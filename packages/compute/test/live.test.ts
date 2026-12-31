@@ -150,6 +150,35 @@ describe("the live feed", () => {
 		expect(console.states(sandbox.id)).toEqual(["stopping", "stopped"]);
 	});
 
+	it("tells of a fork that is refused once it is stored that it is gone", async () => {
+		const store = createMemoryStore();
+		let stored = false;
+		const { tom } = setup({
+			store: {
+				...store,
+				// The snapshot it is made from is deleted as it is stored.
+				snapshots: { ...store.snapshots, get: async (id) => (stored ? undefined : store.snapshots.get(id)) },
+				async insertSandboxesWithinLimit(...asked) {
+					const inserted = await store.insertSandboxesWithinLimit(...asked);
+					stored = true;
+					return inserted;
+				},
+			},
+		});
+		const source = await tom.createSandbox({ type: "microvm", wait: true });
+		await tom.stopSandbox(source.id, { wait: true });
+		const console = watch(tom);
+		await console.until(() => hellos(console) === 1, "the hello");
+		stored = false;
+		await expect(tom.forkSandbox(source.id, {})).rejects.toThrow();
+		const forked = () =>
+			console.frames.flatMap((frame) =>
+				frame.type === "sandbox" && frame.sandboxId !== source.id ? [frame.state] : [],
+			);
+		await console.until(() => forked().includes("deleted"), "the fork's end");
+		expect(await store.sandboxes.list()).toHaveLength(1);
+	});
+
 	it("sends nothing for a write that leaves the state as it was", async () => {
 		const { tom } = setup();
 		const sandbox = await tom.createSandbox({ wait: true });

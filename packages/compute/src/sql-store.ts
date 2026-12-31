@@ -2721,13 +2721,14 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			return (await driver.query(SELECT_DATA, ["sandboxes", first.id])).length > 0;
 		},
 		async withdrawSandboxes(ids) {
-			if (ids.length === 0) return;
-			await driver.query(
+			if (ids.length === 0) return [];
+			const deleted = await driver.query(
 				`DELETE FROM compute_api_records WHERE kind = 'sandboxes' AND id IN (${ids.map(() => "?").join(", ")}) AND ${
 					postgres ? "(compute_api_jsonb(data) ->> 'createdOwed') = 'true'" : "json_extract(data, '$.createdOwed') = 1"
-				}`,
+				} RETURNING data`,
 				ids,
 			);
+			return deleted.map((row) => parse<StoredSandbox>(row));
 		},
 		async updateSandboxWithinLimit(id, change, limit) {
 			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {

@@ -185,7 +185,9 @@ export function createCreates(options: CreatesOptions): Creates {
 		from: StoredSnapshot | undefined,
 	): Promise<() => Promise<void>> {
 		const put = () => insertWithinCapacity(sandboxes, accountId);
-		const forget = () => store.withdrawSandboxes(sandboxes.map((sandbox) => sandbox.id));
+		const forget = async () => {
+			await store.withdrawSandboxes(sandboxes.map((sandbox) => sandbox.id));
+		};
 		if (from === undefined) await put();
 		else if (!(await adopt(from.id, put, forget))) throw deletedMeanwhile();
 		await holdAccount(principal, accountId, forget);

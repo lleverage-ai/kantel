@@ -662,6 +662,14 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			if (inserted) for (const record of records) notifySandboxInserted(record);
 			return inserted;
 		},
+		// As `watchSandboxes` publishes a delete.
+		async withdrawSandboxes(ids) {
+			const withdrawn = await options.store.withdrawSandboxes(ids);
+			for (const { id, accountId, state } of withdrawn) {
+				live.publish({ sandboxId: id, accountId, state: "deleted", previousState: state, at: now() });
+			}
+			return withdrawn;
+		},
 	};
 
 	const limits = options.limits ?? {};

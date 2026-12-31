@@ -1900,8 +1900,11 @@ export interface ComputeStore {
 		accountId: string,
 		limit: number | undefined,
 	): Promise<boolean>;
-	/** Deletes these new sandboxes, those whose `sandbox.created` nobody has said yet (`createdOwed`), in one write. */
-	withdrawSandboxes(ids: readonly string[]): Promise<void>;
+	/**
+	 * Deletes these new sandboxes, those whose `sandbox.created` nobody has said yet (`createdOwed`), in one write. Answers
+	 * those it deleted, as they were.
+	 */
+	withdrawSandboxes(ids: readonly string[]): Promise<readonly StoredSandbox[]>;
 	/**
 	 * As `sandboxes.update`, but a change that takes one of its account's places (`takesPlace`) is written only while the
 	 * account's active count leaves one within `limit`, checked in the write as `insertSandboxesWithinLimit` checks a
@@ -3026,7 +3029,12 @@ export function createMemoryStore(): ComputeStore {
 			return true;
 		},
 		async withdrawSandboxes(ids) {
-			for (const id of ids) if (sandboxes.records.get(id)?.createdOwed === true) await sandboxes.collection.delete(id);
+			const owing = ids.flatMap((id) => {
+				const record = sandboxes.records.get(id);
+				return record?.createdOwed === true ? [structuredClone(record)] : [];
+			});
+			for (const { id } of owing) sandboxes.remove(id);
+			return owing;
 		},
 		async updateSandboxWithinLimit(id, change, limit) {
 			let full = false;

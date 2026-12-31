@@ -220,7 +220,8 @@ describe.each(STORES)("one write, $name", ({ open, timeout }) => {
 		expect(await ids()).toHaveLength(3);
 		// Withdrawn together, but for one whose event has been said.
 		expect(await store.insertSandboxesWithinLimit(more, "acc_1", undefined)).toBe(true);
-		await store.withdrawSandboxes(["sbx_1", "sbx_4", "sbx_5", "sbx_none"]);
+		const withdrawn = await store.withdrawSandboxes(["sbx_1", "sbx_4", "sbx_5", "sbx_none"]);
+		expect(withdrawn.map(({ id }) => id).toSorted()).toEqual(["sbx_4", "sbx_5"]);
 		expect(await ids()).toEqual(["sbx_1", "sbx_2", "sbx_3"]);
 	});
 
