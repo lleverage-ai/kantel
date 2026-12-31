@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,6 +71,9 @@ const (
 	outputLimit = 64 * 1024
 	outputHead  = 16 * 1024
 )
+
+// readDefault is how much of a file file_read answers unless asked for more, in bytes.
+const readDefault = 64 * 1024
 
 // Schemas.
 
@@ -232,6 +236,8 @@ func stringsProp(name, description string) property {
 var (
 	sandboxIDProp = str("sandboxId", "The sandbox's ID, such as sbx_4kq9x2mt.")
 	commandIDProp = str("commandId", "The command's ID, such as cmd_9a8b7c.")
+	limitProp     = integer("limit", "At most this many; default 50.", intp(1), intp(500))
+	cursorProp    = str("cursor", "A previous answer's nextCursor, for the page after it.")
 )
 
 func schema(props properties, required ...string) inputSchema {
@@ -411,6 +417,65 @@ func jsonResult(raw json.RawMessage, lead string) toolResult {
 // valueResult is a value of the server's own as a tool's result.
 func valueResult(value any, lead string) toolResult {
 	return jsonResult(json.RawMessage(jsonText(value)), lead)
+}
+
+// pageResult is a page of a list as tool's result: when more items follow it says so, and how to ask for them.
+func pageResult(tool string, raw json.RawMessage, next *string) toolResult {
+	lead := ""
+	if next != nil {
+		lead = fmt.Sprintf("There are more: call %s again with cursor %s for them.", tool, *next)
+	}
+	return jsonResult(raw, lead)
+}
+
+// wholeRunes is the UTF-8 text in data, a part of a file, less the characters its ends cut, and how many bytes of it come
+// before that text.
+func wholeRunes(data []byte) (text []byte, before int) {
+	for before < min(len(data), utf8.UTFMax-1) && !utf8.RuneStart(data[before]) {
+		before++
+	}
+	text = data[before:]
+	for back := 1; back <= min(len(text), utf8.UTFMax-1); back++ {
+		if last := text[len(text)-back:]; utf8.RuneStart(last[0]) {
+			if !utf8.FullRune(last) {
+				text = text[:len(text)-back]
+			}
+			break
+		}
+	}
+	return text, before
+}
+
+// readResult is the part of a file read from offset, as text or, with asBase64, in base64: once, in the text alone, as
+// structured content would be a second copy of it. A second text says when that isn't all of the file, and how to go on.
+func readResult(path string, data []byte, offset, size int64, asBase64 bool) toolResult {
+	var shown string
+	if asBase64 {
+		shown = base64.StdEncoding.EncodeToString(data)
+	} else {
+		first, end := offset == 0, offset+int64(len(data)) >= size
+		text, before := wholeRunes(data)
+		// At the file's own ends nothing was cut: a character that isn't whole there isn't text.
+		if first && before > 0 || end && before+len(text) < len(data) || !utf8.Valid(text) {
+			return errorResult(path+" is not UTF-8 text: read it with encoding base64", nil)
+		}
+		data, offset, shown = text, offset+int64(before), string(text)
+	}
+	result := toolResult{Content: []textContent{{Type: "text", Text: shown}}}
+	next := offset + int64(len(data))
+	note := ""
+	switch {
+	case offset >= size && offset > 0:
+		note = fmt.Sprintf("[kantel: %s is %d bytes, so there is nothing at that offset]", path, size)
+	case next < size:
+		note = fmt.Sprintf("[kantel: bytes %d to %d of %d; there is more: call file_read again with offset %d]", offset, next, size, next)
+	case offset > 0:
+		note = fmt.Sprintf("[kantel: bytes %d to %d of %d, the end of the file]", offset, next, size)
+	}
+	if note != "" {
+		result.Content = append(result.Content, textContent{Type: "text", Text: note})
+	}
+	return result
 }
 
 func errorResult(message string, structured any) toolResult {
@@ -691,16 +756,18 @@ var mcpTools = []mcpTool{
 		Schema: schema(properties{
 			boolean("all", "Include stopped, paused and errored ones."),
 			boolean("mine", "Only the key's person's own, not ones others share in an organisation."),
+			limitProp,
+			cursorProp,
 		}),
 		Annotations: toolAnnotations{Title: "List sandboxes", ReadOnlyHint: boolp(true)},
 		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {
 			var raw json.RawMessage
-			_, err := t.client.ListSandboxes(ctx, &api.ListSandboxesQuery{Account: accountPtr(t.account), All: a.optBool("all"),
-				Mine: a.optBool("mine")}, api.Raw(&raw))
+			page, err := t.client.ListSandboxes(ctx, &api.ListSandboxesQuery{Account: accountPtr(t.account), All: a.optBool("all"),
+				Mine: a.optBool("mine"), Limit: a.optInt("limit"), Cursor: a.optText("cursor")}, api.Raw(&raw))
 			if err != nil {
 				return toolResult{}, err
 			}
-			return jsonResult(raw, ""), nil
+			return pageResult("sandbox_list", raw, page.NextCursor), nil
 		},
 	},
 	{
@@ -950,7 +1017,7 @@ var mcpTools = []mcpTool{
 		Schema: schema(properties{
 			sandboxIDProp,
 			integer("limit", "At most this many; default 20.", intp(1), intp(100)),
-			str("cursor", "A previous answer's nextCursor, for the page after it."),
+			cursorProp,
 		}, "sandboxId"),
 		Annotations: toolAnnotations{Title: "List commands", ReadOnlyHint: boolp(true)},
 		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {
@@ -1013,12 +1080,15 @@ var mcpTools = []mcpTool{
 		},
 	},
 	{
-		Name:        "file_read",
-		Description: "Read a file of up to 1 MiB from a sandbox, as UTF-8 text, or base64 for a binary file.",
+		Name: "file_read",
+		Description: "Read a file from a sandbox, as UTF-8 text, or base64 for a binary file: its first 64 KiB, or length bytes " +
+			"from offset. When there is more, the answer says so, and the offset to go on from.",
 		Schema: schema(properties{
 			sandboxIDProp,
 			str("path", "An absolute path, or one relative to the sandbox user's home."),
 			enum("encoding", "utf8 (default) or base64.", encodings),
+			integer("offset", "Read from this byte; default 0.", intp(0), nil),
+			integer("length", "Read about this many bytes; default 65536, at most 1048576.", intp(1), intp(maxFile)),
 		}, "sandboxId", "path"),
 		Annotations: toolAnnotations{Title: "Read a file", ReadOnlyHint: boolp(true)},
 		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {
@@ -1030,16 +1100,31 @@ var mcpTools = []mcpTool{
 			if err != nil {
 				return toolResult{}, err
 			}
-			query := &api.ReadFileQuery{Path: &path}
-			if v := a.optChoice("encoding", encodings); v != nil {
-				query.Encoding = api.Ptr(api.FileEncoding(*v))
+			offset, length := int64(0), int64(readDefault)
+			if n := a.optInt("offset"); n != nil {
+				offset = *n
 			}
-			var raw json.RawMessage
-			file, err := t.client.ReadFile(ctx, id, query, api.Raw(&raw))
+			if n := a.optInt("length"); n != nil {
+				// Room for a whole character, so a next read always gets further.
+				length = max(*n, utf8.UTFMax)
+			}
+			// In base64 whatever was asked for, as a part of a text may be cut inside a character.
+			file, err := t.client.ReadFile(ctx, id, &api.ReadFileQuery{Path: &path, Encoding: api.Ptr(api.FileEncodingBase64),
+				Offset: &offset, Length: &length})
 			if err != nil {
 				return toolResult{}, err
 			}
-			return toolResult{Content: []textContent{{Type: "text", Text: file.Content}}, StructuredContent: raw}, nil
+			data, err := base64.StdEncoding.DecodeString(file.Content)
+			if err != nil {
+				return toolResult{}, err
+			}
+			size := file.Size
+			if file.Offset == nil {
+				// A Kantel from before ranged reads answers the whole file.
+				size = int64(len(data))
+				data = data[min(offset, size):min(offset+length, size)]
+			}
+			return readResult(file.Path, data, offset, size, Deref(a.optText("encoding")) == string(api.FileEncodingBase64)), nil
 		},
 	},
 	{
@@ -1084,6 +1169,8 @@ var mcpTools = []mcpTool{
 		Schema: schema(properties{
 			sandboxIDProp,
 			str("path", "The directory; default the sandbox user's home."),
+			limitProp,
+			cursorProp,
 		}, "sandboxId"),
 		Annotations: toolAnnotations{Title: "List a directory", ReadOnlyHint: boolp(true)},
 		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {
@@ -1092,10 +1179,12 @@ var mcpTools = []mcpTool{
 				return toolResult{}, err
 			}
 			var raw json.RawMessage
-			if _, err := t.client.ListFiles(ctx, id, &api.ListFilesQuery{Path: a.optText("path")}, api.Raw(&raw)); err != nil {
+			page, err := t.client.ListFiles(ctx, id, &api.ListFilesQuery{Path: a.optText("path"), Limit: a.optInt("limit"),
+				Cursor: a.optText("cursor")}, api.Raw(&raw))
+			if err != nil {
 				return toolResult{}, err
 			}
-			return jsonResult(raw, ""), nil
+			return pageResult("file_list", raw, page.NextCursor), nil
 		},
 	},
 	{
@@ -1166,18 +1255,22 @@ var mcpTools = []mcpTool{
 		Schema: schema(properties{
 			str("sandboxId", "Only this sandbox's snapshots."),
 			boolean("saved", "Only saved snapshots."),
+			limitProp,
+			cursorProp,
 		}),
 		Annotations: toolAnnotations{Title: "List snapshots", ReadOnlyHint: boolp(true)},
 		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {
-			query := &api.ListSnapshotsQuery{Account: accountPtr(t.account), SandboxID: a.optText("sandboxId")}
+			query := &api.ListSnapshotsQuery{Account: accountPtr(t.account), SandboxID: a.optText("sandboxId"),
+				Limit: a.optInt("limit"), Cursor: a.optText("cursor")}
 			if a.isTrue("saved") {
 				query.Kind = api.Ptr(api.SnapshotKind("saved"))
 			}
 			var raw json.RawMessage
-			if _, err := t.client.ListSnapshots(ctx, query, api.Raw(&raw)); err != nil {
+			page, err := t.client.ListSnapshots(ctx, query, api.Raw(&raw))
+			if err != nil {
 				return toolResult{}, err
 			}
-			return jsonResult(raw, ""), nil
+			return pageResult("snapshot_list", raw, page.NextCursor), nil
 		},
 	},
 	{
