@@ -5,9 +5,9 @@
  *
  * Each subject is a module of its own, which takes what it needs and gives what others ask of it (`createCommands`,
  * `createUsage`, `createEgress` and the rest); this one makes them and gives them each other. Of what a sandbox goes
- * through, it keeps the calls that start, recover, stop and delete one, and the sweep that finishes what a gateway left;
- * how it is made or forked, boots, stops, moves, is upgraded and is made again are modules too (`creates.ts`, `boots.ts`,
- * `stops.ts`, `moves.ts`, `upgrades.ts`, `recreations.ts`).
+ * through, it keeps the sweep that finishes what a gateway left; how it is made or forked, starts, stops, moves, is
+ * upgraded and is made again are modules too (`creates.ts`, `starts.ts` over `boots.ts`, `stop-routes.ts` over `stops.ts`,
+ * `moves.ts`, `upgrades.ts`, `recreations.ts`).
  *
  * A sandbox moves `starting` → `running` → `stopping` → `stopped` or `paused`, into `error` when the backend fails, and
  * through `deleting` to `deleted`. A lifecycle call puts the sandbox in its passing state and answers at once, leaving
@@ -35,9 +35,7 @@ import { createAccountFence } from "./account-fence.ts";
 import { createAccounts } from "./accounts.ts";
 import { createActivity } from "./activity.ts";
 import { cleanupPrincipal, liveKeyPrincipal, type Principal } from "./auth.ts";
-import type { BootOptions } from "./backend.ts";
-import { baseImageOf, HOST_BASE_IMAGE, hostImageChannel } from "./base-status.ts";
-import { createBoots, sizingOf, unresponsiveReason } from "./boots.ts";
+import { createBoots, unresponsiveReason } from "./boots.ts";
 import { createCaller } from "./caller.ts";
 import { createSandboxClaims } from "./claims.ts";
 import { createCommands } from "./commands.ts";
@@ -48,7 +46,7 @@ import { type Duty, evacuationDue, NEVER, runDuties, SWEEP_AGAIN_MS, sandboxDue,
 import { createEgress } from "./egress.ts";
 import { checkVariableName, normaliseGrants } from "./environment-forms.ts";
 import { environmentIdsOf, signingVersionOf } from "./environment-resolution.ts";
-import { createEnvironmentSetup, type Provisioning } from "./environment-setup.ts";
+import { createEnvironmentSetup } from "./environment-setup.ts";
 import { createEnvironments } from "./environments.ts";
 import { createEvacuations } from "./evacuations.ts";
 import { createEvents } from "./events.ts";
@@ -63,21 +61,14 @@ import { createImagePatching } from "./image-patching.ts";
 import { createLiveFeed, watchSandboxes } from "./live.ts";
 import { createLostHosts } from "./lost-hosts.ts";
 import { createMakers } from "./makers.ts";
-import { backendMounts, createMounts, NO_MOUNTS, pendingMounts, reportMountStatuses } from "./mounts-service.ts";
-import { createMoves, movingConflict } from "./moves.ts";
-import { portNotRunningText, START_HOLD_MS, START_POLL_MS, startDropsMemory } from "./not-running.ts";
+import { createMounts, NO_MOUNTS, reportMountStatuses } from "./mounts-service.ts";
+import { createMoves } from "./moves.ts";
+import { portNotRunningText, START_HOLD_MS, START_POLL_MS } from "./not-running.ts";
 import { createPoolService, pooled } from "./pools.ts";
 import { createRecreations } from "./recreations.ts";
 import { createRunnerIntegrations } from "./runner-integrations.ts";
 import { createSandboxAccess } from "./sandbox-access.ts";
-import {
-	createSandboxRecords,
-	LISTED_STATES,
-	madeAt,
-	NOT_DELETED,
-	neverPlaced,
-	pausedMemoryGone,
-} from "./sandbox-records.ts";
+import { createSandboxRecords, LISTED_STATES, neverPlaced } from "./sandbox-records.ts";
 import { createSandboxRoutes } from "./sandbox-routes.ts";
 import { createSandboxViews } from "./sandbox-view.ts";
 import type { Sealer } from "./secrets.ts";
@@ -85,7 +76,9 @@ import type { ComputeService, ComputeServiceOptions } from "./service-types.ts";
 import { checkShape } from "./shapes.ts";
 import { createSnapshotBytes } from "./snapshot-bytes.ts";
 import { createSnapshots } from "./snapshots.ts";
+import { createStartHandlers } from "./starts.ts";
 import { createStickyDisks, STICKY_REPORT_GRACE_MS } from "./sticky-disks.ts";
+import { createStopRoutes } from "./stop-routes.ts";
 import { createStops } from "./stops.ts";
 import {
 	type ComputeStore,
@@ -98,13 +91,10 @@ import {
 import { createTemplateService } from "./templates.ts";
 import { createUpgrades } from "./upgrades.ts";
 import { createUsage, type RateTable } from "./usage.ts";
-import { messageOf } from "./util.ts";
 import { createGatewayWork } from "./work.ts";
 
 export { BASE_IMAGE_VERSIONS_LISTED } from "./image-patching.ts";
 export type { ComputeService, ComputeServiceOptions } from "./service-types.ts";
-
-type Sandbox = computeSchema.Sandbox;
 
 /** A placeholder until real pricing exists: rough figures so the console has something to show. */
 export const PLACEHOLDER_RATES: RateTable = {
@@ -213,7 +203,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		now,
 		...(limits.concurrentSandboxes === undefined ? {} : { activeLimit: limits.concurrentSandboxes }),
 	});
-	const { later, mustGetSandbox, transition, patchSandbox, withState } = records;
+	const { transition, patchSandbox, withState } = records;
 	const { requireCapacity, insertWithinCapacity } = records;
 	const claims = createSandboxClaims({ now, records });
 	const rates = options.rates ?? PLACEHOLDER_RATES;
@@ -227,7 +217,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		now,
 		...(options.baseImages === undefined ? {} : { baseImages: options.baseImages }),
 	});
-	const { baseView, refreshBase, lastIndex, requireImagePatching } = imagePatching;
+	const { baseView } = imagePatching;
 	const { sealer } = options;
 	const requireSealer = (): Sealer => {
 		if (sealer === undefined) throw new KantelError("not_supported", PROTECTED_VALUES_UNSUPPORTED);
@@ -371,7 +361,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		...(options.accountHosts === undefined ? {} : { accountHosts: options.accountHosts }),
 		...(options.requireConfinedVms === undefined ? {} : { requireConfinedVms: options.requireConfinedVms }),
 	});
-	const { ensureHosts, requireHosts, mayShare, requireAccountHosts, connectedHosts, hostMeshAddress } = hostRegistry;
+	const { ensureHosts, requireHosts, requireAccountHosts, connectedHosts, hostMeshAddress } = hostRegistry;
 
 	const makers = createMakers({ store });
 	const { actorOf } = makers;
@@ -389,7 +379,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		hosts: hostRegistry,
 		activity,
 	});
-	const { granteePrincipal, sandboxFor, settledFor, requireRunning, requireRunningByToken, stillAllowed } = access;
+	const { granteePrincipal, sandboxFor, requireRunning, requireRunningByToken, stillAllowed } = access;
 
 	// Events, and where they are sent (`events.ts`).
 	const events = createEvents({
@@ -456,7 +446,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 	// What may still be made in an account being deleted (`account-fence.ts`).
 	const fence = createAccountFence({ store, now, records, snapshotBytes });
-	const { takesNew, holdStart } = fence;
+	const { takesNew } = fence;
 
 	// Hosts, for whoever administers them (`host-admin.ts`).
 	const hostAdmin = createHostAdmin({
@@ -532,7 +522,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		moveNote: (sandboxId) => moves.moveNote(sandboxId),
 		upgradeIsolate: (...args) => upgrades.upgradeIsolate(...args),
 	});
-	const { reconciledCommands, runCommandOnce, sendPendingKills, killCommandsOf, killDroppedOf, stopWaiting } = commands;
+	const { reconciledCommands, runCommandOnce, killCommandsOf, killDroppedOf, stopWaiting } = commands;
 
 	// Snapshots (`snapshots.ts`).
 	const snapshots = createSnapshots({
@@ -570,7 +560,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	});
 	const {
 		egressFor,
-		bootEgressFor,
 		pushEgress,
 		pushSigning,
 		delivering,
@@ -587,7 +576,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 	// Environments' set-up in a sandbox that runs (`environment-setup.ts`).
 	const environmentSetup = createEnvironmentSetup({ backend, requireSealer, records, egress, emit });
-	const { provision, provisionedAgain, requireSetupScope } = environmentSetup;
+	const { provision } = environmentSetup;
 
 	// Environments (`environments.ts`).
 	const environments = createEnvironments({
@@ -623,7 +612,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		stickyDisks,
 		saying,
 	});
-	const { bootProvisioned, bootAgain, hostsToBoot, latestRef, bootLease, leaseStart, settleStuckStart } = boots;
+	const { leaseStart, settleStuckStart } = boots;
 
 	// Moves between hosts (`moves.ts`).
 	const moves = createMoves({
@@ -640,9 +629,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		commands,
 		boots,
 		environmentSetup,
+		once,
 		sandboxView,
 	});
-	const { moveToHost, planMoveOf, settleStuckMove } = moves;
+	const { moveToHost, settleStuckMove } = moves;
 
 	// Stops, pauses and deletes (`stops.ts`).
 	const stops = createStops({
@@ -660,7 +650,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		makers,
 		saying,
 	});
-	const { beginStop, completeDelete, finishOwedDelete } = stops;
+	const { beginStop, finishOwedDelete } = stops;
 
 	// Isolates' upgrades to microVMs (`upgrades.ts`).
 	const upgrades = createUpgrades({
@@ -682,8 +672,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		makers,
 		usage,
 		emit,
+		once,
+		sandboxView,
 	});
-	const { upgradeIsolate, settleStuckUpgrade } = upgrades;
+	const { settleStuckUpgrade } = upgrades;
 
 	// API keys, personal tokens and device logins (`credentials.ts`).
 	const credentials = createCredentials({
@@ -726,7 +718,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		recreateLost: (sandbox, due) => recreations.recreateLost(sandbox, due),
 		finishRecreate: (sandbox) => recreations.finishRecreate(sandbox),
 	});
-	const { hostLostAfter, markLostHosts, settleLoss, reportSandboxLost } = lostHosts;
+	const { hostLostAfter, markLostHosts, reportSandboxLost } = lostHosts;
 
 	// Lost creates, and lost sandboxes made again (`recreations.ts`).
 	const recreations = createRecreations({
@@ -825,7 +817,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const { getSandbox } = sandboxRoutes;
 
 	// Creates and forks (`creates.ts`).
-	const { createSandbox, forkSandbox } = createCreates({
+	const creates = createCreates({
 		store,
 		backend,
 		now,
@@ -851,6 +843,44 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		insertWithinCapacity,
 		sandboxView,
 	});
+	const { createSandbox } = creates;
+
+	// Starts, resumes, recoveries and restarts on the latest base (`starts.ts`).
+	const startHandlers = createStartHandlers({
+		backend,
+		apiBasePath,
+		work,
+		records,
+		claims,
+		hosts: hostRegistry,
+		access,
+		fence,
+		commands,
+		egress,
+		environmentSetup,
+		imagePatching,
+		boots,
+		moves,
+		stops,
+		once,
+		sandboxView,
+	});
+
+	// Stops, pauses and deletes, as they are asked for (`stop-routes.ts`).
+	const stopRoutes = createStopRoutes({
+		now,
+		work,
+		records,
+		claims,
+		access,
+		makers,
+		moves,
+		lostHosts,
+		stops,
+		once,
+		sandboxView,
+	});
+	const { deleteSandbox } = stopRoutes;
 
 	// GitHub Actions runners: the broker, acting through each integration's own key with what the handlers call.
 	const githubRunners = createGithubRunners({
@@ -1245,288 +1275,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 		// Sandboxes (`sandbox-routes.ts`).
 		...sandboxRoutes.handlers,
-		createSandbox: async (principal, { body, idempotencyKey }) => createSandbox(principal, body, idempotencyKey),
-
-		startSandbox: async (principal, { params, body }) => restart(principal, params.sandboxId, body, "start"),
-
-		stopSandbox: async (principal, { params, body }) => {
-			const { sandbox } = await sandboxFor(principal, params.sandboxId, "sandboxes:write");
-			const current = await settledFor(principal, sandbox.id);
-			const keepMemory = body.keepMemory === true;
-			if (keepMemory && !current.capabilities.pause) {
-				throw new KantelError("not_supported", "Pausing with memory needs a microVM; stop an isolate instead");
-			}
-			if ((current.state === "stopped" && !keepMemory) || (current.state === "paused" && keepMemory)) {
-				return sandboxView(current, principal);
-			}
-			// One in `error` on a host (its host lost while it ran, a stop that failed) is stopped too, without its memory:
-			// its host ends its machine, or answers its disk where it has none running, rather than the stop being refused
-			// until a resume. One in `error` that never got a host has nothing to stop.
-			const stopsError = current.state === "error" && current.hostId !== undefined && !keepMemory;
-			if (current.state !== "running" && !(current.state === "paused" && !keepMemory) && !stopsError) {
-				throw new KantelError("conflict", `The sandbox is ${current.state}`);
-			}
-			const { work } = await beginStop(current, keepMemory, undefined, principal);
-			if (body.wait === true) await work;
-			else keepGoing(work);
-			return sandboxView(await mustGetSandbox(sandbox.id), principal);
-		},
-
-		resumeSandbox: async (principal, { params, body }) => restart(principal, params.sandboxId, body, "resume"),
-
-		forkSandbox: async (principal, { params, body, idempotencyKey }) =>
-			forkSandbox(principal, params.sandboxId, body, idempotencyKey),
-
-		upgradeSandbox: async (principal, { params, body, idempotencyKey }) => {
-			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "sandboxes:write");
-			return once(principal, "upgradeSandbox", { params, body, idempotencyKey }, async () =>
-				sandboxView(await upgradeIsolate(principal, role, sandbox.id, body), principal),
-			);
-		},
-
-		planSandboxMove: async (principal, { params }) => {
-			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "sandboxes:write");
-			return planMoveOf(principal, role, sandbox.id);
-		},
-
-		moveSandbox: async (principal, { params, body, idempotencyKey }) => {
-			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "sandboxes:write");
-			return once(principal, "moveSandbox", { params, body, idempotencyKey }, async () =>
-				sandboxView(await moveToHost(principal, role, sandbox.id, body), principal),
-			);
-		},
-
-		recoverSandbox: async (principal, { params, idempotencyKey }) => {
-			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "sandboxes:write");
-			// A running sandbox is recovered too, so a retry would restart it again: with the key it answers the first.
-			return once(principal, "recoverSandbox", { params, idempotencyKey }, async () => {
-				const current = await settledFor(principal, sandbox.id);
-				if (current.state !== "running" && current.state !== "error") {
-					throw new KantelError("conflict", `A ${current.state} sandbox is started or resumed, not recovered`);
-				}
-				if (current.moving !== undefined) throw movingConflict();
-				const hosts = await hostsToBoot(principal, current);
-				const fromSnapshot = await latestRef(current);
-				requireSetupScope(principal, role, current);
-				// Refused now, as its create would be; read again once it is starting, for an attach meanwhile.
-				await provisionedAgain(principal, role, current);
-				// A boot's egress is read afresh, so it gets a revision of its own: an update read before (from when it last ran,
-				// say, still being retried) never equals it, and loses.
-				// Never over a move begun since the read above (on another gateway): its stop and publish are its own.
-				const began = await transition(
-					current.id,
-					current.state,
-					(latest) =>
-						withState(latest, "starting", {
-							ports: [],
-							egressRevision: later(latest.egressRevision),
-							...(latest.mounts === undefined ? {} : { mounts: pendingMounts(latest.mounts), mountsAt: undefined }),
-							...bootLease(latest),
-						}),
-					(latest) => latest.moving === undefined,
-				);
-				if (!("moved" in began)) {
-					if (began.lost.moving !== undefined) throw movingConflict();
-					throw new KantelError("conflict", `The sandbox is ${began.lost.state}`);
-				}
-				const starting = began.moved;
-				await holdStart(principal, began.was, starting);
-				// Its lease is kept fresh from now, through its preparation, to its end.
-				const claim = claims.keep("booting", starting);
-				let provisioning: Provisioning | undefined;
-				let egress: Awaited<ReturnType<typeof bootEgressFor>>;
-				try {
-					provisioning = await provisionedAgain(principal, role, starting, true);
-					// As written now it is starting: a change from here on moves its revision on, and its boot reconciles.
-					egress = await bootEgressFor(starting.accountId, starting);
-				} catch (error) {
-					claim.end();
-					throw error;
-				}
-				keepGoing(
-					claim.over(() =>
-						track([current.id], () =>
-							bootProvisioned(
-								current.id,
-								() =>
-									bootAgain(
-										starting,
-										{
-											fromSnapshot,
-											env: starting.env,
-											eligibleHosts: hosts,
-											...sizingOf(starting),
-											...egress.spec(),
-											...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
-										},
-										(options) => backend.recover(current.id, options),
-									),
-								provisioning,
-								{
-									egressRevision: starting.egressRevision,
-									...egress.signing,
-								},
-							),
-						),
-					),
-				);
-				return sandboxView(starting, principal);
-			});
-		},
-
-		restartSandboxOnLatest: async (principal, { params, idempotencyKey }) => {
-			requireImagePatching();
-			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "sandboxes:write");
-			// Once it is running again, a retry would stop and reboot it a second time: with the key it answers the first.
-			return once(principal, "restartSandboxOnLatest", { params, idempotencyKey }, async () => {
-				// Mid-lifecycle (another restart's boot, a stop, a delete): refused as it is, rather than waited for and then
-				// restarted again over what that work did.
-				if (sandbox.state === "starting" || sandbox.state === "stopping" || sandbox.state === "deleting") {
-					throw new KantelError("conflict", `The sandbox is ${sandbox.state}`);
-				}
-				let current = await settledFor(principal, sandbox.id);
-				if (
-					current.state !== "running" &&
-					current.state !== "stopped" &&
-					current.state !== "paused" &&
-					current.state !== "error"
-				) {
-					throw new KantelError("conflict", `The sandbox is ${current.state}`);
-				}
-				// One never placed is made again from its template (`bootAgain`), its setup run: checked before anything moves.
-				requireSetupScope(principal, role, current);
-				// Its lifecycle as checked here: the stop and the boot below are claimed only while nothing else (another restart, a
-				// recovery, on any gateway) has moved it since, even if it is back in the state read.
-				// Nor while it moves (on any gateway): its move's stop and boot are its own.
-				if (current.moving !== undefined) throw movingConflict();
-				const unmoved = (seen: StoredSandbox) => (latest: StoredSandbox) =>
-					(latest.lifecycle ?? 0) === (seen.lifecycle ?? 0) && latest.moving === undefined;
-				// A running one holds its place already; the hosts are checked before it is stopped, so a sandbox no host can
-				// take now is refused as it is, not left stopped.
-				if (current.state !== "running") await requireCapacity(current.accountId, 1);
-				const hosts = requireHosts(
-					await ensureHosts(),
-					current.accountId,
-					current.type,
-					current.hostLabels,
-					true,
-					await mayShare(principal),
-					current.hostPin,
-				);
-				// Where it is to land: the host images version the index's `stable` names, whatever base it reported (none, for
-				// one from before image patching); a container's image (a digest) is its backend's to pick. Checked with the
-				// machine its disk is on before anything stops, so a restart that can't get there (no stable host images in the
-				// index, a host that isn't eligible, doesn't patch images, or hasn't taken that version yet) leaves the sandbox
-				// as it is.
-				await refreshBase();
-				const onHostImages = current.base === undefined || baseImageOf(current.base) === HOST_BASE_IMAGE;
-				const baseIndex = lastIndex();
-				const rebaseTo = onHostImages && baseIndex !== undefined ? hostImageChannel(baseIndex)?.version : undefined;
-				const prepared = await backend.prepareRebase?.(current.id, {
-					eligibleHosts: hosts,
-					...(rebaseTo === undefined ? {} : { rebaseTo }),
-				});
-				// One recorded as `error` may still be running on its host (a boot that finished after its call gave up): it is
-				// stopped as a running one is, since the host's start would otherwise find it running and not boot it anew.
-				// Once this restart has stopped it, a move it then loses is `aborted` (409 too), not `conflict`: its key stays held
-				// (`once`), so a retry never stops whatever started the sandbox since.
-				let stoppedIt = false;
-				if (current.state === "running" || (current.state === "error" && prepared?.running === true)) {
-					// Its disk is saved first, as a stop saves it (without its memory, which a new base can't take): the boot below
-					// starts from that snapshot. Waited for, as the boot needs it.
-					const { work, stopping } = await beginStop(current, false, undefined, principal, unmoved(current));
-					// Its stop has begun (its commands are ended): from here any failure is `aborted`, which keeps the key.
-					stoppedIt = true;
-					try {
-						await work;
-					} catch (error) {
-						throw new KantelError("aborted", `The restart stopped part way: ${messageOf(error)}`);
-					}
-					current = await mustGetSandbox(current.id);
-					// Stopped by this stop and nothing since: one step on from the `stopping` it wrote.
-					if (current.state !== "stopped" || (current.lifecycle ?? 0) !== (stopping.lifecycle ?? 0) + 1) {
-						throw new KantelError("aborted", `The sandbox is ${current.state}`);
-					}
-				}
-				const fromSnapshot = await latestRef(current);
-				// A boot's egress is read afresh, so it gets a revision of its own, as a recovery's does. A paused sandbox's memory
-				// is let go: the machine boots cold on the new base.
-				const began = await transition(
-					current.id,
-					current.state,
-					(latest) =>
-						withState(latest, "starting", {
-							ports: [],
-							pausedSnapshotId: undefined,
-							egressRevision: later(latest.egressRevision),
-							// Its mounts go with it, as a start's do, each pending until the boot says.
-							...(latest.mounts === undefined ? {} : { mounts: pendingMounts(latest.mounts), mountsAt: undefined }),
-							// Paused: the commands its memory kept running go with that memory, once it has booted fresh
-							// (`memoryDropping`, made `memoryDropped` as it is published).
-							...(latest.state === "paused"
-								? { memoryDropping: pausedMemoryGone("started afresh from its disk") }
-								: {}),
-							...bootLease(latest),
-						}),
-					unmoved(current),
-				).catch((error: unknown) => {
-					// Stopped, and its place taken since by another sandbox: it stays stopped, its disk saved.
-					throw stoppedIt ? new KantelError("aborted", `The sandbox was stopped: ${messageOf(error)}`) : error;
-				});
-				if (!("moved" in began))
-					throw new KantelError(stoppedIt ? "aborted" : "conflict", `The sandbox is ${began.lost.state}`);
-				const starting = began.moved;
-				await holdStart(principal, began.was, starting);
-				const stopped = current;
-				// Its lease is kept fresh from now, through its preparation, to its end.
-				const claim = claims.keep("booting", starting);
-				let provisioning: Provisioning | undefined;
-				let egress: Awaited<ReturnType<typeof bootEgressFor>>;
-				try {
-					// An environment attached while it was stopped: its files and repositories, once it runs.
-					provisioning = await provisionedAgain(principal, role, starting, true);
-					// As written now it is starting: a change from here on moves its revision on, and its boot reconciles.
-					egress = await bootEgressFor(starting.accountId, starting);
-				} catch (error) {
-					claim.end();
-					throw error;
-				}
-				keepGoing(
-					claim.over(() =>
-						track([stopped.id], () =>
-							bootProvisioned(
-								stopped.id,
-								() =>
-									bootAgain(
-										stopped,
-										{
-											fromSnapshot,
-											env: starting.env,
-											eligibleHosts: hosts,
-											// Its size and shape as recorded, as a start keeps them: only its base changes.
-											...sizingOf(stopped),
-											...egress.spec(),
-											...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
-											rebase: true,
-											...(rebaseTo === undefined ? {} : { rebaseTo }),
-										},
-										(options) => backend.start(stopped.id, options),
-									),
-								provisioning,
-								{
-									egressRevision: starting.egressRevision,
-									...egress.signing,
-								},
-							),
-						),
-					),
-				);
-				return sandboxView(starting, principal);
-			});
-		},
-
-		deleteSandbox: async (principal, { params, idempotencyKey }) =>
-			deleteSandbox(principal, params.sandboxId, idempotencyKey),
+		...creates.handlers,
+		...startHandlers,
+		...stopRoutes.handlers,
+		...upgrades.handlers,
+		...moves.handlers,
 
 		// Commands (`commands.ts`).
 		...commands.handlers,
@@ -1569,199 +1322,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	};
 
 	imagePatching.readFirst(handlers);
-
-	/**
-	 * `DELETE /sandboxes/{id}`. Without a key, a delete once it is done is `not_found`, as a deleted sandbox is. With one, a
-	 * retry answers the first call's answer: the check is inside, as a deleted sandbox isn't found, and the key is the
-	 * caller's own.
-	 */
-	async function deleteSandbox(principal: Principal, sandboxId: string, idempotencyKey?: string): Promise<Sandbox> {
-		return once(principal, "deleteSandbox", { params: { sandboxId }, idempotencyKey }, async () => {
-			const { sandbox } = await sandboxFor(principal, sandboxId, "sandboxes:delete");
-			let current = await settledFor(principal, sandbox.id);
-			if (current.state === "deleted") return sandboxView(current, principal);
-			// A move under way is settled first, so a delete never leaves one unsettled (its copy on another host unknown):
-			// one another gateway is at is waited for by the caller; one gone quiet is settled here, and one that can't be
-			// settled yet (a host it used away) is refused as it is, still moving. That is in any state: a running sandbox's
-			// move leaves it running until it is stopped, and a stop or exit meanwhile leaves its move to be settled.
-			if (current.moving !== undefined) {
-				if (!claims.stale("moving", current)) {
-					throw new KantelError("conflict", "The sandbox is moving to another host; delete it once the move ends");
-				}
-				await settleStuckMove(current).catch(() => undefined);
-				current = await mustGetSandbox(sandbox.id);
-				if (current.moving !== undefined) {
-					throw new KantelError(
-						"unavailable",
-						"The sandbox's move can't be settled yet (a host it used doesn't answer); delete it once it has been",
-					);
-				}
-			}
-			// A sandbox is deleted from any state, so the move is refused only once another call has deleted it. A delete
-			// already under way (on another gateway, or one that died) is done again: destroying is idempotent, and only one
-			// of them writes `deleted`.
-			// Never over a move begun since the read above (on another gateway): that is refused as one seen would be.
-			// A loss begun and not finished (`losing`, `lostEvent`) is settled first, the one way every caller does
-			// (`settleLoss`): where a lost host's fence holds it, it is recorded lost, with its event, before it is deleted,
-			// so a delete never consumes a fence without its loss. It never goes `deleting` over one, and one begun since the
-			// read above (another gateway's pass) is settled too. A pass that finds it `deleting` begins none.
-			const pending = (sandbox: StoredSandbox) => sandbox.losing !== undefined || sandbox.lostEvent !== undefined;
-			let began: Awaited<ReturnType<typeof transition>> | undefined;
-			for (let tries = 0; tries < 3; tries += 1) {
-				if (pending(current)) {
-					// Recorded lost, never made again on another host only to be deleted.
-					await settleLoss(current, false);
-					current = await mustGetSandbox(current.id);
-				}
-				began = await transition(
-					current.id,
-					NOT_DELETED,
-					(latest) =>
-						withState(latest, "deleting", {
-							// All another gateway needs to finish it, should this one go: what it was before any delete of it, who
-							// asks, and this gateway's claim.
-							deleteOwed: {
-								at: latest.deleteOwed?.at ?? now(),
-								previousState: latest.deleteOwed?.previousState ?? latest.state,
-								...madeAt(latest),
-								actor: actorOf(principal),
-								claimedAt: now(),
-							},
-						}),
-					(latest) => latest.moving === undefined && !pending(latest),
-				);
-				if ("moved" in began || !pending(began.lost) || began.lost.state === "deleted") break;
-				current = began.lost;
-			}
-			if (began === undefined) throw new KantelError("unavailable", "The sandbox couldn't be deleted; try again");
-			if (!("moved" in began)) {
-				if (pending(began.lost) && began.lost.state !== "deleted") {
-					throw new KantelError("unavailable", "The sandbox's loss is still being recorded; delete it again shortly");
-				}
-				if (began.lost.moving !== undefined && began.lost.state !== "deleted") {
-					throw new KantelError("conflict", "The sandbox is moving to another host; delete it once the move ends");
-				}
-				return sandboxView(began.lost, principal);
-			}
-			await completeDelete(began.moved, began.was.deleteOwed === undefined);
-			return sandboxView(await mustGetSandbox(current.id), principal);
-		});
-	}
-
-	/** Starts (fresh from the newest snapshot) or resumes (from memory when paused) a sandbox. */
-	async function restart(
-		principal: Principal,
-		sandboxId: string,
-		body: {
-			readonly size?: computeSchema.SandboxSizeName;
-			readonly wait?: boolean;
-			/** `false`: a start refuses to let a paused one's memory go. */
-			readonly dropMemory?: boolean;
-		},
-		how: "start" | "resume",
-		settled = false,
-	): Promise<Sandbox> {
-		const { sandbox, role } = await sandboxFor(principal, sandboxId, "sandboxes:write");
-		const current = await settledFor(principal, sandbox.id);
-		// A move not yet settled may have a copy running on another host: settled first (one gone quiet here, else the
-		// sweep), never booted over; a running one's too, before it is answered as running.
-		if (!settled && claims.stale("moving", current)) {
-			await settleStuckMove(current).catch(() => undefined);
-			return restart(principal, sandboxId, body, how, true);
-		}
-		if (current.state === "running") return sandboxView(current, principal);
-		if (current.moving !== undefined) {
-			throw new KantelError("conflict", "The sandbox's move to another host isn't settled yet; try again shortly");
-		}
-		if (current.state !== "stopped" && current.state !== "paused" && current.state !== "error") {
-			throw new KantelError("conflict", `The sandbox is ${current.state}`);
-		}
-		// Refused on the state the boot below is claimed from (`transition`), so one paused since is refused there.
-		if (how === "start" && current.state === "paused" && body.dropMemory === false) {
-			throw startDropsMemory(current, apiBasePath);
-		}
-		if (current.type === "isolate" && body.size !== undefined)
-			throw new KantelError("invalid", "Isolates have no size");
-		const hosts = await hostsToBoot(principal, current);
-		const fromSnapshot = await latestRef(current);
-		requireSetupScope(principal, role, current);
-		// Refused now, as its create would be; read again once it is starting, for an attach meanwhile.
-		await provisionedAgain(principal, role, current);
-		const began = await transition(current.id, current.state, (latest) =>
-			withState(latest, "starting", {
-				size: body.size ?? latest.size,
-				// A size it names replaces the shape it had; without one it keeps its shape.
-				shape: body.size === undefined ? latest.shape : undefined,
-				pausedSnapshotId: how === "resume" ? latest.pausedSnapshotId : undefined,
-				...(latest.mounts === undefined ? {} : { mounts: pendingMounts(latest.mounts), mountsAt: undefined }),
-				// Paused, and started from its disk rather than resumed: the commands its memory kept running go with that
-				// memory. (One in `error` is left as it is: its machine may still be running, as a pause whose snapshot failed
-				// resumes it, and a start finds it running.)
-				...(how === "start" && latest.state === "paused"
-					? { memoryDropping: pausedMemoryGone("started afresh from its disk") }
-					: {}),
-				// Its egress is read afresh for the boot: a revision of its own, so an update read before (from when it last
-				// ran, still being retried) never equals it, and loses.
-				egressRevision: later(latest.egressRevision),
-				...bootLease(latest),
-			}),
-		);
-		if (!("moved" in began)) {
-			// Another call (on another gateway) got there first: a sandbox it has started is answered as it is.
-			if (began.lost.state === "running" || began.lost.state === "starting") return sandboxView(began.lost, principal);
-			throw new KantelError("conflict", `The sandbox is ${began.lost.state}`);
-		}
-		const starting = began.moved;
-		await holdStart(principal, began.was, starting);
-		// Its lease is kept fresh from now, through its preparation, to its end.
-		const claim = claims.keep("booting", starting);
-		let provisioning: Provisioning | undefined;
-		let bootOptions: BootOptions;
-		let egress: Awaited<ReturnType<typeof bootEgressFor>>;
-		try {
-			provisioning = await provisionedAgain(principal, role, starting, true);
-			// As written now it is starting: a change from here on moves its revision on, and its boot reconciles.
-			egress = await bootEgressFor(starting.accountId, starting);
-			bootOptions = {
-				fromSnapshot,
-				...sizingOf(starting),
-				env: starting.env,
-				eligibleHosts: hosts,
-				...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
-				// The ports it kept through its stop come back as they were. One in `error` has none (its exit cleared them).
-				...(starting.ports.length === 0 ? {} : { ports: starting.ports.map((entry) => entry.port) }),
-			};
-		} catch (error) {
-			claim.end();
-			throw error;
-		}
-		const work = claim.over(() =>
-			track([current.id], async () => {
-				// Resumed (from paused, or from error after a resume that failed): a kill made while it was paused reaches the
-				// command its memory kept, if that memory came back; a guest that doesn't know the command takes it as done.
-				const resumes = how === "resume";
-				return bootProvisioned(
-					current.id,
-					async () => {
-						const placement = await bootAgain(starting, { ...bootOptions, ...egress.spec() }, (options) =>
-							how === "start" ? backend.start(current.id, options) : backend.resume(current.id, options),
-						);
-						// As soon as it runs, before it is published (whatever happens to its publishing).
-						if (resumes) await sendPendingKills(current.id).catch(() => undefined);
-						return placement;
-					},
-					provisioning,
-					{
-						egressRevision: starting.egressRevision,
-						...egress.signing,
-					},
-				);
-			}),
-		);
-		if (body.wait === true) await work;
-		else keepGoing(work);
-		return sandboxView(await mustGetSandbox(current.id), principal);
-	}
 
 	const service: ComputeService = {
 		handlers,

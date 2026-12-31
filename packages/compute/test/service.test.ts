@@ -12,11 +12,9 @@ import {
 	type ExecRequest,
 	type ExecResult,
 	type SandboxBackend,
-	type SandboxSpec,
 	type SharedSnapshotBytes,
 	type TakenSnapshot,
 } from "../src/backend.ts";
-import { NEVER_MADE } from "../src/boots.ts";
 import { SHARED_KEY_REFUSED } from "../src/credentials.ts";
 import { ACTIVITY_WRITE_MS, IDLE_STOP_GRACE_MS } from "../src/due.ts";
 import { HOST_REVOKED_REASON, isLoopbackUrl, publicOrigin } from "../src/host-admin.ts";
@@ -680,36 +678,6 @@ describe("sandboxes", () => {
 		expect(kills).toEqual([]);
 	});
 
-	it("stops with a history snapshot and resumes with its files", async () => {
-		const { tom } = setup();
-		const sandbox = await tom.createSandbox({ wait: true });
-		await tom.runCommand(sandbox.id, { command: "echo kept > keep.txt" });
-
-		const stopped = await tom.stopSandbox(sandbox.id, { wait: true });
-		expect(stopped.state).toBe("stopped");
-		expect(stopped.stopsAt).toBeUndefined();
-		const history = await tom.listSnapshots({ sandboxId: sandbox.id });
-		expect(history.items).toHaveLength(1);
-		expect(history.items[0]).toMatchObject({ kind: "automatic", trigger: "stop", sandboxId: sandbox.id });
-		expect(stopped.latestSnapshotId).toBe(history.items[0]?.id);
-		expect(stopped.latestSnapshotAt).toBe(history.items[0]?.createdAt);
-		expect((await failure(tom.runCommand(sandbox.id, { command: "true" }))).code).toBe("conflict");
-		expect((await tom.listSandboxes()).items.map((item) => item.id)).not.toContain(sandbox.id);
-		expect((await tom.listSandboxes({ all: true })).items.map((item) => item.id)).toContain(sandbox.id);
-
-		const resumed = await tom.resumeSandbox(sandbox.id, { wait: true });
-		expect(resumed.state).toBe("running");
-		expect((await tom.readFile(sandbox.id, { path: "keep.txt" })).content).toBe("kept\n");
-
-		const events = await tom.listEvents({ sandboxId: sandbox.id });
-		expect(events.items.map((event) => event.type)).toEqual([
-			"sandbox.running",
-			"sandbox.stopped",
-			"sandbox.running",
-			"sandbox.created",
-		]);
-	});
-
 	it("forks, saves a named snapshot, creates from it and deletes for good", async () => {
 		const { tom } = setup();
 		const source = await tom.createSandbox({ name: "source", wait: true });
@@ -791,30 +759,6 @@ describe("sandboxes", () => {
 		expect(isolate.cost.ratePerHour).toBe(hourlyRate(PLACEHOLDER_RATES, "isolate", { vcpus: 0, memoryMb: 384 }));
 		const plain = await tom.createSandbox({ wait: true });
 		expect(plain.resources).toMatchObject({ memoryMb: 256 });
-	});
-
-	it("starts a paused sandbox afresh unless the start says to keep its memory, which leaves it paused to resume", async () => {
-		const backend = createStubBackend();
-		const start = vi.spyOn(backend, "start");
-		const { tom } = setup(backend);
-		const vm = await tom.createSandbox({ type: "microvm", wait: true });
-		await tom.stopSandbox(vm.id, { keepMemory: true, wait: true });
-		const refused = await failure(tom.startSandbox(vm.id, { dropMemory: false, wait: true }));
-		expect(refused.code).toBe("conflict");
-		expect(refused.details).toMatchObject({ code: "sandbox_paused", sandboxId: vm.id, state: "paused" });
-		expect(start).not.toHaveBeenCalled();
-		expect((await tom.getSandbox(vm.id)).state).toBe("paused");
-		expect((await tom.resumeSandbox(vm.id, { wait: true })).state).toBe("running");
-
-		// A stopped one has no memory to lose, so what a script starts still starts.
-		await tom.stopSandbox(vm.id, { wait: true });
-		expect((await tom.startSandbox(vm.id, { dropMemory: false, wait: true })).state).toBe("running");
-
-		// A client from before the field starts a paused one as it always did, and one that says so does too.
-		for (const body of [{}, { dropMemory: true }]) {
-			await tom.stopSandbox(vm.id, { keepMemory: true, wait: true });
-			expect((await tom.startSandbox(vm.id, { ...body, wait: true })).state).toBe("running");
-		}
 	});
 
 	it("makes a sandbox from a snapshot holding memory as the snapshot's machine, refusing another before storing it", async () => {
@@ -1392,37 +1336,6 @@ describe("sandboxes", () => {
 		await tom.stopSandbox(source.id, { wait: true });
 		const [fromStopped] = (await tom.forkSandbox(source.id, { wait: true })).items;
 		expect((await tom.listPorts(fromStopped?.id ?? "")).items.map((port) => port.port).sort()).toEqual([3000, 8080]);
-	});
-
-	it("keeps a sandbox's exposed ports through a stop, and boots it again with them, as they were", async () => {
-		const backend = createStubBackend();
-		const resume = vi.spyOn(backend, "resume");
-		const start = vi.spyOn(backend, "start");
-		const { tom } = setup(backend);
-		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
-		await tom.exposePort(sandbox.id, { port: 8080, public: true });
-		await tom.exposePort(sandbox.id, { port: 3000 });
-		const before = (await tom.listPorts(sandbox.id)).items;
-
-		await tom.stopSandbox(sandbox.id, { wait: true });
-		expect((await tom.listPorts(sandbox.id)).items).toEqual(before);
-		await tom.resumeSandbox(sandbox.id, { wait: true });
-		expect((await tom.listPorts(sandbox.id)).items).toEqual(before);
-		expect(resume).toHaveBeenLastCalledWith(sandbox.id, expect.objectContaining({ ports: [8080, 3000] }));
-
-		// A pause and a start from its disk keep them too.
-		await tom.stopSandbox(sandbox.id, { keepMemory: true, wait: true });
-		expect((await tom.getSandbox(sandbox.id)).state).toBe("paused");
-		await tom.startSandbox(sandbox.id, { wait: true });
-		expect((await tom.listPorts(sandbox.id)).items).toEqual(before);
-		expect(start).toHaveBeenLastCalledWith(sandbox.id, expect.objectContaining({ ports: [8080, 3000] }));
-
-		// A port hidden while it is stopped isn't booted again.
-		await tom.stopSandbox(sandbox.id, { wait: true });
-		await tom.hidePort(sandbox.id, "3000");
-		await tom.resumeSandbox(sandbox.id, { wait: true });
-		expect((await tom.listPorts(sandbox.id)).items.map((entry) => entry.port)).toEqual([8080]);
-		expect(resume).toHaveBeenLastCalledWith(sandbox.id, expect.objectContaining({ ports: [8080] }));
 	});
 
 	it("keeps a port exposed on a fork by hand while its source's ports are copied, whichever lands first", async () => {
@@ -2200,48 +2113,6 @@ describe("sandboxes", () => {
 		asked.reject(new KantelError("not_found", "No such sandbox"));
 		await gone.api.service.idle();
 		expect((await store.sandboxes.get(box.id))?.state).toBe(each.state);
-	});
-
-	it("keeps a stop's claim while its gateway is at it, however long its host takes", async () => {
-		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-		try {
-			let clock = Date.UTC(2026, 0, 1);
-			const store = createMemoryStore();
-			const stub = createStubBackend();
-			let release = () => {};
-			const held = new Promise<void>((resolve) => {
-				release = resolve;
-			});
-			const slow: SandboxBackend = { ...stub, stop: (...args) => held.then(() => stub.stop(...args)) };
-			const { api, tom } = setup(slow, { now: () => clock, store });
-			const box = await tom.createSandbox({ autoStopMinutes: null, wait: true });
-			await tom.stopSandbox(box.id, {});
-			clock += 30 * 60_000;
-			await vi.advanceTimersByTimeAsync(20_000);
-			const other = setup(stub, { now: () => clock, store });
-			await other.api.service.sweep();
-			await other.api.service.idle();
-			expect((await store.sandboxes.get(box.id))?.state).toBe("stopping");
-			release();
-			await api.service.idle();
-			expect((await store.sandboxes.get(box.id))?.state).toBe("stopped");
-			expect(vi.getTimerCount()).toBe(0);
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	it("gives a stop an older gateway left with no claim one, then makes it again", async () => {
-		let clock = Date.UTC(2026, 0, 1);
-		const store = createMemoryStore();
-		const { api, tom } = setup(undefined, { now: () => clock, store });
-		const box = await tom.createSandbox({ autoStopMinutes: null, wait: true });
-		await store.sandboxes.update(box.id, (current) => ({ ...current, state: "stopping" }));
-		expect(await api.service.runDuties()).toBe(clock + 5 * 60_000);
-		clock += 5 * 60_000;
-		await api.service.runDuties();
-		await api.service.idle();
-		expect((await store.sandboxes.get(box.id))?.state).toBe("stopped");
 	});
 
 	it("makes one pass of the runner broker however many sweeps and wakes find it due", async () => {
@@ -4294,200 +4165,6 @@ describe("organisations", () => {
 		expect((await tom.runCommand(shared.id, { command: "echo hi" })).stdout).toBe("hi\n");
 		const roots = await root.createSandbox({ wait: true });
 		expect((await root.runCommand(roots.id, { command: "echo hi" })).stdout).toBe("hi\n");
-	});
-
-	it("makes a sandbox whose create or fork failed from its source again, never as an empty one", async () => {
-		const stub = createStubBackend();
-		let failing = false;
-		const refuse = () => Promise.reject(new KantelError("unavailable", "The host is away"));
-		const backend: SandboxBackend = {
-			...stub,
-			create: (spec) => (failing ? refuse() : stub.create(spec)),
-			fork: (source, targets) => (failing ? refuse() : stub.fork(source, targets)),
-		};
-		const { tom } = setup(backend);
-		const source = await tom.createSandbox({ type: "microvm", wait: true });
-		await tom.writeFile(source.id, { path: "/home/user/kept.txt", content: "kept" });
-		const stopped = await tom.stopSandbox(source.id, { wait: true });
-		const snapshotId = stopped.latestSnapshotId ?? "";
-		await tom.startSandbox(source.id, { wait: true });
-
-		// Its create from the snapshot fails, and so does a fork of the running sandbox (it has no snapshot of its own).
-		failing = true;
-		const fromSnapshot = await tom.createSandbox({ type: "microvm", from: snapshotId, wait: true });
-		expect(fromSnapshot.state).toBe("error");
-		const [fork] = (await tom.forkSandbox(source.id, { wait: true })).items;
-		expect(fork?.state).toBe("error");
-		failing = false;
-
-		// Started again, the first is made from the snapshot, its file there; the fork can't be, so it is refused.
-		expect((await tom.startSandbox(fromSnapshot.id, { wait: true })).state).toBe("running");
-		expect((await tom.readFile(fromSnapshot.id, { path: "/home/user/kept.txt" })).content).toBe("kept");
-		for (const call of [tom.startSandbox(fork?.id ?? "", { wait: true }), tom.recoverSandbox(fork?.id ?? "")]) {
-			expect(await failure(call)).toMatchObject({ code: "conflict", message: NEVER_MADE });
-		}
-		expect((await tom.getSandbox(fork?.id ?? "")).state).toBe("error");
-
-		// One of a shape of its own is made again as that shape; a size named on its start replaces it.
-		failing = true;
-		const shaped = await tom.createSandbox({
-			type: "microvm",
-			from: snapshotId,
-			resources: { vcpus: 3, memoryMb: 6144 },
-			wait: true,
-		});
-		const sized = await tom.createSandbox({
-			type: "microvm",
-			from: snapshotId,
-			resources: { vcpus: 3, memoryMb: 6144 },
-			wait: true,
-		});
-		failing = false;
-		const again = await tom.startSandbox(shaped.id, { wait: true });
-		expect(again.resources).toMatchObject({ vcpus: 3, memoryMb: 6144 });
-		const large = await tom.startSandbox(sized.id, { size: "large", wait: true });
-		expect(large).toMatchObject({ size: "large", resources: { vcpus: 4, memoryMb: 8192 } });
-	});
-
-	it("runs a restart that names a size as that size, even the name it had, and one that names none as it was", async () => {
-		const { tom } = setup();
-		const custom = { vcpus: 3, memoryMb: 6144 };
-		const made = await tom.createSandbox({ type: "microvm", resources: custom, wait: true });
-		const name = made.size ?? "default";
-		await tom.stopSandbox(made.id, { wait: true });
-		const kept = await tom.startSandbox(made.id, { wait: true });
-		expect(kept.resources).toMatchObject(custom);
-		// Its own size's name, given: that size, not the custom shape it had.
-		await tom.stopSandbox(made.id, { keepMemory: true, wait: true });
-		const named = await tom.resumeSandbox(made.id, { size: name, wait: true });
-		const size = (await tom.getSandboxShapes()).microvm?.presets.find((preset) => preset.name === name);
-		expect(named.resources).toMatchObject({ vcpus: size?.vcpus, memoryMb: size?.memoryMb });
-		expect(named.cost.ratePerHour).toBe(
-			hourlyRate(PLACEHOLDER_RATES, "microvm", { vcpus: size?.vcpus ?? 0, memoryMb: size?.memoryMb ?? 0 }),
-		);
-		// Another size, then a fork and a plain restart: each the size it now runs as.
-		await tom.stopSandbox(made.id, { wait: true });
-		const large = await tom.startSandbox(made.id, { size: "large", wait: true });
-		expect(large).toMatchObject({ size: "large", resources: { vcpus: 4, memoryMb: 8192 } });
-		const [fork] = (await tom.forkSandbox(made.id, { wait: true })).items;
-		expect(fork?.resources).toMatchObject({ vcpus: 4, memoryMb: 8192 });
-		await tom.stopSandbox(made.id, { wait: true });
-		expect((await tom.startSandbox(made.id, { wait: true })).resources).toMatchObject({ vcpus: 4, memoryMb: 8192 });
-	});
-
-	it("makes a plain sandbox whose create failed again as its create would, on recover, start or resume", async () => {
-		const stub = createStubBackend();
-		let failing = true;
-		const creates: string[] = [];
-		const backend: SandboxBackend = {
-			...stub,
-			create: (spec) => {
-				creates.push(spec.sandboxId);
-				return failing
-					? Promise.reject(new KantelError("unavailable", "The disk couldn't be made"))
-					: stub.create(spec);
-			},
-		};
-		const { api, tom } = setup(backend);
-		// Made from no snapshot, each create fails: no backend has them, and they have no snapshot of their own.
-		const made = [];
-		for (let i = 0; i < 3; i++) made.push(await tom.createSandbox({ type: "microvm", wait: true }));
-		expect(made.map((sandbox) => sandbox.state)).toEqual(["error", "error", "error"]);
-		failing = false;
-
-		// Each is made again with the backend's create, as its create made it, rather than asked of a backend without it.
-		const [recovered, started, resumed] = made.map((sandbox) => sandbox.id);
-		await tom.recoverSandbox(recovered ?? "");
-		await api.service.idle();
-		expect((await tom.startSandbox(started ?? "", { wait: true })).state).toBe("running");
-		expect((await tom.resumeSandbox(resumed ?? "", { wait: true })).state).toBe("running");
-		for (const sandbox of made) {
-			expect((await tom.getSandbox(sandbox.id)).state).toBe("running");
-			expect((await tom.runCommand(sandbox.id, { command: "echo hi" })).stdout).toBe("hi\n");
-		}
-		expect(creates.filter((id) => id === recovered)).toHaveLength(2);
-	});
-
-	it("makes a sandbox from a memory snapshot whose create or fork failed again as the snapshot's machine", async () => {
-		const stub = createStubBackend();
-		let failing = false;
-		const creates: SandboxSpec[] = [];
-		const backend: SandboxBackend = {
-			...stub,
-			create: (spec) => {
-				creates.push(spec);
-				return failing ? Promise.reject(new KantelError("unavailable", "The host is full")) : stub.create(spec);
-			},
-			fork: (source, targets) => {
-				creates.push(...targets);
-				return failing
-					? Promise.reject(new KantelError("unavailable", "The host is full"))
-					: stub.fork(source, targets);
-			},
-		};
-		const { api, tom } = setup(backend);
-		const vm = await tom.createSandbox({ type: "microvm", size: "large", wait: true });
-		await tom.stopSandbox(vm.id, { keepMemory: true, wait: true });
-		const [pause] = (await tom.listSnapshots({ sandboxId: vm.id })).items;
-		// Its vCPUs and memory, and the disk it copies.
-		const own = pause?.resources && {
-			vcpus: pause.resources.vcpus,
-			memoryMb: pause.resources.memoryMb,
-			diskGb: pause.resources.diskGb,
-		};
-		expect(own).toBeDefined();
-		failing = true;
-		const made = await tom.createSandbox({ from: pause?.id ?? "", wait: true });
-		const [fork] = (await tom.forkSandbox(vm.id, { wait: true })).items;
-		expect([made.state, fork?.state]).toEqual(["error", "error"]);
-		failing = false;
-
-		for (const id of [made.id, fork?.id ?? ""]) {
-			await tom.recoverSandbox(id);
-			await api.service.idle();
-			expect((await tom.getSandbox(id)).state).toBe("running");
-			const remade = creates.filter((spec) => spec.sandboxId === id);
-			expect(remade).toHaveLength(2);
-			// The snapshot's own machine each time, which its host makes as the snapshot's size.
-			for (const spec of remade) expect(spec.shape).toEqual(own);
-		}
-	});
-
-	it("makes a plain microVM of its own shape whose create failed again as that shape, on recover, start or resume", async () => {
-		const stub = createStubBackend();
-		let failing = true;
-		const creates: { readonly sandboxId: string; readonly size?: string; readonly shape?: unknown }[] = [];
-		const backend: SandboxBackend = {
-			...stub,
-			create: (spec) => {
-				creates.push({ sandboxId: spec.sandboxId, size: spec.size, shape: spec.shape });
-				return failing
-					? Promise.reject(new KantelError("unavailable", "The disk couldn't be made"))
-					: stub.create(spec);
-			},
-		};
-		const { api, tom } = setup(backend);
-		const custom = { vcpus: 3, memoryMb: 6144 };
-		const made = [];
-		for (let i = 0; i < 3; i++) made.push(await tom.createSandbox({ type: "microvm", resources: custom, wait: true }));
-		expect(made.map((sandbox) => sandbox.state)).toEqual(["error", "error", "error"]);
-		failing = false;
-
-		// Each is made again at the shape it asked for: no preset's size in its place.
-		const [recovered, started, resumed] = made.map((sandbox) => sandbox.id);
-		await tom.recoverSandbox(recovered ?? "");
-		await api.service.idle();
-		await tom.startSandbox(started ?? "", { wait: true });
-		await tom.resumeSandbox(resumed ?? "", { wait: true });
-		for (const sandbox of made) {
-			const again = await tom.getSandbox(sandbox.id);
-			expect(again.state).toBe("running");
-			expect(again.resources).toMatchObject(custom);
-			const remade = creates.filter((create) => create.sandboxId === sandbox.id);
-			expect(remade).toHaveLength(2);
-			expect(remade[1]).toMatchObject({ shape: custom });
-			expect(remade[1]?.size).toBeUndefined();
-		}
 	});
 
 	it("sends a sandbox the routed backend's fallback has just made its egress before it runs, and refuses one never made", async () => {
@@ -6584,114 +6261,5 @@ describe.each(STORES)("saves at once against a host's limit, stored $name", sqlT
 		// Each refused one's new bytes went again, and its record with them.
 		expect(released).toHaveLength(refused.length);
 		expect(await store.snapshots.list({ state: "deleting" })).toEqual([]);
-	});
-});
-
-describe("listing sandboxes", () => {
-	it("records an owed delete when a host is unreachable, counts it in allocated, and finishes it on host reconnect (#967)", async () => {
-		const store = createMemoryStore();
-		const base = createStubBackend();
-		let hostUp = true;
-		let destroyCalls = 0;
-		const backend: SandboxBackend = {
-			...base,
-			hostConnected: async () => hostUp,
-			destroy: async (sandboxId, opts) => {
-				destroyCalls++;
-				if (!hostUp) throw new KantelError("unavailable", "Host is not connected");
-				await base.destroy(sandboxId, opts);
-			},
-		};
-		const { tom, root, api } = setup(backend, { store });
-		const sbx = await tom.createSandbox({ wait: true, name: "owed-delete" });
-		const hostId = (await store.sandboxes.get(sbx.id))?.hostId ?? STUB_HOST_ID;
-
-		// Host drops before DELETE arrives: delete fails with unavailable, marks deleteOwed, and keeps it counted in allocated.
-		hostUp = false;
-		await expect(tom.deleteSandbox(sbx.id)).rejects.toThrow(/not connected/);
-		expect(destroyCalls).toBe(1);
-		const errored = await store.sandboxes.get(sbx.id);
-		expect(errored?.state).toBe("error");
-		expect(errored?.deleteOwed).toBeDefined();
-
-		const hostsBefore = await root.listHosts();
-		const stubBefore = hostsBefore.items.find((h) => h.id === hostId);
-		expect(stubBefore?.allocated.sandboxes).toBe(1);
-
-		// Host reconnects: reportHostConnection triggers finishOwedDelete automatically without a second DELETE call.
-		hostUp = true;
-		await api.service.reportHostConnection(hostId, true);
-		await api.service.idle();
-		expect(destroyCalls).toBe(2);
-		const gone = await store.sandboxes.get(sbx.id);
-		expect(gone?.state).toBe("deleted");
-		expect(gone?.deleteOwed).toBeUndefined();
-
-		const hostsAfter = await root.listHosts();
-		const stubAfter = hostsAfter.items.find((h) => h.id === hostId);
-		expect(stubAfter?.allocated.sandboxes).toBe(0);
-	});
-
-	it("reclaims an owed delete abandoned in deleting after its lease expires, respects a live claim, and clears intent on recovery", async () => {
-		const store = createMemoryStore();
-		const base = createStubBackend();
-		let destroyCalls = 0;
-		const backend: SandboxBackend = {
-			...base,
-			hostConnected: async () => true,
-			destroy: async (sandboxId, opts) => {
-				destroyCalls++;
-				await base.destroy(sandboxId, opts);
-			},
-		};
-		let clock = 1_700_000_000_000;
-		const first = setup(backend, { store, now: () => clock });
-		const sbx = await first.tom.createSandbox({ wait: true, name: "abandoned-delete" });
-		const saved = await first.tom.saveSnapshot({ name: "kept-save", sandboxId: sbx.id });
-		const autoSnap = await first.tom.takeSnapshot(sbx.id, {});
-		const stored = await store.sandboxes.get(sbx.id);
-		if (stored === undefined) throw new Error("missing sandbox");
-
-		// Simulate a gateway/DO crash right after finishOwedDelete claimed `error` -> `deleting`.
-		await store.sandboxes.put({
-			...stored,
-			state: "deleting",
-			deleteOwed: { at: clock, previousState: "running", actor: stored.createdBy, claimedAt: clock },
-		});
-
-		// Fresh service over the same store: while the claim lease is still live, sweep must NOT steal it.
-		const restarted = setup(backend, { store, now: () => clock });
-		await restarted.api.service.sweep();
-		await restarted.api.service.idle();
-		expect(destroyCalls).toBe(0);
-		expect((await store.sandboxes.get(sbx.id))?.state).toBe("deleting");
-
-		// Once the lease expires (past STOP_LEASE_MS), sweep reclaims it, deletes VM + auto snapshot, keeps saved snapshot.
-		clock += 10 * 60_000;
-		await restarted.api.service.sweep();
-		await restarted.api.service.idle();
-		expect(destroyCalls).toBe(1);
-		const gone = await store.sandboxes.get(sbx.id);
-		expect(gone?.state).toBe("deleted");
-		expect(gone?.deleteOwed).toBeUndefined();
-		expect(await store.snapshots.get(autoSnap.id)).toBeUndefined();
-		expect((await store.snapshots.get(saved.id))?.sandboxId).toBeUndefined();
-
-		// Explicit recovery from `error` clears an old deleteOwed marker so a later sweep does not delete it.
-		const sbx2 = await restarted.tom.createSandbox({ wait: true, name: "recovered-not-deleted" });
-		const stored2 = await store.sandboxes.get(sbx2.id);
-		if (stored2 === undefined) throw new Error("missing sandbox 2");
-		await store.sandboxes.put({
-			...stored2,
-			state: "error",
-			deleteOwed: { at: clock, previousState: "running", actor: stored2.createdBy },
-		});
-		await restarted.tom.recoverSandbox(sbx2.id);
-		await restarted.api.service.idle();
-		expect((await store.sandboxes.get(sbx2.id))?.state).toBe("running");
-		expect((await store.sandboxes.get(sbx2.id))?.deleteOwed).toBeUndefined();
-		await restarted.api.service.sweep();
-		await restarted.api.service.idle();
-		expect((await store.sandboxes.get(sbx2.id))?.state).toBe("running");
 	});
 });

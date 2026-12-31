@@ -1,7 +1,7 @@
 /**
  * Boots: a sandbox in `starting` booted by its backend and published as it runs (or in `error`, saying why), and what
- * a start or recovery boots it from and where. The calls that move it to `starting` are the service's, and the moves',
- * upgrades' and recreations'. A boot whose gateway has gone quiet is settled here from what its host has.
+ * a start or recovery boots it from and where. The calls that move it to `starting` are `starts.ts`'s, and the creates',
+ * moves', upgrades' and recreations'. A boot whose gateway has gone quiet is settled here from what its host has.
  */
 import type { computeSchema } from "@kantel/api";
 import { KantelError, placementError, placementReasonOf } from "@kantel/contracts";

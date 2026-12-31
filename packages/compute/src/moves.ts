@@ -3,7 +3,7 @@
  * the settling of a move whose gateway has gone quiet. The backend copies it and starts it there
  * (`SandboxBackend.move`); what its record says meanwhile (`moving`) is written here.
  */
-import type { computeSchema } from "@kantel/api";
+import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { KantelError, placementError } from "@kantel/contracts";
 import type { AccountFence } from "./account-fence.ts";
 import type { Principal } from "./auth.ts";
@@ -16,6 +16,7 @@ import type { EnvironmentSetup, Provisioning } from "./environment-setup.ts";
 import { MOVE_OUTCOME_UNKNOWN, MOVE_UNSUPPORTED, MOVED_ELSEWHERE } from "./evacuations.ts";
 import { HOST_REVOKED_REASON } from "./host-admin.ts";
 import type { HostRegistry } from "./host-registry.ts";
+import type { Idempotency } from "./idempotency.ts";
 import { backendMounts, pendingMounts } from "./mounts-service.ts";
 import { pooled } from "./pools.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
@@ -77,17 +78,19 @@ export interface MovesOptions {
 	>;
 	readonly claims: SandboxClaims;
 	readonly hosts: Pick<HostRegistry, "ensureHosts" | "mayShare" | "poolOfSandbox" | "requireHosts">;
-	readonly access: Pick<SandboxAccess, "settledFor">;
+	readonly access: Pick<SandboxAccess, "sandboxFor" | "settledFor">;
 	readonly fence: Pick<AccountFence, "holdAccount">;
 	readonly egress: Pick<Egress, "backendEgressOf" | "bootEgressFor" | "egressFor">;
 	readonly commands: Pick<Commands, "killCommandsOf" | "reconciledCommands" | "sendPendingKills">;
 	readonly boots: Pick<Boots, "boot">;
 	readonly environmentSetup: EnvironmentSetup;
+	readonly once: Idempotency["once"];
 	/** The sandbox as the API answers it to a caller. */
 	readonly sandboxView: (sandbox: StoredSandbox, principal: Principal) => Promise<computeSchema.Sandbox>;
 }
 
 export interface Moves {
+	readonly handlers: Pick<RouteHandlers<SignedInComputeRoutes, Principal>, "moveSandbox" | "planSandboxMove">;
 	/** `POST /sandboxes/{id}/move`. `from`: an evacuation's move, only off that host. */
 	moveToHost(
 		principal: Principal,
@@ -106,11 +109,11 @@ export interface Moves {
 }
 
 export function createMoves(options: MovesOptions): Moves {
-	const { store, backend, now, claims, sandboxView } = options;
+	const { store, backend, now, claims, once, sandboxView } = options;
 	const { keepGoing, track } = options.work;
 	const { droppedMemory, later, mustGetSandbox, patchSandbox, transition, withState } = options.records;
 	const { ensureHosts, mayShare, poolOfSandbox, requireHosts } = options.hosts;
-	const { settledFor } = options.access;
+	const { sandboxFor, settledFor } = options.access;
 	const { holdAccount } = options.fence;
 	const { backendEgressOf, bootEgressFor, egressFor } = options.egress;
 	const { killCommandsOf, reconciledCommands, sendPendingKills } = options.commands;
@@ -708,5 +711,19 @@ export function createMoves(options: MovesOptions): Moves {
 		}
 	}
 
-	return { moveToHost, planMoveOf, settleStuckMove, moveNote };
+	const handlers: Moves["handlers"] = {
+		planSandboxMove: async (principal, { params }) => {
+			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "sandboxes:write");
+			return planMoveOf(principal, role, sandbox.id);
+		},
+
+		moveSandbox: async (principal, { params, body, idempotencyKey }) => {
+			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "sandboxes:write");
+			return once(principal, "moveSandbox", { params, body, idempotencyKey }, async () =>
+				sandboxView(await moveToHost(principal, role, sandbox.id, body), principal),
+			);
+		},
+	};
+
+	return { handlers, moveToHost, planMoveOf, settleStuckMove, moveNote };
 }
