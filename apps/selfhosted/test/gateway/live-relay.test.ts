@@ -1,10 +1,12 @@
 // The live relay (live-relay.ts): its notices, and two gateways' relays over one Postgres (KANTEL_TEST_POSTGRES_URL,
 // skipped without one), each hearing the other's changes and not its own, apart from another schema's, and telling its
-// watchers to read again once its listening connection comes back.
+// watchers to read again once its listening connection comes back. What a relay does about a notice that never came runs
+// over a bus in this process that can lose them.
+import { EventEmitter } from "node:events";
 import type { SandboxChange } from "@kantel/compute";
 import pg from "pg";
-import { afterAll, afterEach, describe, expect, test } from "vitest";
-import { liveChannel, noticeOf, postgresLiveRelay } from "../../src/gateway/live-relay.ts";
+import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { BEAT_MS, liveChannel, noticeOf, postgresLiveRelay } from "../../src/gateway/live-relay.ts";
 
 const databaseUrl = process.env.KANTEL_TEST_POSTGRES_URL ?? "";
 
@@ -21,6 +23,8 @@ describe("notices", () => {
 		expect(noticeOf(JSON.stringify({ origin: "a", change }))).toEqual({ origin: "a", change });
 		const { previousState: _gone, ...made } = change;
 		expect(noticeOf(JSON.stringify({ origin: "a", change: made }))).toEqual({ origin: "a", change: made });
+		expect(noticeOf(JSON.stringify({ origin: "a", seq: 2, change }))).toEqual({ origin: "a", seq: 2, change });
+		expect(noticeOf(JSON.stringify({ origin: "a", seq: 2 }))).toEqual({ origin: "a", seq: 2 });
 		for (const payload of [
 			undefined,
 			"",
@@ -31,6 +35,7 @@ describe("notices", () => {
 			JSON.stringify({ origin: "a", change: { ...change, at: "5" } }),
 			JSON.stringify({ origin: "a", change: { ...change, sandboxId: 1 } }),
 			JSON.stringify({ origin: "a", change: { ...change, previousState: 1 } }),
+			JSON.stringify({ origin: "a", seq: "1", change }),
 		]) {
 			expect(noticeOf(payload)).toBeUndefined();
 		}
@@ -40,6 +45,153 @@ describe("notices", () => {
 		expect(liveChannel("kantel")).toMatch(/^kantel_live_[0-9a-f]{16}$/);
 		expect(liveChannel("kantel")).toBe(liveChannel("kantel"));
 		expect(liveChannel("kantel")).not.toBe(liveChannel("other"));
+	});
+});
+
+describe("a notice that never came", () => {
+	const stops: (() => Promise<void> | void)[] = [];
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(async () => {
+		for (const stop of stops.splice(0)) await stop();
+		vi.useRealTimers();
+	});
+
+	const beats = (count: number) => vi.advanceTimersByTimeAsync(BEAT_MS * count);
+	/** What was sent arrives, with no beat. */
+	const arrives = () => vi.advanceTimersByTimeAsync(10);
+
+	/** Postgres's channel, as far as a relay sees it: each notice goes to every connection that listens and isn't cut. */
+	class Bus {
+		readonly listening = new Set<Connection>();
+		/** Refuses what is sent, as Postgres does one too large, or while it can't be reached. */
+		refuses = false;
+		/** What each statement sent. */
+		readonly statements: string[][] = [];
+		notify(channel: string, payloads: readonly string[]) {
+			this.statements.push([...payloads]);
+			if (this.refuses) throw new Error("payload string too long");
+			for (const connection of this.listening) {
+				if (connection.cut) continue;
+				for (const payload of payloads) connection.emit("notification", { channel, payload });
+			}
+		}
+	}
+
+	class Connection extends EventEmitter {
+		/** Nothing arrives over it, and nobody was told: a network that drops what it is given. */
+		cut = false;
+		readonly #bus: Bus;
+		constructor(bus: Bus) {
+			super();
+			this.#bus = bus;
+		}
+		async connect() {}
+		async query() {
+			this.#bus.listening.add(this);
+		}
+		async end() {
+			this.#bus.listening.delete(this);
+		}
+	}
+
+	const relay = (bus: Bus) => {
+		const received: string[] = [];
+		const connections: Connection[] = [];
+		const seen = { resyncs: 0 };
+		const made = postgresLiveRelay({
+			schema: "kantel",
+			query: async (_text, [channel, payloads]) => bus.notify(channel as string, payloads as string[]),
+			connect: () => {
+				const connection = new Connection(bus);
+				connections.push(connection);
+				return connection as unknown as pg.Client;
+			},
+			log: () => {},
+		});
+		made.start(
+			(taken) => received.push(taken.sandboxId),
+			() => {
+				seen.resyncs += 1;
+			},
+		);
+		stops.push(() => made.stop());
+		const send = (sandboxId: string) => made.send({ ...change, sandboxId });
+		return { send, received, connections, seen, stop: () => made.stop() };
+	};
+
+	/** Two gateways that have heard each other, `one` having told its watchers of nothing but its first LISTEN. */
+	const two = async () => {
+		const bus = new Bus();
+		const one = relay(bus);
+		const other = relay(bus);
+		await beats(2);
+		expect(one.seen.resyncs).toBe(1);
+		return { bus, one, other };
+	};
+
+	test("is nothing while all arrive: one resync, for the first LISTEN", async () => {
+		const { bus, one, other } = await two();
+		for (let at = 0; at < 50; at++) other.send(`sbx_${at}`);
+		await beats(5);
+		expect(one.received).toEqual(Array.from({ length: 50 }, (_, at) => `sbx_${at}`));
+		expect(one.seen.resyncs).toBe(1);
+		// Those made while one is sent go together, not a statement each.
+		expect(Math.max(...bus.statements.map((payloads) => payloads.length))).toBe(49);
+	});
+
+	test("was refused: the next change shows it, and with none, the next beat", async () => {
+		const { bus, one, other } = await two();
+		bus.refuses = true;
+		other.send("sbx_lost");
+		await arrives();
+		bus.refuses = false;
+		other.send("sbx_next");
+		await arrives();
+		expect(one.received).toEqual(["sbx_next"]);
+		expect(one.seen.resyncs).toBe(2);
+
+		bus.refuses = true;
+		other.send("sbx_lost");
+		await arrives();
+		bus.refuses = false;
+		await beats(5);
+		expect(one.received).toEqual(["sbx_next"]);
+		expect(one.seen.resyncs).toBe(3);
+	});
+
+	test("was made while the listener was cut without a word: it listens again, and says so", async () => {
+		const { one, other } = await two();
+		(one.connections[0] as Connection).cut = true;
+		other.send("sbx_lost");
+		await beats(3);
+		expect(one.connections).toHaveLength(2);
+		// As it listened again, and as the other's number showed one had been missed.
+		expect(one.seen.resyncs).toBe(3);
+		other.send("sbx_next");
+		await arrives();
+		expect(one.received).toEqual(["sbx_next"]);
+	});
+
+	test("may have been made by a gateway that went without a word", async () => {
+		const { one, other } = await two();
+		other.send("sbx_1");
+		await other.stop();
+		await beats(2);
+		expect(one.seen.resyncs).toBe(1);
+		await beats(10);
+		expect(one.seen.resyncs).toBe(2);
+	});
+
+	test("isn't looked for from a gateway of before the numbers", async () => {
+		const { bus, one } = await two();
+		bus.notify(liveChannel("kantel"), [
+			JSON.stringify({ origin: "older", change: { ...change, sandboxId: "sbx_old" } }),
+		]);
+		await beats(5);
+		expect(one.received).toEqual(["sbx_old"]);
+		expect(one.seen.resyncs).toBe(1);
 	});
 });
 
@@ -140,13 +292,14 @@ describe.skipIf(databaseUrl === "")("relays over Postgres", () => {
 		const one = relay(schema, clients);
 		const two = relay(schema);
 		await listening(one, two);
-		// Its first LISTEN says so too, though nobody watched yet.
-		expect(one.resyncs).toBe(1);
+		// Its first LISTEN says so too, though nobody watched yet, and so may the first notice it hears, one of several.
+		const before = one.resyncs;
+		expect(before).toBeGreaterThanOrEqual(1);
 
 		// The database ends the listening connection, as a restart or failover would.
 		const listener = clients[0] as pg.Client & { processID?: number };
 		await pool.query("SELECT pg_terminate_backend($1)", [listener.processID]);
-		await until(() => one.resyncs === 2, "the resync");
+		await until(() => one.resyncs > before, "the resync");
 		await listening(one, two);
 		two.relay.send(change);
 		await until(() => one.received.length === 1, "a change after the drop");
@@ -161,7 +314,7 @@ describe.skipIf(databaseUrl === "")("relays over Postgres", () => {
 		const two = relay(schema);
 		await listening(one, two);
 		expect(clients.length).toBe(3);
-		expect(one.resyncs).toBe(1);
+		expect(one.resyncs).toBeGreaterThanOrEqual(1);
 	});
 
 	test("send nothing and stop listening once stopped", async () => {
