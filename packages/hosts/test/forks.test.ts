@@ -74,6 +74,16 @@ describe("a live fork of several", () => {
 		);
 	});
 
+	it("numbers each by its own egress revision, which its stop then names", async () => {
+		const { root, host, id } = await setup([HOST_FEATURES.liveForks]);
+		const { items } = await root.forkSandbox(id, { count: 1, wait: true });
+		const sent = (method: string) => host.calls.filter((call) => call.method === method).at(-1)?.params;
+		const { revision } = sent("sandbox.fork") ?? {};
+		expect(revision).toEqual(expect.any(Number));
+		await root.stopSandbox(items[0]?.id ?? "", { wait: true });
+		expect(sent("sandbox.stop")).toMatchObject({ sandboxId: items[0]?.id, revision });
+	});
+
 	it("makes one at a time on a host that may drop one's snapshot for another's", async () => {
 		const { root, id, making } = await setup([]);
 		const { items } = await root.forkSandbox(id, { count: 3, wait: true });

@@ -63,6 +63,8 @@ export interface CreateSandboxInput {
 	readonly env?: { readonly [key: string]: string };
 	readonly sshAuthorizedKeys?: readonly string[];
 	readonly egress?: HostEgress;
+	/** Orders it against a stop of what had its ID before, still on its way (`HostMethods.stop`). */
+	readonly revision?: number;
 	readonly gitSigning?: HostGitSigning;
 	readonly signingVersion?: number;
 	/** Only these hosts may take it (the control plane's eligible hosts: online, not draining, labelled). */
@@ -173,6 +175,8 @@ export interface Placing {
 			/** The caller's attempt at making it, as a create's (`CreateSandboxInput.attempt`). */
 			readonly attempt?: number;
 			readonly egress?: HostEgress;
+			/** Orders it as its egress's revision does, and the egress its host gives it of its source's where it names none. */
+			readonly revision?: number;
 			readonly gitSigning?: HostGitSigning;
 			readonly clearGitSigning?: boolean;
 			readonly signingVersion?: number;
@@ -749,6 +753,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 						...(input.env === undefined ? {} : { env: input.env }),
 						...(input.sshAuthorizedKeys === undefined ? {} : { sshAuthorizedKeys: input.sshAuthorizedKeys }),
 						...(input.egress === undefined ? {} : { egress: input.egress }),
+						...(input.revision === undefined ? {} : { revision: input.revision }),
 						...(input.gitSigning === undefined || tier !== "microvm" ? {} : { gitSigning: input.gitSigning }),
 						...(input.signingVersion === undefined || tier !== "microvm"
 							? {}
@@ -826,6 +831,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 						admission: placement.admission,
 						snapshotId: shortId("snap"),
 						...(input.egress === undefined ? {} : { egress: input.egress }),
+						...(input.revision === undefined ? {} : { revision: input.revision }),
 						...(source.tier !== "microvm"
 							? {}
 							: {

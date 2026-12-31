@@ -84,6 +84,18 @@ describe("a stop while its host is away", () => {
 		expect(back.calls.filter((call) => call.method === "sandbox.stop")).toHaveLength(1);
 	});
 
+	it("names the revision it was begun at, which the sandbox's next boot is past", async () => {
+		const { api, root, host, sandbox } = await setup();
+		const sent = (method: string) => host.calls.filter((call) => call.method === method).at(-1)?.params;
+		for (const keepMemory of [false, true]) {
+			const begun = (await api.store.sandboxes.get(sandbox.id))?.egressRevision;
+			await root.stopSandbox(sandbox.id, { keepMemory, wait: true });
+			expect(sent("sandbox.stop")).toMatchObject({ memory: keepMemory, revision: begun });
+			await root.resumeSandbox(sandbox.id, { wait: true });
+			expect(sent("sandbox.resume")?.revision).toBeGreaterThan(begun ?? Number.POSITIVE_INFINITY);
+		}
+	});
+
 	it("is sent again when the host's connection goes while it waits for the answer", async () => {
 		const { api, root, service, hostId, host, sandbox } = await setup();
 		host.hold = (method) => (method === "sandbox.stop" ? never() : undefined);

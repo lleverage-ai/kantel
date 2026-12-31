@@ -395,6 +395,8 @@ export interface SandboxSpec {
 	readonly snapshotCopies?: SnapshotCopies;
 	/** The account's egress proxy settings when they're on; a backend that can't enforce them ignores them. */
 	readonly egress?: BackendEgress;
+	/** The sandbox's `egressRevision` as this was read, which orders it even with no `egress` (`BootOptions.egressRevision`). */
+	readonly egressRevision?: number;
 	/** Public metadata for the sandbox's host-side Git signing key; private material stays on the host via `signing.fetch`. */
 	readonly gitSigning?: BackendGitSigning;
 	/** On a fork: explicitly clear any signing config inherited from the source when the fork has none. */
@@ -1254,11 +1256,12 @@ export interface SandboxBackend {
 	 * Saves the disk as a snapshot and lets the machine go, or with `keepMemory` pauses it, keeping its memory too
 	 * (`not_supported` where the type can't pause). Answers the disk snapshot taken. With `waitForHost`, a stop whose
 	 * machine's host is away (not connected, or gone while it waited) waits a while for it to be back and is sent again,
-	 * rather than failing `unavailable` at once.
+	 * rather than failing `unavailable` at once. `egressRevision` is the sandbox's as the stop was begun: each boot has a
+	 * later one, so a backend that orders them refuses (`conflict`) a stop that comes after the run it was for.
 	 */
 	stop(
 		sandboxId: string,
-		options: { readonly keepMemory: boolean; readonly waitForHost?: boolean },
+		options: { readonly keepMemory: boolean; readonly waitForHost?: boolean; readonly egressRevision?: number },
 	): Promise<TakenSnapshot>;
 	/** Carries a paused sandbox on from its memory, or boots a stopped one from `fromSnapshot`. */
 	resume(sandboxId: string, options: BootOptions): Promise<Placement>;

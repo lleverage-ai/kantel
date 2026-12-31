@@ -324,6 +324,7 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 				...(input.owner === undefined ? {} : { owner: input.owner }),
 				...(input.env === undefined ? {} : { env: input.env }),
 				...(input.egress === undefined ? {} : { egress: input.egress }),
+				...(input.revision === undefined ? {} : { revision: input.revision }),
 				...(input.gitSigning === undefined ? {} : { gitSigning: input.gitSigning }),
 				...(input.signingVersion === undefined ? {} : { signingVersion: input.signingVersion }),
 			});
