@@ -55,8 +55,8 @@ export interface FilesSource {
 	read(id: string, path: string, range: FileRange): Promise<FilePart>;
 	/** The largest file `read` gives: a snapshot's source has one, a sandbox's reads a file of any size in parts. */
 	readonly maxFileBytes?: number;
-	/** A link the browser downloads a file from as it is, of any size. Absent: Download reads it in parts. */
-	downloadLink?(id: string, path: string): Promise<string>;
+	/** A link the browser downloads a file from as it is, of any size. Absent, or undefined: Download reads it in parts. */
+	downloadLink?(id: string, path: string): Promise<string | undefined>;
 }
 
 /** Where a file browser may go, and where it starts. Paths are from the filesystem's root, with no leading slash. */
@@ -555,7 +555,7 @@ function readingOf(bytes: Uint8Array, size: number): Reading {
  */
 export async function readWhole(source: Pick<FilesSource, "read">, id: string, path: string): Promise<Uint8Array> {
 	const { bytes: first, size } = await source.read(id, path, { offset: 0, length: DOWNLOAD_PART_BYTES });
-	if (size > DOWNLOAD_MAX_BYTES) throw new Error(`At ${bytesText(size)}, it's too big to download here.`);
+	if (size > DOWNLOAD_MAX_BYTES) throw new FileTooLargeError(size);
 	if (first.byteLength >= size) return first;
 	const whole = new Uint8Array(size);
 	whole.set(first);
@@ -612,23 +612,26 @@ function FileView({
 	onClose: () => void;
 }) {
 	const { reading, more, retry } = useFileReading(source, snapshotId, entry);
-	const [downloading, setDownloading] = useState<"idle" | "busy" | Error>("idle");
+	// `too-big`: asked for, it has no link, and is too big to read in parts.
+	const [downloading, setDownloading] = useState<"idle" | "busy" | "too-big" | Error>("idle");
 	const size = entry.sizeBytes ?? (reading.status === "text" || reading.status === "none" ? reading.size : undefined);
-	const download = () => {
+	const tooLong = size !== undefined && size > (source.maxFileBytes ?? DOWNLOAD_MAX_BYTES);
+	const download = async () => {
 		setDownloading("busy");
-		const saved =
-			source.downloadLink === undefined
-				? readWhole(source, snapshotId, entry.path).then((bytes) => saveBytes(bytes, entry.name))
-				: source.downloadLink(snapshotId, entry.path).then((link) => save(link, entry.name));
-		saved.then(
-			() => setDownloading("idle"),
-			(error: unknown) =>
-				setDownloading(error instanceof Error ? error : new Error("Kantel couldn't download this file.")),
-		);
+		try {
+			const link = await source.downloadLink?.(snapshotId, entry.path);
+			if (link !== undefined) save(link, entry.name);
+			else if (tooLong) throw new FileTooLargeError(size);
+			else saveBytes(await readWhole(source, snapshotId, entry.path), entry.name);
+			setDownloading("idle");
+		} catch (error) {
+			if (error instanceof FileTooLargeError) setDownloading("too-big");
+			else setDownloading(error instanceof Error ? error : new Error("Kantel couldn't download this file."));
+		}
 	};
 	const body: FilePreviewBody =
 		downloading instanceof Error
-			? { status: "error", message: downloading.message, onRetry: () => setDownloading("idle") }
+			? { status: "error", message: downloading.message, onRetry: () => void download() }
 			: reading.status === "loading"
 				? { status: "loading" }
 				: reading.status === "error" && reading.error instanceof FilesRefusedError
@@ -652,9 +655,8 @@ function FileView({
 										: { moreFailed: messageOf(reading.failed, "Kantel couldn't read more.") }),
 								};
 	const tooBig =
-		source.downloadLink === undefined &&
-		((size !== undefined && size > (source.maxFileBytes ?? DOWNLOAD_MAX_BYTES)) ||
-			(reading.status === "none" && reading.tooLarge === true));
+		downloading === "too-big" ||
+		(source.downloadLink === undefined && (tooLong || (reading.status === "none" && reading.tooLarge === true)));
 	return (
 		<FilePreview
 			name={entry.name}
@@ -662,7 +664,7 @@ function FileView({
 			{...(size === undefined ? {} : { size })}
 			body={body}
 			{...(!tooBig
-				? { onDownload: download, downloading: downloading === "busy" }
+				? { onDownload: () => void download(), downloading: downloading === "busy" }
 				: source.maxFileBytes === undefined
 					? {
 							note: (

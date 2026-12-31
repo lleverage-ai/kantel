@@ -14,7 +14,8 @@ import { useMemo, useState } from "react";
 import { Button } from "../primitives/button.tsx";
 import { bytesText, plural } from "../primitives/format.ts";
 import { PlusIcon } from "../primitives/icons.tsx";
-import { DownloadIcon } from "../primitives/lucide.tsx";
+import { DownloadIcon, EllipsisIcon } from "../primitives/lucide.tsx";
+import { Menu, type MenuEntry } from "../primitives/menu.tsx";
 import { EmptyState, Notice } from "../primitives/surface.tsx";
 import { HOST_NEEDS, type Host, type HostingMode, type HostsSource, type Pool } from "./compute-model.ts";
 import type { HostsRead } from "./console-access.ts";
@@ -202,32 +203,51 @@ export function HostsPage(props: HostsPageProps) {
 		onDelete: () => setDialog({ kind: "delete", pool: pool.id }),
 	});
 	const openAdd = () => setDialog({ kind: "add" });
+	const newPool = () => setDialog({ kind: "new" });
+	const makesPools = source.pools !== undefined && pools !== undefined;
+	const rest: MenuEntry[] = [
+		...(updates === undefined
+			? []
+			: [
+					{
+						kind: "item" as const,
+						id: "updates",
+						label: updates.checking ? "Checking for updates" : "Check for updates",
+						disabled: updates.checking,
+						onSelect: () => void updates.run(),
+					},
+				]),
+		...(makesPools ? [{ kind: "item" as const, id: "pool", label: "New pool", onSelect: newPool }] : []),
+	];
 
 	return (
 		<div className={computePage}>
 			{/* The title and Add on one line, on a phone too, as Sandboxes has them. */}
 			<header className="kt-page-header flex min-h-(--kt-page-header-height) min-w-0 items-center justify-between gap-4 border-b border-border pb-3">
 				<h1 className={`kt-page-header-title m-0 flex-none font-strong leading-tight text-fg text-heading`}>Hosts</h1>
-				{/* The buttons wrap under one another before the title is cut short. */}
-				<div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-					{updates === undefined ? null : (
+				<div className="flex flex-none items-center gap-2">
+					{updates === undefined || narrow ? null : (
 						<Button
 							size="md"
 							icon={<DownloadIcon size="sm" />}
 							busy={updates.checking}
 							onClick={() => void updates.run()}
 						>
-							{narrow ? "Updates" : "Check for updates"}
+							Check for updates
 						</Button>
 					)}
-					{source.pools === undefined || pools === undefined ? null : (
-						<Button size="md" onClick={() => setDialog({ kind: "new" })}>
+					{!makesPools || narrow ? null : (
+						<Button size="md" onClick={newPool}>
 							New pool
 						</Button>
 					)}
 					<Button variant="primary" size="md" icon={<PlusIcon size="sm" />} onClick={openAdd}>
 						{narrow ? "Add" : "Add host"}
 					</Button>
+					{/* On a phone the rest are in a menu, as a sandbox's page has them. */}
+					{narrow && rest.length > 0 ? (
+						<Menu label="More for hosts" icon={<EllipsisIcon />} entries={rest} align="end" size="sm" />
+					) : null}
 				</div>
 			</header>
 			{owner === undefined ? null : (

@@ -181,6 +181,28 @@ export const FileLarge: Story = () => <Log />;
 /** A large file whose next part can't be read: press Load more for why, and Try again. */
 export const FileMoreFailed: Story = () => <Log refuses />;
 
+/** A file whose download fails the first time: press Download for why, and Try again, which reads it, with no link. */
+export const FileDownloadFailed: Story = () => {
+	const [source] = useState(() => {
+		const { snapshots } = createComputeFixtures();
+		let refusing = true;
+		return {
+			...snapshots,
+			downloadLink: async () => {
+				if (!refusing) return undefined;
+				refusing = false;
+				throw new Error("The gateway didn't answer.");
+			},
+		};
+	});
+	const [at, setAt] = useState<FilesAt>({ path: "home/user/app", file: "package.json" });
+	return (
+		<div className={computePage}>
+			<SnapshotFiles source={source} snapshotId="ssn_dev_stack_warm" at={at} now={FIXTURE_NOW} onNavigate={setAt} />
+		</div>
+	);
+};
+
 /** A file over what a snapshot gives: why there's no Download. */
 export const FileTooBig: Story = () => <Browser initial={{ path: "var", file: "backup.tar.gz" }} />;
 

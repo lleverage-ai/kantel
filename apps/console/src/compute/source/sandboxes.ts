@@ -143,8 +143,27 @@ async function openSsh(
 	};
 }
 
-/** `fileLinks`: the deployment answers signed file URLs, which come with mounts. */
-export function sandboxesSource(context: Context, fileLinks: boolean): SandboxesSource {
+/**
+ * A link to download a sandbox's file from, or undefined where there are none: its host can't stream files
+ * (`not_supported`), or the gateway is from before the route, or before it answered with mounts off. Only its path, so
+ * it's asked of the gateway this page is on: the URL's own origin is the deployment's public address, which this browser
+ * may not reach. It's followed at once, so it needn't last. The page can't see a download fail, so whether the link
+ * opens is asked first: one that doesn't has the file read in parts, which says why.
+ */
+async function fileLink(api: KantelClient, id: string, path: string): Promise<string | undefined> {
+	try {
+		const link = new URL((await api.createDownloadUrl(id, { path: absolute(path), ttlSeconds: 60 })).url).pathname;
+		const { ok, status } = await fetch(link, { method: "HEAD" });
+		if (status === 429) throw new Error("Too many files are being downloaded at once. Try again in a moment.");
+		return ok ? link : undefined;
+	} catch (error) {
+		// Not there for another reason (the sandbox has gone): reading it in parts says so.
+		if (isCode(error, "not_supported") || (error instanceof KantelApiError && error.status === 404)) return undefined;
+		throw error;
+	}
+}
+
+export function sandboxesSource(context: Context): SandboxesSource {
 	const { api } = context;
 	const view = (sandbox: Sandbox) => sandboxOf(sandbox, context);
 	return {
@@ -269,14 +288,7 @@ export function sandboxesSource(context: Context, fileLinks: boolean): Sandboxes
 		files: {
 			list: (id, path) => folderPages(path, (query) => api.listFiles(id, query)),
 			read: (id, path, range) => refusing(() => readSandboxFile(context, id, path, range)),
-			...(fileLinks
-				? {
-						// Its path alone, so it's asked of the gateway this page is on: the URL's own origin is the deployment's
-						// public address, which this browser may not reach. It's followed at once, so it needn't last.
-						downloadLink: async (id: string, path: string) =>
-							new URL((await api.createDownloadUrl(id, { path: absolute(path), ttlSeconds: 60 })).url).pathname,
-					}
-				: {}),
+			downloadLink: (id, path) => fileLink(api, id, path),
 		},
 	};
 }
