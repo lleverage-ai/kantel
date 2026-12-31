@@ -29,6 +29,7 @@ import {
 	type StoredBlob,
 } from "./mounts.ts";
 import { type Sealer, sealedAt } from "./secrets.ts";
+import { isServedBy } from "./serving-host.ts";
 import {
 	type Collection,
 	type ComputeStore,
@@ -382,21 +383,6 @@ export function createMounts(deps: MountsDeps) {
 		if (role === undefined) throw new KantelError("not_found", "No such bucket source");
 		requireScope(principal, scope, role);
 		return source;
-	}
-
-	/**
-	 * A host may hear of a sandbox when it is on it, or, while it starts, when the backend's scheduler placed it there:
-	 * the placement is recorded before the host is asked to boot it, so the host can fetch its mounts' sources during
-	 * the boot, and no other host can, whoever's it is.
-	 */
-	async function hostMayServe(hostId: string, sandbox: StoredSandbox | undefined): Promise<boolean> {
-		if (sandbox === undefined || sandbox.state === "deleted") return false;
-		if (sandbox.state === "starting" && backend.placedOn !== undefined) {
-			// Its stored host may be the one it ran on before a stop: the placement is where it is going now.
-			const placed = await backend.placedOn(sandbox.id).catch(() => undefined);
-			return placed !== undefined && placed === hostId;
-		}
-		return sandbox.hostId !== undefined && sandbox.hostId === hostId;
 	}
 
 	const claimed = (record: { readonly deleting?: DeleteClaim }) =>
@@ -990,7 +976,7 @@ export function createMounts(deps: MountsDeps) {
 
 		async bundleForHost(hostId: string, sandboxId: string, digest: string): Promise<StoredBlob | undefined> {
 			const sandbox = await store.sandboxes.get(sandboxId);
-			if (!(await hostMayServe(hostId, sandbox)) || sandbox === undefined) return undefined;
+			if (sandbox === undefined || !(await isServedBy(backend, hostId, sandbox))) return undefined;
 			if (!mountsOfSource(sandbox, bundleMatches(digest))) return undefined;
 			const bundle = await store.bundles.get(bundleKey(sandbox.accountId, digest));
 			if (bundle === undefined) return undefined;
@@ -1005,7 +991,7 @@ export function createMounts(deps: MountsDeps) {
 			bucketSourceId: string,
 		): Promise<ResolvedBucketSource | undefined> {
 			const sandbox = await store.sandboxes.get(sandboxId);
-			if (!(await hostMayServe(hostId, sandbox)) || sandbox === undefined) return undefined;
+			if (sandbox === undefined || !(await isServedBy(backend, hostId, sandbox))) return undefined;
 			if (!mountsOfSource(sandbox, bucketMatches(bucketSourceId))) return undefined;
 			const source = await store.bucketSources.get(bucketSourceId);
 			if (source === undefined || source.accountId !== sandbox.accountId) return undefined;

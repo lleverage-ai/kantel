@@ -50,6 +50,7 @@ import { encodeNewestCursor, parseNewestCursor } from "./paging.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import { type SealedValue, type Sealer, sameSealedValue } from "./secrets.ts";
+import { isServedBy } from "./serving-host.ts";
 import {
 	type ComputeStore,
 	type ProvisionWork,
@@ -1122,7 +1123,7 @@ export function createEnvironments(options: EnvironmentsOptions): Environments {
 
 		async sandboxEnv(hostId, sandboxId) {
 			const sandbox = await store.sandboxes.get(sandboxId);
-			if (sandbox === undefined || sandbox.state === "deleted" || sandbox.hostId !== hostId) return undefined;
+			if (sandbox === undefined || !(await isServedBy(backend, hostId, sandbox))) return undefined;
 			return { env: { ...sandbox.env } };
 		},
 	};
