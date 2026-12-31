@@ -99,16 +99,20 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 				egress: backendEgressOf(resolved),
 				sent: { egressRevision: starting.egressRevision, ...sentSigningOf(resolved) },
 			};
-			if (!endsPorts || starting.ports.length === 0) return { starting, ...prepared };
+			if (!endsPorts) return { starting, ...prepared };
+			// Those it has by now, one exposed meanwhile included; with none, nothing is written.
+			const ours = (latest: StoredSandbox) => latest.state === "starting" && latest.lifecycle === starting.lifecycle;
 			const ended = await transition(
 				starting.id,
 				"starting",
 				(latest) => ({ ...latest, ports: [] }),
-				(latest) => latest.lifecycle === starting.lifecycle,
+				(latest) => ours(latest) && latest.ports.length > 0,
 				undefined,
 				starting,
 			);
-			if ("lost" in ended) throw new KantelError("conflict", `The sandbox is ${ended.lost.state}`);
+			if ("lost" in ended && !ours(ended.lost)) {
+				throw new KantelError("conflict", `The sandbox is ${ended.lost.state}`);
+			}
 			// Otherwise as this call moved it: its egress revision is the one `egress` was read for.
 			return { starting: { ...starting, ports: [] }, ...prepared };
 		} catch (error) {

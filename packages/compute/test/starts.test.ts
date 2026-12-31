@@ -433,6 +433,23 @@ describe("a start whose preparation fails", () => {
 		expect(now?.ports).toEqual([]);
 	});
 
+	it("ends a port that lands as a recovery of one with none is prepared", async () => {
+		const { store, hook } = preparing();
+		const { api, tom } = setup(createStubBackend(), { store });
+		const { id } = await make(tom);
+		await tom.exposePort(id, { port: 3000 });
+		const ports = (await store.sandboxes.get(id))?.ports ?? [];
+		expect(ports).toHaveLength(1);
+		await store.sandboxes.update(id, (current) => ({ ...current, ports: [] }));
+		hook.reading = async () => {
+			hook.reading = undefined;
+			await store.sandboxes.update(id, (current) => ({ ...current, ports }));
+		};
+		await tom.recoverSandbox(id);
+		await api.service.idle();
+		expect(await store.sandboxes.get(id)).toMatchObject({ state: "running", ports: [] });
+	});
+
 	it("leaves one deleted meanwhile deleted", async () => {
 		const { store, hook } = preparing();
 		const { tom } = setup(createStubBackend(), { store });
@@ -452,16 +469,17 @@ describe("a start whose preparation fails", () => {
 	});
 
 	it.each([
-		["deleted", { state: "deleted" }],
-		["stopped", { state: "stopping" }],
-		["started again", { state: "starting" }],
-	] as const)("boots nothing where one with ports is %s as its recovery is prepared", async (_what, moved) => {
+		["deleted", { state: "deleted" }, 1],
+		["stopped", { state: "stopping" }, 1],
+		["started again", { state: "starting" }, 1],
+		["deleted, with no ports,", { state: "deleted" }, 0],
+	] as const)("boots nothing where one is %s as its recovery is prepared", async (_what, moved, ports) => {
 		const { store, hook } = preparing();
 		const backend = createStubBackend();
 		const recover = vi.spyOn(backend, "recover");
 		const { api, tom } = setup(backend, { store });
 		const { id } = await make(tom);
-		await tom.exposePort(id, { port: 3000 });
+		if (ports > 0) await tom.exposePort(id, { port: 3000 });
 		let left: StoredSandbox | undefined;
 		hook.reading = async () => {
 			hook.reading = undefined;
@@ -478,7 +496,7 @@ describe("a start whose preparation fails", () => {
 		await api.service.idle();
 		expect(recover).not.toHaveBeenCalled();
 		// As whoever moved it left it.
-		expect(left?.ports).toHaveLength(1);
+		expect(left?.ports).toHaveLength(ports);
 		expect(await store.sandboxes.get(id)).toEqual(left);
 	});
 
