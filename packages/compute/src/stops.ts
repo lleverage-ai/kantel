@@ -3,6 +3,7 @@ import type { AccountFence } from "./account-fence.ts";
 import type { Principal } from "./auth.ts";
 import { leftByStop, type SandboxBackend, type TakenSnapshot } from "./backend.ts";
 import type { SandboxClaims } from "./claims.ts";
+import type { CommandHead } from "./command-output.ts";
 import type { Commands } from "./commands.ts";
 import type { Events } from "./events.ts";
 import type { Failures } from "./failures.ts";
@@ -14,7 +15,7 @@ import { pausedMemoryGone, type SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import { madeOnOf, type Snapshots } from "./snapshots.ts";
 import { failedStopOutcome, type StopAsked, type StopDone, type StopFailed, stopOutcome } from "./stop-outcomes.ts";
-import type { ComputeStore, StoredCommand, StoredSandbox, StoredSnapshot } from "./store.ts";
+import type { ComputeStore, StoredSandbox, StoredSnapshot } from "./store.ts";
 import { randomId } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
@@ -26,7 +27,7 @@ export interface StopsOptions {
 	readonly records: Pick<SandboxRecords, "droppedMemory" | "transition" | "withState">;
 	readonly claims: Pick<SandboxClaims, "keep" | "stale">;
 	readonly failures: Failures;
-	readonly commands: Pick<Commands, "killCommandsOf" | "reconciledCommands" | "unendedCommands">;
+	readonly commands: Pick<Commands, "killCommandsOf" | "reconciledCommands">;
 	readonly snapshots: Pick<Snapshots, "poolOfTaken">;
 	readonly snapshotBytes: Pick<SnapshotBytes, "forgetSnapshot" | "releaseRef">;
 	readonly fence: Pick<AccountFence, "holdSnapshot">;
@@ -88,7 +89,7 @@ export function createStops(options: StopsOptions): Stops {
 	const { keepGoing, pending, track } = options.work;
 	const { droppedMemory, transition, withState } = options.records;
 	const { fail } = options.failures;
-	const { killCommandsOf, reconciledCommands, unendedCommands } = options.commands;
+	const { killCommandsOf, reconciledCommands } = options.commands;
 	const { poolOfTaken } = options.snapshots;
 	const { forgetSnapshot, releaseRef } = options.snapshotBytes;
 	const { holdSnapshot } = options.fence;
@@ -122,9 +123,9 @@ export function createStops(options: StopsOptions): Stops {
 		const actor = current.deleteOwed?.actor;
 		let destroyed = false;
 		try {
-			const listed = await store.commands.list({ sandboxId: current.id, state: "running" });
+			const listed = await store.unendedCommands(current.id);
 			// Those that have ended keep their ends. A paused one's guest can't be asked, nor a lost one's host.
-			const left = was === "paused" || was === "lost" ? listed : await reconciledCommands(current.id, listed, true);
+			const left = was === "paused" || was === "lost" ? listed : await reconciledCommands(listed, { beforeStop: true });
 			// This gateway may have been held up past its claim, and the sandbox be running again since.
 			const latest = await store.sandboxes.get(current.id);
 			if (latest === undefined || !ours(latest)) throw noLongerDeleting();
@@ -269,7 +270,7 @@ export function createStops(options: StopsOptions): Stops {
 
 	/** `beginStop`'s work, once it is its turn. */
 	async function carryOutStop(stop: BegunStop): Promise<void> {
-		let commands: readonly StoredCommand[] | undefined;
+		let commands: readonly CommandHead[] | undefined;
 		let answer: TakenSnapshot | Unsaved;
 		let asked = false;
 		try {
@@ -288,18 +289,18 @@ export function createStops(options: StopsOptions): Stops {
 	}
 
 	/** The commands a stop is to end, brought up to date. Undefined: it isn't this gateway's to make any more. */
-	async function readyToStop({ stopping, was, ours }: BegunStop): Promise<readonly StoredCommand[] | undefined> {
+	async function readyToStop({ stopping, was, ours }: BegunStop): Promise<readonly CommandHead[] | undefined> {
 		const stillOurs = async () => {
 			const current = await store.sandboxes.get(stopping.id);
 			return current !== undefined && ours(current);
 		};
 		// Listed before the check, so those ended with it are the run's this stops, never a later one's.
-		const listed = await unendedCommands(stopping.id);
+		const listed = await store.unendedCommands(stopping.id);
 		if (!(await stillOurs())) return undefined;
 		// A paused sandbox's guest can't be asked.
 		if (was.state === "paused" || listed.length === 0) return listed;
 		// Nothing can be asked once the machine has gone: one that ended keeps its end.
-		const running = await reconciledCommands(stopping.id, listed, true);
+		const running = await reconciledCommands(listed, { beforeStop: true });
 		return (await stillOurs()) ? running : undefined;
 	}
 
@@ -374,7 +375,7 @@ export function createStops(options: StopsOptions): Stops {
 	async function recordStopped(
 		stop: BegunStop,
 		done: StopDone & { readonly snapshot?: StoredSnapshot },
-		commands: readonly StoredCommand[],
+		commands: readonly CommandHead[],
 	): Promise<KantelError | undefined> {
 		const { stopping, was, reason, actor, ours } = stop;
 		const { snapshot } = done;

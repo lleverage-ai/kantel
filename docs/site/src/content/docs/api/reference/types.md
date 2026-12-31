@@ -403,7 +403,7 @@ The personal access token the call was signed in with, when it was one, and its 
 | `stderr` | string | yes |  |
 | `truncated` | boolean | yes |  |
 | `outputCut` | boolean | no | In a list: `stdout` or `stderr` here is only the end of what Kantel keeps (`outputBytes`). `readCommandOutput` reads the rest, and `getCommand` answers up to 1 MiB of each. |
-| `mayBeRunning` | `true` | no | It is `killed`, but its sandbox hasn't been told yet (its host was out of reach, or it is paused), so it may still be running. Kill it again to tell it again. Absent once it has been told or the sandbox has stopped since, and from a gateway before it. |
+| `mayBeRunning` | `true` | no | It, or the command its sandbox's upgrade ran it again as (`rerunAs`), is `killed`, but its sandbox hasn't been told yet (its host was out of reach, or it is paused), so it may still be running. Kill it again to tell it again. Absent once it has been told or the sandbox has stopped since, and from a gateway before it. |
 | `startedAt` | integer | yes | Epoch milliseconds, UTC. |
 | `endedAt` | integer | no | Epoch milliseconds, UTC. |
 | `durationMs` | integer | no |  |
@@ -472,7 +472,7 @@ A command without its output.
 | `cwd` | string | no |  |
 | `state` | [CommandState](/api/reference/types/#commandstate) | yes |  |
 | `exitCode` | integer | no |  |
-| `mayBeRunning` | `true` | no | It is `killed`, but its sandbox hasn't been told yet (its host was out of reach, or it is paused), so it may still be running. Kill it again to tell it again. Absent once it has been told or the sandbox has stopped since, and from a gateway before it. |
+| `mayBeRunning` | `true` | no | It, or the command its sandbox's upgrade ran it again as (`rerunAs`), is `killed`, but its sandbox hasn't been told yet (its host was out of reach, or it is paused), so it may still be running. Kill it again to tell it again. Absent once it has been told or the sandbox has stopped since, and from a gateway before it. |
 | `startedAt` | integer | yes | Epoch milliseconds, UTC. |
 | `endedAt` | integer | no | Epoch milliseconds, UTC. |
 | `durationMs` | integer | no |  |

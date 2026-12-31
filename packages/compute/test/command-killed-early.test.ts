@@ -85,12 +85,9 @@ it("looks for a sandbox's commands from before its memory went once, and forgets
 	let commandLists = 0;
 	const store: ComputeStore = {
 		...memory,
-		commands: {
-			...memory.commands,
-			list: async (where, anyOf) => {
-				if (where?.state === "running" && where.sandboxId !== undefined) commandLists += 1;
-				return memory.commands.list(where, anyOf);
-			},
+		unendedCommands: async (sandboxId) => {
+			commandLists += 1;
+			return memory.unendedCommands(sandboxId);
 		},
 	};
 	api = createComputeApi({

@@ -7,7 +7,7 @@ import type { CommandOutputPart, ExecResult, FileRange, SandboxBackend } from ".
 import { type CommandEnds, RERUN_CLAIM_MS } from "./command-ends.ts";
 import type { CommandKills } from "./command-kills.ts";
 import { listed, outputUnkept, recordedOutput } from "./command-output.ts";
-import { type CommandResults, RECONCILE_MS } from "./command-results.ts";
+import type { CommandResults } from "./command-results.ts";
 import type { CommandRuns } from "./command-runs.ts";
 import type { CommandViews } from "./command-views.ts";
 import type { CommandFollows } from "./follow.ts";
@@ -18,14 +18,12 @@ import { encodeNewestCursor, parseNewestCursor } from "./paging.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { ComputeStore, StoredCommand, StoredSandbox } from "./store.ts";
 import type { Upgrades } from "./upgrades.ts";
-import { bytesToBase64, inTurns, messageOf, notFound, randomId } from "./util.ts";
+import { bytesToBase64, messageOf, notFound, randomId } from "./util.ts";
 
 type MemberRole = computeSchema.MemberRole;
 
 /** The most a list of commands answers, in bytes of JSON, but for the command that takes it there. */
 const LIST_MAX_BYTES = 4 * 1024 * 1024;
-/** How many of a list's running commands their sandbox's host is asked about at once. */
-const LIST_AT_ONCE = 8;
 
 type CommandRoutes =
 	| "runCommand"
@@ -51,7 +49,7 @@ export interface CommandRoutesOptions {
 	readonly follows: Pick<CommandFollows, "follow">;
 	readonly views: CommandViews;
 	readonly ends: Pick<CommandEnds, "endedWithMemory">;
-	readonly results: Pick<CommandResults, "fetchedCommand">;
+	readonly results: Pick<CommandResults, "fetchedCommand" | "reconciledCommands">;
 	readonly kills: Pick<CommandKills, "killStored">;
 	readonly runs: CommandRuns;
 }
@@ -65,7 +63,7 @@ export function createCommandHandlers(
 	const { noteActivity } = options.activity;
 	const { statusView, commandView } = options.views;
 	const { endedWithMemory } = options.ends;
-	const { fetchedCommand } = options.results;
+	const { fetchedCommand, reconciledCommands } = options.results;
 	const { killStored } = options.kills;
 	const { runCommandOnce } = options.runs;
 
@@ -229,17 +227,14 @@ export function createCommandHandlers(
 				maxBytes: LIST_MAX_BYTES,
 			});
 			// A running command is brought up to date from its backend first, as getCommand does, or for a list without output
-			// only its end is: a few at a time, and for at most RECONCILE_MS in all, those left then as their records are.
-			const letGo = new AbortController();
-			const over = new Promise<undefined>((resolve) => {
-				letGo.signal.addEventListener("abort", () => resolve(undefined), { once: true });
-			});
-			const timer = setTimeout(() => letGo.abort(), RECONCILE_MS);
-			const how = { sandbox, endOnly: outputBytes === 0, signal: letGo.signal };
-			const items = await inTurns(page.items, LIST_AT_ONCE, async (item) => {
-				const fetched = letGo.signal.aborted ? item : ((await Promise.race([fetchedCommand(item, how), over])) ?? item);
-				return commandView(fetched === item ? item : listed(fetched, outputBytes), sandbox, principal, role);
-			}).finally(() => clearTimeout(timer));
+			// only its end is.
+			const fetched = await reconciledCommands(page.items, { sandbox, endOnly: outputBytes === 0 });
+			const items = await Promise.all(
+				fetched.map((command, at) => {
+					const item = command === page.items[at] ? command : listed(command, outputBytes);
+					return commandView(item, sandbox, principal, role);
+				}),
+			);
 			const last = page.next === undefined ? undefined : page.items.at(-1);
 			return {
 				items,
@@ -335,7 +330,7 @@ export function createCommandHandlers(
 				signal: request.signal,
 			});
 			return {
-				command: following.view((...reader) => statusView(followed.command, ...reader)),
+				command: await following.view((...reader) => statusView(followed.command, ...reader)),
 				...(followed.stdout === undefined ? {} : { stdout: followed.stdout }),
 				...(followed.stderr === undefined ? {} : { stderr: followed.stderr }),
 			};

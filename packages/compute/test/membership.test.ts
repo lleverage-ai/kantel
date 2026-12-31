@@ -554,7 +554,7 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 		const { store, clock, gateway, org, api, ann } = await setup();
 		const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
 		const failing = gateway({
-			commands: { ...store.commands, list: () => Promise.reject(new Error("the database is away")) },
+			unendedCommands: () => Promise.reject(new Error("the database is away")),
 		});
 		await failing.tom.removeMember(org.id, "usr_ann");
 		await failing.api.service.idle();
@@ -619,12 +619,9 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 				let asked = 0;
 				const slow = gateway(
 					{
-						commands: {
-							...store.commands,
-							list: async (where, anyOf) => {
-								if (at === "listing commands") await held;
-								return store.commands.list(where, anyOf);
-							},
+						unendedCommands: async (sandboxId) => {
+							if (at === "listing commands") await held;
+							return store.unendedCommands(sandboxId);
 						},
 					},
 					{

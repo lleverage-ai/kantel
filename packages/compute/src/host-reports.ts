@@ -40,7 +40,7 @@ export interface HostReportsOptions {
 	readonly work: Pick<GatewayWork, "closed" | "keepGoing" | "pending" | "track">;
 	readonly records: Pick<SandboxRecords, "transition" | "withState">;
 	readonly wakes: Pick<Wakes, "wake">;
-	readonly commands: Pick<Commands, "killCommandsOf" | "unendedCommands">;
+	readonly commands: Pick<Commands, "killCommandsOf">;
 	readonly stops: Pick<Stops, "finishOwedDelete">;
 	readonly lostHosts: Pick<LostHosts, "hostLostAfter">;
 	readonly diskHolders: Pick<DiskHolders, "forgetHost" | "recordHoldings">;
@@ -61,7 +61,7 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 	const { closed, keepGoing, pending, track } = options.work;
 	const { transition, withState } = options.records;
 	const { wake } = options.wakes;
-	const { killCommandsOf, unendedCommands } = options.commands;
+	const { killCommandsOf } = options.commands;
 	const { finishOwedDelete } = options.stops;
 	const { hostLostAfter } = options.lostHosts;
 	const { keepCopiesOf } = options.snapshotBytes;
@@ -165,7 +165,7 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 		const reason = hostExitReason(error);
 		// The machine's commands, read while it is still `running`: once it is `error` a start may boot another, whose
 		// commands are its own.
-		const commands = await unendedCommands(sandboxId);
+		const commands = await store.unendedCommands(sandboxId);
 		const result = await transition(
 			sandboxId,
 			"running",

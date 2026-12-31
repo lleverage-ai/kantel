@@ -21,15 +21,20 @@ export function sqlCommands(driver: SqlDriver): CommandsStore {
 	const postgres = driver.dialect === "postgres";
 	const commandStarted = numberField(postgres, "startedAt");
 	const commandBySandbox = `${textField(postgres, "sandboxId")} = ?`;
-	const commandHeadSql = `SELECT ${
-		postgres ? "(compute_api_jsonb(data) - 'stdout' - 'stderr')::text" : "json_remove(data, '$.stdout', '$.stderr')"
-	} AS data FROM compute_api_records WHERE kind = 'commands' AND id = ?`;
-	const pendingKillsSql = `SELECT id FROM compute_api_records
-		WHERE kind = 'commands' AND ${commandBySandbox} AND ${
-			postgres
-				? "(compute_api_jsonb(data) ->> 'state') = 'killed' AND (compute_api_jsonb(data) ->> 'killPending') = 'true'"
-				: "json_extract(data, '$.state') = 'killed' AND json_extract(data, '$.killPending') = 1"
-		} ORDER BY seq`;
+	const commandState = textField(postgres, "state");
+	const head = postgres
+		? "(compute_api_jsonb(data) - 'stdout' - 'stderr')::text"
+		: "json_remove(data, '$.stdout', '$.stderr')";
+	const commandHeadSql = `SELECT ${head} AS data FROM compute_api_records WHERE kind = 'commands' AND id = ?`;
+	/** A search of the index by sandbox and state for each state: asked for both in one, SQLite walks every command. */
+	const ofState = (state: string, more = "") => `SELECT seq, ${head} AS data FROM compute_api_records
+		WHERE kind = 'commands' AND ${commandBySandbox} AND ${commandState} = '${state}'${more}`;
+	const unendedSql = `SELECT data FROM (${ofState("running")} UNION ALL ${ofState(
+		"killed",
+		postgres
+			? " AND (compute_api_jsonb(data) ->> 'killPending') = 'true'"
+			: " AND json_extract(data, '$.killPending') = 1",
+	)}) AS unended ORDER BY seq`;
 	/**
 	 * Commands by ID, newest first, with the last `outputBytes` of each stream (`ListedCommand`), up to the one that takes
 	 * their JSON to the bytes asked for (its last parameter). Both count from the end in bytes: SQLite's `substr` of text
@@ -132,8 +137,8 @@ export function sqlCommands(driver: SqlDriver): CommandsStore {
 			const [row] = await driver.query(commandHeadSql, [commandId]);
 			return row === undefined ? undefined : parse<SizedCommand>(row);
 		},
-		async pendingKills(sandboxId) {
-			return (await driver.query(pendingKillsSql, [sandboxId])).map((row) => String(row.id));
+		async unendedCommands(sandboxId) {
+			return (await driver.query(unendedSql, [sandboxId, sandboxId])).map((row) => parse<SizedCommand>(row));
 		},
 		deleteCommandsForSandbox: (sandboxId, limit) =>
 			deleteSome(driver, "commands", commandBySandbox, [sandboxId], limit),

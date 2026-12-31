@@ -69,7 +69,7 @@ export function createLosses(options: LossesOptions): Losses {
 		eventId: string,
 	): Promise<(current: StoredSandbox) => StoredSandbox> {
 		const generation = sandbox.memoryDropped?.generation ?? 0;
-		const listed = (await store.commands.list({ sandboxId: sandbox.id, state: "running" })).filter(
+		const listed = (await store.unendedCommands(sandbox.id)).filter(
 			(command) => (command.memoryGeneration ?? 0) <= generation,
 		);
 		await killCommandsOf(sandbox.id, {

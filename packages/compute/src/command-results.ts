@@ -4,6 +4,7 @@ import { type CommandProgress, type ExecResult, isCommandProgress, type SandboxB
 import type { CommandEnds } from "./command-ends.ts";
 import { type CommandHead, outputUnkept, recordOutput } from "./command-output.ts";
 import type { ComputeStore, StoredCommand, StoredSandbox } from "./store.ts";
+import { inTurns } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
 /** How long after its start a detached command its backend doesn't know is taken as lost, not as not yet started. */
@@ -13,6 +14,8 @@ export const EXEC_FOLLOW_MIN_MS = 1_000;
 export const EXEC_FOLLOW_MAX_MS = 30_000;
 /** The longest a stop, a delete or a list waits to bring in the ends of a sandbox's commands no gateway here follows. */
 export const RECONCILE_MS = 5_000;
+/** How many of a sandbox's running commands its host is asked about at once. */
+const RECONCILE_AT_ONCE = 8;
 
 export interface CommandResultsOptions {
 	readonly store: ComputeStore;
@@ -35,11 +38,10 @@ export interface CommandResults {
 			readonly beforeStop?: () => boolean;
 		},
 	): Promise<C | StoredCommand>;
-	reconciledCommands(
-		sandboxId: string,
-		listed?: readonly StoredCommand[],
-		beforeStop?: boolean,
-	): Promise<StoredCommand[]>;
+	reconciledCommands<C extends CommandHead>(
+		listed: readonly C[],
+		how?: { readonly beforeStop?: boolean; readonly sandbox?: StoredSandbox; readonly endOnly?: boolean },
+	): Promise<(C | StoredCommand)[]>;
 	awaitedEnd(command: StoredCommand): Promise<StoredCommand>;
 }
 
@@ -189,35 +191,30 @@ export function createCommandResults(options: CommandResultsOptions): CommandRes
 	}
 
 	/**
-	 * A sandbox's running commands (`listed`, else all of them now) as its backend has them: one that ended where no
-	 * gateway here saw it gets its end. Asked for all at once, for at most RECONCILE_MS in all, so a stop or delete never
-	 * waits long on a host that doesn't answer; one not answered in time is as it was. `beforeStop`: for a stop or delete
-	 * whose host is asked for it next, so an answer that comes later isn't taken as from before it (`fetchedCommand`).
+	 * A sandbox's commands (`listed`) as its backend has them: one that ended where no gateway here saw it gets its end.
+	 * A few are asked for at a time, and for at most RECONCILE_MS in all, so a list, stop or delete never waits long on a
+	 * host that doesn't answer: those not answered by then are as they were, and nothing goes on asking for them.
+	 * `beforeStop`: for a stop or delete whose host is asked for it next, so an answer that comes later isn't taken as
+	 * from before it. `sandbox` and `endOnly` are `fetchedCommand`'s.
 	 */
-	async function reconciledCommands(
-		sandboxId: string,
-		listed?: readonly StoredCommand[],
-		beforeStop = false,
-	): Promise<StoredCommand[]> {
-		const running = listed ?? (await store.commands.list({ sandboxId, state: "running" }));
-		if (running.length === 0) return [];
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		let before = beforeStop;
-		const budget = new Promise<undefined>((resolve) => {
-			timer = setTimeout(() => {
-				before = false;
-				resolve(undefined);
-			}, RECONCILE_MS);
+	async function reconciledCommands<C extends CommandHead>(
+		listed: readonly C[],
+		{
+			beforeStop = false,
+			...how
+		}: { readonly beforeStop?: boolean; readonly sandbox?: StoredSandbox; readonly endOnly?: boolean } = {},
+	): Promise<(C | StoredCommand)[]> {
+		const over = new AbortController();
+		const { signal } = over;
+		const timesUp = new Promise<undefined>((resolve) => {
+			signal.addEventListener("abort", () => resolve(undefined), { once: true });
 		});
-		const reconciled = await Promise.all(
-			running.map(
-				async (listed) =>
-					(await Promise.race([fetchedCommand(listed, { beforeStop: () => before }).catch(() => listed), budget])) ??
-					listed,
-			),
-		);
-		if (timer !== undefined) clearTimeout(timer);
-		return reconciled;
+		const timer = setTimeout(() => over.abort(), RECONCILE_MS);
+		const asked = { ...how, signal, ...(beforeStop ? { beforeStop: () => !signal.aborted } : {}) };
+		return inTurns(listed, RECONCILE_AT_ONCE, async (command) => {
+			if (signal.aborted) return command;
+			return (await Promise.race([fetchedCommand(command, asked).catch(() => command), timesUp])) ?? command;
+		}).finally(() => clearTimeout(timer));
 	}
 
 	/**

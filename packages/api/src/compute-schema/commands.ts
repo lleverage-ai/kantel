@@ -77,9 +77,9 @@ export const Command = Type.Object(
 		mayBeRunning: Type.Optional(
 			Type.Literal(true, {
 				description:
-					"It is `killed`, but its sandbox hasn't been told yet (its host was out of reach, or it is paused), so it may " +
-					"still be running. Kill it again to tell it again. Absent once it has been told or the sandbox has stopped " +
-					"since, and from a gateway before it.",
+					"It, or the command its sandbox's upgrade ran it again as (`rerunAs`), is `killed`, but its sandbox hasn't been " +
+					"told yet (its host was out of reach, or it is paused), so it may still be running. Kill it again to tell it " +
+					"again. Absent once it has been told or the sandbox has stopped since, and from a gateway before it.",
 			}),
 		),
 		startedAt: Timestamp,

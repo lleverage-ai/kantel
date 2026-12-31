@@ -528,29 +528,18 @@ describe("sandboxes", () => {
 		expect(await said()).toBeUndefined();
 	});
 
-	it.each(["after the stop has listed them", "as the stop lists them, its read of those that run the slower"])(
+	it.each(["after the stop has listed them", "as the stop is to list them"])(
 		"lets go of a kill recorded %s",
 		async (when) => {
 			const memory = createMemoryStore();
 			let killNow: (() => Promise<void>) | undefined;
-			const slowList = when.startsWith("as");
 			const store = {
 				...memory,
-				commands: {
-					...memory.commands,
-					list: async (where: Parameters<typeof memory.commands.list>[0]) => {
-						// Time for a read of the kills made beside this one to be answered first.
-						if (slowList && killNow !== undefined && where?.state === "running") {
-							await new Promise((resolve) => setTimeout(resolve, 5));
-							await killNow?.();
-						}
-						return memory.commands.list(where);
-					},
-				},
-				pendingKills: async (sandboxId: string) => {
-					const pending = await memory.pendingKills(sandboxId);
-					if (!slowList) await killNow?.();
-					return pending;
+				unendedCommands: async (sandboxId: string) => {
+					if (when.startsWith("as")) await killNow?.();
+					const unended = await memory.unendedCommands(sandboxId);
+					await killNow?.();
+					return unended;
 				},
 			};
 			const killCommand = async () => {

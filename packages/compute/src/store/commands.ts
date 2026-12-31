@@ -71,14 +71,19 @@ export interface CommandsStore {
 	listCommandsPage(sandboxId: string, options: CommandsPageOptions): Promise<CommandsPage>;
 	/** A command without its output, which stays unread; as in a page, a NUL or a lone surrogate may come as U+FFFD. */
 	commandHead(commandId: string): Promise<SizedCommand | undefined>;
-	/** The IDs of `sandboxId`'s killed commands whose kill its backend hasn't taken yet (`killPending`). */
-	pendingKills(sandboxId: string): Promise<string[]>;
+	/**
+	 * `sandboxId`'s commands that may run: those `running`, and those killed whose kill its backend hasn't taken yet
+	 * (`killPending`). One read, so a command killed meanwhile is in it once; without their output, as `commandHead`.
+	 */
+	unendedCommands(sandboxId: string): Promise<SizedCommand[]>;
 	/**
 	 * Deletes up to `limit` stored commands of `sandboxId` directly in the database without loading command output
 	 * into memory; answers how many rows were removed.
 	 */
 	deleteCommandsForSandbox(sandboxId: string, limit: number): Promise<number>;
 }
+
+const sized = ({ stdout: _stdout, stderr: _stderr, ...head }: StoredCommand): SizedCommand => head;
 
 /** `CommandsStore` over a memory table. */
 export function memoryCommands(commands: MemoryTable<StoredCommand>): CommandsStore {
@@ -118,14 +123,17 @@ export function memoryCommands(commands: MemoryTable<StoredCommand>): CommandsSt
 		async commandHead(commandId) {
 			const command = await commands.collection.get(commandId);
 			if (command === undefined) return undefined;
-			const { stdout: _stdout, stderr: _stderr, ...head } = command;
-			return head;
+			return sized(command);
 		},
-		async pendingKills(sandboxId) {
+		async unendedCommands(sandboxId) {
 			return commands
 				.entries()
-				.filter(({ record }) => record.sandboxId === sandboxId && record.state === "killed" && record.killPending)
-				.map(({ record }) => record.id);
+				.filter(
+					({ record }) =>
+						record.sandboxId === sandboxId &&
+						(record.state === "running" || (record.state === "killed" && record.killPending === true)),
+				)
+				.map(({ record }) => sized(structuredClone(record)));
 		},
 		deleteCommandsForSandbox: async (sandboxId, limit) =>
 			removeSome(commands, limit, (command) => command.sandboxId === sandboxId),

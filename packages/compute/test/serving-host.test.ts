@@ -80,19 +80,24 @@ describe("the host a sandbox is served by", () => {
 	});
 
 	it("is none where a lost sandbox's delete fails, which stays owed", async () => {
-		const store = createMemoryStore();
+		const memory = createMemoryStore();
+		let away = false;
+		const store = {
+			...memory,
+			unendedCommands: async (sandboxId: string) => {
+				if (away) throw new Error("the store is away");
+				return memory.unendedCommands(sandboxId);
+			},
+		};
 		const stub = createStubBackend();
 		const { api, tom } = setup(stub, { store });
 		const { id } = await tom.createSandbox({ type: "microvm", wait: true });
 		const hostId = (await store.sandboxes.get(id))?.hostId ?? "";
 		expect(await api.service.sandboxEnv(hostId, id)).toBeDefined();
 		await store.sandboxes.update(id, (current) => ({ ...current, state: "lost" }));
-		const { list } = store.commands;
-		store.commands.list = async () => {
-			throw new Error("the store is away");
-		};
+		away = true;
 		await failure(tom.deleteSandbox(id));
-		store.commands.list = list;
+		away = false;
 		expect(await store.sandboxes.get(id)).toMatchObject({ state: "error", deleteOwed: { previousState: "lost" } });
 		expect(await api.service.sandboxEnv(hostId, id)).toBeUndefined();
 		await api.service.sweep();
