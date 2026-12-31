@@ -23,6 +23,7 @@
 		"./host-calls": "./src/host-calls.ts",
 		"./http": "./src/http.ts",
 		"./hub": "./src/hub.ts",
+		"./join-compute": "./src/join-compute.ts",
 		"./link-holder": "./src/link-holder.ts",
 		"./fair-budget": "./src/fair-budget.ts",
 		"./protocol": "./src/protocol.ts",

@@ -8,6 +8,10 @@ gateway always serves it, and its console runs on it.
 - `createComputeApi({ backend, store?, authenticatePerson?, fetch?, now?, basePath?, publicUrl? })` (`.`): answers a
   compute route, or resolves `undefined` for any other path so a gateway can chain it. It holds the webhook dispatcher
   and the telemetry exporter; start their timers, or call `drain()` and `flush()` yourself.
+- `createGatewayApi(settings, own)` (`src/gateway-api.ts`): the same API as both gateways make it. The deployment's
+  settings go on alike; every other option is written out by each gateway, `undefined` for one it leaves out, so an
+  option the API gains doesn't compile until both say what they do with it. `joinCompute` (`@kantel/hosts/join-compute`)
+  does the same for what hosts ask of the compute service.
 - `SandboxBackend` (`src/backend.ts`): what the API asks of the machines. The control plane keeps every record; the
   backend keeps machines and the bytes of their disks, and names a snapshot by an opaque `ref`. **Lane 2's host
   scheduler implements this**, placing sandboxes on the hosts that dialled in and relaying each call to the host agent.

@@ -233,7 +233,9 @@ export async function serveGateway(cfg = gatewayConfig()) {
 	// One mailer for sign-in codes and both kinds of invite: the deployment's organisation's and a compute organisation's.
 	const mailer = cfg.mail === undefined ? undefined : createMailer(cfg.mail);
 	const onRequest = createRequestTimingLogger();
+	const { hosts: _hosts, mounts, ...settings } = cfg.compute;
 	const compute = await gatewayCompute({
+		...settings,
 		authenticator,
 		identity: components.identity,
 		onRequest,
@@ -249,10 +251,9 @@ export async function serveGateway(cfg = gatewayConfig()) {
 		...(components.computeStore === undefined ? {} : { store: components.computeStore }),
 		...(components.liveRelay === undefined ? {} : { liveRelay: components.liveRelay }),
 		...(secretsKey === undefined ? {} : { secretsKey }),
-		...(cfg.compute.imagePatching === undefined ? {} : { imagePatching: cfg.compute.imagePatching }),
 		// KANTEL_BUNDLES_DIR, else beside the bootstrap file: the directory the gateway keeps on disk (Compose's
 		// gatewaystate volume).
-		...(cfg.compute.mounts === true
+		...(mounts === true
 			? {
 					mounts: {
 						bundlesDir: process.env.KANTEL_BUNDLES_DIR?.trim()
@@ -262,15 +263,6 @@ export async function serveGateway(cfg = gatewayConfig()) {
 				}
 			: {}),
 		...(mailer === undefined ? {} : { invites: computeInvites(mailer, cfg.publicOrigin, components.identity) }),
-		...(cfg.compute.templates === true ? { templates: true } : {}),
-		...(cfg.compute.githubRunners === true ? { githubRunners: true } : {}),
-		...(cfg.compute.stickyDisks === true ? { stickyDisks: true } : {}),
-		...(cfg.compute.snapshotExpiry === true ? { snapshotExpiry: true } : {}),
-		...(cfg.compute.requireConfinedVms === true ? { requireConfinedVms: true } : {}),
-		...(cfg.compute.otherSecretsKeys === undefined ? {} : { otherSecretsKeys: cfg.compute.otherSecretsKeys }),
-		...(cfg.compute.sealStoredSecrets === undefined ? {} : { sealStoredSecrets: cfg.compute.sealStoredSecrets }),
-		...(cfg.compute.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: cfg.compute.hostLostAfterMs }),
-		...(cfg.compute.outboundAllow === undefined ? {} : { outboundAllow: cfg.compute.outboundAllow }),
 	});
 	seeded = { ...seeded, computeKey: compute.superAdminKey };
 	console.log(

@@ -20,6 +20,7 @@ export {
 	UPGRADE_STALE_MS,
 } from "./due.ts";
 export { EVACUATION_LEASE_MS } from "./evacuations.ts";
+export { createGatewayApi, type DeploymentSettings, type GatewaySettings } from "./gateway-api.ts";
 export * from "./git-signing.ts";
 export * from "./github-app.ts";
 export * from "./github-runners.ts";
