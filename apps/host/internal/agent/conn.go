@@ -484,6 +484,16 @@ func toError(err error) *proto.Error {
 		out.MemoryDropped = true
 		return &out
 	}
+	// A stop that failed with the machine down says what it left.
+	var stopped *proto.StoppedError
+	if errors.As(err, &stopped) {
+		out := *pe
+		out.Left = proto.LeftStopped
+		if stopped.Memory {
+			out.Left = proto.LeftPaused
+		}
+		return &out
+	}
 	return pe
 }
 

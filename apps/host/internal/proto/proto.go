@@ -93,7 +93,17 @@ type Error struct {
 	// machine that wrote on its disks has left it behind. Absent, the memory is where it was, and a later resume restores
 	// it.
 	MemoryDropped bool `json:"memoryDropped,omitempty"`
+	// Left says a sandbox.stop failed with the sandbox's machine down all the same (LeftStopped, LeftPaused), such as one
+	// whose snapshot couldn't be saved: Kantel records what it left rather than guess. Absent, the machine may run, or the
+	// host is from before it said.
+	Left string `json:"left,omitempty"`
 }
+
+// What a failed sandbox.stop left (Error.Left): the sandbox stopped, or stopped with its memory kept, to resume.
+const (
+	LeftStopped = "stopped"
+	LeftPaused  = "paused"
+)
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
 
@@ -104,6 +114,17 @@ type MemoryDroppedError struct{ Err error }
 func (e *MemoryDroppedError) Error() string { return e.Err.Error() }
 
 func (e *MemoryDroppedError) Unwrap() error { return e.Err }
+
+// StoppedError is a stop's error once the sandbox's machine is down, with whether its memory is kept: sent as an Error
+// with Left.
+type StoppedError struct {
+	Err    error
+	Memory bool
+}
+
+func (e *StoppedError) Error() string { return e.Err.Error() }
+
+func (e *StoppedError) Unwrap() error { return e.Err }
 
 // FeatureOperations (HOST_FEATURES.operations): the host carries out a call with an OperationID once, past the
 // connection it came on, and answers the same ID asked again with what it did, on any later connection of the same run

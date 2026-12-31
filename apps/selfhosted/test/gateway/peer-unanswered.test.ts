@@ -58,6 +58,13 @@ describe("a relayed call's failure", () => {
 		).toBe(false);
 	});
 
+	it("carries the host's word on what a failed stop left", async () => {
+		for (const left of ["stopped", "paused"]) {
+			const failed = { error: { code: "internal", message: "no space left on device", left } };
+			expect((await failureOf(answering(`${JSON.stringify(failed)}\n`))).left).toBe(left);
+		}
+	});
+
 	it("is unanswered when the peer's answer never comes", async () => {
 		expect((await failureOf(answering(""))).unanswered).toBe(true);
 		expect((await failureOf(answering("", 502))).unanswered).toBe(true);

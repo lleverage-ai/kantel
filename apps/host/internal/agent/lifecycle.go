@@ -96,7 +96,8 @@ func (h *Host) stopSandbox(ctx context.Context, p proto.StopParams) (any, error)
 		return nil, &proto.Error{Code: proto.ErrConflict, Message: fmt.Sprintf("sandbox %s has been started or changed since this stop was asked for", p.SandboxID)}
 	}
 	snap, err := t.Stop(ctx, p)
-	if err == nil {
+	var stopped *proto.StoppedError
+	if err == nil || errors.As(err, &stopped) {
 		// Its values and signing key aren't needed until it runs again; its CA is, as the guest trusts that one.
 		h.forgetSecrets(p.SandboxID)
 		h.forgetSigning(p.SandboxID)

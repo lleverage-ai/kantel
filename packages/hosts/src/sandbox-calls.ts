@@ -3,7 +3,7 @@ import { KantelError } from "@kantel/contracts";
 import type { OnHost } from "./checked-calls.ts";
 import type { LinkedCompute } from "./compute-link.ts";
 import type { ReliableHub } from "./host-calls.ts";
-import { kantelErrorFromHost } from "./host-errors.ts";
+import { kantelErrorFromHost, leftOnHost } from "./host-errors.ts";
 import type { HostHub } from "./hub.ts";
 import type { CallOptions } from "./hub-calls.ts";
 import type { PortStream } from "./hub-streams.ts";
@@ -49,7 +49,17 @@ export function createSandboxCalls({
 			const placement = knownHostId === undefined ? await placementOf(sandboxId) : undefined;
 			const hostId = knownHostId ?? placement!.hostId;
 			const extra = method === HostMethods.stop && !("snapshotId" in params) ? { snapshotId: shortId("snap") } : {};
-			const result = await onHost<T>(hostId, method, { ...params, ...extra, sandboxId }, hubOptions);
+			let result: T;
+			try {
+				result = await onHost<T>(hostId, method, { ...params, ...extra, sandboxId }, hubOptions);
+			} catch (error) {
+				// A stop that failed with its machine down holds no more on its host than one that didn't.
+				if (leftOnHost(error) !== undefined) {
+					const placed = placement ?? (await placementOf(sandboxId));
+					await applyReport(placed, placed.tier, { state: "stopped" }, await store.getHost(placed.hostId));
+				}
+				throw error;
+			}
 			const state = method === HostMethods.stop ? "stopped" : (result as { state?: unknown } | undefined)?.state;
 			if (typeof state === "string" && (method === HostMethods.stop || (result as { id?: unknown }).id === sandboxId)) {
 				const placed = placement ?? (await placementOf(sandboxId));

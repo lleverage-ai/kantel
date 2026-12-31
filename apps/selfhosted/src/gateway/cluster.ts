@@ -168,6 +168,7 @@ export function createPeerTransport(options: {
 							unanswered?: boolean;
 							disconnected?: boolean;
 							memoryDropped?: boolean;
+							left?: "stopped" | "paused";
 							run?: string;
 						};
 					};
@@ -431,6 +432,8 @@ export async function createGatewayCluster(options: {
 													...(error.disconnected ? { disconnected: true } : {}),
 													// Whether a failed start let go of the sandbox's memory, for its commands to end with it.
 													...(error.memoryDropped ? { memoryDropped: true } : {}),
+													// What a failed stop left, for the sandbox to be recorded as it is.
+													...(error.left === undefined ? {} : { left: error.left }),
 													// The run of the host an operation was sent to, for the caller to ask it again.
 													...(error.run === undefined ? {} : { run: error.run }),
 												}
