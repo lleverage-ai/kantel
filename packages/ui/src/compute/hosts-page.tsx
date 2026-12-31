@@ -225,7 +225,8 @@ export function HostsPage(props: HostsPageProps) {
 			{/* The title and Add on one line, on a phone too, as Sandboxes has them. */}
 			<header className="kt-page-header flex min-h-(--kt-page-header-height) min-w-0 items-center justify-between gap-4 border-b border-border pb-3">
 				<h1 className={`kt-page-header-title m-0 flex-none font-strong leading-tight text-fg text-heading`}>Hosts</h1>
-				<div className="flex flex-none items-center gap-2">
+				{/* Just wider than a phone, beside the sidebar, the buttons wrap before the title is cut short. */}
+				<div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
 					{updates === undefined || narrow ? null : (
 						<Button
 							size="md"
