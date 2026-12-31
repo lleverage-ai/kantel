@@ -3,9 +3,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Host, Pool } from "./compute-model.ts";
 import { createComputeFixtures, HOSTS } from "./fixtures.ts";
+import { parseLabels } from "./host-add.tsx";
+import { limitBytes, limitText } from "./host-dialogs.tsx";
 import { looksLikeOrigin } from "./host-join.tsx";
 import { MoveHostDialog, oneAtATime, poolGroups, poolNameError, poolSummaryText } from "./host-pools.tsx";
-import { limitBytes, limitText, parseLabels } from "./hosts-page.tsx";
 
 describe("the public URL field", () => {
 	it("takes an origin, with or without its trailing slash", () => {
