@@ -22,16 +22,12 @@ import { KantelError, placementError } from "@kantel/contracts";
 import type {
 	BackendCapabilities,
 	BackendSize,
-	CreateGateway,
-	CreateOutcome,
 	DestroyOptions,
-	MovePlanSpec,
-	MoveSpec,
 	Placement,
 	SandboxBackend,
 	SandboxSpec,
-	StartOutcome,
 } from "./backend.ts";
+import { offered } from "./capabilities.ts";
 
 /**
  * `T`, or nothing where it doesn't name every method a backend may have: an optional one left out compiles anywhere else,
@@ -129,6 +125,10 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		if (own.length === 0) throw placementError("unavailable", "host_unavailable", HELD_ELSEWHERE);
 		return { ...spec, eligibleHosts: own };
 	}
+
+	/** What a backend may do, as the routed one does it: absent unless one of the two does. */
+	const either = <K extends keyof SandboxBackend>(name: K, routed: NonNullable<SandboxBackend[K]>) =>
+		primary[name] === undefined && fallback[name] === undefined ? undefined : routed;
 
 	const routed = {
 		// Only the primary's hosts come and go; it has no word on the fallback's, which are always there.
@@ -231,48 +231,30 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 			return backend.upgrade(id, await affine(backend, spec), operationId);
 		},
 		settleUpgrade: async (id, operationId) => (await on(id)).settleUpgrade(id, operationId),
-		// A create is settled by the backend that placed it. One `primary` doesn't hold is `fallback`'s to say, or, where that
-		// never says (the stub), on neither.
-		...(primary.settleCreate === undefined && fallback.settleCreate === undefined
-			? {}
-			: {
-					async settleCreate(id: string, attempt: number, gateway: CreateGateway): Promise<CreateOutcome> {
-						const placed = (await options.hostOf(id)) !== undefined;
-						const outcome = await (placed ? primary : fallback).settleCreate?.(id, attempt, gateway);
-						return outcome ?? { state: placed ? "pending" : "unplaced" };
-					},
-				}),
-		// A start is settled by the backend that holds the sandbox; one that can't say leaves it as it is.
-		...(primary.settleStart === undefined && fallback.settleStart === undefined
-			? {}
-			: {
-					async settleStart(id: string): Promise<StartOutcome> {
-						const backend = await on(id);
-						return (await backend.settleStart?.(id)) ?? { state: "pending" };
-					},
-				}),
+		settling: either("settling", {
+			// By the backend that placed it. One `primary` doesn't hold is `fallback`'s to say, or, where that never says (the
+			// stub), on neither.
+			async create(id, attempt, gateway) {
+				const placed = (await options.hostOf(id)) !== undefined;
+				const outcome = await (placed ? primary : fallback).settling?.create(id, attempt, gateway);
+				return outcome ?? { state: placed ? "pending" : "unplaced" };
+			},
+			// By the backend that holds the sandbox; one that can't say leaves it as it is.
+			start: async (id) => (await (await on(id)).settling?.start(id)) ?? { state: "pending" },
+		}),
 		// A move stays on the backend that holds the sandbox, among its own hosts: its disk is there.
-		...(primary.move === undefined && fallback.move === undefined
-			? {}
-			: {
-					async move(id: string, spec: MoveSpec, operationId: string) {
-						const backend = await on(id);
-						if (backend.move === undefined) {
-							throw new KantelError("not_supported", "This sandbox's hosts don't move sandboxes between them");
-						}
-						return backend.move(id, await affine(backend, spec), operationId);
-					},
-					async settleMove(id: string, operationId: string) {
-						const backend = await on(id);
-						if (backend.settleMove === undefined) return { state: "failed" as const };
-						return backend.settleMove(id, operationId);
-					},
-					async planMove(id: string, spec: MovePlanSpec) {
-						const backend = await on(id);
-						if (backend.planMove === undefined) return undefined;
-						return backend.planMove(id, await affine(backend, spec));
-					},
-				}),
+		moves: either("moves", {
+			async move(id, spec, operationId) {
+				const backend = await on(id);
+				const moves = offered(backend.moves, "This sandbox's hosts don't move sandboxes between them");
+				return moves.move(id, await affine(backend, spec), operationId);
+			},
+			settle: async (id, operationId) => (await (await on(id)).moves?.settle(id, operationId)) ?? { state: "failed" },
+			async plan(id, spec) {
+				const backend = await on(id);
+				return backend.moves?.plan(id, await affine(backend, spec));
+			},
+		}),
 		// One `primary` holds is its to destroy, as is one neither holds: `primary` settles that by the host its record names
 		// (written off, deleted there, or refused while that host can't be reached), which `fallback`, a stub, can't speak
 		// for. Without `fallbackHolds`, `fallback` holds everything `primary` doesn't, and answers it.

@@ -80,7 +80,7 @@ export type UpgradeOutcome =
 	| { readonly state: "failed"; readonly reason?: string };
 
 /**
- * A move's outcome as `settleMove` answers it: done, the sandbox running on its new host, or failed and rolled back
+ * A move's outcome as `BackendMoves.settle` answers it: done, the sandbox running on its new host, or failed and rolled back
  * (where it was: stopped, once a running sandbox's move has stopped it).
  */
 export type MoveOutcome =
@@ -93,7 +93,7 @@ const unknownCreates = new WeakSet<KantelError>();
 /**
  * A create whose outcome isn't known: its host was sent it and never answered (its connection dropped, or the call
  * timed out), so it may have made the machine. Marks `error` and answers it. Neither made nor failed: the caller keeps
- * the sandbox `starting` until `settleCreate` says which, from what the host reports.
+ * the sandbox `starting` until `BackendSettling.create` says which, from what the host reports.
  */
 export function createOutcomeUnknown(error: KantelError): KantelError {
 	unknownCreates.add(error);
@@ -142,7 +142,7 @@ export function leftByStop(error: unknown): "stopped" | "paused" | undefined {
 }
 
 /**
- * A create's outcome as `settleCreate` answers it, from what its host reported since its answer was lost: made and
+ * A create's outcome as `BackendSettling.create` answers it, from what its host reported since its answer was lost: made and
  * running (its placement); made and ended since (its placement, and the host's word on why); not made (`lost`, why);
  * `pending` while the host hasn't said; `unplaced` where no host was given this attempt, which its gateway may be about to
  * do. `reportedAt` is when its host's report was taken.
@@ -161,7 +161,7 @@ const unknownStarts = new WeakSet<KantelError>();
  * A start, resume or recovery whose outcome isn't known: its host was sent it and never answered (its connection
  * dropped, or the call timed out), so it may have booted the machine, and may have let go of the memory it was paused
  * with. Marks `error` and answers it. Neither booted nor failed: the caller keeps the sandbox `starting` until
- * `settleStart` says which, from what the host has.
+ * `BackendSettling.start` says which, from what the host has.
  */
 export function startOutcomeUnknown(error: KantelError): KantelError {
 	unknownStarts.add(error);
@@ -175,7 +175,7 @@ export function isStartOutcomeUnknown(error: unknown): boolean {
 
 /**
  * What became of a start, resume or recovery whose gateway went quiet (its publish failed, its answer was lost, or the
- * gateway itself went), as `settleStart` answers it from what its host has now: its machine running (its placement);
+ * gateway itself went), as `BackendSettling.start` answers it from what its host has now: its machine running (its placement);
  * not running (`stopped`, or `error` there), with whether the host still holds the memory it was paused with (`memory`:
  * `held` where the host has checked its memory image is there to resume, so a stopped one is paused there still;
  * `gone` where it has none; `unknown` where the host can't say, so neither is assumed) and the host's word on why;
@@ -192,7 +192,7 @@ export type StartOutcome =
 	| { readonly state: "pending" };
 
 /**
- * A move of a microVM to another host (`SandboxBackend.move`): a boot's options on its new host (its egress, revision,
+ * A move of a microVM to another host (`BackendMoves.move`): a boot's options on its new host (its egress, revision,
  * mounts, the hosts it may go to), its account, the host asked for, and whether it runs.
  */
 export interface MoveSpec
@@ -224,7 +224,7 @@ export interface MoveSpec
 	/**
 	 * Awaited once its new host is chosen, before anything is copied: that host, and whether its memory goes too (and
 	 * why not, where it might have; the reason names no host). A rejection gives the move up before anything is sent,
-	 * its intent cleared, or, where that can't be done, leaves it to be settled (`settleMove`).
+	 * its intent cleared, or, where that can't be done, leaves it to be settled (`BackendMoves.settle`).
 	 */
 	readonly onPlanned?: (hostId: string, memory: MoveMemory) => Promise<void>;
 }
@@ -235,7 +235,7 @@ export interface MoveMemory {
 	readonly reason?: string;
 }
 
-/** A move's dry run (`planMove`): the sandbox's account, the hosts it may go to, its pool, and whether it runs. */
+/** A move's dry run (`BackendMoves.plan`): the sandbox's account, the hosts it may go to, its pool, and whether it runs. */
 export interface MovePlanSpec {
 	readonly accountId: string;
 	readonly eligibleHosts: readonly string[];
@@ -380,7 +380,7 @@ export interface SandboxSpec {
 	readonly sandboxId: string;
 	/**
 	 * Which attempt at making it this is (its record's `lifecycle` as the create or fork was sent): kept with its
-	 * placement, so that `settleCreate` takes word on this attempt only. Absent: the first.
+	 * placement, so that `BackendSettling.create` takes word on this attempt only. Absent: the first.
 	 */
 	readonly attempt?: number;
 	readonly accountId: string;
@@ -868,7 +868,7 @@ export interface Placement {
 	readonly machineAt?: number;
 	/**
 	 * Its guest agent's health as its host reported it, for a machine that ran before this answer (a create settled from
-	 * its host's report, `settleCreate`): `unresponsive` with why, and its stamp (`healthAt`), which orders later reports.
+	 * its host's report, `BackendSettling.create`): `unresponsive` with why, and its stamp (`healthAt`), which orders later reports.
 	 * Absent: a fresh boot's, which answers.
 	 */
 	readonly reportedHealth?: {
@@ -1201,7 +1201,7 @@ export function refusedBeforeTheMachine(error: unknown): boolean {
 	return error instanceof KantelError && refusedBeforeMachine.has(error);
 }
 
-/** What is known of the gateway making a create or fork (`SandboxBackend.settleCreate`). */
+/** What is known of the gateway making a create or fork (`BackendSettling.create`). */
 export interface CreateGateway {
 	/** When it last said it was at it. */
 	readonly lastAt: number;
@@ -1236,6 +1236,48 @@ export interface HostSandboxRef {
 	readonly attempt?: number;
 }
 
+/** What became of a create or a boot whose answer, or whose gateway, was lost: what its host says, never guessed. */
+export interface BackendSettling {
+	/**
+	 * The outcome of create (or fork) attempt `attempt` (`SandboxSpec.attempt`), from what its host has reported since
+	 * about that attempt (its hello's sandboxes once it reconnects, or an event), never from word on another. `lost` only
+	 * from what was said after `gateway.lastAt`, and only once nothing the gateway asked before then can still make it.
+	 * Rejects while the host it is on can't be asked.
+	 */
+	create(sandboxId: string, attempt: number, gateway: CreateGateway): Promise<CreateOutcome>;
+	/**
+	 * What became of a placed sandbox's start, resume or recovery, from what its host says of the machine now
+	 * (`sandbox.get`). Rejects while its host can't be asked (away, or not answering).
+	 */
+	start(sandboxId: string): Promise<StartOutcome>;
+}
+
+/** Moving a microVM to another host in its pool. */
+export interface BackendMoves {
+	/**
+	 * Moves a microVM (`POST /sandboxes/{id}/move`), with its ID, disk and sticky disks' copies, and starts it there as
+	 * `spec` boots it, cold, on its disk: answers its placement there, running. A running one (`spec.running`) is copied as
+	 * it runs, then stopped and copied again. The sandbox is on its old host until it runs on its new one; a failure before
+	 * then leaves it where it was (stopped, once it was stopped for the move). `upgradeOutcomeUnknown` when that isn't
+	 * known (`settle` says). Sent again with the same `operationId`, it goes on with the first.
+	 */
+	move(sandboxId: string, spec: MoveSpec, operationId: string): Promise<Placement>;
+	/**
+	 * The outcome of move `operationId`, for one whose answer was lost: done once it switched, else rolled back so that
+	 * it can't land later. Rejects `unavailable` while it can't be told.
+	 */
+	settle(sandboxId: string, operationId: string): Promise<MoveOutcome>;
+	/**
+	 * A move's dry run: each host a move of the sandbox may take it to now, with what it does with its memory and the
+	 * pause it takes. Undefined where that can't be said.
+	 */
+	plan(sandboxId: string, spec: MovePlanSpec): Promise<readonly MoveOption[] | undefined>;
+}
+
+/**
+ * What every backend does, then what one may: each of those a whole object, absent where the backend can't do it, so its
+ * callers ask once.
+ */
 export interface SandboxBackend {
 	/** The types, sizes and hosts available now. */
 	capabilities(): Promise<BackendCapabilities>;
@@ -1275,30 +1317,16 @@ export interface SandboxBackend {
 	fencedOn?(sandboxId: string): Promise<(HostSandboxRef & { readonly hostId: string }) | undefined>;
 	/**
 	 * Places and boots a new machine. `createOutcomeUnknown` when its host was sent it and didn't answer
-	 * (`settleCreate` says what came of it).
+	 * (`settling` says what came of it).
 	 */
 	create(spec: SandboxSpec): Promise<Placement>;
 	/**
-	 * The outcome of create (or fork) attempt `attempt` (`SandboxSpec.attempt`) whose answer, or whose gateway, was lost,
-	 * from what its host has reported since about that attempt (its hello's sandboxes once it reconnects, or an event):
-	 * never guessed, and never from word on another attempt. `lost` only from what was said after `gateway.lastAt`, and
-	 * only once nothing the gateway asked before then can still make it. Rejects while the host it is on can't be asked.
-	 * Absent: a backend whose creates are always answered (the stub).
-	 */
-	settleCreate?(sandboxId: string, attempt: number, gateway: CreateGateway): Promise<CreateOutcome>;
-	/**
 	 * Boots a stopped, paused or errored sandbox fresh from a disk snapshot; a paused one's memory is let go. One that
 	 * fails after letting go of it rejects with `bootDroppedMemory`'s error; any other failure kept it. One its host was
-	 * sent and never answered rejects with `startOutcomeUnknown`'s: `settleStart` says what came of it. `resume` and
+	 * sent and never answered rejects with `startOutcomeUnknown`'s: `settling` says what came of it. `resume` and
 	 * `recover` reject with both as this does.
 	 */
 	start(sandboxId: string, options: BootOptions): Promise<Placement>;
-	/**
-	 * What became of a start, resume or recovery of a placed sandbox whose gateway went quiet, from what its host says of
-	 * the machine now (`sandbox.get`): never guessed. Rejects while its host can't be asked (away, or not answering).
-	 * Absent: a backend that can't say (the stub), whose stuck starts are left as they are.
-	 */
-	settleStart?(sandboxId: string): Promise<StartOutcome>;
 	/**
 	 * Image patching: whether a `start` with `rebase` (and `rebaseTo`) can land now, checked before a running sandbox is
 	 * stopped for it. Rejects when it can't: the machine its disk is on isn't among `eligibleHosts`, doesn't patch
@@ -1360,25 +1388,6 @@ export interface SandboxBackend {
 	 * be told (the host away).
 	 */
 	settleUpgrade(sandboxId: string, operationId: string): Promise<UpgradeOutcome>;
-	/**
-	 * Moves a microVM to another host in its pool (`POST /sandboxes/{id}/move`), with its ID, disk and sticky disks'
-	 * copies, and starts it there as `spec` boots it, cold, on its disk: answers its placement there, running. A running
-	 * one (`spec.running`) is copied as it runs, then stopped and copied again. The sandbox is on its old host until it
-	 * runs on its new one; a failure before then leaves it where it was (stopped, once it was stopped for the move).
-	 * `upgradeOutcomeUnknown` when that isn't known (`settleMove` says). Sent again with the same `operationId`, it goes
-	 * on with the first. Absent: sandboxes don't move here (`not_supported`).
-	 */
-	move?(sandboxId: string, spec: MoveSpec, operationId: string): Promise<Placement>;
-	/**
-	 * The outcome of move `operationId`, for one whose answer was lost: done once it switched, else rolled back so that
-	 * it can't land later. Rejects `unavailable` while it can't be told. Absent with `move` absent.
-	 */
-	settleMove?(sandboxId: string, operationId: string): Promise<MoveOutcome>;
-	/**
-	 * A move's dry run: each host a move of the sandbox may take it to now, with what it does with its memory and the
-	 * pause it takes. Absent with `move` absent; absent, or answering undefined, from a backend that can't say.
-	 */
-	planMove?(sandboxId: string, spec: MovePlanSpec): Promise<readonly MoveOption[] | undefined>;
 	/**
 	 * Whether a sandbox's files can be streamed, as it is placed now (signed file URLs). Absent, none can: a backend with
 	 * `readFileStream` and `writeFileStream` has it.
@@ -1671,4 +1680,8 @@ export interface SandboxBackend {
 			readonly poolId?: string;
 		},
 	): Promise<void>;
+	/** Absent: creates and boots are always answered (the stub), and one left starting stays as it is. */
+	readonly settling?: BackendSettling;
+	/** Absent: sandboxes don't move here (`not_supported`). */
+	readonly moves?: BackendMoves;
 }

@@ -2,13 +2,7 @@
 // deleted on the host a build names (an account's own host only for that account), and a sandbox made from one placed
 // on the host holding it, with its template relayed, as the shape it asks for. Only a host that reports templates gets
 // either, and a build is admitted and holds its machine's memory and disk as a create does.
-import {
-	type BackendEgress,
-	type SandboxBackend,
-	type SandboxSpec,
-	TEMPLATE_BUILD_LEASE_MS,
-	type TemplateBuildSpec,
-} from "@kantel/compute";
+import { type BackendEgress, type SandboxSpec, TEMPLATE_BUILD_LEASE_MS, type TemplateBuildSpec } from "@kantel/compute";
 import { isKantelError, placementReasonOf } from "@kantel/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { createHostBackend } from "../src/backend.ts";
@@ -105,7 +99,7 @@ async function setup(options: { readonly callTimeoutMs?: number } = {}) {
 		...options,
 	});
 	services.push(service);
-	const backend: SandboxBackend = createHostBackend({
+	const backend = createHostBackend({
 		hosts: service,
 		publicUrl: "https://kantel.test",
 		tickets: createTunnelTickets(createMemoryRelayStore()),
@@ -451,7 +445,7 @@ describe("host backend templates", () => {
 		expect(savedC?.templateImage).toBe("kantel/sandbox@sha256:old");
 		await store.updatePlacement("sbx_mixed_c", (current) => ({ ...current, attempt: 0, state: "running" }));
 		await store.updateHost("host_c", (current) => ({ ...current, lastSeenAt: Date.now() }));
-		const settled = await backend.settleCreate?.("sbx_mixed_c", 0, { lastAt: 0, gone: false });
+		const settled = await backend.settling.create("sbx_mixed_c", 0, { lastAt: 0, gone: false });
 		expect(settled).toMatchObject({
 			state: "running",
 			placement: { hostId: "host_c", templateSnapshotId: "tsn_old", templateImage: "kantel/sandbox@sha256:old" },
@@ -459,7 +453,7 @@ describe("host backend templates", () => {
 		// Even when the machine exited before settlement, ended outcome still carries secondary snapshot provenance.
 		const cSandbox = hostC.sandboxes.get("sbx_mixed_c");
 		if (cSandbox !== undefined) hostC.sandboxes.set("sbx_mixed_c", { ...cSandbox, state: "stopped" });
-		const settledEnded = await backend.settleCreate?.("sbx_mixed_c", 0, { lastAt: 0, gone: false });
+		const settledEnded = await backend.settling.create("sbx_mixed_c", 0, { lastAt: 0, gone: false });
 		expect(settledEnded).toMatchObject({
 			state: "ended",
 			placement: { hostId: "host_c", templateSnapshotId: "tsn_old", templateImage: "kantel/sandbox@sha256:old" },

@@ -12,6 +12,7 @@ import { STOP_LEASE_MS, UPGRADE_STALE_MS } from "../src/due.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { type ComputeStore, createMemoryStore, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
+import { whole } from "./whole.ts";
 
 const PEOPLE: { readonly [token: string]: PersonIdentity } = {
 	"tom-token": { userId: "usr_tom", name: "Tom", email: "tom@example.com" },
@@ -451,21 +452,25 @@ describe("work its gateway renews between a sweep's two reads of it", () => {
 		const settled = vi.fn();
 		const { sweep } = gateway(
 			{
-				settleMove: async () => {
-					settled();
-					return { state: "failed" };
-				},
+				moves: whole({
+					settle: async () => {
+						settled();
+						return { state: "failed" };
+					},
+				}),
 				settleUpgrade: async () => {
 					settled();
 					return { state: "failed" };
 				},
-				settleStart: async () => {
-					settled();
-					return { state: "ended", hostState: "error", memory: "unknown", reason: "It isn't there" };
-				},
-				settleCreate: async (_sandboxId, _attempt, { gone }) => {
-					if (gone) settled();
-					return { state: "unplaced" };
+				settling: {
+					start: async () => {
+						settled();
+						return { state: "ended", hostState: "error", memory: "unknown", reason: "It isn't there" };
+					},
+					create: async (_sandboxId, _attempt, { gone }) => {
+						if (gone) settled();
+						return { state: "unplaced" };
+					},
 				},
 			},
 			{
@@ -514,10 +519,12 @@ describe("a create its host says it has none of", () => {
 		clock.at += UPGRADE_STALE_MS;
 		let comesBack = true;
 		const { sweep } = gateway({
-			settleCreate: async () => {
-				if (comesBack) await store.sandboxes.update(id, (current) => ({ ...current, ...saidAt(clock.at) }));
-				return { state: "lost", reason: "It isn't there", reportedAt: begun };
-			},
+			settling: whole({
+				create: async () => {
+					if (comesBack) await store.sandboxes.update(id, (current) => ({ ...current, ...saidAt(clock.at) }));
+					return { state: "lost", reason: "It isn't there", reportedAt: begun };
+				},
+			}),
 		});
 		await sweep();
 		expect((await stored(id)).state).toBe("starting");
@@ -549,7 +556,7 @@ describe("work its gateway is still at", () => {
 			throw new KantelError("conflict", "The host refused");
 		});
 		const { api, tom } = gateway(
-			{ move: refused, upgrade: refused },
+			{ moves: whole({ move: refused }), upgrade: refused },
 			{
 				...store,
 				accounts: {
@@ -572,7 +579,7 @@ describe("work its gateway is still at", () => {
 		await vi.waitFor(() => expect(stalled).toBeDefined());
 		await beats(clock, 2 * UPGRADE_STALE_MS);
 		const settle = vi.fn(async () => ({ state: "failed" as const }));
-		await gateway({ settleMove: settle, settleUpgrade: settle }).sweep();
+		await gateway({ moves: whole({ settle }), settleUpgrade: settle }).sweep();
 		expect(settle).not.toHaveBeenCalled();
 		expect((await stored(sandboxId))[mark]).toBeDefined();
 		stalled?.();
@@ -627,14 +634,16 @@ describe("work its gateway is still at", () => {
 		const asked = vi.fn();
 		const settling = gateway(
 			{
-				settleStart: async () => {
-					asked();
-					await new Promise<void>((resolve) => {
-						answer = resolve;
-						held.push(resolve);
-					});
-					return { state: "ended", hostState: "error", memory: "unknown", reason: "It isn't there" };
-				},
+				settling: whole({
+					start: async () => {
+						asked();
+						await new Promise<void>((resolve) => {
+							answer = resolve;
+							held.push(resolve);
+						});
+						return { state: "ended", hostState: "error", memory: "unknown", reason: "It isn't there" };
+					},
+				}),
 			},
 			{
 				...store,

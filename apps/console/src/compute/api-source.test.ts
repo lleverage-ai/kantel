@@ -2401,23 +2401,26 @@ const MICROVM_CAPABILITIES = {
  */
 function movesBackend(extra: readonly BackendHost[], gate: Promise<void>, refuse?: string) {
 	const stub = createStubBackend();
-	const backend: SandboxBackend = {
+	return {
 		...stub,
 		capabilities: async () => {
 			const base = await stub.capabilities();
 			return { ...base, hosts: [...base.hosts, ...extra] };
 		},
-		move: async (_id, spec) => {
-			await gate;
-			if (refuse !== undefined) throw new KantelError("unavailable", refuse);
-			const to = spec.to ?? spec.eligibleHosts?.[0];
-			if (to === undefined) throw new KantelError("exhausted", "No host to move to");
-			spec.onStarting?.(to);
-			await new Promise((resolve) => setTimeout(resolve, 20));
-			return { hostId: to, capabilities: MICROVM_CAPABILITIES };
+		moves: {
+			move: async (_id, spec) => {
+				await gate;
+				if (refuse !== undefined) throw new KantelError("unavailable", refuse);
+				const to = spec.to ?? spec.eligibleHosts?.[0];
+				if (to === undefined) throw new KantelError("exhausted", "No host to move to");
+				spec.onStarting?.(to);
+				await new Promise((resolve) => setTimeout(resolve, 20));
+				return { hostId: to, capabilities: MICROVM_CAPABILITIES };
+			},
+			settle: async () => ({ state: "failed" }),
+			plan: async () => undefined,
 		},
-	};
-	return backend;
+	} satisfies SandboxBackend;
 }
 
 describe("moving a sandbox to another host", () => {
@@ -2455,25 +2458,28 @@ describe("moving a sandbox to another host", () => {
 		const backend = movesBackend([await hostLike("host_b"), await hostLike("host_c")], Promise.resolve());
 		const plan: SandboxBackend = {
 			...backend,
-			planMove: async (_id, spec) =>
-				spec.eligibleHosts.map((hostId) =>
-					hostId === "host_b"
-						? {
-								hostId,
-								memory: { kept: true },
-								pauseMs: 4295,
-								memoryBytes: 536_870_912,
-								bytesPerSecond: 125_000_000,
-								rateMeasured: false,
-							}
-						: {
-								hostId,
-								memory: {
-									kept: false,
-									reason: "The new host has another CPU than its host, so its memory can't be restored there",
+			moves: {
+				...backend.moves,
+				plan: async (_id, spec) =>
+					spec.eligibleHosts.map((hostId) =>
+						hostId === "host_b"
+							? {
+									hostId,
+									memory: { kept: true },
+									pauseMs: 4295,
+									memoryBytes: 536_870_912,
+									bytesPerSecond: 125_000_000,
+									rateMeasured: false,
+								}
+							: {
+									hostId,
+									memory: {
+										kept: false,
+										reason: "The new host has another CPU than its host, so its memory can't be restored there",
+									},
 								},
-							},
-				),
+					),
+			},
 		};
 		const { api, fetchApi } = setup({ backend: plan });
 		const source = await open(fetchApi);

@@ -95,7 +95,7 @@ function execResult(result: HostExecResult): ExecResult {
 }
 
 export type BackendCommands = Pick<
-	SandboxBackend,
+	Required<SandboxBackend>,
 	"commandOutput" | "commandResult" | "exec" | "killCommand" | "processes" | "usage"
 >;
 

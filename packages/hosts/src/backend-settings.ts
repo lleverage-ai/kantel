@@ -104,7 +104,7 @@ export interface BackendSettings {
 	/** A call's `egress` for the host, absent for none. */
 	egressOf(egress: BackendEgress | undefined): { egress?: HostEgress };
 	readonly methods: Pick<
-		SandboxBackend,
+		Required<SandboxBackend>,
 		"refreshMounts" | "updateEgress" | "updateEnv" | "updateSecrets" | "updateSigning"
 	>;
 }

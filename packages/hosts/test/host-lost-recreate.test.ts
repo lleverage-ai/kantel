@@ -23,7 +23,7 @@ import {
 } from "@kantel/compute";
 import { KantelError } from "@kantel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createHostBackend } from "../src/backend.ts";
+import { createHostBackend, type HostBackend } from "../src/backend.ts";
 import { HOST_FEATURES } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService } from "../src/service.ts";
@@ -56,7 +56,7 @@ async function setup(
 		/** Host b's free memory as it reports it; default plenty. */
 		readonly secondFreeMemoryMiB?: number;
 		/** The compute plane's backend as it sees it: the hosts backend, wrapped. */
-		readonly wrap?: (backend: SandboxBackend) => SandboxBackend;
+		readonly wrap?: (backend: HostBackend) => SandboxBackend;
 		/** How many of the account's sandboxes may run at once. */
 		readonly concurrentSandboxes?: number;
 		/** The deadline; default `LOST_AFTER_MS`. */
@@ -774,9 +774,12 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 					}
 					return backend.fencedOn?.(sandboxId);
 				},
-				settleCreate: async (...asked) => {
-					settlesCreate += 1;
-					return (await backend.settleCreate?.(...asked)) ?? { state: "pending" };
+				settling: {
+					...backend.settling,
+					create: async (...asked) => {
+						settlesCreate += 1;
+						return backend.settling.create(...asked);
+					},
 				},
 			}),
 		});

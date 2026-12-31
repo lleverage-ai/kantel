@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { BackendCapabilities, BackendHost, SandboxBackend, TemplateBuildSpec } from "../src/backend.ts";
 import { createRoutedBackend, HELD_ELSEWHERE, NOT_HELD } from "../src/routed-backend.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
+import { whole } from "./whole.ts";
 
 const host = (id: string, accountId?: string): BackendHost => ({
 	id,
@@ -242,13 +243,13 @@ describe("createRoutedBackend", () => {
 
 	it("says a create that no account host has, and the stub never says of, is on no host", async () => {
 		const routed = createRoutedBackend({
-			primary: { ...createStubBackend(), settleCreate: async () => ({ state: "pending" }) },
+			primary: { ...createStubBackend(), settling: whole({ create: async () => ({ state: "pending" }) }) },
 			fallback: createStubBackend(),
 			hostOf: async (id) => (id === "sbx_p1" ? "host_own" : undefined),
 			holdsSnapshot: () => false,
 		});
-		expect(await routed.settleCreate?.("sbx_p1", 0, { lastAt: 0, gone: true })).toEqual({ state: "pending" });
-		expect(await routed.settleCreate?.("sbx_f1", 0, { lastAt: 0, gone: true })).toEqual({ state: "unplaced" });
+		expect(await routed.settling?.create("sbx_p1", 0, { lastAt: 0, gone: true })).toEqual({ state: "pending" });
+		expect(await routed.settling?.create("sbx_f1", 0, { lastAt: 0, gone: true })).toEqual({ state: "unplaced" });
 	});
 
 	it("puts a sandbox made from a template snapshot on the backend holding the snapshot", async () => {

@@ -28,7 +28,7 @@ function diskByRef(hostId: string, usage: HostDiskUsage): BackendDiskUsage {
 }
 
 export type BackendHosts = Pick<
-	SandboxBackend,
+	Required<SandboxBackend>,
 	| "capabilities"
 	| "checkHostUpdates"
 	| "fencedOn"

@@ -15,7 +15,7 @@ import {
 } from "@kantel/compute";
 import { isKantelError, KantelError, placementReasonOf } from "@kantel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CREATE_LOST, createHostBackend } from "../src/backend.ts";
+import { CREATE_LOST, createHostBackend, type HostBackend } from "../src/backend.ts";
 import { unanswered } from "../src/host-errors.ts";
 import type { HostSandbox } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
@@ -354,7 +354,7 @@ describe("a create made again over two backends", () => {
 
 describe("a create whose answer was lost, in the compute plane", () => {
 	/** The compute API over a host, on a clock the test moves on (its sweep's grace). */
-	async function computeSetup(wrap?: (backend: SandboxBackend) => SandboxBackend) {
+	async function computeSetup(wrap?: (backend: HostBackend) => SandboxBackend) {
 		let skew = 0;
 		const service = createHostsService({
 			reconnectWaitMs: 0,
@@ -366,7 +366,7 @@ describe("a create whose answer was lost, in the compute plane", () => {
 		/** A gateway: another over the same store is this one restarted, with none of its calls in flight. */
 		const gateway = (
 			store?: ReturnType<typeof createComputeApi>["store"],
-			wrap: (backend: SandboxBackend) => SandboxBackend = (backend) => backend,
+			wrap: (backend: HostBackend) => SandboxBackend = (backend) => backend,
 		) => {
 			const made = createComputeApi({
 				...(store === undefined ? {} : { store }),
@@ -424,7 +424,7 @@ describe("a create whose answer was lost, in the compute plane", () => {
 			id,
 			reconnect,
 			restarted: (
-				wrap?: (backend: SandboxBackend) => SandboxBackend,
+				wrap?: (backend: HostBackend) => SandboxBackend,
 				store: ReturnType<typeof createComputeApi>["store"] = api.store,
 			) => gateway(store, wrap),
 			skip: (ms: number) => {
@@ -653,11 +653,14 @@ describe("a create whose answer was lost, in the compute plane", () => {
 		let decided = false;
 		const slow = restarted((backend) => ({
 			...backend,
-			async settleCreate(...asked) {
-				const outcome = (await backend.settleCreate?.(...asked)) ?? { state: "pending" as const };
-				decided = true;
-				await stalled;
-				return outcome;
+			settling: {
+				...backend.settling,
+				async create(...asked) {
+					const outcome = await backend.settling.create(...asked);
+					decided = true;
+					await stalled;
+					return outcome;
+				},
 			},
 		}));
 		void slow.service.sweep();

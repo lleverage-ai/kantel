@@ -79,7 +79,10 @@ export interface HostBackendOptions {
 	readonly files?: FileTransferLimits;
 }
 
-export function createHostBackend(options: HostBackendOptions): SandboxBackend {
+/** What hosts do: everything a backend may but `usageReports`, as they send their own ticks. */
+export type HostBackend = Required<Omit<SandboxBackend, "usageReports">>;
+
+export function createHostBackend(options: HostBackendOptions): HostBackend {
 	const { hosts, publicUrl, tickets, attributionKey, snapshotFetchTimeoutMs } = options;
 	const now = options.now ?? Date.now;
 	const warn = options.log ?? ((message: string) => console.warn(message));
@@ -89,18 +92,22 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 	const settings = createBackendSettings({ ...(attributionKey === undefined ? {} : { attributionKey }), calls });
 	const placements = createBackendPlacements({ hosts, ...ports });
 
+	const { settleCreate, ...creates } = createBackendCreates({
+		hosts,
+		now,
+		warn,
+		...(snapshotFetchTimeoutMs === undefined ? {} : { snapshotFetchTimeoutMs }),
+		calls,
+		settings,
+		placements,
+	});
+	const { settleStart, ...boots } = createBackendBoots({ hosts, now, ...ports, calls, settings, placements });
+
 	return {
 		...createBackendHosts({ hosts }),
-		...createBackendCreates({
-			hosts,
-			now,
-			warn,
-			...(snapshotFetchTimeoutMs === undefined ? {} : { snapshotFetchTimeoutMs }),
-			calls,
-			settings,
-			placements,
-		}),
-		...createBackendBoots({ hosts, now, ...ports, calls, settings, placements }),
+		...creates,
+		...boots,
+		settling: { create: settleCreate, start: settleStart },
 		...createBackendMoves({ hosts, ...ports, calls, settings, placements }),
 		...settings.methods,
 		...createBackendCommands({ calls }),

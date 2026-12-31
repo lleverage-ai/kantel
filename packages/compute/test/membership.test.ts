@@ -12,6 +12,7 @@ import { bootstrapSuperAdmin } from "../src/serve.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type ComputeStore, createMemoryStore, type StoredApiKey } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
+import { whole } from "./whole.ts";
 
 const PEOPLE: { readonly [token: string]: PersonIdentity } = {
 	"tom-token": { userId: "usr_tom", name: "Tom", email: "tom@example.com" },
@@ -881,7 +882,7 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 					resume: never,
 					recover: never,
 					upgrade: never,
-					move: never,
+					moves: whole({ move: never }),
 					capabilities: async () => ({
 						...capabilities,
 						hosts: [...hosts, ...hosts.map((host) => ({ ...host, id: "host_other", name: "other" }))],

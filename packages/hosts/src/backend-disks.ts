@@ -16,7 +16,7 @@ export interface BackendDisksOptions {
 }
 
 export type BackendDisks = Pick<
-	SandboxBackend,
+	Required<SandboxBackend>,
 	"commitStickyDisk" | "deleteStickyDisk" | "fetchDisk" | "stickyHoldings"
 >;
 

@@ -1,7 +1,7 @@
 /**
  * Moving a sandbox to another host in its pool: its dry run, the move itself, what puts the sandbox back where it was, and
  * the settling of a move whose gateway has gone quiet. The backend copies it and starts it there
- * (`SandboxBackend.move`); what its record says meanwhile (`moving`) is written here.
+ * (`BackendMoves.move`); what its record says meanwhile (`moving`) is written here.
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { KantelError, placementError } from "@kantel/contracts";
@@ -9,12 +9,13 @@ import type { AccountFence } from "./account-fence.ts";
 import type { Principal } from "./auth.ts";
 import { isUpgradeOutcomeUnknown, type MoveOutcome, type Placement, type SandboxBackend } from "./backend.ts";
 import { type Boots, sizingOf } from "./boots.ts";
+import { movesOf } from "./capabilities.ts";
 import type { SandboxClaims } from "./claims.ts";
 import type { CommandHead } from "./command-output.ts";
 import type { Commands } from "./commands.ts";
 import type { Egress } from "./egress.ts";
 import type { EnvironmentSetup, Provisioning } from "./environment-setup.ts";
-import { MOVE_OUTCOME_UNKNOWN, MOVE_UNSUPPORTED, MOVED_ELSEWHERE } from "./evacuations.ts";
+import { MOVE_OUTCOME_UNKNOWN, MOVED_ELSEWHERE } from "./evacuations.ts";
 import { HOST_REVOKED_REASON } from "./host-admin.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
@@ -138,13 +139,13 @@ export function createMoves(options: MovesOptions): Moves {
 		sandboxId: string,
 	): Promise<computeSchema.SandboxMovePlan> {
 		const current = await settledFor(principal, sandboxId);
-		if (backend.move === undefined) throw new KantelError("not_supported", MOVE_UNSUPPORTED);
+		const moves = movesOf(backend);
 		requireMovable(current);
 		requireSetupScope(principal, role, current);
 		const hosts = await moveHostsOf(principal, current);
 		const own = current.hostId;
 		const { gitSigning } = await egressFor(current.accountId, current);
-		const options = await backend.planMove?.(current.id, {
+		const options = await moves.plan(current.id, {
 			accountId: current.accountId,
 			eligibleHosts: hosts.filter((hostId) => hostId !== own),
 			...pooled(current.poolId),
@@ -182,7 +183,7 @@ export function createMoves(options: MovesOptions): Moves {
 	 * The record goes `starting` with its move (`moving`: an operation ID its backend does at most once, and what the
 	 * record was), so its commands and file calls wait for it as for a start, every other lifecycle call queues behind it
 	 * (`track`), and a gateway that dies meanwhile leaves it for the sweep to settle (`settleStuckMove`). Its backend
-	 * copies it, starts it on the new host and only then places it there (`SandboxBackend.move`); it is published as a
+	 * copies it, starts it on the new host and only then places it there (`BackendMoves.move`); it is published as a
 	 * boot's is (`commitMove`, through `boot`), its egress reconciled first. A failure the backend is sure of puts the
 	 * record back exactly as it was, stopped (or paused) where it was. An outcome the backend can't tell is settled with
 	 * it at once where it can say, else left for the sweep. A paused or running sandbox keeps its memory unless
@@ -206,8 +207,7 @@ export function createMoves(options: MovesOptions): Moves {
 		from?: string,
 	): Promise<StoredSandbox> {
 		const current = await settledFor(principal, sandboxId);
-		const move = backend.move;
-		if (move === undefined) throw new KantelError("not_supported", MOVE_UNSUPPORTED);
+		const moves = movesOf(backend);
 		if (current.type !== "microvm") throw new KantelError("not_supported", "Only a microVM moves to another host");
 		if (claims.stale("moving", current)) {
 			// A move gone quiet (its gateway gone), left on it in any state: settled first, once.
@@ -338,7 +338,7 @@ export function createMoves(options: MovesOptions): Moves {
 				// A running one's commands as its stop for a restart found them (`onStopping`), which that stop ends.
 				let stoppedWith: readonly CommandHead[] | undefined;
 				try {
-					placement = await move(
+					placement = await moves.move(
 						current.id,
 						{
 							accountId: current.accountId,
@@ -425,15 +425,15 @@ export function createMoves(options: MovesOptions): Moves {
 					}
 					// Sent, and not answered: asked what became of it, never guessed. One that can't be told yet stays moving, for
 					// the sweep to settle once its hosts answer.
-					let outcome: MoveOutcome | undefined;
+					let outcome: MoveOutcome;
 					try {
-						outcome = await backend.settleMove?.(sandboxId, operationId);
+						outcome = await moves.settle(sandboxId, operationId);
 					} catch {
 						throw new KantelError("unavailable", MOVE_OUTCOME_UNKNOWN);
 					}
-					if (outcome?.state !== "done") {
+					if (outcome.state !== "done") {
 						await restoreMove(sandboxId, operationId);
-						throw new KantelError("unavailable", `The move didn't happen: ${outcome?.reason ?? messageOf(error)}`);
+						throw new KantelError("unavailable", `The move didn't happen: ${outcome.reason ?? messageOf(error)}`);
 					}
 					placement = outcome.placement;
 				}
@@ -668,9 +668,8 @@ export function createMoves(options: MovesOptions): Moves {
 		if (claim === undefined) return;
 		try {
 			await track([sandbox.id], async () => {
-				const outcome: MoveOutcome =
-					backend.settleMove === undefined ? { state: "failed" } : await backend.settleMove(sandbox.id, operationId);
-				if (outcome.state === "done") await commitMove(sandbox.id, operationId, outcome.placement);
+				const outcome = await backend.moves?.settle(sandbox.id, operationId);
+				if (outcome?.state === "done") await commitMove(sandbox.id, operationId, outcome.placement);
 				else await restoreMove(sandbox.id, operationId);
 			});
 		} catch (error) {

@@ -380,7 +380,7 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 	/**
 	 * The sweep's settling of a create (or fork) whose answer was lost: its host's connection dropped before it answered
 	 * (`isCreateOutcomeUnknown`), or the gateway making it went (a stack object restarted, a replica gone), leaving it
-	 * `starting` with no host. Taken from what its host has reported since (`SandboxBackend.settleCreate`: its hello's
+	 * `starting` with no host. Taken from what its host has reported since (`BackendSettling.create`: its hello's
 	 * sandboxes once it reconnects, or an event), as a report of that machine, never by acting on the host:
 	 *
 	 * - running there, it runs, published as its boot would have (`boot`: its egress sent again, its guest's health as the
@@ -397,16 +397,16 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 	 *
 	 * Everything is keyed on the attempt it read (`lifecycle`, which every move of its state moves on, and which its create
 	 * sent as `SandboxSpec.attempt`). Its evidence is the host's word on that attempt alone: its placement, stamped with
-	 * the attempt it was admitted for, and nothing from another attempt or with no stamp (`settleCreate` answers
+	 * the attempt it was admitted for, and nothing from another attempt or with no stamp (`create` answers
 	 * `pending`). Each outcome is one conditional write over that attempt, and the only call to the host that can follow
 	 * (a stop for egress it can't take, `enforceStop`) is sent once a write so fenced has moved it to `stopping`. So any
 	 * number of gateways may settle the same attempt at once and one wins, and a late one, or one whose gateway went,
 	 * neither reads another attempt's word nor writes over another attempt.
 	 */
 	async function settleLostCreate(sandboxId: string): Promise<boolean> {
-		const settleCreate = backend.settleCreate;
+		const { settling } = backend;
 		// Not known: a create sent again is the backend's to refuse (`conflict`).
-		if (settleCreate === undefined) return true;
+		if (settling === undefined) return true;
 		return track([sandboxId], async () => {
 			const read = await store.sandboxes.get(sandboxId);
 			if (read === undefined || !unsettledCreate(read)) return false;
@@ -419,7 +419,7 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 				unsettledCreate(current) && (current.lifecycle ?? 0) === lifecycle && current.losing === undefined;
 			// That there is no machine holds only while its gateway hasn't said since that it is at it: it may be making one.
 			const unmade = (current: StoredSandbox) => attempt(current) && claims.saidAt(work, current) === lastAt;
-			const outcome = await settleCreate.call(backend, sandboxId, lifecycle, { lastAt: lastAt ?? 0, gone });
+			const outcome = await settling.create(sandboxId, lifecycle, { lastAt: lastAt ?? 0, gone });
 			if (outcome.state === "unplaced") {
 				if (gone && read.recreating === undefined) {
 					const reason = `${NEVER_HANDED_OVER}: ${makeAgain(read)}`;
