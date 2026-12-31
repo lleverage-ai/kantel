@@ -8,34 +8,39 @@
  * acts in their personal account unless a route's `account` names an organisation they belong to. Each route names the
  * scope a key needs in its description, and a key without it is `forbidden`.
  */
+import { accessRoutes } from "./compute-routes/access.ts";
+import { accountRoutes } from "./compute-routes/accounts.ts";
+import { commandRoutes } from "./compute-routes/commands.ts";
 import {
-	Account,
+	changeErrors,
+	describe,
+	IMAGE_PATCHING,
+	lifecycleErrors,
+	MOUNTS,
+	POOL_MOVE,
+	readErrors,
+	SUPER_ADMIN,
+	scope,
+} from "./compute-routes/common.ts";
+import { fileRoutes } from "./compute-routes/files.ts";
+import { sandboxRoutes } from "./compute-routes/sandboxes.ts";
+import { snapshotRoutes } from "./compute-routes/snapshots.ts";
+import {
 	AccountJoinToken,
-	AccountList,
-	AccountPath,
 	AccountScopedQuery,
-	AccountUsage,
 	ApiKey,
 	ApiKeyList,
 	ApiKeyPath,
 	ApproveDeviceLoginBody,
 	AttachSandboxEnvironmentBody,
 	BaseImageList,
-	BrowserAccess,
 	BucketSource,
 	BucketSourceList,
 	BucketSourcePath,
 	Bundle,
 	BundleList,
 	BundlePath,
-	Caller,
-	Command,
-	CommandFollow,
-	CommandOutput,
-	CommandPage,
-	CommandPath,
 	CommitStickyDiskPath,
-	CompleteFilePartsBody,
 	CreateAccountJoinTokenBody,
 	CreateAccountPoolBody,
 	CreateApiKeyBody,
@@ -43,15 +48,11 @@ import {
 	CreateEnvironmentBody,
 	CreateGithubRunnersBody,
 	CreateHostJoinTokenBody,
-	CreateInviteBody,
-	CreateOrganisationBody,
 	CreatePersonalTokenBody,
 	CreatePoolBody,
-	CreateSandboxBody,
 	CreateStickyDiskBody,
 	CreateTemplateBody,
 	CreateWebhookBody,
-	DesktopAccess,
 	DeviceLogin,
 	DeviceLoginPath,
 	DeviceLoginRequest,
@@ -63,25 +64,9 @@ import {
 	EnvironmentPath,
 	EnvironmentVariablePath,
 	EventPage,
-	ExposedPort,
-	ExposedPortList,
-	ExposePortBody,
-	ExtractArchiveQuery,
-	ExtractedArchive,
 	FetchHostSnapshotBody,
 	FetchHostStickyDiskBody,
-	FileContent,
-	FileEntry,
-	FileList,
-	FilePart,
-	FilePartsQuery,
-	FilePathQuery,
-	FileUrl,
-	FileUrlBody,
 	FinishGithubAppBody,
-	FollowCommandQuery,
-	ForkedSandboxes,
-	ForkSandboxBody,
 	GithubAppForm,
 	GithubRunnerJobList,
 	GithubRunnerKindPath,
@@ -101,25 +86,13 @@ import {
 	HostUsage,
 	HostUsageList,
 	HostUsageQuery,
-	Invite,
-	InviteList,
-	InvitePath,
 	IssuedApiKey,
 	IssuedPersonalToken,
-	JoinOrganisationBody,
-	ListCommandsQuery,
 	ListEgressQuery,
 	ListEventsQuery,
-	ListFilesQuery,
 	ListGithubRunnersQuery,
-	ListSandboxesQuery,
-	ListSnapshotsQuery,
 	ListTemplatesQuery,
 	LiveFrame,
-	Member,
-	MemberList,
-	MemberPath,
-	MoveSandboxBody,
 	PageQueryCompute,
 	PersonalToken,
 	PersonalTokenList,
@@ -128,7 +101,6 @@ import {
 	Pool,
 	PoolList,
 	PoolPath,
-	PortPath,
 	ProxySettings,
 	PublicUrl,
 	PublishTemplateBaseBody,
@@ -137,49 +109,24 @@ import {
 	PutGithubRunnerKindBody,
 	PutProxySettingsBody,
 	PutTelemetryBody,
-	ReadCommandOutputQuery,
-	ReadFileQuery,
-	ReadSnapshotFileQuery,
 	RefreshedMountList,
 	RefreshMountsBody,
-	ResumeSandboxBody,
-	RunCommandBody,
-	Sandbox,
 	SandboxEgress,
 	SandboxEgressQuery,
 	SandboxEnvironmentPath,
 	SandboxEnvironments,
-	SandboxMovePlan,
-	SandboxPage,
 	SandboxPath,
-	SandboxProcessesQuery,
-	SandboxProcessList,
-	SandboxReadingsList,
-	SandboxReadingsQuery,
-	SandboxShapes,
-	SandboxShapesQuery,
-	SandboxUsage,
-	SaveSnapshotBody,
 	SetBucketSourceCredentialsBody,
 	SetEnvironmentFileBody,
 	SetEnvironmentGitSigningBody,
 	SetEnvironmentVariableBody,
 	SetPublicUrlBody,
-	Snapshot,
-	SnapshotFilesQuery,
-	SnapshotPage,
-	SnapshotPath,
-	SshAccess,
-	SshAccessBody,
 	StartDeviceLoginBody,
 	StartGithubAppBody,
-	StartSandboxBody,
 	StickyDisk,
 	StickyDiskList,
 	StickyDiskPath,
 	StickyDiskVersion,
-	StopSandboxBody,
-	TakeSnapshotBody,
 	TelemetryExport,
 	TelemetryTest,
 	Template,
@@ -189,20 +136,14 @@ import {
 	TemplatePath,
 	TemplateSnapshotList,
 	TemplateVersionList,
-	UpdateAccountBody,
 	UpdateEnvironmentBody,
 	UpdateGithubRunnerKindBody,
 	UpdateGithubRunnersBody,
 	UpdateHostBody,
-	UpdateMemberBody,
 	UpdatePoolBody,
-	UpdateSandboxBody,
 	UpdateTemplateBody,
 	UpdateWebhookBody,
-	UpgradeSandboxBody,
 	UploadBundleQuery,
-	UsageQuery,
-	ViewAccessBody,
 	WatchEventsQuery,
 	Webhook,
 	WebhookDelivery,
@@ -210,1153 +151,15 @@ import {
 	WebhookList,
 	WebhookPath,
 	WebhookWithSecret,
-	WriteFileBody,
-	WriteFilePartQuery,
 } from "./compute-schema.ts";
 import { defineRoute } from "./route.ts";
 
-const scope = (needed: string) => `A key needs \`${needed}\`.`;
-const SUPER_ADMIN = "A deployment super-admin only (a key needs `hosts:admin`).";
-const describe = (...parts: string[]) => parts.join(" ");
-const readErrors = ["invalid", "forbidden", "not_found"] as const;
-const changeErrors = ["invalid", "forbidden", "not_found", "conflict"] as const;
-const lifecycleErrors = ["invalid", "forbidden", "not_found", "conflict", "not_supported", "unavailable"] as const;
-
-// Who is calling, accounts and organisations.
-
-export const getCaller = defineRoute({
-	operationId: "getCaller",
-	method: "GET",
-	path: "/whoami",
-	tag: "accounts",
-	summary: "Who is calling",
-	description: describe(
-		"The person or key calling, the accounts they may act in (their personal account first), the deployment's mode,",
-		"and whether it keeps protected variables and secret files (`protectedValues`), so a client can check before it",
-		"makes an environment that needs them. Any key may call it.",
-	),
-	answer: { status: 200, description: "The caller.", schema: Caller },
-	errors: [],
-});
-
-export const deleteCaller = defineRoute({
-	operationId: "deleteCaller",
-	method: "DELETE",
-	path: "/whoami",
-	tag: "accounts",
-	summary: "Delete your account",
-	description: describe(
-		"Deletes the calling person and their personal account: its hosts are removed, every API key that acts for them",
-		"is revoked, they leave every organisation, and their sign-ins end. Their private sandboxes in an organisation",
-		"stay, stopped, as when they leave it. `conflict` while their personal account has sandboxes, saved snapshots or",
-		"bundles, or while they are an organisation's last owner. Once accepted, it carries on in the background until",
-		"everything has gone. People only, and not a deployment super-admin.",
-	),
-	answer: { status: 204, description: "Deleted." },
-	errors: ["forbidden", "conflict"],
-});
-
-export const listAccounts = defineRoute({
-	operationId: "listAccounts",
-	method: "GET",
-	path: "/accounts",
-	tag: "accounts",
-	summary: "List accounts",
-	description: describe(
-		"The caller's personal account and every organisation they belong to; for a key, its own account.",
-		scope("account:read"),
-	),
-	answer: { status: 200, description: "The accounts.", schema: AccountList },
-	errors: ["forbidden"],
-});
-
-export const createOrganisation = defineRoute({
-	operationId: "createOrganisation",
-	method: "POST",
-	path: "/accounts",
-	tag: "accounts",
-	summary: "Create an organisation",
-	description: describe("Makes an organisation account with the caller as its owner. People only: a key is refused."),
-	body: CreateOrganisationBody,
-	idempotent: true,
-	answer: { status: 201, description: "The organisation.", schema: Account },
-	errors: ["invalid", "forbidden", "exhausted"],
-});
-
-export const getAccount = defineRoute({
-	operationId: "getAccount",
-	method: "GET",
-	path: "/accounts/{accountId}",
-	tag: "accounts",
-	summary: "Get an account",
-	description: describe(scope("account:read")),
-	params: AccountPath,
-	answer: { status: 200, description: "The account.", schema: Account },
-	errors: readErrors,
-});
-
-export const updateAccount = defineRoute({
-	operationId: "updateAccount",
-	method: "PATCH",
-	path: "/accounts/{accountId}",
-	tag: "accounts",
-	summary: "Change an account",
-	description: describe("Renames it or sets new sandboxes' default visibility; needs admin.", scope("account:admin")),
-	params: AccountPath,
-	body: UpdateAccountBody,
-	answer: { status: 200, description: "The account.", schema: Account },
-	errors: changeErrors,
-});
-
-export const deleteOrganisation = defineRoute({
-	operationId: "deleteOrganisation",
-	method: "DELETE",
-	path: "/accounts/{accountId}",
-	tag: "accounts",
-	summary: "Delete an organisation",
-	description: describe(
-		"Deletes an organisation with no sandboxes or saved snapshots left (`conflict` otherwise); needs its owner.",
-		"A personal account can't be deleted here. People only.",
-	),
-	params: AccountPath,
-	answer: { status: 204, description: "Deleted." },
-	errors: changeErrors,
-});
-
-export const getAccountUsage = defineRoute({
-	operationId: "getAccountUsage",
-	method: "GET",
-	path: "/accounts/{accountId}/usage",
-	tag: "accounts",
-	summary: "Get an account's usage",
-	description: describe("Running time and cost since `since`, and the account's limits.", scope("account:read")),
-	params: AccountPath,
-	query: UsageQuery,
-	answer: { status: 200, description: "The usage.", schema: AccountUsage },
-	errors: readErrors,
-});
-
-export const listMembers = defineRoute({
-	operationId: "listMembers",
-	method: "GET",
-	path: "/accounts/{accountId}/members",
-	tag: "accounts",
-	summary: "List an organisation's members",
-	description: describe(scope("account:read")),
-	params: AccountPath,
-	answer: { status: 200, description: "The members.", schema: MemberList },
-	errors: readErrors,
-});
-
-export const updateMember = defineRoute({
-	operationId: "updateMember",
-	method: "PATCH",
-	path: "/accounts/{accountId}/members/{userId}",
-	tag: "accounts",
-	summary: "Change a member's role",
-	description: describe(
-		"Needs admin; only an owner makes or unmakes an owner, and the last owner stays.",
-		scope("account:admin"),
-	),
-	params: MemberPath,
-	body: UpdateMemberBody,
-	answer: { status: 200, description: "The member.", schema: Member },
-	errors: changeErrors,
-});
-
-export const removeMember = defineRoute({
-	operationId: "removeMember",
-	method: "DELETE",
-	path: "/accounts/{accountId}/members/{userId}",
-	tag: "accounts",
-	summary: "Remove a member",
-	description: describe(
-		"Removes a member, or lets a member leave. Their private sandboxes in the organisation stay, stopped, for an",
-		"admin to delete or share. The last owner can't leave.",
-		scope("account:admin"),
-	),
-	params: MemberPath,
-	answer: { status: 204, description: "Removed." },
-	errors: changeErrors,
-});
-
-export const listInvites = defineRoute({
-	operationId: "listInvites",
-	method: "GET",
-	path: "/accounts/{accountId}/invites",
-	tag: "accounts",
-	summary: "List an organisation's open invites",
-	description: describe("Codes are not shown again.", scope("account:admin")),
-	params: AccountPath,
-	answer: { status: 200, description: "The invites.", schema: InviteList },
-	errors: readErrors,
-});
-
-export const createInvite = defineRoute({
-	operationId: "createInvite",
-	method: "POST",
-	path: "/accounts/{accountId}/invites",
-	tag: "accounts",
-	summary: "Invite someone to an organisation",
-	description: describe(
-		"Makes a join code, shown once, for one person or for anyone holding it; needs admin.",
-		scope("account:admin"),
-	),
-	params: AccountPath,
-	body: CreateInviteBody,
-	idempotent: true,
-	answer: { status: 201, description: "The invite, with its code.", schema: Invite },
-	errors: changeErrors,
-});
-
-export const revokeInvite = defineRoute({
-	operationId: "revokeInvite",
-	method: "DELETE",
-	path: "/accounts/{accountId}/invites/{inviteId}",
-	tag: "accounts",
-	summary: "Revoke an invite",
-	description: describe(scope("account:admin")),
-	params: InvitePath,
-	answer: { status: 204, description: "Revoked." },
-	errors: readErrors,
-});
-
-export const joinOrganisation = defineRoute({
-	operationId: "joinOrganisation",
-	method: "POST",
-	path: "/accounts/join",
-	tag: "accounts",
-	summary: "Join an organisation",
-	description: describe(
-		"Joins the organisation an invite's code is for, with the invite's role. People only. An expired or used code is",
-		"`expired`.",
-	),
-	body: JoinOrganisationBody,
-	answer: { status: 200, description: "The organisation joined.", schema: Account },
-	errors: ["invalid", "forbidden", "not_found", "expired", "conflict"],
-});
-
-export const accountRoutes = {
-	getCaller,
-	deleteCaller,
-	listAccounts,
-	createOrganisation,
-	joinOrganisation,
-	getAccount,
-	updateAccount,
-	deleteOrganisation,
-	getAccountUsage,
-	listMembers,
-	updateMember,
-	removeMember,
-	listInvites,
-	createInvite,
-	revokeInvite,
-} as const;
-
-// Sandboxes.
-
-export const listSandboxes = defineRoute({
-	operationId: "listSandboxes",
-	method: "GET",
-	path: "/sandboxes",
-	tag: "sandboxes",
-	summary: "List sandboxes",
-	description: describe(
-		"The account's sandboxes the caller may see, newest first: by default the ones starting, running or stopping;",
-		"`all` adds stopped, paused and errored ones. Deleted ones are left out.",
-		scope("sandboxes:read"),
-	),
-	query: ListSandboxesQuery,
-	answer: { status: 200, description: "A page of sandboxes.", schema: SandboxPage },
-	errors: ["invalid", "forbidden", "not_found"],
-});
-
-export const getSandboxShapes = defineRoute({
-	operationId: "getSandboxShapes",
-	method: "GET",
-	path: "/sandbox-shapes",
-	tag: "sandboxes",
-	summary: "Get the shapes a sandbox may be",
-	description: describe(
-		"What a new sandbox in the account may be, from the hosts it may use: an isolate's memory, a microVM's vCPUs and",
-		"memory, the hosts' presets and what an hour costs. With `host`, from that host alone.",
-		scope("sandboxes:read"),
-	),
-	query: SandboxShapesQuery,
-	answer: { status: 200, description: "The shapes.", schema: SandboxShapes },
-	errors: ["invalid", "forbidden", "not_found"],
-});
-
-export const createSandbox = defineRoute({
-	operationId: "createSandbox",
-	method: "POST",
-	path: "/sandboxes",
-	tag: "sandboxes",
-	summary: "Create a sandbox",
-	description: describe(
-		"Makes a sandbox and starts it: an isolate unless `type` says `microvm`, or `auto` for a microVM where a host",
-		"offers one; from a snapshot when `from` names one.",
-		"`resources` sets its vCPUs and memory, and a microVM's disk (`diskGb`), which may also go alone or beside `size`",
-		"(`getSandboxShapes` says what may be asked); `size`, a named size, still works for now.",
-		"Answers as soon as it is placed (`starting`), or once it runs with `wait`. A full deployment is `exhausted`; no",
-		"host able to run the type is `unavailable`.",
-		"`mounts` (experimental) are for microVMs only: an isolate's are refused (`not_supported`), because an isolate",
-		"is a shell over files the host keeps, with no file system of its own to mount a drive or a bucket",
-		"into. A mount whose bundle or bucket source isn't the account's is `not_found`; with the deployment's",
-		"`KANTEL_MOUNTS` switch off, any `mounts` are `not_supported`.",
-		scope("sandboxes:write"),
-	),
-	body: CreateSandboxBody,
-	idempotent: true,
-	answer: { status: 201, description: "The sandbox.", schema: Sandbox },
-	errors: ["invalid", "forbidden", "not_found", "conflict", "exhausted", "not_supported", "unavailable"],
-});
-
-export const getSandbox = defineRoute({
-	operationId: "getSandbox",
-	method: "GET",
-	path: "/sandboxes/{sandboxId}",
-	tag: "sandboxes",
-	summary: "Get a sandbox",
-	description: describe(scope("sandboxes:read")),
-	params: SandboxPath,
-	answer: { status: 200, description: "The sandbox.", schema: Sandbox },
-	errors: readErrors,
-});
-
-export const updateSandbox = defineRoute({
-	operationId: "updateSandbox",
-	method: "PATCH",
-	path: "/sandboxes/{sandboxId}",
-	tag: "sandboxes",
-	summary: "Change a sandbox",
-	description: describe(
-		"Renames it, changes its auto-stop or idle stop or moves its stop time (`extendMinutes`), shares it with its organisation or",
-		"makes it private again, or replaces its labels.",
-		scope("sandboxes:write"),
-	),
-	params: SandboxPath,
-	body: UpdateSandboxBody,
-	idempotent: true,
-	answer: { status: 200, description: "The sandbox.", schema: Sandbox },
-	errors: changeErrors,
-});
-
-export const startSandbox = defineRoute({
-	operationId: "startSandbox",
-	method: "POST",
-	path: "/sandboxes/{sandboxId}/start",
-	tag: "sandboxes",
-	summary: "Start a sandbox",
-	description: describe(
-		"Boots a stopped, paused or errored sandbox fresh from its newest disk snapshot: programs start again, and a",
-		"paused sandbox's memory is let go, unless `dropMemory` is `false`, which refuses to. To carry on where a paused",
-		"sandbox left off, `resume` it instead. A running sandbox is answered as it is.",
-		scope("sandboxes:write"),
-	),
-	params: SandboxPath,
-	body: StartSandboxBody,
-	answer: { status: 200, description: "The sandbox, starting.", schema: Sandbox },
-	errors: [...lifecycleErrors, "exhausted"],
-});
-
-export const stopSandbox = defineRoute({
-	operationId: "stopSandbox",
-	method: "POST",
-	path: "/sandboxes/{sandboxId}/stop",
-	tag: "sandboxes",
-	summary: "Stop or pause a sandbox",
-	description: describe(
-		"Saves its disk as a snapshot and lets the machine go; running programs end. With `keepMemory`, pauses it",
-		"instead, keeping its memory too (microVMs only; `not_supported` on an isolate). A stopped sandbox costs",
-		"nothing to run.",
-		scope("sandboxes:write"),
-	),
-	params: SandboxPath,
-	body: StopSandboxBody,
-	answer: { status: 200, description: "The sandbox, stopping.", schema: Sandbox },
-	errors: lifecycleErrors,
-});
-
-export const resumeSandbox = defineRoute({
-	operationId: "resumeSandbox",
-	method: "POST",
-	path: "/sandboxes/{sandboxId}/resume",
-	tag: "sandboxes",
-	summary: "Resume a sandbox",
-	description: describe(
-		"Carries on a paused sandbox from its memory, or starts a stopped one from its newest snapshot, on the same",
-		"size or the one given. Same ID; a new machine.",
-		scope("sandboxes:write"),
-	),
-	params: SandboxPath,
-	body: ResumeSandboxBody,
-	answer: { status: 200, description: "The sandbox, starting.", schema: Sandbox },
-	errors: [...lifecycleErrors, "exhausted"],
-});
-
-export const forkSandbox = defineRoute({
-	operationId: "forkSandbox",
-	method: "POST",
-	path: "/sandboxes/{sandboxId}/fork",
-	tag: "sandboxes",
-	summary: "Fork a sandbox",
-	description: describe(
-		"Makes `count` new sandboxes, each a copy of this one: of `snapshotId`, else as it is now while it runs (a microVM",
-		"with its memory), else of its newest snapshot. The source doesn't change. A microVM fork is its source's",
-		"machine (its `resources` from the start) unless `size` names another, and gets the source's exposed ports, each",
-		"public or gated as it was, at its own URLs once it runs (only for a caller with `access`, as they are exposed as",
-		"the caller).",
-		scope("sandboxes:write"),
-	),
-	params: SandboxPath,
-	body: ForkSandboxBody,
-	idempotent: true,
-	answer: { status: 201, description: "The new sandboxes.", schema: ForkedSandboxes },
-	errors: [...lifecycleErrors, "exhausted"],
-});
-
-export const upgradeSandbox = defineRoute({
-	operationId: "upgradeSandbox",
-	method: "POST",
-	path: "/sandboxes/{sandboxId}/upgrade",
-	tag: "sandboxes",
-	summary: "Upgrade an isolate to a microVM",
-	description: describe(
-		"Turns a running or stopped isolate into a microVM with the same ID, name, labels, env, environments, egress",
-		"grants and protected variables. Its `/workspace` files are put in the microVM at `/home/user/workspace`, and",
-		"`/workspace` there is a link to them, so paths an agent used keep working. A stopped isolate comes back as a",
-		"running microVM. Upgrade when a command answers `needsMicrovm`, or before work an isolate can't do (`git`,",
-		"Node or Python packages, a build, Docker). Answers once the microVM runs (unless `wait` is `false`), and a",
-		"microVM is answered as it is. If the microVM can't be made, the call fails and the isolate is left as it was.",
-		"Commands and file calls made meanwhile wait for it. Its isolate time ends and its microVM time starts at the",
-		"upgrade; a `sandbox.upgraded` event records it.",
-		scope("sandboxes:write"),
-	),
-	params: SandboxPath,
-	body: UpgradeSandboxBody,
-	idempotent: true,
-	answer: { status: 200, description: "The sandbox, now a microVM.", schema: Sandbox },
-	errors: [...lifecycleErrors, "exhausted"],
-});
-
-export const moveSandbox = defineRoute({
-	operationId: "moveSandbox",
-	method: "POST",
-	path: "/sandboxes/{sandboxId}/move",
-	tag: "sandboxes",
-	summary: "Move a sandbox to another host",
-	description: describe(
-		"Moves a microVM to another host in its pool, with the same ID, name, settings and URLs: its disk and its sticky",
-		"disks' copies (their uncommitted writes too) are copied to that host, it is started there, and only then is it",
-		"placed there and its copy on the old host deleted. It never leaves its pool. A running or paused one keeps its",
-		"memory (`keepMemory`, default true) where both hosts' CPU and runtime match: a running one is copied as it runs,",
-		"then stopped keeping its memory, what it wrote since and its memory are copied, and it is restored there, its",
-		"programs carrying on after a pause of about its memory's copy. Between hosts that don't match, or with",
-		"`keepMemory` `false`, it restarts: it is copied as it runs, stopped (its processes end), what it wrote since is",
-		"copied, and it boots on the new host, unavailable for seconds rather than for the whole copy; its `move` says",
-		"why before anything is copied (`restartReason`), and its `moved` after; `GET /sandboxes/{sandboxId}/move` says",
-		"beforehand, for each host it may move to, whether its memory is kept there and the pause expected. `hostId` picks",
-		"the host; else the scheduler does, among the pool's hosts that can take it, one that keeps its memory first.",
-		"While it moves its `state` is `moving`, and `move` says how far. Answers once it runs on the new host (unless",
-		"`wait` is `false`). If it can't be moved, the call fails and it is left where it was: a running sandbox that was",
-		"stopped for the move is started there again (from its memory, where the move kept it). Its automatic snapshots",
-		"from before stay on the old host.",
-		scope("sandboxes:write"),
-	),
-	params: SandboxPath,
-	body: MoveSandboxBody,
-	idempotent: true,
-	answer: { status: 200, description: "The sandbox, running on its new host (or `moving`).", schema: Sandbox },
-	errors: [...lifecycleErrors, "exhausted"],
-});
-
-export const planSandboxMove = defineRoute({
-	operationId: "planSandboxMove",
-	method: "GET",
-	path: "/sandboxes/{sandboxId}/move",
-	tag: "sandboxes",
-	summary: "Plan a sandbox's move",
-	description: describe(
-		"A move's dry run: moves nothing, and answers each host in its pool a move may take it to now (as the scheduler",
-		"would place it, room and all), whether a move there keeps its memory (both hosts' CPU and runtime match) or",
-		"restarts it, and why, and the pause expected where it keeps it: its memory (a running sandbox's resident",
-		"memory, a paused one's memory file) over the rate the hosts last measured their link at, else 1 Gbit/s. Refused",
-		"as a move would be when it can't move.",
-		scope("sandboxes:write"),
-	),
-	params: SandboxPath,
-	answer: { status: 200, description: "Where it may move, and what each way does.", schema: SandboxMovePlan },
-	errors: [...lifecycleErrors],
-});
-
-export const recoverSandbox = defineRoute({
-	operationId: "recoverSandbox",
-	method: "POST",
-	path: "/sandboxes/{sandboxId}/recover",
-	tag: "sandboxes",
-	summary: "Recover a sandbox",
-	description: describe(
-		"Restarts the machine of a sandbox that doesn't answer or is in `error`, on its disk as it is. Memory is lost.",
-		scope("sandboxes:write"),
-	),
-	params: SandboxPath,
-	idempotent: true,
-	answer: { status: 200, description: "The sandbox, starting.", schema: Sandbox },
-	errors: lifecycleErrors,
-});
-
-/** What the image patching routes say of their switch. */
-const IMAGE_PATCHING =
-	"Experimental: `not_supported` unless the deployment has turned image patching on (`KANTEL_IMAGE_PATCHING`).";
-
-export const restartSandboxOnLatest = defineRoute({
-	operationId: "restartSandboxOnLatest",
-	method: "POST",
-	path: "/sandboxes/{sandboxId}/restart-on-latest",
-	tag: "sandboxes",
-	summary: "Restart a sandbox on the latest base",
-	description: describe(
-		"Restarts the machine on the newest base image, on its disk as it is: a running sandbox's disk is saved and it is",
-		"stopped first (as `stop` does, without its memory), then it boots cold on the latest base. Memory is lost, and so",
-		"are running programs. A running sandbox is never patched underneath: this is how an outdated one (`base.outdated`)",
-		"moves on. Answers once it is starting. A sandbox starting, stopping or being deleted is `conflict`; one another call",
-		"moves after this restart has stopped it is `aborted`.",
-		scope("sandboxes:write"),
-		IMAGE_PATCHING,
-	),
-	params: SandboxPath,
-	idempotent: true,
-	answer: { status: 200, description: "The sandbox, starting.", schema: Sandbox },
-	errors: [...lifecycleErrors, "exhausted", "aborted"],
-});
-
-export const deleteSandbox = defineRoute({
-	operationId: "deleteSandbox",
-	method: "DELETE",
-	path: "/sandboxes/{sandboxId}",
-	tag: "sandboxes",
-	summary: "Delete a sandbox permanently",
-	description: describe(
-		"Erases it and its automatic snapshots for good; saved snapshots of it stay. It can't be undone. One on an account's own host is deleted there, even after the host has lost track of it (its earlier delete's answer lost): while that host is offline the delete is refused (`unavailable`) and the sandbox is kept, and once the host is revoked the sandbox is written off.",
-		scope("sandboxes:delete"),
-	),
-	params: SandboxPath,
-	idempotent: true,
-	answer: { status: 200, description: "The sandbox, deleting.", schema: Sandbox },
-	errors: changeErrors,
-});
-
-export const getSandboxUsage = defineRoute({
-	operationId: "getSandboxUsage",
-	method: "GET",
-	path: "/sandboxes/{sandboxId}/usage",
-	tag: "sandboxes",
-	summary: "Get a sandbox's usage",
-	description: describe(
-		"CPU, memory, running time and cost per interval, and in `series` its readings as they came (every 5 seconds over",
-		"the last hour from a current host). Poll with `since` set to the last series point's `at` for only the newer",
-		"points.",
-		scope("sandboxes:read"),
-	),
-	params: SandboxPath,
-	query: UsageQuery,
-	answer: { status: 200, description: "The usage.", schema: SandboxUsage },
-	errors: readErrors,
-});
-
-export const listSandboxUsage = defineRoute({
-	operationId: "listSandboxUsage",
-	method: "GET",
-	path: "/sandbox-usage",
-	tag: "sandboxes",
-	summary: "Get several sandboxes' readings",
-	description: describe(
-		"The `series` of `getSandboxUsage` for each sandbox named, in one call: for live graphs of a list. One the caller",
-		"may not see, or that is gone, is left out.",
-		scope("sandboxes:read"),
-	),
-	query: SandboxReadingsQuery,
-	answer: { status: 200, description: "Their readings.", schema: SandboxReadingsList },
-	errors: ["invalid", "forbidden"],
-});
-
-export const listSandboxProcesses = defineRoute({
-	operationId: "listSandboxProcesses",
-	method: "GET",
-	path: "/sandboxes/{sandboxId}/processes",
-	tag: "sandboxes",
-	summary: "List a sandbox's busiest processes",
-	description: describe(
-		"A running microVM's busiest processes, as `top` would list them: each one's CPU over a short sample (about half a",
-		"second, read when asked) and resident memory, by CPU, then memory. Read from the sandbox's guest agent and kept",
-		"nowhere. A sandbox that isn't running is `conflict`. An isolate, which shares its runtime with the account's",
-		"other isolates, is `not_supported`, as is a sandbox whose host or guest agent is from before they could be listed.",
-		"Command lines are what the sandbox runs, arguments and all, so this needs the scope that running `ps` would.",
-		scope("exec"),
-	),
-	params: SandboxPath,
-	query: SandboxProcessesQuery,
-	answer: { status: 200, description: "Its busiest processes.", schema: SandboxProcessList },
-	errors: ["invalid", "forbidden", "not_found", "conflict", "not_supported", "unavailable"],
-});
-
-export const sandboxRoutes = {
-	listSandboxes,
-	getSandboxShapes,
-	createSandbox,
-	getSandbox,
-	updateSandbox,
-	startSandbox,
-	stopSandbox,
-	resumeSandbox,
-	forkSandbox,
-	upgradeSandbox,
-	moveSandbox,
-	planSandboxMove,
-	recoverSandbox,
-	restartSandboxOnLatest,
-	deleteSandbox,
-	getSandboxUsage,
-	listSandboxUsage,
-	listSandboxProcesses,
-} as const;
-
-// Commands and files.
-
-export const runCommand = defineRoute({
-	operationId: "runCommand",
-	method: "POST",
-	path: "/sandboxes/{sandboxId}/commands",
-	tag: "commands",
-	summary: "Run a command",
-	description: describe(
-		"Runs a command line in a running sandbox and answers when it ends, with its exit code and output, or at",
-		"`timeoutMs` (`timed_out`, the command killed). `detached` answers at once and lets it run with no limit unless",
-		"`timeoutMs` gives one. A call to a sandbox that is starting waits for it to run, up to 60 seconds, apart from",
-		"`timeoutMs`. A stopped, paused or failed sandbox is `conflict`, with a `SandboxNotRunning` in `details`: resume it",
-		"first.",
-		scope("exec"),
-	),
-	params: SandboxPath,
-	body: RunCommandBody,
-	idempotent: true,
-	answer: { status: 200, description: "The command, ended (or running, when detached).", schema: Command },
-	errors: ["invalid", "forbidden", "not_found", "conflict", "unavailable"],
-});
-
-export const listCommands = defineRoute({
-	operationId: "listCommands",
-	method: "GET",
-	path: "/sandboxes/{sandboxId}/commands",
-	tag: "commands",
-	summary: "List a sandbox's commands",
-	description: describe(
-		"Its commands, newest first, also while it is stopped or `lost`, each with the end of its output (`outputBytes`): one with",
-		"more says so (`outputCut`). A page is about 4 MiB at most, so it may hold fewer than `limit`; `nextCursor` goes on.",
-		scope("exec"),
-	),
-	params: SandboxPath,
-	query: ListCommandsQuery,
-	answer: { status: 200, description: "A page of commands.", schema: CommandPage },
-	errors: readErrors,
-});
-
-export const getCommand = defineRoute({
-	operationId: "getCommand",
-	method: "GET",
-	path: "/sandboxes/{sandboxId}/commands/{commandId}",
-	tag: "commands",
-	summary: "Get a command",
-	description: describe(
-		"Its state, and once it has ended its exit code and output. While it runs, its output so far, where its sandbox",
-		"reports it (a microVM on a current kantel-host), detached or not.",
-		scope("exec"),
-	),
-	params: CommandPath,
-	answer: { status: 200, description: "The command.", schema: Command },
-	errors: readErrors,
-});
-
-export const readCommandOutput = defineRoute({
-	operationId: "readCommandOutput",
-	method: "GET",
-	path: "/sandboxes/{sandboxId}/commands/{commandId}/output",
-	tag: "commands",
-	summary: "Read a command's output",
-	description: describe(
-		"Any part of a command's stdout or stderr, up to 1 MiB a read, by `offset` and `length`, while it runs and after",
-		"it ends. A microVM keeps 64 MiB of each stream on its own disk until it is deleted, through stops and its",
-		"machine failing; read it while the sandbox runs, as files are (a stopped one is `conflict`, with a",
-		"`SandboxNotRunning`, unless the command exited and its own `stdout` and `stderr` hold all of it, as UTF-8).",
-		"Elsewhere, and once it is `lost`, it reads what the command holds: its first 1 MiB.",
-		scope("exec"),
-	),
-	params: CommandPath,
-	query: ReadCommandOutputQuery,
-	answer: { status: 200, description: "The part read.", schema: CommandOutput },
-	errors: ["invalid", "forbidden", "not_found", "conflict"],
-});
-
-export const followCommand = defineRoute({
-	operationId: "followCommand",
-	method: "GET",
-	path: "/sandboxes/{sandboxId}/commands/{commandId}/follow",
-	tag: "commands",
-	summary: "Follow a command",
-	description: describe(
-		"A command's state and what is new of its output, in one answer that is held until there is something to say: more",
-		"of a stream than the offset given, or the command's end, or `waitMs`. Call it again from each part's `offset` plus",
-		"its length until the command is no longer `running`. With no offsets it waits for the end alone. Prefer it to",
-		"calling `getCommand` on a timer. Output shows within about a second while it comes, and within about two after a",
-		"quiet spell. Too many held at once, for a sandbox or a caller, is `exhausted`: call `getCommand` every few seconds",
-		"instead.",
-		scope("exec"),
-	),
-	params: CommandPath,
-	query: FollowCommandQuery,
-	answer: { status: 200, description: "Its state, and its new output.", schema: CommandFollow },
-	errors: ["invalid", "forbidden", "not_found", "conflict", "exhausted"],
-});
-
-export const killCommand = defineRoute({
-	operationId: "killCommand",
-	method: "DELETE",
-	path: "/sandboxes/{sandboxId}/commands/{commandId}",
-	tag: "commands",
-	summary: "Kill a command",
-	description: describe(
-		"Ends a running command and the processes it started; one that has ended is answered as it is. Where its host's",
-		"kantel-host is too old to stop it, it is marked killed all the same and its `stderr` says it may still be running.",
-		scope("exec"),
-	),
-	params: CommandPath,
-	answer: { status: 200, description: "The command.", schema: Command },
-	errors: readErrors,
-});
-
-export const readFile = defineRoute({
-	operationId: "readFile",
-	method: "GET",
-	path: "/sandboxes/{sandboxId}/files",
-	tag: "files",
-	summary: "Read a file",
-	description: describe(
-		"A file of up to 1 MiB, as UTF-8 text unless `encoding` asks for base64. A larger file is read in parts of up " +
-			"to 1 MiB with `offset` and `length`; `size` in the answer is the whole file's. Use base64 for a part of a " +
-			"binary file, or of a text file cut mid-character.",
-		scope("files"),
-	),
-	params: SandboxPath,
-	query: ReadFileQuery,
-	answer: { status: 200, description: "The file.", schema: FileContent },
-	errors: ["invalid", "forbidden", "not_found", "conflict"],
-});
-
-export const writeFile = defineRoute({
-	operationId: "writeFile",
-	method: "PUT",
-	path: "/sandboxes/{sandboxId}/files",
-	tag: "files",
-	summary: "Write a file",
-	description: describe("Writes a file, making its directories, replacing what was there.", scope("files")),
-	params: SandboxPath,
-	body: WriteFileBody,
-	answer: { status: 200, description: "The file written.", schema: FileEntry },
-	errors: ["invalid", "forbidden", "not_found", "conflict"],
-});
-
-export const deleteFile = defineRoute({
-	operationId: "deleteFile",
-	method: "DELETE",
-	path: "/sandboxes/{sandboxId}/files",
-	tag: "files",
-	summary: "Delete a file",
-	description: describe("Deletes a file, or a directory and everything in it.", scope("files")),
-	params: SandboxPath,
-	query: FilePathQuery,
-	answer: { status: 204, description: "Deleted." },
-	errors: ["invalid", "forbidden", "not_found", "conflict"],
-});
-
-export const listFiles = defineRoute({
-	operationId: "listFiles",
-	method: "GET",
-	path: "/sandboxes/{sandboxId}/files/list",
-	tag: "files",
-	summary: "List a directory",
-	description: describe(scope("files")),
-	params: SandboxPath,
-	query: ListFilesQuery,
-	answer: { status: 200, description: "The directory's entries.", schema: FileList },
-	errors: ["invalid", "forbidden", "not_found", "conflict"],
-});
-
-// Signed file URLs and archives, with mounts (experimental, behind the deployment's KANTEL_MOUNTS switch).
-
-const MOUNTS =
-	"Experimental: `not_supported` unless the deployment has turned mounts on (`KANTEL_MOUNTS=experimental`).";
-
-export const createUploadUrl = defineRoute({
-	operationId: "createUploadUrl",
-	method: "POST",
-	path: "/sandboxes/{sandboxId}/files/upload-url",
-	tag: "files",
-	summary: "Get an upload URL for a file",
-	description: describe(
-		"A short-lived URL on the API, streamed straight to the sandbox's host: `PUT` the file to it as the raw request",
-		"body, of any size, with no `Authorization` header; the answer is `{ path, size }`. Missing directories are made, and a file already there is replaced only once the upload",
-		"is complete. The URL is bound to this sandbox and path, and expires after `ttlSeconds`. A path in a read-only",
-		"mount is refused (`conflict`). The sandbox must be running when the URL is used. Treat it as a secret.",
-		scope("files"),
-		MOUNTS,
-	),
-	params: SandboxPath,
-	body: FileUrlBody,
-	answer: { status: 200, description: "The URL.", schema: FileUrl },
-	errors: ["invalid", "forbidden", "not_found", "conflict", "not_supported"],
-});
-
-export const createDownloadUrl = defineRoute({
-	operationId: "createDownloadUrl",
-	method: "POST",
-	path: "/sandboxes/{sandboxId}/files/download-url",
-	tag: "files",
-	summary: "Get a download URL for a file",
-	description: describe(
-		"A short-lived URL on the API, streamed straight from the sandbox's host: `GET` it, with no `Authorization`",
-		"header, for the file's bytes as they are when it is fetched, whatever its size (`HEAD` for its size alone). The URL is bound to this sandbox and path, and expires",
-		"after `ttlSeconds`. The sandbox must be running when the URL is used. Treat it as a secret.",
-		scope("files"),
-		MOUNTS,
-	),
-	params: SandboxPath,
-	body: FileUrlBody,
-	answer: { status: 200, description: "The URL.", schema: FileUrl },
-	errors: ["invalid", "forbidden", "not_found", "conflict", "not_supported"],
-});
-
-export const extractArchive = defineRoute({
-	operationId: "extractArchive",
-	method: "PUT",
-	path: "/sandboxes/{sandboxId}/files/archive",
-	tag: "files",
-	summary: "Extract an archive into a directory",
-	description: describe(
-		"Writes every file, directory and symbolic link of a tar (or a gzipped tar) into `path`, in one call. An entry",
-		"whose name is absolute or climbs out of `path` (`..`), a link that points out of it, an entry under such a link,",
-		"and hard links, devices and FIFOs are refused (`invalid`) before anything is written. A `path` in a read-only",
-		"mount, or with one under it, is refused (`conflict`). Files are owned by the sandbox's user, with their modes",
-		"from the tar.",
-		scope("files"),
-		MOUNTS,
-	),
-	params: SandboxPath,
-	query: ExtractArchiveQuery,
-	rawBody: {
-		media: ["application/x-tar", "application/gzip"],
-		description: "The archive: a tar (POSIX or GNU), gzipped or not.",
-	},
-	answer: { status: 200, description: "What was extracted.", schema: ExtractedArchive },
-	errors: ["invalid", "forbidden", "not_found", "conflict", "not_supported", "unavailable"],
-});
-
-// Files in parts: any size, without base64.
-
-const PARTS =
-	"A file goes up in parts, in any order and at once if you like, each the raw bytes from its `offset`, under an " +
-	"`upload` ID of yours; then one completion with its size and SHA-256. Nothing is at `path` until the completion " +
-	"has checked both, and then the file replaces what was there in one step. microVMs only.";
-
-export const writeFilePart = defineRoute({
-	operationId: "writeFilePart",
-	method: "PUT",
-	path: "/sandboxes/{sandboxId}/files/parts",
-	tag: "files",
-	summary: "Write a part of a file",
-	description: describe(
-		PARTS,
-		"A part is the request's raw body, at most 64 MiB (67108864 bytes); the file is at most 64 GiB, and no more than",
-		"the sandbox's disk has free (`exhausted`). Sending a part again writes it again. The parts are kept beside the",
-		"file, on the sandbox's disk, until the upload is completed or aborted; an upload with no part for an hour, and",
-		"every upload of a sandbox that stops without its memory, is discarded.",
-		scope("files"),
-	),
-	params: SandboxPath,
-	query: WriteFilePartQuery,
-	rawBody: { media: ["application/octet-stream"], description: "The part's bytes, at most 64 MiB." },
-	answer: { status: 200, description: "The part written.", schema: FilePart },
-	errors: ["invalid", "forbidden", "not_found", "conflict", "exhausted", "not_supported", "unavailable"],
-});
-
-export const completeFileParts = defineRoute({
-	operationId: "completeFileParts",
-	method: "POST",
-	path: "/sandboxes/{sandboxId}/files/parts/complete",
-	tag: "files",
-	summary: "Complete a file written in parts",
-	description: describe(
-		"Checks that the parts written come to `size` bytes with the SHA-256 `sha256`, then moves the file into place",
-		"with `mode` (default `0644`), owned by the sandbox's user, replacing what was at `path`. A check that fails is",
-		"`invalid`, and the upload is discarded with nothing at `path`: send it again under a new `upload` ID. Completing",
-		"again answers as the first time while `path` still has that size and SHA-256, so a lost answer can be asked",
-		"for again; an upload that isn't known is `conflict`.",
-		scope("files"),
-	),
-	params: SandboxPath,
-	body: CompleteFilePartsBody,
-	answer: { status: 200, description: "The file written.", schema: FileEntry },
-	errors: ["invalid", "forbidden", "not_found", "conflict", "not_supported", "unavailable"],
-});
-
-export const abortFileParts = defineRoute({
-	operationId: "abortFileParts",
-	method: "DELETE",
-	path: "/sandboxes/{sandboxId}/files/parts",
-	tag: "files",
-	summary: "Abort a file written in parts",
-	description: describe(
-		"Discards an upload's parts. What is at `path` is untouched. An upload that isn't known is fine too.",
-		scope("files"),
-	),
-	params: SandboxPath,
-	query: FilePartsQuery,
-	answer: { status: 204, description: "Discarded." },
-	errors: ["invalid", "forbidden", "not_found", "conflict", "not_supported", "unavailable"],
-});
-
-export const commandRoutes = {
-	runCommand,
-	listCommands,
-	getCommand,
-	readCommandOutput,
-	followCommand,
-	killCommand,
-} as const;
-export const fileRoutes = {
-	readFile,
-	writeFile,
-	deleteFile,
-	listFiles,
-	writeFilePart,
-	completeFileParts,
-	abortFileParts,
-	createUploadUrl,
-	createDownloadUrl,
-	extractArchive,
-} as const;
-
-// Ports, desktop, browser and SSH.
-
-export const listPorts = defineRoute({
-	operationId: "listPorts",
-	method: "GET",
-	path: "/sandboxes/{sandboxId}/ports",
-	tag: "access",
-	summary: "List a sandbox's public ports",
-	description: describe(scope("access")),
-	params: SandboxPath,
-	answer: { status: 200, description: "The ports.", schema: ExposedPortList },
-	errors: readErrors,
-});
-
-export const exposePort = defineRoute({
-	operationId: "exposePort",
-	method: "POST",
-	path: "/sandboxes/{sandboxId}/ports",
-	tag: "access",
-	summary: "Expose a port",
-	description: describe(
-		"Gives a port in the sandbox an HTTPS URL through its host's tunnel. The app must listen on the port; on",
-		"`0.0.0.0` or `localhost` both work. Exposing it again answers its URL.",
-		scope("access"),
-	),
-	params: SandboxPath,
-	body: ExposePortBody,
-	idempotent: true,
-	answer: { status: 201, description: "The port's URL.", schema: ExposedPort },
-	errors: [...changeErrors, "not_supported"],
-});
-
-export const hidePort = defineRoute({
-	operationId: "hidePort",
-	method: "DELETE",
-	path: "/sandboxes/{sandboxId}/ports/{port}",
-	tag: "access",
-	summary: "Hide a port",
-	description: describe("Its URL stops working at once.", scope("access")),
-	params: PortPath,
-	answer: { status: 204, description: "Hidden." },
-	errors: readErrors,
-});
-
-export const openSsh = defineRoute({
-	operationId: "openSsh",
-	method: "POST",
-	path: "/sandboxes/{sandboxId}/ssh",
-	tag: "access",
-	summary: "Get SSH access",
-	description: describe(
-		"Lets a key in to the sandbox's SSH gateway for a while, and answers the command that connects. microVMs only.",
-		scope("access"),
-	),
-	params: SandboxPath,
-	body: SshAccessBody,
-	answer: { status: 201, description: "How to connect.", schema: SshAccess },
-	errors: [...changeErrors, "not_supported"],
-});
-
-export const openDesktop = defineRoute({
-	operationId: "openDesktop",
-	method: "POST",
-	path: "/sandboxes/{sandboxId}/desktop",
-	tag: "access",
-	summary: "Open the desktop",
-	description: describe(
-		"A short-lived URL that streams the sandbox's Linux desktop to a browser, to watch or drive. microVMs only.",
-		scope("access"),
-	),
-	params: SandboxPath,
-	body: ViewAccessBody,
-	answer: { status: 201, description: "The desktop's URL.", schema: DesktopAccess },
-	errors: [...changeErrors, "not_supported"],
-});
-
-export const openBrowser = defineRoute({
-	operationId: "openBrowser",
-	method: "POST",
-	path: "/sandboxes/{sandboxId}/browser",
-	tag: "access",
-	summary: "Open the browser",
-	description: describe(
-		"Starts the sandbox's Chromium if it isn't running, and answers a live view URL and a CDP URL for Playwright or",
-		"Puppeteer. microVMs only.",
-		scope("access"),
-	),
-	params: SandboxPath,
-	body: ViewAccessBody,
-	answer: { status: 201, description: "The browser's URLs.", schema: BrowserAccess },
-	errors: [...changeErrors, "not_supported"],
-});
-
-export const accessRoutes = { listPorts, exposePort, hidePort, openSsh, openDesktop, openBrowser } as const;
-
-// Snapshots.
-
-export const listSnapshots = defineRoute({
-	operationId: "listSnapshots",
-	method: "GET",
-	path: "/snapshots",
-	tag: "snapshots",
-	summary: "List snapshots",
-	description: describe(
-		"The account's snapshots, newest first: saved ones, one sandbox's history (`sandboxId`), or both.",
-		scope("snapshots:read"),
-	),
-	query: ListSnapshotsQuery,
-	answer: { status: 200, description: "A page of snapshots.", schema: SnapshotPage },
-	errors: ["invalid", "forbidden"],
-});
-
-export const takeSnapshot = defineRoute({
-	operationId: "takeSnapshot",
-	method: "POST",
-	path: "/sandboxes/{sandboxId}/snapshots",
-	tag: "snapshots",
-	summary: "Take a snapshot now",
-	description: describe(
-		"Adds a snapshot of the sandbox's disk to its history now, without stopping it. Kantel also takes them by itself.",
-		scope("snapshots:write"),
-	),
-	params: SandboxPath,
-	body: TakeSnapshotBody,
-	idempotent: true,
-	answer: { status: 201, description: "The snapshot, being taken.", schema: Snapshot },
-	// `exhausted`: its host hasn't the disk free for it.
-	errors: [...lifecycleErrors, "exhausted"],
-});
-
-export const saveSnapshot = defineRoute({
-	operationId: "saveSnapshot",
-	method: "POST",
-	path: "/snapshots",
-	tag: "snapshots",
-	summary: "Save a snapshot",
-	description: describe(
-		"Keeps a sandbox's state now, or one snapshot of its history, under a name until it is deleted. New sandboxes",
-		"start from it with `from: <name>`. A name in use is `conflict` unless `replace`.",
-		scope("snapshots:write"),
-	),
-	body: SaveSnapshotBody,
-	idempotent: true,
-	answer: { status: 201, description: "The saved snapshot.", schema: Snapshot },
-	errors: [...lifecycleErrors, "exhausted"],
-});
-
-export const getSnapshot = defineRoute({
-	operationId: "getSnapshot",
-	method: "GET",
-	path: "/snapshots/{snapshotId}",
-	tag: "snapshots",
-	summary: "Get a snapshot",
-	description: describe(scope("snapshots:read")),
-	params: SnapshotPath,
-	answer: { status: 200, description: "The snapshot.", schema: Snapshot },
-	errors: readErrors,
-});
-
-export const listSnapshotFiles = defineRoute({
-	operationId: "listSnapshotFiles",
-	method: "GET",
-	path: "/snapshots/{snapshotId}/files",
-	tag: "snapshots",
-	summary: "List a snapshot's files",
-	description: describe("One directory of the snapshot's disk, for a file browser.", scope("snapshots:read")),
-	params: SnapshotPath,
-	query: SnapshotFilesQuery,
-	answer: { status: 200, description: "The directory's entries.", schema: FileList },
-	errors: [...readErrors, "not_supported"],
-});
-
-export const readSnapshotFile = defineRoute({
-	operationId: "readSnapshotFile",
-	method: "GET",
-	path: "/snapshots/{snapshotId}/file",
-	tag: "snapshots",
-	summary: "Read a file from a snapshot",
-	description: describe("A file of up to 1 MiB from the snapshot's disk.", scope("snapshots:read")),
-	params: SnapshotPath,
-	query: ReadSnapshotFileQuery,
-	answer: { status: 200, description: "The file.", schema: FileContent },
-	errors: [...readErrors, "not_supported"],
-});
-
-export const deleteSnapshot = defineRoute({
-	operationId: "deleteSnapshot",
-	method: "DELETE",
-	path: "/snapshots/{snapshotId}",
-	tag: "snapshots",
-	summary: "Delete a snapshot",
-	description: describe(
-		"Deletes a saved snapshot, or one of a sandbox's history. A sandbox's newest snapshot, which a resume needs, is",
-		"`conflict` while the sandbox is stopped.",
-		scope("snapshots:write"),
-	),
-	params: SnapshotPath,
-	answer: { status: 204, description: "Deleted." },
-	errors: changeErrors,
-});
-
-export const snapshotRoutes = {
-	listSnapshots,
-	takeSnapshot,
-	saveSnapshot,
-	getSnapshot,
-	listSnapshotFiles,
-	readSnapshotFile,
-	deleteSnapshot,
-} as const;
+export * from "./compute-routes/access.ts";
+export * from "./compute-routes/accounts.ts";
+export * from "./compute-routes/commands.ts";
+export * from "./compute-routes/files.ts";
+export * from "./compute-routes/sandboxes.ts";
+export * from "./compute-routes/snapshots.ts";
 
 // API keys.
 
@@ -2898,9 +1701,6 @@ export const rotateGrantKey = defineRoute({
 });
 
 // Pools: sets of hosts, each host in exactly one, where sandboxes are placed (docs/design/disk-store.md, "Pools").
-
-const POOL_MOVE =
-	"A host is moved between pools with `pool` on a host's change, once it is drained and has no sandboxes.";
 
 export const listPools = defineRoute({
 	operationId: "listPools",
