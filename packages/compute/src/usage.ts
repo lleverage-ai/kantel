@@ -24,6 +24,7 @@ import { LEGACY_SIZES } from "./shapes.ts";
 import {
 	type ComputeStore,
 	type HostSandboxUsageInfo,
+	type ListedSandbox,
 	type OOMPending,
 	type ReadSandbox,
 	type RunPeriod,
@@ -309,11 +310,11 @@ export interface Usage {
 	waitingSummaries(): WaitingSummaries;
 	rateOf(sandbox: SandboxRuns): number;
 	costOf(sandbox: SandboxRuns, from: number, to: number): number;
-	meanCpu(sandbox: StoredSandbox, from?: number, to?: number, stored?: readonly StoredSample[]): number;
-	sparklines(sandbox: StoredSandbox): { recentCpu: number[]; recentMemory: number[] };
+	meanCpu(sandbox: ListedSandbox, from?: number, to?: number, stored?: readonly StoredSample[]): number;
+	sparklines(sandbox: ListedSandbox): { recentCpu: number[]; recentMemory: number[] };
 	hostSparklines(hostId: string): computeSchema.UsageSparklines;
 	guestMemoryView(sandboxId: string): { memory?: computeSchema.GuestMemory };
-	peakOf(sandbox: StoredSandbox): StoredPeak | undefined;
+	peakOf(sandbox: ListedSandbox): StoredPeak | undefined;
 	peakView(peak: StoredPeak | undefined): { peakMemoryBytes?: number; peakMemoryAt?: number; peakCpu?: number };
 }
 
@@ -393,7 +394,7 @@ export function createUsage(options: UsageOptions): Usage {
 	 * A sandbox's mean CPU over `[from, to)` (all it has kept, without): its kept means and the one under way, each
 	 * weighted by the time it covers, so an hourly mean counts for its hour and one outside the span not at all.
 	 */
-	const meanCpu = (sandbox: StoredSandbox, from = 0, to = now(), stored?: readonly StoredSample[]) =>
+	const meanCpu = (sandbox: ListedSandbox, from = 0, to = now(), stored?: readonly StoredSample[]) =>
 		stored !== undefined
 			? spanMean(withPartial(sandbox, stored), from, to).cpu
 			: from === 0
@@ -1045,7 +1046,7 @@ export function createUsage(options: UsageOptions): Usage {
 	/**
 	 * A sandbox's sparklines: its kept 5-minute means and the one under way, the newest `SPARKLINE_POINTS`.
 	 */
-	function sparklines(sandbox: StoredSandbox): { recentCpu: number[]; recentMemory: number[] } {
+	function sparklines(sandbox: ListedSandbox): { recentCpu: number[]; recentMemory: number[] } {
 		return viewSparklines(sandbox, sandbox.state === "deleted" ? undefined : sandboxSeries.partial(sandbox.id));
 	}
 
@@ -1109,7 +1110,7 @@ export function createUsage(options: UsageOptions): Usage {
 	}
 
 	/** A sandbox's peak, with the 5-minute mean under way in this process's memory, if any. */
-	function peakOf(sandbox: StoredSandbox): StoredPeak | undefined {
+	function peakOf(sandbox: ListedSandbox): StoredPeak | undefined {
 		// A deleted one's too: its last 5 minutes are still settled into its record (`keepRollup`).
 		const partial = sandboxSeries.partial(sandbox.id);
 		return partial === undefined ? sandbox.peak : peakWith(sandbox.peak, partial);

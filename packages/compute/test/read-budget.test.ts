@@ -1145,4 +1145,47 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		// Not the shared host, nor one that isn't there, nor another account's.
 		expect(await seen(person("ann"))).toEqual([]);
 	});
+
+	it("lists sandboxes without how their templates boot or their environments, answering what each alone does", async () => {
+		for (const kind of [nodeSqliteDatabase, pgliteDatabase]) {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const counter = countingDriver(database.driver);
+			const store = createSqlComputeStore(counter.driver);
+			// No readings of its own, which a read of one sandbox would catch up on and a list wouldn't.
+			const { usageReports: _, ...backend } = createStubBackend({ now: () => NOW });
+			const api = createComputeApi({
+				backend,
+				store,
+				now: () => NOW,
+				authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", email: "tom@example.test" }),
+			});
+			cleanups.push(() => api.close());
+			const tom = createKantelClient({
+				baseUrl: "http://compute.test/v1",
+				token: "tok",
+				fetch: async (input, init) =>
+					(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+			});
+			const setup = "echo step\n".repeat(4_000);
+			// Text Postgres's own JSON can't hold: the list still answers it as it is.
+			const labels = { tag: "a\u0000b\ud800" };
+			for (let i = 0; i < 10; i += 1) {
+				const { id } = await tom.createSandbox({ type: "microvm", labels, env: { A: "b" }, wait: true });
+				await store.sandboxes.update(id, (current) => ({
+					...current,
+					templateBoot: { baseImage: "kantel/base", baseDigest: `sha256:${"b".repeat(64)}`, setup },
+				}));
+			}
+			await tom.listSandboxes({});
+			counter.reset();
+			const { items } = await tom.listSandboxes({});
+			expect(items).toHaveLength(10);
+			if (kind === nodeSqliteDatabase) expect(counter.stats().bytesRead).toBeLessThan(30_000);
+			for (const listed of items) expect(listed).toEqual(await tom.getSandbox(listed.id));
+			// Left out of what is read, never of what is kept.
+			expect((await store.sandboxes.get(items[0]?.id ?? ""))?.templateBoot?.setup).toBe(setup);
+		}
+	});
 });

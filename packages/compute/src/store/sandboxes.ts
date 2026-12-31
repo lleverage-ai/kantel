@@ -413,6 +413,17 @@ export type StoredSandbox = Omit<
 	};
 };
 
+/** The large fields of a sandbox no list shows: how its template boots, which can be tens of kilobytes, and its environment. */
+export const UNLISTED_SANDBOX_FIELDS = [
+	"templateBoot",
+	"env",
+	"envLayers",
+	"placeholders",
+] as const satisfies readonly (keyof StoredSandbox)[];
+
+/** A sandbox as a list reads it (`UNLISTED_SANDBOX_FIELDS`), which is all its view is made of. */
+export type ListedSandbox = Omit<StoredSandbox, (typeof UNLISTED_SANDBOX_FIELDS)[number]>;
+
 /** What a sandbox's running time and its cost are worked out from. */
 export type SandboxRuns = Pick<StoredSandbox, "id" | "type" | "state" | "runs" | "resources" | "shape" | "size">;
 
