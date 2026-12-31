@@ -617,6 +617,23 @@ small reads and a page for each stream of one it hasn't. Follow makes one call e
 since the newest and those last seen running. The 3 newest running ones that are open each hold a call for their output.
 A page that isn't on screen asks for nothing. One page of each open stream is all that is kept.
 
+### EgressLog
+
+What sandboxes sent through their hosts' proxies (`src/compute/egress-log.tsx`), on the account's Egress page: filtered
+to what was denied or swapped, one sandbox or a search, each denial opening to say why and offer its fixes. `useEgressLog`
+(`src/compute/use-egress-log.ts`) reads it. Its filters are Kantel's to answer, unless the page read has the whole log.
+Counts are of what is read: `12+` where there may be more.
+
+**Don't use it for** the rules (`EgressRulesTable`), or a sandbox's Egress tab, whose log is a plain table with Follow.
+
+**States:** the whole log, part of a longer one, one filter's, a denial open, nothing logged, nothing matching, nothing
+matching so far, on its way, one sandbox's and a phone. On the page: a failed read, and an older Kantel's log, with
+nothing to follow. All in the stories.
+
+**Cost:** one read as it opens, of its newest 100, and one for each filter chosen or Show more; a search is asked for
+once the typing stops. Follow (`useFollow`, `src/compute/follow.ts`, as Logs has it) makes one call every 5 seconds, for
+what was logged since the last. A page that isn't on screen asks for nothing.
+
 ### MoveDialog
 
 Move to host (`src/compute/sandbox-move.tsx`), from a microVM's menu on its page and its row in the Sandboxes list,

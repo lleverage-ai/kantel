@@ -3,7 +3,8 @@
 // why in a sentence and offer the fixes: bind the protected variable whose placeholder it carried, in its
 // environment, or add a rule allowing the host. On a phone each request is two lines. The Egress page shows every
 // sandbox's; a sandbox's own page can show its own with `sandboxColumn` off. Values never appear: the log names a
-// protected variable, never what it holds.
+// protected variable, never what it holds. Of a long log it has a part: Show more reads further back, and Follow what is
+// new.
 
 import { Fragment, type ReactNode, useId, useState } from "react";
 import { Button, buttonClass, buttonLabelClass } from "../primitives/button.tsx";
@@ -18,24 +19,41 @@ const agoText = (at: number, now: number): string => {
 
 import { ChevronDownIcon, ChevronRightIcon } from "../primitives/icons.tsx";
 import { BreakableCommand } from "../primitives/one-time-secret.tsx";
+import { Skeleton } from "../primitives/spinner.tsx";
 import { StatusLabel } from "../primitives/status.tsx";
+import { Switch } from "../primitives/switch.tsx";
 import { bytesText } from "./compute-model.ts";
-import { ALL_SANDBOXES, EGRESS_LOG_FILTERS, type EgressLogFilter, type EgressLogFilters } from "./egress-filters.ts";
+import {
+	ALL_SANDBOXES,
+	EGRESS_LOG_FILTERS,
+	type EgressLogFilter,
+	type EgressLogFilters,
+	egressHost,
+	egressShown,
+} from "./egress-filters.ts";
 import { type DenialFix, denialFixes, type LoggedEntry, type ProtectedVariableRow } from "./egress-overview.ts";
+import { ShowMore } from "./history.tsx";
 import { cellMono, TableFrame, table, td, th } from "./parts.tsx";
-
-const matches = (entry: LoggedEntry, filter: EgressLogFilter): boolean =>
-	filter === "all" || (filter === "denied" ? entry.decision === "denied" : entry.swapped.length > 0);
-
-/** The port, unless it is the scheme's own. */
-const hostText = (entry: LoggedEntry): string =>
-	entry.port === 443 || entry.port === 80 ? entry.host : `${entry.host}:${entry.port}`;
 
 /** "412 B", or a dash for none. */
 const sizeText = (bytes: number): string => (bytes === 0 ? "–" : bytesText(bytes));
 
 export interface EgressLogProps {
 	readonly entries: readonly LoggedEntry[];
+	/** `entries` are only what was read under the filters, not the whole log. */
+	readonly part?: boolean;
+	/** Reads further back; absent once there is nothing more. */
+	readonly more?: () => void;
+	/** Further back is being read, or couldn't be. */
+	readonly reading?: boolean;
+	readonly failed?: unknown;
+	/** What the filters leave is still being read. */
+	readonly pending?: boolean;
+	/** Follow, and how it's told of a change. Absent: no switch. */
+	readonly follow?: boolean;
+	readonly onFollow?: (follow: boolean) => void;
+	/** Every sandbox to choose from. Absent: those in the log. */
+	readonly sandboxes?: readonly { readonly id: string; readonly name: string }[];
 	/** The protected variables, to name the one a denied placeholder was for. */
 	readonly variables?: readonly ProtectedVariableRow[];
 	readonly now: number;
@@ -59,6 +77,14 @@ export interface EgressLogProps {
 
 export function EgressLog({
 	entries,
+	part = false,
+	more,
+	reading = false,
+	failed,
+	pending = false,
+	follow = false,
+	onFollow,
+	sandboxes: known = [],
 	variables = [],
 	now,
 	narrow = false,
@@ -83,38 +109,47 @@ export function EgressLog({
 			return next;
 		});
 
-	const sandboxes = [...new Map(entries.map((entry) => [entry.sandboxId, entry.sandboxName])).entries()].sort((a, b) =>
-		a[1].localeCompare(b[1]),
-	);
+	const sandboxes = [
+		...new Map([
+			...entries.map((entry) => [entry.sandboxId, entry.sandboxName] as const),
+			...known.map(({ id, name }) => [id, name] as const),
+		]).entries(),
+	].sort((a, b) => a[1].localeCompare(b[1]));
 	// One the address names that has nothing in the log stays chosen, so it can be cleared.
 	if (sandbox !== ALL_SANDBOXES && !sandboxes.some(([id]) => id === sandbox)) sandboxes.push([sandbox, sandbox]);
-	const inSandbox = entries.filter((entry) => sandbox === ALL_SANDBOXES || entry.sandboxId === sandbox);
-	const needle = query.trim().toLowerCase();
-	const searched = inSandbox.filter(
-		(entry) => needle === "" || `${hostText(entry)}${entry.path ?? ""}`.toLowerCase().includes(needle),
-	);
-	const shown = searched.filter((entry) => matches(entry, filter));
-	const counts = {
-		all: undefined,
-		denied: searched.filter((entry) => matches(entry, "denied")).length,
-		swapped: searched.filter((entry) => matches(entry, "swapped")).length,
+	const shown = entries.filter((entry) => egressShown(entry, chosen));
+	const filtered = filter !== "all" || sandbox !== ALL_SANDBOXES || query.trim() !== "";
+	/** How many of what is read a filter would leave; none where Kantel, asked for another kind, left them out. */
+	const countOf = (show: EgressLogFilter): number | string | undefined => {
+		if (show === "all" || (part && filter !== "all" && filter !== show)) return undefined;
+		if (pending && entries.length === 0) return undefined;
+		const count = entries.filter((entry) => egressShown(entry, { ...chosen, show })).length;
+		return more === undefined ? count : `${count}+`;
 	};
 	const choosing = sandboxColumn && (sandboxes.length > 1 || sandbox !== ALL_SANDBOXES);
 
+	const following =
+		onFollow === undefined ? null : (
+			<Switch label="Follow" checked={follow} onChange={onFollow} className="flex-none" />
+		);
 	const filters = (
 		<div className="flex min-w-0 flex-wrap items-center gap-2">
-			<div className={narrow ? "basis-full" : "contents"}>
+			<div className={narrow ? "flex min-w-0 basis-full flex-wrap items-center justify-between gap-2" : "contents"}>
 				<SegmentedControl
 					label="Show"
-					options={EGRESS_LOG_FILTERS.map((option) => ({
-						...option,
-						...(counts[option.value] === undefined ? {} : { count: counts[option.value] }),
-						// Denials are the log's problems: their count in the error colour, as the sandboxes' Error count is.
-						alert: option.value === "denied" && (counts.denied ?? 0) > 0,
-					}))}
+					options={EGRESS_LOG_FILTERS.map((option) => {
+						const count = countOf(option.value);
+						return {
+							...option,
+							...(count === undefined ? {} : { count }),
+							// Denials are the log's problems: their count in the error colour, as the sandboxes' Error count is.
+							alert: option.value === "denied" && count !== undefined && Number.parseInt(`${count}`, 10) > 0,
+						};
+					})}
 					value={filter}
 					onChange={(show) => set({ show })}
 				/>
+				{narrow ? following : null}
 			</div>
 			{/* On a phone the sandbox and the search share the line under the filter, so the log starts sooner. */}
 			{choosing ? (
@@ -143,6 +178,7 @@ export function EgressLog({
 					spellCheck={false}
 				/>
 			}
+			{narrow ? null : following}
 		</div>
 	);
 
@@ -156,8 +192,12 @@ export function EgressLog({
 	);
 
 	const body =
-		shown.length === 0 ? (
-			<p className="m-0 py-2 text-sm text-muted">{entries.length === 0 ? emptyText : "Nothing matches."}</p>
+		shown.length === 0 && pending ? (
+			<Skeleton lines={6} />
+		) : shown.length === 0 ? (
+			<p className="m-0 py-2 text-sm text-muted">
+				{more !== undefined ? "Nothing matches so far." : filtered ? "Nothing matches." : emptyText}
+			</p>
 		) : narrow ? (
 			<ul className="m-0 flex list-none flex-col rounded-panel border border-border bg-raised p-0">
 				{shown.map((entry) => (
@@ -224,6 +264,7 @@ export function EgressLog({
 		<div className="kt-fill flex min-w-0 flex-col gap-3">
 			{filters}
 			{body}
+			<ShowMore of={{ ...(more === undefined ? {} : { more }), reading, failed }} />
 		</div>
 	);
 }
@@ -260,7 +301,7 @@ function RequestText({ entry, wrap = false }: { entry: LoggedEntry; wrap?: boole
 			<>
 				<span className="block truncate">
 					<span className="inline-block w-18 text-muted">{entry.method}</span>
-					<span className="font-medium text-fg">{hostText(entry)}</span>
+					<span className="font-medium text-fg">{egressHost(entry)}</span>
 				</span>
 				{entry.path === undefined || entry.path === "" ? null : (
 					<span className="block truncate pl-18 text-muted">{middlePath(entry.path)}</span>
@@ -273,7 +314,7 @@ function RequestText({ entry, wrap = false }: { entry: LoggedEntry; wrap?: boole
 			{/* Wrapped, the method and host stay together on one line and the path breaks only after a slash. */}
 			<span className="whitespace-nowrap">
 				<span className="text-muted">{entry.method} </span>
-				<span className="font-medium text-fg">{hostText(entry)}</span>
+				<span className="font-medium text-fg">{egressHost(entry)}</span>
 			</span>
 			<span className="text-muted">{entry.path === undefined ? null : <BreakableCommand command={entry.path} />}</span>
 		</>
@@ -297,7 +338,7 @@ function RequestCell({
 	/** The wide log draws its chevrons at the row's end instead, in a column of their own. */
 	chevron?: boolean;
 }) {
-	const text = `${entry.method} ${hostText(entry)}${entry.path ?? ""}`;
+	const text = `${entry.method} ${egressHost(entry)}${entry.path ?? ""}`;
 	if (!opens(entry)) {
 		return (
 			<span className={`${cellMono} block ${wrap ? "wrap-break-word" : "min-w-0"}`} title={text}>

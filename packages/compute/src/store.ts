@@ -1548,6 +1548,37 @@ export interface EgressWrites {
 	): Promise<{ readonly removed: number; readonly nextAfterSeq: number; readonly done: boolean }>;
 }
 
+/** Where a reader of the egress log's new entries has read to (`EgressReads.arrived`). */
+export interface EgressArrivals {
+	/** The last entry the read before this one could see: the next one begins after it. */
+	readonly from: number;
+	/** The last entry this one could see. */
+	readonly to: number;
+}
+
+/** Reads of the egress log, by the indexes it has: `egress-log.ts` makes one log of several sandboxes' with them. */
+export interface EgressReads {
+	/** The next `take` places in each sandbox's log, newest first, strictly past `after`; one list for each asked for. */
+	places(
+		logs: readonly { readonly sandboxId: string; readonly after?: NewestCursor }[],
+		take: number,
+	): Promise<readonly (readonly NewestCursor[])[]>;
+	/** The entries at these places in the store, by place. One trimmed since is missing. */
+	at(seqs: readonly number[]): Promise<ReadonlyMap<number, StoredEgressEntry>>;
+	/** Where a reader of what arrives from now on begins. */
+	arrivals(): Promise<EgressArrivals>;
+	/**
+	 * The account's entries that arrived after `read`, in no order, and where the next read begins. An entry still being
+	 * written as one read passed is in the next, so one may come twice. None where more than `limit` arrived, in any
+	 * account: too many to look through.
+	 */
+	arrived(
+		accountId: string,
+		read: EgressArrivals,
+		limit: number,
+	): Promise<{ readonly entries: readonly StoredEgressEntry[]; readonly next: EgressArrivals } | undefined>;
+}
+
 /**
  * Removes records nothing can read any more, a small batch at a time, by the indexes the store has for its reads: it has
  * none of its own, as each would cost every write of these busy kinds. Each answers where the next batch begins, or no
@@ -1579,8 +1610,20 @@ export type SandboxRuns = Pick<StoredSandbox, "id" | "type" | "state" | "runs" |
 /** What of a sandbox its readings are answered from, and who may see them decided by (`ComputeStore.sandboxesRead`). */
 export type ReadSandbox = Pick<
 	StoredSandbox,
-	"id" | "accountId" | "state" | "hostId" | "ownerUserId" | "visibility" | "createdBy" | "resources" | "samples"
+	| "id"
+	| "name"
+	| "accountId"
+	| "state"
+	| "hostId"
+	| "ownerUserId"
+	| "visibility"
+	| "createdBy"
+	| "resources"
+	| "samples"
 >;
+
+/** What of a sandbox decides who may see it, and its name (`ComputeStore.sandboxesSeen`). */
+export type SeenSandbox = Omit<ReadSandbox, "resources" | "samples">;
 
 /** Where a page of `ComputeStore.sandboxRuns` ended: the last sandbox's last run's end, and its place in the store. */
 export interface SandboxRunsCursor {
@@ -1648,6 +1691,7 @@ export interface ComputeStore {
 	readonly egress: Collection<StoredEgressEntry>;
 	/** Batched egress writes, per-sandbox trims and dead-sandbox pruning. */
 	readonly egressWrites: EgressWrites;
+	readonly egressReads: EgressReads;
 	/** Removes what would otherwise be kept for ever (`expiry.ts`). */
 	readonly expiry: ExpiryWrites;
 	/** Mounts' bundles, bucket sources and signed file URLs (experimental). */
@@ -1836,6 +1880,8 @@ export interface ComputeStore {
 	listHostSandboxesForUsage(hostId: string): Promise<readonly HostSandboxUsageInfo[]>;
 	/** The sandboxes with these IDs, deleted ones too, in no order. SQL stores read only `ReadSandbox`'s fields. */
 	sandboxesRead(ids: readonly string[]): Promise<ReadSandbox[]>;
+	/** An account's sandboxes but deleted ones, in no order. SQL stores read only `SeenSandbox`'s fields. */
+	sandboxesSeen(accountId: string): Promise<SeenSandbox[]>;
 	/** Counts `accountId`'s sandboxes in `ACTIVE_SANDBOX_STATES` directly in the database via index. */
 	countActiveSandboxes(accountId: string): Promise<number>;
 	/**
@@ -2493,6 +2539,38 @@ function memoryEgressWrites(
 	};
 }
 
+/** `EgressReads` over a memory table. */
+function memoryEgressReads(egress: MemoryTable<StoredEgressEntry>): EgressReads {
+	const last = () => egress.entries().at(-1)?.seq ?? 0;
+	return {
+		places: async (logs, take) =>
+			logs.map(({ sandboxId, after }) =>
+				egress
+					.entries()
+					.filter(({ record }) => record.sandboxId === sandboxId)
+					.map(({ record, seq }) => ({ at: record.at, seq }))
+					.filter(({ at, seq }) => after === undefined || at < after.at || (at === after.at && seq < after.seq))
+					.sort((a, b) => b.at - a.at || b.seq - a.seq)
+					.slice(0, take),
+			),
+		async at(seqs) {
+			const wanted = new Set(seqs);
+			return new Map(
+				egress.entries().flatMap(({ record, seq }) => (wanted.has(seq) ? [[seq, structuredClone(record)]] : [])),
+			);
+		},
+		arrivals: async () => ({ from: last(), to: last() }),
+		async arrived(accountId, { from }, limit) {
+			const rows = egress.entries().filter(({ seq }) => seq > from);
+			if (rows.length > limit) return undefined;
+			return {
+				entries: rows.flatMap(({ record }) => (record.accountId === accountId ? [structuredClone(record)] : [])),
+				next: { from: last(), to: last() },
+			};
+		},
+	};
+}
+
 /** A memory table's records, in the order they were first stored. */
 const recordsOf = <T extends { readonly id: string }>(table: MemoryTable<T>): T[] =>
 	table.entries().map(({ record }) => record);
@@ -2626,6 +2704,7 @@ export function createMemoryStore(): ComputeStore {
 		environments: memoryCollection<StoredEnvironment>(environmentNameKey),
 		egress: egress.collection,
 		egressWrites: memoryEgressWrites(egress, sandboxes),
+		egressReads: memoryEgressReads(egress),
 		expiry: memoryExpiryWrites({ idempotency, deliveries }, commands, sandboxes),
 		bundles: memoryCollection(),
 		bucketSources: memoryCollection(),
@@ -2920,6 +2999,10 @@ export function createMemoryStore(): ComputeStore {
 				return sandbox === undefined ? [] : [structuredClone(sandbox)];
 			});
 		},
+		sandboxesSeen: async (accountId) =>
+			recordsOf(sandboxes)
+				.filter((sandbox) => sandbox.accountId === accountId && sandbox.state !== "deleted")
+				.map((sandbox) => structuredClone(sandbox)),
 		countActiveSandboxes: async (accountId) => activeOf(accountId),
 		async insertSandboxesWithinLimit(records, accountId, limit) {
 			if (records.length === 0) return true;

@@ -56,6 +56,7 @@ import {
 	DeviceLoginPath,
 	DeviceLoginRequest,
 	DeviceLoginResult,
+	EgressLog,
 	Environment,
 	EnvironmentFileQuery,
 	EnvironmentList,
@@ -107,6 +108,7 @@ import {
 	IssuedPersonalToken,
 	JoinOrganisationBody,
 	ListCommandsQuery,
+	ListEgressQuery,
 	ListEventsQuery,
 	ListFilesQuery,
 	ListGithubRunnersQuery,
@@ -1795,6 +1797,22 @@ export const deleteEnvironmentGitSigning = defineRoute({
 	errors: readErrors,
 });
 
+export const listEgress = defineRoute({
+	operationId: "listEgress",
+	method: "GET",
+	path: "/egress",
+	tag: "environments",
+	summary: "List an account's egress log",
+	description: describe(
+		"What the hosts' proxies let through or refused, newest first, for every sandbox the account has now that the",
+		"caller could read one by one. Kantel keeps each sandbox's newest 1000.",
+		scope("account:read"),
+	),
+	query: ListEgressQuery,
+	answer: { status: 200, description: "A page of the log.", schema: EgressLog },
+	errors: readErrors,
+});
+
 export const getSandboxEgress = defineRoute({
 	operationId: "getSandboxEgress",
 	method: "GET",
@@ -1894,6 +1912,7 @@ export const environmentComputeRoutes = {
 	putEnvironmentGrants,
 	setEnvironmentGitSigning,
 	deleteEnvironmentGitSigning,
+	listEgress,
 	getSandboxEgress,
 	putSandboxGrants,
 	listSandboxEnvironments,

@@ -26,6 +26,7 @@ import type {
 	DeviceLogin,
 	EgressEntry,
 	EgressGrant,
+	EgressLogPage,
 	Environment,
 	EnvironmentRef,
 	FilePart,
@@ -47,6 +48,7 @@ import type {
 	Pool,
 	ProxySettings,
 	PublicUrl,
+	ReadNewerEgress,
 	Sandbox,
 	SandboxBase,
 	SandboxCommand,
@@ -85,6 +87,7 @@ import {
 	sshWithoutCliCommand,
 	startingSnapshot,
 } from "./compute-model.ts";
+import { type EgressLogFilters, egressShown } from "./egress-filters.ts";
 import { inUseText } from "./mounts.ts";
 import { createRunnerFixtures, type RunnerScenario } from "./runner-fixtures.ts";
 import { createTemplateFixtures } from "./template-fixtures.ts";
@@ -2060,6 +2063,11 @@ export interface ComputeFixtureOptions {
 	 */
 	readonly noProtectedValues?: boolean;
 	/**
+	 * The account's egress log: `long`, more of it than a page; `busy`, a new request each time it is followed;
+	 * `older-kantel`, one that is asked for each sandbox's, can't be followed and couldn't read one of them.
+	 */
+	readonly egress?: "long" | "busy" | "older-kantel";
+	/**
 	 * The pools the sample hosts are in: `many` (default) the default pool, `ci` with the Hetzner hosts and an empty
 	 * `workflows`; `one` the default alone, with every host in it; `long-names` the three with names as long as a name
 	 * may be; `none` a source with no pools, as an older gateway's; `fail` pools that can't be read.
@@ -2520,8 +2528,53 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 			}),
 			environmentGrants: envs.flatMap((env) => env.grants),
 			grants: sandboxGrants.get(box.id) ?? [],
-			entries: (EGRESS_LOGS[box.id] ?? []).map((entry) => moved(entry, ["at"])),
+			entries: egressEntriesOf(box),
+			...(options.egress === "older-kantel" ? {} : { newer: newerEgress(box.id) }),
 		};
+	};
+	const egressEntriesOf = (box: Sandbox): readonly EgressEntry[] =>
+		(EGRESS_LOGS[box.id] ?? []).map((entry) => moved(entry, ["at"]));
+	let arrived = 0;
+	/** What has come since: nothing, but in a `busy` log another request from dev-stack each time. */
+	const newerEgress = (sandboxId?: string): ReadNewerEgress => {
+		const read: ReadNewerEgress = () =>
+			gate(() => {
+				if (options.egress !== "busy") return { items: [], newer: read };
+				arrived += 1;
+				const [sample] = [...EGRESS_LOG].slice(arrived % EGRESS_LOG.length);
+				const box = sandboxes.get(sandboxId ?? DEV_STACK.id);
+				return {
+					items:
+						sample === undefined || box === undefined
+							? []
+							: [{ ...sample, id: `egr_new_${arrived}`, at: now(), sandboxId: box.id, sandboxName: box.name }],
+					newer: read,
+				};
+			});
+		return read;
+	};
+	const egressLogOf = (accountId: string, filters: EgressLogFilters): EgressLogPage => {
+		const boxes = [...sandboxes.values()].filter((box) => box.accountId === accountId);
+		const all = boxes
+			.flatMap((box) => egressEntriesOf(box).map((entry) => ({ ...entry, sandboxId: box.id, sandboxName: box.name })))
+			.sort((a, b) => b.at - a.at);
+		if (options.egress === "older-kantel") {
+			return { items: all.filter((entry) => entry.sandboxId !== SCRATCH.id), whole: true, unread: [SCRATCH.name] };
+		}
+		if (options.egress !== "long") return { items: all, whole: true, newer: newerEgress() };
+		// The same requests over and over, further back each time, eight to a page.
+		const pageFrom = (from: number): EgressLogPage => {
+			const items = Array.from({ length: 8 }, (_, n) => from + n).flatMap((n) => {
+				const sample = all[n % all.length];
+				return sample === undefined ? [] : [{ ...sample, id: `${sample.id}_${n}`, at: sample.at - n * 7 * MINUTE }];
+			});
+			return {
+				items: items.filter((entry) => egressShown(entry, filters)),
+				...(from < 40 && all.length > 0 ? { more: () => gate(() => pageFrom(from + 8)) } : {}),
+				...(from === 0 ? { newer: newerEgress() } : {}),
+			};
+		};
+		return pageFrom(0);
 	};
 	/** Moves a sandbox to `to` after `settleMs`, as a host would report. */
 	const settle = (id: string, to: (box: Sandbox) => Sandbox) => {
@@ -2713,7 +2766,12 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 						.filter((box) => box.accountId === accountId)
 						.map((box) => {
 							const poolId = box.hostId === undefined ? undefined : hosts.get(box.hostId)?.poolId;
-							return poolId === undefined || poolId === box.poolId ? box : { ...box, poolId };
+							const grants = sandboxGrants.get(box.id);
+							return {
+								...box,
+								...(poolId === undefined ? {} : { poolId }),
+								...(grants === undefined ? {} : { grants }),
+							};
 						})
 						.sort((a, b) => b.createdAt - a.createdAt),
 				),
@@ -3394,6 +3452,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 		},
 		egress: {
 			get: (sandboxId) => gate(() => egressOf(sandboxId)),
+			log: (accountId, filters) => gate(() => egressLogOf(accountId, filters)),
 			setGrants: (sandboxId, grants, expected) =>
 				gate(() => {
 					find(sandboxes, sandboxId, "sandbox");

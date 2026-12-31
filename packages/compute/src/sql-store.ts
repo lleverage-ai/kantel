@@ -26,6 +26,7 @@ import {
 	type Collection,
 	type ComputeStore,
 	type DiskHolderWrites,
+	type EgressReads,
 	type EgressWrites,
 	type EventWrites,
 	type ExpiryWrites,
@@ -40,6 +41,7 @@ import {
 	PLACED_SANDBOX_STATES,
 	type ReadSandbox,
 	type SandboxRuns,
+	type SeenSandbox,
 	type StickyDiskWrites,
 	type StoredAccount,
 	type StoredApiKey,
@@ -174,14 +176,18 @@ const outboxDueSql = (postgres: boolean): string =>
 		? "COALESCE((compute_api_jsonb(data) ->> 'claimedUntil')::double precision, (compute_api_jsonb(data) ->> 'createdAt')::double precision)"
 		: "COALESCE(json_extract(data, '$.claimedUntil'), json_extract(data, '$.createdAt'))";
 const SANDBOX_RUNS_FIELDS = ["id", "type", "state", "runs", "resources", "shape", "size"] as const;
-const READ_SANDBOX_FIELDS = [
+const SEEN_SANDBOX_FIELDS = [
 	"id",
+	"name",
 	"accountId",
 	"state",
 	"hostId",
 	"ownerUserId",
 	"visibility",
 	"createdBy",
+] as const satisfies readonly (keyof SeenSandbox)[];
+const READ_SANDBOX_FIELDS = [
+	...SEEN_SANDBOX_FIELDS,
 	"resources",
 	"samples",
 ] as const satisfies readonly (keyof ReadSandbox)[];
@@ -1402,6 +1408,90 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 	};
 }
 
+/**
+ * How far back a new reader of what arrives begins on Postgres, in places: past what two hosts' batches, still being
+ * written as it began, may have taken.
+ */
+const ARRIVALS_OVERLAP = 200;
+
+/**
+ * `EgressReads`. A log's places come from `egress_by_sandbox_at` alone, however many logs in one statement, each seeking
+ * to its own; what arrived, from the kind's own order.
+ */
+function sqlEgressReads(driver: SqlDriver): EgressReads {
+	const postgres = driver.dialect === "postgres";
+	const sandboxId = postgres ? "(compute_api_jsonb(data) ->> 'sandboxId')" : "json_extract(data, '$.sandboxId')";
+	const accountId = postgres ? "(compute_api_jsonb(data) ->> 'accountId')" : "json_extract(data, '$.accountId')";
+	const at = postgres ? "((compute_api_jsonb(data) ->> 'at')::double precision)" : "json_extract(data, '$.at')";
+	/** The places in one log, asked for as `[sandboxId, at, seq]`: those strictly past that place. */
+	const placesOf = (asked: (index: number) => string) => `SELECT ${at} AS at, seq FROM compute_api_records
+			WHERE kind = 'egress' AND ${sandboxId} = ${asked(0)} AND ${at} <= ${asked(1)}
+				AND (${at} < ${asked(1)} OR seq < ${asked(2)})
+			ORDER BY ${at} DESC, seq DESC LIMIT ?`;
+	const placesSql = postgres
+		? `SELECT log.nth - 1 AS log, place.at, place.seq
+			FROM jsonb_array_elements(CAST(? AS jsonb)) WITH ORDINALITY AS log (asked, nth)
+			CROSS JOIN LATERAL (${placesOf((index) => (index === 0 ? "(log.asked ->> 0)" : `(log.asked ->> ${index})::${index === 1 ? "double precision" : "bigint"}`))}) AS place`
+		: `SELECT log.key AS log, (
+				SELECT json_group_array(json_array(at, seq)) FROM (${placesOf((index) => `json_extract(log.value, '$[${index}]')`)})
+			) AS places
+			FROM json_each(?) AS log`;
+	// On Postgres each is looked up on its own (`LIMIT`), or a planner with few statistics reads the whole kind for them.
+	const atSql = postgres
+		? `SELECT entry.seq, entry.data FROM jsonb_array_elements_text(CAST(? AS jsonb)) AS asked (seq)
+			CROSS JOIN LATERAL (
+				SELECT seq, data FROM compute_api_records WHERE kind = 'egress' AND seq = asked.seq::bigint LIMIT 1
+			) AS entry`
+		: "SELECT seq, data FROM compute_api_records WHERE kind = 'egress' AND seq IN (SELECT value FROM json_each(?))";
+	// Every account's come in one order, so the others' are passed over here, and only counted.
+	const arrivedSql = `SELECT CASE WHEN ${accountId} = ? THEN data END AS data FROM compute_api_records
+		WHERE kind = 'egress' AND seq > ? ORDER BY seq LIMIT ?`;
+	const last = async (): Promise<number> => {
+		const [row] = await driver.query(
+			"SELECT seq FROM compute_api_records WHERE kind = 'egress' ORDER BY seq DESC LIMIT 1",
+		);
+		return row === undefined ? 0 : sqlNumber(row.seq);
+	};
+	return {
+		async places(logs, take) {
+			if (logs.length === 0) return [];
+			const end = Number.MAX_SAFE_INTEGER;
+			const asked = JSON.stringify(
+				logs.map(({ sandboxId, after }) => [sandboxId, after?.at ?? end, after?.seq ?? end]),
+			);
+			const found: NewestCursor[][] = logs.map(() => []);
+			for (const row of await driver.query(placesSql, postgres ? [asked, take] : [take, asked])) {
+				const places = found[sqlNumber(row.log)];
+				if (postgres) places?.push({ at: Number(row.at), seq: sqlNumber(row.seq) });
+				else for (const [at, seq] of JSON.parse(String(row.places)) as [number, number][]) places?.push({ at, seq });
+			}
+			for (const places of found) places.sort((a, b) => b.at - a.at || b.seq - a.seq);
+			return found;
+		},
+		async at(seqs) {
+			const rows = seqs.length === 0 ? [] : await driver.query(atSql, [JSON.stringify(seqs)]);
+			return new Map(rows.map((row) => [sqlNumber(row.seq), parse<StoredEgressEntry>(row)]));
+		},
+		async arrivals() {
+			const to = await last();
+			return { from: postgres ? Math.max(0, to - ARRIVALS_OVERLAP) : to, to };
+		},
+		async arrived(accountId, read, limit) {
+			// Where the log ends first, so what arrives between the two is in this read or the next. It may end earlier than it
+			// did, its newest entries gone with their account, and SQLite gives out their places again.
+			const to = await last();
+			const rows = await driver.query(arrivedSql, [accountId, Math.min(read.from, to), limit + 1]);
+			if (rows.length > limit) return undefined;
+			return {
+				entries: rows.flatMap((row) => (row.data === null ? [] : [parse<StoredEgressEntry>(row)])),
+				// Postgres numbers an entry before it is committed, so one can turn up behind others already read: each read
+				// begins where the one before last ended. SQLite has one writer at a time, and nothing turns up late.
+				next: { from: postgres ? Math.min(read.to, to) : to, to },
+			};
+		},
+	};
+}
+
 /** How many records one batch of `ExpiryWrites` looks at, and about how many bytes of them it removes at most. */
 const EXPIRY_BATCH = 25;
 const EXPIRY_BATCH_BYTES = 4 * 1024 * 1024;
@@ -1697,14 +1787,18 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		: "json_extract(data, '$.accountId') = ?";
 	const stateIs = postgres ? "(compute_api_jsonb(data) ->> 'state')" : "json_extract(data, '$.state')";
 	const runEnd = lastRunEnd(postgres);
-	const undeletedRunsSql = postgres
-		? `WITH matched AS MATERIALIZED (
-				SELECT compute_api_jsonb(data) AS doc FROM compute_api_records
-				WHERE kind = 'sandboxes' AND ${accountIs} AND ${stateIs} IN (${UNDELETED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ")})
+	/** Some fields of each of an account's sandboxes but deleted ones. */
+	const undeletedSql = (fields: readonly string[]) => {
+		const undeleted = `kind = 'sandboxes' AND ${accountIs} AND ${stateIs} IN (${UNDELETED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ")})`;
+		return postgres
+			? `WITH matched AS MATERIALIZED (
+				SELECT compute_api_jsonb(data) AS doc FROM compute_api_records WHERE ${undeleted}
 			)
-			SELECT ${sandboxRunsObject(true)} AS data FROM matched`
-		: `SELECT ${sandboxRunsObject(false)} AS data FROM compute_api_records
-			WHERE kind = 'sandboxes' AND ${accountIs} AND ${stateIs} IN (${UNDELETED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ")})`;
+			SELECT ${fieldsObject(true, fields)} AS data FROM matched`
+			: `SELECT ${fieldsObject(false, fields)} AS data FROM compute_api_records WHERE ${undeleted}`;
+	};
+	const undeletedRunsSql = undeletedSql(SANDBOX_RUNS_FIELDS);
+	const seenSandboxesSql = undeletedSql(SEEN_SANDBOX_FIELDS);
 	// By the index's own order, so a page is a seek and a walk, with nothing sorted.
 	const deletedRunsSql = postgres
 		? `WITH matched AS MATERIALIZED (
@@ -2022,6 +2116,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		environments: sqlCollection(driver, "environments"),
 		egress,
 		egressWrites: sqlEgressWrites(driver),
+		egressReads: sqlEgressReads(driver),
 		expiry: sqlExpiryWrites(driver),
 		bundles: sqlCollection(driver, "bundles"),
 		bucketSources: sqlCollection(driver, "bucketSources"),
@@ -2548,6 +2643,9 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				}),
 			);
 			return parts.flat().map((row) => withoutNulls(parse<ReadSandbox>(row)));
+		},
+		async sandboxesSeen(accountId) {
+			return (await driver.query(seenSandboxesSql, [accountId])).map((row) => withoutNulls(parse<SeenSandbox>(row)));
 		},
 		async countActiveSandboxes(accountId) {
 			const [row] = await driver.query(countActiveSandboxesSql, [accountId]);

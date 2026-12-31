@@ -6,6 +6,7 @@
 
 import { DAY, duration, HOUR, MINUTE } from "../primitives/format.ts";
 import type { Status } from "../tokens/tokens.ts";
+import type { EgressLogFilters } from "./egress-filters.ts";
 import type { RunnersSource } from "./runners.ts";
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -465,6 +466,8 @@ export interface Sandbox {
 	 * Absent or empty: none.
 	 */
 	readonly environments?: readonly EnvironmentRef[];
+	/** Its own egress grants, on top of its environments'. Absent or empty: none. */
+	readonly grants?: readonly EgressGrant[];
 	/**
 	 * The base image it runs on, and how far that is behind the latest on its channel. Kantel never patches a running
 	 * sandbox: it moves to the latest base when it restarts on it. Absent where Kantel doesn't say (an isolate).
@@ -1608,7 +1611,7 @@ export const sameProxySettings = (a: ProxySettings, b: ProxySettings): boolean =
 	return key(a) === key(b);
 };
 
-/** An account's proxy settings. Its log is each sandbox's (`EgressSource`), read together on the Egress page. */
+/** An account's proxy settings. */
 export interface ProxySource {
 	get(accountId: string): Promise<ProxySettings>;
 	update(accountId: string, change: ProxySettingsChange): Promise<ProxySettings>;
@@ -1976,10 +1979,40 @@ export interface SandboxEgress {
 	readonly grants: readonly EgressGrant[];
 	/** Newest first. */
 	readonly entries: readonly EgressEntry[];
+	/** Reads what has been logged since, for Follow. Absent where Kantel can't say (an older one). */
+	readonly newer?: ReadNewerEgress;
+}
+
+/** An entry of an egress log that may be several sandboxes', with the one it came from. */
+export interface EgressLogEntry extends EgressEntry {
+	readonly sandboxId: string;
+	readonly sandboxName: string;
+}
+
+/**
+ * Reads what has been logged since the last read, in no order, an entry perhaps twice; `newer` reads on from there. None
+ * when too much has been to say: the log is read again.
+ */
+export type ReadNewerEgress = () => Promise<
+	{ readonly items: readonly EgressLogEntry[]; readonly newer: ReadNewerEgress } | undefined
+>;
+
+/** Part of an account's egress log. With a filter it may have few entries, or none, and still have `more`. */
+export interface EgressLogPage {
+	readonly items: readonly EgressLogEntry[];
+	readonly more?: () => Promise<EgressLogPage>;
+	/** As a sandbox's. */
+	readonly newer?: ReadNewerEgress;
+	/** It is all there is, whatever was asked for: another filter needs no other read. */
+	readonly whole?: true;
+	/** The sandboxes whose logs an older Kantel, asked for each, couldn't read, by name. */
+	readonly unread?: readonly string[];
 }
 
 export interface EgressSource {
 	get(sandboxId: string): Promise<SandboxEgress>;
+	/** The account's log, newest first, of the sandboxes the viewer may read: what `filters` leaves of it. */
+	log(accountId: string, filters: EgressLogFilters): Promise<EgressLogPage>;
 	/** Replaces the sandbox's own grants; they apply to its next request. With `expected`, as for an environment's. */
 	setGrants(
 		sandboxId: string,

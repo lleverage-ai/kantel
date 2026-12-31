@@ -1,0 +1,433 @@
+// An account's egress log (`GET /egress`): that it is what reading its sandboxes one by one gives, to whoever asks and
+// on every store; that a page reads a bounded number of entries however long the logs and however little a filter
+// matches, by the indexes there are; and that following it gives what arrived since, once more or less, and all of it.
+import { createKantelClient, KantelApiError, type KantelClient } from "@kantel/api/sdk";
+import type { SqlDriver, SqlValue } from "@kantel/sql";
+import { nodeSqliteDatabase, pgliteDatabase, type TestDatabaseKind } from "@kantel/sql/testing";
+import { afterEach, describe, expect, it } from "vitest";
+import type { PersonIdentity } from "../src/auth.ts";
+import type { ReportedEgress } from "../src/egress.ts";
+import { EGRESS_LOOKED_THROUGH, egressPage, encodeArrivals } from "../src/egress-log.ts";
+import { createComputeApi } from "../src/http.ts";
+import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
+import { type ComputeStore, createMemoryStore, type NewestCursor, type StoredEgressEntry } from "../src/store.ts";
+import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
+
+const PEOPLE: { readonly [token: string]: PersonIdentity } = {
+	"tom-token": { userId: "usr_tom", name: "Tom" },
+	"ann-token": { userId: "usr_ann", name: "Ann" },
+	"bob-token": { userId: "usr_bob", name: "Bob" },
+	"eve-token": { userId: "usr_eve", name: "Eve" },
+	"zed-token": { userId: "usr_zed", name: "Zed" },
+};
+
+const closers: (() => Promise<void>)[] = [];
+afterEach(async () => {
+	for (const close of closers.splice(0).reverse()) await close();
+});
+
+type Statement = { readonly sql: string; readonly params: readonly SqlValue[] };
+
+/** An empty store of a kind, and the statements it is asked. */
+async function sqlStore(kind: TestDatabaseKind) {
+	const { driver, close } = await kind.open();
+	closers.push(close);
+	await migrateComputeStore(driver);
+	const asked: Statement[] = [];
+	const traced: SqlDriver = {
+		...driver,
+		query: (sql, params = []) => {
+			asked.push({ sql, params });
+			return driver.query(sql, params);
+		},
+	};
+	return { store: createSqlComputeStore(traced), driver, asked };
+}
+
+const STORES: readonly { readonly name: string; readonly make: () => Promise<ComputeStore> }[] = [
+	{ name: "in memory", make: async () => createMemoryStore() },
+	...[nodeSqliteDatabase, pgliteDatabase].map((kind) => ({
+		name: `on ${kind.name}`,
+		make: async () => (await sqlStore(kind)).store,
+	})),
+];
+const sqlTimeout = pgliteDatabase.testTimeoutMs === undefined ? {} : { timeout: pgliteDatabase.testTimeoutMs };
+
+const entry = (
+	sandboxId: string,
+	n: number | string,
+	at: number,
+	over: Partial<StoredEgressEntry> = {},
+): StoredEgressEntry => ({
+	id: `egr_${sandboxId}_${n}`,
+	sandboxId,
+	accountId: "acc_a",
+	at,
+	method: "GET",
+	host: "registry.npmjs.org",
+	port: 443,
+	path: `/p/${n}`,
+	decision: "allowed",
+	swapped: [],
+	inspected: true,
+	bytesUp: 0,
+	bytesDown: 0,
+	...over,
+});
+
+const reported = (sandboxId: string, at: number, over: Partial<ReportedEgress> = {}): ReportedEgress => ({
+	at,
+	sandboxId,
+	method: "GET",
+	host: "api.github.com",
+	port: 443,
+	path: `/at/${at}`,
+	allowed: true,
+	swapped: [],
+	inspected: true,
+	bytesUp: 1,
+	bytesDown: 2,
+	...over,
+});
+
+/** Every page of a log, `limit` at a time. */
+async function wholeLog(client: KantelClient, query: Parameters<KantelClient["listEgress"]>[0]) {
+	const items: Awaited<ReturnType<KantelClient["listEgress"]>>["items"][number][] = [];
+	let cursor: string | undefined;
+	do {
+		const page = await client.listEgress({ ...query, ...(cursor === undefined ? {} : { cursor }) });
+		items.push(...page.items);
+		cursor = page.nextCursor;
+	} while (cursor !== undefined);
+	return items;
+}
+
+async function codeOf(call: Promise<unknown>): Promise<string> {
+	try {
+		await call;
+		return "answered";
+	} catch (error) {
+		if (error instanceof KantelApiError) return error.code;
+		throw error;
+	}
+}
+
+describe.each(STORES)("an account's egress log, $name", sqlTimeout, ({ make }) => {
+	it("pages through several logs as one, in order, whatever their lengths, ties and the page's size", async () => {
+		const store = await make();
+		// One busy, one with a single old entry, one with none, and two whose entries fall at the busy one's times.
+		const logs = {
+			sbx_busy: Array.from({ length: 120 }, (_, n) => entry("sbx_busy", n, 1000 + n * 10)),
+			sbx_old: [entry("sbx_old", 0, 5)],
+			sbx_tied: Array.from({ length: 40 }, (_, n) => entry("sbx_tied", n, 1500 + Math.floor(n / 4) * 10)),
+			sbx_late: Array.from({ length: 30 }, (_, n) => entry("sbx_late", n, 2300 - n)),
+		};
+		const arrived: StoredEgressEntry[] = [];
+		for (const [sandboxId, entries] of Object.entries(logs)) {
+			await store.egressWrites.append(sandboxId, entries, 1000);
+			arrived.push(...entries);
+		}
+		await store.egressWrites.append("sbx_else", [entry("sbx_else", 0, 9999)], 1000);
+		const expected = arrived
+			.map((each, index) => ({ each, index }))
+			.sort((a, b) => b.each.at - a.each.at || b.index - a.index)
+			.map(({ each }) => each.id);
+		for (const size of [1, 7, 50, 191, 400]) {
+			const read: string[] = [];
+			let after: NewestCursor | undefined;
+			do {
+				const page = await egressPage(store.egressReads, [...Object.keys(logs), "sbx_none"], { size, after });
+				read.push(...page.items.map(({ id }) => id));
+				after = page.next;
+			} while (after !== undefined);
+			expect(read, `${size} at a time`).toEqual(expected);
+		}
+	});
+
+	it("answers each caller what they could read one by one, and follows no more", async () => {
+		const store = await make();
+		const api = createComputeApi({
+			store,
+			backend: createStubBackend(),
+			// Eve may not use the shared host every sandbox here is on.
+			sharedHosts: async (userId) => userId !== "usr_eve",
+			authenticatePerson: async (request) => PEOPLE[request.headers.get("authorization")?.slice(7) ?? ""],
+			fetch: async () => new Response(null, { status: 204 }),
+		});
+		closers.push(() => api.close());
+		const client = (token: string) =>
+			createKantelClient({
+				baseUrl: "http://compute.test/v1",
+				token,
+				fetch: (input, init) =>
+					api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
+			});
+		const [tom, ann, bob, eve] = ["tom-token", "ann-token", "bob-token", "eve-token"].map(client) as [
+			KantelClient,
+			KantelClient,
+			KantelClient,
+			KantelClient,
+		];
+		const org = await tom.createOrganisation({ name: "Acme" });
+		for (const [who, role] of [
+			[ann, "admin"],
+			[bob, "member"],
+			[eve, "member"],
+		] as const) {
+			await who.joinOrganisation({ code: (await tom.createInvite(org.id, { role })).code ?? "" });
+		}
+		const account = org.id;
+		const make1 = (who: KantelClient, name: string, visibility: "private" | "organisation") =>
+			who.createSandbox({ account, name, visibility, wait: true });
+		const shared = await make1(tom, "shared", "organisation");
+		const toms = await make1(tom, "toms", "private");
+		const bobs = await make1(bob, "bobs", "private");
+		const gone = await make1(tom, "gone", "organisation");
+		const elsewhere = await ann.createSandbox({ name: "elsewhere", wait: true });
+
+		const scopes = ["account:read", "sandboxes:read", "sandboxes:write"] as const;
+		const limited = await tom.createApiKey({ name: "one", account, scopes: [...scopes], sandboxIds: [shared.id] });
+		const limitedMade = await client(limited.secret).createSandbox({ account, name: "by-key", wait: true });
+		const callers: [string, KantelClient][] = [
+			["the owner", tom],
+			["an admin", ann],
+			["a member", bob],
+			["a member kept off the shared hosts", eve],
+			["a key for one sandbox", client(limited.secret)],
+			["an admin's key", client((await ann.createApiKey({ name: "b", account, scopes: ["account:read"] })).secret)],
+			[
+				"a key that can't read the account",
+				client((await tom.createApiKey({ name: "s", account, scopes: ["sandboxes:read"] })).secret),
+			],
+			[
+				"a token that can't read the account",
+				client((await tom.createPersonalToken({ name: "t", scopes: ["sandboxes:read"] })).secret),
+			],
+			["a member's token", client((await bob.createPersonalToken({ name: "u", scopes: ["account:read"] })).secret)],
+		];
+		const all = [shared, toms, bobs, gone, elsewhere, limitedMade];
+		const start = new Map(
+			await Promise.all(
+				callers.map(async ([who, caller]) => {
+					const page = await caller.listEgress({ account }).catch(() => undefined);
+					return [who, page?.followCursor ?? encodeArrivals({ from: 0, to: 0 })] as const;
+				}),
+			),
+		);
+		for (const [index, sandbox] of all.entries())
+			await api.service.recordEgress(
+				STUB_HOST_ID,
+				Array.from({ length: 5 }, (_, n) => reported(sandbox.id, 100 * n + index)),
+			);
+		await tom.deleteSandbox(gone.id);
+		await api.service.idle();
+
+		const seen: Record<string, readonly string[]> = {};
+		for (const [who, caller] of callers) {
+			const now = all.filter((sandbox) => sandbox !== gone && sandbox !== elsewhere);
+			const oneByOne: string[] = [];
+			for (const sandbox of [...now, gone]) {
+				const read = await caller.getSandboxEgress(sandbox.id).catch(() => undefined);
+				// Its own log, asked of the account's route, is the same read.
+				const own = await caller.listEgress({ sandboxId: sandbox.id }).catch(() => undefined);
+				expect(
+					own?.items.map(({ id }) => id),
+					`${who}, ${sandbox.name}`,
+				).toEqual(read?.entries.map(({ id }) => id));
+				if (sandbox !== gone) oneByOne.push(...(read?.entries.map(({ id }) => id) ?? []));
+			}
+			if (who.includes("can't read the account")) {
+				expect(await codeOf(caller.listEgress({ account }))).toBe("forbidden");
+				expect(await codeOf(caller.listEgress({ account, follow: start.get(who) ?? "" }))).toBe("forbidden");
+				expect(oneByOne).toEqual([]);
+				continue;
+			}
+			const log = await wholeLog(caller, { account, limit: 4 });
+			expect(log.map(({ id }) => id).sort(), who).toEqual([...oneByOne].sort());
+			expect(
+				log.map(({ at }) => at),
+				who,
+			).toEqual(log.map(({ at }) => at).sort((a, b) => b - a));
+			expect(
+				log.every(({ sandboxId, sandboxName }) => now.find(({ id }) => id === sandboxId)?.name === sandboxName),
+			).toBe(true);
+			const followed = await caller.listEgress({ account, follow: start.get(who) ?? "" });
+			expect(followed.items.map(({ id }) => id).sort(), `${who}, following`).toEqual([...oneByOne].sort());
+			seen[who] = [...new Set(log.map(({ sandboxName }) => sandboxName))].sort();
+		}
+		// And the reads were of something: each kind of caller sees their own set.
+		expect(seen).toEqual({
+			"the owner": ["by-key", "shared", "toms"],
+			"an admin": ["by-key", "shared"],
+			"a member": ["bobs", "by-key", "shared"],
+			"a member kept off the shared hosts": [],
+			"a key for one sandbox": ["by-key", "shared"],
+			"an admin's key": ["by-key", "shared"],
+			"a member's token": ["bobs", "by-key", "shared"],
+		});
+		// Someone outside it, an account that isn't the sandbox's, and the default account, which is their own.
+		const outsider = client("zed-token");
+		expect(await codeOf(outsider.listEgress({ account }))).toBe(await codeOf(outsider.listSandboxes({ account })));
+		expect(await codeOf(outsider.listEgress({ account }))).not.toBe("answered");
+		expect(await codeOf(ann.listEgress({ account, sandboxId: elsewhere.id }))).toBe("not_found");
+		expect((await ann.listEgress()).items.map(({ sandboxName }) => sandboxName)).toEqual(Array(5).fill("elsewhere"));
+	});
+
+	it("narrows by decision, what was swapped and a search, as pages of what matches", async () => {
+		const store = await make();
+		const entries = Array.from({ length: 60 }, (_, n) =>
+			entry("sbx_1", n, n, {
+				...(n % 3 === 0 ? { decision: "denied" as const } : {}),
+				...(n % 4 === 0 ? { swapped: ["GH_TOKEN"] } : {}),
+				...(n % 5 === 0 ? { host: "Example.com", port: 8443 } : {}),
+			}),
+		);
+		await store.sandboxes.put({ id: "sbx_1", accountId: "acc_a", state: "running" } as never);
+		await store.egressWrites.append("sbx_1", entries, 1000);
+		const { egressWanted } = await import("../src/egress-log.ts");
+		const ids = async (query: Parameters<typeof egressWanted>[0]) =>
+			(await egressPage(store.egressReads, ["sbx_1"], { size: 100, wanted: egressWanted(query) })).items.map(
+				({ at }) => at,
+			);
+		const newest = (keep: (n: number) => boolean) => entries.flatMap((_, n) => (keep(n) ? [n] : [])).reverse();
+		expect(await ids({ decision: "denied" })).toEqual(newest((n) => n % 3 === 0));
+		expect(await ids({ swapped: true, decision: "allowed" })).toEqual(newest((n) => n % 4 === 0 && n % 3 !== 0));
+		expect(await ids({ search: " EXAMPLE.com:8443/p " })).toEqual(newest((n) => n % 5 === 0));
+		// The scheme's own port isn't written.
+		expect(await ids({ search: "npmjs.org/p/1" })).toEqual(newest((n) => /^1/.test(String(n)) && n % 5 !== 0));
+	});
+
+	it("follows what arrived, late entries too, and says to start over when too much did", async () => {
+		const store = await make();
+		const reads = store.egressReads;
+		await store.egressWrites.append("sbx_1", [entry("sbx_1", 1, 1000)], 1000);
+		const start = await reads.arrivals();
+		const quiet = await reads.arrived("acc_a", { ...start, from: start.to }, 100);
+		expect(quiet?.entries).toEqual([]);
+		// Made before the newest there is, as a long request is by the time it ends.
+		await store.egressWrites.append("sbx_2", [entry("sbx_2", 1, 5)], 1000);
+		await store.egressWrites.append("sbx_3", [entry("sbx_3", 1, 2000, { accountId: "acc_b" })], 1000);
+		const first = await reads.arrived("acc_a", quiet?.next ?? start, 100);
+		expect(first?.entries.map(({ id }) => id)).toEqual(["egr_sbx_2_1"]);
+		// Each is passed for good in time: Postgres reads one place back.
+		const second = await reads.arrived("acc_a", first?.next ?? start, 100);
+		expect((await reads.arrived("acc_a", second?.next ?? start, 100))?.entries).toEqual([]);
+		await store.egressWrites.append(
+			"sbx_1",
+			Array.from({ length: 6 }, (_, n) => entry("sbx_1", `more${n}`, n)),
+			1000,
+		);
+		expect(await reads.arrived("acc_a", second?.next ?? start, 5)).toBeUndefined();
+		expect((await reads.arrived("acc_a", second?.next ?? start, 100))?.entries).toHaveLength(6);
+	});
+});
+
+describe("an entry Postgres numbers before others and commits after them", sqlTimeout, () => {
+	it("is in the read after the one that passed it", async () => {
+		const { store, driver } = await sqlStore(pgliteDatabase);
+		const reads = store.egressReads;
+		await store.egressWrites.append("sbx_1", [entry("sbx_1", 1, 1)], 1000);
+		const start = await reads.arrivals();
+		// Another gateway's batch has its place, and isn't committed yet.
+		const [{ seq } = { seq: 0 }] = await driver.query("SELECT nextval('compute_api_records_seq') AS seq");
+		await store.egressWrites.append("sbx_1", [entry("sbx_1", 2, 2)], 1000);
+		const passed = await reads.arrived("acc_a", start, 100);
+		expect(passed?.entries.map(({ id }) => id)).toContain("egr_sbx_1_2");
+		await driver.query(
+			"INSERT INTO compute_api_records (kind, id, seq, version, data) VALUES ('egress', 'egr_held', ?, 1, ?)",
+			[Number(seq), JSON.stringify(entry("sbx_1", "held", 1))],
+		);
+		const next = await reads.arrived("acc_a", passed?.next ?? start, 100);
+		expect(next?.entries.map(({ id }) => id)).toContain("egr_sbx_1_held");
+	});
+});
+
+describe.each([nodeSqliteDatabase, pgliteDatabase])("what a page of the log reads on $name", sqlTimeout, (kind) => {
+	const SANDBOXES = 60;
+
+	/** Many logs of `length` entries, at times that overlap, and the reads counted: places asked of the index, entries read. */
+	async function filled(length: number) {
+		const { store, driver, asked } = await sqlStore(kind);
+		const ids = Array.from({ length: SANDBOXES }, (_, n) => `sbx_${n}`);
+		const rows = ids.flatMap((id, s) => Array.from({ length }, (_, n) => entry(id, n, 1_000_000 - n * 1000 - s)));
+		// Written as rows, as a host's batches would take too long here.
+		for (let from = 0; from < rows.length; from += 2000) {
+			const part = JSON.stringify(
+				rows.slice(from, from + 2000).map((row, n) => [row.id, from + n + 1, JSON.stringify(row)]),
+			);
+			await driver.query(
+				driver.dialect === "postgres"
+					? "INSERT INTO compute_api_records (kind, id, seq, version, data) SELECT 'egress', r ->> 0, (r ->> 1)::bigint, 1, r ->> 2 FROM jsonb_array_elements(CAST(? AS jsonb)) AS r"
+					: "INSERT INTO compute_api_records (kind, id, seq, version, data) SELECT 'egress', json_extract(value, '$[0]'), json_extract(value, '$[1]'), 1, json_extract(value, '$[2]') FROM json_each(?)",
+				[part],
+			);
+		}
+		if (driver.dialect === "postgres") await driver.query("ANALYZE compute_api_records");
+		const counted = { places: 0, entries: 0, reads: 0 };
+		const reads: ComputeStore["egressReads"] = {
+			...store.egressReads,
+			places: async (logs, take) => {
+				const found = await store.egressReads.places(logs, take);
+				counted.reads += 1;
+				counted.places += found.reduce((sum, each) => sum + each.length, 0);
+				return found;
+			},
+			at: async (seqs) => {
+				const found = await store.egressReads.at(seqs);
+				counted.entries += found.size;
+				return found;
+			},
+		};
+		return { ids, reads, counted, driver, asked, store };
+	}
+
+	it("doesn't grow with the logs, nor when a filter matches nothing", async () => {
+		for (const length of [25, 100]) {
+			const { ids, reads, counted } = await filled(length);
+			const page = await egressPage(reads, ids, { size: 100 });
+			expect(page.items).toHaveLength(100);
+			const plain = { ...counted };
+			Object.assign(counted, { places: 0, entries: 0, reads: 0 });
+			const none = await egressPage(reads, ids, { size: 100, wanted: () => false });
+			expect(none.items).toEqual([]);
+			expect(none.next).toBeDefined();
+			expect(plain.entries).toBe(101);
+			expect(plain.places).toBeLessThanOrEqual(SANDBOXES + 101 * 5);
+			expect(counted.entries).toBe(EGRESS_LOOKED_THROUGH);
+			expect(counted.places).toBeLessThanOrEqual(3 * SANDBOXES + EGRESS_LOOKED_THROUGH * 5);
+			expect(counted.reads).toBeLessThanOrEqual(12);
+		}
+	});
+
+	it("goes by the indexes there are: each log's places, the entries at them, and what arrived", async () => {
+		const { ids, reads, asked, driver, store } = await filled(100);
+		// The log of an account among others'.
+		await store.sandboxes.put({ id: "sbx_0", accountId: "acc_a", name: "a", state: "running" } as never);
+		asked.length = 0;
+		const page = await egressPage(reads, ids, { size: 50 });
+		await egressPage(reads, ids, { size: 50, after: page.next });
+		await reads.arrived("acc_a", { from: 5950, to: 5950 }, 100);
+		const plans = await Promise.all(
+			[...new Map(asked.map((each) => [each.sql, each])).values()].map(async ({ sql, params }) => {
+				const rows = await driver.query(
+					driver.dialect === "postgres" ? `EXPLAIN (ANALYZE, FORMAT TEXT) ${sql}` : `EXPLAIN QUERY PLAN ${sql}`,
+					params,
+				);
+				return rows.map((row) => String(row.detail ?? row["QUERY PLAN"])).join("\n");
+			}),
+		);
+		const using = (index: string) => plans.filter((plan) => plan.includes(index));
+		expect(using("compute_api_records_egress_by_sandbox_at")).toHaveLength(1);
+		expect(using("compute_api_records_order")).toHaveLength(plans.length - 1);
+		for (const plan of plans) {
+			expect(plan).not.toContain("Seq Scan on compute_api_records");
+			expect(plan).not.toContain("SCAN compute_api_records\n");
+			expect(plan).not.toContain("TEMP B-TREE");
+			// Postgres's own count: no row read only to be thrown away, but the first of each log at the page's edge.
+			for (const [, removed] of plan.matchAll(/Rows Removed by Filter: (\d+)/g))
+				expect(Number(removed)).toBeLessThan(5);
+		}
+		if (driver.dialect === "sqlite")
+			expect(using("compute_api_records_egress_by_sandbox_at")[0]).toContain("USING COVERING INDEX");
+	});
+});

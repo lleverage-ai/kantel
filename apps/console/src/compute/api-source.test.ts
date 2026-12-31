@@ -1444,6 +1444,83 @@ describe("egress", () => {
 		// A write from the read before that grant was added is refused, so it can't take the grant away.
 		await expect(source.egress.setGrants(sandbox.id, [], egress.grants)).rejects.toMatchObject({ code: "conflict" });
 		expect((await source.egress.get(sandbox.id)).grants).toEqual(granted.grants);
+		// The list has them too: where the Egress page gets every sandbox's.
+		expect((await source.sandboxes.list(accountId))[0]?.grants).toEqual(granted.grants);
+	});
+
+	/** An account with three sandboxes that have logged, and the paths its console asks for. */
+	async function logged(older = false) {
+		const { api, fetchApi } = setup();
+		const asked: string[] = [];
+		const source = await open((input, init) => {
+			const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, ORIGIN);
+			asked.push(url.pathname);
+			return older && url.pathname === "/v1/egress" ? Promise.resolve(notFound()) : fetchApi(input, init);
+		});
+		const accountId = await personalAccount(source);
+		const boxes = await Promise.all(
+			["a", "b", "c"].map((name) => source.sandboxes.create({ accountId, kind: "isolate", name })),
+		);
+		await api.service.idle();
+		const log = (sandboxId: string | undefined, at: number, allowed = true) =>
+			api.service.recordEgress(STUB_HOST_ID, [
+				{
+					at,
+					sandboxId: sandboxId ?? "",
+					method: "GET",
+					host: "api.example.com",
+					port: 443,
+					allowed,
+					swapped: [],
+					inspected: false,
+					bytesUp: 0,
+					bytesDown: 0,
+				},
+			]);
+		for (const [index, box] of boxes.entries()) await log(box.id, index + 1, index !== 1);
+		asked.length = 0;
+		return { source, accountId, boxes, log, asked };
+	}
+	const ALL = { show: "all", sandbox: "", search: "" } as const;
+
+	it("reads an account's log in one request, and what is new since in one more", async () => {
+		const { source, accountId, boxes, log, asked } = await logged();
+		const page = await source.egress.log(accountId, ALL);
+		expect(page.items.map((entry) => [entry.at, entry.sandboxName])).toEqual([
+			[3, "c"],
+			[2, "b"],
+			[1, "a"],
+		]);
+		expect(page).toMatchObject({ whole: true });
+		expect(asked).toEqual(["/v1/egress"]);
+		await log(boxes[0]?.id, 9);
+		const newer = await page.newer?.();
+		expect(newer?.items.map((entry) => entry.at)).toEqual([9]);
+		expect((await newer?.newer())?.items).toEqual([]);
+		expect(asked).toHaveLength(3);
+
+		const denied = await source.egress.log(accountId, { ...ALL, show: "denied" });
+		expect(denied.items.map((entry) => entry.at)).toEqual([2]);
+		expect(denied.whole).toBeUndefined();
+		// A sandbox's own page follows its own.
+		const own = await source.egress.get(boxes[2]?.id ?? "");
+		await log(boxes[0]?.id, 10);
+		await log(boxes[2]?.id, 11);
+		expect((await own.newer?.())?.items.map((entry) => entry.at)).toEqual([11]);
+	});
+
+	it("asks an older gateway for each sandbox's log, and one that isn't there for no more", async () => {
+		const older = await logged(true);
+		const page = await older.source.egress.log(older.accountId, { ...ALL, show: "denied" });
+		// All of it, for the page to filter: another filter asks nothing more.
+		expect(page.items.map((entry) => entry.at)).toEqual([3, 2, 1]);
+		expect(page).toMatchObject({ whole: true, unread: [] });
+		expect(page.newer).toBeUndefined();
+		expect(older.asked.filter((path) => path.endsWith("/egress"))).toHaveLength(4);
+
+		const { source, accountId, asked } = await logged();
+		expect((await source.egress.log(accountId, { ...ALL, sandbox: "sbx_gone" })).items).toEqual([]);
+		expect(asked).toEqual(["/v1/egress", "/v1/egress"]);
 	});
 });
 

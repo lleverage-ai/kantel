@@ -65,6 +65,17 @@ export const OneSandbox: Story = () => (
 	<EgressLog {...props} entries={ENTRIES.filter((entry) => entry.sandboxId === DEV_STACK.id)} sandboxColumn={false} />
 );
 
+/** Part of a longer log: more to show, and counts of what is here. */
+export const Part: Story = () => <EgressLog {...props} part more={() => {}} follow onFollow={() => {}} />;
+
+/** A filter that has found nothing in what was looked through, with more behind it. */
+export const NothingSoFar: Story = () => (
+	<EgressLog {...props} entries={[]} part more={() => {}} initialFilter="denied" onFollow={() => {}} />
+);
+
+/** What the filter leaves, on its way. */
+export const Reading: Story = () => <EgressLog {...props} entries={[]} part pending initialFilter="denied" />;
+
 /** Nothing logged yet. */
 export const Empty: Story = () => <EgressLog {...props} entries={[]} />;
 

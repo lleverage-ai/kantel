@@ -20,6 +20,7 @@ import {
 	type BucketSource as ApiBucketSource,
 	type Bundle as ApiBundle,
 	type EgressEntry as ApiEgressEntry,
+	type EgressLogEntry as ApiEgressLogEntry,
 	type Environment as ApiEnvironment,
 	type EgressGrant as ApiGrant,
 	type ApiKey,
@@ -55,6 +56,7 @@ import {
 	KantelApiError,
 	type KantelClient,
 	type KantelClientOptions,
+	type ListEgressQuery,
 	type Member,
 	type Pool,
 	type ProxySettings,
@@ -81,6 +83,7 @@ import type {
 	ComputeViewer,
 	DeviceLogin,
 	DeviceLoginsSource,
+	EgressLogPage,
 	EgressSource,
 	EnvironmentRef,
 	EnvironmentsSource,
@@ -92,6 +95,7 @@ import type {
 	HostsSource,
 	PersonalTokensSource,
 	ProxySource,
+	ReadNewerEgress,
 	RunnersSource,
 	SandboxesSource,
 	SnapshotsSource,
@@ -99,6 +103,7 @@ import type {
 	TemplatesSource,
 	DestinationBinding as UiBinding,
 	EgressEntry as UiEgressEntry,
+	EgressLogEntry as UiEgressLogEntry,
 	Environment as UiEnvironment,
 	EgressGrant as UiGrant,
 	PersonalToken as UiPersonalToken,
@@ -222,6 +227,9 @@ const MAX_PAGES = 20;
  * an organisation with hundreds of sandboxes loads in one rather than one per 50.
  */
 const LIST_PAGE = 500;
+
+/** How much of an account's egress log is read at once. */
+const EGRESS_PAGE = 100;
 
 /** Reads one page of a list: the one at `cursor`, or the first. */
 type ReadPage<T> = (cursor?: string) => Promise<{ readonly items: readonly T[]; readonly nextCursor?: string }>;
@@ -668,6 +676,7 @@ function sandboxOf(sandbox: Sandbox, context: Context): UiSandbox {
 		shared: sandbox.visibility === "organisation",
 		...(sandbox.source?.sandboxId === undefined ? {} : { forkedFrom: sandbox.source.sandboxId }),
 		...environmentRefsOf(sandbox, context),
+		...(sandbox.grants.length === 0 ? {} : { grants: sandbox.grants.map(grantOf) }),
 		// What its machine is and how it is reached: nothing of a lost one, whose machine is gone for certain.
 		...(sandbox.state === "lost"
 			? {}
@@ -1583,6 +1592,12 @@ const sandboxEgressOf = (egress: ApiSandboxEgress): UiSandboxEgress => ({
 	entries: egress.entries.map(egressEntryOf),
 });
 
+const egressLogEntryOf = (entry: ApiEgressLogEntry): UiEgressLogEntry => ({
+	...egressEntryOf(entry),
+	sandboxId: entry.sandboxId,
+	sandboxName: entry.sandboxName,
+});
+
 function environmentsSource(context: Context): EnvironmentsSource {
 	const { api } = context;
 	const view = (environment: ApiEnvironment): UiEnvironment => {
@@ -1646,10 +1661,78 @@ function egressSource(context: Context): EgressSource {
 	const view = (egress: ApiSandboxEgress): UiSandboxEgress => {
 		for (const environment of egressEnvironmentsOf(egress))
 			context.environmentNames.set(environment.id, environment.name);
-		return sandboxEgressOf(egress);
+		return {
+			...sandboxEgressOf(egress),
+			...(egress.followCursor === undefined
+				? {}
+				: { newer: newer({ sandboxId: egress.sandboxId }, egress.followCursor) }),
+		};
+	};
+	/** What an egress log `asked` has had since `follow`. */
+	const newer =
+		(asked: ListEgressQuery, follow: string): ReadNewerEgress =>
+		async () => {
+			const { items, followCursor } = await api.listEgress({ ...asked, follow });
+			return followCursor === undefined
+				? undefined
+				: { items: items.map(egressLogEntryOf), newer: newer(asked, followCursor) };
+		};
+	const logPage = async (asked: ListEgressQuery, cursor?: string): Promise<EgressLogPage> => {
+		const { items, nextCursor, followCursor } = await api.listEgress({
+			...asked,
+			limit: EGRESS_PAGE,
+			...after(cursor),
+		});
+		return {
+			items: items.map(egressLogEntryOf),
+			...(nextCursor === undefined ? {} : { more: () => logPage(asked, nextCursor) }),
+			...(followCursor === undefined ? {} : { newer: newer(asked, followCursor) }),
+			// Of the account alone, with nothing asked of it.
+			...(nextCursor === undefined && cursor === undefined && Object.keys(asked).length === 1
+				? { whole: true as const }
+				: {}),
+		};
+	};
+	/** A gateway from before the account's log has each sandbox's: all of them, their newest 100, whatever is asked for. */
+	const oneByOne = async (accountId: string): Promise<EgressLogPage> => {
+		const sandboxes = await allPages((cursor) =>
+			api.listSandboxes({ account: accountId, all: true, limit: LIST_PAGE, ...after(cursor) }),
+		);
+		const read = await Promise.allSettled(sandboxes.map(({ id }) => api.getSandboxEgress(id)));
+		const items = read.flatMap((result) =>
+			result.status === "rejected"
+				? []
+				: result.value.entries.map((entry) => ({
+						...egressEntryOf(entry),
+						sandboxId: result.value.sandboxId,
+						sandboxName: result.value.sandboxName,
+					})),
+		);
+		return {
+			items: items.sort((a, b) => b.at - a.at),
+			whole: true,
+			unread: sandboxes.flatMap(({ name }, index) => (read[index]?.status === "rejected" ? [name] : [])),
+		};
 	};
 	return {
 		get: async (sandboxId) => view(await api.getSandboxEgress(sandboxId)),
+		log: async (accountId, { show, sandbox, search }) => {
+			const asked = {
+				account: accountId,
+				...(sandbox === "" ? {} : { sandboxId: sandbox }),
+				...(show === "denied" ? { decision: "denied" as const } : show === "swapped" ? { swapped: true } : {}),
+				...(search.trim() === "" ? {} : { search: search.trim() }),
+			};
+			const missing = (caught: unknown): undefined => {
+				if (caught instanceof KantelApiError && caught.status === 404) return undefined;
+				throw caught;
+			};
+			const page = await logPage(asked).catch(missing);
+			if (page !== undefined) return page;
+			// Not there: the route, or the sandbox an old address names.
+			const served = sandbox !== "" && (await logPage({ account: accountId }).catch(missing)) !== undefined;
+			return served ? { items: [] } : oneByOne(accountId);
+		},
 		setGrants: async (sandboxId, grants, expected) =>
 			view(await api.putSandboxGrants(sandboxId, { grants: grants.map(grantInput), ...expectedOf(expected) })),
 	};

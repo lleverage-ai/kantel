@@ -1208,7 +1208,7 @@ export function createUsage(options: UsageOptions): Usage {
 			requireScope(principal, "sandboxes:read");
 			await catchUpUsage();
 			const hosts = hostsOnce();
-			const readable = await readableOf(principal, Object.keys(query.since));
+			const readable = await readableOf(principal, Object.keys(query.since), "sandboxes:read");
 			return {
 				items: Object.entries(query.since).flatMap(([id, since]) => {
 					const sandbox = readable.get(id);

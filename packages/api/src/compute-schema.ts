@@ -3477,6 +3477,61 @@ export const EgressEntry = Type.Object(
 	},
 );
 
+export const EgressLogEntry = Type.Object(
+	{ ...EgressEntry.properties, sandboxId: Type.String(), sandboxName: Type.String() },
+	{ title: "EgressLogEntry", description: "One entry of an account's egress log, with the sandbox it came from." },
+);
+
+const followCursor = Type.Optional(
+	Type.String({
+		description:
+			"Pass it back as `follow` for only what has arrived since. Absent from an answer to `follow`: too much arrived " +
+			"to say, so read the newest page again.",
+	}),
+);
+
+export const EgressLog = Type.Object(
+	{
+		items: Type.Array(EgressLogEntry),
+		nextCursor: Type.Optional(
+			Type.String({
+				description:
+					"Present when more may follow. With a filter a page can have few items, or none, and still have one: it " +
+					"looks through a bounded number of entries.",
+			}),
+		),
+		followCursor,
+	},
+	{ title: "EgressLog", description: "A page of an account's egress log, newest first." },
+);
+
+export const ListEgressQuery = Type.Object(
+	{
+		account: accountQuery,
+		sandboxId: Type.Optional(Type.String({ description: "Only this sandbox's, a deleted one's too while kept." })),
+		decision: Type.Optional(EgressEntry.properties.decision),
+		swapped: Type.Optional(
+			Type.Boolean({ description: "Only requests a protected variable's value was put into (or, `false`, wasn't)." }),
+		),
+		search: Type.Optional(
+			Type.String({
+				maxLength: 253,
+				description: "Only those with this in their host, port (but 80 and 443) and path, in any case.",
+			}),
+		),
+		limit,
+		cursor,
+		follow: Type.Optional(
+			Type.String({
+				description:
+					"An earlier answer's `followCursor`: only the entries that arrived since, whenever they were made. One may " +
+					"come twice, so go by its `id`. Takes the place of `cursor` and `limit`.",
+			}),
+		),
+	},
+	{ title: "ListEgressQuery" },
+);
+
 export const SandboxProtectedVariable = Type.Object(
 	{
 		name: Type.String(),
@@ -3506,6 +3561,11 @@ export const SandboxEgress = Type.Object(
 		environmentGrants: Type.Array(EgressGrant, { description: "Its environments' grants, which it has too." }),
 		grants: Type.Array(EgressGrant, { description: "Its own grants, on top of its environments'." }),
 		entries: Type.Array(EgressEntry, { description: "Newest first; Kantel keeps the newest 1000." }),
+		followCursor: Type.Optional(
+			Type.String({
+				description: "For `GET /egress` with this `sandboxId`: its `follow`, for what arrives after this.",
+			}),
+		),
 	},
 	{ title: "SandboxEgress", description: "A sandbox's egress: what it was made with, its own grants and its log." },
 );
@@ -5506,6 +5566,9 @@ export type SetEnvironmentGitSigningBody = Static<typeof SetEnvironmentGitSignin
 export type SandboxGitSigning = Static<typeof SandboxGitSigning>;
 export type Environment = Static<typeof Environment>;
 export type EgressEntry = Static<typeof EgressEntry>;
+export type EgressLogEntry = Static<typeof EgressLogEntry>;
+export type EgressLog = Static<typeof EgressLog>;
+export type ListEgressQuery = Static<typeof ListEgressQuery>;
 export type SandboxProtectedVariable = Static<typeof SandboxProtectedVariable>;
 export type SandboxEgress = Static<typeof SandboxEgress>;
 export type AttachSandboxEnvironmentBody = Static<typeof AttachSandboxEnvironmentBody>;

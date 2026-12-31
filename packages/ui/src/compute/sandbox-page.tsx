@@ -723,6 +723,7 @@ export function SandboxPage({
 				<EgressPage
 					source={egress}
 					sandboxId={sandbox.id}
+					running={sandbox.state === "running"}
 					sandboxesHref={sandboxesHref}
 					{...(accountId === undefined ? {} : { accountId })}
 					embedded
