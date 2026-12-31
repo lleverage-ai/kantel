@@ -132,7 +132,7 @@ export function createBackendHosts({ hosts }: { readonly hosts: HostsService }):
 			if (hosts.hub.connected(hostId)) return true;
 			// Not connected, or not one of these hosts at all (a routed backend's other side): only a host there is to read
 			// says which.
-			return (await hosts.get(hostId).then(
+			return (await hosts.get(hostId, { allocations: false }).then(
 				() => true,
 				() => false,
 			))

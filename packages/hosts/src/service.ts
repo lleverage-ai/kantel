@@ -125,7 +125,8 @@ export interface HostsService
 	 * only what the hosts are (the compute backend's capabilities), at one statement rather than one per host.
 	 */
 	list(options?: { readonly allocations?: boolean }): Promise<HostView[]>;
-	get(hostId: string): Promise<HostView>;
+	/** One host; `allocations` as `list` has it. */
+	get(hostId: string, options?: { readonly allocations?: boolean }): Promise<HostView>;
 	update(
 		hostId: string,
 		change: {
@@ -664,8 +665,8 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			const allocations = listOptions?.allocations !== false;
 			return Promise.all((await store.listHosts()).map((host) => view(host, allocations)));
 		},
-		async get(hostId) {
-			return view(await hostOf(hostId));
+		async get(hostId, getOptions) {
+			return view(await hostOf(hostId), getOptions?.allocations !== false);
 		},
 		async update(hostId, change) {
 			const host = await hostOf(hostId);

@@ -87,7 +87,8 @@ export function createBackendCalls({
 	}
 
 	/** What the host reports doing beyond protocol 1 (`HOST_FEATURES`). */
-	const featuresOf = async (hostId: string): Promise<readonly string[]> => (await hosts.get(hostId)).features;
+	const featuresOf = async (hostId: string): Promise<readonly string[]> =>
+		(await hosts.get(hostId, { allocations: false })).features;
 
 	/** The host the sandbox is placed on now, if any. */
 	const placedOn = async (sandboxId: string): Promise<string | undefined> =>
