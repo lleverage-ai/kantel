@@ -579,10 +579,14 @@ describe("moving a stopped sandbox to another host", () => {
 		expect((await root.listSandboxes({ state: "moving" })).items.map((each) => each.id)).toEqual([sandbox.id]);
 		expect((await root.listSandboxes({ state: "starting" })).items).toEqual([]);
 		// It boots on its target: that host, not its source, may fetch its mounts' sources now.
+		const given = async () =>
+			Promise.all([a, b].map(async (host) => (await api.service.sandboxEnv(host.hostId, sandbox.id)) !== undefined));
 		expect(await backend.placedOn?.(sandbox.id)).toBe(b.hostId);
+		expect(await given()).toEqual([false, true]);
 		release();
 		await moving;
 		expect(await backend.placedOn?.(sandbox.id)).toBe(b.hostId);
+		expect(await given()).toEqual([false, true]);
 		expect((await root.listSandboxes({ state: "moving" })).items).toEqual([]);
 	});
 

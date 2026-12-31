@@ -58,8 +58,7 @@ func (m *Manager) restoreNetwork(s *sandbox) {
 	m.setNetworkOff(s, false)
 }
 
-// EgressOf answers a sandbox's egress as it keeps it in meta.json (CA certificate included), which a fork with none
-// of its own inherits.
+// EgressOf answers a sandbox's egress as it keeps it in meta.json (CA certificate included).
 func (m *Manager) EgressOf(id string) (*proto.Egress, error) {
 	s, err := m.get(id)
 	if err != nil {

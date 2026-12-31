@@ -27,11 +27,12 @@ type textContent struct {
 	Text string `json:"text"`
 }
 
-// toolResult is what tools/call answers.
+// toolResult is what tools/call answers: text alone. No tool declares an output schema, so none owes structuredContent,
+// and a client given both shows its model one of them: Codex the structured content, without the text's word on what
+// failed or how to go on.
 type toolResult struct {
-	Content           []textContent `json:"content"`
-	StructuredContent any           `json:"structuredContent,omitempty"`
-	IsError           bool          `json:"isError,omitempty"`
+	Content []textContent `json:"content"`
+	IsError bool          `json:"isError,omitempty"`
 }
 
 // compact is a JSON answer on one line, as it came.
@@ -43,16 +44,15 @@ func compact(raw json.RawMessage) string {
 	return b.String()
 }
 
-// jsonResult is Kantel's answer as a tool's result: its JSON as text, after lead if there is one, and as structured
-// content. A sandbox's cost is left out: where the deployment has set no prices it is worked out from made-up ones, which
-// an agent would quote.
+// jsonResult is Kantel's answer as a tool's result: its JSON as text, after lead if there is one. A sandbox's cost
+// is left out: where the deployment has set no prices it is worked out from made-up ones, which an agent would quote.
 func jsonResult(raw json.RawMessage, lead string) toolResult {
 	raw = withoutCost(raw)
 	text := compact(raw)
 	if lead != "" {
 		text = lead + "\n" + text
 	}
-	return toolResult{Content: []textContent{{Type: "text", Text: text}}, StructuredContent: raw}
+	return toolResult{Content: []textContent{{Type: "text", Text: text}}}
 }
 
 // valueResult is a value of the server's own as a tool's result.
@@ -87,8 +87,7 @@ func wholeRunes(data []byte) (text []byte, before int) {
 	return text, before
 }
 
-// readResult is the part of a file read from offset, as text or, with asBase64, in base64: once, in the text alone, as
-// structured content would be a second copy of it. A second text says when that isn't all of the file, and how to go on.
+// readResult is the part of a file read from offset, as text or, with asBase64, in base64. A second text says when that isn't all of the file, and how to go on.
 func readResult(path string, data []byte, offset, size int64, asBase64 bool) toolResult {
 	var shown string
 	if asBase64 {
@@ -98,7 +97,7 @@ func readResult(path string, data []byte, offset, size int64, asBase64 bool) too
 		text, before := wholeRunes(data)
 		// At the file's own ends nothing was cut: a character that isn't whole there isn't text.
 		if first && before > 0 || end && before+len(text) < len(data) || !utf8.Valid(text) {
-			return errorResult(path+" is not UTF-8 text: read it with encoding base64", nil)
+			return errorResult(path + " is not UTF-8 text: read it with encoding base64")
 		}
 		data, offset, shown = text, offset+int64(before), string(text)
 	}
@@ -119,8 +118,8 @@ func readResult(path string, data []byte, offset, size int64, asBase64 bool) too
 	return result
 }
 
-func errorResult(message string, structured any) toolResult {
-	return toolResult{Content: []textContent{{Type: "text", Text: message}}, StructuredContent: structured, IsError: true}
+func errorResult(message string) toolResult {
+	return toolResult{Content: []textContent{{Type: "text", Text: message}}, IsError: true}
 }
 
 // stateLine is a sandbox's state for a tool's answer: running, or that its host can't be reached, or for one in error,
@@ -156,8 +155,7 @@ func stateLine(s api.Sandbox) string {
 	return "error" + why + reason + hint + step
 }
 
-// outputResult is the part of a command's stream read from part's offset, as text: once, as readResult is. A second text
-// says which part it is, and how to go on.
+// outputResult is the part of a command's stream read from part's offset, as text. A second text says which part it is, and how to go on.
 func outputResult(part *api.CommandOutput, data []byte) toolResult {
 	offset, end := part.Offset, part.Offset+int64(len(data))
 	text, before := wholeRunes(data)
@@ -203,8 +201,7 @@ func pickUp(c api.Command) string {
 		"or end it with command_kill.", c.SandboxID, c.ID, maxWaitMs)
 }
 
-// commandResult is a command as a tool answers it: its state, exit code and output, cut to about 64 KiB each. In the text
-// alone, as structured content would be a second copy of the output.
+// commandResult is a command as a tool answers it: its state, exit code and output, cut to about 64 KiB each.
 func commandResult(c api.Command) toolResult {
 	stdout, stderr := clipOutput(c.Stdout, c.ID, api.CommandStreamStdout), clipOutput(c.Stderr, c.ID, api.CommandStreamStderr)
 	var lines []string
@@ -309,13 +306,6 @@ func notRunningOf(e *api.Error) map[string]any {
 	return e.Details
 }
 
-type toolErrorBody struct {
-	Code    string         `json:"code"`
-	Message string         `json:"message"`
-	Reason  string         `json:"reason,omitempty"`
-	Details map[string]any `json:"details,omitempty"`
-}
-
 // kantelErrorResult is one of Kantel's errors as a tool's result, with a hint where it helps.
 func kantelErrorResult(e *api.Error) toolResult {
 	notRunning := notRunningOf(e)
@@ -342,7 +332,7 @@ func kantelErrorResult(e *api.Error) toolResult {
 	if hint != "" {
 		message += "\n" + hint
 	}
-	return errorResult(message, map[string]toolErrorBody{"error": {Code: e.Code, Message: e.Message, Reason: e.Reason, Details: notRunning}})
+	return errorResult(message)
 }
 
 func sandboxAnswer(raw json.RawMessage, s *api.Sandbox) toolResult {

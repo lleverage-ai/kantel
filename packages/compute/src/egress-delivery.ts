@@ -191,7 +191,7 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 					// feature), or sign: it doesn't run on without it. Stopped, its disk kept; it starts again only where it is
 					// enforced. After its turn, as a stop saves that disk.
 					if (refused !== undefined && refused.state !== "stopping") {
-						await enforceStop(refused.id, unsupported, true, refused);
+						await enforceStop(refused, { reason: unsupported, wait: true });
 					}
 				};
 				keepGoing(

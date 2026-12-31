@@ -189,6 +189,21 @@ describe("a host that enforces egress policy", () => {
 	});
 });
 
+describe("a fork of a sandbox whose host still has rules since removed", () => {
+	it("is told it has none, rather than nothing, which a host takes to keep its source's", async () => {
+		const { root, host } = await setup([HOST_FEATURES.egressPolicy]);
+		const sandbox = await root.createSandbox({ type: "microvm", wait: true });
+		await root.putSandboxGrants(sandbox.id, { grants: [{ action: "allow", host: "api.example" }] });
+		await vi.waitFor(() => expect(host.calls.some((call) => call.method === "sandbox.egress")).toBe(true));
+		host.refuse = (method) => (method === "sandbox.egress" ? { code: "unavailable", message: "not now" } : undefined);
+		await root.putSandboxGrants(sandbox.id, { grants: [] });
+		await root.forkSandbox(sandbox.id, { wait: true });
+		const forked = host.calls.find((call) => call.method === "sandbox.fork")?.params;
+		expect(forked?.revision).toEqual(expect.any(Number));
+		expect(forked?.egress).toEqual({ revision: forked?.revision });
+	});
+});
+
 describe("an egress update its host misses", () => {
 	it("is sent again, as it is then, once the host is back: grants and a rotation alike", async () => {
 		const { api, root, host } = await setup([HOST_FEATURES.egressPolicy]);

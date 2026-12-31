@@ -6,6 +6,7 @@ import { KantelError } from "@kantel/contracts";
 import type { Placement, SandboxBackend } from "./backend.ts";
 import { placedBase } from "./base-status.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
+import type { Stops } from "./stops.ts";
 import type { StoredSandbox } from "./store.ts";
 import type { GatewayWork } from "./work.ts";
 
@@ -23,25 +24,36 @@ export interface EgressEnforcementOptions {
 	readonly work: Pick<GatewayWork, "keepGoing">;
 	readonly records: Pick<SandboxRecords, "patchSandbox">;
 	/** Stops a sandbox whose egress isn't what its host enforces. */
-	readonly beginStop: (
-		sandbox: StoredSandbox,
-		keepMemory: boolean,
-		reason: string | undefined,
-		actor: undefined,
-		still?: (current: StoredSandbox) => boolean,
-		handBack?: boolean,
-	) => Promise<{ readonly work: Promise<void> }>;
+	readonly beginStop: Stops["beginStop"];
+}
+
+/** A stop of a sandbox whose egress, or signing, its host doesn't enforce (`enforceStop`). */
+export interface EnforcedStop {
+	/** Why, in words: what it is due to stop for, and what is shown once it is stopped. */
+	readonly reason: string;
+	/** Awaits the stop: never from inside the sandbox's own queued work, which the stop queues behind. */
+	readonly wait?: boolean;
+	/** A boot's, written with the intent, so the stop and its retries know the host. */
+	readonly placement?: Placement;
+	/**
+	 * What else changes with the intent: a boot's (an upgrade's microVM, its type, which its stop and snapshot are then),
+	 * or an undone upgrade's (the isolate's runs and stop times as they were, `restoreUpgrade`).
+	 */
+	readonly publishing?: (sandbox: StoredSandbox) => Partial<StoredSandbox>;
+	/**
+	 * Only while this holds (a settled create's attempt, `settleLostCreate`) is it made due to stop. Its move to
+	 * `stopping`, which is what sends the stop, is then fenced to that intent and the lifecycle it was made in, which
+	 * making it due doesn't move on and any later attempt does: so it stops the attempt it was decided for, never a
+	 * later one.
+	 */
+	readonly fence?: (sandbox: StoredSandbox) => boolean;
 }
 
 export interface EgressEnforcement {
+	/** Stops a sandbox as `evaluated` was found: whether it was still so. */
 	enforceStop(
-		sandboxId: string,
-		reason: string,
-		wait: boolean,
-		evaluated: Pick<StoredSandbox, "state" | "egressRevision" | "signingFloor">,
-		placement?: Placement,
-		publishing?: (sandbox: StoredSandbox) => Partial<StoredSandbox>,
-		fence?: (sandbox: StoredSandbox) => boolean,
+		evaluated: Pick<StoredSandbox, "id" | "state" | "egressRevision" | "signingFloor">,
+		how: EnforcedStop,
 	): Promise<boolean>;
 	/** Whether a failure is the host's word that it can't enforce this at all. */
 	unenforceable(error: unknown): boolean;
@@ -67,29 +79,14 @@ export function createEgressEnforcement(options: EgressEnforcementOptions): Egre
 	 *
 	 * Only for what was found unenforceable: the sandbox in the state and at the `egressRevision` the refused delivery
 	 * (or the boot) was for. A newer egress (a clear, a boot's fresh revision) or another lifecycle step since leaves it
-	 * to its own delivery, and it answers `false`. A boot gives its `placement`, written with the intent, so the stop
-	 * and its retries know the host. `publishing` is what else changes with the intent: a boot's (an upgrade's microVM,
-	 * its type, which its stop and snapshot are then), or an undone upgrade's (the isolate's runs and stop times as they
-	 * were, `restoreUpgrade`). `wait` awaits the stop (never from inside the sandbox's own queued work,
-	 * which the stop queues behind).
+	 * to its own delivery, and it answers `false`.
 	 */
 	async function enforceStop(
-		sandboxId: string,
-		reason: string,
-		wait: boolean,
-		evaluated: Pick<StoredSandbox, "state" | "egressRevision" | "signingFloor">,
-		placement?: Placement,
-		publishing?: (sandbox: StoredSandbox) => Partial<StoredSandbox>,
-		/**
-		 * Only while this holds (a settled create's attempt, `settleLostCreate`) is it made due to stop. Its move to
-		 * `stopping`, which is what sends the stop, is then fenced to that intent and the lifecycle it was made in, which
-		 * making it due doesn't move on and any later attempt does: so it stops the attempt it was decided for, never a
-		 * later one.
-		 */
-		fence: (sandbox: StoredSandbox) => boolean = () => true,
+		evaluated: Pick<StoredSandbox, "id" | "state" | "egressRevision" | "signingFloor">,
+		{ reason, wait = false, placement, publishing, fence = () => true }: EnforcedStop,
 	): Promise<boolean> {
 		const at = now();
-		const due = await patchSandbox(sandboxId, (current) =>
+		const due = await patchSandbox(evaluated.id, (current) =>
 			fence(current) &&
 			current.state === evaluated.state &&
 			// One in `error` that is owed its delete is that delete's to end, which a stop would lose.
@@ -117,7 +114,7 @@ export function createEgressEnforcement(options: EgressEnforcementOptions): Egre
 		if (due === undefined) return false;
 		const lifecycle = due.lifecycle ?? 0;
 		const still = (current: StoredSandbox) => current.stopFor === reason && (current.lifecycle ?? 0) === lifecycle;
-		const began = await beginStop(due, false, reason, undefined, still, true).catch(() => undefined);
+		const began = await beginStop(due, { reason, still, handBack: true }).catch(() => undefined);
 		if (began !== undefined) {
 			if (wait) await began.work.catch(() => undefined);
 			else keepGoing(began.work, "spend-stop");
