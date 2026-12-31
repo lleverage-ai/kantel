@@ -183,6 +183,7 @@ function setup(
 		readonly secretsKey?: string;
 		readonly now?: () => number;
 		readonly hostFeatures?: readonly string[];
+		readonly onCreate?: (sandboxId: string) => Promise<void> | void;
 		readonly onStop?: (sandboxId: string, keepMemory: boolean) => Promise<void> | void;
 		readonly onUpdateSigning?: (
 			sandboxId: string,
@@ -206,6 +207,7 @@ function setup(
 		},
 		create: async (spec) => {
 			recorded.specs.push(spec);
+			await options.onCreate?.(spec.sandboxId);
 			return stub.create(spec);
 		},
 		start: async (sandboxId, bootOptions) => {
@@ -981,6 +983,26 @@ describe("environment host-side Git signing", () => {
 		await api.service.sweep();
 		await new Promise((resolve) => setTimeout(resolve, 25));
 		expect(recorded.signing).toHaveLength(6);
+	});
+
+	it("sends a revocation committed as a microVM boots, before its floor is written, once it runs", async () => {
+		const store = createMemoryStore();
+		let revoke: () => Promise<unknown> = async () => undefined;
+		const { api, tom, recorded } = setup({ store, onCreate: async () => void (await revoke()) });
+		const env = await tom.createEnvironment({ name: "revoked-mid-boot" });
+		await tom.setEnvironmentGitSigning(env.id, {
+			privateKey: buildPgpEd25519Key({ uid: "jeff@lleverage.ai", seedByte: 0x71 }),
+		});
+		revoke = () =>
+			store.environments.update(env.id, (current) => {
+				const { gitSigning: _removed, ...rest } = current;
+				return { ...rest, signingVersion: (current.signingVersion ?? 0) + 1 };
+			});
+		const vm = await tom.createSandbox({ type: "microvm", environments: [env.id], wait: true });
+		expect(vm.state).toBe("running");
+		await api.service.idle();
+		// With no sweep, and nothing on its record to say it changed.
+		expect(recorded.signing).toMatchObject([{ sandboxId: vm.id, signing: null }]);
 	});
 
 	it("retries pending revocations after a gateway restart before sandbox floors were written", async () => {
