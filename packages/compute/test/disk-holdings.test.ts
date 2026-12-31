@@ -2,9 +2,10 @@
 // from the host, and when the same report is looked at again. A copy recorded wrongly is one of somebody's disks lost.
 import { describe, expect, it } from "vitest";
 import { createDiskFetches } from "../src/disk-fetches.ts";
-import { createDiskHoldings, HOLDINGS_RECONCILE_MS, SNAPSHOT_ORPHAN_GRACE_MS } from "../src/disk-holdings.ts";
+import { createDiskHoldings, HOLDINGS_RECONCILE_MS } from "../src/disk-holdings.ts";
 import { createDiskSnapshotRecords } from "../src/disk-snapshot-records.ts";
 import type { DiskKind } from "../src/grants.ts";
+import { SNAPSHOT_ORPHAN_GRACE_MS } from "../src/holdings-outcomes.ts";
 import type { HoldingsReport } from "../src/holdings-report.ts";
 import {
 	createMemoryStore,
@@ -131,7 +132,7 @@ async function world({ holders = [], host, version, template, snapshot, ...optio
 		fetching,
 		reportGraceMs: GRACE,
 		hosts: said("hosts", async () =>
-			host === null ? [] : [{ id: HOST, state: "active", poolId: "pool_a", ...host } as StoredHost],
+			host === null ? [] : [{ id: HOST, state: "online", poolId: "pool_a", ...host } as StoredHost],
 		),
 		deleteSnapshotCopy: said("delete", async (hostId, objectId) => {
 			deleted.push(`${hostId}/${objectId}`);

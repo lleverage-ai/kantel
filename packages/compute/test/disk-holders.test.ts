@@ -13,8 +13,9 @@ import type {
 	SandboxSpec,
 } from "../src/backend.ts";
 import { GRANT_KEY_OVERLAP_MS, GRANT_KEY_PUBLISH_MS, GRANT_KEY_REPLACE_AFTER_MS } from "../src/disk-grant-keys.ts";
-import { HOLDINGS_RECONCILE_MS, SNAPSHOT_ORPHAN_GRACE_MS } from "../src/disk-holdings.ts";
+import { HOLDINGS_RECONCILE_MS } from "../src/disk-holdings.ts";
 import { createGrantKey, GRANT_TTL_MS, verifyGrant } from "../src/grants.ts";
+import { SNAPSHOT_ORPHAN_GRACE_MS } from "../src/holdings-outcomes.ts";
 import type { HoldingsReport } from "../src/holdings-report.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
