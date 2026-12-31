@@ -61,6 +61,11 @@ func (m *Manager) adopt() error {
 			// (the hello's) only for the run that machine was. One already stopped keeps the stamp its exit had.
 			s.healthAt = max(time.Now().UnixMilli(), s.healthAt+1)
 			_ = m.writeMeta(s)
+		} else if s.meta.Memory && !(fileExists(filepath.Join(s.vmDir(), "mem")) && fileExists(filepath.Join(s.vmDir(), "state"))) {
+			// Paused with its memory still in the RAM spool, which the machine's reboot emptied: it has only its disk, which
+			// is what a stop, and what the host reports of it, say from here on.
+			s.meta.Memory = false
+			_ = m.writeMeta(s)
 		}
 		// One that isn't taken over, such as one whose start the restart cut short, doesn't run on with nothing to see it.
 		fc.KillLeftover(s.vmDir())
