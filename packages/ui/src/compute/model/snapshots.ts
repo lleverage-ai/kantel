@@ -99,6 +99,9 @@ export interface FilePart {
 	readonly size: number;
 }
 
+/** The largest file the API reads from a snapshot. */
+export const SNAPSHOT_FILE_MAX_BYTES = 1024 * 1024;
+
 /** A file the source won't read for a preview (a snapshot's over the API's 1 MiB): its name and size, no contents. */
 export class FileTooLargeError extends Error {
 	override readonly name = "FileTooLargeError";
@@ -141,8 +144,8 @@ export interface SnapshotsSource {
 	list(snapshotId: string, path: string): Promise<HistoryPage<SnapshotEntry>>;
 	/** A part of a file, read when it's opened. */
 	read(snapshotId: string, path: string, range: FileRange): Promise<FilePart>;
-	/** A link to download a file or folder (as a tarball), or undefined where there is none: no Download then. */
-	downloadUrl(snapshotId: string, path: string): string | undefined;
+	/** The largest file `read` gives (`SNAPSHOT_FILE_MAX_BYTES`). */
+	readonly maxFileBytes: number;
 	/**
 	 * The kind of sandbox a snapshot is of, which says where its files start (an isolate's at /workspace), for a link to
 	 * its files that doesn't say. Absent: such a link shows the whole of the snapshot from its root.

@@ -87,10 +87,7 @@ func TestSnapshotRoomReadsTheSpoolFirst(t *testing.T) {
 	// The file system as measured before the flush, room for the copy alone; the flush finishes as it is measured.
 	m.room.statfs = func(_ string, st *syscall.Statfs_t) error {
 		st.Bsize, st.Bavail = 1, uint64(int64(snapshotHeadroom)+size+(1<<20))
-		m.spool.mu.Lock()
-		delete(m.spool.targets, spooled)
-		m.spool.release(spooled)
-		m.spool.mu.Unlock()
+		m.spool.cancel(spooled)
 		return nil
 	}
 	var refused *proto.Error

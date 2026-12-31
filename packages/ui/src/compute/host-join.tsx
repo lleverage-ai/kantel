@@ -17,8 +17,9 @@ import { Notice } from "../primitives/surface.tsx";
 import { expiresText, type Host, type HostJoin, type HostsSource, type PublicUrl } from "./compute-model.ts";
 import { messageOf } from "./parts.tsx";
 
-/** How often the wait reads the hosts again. */
+/** How often the wait reads the hosts again, and the longest between two reads while they keep failing. */
 const POLL_MS = 3000;
+const FAILING_POLL_MS = 60_000;
 /** How long the wait is before it says what to run on the host: an install fetches its images before it joins. */
 const SLOW_MS = 120_000;
 /** The least time from one command to the next made in its place, however wrong this machine's clock is. */
@@ -150,7 +151,7 @@ export function HostJoinCommand({
 		);
 	const requirements = (
 		<p className="m-0 text-sm text-muted">
-			Linux on x86_64 or arm64, as root, with outbound HTTPS.{" "}
+			Linux on x86_64 or arm64 with /dev/kvm, as root, with outbound HTTPS.{" "}
 			{made.join === undefined
 				? "The token works once."
 				: `The token works once and ${expiresText(made.join.expiresAt, now).toLowerCase()}.`}
@@ -216,6 +217,41 @@ export function JoinWaiting() {
 const NO_HOSTS: ReadonlySet<string> = new Set();
 
 /**
+ * Calls `read` after `first` ms and then every POLL_MS until it answers true, twice as long after each failure in a row.
+ * One that comes due while the tab is hidden is made as it's shown again. Returns what stops it.
+ */
+function readUntil(read: () => Promise<boolean>, first: number): () => void {
+	let live = true;
+	let wait = POLL_MS;
+	let timer: ReturnType<typeof setTimeout>;
+	const again = (done: boolean) => {
+		if (live && !done) timer = setTimeout(tick, wait);
+	};
+	const tick = () => {
+		if (document.visibilityState === "hidden") {
+			document.addEventListener("visibilitychange", tick, { once: true });
+			return;
+		}
+		read().then(
+			(done) => {
+				wait = POLL_MS;
+				again(done);
+			},
+			() => {
+				again(false);
+				wait = Math.min(wait * 2, FAILING_POLL_MS);
+			},
+		);
+	};
+	timer = setTimeout(tick, first);
+	return () => {
+		live = false;
+		clearTimeout(timer);
+		document.removeEventListener("visibilitychange", tick);
+	};
+}
+
+/**
  * The ids of the hosts there when adding one began, read once per source (and tried again until a read succeeds), so
  * neither making the command again nor a failed read in the wait forgets which hosts were already there. With no wait
  * (`on` false) there's nothing to compare with, and it's empty at once.
@@ -231,24 +267,20 @@ function useHostBaseline(
 			return;
 		}
 		let live = true;
-		let timer: ReturnType<typeof setTimeout> | undefined;
 		setState({});
-		const read = () => {
-			source.list().then(
-				(hosts) => {
-					if (live) setState({ known: new Set(hosts.map((host) => host.id)) });
-				},
-				(caught: unknown) => {
-					if (!live) return;
-					setState({ error: messageOf(caught, "Kantel couldn't read the hosts. Trying again.") });
-					timer = setTimeout(read, POLL_MS);
-				},
-			);
-		};
-		read();
+		const stop = readUntil(async () => {
+			try {
+				const hosts = await source.list();
+				if (live) setState({ known: new Set(hosts.map((host) => host.id)) });
+				return true;
+			} catch (caught) {
+				if (live) setState({ error: messageOf(caught, "Kantel couldn't read the hosts. Trying again.") });
+				throw caught;
+			}
+		}, 0);
 		return () => {
 			live = false;
-			clearTimeout(timer);
+			stop();
 		};
 	}, [source, on]);
 	return state;
@@ -256,14 +288,14 @@ function useHostBaseline(
 
 /**
  * The host that joined with one of `tokens`: not one of `known` (the hosts there before), nor one that someone else's
- * command joined meanwhile. One that doesn't say how it joined (an older control plane) is taken for it.
+ * command joined meanwhile.
  */
 export const joinedHost = (hosts: readonly Host[], known: ReadonlySet<string>, tokens: ReadonlySet<string>) =>
-	hosts.find((host) => !known.has(host.id) && (host.joinTokenId === undefined || tokens.has(host.joinTokenId)));
+	hosts.find((host) => !known.has(host.id) && host.joinTokenId !== undefined && tokens.has(host.joinTokenId));
 
 /**
  * Reads the hosts every few seconds once `known` (the hosts there before) is set, and calls `onJoined` with the one that
- * joined with a command made here (`joinedHost`). A failed read is tried again at the next tick, against the same `known`.
+ * joined with a command made here (`joinedHost`). A failed read is tried again, against the same `known`.
  */
 function useJoinWait(
 	source: HostsSource,
@@ -276,27 +308,14 @@ function useJoinWait(
 	useEffect(() => {
 		if (known === undefined) return;
 		let live = true;
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const tick = () => {
-			source.list().then(
-				(hosts) => {
-					if (!live) return;
-					const joined = joinedHost(hosts, known, tokens);
-					if (joined !== undefined) {
-						latest.current?.(joined);
-						return;
-					}
-					timer = setTimeout(tick, POLL_MS);
-				},
-				() => {
-					if (live) timer = setTimeout(tick, POLL_MS);
-				},
-			);
-		};
-		timer = setTimeout(tick, POLL_MS);
+		const stop = readUntil(async () => {
+			const joined = joinedHost(await source.list(), known, tokens);
+			if (joined !== undefined && live) latest.current?.(joined);
+			return joined !== undefined;
+		}, POLL_MS);
 		return () => {
 			live = false;
-			clearTimeout(timer);
+			stop();
 		};
 	}, [source, known, tokens]);
 }

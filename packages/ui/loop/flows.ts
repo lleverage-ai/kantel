@@ -3,6 +3,7 @@
 // are only true in a browser. Each flow has a page of its own and throws, saying what was wrong. Keep them to what
 // only a browser can tell; a function's answers belong in a unit test.
 
+import { stat } from "node:fs/promises";
 import type { Browser, BrowserContextOptions, Page } from "playwright-core";
 
 type Flow = {
@@ -329,6 +330,84 @@ const FLOWS: readonly Flow[] = [
 			await add.click();
 			await dialog.getByText(/expires in/).waitFor();
 			is("the time left", await dialog.getByText(/expires in/).textContent(), first);
+		},
+	},
+	{
+		name: "the wait for a host reads nothing while the tab is hidden, and once as it's shown again",
+		story: "compute--host-join--ran-out",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			// Once the page has had time to draw the last one.
+			const reads = async () => {
+				await new Promise((resolve) => setTimeout(resolve, 200));
+				return Number((await page.getByText("Hosts read:").textContent())?.split(":")[1]);
+			};
+			await page.getByText("Commands made: 1").waitFor();
+			await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
+			const first = await reads();
+			await page.clock.runFor(10_000);
+			is("it reads on while shown", (await reads()) > first, true);
+			await show(page, "hidden");
+			const before = await reads();
+			await page.clock.runFor(60_000);
+			is("reads while hidden", await reads(), before);
+			await show(page, "visible");
+			await settles("reads as it's shown again", reads, before + 1);
+			await page.clock.runFor(4_000);
+			await settles("reads four seconds later", reads, before + 2);
+		},
+	},
+	{
+		name: "the wait for a host reads less and less often while reads fail",
+		story: "compute--host-join--unread",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			await page.getByText("Commands made: 1").waitFor();
+			await page.clock.runFor(180_000);
+			// At 3, 6, 12, 24, 48 and 60 seconds apart, where every 3 would be sixty.
+			const reads = Number((await page.getByText("Hosts read:").textContent())?.split(":")[1]);
+			is(`a few reads in three minutes (${reads})`, reads >= 5 && reads <= 8, true);
+		},
+	},
+	...[undefined, phone].map(
+		(size): Flow => ({
+			name: `Add host gives focus to its first field once it has loaded${size === undefined ? "" : ", on a phone too"}`,
+			story: "compute--hosts-page--adding",
+			...(size === undefined ? {} : { page: size }),
+			run: async (page) => {
+				const dialog = page.getByRole("dialog", { name: "Add host" });
+				const pool = dialog.getByLabel("Pool");
+				await pool.waitFor();
+				await settles("focus on Pool", () => pool.evaluate((field) => field === document.activeElement), true);
+			},
+		}),
+	),
+	{
+		name: "a dialog still loading isn't closed by Enter, and leaves focus where the person moved it",
+		story: "compute--hosts-page--adding-slowly",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			const dialog = page.getByRole("dialog", { name: "Add host" });
+			await held(page, async () => {
+				await dialog.waitFor();
+				is("focus while it loads", await focused(page), "h2 Add host");
+				await page.keyboard.press("Enter");
+				is("still open", await dialog.isVisible(), true);
+				await page.keyboard.press("Tab");
+				is("focus after Tab", await focused(page), "button Done");
+			});
+			await dialog.getByLabel("Pool").waitFor();
+			await dialog.getByText("Public URL").waitFor();
+			is("focus once it has loaded", await focused(page), "button Done");
+		},
+	},
+	{
+		name: "Move to host gives focus to the first host once they have loaded",
+		story: "compute--move-to-host--several-hosts",
+		run: async (page) => {
+			const first = page.getByRole("dialog").getByRole("radio").first();
+			await first.waitFor();
+			await settles("focus on it", () => first.evaluate((field) => field === document.activeElement), true);
 		},
 	},
 	{
@@ -1153,6 +1232,37 @@ const FLOWS: readonly Flow[] = [
 			is("the open file's row after the last part", await top("00990-reading.json"), second);
 			is("its state", await row("00990-reading.json").getAttribute("data-row"), "selected");
 			is("the rows", await page.locator("tbody tr").count(), 1_200);
+		},
+	},
+	{
+		name: "a part of a file that can't be read says why, and Try again reads it",
+		story: "compute--snapshots-page--file-more-failed",
+		run: async (page) => {
+			await page.getByRole("button", { name: "Load more" }).click();
+			await page.getByRole("alert").getByText("The gateway didn't answer.").waitFor();
+			await page.getByText("First 256 KB of").waitFor({ state: "detached" });
+			await page.getByRole("button", { name: "Try again" }).click();
+			await page.getByText("First 512 KB of 2.4 MB").waitFor();
+			is("failures left", await page.getByRole("alert").count(), 0);
+		},
+	},
+	{
+		name: "Download saves the whole of a file read in parts",
+		story: "compute--snapshots-page--file-large",
+		run: async (page) => {
+			const saved = page.waitForEvent("download");
+			await page.getByRole("button", { name: "Download syslog" }).click();
+			const file = await saved;
+			is("its size", (await stat(await file.path())).size, 2_481_662);
+		},
+	},
+	{
+		name: "Download follows the deployment's link to a file, however big it is",
+		story: "compute--sandbox-page--file-linked",
+		run: async (page) => {
+			const saved = page.waitForEvent("download");
+			await page.getByRole("button", { name: "Download backup.tar.gz" }).click();
+			is("what it follows", (await saved).url(), "data:text/plain,var/backup.tar.gz");
 		},
 	},
 	{

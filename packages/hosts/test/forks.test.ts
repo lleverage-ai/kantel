@@ -61,7 +61,7 @@ async function setup(features: readonly string[], freeMemoryMiB = 20_000) {
 		if (methods.includes("sandbox.fork")) making.now -= 1;
 		return done(...methods);
 	};
-	return { root, host, id, making };
+	return { root, host, id, making, service };
 }
 
 describe("a live fork of several", () => {
@@ -82,6 +82,17 @@ describe("a live fork of several", () => {
 		expect(revision).toEqual(expect.any(Number));
 		await root.stopSandbox(items[0]?.id ?? "", { wait: true });
 		expect(sent("sandbox.stop")).toMatchObject({ sandboxId: items[0]?.id, revision });
+	});
+
+	it("asks for its source as it runs, and is refused, leaving nothing placed, once that has stopped", async () => {
+		const { root, host, id, service } = await setup([HOST_FEATURES.liveForks]);
+		// Stopped by another gateway as the fork was on its way, its host as kantel-host answers then.
+		const message = `sandbox ${id} stopped before it could be forked as it ran; fork it again`;
+		host.refuse = (method, { live }) =>
+			method === "sandbox.fork" && live === true ? { code: "conflict", message } : undefined;
+		const { items } = await root.forkSandbox(id, { wait: true });
+		expect(items).toMatchObject([{ state: "error", reason: message }]);
+		await vi.waitFor(async () => expect(await service.sandboxes.placement(items[0]?.id ?? "")).toBeUndefined());
 	});
 
 	it("makes one at a time on a host that may drop one's snapshot for another's", async () => {

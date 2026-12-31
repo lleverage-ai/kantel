@@ -97,6 +97,17 @@ describe("a stop while its host is away", () => {
 		}
 	});
 
+	it("has a delete name the revision of the run it is of, too", async () => {
+		const { api, root, host, sandbox } = await setup();
+		const { egressRevision } = (await api.store.sandboxes.get(sandbox.id)) ?? {};
+		expect(egressRevision).toEqual(expect.any(Number));
+		await root.deleteSandbox(sandbox.id);
+		expect(host.calls.find((call) => call.method === "sandbox.delete")?.params).toEqual({
+			sandboxId: sandbox.id,
+			revision: egressRevision,
+		});
+	});
+
 	it("is sent again when the host's connection goes while it waits for the answer", async () => {
 		const { api, root, service, hostId, host, sandbox } = await setup();
 		host.hold = (method) => (method === "sandbox.stop" ? never() : undefined);

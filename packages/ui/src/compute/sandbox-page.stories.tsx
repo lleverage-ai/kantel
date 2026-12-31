@@ -20,6 +20,8 @@ function Scenario({
 	usage = "live",
 	unshaped = false,
 	uncheckable = false,
+	unsaved = false,
+	fileLinks = false,
 }: {
 	sandboxId?: string;
 	/** Where the Files tab opens, as the address would say. */
@@ -37,6 +39,10 @@ function Scenario({
 	unshaped?: boolean;
 	/** Lost, whether a snapshot of it is left on another host can't be read. */
 	uncheckable?: boolean;
+	/** Stopped, but its host couldn't take a snapshot of it. */
+	unsaved?: boolean;
+	/** The deployment has links to download files from. */
+	fileLinks?: boolean;
 }) {
 	const [source] = useState(() => {
 		const made = createComputeFixtures({ hosting, ...options });
@@ -48,9 +54,25 @@ function Scenario({
 		};
 	});
 	const [sandboxes] = useState(() => {
-		if (unavailable === undefined && !unshaped) return source.sandboxes;
+		if (unavailable === undefined && !unshaped && !unsaved && !fileLinks) return source.sandboxes;
+		const { files } = source.sandboxes;
 		return {
 			...source.sandboxes,
+			...(fileLinks && files !== undefined
+				? { files: { ...files, downloadLink: async (_id: string, path: string) => `data:text/plain,${path}` } }
+				: {}),
+			...(unsaved
+				? {
+						get: async (id: string) => {
+							const { snapshot: _, ...rest } = await source.sandboxes.get(id);
+							return {
+								...rest,
+								stopReason:
+									"It is stopped, its disk kept on its host, but the stop couldn't be finished: the host's disk is full",
+							};
+						},
+					}
+				: {}),
 			...(unshaped
 				? {
 						get: async (id: string) => {
@@ -148,6 +170,14 @@ export const Snapshots: Story = () => <Scenario view="snapshots" />;
 /** What's in it now. */
 export const Files: Story = () => <Scenario view="files" />;
 
+/** A file too big for Download, which holds it in the page: the CLI's command for it. */
+export const FileTooBig: Story = () => <Scenario view="files" filesAt={{ path: "var", file: "backup.tar.gz" }} />;
+
+/** The same file where the deployment has download links: Download, whatever its size. */
+export const FileLinked: Story = () => (
+	<Scenario view="files" filesAt={{ path: "var", file: "backup.tar.gz" }} fileLinks />
+);
+
 /** Its desktop, full size in the console. */
 export const Desktop: Story = () => <Scenario view="desktop" />;
 
@@ -188,6 +218,9 @@ export const StoppedMenu: Story = () => <Scenario sandboxId="sbx_2q8w5e1rz4" men
 
 /** A stopped one's Files: its latest snapshot's. */
 export const StoppedFiles: Story = () => <Scenario sandboxId="sbx_2q8w5e1rz4" view="files" />;
+
+/** Stopped without a snapshot: its files are on its host, and show once it runs. */
+export const StoppedUnsavedFiles: Story = () => <Scenario sandboxId="sbx_2q8w5e1rz4" view="files" unsaved />;
 
 /** One that failed: what went wrong, and Recover. */
 export const Failed: Story = () => <Scenario sandboxId="sbx_1o9p4a7se6" />;

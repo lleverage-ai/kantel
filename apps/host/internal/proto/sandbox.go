@@ -255,6 +255,10 @@ type ForkParams struct {
 	Revision int64 `json:"revision,omitempty"`
 	// SnapshotID names the snapshot a running source's fork takes (kept as an automatic snapshot of the source).
 	SnapshotID string `json:"snapshotId,omitempty"`
+	// Live is a fork of the source as it runs: ErrConflict once a microVM has stopped, rather than a fork of its newest
+	// snapshot, which may be older than its disk. An isolate's fork is of its disk as it is, running or not. Absent (an
+	// older control plane), either will do.
+	Live bool `json:"live,omitempty"`
 	// Env is the fork's own environment (its own protected placeholders); absent, it has its source's.
 	Env map[string]string `json:"env,omitempty"`
 	// GitSigning is the fork's own Git signing key (FeatureGitSigning); ClearGitSigning gives it none. Neither, it has
@@ -284,6 +288,9 @@ type DeleteParams struct {
 	// Unnamed deletes the sandbox only while it names no placement (ErrNotFound otherwise): one made for a placement from
 	// before they were named.
 	Unnamed bool `json:"unnamed,omitempty"`
+	// Revision is the sandbox's egress revision as the delete was made: one from before its last boot is refused
+	// (ErrConflict), as a stop's is (StopParams.Revision).
+	Revision int64 `json:"revision,omitempty"`
 }
 
 // EnvParams is sandbox.env (Kantel → host, FeatureSandboxEnv): Env is the sandbox's whole environment from now, as an

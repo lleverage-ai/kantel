@@ -40,8 +40,8 @@ describe("the host a join command waits for", () => {
 		expect(joinedHost([...theirs, joined("host_ours", "hjt_first")], known, tokens)?.id).toBe("host_ours");
 	});
 
-	it("is any new one from a control plane that doesn't say how it joined", () => {
-		expect(joinedHost([joined("host_before"), joined("host_new")], known, new Set(["hjt_first"]))?.id).toBe("host_new");
+	it("is never one that doesn't say how it joined", () => {
+		expect(joinedHost([joined("host_before"), joined("host_new")], known, new Set(["hjt_first"]))).toBeUndefined();
 	});
 });
 

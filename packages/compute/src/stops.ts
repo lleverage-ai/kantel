@@ -100,6 +100,10 @@ export function createStops(options: StopsOptions): Stops {
 		await claim.over(() => track([current.id], () => destroyClaimed(current, claim.mine, asked)));
 	}
 
+	/** Why a delete ends that another call has taken over: its caller is told, unless that call is deleting the sandbox too. */
+	const noLongerDeleting = () =>
+		new KantelError("conflict", "The sandbox wasn't deleted: another call changed it meanwhile");
+
 	/** `completeDelete`'s work, once it is its turn. */
 	async function destroyClaimed(
 		current: StoredSandbox,
@@ -113,12 +117,21 @@ export function createStops(options: StopsOptions): Stops {
 			const listed = await store.commands.list({ sandboxId: current.id, state: "running" });
 			// Those that have ended keep their ends. A paused one's guest can't be asked, nor a lost one's host.
 			const left = was === "paused" || was === "lost" ? listed : await reconciledCommands(current.id, listed, true);
+			// This gateway may have been held up past its claim, and the sandbox be running again since.
+			const latest = await store.sandboxes.get(current.id);
+			if (latest === undefined || !ours(latest)) throw noLongerDeleting();
 			// With the host its record names: a backend whose placement of it went (its host deleted it, and the answer was
 			// lost) settles it by that host, rather than leave it in error with nothing to delete.
 			// A lost one is deleted on its host by its fence when the host is back (`markLostHosts`): one that host can't
 			// be asked about now is deleted all the same.
+			// Held up from here on, it may reach its host after the sandbox has been booted again: its revision, older than
+			// that boot's, has the host refuse it, as it does a stop (`beginStop`).
+			const { hostId, egressRevision } = latest;
 			await backend
-				.destroy(current.id, current.hostId === undefined ? undefined : { hostId: current.hostId })
+				.destroy(current.id, {
+					...(hostId === undefined ? {} : { hostId }),
+					...(egressRevision === undefined ? {} : { egressRevision }),
+				})
 				.catch((error: unknown) => {
 					if (was !== "lost") throw error;
 				});
@@ -138,7 +151,7 @@ export function createStops(options: StopsOptions): Stops {
 					await store.snapshots.update(snapshot.id, (latest) => ({ ...latest, sandboxId: undefined }));
 				}
 			}
-			await transition(
+			const deleted = await transition(
 				current.id,
 				"deleting",
 				(latest) =>
@@ -150,11 +163,12 @@ export function createStops(options: StopsOptions): Stops {
 						// Kept only to make it again, which a deleted one never is, and often most of its record.
 						templateBoot: undefined,
 					}),
-				undefined,
+				ours,
 				saying(() => [
 					{ type: "sandbox.deleted", data: { previousState: was, ...(actor === undefined ? {} : { actor }) } },
 				]),
 			);
+			if (!("moved" in deleted)) throw noLongerDeleting();
 		} catch (error) {
 			const unreached = error instanceof KantelError && error.code === "unavailable";
 			// Once its machine has gone it is owed whatever failed since, such as a write that ends one of its commands.

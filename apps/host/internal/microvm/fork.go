@@ -9,7 +9,8 @@ import (
 )
 
 // Fork makes a new sandbox from the source's current state: a running source is snapshotted live (paused for the
-// snapshot only, which forks asked for together share: captures), a stopped one forks from its newest snapshot.
+// snapshot only, which forks asked for together share: captures), a stopped one forks from its newest snapshot, but for
+// a fork asked for of it as it runs (Live), which is refused.
 //
 // A live fork's snapshot is its forks' alone: the control plane is never told its ID, so nothing restores it again.
 // Unless KeepForkSnapshots is set, it is deleted once the last of them has started, so it neither takes the source's disk
@@ -33,6 +34,9 @@ func (m *Manager) Fork(ctx context.Context, p proto.ForkParams) (proto.SandboxIn
 		return proto.SandboxInfo{}, err
 	}
 	defer m.captures.leave(c, m.dropCapture)
+	if p.Live && !c.live {
+		return proto.SandboxInfo{}, conflict("sandbox %s stopped before it could be forked as it ran; fork it again", p.SandboxID)
+	}
 	t := c.steps()
 	from := &c.source
 	env := from.Env
@@ -92,7 +96,7 @@ func (m *Manager) capture(ctx context.Context, src *sandbox, snapshotID string, 
 		}
 		start := time.Now()
 		snap := proto.SnapshotInfo{ID: snapshotID, SandboxID: src.meta.ID, Kind: "auto", CreatedAt: start.UnixMilli(), Memory: true, Tier: Tier}
-		c.timings, c.own = timings{}, !m.cfg.KeepForkSnapshots
+		c.timings, c.own, c.live = timings{}, !m.cfg.KeepForkSnapshots, true
 		spooled, err := m.liveSnapshot(ctx, src, &snap, c.timings, c.own, begin, nil)
 		if err != nil {
 			return err

@@ -83,6 +83,7 @@ import {
 	POOL_NAME_PATTERN,
 	presetOf,
 	type SandboxSize,
+	SNAPSHOT_FILE_MAX_BYTES,
 	sameProxySettings,
 	sandboxScreen,
 	sizeSpec,
@@ -891,7 +892,16 @@ const TREE: Readonly<Record<string, readonly SnapshotEntry[]>> = {
 			modifiedAt: FIXTURE_NOW - 30 * MINUTE,
 		},
 	],
-	var: [{ name: "log", path: "var/log", kind: "folder" }],
+	var: [
+		{ name: "log", path: "var/log", kind: "folder" },
+		{
+			name: "backup.tar.gz",
+			path: "var/backup.tar.gz",
+			kind: "file",
+			sizeBytes: 126_353_408,
+			modifiedAt: FIXTURE_NOW - 6 * HOUR,
+		},
+	],
 	"var/log": [
 		{ name: "syslog", path: "var/log/syslog", kind: "file", sizeBytes: 2_481_662, modifiedAt: FIXTURE_NOW - MINUTE },
 	],
@@ -3268,8 +3278,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 					);
 				}),
 			read: (_snapshotId, path, range) => gate(() => samplePart(path, range)),
-			downloadUrl: (snapshotId, path) =>
-				`https://kantel.example.com/v1/snapshots/${encodeURIComponent(snapshotId)}/download?path=${encodeURIComponent(path)}`,
+			maxFileBytes: SNAPSHOT_FILE_MAX_BYTES,
 		},
 		personalTokens: {
 			list: () => gate(() => [...personalTokens.values()].sort((a, b) => b.createdAt - a.createdAt)),

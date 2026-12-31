@@ -301,7 +301,9 @@ function AttachDialog({
 						{messageOf(state.error, "Kantel couldn't read the environments.")}
 					</Notice>
 				) : state.status === "loading" ? (
-					<Skeleton lines={1} />
+					<div aria-busy="true">
+						<Skeleton lines={1} />
+					</div>
 				) : offered.length === 0 ? (
 					<p className="m-0 text-sm text-muted">
 						{state.value.length === 0
