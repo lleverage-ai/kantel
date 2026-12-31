@@ -2,7 +2,7 @@
 import type { computeSchema } from "@kantel/api";
 import type { SnapshotMadeOn } from "../backend.ts";
 import type { Collection, NewestCursor, NewestPage } from "./collection.ts";
-import { type MemoryTable, newestPage } from "./memory.ts";
+import { type MemoryTable, newestPage, recordsOf } from "./memory.ts";
 import { neverPlaced, type StoredSandbox } from "./sandboxes.ts";
 
 /**
@@ -47,6 +47,14 @@ export type SavedSnapshotDisk = Pick<StoredSnapshot, "hostId" | "sandboxId" | "s
 	readonly ref: string;
 };
 
+/** What of its account's ready saved snapshots a save under a name turns on. */
+export interface SavedForName {
+	/** Those of that name, oldest first: one, but for two an older gateway let have it. */
+	readonly named: readonly StoredSnapshot[];
+	/** How many there are in all. */
+	readonly count: number;
+}
+
 /** The snapshots, and how many sandboxes use each. */
 export interface SnapshotsStore {
 	readonly snapshots: Collection<StoredSnapshot>;
@@ -74,16 +82,18 @@ export interface SnapshotsStore {
 	 * with nothing due reads no rows out of the store.
 	 */
 	listExpiredAutomaticSnapshots(at: number): Promise<StoredSnapshot[]>;
+	/** An account's ready saved snapshots, as a save under `name` needs them. SQL stores read none of another name out. */
+	savedForName(accountId: string, name: string): Promise<SavedForName>;
 	/**
-	 * Makes a save's record `ready`, and writes what `admit` answers of its account's other ready saved snapshots (those it
-	 * replaces, as they are to be), all or none, and only while the account's saved snapshots are still as `admit` was
-	 * given them: so of saves at once, on any gateway, each is decided on what the last came to. `admit` may throw to
-	 * write nothing, and may run more than once. Answers what `admit` did; undefined, with nothing written, once the save
-	 * is no longer `creating`.
+	 * Makes a save's record `ready`, and writes what `admit` answers of those saved under its name (those it replaces, as
+	 * they are to be), all or none, and only while they are still as `admit` was given them and no more are saved than it
+	 * was told: so of saves at once, on any gateway, each is decided on what the last came to. `admit` may throw to write
+	 * nothing, and may run more than once. Answers what `admit` did; undefined, with nothing written, once the save is no
+	 * longer `creating`.
 	 */
 	admitSavedSnapshot(
-		saving: Pick<StoredSnapshot, "id" | "accountId">,
-		admit: (saved: readonly StoredSnapshot[]) => readonly StoredSnapshot[],
+		saving: Pick<StoredSnapshot, "id" | "accountId" | "name">,
+		admit: (saved: SavedForName) => readonly StoredSnapshot[],
 	): Promise<readonly StoredSnapshot[] | undefined>;
 	/**
 	 * Of `snapshotIds`, those an undeleted sandbox depends on: its `latestSnapshotId`, its `pausedSnapshotId` while
@@ -130,6 +140,12 @@ export function memorySnapshots(
 	snapshots: MemoryTable<StoredSnapshot>,
 	sandboxes: MemoryTable<StoredSandbox>,
 ): SnapshotsStore {
+	const savedForName = (accountId: string, name: string | undefined): SavedForName => {
+		const saved = recordsOf(snapshots).filter(
+			(record) => record.accountId === accountId && record.kind === "saved" && record.state === "ready",
+		);
+		return structuredClone({ named: saved.filter((record) => record.name === name), count: saved.length });
+	};
 	return {
 		snapshots: snapshots.collection,
 		async snapshotUses(accountId, snapshotIds) {
@@ -186,15 +202,12 @@ export function memorySnapshots(
 			}
 			return found;
 		},
+		savedForName: async (accountId, name) => savedForName(accountId, name),
 		// Read and written with no await between, so nothing else runs in the middle.
 		async admitSavedSnapshot({ id, accountId }, admit) {
 			const saving = snapshots.records.get(id);
 			if (saving?.state !== "creating") return undefined;
-			const saved = snapshots
-				.entries()
-				.map(({ record }) => record)
-				.filter((record) => record.accountId === accountId && record.kind === "saved" && record.state === "ready");
-			const replaced = admit(structuredClone(saved));
+			const replaced = admit(savedForName(accountId, saving.name));
 			for (const record of [{ ...saving, state: "ready" as const }, ...replaced]) snapshots.set(record);
 			return replaced;
 		},

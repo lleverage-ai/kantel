@@ -25,6 +25,7 @@ import {
 	UnauthenticatedError,
 } from "./auth.ts";
 import type { HostRegistry } from "./host-registry.ts";
+import { withSources } from "./next-step.ts";
 import { delay, sandboxNotRunning, sandboxUnresponsive } from "./not-running.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { ComputeStore, ReadSandbox, SeenSandbox, StoredHost, StoredSandbox, StoredUser } from "./store.ts";
@@ -482,7 +483,8 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 						continue;
 					}
 					if (sandbox.state === "deleted") throw notFound("sandbox");
-					throw sandboxNotRunning(sandbox, apiBasePath);
+					const [told = sandbox] = await withSources(store.snapshots, [sandbox]);
+					throw sandboxNotRunning(told, apiBasePath);
 				}
 				if (held) throw sandboxNotRunning(latest, apiBasePath, startHoldMs);
 				// Its start's own work, when this gateway carries it out; never a tight loop on the store when it doesn't.

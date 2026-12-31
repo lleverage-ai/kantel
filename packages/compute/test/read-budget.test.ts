@@ -34,6 +34,7 @@ import { TEMPLATE_RECONCILE_SAFETY_MS } from "../src/templates.ts";
 import { ROLLUP_MS, USAGE_INTERVAL_MS } from "../src/usage-series.ts";
 import { createWebhookDispatcher, newWebhookSecret } from "../src/webhooks.ts";
 import { fakeGithub, testPem } from "./github-runners-fixture.ts";
+import { setup } from "./service-fixture.ts";
 import { streaming } from "./streaming.ts";
 
 interface ReadStats {
@@ -96,6 +97,48 @@ afterEach(async () => {
 });
 
 describe("hot route statement and row read budgets", { timeout: 60_000 }, () => {
+	it.each([nodeSqliteDatabase, pgliteDatabase])(
+		"saves a snapshot, and lists sandboxes never made whose snapshot has gone, in as much however many there are ($name)",
+		async (kind) => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const counter = countingDriver(database.driver);
+			const store = createSqlComputeStore(counter.driver);
+			const { tom } = setup({ ...createStubBackend(), usageReports: undefined }, { store, now: () => NOW });
+			const box = await tom.createSandbox({ autoStopMinutes: null, wait: true });
+			const spent = async (call: () => Promise<unknown>) => {
+				counter.reset();
+				await call();
+				return counter.stats();
+			};
+			const replace = () => tom.saveSnapshot({ name: "one", sandboxId: box.id, replace: true });
+			const list = () => tom.listSandboxes({ all: true, limit: 50 });
+			const proto = (await store.snapshots.get((await replace()).id)) as StoredSnapshot;
+			const sandbox = (await store.sandboxes.get(box.id)) as StoredSandbox;
+			const lose = (at: number) =>
+				store.sandboxes.put({
+					...sandbox,
+					id: `sbx_lost_${at}`,
+					state: "error",
+					hostId: undefined,
+					latestSnapshotId: undefined,
+					source: { snapshotId: `snap_gone_${at}` },
+				});
+			await lose(0);
+			const [saved, listed] = [await spent(replace), await spent(list)];
+			for (let at = 1; at < 200; at++) {
+				await store.snapshots.put({ ...proto, id: `snap_other_${at}`, name: `other-${at}`, ref: `ref_${at}` });
+			}
+			for (let at = 1; at < 30; at++) await lose(at);
+			const more = await spent(replace);
+			expect([more.statements, more.rowsRead]).toEqual([saved.statements, saved.rowsRead]);
+			expect((await spent(list)).statements).toBe(listed.statements);
+			const lost = (await list()).items.filter(({ id }) => id !== box.id);
+			expect(lost.map(({ nextStep }) => nextStep)).toEqual(Array(30).fill("delete"));
+		},
+	);
+
 	it.each([nodeSqliteDatabase, pgliteDatabase])(
 		"lists every sandbox, those with a label, a person's accounts and saved snapshots with their hosts in as many reads however many there are ($name)",
 		async (kind) => {

@@ -8,9 +8,9 @@ import { copyGrant } from "./environment-forms.ts";
 import { environmentFields, environmentIdsOf } from "./environment-resolution.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { ImagePatching } from "./image-patching.ts";
-import { nextStepOf } from "./next-step.ts";
+import { nextStepOf, withSources } from "./next-step.ts";
 import { pooled } from "./pools.ts";
-import type { ListedSandbox, StoredHost } from "./store.ts";
+import type { ComputeStore, ListedSandbox, StoredHost } from "./store.ts";
 import { type RateTable, round, runningMs, type Usage } from "./usage.ts";
 
 type Sandbox = computeSchema.Sandbox;
@@ -36,6 +36,7 @@ function withLanguages(
 }
 
 export interface SandboxViewsOptions {
+	readonly store: Pick<ComputeStore, "snapshots">;
 	readonly now: () => number;
 	readonly rates: RateTable;
 	readonly hosts: Pick<HostRegistry, "hostOfView" | "hostReachableOf">;
@@ -48,7 +49,7 @@ export interface SandboxViewsOptions {
 
 export interface SandboxViews {
 	publicState(sandbox: ListedSandbox): SandboxState;
-	/** `hosts` and `reach`: what was read for the others of a list, shared by them. */
+	/** `hosts` and `reach`: what was read for the others of a list, shared by them. Those of a list are read `withSources`. */
 	sandboxView(
 		sandbox: ListedSandbox,
 		principal: Principal,
@@ -58,7 +59,7 @@ export interface SandboxViews {
 }
 
 export function createSandboxViews(options: SandboxViewsOptions): SandboxViews {
-	const { now, rates, baseView } = options;
+	const { store, now, rates, baseView } = options;
 	const { hostOfView, hostReachableOf } = options.hosts;
 	const { costOf, guestMemoryView, meanCpu, peakOf, peakView, rateOf, sparklines } = options.usage;
 
@@ -107,9 +108,10 @@ export function createSandboxViews(options: SandboxViewsOptions): SandboxViews {
 		hosts?: Map<string, Promise<StoredHost | undefined>>,
 		reach?: Map<string, Promise<boolean | undefined>>,
 	): Promise<Sandbox> {
-		const [host, reachable] = await Promise.all([
+		const [host, reachable, [told = sandbox]] = await Promise.all([
 			hostOfView(sandbox, principal, hosts),
 			hostReachableOf(sandbox, reach),
+			withSources(store.snapshots, [sandbox]),
 		]);
 		const at = now();
 		const seconds = runningMs(sandbox.runs, 0, at) / 1000;
@@ -129,7 +131,7 @@ export function createSandboxViews(options: SandboxViewsOptions): SandboxViews {
 			...moveView(sandbox, host),
 			health: sandbox.health,
 			reason: sandbox.reason,
-			nextStep: movingNow(sandbox) ? undefined : nextStepOf(sandbox),
+			nextStep: movingNow(sandbox) ? undefined : nextStepOf(told),
 			placementReason: sandbox.placementReason,
 			visibility: sandbox.visibility,
 			capabilities: withLanguages(sandbox.type, sandbox.capabilities),
