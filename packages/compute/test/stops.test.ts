@@ -200,10 +200,13 @@ describe("a stop its host carried out", () => {
 	] as const)("is recorded as it left it where its %s can't be read or written (a pause: %s)", async (fails, pause) => {
 		const { store, id, earlier, error, record, released, taken } = await stopping(fails, pause);
 		const state = pause ? "paused" : "stopped";
-		const message = `It is ${state}, its disk kept on its host, but the stop couldn't be finished: Kantel couldn't record the snapshot of its disk`;
-		expect(error).toMatchObject({ code: "unavailable", message });
+		const why = "but the stop couldn't be finished: Kantel couldn't record the snapshot of its disk";
+		expect(error).toMatchObject({
+			code: "unavailable",
+			message: `It is ${state}, its disk kept on its host, ${why}`,
+		});
 		const stopped = await record();
-		expect(stopped).toMatchObject({ state, reason: message });
+		expect(stopped).toMatchObject({ state, reason: `Its disk is kept on its host, ${why}` });
 		// The one from before isn't its disk as it is; the one taken goes, as nothing names it.
 		expect(stopped?.latestSnapshotId).toBeUndefined();
 		expect(stopped?.pausedSnapshotId).toBeUndefined();

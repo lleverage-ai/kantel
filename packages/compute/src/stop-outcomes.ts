@@ -47,11 +47,13 @@ export function stopOutcome({ was, keepMemory, reason }: StopAsked, done: StopDo
 	const recorded = { state, killedSaying: kept ? undefined : ended } as const;
 	if (done.unsaved === undefined) return { ...recorded, reason, error: undefined };
 	const { code, details } = done.unsaved;
-	const unsaved = `It is ${state}, its disk kept on its host, but the stop couldn't be finished: ${messageOf(done.unsaved)}`;
+	const unfinished = `but the stop couldn't be finished: ${messageOf(done.unsaved)}`;
+	// Shown after its state, which the error's reader has nothing else to say.
+	const unsaved = `Its disk is kept on its host, ${unfinished}`;
 	return {
 		...recorded,
 		reason: reason === undefined ? unsaved : `${inWords({ was, state, reason })}. ${unsaved}`,
-		error: new KantelError(code, unsaved, details),
+		error: new KantelError(code, `It is ${state}, its disk kept on its host, ${unfinished}`, details),
 	};
 }
 

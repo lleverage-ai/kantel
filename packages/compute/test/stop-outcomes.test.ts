@@ -5,8 +5,7 @@ import { failedStopOutcome, type StopAsked, type StopFailed, stopOutcome } from 
 
 const full = new KantelError("exhausted", "the host's disk is full", { free: 0 });
 const from = (state: StopAsked["was"]["state"]): StopAsked["was"] => ({ state, idleStopMinutes: 10 });
-const unsaved = (state: string) =>
-	`It is ${state}, its disk kept on its host, but the stop couldn't be finished: the host's disk is full`;
+const unsaved = "Its disk is kept on its host, but the stop couldn't be finished: the host's disk is full";
 
 describe("a stop whose machine is down", () => {
 	const stop = { was: from("running"), keepMemory: false, reason: undefined };
@@ -28,8 +27,12 @@ describe("a stop whose machine is down", () => {
 		else expect(outcome.killedSaying).toBe(killedSaying);
 		// Its snapshot changes none of that: only what is said of it.
 		const failed = stopOutcome(asked, { ...done, unsaved: full });
-		expect(failed).toMatchObject({ state, killedSaying: outcome.killedSaying, reason: unsaved(state) });
-		expect(failed.error).toMatchObject({ code: "exhausted", message: unsaved(state), details: { free: 0 } });
+		expect(failed).toMatchObject({ state, killedSaying: outcome.killedSaying, reason: unsaved });
+		expect(failed.error).toMatchObject({
+			code: "exhausted",
+			message: `It is ${state}, its disk kept on its host, but the stop couldn't be finished: the host's disk is full`,
+			details: { free: 0 },
+		});
 	});
 
 	it.each([
@@ -37,7 +40,7 @@ describe("a stop whose machine is down", () => {
 		["idle-stop", "It went 10 minutes without use (its idle stop). "],
 	])("keeps why Kantel stopped it (%s), in words where there is more to say", (reason, words) => {
 		expect(stopOutcome({ ...stop, reason }, {}).reason).toBe(reason);
-		expect(stopOutcome({ ...stop, reason }, { unsaved: full }).reason).toBe(`${words}${unsaved("stopped")}`);
+		expect(stopOutcome({ ...stop, reason }, { unsaved: full }).reason).toBe(`${words}${unsaved}`);
 	});
 });
 
