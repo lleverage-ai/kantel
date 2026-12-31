@@ -237,10 +237,7 @@ export function createRunnerIntegrations(options: RunnerIntegrationsOptions): Ru
 			updatedAt: t,
 		};
 		await store.connectGithubRunners(record, key);
-		await holdKey(key).catch(async (error: unknown) => {
-			await store.githubRunners.delete(id);
-			throw error;
-		});
+		await holdKey(key, (revoked) => store.disconnectGithubRunners(id, revoked));
 		// Arm the idle tick so reconcile and cleanup run even if the first webhooks are missed or unmatched.
 		await wake(t + IDLE_TICK_MS);
 		return { record, webhookSecret: sealed.secret };
