@@ -3301,7 +3301,9 @@ type Snapshot struct {
 	PoolID    *string           `json:"poolId,omitempty"`
 	Resources *SandboxResources `json:"resources,omitempty"`
 	// The sandbox it was taken of; absent once that is deleted.
-	SandboxID   *string          `json:"sandboxId,omitempty"`
+	SandboxID *string `json:"sandboxId,omitempty"`
+	// Only on a saved snapshot in a list (`listSnapshots`) that has a `sandboxId`: that sandbox's name, empty where the caller may not read the sandbox. Absent from a gateway before it.
+	SandboxName *string          `json:"sandboxName,omitempty"`
 	SandboxType SandboxType      `json:"sandboxType"`
 	Size        *SandboxSizeName `json:"size,omitempty"`
 	// The space it takes on its host's disk now, kept up to date from what the host measures: the blocks its files have allocated, each file linked into several snapshots counted once, for one of them (a saved snapshot before an automatic one, then the oldest). So a saved snapshot kept from a sandbox's history counts the files it shares with its source, and its source only what is its own; a size can change when a snapshot it shares files with is deleted. A copy that shares disk blocks without sharing the file (a reflinked copy) counts in full. Memory not yet written to the disk counts nothing. Absent while it is unknown.

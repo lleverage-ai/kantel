@@ -65,7 +65,7 @@ export function snapshotsSource({ api }: Context): SnapshotsSource {
 		saved: async (accountId, show) => {
 			const names = new Map<string, string>();
 			const view = (snapshot: Snapshot) =>
-				savedSnapshotOf(snapshot, snapshot.sandboxId === undefined ? "" : (names.get(snapshot.sandboxId) ?? ""));
+				savedSnapshotOf(snapshot, snapshot.sandboxName ?? names.get(snapshot.sandboxId ?? "") ?? "");
 			const read: Snapshot[] = [];
 			await allPages(
 				(cursor) => api.listSnapshots({ account: accountId, kind: "saved", ...after(cursor) }),
@@ -74,9 +74,13 @@ export function snapshotsSource({ api }: Context): SnapshotsSource {
 					show?.(read.map(view));
 				},
 			);
-			// The API names a snapshot's sandbox by ID: each is asked for its name, a few at a time, with the snapshots on
-			// screen. One whose name can't be had does without.
-			const unnamed = new Set(read.flatMap(({ sandboxId }) => (sandboxId === undefined ? [] : [sandboxId]))).values();
+			// A gateway from before the list named their sandboxes: each is asked for its name, a few at a time, with the
+			// snapshots on screen. One whose name can't be had does without.
+			const unnamed = new Set(
+				read.flatMap(({ sandboxId, sandboxName }) =>
+					sandboxId === undefined || sandboxName !== undefined ? [] : [sandboxId],
+				),
+			).values();
 			const ask = async () => {
 				for (const id of unnamed) {
 					const sandbox = await api.getSandbox(id).catch(() => undefined);

@@ -6,6 +6,7 @@ import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
 import type { Activity } from "./activity.ts";
 import {
+	type Acting,
 	activePerson,
 	decodeGrantee,
 	liveKey,
@@ -92,11 +93,15 @@ export interface SandboxAccess {
 		held: Pick<StoredSandbox, "id" | "accountId">,
 		scope: computeSchema.ApiKeyScope,
 	): Promise<{ principal: Principal; sandbox: StoredSandbox; role: MemberRole }>;
-	/** Each of the sandboxes named that the caller may read with `scope`, as `sandboxFor` decides it, by ID. */
+	/**
+	 * Each of the sandboxes named that the caller may read with `scope`, as `sandboxFor` decides it, by ID. `acting`: an
+	 * account whose role for the caller is already read.
+	 */
 	readableOf(
 		principal: Principal,
 		sandboxIds: readonly string[],
 		scope: computeSchema.ApiKeyScope,
+		acting?: Acting,
 	): Promise<Map<string, ReadSandbox>>;
 	/** `readableOf` every sandbox an account has. */
 	readableIn(
@@ -319,7 +324,8 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		principal: Principal,
 		sandboxIds: readonly string[],
 		scope: computeSchema.ApiKeyScope,
-	): Promise<Map<string, ReadSandbox>> => readable(principal, await store.sandboxesRead(sandboxIds), scope);
+		acting?: Acting,
+	): Promise<Map<string, ReadSandbox>> => readable(principal, await store.sandboxesRead(sandboxIds), scope, acting);
 
 	const readableIn = async (principal: Principal, accountId: string, scope: computeSchema.ApiKeyScope) =>
 		readable(principal, await store.sandboxesSeen(accountId), scope);
@@ -329,11 +335,16 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		principal: Principal,
 		sandboxes: readonly T[],
 		scope: computeSchema.ApiKeyScope,
+		acting?: Acting,
 	): Promise<Map<string, T>> {
 		const found = sandboxes.filter((sandbox) => sandbox.state !== "deleted");
 		const accountIds = [...new Set(found.map((sandbox) => sandbox.accountId))];
 		const roles = new Map(
-			await Promise.all(accountIds.map(async (id) => [id, await roleIn(store, principal, id)] as const)),
+			await Promise.all(
+				accountIds.map(
+					async (id) => [id, id === acting?.account.id ? acting.role : await roleIn(store, principal, id)] as const,
+				),
+			),
 		);
 		const hasLeft = await whoLeft(
 			found.filter((sandbox) => {

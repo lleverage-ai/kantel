@@ -2720,6 +2720,13 @@ export const Snapshot = Type.Object(
 		description: Type.Optional(Type.String()),
 		labels: Type.Optional(snapshotLabels),
 		sandboxId: Type.Optional(Type.String({ description: "The sandbox it was taken of; absent once that is deleted." })),
+		sandboxName: Type.Optional(
+			Type.String({
+				description:
+					"Only on a saved snapshot in a list (`listSnapshots`) that has a `sandboxId`: that sandbox's name, empty where " +
+					"the caller may not read the sandbox. Absent from a gateway before it.",
+			}),
+		),
 		sandboxType: SandboxType,
 		state: SnapshotState,
 		trigger: Type.Optional(
