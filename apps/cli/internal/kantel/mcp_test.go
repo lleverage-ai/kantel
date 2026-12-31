@@ -142,6 +142,19 @@ func newMCPFixture(t *testing.T, poll time.Duration) *mcpFixture {
 	return &mcpFixture{server: s, fake: f, polls: polls}
 }
 
+// reached waits until the API has had a request for this path, so a test can cancel a call that is surely under way.
+func (f *mcpFixture) reached(t *testing.T, path string) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		for _, c := range f.fake.Calls() {
+			if strings.HasSuffix(c.Path, path) {
+				return
+			}
+		}
+	}
+	t.Fatalf("no request for %s", path)
+}
+
 // message is v as the server gets it from a line of JSON.
 func message(t *testing.T, v any) any {
 	t.Helper()
@@ -442,7 +455,7 @@ func TestMCPEndsACancelledCallAtOnce(t *testing.T) {
 		done <- f.handle(t, request(40, "tools/call", map[string]any{"name": "browser_open",
 			"arguments": map[string]any{"sandboxId": "sbx_slow"}, "_meta": map[string]any{"progressToken": "b"}}), got.add)
 	}()
-	time.Sleep(50 * time.Millisecond)
+	f.reached(t, "/sbx_slow/browser")
 	if a := f.handle(t, map[string]any{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": map[string]any{"requestId": 40}}, nil); a != nil {
 		t.Errorf("the cancellation got %s", jsonText(a))
 	}
@@ -499,7 +512,7 @@ func TestMCPCancelledStopsTheWaitNotTheCommand(t *testing.T) {
 		done <- f.handle(t, request(32, "tools/call", map[string]any{"name": "sandbox_exec",
 			"arguments": map[string]any{"sandboxId": "sbx_slow", "command": "make"}, "_meta": map[string]any{"progressToken": 7}}), got.add)
 	}()
-	time.Sleep(10 * time.Millisecond)
+	f.reached(t, "/sbx_slow/commands")
 	f.handle(t, map[string]any{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": map[string]any{"requestId": 32, "reason": "timeout"}}, nil)
 	if a := <-done; a != nil {
 		t.Errorf("a cancelled call got %s", jsonText(a))
