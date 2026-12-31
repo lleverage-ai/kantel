@@ -7,7 +7,6 @@ import { KantelError } from "@kantel/contracts";
 import { type Principal, requireScope } from "./auth.ts";
 import type { SandboxBackend } from "./backend.ts";
 import type { Egress } from "./egress.ts";
-import { SIGNING_LIVE_STATES } from "./egress-delivery.ts";
 import { clonePath, newPlaceholder, nextSecretsVersion } from "./environment-forms.ts";
 import type { EnvironmentRecords } from "./environment-records.ts";
 import {
@@ -263,13 +262,13 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 				environmentIds: [...environmentIdsOf(done)],
 			},
 		}).catch(() => undefined);
+		pushEgress([done]);
+		if (signingTouched) pushSigning([done]);
 		if (done.state === "running") {
-			pushEgress([done]);
 			const updateSecrets = backend.updateSecrets?.bind(backend);
 			if (updateSecrets !== undefined && done.secretsFloor !== undefined) {
 				keepGoing(updateSecrets(done.id, done.secretsFloor), "secrets-delivery");
 			}
-			if (signingTouched) pushSigning([done]);
 			keepGoing(deliverEnv(done), "env-delivery");
 			if (!gone && work.length > 0) {
 				// Its repositories as this call read them, which the caller (who may run commands) authorised.
@@ -278,8 +277,6 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 					"provision",
 				);
 			}
-		} else if (signingTouched && SIGNING_LIVE_STATES.has(done.state)) {
-			pushSigning([done]);
 		}
 		return sandboxEnvironmentsView(done);
 	}

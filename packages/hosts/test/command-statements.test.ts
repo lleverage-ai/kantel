@@ -1,7 +1,7 @@
 // What one short `POST /sandboxes/{id}/commands` costs the shared database, as a gateway replica runs it: the compute
 // API over the host backend, both stores on one SQL database. Mirrors `create-statements.test.ts`.
 import { createKantelClient } from "@kantel/api/sdk";
-import { createComputeApi, joinTokenSpender } from "@kantel/compute";
+import { createComputeApi, createRoutedBackend, createStubBackend, joinTokenSpender } from "@kantel/compute";
 import { createSqlComputeStore, migrateComputeStore } from "@kantel/compute/sql";
 import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase } from "@kantel/sql/testing";
@@ -69,7 +69,8 @@ afterEach(async () => {
 	for (const close of closers.splice(0).reverse()) await close();
 });
 
-async function setup() {
+/** `routed`: behind the router a deployment with a stand-in beside its accounts' own hosts has (`createRoutedBackend`). */
+async function setup(routed = false) {
 	const database = await nodeSqliteDatabase.open();
 	closers.push(async () => {
 		await new Promise((resolve) => setTimeout(resolve, 10));
@@ -80,11 +81,19 @@ async function setup() {
 	const sql = counting(database.driver);
 	const startedAt = Date.now();
 	const service = createHostsService({ store: createSqlHostStore(sql.driver), publicUrl: "https://kantel.test" });
-	const backend = createHostBackend({
+	const own = createHostBackend({
 		hosts: service,
 		publicUrl: "https://kantel.test",
 		tickets: createTunnelTickets(createMemoryRelayStore()),
 	});
+	const backend = routed
+		? createRoutedBackend({
+				primary: own,
+				fallback: createStubBackend(),
+				hostOf: async (sandboxId) => (await service.sandboxes.placement(sandboxId))?.hostId,
+				holdsSnapshot: () => true,
+			})
+		: own;
 	const api = createComputeApi({
 		store: createSqlComputeStore(sql.driver),
 		backend,
@@ -106,15 +115,19 @@ async function setup() {
 				api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
 		});
 	const root = client("root");
-	const token = await root.createHostJoinToken({ name: "box" });
-	const { hostId } = await service.register({ token: token.token });
-	const host = new FakeHost(service, hostId, [HOST_FEATURES.execControl, HOST_FEATURES.execOutput]);
-	host.connect();
-	while ((await service.get(hostId)).state !== "online") await new Promise((resolve) => setTimeout(resolve, 5));
+	const join = async (name: string) => {
+		const token = await root.createHostJoinToken({ name });
+		const { hostId } = await service.register({ token: token.token });
+		const host = new FakeHost(service, hostId, [HOST_FEATURES.execControl, HOST_FEATURES.execOutput]);
+		host.connect();
+		while ((await service.get(hostId)).state !== "online") await new Promise((resolve) => setTimeout(resolve, 5));
+		return { host, hostId };
+	};
+	const { host } = await join("box");
 	const agent = client((await root.createApiKey({ name: "agent", scopes: ["sandboxes:write", "exec"] })).secret);
 	const sandbox = await agent.createSandbox({ type: "microvm", wait: true });
 	await agent.runCommand(sandbox.id, { command: "echo warm" });
-	return { sql, host, backend, api, agent, sandbox, elsewhere: createSqlComputeStore(database.driver) };
+	return { sql, host, join, own, backend, api, agent, sandbox, elsewhere: createSqlComputeStore(database.driver) };
 }
 
 describe("a command on a gateway with shared state", () => {
@@ -134,6 +147,37 @@ describe("a command on a gateway with shared state", () => {
 			statements.filter((statement) => statement.includes("FROM compute_placements WHERE sandbox_id")),
 			trace,
 		).toHaveLength(1);
+	});
+
+	// 11 statements in 10 rounds before the router passed on the host it had read.
+	it("costs no more behind the router, which reads where the sandbox is once for both", async () => {
+		const { sql, host, backend, agent, sandbox } = await setup(true);
+		const placementReads = () =>
+			sql.statements.filter((statement) => statement.includes("FROM compute_placements WHERE sandbox_id"));
+		sql.reset();
+		expect((await agent.runCommand(sandbox.id, { command: "echo hi" })).state).toBe("exited");
+		const trace = sql.statements.map((statement, index) => `${index + 1}. ${statement.slice(0, 140)}`).join("\n");
+		expect([sql.statements.length, sql.rounds], trace).toEqual([10, 9]);
+		expect(placementReads(), trace).toHaveLength(1);
+
+		host.keepsCommands = true;
+		const started = await agent.runCommand(sandbox.id, { command: "sleep 10", detached: true, waitMs: 50 });
+		sql.reset();
+		await backend.commandResult?.(sandbox.id, started.id);
+		expect(placementReads()).toHaveLength(1);
+	});
+
+	it("finds a command whose sandbox left the host the router had read", async () => {
+		const { host, join, own, agent, sandbox } = await setup();
+		host.keepsCommands = true;
+		const started = await agent.runCommand(sandbox.id, { command: "sleep 10", detached: true, waitMs: 50 });
+		const left = await join("left");
+		left.host.keepsCommands = true;
+		// Asked of the host it left, which doesn't know it: not taken as lost, but to be asked for again.
+		await expect(own.commandResult?.(sandbox.id, started.id, { hostId: left.hostId })).rejects.toMatchObject({
+			code: "unavailable",
+		});
+		expect(await own.commandResult?.(sandbox.id, started.id)).toMatchObject({ running: true });
 	});
 
 	// 15 statements in 12 rounds before seeding initial follow state and passing hostId through `callForCommand`.

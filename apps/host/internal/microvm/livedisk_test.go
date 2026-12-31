@@ -35,6 +35,8 @@ type fakeVMAPI struct {
 	dropPause    bool
 	failResume   bool
 	failSnapshot bool
+	// failStates is how many times it fails to say its state.
+	failStates int
 	// holdResume, when set, is what a resume waits for.
 	holdResume chan struct{}
 	resuming   atomic.Bool
@@ -58,6 +60,11 @@ func (f *fakeVMAPI) serve(t *testing.T, dir string) {
 		if r.Method == http.MethodGet && r.URL.Path == "/" {
 			f.mu.Lock()
 			f.states++
+			if f.states <= f.failStates {
+				f.mu.Unlock()
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			state := map[bool]string{false: "Running", true: "Paused"}[f.paused]
 			f.mu.Unlock()
 			_, _ = io.WriteString(w, `{"app_name":"Firecracker","id":"vm","state":"`+state+`","vmm_version":"1.17.0"}`)

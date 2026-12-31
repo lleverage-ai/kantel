@@ -43,6 +43,15 @@ export const LOSS_RECOVERY_SANDBOX_STATES = [
 	"lost",
 ] as const satisfies readonly computeSchema.SandboxState[];
 
+/** The states that count toward a host's `allocated` totals (`listHostAllocatedSandboxes`). */
+export const HOST_ALLOCATED_SANDBOX_STATES = [
+	"running",
+	"starting",
+	"paused",
+	"deleting",
+	"error",
+] as const satisfies readonly computeSchema.SandboxState[];
+
 /**
  * A `sandbox.oom_kill` taken and not yet stored (`StoredSandbox.oomKills`): its event's ID, how many kills it reports,
  * the sandbox's memory then and the reading's time. Never changed once written, so every try stores the same event.
@@ -445,6 +454,11 @@ export type ReadSandbox = Pick<
 /** What of a sandbox decides who may see it, and its name (`ComputeStore.sandboxesSeen`). */
 export type SeenSandbox = Omit<ReadSandbox, "resources" | "samples">;
 
+/** What a host view's `allocated` counts need of each placed sandbox (`ComputeStore.listHostAllocatedSandboxes`). */
+export type HostAllocatedSandbox = Pick<StoredSandbox, "hostId" | "state" | "type" | "resources"> & {
+	readonly hasDeleteOwed?: boolean;
+};
+
 /** Where a page of `ComputeStore.sandboxRuns` ended: the last sandbox's last run's end, and its place in the store. */
 export interface SandboxRunsCursor {
 	readonly endedAt: number;
@@ -505,6 +519,11 @@ export interface SandboxesStore {
 	 * every undeleted sandbox.
 	 */
 	listSandboxesForLossRecovery(): Promise<StoredSandbox[]>;
+	/**
+	 * Sandboxes in `HOST_ALLOCATED_SANDBOX_STATES` on `hostIds` (or any host when omitted), projecting only the fields
+	 * `hostView`'s `allocated` summary needs so large `env`/`templateBoot` payloads are never read.
+	 */
+	listHostAllocatedSandboxes(hostIds?: readonly string[]): Promise<HostAllocatedSandbox[]>;
 }
 
 /**
@@ -605,6 +624,24 @@ export function memorySandboxes(
 				) {
 					found.push(structuredClone(record));
 				}
+			}
+			return found;
+		},
+		async listHostAllocatedSandboxes(hostIds) {
+			if (hostIds !== undefined && hostIds.length === 0) return [];
+			const wantedHosts = hostIds === undefined ? undefined : new Set(hostIds);
+			const states = new Set<string>(HOST_ALLOCATED_SANDBOX_STATES);
+			const found: HostAllocatedSandbox[] = [];
+			for (const { record } of sandboxes.entries()) {
+				if (!states.has(record.state)) continue;
+				if (wantedHosts !== undefined && (record.hostId === undefined || !wantedHosts.has(record.hostId))) continue;
+				found.push({
+					...(record.hostId === undefined ? {} : { hostId: record.hostId }),
+					state: record.state,
+					type: record.type,
+					...(record.resources === undefined ? {} : { resources: structuredClone(record.resources) }),
+					...(record.deleteOwed === undefined ? {} : { hasDeleteOwed: true }),
+				});
 			}
 			return found;
 		},

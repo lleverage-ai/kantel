@@ -140,6 +140,16 @@ export function createSweep(options: SweepOptions): Sweep {
 		return began;
 	}
 
+	/**
+	 * Whether a sandbox's egress is behind on its host, with none on its way from here: an update that didn't get through
+	 * (its host away, a call that failed), to be sent again as it is now where its machine may be running (`pushEgress`).
+	 */
+	const egressBehind = (sandbox: SweepSandboxSummary | StoredSandbox): boolean =>
+		backend.updateEgress !== undefined &&
+		sandbox.egressRevision !== undefined &&
+		(sandbox.egressApplied ?? Number.NEGATIVE_INFINITY) < sandbox.egressRevision &&
+		!delivering.has(sandbox.id);
+
 	/** `ComputeService.sweepHost`. The rules are `sweep`'s own, which still does all of this for any host left out. */
 	async function sweepHost(hostId: string): Promise<void> {
 		if ((await backend.hostConnected?.(hostId).catch(() => undefined)) === false) return;
@@ -170,16 +180,8 @@ export function createSweep(options: SweepOptions): Sweep {
 				const found = read.filter((environment): environment is StoredEnvironment => environment !== undefined);
 				if (hasPendingSigning(sandbox, found)) pushSigning([sandbox]);
 			}
-			if (sandbox.state !== "running") continue;
-			if (
-				backend.updateEgress !== undefined &&
-				sandbox.egressRevision !== undefined &&
-				(sandbox.egressApplied ?? Number.NEGATIVE_INFINITY) < sandbox.egressRevision &&
-				!delivering.has(sandbox.id)
-			) {
-				pushEgress([sandbox]);
-			}
-			await stopIfDue(sandbox, at);
+			if (egressBehind(sandbox)) pushEgress([sandbox]);
+			if (sandbox.state === "running") await stopIfDue(sandbox, at);
 		}
 	}
 
@@ -263,6 +265,13 @@ export function createSweep(options: SweepOptions): Sweep {
 						}),
 					);
 					return found.filter((environment): environment is StoredEnvironment => environment !== undefined);
+				};
+				const sendEgressIfBehind = async (summary: SweepSandboxSummary) => {
+					if (!egressBehind(summary) || summary.hostId === undefined) return;
+					connected ??= await connectedHosts();
+					if (!connected.has(summary.hostId)) return;
+					const full = await loadSandbox(summary.id);
+					if (full !== undefined) pushEgress([full]);
 				};
 				// Reconciles pending Git signing updates or revocations across every state where a microVM may still be live
 				// on its host (`running`, `stopping`, `error`), including changes committed to an environment before the
@@ -402,6 +411,7 @@ export function createSweep(options: SweepOptions): Sweep {
 						const full = await loadSandbox(summary.id);
 						if (full !== undefined) keepGoing(killDroppedOf(full), "dropped-commands");
 					}
+					await sendEgressIfBehind(summary);
 					await reconcileSigningIfDue(summary);
 				}
 				// Deletes whose gateway went while at them (`deleting` past their claim) are taken over too (#967). One begun by a
@@ -435,20 +445,7 @@ export function createSweep(options: SweepOptions): Sweep {
 						const full = await loadSandbox(summary.id);
 						if (full !== undefined) keepGoing(killDroppedOf(full), "dropped-commands");
 					}
-					// An egress update that didn't get through (its host away, a call that failed) is sent again, as it is now,
-					// once its host is there: a later revision the host has taken already makes this one moot.
-					if (
-						backend.updateEgress !== undefined &&
-						summary.egressRevision !== undefined &&
-						(summary.egressApplied ?? Number.NEGATIVE_INFINITY) < summary.egressRevision &&
-						!delivering.has(summary.id)
-					) {
-						connected ??= await connectedHosts();
-						if (summary.hostId !== undefined && connected.has(summary.hostId)) {
-							const full = await loadSandbox(summary.id);
-							if (full !== undefined) pushEgress([full]);
-						}
-					}
+					await sendEgressIfBehind(summary);
 					await reconcileSigningIfDue(summary);
 					// Due: past its time, owed a stop (`stopFor`) whatever its time says, or gone its idle stop's time unused. A use
 					// recorded before the stop moves it (`lastActiveAt`), or seen here and not yet stored, keeps it running:

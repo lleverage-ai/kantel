@@ -311,3 +311,103 @@ describe("a policy changed in an account with many sandboxes", () => {
 		expect(await store.policyChanges.list()).toEqual([]);
 	});
 });
+
+describe.each(STORES)(
+	"a policy changed for a sandbox whose pause failed, its machine running on, %s",
+	(_name, open) => {
+		const DENY = { enabled: true, deny: ["evil.example"] } as const;
+		/** One in `error`, its host answering an update of its egress as `answer` says. */
+		async function pauseFailed(
+			answer: { with?: KantelError },
+			stop: SandboxBackend["stop"] = () => Promise.reject(FAILED),
+		) {
+			const store = await open();
+			const asked: string[] = [];
+			const over: Partial<SandboxBackend> = {
+				stop,
+				updateEgress: async (sandboxId, egress) => {
+					asked.push(sandboxId);
+					if (answer.with !== undefined) throw answer.with;
+					sent.push({ sandboxId, egress });
+				},
+			};
+			const { clock, sent, gateway } = gateways(store, over);
+			const { api, tom } = gateway();
+			const environment = await tom.createEnvironment({ name: "work" });
+			await tom.setEnvironmentVariable(environment.id, "TOKEN", { value: "secret", protected: true, bindings: GITHUB });
+			const sandbox = await tom.createSandbox({
+				type: "microvm",
+				environment: environment.id,
+				wait: true,
+				autoStopMinutes: null,
+			});
+			await tom.stopSandbox(sandbox.id, { keepMemory: true, wait: true }).catch(() => undefined);
+			await api.service.idle();
+			expect((await store.sandboxes.get(sandbox.id))?.state).toBe("error");
+			asked.length = 0;
+			sent.length = 0;
+			const sweep = async () => {
+				clock.at += LATER_MS;
+				await api.service.sweep();
+				await api.service.idle();
+			};
+			const settled = async () => {
+				await api.service.idle();
+				const after = await store.sandboxes.get(sandbox.id);
+				return after?.egressApplied === after?.egressRevision;
+			};
+			return { api, tom, store, environment, sandbox, asked, sent, sweep, settled };
+		}
+		const FAILED = new KantelError("unavailable", "The host couldn't snapshot it, and left it running");
+
+		it.each(CHANGES)("reaches it: $what", async ({ before, change, reached, expected }) => {
+			const { tom, environment, sent, sweep, settled } = await pauseFailed({});
+			await before?.(tom);
+			await settled();
+			sent.length = 0;
+			await change(tom, environment.id);
+			expect(await settled()).toBe(true);
+			expect(sent.map(({ egress }) => reached(egress))).toEqual([expected]);
+			await sweep();
+			expect(sent).toHaveLength(1);
+		});
+
+		it("is sent again until its host takes it: by the sweep, and as its host reconnects", async () => {
+			const answer: { with?: KantelError } = { with: new KantelError("unavailable", "The host is away") };
+			const { api, tom, store, sandbox, asked, sent, sweep, settled } = await pauseFailed(answer);
+			await tom.putProxySettings(DENY);
+			expect(await settled()).toBe(false);
+			await sweep();
+			expect(await settled()).toBe(false);
+			expect(asked).toHaveLength(2);
+			answer.with = undefined;
+			await api.service.sweepHost((await store.sandboxes.get(sandbox.id))?.hostId ?? "");
+			expect(await settled()).toBe(true);
+			expect(sent.map(({ egress }) => egress?.deny)).toEqual([["evil.example"]]);
+		});
+
+		it("is settled once its host says it has no such sandbox, and not sent again", async () => {
+			const { tom, asked, sweep, settled } = await pauseFailed({
+				with: new KantelError("not_found", "No such sandbox"),
+			});
+			await tom.putProxySettings(DENY);
+			expect(await settled()).toBe(true);
+			await sweep();
+			expect(asked).toHaveLength(1);
+		});
+
+		it("stops it where its host can't enforce it", async () => {
+			const answer: { with?: KantelError } = {};
+			let fails = true;
+			const { tom, store, sandbox, settled } = await pauseFailed(answer, async () => {
+				if (fails) throw FAILED;
+				return { ref: "stub:stopped", sizeBytes: 0 };
+			});
+			fails = false;
+			answer.with = new KantelError("not_supported", "This host doesn't enforce grants");
+			await tom.putProxySettings(DENY);
+			await settled();
+			expect((await store.sandboxes.get(sandbox.id))?.state).toBe("stopped");
+		});
+	},
+);

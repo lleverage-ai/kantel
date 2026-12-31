@@ -2,6 +2,7 @@ package kantel
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -165,7 +166,7 @@ func TestInfoAndEgressShowEveryEnvironment(t *testing.T) {
 	if strings.Contains(none.Stdout, "environments") {
 		t.Errorf("an environments line with none: %q", none.Stdout)
 	}
-	eq(t, "none calls", strings.Join(lines(none.Calls), "\n"), "GET /v1/sandboxes/sbx_test1\nGET /v1/sandbox-shapes")
+	eq(t, "none calls", strings.Join(slices.Sorted(slices.Values(lines(none.Calls))), "\n"), "GET /v1/sandbox-shapes\nGET /v1/sandboxes/sbx_test1")
 
 	// --json is Kantel's answer alone.
 	asJSON := run(t, []string{"info", "sbx_test1", "--json"}, opts{routes: routes{

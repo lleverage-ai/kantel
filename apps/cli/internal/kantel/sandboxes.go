@@ -143,13 +143,14 @@ func sandboxes() cli.Section {
 				if err != nil {
 					return err
 				}
+				isPriced := pricedMeanwhile(c, client)
 				var raw json.RawMessage
 				sandbox, err := client.GetSandbox(c.Ctx, c.Arg(0), api.Raw(&raw))
 				if err != nil {
 					return err
 				}
 				c.Emit(raw, sandbox, func() string {
-					return DescribeSandbox(c, *sandbox, sandboxEnvironmentNames(c, client, *sandbox), priced(c, client))
+					return DescribeSandbox(c, *sandbox, sandboxEnvironmentNames(c, client, *sandbox), isPriced())
 				})
 				return nil
 			},
@@ -318,6 +319,7 @@ func sandboxes() cli.Section {
 				if err != nil {
 					return err
 				}
+				isPriced := pricedMeanwhile(c, client)
 				var raw json.RawMessage
 				usage, err := client.GetSandboxUsage(c.Ctx, c.Arg(0), nil, api.Raw(&raw))
 				if err != nil {
@@ -343,7 +345,7 @@ func sandboxes() cli.Section {
 						{"running", cli.Duration(t.RunningSeconds)},
 						{"cpu", fmt.Sprintf("%.1f s", t.CPUSeconds)},
 						{"memory", GuestMemoryText(usage.Memory)},
-						{"cost", costText(t.Cost, priced(c, client))},
+						{"cost", costText(t.Cost, isPriced())},
 						{"peak memory", peakMemory},
 						{"peak cpu", peakCPU},
 					})
@@ -352,6 +354,16 @@ func sandboxes() cli.Section {
 			},
 		},
 	}}
+}
+
+// startWith has a sandbox start with environments: one goes as environment, which every Kantel takes; several as
+// environments, in order.
+func startWith(body *api.CreateSandboxBody, environments []string) {
+	if len(environments) == 1 {
+		body.Environment = &environments[0]
+	} else {
+		body.Environments = environments
+	}
 }
 
 func newCommand() *cli.Command {
@@ -489,13 +501,7 @@ func runNew(c *cli.Context) error {
 			environments = append(environments, e)
 		}
 	}
-	// One goes as environment, which every Kantel takes; several as environments, in order.
-	switch {
-	case len(environments) == 1:
-		body.Environment = &environments[0]
-	case len(environments) > 1:
-		body.Environments = environments
-	}
+	startWith(&body, environments)
 	if body.AutoStopMinutes, err = MinutesOrNever(c, "auto-stop"); err != nil {
 		return err
 	}

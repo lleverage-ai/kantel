@@ -73,7 +73,7 @@ func Program() *cli.Program {
 		},
 		Hint:    Hint,
 		Prepare: nameSandboxes,
-		Instead: map[string]string{"shell": "ssh", "connect": "ssh", "run": "exec", "logs": "attach", "cp": "scp",
+		Instead: map[string]string{"shell": "ssh", "connect": "ssh", "run": "exec", "logs": "ps <sandbox>, then kantel attach <sandbox> <command>", "cp": "scp",
 			"commands": "ps"},
 		Complete: complete,
 		// The update notice (notice.go): a check started as a command starts, its line printed when it is done.

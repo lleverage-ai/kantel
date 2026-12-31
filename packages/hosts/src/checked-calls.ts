@@ -6,6 +6,7 @@ import { KantelError, placementError } from "@kantel/contracts";
 import { HostCallError } from "./host-call-error.ts";
 import type { HostCallOptions, ReliableHub } from "./host-calls.ts";
 import { kantelErrorFromHost } from "./host-errors.ts";
+import { beforeSend, type CallOptions } from "./hub-calls.ts";
 import { type HostEgress, type HostGitSigning, HostMethods, needsEgressPolicy } from "./protocol.ts";
 import { enforcesPolicy, fetchesUpstream, supportsGitSigning } from "./reported-host.ts";
 import type { HostRecord, HostStore } from "./store.ts";
@@ -53,31 +54,40 @@ export type OnHost = <T>(
 export const mayAttribute = (host: HostRecord | undefined): boolean =>
 	host !== undefined && host.accountId === undefined;
 
+/**
+ * Sends a call's `params` as the gateway holding its host's link has them: a host that fetches its egress's upstream
+ * credentials (its headers, the attribution key) is told only that there are some. It asks for them over that link, so
+ * the gateway that would be asked decides: one from before this, which couldn't answer, passes on the credentials
+ * another gave it. A template's build is given them: that is no sandbox to fetch for, and the host keeps none of a
+ * build's egress.
+ */
+export async function sendFetched<T>(
+	store: Pick<HostStore, "getHost">,
+	hostId: string,
+	method: string,
+	params: unknown,
+	callOptions: CallOptions | undefined,
+	send: (params: unknown) => Promise<T>,
+): Promise<T> {
+	const egress = (params as { egress?: HostEgress | null } | null | undefined)?.egress;
+	if (egress?.attributionKey === undefined && egress?.headers === undefined) return send(params);
+	if (method === HostMethods.templateBuild) return send(params);
+	const host = await beforeSend(store.getHost(hostId), callOptions?.signal);
+	if (host === undefined || !fetchesUpstream(host)) return send(params);
+	const { attributionKey, headers, ...rules } = egress;
+	const some = rules.upstream !== undefined && (attributionKey !== undefined || Object.keys(headers ?? {}).length > 0);
+	return send({ ...(params as object), egress: { ...rules, ...(some ? { upstreamCredentials: true } : {}) } });
+}
+
 export function createCheckedCalls(options: CheckedCallsOptions): OnHost {
 	const { store, hub } = options;
 
-	/**
-	 * `params` with what of its egress's upstream credentials (its headers, the attribution key) the host is to have
-	 * there. One that fetches them is told only that there are some, but for a template's build: that is no sandbox to
-	 * fetch for, and the host keeps none of a build's egress. Every egress a host receives (create, fork, start, resume,
-	 * a live update, a build) passes here.
-	 */
-	const withCredentials = async (
-		hostId: string,
-		method: string,
-		params: object,
-		known?: HostRecord,
-	): Promise<object> => {
+	/** `params` without the deployment's attribution key, for a host that may not have it. */
+	const withoutKey = async (hostId: string, params: object, known?: HostRecord): Promise<object> => {
 		const egress = (params as { egress?: HostEgress | null }).egress;
-		if (egress?.attributionKey === undefined && egress?.headers === undefined) return params;
-		const host = known ?? (await store.getHost(hostId));
-		const { attributionKey, headers, ...rules } = egress;
-		const key = attributionKey !== undefined && mayAttribute(host) ? { attributionKey } : {};
-		if (host === undefined || !fetchesUpstream(host) || method === HostMethods.templateBuild) {
-			return { ...params, egress: { ...rules, ...(headers === undefined ? {} : { headers }), ...key } };
-		}
-		const some = rules.upstream !== undefined && Object.keys({ ...headers, ...key }).length > 0;
-		return { ...params, egress: { ...rules, ...(some ? { upstreamCredentials: true } : {}) } };
+		if (egress?.attributionKey === undefined || mayAttribute(known ?? (await store.getHost(hostId)))) return params;
+		const { attributionKey: _, ...rest } = egress;
+		return { ...params, egress: rest };
 	};
 
 	/**
@@ -120,7 +130,7 @@ export function createCheckedCalls(options: CheckedCallsOptions): OnHost {
 		await requireEnforced(hostId, params, known, boot);
 		await requireGitSigning(hostId, params, known, boot);
 		try {
-			return await hub.call<T>(hostId, method, await withCredentials(hostId, method, params, known), callOptions);
+			return await hub.call<T>(hostId, method, await withoutKey(hostId, params, known), callOptions);
 		} catch (error) {
 			const converted = kantelErrorFromHost(error);
 			// Only a boot that never reached its host is a placement refused (`host_unavailable`): one sent whose host went

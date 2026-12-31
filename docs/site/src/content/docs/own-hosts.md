@@ -49,10 +49,10 @@ To choose the host yourself, pick it under Host in the console's New sandbox, or
 
 ```sh
 kantel hosts list               # your account's hosts, revoked ones included
-kantel hosts info host_…        # one of them: state, version, capacity, sandboxes
-kantel hosts drain host_…       # no new sandboxes there; running ones carry on
-kantel hosts drain host_… --off # take new sandboxes again
-kantel hosts rm host_…          # revoke its credential and close its connection
+kantel hosts info builder-1      # one of them, by name or ID: state, version, capacity, sandboxes
+kantel hosts drain builder-1     # no new sandboxes there; running ones carry on
+kantel hosts drain builder-1 --off # take new sandboxes again
+kantel hosts rm builder-1 --yes  # revoke its credential and close its connection
 ```
 
 Deleting a sandbox on one of your hosts deletes it there. While its host is offline, the delete fails with `unavailable`, since its disk may still be on the host. Kantel remembers the delete and finishes it once the host is back, or once the host [counts as lost](/sandboxes/lifecycle/#when-its-host-is-lost), and never makes the sandbox again elsewhere. If you remove the host first, deleting the sandbox writes it off. A sandbox whose delete failed after its host had already deleted it (the host's connection dropped before it answered, say) is left in `error`; deleting it again asks its host once more and finishes, so the host can then move to another pool.
@@ -66,9 +66,9 @@ An account's hosts are in pools, each host in exactly one. Every account starts 
 ```sh
 kantel pools add ci                    # an empty pool
 kantel hosts add builder-1 --pool ci   # a token whose host joins ci
-kantel hosts drain host_…              # stop new sandboxes going there
-kantel hosts move host_… ci            # once it has no sandboxes: it stays draining
-kantel hosts drain host_… --off        # take sandboxes again, in ci
+kantel hosts drain builder-1           # stop new sandboxes going there
+kantel hosts move builder-1 ci         # once it has no sandboxes: it stays draining
+kantel hosts drain builder-1 --off     # take sandboxes again, in ci
 kantel pools default ci                # where hosts join, naming no pool
 kantel pools sync ci on                # its hosts join the pool's mesh (off by default)
 kantel pools vcpus ci 1                # each host books at most 1 vCPU per CPU thread (off by default)

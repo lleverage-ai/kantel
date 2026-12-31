@@ -1116,7 +1116,7 @@ describe("the backend's file streams", () => {
 		const routed = createRoutedBackend({
 			primary: backend,
 			fallback: createStubBackend(),
-			holds: async (id) => (await service.sandboxes.placement(id)) !== undefined,
+			hostOf: async (id) => (await service.sandboxes.placement(id))?.hostId,
 			holdsSnapshot: (ref) => ref.startsWith(`${hostId}/`),
 		});
 		const reads = vi.spyOn(store, "getPlacement");

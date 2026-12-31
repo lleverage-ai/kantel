@@ -59,18 +59,18 @@ func TestHostsListInfoDrainRemove(t *testing.T) {
 	contains(t, "labels", shown.Stdout, "site=home")
 	matches(t, "machine", shown.Stdout, `machine\s+linux/x86_64`)
 	matches(t, "capacity", shown.Stdout, `capacity\s+8 vCPUs, 16384 MB memory, 200 GB disk`)
-	drained := run(t, []string{"hosts", "drain", "host_own1"}, opts{routes: r})
-	jsonEq(t, "drain", drained.Calls[0].Body, `{"draining":true}`)
+	drained := run(t, []string{"hosts", "drain", "tom-box"}, opts{routes: r})
+	jsonEq(t, "drain", last(drained).Body, `{"draining":true}`)
 	eq(t, "drain out", drained.Stdout, "host_own1 (tom-box) is draining.\n")
 	undrained := run(t, []string{"hosts", "drain", "host_own1", "--off"}, opts{routes: r})
-	jsonEq(t, "undrain", undrained.Calls[0].Body, `{"draining":false}`)
+	jsonEq(t, "undrain", last(undrained).Body, `{"draining":false}`)
 	// Not without --yes.
 	unsure := run(t, []string{"hosts", "rm", "host_own1"}, opts{routes: r})
 	eq(t, "unsure exit", unsure.Code, 2)
 	eq(t, "unsure calls", len(unsure.Calls), 0)
 	contains(t, "unsure", unsure.Stderr, "kantel hosts rm host_own1 --yes")
 	removed := run(t, []string{"hosts", "rm", "host_own1", "--yes"}, opts{routes: r})
-	eq(t, "removed calls", strings.Join(lines(removed.Calls), ", "), "DELETE /v1/hosts/host_own1")
+	eq(t, "removed call", lines(removed.Calls)[len(removed.Calls)-1], "DELETE /v1/hosts/host_own1")
 	eq(t, "removed", removed.Stdout, "Removed host_own1 (tom-box); it is revoked.\n")
 	empty := run(t, []string{"hosts", "list"}, opts{routes: routes{"GET /v1/hosts": func(call) any { return map[string]any{"items": []any{}} }}})
 	contains(t, "empty", empty.Stdout, "kantel hosts add")
@@ -87,6 +87,33 @@ func TestHostsListInfoDrainRemove(t *testing.T) {
 	matches(t, "draining list", drList.Stdout, `draining \(3h ago\)`)
 	drInfo := run(t, []string{"hosts", "info", "host_own1"}, opts{routes: dr})
 	matches(t, "draining info", drInfo.Stdout, `drained\s+.*\(3h ago\)`)
+}
+
+func TestHostsByName(t *testing.T) {
+	list := func(hosts ...any) routes {
+		r := routes{"GET /v1/hosts": func(call) any { return map[string]any{"items": hosts} }}
+		for _, id := range []string{"host_new", "host_old"} {
+			for _, method := range []string{"GET", "PATCH", "DELETE"} {
+				r[method+" /v1/hosts/"+id] = func(call) any { return ownHost(map[string]any{"id": id}) }
+			}
+		}
+		return r
+	}
+	live := ownHost(map[string]any{"id": "host_new"})
+	// A removed host is still listed, under the name its replacement took.
+	removed := ownHost(map[string]any{"id": "host_old", "state": "revoked"})
+	for _, argv := range [][]string{{"info", "tom-box"}, {"drain", "tom-box"}, {"move", "tom-box", "pool_ci"}, {"rm", "tom-box", "--yes"}} {
+		r := run(t, append([]string{"hosts"}, argv...), opts{routes: list(removed, live)})
+		eq(t, argv[0]+" exit", r.Code, 0)
+		matches(t, argv[0], lines(r.Calls)[len(r.Calls)-1], ` /v1/hosts/host_new$`)
+	}
+	gone := run(t, []string{"hosts", "info", "tom-box"}, opts{routes: list(removed)})
+	eq(t, "removed", last(gone).Path, "/v1/hosts/host_old")
+	both := run(t, []string{"hosts", "rm", "tom-box", "--yes"}, opts{routes: list(live, ownHost(map[string]any{"id": "host_old"}))})
+	eq(t, "both exit", both.Code, 1)
+	contains(t, "both", both.Stderr, "2 hosts are called tom-box: give one's ID (host_new, host_old)")
+	byID := run(t, []string{"hosts", "info", "host_new"}, opts{routes: list()})
+	eq(t, "by ID", strings.Join(lines(byID.Calls), ", "), "GET /v1/hosts/host_new")
 }
 
 func TestPoolsAndHostsMove(t *testing.T) {
@@ -169,7 +196,7 @@ func TestPoolsAndHostsMove(t *testing.T) {
 	contains(t, "missing", missing.Stderr, "no pool named nowhere")
 
 	moved := run(t, []string{"hosts", "move", "host_own1", "pool_ci"}, opts{routes: r})
-	jsonEq(t, "move", moved.Calls[0].Body, `{"pool":"pool_ci"}`)
+	jsonEq(t, "move", last(moved).Body, `{"pool":"pool_ci"}`)
 	eq(t, "move out", moved.Stdout, "host_own1 (tom-box) is in pool_ci; it is draining.\n")
 	shown := run(t, []string{"hosts", "info", "host_own1"}, opts{routes: r})
 	matches(t, "pool", shown.Stdout, `pool\s+pool_ci`)

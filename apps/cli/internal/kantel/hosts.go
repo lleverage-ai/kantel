@@ -144,29 +144,29 @@ func poolID(c *cli.Context, client *api.Client, ref string) (string, error) {
 	return "", cli.Fail("no pool named " + ref + " in account " + *account + ": kantel pools list")
 }
 
-// hostID is a host's ID from its name or ID, among the account's own hosts and, for a super-admin, the deployment's: a
-// move takes an ID alone, where a create takes either.
+// hostID is a host's ID from its name or ID, among the account's own hosts and, for a super-admin, the deployment's:
+// the API takes an ID alone, but for a create.
 func hostID(c *cli.Context, client *api.Client, ref string) (string, error) {
-	if strings.HasPrefix(ref, "hst_") {
+	if strings.HasPrefix(ref, "host_") {
 		return ref, nil
 	}
 	account, err := AccountPtr(c)
 	if err != nil {
 		return "", err
 	}
-	var found []string
+	var found []api.Host
 	named := func(hosts *api.HostList, err error) error {
 		var refused *api.Error
-		if errors.As(err, &refused) && (refused.Code == "forbidden" || refused.Code == "not_supported") {
-			// Not theirs to list, or no account has hosts here.
+		if errors.As(err, &refused) && (refused.Code == "forbidden" || refused.Code == "not_supported" || refused.Code == "not_found") {
+			// Not theirs to list, or no account has hosts here, or this Kantel has no hosts at all.
 			return nil
 		}
 		if err != nil {
 			return err
 		}
 		for _, h := range hosts.Items {
-			if h.ID == ref || (h.Name == ref && !slices.Contains(found, h.ID)) {
-				found = append(found, h.ID)
+			if (h.ID == ref || h.Name == ref) && !slices.ContainsFunc(found, func(f api.Host) bool { return f.ID == h.ID }) {
+				found = append(found, h)
 			}
 		}
 		return nil
@@ -177,13 +177,44 @@ func hostID(c *cli.Context, client *api.Client, ref string) (string, error) {
 	if err := named(client.ListHosts(c.Ctx)); err != nil {
 		return "", err
 	}
-	switch len(found) {
+	// A removed host is still listed, by the name its replacement may have taken.
+	if slices.ContainsFunc(found, func(h api.Host) bool { return h.State != api.HostStateRevoked }) {
+		found = slices.DeleteFunc(found, func(h api.Host) bool { return h.State == api.HostStateRevoked })
+	}
+	ids := make([]string, len(found))
+	for i, h := range found {
+		ids[i] = h.ID
+	}
+	switch len(ids) {
 	case 0:
 		return "", cli.Fail(`there is no host called "` + ref + `" that you can see: kantel hosts list shows your own`)
 	case 1:
-		return found[0], nil
+		return ids[0], nil
 	}
-	return "", cli.Fail(fmt.Sprintf("%d hosts are called %s: give one's ID (%s)", len(found), ref, strings.Join(found, ", ")))
+	return "", cli.Fail(fmt.Sprintf("%d hosts are called %s: give one's ID (%s)", len(ids), ref, strings.Join(ids, ", ")))
+}
+
+// hostArg is a command's one argument, a host's ID or name.
+var hostArg = []cli.Arg{{Name: "host"}}
+
+// hostCommand runs a call that answers a host on the one its first argument names, and prints it.
+func hostCommand(c *cli.Context, call func(client *api.Client, id string, raw *json.RawMessage) (*api.Host, error),
+	human func(api.Host) string) error {
+	client, err := Client(c)
+	if err != nil {
+		return err
+	}
+	id, err := hostID(c, client, c.Arg(0))
+	if err != nil {
+		return err
+	}
+	var raw json.RawMessage
+	host, err := call(client, id, &raw)
+	if err != nil {
+		return err
+	}
+	c.Emit(raw, host, func() string { return human(*host) })
+	return nil
 }
 
 // poolTable is pools as a table.
@@ -332,86 +363,53 @@ func ownHosts() cli.Section {
 			},
 		},
 		{
-			Name: "hosts info", Summary: "One of your hosts", Args: IDArg,
+			Name: "hosts info", Summary: "One of your hosts", Args: hostArg,
 			Run: func(c *cli.Context) error {
-				client, err := Client(c)
-				if err != nil {
-					return err
-				}
-				var raw json.RawMessage
-				host, err := client.GetAccountHost(c.Ctx, c.Arg(0), api.Raw(&raw))
-				if err != nil {
-					return err
-				}
-				c.Emit(raw, host, func() string { return describeHost(c, *host) })
-				return nil
+				return hostCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Host, error) {
+					return client.GetAccountHost(c.Ctx, id, api.Raw(raw))
+				}, func(h api.Host) string { return describeHost(c, h) })
 			},
 		},
 		{
-			Name: "hosts drain", Summary: "Stop placing new sandboxes on one of your hosts (--off to take them again)", Args: IDArg,
+			Name: "hosts drain", Summary: "Stop placing new sandboxes on one of your hosts (--off to take them again)", Args: hostArg,
 			Flags: []cli.Flag{{Name: "off", Type: cli.Bool, Description: "Take new sandboxes again"}},
 			Run: func(c *cli.Context) error {
-				client, err := Client(c)
-				if err != nil {
-					return err
-				}
-				var raw json.RawMessage
-				host, err := client.UpdateAccountHost(c.Ctx, c.Arg(0), api.UpdateHostBody{Draining: api.Ptr(!c.Bool("off"))}, api.Raw(&raw))
-				if err != nil {
-					return err
-				}
-				c.Emit(raw, host, func() string { return fmt.Sprintf("%s (%s) is %s.", host.ID, host.Name, host.State) })
-				return nil
+				return hostCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Host, error) {
+					return client.UpdateAccountHost(c.Ctx, id, api.UpdateHostBody{Draining: api.Ptr(!c.Bool("off"))}, api.Raw(raw))
+				}, func(h api.Host) string { return fmt.Sprintf("%s (%s) is %s.", h.ID, h.Name, h.State) })
 			},
 		},
 		{
 			Name: "hosts move", Summary: "Move one of your hosts to another of your pools: a drained host with no sandboxes",
-			Args: []cli.Arg{{Name: "id"}, {Name: "pool"}},
-			Details: "Drain it first (kantel hosts drain <id>) and let its sandboxes go; it stays draining in its new\n" +
-				"pool until you take it out of the drain with kantel hosts drain <id> --off.",
+			Args: []cli.Arg{{Name: "host"}, {Name: "pool"}},
+			Details: "Drain it first (kantel hosts drain <host>) and let its sandboxes go; it stays draining in its new\n" +
+				"pool until you take it out of the drain with kantel hosts drain <host> --off.",
 			Run: func(c *cli.Context) error {
-				client, err := Client(c)
-				if err != nil {
-					return err
-				}
-				pool, err := poolID(c, client, c.Arg(1))
-				if err != nil {
-					return err
-				}
-				var raw json.RawMessage
-				host, err := client.UpdateAccountHost(c.Ctx, c.Arg(0), api.UpdateHostBody{Pool: &pool}, api.Raw(&raw))
-				if err != nil {
-					return err
-				}
-				c.Emit(raw, host, func() string {
-					return fmt.Sprintf("%s (%s) is in %s; it is %s.", host.ID, host.Name, Deref(host.PoolID), host.State)
+				return hostCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Host, error) {
+					pool, err := poolID(c, client, c.Arg(1))
+					if err != nil {
+						return nil, err
+					}
+					return client.UpdateAccountHost(c.Ctx, id, api.UpdateHostBody{Pool: &pool}, api.Raw(raw))
+				}, func(h api.Host) string {
+					return fmt.Sprintf("%s (%s) is in %s; it is %s.", h.ID, h.Name, Deref(h.PoolID), h.State)
 				})
-				return nil
 			},
 		},
 		{
-			Name: "hosts rm", Summary: "Remove one of your hosts: revoke its credential and close its connection (needs --yes)", Args: IDArg,
+			Name: "hosts rm", Summary: "Remove one of your hosts: revoke its credential and close its connection (needs --yes)", Args: hostArg,
 			Flags: []cli.Flag{{Name: "yes", Type: cli.Bool, Short: "y", Description: "Yes, remove it: it can't join again"}},
 			Details: "Its sandboxes keep their disks on the machine but can't be reached. To take kantel-host off the\n" +
 				"machine too, run on it: sudo kantel-host uninstall",
 			Run: func(c *cli.Context) error {
-				id := c.Arg(0)
 				if !c.Bool("yes") {
 					return cli.Usage(fmt.Sprintf("removing a host revokes its credential, and its sandboxes can't be reached. "+
 						"To remove it, run: %s (or %s stops new sandboxes going there)",
-						commandFor("kantel hosts rm", []string{id}, "--yes"), commandFor("kantel hosts drain", []string{id})))
+						commandFor("kantel hosts rm", c.Args, "--yes"), commandFor("kantel hosts drain", c.Args)))
 				}
-				client, err := Client(c)
-				if err != nil {
-					return err
-				}
-				var raw json.RawMessage
-				host, err := client.RemoveAccountHost(c.Ctx, id, api.Raw(&raw))
-				if err != nil {
-					return err
-				}
-				c.Emit(raw, host, func() string { return fmt.Sprintf("Removed %s (%s); it is %s.", host.ID, host.Name, host.State) })
-				return nil
+				return hostCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Host, error) {
+					return client.RemoveAccountHost(c.Ctx, id, api.Raw(raw))
+				}, func(h api.Host) string { return fmt.Sprintf("Removed %s (%s); it is %s.", h.ID, h.Name, h.State) })
 			},
 		},
 		{
@@ -437,7 +435,7 @@ func ownHosts() cli.Section {
 		},
 		{
 			Name: "pools add", Summary: "Make an empty pool in your account", Args: []cli.Arg{{Name: "name"}},
-			Details: "Put hosts in it with kantel hosts add --pool <name>, or kantel hosts move <id> <name>.",
+			Details: "Put hosts in it with kantel hosts add --pool <name>, or kantel hosts move <host> <name>.",
 			Run: func(c *cli.Context) error {
 				client, err := Client(c)
 				if err != nil {

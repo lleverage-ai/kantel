@@ -5,10 +5,12 @@ package kantel
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -272,7 +274,7 @@ func TestMCPListsItsTools(t *testing.T) {
 			destructive = append(destructive, jsonAt(tool, "name").(string))
 		}
 	}
-	want := []string{"sandbox_create", "sandbox_list", "sandbox_get", "sandbox_stop", "sandbox_resume", "sandbox_upgrade", "sandbox_fork",
+	want := []string{"sandbox_create", "sandbox_list", "sandbox_get", "sandbox_stop", "sandbox_resume", "sandbox_extend", "sandbox_upgrade", "sandbox_fork",
 		"sandbox_delete", "sandbox_exec", "command_get", "command_list", "command_kill", "file_read", "file_write", "file_list",
 		"port_expose", "snapshot_save", "snapshot_list", "browser_open", "desktop_open"}
 	eq(t, "tools", strings.Join(names, " "), strings.Join(want, " "))
@@ -303,10 +305,9 @@ func TestMCPCreatesASandboxAndRunsACommand(t *testing.T) {
 	eq(t, "auth", calls[0].Auth, "Bearer ksk_agent")
 	ran := resultOf(t, f.handle(t, toolCall(7, "sandbox_exec", map[string]any{"sandboxId": "sbx_mcp1", "command": "echo hi"}), nil))
 	eq(t, "isError", ran.isError, false)
-	eq(t, "exit code", ran.structured["exitCode"], any(float64(0)))
-	eq(t, "stdout", ran.structured["stdout"], any("hi\n"))
-	eq(t, "state", ran.structured["state"], any("exited"))
-	contains(t, "text", ran.text, "exited with code 0")
+	// Its output once: structured content would be a second copy.
+	eq(t, "text", ran.text, "The command cmd_1 exited with code 0.\nstdout:\nhi\n")
+	eq(t, "structured", len(ran.structured), 0)
 	calls = f.fake.Calls()
 	eq(t, "exec", calls[1].Path, "/v1/sandboxes/sbx_mcp1/commands")
 	eq(t, "exec body", string(calls[1].Raw), `{"command":"echo hi"}`)
@@ -450,7 +451,7 @@ func TestMCPReportsProgressWithAToken(t *testing.T) {
 	var got notes
 	answer := f.handle(t, request(30, "tools/call", map[string]any{"name": "sandbox_exec",
 		"arguments": map[string]any{"sandboxId": "sbx_slow", "command": "make"}, "_meta": map[string]any{"progressToken": "tok-1"}}), got.add)
-	eq(t, "state", resultOf(t, answer).structured["state"], any("exited"))
+	contains(t, "answer", resultOf(t, answer).text, "exited with code 0")
 	if got.count() < 2 {
 		t.Fatalf("progress notes: %d", got.count())
 	}
@@ -577,9 +578,7 @@ func TestMCPCommandGetWaits(t *testing.T) {
 	f := newMCPFixture(t, 5*time.Millisecond)
 	f.polls.Store(3)
 	done := resultOf(t, f.handle(t, toolCall(35, "command_get", map[string]any{"sandboxId": "sbx_mcp1", "commandId": "cmd_long", "waitMs": 5000}), nil))
-	eq(t, "state", done.structured["state"], any("exited"))
-	eq(t, "exit", done.structured["exitCode"], any(float64(0)))
-	eq(t, "stdout", done.structured["stdout"], any("built\n"))
+	eq(t, "text", done.text, "The command cmd_long exited with code 0.\nstdout:\nbuilt\n")
 	n := 0
 	for _, c := range f.fake.Calls() {
 		if strings.HasSuffix(c.Path, "/cmd_long") {
@@ -601,7 +600,7 @@ func TestMCPCommandGetWaitsWithACallKantelHolds(t *testing.T) {
 	s := newMCPServer(&api.Client{BaseURL: f.server.URL + "/v1", Token: "ksk_test"}, "", "", nil)
 	done := resultOf(t, (&mcpFixture{server: s, fake: f, polls: polls}).handle(t,
 		toolCall(37, "command_get", map[string]any{"sandboxId": "sbx_mcp1", "commandId": "cmd_long", "waitMs": 60000}), nil))
-	eq(t, "state", done.structured["state"], any("exited"))
+	contains(t, "text", done.text, "exited with code")
 	// No offsets: output is no reason to answer.
 	eq(t, "waits", strings.Join(waits, " "), "waitMs=20000")
 	eq(t, "calls", len(f.Calls()), 2)
@@ -612,9 +611,7 @@ func TestMCPCommandStillRunning(t *testing.T) {
 	f.polls.Store(1000)
 	running := resultOf(t, f.handle(t, toolCall(36, "command_get", map[string]any{"sandboxId": "sbx_mcp1", "commandId": "cmd_long", "waitMs": 30}), nil))
 	eq(t, "isError", running.isError, false)
-	eq(t, "id", running.structured["commandId"], any("cmd_long"))
-	eq(t, "state", running.structured["state"], any("running"))
-	for _, want := range []string{"still running", "command_get", "command_kill"} {
+	for _, want := range []string{"The command cmd_long is still running", "command_get", "command_kill"} {
 		contains(t, "text", running.text, want)
 	}
 }
@@ -643,7 +640,6 @@ func TestMCPListsAndKillsCommands(t *testing.T) {
 		`{"commandId":"cmd_long","command":"make","state":"running","exitCode":null,"startedAt":0,"durationMs":12},`+
 		`{"commandId":"cmd_1","command":"echo hi","state":"exited","exitCode":0,"startedAt":0,"durationMs":12}]}`)
 	killed := resultOf(t, f.handle(t, toolCall(38, "command_kill", map[string]any{"sandboxId": "sbx_mcp1", "commandId": "cmd_long"}), nil))
-	eq(t, "state", killed.structured["state"], any("killed"))
 	contains(t, "text", killed.text, "The command was killed, and the processes it started with it.")
 	eq(t, "calls", strings.Join(f.fake.Lines(), ", "), "GET /v1/sandboxes/sbx_mcp1/commands, DELETE /v1/sandboxes/sbx_mcp1/commands/cmd_long")
 	eq(t, "default limit", url.Values(f.fake.Calls()[0].Query).Get("limit"), "20")
@@ -651,15 +647,15 @@ func TestMCPListsAndKillsCommands(t *testing.T) {
 
 func TestClipOutput(t *testing.T) {
 	long := "HEAD" + strings.Repeat("x", 200_000) + "TAIL"
-	clipped := clipOutput(long)
+	clip := func(output string) string { return clipOutput(output, "cmd_1", api.CommandStreamStderr) }
+	clipped := clip(long)
 	if len(clipped) >= 70_000 || !strings.HasPrefix(clipped, "HEAD") || !strings.HasSuffix(clipped, "TAIL") {
 		t.Errorf("clipped to %d", len(clipped))
 	}
-	contains(t, "note", clipped, "characters cut here")
-	eq(t, "short", clipOutput("short"), "short")
-	// A command's output cut is said to be truncated.
-	r := commandResult(api.Command{ID: "cmd_1", State: "exited", Stdout: long})
-	eq(t, "truncated", r.StructuredContent.(commandStructured).Truncated, true)
+	// It says how to read what was cut, from the first byte of it.
+	contains(t, "note", clipped, "characters cut here: command_get with commandId cmd_1, stream stderr and offset 16384 reads on from here")
+	contains(t, "in bytes", clip(strings.Repeat("é", 100_000)), "offset 32768 ")
+	eq(t, "short", clip("short"), "short")
 }
 
 func TestKilledCommandsAnswer(t *testing.T) {
@@ -850,4 +846,108 @@ func TestMCPSaysACommandNeedsAMicrovm(t *testing.T) {
 	handedOn := commandResult(api.Command{ID: "cmd_1", SandboxID: "sbx_mcp1", State: api.CommandStateExited, RerunAs: api.Ptr("cmd_2"),
 		NeedsMicrovm: &api.CommandNeedsMicrovm{Command: "git", Reason: "x"}})
 	contains(t, "handed on", handedOn.Content[0].Text, "runs it again there as cmd_2")
+}
+
+func TestMCPLeavesCostOut(t *testing.T) {
+	rs := mcpRoutes(&atomic.Int64{})
+	rs["GET /v1/sandboxes/sbx_mcp1"] = func(call) any { return mcpSandbox(map[string]any{"labels": map[string]any{"cost": "kept"}}) }
+	rs["GET /v1/sandboxes"] = func(call) any { return map[string]any{"items": []any{mcpSandbox(nil)}, "nextCursor": "c2"} }
+	f := newFake(t, rs)
+	fixture := &mcpFixture{server: newMCPServer(&api.Client{BaseURL: f.server.URL + "/v1", Token: "ksk_test"}, "", "", nil), fake: f}
+	for tool, args := range map[string]map[string]any{"sandbox_list": {}, "sandbox_get": {"sandboxId": "sbx_mcp1"}, "sandbox_create": {"type": "isolate"}} {
+		answer := jsonText(fixture.handle(t, toolCall(1, tool, args), nil))
+		contains(t, tool, answer, "calm-heron")
+		notContains(t, tool, answer, "ratePerHour")
+	}
+	// Only the sandbox's own: a label of that name is the user's.
+	contains(t, "label", resultOf(t, fixture.handle(t, toolCall(2, "sandbox_get", map[string]any{"sandboxId": "sbx_mcp1"}), nil)).text, `"labels":{"cost":"kept"}`)
+	said := mcpInstructions + jsonText(toolDefinitions())
+	if found := regexp.MustCompile(`(?i)\b(costs?|price|pay)`).FindString(said); found != "" {
+		t.Errorf("the tools speak of %q", found)
+	}
+}
+
+func TestMCPExtendsAndRecovers(t *testing.T) {
+	rs := mcpRoutes(&atomic.Int64{})
+	rs["PATCH /v1/sandboxes/sbx_mcp1"] = func(call) any { return mcpSandbox(nil) }
+	rs["POST /v1/sandboxes/sbx_mcp1/recover"] = func(call) any { return mcpSandbox(map[string]any{"state": "starting"}) }
+	f := newFake(t, rs)
+	fixture := &mcpFixture{server: newMCPServer(&api.Client{BaseURL: f.server.URL + "/v1", Token: "ksk_test"}, "", "", nil), fake: f}
+	extended := resultOf(t, fixture.handle(t, toolCall(1, "sandbox_extend", map[string]any{"sandboxId": "sbx_mcp1", "minutes": 120}), nil))
+	contains(t, "extended", extended.text, "Sandbox sbx_mcp1 is running, and stops in 120 minutes.")
+	eq(t, "extend body", string(f.Calls()[0].Raw), `{"extendMinutes":120}`)
+	recovered := resultOf(t, fixture.handle(t, toolCall(2, "sandbox_resume", map[string]any{"sandboxId": "sbx_mcp1", "recover": true}), nil))
+	contains(t, "recovered", recovered.text, "Sandbox sbx_mcp1 is starting. A command run in it now waits for it to start.")
+	eq(t, "recover call", f.Lines()[1], "POST /v1/sandboxes/sbx_mcp1/recover")
+}
+
+func TestMCPCreatesWithEnvironments(t *testing.T) {
+	f := newMCPFixture(t, 5*time.Millisecond)
+	create := func(environments any) callResult {
+		return resultOf(t, f.handle(t, toolCall(1, "sandbox_create", map[string]any{"type": "microvm", "environments": environments}), nil))
+	}
+	create([]any{"backend"})
+	create([]any{"backend", "npm"})
+	// One as every Kantel takes it.
+	eq(t, "one", string(f.fake.Calls()[0].Raw), `{"environment":"backend","type":"microvm","wait":true}`)
+	eq(t, "two", string(f.fake.Calls()[1].Raw), `{"environments":["backend","npm"],"type":"microvm","wait":true}`)
+	contains(t, "not a list", create("backend").text, "environments must be a list")
+	contains(t, "not strings", create([]any{1}).text, "environments must be a list of strings")
+	eq(t, "calls", len(f.fake.Calls()), 2)
+}
+
+func TestMCPReadsACommandsOutputFromAnOffset(t *testing.T) {
+	const kept = "0123456789é"
+	size := int64(len(kept))
+	for name, older := range map[string]bool{"by range": false, "an older Kantel": true} {
+		t.Run(name, func(t *testing.T) {
+			ended := true
+			rs := mcpRoutes(&atomic.Int64{})
+			rs["GET /v1/sandboxes/sbx_mcp1/commands/cmd_1"] = func(call) any {
+				state := "running"
+				if ended {
+					state = "exited"
+				}
+				return mcpCommandJSON(map[string]any{"state": state, "stdout": "other", "stderr": kept})
+			}
+			if !older {
+				rs["GET /v1/sandboxes/sbx_mcp1/commands/cmd_1/output"] = func(c call) any {
+					q := url.Values(c.Query)
+					eq(t, "stream", q.Get("stream"), "stderr")
+					offset, _ := strconv.ParseInt(q.Get("offset"), 10, 64)
+					length, _ := strconv.ParseInt(q.Get("length"), 10, 64)
+					offset = min(offset, size)
+					return map[string]any{"commandId": "cmd_1", "stream": "stderr", "encoding": "base64", "offset": offset, "size": size,
+						"ended": ended, "limit": maxFile, "content": base64.StdEncoding.EncodeToString([]byte(kept[offset:min(offset+length, size)]))}
+				}
+			}
+			f := newFake(t, rs)
+			fixture := &mcpFixture{server: newMCPServer(&api.Client{BaseURL: f.server.URL + "/v1", Token: "ksk_test"}, "", "", nil), fake: f}
+			read := func(args map[string]any) (text, note string) {
+				args["sandboxId"], args["commandId"], args["stream"] = "sbx_mcp1", "cmd_1", "stderr"
+				answer := generic(fixture.handle(t, toolCall(1, "command_get", args), nil))
+				eq(t, "structured", jsonAt(answer, "result", "structuredContent"), nil)
+				text, _ = jsonAt(answer, "result", "content", 0, "text").(string)
+				note, _ = jsonAt(answer, "result", "content", 1, "text").(string)
+				return text, note
+			}
+			// Cut inside é, which the next read has whole.
+			text, note := read(map[string]any{"offset": 2, "length": 9})
+			eq(t, "part", text, "23456789")
+			contains(t, "part note", note, "bytes 2 to 10 of the 12 of its stderr; there is more: call command_get again with stream stderr and offset 10")
+			text, note = read(map[string]any{"offset": 10})
+			eq(t, "rest", text, "é")
+			contains(t, "rest note", note, "the end of it")
+			text, _ = read(map[string]any{"offset": 99})
+			eq(t, "past it", text, "")
+			ended = false
+			_, note = read(map[string]any{})
+			contains(t, "running", note, "it is still running: call command_get again with stream stderr and offset 12")
+		})
+	}
+	f := newMCPFixture(t, 5*time.Millisecond)
+	gone := resultOf(t, f.handle(t, toolCall(9, "command_get", map[string]any{"sandboxId": "sbx_mcp1", "commandId": "cmd_none", "offset": 0}), nil))
+	eq(t, "unknown", gone.isError, true)
+	far := resultOf(t, f.handle(t, toolCall(9, "command_get", map[string]any{"sandboxId": "sbx_mcp1", "commandId": "cmd_1", "length": maxFile + 1}), nil))
+	contains(t, "bounded", far.text, "length must be at most 1048576")
 }

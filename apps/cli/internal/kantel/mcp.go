@@ -9,6 +9,7 @@ package kantel
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -29,7 +30,7 @@ import (
 var protocolVersions = []string{"2025-06-18", "2025-03-26", "2024-11-05"}
 
 // choosingAType is how to choose between an isolate and a microVM, for the instructions and sandbox_create alike.
-const choosingAType = "Choose its type. An isolate starts in milliseconds and costs almost nothing: a shell (just-bash) over files in " +
+const choosingAType = "Choose its type. An isolate starts in milliseconds: a shell (just-bash) over files in " +
 	"/workspace with curl, jq, grep, rg, sed, awk, sort, diff and gzip, plus `node` (JavaScript or TypeScript, with " +
 	"fs, path, crypto, fetch and relative imports, but no npm packages) and `python` (Pyodide: the standard library " +
 	"and numpy, but no pip install). Each command runs at most 30 s unless you give a timeoutMs. It has no git, " +
@@ -43,8 +44,8 @@ const choosingAType = "Choose its type. An isolate starts in milliseconds and co
 const mcpInstructions = "Kantel gives you sandboxes: machines of your own to run code in, away from the user's computer. Create one with " +
 	"sandbox_create and keep its id. " + choosingAType + " Run commands in it with sandbox_exec, and move files with " +
 	"file_write, file_read and file_list. port_expose gives a server in it a URL; snapshot_save keeps its state to " +
-	"start new sandboxes from. Stop it with sandbox_stop when you are done: a stopped sandbox keeps its disk and costs " +
-	"nothing to run, and sandbox_resume brings it back. If a command may take longer than your MCP client waits " +
+	"start new sandboxes from. Stop it with sandbox_stop when you are done: a stopped sandbox keeps its disk, " +
+	"and sandbox_resume brings it back; sandbox_extend keeps one that stops by itself running longer. If a command may take longer than your MCP client waits " +
 	"for a call, run sandbox_exec with detached, then wait for it with command_get; it runs with no time limit unless you " +
 	"give it a timeoutMs (a host whose kantel-host predates exec-control still ends it after about 2 minutes on a microVM). " +
 	"If an isolate's command needs a microVM (its answer says so), upgrade it with sandbox_upgrade, which keeps its id, " +
@@ -84,9 +85,13 @@ type property struct {
 	Enum                 []string `json:"enum,omitempty"`
 	Minimum              *int64   `json:"minimum,omitempty"`
 	Maximum              *int64   `json:"maximum,omitempty"`
-	AdditionalProperties *struct {
-		Type string `json:"type"`
-	} `json:"additionalProperties,omitempty"`
+	AdditionalProperties *ofType  `json:"additionalProperties,omitempty"`
+	Items                *ofType  `json:"items,omitempty"`
+}
+
+// ofType is what an object's or an array's values are.
+type ofType struct {
+	Type string `json:"type"`
 }
 
 // properties keep their order in tools/list.
@@ -205,6 +210,7 @@ type toolDefinition struct {
 var (
 	sandboxTypes = []string{"isolate", "microvm"}
 	encodings    = []string{"utf8", "base64"}
+	streams      = []string{string(api.CommandStreamStdout), string(api.CommandStreamStderr)}
 )
 
 func intp(n int64) *int64 { return &n }
@@ -227,10 +233,11 @@ func boolean(name, description string) property {
 }
 
 func stringsProp(name, description string) property {
-	return property{name: name, Type: "object", Description: description,
-		AdditionalProperties: &struct {
-			Type string `json:"type"`
-		}{Type: "string"}}
+	return property{name: name, Type: "object", Description: description, AdditionalProperties: &ofType{"string"}}
+}
+
+func listProp(name, description string) property {
+	return property{name: name, Type: "array", Description: description, Items: &ofType{"string"}}
 }
 
 var (
@@ -316,8 +323,29 @@ func (a toolArgs) optStrings(name string) map[string]string {
 	return record
 }
 
+func (a toolArgs) optList(name string) []string {
+	items, _ := a[name].([]any)
+	var out []string
+	for _, item := range items {
+		if s, ok := item.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func check(name string, p *property, value any) string {
 	switch p.Type {
+	case "array":
+		items, ok := value.([]any)
+		if !ok {
+			return name + " must be a list"
+		}
+		for _, item := range items {
+			if _, ok := item.(string); !ok {
+				return name + " must be a list of strings"
+			}
+		}
 	case "string":
 		s, ok := value.(string)
 		if !ok {
@@ -405,8 +433,10 @@ func compact(raw json.RawMessage) string {
 }
 
 // jsonResult is Kantel's answer as a tool's result: its JSON as text, after lead if there is one, and as structured
-// content.
+// content. A sandbox's cost is left out: where the deployment has set no prices it is worked out from made-up ones, which
+// an agent would quote.
 func jsonResult(raw json.RawMessage, lead string) toolResult {
+	raw = withoutCost(raw)
 	text := compact(raw)
 	if lead != "" {
 		text = lead + "\n" + text
@@ -504,8 +534,63 @@ func stateLine(s api.Sandbox) string {
 	return "error" + why + reason + hint
 }
 
-// clipOutput is output, its middle cut to keep it near 64 KiB of characters, with a note saying so.
-func clipOutput(output string) string {
+// outputResult is the part of a command's stream read from part's offset, as text: once, as readResult is. A second text
+// says which part it is, and how to go on.
+func outputResult(part *api.CommandOutput, data []byte) toolResult {
+	offset, end := part.Offset, part.Offset+int64(len(data))
+	text, before := wholeRunes(data)
+	next := offset + int64(before+len(text))
+	if part.Ended && end >= part.Size {
+		// Nothing more will come to make its last character whole.
+		text, next = data, end
+	}
+	which := fmt.Sprintf("bytes %d to %d of the %d of its %s", offset, next, part.Size, part.Stream)
+	note := ""
+	switch {
+	case next < part.Size:
+		note = fmt.Sprintf("[kantel: %s; there is more: call command_get again with stream %s and offset %d]", which, part.Stream, next)
+	case !part.Ended:
+		note = fmt.Sprintf("[kantel: %s so far; it is still running: call command_get again with stream %s and offset %d, and waitMs to wait for its end]", which, part.Stream, next)
+	case part.Truncated:
+		note = fmt.Sprintf("[kantel: %s, all Kantel kept: it may have written more]", which)
+	default:
+		note = fmt.Sprintf("[kantel: %s, the end of it]", which)
+	}
+	return toolResult{Content: []textContent{{Type: "text", Text: strings.ToValidUTF8(string(text), "\uFFFD")}, {Type: "text", Text: note}}}
+}
+
+// readOutput answers length bytes of a command's stream from offset.
+func readOutput(ctx context.Context, client *api.Client, sandbox, id string, stream api.CommandStream, offset, length int64) (toolResult, error) {
+	part, err := client.ReadCommandOutput(ctx, sandbox, id, &api.ReadCommandOutputQuery{Stream: &stream,
+		Encoding: api.Ptr(api.FileEncodingBase64), Offset: &offset, Length: &length})
+	var refused *api.Error
+	if errors.As(err, &refused) && refused.Status == 404 {
+		// A Kantel from before the route has the command's own record; one that doesn't know the command says so here.
+		command, err := client.GetCommand(ctx, sandbox, id)
+		if err != nil {
+			return toolResult{}, err
+		}
+		kept := []byte(command.Stdout)
+		if stream == api.CommandStreamStderr {
+			kept = []byte(command.Stderr)
+		}
+		size := int64(len(kept))
+		offset = min(offset, size)
+		return outputResult(&api.CommandOutput{Stream: stream, Offset: offset, Size: size, Truncated: command.Truncated,
+			Ended: command.State != api.CommandStateRunning}, kept[offset:min(offset+length, size)]), nil
+	}
+	if err != nil {
+		return toolResult{}, err
+	}
+	data, err := base64.StdEncoding.DecodeString(part.Content)
+	if err != nil {
+		return toolResult{}, err
+	}
+	return outputResult(part, data), nil
+}
+
+// clipOutput is a command's stream, its middle cut to keep it near 64 KiB of characters, with a note saying so.
+func clipOutput(output, commandID string, stream api.CommandStream) string {
 	n := utf8.RuneCountInString(output)
 	if n <= outputLimit {
 		return output
@@ -513,8 +598,10 @@ func clipOutput(output string) string {
 	runes := []rune(output)
 	tail := outputLimit - outputHead
 	cut := n - outputLimit
-	return string(runes[:outputHead]) +
-		fmt.Sprintf("\n[kantel: %d characters cut here; redirect the output to a file and read it with file_read for all of it]\n", cut) +
+	head := string(runes[:outputHead])
+	return head +
+		fmt.Sprintf("\n[kantel: %d characters cut here: command_get with commandId %s, stream %s and offset %d reads on from here]\n",
+			cut, commandID, stream, len(head)) +
 		string(runes[n-tail:])
 }
 
@@ -524,23 +611,10 @@ func pickUp(c api.Command) string {
 		"or end it with command_kill.", c.SandboxID, c.ID, maxWaitMs)
 }
 
-type commandStructured struct {
-	CommandID    string                   `json:"commandId"`
-	State        api.CommandState         `json:"state"`
-	ExitCode     *int64                   `json:"exitCode"`
-	Stdout       string                   `json:"stdout"`
-	Stderr       string                   `json:"stderr"`
-	Truncated    bool                     `json:"truncated"`
-	DurationMs   *int64                   `json:"durationMs"`
-	NeedsMicrovm *api.CommandNeedsMicrovm `json:"needsMicrovm,omitempty"`
-	Terminated   *api.CommandTermination  `json:"terminated,omitempty"`
-	RerunAs      *string                  `json:"rerunAs,omitempty"`
-	RerunOf      *string                  `json:"rerunOf,omitempty"`
-}
-
-// commandResult is a command as a tool answers it: its state, exit code and output, cut to about 64 KiB each.
+// commandResult is a command as a tool answers it: its state, exit code and output, cut to about 64 KiB each. In the text
+// alone, as structured content would be a second copy of the output.
 func commandResult(c api.Command) toolResult {
-	stdout, stderr := clipOutput(c.Stdout), clipOutput(c.Stderr)
+	stdout, stderr := clipOutput(c.Stdout, c.ID, api.CommandStreamStdout), clipOutput(c.Stderr, c.ID, api.CommandStreamStderr)
 	var lines []string
 	switch c.State {
 	case api.CommandStateRunning:
@@ -559,7 +633,7 @@ func commandResult(c api.Command) toolResult {
 		if c.ExitCode != nil {
 			code = fmt.Sprint(*c.ExitCode)
 		}
-		lines = append(lines, "The command exited with code "+code+".")
+		lines = append(lines, "The command "+c.ID+" exited with code "+code+".")
 	}
 	if c.RerunOf != nil {
 		lines = append(lines, fmt.Sprintf("Its isolate needed a microVM for it (%s said so): Kantel upgraded %s to a microVM, "+
@@ -580,7 +654,8 @@ func commandResult(c api.Command) toolResult {
 		lines = append(lines, "The isolate stopped it for using too much "+string(*c.Terminated)+" time.")
 	}
 	if c.Truncated {
-		lines = append(lines, "Only its first 1 MiB of output is shown here: kantel attach reads all Kantel kept.")
+		lines = append(lines, fmt.Sprintf("It wrote more than the 1 MiB of a stream answered here: command_get with commandId %s, its stream "+
+			"and offset %d reads on, where Kantel kept more.", c.ID, maxFile))
 	}
 	if c.State != api.CommandStateRunning || stdout != "" || stderr != "" {
 		shown := stdout
@@ -592,12 +667,7 @@ func commandResult(c api.Command) toolResult {
 			lines = append(lines, "stderr:", stderr)
 		}
 	}
-	return toolResult{
-		Content: []textContent{{Type: "text", Text: strings.Join(lines, "\n")}},
-		StructuredContent: commandStructured{CommandID: c.ID, State: c.State, ExitCode: c.ExitCode, Stdout: stdout, Stderr: stderr,
-			Truncated: c.Truncated || stdout != c.Stdout || stderr != c.Stderr, DurationMs: c.DurationMs,
-			NeedsMicrovm: c.NeedsMicrovm, Terminated: c.Terminated, RerunAs: c.RerunAs, RerunOf: c.RerunOf},
-	}
+	return toolResult{Content: []textContent{{Type: "text", Text: strings.Join(lines, "\n")}}}
 }
 
 var errorHints = map[string]string{
@@ -707,6 +777,8 @@ var mcpTools = []mcpTool{
 				"hosted-port traffic. Default: no idle stop.", intp(1), nil),
 			stringsProp("labels", "Labels to find it by, such as { task: 'PROJ-12' }."),
 			stringsProp("env", "Environment variables every command sees. Not for secrets: anyone who may exec sees them."),
+			listProp("environments", "Start with these of the account's environments, each a name or ID the user gives you: their variables, "+
+				"protected secrets, files, repositories and grants. Where two set the same thing, the later wins."),
 			str("host", "Run it on this host, its name or ID. Only when the user asks for a host; default: Kantel picks."),
 			boolean("autoUpgrade", "For an isolate: when a command needs a microVM, Kantel upgrades it (as sandbox_upgrade does) and "+
 				"runs the command again there, once, answering that run. Use it when a task may turn out to need more than a shell."),
@@ -742,6 +814,7 @@ var mcpTools = []mcpTool{
 				body.AutoUpgrade = api.Ptr(true)
 			}
 			body.AutoUpgradeFrom = a.optText("autoUpgradeFrom")
+			startWith(&body, a.optList("environments"))
 			var raw json.RawMessage
 			s, err := t.client.CreateSandbox(ctx, body, api.Raw(&raw))
 			if err != nil {
@@ -772,7 +845,7 @@ var mcpTools = []mcpTool{
 	},
 	{
 		Name:        "sandbox_get",
-		Description: "Get a sandbox: its state, type, what it can do, when it stops by itself and what it has cost.",
+		Description: "Get a sandbox: its state, type, what it can do, and when it stops by itself.",
 		Schema:      schema(properties{sandboxIDProp}, "sandboxId"),
 		Annotations: toolAnnotations{Title: "Get a sandbox", ReadOnlyHint: boolp(true)},
 		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {
@@ -790,7 +863,7 @@ var mcpTools = []mcpTool{
 	},
 	{
 		Name: "sandbox_stop",
-		Description: "Stop a sandbox: its disk is kept as a snapshot and running programs end. It then costs nothing to run; " +
+		Description: "Stop a sandbox: its disk is kept as a snapshot and running programs end; " +
 			"sandbox_resume brings it back. With pause, a microVM keeps its memory too. With wait, answers once it has " +
 			"stopped and its snapshot is saved.",
 		Schema: schema(properties{
@@ -820,16 +893,27 @@ var mcpTools = []mcpTool{
 		},
 	},
 	{
-		Name:        "sandbox_resume",
-		Description: "Resume a stopped or paused sandbox and wait until it runs. Same id; files are as they were.",
-		Schema:      schema(properties{sandboxIDProp}, "sandboxId"),
-		Annotations: toolAnnotations{Title: "Resume a sandbox", ReadOnlyHint: boolp(false), DestructiveHint: boolp(false), IdempotentHint: boolp(true)},
+		Name: "sandbox_resume",
+		Description: "Resume a stopped or paused sandbox and wait until it runs. Same id; files are as they were. With recover, " +
+			"restart the machine of one in error or whose agent isn't answering, when an answer says to recover it.",
+		Schema: schema(properties{
+			sandboxIDProp,
+			boolean("recover", "Restart its machine, for one that is running or in error: its disk is kept and its programs end."),
+		}, "sandboxId"),
+		Annotations: toolAnnotations{Title: "Resume a sandbox", ReadOnlyHint: boolp(false), DestructiveHint: boolp(false), IdempotentHint: boolp(false)},
 		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {
 			id, err := a.text("sandboxId")
 			if err != nil {
 				return toolResult{}, err
 			}
 			var raw json.RawMessage
+			if a.isTrue("recover") {
+				s, err := t.client.RecoverSandbox(ctx, id, api.Raw(&raw))
+				if err != nil {
+					return toolResult{}, err
+				}
+				return jsonResult(raw, fmt.Sprintf("Sandbox %s is %s. A command run in it now waits for it to start.", s.ID, stateLine(*s))), nil
+			}
 			s, err := t.client.ResumeSandbox(ctx, id, api.ResumeSandboxBody{Wait: api.Ptr(true)}, api.Raw(&raw))
 			if err != nil {
 				return toolResult{}, err
@@ -838,12 +922,30 @@ var mcpTools = []mcpTool{
 		},
 	},
 	{
+		Name:        "sandbox_extend",
+		Description: "Have a running sandbox stop by itself this many minutes from now, instead of when it was going to.",
+		Schema:      schema(properties{sandboxIDProp, integer("minutes", "Minutes from now.", intp(1), nil)}, "sandboxId", "minutes"),
+		Annotations: toolAnnotations{Title: "Extend a sandbox", ReadOnlyHint: boolp(false), DestructiveHint: boolp(false), IdempotentHint: boolp(false)},
+		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {
+			id, err := a.text("sandboxId")
+			if err != nil {
+				return toolResult{}, err
+			}
+			minutes := a.optInt("minutes")
+			var raw json.RawMessage
+			s, err := t.client.UpdateSandbox(ctx, id, api.UpdateSandboxBody{ExtendMinutes: minutes}, api.Raw(&raw))
+			if err != nil {
+				return toolResult{}, err
+			}
+			return jsonResult(raw, fmt.Sprintf("Sandbox %s is %s, and stops in %d minutes.", s.ID, stateLine(*s), *minutes)), nil
+		},
+	},
+	{
 		Name: "sandbox_upgrade",
 		Description: "Turn an isolate into a microVM and wait until it runs: the same id, name, labels, env, environments, grants " +
 			"and protected variables, and its /workspace files in /home/user/workspace, with /workspace a link there, so " +
-			"its paths still work. Use it when an isolate's command needs a microVM (git, node, python, a package " +
-			"manager, a build, Docker), then run the command again; a stopped isolate comes back running. A microVM " +
-			"costs more than an isolate from then on. If the microVM can't be made, the isolate is left as it was.",
+			"its paths still work. Use it when an isolate's command needs a microVM (git, a package manager, npm or pip " +
+			"packages, a build, Docker), then run the command again; a stopped isolate comes back running. If the microVM can't be made, the isolate is left as it was.",
 		Schema: schema(properties{
 			sandboxIDProp,
 			enum("size", "The microVM's size; default the deployment's.", Sizes),
@@ -900,7 +1002,7 @@ var mcpTools = []mcpTool{
 	{
 		Name: "sandbox_delete",
 		Description: "Delete a sandbox for good, with its automatic snapshots; saved snapshots of it stay. It can't be undone: " +
-			"to stop paying for a sandbox you may want again, use sandbox_stop.",
+			"for a sandbox you may want again, use sandbox_stop.",
 		Schema:      schema(properties{sandboxIDProp}, "sandboxId"),
 		Annotations: toolAnnotations{Title: "Delete a sandbox", ReadOnlyHint: boolp(false), DestructiveHint: boolp(true), IdempotentHint: boolp(true)},
 		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {
@@ -919,7 +1021,7 @@ var mcpTools = []mcpTool{
 	{
 		Name: "sandbox_exec",
 		Description: "Run a shell command line in a running sandbox (bash -lc on a microVM) and wait for it to end; answers its " +
-			"exit code, stdout and stderr, each cut to about 64 KiB. Default timeout 30 s, at most 10 minutes: past it the " +
+			"exit code, stdout and stderr, each cut to about 64 KiB (command_get reads the rest). Default timeout 30 s, at most 10 minutes: past it the " +
 			"command is killed. With detached it starts and answers its commandId at once, for when your MCP client " +
 			"gives up on a call sooner than the command takes; then wait for it with command_get. A detached command has " +
 			"no time limit unless you give it a timeoutMs; a host whose kantel-host predates exec-control still ends it after " +
@@ -964,11 +1066,15 @@ var mcpTools = []mcpTool{
 	{
 		Name: "command_get",
 		Description: "A command's state, exit code and output so far, each cut to about 64 KiB. With waitMs, waits up to that long " +
-			"for it to end first; if it is still running then, call command_get again.",
+			"for it to end first; if it is still running then, call command_get again. With offset, answers that part of one " +
+			"stream alone, and the offset to go on from.",
 		Schema: schema(properties{
 			sandboxIDProp,
 			commandIDProp,
 			integer("waitMs", "Wait up to this many milliseconds for it to end; default 0, at most 600000.", intp(0), intp(maxWaitMs)),
+			integer("offset", "Read a stream from this byte, such as where an answer says it was cut.", intp(0), nil),
+			enum("stream", "With offset: stdout (default) or stderr.", streams),
+			integer("length", "With offset: read about this many bytes; default 65536, at most 1048576.", intp(1), intp(maxFile)),
 		}, "sandboxId", "commandId"),
 		Annotations: toolAnnotations{Title: "Get a command", ReadOnlyHint: boolp(true)},
 		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {
@@ -983,6 +1089,21 @@ var mcpTools = []mcpTool{
 			wait := int64(0)
 			if n := a.optInt("waitMs"); n != nil {
 				wait = *n
+			}
+			read := func() (toolResult, error) {
+				offset, length := int64(0), int64(readDefault)
+				if n := a.optInt("offset"); n != nil {
+					offset = *n
+				}
+				if n := a.optInt("length"); n != nil {
+					// Room for a whole character, so a next read always gets further.
+					length = max(*n, utf8.UTFMax)
+				}
+				return readOutput(ctx, t.client, sandbox, id, api.CommandStream(cmp.Or(Deref(a.optText("stream")), streams[0])), offset, length)
+			}
+			reads := a["offset"] != nil || a["stream"] != nil || a["length"] != nil
+			if reads && wait == 0 {
+				return read()
 			}
 			deadline := time.Now().Add(time.Duration(wait) * time.Millisecond)
 			if err := waitForEnd(ctx, t.client, sandbox, id, deadline); err != nil {
@@ -1005,6 +1126,9 @@ var mcpTools = []mcpTool{
 				if cmd, err = t.client.GetCommand(ctx, sandbox, id); err != nil {
 					return toolResult{}, err
 				}
+			}
+			if reads {
+				return read()
 			}
 			return commandResult(*cmd), nil
 		},

@@ -10,13 +10,13 @@ import (
 
 func TestMoveSendsWhatWasAsked(t *testing.T) {
 	moved := func(call) any {
-		return sandbox(map[string]any{"type": "microvm", "hostId": "hst_b", "hostName": "box-b"})
+		return sandbox(map[string]any{"type": "microvm", "hostId": "host_b", "hostName": "box-b"})
 	}
-	r := run(t, []string{"move", "sbx_test1", "--to", "hst_b"},
+	r := run(t, []string{"move", "sbx_test1", "--to", "host_b"},
 		opts{routes: routes{"POST /v1/sandboxes/sbx_test1/move": moved}})
 	eq(t, "exit", r.Code, 0)
 	got, _ := json.Marshal(r.Calls[0].Body)
-	eq(t, "body", string(got), `{"hostId":"hst_b","wait":true}`)
+	eq(t, "body", string(got), `{"hostId":"host_b","wait":true}`)
 	if r.Calls[0].Key == "" {
 		t.Error("no Idempotency-Key on move")
 	}
@@ -44,7 +44,7 @@ func TestMoveTakesAHostsName(t *testing.T) {
 	}
 	host := func(id, name string) any { return map[string]any{"id": id, "name": name} }
 	moved := func(call) any {
-		return sandbox(map[string]any{"type": "microvm", "hostId": "hst_b", "hostName": "box-b"})
+		return sandbox(map[string]any{"type": "microvm", "hostId": "host_b", "hostName": "box-b"})
 	}
 	forbidden := func(call) any { return kantelError(403, "forbidden", "Super-admins only") }
 	move := "POST /v1/sandboxes/sbx_test1/move"
@@ -52,50 +52,50 @@ func TestMoveTakesAHostsName(t *testing.T) {
 		return run(t, []string{"move", "sbx_test1", "--to", ref}, opts{routes: r})
 	}
 
-	r := to("box-b", routes{"GET /v1/hosts": named(host("hst_a", "box-a"), host("hst_b", "box-b")), "GET /v1/admin/hosts": forbidden, move: moved})
+	r := to("box-b", routes{"GET /v1/hosts": named(host("host_a", "box-a"), host("host_b", "box-b")), "GET /v1/admin/hosts": forbidden, move: moved})
 	eq(t, "exit", r.Code, 0)
 	last := r.Calls[len(r.Calls)-1]
-	eq(t, "the ID", last.Body["hostId"], any("hst_b"))
+	eq(t, "the ID", last.Body["hostId"], any("host_b"))
 
 	// A super-admin's: the deployment's own, where accounts have no hosts. One in both lists is one host.
 	off := func(call) any { return kantelError(501, "not_supported", "No account hosts") }
-	r = to("box-b", routes{"GET /v1/hosts": off, "GET /v1/admin/hosts": named(host("hst_b", "box-b")), move: moved})
+	r = to("box-b", routes{"GET /v1/hosts": off, "GET /v1/admin/hosts": named(host("host_b", "box-b")), move: moved})
 	eq(t, "admin exit", r.Code, 0)
-	r = to("box-b", routes{"GET /v1/hosts": named(host("hst_b", "box-b")), "GET /v1/admin/hosts": named(host("hst_b", "box-b")), move: moved})
+	r = to("box-b", routes{"GET /v1/hosts": named(host("host_b", "box-b")), "GET /v1/admin/hosts": named(host("host_b", "box-b")), move: moved})
 	eq(t, "in both", r.Code, 0)
 
-	r = to("hst_b", routes{move: moved})
+	r = to("host_b", routes{move: moved})
 	eq(t, "by ID exit", r.Code, 0)
 	eq(t, "by ID calls", len(r.Calls), 1)
 
 	// Neither moves anything.
-	r = to("box-z", routes{"GET /v1/hosts": named(host("hst_b", "box-b")), "GET /v1/admin/hosts": forbidden})
+	r = to("box-z", routes{"GET /v1/hosts": named(host("host_b", "box-b")), "GET /v1/admin/hosts": forbidden})
 	eq(t, "unknown exit", r.Code, 1)
 	contains(t, "unknown", r.Stderr, `there is no host called "box-z"`)
-	r = to("box", routes{"GET /v1/hosts": named(host("hst_b", "box"), host("hst_c", "box")), "GET /v1/admin/hosts": forbidden})
+	r = to("box", routes{"GET /v1/hosts": named(host("host_b", "box"), host("host_c", "box")), "GET /v1/admin/hosts": forbidden})
 	eq(t, "two exit", r.Code, 1)
-	contains(t, "two", r.Stderr, "2 hosts are called box: give one's ID (hst_b, hst_c)")
+	contains(t, "two", r.Stderr, "2 hosts are called box: give one's ID (host_b, host_c)")
 }
 
 // A move that kept its memory says so; one that restarted says why; a dry run lists each host's way and pause.
 func TestMoveSaysWhatBecameOfItsMemory(t *testing.T) {
 	kept := func(call) any {
-		return sandbox(map[string]any{"type": "microvm", "hostId": "hst_b", "hostName": "box-b", "moved": map[string]any{"at": 1, "keptMemory": true}})
+		return sandbox(map[string]any{"type": "microvm", "hostId": "host_b", "hostName": "box-b", "moved": map[string]any{"at": 1, "keptMemory": true}})
 	}
 	r := run(t, []string{"move", "sbx_test1"}, opts{routes: routes{"POST /v1/sandboxes/sbx_test1/move": kept}})
 	eq(t, "exit", r.Code, 0)
 	contains(t, "kept", r.Stdout, "Its memory moved with it")
 
 	restarted := func(call) any {
-		return sandbox(map[string]any{"type": "microvm", "hostId": "hst_b", "moved": map[string]any{"at": 1, "keptMemory": false, "restartReason": "The new host has another CPU than its host"}})
+		return sandbox(map[string]any{"type": "microvm", "hostId": "host_b", "moved": map[string]any{"at": 1, "keptMemory": false, "restartReason": "The new host has another CPU than its host"}})
 	}
 	r = run(t, []string{"move", "sbx_test1"}, opts{routes: routes{"POST /v1/sandboxes/sbx_test1/move": restarted}})
 	contains(t, "restarted", r.Stdout, "Its memory couldn't move: The new host has another CPU than its host.")
 
 	plan := func(call) any {
 		return map[string]any{"targets": []any{
-			map[string]any{"hostId": "hst_b", "keepsMemory": true, "pauseMs": 4300, "memoryBytes": 536870912, "bytesPerSecond": 125000000, "rateMeasured": false},
-			map[string]any{"hostId": "hst_c", "keepsMemory": false, "restartReason": "The new host has another CPU than its host"},
+			map[string]any{"hostId": "host_b", "keepsMemory": true, "pauseMs": 4300, "memoryBytes": 536870912, "bytesPerSecond": 125000000, "rateMeasured": false},
+			map[string]any{"hostId": "host_c", "keepsMemory": false, "restartReason": "The new host has another CPU than its host"},
 		}}
 	}
 	r = run(t, []string{"move", "sbx_test1", "--dry-run"}, opts{routes: routes{"GET /v1/sandboxes/sbx_test1/move": plan}})

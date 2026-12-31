@@ -116,7 +116,7 @@ A sandbox made from a snapshot with a clone of your repository in it, its depend
 ```sh
 id=$(kantel new --type microvm --from app-warm --json | jq -r .id)
 kantel sync "$id" --git --to /home/user/app
-kantel exec "$id" --timeout 0 -- 'cd app && pnpm test'
+kantel exec "$id" -- 'cd app && pnpm test'
 ```
 
 It finds the base in the `git.base` label above, or in a `.kantel-base-sha` file at the top of the clone, which beats the label, since it belongs to the checkout rather than the snapshot. Your working tree goes as it is, uncommitted changes and new files included, and the sandbox's `node_modules` and build caches stay. Sync fails, and says why, when the trees don't match afterwards. A 2.5 MiB patch of 467 files into a 21,000-file monorepo took about 2.5 seconds. See [Syncing a git checkout](/tools/cli/#syncing-a-git-checkout).
