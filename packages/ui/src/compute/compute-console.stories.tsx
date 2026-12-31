@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLoad } from "../primitives/load.ts";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
-import { ComputeConsole, type ComputePage, computePath } from "./compute-console.tsx";
+import { ComputeConsole } from "./compute-console.tsx";
 import type { ComputeSource, HostingMode } from "./compute-model.ts";
+import { type ComputePage, computePath } from "./compute-paths.ts";
 import { type ComputeFixtureOptions, createComputeFixtures, FIXTURE_NOW } from "./fixtures.ts";
 
 export default { title: "Compute/Console" } satisfies StoryDefault;

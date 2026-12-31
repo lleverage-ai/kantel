@@ -16,8 +16,10 @@ import { createStubBackend, STUB_HOST_ID } from "@kantel/compute/stub";
 import { KantelError } from "@kantel/contracts";
 import { type ComputeSource, FilesRefusedError, sandboxActions } from "@kantel/ui";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { apiCompute, SCREENS_NOT_SERVED, shapesOf } from "./api-source.ts";
+import { apiCompute } from "./api-source.ts";
 import { sandboxMeans } from "./live-usage.ts";
+import { shapesOf } from "./source/sandbox-records.ts";
+import { SCREENS_NOT_SERVED } from "./source/sandboxes.ts";
 
 const ORIGIN = "https://kantel.test";
 

@@ -1,9 +1,9 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { ComputeConsole } from "./compute-console.tsx";
 import {
 	COMPUTE_PAGES,
-	ComputeConsole,
 	computePath,
 	egressTabPath,
 	parseComputePath,
@@ -11,7 +11,7 @@ import {
 	routeTitle,
 	sandboxPath,
 	screenSearch,
-} from "./compute-console.tsx";
+} from "./compute-paths.ts";
 
 describe("a screen's page in a new tab", () => {
 	it("carries what this tab runs on and the address's theme, and nothing of the page's own", () => {

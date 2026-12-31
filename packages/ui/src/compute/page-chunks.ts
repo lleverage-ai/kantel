@@ -3,7 +3,7 @@
 // browser is idle after first paint, while keeping the current page on screen until the next one is ready.
 
 import { trackSpeculativeLoad } from "../primitives/stale-build.ts";
-import type { ComputePage, ComputeRoute } from "./compute-console.tsx";
+import { type ComputePage, type ComputeRoute, parseComputePath } from "./compute-paths.ts";
 
 export type ChunkModules = {
 	readonly sandboxes: typeof import("./sandboxes-page.tsx");
@@ -122,6 +122,12 @@ export function createChunkRegistry(loaders: ChunkLoaders = DEFAULT_LOADERS): Ch
 
 /** The console's shared chunk cache. */
 export const computeChunks: ChunkRegistry = createChunkRegistry();
+
+/** Preloads the page chunk for `pathname` under `base` (called at startup and on link hover, focus or touch). */
+export function preloadComputePath(pathname: string, base = "/compute"): void {
+	const route = parseComputePath(pathname, base) ?? { page: "sandboxes" as const };
+	computeChunks.preload(chunkKeyForRoute(route.page, route));
+}
 
 type IdleCallbackHandle = number;
 type WindowWithIdle = typeof globalThis & {

@@ -22,8 +22,8 @@ const avatarTrigger =
 
 export interface UserMenuProps {
 	/** Your name; undefined while it loads. */
-	readonly name?: string;
-	readonly email?: string;
+	readonly name?: string | undefined;
+	readonly email?: string | undefined;
 	/** Who is signed in couldn't be read (the console can't reach Kantel): say so, rather than look still loading. */
 	readonly unavailable?: boolean;
 	/** The avatar alone, for a phone's top bar. */
@@ -35,9 +35,9 @@ export interface UserMenuProps {
 	/** Where Kantel's docs are: they open in a new tab. Default kantel.dev's. */
 	readonly docsHref?: string;
 	/** Ends your session, when you can end it yourself. */
-	readonly onSignOut?: () => void;
+	readonly onSignOut?: (() => void) | undefined;
 	/** A theme was chosen and applied: the app keeps it for you. */
-	readonly onThemeChoose?: (preference: ThemePreference) => void;
+	readonly onThemeChoose?: ((preference: ThemePreference) => void) | undefined;
 	/** Open on mount, for a story. */
 	readonly defaultOpen?: boolean;
 }

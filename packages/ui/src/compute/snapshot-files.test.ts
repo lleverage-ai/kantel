@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { filesAtOf, filesSearch, searchWithoutFiles } from "./compute-console.tsx";
 import { type FilePart, type FileRange, FilesRefusedError, type SnapshotEntry } from "./compute-model.ts";
+import { filesAtOf, filesSearch } from "./compute-paths.ts";
 import { createComputeFixtures, SAVED, SCRATCH, samplePart } from "./fixtures.ts";
 import {
 	binaryByName,
@@ -47,7 +47,7 @@ describe("the file browser", () => {
 		expect(filesSearch("?path=/etc&file=x", {})).toBe("");
 		expect(filesSearch("", { path: "" })).toBe("?path=/");
 		expect(filesSearch("", { path: "home" }, "ssn_1")).toBe("?snapshot=ssn_1&path=/home");
-		expect(searchWithoutFiles("?snapshot=ssn_1&path=/home&hosting=1")).toBe("?hosting=1");
+		expect(filesSearch("?snapshot=ssn_1&path=/home&hosting=1", {})).toBe("?hosting=1");
 		// Read back: a name with spaces and an ampersand survives; a file with a slash in it is no file.
 		const odd = filesSearch("", { path: "home/my files", file: "a & b.txt" });
 		expect(filesAtOf(odd)).toEqual({ path: "home/my files", file: "a & b.txt" });

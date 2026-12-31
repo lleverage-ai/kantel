@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { computePath, parseComputePath, pathAfterAccountSwitch } from "./compute-console.tsx";
 import { startingSnapshot, type Template } from "./compute-model.ts";
+import { computePath, parseComputePath, pathAfterAccountSwitch } from "./compute-paths.ts";
 import { createComputeFixtures, FIXTURE_NOW, LLEVERAGE } from "./fixtures.ts";
 import {
 	DEFAULT_TEMPLATE_BASE,

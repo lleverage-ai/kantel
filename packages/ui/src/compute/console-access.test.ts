@@ -1,0 +1,55 @@
+import { describe, expect, it } from "vitest";
+import type { ComputeAccount, ComputeSource, ComputeViewer, HostsSource } from "./compute-model.ts";
+import { COMPUTE_PAGES } from "./compute-paths.ts";
+import { consoleAccess, openPage } from "./console-access.ts";
+import { areaOf } from "./console-nav.tsx";
+
+const person: ComputeViewer = { id: "usr_1", name: "Ada", email: "ada@example.com", superAdmin: false };
+const account = { id: "acc_1", name: "Acme", kind: "organisation", role: "owner" } as ComputeAccount;
+const hosts = { publicUrl: {} } as HostsSource;
+/** A deployment with everything on, and one with none of what is optional. */
+const everything = {
+	hosting: "hosted",
+	billing: {},
+	mounts: {},
+	stickyDisks: {},
+	runners: {},
+	templates: {},
+	devices: {},
+	images: {},
+} as ComputeSource;
+const plain = { hosting: "self-hosted" } as ComputeSource;
+
+const opened = (source: ComputeSource, me: ComputeViewer | undefined, of?: ComputeAccount, hosts?: HostsSource) => {
+	const access = consoleAccess(source, me, of, hosts);
+	return COMPUTE_PAGES.filter((page) => openPage(page, source, me, of, access) === page);
+};
+
+describe("which pages open", () => {
+	it("opens Admin's pages for a super-admin, in Admin", () => {
+		const me = { ...person, superAdmin: true };
+		expect(opened(everything, me, account, hosts)).toEqual(COMPUTE_PAGES);
+		const access = consoleAccess(everything, me, account, hosts);
+		expect(COMPUTE_PAGES.filter((page) => areaOf(page, access) === "admin")).toEqual(["hosts", "install", "images"]);
+	});
+
+	it("opens an account's own hosts as one of its settings, and neither Install nor Images", () => {
+		const pages = opened(everything, person, account, hosts);
+		expect(pages).toContain("hosts");
+		expect(pages).not.toContain("install");
+		expect(pages).not.toContain("images");
+		expect(areaOf("hosts", consoleAccess(everything, person, account, hosts))).toBe("settings");
+	});
+
+	it("goes to Sandboxes for what the deployment or the person's role hasn't", () => {
+		const optional = ["billing", "device", "disks", "hosts", "images", "install", "mounts", "runners", "templates"];
+		const open = opened(plain, person, account);
+		expect(COMPUTE_PAGES.filter((page) => !open.includes(page)).sort()).toEqual(optional);
+		expect(opened(everything, person, { ...account, role: "member" })).not.toContain("runners");
+	});
+
+	it("keeps a page that turns on who they are, or on their account, until that is read", () => {
+		const open = opened(everything, undefined);
+		for (const page of ["hosts", "install", "images", "runners"]) expect(open).toContain(page);
+	});
+});

@@ -37,6 +37,7 @@ import {
 	stopChoices,
 	useSandboxMenu,
 } from "./sandbox-actions.tsx";
+import { filesShown } from "./sandbox-files.tsx";
 import {
 	creatorFilters,
 	creatorText,
@@ -52,8 +53,9 @@ import {
 	TYPE_FILTERS,
 } from "./sandbox-filters.ts";
 import { sandboxTimeline } from "./sandbox-logs.tsx";
-import { filesShown, type SandboxTab, sandboxViewShown } from "./sandbox-page.tsx";
+import type { SandboxTab } from "./sandbox-page.tsx";
 import { filtersOffered } from "./sandbox-toolbar.tsx";
+import { sandboxViewShown } from "./sandbox-view.ts";
 import {
 	countdownText,
 	failureOf,
