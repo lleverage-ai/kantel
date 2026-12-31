@@ -6,7 +6,14 @@
 import type { computeSchema, DeepReadonly } from "@kantel/api";
 import { KantelError, MOUNTS_OFF, type PlacementReason, placementError, placementReasonOf } from "@kantel/contracts";
 import { type Acting, type Principal, requireScope } from "./auth.ts";
-import type { BackendCapabilities, BackendHost, BackendShape, SandboxBackend, SandboxSpec } from "./backend.ts";
+import {
+	type BackendCapabilities,
+	type BackendHost,
+	type BackendShape,
+	LIVE_FORKS_FEATURE,
+	type SandboxBackend,
+	type SandboxSpec,
+} from "./backend.ts";
 import type { Egress } from "./egress.ts";
 import { newPlaceholder, normaliseGrants, refuseReserved } from "./environment-forms.ts";
 import { composeEnv } from "./environment-resolution.ts";
@@ -44,6 +51,9 @@ import type {
 import { DEFAULT_TEMPLATE_RESOURCES, type TemplateService } from "./templates.ts";
 import { UPGRADE_IN_POOL } from "./upgrades.ts";
 import { notFound } from "./util.ts";
+
+/** How many of a call's forks are made at once, at most. */
+const FORKS_AT_ONCE = 8;
 
 /** The calls' bodies, as their routes give them. */
 export type CreateBody = DeepReadonly<computeSchema.CreateSandboxBody>;
@@ -123,6 +133,8 @@ export interface ForkPlan {
 	/** The sandbox forked, as it is now. */
 	readonly source: StoredSandbox;
 	readonly count: number;
+	/** How many of them are made at once. */
+	readonly atOnce: number;
 	/** The snapshot they are made from; none, forked live. */
 	readonly snapshot: StoredSnapshot | undefined;
 	readonly ref: string | undefined;
@@ -645,6 +657,23 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 		return sandboxMachine({ copies, on }, asked, []);
 	}
 
+	/**
+	 * How many of a source's forks are made at once. Forked live, each has a snapshot of its own taken of the source, one
+	 * after another, and a host may drop one still in use as it takes the next: in turn, unless it says it doesn't (a
+	 * microVM's), or its backend has no such hosts (the stub).
+	 */
+	async function forksAtOnce(
+		source: StoredSandbox,
+		snapshot: StoredSnapshot | undefined,
+		count: number,
+	): Promise<number> {
+		if (snapshot !== undefined || count === 1) return FORKS_AT_ONCE;
+		const { hosts } = await backend.capabilities();
+		const features = hosts.find((host) => host.id === source.hostId)?.features;
+		const beside = source.type === "microvm" && features?.includes(LIVE_FORKS_FEATURE) === true;
+		return features === undefined || beside ? FORKS_AT_ONCE : 1;
+	}
+
 	async function planFork(principal: Principal, sandboxId: string, body: ForkBody): Promise<ForkPlan> {
 		const source = await settledFor(principal, sandboxId);
 		const count = body.count ?? 1;
@@ -677,6 +706,7 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 			account,
 			source,
 			count,
+			atOnce: await forksAtOnce(source, snapshot, count),
 			snapshot,
 			ref,
 			type,

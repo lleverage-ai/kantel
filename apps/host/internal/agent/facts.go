@@ -60,6 +60,10 @@ func (h *Host) features() []string {
 	if _, ok := h.tiers[microvm.Tier]; ok {
 		features = append(features, proto.FeatureGuestHealth, proto.FeatureExitStamps, proto.FeatureStartMemoryDropped)
 	}
+	// Snapshots kept are pruned, each fork's by the next one's, so then one at a time.
+	if _, ok := h.tiers[microvm.Tier]; ok && !h.cfg.KeepForkSnapshots {
+		features = append(features, proto.FeatureLiveForks)
+	}
 	if anyTier[GuestReporter](h) {
 		features = append(features, proto.FeatureGuestFeatures)
 	}

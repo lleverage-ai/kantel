@@ -536,6 +536,12 @@ export const HOST_FEATURES = {
 	 * bytes are sent as they come.
 	 */
 	portAcks: "port-acks",
+	/**
+	 * Several `sandbox.fork` of one running microVM may be under way at once: the host takes each one's snapshot in turn,
+	 * and none drops another's. Without it (a host from before it said, or one that keeps live forks' snapshots,
+	 * `keepForkSnapshots`), which may take the memory of all but the newest, Kantel asks for one at a time.
+	 */
+	liveForks: "live-forks",
 } as const;
 
 /** A moved sandbox's parts (`HOST_FEATURES.sandboxMove`), in its manifest's order: its disk and its two sticky drives. */
