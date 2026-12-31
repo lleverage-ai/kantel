@@ -487,7 +487,9 @@ describe("the compute API on kantel-host hosts", () => {
 		expect(await tickets.verify(ticketOf(watch.url), Date.now())).toMatchObject({ port: 6080, desktop: "view" });
 		expect(await createTunnelTickets(createMemoryRelayStore()).verify(ticket, Date.now())).toBeUndefined();
 		expect(await tickets.verify(ticket, Date.now() + 6 * 60_000)).toBeUndefined();
-		expect(await tickets.verify(`${ticket.slice(0, -2)}xx`, Date.now())).toBeUndefined();
+		expect(
+			await tickets.verify(`${ticket.slice(0, -2)}${ticket.endsWith("AA") ? "BB" : "AA"}`, Date.now()),
+		).toBeUndefined();
 
 		const browser = await root.openBrowser(sandbox.id, {});
 		expect(browser.cdpUrl).toMatch(new RegExp(`^${prefix}[^/]+/devtools/browser/abc-123$`));
