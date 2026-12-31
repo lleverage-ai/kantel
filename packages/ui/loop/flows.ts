@@ -630,17 +630,40 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
-		name: "a command whose host couldn't be told says so, and can be stopped again",
+		name: "a command whose host couldn't be told says so, in Logs opened again too, until it is",
 		story: "compute--sandbox-logs--stop-undelivered",
 		run: async (page) => {
 			const stop = page.getByRole("button", { name: "Stop npm run dev" });
+			const notice = page.getByRole("status").filter({ hasText: "may still be running" });
+			const row = page.locator("[data-log=cmd_6]");
+			const again = page.getByRole("button", { name: "Open Logs again" });
 			await stop.click();
-			const notice = page.getByRole("alert");
-			await notice.getByText("may still be running").waitFor();
-			await page.locator("[data-log=cmd_6]").getByText("Killed").waitFor();
+			await notice.waitFor();
+			await row.getByText("Killed").waitFor();
+			await again.click();
+			await notice.waitFor();
 			await stop.click();
 			await stop.waitFor({ state: "detached" });
-			is("notices", await notice.count(), 0);
+			is("notices once it is told", await notice.count(), 0);
+			await again.click();
+			await row.getByText("Killed").waitFor();
+			is("Stops once Logs is opened again", await stop.count(), 0);
+			is("notices once Logs is opened again", await notice.count(), 0);
+		},
+	},
+	{
+		name: "a stopped command's last output is read though Follow saw it end first",
+		story: "compute--sandbox-logs--stop-seen-first",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			const row = page.locator("[data-log=cmd_6]");
+			await row.getByRole("button", { name: "Stop npm run dev" }).click();
+			await page.clock.runFor(6_000);
+			await row.getByText("Killed").waitFor();
+			await page.clock.runFor(4_000);
+			await page.getByRole("status").filter({ hasText: "npm run dev has ended" }).waitFor();
+			await row.getByRole("button", { name: "npm run dev", exact: true }).click();
+			await page.getByRole("region", { name: "stdout" }).getByText("its last words").waitFor();
 		},
 	},
 	{

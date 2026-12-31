@@ -240,6 +240,19 @@ describe("a sandbox's commands brought up to date", () => {
 		expect(withRead(new Map([["e", command("e", 5, "running")]]), [later]).get("e")).toEqual(later);
 	});
 
+	it("asks again for one that was killed and may still run, and has from it only whether it does", () => {
+		const may = { ...command("k", 5, "killed"), mayBeRunning: true as const, stdout: "to the end" };
+		expect(newerThan([may, command("c", 5, "exited")])).toEqual({ since: 5, also: ["k"], except: ["c"] });
+		const told = { ...command("k", 5, "killed"), stdout: "older" };
+		const kept = { ...told, stdout: "to the end" };
+		// Its follower's output stays, whichever of the two had it.
+		expect(withRead(new Map([["k", may]]), [told]).get("k")).toEqual(kept);
+		expect(broughtUpToDate([may], new Map([["k", told]]))).toEqual([kept]);
+		// An answer from before it was told, or stopped, takes nothing back.
+		expect(withRead(new Map([["k", kept]]), [may]).get("k")).toEqual(kept);
+		expect(withRead(new Map([["k", may]]), [command("k", 5, "running")]).get("k")).toEqual(may);
+	});
+
 	it("shows none running in a sandbox that was lost, however long ago it was read, and leaves how the rest ended", () => {
 		const read = [command("a", 2, "running"), command("b", 1, "exited")];
 		expect(endedByLoss(read)).toEqual([{ ...read[0], state: "killed" }, read[1]]);

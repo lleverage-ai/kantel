@@ -1,6 +1,8 @@
 import { useState } from "react";
+import { Button } from "../primitives/button.tsx";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
 import type {
+	CommandEnd,
 	CommandOutputSource,
 	Sandbox,
 	SandboxCommand,
@@ -69,22 +71,66 @@ export const Stopping: Story = () => (
 	<Scenario change={(source) => ({ ...source, stopCommand: () => new Promise<never>(() => {}) })} />
 );
 
-/** Press Stop: it is recorded as killed, but its host couldn't be told. Pressed again, it is. */
-export const StopUndelivered: Story = () => (
+/** The running one as `end` has it, from the moment there is one. */
+const endedAs =
+	(history: SandboxesSource["history"], end: () => Partial<SandboxCommand> | undefined): SandboxesSource["history"] =>
+	async (...call) => {
+		const read = await history(...call);
+		return { ...read, items: read.items.map((item) => (item.id === "cmd_6" ? { ...item, ...end() } : item)) };
+	};
+
+/**
+ * Press Stop: it is recorded as killed, but its host couldn't be told. Logs says so when it is opened again too, until
+ * it is stopped again, though what it printed keeps the first failure.
+ */
+export const StopUndelivered: Story = () => {
+	const [opened, setOpened] = useState(1);
+	const [change] = useState(() => {
+		let asked = 0;
+		const end = (): CommandEnd => ({
+			...{ state: "killed", exitCode: 137, durationMs: 120_000 },
+			...(asked > 1 ? {} : { mayBeRunning: true }),
+		});
+		const stderr = "Kantel marked this command killed but couldn't stop it, so it may still be running: no answer\n";
+		return (source: SandboxesSource): SandboxesSource => ({
+			...source,
+			history: endedAs(source.history, () => (asked === 0 ? undefined : { ...end(), stderr })),
+			stopCommand: async () => {
+				asked += 1;
+				return end();
+			},
+		});
+	});
+	return (
+		<div className="flex flex-col items-start gap-3">
+			<Button onClick={() => setOpened((count) => count + 1)}>Open Logs again</Button>
+			<div className="w-full">
+				<Scenario key={opened} change={change} />
+			</div>
+		</div>
+	);
+};
+
+/** Press Stop: Follow reads how it ended before Stop is answered, and what it printed last is read all the same. */
+export const StopSeenFirst: Story = () => (
 	<Scenario
 		change={(source) => {
-			let asked = 0;
+			let asked = false;
+			const end = { state: "killed", exitCode: 137, durationMs: 120_000 } as const;
 			return {
 				...source,
+				history: endedAs(source.history, () => (asked ? end : undefined)),
 				stopCommand: async () => {
-					asked += 1;
-					const end = { state: "killed", exitCode: 137, durationMs: 120_000 } as const;
-					if (asked > 1) return { end };
-					return {
-						end,
-						unstopped:
-							"Kantel marked this command killed but couldn't stop it, so it may still be running: the host disconnected; kill it again to retry",
-					};
+					asked = true;
+					await new Promise((resolve) => setTimeout(resolve, 8_000));
+					return end;
+				},
+				commandOutput: {
+					...source.commandOutput,
+					read: async (_id, _commandId, stream) => {
+						const bytes = new TextEncoder().encode(stream === "stdout" ? "ready\nits last words\n" : "");
+						return { bytes, offset: 0, size: bytes.length, truncated: false };
+					},
 				},
 			};
 		}}

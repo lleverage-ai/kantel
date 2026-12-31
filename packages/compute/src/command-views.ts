@@ -4,9 +4,28 @@ import type { Principal } from "./auth.ts";
 import type { CommandHead, ListedCommand } from "./command-output.ts";
 import type { Makers } from "./makers.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
-import type { StoredCommand } from "./store.ts";
+import type { StoredCommand, StoredSandbox } from "./store.ts";
 
 type MemberRole = computeSchema.MemberRole;
+
+/** What of a command's sandbox says whether a kill that hasn't reached it still matters. */
+export type KilledIn = Pick<StoredSandbox, "state" | "stoppedAt" | "memoryDropped">;
+
+/**
+ * Whether a killed command may still run: its kill hasn't reached its backend, and what it ran in hasn't gone since. A
+ * stop and a pause both move `stoppedAt` on (`startedAt` moves for a stop that failed too, whose machine runs on); after
+ * a pause the kill is tried again as it resumes, which `killFailedAt` says if that failed.
+ */
+export function mayBeRunning(command: CommandHead, { state, stoppedAt = 0, memoryDropped }: KilledIn): boolean {
+	return (
+		command.state === "killed" &&
+		command.killPending === true &&
+		state !== "stopped" &&
+		state !== "lost" &&
+		(command.memoryGeneration ?? 0) >= (memoryDropped?.generation ?? 0) &&
+		stoppedAt <= Math.max(command.endedAt ?? 0, command.killFailedAt ?? 0)
+	);
+}
 
 export interface CommandViewsOptions {
 	readonly access: Pick<SandboxAccess, "mayUse">;
@@ -17,10 +36,16 @@ export interface CommandViews {
 	/** It without its output. */
 	statusView(
 		command: CommandHead,
+		sandbox: KilledIn,
 		principal: Principal,
 		role: MemberRole,
 	): Omit<computeSchema.Command, "stdout" | "stderr" | "truncated" | "outputCut">;
-	commandView(command: StoredCommand | ListedCommand, principal: Principal, role: MemberRole): computeSchema.Command;
+	commandView(
+		command: StoredCommand | ListedCommand,
+		sandbox: KilledIn,
+		principal: Principal,
+		role: MemberRole,
+	): computeSchema.Command;
 }
 
 export function createCommandViews(options: CommandViewsOptions): CommandViews {
@@ -38,6 +63,7 @@ export function createCommandViews(options: CommandViewsOptions): CommandViews {
 
 	const statusView = (
 		command: CommandHead,
+		sandbox: KilledIn,
 		principal: Principal,
 		role: MemberRole,
 	): Omit<computeSchema.Command, "stdout" | "stderr" | "truncated" | "outputCut"> => ({
@@ -47,6 +73,7 @@ export function createCommandViews(options: CommandViewsOptions): CommandViews {
 		cwd: command.cwd,
 		state: command.state,
 		exitCode: command.exitCode,
+		...(mayBeRunning(command, sandbox) ? { mayBeRunning: true as const } : {}),
 		startedAt: command.startedAt,
 		endedAt: command.endedAt,
 		durationMs: command.durationMs,
@@ -61,10 +88,11 @@ export function createCommandViews(options: CommandViewsOptions): CommandViews {
 
 	const commandView = (
 		command: StoredCommand | ListedCommand,
+		sandbox: KilledIn,
 		principal: Principal,
 		role: MemberRole,
 	): computeSchema.Command => ({
-		...statusView(command, principal, role),
+		...statusView(command, sandbox, principal, role),
 		stdout: command.stdout,
 		stderr: command.stderr,
 		truncated: command.truncated,

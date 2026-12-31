@@ -124,8 +124,8 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 		const written = await store.commands.update(command.id, (latest) => {
 			if (latest.state !== "killed" || latest.killPending !== true) return undefined;
 			const next = note === undefined || latest.stderr.includes(note) ? latest : { ...latest, ...noted(latest, note) };
-			if (!final) return { ...next, killPending: true };
-			const { killPending: _, ...done } = next;
+			if (!final) return { ...next, killPending: true, killFailedAt: now() };
+			const { killPending: _, killFailedAt: __, ...done } = next;
 			return done;
 		});
 		return written ?? (await store.commands.get(command.id)) ?? command;

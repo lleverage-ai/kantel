@@ -3106,13 +3106,12 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 					return { items };
 				}),
 			commandOutput: sampleCommandOutput(),
+			// Only one that runs is ever stopped.
 			stopCommand: (_id, commandId) =>
 				gate(() => {
-					const command = COMMANDS.find((each) => each.id === commandId);
-					if (command === undefined) throw new Error("No such command");
 					const end = stopped.get(commandId) ?? { state: "killed", exitCode: 137, durationMs: 2 * MINUTE };
-					if (command.state === "running") stopped.set(commandId, end);
-					return { end: command.state === "running" ? end : command };
+					stopped.set(commandId, end);
+					return end;
 				}),
 			get: (id) => gate(() => find(sandboxes, id, "sandbox")),
 			environments: {

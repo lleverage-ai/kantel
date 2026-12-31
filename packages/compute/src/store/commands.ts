@@ -10,6 +10,8 @@ export type StoredCommand = computeSchema.Command & {
 	readonly detached?: boolean;
 	/** Killed, and its kill not yet taken by its backend: a later kill sends it again. */
 	readonly killPending?: boolean;
+	/** When its kill last failed to reach its backend: a sandbox stopped since has no process of it (`mayBeRunning`). */
+	readonly killFailedAt?: number;
 	/**
 	 * Its sandbox's `memoryDropped.generation` (absent: 0) as it started: the memory it runs in. One still running once
 	 * its sandbox's generation is past it ran in a memory let go, and is killed, saying why, never taken as lost.

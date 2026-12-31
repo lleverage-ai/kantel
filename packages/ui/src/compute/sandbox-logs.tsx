@@ -183,6 +183,20 @@ const failed = (entry: LogEntry): boolean =>
 	entry.kind === "command" &&
 	(entry.command.state === "timed_out" || (entry.command.state === "exited" && (entry.command.exitCode ?? 0) !== 0));
 
+/** Whether how it ended is as it will stay: not while it runs, nor while it was killed and may. */
+const settled = ({ state, mayBeRunning }: SandboxCommand): boolean => state !== "running" && mayBeRunning !== true;
+
+/**
+ * A command as it was read, and as another read has it, which may be an older one: an end stands, and only whether it
+ * may still run moves on, with the output there was, which may be a follower's to the end.
+ */
+function laterOf(was: SandboxCommand, now: SandboxCommand): SandboxCommand {
+	if (was.state === "running") return now;
+	if (settled(was) || now.state === "running") return was;
+	const { stdout, stderr, outputCut } = was;
+	return { ...now, stdout, stderr, outputCut };
+}
+
 /** Commands as first read, with what was read of them since, and those started since. An end, once seen, stands. */
 export function broughtUpToDate(
 	read: readonly SandboxCommand[],
@@ -191,7 +205,10 @@ export function broughtUpToDate(
 	const known = new Set(read.map(({ id }) => id));
 	return [
 		...[...since.values()].filter(({ id }) => !known.has(id)),
-		...read.map((command) => (command.state === "running" ? (since.get(command.id) ?? command) : command)),
+		...read.map((command) => {
+			const later = since.get(command.id);
+			return later === undefined ? command : laterOf(command, later);
+		}),
 	];
 }
 
@@ -202,7 +219,8 @@ export function withRead(
 ): ReadonlyMap<string, SandboxCommand> {
 	const next = new Map(since);
 	for (const item of items) {
-		if ((next.get(item.id)?.state ?? "running") === "running") next.set(item.id, item);
+		const was = next.get(item.id);
+		next.set(item.id, was === undefined ? item : laterOf(was, item));
 	}
 	return next;
 }
@@ -214,7 +232,7 @@ export const readAfter = (
 ): ReadonlyMap<string, SandboxCommand> => new Map([...since].filter(([id, command]) => old.get(id) !== command));
 
 /**
- * What to ask for to bring `commands` up to date: those started since the newest, and those last seen running. Another
+ * What to ask for to bring `commands` up to date: those started since the newest, and those that ran, or may. Another
  * may have started in the same millisecond as the newest, so that time is asked for again, but for those of it that have
  * ended: with nothing new there is then nothing to send.
  */
@@ -224,9 +242,9 @@ export function newerThan(commands: readonly SandboxCommand[]) {
 	const ids = (of: (command: SandboxCommand) => boolean) => commands.filter(of).map(({ id }) => id);
 	return {
 		since,
-		also: ids(({ state }) => state === "running"),
+		also: ids((command) => !settled(command)),
 		// As many as are asked for at once: any past them are only read again.
-		except: ids(({ state, startedAt }) => state !== "running" && startedAt === since).slice(0, SETTLED_AT_ONCE),
+		except: ids((command) => settled(command) && command.startedAt === since).slice(0, SETTLED_AT_ONCE),
 	};
 }
 
@@ -344,31 +362,23 @@ const took = (command: SandboxCommand, now: number) =>
 		duration(command.durationMs)
 	);
 
-/** Stops one running command: its row says how it ended, and takes the focus this had. */
-function StopCommand({ command, onStop }: { command: SandboxCommand; onStop: () => Promise<void> }) {
-	const [busy, setBusy] = useState(false);
+/** Stops one command: its row says how it ended, and takes the focus this had. */
+function StopCommand({ command, busy, onStop }: { command: SandboxCommand; busy: boolean; onStop: () => void }) {
 	const box = useRef<HTMLSpanElement>(null);
 	// However it ends, by this or by itself, there is nothing left here to press.
 	useLayoutEffect(() => {
 		const button = box.current?.querySelector("button") ?? null;
 		const row = box.current?.closest("[data-log]");
 		return () => {
-			if (button !== null && document.activeElement === button)
+			if (button !== null && document.activeElement === button) {
 				row?.querySelector<HTMLElement>("button[aria-expanded]")?.focus();
+			}
 		};
 	}, []);
 	return (
 		// No height of its own: a row that lost some as its command ended would move the rows someone is reading.
 		<span ref={box} className="flex h-0 flex-none items-center">
-			<Button
-				size="xs"
-				aria-label={`Stop ${command.command}`}
-				busy={busy}
-				onClick={() => {
-					setBusy(true);
-					void onStop().finally(() => setBusy(false));
-				}}
-			>
+			<Button size="xs" aria-label={`Stop ${command.command}`} busy={busy} onClick={onStop}>
 				Stop
 			</Button>
 		</span>
@@ -532,39 +542,41 @@ export function SandboxLogs({
 			sandboxId={sandbox.id}
 			command={command}
 			live={followed.some(({ id }) => id === command.id)}
+			stops={stops.get(command.id) ?? 0}
 			onScreen={shown}
 			onEnded={(ended) => take([ended])}
 		/>
 	);
+	const canStop = source.stopCommand !== undefined && sandbox.state === "running";
 	const [notice, setNotice] = useState<SandboxNotice>();
 	const [said, setSaid] = useState("");
-	// Recorded as killed, but their host couldn't be told: they may be stopped again.
-	const [unstopped, setUnstopped] = useState<ReadonlySet<string>>(new Set());
-	const stop = async (command: SandboxCommand) => {
+	/** Those being stopped here, and how many times each has been. */
+	const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
+	const [stops, setStops] = useState<ReadonlyMap<string, number>>(new Map());
+	const stop = async ({ mayBeRunning: _, ...command }: SandboxCommand) => {
 		setNotice(undefined);
+		setStopping((current) => new Set(current).add(command.id));
 		try {
-			const answer = await source.stopCommand?.(sandbox.id, command.id);
-			if (answer === undefined) return;
-			// What it printed to the end is to be read: this has only what was last seen of it.
-			if (answer.end.state !== "running") take([{ ...command, ...answer.end, outputCut: true }]);
-			setUnstopped((current) => {
-				const next = new Set(current);
-				if (answer.unstopped === undefined) next.delete(command.id);
-				else next.add(command.id);
-				return next;
-			});
-			if (answer.unstopped === undefined) setSaid(`${command.command} has ended`);
-			else setNotice({ level: "error", text: answer.unstopped });
+			const end = await source.stopCommand?.(sandbox.id, command.id);
+			if (end === undefined || end.state === "running") return;
+			take([{ ...command, ...end }]);
+			// Whoever saw its end first, Follow or this, what it printed up to it is still to be read.
+			setStops((current) => new Map(current).set(command.id, (current.get(command.id) ?? 0) + 1));
+			if (end.mayBeRunning !== true) setSaid(`${command.command} has ended`);
 		} catch (caught) {
 			setNotice({ level: "error", text: messageOf(caught, `Kantel couldn't stop ${command.command}. Try again.`) });
+		} finally {
+			setStopping((current) => new Set([...current].filter((id) => id !== command.id)));
 		}
 	};
 	const stopOf = (command: SandboxCommand) =>
-		source.stopCommand !== undefined &&
-		sandbox.state === "running" &&
-		(command.state === "running" || unstopped.has(command.id)) ? (
-			<StopCommand command={command} onStop={() => stop(command)} />
+		canStop && !settled(command) ? (
+			<StopCommand command={command} busy={stopping.has(command.id)} onStop={() => void stop(command)} />
 		) : null;
+	// Not while it is being told: until its host answers, it is always so.
+	const untold = canStop
+		? (commands ?? []).filter(({ id, mayBeRunning }) => mayBeRunning === true && !stopping.has(id)).length
+		: 0;
 	const detailId = (id: string) => `${details}-${id}`;
 
 	return (
@@ -574,6 +586,13 @@ export function SandboxLogs({
 				<Switch label="Follow" checked={following} onChange={setFollow} disabled={sandbox.state !== "running"} />
 			</div>
 			{notice === undefined ? null : <ActionNotice notice={notice} onDismiss={() => setNotice(undefined)} />}
+			{untold === 0 ? null : (
+				<Notice level="warning">
+					{untold === 1
+						? "A stopped command may still be running: its host couldn't be told. Press Stop to try again."
+						: `${untold} stopped commands may still be running: their host couldn't be told. Press Stop on each to try again.`}
+				</Notice>
+			)}
 			<p role="status" className="kt-sr-only">
 				{said}
 			</p>

@@ -69,6 +69,7 @@ export interface SandboxCommand {
 	readonly state: CommandEnd["state"];
 	readonly durationMs?: number;
 	readonly exitCode?: number;
+	readonly mayBeRunning?: CommandEnd["mayBeRunning"];
 	/** Who or what ran it: a person, an API key's name. Empty where Kantel doesn't say. */
 	readonly by: string;
 	/** The end of what it printed: a few kilobytes of each stream, or all of it. */
@@ -85,6 +86,8 @@ export interface CommandEnd {
 	readonly state: "running" | "exited" | "killed" | "timed_out";
 	readonly durationMs?: number;
 	readonly exitCode?: number;
+	/** Killed, but its host hasn't been told, so it may still run: stopped again, it is told again. */
+	readonly mayBeRunning?: true;
 }
 
 /** Bytes of a stream from `offset`, how many there are of it now, and whether it went on past what Kantel keeps. */
@@ -287,11 +290,10 @@ export interface SandboxesSource {
 	events(id: string, accountId: string): Promise<HistoryPage<SandboxEvent>>;
 	readonly commandOutput: CommandOutputSource;
 	/**
-	 * Ends a running command and what it started; one that has ended answers how it did. `unstopped`: it is recorded as
-	 * killed, but its host couldn't be told, and why, so it may still be running: asked again, it is told again. Absent:
-	 * the console offers no Stop.
+	 * Ends a running command and what it started, or tells its host again (`mayBeRunning`); one that has ended answers how
+	 * it did. Absent: the console offers no Stop.
 	 */
-	stopCommand?(id: string, commandId: string): Promise<{ readonly end: CommandEnd; readonly unstopped?: string }>;
+	stopCommand?(id: string, commandId: string): Promise<CommandEnd>;
 	/** One sandbox, for its page. */
 	get(id: string): Promise<Sandbox>;
 	/** Its environments, with what each loses to a later one, and attaching and detaching them. Absent: none offered. */

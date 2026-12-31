@@ -331,6 +331,7 @@ export const endOf = (command: CommandStatus): CommandEnd => ({
 	state: command.state,
 	...(command.durationMs === undefined ? {} : { durationMs: command.durationMs }),
 	...(command.exitCode === undefined ? {} : { exitCode: command.exitCode }),
+	...(command.mayBeRunning === undefined ? {} : { mayBeRunning: command.mayBeRunning }),
 });
 
 export function commandOf(command: Command): UiCommand {

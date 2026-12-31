@@ -24,13 +24,15 @@ export interface CommandOutputProps {
 	readonly command: SandboxCommand;
 	/** Follow it while it runs; else its last page is read, and again as its list says it printed more. */
 	readonly live: boolean;
+	/** Moves on each time it is stopped here: what it printed to the end is read then, whatever its list had by then. */
+	readonly stops?: number;
 	/** The page is on screen: nothing is read while it isn't. */
 	readonly onScreen: boolean;
 	/** It ended while it was followed. */
 	readonly onEnded: (command: SandboxCommand) => void;
 }
 
-export function CommandOutput({ source, sandboxId, command, live, onScreen, onEnded }: CommandOutputProps) {
+export function CommandOutput({ source, sandboxId, command, live, stops = 0, onScreen, onEnded }: CommandOutputProps) {
 	const [pages, setPages] = useState<OutputPages>({});
 	const [busy, setBusy] = useState<CommandStream | "all">();
 	const [failed, setFailed] = useState<{ readonly error: unknown }>();
@@ -40,7 +42,7 @@ export function CommandOutput({ source, sandboxId, command, live, onScreen, onEn
 	const latest = useRef({ command, onEnded, pages });
 	latest.current = { command, onEnded, pages };
 	const running = command.state === "running";
-	const whole = !running && !command.outputCut;
+	const whole = !running && !command.outputCut && stops === 0;
 	const printed = running && live ? undefined : `${command.stdout}\n${command.stderr}`;
 	const read = useCallback(
 		(signal: AbortSignal) => (stream: CommandStream, range: OutputRange) =>
@@ -48,7 +50,7 @@ export function CommandOutput({ source, sandboxId, command, live, onScreen, onEn
 		[source, sandboxId, command.id],
 	);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `tries` is Try again, and `printed` that there is more.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `tries` is Try again, `printed` that there is more, and `stops` that it has ended here.
 	useEffect(() => {
 		if (whole || looking || !onScreen) return;
 		const letGo = new AbortController();
@@ -83,7 +85,7 @@ export function CommandOutput({ source, sandboxId, command, live, onScreen, onEn
 				if (!signal.aborted) setBusy(undefined);
 			});
 		return () => letGo.abort();
-	}, [source, sandboxId, command.id, running, live, looking, whole, onScreen, printed, read, tries]);
+	}, [source, sandboxId, command.id, running, live, looking, whole, onScreen, printed, read, tries, stops]);
 
 	/** Lets go of the earlier or later page being read: as the next is asked for, and as this closes. */
 	const turning = useRef<AbortController>(undefined);

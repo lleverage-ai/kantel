@@ -469,7 +469,9 @@ type Command struct {
 	EndedAt  *int64 `json:"endedAt,omitempty"`
 	ExitCode *int64 `json:"exitCode,omitempty"`
 	// The command's ID, such as `cmd_9a8b7c`.
-	ID           string               `json:"id"`
+	ID string `json:"id"`
+	// It is `killed`, but its sandbox hasn't been told yet (its host was out of reach, or it is paused), so it may still be running. Kill it again to tell it again. Absent once it has been told or the sandbox has stopped since, and from a gateway before it.
+	MayBeRunning *bool                `json:"mayBeRunning,omitempty"`
 	NeedsMicrovm *CommandNeedsMicrovm `json:"needsMicrovm,omitempty"`
 	// In a list: `stdout` or `stderr` here is only the end of what Kantel keeps (`outputBytes`). `readCommandOutput` reads the rest, and `getCommand` answers up to 1 MiB of each.
 	OutputCut *bool `json:"outputCut,omitempty"`
@@ -549,7 +551,9 @@ type CommandStatus struct {
 	EndedAt  *int64 `json:"endedAt,omitempty"`
 	ExitCode *int64 `json:"exitCode,omitempty"`
 	// The command's ID, such as `cmd_9a8b7c`.
-	ID           string               `json:"id"`
+	ID string `json:"id"`
+	// It is `killed`, but its sandbox hasn't been told yet (its host was out of reach, or it is paused), so it may still be running. Kill it again to tell it again. Absent once it has been told or the sandbox has stopped since, and from a gateway before it.
+	MayBeRunning *bool                `json:"mayBeRunning,omitempty"`
 	NeedsMicrovm *CommandNeedsMicrovm `json:"needsMicrovm,omitempty"`
 	// It answered `needsMicrovm` and its sandbox upgraded itself (`autoUpgrade`): the ID of the command run again in the microVM.
 	RerunAs *string `json:"rerunAs,omitempty"`
