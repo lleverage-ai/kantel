@@ -516,6 +516,10 @@ export interface ComputeService {
 	poolSync(poolId: string): Promise<boolean>;
 	/** A pool's placement settings (`Pool.vcpusPerCpu`, `Pool.placement`): undefined for a pool that has gone. */
 	poolPlacement(poolId: string): Promise<{ readonly vcpusPerCpu?: number; readonly balanced?: boolean } | undefined>;
+	/** Placement settings for several pools in one store read. */
+	poolPlacements(
+		poolIds: readonly string[],
+	): Promise<ReadonlyMap<string, { readonly vcpusPerCpu?: number; readonly balanced?: boolean }>>;
 	/**
 	 * A host's later word on a sandbox's mounts (a `sandbox.mounts` event): each status replaces the one at its path.
 	 * Dropped unless the sandbox is on `hostId`, or is starting (its boot's host not recorded yet: the caller checks that
@@ -3097,6 +3101,19 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				...(pool.vcpusPerCpu === undefined ? {} : { vcpusPerCpu: pool.vcpusPerCpu }),
 				...(pool.placement === "balanced" ? { balanced: true } : {}),
 			};
+		},
+
+		async poolPlacements(poolIds) {
+			const unique = [...new Set(poolIds)];
+			const result = new Map<string, { readonly vcpusPerCpu?: number; readonly balanced?: boolean }>();
+			if (unique.length === 0) return result;
+			for (const pool of await store.pools.list(undefined, { id: unique })) {
+				result.set(pool.id, {
+					...(pool.vcpusPerCpu === undefined ? {} : { vcpusPerCpu: pool.vcpusPerCpu }),
+					...(pool.placement === "balanced" ? { balanced: true } : {}),
+				});
+			}
+			return result;
 		},
 
 		recordHoldings: async (hostId, at, report) => {
