@@ -98,6 +98,7 @@ import {
 	lastSandboxes,
 	localLeft,
 	useFollowSandboxes,
+	useReadOnTimer,
 } from "./live-sandboxes.ts";
 import { seriesOf, useLiveUsage } from "./live-usage.ts";
 import { preloadMetrics, SandboxMetricsDialog } from "./metrics-dialog.tsx";
@@ -311,15 +312,12 @@ export function SandboxesPage({
 		if (sandboxes !== undefined) keepSandboxes(source, account.id, { sandboxes, partial });
 	}, [source, account.id, sandboxes, partial]);
 
-	// Read again while anything is between states, and, less often, while any runs or has its host away: the backstop to
-	// the live feed (`sandboxesPollMs`). Then forget what this page changed: the list has it now.
-	const wait = sandboxes === undefined ? undefined : sandboxesPollMs(sandboxes, pollMs, fixedNow !== undefined);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: each read schedules the next while something moves.
-	useEffect(() => {
-		if (wait === undefined || pending) return;
-		const timer = setTimeout(reload, wait);
-		return () => clearTimeout(timer);
-	}, [wait, pending, reload, listed]);
+	// Read again on a timer, the backstop to the live feed. Then forget what this page changed: the list has it now.
+	useReadOnTimer(source, account.id, reload, {
+		wait: sandboxes === undefined || pending ? undefined : sandboxesPollMs(sandboxes, pollMs, fixedNow !== undefined),
+		read: listed,
+		answered: [...local.values()].some(({ box }) => box !== null && sandboxMoving(box.state)),
+	});
 	useEffect(() => {
 		if (listed === undefined) return;
 		setLocal((current) => localLeft(current, listed, partial, reads.of.get(listed) ?? 0));

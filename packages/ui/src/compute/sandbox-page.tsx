@@ -62,7 +62,7 @@ import {
 	stopsInText,
 } from "./compute-model.ts";
 import { EgressPage } from "./egress-page.tsx";
-import { forgetSandbox, useFollowSandboxes } from "./live-sandboxes.ts";
+import { forgetSandbox, useFollowSandboxes, useReadOnTimer } from "./live-sandboxes.ts";
 import { gbBytes, gbText, lineOf, seriesOf, USAGE_KEEP_MS, useLiveUsage } from "./live-usage.ts";
 import { type OpenAccount, OtherAccount } from "./other-account.tsx";
 import {
@@ -240,18 +240,14 @@ export function SandboxPage({
 		if (name !== undefined) onName?.(sandboxId, name);
 	}, [onName, sandboxId, name]);
 
-	// Read again while it moves between states; while it runs or its host isn't connected, every 15 seconds, for its CPU
-	// and as the backstop to the live feed's word of its host (`HOST_CHECK_POLL_MS`).
-	const moving = sandbox !== undefined && sandboxMoving(sandbox.state);
 	const running = sandbox?.state === "running";
 	const away = sandbox?.hostUnreachable === true;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: each read schedules the next.
-	useEffect(() => {
-		const wait = sandbox === undefined ? undefined : sandboxesPollMs([sandbox], pollMs, fixedNow !== undefined);
-		if (wait === undefined) return;
-		const timer = setTimeout(reload, wait);
-		return () => clearTimeout(timer);
-	}, [moving, running, away, pollMs, fixedNow, reload, state]);
+	// Read again on a timer, the backstop to the live feed.
+	useReadOnTimer(source, sandbox?.accountId, reload, {
+		wait: sandbox === undefined ? undefined : sandboxesPollMs([sandbox], pollMs, fixedNow !== undefined),
+		read: state,
+		answered: local !== undefined && sandboxMoving(local.state),
+	});
 	// And at once when it changes elsewhere: the CLI, the API, its auto-stop, its host going or coming back.
 	useFollowSandboxes(source, sandbox?.accountId, () => reload(), { id: sandboxId, onDeleted: () => setDeleted(true) });
 

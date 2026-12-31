@@ -5,7 +5,7 @@
 
 import { useEffect, useRef } from "react";
 import { gotNoAnswer, keepRead, lastRead } from "../primitives/load.ts";
-import type { Sandbox, SandboxesSource } from "./compute-model.ts";
+import { FOLLOWED_POLL_MS, type Sandbox, type SandboxesSource } from "./compute-model.ts";
 
 /** How long a burst of changes (a bulk stop, starting then running) is gathered into one read. */
 export const WATCH_SETTLE_MS = 150;
@@ -107,6 +107,55 @@ export function useFollowSandboxes(
 			sandboxId === undefined ? {} : { sandboxId, onDeleted: () => latest.current.onDeleted?.() },
 		);
 	}, [source, accountId, sandboxId]);
+}
+
+export interface TimedRead {
+	/** How long from one read to the next where the feed can't be relied on (`sandboxesPollMs`). */
+	readonly wait: number;
+	/** When what the page shows was read. */
+	readonly readAt: number;
+	/**
+	 * It shows a sandbox between states as a call answered it, not as a read did: the feed may have said where it got to
+	 * before that answer came.
+	 */
+	readonly answered: boolean;
+}
+
+/**
+ * Reads the page again on a timer, once: `wait` from now, or, while the source's feed is alive and says what changes,
+ * `FOLLOWED_POLL_MS` from the last read. A feed that dies meanwhile is noticed within `wait`. Answers a function that
+ * stops.
+ */
+export function readOnTimer(
+	source: Pick<SandboxesSource, "following">,
+	accountId: string,
+	reload: () => void,
+	{ wait, readAt, answered }: TimedRead,
+): () => void {
+	const due = () => answered || source.following?.(accountId) !== true || Date.now() >= readAt + FOLLOWED_POLL_MS;
+	const next = (): ReturnType<typeof setTimeout> =>
+		setTimeout(() => {
+			if (due()) reload();
+			else timer = next();
+		}, wait);
+	let timer = next();
+	return () => clearTimeout(timer);
+}
+
+/** `readOnTimer` for a page, after each `read` of what it shows; never without a `wait`. */
+export function useReadOnTimer(
+	source: SandboxesSource,
+	accountId: string | undefined,
+	reload: () => void,
+	{ wait, read, answered }: { readonly wait: number | undefined; readonly read: unknown; readonly answered: boolean },
+): void {
+	const last = useRef({ read, at: Date.now() });
+	if (last.current.read !== read) last.current = { read, at: Date.now() };
+	// biome-ignore lint/correctness/useExhaustiveDependencies: each read schedules the next.
+	useEffect(() => {
+		if (accountId === undefined || wait === undefined) return;
+		return readOnTimer(source, accountId, reload, { wait, readAt: last.current.at, answered });
+	}, [source, accountId, reload, wait, answered, read]);
 }
 
 /** A sandbox made or changed on the page (null: deleted), and the list's read that was the latest begun then. */

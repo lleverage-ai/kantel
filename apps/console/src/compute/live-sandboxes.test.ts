@@ -1,19 +1,20 @@
 import type { KantelClient, LiveFrame, StreamHandlers } from "@kantel/api/sdk";
-import { describe, expect, it } from "vitest";
-import { liveSandboxes } from "./live-sandboxes.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { liveSandboxes, QUIET_MS } from "./live-sandboxes.ts";
 
 interface Opened {
 	readonly account: string | undefined;
+	readonly position: string | undefined;
 	readonly handlers: StreamHandlers<LiveFrame>;
 	closed: boolean;
 }
 
-/** An API whose streams the test drives, and a clock whose timers it runs. */
+/** An API whose streams the test drives. */
 function harness() {
 	const opened: Opened[] = [];
 	const api: Pick<KantelClient, "watchEvents"> = {
 		watchEvents(handlers, query) {
-			const stream: Opened = { account: query?.account, handlers, closed: false };
+			const stream: Opened = { account: query?.account, position: query?.position, handlers, closed: false };
 			opened.push(stream);
 			return {
 				cursor: undefined,
@@ -23,23 +24,15 @@ function harness() {
 			};
 		},
 	};
-	const timers: { run: () => void; ms: number; cancelled: boolean }[] = [];
-	const live = liveSandboxes(api, {
-		retryMs: [100, 200],
-		setTimeout: (run, ms) => {
-			const timer = { run, ms, cancelled: false };
-			timers.push(timer);
-			return timer;
-		},
-		clearTimeout: (timer) => {
-			(timer as { cancelled: boolean }).cancelled = true;
-		},
-	});
-	const runTimers = () => {
-		for (const timer of timers.splice(0)) if (!timer.cancelled) timer.run();
-	};
-	return { opened, timers, live, runTimers };
+	return { opened, live: liveSandboxes(api) };
 }
+
+beforeEach(() => {
+	vi.useFakeTimers();
+});
+afterEach(() => {
+	vi.useRealTimers();
+});
 
 const hello: LiveFrame = { type: "hello", at: 1 };
 const sandbox = (sandboxId: string, state: "running" | "stopped" | "deleted"): LiveFrame => ({
@@ -95,41 +88,85 @@ describe("liveSandboxes", () => {
 	});
 
 	it("opens a dropped stream again, after a pause that grows while it keeps failing, and reads again on its hello", () => {
-		const { opened, timers, live, runTimers } = harness();
+		const { opened, live } = harness();
 		const seen: (string | undefined)[] = [];
 		live.watch("acc_1", (id) => seen.push(id));
+		/** The next stream comes after `ms`, no sooner. */
+		const opensAfter = (ms: number) => {
+			const before = opened.length;
+			vi.advanceTimersByTime(ms - 1);
+			expect(opened).toHaveLength(before);
+			vi.advanceTimersByTime(1);
+			expect(opened).toHaveLength(before + 1);
+		};
 
-		// It fails to open, twice: 100 ms, then 200 ms.
 		opened[0]?.handlers.onClose?.({ code: 1006, reason: "down" });
-		expect(timers.map((timer) => timer.ms)).toEqual([100]);
-		runTimers();
-		expect(opened).toHaveLength(2);
+		opensAfter(1_000);
 		opened[1]?.handlers.onClose?.({ code: 1006, reason: "down" });
-		expect(timers.map((timer) => timer.ms)).toEqual([200]);
-		runTimers();
+		opensAfter(2_000);
+		expect(live.following("acc_1")).toBe(false);
 
 		// It opens: its hello tells the watcher to read again, for what it missed.
 		opened[2]?.handlers.onFrames([hello]);
 		expect(seen).toEqual([undefined]);
+		expect(live.following("acc_1")).toBe(true);
 
-		// The server ends a stream that had opened (its lifetime): it opens again almost at once.
+		// One that had opened is opened again almost at once, and the pauses start over.
 		opened[2]?.handlers.onClose?.({ code: 1000, reason: "The server ended the stream" });
-		expect(timers[0]?.ms).toBe(250);
-		runTimers();
-		expect(opened).toHaveLength(4);
-		// And the pauses started over.
+		expect(live.following("acc_1")).toBe(false);
+		opensAfter(250);
 		opened[3]?.handlers.onClose?.({ code: 1006, reason: "down" });
-		expect(timers[0]?.ms).toBe(100);
+		opensAfter(1_000);
+	});
+
+	it("goes on from where the gateway ended a stream, reading nothing, unless the gateway can't say so", () => {
+		const { opened, live } = harness();
+		const seen: (string | undefined)[] = [];
+		live.watch("acc_1", (id) => seen.push(id));
+		opened[0]?.handlers.onFrames([hello, { type: "end", position: "feed_1" }]);
+		opened[0]?.handlers.onClose?.({ code: 1000, reason: "The server ended the stream" });
+		expect(opened).toHaveLength(2);
+		expect(opened[1]?.position).toBe("feed_1");
+		opened[1]?.handlers.onFrames([{ ...hello, resumed: true }, sandbox("sbx_1", "stopped")]);
+		expect(seen).toEqual(["sbx_1"]);
+
+		// Another gateway, or an older one, says a plain hello.
+		opened[1]?.handlers.onFrames([{ type: "end", position: "feed_2" }]);
+		opened[1]?.handlers.onClose?.({ code: 1000, reason: "The server ended the stream" });
+		opened[2]?.handlers.onFrames([hello]);
+		expect(seen).toEqual(["sbx_1", undefined]);
+		// A position is good for one stream.
+		opened[2]?.handlers.onClose?.({ code: 1006, reason: "down" });
+		vi.advanceTimersByTime(250);
+		expect(opened[3]?.position).toBeUndefined();
+	});
+
+	it("takes a stream that goes quiet for dead, and opens another", () => {
+		const { opened, live } = harness();
+		const seen: (string | undefined)[] = [];
+		live.watch("acc_1", (id) => seen.push(id));
+		opened[0]?.handlers.onFrames([hello]);
+		// Keep-alives alone keep it.
+		for (let at = 0; at < 10; at++) {
+			vi.advanceTimersByTime(25_000);
+			opened[0]?.handlers.onHeard?.();
+		}
+		expect(live.following("acc_1")).toBe(true);
+		vi.advanceTimersByTime(QUIET_MS);
+		expect(opened[0]?.closed).toBe(true);
+		expect(live.following("acc_1")).toBe(false);
+		vi.advanceTimersByTime(250);
+		opened[1]?.handlers.onFrames([hello]);
+		expect(seen).toEqual([undefined]);
 	});
 
 	it("ignores a stream it has left, and stops reconnecting once nobody watches", () => {
-		const { opened, timers, live, runTimers } = harness();
+		const { opened, live } = harness();
 		const seen: (string | undefined)[] = [];
 		const stop = live.watch("acc_1", (id) => seen.push(id));
 		opened[0]?.handlers.onClose?.({ code: 1006, reason: "down" });
 		stop();
-		expect(timers[0]?.cancelled).toBe(true);
-		runTimers();
+		vi.runAllTimers();
 		expect(opened).toHaveLength(1);
 		opened[0]?.handlers.onFrames([hello, sandbox("sbx_1", "running")]);
 		expect(seen).toEqual([]);

@@ -681,7 +681,7 @@ show it: its lifecycle state in its colour (Moving, pulsing, while it moves to a
 doesn't answer, and "Host unreachable" in the warning colour for one whose host isn't connected to Kantel
 (`showsHostUnreachable`: starting, running, stopping or paused; a stopped one, or one in error, keeps its state). With
 its host away, the page says why in a warning notice and offers only Stop (`sandboxActions`), and the pages read it
-again every 15 seconds besides the live feed's word.
+again as the live feed says it is back, or every 15 seconds without a feed.
 
 **Don't use it for** a host's own state (the Hosts page's labels) or anything but a sandbox.
 

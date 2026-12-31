@@ -1118,9 +1118,14 @@ export interface SandboxesSource {
 	 * Follows the account's sandboxes live: `changed` with a sandbox's ID each time one changes state, whoever changed it
 	 * (the CLI, the API, an auto-stop), and `deleted` when it was deleted; with none each time the feed reconnects, when
 	 * anything may have changed meanwhile. The pages read what changed again on each. Answers a function that stops.
-	 * Absent: the pages read again only while a sandbox starts or stops (`movingPollMs`).
+	 * Absent: the pages read again on a timer alone (`sandboxesPollMs`).
 	 */
 	watch?(accountId: string, changed: (sandboxId?: string, deleted?: boolean) => void): () => void;
+	/**
+	 * Whether that feed is alive now, so `watch` says whatever changes: the pages then read again on a timer only every
+	 * `FOLLOWED_POLL_MS`. Absent: it never is.
+	 */
+	following?(accountId: string): boolean;
 	create(input: CreateSandboxInput): Promise<Sandbox>;
 	stop(id: string): Promise<Sandbox>;
 	/** Stops its machine and keeps its memory, for `resume` to carry on from. */
@@ -2564,15 +2569,20 @@ export const UNRESPONSIVE_LABEL = "Unresponsive";
 export const HOST_UNREACHABLE_LABEL = "Host unreachable";
 export const HOST_UNREACHABLE_STATUS: Status = "approval";
 /**
- * How often a page reads again while a sandbox it shows runs, or has its host away: the live feed says when a host goes
- * or comes back, and this is the backstop for when it can't (the gateway that held the host's connection went with it,
- * or a gateway read the sandbox before it had seen the change), so a wrong `hostUnreachable` lasts 15 seconds at most.
+ * How often a page reads again while a sandbox it shows runs, or has its host away, and no live feed is there to say when
+ * a host goes or comes back.
  */
 export const HOST_CHECK_POLL_MS = 15_000;
 
 /**
- * How often a page reads again while a sandbox it shows is between states: a backstop to the live feed, which says when
- * it gets there, or often where the source has none.
+ * How often a page reads again while its live feed is alive: only for what the feed doesn't say, none of it urgent (a
+ * name, a label or a stop time changed elsewhere, an idle stop put off by use, the latest snapshot, the cost).
+ */
+export const FOLLOWED_POLL_MS = 2 * MINUTE;
+
+/**
+ * How often a page reads again while a sandbox it shows is between states and its live feed, which says when it gets
+ * there, isn't alive; more often where the source has none.
  */
 export const movingPollMs = (source: Pick<SandboxesSource, "watch">): number =>
 	source.watch === undefined ? 1_000 : 5_000;
@@ -2580,7 +2590,7 @@ export const movingPollMs = (source: Pick<SandboxesSource, "watch">): number =>
 /**
  * How long a page showing `sandboxes` waits before it reads them again: `movingMs` while any is between states, else
  * `HOST_CHECK_POLL_MS` while any runs or has its host away (not for a page frozen at one time, `frozen`, a story's),
- * else never: the live feed says what changes.
+ * else never. While the live feed is alive, `readOnTimer` leaves most of these out.
  */
 export function sandboxesPollMs(
 	sandboxes: readonly Pick<Sandbox, "state" | "hostUnreachable">[],
