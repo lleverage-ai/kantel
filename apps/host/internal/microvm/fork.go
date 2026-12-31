@@ -45,9 +45,6 @@ func (m *Manager) Fork(ctx context.Context, p proto.ForkParams) (proto.SandboxIn
 		env = p.Env
 	}
 	params := proto.CreateParams{SandboxID: p.NewID, Admission: p.Admission, Size: from.Size, From: c.from, Env: env, SSHAuthorizedKeys: from.SSHKeys, Egress: p.Egress, Owner: from.Owner, Mounts: from.Mounts}
-	if params.Egress == nil {
-		params.Egress = from.Egress
-	}
 	params.GitSigning = nextGitSigning(from.GitSigning, p.GitSigning, p.ClearGitSigning)
 	if p.ClearGitSigning || p.GitSigning != nil {
 		params.SigningVersion = signingVersionOf(params.GitSigning, p.SigningVersion)

@@ -102,7 +102,7 @@ func TestSpooledForkDiskMatchesMemory(t *testing.T) {
 	for i := range forks {
 		id := fmt.Sprintf("sbx_spool_fork%d", i)
 		start := time.Now()
-		info, err := m.Fork(ctx, proto.ForkParams{SandboxID: "sbx_spool_src", NewID: id, SnapshotID: fmt.Sprintf("snap_spool_fork%d", i)})
+		info, err := m.Fork(ctx, proto.ForkParams{SandboxID: "sbx_spool_src", NewID: id, SnapshotID: fmt.Sprintf("snap_spool_fork%d", i), Egress: params.Egress})
 		if err != nil {
 			t.Fatal(err)
 		}

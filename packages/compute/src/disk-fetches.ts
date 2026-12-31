@@ -12,6 +12,7 @@ import {
 } from "./disk-objects.ts";
 import type { DiskSnapshotRecords } from "./disk-snapshot-records.ts";
 import type { DiskKind } from "./grants.ts";
+import { mayHold } from "./holdings-outcomes.ts";
 import type { FetchesReport } from "./holdings-report.ts";
 import { type ComputeStore, diskHolderId, type StoredDiskHolder, type StoredHost } from "./store.ts";
 
@@ -63,14 +64,7 @@ export function createDiskFetches(options: DiskFetchesOptions): DiskFetches {
 		const holding = new Set(changes.hold.map((holder) => holder.id));
 		const released = new Set(changes.release.map((holder) => holder.id));
 		const reported = new Set<string>();
-		const mayHold = async (accountId: string) => {
-			const found = await host();
-			return (
-				found !== undefined &&
-				found.state !== "revoked" &&
-				(found.accountId === undefined || found.accountId === accountId)
-			);
-		};
+		const mayFetch = async (accountId: string) => mayHold(await host(), accountId);
 		for (const fetch of fetches) {
 			if (!synced(fetch.kind)) continue;
 			const id = diskHolderId(fetch.kind, fetch.objectId, fetch.version, hostId);
@@ -81,7 +75,7 @@ export function createDiskFetches(options: DiskFetchesOptions): DiskFetches {
 			let ref: string | undefined;
 			if (fetch.kind === "sticky") {
 				const recorded = await store.stickyDiskVersions.get(fetch.version);
-				if (recorded === undefined || recorded.diskId !== fetch.objectId || !(await mayHold(recorded.accountId)))
+				if (recorded === undefined || recorded.diskId !== fetch.objectId || !(await mayFetch(recorded.accountId)))
 					continue;
 			} else if (fetch.kind === "rootfs") {
 				if (!ROOTFS_KEY.test(fetch.objectId) || fetch.version !== ROOTFS_VERSION) continue;
@@ -90,14 +84,14 @@ export function createDiskFetches(options: DiskFetchesOptions): DiskFetches {
 			} else if (fetch.kind === "template") {
 				if (!TEMPLATE_SNAPSHOT_ID.test(fetch.objectId) || fetch.version !== TEMPLATE_VERSION) continue;
 				const entry = await store.templateSnapshots.get(fetch.objectId);
-				if (entry === undefined || !(await mayHold(entry.accountId))) continue;
+				if (entry === undefined || !(await mayFetch(entry.accountId))) continue;
 			} else {
 				if (!SNAPSHOT_ID.test(fetch.objectId) || !snapshotVersion(fetch.version)) continue;
 				const others = (await store.diskHolders.list({ objectId: fetch.objectId })).filter(
 					(each) => each.kind === "snapshot",
 				);
 				const found = await savedSnapshot(fetch.objectId, others, hostId);
-				if (found === undefined || !(await mayHold(found.record.accountId))) continue;
+				if (found === undefined || !(await mayFetch(found.record.accountId))) continue;
 				ref = found.ref;
 			}
 			holding.add(id);

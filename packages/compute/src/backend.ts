@@ -846,6 +846,11 @@ export interface Placement {
 	/** Resolved base image provenance of `templateSnapshotId`, when restoring a secondary runtime snapshot. */
 	readonly templateImage?: string;
 	/**
+	 * A resume that booted from the disk, its host having no memory of it to restore. Absent: it was restored, or ran
+	 * already, or the backend doesn't say.
+	 */
+	readonly resumedCold?: boolean;
+	/**
 	 * With `mounts`: when the backend set them (its own clock, later with each change), which orders them against its
 	 * later reports (`ComputeService.reportMounts`). Absent where the backend doesn't say.
 	 */

@@ -251,10 +251,10 @@ func (s *mcpServer) callTool(parent context.Context, id any, params map[string]a
 	case map[string]any:
 		args = raw
 	default:
-		return success(id, errorResult("Invalid arguments: arguments must be an object", nil))
+		return success(id, errorResult("Invalid arguments: arguments must be an object"))
 	}
 	if problem := validateArguments(tool.Schema, args); problem != "" {
-		return success(id, errorResult("Invalid arguments: "+problem, nil))
+		return success(id, errorResult("Invalid arguments: "+problem))
 	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -333,10 +333,10 @@ func (s *mcpServer) callTool(parent context.Context, id any, params map[string]a
 	case errors.As(o.err, &apiErr):
 		return success(id, kantelErrorResult(apiErr))
 	case errors.As(o.err, &argErr):
-		return success(id, errorResult("Invalid arguments: "+argErr.message, nil))
+		return success(id, errorResult("Invalid arguments: "+argErr.message))
 	}
 	s.log(fmt.Sprintf("kantel mcp: %s failed: %s", name, o.err))
-	return success(id, errorResult(o.err.Error(), nil))
+	return success(id, errorResult(o.err.Error()))
 }
 
 // serveMCP serves s on stdio: one JSON-RPC message a line in, one answer (or notification) a line out. Requests are

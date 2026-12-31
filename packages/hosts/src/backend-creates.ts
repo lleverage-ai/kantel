@@ -475,14 +475,17 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 			for (const target of targets) {
 				const mounts = mountsOf(target.mounts);
 				const microvmFork = sourceTier === "microvm" && target.type === "microvm";
+				const revised = target.egressRevision === undefined ? {} : { revision: target.egressRevision };
 				const { sandbox, hostId, ...known } = await settledLater(() =>
 					hosts.sandboxes.fork(source.sandboxId, {
 						newId: target.sandboxId,
 						// Its source may be stopped by the time its host is asked, and have only an older snapshot there.
 						live: true,
 						...(target.attempt === undefined ? {} : { attempt: target.attempt }),
-						...egressOf(target.egress),
-						...(target.egressRevision === undefined ? {} : { revision: target.egressRevision }),
+						// None is said too, as an egress with no rules (the host's default): with no `egress` at all, a host from
+						// before a fork's revision said so gives it its source's, which may hold rules removed since.
+						egress: egressOf(target.egress).egress ?? revised,
+						...revised,
 						...(!microvmFork
 							? {}
 							: {

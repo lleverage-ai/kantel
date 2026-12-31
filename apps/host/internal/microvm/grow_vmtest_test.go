@@ -120,7 +120,7 @@ func TestDeferredDiskGrowth(t *testing.T) {
 	m.holdGrowth.Store(true)
 	created("sbx_grow_src")
 	m.holdGrowth.Store(false)
-	if _, err := m.Fork(ctx, proto.ForkParams{SandboxID: "sbx_grow_src", NewID: "sbx_grow_fork", SnapshotID: "snap_grow_fork"}); err != nil {
+	if _, err := m.Fork(ctx, proto.ForkParams{SandboxID: "sbx_grow_src", NewID: "sbx_grow_fork", SnapshotID: "snap_grow_fork", Egress: &proto.Egress{Mode: network.EgressNone}}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.Delete(context.Background(), "sbx_grow_fork") })

@@ -262,14 +262,13 @@ func (h *Host) forkSandbox(ctx context.Context, p proto.ForkParams) (any, error)
 	if _, _, err := h.tierWith(p.NewID); err == nil {
 		return nil, &proto.Error{Code: proto.ErrConflict, Message: fmt.Sprintf("sandbox %s already exists on this host", p.NewID)}
 	}
-	if p.Egress == nil {
-		// Inherited, as the tier would, but resolved here, in every tier, so the fork's CA is made for what it
-		// inherits and its revision is ordered like a given one.
+	if p.Egress == nil && p.Revision <= 0 {
+		// Nothing said of its egress (an older control plane): its source's. A revision says there is none, as a boot's
+		// does (bootEgress): the source may still have one that was removed since. Resolved here, for every tier, so the
+		// fork's CA is made for what it inherits and its revision is ordered like a given one.
 		if p.Egress, err = h.inheritedEgress(t, p.SandboxID); err != nil {
 			return nil, err
 		}
-		// Numbered as the fork is, not as its source: that may have moved on since the fork was asked for.
-		p.Egress = withRevision(p.Egress, p.Revision)
 	}
 	if err := h.orderNew(t, p.NewID, forkRevisionOf(p)); err != nil {
 		return nil, err
