@@ -80,6 +80,8 @@ type sandbox struct {
 	machine *fc.Machine
 	guest   *guest.Client
 	link    *network.Link
+	// networkOff: link gets no traffic, as the host couldn't write its rules; its watch tries again (restoreNetwork).
+	networkOff bool
 	// starting is the runtime of the machine a create or start is starting (fingerprint.go), taken as it launches:
 	// meta.Runtime once it runs, and never if its start fails, so a stopped sandbox's memory keeps its own.
 	starting string
@@ -180,6 +182,8 @@ func (m *Manager) info(s *sandbox) proto.SandboxInfo {
 	info.Mounts, info.MountsAt = m.mountStatus(s)
 	if s.meta.State == proto.StateRunning && s.unresponsive != "" {
 		info.Health, info.HealthReason = proto.HealthUnresponsive, s.unresponsive
+	} else if s.meta.State == proto.StateRunning && s.networkOff {
+		info.Health, info.HealthReason = proto.HealthUnresponsive, networkOffReason
 	}
 	// Its machine's last health stamp, from its start on, kept once it stops: with the error of an exit the host didn't
 	// cause by a call, it names the machine that ended, so Kantel never takes a late report of it for a later run's.

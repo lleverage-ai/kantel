@@ -15,7 +15,8 @@ import (
 // healthMisses in a row unanswered, each given healthTimeout, mark the sandbox unresponsive: its info says so
 // (SandboxInfo.Health, with HealthReason), and the control plane takes it out of running. Its next answer clears it. A
 // probe that would wait on the sandbox's lock (a lifecycle call or a snapshot holds it, and may have paused the VM) is
-// skipped, not counted, so a long snapshot never reads as an unresponsive guest.
+// skipped, not counted, so a long snapshot never reads as an unresponsive guest. A sandbox whose network the host had to
+// shut is reported the same way, with that as its reason, and each round tries to put it back (restoreNetwork).
 var (
 	healthInterval = 15 * time.Second
 	healthTimeout  = 5 * time.Second
@@ -68,6 +69,7 @@ func (m *Manager) watchHealth(s *sandbox, machine *fc.Machine) {
 				s.mu.Unlock()
 				return
 			}
+			m.restoreNetwork(s)
 			var client healthClient = s.guest
 			if s.probe != nil {
 				client = s.probe
