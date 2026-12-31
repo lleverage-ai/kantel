@@ -137,24 +137,18 @@ func TestCopyQuietDiskRefusesADiskBeingWritten(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for i := 0; ; i++ {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			_, _ = f.WriteAt([]byte{byte(i)}, int64(i%(1<<20)))
-		}
-	}()
-	err = copyQuietDisk(disk, dst, 3, noBarrier)
-	close(stop)
-	<-done
+	// Written after each copy's bytes were read and before it is judged, so the copy may be of either moment.
+	copies := 0
+	err = copyQuietDisk(disk, dst, 3, func() error {
+		copies++
+		_, err := f.WriteAt([]byte{byte(copies)}, 0)
+		return err
+	})
 	if err == nil {
 		t.Fatal("a disk written during every copy was kept")
+	}
+	if copies != 3 {
+		t.Fatalf("copied %d times, want 3", copies)
 	}
 }
 
