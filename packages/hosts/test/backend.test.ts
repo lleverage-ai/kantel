@@ -699,6 +699,18 @@ describe("the compute API on kantel-host hosts", () => {
 		expect(listed).not.toHaveProperty("runtimeFingerprints");
 	});
 
+	it("shows whether a host's VMs are confined, as it last said, and nothing where it doesn't say", async () => {
+		const { service, root } = setup();
+		const token = await root.createHostJoinToken({});
+		const { hostId } = await service.register({ token: token.token, facts: { ...facts, vmsConfined: false } });
+		for (const vmsConfined of [false, true, undefined]) {
+			const host = new FakeHost(service, hostId);
+			host.facts = { ...facts, ...(vmsConfined === undefined ? {} : { vmsConfined }) };
+			host.connect();
+			await vi.waitFor(async () => expect((await root.getHost(hostId)).vmsConfined).toBe(vmsConfined));
+		}
+	});
+
 	it("runs neither node nor python in an isolate on a host from before kantel-isolate", async () => {
 		const { service, root } = setup();
 		const token = await root.createHostJoinToken({});

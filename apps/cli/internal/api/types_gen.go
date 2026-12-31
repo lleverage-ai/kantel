@@ -1733,6 +1733,8 @@ type Host struct {
 	Usage           *UsageSparklines   `json:"usage,omitempty"`
 	// Its host agent's version.
 	Version *string `json:"version,omitempty"`
+	// Whether each VM the host starts has its Firecracker process run as a user of its own, seeing only that VM's files. `false`: the machine couldn't do that, so they run as the host agent's own user, and only the VM itself keeps a sandbox in. Absent for a host that runs no VMs, or one from before it said.
+	VmsConfined *bool `json:"vmsConfined,omitempty"`
 }
 
 type HostAllocated struct {

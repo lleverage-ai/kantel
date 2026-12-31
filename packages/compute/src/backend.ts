@@ -299,6 +299,8 @@ export interface BackendHost {
 	readonly cpuFingerprint?: string;
 	/** Its microVM runtime fingerprints (`Host.runtimeFingerprints`); absent: it hasn't said. */
 	readonly runtimeFingerprints?: readonly string[];
+	/** Whether the VMs it starts are confined (`Host.vmsConfined`); absent: it runs none, or hasn't said. */
+	readonly vmsConfined?: boolean;
 	readonly capacity: { readonly vcpus: number; readonly memoryMb: number; readonly diskGb: number };
 	/**
 	 * The disk it had free when it last reported, which placement admits a create against (`capacity.diskGb` is what it

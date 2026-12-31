@@ -905,7 +905,18 @@ function UpdateFailure({ host, now }: { host: Host; now: number }) {
 	);
 }
 
-/** "Ubuntu 24.04 x86_64", and when it has no /dev/kvm, that it runs isolates only. */
+/** In an opened host, that its VMs aren't confined, and where to see why. */
+function UnconfinedVms({ host }: { host: Host }) {
+	if (host.vmsConfined !== false) return null;
+	return (
+		<Notice level="warning" announce={false}>
+			VMs on this host aren't confined: their processes share the host agent's own user. Run sudo kantel-host doctor on
+			the machine to see why.
+		</Notice>
+	);
+}
+
+/** "Ubuntu 24.04 x86_64", when it has no /dev/kvm, that it runs isolates only, and when they aren't, that VMs aren't confined. */
 function Machine({ host }: { host: Host }) {
 	return (
 		<span className="flex flex-col">
@@ -916,6 +927,7 @@ function Machine({ host }: { host: Host }) {
 				</span>
 			</span>
 			{host.kvm ? null : <span className="text-sm text-muted">No KVM, isolates only</span>}
+			{host.vmsConfined === false ? <span className="text-sm text-status-approval">VMs not confined</span> : null}
 		</span>
 	);
 }
@@ -1038,6 +1050,7 @@ function HostRow({
 					<td className={`${cell} max-w-0 pt-1 pb-4 pl-8 whitespace-normal!`} colSpan={COLUMNS}>
 						<div className="flex min-w-0 flex-col gap-6">
 							<UpdateFailure host={host} now={now} />
+							<UnconfinedVms host={host} />
 							<HostEvacuationSection
 								host={host}
 								source={source}
@@ -1119,6 +1132,7 @@ function HostPhoneRow({
 						) : host.updateAvailable === undefined ? null : (
 							<span className="text-status-approval">Out of date</span>
 						)}
+						{host.vmsConfined === false ? <span className="text-status-approval">VMs not confined</span> : null}
 					</span>
 				</button>
 				{hostMenu(host, onDrain, onRemove, onUpdate, onLimit, onMove, onEvacuate)}
@@ -1126,6 +1140,7 @@ function HostPhoneRow({
 			{open ? (
 				<div id={graphsId} className="flex min-w-0 flex-col gap-6">
 					<UpdateFailure host={host} now={now} />
+					<UnconfinedVms host={host} />
 					<HostEvacuationSection
 						host={host}
 						source={source}

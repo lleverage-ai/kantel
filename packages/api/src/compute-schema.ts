@@ -4517,6 +4517,14 @@ export const Host = Type.Object(
 					"without microVMs, or one from before it said.",
 			}),
 		),
+		vmsConfined: Type.Optional(
+			Type.Boolean({
+				description:
+					"Whether each VM the host starts has its Firecracker process run as a user of its own, seeing only that VM's " +
+					"files. `false`: the machine couldn't do that, so they run as the host agent's own user, and only the VM " +
+					"itself keeps a sandbox in. Absent for a host that runs no VMs, or one from before it said.",
+			}),
+		),
 		capacity: Type.Object(
 			{
 				vcpus: Type.Integer(),

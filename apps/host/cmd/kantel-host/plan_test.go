@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -104,6 +105,7 @@ func newFakeMachine(t *testing.T) *fakeMachine {
 			}
 			return nil, fmt.Errorf("GET %s: 404", u)
 		},
+		confine: func(agent.Config) error { return nil },
 		register: func(cfg agent.Config, token string) (string, string, error) {
 			m.registered = append(m.registered, token)
 			return "host_1", "khc_secret", nil
@@ -275,6 +277,48 @@ func TestInstallDoesThePlan(t *testing.T) {
 	o.controlPlane, o.token = "https://other.example.com", ""
 	if _, err := m.in.planInstall(o); err == nil || !strings.Contains(err.Error(), "--token is required") {
 		t.Errorf("another control plane: %v", err)
+	}
+}
+
+// A new host is set to run only confined VMs, and one that can't stops before its token is used, unless told to go on. A
+// host installed before that keeps falling back, whatever this machine can do.
+func TestInstallRequiresConfinedVMs(t *testing.T) {
+	cannot := func(agent.Config) error { return errors.New("pivot_root: not permitted") }
+	install := func(m *fakeMachine, o installOptions) (agent.Config, error) {
+		t.Helper()
+		plan, err := m.in.planInstall(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = m.in.doPlan(plan)
+		cfg, _ := agent.LoadConfig(o.configPath)
+		return cfg, err
+	}
+
+	m := newFakeMachine(t)
+	o := m.options("kth_secret")
+	if cfg, err := install(m, o); err != nil || !cfg.RequireConfinedVMs {
+		t.Errorf("a new host: %v, required %v", err, cfg.RequireConfinedVMs)
+	}
+	// It was asked for: an update that would restart it into refusing stops first.
+	m.in.confine, m.systemctl = cannot, nil
+	if _, err := install(m, m.options("")); err == nil || len(m.systemctl) != 0 {
+		t.Errorf("a host that no longer can: %v, systemctl %v", err, m.systemctl)
+	}
+
+	m = newFakeMachine(t)
+	m.in.confine = cannot
+	o = m.options("kth_secret")
+	if cfg, err := install(m, o); err == nil || !strings.Contains(err.Error(), "--allow-unconfined-vms") || len(m.registered) != 0 || cfg.HostID != "" {
+		t.Errorf("a new host that can't: %v, registered %v", err, m.registered)
+	}
+	o.allowUnconfined = true
+	if cfg, err := install(m, o); err != nil || cfg.RequireConfinedVMs || cfg.HostID != "host_1" {
+		t.Errorf("a new host told to go on: %v, required %v", err, cfg.RequireConfinedVMs)
+	}
+	// As a host from before the setting is: registered, with nothing said.
+	if cfg, err := install(m, m.options("")); err != nil || cfg.RequireConfinedVMs {
+		t.Errorf("one installed already: %v, required %v", err, cfg.RequireConfinedVMs)
 	}
 }
 

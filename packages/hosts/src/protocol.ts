@@ -143,6 +143,11 @@ export interface HostFacts {
 	readonly runtimes?: readonly HostRuntime[];
 	/** Its side of its pool's WireGuard mesh (`HOST_FEATURES.mesh`). Absent from a host without the feature. */
 	readonly mesh?: HostMeshFacts;
+	/**
+	 * Whether each VM it starts has its Firecracker run as a user of its own, seeing only that VM's files, or as the host
+	 * agent's own. Absent from a host that runs no VMs, or from before it said.
+	 */
+	readonly vmsConfined?: boolean;
 }
 
 /**

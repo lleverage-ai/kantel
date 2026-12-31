@@ -282,6 +282,7 @@ export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 						diskUsage: keptDisk,
 						cpuFingerprint: _cpu,
 						runtimeFingerprints: _runtimes,
+						vmsConfined: _confined,
 						drainedAt: keptDrainedAt,
 						...rest
 					} = current;
@@ -304,6 +305,7 @@ export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 						kvm: host.kvm,
 						nestedVirtualisation: host.nestedVirtualisation,
 						...fingerprintsOf(host),
+						...(host.vmsConfined === undefined ? {} : { vmsConfined: host.vmsConfined }),
 						capacity: { ...host.capacity },
 						// What its disk holds: the latest measure it sent, else the one kept.
 						...(host.diskUsage === undefined

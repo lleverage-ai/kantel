@@ -54,6 +54,8 @@ export interface HostView {
 	readonly cpuFingerprint?: string;
 	/** Its microVM runtime fingerprints (`HostRuntime.runtime`), from its facts; absent until it has said. */
 	readonly runtimeFingerprints?: readonly string[];
+	/** Whether the VMs it starts are confined (`HostFacts.vmsConfined`), as it last said. */
+	readonly vmsConfined?: boolean;
 	readonly capacity: { readonly vcpus: number; readonly memoryMb: number; readonly diskGb: number };
 	/**
 	 * The disk it had free when it last reported (its hello or a heartbeat), what placement admits a create against;
@@ -182,6 +184,7 @@ export function createHostViews(options: HostViewsOptions): HostViews {
 			...(facts?.isolate === undefined ? {} : { isolate: { ...facts.isolate } }),
 			...(facts?.cpu === undefined ? {} : { cpuFingerprint: cpuFingerprintText(facts.cpu) }),
 			...(facts?.runtimes === undefined ? {} : { runtimeFingerprints: facts.runtimes.map((each) => each.runtime) }),
+			...(facts?.vmsConfined === undefined ? {} : { vmsConfined: facts.vmsConfined }),
 			// Disk is free space, which changes as the host runs: the latest heartbeat's, else the hello's.
 			capacity: {
 				vcpus: facts?.cpus ?? 0,

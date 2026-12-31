@@ -54,7 +54,7 @@ type installPlan struct {
 type installOptions struct {
 	controlPlane, token, name, images, root, configPath, tiers, isolateRuntime string
 	labels                                                                     map[string]string
-	proxyDataPath, injectGuestAgent, noStart, dryRun                           bool
+	proxyDataPath, injectGuestAgent, noStart, dryRun, allowUnconfined          bool
 	meshPort, syncRate                                                         int
 	meshEndpoints                                                              []string
 }
@@ -67,6 +67,8 @@ type installer struct {
 	kvm, nested       func() (bool, string)
 	systemd           func() bool
 	systemctl         func(args ...string) (string, error)
+	// confine is why the machine can't confine its VMs, or nil (agent.TryConfinement).
+	confine func(cfg agent.Config) error
 	// get fetches a URL (Firecracker's release); the images go through open.
 	get      func(url string) (io.ReadCloser, error)
 	register func(cfg agent.Config, token string) (hostID, credential string, err error)
@@ -94,6 +96,7 @@ func thisMachine() *installer {
 			return err == nil
 		},
 		systemctl: func(args ...string) (string, error) { return runOutput("systemctl", args...) },
+		confine:   agent.TryConfinement,
 		get:       func(u string) (io.ReadCloser, error) { return images.HTTPGet(context.Background(), u) },
 		register:  register,
 		hostname:  os.Hostname,
@@ -213,6 +216,14 @@ func (in *installer) planInstall(o installOptions) (*installPlan, error) {
 		}
 		cfg.SyncRateMbit = o.syncRate
 	}
+	// A new host doesn't fall back to VMs that aren't confined: it isn't told whether it will run several accounts'
+	// sandboxes. One installed already keeps what it has, so running install again never stops it.
+	switch {
+	case o.allowUnconfined:
+		cfg.RequireConfinedVMs = false
+	case cfg.Credential == "":
+		cfg.RequireConfinedVMs = true
+	}
 	cfg.Kernel, cfg.SandboxImage, cfg.IsolateImage, cfg.Firecracker, cfg.IsolateBinary, cfg.IsolateAssets, cfg.GuestAgent = "", image, "", "", "", "", agentBin
 	cfg.Defaults()
 
@@ -247,6 +258,16 @@ func (in *installer) planInstall(o installOptions) (*installPlan, error) {
 	}
 	if err := p.images(*cfg, source, kvm, keep); err != nil {
 		return nil, err
+	}
+
+	if kvm && cfg.RunsVMs() && cfg.RequireConfinedVMs {
+		// Before the token is used, and before a running host is restarted into refusing.
+		p.add("check", "each VM's process can run as a user of its own, tried with that Firecracker: install stops here if not (--allow-unconfined-vms goes on)", func() error {
+			if err := in.confine(*cfg); err != nil {
+				return fmt.Errorf("VMs can't be confined on this machine, so nothing was registered or started: %w. In a container, it needs to be allowed to mount. To run them as kantel-host's own user instead, for sandboxes you trust, add --allow-unconfined-vms", err)
+			}
+			return nil
+		})
 	}
 
 	if token != "" {
