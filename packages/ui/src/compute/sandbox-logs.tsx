@@ -1,14 +1,14 @@
 // A sandbox's Logs tab: one timeline, newest first, of the commands that ran in it and what happened to it (made,
 // snapshots taken, stopped, short of memory, lost). A command opens in place with its output, followed while it runs. A
-// table on a wide screen, rows on a phone. Follow, on from the start while the sandbox runs, asks every few seconds,
+// table on a wide screen, rows on a phone. One that runs has Stop on its row. Follow, on from the start while the sandbox runs, asks every few seconds,
 // while the page is on screen, for the commands started since the newest it has and those it last saw running.
 
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Button } from "../primitives/button.tsx";
+import { Button, IconButton } from "../primitives/button.tsx";
 import { useNow } from "../primitives/clock.ts";
 import { SegmentedControl } from "../primitives/controls.tsx";
 import { duration } from "../primitives/format.ts";
-import { AlertIcon, ChevronDownIcon, ChevronRightIcon } from "../primitives/icons.tsx";
+import { AlertIcon, ChevronDownIcon, ChevronRightIcon, StopIcon } from "../primitives/icons.tsx";
 import { useReloadOn } from "../primitives/load.ts";
 import { EventIcon } from "../primitives/lucide.tsx";
 import { usePageShown } from "../primitives/page-shown.ts";
@@ -17,6 +17,7 @@ import { Skeleton } from "../primitives/spinner.tsx";
 import { Badge, StatusLabel } from "../primitives/status.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import { Switch } from "../primitives/switch.tsx";
+import { ActionNotice } from "./action-notice.tsx";
 import { CommandOutput } from "./command-output-view.tsx";
 import type {
 	Sandbox,
@@ -30,6 +31,7 @@ import { FOLLOWED_MAX, useFollow } from "./follow.ts";
 import { type HistoryRead, ShowMore, useHistory } from "./history.tsx";
 import { useKeepPlace } from "./keep-place.ts";
 import { messageOf, table, tableFrame } from "./parts.tsx";
+import type { SandboxNotice } from "./sandbox-actions.tsx";
 
 export type LogFilter = "all" | "commands" | "events";
 
@@ -334,6 +336,38 @@ const took = (command: SandboxCommand, now: number) =>
 		duration(command.durationMs)
 	);
 
+/** Stops one running command: its row says how it ended, and takes the focus this had. */
+function StopCommand({ command, onStop }: { command: SandboxCommand; onStop: () => Promise<void> }) {
+	const [busy, setBusy] = useState(false);
+	const box = useRef<HTMLSpanElement>(null);
+	// However it ends, by this or by itself, there is nothing left here to press.
+	useLayoutEffect(() => {
+		const button = box.current?.querySelector("button") ?? null;
+		const row = box.current?.closest("[data-log]");
+		return () => {
+			if (button !== null && document.activeElement === button)
+				row?.querySelector<HTMLElement>("button[aria-expanded]")?.focus();
+		};
+	}, []);
+	return (
+		// No height of its own: a row that lost some as its command ended would move the rows someone is reading.
+		<span ref={box} className="flex h-0 flex-none items-center">
+			<IconButton
+				size="xs"
+				variant="ghost"
+				label={`Stop ${command.command}`}
+				title="Stop"
+				icon={<StopIcon size="sm" />}
+				busy={busy}
+				onClick={() => {
+					setBusy(true);
+					void onStop().finally(() => setBusy(false));
+				}}
+			/>
+		</span>
+	);
+}
+
 /** How a command stands: Running, or how it ended. `named`: a phone's, with no column to say what the number is. */
 function Outcome({ command, named = false }: { command: SandboxCommand; named?: boolean }) {
 	if (command.state === "running") return <StatusLabel status="working">Running</StatusLabel>;
@@ -394,7 +428,7 @@ export function SandboxLogs({
 	narrow = false,
 	initialOpen,
 }: {
-	source: Pick<SandboxesSource, "history" | "events" | "commandOutput">;
+	source: Pick<SandboxesSource, "history" | "events" | "commandOutput" | "stopCommand">;
 	snapshots: Pick<SnapshotsSource, "history">;
 	sandbox: Sandbox;
 	now: number;
@@ -495,6 +529,35 @@ export function SandboxLogs({
 			onEnded={(ended) => take([ended])}
 		/>
 	);
+	const [notice, setNotice] = useState<SandboxNotice>();
+	const [said, setSaid] = useState("");
+	// Recorded as killed, but their host couldn't be told: they may be stopped again.
+	const [unstopped, setUnstopped] = useState<ReadonlySet<string>>(new Set());
+	const stop = async (command: SandboxCommand) => {
+		setNotice(undefined);
+		try {
+			const answer = await source.stopCommand?.(sandbox.id, command.id);
+			if (answer === undefined) return;
+			// What it printed to the end is to be read: this has only what was last seen of it.
+			if (answer.end.state !== "running") take([{ ...command, ...answer.end, outputCut: true }]);
+			setUnstopped((current) => {
+				const next = new Set(current);
+				if (answer.unstopped === undefined) next.delete(command.id);
+				else next.add(command.id);
+				return next;
+			});
+			if (answer.unstopped === undefined) setSaid(`${command.command} has ended`);
+			else setNotice({ level: "error", text: answer.unstopped });
+		} catch (caught) {
+			setNotice({ level: "error", text: messageOf(caught, `Kantel couldn't stop ${command.command}. Try again.`) });
+		}
+	};
+	const stopOf = (command: SandboxCommand) =>
+		source.stopCommand !== undefined &&
+		sandbox.state === "running" &&
+		(command.state === "running" || unstopped.has(command.id)) ? (
+			<StopCommand command={command} onStop={() => stop(command)} />
+		) : null;
 	const detailId = (id: string) => `${details}-${id}`;
 
 	return (
@@ -503,6 +566,10 @@ export function SandboxLogs({
 				<SegmentedControl label="Show" options={FILTERS} value={filter} onChange={setFilter} />
 				<Switch label="Follow" checked={following} onChange={setFollow} disabled={sandbox.state !== "running"} />
 			</div>
+			{notice === undefined ? null : <ActionNotice notice={notice} onDismiss={() => setNotice(undefined)} />}
+			<p role="status" className="kt-sr-only">
+				{said}
+			</p>
 			{unread !== undefined ? (
 				<Notice
 					level="error"
@@ -536,8 +603,9 @@ export function SandboxLogs({
 									<EventText entry={entry} />
 								)}
 								{entry.kind === "command" ? (
-									<span className="flex-none empty:hidden">
+									<span className="flex flex-none items-center gap-1 empty:hidden">
 										<Outcome command={entry.command} named />
+										{stopOf(entry.command)}
 									</span>
 								) : null}
 							</span>
@@ -616,7 +684,12 @@ export function SandboxLogs({
 												{entry.kind === "command" ? entry.command.by : entry.by}
 											</td>
 											<td className={`${cell} text-right whitespace-nowrap tabular-nums`}>
-												{entry.kind === "command" ? <Outcome command={entry.command} /> : null}
+												{entry.kind === "command" ? (
+													<span className="flex items-center justify-end gap-1">
+														<Outcome command={entry.command} />
+														{stopOf(entry.command)}
+													</span>
+												) : null}
 											</td>
 											<td className={`${cell} text-right whitespace-nowrap text-faint tabular-nums`}>
 												{entry.kind === "command" ? took(entry.command, now) : null}

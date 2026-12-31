@@ -249,6 +249,12 @@ export function sandboxesSource(context: Context): SandboxesSource {
 				};
 			},
 		},
+		stopCommand: async (id, commandId) => {
+			const command = await api.killCommand(id, commandId);
+			// The API says that its host couldn't be told only in the command's own output.
+			const unstopped = /Kantel marked this command killed but couldn't stop it[^\n]*/.exec(command.stderr)?.[0];
+			return { end: endOf(command), ...(unstopped === undefined ? {} : { unstopped }) };
+		},
 		environments: {
 			list: async (sandboxId) => sandboxEnvironmentsOf(await api.listSandboxEnvironments(sandboxId), context),
 			attach: async (sandboxId, environmentId, position) =>

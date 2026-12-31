@@ -905,6 +905,20 @@ describe("sandboxes", () => {
 			signal,
 		);
 		expect(end).toMatchObject({ offset: 5, size: 5, truncated: false });
+		// Stopped: how it ended, or that its host couldn't be told, which the API says in what it printed.
+		const held = await sdk.runCommand(made.id, { command: "sleep 60", detached: true });
+		const stopped = await source.sandboxes.stopCommand?.(made.id, held.id);
+		expect(stopped).toEqual({ end: expect.objectContaining({ state: "killed", exitCode: 137 }) });
+		const unreached = await open(async (input, init) => {
+			const answer = await fetchApi(input, init);
+			if (init?.method !== "DELETE") return answer;
+			const note = "Kantel marked this command killed but couldn't stop it, so it may still be running: no host\n";
+			return Response.json({ ...(await answer.json()), stderr: `its own words\n${note}` });
+		});
+		expect(await unreached.sandboxes.stopCommand?.(made.id, held.id)).toMatchObject({
+			end: { state: "killed" },
+			unstopped: "Kantel marked this command killed but couldn't stop it, so it may still be running: no host",
+		});
 		const rest = await source.sandboxes.commandOutput.follow(made.id, fine!.id, { stdout: 2, stderr: 0 }, signal);
 		expect(rest.end).toMatchObject({ state: "exited", exitCode: 0 });
 		expect(new TextDecoder().decode(rest.stdout?.bytes)).toBe("ne\n");

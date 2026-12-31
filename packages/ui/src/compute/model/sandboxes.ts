@@ -286,6 +286,12 @@ export interface SandboxesSource {
 	/** What happened to it, of every type. */
 	events(id: string, accountId: string): Promise<HistoryPage<SandboxEvent>>;
 	readonly commandOutput: CommandOutputSource;
+	/**
+	 * Ends a running command and what it started; one that has ended answers how it did. `unstopped`: it is recorded as
+	 * killed, but its host couldn't be told, and why, so it may still be running: asked again, it is told again. Absent:
+	 * the console offers no Stop.
+	 */
+	stopCommand?(id: string, commandId: string): Promise<{ readonly end: CommandEnd; readonly unstopped?: string }>;
 	/** One sandbox, for its page. */
 	get(id: string): Promise<Sandbox>;
 	/** Its environments, with what each loses to a later one, and attaching and detaching them. Absent: none offered. */

@@ -64,6 +64,40 @@ export const Default: Story = () => <Scenario />;
 /** A running one, open: its output as it comes. */
 export const Running: Story = () => <Scenario open={["cmd_6"]} />;
 
+/** Press Stop on the running one: its row keeps it busy until Kantel answers, which here it never does. */
+export const Stopping: Story = () => (
+	<Scenario change={(source) => ({ ...source, stopCommand: () => new Promise<never>(() => {}) })} />
+);
+
+/** Press Stop: it is recorded as killed, but its host couldn't be told. Pressed again, it is. */
+export const StopUndelivered: Story = () => (
+	<Scenario
+		change={(source) => {
+			let asked = 0;
+			return {
+				...source,
+				stopCommand: async () => {
+					asked += 1;
+					const end = { state: "killed", exitCode: 137, durationMs: 120_000 } as const;
+					if (asked > 1) return { end };
+					return {
+						end,
+						unstopped:
+							"Kantel marked this command killed but couldn't stop it, so it may still be running: the host disconnected; kill it again to retry",
+					};
+				},
+			};
+		}}
+	/>
+);
+
+/** Press Stop: Kantel can't be reached, so it runs on. */
+export const StopFailed: Story = () => (
+	<Scenario
+		change={(source) => ({ ...source, stopCommand: () => Promise.reject(new Error("Kantel can't be reached.")) })}
+	/>
+);
+
 /** A running one that has printed more than a page: what came before is a press away, and following waits meanwhile. */
 export const RunningLong: Story = () => (
 	<Scenario open={["cmd_6"]} change={(source) => ({ ...source, commandOutput: sampleCommandOutput(5_000) })} />
