@@ -432,7 +432,13 @@ export function createPlacing(options: PlacingOptions): Placing {
 		// A late copy of a deleted sandbox (`orphan`) isn't a lost host's: it is still to be deleted.
 		const clear = existing.move === undefined && existing.upgrade === undefined && existing.orphan !== true;
 		if (clear && existing.hostId === lostHost && existing.fenced !== undefined && existing.cleanup === undefined) {
-			return { hostId: lostHost, operationId: shortId("lst"), tier: existing.tier, fenced: true };
+			return {
+				hostId: lostHost,
+				operationId: shortId("lst"),
+				tier: existing.tier,
+				fenced: true,
+				...(existing.admission === undefined ? {} : { admission: existing.admission }),
+			};
 		}
 		const owes = existing.cleanup;
 		if (

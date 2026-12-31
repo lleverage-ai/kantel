@@ -24,7 +24,13 @@ const DELETER_GRACE_MS = 10 * 1000;
 const IDENTIFY_MS = 10 * 1000;
 
 /** A host's delete of the copy a placement's own attempt made there, by its name or as one that has none, and no other. */
-export function deletionOf({ sandboxId, admission }: PlacementRecord): object {
+export function deletionOf({
+	sandboxId,
+	admission,
+}: {
+	readonly sandboxId: string;
+	readonly admission?: string | undefined;
+}): object {
 	return { sandboxId, ...(admission === undefined ? { unnamed: true } : { admission }) };
 }
 
@@ -133,7 +139,7 @@ export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
 			const params = owed.fenced
 				? // A lost host's fenced copy (`replacesLost`) goes as a fence's does, its automatic snapshots with it (the
 					// compute plane forgot them with its loss), and only of its tier.
-					{ sandboxId, tier: owed.tier ?? "microvm" }
+					{ ...deletionOf({ sandboxId, admission: owed.admission }), tier: owed.tier ?? "microvm" }
 				: {
 						sandboxId,
 						// Its snapshots kept: the sandbox lives on, and they stay its, an isolate's (a host from before

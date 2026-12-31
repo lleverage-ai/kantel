@@ -202,6 +202,8 @@ export interface PlacementRecord {
 		readonly operationId: string;
 		readonly tier?: SandboxTier;
 		readonly fenced?: true;
+		/** With `fenced`: the copy's name to that host (`admission`), so what is made there since is never taken for it. */
+		readonly admission?: string;
 	};
 	/**
 	 * When its host was counted as lost with it there (`HostsService.sandboxes.fence`): its state is `lost`, nothing its
