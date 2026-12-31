@@ -1,11 +1,14 @@
 name: CI
 
-# The pull request gate, kept quick for the two self-hosted runners: install, typecheck, lint and the generated API
-# files, the TypeScript tests the change can break (the Tests job), the host's Go vet and unit tests (seconds) and the
-# isolate runtime's Rust checks and tests (minutes, and only when a change touches the runtime). Every
-# TypeScript test runs on main, whatever changed: main.yml calls this with `tests: true`, alongside the self-hosted
+# The pull request gate, kept quick: install, typecheck, lint and the generated API files, the TypeScript tests the
+# change can break (the Tests job), the host's Go vet and unit tests (seconds) and the isolate runtime's Rust checks and
+# tests (minutes, and only when a change touches the runtime). Every TypeScript test runs on main, whatever changed: main.yml calls this with `tests: true`, alongside the self-hosted
 # and Sandbox image suites, and deploys only once all three pass. On a branch, `gh workflow run ci.yml --ref <branch>
 # -f tests=true` runs the tests too.
+#
+# A pull request's jobs run on GitHub-hosted runners, each a new machine; main's and those run by hand on Kantel's own
+# two. Kantel's keep their disks between jobs and run the deploys, with their secrets, so nothing a pull request changed
+# runs on one before it is merged, and a deploy never waits for a pull request.
 on:
   pull_request:
   workflow_call:
@@ -33,8 +36,7 @@ jobs:
   check:
     # The PR check keeps the workflow's name, `CI`, as the merge gate; the job's name says what ran.
     name: ${{ inputs.tests && 'Install, typecheck, lint and test' || 'Install, typecheck and lint' }}
-    # Kantel's own self-hosted runners: GitHub-hosted runners stopped at the Actions budget.
-    runs-on: [self-hosted, harbour]
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || fromJSON('["self-hosted","harbour"]') }}
     # Without the tests about a minute. With them, four test workers on a shared host take about 7 minutes;
     # GitHub-hosted took about 4.
     timeout-minutes: 20
@@ -54,9 +56,9 @@ jobs:
           corepack enable
           pnpm --version
 
-      # No actions/cache: the pnpm store is in the runner user's home, which persists between jobs on a self-hosted
-      # runner, so it's already warm. Restoring the 250 MB cache from GitHub took about 25 s a run, and saving it 8 s
-      # more, against an install of under 10 s from the local store.
+      # No actions/cache: on Kantel's runners the pnpm store is in the runner user's home, which persists between jobs,
+      # so it's already warm. Restoring the 250 MB cache from GitHub took about 25 s a run, and saving it 8 s more, which
+      # is no faster than fetching the packages.
       - name: Install
         run: pnpm install --frozen-lockfile
 
@@ -99,13 +101,11 @@ jobs:
   tests:
     # The TypeScript tests a pull request can break: those of the packages it touches and of every package that depends
     # on them, and all of them when it changes shared config, the lockfile or CI (tools/ci/affected.ts). One job, not a
-    # matrix of shards: there are two runners, and the Rust job below has one of them for most of a run. It always
-    # runs, even to find there is nothing to test, so its name can be a required check. main and runs by hand run every
-    # test in the check job instead.
+    # matrix of shards: installing would be much of a small one. It always runs, even to find there is nothing to test, so
+    # its name can be a required check. main and runs by hand run every test in the check job instead.
     name: Tests
     if: github.event_name == 'pull_request'
-    # A pull request from a fork runs on a GitHub-hosted runner, never on Kantel's own.
-    runs-on: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || fromJSON('["self-hosted","harbour"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       # The pull request's merge commit and its parents: what differs from the first, main, is the change.
@@ -127,11 +127,10 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      # Six workers between them on Kantel's runners, whose host has the cores: many of these tests mostly wait. Four is
-      # a GitHub-hosted runner's size.
+      # A GitHub-hosted runner's size.
       - name: Test what changed
         env:
-          VITEST_MAX_WORKERS: ${{ runner.environment == 'github-hosted' && '4' || '6' }}
+          VITEST_MAX_WORKERS: "4"
         run: node tools/ci/test-affected.ts
 
   host-go:
@@ -140,7 +139,7 @@ jobs:
     # changed: a check that's meant to be required can't be skipped by a path filter. The VM tests (the `vmtest` tag,
     # apps/host/test/) need KVM and stay out of it.
     name: Go vet and test (apps/host)
-    runs-on: [self-hosted, harbour]
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || fromJSON('["self-hosted","harbour"]') }}
     timeout-minutes: 10
     defaults:
       run:
@@ -174,7 +173,7 @@ jobs:
     # variable set to "0" checks the stock V8 instead. KANTEL_RUSTY_V8_ARCHIVE with KANTEL_RUSTY_V8_ARCHIVE_SHA256 picks
     # any other build; the script checks it against its SHA-256 before cargo sees it.
     name: Rust check and test (apps/host/isolate-runtime)
-    runs-on: [self-hosted, harbour]
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || fromJSON('["self-hosted","harbour"]') }}
     timeout-minutes: 45
     env:
       KANTEL_ISOLATE_TARGET: ${{ github.workspace }}/../.kantel-isolate-target
@@ -188,9 +187,9 @@ jobs:
           persist-credentials: false
 
       # A pull request that changes neither the crate, the script that builds it nor this workflow has nothing to check
-      # here, and these steps hold one of the two runners for minutes. The steps are skipped rather than the job, which
-      # still runs and passes, so its name can be a required check. HEAD^1 is main, as in the Tests job; if git can't
-      # compare them, everything runs, as it always does on main.
+      # here, and these steps take many minutes. The steps are skipped rather than the job, which still runs and passes, so
+      # its name can be a required check. HEAD^1 is main, as in the Tests job; if git can't compare them, everything runs,
+      # as it always does on main.
       - name: Does this change touch the runtime?
         id: crate
         run: |
@@ -239,7 +238,7 @@ jobs:
     # kantel and kantel-admin (apps/cli) are Go too. The generated API client must match the OpenAPI document, and the
     # docs' command reference the command table.
     name: Go vet and test (apps/cli)
-    runs-on: [self-hosted, harbour]
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || fromJSON('["self-hosted","harbour"]') }}
     timeout-minutes: 10
     defaults:
       run:

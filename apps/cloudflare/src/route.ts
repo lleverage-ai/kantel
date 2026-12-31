@@ -25,6 +25,7 @@
  * (`src/retired.ts`), so the deploy deletes neither them nor their storage.
  */
 import { API_KEYS_PATH, INVITES_PATH, KantelError } from "@kantel/contracts";
+import { CONSOLE_PAGE_HEADERS } from "@kantel/contracts/console-page";
 import { API_KEY_BODY_LIMIT } from "@kantel/identity/http";
 import { type GatewayVars, isPortName, portsDomainOf } from "./config.ts";
 
@@ -220,7 +221,8 @@ export const CONSOLE_ASSETS_PREFIX = "/assets/";
 const IMMUTABLE_CACHE = "public, max-age=31536000, immutable";
 const REVALIDATE_CACHE = "no-cache";
 
-function withConsoleCache(pathname: string, response: Response, spaFallback: boolean): Response {
+/** `response` with how long it may be kept and, on the page, what may frame it (`CONSOLE_PAGE_HEADERS`). */
+function withConsoleHeaders(pathname: string, response: Response, spaFallback: boolean): Response {
 	if (response.status !== 200 && response.status !== 304) return response;
 	const contentType = response.headers.get("content-type") ?? "";
 	const desired =
@@ -229,9 +231,11 @@ function withConsoleCache(pathname: string, response: Response, spaFallback: boo
 			: spaFallback || pathname === "/" || pathname === "/index.html" || contentType.startsWith("text/html")
 				? REVALIDATE_CACHE
 				: undefined;
-	if (desired === undefined || response.headers.get("cache-control") === desired) return response;
+	if (desired === undefined) return response;
 	const headers = new Headers(response.headers);
 	headers.set("cache-control", desired);
+	if (desired === REVALIDATE_CACHE)
+		for (const [name, value] of Object.entries(CONSOLE_PAGE_HEADERS)) headers.set(name, value);
 	return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
@@ -242,7 +246,7 @@ function withConsoleCache(pathname: string, response: Response, spaFallback: boo
 export async function consoleAsset(request: Request, env: Pick<RouteEnv, "ASSETS">): Promise<Response> {
 	const path = new URL(request.url).pathname;
 	const answer = await env.ASSETS.fetch(request);
-	if (answer.status !== 404) return withConsoleCache(path, answer, false);
+	if (answer.status !== 404) return withConsoleHeaders(path, answer, false);
 	if (path.startsWith(CONSOLE_ASSETS_PREFIX) || (request.method !== "GET" && request.method !== "HEAD")) {
 		await answer.body?.cancel().catch(() => undefined);
 		return new Response(request.method === "HEAD" ? null : "Not found", {
@@ -254,5 +258,5 @@ export async function consoleAsset(request: Request, env: Pick<RouteEnv, "ASSETS
 	const page = await env.ASSETS.fetch(
 		new Request(new URL("/", request.url), { method: request.method, headers: request.headers }),
 	);
-	return withConsoleCache(path, page, true);
+	return withConsoleHeaders(path, page, true);
 }

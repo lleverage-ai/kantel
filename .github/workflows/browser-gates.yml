@@ -1,9 +1,8 @@
 name: Browser gates
 
 # @kantel/ui's gates over every workbench story at 1280px and 420px in headless Chromium (packages/ui/loop/gates.ts):
-# accessibility, keyboard and alignment. They take minutes of one of the two self-hosted runners, so only a pull request
-# that changes the library or the console runs them. The filter is GitHub's, so any other takes no runner at all, and
-# for that reason this can't be a required check: it never reports on those. main.yml calls it once main has
+# accessibility, keyboard and alignment. They take minutes, so only a pull request that changes the library or the console
+# runs them. The filter is GitHub's, so any other takes no runner at all, and for that reason this can't be a required check: it never reports on those. main.yml calls it once main has
 # deployed, whatever changed, and only to report. By hand on a branch: `gh workflow run browser-gates.yml --ref <branch>`.
 on:
   pull_request:
@@ -26,8 +25,8 @@ permissions:
 jobs:
   gates:
     name: Every story, 1280px and 420px
-    # A pull request from a fork runs on a GitHub-hosted runner, never on Kantel's own.
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || fromJSON('["self-hosted","harbour"]') }}
+    # A pull request's on a GitHub-hosted runner, never on Kantel's own (ci.yml).
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || fromJSON('["self-hosted","harbour"]') }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -47,8 +46,10 @@ jobs:
       - name: Build the workbench
         run: pnpm --filter @kantel/ui build:workbench
 
-      # The runner's own Chromium, /usr/bin/chromium, as on a developer's machine.
+      # The runner's own Chromium: `chromium` on Kantel's, as on a developer's machine, `chromium-browser` on GitHub's.
       - name: Gates
         run: |
-          chromium --version
+          CHROMIUM=$(command -v chromium || command -v chromium-browser)
+          export CHROMIUM
+          "$CHROMIUM" --version
           node packages/ui/loop/gates.ts
