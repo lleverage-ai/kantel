@@ -1,9 +1,10 @@
 // An account's egress log (`GET /egress`): that it is what reading its sandboxes one by one gives, to whoever asks and
 // on every store; that a page reads a bounded number of entries however long the logs and however little a filter
-// matches, by the indexes there are; and that following it gives what arrived since, once more or less, and all of it.
+// matches, by the indexes there are; and that following it gives what arrived since, all of it and once. With
+// KANTEL_TEST_POSTGRES_URL set, that on Postgres too, where batches are truly written at once.
 import { createKantelClient, KantelApiError, type KantelClient } from "@kantel/api/sdk";
 import type { SqlDriver, SqlValue } from "@kantel/sql";
-import { nodeSqliteDatabase, pgliteDatabase, type TestDatabaseKind } from "@kantel/sql/testing";
+import { nodeSqliteDatabase, pgliteDatabase, type TestDatabaseKind, testDatabaseKinds } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import type { ReportedEgress } from "../src/egress.ts";
@@ -210,7 +211,7 @@ describe.each(STORES)("an account's egress log, $name", sqlTimeout, ({ make }) =
 			await Promise.all(
 				callers.map(async ([who, caller]) => {
 					const page = await caller.listEgress({ account }).catch(() => undefined);
-					return [who, page?.followCursor ?? encodeArrivals({ from: 0, to: 0 })] as const;
+					return [who, page?.followCursor ?? encodeArrivals({ seq: 0, id: "" })] as const;
 				}),
 			),
 		);
@@ -302,14 +303,13 @@ describe.each(STORES)("an account's egress log, $name", sqlTimeout, ({ make }) =
 		const reads = store.egressReads;
 		await store.egressWrites.append("sbx_1", [entry("sbx_1", 1, 1000)], 1000);
 		const start = await reads.arrivals();
-		const quiet = await reads.arrived("acc_a", { ...start, from: start.to }, 100);
+		const quiet = await reads.arrived("acc_a", start, 100);
 		expect(quiet?.entries).toEqual([]);
 		// Made before the newest there is, as a long request is by the time it ends.
 		await store.egressWrites.append("sbx_2", [entry("sbx_2", 1, 5)], 1000);
 		await store.egressWrites.append("sbx_3", [entry("sbx_3", 1, 2000, { accountId: "acc_b" })], 1000);
 		const first = await reads.arrived("acc_a", quiet?.next ?? start, 100);
 		expect(first?.entries.map(({ id }) => id)).toEqual(["egr_sbx_2_1"]);
-		// Each is passed for good in time: Postgres reads one place back.
 		const second = await reads.arrived("acc_a", first?.next ?? start, 100);
 		expect((await reads.arrived("acc_a", second?.next ?? start, 100))?.entries).toEqual([]);
 		await store.egressWrites.append(
@@ -322,23 +322,59 @@ describe.each(STORES)("an account's egress log, $name", sqlTimeout, ({ make }) =
 	});
 });
 
-describe("an entry Postgres numbers before others and commits after them", sqlTimeout, () => {
-	it("is in the read after the one that passed it", async () => {
-		const { store, driver } = await sqlStore(pgliteDatabase);
+describe.each(testDatabaseKinds())("following on $name", sqlTimeout, (kind) => {
+	it("passes no entry, however many batches are written at once as it reads", async () => {
+		const { store } = await sqlStore(kind);
+		const batches = Array.from({ length: 80 }, (_, batch) =>
+			Array.from({ length: 1 + (batch % 4) }, (_, n) => entry(`sbx_${batch % 9}`, `${batch}_${n}`, batch)),
+		);
+		const waiting = [...batches];
+		const seen: string[] = [];
+		let at = await store.egressReads.arrivals();
+		let writing = true;
+		const written = Promise.all(
+			Array.from({ length: 6 }, async () => {
+				for (let batch = waiting.shift(); batch !== undefined; batch = waiting.shift())
+					await store.egressWrites.append(batch[0]?.sandboxId ?? "", batch, 1000);
+			}),
+		).finally(() => {
+			writing = false;
+		});
+		for (let last = false; !last; ) {
+			last = !writing;
+			const read = await store.egressReads.arrived("acc_a", at, 1000);
+			seen.push(...(read?.entries ?? []).map(({ id }) => id));
+			at = read?.next ?? at;
+		}
+		await written;
+		expect(seen.toSorted()).toEqual(
+			batches
+				.flat()
+				.map(({ id }) => id)
+				.toSorted(),
+		);
+	});
+
+	it("shows what arrives in the places of entries that are gone, or says to start over", async () => {
+		const { store, driver } = await sqlStore(kind);
 		const reads = store.egressReads;
 		await store.egressWrites.append("sbx_1", [entry("sbx_1", 1, 1)], 1000);
-		const start = await reads.arrivals();
-		// Another gateway's batch has its place, and isn't committed yet.
-		const [{ seq } = { seq: 0 }] = await driver.query("SELECT nextval('compute_api_records_seq') AS seq");
-		await store.egressWrites.append("sbx_1", [entry("sbx_1", 2, 2)], 1000);
-		const passed = await reads.arrived("acc_a", start, 100);
-		expect(passed?.entries.map(({ id }) => id)).toContain("egr_sbx_1_2");
-		await driver.query(
-			"INSERT INTO compute_api_records (kind, id, seq, version, data) VALUES ('egress', 'egr_held', ?, 1, ?)",
-			[Number(seq), JSON.stringify(entry("sbx_1", "held", 1))],
-		);
-		const next = await reads.arrived("acc_a", passed?.next ?? start, 100);
-		expect(next?.entries.map(({ id }) => id)).toContain("egr_sbx_1_held");
+		const append = (sandboxId: string, id: number, accountId = "acc_a") =>
+			store.egressWrites.append(sandboxId, [entry(sandboxId, id, id, { accountId })], 1000);
+		// The newest is another account's, which then goes; what comes next is as far along as it was, or further.
+		for (const more of [1, 2]) {
+			await append("sbx_gone", more, "acc_b");
+			const start = await reads.arrivals();
+			await store.egressWrites.deleteForSandbox("sbx_gone");
+			for (let n = 0; n < more; n++) await append("sbx_1", 10 * more + n);
+			const read = await reads.arrived("acc_a", start, 100);
+			if (read !== undefined) expect(read.entries).toHaveLength(more);
+			else expect(driver.dialect).toBe("sqlite");
+			// Started over, it goes on from there.
+			const again = await reads.arrivals();
+			await append("sbx_1", 100 * more);
+			expect((await reads.arrived("acc_a", again, 100))?.entries).toHaveLength(1);
+		}
 	});
 });
 
@@ -406,7 +442,7 @@ describe.each([nodeSqliteDatabase, pgliteDatabase])("what a page of the log read
 		asked.length = 0;
 		const page = await egressPage(reads, ids, { size: 50 });
 		await egressPage(reads, ids, { size: 50, after: page.next });
-		await reads.arrived("acc_a", { from: 5950, to: 5950 }, 100);
+		await reads.arrived("acc_a", { seq: 5950, id: "gone" }, 100);
 		const plans = await Promise.all(
 			[...new Map(asked.map((each) => [each.sql, each])).values()].map(async ({ sql, params }) => {
 				const rows = await driver.query(
@@ -418,7 +454,10 @@ describe.each([nodeSqliteDatabase, pgliteDatabase])("what a page of the log read
 		);
 		const using = (index: string) => plans.filter((plan) => plan.includes(index));
 		expect(using("compute_api_records_egress_by_sandbox_at")).toHaveLength(1);
-		expect(using("compute_api_records_order")).toHaveLength(plans.length - 1);
+		// Where the last read had got to, asked of SQLite by its ID.
+		const byId = using("sqlite_autoindex_compute_api_records_1").length;
+		expect(byId).toBe(driver.dialect === "sqlite" ? 1 : 0);
+		expect(using("compute_api_records_order")).toHaveLength(plans.length - 1 - byId);
 		for (const plan of plans) {
 			expect(plan).not.toContain("Seq Scan on compute_api_records");
 			expect(plan).not.toContain("SCAN compute_api_records\n");

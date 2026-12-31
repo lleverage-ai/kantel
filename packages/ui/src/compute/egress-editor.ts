@@ -248,7 +248,9 @@ export class EgressEditor {
 		this.#options.onBusy?.(what);
 		try {
 			// A failed write throws to the caller, with the snapshot as it was.
-			const [id, next] = apply(this.#current, await write());
+			const written = await write();
+			// Put in what is known now: another part may have been read while it was written.
+			const [id, next] = apply(this.#current, written);
 			this.#written.set(id, ++this.#writes);
 			this.#publish(next);
 			return { status: "saved" };

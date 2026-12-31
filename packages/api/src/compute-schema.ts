@@ -3486,7 +3486,7 @@ const followCursor = Type.Optional(
 	Type.String({
 		description:
 			"Pass it back as `follow` for only what has arrived since. Absent from an answer to `follow`: too much arrived " +
-			"to say, so read the newest page again.",
+			"to say, or where it had got to is gone, so read the newest page again.",
 	}),
 );
 

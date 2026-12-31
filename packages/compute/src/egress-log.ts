@@ -96,14 +96,14 @@ export function egressWanted(query: {
 }
 
 /** `EgressArrivals` as the API's opaque `followCursor`. */
-export const encodeArrivals = ({ from, to }: EgressArrivals): string => btoa(`f:${from}:${to}`);
+export const encodeArrivals = ({ seq, id }: EgressArrivals): string => btoa(`f:${seq}:${id}`);
 
 export function parseArrivals(cursor: string): EgressArrivals {
 	let text = "";
 	try {
 		text = atob(cursor);
 	} catch {}
-	const [, from, to] = /^f:(\d{1,15}):(\d{1,15})$/.exec(text) ?? [];
-	if (from === undefined || to === undefined) throw new KantelError("invalid", "The follow cursor is not valid");
-	return { from: Number(from), to: Number(to) };
+	const [, seq, id] = /^f:(\d{1,15}):([\w-]{0,64})$/.exec(text) ?? [];
+	if (seq === undefined || id === undefined) throw new KantelError("invalid", "The follow cursor is not valid");
+	return { seq: Number(seq), id };
 }

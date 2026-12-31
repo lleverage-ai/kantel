@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ComputeSource, EgressGrant, ProxySettings, ProxySettingsChange } from "./compute-model.ts";
 import { EgressEditor } from "./egress-editor.ts";
 import { type EgressOverview, type RuleScope, rulesOf } from "./egress-overview.ts";
@@ -204,6 +204,36 @@ describe("the Egress page's changes", () => {
 		await h.source.proxy.update(LLEVERAGE.id, { policy: "closed" });
 		await editor.read();
 		expect(has(editor).proxy.policy).toBe("closed");
+	});
+
+	it("keeps a part that is read while a change is being written", async () => {
+		const h = harness();
+		const others = deferred();
+		const writing = deferred();
+		h.meanwhile(() => writing.promise);
+		const editor = new EgressEditor({
+			source: {
+				...h.wrapped,
+				environments: {
+					...h.source.environments,
+					list: (id) => others.promise.then(() => h.source.environments.list(id)),
+				},
+				sandboxes: { ...h.source.sandboxes, list: (id) => others.promise.then(() => h.source.sandboxes.list(id)) },
+			},
+			accountId: LLEVERAGE.id,
+			publish: () => {},
+		});
+		const reading = editor.read();
+		await vi.waitFor(() => expect(editor.proxyRead).toBe(true));
+		const adding = editor.addRule({ action: "deny", host: "*.ru", methods: [], paths: [], scope: { kind: "account" } });
+		await vi.waitFor(() => expect(h.proxyChanges).toHaveLength(1));
+		others.resolve();
+		await reading;
+		writing.resolve();
+		expect(await adding).toEqual({ status: "saved" });
+		expect(has(editor).environments.length).toBeGreaterThan(0);
+		expect(has(editor).sandboxes.length).toBeGreaterThan(0);
+		expect(rulesOf(editor.current).some((rule) => rule.host === "*.ru")).toBe(true);
 	});
 
 	it("shows each part as it is read, and the rest though one can't be", async () => {

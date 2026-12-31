@@ -808,7 +808,7 @@ A page of an account's egress log, newest first.
 | --- | --- | --- | --- |
 | `items` | [EgressLogEntry](/api/reference/types/#egresslogentry)[] | yes |  |
 | `nextCursor` | string | no | Present when more may follow. With a filter a page can have few items, or none, and still have one: it looks through a bounded number of entries. |
-| `followCursor` | string | no | Pass it back as `follow` for only what has arrived since. Absent from an answer to `follow`: too much arrived to say, so read the newest page again. |
+| `followCursor` | string | no | Pass it back as `follow` for only what has arrived since. Absent from an answer to `follow`: too much arrived to say, or where it had got to is gone, so read the newest page again. |
 
 ### EgressLogEntry
 

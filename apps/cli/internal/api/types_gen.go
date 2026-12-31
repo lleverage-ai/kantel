@@ -988,7 +988,7 @@ const (
 
 // A page of an account's egress log, newest first.
 type EgressLog struct {
-	// Pass it back as `follow` for only what has arrived since. Absent from an answer to `follow`: too much arrived to say, so read the newest page again.
+	// Pass it back as `follow` for only what has arrived since. Absent from an answer to `follow`: too much arrived to say, or where it had got to is gone, so read the newest page again.
 	FollowCursor *string          `json:"followCursor,omitempty"`
 	Items        []EgressLogEntry `json:"items"`
 	// Present when more may follow. With a filter a page can have few items, or none, and still have one: it looks through a bounded number of entries.

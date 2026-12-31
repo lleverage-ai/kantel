@@ -1548,12 +1548,12 @@ export interface EgressWrites {
 	): Promise<{ readonly removed: number; readonly nextAfterSeq: number; readonly done: boolean }>;
 }
 
-/** Where a reader of the egress log's new entries has read to (`EgressReads.arrived`). */
+/** Where a reader of the egress log's new entries has read to (`EgressReads.arrived`): the last entry it saw, any account's. */
 export interface EgressArrivals {
-	/** The last entry the read before this one could see: the next one begins after it. */
-	readonly from: number;
-	/** The last entry this one could see. */
-	readonly to: number;
+	/** Its place in the store; 0 where there was none. */
+	readonly seq: number;
+	/** Its ID, as SQLite gives a place out again once the entries from it on are gone. */
+	readonly id: string;
 }
 
 /** Reads of the egress log, by the indexes it has: `egress-log.ts` makes one log of several sandboxes' with them. */
@@ -1568,9 +1568,9 @@ export interface EgressReads {
 	/** Where a reader of what arrives from now on begins. */
 	arrivals(): Promise<EgressArrivals>;
 	/**
-	 * The account's entries that arrived after `read`, in no order, and where the next read begins. An entry still being
-	 * written as one read passed is in the next, so one may come twice. None where more than `limit` arrived, in any
-	 * account: too many to look through.
+	 * The account's entries that arrived after `read`, in the order they did, and where the next read begins. None where
+	 * more than `limit` arrived, in any account, too many to look through, or where that place can't be told any more, its
+	 * entry gone: the log is to be read again.
 	 */
 	arrived(
 		accountId: string,
@@ -2541,7 +2541,6 @@ function memoryEgressWrites(
 
 /** `EgressReads` over a memory table. */
 function memoryEgressReads(egress: MemoryTable<StoredEgressEntry>): EgressReads {
-	const last = () => egress.entries().at(-1)?.seq ?? 0;
 	return {
 		places: async (logs, take) =>
 			logs.map(({ sandboxId, after }) =>
@@ -2559,13 +2558,17 @@ function memoryEgressReads(egress: MemoryTable<StoredEgressEntry>): EgressReads 
 				egress.entries().flatMap(({ record, seq }) => (wanted.has(seq) ? [[seq, structuredClone(record)]] : [])),
 			);
 		},
-		arrivals: async () => ({ from: last(), to: last() }),
-		async arrived(accountId, { from }, limit) {
-			const rows = egress.entries().filter(({ seq }) => seq > from);
+		async arrivals() {
+			const last = egress.entries().at(-1);
+			return { seq: last?.seq ?? 0, id: last?.record.id ?? "" };
+		},
+		async arrived(accountId, read, limit) {
+			const rows = egress.entries().filter(({ seq }) => seq > read.seq);
 			if (rows.length > limit) return undefined;
+			const last = rows.at(-1);
 			return {
 				entries: rows.flatMap(({ record }) => (record.accountId === accountId ? [structuredClone(record)] : [])),
-				next: { from: last(), to: last() },
+				next: last === undefined ? read : { seq: last.seq, id: last.record.id },
 			};
 		},
 	};

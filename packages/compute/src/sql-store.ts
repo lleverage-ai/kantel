@@ -1333,6 +1333,16 @@ function sqlDiskHolderWrites(driver: SqlDriver): DiskHolderWrites {
 function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 	const postgres = driver.dialect === "postgres";
 	const upsert = upsertSql(driver.dialect);
+	// One batch at a time on Postgres, whichever gateway's, held until it is committed: so entries get their places in the
+	// order they can be read, and a reader of what arrives (`EgressReads.arrived`) passes none that turns up behind it. In
+	// one statement, as each would wait for the last. (A gateway from before this takes no turn, until it is upgraded.)
+	const takingTurns = "SELECT pg_advisory_xact_lock(7316102025)";
+	const insertAllSql = `INSERT INTO compute_api_records (kind, id, seq, version, data)
+		SELECT 'egress', entry.id, nextval('compute_api_records_seq'), 1, entry.data FROM (
+			SELECT made ->> 0 AS id, made ->> 1 AS data
+			FROM jsonb_array_elements(CAST(? AS jsonb)) WITH ORDINALITY AS each (made, nth) ORDER BY nth
+		) AS entry
+		ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1`;
 	// Retain the newest `maxEntries` by event time (`at DESC`), with later arrival (`seq DESC`) breaking ties — matching `egressLog`.
 	const trimSql = postgres
 		? `DELETE FROM compute_api_records
@@ -1373,10 +1383,12 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 		async append(sandboxId, entries, maxEntries) {
 			if (entries.length === 0) return;
 			const keep = Math.max(0, maxEntries);
-			const inserts = entries.map((entry) => {
-				const data = JSON.stringify(entry);
-				return { sql: upsert, params: postgres ? ["egress", entry.id, data] : ["egress", entry.id, "egress", data] };
-			});
+			const inserts = postgres
+				? [
+						{ sql: takingTurns, params: [] },
+						{ sql: insertAllSql, params: [JSON.stringify(entries.map((entry) => [entry.id, JSON.stringify(entry)]))] },
+					]
+				: entries.map((entry) => ({ sql: upsert, params: ["egress", entry.id, "egress", JSON.stringify(entry)] }));
 			await driver.batch([...inserts, { sql: trimSql, params: [sandboxId, keep] }]);
 		},
 		async deleteForSandbox(sandboxId) {
@@ -1409,12 +1421,6 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 }
 
 /**
- * How far back a new reader of what arrives begins on Postgres, in places: past what two hosts' batches, still being
- * written as it began, may have taken.
- */
-const ARRIVALS_OVERLAP = 200;
-
-/**
  * `EgressReads`. A log's places come from `egress_by_sandbox_at` alone, however many logs in one statement, each seeking
  * to its own; what arrived, from the kind's own order.
  */
@@ -1444,14 +1450,9 @@ function sqlEgressReads(driver: SqlDriver): EgressReads {
 			) AS entry`
 		: "SELECT seq, data FROM compute_api_records WHERE kind = 'egress' AND seq IN (SELECT value FROM json_each(?))";
 	// Every account's come in one order, so the others' are passed over here, and only counted.
-	const arrivedSql = `SELECT CASE WHEN ${accountId} = ? THEN data END AS data FROM compute_api_records
+	const arrivedSql = `SELECT seq, id, CASE WHEN ${accountId} = ? THEN data END AS data FROM compute_api_records
 		WHERE kind = 'egress' AND seq > ? ORDER BY seq LIMIT ?`;
-	const last = async (): Promise<number> => {
-		const [row] = await driver.query(
-			"SELECT seq FROM compute_api_records WHERE kind = 'egress' ORDER BY seq DESC LIMIT 1",
-		);
-		return row === undefined ? 0 : sqlNumber(row.seq);
-	};
+	const stillThereSql = "SELECT 1 AS there FROM compute_api_records WHERE kind = 'egress' AND seq = ? AND id = ?";
 	return {
 		async places(logs, take) {
 			if (logs.length === 0) return [];
@@ -1473,20 +1474,24 @@ function sqlEgressReads(driver: SqlDriver): EgressReads {
 			return new Map(rows.map((row) => [sqlNumber(row.seq), parse<StoredEgressEntry>(row)]));
 		},
 		async arrivals() {
-			const to = await last();
-			return { from: postgres ? Math.max(0, to - ARRIVALS_OVERLAP) : to, to };
+			const [row] = await driver.query(
+				"SELECT seq, id FROM compute_api_records WHERE kind = 'egress' ORDER BY seq DESC LIMIT 1",
+			);
+			return row === undefined ? { seq: 0, id: "" } : { seq: sqlNumber(row.seq), id: String(row.id) };
 		},
 		async arrived(accountId, read, limit) {
-			// Where the log ends first, so what arrives between the two is in this read or the next. It may end earlier than it
-			// did, its newest entries gone with their account, and SQLite gives out their places again.
-			const to = await last();
-			const rows = await driver.query(arrivedSql, [accountId, Math.min(read.from, to), limit + 1]);
+			// Entries get their places in the order they are committed (`sqlEgressWrites`), so none turns up behind one read.
+			const rows = await driver.query(arrivedSql, [accountId, read.seq, limit + 1]);
 			if (rows.length > limit) return undefined;
+			// SQLite's next place is the last there is and one more: while the entry read to is there, none before it is given
+			// again. Looked for once the others are read, so it was there as they were.
+			if (!postgres && read.seq > 0 && (await driver.query(stillThereSql, [read.seq, read.id])).length === 0) {
+				return undefined;
+			}
+			const last = rows.at(-1);
 			return {
 				entries: rows.flatMap((row) => (row.data === null ? [] : [parse<StoredEgressEntry>(row)])),
-				// Postgres numbers an entry before it is committed, so one can turn up behind others already read: each read
-				// begins where the one before last ended. SQLite has one writer at a time, and nothing turns up late.
-				next: { from: postgres ? Math.min(read.to, to) : to, to },
+				next: last === undefined ? read : { seq: sqlNumber(last.seq), id: String(last.id) },
 			};
 		},
 	};
