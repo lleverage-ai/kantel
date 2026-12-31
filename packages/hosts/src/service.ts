@@ -702,7 +702,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				) {
 					const size = (result as { size?: unknown } | undefined)?.size;
 					const tier = (result as { tier?: unknown } | undefined)?.tier ?? placement.tier;
-					await applyReport(sandboxId, placement.hostId, tier, { state, size }, await store.getHost(placement.hostId));
+					await applyReport(placement, tier, { state, size }, await store.getHost(placement.hostId));
 				}
 				return result;
 			},

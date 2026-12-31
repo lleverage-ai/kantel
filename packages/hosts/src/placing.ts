@@ -13,7 +13,7 @@ import type { HostRoom } from "./host-room.ts";
 import { shortId } from "./ids.ts";
 import { deletionOf, type LeftCopies, orphanOf } from "./left-copies.ts";
 import { mountHandoff, mountsParam } from "./mount-handoff.ts";
-import { asReported, type PlacementRecords } from "./placement-records.ts";
+import { asReported, type PlacementRecords, samePlacement } from "./placement-records.ts";
 import {
 	HOST_FEATURES,
 	type HostEgress,
@@ -344,6 +344,12 @@ export function createPlacing(options: PlacingOptions): Placing {
 		return admitted;
 	};
 
+	/** What a placement's host has under its ID; one that can't be asked may have something, unnamed. */
+	const heldUnder = (placement: PlacementRecord): Promise<{ readonly admission?: string } | undefined> =>
+		onHost<HostSandbox>(placement.hostId, HostMethods.get, { sandboxId: placement.sandboxId }).catch(
+			(error: unknown) => (isKantelError(error, "not_found") ? undefined : {}),
+		);
+
 	/**
 	 * A create or fork that failed. What the host refused, or a call that never reached it, made nothing: its placement
 	 * goes. One sent and never answered may have made the sandbox there, so its placement stays, `starting`, counted on
@@ -355,23 +361,21 @@ export function createPlacing(options: PlacingOptions): Placing {
 		host: HostRecord | undefined,
 		error: unknown,
 	): Promise<unknown> => {
-		// The host has something under its ID already, which can only be an earlier attempt's, made late: its fence deletes
-		// that, by the ID on a host that can't tell the two apart.
-		if (isKantelError(error, "conflict")) {
-			const left = await store.updatePlacement(placement.sandboxId, (latest) =>
-				latest.hostId === placement.hostId && latest.createdAt === placement.createdAt && latest.fenced === undefined
-					? orphanOf(latest, clock.now())
-					: undefined,
-			);
+		// Its host may have something under its ID already, which can only be an earlier attempt's, made late. The placement
+		// becomes that one's, by the name the host gives it, and its fence deletes it: nothing it leaves is untracked.
+		const there = isKantelError(error, "conflict") ? await heldUnder(placement) : undefined;
+		if (there !== undefined) {
+			const left = await store.updatePlacement(placement.sandboxId, (latest) => {
+				if (!samePlacement(latest, placement) || latest.fenced !== undefined) return undefined;
+				const { admission: _own, ...copy } = latest;
+				return orphanOf(there.admission === undefined ? copy : { ...copy, admission: there.admission }, clock.now());
+			});
 			if (left !== undefined) report(fenceConnected(left.hostId));
 			return error;
 		}
 		if (!unanswered(error)) {
 			// Its own only: refused late, it may have been given up on, and the sandbox placed again.
-			await store.removePlacementIf(
-				placement.sandboxId,
-				(latest) => latest.hostId === placement.hostId && latest.createdAt === placement.createdAt,
-			);
+			await store.removePlacementIf(placement.sandboxId, (latest) => samePlacement(latest, placement));
 			return error;
 		}
 		const name = host?.name ?? placement.hostId;
