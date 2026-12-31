@@ -63,7 +63,7 @@ export interface Events {
 	/**
 	 * What a change of a sandbox's record says, for the store to write with the change (`Says`), and queued for webhooks
 	 * and exported once it has: how every change of a sandbox's state says its event. `what` is given the record as
-	 * written and as it was.
+	 * written and as it was. A change that clears `StoredSandbox.createdOwed` says `sandbox.created` first.
 	 */
 	saying(what: (written: StoredSandbox, was: StoredSandbox) => readonly Said[]): Says;
 	/** Stores an event that no change of a sandbox's record says. */
@@ -144,9 +144,17 @@ export function createEvents(options: EventsOptions): Events {
 		exporter.record({ event, sandboxType: sandbox?.type });
 	}
 
+	/** `sandbox.created`, as it was made, where a change clears that it is owed. */
+	const createdOf = (written: StoredSandbox, was: StoredSandbox): readonly Said[] =>
+		was.createdOwed === undefined || written.createdOwed !== undefined
+			? []
+			: [{ type: "sandbox.created", data: { state: "starting", actor: was.createdBy } }];
+
 	const saying: Events["saying"] = (what) => ({
 		events: (written, was) =>
-			what(written, was).map((said) => eventOf(randomId("evt"), written.accountId, said, written)),
+			[...createdOf(written, was), ...what(written, was)].map((said) =>
+				eventOf(randomId("evt"), written.accountId, said, written),
+			),
 		stored: send,
 	});
 

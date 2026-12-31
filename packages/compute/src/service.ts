@@ -124,7 +124,6 @@ import { createStickyDisks, STICKY_REPORT_GRACE_MS } from "./sticky-disks.ts";
 import { createStops } from "./stops.ts";
 import {
 	type ComputeStore,
-	type Says,
 	type StoredEnvironment,
 	type StoredHost,
 	type StoredSandbox,
@@ -658,8 +657,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const written = await watched({ ...options.store.sandboxes, update }).update(sandboxId, change);
 			return full ? "full" : written;
 		},
-		async insertSandboxesWithinLimit(records, accountId, limit, says) {
-			const inserted = await options.store.insertSandboxesWithinLimit(records, accountId, limit, says);
+		async insertSandboxesWithinLimit(records, accountId, limit) {
+			const inserted = await options.store.insertSandboxesWithinLimit(records, accountId, limit);
 			if (inserted) for (const record of records) notifySandboxInserted(record);
 			return inserted;
 		},
@@ -1575,13 +1574,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		if (active + adding > limits.concurrentSandboxes) throw noPlaceLeft(limits.concurrentSandboxes);
 	}
 
-	async function insertWithinCapacity(
-		sandboxes: readonly StoredSandbox[],
-		accountId: string,
-		says: Says,
-	): Promise<void> {
+	async function insertWithinCapacity(sandboxes: readonly StoredSandbox[], accountId: string): Promise<void> {
 		const limit = limits.concurrentSandboxes;
-		if (!(await store.insertSandboxesWithinLimit(sandboxes, accountId, limit, says))) throw noPlaceLeft(limit ?? 0);
+		if (!(await store.insertSandboxesWithinLimit(sandboxes, accountId, limit))) throw noPlaceLeft(limit ?? 0);
 	}
 
 	/**

@@ -465,7 +465,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 					return { ...current, strandedOn: [...(current.strandedOn ?? []), hostId] };
 				}
 				if (current.hostId === hostId && STRANDABLE.includes(current.state)) {
-					return withState(current, "error", { reason: HOST_REVOKED_REASON, ports: [] });
+					return withState(current, "error", { reason: HOST_REVOKED_REASON, ports: [], createdOwed: undefined });
 				}
 				if (current.hostId === undefined && current.state === "starting") {
 					if (current.strandedOn?.includes(hostId) === true) return undefined;

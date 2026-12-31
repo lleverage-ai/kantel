@@ -908,28 +908,21 @@ function sqlSaying(driver: SqlDriver) {
 				wanted: events.map((event) => webhooks.filter((webhook) => webhookWants(webhook, event))),
 			};
 		},
-		inOne,
 		/**
-		 * SQLite: runs a batch of `before`, `events` made only while `when` holds, and `after`. The write is `before`'s
-		 * first statement, or `after`, which answers a row when it lands. SQLite has one writer at a time, so what `when`
-		 * finds is what `after` does.
+		 * SQLite: runs a batch of `events`, made only while `when` holds, and `write`, if any, which answers a row when it
+		 * lands. SQLite has one writer at a time, so what `when` finds is what `write` does.
 		 */
-		async batch(
-			before: readonly Bound[],
-			{ when, events }: { readonly when: Bound; readonly events: readonly StoredEvent[] },
-			after: readonly Bound[] = [],
-		): Promise<Landed> {
+		async batch(when: Bound, events: readonly StoredEvent[], write?: Bound): Promise<Landed> {
 			// Every SQLite driver answers its batches' rows.
 			if (driver.batchQuery === undefined) throw new Error("The compute store needs a SQLite driver with batchQuery");
 			const answers = await driver.batchQuery([
-				...before,
 				...events.flatMap((event) => inBatch(when, event)),
-				...after,
+				...(write === undefined ? [] : [write]),
 			]);
 			return {
-				landed: (answers[before.length > 0 ? 0 : answers.length - 1]?.length ?? 0) > 0,
+				landed: write === undefined || (answers.at(-1)?.length ?? 0) > 0,
 				// No outbox record written means no enabled webhook wanted the event: nothing to look up.
-				wanted: events.map((_, at) => ((answers[before.length + at * 2 + 1]?.length ?? 0) > 0 ? undefined : [])),
+				wanted: events.map((_, at) => ((answers[at * 2 + 1]?.length ?? 0) > 0 ? undefined : [])),
 			};
 		},
 	};
@@ -944,7 +937,7 @@ function sqlEventWrites(driver: SqlDriver): EventWrites {
 			const { wanted } =
 				driver.dialect === "postgres"
 					? await saying.together({ sql: "SELECT 1", params: [] }, [event])
-					: await saying.batch([], { when: always, events: [event] });
+					: await saying.batch(always, [event]);
 			return wanted[0];
 		},
 	};
@@ -993,7 +986,7 @@ function sqlSandboxes(driver: SqlDriver): SandboxCollection {
 		const { landed, wanted } =
 			driver.dialect === "postgres"
 				? await saying.together(update, events)
-				: await saying.batch([], { when: asRead, events }, [update]);
+				: await saying.batch(asRead, events, update);
 		if (!landed) return undefined;
 		await tellStored(
 			says,
@@ -1602,7 +1595,6 @@ function sqlExpiryWrites(driver: SqlDriver): ExpiryWrites {
 export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 	const postgres = driver.dialect === "postgres";
 	const sandboxes = sqlSandboxes(driver);
-	const saying = sqlSaying(driver);
 	const commands = sqlCollection<StoredCommand>(driver, "commands");
 	const snapshots = sqlCollection<StoredSnapshot>(driver, "snapshots");
 	const deliveries = sqlCollection<StoredDelivery>(driver, "deliveries");
@@ -2706,44 +2698,36 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			const [row] = await driver.query(countActiveSandboxesSql, [accountId]);
 			return row === undefined ? 0 : sqlNumber(row.count);
 		},
-		async insertSandboxesWithinLimit(records, accountId, limit, says) {
+		async insertSandboxesWithinLimit(records, accountId, limit) {
 			const first = records[0];
 			if (first === undefined) return true;
-			const said = records.flatMap((sandbox) =>
-				(says?.events(sandbox, sandbox) ?? []).map((event) => ({ event, sandbox })),
-			);
-			const events = said.map(({ event }) => event);
 			const rowOf = (record: StoredSandbox) => [record.id, JSON.stringify(record)];
-			const within = limit === undefined ? [] : [accountId, records.length, limit];
 			const insert = (rows: readonly StoredSandbox[]): Bound => ({
 				sql: insertSandboxesSql(rows.length, limit !== undefined),
-				params: [...rows.flatMap(rowOf), ...within],
+				params: [...rows.flatMap(rowOf), ...(limit === undefined ? [] : [accountId, records.length, limit])],
 			});
-			let landed: boolean;
-			let wanted: Landed["wanted"] = [];
-			if (!postgres) {
-				({ landed, wanted } = await saying.batch(
-					[
-						insert([first]),
-						...records.slice(1).map((record) => ({
-							sql: insertSandboxFollowSql,
-							params: [...rowOf(record), first.id],
-						})),
-					],
-					{ when: { sql: sandboxThere, params: [first.id] }, events },
-				));
+			// One statement on Postgres, and on SQLite where there is but one.
+			if (records.length === 1 || postgres) {
+				const write = insert(records);
+				if (!postgres || limit === undefined) return (await driver.query(write.sql, write.params)).length > 0;
+				// Its turn on the account comes first, in a statement of its own, so this one counts what the last turn took.
+				await driver.batch([...takingTurns(accountId), write]);
 			} else {
-				const write = events.length === 0 ? insert(records) : saying.inOne(insert(records), events);
-				if (limit !== undefined) {
-					// Its turn on the account comes first, in a statement of its own, so this one counts what the last turn took.
-					await driver.batch([...takingTurns(accountId), write]);
-					landed = (await driver.query(SELECT_DATA, ["sandboxes", first.id])).length > 0;
-				} else if (events.length === 0) {
-					landed = (await driver.query(write.sql, write.params)).length > 0;
-				} else ({ landed, wanted } = await saying.together(insert(records), events));
+				const rest = records
+					.slice(1)
+					.map((record) => ({ sql: insertSandboxFollowSql, params: [...rowOf(record), first.id] }));
+				await driver.batch([insert([first]), ...rest]);
 			}
-			if (landed && says !== undefined) await tellStored(says, said, wanted);
-			return landed;
+			return (await driver.query(SELECT_DATA, ["sandboxes", first.id])).length > 0;
+		},
+		async withdrawSandboxes(ids) {
+			if (ids.length === 0) return;
+			await driver.query(
+				`DELETE FROM compute_api_records WHERE kind = 'sandboxes' AND id IN (${ids.map(() => "?").join(", ")}) AND ${
+					postgres ? "(compute_api_jsonb(data) ->> 'createdOwed') = 'true'" : "json_extract(data, '$.createdOwed') = 1"
+				}`,
+				ids,
+			);
 		},
 		async updateSandboxWithinLimit(id, change, limit) {
 			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {

@@ -31,7 +31,7 @@ import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import type { StickyDisks } from "./sticky-disks.ts";
-import type { ComputeStore, Says, StoredHost, StoredSandbox, StoredSnapshot } from "./store.ts";
+import type { ComputeStore, StoredHost, StoredSandbox, StoredSnapshot } from "./store.ts";
 import { randomId, randomSlug } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
@@ -115,8 +115,8 @@ export interface CreatesOptions extends Omit<CreatePlansOptions, "access" | "egr
 	readonly makers: Pick<Makers, "actorOf">;
 	readonly once: Idempotency["once"];
 	readonly saying: Events["saying"];
-	/** Stores new sandboxes and what they say, all or none of it, refusing with `exhausted` past what the account may run. */
-	readonly insertWithinCapacity: (sandboxes: readonly StoredSandbox[], accountId: string, says: Says) => Promise<void>;
+	/** Stores new sandboxes, all or none of them, refusing with `exhausted` past what the account may run. */
+	readonly insertWithinCapacity: (sandboxes: readonly StoredSandbox[], accountId: string) => Promise<void>;
 	/** The sandbox as the API answers it to a caller. */
 	readonly sandboxView: (
 		sandbox: StoredSandbox,
@@ -164,6 +164,7 @@ export function createCreates(options: CreatesOptions): Creates {
 		subdomain: subdomainFor(name),
 		state: "starting" as const,
 		createdBy: actorOf(principal),
+		createdOwed: true as const,
 		createdAt: now(),
 		ownerUserId: principal.userId,
 		runs: [],
@@ -174,33 +175,32 @@ export function createCreates(options: CreatesOptions): Creates {
 	/**
 	 * Stores new sandboxes, all or none, within what the account may run (atomically, so racing creates can't exceed it),
 	 * depending on the snapshot they are made from, and holds their account: undone and refused where the snapshot or the
-	 * account went meanwhile. Each one's `sandbox.created` is stored with it, and sent on only by `announce`, once nothing
-	 * can refuse it any more: `forget` takes it back with its sandbox. (Should this gateway go in between, the sandbox is
-	 * there and so is its event, whose outbox record has it sent.)
+	 * account went meanwhile. Answers what forgets them again, which leaves any that another gateway has taken for a create
+	 * nobody finished: that one stands.
 	 */
 	async function storeHeld(
 		principal: Principal,
 		accountId: string,
 		sandboxes: readonly StoredSandbox[],
 		from: StoredSnapshot | undefined,
-	): Promise<{ readonly forget: () => Promise<void>; readonly announce: () => Promise<void> }> {
-		const created = saying(() => [{ type: "sandbox.created", data: { actor: actorOf(principal) } }]);
-		const said: Parameters<Says["stored"]>[] = [];
-		const put = () =>
-			insertWithinCapacity(sandboxes, accountId, { ...created, stored: async (...one) => void said.push(one) });
-		const forget = async () => {
-			// Its outbox record first, so nothing sends what is being taken back.
-			for (const [event] of said) await store.eventOutbox.delete(event.id);
-			for (const [event] of said) await store.events.delete(event.id);
-			for (const sandbox of sandboxes) await store.sandboxes.delete(sandbox.id);
-		};
-		const announce = async () => {
-			for (const one of said) await created.stored(...one);
-		};
+	): Promise<() => Promise<void>> {
+		const put = () => insertWithinCapacity(sandboxes, accountId);
+		const forget = () => store.withdrawSandboxes(sandboxes.map((sandbox) => sandbox.id));
 		if (from === undefined) await put();
 		else if (!(await adopt(from.id, put, forget))) throw deletedMeanwhile();
 		await holdAccount(principal, accountId, forget);
-		return { forget, announce };
+		return forget;
+	}
+
+	/** Says a new sandbox was created, once nothing can refuse it any more. Answers its record as that left it. */
+	async function announce(sandbox: StoredSandbox): Promise<StoredSandbox> {
+		const said = await store.sandboxes.update(
+			sandbox.id,
+			(current) => (current.createdOwed === undefined ? undefined : { ...current, createdOwed: undefined }),
+			sandbox,
+			saying(() => []),
+		);
+		return said ?? sandbox;
 	}
 
 	/**
@@ -275,9 +275,13 @@ export function createCreates(options: CreatesOptions): Creates {
 		};
 	}
 
-	/** Stores a planned create, or refuses it leaving nothing stored. Answers the egress its boot is sent. */
-	async function storeCreate(principal: Principal, plan: CreatePlan, sandbox: StoredSandbox): Promise<BootEgress> {
-		const { forget, announce } = await storeHeld(principal, sandbox.accountId, [sandbox], plan.from);
+	/** Stores a planned create, or refuses it leaving nothing stored. Answers its record and the egress its boot is sent. */
+	async function storeCreate(
+		principal: Principal,
+		plan: CreatePlan,
+		sandbox: StoredSandbox,
+	): Promise<{ readonly stored: StoredSandbox; readonly egress: BootEgress }> {
+		const forget = await storeHeld(principal, sandbox.accountId, [sandbox], plan.from);
 		const refused = async (error: unknown): Promise<never> => {
 			await forget();
 			throw error;
@@ -293,8 +297,8 @@ export function createCreates(options: CreatesOptions): Creates {
 		}
 		// Its egress is read once it is stored: a change to its environment or the proxy settings from then on moves its
 		// revision on (and its boot reconciles), which one read before couldn't promise.
-		const [egress] = await Promise.all([bootEgressFor(sandbox.accountId, sandbox), announce()]);
-		return egress;
+		const [egress, stored] = await Promise.all([bootEgressFor(sandbox.accountId, sandbox), announce(sandbox)]);
+		return { stored, egress };
 	}
 
 	function bootCreated(
@@ -346,8 +350,8 @@ export function createCreates(options: CreatesOptions): Creates {
 		return once(principal, "createSandbox", { body, idempotencyKey }, async () => {
 			const plan = await planCreate(principal, acting, body);
 			const sandbox = recordOf(principal, plan);
-			const egress = await storeCreate(principal, plan, sandbox);
-			const work = bootCreated(plan, sandbox, egress);
+			const { stored, egress } = await storeCreate(principal, plan, sandbox);
+			const work = bootCreated(plan, stored, egress);
 			// Its host's record from those read for placement, not read again.
 			const placedOn = new Map(plan.hosts.map((host) => [host.id, Promise.resolve<StoredHost | undefined>(host)]));
 			if (body.wait !== true) {
@@ -431,7 +435,7 @@ export function createCreates(options: CreatesOptions): Creates {
 		plan: ForkPlan,
 		forks: readonly StoredSandbox[],
 	): Promise<BootEgress> {
-		const { forget, announce } = await storeHeld(principal, plan.source.accountId, forks, plan.snapshot);
+		const forget = await storeHeld(principal, plan.source.accountId, forks, plan.snapshot);
 		// Each fork holds its own reference to the source's mounts' sources: checked once they are all stored, as a
 		// create's are, so the source's delete (and the sources' deletes) can't leave one mounting what is gone.
 		const first = forks[0];
@@ -443,8 +447,10 @@ export function createCreates(options: CreatesOptions): Creates {
 				throw error;
 			}
 		}
-		for (const fork of forks) await dropDeleted(fork);
-		await announce();
+		for (const fork of forks) {
+			await dropDeleted(fork);
+			await announce(fork);
+		}
 		// The forks' egress is alike: their placeholders differ, but not the variables they stand for.
 		return bootEgressFor(plan.source.accountId, first ?? plan.source);
 	}

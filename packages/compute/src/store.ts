@@ -543,6 +543,12 @@ export type StoredSandbox = Omit<
 		readonly attempt?: number;
 	};
 	/**
+	 * Its `sandbox.created` event isn't stored yet: from when it is until nothing can refuse its create any more, whose
+	 * last write says it (`Events.saying`). Where that gateway went first, the next change of its state that says an event
+	 * says this one before it. So a create that is refused never has an event to take back.
+	 */
+	readonly createdOwed?: true;
+	/**
 	 * Its `sandbox.lost` event, written with its move to `lost` and not yet stored: the ID it is stored under and the
 	 * state it was lost from, never changed, so every try (any gateway's, after any restart) stores the same event once.
 	 * Cleared once stored. `recreate`: its `onHostLost` was `recreate` as it was lost, so it is made again on another host
@@ -1251,14 +1257,14 @@ export interface EventWrites {
 }
 
 /**
- * The events a change of a sandbox's record says, written with it (`SandboxCollection.update`,
- * `insertSandboxesWithinLimit`), each with its outbox record: the change and its events land together or not at all, so
- * no failure or restart leaves a change whose event nobody will write.
+ * The events a change of a sandbox's record says, written with it (`SandboxCollection.update`), each with its outbox
+ * record: the change and its events land together or not at all, so no failure or restart leaves a change whose event
+ * nobody will write.
  */
 export interface Says {
 	/**
-	 * The events, from the record as it is written and as it was (a new one: as it is written). Asked again whenever the
-	 * change is made again; only those of the change that lands are stored.
+	 * The events, from the record as it is written and as it was. Asked again whenever the change is made again; only those
+	 * of the change that lands are stored.
 	 */
 	events(written: StoredSandbox, was: StoredSandbox): readonly StoredEvent[];
 	/** Told of each event once it has landed, with `wanted` as `EventWrites.put` answers it; the write waits for it. */
@@ -1885,7 +1891,7 @@ export interface ComputeStore {
 	/** Counts `accountId`'s sandboxes in `ACTIVE_SANDBOX_STATES` directly in the database via index. */
 	countActiveSandboxes(accountId: string): Promise<number>;
 	/**
-	 * Inserts new `sandboxes` of `accountId`, all of them or none, with the events they say, only while its active count
+	 * Inserts new `sandboxes` of `accountId`, all of them or none, only while its active count
 	 * plus `sandboxes.length` is at most `limit` (unbounded when `limit` is undefined). Answers true if inserted, false if
 	 * the limit would be exceeded.
 	 */
@@ -1893,8 +1899,9 @@ export interface ComputeStore {
 		sandboxes: readonly StoredSandbox[],
 		accountId: string,
 		limit: number | undefined,
-		says?: Says,
 	): Promise<boolean>;
+	/** Deletes these new sandboxes, those whose `sandbox.created` nobody has said yet (`createdOwed`), in one write. */
+	withdrawSandboxes(ids: readonly string[]): Promise<void>;
 	/**
 	 * As `sandboxes.update`, but a change that takes one of its account's places (`takesPlace`) is written only while the
 	 * account's active count leaves one within `limit`, checked in the write as `insertSandboxesWithinLimit` checks a
@@ -3012,13 +3019,14 @@ export function createMemoryStore(): ComputeStore {
 			});
 		},
 		countActiveSandboxes: async (accountId) => activeOf(accountId),
-		async insertSandboxesWithinLimit(records, accountId, limit, says) {
+		async insertSandboxesWithinLimit(records, accountId, limit) {
 			if (limit !== undefined && activeOf(accountId) + records.length > limit) return false;
-			await writeSaid(
-				records.map((record) => ({ next: record, was: record })),
-				says,
-			)();
+			// All copied before any is written.
+			for (const record of structuredClone(records)) sandboxes.set(record);
 			return true;
+		},
+		async withdrawSandboxes(ids) {
+			for (const id of ids) if (sandboxes.records.get(id)?.createdOwed === true) await sandboxes.collection.delete(id);
 		},
 		async updateSandboxWithinLimit(id, change, limit) {
 			let full = false;
@@ -3181,8 +3189,6 @@ export function fenceClosedAccounts(store: ComputeStore): ComputeStore {
 			delete: (id) => store.sandboxes.delete(id),
 			deleteIf: (id, should) => store.sandboxes.deleteIf(id, should),
 		},
-		insertSandboxesWithinLimit: (sandboxes, accountId, limit, says) =>
-			store.insertSandboxesWithinLimit(sandboxes, accountId, limit, heldSays(says)),
 		sandboxSamples: fenced(store.sandboxSamples, byAccount),
 		// Keyed by their account.
 		telemetry: fenced(store.telemetry, isAccount),

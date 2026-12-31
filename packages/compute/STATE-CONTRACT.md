@@ -161,7 +161,9 @@ writes only while the sandbox is still in the state the call read it in:
   (`Events.saying`), and the store writes the change, the event and its outbox record together (§2). So there is an event
   of each change that landed, and one only: a gateway that stops straight after leaves nothing owed but the event's
   deliveries, which its outbox record has another queue, and a change that didn't land, or lost to another, says nothing.
-  A new sandbox's `sandbox.created` is stored with it, and taken back with it where the create is refused after.
+  A new sandbox is stored before the last checks that can refuse it, so its record says that it owes `sandbox.created`
+  (`createdOwed`). Its create's last write clears that and says the event; a refused one is deleted, with no event to take
+  back. Where the gateway went first, the next change that says an event says this one before it.
   A loss is the exception, because which event it has (`sandbox.lost`, or `sandbox.recreated`) is known only once making
   the sandbox again has been tried: its move to `lost` keeps the event's ID on the record (`lostEvent`, `recreating`),
   the event is stored under that ID, which storing again changes nothing, and only then is the marker cleared.

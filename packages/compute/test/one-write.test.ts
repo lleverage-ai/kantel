@@ -205,43 +205,23 @@ describe.each(STORES)("one write, $name", ({ open, timeout }) => {
 
 	it.each([undefined, 10])("stores new sandboxes all or not at all, with a limit of %s", timed, async (limit) => {
 		const store = await open();
-		await store.webhooks.put(hook("whk_1", ["sandbox.created"]));
 		const three = [sandbox("sbx_1"), sandbox("sbx_2"), sandbox("sbx_3")];
 		for (const failing of [0, 1, 2]) {
 			const batch = three.map((one, at) => (at === failing ? unwritable(one.id) : one));
-			await expect(
-				store.insertSandboxesWithinLimit(batch, "acc_1", limit, saying(["sandbox.created"]).says),
-			).rejects.toThrow();
+			await expect(store.insertSandboxesWithinLimit(batch, "acc_1", limit)).rejects.toThrow();
 		}
-		// The last one's event can't be stored: neither can any of them.
-		const bad = saying(["sandbox.created"]).says;
-		const last: Says = {
-			...bad,
-			events: (written, was) =>
-				bad
-					.events(written, was)
-					.map((event) =>
-						written.id === "sbx_3"
-							? { ...event, data: { reason: UNWRITABLE, name: (() => undefined) as unknown as string } }
-							: event,
-					),
-		};
-		await expect(store.insertSandboxesWithinLimit(three, "acc_1", limit, last)).rejects.toThrow();
 		expect(await store.sandboxes.list()).toEqual([]);
-		expect(await store.events.list()).toEqual([]);
-		expect(await store.eventOutbox.list()).toEqual([]);
-
-		const { says, told } = saying(["sandbox.created"]);
-		expect(await store.insertSandboxesWithinLimit(three, "acc_1", limit, says)).toBe(true);
-		expect((await store.sandboxes.list()).map(({ id }) => id)).toEqual(["sbx_1", "sbx_2", "sbx_3"]);
-		expect((await store.events.list()).map((event) => event.sandboxId)).toEqual(["sbx_1", "sbx_2", "sbx_3"]);
-		expect(await store.eventOutbox.list()).toHaveLength(3);
-		expect(told.map(({ sandboxId }) => sandboxId)).toEqual(["sbx_1", "sbx_2", "sbx_3"]);
-		// Past the limit, none of them, nor a word of them.
-		const more = [sandbox("sbx_4"), sandbox("sbx_5")];
-		expect(await store.insertSandboxesWithinLimit(more, "acc_1", 4, says)).toBe(false);
-		expect(await store.sandboxes.list()).toHaveLength(3);
-		expect(await store.events.list()).toHaveLength(3);
+		expect(await store.insertSandboxesWithinLimit(three, "acc_1", limit)).toBe(true);
+		const ids = async () => (await store.sandboxes.list()).map(({ id }) => id);
+		expect(await ids()).toEqual(["sbx_1", "sbx_2", "sbx_3"]);
+		// Past the limit, none of them.
+		const more = [sandbox("sbx_4", { createdOwed: true }), sandbox("sbx_5", { createdOwed: true })];
+		expect(await store.insertSandboxesWithinLimit(more, "acc_1", 4)).toBe(false);
+		expect(await ids()).toHaveLength(3);
+		// Withdrawn together, but for one whose event has been said.
+		expect(await store.insertSandboxesWithinLimit(more, "acc_1", undefined)).toBe(true);
+		await store.withdrawSandboxes(["sbx_1", "sbx_4", "sbx_5", "sbx_none"]);
+		expect(await ids()).toEqual(["sbx_1", "sbx_2", "sbx_3"]);
 	});
 
 	const organisation = (id: string, over: Partial<StoredAccount> = {}): StoredAccount => ({
@@ -420,8 +400,8 @@ function stopping(store: ComputeStore, at: (record: StoredSandbox) => boolean) {
 					return written;
 				},
 			},
-			async insertSandboxesWithinLimit(records, accountId, limit, says) {
-				const inserted = await store.insertSandboxesWithinLimit(records, accountId, limit, heard(says, at));
+			async insertSandboxesWithinLimit(records, accountId, limit) {
+				const inserted = await store.insertSandboxesWithinLimit(records, accountId, limit);
 				if (records.some(at)) gone.yes = true;
 				return inserted;
 			},
@@ -496,7 +476,10 @@ describe("a gateway that stops straight after a sandbox's change", () => {
 		await tom.createWebhook({ name: "hook", url: "https://hooks.example/in", events: [type] });
 		const before = (await store.events.list({ type })).map((event) => event.id);
 
-		const { store: doomed, gone } = stopping(store, (record) => record.state === at);
+		const { store: doomed, gone } = stopping(
+			store,
+			(record) => record.state === at && record.createdOwed === undefined,
+		);
 		await act(gateway(doomed), id).catch(() => undefined);
 		expect(gone.yes).toBe(true);
 		const said = (await store.events.list({ type })).filter((event) => !before.includes(event.id));
@@ -510,6 +493,61 @@ describe("a gateway that stops straight after a sandbox's change", () => {
 		await api.service.idle();
 		expect(sent).toEqual([{ id: said[0]?.id, type }]);
 		expect((await store.events.list({ type })).filter((event) => !before.includes(event.id))).toHaveLength(1);
+	});
+
+	it("says a create whose gateway stopped before it did, with the sandbox's next change", async () => {
+		const { clock, store, sent, gateway } = gateways();
+		const { api, tom } = gateway();
+		await tom.createWebhook({
+			name: "hook",
+			url: "https://hooks.example/in",
+			events: ["sandbox.created", "sandbox.deleted"],
+		});
+		const { store: doomed, gone } = stopping(store, (record) => record.createdOwed === true);
+		await gateway(doomed)
+			.tom.createSandbox({ type: "microvm" })
+			.catch(() => undefined);
+		expect(gone.yes).toBe(true);
+		const [made] = await store.sandboxes.list();
+		expect(await store.events.list()).toEqual([]);
+		await tom.deleteSandbox(made?.id ?? "");
+		await api.service.idle();
+		clock.at += OUTBOX_GRACE_MS;
+		await api.dispatcher.drain();
+		const said = await store.events.list();
+		expect(said.map(({ type, data }) => [type, data.state, data.actor])).toEqual([
+			["sandbox.created", "starting", made?.createdBy],
+			["sandbox.deleted", "deleted", made?.createdBy],
+		]);
+		expect(sent.map(({ type }) => type).toSorted()).toEqual(["sandbox.created", "sandbox.deleted"]);
+	});
+
+	it("says nothing of a create or fork that is refused once it is stored", async () => {
+		const { store, sent, gateway } = gateways();
+		const { tom } = gateway();
+		const { id } = await tom.createSandbox({ type: "microvm", wait: true });
+		await tom.stopSandbox(id, { wait: true });
+		await tom.createWebhook({ name: "hook", url: "https://hooks.example/in", events: ["sandbox.created"] });
+		const before = await store.events.list();
+		// Its account is gone by when it is looked at again.
+		let stored = false;
+		const refusing = gateway({
+			...store,
+			accounts: { ...store.accounts, get: async (one) => (stored ? undefined : store.accounts.get(one)) },
+			async insertSandboxesWithinLimit(...asked) {
+				const inserted = await store.insertSandboxesWithinLimit(...asked);
+				stored = true;
+				return inserted;
+			},
+		});
+		for (const make of [() => refusing.tom.createSandbox({}), () => refusing.tom.forkSandbox(id, { count: 3 })]) {
+			stored = false;
+			await expect(make()).rejects.toThrow();
+			expect(stored).toBe(true);
+			expect(await store.sandboxes.list()).toHaveLength(1);
+		}
+		expect(await store.events.list()).toEqual(before);
+		expect(sent).toEqual([]);
 	});
 
 	it("says a delete once, however often its last write fails, and says it was deleted only once it is", async () => {

@@ -114,8 +114,8 @@ export function createSandboxRecords({ store, now, activeLimit }: SandboxRecords
 	 * no). A boot begun of one that wasn't running takes one of its account's places in the same write, or is refused
 	 * (`noPlaceLeft`) and changes nothing: every way of starting one goes through here, so none goes past the limit.
 	 *
-	 * What it `says` (`Events.saying`) is written with it, so no move is left whose event was lost. Only a move that takes
-	 * no place says any.
+	 * What it `says` (`Events.saying`) is written with it, so no move is left whose event was lost: first that it was
+	 * created, where nobody has said so (`createdOwed`). Only a move that takes no place says any.
 	 */
 	async function transition(
 		sandboxId: string,
@@ -130,10 +130,9 @@ export function createSandboxRecords({ store, now, activeLimit }: SandboxRecords
 		const change = (current: StoredSandbox) => {
 			seen = current;
 			const to = allowed.includes(current.state) && still(current) ? next(current) : undefined;
-			if (says !== undefined && to !== undefined && takesPlace(current, to)) {
-				throw new Error("A sandbox's move to starting says no event");
-			}
-			return to;
+			if (says === undefined || to === undefined) return to;
+			if (takesPlace(current, to)) throw new Error("A sandbox's move to starting says no event");
+			return to.createdOwed === undefined ? to : { ...to, createdOwed: undefined };
 		};
 		const moved =
 			activeLimit === undefined || says !== undefined || allowed.every(holdsPlace)
