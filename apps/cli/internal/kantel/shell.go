@@ -317,17 +317,8 @@ type shellRun struct {
 func isolateShell(c *cli.Context, client *api.Client, sandbox *api.Sandbox, remote []string) error {
 	sandboxID := sandbox.ID
 	if len(remote) > 0 {
-		// One command, as exec runs it, with its limit.
-		limit := int64(execDefaultSeconds)
-		started, err := client.RunCommand(c.Ctx, sandboxID, api.RunCommandBody{
-			Command: CommandLine(remote), TimeoutMs: api.Ptr(limit * 1000), Detached: api.Ptr(true),
-			WaitMs: api.Ptr(execHold.Milliseconds()),
-		})
-		if err != nil {
-			return err
-		}
-		return follow(c, client, sandboxID, started.ID, followOptions{first: started, limitSeconds: &limit,
-			onRerun: func(command *api.Command) { c.Note(rerunNote(command)) }})
+		return runFollowed(c, client, sandboxID, api.RunCommandBody{Command: CommandLine(remote)},
+			func(command *api.Command) { c.Note(rerunNote(command)) })
 	}
 	if sandbox.State != api.SandboxStateRunning && sandbox.State != api.SandboxStateStarting {
 		resume, then := "kantel resume "+sandboxID, "kantel ssh "+sandboxID

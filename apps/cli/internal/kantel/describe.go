@@ -189,6 +189,16 @@ func priced(c *cli.Context, client *api.Client) bool {
 	return err == nil && shapes.Rates != nil
 }
 
+// pricedMeanwhile asks priced while the command asks for what it shows, and answers it once called. Nothing is asked for
+// JSON, which shows Kantel's answer as it is.
+func pricedMeanwhile(c *cli.Context, client *api.Client) func() bool {
+	answer := make(chan bool, 1)
+	if !c.JSON {
+		go func() { answer <- priced(c, client) }()
+	}
+	return func() bool { return <-answer }
+}
+
 // costText is a cost so far, or "" where the deployment has set no prices.
 func costText(cost api.Cost, priced bool) string {
 	if !priced {

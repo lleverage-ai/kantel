@@ -143,13 +143,14 @@ func sandboxes() cli.Section {
 				if err != nil {
 					return err
 				}
+				isPriced := pricedMeanwhile(c, client)
 				var raw json.RawMessage
 				sandbox, err := client.GetSandbox(c.Ctx, c.Arg(0), api.Raw(&raw))
 				if err != nil {
 					return err
 				}
 				c.Emit(raw, sandbox, func() string {
-					return DescribeSandbox(c, *sandbox, sandboxEnvironmentNames(c, client, *sandbox), priced(c, client))
+					return DescribeSandbox(c, *sandbox, sandboxEnvironmentNames(c, client, *sandbox), isPriced())
 				})
 				return nil
 			},
@@ -318,6 +319,7 @@ func sandboxes() cli.Section {
 				if err != nil {
 					return err
 				}
+				isPriced := pricedMeanwhile(c, client)
 				var raw json.RawMessage
 				usage, err := client.GetSandboxUsage(c.Ctx, c.Arg(0), nil, api.Raw(&raw))
 				if err != nil {
@@ -343,7 +345,7 @@ func sandboxes() cli.Section {
 						{"running", cli.Duration(t.RunningSeconds)},
 						{"cpu", fmt.Sprintf("%.1f s", t.CPUSeconds)},
 						{"memory", GuestMemoryText(usage.Memory)},
-						{"cost", costText(t.Cost, priced(c, client))},
+						{"cost", costText(t.Cost, isPriced())},
 						{"peak memory", peakMemory},
 						{"peak cpu", peakCPU},
 					})

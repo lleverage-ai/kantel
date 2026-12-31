@@ -458,13 +458,13 @@ Run a command in a sandbox, with its output and exit code.
 kantel exec <sandbox> [flags] -- <command…>
 ```
 
-One word is a shell command line: kantel exec &lt;sandbox&gt; 'make &amp;&amp; make test'. Several are a command and its arguments, quoted for the shell; put them after -- when they have flags of their own: kantel exec &lt;sandbox&gt; -- ls -la. Its stdout and stderr come out on ours, and kantel exits with its exit code (124 when it timed out). Its output comes as it is written, and kantel follows it on through a reconnect; if it can't reach Kantel for two minutes it prints the command's ID and how to attach. A server or a long job: --detach, then kantel attach &lt;sandbox&gt; &lt;command&gt;.
+One word is a shell command line: kantel exec &lt;sandbox&gt; 'make &amp;&amp; make test'. Several are a command and its arguments, quoted for the shell; put them after -- when they have flags of their own: kantel exec &lt;sandbox&gt; -- ls -la. Its stdout and stderr come out on ours, and kantel exits with its exit code (124 when it timed out). Its output comes as it is written, and kantel follows it on through a reconnect; if it can't reach Kantel for two minutes it prints the command's ID and how to attach. Ctrl+C ends the command in the sandbox too, as does closing the terminal. If kantel can't say so (this computer sleeps or loses its connection), the command runs on until it ends or its sandbox stops: kantel ps &lt;sandbox&gt; lists it, and kantel kill ends it. A server or a job to leave running: --detach, then kantel attach &lt;sandbox&gt; &lt;command&gt;.
 
 | Flag | What it does |
 | --- | --- |
 | `--cwd <dir>` | Run it here (default the sandbox user's home) |
 | `--env <K=V>` | An environment variable; repeat it |
-| `--timeout <seconds>` | Kill it after this long (default 30, at most 600); 0: no limit, following its output |
+| `--timeout <seconds>` | Kill it after this long, at most 600; default no limit (an isolate stops one after 30 s unless this says longer) |
 | `-d, --detach` | Start it and print its ID at once, with no time limit unless --timeout gives one |
 | `--attach <command>` | Follow a detached command's output to its end |
 | `--status <command>` | Show a command: its state and output so far |
@@ -481,8 +481,8 @@ kantel exec sbx_4kq9x2mt --cwd my-app -- npm run lint -- --fix
 # A dev server, left running; attach follows it
 kantel exec sbx_4kq9x2mt -d -- npm run dev
 
-# A long build with no time limit, following its output
-kantel exec sbx_4kq9x2mt --timeout 0 -- make -j8
+# Tests that may hang, killed after five minutes
+kantel exec sbx_4kq9x2mt --timeout 300 -- npm test
 ```
 
 ### kantel attach
@@ -565,11 +565,15 @@ kantel files get sbx_4kq9x2mt /home/user/app/report.json
 
 ### kantel files rm
 
-Delete a file, or a directory and everything in it.
+Delete a file, or with -r a directory and everything in it.
 
 ```sh
 kantel files rm <sandbox> <path> [flags]
 ```
+
+| Flag | What it does |
+| --- | --- |
+| `-r, --recursive` | Delete a directory and everything in it |
 
 ### kantel scp
 
@@ -1537,7 +1541,7 @@ kantel hosts list [flags]
 One of your hosts.
 
 ```sh
-kantel hosts info <id> [flags]
+kantel hosts info <host> [flags]
 ```
 
 ### kantel hosts drain
@@ -1545,7 +1549,7 @@ kantel hosts info <id> [flags]
 Stop placing new sandboxes on one of your hosts (--off to take them again).
 
 ```sh
-kantel hosts drain <id> [flags]
+kantel hosts drain <host> [flags]
 ```
 
 | Flag | What it does |
@@ -1557,17 +1561,17 @@ kantel hosts drain <id> [flags]
 Move one of your hosts to another of your pools: a drained host with no sandboxes.
 
 ```sh
-kantel hosts move <id> <pool> [flags]
+kantel hosts move <host> <pool> [flags]
 ```
 
-Drain it first (kantel hosts drain &lt;id&gt;) and let its sandboxes go; it stays draining in its new pool until you take it out of the drain with kantel hosts drain &lt;id&gt; --off.
+Drain it first (kantel hosts drain &lt;host&gt;) and let its sandboxes go; it stays draining in its new pool until you take it out of the drain with kantel hosts drain &lt;host&gt; --off.
 
 ### kantel hosts rm
 
 Remove one of your hosts: revoke its credential and close its connection (needs --yes).
 
 ```sh
-kantel hosts rm <id> [flags]
+kantel hosts rm <host> [flags]
 ```
 
 Its sandboxes keep their disks on the machine but can't be reached. To take kantel-host off the machine too, run on it: sudo kantel-host uninstall
@@ -1594,7 +1598,7 @@ Make an empty pool in your account.
 kantel pools add <name> [flags]
 ```
 
-Put hosts in it with kantel hosts add --pool &lt;name&gt;, or kantel hosts move &lt;id&gt; &lt;name&gt;.
+Put hosts in it with kantel hosts add --pool &lt;name&gt;, or kantel hosts move &lt;host&gt; &lt;name&gt;.
 
 ### kantel pools rename
 

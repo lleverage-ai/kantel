@@ -127,14 +127,14 @@ func TestExecExitsZeroOr124(t *testing.T) {
 	}}})
 	eq(t, "slow exit", slow.Code, 124)
 	contains(t, "slow stderr", slow.Stderr, "timed out after 10 s")
-	notContains(t, "a limit they gave", slow.Stderr, "--timeout 0")
+	notContains(t, "a limit they gave", slow.Stderr, "--timeout")
 	eq(t, "slow body", string(slow.Calls[0].Raw), `{"command":"sleep 5","detached":true,"timeoutMs":10000,"waitMs":500}`)
-	// Ended by the default limit, which they may not know of: it says how to run it without one.
+	// Given none, it met its sandbox's own, which they may not know of: it says how to give it longer.
 	plain := run(t, []string{"exec", "sbx_test1", "--", "sleep 50"}, opts{routes: routes{commands: func(call) any {
 		return command(map[string]any{"state": "timed_out", "exitCode": nil})
 	}}})
 	eq(t, "plain exit", plain.Code, 124)
-	contains(t, "plain stderr", plain.Stderr, "timed out after 30 s and was killed; --timeout 0 runs it with no limit")
+	contains(t, "plain stderr", plain.Stderr, "timed out and was killed: an isolate, or a host with an old kantel-host, has a limit of its own. kantel exec --timeout <seconds>")
 }
 
 func TestExecJSONKeepsItsExitCode(t *testing.T) {
@@ -160,16 +160,6 @@ func TestReadsOnFromAStartWhoseRecordIsntAllOfIt(t *testing.T) {
 	}
 }
 
-func TestHoldsNoStartThatIsALongJobs(t *testing.T) {
-	for _, flags := range [][]string{{"-d"}, {"--timeout", "0"}} {
-		argv := append(append([]string{"exec", "sbx_test1"}, flags...), "--", "./serve")
-		r := run(t, argv, opts{routes: routes{commands: func(call) any { return command(nil) }}})
-		if _, held := r.Calls[0].Body["waitMs"]; held {
-			t.Errorf("%v held: %s", flags, r.Calls[0].Raw)
-		}
-	}
-}
-
 func TestExecNeedsACommandWhichMayComeWithoutDashes(t *testing.T) {
 	none := run(t, []string{"exec", "sbx_test1"}, opts{})
 	eq(t, "exit", none.Code, 2)
@@ -177,8 +167,8 @@ func TestExecNeedsACommandWhichMayComeWithoutDashes(t *testing.T) {
 	eq(t, "calls", len(none.Calls), 0)
 	r := run(t, []string{"exec", "sbx_test1", "make && make test"}, opts{routes: routes{commands: func(call) any { return command(nil) }}})
 	eq(t, "exit", r.Code, 0)
-	// With the default limit of 30 s.
-	eq(t, "body", string(r.Calls[0].Raw), `{"command":"make \u0026\u0026 make test","detached":true,"timeoutMs":30000,"waitMs":500}`)
+	// With no limit.
+	eq(t, "body", string(r.Calls[0].Raw), `{"command":"make \u0026\u0026 make test","detached":true,"waitMs":500}`)
 }
 
 func TestExecDetachesAndAttachFollows(t *testing.T) {
@@ -203,16 +193,89 @@ func TestExecDetachesAndAttachFollows(t *testing.T) {
 	eq(t, "attach stderr", attached.Stderr, "warn\n")
 }
 
-func TestExecTimeoutZeroFollowsADetachedCommand(t *testing.T) {
+func TestExecTimeoutZeroIsNoLimitAsWithout(t *testing.T) {
 	r := run(t, []string{"exec", "sbx_test1", "--timeout", "0", "--", "make"}, opts{routes: routes{
 		commands:   func(call) any { return running(nil) },
 		commandOne: func(call) any { return command(map[string]any{"stdout": "built\n"}) },
 	}})
 	eq(t, "exit", r.Code, 0)
 	eq(t, "stdout", r.Stdout, "built\n")
-	eq(t, "body", string(r.Calls[0].Raw), `{"command":"make","detached":true}`)
-	// Its ID, and how to follow it again, from the start.
-	contains(t, "stderr", r.Stderr, "kantel attach sbx_test1 cmd_1 follows it again")
+	eq(t, "body", string(r.Calls[0].Raw), `{"command":"make","detached":true,"waitMs":500}`)
+}
+
+const killOne = "DELETE /v1/sandboxes/sbx_test1/commands/cmd_1"
+
+// brokenPipe is an output whose reader has gone.
+type brokenPipe struct{}
+
+func (brokenPipe) Write([]byte) (int, error) { return 0, syscall.EPIPE }
+
+func TestExecEndsItsCommandWhenKantelIsEnded(t *testing.T) {
+	if signal.Ignored(os.Interrupt) {
+		t.Skip("run in the background by a shell, which has it ignore Ctrl+C")
+	}
+	kill := func(s syscall.Signal) { _ = syscall.Kill(os.Getpid(), s) }
+	for name, tc := range map[string]struct {
+		// starting and following happen as the command starts, and once it is followed.
+		starting, following func()
+		stdout, stderr      io.Writer
+		kill                any
+		exit                int
+		says                string
+	}{
+		"Ctrl+C":                   {following: func() { kill(syscall.SIGINT) }, exit: 130, says: "Press Ctrl+C again to leave it running"},
+		"Ctrl+C before its ID":     {starting: func() { kill(syscall.SIGINT); time.Sleep(100 * time.Millisecond) }, exit: 130},
+		"a termination signal":     {following: func() { kill(syscall.SIGTERM) }, exit: 143},
+		"its terminal closed":      {following: func() { kill(syscall.SIGHUP) }, exit: 129},
+		"its stdout's reader gone": {stdout: brokenPipe{}, exit: 141},
+		"its stderr's reader gone": {stderr: brokenPipe{}, exit: 141},
+		"a kill refused": {following: func() { kill(syscall.SIGINT) }, kill: kantelError(403, "forbidden", "No"), exit: 130,
+			says: "couldn't end the command (forbidden: No): kantel kill sbx_test1 cmd_1 tries again"},
+		"a kill its host didn't take": {following: func() { kill(syscall.SIGINT) },
+			kill: command(map[string]any{"state": "killed", "stderr": "it may still be running: host away"}), exit: 130,
+			says: "couldn't end the command"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			killed := make(chan struct{})
+			var once sync.Once
+			r := run(t, []string{"exec", "sbx_test1", "--", "make"}, opts{stdout: tc.stdout, stderr: tc.stderr, routes: routes{
+				commands: func(call) any {
+					if tc.starting != nil {
+						tc.starting()
+					}
+					return running(nil)
+				},
+				commandFollow: func(call) any {
+					if tc.following != nil {
+						once.Do(tc.following)
+					}
+					select {
+					case <-killed:
+					case <-time.After(50 * time.Millisecond):
+					}
+					wrote := func(stream string) any {
+						return map[string]any{"commandId": "cmd_1", "stream": stream, "content": base64.StdEncoding.EncodeToString([]byte("a")),
+							"encoding": "base64", "offset": 0, "size": 1, "limit": maxFile}
+					}
+					return map[string]any{"command": running(nil), "stdout": wrote("stdout"), "stderr": wrote("stderr")}
+				},
+				killOne: func(call) any {
+					close(killed)
+					if tc.kill != nil {
+						return tc.kill
+					}
+					return command(map[string]any{"state": "killed", "exitCode": 137})
+				},
+			}})
+			eq(t, "exit", r.Code, tc.exit)
+			contains(t, "stderr", r.Stderr, tc.says)
+			select {
+			case <-killed:
+			default:
+				t.Error("its command was left running")
+			}
+		})
+	}
 }
 
 func TestFollowsOnWhileKantelIsOutOfReach(t *testing.T) {
@@ -562,7 +625,17 @@ func TestFilesLsCatGetAndRm(t *testing.T) {
 	eq(t, "get -", stdout.Stdout, "hi\n")
 	rm := run(t, []string{"files", "rm", "sbx_test1", "a.txt"}, opts{routes: rs})
 	eq(t, "rm", rm.Stdout, "Deleted a.txt.\n")
-	eq(t, "rm query", rm.Calls[0].Query["path"][0], "a.txt")
+	eq(t, "rm query", rm.Calls[1].Query["path"][0], "a.txt")
+	// A directory, however it is named, only with -r.
+	for _, dir := range []string{"app", "app/", "/home/user/app", ".", "app/..", "/"} {
+		refused := run(t, []string{"files", "rm", "sbx_test1", dir}, opts{routes: rs})
+		eq(t, dir+" exit", refused.Code, 2)
+		contains(t, dir, refused.Stderr, dir+" is a directory: add -r")
+		notContains(t, dir, methods(refused.Calls), "DELETE")
+	}
+	all := run(t, []string{"files", "rm", "-r", "sbx_test1", "app"}, opts{routes: rs})
+	eq(t, "rm -r", all.Stdout, "Deleted app.\n")
+	eq(t, "rm -r calls", methods(all.Calls), "DELETE")
 }
 
 type written struct {

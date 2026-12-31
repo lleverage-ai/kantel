@@ -452,6 +452,7 @@ func accounts() cli.Section {
 					return err
 				}
 				since := now(c).UnixMilli() - *days*24*3_600_000
+				isPriced := pricedMeanwhile(c, client)
 				var raw json.RawMessage
 				usage, err := client.GetAccountUsage(c.Ctx, id, &api.GetAccountUsageQuery{Since: &since}, api.Raw(&raw))
 				if err != nil {
@@ -463,7 +464,7 @@ func accounts() cli.Section {
 						{"since", cli.Timestamp(usage.Since)},
 						{"running now", strconv.FormatInt(usage.Running, 10)},
 						{"running time", cli.Duration(usage.RunningSeconds)},
-						{"cost", costText(usage.Cost, priced(c, client))},
+						{"cost", costText(usage.Cost, isPriced())},
 					}
 					// The limits as Kantel names them, in its order.
 					limits, _ := objectMembers(memberOf(raw, "limits"))
