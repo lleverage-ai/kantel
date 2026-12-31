@@ -1811,7 +1811,8 @@ export const HostMethods = {
 	 * `HOST_FEATURES.sandboxMove`) its snapshots stay, the sandbox's still. With `exported` (a move's operation ID) only
 	 * the copy that move exported goes: `not_found` for one another move made since. With `admission` (what its create or
 	 * fork was sent as) only the sandbox made for that placement goes, or one that names none: `not_found` for one made
-	 * for another since, however late the delete comes or is carried out (`HOST_FEATURES.admissions`; a host from before ignores it).
+	 * for another since, however late the delete comes or is carried out (`HOST_FEATURES.admissions`; a host from before
+	 * ignores it).
 	 */
 	delete: "sandbox.delete",
 	get: "sandbox.get",
