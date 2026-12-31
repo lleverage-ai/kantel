@@ -1343,7 +1343,7 @@ export interface HostSandbox {
 	 */
 	readonly phases?: HostStartPhases;
 	/**
-	 * How a create was served: `snapshot` or `boot`; for an isolate, `pool` (one its account's VM had pre-loaded) or
+	 * How a create was served, or a microVM's resume: `snapshot` (restored) or `boot`; for an isolate, `pool` (one its account's VM had pre-loaded) or
 	 * `account` (its account's VM already ran).
 	 */
 	readonly source?: string;

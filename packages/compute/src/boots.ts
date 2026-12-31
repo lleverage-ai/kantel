@@ -11,6 +11,7 @@ import { placedBase } from "./base-status.ts";
 import {
 	failedBootOutcome,
 	lacking,
+	memoryLetGo,
 	publishedState,
 	type Sending,
 	type SentConfig,
@@ -233,7 +234,7 @@ interface BootedMachine {
 	/**
 	 * A record with what its publishing changes, which goes with every outcome once its machine exists: running, stopped
 	 * for its egress, or `error` with its host revoked. An upgrade's isolate is gone by then, so none of them may say it
-	 * is one. A drop of its memory pending (`memoryDropping`) is written with it: its machine booted fresh.
+	 * is one. A drop of its memory (`memoryLetGo`) is written with it: its machine booted fresh.
 	 */
 	readonly published: (stored: StoredSandbox) => StoredSandbox;
 	/** Whether a record is still this boot's to publish or stop. */
@@ -478,10 +479,9 @@ export function createBoots(options: BootsOptions): Boots {
 					: { ...placement.startup, totalMs: Math.max(placement.startup.hostMs, now() - calledAt) },
 			has: sent,
 			published: (stored) => {
+				const why = memoryLetGo(stored, placement);
 				const dropped =
-					stored.memoryDropping === undefined
-						? stored
-						: { ...stored, ...droppedMemory(stored, stored.memoryDropping), memoryDropping: undefined };
+					why === undefined ? stored : { ...stored, ...droppedMemory(stored, why), memoryDropping: undefined };
 				return publishing === undefined ? dropped : { ...dropped, ...publishing(dropped) };
 			},
 			fence: (sandbox) => sameAttempt(began, sandbox) && still(sandbox),
@@ -595,7 +595,7 @@ export function createBoots(options: BootsOptions): Boots {
 			const sending = round < BOOT_RECONCILE_ROUNDS ? await sendLacking(machine, lost) : "spent";
 			const reason = stoppedForLacking(sending, lackingOf(machine, lost));
 			// Only for the egress and signing it has still: one changed since is sent next round.
-			if (reason !== undefined && (await enforceStop(lost.id, reason, false, lost, placement, published, fence))) {
+			if (reason !== undefined && (await enforceStop(lost, { reason, placement, publishing: published, fence }))) {
 				return undefined;
 			}
 			if (sending === "failed" || sending === "refused") {
