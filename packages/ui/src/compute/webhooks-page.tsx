@@ -8,7 +8,7 @@ import { Button } from "../primitives/button.tsx";
 import { CheckboxField, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
 import { FormField } from "../primitives/form-layout.tsx";
-import { compactAge } from "../primitives/format.ts";
+import { agoText } from "../primitives/format.ts";
 import { ChevronRightIcon, PencilIcon, PlusIcon, SendIcon } from "../primitives/icons.tsx";
 import { useLoad } from "../primitives/load.ts";
 import { EllipsisIcon, TrashIcon } from "../primitives/lucide.tsx";
@@ -53,12 +53,6 @@ const eventLabel = (event: WebhookEvent): string =>
 
 /** "143 ms", "10.0 s": how long a delivery took. */
 const tookText = (ms: number): string => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
-
-/** "12m ago", "just now". */
-const agoText = (at: number, now: number): string => {
-	const age = compactAge(at, now);
-	return age === "now" ? "just now" : `${age} ago`;
-};
 
 /** A delivery's answer: its HTTP status, or that nothing answered. */
 const answerText = (delivery: WebhookDelivery): string =>

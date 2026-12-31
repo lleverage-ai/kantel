@@ -13,7 +13,7 @@ import {
 	type PoolGroup,
 	PoolHeading,
 } from "./host-pools.tsx";
-import { COLUMNS, cell, HostPhoneRow, HostRow, type HostRowProps, number, running } from "./host-row.tsx";
+import { COLUMNS, cell, HostPhoneRow, HostRow, type HostRowProps, number } from "./host-row.tsx";
 import { table, tableFrame } from "./parts.tsx";
 
 const head = "h-control-md border-b border-border px-2 py-0 label-caps whitespace-nowrap text-muted";
@@ -34,7 +34,7 @@ function HostsSummary({ hosts }: { hosts: readonly Host[] }) {
 	const behind = hosts.filter((host) => host.updateAvailable !== undefined && host.updating === undefined).length;
 	const vcpus = hosts.reduce((sum, host) => sum + host.vcpus, 0);
 	const used = hosts.reduce((sum, host) => sum + host.used.vcpus, 0);
-	const sandboxes = hosts.reduce((sum, host) => sum + running(host), 0);
+	const sandboxes = hosts.reduce((sum, host) => sum + host.sandboxes, 0);
 	const stats = [
 		{ value: `${number(connected)} of ${number(hosts.length)}`, label: "connected" },
 		...(taking === connected ? [] : [{ value: number(taking), label: "taking new sandboxes" }]),

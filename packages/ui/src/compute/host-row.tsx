@@ -32,17 +32,6 @@ const count = (value: number, one: string, many: string): string =>
 
 export const number = (value: number): string => value.toLocaleString("en-GB");
 
-/** "112 isolates, 14 microVMs", "1 isolate", "None". */
-export function sandboxesText(sandboxes: Host["sandboxes"]): string {
-	const parts = [
-		...(sandboxes.isolates > 0 ? [count(sandboxes.isolates, "isolate", "isolates")] : []),
-		...(sandboxes.microvms > 0 ? [count(sandboxes.microvms, "microVM", "microVMs")] : []),
-	];
-	return parts.length === 0 ? "None" : parts.join(", ");
-}
-
-export const running = (host: Host): number => host.sandboxes.isolates + host.sandboxes.microvms;
-
 export const cell = "border-b border-border px-2 py-2.5 align-middle whitespace-nowrap";
 /** An opened row's cell: its graphs under it carry the hairline. */
 const cellOpen = "px-2 py-2.5 align-middle whitespace-nowrap";
@@ -378,9 +367,7 @@ export function HostRow(props: HostRowProps) {
 				<td className={open ? cellOpen : cell} data-from="page">
 					<Capacity used={host.used.diskGb} total={host.diskGb} />
 				</td>
-				<td className={`${open ? cellOpen : cell} text-right tabular-nums`} title={sandboxesText(host.sandboxes)}>
-					{number(running(host))}
-				</td>
+				<td className={`${open ? cellOpen : cell} text-right tabular-nums`}>{number(host.sandboxes)}</td>
 				<td className={open ? cellOpen : cell} data-from="wide">
 					<span className="font-mono text-code text-muted">{host.version}</span>
 				</td>
@@ -452,7 +439,7 @@ export function HostPhoneRow(props: HostRowProps) {
 							<span>
 								{number(host.used.vcpus)} of {number(host.vcpus)} vCPU
 							</span>
-							<span>{count(running(host), "sandbox", "sandboxes")}</span>
+							<span>{count(host.sandboxes, "sandbox", "sandboxes")}</span>
 							{host.updating !== undefined ? (
 								<span>Updating to {host.updating.version}</span>
 							) : host.updateFailed !== undefined ? (

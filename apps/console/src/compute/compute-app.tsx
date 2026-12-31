@@ -24,9 +24,9 @@ import { HOSTING_KEY, safeSession, tabQueryOf } from "./tab-query.ts";
 //
 // Where its data comes from: the gateway's compute API (api-source.ts), which a self-hosted install serves. Sample data
 // from `@kantel/ui` is used only when explicitly asked for (`?source=recorded`, `?hosting=hosted`, `?data=sample`,
-// `?data=empty`) or when the gateway answers 404 (no compute API served). Any other failure (5xx, network error, 401,
-// 403, or a failed chunk load) never falls back to sample data: 401 triggers sign-in, 403 shows the refusal, and
-// transient failures show an error with Try again while retrying automatically with exponential backoff.
+// `?data=empty`). No failure falls back to it: 401 triggers sign-in, 403 shows the refusal, and any other (5xx, a
+// network error, a 404 from a gateway without the API, a failed chunk load) shows an error with Try again while
+// retrying automatically with exponential backoff.
 //
 // Which Kantel it shows: self-hosted by default, or the hosted service's demo (plans and billing, a cost column) with
 // `?hosting=hosted`, kept for the tab; `?hosting=self-hosted` goes back. `VITE_KANTEL_HOSTING` sets a build's default.
@@ -180,6 +180,8 @@ function defaultFailureMessage(error: unknown): string {
 	return "Couldn't reach the compute API. Try again in a moment.";
 }
 
+const NO_COMPUTE_API = "The gateway at this address doesn't serve Kantel's compute API.";
+
 function isAbortError(error: unknown): boolean {
 	return (
 		(error instanceof DOMException && error.name === "AbortError") ||
@@ -191,8 +193,7 @@ function isAbortError(error: unknown): boolean {
  * Resolves the console's compute data source.
  *
  * Sample data is returned ONLY when explicitly requested (`api === undefined`, `hosting === "hosted"`,
- * `?data=sample`, `?data=empty`) or when the gateway answers 404 (meaning it truly does not serve the compute API).
- * Any failure (5xx, network error, 401, 403, or a failed chunk load) never falls back to made-up sandboxes.
+ * `?data=sample`, `?data=empty`). No failure falls back to made-up sandboxes, a gateway that answers 404 included.
  */
 export async function resolveComputeSource(
 	options: ResolveComputeSourceOptions,
@@ -217,16 +218,7 @@ export async function resolveComputeSource(
 			if (isAbortError(error)) throw error;
 			if (isChunkLoadError(error)) reloadForNewBuild();
 			if (isApiError(error)) {
-				if (error.status === 404) {
-					console.info("kantel: the compute API isn't served here (404), so the console shows sample data.");
-					try {
-						const fixtures = await loadFixtures({ hosting, now: Date.now(), empty });
-						return { kind: "ready", source: namedFor(fixtures, signedInAs), sample: true };
-					} catch (fixtureError) {
-						if (isChunkLoadError(fixtureError)) reloadForNewBuild();
-						return { kind: "failed", message: defaultFailureMessage(fixtureError) };
-					}
-				}
+				if (error.status === 404) return { kind: "failed", message: NO_COMPUTE_API };
 				if (error.status === 403) {
 					return { kind: "refused", message: error.message };
 				}

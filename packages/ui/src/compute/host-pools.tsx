@@ -62,7 +62,7 @@ export function poolSummaryText(hosts: readonly Host[]): string {
 	const { connected, taking } = hostsConnected(hosts);
 	const vcpus = hosts.reduce((sum, host) => sum + host.vcpus, 0);
 	const used = hosts.reduce((sum, host) => sum + host.used.vcpus, 0);
-	const sandboxes = hosts.reduce((sum, host) => sum + host.sandboxes.isolates + host.sandboxes.microvms, 0);
+	const sandboxes = hosts.reduce((sum, host) => sum + host.sandboxes, 0);
 	return [
 		hosts.length === 1 ? "1 host" : `${number(hosts.length)} hosts`,
 		`${number(connected)} connected`,
@@ -291,8 +291,6 @@ export function DeletePoolDialog({
 	);
 }
 
-const sandboxCount = (host: Host): number => host.sandboxes.isolates + host.sandboxes.microvms;
-
 /**
  * Move to pool: the rule first (only a drained host with no sandboxes moves), what stands in the way as the page last
  * read it, with Drain where it isn't drained, then the pool to move it to. Kantel checks again as it moves it, and its
@@ -343,7 +341,7 @@ export function MoveHostDialog({
 		moving.setFailure();
 		draining.make(() => host && onDrain(host));
 	};
-	const left = host === undefined ? 0 : sandboxCount(host);
+	const left = host === undefined ? 0 : host.sandboxes;
 	return (
 		<Dialog
 			open={open}

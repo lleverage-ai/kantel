@@ -8,7 +8,7 @@ import { Button, buttonClass, buttonLabelClass } from "../primitives/button.tsx"
 import { FileField, SegmentedControl, SelectField, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
 import { FormGrid } from "../primitives/form-layout.tsx";
-import { compactAge } from "../primitives/format.ts";
+import { agoText } from "../primitives/format.ts";
 import { PencilIcon, PlusIcon } from "../primitives/icons.tsx";
 import { gotNoAnswer, useLoad } from "../primitives/load.ts";
 import { EllipsisIcon, TrashIcon } from "../primitives/lucide.tsx";
@@ -609,12 +609,6 @@ function Connection({
 			) : null}
 		</section>
 	);
-}
-
-/** "2m ago", "just now". */
-function agoText(at: number, now: number): string {
-	const age = compactAge(at, now);
-	return age === "now" ? "Just now" : `${age} ago`;
 }
 
 function Jobs({

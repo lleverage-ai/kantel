@@ -227,7 +227,7 @@ const sample = (): Host => ({
 	memoryGb: 128,
 	diskGb: 1800,
 	used: { vcpus: 18, memoryGb: 72, diskGb: 900 },
-	sandboxes: { isolates: 4, microvms: 9 },
+	sandboxes: 13,
 	kvm: true,
 	nestedVirtualisation: false,
 	labels: {},

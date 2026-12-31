@@ -104,6 +104,7 @@ const SandboxRoute: PageRoute<"sandbox"> = (props) => {
 			sandboxesHref={computePath("sandboxes", props.base)}
 			sandboxHref={sandboxHref}
 			newLikeHref={`${computePath("sandboxes", props.base)}?new&like=${encodeURIComponent(sandboxId)}`}
+			newFromHref={(id) => `${computePath("sandboxes", props.base)}?new&from=${encodeURIComponent(id)}`}
 			environmentHref={(id) => computePath("environments", props.base, id)}
 			environments={(accountId) => props.source.environments.list(accountId)}
 			{...(props.source.templates === undefined

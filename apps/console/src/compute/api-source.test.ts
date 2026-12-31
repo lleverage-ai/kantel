@@ -978,6 +978,46 @@ describe("snapshots", () => {
 		expect(await source.snapshots.saved(accountId)).toEqual([]);
 	});
 
+	it("finds the newest snapshot saved from a lost sandbox that another host holds", async () => {
+		const { fetchApi } = setup();
+		const made = await open(fetchApi);
+		const accountId = await personalAccount(made);
+		const sandbox = await made.sandboxes.create({ accountId, kind: "isolate" });
+		const snapshots = [
+			["snap_new", ["host_lost"]],
+			["snap_old", ["host_lost", "host_b"]],
+			["snap_older", ["host_b"]],
+		] as const;
+		const listed = snapshots.map(([id], at) => ({
+			id,
+			accountId,
+			kind: "saved",
+			name: id,
+			sandboxId: sandbox.id,
+			sandboxType: "microvm",
+			state: "ready",
+			memory: false,
+			createdAt: 10 - at,
+		}));
+		const asked: string[] = [];
+		const source = await open(async (input, init) => {
+			const url = new URL(String(input instanceof Request ? input.url : input), "http://kantel.test");
+			if (!url.pathname.startsWith("/v1/snapshots")) return fetchApi(input, init);
+			asked.push(`${url.pathname}${url.search}`);
+			const at = listed.findIndex(({ id }) => url.pathname === `/v1/snapshots/${id}`);
+			if (at < 0) return Response.json({ items: listed });
+			const hosts = snapshots[at]?.[1].map((hostId) => ({ hostId, state: "held", memory: false }));
+			return Response.json({ ...listed[at], hosts });
+		});
+		expect(await source.snapshots.survivor({ id: sandbox.id, accountId, hostId: "host_lost" })).toMatchObject({
+			id: "snap_old",
+			name: "snap_old",
+		});
+		const query = new URLSearchParams(asked[0]?.split("?")[1]);
+		expect(Object.fromEntries(query)).toEqual({ account: accountId, sandboxId: sandbox.id, kind: "saved", limit: "3" });
+		expect(asked).toHaveLength(4);
+	});
+
 	it("shows the saved snapshots before their sandboxes' names, and asks for only those sandboxes, once each", async () => {
 		const { api, fetchApi } = setup();
 		const made = await open(fetchApi);

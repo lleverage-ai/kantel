@@ -2,7 +2,7 @@
 
 import { DAY, HOUR, MINUTE } from "../../primitives/format.ts";
 import type { SandboxBase } from "./images.ts";
-import type { SandboxKind } from "./sandbox.ts";
+import type { Sandbox, SandboxKind } from "./sandbox.ts";
 import type { HistoryPage, SandboxFolder } from "./sandboxes.ts";
 
 /** Why a snapshot was taken: on a stop, on the regular save while running, or before a fork. */
@@ -120,6 +120,11 @@ export interface SaveSnapshotOptions {
 export interface SnapshotsSource {
 	/** The account's saved snapshots. `show` gets those read so far, where they come in parts. */
 	saved(accountId: string, show?: (soFar: readonly SavedSnapshot[]) => void): Promise<readonly SavedSnapshot[]>;
+	/**
+	 * The newest snapshot saved from a sandbox lost with its host that another host holds, so a new one can start from
+	 * it: undefined where there is none, or none that can be told to be elsewhere.
+	 */
+	survivor(sandbox: Pick<Sandbox, "id" | "accountId" | "hostId">): Promise<SavedSnapshot | undefined>;
 	/** Each sandbox's own snapshots. Without its account, the sandbox is asked for that first. */
 	history(sandboxId: string, accountId?: string): Promise<HistoryPage<SandboxSnapshot>>;
 	save(sandboxId: string, name: string, options?: SaveSnapshotOptions): Promise<SavedSnapshot>;
@@ -142,6 +147,12 @@ export interface SnapshotsSource {
 	 */
 	hosts?(snapshotId: string): Promise<readonly SnapshotHost[] | undefined>;
 }
+
+/** Whether a host other than the one `lost` holds a snapshot on `hosts`. An unnamed host alone may be the lost one. */
+export const heldElsewhere = (hosts: readonly SnapshotHost[], lost: string | undefined): boolean => {
+	const held = hosts.filter(({ state }) => state === "held");
+	return held.length > 1 || held.some(({ hostId }) => hostId !== undefined && lost !== undefined && hostId !== lost);
+};
 
 /** "Expires in 3 days", "Expires in 5h", "Expired". */
 export function expiresText(expiresAt: number, now: number): string {

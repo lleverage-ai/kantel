@@ -77,6 +77,7 @@ import {
 	cliLoginCommand,
 	DEFAULT_SANDBOX_SHAPES,
 	FilesRefusedError,
+	heldElsewhere,
 	MAX_SANDBOX_ENVIRONMENTS,
 	POOL_NAME_PATTERN,
 	presetOf,
@@ -705,6 +706,9 @@ export const SAVED_HOSTS: Readonly<Record<string, readonly SnapshotHost[]>> = {
 		{ hostId: "hst_hetzner_1", hostName: "hetzner-fsn1-01", state: "held", memory: false },
 	],
 };
+
+/** How many of each host's sandboxes are isolates, for a move of them all, which leaves those. */
+const FIXTURE_ISOLATES: Readonly<Record<string, number>> = { hst_hetzner_1: 112, hst_hetzner_2: 4, hst_home: 37 };
 
 /**
  * Lleverage's bundles, newest first: skills its agents read, the attachments a host couldn't mount, and model weights no
@@ -1466,7 +1470,7 @@ export const HOSTS: readonly Host[] = [
 		memoryGb: 256,
 		diskGb: 3_840,
 		used: { vcpus: 38, memoryGb: 141, diskGb: 1_210 },
-		sandboxes: { isolates: 112, microvms: 14 },
+		sandboxes: 126,
 		kvm: true,
 		nestedVirtualisation: true,
 		labels: { site: "fsn1", tier: "microvm" },
@@ -1508,7 +1512,7 @@ export const HOSTS: readonly Host[] = [
 		memoryGb: 256,
 		diskGb: 3_840,
 		used: { vcpus: 12, memoryGb: 40, diskGb: 3_570 },
-		sandboxes: { isolates: 4, microvms: 3 },
+		sandboxes: 7,
 		kvm: true,
 		nestedVirtualisation: true,
 		labels: { site: "fsn1", tier: "microvm" },
@@ -1536,7 +1540,7 @@ export const HOSTS: readonly Host[] = [
 		memoryGb: 64,
 		diskGb: 1_000,
 		used: { vcpus: 6, memoryGb: 21, diskGb: 310 },
-		sandboxes: { isolates: 37, microvms: 2 },
+		sandboxes: 39,
 		kvm: true,
 		nestedVirtualisation: false,
 		labels: { owner: "tom", site: "home" },
@@ -1565,7 +1569,7 @@ export const HOSTS: readonly Host[] = [
 		memoryGb: 24,
 		diskGb: 200,
 		used: { vcpus: 0, memoryGb: 0, diskGb: 22 },
-		sandboxes: { isolates: 0, microvms: 0 },
+		sandboxes: 0,
 		kvm: true,
 		nestedVirtualisation: false,
 		labels: { owner: "tom", site: "laptop" },
@@ -3231,6 +3235,13 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 					more: false,
 				})),
 			kindOf: (snapshotId) => gate(() => snapshotKind(snapshotId) ?? "microvm"),
+			survivor: ({ id, hostId }) =>
+				gate(() =>
+					[...saved.values()]
+						.filter((entry) => entry.sandboxId === id && heldElsewhere(SAVED_HOSTS[entry.id] ?? [], hostId))
+						.sort((a, b) => b.createdAt - a.createdAt)
+						.at(0),
+				),
 			// One saved here is on the sandbox's host alone until a copy is asked for.
 			hosts: (snapshotId) =>
 				gate(() => {
@@ -3697,9 +3708,10 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 								const to = [...hosts.values()]
 									.filter((other) => other.id !== id && other.poolId === host.poolId && other.state === "online")
 									.map((other) => other.id);
+								const isolates = FIXTURE_ISOLATES[id] ?? 0;
 								const items: HostEvacuationSandbox[] = [
 									...Array.from(
-										{ length: host.sandboxes.microvms },
+										{ length: host.sandboxes - isolates },
 										(_, index): HostEvacuationSandbox => ({
 											id: `sbx_${id.slice(4, 10)}${index}`,
 											name: `${host.name.split("-")[0]}-agent-${index + 1}`,
@@ -3710,7 +3722,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 										}),
 									),
 									...Array.from(
-										{ length: Math.min(host.sandboxes.isolates, 3) },
+										{ length: Math.min(isolates, 3) },
 										(_, index): HostEvacuationSandbox => ({
 											id: `sbx_${id.slice(4, 10)}i${index}`,
 											name: `script-${index + 1}`,
@@ -3820,7 +3832,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 													{ code: "conflict" },
 												);
 											}
-											if (host.sandboxes.isolates + host.sandboxes.microvms > 0) {
+											if (host.sandboxes > 0) {
 												throw Object.assign(new Error("The host still has sandboxes: move it once they are deleted"), {
 													code: "conflict",
 												});
