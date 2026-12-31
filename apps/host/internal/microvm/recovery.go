@@ -130,23 +130,29 @@ func (m *Manager) adoptRunning(s *sandbox, machine *fc.Machine) {
 // Firecracker that doesn't answer. New calls it last, as wakeAdopted holds a sandbox's lock while its VM is resumed, and
 // what else New does takes those locks.
 func (m *Manager) wakeAllAdopted() {
+	// As they are now, for the whole of it.
+	first, most, giveUp := adoptAskFirst, adoptAskMost, adoptGiveUp
 	for _, s := range m.sandboxes {
 		go func() {
 			s.mu.Lock()
 			machine := s.machine
 			s.mu.Unlock()
 			if machine != nil {
-				m.wakeAdopted(s, machine)
+				m.wakeAdopted(s, machine, first, most, giveUp)
 			}
 		}()
 	}
 }
 
 // wakeAdopted resumes an adopted sandbox's VM if the previous run left it paused: it ended while a snapshot, or a stop
-// that kept its memory, had it so. The Firecracker may still be writing that memory, so its answer is waited for as long
-// as it runs, without the sandbox's lock. While it has none the VM can't be paused, so its stop would be cold (its disk
-// kept, its memory lost), as Stop does for any VM that won't pause.
-func (m *Manager) wakeAdopted(s *sandbox, machine *fc.Machine) {
+// that kept its memory, had it so. The Firecracker may still be writing that memory, so its answer is waited for without
+// the sandbox's lock, and one that fails is asked for again, first after first and then ever longer, up to most, while
+// the machine is still the sandbox's. While it has none the VM can't be paused, so its stop would be cold (its disk kept,
+// its memory lost), as Stop does for any VM that won't pause.
+//
+// After giveUp without an answer its guest settles it: one that answers its health (watchHealth) isn't paused, and runs
+// on; one that doesn't is stopped, its disk kept, rather than left frozen and said to run.
+func (m *Manager) wakeAdopted(s *sandbox, machine *fc.Machine, first, most, giveUp time.Duration) {
 	id, pid := filepath.Base(s.dir), machine.Pid()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -160,18 +166,24 @@ func (m *Manager) wakeAdopted(s *sandbox, machine *fc.Machine) {
 	slow := time.AfterFunc(adoptAPITimeout, func() {
 		m.log.Warn("adopted a running sandbox whose Firecracker API doesn't answer yet; until it does its stop will be cold", "sandbox", id, "pid", pid)
 	})
-	paused, err := machine.Paused(ctx)
+	paused, err := m.askPaused(ctx, s, machine, first, most, giveUp)
 	slow.Stop()
-	if err != nil {
-		m.log.Warn("couldn't tell whether an adopted sandbox's VM runs", "sandbox", id, "pid", pid, "error", err)
-		return
-	}
-	if !paused {
+	if err == nil && !paused {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.machine != machine || s.meta.State != proto.StateRunning || m.closed.Load() {
+	if !m.runsStill(s, machine) || ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		if s.unresponsive == "" {
+			m.log.Warn("an adopted sandbox's Firecracker API doesn't answer, but its guest does: it runs on, and its stop will be cold", "sandbox", id, "pid", pid, "error", err)
+			return
+		}
+		m.log.Error("neither an adopted sandbox's Firecracker nor its guest answers; stopping it", "sandbox", id, "pid", pid, "error", err)
+		s.killedFor, s.killed = killedUnanswering, machine
+		machine.Kill()
 		return
 	}
 	// Asked again under the lock: it may have been a snapshot of this run's that had it paused.
@@ -186,6 +198,38 @@ func (m *Manager) wakeAdopted(s *sandbox, machine *fc.Machine) {
 	m.log.Info("resumed an adopted sandbox's VM, which the host's previous run left paused", "sandbox", id, "pid", pid)
 	// The thaw as it was adopted found nobody to answer it.
 	m.thawStickyAfterRestart(s)
+}
+
+// killedUnanswering is the error the exit of a VM wakeAdopted gave up on is reported with.
+const killedUnanswering = "neither its VM nor its guest answered after the host restarted, so the host stopped it"
+
+// runsStill says whether machine is still the one s runs, on a host that isn't closing. Called with s.mu held.
+func (m *Manager) runsStill(s *sandbox, machine *fc.Machine) bool {
+	return s.machine == machine && s.meta.State == proto.StateRunning && !m.closed.Load()
+}
+
+// askPaused is wakeAdopted's question, asked until it is answered, giveUp has passed, or machine isn't s's any more: an
+// error is the last answer's.
+func (m *Manager) askPaused(ctx context.Context, s *sandbox, machine *fc.Machine, first, most, giveUp time.Duration) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, giveUp)
+	defer cancel()
+	for wait := first; ; wait = min(2*wait, most) {
+		paused, err := machine.Paused(ctx)
+		if err == nil {
+			return paused, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, err
+		case <-time.After(wait):
+		}
+		s.mu.Lock()
+		still := m.runsStill(s, machine)
+		s.mu.Unlock()
+		if !still {
+			return false, err
+		}
+	}
 }
 
 // adoptedSlots are the network slots of the sandboxes adopt found running.

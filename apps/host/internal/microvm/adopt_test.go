@@ -128,6 +128,14 @@ func TestASandboxWithoutItsRulesSaysItsNetworkIsOff(t *testing.T) {
 	}
 }
 
+// fastAsk has an adopted VM's Firecracker asked again quickly, and given up on after giveUp.
+func fastAsk(t *testing.T, giveUp time.Duration) {
+	t.Helper()
+	first, most, was := adoptAskFirst, adoptAskMost, adoptGiveUp
+	adoptAskFirst, adoptAskMost, adoptGiveUp = 5*time.Millisecond, 20*time.Millisecond, giveUp
+	t.Cleanup(func() { adoptAskFirst, adoptAskMost, adoptGiveUp = first, most, was })
+}
+
 // A VM the previous run left paused is resumed, and one left running isn't asked to; one that won't resume is stopped,
 // its disk kept, with an error that says why, rather than frozen and reported running.
 func TestAdoptResumesAVMLeftPaused(t *testing.T) {
@@ -169,6 +177,39 @@ func TestAdoptResumesAVMLeftPaused(t *testing.T) {
 		waitFor(t, "its state asked", func() bool { return api.wasAsked() > 0 })
 		if asked, _ := api.state(); len(asked) != 0 {
 			t.Fatalf("asked for %v", asked)
+		}
+	})
+	t.Run("paused, and slow to say so", func(t *testing.T) {
+		fastAsk(t, time.Minute)
+		api := &fakeVMAPI{paused: true, failStates: 3}
+		m, _ := adopt(t, api)
+		waitFor(t, "the resume", func() bool { _, paused := api.state(); return !paused })
+		if info, err := m.Get("sbx_a"); err != nil || info.State != proto.StateRunning || info.Error != "" {
+			t.Fatalf("%+v, %v", info, err)
+		}
+	})
+	// Neither it nor its guest ever says: it is stopped, and says why.
+	t.Run("never says, its guest silent", func(t *testing.T) {
+		fastHealth(t)
+		fastAsk(t, 500*time.Millisecond)
+		m, ev := adopt(t, &fakeVMAPI{paused: true, failStates: 1 << 30})
+		waitFor(t, "its exit", func() bool {
+			all := ev.all()
+			return len(all) > 0 && all[len(all)-1].State == proto.StateStopped
+		})
+		if info, err := m.Get("sbx_a"); err != nil || info.State != proto.StateStopped || info.Error != killedUnanswering || info.Memory {
+			t.Fatalf("%+v, %v", info, err)
+		}
+	})
+	// Its guest isn't found silent, so it isn't paused: it runs on.
+	t.Run("never says, its guest answering", func(t *testing.T) {
+		fastAsk(t, 50*time.Millisecond)
+		api := &fakeVMAPI{failStates: 1 << 30}
+		m, _ := adopt(t, api)
+		waitFor(t, "its state asked", func() bool { return api.wasAsked() > 1 })
+		time.Sleep(200 * time.Millisecond)
+		if info, err := m.Get("sbx_a"); err != nil || info.State != proto.StateRunning {
+			t.Fatalf("%+v, %v", info, err)
 		}
 	})
 	t.Run("won't resume", func(t *testing.T) {
