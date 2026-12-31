@@ -3,8 +3,11 @@ package kantel
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // named routes a list that holds sandboxes, as an older gateway answers it: every one, whatever name is asked for.
@@ -90,7 +93,9 @@ func TestSuggestsTheCommandAWordIsTriedFor(t *testing.T) {
 func TestStopsAndDeletesSeveral(t *testing.T) {
 	web, api := sandbox(map[string]any{"id": "sbx_web", "name": "web"}), sandbox(map[string]any{"id": "sbx_api", "name": "api"})
 	gone := func(id string) func(call) any {
-		return func(call) any { return sandbox(map[string]any{"id": id, "state": "stopped"}) }
+		return func(call) any {
+			return sandbox(map[string]any{"id": id, "name": strings.TrimPrefix(id, "sbx_"), "state": "stopped"})
+		}
 	}
 	r := run(t, []string{"stop", "web", "sbx_b", "api"}, opts{routes: named(routes{
 		"POST /v1/sandboxes/sbx_web/stop": gone("sbx_web"),
@@ -98,8 +103,13 @@ func TestStopsAndDeletesSeveral(t *testing.T) {
 		"POST /v1/sandboxes/sbx_api/stop": gone("sbx_api"),
 	}, web, api)})
 	eq(t, "one failed", r.Code, 1)
-	eq(t, "the rest, in the order given", r.Stdout, "sbx_web stopped\nsbx_api stopped\n")
+	eq(t, "the rest, in the order given", r.Stdout, "sbx_web (web) stopped\nsbx_api (api) stopped\n")
 	contains(t, "says which, and why", r.Stderr, "sbx_b: It is moving")
+	r = run(t, []string{"stop", "web", "sbx_api"}, opts{routes: named(routes{
+		"POST /v1/sandboxes/sbx_web/stop": func(call) any { return kantelError(409, "conflict", "It is moving") },
+		"POST /v1/sandboxes/sbx_api/stop": gone("sbx_api"),
+	}, web, api)})
+	contains(t, "as it was typed", r.Stderr, " web: It is moving")
 
 	several := routes{}
 	args := []string{"delete", "--yes", "--json"}
@@ -121,8 +131,66 @@ func TestStopsAndDeletesSeveral(t *testing.T) {
 	r = run(t, []string{"delete", "sbx_a", "sbx_a", "--yes"}, opts{})
 	eq(t, "twice", r.Code, 2)
 	eq(t, "nothing done", len(r.Calls), 0)
-	r = run(t, []string{"delete", "sbx_a", "sbx_b"}, opts{})
-	contains(t, "says how", r.Stderr, "kantel delete sbx_a sbx_b --yes")
+	r = run(t, []string{"stop", "web", "sbx_web"}, opts{routes: named(nil, web)})
+	eq(t, "by name and ID", r.Code, 2)
+	contains(t, "says so", r.Stderr, "web and sbx_web are the same sandbox")
+	r = run(t, []string{"delete", "web", "sbx_b"}, opts{routes: named(nil, web)})
+	contains(t, "says how, as typed", r.Stderr, "kantel delete web sbx_b --yes")
+}
+
+func TestLooksSeveralNamesUpSideBySide(t *testing.T) {
+	// Each lookup waits for another to be under way, so one after another would leave the first waiting.
+	var mu sync.Mutex
+	now, most := 0, 0
+	together := make(chan struct{})
+	list := func(missing ...string) func(call) any {
+		return func(c call) any {
+			name := c.Query["name"][0]
+			mu.Lock()
+			now++
+			if most = max(most, now); now == 2 && most == 2 {
+				select {
+				case <-together:
+				default:
+					close(together)
+				}
+			}
+			mu.Unlock()
+			select {
+			case <-together:
+			case <-time.After(5 * time.Second):
+			}
+			mu.Lock()
+			now--
+			mu.Unlock()
+			if slices.Contains(missing, name) {
+				return map[string]any{"items": []any{}}
+			}
+			return map[string]any{"items": []any{sandbox(map[string]any{"id": "sbx_" + name, "name": name})}}
+		}
+	}
+	args, routed := []string{"stop"}, routes{"GET /v1/sandboxes": list()}
+	for i := range 20 {
+		name := fmt.Sprintf("box-%02d", i)
+		args = append(args, name)
+		routed["POST /v1/sandboxes/sbx_"+name+"/stop"] = func(call) any { return sandbox(map[string]any{"id": "sbx_" + name, "name": name}) }
+	}
+	r := run(t, args, opts{routes: routed})
+	eq(t, "exit", r.Code, 0)
+	contains(t, "in order", r.Stdout, "sbx_box-00 (box-00) running\nsbx_box-01 (box-01) running\n")
+	if most < 2 || most > 8 {
+		t.Errorf("%d lookups at once, want 2 to 8", most)
+	}
+
+	// Two that fail: the first typed is the one said, whichever answered first. Nothing is stopped.
+	r = run(t, []string{"stop", "web", "nope", "neither"}, opts{routes: routes{"GET /v1/sandboxes": list("nope", "neither")}})
+	eq(t, "exit", r.Code, 1)
+	contains(t, "first", r.Stderr, `there is no sandbox called "nope"`)
+	eq(t, "calls", len(r.Calls), 3)
+
+	r = run(t, []string{"stop", "web", "web"}, opts{routes: routes{"GET /v1/sandboxes": list()}})
+	eq(t, "twice", r.Code, 2)
+	eq(t, "one call", len(r.Calls), 1)
 }
 
 func TestCompletesEverySandboxOfSeveral(t *testing.T) {

@@ -13,19 +13,36 @@ import (
 // sandboxesAtOnce is how many of a command's sandboxes are asked for at a time.
 const sandboxesAtOnce = 6
 
+// sideBySide calls each with 0 to n-1, sandboxesAtOnce at a time, and returns once all are done.
+func sideBySide(n int, each func(i int)) {
+	var wg sync.WaitGroup
+	turns := make(chan struct{}, sandboxesAtOnce)
+	for i := range n {
+		turns <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-turns }()
+			each(i)
+		})
+	}
+	wg.Wait()
+}
+
 // eachSandbox makes call for each sandbox the command was given, and says what became of each, in the order given. One is
-// answered as any command answers; of several, each that failed is an error of its own on stderr, naming it, and the rest
-// are done all the same. It exits 1 if any failed, or is in error now.
+// answered as any command answers; of several, each that failed is an error of its own on stderr, naming it as it was
+// typed, and the rest are done all the same. It exits 1 if any failed, or is in error now.
 func eachSandbox(c *cli.Context, doing string,
 	call func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error)) error {
 	client, err := Client(c)
 	if err != nil {
 		return err
 	}
-	ids := slices.Clone(c.Args)
-	slices.Sort(ids)
-	if len(slices.Compact(ids)) != len(c.Args) {
-		return cli.Usage("a sandbox is given twice")
+	for i, id := range c.Args {
+		if first := slices.Index(c.Args, id); first < i {
+			if c.Typed[first] == c.Typed[i] {
+				return cli.Usage(c.Typed[i] + " is given twice")
+			}
+			return cli.Usage(c.Typed[first] + " and " + c.Typed[i] + " are the same sandbox")
+		}
 	}
 	type outcome struct {
 		sandbox *api.Sandbox
@@ -33,25 +50,18 @@ func eachSandbox(c *cli.Context, doing string,
 		err     error
 	}
 	outcomes := make([]outcome, len(c.Args))
-	what := c.Arg(0)
+	what := c.Typed[0]
 	if len(c.Args) > 1 {
 		what = fmt.Sprintf("%d sandboxes", len(c.Args))
 	}
 	_ = c.Spin(doing+" "+what+"…", func() error {
-		var wg sync.WaitGroup
-		turns := make(chan struct{}, sandboxesAtOnce)
-		for i, id := range c.Args {
-			turns <- struct{}{}
-			wg.Go(func() {
-				defer func() { <-turns }()
-				o := &outcomes[i]
-				o.sandbox, o.err = call(c, client, id, &o.raw)
-			})
-		}
-		wg.Wait()
+		sideBySide(len(c.Args), func(i int) {
+			o := &outcomes[i]
+			o.sandbox, o.err = call(c, client, c.Args[i], &o.raw)
+		})
 		return nil
 	})
-	line := func(s *api.Sandbox) string { return s.ID + " " + c.Style.State(StateOf(*s)) }
+	line := func(s *api.Sandbox) string { return s.ID + " (" + s.Name + ") " + c.Style.State(StateOf(*s)) }
 	if len(outcomes) == 1 {
 		o := outcomes[0]
 		if o.err != nil {
@@ -71,7 +81,7 @@ func eachSandbox(c *cli.Context, doing string,
 		if o.err != nil {
 			failed = true
 			f := cli.FailureOf(o.err, c.Program.Hint)
-			f.Message = c.Args[i] + ": " + f.Message
+			f.Message = c.Typed[i] + ": " + f.Message
 			fmt.Fprint(c.IO.Stderr, cli.FailureText(c.Program.Name, f, c.JSON, "", c.ErrStyle))
 			continue
 		}

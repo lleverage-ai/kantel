@@ -917,11 +917,11 @@ func runScp(c *cli.Context) error {
 		if spec.SandboxID == "" {
 			continue
 		}
-		id, err := sandboxID(c, spec.SandboxID)
+		ids, err := sandboxIDs(c, []string{spec.SandboxID})
 		if err != nil {
 			return err
 		}
-		spec.SandboxID = id
+		spec.SandboxID = ids[0]
 	}
 	client, err := Client(c)
 	if err != nil {
