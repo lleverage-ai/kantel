@@ -22,6 +22,23 @@ func (f *wholeTier) SnapshotFiles(string, string) ([]proto.FileEntry, error) {
 	return f.entries, nil
 }
 
+// An older guest agent's names come through JSON, where bytes that aren't UTF-8 all read alike: no page ends between two
+// such files, which the next would read again, or pass over.
+func TestAPageNeverEndsBetweenNamesThatReadAlike(t *testing.T) {
+	list := proto.FileList{Entries: []proto.FileEntry{{Name: "b"}, {Name: "\ufffd", Size: 1}, {Name: "a"}, {Name: "\ufffd", Size: 2}, {Name: "\uffff"}}}
+	page := proto.FilePage{Limit: 3}
+	for _, want := range []struct {
+		entries int
+		next    string
+	}{{4, "\ufffd"}, {1, ""}} {
+		got := pageOf(list, page)
+		if len(got.Entries) != want.entries || string(got.Next) != want.next || !got.Paged {
+			t.Fatalf("after %q: %+v", page.After, got)
+		}
+		page.After = got.Next
+	}
+}
+
 // The host cuts a whole directory to the page Kantel asks for, and answers one that asks for none as it always has.
 func TestAWholeDirectoryIsCutToItsPage(t *testing.T) {
 	entries := []proto.FileEntry{{Name: "a\xff"}, {Name: "B"}, {Name: "c"}, {Name: "b"}}

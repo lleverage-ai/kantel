@@ -27,7 +27,8 @@ function nameIn(cursor: string): string {
 
 /**
  * The page of a folder that a request asks for, `list` reading it. A whole folder (from a host or guest agent before
- * pages, or for a cursor that is an offset, which only the whole folder has) is cut here.
+ * pages, or for a cursor that is an offset, which only the whole folder has) is cut here. Such a one can have files whose
+ * names read alike, their bytes not being UTF-8: a page that would end between them goes on to the last.
  */
 export async function filesPage(
 	query: { readonly limit?: number; readonly cursor?: string },
@@ -48,10 +49,11 @@ export async function filesPage(
 		.filter(({ name }) => name > past)
 		.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
 		.slice(offset);
-	const page = rest.slice(0, limit);
-	const last = page.at(-1);
+	let end = Math.min(limit, rest.length);
+	while (end > 0 && rest[end]?.name === rest[end - 1]?.name) end += 1;
+	const last = rest[end - 1];
 	return {
-		entries: page.map(({ entry }) => entry),
-		...(last === undefined || rest.length <= limit ? {} : { nextCursor: cursorAfter(btoa(last.name)) }),
+		entries: rest.slice(0, end).map(({ entry }) => entry),
+		...(last === undefined || end === rest.length ? {} : { nextCursor: cursorAfter(btoa(last.name)) }),
 	};
 }

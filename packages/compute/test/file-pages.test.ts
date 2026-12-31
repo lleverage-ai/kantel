@@ -66,6 +66,22 @@ describe("a folder's pages", () => {
 		expect(namesOf(await filesPage({ limit: 2, cursor: page.nextCursor }, host.list))).toEqual(["e"]);
 	});
 
+	it("never end between files whose names read alike, as those that aren't UTF-8 do from an older host", async () => {
+		const entries = ["a", "\ufffd", "\ufffd", "\ufffd", "\uffff"].map((name, size) => {
+			return { name, path: `/x/${name}`, kind: "file" as const, size };
+		});
+		const sizes: number[][] = [];
+		let cursor: string | undefined;
+		do {
+			const page = await filesPage({ limit: 2, ...(cursor === undefined ? {} : { cursor }) }, async () => ({
+				entries,
+			}));
+			sizes.push(page.entries.map(({ size }) => size));
+			cursor = page.nextCursor;
+		} while (cursor !== undefined && sizes.length < 9);
+		expect(sizes).toEqual([[0, 1, 2, 3], [4]]);
+	});
+
 	it.each(["n.*", "nonsense"])("refuse a cursor that isn't one (%s)", async (cursor) => {
 		await expect(filesPage({ cursor }, folder("a").list)).rejects.toMatchObject({ code: "invalid" });
 	});
