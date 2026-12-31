@@ -28,8 +28,27 @@ type FileParams struct {
 	// the highest the host has taken for the sandbox is from an older set-up, delivered late, and is dropped (answered
 	// {ok, fenced}), so it never lands over a newer one. 0 is unfenced.
 	Fence int64 `json:"fence,omitempty"`
+	FilePage
 }
 
+// FilePage is the part of a directory that sandbox.files.list and snapshot.tree are asked for: at most Limit entries,
+// by name in byte order, from the first name past After (a name's bytes, whether or not that file is still there).
+// Without a Limit, all of it.
+type FilePage struct {
+	After []byte `json:"after,omitempty"`
+	Limit int    `json:"limit,omitempty"`
+}
+
+// FileList is a directory's entries. Paged says they are the FilePage asked for, with Next the After of the one that
+// follows (absent from the last). An answer without it is the whole directory, for the caller to cut: a guest agent or
+// host from before pages answers so whatever it is asked.
+type FileList struct {
+	Entries []FileEntry `json:"entries"`
+	Next    []byte      `json:"next,omitempty"`
+	Paged   bool        `json:"paged,omitempty"`
+}
+
+// FileEntry is one entry of a directory: Type is file, dir, symlink or other.
 type FileEntry struct {
 	Name    string `json:"name"`
 	Path    string `json:"path"`

@@ -64,7 +64,7 @@ func (h *Host) listSnapshotFiles(_ context.Context, p proto.SnapshotParams) (any
 		return nil, err
 	}
 	entries, err := t.SnapshotFiles(p.SnapshotID, p.Path)
-	return map[string]any{"entries": entries}, err
+	return pageOf(proto.FileList{Entries: entries}, p.FilePage), err
 }
 
 // readSnapshotFile is snapshot.read.

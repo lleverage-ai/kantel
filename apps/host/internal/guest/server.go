@@ -1068,8 +1068,8 @@ func (s *Server) deleteFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
-func entryFor(path string, info fs.FileInfo) FileEntry {
-	entry := FileEntry{Name: info.Name(), Path: path, Size: info.Size(), Mode: uint32(info.Mode().Perm()), ModTime: info.ModTime().UnixMilli()}
+func entryFor(path string, info fs.FileInfo) proto.FileEntry {
+	entry := proto.FileEntry{Name: info.Name(), Path: path, Size: info.Size(), Mode: uint32(info.Mode().Perm()), ModTime: info.ModTime().UnixMilli()}
 	switch {
 	case info.Mode()&fs.ModeSymlink != 0:
 		entry.Type = "symlink"
@@ -1090,6 +1090,14 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err)
 		return
 	}
+	// A page (proto.FilePage), or without a limit the whole directory.
+	limit := 0
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if limit, err = strconv.Atoi(raw); err != nil || limit <= 0 {
+			fail(w, 400, errors.New("limit must be a positive number"))
+			return
+		}
+	}
 	entries, err := os.ReadDir(path)
 	if err != nil {
 		status := 500
@@ -1099,15 +1107,25 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) {
 		fail(w, status, err)
 		return
 	}
-	out := make([]FileEntry, 0, len(entries))
+	list := proto.FileList{Paged: limit > 0}
+	if limit > 0 {
+		// ReadDir sorts by name. Only the page's entries are inspected: that is what costs, in a directory of thousands.
+		after := r.URL.Query().Get("after")
+		entries = entries[sort.Search(len(entries), func(i int) bool { return entries[i].Name() > after }):]
+		if len(entries) > limit {
+			entries = entries[:limit]
+			list.Next = []byte(entries[limit-1].Name())
+		}
+	}
+	list.Entries = make([]proto.FileEntry, 0, len(entries))
 	for _, e := range entries {
 		info, err := e.Info()
 		if err != nil {
 			continue
 		}
-		out = append(out, entryFor(filepath.Join(path, e.Name()), info))
+		list.Entries = append(list.Entries, entryFor(filepath.Join(path, e.Name()), info))
 	}
-	writeJSON(w, 200, map[string]any{"path": path, "entries": out})
+	writeJSON(w, 200, list)
 }
 
 // port upgrades the request to a byte stream to a TCP port on the guest's loopback (SSH, VNC, DevTools, an app).

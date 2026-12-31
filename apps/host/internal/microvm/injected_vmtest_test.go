@@ -158,9 +158,9 @@ func TestInjectedAgent(t *testing.T) {
 			if res := exec(proto.ExecParams{Command: "stat -c '%u:%g' /opt/kantel-test/hello.txt; echo $(id -u):$(id -g)"}); len(strings.Fields(res.Stdout)) != 2 || strings.Fields(res.Stdout)[0] != strings.Fields(res.Stdout)[1] {
 				t.Errorf("a written file's owner and the login account: %q %q", res.Stdout, res.Stderr)
 			}
-			entries, err := m.ListFiles(ctx, proto.FileParams{SandboxID: id, Path: "/opt/kantel-test"})
-			if err != nil || len(entries) != 1 {
-				t.Errorf("list: %v %v", entries, err)
+			list, err := m.ListFiles(ctx, proto.FileParams{SandboxID: id, Path: "/opt/kantel-test"})
+			if err != nil || len(list.Entries) != 1 {
+				t.Errorf("list: %v %v", list, err)
 			}
 
 			// A port, straight and through SSH.

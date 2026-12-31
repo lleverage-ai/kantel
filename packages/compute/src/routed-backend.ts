@@ -363,7 +363,7 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		readFile: async (id, path, range) => (await on(id)).readFile(id, path, range),
 		writeFile: async (id, path, content, mode, options) => (await on(id)).writeFile(id, path, content, mode, options),
 		deleteFile: async (id, path) => (await on(id)).deleteFile(id, path),
-		listFiles: async (id, path) => (await on(id)).listFiles(id, path),
+		listFiles: async (id, path, page) => (await on(id)).listFiles(id, path, page),
 		...(primary.readFileStream === undefined && fallback.readFileStream === undefined
 			? {}
 			: {
@@ -442,7 +442,7 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		...(primary.keepSnapshot === undefined && fallback.keepSnapshot === undefined
 			? {}
 			: { keepSnapshot: async (ref: string) => forRef(ref).keepSnapshot?.(ref) }),
-		listSnapshotFiles: (ref, path) => forRef(ref).listSnapshotFiles(ref, path),
+		listSnapshotFiles: (ref, path, page) => forRef(ref).listSnapshotFiles(ref, path, page),
 		readSnapshotFile: (ref, path) => forRef(ref).readSnapshotFile(ref, path),
 		deleteSnapshot: (ref) => forRef(ref).deleteSnapshot(ref),
 		exposePort: async (id, port, how) => (await on(id)).exposePort(id, port, how),

@@ -331,7 +331,7 @@ func (m *Manager) WaitTemplate(ctx context.Context, p proto.CreateParams) error 
 // checkVirtioMem fails a shared template whose guest has no virtio-mem driver: its sandboxes could never be given
 // their memory.
 func checkVirtioMem(ctx context.Context, client *guest.Client) error {
-	if _, err := client.ListFiles(ctx, "/sys/bus/virtio/drivers/virtio_mem"); err != nil {
+	if _, err := client.ListFiles(ctx, "/sys/bus/virtio/drivers/virtio_mem", proto.FilePage{}); err != nil {
 		if guest.IsNotFound(err) {
 			return errNoVirtioMem
 		}

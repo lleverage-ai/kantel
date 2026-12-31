@@ -2,7 +2,7 @@
  * A sandbox's files: read and written whole, streamed, or in parts, listed, deleted, and unpacked from an archive. It
  * needs calls to the sandbox's host and its file streams, and keeps nothing between calls.
  */
-import type { BackendFileEntry, FileStream, SandboxBackend } from "@kantel/compute";
+import type { BackendFileEntry, BackendFileList, FileStream, SandboxBackend } from "@kantel/compute";
 import { type ErrorCode, KantelError } from "@kantel/contracts";
 import { type BackendCalls, fromBase64, toBase64 } from "./backend-calls.ts";
 import { HOST_DISCONNECTED } from "./hub-connections.ts";
@@ -19,7 +19,7 @@ import {
 } from "./protocol.ts";
 import type { HostsService } from "./service.ts";
 
-export interface HostFileEntry {
+interface HostFileEntry {
 	readonly name: string;
 	readonly path: string;
 	readonly type: string;
@@ -27,7 +27,7 @@ export interface HostFileEntry {
 	readonly modTimeMs?: number;
 }
 
-export function fileEntry(entry: HostFileEntry): BackendFileEntry {
+function fileEntry(entry: HostFileEntry): BackendFileEntry {
 	return {
 		name: entry.name,
 		path: entry.path,
@@ -36,6 +36,19 @@ export function fileEntry(entry: HostFileEntry): BackendFileEntry {
 		...(entry.modTimeMs === undefined ? {} : { modifiedAt: entry.modTimeMs }),
 	};
 }
+
+/** What `sandbox.files.list` and `snapshot.tree` answer (`FileList` in proto/files.go). */
+export interface HostFileList {
+	readonly entries: readonly HostFileEntry[] | null;
+	readonly next?: string;
+	readonly paged?: boolean;
+}
+
+export const fileList = ({ entries, next, paged }: HostFileList): BackendFileList => ({
+	entries: (entries ?? []).map(fileEntry),
+	...(paged === true ? { paged } : {}),
+	...(next === undefined ? {} : { next }),
+});
 
 const ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
 	"invalid",
@@ -470,9 +483,8 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 		async deleteFile(sandboxId, path) {
 			await call(sandboxId, "sandbox.files.delete", { path, recursive: true });
 		},
-		async listFiles(sandboxId, path) {
-			const { entries } = await call<{ entries: HostFileEntry[] | null }>(sandboxId, "sandbox.files.list", { path });
-			return (entries ?? []).map(fileEntry);
+		async listFiles(sandboxId, path, page) {
+			return fileList(await call<HostFileList>(sandboxId, "sandbox.files.list", { path, ...page }));
 		},
 	};
 }

@@ -177,11 +177,11 @@ func (f *upgradeMicrovmTier) Create(ctx context.Context, p proto.CreateParams) (
 }
 
 // ListFiles lists a directory under the guest's root as the guest agent does, each entry as it is (a link a link).
-func (f *upgradeMicrovmTier) ListFiles(_ context.Context, p proto.FileParams) ([]proto.FileEntry, error) {
+func (f *upgradeMicrovmTier) ListFiles(_ context.Context, p proto.FileParams) (proto.FileList, error) {
 	dir := filepath.Join(f.root, p.Path)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, &proto.Error{Code: proto.ErrNotFound, Message: err.Error()}
+		return proto.FileList{}, &proto.Error{Code: proto.ErrNotFound, Message: err.Error()}
 	}
 	out := make([]proto.FileEntry, 0, len(entries))
 	for _, e := range entries {
@@ -194,7 +194,7 @@ func (f *upgradeMicrovmTier) ListFiles(_ context.Context, p proto.FileParams) ([
 		}
 		out = append(out, proto.FileEntry{Name: e.Name(), Path: filepath.Join(p.Path, e.Name()), Type: kind})
 	}
-	return out, nil
+	return proto.FileList{Entries: out}, nil
 }
 
 func (f *upgradeMicrovmTier) Delete(ctx context.Context, id string) error {

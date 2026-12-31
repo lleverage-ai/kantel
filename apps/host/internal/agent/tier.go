@@ -24,7 +24,8 @@ type Tier interface {
 	ReadFile(ctx context.Context, p proto.FileParams) ([]byte, uint32, int64, error)
 	WriteFile(ctx context.Context, p proto.FileParams, data []byte) error
 	DeleteFile(ctx context.Context, p proto.FileParams) error
-	ListFiles(ctx context.Context, p proto.FileParams) ([]proto.FileEntry, error)
+	// ListFiles answers p's page, or the whole directory (not Paged) for the host to cut.
+	ListFiles(ctx context.Context, p proto.FileParams) (proto.FileList, error)
 	DialPort(ctx context.Context, id string, port int) (net.Conn, error)
 	Snapshots(sandboxID string) []proto.SnapshotInfo
 	SaveSnapshot(ctx context.Context, p proto.SnapshotParams) (proto.SnapshotInfo, error)

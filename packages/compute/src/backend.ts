@@ -1081,6 +1081,25 @@ export interface BackendFileEntry {
 	readonly fenced?: boolean;
 }
 
+/**
+ * The part of a folder a list is asked for: at most `limit` entries, by name in the order of its bytes, from the first
+ * past `after` (a name's bytes in base64, whether or not that file is still there).
+ */
+export interface FilesPage {
+	readonly limit: number;
+	readonly after?: string;
+}
+
+/**
+ * A folder's entries. `paged`: they are the `FilesPage` asked for, and `next` is the `after` of the one that follows,
+ * absent from the last. Without it they are the whole folder, for the caller to cut (`filesPage`).
+ */
+export interface BackendFileList {
+	readonly entries: readonly BackendFileEntry[];
+	readonly paged?: boolean;
+	readonly next?: string;
+}
+
 /** One of a running sandbox's processes, as its machine measured it over a short sample. */
 export interface BackendProcess {
 	readonly pid: number;
@@ -1439,7 +1458,8 @@ export interface SandboxBackend {
 	): Promise<BackendFileEntry>;
 	/** Deletes a file, or a directory and everything in it. */
 	deleteFile(sandboxId: string, path: string): Promise<void>;
-	listFiles(sandboxId: string, path: string): Promise<BackendFileEntry[]>;
+	/** A folder's entries: `page` of them, or all, which a backend may answer whatever it is asked. */
+	listFiles(sandboxId: string, path: string, page?: FilesPage): Promise<BackendFileList>;
 	/**
 	 * A running sandbox's `limit` busiest processes. It throws `not_supported` where the sandbox can't list them (an
 	 * isolate, a host or guest agent too old). Absent: no sandbox of the backend's lists them.
@@ -1476,7 +1496,8 @@ export interface SandboxBackend {
 	 * then count no file for one holder only. Throws when the host can't answer. Absent: the same as `undefined`.
 	 */
 	snapshotSizes?(hostId: string): Promise<ReadonlyMap<string, number> | undefined>;
-	listSnapshotFiles(ref: string, path: string): Promise<BackendFileEntry[]>;
+	/** As `listFiles`, in a snapshot. */
+	listSnapshotFiles(ref: string, path: string, page?: FilesPage): Promise<BackendFileList>;
 	readSnapshotFile(ref: string, path: string): Promise<Uint8Array>;
 	deleteSnapshot(ref: string): Promise<void>;
 	/**

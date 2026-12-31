@@ -463,12 +463,16 @@ func (c *Client) DeleteFile(ctx context.Context, path string, recursive bool) er
 	return err
 }
 
-func (c *Client) ListFiles(ctx context.Context, path string) ([]FileEntry, error) {
-	var out struct {
-		Entries []FileEntry `json:"entries"`
+// ListFiles lists the page of the directory at path; an agent from before pages answers all of it, not Paged.
+func (c *Client) ListFiles(ctx context.Context, path string, page proto.FilePage) (proto.FileList, error) {
+	q := url.Values{"path": {path}}
+	if page.Limit > 0 {
+		q.Set("limit", strconv.Itoa(page.Limit))
+		q.Set("after", string(page.After))
 	}
-	_, err := c.do(ctx, http.MethodGet, "/files/list?path="+url.QueryEscape(path), nil, &out)
-	return out.Entries, err
+	var out proto.FileList
+	_, err := c.do(ctx, http.MethodGet, "/files/list?"+q.Encode(), nil, &out)
+	return out, err
 }
 
 // MountBundles has the guest mount these bundles (and unmount any other bundle it has mounted), answering how each
