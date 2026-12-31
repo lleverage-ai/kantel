@@ -15,6 +15,7 @@
  * classes are still exported, inert (`src/retired.ts`), so that no migration deletes them or their storage.
  */
 import { withKantelEnv } from "@kantel/contracts/env";
+import { KantelHostLink } from "./host-object.ts";
 import { RetiredObject } from "./retired.ts";
 import { routeRequest } from "./route.ts";
 import { type Env, KantelStackBase } from "./stack-object.ts";
@@ -26,6 +27,7 @@ export { routeRequest } from "./route.ts";
 // and sandboxes kept their names (migrations v3-v4).
 export {
 	KantelBrowser as HarbourBrowser,
+	KantelHostLink,
 	KantelSandbox as HarbourSandbox,
 	KantelStack,
 	// Their names before the v6 renamed_classes migration (wrangler.jsonc), as aliases: a request that reaches the

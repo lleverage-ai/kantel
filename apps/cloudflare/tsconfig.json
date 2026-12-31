@@ -3,7 +3,7 @@
 	"extends": "../../tsconfig.base.json",
 	"compilerOptions": {
 		"target": "ES2024",
-		"lib": ["ES2024"],
+		"lib": ["ES2024", "ESNext.Disposable"],
 		"types": ["@cloudflare/workers-types"]
 	},
 	"include": ["src/**/*.ts", "src/**/*.d.ts"]

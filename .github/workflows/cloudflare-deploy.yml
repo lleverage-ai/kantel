@@ -39,6 +39,9 @@ name: Cloudflare deploy
 #   optional var KANTEL_ACCOUNT_HOSTS: `experimental` lets people add machines of their own, which dial out to
 #            KANTEL_PUBLIC_URL and run only their account's sandboxes; unset or `off`, it stays off. Set either way,
 #            KANTEL_PUBLIC_URL may go without KANTEL_SIGN_IN_FROM, leaving email sign-in off
+#   optional var KANTEL_HOST_OBJECTS: with account hosts, those whose links Durable Objects of their own hold
+#            (apps/cloudflare/HOST-OBJECTS.md): `on`, `off` or host IDs separated by commas. Set once, `off` included, never
+#            unset it: it adds a class and its migration, which every later deploy must name
 #   optional var KANTEL_TEMPLATES: `experimental` turns templates on (microVM profiles built once and restored from a
 #            snapshot); unset or `off`, every template route answers not_supported
 #   optional var KANTEL_GITHUB_RUNNERS: `experimental` turns GitHub Actions runners on (GitHub Apps whose workflow_job
@@ -128,6 +131,8 @@ jobs:
       KANTEL_SIGN_IN_DAILY_CAP: ${{ vars.KANTEL_SIGN_IN_DAILY_CAP }}
       # Optional, experimental: accounts' own hosts, dialling KANTEL_PUBLIC_URL.
       KANTEL_ACCOUNT_HOSTS: ${{ vars.KANTEL_ACCOUNT_HOSTS }}
+      # Optional, experimental: their hosts' links in objects of their own (on, off or host IDs). Once set, never unset it.
+      KANTEL_HOST_OBJECTS: ${{ vars.KANTEL_HOST_OBJECTS }}
       # Optional, experimental: templates.
       KANTEL_TEMPLATES: ${{ vars.KANTEL_TEMPLATES }}
       # Optional, experimental: GitHub Actions runners.

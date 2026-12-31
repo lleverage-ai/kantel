@@ -22,6 +22,9 @@
  *   that one sender.
  * - optionally, accounts' own hosts (`KANTEL_ACCOUNT_HOSTS=experimental`, experimental), which dial out to
  *   KANTEL_PUBLIC_URL, as a var of the same name.
+ * - optionally, accounts' hosts' links in objects of their own (`KANTEL_HOST_OBJECTS`, experimental: `on`, `off` or host
+ *   IDs), as a var of the same name, with their class's binding and migration (`HOST_OBJECT_CLASS`). Set once, `off`
+ *   included, it stays set: Cloudflare refuses a config without a migration it has applied (HOST-OBJECTS.md).
  * - optionally, templates (`KANTEL_TEMPLATES=experimental`, experimental), as a var of the same name.
  * - optionally, GitHub Actions runners (`KANTEL_GITHUB_RUNNERS=experimental`, experimental), as a var of the same name.
  * - optionally, where account hosts' latest kantel-host release is read (`KANTEL_HOST_RELEASES`: an https URL, or
@@ -43,7 +46,7 @@ import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { isPortName, portsDomainOf } from "../src/config.ts";
+import { HOST_OBJECTS, isPortName, portsDomainOf } from "../src/config.ts";
 import { VAULT_SECRETS } from "./vault-secrets.ts";
 
 export const DEPLOY_VARIABLES = [
@@ -121,6 +124,9 @@ export const OPTIONAL_DEPLOY_VARIABLES = [
 	// Experimental: `experimental` lets anyone signed in add machines of their own, which dial out to KANTEL_PUBLIC_URL
 	// (so it needs that) and run only their account's sandboxes (src/compute.ts). Unset or `off`, it stays off.
 	"KANTEL_ACCOUNT_HOSTS",
+	// Experimental: the hosts whose links objects of their own hold (src/host-object.ts), `on` for all of them. Unset, the
+	// objects' class isn't deployed; `off` deploys it and uses none.
+	"KANTEL_HOST_OBJECTS",
 	...EXPERIMENTAL_SWITCHES,
 	// With account hosts: where the latest kantel-host release is read, to flag hosts behind it. An https URL answering
 	// `{"tag_name"}` or `{"version"}`, or `off`. Unset: Kantel's latest GitHub Release.
@@ -199,6 +205,7 @@ const OPTIONAL_CHECKS: Readonly<
 	KANTEL_SIGN_IN_FROM: { test: (v) => isEmail(v), expect: "an email address" },
 	KANTEL_SIGN_IN_DAILY_CAP: { test: (v) => /^\d{1,6}$/.test(v), expect: "a whole number" },
 	KANTEL_ACCOUNT_HOSTS: { test: (v) => v === "experimental" || v === "off", expect: "experimental or off" },
+	KANTEL_HOST_OBJECTS: { test: (v) => HOST_OBJECTS.test(v), expect: "on, off or host IDs separated by commas" },
 	...SWITCH_CHECKS,
 	KANTEL_HOST_RELEASES: {
 		test: (v) => v.toLowerCase() === "off" || /^https:\/\/[^/\s]+/i.test(v),
@@ -253,6 +260,16 @@ export function instanceTypeProblem(type: {
 	if (type.disk_mb > 20_000) return `disk ${type.disk_mb} MB is over 20 GB`;
 	return undefined;
 }
+
+/**
+ * Hosts' own objects (src/host-object.ts): the class's binding and the migration that makes it, which a deploy has once
+ * KANTEL_HOST_OBJECTS is set. They aren't in wrangler.jsonc, so that a deployment that never sets it can still go back to
+ * a version from before the class.
+ */
+export const HOST_OBJECT_CLASS = {
+	binding: { name: "HOST_LINKS", class_name: "KantelHostLink" },
+	migration: { tag: "v8", new_sqlite_classes: ["KantelHostLink"] },
+} as const;
 
 export type DeployMode = "deploy" | "dry-run";
 
@@ -363,6 +380,8 @@ export interface DeployValues {
 	 * which dial the public origin; `off` keeps them off but, like `experimental`, lets the origin go without sign-in.
 	 */
 	readonly accountHosts?: "experimental" | "off";
+	/** `KANTEL_HOST_OBJECTS`, when set: the hosts whose links objects of their own hold. */
+	readonly hostObjects?: string;
 	/** The experimental switches that are set (`KANTEL_TEMPLATES` and the rest), passed to the Worker as they are. */
 	readonly switches: Partial<Record<ExperimentalSwitch, "experimental" | "off">>;
 	/** Where account hosts' latest kantel-host release is read, when set (`KANTEL_HOST_RELEASES`): a URL, or `off`. */
@@ -475,6 +494,7 @@ export function deployValues(env: Readonly<Record<string, string | undefined>>, 
 		...(accountHostsSwitch === "experimental" || accountHostsSwitch === "off"
 			? { accountHosts: accountHostsSwitch }
 			: {}),
+		...(optional("KANTEL_HOST_OBJECTS") === undefined ? {} : { hostObjects: optional("KANTEL_HOST_OBJECTS") }),
 		switches,
 		...(hostReleases === undefined
 			? {}
@@ -536,6 +556,15 @@ export function deployConfig(raw: RawConfig, values: DeployValues): Record<strin
 			? {}
 			: { r2_buckets: rebind(raw.r2_buckets, "r2_buckets", R2_BINDING, { bucket_name: values.r2Bucket }) }),
 	};
+	const { bindings = [] } = (raw.durable_objects ?? {}) as { readonly bindings?: readonly unknown[] };
+	const migrations = (raw.migrations ?? []) as readonly unknown[];
+	const hostObjects =
+		values.hostObjects === undefined
+			? {}
+			: {
+					durable_objects: { bindings: [...bindings, HOST_OBJECT_CLASS.binding] },
+					migrations: [...migrations, HOST_OBJECT_CLASS.migration],
+				};
 	const vars = typeof raw.vars === "object" && raw.vars !== null ? raw.vars : {};
 	// A var would show the value in the dashboard, and wrangler refuses a var and a secret of one name.
 	for (const name of [...VAULT_SECRETS, ...WORKER_SECRETS]) {
@@ -544,6 +573,7 @@ export function deployConfig(raw: RawConfig, values: DeployValues): Record<strin
 	return {
 		...base,
 		...data,
+		...hostObjects,
 		...(values.accountId === undefined ? {} : { account_id: values.accountId }),
 		// A zone route, not a custom domain: the zone's `*.myslop.app/*` route to `myslop-apps` would take precedence over
 		// a custom domain on the same hostname, while between routes the most specific pattern wins (#17, Route).
@@ -591,6 +621,7 @@ export function deployConfig(raw: RawConfig, values: DeployValues): Record<strin
 							: { KANTEL_SIGN_IN_DAILY_CAP: values.emailSignIn.dailyCap }),
 					}),
 			...(values.accountHosts === undefined ? {} : { KANTEL_ACCOUNT_HOSTS: values.accountHosts }),
+			...(values.hostObjects === undefined ? {} : { KANTEL_HOST_OBJECTS: values.hostObjects }),
 			...values.switches,
 			...(values.hostReleases === undefined ? {} : { KANTEL_HOST_RELEASES: values.hostReleases }),
 		},

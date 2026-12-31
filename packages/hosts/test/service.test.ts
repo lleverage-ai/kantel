@@ -155,9 +155,9 @@ describe("hosts service", () => {
 			end: (reason) => ended.push(reason),
 		});
 		stream.write(new TextEncoder().encode("SSH-2.0-test"));
-		expect(received).toEqual(["echo:SSH-2.0-test"]);
+		await vi.waitFor(() => expect(received).toEqual(["echo:SSH-2.0-test"]));
 		host.send({ type: "stream.close", stream: stream.stream, reason: "closed by the sandbox" });
-		expect(ended).toEqual(["closed by the sandbox"]);
+		await vi.waitFor(() => expect(ended).toEqual(["closed by the sandbox"]));
 		stream.write(new TextEncoder().encode("after"));
 		expect(host.binary).toHaveLength(1);
 	});
@@ -1017,7 +1017,7 @@ describe("hosts service", () => {
 		expect(service.hub.connected(a.hostId)).toBe(true);
 		const revoked = await service.revoke(a.hostId);
 		expect(revoked.state).toBe("revoked");
-		expect(second.closedWith?.code).toBe(HOST_CLOSE_REVOKED);
+		await vi.waitFor(() => expect(second.closedWith?.code).toBe(HOST_CLOSE_REVOKED));
 		expect(await service.authenticate(a.credential)).toBeUndefined();
 	});
 
@@ -1117,7 +1117,9 @@ describe("a port whose reader says what it has taken", () => {
 
 		const acked = await service.sandboxes.openPort(sandbox.id, 80, { ...sink, acks: true });
 		acked.ack?.(7);
-		expect(host.sent.at(-1)).toMatchObject({ type: "stream.ack", stream: acked.stream, acked: 7 });
+		await vi.waitFor(() =>
+			expect(host.sent.at(-1)).toMatchObject({ type: "stream.ack", stream: acked.stream, acked: 7 }),
+		);
 		const plain = await service.sandboxes.openPort(sandbox.id, 80, sink);
 		plain.ack?.(7);
 		const opens = host.calls.filter((call) => call.method === "port.open");

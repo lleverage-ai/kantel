@@ -9,9 +9,10 @@ import { createMockAccess } from "@kantel/identity/testing";
 import type { SqlValue } from "@kantel/sql";
 import { describe, expect, it, vi } from "vitest";
 import { type ObjectSqlLike, objectSqlDriver } from "../src/audit-outbox.ts";
-import { createAlarmCoordinator, createStackCompute, grantPorts, onMessages } from "../src/compute.ts";
+import { createAlarmCoordinator, createStackCompute, grantPorts } from "../src/compute.ts";
 import { gatewayConfig } from "../src/config.ts";
 import { createGateway } from "../src/gateway.ts";
+import { onMessages } from "../src/relays.ts";
 import { createStack } from "../src/stack.ts";
 
 const TEAM_DOMAIN = "kantel-test.cloudflareaccess.com";

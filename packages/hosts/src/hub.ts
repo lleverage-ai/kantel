@@ -311,6 +311,8 @@ export interface HostHubOptions {
 		mounts: readonly HostMountStatus[],
 		mountsAt?: number,
 	): void | Promise<void>;
+	/** A sandbox's port carried something past this process, by whoever holds its host's link (`held-hosts.ts`). */
+	onUsed?(sandboxId: string): void;
 	/**
 	 * The host's welcome as its record says now. Given, `rewelcome` sends this, read afresh (one read at a time per
 	 * connection, each after the last was sent), not the welcome it was handed, which may be older; and settings changed

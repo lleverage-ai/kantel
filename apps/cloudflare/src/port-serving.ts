@@ -50,19 +50,20 @@ const text = (status: number, body: string, headers: Record<string, string> = {}
 
 /**
  * Answers requests on port names with `ports` (undefined while account hosts are off: every name is a 404). `accountOf`
- * says which account a sandbox is, for its part of what they share.
+ * says which account a sandbox is, for its part of what they share. `Way` is what a caller that has been through the gate
+ * already says of a request (`src/host-object.ts`), handed to both.
  */
-export function createPortServing(
-	ports: PortRouter | undefined,
-	accountOf: (sandboxId: string) => Promise<string>,
+export function createPortServing<Way = void>(
+	ports: { fetch(...asked: [...Parameters<PortRouter["fetch"]>, Way]): ReturnType<PortRouter["fetch"]> } | undefined,
+	accountOf: (sandboxId: string, way: Way) => Promise<string>,
 	limits: PortServingLimits = {},
-): (request: Request) => Promise<Response> {
+): (request: Request, way: Way) => Promise<Response> {
 	const bodyLimit = limits.bodyLimit ?? PORT_BODY_LIMIT;
 	const answerLimit = limits.answerQueueLimit ?? PORT_ANSWER_QUEUE_LIMIT;
 	const uploads = createFairBudget(limits.uploads ?? PORT_UPLOADS);
 	const answers = createFairBudget(limits.answerQueueBudget ?? PORT_ANSWER_QUEUE_BUDGET);
 
-	return async (request) => {
+	return async (request, way) => {
 		if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
 			return text(501, "WebSockets to exposed ports aren't relayed on this service yet.");
 		}
@@ -76,16 +77,17 @@ export function createPortServing(
 		}
 		const address = request.headers.get("cf-connecting-ip");
 		let sandboxId: string | undefined;
-		const account = () => (sandboxId === undefined ? Promise.resolve("") : accountOf(sandboxId));
+		const account = () => (sandboxId === undefined ? Promise.resolve("") : accountOf(sandboxId, way));
 		const body = upload ? gatedBody(request, bodyLimit, async () => uploads.share(await account())) : undefined;
 		let answer: Response | undefined;
 		try {
-			answer = await ports.fetch(body?.request ?? request, {
+			const client = {
 				...(address === null ? {} : { address }),
-				admitted: (id) => {
+				admitted: (id: string) => {
 					sandboxId = id;
 				},
-			});
+			};
+			answer = await ports.fetch(body?.request ?? request, client, way);
 		} finally {
 			// Answered or given up on: a body still unread is cancelled, and its place is free once its reading has ended.
 			body?.settled();

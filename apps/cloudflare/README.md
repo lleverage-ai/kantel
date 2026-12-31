@@ -69,6 +69,9 @@ works here as it does there (`src/compute.ts`):
   `/v1/hosts/images/*` and `/v1/hosts/tunnel/*`, each of which checks its own token, credential or ticket (and
   `/v1/hosts/releases/check`, on `KANTEL_RELEASE_CHECK_TOKEN`, for the release workflow to reach it). See
   `docs/site/src/content/docs/own-hosts.md`.
+- Hosts' links in objects of their own (experimental, `KANTEL_HOST_OBJECTS`; off by default): each host's WebSocket is
+  held by a `KantelHostLink` object (`src/host-object.ts`) instead, and tunnels, desktops and exposed ports go through
+  it, not the stack. [HOST-OBJECTS.md](HOST-OBJECTS.md) says how, what it costs and how to turn it on and off.
 - The person Access signs in is a compute person under their Kantel user ID; an admin of the deployment's organisation
   is the compute super-admin. The console sends no credential behind Access, so the gateway gives the compute API
   Access's token as the bearer it asks for. The compute API's own `ksk_` keys work as on self-hosted; an identity
