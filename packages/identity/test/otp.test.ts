@@ -3,7 +3,9 @@ import {
 	type CallContext,
 	EMAIL_OTP_ISSUER,
 	externalSubjectOf,
+	GITHUB_ISSUER,
 	type IdentityDirectory,
+	ORGANISATION_HEADER,
 	OTP_START_PATH,
 	OTP_VERIFY_PATH,
 	type OtpVerifyResponse,
@@ -33,6 +35,7 @@ import type { SqlDriver } from "@kantel/sql";
 import { testDatabaseKinds } from "@kantel/sql/testing";
 import { ManualClock, RecordingAuditSink, WORKER } from "@kantel/testing/harness";
 import { describe, expect, it } from "vitest";
+import { signedInReaderOf } from "../src/signed-in.ts";
 
 const bootstrap: CallContext = { actor: { kind: "system", component: "bootstrap" }, organisationId: "bootstrap" };
 
@@ -146,7 +149,22 @@ async function harness(backend: Backend, overrides: Partial<EmailOtpOptions> = {
 		authenticator.authenticate(
 			new Request("https://kantel.test/v1/sessions", { headers: { authorization: `Bearer ${token}` } }),
 		);
-	return { ...opened, clock, audit, organisation, admin, ada, mailer, otp, handler, start, verify, whoAmI, settle };
+	return {
+		...opened,
+		clock,
+		audit,
+		organisation,
+		admin,
+		ada,
+		mailer,
+		otp,
+		handler,
+		authenticator,
+		start,
+		verify,
+		whoAmI,
+		settle,
+	};
 }
 
 /** A code that is not `code`. */
@@ -435,6 +453,81 @@ for (const backend of backends) {
 				expect((await h.whoAmI(fresh)).actor).toEqual({ kind: "human", userId: again.id });
 				await h.sessions.deleteForUser(again.id);
 				await expect(h.whoAmI(fresh)).rejects.toSatisfy((error) => authenticationFailureOf(error) === "invalid");
+			} finally {
+				await h.close();
+			}
+		});
+
+		it("finds a session with its person as signing in resolves them, by their own subject or a linked one", async () => {
+			const h = await harness(backend);
+			try {
+				const now = h.clock.now();
+				const email = "ada@example.test";
+				const code = { issuer: EMAIL_OTP_ISSUER, subject: email, email, emailVerified: true };
+				const github = { issuer: GITHUB_ISSUER, subject: "583231", email, emailVerified: true };
+				for (const role of ["admin", "operator"] as const) {
+					const founder = { kind: "user", userId: h.admin.actor.kind === "human" ? h.admin.actor.userId : "" } as const;
+					const { id } = await h.identity.createOrganisation(bootstrap, { name: role, admin: founder });
+					const principal = { kind: "user", userId: h.ada.id } as const;
+					await h.identity.grantRole({ ...h.admin, organisationId: id }, { principal, role });
+				}
+				for (const [id, external] of Object.entries({ code, github })) {
+					const signedIn = await h.identity.signIn(WORKER, external);
+					expect(signedIn.organisationIds).toHaveLength(3);
+					expect(signedIn.adminOrganisationIds).toHaveLength(1);
+					const { issuer, subject } = external;
+					const session = { id, tokenHash: id, userId: h.ada.id, issuer, subject, createdAt: now, expiresAt: now + 10 };
+					await h.sessions.create(session);
+					const found = await h.sessions.findWithPerson(id, now);
+					expect(found?.session).toEqual(session);
+					if (h.driver !== undefined) expect(found?.person).toEqual(signedIn);
+				}
+				const stranger = {
+					id: "x",
+					tokenHash: "x",
+					userId: "usr_x",
+					issuer: EMAIL_OTP_ISSUER,
+					subject: "x@example.test",
+				};
+				await h.sessions.create({ ...stranger, createdAt: now, expiresAt: now + 20 });
+				expect(await h.sessions.findWithPerson("x", now)).toEqual({
+					session: { ...stranger, createdAt: now, expiresAt: now + 20 },
+				});
+				h.clock.advance(10);
+				expect(await h.sessions.findWithPerson("code", h.clock.now())).toBeUndefined();
+				await h.sessions.end("x", h.clock.now());
+				expect(await h.sessions.findWithPerson("x", h.clock.now())).toBeUndefined();
+			} finally {
+				await h.close();
+			}
+		});
+
+		it("accepts an invite sent to someone signed in when they ask who they are, or name its organisation", async () => {
+			const h = await harness(backend);
+			try {
+				await h.start("ada@example.test");
+				const verified = await h.verify("ada@example.test", h.mailer.lastCodeFor("ada@example.test") ?? "");
+				const { token } = (await verified.json()) as OtpVerifyResponse;
+				const founder = { kind: "user", userId: h.admin.actor.kind === "human" ? h.admin.actor.userId : "" } as const;
+				const invitedTo = async (name: string) => {
+					const { id } = await h.identity.createOrganisation(bootstrap, { name, admin: founder });
+					await h.identity.createInvite(
+						{ ...h.admin, organisationId: id },
+						{ email: "ada@example.test", role: "viewer" },
+					);
+					return id;
+				};
+				const as = (organisationId: string) =>
+					new Request("https://kantel.test/v1/sessions", {
+						headers: { authorization: `Bearer ${token}`, [ORGANISATION_HEADER]: organisationId },
+					});
+				const named = await invitedTo("Named");
+				expect((await h.authenticator.authenticate(as(named))).organisationId).toBe(named);
+				const listed = await invitedTo("Listed");
+				expect((await signedInReaderOf(h.authenticator)?.(as(named)))?.organisationIds).toContain(listed);
+				await expect(h.authenticator.authenticate(as("org_none"))).rejects.toSatisfy(
+					(error) => authenticationFailureOf(error) === "organisation",
+				);
 			} finally {
 				await h.close();
 			}

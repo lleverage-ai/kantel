@@ -540,7 +540,7 @@ describe("the daily mail budget", () => {
 });
 
 describe("signed-in call read budget and instant revocation", () => {
-	it("runs warm signed-in calls in 2 D1 round trips (3 stmts) for kts_ sessions and 1 D1 round trip (2 stmts) for Access JWTs, and reflects revocations/role changes immediately", async () => {
+	it("runs warm signed-in calls in 1 D1 round trip, 1 stmt for kts_ sessions and 2 stmts for Access JWTs, and reflects revocations/role changes immediately", async () => {
 		const mock = createMockAccess({ teamDomain: TEAM_DOMAIN, audience: AUD });
 		const rawId = syncSqliteDriver(new DatabaseSync(":memory:"));
 		const rawCompute = syncSqliteDriver(new DatabaseSync(":memory:"));
@@ -652,7 +652,7 @@ describe("signed-in call read budget and instant revocation", () => {
 			expect(idCounts.stats()).toEqual({ statements: 2, writes: 0 });
 			expect(computeCounts.stats()).toEqual({ statements: 3, writes: 0 });
 
-			// Warm kts_ session call: 3 D1 statements (2 sequential round trips), 3 compute statements (1 in authenticate).
+			// Warm kts_ session call: 1 D1 statement (the session with its person), 3 compute statements (1 in authenticate).
 			idCounts.reset();
 			computeCounts.reset();
 			const sessionRes = await gateway.fetch(
@@ -661,7 +661,7 @@ describe("signed-in call read budget and instant revocation", () => {
 			expect(sessionRes.status).toBe(200);
 			const sessionBody = (await sessionRes.json()) as { superAdmin: boolean; user: { id: string } };
 			expect(sessionBody).toMatchObject({ superAdmin: true });
-			expect(idCounts.stats()).toEqual({ statements: 3, writes: 0 });
+			expect(idCounts.stats()).toEqual({ statements: 1, writes: 0 });
 			expect(computeCounts.stats()).toEqual({ statements: 3, writes: 0 });
 
 			// Demoting admin to viewer takes effect on the very next call (zero caching).

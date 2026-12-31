@@ -14,6 +14,7 @@ import {
 	type ExternalIdentity,
 	isKantelError,
 	KantelError,
+	type SignIn,
 	systemClock,
 } from "@kantel/contracts";
 import { type CryptoKey, createLocalJWKSet, errors, type JWSHeaderParameters, type JWTPayload, jwtVerify } from "jose";
@@ -32,7 +33,13 @@ export interface SignInProvider {
 	 * The person `token` vouches for. A token that does not verify rejects with `authenticationError("invalid", …)`;
 	 * keys or discovery the provider cannot fetch reject with `unavailable`. No error carries the token.
 	 */
-	verify(token: string): Promise<ExternalIdentity>;
+	verify(token: string): Promise<VerifiedSignIn>;
+}
+
+/** Who a provider vouches for, with the person that is where it read them too (a Kantel session's, in SQL). */
+export interface VerifiedSignIn extends ExternalIdentity {
+	/** As `signIn` would resolve them, but for invites waiting for them, which only `signIn` accepts. */
+	readonly person?: SignIn;
 }
 
 /** How long a key or discovery fetch may take before the provider counts as unavailable. */

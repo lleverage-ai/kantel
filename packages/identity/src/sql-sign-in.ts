@@ -37,18 +37,16 @@ import {
 	type StoredUser,
 	storedUserOf,
 	USER_COLUMNS,
-	USER_COLUMNS_OF_U,
 	type UserRow,
 } from "./sql-rows.ts";
+import {
+	matchedUserSql,
+	SIGNED_IN_BINDINGS,
+	SIGNED_IN_COLUMNS,
+	type SignedInRow,
+	signedInOf,
+} from "./sql-signed-in.ts";
 import type { SqlUserReads } from "./sql-user-reads.ts";
-
-type SignInLookupRow = UserRow & {
-	readonly created_org_exists: unknown;
-	readonly binding_org_id: unknown;
-	readonly binding_role: unknown;
-	readonly binding_scope: unknown;
-	readonly binding_org_exists: unknown;
-};
 
 export interface SqlSignInOptions {
 	readonly driver: SqlDriver;
@@ -69,64 +67,14 @@ export function createSqlSignIn(options: SqlSignInOptions): SqlSignIn {
 	const { userBySubject } = options.users;
 	const { acceptInvite, pendingInvitesTo } = options.invites;
 
-	/**
-	 * Looks up a user by `externalSubject` together with their organisation memberships and organisation-wide admin
-	 * status in a single SQL statement, avoiding a second D1 round trip on every warm signed-in request.
-	 */
-	async function signInLookup(externalSubject: string): Promise<
-		| {
-				readonly stored: StoredUser;
-				readonly organisationIds: readonly OrganisationId[];
-				readonly adminOrganisationIds: readonly OrganisationId[];
-		  }
-		| undefined
-	> {
-		const rows = await driver.query<SignInLookupRow>(
-			`WITH matched AS (
-				SELECT ${USER_COLUMNS} FROM identity_users WHERE external_subject = ?
-				UNION ALL
-				SELECT ${USER_COLUMNS_OF_U} FROM identity_user_subjects s JOIN identity_users u ON u.id = s.user_id
-				WHERE s.external_subject = ?
-			)
-			SELECT
-				m.id, m.name, m.email, m.external_subject, m.created_in_organisation_id, m.created_at,
-				EXISTS(SELECT 1 FROM identity_organisations o WHERE o.id = m.created_in_organisation_id) AS created_org_exists,
-				b.organisation_id AS binding_org_id,
-				b.role AS binding_role,
-				b.scope AS binding_scope,
-				EXISTS(SELECT 1 FROM identity_organisations bo WHERE bo.id = b.organisation_id) AS binding_org_exists
-			FROM matched m
-			LEFT JOIN identity_role_bindings b
-				ON b.principal_kind = 'user' AND b.principal_id = m.id
-			ORDER BY b.seq`,
-			[externalSubject, externalSubject],
+	/** The user `externalSubject` signs in, and the organisations they may act in: one statement. */
+	const signInLookup = async (externalSubject: string) =>
+		signedInOf(
+			await driver.query<SignedInRow>(
+				`WITH ${matchedUserSql("?")} SELECT ${SIGNED_IN_COLUMNS} FROM matched m ${SIGNED_IN_BINDINGS} ORDER BY b.seq`,
+				[externalSubject, externalSubject],
+			),
 		);
-		const first = rows[0];
-		if (first === undefined) return undefined;
-		const stored = storedUserOf(first);
-		const organisationIds = new Set<OrganisationId>();
-		const adminOrganisationIds = new Set<OrganisationId>();
-		if (isTruthy(first.created_org_exists)) organisationIds.add(stored.createdInOrganisationId);
-		for (const row of rows) {
-			// One user at most has a subject, but no one is ever given another's roles.
-			if (row.id !== first.id || row.binding_org_id === null || row.binding_org_id === undefined) continue;
-			const orgId = String(row.binding_org_id);
-			organisationIds.add(orgId);
-			if (
-				row.binding_scope === ORGANISATION_SCOPE &&
-				isTruthy(row.binding_org_exists) &&
-				typeof row.binding_role === "string" &&
-				roleSatisfies(row.binding_role as Role, "admin")
-			) {
-				adminOrganisationIds.add(orgId);
-			}
-		}
-		return {
-			stored,
-			organisationIds: [...organisationIds],
-			adminOrganisationIds: [...adminOrganisationIds],
-		};
-	}
 
 	/**
 	 * The one user who signs in with `email` (normalised) another of Kantel's own ways, or undefined when none or several
@@ -272,7 +220,8 @@ export function createSqlSignIn(options: SqlSignInOptions): SqlSignIn {
 					? normaliseEmail(identity.email)
 					: undefined;
 			// Every pending invite to the verified email is accepted below, so it is one indexed read on each sign-in. It and
-			// the user's read go out together: every API call signs in, and on D1 each read is a round trip (TASK-4486).
+			// the user's read go out together: with a provider's own token every API call signs in, and on D1 each read is a
+			// round trip (TASK-4486). A session's calls read theirs with the session (`SessionStore.findWithPerson`).
 			// `external_subject` is UNIQUE, so at most one user matches.
 			const [pending, looked] = await Promise.all([pendingInvitesTo(email), signInLookup(externalSubject)]);
 			const found = looked?.stored;
@@ -282,13 +231,7 @@ export function createSqlSignIn(options: SqlSignInOptions): SqlSignIn {
 				throw forbidden("no user matches this sign-in");
 			}
 			// Warm path: known user with no pending invites to accept — reuse memberships and admin status from the lookup.
-			if (looked !== undefined && pending.length === 0) {
-				return {
-					user: looked.stored.user,
-					organisationIds: looked.organisationIds,
-					adminOrganisationIds: looked.adminOrganisationIds,
-				};
-			}
+			if (looked !== undefined && pending.length === 0) return looked.signIn;
 			let stored = found;
 			// Someone who signs in with this email another of Kantel's ways (an email code, GitHub, Google) is this person.
 			const signsInWithKantel =

@@ -11,7 +11,7 @@
  *   guesses never exceed the attempt limit; a match is consumed atomically, so a code signs in once. It then calls
  *   `signIn` with `EMAIL_OTP_ISSUER` and starts a session. Every failure is the same `invalid` authentication error.
  * - Sessions are `kts_` bearer tokens; only their SHA-256 is stored. `kantelSessionProvider` lets the authenticator
- *   accept them; the person is re-resolved through `signIn` on every call, so a removed user's session stops working.
+ *   accept them; the person is read again on every call, so a removed user's session stops working.
  */
 import {
 	type AuditEventInput,
@@ -147,6 +147,14 @@ export interface SessionStore {
 	create(session: SessionRecord): Promise<void>;
 	/** The session with `tokenHash` if it has not ended or expired at `now`. */
 	find(tokenHash: string, now: Timestamp): Promise<SessionRecord | undefined>;
+	/**
+	 * `find`, and the person whose sign-in it holds with the organisations they may act in, as they are now, where they are
+	 * kept beside it: what every call with a session needs, in one read. It accepts no invites.
+	 */
+	findWithPerson(
+		tokenHash: string,
+		now: Timestamp,
+	): Promise<{ readonly session: SessionRecord; readonly person?: SignIn } | undefined>;
 	/** Ends the session with `tokenHash`; resolves it if this call ended a live one. */
 	end(tokenHash: string, now: Timestamp): Promise<SessionRecord | undefined>;
 	/**
@@ -447,13 +455,14 @@ function sessionBearer(request: AuthenticatorRequest): string | undefined {
 }
 
 export interface KantelSessionProviderOptions {
-	readonly sessions: Pick<SessionStore, "find">;
+	readonly sessions: Pick<SessionStore, "findWithPerson">;
 	readonly clock?: Clock;
 }
 
 /**
  * The sign-in provider for Kantel sessions, for `createAuthenticator({ providers })`. A live session vouches for
- * the identity it was started with; the authenticator then resolves the user through `signIn` as for any provider.
+ * the identity it was started with, and brings its person where the store has them; the authenticator resolves them
+ * through `signIn`, as for any provider, where it doesn't, and where a pending invite may matter.
  */
 export function kantelSessionProvider(options: KantelSessionProviderOptions): SignInProvider {
 	const clock = options.clock ?? systemClock;
@@ -462,9 +471,11 @@ export function kantelSessionProvider(options: KantelSessionProviderOptions): Si
 		issuer: EMAIL_OTP_ISSUER,
 		token: sessionBearer,
 		async verify(token) {
-			const session = await options.sessions.find(await hashSessionToken(token), clock.now());
-			if (session === undefined) throw authenticationError("invalid", INVALID_SESSION_MESSAGE);
+			const found = await options.sessions.findWithPerson(await hashSessionToken(token), clock.now());
+			if (found === undefined) throw authenticationError("invalid", INVALID_SESSION_MESSAGE);
+			const { session, person } = found;
 			return {
+				...(person === undefined ? {} : { person }),
 				issuer: session.issuer,
 				subject: session.subject,
 				...(session.email === undefined ? {} : { email: session.email, emailVerified: true }),
@@ -517,6 +528,10 @@ export function createMemoryOtpStores(): { readonly codes: OtpCodeStore; readonl
 				if (session === undefined || session.ended || session.expiresAt <= now) return undefined;
 				const { ended: _ended, ...record } = session;
 				return record;
+			},
+			async findWithPerson(tokenHash, now) {
+				const session = await this.find(tokenHash, now);
+				return session === undefined ? undefined : { session };
 			},
 			async end(tokenHash, now) {
 				const session = sessionsByHash.get(tokenHash);

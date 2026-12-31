@@ -64,6 +64,8 @@ export interface KeyPrincipal {
 	 * person's membership, has ended. Never on a call's principal.
 	 */
 	readonly cleanup?: true;
+	/** Only on a call's own principal (`authenticate`): what signing it in read, for its first check. */
+	readonly firstCheck?: FirstCheck;
 }
 
 /** What a personal access token limits its person to (`PersonPrincipal.token`). */
@@ -465,13 +467,24 @@ export async function liveKeyIn(
  * makes of them, which is made then. It answers that one and is gone: a later check, however long the call goes on
  * or whatever keeps its principal, reads them as they are by then.
  */
-const readAtSignIn = new WeakMap<Principal, Acting>();
-
-function takeReadAtSignIn(principal: Principal): Acting | undefined {
-	const acting = readAtSignIn.get(principal);
-	readAtSignIn.delete(principal);
-	return acting;
+export interface FirstCheck {
+	/** What was read, the first time it is asked for; then undefined. */
+	take(): Acting | undefined;
 }
+
+function firstCheckOf(read: Acting): FirstCheck {
+	let left: Acting | undefined = read;
+	return {
+		take() {
+			const acting = left;
+			left = undefined;
+			return acting;
+		},
+	};
+}
+
+const takeFirstCheck = (principal: Principal): Acting | undefined =>
+	principal.kind === "key" ? principal.firstCheck?.take() : undefined;
 
 /**
  * A personal access token while it is neither revoked nor expired and its person is still here: not retired, and with
@@ -542,9 +555,7 @@ export async function authenticate(request: Request, options: AuthenticateOption
 				)
 				.catch(() => undefined);
 		}
-		const principal = keyPrincipal(key);
-		readAtSignIn.set(principal, acting);
-		return principal;
+		return { ...keyPrincipal(key), firstCheck: firstCheckOf(acting) };
 	}
 	if (token.startsWith(PERSONAL_TOKEN_PREFIX)) {
 		const [found] = await store.personalTokens.list({ secretHash: await sha256Hex(token) });
@@ -613,7 +624,7 @@ export async function roleIn(
 		reading?.catch(() => undefined);
 		return undefined;
 	}
-	const known = takeReadAtSignIn(principal);
+	const known = takeFirstCheck(principal);
 	if (known !== undefined) {
 		reading?.catch(() => undefined);
 		return known.role;
@@ -628,7 +639,7 @@ export function roleNow(
 	accountId: string,
 	reading?: Promise<StoredAccount | undefined>,
 ): Promise<computeSchema.MemberRole | undefined> {
-	takeReadAtSignIn(principal);
+	takeFirstCheck(principal);
 	return roleIn(store, principal, accountId, reading);
 }
 
@@ -728,7 +739,7 @@ export async function actingAccount(
 	if (principal.kind === "key" && requested !== undefined && requested !== principal.accountId) {
 		throw new KantelError("forbidden", "An API key acts in its own account only");
 	}
-	const known = takeReadAtSignIn(principal);
+	const known = takeFirstCheck(principal);
 	if (known !== undefined) return known;
 	const accountId = requested ?? defaultAccountOf(principal);
 	// Two reads that don't depend on each other: one round trip.
@@ -750,7 +761,7 @@ export async function accountById(store: ComputeStore, principal: Principal, acc
 	if (principal.kind === "key" && principal.accountId !== accountId) {
 		throw new KantelError("not_found", "No such account");
 	}
-	const known = takeReadAtSignIn(principal);
+	const known = takeFirstCheck(principal);
 	if (known !== undefined) return known;
 	const reading = store.accounts.get(accountId);
 	const [role, account] = await Promise.all([roleIn(store, principal, accountId, reading), reading]);
