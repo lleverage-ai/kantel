@@ -2,7 +2,7 @@
 // Templates pages. Kept apart from templates-page.tsx and template-view.ts so the Sandboxes page doesn't pull in the
 // Templates page or its editor draft code.
 
-import { compactAge } from "../primitives/format.ts";
+import { agoText } from "../primitives/format.ts";
 import { startingSnapshot, type Template, type TemplateSnapshot, type TemplateSpec } from "./compute-model.ts";
 
 /** How often a view of templates reads them again while a build runs. */
@@ -26,11 +26,6 @@ export function buildPollMs(
 		return pollMs;
 	return templates.some((template) => template.build.state === "stale") ? STALE_POLL_MS : undefined;
 }
-
-const agoText = (at: number, now: number): string => {
-	const age = compactAge(at, now);
-	return age === "now" ? "just now" : `${age} ago`;
-};
 
 /** Memory in megabytes as people say it: "512 MB", "8 GB". */
 export const memoryText = (mb: number): string => (mb % 1024 === 0 ? `${mb / 1024} GB` : `${mb} MB`);

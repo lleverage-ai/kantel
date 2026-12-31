@@ -13,6 +13,7 @@ import {
 	sandboxActions,
 	sandboxesPollMs,
 	sandboxMachineText,
+	showsCpu,
 	stoppedByText,
 	type Template,
 } from "./compute-model.ts";
@@ -50,21 +51,17 @@ import {
 	poolFilters,
 	type SandboxFilters,
 	STATE_FILTERS,
+	sandboxesShown,
 	TYPE_FILTERS,
 } from "./sandbox-filters.ts";
 import { sandboxTimeline } from "./sandbox-logs.tsx";
 import type { SandboxTab } from "./sandbox-page.tsx";
+import { countdownText, shortId } from "./sandbox-row-cells.tsx";
+import { failureOf } from "./sandbox-row-failure.tsx";
 import { filtersOffered } from "./sandbox-toolbar.tsx";
 import { sandboxViewShown } from "./sandbox-view.ts";
-import {
-	countdownText,
-	failureOf,
-	quickSandbox,
-	SandboxesPage,
-	sandboxesShown,
-	shortId,
-	showsCpu,
-} from "./sandboxes-page.tsx";
+import { quickSandbox } from "./sandboxes-new.tsx";
+import { SandboxesPage } from "./sandboxes-page.tsx";
 import { SettingsFrame } from "./settings-nav.tsx";
 import { sampleTemplates } from "./template-fixtures.ts";
 

@@ -14,6 +14,15 @@ export function compactAge(at: number, now: number): string {
 	return `${Math.floor(age / (7 * DAY))}w`;
 }
 
+/** "4m ago", or "just now" under a minute. */
+export const agoText = (at: number, now: number): string => {
+	const age = compactAge(at, now);
+	return age === "now" ? "just now" : `${age} ago`;
+};
+
+/** "1 release", "3 releases". */
+export const plural = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
+
 /** "45s", "3m 20s", "1h 5m": an elapsed duration, as in "Working for 3m 20s". */
 export function duration(ms: number): string {
 	const seconds = Math.max(0, Math.floor(ms / 1000));

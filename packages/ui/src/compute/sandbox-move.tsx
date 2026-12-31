@@ -14,7 +14,7 @@ import { StatusLabel } from "../primitives/status.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import { Elapsed } from "../primitives/time.tsx";
 import { type MoveChoice, type MoveTarget, movePhaseText, type Sandbox } from "./compute-model.ts";
-import { messageOf } from "./parts.tsx";
+import { messageOf, ReadFailed } from "./parts.tsx";
 
 export interface MoveDialogProps {
 	/** The sandbox to move: the dialog is open while there is one. Its later reads show the move's progress. */
@@ -212,16 +212,7 @@ export function MoveDialog({ sandbox, targets, onClose, onMove, onFailed }: Move
 						<Skeleton width="50%" />
 					</div>
 				) : state.status === "error" ? (
-					<Notice
-						level="error"
-						action={
-							<Button size="sm" onClick={reload}>
-								Try again
-							</Button>
-						}
-					>
-						{messageOf(state.error, "Kantel couldn't read the hosts it may move to.")}
-					</Notice>
+					<ReadFailed error={state.error} otherwise="Kantel couldn't read the hosts it may move to." onRetry={reload} />
 				) : list.length === 0 ? (
 					<Notice level="info">No other host in its pool can take it now.</Notice>
 				) : (
