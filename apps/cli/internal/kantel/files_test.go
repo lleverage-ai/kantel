@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -961,6 +962,33 @@ func TestDownloadGoesOnInRangedReadsFromWhereItsStreamWasCut(t *testing.T) {
 }
 
 // The file changed between its first read and its stream, which is then what the download is.
+func TestCtrlCDuringADownloadLeavesNothingBehind(t *testing.T) {
+	dir := t.TempDir()
+	big := bigPattern(3*1024*1024 + 100)
+	file := filepath.Join(dir, "got.bin")
+	_ = os.WriteFile(file, []byte("original"), 0o644)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(big)))
+		_, _ = w.Write(big[:maxFile+1024])
+		w.(http.Flusher).Flush()
+		_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	r := run(t, []string{"files", "get", "sbx_test1", "/srv/big.bin", "got.bin"}, opts{configDir: dir, routes: routes{
+		"GET /v1/sandboxes/sbx_test1/files": ranged("/srv/big.bin", big),
+		"POST /v1/sandboxes/sbx_test1/files/download-url": func(call) any {
+			return map[string]any{"url": server.URL, "method": "GET", "path": "/srv/big.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
+		},
+	}})
+	eq(t, "exit", r.Code, 130)
+	eq(t, "stderr", r.Stderr, "")
+	kept, _ := os.ReadFile(file)
+	eq(t, "the file there", string(kept), "original")
+	left, _ := filepath.Glob(filepath.Join(dir, ".got.bin.kantel-*"))
+	eq(t, "left beside it", len(left), 0)
+}
+
 func TestDownloadIsAllOfWhatItsStreamDeclares(t *testing.T) {
 	was := bigPattern(2 * 1024 * 1024)
 	for name, c := range map[string]struct {

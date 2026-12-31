@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -32,6 +33,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -588,11 +590,20 @@ func (r *remoteFile) save(ctx context.Context, target string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	n, err := r.copyTo(ctx, f)
+	// Stopped with Ctrl+C, it takes the new file away before it ends. A second ends it at once.
+	copying, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	context.AfterFunc(copying, stop)
+	n, err := r.copyTo(copying, f)
+	if err != nil && copying.Err() != nil && ctx.Err() == nil {
+		err = cli.ExitCode(130)
+	}
 	if err == nil && replaces {
 		err = f.Chmod(mode)
 	}
-	err = errors.Join(err, f.Close())
+	if closed := f.Close(); err == nil {
+		err = closed
+	}
 	if err == nil {
 		err = os.Rename(f.Name(), target)
 	}
