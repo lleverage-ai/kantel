@@ -579,6 +579,23 @@ parts as they come.
 
 **Cost:** one read as it opens and one each press.
 
+### SandboxLogs and CommandOutput
+
+A sandbox's Logs tab (`src/compute/sandbox-logs.tsx`): its commands and events in one timeline. Every command opens in
+place, from anywhere on its row or from the keyboard, with `CommandOutput` (`src/compute/command-output-view.tsx`): the
+end of each stream its list had at once, then the last 64 KB of it, with Earlier and Later for the rest. A running one
+says Running, how long for, and shows its output as it comes. By says nothing where Kantel doesn't say who ran it.
+
+**Don't use it for** a file or a script, which has all of its text already: `CodeWell`.
+
+**States:** closed, running, passed, failed with both streams, long, the rest on its way, the rest that can't be read,
+no output, loading, a failed read and a phone. All in its stories.
+
+**Cost:** one read of the list as it opens. Nothing more to open a command whose output the list has whole, and two
+small reads and a page for each stream of one it hasn't. Follow makes one call every 5 seconds, for the commands started
+since the newest and those last seen running. The 3 newest running ones that are open each hold a call for their output.
+A page that isn't on screen asks for nothing. One page of each open stream is all that is kept.
+
 ### MoveDialog
 
 Move to host (`src/compute/sandbox-move.tsx`), from a microVM's menu on its page and its row in the Sandboxes list,

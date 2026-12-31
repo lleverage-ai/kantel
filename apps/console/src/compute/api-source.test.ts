@@ -795,8 +795,28 @@ describe("sandboxes", () => {
 		const { items: commands } = await source.sandboxes.history(made.id);
 		const failed = commands.find((command) => command.exitCode !== undefined && command.exitCode !== 0);
 		const fine = commands.find((command) => command.exitCode === 0);
-		expect(fine?.output).toBeUndefined();
-		expect(failed?.output).toContain("broken");
+		// Each with what it printed, whichever way it ended, and who ran it.
+		expect(fine).toMatchObject({ state: "exited", stdout: "fine\n", outputCut: false, by: "Ada" });
+		expect(failed).toMatchObject({ state: "exited", exitCode: 2, by: "Ada" });
+		expect(failed?.stderr).toContain("broken");
+		// Brought up to date: those since a time, and those named.
+		const newest = commands[0]!;
+		const older = commands.at(-1)!;
+		const newer = await source.sandboxes.history(made.id, { since: newest.startedAt + 1, also: [older.id] });
+		expect(newer.items.map((command) => command.id)).toEqual([older.id]);
+		// Read and followed by the bytes of the stream.
+		const { signal } = new AbortController();
+		const end = await source.sandboxes.commandOutput.read(
+			made.id,
+			fine!.id,
+			"stdout",
+			{ offset: Number.MAX_SAFE_INTEGER, length: 1 },
+			signal,
+		);
+		expect(end).toMatchObject({ offset: 5, size: 5, truncated: false });
+		const rest = await source.sandboxes.commandOutput.follow(made.id, fine!.id, { stdout: 2, stderr: 0 }, signal);
+		expect(rest.end).toMatchObject({ state: "exited", exitCode: 0 });
+		expect(new TextDecoder().decode(rest.stdout?.bytes)).toBe("ne\n");
 	});
 
 	it("reads a path the sandbox refuses (outside an isolate's /workspace) as a refusal, and a failure as a failure", async () => {

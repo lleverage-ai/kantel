@@ -97,6 +97,49 @@ const FLOWS: readonly Flow[] = [
 			is("focus after Save", await focused(page), "button Actions for api-server");
 		},
 	},
+	{
+		name: "a running command's output follows while it is open and on screen, and at no other time",
+		story: "compute--sandbox-logs--default",
+		run: async (page) => {
+			const command = page.getByRole("button", { name: "npm run dev" });
+			const output = page.getByRole("region", { name: "stdout" });
+			const lines = async () => ((await output.textContent()) ?? "").split("\n").length;
+			const show = (state: "visible" | "hidden") =>
+				page.evaluate((visibility) => {
+					Object.defineProperty(document, "visibilityState", { configurable: true, value: visibility });
+					document.dispatchEvent(new Event("visibilitychange"));
+				}, state);
+			await command.press("Enter");
+			is("focus", await focused(page), "button npm run dev");
+			await output.waitFor();
+			const first = await lines();
+			await page.waitForTimeout(2_500);
+			const later = await lines();
+			is("more came while it was open", later > first, true);
+			await show("hidden");
+			const hidden = await lines();
+			await page.waitForTimeout(2_500);
+			is("lines while hidden", await lines(), hidden);
+			await show("visible");
+			await page.waitForTimeout(1_500);
+			is("it goes on when shown again", (await lines()) > hidden, true);
+			await command.press("Enter");
+			is("outputs once closed", await output.count(), 0);
+		},
+	},
+	{
+		name: "a long output is read a page at a time, back and on again",
+		story: "compute--sandbox-logs--long-output",
+		run: async (page) => {
+			const output = page.getByRole("region", { name: "stdout" });
+			await page.getByText("125 KB to 189 KB of 189 KB").waitFor();
+			await page.getByRole("button", { name: "Earlier" }).press("Enter");
+			await page.getByText("61 KB to 125 KB of 189 KB").waitFor();
+			is("one page of it at most", ((await output.textContent()) ?? "").length <= 65_536, true);
+			await page.getByRole("button", { name: "Later" }).click();
+			await page.getByText("125 KB to 189 KB of 189 KB").waitFor();
+		},
+	},
 	// In these two the first press is never answered, and a second that got through would be refused with a notice.
 	{
 		name: "Stop, pressed twice, is asked once and keeps focus",

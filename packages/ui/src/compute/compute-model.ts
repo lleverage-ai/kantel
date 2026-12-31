@@ -872,12 +872,51 @@ export interface SandboxCommand {
 	readonly id: string;
 	readonly command: string;
 	readonly startedAt: number;
+	readonly state: CommandEnd["state"];
 	readonly durationMs?: number;
 	readonly exitCode?: number;
-	/** Who or what ran it: a person, an API key's name. */
+	/** Who or what ran it: a person, an API key's name. Empty where Kantel doesn't say. */
 	readonly by: string;
-	/** The end of what it printed, stdout then stderr, for a command that failed. */
-	readonly output?: string;
+	/** The end of what it printed: a few kilobytes of each stream, or all of it. */
+	readonly stdout: string;
+	readonly stderr: string;
+	/** There is more of it than that, to read with `CommandOutputSource`. */
+	readonly outputCut: boolean;
+}
+
+export type CommandStream = "stdout" | "stderr";
+
+/** Where a command has got to: how it ended, or that it runs. */
+export interface CommandEnd {
+	readonly state: "running" | "exited" | "killed" | "timed_out";
+	readonly durationMs?: number;
+	readonly exitCode?: number;
+}
+
+/** Bytes of a stream from `offset`, how many there are of it now, and whether it went on past what Kantel keeps. */
+export interface CommandOutputPart {
+	readonly bytes: Uint8Array;
+	readonly offset: number;
+	readonly size: number;
+	readonly truncated: boolean;
+}
+
+/** What a command printed, a part at a time, and as it prints it. `signal` lets go of a call. */
+export interface CommandOutputSource {
+	read(
+		sandboxId: string,
+		commandId: string,
+		stream: CommandStream,
+		range: FileRange,
+		signal: AbortSignal,
+	): Promise<CommandOutputPart>;
+	/** Answers once there is more of a stream than `from`, or it has ended, or after a while with neither. */
+	follow(
+		sandboxId: string,
+		commandId: string,
+		from: { readonly [stream in CommandStream]: number },
+		signal: AbortSignal,
+	): Promise<{ readonly end: CommandEnd } & { readonly [stream in CommandStream]?: CommandOutputPart }>;
 }
 
 /** How to reach a sandbox, made when asked for: tokens in it are short-lived. */
@@ -1129,8 +1168,15 @@ export interface SandboxesSource {
 	 * answers once. Absent: the page offers the CLI's command only.
 	 */
 	sshKey?(id: string, publicKey?: string): Promise<SandboxSshKey>;
-	/** The commands run in it. */
-	history(id: string): Promise<HistoryPage<SandboxCommand>>;
+	/**
+	 * The commands run in it. `newer`: only those started since then, and these by ID as they are now, to bring a history
+	 * already read up to date.
+	 */
+	history(
+		id: string,
+		newer?: { readonly since: number; readonly also: readonly string[] },
+	): Promise<HistoryPage<SandboxCommand>>;
+	readonly commandOutput: CommandOutputSource;
 	/** One sandbox, for its page. */
 	get(id: string): Promise<Sandbox>;
 	/** Its environments, with what each loses to a later one, and attaching and detaching them. Absent: none offered. */

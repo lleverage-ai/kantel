@@ -1,0 +1,91 @@
+import { useState } from "react";
+import type { Story, StoryDefault } from "../workbench/ladle.ts";
+import type { SandboxesSource } from "./compute-model.ts";
+import { API_SERVER, type ComputeFixtureOptions, createComputeFixtures, FIXTURE_NOW } from "./fixtures.ts";
+import { SandboxLogs } from "./sandbox-logs.tsx";
+
+export default { title: "Compute/Sandbox logs" } satisfies StoryDefault;
+
+function Scenario({
+	open = [],
+	narrow = false,
+	options = {},
+	change = (source) => source,
+}: {
+	open?: readonly string[];
+	narrow?: boolean;
+	options?: ComputeFixtureOptions;
+	change?: (source: SandboxesSource) => SandboxesSource;
+}) {
+	const [source] = useState(() => {
+		const made = createComputeFixtures(options);
+		return { ...made, sandboxes: change(made.sandboxes) };
+	});
+	return (
+		<SandboxLogs
+			source={source.sandboxes}
+			snapshots={source.snapshots}
+			sandbox={API_SERVER}
+			now={FIXTURE_NOW}
+			narrow={narrow}
+			initialOpen={open}
+		/>
+	);
+}
+
+/** Every outcome, closed: running, passed, failed, killed, and one from before Kantel kept who ran it. */
+export const Default: Story = () => <Scenario />;
+
+/** A running one, open: its output as it comes. */
+export const Running: Story = () => <Scenario open={["cmd_6"]} />;
+
+/** One that passed, with what it printed: all of it was in the list. */
+export const Passed: Story = () => <Scenario open={["cmd_5"]} />;
+
+/** One that failed, with both streams. */
+export const Failed: Story = () => <Scenario open={["cmd_4b"]} />;
+
+/** A long one: its last page, and the ones before it a press away. */
+export const LongOutput: Story = () => <Scenario open={["cmd_3"]} />;
+
+/** The end the list had, while the rest is read. */
+export const CutOutput: Story = () => (
+	<Scenario
+		open={["cmd_3"]}
+		change={(source) => ({
+			...source,
+			commandOutput: { ...source.commandOutput, read: () => new Promise<never>(() => {}) },
+		})}
+	/>
+);
+
+/** The rest can't be read, as when its sandbox has stopped: the end stays, with why. */
+export const RestUnread: Story = () => (
+	<Scenario
+		open={["cmd_3"]}
+		change={(source) => ({
+			...source,
+			commandOutput: {
+				...source.commandOutput,
+				read: () => Promise.reject(new Error("The sandbox is stopped. Resume it first.")),
+			},
+		})}
+	/>
+);
+
+/** One that printed nothing. */
+export const NoOutput: Story = () => <Scenario open={["cmd_4a"]} />;
+
+/** While they load. */
+export const Loading: Story = () => <Scenario options={{ hang: true }} />;
+
+/** They can't be read. */
+export const Unread: Story = () => <Scenario options={{ fail: true }} />;
+
+/** A phone, with a failed one and a long one open. */
+export const Phone: Story = () => <Scenario narrow open={["cmd_4b", "cmd_3"]} />;
+Phone.meta = { width: 390 };
+
+/** A phone, with a running one open. */
+export const PhoneRunning: Story = () => <Scenario narrow open={["cmd_6"]} />;
+PhoneRunning.meta = { width: 390 };

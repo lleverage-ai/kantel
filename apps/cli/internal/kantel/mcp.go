@@ -959,7 +959,7 @@ var mcpTools = []mcpTool{
 			if limit == nil {
 				limit = intp(20)
 			}
-			page, err := t.client.ListCommands(ctx, id, &api.ListCommandsQuery{Limit: limit, Cursor: a.optText("cursor")})
+			page, err := t.client.ListCommands(ctx, id, &api.ListCommandsQuery{Limit: limit, Cursor: a.optText("cursor"), OutputBytes: intp(0)})
 			if err != nil {
 				return toolResult{}, err
 			}

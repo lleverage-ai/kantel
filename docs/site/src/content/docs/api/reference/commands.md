@@ -28,7 +28,8 @@ Its commands, newest first, also while it is stopped, each with the end of its o
 | `limit` | integer | no | At most this many; default 50. (minimum 1, maximum 500) |
 | `cursor` | string | no | A previous page's `nextCursor`. |
 | `outputBytes` | integer | no | Answer at most this many bytes of the end of each command's `stdout` and `stderr`: default 4096, at most 65536. 0 answers none. (minimum 0, maximum 65536) |
-| `since` | integer | no | Only commands started at or after this time. |
+| `since` | integer | no | Only commands started at or after this time. To follow a list, ask from its newest command's `startedAt`, with those last seen running in `also`. |
+| `also` | string | no | With `since`: these commands too, whenever they started, after the others. Their IDs, separated by commas. (at most 4096 characters) |
 
 **Answers**
 

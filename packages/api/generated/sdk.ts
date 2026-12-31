@@ -1882,8 +1882,10 @@ export interface ListCommandsQuery {
 	readonly cursor?: string;
 	/** Answer at most this many bytes of the end of each command's `stdout` and `stderr`: default 4096, at most 65536. 0 answers none. */
 	readonly outputBytes?: number;
-	/** Only commands started at or after this time. */
+	/** Only commands started at or after this time. To follow a list, ask from its newest command's `startedAt`, with those last seen running in `also`. */
 	readonly since?: number;
+	/** With `since`: these commands too, whenever they started, after the others. Their IDs, separated by commas. */
+	readonly also?: string;
 }
 
 export interface ListEventsQuery {

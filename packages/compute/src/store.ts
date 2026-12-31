@@ -1494,8 +1494,9 @@ export interface CommandsPageOptions {
 	/** Strictly past this, or past the first `offset` (an older gateway's cursor). */
 	readonly after?: NewestCursor;
 	readonly offset?: number;
-	/** Only those started at or after this. */
+	/** Only those started at or after this, and those of these IDs. */
 	readonly since?: number;
+	readonly also?: readonly string[];
 	readonly outputBytes: number;
 	/** Stops after the command that takes the page to this many bytes of JSON: one at least is answered. */
 	readonly maxBytes: number;
@@ -2641,13 +2642,13 @@ export function createMemoryStore(): ComputeStore {
 		diskHolders: diskHolders.collection,
 		diskReports: diskReports.collection,
 		diskHolderWrites: memoryDiskHolderWrites(diskReports, diskHolders, stickyDiskVersions),
-		async listCommandsPage(sandboxId, { limit, after, offset = 0, since, outputBytes, maxBytes }) {
+		async listCommandsPage(sandboxId, { limit, after, offset = 0, since, also = [], outputBytes, maxBytes }) {
 			const sorted = commands
 				.entries()
 				.filter(
 					({ seq, record }) =>
 						record.sandboxId === sandboxId &&
-						(since === undefined || record.startedAt >= since) &&
+						(since === undefined || record.startedAt >= since || also.includes(record.id)) &&
 						(after === undefined || record.startedAt < after.at || (record.startedAt === after.at && seq > after.seq)),
 				)
 				.sort((a, b) => b.record.startedAt - a.record.startedAt || a.seq - b.seq)

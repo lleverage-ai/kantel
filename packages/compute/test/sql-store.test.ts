@@ -560,6 +560,11 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		const since = await store.listCommandsPage("sbx_1", { ...whole, since: 1100, limit: 5 });
 		expect(ids(since.items)).toEqual(["cmd_2", "cmd_3"]);
 		expect(since.next).toBeUndefined();
+		// And those named, but never another sandbox's.
+		const { sandboxId: _, ...other } = cmdLast.items[0]!;
+		await store.commands.put({ ...other, id: "cmd_other", sandboxId: "sbx_2" });
+		const also = { ...whole, since: 1100, also: ["cmd_1", "cmd_2", "cmd_other", "cmd_none"], limit: 5 };
+		expect(ids((await store.listCommandsPage("sbx_1", also)).items)).toEqual(["cmd_2", "cmd_3", "cmd_1"]);
 
 		for (let i = 0; i < 5; i++) {
 			await store.snapshots.put({

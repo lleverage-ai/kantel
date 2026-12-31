@@ -731,7 +731,14 @@ export function SandboxPage({
 					{...(environments === undefined ? {} : { environments: () => environments(sandbox.accountId) })}
 				/>
 			) : view === "logs" ? (
-				<SandboxLogs source={source} snapshots={snapshots} sandbox={sandbox} now={now} narrow={narrow} />
+				<SandboxLogs
+					key={sandbox.id}
+					source={source}
+					snapshots={snapshots}
+					sandbox={sandbox}
+					now={now}
+					narrow={narrow}
+				/>
 			) : view === "egress" && egress !== undefined ? (
 				<EgressPage
 					source={egress}

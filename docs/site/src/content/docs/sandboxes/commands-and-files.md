@@ -163,6 +163,12 @@ curl -s "$KANTEL_URL/v1/sandboxes/sbx_4kq9x2mt/commands?limit=10" \
   -H "authorization: Bearer $KANTEL_API_KEY" | jq '.items[] | {id, command, state, exitCode}'
 ```
 
+Each comes with the end of its `stdout` and `stderr`: 4096 bytes of each, or as many as `outputBytes` asks for, up to 65536 (0 for none). One with more than that has `outputCut` set; [read the rest](#read-output-past-1-mib) with its `output` route, or up to 1 MiB of each stream with `GET /v1/sandboxes/{id}/commands/{commandId}`. A page is about 4 MiB at most, so it may hold fewer commands than `limit`: go on with `nextCursor` until there is none.
+
+`createdBy` says who ran it, to whoever did and to callers who may read the account's members and keys (`account:read`). Commands from before Kantel kept it have none.
+
+To keep a list up to date, ask for what's new rather than all of it again: `since`, the newest command's `startedAt`, and `also`, the IDs of those that were still running, separated by commas.
+
 ## Read a file
 
 Give a path, absolute or relative to the user's home. A file comes back as UTF-8 text, or as base64 with `encoding=base64` for binary files:

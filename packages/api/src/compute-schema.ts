@@ -2170,7 +2170,20 @@ export const ListCommandsQuery = Type.Object(
 					"65536. 0 answers none.",
 			}),
 		),
-		since: Type.Optional(Type.Integer({ description: "Only commands started at or after this time." })),
+		since: Type.Optional(
+			Type.Integer({
+				description:
+					"Only commands started at or after this time. To follow a list, ask from its newest command's `startedAt`, " +
+					"with those last seen running in `also`.",
+			}),
+		),
+		also: Type.Optional(
+			Type.String({
+				maxLength: 4096,
+				description:
+					"With `since`: these commands too, whenever they started, after the others. Their IDs, separated by commas.",
+			}),
+		),
 	},
 	{ title: "ListCommandsQuery" },
 );

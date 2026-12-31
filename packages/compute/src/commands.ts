@@ -959,6 +959,7 @@ export function createCommands(options: CommandsOptions): Commands {
 				after,
 				offset,
 				since: query.since,
+				also: query.also?.split(","),
 				outputBytes,
 				maxBytes: LIST_MAX_BYTES,
 			});

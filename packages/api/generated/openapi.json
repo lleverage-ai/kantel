@@ -3558,9 +3558,19 @@
 						"name": "since",
 						"in": "query",
 						"required": false,
-						"description": "Only commands started at or after this time.",
+						"description": "Only commands started at or after this time. To follow a list, ask from its newest command's `startedAt`, with those last seen running in `also`.",
 						"schema": {
 							"type": "integer"
+						}
+					},
+					{
+						"name": "also",
+						"in": "query",
+						"required": false,
+						"description": "With `since`: these commands too, whenever they started, after the others. Their IDs, separated by commas.",
+						"schema": {
+							"type": "string",
+							"maxLength": 4096
 						}
 					}
 				],

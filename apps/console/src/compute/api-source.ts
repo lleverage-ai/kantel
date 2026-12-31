@@ -39,6 +39,8 @@ import {
 	type EnvironmentVariable as ApiVariable,
 	type Caller,
 	type Command,
+	type CommandOutput,
+	type CommandStatus,
 	type CreatedBy,
 	createKantelClient,
 	type DeviceLoginRequest,
@@ -72,6 +74,8 @@ import type {
 	AccountsSource,
 	ApiKeysSource,
 	BaseImagesSource,
+	CommandEnd,
+	CommandOutputPart,
 	ComputeAccount,
 	ComputeSource,
 	ComputeViewer,
@@ -686,32 +690,31 @@ function sandboxOf(sandbox: Sandbox, context: Context): UiSandbox {
 	};
 }
 
-/** How many lines of a failed command's output the Logs tab shows: its end, where the error usually is. */
-const OUTPUT_LINES = 40;
-
-/** The end of what a failed command printed, stdout then stderr; none for one that succeeded or printed nothing. */
-function outputOf(command: Command): { readonly output?: string } {
-	if (command.exitCode === undefined || command.exitCode === 0) return {};
-	const printed = [command.stdout, command.stderr]
-		.map((text) => text.replace(/\s+$/, ""))
-		.filter((text) => text !== "")
-		.join("\n");
-	if (printed === "") return {};
-	return { output: printed.split("\n").slice(-OUTPUT_LINES).join("\n") };
-}
+const endOf = (command: CommandStatus): CommandEnd => ({
+	state: command.state,
+	...(command.durationMs === undefined ? {} : { durationMs: command.durationMs }),
+	...(command.exitCode === undefined ? {} : { exitCode: command.exitCode }),
+});
 
 function commandOf(command: Command): UiCommand {
 	return {
 		id: command.id,
 		command: command.command,
 		startedAt: command.startedAt,
-		...(command.durationMs === undefined ? {} : { durationMs: command.durationMs }),
-		...(command.exitCode === undefined ? {} : { exitCode: command.exitCode }),
-		// The API doesn't say who ran a command.
-		by: "",
-		...outputOf(command),
+		...endOf(command),
+		by: command.createdBy === undefined ? "" : actorName(command.createdBy),
+		stdout: command.stdout,
+		stderr: command.stderr,
+		outputCut: command.outputCut === true,
 	};
 }
+
+const outputPartOf = (part: CommandOutput): CommandOutputPart => ({
+	bytes: contentBytes(part),
+	offset: part.offset,
+	size: part.size,
+	truncated: part.truncated,
+});
 
 function portOf(port: ExposedPort): UiPort {
 	return { port: port.port, url: port.url, public: port.public, createdAt: port.createdAt };
@@ -873,7 +876,32 @@ function sandboxesSource(context: Context): SandboxesSource {
 				...shown,
 			};
 		},
-		history: (id) => historyPage((cursor) => api.listCommands(id, after(cursor)), commandOf),
+		history: (id, newer) =>
+			historyPage(
+				(cursor) =>
+					api.listCommands(id, {
+						...after(cursor),
+						...(newer === undefined ? {} : { since: newer.since, also: newer.also.join(",") }),
+					}),
+				commandOf,
+			),
+		commandOutput: {
+			read: async (id, commandId, stream, range, signal) =>
+				outputPartOf(await api.readCommandOutput(id, commandId, { stream, encoding: "base64", ...range }, { signal })),
+			follow: async (id, commandId, from, signal) => {
+				const { command, stdout, stderr } = await api.followCommand(
+					id,
+					commandId,
+					{ stdoutOffset: from.stdout, stderrOffset: from.stderr },
+					{ signal },
+				);
+				return {
+					end: endOf(command),
+					...(stdout === undefined ? {} : { stdout: outputPartOf(stdout) }),
+					...(stderr === undefined ? {} : { stderr: outputPartOf(stderr) }),
+				};
+			},
+		},
 		environments: {
 			list: async (sandboxId) => sandboxEnvironmentsOf(await api.listSandboxEnvironments(sandboxId), context),
 			attach: async (sandboxId, environmentId, position) =>
