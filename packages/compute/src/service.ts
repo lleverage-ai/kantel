@@ -122,6 +122,7 @@ import { createSandboxAccess } from "./sandbox-access.ts";
 import {
 	createSandboxRecords,
 	LISTED_STATES,
+	madeAt,
 	NOT_DELETED,
 	neverPlaced,
 	noPlaceLeft,
@@ -1336,6 +1337,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		snapshotBytes,
 		usage,
 		once,
+		fence,
 		emit,
 		tellRunnersOfHost,
 	});
@@ -3179,6 +3181,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 								deleteOwed: {
 									at: latest.deleteOwed?.at ?? now(),
 									previousState: latest.deleteOwed?.previousState ?? latest.state,
+									...madeAt(latest),
 									actor: actorOf(principal),
 									claimedAt: now(),
 								},

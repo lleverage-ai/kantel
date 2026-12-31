@@ -116,6 +116,25 @@ describe("Account hosts", () => {
 		expect(await joined(toms)).toBe("joined");
 	});
 
+	it("joins no host with a token made under a membership its maker has since left, whatever its time says", async () => {
+		const { api, service, tom, ann } = setup();
+		const org = await tom.createOrganisation({ name: "Acme" });
+		const join = async () => {
+			const { code } = await tom.createInvite(org.id, { role: "admin" });
+			await ann.joinOrganisation({ code: code ?? "" });
+		};
+		await join();
+		const { id, token } = await ann.createAccountJoinToken({ account: org.id });
+		await tom.removeMember(org.id, "usr_ann");
+		await join();
+		// Stored by a gateway whose clock is ahead, or after a pause in which they left and came back.
+		await api.store.joinTokens.update(id, (current) => ({ ...current, createdAt: current.createdAt + 60 * 60_000 }));
+		await expect(service.register({ token, facts: facts() })).rejects.toMatchObject({ code: "forbidden" });
+		expect((await api.store.joinTokens.get(id))?.usedAt).toBeUndefined();
+		const again = await ann.createAccountJoinToken({ account: org.id });
+		expect(await service.register({ token: again.token, facts: facts() })).toBeDefined();
+	});
+
 	it("adds a host to a person's own account, which alone runs its sandboxes there", async () => {
 		const { tom, ann, root, join } = setup();
 		const shared = await join((await root.createHostJoinToken({ name: "shared" })).token);

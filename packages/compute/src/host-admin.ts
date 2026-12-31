@@ -4,6 +4,7 @@
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
+import type { AccountFence } from "./account-fence.ts";
 import { actingAccount, type Principal, requireScope } from "./auth.ts";
 import type { BackendDiskUsage, SandboxBackend } from "./backend.ts";
 import { type DiskHolders, GRANT_KEY_UNAVAILABLE, type GrantKeyring } from "./disk-holders.ts";
@@ -14,7 +15,13 @@ import type { Idempotency } from "./idempotency.ts";
 import { type PoolService, poolOwnerOf } from "./pools.ts";
 import { LISTED_STATES, type SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
-import { type ComputeStore, OPERATOR_POOLS, type StoredHost, type StoredSandbox } from "./store.ts";
+import {
+	type ComputeStore,
+	OPERATOR_POOLS,
+	type StoredHost,
+	type StoredJoinToken,
+	type StoredSandbox,
+} from "./store.ts";
 import type { TemplateService } from "./templates.ts";
 import type { Usage } from "./usage.ts";
 import { randomId, randomSecret, sha256Hex } from "./util.ts";
@@ -132,6 +139,7 @@ export interface HostAdminOptions {
 	readonly snapshotBytes: Pick<SnapshotBytes, "keepEverySnapshotsCopies" | "savedRefsOn">;
 	readonly usage: Pick<Usage, "catchUpUsage" | "hostSparklines">;
 	readonly once: Idempotency["once"];
+	readonly fence: Pick<AccountFence, "boundTo">;
 	readonly emit: Events["emit"];
 	/** Tells the GitHub runner broker a host takes sandboxes again. */
 	readonly tellRunnersOfHost: (hostId: string) => Promise<void>;
@@ -155,6 +163,7 @@ export interface HostAdmin {
 }
 
 export function createHostAdmin(options: HostAdminOptions): HostAdmin {
+	const { boundTo } = options.fence;
 	const { store, backend, now, pools, templates, diskHolders, once, emit, tellRunnersOfHost } = options;
 	const { keepGoing } = options.work;
 	const { withState } = options.records;
@@ -251,7 +260,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 			readonly expiresInMinutes?: number;
 		},
 		request: Request,
-		owner?: { readonly accountId: string; readonly createdBy: string },
+		owner?: Pick<StoredJoinToken, "membership"> & { readonly accountId: string; readonly createdBy: string },
 	): Promise<computeSchema.HostJoinToken> {
 		// The pool it joins the host to, by ID: absent, its owner's default when it joins.
 		const pool =
@@ -266,7 +275,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 			labels: { ...body.labels },
 			expiresAt,
 			createdAt: now(),
-			...(owner === undefined ? {} : { accountId: owner.accountId, createdBy: owner.createdBy }),
+			...owner,
 			...(pool === undefined ? {} : { poolId: pool.id }),
 		});
 		const { publicUrl } = await publicUrlView(request);
@@ -551,14 +560,19 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 
 		createAccountJoinToken: async (principal, { body, idempotencyKey }, request) => {
 			requireAccountHosts();
-			const { account, role } = await actingAccount(store, principal, body.account);
+			const acting = await actingAccount(store, principal, body.account);
+			const { account, role } = acting;
 			requireScope(principal, "account:admin", role);
 			return once(
 				principal,
 				"createAccountJoinToken",
 				{ body, idempotencyKey },
 				async () => {
-					const made = await mintJoinToken(body, request, { accountId: account.id, createdBy: principal.userId });
+					const made = await mintJoinToken(body, request, {
+						accountId: account.id,
+						createdBy: principal.userId,
+						...boundTo(acting),
+					});
 					return { ...made, accountId: account.id };
 				},
 				{ secret: true },

@@ -39,6 +39,17 @@ export const neverPlaced = (sandbox: StoredSandbox): boolean =>
 export const pausedMemoryGone = (by: "stopped" | "deleted" | "started afresh from its disk"): string =>
 	`kantel: killed: the sandbox was ${by}, which let go of the memory it was paused with, and its processes with it\n`;
 
+/**
+ * What a delete keeps of a sandbox whose record names no host (`deleteOwed.attempt`): the attempt it was last made at,
+ * which is as it is while it is being made, and one before its failure since.
+ */
+export const madeAt = (sandbox: StoredSandbox): Pick<NonNullable<StoredSandbox["deleteOwed"]>, "attempt"> => {
+	if (sandbox.hostId !== undefined) return {};
+	if (sandbox.deleteOwed !== undefined) return { attempt: sandbox.deleteOwed.attempt };
+	const now = sandbox.lifecycle ?? 0;
+	return sandbox.state === "starting" ? { attempt: now } : sandbox.state === "error" ? { attempt: now - 1 } : {};
+};
+
 /** Refused: the account has no place left for another sandbox to run. */
 export const noPlaceLeft = (limit: number): KantelError =>
 	placementError("exhausted", "account_limit", `The account may run ${limit} sandboxes at once`);

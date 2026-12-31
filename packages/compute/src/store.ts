@@ -530,6 +530,11 @@ export type StoredSandbox = Omit<
 		readonly actor?: StoredSandbox["createdBy"];
 		/** When the gateway at it last said so: past `STOP_LEASE_MS`, another takes it over (`finishOwedDelete`). */
 		readonly claimedAt?: number;
+		/**
+		 * The attempt it was last made at (`lifecycle`, as its host was told), where its record names no host: what tells
+		 * its placement from an earlier attempt's, as the delete moves `lifecycle` on.
+		 */
+		readonly attempt?: number;
 	};
 	/**
 	 * Its `sandbox.lost` event, written with its move to `lost` and not yet stored: the ID it is stored under and the
@@ -1125,6 +1130,8 @@ export interface StoredJoinToken {
 	readonly accountId?: string;
 	/** Who made it, for an account's join token. */
 	readonly createdBy?: string;
+	/** The membership it was made under, in an organisation (`membershipOf`): absent on one an older gateway made. */
+	readonly membership?: string;
 	/** The host that spent it. */
 	readonly hostId?: string;
 	/** The pool the host joins (`StoredPool`); absent, its owner's default pool. */
