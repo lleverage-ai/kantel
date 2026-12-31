@@ -1,6 +1,7 @@
 package kantel
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -103,6 +104,28 @@ func lifecycle(verb, summary string, flags []cli.Flag, examples []cli.Example,
 	}
 }
 
+// recoverPoll is how often a recovery is asked after, where Kantel answered while the sandbox was still starting, and
+// recoverWait the longest it is.
+const (
+	recoverPoll = time.Second
+	recoverWait = 10 * time.Minute
+)
+
+// recoverAndWait recovers a sandbox and answers it once it runs or has failed. A Kantel from before a recovery could wait
+// answers at once, so the sandbox is read until it is no longer starting.
+func recoverAndWait(ctx context.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
+	sandbox, err := client.RecoverSandbox(ctx, id, api.RecoverSandboxBody{Wait: api.Ptr(true)}, api.Raw(raw))
+	for deadline := time.Now().Add(recoverWait); err == nil && sandbox.State == api.SandboxStateStarting && time.Now().Before(deadline); {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(recoverPoll):
+		}
+		sandbox, err = client.GetSandbox(ctx, id, api.Raw(raw))
+	}
+	return sandbox, err
+}
+
 func resumeBody(c *cli.Context) (api.ResumeSandboxBody, error) {
 	size, err := sizeOf(c)
 	return api.ResumeSandboxBody{Wait: api.Ptr(!c.Bool("no-wait")), Size: size}, err
@@ -200,9 +223,12 @@ func sandboxes() cli.Section {
 				}
 				return client.ResumeSandbox(c.Ctx, id, body, api.Raw(raw))
 			}),
-		lifecycle("recover", "Restart the machine of a sandbox that is stuck or in error", nil, nil,
+		lifecycle("recover", "Restart the machine of a sandbox that is stuck or in error", []cli.Flag{noWaitFlag}, nil,
 			func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
-				return client.RecoverSandbox(c.Ctx, id, api.Raw(raw))
+				if c.Bool("no-wait") {
+					return client.RecoverSandbox(c.Ctx, id, api.RecoverSandboxBody{}, api.Raw(raw))
+				}
+				return recoverAndWait(c.Ctx, client, id, raw)
 			}),
 		upgradeCommand(),
 		moveCommand(),

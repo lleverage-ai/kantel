@@ -2018,9 +2018,9 @@ func (c *Client) ListSandboxProcesses(ctx context.Context, sandboxID string, que
 }
 
 // RecoverSandbox POST /sandboxes/{sandboxId}/recover: Recover a sandbox. Restarts the machine of a sandbox that doesn't answer or is in `error`, on its disk as it is. Memory is lost. A key needs `sandboxes:write`.
-func (c *Client) RecoverSandbox(ctx context.Context, sandboxID string, opts ...CallOption) (*Sandbox, error) {
+func (c *Client) RecoverSandbox(ctx context.Context, sandboxID string, body RecoverSandboxBody, opts ...CallOption) (*Sandbox, error) {
 	var out Sandbox
-	if err := c.Do(ctx, Call{Method: "POST", Path: fmt.Sprintf("/sandboxes/%s/recover", url.PathEscape(sandboxID)), Query: nil, Idempotent: true, Out: &out}, opts...); err != nil {
+	if err := c.Do(ctx, Call{Method: "POST", Path: fmt.Sprintf("/sandboxes/%s/recover", url.PathEscape(sandboxID)), Query: nil, Body: body, Idempotent: true, Out: &out}, opts...); err != nil {
 		return nil, err
 	}
 	return &out, nil

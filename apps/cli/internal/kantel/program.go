@@ -61,6 +61,7 @@ func Program() *cli.Program {
 			"put": "kantel files put <sandbox> <local> <remote> (a file of up to 1 MiB), or kantel scp <local> <sandbox>:<remote> for bigger files and directories",
 		},
 		Moved: map[string]string{
+			"host add":        "kantel hosts add",
 			"host list":       "kantel-admin host list (your own hosts: kantel hosts list)",
 			"host join-token": "kantel-admin host add (a host of your own: kantel hosts add)",
 		},

@@ -2364,6 +2364,11 @@ export interface ReadSnapshotFileQuery {
 	readonly encoding?: FileEncoding;
 }
 
+export interface RecoverSandboxBody {
+	/** Answer once it is `running` (or `error`). */
+	readonly wait?: boolean;
+}
+
 /** A bucket mount as the sandbox shows it after a refresh. */
 export interface RefreshedMount {
 	readonly path: string;
@@ -4260,7 +4265,7 @@ export interface KantelClient {
 	/** Plan a sandbox's move. A move's dry run: moves nothing, and answers each host in its pool a move may take it to now (as the scheduler would place it, room and all), whether a move there keeps its memory (both hosts' CPU and runtime match) or restarts it, and why, and the pause expected where it keeps it: its memory (a running sandbox's resident memory, a paused one's memory file) over the rate the hosts last measured their link at, else 1 Gbit/s. Refused as a move would be when it can't move. A key needs `sandboxes:write`. `GET /sandboxes/{sandboxId}/move` */
 	planSandboxMove(sandboxId: string, options?: CallOptions): Promise<SandboxMovePlan>;
 	/** Recover a sandbox. Restarts the machine of a sandbox that doesn't answer or is in `error`, on its disk as it is. Memory is lost. A key needs `sandboxes:write`. Idempotent with `options.idempotencyKey`. `POST /sandboxes/{sandboxId}/recover` */
-	recoverSandbox(sandboxId: string, options?: CallOptions): Promise<Sandbox>;
+	recoverSandbox(sandboxId: string, body?: RecoverSandboxBody, options?: CallOptions): Promise<Sandbox>;
 	/** Restart a sandbox on the latest base. Restarts the machine on the newest base image, on its disk as it is: a running sandbox's disk is saved and it is stopped first (as `stop` does, without its memory), then it boots cold on the latest base. Memory is lost, and so are running programs. A running sandbox is never patched underneath: this is how an outdated one (`base.outdated`) moves on. Answers once it is starting. A sandbox starting, stopping or being deleted is `conflict`; one another call moves after this restart has stopped it is `aborted`. A key needs `sandboxes:write`. Experimental: `not_supported` unless the deployment has turned image patching on (`KANTEL_IMAGE_PATCHING`). Idempotent with `options.idempotencyKey`. `POST /sandboxes/{sandboxId}/restart-on-latest` */
 	restartSandboxOnLatest(sandboxId: string, options?: CallOptions): Promise<Sandbox>;
 	/** Delete a sandbox permanently. Erases it and its automatic snapshots for good; saved snapshots of it stay. It can't be undone. One on an account's own host is deleted there, even after the host has lost track of it (its earlier delete's answer lost): while that host is offline the delete is refused (`unavailable`) and the sandbox is kept, and once the host is revoked the sandbox is written off. A key needs `sandboxes:delete`. Idempotent with `options.idempotencyKey`. `DELETE /sandboxes/{sandboxId}` */
@@ -4744,10 +4749,10 @@ export function createKantelClient(options: KantelClientOptions): KantelClient {
 			),
 		planSandboxMove: (sandboxId, callOptions) =>
 			send(options, { method: "GET", path: `/sandboxes/${encodeURIComponent(sandboxId)}/move` }, callOptions),
-		recoverSandbox: (sandboxId, callOptions) =>
+		recoverSandbox: (sandboxId, body = {}, callOptions) =>
 			send(
 				options,
-				{ method: "POST", path: `/sandboxes/${encodeURIComponent(sandboxId)}/recover`, idempotent: true },
+				{ method: "POST", path: `/sandboxes/${encodeURIComponent(sandboxId)}/recover`, body, idempotent: true },
 				callOptions,
 			),
 		restartSandboxOnLatest: (sandboxId, callOptions) =>
