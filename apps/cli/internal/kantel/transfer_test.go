@@ -10,7 +10,9 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // gitEnv runs git as it comes: no one's global config (signing, hooks, renames), as a test user.
@@ -175,13 +177,12 @@ func TestPushSendsAMicroVMOneGzippedTarInParts(t *testing.T) {
 	}
 	prefix := strings.TrimSuffix(parts[0].Path, "-000000")
 	id := prefix[len(prefix)-12:]
-	// It checks the destination, extracts into it where the files API would put it, and removes the parts.
+	// It checks the destination, and extracts into it where the files API would put it, which removes the parts too.
 	stage := "/home/user/app/.kantel-push-" + id
 	eqList(t, "commands", lines,
 		"mkdir -p /home/user/app && test -w /home/user/app && test -w /tmp && command -v tar >/dev/null && mv --help 2>&1 | grep -q -- --target-directory",
 		"umask 022 && mkdir "+stage+" && cat "+prefix+"-* | tar -xzf - -C "+stage+" --no-same-owner --same-permissions && "+
-			"(cd "+stage+" && find . -type d -exec sh -c '"+placeScript+"' /home/user/app "+id+" {} +); s=$?; rm -rf "+stage+"; exit $s",
-		"rm -f "+prefix+"-*; true",
+			"(cd "+stage+" && find . -type d -exec sh -c '"+placeScript+"' /home/user/app "+id+" {} +); s=$?; rm -rf "+stage+"; rm -f "+prefix+"-*; exit $s",
 	)
 	// The parts, joined in order, are a tar that tar itself extracts to the same tree.
 	var archive bytes.Buffer
@@ -321,6 +322,36 @@ func TestPushExtractsWhereTheFilesAPIWouldWrite(t *testing.T) {
 		if strings.Contains(strings.Join(lines, "\n"), "..") {
 			t.Errorf("a .. in %q", lines)
 		}
+	}
+}
+
+// Cancelling a request doesn't stop its command, so nothing it uses may be taken away while it could still run.
+func TestPushTakesNothingFromACommandThatMayStillRun(t *testing.T) {
+	for name, c := range map[string]struct {
+		extract func() any
+		exit    int
+	}{
+		"Ctrl+C while it places the files": {func() any {
+			_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
+			time.Sleep(200 * time.Millisecond)
+			return command(nil)
+		}, 130},
+		"its answer lost": {func() any { return kantelError(500, "internal", "Something went wrong") }, 1},
+		// As one sent again is told, its first try still at it.
+		"refused":       {func() any { return kantelError(409, "conflict", "The first request is still running") }, 1},
+		"killed":        {func() any { return command(map[string]any{"state": "killed", "exitCode": 137}) }, 1},
+		"still running": {func() any { return command(map[string]any{"state": "running", "exitCode": nil}) }, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := pushedToMicrovm(t, routes{commands: func(asked call) any {
+				if strings.Contains(asked.Body["command"].(string), "tar -xzf") {
+					return c.extract()
+				}
+				return command(nil)
+			}})
+			eq(t, "exit", r.Code, c.exit)
+			contains(t, "the last command", r.commands[len(r.commands)-1], "tar -xzf")
+		})
 	}
 }
 

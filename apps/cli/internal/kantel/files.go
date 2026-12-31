@@ -610,12 +610,7 @@ func commandsAndFiles() cli.Section {
 					c.Out(cli.IndentJSON(raw, file))
 					return nil
 				}
-				content, err := getBytes(c.Ctx, client, c.Arg(0), c.Arg(1))
-				if err != nil {
-					return err
-				}
-				_, err = c.IO.Stdout.Write(content)
-				return err
+				return copyRemote(c.Ctx, client, c.Arg(0), c.Arg(1), c.IO.Stdout)
 			},
 		},
 		{
@@ -675,49 +670,48 @@ func commandsAndFiles() cli.Section {
 				{What: "Print a file", Line: "kantel files get sbx_4kq9x2mt /home/user/app/out.log -"},
 				{What: "Copy one here", Line: "kantel files get sbx_4kq9x2mt /home/user/app/report.json"},
 			},
-			Run: func(c *cli.Context) error {
+			Run: interruptible(func(c *cli.Context) error {
 				remote := c.Arg(1)
 				local, hasLocal := c.Optional(2)
 				client, err := Client(c)
 				if err != nil {
 					return err
 				}
-				filePath, content, err := getFile(c.Ctx, client, c.Arg(0), remote)
-				if err != nil {
-					return err
-				}
 				if local == "-" {
-					_, err := c.IO.Stdout.Write(content)
-					return err
+					return copyRemote(c.Ctx, client, c.Arg(0), remote, c.IO.Stdout)
 				}
-				name := filePath
-				if name == "" {
-					name = remote
-				}
-				name = baseName(name)
-				if !hasLocal && name == "" {
-					return cli.Usage("give a local path to write it to")
-				}
-				if !hasLocal {
-					local = name
-				}
-				target := resolvePath(c.IO.Cwd, local)
-				if isDirectory(target) {
-					target = filepath.Join(target, name)
-				}
-				if err := os.WriteFile(target, content, 0o666); err != nil {
+				filePath, target, size, err := downloadToFile(c.Ctx, client, c.Arg(0), remote, func(filePath string) (string, error) {
+					name := filePath
+					if name == "" {
+						name = remote
+					}
+					name = baseName(name)
+					if !hasLocal && name == "" {
+						return "", cli.Usage("give a local path to write it to")
+					}
+					into := local
+					if !hasLocal {
+						into = name
+					}
+					target := resolvePath(c.IO.Cwd, into)
+					if isDirectory(target) {
+						target = filepath.Join(target, name)
+					}
+					return target, nil
+				}, throughLinks)
+				if err != nil {
 					return err
 				}
 				written := struct {
 					Path   string `json:"path"`
 					Remote string `json:"remote"`
-					Size   int    `json:"size"`
-				}{target, filePath, len(content)}
+					Size   int64  `json:"size"`
+				}{target, filePath, size}
 				c.Emit(nil, written, func() string {
-					return "Wrote " + target + " (" + cli.Bytes(float64(len(content))) + ")."
+					return "Wrote " + target + " (" + cli.Bytes(float64(size)) + ")."
 				})
 				return nil
-			},
+			}),
 		},
 		{
 			Name:    "files rm",
@@ -902,7 +896,7 @@ func scpCommand() *cli.Command {
 			{What: "A file into a sandbox", Line: "kantel scp ./data.csv sbx_4kq9x2mt:/home/user/"},
 			{What: "A directory out of one", Line: "kantel scp -r sbx_4kq9x2mt:/home/user/app/dist ./dist"},
 		},
-		Run: runScp,
+		Run: interruptible(runScp),
 	}
 }
 
@@ -997,18 +991,17 @@ func runScp(c *cli.Context) error {
 		})
 		return nil
 	}
-	content, err := getBytes(c.Ctx, client, source.SandboxID, remote)
+	_, _, size, err := downloadToFile(c.Ctx, client, source.SandboxID, remote, func(string) (string, error) {
+		if err := os.MkdirAll(filepath.Dir(here), 0o777); err != nil {
+			return "", err
+		}
+		return here, nil
+	}, throughLinks)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(here), 0o777); err != nil {
-		return err
-	}
-	if err := os.WriteFile(here, content, 0o666); err != nil {
-		return err
-	}
-	c.Emit(nil, copiedTo{copied{1, len(content)}, here}, func() string {
-		return fmt.Sprintf("Copied %s (%s) to %s.", from, cli.Bytes(float64(len(content))), here)
+	c.Emit(nil, copiedTo{copied{1, size}, here}, func() string {
+		return fmt.Sprintf("Copied %s (%s) to %s.", from, cli.Bytes(float64(size)), here)
 	})
 	return nil
 }
@@ -1051,7 +1044,7 @@ func pushCommand() *cli.Command {
 			{What: "This repository's files (what git would commit), to /home/user/<its name>", Line: "kantel push sbx_4kq9x2mt ."},
 			{What: "Somewhere else in the sandbox", Line: "kantel push sbx_4kq9x2mt ./web --to /srv/web"},
 		},
-		Run: runPush,
+		Run: interruptible(runPush),
 	}
 }
 

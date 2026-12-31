@@ -18,6 +18,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
@@ -120,6 +121,8 @@ type IO struct {
 	OpenURL              func(url string)
 	// Self is this program's own path, for the agent setups and the self-update.
 	Self string
+	// notes keeps lines written at once, as when Ctrl+C is said to have been heard, from mixing.
+	notes sync.Mutex
 }
 
 // Context is what a command's Run gets.
@@ -180,7 +183,11 @@ func (c *Context) List(name string) []string { return c.Parsed.List(name) }
 func (c *Context) Out(text string) { fmt.Fprintln(c.IO.Stdout, text) }
 
 // Note writes a line to stderr.
-func (c *Context) Note(text string) { fmt.Fprintln(c.IO.Stderr, text) }
+func (c *Context) Note(text string) {
+	c.IO.notes.Lock()
+	defer c.IO.notes.Unlock()
+	fmt.Fprintln(c.IO.Stderr, text)
+}
 
 // Emit prints an answer: with --json the raw JSON Kantel sent (indented), or value as JSON when there is none; else
 // human()'s text, if any.

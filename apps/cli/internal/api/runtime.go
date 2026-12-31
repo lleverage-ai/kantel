@@ -359,6 +359,10 @@ func (c *Client) send(ctx context.Context, call Call, body []byte, key string, o
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	// A part of a file, whose length net/http doesn't know: said, so it isn't sent chunked.
+	if section, ok := call.Raw.(*io.SectionReader); ok {
+		req.ContentLength = section.Size()
+	}
 	req.Header.Set("Accept", "application/json")
 	if c.UserAgent != "" {
 		req.Header.Set("User-Agent", c.UserAgent)
