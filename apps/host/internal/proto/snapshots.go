@@ -23,7 +23,10 @@ type SnapshotInfo struct {
 	CreatedAt int64  `json:"createdAt"`
 	SizeBytes int64  `json:"sizeBytes"`
 	Memory    bool   `json:"memory"`
-	Tier      string `json:"tier"`
+	// MemoryKept, on sandbox.stop's answer only: the sandbox keeps its memory, to resume, though this snapshot couldn't
+	// hold it too (Memory is false).
+	MemoryKept bool   `json:"memoryKept,omitempty"`
+	Tier       string `json:"tier"`
 	// Base is the host images version the snapshot's root filesystem is (empty when unknown: images not versioned).
 	Base string `json:"base,omitempty"`
 	// TakenAt is when the state it holds was taken, where that is before CreatedAt: a kept snapshot's (snapshot.keep)

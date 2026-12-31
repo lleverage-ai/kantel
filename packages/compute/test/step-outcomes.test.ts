@@ -17,6 +17,8 @@ interface Outcome {
 	readonly done: boolean;
 	readonly fails?: () => KantelError;
 	readonly memory?: boolean;
+	/** Its host kept the memory though the snapshot it answered couldn't hold it (`memory: false`). */
+	readonly memoryKept?: boolean;
 	/** Stopped by the sweep, as its time is up, rather than asked for. */
 	readonly swept?: boolean;
 	readonly machine: "up" | "down";
@@ -35,6 +37,16 @@ const OUTCOMES: readonly Outcome[] = [
 		machine: "down",
 		kept: false,
 		record: "stopped",
+	},
+	{
+		name: "a pause whose snapshot couldn't hold its memory",
+		step: "pause",
+		done: true,
+		memory: false,
+		memoryKept: true,
+		machine: "down",
+		kept: true,
+		record: "paused",
 	},
 	{
 		name: "a stop whose snapshot failed, its machine down",
@@ -127,7 +139,8 @@ async function after(outcome: Outcome) {
 		...stub,
 		stop: async (id, options) => {
 			const taken = await stepped(() => stub.stop(id, options), "down", outcome.done);
-			return failing && outcome.memory !== undefined ? { ...taken, memory: outcome.memory } : taken;
+			if (!failing || outcome.memory === undefined) return taken;
+			return { ...taken, memory: outcome.memory, ...(outcome.memoryKept === true ? { memoryKept: true } : {}) };
 		},
 		start: (id, options) => stepped(() => stub.start(id, options), "up", outcome.done),
 		resume: (id, options) => stepped(() => stub.resume(id, options), "up", outcome.done),

@@ -102,7 +102,7 @@ func (m *Manager) Stop(ctx context.Context, p proto.StopParams) (_ proto.Snapsho
 }
 
 // stopSnapshot is a stop's answer once the VM is down: a snapshot of the disk as id, the sandbox's newest automatic one,
-// or none without an id. Its Memory is what the sandbox keeps, to resume, even where the snapshot couldn't hold it too.
+// or none without an id. MemoryKept says where the sandbox keeps memory the snapshot couldn't hold too.
 // One that can't be saved is an error, not a stop answered without its snapshot: the control plane records the snapshot
 // a stop answers as the sandbox's newest. Called with s.mu held.
 func (m *Manager) stopSnapshot(s *sandbox, id string) (proto.SnapshotInfo, error) {
@@ -114,7 +114,7 @@ func (m *Manager) stopSnapshot(s *sandbox, id string) (proto.SnapshotInfo, error
 		return snap, err
 	}
 	m.pruneAuto(s.meta.ID)
-	snap.Memory = s.meta.Memory
+	snap.MemoryKept = s.meta.Memory && !snap.Memory
 	return snap, nil
 }
 

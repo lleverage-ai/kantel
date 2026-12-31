@@ -18,6 +18,8 @@ export interface HostSnapshot {
 	readonly sizeBytes: number;
 	/** Whether it holds the sandbox's memory: a live save does, as does a save of a paused sandbox. */
 	readonly memory?: boolean;
+	/** On a stop's answer: the sandbox keeps its memory, though this snapshot couldn't hold it too. */
+	readonly memoryKept?: boolean;
 	/** The host images version its root file system is (image patching); absent when unknown. */
 	readonly base?: string;
 	/** What of `sizeBytes` is its own, and the files it shares, by holder (`HOST_FEATURES.snapshotSizes`, a keep). */

@@ -273,12 +273,12 @@ export function createStops(options: StopsOptions): Stops {
 						// Failed with its machine down: stopped all the same, with no snapshot of it.
 						const left = leftByStop(error);
 						if (left === undefined) throw error;
-						return { memory: left === "paused", unsaved: error };
+						return { memoryKept: left === "paused", memory: false, unsaved: error };
 					});
 				at = "taken";
 				// What it kept: a host that couldn't pause the machine (its Firecracker not answering) stops it cold, and says
 				// so (`memory: false`); it is then stopped, not paused, and its commands ended with it.
-				const kept = keepMemory && taken.memory !== false;
+				const kept = keepMemory && (taken.memory !== false || taken.memoryKept === true);
 				// Its commands' processes went with its memory, so they are killed now, and not before: a stop that fails leaves
 				// them running, as they are. A pause keeps them in its memory, followed by their IDs once it runs again.
 				const why =
@@ -301,7 +301,7 @@ export function createStops(options: StopsOptions): Stops {
 								sandboxType: was.type,
 								state: "ready",
 								trigger: "stop",
-								memory: kept,
+								memory: kept && taken.memory !== false,
 								...recordedMachine(was),
 								sizeBytes: taken.sizeBytes,
 								createdAt: stoppedAt,

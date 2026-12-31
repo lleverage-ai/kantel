@@ -935,6 +935,8 @@ export interface TakenSnapshot extends SnapshotMadeOn {
 	readonly base?: string;
 	/** Whether it holds the sandbox's memory, which restores only into the machine it was taken of. Absent: no. */
 	readonly memory?: boolean;
+	/** Of a stop's: the sandbox keeps its memory, to resume, though this snapshot couldn't hold it too. */
+	readonly memoryKept?: boolean;
 	/**
 	 * Where the backend says how its files are shared (a host with `snapshot-sizes`): what of `sizeBytes` is its own, and
 	 * the files it shares with other snapshots, by the refs that hold them. The compute plane counts the shared files once

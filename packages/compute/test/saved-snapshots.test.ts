@@ -1,7 +1,7 @@
 /** Snapshots saved by name: their refs, memory, sizes and uses. */
 import { KantelError } from "@kantel/contracts";
 import { describe, expect, it, vi } from "vitest";
-import type { SandboxBackend } from "../src/backend.ts";
+import { type SandboxBackend, stopLeft, type TakenSnapshot } from "../src/backend.ts";
 import { attributeSnapshotBytes } from "../src/snapshot-bytes.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
@@ -23,6 +23,38 @@ describe("sandboxes", () => {
 		expect((await tom.getSandbox(sandbox.id)).latestSnapshotAt).toBe(taken.createdAt);
 		const listed = (await tom.listSandboxes()).items.find((item) => item.id === sandbox.id);
 		expect(listed?.latestSnapshotAt).toBe(taken.createdAt);
+	});
+
+	it("saves a stopped or paused sandbox whose stop couldn't save it, and says what memory each snapshot holds", async () => {
+		const store = createMemoryStore();
+		const stub = createStubBackend();
+		let how: "stopped" | "paused" | "apart" = "stopped";
+		// The disk its host still has.
+		const disks = new Map<string, TakenSnapshot>();
+		const backend: SandboxBackend = {
+			...stub,
+			stop: async (id, options) => {
+				const taken = await stub.stop(id, options);
+				if (how === "apart") return { ...taken, memory: false, memoryKept: true };
+				disks.set(id, taken);
+				throw stopLeft(new KantelError("unavailable", "no space left on device"), how);
+			},
+			takeSnapshot: async (id) => disks.get(id) ?? expect.fail("no disk of it"),
+		};
+		const { tom } = setup(backend, { store });
+		for (how of ["stopped", "paused"] as const) {
+			const vm = await tom.createSandbox({ type: "microvm", wait: true });
+			await tom.stopSandbox(vm.id, { wait: true, keepMemory: how === "paused" }).catch(() => undefined);
+			expect(await tom.getSandbox(vm.id)).toMatchObject({ state: how });
+			expect((await tom.getSandbox(vm.id)).latestSnapshotId).toBeUndefined();
+			expect(await tom.saveSnapshot({ sandboxId: vm.id, name: how })).toMatchObject({ state: "ready", name: how });
+		}
+		// A pause that kept its memory, where its snapshot couldn't: a fork from that one gets no memory, and isn't told so.
+		how = "apart";
+		const vm = await tom.createSandbox({ type: "microvm", wait: true });
+		const paused = await tom.stopSandbox(vm.id, { wait: true, keepMemory: true });
+		expect(paused.state).toBe("paused");
+		expect((await store.snapshots.get(paused.latestSnapshotId ?? ""))?.memory).toBe(false);
 	});
 
 	it("keeps a stopped sandbox's save, and a history entry's, under refs of their own", async () => {

@@ -382,14 +382,17 @@ func TestAStopSaysWhatItLeft(t *testing.T) {
 		cold    bool
 		failed  bool
 		memory  bool
+		// apart: its snapshot couldn't hold the memory it kept.
+		apart bool
 	}{
-		"all of it":           {written: both, memory: true},
-		"no state file":       {written: map[string]string{"mem.new": "mem"}},
-		"no memory file":      {written: map[string]string{"state.new": "state"}},
-		"no record":           {written: both, wreck: unwritableRecord, failed: true, memory: true},
-		"no snapshot":         {written: both, wreck: unwritableSnapshots, failed: true, memory: true},
-		"no snapshot, no mem": {written: map[string]string{"state.new": "state"}, wreck: unwritableSnapshots, failed: true},
-		"no snapshot, cold":   {wreck: unwritableSnapshots, cold: true, failed: true},
+		"all of it":             {written: both, memory: true},
+		"no state file":         {written: map[string]string{"mem.new": "mem"}},
+		"no memory file":        {written: map[string]string{"state.new": "state"}},
+		"no record":             {written: both, wreck: unwritableRecord, failed: true, memory: true},
+		"no snapshot":           {written: both, wreck: unwritableSnapshots, failed: true, memory: true},
+		"a snapshot without it": {written: both, wreck: unlinkableMemory, memory: true, apart: true},
+		"no snapshot, no mem":   {written: map[string]string{"state.new": "state"}, wreck: unwritableSnapshots, failed: true},
+		"no snapshot, cold":     {wreck: unwritableSnapshots, cold: true, failed: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, s, api, machine := snapshotFailing(t, false)
@@ -401,7 +404,7 @@ func TestAStopSaysWhatItLeft(t *testing.T) {
 			keep := !c.cold
 			snap, err := m.Stop(context.Background(), proto.StopParams{SandboxID: s.meta.ID, SnapshotID: "snap_x", Memory: &keep})
 			var stopped *proto.StoppedError
-			if (err != nil) != c.failed || c.failed && (!errors.As(err, &stopped) || stopped.Memory != c.memory) || !c.failed && snap.Memory != c.memory {
+			if (err != nil) != c.failed || c.failed && (!errors.As(err, &stopped) || stopped.Memory != c.memory) || !c.failed && (snap.Memory != (c.memory && !c.apart) || snap.MemoryKept != c.apart) {
 				t.Fatalf("answered %+v, %v", snap, err)
 			}
 			if s.meta.State != proto.StateStopped || s.meta.Memory != c.memory || s.machine != nil {
@@ -427,6 +430,10 @@ func TestAStopSaysWhatItLeft(t *testing.T) {
 
 func unwritableRecord(t *testing.T, _ *Manager, s *sandbox) {
 	writeFiles(t, s.dir, map[string]string{"meta.json/full": ""})
+}
+
+func unlinkableMemory(t *testing.T, m *Manager, _ *sandbox) {
+	writeFiles(t, m.snapshotDir("snap_x"), map[string]string{"state": "in the way"})
 }
 
 func unwritableSnapshots(t *testing.T, m *Manager, _ *sandbox) {

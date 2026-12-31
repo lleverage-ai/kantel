@@ -572,7 +572,11 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 					memory = kept?.memory ?? (await holdsMemory(source));
 					takenAt = source.takenAt ?? (source.kind === "automatic" ? source.createdAt : undefined);
 					if (recordsMachine(source)) machine = recordedMachine(source);
-				} else if (current.state === "running") {
+				} else if (
+					current.state === "running" ||
+					// Stopped with no snapshot of that (it couldn't be saved): its host has its disk, to save now.
+					(current.hostId !== undefined && (current.state === "stopped" || current.state === "paused"))
+				) {
 					// Its host went while the save waited.
 					await requireHostReachable(current);
 					// At the host's limit already: nothing is taken.

@@ -275,7 +275,11 @@ export function createBackendBoots(options: BackendBootsOptions): BackendBoots {
 				throw left !== undefined && isKantelError(error) ? stopLeft(error, left) : error;
 			});
 			// Whether it kept the memory, said either way: a host that couldn't pause the machine stopped it cold.
-			return { ...takenOn(hostId, snap), memory: snap.memory === true };
+			return {
+				...takenOn(hostId, snap),
+				memory: snap.memory === true,
+				...(snap.memoryKept === true ? { memoryKept: true } : {}),
+			};
 		},
 		async destroy(sandboxId, destroyOptions) {
 			await options.ports?.forget(sandboxId);
