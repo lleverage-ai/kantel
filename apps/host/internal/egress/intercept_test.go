@@ -73,6 +73,8 @@ type protectedEnv struct {
 	seen    []seenRequest
 	wsGot   []string
 	records []Record
+	// upload answers /upload.
+	upload http.HandlerFunc
 }
 
 func newProtectedEnv(t *testing.T, grants ...Grant) *protectedEnv {
@@ -147,6 +149,13 @@ func newProtectedEnv(t *testing.T, grants ...Grant) *protectedEnv {
 func (env *protectedEnv) serve(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/ws" {
 		env.serveWebSocket(w, r)
+		return
+	}
+	if r.URL.Path == "/upload" {
+		env.mu.Lock()
+		upload := env.upload
+		env.mu.Unlock()
+		upload(w, r)
 		return
 	}
 	if r.URL.Path == "/silent" {

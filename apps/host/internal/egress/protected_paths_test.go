@@ -159,8 +159,14 @@ func newConnectProxy(t *testing.T, target string) *connectProxy {
 					return
 				}
 				defer up.Close()
+				// Small buffers, so that what it passes on slowly it is seen to take slowly.
+				_ = conn.(*net.TCPConn).SetReadBuffer(1 << 20)
+				_ = up.(*net.TCPConn).SetWriteBuffer(256 << 10)
 				_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n")
-				go func() { _, _ = io.Copy(conn, up) }()
+				go func() {
+					_, _ = io.Copy(conn, up)
+					_ = conn.(*net.TCPConn).CloseWrite()
+				}()
 				_, _ = io.Copy(up, r)
 			}()
 		}

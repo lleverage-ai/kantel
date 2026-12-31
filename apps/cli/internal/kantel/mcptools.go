@@ -553,16 +553,17 @@ var mcpTools = []mcpTool{
 				return toolResult{}, err
 			}
 			type item struct {
-				CommandID  string           `json:"commandId"`
-				Command    string           `json:"command"`
-				State      api.CommandState `json:"state"`
-				ExitCode   *int64           `json:"exitCode"`
-				StartedAt  int64            `json:"startedAt"`
-				DurationMs *int64           `json:"durationMs"`
+				CommandID    string           `json:"commandId"`
+				Command      string           `json:"command"`
+				State        api.CommandState `json:"state"`
+				MayBeRunning *bool            `json:"mayBeRunning,omitempty"`
+				ExitCode     *int64           `json:"exitCode"`
+				StartedAt    int64            `json:"startedAt"`
+				DurationMs   *int64           `json:"durationMs"`
 			}
 			items := make([]item, len(page.Items))
 			for i, c := range page.Items {
-				items[i] = item{c.ID, c.Command, c.State, c.ExitCode, c.StartedAt, c.DurationMs}
+				items[i] = item{c.ID, c.Command, c.State, c.MayBeRunning, c.ExitCode, c.StartedAt, c.DurationMs}
 			}
 			if page.NextCursor == nil {
 				return valueResult(struct {
@@ -577,9 +578,9 @@ var mcpTools = []mcpTool{
 	},
 	{
 		Name: "command_kill",
-		Description: "Kill a running command and the processes it started. One that has ended is answered as it is. On a host " +
-			"whose kantel-host predates exec-control it is only marked killed and its stderr says so: end it with " +
-			"sandbox_exec too, such as pkill -f.",
+		Description: "Kill a running command and the processes it started. One that has ended is answered as it is. Where its " +
+			"sandbox can't be told, as one that is paused, it is only marked killed: the answer says it may still be running, " +
+			"and what to do.",
 		Schema:      schema(properties{sandboxIDProp, commandIDProp}, "sandboxId", "commandId"),
 		Annotations: toolAnnotations{Title: "Kill a command", ReadOnlyHint: boolp(false), DestructiveHint: boolp(false), IdempotentHint: boolp(true)},
 		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {

@@ -175,6 +175,20 @@ func TestFollowsWithLooksKantelHolds(t *testing.T) {
 	eq(t, "slept", sum(r.Slept), followPoll)
 }
 
+func TestSaysHowToEndACommandItFollowedToAKillThatFailed(t *testing.T) {
+	note := "Kantel marked this command killed but couldn't stop it, so it may still be running: upgrade its kantel-host\n"
+	end := map[string]any{"state": "killed", "exitCode": 137, "mayBeRunning": true}
+	record := map[string]any{"state": "killed", "exitCode": 137, "mayBeRunning": true, "stdout": "one\n", "stderr": note}
+	var asked []string
+	r := run(t, []string{"attach", "sbx_test1", "cmd_1"}, opts{routes: routes{
+		commandOne:    views(running(nil), command(record)),
+		commandFollow: followed(&asked, step{stdout: "one\n"}, step{stdout: "one\n", stderr: note, end: end}),
+	}})
+	eq(t, "stdout", r.Stdout, "one\n")
+	eq(t, "stderr", r.Stderr, note+"kantel: the command is marked killed, but its host couldn't stop it, so it may still be running. "+
+		"End it with kantel exec sbx_test1 -- pkill -f <its name>\n")
+}
+
 const commandList = "GET /v1/sandboxes/sbx_test1/commands"
 
 // logs is attach for whoever has no command's ID: the newest one's output, followed while it runs.

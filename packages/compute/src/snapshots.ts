@@ -21,7 +21,14 @@ import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import { hostRef, refHost, refId } from "./snapshot-refs.ts";
-import type { ComputeStore, StoredDiskHolder, StoredHost, StoredSandbox, StoredSnapshot } from "./store.ts";
+import type {
+	ComputeStore,
+	SavedForName,
+	StoredDiskHolder,
+	StoredHost,
+	StoredSandbox,
+	StoredSnapshot,
+} from "./store.ts";
 import type { ComputeLimits } from "./usage.ts";
 import { bytesToBase64, homeFor, newestFirst, notFound, randomId, resolvePath, unique } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
@@ -90,7 +97,13 @@ export interface SnapshotsOptions {
 
 export interface Snapshots {
 	readonly handlers: SnapshotHandlers;
-	snapshotFrom(principal: Principal, accountId: string, from: string): Promise<StoredSnapshot>;
+	/** `role`: the caller's in that account, where it is already read. */
+	snapshotFrom(
+		principal: Principal,
+		accountId: string,
+		from: string,
+		role?: computeSchema.MemberRole,
+	): Promise<StoredSnapshot>;
 	requireMicrovmSnapshot(snapshot: StoredSnapshot): void;
 	checkAutoUpgradeFrom(principal: Principal, accountId: string, from: string): Promise<StoredSnapshot>;
 	/** A snapshot's ref, for a boot from it: refused unless it is ready. */
@@ -339,9 +352,14 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 	}
 
 	/** The snapshot `from` names in an account: a snapshot's ID, or a saved snapshot's name. */
-	async function snapshotFrom(principal: Principal, accountId: string, from: string): Promise<StoredSnapshot> {
+	async function snapshotFrom(
+		principal: Principal,
+		accountId: string,
+		from: string,
+		role?: computeSchema.MemberRole,
+	): Promise<StoredSnapshot> {
 		const byId = await store.snapshots.get(from);
-		if (byId !== undefined && byId.accountId === accountId && (await canSeeSnapshot(principal, byId))) {
+		if (byId !== undefined && byId.accountId === accountId && (await canSeeSnapshot(principal, byId, role))) {
 			if (byId.state !== "ready" || byId.ref === undefined)
 				throw new KantelError("conflict", "The snapshot isn't ready");
 			return byId;
@@ -354,8 +372,12 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		return byName;
 	}
 
-	async function canSeeSnapshot(principal: Principal, snapshot: StoredSnapshot): Promise<boolean> {
-		const role = await roleIn(store, principal, snapshot.accountId);
+	async function canSeeSnapshot(
+		principal: Principal,
+		snapshot: StoredSnapshot,
+		known?: computeSchema.MemberRole,
+	): Promise<boolean> {
+		const role = known ?? (await roleIn(store, principal, snapshot.accountId));
 		if (role === undefined) return false;
 		if (snapshot.kind === "saved" || snapshot.sandboxId === undefined) return true;
 		const sandbox = await store.sandboxes.get(snapshot.sandboxId);
@@ -538,23 +560,18 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 				await requireHostReachable(sandbox);
 				const current = await settledFor(principal, sandbox.id);
 				/** Those of its account's saved snapshots it replaces: refused where its name is taken, or there are too many. */
-				const replaces = (saved: readonly StoredSnapshot[]): readonly StoredSnapshot[] => {
-					const named = saved.filter((record) => record.name === body.name);
+				const replaces = ({ named, count }: SavedForName): readonly StoredSnapshot[] => {
 					if (named.length > 0 && body.replace !== true) {
 						throw new KantelError("conflict", `A saved snapshot is already named ${body.name}`);
 					}
-					if (named.length === 0 && limits.savedSnapshots !== undefined && saved.length >= limits.savedSnapshots) {
+					if (named.length === 0 && limits.savedSnapshots !== undefined && count >= limits.savedSnapshots) {
 						throw new KantelError("exhausted", `The account may keep ${limits.savedSnapshots} saved snapshots`);
 					}
 					return named;
 				};
 				// Before anything is taken for it, and again as it is let through (`admitSave`): one still being saved holds no
 				// name or place yet, nor does one having its bytes deleted.
-				const [existing] = replaces(
-					(await store.snapshots.list({ accountId: current.accountId, kind: "saved" })).filter(
-						(saved) => saved.state === "ready",
-					),
-				);
+				const [existing] = replaces(await store.savedForName(current.accountId, body.name));
 				// A history entry, or a stopped sandbox's newest snapshot: its bytes kept under a ref of the saved snapshot's
 				// own (`keepSnapshot`), since a host prunes automatic snapshots, and removes them with their sandbox. The
 				// entry stays in the sandbox's history, automatic, on its own ref.

@@ -229,7 +229,11 @@ export interface ComputeService {
 	 * (`seq` and `run`) taken already, as one sent again after a reconnect is, resolves without being taken twice. It
 	 * resolves once the tick is in its series: what the host's link acknowledges (`usage.ack`).
 	 */
-	recordUsage(hostId: string, report: ReportedUsage, how?: { readonly shared?: boolean }): Promise<void>;
+	recordUsage(
+		hostId: string,
+		report: ReportedUsage,
+		how?: { readonly shared?: boolean; readonly checked?: boolean },
+	): Promise<ReadonlySet<string> | undefined>;
 	/** The sandboxes' 5-minute means still to be written to the store, which this process ending would lose. */
 	waitingSummaries(): WaitingSummaries;
 	/**
