@@ -731,10 +731,14 @@ describe("hosts service", () => {
 		service.useCompute({
 			secrets: async () => undefined,
 			recordEgress: async () => undefined,
-			poolPlacement: async (poolId) => {
-				asked.push(poolId);
-				const vcpusPerCpu = caps[poolId];
-				return vcpusPerCpu === undefined ? {} : { vcpusPerCpu };
+			poolPlacements: async (poolIds) => {
+				const out = new Map<string, { readonly vcpusPerCpu?: number }>();
+				for (const poolId of poolIds) {
+					asked.push(poolId);
+					const vcpusPerCpu = caps[poolId];
+					out.set(poolId, vcpusPerCpu === undefined ? {} : { vcpusPerCpu });
+				}
+				return out;
 			},
 		});
 		const a = await join("a");
@@ -764,7 +768,7 @@ describe("hosts service", () => {
 		service.useCompute({
 			secrets: async () => undefined,
 			recordEgress: async () => undefined,
-			poolPlacement: async () => ({ vcpusPerCpu: 0.5 }),
+			poolPlacements: async (poolIds) => new Map(poolIds.map((poolId) => [poolId, { vcpusPerCpu: 0.5 }])),
 		});
 		const hosts = [];
 		for (const name of ["a", "b"]) {

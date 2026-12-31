@@ -6,12 +6,16 @@ import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
 import type { Activity } from "./activity.ts";
 import {
+	activePerson,
 	decodeGrantee,
+	liveKey,
 	liveKeyIn,
 	liveKeyPrincipal,
 	liveTokenPrincipal,
 	memberId,
+	type PersonPrincipal,
 	type Principal,
+	personPrincipal,
 	personRoleFrom,
 	requireScope,
 	roleIn,
@@ -19,10 +23,9 @@ import {
 	UnauthenticatedError,
 } from "./auth.ts";
 import type { HostRegistry } from "./host-registry.ts";
-import { personName } from "./names.ts";
 import { delay, sandboxNotRunning, sandboxUnresponsive } from "./not-running.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
-import type { ComputeStore, ReadSandbox, SeenSandbox, StoredSandbox } from "./store.ts";
+import type { ComputeStore, ReadSandbox, SeenSandbox, StoredSandbox, StoredUser } from "./store.ts";
 import { notFound } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
@@ -114,9 +117,26 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		}
 	};
 
+	const sessionIsLive = (session: string | undefined): Promise<boolean> =>
+		session !== undefined && options.sessionLive !== undefined ? options.sessionLive(session) : Promise.resolve(true);
+
+	/** A live person and their role in `accountId` from one `loadPerson` lookup, or undefined if retired, deleting or out. */
+	async function personInAccount(
+		userId: string,
+		accountId: string,
+		asPrincipal: (user: StoredUser) => PersonPrincipal,
+	): Promise<{ readonly principal: PersonPrincipal; readonly role: MemberRole } | undefined> {
+		const loaded = await store.loadPerson(userId, accountId);
+		const user = activePerson(loaded);
+		if (user === undefined) return undefined;
+		const principal = asPrincipal(user);
+		const role = personRoleFrom(principal, accountId, loaded.account, loaded.member);
+		return role === undefined ? undefined : { principal, role };
+	}
+
 	/**
 	 * Who was given access (`encodeGrantee`'s text), as they are now: undefined once the key or personal token is revoked
-	 * or expired, the sign-in has ended, or the person is gone or being deleted. Their rights are checked by the caller.
+	 * or expired, the sign-in has ended, or the person is gone, retired or being deleted. Their rights are checked by the caller.
 	 */
 	async function granteePrincipal(text: string): Promise<Principal | undefined> {
 		const grantee = decodeGrantee(text);
@@ -127,19 +147,9 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 			const token = await liveTokenPrincipal(store, grantee.tokenId, now());
 			return token === undefined || token.userId !== grantee.userId ? undefined : token;
 		}
-		const user = await store.users.get(grantee.userId);
-		// Gone, or being (or having been) deleted: nothing they were given goes on.
-		if (user === undefined || (await store.deletions.get(grantee.userId)) !== undefined) return undefined;
-		if (grantee.session !== undefined && options.sessionLive !== undefined) {
-			if (!(await options.sessionLive(grantee.session))) return undefined;
-		}
-		return {
-			kind: "person",
-			userId: user.id,
-			name: personName({ userId: user.id, name: user.name, email: user.email }),
-			superAdmin: user.superAdmin,
-			personalAccountId: user.personalAccountId,
-		};
+		const [liveSession, loaded] = await Promise.all([sessionIsLive(grantee.session), store.loadPerson(grantee.userId)]);
+		const user = liveSession ? activePerson(loaded) : undefined;
+		return user === undefined ? undefined : personPrincipal(user, grantee.session);
 	}
 
 	/**
@@ -150,14 +160,11 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 	async function watcherNow(principal: Principal): Promise<Principal | undefined> {
 		if (principal.kind === "key") return liveKeyPrincipal(store, principal.keyId, now());
 		if (principal.token !== undefined) return liveTokenPrincipal(store, principal.token.id, now());
-		const [liveSession, { user, deletion }] = await Promise.all([
-			principal.session !== undefined && options.sessionLive !== undefined
-				? options.sessionLive(principal.session)
-				: Promise.resolve(true),
+		const [liveSession, loaded] = await Promise.all([
+			sessionIsLive(principal.session),
 			store.loadPerson(principal.userId),
 		]);
-		if (!liveSession) return undefined;
-		return user === undefined || user.retiredAt !== undefined || deletion !== undefined ? undefined : principal;
+		return liveSession && activePerson(loaded) !== undefined ? principal : undefined;
 	}
 
 	/**
@@ -175,21 +182,14 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		if (principal.token !== undefined) {
 			const token = await store.personalTokens.get(principal.token.id);
 			if (token === undefined || token.revokedAt !== undefined || token.expiresAt <= now()) return undefined;
-			const { user, deletion, account, member } = await store.loadPerson(token.userId, accountId);
-			if (user === undefined || user.retiredAt !== undefined || deletion !== undefined) return undefined;
-			const current = tokenPrincipal(token, user);
-			const role = personRoleFrom(current, accountId, account, member);
-			return role === undefined ? undefined : { principal: current, role };
+			return personInAccount(token.userId, accountId, (user) => tokenPrincipal(token, user));
 		}
-		const [liveSession, { user, deletion, account, member }] = await Promise.all([
-			principal.session !== undefined && options.sessionLive !== undefined
-				? options.sessionLive(principal.session)
-				: Promise.resolve(true),
+		const [liveSession, loaded] = await Promise.all([
+			sessionIsLive(principal.session),
 			store.loadPerson(principal.userId, accountId),
 		]);
-		if (!liveSession) return undefined;
-		if (user === undefined || user.retiredAt !== undefined || deletion !== undefined) return undefined;
-		const role = personRoleFrom(principal, accountId, account, member);
+		if (!liveSession || activePerson(loaded) === undefined) return undefined;
+		const role = personRoleFrom(principal, accountId, loaded.account, loaded.member);
 		return role === undefined ? undefined : { principal, role };
 	}
 
@@ -422,10 +422,53 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 
 		async stillAllowed(text, sandboxId) {
 			if (text === undefined) return true;
-			const principal = await granteePrincipal(text);
-			if (principal === undefined) return false;
+			const grantee = decodeGrantee(text);
+			if (grantee === undefined) return false;
+			let sandbox: ReadSandbox | undefined;
+			let found: { readonly principal: Principal; readonly role: MemberRole } | undefined;
+			if (grantee.kind === "key") {
+				const [live, [read]] = await Promise.all([
+					liveKey(store, grantee.keyId, now()),
+					store.sandboxesRead([sandboxId]),
+				]);
+				sandbox = read;
+				if (live !== undefined && sandbox !== undefined && live.principal.accountId === sandbox.accountId) {
+					found = live;
+				}
+			} else if (grantee.kind === "token") {
+				const [token, [read]] = await Promise.all([
+					store.personalTokens.get(grantee.tokenId),
+					store.sandboxesRead([sandboxId]),
+				]);
+				sandbox = read;
+				if (
+					token !== undefined &&
+					token.userId === grantee.userId &&
+					token.revokedAt === undefined &&
+					token.expiresAt > now() &&
+					sandbox !== undefined &&
+					sandbox.state !== "deleted" &&
+					sandbox.state !== "lost"
+				) {
+					found = await personInAccount(token.userId, sandbox.accountId, (user) => tokenPrincipal(token, user));
+				}
+			} else {
+				const [liveSession, [read]] = await Promise.all([
+					sessionIsLive(grantee.session),
+					store.sandboxesRead([sandboxId]),
+				]);
+				sandbox = read;
+				if (liveSession && sandbox !== undefined && sandbox.state !== "deleted" && sandbox.state !== "lost") {
+					found = await personInAccount(grantee.userId, sandbox.accountId, (user) =>
+						personPrincipal(user, grantee.session),
+					);
+				}
+			}
+			if (found === undefined || sandbox === undefined || sandbox.state === "deleted" || sandbox.state === "lost") {
+				return false;
+			}
 			try {
-				await sandboxFor(principal, sandboxId, "access");
+				await mayReach(found.principal, sandbox, "access", found.role);
 				return true;
 			} catch (error) {
 				if (error instanceof KantelError) return false;

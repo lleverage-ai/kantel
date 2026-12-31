@@ -4,6 +4,8 @@ import { createRequire } from "node:module";
 import type { SqlDriver, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase, pgliteDatabase, testDatabaseKinds } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
+import { LIVE } from "../src/placement-records.ts";
+import { type Candidate, place } from "../src/scheduler.ts";
 import {
 	createMemoryHostStore,
 	createSqlHostStore,
@@ -449,7 +451,7 @@ for (const kind of testDatabaseKinds()) {
 			return createSqlHostStore(database.driver);
 		});
 
-		it("chunks placementsOnHosts below Cloudflare's 100-parameter cap", async () => {
+		it("chunks placementsOnHosts and placementSummaries below Cloudflare's 100-parameter cap", async () => {
 			const database = await kind.open();
 			cleanups.push(() => database.close());
 			await migrateHosts(database.driver);
@@ -465,14 +467,195 @@ for (const kind of testDatabaseKinds()) {
 			const hostIds = Array.from({ length: 210 }, (_, index) => `host_${index}`);
 			await store.putPlacement(placement("s1", "host_0", 2));
 			await store.putPlacement(placement("s0", "host_0", 1));
+			await store.putPlacement({ ...placement("s_stopped", "host_0", 3), state: "stopped", vcpus: 8 });
+			await store.putPlacement({ ...placement("s_iso", "host_0", 4), tier: "isolate", owner: "acc_1", vcpus: 0 });
 			await store.putPlacement(placement("s2", "host_150", 5));
-			await store.putPlacement(placement("s3", "host_209", 9));
+			await store.putPlacement({ ...placement("s3", "host_209", 9), state: "stopped", vcpus: 16 });
 			const grouped = await store.placementsOnHosts([...hostIds, "host_0"]);
 			expect([...grouped].map(([id, list]) => [id, list.map((entry) => entry.sandboxId)])).toEqual([
-				["host_0", ["s0", "s1"]],
+				["host_0", ["s0", "s1", "s_stopped", "s_iso"]],
 				["host_150", ["s2"]],
 				["host_209", ["s3"]],
 			]);
+			const summaries = await store.placementSummaries([...hostIds, "host_0"]);
+			expect(summaries.get("host_0")).toEqual({ bookedVcpus: 4, owners: new Set(["acc_1"]) });
+			expect(summaries.get("host_150")).toEqual({ bookedVcpus: 2, owners: new Set() });
+			expect(summaries.has("host_209")).toBe(false);
+		});
+
+		it("runs one statement in putHost for active hosts and computes booked SUM once in placeWithinVcpus", async () => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateHosts(database.driver);
+			const seenSql: string[] = [];
+			const driver: SqlDriver = {
+				dialect: database.driver.dialect,
+				async query(text, params) {
+					seenSql.push(text);
+					return database.driver.query(text, params);
+				},
+				async batch(statements) {
+					for (const each of statements) seenSql.push(each.sql);
+					return database.driver.batch(statements);
+				},
+			};
+			const store = createSqlHostStore(driver);
+			const h = host("host_put", 1);
+			seenSql.length = 0;
+			await store.putHost(h);
+			expect(seenSql).toHaveLength(1);
+			seenSql.length = 0;
+			await store.putHost({ ...h, name: "updated" });
+			expect(seenSql).toHaveLength(1);
+			// Revoking sticks even when a stale non-revoked copy is written afterwards.
+			await store.putHost({ ...h, revoked: true });
+			await store.putHost({ ...h, name: "stale", revoked: false });
+			expect(await store.getHost("host_put")).toMatchObject({ name: "stale", revoked: true });
+
+			// placeWithinVcpus computes SUM once via CTE rather than twice in a correlated subquery.
+			await store.putHost(host("host_cap", 2));
+			seenSql.length = 0;
+			expect(await store.placeOnTakingHost(placement("c1", "host_cap", 1), undefined, 4)).toEqual({});
+			const insertSql = seenSql.find((sql) => sql.includes("INSERT INTO compute_placements")) ?? "";
+			expect(insertSql.match(/SUM\(/gi)?.length).toBe(1);
+			expect(await store.placeOnTakingHost({ ...placement("c2", "host_cap", 2), vcpus: 4 }, undefined, 4)).toBe(
+				"vcpus",
+			);
+		});
+
+		it("makes identical placement choices from placementSummaries and placementsOnHosts across random fleets", async () => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateHosts(database.driver);
+			const store = createSqlHostStore(database.driver);
+
+			// Deterministic PRNG (mulberry32) so every run tests the exact same diverse fleets.
+			let seed = 0x51a7c3d1;
+			const next = () => {
+				seed = (seed + 0x6d2b79f5) | 0;
+				let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+				t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+				return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+			};
+			const pick = <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)]!;
+			const states = ["starting", "running", "stopping", "stopped", "paused", "error", "lost"] as const;
+			const owners = ["acc_1", "acc_2", "acc_3", "acc_4", undefined] as const;
+
+			for (let fleet = 0; fleet < 15; fleet++) {
+				const hostCount = 5 + Math.floor(next() * 8);
+				const hosts: HostRecord[] = [];
+				const batch: { sql: string; params: SqlValue[] }[] = [
+					{ sql: "DELETE FROM compute_placements", params: [] },
+					{ sql: "DELETE FROM compute_hosts", params: [] },
+				];
+				for (let h = 0; h < hostCount; h++) {
+					const id = `host_f${fleet}_${h}`;
+					const cpus = pick([4, 8, 16, 32]);
+					const mem = cpus * 2048;
+					const rec: HostRecord = {
+						...host(id, h + 1, `cred_${id}`),
+						poolId: pick(["pool_a", "pool_b", undefined]),
+						facts: {
+							version: "0.1.0",
+							protocol: 1,
+							hostname: id,
+							os: "linux",
+							arch: "x86_64",
+							kernel: "6.1",
+							cpus,
+							memoryMiB: mem,
+							diskGiB: 200,
+							kvm: true,
+							nested: false,
+							egress: "open",
+							tiers: ["microvm", "isolate"],
+							sizes: [
+								{ name: "default", vcpus: 2, memoryMiB: 2048, diskGiB: 20 },
+								{ name: "large", vcpus: 4, memoryMiB: 4096, diskGiB: 40 },
+							],
+						},
+						capacity: {
+							freeMemoryMiB: Math.floor(mem * (0.2 + next() * 0.7)),
+							freeDiskGiB: 100,
+							running: 0,
+							stopped: 0,
+							load1: Math.round(next() * cpus * 10) / 10,
+						},
+					};
+					hosts.push(rec);
+					batch.push({
+						sql: "INSERT INTO compute_hosts (id, credential_hash, joined_at, data) VALUES (?, ?, ?, ?)",
+						params: [rec.id, rec.credentialHash, rec.joinedAt, JSON.stringify(rec)],
+					});
+					const count = Math.floor(next() * 20);
+					for (let p = 0; p < count; p++) {
+						const tier = next() < 0.65 ? "microvm" : "isolate";
+						const owner = tier === "isolate" ? pick(owners) : undefined;
+						const recP: PlacementRecord = {
+							sandboxId: `sbx_${fleet}_${h}_${p}`,
+							hostId: id,
+							tier,
+							size: tier === "microvm" ? pick(["default", "large"]) : "default",
+							...(owner === undefined ? {} : { owner }),
+							vcpus: tier === "microvm" ? pick([1, 2, 4, 8]) : 0,
+							memoryMiB: tier === "microvm" ? 2048 : 256,
+							diskGiB: tier === "microvm" ? 20 : 0,
+							state: pick(states),
+							createdAt: p + 1,
+							updatedAt: p + 1,
+						};
+						batch.push({
+							sql: "INSERT INTO compute_placements (sandbox_id, host_id, created_at, data) VALUES (?, ?, ?, ?)",
+							params: [recP.sandboxId, recP.hostId, recP.createdAt, JSON.stringify(recP)],
+						});
+					}
+				}
+				await database.driver.batch(batch);
+				const hostIds = hosts.map((h) => h.id);
+				const [full, summaries] = await Promise.all([
+					store.placementsOnHosts(hostIds),
+					store.placementSummaries(hostIds),
+				]);
+				const poolCaps: Record<string, { vcpusPerCpu?: number; balanced?: boolean }> = {
+					pool_a: { vcpusPerCpu: 1 },
+					pool_b: { vcpusPerCpu: 2, balanced: true },
+				};
+				const oldCandidates: Candidate[] = hosts.map((h) => {
+					const list = full.get(h.id) ?? [];
+					return {
+						host: h,
+						connected: true,
+						reservedMemoryMiB: 0,
+						reservedDiskGiB: 0,
+						owners: new Set(list.filter((p) => p.tier === "isolate" && p.owner !== undefined).map((p) => p.owner!)),
+						bookedVcpus: list
+							.filter((p) => p.tier === "microvm" && LIVE.has(p.state))
+							.reduce((sum, p) => sum + p.vcpus, 0),
+						...(h.poolId === undefined ? {} : poolCaps[h.poolId]),
+					};
+				});
+				const newCandidates: Candidate[] = hosts.map((h) => {
+					const summary = summaries.get(h.id);
+					return {
+						host: h,
+						connected: true,
+						reservedMemoryMiB: 0,
+						reservedDiskGiB: 0,
+						owners: summary?.owners ?? new Set(),
+						bookedVcpus: summary?.bookedVcpus ?? 0,
+						...(h.poolId === undefined ? {} : poolCaps[h.poolId]),
+					};
+				});
+				for (const req of [
+					{ tier: "microvm" as const, size: "default", owner: "acc_1" },
+					{ tier: "microvm" as const, size: "large", owner: "acc_2" },
+					{ tier: "isolate" as const, owner: "acc_1" },
+					{ tier: "isolate" as const, owner: "acc_3" },
+					{ tier: "microvm" as const, shape: { vcpus: 3, memoryMiB: 1024 } },
+				]) {
+					expect(place(req, newCandidates)).toEqual(place(req, oldCandidates));
+				}
+			}
 		});
 
 		it("answers a fence another caller landed between its read and its write as fenced, though its host was seen after", async () => {

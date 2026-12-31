@@ -144,11 +144,10 @@ export interface HostComputeLink {
 	 */
 	poolSync?(poolId: string): Promise<boolean>;
 	/**
-	 * A pool's placement settings (`ComputeService.poolPlacement`): the most vCPUs it lets each of its hosts book for each
-	 * of its CPUs, past which placement counts a host as full, and whether it balances its sandboxes evenly over its hosts
-	 * rather than preferring those with a sticky disk's head or a template's snapshot. Undefined, or absent, neither.
+	 * Placement settings for `poolIds` (`ComputeService.poolPlacements`), in one read: the most vCPUs each pool lets
+	 * its hosts book per CPU, and whether it balances sandboxes evenly over its hosts. Absent pools have neither.
 	 */
-	poolPlacement?(poolId: string): Promise<PoolPlacement | undefined>;
+	poolPlacements?(poolIds: readonly string[]): Promise<ReadonlyMap<string, PoolPlacement>>;
 	/**
 	 * A bundle's tar for a host, or `undefined` unless the sandbox is on `hostId` and mounts it
 	 * (`ComputeService.bundleForHost`).

@@ -9,6 +9,7 @@ import { accountById, type Principal, requireScope } from "./auth.ts";
 import type { BackendHost, SandboxBackend } from "./backend.ts";
 import type { Events } from "./events.ts";
 import type { HostRegistry } from "./host-registry.ts";
+import { delay } from "./not-running.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import {
@@ -47,7 +48,7 @@ import {
 	SPARKLINE_POINTS,
 	USAGE_INTERVAL_MS,
 } from "./usage-series.ts";
-import { DAY_MS, HOUR_MS, randomId } from "./util.ts";
+import { DAY_MS, HOUR_MS, inTurns, randomId } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
 /** What an hour of running costs: a microVM by its vCPUs and memory, an isolate by its memory (its CPU is shared). */
@@ -94,6 +95,10 @@ export const FALLBACK_READ_GAP_MS = 15_000;
 const SETTLE_EVERY_MS = 60_000;
 /** The most closed 5-minute means kept in memory for a later pass to write: over half an hour of 1,000 sandboxes'. */
 const OWED_ROLLUPS_MAX = 10_000;
+/** How many sandboxes' closed 5-minute means are persisted at once (`keepRollups`). */
+const ROLLUP_CONCURRENCY = 8;
+/** The longest a read of a sandbox's usage waits for closed means to be written. */
+const ROLLUP_WAIT_MS = 1_000;
 /** How far ahead of the control plane's a host's clock may be before its ticks are stamped on arrival instead. */
 const MAX_CLOCK_SKEW_MS = 30_000;
 /** The most numbered ticks held for a host while they can't be taken: its own backlog's bound (kantel-host's). */
@@ -389,7 +394,10 @@ export function createUsage(options: UsageOptions): Usage {
 	 */
 	async function keepRollup(sandboxId: string, rollup: Rollup): Promise<void> {
 		if (!rollup.local) return;
-		const sandbox = await store.sandboxes.get(sandboxId);
+		const [sandbox, firstSamples] = await Promise.all([
+			store.sandboxes.get(sandboxId),
+			store.sandboxSamples.get(sandboxId),
+		]);
 		if (sandbox === undefined) return;
 		let written: StoredSandboxSamples | undefined;
 		if (sandbox.state !== "deleted") {
@@ -402,7 +410,7 @@ export function createUsage(options: UsageOptions): Usage {
 				return applied.samples;
 			};
 			for (let attempt = 0; attempt < 2; attempt += 1) {
-				const existing = await store.sandboxSamples.get(sandboxId);
+				const existing = attempt === 0 ? firstSamples : await store.sandboxSamples.get(sandboxId);
 				if (existing === undefined) {
 					const nextSamples = applyTo([]);
 					if (nextSamples === undefined) break;
@@ -432,27 +440,51 @@ export function createUsage(options: UsageOptions): Usage {
 		}
 		// Exactly what `written` took in: what an older gateway has put on the sandbox since stays, for the next mean.
 		const moved = new Set(written === undefined ? [] : sandbox.samples.map((sample) => JSON.stringify(sample)));
-		await patchSandbox(sandboxId, (latest) => {
-			const peak = peakWith(latest.peak, rollup);
-			const peakChanged = peak !== latest.peak;
-			// A deleted sandbox keeps no more means, but its last 5 minutes (closed once it stopped reporting) may hold its peak.
-			if (latest.state === "deleted") return peakChanged ? { ...latest, peak } : undefined;
-			const samples = latest.samples.filter((sample) => !moved.has(JSON.stringify(sample)));
-			const kept = { ...latest, peak, samples };
-			const summarized = written === undefined ? kept : withSummaryOf(kept, written);
-			if (!peakChanged && summarized === kept && samples.length === latest.samples.length) return undefined;
-			return summarized;
-		});
+		await patchSandbox(
+			sandboxId,
+			(latest) => {
+				const peak = peakWith(latest.peak, rollup);
+				const peakChanged = peak !== latest.peak;
+				// A deleted sandbox keeps no more means, but its last 5 minutes (closed once it stopped reporting) may hold its peak.
+				if (latest.state === "deleted") return peakChanged ? { ...latest, peak } : undefined;
+				const samples = latest.samples.filter((sample) => !moved.has(JSON.stringify(sample)));
+				const kept = { ...latest, peak, samples };
+				const summarized = written === undefined ? kept : withSummaryOf(kept, written);
+				if (!peakChanged && summarized === kept && samples.length === latest.samples.length) return undefined;
+				return summarized;
+			},
+			sandbox,
+		);
 	}
 
 	/**
-	 * Keeps closed 5-minute means (`keepRollup`). One whose write fails is owed, and written by a later pass
-	 * (`keepOwedRollups`): this process's memory is the only other place it is.
+	 * Keeps closed 5-minute means (`keepRollup`), a few at a time. One whose write fails is owed, and written by a later
+	 * pass (`keepOwedRollups`): this process's memory is the only other place it is.
 	 */
 	async function keepRollups(closed: readonly { readonly key: string; readonly rollup: Rollup }[]): Promise<void> {
-		for (const each of closed) await keepRollup(each.key, each.rollup).catch(() => owedRollups.push(each));
+		if (closed.length === 0) return;
+		await inTurns(closed, ROLLUP_CONCURRENCY, (each) =>
+			keepRollup(each.key, each.rollup).catch(() => {
+				owedRollups.push(each);
+			}),
+		);
 		// The oldest go first, as the newest are what a sandbox's sparkline shows.
 		if (owedRollups.length > OWED_ROLLUPS_MAX) owedRollups.splice(0, owedRollups.length - OWED_ROLLUPS_MAX);
+	}
+
+	/** Serialises rollup batches so consecutive 5-minute windows never contend on the same sandbox. */
+	let rollupQueue: Promise<void> = Promise.resolve();
+	function runRollupTask(work: () => Promise<void>): Promise<void> {
+		const next = rollupQueue.then(work);
+		rollupQueue = next.catch(() => undefined);
+		return next;
+	}
+	function queueRollups(closed: readonly { readonly key: string; readonly rollup: Rollup }[]): void {
+		if (closed.length === 0) return;
+		keepGoing(
+			runRollupTask(() => keepRollups(closed)),
+			"usage.rollups",
+		);
 	}
 
 	/** Writes the means owed, until one fails again: it goes last, so one that can't be written holds up no other for long. */
@@ -509,8 +541,11 @@ export function createUsage(options: UsageOptions): Usage {
 		settledAt = now();
 		const asOf = backend.usageReports === undefined ? now() : Math.min(now(), pulledUntil);
 		hostSeries.settle(asOf);
-		await keepOwedRollups();
-		await keepRollups(sandboxSeries.settle(asOf));
+		const closed = sandboxSeries.settle(asOf);
+		await runRollupTask(async () => {
+			await keepOwedRollups();
+			await keepRollups(closed);
+		});
 		for (const [hostId, at] of tickArrivedAt) if (at < now() - RAW_WINDOW_MS) tickArrivedAt.delete(hostId);
 		// A host's backlog is minutes long: an hour without a tick, none of what it would send again is still to come.
 		for (const hostId of takenSeq.keys()) if (!tickArrivedAt.has(hostId)) takenSeq.delete(hostId);
@@ -613,14 +648,19 @@ export function createUsage(options: UsageOptions): Usage {
 					oomCounts.push({ id: reading.id, count, limit: reading.memLimitBytes });
 				}
 			}
-			await keepRollups(closed);
+			// Closed 5-minute chart history is made from already-acknowledged ticks and never fails a tick, so persist it
+			// after the host's acknowledgement rather than stalling `usage.ack` and subsequent ticks behind it.
+			queueRollups(closed);
 			for (const each of oomCounts) {
 				// Not taken: its record is as it was, so the next reading tries again.
 				await takeOOMKills(each.id, each.count, Math.round(at), each.limit).catch(() => undefined);
 			}
 		}
-		// The tick is in: settling that fails is tried again with the next.
-		if (how.settle !== false && now() - settledAt >= SETTLE_EVERY_MS) await settleUsage().catch(() => undefined);
+		// The tick is in: settling runs in the background so it never holds up the host's acknowledgement.
+		if (how.settle !== false && now() - settledAt >= SETTLE_EVERY_MS) {
+			settledAt = now();
+			keepGoing(settleUsage(), "usage.settle");
+		}
 	}
 
 	/**
@@ -1148,6 +1188,9 @@ export function createUsage(options: UsageOptions): Usage {
 
 		getSandboxUsage: async (principal, { params, query }) => {
 			await catchUpUsage();
+			// The 5 minutes just closed, once they are written, but not for long: other hosts' are in the same queue.
+			const over = delay(ROLLUP_WAIT_MS);
+			await Promise.race([rollupQueue, over.done]).finally(over.cancel);
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "sandboxes:read", true);
 			// Its record moves only when the fallback's reading closed a 5-minute mean, which is kept in it.
 			const read = (await readUsage(sandbox, FALLBACK_READ_GAP_MS)) ? await mustGetSandbox(sandbox.id) : sandbox;
@@ -1158,10 +1201,14 @@ export function createUsage(options: UsageOptions): Usage {
 			const current = stored === undefined ? read : withSummaryOf(read, stored);
 			if (stored !== undefined && current !== read) {
 				keepGoing(
-					patchSandbox(read.id, (latest) => {
-						const summarized = withSummaryOf(latest, stored);
-						return summarized === latest ? undefined : summarized;
-					}),
+					patchSandbox(
+						read.id,
+						(latest) => {
+							const summarized = withSummaryOf(latest, stored);
+							return summarized === latest ? undefined : summarized;
+						},
+						read,
+					),
 				);
 			}
 			const kept = withPartial(current, storedSamples);

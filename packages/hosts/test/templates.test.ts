@@ -599,7 +599,8 @@ describe("host backend templates", () => {
 				service.useCompute({
 					secrets: async () => undefined,
 					recordEgress: async () => undefined,
-					poolPlacement: async () => (balanced ? { balanced: true } : {}),
+					poolPlacements: async (poolIds) =>
+						new Map(poolIds.map((poolId) => [poolId, balanced ? { balanced: true } : {}])),
 				});
 				const holder = await addHost(store, service, "host_b", { freeMemoryMiB: 32_768 });
 				await addHost(store, service, "host_a", { freeMemoryMiB: 32_768 });

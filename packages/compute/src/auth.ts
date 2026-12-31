@@ -450,6 +450,16 @@ export async function liveKeyPrincipal(
 	return live === undefined ? undefined : keyPrincipal(live.key);
 }
 
+/** The key as it is now, with its person's role in its account as read with it. */
+export async function liveKey(
+	store: ComputeStore,
+	keyId: string,
+	now: number,
+): Promise<{ readonly principal: KeyPrincipal; readonly role: computeSchema.MemberRole } | undefined> {
+	const live = await loadLiveKey(store, { id: keyId }, now);
+	return live === undefined ? undefined : { principal: keyPrincipal(live.key), role: live.acting.role };
+}
+
 /** The same, with its person's role in `accountId` as read with it: undefined where they have none there. */
 export async function liveKeyIn(
 	store: ComputeStore,
@@ -457,9 +467,8 @@ export async function liveKeyIn(
 	accountId: string,
 	now: number,
 ): Promise<{ readonly principal: KeyPrincipal; readonly role: computeSchema.MemberRole } | undefined> {
-	const live = await loadLiveKey(store, { id: keyId }, now);
-	if (live === undefined || live.key.accountId !== accountId) return undefined;
-	return { principal: keyPrincipal(live.key), role: live.acting.role };
+	const live = await liveKey(store, keyId, now);
+	return live === undefined || live.principal.accountId !== accountId ? undefined : live;
 }
 
 /**
@@ -486,6 +495,29 @@ function firstCheckOf(read: Acting): FirstCheck {
 const takeFirstCheck = (principal: Principal): Acting | undefined =>
 	principal.kind === "key" ? principal.firstCheck?.take() : undefined;
 
+/** The person while they exist, aren't retired and have no account deletion recorded. */
+export function activePerson(loaded: {
+	readonly user?: StoredUser;
+	readonly deletion?: StoredDeletion;
+}): StoredUser | undefined {
+	return loaded.user === undefined || loaded.user.retiredAt !== undefined || loaded.deletion !== undefined
+		? undefined
+		: loaded.user;
+}
+
+/** The principal a signed-in person acts as. */
+export function personPrincipal(user: StoredUser, session?: string): PersonPrincipal {
+	return {
+		kind: "person",
+		userId: user.id,
+		name: personName({ userId: user.id, name: user.name, email: user.email }),
+		superAdmin: user.superAdmin,
+		personalAccountId: user.personalAccountId,
+		...(user.email === undefined ? {} : { email: user.email }),
+		...(session === undefined ? {} : { session }),
+	};
+}
+
 /**
  * A personal access token while it is neither revoked nor expired and its person is still here: not retired, and with
  * no account deletion recorded (a token made while the deletion ran works nowhere either).
@@ -496,9 +528,8 @@ async function liveToken(
 	now: number,
 ): Promise<{ token: StoredPersonalToken; user: StoredUser } | undefined> {
 	if (token === undefined || token.revokedAt !== undefined || token.expiresAt <= now) return undefined;
-	const { user, deletion } = await store.loadPerson(token.userId);
-	if (user === undefined || user.retiredAt !== undefined || deletion !== undefined) return undefined;
-	return { token, user };
+	const user = activePerson(await store.loadPerson(token.userId));
+	return user === undefined ? undefined : { token, user };
 }
 
 /** The principal a personal access token signs in as. Never a super-admin: a token doesn't manage the deployment. */
@@ -596,16 +627,7 @@ export async function authenticate(request: Request, options: AuthenticateOption
 	if (ensured.wrote && (await store.deletions.get(identity.userId)) !== undefined) {
 		throw new UnauthenticatedError("This account is being deleted");
 	}
-	const { user } = ensured;
-	return {
-		kind: "person",
-		userId: user.id,
-		name: personName({ userId: user.id, name: user.name, email: user.email }),
-		superAdmin: user.superAdmin,
-		personalAccountId: user.personalAccountId,
-		...(user.email === undefined ? {} : { email: user.email }),
-		...(identity.session === undefined ? {} : { session: identity.session }),
-	};
+	return personPrincipal(ensured.user, identity.session);
 }
 
 /**

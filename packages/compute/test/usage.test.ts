@@ -3,7 +3,7 @@
 // doesn't send ticks yet. The stub makes up its own ticks, so graphs move with no host.
 import { createKantelClient } from "@kantel/api/sdk";
 import type { SqlDriver } from "@kantel/sql";
-import { pgliteDatabase, testDatabaseKinds } from "@kantel/sql/testing";
+import { nodeSqliteDatabase, pgliteDatabase, testDatabaseKinds } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import type { SandboxBackend, UsageSample } from "../src/backend.ts";
@@ -588,10 +588,11 @@ describe("a host's usage ticks, when things happen in between", () => {
 		const boundary = api.service.recordUsage(STUB_HOST_ID, tick(T0, both(0.2)));
 		clock = T0 + USAGE_INTERVAL_MS;
 		const next = api.service.recordUsage(STUB_HOST_ID, tick(clock, both(0.3)));
-		await new Promise((resolve) => setTimeout(resolve, 5));
+		// The host's acknowledgement and subsequent ticks do not wait for slow rollup history writes.
+		await Promise.all([boundary, next]);
 		release();
 		gate = undefined;
-		await Promise.all([boundary, next]);
+		await api.service.idle();
 		for (const id of [first.id, second.id]) {
 			const { points } = await tom.getSandboxUsage(id);
 			expect(points.length).toBeGreaterThan(0);
@@ -921,8 +922,10 @@ describe("usage ticks across gateway replicas over one store", () => {
 		clock = T0 + ROLLUP_MS;
 		const next = tick(clock, [reading(id, 0.5)]);
 		await b.service.recordUsage(STUB_HOST_ID, next, { shared: true });
+		await b.service.idle();
 		expect((await store.sandboxSamples.get(id))?.samples ?? []).toEqual([]);
 		await a.service.recordUsage(STUB_HOST_ID, next);
+		await a.service.idle();
 		const [kept] = (await store.sandboxSamples.get(id))?.samples ?? [];
 		expect(kept?.readings).toBe(ticks);
 		expect(kept?.cpu).toBeCloseTo((0.1 * (ticks - 1) + 0.9) / ticks, 10);
@@ -950,8 +953,10 @@ describe("usage ticks across gateway replicas over one store", () => {
 		clock = T0 + ROLLUP_MS;
 		const next = tick(clock, [reading(id, 0.5)]);
 		await b.service.recordUsage(STUB_HOST_ID, next);
+		await b.service.idle();
 		expect((await store.sandboxSamples.get(id))?.samples[0]?.readings).toBe(ticks / 2);
 		await a.service.recordUsage(STUB_HOST_ID, next, { shared: true });
+		await a.service.idle();
 		const samples = (await store.sandboxSamples.get(id))?.samples ?? [];
 		expect(samples).toHaveLength(1);
 		expect(samples[0]?.readings).toBe(ticks);
@@ -984,10 +989,12 @@ describe("usage ticks across gateway replicas over one store", () => {
 		await newer.service.recordUsage(STUB_HOST_ID, tick(clock, [reading(id, 0.1)]));
 		clock = T0 + ROLLUP_MS;
 		await newer.service.recordUsage(STUB_HOST_ID, tick(clock, [reading(id, 0.1)]));
+		await newer.service.idle();
 		// What was moved is off the sandbox; what came meanwhile still counts there, and moves with the next mean.
 		expect((await store.sandboxes.get(id))?.samples).toEqual([older(T0 - ROLLUP_MS)]);
 		clock = T0 + 2 * ROLLUP_MS;
 		await newer.service.recordUsage(STUB_HOST_ID, tick(clock, [reading(id, 0.1)]));
+		await newer.service.idle();
 		expect((await store.sandboxes.get(id))?.samples).toEqual([]);
 		expect((await store.sandboxSamples.get(id))?.samples.map((each) => each.at)).toEqual([
 			T0 - 2 * ROLLUP_MS,
@@ -1067,9 +1074,11 @@ describe("usage ticks across gateway replicas over one store", () => {
 		// The other keeps the next, and its summary of both.
 		clock = T0 + 2 * ROLLUP_MS;
 		await b.service.recordUsage(STUB_HOST_ID, tick(clock, [reading(id, 0.5)]));
+		await b.service.idle();
 		expect((await store.sandboxes.get(id))?.sampleSummary?.lastAt).toBe(T0 + ROLLUP_MS);
 		release();
 		await first;
+		await slow.service.idle();
 		expect((await store.sandboxes.get(id))?.sampleSummary?.recent.map((each) => each.at)).toEqual([T0, T0 + ROLLUP_MS]);
 	});
 
@@ -1573,6 +1582,7 @@ describe("the stub's replay", () => {
 		// 11 minutes on, another host's tick comes before any read: what it settles, it settles with every tick in.
 		clock = T0 + 12 * 60_000;
 		await api.service.recordUsage("host_other", tick(clock, []));
+		await api.service.idle();
 		expect((await api.store.sandboxes.get(box.id))?.samples).toEqual([]);
 		const samples = (await api.store.sandboxSamples.get(box.id))?.samples ?? [];
 		expect(samples.map((sample) => [sample.at, sample.readings])).toEqual([
@@ -2180,5 +2190,80 @@ describe("sampleUsage scoping", () => {
 		const second = await api.service.sampleUsage(new Set([tomBox.accountId]));
 		expect(second.map((sample) => sample.sandboxId)).toEqual([tomBox.id]);
 		expect(getIds).not.toContain(rootBox.id);
+	});
+
+	it("persists five-minute rollups with expected (no extra sandbox read) and bounded concurrency", async () => {
+		const database = await nodeSqliteDatabase.open();
+		databases.push(database);
+		await migrateComputeStore(database.driver);
+		const queries: { readonly sql: string; readonly params: readonly unknown[] }[] = [];
+		const driver = {
+			dialect: database.driver.dialect,
+			async query<Row extends Record<string, unknown>>(sql: string, params: readonly unknown[] = []) {
+				queries.push({ sql, params });
+				return database.driver.query<Row>(sql, params as never);
+			},
+			async batch(statements: readonly { readonly sql: string; readonly params?: readonly unknown[] }[]) {
+				for (const each of statements) queries.push({ sql: each.sql, params: each.params ?? [] });
+				return database.driver.batch(statements as never);
+			},
+			...(database.driver.batchQuery === undefined
+				? {}
+				: {
+						async batchQuery(statements: readonly { readonly sql: string; readonly params?: readonly unknown[] }[]) {
+							for (const each of statements) queries.push({ sql: each.sql, params: each.params ?? [] });
+							return database.driver.batchQuery!(statements as never);
+						},
+					}),
+		};
+		const base = createSqlComputeStore(driver);
+		let inFlight = 0;
+		let peakInFlight = 0;
+		const watched: ComputeStore = {
+			...base,
+			sandboxSamples: {
+				...base.sandboxSamples,
+				get: async (id) => {
+					inFlight++;
+					peakInFlight = Math.max(peakInFlight, inFlight);
+					await new Promise((resolve) => setTimeout(resolve, 10));
+					try {
+						return await base.sandboxSamples.get(id);
+					} finally {
+						inFlight--;
+					}
+				},
+			},
+		};
+		let clock = ROLLUP_MS * 1000;
+		const { backend } = hostless(() => clock);
+		const { api, tom } = setup(backend, () => clock, watched);
+		const boxes = await Promise.all(Array.from({ length: 12 }, () => tom.createSandbox({ wait: true })));
+		const readings = boxes.map((box) => ({
+			id: box.id,
+			kind: "microvm" as const,
+			cpu: 0.4,
+			memUsedBytes: 128 * MIB,
+			memLimitBytes: 512 * MIB,
+		}));
+		await api.service.recordUsage(STUB_HOST_ID, tick(clock, readings));
+
+		// Five-minute boundary: ack finishes without waiting for rollup writes; rollups run concurrently with expected.
+		clock += ROLLUP_MS;
+		queries.length = 0;
+		await api.service.recordUsage(STUB_HOST_ID, tick(clock, readings));
+		await api.service.idle();
+
+		expect(peakInFlight).toBeGreaterThan(1);
+		expect(peakInFlight).toBeLessThanOrEqual(8);
+		// Each sandbox should be read once from `sandboxes` (not twice: patchSandbox passes `expected`).
+		const sandboxSelects = queries.filter(
+			(q) => q.sql.includes("SELECT") && q.sql.includes("compute_api_records") && q.params[0] === "sandboxes",
+		);
+		expect(sandboxSelects).toHaveLength(boxes.length);
+		for (const box of boxes) {
+			expect((await base.sandboxSamples.get(box.id))?.samples).toHaveLength(1);
+			expect((await base.sandboxes.get(box.id))?.sampleSummary?.recent).toHaveLength(1);
+		}
 	});
 });
