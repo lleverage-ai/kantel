@@ -13,7 +13,6 @@ import {
 	type ComputeStore,
 	createMemoryStore,
 	type StoredTemplate,
-	type StoredTemplateVersion,
 	type TemplateChange,
 	UniqueViolation,
 } from "../src/store.ts";
