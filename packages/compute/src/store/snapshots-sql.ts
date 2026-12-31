@@ -1,8 +1,13 @@
 /** Snapshots in SQL (`snapshots.ts`). */
 import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
 import type { NewestCursor } from "./collection.ts";
-import { UNDELETED_SANDBOX_STATES } from "./sandboxes.ts";
-import type { SavedSnapshotDisk, SnapshotsStore, StoredSnapshot } from "./snapshots.ts";
+import { type StoredSandbox, UNDELETED_SANDBOX_STATES } from "./sandboxes.ts";
+import {
+	type SavedSnapshotDisk,
+	type SnapshotsStore,
+	type StoredSnapshot,
+	sandboxSnapshotDependencies,
+} from "./snapshots.ts";
 import { fieldsObject, numberField, parse, snapshotOf, sqlCollection, textField, withoutNulls } from "./sql.ts";
 
 const SAVED_SNAPSHOT_DISK_FIELDS = ["ref", "hostId", "sandboxId", "sandboxType", "sizeBytes"] as const;
@@ -165,42 +170,31 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 			return rows.map((row) => withoutNulls(parse<SavedSnapshotDisk>(row)));
 		},
 		async listExpiredAutomaticSnapshots(at) {
-			const rows = await driver.query(expiredAutomaticSql, [at]);
-			const found: StoredSnapshot[] = [];
-			for (const row of rows) {
-				const snapshot = parse<StoredSnapshot>(row);
-				if (
-					snapshot.kind === "automatic" &&
-					snapshot.state === "ready" &&
-					snapshot.expiresAt !== undefined &&
-					snapshot.expiresAt <= at
-				) {
-					found.push(snapshot);
-				}
-			}
-			return found;
+			return (await driver.query(expiredAutomaticSql, [at])).map((row) => parse<StoredSnapshot>(row));
 		},
 		async snapshotDependents(snapshotIds) {
 			const needed = new Set<string>();
 			const wanted = new Set(snapshotIds);
 			if (wanted.size === 0) return needed;
+			const text = (value: unknown) => (typeof value === "string" ? value : undefined);
 			const rows = await driver.query(snapshotDependentsSql, [JSON.stringify([...wanted])]);
 			for (const row of rows) {
-				const state = typeof row.state === "string" ? row.state : undefined;
-				if (state === "deleted") continue;
-				const hostId = typeof row.host_id === "string" ? row.host_id : undefined;
-				const latest = typeof row.latest_snapshot_id === "string" ? row.latest_snapshot_id : undefined;
-				const paused = typeof row.paused_snapshot_id === "string" ? row.paused_snapshot_id : undefined;
-				const source = typeof row.source_snapshot_id === "string" ? row.source_snapshot_id : undefined;
-				const upgrading = typeof row.upgrading_snapshot_id === "string" ? row.upgrading_snapshot_id : undefined;
-				const neverPlaced = hostId === undefined && latest === undefined;
-				for (const id of [
-					latest,
-					state === "paused" || state === "starting" ? paused : undefined,
-					neverPlaced ? source : undefined,
-					upgrading,
-				]) {
-					if (id !== undefined && wanted.has(id)) needed.add(id);
+				const state = text(row.state) as StoredSandbox["state"] | undefined;
+				if (state === undefined) continue;
+				const hostId = text(row.host_id);
+				const latestSnapshotId = text(row.latest_snapshot_id);
+				const pausedSnapshotId = text(row.paused_snapshot_id);
+				const sourceSnapshotId = text(row.source_snapshot_id);
+				const upgradingSnapshotId = text(row.upgrading_snapshot_id);
+				for (const id of sandboxSnapshotDependencies({
+					state,
+					...(hostId === undefined ? {} : { hostId }),
+					...(latestSnapshotId === undefined ? {} : { latestSnapshotId }),
+					...(pausedSnapshotId === undefined ? {} : { pausedSnapshotId }),
+					...(sourceSnapshotId === undefined ? {} : { sourceSnapshotId }),
+					...(upgradingSnapshotId === undefined ? {} : { upgradingSnapshotId }),
+				})) {
+					if (wanted.has(id)) needed.add(id);
 				}
 			}
 			return needed;

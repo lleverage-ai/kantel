@@ -7,12 +7,15 @@ import { type KantelError, placementError } from "@kantel/contracts";
 import {
 	type ComputeStore,
 	holdsPlace,
+	neverPlaced,
 	type Says,
 	type StoredSandbox,
 	takesPlace,
 	UNDELETED_SANDBOX_STATES,
 } from "./store.ts";
 import { notFound } from "./util.ts";
+
+export { neverPlaced };
 
 type SandboxState = computeSchema.SandboxState;
 
@@ -31,13 +34,6 @@ export const NOT_DELETED: readonly computeSchema.SandboxState[] = [
  * (`listSandboxes`). A record, so a new state can't be left out of it.
  */
 export const LISTED_STATES = UNDELETED_SANDBOX_STATES;
-
-/**
- * A sandbox whose create or fork failed: it was never placed on a host, so no backend has it (a backend lets a failed
- * create's placement go), and it has no snapshot of its own. Made from a snapshot or not.
- */
-export const neverPlaced = (sandbox: StoredSandbox): boolean =>
-	sandbox.hostId === undefined && sandbox.latestSnapshotId === undefined;
 
 /**
  * Why a paused sandbox's commands, kept running in its memory, were killed by what let that memory go: a stop, a

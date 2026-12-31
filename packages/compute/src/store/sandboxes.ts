@@ -422,6 +422,13 @@ export type StoredSandbox = Omit<
 	};
 };
 
+/**
+ * A sandbox whose create or fork failed: it was never placed on a host, so no backend has it (a backend lets a failed
+ * create's placement go), and it has no snapshot of its own. Made from a snapshot or not.
+ */
+export const neverPlaced = (sandbox: Pick<StoredSandbox, "hostId" | "latestSnapshotId">): boolean =>
+	sandbox.hostId === undefined && sandbox.latestSnapshotId === undefined;
+
 /** The large fields of a sandbox no list shows: how its template boots, which can be tens of kilobytes, and its environment. */
 export const UNLISTED_SANDBOX_FIELDS = [
 	"templateBoot",
