@@ -182,9 +182,24 @@ func environmentsText(ids []string, names map[string]string) string {
 	return strings.Join(out, ", ")
 }
 
+// priced is whether the deployment has set prices of its own. Costs are worked out from placeholder rates where it hasn't,
+// so no text shows them then, nor where it can't be told.
+func priced(c *cli.Context, client *api.Client) bool {
+	shapes, err := client.GetSandboxShapes(c.Ctx, nil)
+	return err == nil && shapes.Rates != nil
+}
+
+// costText is a cost so far, or "" where the deployment has set no prices.
+func costText(cost api.Cost, priced bool) string {
+	if !priced {
+		return ""
+	}
+	return cli.Money(cost.Total, cost.Currency)
+}
+
 // DescribeSandbox is one sandbox, field by field, for kantel info; names are its environments' names by ID, as far as
-// they are known.
-func DescribeSandbox(c *cli.Context, s api.Sandbox, names map[string]string) string {
+// they are known, and priced whether its cost is shown.
+func DescribeSandbox(c *cli.Context, s api.Sandbox, names map[string]string, priced bool) string {
 	machine := []string{string(s.Type)}
 	if s.Size != nil {
 		machine = append(machine, string(*s.Size))
@@ -211,6 +226,10 @@ func DescribeSandbox(c *cli.Context, s api.Sandbox, names map[string]string) str
 	if s.Health != nil && *s.Health == api.SandboxHealthDegraded {
 		health = c.Style.State("degraded")
 	}
+	cost := costText(s.Cost, priced)
+	if cost != "" {
+		cost += " (" + cli.Money(s.Cost.RatePerHour, s.Cost.Currency) + " an hour)"
+	}
 	return cli.Fields(c.Style, []cli.Field{
 		{"id", s.ID},
 		{"name", s.Name},
@@ -230,7 +249,7 @@ func DescribeSandbox(c *cli.Context, s api.Sandbox, names map[string]string) str
 		{"started in", startupText(s)},
 		{"running", cli.Duration(s.Usage.RunningSeconds)},
 		{"memory", GuestMemoryText(s.Usage.Memory)},
-		{"cost", fmt.Sprintf("%s (%s an hour)", cli.Money(s.Cost.Total, s.Cost.Currency), cli.Money(s.Cost.RatePerHour, s.Cost.Currency))},
+		{"cost", cost},
 	})
 }
 

@@ -14,7 +14,7 @@ import { collectPage, encodeSeqCursor, parseSeqCursor } from "./paging.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import { LISTED_STATES, type SandboxRecords } from "./sandbox-records.ts";
 import type { SandboxViews } from "./sandbox-view.ts";
-import type { ComputeService, ComputeServiceOptions } from "./service-types.ts";
+import type { ComputeService } from "./service-types.ts";
 import { microvmShapes } from "./shapes.ts";
 import type { Snapshots } from "./snapshots.ts";
 import {
@@ -39,8 +39,8 @@ export interface SandboxRoutesOptions {
 	readonly now: () => number;
 	/** Where the API's routes are served, for the call a stopped one's ports name. */
 	readonly apiBasePath: string;
-	readonly mode: NonNullable<ComputeServiceOptions["mode"]>;
-	readonly rates: RateTable;
+	/** The deployment's own prices; undefined where it has set none, as costs are then placeholders and shown nowhere. */
+	readonly rates: RateTable | undefined;
 	readonly work: Pick<GatewayWork, "keepGoing">;
 	readonly records: Pick<SandboxRecords, "patchSandbox">;
 	readonly access: Pick<SandboxAccess, "canSeeEach" | "sandboxFor" | "settledFor">;
@@ -64,7 +64,7 @@ export interface SandboxRoutes extends Pick<ComputeService, "portNotRunning"> {
 }
 
 export function createSandboxRoutes(options: SandboxRoutesOptions): SandboxRoutes {
-	const { store, backend, now, apiBasePath, mode, rates, once } = options;
+	const { store, backend, now, apiBasePath, rates, once } = options;
 	const { keepGoing } = options.work;
 	const { patchSandbox } = options.records;
 	const { canSeeEach, sandboxFor, settledFor } = options.access;
@@ -185,17 +185,16 @@ export function createSandboxRoutes(options: SandboxRoutesOptions): SandboxRoute
 			return {
 				isolate: { memoryMb: { ...computeSchema.ISOLATE_MEMORY_MB }, enforced },
 				...(microvm === undefined ? {} : { microvm }),
-				// Self-hosted, a sandbox costs its operator nothing per hour, so New sandbox shows no price.
-				...(mode === "hosted"
-					? {
+				...(rates === undefined
+					? {}
+					: {
 							rates: {
 								currency: rates.currency,
 								microvmPerVcpuHour: rates.microvmPerVcpuHour,
 								microvmPerGbHour: rates.microvmPerGbHour,
 								isolatePerGbHour: rates.isolatePerGbHour,
 							},
-						}
-					: {}),
+						}),
 			};
 		},
 

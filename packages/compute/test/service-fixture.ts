@@ -37,6 +37,8 @@ export function setup(
 		| "sharedHosts"
 		| "invites"
 		| "limits"
+		| "rates"
+		| "mode"
 		| "startHoldMs"
 		| "startPollMs"
 		| "store"

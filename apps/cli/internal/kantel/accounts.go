@@ -433,7 +433,7 @@ func accounts() cli.Section {
 			},
 		},
 		{
-			Name: "org usage", Summary: "The account's running time and cost, and its limits",
+			Name: "org usage", Summary: "The account's running time and limits, and its cost where the deployment has set prices",
 			Flags: []cli.Flag{{Name: "days", Type: cli.String, Value: "<n>", Description: "Over this many days (default 1)"}},
 			Run: func(c *cli.Context) error {
 				client, err := Client(c)
@@ -463,7 +463,7 @@ func accounts() cli.Section {
 						{"since", cli.Timestamp(usage.Since)},
 						{"running now", strconv.FormatInt(usage.Running, 10)},
 						{"running time", cli.Duration(usage.RunningSeconds)},
-						{"cost", cli.Money(usage.Cost.Total, usage.Cost.Currency)},
+						{"cost", costText(usage.Cost, priced(c, client))},
 					}
 					// The limits as Kantel names them, in its order.
 					limits, _ := objectMembers(memberOf(raw, "limits"))

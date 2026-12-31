@@ -351,7 +351,7 @@ The answer is the sandbox in `deleting`. It leaves the list once it's gone. A se
 
 ## Usage and cost
 
-Each sandbox carries its `cost` (`total` so far and `ratePerHour` at its size) and a `usage` summary, with `recentCpu`: CPU use over the last two hours in 5-minute steps, from 0 to 1. A self-hosted install's rates are 0 unless its operator sets them. For more detail, ask for its usage over time:
+Each sandbox carries its `cost` (`total` so far and `ratePerHour` at its size) and a `usage` summary, with `recentCpu`: CPU use over the last two hours in 5-minute steps, from 0 to 1. A deployment that has set no prices works `cost` out from placeholder rates: it isn't a real price, and `kantel` doesn't show it. For more detail, ask for its usage over time:
 
 ```sh
 curl -s "$KANTEL_URL/v1/sandboxes/sbx_4kq9x2mt/usage?intervalSeconds=3600" \

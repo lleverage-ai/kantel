@@ -519,8 +519,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const sandboxRoutes = createSandboxRoutes({
 		...base,
 		apiBasePath,
-		mode,
-		rates,
+		rates: options.rates,
 		records,
 		access,
 		hosts: hostRegistry,

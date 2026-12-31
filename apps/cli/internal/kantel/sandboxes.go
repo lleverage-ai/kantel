@@ -148,7 +148,9 @@ func sandboxes() cli.Section {
 				if err != nil {
 					return err
 				}
-				c.Emit(raw, sandbox, func() string { return DescribeSandbox(c, *sandbox, sandboxEnvironmentNames(c, client, *sandbox)) })
+				c.Emit(raw, sandbox, func() string {
+					return DescribeSandbox(c, *sandbox, sandboxEnvironmentNames(c, client, *sandbox), priced(c, client))
+				})
 				return nil
 			},
 		},
@@ -306,10 +308,11 @@ func sandboxes() cli.Section {
 		},
 		{
 			Name:    "usage",
-			Summary: "A sandbox's running time, CPU and cost over the last day, and its peak memory and CPU",
+			Summary: "A sandbox's running time and CPU over the last day, and its peak memory and CPU",
 			Args:    SandboxArg,
 			Details: "The peaks are its highest single readings since it was made, kept after the readings themselves are gone and\n" +
-				"after it is deleted: size a sandbox from them, as a mean can be half its peak or less.",
+				"after it is deleted: size a sandbox from them, as a mean can be half its peak or less. Its cost is there too\n" +
+				"where the deployment has set prices.",
 			Run: func(c *cli.Context) error {
 				client, err := Client(c)
 				if err != nil {
@@ -340,7 +343,7 @@ func sandboxes() cli.Section {
 						{"running", cli.Duration(t.RunningSeconds)},
 						{"cpu", fmt.Sprintf("%.1f s", t.CPUSeconds)},
 						{"memory", GuestMemoryText(usage.Memory)},
-						{"cost", cli.Money(t.Cost.Total, t.Cost.Currency)},
+						{"cost", costText(t.Cost, priced(c, client))},
 						{"peak memory", peakMemory},
 						{"peak cpu", peakCPU},
 					})
