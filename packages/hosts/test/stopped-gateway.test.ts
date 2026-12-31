@@ -615,11 +615,11 @@ describe("the clean-ups of an attempt given up on", () => {
 	])("and its host's word of it, read late, from a host that $host", ({ features }) => {
 		/** Sends word of the first attempt's, its reading held at `method` until the later attempt's has run there. */
 		async function overtaken(method: "getPlacement" | "getHost", state: "deleted" | "stopped") {
-			const { service, store, host, later } = await setup(features);
+			const { service, store, host } = await setup(features);
 			const id = "sbx-word";
 			const make = (attempt: number) => service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt });
 			await make(0);
-			const { admission } = (await service.sandboxes.placement(id)) ?? {};
+			const { admission, createdAt = 0 } = (await service.sandboxes.placement(id)) ?? {};
 			const reads = holding("read");
 			const read = store[method].bind(store) as (id: string) => Promise<never>;
 			vi.spyOn(store, method).mockImplementationOnce(async (what: string) => {
@@ -631,8 +631,9 @@ describe("the clean-ups of an attempt given up on", () => {
 			await reads.held();
 			// Retired and placed again as another gateway would, which the host has connected to since: nothing here waits.
 			await store.removePlacement(id);
-			later(10);
 			await make(2);
+			// By a clock that says it was then too: the two are told apart by name.
+			await store.updatePlacement(id, (latest) => ({ ...latest, createdAt }));
 			reads.letGo();
 			await new Promise((resolve) => setTimeout(resolve, 20));
 			expect(await service.sandboxes.placement(id)).toMatchObject({ state: "running", attempt: 2 });
