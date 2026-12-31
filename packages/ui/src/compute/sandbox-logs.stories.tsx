@@ -204,18 +204,27 @@ export const EventsUnread: Story = () => <Scenario snapshots={unread} />;
 /** Its commands can't be read: All says so, and Events shows what happened all the same. */
 export const CommandsUnread: Story = () => <Scenario change={(source) => ({ ...source, history: unread })} />;
 
-/** Opened as its sandbox was lost, its command still recorded as running: killed, as it will be, and never followed. */
+/** Opened as its sandbox was lost, its command still recorded as running: killed, until how it ended is recorded. */
 export const LostSince: Story = () => (
 	<Scenario
 		open={["cmd_6"]}
 		sandbox={{ ...API_SERVER, state: "lost" }}
-		change={(source) => ({
-			...source,
-			commandOutput: {
-				...source.commandOutput,
-				follow: () => Promise.reject(new Error("A lost sandbox's command was followed.")),
-			},
-		})}
+		change={(source) => {
+			const writtenAt = Date.now() + 20_000;
+			return {
+				...source,
+				history: async (id, newer) => {
+					const read = await source.history(id, newer);
+					if (Date.now() < writtenAt) return read;
+					const ended = { state: "exited", exitCode: 7, durationMs: 9_000, stdout: "Its last words" } as const;
+					return { ...read, items: read.items.map((item) => (item.id === "cmd_6" ? { ...item, ...ended } : item)) };
+				},
+				commandOutput: {
+					...source.commandOutput,
+					follow: () => Promise.reject(new Error("A lost sandbox's command was followed.")),
+				},
+			};
+		}}
 	/>
 );
 

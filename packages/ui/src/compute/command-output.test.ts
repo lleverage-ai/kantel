@@ -9,8 +9,8 @@ import {
 	pageBefore,
 	pageOf,
 } from "./command-output.ts";
-import type { CommandOutputSource, SandboxCommand } from "./compute-model.ts";
-import { broughtUpToDate, endedByLoss, newerThan, withRead } from "./sandbox-logs.tsx";
+import type { CommandOutputSource, HistoryPage, SandboxCommand } from "./compute-model.ts";
+import { broughtUpToDate, endedByLoss, newerThan, readSettled, withRead } from "./sandbox-logs.tsx";
 
 const bytesOf = (text: string) => new TextEncoder().encode(text);
 const never = new AbortController().signal;
@@ -222,5 +222,26 @@ describe("a sandbox's commands brought up to date", () => {
 	it("shows none running in a sandbox that was lost, however long ago it was read, and leaves how the rest ended", () => {
 		const read = [command("a", 2, "running"), command("b", 1, "exited")];
 		expect(endedByLoss(read)).toEqual([{ ...read[0], state: "killed" }, read[1]]);
+	});
+
+	it("reads how each of a lost sandbox's commands ended, however many there are and however few a page holds", async () => {
+		const held = Array.from({ length: 120 }, (_, at) =>
+			command(`c${at}`, 200 - at, at % 2 === 0 ? "running" : "exited"),
+		);
+		const asked: number[] = [];
+		const pages = (ids: readonly string[]): HistoryPage<SandboxCommand> => ({
+			items: ids.slice(0, 7).map((id) => command(id, 1, "exited")),
+			...(ids.length <= 7 ? {} : { more: async () => pages(ids.slice(7)) }),
+		});
+		let since: ReadonlyMap<string, SandboxCommand> = new Map();
+		const history = async (_: string, newer?: { readonly also: readonly string[] }) => {
+			asked.push(newer?.also.length ?? 0);
+			return pages(newer?.also ?? []);
+		};
+		await readSettled({ history }, "sbx_1", held, (items) => {
+			since = withRead(since, items);
+		});
+		expect(asked).toEqual([50, 10]);
+		expect(broughtUpToDate(held, since).filter(({ state }) => state !== "exited")).toEqual([]);
 	});
 });

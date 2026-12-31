@@ -385,12 +385,18 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
-		name: "a lost sandbox's command shows as killed at once, and is never followed",
+		name: "a lost sandbox's command shows as killed at once, then as it ended, and is never followed",
 		story: "compute--sandbox-logs--lost-since",
+		before: (page) => page.clock.install(),
 		run: async (page) => {
 			await page.getByRole("button", { name: "npm run dev" }).waitFor();
-			is("running", await page.getByText("Running").count(), 0);
+			const row = page.locator("[data-log=cmd_6]");
+			await row.getByText("Killed").waitFor();
 			await page.getByRole("region", { name: "stdout" }).waitFor();
+			await page.clock.runFor(61_000);
+			await row.getByText("7", { exact: true }).waitFor();
+			await page.getByText("Its last words").waitFor();
+			is("running", await page.getByText("Running").count(), 0);
 			is("followed", await page.getByText("was followed").count(), 0);
 		},
 	},
