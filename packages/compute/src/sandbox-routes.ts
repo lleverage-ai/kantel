@@ -1,0 +1,251 @@
+/**
+ * The calls that read sandboxes and change what their records say, moving none between states: the list, one of them, the
+ * shapes that may be asked for, and an update. It needs who may see a sandbox, its hosts and its view, and keeps nothing.
+ */
+import { computeSchema, type RouteHandlers, type SignedInComputeRoutes } from "@kantel/api";
+import { KantelError } from "@kantel/contracts";
+import { actingAccount, type Principal, requireScope } from "./auth.ts";
+import type { SandboxBackend } from "./backend.ts";
+import type { HostRegistry } from "./host-registry.ts";
+import type { Idempotency } from "./idempotency.ts";
+import type { Makers } from "./makers.ts";
+import { collectPage, encodeSeqCursor, parseSeqCursor } from "./paging.ts";
+import type { SandboxAccess } from "./sandbox-access.ts";
+import { LISTED_STATES, type SandboxRecords } from "./sandbox-records.ts";
+import type { SandboxViews } from "./sandbox-view.ts";
+import type { ComputeServiceOptions } from "./service-types.ts";
+import { microvmShapes } from "./shapes.ts";
+import type { Snapshots } from "./snapshots.ts";
+import type { ComputeStore, StoredHost, StoredSandbox } from "./store.ts";
+import { UPGRADE_IN_POOL } from "./upgrades.ts";
+import type { RateTable, Usage } from "./usage.ts";
+import { notFound } from "./util.ts";
+import type { GatewayWork } from "./work.ts";
+
+type Sandbox = computeSchema.Sandbox;
+type SandboxState = computeSchema.SandboxState;
+type SandboxType = computeSchema.SandboxType;
+
+export interface SandboxRoutesOptions {
+	readonly store: ComputeStore;
+	readonly backend: SandboxBackend;
+	readonly now: () => number;
+	readonly mode: NonNullable<ComputeServiceOptions["mode"]>;
+	readonly rates: RateTable;
+	readonly work: Pick<GatewayWork, "keepGoing">;
+	readonly records: Pick<SandboxRecords, "patchSandbox">;
+	readonly access: Pick<SandboxAccess, "canSee" | "sandboxFor" | "settledFor">;
+	readonly hosts: Pick<
+		HostRegistry,
+		"ensureHosts" | "hostsAskedFor" | "keptPool" | "mayShare" | "pinnableHost" | "poolOfSandbox"
+	>;
+	readonly makers: Pick<Makers, "withMakerNamed" | "withMakersNamed">;
+	readonly snapshots: Pick<Snapshots, "checkAutoUpgradeFrom" | "poolOfSnapshot" | "withSnapshotTimes">;
+	readonly usage: Pick<Usage, "catchUpUsage">;
+	readonly views: SandboxViews;
+	readonly once: Idempotency["once"];
+}
+
+export interface SandboxRoutes {
+	readonly handlers: Pick<
+		RouteHandlers<SignedInComputeRoutes, Principal>,
+		"getSandbox" | "getSandboxShapes" | "listSandboxes" | "updateSandbox"
+	>;
+	getSandbox(principal: Principal, sandboxId: string): Promise<Sandbox>;
+}
+
+export function createSandboxRoutes(options: SandboxRoutesOptions): SandboxRoutes {
+	const { store, backend, now, mode, rates, once } = options;
+	const { keepGoing } = options.work;
+	const { patchSandbox } = options.records;
+	const { canSee, sandboxFor, settledFor } = options.access;
+	const { ensureHosts, hostsAskedFor, keptPool, mayShare, pinnableHost, poolOfSandbox } = options.hosts;
+	const { withMakerNamed, withMakersNamed } = options.makers;
+	const { checkAutoUpgradeFrom, poolOfSnapshot, withSnapshotTimes } = options.snapshots;
+	const { catchUpUsage } = options.usage;
+	const { publicState, sandboxView } = options.views;
+
+	/** `GET /sandboxes/{id}`. */
+	async function getSandbox(principal: Principal, sandboxId: string): Promise<Sandbox> {
+		let { sandbox } = await sandboxFor(principal, sandboxId, "sandboxes:read", true);
+		if (backend.usageReports !== undefined && sandbox.state === "running" && (await catchUpUsage())) {
+			sandbox = (await store.sandboxes.get(sandbox.id)) ?? sandbox;
+		}
+		const [view] = await withSnapshotTimes([await withMakerNamed(await sandboxView(sandbox, principal))]);
+		return view as Sandbox;
+	}
+
+	const handlers: SandboxRoutes["handlers"] = {
+		listSandboxes: async (principal, { query }) => {
+			const { account, role } = await actingAccount(store, principal, query.account);
+			requireScope(principal, "sandboxes:read", role);
+			const { size, beforeSeq, offset } = await parseSeqCursor(query.limit, query.cursor, (id) =>
+				store.seqOf("sandboxes", id, { accountId: account.id }),
+			);
+			const active: readonly SandboxState[] = ["starting", "running", "stopping"];
+			const hosts = new Map<string, Promise<StoredHost | undefined>>();
+			const reach = new Map<string, Promise<boolean | undefined>>();
+			const onHost =
+				query.host === undefined
+					? undefined
+					: pinnableHost(principal, account.id, await ensureHosts(), query.host, { revoked: true }).id;
+			if (query.state === "deleted") return { items: [] };
+			// Only the stored states that can satisfy the query (never `deleted`): `moving` is also answered for
+			// `starting` or `running` sandboxes with a move under way (`publicState`).
+			const states: readonly SandboxState[] =
+				query.state === "moving"
+					? ["moving", "starting", "running"]
+					: query.state !== undefined
+						? [query.state]
+						: query.all === true
+							? LISTED_STATES
+							: active;
+			const filter: Partial<StoredSandbox> = {
+				...(query.mine === true ? { ownerUserId: principal.userId } : {}),
+				...(query.name !== undefined ? { name: query.name } : {}),
+				...(onHost !== undefined ? { hostId: onHost } : {}),
+			};
+			const hasFilter = Object.keys(filter).length > 0;
+			const page = await collectPage({
+				size,
+				start: beforeSeq,
+				offset,
+				encode: encodeSeqCursor,
+				fetch: async (limit, cursor) => {
+					const batch = await store.sandboxes.listNewest(
+						{ accountId: account.id },
+						{
+							limit,
+							beforeSeq: cursor,
+							anyOf: { state: states },
+							...(hasFilter ? { filter } : {}),
+							...(query.label === undefined ? {} : { labels: query.label }),
+						},
+					);
+					return { items: batch.items, next: batch.nextBeforeSeq };
+				},
+				filterBatch: (items) =>
+					Promise.all(
+						items.map(async (sandbox) => {
+							if (sandbox.state === "deleted") return false;
+							if (onHost !== undefined && sandbox.hostId !== onHost) return false;
+							if (query.name !== undefined && sandbox.name !== query.name) return false;
+							if (query.mine === true && sandbox.ownerUserId !== principal.userId) return false;
+							const wanted =
+								query.state !== undefined
+									? publicState(sandbox) === query.state
+									: query.all === true || active.includes(sandbox.state);
+							if (!wanted) return false;
+							return canSee(principal, sandbox, role);
+						}),
+					),
+			});
+			// Catch up the stub's synthetic ticks in the background only when this page actually shows a running sandbox,
+			// so listing sandboxes never blocks on replaying ticks or querying hosts when none are needed.
+			if (backend.usageReports !== undefined && page.items.some((sandbox) => sandbox.state === "running")) {
+				keepGoing(catchUpUsage());
+			}
+			return {
+				items: await withSnapshotTimes(
+					await withMakersNamed(
+						await Promise.all(page.items.map((sandbox) => sandboxView(sandbox, principal, hosts, reach))),
+					),
+				),
+				nextCursor: page.nextCursor,
+			};
+		},
+
+		getSandboxShapes: async (principal, { query }) => {
+			const { account, role } = await actingAccount(store, principal, query.account);
+			requireScope(principal, "sandboxes:read", role);
+			const read = backend.capabilities();
+			const [records, capabilities, shared] = await Promise.all([ensureHosts(read), read, mayShare(principal)]);
+			const byId = new Map(capabilities.hosts.map((host) => [host.id, host]));
+			const asked = { host: query.host, pool: query.pool, hostLabels: query.hostLabel };
+			const offering = await hostsAskedFor(principal, account.id, asked, records, shared);
+			const usableFor = (type: SandboxType) =>
+				offering(type).flatMap((id) => {
+					const host = byId.get(id);
+					return host === undefined ? [] : [host];
+				});
+			const microvm = microvmShapes(usableFor("microvm"), capabilities.sizes);
+			// An isolate's memory is a hard limit only if it is wherever the isolate may go: every such host's runtime says so.
+			const isolateHosts = usableFor("isolate");
+			const enforced = isolateHosts.length > 0 && isolateHosts.every((host) => host.isolate?.memoryEnforced === true);
+			return {
+				isolate: { memoryMb: { ...computeSchema.ISOLATE_MEMORY_MB }, enforced },
+				...(microvm === undefined ? {} : { microvm }),
+				// Self-hosted, a sandbox costs its operator nothing per hour, so New sandbox shows no price.
+				...(mode === "hosted"
+					? {
+							rates: {
+								currency: rates.currency,
+								microvmPerVcpuHour: rates.microvmPerVcpuHour,
+								microvmPerGbHour: rates.microvmPerGbHour,
+								isolatePerGbHour: rates.isolatePerGbHour,
+							},
+						}
+					: {}),
+			};
+		},
+
+		getSandbox: async (principal, { params }) => getSandbox(principal, params.sandboxId),
+
+		updateSandbox: async (principal, { params, body, idempotencyKey }) => {
+			const { sandbox } = await sandboxFor(principal, params.sandboxId, "sandboxes:write");
+			// `extendMinutes` and `autoStopMinutes` count from now: a retry with the key keeps the first call's stop time.
+			return once(principal, "updateSandbox", { params, body, idempotencyKey }, async () => {
+				const current = await settledFor(principal, sandbox.id);
+				const account = await store.accounts.get(current.accountId);
+				if (body.visibility === "organisation" && account?.kind === "personal") {
+					throw new KantelError("invalid", "A personal account's sandboxes are always private");
+				}
+				if (typeof body.autoUpgradeFrom === "string") {
+					if (current.type !== "isolate") {
+						throw new KantelError("invalid", "autoUpgradeFrom is an isolate's: this sandbox is a microVM already");
+					}
+					await poolOfSnapshot(
+						await checkAutoUpgradeFrom(principal, current.accountId, body.autoUpgradeFrom),
+						await ensureHosts(),
+						keptPool(await poolOfSandbox(current), UPGRADE_IN_POOL),
+					);
+				}
+				const updated = await patchSandbox(current.id, (latest) => {
+					let stopsAt = latest.stopsAt;
+					if (body.autoStopMinutes !== undefined && latest.state === "running") {
+						stopsAt = body.autoStopMinutes === null ? undefined : now() + body.autoStopMinutes * 60_000;
+					}
+					if (body.extendMinutes !== undefined) {
+						if (latest.state !== "running") throw new KantelError("conflict", "Only a running sandbox has a stop time");
+						stopsAt = now() + body.extendMinutes * 60_000;
+					}
+					return {
+						...latest,
+						name: body.name ?? latest.name,
+						autoStopMinutes: body.autoStopMinutes === undefined ? latest.autoStopMinutes : body.autoStopMinutes,
+						idleStopMinutes: body.idleStopMinutes === undefined ? latest.idleStopMinutes : body.idleStopMinutes,
+						// A running sandbox's idle time counts from the change, as its auto-stop's does.
+						...(body.idleStopMinutes !== undefined && latest.state === "running" ? { lastActiveAt: now() } : {}),
+						visibility: body.visibility ?? latest.visibility,
+						labels: body.labels === undefined ? latest.labels : { ...body.labels },
+						autoUpgrade: body.autoUpgrade === undefined ? latest.autoUpgrade : body.autoUpgrade || undefined,
+						autoUpgradeFrom:
+							body.autoUpgradeFrom === undefined ? latest.autoUpgradeFrom : (body.autoUpgradeFrom ?? undefined),
+						// Read as its host is lost (`settleLosing`): a change after that is for its next loss.
+						onHostLost:
+							body.onHostLost === undefined
+								? latest.onHostLost
+								: body.onHostLost === "recreate"
+									? ("recreate" as const)
+									: undefined,
+						stopsAt,
+					};
+				});
+				if (updated === undefined) throw notFound("sandbox");
+				return sandboxView(updated, principal);
+			});
+		},
+	};
+
+	return { handlers, getSandbox };
+}

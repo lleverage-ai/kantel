@@ -28,53 +28,26 @@
  * boots fresh.
  */
 
-import { computeSchema, type PublicComputeRoutes, type RouteHandlers, type SignedInComputeRoutes } from "@kantel/api";
-import { KantelError, MOUNTS_OFF } from "@kantel/contracts";
+import type { computeSchema, PublicComputeRoutes, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
+import { KantelError } from "@kantel/contracts";
 import { createAccountDeletion } from "./account-deletion.ts";
 import { createAccountFence } from "./account-fence.ts";
-import { createAccounts, type InviteMailing } from "./accounts.ts";
+import { createAccounts } from "./accounts.ts";
 import { createActivity } from "./activity.ts";
-import {
-	actingAccount,
-	cleanupPrincipal,
-	defaultAccountOf,
-	liveKeyPrincipal,
-	type Principal,
-	requireScope,
-} from "./auth.ts";
-import type {
-	BackendMountStatus,
-	BootOptions,
-	ReportedSigning,
-	ResolvedSigningKey,
-	SandboxBackend,
-	SharedSnapshotBytes,
-} from "./backend.ts";
-import type { BaseImageIndex, BaseImageVersion } from "./base-images.ts";
-import {
-	type BaseImages,
-	type BaseReports,
-	baseImageOf,
-	baseStatus,
-	HOST_BASE_IMAGE,
-	hostImageChannel,
-} from "./base-status.ts";
+import { cleanupPrincipal, liveKeyPrincipal, type Principal } from "./auth.ts";
+import type { BootOptions } from "./backend.ts";
+import { baseImageOf, HOST_BASE_IMAGE, hostImageChannel } from "./base-status.ts";
 import { createBoots, sizingOf, unresponsiveReason } from "./boots.ts";
+import { createCaller } from "./caller.ts";
 import { createSandboxClaims } from "./claims.ts";
 import { createCommands } from "./commands.ts";
 import { createCreates } from "./creates.ts";
 import { createCredentials } from "./credentials.ts";
-import {
-	createDiskHolders,
-	type DiskLocateRequest,
-	type DiskLocation,
-	type GrantKeyView,
-	type HoldingsReport,
-} from "./disk-holders.ts";
+import { createDiskHolders } from "./disk-holders.ts";
 import { type Duty, evacuationDue, NEVER, runDuties, SWEEP_AGAIN_MS, sandboxDue, soonestWake } from "./due.ts";
-import { createEgress, type ProtectedTable, type ReportedEgress } from "./egress.ts";
-import { checkVariableName, copyGrant, normaliseGrants } from "./environment-forms.ts";
-import { environmentFields, environmentIdsOf, signingVersionOf } from "./environment-resolution.ts";
+import { createEgress } from "./egress.ts";
+import { checkVariableName, normaliseGrants } from "./environment-forms.ts";
+import { environmentIdsOf, signingVersionOf } from "./environment-resolution.ts";
 import { createEnvironmentSetup, type Provisioning } from "./environment-setup.ts";
 import { createEnvironments } from "./environments.ts";
 import { createEvacuations } from "./evacuations.ts";
@@ -86,25 +59,16 @@ import { createGuestCalls } from "./guest-calls.ts";
 import { createHostAdmin } from "./host-admin.ts";
 import { createHostRegistry } from "./host-registry.ts";
 import { createIdempotency } from "./idempotency.ts";
-import { createLiveFeed, type LiveRelay, watchSandboxes } from "./live.ts";
+import { createImagePatching } from "./image-patching.ts";
+import { createLiveFeed, watchSandboxes } from "./live.ts";
 import { createLostHosts } from "./lost-hosts.ts";
 import { createMakers } from "./makers.ts";
-import type { MountsOptions, ResolvedBucketSource, StoredBlob } from "./mounts.ts";
-import {
-	backendMounts,
-	createMounts,
-	type MountHandlers,
-	pendingMounts,
-	reportMountStatuses,
-} from "./mounts-service.ts";
+import { backendMounts, createMounts, NO_MOUNTS, pendingMounts, reportMountStatuses } from "./mounts-service.ts";
 import { createMoves, movingConflict } from "./moves.ts";
-import { personName } from "./names.ts";
 import { portNotRunningText, START_HOLD_MS, START_POLL_MS, startDropsMemory } from "./not-running.ts";
-import type { Outbound } from "./outbound.ts";
-import { collectPage, encodeSeqCursor, parseSeqCursor } from "./paging.ts";
 import { createPoolService, pooled } from "./pools.ts";
 import { createRecreations } from "./recreations.ts";
-import { createRunnerIntegrations, type GithubRunnersSettings } from "./runner-integrations.ts";
+import { createRunnerIntegrations } from "./runner-integrations.ts";
 import { createSandboxAccess } from "./sandbox-access.ts";
 import {
 	createSandboxRecords,
@@ -112,38 +76,35 @@ import {
 	madeAt,
 	NOT_DELETED,
 	neverPlaced,
-	noPlaceLeft,
 	pausedMemoryGone,
 } from "./sandbox-records.ts";
+import { createSandboxRoutes } from "./sandbox-routes.ts";
+import { createSandboxViews } from "./sandbox-view.ts";
 import type { Sealer } from "./secrets.ts";
-import { checkShape, microvmShapes } from "./shapes.ts";
-import { createSnapshotBytes, type SnapshotSizeReport } from "./snapshot-bytes.ts";
-import { reportsOwn, takenHere } from "./snapshot-refs.ts";
+import type { ComputeService, ComputeServiceOptions } from "./service-types.ts";
+import { checkShape } from "./shapes.ts";
+import { createSnapshotBytes } from "./snapshot-bytes.ts";
 import { createSnapshots } from "./snapshots.ts";
 import { createStickyDisks, STICKY_REPORT_GRACE_MS } from "./sticky-disks.ts";
 import { createStops } from "./stops.ts";
 import {
 	type ComputeStore,
 	type StoredEnvironment,
-	type StoredHost,
 	type StoredSandbox,
 	type SWEEP_SANDBOX_STATES,
 	type SweepSandboxSummary,
 	sweepSummaryOf,
 } from "./store.ts";
-import type { StoredSecrets } from "./stored-secrets.ts";
-import type { TelemetryExporter, TelemetryUsageSample } from "./telemetry.ts";
 import { createTemplateService } from "./templates.ts";
-import { createUpgrades, UPGRADE_IN_POOL } from "./upgrades.ts";
-import { type ComputeLimits, createUsage, type RateTable, round, runningMs } from "./usage.ts";
-import type { ReportedUsage } from "./usage-series.ts";
-import { messageOf, notFound } from "./util.ts";
-import type { WebhookDispatcher } from "./webhooks.ts";
+import { createUpgrades } from "./upgrades.ts";
+import { createUsage, type RateTable } from "./usage.ts";
+import { messageOf } from "./util.ts";
 import { createGatewayWork } from "./work.ts";
 
+export { BASE_IMAGE_VERSIONS_LISTED } from "./image-patching.ts";
+export type { ComputeService, ComputeServiceOptions } from "./service-types.ts";
+
 type Sandbox = computeSchema.Sandbox;
-type SandboxState = computeSchema.SandboxState;
-type SandboxType = computeSchema.SandboxType;
 
 /** A placeholder until real pricing exists: rough figures so the console has something to show. */
 export const PLACEHOLDER_RATES: RateTable = {
@@ -153,139 +114,6 @@ export const PLACEHOLDER_RATES: RateTable = {
 	isolatePerGbHour: 0.02,
 };
 
-export interface ComputeServiceOptions {
-	readonly store: ComputeStore;
-	readonly backend: SandboxBackend;
-	readonly dispatcher: WebhookDispatcher;
-	readonly exporter: TelemetryExporter;
-	/** What webhooks' and telemetry exports' URLs are checked with as they are saved: the guard they are sent through. */
-	readonly outbound: Outbound;
-	/** Webhooks' signing secrets, and exports' and upstreams' header values, as they are stored. */
-	readonly secrets: StoredSecrets;
-	readonly now: () => number;
-	/** The control plane's public URL, for host join commands. Default the request's origin. */
-	readonly publicUrl?: string;
-	/** The API's base path, where its routes are served (`createComputeApi`'s `basePath`), for the URLs it mints. Default `/v1`. */
-	readonly apiBasePath?: string;
-	/** Default `selfhosted`. */
-	readonly mode?: "selfhosted" | "hosted";
-	/**
-	 * The domain sandboxes' addresses are under (`<subdomain>.<domain>`, ports `<port>-<subdomain>.<domain>`), which the
-	 * caller is told so the console names them as the deployment serves them. Absent, none is named.
-	 */
-	readonly sandboxDomain?: string;
-	/** The join command shown with a host join token, with `{url}` and `{token}`. Default the npm package's. */
-	readonly hostJoinCommand?: string;
-	/**
-	 * Account hosts (experimental): an account's people add hosts of its own (`/v1/hosts`), which only its
-	 * sandboxes use. Off, those routes answer `not_supported`. Default off; the gateways turn it on with
-	 * `KANTEL_ACCOUNT_HOSTS=experimental`, and only where sandboxes run on hosts.
-	 */
-	readonly accountHosts?: boolean;
-	/**
-	 * Read-only mounts, bundles, bucket sources, signed file URLs and archive extraction (experimental). Absent, off:
-	 * their routes, and a create naming `mounts`, answer `not_supported`. The gateways turn it on with
-	 * `KANTEL_MOUNTS=experimental`.
-	 */
-	readonly mounts?: MountsOptions;
-	/**
-	 * Templates (experimental, `templates.ts`): versioned microVM profiles and their snapshot cache (`/v1/templates`).
-	 * Off, those routes and a create naming a template answer `not_supported`, as they do with a backend that has no
-	 * templates. Default off; the gateways turn it on with `KANTEL_TEMPLATES=experimental`.
-	 */
-	readonly templates?: boolean;
-	/** The console page where a person approves a device sign-in, with `{url}` for the public URL. */
-	readonly deviceLoginUrl?: string;
-	/** Default `PLACEHOLDER_RATES`. */
-	readonly rates?: RateTable;
-	readonly limits?: ComputeLimits;
-	/**
-	 * Whether a sign-in a person's access was given under (`PersonIdentity.session`) is still live. Absent, sign-ins are
-	 * taken to last.
-	 */
-	readonly sessionLive?: (session: string) => Promise<boolean>;
-	/**
-	 * Whether a user (a person, or the person a key acts for) may use the deployment's shared hosts: have sandboxes
-	 * placed on them, or use one already there. Without, only their accounts' own hosts (account hosts). Absent,
-	 * everyone may. The hosted gateway keeps its stub, in the stack object's memory, to the deployment's organisation.
-	 */
-	readonly sharedHosts?: (userId: string) => Promise<boolean>;
-	/**
-	 * Whether a host several accounts share takes a new microVM only once it says that it confines each VM's process
-	 * (`Host.vmsConfined`): `KANTEL_REQUIRE_CONFINED_VMS`. Absent, off: hosts from before they said so are used as before.
-	 */
-	readonly requireConfinedVms?: boolean;
-	/**
-	 * Removes a person from the deployment's sign-in once `deleteCaller` has removed them here: their user, the ways
-	 * they sign in and their sessions, so they are signed out everywhere. Absent, only the compute plane's records go.
-	 */
-	readonly deletePerson?: (userId: string) => Promise<void>;
-	/**
-	 * Wakes the deployment at `at` to do what falls due then (`runDuties`), where nothing else would: the hosted stack
-	 * object sleeps between requests. Absent, the sweep does it (self-hosted sweeps on a timer).
-	 */
-	readonly wakeAt?: (at: number) => Promise<void> | void;
-	/**
-	 * Whether a person administers the deployment, whichever organisation a call names: `deleteCaller` refuses them, as
-	 * the deployment needs its administrators. Absent, `superAdmin` on the call alone decides.
-	 */
-	readonly deploymentAdmin?: (userId: string) => Promise<boolean>;
-	/**
-	 * Seals protected variable values and secret files (`sealerFor`, over the deployment's `KANTEL_SECRETS_KEY`). Absent,
-	 * they are refused (`not_supported`), and plain variables still work.
-	 */
-	readonly sealer?: Sealer;
-	/**
-	 * Image patching (experimental): Kantel's base image index (`base-status.ts`), which sandboxes' and snapshots' `base`,
-	 * `restartSandboxOnLatest` and the admin's `listBaseImages` read. Absent, the feature is off: no `base` is answered
-	 * and those routes answer `not_supported`. The gateways set it with `KANTEL_IMAGE_PATCHING=experimental`, and cache
-	 * the index themselves.
-	 */
-	readonly baseImages?: BaseImages;
-	/** Emails an invite made for an address, with a link that joins with its code. Absent, Kantel sends none. */
-	readonly invites?: InviteMailing;
-	/**
-	 * Carries sandboxes' changes between gateways over one database (`live.ts`), so a console watching on one sees what
-	 * another did. Absent, one process alone: its own changes only.
-	 */
-	readonly liveRelay?: LiveRelay;
-	/**
-	 * How long a call that needs a running sandbox (a command, a file) waits for one that is starting, before it answers
-	 * `conflict` with `sandbox_starting`. Not counted against a command's own timeout. Default `START_HOLD_MS`, 60 s.
-	 */
-	readonly startHoldMs?: number;
-	/**
-	 * Expiry of automatic snapshots (`expireSnapshots`). Off by default: it relies on every gateway adopting a snapshot
-	 * it makes a sandbox from (`adopt`), so a replicated install turns it on only once every gateway runs a version that
-	 * does. On, the first pass waits `snapshotExpiryDelayMs` after the process starts, so the requests an older version's
-	 * process still had in flight (a single instance being replaced) have ended.
-	 */
-	readonly snapshotExpiry?: boolean;
-	/** How long after it starts a process first expires snapshots. Default `SNAPSHOT_EXPIRY_START_DELAY_MS`, 15 minutes. */
-	readonly snapshotExpiryDelayMs?: number;
-	/**
-	 * How long a host may stay disconnected before it counts as lost (`markLostHosts`): its sandboxes move to `lost`, with
-	 * a `sandbox.lost` event each, and its placements are fenced, so the host deletes them when it connects again. Counted
-	 * from when it was last seen, and never from before this process started, so a gateway's restart alone loses nothing.
-	 * Default `HOST_LOST_AFTER_MS`, 5 minutes; the gateways set it with `KANTEL_HOST_LOST_AFTER_MINUTES`.
-	 */
-	readonly hostLostAfterMs?: number;
-	/** How often such a call reads a starting sandbox again, for a start another gateway carries out. Default 250 ms. */
-	readonly startPollMs?: number;
-	/**
-	 * GitHub Actions runners (experimental, `github-runners.ts`): GitHub Apps whose `workflow_job` webhooks get ephemeral
-	 * microVM runners (`/v1/github-runners`). Absent, off: their routes answer `not_supported`. The gateways turn it on
-	 * with `KANTEL_GITHUB_RUNNERS=experimental`, and only where sandboxes run on hosts.
-	 */
-	readonly githubRunners?: GithubRunnersSettings;
-	/**
-	 * Sticky disks (experimental, docs/design/disk-store.md): an account's named, versioned disks, cloned into microVMs
-	 * (`/v1/sticky-disks`, `stickyDisks` in a create). Absent, off: their routes and a create naming them answer
-	 * `not_supported`, as they do with a backend that has none. The gateways turn it on with
-	 * `KANTEL_STICKY_DISKS=experimental`.
-	 */
-	readonly stickyDisks?: boolean;
-}
 /**
  * Why a running sandbox whose host ended its VM (`ComputeService.reportExit`) is in `error`: the host's words (its memory
  * guard stopped it, the kernel killed it at the host's memory limit, it crashed, the host restarted), and what to do. Its
@@ -297,294 +125,8 @@ export function hostExitReason(reported: string | undefined): string {
 	return `${why}. Start it again to boot it from its disk, which is kept`;
 }
 
-export interface ComputeService {
-	/** A handler for every compute route that signs the caller in, given the signed-in caller. */
-	readonly handlers: RouteHandlers<SignedInComputeRoutes, Principal>;
-	/** A handler for each route that takes no credential (`publicComputeRoutes`), given no caller. */
-	readonly publicHandlers: RouteHandlers<PublicComputeRoutes, undefined>;
-	/**
-	 * Stops every running sandbox whose `stopsAt` has passed, settles stuck boots/moves/upgrades and evacuations, checks
-	 * lost hosts, and with templates on reconciles every template's snapshot cache. Single-flight: a call while one is
-	 * under way waits for it rather than starting another. Does not run the other duties (webhooks, deletions, GitHub
-	 * runners): use `runDuties()` (or `ComputeApiOptions.duties`) for all duties. With `scanOnly`, skips waiting for
-	 * settlements and leaves lost-host checks to `runDuties()`. Answers when to sweep next: once the next sandbox or
-	 * evacuation falls due, or in `SWEEP_AGAIN_MS` for what still is (`NEVER` with none).
-	 */
-	sweep(options?: { readonly scanOnly?: boolean }): Promise<number>;
-	/**
-	 * Does everything the control plane owes that is due: the sweep, account deletions and members' removals, the GitHub
-	 * runner broker's pass and webhook deliveries (`Duty`), each in a turn of its own, waited for no longer than `TURN_MS`.
-	 * Answers when the next is due (undefined with nothing owed): for a deployment that wakes for it (`wakeAt`).
-	 */
-	runDuties(options?: { readonly settleMs?: number }): Promise<number | undefined>;
-	/**
-	 * Answers a GitHub App's webhook for a runner integration (`POST /v1/github-runners/{id}/webhook`, no sign-in: its
-	 * signature is the check). `not_supported` while GitHub runners are off.
-	 */
-	githubWebhook(integrationId: string, request: Request): Promise<Response>;
-	/**
-	 * Counts a use of a sandbox toward its idle stop (`idleStopMinutes`): a relayed port stream opened or carrying bytes
-	 * (SSH, the desktop or browser, a hosted port's request or WebSocket). Cheap enough for every frame: it is kept in
-	 * memory, and written as the sandbox's `lastActiveAt` at most once each `ACTIVITY_WRITE_MS` (the sweep writes what
-	 * was held). Calls that need a running sandbox (commands, files, ports) count by themselves.
-	 */
-	noteActivity(sandboxId: string): void;
-	/**
-	 * What a request to a hosted port of a sandbox that isn't running is told, in words: that it is stopped (or paused,
-	 * starting, in error) and why, and how it is resumed. Undefined while it runs, or when it is gone. Nothing resumes it:
-	 * Kantel never resumes a sandbox for a call, as for a command (`not-running.ts`).
-	 */
-	portNotRunning(sandboxId: string): Promise<string | undefined>;
-	/**
-	 * Makes `digest` a template base channel's current one (the image patching pipeline's call, as the super-admin's
-	 * `POST /v1/template-bases` is), and rebuilds the templates following it in the background. `not_supported` while
-	 * templates are off.
-	 */
-	publishTemplateBase(input: computeSchema.PublishTemplateBaseBody): Promise<computeSchema.TemplateBaseChannel>;
-	/**
-	 * Whether `grantee` (`encodeGrantee`) may still open `sandboxId`'s access: the key unrevoked and unexpired, or the
-	 * person's sign-in live, and either still able to see the sandbox with the `access` scope. A relay asks while access
-	 * it carries lasts. No grantee named: true.
-	 */
-	stillAllowed(grantee: string | undefined, sandboxId: string): Promise<boolean>;
-	/**
-	 * The running sandboxes' readings since the last call, for the metrics export: what their hosts reported
-	 * (`recordUsage`), and for a host that doesn't report, one read now by running a command in the sandbox.
-	 */
-	sampleUsage(accountIds?: ReadonlySet<string>): Promise<TelemetryUsageSample[]>;
-	/**
-	 * Takes a host's usage tick (`HostUsageReport` in @kantel/hosts): its own readings and its sandboxes', kept in
-	 * memory for an hour as they came and as 5-minute means, a sandbox's in its record. Readings for a sandbox not on
-	 * `hostId` are dropped. A host's ticks are taken in the order they came. `shared`: another gateway replica, the one
-	 * holding the host's connection, passed it on; that one exports it to telemetry, so this one doesn't. A numbered tick
-	 * (`seq` and `run`) taken already, as one sent again after a reconnect is, resolves without being taken twice. It
-	 * resolves once the tick is in its series: what the host's link acknowledges (`usage.ack`).
-	 */
-	recordUsage(hostId: string, report: ReportedUsage, how?: { readonly shared?: boolean }): Promise<void>;
-	/**
-	 * A sandbox's protected values, opened, for the host that asked over its link (`secrets.fetch`): `undefined` unless
-	 * the sandbox's recorded host is `hostId`, so a host learns only its own sandboxes' values. `unavailable` when a value
-	 * doesn't open.
-	 */
-	protectedTable(hostId: string, sandboxId: string): Promise<ProtectedTable | undefined>;
-	/**
-	 * A sandbox's env as it is now, for the host that asked over its link (`env.fetch`), which applies a `sandbox.env`
-	 * from it: `undefined` unless the sandbox's recorded host is `hostId`.
-	 */
-	sandboxEnv(hostId: string, sandboxId: string): Promise<{ env: { [name: string]: string } } | undefined>;
-	/**
-	 * A sandbox's host-side Git signing key, opened, for the host that asked over its link (`signing.fetch`): `undefined`
-	 * unless the sandbox is placed on `hostId`. Never persisted on the host or shown to sandboxes.
-	 */
-	signingKey(hostId: string, sandboxId: string): Promise<ResolvedSigningKey | undefined>;
-	/**
-	 * Keeps what a host's egress proxy reported, in each sandbox's log (the newest `MAX_EGRESS_ENTRIES`). Records for a
-	 * sandbox not on `hostId` are dropped, and a path's query string is never kept.
-	 */
-	recordEgress(hostId: string, records: readonly ReportedEgress[]): Promise<void>;
-	/**
-	 * Records host-side Git signing audit events (`sandbox.git_signed` / `sandbox.git_sign_refused`) reported by a host
-	 * for sandboxes placed on `hostId`.
-	 */
-	recordSigning(hostId: string, records: readonly ReportedSigning[]): Promise<void>;
-	/**
-	 * Fills in the bases a host says its sandboxes' disks and its snapshots are on (image patching, experimental: its
-	 * hello, its events and its snapshot list), so what was made before the host versioned its images shows its base
-	 * without another boot. Only a sandbox on `hostId`, or a snapshot whose ref is that host's. A sandbox's report is
-	 * ordered by its `baseAt`, the time the host put it on that base: it fills a missing base, and replaces one only when
-	 * later than the time recorded (a rebase boot whose answer was lost), so one read before a boot never undoes it. A
-	 * snapshot's base never changes, so only a missing one is filled. Only a base that looks like one (a host images
-	 * version or a digest).
-	 */
-	recordBases(hostId: string, reports: BaseReports): Promise<void>;
-	/**
-	 * Updates the sizes of a host's snapshots to the space they take on its disk now, as it measures them (`snapshot.list`
-	 * with `HOST_FEATURES.snapshotSizes`): only a snapshot whose ref is that host's, and only where the size changed.
-	 * Where the host says what is each snapshot's own (`uniqueBytes`) and which files several share (`shared`), each
-	 * shared file counts once, for the holder this plane's records say keeps it (`attributeSnapshotBytes`). Every record
-	 * of the same bytes (a save shares its source's ref) gets the same size.
-	 */
-	recordSnapshotSizes(
-		hostId: string,
-		sizes: readonly SnapshotSizeReport[],
-		shared?: readonly SharedSnapshotBytes[],
-	): Promise<void>;
-	/**
-	 * A bundle's tar, for the host that asked (`GET /v1/hosts/bundles/{digest}`): `undefined` unless `sandboxId` is on
-	 * `hostId` (or still starting, so being placed there) and mounts `digest`. Mounts off: always `undefined`.
-	 */
-	bundleForHost(hostId: string, sandboxId: string, digest: string): Promise<StoredBlob | undefined>;
-	/**
-	 * A bucket source with its credentials opened, for the host that asked over its link (`bucket.fetch`): `undefined`
-	 * unless `sandboxId` is on `hostId` (or still starting) and mounts `bucketSourceId`. `unavailable` when its
-	 * credentials don't open. Mounts off: always `undefined`.
-	 */
-	bucketSourceForHost(
-		hostId: string,
-		sandboxId: string,
-		bucketSourceId: string,
-	): Promise<ResolvedBucketSource | undefined>;
-	/**
-	 * A host's word on whether a running microVM's guest agent answers (`HOST_FEATURES.guestHealth`), from its events and
-	 * its hello: `health` `unresponsive`, with the host's `reason`, marks a `running` sandbox on `hostId` so, which
-	 * refuses its commands and files at once (they would hang); anything else, once its agent answers again, makes it `ok`.
-	 * `healthAt` is the host's clock when it set the health: a report no later than the last taken is dropped. Dropped for
-	 * a sandbox on another host or in any other state (one being recovered, stopped or started is that call's).
-	 */
-	reportHealth(
-		hostId: string,
-		sandboxId: string,
-		health: string | undefined,
-		reason: string | undefined,
-		healthAt?: number,
-	): Promise<void>;
-	/**
-	 * A host's word that a microVM it ran ended without Kantel asking (its memory guard stopped it, the kernel killed it
-	 * at the host's memory limit, it crashed, or the host restarted under it): a `running` sandbox on `hostId` moves to
-	 * `error` with the host's `error` as its reason (`hostExitReason`) and its ports cleared, its commands end, and it
-	 * emits `sandbox.error`. Dropped for a sandbox on another host or in any other state: a stop, start, recovery or
-	 * delete under way owns its outcome. `healthAt` is the host's last health stamp for the machine that ended (its clock,
-	 * from that machine's start on): one earlier than the stamp the sandbox's run was booted with (`machineAt`, the same
-	 * host's clock) is an earlier machine's exit, reported late, and dropped, as is one without a stamp for a run that
-	 * has one.
-	 */
-	reportExit(hostId: string, sandboxId: string, error: string | undefined, healthAt?: number): Promise<void>;
-	/**
-	 * A host's capacity report's holdings (`HostCapacity.stickyDisks` and `HostCapacity.holdings`) and fetches
-	 * (`HostCapacity.fetches`), received at `at`: its copies in the catalogue (`StoredDiskHolder`), held and being
-	 * fetched, are made what it reports (`DiskHolders.recordHoldings`). Nothing of sticky disks with them off, nor of
-	 * templates' root filesystems with templates off.
-	 */
-	recordHoldings(hostId: string, at: number, report: HoldingsReport): Promise<void>;
-	/**
-	 * A host's `disk.locate`: the version's block map digest, the online hosts in the asker's pool holding it with their
-	 * mesh addresses, and a grant to fetch it from them (docs/design/disk-store.md, 2c). `not_found` for a version the
-	 * catalogue doesn't have or the host may not have; `not_supported` with its kind off (sticky disks, templates) or no
-	 * grant key.
-	 */
-	locateDisk(hostId: string, request: DiskLocateRequest): Promise<DiskLocation>;
-	/**
-	 * A grant for host `to` to fetch a version of an object of `accountId`'s from the hosts `from`, whose holders the
-	 * host registry knows rather than the catalogue: a move's export (kind `sandbox`), and its memory (`sandbox-memory`).
-	 * `not_supported` with no grant key.
-	 */
-	grantFetch(grant: {
-		readonly kind: "sandbox" | "sandbox-memory";
-		readonly objectId: string;
-		readonly version: string;
-		readonly accountId: string;
-		readonly from: readonly string[];
-		readonly to: string;
-	}): Promise<string>;
-	/**
-	 * The control plane's grant key's public key (base64url), for hosts' welcomes, made on first use; undefined with no
-	 * secrets key over a persistent store.
-	 */
-	grantPublicKey(): Promise<string | undefined>;
-	/**
-	 * Every grant key hosts accept grants from now, for their welcomes (`HostWelcome.grantKeys`): the one that signs first,
-	 * then one a rotation published (with when it signs), then those rotated out, each until it stops being accepted.
-	 * Undefined as for `grantPublicKey`.
-	 */
-	grantKeys(): Promise<readonly GrantKeyView[] | undefined>;
-	/**
-	 * A host connected to this gateway, or its connection here ended: each of its sandboxes that isn't deleted is
-	 * published to the live feed as it is (its state unchanged), so an open console reads it again and shows whether it can
-	 * be reached (`hostReachable`). Nothing is written.
-	 */
-	reportHostConnection(hostId: string, connected: boolean): Promise<void>;
-	/**
-	 * What was due on one host's sandboxes while it was away, done now it is back rather than at the next `sweep`: stops
-	 * past their time, egress and signing changes that didn't reach it, and starts whose gateway went. It reads that
-	 * host's sandboxes alone.
-	 */
-	sweepHost(hostId: string): Promise<void>;
-	/**
-	 * A lost host's fenced sandbox is about to be deleted on it, as the host connects again: it is moved to `lost`, with
-	 * its `sandbox.lost` event, if the loss pass that fenced it stopped before it did (`hostLostAfterMs`); one lost whose
-	 * event isn't stored yet has it stored. `attempt` is the create attempt its placement was admitted for: one whose
-	 * record names no host is lost only at that attempt. Resolves whether the host may delete it now: true once it is lost
-	 * with its loss finished (`finishLoss`), deleted or being deleted, or the copy isn't its record's (another host's, or
-	 * an earlier attempt's); false while a move or upgrade under way defers its loss, when the host keeps it, fenced, to
-	 * be asked again. Throws when it can't be recorded, so the host keeps it until it is.
-	 */
-	reportSandboxLost(hostId: string, sandboxId: string, attempt?: number): Promise<boolean>;
-	/**
-	 * Whether a pool has sync on (`Pool.sync`): its hosts that run the mesh peer with each other. False for a pool that
-	 * has gone.
-	 */
-	poolSync(poolId: string): Promise<boolean>;
-	/** A pool's placement settings (`Pool.vcpusPerCpu`, `Pool.placement`): undefined for a pool that has gone. */
-	poolPlacement(poolId: string): Promise<{ readonly vcpusPerCpu?: number; readonly balanced?: boolean } | undefined>;
-	/** Placement settings for several pools in one store read. */
-	poolPlacements(
-		poolIds: readonly string[],
-	): Promise<ReadonlyMap<string, { readonly vcpusPerCpu?: number; readonly balanced?: boolean }>>;
-	/**
-	 * A host's later word on a sandbox's mounts (a `sandbox.mounts` event): each status replaces the one at its path.
-	 * Dropped unless the sandbox is on `hostId`, or is starting (its boot's host not recorded yet: the caller checks that
-	 * `hostId` holds its placement); a path the sandbox doesn't mount is ignored. `mountsAt` is when the host set them:
-	 * one set no later than the record's is dropped (`reportMountStatuses`).
-	 */
-	reportMounts(
-		hostId: string,
-		sandboxId: string,
-		mounts: readonly BackendMountStatus[],
-		mountsAt?: number,
-	): Promise<void>;
-	/**
-	 * Answers a signed file URL (`GET` or `PUT /v1/file-urls/{token}`), which takes no credential: the token is the
-	 * grant. Streams the file out, or the request's body in.
-	 */
-	serveFileUrl(token: string, request: Request): Promise<Response>;
-	/** Resolves once every lifecycle operation and detached command started so far has ended. */
-	idle(): Promise<void>;
-	/** Kills the detached commands and waits for the work under way. */
-	close(): Promise<void>;
-}
-
-/** What a mounts route answers with mounts off. */
-async function mountsOff(): Promise<never> {
-	throw new KantelError("not_supported", MOUNTS_OFF);
-}
-
-const MOUNTS_OFF_HANDLERS: MountHandlers = {
-	refreshSandboxMounts: mountsOff,
-	createUploadUrl: mountsOff,
-	createDownloadUrl: mountsOff,
-	extractArchive: mountsOff,
-	uploadBundle: mountsOff,
-	listBundles: mountsOff,
-	getBundle: mountsOff,
-	deleteBundle: mountsOff,
-	createBucketSource: mountsOff,
-	listBucketSources: mountsOff,
-	getBucketSource: mountsOff,
-	setBucketSourceCredentials: mountsOff,
-	deleteBucketSource: mountsOff,
-};
 /** How long after a boot let go of a sandbox's memory the sweep looks for its commands from before (`killDroppedOf`). */
 const DROPPED_SWEEP_MS = 60 * 60_000;
-/** How many of each base image's versions the admin list answers, newest first. */
-export const BASE_IMAGE_VERSIONS_LISTED = 10;
-/** The routes whose answers carry a sandbox's or snapshot's `base`, which read the base image index first. */
-const BASE_ROUTES = [
-	"listSandboxes",
-	"createSandbox",
-	"getSandbox",
-	"updateSandbox",
-	"startSandbox",
-	"stopSandbox",
-	"resumeSandbox",
-	"forkSandbox",
-	"recoverSandbox",
-	"restartSandboxOnLatest",
-	"deleteSandbox",
-	"listSnapshots",
-	"takeSnapshot",
-	"saveSnapshot",
-	"getSnapshot",
-] as const satisfies readonly (keyof SignedInComputeRoutes)[];
 /** How often the sweep counts every saved snapshot's copies, and asks for those missing (`keepEverySnapshotsCopies`). */
 export const SNAPSHOT_COPIES_EVERY_MS = 5 * 60_000;
 /** How long the sweep leaves between the broker's passes when it has no word of when the next is due. */
@@ -611,25 +153,8 @@ export const AUTO_STOP_REASON = "auto-stop";
 /** Why a sandbox someone stopped was stopped, where the gateway they asked went first and another made the stop again. */
 const ASKED_STOP_REASON = "A stop was asked for";
 
-/** When a running sandbox was last used, for its idle stop: its latest recorded use, else its start. */
-function lastUse(sandbox: Pick<StoredSandbox, "lastActiveAt" | "startedAt">): number | undefined {
-	return sandbox.lastActiveAt ?? sandbox.startedAt;
-}
 /** The states in which a sandbox has given back what it had of its host's memory and vCPUs. */
 const OFF_HOST: ReadonlySet<computeSchema.SandboxState> = new Set(["stopped", "paused", "error", "lost", "deleted"]);
-
-/**
- * A sandbox's capabilities with `javascript` and `python`, which a sandbox recorded before them lacks: a microVM has
- * both, and an isolate placed before its host said has neither (its next placement says).
- */
-function withLanguages(
-	type: SandboxType,
-	capabilities: computeSchema.SandboxCapabilities,
-): computeSchema.SandboxCapabilities {
-	if (typeof capabilities.javascript === "boolean" && typeof capabilities.python === "boolean") return capabilities;
-	const vm = type === "microvm";
-	return { ...capabilities, javascript: capabilities.javascript ?? vm, python: capabilities.python ?? vm };
-}
 
 /** The compute plane's handlers over a store and a backend. */
 export function createComputeService(options: ComputeServiceOptions): ComputeService {
@@ -689,33 +214,20 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		...(limits.concurrentSandboxes === undefined ? {} : { activeLimit: limits.concurrentSandboxes }),
 	});
 	const { later, mustGetSandbox, transition, patchSandbox, withState } = records;
+	const { requireCapacity, insertWithinCapacity } = records;
 	const claims = createSandboxClaims({ now, records });
 	const rates = options.rates ?? PLACEHOLDER_RATES;
 	const mode = options.mode ?? "selfhosted";
-	const deploymentDomain = options.sandboxDomain === undefined ? {} : { sandboxDomain: options.sandboxDomain };
 	const apiBasePath = (options.apiBasePath ?? "/v1").replace(/\/+$/, "");
 	const startHoldMs = options.startHoldMs ?? START_HOLD_MS;
 	const startPollMs = options.startPollMs ?? START_POLL_MS;
-	/**
-	 * The base image index as last read (image patching on), for the views, which answer synchronously: the routes that
-	 * answer sandboxes or snapshots read it first (`BASE_ROUTES`). One that fails to read keeps the last one read.
-	 */
-	let baseIndex: BaseImageIndex | undefined;
-	const refreshBase = async (): Promise<void> => {
-		if (options.baseImages === undefined) return;
-		baseIndex = (await options.baseImages.index().catch(() => undefined)) ?? baseIndex;
-	};
-	const requireImagePatching = (): BaseImages => {
-		if (options.baseImages === undefined) {
-			throw new KantelError("not_supported", "Image patching is off on this deployment (KANTEL_IMAGE_PATCHING)");
-		}
-		return options.baseImages;
-	};
-	/** How far behind a recorded base is, while image patching is on and the index knows its image. */
-	const baseView = (base: string | undefined): computeSchema.SandboxBase | undefined =>
-		options.baseImages === undefined || baseIndex === undefined || base === undefined
-			? undefined
-			: baseStatus(baseIndex, baseImageOf(base), base, now());
+	// Kantel's base images, and how far behind them a recorded base is (`image-patching.ts`).
+	const imagePatching = createImagePatching({
+		store,
+		now,
+		...(options.baseImages === undefined ? {} : { baseImages: options.baseImages }),
+	});
+	const { baseView, refreshBase, lastIndex, requireImagePatching } = imagePatching;
 	const { sealer } = options;
 	const requireSealer = (): Sealer => {
 		if (sealer === undefined) throw new KantelError("not_supported", PROTECTED_VALUES_UNSUPPORTED);
@@ -859,161 +371,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		...(options.accountHosts === undefined ? {} : { accountHosts: options.accountHosts }),
 		...(options.requireConfinedVms === undefined ? {} : { requireConfinedVms: options.requireConfinedVms }),
 	});
-	const {
-		ensureHosts,
-		requireHosts,
-		hostsAskedFor,
-		poolOfSandbox,
-		keptPool,
-		mayShare,
-		requireAccountHosts,
-		pinnableHost,
-		hostOfView,
-		hostReachableOf,
-		connectedHosts,
-		hostMeshAddress,
-	} = hostRegistry;
-
-	// Views: what the API answers for a record.
-
-	/** Its idle stop, and while it runs with one, its last use and when the stop comes if nothing uses it first. */
-	function idleView(sandbox: StoredSandbox): Pick<Sandbox, "idleStopMinutes" | "lastActiveAt" | "idleStopsAt"> {
-		const minutes = sandbox.idleStopMinutes ?? null;
-		if (minutes === null || sandbox.state !== "running") return { idleStopMinutes: minutes };
-		const last = lastUse(sandbox);
-		return last === undefined
-			? { idleStopMinutes: minutes }
-			: { idleStopMinutes: minutes, lastActiveAt: last, idleStopsAt: last + minutes * 60_000 };
-	}
-
-	/**
-	 * Whether a sandbox is moving as the API answers it: a move under way is `starting` here, as a boot is, and `running`
-	 * while a running sandbox's first copy is made.
-	 */
-	const movingNow = (sandbox: StoredSandbox): boolean =>
-		sandbox.moving !== undefined && (sandbox.state === "starting" || sandbox.state === "running");
-
-	/** Its state as the API answers it: a move under way is answered `moving`. */
-	function publicState(sandbox: StoredSandbox): SandboxState {
-		return movingNow(sandbox) ? "moving" : sandbox.state;
-	}
-
-	/** A move under way, as the API answers it: its target only where the caller may know the host. */
-	function moveView(sandbox: StoredSandbox, host: { readonly hostId?: string }): { readonly move?: Sandbox["move"] } {
-		const moving = sandbox.moving;
-		if (moving === undefined || !movingNow(sandbox)) return {};
-		// Its new host only for a caller who may know its host.
-		const to = moving.to !== undefined && host.hostId !== undefined ? moving.to : undefined;
-		return {
-			move: {
-				phase: moving.phase,
-				keepMemory: moving.keepMemory === true,
-				...(moving.restartReason === undefined ? {} : { restartReason: moving.restartReason }),
-				startedAt: moving.at,
-				...(to === undefined ? {} : { hostId: to }),
-			},
-		};
-	}
-
-	async function sandboxView(
-		sandbox: StoredSandbox,
-		principal: Principal,
-		hosts?: Map<string, Promise<StoredHost | undefined>>,
-		reach?: Map<string, Promise<boolean | undefined>>,
-	): Promise<Sandbox> {
-		const [host, reachable] = await Promise.all([
-			hostOfView(sandbox, principal, hosts),
-			hostReachableOf(sandbox, reach),
-		]);
-		const at = now();
-		const seconds = runningMs(sandbox.runs, 0, at) / 1000;
-		const rate = rateOf(sandbox);
-		return {
-			id: sandbox.id,
-			accountId: sandbox.accountId,
-			name: sandbox.name,
-			subdomain: sandbox.subdomain,
-			type: sandbox.type,
-			size: sandbox.size,
-			// What it asked for, so a sandbox of a shape no size names reads as that shape while it starts.
-			shape: sandbox.shape === undefined ? undefined : { ...sandbox.shape },
-			resources: sandbox.resources,
-			image: sandbox.image,
-			state: publicState(sandbox),
-			...moveView(sandbox, host),
-			health: sandbox.health,
-			reason: sandbox.reason,
-			placementReason: sandbox.placementReason,
-			visibility: sandbox.visibility,
-			capabilities: withLanguages(sandbox.type, sandbox.capabilities),
-			labels: sandbox.labels,
-			autoStopMinutes: sandbox.autoStopMinutes,
-			stopsAt: sandbox.state === "running" ? sandbox.stopsAt : undefined,
-			...idleView(sandbox),
-			...(sandbox.autoUpgrade === true ? { autoUpgrade: true } : {}),
-			...(sandbox.autoUpgradeFrom === undefined ? {} : { autoUpgradeFrom: sandbox.autoUpgradeFrom }),
-			...(sandbox.onHostLost === "recreate" ? { onHostLost: "recreate" as const } : {}),
-			...(sandbox.upgradedFrom === undefined ? {} : { upgradedFrom: { ...sandbox.upgradedFrom } }),
-			...(sandbox.moved === undefined ? {} : { moved: { ...sandbox.moved } }),
-			latestSnapshotId: sandbox.latestSnapshotId,
-			latestSnapshotAt: sandbox.latestSnapshotId === undefined ? undefined : sandbox.latestSnapshotAt,
-			source: sandbox.source,
-			...environmentFields(environmentIdsOf(sandbox)),
-			template: sandbox.template === undefined ? undefined : { ...sandbox.template },
-			grants: (sandbox.grants ?? []).map(copyGrant),
-			createdBy: sandbox.createdBy,
-			createdAt: sandbox.createdAt,
-			startedAt: sandbox.startedAt,
-			stoppedAt: sandbox.stoppedAt,
-			...(sandbox.mounts === undefined
-				? {}
-				: { mounts: sandbox.mounts.map((mount) => ({ ...mount, source: { ...mount.source } })) }),
-			...(sandbox.stickyDisks === undefined ? {} : { stickyDisks: sandbox.stickyDisks.map((disk) => ({ ...disk })) }),
-			cost: { currency: rates.currency, total: round(costOf(sandbox, 0, at)), ratePerHour: rate },
-			usage: {
-				runningSeconds: round(seconds),
-				cpuSeconds: round(seconds * meanCpu(sandbox)),
-				...sparklines(sandbox),
-				...(sandbox.state === "running" ? guestMemoryView(sandbox.id) : {}),
-				...peakView(peakOf(sandbox)),
-			},
-			...host,
-			...pooled(sandbox.poolId),
-			...reachable,
-			base: baseView(sandbox.base),
-			...(sandbox.startup === undefined ? {} : { startup: { ...sandbox.startup } }),
-		};
-	}
-
-	/** A version of a base image as the admin list answers it: what the index says of it, its commit left out. */
-	const baseVersionView = (version: BaseImageVersion): computeSchema.BaseImageVersion => ({
-		version: version.version,
-		digest: version.digest,
-		builtAt: version.builtAt,
-		signed: version.signed,
-		...(version.reason === undefined ? {} : { reason: version.reason }),
-		...(version.scan === undefined
-			? {}
-			: {
-					scan: {
-						scanner: version.scan.scanner,
-						scannedAt: version.scan.scannedAt,
-						counts: { ...version.scan.counts },
-						fixable: { ...version.scan.fixable },
-						findings: version.scan.findings.map((finding) => ({
-							id: finding.id,
-							severity: finding.severity,
-							package: finding.package,
-							installed: finding.installed,
-							...(finding.fixed === undefined ? {} : { fixed: finding.fixed }),
-							...(finding.title === undefined ? {} : { title: finding.title }),
-						})),
-					},
-				}),
-	});
+	const { ensureHosts, requireHosts, mayShare, requireAccountHosts, connectedHosts, hostMeshAddress } = hostRegistry;
 
 	const makers = createMakers({ store });
-	const { actorOf, withMakersNamed, withMakerNamed } = makers;
+	const { actorOf } = makers;
 
 	// Who may reach a sandbox, and whether it runs (`sandbox-access.ts`).
 	const access = createSandboxAccess({
@@ -1028,8 +389,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		hosts: hostRegistry,
 		activity,
 	});
-	const { granteePrincipal, canSee, sandboxFor, settledFor, requireRunning, requireRunningByToken, stillAllowed } =
-		access;
+	const { granteePrincipal, sandboxFor, settledFor, requireRunning, requireRunningByToken, stillAllowed } = access;
 
 	// Events, and where they are sent (`events.ts`).
 	const events = createEvents({
@@ -1059,19 +419,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		emit,
 		hosts: hostRegistry,
 	});
-	const {
-		recordUsage,
-		sampleUsage,
-		catchUpUsage,
-		sweepUsageClaims,
-		rateOf,
-		costOf,
-		meanCpu,
-		sparklines,
-		guestMemoryView,
-		peakOf,
-		peakView,
-	} = usage;
+	const { recordUsage, sampleUsage, sweepUsageClaims } = usage;
+
+	// Sandboxes as the API answers them (`sandbox-view.ts`).
+	const views = createSandboxViews({ now, rates, hosts: hostRegistry, usage, baseView });
+	const { sandboxView } = views;
 
 	// Sticky disks (`sticky-disks.ts`).
 	const stickyDisks = createStickyDisks({
@@ -1150,6 +502,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					accountOpen: takesNew,
 					once: (principal, operation, input, work) => once(principal, operation, input, work),
 				});
+	const servedMounts = mounts ?? NO_MOUNTS;
 
 	// Calls into a running sandbox (`guest-calls.ts`).
 	const guestCalls = createGuestCalls({
@@ -1200,7 +553,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		fileEntry,
 		baseView,
 	});
-	const { checkAutoUpgradeFrom, poolOfSnapshot, withSnapshotTimes } = snapshots;
 
 	// Sandboxes' egress and Git signing (`egress.ts`).
 	const egress = createEgress({
@@ -1435,7 +787,42 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		once,
 		wake,
 	});
-	const { accountsOf } = accounts;
+
+	// Who is calling (`caller.ts`).
+	const caller = createCaller({
+		store,
+		mode,
+		...(options.sandboxDomain === undefined ? {} : { sandboxDomain: options.sandboxDomain }),
+		protectedValues: sealer !== undefined,
+		features: {
+			accountHosts: options.accountHosts === true,
+			mounts: mounts !== undefined,
+			stickyDisks: options.stickyDisks === true && backend.commitStickyDisk !== undefined,
+			templates: templates.enabled,
+			images: options.baseImages !== undefined,
+			githubRunners: runnerSettings !== undefined,
+		},
+		accounts,
+	});
+
+	// Sandboxes' lists, and what changes of their records alone (`sandbox-routes.ts`).
+	const sandboxRoutes = createSandboxRoutes({
+		store,
+		backend,
+		now,
+		mode,
+		rates,
+		work,
+		records,
+		access,
+		hosts: hostRegistry,
+		makers,
+		snapshots,
+		usage,
+		views,
+		once,
+	});
+	const { getSandbox } = sandboxRoutes;
 
 	// Creates and forks (`creates.ts`).
 	const { createSandbox, forkSandbox } = createCreates({
@@ -1587,21 +974,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		},
 	});
 	const { placeRunnerKinds, poolRunners, githubWebhook } = runnerIntegrations;
-
-	/**
-	 * Refuses what would take more places than its account has left, before anything is done for it. The count may be old
-	 * by the time a place is taken, so what holds the limit is the write that takes it (`transition`, `insertWithinCapacity`).
-	 */
-	async function requireCapacity(accountId: string, adding: number): Promise<void> {
-		if (limits.concurrentSandboxes === undefined) return;
-		const active = await store.countActiveSandboxes(accountId);
-		if (active + adding > limits.concurrentSandboxes) throw noPlaceLeft(limits.concurrentSandboxes);
-	}
-
-	async function insertWithinCapacity(sandboxes: readonly StoredSandbox[], accountId: string): Promise<void> {
-		const limit = limits.concurrentSandboxes;
-		if (!(await store.insertSandboxesWithinLimit(sandboxes, accountId, limit))) throw noPlaceLeft(limit ?? 0);
-	}
 
 	/**
 	 * `ComputeService.reportHealth`: a running sandbox whose guest agent its host says doesn't answer stays `running`
@@ -1863,234 +1235,17 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		// API keys, personal tokens and device logins (`credentials.ts`).
 		...credentials.handlers,
 
-		// Who is calling, accounts and organisations.
-
-		getCaller: async (principal) => {
-			const accounts = await accountsOf(principal);
-			const features: computeSchema.CallerFeatures = {
-				accountHosts: options.accountHosts === true,
-				mounts: mounts !== undefined,
-				stickyDisks: options.stickyDisks === true && backend.commitStickyDisk !== undefined,
-				templates: templates.enabled,
-				images: options.baseImages !== undefined,
-				githubRunners: runnerSettings !== undefined,
-			};
-			if (principal.kind === "key") {
-				const key = await store.apiKeys.get(principal.keyId);
-				return {
-					apiKey: { id: principal.keyId, name: principal.keyName, scopes: [...principal.scopes] },
-					user: key === undefined ? undefined : await personSummary(key.ownerUserId),
-					accountId: principal.accountId,
-					accounts,
-					superAdmin: principal.superAdmin,
-					mode,
-					...deploymentDomain,
-					protectedValues: sealer !== undefined,
-					features,
-				};
-			}
-			return {
-				user: { id: principal.userId, name: personName(principal), email: principal.email },
-				...(principal.token === undefined
-					? {}
-					: {
-							personalToken: {
-								id: principal.token.id,
-								name: principal.token.name,
-								...(principal.token.scopes === undefined ? {} : { scopes: [...principal.token.scopes] }),
-								...(principal.token.accounts === undefined ? {} : { accounts: [...principal.token.accounts] }),
-								expiresAt: principal.token.expiresAt,
-							},
-						}),
-				accountId: defaultAccountOf(principal),
-				accounts,
-				superAdmin: principal.superAdmin,
-				mode,
-				...deploymentDomain,
-				protectedValues: sealer !== undefined,
-				features,
-			};
-		},
-
+		// Who is calling (`caller.ts`).
+		...caller,
 		// Accounts, members and invites (`accounts.ts`).
 		...accounts.handlers,
 
 		// Usage (`usage.ts`).
 		...usage.handlers,
 
-		// Sandboxes.
-
-		listSandboxes: async (principal, { query }) => {
-			const { account, role } = await actingAccount(store, principal, query.account);
-			requireScope(principal, "sandboxes:read", role);
-			const { size, beforeSeq, offset } = await parseSeqCursor(query.limit, query.cursor, (id) =>
-				store.seqOf("sandboxes", id, { accountId: account.id }),
-			);
-			const active: readonly SandboxState[] = ["starting", "running", "stopping"];
-			const hosts = new Map<string, Promise<StoredHost | undefined>>();
-			const reach = new Map<string, Promise<boolean | undefined>>();
-			const onHost =
-				query.host === undefined
-					? undefined
-					: pinnableHost(principal, account.id, await ensureHosts(), query.host, { revoked: true }).id;
-			if (query.state === "deleted") return { items: [] };
-			// Only the stored states that can satisfy the query (never `deleted`): `moving` is also answered for
-			// `starting` or `running` sandboxes with a move under way (`publicState`).
-			const states: readonly SandboxState[] =
-				query.state === "moving"
-					? ["moving", "starting", "running"]
-					: query.state !== undefined
-						? [query.state]
-						: query.all === true
-							? LISTED_STATES
-							: active;
-			const filter: Partial<StoredSandbox> = {
-				...(query.mine === true ? { ownerUserId: principal.userId } : {}),
-				...(query.name !== undefined ? { name: query.name } : {}),
-				...(onHost !== undefined ? { hostId: onHost } : {}),
-			};
-			const hasFilter = Object.keys(filter).length > 0;
-			const page = await collectPage({
-				size,
-				start: beforeSeq,
-				offset,
-				encode: encodeSeqCursor,
-				fetch: async (limit, cursor) => {
-					const batch = await store.sandboxes.listNewest(
-						{ accountId: account.id },
-						{
-							limit,
-							beforeSeq: cursor,
-							anyOf: { state: states },
-							...(hasFilter ? { filter } : {}),
-							...(query.label === undefined ? {} : { labels: query.label }),
-						},
-					);
-					return { items: batch.items, next: batch.nextBeforeSeq };
-				},
-				filterBatch: (items) =>
-					Promise.all(
-						items.map(async (sandbox) => {
-							if (sandbox.state === "deleted") return false;
-							if (onHost !== undefined && sandbox.hostId !== onHost) return false;
-							if (query.name !== undefined && sandbox.name !== query.name) return false;
-							if (query.mine === true && sandbox.ownerUserId !== principal.userId) return false;
-							const wanted =
-								query.state !== undefined
-									? publicState(sandbox) === query.state
-									: query.all === true || active.includes(sandbox.state);
-							if (!wanted) return false;
-							return canSee(principal, sandbox, role);
-						}),
-					),
-			});
-			// Catch up the stub's synthetic ticks in the background only when this page actually shows a running sandbox,
-			// so listing sandboxes never blocks on replaying ticks or querying hosts when none are needed.
-			if (backend.usageReports !== undefined && page.items.some((sandbox) => sandbox.state === "running")) {
-				keepGoing(catchUpUsage());
-			}
-			return {
-				items: await withSnapshotTimes(
-					await withMakersNamed(
-						await Promise.all(page.items.map((sandbox) => sandboxView(sandbox, principal, hosts, reach))),
-					),
-				),
-				nextCursor: page.nextCursor,
-			};
-		},
-
-		getSandboxShapes: async (principal, { query }) => {
-			const { account, role } = await actingAccount(store, principal, query.account);
-			requireScope(principal, "sandboxes:read", role);
-			const read = backend.capabilities();
-			const [records, capabilities, shared] = await Promise.all([ensureHosts(read), read, mayShare(principal)]);
-			const byId = new Map(capabilities.hosts.map((host) => [host.id, host]));
-			const asked = { host: query.host, pool: query.pool, hostLabels: query.hostLabel };
-			const offering = await hostsAskedFor(principal, account.id, asked, records, shared);
-			const usableFor = (type: SandboxType) =>
-				offering(type).flatMap((id) => {
-					const host = byId.get(id);
-					return host === undefined ? [] : [host];
-				});
-			const microvm = microvmShapes(usableFor("microvm"), capabilities.sizes);
-			// An isolate's memory is a hard limit only if it is wherever the isolate may go: every such host's runtime says so.
-			const isolateHosts = usableFor("isolate");
-			const enforced = isolateHosts.length > 0 && isolateHosts.every((host) => host.isolate?.memoryEnforced === true);
-			return {
-				isolate: { memoryMb: { ...computeSchema.ISOLATE_MEMORY_MB }, enforced },
-				...(microvm === undefined ? {} : { microvm }),
-				// Self-hosted, a sandbox costs its operator nothing per hour, so New sandbox shows no price.
-				...(mode === "hosted"
-					? {
-							rates: {
-								currency: rates.currency,
-								microvmPerVcpuHour: rates.microvmPerVcpuHour,
-								microvmPerGbHour: rates.microvmPerGbHour,
-								isolatePerGbHour: rates.isolatePerGbHour,
-							},
-						}
-					: {}),
-			};
-		},
-
+		// Sandboxes (`sandbox-routes.ts`).
+		...sandboxRoutes.handlers,
 		createSandbox: async (principal, { body, idempotencyKey }) => createSandbox(principal, body, idempotencyKey),
-
-		getSandbox: async (principal, { params }) => getSandbox(principal, params.sandboxId),
-
-		updateSandbox: async (principal, { params, body, idempotencyKey }) => {
-			const { sandbox } = await sandboxFor(principal, params.sandboxId, "sandboxes:write");
-			// `extendMinutes` and `autoStopMinutes` count from now: a retry with the key keeps the first call's stop time.
-			return once(principal, "updateSandbox", { params, body, idempotencyKey }, async () => {
-				const current = await settledFor(principal, sandbox.id);
-				const account = await store.accounts.get(current.accountId);
-				if (body.visibility === "organisation" && account?.kind === "personal") {
-					throw new KantelError("invalid", "A personal account's sandboxes are always private");
-				}
-				if (typeof body.autoUpgradeFrom === "string") {
-					if (current.type !== "isolate") {
-						throw new KantelError("invalid", "autoUpgradeFrom is an isolate's: this sandbox is a microVM already");
-					}
-					await poolOfSnapshot(
-						await checkAutoUpgradeFrom(principal, current.accountId, body.autoUpgradeFrom),
-						await ensureHosts(),
-						keptPool(await poolOfSandbox(current), UPGRADE_IN_POOL),
-					);
-				}
-				const updated = await patchSandbox(current.id, (latest) => {
-					let stopsAt = latest.stopsAt;
-					if (body.autoStopMinutes !== undefined && latest.state === "running") {
-						stopsAt = body.autoStopMinutes === null ? undefined : now() + body.autoStopMinutes * 60_000;
-					}
-					if (body.extendMinutes !== undefined) {
-						if (latest.state !== "running") throw new KantelError("conflict", "Only a running sandbox has a stop time");
-						stopsAt = now() + body.extendMinutes * 60_000;
-					}
-					return {
-						...latest,
-						name: body.name ?? latest.name,
-						autoStopMinutes: body.autoStopMinutes === undefined ? latest.autoStopMinutes : body.autoStopMinutes,
-						idleStopMinutes: body.idleStopMinutes === undefined ? latest.idleStopMinutes : body.idleStopMinutes,
-						// A running sandbox's idle time counts from the change, as its auto-stop's does.
-						...(body.idleStopMinutes !== undefined && latest.state === "running" ? { lastActiveAt: now() } : {}),
-						visibility: body.visibility ?? latest.visibility,
-						labels: body.labels === undefined ? latest.labels : { ...body.labels },
-						autoUpgrade: body.autoUpgrade === undefined ? latest.autoUpgrade : body.autoUpgrade || undefined,
-						autoUpgradeFrom:
-							body.autoUpgradeFrom === undefined ? latest.autoUpgradeFrom : (body.autoUpgradeFrom ?? undefined),
-						// Read as its host is lost (`settleLosing`): a change after that is for its next loss.
-						onHostLost:
-							body.onHostLost === undefined
-								? latest.onHostLost
-								: body.onHostLost === "recreate"
-									? ("recreate" as const)
-									: undefined,
-						stopsAt,
-					};
-				});
-				if (updated === undefined) throw notFound("sandbox");
-				return sandboxView(updated, principal);
-			});
-		},
 
 		startSandbox: async (principal, { params, body }) => restart(principal, params.sandboxId, body, "start"),
 
@@ -2265,6 +1420,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				// as it is.
 				await refreshBase();
 				const onHostImages = current.base === undefined || baseImageOf(current.base) === HOST_BASE_IMAGE;
+				const baseIndex = lastIndex();
 				const rebaseTo = onHostImages && baseIndex !== undefined ? hostImageChannel(baseIndex)?.version : undefined;
 				const prepared = await backend.prepareRebase?.(current.id, {
 					eligibleHosts: hosts,
@@ -2399,39 +1555,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		// Evacuations (`evacuations.ts`).
 		...evacuations.handlers,
 
-		// Base images (image patching, experimental).
-
-		listBaseImages: async (principal) => {
-			const baseImages = requireImagePatching();
-			requireScope(principal, "hosts:admin");
-			let index: BaseImageIndex | undefined;
-			let error: string | undefined;
-			try {
-				index = await baseImages.index();
-			} catch (failure) {
-				error = messageOf(failure);
-			}
-			return {
-				images: (index?.images ?? []).map((image) => {
-					const head = image.channels.stable;
-					const latest = head === undefined ? undefined : image.versions.find((version) => version.digest === head);
-					return {
-						name: image.name,
-						repository: image.repository,
-						channel: "stable" as const,
-						...(latest === undefined ? {} : { latest: baseVersionView(latest) }),
-						// The index keeps them newest first.
-						versions: image.versions.slice(0, BASE_IMAGE_VERSIONS_LISTED).map(baseVersionView),
-					};
-				}),
-				// Templates and their bases come with the templates feature; none until then.
-				templates: [],
-				indexUrl: baseImages.indexUrl,
-				...(index === undefined ? {} : { generatedAt: index.generatedAt }),
-				...(error === undefined ? {} : { error }),
-			};
-		},
-
+		// Base images (`image-patching.ts`).
+		...imagePatching.handlers,
 		// Templates (experimental): `templates.ts`.
 
 		...templates.handlers,
@@ -2440,32 +1565,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 		...pools.handlers,
 
-		...(mounts?.handlers ?? MOUNTS_OFF_HANDLERS),
+		...servedMounts.handlers,
 	};
 
-	// With image patching on, the routes that answer sandboxes or snapshots read the base image index first, so their
-	// views (which answer synchronously) say how far behind each base is. The gateway caches the index; this only asks.
-	if (options.baseImages !== undefined) {
-		const wrapped = handlers as unknown as { [route: string]: (...args: never[]) => Promise<unknown> };
-		for (const route of BASE_ROUTES) {
-			const handler = wrapped[route];
-			if (handler === undefined) continue;
-			wrapped[route] = async (...args) => {
-				await refreshBase();
-				return handler(...args);
-			};
-		}
-	}
-
-	/** `GET /sandboxes/{id}`. */
-	async function getSandbox(principal: Principal, sandboxId: string): Promise<Sandbox> {
-		let { sandbox } = await sandboxFor(principal, sandboxId, "sandboxes:read", true);
-		if (backend.usageReports !== undefined && sandbox.state === "running" && (await catchUpUsage())) {
-			sandbox = (await store.sandboxes.get(sandbox.id)) ?? sandbox;
-		}
-		const [view] = await withSnapshotTimes([await withMakerNamed(await sandboxView(sandbox, principal))]);
-		return view as Sandbox;
-	}
+	imagePatching.readFirst(handlers);
 
 	/**
 	 * `DELETE /sandboxes/{id}`. Without a key, a delete once it is done is `not_found`, as a deleted sandbox is. With one, a
@@ -2543,13 +1646,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			await completeDelete(began.moved, began.was.deleteOwed === undefined);
 			return sandboxView(await mustGetSandbox(current.id), principal);
 		});
-	}
-
-	async function personSummary(userId: string) {
-		const user = await store.users.get(userId);
-		return user === undefined
-			? undefined
-			: { id: user.id, name: personName({ userId: user.id, name: user.name, email: user.email }), email: user.email };
 	}
 
 	/** Starts (fresh from the newest snapshot) or resumes (from memory when paused) a sandbox. */
@@ -3021,49 +2117,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		protectedTable,
 		signingKey,
 
-		async recordBases(hostId, reports) {
-			const valid = (base: unknown): base is string => typeof base === "string" && REPORTED_BASE.test(base);
-			// A report replaces what the record has when the record has no base, or when the host says it put the sandbox on
-			// this base after the time the record has (a boot whose answer was lost); one from before never does.
-			const newer = (current: StoredSandbox, base: string, at: number | undefined) =>
-				current.base === undefined || (at !== undefined && current.base !== base && at > (current.baseAt ?? 0));
-			for (const { sandboxId, base, baseAt } of reports.sandboxes ?? []) {
-				if (typeof sandboxId !== "string" || !valid(base)) continue;
-				const at = typeof baseAt === "number" && Number.isFinite(baseAt) && baseAt > 0 ? baseAt : undefined;
-				const sandbox = await store.sandboxes.get(sandboxId);
-				if (sandbox === undefined || sandbox.hostId !== hostId || !newer(sandbox, base, at)) continue;
-				// Decided again on the record as it is when written (the SQL store's conditional update reruns it): a boot that
-				// recorded a later base meanwhile wins.
-				await store.sandboxes.update(sandboxId, (current) =>
-					current.hostId === hostId &&
-					newer(current, base, at) &&
-					current.state !== "deleted" &&
-					current.state !== "deleting"
-						? { ...current, base, baseAt: at ?? 0 }
-						: undefined,
-				);
-			}
-			// Snapshots by their ref, looked up in indexed chunks rather than scanning the whole snapshots kind on reconnect.
-			const reported = new Map<string, string>();
-			for (const { ref, base } of reports.snapshots ?? []) {
-				if (typeof ref !== "string" || !reportsOwn(hostId, ref) || !valid(base)) continue;
-				reported.set(ref, base);
-			}
-			if (reported.size === 0) return;
-			const baseRefs = [...reported.keys()];
-			// Keep each `IN (...)` lookup within Cloudflare SQLite/D1's 100 bind-parameter limit.
-			for (let from = 0; from < baseRefs.length; from += 80) {
-				const chunk = baseRefs.slice(from, from + 80);
-				for (const snapshot of await store.snapshots.list(undefined, { ref: chunk })) {
-					const base = takenHere(hostId, snapshot) ? reported.get(snapshot.ref) : undefined;
-					if (base === undefined || snapshot.base !== undefined) continue;
-					const { ref } = snapshot;
-					await store.snapshots.update(snapshot.id, (current) =>
-						current.ref === ref && current.base === undefined ? { ...current, base } : undefined,
-					);
-				}
-			}
-		},
+		recordBases: imagePatching.recordBases,
 		recordSnapshotSizes,
 		recordEgress,
 		recordSigning,
@@ -3077,13 +2131,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			await idle();
 		},
 
-		async bundleForHost(hostId, sandboxId, digest) {
-			return mounts?.bundleForHost(hostId, sandboxId, digest);
-		},
-
-		async bucketSourceForHost(hostId, sandboxId, bucketSourceId) {
-			return mounts?.bucketSourceForHost(hostId, sandboxId, bucketSourceId);
-		},
+		bundleForHost: servedMounts.bundleForHost,
+		bucketSourceForHost: servedMounts.bucketSourceForHost,
 
 		async reportMounts(hostId, sandboxId, statuses, mountsAt) {
 			// Kept even with mounts off now: a sandbox made while they were on still has them.
@@ -3139,14 +2188,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				: [keys.current, ...(keys.next === undefined ? [] : [keys.next]), ...keys.retired];
 		},
 
-		async serveFileUrl(token, request) {
-			return mounts === undefined ? mountsOff() : mounts.serveFileUrl(token, request);
-		},
+		serveFileUrl: servedMounts.serveFileUrl,
 
 		idle,
 	};
 	return service;
 }
-
-/** A base a host may report: a host images version (such as host-images-20261104.812) or an image digest. */
-const REPORTED_BASE = /^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,127}|sha256:[0-9a-f]{64})$/;

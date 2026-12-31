@@ -1,10 +1,10 @@
 import type { computeSchema } from "@kantel/api";
-import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
+import { createKantelClient, type KantelApiError } from "@kantel/api/sdk";
 import { KantelError } from "@kantel/contracts";
 import { pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type InviteMail, inviteForSomeoneElse, inviteLink } from "../src/accounts.ts";
-import { type PersonIdentity, personalAccountIdOf } from "../src/auth.ts";
+import { personalAccountIdOf } from "../src/auth.ts";
 import {
 	type BackendCapabilities,
 	type BackendDiskUsage,
@@ -35,92 +35,10 @@ import {
 } from "../src/snapshot-bytes.ts";
 import { AUTOMATIC_SNAPSHOT_TTL_MS } from "../src/snapshots.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
-import {
-	type AnyOf,
-	type ComputeStore,
-	createMemoryStore,
-	fenceClosedAccounts,
-	type StoredCommand,
-	type StoredSandbox,
-} from "../src/store.ts";
+import { type ComputeStore, createMemoryStore, fenceClosedAccounts, type StoredCommand } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { hourlyRate } from "../src/usage.ts";
-
-const BASE_URL = "http://compute.test/v1";
-
-/** People the injected authenticator knows, by bearer. */
-const PEOPLE: { readonly [token: string]: PersonIdentity } = {
-	"tom-token": { userId: "usr_tom", name: "Tom", email: "tom@example.com" },
-	"ann-token": { userId: "usr_ann", name: "Ann", email: "ann@example.com" },
-	"root-token": { userId: "usr_root", name: "Root", email: "root@example.com", superAdmin: true },
-};
-
-const opened: ComputeApi[] = [];
-
-/** A call no answer comes to until the test fails it. */
-function unanswered() {
-	let reject: (error: Error) => void = () => {};
-	const promise = new Promise<never>((_resolve, fail) => {
-		reject = fail;
-	});
-	return { promise, reject };
-}
-
-afterEach(async () => {
-	for (const api of opened.splice(0)) await api.close();
-});
-
-function setup(
-	backend: SandboxBackend = createStubBackend(),
-	extra: Pick<
-		Parameters<typeof createComputeApi>[0],
-		| "sharedHosts"
-		| "invites"
-		| "limits"
-		| "startHoldMs"
-		| "startPollMs"
-		| "store"
-		| "deletePerson"
-		| "deploymentAdmin"
-		| "accountHosts"
-		| "duties"
-		| "now"
-		| "fetch"
-		| "githubRunners"
-		| "stickyDisks"
-		| "requireConfinedVms"
-	> = {},
-) {
-	const api = createComputeApi({
-		fetch: async () => new Response(null, { status: 204 }),
-		...extra,
-		backend,
-		authenticatePerson: async (request) => {
-			const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
-			return token === undefined ? undefined : PEOPLE[token];
-		},
-	});
-	opened.push(api);
-	const client = (token: string | undefined) =>
-		createKantelClient({
-			baseUrl: BASE_URL,
-			...(token === undefined ? {} : { token }),
-			fetch: (input, init) =>
-				api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
-		});
-	return { api, client, tom: client("tom-token"), ann: client("ann-token"), root: client("root-token") };
-}
-
-/** The error a call failed with; fails the test when it succeeded. */
-async function failure(call: Promise<unknown>): Promise<KantelApiError> {
-	try {
-		await call;
-	} catch (error) {
-		if (error instanceof KantelApiError) return error;
-		throw error;
-	}
-	throw new Error("Expected the call to fail");
-}
+import { BASE_URL, failure, opened, PEOPLE, setup, unanswered } from "./service-fixture.ts";
 
 const MiB = 2 ** 20;
 
@@ -454,18 +372,6 @@ describe("sandboxes", () => {
 		// One that has ended isn't killed again.
 		expect((await tom.killCommand(sandbox.id, free.id)).state).toBe("exited");
 		expect(kills).toEqual([held.id]);
-	});
-
-	it("lists the sandboxes of exactly one name, stopped ones too", async () => {
-		const { tom: client } = setup();
-		const [web, again] = [
-			await client.createSandbox({ name: "web", wait: true }),
-			await client.createSandbox({ name: "web" }),
-		];
-		await client.createSandbox({ name: "web-2" });
-		await client.stopSandbox(web.id, { wait: true });
-		const { items } = await client.listSandboxes({ name: "web", all: true });
-		expect(items.map((item) => item.id).sort()).toEqual([web.id, again.id].sort());
 	});
 
 	it("lists a running microVM's busiest processes from its backend, and says when they can't be listed", async () => {
@@ -865,23 +771,6 @@ describe("sandboxes", () => {
 		expect(port.url).toBe(`http://3000-${vm.subdomain}.sandbox.localhost`);
 		const paused = await tom.stopSandbox(vm.id, { keepMemory: true, wait: true });
 		expect(paused.state).toBe("paused");
-	});
-
-	it("says what shapes may be asked for: an isolate's memory and, on a host that makes them, any microVM", async () => {
-		const { tom } = setup();
-		const shapes = await tom.getSandboxShapes();
-		expect(shapes.isolate).toEqual({ memoryMb: { min: 128, max: 512, step: 64, default: 256 }, enforced: false });
-		expect(shapes.microvm).toMatchObject({
-			vcpus: { min: 1, max: 32, step: 1, default: 2 },
-			memoryMb: { min: 512, step: 512, default: 4096 },
-			memoryMbPerVcpu: { min: 512, max: 8192 },
-			custom: true,
-		});
-		expect(shapes.microvm?.presets.map((preset) => preset.name)).toEqual(["small", "default", "large", "xlarge"]);
-		// Hosts keep no warm pools, so no preset says it is warm.
-		expect(shapes.microvm?.presets.some((preset) => "warm" in preset)).toBe(false);
-		// Self-hosted, sandboxes have no price.
-		expect(shapes.rates).toBeUndefined();
 	});
 
 	it("makes a microVM of any shape, matching a preset by its numbers, and an isolate of the memory it asks", async () => {
@@ -2177,75 +2066,6 @@ describe("sandboxes", () => {
 		expect((await tom.getSandbox(sandbox.id)).state).toBe("stopped");
 	});
 
-	it("does not block listSandboxes on backend usageReports catch-up", async () => {
-		let clock = Date.UTC(2026, 0, 1);
-		const stub = createStubBackend({ now: () => clock });
-		let reportCalls = 0;
-		let releaseReports: (() => void) | undefined;
-		const backend: SandboxBackend = {
-			...stub,
-			async usageReports(since, until) {
-				reportCalls += 1;
-				await new Promise<void>((resolve) => {
-					releaseReports = resolve;
-				});
-				return stub.usageReports ? stub.usageReports(since, until) : [];
-			},
-		};
-		const api = createComputeApi({
-			backend,
-			authenticatePerson: async (request) =>
-				request.headers.get("authorization") === "Bearer tom-token" ? PEOPLE["tom-token"] : undefined,
-			now: () => clock,
-		});
-		opened.push(api);
-		const tom = createKantelClient({
-			baseUrl: BASE_URL,
-			token: "tom-token",
-			fetch: (input, init) =>
-				api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
-		});
-		// With no running sandboxes, listSandboxes doesn't even invoke usageReports.
-		clock += 10_000;
-		expect((await tom.listSandboxes()).items).toEqual([]);
-		expect(reportCalls).toBe(0);
-
-		// With a running sandbox, listSandboxes resolves without waiting for usageReports.
-		await tom.createSandbox({ wait: true });
-		clock += 10_000;
-		const listed = await tom.listSandboxes();
-		expect(listed.items).toHaveLength(1);
-		expect(reportCalls).toBe(1);
-		releaseReports?.();
-		await api.service.idle();
-	});
-
-	it("refreshes getSandbox from the record persisted by catchUpUsage on the first read", async () => {
-		let clock = Date.UTC(2026, 0, 1);
-		const stub = createStubBackend({ now: () => clock });
-		const api = createComputeApi({
-			backend: stub,
-			authenticatePerson: async (request) =>
-				request.headers.get("authorization") === "Bearer tom-token" ? PEOPLE["tom-token"] : undefined,
-			now: () => clock,
-		});
-		opened.push(api);
-		const tom = createKantelClient({
-			baseUrl: BASE_URL,
-			token: "tom-token",
-			fetch: (input, init) =>
-				api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
-		});
-		const sandbox = await tom.createSandbox({ wait: true, autoStopMinutes: null });
-		// Advance past multiple 5-minute rollup buckets so catchUpUsage persists closed rollups and peaks through patchSandbox.
-		clock += 11 * 60_000;
-		const first = await tom.getSandbox(sandbox.id);
-		const second = await tom.getSandbox(sandbox.id);
-		expect(first.usage?.recentCpu.length ?? 0).toBeGreaterThanOrEqual(2);
-		expect(first.usage?.peakCpu).toBeDefined();
-		expect(first.usage).toEqual(second.usage);
-	});
-
 	it("puts off an overdue stop its host fails, rather than waking the deployment for it at once", async () => {
 		let clock = Date.UTC(2026, 0, 1);
 		const stub = createStubBackend();
@@ -2493,29 +2313,6 @@ describe("sandboxes", () => {
 		await api.service.idle();
 		expect(delivered).toHaveLength(1);
 		expect((await store.deletions.get("usr_ann"))?.stage).toBe("done");
-	});
-
-	it("passes ?name= to store.sandboxes.listNewest so name filtering happens in SQL", async () => {
-		const store = createMemoryStore();
-		const listFilters: unknown[] = [];
-		const watched: ComputeStore = {
-			...store,
-			sandboxes: {
-				...store.sandboxes,
-				listNewest: (where, options) => {
-					listFilters.push({ ...where, ...options.filter });
-					return store.sandboxes.listNewest(where, options);
-				},
-			},
-		};
-		const { tom } = setup(undefined, { store: watched });
-		const target = await tom.createSandbox({ name: "alpha", wait: true });
-		await tom.createSandbox({ name: "beta", wait: true });
-
-		listFilters.length = 0;
-		const listed = await tom.listSandboxes({ name: "alpha" });
-		expect(listed.items.map((item) => item.id)).toEqual([target.id]);
-		expect(listFilters).toContainEqual(expect.objectContaining({ accountId: target.accountId, name: "alpha" }));
 	});
 
 	it("does not let a long-running upgrade settlement stall later sweep ticks from stopping other sandboxes", async () => {
@@ -6791,40 +6588,6 @@ describe.each(STORES)("saves at once against a host's limit, stored $name", sqlT
 });
 
 describe("listing sandboxes", () => {
-	it("reads the states it shows from the store in one paged read, never the account's deleted sandboxes, newest first", async () => {
-		const store = createMemoryStore();
-		const asked: { where: Partial<StoredSandbox>; anyOf?: AnyOf<StoredSandbox> }[] = [];
-		const watched: ComputeStore = {
-			...store,
-			sandboxes: {
-				...store.sandboxes,
-				listNewest: (where, options) => {
-					asked.push({ where: { ...where }, ...(options.anyOf === undefined ? {} : { anyOf: options.anyOf }) });
-					return store.sandboxes.listNewest(where, options);
-				},
-			},
-		};
-		const { tom } = setup(createStubBackend(), { store: watched });
-		const gone = await tom.createSandbox({ wait: true, name: "gone" });
-		await tom.deleteSandbox(gone.id);
-		const stopped = await tom.createSandbox({ wait: true, name: "stopped" });
-		await tom.stopSandbox(stopped.id, { wait: true });
-		const running = await tom.createSandbox({ wait: true, name: "running" });
-		expect((await store.sandboxes.get(gone.id))?.state).toBe("deleted");
-
-		asked.splice(0);
-		expect((await tom.listSandboxes()).items.map((item) => item.id)).toEqual([running.id]);
-		expect((await tom.listSandboxes({ all: true })).items.map((item) => item.id)).toEqual([running.id, stopped.id]);
-		expect((await tom.listSandboxes({ state: "stopped" })).items.map((item) => item.id)).toEqual([stopped.id]);
-		// One paged read per list, each naming the states it shows, never `deleted`.
-		const lists = asked.filter(({ where }) => where.accountId !== undefined && where.ownerUserId === undefined);
-		expect(lists).toHaveLength(3);
-		for (const { anyOf } of lists) {
-			expect(anyOf?.state?.length).toBeGreaterThan(0);
-			expect(anyOf?.state).not.toContain("deleted");
-		}
-	});
-
 	it("records an owed delete when a host is unreachable, counts it in allocated, and finishes it on host reconnect (#967)", async () => {
 		const store = createMemoryStore();
 		const base = createStubBackend();
