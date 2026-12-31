@@ -29,9 +29,10 @@
  *   disks or templates on): its hosts fetch it from each other over the same mesh.
  *
  * Put together here from its parts: `disk-grant-keys.ts` (the key grants are signed with), `disk-locate.ts` (`disk.locate`),
- * `disk-holdings.ts` (hosts' reports, `holdings-report.ts`, reconciled) with `disk-fetches.ts` (the fetches in them), and
- * `disk-holder-records.ts` (holders recorded and forgotten one object at a time). They share `disk-objects.ts` (what
- * hosts name objects) and `disk-snapshot-records.ts` (the record of a snapshot a host names).
+ * `disk-holdings.ts` (hosts' reports, `holdings-report.ts`, reconciled by the rules in `holdings-outcomes.ts`) with
+ * `disk-fetches.ts` (the fetches in them), and `disk-holder-records.ts` (holders recorded and forgotten one object at a
+ * time). They share `disk-objects.ts` (what hosts name objects) and `disk-snapshot-records.ts` (the record of a snapshot
+ * a host names).
  */
 import { createDiskFetches, type DiskFetchesOptions } from "./disk-fetches.ts";
 import { createGrantKeys, type GrantKeys, type GrantKeysOptions } from "./disk-grant-keys.ts";
