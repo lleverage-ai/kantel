@@ -6,7 +6,19 @@
 import { computeSchema } from "@kantel/api";
 import { KantelError, placementError } from "@kantel/contracts";
 import type { BackendHost, BackendShape, BackendSize } from "./backend.ts";
-import { diskLimitsOf, makesCustom, makesShape } from "./machine.ts";
+import {
+	type AskedMachine,
+	diskLimitsOf,
+	type MachineSource,
+	makesCustom,
+	makesShape,
+	memoryOf,
+	type RecordedMachine,
+	requireMinMemory,
+	type SandboxMachine,
+	type SizedSnapshot,
+	sandboxMachine,
+} from "./machine.ts";
 
 /** A microVM's memory may be this much per vCPU, at least and at most. */
 export const MEMORY_MB_PER_VCPU = { min: 512, max: 8192 } as const;
@@ -208,4 +220,77 @@ export function requireMaker(
 		"no_host_offers_size",
 		`No host this sandbox may use can make a microVM of ${shape.vcpus} vCPU and ${shape.memoryMb} MB${disk}; see getSandboxShapes`,
 	);
+}
+
+/** Refuses a size beside vCPUs or memory: a size takes a disk beside it (`resources.diskGb` alone), but not those. */
+export function refuseSizeAndShape({ size, resources }: SizeAsked): void {
+	if (size !== undefined && (resources?.vcpus !== undefined || resources?.memoryMb !== undefined)) {
+		throw new KantelError("invalid", "Give resources or a size, not both");
+	}
+}
+
+/** What a create or an upgrade's call asks of its machine. */
+export interface SizeAsked {
+	readonly size?: computeSchema.SandboxSizeName | undefined;
+	readonly resources?: computeSchema.SandboxShapeInput | undefined;
+}
+
+/**
+ * Refuses a size no host names. That of the snapshot a sandbox is made from (`from`) is its machine, whatever the hosts
+ * name now (`restoreAsked` decides a snapshot's).
+ */
+export function requireSizeOffered(
+	{ size }: SizeAsked,
+	from: Pick<RecordedMachine, "size"> | undefined,
+	sizes: readonly BackendSize[],
+): void {
+	if (size === undefined || size === from?.size || sizes.some((each) => each.name === size)) return;
+	throw placementError("not_supported", "no_host_offers_size", `This deployment doesn't offer the size ${size}`);
+}
+
+/** The disk asked for alone, checked, which goes to the machine the rest of the call comes to; else undefined. */
+export function diskAskedAlone(
+	type: computeSchema.SandboxType,
+	resources: computeSchema.SandboxShapeInput | undefined,
+): number | undefined {
+	if (resources === undefined || resources.vcpus !== undefined || resources.memoryMb !== undefined) return undefined;
+	return checkDisk(type, resources.diskGb);
+}
+
+/**
+ * A new microVM's machine (`sandboxMachine`) on the hosts it may go to (`hosts`), refused before anything is stored
+ * where none of them offers it. `wanted` is what the call wants of it, and `asked` what is asked of its source for that
+ * (`restoreAsked`). Made from a snapshot (`from`), not with less memory than its save asked for (`minMemoryMb`). A disk
+ * asked for alone is one some host must give on the machine it went to, as `shapeFor` checks a whole shape.
+ */
+export function requireMachine({
+	source,
+	from,
+	wanted,
+	asked,
+	hosts,
+	deploymentSizes,
+}: {
+	readonly source: MachineSource;
+	readonly from: (RecordedMachine & SizedSnapshot) | undefined;
+	readonly wanted: AskedMachine;
+	readonly asked: AskedMachine;
+	readonly hosts: readonly BackendHost[];
+	readonly deploymentSizes: readonly BackendSize[];
+}): SandboxMachine {
+	const presets = hosts.flatMap((host) => host.sizes ?? deploymentSizes);
+	const machine = sandboxMachine(source, asked, presets);
+	if (machine === undefined) {
+		throw placementError(
+			"not_supported",
+			"no_host_offers_size",
+			`No host this sandbox may use offers the size ${wanted.size ?? "default"}`,
+		);
+	}
+	if (from !== undefined) {
+		const on = source !== undefined && "copies" in source ? source.on : undefined;
+		requireMinMemory(from, memoryOf(machine, on?.presets ?? presets, from));
+	}
+	if (wanted.diskGb !== undefined && machine.shape !== undefined) requireMaker(hosts, deploymentSizes, machine.shape);
+	return machine;
 }

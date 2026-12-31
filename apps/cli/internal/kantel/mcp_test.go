@@ -194,9 +194,10 @@ func (f *mcpFixture) handle(t *testing.T, v any, notify func(any)) any {
 }
 
 type callResult struct {
-	text       string
-	structured map[string]any
-	isError    bool
+	text string
+	// record is the JSON in the text, after what leads it.
+	record  map[string]any
+	isError bool
 }
 
 func resultOf(t *testing.T, answer any) callResult {
@@ -210,7 +211,12 @@ func resultOf(t *testing.T, answer any) callResult {
 	if content, ok := result["content"].([]any); ok && len(content) > 0 {
 		r.text, _ = content[0].(map[string]any)["text"].(string)
 	}
-	r.structured, _ = result["structuredContent"].(map[string]any)
+	if _, twice := result["structuredContent"]; twice {
+		t.Error("the answer is sent again as structured content")
+	}
+	if at := strings.Index(r.text, "{"); at >= 0 {
+		_ = json.Unmarshal([]byte(r.text[at:]), &r.record)
+	}
 	r.isError, _ = result["isError"].(bool)
 	return r
 }
@@ -296,8 +302,8 @@ func TestMCPCreatesASandboxAndRunsACommand(t *testing.T) {
 	eq(t, "no calls", len(f.fake.Calls()), 0)
 	created := resultOf(t, f.handle(t, toolCall(6, "sandbox_create", map[string]any{"type": "microvm", "labels": map[string]any{"task": "T-1"}}), nil))
 	eq(t, "isError", created.isError, false)
-	eq(t, "id", created.structured["id"], any("sbx_mcp1"))
-	eq(t, "state", created.structured["state"], any("running"))
+	eq(t, "id", created.record["id"], any("sbx_mcp1"))
+	eq(t, "state", created.record["state"], any("running"))
 	contains(t, "lead", created.text, "Sandbox sbx_mcp1 (calm-heron) is running.")
 	calls := f.fake.Calls()
 	eq(t, "path", calls[0].Method+" "+calls[0].Path, "POST /v1/sandboxes")
@@ -305,9 +311,7 @@ func TestMCPCreatesASandboxAndRunsACommand(t *testing.T) {
 	eq(t, "auth", calls[0].Auth, "Bearer ksk_agent")
 	ran := resultOf(t, f.handle(t, toolCall(7, "sandbox_exec", map[string]any{"sandboxId": "sbx_mcp1", "command": "echo hi"}), nil))
 	eq(t, "isError", ran.isError, false)
-	// Its output once: structured content would be a second copy.
 	eq(t, "text", ran.text, "The command cmd_1 exited with code 0.\nstdout:\nhi\n")
-	eq(t, "structured", len(ran.structured), 0)
 	calls = f.fake.Calls()
 	eq(t, "exec", calls[1].Path, "/v1/sandboxes/sbx_mcp1/commands")
 	eq(t, "exec body", string(calls[1].Raw), `{"command":"echo hi"}`)
@@ -355,10 +359,7 @@ func TestMCPKantelErrorsAreToolResults(t *testing.T) {
 	stopped := resultOf(t, f.handle(t, toolCall(9, "sandbox_exec", map[string]any{"sandboxId": "sbx_stopped", "command": "ls"}), nil))
 	eq(t, "isError", stopped.isError, true)
 	contains(t, "text", stopped.text, "sandbox_resume")
-	eq(t, "code", jsonAt(stopped.structured, "error", "code"), any("conflict"))
-	eq(t, "details code", jsonAt(stopped.structured, "error", "details", "code"), any("sandbox_stopped"))
-	eq(t, "details state", jsonAt(stopped.structured, "error", "details", "state"), any("stopped"))
-	eq(t, "stop reason", jsonAt(stopped.structured, "error", "details", "stopReason"), any("auto-stop"))
+	contains(t, "code, state and why", stopped.text, "conflict: The sandbox is stopped (auto-stop)")
 	starting := resultOf(t, f.handle(t, toolCall(12, "sandbox_exec", map[string]any{"sandboxId": "sbx_starting", "command": "ls"}), nil))
 	eq(t, "isError", starting.isError, true)
 	contains(t, "text", starting.text, "call the tool again in a moment")
@@ -373,7 +374,6 @@ func TestMCPNamesWhyASandboxCantBePlaced(t *testing.T) {
 	eq(t, "isError", away.isError, true)
 	contains(t, "text", away.text, "unavailable (host_unavailable): No host can run a microvm sandbox now")
 	contains(t, "hint", away.text, "Try again later")
-	eq(t, "reason", jsonAt(away.structured, "error", "reason"), any("host_unavailable"))
 	full := resultOf(t, f.handle(t, toolCall(21, "sandbox_resume", map[string]any{"sandboxId": "sbx_full"}), nil))
 	eq(t, "isError", full.isError, false)
 	contains(t, "text", full.text, "Sandbox sbx_full is error (insufficient_capacity): No host can take a microVM of size default (full)")
@@ -381,8 +381,8 @@ func TestMCPNamesWhyASandboxCantBePlaced(t *testing.T) {
 	got := resultOf(t, f.handle(t, toolCall(22, "sandbox_get", map[string]any{"sandboxId": "sbx_full"}), nil))
 	contains(t, "text", got.text, "Sandbox sbx_full is error (insufficient_capacity)")
 	contains(t, "hint", got.text, "The hosts are full now")
-	eq(t, "id", got.structured["id"], any("sbx_full"))
-	eq(t, "placement", got.structured["placementReason"], any("insufficient_capacity"))
+	eq(t, "id", got.record["id"], any("sbx_full"))
+	eq(t, "placement", got.record["placementReason"], any("insufficient_capacity"))
 }
 
 func TestASandboxWhoseHostIsAwayIsSaidToBe(t *testing.T) {
@@ -564,7 +564,7 @@ func TestMCPDetachedCommand(t *testing.T) {
 	f := newMCPFixture(t, 5*time.Millisecond)
 	started := resultOf(t, f.handle(t, toolCall(33, "sandbox_exec", map[string]any{"sandboxId": "sbx_mcp1", "command": "make", "detached": true}), nil))
 	eq(t, "isError", started.isError, false)
-	eq(t, "structured", jsonText(started.structured), `{"commandId":"cmd_long","state":"running"}`)
+	eq(t, "record", jsonText(started.record), `{"commandId":"cmd_long","state":"running"}`)
 	contains(t, "text", started.text, "command_get")
 	eq(t, "body", string(f.fake.Calls()[0].Raw), `{"command":"make","detached":true}`)
 	capped := resultOf(t, f.handle(t, toolCall(34, "sandbox_exec", map[string]any{"sandboxId": "sbx_mcp1", "command": "make", "detached": true, "timeoutMs": 1000}), nil))
@@ -637,8 +637,8 @@ func TestMCPCommandStillRunning(t *testing.T) {
 func TestMCPPagesThroughCommands(t *testing.T) {
 	f := newMCPFixture(t, 5*time.Millisecond)
 	first := resultOf(t, f.handle(t, toolCall(42, "command_list", map[string]any{"sandboxId": "sbx_many", "limit": 1}), nil))
-	eq(t, "first", jsonAt(first.structured, "items", 0, "commandId"), any("cmd_new"))
-	eq(t, "cursor", first.structured["nextCursor"], any("c2"))
+	eq(t, "first", jsonAt(first.record, "items", 0, "commandId"), any("cmd_new"))
+	eq(t, "cursor", first.record["nextCursor"], any("c2"))
 	contains(t, "text", first.text, "cursor c2")
 	second := resultOf(t, f.handle(t, toolCall(43, "command_list", map[string]any{"sandboxId": "sbx_many", "limit": 1, "cursor": "c2"}), nil))
 	eq(t, "second", second.text,
@@ -802,7 +802,7 @@ func TestKantelMCPRunsOnStdio(t *testing.T) {
 	eq(t, "answers", len(answers), 2)
 	for _, a := range answers {
 		if a["id"] == float64(2) {
-			eq(t, "created", jsonAt(a, "result", "structuredContent", "id"), any("sbx_mcp1"))
+			contains(t, "created", jsonAt(a, "result", "content", 0, "text").(string), `"id":"sbx_mcp1"`)
 		}
 	}
 	eq(t, "auth", r.Calls[0].Auth, "Bearer ksk_test")
@@ -836,7 +836,7 @@ func TestMCPUpgradesAnIsolate(t *testing.T) {
 	f := newMCPFixture(t, 5*time.Millisecond)
 	upgraded := resultOf(t, f.handle(t, toolCall(1, "sandbox_upgrade", map[string]any{"sandboxId": "sbx_mcp1", "size": "large"}), nil))
 	eq(t, "isError", upgraded.isError, false)
-	eq(t, "type", upgraded.structured["type"], any("microvm"))
+	eq(t, "type", upgraded.record["type"], any("microvm"))
 	contains(t, "text", upgraded.text, "/home/user/workspace")
 	calls := f.fake.Calls()
 	eq(t, "path", calls[0].Method+" "+calls[0].Path, "POST /v1/sandboxes/sbx_mcp1/upgrade")
@@ -945,7 +945,6 @@ func TestMCPReadsACommandsOutputFromAnOffset(t *testing.T) {
 			read := func(args map[string]any) (text, note string) {
 				args["sandboxId"], args["commandId"], args["stream"] = "sbx_mcp1", "cmd_1", "stderr"
 				answer := generic(fixture.handle(t, toolCall(1, "command_get", args), nil))
-				eq(t, "structured", jsonAt(answer, "result", "structuredContent"), nil)
 				text, _ = jsonAt(answer, "result", "content", 0, "text").(string)
 				note, _ = jsonAt(answer, "result", "content", 1, "text").(string)
 				return text, note
