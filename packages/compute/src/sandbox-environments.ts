@@ -51,7 +51,13 @@ export interface SandboxEnvironmentsOptions {
 	readonly access: Pick<SandboxAccess, "sandboxFor">;
 	readonly egress: Pick<
 		Egress,
-		"environmentsOf" | "pushEgress" | "pushSigning" | "requireEnforcing" | "requireSigningCapable" | "resolved"
+		| "environmentsOf"
+		| "pushEgress"
+		| "pushSecrets"
+		| "pushSigning"
+		| "requireEnforcing"
+		| "requireSigningCapable"
+		| "resolved"
 	>;
 	readonly emit: Events["emit"];
 	/** Puts the files and repositories a running sandbox has just been given in place. */
@@ -81,7 +87,8 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 	const { keepGoing, track } = options.work;
 	const { later, patchSandbox } = options.records;
 	const { sandboxFor } = options.access;
-	const { environmentsOf, pushEgress, pushSigning, requireEnforcing, requireSigningCapable, resolved } = options.egress;
+	const { environmentsOf, pushEgress, pushSecrets, pushSigning, requireEnforcing, requireSigningCapable, resolved } =
+		options.egress;
 	const { environmentIn } = options.environments;
 
 	/** The environments a create names, `environment` or `environments`, in order; each once. */
@@ -262,13 +269,10 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 				environmentIds: [...environmentIdsOf(done)],
 			},
 		}).catch(() => undefined);
+		pushSecrets([done]);
 		pushEgress([done]);
 		if (signingTouched) pushSigning([done]);
 		if (done.state === "running") {
-			const updateSecrets = backend.updateSecrets?.bind(backend);
-			if (updateSecrets !== undefined && done.secretsFloor !== undefined) {
-				keepGoing(updateSecrets(done.id, done.secretsFloor), "secrets-delivery");
-			}
 			keepGoing(deliverEnv(done), "env-delivery");
 			if (!gone && work.length > 0) {
 				// Its repositories as this call read them, which the caller (who may run commands) authorised.

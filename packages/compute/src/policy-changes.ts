@@ -7,7 +7,6 @@
  * Every such write goes through `changing`. A sandbox's own grants, and the environments it has, are on its record, which
  * is marked in the write that changes them; a Git signing key is told by comparing what a host has (`hasPendingSigning`).
  */
-import type { SandboxBackend } from "./backend.ts";
 import { NEVER } from "./due.ts";
 import { type EgressDelivery, liveIn, MAY_RUN_STATES } from "./egress-delivery.ts";
 import type { EgressResolver } from "./egress-resolution.ts";
@@ -16,13 +15,11 @@ import { environmentFields, environmentIdsOf, secretsVersionOf, signingVersionOf
 import { pendingWithout } from "./environment-setup.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { ComputeStore, StoredPolicyChange, StoredSandbox } from "./store.ts";
-import { inTurns, randomId } from "./util.ts";
+import { randomId } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
 /** How long a change is left to the gateway that made it, which normally takes milliseconds. One made twice is harmless. */
 const POLICY_GRACE_MS = 30_000;
-/** How many sandboxes a change is marked on at once: an account may run many. */
-const MARKS_AT_ONCE = 8;
 
 /** What a change is to: an environment, or with none the account's proxy settings. */
 type Changed = Pick<StoredPolicyChange, "accountId" | "environmentId">;
@@ -30,11 +27,11 @@ type Owe = (what?: Pick<StoredPolicyChange, "secretsVersion" | "deleted">) => St
 
 export interface PolicyChangesOptions {
 	readonly store: ComputeStore;
-	readonly backend: Pick<SandboxBackend, "updateSecrets">;
 	readonly now: () => number;
 	readonly work: Pick<GatewayWork, "keepGoing">;
 	readonly records: Pick<SandboxRecords, "later" | "patchSandbox" | "undeleted">;
-	readonly egress: Pick<EgressResolver, "environmentsOf"> & Pick<EgressDelivery, "pushEgress" | "pushSigning">;
+	readonly egress: Pick<EgressResolver, "environmentsOf"> &
+		Pick<EgressDelivery, "markEach" | "pushEgress" | "pushSecrets" | "pushSigning">;
 	/** Asks the deployment to wake at a time, for the sweep to carry out a change left behind. */
 	readonly wake: (at: number) => Promise<void>;
 }
@@ -50,16 +47,15 @@ export interface PolicyChanges {
 }
 
 export function createPolicyChanges(options: PolicyChangesOptions): PolicyChanges {
-	const { store, backend, now, wake } = options;
+	const { store, now, wake } = options;
 	const { keepGoing } = options.work;
 	const { later, patchSandbox, undeleted } = options.records;
-	const { environmentsOf, pushEgress, pushSigning } = options.egress;
+	const { environmentsOf, markEach, pushEgress, pushSecrets, pushSigning } = options.egress;
 
 	/** Whether a change is for a sandbox: a deleted environment is taken off every one, and the rest matter to a live one. */
 	const isFor = (change: StoredPolicyChange, sandbox: StoredSandbox): boolean =>
-		(change.left?.includes(sandbox.id) ?? true) &&
 		(change.environmentId === undefined || environmentIdsOf(sandbox).includes(change.environmentId)) &&
-		(change.deleted !== undefined || MAY_RUN_STATES.has(sandbox.state));
+		(change.deleted === undefined ? MAY_RUN_STATES.has(sandbox.state) : sandbox.state !== "deleted");
 
 	/**
 	 * Marks a sandbox with a change: its `egressRevision` moves on, so its boot reconciles, or the sweep sends to it until
@@ -104,29 +100,25 @@ export function createPolicyChanges(options: PolicyChangesOptions): PolicyChange
 	 */
 	async function carryOut(change: StoredPolicyChange): Promise<void> {
 		const { accountId, deleted } = change;
-		const listed = await (deleted === undefined ? liveIn(store, accountId) : undeleted({ accountId }));
-		const sandboxes = listed.filter((sandbox) => isFor(change, sandbox));
+		// Those left of an earlier attempt are read alone, and may no longer need it.
+		const listed = await (change.left !== undefined
+			? store.sandboxes.list(undefined, { id: change.left })
+			: deleted === undefined
+				? liveIn(store, accountId)
+				: undeleted({ accountId }));
 		const left: string[] = [];
 		let failure: unknown;
-		const marked = (
-			await inTurns(sandboxes, MARKS_AT_ONCE, (sandbox) =>
+		const marked = await markEach(
+			listed.filter((sandbox) => isFor(change, sandbox)),
+			(sandbox) =>
 				mark(change, sandbox).catch((error: unknown) => {
 					left.push(sandbox.id);
 					failure = error;
 					return undefined;
 				}),
-			)
-		).filter((sandbox): sandbox is StoredSandbox => sandbox !== undefined);
-		const running = marked.filter((sandbox) => sandbox.state === "running");
-		const updateSecrets = backend.updateSecrets?.bind(backend);
-		if (change.secretsVersion !== undefined && updateSecrets !== undefined) {
-			for (const { id, secretsFloor } of running) {
-				if (secretsFloor !== undefined) keepGoing(updateSecrets(id, secretsFloor), "secrets-delivery");
-			}
-		}
-		if (change.deleted?.signingVersion !== undefined) {
-			pushSigning(marked);
-		}
+		);
+		if (change.secretsVersion !== undefined) pushSecrets(marked);
+		if (deleted?.signingVersion !== undefined) pushSigning(marked);
 		pushEgress(marked);
 		if (left.length > 0) {
 			await store.policyChanges.update(change.id, (current) => ({ ...current, left }));
