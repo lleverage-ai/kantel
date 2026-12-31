@@ -251,6 +251,8 @@ type ForkParams struct {
 	// Admission is the fork's own, as CreateParams.Admission.
 	Admission string  `json:"admission,omitempty"`
 	Egress    *Egress `json:"egress,omitempty"`
+	// Revision orders the fork, as Egress.Revision does, and the egress it has of its source where it names none.
+	Revision int64 `json:"revision,omitempty"`
 	// SnapshotID names the snapshot a running source's fork takes (kept as an automatic snapshot of the source).
 	SnapshotID string `json:"snapshotId,omitempty"`
 	// Env is the fork's own environment (its own protected placeholders); absent, it has its source's.

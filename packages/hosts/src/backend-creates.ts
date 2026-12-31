@@ -480,6 +480,7 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 						newId: target.sandboxId,
 						...(target.attempt === undefined ? {} : { attempt: target.attempt }),
 						...egressOf(target.egress),
+						...(target.egressRevision === undefined ? {} : { revision: target.egressRevision }),
 						...(!microvmFork
 							? {}
 							: {

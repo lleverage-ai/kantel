@@ -103,7 +103,7 @@ export interface CreatesOptions extends Omit<CreatePlansOptions, "access" | "egr
 	readonly store: ComputeStore;
 	readonly backend: SandboxBackend;
 	readonly work: Pick<GatewayWork, "keepGoing" | "track">;
-	readonly records: Pick<SandboxRecords, "later" | "mustGetSandbox" | "patchSandbox">;
+	readonly records: Pick<SandboxRecords, "mustGetSandbox" | "patchSandbox">;
 	readonly claims: Pick<SandboxClaims, "keep">;
 	readonly access: Pick<SandboxAccess, "mayUse" | "sandboxFor" | "settledFor">;
 	readonly snapshotBytes: CreatePlansOptions["snapshotBytes"] & Pick<SnapshotBytes, "adopt" | "deletedMeanwhile">;
@@ -146,7 +146,7 @@ type BootEgress = Awaited<ReturnType<Egress["bootEgressFor"]>>;
 export function createCreates(options: CreatesOptions): Creates {
 	const { store, backend, now, claims, mounts, once, saying, insertWithinCapacity, sandboxView } = options;
 	const { keepGoing, track } = options.work;
-	const { later, mustGetSandbox, patchSandbox } = options.records;
+	const { mustGetSandbox, patchSandbox } = options.records;
 	const { mayUse, sandboxFor } = options.access;
 	const { adopt, deletedMeanwhile } = options.snapshotBytes;
 	const { bindStickyDisks, stickySpecOf } = options.stickyDisks;
@@ -390,8 +390,7 @@ export function createCreates(options: CreatesOptions): Creates {
 		const { account, body, count, machine, resources, snapshot, source, type } = plan;
 		const sameType = type === source.type;
 		// One for them all, as their egress is read once for them all.
-		// Past its source's, which a fork without an egress of its own is numbered by on its host.
-		const egressRevision = later(source.egressRevision);
+		const egressRevision = now();
 		return Array.from({ length: count }, (_, index): StoredSandbox => {
 			// Fresh placeholders: the parent's may be on the copied disk, and they stand for nothing in the fork.
 			const placeholders: { [name: string]: string } = {};

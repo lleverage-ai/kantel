@@ -175,6 +175,8 @@ export interface Placing {
 			/** The caller's attempt at making it, as a create's (`CreateSandboxInput.attempt`). */
 			readonly attempt?: number;
 			readonly egress?: HostEgress;
+			/** Orders it as its egress's revision does, and the egress its host gives it of its source's where it names none. */
+			readonly revision?: number;
 			readonly gitSigning?: HostGitSigning;
 			readonly clearGitSigning?: boolean;
 			readonly signingVersion?: number;
@@ -829,6 +831,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 						admission: placement.admission,
 						snapshotId: shortId("snap"),
 						...(input.egress === undefined ? {} : { egress: input.egress }),
+						...(input.revision === undefined ? {} : { revision: input.revision }),
 						...(source.tier !== "microvm"
 							? {}
 							: {

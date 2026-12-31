@@ -129,11 +129,12 @@ func (f *lifecycleTier) Stop(_ context.Context, p proto.StopParams) (proto.Snaps
 	return proto.SnapshotInfo{}, nil
 }
 
-// Resume is as both tiers have it: nothing at all when it runs; otherwise it boots, with the egress given, if any.
+// Resume is as both tiers have it: nothing at all when it runs, unless it is reset; otherwise it boots, with the egress
+// given, if any.
 func (f *lifecycleTier) Resume(_ context.Context, p proto.ResumeParams, _ bool) (proto.SandboxInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !f.running[p.SandboxID] {
+	if !f.running[p.SandboxID] || p.Reset {
 		if p.Egress != nil {
 			f.egress[p.SandboxID] = p.Egress
 		}
@@ -590,6 +591,7 @@ func TestNoOpStartLeavesTheCA(t *testing.T) {
 		}
 	}
 	// Stopped, a start boots it with the egress it carries, and that egress's CA.
+	other.Revision = 40
 	if err := call(t, h, proto.MethodStop, proto.StopParams{SandboxID: "sbx_1"}); err != nil {
 		t.Fatal(err)
 	}
@@ -600,7 +602,7 @@ func TestNoOpStartLeavesTheCA(t *testing.T) {
 	if err != nil || now.CertPEM() == ca.CertPEM() || !now.Covers("uploads.github.com") {
 		t.Fatalf("a real start didn't get its egress's CA: %v", err)
 	}
-	if held, _ := tier.EgressOf("sbx_1"); held == nil || held.Revision != 20 || !strings.Contains(held.CACert, now.CertPEM()) {
+	if held, _ := tier.EgressOf("sbx_1"); held == nil || held.Revision != 40 || !strings.Contains(held.CACert, now.CertPEM()) {
 		t.Fatalf("a real start didn't take its egress: %+v", held)
 	}
 }
@@ -829,6 +831,73 @@ func TestAStopOfAnEarlierRunIsRefused(t *testing.T) {
 		}
 		if err := stop(h, 0); err != nil || running() {
 			t.Fatalf("a stop from an older control plane: %v, running %v", err, running())
+		}
+	}
+}
+
+// A sandbox the host still runs when its boot comes is past the stops from before that boot too: one that is reset, which
+// takes the egress it is sent, as it is booted, and one left as it is, which keeps its own.
+func TestAStopFromBeforeABootOfARunningSandboxIsRefused(t *testing.T) {
+	deny := func(rev int64, host string) *proto.Egress {
+		return &proto.Egress{Mode: "proxy", Revision: rev, Grants: []proto.Grant{{Action: "deny", Host: host, Rule: "deny " + host}}}
+	}
+	for _, c := range []struct {
+		name         string
+		had, sent    *proto.Egress
+		reset        bool
+		wantRevision int64
+	}{
+		{"reset, no egress", nil, nil, true, 0},
+		{"reset, an egress", deny(10, "old.example"), deny(20, "new.example"), true, 20},
+		{"reset, its egress gone", deny(10, "old.example"), nil, true, 0},
+		{"left as it is", deny(10, "old.example"), deny(20, "new.example"), false, 10},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tier := newLifecycleTier()
+			h := newLifecycleHost(t, tier)
+			if err := call(t, h, proto.MethodCreate, proto.CreateParams{SandboxID: "sbx_1", Egress: c.had, Revision: 10}); err != nil {
+				t.Fatal(err)
+			}
+			if err := call(t, h, proto.MethodStart, proto.ResumeParams{SandboxID: "sbx_1", Egress: c.sent, Revision: 20, Reset: c.reset}); err != nil {
+				t.Fatal(err)
+			}
+			if e, _ := tier.EgressOf("sbx_1"); (e == nil) != (c.wantRevision == 0) || e != nil && e.Revision != c.wantRevision {
+				t.Fatalf("its egress: %+v", e)
+			}
+			restarted := newLifecycleHost(t, tier)
+			restarted.cfg = h.cfg
+			var perr *proto.Error
+			if err := call(t, restarted, proto.MethodStop, proto.StopParams{SandboxID: "sbx_1", Revision: 10}); !errors.As(err, &perr) || perr.Code != proto.ErrConflict {
+				t.Fatalf("a stop from before the boot: %v", err)
+			}
+			if err := call(t, restarted, proto.MethodStop, proto.StopParams{SandboxID: "sbx_1", Revision: 20}); err != nil {
+				t.Fatalf("its own stop: %v", err)
+			}
+		})
+	}
+}
+
+// A fork is numbered as it was asked for, whatever its source has moved on to since: its own stop is taken, and one from
+// before its next boot isn't.
+func TestAForkIsNumberedApartFromItsSource(t *testing.T) {
+	tier := newLifecycleTier()
+	h := newLifecycleHost(t, tier)
+	source := &proto.Egress{Mode: "proxy", Revision: 50, Grants: []proto.Grant{{Action: "deny", Host: "a.example", Rule: "deny a.example"}}}
+	for _, step := range []struct {
+		method  string
+		params  any
+		refused bool
+	}{
+		{proto.MethodCreate, proto.CreateParams{SandboxID: "sbx_p"}, false},
+		{proto.MethodEgress, proto.ResumeParams{SandboxID: "sbx_p", Egress: source, Revision: 50}, false},
+		{proto.MethodFork, proto.ForkParams{SandboxID: "sbx_p", NewID: "sbx_2", Revision: 30}, false},
+		{proto.MethodStop, proto.StopParams{SandboxID: "sbx_2", Revision: 30}, false},
+		{proto.MethodStart, proto.ResumeParams{SandboxID: "sbx_2", Revision: 40}, false},
+		{proto.MethodStop, proto.StopParams{SandboxID: "sbx_2", Revision: 30}, true},
+		{proto.MethodStop, proto.StopParams{SandboxID: "sbx_2", Revision: 40}, false},
+	} {
+		if err := call(t, h, step.method, step.params); (err != nil) != step.refused {
+			t.Fatalf("%s %+v: %v", step.method, step.params, err)
 		}
 	}
 }

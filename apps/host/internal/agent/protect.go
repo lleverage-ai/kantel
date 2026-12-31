@@ -258,6 +258,14 @@ func createRevisionOf(p proto.CreateParams) int64 {
 	return p.Revision
 }
 
+// forkRevisionOf is revisionOf for a fork.
+func forkRevisionOf(p proto.ForkParams) int64 {
+	if p.Revision == 0 && p.Egress != nil {
+		return p.Egress.Revision
+	}
+	return p.Revision
+}
+
 // floorDir holds each sandbox's revision floor: a file per sandbox holding the latest egress revision the host has
 // taken for it. It outlives a null egress, which leaves nothing in meta.json to order by, and a host restart. As every
 // boot takes a revision of its own, it also tells a stop of an earlier run (proto.StopParams.Revision).

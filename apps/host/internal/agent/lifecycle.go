@@ -130,10 +130,14 @@ func (h *Host) bootEgress(t Tier, name string, p proto.ResumeParams) (proto.Resu
 	// A boot with a revision states the sandbox's egress, none being the host's default; one without an egress
 	// and without a revision keeps the egress it has, CA certificate included.
 	states := p.Egress != nil || revision > 0
-	if info, err := t.Get(p.SandboxID); err == nil && info.State == proto.StateRunning {
-		// Running already, the tier changes nothing, so neither does the host: not its CA, nor what it holds. A reset
-		// (a recovery, or a guest that doesn't answer) boots it again with the egress it has.
+	if info, err := t.Get(p.SandboxID); err == nil && info.State == proto.StateRunning && !p.Reset {
+		// Running already, the tier changes nothing, so neither does the host: not its CA, nor what it holds. One whose
+		// guest doesn't answer is booted again with the egress it has. Either way the boot is taken, so a stop from before
+		// it is refused.
 		states = false
+		if err := h.raiseFloor(p.SandboxID, revision); err != nil {
+			return p, err
+		}
 	}
 	if states {
 		ok, err := h.orderEgress(t, p.SandboxID, revision)
@@ -224,11 +228,11 @@ func (h *Host) forkSandbox(ctx context.Context, p proto.ForkParams) (any, error)
 		if p.Egress, err = h.inheritedEgress(t, p.SandboxID); err != nil {
 			return nil, err
 		}
+		// Numbered as the fork is, not as its source: that may have moved on since the fork was asked for.
+		p.Egress = withRevision(p.Egress, p.Revision)
 	}
-	if p.Egress != nil {
-		if err := h.orderNew(t, p.NewID, p.Egress.Revision); err != nil {
-			return nil, err
-		}
+	if err := h.orderNew(t, p.NewID, forkRevisionOf(p)); err != nil {
+		return nil, err
 	}
 	h.requireProtected(p.NewID, p.Egress)
 	h.requireSigningVersion(p.NewID, p.GitSigning, p.SigningVersion)
