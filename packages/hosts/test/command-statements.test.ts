@@ -19,6 +19,7 @@ function counting(inner: SqlDriver) {
 	const statements: string[] = [];
 	let inFlight = 0;
 	let rounds = 0;
+	let before: ((sql: string) => Promise<void>) | undefined;
 	const begin = (sql: string) => {
 		statements.push(sql.replace(/\s+/g, " ").trim());
 		if (inFlight === 0) rounds++;
@@ -31,7 +32,8 @@ function counting(inner: SqlDriver) {
 		dialect: inner.dialect,
 		query<Row extends SqlRow = SqlRow>(sql: string, params?: readonly SqlValue[]) {
 			begin(sql);
-			return inner.query<Row>(sql, params).finally(end);
+			const held = before?.(sql) ?? Promise.resolve();
+			return held.then(() => inner.query<Row>(sql, params)).finally(end);
 		},
 		batch(batch) {
 			begin(batch.map((statement) => statement.sql).join("; "));
@@ -44,6 +46,10 @@ function counting(inner: SqlDriver) {
 	};
 	return {
 		driver,
+		/** Awaited before each query: what another gateway does meanwhile. */
+		hold(what: ((sql: string) => Promise<void>) | undefined) {
+			before = what;
+		},
 		reset() {
 			statements.length = 0;
 			rounds = 0;
@@ -108,12 +114,12 @@ async function setup() {
 	const agent = client((await root.createApiKey({ name: "agent", scopes: ["sandboxes:write", "exec"] })).secret);
 	const sandbox = await agent.createSandbox({ type: "microvm", wait: true });
 	await agent.runCommand(sandbox.id, { command: "echo warm" });
-	return { sql, host, backend, api, agent, sandbox };
+	return { sql, host, backend, api, agent, sandbox, elsewhere: createSqlComputeStore(database.driver) };
 }
 
 describe("a command on a gateway with shared state", () => {
-	// 12 statements in 11 rounds before dropping redundant pre-exec/pre-end command reads and duplicate placement lookups.
-	it("answers a short foreground command in 9 statements and 8 rounds", async () => {
+	// 12 statements in 11 rounds before dropping the command's read before its end and the second placement lookup.
+	it("answers a short foreground command in 10 statements and 9 rounds", async () => {
 		const { sql, agent, sandbox } = await setup();
 		sql.reset();
 		const result = await agent.runCommand(sandbox.id, { command: "echo hi" });
@@ -121,8 +127,8 @@ describe("a command on a gateway with shared state", () => {
 		const statements = sql.statements;
 		const rounds = sql.rounds;
 		const trace = statements.map((statement, index) => `${index + 1}. ${statement.slice(0, 140)}`).join("\n");
-		expect(statements.length, trace).toBeLessThanOrEqual(9);
-		expect(rounds, trace).toBeLessThanOrEqual(8);
+		expect(statements.length, trace).toBeLessThanOrEqual(10);
+		expect(rounds, trace).toBeLessThanOrEqual(9);
 		// Placement is looked up once (for `exec-control` + `sandbox.exec`), not twice.
 		expect(
 			statements.filter((statement) => statement.includes("FROM compute_placements WHERE sandbox_id")),
@@ -140,8 +146,8 @@ describe("a command on a gateway with shared state", () => {
 		const statements = sql.statements;
 		const rounds = sql.rounds;
 		const trace = statements.map((statement, index) => `${index + 1}. ${statement.slice(0, 140)}`).join("\n");
-		expect(statements.length, trace).toBeLessThanOrEqual(9);
-		expect(rounds, trace).toBeLessThanOrEqual(8);
+		expect(statements.length, trace).toBeLessThanOrEqual(10);
+		expect(rounds, trace).toBeLessThanOrEqual(9);
 
 		// `commandResult`, `commandOutput`, and `killCommand` each look up placement once (was 3 times).
 		for (const call of [
@@ -160,6 +166,27 @@ describe("a command on a gateway with shared state", () => {
 			);
 			expect(placementReads).toHaveLength(1);
 		}
+	});
+
+	it("sends no command another gateway killed during the checks before it is sent", async () => {
+		const { sql, host, agent, sandbox, elsewhere } = await setup();
+		let recorded = false;
+		let killed = 0;
+		sql.hold(async (statement) => {
+			if (statement.startsWith("INSERT")) recorded = true;
+			// The first read once its record is stored: of those checks.
+			else if (recorded && killed === 0) {
+				killed++;
+				for (const { id } of await elsewhere.commands.list({ sandboxId: sandbox.id, state: "running" }))
+					await elsewhere.commands.update(id, (latest) => ({ ...latest, state: "killed", exitCode: 137 }));
+			}
+		});
+		const result = await agent.runCommand(sandbox.id, { command: "echo never" });
+		sql.hold(undefined);
+		expect(killed).toBe(1);
+		expect(result.state).toBe("killed");
+		const sent = host.calls.filter((call) => (call.params as { command?: string }).command === "echo never");
+		expect(sent).toEqual([]);
 	});
 
 	it("preserves a kill that lands while a foreground command runs, without re-reading before endable", async () => {
