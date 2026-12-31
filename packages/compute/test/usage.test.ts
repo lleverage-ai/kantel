@@ -182,7 +182,7 @@ function hostless(clock: () => number) {
 	return { backend, reads };
 }
 
-function setup(backend: SandboxBackend, clock: () => number, store?: ComputeStore) {
+function setup(backend: SandboxBackend, clock: () => number, store?: ComputeStore, collector?: typeof fetch) {
 	const api = createComputeApi({
 		backend,
 		now: clock,
@@ -191,7 +191,7 @@ function setup(backend: SandboxBackend, clock: () => number, store?: ComputeStor
 			const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
 			return token === undefined ? undefined : PEOPLE[token];
 		},
-		fetch: async () => new Response(null, { status: 204 }),
+		fetch: collector ?? (async () => new Response(null, { status: 204 })),
 	});
 	opened.push(api);
 	const client = (token: string) =>
@@ -1302,6 +1302,24 @@ describe("numbered usage ticks sent again after a reconnect", () => {
 			);
 		}
 		expect((await tom.getSandboxUsage(box.id)).series.points).toHaveLength(5);
+	});
+
+	it("are sent to a collector once each by exports that overlap", async () => {
+		let clock = T0;
+		const sent: string[] = [];
+		const collector: typeof fetch = async (_, init) => {
+			sent.push(...[...String(init?.body).matchAll(/"timeUnixNano":"(\d+)","asInt"/g)].map(([, at]) => at ?? ""));
+			return new Response("{}", { status: 200 });
+		};
+		const { api, tom } = setup(hostless(() => clock).backend, () => clock, createMemoryStore(), collector);
+		const box = await tom.createSandbox({ wait: true });
+		await tom.putTelemetry({ endpoint: "https://collector.example", signals: ["metrics"] });
+		for (let seq = 1; seq <= 3; seq += 1) {
+			clock = T0 + seq * USAGE_INTERVAL_MS;
+			await api.service.recordUsage(STUB_HOST_ID, numbered(box.id, seq));
+		}
+		await Promise.all([api.exporter.flush(), api.exporter.flush()]);
+		expect(sent).toEqual([1, 2, 3].map((seq) => `${T0 + seq * USAGE_INTERVAL_MS}000000`));
 	});
 
 	it("from an older host, unnumbered, are taken as before: a repeat by its time only", async () => {
