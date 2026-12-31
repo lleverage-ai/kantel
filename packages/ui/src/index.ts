@@ -156,6 +156,7 @@ export {
 	TextField,
 } from "./primitives/controls.tsx";
 export { Dialog, type DialogProps } from "./primitives/dialog.tsx";
+export { ErrorBoundary } from "./primitives/error-boundary.tsx";
 export { type FileTypeKind, fileTypeIcon, fileTypeKind, fileTypeLabel } from "./primitives/file-icons.ts";
 export {
 	describedBy,
@@ -170,6 +171,7 @@ export {
 export { clockTime, compactAge, duration, timeLeft } from "./primitives/format.ts";
 export * from "./primitives/icons.tsx";
 export { ListRow, type ListRowProps } from "./primitives/list-row.tsx";
+export { gotNoAnswer } from "./primitives/load.ts";
 export * from "./primitives/lucide.tsx";
 export { Menu, type MenuChoice, type MenuEntry, type MenuProps } from "./primitives/menu.tsx";
 export { CommandBlock, OneTimeSecret, type OneTimeSecretProps } from "./primitives/one-time-secret.tsx";

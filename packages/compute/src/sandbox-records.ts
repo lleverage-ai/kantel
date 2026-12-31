@@ -89,6 +89,9 @@ export interface SandboxRecords {
 	withState(sandbox: StoredSandbox, state: SandboxState, extra?: Partial<StoredSandbox>): StoredSandbox;
 	/** What a record says once the memory its commands ran in is let go, `why` being what each killed so says. */
 	droppedMemory(sandbox: StoredSandbox, why: string): Pick<StoredSandbox, "memoryDropped">;
+	requireCapacity(accountId: string, adding: number): Promise<void>;
+	/** Stores new sandboxes, all or none of them, refusing with `exhausted` past what the account may run. */
+	insertWithinCapacity(sandboxes: readonly StoredSandbox[], accountId: string): Promise<void>;
 }
 
 export function createSandboxRecords({ store, now, activeLimit }: SandboxRecordsOptions): SandboxRecords {
@@ -218,5 +221,30 @@ export function createSandboxRecords({ store, now, activeLimit }: SandboxRecords
 		memoryDropped: { at: now(), generation: (sandbox.memoryDropped?.generation ?? 0) + 1, why },
 	});
 
-	return { undeleted, later, mustGetSandbox, transition, patchSandbox, withState, droppedMemory };
+	/**
+	 * Refuses what would take more places than its account has left, before anything is done for it. The count may be old
+	 * by the time a place is taken, so what holds the limit is the write that takes it (`transition`, `insertWithinCapacity`).
+	 */
+	async function requireCapacity(accountId: string, adding: number): Promise<void> {
+		if (activeLimit === undefined) return;
+		const active = await store.countActiveSandboxes(accountId);
+		if (active + adding > activeLimit) throw noPlaceLeft(activeLimit);
+	}
+
+	async function insertWithinCapacity(sandboxes: readonly StoredSandbox[], accountId: string): Promise<void> {
+		if (!(await store.insertSandboxesWithinLimit(sandboxes, accountId, activeLimit)))
+			throw noPlaceLeft(activeLimit ?? 0);
+	}
+
+	return {
+		undeleted,
+		later,
+		mustGetSandbox,
+		transition,
+		patchSandbox,
+		withState,
+		droppedMemory,
+		requireCapacity,
+		insertWithinCapacity,
+	};
 }

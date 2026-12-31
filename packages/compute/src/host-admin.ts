@@ -12,7 +12,7 @@ import { evacuationProgress } from "./evacuations.ts";
 import type { Events } from "./events.ts";
 import { type HostRegistry, isUpdating } from "./host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
-import { type PoolService, poolOwnerOf } from "./pools.ts";
+import { type PoolRecords, poolOwnerOf } from "./pools.ts";
 import { LISTED_STATES, type SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import {
@@ -132,7 +132,7 @@ export interface HostAdminOptions {
 	readonly work: Pick<GatewayWork, "keepGoing">;
 	readonly records: Pick<SandboxRecords, "withState">;
 	readonly hosts: HostRegistry;
-	readonly pools: PoolService;
+	readonly pools: Pick<PoolRecords, "poolIn">;
 	readonly templates: Pick<TemplateService, "markDirty">;
 	readonly diskHolders: DiskHolders;
 	readonly snapshotBytes: Pick<SnapshotBytes, "keepEverySnapshotsCopies" | "savedRefsOn">;

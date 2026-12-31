@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useLoad } from "../primitives/load.ts";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
 import { ComputeConsole, type ComputePage, computePath } from "./compute-console.tsx";
-import type { HostingMode } from "./compute-model.ts";
+import type { ComputeSource, HostingMode } from "./compute-model.ts";
 import { type ComputeFixtureOptions, createComputeFixtures, FIXTURE_NOW } from "./fixtures.ts";
 
 export default { title: "Compute/Console" } satisfies StoryDefault;
@@ -16,6 +16,8 @@ function Scenario({
 	options,
 	narrow,
 	sandboxId,
+	at,
+	change,
 }: {
 	page?: ComputePage;
 	hosting?: HostingMode;
@@ -24,17 +26,25 @@ function Scenario({
 	/** The phone layout; by default it follows the story's width, as the console's does (max-width: 640px). */
 	narrow?: boolean;
 	sandboxId?: string;
+	/** The address, where no page has it. */
+	at?: string;
+	/** Changes the source before the console has it. */
+	change?: (source: ComputeSource) => ComputeSource;
 }) {
+	const first = at ?? computePath(page, "/compute", sandboxId);
 	const [fits] = useState(() => window.matchMedia("(max-width: 640px)").matches);
-	const [source] = useState(() => createComputeFixtures({ hosting, ...options }));
-	const [path, setPath] = useState(() => computePath(page, "/compute", sandboxId));
+	const [source] = useState(() => {
+		const made = createComputeFixtures({ hosting, ...options });
+		return change === undefined ? made : change(made);
+	});
+	const [path, setPath] = useState(first);
 	// Back and Forward go between the story's pages, whose addresses are its own: the window's stays the workbench's.
 	useEffect(() => {
-		history.replaceState({ path: computePath(page, "/compute", sandboxId) }, "");
+		history.replaceState({ path: first }, "");
 		const onPop = ({ state }: PopStateEvent) => state?.path !== undefined && setPath(state.path);
 		window.addEventListener("popstate", onPop);
 		return () => window.removeEventListener("popstate", onPop);
-	}, [page, sandboxId]);
+	}, [first]);
 	const navigate = useCallback((next: string, options?: { readonly replace?: boolean }) => {
 		if (options?.replace === true) history.replaceState({ path: next }, "");
 		else history.pushState({ path: next }, "");
@@ -124,6 +134,18 @@ export const Empty: Story = () => <Scenario options={{ empty: true }} />;
 /** The first read still on its way. */
 export const Loading: Story = () => <Scenario options={{ hang: true }} />;
 export const Failed: Story = () => <Scenario options={{ fail: true }} />;
+/** An address with no page. */
+export const NotFound: Story = () => <Scenario at="/compute/nowhere" />;
+
+/** A page that throws as it's drawn, over a record it can't show, the first two times it is read. */
+const brokenTwice = (source: ComputeSource): ComputeSource => {
+	let reads = 0;
+	const list: ComputeSource["sandboxes"]["list"] = async (...asked) =>
+		reads++ < 2 ? [undefined as never] : source.sandboxes.list(...asked);
+	return { ...source, sandboxes: { ...source.sandboxes, list } };
+};
+export const PageStopped: Story = () => <Scenario change={brokenTwice} />;
+
 /** A phone: the top bar, the page and the five pages along the bottom. */
 export const Mobile: Story = () => <Scenario narrow />;
 Mobile.meta = { width: 390 };

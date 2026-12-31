@@ -7,7 +7,7 @@ import type { BackendHost } from "../src/backend.ts";
 import { type CreateBody, createCreatePlans } from "../src/create-plan.ts";
 import { resolveEnvironments } from "../src/environment-resolution.ts";
 import { createHostRegistry } from "../src/host-registry.ts";
-import { createPoolService } from "../src/pools.ts";
+import { createPoolRecords } from "../src/pools.ts";
 import {
 	createMemoryStore,
 	type StoredAccount,
@@ -78,8 +78,7 @@ async function plans(
 	const types = [...new Set(all.flatMap((host) => host.tiers))];
 	const backend = { ...createStubBackend(), capabilities: async () => ({ ...base, types, hosts: all }) };
 	const now = () => NOW;
-	const once = <T>(_principal: Principal, _operation: string, _input: unknown, work: () => Promise<T>) => work();
-	const pools = createPoolService({ store, now, hosts: async () => [], requireAccountHosts: () => {}, once });
+	const pools = createPoolRecords({ store, now });
 	const registry = createHostRegistry({
 		store,
 		backend,

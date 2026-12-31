@@ -12,8 +12,9 @@ import {
 	useState,
 } from "react";
 import { KantelLockup, KantelMark } from "../brand/kantel.tsx";
-import { Button } from "../primitives/button.tsx";
+import { Button, buttonClass, buttonLabelClass } from "../primitives/button.tsx";
 import { CopyButton } from "../primitives/controls.tsx";
+import { ErrorBoundary } from "../primitives/error-boundary.tsx";
 import { AlertIcon } from "../primitives/icons.tsx";
 import { useLoad, useReloadOn } from "../primitives/load.ts";
 import {
@@ -30,6 +31,7 @@ import {
 import { Sidebar, SidebarBrand, SidebarItem, SidebarSection } from "../primitives/sidebar.tsx";
 import { Skeleton, skeletonClass } from "../primitives/spinner.tsx";
 import { isChunkLoadError, reloadForNewBuild } from "../primitives/stale-build.ts";
+import { EmptyState } from "../primitives/surface.tsx";
 import { TabBar } from "../primitives/tab-bar.tsx";
 import { AccountSwitcher, CreateOrganisationDialog, JoinOrganisationDialog } from "./account-switcher.tsx";
 import {
@@ -125,10 +127,20 @@ export type ComputeRoute = {
 	readonly templateId?: string;
 };
 
+/** The parts of a path under the base, decoded; undefined for one that can't be (`/sandboxes/%`). */
+function pathParts(path: string): string[] | undefined {
+	try {
+		return path.split("/").filter(Boolean).map(decodeURIComponent);
+	} catch {
+		return undefined;
+	}
+}
+
 /** The route for `pathname`, or undefined when it isn't under `base` or names no page. `base` itself is Sandboxes. */
 export function parseComputePath(pathname: string, base = "/compute"): ComputeRoute | undefined {
 	if (pathname !== base && !pathname.startsWith(`${base}/`)) return undefined;
-	const parts = pathname.slice(base.length).split("/").filter(Boolean);
+	const parts = pathParts(pathname.slice(base.length));
+	if (parts === undefined) return undefined;
 	const [first, second, third] = parts;
 	if (first === undefined) return { page: "sandboxes" };
 	// The Egress proxy page's address before Egress was one page: a link to it still opens Egress.
@@ -138,14 +150,14 @@ export function parseComputePath(pathname: string, base = "/compute"): ComputeRo
 	// A sandbox's page, and its tab or screen: /sandboxes/<id>/<view>.
 	if (page === "sandboxes" && second !== undefined && parts.length <= 3) {
 		if (third !== undefined && !(SANDBOX_VIEWS as readonly string[]).includes(third)) return undefined;
-		return { page, sandboxId: decodeURIComponent(second), sandboxView: (third ?? "overview") as SandboxView };
+		return { page, sandboxId: second, sandboxView: (third ?? "overview") as SandboxView };
 	}
 	if (parts.length > 2) return undefined;
-	if (page === "snapshots" && second !== undefined) return { page, sandboxId: decodeURIComponent(second) };
-	if (page === "environments" && second !== undefined) return { page, environmentId: decodeURIComponent(second) };
-	if (page === "templates" && second !== undefined) return { page, templateId: decodeURIComponent(second) };
+	if (page === "snapshots" && second !== undefined) return { page, sandboxId: second };
+	if (page === "environments" && second !== undefined) return { page, environmentId: second };
+	if (page === "templates" && second !== undefined) return { page, templateId: second };
 	// Egress is the account's, or one sandbox's.
-	if (page === "egress" && second !== undefined) return { page, sandboxId: decodeURIComponent(second) };
+	if (page === "egress" && second !== undefined) return { page, sandboxId: second };
 	return parts.length === 1 ? { page } : undefined;
 }
 
@@ -518,7 +530,9 @@ export function ComputeConsole({
 		[base],
 	);
 
-	const route = parseComputePath(pathname, base) ?? { page: "sandboxes" as const };
+	const found = parseComputePath(pathname, base);
+	const notFound = found === undefined;
+	const route = found ?? { page: "sandboxes" as const };
 	const me = viewer.state.status === "ready" ? viewer.state.value : undefined;
 	// A super-admin manages the deployment's hosts; anyone else, where the deployment allows it, their account's own.
 	const superAdmin = me?.superAdmin === true;
@@ -586,12 +600,15 @@ export function ComputeConsole({
 		readonly page: ComputePage;
 		readonly route: ComputeRoute;
 		readonly search: string;
+		/** Its address, which a failure to draw it goes with. */
+		readonly at: string;
 		readonly mod: ChunkModules[ComputeChunkKey];
 		/** The account it was shown in: one switched away from on the way out is still that page's. */
 		readonly account: ComputeAccount | undefined;
 	}>(undefined);
+	const at = `${account?.id}${pathname}${search}`;
 	if (targetModule !== undefined) {
-		lastShownRef.current = { key: targetKey, page, route, search, mod: targetModule, account };
+		lastShownRef.current = { key: targetKey, page, route, search, at, mod: targetModule, account };
 	}
 
 	const chunkFailed = chunkError?.key === targetKey && targetModule === undefined ? chunkError.error : undefined;
@@ -656,7 +673,7 @@ export function ComputeConsole({
 
 	const shownPage =
 		targetModule !== undefined
-			? { key: targetKey, page, route, search, mod: targetModule, account }
+			? { key: targetKey, page, route, search, at, mod: targetModule, account }
 			: chunkFailed === undefined
 				? lastShownRef.current
 				: undefined;
@@ -668,7 +685,9 @@ export function ComputeConsole({
 	const onName = useCallback((id: string, name: string) => setNamed({ id, name }), []);
 	const shownRoute: ComputeRoute =
 		shownPage === undefined ? { ...route, page } : { ...shownPage.route, page: shownPage.page };
-	const title = routeTitle(shownRoute, named?.id === subjectOf(shownRoute) ? named?.name : undefined);
+	const title = notFound
+		? "Page not found"
+		: routeTitle(shownRoute, named?.id === subjectOf(shownRoute) ? named?.name : undefined);
 	useEffect(() => {
 		const was = document.title;
 		document.title = `${title} – Kantel`;
@@ -680,7 +699,7 @@ export function ComputeConsole({
 	// Following a link in the app loads no page, so nothing tells a screen reader that this one changed: focus goes to
 	// the page, which says its name. Not to the first page, nor between one sandbox's tabs, whose link keeps it.
 	const mainRef = useRef<HTMLElement>(null);
-	const shownPlace = `${shownRoute.page}/${subjectOf(shownRoute) ?? ""}`;
+	const shownPlace = notFound ? "" : `${shownRoute.page}/${subjectOf(shownRoute) ?? ""}`;
 	const focusedPlace = useRef(shownPlace);
 	useEffect(() => {
 		if (focusedPlace.current === shownPlace) return;
@@ -747,7 +766,7 @@ export function ComputeConsole({
 			label: "Sandboxes",
 			short: "Sandboxes",
 			icon: <SandboxIcon />,
-			on: page === "sandboxes" || sandboxEgress,
+			on: !notFound && (page === "sandboxes" || sandboxEgress),
 		},
 		{ id: "snapshots", label: "Snapshots", short: "Snapshots", icon: <SnapshotIcon />, on: page === "snapshots" },
 		{
@@ -821,6 +840,21 @@ export function ComputeConsole({
 		</a>
 	);
 
+	// In a page's place once drawing it has thrown, with the console still around it.
+	const stopped = (error: unknown, retry: () => void) => (
+		<PageStopped
+			title={title}
+			heading="This page stopped working"
+			details={`${title}: ${messageOf(error, String(error))}`}
+			onRetry={() => {
+				retry();
+				mainRef.current?.focus({ preventScroll: true });
+			}}
+		>
+			Try again, or open another page.
+		</PageStopped>
+	);
+
 	// A sandbox's desktop or browser is a page of its own, the whole window, without the console around it: the sandbox's
 	// page opens it in a new tab, and its address is one to share.
 	const screenPage =
@@ -854,34 +888,36 @@ export function ComputeConsole({
 						<Skeleton lines={3} />
 					</div>
 				) : (
-					<PageFor
-						page={shownPage.page}
-						route={shownPage.route}
-						chunkKey={shownPage.key}
-						chunkModule={shownPage.mod}
-						source={source}
-						account={shownPage.account}
-						viewer={me}
-						now={now}
-						base={base}
-						search={shownPage.search}
-						navigate={navigate}
-						noHosts={noHosts}
-						narrow={narrow}
-						hosts={hostsSource}
-						ownHosts={!superAdmin}
-						accounts={list ?? []}
-						onSwitch={switchTo}
-						onRenamed={() => accounts.reload()}
-						you={{ name: name ?? me.name, email: email ?? me.email }}
-						onHostJoined={hosts.reload}
-						onCreate={() => setDialog("create")}
-						onJoin={() => setDialog("join")}
-						onLeft={() => accounts.reload()}
-						openAccount={openAccount}
-						tabQuery={tabQuery}
-						onName={onName}
-					/>
+					<ErrorBoundary at={shownPage.at} fallback={stopped}>
+						<PageFor
+							page={shownPage.page}
+							route={shownPage.route}
+							chunkKey={shownPage.key}
+							chunkModule={shownPage.mod}
+							source={source}
+							account={shownPage.account}
+							viewer={me}
+							now={now}
+							base={base}
+							search={shownPage.search}
+							navigate={navigate}
+							noHosts={noHosts}
+							narrow={narrow}
+							hosts={hostsSource}
+							ownHosts={!superAdmin}
+							accounts={list ?? []}
+							onSwitch={switchTo}
+							onRenamed={() => accounts.reload()}
+							you={{ name: name ?? me.name, email: email ?? me.email }}
+							onHostJoined={hosts.reload}
+							onCreate={() => setDialog("create")}
+							onJoin={() => setDialog("join")}
+							onLeft={() => accounts.reload()}
+							openAccount={openAccount}
+							tabQuery={tabQuery}
+							onName={onName}
+						/>
+					</ErrorBoundary>
 				)}
 			</div>
 		);
@@ -1014,7 +1050,16 @@ export function ComputeConsole({
 					</p>
 				) : null}
 				{failed === undefined && chunkFailed === undefined ? <OutOfDate narrow={narrow} /> : null}
-				{failed !== undefined || chunkFailed !== undefined ? (
+				{notFound ? (
+					<EmptyState
+						title="Page not found"
+						action={
+							<a className={`${buttonClass("secondary", "sm")} no-underline`} href={computePath("sandboxes", base)}>
+								<span className={buttonLabelClass}>Go to Sandboxes</span>
+							</a>
+						}
+					/>
+				) : failed !== undefined || chunkFailed !== undefined ? (
 					<div className={`flex min-h-full flex-col ${narrow ? "p-gutter-narrow" : "p-gutter"}`}>
 						<ConsoleUnavailable
 							title={inSettings ? "Settings" : pages.find((each) => each.on)?.label}
@@ -1040,58 +1085,60 @@ export function ComputeConsole({
 							titled={!shownInAdmin && !shownShared}
 							narrow={narrow}
 						>
-							<PageFor
-								// A new account or page starts afresh: nothing of the last one's dialogs or filters carries over.
-								key={`${shownPage.account.id}/${shownPage.page}/${shownPage.route.sandboxId ?? shownPage.route.environmentId ?? shownPage.route.templateId ?? ""}`}
-								page={shownPage.page}
-								route={shownPage.route}
-								chunkKey={shownPage.key}
-								chunkModule={shownPage.mod}
-								{...(firstRunModule === undefined ? {} : { FirstRunComponent: firstRunModule.FirstRun })}
-								source={source}
-								account={shownPage.account}
-								openAccount={openAccount}
-								viewer={me}
-								now={now}
-								base={base}
-								search={shownPage.search}
-								navigate={navigate}
-								noHosts={noHosts}
-								narrow={narrow}
-								hosts={hostsSource}
-								ownHosts={!superAdmin}
-								accounts={list ?? []}
-								onSwitch={switchTo}
-								onRenamed={() => accounts.reload()}
-								you={{ name: name ?? me.name, email: email ?? me.email }}
-								{...(onThemeChoose === undefined ? {} : { onThemeChoose })}
-								{...(source.accounts.deleteAccount === undefined
-									? {}
-									: {
-											onDeleteAccount: async () => {
-												await source.accounts.deleteAccount?.();
-												// Their sign-in has gone with them: signing out takes them back to the start.
-												onSignOut?.();
-											},
-										})}
-								onHostJoined={hosts.reload}
-								onCreate={() => setDialog("create")}
-								onJoin={() => setDialog("join")}
-								onLeft={() => {
-									const personal = list?.find((each) => each.kind === "personal");
-									if (personal !== undefined) switchTo(personal);
-									accounts.reload();
-								}}
-								tabQuery={tabQuery}
-								onName={onName}
-								{...(githubReturn === undefined ? {} : { githubReturn })}
-								onGithubReturnDone={(accountId) => {
-									onGithubReturnDone?.();
-									// Begun in another account, which another tab had moved this one's choice off: back to it.
-									const begun = list?.find((each) => each.id === accountId);
-									if (begun !== undefined && begun.id !== account?.id) switchTo(begun);
-								}}
-							/>
+							<ErrorBoundary at={shownPage.at} fallback={stopped}>
+								<PageFor
+									// A new account or page starts afresh: nothing of the last one's dialogs or filters carries over.
+									key={`${shownPage.account.id}/${shownPage.page}/${shownPage.route.sandboxId ?? shownPage.route.environmentId ?? shownPage.route.templateId ?? ""}`}
+									page={shownPage.page}
+									route={shownPage.route}
+									chunkKey={shownPage.key}
+									chunkModule={shownPage.mod}
+									{...(firstRunModule === undefined ? {} : { FirstRunComponent: firstRunModule.FirstRun })}
+									source={source}
+									account={shownPage.account}
+									openAccount={openAccount}
+									viewer={me}
+									now={now}
+									base={base}
+									search={shownPage.search}
+									navigate={navigate}
+									noHosts={noHosts}
+									narrow={narrow}
+									hosts={hostsSource}
+									ownHosts={!superAdmin}
+									accounts={list ?? []}
+									onSwitch={switchTo}
+									onRenamed={() => accounts.reload()}
+									you={{ name: name ?? me.name, email: email ?? me.email }}
+									{...(onThemeChoose === undefined ? {} : { onThemeChoose })}
+									{...(source.accounts.deleteAccount === undefined
+										? {}
+										: {
+												onDeleteAccount: async () => {
+													await source.accounts.deleteAccount?.();
+													// Their sign-in has gone with them: signing out takes them back to the start.
+													onSignOut?.();
+												},
+											})}
+									onHostJoined={hosts.reload}
+									onCreate={() => setDialog("create")}
+									onJoin={() => setDialog("join")}
+									onLeft={() => {
+										const personal = list?.find((each) => each.kind === "personal");
+										if (personal !== undefined) switchTo(personal);
+										accounts.reload();
+									}}
+									tabQuery={tabQuery}
+									onName={onName}
+									{...(githubReturn === undefined ? {} : { githubReturn })}
+									onGithubReturnDone={(accountId) => {
+										onGithubReturnDone?.();
+										// Begun in another account, which another tab had moved this one's choice off: back to it.
+										const begun = list?.find((each) => each.id === accountId);
+										if (begun !== undefined && begun.id !== account?.id) switchTo(begun);
+									}}
+								/>
+							</ErrorBoundary>
 						</SettingsFrameFor>
 					</div>
 				)}
@@ -1721,6 +1768,33 @@ function ConsoleUnavailable({
 	onRetry: () => void;
 }) {
 	return (
+		<PageStopped
+			title={title}
+			heading={title === undefined ? "Can't load the console" : `Can't load ${title.toLowerCase()}`}
+			details={`${title ?? "Console"}: ${message}`}
+			onRetry={onRetry}
+		>
+			{message} Check that the Kantel server is running and that this device is online.
+		</PageStopped>
+	);
+}
+
+/** In place of a page that can't be shown: what happened, why or what to do, and Try again. */
+function PageStopped({
+	title,
+	heading,
+	details,
+	onRetry,
+	children,
+}: {
+	title: string | undefined;
+	heading: string;
+	/** What to send whoever runs the server, with the time added. */
+	details: string;
+	onRetry: () => void;
+	children: ReactNode;
+}) {
+	return (
 		<div className="flex w-full flex-1 flex-col gap-6">
 			{/* The page keeps its title, so the failure reads as this page's, not a blank takeover. */}
 			{title === undefined ? null : (
@@ -1733,23 +1807,15 @@ function ConsoleUnavailable({
 					<AlertIcon size="lg" />
 				</span>
 				<div className="flex max-w-card flex-col gap-2">
-					<h1 className="m-0 text-xl font-strong leading-tight text-fg">
-						{title === undefined ? "Can't load the console" : `Can't load ${title.toLowerCase()}`}
-					</h1>
-					<p className="m-0 text-md leading-normal text-muted">
-						{message} Check that the Kantel server is running and that this device is online.
-					</p>
+					<h1 className="m-0 text-xl font-strong leading-tight text-fg">{heading}</h1>
+					<p className="m-0 text-md leading-normal text-muted">{children}</p>
 				</div>
 				{/* Try again, and what to send whoever runs the server: the page, the time and what went wrong. */}
 				<div className="flex flex-wrap items-center justify-center gap-2">
 					<Button variant="primary" size="md" onClick={onRetry}>
 						Try again
 					</Button>
-					<CopyButton
-						text={`${title ?? "Console"}: ${message} (${new Date().toISOString()})`}
-						label="Copy details"
-						size="md"
-					/>
+					<CopyButton text={`${details} (${new Date().toISOString()})`} label="Copy details" size="md" />
 				</div>
 			</div>
 		</div>

@@ -26,6 +26,7 @@ kantel login
 ```
 
 It downloads the latest release's binary for your machine, [checks it](#what-is-checked), and puts it in `~/.local/bin/kantel`. If `~/.local/bin` isn't on your `PATH`, it says how to put it there: `fish_add_path ~/.local/bin` in fish, or `export PATH="$HOME/.local/bin:$PATH"` in `~/.bashrc` or `~/.zshrc`. After `| sh -s --`, `--admin` adds `~/.local/bin/kantel-admin` (the [operator's command](/self-hosting/admin-cli/), for self-hosting; once it's installed, updates keep it up to date unless you say `--no-admin`), `--dir DIR` installs the commands in another directory (or set `KANTEL_BIN_DIR`), and `--version 0.17.0` installs that release. Each release also carries the same installer as `install-cli.sh`, which installs that release. It replaces a `kantel` installed by an older release, when it was a Node.js program.
+
 To download it yourself instead, take the file for your machine from a release, check it against kantel.dev's checksums for that release and put it on your `PATH`:
 
 ```sh

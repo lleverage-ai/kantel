@@ -1,6 +1,9 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
 	COMPUTE_PAGES,
+	ComputeConsole,
 	computePath,
 	egressTabPath,
 	parseComputePath,
@@ -122,6 +125,25 @@ describe("the compute console's paths", () => {
 		expect(parseComputePath("/computer")).toBeUndefined();
 		expect(parseComputePath("/compute/sessions")).toBeUndefined();
 		expect(parseComputePath("/compute/keys/extra")).toBeUndefined();
+	});
+
+	it("names no page for an address that can't be decoded", () => {
+		for (const path of ["/sandboxes/%", "/%", "/environments/%E0%A4%A"])
+			expect(parseComputePath(path, "")).toBeUndefined();
+		expect(parseComputePath("/sandboxes/a%20b", "")).toMatchObject({ sandboxId: "a b" });
+	});
+
+	it("says an address that names no page isn't found, with a way to Sandboxes and nothing selected", () => {
+		const at = (pathname: string) =>
+			renderToStaticMarkup(createElement(ComputeConsole, { pathname, base: "", navigate: () => undefined }));
+		for (const path of ["/sandboxes/%", "/nowhere", "/keys/extra"]) {
+			const page = at(path);
+			expect(page).toContain("Page not found");
+			expect(page).toMatch(/<a[^>]*href="\/sandboxes"[^>]*><span[^>]*>Go to Sandboxes/);
+			expect(page).not.toContain("aria-current");
+		}
+		expect(at("/")).toContain("aria-current");
+		expect(at("/")).not.toContain("Page not found");
 	});
 
 	it("follows another base", () => {

@@ -62,6 +62,23 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a page that can't be drawn leaves the console around it, and Try again draws it afresh",
+		story: "compute--console--page-stopped",
+		run: async (page) => {
+			const stopped = page.getByRole("heading", { name: "This page stopped working" });
+			await stopped.waitFor();
+			await page.getByRole("link", { name: "Environments" }).click();
+			await until(page, "another page opens", () => document.title === "Environments – Kantel");
+			is("the failure on another page", await stopped.count(), 0);
+			await page.getByRole("link", { name: "Sandboxes" }).click();
+			await stopped.waitFor();
+			await page.getByRole("button", { name: "Try again" }).click();
+			await stopped.waitFor({ state: "hidden" });
+			await page.getByRole("link", { name: "api-server", exact: true }).waitFor();
+			is("focus", await focused(page), "main Sandboxes");
+		},
+	},
+	{
 		name: "a sandbox is found, opened and made from the keyboard",
 		story: "compute--console--sandboxes",
 		run: async (page) => {
