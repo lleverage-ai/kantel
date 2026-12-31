@@ -52,7 +52,7 @@ func TestForksAskedForTogetherShareACapture(t *testing.T) {
 	var source sync.Mutex
 	made := make(chan *capture, 16)
 	fork := func() {
-		c, err := g.join(context.Background(), "sbx_src", func(c *capture, begin func()) error {
+		c, err := g.join(context.Background(), "sbx_src", func(_ context.Context, c *capture, begin func()) error {
 			source.Lock()
 			defer source.Unlock()
 			<-ready
@@ -109,7 +109,7 @@ func TestAFailedCaptureFailsItsForks(t *testing.T) {
 	fail := make(chan struct{})
 	errs := make(chan error, 2)
 	joining(t, &g, "sbx_src", 2, func() {
-		_, err := g.join(context.Background(), "sbx_src", func(*capture, func()) error { <-fail; return refused }, nil)
+		_, err := g.join(context.Background(), "sbx_src", func(context.Context, *capture, func()) error { <-fail; return refused }, nil)
 		errs <- err
 	})
 	close(fail)
@@ -118,43 +118,144 @@ func TestAFailedCaptureFailsItsForks(t *testing.T) {
 			t.Fatalf("a fork of it: %v", err)
 		}
 	}
-	c, err := g.join(context.Background(), "sbx_src", func(*capture, func()) error { return nil }, nil)
+	c, err := g.join(context.Background(), "sbx_src", func(context.Context, *capture, func()) error { return nil }, nil)
 	if err != nil || c.forks != 1 {
 		t.Fatalf("the next fork: %v, %d", err, c.forks)
 	}
 }
 
-// A fork given up on while its capture is taken leaves it to the others, and it still goes with the last.
-func TestAForkGivenUpOnLeavesItsCapture(t *testing.T) {
-	var g captures
-	take := make(chan struct{})
-	gone := make(chan *capture, 1)
-	drop := func(c *capture) { gone <- c }
-	kept := make(chan *capture, 1)
-	joining(t, &g, "sbx_src", 1, func() {
-		c, _ := g.join(context.Background(), "sbx_src", func(*capture, func()) error { <-take; return nil }, drop)
-		kept <- c
-	})
+// forkOf is a fork's part in a capture as Manager.Fork has it, up to its create: join, under a context of its own.
+type forkOf struct {
+	cancel context.CancelFunc
+	c      *capture
+	err    error
+	done   chan struct{}
+}
+
+func forking(t *testing.T, g *captures, take func(context.Context, *capture, func()) error, gone func(*capture)) *forkOf {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	gaveUp := make(chan error, 1)
-	joining(t, &g, "sbx_src", 1, func() {
-		_, err := g.join(ctx, "sbx_src", nil, drop)
-		gaveUp <- err
+	t.Cleanup(cancel)
+	f := &forkOf{cancel: cancel, done: make(chan struct{})}
+	joining(t, g, "sbx_src", 1, func() {
+		f.c, f.err = g.join(ctx, "sbx_src", take, gone)
+		close(f.done)
 	})
-	cancel()
-	if err := <-gaveUp; !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
-	}
-	close(take)
-	c := <-kept
-	g.leave(c, drop)
+	return f
+}
+
+func (f *forkOf) wait(t *testing.T) error {
+	t.Helper()
 	select {
-	case got := <-gone:
-		if got != c {
-			t.Fatal("another's went")
-		}
+	case <-f.done:
+		return f.err
 	case <-time.After(5 * time.Second):
-		t.Fatal("it never went")
+		t.Fatal("the fork still waits")
+		return nil
+	}
+}
+
+// A fork given up on, the one that asked for the capture first or any other, leaves it to the rest: it is taken all the
+// same, and goes with the last of them.
+func TestAForkGivenUpOnLeavesItsCapture(t *testing.T) {
+	for quits := range 3 {
+		var g captures
+		proceed := make(chan struct{})
+		gone := make(chan *capture, 3)
+		drop := func(c *capture) { gone <- c }
+		// Its source is busy until all three have joined.
+		var source sync.Mutex
+		source.Lock()
+		take := func(ctx context.Context, _ *capture, begin func()) error {
+			source.Lock()
+			defer source.Unlock()
+			begin()
+			select {
+			case <-proceed:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		var forks []*forkOf
+		for range 3 {
+			forks = append(forks, forking(t, &g, take, drop))
+		}
+		source.Unlock()
+		forks[quits].cancel()
+		if err := forks[quits].wait(t); !errors.Is(err, context.Canceled) {
+			t.Fatalf("fork %d, given up on: %v", quits, err)
+		}
+		close(proceed)
+		for i, f := range forks {
+			if i == quits {
+				continue
+			}
+			if err := f.wait(t); err != nil {
+				t.Fatalf("fork %d, with fork %d given up on: %v", i, quits, err)
+			}
+			if len(gone) != 0 {
+				t.Fatal("gone with a fork of it still being made")
+			}
+		}
+		for i, f := range forks {
+			if i != quits {
+				g.leave(f.c, drop)
+			}
+		}
+		if len(gone) != 1 {
+			t.Fatalf("gone %d times", len(gone))
+		}
+	}
+}
+
+// Once every fork is given up on, so is the capture. The last of them answers only when it has ended (its source runs
+// again by then), and a fork asked for meanwhile takes one of its own.
+func TestACaptureNoForkWaitsForIsGivenUpOn(t *testing.T) {
+	for name, taken := range map[string]bool{"cut short": false, "taken all the same": true} {
+		t.Run(name, func(t *testing.T) {
+			var g captures
+			gone := make(chan *capture, 2)
+			drop := func(c *capture) { gone <- c }
+			cancelled, finish := make(chan struct{}), make(chan struct{})
+			take := func(ctx context.Context, _ *capture, _ func()) error {
+				<-ctx.Done()
+				close(cancelled)
+				<-finish
+				if taken {
+					return nil
+				}
+				return ctx.Err()
+			}
+			first, second := forking(t, &g, take, drop), forking(t, &g, nil, drop)
+			first.cancel()
+			if err := first.wait(t); !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+			select {
+			case <-cancelled:
+				t.Fatal("given up on with a fork still waiting for it")
+			case <-time.After(20 * time.Millisecond):
+			}
+			second.cancel()
+			<-cancelled
+			select {
+			case <-second.done:
+				t.Fatal("the last fork answered with its capture still under way")
+			case <-time.After(20 * time.Millisecond):
+			}
+			next, err := g.join(context.Background(), "sbx_src", func(context.Context, *capture, func()) error { return nil }, drop)
+			if err != nil || next.forks != 1 {
+				t.Fatalf("a fork asked for meanwhile: %v", err)
+			}
+			close(finish)
+			if err := second.wait(t); !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+			if want := map[bool]int{false: 0, true: 1}[taken]; len(gone) != want {
+				t.Fatalf("gone %d times, want %d", len(gone), want)
+			}
+		})
 	}
 }
 
