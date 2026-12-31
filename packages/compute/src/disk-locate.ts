@@ -1,10 +1,11 @@
 /**
  * Answers a host that wants a version of an object (`disk.locate`): its block map's digest, the hosts in its own pool
  * that hold it, and a grant to fetch it from them, by each kind's own rules (`disk-holders.ts`). It only reads the store,
- * and signs with the grant key (`grant-keys.ts`).
+ * and signs with the grant key (`disk-grant-keys.ts`).
  */
 import { KantelError } from "@kantel/contracts";
 import { memoryRestoresOn } from "./backend.ts";
+import { GRANT_KEY_UNAVAILABLE, type GrantKeys } from "./disk-grant-keys.ts";
 import {
 	ROOTFS_KEY,
 	ROOTFS_VERSION,
@@ -14,7 +15,6 @@ import {
 	TEMPLATE_VERSION,
 } from "./disk-objects.ts";
 import type { DiskSnapshotRecords } from "./disk-snapshot-records.ts";
-import { GRANT_KEY_UNAVAILABLE, type GrantKeys } from "./grant-keys.ts";
 import { DISK_KINDS, type DiskKind, GRANT_TTL_MS } from "./grants.ts";
 import type { Sealer } from "./secrets.ts";
 import type { ComputeStore, StoredHost } from "./store.ts";

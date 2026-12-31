@@ -28,12 +28,13 @@
  *   architecture. Each holder carries the map digest its host reported. Synced wherever there is a grant key (sticky
  *   disks or templates on): its hosts fetch it from each other over the same mesh.
  *
- * Put together here from its parts: `grant-keys.ts` (the key grants are signed with), `disk-locate.ts` (`disk.locate`),
+ * Put together here from its parts: `disk-grant-keys.ts` (the key grants are signed with), `disk-locate.ts` (`disk.locate`),
  * `disk-holdings.ts` (hosts' reports, `holdings-report.ts`, reconciled) with `disk-fetches.ts` (the fetches in them), and
  * `disk-holder-records.ts` (holders recorded and forgotten one object at a time). They share `disk-objects.ts` (what
  * hosts name objects) and `disk-snapshot-records.ts` (the record of a snapshot a host names).
  */
 import { createDiskFetches, type DiskFetchesOptions } from "./disk-fetches.ts";
+import { createGrantKeys, type GrantKeys, type GrantKeysOptions } from "./disk-grant-keys.ts";
 import {
 	createDiskHolderRecords,
 	type DiskHolderRecords,
@@ -42,7 +43,6 @@ import {
 import { createDiskHoldings, type DiskHoldings, type DiskHoldingsOptions } from "./disk-holdings.ts";
 import { createDiskLocator, type DiskLocator, type DiskLocatorOptions } from "./disk-locate.ts";
 import { createDiskSnapshotRecords } from "./disk-snapshot-records.ts";
-import { createGrantKeys, type GrantKeys, type GrantKeysOptions } from "./grant-keys.ts";
 import type { DiskKind } from "./grants.ts";
 import type { ComputeStore } from "./store.ts";
 
