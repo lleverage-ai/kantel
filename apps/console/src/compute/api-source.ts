@@ -226,15 +226,16 @@ const LIST_PAGE = 500;
 /** Reads one page of a list: the one at `cursor`, or the first. */
 type ReadPage<T> = (cursor?: string) => Promise<{ readonly items: readonly T[]; readonly nextCursor?: string }>;
 
-/** Every page of a list, `show` getting what there is so far after each but the last. */
-async function allPages<T>(read: ReadPage<T>, show?: (soFar: readonly T[]) => void): Promise<readonly T[]> {
-	let page = await read();
-	let items = page.items;
-	while (page.nextCursor !== undefined) {
-		show?.(items);
-		page = await read(page.nextCursor);
-		items = [...items, ...page.items];
-	}
+/** Every page of a list, `onPage` getting each as it comes, with whether another follows. */
+async function allPages<T>(read: ReadPage<T>, onPage?: (page: readonly T[], more: boolean) => void): Promise<T[]> {
+	const items: T[] = [];
+	let cursor: string | undefined;
+	do {
+		const page = await read(cursor);
+		items.push(...page.items);
+		cursor = page.nextCursor;
+		onPage?.(page.items, cursor !== undefined);
+	} while (cursor !== undefined);
 	return items;
 }
 
@@ -725,13 +726,31 @@ function sandboxesSource(context: Context): SandboxesSource {
 	const view = (sandbox: Sandbox) => sandboxOf(sandbox, context);
 	return {
 		watch: (accountId, changed) => context.live.watch(accountId, changed),
-		list: async (accountId, show) => {
+		list: async (accountId, show, signal) => {
+			// Each page is shown as it comes, and its names are asked for while the next is read: only where some were is the
+			// list mapped again, once they are known.
+			const shown: UiSandbox[] = [];
+			const showSoFar = () => show?.([...shown]);
+			let asked = false;
+			let names = Promise.resolve();
 			const sandboxes = await allPages(
-				(cursor) => api.listSandboxes({ account: accountId, all: true, limit: LIST_PAGE, ...after(cursor) }),
-				(soFar) => show?.(soFar.map(view)),
+				(cursor) =>
+					api.listSandboxes(
+						{ account: accountId, all: true, limit: LIST_PAGE, ...after(cursor) },
+						signal === undefined ? {} : { signal },
+					),
+				(page, more) => {
+					shown.push(...page.map(view));
+					if (more) showSoFar();
+					const waiting = () => {
+						asked = true;
+						if (!more) showSoFar();
+					};
+					names = names.then(() => learnNames(context, accountId, page, waiting));
+				},
 			);
-			await learnNames(context, accountId, sandboxes, () => show?.(sandboxes.map(view)));
-			return sandboxes.map(view);
+			await names;
+			return asked ? sandboxes.map(view) : shown;
 		},
 		shapes: async (accountId, hostId, poolId) =>
 			shapesOf(
@@ -1107,18 +1126,21 @@ function snapshotsSource({ api }: Context): SnapshotsSource {
 			};
 			const view = (snapshot: Snapshot) =>
 				savedSnapshotOf(snapshot, snapshot.sandboxId === undefined ? "" : (names.get(snapshot.sandboxId) ?? ""));
-			const [snapshots, sandboxes] = await Promise.all([
+			const read: Snapshot[] = [];
+			await Promise.all([
 				allPages(
 					(cursor) => api.listSnapshots({ account: accountId, kind: "saved", ...after(cursor) }),
-					(soFar) => show?.(soFar.map(view)),
+					(page, more) => {
+						read.push(...page);
+						if (more) show?.(read.map(view));
+					},
 				),
 				allPages(
 					(cursor) => api.listSandboxes({ account: accountId, all: true, limit: LIST_PAGE, ...after(cursor) }),
 					name,
 				),
 			]);
-			name(sandboxes);
-			return snapshots.map(view);
+			return read.map(view);
 		},
 		history: async (sandboxId) => {
 			// A list defaults to the person's own account, so it names the sandbox's.

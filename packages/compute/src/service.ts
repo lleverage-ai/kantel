@@ -29,7 +29,7 @@
  */
 
 import { computeSchema, type PublicComputeRoutes, type RouteHandlers, type SignedInComputeRoutes } from "@kantel/api";
-import { KantelError, MOUNTS_OFF, placementError } from "@kantel/contracts";
+import { KantelError, MOUNTS_OFF } from "@kantel/contracts";
 import { createAccountDeletion } from "./account-deletion.ts";
 import { createAccountFence } from "./account-fence.ts";
 import { createAccounts, type InviteMailing } from "./accounts.ts";

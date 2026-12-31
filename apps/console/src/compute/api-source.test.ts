@@ -1710,6 +1710,40 @@ describe("hosts", () => {
 		expect(pages).toBe(25);
 	});
 
+	it("keeps each page's sandboxes as they were first shown, and reads no page nobody wants", async () => {
+		const { api, fetchApi } = setup();
+		const plain = await open(fetchApi);
+		const accountId = await personalAccount(plain);
+		await plain.sandboxes.create({ accountId, kind: "isolate" });
+		await api.service.idle();
+		let read = 0;
+		const paged: typeof fetch = async (input, init) => {
+			const url = new URL(input instanceof Request ? input.url : input, ORIGIN);
+			if (url.pathname !== "/v1/sandboxes") return fetchApi(input, init);
+			init?.signal?.throwIfAborted();
+			const at = read++;
+			url.searchParams.delete("cursor");
+			const { items } = (await (await fetchApi(url, { headers: init?.headers ?? {} })).json()) as {
+				items: { id: string }[];
+			};
+			return Response.json({
+				items: items.map((item) => ({ ...item, id: `${item.id}_${at}` })),
+				...(at === 4 ? {} : { nextCursor: String(at + 1) }),
+			});
+		};
+		const source = await open(paged);
+		const shown: (readonly unknown[])[] = [];
+		const listed = await source.sandboxes.list(accountId, (soFar) => shown.push(soFar));
+		expect(shown.map((soFar) => soFar.length)).toEqual([1, 2, 3, 4]);
+		for (const soFar of shown) for (const [at, box] of soFar.entries()) expect(box).toBe(listed[at]);
+
+		read = 0;
+		const unwanted = new AbortController();
+		const left = source.sandboxes.list(accountId, () => unwanted.abort(), unwanted.signal);
+		await expect(left).rejects.toThrow();
+		expect(read).toBe(1);
+	});
+
 	it("reads a sandbox's metrics over an hour, a day or a week, leaving out what nothing measured", async () => {
 		const { api, fetchApi } = setup();
 		const source = await open(fetchApi);

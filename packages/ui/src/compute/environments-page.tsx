@@ -306,14 +306,17 @@ function DetailsDialog({
 // ---------------------------------------------------------------------------------------------------------------------
 // One environment
 
+import { type OpenAccount, OtherAccount } from "./other-account.tsx";
 export interface EnvironmentPageProps {
 	readonly source: EnvironmentsSource;
 	readonly environmentId: string;
 	/**
 	 * The account the console has selected. An environment of another account (a link, or Back after switching) is
-	 * shown as not this account's, with nothing to change.
+	 * opened there (`openAccount`).
 	 */
 	readonly accountId?: string;
+	/** Opens another of the viewer's accounts, for a link to something in one. */
+	readonly openAccount?: OpenAccount;
 	/** The list, for the way back and after a delete. */
 	readonly listHref: string;
 	readonly navigate?: (path: string) => void;
@@ -337,6 +340,7 @@ export function EnvironmentPage({
 	source,
 	environmentId,
 	accountId,
+	openAccount,
 	listHref,
 	navigate,
 	onName,
@@ -416,9 +420,7 @@ export function EnvironmentPage({
 		return (
 			<div className={computePage}>
 				{back}
-				<Notice level="error">
-					This environment belongs to another account. Switch to that account to see or change it.
-				</Notice>
+				<OtherAccount thing="environment" accountId={env.accountId} openAccount={openAccount} />
 			</div>
 		);
 	}

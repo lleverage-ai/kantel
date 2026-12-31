@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useLoad } from "../primitives/load.ts";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
 import { ComputeConsole, type ComputePage, computePath } from "./compute-console.tsx";
@@ -28,6 +28,18 @@ function Scenario({
 	const [fits] = useState(() => window.matchMedia("(max-width: 640px)").matches);
 	const [source] = useState(() => createComputeFixtures({ hosting, ...options }));
 	const [path, setPath] = useState(() => computePath(page, "/compute", sandboxId));
+	// Back and Forward go between the story's pages, whose addresses are its own: the window's stays the workbench's.
+	useEffect(() => {
+		history.replaceState({ path: computePath(page, "/compute", sandboxId) }, "");
+		const onPop = ({ state }: PopStateEvent) => state?.path !== undefined && setPath(state.path);
+		window.addEventListener("popstate", onPop);
+		return () => window.removeEventListener("popstate", onPop);
+	}, [page, sandboxId]);
+	const navigate = useCallback((next: string, options?: { readonly replace?: boolean }) => {
+		if (options?.replace === true) history.replaceState({ path: next }, "");
+		else history.pushState({ path: next }, "");
+		setPath(next);
+	}, []);
 	const [pathname = "/compute", search = ""] = path.split(/(?=\?)/);
 	// The workbench pads every story; the console is a whole window, so it takes the padding back.
 	return (
@@ -36,7 +48,7 @@ function Scenario({
 				source={source}
 				pathname={pathname}
 				search={search}
-				navigate={setPath}
+				navigate={navigate}
 				now={FIXTURE_NOW}
 				narrow={narrow ?? fits}
 				sample
@@ -105,6 +117,8 @@ export const Images: Story = () => <Scenario page="images" />;
 export const NotSuperAdmin: Story = () => <Scenario options={{ notSuperAdmin: true }} />;
 /** One sandbox open on its overview. */
 export const Sandbox: Story = () => <Scenario sandboxId="sbx_7f3k2m9qa1" />;
+/** A link to a sandbox in another of the viewer's accounts than the one open: the console moves to it. */
+export const SandboxInAnotherAccount: Story = () => <Scenario account="acc_tom" sandboxId="sbx_7f3k2m9qa1" />;
 /** An account with nothing yet: no sandboxes, snapshots, keys, webhooks or hosts. */
 export const Empty: Story = () => <Scenario options={{ empty: true }} />;
 /** The first read still on its way. */

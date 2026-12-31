@@ -3,7 +3,7 @@
 // every filter, with the ones in force under them. Once sandboxes are ticked, what acts on them takes the filters'
 // place in the same row, so the list under it never moves.
 
-import { type ReactNode, type RefObject, useState } from "react";
+import { type ReactNode, type RefObject, useMemo, useState } from "react";
 import { Button, buttonClass, buttonLabelClass } from "../primitives/button.tsx";
 import { SelectField, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
@@ -257,9 +257,11 @@ export function SandboxToolbar({
 }) {
 	const [choosing, setChoosing] = useState(false);
 	const shortcutsOn = useShortcutsOn();
-	for (const box of sandboxes)
-		if (box.hostId !== undefined && box.hostName !== undefined) hostNames.set(box.hostId, box.hostName);
-	const offered = filtersOffered(sandboxes, filters, { viewerId, poolNames, hostNames, now });
+	const offered = useMemo(() => {
+		for (const box of sandboxes)
+			if (box.hostId !== undefined && box.hostName !== undefined) hostNames.set(box.hostId, box.hostName);
+		return filtersOffered(sandboxes, filters, { viewerId, poolNames, hostNames, now });
+	}, [sandboxes, filters, viewerId, poolNames, hostNames, now]);
 	const active = offered.filter(narrows);
 	const set = (key: FilterKey, value: string) => onChange({ ...filters, [key]: value });
 	const clear = () => onChange({ ...NO_FILTERS, search: filters.search });

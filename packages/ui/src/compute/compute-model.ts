@@ -1124,8 +1124,12 @@ export interface SandboxesSource {
 	 * shared ones. Absent, or none: no picker, and Kantel picks.
 	 */
 	hosts?(accountId: string): Promise<readonly HostChoice[]>;
-	/** The account's sandboxes. `show` gets those read so far, where they come in parts. */
-	list(accountId: string, show?: (soFar: readonly Sandbox[]) => void): Promise<readonly Sandbox[]>;
+	/** The account's sandboxes. `show` gets those read so far, where they come in parts; `signal` stops the read. */
+	list(
+		accountId: string,
+		show?: (soFar: readonly Sandbox[]) => void,
+		signal?: AbortSignal,
+	): Promise<readonly Sandbox[]>;
 	/**
 	 * Follows the account's sandboxes live: `changed` with a sandbox's ID each time one changes state, whoever changed it
 	 * (the CLI, the API, an auto-stop), and `deleted` when it was deleted; with none each time the feed reconnects, when

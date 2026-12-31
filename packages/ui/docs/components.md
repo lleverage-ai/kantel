@@ -155,7 +155,9 @@ and value pairs with an optional `extra` (a badge, a copy button).
 **For** one read a page shows: loading, its value or its error, and `reload`. When a reload gets no answer (the network,
 a time limit, a 5xx or 429), the value stays on screen marked `stale` and is tried again every 15 seconds; `OutOfDate`,
 which the console puts over every page, says so once for all of them. A refusal (gone, or no longer yours to see)
-replaces the value with its error.
+replaces the value with its error. The read is given a `signal`, which aborts once nobody wants it. `last` is what an
+earlier visit read (`lastRead`, which `keepRead` keeps by its source): it shows at once while the page reads again, as
+Sandboxes and Egress do after Back.
 
 **Not for** a feed that pages or polls by itself (`useHistory`).
 
@@ -498,6 +500,25 @@ which names the pool, shows in the error notice over the list.
 being read, the pools not read, long names and a phone; the Sandboxes page's `Create…` stories.
 
 **Cost:** one read of the pools the first time New sandbox opens, and a read of the sizes each time the pool changes.
+
+### The Sandboxes list's rows
+
+The Sandboxes list holds thousands of rows, all of them in the page for its search, Tab and a screen reader. They are in
+groups of about fifty (`groupRows`, `src/compute/list-groups.ts`), each `content-visibility: auto`, so the browser lays
+out only those near the window. That needs rows of flex with a width for each column, not a table's own layout, which
+reads every row whenever a word in one changes. A row has its chart, menu and buttons once its group has been near the
+window, and keeps them. It is drawn again only when something of its own changes, so what it is given must be the same
+from one render to the next: `keepSame` keeps the records a read didn't change.
+
+**Not for** a list of tens: use `TableFrame`.
+
+### OtherAccount
+
+What a page shows in place of something in another account than the one open (`src/compute/other-account.tsx`), as a link
+can lead to: a sandbox, its egress, an environment or a template. The console opens that account, where the viewer is in
+it, and the page shows there; otherwise it says they aren't.
+
+**States:** opening, and not in the account; both in its stories.
 
 ### HostPeers
 

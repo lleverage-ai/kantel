@@ -374,7 +374,7 @@ function EntryList({
 						<th className={`${th} w-20 text-right`} scope="col">
 							Size
 						</th>
-						<th className={`${th} w-20 text-right max-sm:hidden`} scope="col">
+						<th className={`${th} w-24 text-right max-sm:hidden`} scope="col">
 							Modified
 						</th>
 					</tr>
