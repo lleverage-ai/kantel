@@ -142,6 +142,7 @@ func TestInstallersCheckWhoBuiltIt(t *testing.T) {
 		noKeysG = "echo 'error creating Sigstore verifier: no valid Sigstore verifiers could be initialized'; exit 1"
 		noKeysC = "echo 'Error: setting trusted material: no route to host'; exit 1"
 		beside  = "attestation.sigstore.json"
+		listed  = "but not checked: its signature"
 	)
 	attested, none := `{"attestations":[{"bundle":{}}]}`, `{"message":"Not Found","status":"404"}`
 	for name, c := range map[string]struct {
@@ -158,14 +159,16 @@ func TestInstallersCheckWhoBuiltIt(t *testing.T) {
 		"cosign says yes":                  {cosign: yes, beside: true, github: none, installs: true, says: "Checked with cosign"},
 		"cosign says no":                   {cosign: no, beside: true, github: attested, says: "someone else"},
 		"gh can't tell, cosign says no":    {gh: noKeysG, cosign: no, beside: true, github: attested, says: "someone else"},
-		"neither can tell, GitHub knows":   {gh: noKeysG, cosign: noKeysC, beside: true, github: attested, installs: true, says: "Checked with GitHub"},
-		"a cosign too old to ask":          {cosign: no, cosignVersion: "v2.4.1", beside: true, github: attested, installs: true, says: "Checked with GitHub"},
-		"no verifier, GitHub knows":        {beside: true, github: attested, installs: true, says: "Checked with GitHub"},
+		"neither can tell, GitHub knows":   {gh: noKeysG, cosign: noKeysC, beside: true, github: attested, installs: true, says: listed},
+		"a cosign too old to ask":          {cosign: no, cosignVersion: "v2.4.1", beside: true, github: attested, installs: true, says: listed},
+		"no verifier, GitHub knows":        {beside: true, github: attested, installs: true, says: listed},
 		"no verifier, GitHub has none":     {beside: true, github: none, says: "GitHub has no attestation"},
-		"no attestation beside it":         {gh: yes, github: attested, installs: true, says: "Checked with GitHub"},
+		"no attestation beside it":         {gh: yes, github: attested, installs: true, says: listed},
 		"nothing can tell":                 {installs: true, says: "Not checked who built"},
 		"nothing can tell, and it must":    {args: []string{"--require-attestation"}, says: "couldn't check who built"},
-		"it must, and GitHub knows":        {args: []string{"--require-attestation"}, github: attested, installs: true, says: "Checked with GitHub"},
+		"it must, and GitHub knows":        {args: []string{"--require-attestation"}, beside: true, github: attested, says: "no gh or cosign 3 here"},
+		"it must, gh, none beside it":      {args: []string{"--require-attestation"}, gh: yes, github: attested, says: "no attestation.sigstore.json beside it"},
+		"it must, and gh says yes":         {args: []string{"--require-attestation"}, gh: yes, beside: true, installs: true, says: "Checked with gh"},
 		"a mirror, nothing beside it":      {mirror: true, gh: yes, github: none, installs: true, says: "Not checked who built"},
 		"a mirror, and it must":            {mirror: true, github: attested, args: []string{"--require-attestation"}, says: "couldn't check who built"},
 		"a mirror with it, gh says no":     {mirror: true, gh: no, beside: true, says: "someone else"},
@@ -248,6 +251,9 @@ esac
 				out, err := cmd.CombinedOutput()
 				if (err == nil) != c.installs || !strings.Contains(string(out), c.says) {
 					t.Errorf("err = %v, want installed %v, saying %q:\n%s", err, c.installs, c.says, out)
+				}
+				if verified := c.installs && (c.gh == yes || c.cosign == yes) && c.beside; strings.Contains(string(out), "release workflow built") && !verified && c.installs {
+					t.Errorf("claims who built it, which nothing checked:\n%s", out)
 				}
 				if _, err := os.Stat(filepath.Join(bin, command)); (err == nil) != c.installs {
 					t.Errorf("installed: %v, want %v", err == nil, c.installs)
