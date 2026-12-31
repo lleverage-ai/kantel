@@ -139,6 +139,11 @@ function behaves(open: () => Promise<HostStore>) {
 	it("places a new sandbox only on a host that is neither draining nor revoked, in one write", async () => {
 		const store = await open();
 		await store.insertHost({ ...host("host_a", 1), labels: { note: '"draining":true' } });
+		// Nor is it draining for something in it that is.
+		const other = { ...host("host_o", 4), facts: { draining: true, revoked: true } } as unknown as HostRecord;
+		await store.insertHost(other);
+		expect(await store.placeOnTakingHost(placement("s_o", "host_o", 4), undefined)).toEqual({});
+		expect(await store.placeOnTakingHost(placement("s_p", "host_o", 5), undefined, 100)).toEqual({});
 		await store.insertHost({ ...host("host_d", 2), draining: true });
 		await store.insertHost({ ...host("host_r", 3), revoked: true });
 		// Admitted, it answers the host's pool: none yet.
@@ -511,6 +516,11 @@ for (const kind of testDatabaseKinds()) {
 			await store.putHost({ ...h, revoked: true });
 			await store.putHost({ ...h, name: "stale", revoked: false });
 			expect(await store.getHost("host_put")).toMatchObject({ name: "stale", revoked: true });
+			// Whatever its host said of itself: Postgres reads no JSON with this in it.
+			const odd = { ...host("host_odd", 3), name: "odd\u0000" };
+			await store.putHost(odd);
+			await store.putHost({ ...odd, revoked: true });
+			expect((await store.getHost("host_odd"))?.revoked).toBe(true);
 
 			// placeWithinVcpus computes SUM once via CTE rather than twice in a correlated subquery.
 			await store.putHost(host("host_cap", 2));
