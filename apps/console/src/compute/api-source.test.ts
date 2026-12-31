@@ -994,8 +994,18 @@ describe("templates", () => {
 describe("a running sandbox's downloads", () => {
 	it("have a link on this page's own gateway where the deployment signs file URLs, and none elsewhere", async () => {
 		const bundles = createMemoryBundleStore();
+		// One whose host streams files, as the stub's doesn't.
+		const stub = createStubBackend();
+		const backend: SandboxBackend = {
+			...stub,
+			streamsFiles: async () => true,
+			readFileStream: async (sandboxId, path) => {
+				const { bytes, size } = await stub.readFile(sandboxId, path);
+				return { size, body: new Blob([bytes.slice()]).stream() };
+			},
+		};
 		// The public address isn't the one the page is on.
-		const { api, fetchApi } = setup({ mounts: { bundles }, publicUrl: "https://elsewhere.test" });
+		const { api, fetchApi } = setup({ backend, mounts: { bundles }, publicUrl: "https://elsewhere.test" });
 		const source = await open(fetchApi);
 		const sandbox = await source.sandboxes.create({ accountId: await personalAccount(source), kind: "isolate" });
 		await api.service.idle();
