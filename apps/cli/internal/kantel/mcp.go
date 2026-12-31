@@ -417,9 +417,12 @@ func errorResult(message string, structured any) toolResult {
 	return toolResult{Content: []textContent{{Type: "text", Text: message}}, StructuredContent: structured, IsError: true}
 }
 
-// stateLine is a sandbox's state for a tool's answer: running, or for one in error, why, with what to do when its
-// boot couldn't place it.
+// stateLine is a sandbox's state for a tool's answer: running, or that its host can't be reached, or for one in error,
+// why, with what to do when its boot couldn't place it.
 func stateLine(s api.Sandbox) string {
+	if hostUnreachable(s) {
+		return string(s.State) + " as far as Kantel knows: its host isn't connected, so it can't be reached until the host is back"
+	}
 	if s.State != api.SandboxStateError {
 		return string(s.State)
 	}
@@ -802,7 +805,7 @@ var mcpTools = []mcpTool{
 	},
 	{
 		Name:        "sandbox_fork",
-		Description: "Make copies of a sandbox from its newest snapshot and wait until they run. The source is unchanged.",
+		Description: "Make copies of a sandbox and wait until they run: of a running one as it is now, of a stopped one from its newest snapshot. The source is unchanged.",
 		Schema: schema(properties{
 			sandboxIDProp,
 			integer("count", "How many copies; default 1.", intp(1), intp(50)),

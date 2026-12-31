@@ -102,6 +102,9 @@ func TestColourAndTables(t *testing.T) {
 	if got := Plain(table); got != "A        B\nrunning  x\nlonger   y" {
 		t.Errorf("%q", got)
 	}
+	if tone, ok := StateTone("running (host unreachable)"); !ok || tone != Yellow {
+		t.Errorf("a running sandbox whose host is away: %v %v", tone, ok)
+	}
 	if tone, ok := StateTone("error: out of memory"); !ok || tone != Red {
 		t.Error("error tone")
 	}

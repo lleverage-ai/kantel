@@ -376,6 +376,30 @@ func TestMCPNamesWhyASandboxCantBePlaced(t *testing.T) {
 	eq(t, "placement", got.structured["placementReason"], any("insufficient_capacity"))
 }
 
+func TestASandboxWhoseHostIsAwayIsSaidToBe(t *testing.T) {
+	no, yes := false, true
+	for _, c := range []struct {
+		state     api.SandboxState
+		reachable *bool
+		said      string
+	}{
+		{api.SandboxStateRunning, &no, "running (host unreachable)"},
+		{api.SandboxStatePaused, &no, "paused (host unreachable)"},
+		{api.SandboxStateRunning, &yes, "running"},
+		{api.SandboxStateRunning, nil, "running"},
+		// Nothing on its host changes these.
+		{api.SandboxStateStopped, &no, "stopped"},
+		{api.SandboxStateError, &no, "error"},
+		{api.SandboxStateLost, &no, "lost"},
+	} {
+		s := api.Sandbox{State: c.state, HostReachable: c.reachable}
+		eq(t, "state", StateOf(s), c.said)
+		if away := strings.Contains(c.said, "unreachable"); strings.Contains(stateLine(s), "its host isn't connected") != away {
+			t.Errorf("%s: %q", c.said, stateLine(s))
+		}
+	}
+}
+
 func TestMCPRefusesBadArguments(t *testing.T) {
 	f := newMCPFixture(t, 5*time.Millisecond)
 	missing := resultOf(t, f.handle(t, toolCall(10, "sandbox_exec", map[string]any{}), nil))
