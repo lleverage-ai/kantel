@@ -2,7 +2,7 @@
  * Small helpers the compute plane shares: random IDs and secrets, base64, SHA-256, paths and pages. Web APIs only
  * (`crypto`, `btoa`), so they run wherever `fetch` does.
  */
-import { KantelError } from "@kantel/contracts";
+import { base64ToBytes, bytesToBase64, KantelError } from "@kantel/contracts";
 
 const BASE36 = "0123456789abcdefghijklmnopqrstuvwxyz";
 const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -40,27 +40,7 @@ export const randomUserCode = (): string => {
 /** Lower-case letters and digits, for subdomains. */
 export const randomSlug = (length: number): string => randomFrom(BASE36, length);
 
-/** Bytes as standard base64. */
-export function bytesToBase64(bytes: Uint8Array): string {
-	let binary = "";
-	for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-		binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-	}
-	return btoa(binary);
-}
-
-/** Standard base64 as bytes; `invalid` when it isn't base64. */
-export function base64ToBytes(text: string): Uint8Array<ArrayBuffer> {
-	let binary: string;
-	try {
-		binary = atob(text);
-	} catch {
-		throw new KantelError("invalid", "The content is not valid base64");
-	}
-	const bytes = new Uint8Array(binary.length);
-	for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-	return bytes;
-}
+export { base64ToBytes, bytesToBase64 };
 
 /** The SHA-256 of a string, as lower-case hex. */
 export async function sha256Hex(text: string): Promise<string> {

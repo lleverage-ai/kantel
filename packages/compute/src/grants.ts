@@ -11,7 +11,7 @@
  * 32 raw bytes, the private key its PKCS #8 bytes (kept sealed, never sent). WebCrypto only, so it runs on Node, Bun and
  * Cloudflare Workers alike.
  */
-import { base64ToBytes, bytesToBase64 } from "./util.ts";
+import { base64urlToBytes, bytesToBase64url } from "@kantel/contracts";
 
 /**
  * What a disk store object is: a sticky disk, a template's root filesystem, a template snapshot, a saved snapshot, a
@@ -62,14 +62,8 @@ type CryptoKeyOf = Parameters<typeof crypto.subtle.sign>[1];
 
 const encoder = new TextEncoder();
 
-const toBase64url = (bytes: Uint8Array): string =>
-	bytesToBase64(bytes).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-
-const fromBase64url = (text: string): Uint8Array<ArrayBuffer> => {
-	if (!/^[A-Za-z0-9_-]*$/.test(text)) throw new Error("Not base64url");
-	const padded = text.replaceAll("-", "+").replaceAll("_", "/");
-	return base64ToBytes(padded + "=".repeat((4 - (padded.length % 4)) % 4));
-};
+const toBase64url = bytesToBase64url;
+const fromBase64url = base64urlToBytes;
 
 /**
  * A key's ID: the first 9 bytes of the SHA-256 of its public key's raw bytes, in base64url (12 characters). Any key

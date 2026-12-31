@@ -308,7 +308,10 @@ export function createCommandHandlers(
 				commandId: head.id,
 				stream,
 				encoding,
-				content: encoding === "base64" ? bytesToBase64(part.bytes) : decodeUtf8(part.bytes, `${head.id}'s ${stream}`),
+				content:
+					encoding === "base64"
+						? (part.base64 ?? bytesToBase64(part.bytes))
+						: decodeUtf8(part.bytes, `${head.id}'s ${stream}`),
 				offset: part.offset,
 				size: part.size,
 				ended: part.ended,

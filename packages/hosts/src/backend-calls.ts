@@ -2,7 +2,7 @@
  * How the compute API's backend (`backend.ts`) asks a sandbox's host: where the sandbox is, what that host can do, and
  * the call itself. It needs the hosts service, and keeps nothing.
  */
-import { KantelError, placementError } from "@kantel/contracts";
+import { base64ToBytes, bytesToBase64, KantelError, placementError } from "@kantel/contracts";
 import type { HostEvent, SandboxTier } from "./protocol.ts";
 import type { HostsService } from "./service.ts";
 
@@ -54,24 +54,7 @@ export function pause(ms: number, signal: AbortSignal | undefined): Promise<void
 	});
 }
 
-export const fromBase64 = (data: string) => Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
-
-const NodeBuffer = (
-	globalThis as {
-		readonly Buffer?: {
-			from(buffer: ArrayBufferLike, byteOffset: number, length: number): { toString(enc: "base64"): string };
-		};
-	}
-).Buffer;
-
-export function toBase64(bytes: Uint8Array): string {
-	// Node and Cloudflare Workers (`nodejs_compat`) encode a view natively, ~90x faster than String.fromCharCode + btoa.
-	if (NodeBuffer !== undefined)
-		return NodeBuffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
-	let binary = "";
-	for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-	return btoa(binary);
-}
+export { base64ToBytes as fromBase64, bytesToBase64 as toBase64 };
 
 export function createBackendCalls({
 	hosts,

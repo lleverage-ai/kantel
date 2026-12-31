@@ -1034,6 +1034,8 @@ export function isCommandProgress(answer: ExecResult | CommandProgress): answer 
  */
 export interface CommandOutputPart {
 	readonly bytes: Uint8Array;
+	/** Canonical standard base64 of `bytes`, when the backend already has it (e.g. a host RPC). */
+	readonly base64?: string;
 	readonly offset: number;
 	readonly size: number;
 	readonly ended: boolean;
@@ -1059,6 +1061,8 @@ export interface FileRange {
 /** What a read answers: the bytes read, and the whole file's size. */
 export interface FileRead {
 	readonly bytes: Uint8Array;
+	/** Canonical standard base64 of `bytes`, when the backend already has it (e.g. a host RPC). */
+	readonly base64?: string;
 	readonly size: number;
 }
 
@@ -1426,8 +1430,12 @@ export interface SandboxBackend {
 		path: string,
 		content: Uint8Array,
 		mode?: number,
-		/** `fence`: an environment set-up's (`StoredSandbox.provisionFence`); a host drops a write below one it has taken. */
-		options?: { readonly fence?: number },
+		/**
+		 * `fence`: an environment set-up's (`StoredSandbox.provisionFence`); a host drops a write below one it has taken.
+		 * `base64`: canonical standard base64 of `content` already validated by the caller, so a host backend can pass it
+		 * straight through without re-encoding.
+		 */
+		options?: { readonly fence?: number; readonly base64?: string },
 	): Promise<BackendFileEntry>;
 	/** Deletes a file, or a directory and everything in it. */
 	deleteFile(sandboxId: string, path: string): Promise<void>;

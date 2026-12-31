@@ -26,7 +26,7 @@
  * The key is a digest of the token and the cookie is the token XOR that digest, so nothing new is stored, and two tabs
  * trading the same token at once get the same halves.
  */
-import { SESSION_KEY_HEADER } from "@kantel/contracts";
+import { base64urlToBytes, bytesToBase64url, SESSION_KEY_HEADER } from "@kantel/contracts";
 import { clearConsoleCookie, consoleCookieName, cookies, setConsoleCookie } from "./cookies.ts";
 import { type CrossSiteOptions, crossSiteRefusal } from "./csrf.ts";
 import { isSessionToken } from "./otp.ts";
@@ -47,17 +47,10 @@ async function keyOf(token: Uint8Array): Promise<Uint8Array> {
 
 const xor = (a: Uint8Array, b: Uint8Array): Uint8Array => a.map((byte, index) => byte ^ (b[index] ?? 0));
 
-function toBase64url(bytes: Uint8Array): string {
-	return btoa(String.fromCharCode(...bytes))
-		.replace(/\+/g, "-")
-		.replace(/\//g, "_")
-		.replace(/=+$/, "");
-}
-
 function fromBase64url(value: string): Uint8Array | undefined {
 	if (!/^[A-Za-z0-9_-]{1,96}$/.test(value)) return undefined;
 	try {
-		return Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/")), (char) => char.charCodeAt(0));
+		return base64urlToBytes(value);
 	} catch {
 		return undefined;
 	}
@@ -70,7 +63,7 @@ export async function splitSession(
 	const bytes = new TextEncoder().encode(token);
 	if (!isSessionToken(token) || bytes.length > MAX_TOKEN_BYTES) return undefined;
 	const key = await keyOf(bytes);
-	return { cookie: toBase64url(xor(bytes, key)), key: toBase64url(key) };
+	return { cookie: bytesToBase64url(xor(bytes, key)), key: bytesToBase64url(key) };
 }
 
 /** The token `cookie` and `key` are the halves of, or undefined when what they make isn't one. */

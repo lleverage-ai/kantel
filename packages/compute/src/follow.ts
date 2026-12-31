@@ -281,7 +281,7 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 		commandId,
 		stream,
 		encoding: "base64",
-		content: bytesToBase64(part.bytes),
+		content: part.base64 ?? bytesToBase64(part.bytes),
 		offset: part.offset,
 		size: part.size,
 		ended: part.ended,
@@ -396,7 +396,9 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 		const more: { [stream in Stream]?: computeSchema.CommandOutput } = {};
 		for (const stream of STREAMS) {
 			const part = parts[stream];
-			if (offsets[stream] !== undefined && part !== undefined && part.bytes.byteLength > 0) {
+			const hasBytes =
+				part !== undefined && (part.base64 !== undefined ? part.base64.length > 0 : part.bytes.byteLength > 0);
+			if (offsets[stream] !== undefined && hasBytes) {
 				more[stream] = answerOf(commandId, stream, part);
 			}
 		}
