@@ -1,8 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DAY, HOUR } from "../primitives/format.ts";
 import { expiresText, untilText } from "./compute-model.ts";
-import { createComputeFixtures, FIXTURE_NOW, LLEVERAGE, MEMBERS } from "./fixtures.ts";
-import { createMemberLocks } from "./organisation-page.tsx";
+import { createComputeFixtures, EVALS, FIXTURE_NOW, LLEVERAGE, MEMBERS } from "./fixtures.ts";
+import { createMemberLocks, memberCounts } from "./organisation-page.tsx";
 
 describe("how long until a key expires", () => {
 	it("says it in days, hours or minutes, and nothing once it has passed", () => {
@@ -15,6 +15,31 @@ describe("how long until a key expires", () => {
 	it("keeps the words a sandbox's expiry used", () => {
 		expect(expiresText(FIXTURE_NOW + 3 * DAY, FIXTURE_NOW)).toBe("Expires in 3 days");
 		expect(expiresText(FIXTURE_NOW - 1, FIXTURE_NOW)).toBe("Expired");
+	});
+});
+
+describe("how many people are in each organisation", () => {
+	it("comes with the list of accounts, reading no organisation's members", async () => {
+		const { list } = createComputeFixtures().accounts;
+		const members = vi.fn();
+		expect(await memberCounts({ list, members })).toEqual(
+			new Map([LLEVERAGE, EVALS].map(({ id }, at) => [id, [MEMBERS.length, 3][at]])),
+		);
+		expect(members).not.toHaveBeenCalled();
+	});
+
+	it("is read from its members where the list doesn't say, each shown as it comes, without one that can't be read", async () => {
+		const source = createComputeFixtures().accounts;
+		const list = async () => (await source.list()).map(({ members: _, ...account }) => account);
+		const members = vi.fn(async (id: string) => {
+			if (id === EVALS.id) throw new Error("offline");
+			return source.members(id);
+		});
+		const shown: ReadonlyMap<string, number>[] = [];
+		const counts = new Map([[LLEVERAGE.id, MEMBERS.length]]);
+		expect(await memberCounts({ list, members }, (soFar) => shown.push(soFar))).toEqual(counts);
+		expect(shown).toEqual([counts]);
+		expect(members.mock.calls.map(([id]) => id).sort()).toEqual([LLEVERAGE.id, EVALS.id].sort());
 	});
 });
 

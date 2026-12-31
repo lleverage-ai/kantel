@@ -348,6 +348,9 @@ describe("accounts", () => {
 
 		const organisation = await source.accounts.createOrganisation({ name: "Analytical Engines", slug: "engines" });
 		expect(organisation).toMatchObject({ kind: "organisation", name: "Analytical Engines", role: "owner" });
+		// Its people are counted in the list alone: nothing else says how many there are.
+		expect(organisation.members).toBeUndefined();
+		expect((await source.accounts.list()).find(({ id }) => id === organisation.id)?.members).toBe(1);
 		const accounts = await source.accounts.list();
 		expect(accounts.map((account) => account.kind)).toEqual(["personal", "organisation"]);
 		expect(accounts[1]?.id).toBe(organisation.id);

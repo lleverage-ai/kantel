@@ -107,6 +107,10 @@ function OrganisationsList({
 	onJoin,
 }: OrganisationPageProps) {
 	const organisations = accounts.filter((each) => each.kind === "organisation");
+	const { state: counts } = useLoad<ReadonlyMap<string, number>>(
+		(show) => memberCounts(source, show),
+		[source, organisations.map(({ id }) => id).join()],
+	);
 	const actions =
 		onCreate === undefined && onJoin === undefined ? null : (
 			<div className="flex flex-wrap items-center gap-2">
@@ -135,8 +139,8 @@ function OrganisationsList({
 						{organisations.map((organisation) => (
 							<OrganisationRow
 								key={organisation.id}
-								source={source}
 								organisation={organisation}
+								members={counts.status === "ready" ? counts.value.get(organisation.id) : undefined}
 								narrow={narrow}
 								{...(onSwitch === undefined ? {} : { onSwitch })}
 							/>
@@ -149,31 +153,48 @@ function OrganisationsList({
 	);
 }
 
-/** "5 members", read from the organisation itself: an account in the list doesn't always count them. */
-function useMemberCount(source: AccountsSource, organisation: ComputeAccount): string | undefined {
-	const { state } = useLoad(() => source.members(organisation.id), [source, organisation.id]);
-	if (state.status !== "ready") return undefined;
-	const count = state.value.length;
-	return count === 1 ? "1 member" : `${count} members`;
+/**
+ * How many people are in each of the viewer's organisations now, by its ID: from the list of accounts, read again. One
+ * it doesn't count (a gateway from before it did) has its members read, and does without where they can't be.
+ */
+export async function memberCounts(
+	source: Pick<AccountsSource, "list" | "members">,
+	show?: (soFar: ReadonlyMap<string, number>) => void,
+): Promise<ReadonlyMap<string, number>> {
+	const organisations = (await source.list()).filter(({ kind }) => kind === "organisation");
+	const counts = new Map<string, number>();
+	for (const { id, members } of organisations) if (members !== undefined) counts.set(id, members);
+	await Promise.all(
+		organisations
+			.filter(({ id }) => !counts.has(id))
+			.map(async ({ id }) => {
+				const members = await source.members(id).catch(() => undefined);
+				if (members === undefined) return;
+				counts.set(id, members.length);
+				show?.(new Map(counts));
+			}),
+	);
+	return counts;
 }
 
 function OrganisationRow({
-	source,
 	organisation,
+	members,
 	narrow,
 	onSwitch,
 }: {
-	source: AccountsSource;
 	organisation: ComputeAccount;
+	members: number | undefined;
 	narrow: boolean;
 	onSwitch?: (account: ComputeAccount) => void;
 }) {
-	const members = useMemberCount(source, organisation);
 	const role = ACCOUNT_ROLE_LABELS[organisation.role];
 	const who = (
 		<span className="flex min-w-0 flex-1 flex-col gap-0.5">
 			<span className="truncate font-medium text-fg">{organisation.name}</span>
-			<span className="min-h-4 truncate text-sm text-muted">{members ?? ""}</span>
+			<span className="min-h-4 truncate text-sm text-muted">
+				{members === undefined ? "" : members === 1 ? "1 member" : `${members} members`}
+			</span>
 		</span>
 	);
 	// A phone: the whole row switches, with a chevron, as a list of places to go.

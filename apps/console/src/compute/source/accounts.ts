@@ -25,8 +25,8 @@ function accountOf(account: Account): ComputeAccount {
 		name: account.name,
 		// No slug: the API has none, and a sandbox's address doesn't carry its account.
 		role: account.role,
-		// The API doesn't count members on an account; the viewer is one.
-		members: 1,
+		// Only the list of accounts counts them, and not a gateway's from before it did.
+		...(account.memberCount === undefined ? {} : { members: account.memberCount }),
 		...(account.kind === "organisation" && account.personalTokens !== undefined
 			? { personalTokens: account.personalTokens }
 			: {}),
