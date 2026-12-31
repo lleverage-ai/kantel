@@ -608,7 +608,7 @@ func (q *ListSnapshotFilesQuery) values() url.Values {
 type ListSnapshotsQuery struct {
 	// The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`.
 	Account *string
-	// `automatic`: one of a sandbox's own history, taken as it runs and at each stop; the newest is what a resume or fork uses, and older ones expire. `saved`: kept under a name until deleted, and usable as a template for new sandboxes, even after its sandbox is deleted.
+	// `automatic`: one of a sandbox's own history, taken at each stop or pause and when asked for; the newest is what a resume, or a fork of a stopped sandbox, uses, and older ones expire. `saved`: kept under a name until deleted, and usable as a template for new sandboxes, even after its sandbox is deleted.
 	Kind      *SnapshotKind
 	SandboxID *string
 	// At most this many; default 50.
@@ -1931,7 +1931,7 @@ func (c *Client) CreateUploadURL(ctx context.Context, sandboxID string, body Fil
 	return &out, nil
 }
 
-// ForkSandbox POST /sandboxes/{sandboxId}/fork: Fork a sandbox. Makes `count` new sandboxes, each a copy of this one's newest snapshot (or `snapshotId`); a running microVM on a host that can fork live is copied with its memory. The source doesn't change. A microVM fork is its source's machine (its `resources` from the start) unless `size` names another, and gets the source's exposed ports, each public or gated as it was, at its own URLs once it runs (only for a caller with `access`, as they are exposed as the caller). A key needs `sandboxes:write`.
+// ForkSandbox POST /sandboxes/{sandboxId}/fork: Fork a sandbox. Makes `count` new sandboxes, each a copy of this one: of `snapshotId`, else as it is now while it runs (a microVM with its memory), else of its newest snapshot. The source doesn't change. A microVM fork is its source's machine (its `resources` from the start) unless `size` names another, and gets the source's exposed ports, each public or gated as it was, at its own URLs once it runs (only for a caller with `access`, as they are exposed as the caller). A key needs `sandboxes:write`.
 func (c *Client) ForkSandbox(ctx context.Context, sandboxID string, body ForkSandboxBody, opts ...CallOption) (*ForkedSandboxes, error) {
 	var out ForkedSandboxes
 	if err := c.Do(ctx, Call{Method: "POST", Path: fmt.Sprintf("/sandboxes/%s/fork", url.PathEscape(sandboxID)), Query: nil, Body: body, Idempotent: true, Out: &out}, opts...); err != nil {

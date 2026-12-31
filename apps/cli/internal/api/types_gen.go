@@ -3307,7 +3307,7 @@ type Snapshot struct {
 	State     SnapshotState `json:"state"`
 	// When the state it holds was taken, in milliseconds. `createdAt` (when it was taken or saved), except for a saved snapshot copied from an earlier one (a stopped sandbox's newest, or `snapshotId` from its history), which keeps that one's time. Absent for a saved snapshot from before this was kept.
 	TakenAt *int64 `json:"takenAt,omitempty"`
-	// What took it.
+	// What took it: `stop` a stop or a pause, `manual` someone who asked, `save` a saved snapshot. `periodic` is one taken as it ran, which Kantel doesn't do now.
 	Trigger *SnapshotTrigger `json:"trigger,omitempty"`
 	// How many sandboxes were made or forked from it, or upgraded into it, deleted ones included. Absent from a gateway before it.
 	Uses *int64 `json:"uses,omitempty"`
@@ -3333,7 +3333,7 @@ const (
 	SnapshotHostStateFetching SnapshotHostState = "fetching"
 )
 
-// `automatic`: one of a sandbox's own history, taken as it runs and at each stop; the newest is what a resume or fork uses, and older ones expire. `saved`: kept under a name until deleted, and usable as a template for new sandboxes, even after its sandbox is deleted.
+// `automatic`: one of a sandbox's own history, taken at each stop or pause and when asked for; the newest is what a resume, or a fork of a stopped sandbox, uses, and older ones expire. `saved`: kept under a name until deleted, and usable as a template for new sandboxes, even after its sandbox is deleted.
 type SnapshotKind string
 
 const (
@@ -3356,7 +3356,7 @@ const (
 	SnapshotStateDeleting SnapshotState = "deleting"
 )
 
-// What took it.
+// What took it: `stop` a stop or a pause, `manual` someone who asked, `save` a saved snapshot. `periodic` is one taken as it ran, which Kantel doesn't do now.
 type SnapshotTrigger string
 
 const (
