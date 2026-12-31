@@ -25,18 +25,26 @@ kantel version
 kantel login
 ```
 
-It downloads the latest release's binary for your machine, checks it against the release's `SHA256SUMS`, and puts it in `~/.local/bin/kantel`. If `~/.local/bin` isn't on your `PATH`, it says how to put it there: `fish_add_path ~/.local/bin` in fish, or `export PATH="$HOME/.local/bin:$PATH"` in `~/.bashrc` or `~/.zshrc`. After `| sh -s --`, `--admin` adds `~/.local/bin/kantel-admin` (the [operator's command](/self-hosting/admin-cli/), for self-hosting; once it's installed, updates keep it up to date unless you say `--no-admin`), `--dir DIR` installs the commands in another directory (or set `KANTEL_BIN_DIR`), and `--version 0.4.0` installs that release. Each release also carries the same installer as `install-cli.sh`, which installs that release. It replaces a `kantel` installed by an older release, when it was a Node.js program. `gh attestation verify ~/.local/bin/kantel --repo lleverage-ai/kantel` checks that Kantel's release workflow built it.
+It downloads the latest release's binary for your machine, [checks it](#what-is-checked), and puts it in `~/.local/bin/kantel`. If `~/.local/bin` isn't on your `PATH`, it says how to put it there: `fish_add_path ~/.local/bin` in fish, or `export PATH="$HOME/.local/bin:$PATH"` in `~/.bashrc` or `~/.zshrc`. After `| sh -s --`, `--admin` adds `~/.local/bin/kantel-admin` (the [operator's command](/self-hosting/admin-cli/), for self-hosting; once it's installed, updates keep it up to date unless you say `--no-admin`), `--dir DIR` installs the commands in another directory (or set `KANTEL_BIN_DIR`), and `--version 0.17.0` installs that release. Each release also carries the same installer as `install-cli.sh`, which installs that release. It replaces a `kantel` installed by an older release, when it was a Node.js program.
 
-To download it yourself instead, take the file for your machine and `SHA256SUMS` from a release, check one against the other and put it on your `PATH`:
+To download it yourself instead, take the file for your machine from a release, check it against kantel.dev's checksums for that release and put it on your `PATH`:
 
 ```sh
-curl -fsSLO https://github.com/lleverage-ai/kantel/releases/latest/download/kantel-linux-amd64
-curl -fsSLO https://github.com/lleverage-ai/kantel/releases/latest/download/SHA256SUMS
+curl -fsSLO https://github.com/lleverage-ai/kantel/releases/download/v0.17.1/kantel-linux-amd64
+curl -fsSLO https://kantel.dev/releases/v0.17.1/SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS   # shasum -a 256 --check --ignore-missing SHA256SUMS on macOS
 install -m 755 kantel-linux-amd64 ~/.local/bin/kantel
 ```
 
 It isn't on npm, so `npx kantel` doesn't work. To build it from a clone of the repository, run `go build -o kantel ./cmd/kantel` in `apps/cli`.
+
+### What is checked
+
+The binary comes from Kantel's GitHub Release, and the SHA-256 it must have from kantel.dev, at `https://kantel.dev/releases/v<version>/SHA256SUMS`. kantel.dev is deployed apart from the releases, and only with checksums whose [build provenance attestation](https://docs.github.com/en/actions/concepts/security/artifact-attestations) shows that Kantel's release workflow, on its main branch, built those files. So whoever could replace a release's files couldn't replace your `kantel` with them. The installer and `kantel update` both check this, and install nothing when the two differ, when kantel.dev has no checksums for that release, or when it can't be reached.
+
+A new release's checksums follow it by a few minutes. Until then the one before is the latest. The installer in releases up to 0.17.1, and `kantel update` in them, check only the `SHA256SUMS` in the release itself.
+
+To check a `kantel` yourself, run `gh attestation verify ~/.local/bin/kantel --repo lleverage-ai/kantel`.
 
 ### Update it
 
@@ -44,7 +52,7 @@ It isn't on npm, so `npx kantel` doesn't work. To build it from a clone of the r
 kantel update
 ```
 
-It updates `kantel` to the latest release: it downloads the release's binary for your machine, checks it against the release's `SHA256SUMS` and that it runs, and renames it over the one you ran, so a `kantel` that is running carries on. It updates `kantel-admin` too where it is installed beside `kantel`. `kantel update --check` only says whether there is a newer release, and `kantel update --version 0.3.2` installs that release, older or newer. If `kantel` is in a directory you can't write to, such as `/usr/local/bin`, it says so: run it with `sudo`, or install it for yourself in `~/.local/bin` with the line above. Running the install line again updates it too.
+It updates `kantel` to the latest release: it downloads the release's binary for your machine, [checks it](#what-is-checked) and that it runs, and renames it over the one you ran, so a `kantel` that is running carries on. It updates `kantel-admin` too where it is installed beside `kantel`. `kantel update --check` only says whether there is a newer release, and `kantel update --version 0.3.2` installs that release, older or newer. If `kantel` is in a directory you can't write to, such as `/usr/local/bin`, it says so: run it with `sudo`, or install it for yourself in `~/.local/bin` with the line above. Running the install line again updates it too.
 
 After a command, `kantel` says on stderr when a newer release is out, in one line:
 
@@ -52,9 +60,9 @@ After a command, `kantel` says on stderr when a newer release is out, in one lin
 A new kantel is out: 0.5.0 (you have 0.4.2). kantel update installs it.
 ```
 
-It asks GitHub at most once a day, in the background and for no more than a second and a half, so it never holds a command up; it remembers the answer in `~/.cache/kantel/update-check.json` (under `XDG_CACHE_HOME` if that is set). It says nothing to a script or a coding agent: not with `--json`, when stderr isn't a terminal, in CI (`CI` set), or when a coding agent runs it (`CLAUDECODE`, `CODEX_*`, `CURSOR_AGENT`, `GEMINI_CLI`, `OPENCODE` or `AI_AGENT` set), and never for `kantel update`, `kantel mcp` or `kantel completion`. To turn it off, set `KANTEL_NO_UPDATE_NOTIFIER=1` (or `NO_UPDATE_NOTIFIER=1`).
+It asks kantel.dev at most once a day, in the background and for no more than a second and a half, so it never holds a command up; it remembers the answer in `~/.cache/kantel/update-check.json` (under `XDG_CACHE_HOME` if that is set). It says nothing to a script or a coding agent: not with `--json`, when stderr isn't a terminal, in CI (`CI` set), or when a coding agent runs it (`CLAUDECODE`, `CODEX_*`, `CURSOR_AGENT`, `GEMINI_CLI`, `OPENCODE` or `AI_AGENT` set), and never for `kantel update`, `kantel mcp` or `kantel completion`. To turn it off, set `KANTEL_NO_UPDATE_NOTIFIER=1` (or `NO_UPDATE_NOTIFIER=1`).
 
-`KANTEL_RELEASE_URL` points the installer, `kantel update` and the notice at a mirror instead of GitHub: a directory (`https://…` or `file://…`) holding one release's files, whose `install-cli.sh` says which release it is.
+`KANTEL_RELEASE_URL` points the installer, `kantel update` and the notice at a mirror instead of GitHub: a directory (`https://…` or `file://…`) holding one release's files, whose `install-cli.sh` says which release it is. The files are checked the same way. For a build of your own, `--allow-unverified` (after `sh -s --`, or on `kantel update`) checks them only against the `SHA256SUMS` beside them, so whoever can change those files can run anything as you.
 
 ## Sign in
 
