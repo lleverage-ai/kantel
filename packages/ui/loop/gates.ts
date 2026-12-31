@@ -171,7 +171,7 @@ export async function runGates(options: {
 	const browser = await chromium.launch({ executablePath: options.chromium, args: ["--no-sandbox"] });
 	const results: GateResult[] = [];
 	try {
-		const flows = runFlows(browser, server.url, options.only);
+		const flows = runFlows(browser, server.url, options.jobs, options.only);
 		for (const width of [1280, 420]) {
 			const found: GateResult[] = [];
 			let next = 0;
