@@ -31,7 +31,7 @@ NO_PROXY=localhost,127.0.0.1,::1
 
 `sudo` keeps the proxy variables, with `NODE_EXTRA_CA_CERTS`, `NODE_USE_ENV_PROXY` and `REQUESTS_CA_BUNDLE`, so `sudo npm i -g pnpm` works as `npm i` does. They come from the environment `sudo` is run from, so run it from a command or a login shell, which have them. A sandbox has no DNS of its own: `getent hosts`, `ping` and `nslookup` fail on every name, though the same names work through the proxy. A sandbox image from before `sudo` kept them needs `sudo --preserve-env=HTTP_PROXY,HTTPS_PROXY,http_proxy,https_proxy,NO_PROXY,no_proxy,NODE_EXTRA_CA_CERTS,NODE_USE_ENV_PROXY,REQUESTS_CA_BUNDLE`.
 
-Whatever the account's rules say, the proxy refuses private, loopback and link-local addresses, checked after it resolves the name. That covers your network, the host itself and the cloud metadata address `169.254.169.254`. A host's operator can let named private ranges through with `egressAllowCIDRs` in the [host's settings](/hosts/#the-settings-file).
+Whatever the account's rules say, the proxy refuses private, loopback and link-local addresses, checked after it resolves the name. That covers your network, the host itself and the cloud metadata address `169.254.169.254`. A host's operator can let named private ranges through with `egressAllowCIDRs` in the [host's settings](/hosts/#the-settings-file), but never cloud metadata addresses.
 
 Without proxy settings, a sandbox reaches any public address. That is the host's `egress` setting of `open`. A host set to `none` gives such sandboxes no network at all, not even the proxy. Once an account turns its settings on, its sandboxes use the proxy with those settings on any host.
 
@@ -229,7 +229,7 @@ An answer without `X-Kantel-Egress` came from the site. Once the proxy has opene
 | --- | --- | --- |
 | 403 | `denied by the proxy settings (example.com)` | A deny rule matched |
 | 403 | `not on the proxy settings' allow list` | `defaultAction` is `deny`, and no allow rule matched |
-| 403 | `10.0.0.1 isn't on the public internet` | The address is private, loopback or link-local, and not in the host's `egressAllowCIDRs` |
+| 403 | `10.0.0.1 isn't on the public internet` | The address is private, loopback or link-local, and not in the host's `egressAllowCIDRs`, or a cloud's metadata address |
 | 502 | `can't connect to example.com:443: timed out` | The site didn't answer, and why: `timed out`, `connection refused`, `its name doesn't resolve` and so on (`can't reach …` for plain HTTP) |
 | 502 | `the upstream proxy can't be reached: connection refused` | The upstream's address doesn't answer, or its URL has no port |
 | 403 | `the upstream proxy's address isn't one this host may reach (its egressAllowCIDRs)` | The upstream is on a private address the host doesn't allow |

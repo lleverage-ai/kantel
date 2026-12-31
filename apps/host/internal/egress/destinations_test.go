@@ -8,6 +8,9 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
+	"regexp"
+	"slices"
 	"sync"
 	"testing"
 )
@@ -43,6 +46,52 @@ func TestDestinationsRefuseAllButThePublicInternet(t *testing.T) {
 	}
 	if err := d.Check(netip.MustParseAddr("10.231.0.6")); !errors.Is(err, ErrDestination) {
 		t.Error("the sandbox subnet got through an Allow that covers it")
+	}
+}
+
+// A cloud's metadata addresses are refused however wide a range an operator allows, in any spelling of them.
+func TestDestinationsRefuseCloudMetadataWhateverIsAllowed(t *testing.T) {
+	none := func() []netip.Prefix { return nil }
+	wide := Destinations{Allow: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}, Local: none}
+	for _, d := range []Destinations{wide, {Local: none}} {
+		for _, p := range metadata {
+			spellings := []netip.Addr{p.Addr()}
+			if p.Addr().Is4() {
+				v4 := p.Addr().As4()
+				translated := nat64.Addr().As16()
+				copy(translated[12:], v4[:])
+				spellings = append(spellings, netip.AddrFrom16(p.Addr().As16()), netip.AddrFrom16(translated), netip.AddrFrom16(translated).WithZone("eth0"))
+			}
+			for _, ip := range spellings {
+				if err := d.Check(ip); !errors.Is(err, ErrDestination) {
+					t.Errorf("%s, with %v allowed: %v, want refused", ip, d.Allow, err)
+				}
+			}
+		}
+	}
+	for _, raw := range []string{"169.254.169.253", "10.0.0.1", "fd00:ec2::1"} {
+		if err := wide.Check(netip.MustParseAddr(raw)); err != nil {
+			t.Errorf("%s, allowed: %v", raw, err)
+		}
+	}
+}
+
+// The gateway refuses the same metadata addresses for what it sends itself.
+func TestMetadataAddressesAreTheGateways(t *testing.T) {
+	source, err := os.ReadFile("../../../../packages/compute/src/outbound.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := regexp.MustCompile(`(?s)const METADATA = \[(.*?)\]`).FindSubmatch(source)
+	if list == nil {
+		t.Fatal("no METADATA in outbound.ts")
+	}
+	var theirs []netip.Prefix
+	for _, quoted := range regexp.MustCompile(`"([^"]+)"`).FindAllSubmatch(list[1], -1) {
+		theirs = append(theirs, netip.MustParsePrefix(string(quoted[1])))
+	}
+	if !slices.Equal(theirs, metadata) {
+		t.Fatalf("the gateway's: %v\nthe host's: %v", theirs, metadata)
 	}
 }
 
