@@ -1,0 +1,84 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"net"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
+)
+
+// Tier is what each sandbox tier offers the host.
+type Tier interface {
+	Create(ctx context.Context, p proto.CreateParams) (proto.SandboxInfo, error)
+	Stop(ctx context.Context, p proto.StopParams) (proto.SnapshotInfo, error)
+	Resume(ctx context.Context, p proto.ResumeParams, coldBoot bool) (proto.SandboxInfo, error)
+	Fork(ctx context.Context, p proto.ForkParams) (proto.SandboxInfo, error)
+	Delete(ctx context.Context, id string) error
+	Get(id string) (proto.SandboxInfo, error)
+	List() []proto.SandboxInfo
+	Exec(ctx context.Context, p proto.ExecParams, onOutput func(stdout, stderr string)) (proto.ExecResult, error)
+	// ReadFile answers the file (or with p.Length, at most that many bytes from p.Offset), its mode and its whole size.
+	ReadFile(ctx context.Context, p proto.FileParams) ([]byte, uint32, int64, error)
+	WriteFile(ctx context.Context, p proto.FileParams, data []byte) error
+	DeleteFile(ctx context.Context, p proto.FileParams) error
+	ListFiles(ctx context.Context, p proto.FileParams) ([]proto.FileEntry, error)
+	DialPort(ctx context.Context, id string, port int) (net.Conn, error)
+	Snapshots(sandboxID string) []proto.SnapshotInfo
+	SaveSnapshot(ctx context.Context, p proto.SnapshotParams) (proto.SnapshotInfo, error)
+	// KeepSnapshot makes p.SnapshotID a saved snapshot of what p.From holds (snapshot.keep), leaving p.From as it was.
+	KeepSnapshot(ctx context.Context, p proto.SnapshotParams) (proto.SnapshotInfo, error)
+	DeleteSnapshot(id string) error
+	HasSnapshot(id string) bool
+	SnapshotFiles(id, path string) ([]proto.FileEntry, error)
+	SnapshotRead(id, path string) ([]byte, error)
+	ResetTemplates()
+	SetEgress(id string, e *proto.Egress) error
+	Usage() (memoryMiB int64, running int, stopped int)
+	Close()
+}
+
+func (h *Host) tier(name string) (Tier, error) {
+	if name == "" {
+		name = h.order[0]
+	}
+	t, ok := h.tiers[name]
+	if !ok {
+		return nil, &proto.Error{Code: proto.ErrUnsupported, Message: fmt.Sprintf("this host doesn't run %s sandboxes", name)}
+	}
+	return t, nil
+}
+
+// tierName is the name of the tier a create asks for.
+func (h *Host) tierName(name string) string {
+	if name == "" && len(h.order) > 0 {
+		return h.order[0]
+	}
+	return name
+}
+
+// tierOf finds the tier holding a sandbox.
+func (h *Host) tierOf(id string) (Tier, error) {
+	t, _, err := h.tierOfNamed(id)
+	return t, err
+}
+
+// tierOfNamed finds the tier holding a sandbox, and its name.
+func (h *Host) tierOfNamed(id string) (Tier, string, error) {
+	for _, name := range h.order {
+		t := h.tiers[name]
+		if _, err := t.Get(id); err == nil {
+			return t, name, nil
+		}
+	}
+	return nil, "", &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no sandbox %s on this host", id)}
+}
+
+func (h *Host) tierOfSnapshot(id string) (Tier, error) {
+	for _, name := range h.order {
+		if h.tiers[name].HasSnapshot(id) {
+			return h.tiers[name], nil
+		}
+	}
+	return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no snapshot %s on this host", id)}
+}
