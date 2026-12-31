@@ -465,3 +465,58 @@ describe("work its gateway is still at", () => {
 		await vi.waitFor(async () => expect(await stored(id)).toMatchObject({ state: "error", reason: "It isn't there" }));
 	});
 });
+
+describe("a stop that reaches its host late", () => {
+	it.each([
+		["stop", false],
+		["pause", true],
+	])("leaves the sandbox running that another gateway stopped and started since: a %s", async (_, keepMemory) => {
+		const { clock, stub, gateway, stored } = gateways();
+		// The host, which orders what it takes of a sandbox as kantel-host does.
+		let taken = 0;
+		const host: Partial<SandboxBackend> = {
+			stop: async (id, options) => {
+				if ((options.egressRevision ?? taken) < taken) throw new KantelError("conflict", "Started since");
+				return stub.stop(id, options);
+			},
+			start: async (id, options) => {
+				taken = options.egressRevision ?? taken;
+				return stub.start(id, options);
+			},
+			resume: async (id, options) => {
+				taken = options.egressRevision ?? taken;
+				return stub.resume(id, options);
+			},
+		};
+		let send: () => void = () => undefined;
+		const asked = vi.fn();
+		const outcome = vi.fn();
+		const first = gateway({
+			...host,
+			stop: async (id, options) => {
+				asked();
+				await new Promise<void>((resolve) => {
+					send = resolve;
+					held.push(resolve);
+				});
+				return (host.stop as SandboxBackend["stop"])(id, options).finally(() => outcome(taken));
+			},
+		});
+		const second = gateway(host);
+		const { id } = await first.tom.createSandbox({ type: "microvm", wait: true, autoStopMinutes: null });
+		await first.tom.stopSandbox(id, { keepMemory });
+		await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+
+		clock.at += STOP_LEASE_MS;
+		await second.sweep();
+		expect((await stored(id)).state).toBe(keepMemory ? "paused" : "stopped");
+		await second.tom.resumeSandbox(id, { wait: true });
+		const before = await stored(id);
+		send();
+		await vi.waitFor(() => expect(outcome).toHaveBeenCalled());
+		await first.api.service.idle();
+		expect(await stored(id)).toEqual(before);
+		expect(before.state).toBe("running");
+		expect((await second.tom.runCommand(id, { command: "echo here" })).stdout).toBe("here\n");
+	});
+});

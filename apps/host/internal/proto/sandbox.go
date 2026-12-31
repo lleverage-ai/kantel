@@ -161,6 +161,9 @@ type CreateParams struct {
 	Env               map[string]string `json:"env,omitempty"`
 	SSHAuthorizedKeys []string          `json:"sshAuthorizedKeys,omitempty"`
 	Egress            *Egress           `json:"egress,omitempty"`
+	// Revision orders the create, as Egress.Revision does, where there is no egress to carry it: one made again under its
+	// ID, or an upgrade, which a stop of what had that ID before must not end (StopParams.Revision).
+	Revision int64 `json:"revision,omitempty"`
 	// Owner is the organisation or account the sandbox belongs to; the isolate tier keeps each owner's sandboxes in
 	// their own VM.
 	Owner string `json:"owner,omitempty"`
@@ -204,6 +207,10 @@ type StopParams struct {
 	// stop is that move's, done only while the export is whole (ErrConflict once its rollback has deleted it, so a late
 	// stop never stops the sandbox it started again), and done already when the sandbox is stopped.
 	Export string `json:"export,omitempty"`
+	// Revision is the sandbox's egress revision as the stop was decided. Every boot has a later one than any before it, so
+	// a stop with an older one than the host has taken is for a run that has ended: refused (ErrConflict), however late
+	// it comes. Zero, from a control plane from before it, is never refused for that.
+	Revision int64 `json:"revision,omitempty"`
 }
 
 // ResumeParams is sandbox.resume and sandbox.start.

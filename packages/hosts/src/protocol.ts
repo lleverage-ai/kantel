@@ -1804,6 +1804,11 @@ export interface HostMessage {
 
 export const HostMethods = {
 	create: "sandbox.create",
+	/**
+	 * `{ sandboxId, snapshotId, memory, export?, revision? }`. With `revision`, the sandbox's `egressRevision` as the stop
+	 * was begun, a host that has taken a later one, as each boot's is, refuses it (`conflict`): a stop that comes after the
+	 * run it was for never ends the next. A host from before ignores it.
+	 */
 	stop: "sandbox.stop",
 	resume: "sandbox.resume",
 	start: "sandbox.start",

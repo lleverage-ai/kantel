@@ -56,6 +56,7 @@ export function createBackendMoves(options: BackendMovesOptions): BackendMoves {
 				...(from === undefined ? {} : { from: from.snapshotId }),
 				...(spec.poolId === undefined ? {} : { poolId: spec.poolId }),
 				...egressOf(spec.egress),
+				...(spec.egressRevision === undefined ? {} : { revision: spec.egressRevision }),
 				...(spec.gitSigning === undefined ? {} : { gitSigning: { ...spec.gitSigning } }),
 				...(spec.signingVersion === undefined ? {} : { signingVersion: spec.signingVersion }),
 				operationId,

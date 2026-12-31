@@ -63,6 +63,8 @@ export interface CreateSandboxInput {
 	readonly env?: { readonly [key: string]: string };
 	readonly sshAuthorizedKeys?: readonly string[];
 	readonly egress?: HostEgress;
+	/** Orders it against a stop of what had its ID before, still on its way (`HostMethods.stop`). */
+	readonly revision?: number;
 	readonly gitSigning?: HostGitSigning;
 	readonly signingVersion?: number;
 	/** Only these hosts may take it (the control plane's eligible hosts: online, not draining, labelled). */
@@ -749,6 +751,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 						...(input.env === undefined ? {} : { env: input.env }),
 						...(input.sshAuthorizedKeys === undefined ? {} : { sshAuthorizedKeys: input.sshAuthorizedKeys }),
 						...(input.egress === undefined ? {} : { egress: input.egress }),
+						...(input.revision === undefined ? {} : { revision: input.revision }),
 						...(input.gitSigning === undefined || tier !== "microvm" ? {} : { gitSigning: input.gitSigning }),
 						...(input.signingVersion === undefined || tier !== "microvm"
 							? {}

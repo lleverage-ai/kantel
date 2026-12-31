@@ -36,10 +36,8 @@ func (h *Host) createSandbox(ctx context.Context, p proto.CreateParams) (any, er
 		// Before any CA is made: a new one would replace the CA the running sandbox of that ID trusts.
 		return nil, &proto.Error{Code: proto.ErrConflict, Message: fmt.Sprintf("sandbox %s already exists on this host", p.SandboxID)}
 	}
-	if p.Egress != nil {
-		if err := h.orderNew(t, p.SandboxID, p.Egress.Revision); err != nil {
-			return nil, err
-		}
+	if err := h.orderNew(t, p.SandboxID, createRevisionOf(p)); err != nil {
+		return nil, err
 	}
 	h.requireProtected(p.SandboxID, p.Egress)
 	h.requireSigningVersion(p.SandboxID, p.GitSigning, p.SigningVersion)
@@ -91,6 +89,10 @@ func (h *Host) stopSandbox(ctx context.Context, p proto.StopParams) (any, error)
 	t, err := h.tierOf(p.SandboxID)
 	if err != nil {
 		return nil, err
+	}
+	if p.Revision > 0 && h.egressRevision(t, p.SandboxID) > p.Revision {
+		// Decided before the sandbox last booted (its gateway held up since, and another at it): not what is to stop.
+		return nil, &proto.Error{Code: proto.ErrConflict, Message: fmt.Sprintf("sandbox %s has been started or changed since this stop was asked for", p.SandboxID)}
 	}
 	snap, err := t.Stop(ctx, p)
 	if err == nil {

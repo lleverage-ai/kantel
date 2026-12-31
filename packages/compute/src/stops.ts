@@ -254,7 +254,14 @@ export function createStops(options: StopsOptions): Stops {
 				// (#737); a sweep's hands the sandbox back for a later sweep instead (`handBack`).
 				if (!(await stillOurs())) return;
 				at = "asked";
-				const taken = await backend.stop(sandbox.id, { keepMemory, waitForHost: !handBack });
+				// Held up from here on, it may reach its host after another gateway has stopped the sandbox and started it again:
+				// its revision, older than that start's, has the host refuse it.
+				const { egressRevision } = began.moved;
+				const taken = await backend.stop(sandbox.id, {
+					keepMemory,
+					waitForHost: !handBack,
+					...(egressRevision === undefined ? {} : { egressRevision }),
+				});
 				at = "taken";
 				// What it kept: a host that couldn't pause the machine (its Firecracker not answering) stops it cold, and says
 				// so (`memory: false`); it is then stopped, not paused, and its commands ended with it.

@@ -382,6 +382,8 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 		const create = b?.host.calls.find((call) => call.method === "sandbox.create");
 		const ref = (await api.store.snapshots.get(newest.id))?.ref ?? "";
 		expect(create?.params).toMatchObject({ sandboxId: sandbox.id, from: ref.slice(ref.indexOf("/") + 1) });
+		// Ordered past a stop of the lost copy that is still on its way, which would come here.
+		expect(create?.params.revision).toEqual(expect.any(Number));
 		// Said once, naming that snapshot; it was never said lost.
 		await pass(LOST_AFTER_MS + 1_000);
 		const said = await events("sandbox.recreated");

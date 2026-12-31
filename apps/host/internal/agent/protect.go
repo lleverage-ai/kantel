@@ -250,8 +250,17 @@ func revisionOf(p proto.ResumeParams) int64 {
 	return p.Revision
 }
 
+// createRevisionOf is revisionOf for a create.
+func createRevisionOf(p proto.CreateParams) int64 {
+	if p.Revision == 0 && p.Egress != nil {
+		return p.Egress.Revision
+	}
+	return p.Revision
+}
+
 // floorDir holds each sandbox's revision floor: a file per sandbox holding the latest egress revision the host has
-// taken for it. It outlives a null egress, which leaves nothing in meta.json to order by, and a host restart.
+// taken for it. It outlives a null egress, which leaves nothing in meta.json to order by, and a host restart. As every
+// boot takes a revision of its own, it also tells a stop of an earlier run (proto.StopParams.Revision).
 func (h *Host) floorDir() string { return filepath.Join(h.cfg.Root, "egress-revision") }
 
 // floorFile is a sandbox's floor file, or "" for an ID that isn't a plain name (never one of Kantel's).

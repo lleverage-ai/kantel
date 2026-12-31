@@ -778,6 +778,61 @@ func TestAStaleCreateOrForkMakesNothing(t *testing.T) {
 	}
 }
 
+// A stop decided before the sandbox's last boot is refused, however late it comes and whether or not the host has
+// restarted since; one of the run it was decided in, sent again too, stops it, as does one that names no revision.
+func TestAStopOfAnEarlierRunIsRefused(t *testing.T) {
+	no := false
+	for _, memory := range []*bool{nil, &no} {
+		tier := newLifecycleTier()
+		h := newLifecycleHost(t, tier)
+		stop := func(h *Host, revision int64) error {
+			return call(t, h, proto.MethodStop, proto.StopParams{SandboxID: "sbx_1", SnapshotID: "snap_1", Memory: memory, Revision: revision})
+		}
+		refused := func(err error) bool {
+			var perr *proto.Error
+			return errors.As(err, &perr) && perr.Code == proto.ErrConflict
+		}
+		running := func() bool {
+			info, err := tier.Get("sbx_1")
+			return err == nil && info.State == proto.StateRunning
+		}
+		// Made again under its ID, with no egress: ordered by the create's own revision.
+		if err := call(t, h, proto.MethodCreate, proto.CreateParams{SandboxID: "sbx_1", Revision: 20}); err != nil {
+			t.Fatal(err)
+		}
+		if err := stop(h, 10); !refused(err) || !running() {
+			t.Fatalf("a stop from before it was made again: %v, running %v", err, running())
+		}
+		if err := stop(h, 20); err != nil || running() {
+			t.Fatalf("its own stop: %v, running %v", err, running())
+		}
+		for _, method := range []string{proto.MethodStart, proto.MethodResume} {
+			if err := call(t, h, method, proto.ResumeParams{SandboxID: "sbx_1", Revision: 30}); err != nil {
+				t.Fatal(err)
+			}
+			restarted := newLifecycleHost(t, tier)
+			restarted.cfg = h.cfg
+			for _, host := range []*Host{h, restarted} {
+				if err := stop(host, 20); !refused(err) || !running() {
+					t.Fatalf("a stop from before its %s: %v, running %v", method, err, running())
+				}
+			}
+			// The run's own, and again, its answer lost.
+			for range 2 {
+				if err := stop(h, 30); err != nil || running() {
+					t.Fatalf("a stop after its %s: %v, running %v", method, err, running())
+				}
+			}
+		}
+		if err := call(t, h, proto.MethodStart, proto.ResumeParams{SandboxID: "sbx_1", Revision: 40}); err != nil {
+			t.Fatal(err)
+		}
+		if err := stop(h, 0); err != nil || running() {
+			t.Fatalf("a stop from an older control plane: %v, running %v", err, running())
+		}
+	}
+}
+
 // A fork that inherits its parent's egress is ordered by the inherited revision, in either tier: after a newer
 // attempt for its ID saved its floor and failed, an inheriting fork read before it makes nothing.
 func TestAnInheritingForkIsOrderedInEveryTier(t *testing.T) {
