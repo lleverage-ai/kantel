@@ -3,8 +3,11 @@ import { KantelError } from "@kantel/contracts";
 
 /** How long a transfer may go with none of it moving: taken by a download's reader, sent by an upload's, or acked by its host. */
 export const FILE_IDLE_MS = 60_000;
-/** The most handed to a download's reader at once, so that one taking little at a time is seen to be taking it. */
-const READER_PART_BYTES = 32 * 1024;
+/**
+ * The most handed to a download's reader at once, so that one taking little at a time is seen to be taking it: one of over
+ * 1 KiB a second is. Smaller parts cost more, on Workers above all, where each is handed over by itself.
+ */
+const READER_PART_BYTES = 64 * 1024;
 
 export interface FileWatch {
 	/** Aborts, with why, once the transfer is to be ended. */

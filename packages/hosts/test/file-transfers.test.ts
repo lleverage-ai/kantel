@@ -1,7 +1,10 @@
 // A file's transfer on any deployment: ended once nobody moves it or its caller has gone, however its host's link is
 // held, never while it moves, and its place given back.
+import { KantelError } from "@kantel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostBackend } from "../src/backend.ts";
+import type { BackendCalls } from "../src/backend-calls.ts";
+import { createBackendFiles } from "../src/backend-files.ts";
 import { FILE_STREAM_WINDOW_BYTES, HOST_FEATURES, HostMethods } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService, type HostsService } from "../src/service.ts";
@@ -182,7 +185,8 @@ it("a download in parts is of one file: whole if it stays, failed if another tak
 	const { host, read } = await setup("here");
 	// As where its host's link is another replica's.
 	host.refuse = (method) => (method === HostMethods.fileOpen ? { code: "unsupported", message: "no" } : undefined);
-	const file = (byte: number, size = 3 * 1024 * 1024) => new Uint8Array(size).fill(byte);
+	// Longer than what is read ahead of its reader.
+	const file = (byte: number, size = 5 * 1024 * 1024) => new Uint8Array(size).fill(byte);
 	const download = async (meanwhile: () => void) => {
 		host.files.set("/f", file(1));
 		host.revision = "one";
@@ -194,7 +198,7 @@ it("a download in parts is of one file: whole if it stays, failed if another tak
 		return [...seen];
 	};
 	expect(await download(() => undefined)).toEqual([1]);
-	for (const size of [3, 2]) {
+	for (const size of [5, 2]) {
 		await expect(
 			download(() => {
 				host.files.set("/f", file(2, size * 1024 * 1024));
@@ -209,6 +213,40 @@ it("a download in parts is of one file: whole if it stays, failed if another tak
 	for (const size of [0, 1024 * 1024]) {
 		host.files.set("/f", file(1, size));
 		expect((await new Response((await read("/f")).body).arrayBuffer()).byteLength).toBe(size);
+	}
+});
+
+it("a download in parts reads a few ahead of its reader and no more, in order however they are answered", async () => {
+	const MIB = 1024 * 1024;
+	const file = new Uint8Array(6 * MIB + 5).map((_, at) => Math.floor(at / 1000) % 251);
+	const asked: number[] = [];
+	let short = 0;
+	const { readFileStream } = createBackendFiles({
+		hosts: {
+			sandboxes: { openFile: () => Promise.reject(new KantelError("not_supported", "Another replica holds it")) },
+		} as unknown as HostsService,
+		now: Date.now,
+		calls: {
+			tierOf: async () => ({ tier: "microvm", hostId: "host_1" }),
+			featuresOf: async () => [HOST_FEATURES.fileStreams],
+			call: async (_sandboxId: string, _method: string, { offset, length }: { offset: number; length: number }) => {
+				asked.push(offset);
+				// The later of those under way is answered first.
+				await pause(asked.length % 2 === 0 ? 20 : 1);
+				const data = file.subarray(offset, offset + length - short);
+				return { data: Buffer.from(data).toString("base64"), fileSize: file.byteLength, revision: "one" };
+			},
+		} as unknown as BackendCalls,
+	});
+	if (readFileStream === undefined) throw new Error("It streams no files");
+	const reader = (await readFileStream("sbx", "/f")).body.getReader();
+	await reader.read();
+	await pause(60);
+	expect(asked).toEqual([0, MIB, 2 * MIB]);
+	await reader.cancel();
+	for (short of [0, 1000]) {
+		const read = await new Response((await readFileStream("sbx", "/f")).body).arrayBuffer();
+		expect(Buffer.compare(Buffer.from(read), Buffer.from(file))).toBe(0);
 	}
 });
 
