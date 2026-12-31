@@ -18,6 +18,7 @@
   get    $TMP/images/sandbox-$ARCH.ext4 to $TMP/var/lib/kantel-host/images/sandbox.ext4 (sha256 dd18202e5bf40faffcd3b72ce1bde2fa6a1b35820ec3c5cdabe880e75340c1f4, mode 0644)
   get    $TMP/images/isolate-$ARCH.ext4 to $TMP/var/lib/kantel-host/images/isolate.ext4 (sha256 9fb226da0d1b903a8bc7f9e23b3ab8f37300cb20acf2371143ecefc3459a4efc, mode 0644)
   get    $TMP/images/kantel-guest-$ARCH to $TMP/var/lib/kantel-host/images/kantel-guest (sha256 575a6c27ce3f48c81242ae0a9ec0dd8ffdd4afd6991511a625f5a4452beea316, mode 0755)
+  check  each VM's process can run as a user of its own, tried with that Firecracker: install stops here if not (--allow-unconfined-vms goes on)
 ==> Register with https://kantel.example.com
   mkdir  $TMP/etc (mode 0755)
   mkdir  $TMP/etc/kantel-host (mode 0755)

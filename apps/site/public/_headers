@@ -14,6 +14,11 @@
   Content-Type: text/plain; charset=utf-8
   Cache-Control: public, max-age=300
 
+# The host installer, apps/host/install.sh, copied in the same way.
+/host.sh
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=300
+
 # The docs for language models (scripts/llms-txt.mjs), as UTF-8 text.
 /docs/llms.txt
   Content-Type: text/plain; charset=utf-8

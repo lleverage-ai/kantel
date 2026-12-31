@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -94,11 +95,17 @@ func (m *memoryTier) WriteFile(ctx context.Context, p proto.FileParams, _ []byte
 	return nil
 }
 
+// DialPort reaches this machine's own port, so a port's stream has a real server at its end.
+func (m *memoryTier) DialPort(ctx context.Context, _ string, port int) (net.Conn, error) {
+	return (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+}
+
 func (m *memoryTier) Snapshots(string) []proto.SnapshotInfo { return nil }
 func (m *memoryTier) Usage() (int64, int, int)              { return 0, 0, 0 }
 
 // TestLinkToAGateway is not a test of its own: with KANTEL_LINK_GATEWAY it is kantel-host's whole link to that gateway,
-// over sandboxes in memory, until its stdin ends. apps/selfhosted/test/gateway/link-drops.ts runs it, and drops the link.
+// over sandboxes in memory, until its stdin ends. apps/selfhosted/test/gateway/link-drops.ts runs it and drops the link,
+// and apps/cloudflare/test/host-objects-drill.ts resets what holds it.
 func TestLinkToAGateway(t *testing.T) {
 	gateway := os.Getenv("KANTEL_LINK_GATEWAY")
 	if gateway == "" {

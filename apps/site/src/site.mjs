@@ -19,7 +19,7 @@ export const CONSOLE_URL = "https://app.kantel.dev";
 export const CLI_INSTALL_COMMAND = `curl -fsSL ${SITE_URL}/cli.sh | sh`;
 
 /**
- * What to run once the CLI is in (packages/cli/src/commands.ts): sign in to the hosted console through the browser,
+ * What to run once the CLI is in (apps/cli/internal/kantel): sign in to the hosted console through the browser,
  * then make a sandbox on one of your hosts.
  */
 export const CLI_NEXT_COMMANDS = [
@@ -27,10 +27,8 @@ export const CLI_NEXT_COMMANDS = [
 	{ command: "kantel new", note: "a sandbox on your host" },
 ];
 
-/**
- * The host installer the console's Add a host shows, from the latest GitHub Release, with --url and a one-time token.
- */
-export const HOST_INSTALL_URL = `${GITHUB_URL}/releases/latest/download/install.sh`;
+/** The host installer the console's Add a host shows, with --url and a one-time token (scripts/sync-installers.mjs). */
+export const HOST_INSTALL_URL = `${SITE_URL}/host.sh`;
 
 /** Self-hosting the control plane: public/install.sh. */
 export const INSTALL_COMMAND = `curl -fsSL ${SITE_URL}/install.sh | sh`;
