@@ -36,6 +36,20 @@ export function madeOnOf(made: SnapshotMadeOn): SnapshotMadeOn {
 	};
 }
 
+/**
+ * Whether a snapshot of a running sandbox (`asked`, as read when it was asked for) becomes its newest, what it resumes
+ * from: only if nothing newer was published since. A stop, a move, an upgrade, a loss and a delete each say what its
+ * newest is, or that it has none, in a write that moves its `lifecycle` on, so any of those is newer. Of others taken
+ * as it ran, one asked for later is, by the clocks of the gateways that took them (either is of the same run, so near
+ * enough does); the one it had when asked is older, whatever they say.
+ */
+function becomesNewest(snapshot: StoredSnapshot, asked: StoredSandbox, latest: StoredSandbox): boolean {
+	return (
+		latest.lifecycle === asked.lifecycle &&
+		(latest.latestSnapshotId === asked.latestSnapshotId || (latest.latestSnapshotAt ?? 0) <= snapshot.createdAt)
+	);
+}
+
 type SnapshotRoutes =
 	| "listSnapshots"
 	| "takeSnapshot"
@@ -478,9 +492,10 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "snapshots:write");
 			return once(principal, "takeSnapshot", { params, body, idempotencyKey }, async () => {
 				const current = await requireRunning(principal, sandbox);
+				// When it was asked for, not answered: a stop's meanwhile is newer, however late this one's answer comes.
+				const at = now();
 				const taken = await backend.takeSnapshot(current.id, { memory: body.memory === true });
 				await requireSameTier(current, taken);
-				const at = now();
 				const snapshot: StoredSnapshot = {
 					id: randomId("snap"),
 					accountId: current.accountId,
@@ -506,9 +521,8 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 				};
 				await store.snapshots.put(snapshot);
 				await holdSnapshot(snapshot);
-				// What it resumes from, only while it is still what the snapshot is of (an upgrade since makes it a microVM).
 				await patchSandbox(current.id, (latest) =>
-					latest.type === snapshot.sandboxType
+					becomesNewest(snapshot, current, latest)
 						? { ...latest, latestSnapshotId: snapshot.id, latestSnapshotAt: snapshot.createdAt }
 						: undefined,
 				);
