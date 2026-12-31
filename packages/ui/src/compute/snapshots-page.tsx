@@ -1,8 +1,8 @@
 // The Snapshots page (compute console, experimental): an account's saved snapshots, each sandbox's own history, and
 // the files in any of them. Saved snapshots have a name, stay until deleted, and new sandboxes start from them; a
-// sandbox's history is taken when it stops and regularly while it runs, and dropped after 14 days. Every call goes
-// through the `SnapshotsSource` the host binds; stories bind it to fixtures. The view is plain state the host can
-// mirror in its address (`view` and `onViewChange`), as the Environments page's is.
+// sandbox's history is taken when it stops, or when asked for, and each is kept for a while. Every call goes through
+// the `SnapshotsSource` the host binds; stories bind it to fixtures. The view is plain state the host can mirror in its
+// address (`view` and `onViewChange`), as the Environments page's is.
 
 import { type ReactNode, useCallback, useState } from "react";
 import { SegmentedControl, SelectField } from "../primitives/controls.tsx";
@@ -11,14 +11,15 @@ import { agoText } from "../primitives/format.ts";
 import { useLoad } from "../primitives/load.ts";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { EmptyState } from "../primitives/surface.tsx";
-import type {
-	ComputeAccount,
-	ComputeSource,
-	Sandbox,
-	SandboxKind,
-	SandboxSnapshot,
-	SavedSnapshot,
-	SnapshotsSource,
+import {
+	type ComputeAccount,
+	type ComputeSource,
+	HISTORY_TAKEN,
+	type Sandbox,
+	type SandboxKind,
+	type SandboxSnapshot,
+	type SavedSnapshot,
+	type SnapshotsSource,
 } from "./compute-model.ts";
 import { SaidNotice, useSaid } from "./page-top.tsx";
 import { computePage, ReadFailed, TableSkeleton } from "./parts.tsx";
@@ -246,7 +247,7 @@ function BySandbox({
 	if (chosen === undefined) {
 		return (
 			<EmptyState title="No sandboxes yet">
-				Each sandbox keeps its own history here: Kantel takes a snapshot when it stops, and regularly while it runs.
+				Each sandbox's own snapshots show here: Kantel takes one when it stops.
 			</EmptyState>
 		);
 	}
@@ -255,7 +256,7 @@ function BySandbox({
 			<div className="max-w-(--kt-card-width)">
 				<SelectField
 					label="Sandbox"
-					hint="Taken when it stops and regularly while it runs, and kept for 14 days."
+					hint={`${HISTORY_TAKEN}.`}
 					value={chosen.id}
 					onChange={(event) => onPick(event.currentTarget.value)}
 					options={list.map((box) => ({

@@ -16,9 +16,9 @@ const NAMES_AT_ONCE = 6;
 /** How many of a lost sandbox's newest saved snapshots are looked at for one another host holds. */
 const SURVIVORS = 3;
 
-/** Why a snapshot was taken: the API's manual and save triggers aren't the UI's, and it has no fork trigger. */
+/** Why a snapshot was taken: a sandbox's own is never the API's `save`, and one that doesn't say was taken as it ran. */
 function reasonOf(trigger: Snapshot["trigger"]): UiSnapshotReason {
-	return trigger === "stop" ? "stop" : "periodic";
+	return trigger === "stop" || trigger === "manual" ? trigger : "periodic";
 }
 
 function sandboxSnapshotOf(snapshot: Snapshot, sandboxId: string): UiSandboxSnapshot {
@@ -29,8 +29,7 @@ function sandboxSnapshotOf(snapshot: Snapshot, sandboxId: string): UiSandboxSnap
 		reason: reasonOf(snapshot.trigger),
 		// The API leaves the size out while it is unknown.
 		sizeBytes: snapshot.sizeBytes ?? 0,
-		// An automatic snapshot always has an expiry; without one, it shows as due now.
-		expiresAt: snapshot.expiresAt ?? snapshot.createdAt,
+		...(snapshot.expiresAt === undefined ? {} : { expiresAt: snapshot.expiresAt }),
 	};
 }
 

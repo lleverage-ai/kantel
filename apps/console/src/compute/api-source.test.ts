@@ -978,6 +978,23 @@ describe("snapshots", () => {
 		expect(await source.snapshots.saved(accountId)).toEqual([]);
 	});
 
+	it("tells a snapshot someone asked for from a stop's, and still reads one taken while it ran", async () => {
+		const { api, fetchApi } = setup();
+		const source = await open(fetchApi);
+		const accountId = await personalAccount(source);
+		const sandbox = await source.sandboxes.create({ accountId, kind: "isolate" });
+		await api.service.idle();
+		const sdk = createKantelClient({ baseUrl: "/v1", token: "person-ada", fetch: fetchApi });
+		const asked = await sdk.takeSnapshot(sandbox.id, {});
+		await source.sandboxes.stop(sandbox.id);
+		await api.service.idle();
+		const reasons = async () =>
+			(await source.snapshots.history(sandbox.id, accountId)).items.map(({ reason }) => reason).sort();
+		expect(await reasons()).toEqual(["manual", "stop"]);
+		await api.store.snapshots.update(asked.id, (kept) => ({ ...kept, trigger: "periodic" }));
+		expect(await reasons()).toEqual(["periodic", "stop"]);
+	});
+
 	it("finds the newest snapshot saved from a lost sandbox that another host holds", async () => {
 		const { fetchApi } = setup();
 		const made = await open(fetchApi);

@@ -3,7 +3,7 @@
  * that take, save, list, read and delete them. Their bytes are `snapshot-bytes.ts`'s.
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
-import { KantelError, placementError } from "@kantel/contracts";
+import { AUTOMATIC_SNAPSHOT_TTL_MS, KantelError, placementError } from "@kantel/contracts";
 import type { AccountFence } from "./account-fence.ts";
 import { actingAccount, type Principal, requireScope, roleIn } from "./auth.ts";
 import { hostNotConnected, type SandboxBackend, type SnapshotMadeOn } from "./backend.ts";
@@ -26,9 +26,6 @@ import { bytesToBase64, homeFor, newestFirst, notFound, paginate, randomId, reso
 import type { GatewayWork } from "./work.ts";
 
 type Sandbox = computeSchema.Sandbox;
-
-/** How long an automatic snapshot is kept. */
-export const AUTOMATIC_SNAPSHOT_TTL_MS = 7 * 24 * 3_600_000;
 
 /** What a snapshot was made on (`SnapshotMadeOn`), copied for another record: none where it says none. */
 export function madeOnOf(made: SnapshotMadeOn): SnapshotMadeOn {

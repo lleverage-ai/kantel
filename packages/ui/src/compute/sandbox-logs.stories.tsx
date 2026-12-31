@@ -187,7 +187,7 @@ export const HistoriesApart: Story = () => (
 					id: `snap_apart_${from + at}`,
 					sandboxId,
 					takenAt: FIXTURE_NOW - (from + at + 1) * 1000,
-					reason: "periodic",
+					reason: "manual",
 					sizeBytes: 1024 ** 3,
 					expiresAt: FIXTURE_NOW + 3_600_000,
 				}));

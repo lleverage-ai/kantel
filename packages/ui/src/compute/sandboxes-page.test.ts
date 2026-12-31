@@ -109,7 +109,7 @@ describe("a sandbox's logs", () => {
 				{ id: "cmd_b", command: "make", startedAt: 500, state: "exited", exitCode: 2, by: "", ...silent },
 			],
 			[
-				{ id: "snap_1", sandboxId: sandbox.id, takenAt: 200, reason: "periodic", sizeBytes: 0, expiresAt: 0 },
+				{ id: "snap_1", sandboxId: sandbox.id, takenAt: 200, reason: "manual", sizeBytes: 0, expiresAt: 0 },
 				{ id: "snap_2", sandboxId: sandbox.id, takenAt: 400, reason: "stop", sizeBytes: 0, expiresAt: 0 },
 			],
 			[

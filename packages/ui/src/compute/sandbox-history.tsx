@@ -1,4 +1,4 @@
-// A sandbox's own snapshots, on the Snapshots page and its page's Snapshots tab: taken as it stops, and while it runs.
+// A sandbox's own snapshots, on the Snapshots page and its page's Snapshots tab.
 
 import { agoText } from "../primitives/format.ts";
 import { FolderIcon } from "../primitives/icons.tsx";
@@ -8,11 +8,12 @@ import { Menu, type MenuEntry } from "../primitives/menu.tsx";
 import { EmptyState } from "../primitives/surface.tsx";
 import {
 	bytesText,
-	expiresText,
+	HISTORY_TAKEN,
 	type Sandbox,
 	type SandboxSnapshot,
 	type SnapshotReason,
 	type SnapshotsSource,
+	snapshotExpiresText,
 } from "./compute-model.ts";
 import { ConfirmDelete } from "./confirm-dialog.tsx";
 import { ShowMore, useHistory } from "./history.tsx";
@@ -21,8 +22,8 @@ import { useSnapshotDelete } from "./snapshot-delete.ts";
 
 const SNAPSHOT_REASON_LABELS: Readonly<Record<SnapshotReason, string>> = {
 	stop: "Stopped",
-	periodic: "Regular save",
-	fork: "Before a fork",
+	manual: "Manual",
+	periodic: "While running",
 };
 
 /** One sandbox's history: its own snapshots, newest first, each with Browse files and Delete. Its page's Snapshots tab. */
@@ -63,11 +64,7 @@ export function SandboxHistory({
 	if (state.status === "loading") return <TableSkeleton rows={4} />;
 	const history = left(state.value);
 	if (history.length === 0) {
-		return (
-			<EmptyState title="No history yet">
-				Kantel takes a snapshot of {sandbox.name} when it stops, and regularly while it runs. Each is kept for 14 days.
-			</EmptyState>
-		);
+		return <EmptyState title="No history yet">{HISTORY_TAKEN}.</EmptyState>;
 	}
 	return (
 		<>
@@ -121,7 +118,7 @@ export function SandboxHistory({
 									</td>
 									<td className={td}>{SNAPSHOT_REASON_LABELS[snap.reason]}</td>
 									<td className={`${td} text-right tabular-nums`}>{bytesText(snap.sizeBytes)}</td>
-									<td className={`${td} text-muted`}>{expiresText(snap.expiresAt, now)}</td>
+									<td className={`${td} text-muted`}>{snapshotExpiresText(snap, sandbox.snapshot?.id, now)}</td>
 									<td className={`${td} w-0 text-right`}>
 										<Menu
 											label={`Actions for the snapshot ${agoText(snap.takenAt, now)}`}
