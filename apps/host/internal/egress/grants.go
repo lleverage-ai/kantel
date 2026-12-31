@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"net/http"
 	"net/url"
 	"path"
 	"slices"
@@ -133,11 +134,33 @@ const (
 type verdict struct {
 	allowed      bool
 	reason, rule string
+	// unready is a request the rules allow that can't go on as they say yet (Rules.noCredentials).
+	unready bool
+}
+
+// refusal is the answer to a request v doesn't allow.
+func (v verdict) refusal() refusal {
+	status := http.StatusForbidden
+	if v.unready {
+		status = http.StatusServiceUnavailable
+	}
+	f := refusalFor(status, v.reason)
+	f.rule = v.rule
+	return f
 }
 
 // decide applies a sandbox's rules and grants to a destination. Deny wins: a deny grant, then the deny list, then
 // an allow grant, then the allow list, then DefaultDeny.
 func (r Rules) decide(host, method, rawPath string, scope int) verdict {
+	v := r.judge(host, method, rawPath, scope)
+	if v.allowed && r.noCredentials {
+		return verdict{unready: true, rule: v.rule, reason: "the credentials of the account's upstream proxy can't be fetched right now"}
+	}
+	return v
+}
+
+// judge is decide by the rules alone.
+func (r Rules) judge(host, method, rawPath string, scope int) verdict {
 	host = normaliseHost(host)
 	if r.Mode == "none" {
 		return verdict{reason: "this sandbox has no network"}

@@ -39,7 +39,7 @@ func (h *Host) createSandbox(ctx context.Context, p proto.CreateParams) (any, er
 	if err := h.orderNew(t, p.SandboxID, createRevisionOf(p)); err != nil {
 		return nil, err
 	}
-	h.requireProtected(p.SandboxID, p.Egress)
+	h.takeEgress(p.SandboxID, p.Egress)
 	h.requireSigningVersion(p.SandboxID, p.GitSigning, p.SigningVersion)
 	e, fresh, err := h.prepareEgress(h.tierName(p.Tier), p.SandboxID, p.Egress)
 	if err != nil {
@@ -160,7 +160,7 @@ func (h *Host) bootEgress(t Tier, name string, p proto.ResumeParams) (proto.Resu
 			return p, err
 		}
 	} else {
-		h.requireProtected(p.SandboxID, p.Egress)
+		h.takeEgress(p.SandboxID, p.Egress)
 		e, _, err := h.prepareEgress(name, p.SandboxID, p.Egress)
 		if err != nil {
 			return p, err
@@ -234,7 +234,7 @@ func (h *Host) forkSandbox(ctx context.Context, p proto.ForkParams) (any, error)
 	if err := h.orderNew(t, p.NewID, forkRevisionOf(p)); err != nil {
 		return nil, err
 	}
-	h.requireProtected(p.NewID, p.Egress)
+	h.takeEgress(p.NewID, p.Egress)
 	h.requireSigningVersion(p.NewID, p.GitSigning, p.SigningVersion)
 	// The fork gets its own CA: its parent's would let one sandbox's key be used for another's traffic.
 	e, fresh, err := h.prepareEgress(name, p.NewID, p.Egress)
@@ -356,6 +356,7 @@ func (h *Host) changeSigning(ctx context.Context, p proto.SigningParams) (any, e
 // forgetSandbox lets go of what the host keeps of a sandbox it has deleted: its protected values, its signing key, its
 // egress CA, its egress revision floor and its commands.
 func (h *Host) forgetSandbox(id string) {
+	h.undropped.Delete(id)
 	h.forgetSecrets(id)
 	h.forgetSigning(id)
 	if h.cas != nil {

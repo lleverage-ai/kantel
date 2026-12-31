@@ -200,6 +200,30 @@ func TestStoppedSandboxMovesToAnotherHost(t *testing.T) {
 
 // Only a stopped sandbox is exported; another host takes one only of a size it makes, over an image it can have,
 // and never over a sandbox of that ID it has.
+// A move takes no upstream credentials to its target, from a host that leaves them out of its export or from one from
+// before it did: its record there says they are to be fetched.
+func TestAMoveTakesNoUpstreamCredentials(t *testing.T) {
+	a, b := moveHost(t), moveHost(t)
+	s := stoppedTestSandbox(t, a, "sb1", "old")
+	s.meta.Egress = &proto.Egress{Mode: "proxy", Upstream: "http://gateway.example:3128", Headers: map[string]string{"X-Key": "s3cret"}}
+	if _, err := a.ExportSandbox(context.Background(), proto.SandboxExportParams{SandboxID: "sb1", Version: "mov_1"}); err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(a.sandboxExportDir("sb1", "mov_1"), sandboxRecordName)
+	raw, err := os.ReadFile(record)
+	if err != nil || bytes.Contains(raw, []byte("s3cret")) {
+		t.Fatalf("exported %s, %v", raw, err)
+	}
+	raw = bytes.Replace(raw, []byte(`"upstreamCredentials": true`), []byte(`"headers": {"X-Key": "s3cret"}`), 1)
+	if err := b.PrepareSandboxImport(context.Background(), "sb1", "mov_1", 0, raw, ImportOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = os.ReadFile(filepath.Join(b.sandboxImportDir("sb1", "mov_1"), sandboxRecordName))
+	if err != nil || bytes.Contains(raw, []byte("s3cret")) || !bytes.Contains(raw, []byte("upstreamCredentials")) {
+		t.Fatalf("imported %s, %v", raw, err)
+	}
+}
+
 func TestSandboxMoveRefusals(t *testing.T) {
 	a, b := moveHost(t), moveHost(t)
 	s := stoppedTestSandbox(t, a, "sb1", "old")

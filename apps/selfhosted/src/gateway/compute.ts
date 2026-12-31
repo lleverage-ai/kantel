@@ -623,6 +623,7 @@ export async function gatewayCompute(options: GatewayComputeOptions): Promise<Ga
 	if (hosts !== undefined) {
 		joinCompute(hosts.service, api.service, {
 			baseImages,
+			attributionKey: hosts.config.attributionKey,
 			// What it missed while it was away: egress, Git signing, stops that came due.
 			onConnection(hostId, connected) {
 				if (connected) void api.service.sweepHost(hostId).catch(() => undefined);

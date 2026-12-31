@@ -277,6 +277,7 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 	if (own !== undefined) {
 		joinCompute(own.service, api.service, {
 			baseImages,
+			attributionKey: undefined,
 			onConnection(hostId, connected) {
 				if (!connected) {
 					connectedHosts.delete(hostId);

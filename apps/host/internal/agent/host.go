@@ -61,6 +61,9 @@ type Host struct {
 	signingLog *signingBatcher
 	// lifecycle is one CA-changing lifecycle call at a time per sandbox.
 	lifecycle sandboxLocks
+	// undropped are the sandboxes whose upstream credentials are off their egress but maybe not off its disk
+	// (dropCredentialsOf).
+	undropped sync.Map
 	// making are the sandboxes being made here, which no tier may have yet (making.go).
 	making making
 	// ended are the placements whose sandbox was deleted (proto.DeleteParams.Admission): nothing more is made for them.

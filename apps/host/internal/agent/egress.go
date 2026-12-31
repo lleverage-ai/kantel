@@ -36,8 +36,56 @@ func (h *Host) egressRules(sandboxID, account string, e *proto.Egress) egress.Ru
 		return r
 	}
 	r.Upstream, r.Token, r.AttributionKey, r.Headers = e.Upstream, e.Token, e.AttributionKey, e.Headers
-	r.UpstreamCACert = e.CACert
+	r.UpstreamCACert, r.UpstreamCredentials = e.CACert, e.UpstreamCredentials && e.Upstream != ""
 	return r
+}
+
+// dropCredentials takes the upstream credentials an earlier Kantel sent off the host's disk, now this one answers for
+// them (Welcome.UpstreamFetch): each sandbox's egress says instead that they are to be fetched. One whose record can't
+// be written is tried again at the next welcome.
+func (h *Host) dropCredentials() {
+	for _, name := range h.order {
+		t := h.tiers[name]
+		r, ok := t.(egressReader)
+		if !ok {
+			continue
+		}
+		for _, info := range t.List() {
+			if err := h.dropCredentialsOf(t, r, info.ID); err != nil {
+				h.log.Warn("a sandbox's upstream credentials are still on disk", "sandbox", info.ID, "error", err)
+			}
+		}
+	}
+}
+
+// dropCredentialsOf is dropCredentials for one sandbox. A tier takes an egress before it writes it, so one whose write
+// failed no longer says it holds any: it is remembered, and written again as it is by then.
+func (h *Host) dropCredentialsOf(t Tier, r egressReader, sandboxID string) error {
+	held := func() (*proto.Egress, bool) {
+		e, err := r.EgressOf(sandboxID)
+		if err != nil {
+			// Deleted, and its record with it (forgetSandbox).
+			return nil, false
+		}
+		_, unwritten := h.undropped.Load(sandboxID)
+		return e, unwritten || e.HoldsCredentials()
+	}
+	// Asked without the lock first: most sandboxes have none, and a long create or stop holds it.
+	if _, holds := held(); !holds {
+		return nil
+	}
+	defer h.lifecycle.lock(sandboxID)()
+	e, holds := held()
+	if !holds {
+		// Given another egress meanwhile.
+		return nil
+	}
+	h.undropped.Store(sandboxID, struct{}{})
+	if err := t.SetEgress(sandboxID, e.ByReference()); err != nil {
+		return err
+	}
+	h.undropped.Delete(sandboxID)
+	return nil
 }
 
 // destinations is where the egress proxy may connect: public addresses, and the private ranges the operator allows;

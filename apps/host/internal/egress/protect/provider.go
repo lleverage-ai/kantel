@@ -58,6 +58,15 @@ type Entry struct {
 type Table struct {
 	Version int64
 	Entries []Entry
+	// Upstream is the credentials of the sandbox's upstream proxy, nil when it has none.
+	Upstream *Upstream
+}
+
+// Upstream is what the host adds to what it passes on to the upstream proxy at URL, and to no other.
+type Upstream struct {
+	URL            string
+	Headers        map[string]string
+	AttributionKey string
 }
 
 // fetchTimeout bounds a fetch that callers share: it runs on after the caller that started it gives up, so the
@@ -161,6 +170,26 @@ func (s *Store) Values(ctx context.Context, sandboxID string) ([]Entry, error) {
 		return nil, err
 	}
 	return slices.Clone(t.table.Entries), nil
+}
+
+// Upstream answers the credentials of a sandbox's upstream proxy at url. What is held may be of the one it had before
+// its settings changed, so any other is asked for again, once.
+func (s *Store) Upstream(ctx context.Context, sandboxID, url string) (Upstream, error) {
+	for range 2 {
+		t, err := s.load(ctx, sandboxID)
+		if err != nil {
+			return Upstream{}, err
+		}
+		if up := t.table.Upstream; up != nil && up.URL == url {
+			return *up, nil
+		}
+		s.mu.Lock()
+		if s.tables[sandboxID] == t {
+			delete(s.tables, sandboxID)
+		}
+		s.mu.Unlock()
+	}
+	return Upstream{}, fmt.Errorf("%w: none for the sandbox's upstream proxy", ErrUnavailable)
 }
 
 // Intercepts answers the distinct host patterns a sandbox's variables are bound to, sorted: the destinations the
@@ -277,7 +306,7 @@ func (s *Store) run(ctx context.Context, sandboxID string, c *fetchCall) {
 
 func index(t Table) *indexed {
 	entries := slices.Clone(t.Entries)
-	ix := &indexed{table: Table{Version: t.Version, Entries: entries}, byPlaceholder: make(map[string]int, len(entries))}
+	ix := &indexed{table: Table{Version: t.Version, Entries: entries, Upstream: t.Upstream}, byPlaceholder: make(map[string]int, len(entries))}
 	for i, e := range entries {
 		if _, dup := ix.byPlaceholder[e.Placeholder]; !dup {
 			ix.byPlaceholder[e.Placeholder] = i

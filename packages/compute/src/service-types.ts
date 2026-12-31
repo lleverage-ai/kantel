@@ -233,10 +233,14 @@ export interface ComputeService {
 	waitingSummaries(): WaitingSummaries;
 	/**
 	 * A sandbox's protected values, opened, for the host that asked over its link (`secrets.fetch`): `undefined` unless
-	 * the sandbox is on `hostId` or starting there (`isServedBy`), so a host learns only its own sandboxes' values.
-	 * `unavailable` when a value doesn't open.
+	 * the sandbox is on `hostId` or starting there (`isServedBy`), so a host learns only its own sandboxes' values. With
+	 * `upstream`, the credentials of its account's upstream proxy too. `unavailable` when a value doesn't open.
 	 */
-	protectedTable(hostId: string, sandboxId: string): Promise<ProtectedTable | undefined>;
+	protectedTable(
+		hostId: string,
+		sandboxId: string,
+		options?: { readonly upstream?: boolean },
+	): Promise<ProtectedTable | undefined>;
 	/**
 	 * A sandbox's env as it is now, for the host that asked over its link (`env.fetch`), which applies a `sandbox.env`
 	 * from it: `undefined` unless the sandbox is on `hostId` or starting there.

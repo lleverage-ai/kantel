@@ -179,7 +179,7 @@ func (h *Host) templateCall(ctx context.Context, method string, params json.RawM
 		}
 		// The build is a sandbox to the egress proxy, named after its snapshot, until its setup is done: the CA a grant
 		// that intercepts needs is its own, and goes with it.
-		h.requireProtected(p.SnapshotID, p.Egress)
+		h.takeEgress(p.SnapshotID, p.Egress)
 		e, fresh, err := h.prepareEgress(microvm.Tier, p.SnapshotID, p.Egress)
 		if err != nil {
 			return nil, err

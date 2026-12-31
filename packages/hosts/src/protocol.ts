@@ -554,6 +554,12 @@ export const HOST_FEATURES = {
 	 * `keepForkSnapshots`), which may take the memory of all but the newest, Kantel asks for one at a time.
 	 */
 	liveForks: "live-forks",
+	/**
+	 * The host fetches the credentials of an egress's upstream (`HostEgress.upstreamCredentials`) with `secrets.fetch`
+	 * when traffic needs them, holds them in memory only, and refuses that traffic while it can't have them. Without it
+	 * they go in the egress, which the host keeps on its disk.
+	 */
+	upstreamFetch: "upstream-fetch",
 } as const;
 
 /**
@@ -1432,6 +1438,11 @@ export interface HostEgress {
 	readonly attributionKey?: string;
 	/** Headers for the upstream on every request (an account's upstream settings). Kantel-* ones are the host's. */
 	readonly headers?: { readonly [name: string]: string };
+	/**
+	 * The upstream takes credentials (`headers`, `attributionKey`) that aren't here, which the host fetches
+	 * (`HOST_FEATURES.upstreamFetch`).
+	 */
+	readonly upstreamCredentials?: boolean;
 	readonly allow?: readonly string[];
 	readonly deny?: readonly string[];
 	readonly defaultDeny?: boolean;
@@ -1523,10 +1534,22 @@ export interface HostSigningRecord {
 	readonly reason?: string;
 }
 
-/** The result of a host's `secrets.fetch` `{ sandboxId }`: the sandbox's protected values, in host memory only. */
+/**
+ * The result of a host's `secrets.fetch` `{ sandboxId, upstream? }`: the sandbox's protected values and, asked for with
+ * `upstream`, its upstream's credentials, in host memory only.
+ */
 export interface HostSecrets {
 	readonly version: number;
 	readonly entries: readonly HostSecretEntry[];
+	/** For the upstream at `url` alone. Absent when it has none, or they weren't asked for. */
+	readonly upstream?: HostUpstreamCredentials;
+}
+
+export interface HostUpstreamCredentials {
+	readonly url: string;
+	readonly headers: { readonly [name: string]: string };
+	/** Only for the operator's own hosts, as in an egress. */
+	readonly attributionKey?: string;
 }
 
 /** One request or connection a host's egress proxy handled, in an `egress` event. Never a value or a query string. */
@@ -1680,6 +1703,11 @@ export interface HostWelcome {
 	 * report on this connection, so a host may omit unchanged holdings between periodic resyncs.
 	 */
 	readonly holdingsDelta?: boolean;
+	/**
+	 * This Kantel answers `secrets.fetch` with upstreams' credentials (`HOST_FEATURES.upstreamFetch`), so the host takes
+	 * those an earlier one sent it off its disk.
+	 */
+	readonly upstreamFetch?: boolean;
 	/**
 	 * The host's place in its pool's mesh (`HOST_FEATURES.mesh`), sent only to a host with the feature in a pool with sync
 	 * on, in every welcome: a welcome without it takes the host's mesh device down.

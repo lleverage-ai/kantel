@@ -7,7 +7,7 @@ import { HostCallError } from "./host-call-error.ts";
 import type { HostCallOptions, ReliableHub } from "./host-calls.ts";
 import { kantelErrorFromHost } from "./host-errors.ts";
 import { type HostEgress, type HostGitSigning, HostMethods, needsEgressPolicy } from "./protocol.ts";
-import { enforcesPolicy, supportsGitSigning } from "./reported-host.ts";
+import { enforcesPolicy, fetchesUpstream, supportsGitSigning } from "./reported-host.ts";
 import type { HostRecord, HostStore } from "./store.ts";
 
 /**
@@ -46,22 +46,38 @@ export type OnHost = <T>(
 	known?: HostRecord,
 ) => Promise<T>;
 
+/**
+ * Whether a host may have the deployment's attribution key: it signs headers any account's upstream trusts, so only the
+ * operator's own (shared) hosts do. An account's own host is that account's machine: its headers go unsigned.
+ */
+export const mayAttribute = (host: HostRecord | undefined): boolean =>
+	host !== undefined && host.accountId === undefined;
+
 export function createCheckedCalls(options: CheckedCallsOptions): OnHost {
 	const { store, hub } = options;
 
 	/**
-	 * The deployment's attribution key signs headers any account's upstream trusts, so only the operator's own (shared)
-	 * hosts get it. An account's own host is that account's machine: it gets the account's
-	 * rules and upstream headers, unsigned. Every egress a host receives (create, fork, start, resume, a live update)
-	 * passes here.
+	 * `params` with what of its egress's upstream credentials (its headers, the attribution key) the host is to have
+	 * there. One that fetches them is told only that there are some, but for a template's build: that is no sandbox to
+	 * fetch for, and the host keeps none of a build's egress. Every egress a host receives (create, fork, start, resume,
+	 * a live update, a build) passes here.
 	 */
-	const trusted = async (hostId: string, params: object, known?: HostRecord): Promise<object> => {
+	const withCredentials = async (
+		hostId: string,
+		method: string,
+		params: object,
+		known?: HostRecord,
+	): Promise<object> => {
 		const egress = (params as { egress?: HostEgress | null }).egress;
-		if (egress === undefined || egress === null || egress.attributionKey === undefined) return params;
+		if (egress?.attributionKey === undefined && egress?.headers === undefined) return params;
 		const host = known ?? (await store.getHost(hostId));
-		if (host !== undefined && host.accountId === undefined) return params;
-		const { attributionKey: _, ...unsigned } = egress;
-		return { ...params, egress: unsigned };
+		const { attributionKey, headers, ...rules } = egress;
+		const key = attributionKey !== undefined && mayAttribute(host) ? { attributionKey } : {};
+		if (host === undefined || !fetchesUpstream(host) || method === HostMethods.templateBuild) {
+			return { ...params, egress: { ...rules, ...(headers === undefined ? {} : { headers }), ...key } };
+		}
+		const some = rules.upstream !== undefined && Object.keys({ ...headers, ...key }).length > 0;
+		return { ...params, egress: { ...rules, ...(some ? { upstreamCredentials: true } : {}) } };
 	};
 
 	/**
@@ -104,7 +120,7 @@ export function createCheckedCalls(options: CheckedCallsOptions): OnHost {
 		await requireEnforced(hostId, params, known, boot);
 		await requireGitSigning(hostId, params, known, boot);
 		try {
-			return await hub.call<T>(hostId, method, await trusted(hostId, params, known), callOptions);
+			return await hub.call<T>(hostId, method, await withCredentials(hostId, method, params, known), callOptions);
 		} catch (error) {
 			const converted = kantelErrorFromHost(error);
 			// Only a boot that never reached its host is a placement refused (`host_unavailable`): one sent whose host went

@@ -51,7 +51,7 @@ const (
 	MethodSecrets = "sandbox.secrets"
 	// MethodEnv (Kantel → host, EnvParams; FeatureSandboxEnv) replaces a sandbox's env, and a running microVM's env file.
 	MethodEnv = "sandbox.env"
-	// MethodSecretsFetch (host → Kantel, SandboxRef) answers a SecretsTable.
+	// MethodSecretsFetch (host → Kantel, SecretsFetch) answers a SecretsTable.
 	MethodSecretsFetch = "secrets.fetch"
 	// MethodEnvFetch (host → Kantel, SandboxRef) answers an EnvAnswer: the sandbox's env as Kantel has it now. A
 	// sandbox.env is applied from it, not from its own params, so however late a notification lands, the env applied

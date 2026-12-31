@@ -198,7 +198,7 @@ func (p *Proxy) interceptOne(ctx context.Context, client *tls.Conn, br *bufio.Re
 	rec.Rule = ""
 	v := rules.decide(host, req.Method, rec.Path, scopeRequest)
 	if !v.allowed {
-		return p.refuseRecord(client, rec, refusal{status: http.StatusForbidden, code: CodeDenied, rule: v.rule, message: v.reason})
+		return p.refuseRecord(client, rec, v.refusal())
 	}
 	rec.Rule = v.rule
 	if ph := req.Header.Get(CheckHeader); ph != "" {

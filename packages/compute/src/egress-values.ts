@@ -9,6 +9,7 @@ import { protectedWinners, secretsVersionOf, signingVersionOf } from "./environm
 import type { Sealer } from "./secrets.ts";
 import { isServedBy } from "./serving-host.ts";
 import type { ComputeStore } from "./store.ts";
+import type { StoredSecrets } from "./stored-secrets.ts";
 
 /** A destination a protected value may go to, as the host's proxy is given it: every list present, empty for any. */
 export interface ProtectedBinding {
@@ -29,6 +30,12 @@ export interface ProtectedEntry {
 export interface ProtectedTable {
 	readonly version: number;
 	readonly entries: readonly ProtectedEntry[];
+	/** What its host adds to what it passes on to the account's upstream proxy, where it asked. */
+	readonly upstream?: {
+		readonly url: string;
+		readonly headers: { readonly [name: string]: string };
+		readonly attribution: boolean;
+	};
 }
 
 export interface EgressValuesOptions {
@@ -38,26 +45,42 @@ export interface EgressValuesOptions {
 	/** The sealer, or a refusal that says the deployment has no secrets key. */
 	readonly requireSealer: () => Sealer;
 	readonly resolver: Pick<EgressResolver, "environmentsOf" | "resolved">;
+	readonly secrets: Pick<StoredSecrets, "upstream">;
 }
 
 /** Each is `ComputeService`'s method of its name. */
 export interface EgressValues {
-	protectedTable(hostId: string, sandboxId: string): Promise<ProtectedTable | undefined>;
+	protectedTable(
+		hostId: string,
+		sandboxId: string,
+		options?: { readonly upstream?: boolean },
+	): Promise<ProtectedTable | undefined>;
 	signingKey(hostId: string, sandboxId: string): Promise<ResolvedSigningKey | undefined>;
 }
 
 export function createEgressValues(options: EgressValuesOptions): EgressValues {
-	const { store, backend, now, requireSealer } = options;
+	const { store, backend, now, requireSealer, secrets } = options;
 	const { environmentsOf, resolved } = options.resolver;
 
+	/** The credentials of an account's upstream proxy, as `protectedTable` answers them; nothing when it has none. */
+	const upstreamOf = async (accountId: string): Promise<Pick<ProtectedTable, "upstream">> => {
+		const proxy = await store.proxies.get(accountId);
+		if (!proxy?.enabled || proxy.upstream === undefined) return {};
+		const headers = { ...(await secrets.upstream.open(proxy)) };
+		return { upstream: { url: proxy.upstream.url, headers, attribution: proxy.attribution } };
+	};
+
 	return {
-		async protectedTable(hostId, sandboxId) {
+		async protectedTable(hostId, sandboxId, { upstream = false } = {}) {
 			const sandbox = await store.sandboxes.get(sandboxId);
 			// Another host asking learns nothing, not even that it exists.
 			if (sandbox === undefined || !(await isServedBy(backend, hostId, sandbox))) return undefined;
+			const credentials = upstream ? await upstreamOf(sandbox.accountId) : {};
 			const environments = await environmentsOf(sandbox);
 			// No environment left (deleted, or detached): nothing resolves, at a version past any it was given.
-			if (environments.length === 0) return { version: Math.max(now(), sandbox.secretsFloor ?? 0), entries: [] };
+			if (environments.length === 0) {
+				return { version: Math.max(now(), sandbox.secretsFloor ?? 0), entries: [], ...credentials };
+			}
 			const entries: ProtectedEntry[] = [];
 			for (const { name, placeholder, winner } of protectedWinners(sandbox, resolved(environments))) {
 				const variable = winner.item;
@@ -74,7 +97,7 @@ export function createEgressValues(options: EgressValuesOptions): EgressValues {
 					})),
 				});
 			}
-			return { version: secretsVersionOf(environments, sandbox.secretsFloor) ?? now(), entries };
+			return { version: secretsVersionOf(environments, sandbox.secretsFloor) ?? now(), entries, ...credentials };
 		},
 
 		async signingKey(hostId, sandboxId) {

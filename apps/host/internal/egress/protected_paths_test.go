@@ -366,6 +366,10 @@ func (r *rotatingSecrets) Resolve(ctx context.Context, placeholder, sandboxID st
 	return r.store.Resolve(ctx, placeholder, sandboxID, dest)
 }
 
+func (r *rotatingSecrets) Upstream(ctx context.Context, sandboxID, url string) (protect.Upstream, error) {
+	return r.store.Upstream(ctx, sandboxID, url)
+}
+
 func (r *rotatingSecrets) Values(ctx context.Context, sandboxID string) ([]protect.Entry, error) {
 	defer r.rotate()
 	return r.store.Values(ctx, sandboxID)

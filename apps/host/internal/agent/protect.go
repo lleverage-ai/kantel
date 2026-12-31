@@ -129,12 +129,12 @@ func (h *Host) kantelCall(ctx context.Context, method string, params any) (json.
 
 // fetchSecrets is the protect.Store's fetch: secrets.fetch to Kantel.
 func (h *Host) fetchSecrets(ctx context.Context, sandboxID string) (protect.Table, error) {
-	return fetchTable(ctx, h.kantelCall, sandboxID)
+	return fetchTable(ctx, h.kantelCall, proto.SecretsFetch{SandboxID: sandboxID, Upstream: h.cfg.ProxyDataPath})
 }
 
-// fetchTable asks Kantel for a sandbox's protected variables. Its errors never quote the answer, which holds values.
-func fetchTable(ctx context.Context, call func(ctx context.Context, method string, params any) (json.RawMessage, error), sandboxID string) (protect.Table, error) {
-	raw, err := call(ctx, proto.MethodSecretsFetch, proto.SandboxRef{SandboxID: sandboxID})
+// fetchTable asks Kantel for a sandbox's protected variables, and its upstream's credentials. Its errors never quote the answer, which holds values.
+func fetchTable(ctx context.Context, call func(ctx context.Context, method string, params any) (json.RawMessage, error), asked proto.SecretsFetch) (protect.Table, error) {
+	raw, err := call(ctx, proto.MethodSecretsFetch, asked)
 	if err != nil {
 		return protect.Table{}, err
 	}
@@ -150,6 +150,9 @@ func fetchTable(ctx context.Context, call func(ctx context.Context, method strin
 		}
 		out.Entries = append(out.Entries, entry)
 	}
+	if up := t.Upstream; up != nil {
+		out.Upstream = &protect.Upstream{URL: up.URL, Headers: up.Headers, AttributionKey: up.AttributionKey}
+	}
 	return out, nil
 }
 
@@ -158,6 +161,15 @@ func fetchTable(ctx context.Context, call func(ctx context.Context, method strin
 func (h *Host) requireProtected(sandboxID string, e *proto.Egress) {
 	if h.secrets != nil && e != nil && e.Protected != nil {
 		h.secrets.Require(sandboxID, e.Protected.Version)
+	}
+}
+
+// takeEgress readies what the host holds in memory for an egress Kantel sends: its protected table at least as new as
+// it advertises, and its upstream's credentials fetched again, as a change of them comes as the same egress.
+func (h *Host) takeEgress(sandboxID string, e *proto.Egress) {
+	h.requireProtected(sandboxID, e)
+	if h.secrets != nil && e != nil && e.UpstreamCredentials {
+		h.secrets.Invalidate(sandboxID)
 	}
 }
 
@@ -459,7 +471,7 @@ func (h *Host) setEgress(ctx context.Context, t Tier, tier string, p proto.Resum
 		// The host's default egress intercepts nothing.
 		_ = h.cas.Forget(p.SandboxID)
 	}
-	h.requireProtected(p.SandboxID, p.Egress)
+	h.takeEgress(p.SandboxID, p.Egress)
 	e, _, err := h.prepareEgress(tier, p.SandboxID, p.Egress)
 	if err != nil {
 		return err
