@@ -1710,9 +1710,11 @@ describe("hosts", () => {
 
 		const read = source.sandboxes.usageSeries;
 		if (read === undefined) throw new Error("No live sandbox usage");
-		// Just booted, so no readings yet, but its limit is its own shape's memory, not a size preset's.
+		// Its limit is its own shape's memory, not a size preset's. Just booted, it has a reading only if a tick of the clock
+		// (every 5 s) came since.
 		const sandbox = await read(made.id, Date.now() - 600_000);
-		expect(sandbox).toEqual({ intervalMs: expect.any(Number), memLimitBytes: 6144 * 1024 ** 2, points: [] });
+		expect(sandbox).toMatchObject({ intervalMs: expect.any(Number), memLimitBytes: 6144 * 1024 ** 2 });
+		expect(sandbox.points.length).toBeLessThanOrEqual(1);
 
 		const host = source.hosts?.usage;
 		if (host === undefined) throw new Error("No live host usage for a super-admin");
