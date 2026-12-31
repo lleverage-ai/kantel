@@ -612,6 +612,16 @@ func TestMCPCommandGetWaitsWithACallKantelHolds(t *testing.T) {
 	// No offsets: output is no reason to answer.
 	eq(t, "waits", strings.Join(waits, " "), "waitMs=20000")
 	eq(t, "calls", len(f.Calls()), 2)
+
+	// Asked for a part of its output, the wait and that part are all it takes.
+	rs["GET /v1/sandboxes/sbx_mcp1/commands/cmd_long/output"] = keptOutput("built\n", "", true)
+	f = newFake(t, rs)
+	s = newMCPServer(&api.Client{BaseURL: f.server.URL + "/v1", Token: "ksk_test"}, "", "", nil)
+	part := resultOf(t, (&mcpFixture{server: s, fake: f, polls: polls}).handle(t, toolCall(38, "command_get",
+		map[string]any{"sandboxId": "sbx_mcp1", "commandId": "cmd_long", "waitMs": 60000, "offset": 2}), nil))
+	contains(t, "part", part.text, "ilt\n")
+	eq(t, "part calls", strings.Join(f.Lines(), " "), "GET /v1/sandboxes/sbx_mcp1/commands/cmd_long/follow "+
+		"GET /v1/sandboxes/sbx_mcp1/commands/cmd_long/output")
 }
 
 func TestMCPCommandStillRunning(t *testing.T) {
