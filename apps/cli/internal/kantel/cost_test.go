@@ -3,6 +3,7 @@ package kantel
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // Where a deployment has set no prices, a cost is worked out from placeholder rates: no text shows it, and --json is as
@@ -49,5 +50,27 @@ func TestACostIsShownOnlyWhereTheDeploymentHasPrices(t *testing.T) {
 			contains(t, "priced", ran(priced).Stdout, "1.50 EUR")
 			contains(t, "json", ran(unpriced, "--json").Stdout, `"ratePerHour": 0.25`)
 		})
+	}
+}
+
+func TestAsksForPricesBesideWhatItShows(t *testing.T) {
+	for _, argv := range [][]string{{"info", "sbx_test1"}, {"usage", "sbx_test1"}} {
+		asked := make(chan struct{})
+		beside := func(answer any) func(call) any {
+			return func(call) any {
+				select {
+				case <-asked:
+				case <-time.After(5 * time.Second):
+					t.Error("asked for one after the other")
+				}
+				return answer
+			}
+		}
+		r := run(t, argv, opts{routes: routes{
+			"GET /v1/sandbox-shapes":            func(call) any { close(asked); return map[string]any{"sizes": []any{}} },
+			"GET /v1/sandboxes/sbx_test1":       beside(sandbox(nil)),
+			"GET /v1/sandboxes/sbx_test1/usage": beside(map[string]any{"totals": map[string]any{"cost": map[string]any{"currency": "EUR"}}}),
+		}})
+		eq(t, argv[0], r.Code, 0)
 	}
 }

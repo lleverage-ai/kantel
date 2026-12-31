@@ -8,10 +8,12 @@ import (
 	"io"
 	"math"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -33,9 +35,6 @@ const (
 	// followCommand): while output comes, and while none does.
 	followPoll      = time.Second
 	followQuietPoll = 5 * time.Second
-	// execDefaultSeconds is a plain exec's limit when --timeout gives none: the API's default. Kantel enforces it, as
-	// it does any detached command's timeoutMs.
-	execDefaultSeconds = 30
 	// execHold is how long Kantel is asked to hold a command's start for its end, so a short one is a single call. A longer
 	// one's first output waits for this, so it is no more than a person takes for at once.
 	execHold = 500 * time.Millisecond
@@ -151,12 +150,10 @@ type followOptions struct {
 	// first is the command as its start answered, and raw that answer.
 	first *api.Command
 	raw   json.RawMessage
-	// announce says at the start how to follow it again (exec --timeout 0).
-	announce bool
 	// limitSeconds is its limit, said when it timed out.
 	limitSeconds *int64
-	// defaultLimit: nobody gave its limit, so its end says how to run it without one.
-	defaultLimit bool
+	// noLimit: it was given none, so one that timed out met a limit of its sandbox's own.
+	noLimit bool
 	// marker: its stdout is shown up to this, and what follows held back (the pseudo-shell's trailer, shell.go).
 	marker string
 	// onRerun, when set, is told its sandbox upgraded itself and ran it again, and says so instead of follow.
@@ -254,9 +251,6 @@ func follow(c *cli.Context, client *api.Client, sandboxID, commandID string, o f
 			return err
 		}, nil)
 		return command, err
-	}
-	if !c.JSON && o.announce {
-		c.Note(fmt.Sprintf("kantel: started %s; Ctrl-C leaves it running, and %s follows it again", commandID, again))
 	}
 	// Its output is read by range (output.go), all Kantel keeps of it; a pseudo-shell's (marker) as text, or from its
 	// record, which holds back its trailer.
@@ -381,7 +375,7 @@ func follow(c *cli.Context, client *api.Client, sandboxID, commandID string, o f
 			}
 			c.Note("kantel: it needed a microVM" + what + "; " + sandboxID + " is one now, and it runs again there as " + *command.RerunAs)
 		}
-		return follow(c, client, sandboxID, *command.RerunAs, followOptions{limitSeconds: o.limitSeconds, defaultLimit: o.defaultLimit,
+		return follow(c, client, sandboxID, *command.RerunAs, followOptions{limitSeconds: o.limitSeconds, noLimit: o.noLimit,
 			marker: o.marker, onRerun: o.onRerun, quietNeedsMicrovm: o.quietNeedsMicrovm, onEnd: o.onEnd})
 	}
 	if o.onEnd != nil {
@@ -400,8 +394,9 @@ func follow(c *cli.Context, client *api.Client, sandboxID, commandID string, o f
 				after = fmt.Sprintf(" after %d s", *o.limitSeconds)
 			}
 			note := "kantel: the command timed out" + after + " and was killed"
-			if o.defaultLimit {
-				note += "; --timeout 0 runs it with no limit"
+			if o.noLimit {
+				note += ": an isolate, or a host with an old kantel-host, has a limit of its own. kantel exec --timeout <seconds> " +
+					"allows it longer, up to 600"
 			}
 			c.Note(note)
 		case api.CommandStateKilled:
@@ -715,13 +710,23 @@ func commandsAndFiles() cli.Section {
 		},
 		{
 			Name:    "files rm",
-			Summary: "Delete a file, or a directory and everything in it",
+			Summary: "Delete a file, or with -r a directory and everything in it",
 			Args:    []cli.Arg{{Name: "sandbox"}, {Name: "path"}},
+			Flags:   []cli.Flag{{Name: "recursive", Type: cli.Bool, Short: "r", Description: "Delete a directory and everything in it"}},
 			Run: func(c *cli.Context) error {
 				p := c.Arg(1)
 				client, err := Client(c)
 				if err != nil {
 					return err
+				}
+				if !c.Bool("recursive") {
+					isDir, err := remoteIsDirectory(c.Ctx, client, c.Arg(0), p)
+					if err != nil {
+						return err
+					}
+					if isDir {
+						return cli.Usage(p + " is a directory: add -r to delete it and everything in it")
+					}
 				}
 				if err := client.DeleteFile(c.Ctx, c.Arg(0), &api.DeleteFileQuery{Path: &p}); err != nil {
 					return err
@@ -747,7 +752,7 @@ func execCommand() *cli.Command {
 			{Name: "cwd", Type: cli.String, Value: "<dir>", Description: "Run it here (default the sandbox user's home)"},
 			{Name: "env", Type: cli.String, Multiple: true, Value: "<K=V>", Description: "An environment variable; repeat it"},
 			{Name: "timeout", Type: cli.String, Value: "<seconds>",
-				Description: "Kill it after this long (default 30, at most 600); 0: no limit, following its output"},
+				Description: "Kill it after this long, at most 600; default no limit (an isolate stops one after 30 s unless this says longer)"},
 			{Name: "detach", Type: cli.Bool, Short: "d",
 				Description: "Start it and print its ID at once, with no time limit unless --timeout gives one"},
 			{Name: "attach", Type: cli.String, Value: "<command>", Description: "Follow a detached command's output to its end"},
@@ -760,12 +765,15 @@ func execCommand() *cli.Command {
 			"kantel exec <sandbox> -- ls -la. Its stdout and stderr come out on ours, and kantel exits with its exit\n" +
 			"code (124 when it timed out). Its output comes as it is written, and kantel follows it on through a\n" +
 			"reconnect; if it can't reach Kantel for two minutes it prints the command's ID and how to attach.\n" +
-			"A server or a long job: --detach, then kantel attach <sandbox> <command>.",
+			"Ctrl+C ends the command in the sandbox too, as does closing the terminal. If kantel can't say so (this\n" +
+			"computer sleeps or loses its connection), the command runs on until it ends or its sandbox stops: kantel\n" +
+			"ps <sandbox> lists it, and kantel kill ends it.\n" +
+			"A server or a job to leave running: --detach, then kantel attach <sandbox> <command>.",
 		Examples: []cli.Example{
 			{What: "Run a shell command line", Line: "kantel exec sbx_4kq9x2mt 'cd my-app && npm test'"},
 			{What: "A command with flags of its own, after --", Line: "kantel exec sbx_4kq9x2mt --cwd my-app -- npm run lint -- --fix"},
 			{What: "A dev server, left running; attach follows it", Line: "kantel exec sbx_4kq9x2mt -d -- npm run dev"},
-			{What: "A long build with no time limit, following its output", Line: "kantel exec sbx_4kq9x2mt --timeout 0 -- make -j8"},
+			{What: "Tests that may hang, killed after five minutes", Line: "kantel exec sbx_4kq9x2mt --timeout 300 -- npm test"},
 		},
 		Run: runExec,
 	}
@@ -807,32 +815,13 @@ func runExec(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	unlimited := seconds != nil && *seconds == 0
-	detach := c.Bool("detach")
-	// Every command is started detached, so its ID outlives the connection, and followed by it unless --detach: a plain one
-	// with its limit (Kantel's default unless --timeout gives one), --timeout 0 with none. Its output comes as it is
-	// written, and a reconnect or a reset connection on the way loses neither it nor its ID. A detached one runs with
-	// no limit unless --timeout gives one, as MCP's sandbox_exec does.
-	var limit *int64
-	switch {
-	case unlimited:
-	case detach:
-		limit = seconds
-	case seconds != nil:
-		limit = seconds
-	default:
-		limit = api.Ptr(int64(execDefaultSeconds))
-	}
-	body := api.RunCommandBody{Command: CommandLine(words), Cwd: StrPtr(c, "cwd"), Detached: api.Ptr(true)}
+	body := api.RunCommandBody{Command: CommandLine(words), Cwd: StrPtr(c, "cwd")}
 	if body.Env, err = Pairs(c.List("env"), "--env"); err != nil {
 		return err
 	}
-	if limit != nil {
-		body.TimeoutMs = api.Ptr(*limit * 1000)
-	}
-	// One with no limit is a long job: its ID is said at once.
-	if !detach && !unlimited {
-		body.WaitMs = api.Ptr(execHold.Milliseconds())
+	// --timeout 0 is no limit, as is leaving it out.
+	if seconds != nil && *seconds > 0 {
+		body.TimeoutMs = api.Ptr(*seconds * 1000)
 	}
 	if c.Bool("stdin") {
 		input, err := io.ReadAll(c.IO.Stdin)
@@ -846,19 +835,12 @@ func runExec(c *cli.Context) error {
 		}
 		body.Stdin = api.Ptr(string(input))
 	}
-	var raw json.RawMessage
-	result, err := client.RunCommand(c.Ctx, sandboxID, body, api.Raw(&raw))
-	if err != nil {
-		// Sent, and retried under its key, with no answer: whether it started is unknown, and its ID with it.
-		why := transient(err)
-		if why == "" {
-			return err
-		}
-		return cli.Fail(why + "; it may have started: kantel ps " + sandboxID + " lists it")
+	if !c.Bool("detach") {
+		return runFollowed(c, client, sandboxID, body, nil)
 	}
-	if !detach {
-		return follow(c, client, sandboxID, result.ID, followOptions{first: result, raw: raw, announce: unlimited, limitSeconds: limit,
-			defaultLimit: seconds == nil})
+	result, raw, err := startDetached(c, client, sandboxID, body)
+	if err != nil {
+		return err
 	}
 	if c.JSON {
 		c.Out(cli.IndentJSON(raw, result))
@@ -879,6 +861,115 @@ func runExec(c *cli.Context) error {
 		c.Note("kantel: the command timed out" + after + " and was killed")
 	}
 	return exitWith(exitCodeOf(result))
+}
+
+// startDetached starts a command that outlives this connection: its ID is what follows or ends it.
+func startDetached(c *cli.Context, client *api.Client, sandboxID string, body api.RunCommandBody) (*api.Command, json.RawMessage, error) {
+	body.Detached = api.Ptr(true)
+	var raw json.RawMessage
+	result, err := client.RunCommand(c.Ctx, sandboxID, body, api.Raw(&raw))
+	if why := transient(err); why != "" {
+		// Sent, and retried under its key, with no answer: whether it started is unknown, and its ID with it.
+		err = cli.Fail(why + "; it may have started: kantel ps " + sandboxID + " lists it")
+	}
+	return result, raw, err
+}
+
+// runFollowed runs a command as one here: with its output as it is written, and its exit code. It is started detached, so
+// a reconnect or a reset connection on the way loses neither it nor its ID; and as it may have no limit, what ends kantel
+// ends it too: Ctrl+C, a termination signal, its terminal closing, or its output's reader going away (| head).
+func runFollowed(c *cli.Context, client *api.Client, sandboxID string, body api.RunCommandBody, onRerun func(*api.Command)) error {
+	whole, stdout := c.Ctx, c.IO.Stdout
+	following, stop := context.WithCancel(whole)
+	signals := make(chan os.Signal, 1)
+	for _, s := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP} {
+		// One ignored from the start stays so, as nohup has SIGHUP.
+		if !signal.Ignored(s) {
+			signal.Notify(signals, s)
+		}
+	}
+	// SIGPIPE itself won't do for the reader's going: a connection to Kantel that closes sends it too.
+	signal.Ignore(syscall.SIGPIPE)
+	c.Ctx, c.IO.Stdout = following, &pipeWriter{stdout, func() {
+		select {
+		case signals <- syscall.SIGPIPE:
+		default:
+		}
+	}}
+	defer func() {
+		signal.Stop(signals)
+		signal.Reset(syscall.SIGPIPE)
+		c.Ctx, c.IO.Stdout = whole, stdout
+	}()
+
+	started, listening := make(chan string, 1), make(chan struct{})
+	var by syscall.Signal
+	go func() {
+		defer close(listening)
+		select {
+		case s := <-signals:
+			by, _ = s.(syscall.Signal)
+		case <-following.Done():
+			return
+		}
+		if by == syscall.SIGINT {
+			// The second ends kantel at once.
+			signal.Reset(os.Interrupt)
+			c.Note("kantel: ending the command. Press Ctrl+C again to leave it running")
+		}
+		select {
+		case id := <-started:
+			endCommand(c, client, sandboxID, id)
+			stop()
+		case <-following.Done():
+		}
+	}()
+	// A short one is a single call.
+	body.WaitMs = api.Ptr(execHold.Milliseconds())
+	first, raw, err := startDetached(c, client, sandboxID, body)
+	if err == nil {
+		started <- first.ID
+		o := followOptions{first: first, raw: raw, noLimit: body.TimeoutMs == nil, onRerun: onRerun}
+		if body.TimeoutMs != nil {
+			o.limitSeconds = api.Ptr(*body.TimeoutMs / 1000)
+		}
+		err = follow(c, client, sandboxID, first.ID, o)
+	} else if by != 0 {
+		c.Note("kantel: " + err.Error())
+	}
+	stop()
+	<-listening
+	if by != 0 {
+		return cli.ExitCode(128 + int(by))
+	}
+	return err
+}
+
+// endCommand kills a command kantel is to stop following, and says when it may run on.
+func endCommand(c *cli.Context, client *api.Client, sandboxID, commandID string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Ctx), followLook)
+	defer cancel()
+	killed, err := client.KillCommand(ctx, sandboxID, commandID)
+	if err == nil && strings.Contains(killed.Stderr, "may still be running") {
+		err = errors.New("its host didn't take it")
+	}
+	if err != nil {
+		c.Note("kantel: couldn't end the command (" + err.Error() + "): kantel kill " + sandboxID + " " + commandID + " tries again")
+	}
+}
+
+// pipeWriter is an output whose reader may go away, which gone is then told.
+type pipeWriter struct {
+	io.Writer
+	gone func()
+}
+
+func (w *pipeWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	if err != nil {
+		w.gone()
+	}
+	return n, err
 }
 
 func scpCommand() *cli.Command {

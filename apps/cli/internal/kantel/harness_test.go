@@ -120,6 +120,8 @@ type opts struct {
 	routes routes
 	env    cli.Env
 	stdin  string
+	// stdout is where its output goes, in place of the result's Stdout.
+	stdout io.Writer
 	tty    bool
 	// stdinTTY is stdin a terminal, as when a person types the command and pipes nothing in.
 	stdinTTY bool
@@ -154,11 +156,15 @@ func run(t *testing.T, argv []string, o opts) result {
 		cwd = o.cwd
 	}
 	var stdout, stderr bytes.Buffer
+	var out io.Writer = &stdout
+	if o.stdout != nil {
+		out = o.stdout
+	}
 	var opened []string
 	var slept []time.Duration
 	var sleptMu sync.Mutex
 	code := cli.Run(Program(), argv, &cli.IO{
-		Stdout: &stdout, Stderr: &stderr, Stdin: strings.NewReader(o.stdin),
+		Stdout: out, Stderr: &stderr, Stdin: strings.NewReader(o.stdin),
 		StdoutTTY: o.tty, StderrTTY: o.tty, StdinTTY: o.stdinTTY, Env: env, Home: home, ConfigDir: dir, Cwd: cwd,
 		HTTP: f.server.Client(), Now: time.Now,
 		Sleep: func(_ context.Context, d time.Duration) error {

@@ -177,7 +177,7 @@ Wherever a command takes a `<sandbox>`, give its ID or its name. An ID always wi
 
 `kantel list` shows your running sandboxes (`--all` for the stopped ones too, `--mine` for only your own, not the ones others share in an organisation, and `--on <host>` for those on one host), `kantel info <sandbox>` one of them, `kantel fork <sandbox> --count 3` makes copies, and `kantel delete <sandbox> --yes` erases one for good. `stop`, `start`, `resume`, `recover` and `delete` take several: `kantel stop web api worker`.
 
-A command that erases something for good needs `--yes` (or `-y`): `delete`, `snapshot rm`, `env delete` and `org delete`, and so does `hosts rm`. Without it they change nothing, say what to run and exit `2`, at a terminal and in a script alike. `snapshot rm` and `env delete` didn't need it in earlier releases, so add it to scripts that use them; those releases refuse the flag as unknown.
+A command that erases something for good needs `--yes` (or `-y`): `delete`, `snapshot rm`, `env delete` and `org delete`, and so does `hosts rm`; `files rm` deletes a directory only with `-r`. Without it they change nothing, say what to run and exit `2`, at a terminal and in a script alike. `snapshot rm` and `env delete` didn't need it in earlier releases, so add it to scripts that use them; those releases refuse the flag as unknown.
 
 ## Running commands
 
@@ -197,9 +197,11 @@ kantel exec sbx_g2yy5jhyqr -- ls -la "my folder"
 | --- | --- |
 | `--cwd <dir>` | Run it in this directory instead of the sandbox user's home |
 | `--env K=V` | An environment variable for this command. Repeat it for more |
-| `--timeout <seconds>` | Kill it after this long. Default 30, at most 600. A command that's killed exits `124`. `0` means no limit: it runs detached and `kantel` follows its output |
+| `--timeout <seconds>` | Kill it after this long, at most 600; it then exits `124`. Without it (or with `0`) a command has no limit on a microVM. An isolate stops one after 30 seconds unless this allows it longer |
 | `-d`, `--detach` | Start it, print its ID and answer at once, with no time limit: for servers and long jobs |
 | `--stdin` | Send your terminal's input to the command: UTF-8 text only. Anything else is refused before the command starts; copy it in with `kantel scp` |
+
+Ctrl+C ends the command in the sandbox as well as `kantel`, which exits `130`. So does closing the terminal, a termination signal, or whatever reads the output stopping, as `| head` does. When `kantel` has no chance to say so, because your computer sleeps or loses its connection for good, or `kantel` itself is killed outright, the command runs on until it ends or its sandbox stops: `kantel ps <sandbox>` lists it and `kantel kill <sandbox> <command>` ends it. To leave one running on purpose, start it with `--detach`.
 
 ### Servers and long jobs
 

@@ -95,7 +95,7 @@ func TestAnIDAsksForNoNames(t *testing.T) {
 		"GET /v1/sandboxes/sbx_web": func(call) any { return sandbox(map[string]any{"id": "sbx_web"}) },
 	}, sandbox(map[string]any{"id": "sbx_other", "name": "sbx_web"}))})
 	eq(t, "exit", r.Code, 0)
-	eq(t, "calls", strings.Join(lines(r.Calls), "\n"), "GET /v1/sandboxes/sbx_web\nGET /v1/sandbox-shapes")
+	eq(t, "calls", strings.Join(slices.Sorted(slices.Values(lines(r.Calls))), "\n"), "GET /v1/sandbox-shapes\nGET /v1/sandboxes/sbx_web")
 }
 
 func TestListsTheSandboxesOfASharedNameAndDoesNothing(t *testing.T) {
@@ -131,6 +131,8 @@ func TestSuggestsTheCommandAWordIsTriedFor(t *testing.T) {
 	r := run(t, []string{"shell", "sbx_1"}, opts{})
 	eq(t, "exit", r.Code, 2)
 	contains(t, "shell", r.Stderr, "Did you mean kantel ssh?")
+	r = run(t, []string{"logs", "sbx_1"}, opts{})
+	contains(t, "logs", r.Stderr, "Did you mean kantel ps <sandbox>, then kantel attach <sandbox> <command>?")
 	r = run(t, []string{"exec", "sbx_1", "ls", "-la"}, opts{})
 	contains(t, "its own flag", r.Stderr, "A flag of the command's own goes after --.\nUsage: kantel exec <sandbox> [flags] -- <command…>\n")
 }
