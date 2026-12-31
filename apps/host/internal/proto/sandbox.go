@@ -284,6 +284,9 @@ type DeleteParams struct {
 	// Unnamed deletes the sandbox only while it names no placement (ErrNotFound otherwise): one made for a placement from
 	// before they were named.
 	Unnamed bool `json:"unnamed,omitempty"`
+	// Revision is the sandbox's egress revision as the delete was made: one from before its last boot is refused
+	// (ErrConflict), as a stop's is (StopParams.Revision).
+	Revision int64 `json:"revision,omitempty"`
 }
 
 // EnvParams is sandbox.env (Kantel → host, FeatureSandboxEnv): Env is the sandbox's whole environment from now, as an

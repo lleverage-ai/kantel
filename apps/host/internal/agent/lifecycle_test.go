@@ -846,6 +846,37 @@ func TestAStaleCreateOrForkMakesNothing(t *testing.T) {
 	}
 }
 
+// A delete made before the sandbox's last boot is refused as such a stop is, and leaves it as it is.
+func TestADeleteOfAnEarlierRunIsRefused(t *testing.T) {
+	tier := newLifecycleTier()
+	h := newLifecycleHost(t, tier)
+	remove := func(revision int64) error {
+		return call(t, h, proto.MethodDelete, proto.DeleteParams{SandboxID: "sbx_1", Revision: revision})
+	}
+	for _, revision := range []int64{20, 0} {
+		if err := call(t, h, proto.MethodCreate, proto.CreateParams{SandboxID: "sbx_1", Revision: 10}); err != nil {
+			t.Fatal(err)
+		}
+		if err := call(t, h, proto.MethodStart, proto.ResumeParams{SandboxID: "sbx_1", Revision: 20}); err != nil {
+			t.Fatal(err)
+		}
+		var perr *proto.Error
+		if err := remove(10); !errors.As(err, &perr) || perr.Code != proto.ErrConflict {
+			t.Fatalf("a delete from before its start: %v", err)
+		}
+		if info, err := tier.Get("sbx_1"); err != nil || info.State != proto.StateRunning {
+			t.Fatalf("it was left %+v, %v", info, err)
+		}
+		// The run's own, and an older control plane's.
+		if err := remove(revision); err != nil {
+			t.Fatalf("a delete at revision %d: %v", revision, err)
+		}
+		if _, err := tier.Get("sbx_1"); err == nil {
+			t.Fatal("it is still there")
+		}
+	}
+}
+
 // A stop decided before the sandbox's last boot is refused, however late it comes and whether or not the host has
 // restarted since; one of the run it was decided in, sent again too, stops it, as does one that names no revision.
 func TestAStopOfAnEarlierRunIsRefused(t *testing.T) {

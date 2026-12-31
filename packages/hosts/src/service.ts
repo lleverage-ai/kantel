@@ -157,9 +157,13 @@ export interface HostsService
 			 * there when the host answers (one it no longer has is gone already); refused (`unavailable`) while the host can't be
 			 * reached, so a disk that may still be on it isn't forgotten. One fenced (`fence`) whose host is away is done: its
 			 * fence deletes it there when the host connects again. With `options.attempt`, only that attempt at making it ends
-			 * (`LeftCopies.letGo`), and its place is free once its host has deleted what it made.
+			 * (`LeftCopies.letGo`), and its place is free once its host has deleted what it made. With
+			 * `options.egressRevision`, its host refuses it (`conflict`) once it has booted the sandbox since.
 			 */
-			delete(sandboxId: string, options?: { readonly hostId?: string; readonly attempt?: number }): Promise<void>;
+			delete(
+				sandboxId: string,
+				options?: { readonly hostId?: string; readonly attempt?: number; readonly egressRevision?: number },
+			): Promise<void>;
 			placement(sandboxId: string): Promise<PlacementRecord | undefined>;
 			ask: SandboxReports["ask"];
 			openPort(sandboxId: string, port: number, sink: PortSink): Promise<PortStream>;

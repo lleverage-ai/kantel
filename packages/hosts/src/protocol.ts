@@ -1850,14 +1850,15 @@ export const HostMethods = {
 	/** Replaces a sandbox's egress: `{ sandboxId, egress }` (null for the host's default). */
 	egress: "sandbox.egress",
 	/**
-	 * `{ sandboxId, keepSnapshots?, exported?, tier?, admission?, unnamed? }`: the sandbox and its automatic snapshots go; with `tier`, only a
+	 * `{ sandboxId, keepSnapshots?, exported?, tier?, admission?, unnamed?, revision? }`: the sandbox and its automatic snapshots go; with `tier`, only a
 	 * sandbox of that tier (`not_found` otherwise, a host from before `sandboxMove` ignoring it). With `keepSnapshots` (the
 	 * isolate an upgrade left once its microVM runs on another host, or a microVM moved to another host,
 	 * `HOST_FEATURES.sandboxMove`) its snapshots stay, the sandbox's still. With `exported` (a move's operation ID) only
 	 * the copy that move exported goes: `not_found` for one another move made since. With `admission` (what its create or
 	 * fork was sent as) only the sandbox made for that placement goes, or one that names none: `not_found` for one made
 	 * for another since, however late the delete comes or is carried out (`HOST_FEATURES.admissions`; a host from before
-	 * ignores it); with `unnamed`, only one that names no placement.
+	 * ignores it); with `unnamed`, only one that names no placement. With `revision`, the sandbox's `egressRevision` as
+	 * the delete was made, it is refused (`conflict`) once the sandbox has been booted since, as a stop is.
 	 */
 	delete: "sandbox.delete",
 	get: "sandbox.get",

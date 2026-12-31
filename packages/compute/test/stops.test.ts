@@ -237,3 +237,113 @@ describe("owed deletes", () => {
 		expect((await store.sandboxes.get(sbx2.id))?.state).toBe("running");
 	});
 });
+
+describe("a delete whose gateway was held up past its claim", () => {
+	/** Two gateways over one store and one backend: the first held where `at` says as it deletes, the second at it since. */
+	async function takenOver(at: "commands" | "destroyed") {
+		let clock = Date.UTC(2026, 0, 1);
+		const store = createMemoryStore();
+		const stub = createStubBackend();
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let reached = () => {};
+		const reaching = new Promise<void>((resolve) => {
+			reached = resolve;
+		});
+		const hold = () => {
+			reached();
+			return held;
+		};
+		const destroys: string[] = [];
+		const first = setup(
+			{
+				...stub,
+				commandResult: async () => {
+					if (at === "commands") await hold();
+					return { running: true, stdout: "", stderr: "" };
+				},
+				destroy: async () => {
+					destroys.push("first");
+					if (at === "destroyed") await hold();
+				},
+			},
+			{ now: () => clock, store },
+		);
+		const { id } = await first.tom.createSandbox({ autoStopMinutes: null, wait: true });
+		await store.commands.put({
+			id: "cmd_running",
+			sandboxId: id,
+			accountId: (await store.sandboxes.get(id))?.accountId ?? "",
+			command: "./serve",
+			state: "running",
+			stdout: "",
+			stderr: "",
+			truncated: false,
+			startedAt: clock,
+			detached: true,
+		});
+		const deleting = first.tom.deleteSandbox(id).then(
+			(sandbox) => sandbox.state,
+			(error: { readonly code?: string }) => error.code,
+		);
+		await reaching;
+		clock += 10 * 60_000;
+		let answer = async () => {
+			destroys.push("second");
+			throw new KantelError("unavailable", "its host isn't connected");
+		};
+		const second = setup(
+			{
+				...stub,
+				commandResult: async () => ({ running: true, stdout: "", stderr: "" }),
+				destroy: () => answer(),
+			},
+			{ now: () => clock, store },
+		);
+		return {
+			second,
+			id,
+			destroys,
+			deleting,
+			release: () => release(),
+			answers: (next: typeof answer) => {
+				answer = next;
+			},
+			state: async () => (await store.sandboxes.get(id))?.state,
+		};
+	}
+
+	it("leaves the sandbox running where the delete failed since and it was recovered", async () => {
+		const { second, id, destroys, deleting, release, state } = await takenOver("commands");
+		await second.api.service.sweep();
+		await second.api.service.idle();
+		expect(await state()).toBe("error");
+		await second.tom.recoverSandbox(id);
+		await second.api.service.idle();
+		expect(await state()).toBe("running");
+		release();
+		expect(await deleting).toBe("conflict");
+		expect(destroys).toEqual(["second"]);
+		expect(await state()).toBe("running");
+	});
+
+	it("leaves what is recorded of it to the gateway deleting it now", async () => {
+		const { second, deleting, release, answers, state } = await takenOver("destroyed");
+		let fail = () => {};
+		answers(
+			() =>
+				new Promise((_resolve, reject) => {
+					fail = () => reject(new KantelError("unavailable", "its host isn't connected"));
+				}),
+		);
+		await second.api.service.sweep();
+		release();
+		expect(await deleting).toBe("deleting");
+		expect(await state()).toBe("deleting");
+		fail();
+		await second.api.service.idle();
+		expect(await state()).toBe("error");
+	});
+});
