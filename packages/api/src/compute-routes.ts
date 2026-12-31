@@ -1,38 +1,6 @@
-/**
- * The compute plane's routes: sandboxes (isolates and microVMs) behind one API, with their commands, files, ports,
- * desktop, browser and SSH, their snapshots, and the accounts, scoped API keys, proxy, environments, templates,
- * webhooks, OpenTelemetry export and hosts around them. A self-hosted gateway always serves them.
- *
- * Every route but a device sign-in's start and poll (`public`) takes a bearer: a scoped API key (`ksk_…`), or a person's
- * sign-in. A key acts in its own account; a person
- * acts in their personal account unless a route's `account` names an organisation they belong to. Each route names the
- * scope a key needs in its description, and a key without it is `forbidden`.
- */
-import { accessRoutes } from "./compute-routes/access.ts";
-import { accountRoutes } from "./compute-routes/accounts.ts";
-import { commandRoutes } from "./compute-routes/commands.ts";
-import {
-	changeErrors,
-	describe,
-	IMAGE_PATCHING,
-	lifecycleErrors,
-	MOUNTS,
-	POOL_MOVE,
-	readErrors,
-	SUPER_ADMIN,
-	scope,
-} from "./compute-routes/common.ts";
-import { fileRoutes } from "./compute-routes/files.ts";
-import { sandboxRoutes } from "./compute-routes/sandboxes.ts";
-import { snapshotRoutes } from "./compute-routes/snapshots.ts";
 import {
 	AccountJoinToken,
 	AccountScopedQuery,
-	ApiKey,
-	ApiKeyList,
-	ApiKeyPath,
-	ApproveDeviceLoginBody,
-	AttachSandboxEnvironmentBody,
 	BaseImageList,
 	BucketSource,
 	BucketSourceList,
@@ -43,27 +11,11 @@ import {
 	CommitStickyDiskPath,
 	CreateAccountJoinTokenBody,
 	CreateAccountPoolBody,
-	CreateApiKeyBody,
 	CreateBucketSourceBody,
-	CreateEnvironmentBody,
 	CreateGithubRunnersBody,
 	CreateHostJoinTokenBody,
-	CreatePersonalTokenBody,
 	CreatePoolBody,
 	CreateStickyDiskBody,
-	CreateTemplateBody,
-	CreateWebhookBody,
-	DeviceLogin,
-	DeviceLoginPath,
-	DeviceLoginRequest,
-	DeviceLoginResult,
-	EgressLog,
-	Environment,
-	EnvironmentFileQuery,
-	EnvironmentList,
-	EnvironmentPath,
-	EnvironmentVariablePath,
-	EventPage,
 	FetchHostSnapshotBody,
 	FetchHostStickyDiskBody,
 	FinishGithubAppBody,
@@ -86,42 +38,18 @@ import {
 	HostUsage,
 	HostUsageList,
 	HostUsageQuery,
-	IssuedApiKey,
-	IssuedPersonalToken,
-	ListEgressQuery,
-	ListEventsQuery,
 	ListGithubRunnersQuery,
-	ListTemplatesQuery,
-	LiveFrame,
-	PageQueryCompute,
-	PersonalToken,
-	PersonalTokenList,
-	PersonalTokenPath,
-	PollDeviceLoginBody,
 	Pool,
 	PoolList,
 	PoolPath,
-	ProxySettings,
 	PublicUrl,
-	PublishTemplateBaseBody,
-	PutEgressGrantsBody,
-	PutEnvironmentReposBody,
 	PutGithubRunnerKindBody,
-	PutProxySettingsBody,
 	PutTelemetryBody,
 	RefreshedMountList,
 	RefreshMountsBody,
-	SandboxEgress,
-	SandboxEgressQuery,
-	SandboxEnvironmentPath,
-	SandboxEnvironments,
 	SandboxPath,
 	SetBucketSourceCredentialsBody,
-	SetEnvironmentFileBody,
-	SetEnvironmentGitSigningBody,
-	SetEnvironmentVariableBody,
 	SetPublicUrlBody,
-	StartDeviceLoginBody,
 	StartGithubAppBody,
 	StickyDisk,
 	StickyDiskList,
@@ -129,900 +57,15 @@ import {
 	StickyDiskVersion,
 	TelemetryExport,
 	TelemetryTest,
-	Template,
-	TemplateBaseChannel,
-	TemplateBaseList,
-	TemplateList,
-	TemplatePath,
-	TemplateSnapshotList,
-	TemplateVersionList,
-	UpdateEnvironmentBody,
 	UpdateGithubRunnerKindBody,
 	UpdateGithubRunnersBody,
 	UpdateHostBody,
 	UpdatePoolBody,
-	UpdateTemplateBody,
-	UpdateWebhookBody,
 	UploadBundleQuery,
-	WatchEventsQuery,
-	Webhook,
-	WebhookDelivery,
-	WebhookDeliveryPage,
-	WebhookList,
-	WebhookPath,
-	WebhookWithSecret,
 } from "./compute-schema.ts";
 import { defineRoute } from "./route.ts";
 
-export * from "./compute-routes/access.ts";
-export * from "./compute-routes/accounts.ts";
-export * from "./compute-routes/commands.ts";
-export * from "./compute-routes/files.ts";
-export * from "./compute-routes/sandboxes.ts";
-export * from "./compute-routes/snapshots.ts";
-
-// API keys.
-
-export const listApiKeys = defineRoute({
-	operationId: "listApiKeys",
-	method: "GET",
-	path: "/api-keys",
-	tag: "api-keys",
-	summary: "List API keys",
-	description: describe("The account's keys, revoked ones included.", scope("account:read")),
-	query: AccountScopedQuery,
-	answer: { status: 200, description: "The keys.", schema: ApiKeyList },
-	errors: ["invalid", "forbidden"],
-});
-
-export const createApiKey = defineRoute({
-	operationId: "createApiKey",
-	method: "POST",
-	path: "/api-keys",
-	tag: "api-keys",
-	summary: "Create an API key",
-	description: describe(
-		"Makes a scoped key in the account. Its secret is answered once. A key can only make keys with scopes it holds",
-		"itself.",
-		scope("account:admin"),
-	),
-	body: CreateApiKeyBody,
-	idempotent: true,
-	answer: { status: 201, description: "The key and its secret.", schema: IssuedApiKey },
-	errors: ["invalid", "forbidden"],
-});
-
-export const getApiKey = defineRoute({
-	operationId: "getApiKey",
-	method: "GET",
-	path: "/api-keys/{apiKeyId}",
-	tag: "api-keys",
-	summary: "Get an API key",
-	description: describe(scope("account:read")),
-	params: ApiKeyPath,
-	answer: { status: 200, description: "The key.", schema: ApiKey },
-	errors: readErrors,
-});
-
-export const rotateApiKey = defineRoute({
-	operationId: "rotateApiKey",
-	method: "POST",
-	path: "/api-keys/{apiKeyId}/rotate",
-	tag: "api-keys",
-	summary: "Rotate an API key",
-	description: describe("Replaces its secret; the old one stops working at once.", scope("account:admin")),
-	params: ApiKeyPath,
-	idempotent: true,
-	answer: { status: 200, description: "The key and its new secret.", schema: IssuedApiKey },
-	errors: changeErrors,
-});
-
-export const revokeApiKey = defineRoute({
-	operationId: "revokeApiKey",
-	method: "DELETE",
-	path: "/api-keys/{apiKeyId}",
-	tag: "api-keys",
-	summary: "Revoke an API key",
-	description: describe("It stops working at once.", scope("account:admin")),
-	params: ApiKeyPath,
-	answer: { status: 200, description: "The key, revoked.", schema: ApiKey },
-	errors: readErrors,
-});
-
-export const apiKeyRoutes = { listApiKeys, createApiKey, getApiKey, rotateApiKey, revokeApiKey } as const;
-
-// Personal access tokens: the caller's own, made in the console or by `kantel login`.
-
-export const listPersonalTokens = defineRoute({
-	operationId: "listPersonalTokens",
-	method: "GET",
-	path: "/personal-tokens",
-	tag: "api-keys",
-	summary: "List your personal access tokens",
-	description: describe(
-		"The caller's own personal access tokens, newest first, revoked and expired ones included. A person or a personal",
-		"token; not an API key.",
-	),
-	answer: { status: 200, description: "The tokens.", schema: PersonalTokenList },
-	errors: ["forbidden"],
-});
-
-export const createPersonalToken = defineRoute({
-	operationId: "createPersonalToken",
-	method: "POST",
-	path: "/personal-tokens",
-	tag: "api-keys",
-	summary: "Create a personal access token",
-	description: describe(
-		"Makes a token that acts as the caller, in every account they belong to or the ones `accounts` names, with their",
-		"role there, capped by its scopes. Its secret is answered once. It lasts 90 days unless `expiresInDays` says, at",
-		"most 366. A person, or a personal token making one that does no more than it, in no more accounts, for no",
-		"longer; not an API key.",
-	),
-	body: CreatePersonalTokenBody,
-	idempotent: true,
-	answer: { status: 201, description: "The token and its secret.", schema: IssuedPersonalToken },
-	errors: ["invalid", "forbidden"],
-});
-
-export const revokePersonalToken = defineRoute({
-	operationId: "revokePersonalToken",
-	method: "DELETE",
-	path: "/personal-tokens/{tokenId}",
-	tag: "api-keys",
-	summary: "Revoke a personal access token",
-	description: describe(
-		"It stops working at once, and so does access given with it (tunnels, exposed ports). Your own tokens only; a",
-		"token may revoke itself, as `kantel logout` does.",
-	),
-	params: PersonalTokenPath,
-	answer: { status: 200, description: "The token, revoked.", schema: PersonalToken },
-	errors: readErrors,
-});
-
-export const personalTokenRoutes = { listPersonalTokens, createPersonalToken, revokePersonalToken } as const;
-
-// Signing in a device in a browser: the command line's `kantel login`, as RFC 8628's device authorisation grant. The
-// device starts it and polls with no credential; a signed-in person approves it on the console's page, and the device's
-// next poll gets a new API key made for that person.
-
-export const startDeviceLogin = defineRoute({
-	operationId: "startDeviceLogin",
-	method: "POST",
-	path: "/auth/device",
-	tag: "auth",
-	summary: "Start a device sign-in",
-	description: describe(
-		"Answers a code to show the person and the console page to open, where a signed-in person approves it. Then poll",
-		"`pollDeviceLogin` with the `deviceCode`. Takes no credential. A code lasts 15 minutes.",
-	),
-	body: StartDeviceLoginBody,
-	public: true,
-	answer: { status: 201, description: "The sign-in, pending.", schema: DeviceLogin },
-	errors: ["invalid", "exhausted"],
-});
-
-export const pollDeviceLogin = defineRoute({
-	operationId: "pollDeviceLogin",
-	method: "POST",
-	path: "/auth/device/token",
-	tag: "auth",
-	summary: "Poll a device sign-in",
-	description: describe(
-		"Its state, and once approved the new key's secret, answered to the first poll that sees it. Takes no credential:",
-		"the `deviceCode` is the secret.",
-	),
-	body: PollDeviceLoginBody,
-	public: true,
-	answer: { status: 200, description: "Its state, with the key once approved.", schema: DeviceLoginResult },
-	errors: ["invalid", "not_found"],
-});
-
-export const getDeviceLogin = defineRoute({
-	operationId: "getDeviceLogin",
-	method: "GET",
-	path: "/auth/device/{userCode}",
-	tag: "auth",
-	summary: "Get a device sign-in",
-	description: describe("What is asking to sign in with this code, for the approval page.", "A person only."),
-	params: DeviceLoginPath,
-	answer: { status: 200, description: "The sign-in.", schema: DeviceLoginRequest },
-	errors: readErrors,
-});
-
-export const approveDeviceLogin = defineRoute({
-	operationId: "approveDeviceLogin",
-	method: "POST",
-	path: "/auth/device/{userCode}/approve",
-	tag: "auth",
-	summary: "Approve a device sign-in",
-	description: describe(
-		"Makes an API key for the person, named after the device, and hands it to the device's next poll. A person only,",
-		"who needs admin or owner in the account (`account:admin`), as for `createApiKey`.",
-	),
-	params: DeviceLoginPath,
-	body: ApproveDeviceLoginBody,
-	answer: { status: 200, description: "The sign-in, approved.", schema: DeviceLoginRequest },
-	errors: changeErrors,
-});
-
-export const denyDeviceLogin = defineRoute({
-	operationId: "denyDeviceLogin",
-	method: "POST",
-	path: "/auth/device/{userCode}/deny",
-	tag: "auth",
-	summary: "Deny a device sign-in",
-	description: describe("The device's next poll is `denied`. A person only."),
-	params: DeviceLoginPath,
-	answer: { status: 200, description: "The sign-in, denied.", schema: DeviceLoginRequest },
-	errors: changeErrors,
-});
-
-export const deviceLoginRoutes = {
-	startDeviceLogin,
-	pollDeviceLogin,
-	getDeviceLogin,
-	approveDeviceLogin,
-	denyDeviceLogin,
-} as const;
-
-// The proxy.
-
-export const getProxySettings = defineRoute({
-	operationId: "getProxySettings",
-	method: "GET",
-	path: "/proxy",
-	tag: "proxy",
-	summary: "Get the proxy settings",
-	description: describe("Where the account's sandboxes' outbound traffic may go.", scope("account:read")),
-	query: AccountScopedQuery,
-	answer: { status: 200, description: "The settings.", schema: ProxySettings },
-	errors: ["invalid", "forbidden"],
-});
-
-export const putProxySettings = defineRoute({
-	operationId: "putProxySettings",
-	method: "PUT",
-	path: "/proxy",
-	tag: "proxy",
-	summary: "Set the proxy settings",
-	description: describe(
-		"Replaces them. Running sandboxes pick them up within a minute. An upstream's header values are kept encrypted",
-		"and never shown again; leave `upstream.headers` out to keep the ones it has. With `expected`, the settings as you",
-		"read them, a write made from an older read is refused with `conflict`.",
-		scope("account:admin"),
-	),
-	body: PutProxySettingsBody,
-	answer: { status: 200, description: "The settings.", schema: ProxySettings },
-	errors: ["invalid", "forbidden", "conflict", "not_supported"],
-});
-
-export const proxyRoutes = { getProxySettings, putProxySettings } as const;
-
-// Environments: what sandboxes start with. And each sandbox's egress.
-
-const RUNNING_AT_ONCE = "Running sandboxes made from it pick the change up at once.";
-
-export const listEnvironments = defineRoute({
-	operationId: "listEnvironments",
-	method: "GET",
-	path: "/environments",
-	tag: "environments",
-	summary: "List environments",
-	description: describe("The account's environments, oldest first.", scope("account:read")),
-	query: AccountScopedQuery,
-	answer: { status: 200, description: "The environments.", schema: EnvironmentList },
-	errors: ["invalid", "forbidden"],
-});
-
-export const createEnvironment = defineRoute({
-	operationId: "createEnvironment",
-	method: "POST",
-	path: "/environments",
-	tag: "environments",
-	summary: "Create an environment",
-	description: describe(
-		"An empty environment, named uniquely in the account. A sandbox starts with it when its create names it.",
-		scope("account:admin"),
-	),
-	body: CreateEnvironmentBody,
-	idempotent: true,
-	answer: { status: 201, description: "The environment.", schema: Environment },
-	errors: ["invalid", "forbidden", "conflict"],
-});
-
-export const getEnvironment = defineRoute({
-	operationId: "getEnvironment",
-	method: "GET",
-	path: "/environments/{environmentId}",
-	tag: "environments",
-	summary: "Get an environment",
-	description: describe("Never a protected variable's value nor a secret file's contents.", scope("account:read")),
-	params: EnvironmentPath,
-	answer: { status: 200, description: "The environment.", schema: Environment },
-	errors: readErrors,
-});
-
-export const updateEnvironment = defineRoute({
-	operationId: "updateEnvironment",
-	method: "PATCH",
-	path: "/environments/{environmentId}",
-	tag: "environments",
-	summary: "Change an environment",
-	description: describe("Renames it or changes its description.", scope("account:admin")),
-	params: EnvironmentPath,
-	body: UpdateEnvironmentBody,
-	answer: { status: 200, description: "The environment.", schema: Environment },
-	errors: changeErrors,
-});
-
-export const deleteEnvironment = defineRoute({
-	operationId: "deleteEnvironment",
-	method: "DELETE",
-	path: "/environments/{environmentId}",
-	tag: "environments",
-	summary: "Delete an environment",
-	description: describe(
-		"Sandboxes made from it keep what they started with, but their protected variables stop resolving at once.",
-		scope("account:admin"),
-	),
-	params: EnvironmentPath,
-	answer: { status: 204, description: "Deleted." },
-	errors: readErrors,
-});
-
-export const setEnvironmentVariable = defineRoute({
-	operationId: "setEnvironmentVariable",
-	method: "PUT",
-	path: "/environments/{environmentId}/variables/{name}",
-	tag: "environments",
-	summary: "Set an environment variable",
-	description: describe(
-		"Adds or changes a variable. A protected one needs at least one binding, and its value is kept encrypted and never",
-		"shown again; leave `value` out to change only its bindings. A new value for a protected variable is a rotation:",
-		"sandboxes keep their placeholders, and their next request carries the new value.",
-		RUNNING_AT_ONCE,
-		"Kantel's own names (`KANTEL_*`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, in any case) are refused. Protected",
-		"values need the deployment's secrets key (`not_supported` without one).",
-		scope("account:admin"),
-	),
-	params: EnvironmentVariablePath,
-	body: SetEnvironmentVariableBody,
-	answer: { status: 200, description: "The environment.", schema: Environment },
-	errors: ["invalid", "forbidden", "not_found", "conflict", "not_supported"],
-});
-
-export const deleteEnvironmentVariable = defineRoute({
-	operationId: "deleteEnvironmentVariable",
-	method: "DELETE",
-	path: "/environments/{environmentId}/variables/{name}",
-	tag: "environments",
-	summary: "Delete an environment variable",
-	description: describe(
-		"A protected variable stops resolving in the sandboxes made from the environment at once.",
-		scope("account:admin"),
-	),
-	params: EnvironmentVariablePath,
-	answer: { status: 200, description: "The environment.", schema: Environment },
-	errors: readErrors,
-});
-
-export const setEnvironmentFile = defineRoute({
-	operationId: "setEnvironmentFile",
-	method: "PUT",
-	path: "/environments/{environmentId}/files",
-	tag: "environments",
-	summary: "Set a secret file",
-	description: describe(
-		"Adds or replaces a file new sandboxes start with, written once they are running. Its contents are kept encrypted",
-		"and never shown again; leave `content` out to change only its mode. Needs the deployment's secrets key",
-		"(`not_supported` without one).",
-		scope("account:admin"),
-	),
-	params: EnvironmentPath,
-	body: SetEnvironmentFileBody,
-	answer: { status: 200, description: "The environment.", schema: Environment },
-	errors: ["invalid", "forbidden", "not_found", "conflict", "not_supported"],
-});
-
-export const deleteEnvironmentFile = defineRoute({
-	operationId: "deleteEnvironmentFile",
-	method: "DELETE",
-	path: "/environments/{environmentId}/files",
-	tag: "environments",
-	summary: "Delete a secret file",
-	description: describe("Sandboxes made from the environment keep their copy.", scope("account:admin")),
-	params: EnvironmentPath,
-	query: EnvironmentFileQuery,
-	answer: { status: 200, description: "The environment.", schema: Environment },
-	errors: readErrors,
-});
-
-export const putEnvironmentRepos = defineRoute({
-	operationId: "putEnvironmentRepos",
-	method: "PUT",
-	path: "/environments/{environmentId}/repos",
-	tag: "environments",
-	summary: "Set an environment's repositories",
-	description: describe(
-		"Replaces them. New sandboxes clone each once they are running (`git clone --depth 1`), through the egress proxy.",
-		scope("account:admin"),
-	),
-	params: EnvironmentPath,
-	body: PutEnvironmentReposBody,
-	answer: { status: 200, description: "The environment.", schema: Environment },
-	errors: changeErrors,
-});
-
-export const putEnvironmentGrants = defineRoute({
-	operationId: "putEnvironmentGrants",
-	method: "PUT",
-	path: "/environments/{environmentId}/grants",
-	tag: "environments",
-	summary: "Set an environment's egress grants",
-	description: describe("Replaces them.", RUNNING_AT_ONCE, scope("account:admin")),
-	params: EnvironmentPath,
-	body: PutEgressGrantsBody,
-	answer: { status: 200, description: "The environment.", schema: Environment },
-	errors: changeErrors,
-});
-
-export const setEnvironmentGitSigning = defineRoute({
-	operationId: "setEnvironmentGitSigning",
-	method: "PUT",
-	path: "/environments/{environmentId}/git-signing",
-	tag: "environments",
-	summary: "Set an environment's host-side Git signing key",
-	description: describe(
-		"Sets or rotates an OpenPGP or OpenSSH private key used to sign Git commits and annotated tags on the host.",
-		"The private key and optional passphrase are sealed at rest, held in host memory only, and never exposed to",
-		"sandboxes, snapshots or forks. Leave `privateKey` out to update `allowedEmails` while keeping the stored key.",
-		"Needs the deployment's secrets key (`not_supported` without one).",
-		RUNNING_AT_ONCE,
-		scope("account:admin"),
-	),
-	params: EnvironmentPath,
-	body: SetEnvironmentGitSigningBody,
-	answer: { status: 200, description: "The environment.", schema: Environment },
-	errors: ["invalid", "forbidden", "not_found", "conflict", "not_supported"],
-});
-
-export const deleteEnvironmentGitSigning = defineRoute({
-	operationId: "deleteEnvironmentGitSigning",
-	method: "DELETE",
-	path: "/environments/{environmentId}/git-signing",
-	tag: "environments",
-	summary: "Remove an environment's host-side Git signing key",
-	description: describe(
-		"Removes the environment's Git signing key and clears it from running sandboxes immediately.",
-		scope("account:admin"),
-	),
-	params: EnvironmentPath,
-	answer: { status: 200, description: "The environment.", schema: Environment },
-	errors: readErrors,
-});
-
-export const listEgress = defineRoute({
-	operationId: "listEgress",
-	method: "GET",
-	path: "/egress",
-	tag: "environments",
-	summary: "List an account's egress log",
-	description: describe(
-		"What the hosts' proxies let through or refused, newest first, for every sandbox the account has now that the",
-		"caller could read one by one. Kantel keeps each sandbox's newest 1000.",
-		scope("account:read"),
-	),
-	query: ListEgressQuery,
-	answer: { status: 200, description: "A page of the log.", schema: EgressLog },
-	errors: readErrors,
-});
-
-export const getSandboxEgress = defineRoute({
-	operationId: "getSandboxEgress",
-	method: "GET",
-	path: "/sandboxes/{sandboxId}/egress",
-	tag: "environments",
-	summary: "Get a sandbox's egress",
-	description: describe(
-		"Its environment, its protected variables (each placeholder's first 8 characters, never a value), its grants and",
-		"the newest of its egress log: what its host's proxy let through or refused.",
-		scope("account:read"),
-	),
-	params: SandboxPath,
-	query: SandboxEgressQuery,
-	answer: { status: 200, description: "Its egress.", schema: SandboxEgress },
-	errors: readErrors,
-});
-
-export const putSandboxGrants = defineRoute({
-	operationId: "putSandboxGrants",
-	method: "PUT",
-	path: "/sandboxes/{sandboxId}/grants",
-	tag: "environments",
-	summary: "Set a sandbox's egress grants",
-	description: describe(
-		"Replaces its own grants, on top of its environment's. A running sandbox picks them up at once.",
-		scope("account:admin"),
-	),
-	params: SandboxPath,
-	body: PutEgressGrantsBody,
-	answer: { status: 200, description: "Its egress.", schema: SandboxEgress },
-	errors: changeErrors,
-});
-
-export const listSandboxEnvironments = defineRoute({
-	operationId: "listSandboxEnvironments",
-	method: "GET",
-	path: "/sandboxes/{sandboxId}/environments",
-	tag: "environments",
-	summary: "List a sandbox's environments",
-	description: describe(
-		"In order, each with what a later one (or the sandbox's own env) sets instead, and whether its secret files and",
-		"repositories are still to be set up.",
-		scope("sandboxes:read"),
-	),
-	params: SandboxPath,
-	answer: { status: 200, description: "Its environments.", schema: SandboxEnvironments },
-	errors: readErrors,
-});
-
-export const attachSandboxEnvironment = defineRoute({
-	operationId: "attachSandboxEnvironment",
-	method: "POST",
-	path: "/sandboxes/{sandboxId}/environments",
-	tag: "environments",
-	summary: "Attach an environment to a sandbox",
-	description: describe(
-		"Adds an environment to a sandbox that exists, last unless `position` says otherwise. Its variables are worked out",
-		"again from all its environments as they are now, then its own env: new commands see them at once (and, on a host",
-		"that supports it, services that read `/etc/kantel/env`). Its grants and protected variables apply at once. A running sandbox gets the",
-		"environment's secret files and repositories now; a stopped one when it next runs. Running processes keep the",
-		"environment they started with. Attaching one it has already moves it to `position`. At most 10.",
-		scope("exec"),
-	),
-	params: SandboxPath,
-	body: AttachSandboxEnvironmentBody,
-	answer: { status: 200, description: "Its environments.", schema: SandboxEnvironments },
-	errors: changeErrors,
-});
-
-export const detachSandboxEnvironment = defineRoute({
-	operationId: "detachSandboxEnvironment",
-	method: "DELETE",
-	path: "/sandboxes/{sandboxId}/environments/{environmentId}",
-	tag: "environments",
-	summary: "Detach an environment from a sandbox",
-	description: describe(
-		"Takes an environment off a sandbox: its variables are worked out again without it, its protected variables stop",
-		"resolving at once and its grants go. Secret files it wrote and repositories it cloned stay.",
-		scope("exec"),
-	),
-	params: SandboxEnvironmentPath,
-	answer: { status: 200, description: "Its environments.", schema: SandboxEnvironments },
-	errors: readErrors,
-});
-
-export const environmentComputeRoutes = {
-	listEnvironments,
-	createEnvironment,
-	getEnvironment,
-	updateEnvironment,
-	deleteEnvironment,
-	setEnvironmentVariable,
-	deleteEnvironmentVariable,
-	setEnvironmentFile,
-	deleteEnvironmentFile,
-	putEnvironmentRepos,
-	putEnvironmentGrants,
-	setEnvironmentGitSigning,
-	deleteEnvironmentGitSigning,
-	listEgress,
-	getSandboxEgress,
-	putSandboxGrants,
-	listSandboxEnvironments,
-	attachSandboxEnvironment,
-	detachSandboxEnvironment,
-} as const;
-
-// Templates (experimental): microVM profiles, versioned, and the snapshots built from them.
-
-const TEMPLATES = "Experimental: `not_supported` unless the deployment has turned templates on (`KANTEL_TEMPLATES`).";
-
-export const listTemplates = defineRoute({
-	operationId: "listTemplates",
-	method: "GET",
-	path: "/templates",
-	tag: "templates",
-	summary: "List templates",
-	description: describe(
-		"The account's templates, oldest first, each with its build. With `baseDigest`, only those built from or pinned to",
-		"that base.",
-		scope("account:read"),
-		TEMPLATES,
-	),
-	query: ListTemplatesQuery,
-	answer: { status: 200, description: "The templates.", schema: TemplateList },
-	errors: ["invalid", "forbidden", "not_supported"],
-});
-
-export const createTemplate = defineRoute({
-	operationId: "createTemplate",
-	method: "POST",
-	path: "/templates",
-	tag: "templates",
-	summary: "Create a template",
-	description: describe(
-		"A template at version 1, named uniquely in the account. Its snapshot builds in the background on each kind of",
-		"host the account may use; until one is ready, sandboxes made from it boot its image and run its setup themselves.",
-		"A Dockerfile or image reference is built first, on a host that builds custom images: its sandboxes wait for that",
-		"build (`unavailable` until then), as nothing else holds the image.",
-		scope("account:admin"),
-		TEMPLATES,
-	),
-	body: CreateTemplateBody,
-	idempotent: true,
-	answer: { status: 201, description: "The template.", schema: Template },
-	errors: ["invalid", "forbidden", "conflict", "not_supported"],
-});
-
-export const getTemplate = defineRoute({
-	operationId: "getTemplate",
-	method: "GET",
-	path: "/templates/{templateId}",
-	tag: "templates",
-	summary: "Get a template",
-	description: describe("With its build, and how far behind a pinned base is.", scope("account:read"), TEMPLATES),
-	params: TemplatePath,
-	answer: { status: 200, description: "The template.", schema: Template },
-	errors: [...readErrors, "not_supported"],
-});
-
-export const updateTemplate = defineRoute({
-	operationId: "updateTemplate",
-	method: "PATCH",
-	path: "/templates/{templateId}",
-	tag: "templates",
-	summary: "Change a template",
-	description: describe(
-		"Renames it or changes its description; a new `spec` makes the next version, which builds in the background.",
-		"Sandboxes start only from a snapshot of the template's current version, so they boot fresh until it's ready; a",
-		"Dockerfile's or image reference's wait for the new version's image to build.",
-		scope("account:admin"),
-		TEMPLATES,
-	),
-	params: TemplatePath,
-	body: UpdateTemplateBody,
-	answer: { status: 200, description: "The template.", schema: Template },
-	errors: [...changeErrors, "not_supported"],
-});
-
-export const deleteTemplate = defineRoute({
-	operationId: "deleteTemplate",
-	method: "DELETE",
-	path: "/templates/{templateId}",
-	tag: "templates",
-	summary: "Delete a template",
-	description: describe(
-		"Deletes it, its versions and its built snapshots. Sandboxes made from it keep running.",
-		scope("account:admin"),
-		TEMPLATES,
-	),
-	params: TemplatePath,
-	answer: { status: 204, description: "Deleted." },
-	errors: [...readErrors, "not_supported"],
-});
-
-export const listTemplateVersions = defineRoute({
-	operationId: "listTemplateVersions",
-	method: "GET",
-	path: "/templates/{templateId}/versions",
-	tag: "templates",
-	summary: "List a template's versions",
-	description: describe("Newest first.", scope("account:read"), TEMPLATES),
-	params: TemplatePath,
-	answer: { status: 200, description: "Its versions.", schema: TemplateVersionList },
-	errors: [...readErrors, "not_supported"],
-});
-
-export const listTemplateSnapshots = defineRoute({
-	operationId: "listTemplateSnapshots",
-	method: "GET",
-	path: "/templates/{templateId}/snapshots",
-	tag: "templates",
-	summary: "List a template's snapshots",
-	description: describe(
-		"Its built snapshots and builds, newest first, discarded ones included: a cache, not the account's snapshots.",
-		scope("account:read"),
-		TEMPLATES,
-	),
-	params: TemplatePath,
-	answer: { status: 200, description: "Its snapshots.", schema: TemplateSnapshotList },
-	errors: [...readErrors, "not_supported"],
-});
-
-export const rebuildTemplate = defineRoute({
-	operationId: "rebuildTemplate",
-	method: "POST",
-	path: "/templates/{templateId}/rebuild",
-	tag: "templates",
-	summary: "Rebuild a template",
-	description: describe(
-		"Builds its snapshots again, failed ones included. A ready one is kept, stale, and sandboxes go on starting from",
-		"it until its replacement is ready, and after a rebuild that fails; with none, they boot fresh until the new ones",
-		"are ready, or, for a Dockerfile or image reference, wait for its image to build.",
-		scope("account:admin"),
-		TEMPLATES,
-	),
-	params: TemplatePath,
-	idempotent: true,
-	answer: { status: 200, description: "The template, building.", schema: Template },
-	errors: [...readErrors, "not_supported"],
-});
-
-export const listTemplateBases = defineRoute({
-	operationId: "listTemplateBases",
-	method: "GET",
-	path: "/template-bases",
-	tag: "templates",
-	summary: "List base images' channels",
-	description: describe(
-		"Every base channel templates may follow, with the digests it has published. Any signed-in caller.",
-		TEMPLATES,
-	),
-	answer: { status: 200, description: "The channels.", schema: TemplateBaseList },
-	errors: ["not_supported"],
-});
-
-export const publishTemplateBase = defineRoute({
-	operationId: "publishTemplateBase",
-	method: "POST",
-	path: "/template-bases",
-	tag: "templates",
-	summary: "Publish a base image's digest",
-	description: describe(
-		"Makes `digest` the channel's current one, made if it is new. Every template following the channel rebuilds in",
-		"the background; pinned ones don't, and say how far behind they are.",
-		SUPER_ADMIN,
-		TEMPLATES,
-	),
-	body: PublishTemplateBaseBody,
-	answer: { status: 200, description: "The channel.", schema: TemplateBaseChannel },
-	errors: ["invalid", "forbidden", "not_supported"],
-});
-
-export const templateRoutes = {
-	listTemplates,
-	createTemplate,
-	getTemplate,
-	updateTemplate,
-	deleteTemplate,
-	listTemplateVersions,
-	listTemplateSnapshots,
-	rebuildTemplate,
-	listTemplateBases,
-	publishTemplateBase,
-} as const;
-
 // Events, webhooks and telemetry.
-
-export const listEvents = defineRoute({
-	operationId: "listEvents",
-	method: "GET",
-	path: "/events",
-	tag: "events",
-	summary: "List events",
-	description: describe(
-		"The account's events, newest first: what webhooks deliver, and a sandbox's history with `sandboxId`.",
-		scope("sandboxes:read"),
-	),
-	query: ListEventsQuery,
-	answer: { status: 200, description: "A page of events.", schema: EventPage },
-	errors: ["invalid", "forbidden"],
-});
-
-export const listWebhooks = defineRoute({
-	operationId: "listWebhooks",
-	method: "GET",
-	path: "/webhooks",
-	tag: "webhooks",
-	summary: "List webhooks",
-	description: describe(scope("account:admin")),
-	query: AccountScopedQuery,
-	answer: { status: 200, description: "The webhooks.", schema: WebhookList },
-	errors: ["invalid", "forbidden"],
-});
-
-export const createWebhook = defineRoute({
-	operationId: "createWebhook",
-	method: "POST",
-	path: "/webhooks",
-	tag: "webhooks",
-	summary: "Create a webhook",
-	description: describe("Its signing secret is answered once.", scope("account:admin")),
-	body: CreateWebhookBody,
-	idempotent: true,
-	answer: { status: 201, description: "The webhook and its signing secret.", schema: WebhookWithSecret },
-	errors: ["invalid", "forbidden", "exhausted"],
-});
-
-export const getWebhook = defineRoute({
-	operationId: "getWebhook",
-	method: "GET",
-	path: "/webhooks/{webhookId}",
-	tag: "webhooks",
-	summary: "Get a webhook",
-	description: describe(scope("account:admin")),
-	params: WebhookPath,
-	answer: { status: 200, description: "The webhook.", schema: Webhook },
-	errors: readErrors,
-});
-
-export const updateWebhook = defineRoute({
-	operationId: "updateWebhook",
-	method: "PATCH",
-	path: "/webhooks/{webhookId}",
-	tag: "webhooks",
-	summary: "Change a webhook",
-	description: describe(scope("account:admin")),
-	params: WebhookPath,
-	body: UpdateWebhookBody,
-	answer: { status: 200, description: "The webhook.", schema: Webhook },
-	errors: changeErrors,
-});
-
-export const deleteWebhook = defineRoute({
-	operationId: "deleteWebhook",
-	method: "DELETE",
-	path: "/webhooks/{webhookId}",
-	tag: "webhooks",
-	summary: "Delete a webhook",
-	description: describe("Its queued deliveries are dropped.", scope("account:admin")),
-	params: WebhookPath,
-	answer: { status: 204, description: "Deleted." },
-	errors: readErrors,
-});
-
-export const rotateWebhookSecret = defineRoute({
-	operationId: "rotateWebhookSecret",
-	method: "POST",
-	path: "/webhooks/{webhookId}/rotate",
-	tag: "webhooks",
-	summary: "Rotate a webhook's signing secret",
-	description: describe(
-		"Deliveries are signed with the new secret from now; one already under way may carry the old signature.",
-		scope("account:admin"),
-	),
-	params: WebhookPath,
-	idempotent: true,
-	answer: { status: 200, description: "The webhook and its new secret.", schema: WebhookWithSecret },
-	errors: readErrors,
-});
-
-export const testWebhook = defineRoute({
-	operationId: "testWebhook",
-	method: "POST",
-	path: "/webhooks/{webhookId}/test",
-	tag: "webhooks",
-	summary: "Send a test delivery",
-	description: describe("Sends a signed `sandbox.created` event for a made-up sandbox now.", scope("account:admin")),
-	params: WebhookPath,
-	answer: { status: 200, description: "The delivery, made.", schema: WebhookDelivery },
-	errors: readErrors,
-});
-
-export const listWebhookDeliveries = defineRoute({
-	operationId: "listWebhookDeliveries",
-	method: "GET",
-	path: "/webhooks/{webhookId}/deliveries",
-	tag: "webhooks",
-	summary: "List a webhook's deliveries",
-	description: describe("The last 30 days, newest first.", scope("account:admin")),
-	params: WebhookPath,
-	query: PageQueryCompute,
-	answer: { status: 200, description: "A page of deliveries.", schema: WebhookDeliveryPage },
-	errors: readErrors,
-});
 
 export const getTelemetry = defineRoute({
 	operationId: "getTelemetry",
@@ -1064,28 +107,6 @@ export const deleteTelemetry = defineRoute({
 	errors: ["invalid", "forbidden"],
 });
 
-export const watchEvents = defineRoute({
-	operationId: "watchEvents",
-	method: "GET",
-	path: "/events/live",
-	tag: "events",
-	summary: "Watch sandboxes live",
-	description: describe(
-		"Server-sent events, one frame each, as the account's sandboxes change state: who changed one makes no difference " +
-			"(the console, the CLI, the API or an SDK, an auto-stop, a host). First a `hello`, then a `sandbox` frame as each " +
-			"sandbox the caller may see changes, and a `hello` again where some may have been missed. A comment line every " +
-			"25 s keeps it open: when nothing has come for a minute, it is dead. The server ends it after 10 minutes, with an " +
-			"`end` frame, once the caller may no longer watch, or when the caller has stopped reading it: reconnect, with the " +
-			"`end`'s `position` if it had one, and read what you show again on each `hello` that isn't `resumed`.",
-		scope("sandboxes:read"),
-	),
-	query: WatchEventsQuery,
-	answer: { status: 200, description: "The account's live changes." },
-	stream: { frame: LiveFrame, eventsOnly: true },
-	errors: ["invalid", "forbidden"],
-});
-
-export const eventRoutes = { listEvents, watchEvents } as const;
 // Sticky disks.
 
 const STICKY_OFF = "`not_supported` while sticky disks are off (`KANTEL_STICKY_DISKS=experimental`).";
@@ -1397,16 +418,6 @@ export const githubRunnerRoutes = {
 	deleteGithubRunnerKind,
 } as const;
 
-export const webhookRoutes = {
-	listWebhooks,
-	createWebhook,
-	getWebhook,
-	updateWebhook,
-	deleteWebhook,
-	rotateWebhookSecret,
-	testWebhook,
-	listWebhookDeliveries,
-} as const;
 export const telemetryRoutes = { getTelemetry, putTelemetry, deleteTelemetry } as const;
 
 // Hosts: the deployment's super-admins only. The host agent's own protocol is not part of the public API.
@@ -2260,6 +1271,43 @@ export const accountHostRoutes = {
 } as const;
 
 /** Every compute-plane route, in the order the document and the SDK list them. */
+import { accessRoutes } from "./compute-routes/access.ts";
+import { accountRoutes } from "./compute-routes/accounts.ts";
+import { apiKeyRoutes, personalTokenRoutes } from "./compute-routes/api-keys.ts";
+import { commandRoutes } from "./compute-routes/commands.ts";
+import {
+	changeErrors,
+	describe,
+	IMAGE_PATCHING,
+	lifecycleErrors,
+	MOUNTS,
+	POOL_MOVE,
+	readErrors,
+	SUPER_ADMIN,
+	scope,
+} from "./compute-routes/common.ts";
+import { deviceLoginRoutes, pollDeviceLogin, startDeviceLogin } from "./compute-routes/device-login.ts";
+import { proxyRoutes } from "./compute-routes/egress.ts";
+import { environmentComputeRoutes } from "./compute-routes/environments.ts";
+import { eventRoutes, webhookRoutes } from "./compute-routes/events.ts";
+import { fileRoutes } from "./compute-routes/files.ts";
+import { sandboxRoutes } from "./compute-routes/sandboxes.ts";
+import { snapshotRoutes } from "./compute-routes/snapshots.ts";
+import { templateRoutes } from "./compute-routes/templates.ts";
+
+export * from "./compute-routes/access.ts";
+export * from "./compute-routes/accounts.ts";
+export * from "./compute-routes/api-keys.ts";
+export * from "./compute-routes/commands.ts";
+export * from "./compute-routes/device-login.ts";
+export * from "./compute-routes/egress.ts";
+export * from "./compute-routes/environments.ts";
+export * from "./compute-routes/events.ts";
+export * from "./compute-routes/files.ts";
+export * from "./compute-routes/sandboxes.ts";
+export * from "./compute-routes/snapshots.ts";
+export * from "./compute-routes/templates.ts";
+
 export const computeRoutes = {
 	...accountRoutes,
 	...sandboxRoutes,
