@@ -573,6 +573,33 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 		b.host.connection.closed(1006, "gone");
 	});
 
+	it("lets its new machine go where its gateway comes back and it is made once it was given up on", async () => {
+		let comeBack: () => void = () => undefined;
+		const away = new Promise<void>((resolve) => {
+			comeBack = resolve;
+		});
+		const { api, root, service, b, sandbox, save, a, secondGateway, advance } = await setup({ onHostLost: "recreate" });
+		await save("kept");
+		if (b === undefined) throw new Error("no host b");
+		// Its gateway pauses with the create admitted, before its host has it: asked meanwhile, that host has none.
+		b.host.hold = (method) => (method === "sandbox.create" ? away : undefined);
+		b.host.refuse = (method) => (method === "sandbox.get" ? { code: "not_found", message: "none here" } : undefined);
+		a.host.connection.closed(1006, "gone");
+		advance(LOST_AFTER_MS + 1_000);
+		await api.service.sweep();
+		await vi.waitFor(() => expect(b.host.calls.some((call) => call.method === "sandbox.create")).toBe(true));
+		const other = secondGateway();
+		advance(UPGRADE_STALE_MS + 1_000);
+		await other.service.sweep();
+		await vi.waitFor(async () => expect((await root.getSandbox(sandbox.id)).state).toBe("lost"));
+		comeBack();
+		await api.service.idle();
+		await vi.waitFor(() => expect(b.host.calls.some((call) => call.method === "sandbox.delete")).toBe(true));
+		await vi.waitFor(() => expect(b.host.sandboxes.has(sandbox.id)).toBe(false));
+		expect(await root.getSandbox(sandbox.id)).toMatchObject({ state: "lost", hostId: a.hostId });
+		expect((await service.sandboxes.placement(sandbox.id))?.hostId).not.toBe(b.hostId);
+	});
+
 	it("keeps a create admitted on the other host, its answer lost, for that host's word, across its reconnection", async () => {
 		// A deadline long enough for host b to be back within it.
 		const lostAfterMs = 10 * UPGRADE_STALE_MS;

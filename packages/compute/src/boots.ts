@@ -615,8 +615,13 @@ export function createBoots(options: BootsOptions): Boots {
 			const { state } = result.lost;
 			if (state === "deleted" || state === "deleting") return orphaned();
 			// A create given up on meanwhile as never made (`settleLostCreate`): the machine it made goes, which would refuse
-			// the one a start makes, and which that start, if there has been one, may be making now.
-			if (!ours(result.lost) && (state === "error" || state === "starting") && neverPlaced(result.lost)) {
+			// the one a start makes, and which that start, if there has been one, may be making now. So too for one made again
+			// after its host was lost, given up on as lost there still: had this machine been taken on, it would be on another.
+			const unadopted =
+				state === "lost"
+					? began.recreating !== undefined && result.lost.hostId === began.recreating.hostId
+					: (state === "error" || state === "starting") && neverPlaced(result.lost);
+			if (!ours(result.lost) && unadopted) {
 				await backend.destroy(sandboxId, { attempt: lifecycle }).catch(() => undefined);
 				return undefined;
 			}
