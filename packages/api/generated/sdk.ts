@@ -1226,6 +1226,8 @@ export interface FileUrl {
 	readonly method: "GET" | "PUT";
 	/** The absolute path the URL is bound to. */
 	readonly path: string;
+	/** The `mode` an upload was asked for with, such as `0755`. Absent from a Kantel from before it took one, whose upload would be `0644`. */
+	readonly mode?: string;
 	/** Epoch milliseconds, UTC. */
 	readonly expiresAt: number;
 }
@@ -3687,6 +3689,15 @@ export interface UploadBundleQuery {
 	readonly digest?: string;
 }
 
+export interface UploadUrlBody {
+	/** An absolute path, or one relative to a microVM's `/home/user` or an isolate's `/workspace`. */
+	readonly path: string;
+	/** How long the URL may be used: default 900 (15 minutes), at most 3600. */
+	readonly ttlSeconds?: number;
+	/** The file's octal permissions, such as `0755` (default `0644`); not `0000`. */
+	readonly mode?: string;
+}
+
 export interface UsageQuery {
 	/** From this time; default 24 hours ago. `series` then holds only the points after it, so a client polls with the last point's `at`. */
 	readonly since?: number;
@@ -4331,8 +4342,8 @@ export interface KantelClient {
 	completeFileParts(sandboxId: string, body: CompleteFilePartsBody, options?: CallOptions): Promise<FileEntry>;
 	/** Abort a file written in parts. Discards an upload's parts. What is at `path` is untouched. An upload that isn't known is fine too. A key needs `files`. `DELETE /sandboxes/{sandboxId}/files/parts` */
 	abortFileParts(sandboxId: string, query: FilePartsQuery, options?: CallOptions): Promise<void>;
-	/** Get an upload URL for a file. A short-lived URL on the API, streamed straight to the sandbox's host: `PUT` the file to it as the raw request body, of any size, with no `Authorization` header; the answer is `{ path, size }`. Missing directories are made, and a file already there is replaced only once the upload is complete. The URL is bound to this sandbox and path, and expires after `ttlSeconds`. A path in a read-only mount is refused (`conflict`). The sandbox must be running when the URL is used. Treat it as a secret. A proxy in front of Kantel may take less in one request than your file: send it in parts (`writeFilePart`) then. microVMs only: `not_supported` for an isolate, a stand-in sandbox, and one whose host is too old to stream files. A key needs `files`. `POST /sandboxes/{sandboxId}/files/upload-url` */
-	createUploadUrl(sandboxId: string, body: FileUrlBody, options?: CallOptions): Promise<FileUrl>;
+	/** Get an upload URL for a file. A short-lived URL on the API, streamed straight to the sandbox's host: `PUT` the file to it as the raw request body, of any size, with no `Authorization` header; the answer is `{ path, size }`, with the `mode` it was given if you asked for one. Missing directories are made, and a file already there is replaced only once the upload is complete. The URL is bound to this sandbox and path, and expires after `ttlSeconds`. A path in a read-only mount is refused (`conflict`). The sandbox must be running when the URL is used. Treat it as a secret. A proxy in front of Kantel may take less in one request than your file: send it in parts (`writeFilePart`) then. microVMs only: `not_supported` for an isolate, a stand-in sandbox, and one whose host is too old to stream files. A key needs `files`. `POST /sandboxes/{sandboxId}/files/upload-url` */
+	createUploadUrl(sandboxId: string, body: UploadUrlBody, options?: CallOptions): Promise<FileUrl>;
 	/** Get a download URL for a file. A short-lived URL on the API, streamed straight from the sandbox's host: `GET` it, with no `Authorization` header, for the file's bytes as they are when it is fetched, whatever its size (`HEAD` for its size alone). The URL is bound to this sandbox and path, and expires after `ttlSeconds`. The sandbox must be running when the URL is used. Treat it as a secret. microVMs only: `not_supported` for an isolate, a stand-in sandbox, and one whose host is too old to stream files. A key needs `files`. `POST /sandboxes/{sandboxId}/files/download-url` */
 	createDownloadUrl(sandboxId: string, body: FileUrlBody, options?: CallOptions): Promise<FileUrl>;
 	/** Extract an archive into a directory. Writes every file, directory and symbolic link of a tar (or a gzipped tar) into `path`, in one call. An entry whose name is absolute or climbs out of `path` (`..`), a link that points out of it, an entry under such a link, and hard links, devices and FIFOs are refused (`invalid`) before anything is written. A `path` in a read-only mount, or with one under it, is refused (`conflict`). Files are owned by the sandbox's user, with their modes from the tar. A key needs `files`. Experimental: `not_supported` unless the deployment has turned mounts on (`KANTEL_MOUNTS=experimental`). `PUT /sandboxes/{sandboxId}/files/archive` */

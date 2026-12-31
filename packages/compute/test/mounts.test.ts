@@ -975,6 +975,21 @@ describe("signed file URLs", () => {
 		});
 	});
 
+	it("give an upload the mode its URL was asked for with, and say so", async () => {
+		const { tom, fetchApi } = setup({ mounts: false });
+		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
+		const upload = await tom.createUploadUrl(sandbox.id, { path: "run.sh", mode: "755" });
+		expect(upload.mode).toBe("0755");
+		const put = await fetchApi(upload.url, { method: "PUT", body: "#!/bin/sh\necho ran\n" });
+		expect(await put.json()).toEqual({ path: "/home/user/run.sh", size: 19, mode: "0755" });
+		const mode = await tom.runCommand(sandbox.id, { command: "stat -c %a run.sh" });
+		expect(mode.stdout.trim()).toBe("755");
+		for (const wrong of ["0000", "rwx", "4755"]) {
+			const refused = await failure(tom.createUploadUrl(sandbox.id, { path: "run.sh", mode: wrong }));
+			expect(refused.code).toBe("invalid");
+		}
+	});
+
 	it("stop working once whoever made them may no longer: a revoked token or key, an expiring token", async () => {
 		const start = Date.now();
 		// A day's token made all but half an hour ago, so it ends half an hour from now.

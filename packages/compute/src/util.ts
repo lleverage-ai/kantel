@@ -69,6 +69,17 @@ export function resolvePath(path: string, base = HOME): string {
 	return `/${parts.join("/")}`;
 }
 
+/**
+ * A file's octal permissions as asked for, such as `0755`; undefined where none are. `0000` is refused: it would read as
+ * none given, and the file would be 0644.
+ */
+export function fileMode(asked: string | undefined): number | undefined {
+	if (asked === undefined) return undefined;
+	const mode = /^0?[0-7]{3}$/.test(asked) ? Number.parseInt(asked, 8) : 0;
+	if (mode === 0) throw new KantelError("invalid", "mode must be octal permissions, such as 0755, not 0000");
+	return mode;
+}
+
 /** At most `length` bytes of `bytes` from `offset`; empty from the end on. */
 export const sliceRange = (
 	bytes: Uint8Array,

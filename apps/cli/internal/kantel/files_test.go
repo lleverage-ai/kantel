@@ -1961,8 +1961,13 @@ func partsInto(got []byte) routes {
 	}
 }
 
-func signedUpload(call) any {
-	return map[string]any{"url": signedOrigin + "/v1/file-urls/kfu_secret", "method": "PUT", "path": "/srv/big", "expiresAt": 1}
+// signedUpload signs an upload URL as Kantel does, saying the mode it was asked for with.
+func signedUpload(c call) any {
+	signed := map[string]any{"url": signedOrigin + "/v1/file-urls/kfu_secret", "method": "PUT", "path": "/srv/big", "expiresAt": 1}
+	if mode, asked := c.Body["mode"]; asked {
+		signed["mode"] = mode
+	}
+	return signed
 }
 
 func TestALargeFileGoesUpInOneStream(t *testing.T) {
@@ -1982,12 +1987,46 @@ func TestALargeFileGoesUpInOneStream(t *testing.T) {
 	eq(t, "exit", r.Code, 0)
 	eq(t, "streamed", bytes.Equal(streamed, big), true)
 	eq(t, "none in parts", inParts[0], byte(0))
-	// Its mode doesn't go with a signed URL.
+	// An executable's mode goes with its URL.
+	rs["PUT /v1/file-urls/kfu_secret"] = func(c call) any {
+		streamed = c.Raw
+		return map[string]any{"path": "/srv/big", "size": len(c.Raw), "mode": "0755"}
+	}
 	streamed = nil
 	r = run(t, []string{"scp", "run", "sbx_test1:/srv/big"}, opts{configDir: dir, routes: rs})
 	eq(t, "exit", r.Code, 0)
-	eq(t, "an executable, streamed", len(streamed), 0)
-	eq(t, "an executable, in parts", bytes.Equal(inParts, big), true)
+	eq(t, "an executable, streamed", bytes.Equal(streamed, big), true)
+	eq(t, "none in parts", inParts[0], byte(0))
+}
+
+// A Kantel from before a URL took a mode ignores it: the executable goes in parts, with its mode, and isn't sent to a
+// URL that says no mode.
+func TestAnExecutableGoesInPartsWhereItsModeIsntHeeded(t *testing.T) {
+	dir := t.TempDir()
+	big := bigPattern(2*1024*1024 + 37)
+	_ = os.WriteFile(filepath.Join(dir, "run"), big, 0o755)
+	unheeded := func(call) any { return signedUpload(call{}) }
+	for name, c := range map[string]struct {
+		sign func(call) any
+		sent bool
+	}{"by the URL's maker": {unheeded, false}, "by the gateway it is sent to": {signedUpload, true}} {
+		t.Run(name, func(t *testing.T) {
+			got, sent, mode := make([]byte, len(big)), false, any(nil)
+			rs := partsInto(got)
+			complete := rs["POST /v1/sandboxes/sbx_test1/files/parts/complete"]
+			rs["POST /v1/sandboxes/sbx_test1/files/parts/complete"] = func(c call) any { mode = c.Body["mode"]; return complete(c) }
+			rs["POST /v1/sandboxes/sbx_test1/files/upload-url"] = c.sign
+			rs["PUT /v1/file-urls/kfu_secret"] = func(c call) any {
+				sent = true
+				return map[string]any{"path": "/srv/big", "size": len(c.Raw)}
+			}
+			r := run(t, []string{"scp", "run", "sbx_test1:/srv/big"}, opts{configDir: dir, routes: rs})
+			eq(t, "exit", r.Code, 0)
+			eq(t, "sent to the URL", sent, c.sent)
+			eq(t, "whole, in parts", bytes.Equal(got, big), true)
+			eq(t, "mode", mode, any("0755"))
+		})
+	}
 }
 
 func TestAnUploadThatCantStreamGoesInParts(t *testing.T) {

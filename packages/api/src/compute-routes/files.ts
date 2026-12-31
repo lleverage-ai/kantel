@@ -17,6 +17,7 @@ import {
 	ListFilesQuery,
 	ReadFileQuery,
 	SandboxPath,
+	UploadUrlBody,
 	WriteFileBody,
 	WriteFilePartQuery,
 } from "../compute-schema.ts";
@@ -92,7 +93,7 @@ export const createUploadUrl = defineRoute({
 	summary: "Get an upload URL for a file",
 	description: describe(
 		"A short-lived URL on the API, streamed straight to the sandbox's host: `PUT` the file to it as the raw request",
-		"body, of any size, with no `Authorization` header; the answer is `{ path, size }`. Missing directories are made, and a file already there is replaced only once the upload",
+		"body, of any size, with no `Authorization` header; the answer is `{ path, size }`, with the `mode` it was given if you asked for one. Missing directories are made, and a file already there is replaced only once the upload",
 		"is complete. The URL is bound to this sandbox and path, and expires after `ttlSeconds`. A path in a read-only",
 		"mount is refused (`conflict`). The sandbox must be running when the URL is used. Treat it as a secret. A proxy in",
 		"front of Kantel may take less in one request than your file: send it in parts (`writeFilePart`) then.",
@@ -100,7 +101,7 @@ export const createUploadUrl = defineRoute({
 		scope("files"),
 	),
 	params: SandboxPath,
-	body: FileUrlBody,
+	body: UploadUrlBody,
 	answer: { status: 200, description: "The URL.", schema: FileUrl },
 	errors: ["invalid", "forbidden", "not_found", "conflict", "not_supported"],
 });

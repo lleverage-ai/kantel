@@ -62,14 +62,19 @@ var errPartsUnsupported = errors.New("files in parts aren't supported here")
 
 // putBySignedURL streams size bytes from f to p by a signed upload URL, and answers whether p is that file now. Its
 // failure is no error, for the reasons copyBySignedURL's isn't: nothing is at p until all of it has arrived, so parts
-// begin again and say what is wrong. That f changed as it was read is one.
-func putBySignedURL(ctx context.Context, client *api.Client, sandboxID, p string, f *os.File, size int64) (bool, error) {
+// begin again and say what is wrong. That f changed as it was read is one. An older Kantel, or gateway, heeds no mode and
+// doesn't say it did: p isn't f until it has its mode.
+func putBySignedURL(ctx context.Context, client *api.Client, sandboxID, p string, f *os.File, size int64, mode string) (bool, error) {
 	was, err := f.Stat()
 	if err != nil {
 		return false, err
 	}
-	signed, err := client.CreateUploadURL(ctx, sandboxID, api.FileURLBody{Path: p})
-	if err != nil {
+	ask := api.UploadURLBody{Path: p}
+	if mode != "" {
+		ask.Mode = &mode
+	}
+	signed, err := client.CreateUploadURL(ctx, sandboxID, ask)
+	if err != nil || Deref(signed.Mode) != mode {
 		return false, nil
 	}
 	body := &steadyFile{f: f, size: size, was: was}
@@ -90,9 +95,11 @@ func putBySignedURL(ctx context.Context, client *api.Client, sandboxID, p string
 	}
 	defer res.Body.Close()
 	var written struct {
-		Size int64 `json:"size"`
+		Size int64  `json:"size"`
+		Mode string `json:"mode"`
 	}
-	return res.StatusCode == http.StatusOK && json.NewDecoder(res.Body).Decode(&written) == nil && written.Size == size, nil
+	return res.StatusCode == http.StatusOK && json.NewDecoder(res.Body).Decode(&written) == nil &&
+		written.Size == size && written.Mode == mode, nil
 }
 
 // steadyFile reads size bytes of f, failing rather than giving the last of them where f is no longer as it was: the
@@ -329,11 +336,8 @@ func uploadFile(ctx context.Context, client *api.Client, sandboxID, local, remot
 		defer kept.discard()
 		f, size = kept.File, kept.size
 	}
-	// A signed URL takes no mode.
-	if mode == "" {
-		if done, err := putBySignedURL(ctx, client, sandboxID, remote, f, size); done || err != nil {
-			return size, err
-		}
+	if done, err := putBySignedURL(ctx, client, sandboxID, remote, f, size, mode); done || err != nil {
+		return size, err
 	}
 	if err := putPartsFile(ctx, client, sandboxID, remote, f, size, mode); !errors.Is(err, errPartsUnsupported) {
 		return size, err

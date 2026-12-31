@@ -3,6 +3,7 @@ package kantel
 import (
 	"bytes"
 	"crypto/rand"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -204,6 +205,67 @@ func TestPushSendsAMicroVMOneGzippedTarInParts(t *testing.T) {
 	eq(t, "run.sh mode", info.Mode().Perm(), os.FileMode(0o755))
 	info, _ = os.Stat(filepath.Join(out, "src", "a.ts"))
 	eq(t, "a.ts mode", info.Mode().Perm()&0o111, os.FileMode(0))
+}
+
+// A folder of large files goes as one archive in one stream, or in parts wherever that doesn't work out: the same one,
+// or where it can't be kept here, packed again.
+func TestPushSendsAFolderOfLargeFilesInOneStream(t *testing.T) {
+	big := make([]byte, 2*1024*1024)
+	_, _ = rand.Read(big)
+	for name, c := range map[string]struct {
+		put      func(call) any
+		noRoom   bool
+		streamed bool
+	}{
+		"in one stream":      {put: func(c call) any { return map[string]any{"path": "x", "size": len(c.Raw)} }, streamed: true},
+		"too long for proxy": {put: func(call) any { return reply{Status: 413, Text: "<html>Too large</html>"} }},
+		"no room here":       {noRoom: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base := t.TempDir()
+			files(t, filepath.Join(base, "app"), "a.ts")
+			_ = os.WriteFile(filepath.Join(base, "app", "big.bin"), big, 0o644)
+			var streamed []byte
+			var at string
+			got := make([]byte, 4*1024*1024)
+			size := 0
+			o := space(base)
+			o.routes = partsInto(got)
+			o.routes["GET /v1/sandboxes/sbx_test1"] = func(call) any { return sandbox(map[string]any{"type": "microvm"}) }
+			o.routes[commands] = func(call) any { return command(nil) }
+			o.routes["POST /v1/sandboxes/sbx_test1/files/upload-url"] = func(c call) any { at = c.Body["path"].(string); return signedUpload(c) }
+			o.routes["POST /v1/sandboxes/sbx_test1/files/parts/complete"] = func(c call) any {
+				size = int(c.Body["size"].(float64))
+				return map[string]any{"name": "x", "path": "/tmp/x", "kind": "file", "size": size}
+			}
+			if c.put != nil {
+				o.routes["PUT /v1/file-urls/kfu_secret"] = func(asked call) any { streamed = asked.Raw; return c.put(asked) }
+			}
+			if c.noRoom {
+				t.Setenv("TMPDIR", filepath.Join(base, "none"))
+			}
+			r := run(t, []string{"push", "sbx_test1", "app"}, o)
+			eq(t, "exit", r.Code, 0)
+			contains(t, "stdout", r.Stdout, "Pushed 2 files")
+			eq(t, "asked for a stream", at != "", !c.noRoom)
+			eq(t, "sent in parts", size > 0, !c.streamed)
+			archive := got[:size]
+			if c.streamed {
+				archive = streamed
+			}
+			names := map[string]int{}
+			err := eachPacked("sbx_test1", bytes.NewReader(archive), func(name string, content io.Reader) error {
+				b, err := io.ReadAll(content)
+				names[name] = len(b)
+				if name == "big.bin" {
+					eq(t, "big.bin", bytes.Equal(b, big), true)
+				}
+				return err
+			})
+			eq(t, "archive", err, nil)
+			eq(t, "files", len(names), 2)
+		})
+	}
 }
 
 type microvmPush struct {
