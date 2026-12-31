@@ -2564,7 +2564,7 @@ What an hour costs, per vCPU and GB; absent where it is free.
 | `sandboxId` | string | no | The sandbox it was taken of; absent once that is deleted. |
 | `sandboxType` | [SandboxType](/api/reference/types/#sandboxtype) | yes |  |
 | `state` | [SnapshotState](/api/reference/types/#snapshotstate) | yes |  |
-| `trigger` | `"periodic"` or `"stop"` or `"manual"` or `"save"` | no | What took it. |
+| `trigger` | `"periodic"` or `"stop"` or `"manual"` or `"save"` | no | What took it: `stop` a stop or a pause, `manual` someone who asked, `save` a saved snapshot. `periodic` is one taken as it ran, which Kantel doesn't do now. |
 | `memory` | boolean | yes | Whether it holds the sandbox's memory as well as its disk (a pause). |
 | `size` | [SandboxSizeName](/api/reference/types/#sandboxsizename) | no |  |
 | `resources` | [SandboxResources](/api/reference/types/#sandboxresources) | no |  |
@@ -2592,7 +2592,7 @@ A host a saved snapshot is on (`Snapshot.hosts`).
 
 ### SnapshotKind
 
-`automatic`: one of a sandbox's own history, taken as it runs and at each stop; the newest is what a resume or fork uses, and older ones expire. `saved`: kept under a name until deleted, and usable as a template for new sandboxes, even after its sandbox is deleted.
+`automatic`: one of a sandbox's own history, taken at each stop or pause and when asked for; the newest is what a resume, or a fork of a stopped sandbox, uses, and older ones expire. `saved`: kept under a name until deleted, and usable as a template for new sandboxes, even after its sandbox is deleted.
 
 One of: `"automatic"` or `"saved"`.
 

@@ -289,7 +289,7 @@ const forks = await kantel.forkSandbox("sbx_4kq9x2mt", { count: 5, labels: { bat
 await Promise.all(forks.items.map((fork) => kantel.runCommand(fork.id, { command: "pnpm test" })));
 ```
 
-`count` is 1 by default and at most 50. A fork copies the source's newest snapshot, or the one `snapshotId` names from its history. A running microVM on a host that can fork live is copied with its memory. Each copy gets its own ID and records the source in `source.sandboxId`. Forks are idempotent like creates.
+`count` is 1 by default and at most 50. A running source is copied as it is now, a microVM with its memory, and any other from its newest snapshot. `snapshotId` names one from its history to copy instead, whatever state the source is in. Each copy gets its own ID and records the source in `source.sandboxId`. Forks are idempotent like creates.
 
 A microVM fork is its source's machine: the same vCPUs, memory and disk, a custom shape included, unless you name another `size` (only from a snapshot of the disk alone). Its `resources` say so from the moment it's made, while it is still `starting`.
 
