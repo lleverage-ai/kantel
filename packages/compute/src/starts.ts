@@ -10,10 +10,10 @@ import type { Principal } from "./auth.ts";
 import type { BootOptions, SandboxBackend } from "./backend.ts";
 import { baseImageOf, HOST_BASE_IMAGE, hostImageChannel } from "./base-status.ts";
 import { type Boots, sizingOf } from "./boots.ts";
-import type { SandboxClaims } from "./claims.ts";
+import type { SandboxClaim, SandboxClaims } from "./claims.ts";
 import type { Commands } from "./commands.ts";
 import type { Egress } from "./egress.ts";
-import type { EnvironmentSetup, Provisioning } from "./environment-setup.ts";
+import type { EnvironmentSetup } from "./environment-setup.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
 import type { ImagePatching } from "./image-patching.ts";
@@ -28,6 +28,7 @@ import type { StoredSandbox } from "./store.ts";
 import { messageOf } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
+type MemberRole = computeSchema.MemberRole;
 type Sandbox = computeSchema.Sandbox;
 
 export interface StartsOptions {
@@ -39,7 +40,7 @@ export interface StartsOptions {
 	readonly claims: Pick<SandboxClaims, "keep" | "stale">;
 	readonly hosts: Pick<HostRegistry, "ensureHosts" | "mayShare" | "requireHosts">;
 	readonly access: Pick<SandboxAccess, "sandboxFor" | "settledFor">;
-	readonly fence: Pick<AccountFence, "holdStart">;
+	readonly fence: Pick<AccountFence, "holdStart" | "putBack">;
 	readonly commands: Pick<Commands, "sendPendingKills">;
 	readonly egress: Pick<Egress, "bootEgressFor">;
 	readonly environmentSetup: Pick<EnvironmentSetup, "provisionedAgain" | "requireSetupScope">;
@@ -63,7 +64,7 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 	const { later, mustGetSandbox, requireCapacity, transition, withState } = options.records;
 	const { ensureHosts, mayShare, requireHosts } = options.hosts;
 	const { sandboxFor, settledFor } = options.access;
-	const { holdStart } = options.fence;
+	const { holdStart, putBack } = options.fence;
 	const { sendPendingKills } = options.commands;
 	const { bootEgressFor } = options.egress;
 	const { provisionedAgain, requireSetupScope } = options.environmentSetup;
@@ -71,6 +72,43 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 	const { bootAgain, bootLease, bootProvisioned, hostsToBoot, latestRef } = options.boots;
 	const { settleStuckMove } = options.moves;
 	const { beginStop } = options.stops;
+
+	/**
+	 * What a boot needs once its sandbox is `starting` (moved there from `was`), and its lease, kept fresh from here to the
+	 * boot's end. Where any of it fails the sandbox is put back as it was: no boot is coming to end its start. One whose
+	 * boot ends its ports (`endsPorts`) keeps them until all of it is ready, so one exposed or hidden meanwhile stays so.
+	 */
+	async function prepareBoot(
+		principal: Principal,
+		role: MemberRole,
+		{ was, moved: starting }: { readonly was: StoredSandbox; readonly moved: StoredSandbox },
+		{ endsPorts = false } = {},
+	) {
+		let claim: SandboxClaim | undefined;
+		try {
+			await holdStart(principal, was, starting);
+			claim = claims.keep("booting", starting);
+			// An environment attached while it was stopped: its files and repositories, once it runs.
+			const provisioning = await provisionedAgain(principal, role, starting, true);
+			// As written now it is starting: a change from here on moves its revision on, and its boot reconciles.
+			const egress = await bootEgressFor(starting.accountId, starting);
+			if (!endsPorts) return { starting, claim, provisioning, egress };
+			await transition(
+				starting.id,
+				"starting",
+				(latest) => ({ ...latest, ports: [] }),
+				(latest) => latest.lifecycle === starting.lifecycle,
+				undefined,
+				starting,
+			);
+			// Otherwise as this call moved it: its egress revision is the one `egress` was read for.
+			return { starting: { ...starting, ports: [] }, claim, provisioning, egress };
+		} catch (error) {
+			claim?.end();
+			await putBack(was, starting).catch(() => undefined);
+			throw error;
+		}
+	}
 
 	/** Starts (fresh from the newest snapshot) or resumes (from memory when paused) a sandbox. */
 	async function restart(
@@ -135,30 +173,16 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 			if (began.lost.state === "running" || began.lost.state === "starting") return sandboxView(began.lost, principal);
 			throw new KantelError("conflict", `The sandbox is ${began.lost.state}`);
 		}
-		const starting = began.moved;
-		await holdStart(principal, began.was, starting);
-		// Its lease is kept fresh from now, through its preparation, to its end.
-		const claim = claims.keep("booting", starting);
-		let provisioning: Provisioning | undefined;
-		let bootOptions: BootOptions;
-		let egress: Awaited<ReturnType<typeof bootEgressFor>>;
-		try {
-			provisioning = await provisionedAgain(principal, role, starting, true);
-			// As written now it is starting: a change from here on moves its revision on, and its boot reconciles.
-			egress = await bootEgressFor(starting.accountId, starting);
-			bootOptions = {
-				fromSnapshot,
-				...sizingOf(starting),
-				env: starting.env,
-				eligibleHosts: hosts,
-				...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
-				// The ports it kept through its stop come back as they were. One in `error` has none (its exit cleared them).
-				...(starting.ports.length === 0 ? {} : { ports: starting.ports.map((entry) => entry.port) }),
-			};
-		} catch (error) {
-			claim.end();
-			throw error;
-		}
+		const { starting, claim, provisioning, egress } = await prepareBoot(principal, role, began);
+		const bootOptions: BootOptions = {
+			fromSnapshot,
+			...sizingOf(starting),
+			env: starting.env,
+			eligibleHosts: hosts,
+			...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
+			// The ports it kept through its stop come back as they were. One in `error` has none (its exit cleared them).
+			...(starting.ports.length === 0 ? {} : { ports: starting.ports.map((entry) => entry.port) }),
+		};
 		const work = claim.over(() =>
 			track([current.id], async () => {
 				// Resumed (from paused, or from error after a resume that failed): a kill made while it was paused reaches the
@@ -214,7 +238,6 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 					current.state,
 					(latest) =>
 						withState(latest, "starting", {
-							ports: [],
 							egressRevision: later(latest.egressRevision),
 							...(latest.mounts === undefined ? {} : { mounts: pendingMounts(latest.mounts), mountsAt: undefined }),
 							...bootLease(latest),
@@ -225,20 +248,9 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 					if (began.lost.moving !== undefined) throw movingConflict();
 					throw new KantelError("conflict", `The sandbox is ${began.lost.state}`);
 				}
-				const starting = began.moved;
-				await holdStart(principal, began.was, starting);
-				// Its lease is kept fresh from now, through its preparation, to its end.
-				const claim = claims.keep("booting", starting);
-				let provisioning: Provisioning | undefined;
-				let egress: Awaited<ReturnType<typeof bootEgressFor>>;
-				try {
-					provisioning = await provisionedAgain(principal, role, starting, true);
-					// As written now it is starting: a change from here on moves its revision on, and its boot reconciles.
-					egress = await bootEgressFor(starting.accountId, starting);
-				} catch (error) {
-					claim.end();
-					throw error;
-				}
+				const { starting, claim, provisioning, egress } = await prepareBoot(principal, role, began, {
+					endsPorts: true,
+				});
 				keepGoing(
 					claim.over(() =>
 						track([current.id], () =>
@@ -346,6 +358,10 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 					}
 				}
 				const fromSnapshot = await latestRef(current);
+				// Stopped, and its place taken since by another sandbox, say: it stays stopped, its disk saved.
+				const keptStopped = (error: unknown): never => {
+					throw stoppedIt ? new KantelError("aborted", `The sandbox was stopped: ${messageOf(error)}`) : error;
+				};
 				// A boot's egress is read afresh, so it gets a revision of its own, as a recovery's does. A paused sandbox's memory
 				// is let go: the machine boots cold on the new base.
 				const began = await transition(
@@ -353,7 +369,6 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 					current.state,
 					(latest) =>
 						withState(latest, "starting", {
-							ports: [],
 							pausedSnapshotId: undefined,
 							egressRevision: later(latest.egressRevision),
 							// Its mounts go with it, as a start's do, each pending until the boot says.
@@ -366,28 +381,13 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 							...bootLease(latest),
 						}),
 					unmoved(current),
-				).catch((error: unknown) => {
-					// Stopped, and its place taken since by another sandbox: it stays stopped, its disk saved.
-					throw stoppedIt ? new KantelError("aborted", `The sandbox was stopped: ${messageOf(error)}`) : error;
-				});
+				).catch(keptStopped);
 				if (!("moved" in began))
 					throw new KantelError(stoppedIt ? "aborted" : "conflict", `The sandbox is ${began.lost.state}`);
-				const starting = began.moved;
-				await holdStart(principal, began.was, starting);
 				const stopped = current;
-				// Its lease is kept fresh from now, through its preparation, to its end.
-				const claim = claims.keep("booting", starting);
-				let provisioning: Provisioning | undefined;
-				let egress: Awaited<ReturnType<typeof bootEgressFor>>;
-				try {
-					// An environment attached while it was stopped: its files and repositories, once it runs.
-					provisioning = await provisionedAgain(principal, role, starting, true);
-					// As written now it is starting: a change from here on moves its revision on, and its boot reconciles.
-					egress = await bootEgressFor(starting.accountId, starting);
-				} catch (error) {
-					claim.end();
-					throw error;
-				}
+				const { starting, claim, provisioning, egress } = await prepareBoot(principal, role, began, {
+					endsPorts: true,
+				}).catch(keptStopped);
 				keepGoing(
 					claim.over(() =>
 						track([stopped.id], () =>
