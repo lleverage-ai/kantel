@@ -53,6 +53,36 @@ func links(t *testing.T, m *Manager) []string {
 
 // The rules a host puts in place, whatever a sandbox's egress mode: nothing routed in or out, the proxy alone on the
 // host, for the links it knows alone, and no IPv6.
+// A guest paused and resumed on the same slot goes on sending to the MAC address it knew for the host's, and one given
+// another slot gets another MAC of its own, on which it forgets that.
+func TestASlotsMACsAreItsOwnAndStay(t *testing.T) {
+	m, err := New("10.231.0.0/16", 3129, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := m.Add(EgressOpen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Remove(first)
+	again, err := m.Add(EgressOpen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := m.Add(EgressOpen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Slot != first.Slot || again.MAC != first.MAC || again.HostMAC != first.HostMAC {
+		t.Errorf("the slot's MACs changed: %+v, then %+v", first, again)
+	}
+	macs := []string{again.MAC, again.HostMAC, other.MAC, other.HostMAC}
+	slices.Sort(macs)
+	if len(slices.Compact(macs)) != 4 {
+		t.Errorf("MACs shared: %+v and %+v", again, other)
+	}
+}
+
 func TestRulesLeaveTheProxyAsTheOnlyWayOut(t *testing.T) {
 	m, err := New("10.231.0.0/16", 3129, true)
 	if err != nil {
@@ -88,7 +118,7 @@ func TestRulesLeaveTheProxyAsTheOnlyWayOut(t *testing.T) {
 		if w := lastWrite(m.Commands); w[len(w)-2] != "-A KANTEL-INPUT -j DROP" {
 			t.Errorf("%s: anything else isn't dropped last: %q", mode, w)
 		}
-		up := slices.Index(m.Commands, "ip link set "+link.Tap+" up")
+		up := slices.Index(m.Commands, "ip link set "+link.Tap+" address "+link.HostMAC+" up")
 		ipv6 := slices.Index(m.Commands, "write 1 /proc/sys/net/ipv6/conf/"+link.Tap+"/disable_ipv6")
 		rules := slices.IndexFunc(m.Commands, func(c string) bool { return strings.HasPrefix(c, "iptables-restore ") })
 		if ipv6 < 0 || rules < 0 || up < ipv6 || up < rules {
