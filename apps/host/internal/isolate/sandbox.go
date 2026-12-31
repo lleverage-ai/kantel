@@ -2,6 +2,7 @@ package isolate
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -62,6 +63,12 @@ type sandbox struct {
 	// exec runs one command at a time (each takes the manifest the last one left). Held without mu, so the
 	// command's egress can look the sandbox up meanwhile.
 	exec sync.Mutex
+	// run is the sandbox's run: endRun cancels it, with why, as the sandbox stops or is deleted. Each command and file
+	// write takes it before it waits for its turn (exec), and leaves the manifest alone once it has ended: checked
+	// under mu, which the stop holds, so nothing given to one run lands after its snapshot, or in the next run. Under
+	// mu; nil until something asks for it (currentRun).
+	run    context.Context
+	endRun context.CancelCauseFunc
 	// unsaved: meta differs from meta.json (a write failed). A call that would otherwise change nothing, a retried
 	// start, writes it before it answers.
 	unsaved bool
@@ -76,6 +83,24 @@ type sandbox struct {
 	heldBy string
 	// seen is what info last answered, or its start: what a List says of one an operation holds.
 	seen atomic.Pointer[proto.SandboxInfo]
+}
+
+// currentRun is the sandbox's run, for a command or write given to it now.
+func (s *sandbox) currentRun() context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.run == nil {
+		s.run, s.endRun = context.WithCancelCause(context.Background())
+	}
+	return s.run
+}
+
+// endCommands ends the sandbox's run (how: "stopped"): the command in its runtime, and those waiting. Under mu.
+func (s *sandbox) endCommands(how string) {
+	if s.run != nil {
+		s.endRun(fmt.Errorf("sandbox %s was %s before this ended", s.meta.ID, how))
+		s.run = nil
+	}
 }
 
 // saveMeta writes the sandbox's meta.json, noting whether it is behind meta. Held under mu.
@@ -244,6 +269,7 @@ func (m *Manager) Stop(ctx context.Context, p proto.StopParams) (_ proto.Snapsho
 		return proto.SnapshotInfo{}, conflict("sandbox %s is %s, not running", s.meta.ID, s.meta.State)
 	}
 	s.meta.State = proto.StateStopped
+	s.endCommands("stopped")
 	if err := s.saveMeta(); err != nil {
 		return proto.SnapshotInfo{}, err
 	}
@@ -343,6 +369,7 @@ func (m *Manager) Delete(_ context.Context, id string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.endCommands("deleted")
 	m.autoMu.Lock()
 	for _, snap := range m.snapshotsOf(id) {
 		if snap.Kind == "auto" {

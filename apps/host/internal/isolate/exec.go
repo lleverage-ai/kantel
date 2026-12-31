@@ -19,6 +19,7 @@ func (m *Manager) Exec(ctx context.Context, p proto.ExecParams, onOutput func(st
 	if err != nil {
 		return proto.ExecResult{}, err
 	}
+	run := s.currentRun()
 	s.exec.Lock()
 	defer s.exec.Unlock()
 	s.mu.Lock()
@@ -33,6 +34,9 @@ func (m *Manager) Exec(ctx context.Context, p proto.ExecParams, onOutput func(st
 	}
 	if state != proto.StateRunning {
 		return proto.ExecResult{}, conflict("sandbox %s is %s, not running", p.SandboxID, state)
+	}
+	if ended := context.Cause(run); ended != nil {
+		return proto.ExecResult{}, conflict("%v", ended)
 	}
 	if p.Stdin != "" {
 		return proto.ExecResult{}, unsupported("stdin")
@@ -54,6 +58,7 @@ func (m *Manager) Exec(ctx context.Context, p proto.ExecParams, onOutput func(st
 	}
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	defer context.AfterFunc(run, cancel)()
 	started := time.Now()
 	var res execAnswer
 	cwd := p.Cwd
@@ -68,16 +73,15 @@ func (m *Manager) Exec(ctx context.Context, p proto.ExecParams, onOutput func(st
 	if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
 		return proto.ExecResult{ExitCode: 124, TimedOut: true, DurationMs: time.Since(started).Milliseconds()}, nil
 	}
+	s.mu.Lock()
+	if ended := context.Cause(run); ended != nil {
+		err = ended
+	} else if err == nil && res.Manifest != nil {
+		err = writeJSONFile(filepath.Join(s.dir, "manifest.json"), res.Manifest)
+	}
+	s.mu.Unlock()
 	if err != nil {
 		return proto.ExecResult{}, err
-	}
-	if res.Manifest != nil {
-		s.mu.Lock()
-		err := writeJSONFile(filepath.Join(s.dir, "manifest.json"), res.Manifest)
-		s.mu.Unlock()
-		if err != nil {
-			return proto.ExecResult{}, err
-		}
 	}
 	if onOutput != nil {
 		onOutput(res.Stdout, res.Stderr)
