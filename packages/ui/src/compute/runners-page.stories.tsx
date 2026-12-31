@@ -59,6 +59,12 @@ export const NewSecret: Story = () => <Scenario options={{ runners: "broken" }} 
 /** Add runner. Try `kantel-8vcpu` to see the label refused. */
 export const AddRunner: Story = () => <Scenario initialDialog="kind" />;
 
+/** Edit: what isn't changed is left as it is. Try 1.3 GB of memory, or 32 vCPUs. */
+export const EditRunner: Story = () => <Scenario initialDialog="edit" />;
+
+/** Edit of a runner whose template is gone: another has to be chosen. */
+export const EditTemplateGone: Story = () => <Scenario options={{ runners: "long-names" }} initialDialog="edit" />;
+
 /** Labels, jobs and reasons as long as they may be. */
 export const LongNames: Story = () => <Scenario options={{ runners: "long-names" }} />;
 

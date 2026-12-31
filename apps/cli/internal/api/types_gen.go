@@ -3740,6 +3740,21 @@ type UpdateEnvironmentBody struct {
 	Name        *string `json:"name,omitempty"`
 }
 
+type UpdateGithubRunnerKindBody struct {
+	Environments Nullable[[]string]          `json:"environments,omitzero"`
+	HostLabels   Nullable[map[string]string] `json:"hostLabels,omitzero"`
+	MaxRunners   Nullable[int64]             `json:"maxRunners,omitzero"`
+	// The account's pool to move it to, by ID or name. Absent: it stays in the pool it is in.
+	Pool          *string                            `json:"pool,omitempty"`
+	Repositories  Nullable[[]string]                 `json:"repositories,omitzero"`
+	Resources     *GithubRunnerResources             `json:"resources,omitempty"`
+	RunnerCommand Nullable[string]                   `json:"runnerCommand,omitzero"`
+	StickyDisks   Nullable[[]GithubRunnerStickyDisk] `json:"stickyDisks,omitzero"`
+	// The template each runner's microVM is made from, an ID or name in the account. Its image must have the GitHub Actions runner at `runnerCommand`'s path.
+	Template       *string         `json:"template,omitempty"`
+	TimeoutMinutes Nullable[int64] `json:"timeoutMinutes,omitzero"`
+}
+
 type UpdateGithubRunnersBody struct {
 	AppID   *int64  `json:"appId,omitempty"`
 	Enabled *bool   `json:"enabled,omitempty"`

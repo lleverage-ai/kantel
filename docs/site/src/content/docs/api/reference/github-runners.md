@@ -218,6 +218,27 @@ Sets the kind with this `runs-on` label, whole, and leaves the integration's oth
 
 **Errors**: `400` invalid, `401` unauthenticated, `403` forbidden, `404` not_found, `409` conflict, `501` not_supported. Each is an [ErrorBody](/api/reference/types/#errorbody).
 
+## Change some of a runner kind's settings
+
+`PATCH /v1/github-runners/{githubRunnersId}/kinds/{label}` (SDK method `updateGithubRunnerKind`)
+
+Changes the settings it names and leaves the kind's others as they are, whoever set them; `null` removes one. Runners already made finish as they were made. A key needs `account:admin`.
+
+**Path parameters**
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `githubRunnersId` | string | yes | The runner integration's ID. |
+| `label` | string | yes | The `runs-on` label that picks this pool, such as `kantel-8vcpu`. Lower case. |
+
+**Body**: [UpdateGithubRunnerKindBody](/api/reference/types/#updategithubrunnerkindbody)
+
+**Answers**
+
+- `200`: [GithubRunners](/api/reference/types/#githubrunners) (`application/json`). The integration.
+
+**Errors**: `400` invalid, `401` unauthenticated, `403` forbidden, `404` not_found, `409` conflict, `501` not_supported. Each is an [ErrorBody](/api/reference/types/#errorbody).
+
 ## Remove one runner kind
 
 `DELETE /v1/github-runners/{githubRunnersId}/kinds/{label}` (SDK method `deleteGithubRunnerKind`)

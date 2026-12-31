@@ -7,6 +7,7 @@ import type { SqlDriver } from "@kantel/sql";
 import { testDatabaseKinds } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { STOP_LEASE_MS } from "../src/due.ts";
+import type { StoredGithubRunners } from "../src/github-runners.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { joinTokenSpender } from "../src/join-tokens.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
@@ -16,6 +17,7 @@ import {
 	OUTBOX_GRACE_MS,
 	type Says,
 	type StoredAccount,
+	type StoredApiKey,
 	type StoredDeletion,
 	type StoredEvent,
 	type StoredMember,
@@ -276,6 +278,27 @@ describe.each(STORES)("one write, $name", ({ open, timeout }) => {
 			expect((await store.members.list()).map(({ id }) => id)).toEqual(["acc_b:usr_ann"]);
 		},
 	);
+
+	it("stores a GitHub runner integration with its key, or neither", timed, async () => {
+		const store = await open();
+		const integration = {
+			id: "ghr_1",
+			accountId: "acc_1",
+			keyId: "key_1",
+			pools: [],
+		} as unknown as StoredGithubRunners;
+		const key = { id: "key_1", accountId: "acc_1", name: "GitHub runners" } as unknown as StoredApiKey;
+		const copied = (() => undefined) as unknown as string;
+		await expect(
+			store.connectGithubRunners({ ...integration, name: UNWRITABLE, owner: copied }, key),
+		).rejects.toThrow();
+		await expect(
+			store.connectGithubRunners(integration, { ...key, name: UNWRITABLE, prefix: copied }),
+		).rejects.toThrow();
+		expect([await store.githubRunners.list(), await store.apiKeys.list()]).toEqual([[], []]);
+		await store.connectGithubRunners(integration, key);
+		expect([await store.githubRunners.list(), await store.apiKeys.list()]).toEqual([[integration], [key]]);
+	});
 
 	it("never leaves an organisation without an owner made as its person's deletion is recorded", timed, async () => {
 		const store = await open();

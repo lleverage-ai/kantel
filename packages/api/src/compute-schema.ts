@@ -14,7 +14,7 @@ import {
 	MAX_FILE_URL_TTL_SECONDS,
 	MAX_MOUNTS,
 } from "@kantel/contracts/mounts";
-import Type, { type Static } from "typebox";
+import Type, { type Static, type TSchema } from "typebox";
 import { PlacementReason, Timestamp } from "./schema.ts";
 
 const id = (description: string) => Type.String({ description });
@@ -5946,6 +5946,30 @@ export const PutGithubRunnerKindBody = Type.Object(
 	{ title: "PutGithubRunnerKindBody" },
 );
 
+/** A setting a change may also remove, with `null`. */
+const removable = <Field extends TSchema>(field: Field) => Type.Optional(Type.Union([field, Type.Null()]));
+const { template, resources, ...optionalKindSettings } = runnerKindSettings;
+
+export const UpdateGithubRunnerKindBody = Type.Object(
+	{
+		pool: Type.Optional(
+			Type.String({
+				description: "The account's pool to move it to, by ID or name. Absent: it stays in the pool it is in.",
+			}),
+		),
+		template: Type.Optional(template),
+		resources: Type.Optional(resources),
+		hostLabels: removable(optionalKindSettings.hostLabels),
+		environments: removable(optionalKindSettings.environments),
+		maxRunners: removable(optionalKindSettings.maxRunners),
+		timeoutMinutes: removable(optionalKindSettings.timeoutMinutes),
+		stickyDisks: removable(optionalKindSettings.stickyDisks),
+		runnerCommand: removable(optionalKindSettings.runnerCommand),
+		repositories: removable(optionalKindSettings.repositories),
+	},
+	{ title: "UpdateGithubRunnerKindBody" },
+);
+
 export const GithubRunnerKindPath = Type.Object(
 	{ githubRunnersId: id("The runner integration's ID."), label: RunnerLabel },
 	{ title: "GithubRunnerKindPath" },
@@ -5996,6 +6020,7 @@ export const GithubRunnerJobList = Type.Object(
 
 export type GithubRunnerPool = Static<typeof GithubRunnerPool>;
 export type GithubRunnerKind = Static<typeof GithubRunnerKind>;
+export type UpdateGithubRunnerKindBody = Static<typeof UpdateGithubRunnerKindBody>;
 export type GithubRunners = Static<typeof GithubRunners>;
 export type GithubRunnersScope = Static<typeof GithubRunnersScope>;
 export type CreateGithubRunnersBody = Static<typeof CreateGithubRunnersBody>;

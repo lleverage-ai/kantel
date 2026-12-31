@@ -1810,6 +1810,8 @@ export interface ComputeStore {
 	readonly evacuations: Collection<StoredEvacuation>;
 	/** GitHub Actions runners (`github-runners.ts`): the integrations, the jobs their webhooks told of, and their runners. */
 	readonly githubRunners: Collection<StoredGithubRunners>;
+	/** Stores a new integration and the key its runners act through: both, or neither. */
+	connectGithubRunners(record: StoredGithubRunners, key: StoredApiKey): Promise<void>;
 	readonly githubRunnerJobs: Collection<StoredGithubRunnerJob>;
 	/**
 	 * Returns up to `limit` newest `githubRunnerJobs` of `integrationId`, ordered by `queuedAt DESC, jobId DESC`
@@ -2703,6 +2705,7 @@ export function createMemoryStore(): ComputeStore {
 	const egress = memoryTable<StoredEgressEntry>();
 	const fileUrls = memoryTable<StoredFileUrl>();
 	const usageClaims = memoryTable<StoredUsageClaim>();
+	const githubRunners = memoryTable<StoredGithubRunners>();
 	const githubRunnerJobs = memoryTable<StoredGithubRunnerJob>();
 	const sandboxSamples = memoryTable<StoredSandboxSamples>();
 	// Read and written with no await between, so nothing else runs in the middle.
@@ -2892,7 +2895,13 @@ export function createMemoryStore(): ComputeStore {
 		templateWrites: memoryTemplateWrites(templates, templateVersions),
 		templateSnapshots: memoryCollection(),
 		templateBases: memoryCollection(),
-		githubRunners: memoryCollection(),
+		githubRunners: githubRunners.collection,
+		async connectGithubRunners(record, key) {
+			// Both copied before either is written.
+			const made = structuredClone({ record, key });
+			apiKeys.set(made.key);
+			githubRunners.set(made.record);
+		},
 		githubRunnerJobs: githubRunnerJobs.collection,
 		async listRecentGithubRunnerJobs(integrationId, limit) {
 			const batch = Math.max(1, limit);
@@ -3305,6 +3314,13 @@ export function fenceClosedAccounts(store: ComputeStore): ComputeStore {
 		proxies: fenced(store.proxies, isAccount),
 		// New ones only: their cleanup (leases, ending runners) runs on while their account closes, and consumes them.
 		githubRunners: fenced(store.githubRunners, byAccount, false, false),
+		async connectGithubRunners(record, key) {
+			await store.connectGithubRunners(record, key);
+			if (await open(record.accountId)) return;
+			await store.githubRunners.delete(record.id).catch(() => false);
+			await store.apiKeys.delete(key.id).catch(() => false);
+			throw new KantelError("conflict", ACCOUNT_CLOSED_MESSAGE);
+		},
 		githubRunnerJobs: fenced(store.githubRunnerJobs, byAccount, true),
 		githubRunnerMachines: fenced(store.githubRunnerMachines, byAccount, false, false),
 		stickyDisks: fenced(store.stickyDisks, byAccount),
