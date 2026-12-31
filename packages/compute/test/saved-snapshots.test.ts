@@ -44,12 +44,15 @@ describe("sandboxes", () => {
 		const { tom } = setup(backend, { store });
 		for (how of ["stopped", "paused"] as const) {
 			const vm = await tom.createSandbox({ type: "microvm", wait: true });
-			const message = `It is ${how}, its disk kept on its host, but the stop couldn't be finished: no space left on device`;
+			const why = "but the stop couldn't be finished: no space left on device";
 			await expect(tom.stopSandbox(vm.id, { wait: true, keepMemory: how === "paused" })).rejects.toMatchObject({
 				code: "unavailable",
-				message,
+				message: `It is ${how}, its disk kept on its host, ${why}`,
 			});
-			expect(await tom.getSandbox(vm.id)).toMatchObject({ state: how, reason: message });
+			expect(await tom.getSandbox(vm.id)).toMatchObject({
+				state: how,
+				reason: `Its disk is kept on its host, ${why}`,
+			});
 			expect((await tom.getSandbox(vm.id)).latestSnapshotId).toBeUndefined();
 			expect(await tom.saveSnapshot({ sandboxId: vm.id, name: how })).toMatchObject({ state: "ready", name: how });
 		}
@@ -79,7 +82,7 @@ describe("sandboxes", () => {
 		expect(await tom.getSandbox(vm.id)).toMatchObject({
 			state: "stopped",
 			reason:
-				"Its auto-stop time came. It is stopped, its disk kept on its host, but the stop couldn't be finished: the host's disk is full",
+				"Its auto-stop time came. Its disk is kept on its host, but the stop couldn't be finished: the host's disk is full",
 		});
 	});
 

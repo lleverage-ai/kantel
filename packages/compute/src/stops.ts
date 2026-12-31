@@ -22,7 +22,7 @@ export interface StopsOptions {
 	readonly store: ComputeStore;
 	readonly backend: SandboxBackend;
 	readonly now: () => number;
-	readonly work: Pick<GatewayWork, "pending" | "track">;
+	readonly work: Pick<GatewayWork, "keepGoing" | "pending" | "track">;
 	readonly records: Pick<SandboxRecords, "droppedMemory" | "transition" | "withState">;
 	readonly claims: Pick<SandboxClaims, "keep" | "stale">;
 	readonly failures: Failures;
@@ -77,7 +77,7 @@ export interface Stops {
 
 export function createStops(options: StopsOptions): Stops {
 	const { store, backend, now, claims, saying } = options;
-	const { pending, track } = options.work;
+	const { keepGoing, pending, track } = options.work;
 	const { droppedMemory, transition, withState } = options.records;
 	const { fail } = options.failures;
 	const { killCommandsOf, reconciledCommands } = options.commands;
@@ -265,19 +265,21 @@ export function createStops(options: StopsOptions): Stops {
 
 	/** `beginStop`'s work, once it is its turn. */
 	async function carryOutStop(stop: BegunStop): Promise<void> {
-		let at: StopFailed["at"] = "before";
-		let error: KantelError | undefined;
+		let commands: readonly StoredCommand[] | undefined;
+		let answer: TakenSnapshot | Unsaved;
+		let asked = false;
 		try {
-			const commands = await readyToStop(stop);
+			commands = await readyToStop(stop);
 			if (commands === undefined) return;
-			at = "asked";
-			const done = await askToStop(stop);
-			at = "taken";
-			error = await recordStopped(stop, done, commands);
-		} catch (failed) {
-			if (await handedBack(stop, { at, error: failed })) return;
-			throw failed;
+			asked = true;
+			answer = await askToStop(stop);
+		} catch (error) {
+			if (await handedBack(stop, { asked, error })) return;
+			throw error;
 		}
+		// Its machine is down from here on, which nothing that fails makes `error` of. One whose state can't be written is
+		// `stopping` still, for the sweep to make again once its claim lapses: its host answers one stopped already.
+		const error = await recordStopped(stop, await withSnapshot(stop, answer), commands);
 		if (error !== undefined) throw error;
 	}
 
@@ -318,13 +320,60 @@ export function createStops(options: StopsOptions): Stops {
 		}
 	}
 
-	/** Records what a stop came to, its machine down: its commands' ends, its snapshot, its state. Answers what its caller is told. */
+	/**
+	 * A stop's answer with the snapshot its host took stored, or with why it couldn't be: the sandbox is stopped as one
+	 * whose host couldn't save its disk is. What the host took goes again then, unless a record of it was written after
+	 * all: another call may have made a sandbox from it by now, so one that was is never taken back. Bytes that can't be
+	 * deleted now are among the few automatic snapshots a host keeps of a sandbox, and go with the next ones or with it.
+	 */
+	async function withSnapshot(
+		{ was, keepMemory }: BegunStop,
+		answer: TakenSnapshot | Unsaved,
+	): Promise<StopDone & { readonly snapshot?: StoredSnapshot }> {
+		if ("unsaved" in answer) return answer;
+		const { memory, memoryKept } = answer;
+		const at = now();
+		const taken: StoredSnapshot = {
+			id: randomId("snap"),
+			accountId: was.accountId,
+			kind: "automatic",
+			sandboxId: was.id,
+			sandboxType: was.type,
+			state: "ready",
+			trigger: "stop",
+			memory: keepMemory && memory !== false,
+			...recordedMachine(was),
+			sizeBytes: answer.sizeBytes,
+			createdAt: at,
+			expiresAt: at + AUTOMATIC_SNAPSHOT_TTL_MS,
+			ref: answer.ref,
+			...(answer.hostId === undefined ? {} : { hostId: answer.hostId }),
+			...(answer.base === undefined ? {} : { base: answer.base }),
+			...madeOnOf(answer),
+		};
+		try {
+			const snapshot = { ...taken, ...pooled(await poolOfTaken(was, taken.ref)) };
+			await store.snapshots.put(snapshot);
+			await holdSnapshot(snapshot);
+			return { memory, memoryKept, snapshot };
+		} catch (error) {
+			await releaseRef(taken).catch(() => undefined);
+			if (error instanceof KantelError) return { memory, memoryKept, unsaved: error };
+			// Logged as it is, which isn't for the sandbox's record to say.
+			keepGoing(Promise.reject(error), "stop-snapshot");
+			const unsaved = new KantelError("unavailable", "Kantel couldn't record the snapshot of its disk");
+			return { memory, memoryKept, unsaved };
+		}
+	}
+
+	/** Records what a stop came to, its machine down: its commands' ends and its state. Answers what its caller is told. */
 	async function recordStopped(
 		stop: BegunStop,
-		done: TakenSnapshot | Unsaved,
+		done: StopDone & { readonly snapshot?: StoredSnapshot },
 		commands: readonly StoredCommand[],
 	): Promise<KantelError | undefined> {
 		const { stopping, was, reason, actor, ours } = stop;
+		const { snapshot } = done;
 		const { state, killedSaying, reason: recorded, error } = stopOutcome(stop, done);
 		// Its commands' processes went with its memory, so they are killed now, and not before: a stop that fails leaves
 		// them running, as they are. A pause keeps them in its memory, followed by their IDs once it runs again.
@@ -334,7 +383,6 @@ export function createStops(options: StopsOptions): Stops {
 				() => false,
 				() => true,
 			));
-		const snapshot = "unsaved" in done ? undefined : await storedSnapshot(stop, done, state === "paused");
 		await transition(
 			stopping.id,
 			"stopping",
@@ -365,33 +413,6 @@ export function createStops(options: StopsOptions): Stops {
 			]),
 		);
 		return error;
-	}
-
-	/** Stores the snapshot a stop's host took of the sandbox. */
-	async function storedSnapshot({ was }: BegunStop, taken: TakenSnapshot, paused: boolean): Promise<StoredSnapshot> {
-		const at = now();
-		const snapshot: StoredSnapshot = {
-			id: randomId("snap"),
-			accountId: was.accountId,
-			kind: "automatic",
-			sandboxId: was.id,
-			sandboxType: was.type,
-			state: "ready",
-			trigger: "stop",
-			memory: paused && taken.memory !== false,
-			...recordedMachine(was),
-			sizeBytes: taken.sizeBytes,
-			createdAt: at,
-			expiresAt: at + AUTOMATIC_SNAPSHOT_TTL_MS,
-			ref: taken.ref,
-			...(taken.hostId === undefined ? {} : { hostId: taken.hostId }),
-			...(taken.base === undefined ? {} : { base: taken.base }),
-			...madeOnOf(taken),
-			...pooled(await poolOfTaken(was, taken.ref)),
-		};
-		await store.snapshots.put(snapshot);
-		await holdSnapshot(snapshot);
-		return snapshot;
 	}
 
 	/** Leaves the sandbox of a stop that failed as `failedStopOutcome` says. Whether it is for the sweep to stop, and no failure. */

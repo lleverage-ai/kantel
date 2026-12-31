@@ -5,8 +5,7 @@ import { failedStopOutcome, type StopAsked, type StopFailed, stopOutcome } from 
 
 const full = new KantelError("exhausted", "the host's disk is full", { free: 0 });
 const from = (state: StopAsked["was"]["state"]): StopAsked["was"] => ({ state, idleStopMinutes: 10 });
-const unsaved = (state: string) =>
-	`It is ${state}, its disk kept on its host, but the stop couldn't be finished: the host's disk is full`;
+const unsaved = "Its disk is kept on its host, but the stop couldn't be finished: the host's disk is full";
 
 describe("a stop whose machine is down", () => {
 	const stop = { was: from("running"), keepMemory: false, reason: undefined };
@@ -28,8 +27,12 @@ describe("a stop whose machine is down", () => {
 		else expect(outcome.killedSaying).toBe(killedSaying);
 		// Its snapshot changes none of that: only what is said of it.
 		const failed = stopOutcome(asked, { ...done, unsaved: full });
-		expect(failed).toMatchObject({ state, killedSaying: outcome.killedSaying, reason: unsaved(state) });
-		expect(failed.error).toMatchObject({ code: "exhausted", message: unsaved(state), details: { free: 0 } });
+		expect(failed).toMatchObject({ state, killedSaying: outcome.killedSaying, reason: unsaved });
+		expect(failed.error).toMatchObject({
+			code: "exhausted",
+			message: `It is ${state}, its disk kept on its host, but the stop couldn't be finished: the host's disk is full`,
+			details: { free: 0 },
+		});
 	});
 
 	it.each([
@@ -37,7 +40,7 @@ describe("a stop whose machine is down", () => {
 		["idle-stop", "It went 10 minutes without use (its idle stop). "],
 	])("keeps why Kantel stopped it (%s), in words where there is more to say", (reason, words) => {
 		expect(stopOutcome({ ...stop, reason }, {}).reason).toBe(reason);
-		expect(stopOutcome({ ...stop, reason }, { unsaved: full }).reason).toBe(`${words}${unsaved("stopped")}`);
+		expect(stopOutcome({ ...stop, reason }, { unsaved: full }).reason).toBe(`${words}${unsaved}`);
 	});
 });
 
@@ -45,18 +48,17 @@ describe("a stop that failed", () => {
 	const away = new KantelError("unavailable", "its host isn't connected");
 	const refused = new KantelError("conflict", "it has been started since");
 	const broken = new Error("the store is down");
-	const rows: readonly [StopFailed["at"], Error, owed: string, asked: string][] = [
-		["before", broken, "running", "error"],
-		["before", refused, "running", "error"],
-		["asked", away, "running", "error"],
-		["asked", broken, "running", "error"],
-		["asked", refused, "error", "error"],
-		["taken", broken, "error", "error"],
+	const rows: readonly [StopFailed["asked"], Error, owed: string, asked: string][] = [
+		[false, broken, "running", "error"],
+		[false, refused, "running", "error"],
+		[true, away, "running", "error"],
+		[true, broken, "running", "error"],
+		[true, refused, "error", "error"],
 	];
 
-	it.each(rows)("%s its host (%s) leaves one owed %s, and one asked for %s", (at, error, owed, asked) => {
+	it.each(rows)("(its host asked: %s; %s) leaves one owed %s, and one asked for %s", (wasAsked, error, owed, asked) => {
 		const left = (state: StopAsked["was"]["state"], isOwed: boolean) =>
-			failedStopOutcome({ was: from(state) }, { at, error, owed: isOwed });
+			failedStopOutcome({ was: from(state) }, { asked: wasAsked, error, owed: isOwed });
 		expect([left("running", true), left("running", false)]).toEqual([owed, asked]);
 		// One that wasn't running isn't said to be: it is left for the sweep as it is.
 		for (const state of ["paused", "error"] as const) {

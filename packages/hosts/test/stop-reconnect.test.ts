@@ -22,10 +22,11 @@ const never = () => new Promise<void>(() => undefined);
 
 async function setup() {
 	let skew = 0;
+	const store = createMemoryHostStore();
 	const service = createHostsService({
 		// The hosts here stay away: calls wait for none (host-calls.test.ts has those that come back).
 		reconnectWaitMs: 0,
-		store: createMemoryHostStore(),
+		store,
 		publicUrl: "https://kantel.test",
 		log: () => undefined,
 	});
@@ -59,7 +60,7 @@ async function setup() {
 	host.connect();
 	await vi.waitFor(() => expect(host.welcomed()).toBe(true));
 	const sandbox = await root.createSandbox({ type: "microvm", wait: true });
-	return { api, root, service, hostId, host, sandbox, skip: (ms: number) => (skew += ms) };
+	return { api, root, service, store, hostId, host, sandbox, skip: (ms: number) => (skew += ms) };
 }
 
 /** The host connecting again, holding what it held. */
@@ -180,5 +181,26 @@ describe("a stop its host fails", () => {
 		expect((await service.sandboxes.placement(sandbox.id))?.state).toBe(left === undefined ? "running" : "stopped");
 		// Its host is asked once: it answered.
 		expect(host.calls.filter((call) => call.method === "sandbox.stop")).toHaveLength(1);
+	});
+
+	it.each([
+		{ reads: "getHost", left: "stopped" },
+		{ reads: "updatePlacement", left: "paused" },
+		{ reads: "getHost", left: undefined },
+		{ reads: "updatePlacement", left: undefined },
+	] as const)("takes its host's word (failed, leaving it $left) where its placement's $reads fails", async (how) => {
+		const { api, root, store, host, sandbox } = await setup();
+		const { left, reads } = how;
+		host.refuse = (method) => {
+			if (method !== "sandbox.stop") return undefined;
+			vi.spyOn(store, reads).mockRejectedValueOnce(new Error("the store is down"));
+			return left === undefined ? undefined : { code: "internal", message: "no space left on device", left };
+		};
+		await root.stopSandbox(sandbox.id, { keepMemory: left === "paused" });
+		await api.service.idle();
+		const { state, reason, latestSnapshotId } = await root.getSandbox(sandbox.id);
+		expect(state).toBe(left ?? "stopped");
+		if (left === undefined) expect(latestSnapshotId).toEqual(expect.any(String));
+		else expect(reason).toContain("no space left on device");
 	});
 });
