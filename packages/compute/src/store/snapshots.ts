@@ -3,7 +3,7 @@ import type { computeSchema } from "@kantel/api";
 import type { SnapshotMadeOn } from "../backend.ts";
 import type { Collection, NewestCursor, NewestPage } from "./collection.ts";
 import { type MemoryTable, newestPage } from "./memory.ts";
-import type { StoredSandbox } from "./sandboxes.ts";
+import { neverPlaced, type StoredSandbox } from "./sandboxes.ts";
 
 /**
  * A snapshot and the backend's reference to its bytes (absent until it is ready), the base image version its root
@@ -69,6 +69,46 @@ export interface SnapshotsStore {
 	 * once rather than once per host.
 	 */
 	listSavedSnapshotsForDisk(): Promise<SavedSnapshotDisk[]>;
+	/**
+	 * Ready automatic snapshots whose `expiresAt` is at or before `at`, oldest first, filtered in SQL so an expiry pass
+	 * with nothing due reads no rows out of the store.
+	 */
+	listExpiredAutomaticSnapshots(at: number): Promise<StoredSnapshot[]>;
+	/**
+	 * Of `snapshotIds`, those an undeleted sandbox depends on: its `latestSnapshotId`, its `pausedSnapshotId` while
+	 * `paused` or `starting`, its `source.snapshotId` while never placed (`hostId` and `latestSnapshotId` both absent),
+	 * or its `upgrading.snapshotId`. Only a `deleted` sandbox depends on nothing.
+	 */
+	snapshotDependents(snapshotIds: readonly string[]): Promise<Set<string>>;
+}
+
+/** The fields of a sandbox that name snapshots it still depends on (`sandboxSnapshotDependencies`). */
+export interface SnapshotDependentFields {
+	readonly state: StoredSandbox["state"];
+	readonly hostId?: string;
+	readonly latestSnapshotId?: string;
+	readonly pausedSnapshotId?: string;
+	readonly sourceSnapshotId?: string;
+	readonly upgradingSnapshotId?: string;
+}
+
+/**
+ * The snapshot IDs an undeleted sandbox depends on: what it resumes from, its pause while paused or starting, what a
+ * never-placed one is to be made from, and what an upgrade under way starts from. Only a deleted sandbox depends on
+ * nothing.
+ */
+export function sandboxSnapshotDependencies(sandbox: SnapshotDependentFields): readonly string[] {
+	if (sandbox.state === "deleted") return [];
+	const ids: string[] = [];
+	for (const id of [
+		sandbox.latestSnapshotId,
+		sandbox.state === "paused" || sandbox.state === "starting" ? sandbox.pausedSnapshotId : undefined,
+		neverPlaced(sandbox) ? sandbox.sourceSnapshotId : undefined,
+		sandbox.upgradingSnapshotId,
+	]) {
+		if (id !== undefined) ids.push(id);
+	}
+	return ids;
 }
 
 /** `SnapshotsStore` over memory tables. */
@@ -117,6 +157,38 @@ export function memorySnapshots(
 				});
 			}
 			return found;
+		},
+		async listExpiredAutomaticSnapshots(at) {
+			const found: StoredSnapshot[] = [];
+			for (const { record } of snapshots.entries()) {
+				if (
+					record.kind === "automatic" &&
+					record.state === "ready" &&
+					record.expiresAt !== undefined &&
+					record.expiresAt <= at
+				) {
+					found.push(structuredClone(record));
+				}
+			}
+			return found;
+		},
+		async snapshotDependents(snapshotIds) {
+			const needed = new Set<string>();
+			const wanted = new Set(snapshotIds);
+			if (wanted.size === 0) return needed;
+			for (const sandbox of sandboxes.records.values()) {
+				for (const id of sandboxSnapshotDependencies({
+					state: sandbox.state,
+					...(sandbox.hostId === undefined ? {} : { hostId: sandbox.hostId }),
+					...(sandbox.latestSnapshotId === undefined ? {} : { latestSnapshotId: sandbox.latestSnapshotId }),
+					...(sandbox.pausedSnapshotId === undefined ? {} : { pausedSnapshotId: sandbox.pausedSnapshotId }),
+					...(sandbox.source?.snapshotId === undefined ? {} : { sourceSnapshotId: sandbox.source.snapshotId }),
+					...(sandbox.upgrading?.snapshotId === undefined ? {} : { upgradingSnapshotId: sandbox.upgrading.snapshotId }),
+				})) {
+					if (wanted.has(id)) needed.add(id);
+				}
+			}
+			return needed;
 		},
 	};
 }

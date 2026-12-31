@@ -9,7 +9,8 @@ export function sqlUsage(driver: SqlDriver): UsageStore {
 	const postgres = driver.dialect === "postgres";
 	const placedStateList = PLACED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
 	const listHostSandboxesForUsageSql = postgres
-		? `SELECT id, (compute_api_jsonb(data) -> 'oomKills')::text AS oom_kills
+		? `SELECT id,
+				CASE WHEN strpos(data, '"oomKills"') > 0 THEN (compute_api_jsonb(data) -> 'oomKills')::text END AS oom_kills
 			FROM compute_api_records
 			WHERE kind = 'sandboxes'
 				AND (compute_api_jsonb(data) ->> 'hostId') = ?

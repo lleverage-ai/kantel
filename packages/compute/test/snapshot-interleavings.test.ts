@@ -32,12 +32,9 @@ describe("snapshot deletes under random interleavings", () => {
 		// Transient failures of the reads expiry and deletes depend on: every sandbox, and a ref's records.
 		const store = {
 			...base,
-			sandboxes: {
-				...base.sandboxes,
-				list: async (where?: Parameters<typeof base.sandboxes.list>[0]) => {
-					if (where === undefined && flaky()) throw fail();
-					return base.sandboxes.list(where);
-				},
+			snapshotDependents: async (snapshotIds: readonly string[]) => {
+				if (flaky()) throw fail();
+				return base.snapshotDependents(snapshotIds);
 			},
 			snapshots: {
 				...base.snapshots,

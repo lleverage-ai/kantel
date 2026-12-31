@@ -25,7 +25,6 @@
  * wins (expiry's compare-and-sets then find no record and do nothing), and a record a delete removes is no holder.
  */
 import { type BackendHost, SNAPSHOT_KEEP_FEATURE } from "./backend.ts";
-import { LISTED_STATES } from "./sandbox-records.ts";
 import type { SnapshotBytesOptions } from "./snapshot-bytes.ts";
 import type { StoredSnapshot } from "./store.ts";
 import { randomId } from "./util.ts";
@@ -60,7 +59,7 @@ export function createSnapshotExpiry(
 		readonly releaseBytes: (snapshot: StoredSnapshot) => Promise<boolean>;
 	},
 ): SnapshotExpiry {
-	const { store, backend, now, neverPlaced, releaseBytes } = options;
+	const { store, backend, now, releaseBytes } = options;
 	const { closed, keepGoing } = options.work;
 
 	/** When `expireSnapshots` last began a pass. */
@@ -120,20 +119,7 @@ export function createSnapshotExpiry(
 	 * being deleted may yet fail back to `error`, as it was. Throws when the read fails.
 	 */
 	async function dependents(snapshotIds: ReadonlySet<string>): Promise<Set<string>> {
-		const needed = new Set<string>();
-		for (const sandbox of await store.sandboxes.list(undefined, { state: LISTED_STATES })) {
-			if (sandbox.state === "deleted") continue;
-			for (const id of [
-				sandbox.latestSnapshotId,
-				sandbox.state === "paused" || sandbox.state === "starting" ? sandbox.pausedSnapshotId : undefined,
-				neverPlaced(sandbox) ? sandbox.source?.snapshotId : undefined,
-				// What an upgrade under way starts its microVM from.
-				sandbox.upgrading?.snapshotId,
-			]) {
-				if (id !== undefined && snapshotIds.has(id)) needed.add(id);
-			}
-		}
-		return needed;
+		return store.snapshotDependents([...snapshotIds]);
 	}
 
 	/**
@@ -222,8 +208,7 @@ export function createSnapshotExpiry(
 
 	/** Marks what is past its `expiresAt` at `at` and may go (the model above), and answers what it marked. */
 	async function markExpired(at: number): Promise<readonly StoredSnapshot[]> {
-		const ready = await store.snapshots.list({ kind: "automatic", state: "ready" });
-		const expired = ready.filter((snapshot) => snapshot.expiresAt !== undefined && snapshot.expiresAt <= at);
+		const expired = await store.listExpiredAutomaticSnapshots(at);
 		if (expired.length === 0) return [];
 		const hosts = new Map((await backend.capabilities()).hosts.map((host) => [host.id, host]));
 		const candidates: StoredSnapshot[] = [];
