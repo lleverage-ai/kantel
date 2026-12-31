@@ -43,12 +43,15 @@ func TestDeleteOfOneAdmissionLeavesAnothers(t *testing.T) {
 	for name, c := range map[string]struct {
 		made, asked string
 		goes        bool
+		unnamed     bool
 	}{
-		"its own":                {"adm_1", "adm_1", true},
-		"another's":              {"adm_2", "adm_1", false},
-		"one made with no name":  {"", "adm_1", true},
-		"a delete with no name":  {"adm_2", "", true},
-		"neither with one named": {"", "", true},
+		"its own":                {"adm_1", "adm_1", true, false},
+		"another's":              {"adm_2", "adm_1", false, false},
+		"one made with no name":  {"", "adm_1", true, false},
+		"a delete with no name":  {"adm_2", "", true, false},
+		"neither with one named": {"", "", true, false},
+		"one with no name, only": {"", "", true, true},
+		"a named one, not that":  {"adm_2", "", false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tier := &admittedTier{newLifecycleTier(), map[string]string{}}
@@ -58,7 +61,7 @@ func TestDeleteOfOneAdmissionLeavesAnothers(t *testing.T) {
 				t.Fatal(err)
 			}
 			unlock := h.lifecycle.lock("sbx_1")
-			ended := goCall(h, proto.MethodDelete, proto.DeleteParams{SandboxID: "sbx_1", Admission: c.asked})
+			ended := goCall(h, proto.MethodDelete, proto.DeleteParams{SandboxID: "sbx_1", Admission: c.asked, Unnamed: c.unnamed})
 			unlock()
 			err := <-ended
 			var pe *proto.Error

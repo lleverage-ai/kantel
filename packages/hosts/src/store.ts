@@ -222,6 +222,11 @@ export interface PlacementRecord {
 	 */
 	readonly admission?: string;
 	/**
+	 * On a late copy (`orphan`): what its host has under its ID isn't this placement's own, and isn't known yet. Its fence
+	 * asks the host, and records whose it is (`admission`), before it has it deleted.
+	 */
+	readonly unidentified?: true;
+	/**
 	 * The gateway's run that is deleting a fenced copy on its host (`LeftCopies.runFences`), and when that is over
 	 * whatever became of the run. One is at its host at a time, and nothing is placed over it until that has ended: a host
 	 * from before `admission` deletes by the sandbox's ID alone.

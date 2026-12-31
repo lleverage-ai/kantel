@@ -268,6 +268,9 @@ type DeleteParams struct {
 	// Admission, when set, deletes the sandbox only while it is the one made for that placement
 	// (CreateParams.Admission): ErrNotFound for one made for another. One made for none named goes, as it always did.
 	Admission string `json:"admission,omitempty"`
+	// Unnamed deletes the sandbox only while it names no placement (ErrNotFound otherwise): one made for a placement from
+	// before they were named.
+	Unnamed bool `json:"unnamed,omitempty"`
 }
 
 // EnvParams is sandbox.env (Kantel → host, FeatureSandboxEnv): Env is the sandbox's whole environment from now, as an

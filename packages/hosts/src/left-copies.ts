@@ -20,10 +20,12 @@ import { type HostStore, isLeftover, type PlacementRecord } from "./store.ts";
 const FENCE_CHECK_MS = 60 * 1000;
 /** How long past its delete's time limit a fence's run is waited for (`PlacementRecord.deleter`): a gateway may go. */
 const DELETER_GRACE_MS = 10 * 1000;
+/** How long a host is given to say what it has under a sandbox's ID (`PlacementRecord.unidentified`). */
+const IDENTIFY_MS = 10 * 1000;
 
-/** A host's delete of the copy a placement's own attempt made there, and no other made since. */
+/** A host's delete of the copy a placement's own attempt made there, by its name or as one that has none, and no other. */
 export function deletionOf({ sandboxId, admission }: PlacementRecord): object {
-	return { sandboxId, ...(admission === undefined ? {} : { admission }) };
+	return { sandboxId, ...(admission === undefined ? { unnamed: true } : { admission }) };
 }
 
 /** Calls a host for a fence: over any link it has, or the one it is connecting on (`onFence`). */
@@ -194,7 +196,14 @@ export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
 			const owed = latest.cleanup;
 			if (!should(latest) || owed === undefined || owed.hostId === latest.hostId) return undefined;
 			// A lost host's fence (`fenced`) was this host's: what is owed the other is deleted as any leftover is.
-			const { upgrade: _upgrade, move: _move, fenced: _fenced, deleter: _deleter, ...rest } = latest;
+			const {
+				upgrade: _upgrade,
+				move: _move,
+				fenced: _fenced,
+				deleter: _deleter,
+				unidentified: _unidentified,
+				...rest
+			} = latest;
 			return {
 				...rest,
 				hostId: owed.hostId,
@@ -224,7 +233,7 @@ export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
 			const same = samePlacement(latest, fenced) && latest.fenced === fenced.fenced;
 			const now = clock.now();
 			if (!same || (latest.deleter !== undefined && latest.deleter.until > now)) return undefined;
-			return { ...latest, deleter: { by, until: now + callTimeoutMs + DELETER_GRACE_MS } };
+			return { ...latest, deleter: { by, until: now + IDENTIFY_MS + callTimeoutMs + DELETER_GRACE_MS } };
 		});
 		if (taken === undefined) return undefined;
 		const letGo = () =>
@@ -234,6 +243,29 @@ export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
 				return rest;
 			});
 		return { ours, letGo };
+	};
+
+	/**
+	 * A late copy as its host has it under its ID, its name recorded before anything is deleted by it: undefined where the
+	 * host has none, or another run has the copy by now. Throws while the host can't say, leaving it unidentified: nothing
+	 * is deleted on a guess.
+	 */
+	const identified = async (
+		copy: PlacementRecord,
+		ours: (latest: PlacementRecord) => boolean,
+		call: FenceCall,
+	): Promise<PlacementRecord | undefined> => {
+		if (copy.unidentified !== true) return copy;
+		const { admission } = (await call(
+			HostMethods.get,
+			{ sandboxId: copy.sandboxId },
+			{ once: true, timeoutMs: IDENTIFY_MS },
+		)) as Partial<HostSandbox>;
+		return store.updatePlacement(copy.sandboxId, (latest) => {
+			if (!ours(latest)) return undefined;
+			const { unidentified: _known, admission: _own, ...rest } = latest;
+			return { ...rest, ...(typeof admission === "string" ? { admission } : {}) };
+		});
 	};
 
 	/**
@@ -264,7 +296,12 @@ export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
 				continue;
 			}
 			try {
-				await call(HostMethods.delete, deletionOf(placement), { once: true, timeoutMs: callTimeoutMs });
+				const copy = await identified(placement, deleter.ours, call);
+				if (copy === undefined) {
+					deferred += 1;
+					continue;
+				}
+				await call(HostMethods.delete, deletionOf(copy), { once: true, timeoutMs: callTimeoutMs });
 			} catch (error) {
 				const converted = kantelErrorFromHost(error);
 				if (!(isKantelError(converted) && converted.code === "not_found")) {

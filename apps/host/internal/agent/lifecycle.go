@@ -235,7 +235,7 @@ func (h *Host) deleteSandbox(ctx context.Context, p proto.DeleteParams) (any, er
 		return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no %s sandbox %s on this host", p.Tier, p.SandboxID)}
 	}
 	h.ended.add(p.Admission)
-	if err == nil && p.Admission != "" {
+	if err == nil && (p.Admission != "" || p.Unnamed) {
 		// What another attempt at making it made, perhaps while this waited for the lock: not what is to go.
 		if made := admissionOf(t, p.SandboxID); made != "" && made != p.Admission {
 			return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("sandbox %s on this host was made for another placement", p.SandboxID)}
