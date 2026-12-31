@@ -12,6 +12,7 @@ function sqlExpiryWrites(driver: SqlDriver): ExpiryWrites {
 	const postgres = driver.dialect === "postgres";
 	const text = (name: string) => textField(postgres, name);
 	const createdAt = postgres ? `(${text("createdAt")}::double precision)` : text("createdAt");
+	const startedAt = postgres ? `(${text("startedAt")}::double precision)` : text("startedAt");
 	const oldestSql = (kind: string) => `SELECT seq, id, octet_length(data) AS bytes,
 			CASE WHEN ${createdAt} < ? THEN 1 ELSE 0 END AS old,
 			${kind === "deliveries" ? `CASE WHEN ${text("state")} = 'pending' THEN 0 ELSE 1 END` : "1"} AS ended
@@ -24,8 +25,9 @@ function sqlExpiryWrites(driver: SqlDriver): ExpiryWrites {
 			SELECT 1 FROM compute_api_records WHERE kind = 'sandboxes' AND id = ?
 				AND (${text("state")} <> 'deleted' OR COALESCE(${lastRunEnd(postgres)}, ${createdAt}) >= ?)
 		)`;
+	// In that index's own order, so a batch reads no more than it takes, however many are left.
 	const commandsSql = `SELECT id, octet_length(data) AS bytes FROM compute_api_records
-		WHERE kind = 'commands' AND ${text("sandboxId")} = ? ORDER BY ${postgres ? "seq" : "+seq"} LIMIT ${EXPIRY_BATCH}`;
+		WHERE kind = 'commands' AND ${text("sandboxId")} = ? ORDER BY ${startedAt} DESC, seq DESC LIMIT ${EXPIRY_BATCH}`;
 
 	/** `rows` up to `EXPIRY_BATCH_BYTES`, one at least. */
 	const fitting = (rows: readonly SqlRow[]): readonly SqlRow[] => {

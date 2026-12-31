@@ -7,7 +7,7 @@
 import type { Activity } from "./activity.ts";
 import type { SandboxBackend } from "./backend.ts";
 import type { Boots } from "./boots.ts";
-import type { Commands } from "./commands.ts";
+import { type Commands, DROPPED_SWEEP_MS } from "./commands.ts";
 import { evacuationDue, NEVER, SWEEP_AGAIN_MS, soonestWake } from "./due.ts";
 import type { Egress } from "./egress.ts";
 import { environmentIdsOf, signingVersionOf } from "./environment-resolution.ts";
@@ -36,8 +36,6 @@ import type { Usage } from "./usage.ts";
 import type { Wakes } from "./wakes.ts";
 import type { GatewayWork } from "./work.ts";
 
-/** How long after a boot let go of a sandbox's memory the sweep looks for its commands from before (`killDroppedOf`). */
-const DROPPED_SWEEP_MS = 60 * 60_000;
 /** How often the sweep counts every saved snapshot's copies, and asks for those missing (`keepEverySnapshotsCopies`). */
 export const SNAPSHOT_COPIES_EVERY_MS = 5 * 60_000;
 /** The `reason` of a stop for a sandbox's idle stop (`idleStopMinutes`), kept apart from its auto-stop's `auto-stop`. */
