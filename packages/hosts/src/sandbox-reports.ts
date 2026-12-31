@@ -6,7 +6,7 @@ import { type Clock, KantelError } from "@kantel/contracts";
 import { type OnHost, TEMPLATE_BUILD_TIMEOUT_MS } from "./checked-calls.ts";
 import type { LinkedCompute } from "./compute-link.ts";
 import type { LeftCopies } from "./left-copies.ts";
-import { asReported, madeFor, type PlacementRecords } from "./placement-records.ts";
+import { asReported, madeFor, type PlacementRecords, samePlacement } from "./placement-records.ts";
 import { HOST_FEATURES, type HostEvent, type HostFacts, HostMethods, type HostSandbox } from "./protocol.ts";
 import { type HostRecord, type HostStore, isLeftover, type PlacementRecord } from "./store.ts";
 
@@ -206,8 +206,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 				const latest = asReported(placement, sandbox ?? { state: "lost" }, reported, now);
 				if (latest !== placement) {
 					await applyReport(
-						placement.sandboxId,
-						hostId,
+						placement,
 						// One still being made names none (`HOST_FEATURES.making`).
 						sandbox?.tier || placement.tier,
 						sandbox ?? { state: "lost" },
@@ -261,12 +260,14 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			const sandbox = event.sandbox;
 			if (typeof sandbox !== "object" || sandbox === null) return;
 			if (typeof sandbox.id !== "string" || typeof sandbox.state !== "string") return;
+			const cameAt = clock.now();
 			const work = (async () => {
 				const placement = await store.getPlacement(sandbox.id);
 				// A fenced one is lost, whatever its host says of it: its fence deletes it there.
 				if (placement === undefined || placement.hostId !== hostId || placement.fenced !== undefined) return;
-				// Nor is what an earlier attempt made this placement's, however late its word comes.
-				if (!madeFor(placement, sandbox)) return;
+				// Nor is what an earlier attempt made this placement's, however late its word is read: it names another, or, from
+				// a host that names none, it came before this one was placed.
+				if (!madeFor(placement, sandbox) || placement.createdAt > cameAt) return;
 				const base = (sandbox as { base?: unknown }).base;
 				if (typeof base === "string" && base !== "" && sandbox.state !== "deleted") {
 					await compute.link?.recordBases?.(hostId, {
@@ -282,13 +283,10 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 						return;
 					}
 					// Only the placement it was said of: one made there since is another machine's.
-					await forgetPlacement(
-						sandbox.id,
-						(latest) => latest.hostId === hostId && latest.tier === tier && latest.createdAt === placement.createdAt,
-					);
+					await forgetPlacement(sandbox.id, (latest) => samePlacement(latest, placement) && latest.tier === tier);
 					return;
 				}
-				await applyReport(sandbox.id, hostId, tier, sandbox, await store.getHost(hostId));
+				if (!(await applyReport(placement, tier, sandbox, await store.getHost(hostId)))) return;
 				// A running sandbox's guest health, which a host with `guestHealth` sends an event for each time it changes.
 				if (sandbox.state === "running") {
 					await compute.link?.reportHealth?.(

@@ -609,6 +609,57 @@ describe("the clean-ups of an attempt given up on", () => {
 		await stands();
 	});
 
+	describe.each([
+		{ host: "names what each was made for", features: NAMES },
+		{ host: "names none", features: [HOST_FEATURES.making] },
+	])("and its host's word of it, read late, from a host that $host", ({ features }) => {
+		/** Sends word of the first attempt's, its reading held at `method` until the later attempt's has run there. */
+		async function overtaken(method: "getPlacement" | "getHost", state: "deleted" | "stopped") {
+			const { service, store, host, later } = await setup(features);
+			const id = "sbx-word";
+			const make = (attempt: number) => service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt });
+			await make(0);
+			const { admission } = (await service.sandboxes.placement(id)) ?? {};
+			const reads = holding("read");
+			const read = store[method].bind(store) as (id: string) => Promise<never>;
+			vi.spyOn(store, method).mockImplementationOnce(async (what: string) => {
+				await reads.hold("read");
+				return read(what);
+			});
+			const named = features === NAMES ? { admission } : {};
+			host.send({ type: "event", event: { kind: "sandbox", sandbox: { id, ...named, ...DELETED, state } } });
+			await reads.held();
+			// Retired and placed again as another gateway would, which the host has connected to since: nothing here waits.
+			await store.removePlacement(id);
+			later(10);
+			await make(2);
+			reads.letGo();
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(await service.sandboxes.placement(id)).toMatchObject({ state: "running", attempt: 2 });
+		}
+
+		it("is never taken for word on a later attempt's: that it is deleted", () => overtaken("getPlacement", "deleted"));
+
+		it("is never taken for word on a later attempt's: that it stopped", () => overtaken("getHost", "stopped"));
+	});
+
+	it("clear what holds a sandbox's ID there, whoever made it, so it can be made again", async () => {
+		const { service, host } = await setup(NAMES);
+		const id = "sbx-held";
+		// Made late by an attempt whose gateway is gone: nothing here knows of it.
+		host.sandboxes.set(id, { ...DELETED, id, admission: "adm_gone", state: "running" });
+		host.refuse = (method) =>
+			method === "sandbox.create" && host.sandboxes.has(id)
+				? { code: "conflict", message: "already exists on this host" }
+				: undefined;
+		const make = () => service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt: 2 });
+		await expect(make()).rejects.toThrow(/already exists on this host/);
+		await vi.waitFor(async () => expect(await service.sandboxes.placement(id)).toBeUndefined());
+		expect(host.sandboxes.has(id)).toBe(false);
+		await make();
+		expect(host.sandboxes.get(id)?.state).toBe("running");
+	});
+
 	it("take their host's word that it deleted one before its place is free, on a host that names none", async () => {
 		const { service, store, host } = await setup();
 		const id = "sbx-word";
