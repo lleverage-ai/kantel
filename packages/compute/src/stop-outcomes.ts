@@ -1,0 +1,89 @@
+/**
+ * What a stop or a pause is recorded as, from what was asked and what came of it. Nothing here reads or writes: the rules
+ * are in one place for `stops.ts` to carry out, and for `test/stop-outcomes.test.ts` to go through one by one.
+ */
+import { isKantelError, KantelError } from "@kantel/contracts";
+import type { TakenSnapshot } from "./backend.ts";
+import { stoppedBecause } from "./not-running.ts";
+import { pausedMemoryGone } from "./sandbox-records.ts";
+import type { StoredSandbox } from "./store.ts";
+import { messageOf } from "./util.ts";
+
+/** Why a pause's commands were killed when its host stopped the sandbox instead, without its memory. */
+const PAUSE_STOPPED_COLD =
+	"kantel: killed: the sandbox's host couldn't pause it keeping its memory, so it stopped it, which ended its processes\n";
+
+/** What a stop adds to the commands it ends: nothing, as whoever asked for it knows. */
+const STOPPED_WITH_IT = "";
+
+export interface StopAsked {
+	/** The sandbox as its move to `stopping` found it. */
+	readonly was: Pick<StoredSandbox, "state" | "idleStopMinutes">;
+	/** A pause. */
+	readonly keepMemory: boolean;
+	/** Why Kantel stopped it (its auto-stop time, a rule); none for a stop someone asked for. */
+	readonly reason: string | undefined;
+}
+
+/** What came of a stop once the machine is down: what memory was kept, and why no snapshot of it was, where none was. */
+export type StopDone = Pick<TakenSnapshot, "memory" | "memoryKept"> & { readonly unsaved?: KantelError };
+
+export interface StopOutcome {
+	/** `paused` only where the memory is kept: a host that couldn't pause the machine stops it cold, and says so. */
+	readonly state: "paused" | "stopped";
+	/** What its commands, whose memory went, are killed saying. None: they are kept in it, and carry on once it runs. */
+	readonly killedSaying: string | undefined;
+	readonly reason: string | undefined;
+	/** What whoever asked is told, though it is stopped, such as a restart that needs its disk saved first. */
+	readonly error: KantelError | undefined;
+}
+
+/** What a stop is recorded as once its host has taken the machine down. */
+export function stopOutcome({ was, keepMemory, reason }: StopAsked, done: StopDone): StopOutcome {
+	const kept = keepMemory && (done.memory !== false || done.memoryKept === true);
+	const state = kept ? "paused" : "stopped";
+	const ended =
+		was.state === "paused" ? pausedMemoryGone("stopped") : keepMemory ? PAUSE_STOPPED_COLD : STOPPED_WITH_IT;
+	const recorded = { state, killedSaying: kept ? undefined : ended } as const;
+	if (done.unsaved === undefined) return { ...recorded, reason, error: undefined };
+	const { code, details } = done.unsaved;
+	const unsaved = `It is ${state}, its disk kept on its host, but the stop couldn't be finished: ${messageOf(done.unsaved)}`;
+	return {
+		...recorded,
+		reason: reason === undefined ? unsaved : `${inWords({ was, state, reason })}. ${unsaved}`,
+		error: new KantelError(code, unsaved, details),
+	};
+}
+
+/** Why Kantel stopped it as the start of a sentence, for more to come after: a code (`auto-stop`) with more is neither. */
+function inWords({ was, state, reason }: Pick<StopAsked, "was" | "reason"> & Pick<StopOutcome, "state">): string {
+	const why = stoppedBecause({ state, reason, idleStopMinutes: was.idleStopMinutes });
+	return `${why.charAt(0).toUpperCase()}${why.slice(1)}`;
+}
+
+export interface StopFailed {
+	/** How far it got: `before` its host was asked, while it was `asked`, or once it had `taken` the machine down. */
+	readonly at: "before" | "asked" | "taken";
+	readonly error: unknown;
+	/** Whether it is the sweep's to make again, whoever began it. */
+	readonly owed: boolean;
+}
+
+/**
+ * Where a stop that wasn't carried out, or couldn't be recorded, leaves its sandbox.
+ *
+ * One that is owed and that its host didn't answer (its commands couldn't be read, its host was away, no answer came in
+ * time) is `running` again as it was, for a later sweep to stop: the machine may still be. One that wasn't running
+ * (paused, or in error) isn't said to be: it is left `stopping`, its claim on it, for the sweep to take up once that
+ * lapses. It goes by the failure, not by whether the host is connected by now, which a reconnection or a stale view could
+ * answer either way.
+ */
+export function failedStopOutcome(
+	{ was }: Pick<StopAsked, "was">,
+	{ at, error, owed }: StopFailed,
+): "error" | "running" | "stopping" {
+	// What the host itself refused is an answer; any other failure to ask it (a read of where it is placed, say) isn't.
+	const refused = at === "asked" && isKantelError(error) && error.code !== "unavailable";
+	if (at === "taken" || refused || !owed) return "error";
+	return was.state === "paused" || was.state === "error" ? "stopping" : "running";
+}
