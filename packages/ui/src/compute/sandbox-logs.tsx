@@ -54,6 +54,9 @@ const FILTERS: readonly { value: LogFilter; label: string }[] = [
 /** How many open commands are followed at once, newest first: each holds one of the few connections a browser makes. */
 const OPEN_FOLLOWED = 3;
 
+/** When the events are read again after the sandbox changes: Kantel writes an event down after its change shows. */
+const EVENT_WRITTEN_MS: readonly number[] = [2_000, 10_000, 60_000];
+
 /**
  * What the timeline says of an event Kantel recorded, and whether it is bad news. It leaves the others out: the
  * timeline has the sandbox's making and its snapshots already, and other tabs have the rest.
@@ -353,8 +356,14 @@ export function SandboxLogs({
 	const details = useId();
 	// A stop (or a save) adds a snapshot, and its event, and a stop ends its commands.
 	useReloadOn(sandbox.snapshot?.id, reload);
-	// Its page reads the sandbox as it changes, and what each event is about shows in it: no timer of their own.
-	useReloadOn([sandbox.state, sandbox.kind, sandbox.unresponsive, sandbox.oomKills].join(), happened.reload);
+	// Its page reads the sandbox as it changes, and what each event is about shows in it: no timer of their own. A loss
+	// ends its commands too, and can take a snapshot.
+	const lost = sandbox.state === "lost";
+	useReloadOn(
+		[sandbox.state, sandbox.kind, sandbox.unresponsive, sandbox.oomKills].join(),
+		lost ? reload : happened.reload,
+		EVENT_WRITTEN_MS,
+	);
 
 	// Only what is shown is waited for, so one history that can't be read leaves the other to be seen.
 	const needed = [
@@ -387,9 +396,12 @@ export function SandboxLogs({
 		else next.add(id);
 		setOpened(next);
 	};
-	const followed = entries
-		.filter((entry) => entry.kind === "command" && entry.command.state === "running" && open.has(entry.id))
-		.slice(0, OPEN_FOLLOWED);
+	// Nothing more comes from a lost one, even of a command last seen running.
+	const followed = lost
+		? []
+		: entries
+				.filter((entry) => entry.kind === "command" && entry.command.state === "running" && open.has(entry.id))
+				.slice(0, OPEN_FOLLOWED);
 	const output = (command: SandboxCommand) => (
 		<CommandOutput
 			source={source.commandOutput}

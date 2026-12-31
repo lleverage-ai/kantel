@@ -1,7 +1,7 @@
 // What stays on screen when a page's read fails: an earlier value, unless the failure says something against it.
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { whyOutOfDate } from "../compute/out-of-date.tsx";
-import { afterFailure, gotNoAnswer, type Loaded } from "./load.ts";
+import { afterFailure, gotNoAnswer, inAWhile, type Loaded } from "./load.ts";
 
 const answered = (status: number) => Object.assign(new Error("said so"), { status });
 const shown: Loaded<string[]> = { status: "ready", value: ["one"] };
@@ -43,5 +43,22 @@ describe("a read that failed", () => {
 			status: "error",
 			error: down,
 		});
+	});
+});
+
+describe("reading again in a while", () => {
+	afterEach(() => void vi.useRealTimers());
+
+	it("reads once after each wait, and not once a later change takes over", () => {
+		vi.useFakeTimers();
+		const read = vi.fn();
+		const forget = inAWhile(read, [2_000, 10_000, 60_000]);
+		vi.advanceTimersByTime(1_999);
+		expect(read).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(8_001);
+		expect(read).toHaveBeenCalledTimes(2);
+		forget();
+		vi.advanceTimersByTime(100_000);
+		expect(read).toHaveBeenCalledTimes(2);
 	});
 });

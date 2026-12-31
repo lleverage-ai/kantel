@@ -121,6 +121,7 @@ import {
 	retryTargets,
 	settledInTurns,
 	stillToDo,
+	unlessAskedSince,
 } from "./sandbox-selection.ts";
 import { SandboxToolbar } from "./sandbox-toolbar.tsx";
 import { ROW_USAGE_SPAN_MS, UsageSparkline } from "./usage-sparkline.tsx";
@@ -350,7 +351,13 @@ export function SandboxesPage({
 	);
 	const changeRef = useRef(change);
 	changeRef.current = change;
-	const asked = useCallback((id: string) => changes.ask(id), [changes]);
+	const asked = useCallback(
+		(id: string, runs = false) => {
+			if (runs) changes.runs(id);
+			return changes.ask(id);
+		},
+		[changes],
+	);
 	// One that changed elsewhere (the CLI, the API, an auto-stop, its host going or coming back) is read again by itself,
 	// and several with the list: after the read under way, which they never start again.
 	useFollowSandboxes(source, account.id, (changed) => keeper.changed(changed));
@@ -552,6 +559,7 @@ export function SandboxesPage({
 					{...(navigate === undefined ? {} : { navigate })}
 					onChange={change}
 					asked={asked}
+					changes={changes}
 					onNotice={setNotice}
 				/>
 			)}
@@ -608,7 +616,7 @@ type RowCalls = {
 	navigate?: (path: string) => void;
 	onChange: (box: Sandbox | null, id: string, asked?: number) => void;
 	/** What to pass `onChange` with a call's answer, read as the call is made, so a later change to it wins. */
-	asked?: (id: string) => number;
+	asked?: (id: string, runs?: boolean) => number;
 	onNotice: (notice: SandboxNotice | undefined) => void;
 	/** Opens a sandbox's metrics dialog. */
 	onMetrics?: (id: string) => void;
@@ -638,6 +646,7 @@ function SandboxList({
 	navigate,
 	onChange,
 	asked,
+	changes,
 	onNotice,
 	initialTicked = [],
 }: {
@@ -655,7 +664,8 @@ function SandboxList({
 	/** Who made a sandbox, as its row says it under when; without it rows don't say. */
 	creatorOf?: (box: Sandbox) => string;
 	/** Where a sandbox's changes have got to, for `onChange` from an answer that may be overtaken. */
-	asked: (id: string) => number;
+	asked: (id: string, runs?: boolean) => number;
+	changes: ChangeCounter;
 	initialTicked?: readonly string[];
 } & RowCalls) {
 	const [deleting, setDeleting] = useState<readonly Sandbox[]>();
@@ -704,10 +714,11 @@ function SandboxList({
 	};
 	const stopSelected = async () => {
 		// Each answer shows as it comes, unless that sandbox changed since (a row's own stop or delete).
-		const results = await inBulk("stop", stoppable, async (box) => {
-			const since = asked(box.id);
-			onChange(await source.stop(box.id), box.id, since);
-		});
+		const stop = async ({ id }: Sandbox) => {
+			const since = asked(id);
+			onChange(await source.stop(id), id, since);
+		};
+		const results = await inBulk("stop", stoppable, unlessAskedSince(changes, stoppable, stop));
 		// Only those that failed stay ticked, with any ticked meanwhile.
 		const failed = stillToDo(stoppable, results);
 		const over = new Set(selected.filter((box) => !failed.includes(box)).map((box) => box.id));
@@ -1421,7 +1432,7 @@ function useRowActions(sandbox: Sandbox, calls: RowCalls) {
 		regain.current = true;
 		try {
 			// As the menu's: an answer overtaken by a later change to it (a Delete) is dropped.
-			const since = asked?.(sandbox.id);
+			const since = asked?.(sandbox.id, true);
 			const box = await call();
 			onChange(box, box.id, since);
 		} catch (caught) {

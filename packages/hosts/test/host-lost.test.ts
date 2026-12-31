@@ -216,20 +216,20 @@ describe("a host away past the deadline", () => {
 
 		// `exec` is what reads them, as before it was lost.
 		for (const call of [
-			looker.listCommands(sandbox.id),
-			looker.getCommand(sandbox.id, done.id),
-			looker.readCommandOutput(sandbox.id, done.id, {}),
+			() => looker.listCommands(sandbox.id),
+			() => looker.getCommand(sandbox.id, done.id),
+			() => looker.readCommandOutput(sandbox.id, done.id, {}),
 		]) {
-			expect(await failure(call)).toMatchObject({ status: 403 });
+			expect(await failure(call())).toMatchObject({ status: 403 });
 		}
 		// Everything else `exec` does is refused still.
 		for (const call of [
-			reader.runCommand(sandbox.id, { command: "true" }),
-			reader.followCommand(sandbox.id, "cmd_long"),
-			reader.killCommand(sandbox.id, "cmd_long"),
-			reader.listSandboxProcesses(sandbox.id),
+			() => reader.runCommand(sandbox.id, { command: "true" }),
+			() => reader.followCommand(sandbox.id, "cmd_long"),
+			() => reader.killCommand(sandbox.id, "cmd_long"),
+			() => reader.listSandboxProcesses(sandbox.id),
 		]) {
-			expect(await failure(call)).toMatchObject({ status: 409, details: { code: "sandbox_lost" } });
+			expect(await failure(call())).toMatchObject({ status: 409, details: { code: "sandbox_lost" } });
 		}
 		expect(host.calls).toHaveLength(asked);
 		expect(await failure(reader.getCommand(sandbox.id, "cmd_other"))).toMatchObject({ status: 404 });

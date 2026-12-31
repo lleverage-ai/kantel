@@ -6,6 +6,7 @@
  */
 export class ChangeCounter {
 	readonly #counts = new Map<string, number>();
+	readonly #runs = new Map<string, number>();
 
 	/** What to hand back to `take` when the answer comes. */
 	ask(id: string): number {
@@ -19,6 +20,31 @@ export class ChangeCounter {
 		this.#counts.set(id, count + 1);
 		return true;
 	}
+
+	/** Someone asked to change whether or where it runs (a pause, a move, a delete), counted before it has an answer. */
+	runs(id: string): void {
+		this.#runs.set(id, this.ran(id) + 1);
+	}
+
+	/** How many of those there have been. */
+	ran(id: string): number {
+		return this.#runs.get(id) ?? 0;
+	}
+}
+
+/**
+ * A bulk stop's `stop` for one of `targets`, which leaves alone one that someone paused, resumed, moved or deleted
+ * while its turn was still to come: what they asked last stands. A stop would lose the memory a pause kept.
+ */
+export function unlessAskedSince<T extends { readonly id: string }>(
+	changes: Pick<ChangeCounter, "ran">,
+	targets: readonly T[],
+	stop: (target: T) => Promise<void>,
+): (target: T) => Promise<void> {
+	const before = new Map(targets.map(({ id }) => [id, changes.ran(id)]));
+	return async (target) => {
+		if (changes.ran(target.id) === before.get(target.id)) await stop(target);
+	};
 }
 
 /**
