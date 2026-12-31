@@ -7,6 +7,7 @@ import { parseLabels } from "./host-add.tsx";
 import { limitBytes, limitText } from "./host-dialogs.tsx";
 import { looksLikeOrigin } from "./host-join.tsx";
 import { MoveHostDialog, oneAtATime, poolGroups, poolNameError, poolSummaryText } from "./host-pools.tsx";
+import { HostGraphs } from "./host-usage.tsx";
 
 describe("the public URL field", () => {
 	it("takes an origin, with or without its trailing slash", () => {
@@ -52,6 +53,19 @@ describe("a saved snapshot limit to edit", () => {
 			expect(text).toMatch(/^\d+(\.\d+)?$/);
 			expect(limitBytes(text)).toBe(bytes);
 		}
+	});
+});
+
+describe("an opened host's graphs", () => {
+	it("give each figure and its peak in its unit", () => {
+		const host = { ...(HOSTS[0] as Host), vcpus: 8 };
+		const GB = 1024 ** 3;
+		const point = (at: number, memGb: number) => ({ at, cpu: 0.5, memUsedBytes: memGb * GB });
+		const series = { intervalMs: 5_000, memLimitBytes: 256 * GB, points: [point(5_000, 136), point(10_000, 120)] };
+		const html = renderToStaticMarkup(createElement(HostGraphs, { host, live: { status: "ready", series } }));
+		const text = html.replace(/<[^>]+>/g, "");
+		expect(text).toContain("50% of 8 vCPU, peak 50%");
+		expect(text).toContain("120 of 256 GB, peak 136 GB");
 	});
 });
 

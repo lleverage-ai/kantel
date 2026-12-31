@@ -96,7 +96,25 @@ export const Runners: Story = () => <Scenario page="runners" options={{ runners:
 export const RunnersEmpty: Story = () => (
 	<Scenario page="runners" account="acc_tom" options={{ runners: "working", templates: true }} />
 );
-export const Hosts: Story = () => <Scenario page="hosts" />;
+/** Marks each read of the hosts and the pools, for the flow that counts them. */
+const markReads = (source: ComputeSource): ComputeSource => {
+	const { hosts } = source;
+	if (hosts?.pools === undefined) return source;
+	const { pools } = hosts;
+	const marked = <T,>(name: string, read: () => T) => {
+		performance.mark(name);
+		return read();
+	};
+	return {
+		...source,
+		hosts: {
+			...hosts,
+			list: () => marked("hosts read", () => hosts.list()),
+			pools: { ...pools, list: () => marked("pools read", () => pools.list()) },
+		},
+	};
+};
+export const Hosts: Story = () => <Scenario page="hosts" change={markReads} />;
 /** Admin's Install: the public URL, a default install's loopback until one is set here. */
 export const Install: Story = () => <Scenario page="install" />;
 /** A new install's first run: no host yet, so Sandboxes leads with adding one, its address loopback. */

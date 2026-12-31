@@ -17,6 +17,7 @@ import { PlusIcon } from "../primitives/icons.tsx";
 import { DownloadIcon } from "../primitives/lucide.tsx";
 import { EmptyState, Notice } from "../primitives/surface.tsx";
 import type { Host, HostingMode, HostsSource, Pool } from "./compute-model.ts";
+import type { HostsRead } from "./console-access.ts";
 import { AddHostDialog } from "./host-add.tsx";
 import { RemoveDialog, SnapshotLimitDialog, UpdateDialog } from "./host-dialogs.tsx";
 import { EvacuateDialog } from "./host-evacuation.tsx";
@@ -37,6 +38,8 @@ import { computePage, messageOf } from "./parts.tsx";
 
 export interface HostsPageProps {
 	readonly source: HostsSource;
+	/** The hosts of `source`, as the console reads them for its count too. */
+	readonly read: HostsRead;
 	/** A fixed time, for stories. */
 	readonly now?: number;
 	readonly hosting: HostingMode;
@@ -136,10 +139,10 @@ function useMakeDefault(source: HostsSource, { say, sayFailed }: Said, change: (
 
 export function HostsPage(props: HostsPageProps) {
 	const { source, now: fixedNow, hosting, owner, narrow = false, poll = true, opened } = props;
-	const read = useHosts(source, poll);
-	const { hosts, change, reload } = read;
-	const poolsRead = usePools(source, read.listed);
+	const poolsRead = usePools(source);
 	const { pools } = poolsRead;
+	const read = useHosts(props.read, poolsRead.reload, poll);
+	const { hosts, change, reload } = read;
 	const [dialog, setDialog] = useState(() => dialogAtFirst(props));
 	// Rows asked to open (each time Move sandboxes off begins on one), by host ID.
 	const [openings, setOpenings] = useState<ReadonlyMap<string, number>>(new Map());
@@ -378,6 +381,7 @@ function HostsDialogs({
 				onConfirm={async (host) => {
 					await source.remove(host.id);
 					change(host.id, null);
+					reload();
 					say(`Removed ${host.name}. Its credential no longer works.`);
 				}}
 			/>

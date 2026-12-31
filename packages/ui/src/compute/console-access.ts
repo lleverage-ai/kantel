@@ -12,6 +12,11 @@ import {
 } from "./compute-model.ts";
 import type { ComputePage } from "./compute-paths.ts";
 
+/** One read of the hosts, which the sidebar's count and the Hosts page share. */
+export const useHostsRead = (source: HostsSource | undefined) =>
+	useLoad(() => (source !== undefined ? source.list() : Promise.resolve(undefined)), [source]);
+export type HostsRead = ReturnType<typeof useHostsRead>;
+
 /** The hosts this person manages, and how many there are. */
 export interface ConsoleHosts {
 	/** Absent when there are none to manage. */
@@ -20,7 +25,7 @@ export interface ConsoleHosts {
 	readonly own: boolean;
 	/** How many there are, once read. */
 	readonly count: number | undefined;
-	readonly reload: () => void;
+	readonly read: HostsRead;
 }
 
 /** A super-admin manages the deployment's hosts; anyone else, where the deployment allows it, their account's own. */
@@ -44,18 +49,17 @@ export function useConsoleHosts(
 						: undefined,
 		[source, superAdmin, me, accountKey],
 	);
-	// Whether there's a host yet: with none, Sandboxes leads to adding one. Read again on the way in or out of Hosts, so
-	// one added or removed there counts at once.
-	const hosts = useLoad(
-		() => (hostsSource !== undefined ? hostsSource.list() : Promise.resolve(undefined)),
-		[hostsSource],
-	);
-	useReloadOn(open, hosts.reload);
+	// Whether there's a host yet: with none, Sandboxes leads to adding one. Read again on the way into Hosts, whose own
+	// changes and polls read it from there.
+	const read = useHostsRead(hostsSource);
+	useReloadOn(open, () => {
+		if (open) read.reload();
+	});
 	return {
 		source: hostsSource,
 		own: !superAdmin,
-		count: hosts.state.status === "ready" ? hosts.state.value?.length : undefined,
-		reload: hosts.reload,
+		count: read.state.status === "ready" ? read.state.value?.length : undefined,
+		read,
 	};
 }
 

@@ -156,7 +156,11 @@ const SandboxesRoute: PageRoute<"sandboxes"> = (props) => {
 			{...(props.hosts.source !== undefined && props.firstRun !== undefined
 				? {
 						firstRun: (
-							<props.firstRun.FirstRun source={props.hosts.source} onJoined={props.hosts.reload} {...props.timing} />
+							<props.firstRun.FirstRun
+								source={props.hosts.source}
+								onJoined={props.hosts.read.reload}
+								{...props.timing}
+							/>
 						),
 					}
 				: {})}
@@ -349,6 +353,7 @@ const HostsRoute: PageRoute<"hosts"> = (props) =>
 	props.hosts.source === undefined ? null : (
 		<props.mod.HostsPage
 			source={props.hosts.source}
+			read={props.hosts.read}
 			hosting={props.source.hosting}
 			{...(props.hosts.own ? { owner: props.account } : {})}
 			adding={asks(props.search, "add")}
