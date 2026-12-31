@@ -7,10 +7,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/lleverage-ai/kantel/apps/host/internal/fc"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
@@ -196,6 +198,44 @@ func TestForksShareSpooledMemory(t *testing.T) {
 	}
 	if _, err := os.Stat(mem); !os.IsNotExist(err) {
 		t.Fatalf("still there: %v", err)
+	}
+}
+
+// As a restarted daemon finds forks that map one file, some may exit before it watches them: the file is kept for the
+// rest.
+func TestForksFoundAgainKeepTheirMemoryWhileOneExits(t *testing.T) {
+	root := t.TempDir()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sp := newSpool(filepath.Join(root, "spool"), 1<<30, log)
+	m := &Manager{cfg: Config{Root: root}, spool: sp, log: log}
+	gone, exit := fakeMachine(t, filepath.Join(root, "gone"), nil)
+	exit()
+	<-gone.Done()
+	stays, exitLast := fakeMachine(t, filepath.Join(root, "stays"), nil)
+	// Enough of them, often enough, for a watch of one gone to run before the last is held, were it started first.
+	found := append(slices.Repeat([]*fc.Machine{gone}, 100), stays)
+	var files []string
+	for range 200 {
+		mem := spoolFile(t, sp, 4096)
+		files = append(files, mem)
+		m.holdUntilExit(mem, found...)
+	}
+	time.Sleep(50 * time.Millisecond)
+	for _, mem := range files {
+		if _, err := os.Stat(mem); err != nil {
+			t.Fatalf("it went with a fork still there: %v", err)
+		}
+	}
+	if used(sp) != 200*4096 {
+		t.Fatalf("%d bytes counted, want each file once", used(sp))
+	}
+	exitLast()
+	deadline := time.Now().Add(10 * time.Second)
+	for used(sp) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d bytes still counted once all had exited", used(sp))
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

@@ -315,9 +315,7 @@ func (m *Manager) adoptMappedMemory() {
 			continue
 		}
 		if machines := mapped[path]; len(machines) > 0 && m.spool.adoptMapped(path) {
-			for _, machine := range machines {
-				m.holdUntilExit(machine, path)
-			}
+			m.holdUntilExit(path, machines...)
 			m.log.Info("counting running forks' spooled memory again", "file", path, "forks", len(machines))
 			continue
 		}

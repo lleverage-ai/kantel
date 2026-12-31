@@ -130,16 +130,21 @@ func (m *Manager) keepMapped(id, spooled string) {
 		machine := s.machine
 		s.mu.Unlock()
 		if machine != nil {
-			m.holdUntilExit(machine, spooled)
+			m.holdUntilExit(spooled, machine)
 		}
 	}
 }
 
-// holdUntilExit holds a fork's spooled memory until its machine has exited, however it ends.
-func (m *Manager) holdUntilExit(machine *fc.Machine, spooled string) {
-	m.spool.hold(spooled)
-	go func() {
-		<-machine.Done()
-		m.spool.letGo(spooled)
-	}()
+// holdUntilExit holds spooled memory for each of the machines that map it until that one has exited, however it ends. All
+// are held before any is let go of, as one may have exited already.
+func (m *Manager) holdUntilExit(spooled string, machines ...*fc.Machine) {
+	for range machines {
+		m.spool.hold(spooled)
+	}
+	for _, machine := range machines {
+		go func() {
+			<-machine.Done()
+			m.spool.letGo(spooled)
+		}()
+	}
 }
