@@ -15,13 +15,13 @@ const codeFrame =
  * parts), never inside a token unless one is longer than the line.
  */
 /** A command's field: one frame for every command in the console, an install line or a sandbox's SSH. */
-export const commandFrameClass =
+const commandFrameClass =
 	"flex min-w-0 items-start gap-2 rounded-control border border-border bg-sunken py-1 pr-1 pl-2.5";
 
 /** The shell's "$" before a command, quieter than the command and never copied. */
-export const commandPromptClass = "flex-none py-1.5 font-mono text-code leading-normal text-faint select-none";
+const commandPromptClass = "flex-none py-1.5 font-mono text-code leading-normal text-faint select-none";
 
-export const commandTextClass =
+const commandTextClass =
 	"m-0 min-w-0 flex-1 py-1.5 font-mono text-code leading-normal text-fg whitespace-pre-wrap wrap-break-word";
 
 /**

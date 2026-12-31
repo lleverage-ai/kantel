@@ -16,7 +16,7 @@ import { bytesText, plural } from "../primitives/format.ts";
 import { PlusIcon } from "../primitives/icons.tsx";
 import { DownloadIcon } from "../primitives/lucide.tsx";
 import { EmptyState, Notice } from "../primitives/surface.tsx";
-import type { Host, HostingMode, HostsSource, Pool } from "./compute-model.ts";
+import { HOST_NEEDS, type Host, type HostingMode, type HostsSource, type Pool } from "./compute-model.ts";
 import type { HostsRead } from "./console-access.ts";
 import { AddHostDialog } from "./host-add.tsx";
 import { RemoveDialog, SnapshotLimitDialog, UpdateDialog } from "./host-dialogs.tsx";
@@ -271,7 +271,7 @@ export function HostsPage(props: HostsPageProps) {
 						</Button>
 					}
 				>
-					Any Linux machine with outbound HTTPS. It dials out, so it needs no open ports.
+					{HOST_NEEDS}
 				</EmptyState>
 			) : (
 				<HostsList

@@ -215,6 +215,9 @@ export interface HostDisk {
 	readonly measuredAt: number;
 }
 
+/** What a machine needs to be a host, wherever the console offers to add one: the installer refuses one without KVM. */
+export const HOST_NEEDS = "A Linux machine with KVM and outbound HTTPS. It dials out, so it needs no open ports.";
+
 /** A one-time join token, with the command that uses it. */
 export interface HostJoin {
 	/** The token's ID, which the host that joins with it has too (`Host.joinTokenId`). */
