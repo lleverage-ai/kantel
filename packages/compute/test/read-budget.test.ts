@@ -13,6 +13,7 @@ import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { createMemoryBundleStore } from "../src/bundles.ts";
 import { IDLE_TICK_MS, ORPHAN_SWEEP_EVERY_MS, RUNNER_LABEL } from "../src/github-runners.ts";
+import { HOST_SEEN_PRECISION_MS } from "../src/host-records.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
@@ -1659,6 +1660,198 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			expect(counter.stats().bytesRead).toBeLessThan(30_000);
 			for (let i = 0; i < 5; i++) expect(await store.snapshots.get(`snap_auto_${i}`)).toBeUndefined();
 			expect(await store.snapshots.get("snap_auto_5")).toBeDefined();
+		},
+	);
+
+	it.each([nodeSqliteDatabase, pgliteDatabase])(
+		"keeps saved snapshot copies without re-reading snapshots, sticky holders or sandboxes per snapshot ($name)",
+		async (kind) => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const observed: { readonly sql: string; readonly params: readonly SqlValue[] }[] = [];
+			const inner = countingDriver(database.driver);
+			const traced: SqlDriver = {
+				dialect: inner.driver.dialect,
+				query(sql, params = []) {
+					observed.push({ sql, params });
+					return inner.driver.query(sql, params);
+				},
+				batch: (stmts) => inner.driver.batch(stmts),
+				...(inner.driver.batchQuery === undefined ? {} : { batchQuery: (stmts) => inner.driver.batchQuery!(stmts) }),
+			};
+			const store = createSqlComputeStore(traced);
+			const stub = createStubBackend();
+			const baseCaps = await stub.capabilities();
+			const hostA = {
+				...baseCaps.hosts[0]!,
+				id: "host_a",
+				name: "a",
+				features: ["disk-sync", "snapshot-sync", "snapshot-keep"],
+				meshAddress: "fd00::1",
+				freeDiskGb: 500,
+				poolId: undefined as string | undefined,
+			};
+			const hostB = { ...hostA, id: "host_b", name: "b", meshAddress: "fd00::2" };
+			const fetches: string[] = [];
+			const backend = {
+				...stub,
+				capabilities: async () => ({ ...baseCaps, hosts: [hostA, hostB] }),
+				fetchDisk: async (hostId: string, request: { readonly objectId: string }) => {
+					fetches.push(`${hostId}:${request.objectId}`);
+				},
+			};
+			let clock = NOW;
+			const api = createComputeApi({
+				backend,
+				store,
+				now: () => clock,
+				secretsKey: btoa(String.fromCharCode(...new Uint8Array(32).fill(7))),
+				stickyDisks: true,
+				authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", superAdmin: true }),
+			});
+			cleanups.push(() => api.close());
+			const client = createKantelClient({
+				baseUrl: "http://compute.test/v1",
+				token: "tok",
+				fetch: async (input, init) =>
+					(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+			});
+			const box = await client.createSandbox({ autoStopMinutes: null, wait: true });
+			const proto = (await store.sandboxes.get(box.id)) as StoredSandbox;
+			const pools = await store.pools.list();
+			const poolId = pools[0]!.id;
+			await store.pools.put({ ...pools[0]!, sync: true });
+			hostA.poolId = poolId;
+			hostB.poolId = poolId;
+			// Allow 12 GiB of saved snapshots on host_b, so 12 of the 20 1 GiB snapshots fit.
+			for (const h of await store.hosts.list()) {
+				await store.hosts.put({ ...h, poolId, savedSnapshotBytesLimit: 12 * 1024 ** 3 });
+			}
+			for (let i = 0; i < 200; i++) {
+				await store.diskHolders.put({
+					id: `sticky:dsk_${i}:v1:host_a`,
+					kind: "sticky",
+					objectId: `dsk_${i}`,
+					version: "v1",
+					hostId: "host_a",
+					state: "held",
+					since: NOW,
+				});
+			}
+			for (let i = 0; i < 20; i++) {
+				const ref = `ssnap_${i}`;
+				await store.snapshots.put({
+					id: `snap_saved_${i}`,
+					accountId: proto.accountId,
+					sandboxId: box.id,
+					sandboxType: "microvm",
+					kind: "saved",
+					state: "ready",
+					memory: false,
+					sizeBytes: 1024 ** 3,
+					createdAt: NOW,
+					ref,
+					poolId,
+				});
+				await store.diskHolders.put({
+					id: `snapshot:${ref}:disk:host_a`,
+					kind: "snapshot",
+					objectId: ref,
+					version: "disk",
+					hostId: "host_a",
+					state: "held",
+					since: NOW,
+					mapDigest: `sha256:${"1".repeat(64)}`,
+					ref,
+				});
+			}
+
+			clock += 10 * 60_000;
+			observed.splice(0);
+			inner.reset();
+			fetches.splice(0);
+			await api.service.sweep();
+			await api.service.idle();
+
+			// Allowance on host_b admits exactly 12 copies across the single pass (not 20).
+			expect(fetches).toHaveLength(12);
+			// No per-snapshot single-row sandbox GETs (was 20 * 20 = 400).
+			const singleSandboxGets = observed.filter(
+				({ sql, params }) =>
+					sql.startsWith("SELECT data FROM compute_api_records WHERE kind = ? AND id = ?") && params[0] === "sandboxes",
+			);
+			expect(singleSandboxGets).toHaveLength(0);
+			// Saved snapshots read once (not twice) by keepEverySnapshotsCopies (excluding expireSnapshots's creating check).
+			const savedLists = observed.filter(
+				({ sql, params }) =>
+					sql.includes("kind = 'snapshots'") && params.includes("saved") && !params.includes("creating"),
+			);
+			expect(savedLists).toHaveLength(1);
+		},
+	);
+
+	it.each([nodeSqliteDatabase, pgliteDatabase])(
+		"host refresh skips key-order rewrites and updates changed hosts in one statement ($name)",
+		async (kind) => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const observed: { readonly sql: string; readonly params: readonly SqlValue[] }[] = [];
+			const traced: SqlDriver = {
+				dialect: database.driver.dialect,
+				query(sql, params = []) {
+					observed.push({ sql, params });
+					return database.driver.query(sql, params);
+				},
+				batch: (stmts) => database.driver.batch(stmts),
+				...(database.driver.batchQuery === undefined
+					? {}
+					: { batchQuery: (stmts) => database.driver.batchQuery!(stmts) }),
+			};
+			const store = createSqlComputeStore(traced);
+			const stub = createStubBackend();
+			let clock = NOW;
+			const baseCaps = await stub.capabilities();
+			const backend = {
+				...stub,
+				capabilities: async () => ({
+					...baseCaps,
+					hosts: baseCaps.hosts.map((host) => ({ ...host, lastSeenAt: clock })),
+				}),
+			};
+			const api = createComputeApi({
+				backend,
+				store,
+				now: () => clock,
+				authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", superAdmin: true }),
+			});
+			cleanups.push(() => api.close());
+			const client = createKantelClient({
+				baseUrl: "http://compute.test/v1",
+				token: "tok",
+				fetch: async (input, init) =>
+					(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+			});
+
+			// First list inserts the host record; second list with identical facts writes nothing.
+			await client.listHosts();
+			observed.splice(0);
+			await client.listHosts();
+			expect(observed.filter(({ sql }) => sql.startsWith("UPDATE compute_api_records"))).toHaveLength(0);
+
+			// Past HOST_SEEN_PRECISION_MS: updates in one conditional UPDATE without a SELECT data, version round trip.
+			clock += HOST_SEEN_PRECISION_MS + 1_000;
+			observed.splice(0);
+			await client.listHosts();
+			const hostVersionReads = observed.filter(
+				({ sql, params }) => sql.startsWith("SELECT data, version") && params[0] === "hosts",
+			);
+			const hostUpdates = observed.filter(
+				({ sql, params }) => sql.startsWith("UPDATE compute_api_records") && params[1] === "hosts",
+			);
+			expect(hostVersionReads).toHaveLength(0);
+			expect(hostUpdates).toHaveLength(1);
 		},
 	);
 });

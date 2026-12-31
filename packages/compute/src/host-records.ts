@@ -51,11 +51,21 @@ export function saidOf(host: BackendHost): Pick<StoredHost, "cpuFingerprint" | "
 	};
 }
 
+/** Serialises top-level fields in key order so reordering properties across `insert` and `refresh` triggers no write. */
+function canonicalFields(record: Record<string, unknown>): string {
+	return JSON.stringify(
+		Object.keys(record)
+			.filter((key) => record[key] !== undefined)
+			.sort()
+			.map((key) => [key, record[key]]),
+	);
+}
+
 /** Whether a host record needs writing: it changed but for its heartbeats', or they are `HOST_SEEN_PRECISION_MS` stale. */
 export function hostChanged(known: StoredHost, next: StoredHost): boolean {
 	const { lastSeenAt: knownSeen, capacity: _knownCapacity, diskUsage: _knownDisk, ...knownRest } = known;
 	const { lastSeenAt: nextSeen, capacity: _nextCapacity, diskUsage: _nextDisk, ...nextRest } = next;
-	if (JSON.stringify(knownRest) !== JSON.stringify(nextRest)) return true;
+	if (canonicalFields(knownRest) !== canonicalFields(nextRest)) return true;
 	if (nextSeen === undefined || knownSeen === nextSeen) return false;
 	return knownSeen === undefined || Math.abs(nextSeen - knownSeen) >= HOST_SEEN_PRECISION_MS;
 }
