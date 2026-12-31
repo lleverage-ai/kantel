@@ -123,6 +123,24 @@ export function isBootDroppedMemory(error: unknown): boolean {
 	return error instanceof KantelError && memoryDroppedBoots.has(error);
 }
 
+/** What the stops that failed with their machine down left (`stopLeft`). */
+const leftByStops = new WeakMap<KantelError, "stopped" | "paused">();
+
+/**
+ * A stop that failed once its machine was down (its snapshot couldn't be saved, say), as its backend says: `stopped`, or
+ * `paused` where its memory is kept to resume. Marks `error` and answers it. The sandbox is recorded as what it left, not
+ * in `error`, which says nothing of its machine.
+ */
+export function stopLeft(error: KantelError, left: "stopped" | "paused"): KantelError {
+	leftByStops.set(error, left);
+	return error;
+}
+
+/** What a failed stop left, as `stopLeft` marked it: undefined where its machine may still run. */
+export function leftByStop(error: unknown): "stopped" | "paused" | undefined {
+	return error instanceof KantelError ? leftByStops.get(error) : undefined;
+}
+
 /**
  * A create's outcome as `settleCreate` answers it, from what its host reported since its answer was lost: made and
  * running (its placement); made and ended since (its placement, and the host's word on why); not made (`lost`, why);
@@ -917,6 +935,8 @@ export interface TakenSnapshot extends SnapshotMadeOn {
 	readonly base?: string;
 	/** Whether it holds the sandbox's memory, which restores only into the machine it was taken of. Absent: no. */
 	readonly memory?: boolean;
+	/** Of a stop's: the sandbox keeps its memory, to resume, though this snapshot couldn't hold it too. */
+	readonly memoryKept?: boolean;
 	/**
 	 * Where the backend says how its files are shared (a host with `snapshot-sizes`): what of `sizeBytes` is its own, and
 	 * the files it shares with other snapshots, by the refs that hold them. The compute plane counts the shared files once
@@ -1282,7 +1302,8 @@ export interface SandboxBackend {
 	 * (`not_supported` where the type can't pause). Answers the disk snapshot taken. With `waitForHost`, a stop whose
 	 * machine's host is away (not connected, or gone while it waited) waits a while for it to be back and is sent again,
 	 * rather than failing `unavailable` at once. `egressRevision` is the sandbox's as the stop was begun: each boot has a
-	 * later one, so a backend that orders them refuses (`conflict`) a stop that comes after the run it was for.
+	 * later one, so a backend that orders them refuses (`conflict`) a stop that comes after the run it was for. One that
+	 * fails with its machine down says so (`stopLeft`).
 	 */
 	stop(
 		sandboxId: string,

@@ -10,6 +10,7 @@ import {
 	type SandboxBackend,
 	type StartOutcome,
 	startOutcomeUnknown,
+	stopLeft,
 	type TakenSnapshot,
 } from "@kantel/compute";
 import { isKantelError, KantelError } from "@kantel/contracts";
@@ -18,7 +19,7 @@ import type { BackendPlacements } from "./backend-placements.ts";
 import { type BackendSettings, mountsOf } from "./backend-settings.ts";
 import { type HostSnapshot, snapshotId, takenOn } from "./backend-snapshots.ts";
 import { DISK_COPY_TIMEOUT_MS } from "./checked-calls.ts";
-import { hostWasAway, kantelErrorFromHost, memoryDroppedOnHost, unanswered } from "./host-errors.ts";
+import { hostWasAway, kantelErrorFromHost, leftOnHost, memoryDroppedOnHost, unanswered } from "./host-errors.ts";
 import { mountHandoff } from "./mount-handoff.ts";
 import type { PortRouter } from "./ports.ts";
 import { HOST_FEATURES, HostMethods, type HostSandbox, type HostSandboxMemory } from "./protocol.ts";
@@ -137,6 +138,8 @@ export function createBackendBoots(options: BackendBootsOptions): BackendBoots {
 				return await attempt();
 			} catch (error) {
 				if (!isKantelError(error) || error.code !== "unavailable") throw error;
+				// Its host answered, and its machine is down: there is nothing left to stop.
+				if (leftOnHost(error) !== undefined) throw error;
 				if (unanswered(error)) {
 					reached += 1;
 					until = undefined;
@@ -267,9 +270,16 @@ export function createBackendBoots(options: BackendBootsOptions): BackendBoots {
 					},
 					{ timeoutMs: DISK_COPY_TIMEOUT_MS },
 				);
-			const snap = await (waitForHost === true ? whileHostAway(hostId, send) : send());
+			const snap = await (waitForHost === true ? whileHostAway(hostId, send) : send()).catch((error: unknown) => {
+				const left = leftOnHost(error);
+				throw left !== undefined && isKantelError(error) ? stopLeft(error, left) : error;
+			});
 			// Whether it kept the memory, said either way: a host that couldn't pause the machine stopped it cold.
-			return { ...takenOn(hostId, snap), memory: snap.memory === true };
+			return {
+				...takenOn(hostId, snap),
+				memory: snap.memory === true,
+				...(snap.memoryKept === true ? { memoryKept: true } : {}),
+			};
 		},
 		async destroy(sandboxId, destroyOptions) {
 			await options.ports?.forget(sandboxId);

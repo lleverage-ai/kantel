@@ -3,6 +3,7 @@ package isolate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -84,5 +85,18 @@ func TestSetEnvReplacesTheRecordedEnv(t *testing.T) {
 	}
 	if err := m.SetEnv("iso_nope", nil); err == nil {
 		t.Fatal("an unknown sandbox's env was set")
+	}
+}
+
+// A stop that fails once its isolate is stopped says so, and so does a stop of one stopped already.
+func TestAFailedStopSaysItsIsolateIsStopped(t *testing.T) {
+	// Its record can't be written: its directory isn't there.
+	s := &sandbox{meta: meta{ID: "sbx_1", State: proto.StateRunning}, dir: filepath.Join(t.TempDir(), "sbx_1")}
+	m := &Manager{sandboxes: map[string]*sandbox{"sbx_1": s}}
+	for range 2 {
+		var stopped *proto.StoppedError
+		if _, err := m.Stop(context.Background(), proto.StopParams{SandboxID: "sbx_1"}); !errors.As(err, &stopped) || stopped.Memory {
+			t.Fatalf("answered %v", err)
+		}
 	}
 }

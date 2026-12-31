@@ -372,6 +372,74 @@ func TestStopWhoseMachineWontResumeStopsItCold(t *testing.T) {
 	}
 }
 
+// Once its VM is down, a stop says so whatever else fails, with the memory that is there to resume: both of its files, or
+// neither. One that lost only its memory is a stop like any other, without it.
+func TestAStopSaysWhatItLeft(t *testing.T) {
+	both := map[string]string{"state.new": "state", "mem.new": "mem"}
+	for name, c := range map[string]struct {
+		written map[string]string
+		wreck   func(t *testing.T, m *Manager, s *sandbox)
+		cold    bool
+		failed  bool
+		memory  bool
+		// apart: its snapshot couldn't hold the memory it kept.
+		apart bool
+	}{
+		"all of it":             {written: both, memory: true},
+		"no state file":         {written: map[string]string{"mem.new": "mem"}},
+		"no memory file":        {written: map[string]string{"state.new": "state"}},
+		"no record":             {written: both, wreck: unwritableRecord, failed: true, memory: true},
+		"no snapshot":           {written: both, wreck: unwritableSnapshots, failed: true, memory: true},
+		"a snapshot without it": {written: both, wreck: unlinkableMemory, memory: true, apart: true},
+		"no snapshot, no mem":   {written: map[string]string{"state.new": "state"}, wreck: unwritableSnapshots, failed: true},
+		"no snapshot, cold":     {wreck: unwritableSnapshots, cold: true, failed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, s, api, machine := snapshotFailing(t, false)
+			api.failSnapshot = false
+			writeFiles(t, s.vmDir(), c.written)
+			if c.wreck != nil {
+				c.wreck(t, m, s)
+			}
+			keep := !c.cold
+			snap, err := m.Stop(context.Background(), proto.StopParams{SandboxID: s.meta.ID, SnapshotID: "snap_x", Memory: &keep})
+			var stopped *proto.StoppedError
+			if (err != nil) != c.failed || c.failed && (!errors.As(err, &stopped) || stopped.Memory != c.memory) || !c.failed && (snap.Memory != (c.memory && !c.apart) || snap.MemoryKept != c.apart) {
+				t.Fatalf("answered %+v, %v", snap, err)
+			}
+			if s.meta.State != proto.StateStopped || s.meta.Memory != c.memory || s.machine != nil {
+				t.Fatalf("the host has it %q, memory %v", s.meta.State, s.meta.Memory)
+			}
+			select {
+			case <-machine.Done():
+			case <-time.After(5 * time.Second):
+				t.Fatal("the machine is still running")
+			}
+			for name, want := range map[string]bool{"state": c.memory, "mem": c.memory, "state.new": false, "mem.new": false} {
+				if _, err := os.Stat(filepath.Join(s.vmDir(), name)); (err == nil) != want {
+					t.Errorf("%s there: %v", name, err == nil)
+				}
+			}
+			// Asked again, it says the same.
+			if _, err := m.Stop(context.Background(), proto.StopParams{SandboxID: s.meta.ID}); !errors.As(err, &stopped) || stopped.Memory != c.memory {
+				t.Errorf("asked again: %v", err)
+			}
+		})
+	}
+}
+
+func unwritableRecord(t *testing.T, _ *Manager, s *sandbox) {
+	writeFiles(t, s.dir, map[string]string{"meta.json/full": ""})
+}
+
+func unlinkableMemory(t *testing.T, m *Manager, _ *sandbox) {
+	writeFiles(t, m.snapshotDir("snap_x"), map[string]string{"state": "in the way"})
+}
+
+func unwritableSnapshots(t *testing.T, m *Manager, _ *sandbox) {
+	writeFiles(t, m.cfg.Root, map[string]string{"snapshots": ""})
+}
+
 // A stop of a sandbox the host has stopped already answers a snapshot of its disk rather than a conflict.
 func TestStopOfAStoppedSandboxAnswersItsDisk(t *testing.T) {
 	root := t.TempDir()

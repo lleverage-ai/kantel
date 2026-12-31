@@ -147,3 +147,27 @@ describe("a stop while its host is away", () => {
 		expect(host.calls.filter((call) => call.method === "sandbox.stop")).toHaveLength(1);
 	});
 });
+
+describe("a stop its host fails", () => {
+	it.each([
+		{ says: "stopped", left: "stopped", keepMemory: false, state: "stopped" },
+		{ says: "stopped, its memory lost", left: "stopped", keepMemory: true, state: "stopped" },
+		{ says: "paused", left: "paused", keepMemory: true, state: "paused" },
+		{ says: "nothing, as an older one", left: undefined, keepMemory: true, state: "error" },
+	] as const)("leaves the sandbox as the host says it left it: $says", async ({ left, keepMemory, state }) => {
+		const { api, root, service, host, sandbox } = await setup();
+		host.refuse = (method) =>
+			method === "sandbox.stop"
+				? { code: "internal", message: "no space left on device", ...(left === undefined ? {} : { left }) }
+				: undefined;
+		await root.stopSandbox(sandbox.id, { keepMemory });
+		await api.service.idle();
+		expect(await root.getSandbox(sandbox.id)).toMatchObject({
+			state,
+			reason: expect.stringContaining("no space left on device"),
+		});
+		expect((await service.sandboxes.placement(sandbox.id))?.state).toBe(left === undefined ? "running" : "stopped");
+		// Its host is asked once: it answered.
+		expect(host.calls.filter((call) => call.method === "sandbox.stop")).toHaveLength(1);
+	});
+});

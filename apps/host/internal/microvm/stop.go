@@ -10,14 +10,20 @@ import (
 )
 
 // Stop snapshots a running sandbox (memory too unless asked not to) and ends its VM. The snapshot is also kept as
-// the sandbox's newest automatic snapshot.
-func (m *Manager) Stop(ctx context.Context, p proto.StopParams) (proto.SnapshotInfo, error) {
+// the sandbox's newest automatic snapshot. An error once the VM is down, whatever failed, is a proto.StoppedError.
+func (m *Manager) Stop(ctx context.Context, p proto.StopParams) (_ proto.SnapshotInfo, err error) {
 	s, err := m.get(p.SandboxID)
 	if err != nil {
 		return proto.SnapshotInfo{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// One rule for every way it can fail: a sandbox that no longer runs is said not to, with the memory it has.
+	defer func() {
+		if err != nil && s.meta.State == proto.StateStopped {
+			err = &proto.StoppedError{Err: err, Memory: s.meta.Memory}
+		}
+	}()
 	keepMemory := p.Memory == nil || *p.Memory
 	if p.Export != "" {
 		// A running sandbox's move's stop: only while its first copy is here, which its rollback deletes first.
@@ -69,32 +75,46 @@ func (m *Manager) Stop(ctx context.Context, p proto.StopParams) (proto.SnapshotI
 	m.closeSigning(s)
 	t.step("kill", &start)
 	dropMemory(s.vmDir())
-	keepMemory = memory != nil && memory.place()
+	s.meta.Memory = memory != nil
+	if s.meta.Memory {
+		if err := memory.place(); err != nil {
+			m.log.Error("a stopped sandbox's memory couldn't be kept", "sandbox", s.meta.ID, "error", err)
+			s.meta.Memory = false
+		}
+	}
 	m.dropLink(s)
 	s.meta.State = proto.StateStopped
 	// A bundle it was still waiting for is waited for again by its next start, which reserves it again.
 	m.releaseBundles(s, nil)
-	s.meta.Memory = keepMemory
-	if keepMemory {
+	if s.meta.Memory {
 		s.suspends++
 	}
 	s.meta.Pid = 0
 	s.meta.Error = ""
-	if err := m.writeMeta(s); err != nil {
+	err = m.writeMeta(s)
+	m.emit(s)
+	if err != nil {
 		return proto.SnapshotInfo{}, err
 	}
-	m.emit(s)
-	snap := proto.SnapshotInfo{ID: p.SnapshotID, SandboxID: s.meta.ID, Kind: "auto", CreatedAt: time.Now().UnixMilli(), Memory: keepMemory, Tier: Tier}
-	if p.SnapshotID != "" {
-		// An error, not a stop answered without its snapshot: the control plane records the snapshot a stop answers
-		// as the sandbox's newest. The sandbox is stopped all the same, its disk and memory kept.
-		if err := m.saveSnapshot(s, &snap, true); err != nil {
-			return snap, err
-		}
-		t.step("save", &start)
-		m.pruneAuto(s.meta.ID)
-		t.step("prune", &start)
+	snap, err := m.stopSnapshot(s, p.SnapshotID)
+	t.step("save", &start)
+	return snap, err
+}
+
+// stopSnapshot is a stop's answer once the VM is down: a snapshot of the disk as id, the sandbox's newest automatic one,
+// or none without an id. MemoryKept says where the sandbox keeps memory the snapshot couldn't hold too.
+// One that can't be saved is an error, not a stop answered without its snapshot: the control plane records the snapshot
+// a stop answers as the sandbox's newest. Called with s.mu held.
+func (m *Manager) stopSnapshot(s *sandbox, id string) (proto.SnapshotInfo, error) {
+	snap := proto.SnapshotInfo{ID: id, SandboxID: s.meta.ID, Kind: "auto", CreatedAt: time.Now().UnixMilli(), Memory: s.meta.Memory, Tier: Tier}
+	if id == "" {
+		return snap, nil
 	}
+	if err := m.saveSnapshot(s, &snap, true); err != nil {
+		return snap, err
+	}
+	m.pruneAuto(s.meta.ID)
+	snap.MemoryKept = s.meta.Memory && !snap.Memory
 	return snap, nil
 }
 
@@ -108,12 +128,7 @@ func (m *Manager) stopStopped(s *sandbox, p proto.StopParams, keepMemory bool) (
 			return proto.SnapshotInfo{}, err
 		}
 	}
-	snap := proto.SnapshotInfo{ID: p.SnapshotID, SandboxID: s.meta.ID, Kind: "auto", CreatedAt: time.Now().UnixMilli(), Memory: keepMemory && s.meta.Memory, Tier: Tier}
-	if err := m.saveSnapshot(s, &snap, true); err != nil {
-		return snap, err
-	}
-	m.pruneAuto(s.meta.ID)
-	return snap, nil
+	return m.stopSnapshot(s, p.SnapshotID)
 }
 
 // dropMemory removes the memory a VM in vm was stopped with, if it was.
@@ -142,14 +157,28 @@ type stoppedMemory struct {
 	spooled func(ok bool) error
 }
 
-// place puts the memory where the sandbox's next start finds it, and says whether it did.
-func (sm *stoppedMemory) place() bool {
-	_ = os.Rename(filepath.Join(sm.vm, "state.new"), filepath.Join(sm.vm, "state"))
-	if sm.beside != "" {
-		_ = os.Rename(sm.beside, filepath.Join(sm.vm, "mem"))
-		return true
+// place puts the memory where the sandbox's next start finds it: both of its files, or, with an error, neither.
+func (sm *stoppedMemory) place() error {
+	err := os.Rename(filepath.Join(sm.vm, "state.new"), filepath.Join(sm.vm, "state"))
+	if err == nil {
+		if sm.beside != "" {
+			err = os.Rename(sm.beside, filepath.Join(sm.vm, "mem"))
+		} else {
+			err = sm.spooled(true)
+		}
 	}
-	return sm.spooled(true) == nil
+	if err != nil {
+		sm.discard()
+		dropMemory(sm.vm)
+	}
+	return err
+}
+
+// discard takes away what has been written of the memory, and gives back its room in the spool.
+func (sm *stoppedMemory) discard() {
+	_ = sm.spooled(false)
+	_ = os.Remove(filepath.Join(sm.vm, "state.new"))
+	_ = os.Remove(filepath.Join(sm.vm, "mem.new"))
 }
 
 // suspend pauses a sandbox's VM for its stop and, with keepMemory, writes its memory: nil when it is to be stopped cold,
@@ -180,9 +209,7 @@ func (m *Manager) suspend(ctx context.Context, s *sandbox, keepMemory bool, t ti
 		t.step("snapshot", since)
 		return memory, nil
 	}
-	_ = done(false)
-	_ = os.Remove(filepath.Join(vm, "state.new"))
-	_ = os.Remove(filepath.Join(vm, "mem.new"))
+	memory.discard()
 	// Resumed on a context of its own: the call's may be what ended the snapshot. A VM that won't resume isn't left
 	// paused and said to run: it is stopped cold, as one that won't pause is.
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopResumeTimeout)
