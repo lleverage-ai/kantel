@@ -585,16 +585,17 @@ function joinBytes(first: Uint8Array, rest: Uint8Array): Uint8Array {
 	return bytes;
 }
 
-/** A file from its start, a part at a time, until `enough` bytes of it are read, or all of it. */
+/** A file from its start, in parts as large as a download's, until `enough` bytes of it are read, or all of it. */
 export async function readStart(
 	source: Pick<FilesSource, "read">,
 	id: string,
 	path: string,
 	enough: () => number,
 ): Promise<FilePart> {
-	let { bytes, size } = await source.read(id, path, { offset: 0, length: PREVIEW_PART_BYTES });
+	const wanted = (read: number) => Math.min(DOWNLOAD_PART_BYTES, Math.max(PREVIEW_PART_BYTES, enough() - read));
+	let { bytes, size } = await source.read(id, path, { offset: 0, length: wanted(0) });
 	while (bytes.byteLength < size && bytes.byteLength < enough()) {
-		const part = await source.read(id, path, { offset: bytes.byteLength, length: PREVIEW_PART_BYTES });
+		const part = await source.read(id, path, { offset: bytes.byteLength, length: wanted(bytes.byteLength) });
 		if (changedUnder(bytes.byteLength, size, part)) throw new Error(FILE_CHANGED);
 		bytes = joinBytes(bytes, part.bytes);
 		size = part.size;
