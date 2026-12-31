@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import { Button, IconButton } from "../primitives/button.tsx";
 import { keepingFocus } from "../primitives/focus.ts";
+import { plural } from "../primitives/format.ts";
 import { StopIcon } from "../primitives/icons.tsx";
 import { CloseIcon, TrashIcon } from "../primitives/lucide.tsx";
 import { type Sandbox, sandboxActions } from "./compute-model.ts";
@@ -100,7 +101,7 @@ export function useBulkActions({ selected, untick }: Selection, { source, onChan
 			text:
 				gone.length === 1
 					? `Deleted ${gone[0]?.name} and its snapshots.`
-					: `Deleted ${gone.length} sandboxes and their snapshots.`,
+					: `Deleted ${plural(gone.length, "sandbox", "sandboxes")} and their snapshots.`,
 		});
 	};
 	const dialog = (
@@ -131,7 +132,9 @@ export function SelectionBar({
 }) {
 	const allId = useId();
 	const clear = () => keepingFocus(() => tickAll(false));
-	const words = <span className="whitespace-nowrap text-fg tabular-nums">{selected.length} selected</span>;
+	const words = (
+		<span className="whitespace-nowrap text-fg tabular-nums">{selected.length.toLocaleString("en-GB")} selected</span>
+	);
 	return (
 		<div className="kt-selection-bar flex min-w-0 flex-wrap items-center gap-2 text-sm">
 			{narrow ? (

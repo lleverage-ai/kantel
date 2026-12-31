@@ -20,11 +20,8 @@ export const agoText = (at: number, now: number): string => {
 	return age === "now" ? "just now" : `${age} ago`;
 };
 
-/** "1 release", "3 releases". */
-export const plural = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
-
-/** `plural` with its thousands grouped, for a count that may be long: "1 host", "1,200 sandboxes". */
-export const countText = (count: number, one: string, many = `${one}s`): string =>
+/** "1 host", "3 hosts", "1,200 sandboxes": a count with its noun, its thousands grouped. */
+export const plural = (count: number, one: string, many = `${one}s`): string =>
 	`${count.toLocaleString("en-GB")} ${count === 1 ? one : many}`;
 
 /** "28/12/2026, 09:12:30": a whole date and time, to the second, for what shows on hover. */

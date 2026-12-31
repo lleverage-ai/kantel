@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clockTime, compactAge, countText, duration, fullTime, longTime, plural, timeLeft } from "./format.ts";
+import { clockTime, compactAge, duration, fullTime, longTime, plural, timeLeft } from "./format.ts";
 import { plainClick } from "./plain-click.ts";
 
 const now = Date.UTC(2026, 9, 27, 12, 0, 0);
@@ -44,11 +44,10 @@ describe("time formatting", () => {
 	});
 });
 
-describe("countText and plural", () => {
-	it("say one of a thing and several, and only countText groups thousands", () => {
-		expect([countText(1, "host"), countText(0, "host")]).toEqual(["1 host", "0 hosts"]);
-		expect(countText(1200, "sandbox", "sandboxes")).toBe("1,200 sandboxes");
-		expect(plural(1200, "sandbox", "sandboxes")).toBe("1200 sandboxes");
+describe("plural", () => {
+	it("says one of a thing and several, with thousands grouped", () => {
+		expect([plural(1, "host"), plural(0, "host")]).toEqual(["1 host", "0 hosts"]);
+		expect(plural(1200, "sandbox", "sandboxes")).toBe("1,200 sandboxes");
 	});
 });
 

@@ -203,7 +203,7 @@ function TemplatesTable({
 										{shortFreshnessText(template, now)}
 									</span>
 								</td>
-								<td className={`${td} text-right tabular-nums`}>{template.sandboxCount}</td>
+								<td className={`${td} text-right tabular-nums`}>{template.sandboxCount.toLocaleString("en-GB")}</td>
 							</tr>
 						);
 					})}

@@ -72,7 +72,7 @@ export function SandboxList({
 	const filterRow = (
 		<>
 			<span className="kt-sr-only" aria-live="polite">
-				{selected.length === 0 ? "" : `${selected.length} selected`}
+				{selected.length === 0 ? "" : `${selected.length.toLocaleString("en-GB")} selected`}
 			</span>
 			{toolbar(
 				selected.length === 0 ? undefined : <SelectionBar narrow={narrow} selection={selection} actions={actions} />,

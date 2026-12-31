@@ -153,7 +153,7 @@ function EnvironmentsTable({
 								<td className={`${td} text-right tabular-nums`} data-from="half">
 									{env.grants.length}
 								</td>
-								<td className={`${td} text-right tabular-nums`}>{env.sandboxCount}</td>
+								<td className={`${td} text-right tabular-nums`}>{env.sandboxCount.toLocaleString("en-GB")}</td>
 								<td className={td}>
 									<span className="text-muted" title={fullTime(env.updatedAt)}>
 										{agoText(env.updatedAt, now)}

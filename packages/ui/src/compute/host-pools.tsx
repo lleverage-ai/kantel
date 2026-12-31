@@ -8,7 +8,7 @@ import { useState } from "react";
 import { Button } from "../primitives/button.tsx";
 import { SelectField, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
-import { countText } from "../primitives/format.ts";
+import { plural } from "../primitives/format.ts";
 import { PlusIcon } from "../primitives/icons.tsx";
 import { DefaultIcon, EllipsisIcon, RenameIcon, TrashIcon } from "../primitives/lucide.tsx";
 import { Menu, type MenuEntry } from "../primitives/menu.tsx";
@@ -65,11 +65,11 @@ export function poolSummaryText(hosts: readonly Host[]): string {
 	const used = hosts.reduce((sum, host) => sum + host.used.vcpus, 0);
 	const sandboxes = hosts.reduce((sum, host) => sum + host.sandboxes, 0);
 	return [
-		countText(hosts.length, "host"),
+		plural(hosts.length, "host"),
 		`${number(connected)} connected`,
 		...(taking === connected ? [] : [`${number(taking)} taking new sandboxes`]),
 		`${number(used)} of ${number(vcpus)} vCPU in use`,
-		countText(sandboxes, "sandbox", "sandboxes"),
+		plural(sandboxes, "sandbox", "sandboxes"),
 	].join(", ");
 }
 

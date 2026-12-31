@@ -1,7 +1,7 @@
 // A host on the Hosts page: its row in the table or on a phone, its ⋯, and what opening it shows.
 
 import { useEffect, useState } from "react";
-import { compactAge, countText, fullTime } from "../primitives/format.ts";
+import { compactAge, fullTime, plural } from "../primitives/format.ts";
 import { AlertIcon, ChevronDownIcon, ChevronRightIcon } from "../primitives/icons.tsx";
 import {
 	DownloadIcon,
@@ -437,7 +437,7 @@ export function HostPhoneRow(props: HostRowProps) {
 							<span>
 								{number(host.used.vcpus)} of {number(host.vcpus)} vCPU
 							</span>
-							<span>{countText(host.sandboxes, "sandbox", "sandboxes")}</span>
+							<span>{plural(host.sandboxes, "sandbox", "sandboxes")}</span>
 							{host.updating !== undefined ? (
 								<span>Updating to {host.updating.version}</span>
 							) : host.updateFailed !== undefined ? (
