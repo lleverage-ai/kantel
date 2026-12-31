@@ -10,7 +10,7 @@ import type { StoredSandbox } from "./sandboxes.ts";
  * file system is (`TakenSnapshot.base`), answered as the API's `base`, and what a microVM's was made on where its host
  * said (`SnapshotMadeOn`), which the API doesn't answer.
  */
-export type StoredSnapshot = Omit<computeSchema.Snapshot, "base" | "hosts"> & {
+export type StoredSnapshot = Omit<computeSchema.Snapshot, "base" | "hosts" | "sandboxName"> & {
 	readonly ref?: string;
 	/**
 	 * The host it was taken on, as its backend said (`TakenSnapshot.hostId`): its first holder where `ref` names none (a

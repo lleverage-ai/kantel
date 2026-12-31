@@ -57,7 +57,7 @@ export interface SnapshotsOptions {
 	readonly limits: ComputeLimits;
 	readonly work: Pick<GatewayWork, "settledOn">;
 	readonly records: Pick<SandboxRecords, "mustGetSandbox" | "patchSandbox">;
-	readonly access: Pick<SandboxAccess, "canSee" | "requireRunning" | "sandboxFor" | "settledFor">;
+	readonly access: Pick<SandboxAccess, "canSee" | "readableOf" | "requireRunning" | "sandboxFor" | "settledFor">;
 	readonly hosts: Pick<
 		HostRegistry,
 		"hostBack" | "hostFor" | "livePool" | "mayKnowHost" | "poolName" | "requireHostReachable"
@@ -93,7 +93,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 	const { store, backend, now, limits, diskHolders, once, emit, fileEntry, baseView } = options;
 	const { settledOn } = options.work;
 	const { mustGetSandbox, patchSandbox } = options.records;
-	const { canSee, requireRunning, sandboxFor, settledFor } = options.access;
+	const { canSee, readableOf, requireRunning, sandboxFor, settledFor } = options.access;
 	const { hostBack, hostFor, livePool, mayKnowHost, poolName, requireHostReachable } = options.hosts;
 	const {
 		adopt,
@@ -363,7 +363,8 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 
 	const handlers: SnapshotHandlers = {
 		listSnapshots: async (principal, { query }) => {
-			const { account, role } = await actingAccount(store, principal, query.account);
+			const acting = await actingAccount(store, principal, query.account);
+			const { account, role } = acting;
 			requireScope(principal, "snapshots:read", role);
 			const { size, after, offset } = await parseNewestCursor(query.limit, query.cursor, (id) =>
 				store.seqOf("snapshots", id, { accountId: account.id }),
@@ -432,15 +433,24 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 					if (snapshot.ref !== undefined) memoryRefs.add(snapshot.ref);
 				}
 			}
-			const items = pageItems.map((snapshot) =>
-				snapshotView(
-					{
-						...snapshot,
-						memory: snapshot.memory || (snapshot.ref !== undefined && memoryRefs.has(snapshot.ref)),
-					},
-					uses.get(snapshot.id) ?? 0,
-				),
-			);
+			// A saved snapshot is listed whoever may see its sandbox, whose name only those who may read it are told.
+			const savedOf = ({ kind, sandboxId }: StoredSnapshot) => (kind === "saved" ? sandboxId : undefined);
+			const sources = unique(pageItems.flatMap((snapshot) => savedOf(snapshot) ?? []));
+			const readable =
+				sources.length === 0 ? undefined : await readableOf(principal, sources, "sandboxes:read", acting);
+			const items = pageItems.map((snapshot) => {
+				const source = savedOf(snapshot);
+				return {
+					...snapshotView(
+						{
+							...snapshot,
+							memory: snapshot.memory || (snapshot.ref !== undefined && memoryRefs.has(snapshot.ref)),
+						},
+						uses.get(snapshot.id) ?? 0,
+					),
+					...(source === undefined ? {} : { sandboxName: readable?.get(source)?.name ?? "" }),
+				};
+			});
 			return { items, nextCursor };
 		},
 

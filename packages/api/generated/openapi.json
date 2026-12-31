@@ -24162,6 +24162,10 @@
 						"type": "string",
 						"description": "The sandbox it was taken of; absent once that is deleted."
 					},
+					"sandboxName": {
+						"type": "string",
+						"description": "Only on a saved snapshot in a list (`listSnapshots`) that has a `sandboxId`: that sandbox's name, empty where the caller may not read the sandbox. Absent from a gateway before it."
+					},
 					"sandboxType": {
 						"$ref": "#/components/schemas/SandboxType"
 					},

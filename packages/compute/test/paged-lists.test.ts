@@ -413,6 +413,60 @@ describe("keyset-paged lists", () => {
 		expect(snapP2.nextCursor).toBeUndefined();
 	});
 
+	it("names the sandboxes a page of saved snapshots is of, in one read, to those who may read each", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		const counter = countingDriver(database.driver);
+		const store = createSqlComputeStore(counter.driver);
+		const { tom, ann, clientFor } = setup(store);
+		const org = await tom.createOrganisation({ name: "Org", defaultVisibility: "organisation" });
+		await ann.getCaller();
+		await store.members.put({
+			id: `${org.id}:usr_ann`,
+			accountId: org.id,
+			userId: "usr_ann",
+			role: "member",
+			joinedAt: NOW,
+		});
+		const save = async (name: string, visibility: "organisation" | "private") => {
+			const box = await tom.createSandbox({ account: org.id, name, visibility, wait: true });
+			await tom.saveSnapshot({ name: `${name}-saved`, sandboxId: box.id });
+			return box;
+		};
+		const open = await save("open", "organisation");
+		await save("hidden", "private");
+		const gone = await save("gone", "organisation");
+		await tom.deleteSandbox(gone.id);
+		const names = async (client: typeof tom) =>
+			Object.fromEntries(
+				(await client.listSnapshots({ account: org.id, kind: "saved" })).items.map((each) => [
+					each.name,
+					each.sandboxName,
+				]),
+			);
+		expect(await names(tom)).toEqual({ "open-saved": "open", "hidden-saved": "hidden", "gone-saved": undefined });
+		// Listed to Ann as before, but without the private one's name.
+		expect(await names(ann)).toEqual({ "open-saved": "open", "hidden-saved": "", "gone-saved": undefined });
+		// Nor is any to a key that may not read sandboxes, or only one of them.
+		const key = async (scopes: Parameters<typeof tom.createApiKey>[0]["scopes"], sandboxIds?: string[]) =>
+			clientFor((await tom.createApiKey({ account: org.id, name: "key", scopes, sandboxIds })).secret);
+		expect(await names(await key(["snapshots:read"]))).toMatchObject({ "open-saved": "", "hidden-saved": "" });
+		expect(await names(await key(["snapshots:read", "sandboxes:read"], [open.id]))).toMatchObject({
+			"open-saved": "open",
+			"hidden-saved": "",
+		});
+
+		const spent = async () => {
+			counter.reset();
+			await names(tom);
+			return counter.stats().statements;
+		};
+		const few = await spent();
+		for (let at = 0; at < 20; at++) await save(`more-${at}`, "organisation");
+		expect(await spent()).toBe(few);
+	});
+
 	for (const kind of testDatabaseKinds()) {
 		const timeout = kind.testTimeoutMs === undefined ? {} : { timeout: kind.testTimeoutMs };
 

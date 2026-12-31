@@ -2562,6 +2562,7 @@ What an hour costs, per vCPU and GB; absent where it is free.
 | `description` | string | no |  |
 | `labels` | Record&lt;string, string&gt; | no | Your own key-value pairs (at most 20, values up to 500 characters), such as `git.base` for the commit a checkout in it is at. Kantel keeps them as given. |
 | `sandboxId` | string | no | The sandbox it was taken of; absent once that is deleted. |
+| `sandboxName` | string | no | Only on a saved snapshot in a list (`listSnapshots`) that has a `sandboxId`: that sandbox's name, empty where the caller may not read the sandbox. Absent from a gateway before it. |
 | `sandboxType` | [SandboxType](/api/reference/types/#sandboxtype) | yes |  |
 | `state` | [SnapshotState](/api/reference/types/#snapshotstate) | yes |  |
 | `trigger` | `"periodic"` or `"stop"` or `"manual"` or `"save"` | no | What took it. |
