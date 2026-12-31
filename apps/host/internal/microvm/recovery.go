@@ -90,15 +90,6 @@ func (m *Manager) adopt() error {
 // adoptRunning takes a sandbox whose VM a previous run of the host left running, its link taken over already: its guest and
 // what the host serves it, as they were.
 func (m *Manager) adoptRunning(s *sandbox, machine *fc.Machine) {
-	// Its API asked once, for the log, which nothing waits for: one that doesn't answer can't be paused, so the VM runs on
-	// as it is and its stop ends it cold (its disk kept, its memory lost), as Stop does for any VM that won't pause.
-	go func(id string, pid int) {
-		actx, cancel := context.WithTimeout(context.Background(), adoptAPITimeout)
-		defer cancel()
-		if err := machine.Barrier(actx); err != nil {
-			m.log.Warn("adopted a running sandbox whose Firecracker API doesn't answer; its stop will be cold", "sandbox", id, "pid", pid, "error", err)
-		}
-	}(s.meta.ID, s.meta.Pid)
 	s.machine = machine
 	s.guest = guest.NewClient(filepath.Join(s.vmDir(), fc.VsockSocket))
 	m.attach(s, s.link.Slot)
@@ -123,12 +114,60 @@ func (m *Manager) adoptRunning(s *sandbox, machine *fc.Machine) {
 	// A commit the previous run had under way may have left a sticky disk frozen.
 	m.thawStickyAfterRestart(s)
 	m.log.Info("adopted running sandbox", "sandbox", s.meta.ID, "pid", s.meta.Pid)
+	// In the background: nothing waits for a Firecracker that doesn't answer.
+	go m.wakeAdopted(s, machine)
 	if s.meta.GrowDisk {
 		// The previous run answered its create but restarted before growing its disk.
 		if size, err := m.size(s.meta.Size); err == nil {
 			go m.growDisk(s, size.DiskGiB)
 		}
 	}
+}
+
+// wakeAdopted resumes an adopted sandbox's VM if the previous run left it paused: it ended while a snapshot, or a stop
+// that kept its memory, had it so. The Firecracker may still be writing that memory, so its answer is waited for as long
+// as it runs, without the sandbox's lock. While it has none the VM can't be paused, so its stop would be cold (its disk
+// kept, its memory lost), as Stop does for any VM that won't pause.
+func (m *Manager) wakeAdopted(s *sandbox, machine *fc.Machine) {
+	id, pid := filepath.Base(s.dir), machine.Pid()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-machine.Done():
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	slow := time.AfterFunc(adoptAPITimeout, func() {
+		m.log.Warn("adopted a running sandbox whose Firecracker API doesn't answer yet; until it does its stop will be cold", "sandbox", id, "pid", pid)
+	})
+	paused, err := machine.Paused(ctx)
+	slow.Stop()
+	if err != nil {
+		m.log.Warn("couldn't tell whether an adopted sandbox's VM runs", "sandbox", id, "pid", pid, "error", err)
+		return
+	}
+	if !paused {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.machine != machine || s.meta.State != proto.StateRunning || m.closed.Load() {
+		return
+	}
+	// Asked again under the lock: it may have been a snapshot of this run's that had it paused.
+	actx, done := context.WithTimeout(ctx, resumeWait)
+	defer done()
+	if paused, err = machine.Paused(actx); err == nil && !paused {
+		return
+	}
+	if err := m.resumePaused(s, machine); err != nil {
+		return
+	}
+	m.log.Info("resumed an adopted sandbox's VM, which the host's previous run left paused", "sandbox", id, "pid", pid)
+	// The thaw as it was adopted found nobody to answer it.
+	m.thawStickyAfterRestart(s)
 }
 
 // adoptedSlots are the network slots of the sandboxes adopt found running.

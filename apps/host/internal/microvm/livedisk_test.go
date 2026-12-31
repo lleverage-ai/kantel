@@ -29,6 +29,7 @@ type fakeVMAPI struct {
 	mu           sync.Mutex
 	asked        []string
 	barriers     int
+	states       int
 	paused       bool
 	dropPause    bool
 	failResume   bool
@@ -48,6 +49,14 @@ func (f *fakeVMAPI) serve(t *testing.T, dir string) {
 			f.barriers++
 			f.mu.Unlock()
 			_, _ = io.WriteString(w, `{"vcpu_count":2,"mem_size_mib":2048}`)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/" {
+			f.mu.Lock()
+			f.states++
+			state := map[bool]string{false: "Running", true: "Paused"}[f.paused]
+			f.mu.Unlock()
+			_, _ = io.WriteString(w, `{"app_name":"Firecracker","id":"vm","state":"`+state+`","vmm_version":"1.17.0"}`)
 			return
 		}
 		if r.URL.Path == "/snapshot/create" && f.failSnapshot {
@@ -84,6 +93,13 @@ func (f *fakeVMAPI) serve(t *testing.T, dir string) {
 	})}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { srv.Close() })
+}
+
+// wasAsked is how many times the VM's state was asked for.
+func (f *fakeVMAPI) wasAsked() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.states
 }
 
 func (f *fakeVMAPI) state() (asked []string, paused bool) {
