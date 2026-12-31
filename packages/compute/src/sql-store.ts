@@ -716,7 +716,8 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 				const seqs: number[] = [];
 				for (const row of matchedRows) {
 					const record = parse<T>(row);
-					if (matches(record, where, options.anyOf) && matches(record, options.filter)) {
+					const asked = matches(record, where, options.anyOf) && matches(record, options.filter);
+					if (asked && hasLabels(record, options.labels)) {
 						items.push(record);
 						seqs.push(sqlNumber(row.seq));
 					}
