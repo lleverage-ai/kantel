@@ -7,6 +7,7 @@ import {
 	BUILD_UP_TO_BYTES,
 	createIndexBuilder,
 	LOOK_AGAIN_MS,
+	SLOW_BUILD_MS,
 	TRY_AGAIN_MS,
 } from "../src/index-builds.ts";
 
@@ -74,6 +75,26 @@ describe("the compute store's missing indexes", () => {
 		at += LOOK_AGAIN_MS;
 		await waiting.pass();
 		expect(await missing()).toEqual([TWO[1]]);
+	});
+
+	it("builds no more in a store as large as one a build was slow in, whichever object it is by then", async () => {
+		const { builder, driver, missing, storage } = await store(TWO, 1_000_000);
+		const slow: SqlDriver = {
+			...driver,
+			batch: async (statements) => {
+				at += SLOW_BUILD_MS + 1;
+				return driver.batch(statements);
+			},
+		};
+		await builder(slow).pass();
+		expect(await missing()).toEqual([TWO[1]]);
+		at += BUILD_EVERY_MS;
+		storage.sql.databaseSize = 900_000;
+		expect(await builder().pass()).toBe(at + LOOK_AGAIN_MS);
+		expect(await missing()).toEqual([TWO[1]]);
+		storage.sql.databaseSize = 700_000;
+		await builder().pass();
+		expect(await missing()).toEqual([]);
 	});
 
 	it("builds none for a day after one that didn't end, which it had kept the start of", async () => {
