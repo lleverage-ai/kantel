@@ -2656,14 +2656,17 @@ function runnersSource({ api }: Context): RunnersSource {
 		},
 		newSecret: async (id) => (await api.rotateGithubRunnersSecret(id)).webhookSecret,
 		disconnect: (id) => api.deleteGithubRunners(id),
-		// What the page doesn't show of the kind (its sticky disks, repositories, command) stays as it is now.
-		setKind: async (id, label, { vcpus, memoryMb, diskGb, poolId, ...input }) => {
-			const known = (await api.getGithubRunners(id)).pools.find((kind) => kind.label === label);
-			const { label: _label, ...kept } = known ?? {};
+		addKind: async (id, label, { vcpus, memoryMb, diskGb, poolId, ...input }) => {
 			await api.putGithubRunnerKind(id, label, {
-				...kept,
 				...input,
 				resources: { vcpus, memoryMb, ...(diskGb === undefined ? {} : { diskGb }) },
+				...(poolId === undefined ? {} : { pool: poolId }),
+			});
+		},
+		changeKind: async (id, label, { size, poolId, ...change }) => {
+			await api.updateGithubRunnerKind(id, label, {
+				...change,
+				...(size === undefined ? {} : { resources: size }),
 				...(poolId === undefined ? {} : { pool: poolId }),
 			});
 		},
@@ -2671,6 +2674,7 @@ function runnersSource({ api }: Context): RunnersSource {
 		pools: async (accountId) =>
 			unlessRefused(async () => (await api.listAccountPools({ account: accountId })).items.map(poolOf), []),
 		templates: async (accountId) => (await api.listTemplates({ account: accountId })).items.map(templateOf),
+		shapes: async (accountId) => shapesOf(await api.getSandboxShapes({ account: accountId })),
 	};
 }
 

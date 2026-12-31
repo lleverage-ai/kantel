@@ -2409,6 +2409,16 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		templateSnapshots: sqlCollection(driver, "templateSnapshots"),
 		templateBases: sqlCollection(driver, "templateBases"),
 		githubRunners: sqlCollection(driver, "githubRunners"),
+		async connectGithubRunners(record, key) {
+			const put = (kind: string, { id }: { readonly id: string }, data: string): Bound => ({
+				sql: upsertSql(driver.dialect),
+				params: postgres ? [kind, id, data] : [kind, id, kind, data],
+			});
+			await driver.batch([
+				put("apiKeys", key, JSON.stringify(key)),
+				put("githubRunners", record, JSON.stringify(record)),
+			]);
+		},
 		githubRunnerJobs,
 		async listRecentGithubRunnerJobs(integrationId, limit) {
 			const batch = Math.max(1, limit);

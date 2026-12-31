@@ -134,7 +134,16 @@ curl -X PUT https://<your-kantel>/v1/github-runners/<integration id>/kinds/kante
   }'
 ```
 
-`DELETE` on the same address removes it. Without `pool`, a kind stays in the pool it is in, and a new one goes in one [as Kantel chooses](#the-integrations-pools).
+`PATCH` on the same address changes only the settings it names, and `null` removes one:
+
+```sh
+curl -X PATCH https://<your-kantel>/v1/github-runners/<integration id>/kinds/kantel-8vcpu \
+  -H "authorization: Bearer $KANTEL_API_KEY" \
+  -H "content-type: application/json" \
+  -d '{ "maxRunners": 20, "timeoutMinutes": null }'
+```
+
+`DELETE` removes the kind. Without `pool`, a kind stays in the pool it is in, and a new one goes in one [as Kantel chooses](#the-integrations-pools).
 
 A pool's `runners` are its kinds too. Each names its integration, and setting them replaces the pool's kinds (`PATCH /v1/pools/{pool}`, with the pool's ID or name, by an organisation admin):
 

@@ -748,26 +748,31 @@ describe.each([
 		const injected = { ...SMALL, maxRunners: 3, poolId: defaultPool.id } as RunnerPool;
 		await tom.updateGithubRunners(githubRunners.id, { pools: [BIG, injected] }).catch(() => undefined);
 		expect((await store.githubRunners.get(githubRunners.id))?.pools.map((each) => each.poolId)).toEqual([ci.id, ci.id]);
-		// A kind moved to another pool while an alias write was under way isn't moved back by it: the write is refused, and
-		// tried again it keeps the kind where it went.
+		// A kind moved to another pool while a write of it was under way isn't moved back by it, whichever call it is.
 		await tom.createAccountPool({ name: "moved" });
 		const moved = (await tom.listAccountPools({})).items.find((pool) => pool.name === "moved");
 		if (moved === undefined) throw new Error("No pool moved");
-		meanwhile.hook = async () => {
-			await made.githubRunners.update(githubRunners.id, (current) => ({
-				...current,
-				pools: current.pools.map((each) => (each.label === SMALL.label ? { ...each, poolId: moved.id } : each)),
-			}));
-		};
-		await expect(
-			tom.updateGithubRunners(githubRunners.id, { pools: [BIG, { ...SMALL, maxRunners: 2 }] }),
-		).rejects.toMatchObject({ code: "conflict" });
-		await tom.updateGithubRunners(githubRunners.id, { pools: [BIG, { ...SMALL, maxRunners: 2 }] });
-		expect((await store.githubRunners.get(githubRunners.id))?.pools.map((each) => [each.label, each.poolId])).toEqual([
-			["kantel-8vcpu", ci.id],
-			["kantel-2vcpu", moved.id],
-		]);
-		await tom.updateAccountPool("ci", { runners: [kind(BIG), kind(SMALL)] });
+		const { label, ...small } = SMALL;
+		const writes = [
+			(maxRunners: number) => tom.updateGithubRunners(githubRunners.id, { pools: [BIG, { ...SMALL, maxRunners }] }),
+			(maxRunners: number) => tom.putGithubRunnerKind(githubRunners.id, label, { ...small, maxRunners }),
+			(maxRunners: number) => tom.updateGithubRunnerKind(githubRunners.id, label, { maxRunners }),
+		];
+		for (const [at, write] of writes.entries()) {
+			meanwhile.hook = async () => {
+				await made.githubRunners.update(githubRunners.id, (current) => ({
+					...current,
+					pools: current.pools.map((each) => (each.label === label ? { ...each, poolId: moved.id } : each)),
+				}));
+			};
+			await write(at + 2);
+			const { pools: after = [] } = (await store.githubRunners.get(githubRunners.id)) ?? {};
+			expect(after.map((each) => [each.label, each.poolId, each.maxRunners])).toEqual([
+				["kantel-8vcpu", ci.id, 4],
+				["kantel-2vcpu", moved.id, at + 2],
+			]);
+			await tom.updateAccountPool("ci", { runners: [kind(BIG), kind(SMALL)] });
+		}
 		// One of the deployment's pools that a kind is in (its runners use the shared hosts) isn't deleted either.
 		const shared = await root.createPool({ name: "shared-ci" });
 		await made.githubRunners.update(githubRunners.id, (current) => ({

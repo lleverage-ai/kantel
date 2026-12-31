@@ -3,7 +3,15 @@
 
 import { compactAge, DAY, duration, MINUTE } from "../primitives/format.ts";
 import type { Status } from "../tokens/tokens.ts";
-import type { Pool, Template } from "./compute-model.ts";
+import {
+	memoryRangeFor,
+	onGrid,
+	type Pool,
+	presetOf,
+	type SandboxShape,
+	type SandboxShapes,
+	type Template,
+} from "./compute-model.ts";
 
 /** What a person sets of a kind of runner. */
 export interface RunnerKindInput {
@@ -16,6 +24,14 @@ export interface RunnerKindInput {
 	readonly poolId?: string;
 	/** The most runners at once. */
 	readonly maxRunners: number;
+}
+
+/** What a change of a kind says: only what the person changed, its size whole. The rest stays as it then is. */
+export interface RunnerKindChange {
+	readonly template?: string;
+	readonly size?: SandboxShape;
+	readonly poolId?: string;
+	readonly maxRunners?: number;
 }
 
 /** A kind of runner, its queue and its runners now. */
@@ -106,11 +122,71 @@ export interface RunnersSource {
 	newSecret(id: string): Promise<string>;
 	/** Deletes its runners, whatever they are running. The App stays on GitHub. */
 	disconnect(id: string): Promise<void>;
-	/** Adds the kind, or changes it: the others, and what the page doesn't show of this one, stay as they are. */
-	setKind(id: string, label: string, kind: RunnerKindInput): Promise<void>;
+	addKind(id: string, label: string, kind: RunnerKindInput): Promise<void>;
+	changeKind(id: string, label: string, change: RunnerKindChange): Promise<void>;
 	removeKind(id: string, label: string): Promise<void>;
 	pools(accountId: string): Promise<readonly Pool[]>;
-	templates(accountId: string): Promise<readonly Pick<Template, "id" | "name" | "spec">[]>;
+	templates(accountId: string): Promise<readonly RunnerTemplate[]>;
+	/** What the hosts offer: a kind's memory is held to its rules, as a new sandbox's is. */
+	shapes(accountId: string): Promise<SandboxShapes>;
+}
+
+export type RunnerTemplate = Pick<Template, "id" | "name">;
+
+/**
+ * The template a kind's form is set to, as it is saved: the one picked, else the kind's own, in the words it has it in
+ * (an ID or a name), and for a new kind the only one there is. None while one has to be chosen: the kind's own has gone
+ * from `templates` (undefined until they are read).
+ */
+export function kindTemplate(
+	kind: Pick<RunnerKind, "template"> | undefined,
+	templates: readonly RunnerTemplate[] | undefined,
+	picked: string | undefined,
+): string | undefined {
+	const named = (ref: string | undefined) => templates?.find((each) => each.id === ref || each.name === ref);
+	const chosen = named(picked);
+	if (kind === undefined) return (chosen ?? (templates?.length === 1 ? templates[0] : undefined))?.name;
+	const own = named(kind.template);
+	if (chosen !== undefined && chosen !== own) return chosen.name;
+	return templates === undefined || own !== undefined ? kind.template : undefined;
+}
+
+/**
+ * What is wrong with a kind's memory: a new sandbox's rules (`memoryRangeFor`), but for the most the hosts have now, as a
+ * runner too large for them waits for one that isn't.
+ */
+export function kindMemoryError(shapes: SandboxShapes, { vcpus, memoryMb }: SandboxShape): string | undefined {
+	const { microvm } = shapes;
+	const largest = vcpus * microvm.memoryMbPerVcpu.max;
+	const range = memoryRangeFor(
+		{ ...shapes, microvm: { ...microvm, memoryMb: { ...microvm.memoryMb, max: largest } } },
+		vcpus,
+	);
+	if (onGrid(range, memoryMb) === memoryMb) return undefined;
+	if (memoryMb >= RUNNER_MEMORY_MIN_MB && presetOf(shapes, { vcpus, memoryMb }) !== undefined) return undefined;
+	return `From ${range.min / 1024} to ${range.max / 1024}, in steps of ${range.step / 1024}.`;
+}
+
+/** The least memory a kind takes, whatever preset a host has. */
+const RUNNER_MEMORY_MIN_MB = 512;
+
+/**
+ * What `input` changes of `kind`, and what `tried` says an earlier save of the same form sent: one that failed may have
+ * been kept all the same, so a setting put back to what it was is sent again.
+ */
+export function kindChange(
+	kind: RunnerKind,
+	input: RunnerKindInput,
+	tried: ReadonlySet<string> = new Set(),
+): RunnerKindChange {
+	const { template, vcpus, memoryMb, diskGb, poolId, maxRunners } = input;
+	const resized = vcpus !== kind.vcpus || memoryMb !== kind.memoryMb || diskGb !== kind.diskGb;
+	return {
+		...(template === kind.template && !tried.has("template") ? {} : { template }),
+		...(resized || tried.has("size") ? { size: { vcpus, memoryMb, ...(diskGb === undefined ? {} : { diskGb }) } } : {}),
+		...(poolId === undefined || (poolId === kind.poolId && !tried.has("poolId")) ? {} : { poolId }),
+		...(maxRunners === kind.maxRunners && !tried.has("maxRunners") ? {} : { maxRunners }),
+	};
 }
 
 /** What GitHub sends the browser back to the Runners page with, once an App is made. */

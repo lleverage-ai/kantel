@@ -76,6 +76,8 @@ export interface StoredGithubRunners {
 	readonly privateKey: SealedValue;
 	/** Sealed at `sealedAt("githubRunners", id, "webhookSecret")`. Answered once, as it is made. */
 	readonly webhookSecret: SealedValue;
+	/** SHA-256 of the code GitHub gave its App's key for, once: how a retry of that exchange is told (`finishGithubApp`). */
+	readonly codeHash?: string;
 	/** When `webhookSecret` last replaced another; absent, it is the first. */
 	readonly webhookSecretAt?: number;
 	readonly installationId?: number;

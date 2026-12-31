@@ -2978,6 +2978,21 @@ A template version's definition, never changed once made. Answered with every de
 | `name` | string | no |  |
 | `description` | string | no | Empty clears it. (at most 500 characters) |
 
+### UpdateGithubRunnerKindBody
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `pool` | string | no | The account's pool to move it to, by ID or name. Absent: it stays in the pool it is in. |
+| `template` | string | no | The template each runner's microVM is made from, an ID or name in the account. Its image must have the GitHub Actions runner at `runnerCommand`'s path. |
+| `resources` | [GithubRunnerResources](/api/reference/types/#githubrunnerresources) | no |  |
+| `hostLabels` | Record&lt;string, string&gt; or null | no |  |
+| `environments` | string[] or null | no |  |
+| `maxRunners` | integer or null | no |  |
+| `timeoutMinutes` | integer or null | no |  |
+| `stickyDisks` | [GithubRunnerStickyDisk](/api/reference/types/#githubrunnerstickydisk)[] or null | no |  |
+| `runnerCommand` | string or null | no |  |
+| `repositories` | string[] or null | no |  |
+
 ### UpdateGithubRunnersBody
 
 | Field | Type | Required | Description |

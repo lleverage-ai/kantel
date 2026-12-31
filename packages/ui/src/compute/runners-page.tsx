@@ -17,11 +17,20 @@ import { CommandBlock, OneTimeSecret } from "../primitives/one-time-secret.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { Badge, StatusLabel } from "../primitives/status.tsx";
 import { EmptyState, Field, FieldList, Notice } from "../primitives/surface.tsx";
-import { type ComputeAccount, memoryText, type Pool } from "./compute-model.ts";
+import {
+	type ComputeAccount,
+	DEFAULT_SANDBOX_SHAPES,
+	memoryText,
+	type Pool,
+	type SandboxShapes,
+} from "./compute-model.ts";
 import { cellSub, computePage, messageOf, None, TableFrame, table, tableFrame, td, tdName, th } from "./parts.tsx";
 import {
 	type GithubReturn,
 	jobState,
+	kindChange,
+	kindMemoryError,
+	kindTemplate,
 	oldestWait,
 	RUNNER_LABEL_PATTERN,
 	type RunnerJob,
@@ -52,7 +61,7 @@ export interface RunnersPageProps {
 	/** A fixed time, for stories, which also stops the page reading again by itself. */
 	readonly now?: number;
 	/** The dialog open when the page opens, for stories. */
-	readonly initialDialog?: "connect" | "by-hand" | "kind" | "secret";
+	readonly initialDialog?: "connect" | "by-hand" | "kind" | "edit" | "secret";
 }
 
 /** How often the queue is read again while the page can be seen. */
@@ -207,7 +216,9 @@ export function RunnersPage({
 						now={now}
 						onChanged={reload}
 						onSecret={(made) => setSecret({ secret: made, webhookUrl: connection.webhookUrl })}
-						{...(index === 0 && (initialDialog === "kind" || initialDialog === "secret") ? { initialDialog } : {})}
+						{...(index === 0 && (initialDialog === "kind" || initialDialog === "edit" || initialDialog === "secret")
+							? { initialDialog }
+							: {})}
 					/>
 				))
 			)}
@@ -267,13 +278,15 @@ function Connection({
 	onChanged: () => void;
 	/** Shows a new webhook secret, once. */
 	onSecret: (secret: string) => void;
-	initialDialog?: "kind" | "secret";
+	initialDialog?: "kind" | "edit" | "secret";
 }) {
 	const { id, owner, kinds } = connection;
 	// Asked of GitHub when the page opens and when something it depends on changes, not with every poll.
 	const check = useLoad(() => source.check(id), [source, id, connection.runnerGroupId]);
 	const checked = check.state.status === "ready" ? check.state.value : undefined;
-	const [editing, setEditing] = useState<RunnerKind | "new" | undefined>(initialDialog === "kind" ? "new" : undefined);
+	const [editing, setEditing] = useState<RunnerKind | "new" | undefined>(
+		initialDialog === "kind" ? "new" : initialDialog === "edit" ? kinds[0] : undefined,
+	);
 	const [asking, setAsking] = useState<"disconnect" | "group" | "secret" | RunnerKind | undefined>(
 		initialDialog === "secret" ? "secret" : undefined,
 	);
@@ -504,9 +517,15 @@ function Connection({
 					taken={kinds.map((kind) => kind.label)}
 					pools={pools}
 					templates={() => source.templates(connection.accountId)}
+					shapes={() => source.shapes(connection.accountId)}
 					templatesHref={templatesHref}
 					onClose={() => setEditing(undefined)}
-					onSave={(label, kind) => source.setKind(id, label, kind).then(changed)}
+					onSave={(label, kind, tried) => {
+						if (editing === "new") return source.addKind(id, label, kind).then(changed);
+						const change = kindChange(editing, kind, tried);
+						for (const setting of Object.keys(change)) tried.add(setting);
+						return source.changeKind(id, label, change).then(changed);
+					}}
 				/>
 			)}
 			{asking === "group" ? (
@@ -783,6 +802,7 @@ function KindDialog({
 	taken,
 	pools,
 	templates: loadTemplates,
+	shapes: loadShapes,
 	templatesHref,
 	onClose,
 	onSave,
@@ -791,13 +811,18 @@ function KindDialog({
 	taken: readonly string[];
 	pools: readonly Pool[];
 	templates: () => ReturnType<RunnersSource["templates"]>;
+	shapes: () => Promise<SandboxShapes>;
 	templatesHref: string;
 	onClose: () => void;
-	onSave: (label: string, kind: RunnerKindInput) => Promise<void>;
+	onSave: (label: string, kind: RunnerKindInput, tried: Set<string>) => Promise<void>;
 }) {
 	const { busy, run, error } = useAction("Kantel couldn't save the runner. Try again.");
+	/** The settings a save from here has sent (`kindChange`): the dialog closes with the first that succeeds. */
+	const tried = useRef(new Set<string>()).current;
 	const { state } = useLoad(loadTemplates, []);
-	const templates = state.status === "ready" ? state.value : [];
+	const templates = state.status === "ready" ? state.value : undefined;
+	const offered = useLoad(loadShapes, []).state;
+	const shapes = offered.status === "ready" ? offered.value : DEFAULT_SANDBOX_SHAPES;
 	const [label, setLabel] = useState(kind?.label ?? "");
 	const [picked, setPicked] = useState<string>();
 	const [vcpus, setVcpus] = useState(String(kind?.vcpus ?? 4));
@@ -806,8 +831,9 @@ function KindDialog({
 	const [most, setMost] = useState(String(kind?.maxRunners ?? 20));
 	const [pickedPool, setPool] = useState(kind?.poolId);
 	const pool = pickedPool ?? pools.find((each) => each.default)?.id;
-	const named = (ref: string | undefined) => templates.find((each) => each.id === ref || each.name === ref);
-	const template = named(picked) ?? named(kind?.template) ?? (templates.length === 1 ? templates[0] : undefined);
+	const poolId = kind === undefined ? pool : pickedPool;
+	const template = kindTemplate(kind, templates, picked);
+	const templateName = templates?.find((each) => each.id === template)?.name ?? template;
 	const labelError =
 		label === "" || kind !== undefined
 			? undefined
@@ -816,9 +842,16 @@ function KindDialog({
 				: taken.includes(label)
 					? "There is a runner with this label."
 					: undefined;
+	const vcpusError = wholeError(vcpus, 1, 32);
+	const size = { vcpus: Number(vcpus), memoryMb: Math.round(Number(memory) * GB) };
+	const kept = size.vcpus === kind?.vcpus && size.memoryMb === kind.memoryMb;
 	const errors = {
-		vcpus: wholeError(vcpus, 1, 32),
-		memory: Number(memory) > 0 ? undefined : "More than 0.",
+		vcpus: vcpusError,
+		// Its range follows the vCPUs, so it waits for those to be right.
+		memory:
+			memory.trim() === "" || vcpus.trim() === "" || vcpusError !== undefined || kept
+				? undefined
+				: kindMemoryError(shapes, size),
 		disk: wholeError(disk, 1, 4096),
 		most: wholeError(most, 1, 500),
 	};
@@ -828,19 +861,23 @@ function KindDialog({
 		labelError === undefined &&
 		template !== undefined &&
 		vcpus.trim() !== "" &&
+		memory.trim() !== "" &&
 		most.trim() !== "" &&
 		Object.values(errors).every((each) => each === undefined);
 	const submit = () => {
 		if (!valid) return;
 		run(() =>
-			onSave(label, {
-				template: template.name,
-				vcpus: Number(vcpus),
-				memoryMb: Math.round(Number(memory) * GB),
-				...(disk.trim() === "" ? {} : { diskGb: Number(disk) }),
-				...(pool === undefined ? {} : { poolId: pool }),
-				maxRunners: Number(most),
-			}),
+			onSave(
+				label,
+				{
+					template,
+					...size,
+					...(disk.trim() === "" ? {} : { diskGb: Number(disk) }),
+					...(poolId === undefined ? {} : { poolId }),
+					maxRunners: Number(most),
+				},
+				tried,
+			),
 		);
 	};
 	return (
@@ -876,7 +913,7 @@ function KindDialog({
 				) : null}
 				{state.status === "error" ? (
 					<Notice level="error">{messageOf(state.error, "Kantel couldn't read the templates.")}</Notice>
-				) : state.status === "ready" && templates.length === 0 ? (
+				) : templates?.length === 0 ? (
 					<Notice
 						level="warning"
 						action={
@@ -891,13 +928,19 @@ function KindDialog({
 					<SelectField
 						label="Template"
 						hint={<>Must be {templateDocs}.</>}
-						value={template?.name ?? ""}
-						disabled={state.status === "loading"}
+						value={templateName ?? ""}
+						disabled={templates === undefined}
 						onChange={(event) => setPicked(event.currentTarget.value)}
 						options={[
-							...(template === undefined ? [{ value: "", label: "Choose a template" }] : []),
-							...templates.map((each) => ({ value: each.name, label: each.name })),
+							...(templateName === undefined ? [{ value: "", label: "Choose a template" }] : []),
+							...(templates ?? (templateName === undefined ? [] : [{ name: templateName }])).map(({ name }) => ({
+								value: name,
+								label: name,
+							})),
 						]}
+						{...(kind !== undefined && template === undefined
+							? { error: `${kind.template} is gone. Choose another.` }
+							: {})}
 					/>
 				)}
 				<FormGrid columns={3}>
