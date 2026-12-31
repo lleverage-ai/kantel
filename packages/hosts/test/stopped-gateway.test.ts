@@ -434,12 +434,17 @@ describe("a create whose gateway comes back to it as its host is asked", () => {
 		);
 		host.loses = undefined;
 		const get = holding("sandbox.get");
-		host.hold = get.hold;
+		// Time stands still while the host is asked, but for what waiting here moves it on by.
 		vi.useFakeTimers({ toFake: ["Date"] });
+		let asked = 0;
+		host.hold = (method) => {
+			if (method === "sandbox.get") asked = now();
+			return get.hold(method);
+		};
 		const sweeping = sweep(1.5 * UPGRADE_STALE_MS);
 		await get.held();
 		// Back: it says it is at it, and its host has the create.
-		await api.store.sandboxes.update(id, (current) => ({ ...current, booting: { heartbeatAt: now() + after } }));
+		await api.store.sandboxes.update(id, (current) => ({ ...current, booting: { heartbeatAt: asked + after } }));
 		get.letGo();
 		await sweeping;
 		expect((await root.getSandbox(id)).state).toBe("starting");
