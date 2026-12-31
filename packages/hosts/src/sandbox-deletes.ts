@@ -11,6 +11,12 @@ import type { SandboxReports } from "./sandbox-reports.ts";
 import type { HostsService } from "./service.ts";
 import { type HostRecord, type HostStore, isLeftover, type PlacementRecord } from "./store.ts";
 
+/** What a host is asked to delete: the sandbox, and only as it was last booted when the delete was made (`revision`). */
+interface AskedOfHost {
+	readonly sandboxId: string;
+	readonly revision?: number;
+}
+
 export function createSandboxDeletes({
 	store,
 	hub,
@@ -29,7 +35,8 @@ export function createSandboxDeletes({
 	readonly log: (message: string) => void;
 }): HostsService["sandboxes"]["delete"] {
 	/** Deletes a sandbox with no placement on `hostId`, where the compute plane's record has it. */
-	async function deleteUnplaced(sandboxId: string, hostId: string): Promise<void> {
+	async function deleteUnplaced(asked: AskedOfHost, hostId: string): Promise<void> {
+		const { sandboxId } = asked;
 		// No placement, while the compute plane's record has it on this host: its host deleted it and its placement
 		// went (its `deleted` event came before the delete's answer, which was lost), or it was never recorded. The
 		// host is asked again, so nothing of it is left there; a revoked one never answers, and it is written off.
@@ -39,7 +46,7 @@ export function createSandboxDeletes({
 			return;
 		}
 		try {
-			await onHost(hostId, HostMethods.delete, { sandboxId }, undefined, host);
+			await onHost(hostId, HostMethods.delete, asked, undefined, host);
 		} catch (error) {
 			if (!(error instanceof KantelError && error.code === "not_found")) throw error;
 		}
@@ -92,9 +99,10 @@ export function createSandboxDeletes({
 	 * removal may still be on its way to the store. (One a host sent to another gateway replica isn't seen here: the
 	 * delete fails, and deleting it again settles it by its host, `deleteOptions.hostId`.)
 	 */
-	const askHost = async (sandboxId: string, hostId: string): Promise<"deleted" | "none" | "forgotten"> => {
+	const askHost = async (asked: AskedOfHost, hostId: string): Promise<"deleted" | "none" | "forgotten"> => {
+		const { sandboxId } = asked;
 		try {
-			await onHost(hostId, HostMethods.delete, { sandboxId });
+			await onHost(hostId, HostMethods.delete, asked);
 			return "deleted";
 		} catch (error) {
 			// Gone on the host already is gone.
@@ -116,11 +124,11 @@ export function createSandboxDeletes({
 	 * placement meanwhile (`settleAdmitted`), means it is there now, so the host is asked again (LLE-19700). An answer
 	 * that comes after the placement went is fenced on its host instead, so its fence deletes it.
 	 */
-	async function deletePlaced(placed: PlacementRecord, host: HostRecord): Promise<void> {
+	async function deletePlaced(asked: AskedOfHost, placed: PlacementRecord, host: HostRecord): Promise<void> {
 		const { sandboxId } = placed;
 		let placement = placed;
-		for (let asked = 1; ; asked += 1) {
-			const said = await askHost(sandboxId, placement.hostId);
+		for (let tries = 1; ; tries += 1) {
+			const said = await askHost(asked, placement.hostId);
 			if (said === "forgotten") return;
 			const read = placement;
 			const ours = (latest: PlacementRecord) => samePlacement(latest, read);
@@ -128,7 +136,7 @@ export function createSandboxDeletes({
 			if (await copies.forgetPlacement(sandboxId, ended)) return;
 			const latest = await store.getPlacement(sandboxId);
 			if (said === "deleted" || latest === undefined || isLeftover(latest) || !ours(latest)) return;
-			if (asked >= 3) {
+			if (tries >= 3) {
 				throw new KantelError(
 					"unavailable",
 					`The sandbox kept changing on host ${host.name} as it was deleted; try the delete again`,
@@ -142,11 +150,13 @@ export function createSandboxDeletes({
 	return async (sandboxId, deleteOptions) => {
 		// One attempt's only, while its sandbox may be made again: never by a call that names the sandbox alone.
 		if (deleteOptions?.attempt !== undefined) return copies.letGo(sandboxId, deleteOptions.attempt);
+		const revision = deleteOptions?.egressRevision;
+		const asked: AskedOfHost = { sandboxId, ...(revision === undefined ? {} : { revision }) };
 		const placed = await store.getPlacement(sandboxId);
 		if (placed === undefined) {
 			const hostId = deleteOptions?.hostId;
 			if (hostId === undefined) throw new KantelError("not_found", "No such sandbox");
-			return deleteUnplaced(sandboxId, hostId);
+			return deleteUnplaced(asked, hostId);
 		}
 		// Lost with its host: deleted there by its fence when the host is back, so nothing waits for it now. One whose
 		// host is connected (its fence under way, or not done yet) is deleted there now, as any is.
@@ -163,6 +173,6 @@ export function createSandboxDeletes({
 			await copies.forgetPlacement(sandboxId, (latest) => latest.hostId === placement.hostId);
 			return;
 		}
-		await deletePlaced(placement, host);
+		await deletePlaced(asked, placement, host);
 	};
 }
