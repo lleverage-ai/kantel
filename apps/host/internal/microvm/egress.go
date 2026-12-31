@@ -65,12 +65,23 @@ func (m *Manager) EgressOf(id string) (*proto.Egress, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.meta.Egress == nil {
+	// One an operation holds answers as it was last written, without waiting: forks of a sandbox come to it while it is
+	// paused for the first (captures).
+	var egress *proto.Egress
+	if s.mu.TryLock() {
+		egress = s.meta.Egress
+		s.mu.Unlock()
+	} else if kept := s.kept.Load(); kept != nil {
+		egress = kept.Egress
+	} else {
+		s.mu.Lock()
+		egress = s.meta.Egress
+		s.mu.Unlock()
+	}
+	if egress == nil {
 		return nil, nil
 	}
-	e := *s.meta.Egress
+	e := *egress
 	return &e, nil
 }
 

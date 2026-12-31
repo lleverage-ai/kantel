@@ -19,11 +19,13 @@ import (
 // liveSnapshot snapshots a running sandbox (memory and disk) and lets it carry on. Called with s.mu held.
 //
 // transient is a snapshot deleted once used (a live fork's): memory spooled to RAM isn't queued for the disk, and its
-// spool file is returned for the caller to cancel once the snapshot has gone.
+// spool file is returned, held for the caller (spool.hold) to let go of once the snapshot has gone.
+//
+// begin is called as the machine is about to be paused.
 //
 // reserve, where it isn't nil, reserves the snapshot's room on the disk once the machine is paused and its disk can no
 // longer change, before anything is copied (pausedForCopy); refused, the machine is resumed and the refusal answered.
-func (m *Manager) liveSnapshot(ctx context.Context, s *sandbox, snap *proto.SnapshotInfo, t timings, transient bool, reserve func() (func(), error)) (spooled string, err error) {
+func (m *Manager) liveSnapshot(ctx context.Context, s *sandbox, snap *proto.SnapshotInfo, t timings, transient bool, begin func(), reserve func() (func(), error)) (spooled string, err error) {
 	// Before anything is written: the ID is joined under snapshots/, so one such as ../sandboxes/<id>/vm would put this
 	// sandbox's disk into another's.
 	if !validID(snap.ID) {
@@ -39,6 +41,7 @@ func (m *Manager) liveSnapshot(ctx context.Context, s *sandbox, snap *proto.Snap
 	// Firecracker resets the VM's vsock connections when it snapshots: a kept-alive one would answer the next call
 	// with EOF (seen after a live fork). Drop them so the next call dials afresh.
 	s.guest.Close()
+	begin()
 	resume, release, err := pausedForCopy(func() (func() error, error) { return m.pauseMachine(ctx, s) }, m.diskBarrier(s), reserve)
 	if err != nil {
 		os.RemoveAll(sdir)
@@ -75,6 +78,9 @@ func (m *Manager) liveSnapshot(ctx context.Context, s *sandbox, snap *proto.Snap
 		os.RemoveAll(sdir)
 		m.spool.cancel(spooled)
 		return "", err
+	}
+	if spooled != "" {
+		m.spool.hold(spooled)
 	}
 	return spooled, nil
 }

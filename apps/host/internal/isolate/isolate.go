@@ -196,5 +196,8 @@ func (m *Manager) Close() {
 		return
 	}
 	close(m.stopReap)
+	// One under way (Prepare), which that ends, is waited for: it writes a template, and may start a runtime. None starts
+	// after.
+	m.prepareOnce.Do(func() { close(m.prepared) })
 	m.closeRuntimes()
 }

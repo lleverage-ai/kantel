@@ -279,8 +279,8 @@ func (m *Manager) reapTransientSnapshots() {
 }
 
 // adoptMappedMemory, after the daemon restarts, deals with the spooled files no sandbox or snapshot links to (those that
-// are linked, spool.adopt queues for the disk): one a running machine maps, a live fork's, is counted again until that
-// machine exits; any other, such as an interrupted live fork's, is deleted. A fork's mapping is found in its
+// are linked, spool.adopt queues for the disk): one running machines map, live forks', is counted again until the last
+// of them exits; any other, such as an interrupted live fork's, is deleted. A fork's mapping is found in its
 // Firecracker's /proc maps, so nothing about it needs to have been written down before the restart.
 func (m *Manager) adoptMappedMemory() {
 	if m.cfg.SpoolDir == "" {
@@ -297,7 +297,7 @@ func (m *Manager) adoptMappedMemory() {
 			linked[dest] = true
 		}
 	}
-	mapped := map[string]*fc.Machine{}
+	mapped := map[string][]*fc.Machine{}
 	for _, s := range m.sandboxes {
 		// Under its lock: adopt's watch clears it when the machine exits.
 		s.mu.Lock()
@@ -305,7 +305,7 @@ func (m *Manager) adoptMappedMemory() {
 		s.mu.Unlock()
 		if machine != nil {
 			for _, path := range mappedFiles(machine.Pid(), dir) {
-				mapped[path] = machine
+				mapped[path] = append(mapped[path], machine)
 			}
 		}
 	}
@@ -314,9 +314,9 @@ func (m *Manager) adoptMappedMemory() {
 		if !strings.HasSuffix(e.Name(), ".mem") || linked[path] {
 			continue
 		}
-		if machine := mapped[path]; machine != nil && m.spool.adoptMapped(path) {
-			m.releaseOnExit(machine, path)
-			m.log.Info("counting a running fork's spooled memory again", "file", path)
+		if machines := mapped[path]; len(machines) > 0 && m.spool.adoptMapped(path) {
+			m.holdUntilExit(path, machines...)
+			m.log.Info("counting running forks' spooled memory again", "file", path, "forks", len(machines))
 			continue
 		}
 		// Mapped with the spool now off, it is unlinked: the RAM goes when the machine does.

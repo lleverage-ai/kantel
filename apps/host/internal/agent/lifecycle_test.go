@@ -104,6 +104,11 @@ func (f *lifecycleTier) EgressOf(id string) (*proto.Egress, error) {
 	return &c, nil
 }
 
+func (f *lifecycleTier) Has(id string) bool {
+	_, err := f.Get(id)
+	return err == nil
+}
+
 func (f *lifecycleTier) Get(id string) (proto.SandboxInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
