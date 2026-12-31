@@ -170,15 +170,22 @@ export function kindMemoryError(shapes: SandboxShapes, { vcpus, memoryMb }: Sand
 /** The least memory a kind takes, whatever preset a host has. */
 const RUNNER_MEMORY_MIN_MB = 512;
 
-/** What `input` changes of `kind`. */
-export function kindChange(kind: RunnerKind, input: RunnerKindInput): RunnerKindChange {
+/**
+ * What `input` changes of `kind`, and what `tried` says an earlier save of the same form sent: one that failed may have
+ * been kept all the same, so a setting put back to what it was is sent again.
+ */
+export function kindChange(
+	kind: RunnerKind,
+	input: RunnerKindInput,
+	tried: ReadonlySet<string> = new Set(),
+): RunnerKindChange {
 	const { template, vcpus, memoryMb, diskGb, poolId, maxRunners } = input;
 	const resized = vcpus !== kind.vcpus || memoryMb !== kind.memoryMb || diskGb !== kind.diskGb;
 	return {
-		...(template === kind.template ? {} : { template }),
-		...(resized ? { size: { vcpus, memoryMb, ...(diskGb === undefined ? {} : { diskGb }) } } : {}),
-		...(poolId === undefined || poolId === kind.poolId ? {} : { poolId }),
-		...(maxRunners === kind.maxRunners ? {} : { maxRunners }),
+		...(template === kind.template && !tried.has("template") ? {} : { template }),
+		...(resized || tried.has("size") ? { size: { vcpus, memoryMb, ...(diskGb === undefined ? {} : { diskGb }) } } : {}),
+		...(poolId === undefined || (poolId === kind.poolId && !tried.has("poolId")) ? {} : { poolId }),
+		...(maxRunners === kind.maxRunners && !tried.has("maxRunners") ? {} : { maxRunners }),
 	};
 }
 

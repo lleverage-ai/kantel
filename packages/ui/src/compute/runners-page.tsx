@@ -520,12 +520,12 @@ function Connection({
 					shapes={() => source.shapes(connection.accountId)}
 					templatesHref={templatesHref}
 					onClose={() => setEditing(undefined)}
-					onSave={(label, kind) =>
-						(editing === "new"
-							? source.addKind(id, label, kind)
-							: source.changeKind(id, label, kindChange(editing, kind))
-						).then(changed)
-					}
+					onSave={(label, kind, tried) => {
+						if (editing === "new") return source.addKind(id, label, kind).then(changed);
+						const change = kindChange(editing, kind, tried);
+						for (const setting of Object.keys(change)) tried.add(setting);
+						return source.changeKind(id, label, change).then(changed);
+					}}
 				/>
 			)}
 			{asking === "group" ? (
@@ -814,9 +814,11 @@ function KindDialog({
 	shapes: () => Promise<SandboxShapes>;
 	templatesHref: string;
 	onClose: () => void;
-	onSave: (label: string, kind: RunnerKindInput) => Promise<void>;
+	onSave: (label: string, kind: RunnerKindInput, tried: Set<string>) => Promise<void>;
 }) {
 	const { busy, run, error } = useAction("Kantel couldn't save the runner. Try again.");
+	/** The settings a save from here has sent (`kindChange`): the dialog closes with the first that succeeds. */
+	const tried = useRef(new Set<string>()).current;
 	const { state } = useLoad(loadTemplates, []);
 	const templates = state.status === "ready" ? state.value : undefined;
 	const offered = useLoad(loadShapes, []).state;
@@ -865,13 +867,17 @@ function KindDialog({
 	const submit = () => {
 		if (!valid) return;
 		run(() =>
-			onSave(label, {
-				template,
-				...size,
-				...(disk.trim() === "" ? {} : { diskGb: Number(disk) }),
-				...(poolId === undefined ? {} : { poolId }),
-				maxRunners: Number(most),
-			}),
+			onSave(
+				label,
+				{
+					template,
+					...size,
+					...(disk.trim() === "" ? {} : { diskGb: Number(disk) }),
+					...(poolId === undefined ? {} : { poolId }),
+					maxRunners: Number(most),
+				},
+				tried,
+			),
 		);
 	};
 	return (

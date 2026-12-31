@@ -115,4 +115,20 @@ describe("a kind's form", () => {
 			poolId: "pool_2",
 		});
 	});
+
+	it("sends again what a save that failed had sent, though it is put back to what it was", () => {
+		const was = kind({ poolId: "pool_1" });
+		const { template, vcpus, memoryMb, poolId, maxRunners } = was;
+		const same = { template, vcpus, memoryMb, poolId, maxRunners };
+		expect(kindChange(was, same, new Set(["maxRunners"]))).toEqual({ maxRunners: 20 });
+		expect(kindChange(was, same, new Set(["template", "size", "poolId"]))).toEqual({
+			template: "ci",
+			size: { vcpus, memoryMb },
+			poolId: "pool_1",
+		});
+		expect(kindChange(was, { ...same, template: "other" }, new Set(["maxRunners"]))).toEqual({
+			template: "other",
+			maxRunners: 20,
+		});
+	});
 });
