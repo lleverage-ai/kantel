@@ -64,7 +64,7 @@ The console's **Hosts** page does the same: **Add a host** makes the join comman
 `host add` makes a one-use join token (an hour unless `--expires-minutes` says otherwise) and prints the command to run on the machine as root:
 
 ```text
-curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url https://kantel.example.com --token kth_...
+curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --url https://kantel.example.com --token kth_...
 ```
 
 That runs the host installer from Kantel's latest release, which downloads `kantel-host` for the machine, checks it against the release's `SHA256SUMS` and runs `kantel-host install`. It pastes into bash, zsh and fish alike.

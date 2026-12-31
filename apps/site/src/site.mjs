@@ -27,10 +27,8 @@ export const CLI_NEXT_COMMANDS = [
 	{ command: "kantel new", note: "a sandbox on your host" },
 ];
 
-/**
- * The host installer the console's Add a host shows, from the latest GitHub Release, with --url and a one-time token.
- */
-export const HOST_INSTALL_URL = `${GITHUB_URL}/releases/latest/download/install.sh`;
+/** The host installer the console's Add a host shows, with --url and a one-time token (scripts/sync-installers.mjs). */
+export const HOST_INSTALL_URL = `${SITE_URL}/host.sh`;
 
 /** Self-hosting the control plane: public/install.sh. */
 export const INSTALL_COMMAND = `curl -fsSL ${SITE_URL}/install.sh | sh`;

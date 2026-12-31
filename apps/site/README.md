@@ -8,6 +8,7 @@ served from Cloudflare Workers static assets.
 | `/` | The marketing page, `src/pages/index.astro` |
 | `/install.sh` | The self-hosted installer, `public/install.sh`, served as is |
 | `/cli.sh`, `/install-cli.sh` | The CLI's installer, `apps/cli/install-cli.sh`, copied in at build time (see below) |
+| `/host.sh` | The host installer the join command runs, `apps/host/install.sh`, copied in at build time (see below) |
 | `/privacy/`, `/terms/` | The privacy policy and terms of service, Markdown in `src/pages` with `src/layouts/Legal.astro` |
 | `/docs/` | The usage docs in `docs/site`, copied in at build time (see below) |
 
@@ -65,6 +66,13 @@ hold the same file.
 The copy is unstamped (`tools/release/pack.sh` stamps a release's version into the release's own copy), so it
 downloads the latest GitHub Release's `kantel-<os>-<arch>` and checks it against that release's `SHA256SUMS`. `sh -s -- --admin` adds `kantel-admin`, for self-hosting; the comment at the script's top lists the
 rest. The deploy runs when `apps/cli/install-cli.sh` changes, as for the site's own files.
+
+## The host installer
+
+The join command Kantel prints, `curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- …`, runs `apps/host/install.sh`,
+which the same script copies into `public/` as `host.sh`. It is served here, rather than from a release, so that whoever
+could replace a release's files can't replace what checks them: it is always the repository's copy, never a release's.
+Each version of the control plane on main prints this address, so it must stay served.
 
 ## The console mocks
 

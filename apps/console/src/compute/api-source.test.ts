@@ -1526,7 +1526,7 @@ describe("hosts", () => {
 
 		const join = await source.hosts.join({ name: "rack-1" });
 		expect(join.token).toMatch(/^kth_/);
-		expect(join.command).toContain("/releases/latest/download/install.sh");
+		expect(join.command).toContain("https://kantel.dev/host.sh");
 		expect(join.command).toContain(join.token);
 
 		const hosts = await source.hosts.list();

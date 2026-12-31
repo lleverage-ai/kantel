@@ -49,8 +49,7 @@ export interface HostsServiceOptions {
 	/** Where hosts reach this deployment, for the join command: `https://kantel.example.com`. */
 	readonly publicUrl: string;
 	/**
-	 * The join command, with `{url}` and `{token}`. Default: the host installer from Kantel's latest GitHub Release,
-	 * `curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url {url} --token {token}`.
+	 * The join command, with `{url}` and `{token}`. Default: `DEFAULT_HOST_JOIN_COMMAND`, kantel.dev's host installer.
 	 */
 	readonly joinCommand?: string;
 	/**

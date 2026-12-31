@@ -3669,7 +3669,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 								return {
 									token,
 									expiresAt: now() + HOUR,
-									command: `curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url ${publicUrl().publicUrl} --token ${token}`,
+									command: `curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --url ${publicUrl().publicUrl} --token ${token}`,
 								};
 							}),
 						publicUrl: {

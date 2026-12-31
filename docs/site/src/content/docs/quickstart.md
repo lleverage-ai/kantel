@@ -31,7 +31,7 @@ You start in your personal space, where your hosts, sandboxes and keys are your 
 Open **Settings**, then **Hosts**, and select **Add a host**. (Until you have one, the **Sandboxes** page links there too: **Add a host of your own**.) It shows a command with a one-time token for the space you're in. Run it on the Linux machine:
 
 ```sh
-curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url https://app.kantel.dev --token kth_…
+curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --url https://app.kantel.dev --token kth_…
 ```
 
 The installer fetches `kantel-host` from Kantel's latest GitHub Release and checks it against the release's `SHA256SUMS`. It then downloads Firecracker and the sandbox images (about 1 GB), registers the machine and starts the `kantel-host` systemd service. The token works once, for an hour.

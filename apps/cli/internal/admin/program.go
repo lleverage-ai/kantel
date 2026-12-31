@@ -25,9 +25,9 @@ func UserAgent() string { return "kantel-admin/" + Version }
 const (
 	// InstallerURL is where the installer comes from; KANTEL_INSTALLER_URL changes it.
 	InstallerURL = "https://kantel.dev/install.sh"
-	// HostInstallerURL is the host installer host join runs, from Kantel's latest GitHub Release;
-	// KANTEL_HOST_INSTALLER_URL changes it.
-	HostInstallerURL = "https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh"
+	// HostInstallerURL is the host installer host join runs, which checks who built what it downloads. It is served apart
+	// from the releases it checks; KANTEL_HOST_INSTALLER_URL changes it.
+	HostInstallerURL = "https://kantel.dev/host.sh"
 	// defaultPort is the control plane's port on 127.0.0.1 unless KANTEL_GATEWAY_PORT says otherwise.
 	defaultPort = "58090"
 )

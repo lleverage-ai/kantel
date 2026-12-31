@@ -64,16 +64,17 @@ expect "kantel-linux-$arch" "$github/kantel-linux-$arch" --version
 expect "kantel-linux-$arch version" "$github/kantel-linux-$arch" version
 [[ "$admin" == 1 ]] && expect "kantel-admin-linux-$arch" "$github/kantel-admin-linux-$arch" --version
 
-# install.sh: the happy path, with curl reading the files from disk.
+# install.sh: the happy path, with curl reading the files from disk. Nothing has signed them yet, so with
+# --allow-unverified; apps/host/cmd/kantel-host/install_script_test.go has the check it skips.
 export KANTEL_RELEASE_URL="file://$github"
-KANTEL_BIN_DIR="$work/bin" sh "$github/install.sh" --no-join || fail "install.sh --no-join failed"
+KANTEL_BIN_DIR="$work/bin" sh "$github/install.sh" --allow-unverified --no-join || fail "install.sh --no-join failed"
 expect "install.sh --no-join, then kantel-host" "$work/bin/kantel-host" version
 
 # A binary that doesn't match SHA256SUMS must not be installed.
 mkdir "$work/bad"
 cp "$github"/* "$work/bad/"
 printf 'x' >>"$work/bad/kantel-host-linux-$arch"
-if KANTEL_RELEASE_URL="file://$work/bad" KANTEL_BIN_DIR="$work/bad-bin" sh "$github/install.sh" --no-join 2>"$work/err"; then
+if KANTEL_RELEASE_URL="file://$work/bad" KANTEL_BIN_DIR="$work/bad-bin" sh "$github/install.sh" --allow-unverified --no-join 2>"$work/err"; then
 	fail "install.sh installed a binary whose SHA-256 doesn't match"
 fi
 grep -q "SHA256SUMS says" "$work/err" || fail "install.sh failed, but not on the checksum: $(cat "$work/err")"
@@ -92,7 +93,7 @@ EOF
 printf '#!/bin/sh\necho 0\n' >"$work/shim/id"
 chmod 755 "$work/shim/id"
 PATH="$work/shim:$PATH" KANTEL_RELEASE_URL="file://$work/fake" KANTEL_BIN_DIR="$work/join-bin" \
-	sh "$github/install.sh" --url https://kantel.invalid --token kth_smoke --label zone=x >/dev/null 2>&1 ||
+	sh "$github/install.sh" --allow-unverified --url https://kantel.invalid --token kth_smoke --label zone=x >/dev/null 2>&1 ||
 	fail "install.sh failed to join with a stand-in kantel-host"
 [[ "$(tr '\n' ' ' <"$work/args")" == "install --url https://kantel.invalid --token kth_smoke --label zone=x " ]] ||
 	fail "install.sh ran kantel-host with: $(tr '\n' ' ' <"$work/args")"
@@ -101,7 +102,7 @@ echo "ok      install.sh runs kantel-host install with its options"
 # --dry-run runs the downloaded binary's plan (install's options, only ever a dry run) from the temporary directory, and installs nothing.
 rm -f "$work/args"
 PATH="$work/shim:$PATH" KANTEL_RELEASE_URL="file://$work/fake" KANTEL_BIN_DIR="$work/dry-bin" \
-	sh "$github/install.sh" --url https://kantel.invalid --dry-run --token kth_smoke >"$work/out" 2>&1 ||
+	sh "$github/install.sh" --allow-unverified --url https://kantel.invalid --dry-run --token kth_smoke >"$work/out" 2>&1 ||
 	fail "install.sh --dry-run failed with a stand-in kantel-host: $(cat "$work/out")"
 [[ "$(tr '\n' ' ' <"$work/args")" == "plan --url https://kantel.invalid --dry-run --token kth_smoke " ]] ||
 	fail "install.sh --dry-run ran kantel-host with: $(tr '\n' ' ' <"$work/args")"
@@ -110,7 +111,7 @@ echo "ok      install.sh --dry-run runs kantel-host plan and installs nothing"
 
 # --check runs this release's own doctor, which exits non-zero here: the smoke test isn't root.
 if [[ "$(id -u)" != 0 ]]; then
-	if PATH="$work/shim:$PATH" KANTEL_BIN_DIR="$work/check-bin" sh "$github/install.sh" --check >"$work/out" 2>&1; then
+	if PATH="$work/shim:$PATH" KANTEL_BIN_DIR="$work/check-bin" sh "$github/install.sh" --allow-unverified --check >"$work/out" 2>&1; then
 		fail "install.sh --check passed as a user other than root"
 	fi
 	grep -q "^FAIL    root" "$work/out" || fail "install.sh --check didn't run doctor: $(cat "$work/out")"

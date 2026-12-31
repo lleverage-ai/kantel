@@ -36,12 +36,13 @@ export const HOST_NOT_REVOCABLE =
 	"This host's credential is kept by a part of the deployment that is off (account hosts); turn it on to revoke the host";
 
 /**
- * The join command shown with a host join token: the host installer from Kantel's latest GitHub Release
- * (`apps/host/install.sh`), which downloads kantel-host, checks its SHA-256 and runs its `install`. It pastes into
- * bash, zsh and fish alike.
+ * The join command shown with a host join token: the host installer (`apps/host/install.sh`), which downloads
+ * kantel-host from Kantel's latest GitHub Release, checks that Kantel's release workflow built it and runs its `install`.
+ * It comes from kantel.dev, which is deployed from main: from the release, whoever could replace the binary could
+ * replace what checks it too. It pastes into bash, zsh and fish alike.
  */
 export const DEFAULT_HOST_JOIN_COMMAND =
-	"curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url {url} --token {token}";
+	"curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --url {url} --token {token}";
 /** The states a revoked host's sandbox is moved to `error` from (`strandOn`): a delete under way is left to it. */
 const STRANDABLE: readonly computeSchema.SandboxState[] = ["starting", "running", "stopping", "stopped", "paused"];
 
