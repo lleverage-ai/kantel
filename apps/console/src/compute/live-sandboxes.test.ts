@@ -1,6 +1,6 @@
 import type { KantelClient, LiveFrame, StreamHandlers } from "@kantel/api/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { liveSandboxes, QUIET_MS } from "./live-sandboxes.ts";
+import { liveSandboxes, QUIET_MS, SURE_MS } from "./live-sandboxes.ts";
 
 interface Opened {
 	readonly account: string | undefined;
@@ -64,6 +64,22 @@ describe("liveSandboxes", () => {
 		expect(opened[1]?.closed).toBe(false);
 		stopC();
 		expect(opened[1]?.closed).toBe(true);
+	});
+
+	it("has them read again when the first stream was long in opening, as the gateway holds only the last few seconds", () => {
+		const { opened, live } = harness();
+		const seen: string[] = [];
+		live.watch("acc_1", (id) => seen.push(id ?? "all"));
+		vi.advanceTimersByTime(SURE_MS);
+		opened[0]?.handlers.onFrames([hello]);
+		expect(seen).toEqual([]);
+
+		live.watch("acc_2", (id) => seen.push(id ?? "all"));
+		vi.advanceTimersByTime(SURE_MS + 1);
+		// Someone else comes to it meanwhile: it is still from the first that it may lack something.
+		live.watch("acc_2", (id) => seen.push(id ?? "all"));
+		opened[1]?.handlers.onFrames([hello]);
+		expect(seen).toEqual(["all", "all"]);
 	});
 
 	it("has them read again on a hello over an open stream, when the gateway may have missed some", () => {

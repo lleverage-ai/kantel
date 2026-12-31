@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { DAY, HOUR, MINUTE } from "../primitives/format.ts";
 import {
+	FOLLOWED_POLL_MS,
 	HOST_CHECK_POLL_MS,
 	HOST_UNREACHABLE_LABEL,
 	type HostChoice,
@@ -253,7 +254,10 @@ describe("a sandbox whose host isn't connected", () => {
 	it("is read again every 15 seconds, as is any running one, so a missed word of its host is put right", () => {
 		expect(sandboxesPollMs([{ state: "running" }], 1_000)).toBe(HOST_CHECK_POLL_MS);
 		expect(sandboxesPollMs([{ state: "stopped", hostUnreachable: true }], 1_000)).toBe(HOST_CHECK_POLL_MS);
-		expect(sandboxesPollMs([{ state: "stopped" }, { state: "error" }], 1_000)).toBeUndefined();
+		// With none that runs, or none at all, one made elsewhere still comes to show, whatever became of the feed.
+		expect(sandboxesPollMs([{ state: "stopped" }, { state: "error" }], 1_000)).toBe(FOLLOWED_POLL_MS);
+		expect(sandboxesPollMs([], 1_000)).toBe(FOLLOWED_POLL_MS);
+		expect(sandboxesPollMs([], 1_000, true)).toBeUndefined();
 		// Anything between states is read sooner, frozen or not.
 		expect(sandboxesPollMs([{ state: "running" }, { state: "starting" }], 1_000)).toBe(1_000);
 		expect(sandboxesPollMs([{ state: "starting" }], 1_000, true)).toBe(1_000);
@@ -301,8 +305,8 @@ describe("a sandbox lost with its host", () => {
 		expect(filterCounts(all, NO_FILTERS, "state", STATE_FILTERS, 0).get("lost")).toBe(1);
 	});
 
-	it("isn't read again and again, nor for its usage", () => {
-		expect(sandboxesPollMs([{ state: "lost" }], 1_000)).toBeUndefined();
+	it("is read again only now and then, nor for its usage", () => {
+		expect(sandboxesPollMs([{ state: "lost" }], 1_000)).toBe(FOLLOWED_POLL_MS);
 		expect(showsCpu({ state: "lost" })).toBe(false);
 	});
 });

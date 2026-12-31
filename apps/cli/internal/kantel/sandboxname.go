@@ -2,6 +2,7 @@ package kantel
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
@@ -21,45 +22,74 @@ var SandboxArg = []cli.Arg{{Name: sandboxWord}}
 var SandboxArgs = []cli.Arg{{Name: sandboxWord, Variadic: true}}
 
 func nameSandboxes(c *cli.Context) error {
+	var refs []*string
 	for i, arg := range c.Command.Args {
 		if arg.Name != sandboxWord {
 			continue
 		}
 		for at := i; at < len(c.Args) && (at == i || arg.Variadic); at++ {
-			id, err := sandboxID(c, c.Args[at])
-			if err != nil {
-				return err
-			}
-			c.Args[at] = id
+			refs = append(refs, &c.Args[at])
 		}
 	}
-	named := c.List(sandboxWord)
-	for i, ref := range named {
-		id, err := sandboxID(c, ref)
-		if err != nil {
-			return err
-		}
-		named[i] = id
+	flagged := c.List(sandboxWord)
+	for i := range flagged {
+		refs = append(refs, &flagged[i])
+	}
+	typed := make([]string, len(refs))
+	for i, ref := range refs {
+		typed[i] = *ref
+	}
+	ids, err := sandboxIDs(c, typed)
+	if err != nil {
+		return err
+	}
+	for i, ref := range refs {
+		*ref = ids[i]
 	}
 	return nil
 }
 
-// sandboxID is the ID of the sandbox ref names: ref itself where it is an ID, which always wins and asks Kantel nothing;
-// else the one sandbox of that name in the account, stopped ones too. Several are listed, for the caller to choose from.
-func sandboxID(c *cli.Context, ref string) (string, error) {
-	if strings.HasPrefix(ref, "sbx_") {
-		return ref, nil
+// sandboxIDs is the ID of the sandbox each of refs names: ref itself where it is an ID, which always wins and asks Kantel
+// nothing, else its name looked up, each name once and several side by side. Of names that fail, the first's error.
+func sandboxIDs(c *cli.Context, refs []string) ([]string, error) {
+	var names []string
+	for _, ref := range refs {
+		if !strings.HasPrefix(ref, "sbx_") && !slices.Contains(names, ref) {
+			names = append(names, ref)
+		}
+	}
+	if len(names) == 0 {
+		return refs, nil
 	}
 	client, err := Client(c)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	account, err := AccountPtr(c)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
+	found, errs := make([]string, len(names)), make([]error, len(names))
+	sideBySide(len(names), func(i int) { found[i], errs[i] = sandboxNamed(c, client, account, names[i]) })
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	ids := slices.Clone(refs)
+	for i, ref := range refs {
+		if at := slices.Index(names, ref); at >= 0 {
+			ids[i] = found[at]
+		}
+	}
+	return ids, nil
+}
+
+// sandboxNamed is the ID of the one sandbox called name in the account, stopped ones too. Several are listed, for the
+// caller to choose from.
+func sandboxNamed(c *cli.Context, client *api.Client, account *string, name string) (string, error) {
 	var found []api.Sandbox
-	query := &api.ListSandboxesQuery{Account: account, All: api.Ptr(true), Name: &ref, Limit: api.Ptr(int64(100))}
+	query := &api.ListSandboxesQuery{Account: account, All: api.Ptr(true), Name: &name, Limit: api.Ptr(int64(100))}
 	for {
 		page, err := client.ListSandboxes(c.Ctx, query)
 		if err != nil {
@@ -67,7 +97,7 @@ func sandboxID(c *cli.Context, ref string) (string, error) {
 		}
 		for _, s := range page.Items {
 			// An older gateway answers every sandbox, whatever name is asked for.
-			if s.Name == ref {
+			if s.Name == name {
 				found = append(found, s)
 			}
 		}
@@ -78,12 +108,12 @@ func sandboxID(c *cli.Context, ref string) (string, error) {
 	}
 	switch len(found) {
 	case 0:
-		return "", &cli.Error{Message: fmt.Sprintf(`there is no sandbox called "%s" in this account`, ref), Code: "not_found",
+		return "", &cli.Error{Message: fmt.Sprintf(`there is no sandbox called "%s" in this account`, name), Code: "not_found",
 			Hint: "kantel list --all shows its sandboxes, and --account another account's.", Exit: cli.ExitFailed}
 	case 1:
 		return found[0].ID, nil
 	}
-	lines := []string{fmt.Sprintf(`%d sandboxes are called "%s": give the ID of the one you mean`, len(found), ref)}
+	lines := []string{fmt.Sprintf(`%d sandboxes are called "%s": give the ID of the one you mean`, len(found), name)}
 	for _, s := range found {
 		lines = append(lines, fmt.Sprintf("  %s  %s, %s, made %s", s.ID, KindOf(s), s.State, cli.Ago(s.CreatedAt, now(c))))
 	}

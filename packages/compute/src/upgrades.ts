@@ -376,7 +376,7 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 			}
 		});
 		if (body.wait === false) {
-			keepGoing(work);
+			keepGoing(work, "upgrade");
 			return starting;
 		}
 		return work;

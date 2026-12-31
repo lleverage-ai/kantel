@@ -735,9 +735,14 @@ func environments() cli.Section {
 			},
 		},
 		{
-			Name: "env delete", Summary: "Delete an environment, with its sealed values and files",
-			Args: []cli.Arg{envArg},
+			Name: "env delete", Summary: "Delete an environment for good, with its sealed values and files (needs --yes)",
+			Args:  []cli.Arg{envArg},
+			Flags: []cli.Flag{{Name: "yes", Type: cli.Bool, Short: "y", Description: "Yes, delete it: this can't be undone"}},
 			Run: func(c *cli.Context) error {
+				if wanted := c.Arg(0); !c.Bool("yes") {
+					return cli.Usage(fmt.Sprintf("deleting an environment is permanent: it erases %s, its sealed values and its files. "+
+						"To delete it, run: %s", wanted, commandFor("kantel env delete", []string{wanted}, "--yes")))
+				}
 				client, err := Client(c)
 				if err != nil {
 					return err
@@ -749,7 +754,7 @@ func environments() cli.Section {
 				if err := client.DeleteEnvironment(c.Ctx, id); err != nil {
 					return err
 				}
-				c.Emit(nil, map[string]string{"deleted": id}, func() string { return "Deleted " + id + "." })
+				c.Emit(nil, map[string]string{"deleted": id}, func() string { return "Deleted " + idAndName(id, c.Arg(0)) + "." })
 				return nil
 			},
 		},

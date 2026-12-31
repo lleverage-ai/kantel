@@ -411,7 +411,8 @@ export function createAccounts(options: AccountsOptions): Accounts {
 			}));
 			if (updated === undefined) throw notFound("account");
 			// Turned on: its saved snapshots get their second copies now, not on the sweep's next pass.
-			if (body.snapshotCopies === true && account.snapshotCopies === false) keepGoing(keepEverySnapshotsCopies());
+			if (body.snapshotCopies === true && account.snapshotCopies === false)
+				keepGoing(keepEverySnapshotsCopies(), "snapshot-copies");
 			return accountView(updated, role);
 		},
 
@@ -443,7 +444,7 @@ export function createAccounts(options: AccountsOptions): Accounts {
 					accepted = true;
 					timer = setTimeout(resolve, DELETION_ANSWER_MS);
 				});
-				keepGoing(first);
+				keepGoing(first, "organisation-delete");
 				const ended = (error?: unknown) => {
 					if (timer !== undefined) clearTimeout(timer);
 					if (accepted) resolve();

@@ -118,7 +118,7 @@ export function createRunnerAdapter(options: RunnerAdapterOptions): RunnerAdapte
 		},
 		...(runnerSettings?.log === undefined ? {} : { log: runnerSettings.log }),
 		// A webhook's pass runs after its answer, tracked, so `idle()` waits for it.
-		background: keepGoing,
+		background: (work) => keepGoing(work, "runners"),
 		place: placeRunnerKinds,
 		sandboxes: {
 			create: (principal, body) => createSandbox(principal, body),

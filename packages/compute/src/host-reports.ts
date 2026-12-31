@@ -140,7 +140,10 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 				sandbox.deleteOwed !== undefined &&
 				!pending.has(sandbox.id)
 			) {
-				keepGoing(finishOwedDelete(sandbox).catch(() => undefined));
+				keepGoing(
+					finishOwedDelete(sandbox).catch(() => undefined),
+					"owed-delete",
+				);
 			}
 		}
 		if (connected) await tellRunnersOfHost(hostId);
@@ -181,7 +184,10 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 		if (result === undefined || !("moved" in result)) return;
 		// In the background: each is asked of its host first, which may take a while, and the report (a host's hello) needn't
 		// wait for that.
-		keepGoing(track([sandboxId], () => killCommandsOf(sandboxId, { listed: commands })));
+		keepGoing(
+			track([sandboxId], () => killCommandsOf(sandboxId, { listed: commands })),
+			"kill-commands",
+		);
 	}
 
 	return {
@@ -196,7 +202,7 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 
 		recordHoldings: async (hostId, at, report) => {
 			// A save its host has mapped, or a copy one has fetched: its copies are counted now, so a second is asked for at once.
-			const held = (ref: string) => keepGoing(keepCopiesOf(ref));
+			const held = (ref: string) => keepGoing(keepCopiesOf(ref), "snapshot-copies");
 			const changed = await diskHolders.recordHoldings(hostId, at, report, held);
 			if (changed && (report.objects?.template !== undefined || report.objects?.rootfs !== undefined)) {
 				templates.markDirty();

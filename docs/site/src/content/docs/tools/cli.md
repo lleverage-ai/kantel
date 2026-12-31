@@ -108,7 +108,7 @@ mode         selfhosted
 super-admin  yes
 ```
 
-Either way it checks the key and saves it, with the address, in `~/.config/kantel/config.json` (under `$XDG_CONFIG_HOME` if you set it), which only you can read. `kantel logout` removes the saved key.
+Either way it checks the key and saves it, with the address, in `~/.config/kantel/config.json` (under `$XDG_CONFIG_HOME` if you set it), which only you can read. `kantel logout` removes it, and revokes it if it's a personal access token. If the token can't be revoked, such as when you're offline, `logout` still removes it, says until when it works and how to revoke it, and exits `1`. Signing in again revokes the token it replaces, and says so if it can't.
 
 Each setting comes from the first place that has it:
 
@@ -177,6 +177,8 @@ Wherever a command takes a `<sandbox>`, give its ID or its name. An ID always wi
 
 `kantel list` shows your running sandboxes (`--all` for the stopped ones too, `--mine` for only your own, not the ones others share in an organisation, and `--on <host>` for those on one host), `kantel info <sandbox>` one of them, `kantel fork <sandbox> --count 3` makes copies, and `kantel delete <sandbox> --yes` erases one for good. `stop`, `start`, `resume`, `recover` and `delete` take several: `kantel stop web api worker`.
 
+A command that erases something for good needs `--yes` (or `-y`): `delete`, `snapshot rm`, `env delete` and `org delete`, and so does `hosts rm`. Without it they change nothing, say what to run and exit `2`, at a terminal and in a script alike. `snapshot rm` and `env delete` didn't need it in earlier releases, so add it to scripts that use them; those releases refuse the flag as unknown.
+
 ## Running commands
 
 `kantel exec` runs a command in a sandbox and waits for it. The command's output comes out on yours as it is written, and `kantel` exits with the command's exit code, so it works in scripts and `make` as the command would locally:
@@ -197,7 +199,7 @@ kantel exec sbx_g2yy5jhyqr -- ls -la "my folder"
 | `--env K=V` | An environment variable for this command. Repeat it for more |
 | `--timeout <seconds>` | Kill it after this long. Default 30, at most 600. A command that's killed exits `124`. `0` means no limit: it runs detached and `kantel` follows its output |
 | `-d`, `--detach` | Start it, print its ID and answer at once, with no time limit: for servers and long jobs |
-| `--stdin` | Send your terminal's input to the command |
+| `--stdin` | Send your terminal's input to the command: UTF-8 text only. Anything else is refused before the command starts; copy it in with `kantel scp` |
 
 ### Servers and long jobs
 
@@ -212,7 +214,7 @@ kantel kill sbx_g2yy5jhyqr "$cmd"
 
 `kantel ps --json` has the end of each command's output, with `outputCut` where there is more; `attach` prints it from the start.
 
-`attach` exits with the command's exit code once it ends. Kantel keeps the first 1 MiB of each of a command's streams, so send a chatty job's output to a file and copy the file out.
+`attach` exits with the command's exit code once it ends. It prints all Kantel keeps of the output: up to 64 MiB of each stream from a microVM, and the first 1 MiB from an isolate or a microVM whose host runs an older kantel-host ([what is kept, and where](/sandboxes/commands-and-files/#read-output-past-1-mib)). `kantel` says when some was cut: send a job's output to a file and copy the file out when it writes more than that.
 
 `kantel exec` starts every command by its ID and follows it, so a command keeps running when its sandbox's host reconnects to Kantel or Kantel's gateway restarts, and `exec` and `attach` carry on following it, its output still coming as it is written. If `kantel` can't reach Kantel for two minutes, its own connection reset included, it stops following and exits `1` with the command's ID, which may still be running: `kantel attach <sandbox> <command>` picks it up again, from its output so far. If the start itself gets no answer, `kantel` can't know the ID and says so: `kantel ps <sandbox>` lists the command if it started. A host on a kantel-host from before this ends its commands when it reconnects, and says so in the command's stderr.
 
@@ -267,7 +269,7 @@ It fails, and says which, when no base is recorded, when the base isn't in your 
 
 Sync leaves out what push would, but only among the files that changed: credentials, and new `.claude`, `.codex`, `.cursor`, `.npmrc` and `.env` files. Each stays at the base's version, and is named on stderr; `--no-default-excludes` sends them. As push does, it refuses a repository in Kantel's config directory or in one it leaves out, such as `.ssh`, and your home directory, or one that holds it, without `--allow-home`; Kantel's own config never goes, whatever the flags. It sends the whole repository, whichever of its directories you name, but not what's in submodules or a repository inside it, and Git LFS files go as their pointers. It needs a microVM with git, gzip and flock, which Kantel's image has.
 
-Both push and scp go through Kantel's files API, so they work on isolates as well as microVMs and need no SSH. The API moves at most 1 MiB a call: a bigger file comes out in ranged reads, and goes in in parts that a command in the sandbox joins, which needs a microVM. `kantel files` (`ls`, `cat`, `put`, `get`, `rm`) works on one file at a time.
+Both push and scp go through Kantel's files API, so they work on isolates as well as microVMs and need no SSH. The API moves at most 1 MiB a call: a bigger file comes out in ranged reads, and goes in in parts that a command in the sandbox joins, which needs a microVM. `kantel files` (`ls`, `cat`, `put`, `get`, `rm`) works on one file at a time, and `files put` sends at most 1 MiB.
 
 ## Ports, SSH, desktop and browser
 
@@ -347,8 +349,8 @@ When Kantel can't be reached, or a proxy in front of it fails (a 502, 503 or 504
 | [Files](/sandboxes/commands-and-files/) | `scp [-r]`, `push`, `sync --git`, `files ls`, `files cat`, `files put`, `files get`, `files rm` |
 | [GitHub Actions runners](/sandboxes/github-runners/) | `runners list`, `runners show [github]`: the queue, the runners and why jobs wait |
 | [Ports](/sandboxes/public-ports/), [SSH](/sandboxes/ssh/), [desktop and browser](/sandboxes/desktop-and-browser/) | `host <sandbox> <port>`, `port list`, `port hide`, `ssh`, `desktop`, `browser` |
-| [Snapshots](/snapshots/history/) | `snapshot list`, `info <id or name>`, `take`, `save <sandboxId> <name> [--label k=v]…`, `files`, `rm` |
-| [Environments](/sandboxes/environments/) and [egress](/sandboxes/egress-proxy/) | `env list`, `env create`, `env show`, `env delete`, `env set [--protected] [--bind …] [--value-stdin] [--keep-value]`, `env unset`, `env file`, `env file rm`, `env repo add`, `env repo rm`, `env grant`, `env grant rm`, `egress [--denied]`, `grant`, `grant rm` |
+| [Snapshots](/snapshots/history/) | `snapshot list`, `info <id or name>`, `take`, `save <sandboxId> <name> [--label k=v]…`, `files`, `rm <id or name> --yes` |
+| [Environments](/sandboxes/environments/) and [egress](/sandboxes/egress-proxy/) | `env list`, `env create`, `env show`, `env delete --yes`, `env set [--protected] [--bind …] [--value-stdin] [--keep-value]`, `env unset`, `env file`, `env file rm`, `env repo add`, `env repo rm`, `env grant`, `env grant rm`, `egress [--denied]`, `grant`, `grant rm` |
 | [API keys](/accounts/api-keys/) | `key list`, `key create`, `key rotate`, `key revoke` |
 | [Webhooks](/monitoring/webhooks/), events and [OpenTelemetry](/monitoring/opentelemetry/) | `webhook list`, `webhook create`, `webhook rm`, `webhook test`, `events`, `telemetry get`, `telemetry set`, `telemetry rm` |
 | [Your own hosts](/own-hosts/) (experimental): machines of your own | `hosts add [name]`, `hosts list`, `hosts info`, `hosts drain [--off]`, `hosts rm` |

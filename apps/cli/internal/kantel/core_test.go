@@ -361,7 +361,7 @@ func TestStartAsksBeforeDroppingMemory(t *testing.T) {
 	// As a script starts a stopped one, today and before.
 	r = run(t, []string{"start", "sbx_test1"}, opts{routes: routes{start: started}})
 	eq(t, "stopped exit", r.Code, 0)
-	eq(t, "stopped", r.Stdout, "sbx_test1 running\n")
+	eq(t, "stopped", r.Stdout, "sbx_test1 (brisk-otter) running\n")
 }
 
 func TestCompletion(t *testing.T) {

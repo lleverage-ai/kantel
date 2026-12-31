@@ -3,8 +3,8 @@
 // the last stops. What the gateway promises over it, and what is done here when it can't, is in @kantel/compute's
 // live.ts. A dropped stream is opened again after a pause that grows while it keeps failing, and one that has gone quiet
 // is dropped. A `hello` tells the watchers to read again, but for two: the first stream's first, as the watchers read as
-// they began, at the same moment, and what changed between the two follows it; and one that goes on from where the last
-// stream ended (`resumed`), which the gateway ends every 10 minutes and which is opened again at once.
+// they began, at the same moment, and what changed between the two follows it, unless it was long in coming (`SURE_MS`);
+// and one that goes on from where the last stream ended (`resumed`), which the gateway ends every 10 minutes and which is opened again at once.
 
 import type { KantelClient, LiveFrame, StreamHandle } from "@kantel/api/sdk";
 
@@ -26,7 +26,15 @@ const AFTER_END_MS = 250;
 /** How long a stream may say nothing before it is taken for dead: two of the gateway's keep-alives (25 s) and some. */
 export const QUIET_MS = 60_000;
 
+/**
+ * How long the first stream may take to open and still have everything since the watchers read: the gateway sends what
+ * changed in the 5 s before it (`LIVE_RECENT_MS`), and the two clocks start a little apart.
+ */
+export const SURE_MS = 3_000;
+
 interface Feed {
+	/** When its first watcher came, and read. */
+	readonly since: number;
 	readonly watchers: Set<SandboxChanged>;
 	handle?: StreamHandle;
 	/** The next opening while there is no stream, or while there is one, its end should it go quiet. */
@@ -37,7 +45,7 @@ interface Feed {
 	position?: string;
 	/** Failed attempts in a row. */
 	failures: number;
-	/** It has had a `hello`, or a stream of it closed without one: the next says something was missed. */
+	/** It has had a `hello`, or a stream of it closed without one: the next says something may have been missed. */
 	begun: boolean;
 }
 
@@ -87,7 +95,8 @@ export function liveSandboxes(api: Pick<KantelClient, "watchEvents">): LiveSandb
 							feed.open = true;
 							feed.failures = 0;
 							feed.position = undefined;
-							if (feed.begun && frame.resumed !== true) tell(feed);
+							const late = Date.now() - feed.since > SURE_MS;
+							if ((feed.begun || late) && frame.resumed !== true) tell(feed);
 							feed.begun = true;
 						} else if (frame.type === "end") feed.position = frame.position;
 						else if (frame.type === "sandbox") tell(feed, frame.sandboxId, frame.state === "deleted");
@@ -107,7 +116,7 @@ export function liveSandboxes(api: Pick<KantelClient, "watchEvents">): LiveSandb
 		watch(accountId, changed) {
 			let feed = feeds.get(accountId);
 			if (feed === undefined) {
-				feed = { watchers: new Set(), open: false, failures: 0, begun: false };
+				feed = { since: Date.now(), watchers: new Set(), open: false, failures: 0, begun: false };
 				feeds.set(accountId, feed);
 				feed.watchers.add(changed);
 				open(accountId, feed);

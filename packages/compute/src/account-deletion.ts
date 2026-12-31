@@ -625,7 +625,7 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 					const owed = (current: StoredSandbox) =>
 						current.stopFor === left && (current.lifecycle ?? 0) === (due.lifecycle ?? 0);
 					const began = await beginStop(due, false, left, principal, owed, true).catch(() => undefined);
-					if (began !== undefined) keepGoing(began.work);
+					if (began !== undefined) keepGoing(began.work, "account-delete");
 				}
 				break;
 			}

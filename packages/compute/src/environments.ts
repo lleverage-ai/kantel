@@ -453,13 +453,16 @@ export function createEnvironments(options: EnvironmentsOptions): Environments {
 			pushEgress([done]);
 			const updateSecrets = backend.updateSecrets?.bind(backend);
 			if (updateSecrets !== undefined && done.secretsFloor !== undefined) {
-				keepGoing(updateSecrets(done.id, done.secretsFloor));
+				keepGoing(updateSecrets(done.id, done.secretsFloor), "secrets-delivery");
 			}
 			if (signingTouched) pushSigning([done]);
-			keepGoing(deliverEnv(done));
+			keepGoing(deliverEnv(done), "env-delivery");
 			if (!gone && work.length > 0) {
 				// Its repositories as this call read them, which the caller (who may run commands) authorised.
-				keepGoing(track([done.id], () => provision(done.id, attached === undefined ? [] : [attached])));
+				keepGoing(
+					track([done.id], () => provision(done.id, attached === undefined ? [] : [attached])),
+					"provision",
+				);
 			}
 		} else if (signingTouched && SIGNING_LIVE_STATES.has(done.state)) {
 			pushSigning([done]);
@@ -676,7 +679,8 @@ export function createEnvironments(options: EnvironmentsOptions): Environments {
 			const updateSecrets = backend.updateSecrets?.bind(backend);
 			if (updateSecrets !== undefined) {
 				for (const sandbox of running) {
-					if (sandbox.secretsFloor !== undefined) keepGoing(updateSecrets(sandbox.id, sandbox.secretsFloor));
+					if (sandbox.secretsFloor !== undefined)
+						keepGoing(updateSecrets(sandbox.id, sandbox.secretsFloor), "secrets-delivery");
 				}
 			}
 			if (hadSigning) pushSigning(liveSigning);
