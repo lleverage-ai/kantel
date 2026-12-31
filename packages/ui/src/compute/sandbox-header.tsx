@@ -2,10 +2,19 @@
 
 import type { ReactNode } from "react";
 import { Button } from "../primitives/button.tsx";
+import { agoText } from "../primitives/format.ts";
 import { ClockIcon } from "../primitives/icons.tsx";
+import { useLoad } from "../primitives/load.ts";
 import { EnvironmentIcon, TemplateIcon } from "../primitives/lucide.tsx";
 import { Notice } from "../primitives/surface.tsx";
-import { HOST_UNREACHABLE_NOTICE, idleStopText, type Sandbox, stoppedByText, stopsInText } from "./compute-model.ts";
+import {
+	HOST_UNREACHABLE_NOTICE,
+	idleStopText,
+	type Sandbox,
+	type SnapshotsSource,
+	stoppedByText,
+	stopsInText,
+} from "./compute-model.ts";
 import { ACTING_STATES, SandboxStateLabel } from "./parts.tsx";
 import { moveProgressText } from "./sandbox-move.tsx";
 
@@ -130,35 +139,78 @@ export function SandboxHeader({
 	);
 }
 
+/**
+ * One lost with its host: why, that its files went with it, and a new one from the newest snapshot saved from it that
+ * another host holds, else one set as it was. A read that fails says only the first two.
+ */
+function LostNotice({
+	sandbox,
+	snapshots,
+	now,
+	newLike,
+	newFrom,
+}: {
+	sandbox: Sandbox;
+	snapshots: Pick<SnapshotsSource, "survivor">;
+	now: number;
+	newLike: (() => void) | undefined;
+	newFrom: ((snapshotId: string) => void) | undefined;
+}) {
+	const { id, accountId, hostId } = sandbox;
+	const { state } = useLoad(() => snapshots.survivor({ id, accountId, hostId }), [snapshots, id, accountId, hostId]);
+	const left = state.status === "ready" ? state.value : undefined;
+	const from = left === undefined || newFrom === undefined ? undefined : () => newFrom(left.id);
+	return (
+		<Notice
+			level="error"
+			{...(newLike === undefined && from === undefined
+				? {}
+				: {
+						action: (
+							<span className="flex flex-wrap gap-2">
+								{from === undefined ? null : (
+									<Button size="xs" onClick={from}>
+										New from snapshot
+									</Button>
+								)}
+								{newLike === undefined ? null : (
+									<Button size="xs" onClick={newLike}>
+										New like this
+									</Button>
+								)}
+							</span>
+						),
+					})}
+		>
+			{sandbox.error ?? "Its host was lost."} Its files went with it.
+			{left === undefined ? null : ` ${left.name}, saved from it ${agoText(left.createdAt, now)}, is on another host.`}
+		</Notice>
+	);
+}
+
 /** What's wrong with it, and what there is to do about that. */
 export function SandboxNotices({
 	sandbox,
+	snapshots,
+	now,
 	newLike,
+	newFrom,
 	restartOnLatest,
 }: {
 	sandbox: Sandbox;
+	snapshots: Pick<SnapshotsSource, "survivor">;
+	now: number;
 	/** Opens New sandbox, set as this one is. */
 	newLike: (() => void) | undefined;
+	/** Opens New sandbox from a saved snapshot, by ID. */
+	newFrom: ((snapshotId: string) => void) | undefined;
 	restartOnLatest: (() => void) | undefined;
 }) {
 	return (
 		<>
 			{sandbox.state === "error" && sandbox.error !== undefined ? <Notice level="error">{sandbox.error}</Notice> : null}
 			{sandbox.state === "lost" ? (
-				<Notice
-					level="error"
-					{...(newLike === undefined
-						? {}
-						: {
-								action: (
-									<Button size="xs" onClick={newLike}>
-										New like this
-									</Button>
-								),
-							})}
-				>
-					{sandbox.error ?? "Its host was lost, and it went with it."}
-				</Notice>
+				<LostNotice sandbox={sandbox} snapshots={snapshots} now={now} newLike={newLike} newFrom={newFrom} />
 			) : null}
 			{sandbox.hostUnreachable === true ? (
 				<Notice level="warning">{HOST_UNREACHABLE_NOTICE}</Notice>

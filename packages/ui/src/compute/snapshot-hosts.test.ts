@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { heldElsewhere } from "./compute-model.ts";
 import { createComputeFixtures, EVALS, LLEVERAGE, SAVED_HOSTS, VIEWER } from "./fixtures.ts";
 import { OrganisationPage } from "./organisation-page.tsx";
 import { ProfilePage } from "./profile-page.tsx";
@@ -11,6 +12,29 @@ const text = (html: string): string =>
 		.replace(/<[^>]+>/g, " ")
 		.replace(/\s+/g, " ")
 		.trim();
+
+describe("whether a snapshot is left with its sandbox's host lost", () => {
+	const on = (hostId?: string, state: "held" | "fetching" = "held") => ({
+		...(hostId === undefined ? {} : { hostId }),
+		state,
+		memory: false,
+	});
+
+	it("is where another host holds it, and not one still fetching it", () => {
+		expect(heldElsewhere([on("lost"), on("other")], "lost")).toBe(true);
+		expect(heldElsewhere([on("other")], "lost")).toBe(true);
+		expect(heldElsewhere([on("lost")], "lost")).toBe(false);
+		expect(heldElsewhere([on("lost"), on("other", "fetching")], "lost")).toBe(false);
+		expect(heldElsewhere([], "lost")).toBe(false);
+	});
+
+	it("isn't said of one host that can't be told from the lost one", () => {
+		expect(heldElsewhere([on()], undefined)).toBe(false);
+		expect(heldElsewhere([on("other")], undefined)).toBe(false);
+		// Two hold it, and one was lost at most.
+		expect(heldElsewhere([on(), on()], undefined)).toBe(true);
+	});
+});
 
 describe("a saved snapshot's hosts", () => {
 	it("names each host, held or fetching", () => {

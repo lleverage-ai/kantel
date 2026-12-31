@@ -116,7 +116,7 @@ function watchedFetch(options: ComputeApiOptions): { readonly watched: typeof fe
 
 /**
  * The compute console on the gateway this console is served by. Asks who is calling first: a gateway that doesn't
- * serve the compute routes answers 404, this throws, and the console shows no compute pages. The
+ * serve the compute routes answers 404, this throws, and the console says so. The
  * hosts and images sources are there only for a deployment super-admin; billing isn't, as the API has no plans.
  */
 export async function apiCompute(options: ComputeApiOptions = {}): Promise<ComputeSource> {

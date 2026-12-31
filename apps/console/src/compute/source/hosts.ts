@@ -20,8 +20,6 @@ export const UI_HOST_STATES: Readonly<Record<Host["state"], UiHostState>> = {
 };
 
 function hostOf(host: Host): UiHost {
-	const total = host.allocated.sandboxes;
-	const microvmsOnly = host.tiers.length === 1 && host.tiers[0] === "microvm";
 	return {
 		id: host.id,
 		name: host.name,
@@ -46,8 +44,7 @@ function hostOf(host: Host): UiHost {
 			memoryGb: host.allocated.memoryMb / 1024,
 			diskGb: host.allocated.diskGb,
 		},
-		// The API counts a host's sandboxes but not by type: a host of one type has only that, else they show as isolates.
-		sandboxes: microvmsOnly ? { isolates: 0, microvms: total } : { isolates: total, microvms: 0 },
+		sandboxes: host.allocated.sandboxes,
 		kvm: host.kvm,
 		nestedVirtualisation: host.nestedVirtualisation,
 		...(host.vmsConfined === undefined ? {} : { vmsConfined: host.vmsConfined }),

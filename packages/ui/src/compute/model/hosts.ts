@@ -25,7 +25,8 @@ export interface Host {
 	readonly diskGb: number;
 	/** What's in use now. */
 	readonly used: { readonly vcpus: number; readonly memoryGb: number; readonly diskGb: number };
-	readonly sandboxes: { readonly isolates: number; readonly microvms: number };
+	/** How many sandboxes it has. Kantel doesn't count them by type. */
+	readonly sandboxes: number;
 	/** Can run microVMs: /dev/kvm is there. */
 	readonly kvm: boolean;
 	/** MicroVMs on it get /dev/kvm of their own. */

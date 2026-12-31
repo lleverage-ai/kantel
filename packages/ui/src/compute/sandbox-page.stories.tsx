@@ -75,6 +75,10 @@ function Scenario({
 			sandboxesHref="#sandboxes"
 			sandboxHref={(id) => `#${id}/overview`}
 			environmentHref={(id) => `#environments/${id}`}
+			// A lost one's notice offers a new sandbox, which only an app with pages can open.
+			{...(options?.lost === undefined
+				? {}
+				: { newLikeHref: "#new-like", newFromHref: (id: string) => `#new-from/${id}`, navigate: () => {} })}
 			environments={(accountId) => source.environments.list(accountId)}
 			now={FIXTURE_NOW}
 			narrow={narrow}
@@ -194,6 +198,17 @@ HostUnreachableMobile.meta = { width: 390 };
 
 /** One lost with its host: what happened, what Kantel kept of it, and only New like this and Delete. */
 export const Lost: Story = () => <Scenario options={{ lost: ["sbx_7f3k2m9qa1"] }} />;
+
+/** One lost with a snapshot saved from it on another host: a new sandbox can start from that. */
+export const LostWithSnapshot: Story = () => (
+	<Scenario sandboxId="sbx_4d8n1x7pe2" options={{ lost: ["sbx_4d8n1x7pe2"] }} />
+);
+
+/** The same on a phone. */
+export const LostWithSnapshotMobile: Story = () => (
+	<Scenario sandboxId="sbx_4d8n1x7pe2" options={{ lost: ["sbx_4d8n1x7pe2"] }} narrow />
+);
+LostWithSnapshotMobile.meta = { width: 390 };
 
 /** Its Logs: what Kantel recorded of its commands, and what became of it. */
 export const LostLogs: Story = () => <Scenario options={{ lost: ["sbx_7f3k2m9qa1"] }} view="logs" />;

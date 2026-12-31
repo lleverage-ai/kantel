@@ -153,9 +153,8 @@ describe("resolveComputeSource", () => {
 		expect(loadFixtures).not.toHaveBeenCalled();
 	});
 
-	it("falls back to sample data on 404 when the gateway truly serves no compute API", async () => {
-		const fixtures = stubSource("fixtures");
-		const loadFixtures = vi.fn(async () => fixtures);
+	it("says so on 404, when the gateway serves no compute API, without showing sample data", async () => {
+		const loadFixtures = vi.fn(async () => stubSource("fixtures"));
 		const result = await resolveComputeSource(
 			{
 				hosting: "self-hosted",
@@ -170,10 +169,11 @@ describe("resolveComputeSource", () => {
 			},
 		);
 
-		expect(result.kind).toBe("ready");
-		if (result.kind !== "ready") throw new Error("expected ready");
-		expect(result.sample).toBe(true);
-		expect(loadFixtures).toHaveBeenCalledTimes(1);
+		expect(result).toEqual({
+			kind: "failed",
+			message: "The gateway at this address doesn't serve Kantel's compute API.",
+		});
+		expect(loadFixtures).not.toHaveBeenCalled();
 	});
 
 	it("uses sample data without calling the API when explicitly requested", async () => {

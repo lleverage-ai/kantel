@@ -1,7 +1,7 @@
 // A sandbox's snapshots, the saved ones, and the files in one.
 
 import type { Snapshot } from "@kantel/api/sdk";
-import { FilesRefusedError, FileTooLargeError, type SnapshotsSource } from "@kantel/ui";
+import { FilesRefusedError, FileTooLargeError, heldElsewhere, type SnapshotsSource } from "@kantel/ui";
 import { absolute, contentBytes, entryOf, foldersFirst, refusedPath, refusing } from "./files.ts";
 import { baseFieldOf } from "./images.ts";
 import { actorName, after, allPages, type Context, firstPages, historyPage, isCode } from "./shared.ts";
@@ -12,6 +12,9 @@ type UiSavedSnapshot = Awaited<ReturnType<SnapshotsSource["saved"]>>[number];
 
 /** How many sandboxes are asked for their names at once: what a browser sends one server side by side. */
 const NAMES_AT_ONCE = 6;
+
+/** How many of a lost sandbox's newest saved snapshots are looked at for one another host holds. */
+const SURVIVORS = 3;
 
 /** Why a snapshot was taken: the API's manual and save triggers aren't the UI's, and it has no fork trigger. */
 function reasonOf(trigger: Snapshot["trigger"]): UiSnapshotReason {
@@ -82,6 +85,13 @@ export function snapshotsSource({ api }: Context): SnapshotsSource {
 			};
 			await Promise.all(Array.from({ length: NAMES_AT_ONCE }, ask));
 			return read.map(view);
+		},
+		survivor: async ({ id, accountId, hostId }) => {
+			// Newest first. Only a snapshot's details say which hosts hold it.
+			const { items } = await api.listSnapshots({ account: accountId, sandboxId: id, kind: "saved", limit: SURVIVORS });
+			const read = await Promise.all(items.map((snapshot) => api.getSnapshot(snapshot.id)));
+			const left = read.find((snapshot) => heldElsewhere(snapshot.hosts ?? [], hostId));
+			return left === undefined ? undefined : savedSnapshotOf(left, "");
 		},
 		history: async (sandboxId, accountId) => {
 			// A list defaults to the person's own account, so it names the sandbox's.

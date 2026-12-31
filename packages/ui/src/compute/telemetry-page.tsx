@@ -9,7 +9,7 @@ import { useId, useState } from "react";
 import { Button, IconButton } from "../primitives/button.tsx";
 import { CheckboxField, SegmentedControl, TextField } from "../primitives/controls.tsx";
 import { FormActions, FormField, FormLayout, FormSection } from "../primitives/form-layout.tsx";
-import { compactAge } from "../primitives/format.ts";
+import { agoText } from "../primitives/format.ts";
 import { PlusIcon, XIcon } from "../primitives/icons.tsx";
 import { useLoad } from "../primitives/load.ts";
 import { Skeleton } from "../primitives/spinner.tsx";
@@ -182,12 +182,6 @@ function changeOf(saved: TelemetrySettings, draft: Draft): TelemetryChange {
 		...(attributesChanged ? { attributes } : {}),
 	};
 }
-
-/** "12m ago", "just now". */
-const agoText = (at: number, now: number): string => {
-	const age = compactAge(at, now);
-	return age === "now" ? "just now" : `${age} ago`;
-};
 
 export function TelemetryPage({ source, account, now: fixedNow, narrow = false }: TelemetryPageProps) {
 	const { state, reload } = useLoad(() => source.get(account.id), [source, account.id]);

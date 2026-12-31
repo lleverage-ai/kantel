@@ -105,6 +105,7 @@ export {
 	DEFAULT_SANDBOX_SHAPES,
 	FilesRefusedError,
 	FileTooLargeError,
+	heldElsewhere,
 	sameProxySettings,
 	sandboxActions,
 	sshWithoutCliCommand,

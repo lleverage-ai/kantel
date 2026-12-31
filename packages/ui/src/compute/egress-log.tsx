@@ -9,14 +9,7 @@
 import { Fragment, type ReactNode, useId, useState } from "react";
 import { Button, buttonClass, buttonLabelClass } from "../primitives/button.tsx";
 import { SegmentedControl, SelectField, TextField } from "../primitives/controls.tsx";
-import { compactAge } from "../primitives/format.ts";
-
-/** "now" or "3m ago": the log's one way of saying when, at every width. */
-const agoText = (at: number, now: number): string => {
-	const age = compactAge(at, now);
-	return age === "now" ? "now" : `${age} ago`;
-};
-
+import { agoText } from "../primitives/format.ts";
 import { ChevronDownIcon, ChevronRightIcon } from "../primitives/icons.tsx";
 import { BreakableCommand } from "../primitives/one-time-secret.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";

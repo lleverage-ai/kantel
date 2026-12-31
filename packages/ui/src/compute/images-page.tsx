@@ -8,7 +8,7 @@
 import { Fragment, useState } from "react";
 import { Button } from "../primitives/button.tsx";
 import { PageHeader } from "../primitives/form-layout.tsx";
-import { compactAge } from "../primitives/format.ts";
+import { agoText } from "../primitives/format.ts";
 import { ChevronRightIcon } from "../primitives/icons.tsx";
 import { useLoad } from "../primitives/load.ts";
 import { Skeleton } from "../primitives/spinner.tsx";
@@ -114,12 +114,6 @@ const REASON_LABELS: Readonly<Record<ImageBuildReason, string>> = {
 	push: "Recipe changed",
 };
 
-/** "3h ago", "just now". */
-const ago = (at: number, now: number): string => {
-	const age = compactAge(at, now);
-	return age === "now" ? "just now" : `${age} ago`;
-};
-
 const when = (at: number) => new Date(at).toLocaleString("en-GB");
 
 export function ImagesPage({ source, now: fixedNow, open: initiallyOpen = [] }: ImagesPageProps) {
@@ -187,7 +181,7 @@ function Overview({
 				<a className="font-mono text-code text-accent-text" href={overview.indexUrl} target="_blank" rel="noreferrer">
 					{overview.indexUrl}
 				</a>
-				{overview.generatedAt === undefined ? "" : `, made ${ago(overview.generatedAt, now)}`}.
+				{overview.generatedAt === undefined ? "" : `, made ${agoText(overview.generatedAt, now)}`}.
 			</p>
 			{error !== undefined && images.length === 0 && templates.length === 0 ? null : (
 				<>
@@ -294,7 +288,7 @@ function ImagesTable({
 											<>
 												<span className="block font-mono text-code text-fg">{latest.version}</span>
 												<span className={cellSub} title={when(latest.builtAt)}>
-													built {ago(latest.builtAt, now)}
+													built {agoText(latest.builtAt, now)}
 												</span>
 											</>
 										)}
@@ -316,7 +310,7 @@ function ImagesTable({
 											<None className="text-faint" />
 										) : (
 											<span className="text-muted" title={`${when(latest.scan.scannedAt)}, ${latest.scan.scanner}`}>
-												{ago(latest.scan.scannedAt, now)}
+												{agoText(latest.scan.scannedAt, now)}
 											</span>
 										)}
 									</td>
@@ -445,7 +439,7 @@ function VersionLine({ version, now }: { version: BaseImageVersion; now: number 
 		<li className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
 			<span className="font-mono text-code text-fg">{version.version}</span>
 			<span className="text-muted" title={when(version.builtAt)}>
-				built {ago(version.builtAt, now)}
+				built {agoText(version.builtAt, now)}
 			</span>
 			{version.reason === "cve" ? (
 				<Badge tone="accent">{REASON_LABELS.cve}</Badge>

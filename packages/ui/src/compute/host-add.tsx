@@ -54,6 +54,8 @@ export function AddHostDialog({
 	onJoined: (host: Host) => void;
 	onClose: () => void;
 }) {
+	// While hosts can't reach the console, the dialog asks for its address: the wait goes with the folded command.
+	const [blocked, setBlocked] = useState(false);
 	return (
 		<Dialog
 			open={open}
@@ -61,7 +63,7 @@ export function AddHostDialog({
 			onClose={onClose}
 			actions={
 				<>
-					<span className="mr-auto flex items-center">{poll ? <JoinWaiting /> : null}</span>
+					<span className="mr-auto flex items-center">{poll && !blocked ? <JoinWaiting /> : null}</span>
 					<Button onClick={onClose}>Done</Button>
 				</>
 			}
@@ -79,6 +81,8 @@ export function AddHostDialog({
 					now={now}
 					poll={poll}
 					onJoined={onJoined}
+					blocked={blocked}
+					onBlocked={setBlocked}
 				/>
 			) : null}
 		</Dialog>
@@ -93,6 +97,8 @@ function AddHostBody({
 	now,
 	poll,
 	onJoined,
+	blocked,
+	onBlocked,
 }: {
 	source: HostsSource;
 	pools?: readonly Pool[];
@@ -101,6 +107,8 @@ function AddHostBody({
 	now: number;
 	poll: boolean;
 	onJoined: (host: Host) => void;
+	blocked: boolean;
+	onBlocked: (blocked: boolean) => void;
 }) {
 	// The pool to join, chosen only where there is more than one: else the token names none and the host joins the
 	// default. It goes with the token at once, so a change makes the command again.
@@ -125,8 +133,16 @@ function AddHostBody({
 			{poolsFailed ? (
 				<Notice level="warning">Kantel couldn't read the pools, so this host joins the default pool.</Notice>
 			) : null}
-			<span className="text-sm font-medium">Run this on the host</span>
-			<HostJoinCommand source={source} input={joining} now={now} onJoined={onJoined} poll={poll} />
+			<span className="text-sm font-medium">{blocked ? "Give hosts an address" : "Run this on the host"}</span>
+			<HostJoinCommand
+				source={source}
+				input={joining}
+				now={now}
+				onJoined={onJoined}
+				poll={poll}
+				onBlocked={onBlocked}
+				after={poll && blocked ? <JoinWaiting /> : undefined}
+			/>
 			<Disclosure summary="Name and labels">
 				<div className="flex min-w-0 flex-col gap-3">
 					<TextField

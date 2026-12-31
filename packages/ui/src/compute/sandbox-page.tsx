@@ -75,6 +75,8 @@ export interface SandboxPageProps {
 	readonly sandboxHref?: (sandboxId: string) => string;
 	/** New sandbox, set as this one is: the menu's New like this. */
 	readonly newLikeHref?: string;
+	/** New sandbox from a saved snapshot, by ID: a lost sandbox's offer. */
+	readonly newFromHref?: (snapshotId: string) => string;
 	/** Goes to a path in the app; without it the page changes view in place. */
 	readonly navigate?: (path: string) => void;
 	/** Its name, once read and when it changes: for the window's title. */
@@ -164,7 +166,8 @@ const TAB_LABELS: Readonly<Record<SandboxTab, string>> = {
 
 export function SandboxPage(props: SandboxPageProps) {
 	const { source, snapshots, egress, hosting, sandboxId, accountId, openAccount, navigate, onName } = props;
-	const { href, sandboxesHref, sandboxHref, environmentHref, templateHref, newLikeHref, filesHref } = props;
+	const { href, sandboxesHref, sandboxHref, environmentHref, templateHref, newLikeHref, newFromHref, filesHref } =
+		props;
 	const { now: fixedNow, pollMs = movingPollMs(source), narrow = false, menuOpen = false, environments } = props;
 	const read = useSandbox(source, sandboxId, pollMs, fixedNow !== undefined);
 	const { sandbox, reload } = read;
@@ -200,6 +203,8 @@ export function SandboxPage(props: SandboxPageProps) {
 
 	const { acting, act } = useActing(read, setNotice);
 	const newLike = newLikeHref === undefined || navigate === undefined ? undefined : () => navigate(newLikeHref);
+	const newFrom =
+		newFromHref === undefined || navigate === undefined ? undefined : (id: string) => navigate(newFromHref(id));
 
 	// A screen's page has no console around it, so no padding either: these states bring their own.
 	const frame = { sandboxesHref, padded: isScreen(asked) };
@@ -279,7 +284,14 @@ export function SandboxPage(props: SandboxPageProps) {
 				/>
 				{menu.dialogs}
 			</SandboxHeader>
-			<SandboxNotices sandbox={sandbox} newLike={newLike} restartOnLatest={menu.restartOnLatest} />
+			<SandboxNotices
+				sandbox={sandbox}
+				snapshots={snapshots}
+				now={now}
+				newLike={newLike}
+				newFrom={newFrom}
+				restartOnLatest={menu.restartOnLatest}
+			/>
 			{notice === undefined ? null : <ActionNotice notice={notice} onDismiss={() => setNotice(undefined)} />}
 			<PageTabs
 				label={sandbox.name}
