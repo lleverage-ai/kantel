@@ -40,7 +40,8 @@ export function madeOnOf(made: SnapshotMadeOn): SnapshotMadeOn {
  * Whether a snapshot of a running sandbox (`asked`, as read when it was asked for) becomes its newest, what it resumes
  * from: only if nothing newer was published since. A stop, a move, an upgrade, a loss and a delete each say what its
  * newest is, or that it has none, in a write that moves its `lifecycle` on, so any of those is newer. Of others taken
- * as it ran, one asked for later is; the one it had when asked is older, whatever the clock of the gateway that took it.
+ * as it ran, one asked for later is, by the clocks of the gateways that took them (either is of the same run, so near
+ * enough does); the one it had when asked is older, whatever they say.
  */
 function becomesNewest(snapshot: StoredSnapshot, asked: StoredSandbox, latest: StoredSandbox): boolean {
 	return (

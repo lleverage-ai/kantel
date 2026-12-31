@@ -196,7 +196,8 @@ writes only while the sandbox is still in the state the call read it in:
 - **A sandbox's newest snapshot is never put back to an older one.** What moves a sandbox on (a stop, a move, an upgrade,
   a loss, a delete) writes its `latestSnapshotId`, or clears it, in that same write. A snapshot taken as it runs becomes
   its newest only while its `lifecycle` is as it was when the snapshot was asked for and no later-asked one has: else it
-  is history only.
+  is history only. Two that overlap are of the same run, and ordered by the clocks of the gateways that took them: near
+  enough, as either is one to resume from.
 
 The queue inside each process (`pending`) still orders one gateway's own work on a sandbox. It no longer has to
 protect anything across gateways.
