@@ -298,10 +298,12 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 
 		resumeSandbox: async (principal, { params, body }) => restart(principal, params.sandboxId, body, "resume"),
 
-		recoverSandbox: async (principal, { params, idempotencyKey }) => {
+		recoverSandbox: async (principal, { params, body, idempotencyKey }) => {
 			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "sandboxes:write");
 			// A running sandbox is recovered too, so a retry would restart it again: with the key it answers the first.
-			return once(principal, "recoverSandbox", { params, idempotencyKey }, async () => {
+			// Without a wait its key is for the same request as one kept before a recovery took a body.
+			const asked = { params, ...(body.wait === true ? { body } : {}), idempotencyKey };
+			return once(principal, "recoverSandbox", asked, async () => {
 				const current = await settledFor(principal, sandbox.id);
 				if (current.state !== "running" && current.state !== "error") {
 					throw new KantelError("conflict", `A ${current.state} sandbox is started or resumed, not recovered`);
@@ -310,7 +312,7 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 				const from = await readyToBoot(principal, role, current);
 				const claimed = await claimBoot(current, { via: "recover" });
 				if (!("moved" in claimed)) throw notClaimed(current, claimed.lost);
-				return answered(principal, await launch(principal, role, claimed, from, { via: "recover" }));
+				return answered(principal, await launch(principal, role, claimed, from, { via: "recover" }), body.wait);
 			});
 		},
 

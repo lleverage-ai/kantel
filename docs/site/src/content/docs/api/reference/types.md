@@ -1928,6 +1928,12 @@ The settings as you last read them: `GET /proxy`'s answer will do. Given, the wr
 | `headers` | Record&lt;string, string&gt; | no |  |
 | `signals` | `"metrics"` or `"logs"`[] | no |  |
 
+### RecoverSandboxBody
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `wait` | boolean | no | Answer once it is `running` (or `error`). |
+
 ### RefreshedMount
 
 A bucket mount as the sandbox shows it after a refresh.

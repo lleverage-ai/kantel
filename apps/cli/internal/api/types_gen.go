@@ -2531,6 +2531,11 @@ const (
 	PutTelemetryBodySignalsItemLogs    PutTelemetryBodySignalsItem = "logs"
 )
 
+type RecoverSandboxBody struct {
+	// Answer once it is `running` (or `error`).
+	Wait *bool `json:"wait,omitempty"`
+}
+
 type RefreshMountsBody struct {
 	// Just the bucket mount at this path. Default: every bucket mount of the sandbox's.
 	Path *string `json:"path,omitempty"`

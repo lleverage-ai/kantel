@@ -57,6 +57,9 @@ func TestHelpHidesPortExposeAndHostListMoved(t *testing.T) {
 	r = run(t, []string{"host", "list"}, opts{})
 	eq(t, "moved exit", r.Code, 2)
 	contains(t, "moved", r.Stderr, "kantel-admin host list (your own hosts: kantel hosts list)")
+	r = run(t, []string{"host", "add"}, opts{})
+	eq(t, "add exit", r.Code, 2)
+	contains(t, "add", r.Stderr, "kantel hosts add")
 	eq(t, "calls", len(r.Calls), 0)
 }
 

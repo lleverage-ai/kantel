@@ -302,6 +302,10 @@ kantel recover <sandbox…> [flags]
 
 Also: `kantel sandbox recover`.
 
+| Flag | What it does |
+| --- | --- |
+| `--no-wait` | Answer at once rather than once it runs |
+
 ### kantel upgrade
 
 Turn an isolate into a microVM, with the same ID, files and settings.

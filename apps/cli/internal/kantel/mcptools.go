@@ -290,11 +290,11 @@ var mcpTools = []mcpTool{
 			}
 			var raw json.RawMessage
 			if a.isTrue("recover") {
-				s, err := t.client.RecoverSandbox(ctx, id, api.Raw(&raw))
+				s, err := recoverAndWait(ctx, t.client, id, &raw, recoverWait)
 				if err != nil {
 					return toolResult{}, err
 				}
-				return jsonResult(raw, fmt.Sprintf("Sandbox %s is %s. A command run in it now waits for it to start.", s.ID, stateLine(*s))), nil
+				return sandboxAnswer(raw, s), nil
 			}
 			s, err := t.client.ResumeSandbox(ctx, id, api.ResumeSandboxBody{Wait: api.Ptr(true)}, api.Raw(&raw))
 			if err != nil {

@@ -2890,6 +2890,16 @@
 						}
 					}
 				],
+				"requestBody": {
+					"required": false,
+					"content": {
+						"application/json": {
+							"schema": {
+								"$ref": "#/components/schemas/RecoverSandboxBody"
+							}
+						}
+					}
+				},
 				"responses": {
 					"200": {
 						"description": "The sandbox, starting.",
@@ -22374,6 +22384,16 @@
 					}
 				},
 				"title": "PutTelemetryBody"
+			},
+			"RecoverSandboxBody": {
+				"type": "object",
+				"properties": {
+					"wait": {
+						"type": "boolean",
+						"description": "Answer once it is `running` (or `error`)."
+					}
+				},
+				"title": "RecoverSandboxBody"
 			},
 			"RefreshedMount": {
 				"type": "object",

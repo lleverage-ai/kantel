@@ -899,6 +899,11 @@ export const ResumeSandboxBody = Type.Object(
 	{ title: "ResumeSandboxBody" },
 );
 
+export const RecoverSandboxBody = Type.Object(
+	{ wait: ResumeSandboxBody.properties.wait },
+	{ title: "RecoverSandboxBody" },
+);
+
 export const StartSandboxBody = Type.Object(
 	{
 		...ResumeSandboxBody.properties,
@@ -942,6 +947,7 @@ export type GuestCapabilities = Static<typeof GuestCapabilities>;
 export type GuestFeature = Static<typeof GuestFeature>;
 export type Sandbox = Static<typeof Sandbox>;
 export type CreateSandboxBody = Static<typeof CreateSandboxBody>;
+export type RecoverSandboxBody = Static<typeof RecoverSandboxBody>;
 export type ForkSandboxBody = Static<typeof ForkSandboxBody>;
 export type UpgradeSandboxBody = Static<typeof UpgradeSandboxBody>;
 export type MoveSandboxBody = Static<typeof MoveSandboxBody>;

@@ -318,6 +318,8 @@ Restarts the machine of a sandbox that doesn't answer or is in `error`, on its d
 | --- | --- | --- | --- |
 | `Idempotency-Key` | string | no | A key of your choosing, unique per call, such as a UUID. A retry with the same key gets the first call's answer and does nothing again. While the first call is still working, a retry is `conflict` (`details.idempotencyKey` `in_progress`): retry it later. A first call that didn't finish (it failed part way, or stopped answering) is never done again under its key: a retry is `conflict` (`held`), so check, then use a new key. The same key with a different request is `refused`. (at most 255 characters) |
 
+**Body**: [RecoverSandboxBody](/api/reference/types/#recoversandboxbody)
+
 **Answers**
 
 - `200`: [Sandbox](/api/reference/types/#sandbox) (`application/json`). The sandbox, starting.
