@@ -503,7 +503,7 @@ One of: `"cpu"` or `"memory"` or `"wall"`.
 
 ### Cost
 
-What a sandbox costs at the deployment's rates. A self-hosted install's rates are 0 unless its operator sets them.
+What a sandbox costs at the deployment's rates. A deployment that has set none (`getSandboxShapes` then answers no `rates`) works it out from placeholder ones, which are not real prices.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -2543,7 +2543,7 @@ Sets or rotates an environment's host-side Git signing key, or updates its allow
 
 ### ShapeRates
 
-What an hour costs, per vCPU and GB; absent where it is free.
+What an hour costs, per vCPU and GB; absent where the deployment has set no prices of its own, and a `Cost` is then no real price.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |

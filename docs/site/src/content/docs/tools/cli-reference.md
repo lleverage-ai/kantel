@@ -438,7 +438,7 @@ kantel extend &lt;sandbox&gt; 120 moves its stop to two hours from now. kantel e
 
 ### kantel usage
 
-A sandbox's running time, CPU and cost over the last day, and its peak memory and CPU.
+A sandbox's running time and CPU over the last day, and its peak memory and CPU.
 
 ```sh
 kantel usage <sandbox> [flags]
@@ -446,7 +446,7 @@ kantel usage <sandbox> [flags]
 
 Also: `kantel sandbox usage`.
 
-The peaks are its highest single readings since it was made, kept after the readings themselves are gone and after it is deleted: size a sandbox from them, as a mean can be half its peak or less.
+The peaks are its highest single readings since it was made, kept after the readings themselves are gone and after it is deleted: size a sandbox from them, as a mean can be half its peak or less. Its cost is there too where the deployment has set prices.
 
 ## Commands and files
 
@@ -1298,7 +1298,7 @@ It changes the account commands act in (--account or kantel org use); it needs a
 
 ### kantel org usage
 
-The account's running time and cost, and its limits.
+The account's running time and limits, and its cost where the deployment has set prices.
 
 ```sh
 kantel org usage [flags]

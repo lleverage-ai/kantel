@@ -162,7 +162,16 @@ describe("sandbox shapes", () => {
 		expect(shapes.microvm?.presets.map((preset) => preset.name)).toEqual(["small", "default", "large", "xlarge"]);
 		// Hosts keep no warm pools, so no preset says it is warm.
 		expect(shapes.microvm?.presets.some((preset) => "warm" in preset)).toBe(false);
-		// Self-hosted, sandboxes have no price.
-		expect(shapes.rates).toBeUndefined();
+	});
+
+	it("answers rates only where the deployment has set its own, as placeholders are no prices", async () => {
+		for (const mode of ["hosted", "selfhosted"] as const) {
+			const unpriced = setup(undefined, { mode });
+			expect((await unpriced.tom.getSandboxShapes()).rates).toBeUndefined();
+			// A cost is still answered: scripts read it.
+			expect((await unpriced.tom.createSandbox({ type: "isolate", wait: true })).cost.ratePerHour).toBeGreaterThan(0);
+			const rates = { currency: "EUR", microvmPerVcpuHour: 0.5, microvmPerGbHour: 0.25, isolatePerGbHour: 0.125 };
+			expect((await setup(undefined, { mode, rates }).tom.getSandboxShapes()).rates).toEqual(rates);
+		}
 	});
 });

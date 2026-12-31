@@ -36,7 +36,8 @@ gateway always serves it, and its console runs on it.
   errors in the guard's own words. On Node and Bun (`createNodeOutbound`, `./outbound-node`) it connects to the address
   it judged; on a Worker, which can't choose one, it judges the URL. A gateway passes it as `outbound`, with what its
   deployment allows besides (`KANTEL_OUTBOUND_ALLOW`, `parseOutboundAllow`).
-- Costs come from `PLACEHOLDER_RATES` until a deployment sets its own prices.
+- Costs come from `PLACEHOLDER_RATES` until a deployment sets its own prices (`rates`). Until then `getSandboxShapes`
+  answers no `rates`, and the CLI and console show no cost.
 
 ## A local server
 

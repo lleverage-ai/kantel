@@ -63,7 +63,7 @@ export interface AccountUsage {
 	/** Sandboxes running now. */
 	readonly running: number;
 	readonly runningSeconds: number;
-	/** What a sandbox costs at the deployment's rates. A self-hosted install's rates are 0 unless its operator sets them. */
+	/** What a sandbox costs at the deployment's rates. A deployment that has set none (`getSandboxShapes` then answers no `rates`) works it out from placeholder ones, which are not real prices. */
 	readonly cost: Cost;
 	/** The account's limits, where the deployment sets any. */
 	readonly limits?: AccountLimits;
@@ -544,7 +544,7 @@ export interface ComputePageQuery {
 	readonly cursor?: string;
 }
 
-/** What a sandbox costs at the deployment's rates. A self-hosted install's rates are 0 unless its operator sets them. */
+/** What a sandbox costs at the deployment's rates. A deployment that has set none (`getSandboxShapes` then answers no `rates`) works it out from placeholder ones, which are not real prices. */
 export interface Cost {
 	/** ISO 4217, such as `USD`. */
 	readonly currency: string;
@@ -2485,7 +2485,7 @@ export interface Sandbox {
 	readonly startedAt?: number;
 	/** Epoch milliseconds, UTC. */
 	readonly stoppedAt?: number;
-	/** What a sandbox costs at the deployment's rates. A self-hosted install's rates are 0 unless its operator sets them. */
+	/** What a sandbox costs at the deployment's rates. A deployment that has set none (`getSandboxShapes` then answers no `rates`) works it out from placeholder ones, which are not real prices. */
 	readonly cost: Cost;
 	readonly usage: UsageSummary;
 	/** The host it runs on (or last ran on): shown to a super-admin, and to anyone who can see the sandbox when it is one of its account's own hosts. Absent until it is placed, and for a shared host to anyone else. */
@@ -2827,7 +2827,7 @@ export interface SandboxShapes {
 	readonly isolate: IsolateShapes;
 	/** Absent when no host the account may use runs microVMs. `diskGb` is the disk a microVM may ask for (`resources.diskGb`), whatever its vCPUs and memory: within the hosts' limits and the free disk they last reported, its `default` the default preset's. A sandbox no host has the free disk for now goes to `error` with `placementReason` `insufficient_capacity`. `diskGb` is absent when no host takes a disk off its presets, or none has the free disk for its least. */
 	readonly microvm?: MicrovmShapes;
-	/** What an hour costs, per vCPU and GB; absent where it is free. */
+	/** What an hour costs, per vCPU and GB; absent where the deployment has set no prices of its own, and a `Cost` is then no real price. */
 	readonly rates?: ShapeRates;
 }
 
@@ -2939,7 +2939,7 @@ export interface SandboxUsage {
 	readonly totals: {
 		readonly runningSeconds: number;
 		readonly cpuSeconds: number;
-		/** What a sandbox costs at the deployment's rates. A self-hosted install's rates are 0 unless its operator sets them. */
+		/** What a sandbox costs at the deployment's rates. A deployment that has set none (`getSandboxShapes` then answers no `rates`) works it out from placeholder ones, which are not real prices. */
 		readonly cost: Cost;
 	};
 	/** The memory it may use, when its host reports it or its size sets it. */
@@ -3069,7 +3069,7 @@ export interface ShapeRange {
 	readonly default: number;
 }
 
-/** What an hour costs, per vCPU and GB; absent where it is free. */
+/** What an hour costs, per vCPU and GB; absent where the deployment has set no prices of its own, and a `Cost` is then no real price. */
 export interface ShapeRates {
 	readonly currency: string;
 	readonly microvmPerVcpuHour: number;

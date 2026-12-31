@@ -184,7 +184,10 @@ func TestOrganisationSettingsMembersAndInvites(t *testing.T) {
 	eq(t, "usage exit", usage.Code, 0)
 	matches(t, "usage", usage.Stdout, `running time\s+1h 1m`)
 	matches(t, "limit", usage.Stdout, `limit concurrentSandboxes\s+10`)
-	since := last(usage).Query["since"]
+	var since []string
+	for _, c := range usage.Calls {
+		since = append(since, c.Query["since"]...)
+	}
 	if len(since) != 1 || since[0] == "" {
 		t.Errorf("usage since: %v", since)
 	}

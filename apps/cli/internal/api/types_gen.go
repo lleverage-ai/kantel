@@ -592,7 +592,7 @@ type CompleteFilePartsBody struct {
 	Upload string `json:"upload"`
 }
 
-// What a sandbox costs at the deployment's rates. A self-hosted install's rates are 0 unless its operator sets them.
+// What a sandbox costs at the deployment's rates. A deployment that has set none (`getSandboxShapes` then answers no `rates`) works it out from placeholder ones, which are not real prices.
 type Cost struct {
 	// ISO 4217, such as `USD`.
 	Currency string `json:"currency"`
@@ -3267,7 +3267,7 @@ type ShapeRange struct {
 	Step    int64 `json:"step"`
 }
 
-// What an hour costs, per vCPU and GB; absent where it is free.
+// What an hour costs, per vCPU and GB; absent where the deployment has set no prices of its own, and a `Cost` is then no real price.
 type ShapeRates struct {
 	Currency           string  `json:"currency"`
 	IsolatePerGbHour   float64 `json:"isolatePerGbHour"`

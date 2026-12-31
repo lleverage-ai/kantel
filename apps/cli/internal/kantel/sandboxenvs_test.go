@@ -165,7 +165,7 @@ func TestInfoAndEgressShowEveryEnvironment(t *testing.T) {
 	if strings.Contains(none.Stdout, "environments") {
 		t.Errorf("an environments line with none: %q", none.Stdout)
 	}
-	eq(t, "none calls", len(none.Calls), 1)
+	eq(t, "none calls", strings.Join(lines(none.Calls), "\n"), "GET /v1/sandboxes/sbx_test1\nGET /v1/sandbox-shapes")
 
 	// --json is Kantel's answer alone.
 	asJSON := run(t, []string{"info", "sbx_test1", "--json"}, opts{routes: routes{
