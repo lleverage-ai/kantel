@@ -1,7 +1,7 @@
 name: Main
 
 # The release pipeline: Kantel has no tags or releases, so a push to main is the release and deploys to Cloudflare.
-# Pull requests run only the tests they can break (ci.yml), so they move quickly on the two self-hosted runners. The
+# Pull requests run only the tests they can break, on GitHub-hosted runners (ci.yml). The
 # heavy checks run here once, on main's newest head: CI with every test, the self-hosted stack
 # and the sandbox image, side by side. The Cloudflare deploy needs all three to pass on this same commit; if any fails
 # or is cancelled, nothing deploys and the commit shows the failing check. A run by hand on main (`gh workflow run
