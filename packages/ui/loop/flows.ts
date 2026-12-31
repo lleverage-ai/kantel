@@ -622,6 +622,8 @@ const FLOWS: readonly Flow[] = [
 			const now = async () => Number(await chart.getAttribute("aria-valuenow"));
 			const shown = page.locator(".kt-metrics-reading");
 			await chart.focus();
+			// Time stands still from here, but as it is run on below: a reading come between two keys would move the newest.
+			await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
 			is("readings shown before a key", await shown.count(), 0);
 			await chart.press("ArrowLeft");
 			await shown.waitFor();
