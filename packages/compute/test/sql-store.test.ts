@@ -685,7 +685,7 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		expect(await store.pendingKills("sbx_1")).toEqual(["cmd_owed"]);
 	});
 
-	it("pages commands, snapshots and deliveries newest-first and breaks ties by insertion order", async () => {
+	it("pages commands, snapshots and deliveries newest-first, the later recorded of a tie before the other", async () => {
 		const { store } = await open();
 		for (let i = 0; i < 4; i++) {
 			await store.commands.put({
@@ -705,20 +705,20 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		const whole = { outputBytes: 100, maxBytes: 1e6 };
 		// By an older gateway's offset, then past where that page ended, in the middle of a tie.
 		const cmdPage = await store.listCommandsPage("sbx_1", { ...whole, offset: 1, limit: 2 });
-		expect(ids(cmdPage.items)).toEqual(["cmd_3", "cmd_0"]);
+		expect(ids(cmdPage.items)).toEqual(["cmd_2", "cmd_1"]);
 		expect(cmdPage.next?.at).toBe(1000);
 		const cmdLast = await store.listCommandsPage("sbx_1", { ...whole, after: cmdPage.next, limit: 2 });
-		expect(ids(cmdLast.items)).toEqual(["cmd_1"]);
+		expect(ids(cmdLast.items)).toEqual(["cmd_0"]);
 		expect(cmdLast.next).toBeUndefined();
 		// Since a time, that time included.
 		const since = await store.listCommandsPage("sbx_1", { ...whole, since: 1100, limit: 5 });
-		expect(ids(since.items)).toEqual(["cmd_2", "cmd_3"]);
+		expect(ids(since.items)).toEqual(["cmd_3", "cmd_2"]);
 		expect(since.next).toBeUndefined();
 		// And those named, but never another sandbox's.
 		const { sandboxId: _, ...other } = cmdLast.items[0]!;
 		await store.commands.put({ ...other, id: "cmd_other", sandboxId: "sbx_2" });
 		const also = { ...whole, since: 1100, also: ["cmd_1", "cmd_2", "cmd_other", "cmd_none"], limit: 5 };
-		expect(ids((await store.listCommandsPage("sbx_1", also)).items)).toEqual(["cmd_2", "cmd_3", "cmd_1"]);
+		expect(ids((await store.listCommandsPage("sbx_1", also)).items)).toEqual(["cmd_3", "cmd_2", "cmd_1"]);
 		// One list to page through, by number and by size: nothing named comes round again.
 		const named = { ...also, also: ["cmd_0", "cmd_1", "cmd_3", "cmd_other"] };
 		for (const bound of [{ limit: 1 }, { limit: 3 }, { limit: 10, maxBytes: 1 }]) {
@@ -730,11 +730,11 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 				if (page.next === undefined) break;
 				after = page.next;
 			}
-			expect(seen).toEqual(["cmd_2", "cmd_3", "cmd_0", "cmd_1"]);
+			expect(seen).toEqual(["cmd_3", "cmd_2", "cmd_1", "cmd_0"]);
 		}
 		for (const [offset, left] of [
-			[1, ["cmd_3", "cmd_0"]],
-			[3, ["cmd_1"]],
+			[1, ["cmd_2", "cmd_1"]],
+			[3, ["cmd_0"]],
 			[4, []],
 		] as const) {
 			expect(ids((await store.listCommandsPage("sbx_1", { ...named, offset, limit: 2 })).items)).toEqual(left);
@@ -757,10 +757,10 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 			});
 		}
 		const s1 = await store.listSnapshotsPage({ accountId: "acc_a" }, { limit: 2 });
-		expect(ids(s1.items)).toEqual(["snap_2", "snap_3"]);
+		expect(ids(s1.items)).toEqual(["snap_3", "snap_2"]);
 		expect(s1.next).toBeDefined();
 		const s2 = await store.listSnapshotsPage({ accountId: "acc_a" }, { limit: 2, after: s1.next });
-		expect(ids(s2.items)).toEqual(["snap_0", "snap_1"]);
+		expect(ids(s2.items)).toEqual(["snap_1", "snap_0"]);
 		const byKind = await store.listSnapshotsPage({ accountId: "acc_a", kind: "saved" }, { limit: 10 });
 		expect(ids(byKind.items)).toEqual(["snap_2", "snap_0"]);
 		const bySbx = await store.listSnapshotsPage({ accountId: "acc_a", sandboxId: "sbx_2" }, { limit: 10 });

@@ -248,7 +248,8 @@ export interface AlarmStorage {
 /**
  * Coordinates Durable Object alarm wakes: `wakeAt` arms an alarm unless one is already armed sooner (logging any
  * failure before rethrowing), and `run` arms a safety wake before running `work`, then replaces or removes it from
- * `work`'s answer and any `wakeAt` calls made while `work` ran.
+ * `work`'s answer and any `wakeAt` calls made while `work` ran. Each reads the alarm and sets it in a turn of its own, or
+ * of two asked for at once the later could be the one left armed.
  */
 export function createAlarmCoordinator(
 	storage: AlarmStorage,
@@ -263,13 +264,26 @@ export function createAlarmCoordinator(
 	const log = options.log ?? ((message, error) => console.error(message, error));
 	let active = false;
 	let pendingWake = Number.POSITIVE_INFINITY;
+	let last: Promise<unknown> = Promise.resolve();
+	const inTurn = <T>(change: () => Promise<T>): Promise<T> => {
+		const turn = last.then(change);
+		last = turn.catch(() => undefined);
+		return turn;
+	};
+	/** Arms the alarm for `at` unless one is armed sooner; answers whether it did. */
+	const armBy = (at: number) =>
+		inTurn(async () => {
+			const armed = await storage.getAlarm();
+			if (armed !== null && armed <= at) return false;
+			await storage.setAlarm(at);
+			return true;
+		});
 
 	return {
 		async wakeAt(at: number): Promise<void> {
 			if (active && at < pendingWake) pendingWake = at;
 			try {
-				const armed = await storage.getAlarm();
-				if (armed === null || at < armed) await storage.setAlarm(at);
+				await armBy(at);
 			} catch (error) {
 				log("kantel: could not set alarm", error);
 				throw error;
@@ -279,8 +293,7 @@ export function createAlarmCoordinator(
 			const safetyAt = now() + safetyMs;
 			let safetyArmed = false;
 			try {
-				await storage.setAlarm(safetyAt);
-				safetyArmed = true;
+				safetyArmed = await armBy(safetyAt);
 			} catch (error) {
 				log("kantel: could not set safety alarm", error);
 			}
@@ -295,14 +308,16 @@ export function createAlarmCoordinator(
 			const during = pendingWake;
 			pendingWake = Number.POSITIVE_INFINITY;
 			try {
-				const armed = await storage.getAlarm();
-				const realArmed = armed !== null && (!safetyArmed || armed !== safetyAt) ? armed : Number.POSITIVE_INFINITY;
-				const desired = Math.min(next ?? Number.POSITIVE_INFINITY, realArmed, during);
-				if (Number.isFinite(desired)) {
-					if (armed !== desired) await storage.setAlarm(desired);
-				} else if (safetyArmed && armed === safetyAt) {
-					await storage.deleteAlarm();
-				}
+				await inTurn(async () => {
+					const armed = await storage.getAlarm();
+					const realArmed = armed !== null && (!safetyArmed || armed !== safetyAt) ? armed : Number.POSITIVE_INFINITY;
+					const desired = Math.min(next ?? Number.POSITIVE_INFINITY, realArmed, during);
+					if (Number.isFinite(desired)) {
+						if (armed !== desired) await storage.setAlarm(desired);
+					} else if (safetyArmed && armed === safetyAt) {
+						await storage.deleteAlarm();
+					}
+				});
 			} catch (error) {
 				log("kantel: could not update alarm after duties", error);
 			}

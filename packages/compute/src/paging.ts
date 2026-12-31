@@ -3,7 +3,7 @@
  * `listEvents`, `listSnapshots`, `listWebhookDeliveries`).
  *
  * Cursors are opaque base64 strings tagged by shape (`s:<seq>` for `seq`-ordered lists, `t:<at>:<seq>` for
- * `(createdAt DESC, seq ASC)` lists). Old gateways validate `/^\d+$/`, so a rollback refuses new cursors with
+ * `(createdAt DESC, seq DESC)` lists). Old gateways validate `/^\d+$/`, so a rollback refuses new cursors with
  * `invalid` rather than answering the wrong page; new gateways still read legacy numeric offset cursors during a
  * deploy and emit keyset cursors for the pages that follow.
  */
