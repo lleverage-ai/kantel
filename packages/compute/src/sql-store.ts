@@ -1336,7 +1336,7 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 	// One batch at a time on Postgres, whichever gateway's, held until it is committed: so entries get their places in the
 	// order they can be read, and a reader of what arrives (`EgressReads.arrived`) passes none that turns up behind it. In
 	// one statement, as each would wait for the last. (A gateway from before this takes no turn, until it is upgraded.)
-	const takingTurns = "SELECT pg_advisory_xact_lock(7316102025)";
+	const takingTurns = "SELECT pg_advisory_xact_lock(7316102026)";
 	const insertAllSql = `INSERT INTO compute_api_records (kind, id, seq, version, data)
 		SELECT 'egress', entry.id, nextval('compute_api_records_seq'), 1, entry.data FROM (
 			SELECT made ->> 0 AS id, made ->> 1 AS data

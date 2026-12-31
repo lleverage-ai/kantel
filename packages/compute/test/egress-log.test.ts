@@ -355,6 +355,22 @@ describe.each(testDatabaseKinds())("following on $name", sqlTimeout, (kind) => {
 		);
 	});
 
+	it("writes entries while an index is being built, on Postgres", async () => {
+		const { store, driver } = await sqlStore(kind);
+		if (driver.dialect !== "postgres" || kind.testTimeoutMs !== undefined) return;
+		// As one gateway holds it for as long as a build takes (`migratePostgresIndexes`).
+		let built = false;
+		const building = driver
+			.batch([{ sql: "SELECT pg_advisory_xact_lock(7316102027)" }, { sql: "SELECT pg_sleep(2)" }])
+			.then(() => {
+				built = true;
+			});
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		await store.egressWrites.append("sbx_1", [entry("sbx_1", 1, 1)], 1000);
+		expect(built).toBe(false);
+		await building;
+	});
+
 	it("shows what arrives in the places of entries that are gone, or says to start over", async () => {
 		const { store, driver } = await sqlStore(kind);
 		const reads = store.egressReads;

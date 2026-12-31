@@ -1,7 +1,7 @@
 import type { SqlDriver } from "./index.ts";
 
 /** One gateway at a time builds indexes, whatever the table: an unfinished build elsewhere is not a failed one. */
-const BUILD_LOCK = 7316102025;
+const BUILD_LOCK = 7316102027;
 
 const TURN_WAIT_MS = 250;
 
