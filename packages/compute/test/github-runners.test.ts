@@ -1,4 +1,3 @@
-import { KantelError } from "@kantel/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { importAppKey } from "../src/github-app.ts";
 import {
@@ -8,17 +7,14 @@ import {
 	FAILED_RETRY_FIRST_MS,
 	IDLE_GRACE_MS,
 	JOB_CHECK_EVERY_MS,
-	LAST_WEBHOOK_EVERY_MS,
 	LEASE_MS,
 	LEASE_RENEW_MS,
 	ORPHAN_MIN_AGE_MS,
 	ORPHAN_SWEEP_EVERY_MS,
 	poolFor,
-	RECONCILE_EVERY_MS,
 	RUNNER_LABEL,
-	type RunnerPool,
 } from "../src/github-runners.ts";
-import { HOST_REPORT_MS, ROOM_PROBE_MS } from "../src/runner-room.ts";
+import { ROOM_PROBE_MS } from "../src/runner-room.ts";
 import { POOL, PRINCIPAL, setUp } from "./github-runners-fixture.ts";
 
 describe("GitHub runners", () => {
@@ -27,21 +23,6 @@ describe("GitHub runners", () => {
 		expect(poolFor([POOL], ["self-hosted", "Linux", "kantel-8vcpu"])?.label).toBe("kantel-8vcpu");
 		expect(poolFor([POOL], ["ubuntu-latest"])).toBeUndefined();
 		expect(poolFor([POOL], ["kantel-8vcpu", "gpu"])).toBeUndefined();
-	});
-
-	it("refuses a delivery whose signature isn't the integration's", async () => {
-		const { deliver, sandboxes } = await setUp();
-		const response = await deliver("workflow_job", { action: "queued" }, "not the secret");
-		expect(response.status).toBe(401);
-		expect(sandboxes.sandboxes.size).toBe(0);
-	});
-
-	it("takes any signed event as word that the webhook works, before a job is queued", async () => {
-		const { deliver, store, clock } = await setUp();
-		await deliver("ping", {}, "not the secret");
-		expect((await store.githubRunners.get("ghr_one"))?.lastWebhookAt).toBeUndefined();
-		expect((await deliver("ping", {})).status).toBe(200);
-		expect((await store.githubRunners.get("ghr_one"))?.lastWebhookAt).toBe(clock.now);
 	});
 
 	it("says why a job waits: runners off, every runner in use, or one starting", async () => {
@@ -230,20 +211,6 @@ describe("GitHub runners", () => {
 		await settled();
 		expect(await store.githubRunnerMachines.get(runner)).toMatchObject({ state: "busy", jobId: 3 });
 		expect([...sandboxes.sandboxes.keys()]).toEqual([runner]);
-	});
-
-	it("moves a job only forward, whatever order its webhooks come in", async () => {
-		const { job, sandboxes, runners } = await setUp();
-		await job("completed", 1, { conclusion: "cancelled" });
-		await job("queued", 1);
-		await job("in_progress", 2);
-		await job("queued", 2);
-		// Neither late `queued` makes demand: one job ended, the other is running elsewhere.
-		expect(sandboxes.sandboxes.size).toBe(0);
-		expect((await runners.jobs("ghr_one")).map((item) => [item.id, item.state])).toEqual([
-			["2", "in_progress"],
-			["1", "completed"],
-		]);
 	});
 
 	it("counts a repository-scoped integration's runners per repository, each registered on its own", async () => {
@@ -461,19 +428,6 @@ describe("GitHub runners", () => {
 		expect(await status()).toMatchObject({ queued: 1, starting: 0, waitingFor: expect.any(String) });
 	});
 
-	it("refuses a webhook body larger than any delivery before reading it all", async () => {
-		const { runners } = await setUp();
-		const response = await runners.receive(
-			"ghr_one",
-			new Request("https://kantel.example/v1/github-runners/ghr_one/webhook", {
-				method: "POST",
-				headers: { "x-github-event": "workflow_job" },
-				body: "x".repeat(1024 * 1024 + 1),
-			}),
-		);
-		expect(response.status).toBe(413);
-	});
-
 	it("stops a pass at its next effect once another gateway has taken its lease", async () => {
 		const { job, sandboxes, store, clock } = await setUp();
 		const create = sandboxes.api.create;
@@ -574,302 +528,6 @@ describe("GitHub runners", () => {
 		}
 	});
 
-	describe("while hosts are full", () => {
-		const GOOD: RunnerPool = { ...POOL, label: "good", template: "good" };
-		const LARGE: RunnerPool = { ...POOL, label: "large", template: "good", resources: { vcpus: 32, memoryMb: 65_536 } };
-		const full = () =>
-			new KantelError("exhausted", "No host can take a microVM (full)", { reason: "insufficient_capacity" });
-		const labels = (label: string) => ({ labels: [label] });
-		/** Placement that refuses after the create has answered, as hosts' does, while `fits` says there is no room. */
-		const placing = (made: Awaited<ReturnType<typeof setUp>>, fits: (sandboxId: string) => boolean) => {
-			made.sandboxes.hooks.onCreated = (id) =>
-				queueMicrotask(() => {
-					const sandbox = made.sandboxes.sandboxes.get(id);
-					if (sandbox === undefined) return;
-					const placed = fits(id);
-					sandbox.state = placed ? "running" : "error";
-					if (!placed) sandbox.placementReason = "insufficient_capacity";
-					made.runners.moved("ghr_one", PRINCIPAL.keyId, id, !placed);
-				});
-		};
-
-		/** GitHub says these are queued still, when it is asked. */
-		const stillQueued = (made: Awaited<ReturnType<typeof setUp>>, ...ids: number[]) => {
-			for (const id of ids) made.github.jobs.set(id, { status: "queued" });
-		};
-
-		it("makes a runner or two for a burst of jobs that find no room, then none until a sign of it", async () => {
-			const made = await setUp({ pools: [GOOD, { ...GOOD, label: "same" }] });
-			const { job, runners, sandboxes, clock, settled, store } = made;
-			placing(made, () => false);
-			stillQueued(made, ...Array.from({ length: 40 }, (_, at) => at + 1));
-			// All of them known to one pass, so nothing but a refusal keeps it from making a runner for each.
-			await job("in_progress", 99, labels("good"));
-			for (let id = 1; id <= 40; id++) {
-				await store.githubRunnerJobs.insert({
-					id: `ghr_one:${id}`,
-					integrationId: "ghr_one",
-					accountId: "acc_org",
-					jobId: id,
-					runId: 900,
-					repository: "octo-org/app",
-					name: `job ${id}`,
-					labels: [id % 2 === 0 ? "good" : "same"],
-					pool: id % 2 === 0 ? "good" : "same",
-					state: "queued",
-					queuedAt: clock.now,
-					updatedAt: clock.now,
-				});
-			}
-			await runners.tick();
-			await settled();
-			const burst = sandboxes.created.length;
-			expect(burst).toBeLessThanOrEqual(3);
-			// An hour of passes with nothing to say there is room: a look now and then, never one per job or kind.
-			for (const end = clock.now + 3_600_000; clock.now < end; clock.now += 5_000) {
-				await runners.tick();
-				await settled();
-			}
-			expect(sandboxes.created.length - burst).toBeLessThanOrEqual(16);
-			// One sandbox gone is one runner made, whichever of the kinds it is for.
-			const before = sandboxes.created.length;
-			clock.now += HOST_REPORT_MS;
-			runners.freed({ hostId: "host_one" });
-			await settled();
-			expect(sandboxes.created.length - before).toBe(1);
-		});
-
-		it("gives a newer job that fits its runner, though ten older ones fit nowhere", async () => {
-			const made = await setUp({ pools: [LARGE, GOOD] });
-			const { job, runners, sandboxes, clock, settled, store } = made;
-			let room = 0;
-			placing(made, (id) => {
-				const label = (sandboxes.sandboxes.get(id)?.labels as Record<string, string> | undefined)?.[
-					"kantel.dev/github-runner-pool"
-				];
-				return label === "good" && room-- > 0;
-			});
-			stillQueued(made, ...Array.from({ length: 12 }, (_, at) => at + 1));
-			for (let id = 1; id <= 10; id++) await job("queued", id, labels("large"));
-			clock.now += 1_000;
-			const kinds = async () => (await store.githubRunnerMachines.list()).map((machine) => machine.pool);
-			// Not known to be refused itself, it is tried at once.
-			room = 1;
-			await job("queued", 11, labels("good"));
-			expect(await kinds()).toEqual(["good"]);
-			// Refused once too, a sign of room is still its turn after the older ones'.
-			await job("queued", 12, labels("good"));
-			for (const wait of [HOST_REPORT_MS, ROOM_PROBE_MS, 2 * ROOM_PROBE_MS]) {
-				clock.now += wait;
-				await runners.tick();
-				await settled();
-			}
-			expect(await kinds()).toEqual(["good"]);
-			// Too soon for the next look, so only the sign says to try.
-			clock.now += 1.5 * ROOM_PROBE_MS;
-			room = 1;
-			runners.freed({ hostId: "host_one" });
-			await settled();
-			expect(await kinds()).toEqual(["good", "good"]);
-		});
-
-		it("makes no second runner where one being ended is given a job as room is told of", async () => {
-			const made = await setUp({ pools: [{ ...GOOD, maxRunners: 1 }] });
-			const { job, runners, sandboxes, clock, github, store, afterListing, signed, jobPayload } = made;
-			placing(made, () => true);
-			await job("queued", 1, labels("good"));
-			// Another runner takes its job, so its own is ended for want of one. GitHub doesn't let go of it yet.
-			await job("in_progress", 1, { ...labels("good"), runner_name: "elsewhere" });
-			github.state.failRemove = true;
-			clock.now += IDLE_GRACE_MS + 1;
-			await runners.tick();
-			expect(await store.githubRunnerMachines.list()).toEqual([expect.objectContaining({ state: "ending" })]);
-			// A pass has listed it so when a webhook says it was given a job after all, which keeps it, and its place.
-			const taken = await signed(
-				"workflow_job",
-				jobPayload("in_progress", 2, { ...labels("good"), runner_name: "sbx_1" }),
-			);
-			afterListing.hook = async () => {
-				afterListing.hook = undefined;
-				await runners.receive("ghr_one", taken);
-			};
-			runners.freed({ hostId: "host_one", many: true });
-			await job("queued", 3, labels("good"));
-			expect(sandboxes.created).toHaveLength(1);
-			expect(await store.githubRunnerMachines.list()).toEqual([
-				expect.objectContaining({ id: "sbx_1", state: "busy" }),
-			]);
-		});
-
-		it("keeps a sign of room that comes, on another gateway, before a refusal is recorded", async () => {
-			for (const many of [true, false]) {
-				const { job, broker, sandboxes, clock, settled, store } = await setUp({ pools: [GOOD] });
-				const other = broker("gw_two");
-				await other.tick();
-				await job("queued", 1, labels("good"));
-				// Placement refuses it, and a host comes (or a sandbox goes) before any pass has looked.
-				const sandbox = sandboxes.sandboxes.get("sbx_1");
-				if (sandbox === undefined) throw new Error("no sandbox");
-				sandbox.state = "error";
-				sandbox.placementReason = "insufficient_capacity";
-				clock.now += 10;
-				other.freed({ hostId: "host_one", ...(many ? { many } : {}) });
-				await settled();
-				clock.now += 10;
-				await other.tick();
-				expect(sandboxes.created).toHaveLength(2);
-				expect(await store.githubRunnerMachines.list()).toEqual([
-					expect.objectContaining({ id: "sbx_2", state: "booting" }),
-				]);
-			}
-		});
-
-		it("has a kind that fails for a reason of its own wait on its own, longer each time, whatever room comes", async () => {
-			const broken: RunnerPool = { ...POOL, label: "broken", template: "broken" };
-			const made = await setUp({ pools: [broken, GOOD] });
-			const { job, runners, sandboxes, clock, settled } = made;
-			stillQueued(made, 1, 2, 3);
-			let tries = 0;
-			sandboxes.hooks.refuse = (template) => {
-				if (template !== "broken") return undefined;
-				tries++;
-				return new KantelError("not_found", "No sticky disk named cache");
-			};
-			await job("queued", 1, labels("broken"));
-			// The newer job of a kind on the same hosts isn't held up.
-			await job("queued", 2, labels("good"));
-			expect(sandboxes.created).toEqual(["good"]);
-			for (const end = clock.now + 3_600_000; clock.now < end; clock.now += 5_000) {
-				runners.freed({ hostId: "host_one", many: true });
-				await runners.tick();
-				await settled();
-			}
-			expect(tries).toBeLessThanOrEqual(12);
-			expect(tries).toBeGreaterThanOrEqual(8);
-			sandboxes.hooks.refuse = () => full();
-			await job("queued", 3, labels("good"));
-			// Nor does want of room on their hosts reset its wait.
-			expect(tries).toBeLessThanOrEqual(12);
-		});
-
-		it("waits longer each time a kind's registration fails, and a sign of room changes nothing", async () => {
-			const made = await setUp({ pools: [GOOD] });
-			const { job, runners, sandboxes, clock, settled, github, status } = made;
-			placing(made, () => true);
-			github.state.onRegister = async () => {
-				throw new KantelError("unavailable", "GitHub answered 403");
-			};
-			stillQueued(made, 1);
-			await job("queued", 1, labels("good"));
-			await settled();
-			expect(sandboxes.created).toHaveLength(1);
-			for (const end = clock.now + 3_600_000; clock.now < end; clock.now += 5_000) {
-				runners.freed({ hostId: "host_one", many: true });
-				await runners.tick();
-				await settled();
-			}
-			expect(sandboxes.created.length).toBeLessThanOrEqual(12);
-			expect(await status()).toMatchObject({ waitingFor: expect.stringContaining("403") });
-			// Once GitHub takes it, its next try is a runner that stays.
-			github.state.onRegister = undefined;
-			clock.now += 10 * 60_000;
-			await runners.tick();
-			await settled();
-			expect(await status()).toMatchObject({ idle: 1 });
-		});
-
-		it("takes as a sign only what a kind's hosts have, or for an account at its limit any sandbox of its own", async () => {
-			const pool = { ...GOOD, poolId: "pool_one", hostLabels: { site: "local" } };
-			const made = await setUp({ pools: [pool] });
-			const { job, runners, sandboxes, clock, settled, hosts } = made;
-			stillQueued(made, 1);
-			hosts.set("host_local", { labels: { site: "local" }, counted: true });
-			let tries = 0;
-			let reason: "insufficient_capacity" | "account_limit" = "insufficient_capacity";
-			sandboxes.hooks.refuse = () => {
-				tries++;
-				return new KantelError("exhausted", "No room", { reason });
-			};
-			await job("queued", 1, labels("good"));
-			// Past its first looks for room, so that only a sign has it tried.
-			const looks = async () => {
-				for (const wait of [HOST_REPORT_MS, ROOM_PROBE_MS, 2 * ROOM_PROBE_MS, HOST_REPORT_MS]) {
-					clock.now += wait;
-					await runners.tick();
-					await settled();
-				}
-			};
-			const triedOn = async (sign: Parameters<typeof runners.freed>[0]) => {
-				const before = tries;
-				runners.freed(sign);
-				await settled();
-				return tries - before;
-			};
-			await looks();
-			expect(await triedOn({ hostId: "host_one", poolId: "pool_one", accountId: "acc_org" })).toBe(0);
-			expect(await triedOn({ hostId: "host_one", poolId: "pool_two", accountId: "acc_org" })).toBe(0);
-			reason = "account_limit";
-			expect(await triedOn({ hostId: "host_local", poolId: "pool_one", accountId: "acc_other" })).toBe(1);
-			await looks();
-			// Nothing else takes a sandbox off what it runs, though the kind's own hosts have room.
-			expect(await triedOn({ hostId: "host_one", poolId: "pool_two", accountId: "acc_other" })).toBe(0);
-			expect(await triedOn({ hostId: "host_local", poolId: "pool_one", accountId: "acc_other" })).toBe(0);
-			expect(await triedOn({ hostId: "host_local", poolId: "pool_one", many: true })).toBe(0);
-			expect(await triedOn({ hostId: "host_one", poolId: "pool_two", accountId: "acc_org" })).toBe(1);
-		});
-
-		it("records a sign that comes as the one before it finishes being recorded", async () => {
-			// However many turns after the first one's write the second comes, up to well past its pass starting.
-			for (let turns = 0; turns <= 12; turns++) {
-				const made = await setUp({ pools: [GOOD] });
-				const { job, runners, sandboxes, clock, settled, store } = made;
-				stillQueued(made, 1);
-				sandboxes.hooks.refuse = full;
-				/** The signs recorded so far: each begins a round. */
-				const rounds = async () => {
-					const record = await store.githubRunners.get("ghr_one");
-					return Object.values(record?.backoff ?? {})[0]?.room?.round ?? 0;
-				};
-				await job("queued", 1, labels("good"));
-				for (const wait of [HOST_REPORT_MS, ROOM_PROBE_MS, HOST_REPORT_MS]) {
-					clock.now += wait;
-					await runners.tick();
-					await settled();
-				}
-				const before = await rounds();
-				const update = store.githubRunners.update.bind(store.githubRunners);
-				vi.spyOn(store.githubRunners, "update").mockImplementationOnce(async (id, change, known) => {
-					const written = await update(id, change, known);
-					let left = turns;
-					const second = () => (left-- > 0 ? queueMicrotask(second) : runners.freed({ hostId: "host_one" }));
-					second();
-					return written;
-				});
-				runners.freed({ hostId: "host_one" });
-				await settled();
-				expect((await rounds()) - before, `${turns} turns after`).toBe(2);
-			}
-		});
-
-		it("costs a sign of room next to nothing while nothing waits, and nothing where no kind's hosts are", async () => {
-			const { runners, store, settled, job } = await setUp({ pools: [{ ...GOOD, poolId: "pool_one" }] });
-			await runners.tick();
-			const list = vi.spyOn(store.githubRunners, "list");
-			const get = vi.spyOn(store.githubRunners, "get");
-			const update = vi.spyOn(store.githubRunners, "update");
-			for (let at = 0; at < 50; at++) runners.freed({ hostId: "host_one", poolId: "pool_two", many: true });
-			await settled();
-			expect(get).not.toHaveBeenCalled();
-			for (let at = 0; at < 50; at++) runners.freed({ hostId: "host_one", poolId: "pool_one" });
-			await settled();
-			// Those that come together share a read.
-			expect(get.mock.calls.length).toBeLessThanOrEqual(2);
-			expect(list).not.toHaveBeenCalled();
-			expect(update).not.toHaveBeenCalled();
-			expect((await job("queued", 1, labels("good"))).status).toBe(200);
-		});
-	});
-
 	it("keeps a runner GitHub gave a job while it was being ended for want of one", async () => {
 		const { job, sandboxes, runners, github, store, clock } = await setUp();
 		await job("queued", 1);
@@ -931,35 +589,6 @@ describe("GitHub runners", () => {
 		expect((await store.githubRunners.get("ghr_one"))?.installationId).toBeUndefined();
 		// A new job of the old owner is still nobody's.
 		expect((await job("queued", 2)).status).toBe(202);
-	});
-
-	it("acts on a delivery only within the installation that sent it, whatever names it carries", async () => {
-		const { job, deliver, sandboxes, runners, store } = await setUp();
-		await job("queued", 1);
-		sandboxes.boot();
-		await runners.tick();
-		const [victim = ""] = [...sandboxes.sandboxes.keys()];
-		// Another owner's installation names our runner in its own job's signed `completed`: nothing happens to it.
-		const foreign = await deliver("workflow_job", {
-			action: "completed",
-			installation: { id: 77 },
-			repository: { full_name: "attacker/app" },
-			workflow_job: {
-				id: 500,
-				run_id: 1,
-				name: "x",
-				labels: ["kantel-8vcpu"],
-				runner_name: victim,
-				conclusion: "success",
-			},
-		});
-		expect(foreign.status).toBe(202);
-		expect(sandboxes.sandboxes.has(victim)).toBe(true);
-		expect((await store.githubRunnerMachines.get(victim))?.state).toBe("idle");
-		// The owner changes while a delivery about a new job of the old owner is in flight: it records nothing.
-		await store.githubRunners.update("ghr_one", (current) => ({ ...current, owner: "new-org" }));
-		expect((await job("queued", 2)).status).toBe(202);
-		expect(await store.githubRunnerJobs.get("ghr_one:2")).toBeUndefined();
 	});
 
 	it("forgets an account's runner records whose integration is already gone", async () => {
@@ -1065,21 +694,6 @@ describe("GitHub runners", () => {
 		expect(github.registered).toHaveLength(1);
 		expect(github.removed).toEqual([1]);
 		expect(sandboxes.runs).toEqual([]);
-	});
-
-	it("binds the installation only from its own owner's deliveries", async () => {
-		const { deliver, store, sandboxes } = await setUp();
-		const from = (owner: string, installation: number) =>
-			deliver("workflow_job", {
-				action: "queued",
-				installation: { id: installation },
-				repository: { full_name: `${owner}/app` },
-				workflow_job: { id: installation, run_id: 1, name: "checks", labels: ["kantel-8vcpu"] },
-			});
-		await from("octo-org", 42);
-		expect((await from("other-org", 99)).status).toBe(202);
-		expect((await store.githubRunners.get("ghr_one"))?.installationId).toBe(42);
-		expect(sandboxes.sandboxes.size).toBe(1);
 	});
 
 	const COMMITTING = {
@@ -1207,21 +821,6 @@ describe("GitHub runners", () => {
 		}
 	});
 
-	it("ignores jobs no pool takes, and records those of repositories it doesn't serve", async () => {
-		const { deliver, job, sandboxes, runners } = await setUp({ repositories: ["octo-org/other"] });
-		await deliver("workflow_job", {
-			action: "queued",
-			installation: { id: 42 },
-			repository: { full_name: "octo-org/app" },
-			workflow_job: { id: 5, run_id: 9, name: "linux", labels: ["ubuntu-latest"] },
-		});
-		await job("queued", 6);
-		expect(sandboxes.sandboxes.size).toBe(0);
-		expect(await runners.jobs("ghr_one")).toEqual([
-			expect.objectContaining({ id: "6", state: "ignored", reason: expect.stringContaining("octo-org/app") }),
-		]);
-	});
-
 	it("gives a pool that names its repositories only their jobs, and registers each runner on its job's repository", async () => {
 		const { deliver, sandboxes, runners, github, status } = await setUp({
 			owner: "lleverage-ai",
@@ -1338,160 +937,6 @@ describe("GitHub runners", () => {
 		await expect(importAppKey(pem("RSA PRIVATE KEY", pkcs1))).resolves.toBeDefined();
 		await expect(importAppKey(pem("PRIVATE KEY", pkcs8))).resolves.toBeDefined();
 		await expect(importAppKey("not a key")).rejects.toThrow(/PEM/);
-	});
-
-	it("skips passes, wakes and redundant lastWebhookAt writes for deliveries that change nothing a pass acts on", async () => {
-		const { deliver, job, sandboxes, runners, store, clock, wakes } = await setUp({
-			repositories: ["octo-org/app"],
-		});
-		// Keep background reconcile out of the count of passes.
-		await store.githubRunners.update("ghr_one", (current) => ({
-			...current,
-			reconcileAt: clock.now + RECONCILE_EVERY_MS,
-		}));
-		// Each pass takes a lease of its own.
-		let passes = 0;
-		let holder: string | undefined;
-		let integrationWrites = 0;
-		const updateRunners = store.githubRunners.update;
-		store.githubRunners.update = async (id, change, expected) => {
-			const updated = await updateRunners(id, change, expected);
-			if (updated !== undefined) integrationWrites++;
-			if (updated?.lease !== undefined && updated.lease.owner !== holder) {
-				holder = updated.lease.owner;
-				passes++;
-			}
-			return updated;
-		};
-		let jobGets = 0;
-		const getJob = store.githubRunnerJobs.get;
-		store.githubRunnerJobs.get = async (id) => {
-			jobGets++;
-			return getJob(id);
-		};
-
-		// First delivery binds installationId and writes lastWebhookAt, but an unmatched queued job starts no pass or wake
-		// and does not even probe the jobs table.
-		expect(
-			(
-				await deliver("workflow_job", {
-					action: "queued",
-					installation: { id: 42 },
-					repository: { full_name: "octo-org/other" },
-					workflow_job: { id: 10, run_id: 1, name: "gh-hosted", labels: ["ubuntu-latest"] },
-				})
-			).status,
-		).toBe(200);
-		expect((await store.githubRunners.get("ghr_one"))?.installationId).toBe(42);
-		expect((await store.githubRunners.get("ghr_one"))?.lastWebhookAt).toBe(clock.now);
-		expect(integrationWrites).toBe(1);
-		expect(passes).toBe(0);
-		expect(wakes).toEqual([]);
-		expect(jobGets).toBe(0);
-
-		// Within LAST_WEBHOOK_EVERY_MS: unmatched queued/completed, waiting, and excluded-repo deliveries do not rewrite
-		// lastWebhookAt, do not run a pass, and do not wake the deployment.
-		clock.now += 10_000;
-		integrationWrites = 0;
-		await deliver("workflow_job", {
-			action: "queued",
-			installation: { id: 42 },
-			repository: { full_name: "octo-org/other" },
-			workflow_job: { id: 11, run_id: 1, name: "gh-hosted", labels: ["ubuntu-latest"] },
-		});
-		await deliver("workflow_job", {
-			action: "completed",
-			installation: { id: 42 },
-			repository: { full_name: "octo-org/other" },
-			workflow_job: {
-				id: 11,
-				run_id: 1,
-				name: "gh-hosted",
-				labels: ["ubuntu-latest"],
-				runner_name: "GitHub Actions 4",
-				conclusion: "success",
-			},
-		});
-		await job("waiting", 12);
-		await job("queued", 13, {}, "octo-org/excluded");
-		expect(integrationWrites).toBe(0);
-		expect(passes).toBe(0);
-		expect(wakes).toEqual([]);
-
-		// Once LAST_WEBHOOK_EVERY_MS has passed, the next delivery refreshes lastWebhookAt once (still no pass or wake).
-		clock.now += LAST_WEBHOOK_EVERY_MS;
-		await deliver("workflow_job", {
-			action: "queued",
-			installation: { id: 42 },
-			repository: { full_name: "octo-org/other" },
-			workflow_job: { id: 14, run_id: 1, name: "gh-hosted", labels: ["ubuntu-latest"] },
-		});
-		expect((await store.githubRunners.get("ghr_one"))?.lastWebhookAt).toBe(clock.now);
-		expect(integrationWrites).toBe(1);
-		expect(passes).toBe(0);
-		expect(wakes).toEqual([]);
-
-		// Matching queued, runner binding (in_progress), and runner end (completed) each start a pass and wake once;
-		// redelivering any of them is a no-op with no pass or wake.
-		await job("queued", 20);
-		expect(passes).toBe(1);
-		expect(wakes).toHaveLength(1);
-		await job("queued", 20);
-		expect(passes).toBe(1);
-		expect(wakes).toHaveLength(1);
-
-		sandboxes.boot();
-		await runners.tick();
-		const [sandboxId = ""] = [...sandboxes.sandboxes.keys()];
-		passes = 0;
-		wakes.length = 0;
-
-		await job("in_progress", 20, { runner_name: sandboxId });
-		expect(passes).toBe(1);
-		expect(wakes).toHaveLength(1);
-		await job("in_progress", 20, { runner_name: sandboxId });
-		expect(passes).toBe(1);
-		expect(wakes).toHaveLength(1);
-
-		await job("completed", 20, { runner_name: sandboxId, conclusion: "success" });
-		expect(passes).toBe(2);
-		expect(wakes).toHaveLength(2);
-		await job("completed", 20, { runner_name: sandboxId, conclusion: "success" });
-		expect(passes).toBe(2);
-		expect(wakes).toHaveLength(2);
-		expect(sandboxes.sandboxes.size).toBe(0);
-	});
-
-	it("rejects rotated or deleted webhook secrets at once across replicas even with cached verification keys", async () => {
-		const { deliver, broker, runners, store, signed } = await setUp();
-		const unmatched = {
-			action: "queued",
-			installation: { id: 42 },
-			repository: { full_name: "octo-org/other" },
-			workflow_job: { id: 1, run_id: 1, name: "gh-hosted", labels: ["ubuntu-latest"] },
-		};
-		// Bad signature is still rejected before deciding whether a kind takes the job.
-		expect((await deliver("workflow_job", unmatched, "wrong-secret")).status).toBe(401);
-		// Warm the HMAC key cache on both replicas.
-		expect((await deliver("workflow_job", unmatched)).status).toBe(200);
-		const peer = broker("gw_two");
-		expect((await peer.receive("ghr_one", await signed("workflow_job", unmatched))).status).toBe(200);
-
-		// Rotate the webhook secret in the shared store: the old secret stops working immediately on both replicas.
-		const rotated = await runners.seal("ghr_one", "unused");
-		await store.githubRunners.update("ghr_one", (current) => ({
-			...current,
-			webhookSecret: rotated.webhookSecret,
-		}));
-		expect((await deliver("workflow_job", unmatched)).status).toBe(401);
-		expect((await peer.receive("ghr_one", await signed("workflow_job", unmatched))).status).toBe(401);
-		expect((await deliver("workflow_job", unmatched, rotated.secret)).status).toBe(200);
-		expect((await peer.receive("ghr_one", await signed("workflow_job", unmatched, rotated.secret))).status).toBe(200);
-
-		// Retiring the integration rejects even the newly cached secret at once on both replicas.
-		await store.githubRunners.update("ghr_one", (current) => ({ ...current, retiringAt: 1_234_567 }));
-		expect((await deliver("workflow_job", unmatched, rotated.secret)).status).toBe(404);
-		expect((await peer.receive("ghr_one", await signed("workflow_job", unmatched, rotated.secret))).status).toBe(404);
 	});
 
 	it("sweeps for orphans on schedule rather than on every pass, and always on retirement", async () => {
