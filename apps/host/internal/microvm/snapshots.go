@@ -125,7 +125,7 @@ func (m *Manager) saveSnapshotNow(ctx context.Context, p proto.SnapshotParams) (
 		if !snap.Memory {
 			return snap, m.liveDiskSnapshot(ctx, s, &snap, reserve)
 		}
-		_, err = m.liveSnapshot(ctx, s, &snap, timings{}, false, reserve)
+		_, err = m.liveSnapshot(ctx, s, &snap, timings{}, false, func() {}, reserve)
 		return snap, err
 	case proto.StateStopped:
 		// As its stop left it, as a save of a stopped sandbox or a history entry is: memory only matters live. Its memory,

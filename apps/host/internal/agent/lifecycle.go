@@ -188,7 +188,7 @@ func (h *Host) bootSigning(t Tier, p proto.ResumeParams) proto.ResumeParams {
 // Any others may drop the snapshot another is still being made from, so they go one at a time.
 func (h *Host) lockFork(p proto.ForkParams) func() {
 	if h.liveForks() {
-		if _, name, err := h.tierOfNamed(p.SandboxID); err == nil && name == microvm.Tier {
+		if _, name, err := h.tierWith(p.SandboxID); err == nil && name == microvm.Tier {
 			return h.lifecycle.lockSharing(p.SandboxID, p.NewID)
 		}
 	}
@@ -209,11 +209,11 @@ func (h *Host) forkSandbox(ctx context.Context, p proto.ForkParams) (any, error)
 	if err := h.ended.refuse(p.NewID, p.Admission); err != nil {
 		return nil, err
 	}
-	t, name, err := h.tierOfNamed(p.SandboxID)
+	t, name, err := h.tierWith(p.SandboxID)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := h.tierOf(p.NewID); err == nil {
+	if _, _, err := h.tierWith(p.NewID); err == nil {
 		return nil, &proto.Error{Code: proto.ErrConflict, Message: fmt.Sprintf("sandbox %s already exists on this host", p.NewID)}
 	}
 	if p.Egress == nil {

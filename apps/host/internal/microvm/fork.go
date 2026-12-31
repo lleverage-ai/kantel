@@ -9,87 +9,54 @@ import (
 )
 
 // Fork makes a new sandbox from the source's current state: a running source is snapshotted live (paused for the
-// snapshot only), a stopped one forks from its newest snapshot.
+// snapshot only, which forks asked for together share: captures), a stopped one forks from its newest snapshot.
 //
-// A live fork's snapshot is the fork's alone: the control plane is never told its ID, so nothing restores it again.
-// Unless KeepForkSnapshots is set, the fork takes its disk (a rename, not a second copy of a disk that can be tens of
-// gigabytes) and the snapshot is deleted once the fork has started, so it neither takes the source's disk space nor
-// counts among its automatic snapshots (pruneAuto would drop the memory of the one before it).
+// A live fork's snapshot is its forks' alone: the control plane is never told its ID, so nothing restores it again.
+// Unless KeepForkSnapshots is set, it is deleted once the last of them has started, so it neither takes the source's disk
+// space nor counts among its automatic snapshots (pruneAuto would drop the memory of the one before it). A fork with one
+// to itself takes its disk (a rename, not a second copy of a disk that can be tens of gigabytes).
 func (m *Manager) Fork(ctx context.Context, p proto.ForkParams) (proto.SandboxInfo, error) {
 	src, err := m.get(p.SandboxID)
 	if err != nil {
 		return proto.SandboxInfo{}, err
 	}
-	t := timings{}
-	start := time.Now()
-	began := start
-	var snapID, spooled string
-	var snapshotMs float64
-	live := false
-	src.mu.Lock()
-	switch src.meta.State {
-	case proto.StateRunning:
-		if p.SnapshotID == "" {
-			src.mu.Unlock()
-			return proto.SandboxInfo{}, &proto.Error{Code: proto.ErrInvalid, Message: "forking a running sandbox needs snapshotId"}
-		}
-		snap := proto.SnapshotInfo{ID: p.SnapshotID, SandboxID: src.meta.ID, Kind: "auto", CreatedAt: time.Now().UnixMilli(), Memory: true, Tier: Tier}
-		var err error
-		snapAt := time.Now()
-		if spooled, err = m.liveSnapshot(ctx, src, &snap, t, !m.cfg.KeepForkSnapshots, nil); err != nil {
-			src.mu.Unlock()
-			return proto.SandboxInfo{}, err
-		}
-		snapshotMs = msSince(snapAt)
-		snapID, live = snap.ID, true
-	case proto.StateStopped:
-		latest := m.latestSnapshot(src.meta.ID)
-		if latest == "" {
-			src.mu.Unlock()
-			return proto.SandboxInfo{}, conflict("sandbox %s has no snapshot to fork", src.meta.ID)
-		}
-		snapID = latest
-	default:
-		src.mu.Unlock()
-		return proto.SandboxInfo{}, conflict("sandbox %s is %s", src.meta.ID, src.meta.State)
+	began := time.Now()
+	of := p.SandboxID
+	if m.cfg.KeepForkSnapshots {
+		// Each fork's own is kept in the source's history, so none is shared.
+		of = p.NewID
 	}
-	env := src.meta.Env
+	c, err := m.captures.join(ctx, of, func(c *capture, begin func()) error { return m.capture(ctx, src, p.SnapshotID, c, begin) }, m.dropCapture)
+	if err != nil {
+		return proto.SandboxInfo{}, err
+	}
+	defer m.captures.leave(c, m.dropCapture)
+	t := c.steps()
+	from := &c.source
+	env := from.Env
 	if p.Env != nil {
 		// The fork's own: its protected placeholders aren't its source's.
 		env = p.Env
 	}
-	params := proto.CreateParams{SandboxID: p.NewID, Admission: p.Admission, Size: src.meta.Size, From: snapID, Env: env, SSHAuthorizedKeys: src.meta.SSHKeys, Egress: p.Egress, Owner: src.meta.Owner, Mounts: src.meta.Mounts}
+	params := proto.CreateParams{SandboxID: p.NewID, Admission: p.Admission, Size: from.Size, From: c.from, Env: env, SSHAuthorizedKeys: from.SSHKeys, Egress: p.Egress, Owner: from.Owner, Mounts: from.Mounts}
 	if params.Egress == nil {
-		params.Egress = src.meta.Egress
+		params.Egress = from.Egress
 	}
-	params.GitSigning = nextGitSigning(src.meta.GitSigning, p.GitSigning, p.ClearGitSigning)
+	params.GitSigning = nextGitSigning(from.GitSigning, p.GitSigning, p.ClearGitSigning)
 	if p.ClearGitSigning || p.GitSigning != nil {
 		params.SigningVersion = signingVersionOf(params.GitSigning, p.SigningVersion)
 	} else {
-		params.SigningVersion = src.signingVersion()
+		params.SigningVersion = signingVersionOf(from.GitSigning, from.SigningVersion)
 	}
-	src.mu.Unlock()
-	start = time.Now()
-	takeDisk := live && !m.cfg.KeepForkSnapshots
-	if !takeDisk {
-		m.pruneAuto(src.meta.ID)
+	start := time.Now()
+	if !c.own {
+		m.pruneAuto(from.ID)
 		t.step("prune", &start)
 	}
-	info, err := m.create(ctx, params, takeDisk)
-	if takeDisk {
-		// Started or not, it has no disk now. The fork's machine has the memory file open (and mapped), so it keeps it.
-		if derr := m.DeleteSnapshot(snapID); derr != nil {
-			m.log.Warn("deleting a live fork's snapshot", "snapshot", snapID, "error", derr)
-		}
-		// Its memory, in RAM, was never queued for the disk. A fork that started maps it, which keeps the RAM in use until
-		// its machine exits, so the spool counts it until then.
-		if spooled != "" {
-			if err != nil {
-				m.spool.cancel(spooled)
-			} else {
-				m.keepMapped(p.NewID, spooled)
-			}
-		}
+	info, err := m.create(ctx, params, c.own && c.forks == 1)
+	if err == nil && c.spooled != "" {
+		// Its machine has the memory file open (and mapped), so it keeps it when the snapshot goes.
+		m.keepMapped(p.NewID, c.spooled)
 	}
 	if err != nil {
 		return info, err
@@ -102,36 +69,82 @@ func (m *Manager) Fork(ctx context.Context, p proto.ForkParams) (proto.SandboxIn
 	if info.Phases != nil {
 		// The whole fork: its own create, and before it the source's live snapshot.
 		ph := *info.Phases
-		ph.SnapshotMs, ph.TotalMs = snapshotMs, t["total"]
+		ph.SnapshotMs, ph.TotalMs = c.ms, t["total"]
 		info.Phases = &ph
 	}
 	info.Source = "fork"
 	// At info: the control plane keeps no host timings, so a host's log is where a slow fork can be taken apart.
-	m.log.Info("fork", "sandbox", p.NewID, "from", p.SandboxID, "size", src.meta.Size, "timings", t)
+	m.log.Info("fork", "sandbox", p.NewID, "from", p.SandboxID, "size", from.Size, "together", c.forks, "timings", t)
 	return info, nil
+}
+
+// capture takes what c's forks are made from: a running source's live snapshot, calling begin before the source is
+// paused, or a stopped one's newest snapshot.
+func (m *Manager) capture(ctx context.Context, src *sandbox, snapshotID string, c *capture, begin func()) error {
+	src.mu.Lock()
+	defer src.mu.Unlock()
+	switch src.meta.State {
+	case proto.StateRunning:
+		if snapshotID == "" {
+			return &proto.Error{Code: proto.ErrInvalid, Message: "forking a running sandbox needs snapshotId"}
+		}
+		start := time.Now()
+		snap := proto.SnapshotInfo{ID: snapshotID, SandboxID: src.meta.ID, Kind: "auto", CreatedAt: start.UnixMilli(), Memory: true, Tier: Tier}
+		c.timings, c.own = timings{}, !m.cfg.KeepForkSnapshots
+		spooled, err := m.liveSnapshot(ctx, src, &snap, c.timings, c.own, begin, nil)
+		if err != nil {
+			return err
+		}
+		c.from, c.spooled, c.ms = snap.ID, spooled, msSince(start)
+	case proto.StateStopped:
+		if c.from = m.latestSnapshot(src.meta.ID); c.from == "" {
+			return conflict("sandbox %s has no snapshot to fork", src.meta.ID)
+		}
+	default:
+		return conflict("sandbox %s is %s", src.meta.ID, src.meta.State)
+	}
+	c.source = src.meta
+	return nil
+}
+
+// dropCapture deletes a live capture's snapshot once its last fork has started or failed. Its memory, in RAM, was never
+// queued for the disk: it goes too, unless a fork that started maps it (keepMapped).
+func (m *Manager) dropCapture(c *capture) {
+	if !c.own {
+		return
+	}
+	if err := m.DeleteSnapshot(c.from); err != nil {
+		m.log.Warn("deleting a live fork's snapshot", "snapshot", c.from, "error", err)
+	}
+	if c.spooled != "" {
+		m.spool.letGo(c.spooled)
+	}
 }
 
 // keepMapped keeps a running fork's spooled memory file, and the spool's charge for it, until its machine exits: its
 // Firecracker maps the file, so the RAM is in use until then whether or not the file is deleted. After a daemon
 // restart, adoptMappedMemory finds it again in the machine's mappings.
 func (m *Manager) keepMapped(id, spooled string) {
-	var machine *fc.Machine
 	if s, err := m.get(id); err == nil {
 		s.mu.Lock()
-		machine = s.machine
+		machine := s.machine
 		s.mu.Unlock()
+		if machine != nil {
+			m.holdUntilExit(spooled, machine)
+		}
 	}
-	if machine == nil {
-		m.spool.cancel(spooled)
-		return
-	}
-	m.releaseOnExit(machine, spooled)
 }
 
-// releaseOnExit gives back a fork's spooled memory once its machine has exited, however it ends.
-func (m *Manager) releaseOnExit(machine *fc.Machine, spooled string) {
-	go func() {
-		<-machine.Done()
-		m.spool.cancel(spooled)
-	}()
+// holdUntilExit holds spooled memory for each of the machines that map it until that one has exited, however it ends. All
+// are held before any is let go of, as one may have exited already.
+func (m *Manager) holdUntilExit(spooled string, machines ...*fc.Machine) {
+	for range machines {
+		m.spool.hold(spooled)
+	}
+	for _, machine := range machines {
+		go func() {
+			<-machine.Done()
+			m.spool.letGo(spooled)
+		}()
+	}
 }
