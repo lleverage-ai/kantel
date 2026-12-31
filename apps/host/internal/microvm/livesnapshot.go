@@ -53,6 +53,36 @@ func (m *Manager) liveSnapshot(ctx context.Context, s *sandbox, snap *proto.Snap
 		s.guest.Close()
 		t.step("resume", &start)
 	}()
+	spooled, err = m.copyPaused(ctx, s, sdir, t, transient)
+	if err == nil && len(s.meta.StickyDisks) > 0 {
+		// Still paused: once no write is in flight, its sticky drives are as its memory has them.
+		if err = s.machine.Barrier(ctx); err == nil {
+			// A save reserved their room with its disk; a live fork reserves nothing for its disk, which its create
+			// counts, so each sticky drive's full copy reserves its own.
+			err = m.keepSticky(s.vmDir(), sdir, s.meta.StickyDisks, reserve != nil)
+		}
+		t.step("sticky", &start)
+	}
+	t.step("capture", &start)
+	if err != nil {
+		os.RemoveAll(sdir)
+		m.spool.cancel(spooled)
+		return "", err
+	}
+	snap.SizeBytes = m.snapshotBytes(sdir)
+	// Transient before the fork can take its disk: a host restarting in between must find it is no snapshot to keep.
+	if err := m.writeSnapshotMetaAs(s, snap, transient); err != nil {
+		os.RemoveAll(sdir)
+		m.spool.cancel(spooled)
+		return "", err
+	}
+	return spooled, nil
+}
+
+// copyPaused writes a paused VM's memory and state to a live snapshot's directory, and a copy of its disk with its bundle
+// drives, as one instant. spooled is the spool's file a transient snapshot's memory is left in (liveSnapshot), for the
+// caller to cancel, after an error too. Called with s.mu held.
+func (m *Manager) copyPaused(ctx context.Context, s *sandbox, sdir string, t timings, transient bool) (spooled string, err error) {
 	mem := filepath.Join(sdir, "mem")
 	memWrite, memDone := m.memFile(s.meta.Size, mem)
 	// Memory going to RAM (the spool), the disk is copied beside it, the VM paused for the longer of the two rather than
@@ -79,7 +109,6 @@ func (m *Manager) liveSnapshot(ctx context.Context, s *sandbox, snap *proto.Snap
 	before, statErr := os.Stat(disk)
 	if statErr != nil {
 		_ = memDone(false)
-		os.RemoveAll(sdir)
 		return "", statErr
 	}
 	captured := time.Now()
@@ -131,29 +160,7 @@ func (m *Manager) liveSnapshot(ctx context.Context, s *sandbox, snap *proto.Snap
 		diskErr = copySparse(disk, filepath.Join(sdir, fc.DiskFile))
 		t.step("disk.again", &again)
 	}
-	if memErr == nil && diskErr == nil && len(s.meta.StickyDisks) > 0 {
-		// Still paused: once no write is in flight, its sticky drives are as its memory has them.
-		if diskErr = s.machine.Barrier(ctx); diskErr == nil {
-			// A save reserved their room with its disk; a live fork reserves nothing for its disk, which its create
-			// counts, so each sticky drive's full copy reserves its own.
-			diskErr = m.keepSticky(s.vmDir(), sdir, s.meta.StickyDisks, reserve != nil)
-		}
-		t.step("sticky", &start)
-	}
-	t.step("capture", &start)
-	if err := errors.Join(memErr, diskErr); err != nil {
-		os.RemoveAll(sdir)
-		m.spool.cancel(spooled)
-		return "", err
-	}
-	snap.SizeBytes = m.snapshotBytes(sdir)
-	// Transient before the fork can take its disk: a host restarting in between must find it is no snapshot to keep.
-	if err := m.writeSnapshotMetaAs(s, snap, transient); err != nil {
-		os.RemoveAll(sdir)
-		m.spool.cancel(spooled)
-		return "", err
-	}
-	return spooled, nil
+	return spooled, errors.Join(memErr, diskErr)
 }
 
 // diskCopies is how many times liveDiskSnapshot copies a disk that keeps being written while paused before it gives up.
@@ -189,12 +196,7 @@ func (m *Manager) liveDiskSnapshot(ctx context.Context, s *sandbox, snap *proto.
 		return err
 	}
 	defer release()
-	barrier := func() error {
-		bctx, cancel := context.WithTimeout(context.Background(), resumeWait)
-		defer cancel()
-		return s.machine.Barrier(bctx)
-	}
-	err = copyQuietDisk(filepath.Join(s.vmDir(), fc.DiskFile), filepath.Join(sdir, fc.DiskFile), diskCopies, barrier)
+	err = copyQuietDisk(filepath.Join(s.vmDir(), fc.DiskFile), filepath.Join(sdir, fc.DiskFile), diskCopies, m.diskBarrier(s))
 	if err == nil {
 		// Paused, with no write in flight (copyQuietDisk's last barrier): its sticky drives as they are with its disk.
 		err = m.keepSticky(s.vmDir(), sdir, s.meta.StickyDisks, reserve != nil)

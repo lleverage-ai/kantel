@@ -44,11 +44,7 @@ func (m *Manager) deleteSandbox(id string, keepSnapshots bool) error {
 	if s.guest != nil {
 		s.guest.Close()
 	}
-	if s.link != nil {
-		m.cfg.Network.Remove(*s.link)
-		m.detach(s.link.Slot)
-		s.link = nil
-	}
+	m.dropLink(s)
 	m.autoMu.Lock()
 	for _, snap := range m.snapshotsOf(id) {
 		if snap.Kind == "auto" && !keepSnapshots {

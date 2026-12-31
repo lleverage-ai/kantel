@@ -24,20 +24,8 @@ func (m *Manager) Create(ctx context.Context, p proto.CreateParams) (proto.Sandb
 // create is Create; takeDisk (a live fork's) moves p.From's disk into the sandbox instead of copying it, which leaves
 // that snapshot without one: the caller deletes it.
 func (m *Manager) create(ctx context.Context, p proto.CreateParams, takeDisk bool) (proto.SandboxInfo, error) {
-	if !validID(p.SandboxID) {
-		return proto.SandboxInfo{}, &proto.Error{Code: proto.ErrInvalid, Message: "bad sandbox ID"}
-	}
-	size, err := m.createSize(p)
+	size, err := m.validateCreate(p)
 	if err != nil {
-		return proto.SandboxInfo{}, err
-	}
-	if err := m.validateMounts(p.Mounts); err != nil {
-		return proto.SandboxInfo{}, err
-	}
-	if err := validateStickyDisks(p.StickyDisks, p.Mounts); err != nil {
-		return proto.SandboxInfo{}, err
-	}
-	if err := m.validateInheritedSticky(p); err != nil {
 		return proto.SandboxInfo{}, err
 	}
 	t := timings{}
@@ -58,21 +46,7 @@ func (m *Manager) create(ctx context.Context, p proto.CreateParams, takeDisk boo
 	// While the VM starts.
 	m.prefetchBundles(s)
 	fail := func(err error) (proto.SandboxInfo, error) {
-		m.releaseBundles(s, nil)
-		if s.machine != nil {
-			s.machine.Kill()
-		}
-		if m.cfg.Mounts != nil {
-			m.cfg.Mounts.Forget(p.SandboxID)
-		}
-		if m.cfg.Signing != nil {
-			m.cfg.Signing.Forget(p.SandboxID)
-		}
-		if s.link != nil {
-			m.cfg.Network.Remove(*s.link)
-		}
-		_ = os.RemoveAll(dir)
-		m.unregister(p.SandboxID)
+		m.abandonCreate(s)
 		return proto.SandboxInfo{}, err
 	}
 	origin, err := m.startSandbox(ctx, p, size, func(origin sandboxOrigin) error {
@@ -106,9 +80,69 @@ func (m *Manager) create(ctx context.Context, p proto.CreateParams, takeDisk boo
 	}
 	m.attach(s, s.link.Slot)
 	t.step("attach", &start)
+	if err := m.settleNew(ctx, s, size, origin.reshape, t, &start); err != nil {
+		return fail(err)
+	}
+	s.meta.GrowDisk = origin.smallerDisk(p, size)
+	if setup != "" {
+		if err := runSetup(ctx, s.guest, setup, s.meta.Env); err != nil {
+			return fail(err)
+		}
+		t.step("setup", &start)
+	}
+	pending := m.mountNew(ctx, s, p, t, &start)
+	if err := m.nowRunning(s, size, pending); err != nil {
+		return fail(err)
+	}
+	t.step("finish", &start)
+	info := m.started(s, t, ph, source, began)
+	m.log.Debug("create", "sandbox", s.meta.ID, "size", size.Name, "source", source, "timings", t)
+	return info, nil
+}
+
+// validateCreate checks a create's params before anything is made, and answers the size it asks for.
+func (m *Manager) validateCreate(p proto.CreateParams) (proto.Size, error) {
+	if !validID(p.SandboxID) {
+		return proto.Size{}, &proto.Error{Code: proto.ErrInvalid, Message: "bad sandbox ID"}
+	}
+	size, err := m.createSize(p)
+	if err != nil {
+		return proto.Size{}, err
+	}
+	if err := m.validateMounts(p.Mounts); err != nil {
+		return proto.Size{}, err
+	}
+	if err := validateStickyDisks(p.StickyDisks, p.Mounts); err != nil {
+		return proto.Size{}, err
+	}
+	return size, m.validateInheritedSticky(p)
+}
+
+// abandonCreate removes all there is of a sandbox whose create failed. Called with s.mu held.
+func (m *Manager) abandonCreate(s *sandbox) {
+	m.releaseBundles(s, nil)
+	if s.machine != nil {
+		s.machine.Kill()
+	}
+	if m.cfg.Mounts != nil {
+		m.cfg.Mounts.Forget(s.meta.ID)
+	}
+	if m.cfg.Signing != nil {
+		m.cfg.Signing.Forget(s.meta.ID)
+	}
+	if s.link != nil {
+		m.cfg.Network.Remove(*s.link)
+	}
+	_ = os.RemoveAll(s.dir)
+	m.unregister(s.meta.ID)
+}
+
+// settleNew gives a new sandbox's machine its identity and, beside it, the memory it has beyond the shared template it
+// was restored from (reshape; nil when it was made as its size): the memory is Firecracker's and the guest kernel's to
+// plug, the identity the agent's. Called with s.mu held.
+func (m *Manager) settleNew(ctx context.Context, s *sandbox, size proto.Size, reshape *shape, t timings, since *time.Time) error {
 	var reshaped chan reshapeResult
-	if reshape := origin.reshape; reshape != nil {
-		// Beside the identity: the memory is Firecracker's and the guest kernel's to plug, the identity the agent's.
+	if reshape != nil {
 		reshaped = make(chan reshapeResult, 1)
 		machine := s.machine
 		go func() { reshaped <- m.reshape(ctx, machine, size, *reshape) }()
@@ -122,76 +156,42 @@ func (m *Manager) create(ctx context.Context, p proto.CreateParams, takeDisk boo
 		if reshaped != nil {
 			<-reshaped
 		}
-		return fail(fmt.Errorf("identity: %w", err))
+		return fmt.Errorf("identity: %w", err)
 	}
-	t.step("identity", &start)
-	if reshaped != nil {
-		r := <-reshaped
-		for k, v := range r.timings {
-			t["reshape."+k] = v
-		}
-		if r.err != nil {
-			return fail(fmt.Errorf("memory: %w", r.err))
-		}
-		t.step("reshape", &start)
-		if size.DiskGiB > origin.reshape.DiskGiB {
-			s.meta.GrowDisk = true
-		}
-	} else if p.From != "" {
-		// The snapshot's may be from before its sandbox's disk was grown (or of another size, made without memory).
-		s.meta.GrowDisk = true
-	} else if origin.templateSnapshot != "" && size.DiskGiB > origin.templateDiskGiB {
-		// A template's snapshot built with a smaller disk than the one it was asked for (restorableTemplateSnapshot).
-		s.meta.GrowDisk = true
+	t.step("identity", since)
+	if reshaped == nil {
+		return nil
 	}
-	if setup != "" {
-		if err := runSetup(ctx, s.guest, setup, s.meta.Env); err != nil {
-			return fail(err)
-		}
-		t.step("setup", &start)
+	r := <-reshaped
+	for k, v := range r.timings {
+		t["reshape."+k] = v
 	}
-	// Its mounts, from the one list: bundles on their drives, then the bucket mounts. A mount that fails says so in its
-	// status; the sandbox runs without it.
-	pending := false
+	if r.err != nil {
+		return fmt.Errorf("memory: %w", r.err)
+	}
+	t.step("reshape", since)
+	return nil
+}
+
+// mountNew mounts what a new sandbox asks for, and what the snapshot it is made from had: bundles on their drives, its
+// sticky disks (its snapshot's on the same drives, then its own), then the bucket mounts. One that fails says so in its
+// status; the sandbox runs without it. pending says a bundle is still being built (finishBundles). Called with s.mu
+// held.
+func (m *Manager) mountNew(ctx context.Context, s *sandbox, p proto.CreateParams, t timings, since *time.Time) (pending bool) {
 	if len(bundleMounts(s)) > 0 || anyAttached(s.meta.BundleSlots) {
 		pending = m.attachBundles(ctx, s, m.bundleWait())
-		t.step("bundles", &start)
+		t.step("bundles", since)
 	}
-	// Its sticky disks: those its snapshot had, on the same drives, then those it asks for. One that fails says so in
-	// its status; the sandbox runs without it.
 	if len(p.StickyDisks) > 0 || len(s.meta.StickyDisks) > 0 {
 		m.attachSticky(ctx, s, p.StickyDisks)
 		m.mountSticky(ctx, s)
-		t.step("sticky", &start)
+		t.step("sticky", since)
 	}
 	if len(s.meta.Mounts) > 0 || p.From != "" {
 		m.applyMounts(ctx, s, p.From != "")
-		t.step("mounts", &start)
+		t.step("mounts", since)
 	}
-	s.meta.State = proto.StateRunning
-	s.meta.Slot = s.link.Slot
-	s.meta.Pid = s.machine.Pid()
-	s.meta.Runtime = s.starting
-	if err := m.writeMeta(s); err != nil {
-		return fail(err)
-	}
-	if s.meta.GrowDisk {
-		// Once this answers (it holds the sandbox's lock until then): growing ext4 online takes a while, and
-		// nothing fills the template's disk (gigabytes) in that time.
-		go m.growDisk(s, size.DiskGiB)
-	}
-	m.watch(s, s.machine)
-	if pending {
-		m.finishBundles(s)
-	}
-	t.step("finish", &start)
-	t["total"] = float64(time.Since(began).Microseconds()) / 1000
-	ph.TotalMs = t["total"]
-	info := m.info(s)
-	info.Timings, info.Source, info.Phases = t, source, ph
-	m.emit(s)
-	m.log.Debug("create", "sandbox", s.meta.ID, "size", size.Name, "source", source, "timings", t)
-	return info, nil
+	return pending
 }
 
 // startSandbox starts a new sandbox's machine with start from its origin (startOf). A template snapshot that won't
@@ -222,7 +222,7 @@ func (m *Manager) startSandbox(ctx context.Context, p proto.CreateParams, size p
 
 // startMachine starts s's machine from origin in s's vm directory: the root filesystem linked, the disk copied (or a
 // new one), a network link, its record (meta.json, starting), and the snapshot restored (or the machine booted). On
-// failure it leaves no machine, link or vm directory behind; the record goes with s's directory (Create's fail).
+// failure it leaves no machine, link or vm directory behind; the record goes with s's directory (abandonCreate).
 func (m *Manager) startMachine(ctx context.Context, s *sandbox, origin sandboxOrigin, size proto.Size, e *proto.Egress, t timings, ph *proto.StartPhases) (err error) {
 	vm := s.vmDir()
 	// A restore runs the memory's kernel and image under the Firecracker it launches; a boot sets its own (boot).

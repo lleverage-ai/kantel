@@ -31,11 +31,7 @@ func (m *Manager) watch(s *sandbox, machine *fc.Machine) {
 		if s.unresponsive != "" {
 			s.setUnresponsive("")
 		}
-		if s.link != nil {
-			m.cfg.Network.Remove(*s.link)
-			m.detach(s.link.Slot)
-			s.link = nil
-		}
+		m.dropLink(s)
 		if mt := m.mountsOf(s); mt != nil {
 			mt.Close()
 		}

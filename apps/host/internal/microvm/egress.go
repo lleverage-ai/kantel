@@ -24,8 +24,16 @@ func (m *Manager) detach(slot int) {
 	}
 }
 
-// SetEgress replaces a sandbox's egress: a running one's rules, upstream and headers change at once, and so does a
-// move to or from "none" (the only mode the network itself knows about).
+// dropLink removes the network link of a sandbox whose VM has gone, if it has one. Called with s.mu held.
+func (m *Manager) dropLink(s *sandbox) {
+	if s.link == nil {
+		return
+	}
+	m.cfg.Network.Remove(*s.link)
+	m.detach(s.link.Slot)
+	s.link = nil
+}
+
 // EgressOf answers a sandbox's egress as it keeps it in meta.json (CA certificate included), which a fork with none
 // of its own inherits.
 func (m *Manager) EgressOf(id string) (*proto.Egress, error) {
@@ -42,6 +50,8 @@ func (m *Manager) EgressOf(id string) (*proto.Egress, error) {
 	return &e, nil
 }
 
+// SetEgress replaces a sandbox's egress: a running one's rules, upstream and headers change at once, and so does a
+// move to or from "none" (the only mode the network itself knows about).
 func (m *Manager) SetEgress(id string, e *proto.Egress) error {
 	s, err := m.get(id)
 	if err != nil {

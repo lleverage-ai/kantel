@@ -30,11 +30,9 @@ package microvm
 import (
 	"context"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -257,7 +255,3 @@ func (m *Manager) startBuilder() (context.Context, bool) {
 	}
 	return m.bg, true
 }
-
-var _ = io.EOF
-
-var _ = strconv.Itoa

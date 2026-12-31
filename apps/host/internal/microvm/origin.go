@@ -93,15 +93,12 @@ func (m *Manager) startOf(ctx context.Context, p proto.CreateParams, size proto.
 	}
 	sh, fits, ready := m.sharedPlan(size)
 	if ready {
-		// Until it is restored (release, once started): a background rebuild swaps the template in between creates.
-		unuse := m.useTemplate(sh.Name)
-		tpl, tt, err := m.template(ctx, sh)
+		origin, err := m.sizeTemplateOrigin(ctx, sh)
 		if err != nil {
-			unuse()
 			return sandboxOrigin{}, err
 		}
-		unhold := m.holdBases()
-		return sandboxOrigin{rootfs: m.sizeTemplateRootfs(tpl), state: filepath.Join(tpl, "state"), mem: filepath.Join(tpl, "mem"), disk: filepath.Join(tpl, fc.DiskFile), source: "snapshot", timings: tt, release: unuse, unhold: unhold, reshape: &sh, runtime: sizeTemplateRuntime(tpl)}, nil
+		origin.reshape = &sh
+		return origin, nil
 	}
 	if isCustom(size.Name) || fits || m.sharedOn() {
 		// No template: a fresh disk, then a cold boot (and, when it fits, its shared template is being made), on the
@@ -109,19 +106,43 @@ func (m *Manager) startOf(ctx context.Context, p proto.CreateParams, size proto.
 		// pinRootfs). No template asked the image what it has, so this boot does, as a template's would.
 		return sandboxOrigin{rootfs: m.cfg.Rootfs, source: "boot", askGuest: true, unhold: m.holdBases()}, nil
 	}
-	// Until it is restored (release, once started): a background rebuild swaps the template in between creates.
-	unuse := m.useTemplate(size.Name)
-	tpl, tt, err := m.template(ctx, shape{Size: size})
+	origin, err := m.sizeTemplateOrigin(ctx, shape{Size: size})
+	if err != nil {
+		return sandboxOrigin{}, err
+	}
+	if origin.timings != nil {
+		origin.source = "boot"
+	}
+	return origin, nil
+}
+
+// sizeTemplateOrigin is the origin of a sandbox restored from a shape's template (template), a shared one's or a named
+// size's. It uses the template until it is restored (release, once started): a background rebuild swaps it in between
+// creates.
+func (m *Manager) sizeTemplateOrigin(ctx context.Context, sh shape) (sandboxOrigin, error) {
+	unuse := m.useTemplate(sh.Name)
+	tpl, tt, err := m.template(ctx, sh)
 	if err != nil {
 		unuse()
 		return sandboxOrigin{}, err
 	}
 	unhold := m.holdBases()
-	origin := sandboxOrigin{rootfs: m.sizeTemplateRootfs(tpl), state: filepath.Join(tpl, "state"), mem: filepath.Join(tpl, "mem"), disk: filepath.Join(tpl, fc.DiskFile), source: "snapshot", timings: tt, release: unuse, unhold: unhold, runtime: sizeTemplateRuntime(tpl)}
-	if tt != nil {
-		origin.source = "boot"
+	return sandboxOrigin{rootfs: m.sizeTemplateRootfs(tpl), state: filepath.Join(tpl, "state"), mem: filepath.Join(tpl, "mem"), disk: filepath.Join(tpl, fc.DiskFile), source: "snapshot", timings: tt, release: unuse, unhold: unhold, runtime: sizeTemplateRuntime(tpl)}, nil
+}
+
+// smallerDisk says the disk a sandbox of size was made with may be smaller than the size's, for growDisk to grow: a
+// shared template's, or a template's snapshot built with less than it was asked for (restorableTemplateSnapshot); or a
+// snapshot's, which may be from before its sandbox's disk was grown (or of another size, made without memory).
+func (o sandboxOrigin) smallerDisk(p proto.CreateParams, size proto.Size) bool {
+	switch {
+	case o.reshape != nil:
+		return size.DiskGiB > o.reshape.DiskGiB
+	case p.From != "":
+		return true
+	case o.templateSnapshot != "":
+		return size.DiskGiB > o.templateDiskGiB
 	}
-	return origin, nil
+	return false
 }
 
 // sharedPlan is sharedFor when shared templates are on; nothing fits when they're off.

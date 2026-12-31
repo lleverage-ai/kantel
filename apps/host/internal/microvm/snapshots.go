@@ -85,9 +85,6 @@ func (m *Manager) readSnapshot(id string) (snapshotMeta, error) {
 	return out, json.Unmarshal(raw, &out)
 }
 
-// SaveSnapshot keeps a sandbox's current state under a name, until it is deleted: live for a running sandbox
-// (memory too), from its newest snapshot for a stopped one.
-
 // SaveSnapshot keeps a sandbox's current state under a name, until it is deleted: live for a running sandbox, from its
 // newest snapshot for a stopped one. A running sandbox's save keeps its disk only, unless p.Memory asks for its
 // memory too: a memory file is as big as the machine's memory, and ties a sandbox made from the snapshot to the same

@@ -37,49 +37,8 @@ func (m *Manager) adopt() error {
 		// Its last machine's stamp: a stopped sandbox's exit keeps it, and a later machine's stamps start above it.
 		s.healthAt = s.meta.HealthAt
 		if s.meta.State == proto.StateRunning {
-			machine, err := fc.Attach(s.vmDir(), s.meta.Pid)
-			if err == nil {
-				// Its API asked once, for the log: one that doesn't answer can't be paused, so the VM runs on as it is and its
-				// stop ends it cold (its disk kept, its memory lost), as Stop does for any VM that won't pause.
-				actx, cancel := context.WithTimeout(context.Background(), adoptAPITimeout)
-				if err := machine.Barrier(actx); err != nil {
-					m.log.Warn("adopted a running sandbox whose Firecracker API doesn't answer; its stop will be cold", "sandbox", s.meta.ID, "pid", s.meta.Pid, "error", err)
-				}
-				cancel()
-				link := m.cfg.Network.LinkFor(s.meta.Slot, egressMode(s.meta.Egress))
-				if err := m.cfg.Network.Adopt(link); err != nil {
-					m.log.Warn("adopted sandbox's network rules", "sandbox", s.meta.ID, "error", err)
-				}
-				s.machine, s.link = machine, &link
-				s.guest = guest.NewClient(filepath.Join(s.vmDir(), fc.VsockSocket))
-				m.attach(s, link.Slot)
-				m.watch(s, machine)
-				if m.cfg.Signing != nil {
-					if v := s.signingVersion(); v > 0 {
-						m.cfg.Signing.Store().Require(s.meta.ID, v)
-					}
-				}
-				m.listenSigning(s)
-				if mt := m.mountsOf(s); mt != nil {
-					// The guest's mounts are still up: serve them again (each lists its prefix when first asked). Their
-					// status is pending until ReconcileMounts confirms them with the guest, once the host is connected.
-					if err := mt.Listen(s.vmDir(), fc.VsockSocket); err != nil {
-						m.log.Warn("adopted sandbox's mounts", "sandbox", s.meta.ID, "error", err)
-					}
-					s.adoptedMounts.Store(true)
-				}
-				m.sandboxes[s.meta.ID] = s
-				// A bundle still being built when the host stopped: build it again, and attach it then.
-				m.finishBundles(s)
-				// A commit the previous run had under way may have left a sticky disk frozen.
-				m.thawStickyAfterRestart(s)
-				m.log.Info("adopted running sandbox", "sandbox", s.meta.ID, "pid", s.meta.Pid)
-				if s.meta.GrowDisk {
-					// The previous run answered its create but restarted before growing its disk.
-					if size, err := m.size(s.meta.Size); err == nil {
-						go m.growDisk(s, size.DiskGiB)
-					}
-				}
+			if machine, err := fc.Attach(s.vmDir(), s.meta.Pid); err == nil {
+				m.adoptRunning(s, machine)
 				continue
 			}
 		}
@@ -99,6 +58,52 @@ func (m *Manager) adopt() error {
 		m.sandboxes[s.meta.ID] = s
 	}
 	return nil
+}
+
+// adoptRunning takes a sandbox whose VM a previous run of the host left running: its network, its guest and what the host
+// serves it, as they were.
+func (m *Manager) adoptRunning(s *sandbox, machine *fc.Machine) {
+	// Its API asked once, for the log: one that doesn't answer can't be paused, so the VM runs on as it is and its
+	// stop ends it cold (its disk kept, its memory lost), as Stop does for any VM that won't pause.
+	actx, cancel := context.WithTimeout(context.Background(), adoptAPITimeout)
+	if err := machine.Barrier(actx); err != nil {
+		m.log.Warn("adopted a running sandbox whose Firecracker API doesn't answer; its stop will be cold", "sandbox", s.meta.ID, "pid", s.meta.Pid, "error", err)
+	}
+	cancel()
+	link := m.cfg.Network.LinkFor(s.meta.Slot, egressMode(s.meta.Egress))
+	if err := m.cfg.Network.Adopt(link); err != nil {
+		m.log.Warn("adopted sandbox's network rules", "sandbox", s.meta.ID, "error", err)
+	}
+	s.machine, s.link = machine, &link
+	s.guest = guest.NewClient(filepath.Join(s.vmDir(), fc.VsockSocket))
+	m.attach(s, link.Slot)
+	m.watch(s, machine)
+	if m.cfg.Signing != nil {
+		if v := s.signingVersion(); v > 0 {
+			m.cfg.Signing.Store().Require(s.meta.ID, v)
+		}
+	}
+	m.listenSigning(s)
+	if mt := m.mountsOf(s); mt != nil {
+		// The guest's mounts are still up: serve them again (each lists its prefix when first asked). Their
+		// status is pending until ReconcileMounts confirms them with the guest, once the host is connected.
+		if err := mt.Listen(s.vmDir(), fc.VsockSocket); err != nil {
+			m.log.Warn("adopted sandbox's mounts", "sandbox", s.meta.ID, "error", err)
+		}
+		s.adoptedMounts.Store(true)
+	}
+	m.sandboxes[s.meta.ID] = s
+	// A bundle still being built when the host stopped: build it again, and attach it then.
+	m.finishBundles(s)
+	// A commit the previous run had under way may have left a sticky disk frozen.
+	m.thawStickyAfterRestart(s)
+	m.log.Info("adopted running sandbox", "sandbox", s.meta.ID, "pid", s.meta.Pid)
+	if s.meta.GrowDisk {
+		// The previous run answered its create but restarted before growing its disk.
+		if size, err := m.size(s.meta.Size); err == nil {
+			go m.growDisk(s, size.DiskGiB)
+		}
+	}
 }
 
 // adoptedSlots are the network slots of the sandboxes adopt found running.

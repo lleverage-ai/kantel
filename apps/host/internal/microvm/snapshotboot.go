@@ -52,29 +52,8 @@ func (m *Manager) bootSnapshot(ctx context.Context, b snapshotBoot) (timings, *p
 	if err := os.MkdirAll(vm, 0o700); err != nil {
 		return nil, nil, "", err
 	}
-	// The base is picked and linked under the base lock, and recorded (b.record) before the VM directory goes, so a
-	// prune finds it in the building directory, then in the snapshot, from here on.
-	unhold := m.holdBases()
-	rootfs := m.pinRootfs(b.rootfs)
-	// The kernel it boots, and the runtime that makes it (fingerprint.go), which the snapshot keeps.
-	kernel := m.bootKernel(rootfs)
-	err := m.linkRootfs(vm, rootfs)
-	if err == nil && b.record != nil {
-		err = b.record(building, rootfs, m.runtimeOf(rootfs, kernel, StickyDrives))
-	}
-	unhold()
+	rootfs, kernel, err := m.prepareBoot(b, building, vm)
 	if err != nil {
-		return nil, nil, "", err
-	}
-	if err := newDisk(filepath.Join(vm, fc.DiskFile), b.size.DiskGiB); err != nil {
-		return nil, nil, "", err
-	}
-	// Every snapshot has the host's bundle drives, empty: a VM restored from it has the devices it was made with.
-	if err := emptyDrives(vm, m.cfg.BundleDrives); err != nil {
-		return nil, nil, "", err
-	}
-	// And the sticky drives, empty: a sandbox restored from it attaches its sticky disks to them.
-	if err := emptyStickyDrives(vm, StickyDrives); err != nil {
 		return nil, nil, "", err
 	}
 	t.step("disk", &start)
@@ -102,36 +81,10 @@ func (m *Manager) bootSnapshot(ctx context.Context, b snapshotBoot) (timings, *p
 	}
 	client := guest.NewClient(filepath.Join(vm, fc.VsockSocket))
 	defer client.Close()
-	bootCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-	defer cancel()
-	if _, err := client.WaitReady(bootCtx); err != nil {
-		return nil, nil, "", fmt.Errorf("template boot: %w (firecracker log: %s)", err, tail(filepath.Join(vm, fc.LogFile)))
-	}
-	t.step("agent", &start)
-	if b.hotplugMiB > 0 {
-		if err := checkVirtioMem(bootCtx, client); err != nil {
-			return nil, nil, "", fmt.Errorf("template boot: %w", err)
-		}
-	}
-	// What the image has, which detection reads from its files: so before the service wait, whose timeout would
-	// otherwise cancel this too.
-	caps, err := m.guestReport(ctx, client, b.name)
+	caps, err := m.readyBoot(ctx, b, client, link, vm, t, &start)
 	if err != nil {
-		return nil, nil, "", fmt.Errorf("template boot: %w", err)
+		return nil, nil, "", err
 	}
-	// What the image says it runs (/etc/kantel/ready), else the desktop, browser and Docker. Not SSH: the image has
-	// no host keys, so sshd starts only once a sandbox has its identity.
-	if _, err := client.WaitExpected(bootCtx, "desktop", "browser", "docker"); err != nil {
-		m.log.Warn("template services not all ready; snapshotting anyway", "template", b.name, "error", err)
-	}
-	t.step("services", &start)
-	if b.prepare != nil {
-		if err := b.prepare(ctx, client, link); err != nil {
-			return nil, nil, "", err
-		}
-		t.step("prepare", &start)
-	}
-	_ = client.Sync(ctx)
 	client.Close()
 	if err := machine.Pause(ctx); err != nil {
 		return nil, nil, "", err
@@ -142,26 +95,96 @@ func (m *Manager) bootSnapshot(ctx context.Context, b snapshotBoot) (timings, *p
 	t.step("snapshot", &start)
 	machine.Kill()
 	<-machine.Done()
-	_ = os.Remove(filepath.Join(building, buildSlotFile))
-	if err := os.Rename(filepath.Join(vm, fc.DiskFile), filepath.Join(building, fc.DiskFile)); err != nil {
-		return nil, nil, "", err
-	}
-	_ = os.RemoveAll(vm)
-	// How many bundle drives it was made with: a VM restored from it has those (startMachine).
-	if err := writeSnapshotDriveCount(building, m.cfg.BundleDrives); err != nil {
-		return nil, nil, "", err
-	}
-	if err := writeSnapshotStickyCount(building, StickyDrives); err != nil {
-		return nil, nil, "", err
-	}
-	// Its record of its base moves with it: not while a prune walks the references.
-	unhold = m.holdBases()
-	err = os.Rename(building, b.dir)
-	unhold()
-	if err != nil {
+	if err := m.publishBoot(building, vm, b.dir); err != nil {
 		return nil, nil, "", err
 	}
 	return t, caps, rootfs, nil
+}
+
+// prepareBoot fills the VM directory vm of a snapshot's boot in building: its root filesystem linked and recorded
+// (b.record), a new disk, and its drives. It answers the root filesystem and the kernel it is to boot.
+func (m *Manager) prepareBoot(b snapshotBoot, building, vm string) (rootfs, kernel string, err error) {
+	// The base is picked and linked under the base lock, and recorded (b.record) before the VM directory goes, so a
+	// prune finds it in the building directory, then in the snapshot, from here on.
+	unhold := m.holdBases()
+	rootfs = m.pinRootfs(b.rootfs)
+	// The kernel it boots, and the runtime that makes it (fingerprint.go), which the snapshot keeps.
+	kernel = m.bootKernel(rootfs)
+	err = m.linkRootfs(vm, rootfs)
+	if err == nil && b.record != nil {
+		err = b.record(building, rootfs, m.runtimeOf(rootfs, kernel, StickyDrives))
+	}
+	unhold()
+	if err != nil {
+		return "", "", err
+	}
+	if err := newDisk(filepath.Join(vm, fc.DiskFile), b.size.DiskGiB); err != nil {
+		return "", "", err
+	}
+	// Every snapshot has the host's bundle drives, empty: a VM restored from it has the devices it was made with.
+	if err := emptyDrives(vm, m.cfg.BundleDrives); err != nil {
+		return "", "", err
+	}
+	// And the sticky drives, empty: a sandbox restored from it attaches its sticky disks to them.
+	if err := emptyStickyDrives(vm, StickyDrives); err != nil {
+		return "", "", err
+	}
+	return rootfs, kernel, nil
+}
+
+// readyBoot waits until the guest of a snapshot's boot is as the snapshot is to have it: its services up, prepared
+// (b.prepare), and its files on its disk. It answers what its image has.
+func (m *Manager) readyBoot(ctx context.Context, b snapshotBoot, client *guest.Client, link network.Link, vm string, t timings, since *time.Time) (*proto.GuestCapabilities, error) {
+	bootCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	if _, err := client.WaitReady(bootCtx); err != nil {
+		return nil, fmt.Errorf("template boot: %w (firecracker log: %s)", err, tail(filepath.Join(vm, fc.LogFile)))
+	}
+	t.step("agent", since)
+	if b.hotplugMiB > 0 {
+		if err := checkVirtioMem(bootCtx, client); err != nil {
+			return nil, fmt.Errorf("template boot: %w", err)
+		}
+	}
+	// What the image has, which detection reads from its files: so before the service wait, whose timeout would
+	// otherwise cancel this too.
+	caps, err := m.guestReport(ctx, client, b.name)
+	if err != nil {
+		return nil, fmt.Errorf("template boot: %w", err)
+	}
+	// What the image says it runs (/etc/kantel/ready), else the desktop, browser and Docker. Not SSH: the image has
+	// no host keys, so sshd starts only once a sandbox has its identity.
+	if _, err := client.WaitExpected(bootCtx, "desktop", "browser", "docker"); err != nil {
+		m.log.Warn("template services not all ready; snapshotting anyway", "template", b.name, "error", err)
+	}
+	t.step("services", since)
+	if b.prepare != nil {
+		if err := b.prepare(ctx, client, link); err != nil {
+			return nil, err
+		}
+		t.step("prepare", since)
+	}
+	_ = client.Sync(ctx)
+	return caps, nil
+}
+
+// publishBoot moves the snapshot made in building to dir, without the VM directory it was made in, and with how many
+// bundle and sticky drives it was made with: a VM restored from it has those (startMachine).
+func (m *Manager) publishBoot(building, vm, dir string) error {
+	_ = os.Remove(filepath.Join(building, buildSlotFile))
+	if err := os.Rename(filepath.Join(vm, fc.DiskFile), filepath.Join(building, fc.DiskFile)); err != nil {
+		return err
+	}
+	_ = os.RemoveAll(vm)
+	if err := writeSnapshotDriveCount(building, m.cfg.BundleDrives); err != nil {
+		return err
+	}
+	if err := writeSnapshotStickyCount(building, StickyDrives); err != nil {
+		return err
+	}
+	// Its record of its base moves with it: not while a prune walks the references.
+	defer m.holdBases()()
+	return os.Rename(building, dir)
 }
 
 // buildSlotFile, in a snapshot boot's building directory, is the network slot its machine's link has.
