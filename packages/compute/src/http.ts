@@ -28,7 +28,7 @@ import { sealerFor } from "./secrets.ts";
 import { type ComputeService, type ComputeServiceOptions, createComputeService } from "./service.ts";
 import { type ComputeStore, createMemoryStore, fenceClosedAccounts } from "./store.ts";
 import { createStoredSecrets, SEAL_STORED_SETTING, type SealMode } from "./stored-secrets.ts";
-import { createTelemetryExporter, type TelemetryExporter } from "./telemetry.ts";
+import { createTelemetryExporter, type TelemetryExporter, watchTelemetry } from "./telemetry.ts";
 import { type RequestTiming, timeRequest } from "./timing.ts";
 import { createWebhookDispatcher, type WebhookDispatcher } from "./webhooks.ts";
 
@@ -126,7 +126,12 @@ function errorResponse(route: string, error: unknown): Response {
 
 /** The compute plane's API over a backend, with its webhook dispatcher and telemetry exporter. */
 export function createComputeApi(options: ComputeApiOptions): ComputeApi {
-	const store = fenceClosedAccounts(options.store ?? createMemoryStore());
+	const rawStore = options.store ?? createMemoryStore();
+	let noteTelemetry: TelemetryExporter["note"] | undefined;
+	const store = fenceClosedAccounts({
+		...rawStore,
+		telemetry: watchTelemetry(rawStore.telemetry, (accountId, signals) => noteTelemetry?.(accountId, signals)),
+	});
 	const now = options.now ?? (() => Date.now());
 	const basePath = (options.basePath ?? "/v1").replace(/\/+$/, "");
 	const sealer = sealerFor(store, options.secretsKey, options.otherSecretsKeys);
@@ -172,6 +177,7 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 		outbound,
 		collect: async (accountIds) => (service === undefined ? [] : service.sampleUsage(accountIds)),
 	});
+	noteTelemetry = exporter.note;
 	// Every option goes on, so one the service gains can't be left out here; the API's own mean nothing to it.
 	const created = createComputeService({
 		...options,
