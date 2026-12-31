@@ -58,18 +58,34 @@ func (h *Host) dropCredentials() {
 	}
 }
 
+// dropCredentialsOf is dropCredentials for one sandbox. A tier takes an egress before it writes it, so one whose write
+// failed no longer says it holds any: it is remembered, and written again as it is by then.
 func (h *Host) dropCredentialsOf(t Tier, r egressReader, sandboxID string) error {
-	// Read without the lock first: most sandboxes have none, and a long create or stop holds it.
-	if e, err := r.EgressOf(sandboxID); err != nil || !e.HoldsCredentials() {
+	held := func() (*proto.Egress, bool) {
+		e, err := r.EgressOf(sandboxID)
+		if err != nil {
+			// Deleted, and its record with it (forgetSandbox).
+			return nil, false
+		}
+		_, unwritten := h.undropped.Load(sandboxID)
+		return e, unwritten || e.HoldsCredentials()
+	}
+	// Asked without the lock first: most sandboxes have none, and a long create or stop holds it.
+	if _, holds := held(); !holds {
 		return nil
 	}
 	defer h.lifecycle.lock(sandboxID)()
-	e, err := r.EgressOf(sandboxID)
-	if err != nil || !e.HoldsCredentials() {
-		// Deleted, or given another egress, meanwhile.
+	e, holds := held()
+	if !holds {
+		// Given another egress meanwhile.
 		return nil
 	}
-	return t.SetEgress(sandboxID, e.ByReference())
+	h.undropped.Store(sandboxID, struct{}{})
+	if err := t.SetEgress(sandboxID, e.ByReference()); err != nil {
+		return err
+	}
+	h.undropped.Delete(sandboxID)
+	return nil
 }
 
 // destinations is where the egress proxy may connect: public addresses, and the private ranges the operator allows;

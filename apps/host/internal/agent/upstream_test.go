@@ -3,9 +3,14 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/lleverage-ai/kantel/apps/host/internal/microvm"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
@@ -62,6 +67,77 @@ func TestCredentialsLeaveTheDiskOnceTheyCanBeFetched(t *testing.T) {
 			t.Fatalf("%s's rules: %+v", id, r)
 		}
 	}
+}
+
+// A record that couldn't be written is written at a later welcome, though the microVM tier has let go of what it held in
+// memory by then: as the sandbox is by then, and not at all once it is deleted.
+func TestCredentialsAreTakenOffTheDiskAfterAFailedWrite(t *testing.T) {
+	root := t.TempDir()
+	record := func(id string) string { return filepath.Join(root, "sandboxes", id, "meta.json") }
+	ids := []string{"sbx_same", "sbx_changed", "sbx_cleared", "sbx_deleted"}
+	for _, id := range ids {
+		raw, _ := json.Marshal(map[string]any{"id": id, "size": "default", "state": proto.StateStopped, "egress": proto.Egress{
+			Mode: "proxy", Upstream: testUpstream, Headers: map[string]string{"X-Key": "s3cret"}, AttributionKey: "k1", Revision: 4,
+		}})
+		if err := os.MkdirAll(filepath.Dir(record(id)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(record(id), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tier, err := microvm.New(microvm.Config{Root: root, Sizes: microvm.DefaultSizes, SpoolMaxMiB: -1, Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tier.Close()
+	h := newLifecycleHost(t, newLifecycleTier())
+	h.tiers[microvm.Tier] = tier
+	// What a write goes to first can't be made.
+	for _, id := range ids {
+		if err := os.Mkdir(record(id)+".tmp", 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.dropCredentials()
+	for _, id := range ids {
+		if raw, _ := os.ReadFile(record(id)); !strings.Contains(string(raw), "s3cret") {
+			t.Fatalf("%s was written", id)
+		}
+		_ = os.Remove(record(id) + ".tmp")
+	}
+	newer := &proto.Egress{Mode: "proxy", Deny: []string{"evil.example"}, Revision: 5}
+	for method, p := range map[string]any{
+		proto.MethodEgress: proto.ResumeParams{SandboxID: "sbx_changed", Egress: newer, Revision: 5},
+		proto.MethodDelete: proto.DeleteParams{SandboxID: "sbx_deleted"},
+	} {
+		if err := call(t, h, method, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := call(t, h, proto.MethodEgress, proto.ResumeParams{SandboxID: "sbx_cleared", Revision: 5}); err != nil {
+		t.Fatal(err)
+	}
+	h.dropCredentials()
+	for _, id := range ids[:3] {
+		raw, err := os.ReadFile(record(id))
+		if err != nil || strings.Contains(string(raw), "s3cret") || strings.Contains(string(raw), "k1") {
+			t.Errorf("%s's record: %s %v", id, raw, err)
+		}
+	}
+	if e, _ := tier.EgressOf("sbx_same"); !e.UpstreamCredentials || e.Upstream != testUpstream || e.Revision != 4 {
+		t.Errorf("one left as it was: %+v", e)
+	}
+	if e, _ := tier.EgressOf("sbx_changed"); e.Upstream != "" || e.Revision != 5 || len(e.Deny) != 1 {
+		t.Errorf("one given another egress: %+v", e)
+	}
+	if e, _ := tier.EgressOf("sbx_cleared"); e != nil {
+		t.Errorf("one whose egress was cleared: %+v", e)
+	}
+	if _, err := os.Stat(record("sbx_deleted")); !os.IsNotExist(err) {
+		t.Errorf("the deleted one's record: %v", err)
+	}
+	h.undropped.Range(func(id, _ any) bool { t.Errorf("%v is still to be written", id); return true })
 }
 
 // A change of an upstream's header values comes as an egress that names the same upstream: they are fetched again.

@@ -350,6 +350,7 @@ func (h *Host) changeSigning(ctx context.Context, p proto.SigningParams) (any, e
 // forgetSandbox lets go of what the host keeps of a sandbox it has deleted: its protected values, its signing key, its
 // egress CA, its egress revision floor and its commands.
 func (h *Host) forgetSandbox(id string) {
+	h.undropped.Delete(id)
 	h.forgetSecrets(id)
 	h.forgetSigning(id)
 	if h.cas != nil {
