@@ -70,7 +70,7 @@ export function outputEnd(text: string, max: number): string {
 	let from = Math.max(0, bytes.byteLength - max);
 	if (from === 0) return text;
 	while (isWithin(bytes[from])) from++;
-	return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(from));
+	return new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(bytes.subarray(from));
 }
 
 /** A command read whole, as a list has it. */

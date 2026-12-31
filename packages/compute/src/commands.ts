@@ -657,7 +657,7 @@ export function createCommands(options: CommandsOptions): Commands {
 	/** The sandboxes whose commands from before their memory went this gateway has seen all ended, by generation. */
 	const cleared = new Map<string, number>();
 
-	/** A command and its sandbox for a call held on them (`follows`), read, and answered, as its caller may see them each time. */
+	/** A command and its sandbox for a call held on them (`follows`), read and answered as its caller may see them each time. */
 	function followedBy(principal: Principal, sandboxId: string, commandId: string) {
 		let checked = false;
 		let reader: { readonly principal: Principal; readonly role: MemberRole } = { principal, role: "member" };
