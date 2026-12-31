@@ -82,5 +82,26 @@ func TestMCPSaysWhatToDoAboutASandboxThatIsntWorking(t *testing.T) {
 		contains(t, name, resultOf(t, f.handle(t, toolCall(1, "sandbox_get", map[string]any{"sandboxId": "sbx_mcp1"}), nil)).text, c.want)
 	}
 	fields = map[string]any{"state": "error", "reason": "It broke", "hostReachable": false}
+	fields["nextStep"] = "delete"
+	contains(t, "its host revoked", resultOf(t, f.handle(t, toolCall(1, "sandbox_get", map[string]any{"sandboxId": "sbx_mcp1"}), nil)).text, "delete it with sandbox_delete")
+	delete(fields, "nextStep")
 	notContains(t, "its host away", resultOf(t, f.handle(t, toolCall(1, "sandbox_get", map[string]any{"sandboxId": "sbx_mcp1"}), nil)).text, "sandbox_resume")
+}
+
+func TestAMCPRefusalNamesTheNextToolWhateverTheGatewaySays(t *testing.T) {
+	for name, c := range map[string]struct {
+		code, step string
+		want       api.SandboxNextStep
+	}{
+		"as Kantel says":       {"sandbox_error", "delete", "delete"},
+		"older, in error":      {"sandbox_error", "", "resume"},
+		"older, lost":          {"sandbox_lost", "", "delete"},
+		"older, not answering": {"sandbox_unresponsive", "", "recover"},
+	} {
+		details := map[string]any{"code": c.code, "sandboxId": "sbx_1", "state": "error", "hint": "Do something"}
+		if c.step != "" {
+			details["nextStep"] = c.step
+		}
+		contains(t, name, kantelErrorResult(&api.Error{Code: "conflict", Message: "No", Details: details}).Content[0].Text, agentSteps[c.want])
+	}
 }

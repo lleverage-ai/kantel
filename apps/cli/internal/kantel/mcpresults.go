@@ -310,12 +310,9 @@ func notRunningOf(e *api.Error) map[string]any {
 func kantelErrorResult(e *api.Error) toolResult {
 	notRunning := notRunningOf(e)
 	hint := ""
-	step, _ := notRunning["nextStep"].(string)
 	if code, _ := notRunning["code"].(string); code == "sandbox_starting" {
 		hint = "The sandbox is still starting: call the tool again in a moment."
-	} else if code == "sandbox_unresponsive" {
-		hint = agentSteps[api.SandboxNextStepRecover]
-	} else if h, ok := agentSteps[api.SandboxNextStep(step)]; ok {
+	} else if h, ok := agentSteps[refusalStep(notRunning)]; ok {
 		hint = h
 	} else if held, ok := e.Details["idempotencyKey"].(string); ok {
 		hint = idempotencyHints[held]

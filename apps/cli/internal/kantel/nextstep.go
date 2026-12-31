@@ -20,10 +20,28 @@ func nextStep(s api.Sandbox) api.SandboxNextStep {
 
 // agentStep is a sandbox's next step as the MCP server's tools take it, or "" with none to take.
 func agentStep(s api.Sandbox) string {
-	if s.HostReachable != nil && !*s.HostReachable && s.State != api.SandboxStateLost {
+	step := nextStep(s)
+	// Only a delete needs nothing of its host.
+	if s.HostReachable != nil && !*s.HostReachable && step != api.SandboxNextStepDelete {
 		return ""
 	}
-	return agentSteps[nextStep(s)]
+	return agentSteps[step]
+}
+
+// refusalStep is the next step in a refusal of a sandbox that isn't running, by its code from a Kantel that names none.
+func refusalStep(details map[string]any) api.SandboxNextStep {
+	if step, _ := details["nextStep"].(string); step != "" {
+		return api.SandboxNextStep(step)
+	}
+	switch details["code"] {
+	case "sandbox_error":
+		return api.SandboxNextStepResume
+	case "sandbox_lost":
+		return api.SandboxNextStepDelete
+	case "sandbox_unresponsive":
+		return api.SandboxNextStepRecover
+	}
+	return ""
 }
 
 // agentSteps name the tool for each next step.
