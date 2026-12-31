@@ -13,7 +13,7 @@ import {
 	type SandboxSnapshot,
 	type SnapshotReason,
 	type SnapshotsSource,
-	snapshotExpiresText,
+	snapshotLeftText,
 } from "./compute-model.ts";
 import { ConfirmDelete } from "./confirm-dialog.tsx";
 import { ShowMore, useHistory } from "./history.tsx";
@@ -66,7 +66,8 @@ export function SandboxHistory({
 	if (state.status === "loading") return <TableSkeleton rows={4} />;
 	const history = left(state.value);
 	if (history.length === 0) {
-		return <EmptyState title="No history yet">{HISTORY_TAKEN}.</EmptyState>;
+		// On Snapshots the sandbox's own field says when they are taken, just above.
+		return <EmptyState title="No snapshots yet">{fill ? undefined : `${HISTORY_TAKEN}.`}</EmptyState>;
 	}
 	return (
 		<>
@@ -128,7 +129,7 @@ export function SandboxHistory({
 									</td>
 									<td className={td}>{SNAPSHOT_REASON_LABELS[snap.reason]}</td>
 									<td className={`${td} text-right tabular-nums`}>{bytesText(snap.sizeBytes)}</td>
-									<td className={`${td} text-muted`}>{snapshotExpiresText(snap, sandbox.snapshot?.id, now)}</td>
+									<td className={`${td} text-muted`}>{snapshotLeftText(snap, sandbox.snapshot?.id, now)}</td>
 									<td className={`${td} w-0 text-right`}>
 										<Menu
 											label={`Actions for the snapshot ${agoText(snap.takenAt, now)}`}

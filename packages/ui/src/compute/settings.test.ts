@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DAY, HOUR } from "../primitives/format.ts";
-import { expiresText, snapshotExpiresText, untilText } from "./compute-model.ts";
+import { expiresText, snapshotLeftText, untilText } from "./compute-model.ts";
 import { createComputeFixtures, FIXTURE_NOW, LLEVERAGE, MEMBERS } from "./fixtures.ts";
 import { createMemberLocks } from "./organisation-page.tsx";
 
@@ -19,12 +19,12 @@ describe("how long until a key expires", () => {
 
 	it("says nothing of a snapshot that is kept: its sandbox's newest, or one still there past its time", () => {
 		const text = (left: number | undefined, newest = "snap_newest") =>
-			snapshotExpiresText(
+			snapshotLeftText(
 				{ id: "snap_1", ...(left === undefined ? {} : { expiresAt: FIXTURE_NOW + left }) },
 				newest,
 				FIXTURE_NOW,
 			);
-		expect(text(3 * DAY)).toBe("Expires in 3 days");
+		expect(text(3 * DAY)).toBe("in 3 days");
 		expect(text(3 * DAY, "snap_1")).toBeUndefined();
 		expect(text(-DAY, "snap_1")).toBeUndefined();
 		expect(text(-DAY)).toBeUndefined();
