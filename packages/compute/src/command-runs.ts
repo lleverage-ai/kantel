@@ -32,7 +32,7 @@ export interface CommandRunsOptions {
 	readonly startPollMs: number;
 	/** Where changes of sandboxes are heard of, this gateway's and, with a relay, the others'. */
 	readonly live: Pick<LiveFeed, "watch">;
-	readonly work: Pick<GatewayWork, "closed" | "keepGoing" | "pauseUnlessClosed">;
+	readonly work: Pick<GatewayWork, "closed" | "keepGoing" | "pauseUnlessClosed" | "pending">;
 	readonly access: Pick<SandboxAccess, "requireRunning">;
 	readonly makers: Pick<Makers, "actorOf">;
 	readonly activity: Pick<Activity, "noteActivity">;
@@ -83,7 +83,7 @@ interface CommandRun {
 
 export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 	const { store, backend, now, startPollMs, live, running: runningCommands } = options;
-	const { closed, keepGoing, pauseUnlessClosed } = options.work;
+	const { closed, keepGoing, pauseUnlessClosed, pending } = options.work;
 	const { requireRunning } = options.access;
 	const { actorOf } = options.makers;
 	const { noteActivity } = options.activity;
@@ -165,11 +165,21 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 	/**
 	 * Records a command and checks it may still run: `runs`, with the memory it runs in on its record, or not, as it was
 	 * killed meanwhile. Throws, its record forgotten, where its account or sandbox no longer takes it.
+	 *
+	 * On the common path (no local queued work on the sandbox and not a rerun), `commands.admit` inserts the command and
+	 * checks the account is open and the sandbox is still running on the same host, responsive, without `stopFor`, and at
+	 * or before `command.memoryGeneration` in one atomic statement—closing the account-close, sandbox-stop/delete/move,
+	 * and memory-drop races with no gap before `runningCommands` and `exec`. Anything that changed falls back to the
+	 * store-then-check path below, which waits out starts, records a newer `memoryGeneration`, or refuses cleanly.
 	 */
 	async function admit(
 		principal: Principal,
 		command: StoredCommand,
+		current: StoredSandbox,
 	): Promise<{ readonly runs: boolean; readonly command: StoredCommand }> {
+		if (!pending.has(current.id) && command.rerunOf === undefined && (await store.commands.admit(command, current))) {
+			return { runs: true, command };
+		}
 		await store.commands.put(command);
 		// Checked once stored, as a create is: a command landing as its sandbox's account is deleted (its sandbox gone
 		// or the account closed) is forgotten and never run, and the sandbox is read again right before sending so a boot
@@ -333,7 +343,7 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 		const current = await requireRunning(principal, sandbox);
 		if (!current.capabilities.exec) throw new KantelError("not_supported", "This sandbox runs no commands");
 		const command = newCommand(principal, current, body, how);
-		const admitted = await admit(principal, command);
+		const admitted = await admit(principal, command, current);
 		if (!admitted.runs) return admitted.command;
 		const controller = new AbortController();
 		runningCommands.set(command.id, controller);

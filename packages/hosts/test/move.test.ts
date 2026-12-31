@@ -2312,6 +2312,8 @@ describe("pausing a sandbox keeps its commands running", () => {
 			}
 			return patch(sandboxId, change, ...rest);
 		};
+		const admit = api.store.commands.admit.bind(api.store.commands);
+		api.store.commands.admit = async () => false;
 		const put = api.store.commands.put.bind(api.store.commands);
 		let admitting = false;
 		let starting: Promise<unknown> | undefined;
@@ -2333,6 +2335,7 @@ describe("pausing a sandbox keeps its commands running", () => {
 		admitting = true;
 		const started = await root.runCommand(sandbox.id, { command: "./serve", detached: true });
 		api.store.commands.put = put;
+		api.store.commands.admit = admit;
 		expect(starting).toBeDefined();
 		await starting;
 		// Recorded before the pause, it was of the memory let go, and killed with it as the start was published: never

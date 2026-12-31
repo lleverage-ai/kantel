@@ -122,6 +122,8 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 	const { mustGetSandbox } = options.records;
 	const { mayShare, requireHostReachable } = options.hosts;
 	const { noteActivity } = options.activity;
+	/** Placed sandbox records that `reachedFor` already checked with `refuseShared` for this call's principal. */
+	const sharedChecked = new WeakMap<StoredSandbox, Principal>();
 
 	/** Whether `principal` may make calls that need `scope` where they have `role` (`requireScope`), without refusing. */
 	const mayUse = (principal: Principal, scope: computeSchema.ApiKeyScope, role: MemberRole): boolean => {
@@ -275,6 +277,7 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		const sandbox = await store.sandboxes.get(sandboxId);
 		if (sandbox === undefined || (!deleted && sandbox.state === "deleted")) throw notFound("sandbox");
 		const role = await mayReach(principal, sandbox, scope, await roleIn(store, principal, sandbox.accountId));
+		if (sandbox.hostId !== undefined) sharedChecked.set(sandbox, principal);
 		return { sandbox, role };
 	}
 
@@ -409,7 +412,7 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		return runningOnce(
 			read,
 			(id) => settledFor(principal, id),
-			(sandbox) => refuseShared(principal, sandbox),
+			(sandbox) => (sharedChecked.get(sandbox) === principal ? Promise.resolve() : refuseShared(principal, sandbox)),
 		);
 	}
 

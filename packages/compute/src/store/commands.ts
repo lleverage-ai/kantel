@@ -1,8 +1,10 @@
 /** Commands and their output (`CommandsStore`), in memory here and in SQL in `commands-sql.ts`. */
 import type { computeSchema } from "@kantel/api";
 import { type ListedCommand, listed, type SizedCommand } from "../command-output.ts";
+import type { StoredAccount } from "./accounts.ts";
 import type { Collection, NewestCursor } from "./collection.ts";
 import { type MemoryTable, removeSome } from "./memory.ts";
+import type { StoredSandbox } from "./sandboxes.ts";
 
 export type StoredCommand = computeSchema.Command & {
 	readonly accountId: string;
@@ -56,9 +58,19 @@ export interface CommandsPage {
 	readonly next?: NewestCursor;
 }
 
+/** Commands collection with atomic conditional admission (`admit`). */
+export interface CommandCollection extends Collection<StoredCommand> {
+	/**
+	 * Atomically inserts a new running command only while its account is open (`closedAt` absent) and its sandbox is
+	 * still `running` on the same `hostId`, responsive, without `stopFor`, and at or before `command.memoryGeneration`.
+	 * Returns true when inserted, or false so the caller can fall back to the full admission checks.
+	 */
+	admit(command: StoredCommand, expected: Pick<StoredSandbox, "hostId">): Promise<boolean>;
+}
+
 /** The commands, and reads of them that leave their output where it is. */
 export interface CommandsStore {
-	readonly commands: Collection<StoredCommand>;
+	readonly commands: CommandCollection;
 	/**
 	 * Up to `limit` of `sandboxId`'s commands, newest first (`startedAt` descending, then `seq` descending, as
 	 * `newestFirst`), each with at most the last `outputBytes` of its stdout and stderr. SQL stores pick the page's IDs
@@ -77,10 +89,35 @@ export interface CommandsStore {
 	deleteCommandsForSandbox(sandboxId: string, limit: number): Promise<number>;
 }
 
-/** `CommandsStore` over a memory table. */
-export function memoryCommands(commands: MemoryTable<StoredCommand>): CommandsStore {
+/** `CommandsStore` over memory tables. */
+export function memoryCommands(
+	commands: MemoryTable<StoredCommand>,
+	accounts: MemoryTable<StoredAccount>,
+	sandboxes: MemoryTable<StoredSandbox>,
+): CommandsStore {
+	const collection: CommandCollection = {
+		...commands.collection,
+		async admit(command, expected) {
+			if (commands.records.has(command.id)) return false;
+			const account = accounts.records.get(command.accountId);
+			if (account === undefined || account.closedAt !== undefined) return false;
+			const sandbox = sandboxes.records.get(command.sandboxId);
+			if (
+				sandbox === undefined ||
+				sandbox.state !== "running" ||
+				sandbox.hostId !== expected.hostId ||
+				sandbox.health === "unresponsive" ||
+				sandbox.stopFor !== undefined ||
+				(sandbox.memoryDropped?.generation ?? 0) > (command.memoryGeneration ?? 0)
+			) {
+				return false;
+			}
+			commands.set(command);
+			return true;
+		},
+	};
 	return {
-		commands: commands.collection,
+		commands: collection,
 		async listCommandsPage(sandboxId, { limit, after, offset = 0, since, also = [], outputBytes, maxBytes }) {
 			const sorted = commands
 				.entries()

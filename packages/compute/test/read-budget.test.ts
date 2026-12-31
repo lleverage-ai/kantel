@@ -876,13 +876,13 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		expect(statements).toBeLessThanOrEqual(4);
 		expect(bytesRead).toBeLessThan(20_000);
 
-		// A command: its sandbox read at most 3 times (authorisation, post-put running check, finish) and updated by expected value.
+		// A command: its sandbox read twice (authorisation, finish) with admission atomic and end updated by expected value.
 		reset();
 		await client.runCommand(targetId, { command: "true" });
 		const sandboxReads = observed.filter(
 			(sql, index) => sql.startsWith("SELECT data FROM") && kinds[index] === "sandboxes",
 		);
-		expect(sandboxReads.length).toBeLessThanOrEqual(3);
+		expect(sandboxReads.length).toBeLessThanOrEqual(2);
 		expect(
 			observed.some((sql) =>
 				sql.startsWith(
@@ -1887,6 +1887,87 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			);
 			expect(hostVersionReads).toHaveLength(0);
 			expect(hostUpdates).toHaveLength(1);
+		},
+	);
+
+	it.each([nodeSqliteDatabase, pgliteDatabase])(
+		"runs a short command in 5 statements (6 for non-shared-host callers) with 1 host check ($name)",
+		async (kind) => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const observed: { readonly sql: string; readonly params: readonly SqlValue[] }[] = [];
+			const inner = countingDriver(database.driver);
+			const traced: SqlDriver = {
+				dialect: inner.driver.dialect,
+				query(sql, params = []) {
+					observed.push({ sql, params });
+					return inner.driver.query(sql, params);
+				},
+				batch: (stmts) => inner.driver.batch(stmts),
+				...(inner.driver.batchQuery === undefined ? {} : { batchQuery: (stmts) => inner.driver.batchQuery!(stmts) }),
+			};
+			const store = createSqlComputeStore(traced);
+			let allowShared = true;
+			const api = createComputeApi({
+				backend: { ...createStubBackend(), usageReports: undefined },
+				store,
+				now: () => NOW,
+				authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", superAdmin: false }),
+				sharedHosts: async () => allowShared,
+			});
+			cleanups.push(() => api.close());
+			const tom = createKantelClient({
+				baseUrl: "http://compute.test/v1",
+				token: "tok",
+				fetch: async (input, init) =>
+					(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+			});
+			const box = await tom.createSandbox({ wait: true, autoStopMinutes: 600 });
+			// Warm up noteActivity (debounced for 15s) and user provisioning.
+			await tom.runCommand(box.id, { command: "true" });
+			await api.service.idle();
+
+			// Shared-host allowed: authenticate (1), sandboxFor (1), commands.admit (1), endable (1), endCommand (1) = 5.
+			observed.splice(0);
+			inner.reset();
+			const res = await tom.runCommand(box.id, { command: "true" });
+			expect(res.state).toBe("exited");
+			expect(inner.stats().statements).toBe(5);
+			expect(
+				observed.filter(
+					({ sql, params }) =>
+						sql.startsWith("SELECT data FROM compute_api_records WHERE kind = ? AND id = ?") &&
+						params[0] === "sandboxes",
+				),
+			).toHaveLength(2);
+
+			// Non-shared-host caller on an account host: only 1 hosts.get across sandboxFor + requireRunning + admit (6 total).
+			await store.hosts.put({
+				id: STUB_HOST_ID,
+				name: "own",
+				accountId: box.accountId,
+				state: "online",
+				tiers: ["microvm", "isolate"],
+				kvm: true,
+				nestedVirtualisation: false,
+				capacity: { vcpus: 4, memoryMb: 8192, diskGb: 100 },
+				allocated: { sandboxes: 0, vcpus: 0, memoryMb: 0, diskGb: 0 },
+				labels: {},
+				joinedAt: NOW,
+			});
+			allowShared = false;
+			observed.splice(0);
+			inner.reset();
+			const restricted = await tom.runCommand(box.id, { command: "true" });
+			expect(restricted.state).toBe("exited");
+			expect(inner.stats().statements).toBe(6);
+			expect(
+				observed.filter(
+					({ sql, params }) =>
+						sql.startsWith("SELECT data FROM compute_api_records WHERE kind = ? AND id = ?") && params[0] === "hosts",
+				),
+			).toHaveLength(1);
 		},
 	);
 });

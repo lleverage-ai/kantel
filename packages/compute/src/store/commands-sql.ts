@@ -30,6 +30,45 @@ export function sqlCommands(driver: SqlDriver): CommandsStore {
 				? "(compute_api_jsonb(data) ->> 'state') = 'killed' AND (compute_api_jsonb(data) ->> 'killPending') = 'true'"
 				: "json_extract(data, '$.state') = 'killed' AND json_extract(data, '$.killPending') = 1"
 		} ORDER BY seq`;
+	const sandboxMemoryGen = postgres
+		? "COALESCE((compute_api_jsonb(s.data) -> 'memoryDropped' ->> 'generation')::double precision, 0)"
+		: "COALESCE(json_extract(s.data, '$.memoryDropped.generation'), 0)";
+	// Conditional command insert: verifies the account is open and the sandbox is still running on the same host,
+	// responsive, without `stopFor`, and at or before `command.memoryGeneration` in one atomic statement. Postgres locks
+	// both rows `FOR SHARE` so a concurrent account close or sandbox stop either commits first (rejecting the insert) or
+	// waits and sees the inserted command; SQLite has one writer at a time.
+	const admitCommandSql = (hasHost: boolean): string => {
+		const hostMatch = hasHost
+			? `${textField(postgres, "hostId", "s.data")} = ?`
+			: `${textField(postgres, "hostId", "s.data")} IS NULL`;
+		const sandboxWhere = `s.kind = 'sandboxes' AND s.id = ?
+			AND ${textField(postgres, "state", "s.data")} = 'running'
+			AND ${hostMatch}
+			AND COALESCE(${textField(postgres, "health", "s.data")}, '') <> 'unresponsive'
+			AND ${textField(postgres, "stopFor", "s.data")} IS NULL
+			AND ${sandboxMemoryGen} <= ?`;
+		return postgres
+			? `INSERT INTO compute_api_records (kind, id, seq, version, data)
+				SELECT 'commands', CAST(? AS TEXT), nextval('compute_api_records_seq'), 1, CAST(? AS TEXT)
+				FROM compute_api_records a, compute_api_records s
+				WHERE a.kind = 'accounts' AND a.id = ? AND (compute_api_jsonb(a.data) ->> 'closedAt') IS NULL
+					AND ${sandboxWhere}
+				FOR SHARE OF a, s
+				ON CONFLICT (kind, id) DO NOTHING RETURNING id`
+			: `INSERT INTO compute_api_records (kind, id, seq, version, data)
+				SELECT 'commands', ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = 'commands'), 1, ?
+				WHERE EXISTS (
+					SELECT 1 FROM compute_api_records a
+					WHERE a.kind = 'accounts' AND a.id = ? AND json_extract(a.data, '$.closedAt') IS NULL
+				)
+				AND EXISTS (
+					SELECT 1 FROM compute_api_records s
+					WHERE ${sandboxWhere}
+				)
+				ON CONFLICT (kind, id) DO NOTHING RETURNING id`;
+	};
+	const admitWithHostSql = admitCommandSql(true);
+	const admitWithoutHostSql = admitCommandSql(false);
 	/**
 	 * Commands by ID, newest first, with the last `outputBytes` of each stream (`ListedCommand`), up to the one that takes
 	 * their JSON to the bytes asked for (its last parameter). Both count from the end in bytes: SQLite's `substr` of text
@@ -66,8 +105,23 @@ export function sqlCommands(driver: SqlDriver): CommandsStore {
 			) AS sized
 		) AS counted WHERE bytes_before < ? ORDER BY started_at DESC, seq DESC`;
 	};
+	const commands = {
+		...sqlCollection<StoredCommand>(driver, "commands"),
+		async admit(command: StoredCommand, expected: { readonly hostId?: string }) {
+			const hasHost = expected.hostId !== undefined;
+			const rows = await driver.query(hasHost ? admitWithHostSql : admitWithoutHostSql, [
+				command.id,
+				JSON.stringify(command),
+				command.accountId,
+				command.sandboxId,
+				...(hasHost ? [expected.hostId] : []),
+				command.memoryGeneration ?? 0,
+			]);
+			return rows.length > 0;
+		},
+	};
 	return {
-		commands: sqlCollection(driver, "commands"),
+		commands,
 		async listCommandsPage(sandboxId, { limit, after, offset = 0, since, also = [], outputBytes, maxBytes }) {
 			const take = Math.max(1, limit);
 			const past = after === undefined ? "" : ` AND ${commandStarted} <= ? AND (${commandStarted} < ? OR seq < ?)`;
