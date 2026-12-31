@@ -251,10 +251,11 @@ export function createStops(options: StopsOptions): Stops {
 				if (!(await stillOurs())) return;
 				// Brought up to date first, as nothing can be asked once the machine has gone: one that ended keeps its end. A
 				// paused sandbox's guest can't be asked.
-				const left = was.state === "paused" ? listed : await reconciledCommands(sandbox.id, listed, true);
+				const reconcile = was.state !== "paused" && listed.length > 0;
+				const left = reconcile ? await reconciledCommands(sandbox.id, listed, true) : listed;
 				// A stop someone asked for waits a while for a host that is away, rather than leaving the sandbox in error
 				// (#737); a sweep's hands the sandbox back for a later sweep instead (`handBack`).
-				if (!(await stillOurs())) return;
+				if (reconcile && !(await stillOurs())) return;
 				at = "asked";
 				// Held up from here on, it may reach its host after another gateway has stopped the sandbox and started it again:
 				// its revision, older than that start's, has the host refuse it.

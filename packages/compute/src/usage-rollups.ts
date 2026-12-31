@@ -8,7 +8,6 @@ import { applyRollupToSamples, mergeSampleLists } from "./sandbox-samples.ts";
 import type { ComputeStore, StoredSample, StoredSandboxSamples } from "./store.ts";
 import { keptSamples, peakWith, withSummaryOf } from "./usage-arithmetic.ts";
 import type { Rollup } from "./usage-series.ts";
-import { inTurns } from "./util.ts";
 
 /** The most closed 5-minute means waiting in memory to be written: over half an hour of 1,000 sandboxes'. */
 export const ROLLUPS_WAITING_MAX = 10_000;
@@ -35,8 +34,8 @@ export interface UsageRollupsOptions {
 export interface UsageRollups {
 	/** Has closed 5-minute means written, and answers once each has been tried. */
 	queueRollups(closed: readonly ClosedRollup[]): Promise<void>;
-	/** Resolves once those queued by now have been tried. */
-	rollupsTried(): Promise<void>;
+	/** Resolves once the rollups queued by now (for `sandboxId` alone when named) have been tried. */
+	rollupsTried(sandboxId?: string): Promise<void>;
 	/** The 5-minute means waiting to be written (`ComputeService.waitingSummaries`). */
 	waitingSummaries(): WaitingSummaries;
 }
@@ -51,8 +50,9 @@ export function createUsageRollups(options: UsageRollupsOptions): UsageRollups {
 	 * without `close` loses these and the 5 minutes under way.
 	 */
 	const waitingRollups: ClosedRollup[] = [];
-	/** Those being written now, by sandbox. */
+	/** Those being written now, by sandbox, and the promise settling each write. */
 	const writingRollups = new Map<string, ClosedRollup>();
+	const writingPromises = new Map<string, Promise<void>>();
 
 	/**
 	 * Keeps a sandbox's closed 5-minute mean in its record, oldest first, a day of them and hourly means before it
@@ -148,6 +148,26 @@ export function createUsageRollups(options: UsageRollupsOptions): UsageRollups {
 		return nextPass;
 	}
 
+	/** Writes one closed 5-minute mean, tracking it in `writingRollups` / `writingPromises`; re-queues it on failure. */
+	async function tryOne(each: ClosedRollup): Promise<boolean> {
+		let ok = true;
+		const work = (async () => {
+			try {
+				await keepRollup(each.key, each.rollup);
+			} catch {
+				ok = false;
+				waitingRollups.push(each);
+			} finally {
+				writingRollups.delete(each.key);
+				writingPromises.delete(each.key);
+			}
+		})();
+		writingRollups.set(each.key, each);
+		writingPromises.set(each.key, work);
+		await work;
+		return ok;
+	}
+
 	/**
 	 * Tries the first `left` means waiting, a few at a time, never two of one sandbox's at once. One that fails waits
 	 * again behind the rest, for the next pass, so one that can't be written holds up no other. Where a whole batch fails
@@ -155,31 +175,60 @@ export function createUsageRollups(options: UsageRollupsOptions): UsageRollups {
 	 */
 	async function writeRollups(left: number): Promise<void> {
 		while (left > 0 && waitingRollups.length > 0) {
-			for (const each of waitingRollups) {
-				if (writingRollups.size === Math.min(ROLLUP_BATCH, left) || writingRollups.has(each.key)) break;
-				writingRollups.set(each.key, each);
-			}
-			const batch = [...writingRollups.values()];
-			waitingRollups.splice(0, batch.length);
-			left -= batch.length;
+			let roundLeft = Math.min(ROLLUP_BATCH, left);
+			let tried = 0;
 			let failed = 0;
-			await inTurns(batch, ROLLUP_CONCURRENCY, async (each) => {
-				try {
-					await keepRollup(each.key, each.rollup);
-				} catch {
-					failed += 1;
-					waitingRollups.push(each);
-				} finally {
-					writingRollups.delete(each.key);
-				}
-			});
-			if (failed === batch.length) return;
+			const take = (): ClosedRollup | undefined => {
+				if (roundLeft <= 0) return undefined;
+				const index = waitingRollups.findIndex((each) => !writingRollups.has(each.key));
+				if (index === -1) return undefined;
+				roundLeft -= 1;
+				left -= 1;
+				return waitingRollups.splice(index, 1)[0];
+			};
+			const workers = Math.min(ROLLUP_CONCURRENCY, roundLeft);
+			await Promise.all(
+				Array.from({ length: workers }, async () => {
+					for (let each = take(); each !== undefined; each = take()) {
+						tried += 1;
+						if (!(await tryOne(each))) failed += 1;
+					}
+				}),
+			);
+			if (tried === 0) {
+				if (writingPromises.size === 0) return;
+				await Promise.race(writingPromises.values());
+				continue;
+			}
+			if (failed === tried) return;
+		}
+		if (writingPromises.size > 0) await Promise.all(writingPromises.values());
+	}
+
+	/**
+	 * Resolves once every rollup queued by now for `sandboxId` (or across every sandbox when omitted) has been tried.
+	 * When `sandboxId` is given, its own queued rollups run directly without waiting for other sandboxes in the queue.
+	 */
+	async function rollupsTried(sandboxId?: string): Promise<void> {
+		if (sandboxId === undefined) return rollupQueue;
+		const snapshot = new Set(waitingRollups.filter((each) => each.key === sandboxId));
+		while (true) {
+			const inFlight = writingPromises.get(sandboxId);
+			if (inFlight !== undefined) {
+				await inFlight;
+				continue;
+			}
+			const index = waitingRollups.findIndex((each) => snapshot.has(each));
+			if (index === -1) return;
+			const [each] = waitingRollups.splice(index, 1);
+			snapshot.delete(each!);
+			if (!(await tryOne(each!))) return;
 		}
 	}
 
 	return {
 		queueRollups,
-		rollupsTried: () => rollupQueue,
+		rollupsTried,
 		waitingSummaries() {
 			const waiting = [...writingRollups.values(), ...waitingRollups];
 			if (waiting.length === 0) return { count: 0 };

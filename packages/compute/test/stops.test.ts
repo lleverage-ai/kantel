@@ -1,6 +1,9 @@
 import { KantelError } from "@kantel/contracts";
+import type { SqlDriver, SqlValue } from "@kantel/sql";
+import { nodeSqliteDatabase } from "@kantel/sql/testing";
 import { describe, expect, it, vi } from "vitest";
 import type { SandboxBackend } from "../src/backend.ts";
+import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
@@ -76,6 +79,53 @@ describe("stops", () => {
 		await api.service.runDuties();
 		await api.service.idle();
 		expect((await store.sandboxes.get(box.id))?.state).toBe("stopped");
+	});
+
+	it("does not re-read the sandbox before stopping when no running commands needed reconciliation", async () => {
+		const database = await nodeSqliteDatabase.open();
+		try {
+			await migrateComputeStore(database.driver);
+			const queries: { readonly sql: string; readonly params: readonly SqlValue[] }[] = [];
+			const driver: SqlDriver = {
+				dialect: database.driver.dialect,
+				async query(sql, params = []) {
+					queries.push({ sql, params });
+					return database.driver.query(sql, params);
+				},
+				batch: (statements) => {
+					for (const each of statements) queries.push({ sql: each.sql, params: each.params ?? [] });
+					return database.driver.batch(statements);
+				},
+				...(database.driver.batchQuery === undefined
+					? {}
+					: {
+							batchQuery: (statements) => {
+								for (const each of statements) queries.push({ sql: each.sql, params: each.params ?? [] });
+								return database.driver.batchQuery!(statements);
+							},
+						}),
+			};
+			const store = createSqlComputeStore(driver);
+			const { tom } = setup(undefined, { store });
+			const box = await tom.createSandbox({ wait: true });
+			// Warm auth.
+			await tom.getSandbox(box.id);
+
+			// Stop with 0 running commands: 1 `stillOurs()` read before backend.stop, not 2.
+			queries.length = 0;
+			const stopped = await tom.stopSandbox(box.id, { wait: true });
+			expect(stopped.state).toBe("stopped");
+			const sandboxGets = queries.filter(
+				(q) =>
+					q.sql.startsWith("SELECT data FROM compute_api_records WHERE kind = ? AND id = ?") &&
+					q.params[0] === "sandboxes" &&
+					q.params[1] === box.id,
+			);
+			// auth/sandboxFor (1) + transition (1) + single stillOurs (1) + final response (1) = 4 (was 5 with duplicate stillOurs).
+			expect(sandboxGets.length, `sandbox gets during stop with 0 commands: ${sandboxGets.length}`).toBe(4);
+		} finally {
+			await database.close();
+		}
 	});
 });
 
