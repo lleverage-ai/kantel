@@ -20,7 +20,7 @@ For an install you rely on, give the control plane a Postgres of your own: a man
 | A direct connection | Not through a pooler in transaction mode (such as PgBouncer's): the gateway listens for notifications on a connection of its own and sets its schema in the connection's startup options, which those break |
 | TLS | Unless the database is on a network only the control plane reaches. See [TLS](#tls) |
 
-Keep `KANTEL_SECRETS_KEY` apart from the database's backups, in your secrets manager. Environments' protected values and secret files are encrypted in the database with it, and so are webhooks' signing secrets and the header values of telemetry exports and upstream proxies once [`KANTEL_SEAL_STORED_SECRETS`](/self-hosting/install/#your-own-settings) is `on`: a backup with the key beside it gives anyone who takes both every secret in it, and a backup without any copy of the key restores those values unreadable.
+Keep `KANTEL_SECRETS_KEY` apart from the database's backups, in your secrets manager. Environments' protected values and secret files are encrypted in the database with it, and so are webhooks' signing secrets and the header values of telemetry exports and upstream proxies once [`KANTEL_SEAL_STORED_SECRETS`](/self-hosting/install/#your-own-settings) is `on`: a backup with the key beside it gives anyone who takes both every secret in it, and a backup without any copy of the key restores those values unreadable. After you [change the key](/self-hosting/install/#change-the-secrets-key), backups from before still need the old one.
 
 ## Point an install at it
 

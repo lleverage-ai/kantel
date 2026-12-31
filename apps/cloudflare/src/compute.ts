@@ -388,6 +388,8 @@ export interface StackComputeOptions {
 	 * object's SQLite store refuses them (`not_supported`); the memory store (tests) seals with a key of its own.
 	 */
 	readonly secretsKey?: string;
+	/** Keys that only open what they sealed, while the key is changed (KANTEL_SECRETS_OTHER_KEYS). Default none. */
+	readonly otherSecretsKeys?: readonly string[];
 	/** Whether webhook secrets and header values are kept sealed (KANTEL_SEAL_STORED_SECRETS). Default `off`. */
 	readonly sealStoredSecrets?: SealMode;
 	/** Without `wakeAt`, how often everything is checked whether or not it is due. Default never. */
@@ -591,6 +593,7 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 		...(options.requireConfinedVms === true ? { requireConfinedVms: true } : {}),
 		...(options.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: options.hostLostAfterMs }),
 		...(options.secretsKey === undefined ? {} : { secretsKey: options.secretsKey }),
+		...(options.otherSecretsKeys === undefined ? {} : { otherSecretsKeys: options.otherSecretsKeys }),
 		onRequest: options.onRequest ?? createRequestTimingLogger(),
 		...(options.sealStoredSecrets === undefined ? {} : { sealStoredSecrets: options.sealStoredSecrets }),
 	});

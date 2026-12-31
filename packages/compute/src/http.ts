@@ -78,6 +78,8 @@ export interface ComputeApiOptions extends Omit<ComputeServiceOptions, MadeForSe
 	 * store makes one for the process and a persistent store refuses them. Not a key: `createComputeApi` throws.
 	 */
 	readonly secretsKey?: string;
+	/** `KANTEL_SECRETS_OTHER_KEYS`: keys that only open what they sealed, while the key is changed (`resealing.ts`). */
+	readonly otherSecretsKeys?: readonly string[];
 	/**
 	 * `KANTEL_SEAL_STORED_SECRETS`: whether webhooks' signing secrets and the header values of telemetry exports and
 	 * proxies' upstreams are written sealed with that key too (`stored-secrets.ts`). Default `off`, as gateways from before
@@ -131,11 +133,12 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 	const store = fenceClosedAccounts(options.store ?? createMemoryStore());
 	const now = options.now ?? (() => Date.now());
 	const basePath = (options.basePath ?? "/v1").replace(/\/+$/, "");
-	const sealer = sealerFor(store, options.secretsKey);
+	const sealer = sealerFor(store, options.secretsKey, options.otherSecretsKeys);
 	const secrets = createStoredSecrets({
 		store,
 		now,
 		log: (message) => console.log(`kantel: ${message}`),
+		warn: (message) => console.warn(`kantel: ${message}`),
 		...(sealer === undefined ? {} : { sealer }),
 		...(options.sealStoredSecrets === undefined ? {} : { mode: options.sealStoredSecrets }),
 	});
@@ -189,11 +192,12 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 	service = created;
 	dutyTimer?.start();
 	// No write wakes the deployment for what was stored before it started.
-	if (secrets.dueAt() !== NEVER) {
-		Promise.resolve()
-			.then(() => wakeAt?.(now()))
-			.catch((error: unknown) => console.error("kantel: could not schedule sealing stored secrets", error));
-	}
+	secrets
+		.start()
+		// Tried again by the wake.
+		.catch(() => undefined)
+		.then(() => (secrets.dueAt() === NEVER ? undefined : wakeAt?.(now())))
+		.catch((error: unknown) => console.error("kantel: could not schedule sealing stored secrets", error));
 	const publicIds = new Set<string>(Object.keys(publicComputeRoutes));
 	const signedInRoutes = Object.fromEntries(
 		Object.entries(computeRoutes).filter(([id]) => !publicIds.has(id)),

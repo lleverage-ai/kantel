@@ -353,6 +353,7 @@ export async function createStack(options: StackOptions): Promise<Stack> {
 		...(options.config.requireConfinedVms === true ? { requireConfinedVms: true } : {}),
 		...(options.config.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: options.config.hostLostAfterMs }),
 		...(options.config.secretsKey === undefined ? {} : { secretsKey: options.config.secretsKey }),
+		...(options.config.otherSecretsKeys === undefined ? {} : { otherSecretsKeys: options.config.otherSecretsKeys }),
 		onRequest,
 		...(options.startedAt === undefined ? {} : { startedAt: options.startedAt }),
 		...(options.config.sealStoredSecrets === undefined ? {} : { sealStoredSecrets: options.config.sealStoredSecrets }),
