@@ -1,8 +1,10 @@
 import type { SandboxBackend } from "@kantel/compute";
 import { createHostBackend } from "@kantel/hosts/backend";
 import { FILE_STREAM_WINDOW_BYTES, HOST_FEATURES } from "@kantel/hosts/protocol";
+import { createMemoryRelayStore } from "@kantel/hosts/relay-store";
 import { createHostsService, type HostsService } from "@kantel/hosts/service";
 import { createMemoryHostStore } from "@kantel/hosts/store";
+import { createTunnelTickets } from "@kantel/hosts/tunnel";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeHost, facts } from "../../../packages/hosts/test/fake-host.ts";
 import { HeldPlane } from "../../../packages/hosts/test/held.ts";
@@ -96,7 +98,11 @@ async function uploads(link: "here" | "in an object of its own", idleMs: number)
 	host.connect();
 	await vi.waitFor(() => expect(service.hub.connected(hostId)).toBe(true));
 	await service.sandboxes.create({ tier: "microvm", sandboxId: "sbx" });
-	const backend = createHostBackend({ hosts: service, publicUrl: "https://kantel.test" });
+	const backend = createHostBackend({
+		hosts: service,
+		publicUrl: "https://kantel.test",
+		tickets: createTunnelTickets(createMemoryRelayStore()),
+	});
 	const bounded = boundedFileStreams(backend, async () => "acc", idleMs);
 	const chunk = new Uint8Array(256 * 1024);
 	return {

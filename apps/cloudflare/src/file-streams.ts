@@ -77,7 +77,7 @@ function watched(idleMs: number) {
 			idle = setTimeout(stall, idleMs);
 		},
 		stop() {
-			clearTimeout(idle);
+			if (idle !== undefined) clearTimeout(idle);
 			idle = undefined;
 		},
 	};
