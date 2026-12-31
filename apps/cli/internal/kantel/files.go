@@ -670,7 +670,7 @@ func commandsAndFiles() cli.Section {
 				{What: "Print a file", Line: "kantel files get sbx_4kq9x2mt /home/user/app/out.log -"},
 				{What: "Copy one here", Line: "kantel files get sbx_4kq9x2mt /home/user/app/report.json"},
 			},
-			Run: func(c *cli.Context) error {
+			Run: interruptible(func(c *cli.Context) error {
 				remote := c.Arg(1)
 				local, hasLocal := c.Optional(2)
 				client, err := Client(c)
@@ -711,7 +711,7 @@ func commandsAndFiles() cli.Section {
 					return "Wrote " + target + " (" + cli.Bytes(float64(size)) + ")."
 				})
 				return nil
-			},
+			}),
 		},
 		{
 			Name:    "files rm",
@@ -896,7 +896,7 @@ func scpCommand() *cli.Command {
 			{What: "A file into a sandbox", Line: "kantel scp ./data.csv sbx_4kq9x2mt:/home/user/"},
 			{What: "A directory out of one", Line: "kantel scp -r sbx_4kq9x2mt:/home/user/app/dist ./dist"},
 		},
-		Run: runScp,
+		Run: interruptible(runScp),
 	}
 }
 
@@ -1044,7 +1044,7 @@ func pushCommand() *cli.Command {
 			{What: "This repository's files (what git would commit), to /home/user/<its name>", Line: "kantel push sbx_4kq9x2mt ."},
 			{What: "Somewhere else in the sandbox", Line: "kantel push sbx_4kq9x2mt ./web --to /srv/web"},
 		},
-		Run: runPush,
+		Run: interruptible(runPush),
 	}
 }
 

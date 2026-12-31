@@ -613,7 +613,9 @@ func TestScpSendsAFileOverOneMiBInParts(t *testing.T) {
 			joining, _ = c.Body["command"].(string)
 		}
 	}
-	eq(t, "join", joining, "cat "+p0+" "+p1+" > /srv/big.bin && rm -f "+p0+" "+p1)
+	whole := strings.TrimSuffix(p0, "-0")
+	eq(t, "join", joining, "t=$(readlink -f /srv/big.bin) && if [ -e \"$t\" ]; then [ -f \"$t\" ] && cp -p \"$t\" "+whole+"; fi && cat "+
+		p0+" "+p1+" > "+whole+" && mv -f "+whole+" \"$t\" && rm -f "+p0+" "+p1)
 	contains(t, "stdout", r.Stdout, "Copied big.bin (1.0 MiB) to /srv/big.bin.")
 }
 
@@ -645,7 +647,53 @@ func TestScpLeavesTheTargetWhenTheFileChangesOnTheWay(t *testing.T) {
 			ran = append(ran, line)
 		}
 	}
-	eqList(t, "commands", ran, "rm -f "+strings.Join(parts, " "))
+	eqList(t, "commands", ran, "rm -f "+strings.TrimSuffix(parts[0], "-0")+" "+strings.Join(parts, " "))
+}
+
+func TestScpTakesItsPartsAwayWhenStoppedOrNotJoined(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		exit int
+		// part and joined are what happens at the second part, and at the command that joins them.
+		part, joined func() any
+	}{
+		{"stopped with Ctrl+C", 130, func() any {
+			_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
+			time.Sleep(200 * time.Millisecond)
+			return map[string]any{"path": "x", "size": 1}
+		}, nil},
+		{"not joined", 1, nil, func() any { return command(map[string]any{"exitCode": 1, "stderr": "No space left on device"}) }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			_ = os.WriteFile(filepath.Join(dir, "big.bin"), bytes.Repeat([]byte{7}, 1024*1024+10), 0o644)
+			var mu sync.Mutex
+			var parts, ran []string
+			r := run(t, []string{"scp", "big.bin", "sbx_test1:/srv/big.bin"}, opts{configDir: dir, routes: routes{
+				"GET /v1/sandboxes/sbx_test1/files/list": func(call) any { return map[string]any{"path": "/srv", "items": []any{}} },
+				"PUT /v1/sandboxes/sbx_test1/files": func(c call) any {
+					mu.Lock()
+					defer mu.Unlock()
+					if parts = append(parts, bodyOf(c).Path); len(parts) == 2 && test.part != nil {
+						return test.part()
+					}
+					return map[string]any{"path": "x", "size": 1}
+				},
+				commands: func(c call) any {
+					line, _ := c.Body["command"].(string)
+					mu.Lock()
+					defer mu.Unlock()
+					ran = append(ran, line)
+					if strings.Contains(line, " && cat ") {
+						return test.joined()
+					}
+					return command(nil)
+				},
+			}})
+			eq(t, "exit", r.Code, test.exit)
+			eq(t, "the last command", ran[len(ran)-1], "rm -f "+strings.TrimSuffix(parts[0], "-0")+" "+strings.Join(parts, " "))
+		})
+	}
 }
 
 func TestScpSendsALargeFileInRawParts(t *testing.T) {
@@ -697,7 +745,7 @@ func TestScpSendsALargeFileInRawParts(t *testing.T) {
 		},
 		"PUT /v1/sandboxes/sbx_test1/files": func(call) any { return map[string]any{"path": "x", "size": 1} },
 		commands: func(c call) any {
-			joined = strings.HasPrefix(c.Body["command"].(string), "cat ")
+			joined = strings.Contains(c.Body["command"].(string), " && cat ")
 			return command(nil)
 		},
 	}})
@@ -716,7 +764,7 @@ func TestScpSendsALargeFileInRawParts(t *testing.T) {
 		},
 		"PUT /v1/sandboxes/sbx_test1/files": func(call) any { return map[string]any{"path": "x", "size": 1} },
 		commands: func(c call) any {
-			joined = strings.HasPrefix(c.Body["command"].(string), "cat ")
+			joined = strings.Contains(c.Body["command"].(string), " && cat ")
 			return command(nil)
 		},
 	}})
@@ -987,6 +1035,51 @@ func TestCtrlCDuringADownloadLeavesNothingBehind(t *testing.T) {
 	eq(t, "the file there", string(kept), "original")
 	left, _ := filepath.Glob(filepath.Join(dir, ".got.bin.kantel-*"))
 	eq(t, "left beside it", len(left), 0)
+}
+
+func TestCtrlCEndsEveryFileOfADirectorysDownload(t *testing.T) {
+	dir := t.TempDir()
+	big := bigPattern(3*1024*1024 + 100)
+	_ = os.MkdirAll(filepath.Join(dir, "out", "srv"), 0o755)
+	waiting := filepath.Join(dir, "out", "srv", "a.txt")
+	_ = os.WriteFile(waiting, []byte("original"), 0o644)
+	stopped := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(big)))
+		_, _ = w.Write(big[:maxFile+1024])
+		w.(http.Flusher).Flush()
+		_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
+		<-r.Context().Done()
+		close(stopped)
+	}))
+	defer server.Close()
+	r := run(t, []string{"scp", "-r", "sbx_test1:/srv", "out"}, opts{configDir: dir, routes: routes{
+		"GET /v1/sandboxes/sbx_test1/files/list": func(c call) any {
+			if url.Values(c.Query).Get("path") == "/" {
+				return map[string]any{"path": "/", "items": []any{map[string]any{"name": "srv", "path": "/srv", "kind": "directory", "size": 0}}}
+			}
+			return map[string]any{"path": "/srv", "items": []any{
+				map[string]any{"name": "a.txt", "path": "/srv/a.txt", "kind": "file", "size": 3},
+				map[string]any{"name": "b.bin", "path": "/srv/b.bin", "kind": "file", "size": len(big)},
+			}}
+		},
+		"GET /v1/sandboxes/sbx_test1/files": func(c call) any {
+			if url.Values(c.Query).Get("path") == "/srv/a.txt" {
+				// Answered only once the other file's download was stopped.
+				<-stopped
+				return ranged("/srv/a.txt", []byte("new"))(c)
+			}
+			return ranged("/srv/b.bin", big)(c)
+		},
+		"POST /v1/sandboxes/sbx_test1/files/download-url": func(call) any {
+			return map[string]any{"url": server.URL, "method": "GET", "path": "/srv/b.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
+		},
+	}})
+	eq(t, "exit", r.Code, 130)
+	kept, _ := os.ReadFile(waiting)
+	eq(t, "the file there", string(kept), "original")
+	entries, _ := os.ReadDir(filepath.Dir(waiting))
+	eq(t, "files there", len(entries), 1)
 }
 
 func TestDownloadIsAllOfWhatItsStreamDeclares(t *testing.T) {

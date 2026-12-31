@@ -261,32 +261,33 @@ func hashFile(f *os.File, size int64) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), err
 }
 
-// putFileBase64Parts writes size bytes from f to p in 768 KiB base64 parts and joins them with one command in the
-// sandbox. A file that couldn't be sent whole leaves p as it was, and its parts are removed.
+// putFileBase64Parts writes size bytes from f to p in 768 KiB base64 parts, which one command in the sandbox joins in
+// a file beside p and renames into place. An upload that fails leaves p as it was, and nothing beside it.
 func putFileBase64Parts(ctx context.Context, client *api.Client, sandboxID, p string, f *os.File, size int64, mode string) error {
-	parts, err := sendBase64Parts(ctx, client, sandboxID, p, f, size)
-	if err != nil {
-		if len(parts) > 0 {
-			_, _ = runIn(context.WithoutCancel(ctx), client, sandboxID, "rm -f "+shellPaths(parts), 30_000)
+	// Each upload's files have names of their own, so they never take the place of a file beside the target, nor of
+	// another upload's.
+	name := p + ".kantel-part-" + randomSuffix()
+	parts, err := sendBase64Parts(ctx, client, sandboxID, name, f, size)
+	joined := shellPath(name)
+	if err == nil {
+		chmod := ""
+		if mode != "" {
+			chmod = " && chmod " + mode + " " + joined
 		}
-		return err
+		// Through a link it is the file linked to that is replaced, by one with its owner and permissions.
+		_, err = runIn(ctx, client, sandboxID, "t=$(readlink -f "+shellPath(p)+") && if [ -e \"$t\" ]; then [ -f \"$t\" ] && cp -p \"$t\" "+joined+"; fi && cat "+
+			shellPaths(parts)+" > "+joined+chmod+" && mv -f "+joined+" \"$t\" && rm -f "+shellPaths(parts), 120_000)
 	}
-	target, joined := shellPath(p), shellPaths(parts)
-	chmod := ""
-	if mode != "" {
-		chmod = " && chmod " + mode + " " + target
+	if err != nil && len(parts) > 0 {
+		_, _ = runIn(context.WithoutCancel(ctx), client, sandboxID, "rm -f "+joined+" "+shellPaths(parts), 30_000)
 	}
-	_, err = runIn(ctx, client, sandboxID, "cat "+joined+" > "+target+" && rm -f "+joined+chmod, 120_000)
 	return err
 }
 
-// sendBase64Parts writes size bytes from f beside p in parts, reading one at a time, and answers their names, those of
-// a part that failed too. What it sent is checked against the file at the end, so a file that changed on the way fails.
-func sendBase64Parts(ctx context.Context, client *api.Client, sandboxID, p string, f *os.File, size int64) ([]string, error) {
+// sendBase64Parts writes size bytes from f in parts named after name, reading one at a time, and answers their names,
+// that of a part that failed too. What it sent is checked against the file at the end, so a file that changed on the way fails.
+func sendBase64Parts(ctx context.Context, client *api.Client, sandboxID, name string, f *os.File, size int64) ([]string, error) {
 	var parts []string
-	// Each upload's parts have names of their own, so they never take the place of a file beside the target, nor of
-	// another upload's parts.
-	upload := randomSuffix()
 	buf := make([]byte, partSize)
 	sent := sha256.New()
 	for offset := int64(0); offset < size; {
@@ -299,10 +300,10 @@ func sendBase64Parts(ctx context.Context, client *api.Client, sandboxID, p strin
 			return parts, cli.Fail(fmt.Sprintf("%s changed size while it was uploaded", f.Name()))
 		}
 		sent.Write(buf[:n])
-		name := fmt.Sprintf("%s.kantel-part-%s-%d", p, upload, len(parts))
-		parts = append(parts, name)
+		part := fmt.Sprintf("%s-%d", name, len(parts))
+		parts = append(parts, part)
 		if _, err := client.WriteFile(ctx, sandboxID, api.WriteFileBody{
-			Path: name, Content: base64.StdEncoding.EncodeToString(buf[:n]), Encoding: api.Ptr(api.FileEncodingBase64),
+			Path: part, Content: base64.StdEncoding.EncodeToString(buf[:n]), Encoding: api.Ptr(api.FileEncodingBase64),
 		}); err != nil {
 			return parts, err
 		}
@@ -526,6 +527,25 @@ func copyRemote(ctx context.Context, client *api.Client, sandboxID, p string, ds
 	return err
 }
 
+// interruptible is a command that copies files, all of which the first Ctrl+C or termination signal ends: its context
+// is cancelled, and what it was part way through writing, here or in the sandbox, is taken away before kantel exits. A
+// second signal ends kantel at once.
+func interruptible(run func(c *cli.Context) error) func(c *cli.Context) error {
+	return func(c *cli.Context) error {
+		whole := c.Ctx
+		running, stop := signal.NotifyContext(whole, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		context.AfterFunc(running, stop)
+		c.Ctx = running
+		defer func() { c.Ctx = whole }()
+		err := run(c)
+		if err != nil && running.Err() != nil && whole.Err() == nil {
+			return cli.ExitCode(130)
+		}
+		return err
+	}
+}
+
 // downloadToFile copies the file at p in the sandbox to where targetFor says, given its absolute path: that path, the
 // local one and its size. The local file is replaced only once all of it has arrived, keeping its permissions.
 func downloadToFile(ctx context.Context, client *api.Client, sandboxID, p string, targetFor func(remote string) (string, error)) (string, string, int64, error) {
@@ -590,20 +610,11 @@ func (r *remoteFile) save(ctx context.Context, target string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	// Stopped with Ctrl+C, it takes the new file away before it ends. A second ends it at once.
-	copying, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	context.AfterFunc(copying, stop)
-	n, err := r.copyTo(copying, f)
-	if err != nil && copying.Err() != nil && ctx.Err() == nil {
-		err = cli.ExitCode(130)
-	}
+	n, err := r.copyTo(ctx, f)
 	if err == nil && replaces {
 		err = f.Chmod(mode)
 	}
-	if closed := f.Close(); err == nil {
-		err = closed
-	}
+	err = errors.Join(err, f.Close(), ctx.Err())
 	if err == nil {
 		err = os.Rename(f.Name(), target)
 	}
@@ -1259,12 +1270,12 @@ func uploadTreeArchive(ctx context.Context, client *api.Client, sandboxID, root 
 	placed := false
 	defer func() {
 		// A command cut short (its timeout, say) never reached its own clean-up: the staging tree and any hidden
-		// directory it was moving files through go too. Not after a push that worked, which removed both itself.
+		// directory it was moving files through go too, after Ctrl+C as well. Not after a push that worked, which removed both itself.
 		leftovers := ""
 		if !placed {
 			leftovers = "; rm -rf " + stage + "; find -L " + into + " -name .kantel-in-" + id + " -type d -prune -exec rm -rf {} + 2>/dev/null"
 		}
-		_, _ = runIn(ctx, client, sandboxID, "rm -f "+glob+leftovers+"; true", 120_000)
+		_, _ = runIn(context.WithoutCancel(ctx), client, sandboxID, "rm -f "+glob+leftovers+"; true", 120_000)
 	}()
 	parts, err := upload()
 	if err != nil {
