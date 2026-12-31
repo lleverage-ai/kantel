@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
-import { AccountSwitcher, CreateOrganisationDialog, JoinOrganisationDialog } from "./account-switcher.tsx";
+import { AccountSwitcher } from "./account-switcher.tsx";
 import type { ComputeAccount } from "./compute-model.ts";
+import { CreateOrganisationDialog, JoinOrganisationDialog } from "./console-account-dialogs.tsx";
 import { createComputeFixtures, EVALS, LLEVERAGE, PERSONAL } from "./fixtures.ts";
 
 export default { title: "Compute/Account switcher" } satisfies StoryDefault;

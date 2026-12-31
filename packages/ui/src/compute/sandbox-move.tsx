@@ -1,9 +1,9 @@
 // Move to host, from a microVM's ⋯ menu: the other hosts of its pool it may move to, each with what a move there does
 // to its memory (kept, or it restarts on its disk) and the pause Kantel expects where it estimates one, then the move's
-// progress as its phases go by. A move keeps going when the dialog closes; a failure says why, here or in the page's
+// progress as its phases go by. A move keeps going when the dialog closes; a failure says why, here or in the console's
 // notice once it has closed.
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 import { Button } from "../primitives/button.tsx";
 import { CheckboxField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
@@ -14,7 +14,8 @@ import { StatusLabel } from "../primitives/status.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import { Elapsed } from "../primitives/time.tsx";
 import { type MoveChoice, type MoveTarget, movePhaseText, type Sandbox } from "./compute-model.ts";
-import { messageOf, ReadFailed } from "./parts.tsx";
+import { useDialogChange } from "./dialog-change.ts";
+import { ReadFailed } from "./parts.tsx";
 
 export interface MoveDialogProps {
 	/** The sandbox to move: the dialog is open while there is one. Its later reads show the move's progress. */
@@ -24,8 +25,6 @@ export interface MoveDialogProps {
 	readonly onClose: () => void;
 	/** Moves it; settles once it runs on its new host, or rejects with why it didn't move. */
 	readonly onMove: (sandbox: Sandbox, choice: MoveChoice) => Promise<void>;
-	/** A move still under way when the dialog closed failed: why, for the page to say. */
-	readonly onFailed?: (sandbox: Sandbox, reason: string) => void;
 }
 
 /** What a move to `target` does to its memory, in a word or two. */
@@ -79,9 +78,9 @@ function TargetRow({
  * Move to host. It lists the hosts the source says it may move to (`targets`), the first chosen, and moves it to the one
  * chosen: with its memory where that host keeps it, unless Restart it instead is ticked. While it moves, the dialog
  * shows its phase from the sandbox's reads (`moving` and its `move`), and Close leaves it moving. A failure keeps the
- * dialog open with why; one after the dialog closed goes to `onFailed`.
+ * dialog open with why.
  */
-export function MoveDialog({ sandbox, targets, onClose, onMove, onFailed }: MoveDialogProps) {
+export function MoveDialog({ sandbox, targets, onClose, onMove }: MoveDialogProps) {
 	const open = sandbox !== undefined;
 	const name = useId();
 	const { state, reload } = useLoad(
@@ -90,59 +89,36 @@ export function MoveDialog({ sandbox, targets, onClose, onMove, onFailed }: Move
 	);
 	const [chosen, setChosen] = useState<string>();
 	const [restart, setRestart] = useState(false);
-	const [busy, setBusy] = useState<{ readonly target: MoveTarget; readonly since: number }>();
-	const [failure, setFailure] = useState<string>();
-	// Which attempt the dialog is showing: one that settles after the dialog closed (or opened again) isn't shown here.
-	const attempt = useRef(0);
-	// Gone while a move is under way (its row filtered out of the list, say): its failure goes to `onFailed`, as after
-	// Close, so the page still says why.
-	useEffect(
-		() => () => {
-			attempt.current += 1;
+	const { busy, failure, close, make } = useDialogChange({
+		open,
+		onClose: () => {
+			setChosen(undefined);
+			setRestart(false);
+			onClose();
 		},
-		[],
-	);
+		what: `move ${sandbox?.name}`,
+		otherwise: "It's where it was.",
+	});
+	/** The move under way from here: where to, and since when. */
+	const [asked, setAsked] = useState<{ readonly target: MoveTarget; readonly since: number }>();
+	const begun = busy ? asked : undefined;
 	const list = state.status === "ready" ? state.value : [];
 	const target = list.find((host) => host.hostId === chosen) ?? list[0];
 	// A failure says so even while the page's last read still has it moving.
-	const moving = busy !== undefined || (failure === undefined && sandbox?.state === "moving");
+	const moving = busy || (failure === undefined && sandbox?.state === "moving");
 
-	const close = () => {
-		attempt.current += 1;
-		setChosen(undefined);
-		setRestart(false);
-		setBusy(undefined);
-		setFailure(undefined);
-		onClose();
-	};
 	const move = () => {
 		if (sandbox === undefined || target === undefined || moving) return;
-		const mine = ++attempt.current;
-		const box = sandbox;
-		setBusy({ target, since: Date.now() });
-		setFailure(undefined);
+		setAsked({ target, since: Date.now() });
 		// With a dry run's answer, its memory is asked to go unless a restart is: a host where it can't, restarts it, and
 		// Kantel says why on its move. Without one (an older Kantel), it restarts.
-		onMove(box, { hostId: target.hostId, keepMemory: target.memory !== undefined && !restart }).then(
-			() => {
-				if (attempt.current === mine) close();
-			},
-			(caught: unknown) => {
-				const reason = messageOf(caught, `Kantel couldn't move ${box.name}. It's where it was.`);
-				if (attempt.current !== mine) {
-					onFailed?.(box, reason);
-					return;
-				}
-				setBusy(undefined);
-				setFailure(reason);
-			},
-		);
+		make(() => onMove(sandbox, { hostId: target.hostId, keepMemory: target.memory !== undefined && !restart }));
 	};
 
 	if (moving) {
 		const phase = sandbox?.state === "moving" ? (sandbox.move?.phase ?? "copying") : "copying";
-		const to = sandbox?.move?.hostName ?? busy?.target.hostName;
-		const since = sandbox?.move?.startedAt ?? busy?.since ?? Date.now();
+		const to = sandbox?.move?.hostName ?? begun?.target.hostName;
+		const since = sandbox?.move?.startedAt ?? begun?.since ?? Date.now();
 		return (
 			<Dialog
 				open={open}

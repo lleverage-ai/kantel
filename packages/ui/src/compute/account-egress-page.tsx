@@ -12,7 +12,6 @@ import { type ReactNode, useEffect, useMemo, useReducer, useState } from "react"
 import { Button } from "../primitives/button.tsx";
 import { useNow } from "../primitives/clock.ts";
 import { SegmentedControl, TextField } from "../primitives/controls.tsx";
-import { Dialog } from "../primitives/dialog.tsx";
 import { FormActions, FormField, FormLayout, FormSection, PageHeader } from "../primitives/form-layout.tsx";
 import { PlusIcon } from "../primitives/icons.tsx";
 import { keepRead, lastRead, useLoad } from "../primitives/load.ts";
@@ -31,6 +30,7 @@ import {
 	type ProxySettingsChange,
 	type Sandbox,
 } from "./compute-model.ts";
+import { ConfirmDialog } from "./confirm-dialog.tsx";
 import { BUSY_TEXT, type ChangeResult, EgressEditor, type EgressSettingsSources } from "./egress-editor.ts";
 import { ALL_EGRESS, type EgressLogFilters } from "./egress-filters.ts";
 import { EgressLog } from "./egress-log.tsx";
@@ -208,12 +208,11 @@ export function AccountEgressPage({
 
 	const removeRule = (rule: EgressRule) => void change(() => editor.removeRule(rule));
 
-	/** A dialog's change: what went wrong stays in the dialog, which stays open. */
+	/** A dialog's change: what went wrong is the dialog's to say. */
 	const fromDialog = async (run: () => Promise<ChangeResult>): Promise<void> => {
+		setNotice(undefined);
 		const result = await run();
 		if (result.status === "busy") throw new Error(BUSY_TEXT);
-		report(result);
-		setDialog(undefined);
 	};
 
 	const addRule = async (rule: NewRule): Promise<void> => {
@@ -387,39 +386,37 @@ export function AccountEgressPage({
 			{dialog?.kind === "closed" ? (
 				<ConfirmDialog
 					title="Allow nothing?"
-					confirm="Allow nothing"
-					busy={busy === "policy"}
+					action="Allow nothing"
+					what="change the egress policy"
 					onClose={() => setDialog(undefined)}
-					onConfirm={async () => {
-						const ok = await updateProxy("policy", { policy: "closed" });
-						if (ok) setDialog(undefined);
-					}}
+					onConfirm={() => fromDialog(() => editor.updateProxy("policy", { policy: "closed" }))}
 				>
-					<p className="m-0">
-						Sandboxes may reach no host but those an environment's or a sandbox's own rule allows. Running sandboxes
-						lose the rest within a few seconds.
-					</p>
-					{proxy === undefined || proxy.allow.length === 0 ? null : (
+					<div className={confirmed}>
 						<p className="m-0">
-							The {proxy.allow.length === 1 ? "rule" : `${proxy.allow.length} rules`} allowing hosts for every sandbox{" "}
-							{proxy.allow.length === 1 ? "is" : "are"} removed.
+							Sandboxes may reach no host but those an environment's or a sandbox's own rule allows. Running sandboxes
+							lose the rest within a few seconds.
 						</p>
-					)}
+						{proxy === undefined || proxy.allow.length === 0 ? null : (
+							<p className="m-0">
+								The {proxy.allow.length === 1 ? "rule" : `${proxy.allow.length} rules`} allowing hosts for every sandbox{" "}
+								{proxy.allow.length === 1 ? "is" : "are"} removed.
+							</p>
+						)}
+					</div>
 				</ConfirmDialog>
 			) : null}
 			{dialog?.kind === "off" ? (
 				<ConfirmDialog
 					title="Turn off the proxy?"
-					confirm="Turn off"
-					busy={busy === "enabled"}
+					action="Turn off"
+					what="turn off the egress proxy"
 					onClose={() => setDialog(undefined)}
-					onConfirm={async () => {
-						// The warning over the page says so: no notice of its own.
-						const ok = await updateProxy("enabled", { enabled: false });
-						if (ok) setDialog(undefined);
-					}}
+					// The warning over the page says so: no notice of its own.
+					onConfirm={() => fromDialog(() => editor.updateProxy("enabled", { enabled: false }))}
 				>
-					<p className="m-0">{OFF_TEXT}</p>
+					<div className={confirmed}>
+						<p className="m-0">{OFF_TEXT}</p>
+					</div>
 				</ConfirmDialog>
 			) : null}
 		</div>
@@ -786,38 +783,5 @@ function SwitchSection({ title, description, action }: { title: string; descript
 	);
 }
 
-/** A yes or no on a change that takes something away, with what it takes. */
-function ConfirmDialog({
-	title,
-	confirm,
-	busy,
-	onClose,
-	onConfirm,
-	children,
-}: {
-	title: string;
-	confirm: string;
-	busy: boolean;
-	onClose: () => void;
-	onConfirm: () => Promise<void>;
-	children: ReactNode;
-}) {
-	return (
-		<Dialog
-			open
-			title={title}
-			onClose={onClose}
-			onSubmit={() => void onConfirm()}
-			actions={
-				<>
-					<Button onClick={onClose}>Cancel</Button>
-					<Button type="submit" variant="danger" busy={busy}>
-						{confirm}
-					</Button>
-				</>
-			}
-		>
-			<div className="flex w-(--kt-card-width) max-w-full flex-col gap-2 pt-1 text-sm text-muted">{children}</div>
-		</Dialog>
-	);
-}
+/** What a change asked about first takes away. */
+const confirmed = "flex w-(--kt-card-width) max-w-full flex-col gap-2 pt-1 text-sm text-muted";

@@ -189,7 +189,7 @@ export function VariableDialog({
 		<FormDialog
 			title={title}
 			submitLabel={editing ? "Save" : "Add variable"}
-			otherwise="Kantel couldn't save the variable. Try again."
+			what={`save ${name}`}
 			onClose={onClose}
 			onSubmit={save}
 		>
@@ -262,7 +262,7 @@ export function RotateDialog({
 			title={`Rotate ${variable.name}`}
 			submitLabel="Rotate"
 			disabled={value === ""}
-			otherwise="Kantel couldn't rotate the value. Try again."
+			what={`rotate ${variable.name}`}
 			lead={
 				<p>
 					Running sandboxes use the new value from their next request. Their placeholder doesn't change, so nothing in

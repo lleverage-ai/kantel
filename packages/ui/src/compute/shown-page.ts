@@ -90,6 +90,7 @@ export function usePreloadMainPages(ready: boolean, open: ComputeChunkKey, acces
 			"environments",
 			"egress",
 			"organisation",
+			"account-dialogs",
 			...(templates ? (["templates"] as const) : []),
 			...(hosts ? (["hosts"] as const) : []),
 		];

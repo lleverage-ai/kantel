@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
 import type { MoveTarget, Sandbox } from "./compute-model.ts";
 import { BROWSER_AGENT, RENDER } from "./fixtures.ts";
+import { MissedChanges } from "./missed-changes.tsx";
 import { MoveDialog } from "./sandbox-move.tsx";
 
 export default { title: "Compute/Move to host" } satisfies StoryDefault;
@@ -95,6 +96,7 @@ function Scenario({
 	}, [press]);
 	return (
 		<div className="p-6">
+			<MissedChanges />
 			<p className="text-muted">{asked ?? "Not moved yet."}</p>
 			{unmount && asked !== undefined ? null : (
 				<MoveDialog
@@ -113,7 +115,6 @@ function Scenario({
 						if (fail !== undefined) throw new Error(fail);
 						setAsked(`Moved ${box.name} to ${choice.hostId}, ${choice.keepMemory ? "with its memory" : "restarting"}.`);
 					}}
-					onFailed={(_box, reason) => setAsked(reason)}
 				/>
 			)}
 		</div>

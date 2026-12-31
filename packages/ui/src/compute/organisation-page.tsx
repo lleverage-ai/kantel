@@ -29,6 +29,9 @@ import type {
 	OrganisationInvite,
 	OrganisationMember,
 } from "./compute-model.ts";
+import { ConfirmDialog } from "./confirm-dialog.tsx";
+import { useDialogChange } from "./dialog-change.ts";
+import { creates } from "./one-change.ts";
 import { computePage, messageOf, SectionHeading } from "./parts.tsx";
 import { SettingsPageHeader } from "./settings-nav.tsx";
 import { SnapshotCopiesSwitch } from "./snapshot-hosts.tsx";
@@ -463,7 +466,7 @@ function General({
 					open={inviting}
 					onClose={() => setInviting(false)}
 					onInvite={async (input) => {
-						const made = await source.invite(account.id, input);
+						const made = await creates.run(`invite ${account.id}`, () => source.invite(account.id, input));
 						// The code shows once, in its own panel; the list never holds it.
 						const { code, ...invite } = made;
 						setSent((current) => [...current, invite]);
@@ -816,29 +819,18 @@ function InviteDialog({
 }) {
 	const [email, setEmail] = useState("");
 	const [role, setRole] = useState<Exclude<AccountRole, "owner">>("member");
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
+	const { busy, failure, close, make } = useDialogChange({
+		open,
+		onClose: () => {
+			setEmail("");
+			setRole("member");
+			onClose();
+		},
+		what: `invite ${email.trim()}`,
+	});
 	const valid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
-	const close = () => {
-		setEmail("");
-		setRole("member");
-		setFailure(undefined);
-		onClose();
-	};
 	const submit = () => {
-		if (!valid || busy) return;
-		setBusy(true);
-		setFailure(undefined);
-		onInvite({ email: email.trim(), role }).then(
-			() => {
-				setBusy(false);
-				close();
-			},
-			(caught: unknown) => {
-				setBusy(false);
-				setFailure(messageOf(caught, "Kantel couldn't make the invite. Try again."));
-			},
-		);
+		if (valid) make(() => onInvite({ email: email.trim(), role }));
 	};
 	return (
 		<Dialog
@@ -888,47 +880,19 @@ function LeaveDialog({
 	onClose: () => void;
 	onLeave: () => Promise<void>;
 }) {
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
-	const close = () => {
-		setFailure(undefined);
-		onClose();
-	};
 	return (
-		<Dialog
+		<ConfirmDialog
 			open={open}
 			title={`Leave ${account.name}?`}
-			onClose={close}
-			actions={
-				<>
-					<Button onClick={close}>Cancel</Button>
-					<Button
-						variant="danger"
-						busy={busy}
-						onClick={() => {
-							setBusy(true);
-							onLeave().then(
-								() => {
-									setBusy(false);
-									close();
-								},
-								(caught: unknown) => {
-									setBusy(false);
-									setFailure(messageOf(caught, "Kantel couldn't take you out of it. Try again."));
-								},
-							);
-						}}
-					>
-						Leave
-					</Button>
-				</>
-			}
+			action="Leave"
+			what={`take you out of ${account.name}`}
+			onClose={onClose}
+			onConfirm={onLeave}
 		>
 			<p>
 				You lose access to <strong>{account.name}</strong>'s sandboxes, snapshots and keys at once. Sandboxes you made
 				stay with it.
 			</p>
-			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
-		</Dialog>
+		</ConfirmDialog>
 	);
 }

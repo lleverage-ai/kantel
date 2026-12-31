@@ -1,11 +1,12 @@
 // The dialogs over one host: its saved snapshot limit, and asking before it is updated or removed.
 
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 import { Button } from "../primitives/button.tsx";
 import { TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
 import type { Host } from "./compute-model.ts";
-import { useDialogChange } from "./dialog-change.tsx";
+import { ConfirmDialog } from "./confirm-dialog.tsx";
+import { useDialogChange } from "./dialog-change.ts";
 
 /**
  * A limit's bytes as GB to edit, unrounded, so that reading it back (`limitBytes`) gives the same bytes: the shortest
@@ -39,14 +40,16 @@ export function SnapshotLimitDialog({
 	onSet: (host: Host, bytes: number | null) => Promise<void>;
 }) {
 	const [text, setText] = useState<string>();
-	const { busy, failure, setFailure, close, make } = useDialogChange(() => {
-		setText(undefined);
-		onClose();
-	}, "Kantel couldn't set the limit. Try again.");
+	const { busy, failure, setFailure, close, make } = useDialogChange({
+		open: host !== undefined,
+		onClose: () => {
+			setText(undefined);
+			onClose();
+		},
+		what: `set the saved snapshot limit on ${host?.name}`,
+	});
 	const shown = text ?? (host?.savedSnapshotLimitBytes === undefined ? "" : limitText(host.savedSnapshotLimitBytes));
-	const set = (bytes: number | null) => {
-		if (host !== undefined) make(onSet(host, bytes));
-	};
+	const set = (bytes: number | null) => make(() => host && onSet(host, bytes));
 	const submit = () => {
 		// Unchanged: the limit it has, byte for byte.
 		const bytes =
@@ -97,84 +100,42 @@ export function SnapshotLimitDialog({
 	);
 }
 
-/** Asks before a change to a host, `children` saying what it does. */
-function ConfirmHostDialog({
-	host,
-	title,
-	action,
-	variant,
-	otherwise,
-	onClose,
-	onConfirm,
-	children,
-}: {
-	host: Host | undefined;
-	title: string;
-	/** What the button that makes the change says. */
-	action: string;
-	variant: "primary" | "danger";
-	/** What is said when the change fails without a reason. */
-	otherwise: string;
-	onClose: () => void;
-	onConfirm: (host: Host) => Promise<void>;
-	children: ReactNode;
-}) {
-	const { busy, failure, close, make } = useDialogChange(onClose, otherwise);
-	return (
-		<Dialog
-			open={host !== undefined}
-			title={title}
-			onClose={close}
-			actions={
-				<>
-					<Button onClick={close}>Cancel</Button>
-					<Button
-						variant={variant}
-						busy={busy}
-						onClick={() => {
-							if (host !== undefined) make(onConfirm(host));
-						}}
-					>
-						{action}
-					</Button>
-				</>
-			}
-		>
-			<p>{children}</p>
-			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
-		</Dialog>
-	);
-}
-
 type ConfirmProps = {
 	host: Host | undefined;
 	onClose: () => void;
 	onConfirm: (host: Host) => Promise<void>;
 };
 
-export const UpdateDialog = (props: ConfirmProps) => (
-	<ConfirmHostDialog
-		{...props}
+export const UpdateDialog = ({ host, onClose, onConfirm }: ConfirmProps) => (
+	<ConfirmDialog
+		open={host !== undefined}
 		title="Update this host?"
 		action="Update"
 		variant="primary"
-		otherwise="Kantel couldn't update it. Try again."
+		what={`update ${host?.name}`}
+		onClose={onClose}
+		onConfirm={() => host && onConfirm(host)}
 	>
-		<strong>{props.host?.name}</strong> fetches kantel-host {props.host?.updateAvailable}, checks it against the
-		release's checksums and restarts on it. Its sandboxes keep running, but SSH sessions, terminals and port connections
-		to them drop for the few seconds it takes to reconnect.
-	</ConfirmHostDialog>
+		<p>
+			<strong>{host?.name}</strong> fetches kantel-host {host?.updateAvailable}, checks it against the release's
+			checksums and restarts on it. Its sandboxes keep running, but SSH sessions, terminals and port connections to them
+			drop for the few seconds it takes to reconnect.
+		</p>
+	</ConfirmDialog>
 );
 
-export const RemoveDialog = (props: ConfirmProps) => (
-	<ConfirmHostDialog
-		{...props}
+export const RemoveDialog = ({ host, onClose, onConfirm }: ConfirmProps) => (
+	<ConfirmDialog
+		open={host !== undefined}
 		title="Remove this host?"
 		action="Remove"
-		variant="danger"
-		otherwise="Kantel couldn't remove it. Try again."
+		what={`remove ${host?.name}`}
+		onClose={onClose}
+		onConfirm={() => host && onConfirm(host)}
 	>
-		This revokes <strong>{props.host?.name}</strong>'s credential, so it's cut off at once. Its sandboxes can't be
-		reached until it joins again.
-	</ConfirmHostDialog>
+		<p>
+			This revokes <strong>{host?.name}</strong>'s credential, so it's cut off at once. Its sandboxes can't be reached
+			until it joins again.
+		</p>
+	</ConfirmDialog>
 );

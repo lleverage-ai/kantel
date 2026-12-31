@@ -1,0 +1,166 @@
+// A dialog's change belongs to the opening it was made from. The hook runs in React itself, in dialogs that draw
+// nothing, so the page React is given needs no more than somewhere to listen for events.
+import { act, createElement, StrictMode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useDialogChange } from "./dialog-change.ts";
+import { forgetMissed, MissedChanges, NamedFailure } from "./missed-changes.tsx";
+
+type Change = ReturnType<typeof useDialogChange>;
+
+/** A change under way, to be ended either way. */
+function underWay() {
+	let done = () => {};
+	let refuse = (_: unknown) => {};
+	const answer = new Promise<void>((resolve, reject) => {
+		done = resolve;
+		refuse = reject;
+	});
+	return {
+		make: () => answer,
+		done: () => act(async () => done()),
+		refuse: (why: unknown) => act(async () => refuse(why)),
+	};
+}
+
+let root: Root;
+/** The dialog that's open, as its page keeps it, and what the hook gives each. */
+let opened: string | undefined;
+let dialogs: Record<string, Change>;
+
+function Dialog({ name, open, onClose }: { name: string; open?: boolean; onClose: () => void }) {
+	dialogs[name] = useDialogChange({
+		...(open === undefined ? {} : { open }),
+		onClose,
+		what: `save ${name}`,
+	});
+	return null;
+}
+
+const close = () => show(undefined);
+/** Mounted only while it's open, or all the time with `open`. */
+const kinds = {
+	"that goes when it closes": () =>
+		opened !== undefined && createElement(Dialog, { key: opened, name: opened, onClose: close }),
+	"that stays mounted": () =>
+		["one", "two"].map((name) => createElement(Dialog, { key: name, name, open: opened === name, onClose: close })),
+};
+let page: () => ReturnType<(typeof kinds)[keyof typeof kinds]>;
+
+function show(name: string | undefined) {
+	opened = name;
+	root.render(createElement(StrictMode, null, page()));
+}
+const open = (name: string | undefined) => act(async () => show(name));
+const the = (name: string) => dialogs[name] as Change;
+const make = (name: string, change: () => Promise<unknown> | undefined) => act(async () => the(name).make(change));
+/** What the console says of the changes that failed once their dialogs had closed. */
+const console = () => renderToStaticMarkup(createElement(MissedChanges)).replaceAll("&#x27;", "'");
+const said = (name: string) => ({ busy: the(name).busy, failure: the(name).failure });
+
+beforeEach(() => {
+	const listens = { addEventListener: () => {}, removeEventListener: () => {} };
+	const document = { ...listens, nodeType: 9, activeElement: null };
+	vi.stubGlobal("window", { ...listens, document, HTMLIFrameElement: class {} });
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	root = createRoot({ ...listens, nodeType: 1, tagName: "DIV", ownerDocument: document } as unknown as Element);
+	dialogs = {};
+});
+afterEach(async () => {
+	await act(async () => root.unmount());
+	vi.unstubAllGlobals();
+});
+
+describe.each(Object.entries(kinds))("a dialog %s", (_kind, drawn) => {
+	beforeEach(() => {
+		page = drawn;
+	});
+
+	it("closes once its change is made, and otherwise stays with why, until it's tried again", async () => {
+		await open("one");
+		const [first, second] = [underWay(), underWay()];
+		await make("one", first.make);
+		expect(said("one")).toEqual({ busy: true, failure: undefined });
+		await first.refuse(Object.assign(new Error("Taken."), { code: "conflict" }));
+		expect(opened).toBe("one");
+		expect(the("one")).toMatchObject({ busy: false, failure: "Taken.", refusal: "conflict" });
+		await make("one", second.make);
+		expect(said("one")).toEqual({ busy: true, failure: undefined });
+		await second.done();
+		expect(opened).toBeUndefined();
+	});
+
+	it("makes one change at a time, and none where there is none to make", async () => {
+		await open("one");
+		await make("one", () => undefined);
+		expect(said("one").busy).toBe(false);
+		const again = vi.fn(async () => {});
+		await act(async () => {
+			the("one").make(underWay().make);
+			the("one").make(again);
+		});
+		expect(again).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["its own close", () => act(async () => the("one").close())],
+		["its page", () => open(undefined)],
+	])("closed by %s while it saves, leaves the one opened next alone", async (_by, closed) => {
+		for (const next of ["two", "one"]) {
+			for (const end of ["done", "refuse"] as const) {
+				await open("one");
+				const saving = underWay();
+				await make("one", saving.make);
+				await closed();
+				await open(next);
+				expect(said(next)).toEqual({ busy: false, failure: undefined });
+				await saving[end](new Error("No."));
+				expect(opened).toBe(next);
+				expect(said(next)).toEqual({ busy: false, failure: undefined });
+				await open(undefined);
+			}
+		}
+	});
+
+	it.each([
+		["with its reason", new Error("Its host is away."), "Kantel couldn't save one: Its host is away."],
+		["without one", undefined, "Kantel couldn't save one. Try again."],
+		["in its own words", new NamedFailure("Kantel couldn't save a and b."), "Kantel couldn't save a and b."],
+	])("whose change fails once it has closed has that said by the console, %s", async (_how, why, text) => {
+		await open("one");
+		const saving = underWay();
+		await make("one", saving.make);
+		await open(undefined);
+		const before = console();
+		await saving.refuse(why);
+		expect(before).not.toContain(text);
+		expect(console()).toContain(text);
+		await act(async () => forgetMissed(text));
+	});
+
+	it("reopened while it saves, makes its next change, which closes it, not the first", async () => {
+		await open("one");
+		const [first, second] = [underWay(), underWay()];
+		await make("one", first.make);
+		await open(undefined);
+		await open("one");
+		await make("one", second.make);
+		await first.done();
+		expect(opened).toBe("one");
+		expect(said("one").busy).toBe(true);
+		await second.done();
+		expect(opened).toBeUndefined();
+	});
+
+	it("says nothing of an earlier failure when it's opened again", async () => {
+		await open("one");
+		const saving = underWay();
+		await make("one", saving.make);
+		await saving.refuse("no reason");
+		expect(said("one").failure).toBe("Kantel couldn't save one. Try again.");
+		await open(undefined);
+		await open("one");
+		expect(said("one").failure).toBeUndefined();
+	});
+});

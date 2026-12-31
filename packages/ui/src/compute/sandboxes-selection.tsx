@@ -1,12 +1,13 @@
 // The ticked sandboxes of the list, and stopping or deleting them together. The rules are sandbox-selection.ts's.
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { Button, IconButton } from "../primitives/button.tsx";
 import { keepingFocus } from "../primitives/focus.ts";
 import { StopIcon } from "../primitives/icons.tsx";
 import { CloseIcon, TrashIcon } from "../primitives/lucide.tsx";
 import { type Sandbox, sandboxActions } from "./compute-model.ts";
 import { isPlaceholder } from "./live-sandboxes.ts";
+import { NamedFailure } from "./missed-changes.tsx";
 import { unlessAskedSince } from "./run-requests.ts";
 import { DeleteDialog } from "./sandbox-actions.tsx";
 import type { RowCalls } from "./sandbox-row-actions.tsx";
@@ -57,8 +58,6 @@ export type Selection = ReturnType<typeof useSelection>;
  */
 export function useBulkActions({ selected, untick }: Selection, { source, onChange, asked, onNotice }: RowCalls) {
 	const [deleting, setDeleting] = useState<readonly Sandbox[]>();
-	const asking = useRef(deleting);
-	asking.current = deleting;
 	const stoppable = selected.filter(
 		(box) => sandboxActions(box.state, box.unresponsive !== undefined, box.hostUnreachable === true).stop,
 	);
@@ -91,12 +90,10 @@ export function useBulkActions({ selected, untick }: Selection, { source, onChan
 		});
 		const gone = boxes.filter((_, at) => results[at]?.status === "fulfilled");
 		if (gone.length < boxes.length) {
-			const text = failuresText("delete", boxes, results);
 			// The dialog stays open on the ones that are left, so Delete again doesn't retry the deleted, unless it was
-			// closed meanwhile or opened again on others: the page says so then.
-			if (asking.current !== boxes) onNotice({ level: "error", text });
+			// closed meanwhile or opened again on others.
 			setDeleting((current) => retryTargets(current, boxes, results));
-			throw new Error(text);
+			throw new NamedFailure(failuresText("delete", boxes, results));
 		}
 		onNotice({
 			level: "info",

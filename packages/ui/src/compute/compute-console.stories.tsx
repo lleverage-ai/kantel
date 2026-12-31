@@ -147,6 +147,23 @@ const brokenTwice = (source: ComputeSource): ComputeSource => {
 };
 export const PageStopped: Story = () => <Scenario change={brokenTwice} />;
 
+/** Kantel refuses to revoke a key: close the dialog before it answers, and the console says so over the page. */
+export const RevokeRefused: Story = () => (
+	<Scenario
+		page="keys"
+		change={(source) => ({
+			...source,
+			keys: {
+				...source.keys,
+				revoke: async () => {
+					await new Promise((resolve) => setTimeout(resolve, 60));
+					throw new Error("Kantel can't be reached right now.");
+				},
+			},
+		})}
+	/>
+);
+
 /** A phone: the top bar, the page and the five pages along the bottom. */
 export const Mobile: Story = () => <Scenario narrow />;
 Mobile.meta = { width: 390 };

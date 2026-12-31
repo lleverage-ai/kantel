@@ -123,7 +123,7 @@ export function RepoDialog({
 		<FormDialog
 			title="Add repository"
 			submitLabel="Add repository"
-			otherwise="Kantel couldn't add the repository. Try again."
+			what={`add ${url.trim()}`}
 			onClose={onClose}
 			onSubmit={add}
 		>

@@ -29,6 +29,9 @@ import {
 	SCOPE_PRESETS,
 	untilText,
 } from "./compute-model.ts";
+import { ConfirmDialog } from "./confirm-dialog.tsx";
+import { useDialogChange } from "./dialog-change.ts";
+import { creates } from "./one-change.ts";
 import { computePage, MetaPair, messageOf, table, tableFrame } from "./parts.tsx";
 import { SettingsPageHeader } from "./settings-nav.tsx";
 
@@ -172,8 +175,9 @@ export function ComputeApiKeysPage({
 				<NewKeyDialog
 					onClose={() => setNewOpen(false)}
 					onCreate={async (input) => {
-						const made = await source.create({ accountId: account.id, ...input });
-						setNewOpen(false);
+						const made = await creates.run(`API key ${account.id}`, () =>
+							source.create({ accountId: account.id, ...input }),
+						);
 						setCreated(made);
 						keep(made.key);
 					}}
@@ -472,8 +476,10 @@ function NewKeyDialog({
 		() => SCOPE_PRESETS.find((preset) => preset.id === "agent")?.scopes ?? [],
 	);
 	const [expiry, setExpiry] = useState("90");
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
+	const { busy, failure, make } = useDialogChange({
+		onClose,
+		what: `make the key ${name.trim()}`,
+	});
 	const valid = name.trim() !== "" && scopes.length > 0;
 
 	const choose = (value: ScopeChoice) => {
@@ -488,19 +494,13 @@ function NewKeyDialog({
 		);
 	};
 	const submit = () => {
-		if (!valid || busy) return;
-		setBusy(true);
-		setFailure(undefined);
-		onCreate({
-			name: name.trim(),
-			scopes,
-			...(expiry === "never" ? {} : { expiresInDays: Number(expiry) }),
-		}).then(
-			() => setBusy(false),
-			(caught: unknown) => {
-				setBusy(false);
-				setFailure(messageOf(caught, "Kantel couldn't make the key. Try again."));
-			},
+		if (!valid) return;
+		make(() =>
+			onCreate({
+				name: name.trim(),
+				scopes,
+				...(expiry === "never" ? {} : { expiresInDays: Number(expiry) }),
+			}),
 		);
 	};
 
@@ -574,47 +574,18 @@ function RevokeDialog({
 	onClose: () => void;
 	onRevoke: (key: ApiKey) => Promise<void>;
 }) {
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
-	const close = () => {
-		setFailure(undefined);
-		onClose();
-	};
 	return (
-		<Dialog
+		<ConfirmDialog
 			open={apiKey !== undefined}
 			title="Revoke this key?"
-			onClose={close}
-			actions={
-				<>
-					<Button onClick={close}>Cancel</Button>
-					<Button
-						variant="danger"
-						busy={busy}
-						onClick={() => {
-							if (apiKey === undefined) return;
-							setBusy(true);
-							onRevoke(apiKey).then(
-								() => {
-									setBusy(false);
-									close();
-								},
-								(caught: unknown) => {
-									setBusy(false);
-									setFailure(messageOf(caught, "Kantel couldn't revoke it. Try again."));
-								},
-							);
-						}}
-					>
-						Revoke
-					</Button>
-				</>
-			}
+			action="Revoke"
+			what={`revoke ${apiKey?.name}`}
+			onClose={onClose}
+			onConfirm={() => apiKey && onRevoke(apiKey)}
 		>
 			<p>
 				Anything that uses <strong>{apiKey?.name}</strong> stops working at once. This can't be undone.
 			</p>
-			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
-		</Dialog>
+		</ConfirmDialog>
 	);
 }

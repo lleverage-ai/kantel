@@ -11,10 +11,11 @@ import { EllipsisIcon, EnvironmentIcon, SandboxIcon, TrashIcon } from "../primit
 import { Menu, type MenuEntry } from "../primitives/menu.tsx";
 import { Badge } from "../primitives/status.tsx";
 import { type DestinationBinding, type EgressGrant, HTTP_METHODS, type HttpMethod } from "./compute-model.ts";
+import { useDialogChange } from "./dialog-change.ts";
 import type { NewRule } from "./egress-editor.ts";
 import { type EgressRule, methodsAndPaths, type ProtectedVariableRow, type RuleScope } from "./egress-overview.ts";
 import { accountHostProblem, hostProblem, pathProblem, splitList } from "./egress-rules.ts";
-import { cellMono, messageOf, TableFrame, table, td, th } from "./parts.tsx";
+import { cellMono, TableFrame, table, td, th } from "./parts.tsx";
 
 export type { NewRule };
 
@@ -274,8 +275,10 @@ export function AddRuleDialog({
 	const [methods, setMethods] = useState<readonly HttpMethod[]>([]);
 	const [paths, setPaths] = useState("");
 	const [tried, setTried] = useState(false);
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
+	const { busy, failure, make } = useDialogChange({
+		onClose,
+		what: `add the rule for ${host.trim()}`,
+	});
 	const chosen = scopes.find((each) => scopeValue(each) === scope) ?? scopes[0] ?? { kind: "account" };
 	const everySandbox = chosen.kind === "account";
 	// The account's lists take an address as well as a host name; an environment's and a sandbox's grants, names only.
@@ -285,21 +288,15 @@ export function AddRuleDialog({
 	const opens = !firstHost && closed && everySandbox && action === "allow";
 	const submit = () => {
 		setTried(true);
-		if (hostError !== undefined || pathError !== undefined || busy) return;
-		setBusy(true);
-		setFailure(undefined);
-		onAdd({
-			action,
-			host: host.trim().toLowerCase(),
-			methods: everySandbox ? [] : methods,
-			paths: pathList,
-			scope: chosen,
-		}).then(
-			() => setBusy(false),
-			(caught: unknown) => {
-				setBusy(false);
-				setFailure(messageOf(caught, "Kantel couldn't add the rule. Try again."));
-			},
+		if (hostError !== undefined || pathError !== undefined) return;
+		make(() =>
+			onAdd({
+				action,
+				host: host.trim().toLowerCase(),
+				methods: everySandbox ? [] : methods,
+				paths: pathList,
+				scope: chosen,
+			}),
 		);
 	};
 	const hostField = (

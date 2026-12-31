@@ -28,7 +28,10 @@ import {
 	type WebhookEvent,
 	type WebhooksSource,
 } from "./compute-model.ts";
+import { ConfirmDelete } from "./confirm-dialog.tsx";
+import { useDialogChange } from "./dialog-change.ts";
 import { ShowMore, useHistory } from "./history.tsx";
+import { creates } from "./one-change.ts";
 import { cellMono, cellSub, computePage, messageOf, TableFrame, table, tableFrame, td, tdName, th } from "./parts.tsx";
 import { SettingsPageHeader } from "./settings-nav.tsx";
 
@@ -219,14 +222,15 @@ export function WebhooksPage({ source, account, now: fixedNow, initialOpen, narr
 					onClose={() => setEditing(undefined)}
 					onSave={async (input) => {
 						if (editing === "new") {
-							const made = await source.create({ accountId: account.id, ...input });
+							const made = await creates.run(`webhook ${account.id}`, () =>
+								source.create({ accountId: account.id, ...input }),
+							);
 							setCreated(made);
 							change(made.webhook, made.webhook.id);
 						} else {
 							change(await source.update(editing.id, input), editing.id);
 							setNotice({ level: "info", text: `Saved ${input.url}.` });
 						}
-						setEditing(undefined);
 					}}
 				/>
 			)}
@@ -508,8 +512,10 @@ function WebhookDialog({
 	const [events, setEvents] = useState<readonly WebhookEvent[]>(
 		webhook?.events ?? ["sandbox.running", "sandbox.stopped", "sandbox.error"],
 	);
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
+	const { busy, failure, make } = useDialogChange({
+		onClose,
+		what: `save the endpoint ${url.trim()}`,
+	});
 	const badUrl = urlError(url);
 	const valid = url.trim() !== "" && badUrl === undefined && events.length > 0;
 	const all = events.length === WEBHOOK_EVENTS.length;
@@ -520,16 +526,7 @@ function WebhookDialog({
 			WEBHOOK_EVENTS.map((entry) => entry.event).filter((each) => (each === event ? on : current.includes(each))),
 		);
 	const submit = () => {
-		if (!valid || busy) return;
-		setBusy(true);
-		setFailure(undefined);
-		onSave({ url: url.trim(), description: description.trim(), events }).then(
-			() => setBusy(false),
-			(caught: unknown) => {
-				setBusy(false);
-				setFailure(messageOf(caught, "Kantel couldn't save the endpoint. Try again."));
-			},
-		);
+		if (valid) make(() => onSave({ url: url.trim(), description: description.trim(), events }));
 	};
 
 	return (
@@ -602,47 +599,17 @@ function DeleteDialog({
 	onClose: () => void;
 	onDelete: (hook: Webhook) => Promise<void>;
 }) {
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
-	const close = () => {
-		setFailure(undefined);
-		onClose();
-	};
 	return (
-		<Dialog
+		<ConfirmDelete
 			open={webhook !== undefined}
 			title="Delete this endpoint?"
-			onClose={close}
-			actions={
-				<>
-					<Button onClick={close}>Cancel</Button>
-					<Button
-						variant="danger"
-						busy={busy}
-						onClick={() => {
-							if (webhook === undefined) return;
-							setBusy(true);
-							onDelete(webhook).then(
-								() => {
-									setBusy(false);
-									close();
-								},
-								(caught: unknown) => {
-									setBusy(false);
-									setFailure(messageOf(caught, "Kantel couldn't delete it. Try again."));
-								},
-							);
-						}}
-					>
-						Delete
-					</Button>
-				</>
-			}
+			name={webhook?.url}
+			onClose={onClose}
+			onConfirm={() => webhook && onDelete(webhook)}
 		>
 			<p>
 				<strong className="wrap-anywhere">{webhook?.url}</strong> gets no more events, and its delivery history goes.
 			</p>
-			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
-		</Dialog>
+		</ConfirmDelete>
 	);
 }

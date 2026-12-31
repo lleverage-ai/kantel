@@ -14,7 +14,8 @@ import { Menu, type MenuEntry } from "../primitives/menu.tsx";
 import { Badge } from "../primitives/status.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import { HOST_STATE_LABELS, type Host, POOL_NAME_PATTERN, type Pool } from "./compute-model.ts";
-import { messageOf } from "./parts.tsx";
+import { ConfirmDelete } from "./confirm-dialog.tsx";
+import { useDialogChange } from "./dialog-change.ts";
 import { PoolPicker, poolLabel } from "./pool-picker.tsx";
 
 export { PoolPicker };
@@ -208,33 +209,20 @@ export function PoolNameDialog({
 	onSave: (name: string) => Promise<void>;
 }) {
 	const [text, setText] = useState<string>();
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
+	const { busy, failure, close, make } = useDialogChange({
+		open,
+		onClose: () => {
+			setText(undefined);
+			onClose();
+		},
+		what: pool === undefined ? `make the pool ${(text ?? "").trim()}` : `rename the pool ${pool.name}`,
+	});
 	const name = (text ?? pool?.name ?? "").trim();
 	const invalid = poolNameError(name);
-	const close = () => {
-		setText(undefined);
-		setFailure(undefined);
-		onClose();
-	};
 	const save = () => {
-		if (busy || name === "" || invalid !== undefined) return;
-		if (pool !== undefined && name === pool.name) {
-			close();
-			return;
-		}
-		setBusy(true);
-		setFailure(undefined);
-		onSave(name).then(
-			() => {
-				setBusy(false);
-				close();
-			},
-			(caught: unknown) => {
-				setBusy(false);
-				setFailure(messageOf(caught, `Kantel couldn't ${pool === undefined ? "make" : "rename"} the pool. Try again.`));
-			},
-		);
+		if (name === "" || invalid !== undefined) return;
+		if (pool !== undefined && name === pool.name) close();
+		else make(() => onSave(name));
 	};
 	return (
 		<Dialog
@@ -285,50 +273,19 @@ export function DeletePoolDialog({
 	onClose: () => void;
 	onDelete: (pool: Pool) => Promise<void>;
 }) {
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
-	const close = () => {
-		setFailure(undefined);
-		onClose();
-	};
 	return (
-		<Dialog
+		<ConfirmDelete
 			open={pool !== undefined}
 			title="Delete this pool?"
-			onClose={close}
-			actions={
-				<>
-					<Button onClick={close}>Cancel</Button>
-					<Button
-						variant="danger"
-						busy={busy}
-						onClick={() => {
-							if (pool === undefined) return;
-							setBusy(true);
-							setFailure(undefined);
-							onDelete(pool).then(
-								() => {
-									setBusy(false);
-									close();
-								},
-								(caught: unknown) => {
-									setBusy(false);
-									setFailure(messageOf(caught, "Kantel couldn't delete the pool. Try again."));
-								},
-							);
-						}}
-					>
-						Delete
-					</Button>
-				</>
-			}
+			name={pool && `the pool ${pool.name}`}
+			onClose={onClose}
+			onConfirm={() => pool && onDelete(pool)}
 		>
 			<p>
 				<strong className="wrap-anywhere">{pool?.name}</strong> has no hosts. A join command made for it that hasn't
 				been used still works until it expires, and its host joins the default pool instead.
 			</p>
-			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
-		</Dialog>
+		</ConfirmDelete>
 	);
 }
 
@@ -355,54 +312,44 @@ export function MoveHostDialog({
 }) {
 	const others = [...pools].filter((pool) => pool.id !== host?.poolId).sort((a, b) => a.name.localeCompare(b.name));
 	const [chosen, setChosen] = useState<string>();
-	const [busy, setBusy] = useState(false);
-	const [draining, setDraining] = useState(false);
-	const [failure, setFailure] = useState<string>();
+	const open = host !== undefined;
+	const moving = useDialogChange({
+		open,
+		onClose: () => {
+			setChosen(undefined);
+			onClose();
+		},
+		what: `move ${host?.name}`,
+	});
+	// Its other change, which the dialog stays open after.
+	const draining = useDialogChange({
+		open,
+		onClose: () => {},
+		what: `drain ${host?.name}`,
+	});
+	const { close } = moving;
+	const failure = moving.failure ?? draining.failure;
 	const target = others.find((pool) => pool.id === chosen) ?? others[0];
 	const from = pools.find((pool) => pool.id === host?.poolId) ?? pools.find((pool) => pool.default);
-	const close = () => {
-		setChosen(undefined);
-		setFailure(undefined);
-		onClose();
-	};
 	const move = () => {
-		if (host === undefined || target === undefined || busy) return;
-		setBusy(true);
-		setFailure(undefined);
-		onMove(host, target).then(
-			() => {
-				setBusy(false);
-				close();
-			},
-			(caught: unknown) => {
-				setBusy(false);
-				setFailure(messageOf(caught, "Kantel couldn't move the host. Try again."));
-			},
-		);
+		draining.setFailure();
+		moving.make(() => host && target && onMove(host, target));
 	};
 	const drain = () => {
-		if (host === undefined) return;
-		setDraining(true);
-		setFailure(undefined);
-		onDrain(host).then(
-			() => setDraining(false),
-			(caught: unknown) => {
-				setDraining(false);
-				setFailure(messageOf(caught, `Kantel couldn't drain ${host.name}. Try again.`));
-			},
-		);
+		moving.setFailure();
+		draining.make(() => host && onDrain(host));
 	};
 	const left = host === undefined ? 0 : sandboxCount(host);
 	return (
 		<Dialog
-			open={host !== undefined}
+			open={open}
 			title="Move to another pool"
 			onClose={close}
 			onSubmit={move}
 			actions={
 				<>
 					<Button onClick={close}>Cancel</Button>
-					<Button type="submit" variant="primary" busy={busy} disabled={target === undefined}>
+					<Button type="submit" variant="primary" busy={moving.busy} disabled={target === undefined}>
 						Move
 					</Button>
 				</>
@@ -417,7 +364,7 @@ export function MoveHostDialog({
 					<Notice
 						level="warning"
 						action={
-							<Button size="sm" busy={draining} onClick={drain}>
+							<Button size="sm" busy={draining.busy} onClick={drain}>
 								Drain
 							</Button>
 						}

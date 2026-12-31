@@ -154,7 +154,7 @@ export function FileDialog({
 		<FormDialog
 			title={file === undefined ? "Add secret file" : `Replace ${file.path}`}
 			submitLabel="Save"
-			otherwise="Kantel couldn't save the file. Try again."
+			what={`save ${path}`}
 			onClose={onClose}
 			onSubmit={save}
 		>

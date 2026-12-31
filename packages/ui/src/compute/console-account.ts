@@ -5,6 +5,7 @@ import { useLoad } from "../primitives/load.ts";
 import type { ComputeAccount, ComputeSource, ComputeViewer } from "./compute-model.ts";
 import { LIST_PARAMS, type Navigate, pathAfterAccountSwitch } from "./compute-paths.ts";
 import type { OpenAccount } from "./other-account.tsx";
+import { useChunk } from "./shown-page.ts";
 
 const ACCOUNT_KEY = "kantel.compute.account";
 
@@ -117,5 +118,21 @@ export function useConsoleAccounts({
 		reload: accounts.reload,
 		switchTo,
 		openAccount,
+	};
+}
+
+/** Which of the two is open. An invite's code from its email's link opens Join, whenever it arrives. */
+export function useAccountDialog(joinCode: string | undefined) {
+	const [dialog, setDialog] = useState<"create" | "join" | undefined>(joinCode === undefined ? undefined : "join");
+	useEffect(() => {
+		if (joinCode !== undefined) setDialog("join");
+	}, [joinCode]);
+	return {
+		dialog,
+		/** What draws them, once one is asked for. */
+		dialogs: useChunk(dialog === undefined ? undefined : "account-dialogs").mod,
+		onCreate: () => setDialog("create"),
+		onJoin: () => setDialog("join"),
+		close: () => setDialog(undefined),
 	};
 }

@@ -698,6 +698,89 @@ const FLOWS: readonly Flow[] = [
 			is("its place and size", await size(), shape);
 		},
 	},
+	{
+		name: "a change that ends once its dialog was closed leaves the one opened since alone",
+		story: "compute--environments-page--environment",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			const details = page.getByRole("dialog", { name: "Edit environment" });
+			const variable = page.getByRole("dialog", { name: "Add variable" });
+			const edit = async () => {
+				await page.getByRole("button", { name: "Actions for backend-dev" }).click();
+				await page.getByRole("menuitem", { name: "Edit name and description" }).click();
+			};
+			await edit();
+			await held(page, async () => {
+				await details.getByLabel("Description").fill("The API");
+				await details.getByRole("button", { name: "Save" }).click();
+				is("saving", await details.getByRole("button", { name: "Save" }).getAttribute("aria-busy"), "true");
+				await details.getByRole("button", { name: "Cancel" }).click();
+				await page.getByRole("button", { name: "Add variable" }).click();
+				await variable.getByLabel("Name").fill("LOG_LEVEL");
+			});
+			await page.getByText("Saved.", { exact: true }).waitFor();
+			is("the name typed since", await variable.getByLabel("Name").inputValue(), "LOG_LEVEL");
+			await page.keyboard.press("Escape");
+			// The same dialog again: neither busy with the first save nor closed by it.
+			await edit();
+			await held(page, async () => {
+				await details.getByRole("button", { name: "Save" }).click();
+				await page.keyboard.press("Escape");
+				await edit();
+				is("Save", await details.getByRole("button", { name: "Save" }).getAttribute("aria-busy"), null);
+				await details.getByLabel("Description").fill("Its workers");
+			});
+			await page.waitForTimeout(500);
+			is("what was typed since", await details.getByLabel("Description").inputValue(), "Its workers");
+		},
+	},
+	{
+		name: "a snapshot saved after its dialog was closed leaves the name typed since",
+		story: "compute--sandbox-page--overview",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			const dialog = page.getByRole("dialog", { name: "Save snapshot" });
+			const open = async () => {
+				await page.getByRole("button", { name: "Actions for api-server" }).click();
+				await page.getByRole("menuitem", { name: "Save snapshot" }).click();
+			};
+			await open();
+			await held(page, async () => {
+				await dialog.getByLabel("Name").fill("first");
+				await dialog.getByRole("button", { name: "Save" }).click();
+				await page.keyboard.press("Escape");
+				await open();
+				await dialog.getByLabel("Name").fill("second");
+			});
+			await page.getByText("Saved api-server as first.").waitFor();
+			is("the name typed since", await dialog.getByLabel("Name").inputValue(), "second");
+		},
+	},
+	{
+		name: "a change that fails once its dialog was closed is said over whichever page is open",
+		story: "compute--console--revoke-refused",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			await page
+				.getByRole("button", { name: /^Actions for/ })
+				.first()
+				.click();
+			await page.getByRole("menuitem", { name: "Revoke" }).click();
+			const dialog = page.getByRole("dialog", { name: "Revoke this key?" });
+			const key = await dialog.locator("strong").textContent();
+			await held(page, async () => {
+				await dialog.getByRole("button", { name: "Revoke" }).click();
+				await page.keyboard.press("Escape");
+				await dialog.waitFor({ state: "hidden" });
+				await page.getByRole("link", { name: "Webhooks" }).click();
+				await until(page, "another page opens", () => document.title === "Webhooks – Kantel");
+			});
+			const said = page.getByText(`Kantel couldn't revoke ${key}: Kantel can't be reached right now.`);
+			await said.waitFor();
+			await page.getByRole("button", { name: "Dismiss" }).click();
+			await said.waitFor({ state: "hidden" });
+		},
+	},
 ];
 
 /** Every flow at once, or those of the chosen stories. */

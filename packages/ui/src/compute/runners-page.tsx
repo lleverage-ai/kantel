@@ -3,7 +3,7 @@
 // one, it shows whether it works (its last webhook, and what GitHub says is wrong), each kind of runner with its queue
 // and why that waits, and the jobs. Every call goes through the `RunnersSource` the host binds.
 
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button, buttonClass, buttonLabelClass } from "../primitives/button.tsx";
 import { FileField, SegmentedControl, SelectField, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
@@ -24,6 +24,9 @@ import {
 	type Pool,
 	type SandboxShapes,
 } from "./compute-model.ts";
+import { ConfirmDialog } from "./confirm-dialog.tsx";
+import { useDialogChange } from "./dialog-change.ts";
+import { creates } from "./one-change.ts";
 import { cellSub, computePage, messageOf, None, TableFrame, table, tableFrame, td, tdName, th } from "./parts.tsx";
 import {
 	type GithubReturn,
@@ -231,7 +234,6 @@ export function RunnersPage({
 					onConnect={async (app) => {
 						const made = await source.connect({ accountId: account.id, ...app });
 						setSecret({ secret: made.webhookSecret, webhookUrl: made.connection.webhookUrl });
-						setConnecting(undefined);
 						reload();
 					}}
 				/>
@@ -291,11 +293,6 @@ function Connection({
 		initialDialog === "secret" ? "secret" : undefined,
 	);
 	const [failure, setFailure] = useState<string>();
-	const changed = useCallback(() => {
-		setEditing(undefined);
-		setAsking(undefined);
-		onChanged();
-	}, [onChanged]);
 	const problems = checked?.problems ?? [];
 	const wait = oldestWait(kinds, now);
 	const failed = recentError(connection, now);
@@ -324,7 +321,7 @@ function Connection({
 									label: connection.enabled ? "Pause" : "Resume",
 									onSelect: () => {
 										setFailure(undefined);
-										source.update(id, { enabled: !connection.enabled }).then(changed, (caught: unknown) => {
+										source.update(id, { enabled: !connection.enabled }).then(onChanged, (caught: unknown) => {
 											setFailure(messageOf(caught, "Kantel couldn't change it. Try again."));
 										});
 									},
@@ -521,10 +518,10 @@ function Connection({
 					templatesHref={templatesHref}
 					onClose={() => setEditing(undefined)}
 					onSave={(label, kind, tried) => {
-						if (editing === "new") return source.addKind(id, label, kind).then(changed);
+						if (editing === "new") return source.addKind(id, label, kind).then(onChanged);
 						const change = kindChange(editing, kind, tried);
 						for (const setting of Object.keys(change)) tried.add(setting);
-						return source.changeKind(id, label, change).then(changed);
+						return source.changeKind(id, label, change).then(onChanged);
 					}}
 				/>
 			)}
@@ -533,47 +530,58 @@ function Connection({
 					connection={connection}
 					check={checked}
 					onClose={() => setAsking(undefined)}
-					onSave={(runnerGroupId) => source.update(id, { runnerGroupId }).then(changed)}
+					onSave={(runnerGroupId) => source.update(id, { runnerGroupId }).then(onChanged)}
 				/>
 			) : null}
 			{removing === undefined ? null : (
-				<AskDialog
+				<ConfirmDialog
 					title="Remove this runner?"
 					action="Remove"
+					what={`remove the runner ${removing.label}`}
 					onClose={() => setAsking(undefined)}
-					onDo={() => source.removeKind(id, removing.label).then(changed)}
+					onConfirm={() => source.removeKind(id, removing.label).then(onChanged)}
 				>
-					Jobs that ask for <strong className="wrap-anywhere">{removing.label}</strong> get no more runners. Those
-					running finish.
-				</AskDialog>
+					<p>
+						Jobs that ask for <strong className="wrap-anywhere">{removing.label}</strong> get no more runners. Those
+						running finish.
+					</p>
+				</ConfirmDialog>
 			)}
 			{asking === "secret" ? (
-				<AskDialog
+				<ConfirmDialog
 					title="New webhook secret?"
 					action="Replace"
+					what={`replace the webhook secret of ${owner}`}
 					onClose={() => setAsking(undefined)}
-					onDo={() =>
-						source.newSecret(id).then((made) => {
-							onSecret(made);
-							check.reload();
-							changed();
-						})
+					onConfirm={() =>
+						creates
+							.run(`webhook secret ${id}`, () => source.newSecret(id))
+							.then((made) => {
+								onSecret(made);
+								check.reload();
+								onChanged();
+							})
 					}
 				>
-					Kantel refuses GitHub's webhooks from now until you give the App the new secret on GitHub. Runners carry on
-					with the jobs they have.
-				</AskDialog>
+					<p>
+						Kantel refuses GitHub's webhooks from now until you give the App the new secret on GitHub. Runners carry on
+						with the jobs they have.
+					</p>
+				</ConfirmDialog>
 			) : null}
 			{asking === "disconnect" ? (
-				<AskDialog
+				<ConfirmDialog
 					title={`Disconnect ${owner}?`}
 					action="Disconnect"
+					what={`disconnect ${owner}`}
 					onClose={() => setAsking(undefined)}
-					onDo={() => source.disconnect(id).then(changed)}
+					onConfirm={() => source.disconnect(id).then(onChanged)}
 				>
-					Its runners are deleted now, with the jobs they are running. The App stays on GitHub until you delete it
-					there.
-				</AskDialog>
+					<p>
+						Its runners are deleted now, with the jobs they are running. The App stays on GitHub until you delete it
+						there.
+					</p>
+				</ConfirmDialog>
 			) : null}
 		</section>
 	);
@@ -642,25 +650,6 @@ function Jobs({
 	);
 }
 
-/** Runs a dialog's action: busy while it does, and its refusal in words. */
-function useAction(fallback: string) {
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
-	const run = (work: () => Promise<unknown>) => {
-		if (busy) return;
-		setBusy(true);
-		setFailure(undefined);
-		work().then(
-			() => setBusy(false),
-			(caught: unknown) => {
-				setBusy(false);
-				setFailure(messageOf(caught, fallback));
-			},
-		);
-	};
-	return { busy, run, error: failure === undefined ? null : <p className="kt-dialog-error">{failure}</p> };
-}
-
 const fields = "flex w-(--kt-card-width) max-w-full flex-col gap-4 pt-2";
 
 /** Connect GitHub: whose App, then GitHub makes it; or one made by hand. */
@@ -677,7 +666,10 @@ function ConnectDialog({
 	onMake: (owner: string | undefined) => Promise<void>;
 	onConnect: (app: { owner: string; appId: number; privateKey: Blob; runnerGroupId?: number }) => Promise<void>;
 }) {
-	const { busy, run, error } = useAction("Kantel couldn't connect GitHub. Try again.");
+	const { busy, failure, make } = useDialogChange({
+		onClose,
+		what: "connect GitHub",
+	});
 	const [where, setWhere] = useState<"organisation" | "person">("organisation");
 	const [owner, setOwner] = useState("");
 	const [appId, setAppId] = useState("");
@@ -690,7 +682,7 @@ function ConnectDialog({
 		: !organisation || named !== "";
 	const submit = () => {
 		if (!valid) return;
-		run(() =>
+		make(() =>
 			byHand && key !== undefined
 				? onConnect({
 						owner: named,
@@ -772,7 +764,7 @@ function ConnectDialog({
 					</Button>
 				</div>
 			</div>
-			{error}
+			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
 		</Dialog>
 	);
 }
@@ -816,7 +808,6 @@ function KindDialog({
 	onClose: () => void;
 	onSave: (label: string, kind: RunnerKindInput, tried: Set<string>) => Promise<void>;
 }) {
-	const { busy, run, error } = useAction("Kantel couldn't save the runner. Try again.");
 	/** The settings a save from here has sent (`kindChange`): the dialog closes with the first that succeeds. */
 	const tried = useRef(new Set<string>()).current;
 	const { state } = useLoad(loadTemplates, []);
@@ -824,6 +815,10 @@ function KindDialog({
 	const offered = useLoad(loadShapes, []).state;
 	const shapes = offered.status === "ready" ? offered.value : DEFAULT_SANDBOX_SHAPES;
 	const [label, setLabel] = useState(kind?.label ?? "");
+	const { busy, failure, make } = useDialogChange({
+		onClose,
+		what: `save the runner ${kind?.label ?? label}`,
+	});
 	const [picked, setPicked] = useState<string>();
 	const [vcpus, setVcpus] = useState(String(kind?.vcpus ?? 4));
 	const [memory, setMemory] = useState(String((kind?.memoryMb ?? 16 * GB) / GB));
@@ -866,7 +861,7 @@ function KindDialog({
 		Object.values(errors).every((each) => each === undefined);
 	const submit = () => {
 		if (!valid) return;
-		run(() =>
+		make(() =>
 			onSave(
 				label,
 				{
@@ -988,7 +983,7 @@ function KindDialog({
 					{...errorOf("most")}
 				/>
 			</div>
-			{error}
+			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
 		</Dialog>
 	);
 }
@@ -1005,7 +1000,10 @@ function GroupDialog({
 	onClose: () => void;
 	onSave: (runnerGroupId: number) => Promise<void>;
 }) {
-	const { busy, run, error } = useAction("Kantel couldn't change the runner group. Try again.");
+	const { busy, failure, make } = useDialogChange({
+		onClose,
+		what: `change the runner group of ${connection.owner}`,
+	});
 	const [group, setGroup] = useState(String(connection.runnerGroupId ?? ""));
 	const groups = check?.runnerGroups ?? [];
 	const valid = groups.some((each) => String(each.id) === group);
@@ -1015,7 +1013,7 @@ function GroupDialog({
 			title="Runner group"
 			onClose={onClose}
 			onSubmit={() => {
-				if (valid) run(() => onSave(Number(group)));
+				if (valid) make(() => onSave(Number(group)));
 			}}
 			actions={
 				<>
@@ -1045,42 +1043,7 @@ function GroupDialog({
 					/>
 				)}
 			</div>
-			{error}
-		</Dialog>
-	);
-}
-
-/** Asks before something that can't be undone. */
-function AskDialog({
-	title,
-	action,
-	children,
-	onClose,
-	onDo,
-}: {
-	title: string;
-	action: string;
-	children: ReactNode;
-	onClose: () => void;
-	onDo: () => Promise<void>;
-}) {
-	const { busy, run, error } = useAction(`Kantel couldn't ${action.toLowerCase()} it. Try again.`);
-	return (
-		<Dialog
-			open
-			title={title}
-			onClose={onClose}
-			actions={
-				<>
-					<Button onClick={onClose}>Cancel</Button>
-					<Button variant="danger" busy={busy} onClick={() => run(onDo)}>
-						{action}
-					</Button>
-				</>
-			}
-		>
-			<p>{children}</p>
-			{error}
+			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
 		</Dialog>
 	);
 }

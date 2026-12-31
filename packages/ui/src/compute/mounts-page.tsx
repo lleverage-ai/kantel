@@ -8,13 +8,13 @@
 import { type ReactNode, useState } from "react";
 import { Button } from "../primitives/button.tsx";
 import { CopyButton } from "../primitives/controls.tsx";
-import { Dialog } from "../primitives/dialog.tsx";
 import { PageHeader } from "../primitives/form-layout.tsx";
 import { compactAge } from "../primitives/format.ts";
 import { useLoad } from "../primitives/load.ts";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { EmptyState, Notice } from "../primitives/surface.tsx";
 import { type BucketSource, type Bundle, bytesText, type ComputeAccount, type MountsSource } from "./compute-model.ts";
+import { ConfirmDelete } from "./confirm-dialog.tsx";
 import {
 	BUCKET_PROVIDER_LABELS,
 	bucketWhereText,
@@ -234,11 +234,12 @@ function Bundles({
 		<section className="flex min-w-0 flex-col gap-2" aria-labelledby="mounts-bundles">
 			<SectionHeading id="mounts-bundles" title="Bundles" />
 			{body}
-			<DeleteDialog
+			<ConfirmDelete
 				open={deleting !== undefined}
 				title="Delete this bundle?"
+				name={`the bundle ${deletingName}`}
 				onClose={() => setDeleting(undefined)}
-				onDelete={async () => {
+				onConfirm={async () => {
 					if (deleting === undefined) return;
 					await source.removeBundle(account.id, deleting.digest);
 					setRemoved((current) => new Set(current).add(deleting.digest));
@@ -250,7 +251,7 @@ function Bundles({
 					<strong className="font-mono text-code">{deletingName}</strong> goes for good. New sandboxes can mount its
 					files again only once the tar is uploaded again.
 				</p>
-			</DeleteDialog>
+			</ConfirmDelete>
 		</section>
 	);
 }
@@ -367,11 +368,12 @@ function BucketSources({
 		<section className="flex min-w-0 flex-col gap-2" aria-labelledby="mounts-bucket-sources">
 			<SectionHeading id="mounts-bucket-sources" title="Bucket sources" />
 			{body}
-			<DeleteDialog
+			<ConfirmDelete
 				open={deleting !== undefined}
 				title="Delete this bucket source?"
+				name={deleting?.name}
 				onClose={() => setDeleting(undefined)}
-				onDelete={async () => {
+				onConfirm={async () => {
 					if (deleting === undefined) return;
 					await source.removeBucketSource(deleting.id);
 					setRemoved((current) => new Set(current).add(deleting.id));
@@ -383,71 +385,7 @@ function BucketSources({
 					<strong>{deleting?.name}</strong> and its credentials go for good. The bucket itself, and the files in it,
 					aren't touched.
 				</p>
-			</DeleteDialog>
+			</ConfirmDelete>
 		</section>
-	);
-}
-
-/**
- * Asks before a delete; stays open with the reason when it fails, such as a sandbox mounting it since the read. While
- * a delete is under way it can't be dismissed (Cancel, Escape, the backdrop), so its answer only ever lands on its own
- * confirmation, never on one opened for another item meanwhile.
- */
-function DeleteDialog({
-	open,
-	title,
-	children,
-	onClose,
-	onDelete,
-}: {
-	open: boolean;
-	title: string;
-	children: ReactNode;
-	onClose: () => void;
-	onDelete: () => Promise<void>;
-}) {
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
-	const close = () => {
-		if (busy) return;
-		setFailure(undefined);
-		onClose();
-	};
-	return (
-		<Dialog
-			open={open}
-			title={title}
-			onClose={close}
-			actions={
-				<>
-					<Button onClick={close} disabled={busy}>
-						Cancel
-					</Button>
-					<Button
-						variant="danger"
-						busy={busy}
-						onClick={() => {
-							setBusy(true);
-							onDelete().then(
-								() => {
-									setBusy(false);
-									setFailure(undefined);
-									onClose();
-								},
-								(caught: unknown) => {
-									setBusy(false);
-									setFailure(messageOf(caught, "Kantel couldn't delete it. Try again."));
-								},
-							);
-						}}
-					>
-						Delete
-					</Button>
-				</>
-			}
-		>
-			{children}
-			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
-		</Dialog>
 	);
 }

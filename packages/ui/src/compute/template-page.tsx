@@ -3,7 +3,6 @@
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Button } from "../primitives/button.tsx";
-import { Dialog } from "../primitives/dialog.tsx";
 import { PageHeader } from "../primitives/form-layout.tsx";
 import { plural } from "../primitives/format.ts";
 import { PencilIcon, PlusIcon } from "../primitives/icons.tsx";
@@ -11,7 +10,7 @@ import { EllipsisIcon, ReconnectIcon, TrashIcon } from "../primitives/lucide.tsx
 import { Menu, type MenuEntry } from "../primitives/menu.tsx";
 import { Badge } from "../primitives/status.tsx";
 import type { Template, TemplatesSource } from "./compute-model.ts";
-import { useDialogChange } from "./dialog-change.tsx";
+import { ConfirmDelete } from "./confirm-dialog.tsx";
 import { type OpenAccount, OtherAccount } from "./other-account.tsx";
 import { BackLink, type Said, SaidNotice, useSaid } from "./page-top.tsx";
 import { computePage, ReadFailed, SectionHeading, TableSkeleton } from "./parts.tsx";
@@ -266,29 +265,14 @@ function DeleteTemplateDialog({
 	onClose: () => void;
 	onDelete: () => Promise<void>;
 }) {
-	const { busy, failure, close, make } = useDialogChange(onClose, "Kantel couldn't delete the template.");
 	return (
-		<Dialog
-			open
-			title={`Delete ${template.name}?`}
-			onClose={close}
-			onSubmit={() => make(onDelete())}
-			actions={
-				<>
-					<Button onClick={close}>Cancel</Button>
-					<Button type="submit" variant="danger" busy={busy}>
-						Delete
-					</Button>
-				</>
-			}
-		>
+		<ConfirmDelete title={`Delete ${template.name}?`} name={template.name} onClose={onClose} onConfirm={onDelete}>
 			<p className="m-0 text-sm text-muted">
 				Its versions and built snapshots go.{" "}
 				{template.sandboxCount === 0
 					? "No sandbox was made from it."
 					: `The ${plural(template.sandboxCount, "sandbox", "sandboxes")} made from it keep running, and keep their own snapshots.`}
 			</p>
-			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
-		</Dialog>
+		</ConfirmDelete>
 	);
 }

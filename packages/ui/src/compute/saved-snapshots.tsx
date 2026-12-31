@@ -17,7 +17,7 @@ import {
 	type SavedSnapshot,
 	type SnapshotsSource,
 } from "./compute-model.ts";
-import { ConfirmDelete } from "./dialog-change.tsx";
+import { ConfirmDelete } from "./confirm-dialog.tsx";
 import { cellSub, ReadFailed, rowHover, TableFrame, TableSkeleton, table, td, th } from "./parts.tsx";
 import { useSnapshotDelete } from "./snapshot-delete.ts";
 import { SavedSnapshotHosts } from "./snapshot-hosts.tsx";
@@ -250,7 +250,7 @@ export function SavedList({
 					<SavedSnapshotHosts key={hostsShown.id} source={source} snapshot={hostsShown} />
 				)}
 			</Dialog>
-			<ConfirmDelete title="Delete saved snapshot?" {...confirm}>
+			<ConfirmDelete title="Delete saved snapshot?" name={deleting?.name} {...confirm}>
 				<p>
 					<strong>{deleting?.name}</strong> goes for good. Sandboxes already started from it keep their own disks.
 				</p>

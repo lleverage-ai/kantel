@@ -5,13 +5,13 @@
 import type { ThemePreference } from "@kantel/contracts";
 import { useId, useState } from "react";
 import { Button } from "../primitives/button.tsx";
-import { Dialog } from "../primitives/dialog.tsx";
 import { FormField } from "../primitives/form-layout.tsx";
 import { shortcuts, useShortcutsOn } from "../primitives/shortcuts.ts";
 import { Switch } from "../primitives/switch.tsx";
 import { ThemeSwitch } from "../theme/theme-switch.tsx";
 import type { ComputeAccount, PersonalTokensSource } from "./compute-model.ts";
-import { computePage, messageOf, SectionHeading } from "./parts.tsx";
+import { ConfirmDialog } from "./confirm-dialog.tsx";
+import { computePage, SectionHeading } from "./parts.tsx";
 import { PersonalTokensSection } from "./personal-tokens.tsx";
 import { SettingsPageHeader } from "./settings-nav.tsx";
 import { SnapshotCopiesSwitch } from "./snapshot-hosts.tsx";
@@ -119,39 +119,14 @@ function DeleteAccountDialog({
 	onClose: () => void;
 	onDelete: () => Promise<void>;
 }) {
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
-	const close = () => {
-		setFailure(undefined);
-		onClose();
-	};
 	return (
-		<Dialog
+		<ConfirmDialog
 			open={open}
 			title="Delete your account?"
-			onClose={close}
-			actions={
-				<>
-					<Button onClick={close}>Cancel</Button>
-					<Button
-						variant="danger"
-						busy={busy}
-						onClick={() => {
-							setBusy(true);
-							setFailure(undefined);
-							onDelete().then(
-								() => setBusy(false),
-								(caught: unknown) => {
-									setBusy(false);
-									setFailure(messageOf(caught, "Kantel couldn't delete your account. Try again."));
-								},
-							);
-						}}
-					>
-						Delete account
-					</Button>
-				</>
-			}
+			action="Delete account"
+			what="delete your account"
+			onClose={onClose}
+			onConfirm={onDelete}
 		>
 			<p>
 				Your personal account goes, with its hosts, environments, webhooks and templates. Every API key you made and
@@ -162,7 +137,6 @@ function DeleteAccountDialog({
 				Delete your own sandboxes, saved snapshots and bundles first. If you're an organisation's last owner, make
 				someone else an owner or delete it.
 			</p>
-			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
-		</Dialog>
+		</ConfirmDialog>
 	);
 }
