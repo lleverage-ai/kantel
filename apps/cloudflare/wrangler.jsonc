@@ -33,6 +33,8 @@
 	// Every request still reaches this Worker first, so an exposed port's name (*.kantel.run) never gets the console's
 	// files: a sandbox's `/` or `/assets/…` is always the sandbox's.
 	"services": [{ "binding": "ASSETS", "service": "kantel-console" }],
+	// Which version this is: the stack object says it at /healthz/stack, for the deploy to wait for (scripts/check-stack.ts).
+	"version_metadata": { "binding": "VERSION" },
 	// The Worker Loader: the dynamic-worker isolate backend loads one Dynamic Worker per session through it
 	// (src/dynamic-worker.ts). Sessions use it only when KANTEL_ISOLATE_BACKEND says so.
 	"worker_loaders": [{ "binding": "LOADER" }],

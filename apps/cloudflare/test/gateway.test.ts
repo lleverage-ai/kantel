@@ -371,7 +371,8 @@ describe("routing POST /v1/keys", () => {
 		const health = await routeRequest(new Request(`${BASE}/healthz`), env);
 		expect(await health.json()).toEqual({ ok: true, service: "kantel" });
 		expect((await routeRequest(new Request(`${BASE}/v1/sessions`), env)).status).toBe(404);
-		expect(seen).toEqual([`${STACK_NAME} /v1/sessions`]);
+		expect((await routeRequest(new Request(`${BASE}/healthz/stack`), env)).status).toBe(404);
+		expect(seen).toEqual([`${STACK_NAME} /v1/sessions`, `${STACK_NAME} /healthz/stack`]);
 	});
 });
 
