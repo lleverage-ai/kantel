@@ -30,7 +30,12 @@ import { createTunnelTickets } from "../src/tunnel.ts";
 import { FakeHost } from "./fake-host.ts";
 
 const ROOT = { userId: "usr_root", name: "Root", superAdmin: true };
-const FEATURES = [HOST_FEATURES.egressPolicy, HOST_FEATURES.guestHealth, HOST_FEATURES.exitStamps];
+const FEATURES = [
+	HOST_FEATURES.egressPolicy,
+	HOST_FEATURES.guestHealth,
+	HOST_FEATURES.exitStamps,
+	HOST_FEATURES.making,
+];
 /** The deadline, short for the tests: what `KANTEL_HOST_LOST_AFTER_MINUTES` sets. */
 const LOST_AFTER_MS = 400;
 const closers: (() => Promise<void> | void)[] = [];
@@ -545,11 +550,15 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 		const { api, root, b, sandbox, save, a, secondGateway, advance } = await setup({ onHostLost: "recreate" });
 		await save("kept");
 		if (b === undefined) throw new Error("no host b");
-		b.host.hold = (method) => (method === "sandbox.create" ? new Promise<void>(() => undefined) : undefined);
+		let sent = false;
+		b.host.loses = (method) => {
+			sent ||= method === "sandbox.create";
+			return method === "sandbox.create";
+		};
 		a.host.connection.closed(1006, "gone");
 		advance(LOST_AFTER_MS + 1_000);
 		await api.service.sweep();
-		await vi.waitFor(() => expect(b.host.calls.some((call) => call.method === "sandbox.create")).toBe(true));
+		await vi.waitFor(() => expect(sent).toBe(true));
 		// Its own gateway is taken to have stopped there: another sweeps, once its lease is over.
 		const other = secondGateway();
 		advance(UPGRADE_STALE_MS + 1_000);

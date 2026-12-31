@@ -1263,11 +1263,11 @@ export function revivingStub(stub: SandboxBackend, sandboxes: Collection<StoredS
 				? onMachine(source.sandboxId, () => stub.fork(source, targets))
 				: stub.fork(source, targets);
 		},
-		async destroy(id) {
+		async destroy(id, options) {
 			// The stub would answer that it has nothing to delete, and the host's machine would be left running. With account
 			// hosts on, the routed backend sends a host's sandbox's destroy to the hosts, placed or not; this is with them off.
 			if (await hostBacked(id)) throw onHost();
-			return stub.destroy(id);
+			return stub.destroy(id, options);
 		},
 		listSnapshotFiles: async (ref, path) => {
 			refuseHostSnapshot(ref);

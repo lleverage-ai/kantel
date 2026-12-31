@@ -171,6 +171,8 @@ interface Tree {
 
 interface Machine {
 	readonly id: string;
+	/** The create attempt that made it (`SandboxSpec.attempt`), where it said one. */
+	readonly attempt: number | undefined;
 	readonly type: computeSchema.SandboxType;
 	size: computeSchema.SandboxSizeName | undefined;
 	/** A microVM's vCPUs and memory as asked for, off the sizes or on them. */
@@ -434,6 +436,7 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 	const made = async (spec: SandboxSpec): Promise<Placement> => {
 		const machine: Machine = {
 			id: spec.sandboxId,
+			attempt: spec.attempt,
 			type: spec.type,
 			size: spec.size,
 			shape: spec.type === "microvm" ? spec.shape : undefined,
@@ -591,6 +594,7 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 			await fs.symlink(UPGRADE_WORKSPACE, WORKSPACE);
 			const microvm: Machine = {
 				id: sandboxId,
+				attempt: undefined,
 				type: "microvm",
 				size: spec.size,
 				shape: spec.shape,
@@ -694,7 +698,8 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 			return placement(machine);
 		},
 
-		async destroy(sandboxId) {
+		async destroy(sandboxId, options) {
+			if (options?.attempt !== undefined && machines.get(sandboxId)?.attempt !== options.attempt) return;
 			stickyAttached.delete(sandboxId);
 			machines.delete(sandboxId);
 		},

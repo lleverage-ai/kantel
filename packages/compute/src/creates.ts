@@ -326,7 +326,7 @@ export function createCreates(options: CreatesOptions): Creates {
 	): Promise<StoredSandbox | undefined> {
 		return track([sandbox.id], async () => {
 			const booted = await boot(
-				sandbox.id,
+				sandbox,
 				// Its sticky disks read in the boot, so a disk deleted since (or a read that fails) ends it in `error`, said
 				// so, rather than leave it `starting` for good.
 				async () =>
@@ -492,7 +492,7 @@ export function createCreates(options: CreatesOptions): Creates {
 		return track([source.id, ...forks.map((fork) => fork.id)], async () => {
 			for (const fork of forks) {
 				const booted = await boot(
-					fork.id,
+					fork,
 					async () => {
 						const [placement] = await backend.fork(
 							{ sandboxId: source.id, ...(ref === undefined ? {} : { snapshot: ref }) },

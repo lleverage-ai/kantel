@@ -261,7 +261,7 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 					return;
 				}
 				const booted = await boot(
-					starting.id,
+					starting,
 					async () => placement,
 					undefined,
 					{
@@ -413,23 +413,19 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 			const read = await store.sandboxes.get(sandboxId);
 			if (read === undefined || !unsettledCreate(read)) return false;
 			const lifecycle = read.lifecycle ?? 0;
-			const abandoned = (current: StoredSandbox) =>
-				claims.stale(current.recreating === undefined ? "booting" : "recreating", current);
-			const gone = abandoned(read);
+			const work = read.recreating === undefined ? "booting" : "recreating";
+			const lastAt = claims.saidAt(work, read);
+			const gone = claims.stale(work, read);
 			// Never while a loss of its host has begun (`losing`), which settles it; one whose fence didn't land drops it.
 			const attempt = (current: StoredSandbox) =>
 				unsettledCreate(current) && (current.lifecycle ?? 0) === lifecycle && current.losing === undefined;
-			const outcome = await settleCreate.call(backend, sandboxId, lifecycle, gone);
+			// That there is no machine holds only while its gateway hasn't said since that it is at it: it may be making one.
+			const unmade = (current: StoredSandbox) => attempt(current) && claims.saidAt(work, current) === lastAt;
+			const outcome = await settleCreate.call(backend, sandboxId, lifecycle, { lastAt: lastAt ?? 0, gone });
 			if (outcome.state === "unplaced") {
 				if (gone && read.recreating === undefined) {
 					const reason = `${NEVER_HANDED_OVER}: ${makeAgain(read)}`;
-					// Unless its gateway has said since that it is at it.
-					await fail(
-						sandboxId,
-						new KantelError("unavailable", reason),
-						"starting",
-						(current) => attempt(current) && abandoned(current),
-					);
+					await fail(sandboxId, new KantelError("unavailable", reason), "starting", unmade);
 				}
 				return true;
 			}
@@ -438,7 +434,7 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 			if (outcome.state === "running") {
 				// What egress the lost create sent isn't known: its boot sends what it has now before it runs.
 				const booted = await boot(
-					sandboxId,
+					read,
 					async () => outcome.placement,
 					undefined,
 					{ egressRevision: undefined },
@@ -452,11 +448,11 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 			if (outcome.state === "lost") {
 				// One being made again on another host (`recreating`) is lost again, saying why.
 				if (read.recreating !== undefined) {
-					await loseRecreation(sandboxId, attempt, notRecreated(`${NOT_RECREATED.failed} (${outcome.reason})`));
+					await loseRecreation(sandboxId, unmade, notRecreated(`${NOT_RECREATED.failed} (${outcome.reason})`));
 					return false;
 				}
 				const reason = `${outcome.reason}: ${makeAgain(read)}`;
-				await fail(sandboxId, new KantelError("unavailable", reason), "starting", attempt);
+				await fail(sandboxId, new KantelError("unavailable", reason), "starting", unmade);
 				return false;
 			}
 			const { placement, reason } = outcome;

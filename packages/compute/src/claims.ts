@@ -151,6 +151,8 @@ export interface TakenClaim extends SandboxClaim {
 }
 
 export interface SandboxClaims {
+	/** When the gateway at a sandbox's work, as just read, last said it was at it. Undefined where no such work is under way. */
+	saidAt(work: SandboxWork, sandbox: StoredSandbox): number | undefined;
 	/** Whether the gateway at a sandbox's work, as just read, has gone quiet. Never where no such work is under way. */
 	stale(work: SandboxWork, sandbox: StoredSandbox): boolean;
 	/** Keeps the claim on the work that `began`, the record as the write that began it left it, has under way. */
@@ -194,6 +196,7 @@ export function createSandboxClaims(options: {
 	};
 
 	return {
+		saidAt: (work, sandbox) => KINDS[work].saidAt(sandbox),
 		stale,
 
 		keep(work, began) {

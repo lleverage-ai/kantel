@@ -514,7 +514,7 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 		});
 		const sentSigningVersion = signingVersion ?? upgrading.signingVersion;
 		const committed = await boot(
-			sandboxId,
+			latest,
 			async () => placement,
 			undefined,
 			{

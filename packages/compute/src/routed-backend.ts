@@ -22,6 +22,7 @@ import { KantelError, placementError } from "@kantel/contracts";
 import type {
 	BackendCapabilities,
 	BackendSize,
+	CreateGateway,
 	CreateOutcome,
 	DestroyOptions,
 	MovePlanSpec,
@@ -284,9 +285,9 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		...(primary.settleCreate === undefined && fallback.settleCreate === undefined
 			? {}
 			: {
-					async settleCreate(id: string, attempt: number, abandoned: boolean): Promise<CreateOutcome> {
+					async settleCreate(id: string, attempt: number, gateway: CreateGateway): Promise<CreateOutcome> {
 						const held = await options.holds(id);
-						const outcome = await (held ? primary : fallback).settleCreate?.(id, attempt, abandoned);
+						const outcome = await (held ? primary : fallback).settleCreate?.(id, attempt, gateway);
 						return outcome ?? { state: held ? "pending" : "unplaced" };
 					},
 				}),

@@ -118,10 +118,14 @@ type SandboxReader interface {
 	Sandbox(id string) (proto.SandboxInfo, error)
 }
 
-// Sandbox is one sandbox on the host, as sandbox.get answers it.
+// Sandbox is one sandbox on the host, as sandbox.get answers it: starting while it is still being made.
 func (h *Host) Sandbox(id string) (proto.SandboxInfo, error) {
+	making, underWay := h.making.get(id)
 	t, err := h.tierOf(id)
 	if err != nil {
+		if underWay {
+			return making, nil
+		}
 		return proto.SandboxInfo{}, err
 	}
 	return t.Get(id)

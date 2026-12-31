@@ -149,9 +149,12 @@ export interface BootsOptions {
 }
 
 export interface Boots {
-	/** Boots a sandbox in `starting` with `run`. Answers it running; undefined where it isn't, whatever became of it. */
+	/**
+	 * Boots a sandbox with `run`: `began` is the record as it was moved to (or read in) `starting` for this boot. Answers
+	 * it running; undefined where it isn't, whatever became of it.
+	 */
 	boot(
-		sandboxId: string,
+		began: StoredSandbox,
 		run: () => Promise<Placement>,
 		written?: StoredSandbox,
 		sent?: {
@@ -165,7 +168,7 @@ export interface Boots {
 	): Promise<StoredSandbox | undefined>;
 	/** `boot`, with the environments' set-up a start or recovery may do once it runs. */
 	bootProvisioned(
-		sandboxId: string,
+		began: StoredSandbox,
 		run: () => Promise<Placement>,
 		provisioning: Provisioning | undefined,
 		sent: {
@@ -359,7 +362,7 @@ export function createBoots(options: BootsOptions): Boots {
 
 	/** `boot`, then, once it runs, the provisioning its create would have done (`provisionedAgain`). */
 	async function bootProvisioned(
-		sandboxId: string,
+		began: StoredSandbox,
 		run: () => Promise<Placement>,
 		provisioning: Provisioning | undefined,
 		sent: {
@@ -368,7 +371,7 @@ export function createBoots(options: BootsOptions): Boots {
 			readonly signingState?: string;
 		},
 	): Promise<StoredSandbox | undefined> {
-		const booted = await boot(sandboxId, run, undefined, sent);
+		const booted = await boot(began, run, undefined, sent);
 		if (booted?.state === "running" && provisioning !== undefined)
 			await provision(booted.id, provisioning.environments).catch(() => undefined);
 		return booted;
@@ -376,10 +379,11 @@ export function createBoots(options: BootsOptions): Boots {
 
 	/**
 	 * Boots a sandbox in `starting` with `run`, and records `running`, or `error` when it fails; either only while it is
-	 * still `starting`, so a delete that landed meanwhile (on any gateway) is kept.
+	 * still `starting` in the lifecycle `began` has, so a delete that landed meanwhile (on any gateway) is kept, and one
+	 * given up on and started again since is that start's alone, whatever this one comes to.
 	 */
 	async function boot(
-		sandboxId: string,
+		began: StoredSandbox,
 		run: () => Promise<Placement>,
 		written?: StoredSandbox,
 		/** The `egressRevision`, `signingVersion` and `signingState` of what `run` sent, read before it. */
@@ -391,10 +395,14 @@ export function createBoots(options: BootsOptions): Boots {
 		/** What else changes as it is published (an upgrade's microVM: its type, size and image). */
 		publishing?: (sandbox: StoredSandbox) => Partial<StoredSandbox>,
 		/** Only while this holds is it published or its egress sent (a settlement's claim, `settleLostCreate`). */
-		fence: (sandbox: StoredSandbox) => boolean = () => true,
+		still: (sandbox: StoredSandbox) => boolean = () => true,
 		/** What its publishing says after `sandbox.running`. */
 		says: () => readonly Said[] = () => [],
 	): Promise<StoredSandbox | undefined> {
+		const sandboxId = began.id;
+		const lifecycle = began.lifecycle ?? 0;
+		const ours = (sandbox: StoredSandbox) => (sandbox.lifecycle ?? 0) === lifecycle;
+		const fence = (sandbox: StoredSandbox) => ours(sandbox) && still(sandbox);
 		let placement: Placement;
 		const calledAt = now();
 		try {
@@ -407,20 +415,20 @@ export function createBoots(options: BootsOptions): Boots {
 			// go of the memory it was paused with, so it stays starting until the sweep settles it from what its host has
 			// (`settleStuckStart`), never failed on a guess. One with no lease (a move's start again) fails, as ever.
 			if (isStartOutcomeUnknown(error)) {
-				return fail(sandboxId, error, "starting", (current) => current.booting === undefined);
+				return fail(sandboxId, error, "starting", (current) => ours(current) && current.booting === undefined);
 			}
 			// Failed after its backend let go of the memory it was paused with (a rebase): the drop is recorded with its
 			// `error`, as its publishing would have, and the commands that ran in that memory killed, saying why. So too for
 			// a retry from `error` of a start that failed before the drop (which cleared the pending one): the backend's
 			// word is that the memory went.
 			if (isBootDroppedMemory(error)) {
-				const failed = await fail(sandboxId, error, "starting", undefined, (sandbox) =>
+				const failed = await fail(sandboxId, error, "starting", ours, (sandbox) =>
 					droppedMemory(sandbox, sandbox.memoryDropping ?? pausedMemoryGone("started afresh from its disk")),
 				);
 				if (failed !== undefined) await killDroppedOf(failed).catch(() => undefined);
 				return failed;
 			}
-			return fail(sandboxId, error, "starting");
+			return fail(sandboxId, error, "starting", ours);
 		}
 		// Its machine's phases, from this start: none where its backend didn't say, not a previous start's.
 		const startup: computeSchema.SandboxStartup | undefined =
@@ -602,12 +610,16 @@ export function createBoots(options: BootsOptions): Boots {
 			throw error;
 		}
 		// Deleted, or being deleted (whose destroy, on another replica, may have come before this machine existed): either
-		// way the machine goes. Destroying is idempotent, so one the delete destroys too is no harm. So too for a create
-		// given up on meanwhile as never made (`settleLostCreate`): a start makes it again, which its machine would refuse.
+		// way the machine goes. Destroying is idempotent, so one the delete destroys too is no harm.
 		if ("lost" in result) {
 			const { state } = result.lost;
-			const givenUp = state === "error" && neverPlaced(result.lost);
-			if (state === "deleted" || state === "deleting" || givenUp) return orphaned();
+			if (state === "deleted" || state === "deleting") return orphaned();
+			// A create given up on meanwhile as never made (`settleLostCreate`): the machine it made goes, which would refuse
+			// the one a start makes, and which that start, if there has been one, may be making now.
+			if (!ours(result.lost) && (state === "error" || state === "starting") && neverPlaced(result.lost)) {
+				await backend.destroy(sandboxId, { attempt: lifecycle }).catch(() => undefined);
+				return undefined;
+			}
 		}
 		if (!("moved" in result)) return undefined;
 		const next = result.moved;
@@ -692,7 +704,7 @@ export function createBoots(options: BootsOptions): Boots {
 					if (read.memoryDropping === undefined) await sendPendingKills(sandbox.id).catch(() => undefined);
 					// What egress its boot sent isn't known: its boot sends what it has now before it runs.
 					const booted = await boot(
-						sandbox.id,
+						read,
 						async () => outcome.placement,
 						undefined,
 						{ egressRevision: undefined },
