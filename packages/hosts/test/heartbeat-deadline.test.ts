@@ -118,6 +118,30 @@ describe("the heartbeat deadline", () => {
 		expect(off.hub.connected("host_a")).toBe(true);
 	});
 
+	it("doesn't hold a slow welcome against its host, and closes one that went quiet meanwhile", async () => {
+		// The host sends nothing between its hello and its welcome, however long the sandboxes it named take.
+		const closed: number[] = [];
+		const hub = createHostHub({
+			onHello: async (hostId) => {
+				await new Promise((resolve) => setTimeout(resolve, 120_000));
+				return { hostId, heartbeatSeconds: 15 };
+			},
+		});
+		hubs.push(hub);
+		const socket = {
+			sendText: () => undefined,
+			sendBinary: () => undefined,
+			close: (code: number) => closed.push(code),
+		};
+		hub.accept("host_a", socket).receive(HELLO);
+		await vi.advanceTimersByTimeAsync(120_000 + 44_999);
+		expect(closed).toEqual([]);
+		expect(hub.connected("host_a")).toBe(true);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(closed).toEqual([HOST_CLOSE_SILENT]);
+		expect(hub.connected("host_a")).toBe(false);
+	});
+
 	it("leaves a host that hasn't said hello to the hello timeout, and stops watching a connection that closed", async () => {
 		const onDisconnected = vi.fn();
 		const hub = createHostHub({ onHello: async (hostId) => ({ hostId, heartbeatSeconds: 15 }), onDisconnected });

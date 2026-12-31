@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -260,6 +261,13 @@ func connectURL(origin string) string {
 	return "ws://" + strings.TrimPrefix(u, "http://")
 }
 
+// welcomeWait is how long a hello waits for its welcome before the host dials again: until then it sends nothing, so a
+// control plane that has gone would otherwise be waited for as long as the kernel takes to notice, if it does. The
+// welcome comes once the control plane has taken in every sandbox the hello names, six statements one after another for
+// each that ended while the host was away: for a thousand, 15 s at 2 ms a statement, a minute at 10 ms. What a hello
+// given up on got done is kept, so the next has less to do.
+const welcomeWait = 3 * time.Minute
+
 // connectOnce is one connection, from its dial to its end. dialBy, when set, is when it gives up a dial still under way.
 func (h *Host) connectOnce(parent context.Context, update Updater, dialBy time.Time) (welcomed bool, err error) {
 	ctx, cancel := context.WithCancel(parent)
@@ -305,10 +313,17 @@ func (h *Host) connectOnce(parent context.Context, update Updater, dialBy time.T
 	if _, ok := h.tiers[microvm.Tier].(*microvm.Manager); ok {
 		go reconnectOnRuntimes(ctx, h.log, facts.Runtimes, runtimesCheck, h.runtimes, h.buildingTemplates, cancel)
 	}
-	kind, raw, err := ws.Read(ctx)
+	within := cmp.Or(h.welcomeWithin, welcomeWait)
+	welcomeCtx, welcomeCancel := context.WithTimeout(ctx, within)
+	kind, raw, err := ws.Read(welcomeCtx)
+	late := welcomeCtx.Err() != nil && ctx.Err() == nil
+	welcomeCancel()
 	if err != nil {
 		if ce, revoked := revokedClose(err); revoked {
 			return false, fmt.Errorf("%w: %s", ErrRevoked, ce.Reason)
+		}
+		if late {
+			return false, fmt.Errorf("the control plane didn't welcome the host within %s", within)
 		}
 		return false, err
 	}

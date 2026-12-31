@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -222,5 +224,60 @@ func TestReconnectsForgetTheOwnTryOnceConnected(t *testing.T) {
 	r := reconnects{backoff: 2 * time.Second, due: now.Add(-time.Second)}
 	if at, _ := r.next(now, false, true, func(int64) int64 { return 0 }); at.Sub(now) != 2*time.Second {
 		t.Fatalf("tried again after %v", at.Sub(now))
+	}
+}
+
+// A gateway that takes the connection and never says welcome is given up on, and dialled again as after any lost link: the
+// next one, slow but within the deadline, has the host.
+func TestAHostNeverWelcomedDialsAgain(t *testing.T) {
+	const within = 500 * time.Millisecond
+	var dials atomic.Int32
+	welcomed, ended := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := dials.Add(1)
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		if _, _, err := c.Read(r.Context()); err != nil { // the hello
+			return
+		}
+		if n == 1 {
+			_, _, _ = c.Read(r.Context()) // nothing more is said, until the host lets go
+			close(ended)
+			return
+		}
+		time.Sleep(within / 5)
+		raw, _ := json.Marshal(proto.Message{Type: "welcome", Welcome: &proto.Welcome{HostID: "host_a", HeartbeatSeconds: 1}})
+		if c.Write(r.Context(), websocket.MessageText, raw) != nil {
+			return
+		}
+		// Its deadline was the welcome's alone: the host beats on past it.
+		if _, frame, err := c.Read(r.Context()); err != nil || !strings.Contains(string(frame), `"heartbeat"`) {
+			t.Errorf("after its welcome: %s %v", frame, err)
+		}
+		close(welcomed)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	h := hostWith(t, &memoryTier{sandboxes: map[string]proto.SandboxInfo{}})
+	h.cfg.ControlPlane, h.cfg.Credential, h.cfg.HostID, h.version, h.welcomeWithin = srv.URL, "khc_test", "host_a", "test", within
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = h.Run(ctx, nil)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	for what, reached := range map[string]chan struct{}{"the first connection to end": ended, "a heartbeat on the second": welcomed} {
+		select {
+		case <-reached:
+		case <-time.After(15 * time.Second):
+			t.Fatalf("timed out waiting for %s, after %d dials", what, dials.Load())
+		}
 	}
 }
