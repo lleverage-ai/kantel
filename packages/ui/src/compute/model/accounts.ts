@@ -14,8 +14,8 @@ export interface ComputeAccount {
 	 */
 	readonly slug?: string;
 	readonly role: AccountRole;
-	/** People in an organisation; 1 for a personal account. */
-	readonly members: number;
+	/** How many people are in it, where the source says: `AccountsSource.list` may, and nothing else need. */
+	readonly members?: number;
 	/** The plan's id on a hosted Kantel. */
 	readonly planId?: string;
 	/** An organisation's: `blocked` when members' personal access tokens can't act in it. Absent is allowed. */

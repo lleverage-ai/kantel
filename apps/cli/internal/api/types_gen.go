@@ -65,8 +65,10 @@ type Account struct {
 	CreatedAt         int64             `json:"createdAt"`
 	DefaultVisibility SandboxVisibility `json:"defaultVisibility"`
 	// The account's ID, such as `acc_7f3k2m9q`.
-	ID             string               `json:"id"`
-	Kind           AccountKind          `json:"kind"`
+	ID   string      `json:"id"`
+	Kind AccountKind `json:"kind"`
+	// Only in the list of accounts (`listAccounts`): how many people are in it. Absent from a gateway before it.
+	MemberCount    *int64               `json:"memberCount,omitempty"`
 	Name           string               `json:"name"`
 	PersonalTokens *PersonalTokenPolicy `json:"personalTokens,omitempty"`
 	Role           MemberRole           `json:"role"`

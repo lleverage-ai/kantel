@@ -22,6 +22,7 @@ An account the caller may act in, with the caller's role in it.
 | `defaultVisibility` | [SandboxVisibility](/api/reference/types/#sandboxvisibility) | yes |  |
 | `personalTokens` | [PersonalTokenPolicy](/api/reference/types/#personaltokenpolicy) | no |  |
 | `snapshotCopies` | boolean | no | Whether Kantel keeps each saved snapshot on two hosts of its pool, where the pool has two or more that can hold it, so losing one host loses none of the account's saved snapshots. Default true. Absent from a gateway before it. |
+| `memberCount` | integer | no | Only in the list of accounts (`listAccounts`): how many people are in it. Absent from a gateway before it. (minimum 0) |
 | `createdAt` | integer | yes | Epoch milliseconds, UTC. |
 
 ### AccountJoinToken

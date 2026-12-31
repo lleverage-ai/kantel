@@ -2278,6 +2278,15 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 			}
 
 			queries.splice(0);
+			expect(await store.accountsCounted(["acc_1", "acc_none"])).toMatchObject([{ id: "acc_1", memberCount: 1 }]);
+			expect(queries).toHaveLength(1);
+			if (!postgres) {
+				const countPlan = await explainLast();
+				expect(countPlan).toContain("compute_api_records_members_by_account");
+				expect(countPlan).not.toContain("SCAN");
+			}
+
+			queries.splice(0);
 			await store.listDueDeliveries(1000, 10, { excludeWebhookIds: ["whk_slow"] });
 			if (!postgres) {
 				const duePlan = await explainLast();

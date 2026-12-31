@@ -107,6 +107,13 @@ export const Account = Type.Object(
 					"it, so losing one host loses none of the account's saved snapshots. Default true. Absent from a gateway before it.",
 			}),
 		),
+		memberCount: Type.Optional(
+			Type.Integer({
+				minimum: 0,
+				description:
+					"Only in the list of accounts (`listAccounts`): how many people are in it. Absent from a gateway before it.",
+			}),
+		),
 		createdAt: Timestamp,
 	},
 	{

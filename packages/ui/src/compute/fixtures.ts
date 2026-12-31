@@ -2662,7 +2662,10 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 		domain: "kantel.example.com",
 		accounts: {
 			viewer: () => gate(() => (options.notSuperAdmin === true ? { ...VIEWER, superAdmin: false } : VIEWER)),
-			list: () => gate(() => [...accounts]),
+			list: () =>
+				gate(() =>
+					accounts.map((account) => ({ ...account, members: members.get(account.id)?.length ?? account.members })),
+				),
 			createOrganisation: (input) =>
 				gate(() => {
 					const account: ComputeAccount = {
