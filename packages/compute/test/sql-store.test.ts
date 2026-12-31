@@ -1438,6 +1438,60 @@ for (const kind of testDatabaseKinds()) {
 			expect((await store.snapshots.get("snap_c"))?.state).toBe("ready");
 		});
 
+		it("leaves one saved snapshot ready where saves, and a change of the one replaced, meet as they write", async () => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			// Each held open a while on Postgres between making the save ready and ending what it replaces.
+			const store = createSqlComputeStore({
+				...database.driver,
+				query: (sql, params) => database.driver.query(sql, params),
+				batch(statements) {
+					const first = statements.findIndex(({ sql }) => sql.startsWith("UPDATE"));
+					const slowly =
+						database.driver.dialect === "postgres"
+							? statements.toSpliced(first + 1, 0, { sql: "SELECT pg_sleep(0.3)" })
+							: statements;
+					return database.driver.batch(slowly);
+				},
+			});
+			const save = (id: string, state: StoredSnapshot["state"]): StoredSnapshot => ({
+				id,
+				accountId: "acc_a",
+				sandboxType: "microvm",
+				kind: "saved",
+				name: "one",
+				state,
+				memory: false,
+				createdAt: 100,
+			});
+			const soon = (then: () => Promise<unknown>) => new Promise((resolve) => setTimeout(resolve, 100)).then(then);
+			const ready = async () => ids(await store.snapshots.list({ state: "ready" }));
+			// Two for a name nobody has: the second finds it taken.
+			await store.snapshots.put(save("snap_a", "creating"));
+			await store.snapshots.put(save("snap_b", "creating"));
+			const onlyOne = (saved: readonly StoredSnapshot[]) => {
+				if (saved.length > 0) throw new Error("taken");
+				return [];
+			};
+			const landed = await Promise.allSettled([
+				store.admitSavedSnapshot({ id: "snap_a", accountId: "acc_a" }, onlyOne),
+				soon(() => store.admitSavedSnapshot({ id: "snap_b", accountId: "acc_a" }, onlyOne)),
+			]);
+			expect(landed.map(({ status }) => status)).toEqual(["fulfilled", "rejected"]);
+			expect(await ready()).toEqual(["snap_a"]);
+
+			// One replaced as its size is measured.
+			await Promise.all([
+				store.admitSavedSnapshot({ id: "snap_b", accountId: "acc_a" }, (saved) =>
+					saved.map((snapshot) => ({ ...snapshot, state: "deleting" })),
+				),
+				soon(() => store.snapshots.update("snap_a", (current) => ({ ...current, sizeBytes: 7 }))),
+			]);
+			expect(await ready()).toEqual(["snap_b"]);
+			expect(await store.snapshots.get("snap_a")).toMatchObject({ state: "deleting", sizeBytes: 7 });
+		});
+
 		it("propagates database errors instead of silently falling back to a full-kind scan", async () => {
 			const database = await kind.open();
 			cleanups.push(() => database.close());
