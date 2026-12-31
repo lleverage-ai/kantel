@@ -293,6 +293,16 @@ export function createPeerTransport(options: {
 	};
 }
 
+/** A usage tick's request, read before it is known who signed it, to check that with whether they hold its host. */
+function usageIn(body: string): { readonly hostId: string; readonly usage: unknown } | undefined {
+	try {
+		const { hostId, usage } = JSON.parse(body) as { hostId?: unknown; usage?: unknown };
+		return typeof hostId === "string" ? { hostId, usage } : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /** This replica in the cluster over `store`, with its key, its transport and the routes other replicas call. */
 export async function createGatewayCluster(options: {
 	readonly store: ClusterStore;
@@ -315,14 +325,27 @@ export async function createGatewayCluster(options: {
 		...(options.log === undefined ? {} : { log: options.log }),
 	});
 	const verify = createPeerVerifier({ replicaId, store: options.store, staleMs });
-	const signedBy = async (headers: Headers | IncomingMessage["headers"], operation: string, body: string) => {
+	const signedBy = async (
+		headers: Headers | IncomingMessage["headers"],
+		operation: string,
+		body: string,
+		hostId?: string,
+	) => {
 		const read = (name: string) => {
 			const value = headers instanceof Headers ? headers.get(name) : headers[name];
 			return typeof value === "string" ? value : undefined;
 		};
 		const [replicaId, at, nonce, signature] = SIGNATURE_HEADERS.map(read);
 		if (replicaId === undefined || at === undefined || nonce === undefined || signature === undefined) return false;
-		return verify({ replicaId, operation, at: Number(at), nonce, body, signature });
+		return verify({
+			replicaId,
+			operation,
+			at: Number(at),
+			nonce,
+			body,
+			signature,
+			...(hostId === undefined ? {} : { hostId }),
+		});
 	};
 	/**
 	 * What is left of the time a peer gave a request, counted from when it came: checking who signed it takes some, and one
@@ -344,21 +367,19 @@ export async function createGatewayCluster(options: {
 			}
 			const cameAt = Date.now();
 			const body = await request.text();
-			if (!(await signedBy(request.headers, operation, body))) return notFound();
+			// Only from the replica holding the host: a peer can't speak for a host connected elsewhere.
+			const usage = operation === "usage" ? usageIn(body) : undefined;
+			const signed = await signedBy(request.headers, operation, body, usage?.hostId);
+			if (signed === false) return notFound();
 			if (operation === "wake") {
 				void cluster.tick().catch(() => undefined);
 				return new Response(null, { status: 204 });
 			}
 			if (operation === "usage") {
-				const input = JSON.parse(body) as { hostId?: unknown; usage?: unknown };
-				if (typeof input.hostId !== "string") return new Response(null, { status: 400 });
-				// Only from the replica holding the host: a peer can't speak for a host connected elsewhere.
-				const owner = await options.store.getOwner(input.hostId);
-				if (owner === undefined || owner.replicaId !== request.headers.get("x-kantel-replica")) {
-					return new Response(null, { status: 409 });
-				}
+				if (usage === undefined) return new Response(null, { status: 400 });
+				if (signed === "elsewhere") return new Response(null, { status: 409 });
 				try {
-					await recordUsage?.(input.hostId, input.usage);
+					await recordUsage?.(usage.hostId, usage.usage);
 				} catch {
 					return new Response(null, { status: 400 });
 				}

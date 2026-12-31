@@ -21,7 +21,7 @@ export function createUsageTicks({
 	const badUsageLogged = new Map<string, number>();
 
 	return {
-		onUsage(hostId: string, reported: unknown): Promise<void> | undefined {
+		onUsage(hostId: string, reported: unknown): Promise<unknown> | undefined {
 			if (compute.link?.recordUsage === undefined && cluster === undefined) return undefined;
 			const parsed = parseHostUsage(reported);
 			if (!parsed.ok) {
@@ -35,7 +35,9 @@ export function createUsageTicks({
 			}
 			// Taken here, by the replica holding the host's connection, which exports it: what the hub acknowledges once
 			// it resolves. Passing it on to the other replicas is for their graphs, and isn't waited for; it goes once the
-			// tick is taken here (in the order taken), so a replica that has a tick passed on has it from one that took it.
+			// tick is taken here (in the order taken), so a replica that has a tick passed on has it from one that took it. It
+			// goes with only the host's own sandboxes, as they were checked to take it, saying so (`checked`), so no other
+			// replica looks them up again; one from before that is looked up by each, as is one here from before it.
 			const taken = compute.link?.recordUsage?.(hostId, parsed.value);
 			if (taken === undefined) {
 				cluster?.shareUsage(hostId, parsed.value);
@@ -44,7 +46,17 @@ export function createUsageTicks({
 			report(taken);
 			if (cluster !== undefined) {
 				taken.then(
-					() => cluster.shareUsage(hostId, parsed.value),
+					(own) =>
+						cluster.shareUsage(
+							hostId,
+							own === undefined
+								? parsed.value
+								: {
+										...parsed.value,
+										sandboxes: parsed.value.sandboxes.filter((sandbox) => own.has(sandbox.id)),
+										checked: true,
+									},
+						),
 					() => undefined,
 				);
 			}
@@ -55,7 +67,11 @@ export function createUsageTicks({
 			if (compute.link?.recordUsage === undefined) return;
 			const parsed = parseHostUsage(usage);
 			if (!parsed.ok) throw new KantelError("invalid", `The usage tick isn't valid: ${parsed.reason}`);
-			await compute.link.recordUsage(hostId, parsed.value, { shared: true });
+			const { checked } = usage as { readonly checked?: unknown };
+			await compute.link.recordUsage(hostId, parsed.value, {
+				shared: true,
+				...(checked === true ? { checked } : {}),
+			});
 		},
 	};
 }
