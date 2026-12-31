@@ -37,10 +37,11 @@ const scriptPolicy = (): Plugin => ({
 	transformIndexHtml: {
 		order: "post",
 		handler(html) {
-			const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(
-				([, script = ""]) => `'sha256-${createHash("sha256").update(script).digest("base64")}'`,
-			);
-			const content = `script-src 'self' ${inline.join(" ")}; object-src 'none'; base-uri 'none'`;
+			// Its hash is of what stands in the page, to the letter.
+			if (!html.includes(`<script>${themeBootScript}</script>`))
+				throw new Error("The theme's script isn't in the page as is");
+			const boot = createHash("sha256").update(themeBootScript).digest("base64");
+			const content = `script-src 'self' 'sha256-${boot}'; object-src 'none'; base-uri 'none'`;
 			return [
 				{ tag: "meta", attrs: { "http-equiv": "Content-Security-Policy", content }, injectTo: "head-prepend" as const },
 			];
