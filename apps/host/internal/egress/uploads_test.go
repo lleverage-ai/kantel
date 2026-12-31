@@ -3,14 +3,19 @@ package egress
 import (
 	"bufio"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/egress/protect"
 )
 
 // uploadSize is more than the sockets between a client, the proxy and a server hold together.
@@ -331,4 +336,83 @@ func TestAnEarlyAnswerIsNotLostToASandboxStillSending(t *testing.T) {
 			t.Fatalf("got %d %q, %v", res.StatusCode, body, err)
 		}
 	})
+}
+
+// A transport may still be reading a request's body once its answer has been passed on.
+func TestWhatIsLeftOfABodyIsReadByOneAtATime(t *testing.T) {
+	// A protected body too long to hold in memory: its rewriting keeps what it has read between reads.
+	u := uploaders["in an upstream's tunnel"]
+	_, conn, r := u.open(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadFull(r.Body, make([]byte, 1<<20))
+		_, _ = io.WriteString(w, "enough")
+	})
+	if err := sendChunks(conn, protect.MaxBufferedBody+4<<20); err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.ReadResponse(r, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body, err := io.ReadAll(res.Body); err != nil || string(body) != "enough" {
+		t.Fatalf("%q %v", body, err)
+	}
+	if err := sendChunks(conn, 4<<20); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(conn, "0\r\n\r\n")
+	if _, err := io.Copy(io.Discard, conn); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// heldBody notes reads of it that meet, and holds the first until next.
+type heldBody struct {
+	reading       atomic.Int32
+	met           atomic.Bool
+	first, onward chan struct{}
+	once          sync.Once
+	left          int
+}
+
+func (b *heldBody) Read(p []byte) (int, error) {
+	if b.reading.Add(1) > 1 {
+		b.met.Store(true)
+	}
+	defer b.reading.Add(-1)
+	b.once.Do(func() { close(b.first); <-b.onward })
+	if b.left == 0 {
+		return 0, io.EOF
+	}
+	b.left--
+	return 1, nil
+}
+
+func (b *heldBody) Close() error { return nil }
+
+func TestDroppingABodyWaitsForAReadUnderWay(t *testing.T) {
+	conn, other := net.Pipe()
+	defer conn.Close()
+	defer other.Close()
+	body := &heldBody{first: make(chan struct{}), onward: make(chan struct{}), left: 100}
+	req := &http.Request{Body: body}
+	bodyEnded := takeUpload(req, conn, time.Second)
+	read := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, req.Body)
+		read <- err
+	}()
+	<-body.first
+	all := make(chan bool, 1)
+	go func() { all <- bodyEnded() }()
+	time.Sleep(20 * time.Millisecond)
+	close(body.onward)
+	if !<-all {
+		t.Error("the body wasn't read to its end")
+	}
+	if err := <-read; err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Error(err)
+	}
+	if body.met.Load() {
+		t.Error("two read it at once")
+	}
 }

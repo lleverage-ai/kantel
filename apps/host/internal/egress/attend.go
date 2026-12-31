@@ -112,24 +112,47 @@ func (a *attended) end() {
 }
 
 // upload is a request's body as its sandbox sends it. Closing it leaves what is unread for the connection's owner, where
-// a body of net/http's reads itself to the end: giving up on a request would wait for the sandbox to send the rest.
-type upload struct{ io.ReadCloser }
+// a body of net/http's reads itself to the end: giving up on a request would wait for the sandbox to send the rest. A
+// transport may read on after its request was answered, so its reads and drop's never meet, and it has none after them.
+type upload struct {
+	mu      sync.Mutex
+	body    io.Reader
+	dropped bool
+}
 
-func (upload) Close() error { return nil }
+func (u *upload) Read(b []byte) (int, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.dropped {
+		return 0, io.ErrUnexpectedEOF
+	}
+	return u.body.Read(b)
+}
+
+func (u *upload) Close() error { return nil }
+
+// drop reads what is left of the body, for nobody.
+func (u *upload) drop() error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.dropped = true
+	_, err := io.Copy(io.Discard, u.body)
+	return err
+}
 
 // takeUpload has req's body be an upload, before anything reads it, and answers the wait for its end once the request has
 // been answered in full: what is left is read and dropped, as closing on a sandbox that is still sending could lose it the
 // answer, and another request on the connection begins after it. False is one that didn't end within wait.
 func takeUpload(req *http.Request, conn net.Conn, wait time.Duration) (ended func() bool) {
-	body := req.Body
-	if body == nil || body == http.NoBody {
+	if req.Body == nil || req.Body == http.NoBody {
 		return func() bool { return true }
 	}
-	req.Body = upload{body}
+	u := &upload{body: req.Body}
+	req.Body = u
 	return func() bool {
+		// A read of the transport's under way ends by it too.
 		_ = conn.SetReadDeadline(time.Now().Add(wait))
-		_, err := io.Copy(io.Discard, body)
-		return err == nil
+		return u.drop() == nil
 	}
 }
 
