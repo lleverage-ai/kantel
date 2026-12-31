@@ -60,7 +60,8 @@ import { countdownText, shortId } from "./sandbox-row-cells.tsx";
 import { failureOf } from "./sandbox-row-failure.tsx";
 import { filtersOffered } from "./sandbox-toolbar.tsx";
 import { sandboxViewShown } from "./sandbox-view.ts";
-import { quickSandbox, SandboxesPage } from "./sandboxes-page.tsx";
+import { quickSandbox } from "./sandboxes-new.tsx";
+import { SandboxesPage } from "./sandboxes-page.tsx";
 import { SettingsFrame } from "./settings-nav.tsx";
 import { sampleTemplates } from "./template-fixtures.ts";
 

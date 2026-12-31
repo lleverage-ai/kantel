@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useNow } from "../primitives/clock.ts";
-import { compactAge, HOUR, MINUTE } from "../primitives/format.ts";
+import { agoText, compactAge, HOUR, MINUTE } from "../primitives/format.ts";
 import { useOnScreen } from "../primitives/on-screen.ts";
 import { Tooltip } from "../primitives/tooltip.tsx";
 import {
@@ -164,11 +164,13 @@ export function SandboxFacts({
 	now: number;
 }) {
 	const { snapshot } = sandbox;
-	const age = (at: number) => (compactAge(at, now) === "now" ? "just now" : `${compactAge(at, now)} ago`);
 	const facts: readonly (readonly [string, string | undefined, boolean?])[] = [
 		["ID", sandbox.id, true],
-		["Created", `${age(sandbox.createdAt)}${byText(creator)}`],
-		["Snapshot", snapshot === undefined ? "None" : snapshot.takenAt === undefined ? "Saved" : age(snapshot.takenAt)],
+		["Created", `${agoText(sandbox.createdAt, now)}${byText(creator)}`],
+		[
+			"Snapshot",
+			snapshot === undefined ? "None" : snapshot.takenAt === undefined ? "Saved" : agoText(snapshot.takenAt, now),
+		],
 		["Environments", environmentNamesText(sandbox.environments)],
 		["Host", sandbox.hostName],
 	];
