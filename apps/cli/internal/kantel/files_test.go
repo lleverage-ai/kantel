@@ -373,6 +373,22 @@ func TestDoesntAskAgainAfterAnAnswerThatWontChange(t *testing.T) {
 	contains(t, "stderr", r.Stderr, "No such command")
 }
 
+func TestSaysWhenAListHasOnlyTheEndOfTheOutput(t *testing.T) {
+	list := func(extra map[string]any) routes {
+		return routes{"GET /v1/sandboxes/sbx_test1/commands": func(call) any { return map[string]any{"items": []any{command(extra)}} }}
+	}
+	// The table shows none of it, so asks for none.
+	table := run(t, []string{"ps", "sbx_test1"}, opts{routes: list(nil)})
+	eq(t, "table query", url.Values(table.Calls[0].Query).Encode(), "outputBytes=0")
+	eq(t, "table note", table.Stderr, "")
+	cut := run(t, []string{"ps", "sbx_test1", "--json"}, opts{routes: list(map[string]any{"stdout": "the end", "outputCut": true})})
+	contains(t, "stdout", cut.Stdout, `"stdout": "the end"`)
+	contains(t, "stderr", cut.Stderr, "kantel attach sbx_test1 <command> prints them whole")
+	// All of it there, as from a gateway that never cuts it.
+	whole := run(t, []string{"ps", "sbx_test1", "--json"}, opts{routes: list(map[string]any{"stdout": "all"})})
+	eq(t, "whole note", whole.Stderr, "")
+}
+
 func TestListsCommandsAndKillsOne(t *testing.T) {
 	rs := routes{
 		"GET /v1/sandboxes/sbx_test1/commands": func(call) any {

@@ -32,7 +32,7 @@ It prints a one-line command with a one-use `kth_…` token that is valid for an
 curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url https://app.kantel.dev --token kth_…
 ```
 
-It checks the machine, installs `kantel-host` and the sandbox images, registers with the token and starts the service. The token works once. If someone else tries to use it, they get a 403.
+It checks the machine, installs `kantel-host` and the sandbox images, registers with the token and starts the service. The token works once. If someone else tries to use it, they get a 403. It also stops working if whoever made it leaves the organisation, or is no longer an admin of it, before the host joins.
 
 To look first, put `--check` after `--` to only run the machine's checks, which exit non-zero unless it can run sandboxes, or add `--dry-run` to the command to print every download, file, unit and command the install would make, changing nothing and leaving the token unused. If the install stops part way, run the same command again: it carries on, and doesn't use the token twice. See [Hosts](/hosts/#check-a-machine).
 
@@ -55,9 +55,9 @@ kantel hosts drain host_… --off # take new sandboxes again
 kantel hosts rm host_…          # revoke its credential and close its connection
 ```
 
-Deleting a sandbox on one of your hosts deletes it there. While its host is offline, the delete fails with `unavailable` and the sandbox is kept, since its disk may still be on the host: delete it again once the host is back, or remove the host first, after which deleting the sandbox writes it off. A sandbox whose delete failed after its host had already deleted it (the host's connection dropped before it answered, say) is left in `error`; deleting it again asks its host once more and finishes, so the host can then move to another pool.
+Deleting a sandbox on one of your hosts deletes it there. While its host is offline, the delete fails with `unavailable`, since its disk may still be on the host. Kantel remembers the delete and finishes it once the host is back, or once the host [counts as lost](/sandboxes/lifecycle/#when-its-host-is-lost), and never makes the sandbox again elsewhere. If you remove the host first, deleting the sandbox writes it off. A sandbox whose delete failed after its host had already deleted it (the host's connection dropped before it answered, say) is left in `error`; deleting it again asks its host once more and finishes, so the host can then move to another pool.
 
-Asking for a host in another account gives `not_found`, so nobody can learn whether a host exists. Once a host is removed, `kantel-host` stops and doesn't retry. `kantel host <id> <port>` (singular) is a different command: it gives a sandbox's port a URL.
+Asking for a host in another account gives `not_found`, so nobody can learn whether a host exists. Once a host is removed, `kantel-host` stops and doesn't retry. Deleting your account removes its hosts, after deleting its template caches and sticky disks from them. A host that is offline has a day to come back for that. After it, the host is removed anyway, and what it held stays on the machine's disk for you to wipe. `kantel host <id> <port>` (singular) is a different command: it gives a sandbox's port a URL.
 
 ## Pools
 

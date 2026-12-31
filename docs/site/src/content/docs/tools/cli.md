@@ -25,7 +25,7 @@ kantel version
 kantel login
 ```
 
-It downloads the latest release's binary for your machine, checks it against the release's `SHA256SUMS`, checks [who built it](/hosts/#what-the-installer-checks), and puts it in `~/.local/bin/kantel`. If `~/.local/bin` isn't on your `PATH`, it says how to put it there: `fish_add_path ~/.local/bin` in fish, or `export PATH="$HOME/.local/bin:$PATH"` in `~/.bashrc` or `~/.zshrc`. After `| sh -s --`, `--admin` adds `~/.local/bin/kantel-admin` (the [operator's command](/self-hosting/admin-cli/), for self-hosting; once it's installed, updates keep it up to date unless you say `--no-admin`), `--dir DIR` installs the commands in another directory (or set `KANTEL_BIN_DIR`), `--version 0.4.0` installs that release, and `--require-attestation` stops the install when who built it can't be checked. Each release also carries the same installer as `install-cli.sh`, which installs that release. It replaces a `kantel` installed by an older release, when it was a Node.js program. `gh attestation verify ~/.local/bin/kantel --repo lleverage-ai/kantel` checks that Kantel's release workflow built it.
+It downloads the latest release's binary for your machine, checks it against the release's `SHA256SUMS`, checks [who built it](/hosts/#what-the-installer-checks) if `gh` or `cosign` 3 is installed, and puts it in `~/.local/bin/kantel`. If `~/.local/bin` isn't on your `PATH`, it says how to put it there: `fish_add_path ~/.local/bin` in fish, or `export PATH="$HOME/.local/bin:$PATH"` in `~/.bashrc` or `~/.zshrc`. After `| sh -s --`, `--admin` adds `~/.local/bin/kantel-admin` (the [operator's command](/self-hosting/admin-cli/), for self-hosting; once it's installed, updates keep it up to date unless you say `--no-admin`), `--dir DIR` installs the commands in another directory (or set `KANTEL_BIN_DIR`), `--version 0.4.0` installs that release, and `--require-attestation` stops the install unless one of those checked who built it. Each release also carries the same installer as `install-cli.sh`, which installs that release. It replaces a `kantel` installed by an older release, when it was a Node.js program. `gh attestation verify ~/.local/bin/kantel --repo lleverage-ai/kantel` checks that Kantel's release workflow built it.
 
 To download it yourself instead, take the file for your machine and `SHA256SUMS` from a release, check one against the other and put it on your `PATH`:
 
@@ -201,6 +201,8 @@ kantel attach sbx_g2yy5jhyqr "$cmd"     # its output so far, then more as it com
 kantel ps sbx_g2yy5jhyqr                # the sandbox's commands, newest first
 kantel kill sbx_g2yy5jhyqr "$cmd"
 ```
+
+`kantel ps --json` has the end of each command's output, with `outputCut` where there is more; `attach` prints it from the start.
 
 `attach` exits with the command's exit code once it ends. Kantel keeps the first 1 MiB of each of a command's streams, so send a chatty job's output to a file and copy the file out.
 

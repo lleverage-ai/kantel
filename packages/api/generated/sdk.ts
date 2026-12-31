@@ -425,11 +425,14 @@ export interface Command {
 	readonly stdout: string;
 	readonly stderr: string;
 	readonly truncated: boolean;
+	/** In a list: `stdout` or `stderr` here is only the end of what Kantel keeps (`outputBytes`). `readCommandOutput` reads the rest, and `getCommand` answers up to 1 MiB of each. */
+	readonly outputCut?: boolean;
 	/** Epoch milliseconds, UTC. */
 	readonly startedAt: number;
 	/** Epoch milliseconds, UTC. */
 	readonly endedAt?: number;
 	readonly durationMs?: number;
+	readonly createdBy?: CreatedBy;
 	/** In an isolate: the command failed because it ran something an isolate doesn't have. Upgrade the sandbox (`upgradeSandbox`) and run it again, or give the sandbox `autoUpgrade`. */
 	readonly needsMicrovm?: CommandNeedsMicrovm;
 	/** In an isolate: its runtime stopped the command for using too much CPU time (`cpu`), memory (`memory`) or wall time (`wall`). */
@@ -502,6 +505,7 @@ export interface CommandStatus {
 	/** Epoch milliseconds, UTC. */
 	readonly endedAt?: number;
 	readonly durationMs?: number;
+	readonly createdBy?: CreatedBy;
 	/** In an isolate: the command failed because it ran something an isolate doesn't have. Upgrade the sandbox (`upgradeSandbox`) and run it again, or give the sandbox `autoUpgrade`. */
 	readonly needsMicrovm?: CommandNeedsMicrovm;
 	/** In an isolate: its runtime stopped the command for using too much CPU time (`cpu`), memory (`memory`) or wall time (`wall`). */
@@ -695,8 +699,8 @@ export interface CreateSandboxBody {
 	readonly account?: string;
 	/** Default: a generated name, such as `brave-otter`. */
 	readonly name?: string;
-	/** `isolate`: a V8 isolate running just-bash, a bash written in TypeScript, over files kept in `/workspace`. Starts in milliseconds and costs almost nothing. It has curl, jq, grep, rg, sed, awk and the usual text tools, and `node` (JavaScript and TypeScript, no npm packages) and `python` (Pyodide: the standard library and numpy, no pip install) where its `capabilities` say so (`javascript`, `python`), but no git, package manager or other program of its own, no Docker, desktop, ports or SSH. It can be upgraded to a microVM in place. `microvm`: a Firecracker microVM with a full Linux, root, Docker and `/dev/kvm` inside, a desktop, a browser and SSH. */
-	readonly type?: SandboxType;
+	/** What to make: a `SandboxType`, or `auto`, a microVM where a host the sandbox may go on (its `host`, `pool` and `hostLabels`) runs them, else an isolate; the answer's `type` says which. A create of type `auto` that names something only a microVM has (`size`, `image`, `mounts`, `stickyDisks`, vCPUs or a disk) makes a microVM, or is refused as one. A Kantel from before `auto` refuses it (`invalid`) and makes nothing. Default: what `from` is a snapshot of, a microVM from a `template`, else an isolate. */
+	readonly type?: NewSandboxType;
 	/** A microVM's named size; a deployment may offer fewer. Isolates have none. Superseded by `resources` on create: a named size is still taken for now, alone or with a disk of its own (`resources` with only `diskGb`). */
 	readonly size?: SandboxSizeName;
 	/** What a new sandbox gets. A microVM restores a template snapshot on its host: by default the one its host keeps for its vCPU count, whatever its memory and disk, so a shape off the presets is as fast as a preset once that count's template is made. A host with shared templates turned off keeps one per preset, and a shape off the presets boots from scratch. */
@@ -1554,6 +1558,8 @@ export interface Host {
 	readonly cpuFingerprint?: string;
 	/** The microVM runtimes it restores snapshots with, one for each host image it has: Firecracker, guest kernel, image, sticky drives and balloon, such as `firecracker=v1.17.0;kernel=6.1.102+0123456789ab;image=host-images-20261103;sticky=4`. A snapshot's memory restores only onto a host with its runtime among these and the same CPU. Absent for a host without microVMs, or one from before it said. */
 	readonly runtimeFingerprints?: readonly string[];
+	/** Whether each VM the host starts has its Firecracker process run as a user of its own, seeing only that VM's files. `false`: the machine couldn't do that, so they run as the host agent's own user, and only the VM itself keeps a sandbox in. Absent for a host that runs no VMs, or one from before it said. */
+	readonly vmsConfined?: boolean;
 	readonly capacity: HostCapacity;
 	readonly allocated: HostAllocated;
 	readonly labels: {
@@ -1871,6 +1877,19 @@ export interface JoinOrganisationBody {
 	readonly code: string;
 }
 
+export interface ListCommandsQuery {
+	/** At most this many; default 50. */
+	readonly limit?: number;
+	/** A previous page's `nextCursor`. */
+	readonly cursor?: string;
+	/** Answer at most this many bytes of the end of each command's `stdout` and `stderr`: default 4096, at most 65536. 0 answers none. */
+	readonly outputBytes?: number;
+	/** Only commands started at or after this time. To follow a list, ask from its newest command's `startedAt`, with those last seen running in `also`. */
+	readonly since?: number;
+	/** With `since`: these commands too, whenever they started, after the others. Their IDs, separated by commas. */
+	readonly also?: string;
+}
+
 export interface ListEventsQuery {
 	/** The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`. */
 	readonly account?: string;
@@ -2032,6 +2051,9 @@ export interface MoveSandboxBody {
 	/** Answer once it runs on the new host (the default), or `false` as soon as the move has begun (`moving`). Either way a failed move leaves it where and as it was. */
 	readonly wait?: boolean;
 }
+
+/** What to make: a `SandboxType`, or `auto`, a microVM where a host the sandbox may go on (its `host`, `pool` and `hostLabels`) runs them, else an isolate; the answer's `type` says which. A create of type `auto` that names something only a microVM has (`size`, `image`, `mounts`, `stickyDisks`, vCPUs or a disk) makes a microVM, or is refused as one. A Kantel from before `auto` refuses it (`invalid`) and makes nothing. Default: what `from` is a snapshot of, a microVM from a `template`, else an isolate. */
+export type NewSandboxType = "isolate" | "microvm" | "auto";
 
 /** A personal access token (`kpt_…`). Its secret is never stored or shown after it is made. */
 export interface PersonalToken {
@@ -4101,7 +4123,7 @@ export interface KantelClient {
 	listSandboxes(query?: ListSandboxesQuery, options?: CallOptions): Promise<SandboxPage>;
 	/** Get the shapes a sandbox may be. What a new sandbox in the account may be, from the hosts it may use: an isolate's memory, a microVM's vCPUs and memory, the hosts' presets and what an hour costs. With `host`, from that host alone. A key needs `sandboxes:read`. `GET /sandbox-shapes` */
 	getSandboxShapes(query?: SandboxShapesQuery, options?: CallOptions): Promise<SandboxShapes>;
-	/** Create a sandbox. Makes a sandbox and starts it: an isolate unless `type` says `microvm`, from a snapshot when `from` names one. `resources` sets its vCPUs and memory, and a microVM's disk (`diskGb`), which may also go alone or beside `size` (`getSandboxShapes` says what may be asked); `size`, a named size, still works for now. Answers as soon as it is placed (`starting`), or once it runs with `wait`. A full deployment is `exhausted`; no host able to run the type is `unavailable`. `mounts` (experimental) are for microVMs only: an isolate's are refused (`not_supported`), because an isolate is a shell over files the host keeps, with no file system of its own to mount a drive or a bucket into. A mount whose bundle or bucket source isn't the account's is `not_found`; with the deployment's `KANTEL_MOUNTS` switch off, any `mounts` are `not_supported`. A key needs `sandboxes:write`. Idempotent with `options.idempotencyKey`. `POST /sandboxes` */
+	/** Create a sandbox. Makes a sandbox and starts it: an isolate unless `type` says `microvm`, or `auto` for a microVM where a host offers one; from a snapshot when `from` names one. `resources` sets its vCPUs and memory, and a microVM's disk (`diskGb`), which may also go alone or beside `size` (`getSandboxShapes` says what may be asked); `size`, a named size, still works for now. Answers as soon as it is placed (`starting`), or once it runs with `wait`. A full deployment is `exhausted`; no host able to run the type is `unavailable`. `mounts` (experimental) are for microVMs only: an isolate's are refused (`not_supported`), because an isolate is a shell over files the host keeps, with no file system of its own to mount a drive or a bucket into. A mount whose bundle or bucket source isn't the account's is `not_found`; with the deployment's `KANTEL_MOUNTS` switch off, any `mounts` are `not_supported`. A key needs `sandboxes:write`. Idempotent with `options.idempotencyKey`. `POST /sandboxes` */
 	createSandbox(body?: CreateSandboxBody, options?: CallOptions): Promise<Sandbox>;
 	/** Get a sandbox. A key needs `sandboxes:read`. `GET /sandboxes/{sandboxId}` */
 	getSandbox(sandboxId: string, options?: CallOptions): Promise<Sandbox>;
@@ -4139,8 +4161,8 @@ export interface KantelClient {
 	): Promise<SandboxProcessList>;
 	/** Run a command. Runs a command line in a running sandbox and answers when it ends, with its exit code and output, or at `timeoutMs` (`timed_out`, the command killed). `detached` answers at once and lets it run with no limit unless `timeoutMs` gives one. A call to a sandbox that is starting waits for it to run, up to 60 seconds, apart from `timeoutMs`. A stopped, paused or failed sandbox is `conflict`, with a `SandboxNotRunning` in `details`: resume it first. A key needs `exec`. Idempotent with `options.idempotencyKey`. `POST /sandboxes/{sandboxId}/commands` */
 	runCommand(sandboxId: string, body: RunCommandBody, options?: CallOptions): Promise<Command>;
-	/** List a sandbox's commands. Its commands, newest first, also while it is stopped. A key needs `exec`. `GET /sandboxes/{sandboxId}/commands` */
-	listCommands(sandboxId: string, query?: ComputePageQuery, options?: CallOptions): Promise<CommandPage>;
+	/** List a sandbox's commands. Its commands, newest first, also while it is stopped, each with the end of its output (`outputBytes`): one with more says so (`outputCut`). A page is about 4 MiB at most, so it may hold fewer than `limit`; `nextCursor` goes on. A key needs `exec`. `GET /sandboxes/{sandboxId}/commands` */
+	listCommands(sandboxId: string, query?: ListCommandsQuery, options?: CallOptions): Promise<CommandPage>;
 	/** Get a command. Its state, and once it has ended its exit code and output. While it runs, its output so far, where its sandbox reports it (a microVM on a current kantel-host), detached or not. A key needs `exec`. `GET /sandboxes/{sandboxId}/commands/{commandId}` */
 	getCommand(sandboxId: string, commandId: string, options?: CallOptions): Promise<Command>;
 	/** Read a command's output. Any part of a command's stdout or stderr, up to 1 MiB a read, by `offset` and `length`, while it runs and after it ends. A microVM keeps 64 MiB of each stream on its own disk until it is deleted, through stops and its machine failing; read it while the sandbox runs, as files are (a stopped one is `conflict`, with a `SandboxNotRunning`, unless the command exited and its own `stdout` and `stderr` hold all of it, as UTF-8). Elsewhere it reads what the command holds: its first 1 MiB. A key needs `exec`. `GET /sandboxes/{sandboxId}/commands/{commandId}/output` */

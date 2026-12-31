@@ -16,6 +16,8 @@ import type {
 	BillingSummary,
 	BucketSource,
 	Bundle,
+	CommandOutputSource,
+	CommandStream,
 	ComputeAccount,
 	ComputeSource,
 	ComputeViewer,
@@ -1400,9 +1402,10 @@ export const TELEMETRY: TelemetrySettings = {
 	lastExport: { at: FIXTURE_NOW - 30_000, ok: true },
 };
 
-/** A host's disk as it measured it 3 minutes before `FIXTURE_NOW`: its parts in GB, the rest of 6% of it other. */
+/** A host's disk as it measured it 3 minutes before `FIXTURE_NOW`: what is used of it and its parts in GB, the rest other. */
 function sampleDiskUsage(
 	totalGb: number,
+	usedGb: number,
 	parts: {
 		readonly saved: number;
 		readonly automatic: number;
@@ -1413,18 +1416,17 @@ function sampleDiskUsage(
 	},
 ): HostDisk {
 	const gb = (value: number) => Math.round(value * 1024 ** 3);
-	const other = gb(totalGb * 0.06);
 	const known = gb(parts.saved + parts.automatic + parts.sandboxes + parts.images + parts.templates + parts.bundles);
 	return {
 		totalBytes: gb(totalGb),
-		usedBytes: known + other,
+		usedBytes: gb(usedGb),
 		savedSnapshots: gb(parts.saved),
 		automaticSnapshots: gb(parts.automatic),
 		sandboxes: gb(parts.sandboxes),
 		images: gb(parts.images),
 		templates: gb(parts.templates),
 		bundles: gb(parts.bundles),
-		other,
+		other: gb(usedGb) - known,
 		measuredAt: FIXTURE_NOW - 3 * MINUTE,
 	};
 }
@@ -1447,10 +1449,10 @@ export const HOSTS: readonly Host[] = [
 		labels: { site: "fsn1", tier: "microvm" },
 		lastSeenAt: FIXTURE_NOW - 3_000,
 		joinedAt: FIXTURE_NOW - 30 * DAY,
-		disk: sampleDiskUsage(3_840, {
-			saved: 182,
-			automatic: 611,
-			sandboxes: 1_204,
+		disk: sampleDiskUsage(3_840, 1_210, {
+			saved: 82,
+			automatic: 231,
+			sandboxes: 524,
 			images: 38,
 			templates: 96,
 			bundles: 9,
@@ -1482,16 +1484,16 @@ export const HOSTS: readonly Host[] = [
 		vcpus: 64,
 		memoryGb: 256,
 		diskGb: 3_840,
-		used: { vcpus: 12, memoryGb: 40, diskGb: 2_960 },
+		used: { vcpus: 12, memoryGb: 40, diskGb: 3_570 },
 		sandboxes: { isolates: 4, microvms: 3 },
 		kvm: true,
 		nestedVirtualisation: true,
 		labels: { site: "fsn1", tier: "microvm" },
 		lastSeenAt: FIXTURE_NOW - 5_000,
 		joinedAt: FIXTURE_NOW - 30 * DAY,
-		disk: sampleDiskUsage(3_840, {
+		disk: sampleDiskUsage(3_840, 3_570, {
 			saved: 1_310,
-			automatic: 1_906,
+			automatic: 1_604,
 			sandboxes: 288,
 			images: 38,
 			templates: 96,
@@ -1517,7 +1519,14 @@ export const HOSTS: readonly Host[] = [
 		labels: { owner: "tom", site: "home" },
 		lastSeenAt: FIXTURE_NOW - 2_000,
 		joinedAt: FIXTURE_NOW - 6 * DAY,
-		disk: sampleDiskUsage(1_000, { saved: 41, automatic: 66, sandboxes: 187, images: 21, templates: 24, bundles: 2 }),
+		disk: sampleDiskUsage(1_000, 310, {
+			saved: 41,
+			automatic: 66,
+			sandboxes: 96,
+			images: 21,
+			templates: 24,
+			bundles: 2,
+		}),
 		savedSnapshotLimitBytes: 50 * 1024 ** 3,
 		poolId: "pool_default",
 	},
@@ -1841,58 +1850,148 @@ export const INVITES: readonly OrganisationInvite[] = [
 	{ id: "inv_1", email: "sam@example.com", role: "member", sentAt: FIXTURE_NOW - 5 * HOUR },
 ];
 
-export const COMMANDS: readonly SandboxCommand[] = [
+const numbered = (count: number, line: (at: number) => string): string =>
+	`${Array.from({ length: count }, (_, at) => line(at + 1)).join("\n")}\n`;
+
+/** A sample command, with all it printed, as Kantel keeps it. */
+type SampleCommand = Omit<SandboxCommand, "outputCut">;
+
+/** What a sample's list has of its output: as much of its end as the gateway answers. */
+export const LISTED_OUTPUT = 4096;
+const listed = (command: SampleCommand): SandboxCommand => ({
+	...command,
+	stdout: command.stdout.slice(-LISTED_OUTPUT),
+	stderr: command.stderr.slice(-LISTED_OUTPUT),
+	outputCut: command.stdout.length > LISTED_OUTPUT || command.stderr.length > LISTED_OUTPUT,
+});
+
+const SAMPLE_COMMANDS: readonly SampleCommand[] = [
+	{
+		id: "cmd_6",
+		command: "npm run dev",
+		startedAt: FIXTURE_NOW - 2 * MINUTE,
+		state: "running",
+		by: "Tom Davies",
+		stdout: "> app@1.4.0 dev\n> vite --host\n\n  VITE v7.2.1  ready in 412 ms\n\n  Local:   http://localhost:3000/\n",
+		stderr: "",
+	},
 	{
 		id: "cmd_5",
 		command: "npm test",
 		startedAt: FIXTURE_NOW - 3 * MINUTE,
 		durationMs: 41_200,
+		state: "exited",
 		exitCode: 0,
 		by: "GitHub Actions",
+		stdout:
+			"> app@1.4.0 test\n> vitest run\n\n Test Files  38 passed (38)\n      Tests  412 passed (412)\n   Duration  39.84s\n",
+		stderr: "",
 	},
 	{
 		id: "cmd_4b",
 		command: "pnpm build",
 		startedAt: FIXTURE_NOW - 9 * MINUTE,
 		durationMs: 18_300,
+		state: "exited",
 		exitCode: 1,
 		by: "Claude Code on Tom's laptop",
-		output:
-			"> tsc -p tsconfig.build.json\nsrc/routes/sandboxes.ts(212,7): error TS2322: Type 'string | undefined' is not assignable to type 'string'.\nFound 1 error in src/routes/sandboxes.ts:212\n ELIFECYCLE  Command failed with exit code 1.",
+		stdout:
+			"> tsc -p tsconfig.build.json\nsrc/routes/sandboxes.ts(212,7): error TS2322: Type 'string | undefined' is not assignable to type 'string'.\nFound 1 error in src/routes/sandboxes.ts:212\n",
+		stderr: " ELIFECYCLE  Command failed with exit code 1.\n",
+	},
+	{
+		id: "cmd_4a",
+		command: "cp .env.example .env",
+		startedAt: FIXTURE_NOW - 16 * MINUTE,
+		durationMs: 40,
+		state: "exited",
+		exitCode: 0,
+		by: "Tom Davies",
+		stdout: "",
+		stderr: "",
 	},
 	{
 		id: "cmd_4",
-		command: "docker compose up -d db",
+		command: "docker compose logs -f db",
 		startedAt: FIXTURE_NOW - 18 * MINUTE,
-		durationMs: 6_100,
-		exitCode: 0,
+		durationMs: 66_100,
+		state: "killed",
+		exitCode: 137,
 		by: "Tom Davies",
+		stdout: "db-1  | database system is ready to accept connections\n",
+		stderr: "",
 	},
 	{
 		id: "cmd_3",
-		command: "npm ci",
+		command: "npm ci --loglevel verbose",
 		startedAt: FIXTURE_NOW - 19 * MINUTE,
 		durationMs: 22_870,
+		state: "exited",
 		exitCode: 0,
 		by: "Tom Davies",
+		stdout: `${numbered(2_400, (at) => `npm http fetch GET 200 https://registry.npmjs.org/package-${at} ${20 + (at % 90)}ms (cache miss)`)}\nadded 2400 packages in 22s\n`,
+		stderr: "",
 	},
 	{
 		id: "cmd_2",
 		command: "git clone https://github.com/lleverage-ai/kantel app",
 		startedAt: FIXTURE_NOW - 21 * MINUTE,
 		durationMs: 3_400,
+		state: "exited",
 		exitCode: 0,
 		by: "Claude Code on Tom's laptop",
+		stdout: "",
+		stderr: "Cloning into 'app'...\n",
 	},
+	// From before Kantel kept who ran a command.
 	{
 		id: "cmd_1",
 		command: "node --version",
 		startedAt: FIXTURE_NOW - 22 * MINUTE,
 		durationMs: 90,
+		state: "exited",
 		exitCode: 0,
-		by: "Claude Code on Tom's laptop",
+		by: "",
+		stdout: "v24.16.0\n",
+		stderr: "",
 	},
 ];
+
+export const COMMANDS: readonly SandboxCommand[] = SAMPLE_COMMANDS.map(listed);
+
+/**
+ * The sample commands' output, read and followed as the API has it: a running one prints a line every second, after the
+ * `printed` it had before.
+ */
+export function sampleCommandOutput(printed = 0): CommandOutputSource {
+	const openedAt = Date.now();
+	const textOf = (commandId: string, stream: CommandStream): string => {
+		const command = SAMPLE_COMMANDS.find(({ id }) => id === commandId);
+		if (command === undefined) throw new Error("No such command");
+		if (command.state !== "running" || stream === "stderr") return command[stream];
+		const lines = printed + Math.floor((Date.now() - openedAt) / 1000);
+		return `${command.stdout}${lines === 0 ? "" : numbered(lines, (at) => `GET /api/sandboxes 200 in ${10 + ((at * 7) % 40)}ms`)}`;
+	};
+	const part = (commandId: string, stream: CommandStream, offset: number, length: number) => {
+		const bytes = new TextEncoder().encode(textOf(commandId, stream));
+		const from = Math.min(offset, bytes.length);
+		return { bytes: bytes.slice(from, from + length), offset: from, size: bytes.length, truncated: false };
+	};
+	return {
+		read: async (_id, commandId, stream, { offset, length }) => part(commandId, stream, offset, length),
+		follow: async (_id, commandId, from, signal) => {
+			await new Promise<void>((resolve) => {
+				const timer = setTimeout(resolve, 1000);
+				signal.addEventListener("abort", () => {
+					clearTimeout(timer);
+					resolve();
+				});
+			});
+			const stdout = part(commandId, "stdout", from.stdout, 1024 * 1024);
+			return { end: { state: "running" }, ...(stdout.bytes.length === 0 ? {} : { stdout }) };
+		},
+	};
+}
 
 /** The ports the sample sandboxes have given a URL. */
 export const PORTS: Readonly<Record<string, readonly SandboxPort[]>> = {
@@ -2620,11 +2719,13 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 				),
 			create: (input: CreateSandboxInput) =>
 				gate(async () => {
+					// The sample's hosts run microVMs, so that is what Kantel would pick.
+					const kind = input.kind === "auto" ? "microvm" : input.kind;
 					// In a pool, on one of its hosts that is up and runs the type; refused as Kantel refuses it, naming the pool.
-					const pooled = input.poolId === undefined ? undefined : poolHosts(input.poolId, input.kind);
+					const pooled = input.poolId === undefined ? undefined : poolHosts(input.poolId, kind);
 					if (input.poolId !== undefined && pooled?.length === 0) {
 						const name = pools.get(input.poolId)?.name ?? input.poolId;
-						throw Object.assign(new Error(`No host in pool ${name} can run ${article(input.kind)} sandbox now`), {
+						throw Object.assign(new Error(`No host in pool ${name} can run ${article(kind)} sandbox now`), {
 							code: "unavailable",
 						});
 					}
@@ -2640,13 +2741,13 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 						name,
 						hostname: `${name}.${slugOf(input.accountId)}.kantel.example.com`,
 						accountId: input.accountId,
-						kind: input.kind,
+						kind,
 						size:
 							shape === undefined
 								? "medium"
 								: ((presetOf(DEFAULT_SANDBOX_SHAPES, shape)?.name ?? "medium") as SandboxSize),
 						...(shape === undefined
-							? input.kind === "isolate"
+							? kind === "isolate"
 								? {}
 								: { resources: sampleResources("medium") }
 							: {
@@ -2655,7 +2756,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 										memoryGb: shape.memoryMb / 1024,
 										// The disk chosen, else as a host gives it: a preset's own, else the smallest preset's with
 										// at least its memory.
-										diskGb: input.kind === "isolate" ? 0 : (input.shape?.diskGb ?? sampleDisk(shape.memoryMb)),
+										diskGb: kind === "isolate" ? 0 : (input.shape?.diskGb ?? sampleDisk(shape.memoryMb)),
 									},
 								}),
 						state: "starting",
@@ -2670,7 +2771,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 						usage: flat(),
 						...(hosting === "hosted" ? { costCents: 0 } : {}),
 						// The host asked for, else where the sample's placement puts each type.
-						...((hostId ?? (input.kind === "isolate" ? "hst_home" : "hst_hetzner_1")) === "hst_home"
+						...((hostId ?? (kind === "isolate" ? "hst_home" : "hst_hetzner_1")) === "hst_home"
 							? { hostId: "hst_home", hostName: "home-server" }
 							: hostId === undefined || hostId === "hst_hetzner_1"
 								? { hostId: "hst_hetzner_1", hostName: "hetzner-fsn1-01" }
@@ -2857,17 +2958,22 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 						...shown,
 					};
 				}),
-			history: (id) =>
+			history: (id, newer) =>
 				gate(() => {
 					const box = find(sandboxes, id, "sandbox");
 					// Commands ran only in a sandbox that has been up: one starting for the first time has none yet.
-					return {
-						items:
-							box.state === "starting" && box.snapshot === undefined
-								? []
-								: COMMANDS.map((command) => moved(command, ["startedAt"])),
-					};
+					if (box.state === "starting" && box.snapshot === undefined) return { items: [] };
+					const items = COMMANDS.map((command) => moved(command, ["startedAt"]))
+						// A stop ends what ran.
+						.map((command) =>
+							command.state === "running" && box.state !== "running"
+								? { ...command, state: "killed" as const, durationMs: MINUTE }
+								: command,
+						)
+						.filter(({ id, startedAt }) => newer === undefined || startedAt >= newer.since || newer.also.includes(id));
+					return { items };
 				}),
+			commandOutput: sampleCommandOutput(),
 			get: (id) => gate(() => find(sandboxes, id, "sandbox")),
 			environments: {
 				list: (sandboxId) => gate(() => sandboxEnvironmentsOf(sandboxId)),

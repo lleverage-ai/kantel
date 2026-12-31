@@ -218,3 +218,16 @@ describe("one change of default at a time", () => {
 		expect(await gate.run(async () => {})).toBe(true);
 	});
 });
+
+describe("the sample hosts", () => {
+	it("say the same of a disk in the table, the chart and the breakdown", () => {
+		const measured = HOSTS.flatMap(({ used, diskGb, disk }) => (disk === undefined ? [] : [{ used, diskGb, disk }]));
+		expect(measured.length).toBeGreaterThan(0);
+		for (const { used, diskGb, disk } of measured) {
+			const { totalBytes, usedBytes, measuredAt: _, ...parts } = disk;
+			expect([usedBytes, totalBytes]).toEqual([used.diskGb * 1024 ** 3, diskGb * 1024 ** 3]);
+			expect(Object.values(parts).reduce((sum, bytes) => sum + bytes, 0)).toBe(usedBytes);
+			expect(parts.other).toBeGreaterThan(0);
+		}
+	});
+});

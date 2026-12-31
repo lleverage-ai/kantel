@@ -94,8 +94,10 @@ export interface StickyDisks {
 	): Promise<{ readonly poolId: string; readonly disk: string } | undefined>;
 	stickyPoolRefusal(disk: string, diskPool: string, sandboxPool: string | undefined): Promise<KantelError>;
 	bindStickyDisks(attached: readonly computeSchema.SandboxStickyDisk[], poolId: string): Promise<void>;
+	/** `POST /sandboxes/{id}/sticky-disks/{ref}/commit`: the sandbox's copy made the disk's next version. */
+	commitStickyDisk(principal: Principal, sandboxId: string, ref: string): Promise<computeSchema.StickyDiskVersion>;
 	/** Forgets an account's disks, as it is deleted. */
-	forgetStickyDisks(accountId: string): Promise<void>;
+	forgetStickyDisks(accountId: string): Promise<ReadonlySet<string>>;
 	sweepStickyDisks(): Promise<void>;
 }
 
@@ -265,20 +267,30 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 	 * commit finishing meanwhile, leaves nothing behind.
 	 */
 	async function deleteStickyDiskNow(diskId: string): Promise<void> {
+		await forgetStickyDisk(diskId);
+		await backend.deleteStickyDisk?.(diskId).catch(() => undefined);
+	}
+	/** Its tombstone, and its catalogue versions gone: all of a delete but its versions on the hosts. */
+	async function forgetStickyDisk(diskId: string): Promise<void> {
 		if ((await store.stickyDiskWrites.tombstone(diskId, now())) === undefined) return;
 		for (const version of await store.stickyDiskVersions.list({ diskId })) {
 			await store.stickyDiskVersions.delete(version.id);
 		}
 		await diskHolders.forget("sticky", diskId);
-		await backend.deleteStickyDisk?.(diskId).catch(() => undefined);
 	}
 	/**
 	 * Deletes an account's sticky disks, as a delete does: their sandboxes go with the account, and their tombstones
 	 * outlive it (the fence lets them be written in a closed account), so the sweep still deletes their versions from
-	 * hosts that were away. A disk made since is refused by the fence.
+	 * hosts that were away. A disk made since is refused by the fence. Asked again of disks deleted before, it answers
+	 * the hosts that may hold a version of any still.
 	 */
-	async function forgetStickyDisks(accountId: string): Promise<void> {
-		for (const disk of await store.stickyDisks.list({ accountId })) await deleteStickyDiskNow(disk.id);
+	async function forgetStickyDisks(accountId: string): Promise<ReadonlySet<string>> {
+		const left = new Set<string>();
+		for (const disk of await store.stickyDisks.list({ accountId })) {
+			await forgetStickyDisk(disk.id);
+			for (const hostId of (await backend.deleteStickyDisk?.(disk.id)) ?? []) left.add(hostId);
+		}
+		return left;
 	}
 
 	/** When the sweep last went over sticky disks. */
@@ -489,6 +501,59 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 		throw await stickyPoolRefusal(name, other.poolId, poolId);
 	}
 
+	/** Commits a sandbox's copy of a sticky disk (`ref`, its ID or name) as the disk's next version. */
+	async function commitStickyDisk(
+		principal: Principal,
+		sandboxId: string,
+		ref: string,
+	): Promise<computeSchema.StickyDiskVersion> {
+		requireSticky();
+		const { sandbox } = await sandboxFor(principal, sandboxId, "snapshots:write");
+		const attached = sandbox.stickyDisks?.find((disk) => disk.diskId === ref || disk.name === ref);
+		if (attached === undefined) throw new KantelError("not_found", "The sandbox has no such sticky disk");
+		if (attached.state !== "mounted") throw new KantelError("conflict", "Its sticky disk isn't mounted");
+		const disk = await store.stickyDisks.get(attached.diskId);
+		if (disk === undefined || disk.deletedAt !== undefined || disk.accountId !== sandbox.accountId) {
+			throw new KantelError("not_found", "The sticky disk was deleted");
+		}
+		const running = await requireRunning(principal, sandbox);
+		// Its versions are made in its pool only: one attached before disks had pools gets the sandbox's now (its host's,
+		// for a sandbox from before pools), and one in another pool is refused.
+		const inPool =
+			running.poolId ?? (running.hostId === undefined ? undefined : (await store.hosts.get(running.hostId))?.poolId);
+		if (inPool !== undefined) await bindStickyDisks([attached], inPool);
+		const id = randomId("sdv");
+		const committed = await backend.commitStickyDisk?.(sandbox.id, disk.id, id);
+		if (committed === undefined) throw new KantelError("not_supported", STICKY_DISKS_OFF);
+		const version: StoredStickyDiskVersion = {
+			id,
+			diskId: disk.id,
+			accountId: disk.accountId,
+			...(attached.version === undefined ? {} : { parent: attached.version }),
+			hostId: committed.hostId,
+			sandboxId: sandbox.id,
+			sizeBytes: committed.sizeBytes,
+			allocatedBytes: committed.allocatedBytes,
+			...(committed.mapDigest === undefined ? {} : { mapDigest: committed.mapDigest }),
+			seq: 0,
+			createdAt: now(),
+		};
+		// The version and the disk's head, with the next place in its order, in one write that needs the disk live: two
+		// commits from one version are both kept, and the later one wins. Deleted while it was made (an account's
+		// teardown too): its version goes from its host again rather than outliving its disk, and the catalogue never
+		// records it.
+		const recorded = await store.stickyDiskWrites.commit(version, now());
+		if (recorded === undefined) {
+			await backend.deleteStickyDisk?.(disk.id).catch(() => undefined);
+			throw new KantelError("not_found", "The sticky disk was deleted");
+		}
+		// Its host holds it from now; its reports keep that so (`recordHoldings`).
+		await diskHolders.recordCommit("sticky", disk.id, recorded.id, recorded.hostId);
+		// The hosts that use the disk fetch it now, not when their next sandbox asks.
+		keepGoing(prefetchStickyHead(disk.id, recorded.id));
+		return stickyVersionView(recorded);
+	}
+
 	const handlers: StickyDiskHandlers = {
 		listStickyDisks: async (principal, { query }) => {
 			requireSticky();
@@ -553,55 +618,8 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 			return undefined;
 		},
 
-		commitStickyDisk: async (principal, { params }) => {
-			requireSticky();
-			const { sandbox } = await sandboxFor(principal, params.sandboxId, "snapshots:write");
-			const attached = sandbox.stickyDisks?.find(
-				(disk) => disk.diskId === params.stickyDiskId || disk.name === params.stickyDiskId,
-			);
-			if (attached === undefined) throw new KantelError("not_found", "The sandbox has no such sticky disk");
-			if (attached.state !== "mounted") throw new KantelError("conflict", "Its sticky disk isn't mounted");
-			const disk = await store.stickyDisks.get(attached.diskId);
-			if (disk === undefined || disk.deletedAt !== undefined || disk.accountId !== sandbox.accountId) {
-				throw new KantelError("not_found", "The sticky disk was deleted");
-			}
-			const running = await requireRunning(principal, sandbox);
-			// Its versions are made in its pool only: one attached before disks had pools gets the sandbox's now (its host's,
-			// for a sandbox from before pools), and one in another pool is refused.
-			const inPool =
-				running.poolId ?? (running.hostId === undefined ? undefined : (await store.hosts.get(running.hostId))?.poolId);
-			if (inPool !== undefined) await bindStickyDisks([attached], inPool);
-			const id = randomId("sdv");
-			const committed = await backend.commitStickyDisk?.(sandbox.id, disk.id, id);
-			if (committed === undefined) throw new KantelError("not_supported", STICKY_DISKS_OFF);
-			const version: StoredStickyDiskVersion = {
-				id,
-				diskId: disk.id,
-				accountId: disk.accountId,
-				...(attached.version === undefined ? {} : { parent: attached.version }),
-				hostId: committed.hostId,
-				sandboxId: sandbox.id,
-				sizeBytes: committed.sizeBytes,
-				allocatedBytes: committed.allocatedBytes,
-				...(committed.mapDigest === undefined ? {} : { mapDigest: committed.mapDigest }),
-				seq: 0,
-				createdAt: now(),
-			};
-			// The version and the disk's head, with the next place in its order, in one write that needs the disk live: two
-			// commits from one version are both kept, and the later one wins. Deleted while it was made (an account's
-			// teardown too): its version goes from its host again rather than outliving its disk, and the catalogue never
-			// records it.
-			const recorded = await store.stickyDiskWrites.commit(version, now());
-			if (recorded === undefined) {
-				await backend.deleteStickyDisk?.(disk.id).catch(() => undefined);
-				throw new KantelError("not_found", "The sticky disk was deleted");
-			}
-			// Its host holds it from now; its reports keep that so (`recordHoldings`).
-			await diskHolders.recordCommit("sticky", disk.id, recorded.id, recorded.hostId);
-			// The hosts that use the disk fetch it now, not when their next sandbox asks.
-			keepGoing(prefetchStickyHead(disk.id, recorded.id));
-			return stickyVersionView(recorded);
-		},
+		commitStickyDisk: async (principal, { params }) =>
+			commitStickyDisk(principal, params.sandboxId, params.stickyDiskId),
 
 		fetchHostStickyDisk: async (principal, { params, body }) => {
 			const host = await hostFor(principal, params.hostId);
@@ -624,6 +642,7 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 
 	return {
 		handlers,
+		commitStickyDisk,
 		requireSticky,
 		stickyDisksFor,
 		stickySpecOf,

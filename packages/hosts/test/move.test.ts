@@ -693,6 +693,56 @@ describe("moving a stopped sandbox to another host", () => {
 		expect(methodsOf(b, sandbox.id).filter((method) => method === "sandbox.import")).toHaveLength(1);
 	});
 
+	for (const gone of ["revoked", "away for good"] as const) {
+		it(`settles a move that switched from what is stored once its new host is ${gone}, so it can be deleted`, async () => {
+			const clock = { at: Date.now() };
+			const { root, api, service, join } = await setup({ now: () => clock.at });
+			const a = await join();
+			const b = await join();
+			const sandbox = await stoppedOn(root, a, "disk");
+			await unpinned(api, sandbox.id);
+			const before = await api.store.sandboxes.get(sandbox.id);
+			await root.moveSandbox(sandbox.id, {});
+			const operationId = String(b.calls.find((call) => call.method === "sandbox.import")?.params.version);
+			// As its gateway left it, gone once the move switched and before it was published.
+			await api.store.sandboxes.update(sandbox.id, (current) => ({
+				...current,
+				state: "starting",
+				hostId: a.hostId,
+				lifecycle: (before?.lifecycle ?? 0) + 1,
+				moved: undefined,
+				moving: {
+					operationId,
+					at: clock.at,
+					heartbeatAt: clock.at,
+					phase: "starting",
+					from: "stopped",
+					to: b.hostId,
+					before: {},
+				},
+			}));
+			b.connection.closed(1006, "gone");
+			await vi.waitFor(() => expect(service.hub.connected(b.hostId)).toBe(false));
+			if (gone === "revoked") await root.revokeHost(b.hostId);
+			clock.at += 3 * 60_000;
+			await api.service.sweep();
+			await api.service.idle();
+			const settled = await api.store.sandboxes.get(sandbox.id);
+			expect(settled?.moving).toBeUndefined();
+			// Where its placement says it is: never said to run on a host that will not be back.
+			expect(settled).toMatchObject({ hostId: b.hostId, state: gone === "revoked" ? "error" : "running" });
+			const deleted = await root.deleteSandbox(sandbox.id).then(
+				() => "deleted",
+				(error: KantelApiError) => error.code,
+			);
+			// A host that may yet be back is owed the delete; a revoked one's is written off.
+			expect(deleted).toBe(gone === "revoked" ? "deleted" : "unavailable");
+			expect(await api.store.sandboxes.get(sandbox.id)).toMatchObject(
+				gone === "revoked" ? { state: "deleted" } : { state: "error", deleteOwed: {} },
+			);
+		});
+	}
+
 	it("refuses a delete while the target of a move under way can't drop its copy, keeping the move", async () => {
 		const { root, api, service, store, join } = await setup();
 		const a = await join();

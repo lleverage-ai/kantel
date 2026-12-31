@@ -19,6 +19,7 @@
 import type { computeSchema } from "@kantel/api";
 import { type SqlDriver, type SqlRow, type SqlValue, sqlNumber } from "@kantel/sql";
 import { isIndexStatement, migratePostgresIndexes } from "@kantel/sql/postgres-indexes";
+import { type CommandHead, type CommandStream, type ListedCommand, outputEnd } from "./command-output.ts";
 import type { StoredGithubRunnerJob } from "./github-runners.ts";
 import {
 	ACTIVE_SANDBOX_STATES,
@@ -69,6 +70,7 @@ import {
 	stickyDiskNameId,
 	stickyRunNoted,
 	type TemplateWrites,
+	takesPlace,
 	UNDELETED_SANDBOX_STATES,
 	UniqueViolation,
 } from "./store.ts";
@@ -98,6 +100,8 @@ function chunksOf<T>(items: readonly T[], size = SQL_IN_CHUNK): T[][] {
 
 /** Writes an `update` retries after losing to another writer, before it gives up. */
 const UPDATE_ATTEMPTS = 50;
+/** The bytes that go on a UTF-8 character rather than start one, for Postgres. */
+const UTF8_CONTINUATION = `'\\x${Array.from({ length: 64 }, (_, at) => (0x80 + at).toString(16)).join("")}'::bytea`;
 /** The advisory lock a Postgres migration takes, so two gateways starting at once don't race to create the table. */
 const MIGRATE_LOCK = "SELECT pg_advisory_xact_lock(7316102020)";
 /** The record whose version every write of `OwnerWrites` moves on, on Postgres: one for the whole deployment. */
@@ -820,7 +824,12 @@ const globLiteral = (text: string) => text.replace(/[*?[\]]/g, (char) => `[${cha
  */
 function sqlEventWrites(driver: SqlDriver): EventWrites {
 	const postgres = driver.dialect === "postgres";
-	const upsert = upsertSql(driver.dialect);
+	const seq = postgres
+		? "nextval('compute_api_records_seq')"
+		: "(SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = ?)";
+	// Stored again (`emit`'s `eventId`), an event stays as it first was, so its time and its place in the list agree.
+	const insert = `INSERT INTO compute_api_records (kind, id, seq, version, data)
+		VALUES (?, ?, ${seq}, 1, ?) ON CONFLICT (kind, id) DO NOTHING`;
 	const outboxWhereExistsSqlite = `INSERT INTO compute_api_records (kind, id, seq, version, data)
 		SELECT ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = ?), 1, ?
 		WHERE EXISTS (
@@ -833,7 +842,7 @@ function sqlEventWrites(driver: SqlDriver): EventWrites {
 		ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1`;
 	const outboxWhereExistsReturningSqlite = `${outboxWhereExistsSqlite} RETURNING id`;
 	// Postgres runs a `WITH`'s data-modifying statements to completion and returns the matching webhooks in one round trip.
-	const bothPg = `WITH event AS (${upsert}),
+	const bothPg = `WITH event AS (${insert}),
 		wanted AS (
 			SELECT data FROM compute_api_records
 			WHERE kind = 'webhooks'
@@ -876,14 +885,14 @@ function sqlEventWrites(driver: SqlDriver): EventWrites {
 			];
 			if (driver.batchQuery !== undefined) {
 				const [, outboxRows] = await driver.batchQuery([
-					{ sql: upsert, params: eventParams },
+					{ sql: insert, params: eventParams },
 					{ sql: outboxWhereExistsReturningSqlite, params: outboxParams },
 				]);
 				// No outbox row written means no enabled webhook wanted the event: skip the second lookup in `emit`.
 				return outboxRows === undefined || outboxRows.length === 0 ? [] : undefined;
 			}
 			await driver.batch([
-				{ sql: upsert, params: eventParams },
+				{ sql: insert, params: eventParams },
 				{ sql: outboxWhereExistsSqlite, params: outboxParams },
 			]);
 			return undefined;
@@ -1546,15 +1555,54 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			WHERE kind = 'sandboxes'
 				AND json_extract(data, '$.state') IN ('starting', 'stopping', 'error', 'deleting', 'running')
 			ORDER BY seq`;
-	const commandIdsSql = postgres
-		? `SELECT id FROM compute_api_records
-			WHERE kind = 'commands' AND (compute_api_jsonb(data) ->> 'sandboxId') = ?
-			ORDER BY (compute_api_jsonb(data) ->> 'startedAt')::double precision DESC, seq ASC
-			LIMIT ? OFFSET ?`
-		: `SELECT id FROM compute_api_records
-			WHERE kind = 'commands' AND json_extract(data, '$.sandboxId') = ?
-			ORDER BY json_extract(data, '$.startedAt') DESC, seq ASC
-			LIMIT ? OFFSET ?`;
+	const commandStarted = postgres
+		? "(compute_api_jsonb(data) ->> 'startedAt')::double precision"
+		: "json_extract(data, '$.startedAt')";
+	const commandBySandbox = postgres
+		? "(compute_api_jsonb(data) ->> 'sandboxId') = ?"
+		: "json_extract(data, '$.sandboxId') = ?";
+	const pendingKillsSql = `SELECT id FROM compute_api_records
+		WHERE kind = 'commands' AND ${commandBySandbox} AND ${
+			postgres
+				? "(compute_api_jsonb(data) ->> 'state') = 'killed' AND (compute_api_jsonb(data) ->> 'killPending') = 'true'"
+				: "json_extract(data, '$.state') = 'killed' AND json_extract(data, '$.killPending') = 1"
+		} ORDER BY seq`;
+	/**
+	 * Commands by ID, newest first, with the last `outputBytes` of each stream (`ListedCommand`), up to the one that takes
+	 * their JSON to the bytes asked for (its last parameter). Both count from the end in bytes: SQLite's `substr` of text
+	 * stops at a NUL, and Postgres's `right` reads all of it. A character the cut falls in goes: Postgres trims what is
+	 * left of it, and SQLite answers 3 bytes over, for `outputEnd` to cut. SQLite's end of an empty blob is NULL.
+	 */
+	const commandEndsSql = (ids: number, outputBytes: number): string => {
+		const stream = (name: string) => (postgres ? `(doc ->> '${name}')` : `json_extract(data, '$.${name}')`);
+		const end = (name: string) =>
+			postgres
+				? `convert_from(ltrim(substring(convert_to(${stream(name)}, 'UTF8')
+					FROM greatest(1, octet_length(${stream(name)}) - ${outputBytes - 1})), ${UTF8_CONTINUATION}), 'UTF8')`
+				: `COALESCE(CAST(substr(CAST(${stream(name)} AS BLOB), -${outputBytes + 3}) AS TEXT), '')`;
+		const cut = (name: string) => `CASE WHEN octet_length(${stream(name)}) > ${outputBytes} THEN 1 ELSE 0 END`;
+		const quoted = (name: string) => (postgres ? `to_json(${name})::text` : `json_quote(${name})`);
+		const where = `FROM compute_api_records WHERE kind = 'commands' AND id IN (${Array(ids).fill("?").join(", ")})`;
+		const [docs, startedAt, rest, from] = postgres
+			? [
+					`WITH docs AS MATERIALIZED (SELECT seq, compute_api_jsonb(data) AS doc ${where}) `,
+					"(doc ->> 'startedAt')::double precision",
+					"(doc - 'stdout' - 'stderr' - 'cut')::text",
+					"FROM docs",
+				]
+			: ["", commandStarted, "json_remove(data, '$.stdout', '$.stderr', '$.cut')", where];
+		return `${docs}SELECT * FROM (
+			SELECT *, SUM(bytes) OVER (ORDER BY started_at DESC, seq) - bytes AS bytes_before FROM (
+				SELECT *, octet_length(data) + octet_length(${quoted("stdout")}) + octet_length(${quoted("stderr")}) AS bytes
+				FROM (
+					SELECT seq, ${startedAt} AS started_at, ${rest} AS data,
+						${end("stdout")} AS stdout, ${cut("stdout")} AS stdout_cut,
+						${end("stderr")} AS stderr, ${cut("stderr")} AS stderr_cut
+					${from}
+				) AS ends
+			) AS sized
+		) AS counted WHERE bytes_before < ? ORDER BY started_at DESC, seq`;
+	};
 	const snapshotCreated = postgres
 		? "(compute_api_jsonb(data) ->> 'createdAt')::double precision"
 		: "json_extract(data, '$.createdAt')";
@@ -1703,6 +1751,12 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			WHERE kind = 'sandboxes'
 				AND json_extract(data, '$.accountId') = ?
 				AND json_extract(data, '$.state') IN (${activeStateList})`;
+	/**
+	 * First in a batch that takes places of an account's (`ACTIVE_SANDBOX_STATES`): a lock on the account for its
+	 * transaction, so of two at once on Postgres the second counts what the first took. SQLite has one writer at a time.
+	 */
+	const takingTurns = (accountId: string) =>
+		postgres ? [{ sql: "SELECT pg_advisory_xact_lock(731610201, hashtext(?))", params: [accountId] }] : [];
 	const lossRecoveryStateList = LOSS_RECOVERY_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
 	const listSandboxesForLossRecoverySql = postgres
 		? `SELECT data FROM compute_api_records
@@ -1749,6 +1803,9 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 					AND json_extract(data, '$.state') IN (${activeStateList})
 			) + ? <= ?
 			ON CONFLICT (kind, id) DO NOTHING`;
+	// `UPDATE_VERSIONED`, only while the sandbox's account has a place left (it holds none itself yet).
+	const updateSandboxIfUnderLimitSql = `UPDATE compute_api_records SET data = ?, version = version + 1
+		WHERE kind = 'sandboxes' AND id = ? AND version = ? AND data = ? AND (${countActiveSandboxesSql}) < ?`;
 	const insertSandboxFollowSql = `INSERT INTO compute_api_records (kind, id, seq, version, data)
 		SELECT 'sandboxes', ?, ${sandboxSeqExpr}, 1, ?
 		WHERE EXISTS (SELECT 1 FROM compute_api_records WHERE kind = 'sandboxes' AND id = ?)
@@ -2079,7 +2136,8 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 					[accountId, ...chunk, accountId, ...chunk],
 				);
 				for (const row of rows) {
-					if (typeof row.snap_id === "string") uses.set(row.snap_id, (uses.get(row.snap_id) ?? 0) + sqlNumber(row.uses));
+					if (typeof row.snap_id === "string")
+						uses.set(row.snap_id, (uses.get(row.snap_id) ?? 0) + sqlNumber(row.uses));
 				}
 			}
 			return uses;
@@ -2134,29 +2192,64 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		diskHolders: sqlCollection(driver, DISK_HOLDERS),
 		diskReports: sqlCollection(driver, DISK_REPORTS),
 		diskHolderWrites: sqlDiskHolderWrites(driver),
-		async listCommandsPage(sandboxId, { offset, limit }) {
+		async listCommandsPage(sandboxId, { limit, after, offset = 0, since, also = [], outputBytes, maxBytes }) {
 			const take = Math.max(1, limit);
-			const skip = Math.max(0, offset);
-			// Pick only the page's IDs (plus one lookahead) from the covering index so `data` (stdout/stderr) is read
-			// solely for the commands answered.
-			const idRows = await driver.query(commandIdsSql, [sandboxId, take + 1, skip]);
-			const hasMore = idRows.length > take;
-			const pageIds = idRows.slice(0, take).map((row) => String(row.id));
-			if (pageIds.length === 0) return { items: [], hasMore: false };
-			const byId = new Map<string, StoredCommand>();
-			for (const chunk of chunksOf(pageIds)) {
-				const placeholders = chunk.map(() => "?").join(", ");
-				const rows = await driver.query(
-					`SELECT id, data FROM compute_api_records WHERE kind = 'commands' AND id IN (${placeholders})`,
-					chunk,
-				);
-				for (const row of rows) byId.set(String(row.id), parse<StoredCommand>(row));
+			const past = after === undefined ? "" : ` AND ${commandStarted} <= ? AND (${commandStarted} < ? OR seq > ?)`;
+			const pastParams: SqlValue[] = after === undefined ? [] : [after.at, after.at, after.seq];
+			const order = `ORDER BY ${commandStarted} DESC, seq ASC`;
+			const rows = await driver.query(
+				`SELECT id FROM compute_api_records WHERE kind = 'commands' AND ${commandBySandbox}${
+					since === undefined ? "" : ` AND ${commandStarted} >= ?`
+				}${past} ${order} LIMIT ? OFFSET ?`,
+				since === undefined
+					? [sandboxId, ...pastParams, take + 1, offset]
+					: [sandboxId, since, ...pastParams, offset + take + 1, 0],
+			);
+			const found = rows.map((row) => String(row.id));
+			// Then those named that started before `since`, which come after every one since it: one list, in one order, with
+			// one cursor.
+			if (since !== undefined && found.length <= offset + take) {
+				const older: { readonly id: string; readonly at: number; readonly seq: number }[] = [];
+				for (const named of chunksOf(also)) {
+					const chunk = await driver.query(
+						`SELECT id, ${commandStarted} AS started_at, seq FROM compute_api_records
+						WHERE kind = 'commands' AND id IN (${named.map(() => "?").join(", ")})
+							AND ${commandBySandbox} AND ${commandStarted} < ?${past}`,
+						[...named, sandboxId, since, ...pastParams],
+					);
+					for (const row of chunk)
+						older.push({ id: String(row.id), at: sqlNumber(row.started_at), seq: sqlNumber(row.seq) });
+				}
+				older.sort((a, b) => b.at - a.at || a.seq - b.seq);
+				found.push(...older.map(({ id }) => id));
 			}
-			const items = pageIds.flatMap((id) => {
-				const item = byId.get(id);
-				return item === undefined ? [] : [item];
-			});
-			return { items, hasMore };
+			if (since !== undefined) found.splice(0, offset);
+			const pageIds = found.slice(0, take);
+			const items: ListedCommand[] = [];
+			let last: NewestCursor | undefined;
+			let left = maxBytes;
+			for (const chunk of chunksOf(pageIds)) {
+				if (left <= 0) break;
+				for (const row of await driver.query(commandEndsSql(chunk.length, outputBytes), [...chunk, left])) {
+					const head = parse<CommandHead & Pick<StoredCommand, "truncated">>(row);
+					const cut = { stdout: sqlNumber(row.stdout_cut) === 1, stderr: sqlNumber(row.stderr_cut) === 1 };
+					const end = (stream: CommandStream) =>
+						cut[stream] ? outputEnd(String(row[stream]), outputBytes) : String(row[stream]);
+					items.push({
+						...head,
+						stdout: end("stdout"),
+						stderr: end("stderr"),
+						outputCut: cut.stdout || cut.stderr,
+					});
+					last = { at: sqlNumber(row.started_at), seq: sqlNumber(row.seq) };
+					left -= sqlNumber(row.bytes);
+				}
+			}
+			const more = found.length > take || (left <= 0 && items.at(-1)?.id !== pageIds.at(-1));
+			return { items, ...(more && last !== undefined ? { next: last } : {}) };
+		},
+		async pendingKills(sandboxId) {
+			return (await driver.query(pendingKillsSql, [sandboxId])).map((row) => String(row.id));
 		},
 		async listSnapshotsPage(where, { limit, after }) {
 			const take = Math.max(1, limit);
@@ -2492,9 +2585,8 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				]);
 				return rows.length > 0;
 			}
-			// On Postgres, lock per account for the transaction so concurrent creates cannot both pass the count check.
 			const statements: { sql: string; params: SqlValue[] }[] = [
-				...(postgres ? [{ sql: "SELECT pg_advisory_xact_lock(731610201, hashtext(?))", params: [accountId] }] : []),
+				...takingTurns(accountId),
 				{
 					sql: insertSandboxIfUnderLimitSql,
 					params: [first.id, JSON.stringify(first), accountId, records.length, limit],
@@ -2509,6 +2601,44 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				first.id,
 			]);
 			return row !== undefined;
+		},
+		async updateSandboxWithinLimit(id, change, limit) {
+			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
+				const [row] = await driver.query(SELECT_VERSIONED, ["sandboxes", id]);
+				if (row === undefined) return undefined;
+				const current = parse<StoredSandbox>(row);
+				const next = change(current);
+				if (next === undefined) return undefined;
+				if (!takesPlace(current, next)) {
+					const written = await driver.query(UPDATE_VERSIONED, [
+						JSON.stringify(next),
+						"sandboxes",
+						id,
+						sqlNumber(row.version),
+						String(row.data),
+					]);
+					if (written.length > 0) return next;
+					continue;
+				}
+				// A batch answers nothing, so whether this write landed is read back by its own ID, which the record keeps
+				// through whatever changes it next.
+				const placeId = crypto.randomUUID();
+				const data = JSON.stringify({ ...next, placeId });
+				await driver.batch([
+					...takingTurns(current.accountId),
+					{
+						sql: updateSandboxIfUnderLimitSql,
+						params: [data, id, sqlNumber(row.version), String(row.data), current.accountId, limit],
+					},
+				]);
+				const [after] = await driver.query(SELECT_VERSIONED, ["sandboxes", id]);
+				if (after === undefined) return undefined;
+				if (parse<StoredSandbox>(after).placeId === placeId) return JSON.parse(data) as StoredSandbox;
+				// Still as it was read: the limit refused it. Else another write came first, and it is made on that.
+				if (sqlNumber(after.version) === sqlNumber(row.version) && String(after.data) === String(row.data))
+					return "full";
+			}
+			throw new Error(`The sandbox ${id} kept changing while it was updated; gave up after ${UPDATE_ATTEMPTS} tries`);
 		},
 		async listMicrovmsMissingPorts() {
 			const rows = await driver.query(listMicrovmsMissingPortsSql);

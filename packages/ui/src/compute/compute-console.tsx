@@ -45,6 +45,8 @@ import {
 	type SandboxKind,
 	type SandboxView,
 } from "./compute-model.ts";
+import { EGRESS_LOG_PARAMS, egressFiltersOf, setEgressFilters } from "./egress-filters.ts";
+import type { OpenAccount } from "./other-account.tsx";
 import { OutOfDate } from "./out-of-date.tsx";
 import {
 	type ChunkModules,
@@ -54,6 +56,7 @@ import {
 	scheduleIdlePreload,
 } from "./page-chunks.ts";
 import type { GithubReturn } from "./runners.ts";
+import { filtersOf, SANDBOX_FILTER_PARAMS, setFilters } from "./sandbox-filters.ts";
 import { SettingsFrame, type SettingsNavItem } from "./settings-nav.tsx";
 import type { FilesAt } from "./snapshot-files.tsx";
 import type { SnapshotsPage as SnapshotsPageComponent, SnapshotsView } from "./snapshots-page.tsx";
@@ -302,6 +305,27 @@ export function egressTabPath(tab: EgressTab, search: string, base = "/compute")
 	return `${computePath("egress", base)}?${params}`;
 }
 
+/**
+ * What a list's filters add to the address: theirs, and the account they were chosen in, so the link shows whoever
+ * opens it the same list. They are that page's alone, so an app going to another page drops them.
+ */
+const FILTER_PARAMS: readonly string[] = [...new Set([...SANDBOX_FILTER_PARAMS, ...EGRESS_LOG_PARAMS])];
+export const LIST_PARAMS: readonly string[] = [...FILTER_PARAMS, "account"];
+
+/** The address of a list's page with its filters as `set` leaves them, the rest of `search` (`?hosting`) kept. */
+export function listAddress(
+	path: string,
+	search: string,
+	accountId: string,
+	set: (params: URLSearchParams) => void,
+): string {
+	const params = new URLSearchParams(search);
+	set(params);
+	if (FILTER_PARAMS.some((name) => params.has(name))) params.set("account", accountId);
+	else params.delete("account");
+	return params.size === 0 ? path : `${path}?${params}`;
+}
+
 const ACCOUNT_KEY = "kantel.compute.account";
 
 function keptAccount(): string | undefined {
@@ -329,8 +353,8 @@ export interface ComputeConsoleProps {
 	readonly pathname: string;
 	/** The address's query: `?new` opens New sandbox. */
 	readonly search?: string;
-	/** Goes to a path in the app without reloading the page. */
-	readonly navigate: (path: string) => void;
+	/** Goes to a path in the app without reloading the page; `replace`, in this one's place, so Back skips it. */
+	readonly navigate: (path: string, options?: { readonly replace?: boolean }) => void;
 	/** Where the console lives. Default `/compute`. */
 	readonly base?: string;
 	/** A fixed time, for stories. */
@@ -436,18 +460,35 @@ export function ComputeConsole({
 	};
 
 	const list = accounts.state.status === "ready" ? accounts.state.value : undefined;
+	// A filtered list's address names its account, which wins while it's there, and stays open after.
+	const address = useMemo(() => new URLSearchParams(search), [search]);
+	const listAccount = list?.find((each) => each.id === address.get("account"))?.id;
+	useEffect(() => {
+		if (listAccount !== undefined) setAccountId(listAccount);
+	}, [listAccount]);
 	const account = useMemo(
-		() => list?.find((each) => each.id === accountId) ?? list?.find((each) => each.kind === "personal") ?? list?.[0],
-		[list, accountId],
+		() =>
+			list?.find((each) => each.id === (listAccount ?? accountId)) ??
+			list?.find((each) => each.kind === "personal") ??
+			list?.[0],
+		[list, listAccount, accountId],
+	);
+	// For a link to something in another of the viewer's accounts. Not remembered: the next visit opens on the one they
+	// chose.
+	const openAccount = useCallback<OpenAccount>(
+		(id) => (list?.some((each) => each.id === id) ? () => setAccountId(id) : undefined),
+		[list],
 	);
 	const switchTo = useCallback(
 		(next: ComputeAccount) => {
 			setAccountId(next.id);
 			keepAccount(next.id);
-			const away = pathAfterAccountSwitch(pathname, base);
+			// A list's filters (a host, who made it) are the last account's too.
+			const filtered = LIST_PARAMS.some((name) => address.has(name));
+			const away = pathAfterAccountSwitch(pathname, base) ?? (filtered ? pathname : undefined);
 			if (away !== undefined) navigate(away);
 		},
-		[pathname, base, navigate],
+		[pathname, address, base, navigate],
 	);
 
 	// Links under the console move without reloading the page; others, and modified clicks, are left alone.
@@ -545,9 +586,11 @@ export function ComputeConsole({
 		readonly route: ComputeRoute;
 		readonly search: string;
 		readonly mod: ChunkModules[ComputeChunkKey];
+		/** The account it was shown in: one switched away from on the way out is still that page's. */
+		readonly account: ComputeAccount | undefined;
 	}>(undefined);
 	if (targetModule !== undefined) {
-		lastShownRef.current = { key: targetKey, page, route, search, mod: targetModule };
+		lastShownRef.current = { key: targetKey, page, route, search, mod: targetModule, account };
 	}
 
 	const chunkFailed = chunkError?.key === targetKey && targetModule === undefined ? chunkError.error : undefined;
@@ -612,7 +655,7 @@ export function ComputeConsole({
 
 	const shownPage =
 		targetModule !== undefined
-			? { key: targetKey, page, route, search, mod: targetModule }
+			? { key: targetKey, page, route, search, mod: targetModule, account }
 			: chunkFailed === undefined
 				? lastShownRef.current
 				: undefined;
@@ -805,7 +848,7 @@ export function ComputeConsole({
 							}}
 						/>
 					</div>
-				) : source === undefined || account === undefined || me === undefined || shownPage === undefined ? (
+				) : source === undefined || me === undefined || shownPage?.account === undefined ? (
 					<div className="p-gutter">
 						<Skeleton lines={3} />
 					</div>
@@ -816,7 +859,7 @@ export function ComputeConsole({
 						chunkKey={shownPage.key}
 						chunkModule={shownPage.mod}
 						source={source}
-						account={account}
+						account={shownPage.account}
 						viewer={me}
 						now={now}
 						base={base}
@@ -834,7 +877,7 @@ export function ComputeConsole({
 						onCreate={() => setDialog("create")}
 						onJoin={() => setDialog("join")}
 						onLeft={() => accounts.reload()}
-						onOpenAccount={setAccountId}
+						openAccount={openAccount}
 						tabQuery={tabQuery}
 						onName={onName}
 					/>
@@ -981,7 +1024,7 @@ export function ComputeConsole({
 							}}
 						/>
 					</div>
-				) : source === undefined || account === undefined || me === undefined || shownPage === undefined ? (
+				) : source === undefined || me === undefined || shownPage?.account === undefined ? (
 					<ConsoleLoading
 						narrow={narrow}
 						title={inSettings ? "Settings" : sidebarPages.find((each) => each.on)?.label}
@@ -998,14 +1041,15 @@ export function ComputeConsole({
 						>
 							<PageFor
 								// A new account or page starts afresh: nothing of the last one's dialogs or filters carries over.
-								key={`${account.id}/${shownPage.page}/${shownPage.route.sandboxId ?? shownPage.route.environmentId ?? shownPage.route.templateId ?? ""}`}
+								key={`${shownPage.account.id}/${shownPage.page}/${shownPage.route.sandboxId ?? shownPage.route.environmentId ?? shownPage.route.templateId ?? ""}`}
 								page={shownPage.page}
 								route={shownPage.route}
 								chunkKey={shownPage.key}
 								chunkModule={shownPage.mod}
 								{...(firstRunModule === undefined ? {} : { FirstRunComponent: firstRunModule.FirstRun })}
 								source={source}
-								account={account}
+								account={shownPage.account}
+								openAccount={openAccount}
 								viewer={me}
 								now={now}
 								base={base}
@@ -1044,7 +1088,7 @@ export function ComputeConsole({
 									onGithubReturnDone?.();
 									// Begun in another account, which another tab had moved this one's choice off: back to it.
 									const begun = list?.find((each) => each.id === accountId);
-									if (begun !== undefined && begun.id !== account.id) switchTo(begun);
+									if (begun !== undefined && begun.id !== account?.id) switchTo(begun);
 								}}
 							/>
 						</SettingsFrameFor>
@@ -1118,7 +1162,7 @@ function PageFor({
 	onCreate,
 	onJoin,
 	onLeft,
-	onOpenAccount,
+	openAccount,
 	tabQuery,
 	onName,
 	githubReturn,
@@ -1135,7 +1179,7 @@ function PageFor({
 	now: number | undefined;
 	base: string;
 	search: string;
-	navigate: (path: string) => void;
+	navigate: ComputeConsoleProps["navigate"];
 	/** There's no host yet: the deployment's, for a super-admin, or the account's own. */
 	noHosts: boolean;
 	/** A phone. */
@@ -1159,11 +1203,7 @@ function PageFor({
 	onCreate: () => void;
 	onJoin: () => void;
 	onLeft: () => void;
-	/**
-	 * A screen's page, which has no switcher: the sandbox is in another of the viewer's accounts, and this tab moves to
-	 * it, not remembered, so a shared link opens whichever account was used last.
-	 */
-	onOpenAccount?: (accountId: string) => void;
+	openAccount: OpenAccount;
 	tabQuery: string | undefined;
 	/** The sandbox, environment or template the page is about has been read, or renamed. */
 	onName: (id: string, name: string) => void;
@@ -1173,6 +1213,14 @@ function PageFor({
 }): ReactNode {
 	const timing = now === undefined ? {} : { now };
 	const screenQuery = screenSearch(search, tabQuery);
+	// The same from one render to the next, for the list's rows, which are drawn again only when something of theirs is.
+	const sandboxHref = useCallback(
+		(id: string, view: SandboxView = "overview") => sandboxViewPath(base, id, view, screenQuery),
+		[base, screenQuery],
+	);
+	const filters = useMemo(() => filtersOf(search), [search]);
+	const refilter = (path: string, set: (params: URLSearchParams) => void) =>
+		navigate(listAddress(path, search, account.id, set), { replace: true });
 	switch (page) {
 		case "sandboxes": {
 			if (route.sandboxId !== undefined && chunkKey === "sandbox") {
@@ -1185,11 +1233,9 @@ function PageFor({
 						hosting={source.hosting}
 						sandboxId={route.sandboxId}
 						accountId={account.id}
-						{...(onOpenAccount === undefined
-							? {}
-							: { accountIds: new Set(accounts.map((each) => each.id)), onOpenAccount })}
+						openAccount={openAccount}
 						view={route.sandboxView ?? "overview"}
-						href={(view) => sandboxViewPath(base, route.sandboxId ?? "", view, screenQuery)}
+						href={(view) => sandboxHref(route.sandboxId ?? "", view)}
 						sandboxesHref={computePath("sandboxes", base)}
 						newLikeHref={`${computePath("sandboxes", base)}?new&like=${encodeURIComponent(route.sandboxId)}`}
 						environmentHref={(id) => computePath("environments", base, id)}
@@ -1214,7 +1260,9 @@ function PageFor({
 					account={account}
 					viewerId={viewer.id}
 					hosting={source.hosting}
-					sandboxHref={(sandboxId, view) => sandboxViewPath(base, sandboxId, view ?? "overview", screenQuery)}
+					sandboxHref={sandboxHref}
+					filters={filters}
+					onFilters={(next) => refilter(computePath("sandboxes", base), (params) => setFilters(params, next))}
 					navigate={navigate}
 					environments={(accountId) => source.environments.list(accountId)}
 					{...(source.templates === undefined
@@ -1268,6 +1316,7 @@ function PageFor({
 					source={source.environments}
 					environmentId={route.environmentId}
 					accountId={account.id}
+					openAccount={openAccount}
 					listHref={computePath("environments", base)}
 					navigate={navigate}
 					onName={onName}
@@ -1292,6 +1341,7 @@ function PageFor({
 					source={source.templates}
 					templateId={route.templateId}
 					accountId={account.id}
+					openAccount={openAccount}
 					listHref={computePath("templates", base)}
 					newSandboxHref={(id) => `${computePath("sandboxes", base)}?new&template=${encodeURIComponent(id)}`}
 					navigate={navigate}
@@ -1313,6 +1363,8 @@ function PageFor({
 						tab={tab}
 						tabHref={tabHref}
 						onTab={(each) => navigate(tabHref(each))}
+						filters={egressFiltersOf(search)}
+						onFilters={(next) => refilter(computePath("egress", base), (params) => setEgressFilters(params, next))}
 						environmentHref={(id) => computePath("environments", base, id)}
 						sandboxHref={(id) => computePath("egress", base, id)}
 						narrow={narrow}
@@ -1326,6 +1378,7 @@ function PageFor({
 					source={source.egress}
 					sandboxId={route.sandboxId ?? ""}
 					accountId={account.id}
+					openAccount={openAccount}
 					sandboxesHref={computePath("sandboxes", base)}
 					environmentHref={(id) => computePath("environments", base, id)}
 					navigate={navigate}

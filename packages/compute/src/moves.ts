@@ -83,8 +83,6 @@ export interface MovesOptions {
 	readonly commands: Pick<Commands, "killCommandsOf" | "reconciledCommands" | "sendPendingKills">;
 	readonly boots: Pick<Boots, "boot">;
 	readonly environmentSetup: EnvironmentSetup;
-	/** Refuses with `exhausted` where the account may not run `adding` more sandboxes. */
-	readonly requireCapacity: (accountId: string, adding: number) => Promise<void>;
 	/** The sandbox as the API answers it to a caller. */
 	readonly sandboxView: (sandbox: StoredSandbox, principal: Principal) => Promise<computeSchema.Sandbox>;
 }
@@ -108,7 +106,7 @@ export interface Moves {
 }
 
 export function createMoves(options: MovesOptions): Moves {
-	const { store, backend, now, claims, requireCapacity, sandboxView } = options;
+	const { store, backend, now, claims, sandboxView } = options;
 	const { keepGoing, track } = options.work;
 	const { droppedMemory, later, mustGetSandbox, patchSandbox, transition, withState } = options.records;
 	const { ensureHosts, mayShare, poolOfSandbox, requireHosts } = options.hosts;
@@ -251,9 +249,6 @@ export function createMoves(options: MovesOptions): Moves {
 		const running = current.state === "running";
 		// Its memory too, unless asked not to: a running or paused one's, where its new host matches its own.
 		const keepMemory = body.keepMemory !== false && current.state !== "stopped";
-		// Comes back running, on its new host: it counts against the account's sandboxes as a start does (a running one
-		// counts already).
-		if (!running) await requireCapacity(current.accountId, 1);
 		const hosts = await moveHostsOf(principal, current);
 		if (body.hostId !== undefined && !hosts.includes(body.hostId)) {
 			throw placementError(

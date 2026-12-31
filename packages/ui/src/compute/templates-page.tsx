@@ -415,11 +415,14 @@ export function TemplatesPage({
 // ---------------------------------------------------------------------------------------------------------------------
 // One template
 
+import { type OpenAccount, OtherAccount } from "./other-account.tsx";
 export interface TemplatePageProps {
 	readonly source: TemplatesSource;
 	readonly templateId: string;
-	/** The account the console has selected: a template of another account is shown as not this account's. */
+	/** The account the console has selected: a template of another account is opened there (`openAccount`). */
 	readonly accountId?: string;
+	/** Opens another of the viewer's accounts, for a link to something in one. */
+	readonly openAccount?: OpenAccount;
 	/** The list, for the way back and after a delete. */
 	readonly listHref: string;
 	/** New sandbox with this template picked. */
@@ -439,6 +442,7 @@ export function TemplatePage({
 	source,
 	templateId,
 	accountId,
+	openAccount,
 	listHref,
 	newSandboxHref,
 	navigate,
@@ -484,19 +488,17 @@ export function TemplatePage({
 		</a>
 	);
 
-	const otherAccount = (
+	const otherAccount = (template: Pick<Template, "accountId">) => (
 		<div className={computePage}>
 			{back}
-			<Notice level="error">
-				This template belongs to another account. Switch to that account to see or change it.
-			</Notice>
+			<OtherAccount thing="template" accountId={template.accountId} openAccount={openAccount} />
 		</div>
 	);
 
 	// The editor comes before the reads: what they answer, or a failure, waits until it closes.
 	if (editing !== undefined) {
 		const { template: edited, draft, saving = false } = editing;
-		if (accountId !== undefined && edited.accountId !== accountId) return otherAccount;
+		if (accountId !== undefined && edited.accountId !== accountId) return otherAccount(edited);
 		return (
 			<div className={computePage}>
 				{back}
@@ -550,7 +552,7 @@ export function TemplatePage({
 	}
 
 	const { template, snapshots, versions } = state.value;
-	if (accountId !== undefined && template.accountId !== accountId) return otherAccount;
+	if (accountId !== undefined && template.accountId !== accountId) return otherAccount(template);
 
 	const rebuild = () => {
 		setRebuilding(true);

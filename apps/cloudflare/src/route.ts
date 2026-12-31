@@ -7,6 +7,7 @@
  *   there, the console's files included: `run_worker_first` is `true` in wrangler.jsonc, since assets match by path on
  *   every name the Worker is routed, and a sandbox's `/` or `/assets/…` must never be the console's.
  * - `/healthz`: public liveness, the service name only. Access still guards it on the deployed hostname.
+ * - `/healthz/stack`: the same of the stack object, with the version it runs: a 503 when it can't start.
  * - Every `/v1/…`: the identity and audit APIs, served by the `KantelStack` Durable Object (`src/gateway.ts`); any other
  *   API path is a 404 there.
  * - `/auth/…`: email-code sign-in and sign-in with GitHub and Google (`/auth/oauth/…`), also the stack object's, which
@@ -29,6 +30,9 @@ import { type GatewayVars, isPortName, portsDomainOf } from "./config.ts";
 
 /** The one stack object's name. */
 export const STACK_NAME = "m1";
+
+/** Whether the stack object is up, and which version it runs. A deploy reaches the Worker some minutes before it. */
+export const STACK_HEALTH_PATH = "/healthz/stack";
 
 /** Sign-in's routes (`/auth/otp/…`, `/auth/session/end`, `/auth/oauth/…`), served by the stack. */
 export const SIGN_IN_PREFIX = "/auth/";
@@ -191,6 +195,7 @@ async function routeOnce<StackId>(request: Request, env: RouteEnv<StackId>): Pro
 	if (isPortName(url.hostname, portsDomainOf(env))) return namedObject(env.STACK, STACK_NAME, env).fetch(request);
 	if (path === "/healthz") return Response.json({ ok: true, service: "kantel" });
 	const stack = namedObject(env.STACK, STACK_NAME, env);
+	if (path === STACK_HEALTH_PATH) return stack.fetch(request);
 	// Email-code sign-in: the stack answers it on the public origin only, and 404s it anywhere else.
 	if (path.startsWith(SIGN_IN_PREFIX)) {
 		const forwarded = await buffered(request, SIGN_IN_BODY_LIMIT);

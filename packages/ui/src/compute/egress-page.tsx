@@ -42,14 +42,17 @@ const shown = (entry: EgressEntry, filter: LogFilter): boolean =>
 const timeText = (at: number): string =>
 	new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
+import { type OpenAccount, OtherAccount } from "./other-account.tsx";
 export interface EgressPageProps {
 	readonly source: EgressSource;
 	readonly sandboxId: string;
 	/**
-	 * The account the console has selected. A sandbox of another account (a link, or Back after switching) is shown as
-	 * not this account's, with nothing to change.
+	 * The account the console has selected. A sandbox of another account (a link, or Back after switching) is opened
+	 * there (`openAccount`).
 	 */
 	readonly accountId?: string;
+	/** Opens another of the viewer's accounts, for a link to something in one. */
+	readonly openAccount?: OpenAccount;
 	/** The Sandboxes page, for the way back. */
 	readonly sandboxesHref: string;
 	/** An environment's page, from each of the sandbox's environments. */
@@ -65,6 +68,7 @@ export function EgressPage({
 	source,
 	sandboxId,
 	accountId,
+	openAccount,
 	sandboxesHref,
 	environmentHref,
 	navigate,
@@ -114,9 +118,7 @@ export function EgressPage({
 		return (
 			<div className={computePage}>
 				{back}
-				<Notice level="error">
-					This sandbox belongs to another account. Switch to that account to see its egress or change its grants.
-				</Notice>
+				<OtherAccount thing="sandbox" accountId={egress.accountId} openAccount={openAccount} />
 			</div>
 		);
 	}

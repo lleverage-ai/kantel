@@ -1471,7 +1471,7 @@
 			"post": {
 				"operationId": "createSandbox",
 				"summary": "Create a sandbox",
-				"description": "Makes a sandbox and starts it: an isolate unless `type` says `microvm`, from a snapshot when `from` names one. `resources` sets its vCPUs and memory, and a microVM's disk (`diskGb`), which may also go alone or beside `size` (`getSandboxShapes` says what may be asked); `size`, a named size, still works for now. Answers as soon as it is placed (`starting`), or once it runs with `wait`. A full deployment is `exhausted`; no host able to run the type is `unavailable`. `mounts` (experimental) are for microVMs only: an isolate's are refused (`not_supported`), because an isolate is a shell over files the host keeps, with no file system of its own to mount a drive or a bucket into. A mount whose bundle or bucket source isn't the account's is `not_found`; with the deployment's `KANTEL_MOUNTS` switch off, any `mounts` are `not_supported`. A key needs `sandboxes:write`.",
+				"description": "Makes a sandbox and starts it: an isolate unless `type` says `microvm`, or `auto` for a microVM where a host offers one; from a snapshot when `from` names one. `resources` sets its vCPUs and memory, and a microVM's disk (`diskGb`), which may also go alone or beside `size` (`getSandboxShapes` says what may be asked); `size`, a named size, still works for now. Answers as soon as it is placed (`starting`), or once it runs with `wait`. A full deployment is `exhausted`; no host able to run the type is `unavailable`. `mounts` (experimental) are for microVMs only: an isolate's are refused (`not_supported`), because an isolate is a shell over files the host keeps, with no file system of its own to mount a drive or a bucket into. A mount whose bundle or bucket source isn't the account's is `not_found`; with the deployment's `KANTEL_MOUNTS` switch off, any `mounts` are `not_supported`. A key needs `sandboxes:write`.",
 				"tags": ["sandboxes"],
 				"parameters": [
 					{
@@ -3511,7 +3511,7 @@
 			"get": {
 				"operationId": "listCommands",
 				"summary": "List a sandbox's commands",
-				"description": "Its commands, newest first, also while it is stopped. A key needs `exec`.",
+				"description": "Its commands, newest first, also while it is stopped, each with the end of its output (`outputBytes`): one with more says so (`outputCut`). A page is about 4 MiB at most, so it may hold fewer than `limit`; `nextCursor` goes on. A key needs `exec`.",
 				"tags": ["commands"],
 				"parameters": [
 					{
@@ -3541,6 +3541,36 @@
 						"description": "A previous page's `nextCursor`.",
 						"schema": {
 							"type": "string"
+						}
+					},
+					{
+						"name": "outputBytes",
+						"in": "query",
+						"required": false,
+						"description": "Answer at most this many bytes of the end of each command's `stdout` and `stderr`: default 4096, at most 65536. 0 answers none.",
+						"schema": {
+							"type": "integer",
+							"minimum": 0,
+							"maximum": 65536
+						}
+					},
+					{
+						"name": "since",
+						"in": "query",
+						"required": false,
+						"description": "Only commands started at or after this time. To follow a list, ask from its newest command's `startedAt`, with those last seen running in `also`.",
+						"schema": {
+							"type": "integer"
+						}
+					},
+					{
+						"name": "also",
+						"in": "query",
+						"required": false,
+						"description": "With `since`: these commands too, whenever they started, after the others. Their IDs, separated by commas.",
+						"schema": {
+							"type": "string",
+							"maxLength": 4096
 						}
 					}
 				],
@@ -17107,6 +17137,10 @@
 					"truncated": {
 						"type": "boolean"
 					},
+					"outputCut": {
+						"type": "boolean",
+						"description": "In a list: `stdout` or `stderr` here is only the end of what Kantel keeps (`outputBytes`). `readCommandOutput` reads the rest, and `getCommand` answers up to 1 MiB of each."
+					},
 					"startedAt": {
 						"type": "integer",
 						"description": "Epoch milliseconds, UTC."
@@ -17117,6 +17151,9 @@
 					},
 					"durationMs": {
 						"type": "integer"
+					},
+					"createdBy": {
+						"$ref": "#/components/schemas/CreatedBy"
 					},
 					"needsMicrovm": {
 						"$ref": "#/components/schemas/CommandNeedsMicrovm"
@@ -17284,6 +17321,9 @@
 					},
 					"durationMs": {
 						"type": "integer"
+					},
+					"createdBy": {
+						"$ref": "#/components/schemas/CreatedBy"
 					},
 					"needsMicrovm": {
 						"$ref": "#/components/schemas/CommandNeedsMicrovm"
@@ -17826,7 +17866,7 @@
 						"description": "Default: a generated name, such as `brave-otter`."
 					},
 					"type": {
-						"$ref": "#/components/schemas/SandboxType"
+						"$ref": "#/components/schemas/NewSandboxType"
 					},
 					"size": {
 						"$ref": "#/components/schemas/SandboxSizeName"
@@ -20159,6 +20199,10 @@
 						},
 						"description": "The microVM runtimes it restores snapshots with, one for each host image it has: Firecracker, guest kernel, image, sticky drives and balloon, such as `firecracker=v1.17.0;kernel=6.1.102+0123456789ab;image=host-images-20261103;sticky=4`. A snapshot's memory restores only onto a host with its runtime among these and the same CPU. Absent for a host without microVMs, or one from before it said."
 					},
+					"vmsConfined": {
+						"type": "boolean",
+						"description": "Whether each VM the host starts has its Firecracker process run as a user of its own, seeing only that VM's files. `false`: the machine couldn't do that, so they run as the host agent's own user, and only the VM itself keeps a sandbox in. Absent for a host that runs no VMs, or one from before it said."
+					},
 					"capacity": {
 						"$ref": "#/components/schemas/HostCapacity"
 					},
@@ -21216,6 +21260,24 @@
 				},
 				"title": "MoveSandboxBody",
 				"description": "Where to move it, and whether its memory goes with it. Every field is optional."
+			},
+			"NewSandboxType": {
+				"anyOf": [
+					{
+						"type": "string",
+						"const": "isolate"
+					},
+					{
+						"type": "string",
+						"const": "microvm"
+					},
+					{
+						"type": "string",
+						"const": "auto"
+					}
+				],
+				"title": "NewSandboxType",
+				"description": "What to make: a `SandboxType`, or `auto`, a microVM where a host the sandbox may go on (its `host`, `pool` and `hostLabels`) runs them, else an isolate; the answer's `type` says which. A create of type `auto` that names something only a microVM has (`size`, `image`, `mounts`, `stickyDisks`, vCPUs or a disk) makes a microVM, or is refused as one. A Kantel from before `auto` refuses it (`invalid`) and makes nothing. Default: what `from` is a snapshot of, a microVM from a `template`, else an isolate."
 			},
 			"PersonalToken": {
 				"type": "object",

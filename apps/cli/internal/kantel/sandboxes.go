@@ -467,8 +467,7 @@ func runNew(c *cli.Context) error {
 		if _, err := Choice(typ, "--type", "isolate", "microvm"); err != nil {
 			return err
 		}
-		t := api.SandboxType(typ)
-		body.Type = &t
+		body.Type = api.Ptr(api.NewSandboxType(typ))
 	}
 	_, from := c.Str("from")
 	into := StrPtr(c, "auto-upgrade-from")
@@ -540,13 +539,15 @@ func runNew(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	// From a snapshot, its type is the snapshot's, which Kantel knows.
+	// From a snapshot, its type is the snapshot's, which Kantel knows. These are a microVM's alone, so one is meant. Else
+	// Kantel picks as it places it: a microVM where a host it may go on offers one, or an isolate.
+	auto := false
 	if !hasType && !from && !upgrades {
-		// These are a microVM's alone, so one is meant.
 		if body.Resources != nil || body.Size != nil || body.Image != nil {
-			body.Type = api.Ptr(api.SandboxTypeMicrovm)
-		} else if body.Type, err = typeOffered(c, client, body); err != nil {
-			return err
+			body.Type = api.Ptr(api.NewSandboxTypeMicrovm)
+		} else {
+			auto = true
+			body.Type = api.Ptr(api.NewSandboxTypeAuto)
 		}
 	}
 	if body.Type != nil {
@@ -571,9 +572,19 @@ func runNew(c *cli.Context) error {
 	var sandbox *api.Sandbox
 	if err := c.Spin(doing, func() error {
 		sandbox, err = client.CreateSandbox(c.Ctx, body, api.Raw(&raw))
+		if auto && refusesAuto(err) {
+			if body.Type, err = typeOffered(c, client, body); err != nil {
+				return err
+			}
+			auto = body.Type != nil
+			sandbox, err = client.CreateSandbox(c.Ctx, body, api.Raw(&raw))
+		}
 		return err
 	}); err != nil {
 		return err
+	}
+	if auto && sandbox.Type == api.SandboxTypeIsolate {
+		c.Note("No host this sandbox may use offers microVMs now, so it is an isolate. --type microvm makes a microVM or fails.")
 	}
 	// The sandbox is there whatever becomes of its ports, so it is printed first, then the first failure and how to try
 	// each again. One in error has said so already.
@@ -643,10 +654,17 @@ func runNew(c *cli.Context) error {
 	return nil
 }
 
-// typeOffered is what kantel new makes when it isn't told: a microVM where a host it may go on offers one, or else an
-// isolate, saying so on stderr. It is nil, leaving the type to Kantel, where the caller may not read what the hosts
-// offer or Kantel is too old to say; a host or pool that isn't there is the create's to refuse.
-func typeOffered(c *cli.Context, client *api.Client, body api.CreateSandboxBody) (*api.SandboxType, error) {
+// refusesAuto is whether a create of type auto was refused by a Kantel from before it, which checks the body before
+// anything else and so made nothing.
+func refusesAuto(err error) bool {
+	var refused *api.Error
+	return errors.As(err, &refused) && refused.Status == 400 && strings.HasPrefix(refused.Message, "body type: ")
+}
+
+// typeOffered is what auto comes to, asked of a Kantel too old to pick it: a microVM where a host the sandbox may go on
+// offers one, or else an isolate. It is nil, leaving the type to Kantel, where the caller may not read what the hosts
+// offer or Kantel is too old to say that too; a host or pool that isn't there is the create's to refuse.
+func typeOffered(c *cli.Context, client *api.Client, body api.CreateSandboxBody) (*api.NewSandboxType, error) {
 	shapes, err := client.GetSandboxShapes(c.Ctx, &api.GetSandboxShapesQuery{
 		Account: body.Account, Host: body.Host, Pool: body.Pool, HostLabel: body.HostLabels,
 	})
@@ -658,10 +676,9 @@ func typeOffered(c *cli.Context, client *api.Client, body api.CreateSandboxBody)
 		return nil, err
 	}
 	if shapes.Microvm != nil {
-		return api.Ptr(api.SandboxTypeMicrovm), nil
+		return api.Ptr(api.NewSandboxTypeMicrovm), nil
 	}
-	c.Note("No host this sandbox may use offers microVMs now, so it is an isolate. --type microvm makes a microVM or fails.")
-	return api.Ptr(api.SandboxTypeIsolate), nil
+	return api.Ptr(api.NewSandboxTypeIsolate), nil
 }
 
 func listCommand() *cli.Command {

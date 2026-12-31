@@ -17,6 +17,7 @@
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
 import type { BackendDiskUsage, CpuFingerprint, SandboxTemplateBoot, SnapshotMadeOn } from "./backend.ts";
+import { type ListedCommand, listed } from "./command-output.ts";
 import type { StoredGithubRunnerJob, StoredGithubRunnerMachine, StoredGithubRunners } from "./github-runners.ts";
 import type { DiskKind } from "./grants.ts";
 import type { SealedValue } from "./secrets.ts";
@@ -138,6 +139,14 @@ export const ACTIVE_SANDBOX_STATES = [
 	"running",
 	"stopping",
 ] as const satisfies readonly computeSchema.SandboxState[];
+
+/** Whether a sandbox in `state` holds one of its account's places. */
+export const holdsPlace = (state: computeSchema.SandboxState): boolean =>
+	(ACTIVE_SANDBOX_STATES as readonly computeSchema.SandboxState[]).includes(state);
+
+/** Whether a sandbox's change takes one of its account's places: it begins to boot, having held none. A stop never does. */
+export const takesPlace = (from: Pick<StoredSandbox, "state">, to: Pick<StoredSandbox, "state">): boolean =>
+	to.state === "starting" && !holdsPlace(from.state);
 
 /** Compact per-sandbox summary kept on `StoredSandbox` so list/get views render sparklines without loading full samples. */
 export interface StoredSampleSummary {
@@ -449,6 +458,8 @@ export type StoredSandbox = Omit<
 	 * where it was, and its commands running.
 	 */
 	readonly memoryDropping?: string;
+	/** The write that last took it a place within its account's limit (`updateSandboxWithinLimit`), by its own ID. */
+	readonly placeId?: string;
 	/**
 	 * An ordinary boot of a placed sandbox under way (a start, resume, recovery or restart on the latest base; it is
 	 * `starting`): when its gateway last said it was at it (`heartbeatAt`), so one gone quiet (its publish failed, its
@@ -520,6 +531,11 @@ export type StoredSandbox = Omit<
 		readonly actor?: StoredSandbox["createdBy"];
 		/** When the gateway at it last said so: past `STOP_LEASE_MS`, another takes it over (`finishOwedDelete`). */
 		readonly claimedAt?: number;
+		/**
+		 * The attempt it was last made at (`lifecycle`, as its host was told), where its record names no host: what tells
+		 * its placement from an earlier attempt's, as the delete moves `lifecycle` on.
+		 */
+		readonly attempt?: number;
 	};
 	/**
 	 * Its `sandbox.lost` event, written with its move to `lost` and not yet stored: the ID it is stored under and the
@@ -1115,6 +1131,8 @@ export interface StoredJoinToken {
 	readonly accountId?: string;
 	/** Who made it, for an account's join token. */
 	readonly createdBy?: string;
+	/** The membership it was made under, in an organisation (`membershipOf`): absent on one an older gateway made. */
+	readonly membership?: string;
 	/** The host that spent it. */
 	readonly hostId?: string;
 	/** The pool the host joins (`StoredPool`); absent, its owner's default pool. */
@@ -1488,6 +1506,25 @@ export interface NewestCursor {
 	readonly seq: number;
 }
 
+export interface CommandsPageOptions {
+	readonly limit: number;
+	/** Strictly past this, or past the first `offset` (an older gateway's cursor). */
+	readonly after?: NewestCursor;
+	readonly offset?: number;
+	/** Only those started at or after this, and those of these IDs. */
+	readonly since?: number;
+	readonly also?: readonly string[];
+	readonly outputBytes: number;
+	/** Stops after the command that takes the page to this many bytes of JSON: one at least is answered. */
+	readonly maxBytes: number;
+}
+
+export interface CommandsPage {
+	readonly items: ListedCommand[];
+	/** Where the next page starts; absent when nothing follows. */
+	readonly next?: NewestCursor;
+}
+
 /** One newest-first batch keyed by `NewestCursor`, with each item's cursor and where the next batch starts. */
 export interface NewestPage<T> {
 	readonly items: T[];
@@ -1700,15 +1737,14 @@ export interface ComputeStore {
 	/** Writes that may take an owner from an organisation, which never leave it without one. */
 	readonly ownerWrites: OwnerWrites;
 	/**
-	 * One page of `sandboxId`'s commands, newest first (`startedAt` descending, then `seq` ascending to match
-	 * `newestFirst`), skipping `offset` and returning at most `limit` commands plus whether more follow. SQL stores
-	 * pick the page's IDs from a covering index first and read `data` (which holds stdout and stderr) only for the
-	 * commands answered.
+	 * Up to `limit` of `sandboxId`'s commands, newest first (`startedAt` descending, then `seq` ascending to match
+	 * `newestFirst`), each with at most the last `outputBytes` of its stdout and stderr. SQL stores pick the page's IDs
+	 * from a covering index and cut the output in the database, so the rest of it is never read out; there a NUL or a lone
+	 * surrogate may come as U+FFFD.
 	 */
-	listCommandsPage(
-		sandboxId: string,
-		options: { readonly offset: number; readonly limit: number },
-	): Promise<{ readonly items: StoredCommand[]; readonly hasMore: boolean }>;
+	listCommandsPage(sandboxId: string, options: CommandsPageOptions): Promise<CommandsPage>;
+	/** The IDs of `sandboxId`'s killed commands whose kill its backend hasn't taken yet (`killPending`). */
+	pendingKills(sandboxId: string): Promise<string[]>;
 	/**
 	 * Up to `limit` non-deleting snapshots matching `where`, newest first (`createdAt` descending, then `seq` ascending
 	 * to match `newestFirst`), strictly past `after` when given. SQL stores walk an index on the narrowed key without
@@ -1811,6 +1847,16 @@ export interface ComputeStore {
 		accountId: string,
 		limit: number | undefined,
 	): Promise<boolean>;
+	/**
+	 * As `sandboxes.update`, but a change that takes one of its account's places (`takesPlace`) is written only while the
+	 * account's active count leaves one within `limit`, checked in the write as `insertSandboxesWithinLimit` checks a
+	 * create's. Answers `full` when it doesn't, with nothing written.
+	 */
+	updateSandboxWithinLimit(
+		id: string,
+		change: (current: StoredSandbox) => StoredSandbox | undefined,
+		limit: number,
+	): Promise<StoredSandbox | "full" | undefined>;
 	/**
 	 * IDs of undeleted microVMs whose `capabilities.ports` is not yet true, answered from a sparse partial index
 	 * (zero rows in steady state) so cold-start `grantPorts` never loads full sandbox records.
@@ -2264,7 +2310,8 @@ function memoryEventWrites(
 ): EventWrites {
 	return {
 		async put(event) {
-			events.set(event);
+			// As it first was, when stored again.
+			if (!events.records.has(event.id)) events.set(event);
 			const wanted = [...webhooks.records.values()]
 				.filter((webhook) => webhookWants(webhook, event))
 				.map((webhook) => structuredClone(webhook));
@@ -2493,6 +2540,13 @@ export function createMemoryStore(): ComputeStore {
 		const user = users.records.get(userId);
 		return user !== undefined && user.retiredAt === undefined;
 	};
+	const activeOf = (accountId: string) => {
+		let count = 0;
+		for (const sandbox of sandboxes.records.values()) {
+			if (sandbox.accountId === accountId && holdsPlace(sandbox.state)) count++;
+		}
+		return count;
+	};
 	const historyTables = { deliveries, events, eventOutbox, egress, sandboxSamples } as const;
 	return {
 		users: users.collection,
@@ -2680,17 +2734,38 @@ export function createMemoryStore(): ComputeStore {
 		diskHolders: diskHolders.collection,
 		diskReports: diskReports.collection,
 		diskHolderWrites: memoryDiskHolderWrites(diskReports, diskHolders, stickyDiskVersions),
-		async listCommandsPage(sandboxId, { offset, limit }) {
-			const take = Math.max(1, limit);
-			const skip = Math.max(0, offset);
+		async listCommandsPage(sandboxId, { limit, after, offset = 0, since, also = [], outputBytes, maxBytes }) {
 			const sorted = commands
 				.entries()
-				.filter(({ record }) => record.sandboxId === sandboxId)
-				.sort((a, b) => b.record.startedAt - a.record.startedAt || a.seq - b.seq);
+				.filter(
+					({ seq, record }) =>
+						record.sandboxId === sandboxId &&
+						(since === undefined || record.startedAt >= since || also.includes(record.id)) &&
+						(after === undefined || record.startedAt < after.at || (record.startedAt === after.at && seq > after.seq)),
+				)
+				.sort((a, b) => b.record.startedAt - a.record.startedAt || a.seq - b.seq)
+				.slice(offset);
+			const items: ListedCommand[] = [];
+			let bytes = 0;
+			for (const { record } of sorted.slice(0, Math.max(1, limit))) {
+				if (bytes >= maxBytes) break;
+				const item = listed(structuredClone(record), outputBytes);
+				bytes += new TextEncoder().encode(JSON.stringify(item)).byteLength;
+				items.push(item);
+			}
+			const last = sorted[items.length - 1];
 			return {
-				items: sorted.slice(skip, skip + take).map(({ record }) => structuredClone(record)),
-				hasMore: skip + take < sorted.length,
+				items,
+				...(last !== undefined && items.length < sorted.length
+					? { next: { at: last.record.startedAt, seq: last.seq } }
+					: {}),
 			};
+		},
+		async pendingKills(sandboxId) {
+			return commands
+				.entries()
+				.filter(({ record }) => record.sandboxId === sandboxId && record.state === "killed" && record.killPending)
+				.map(({ record }) => record.id);
 		},
 		async listSnapshotsPage(where, { limit, after }) {
 			const take = Math.max(1, limit);
@@ -2845,26 +2920,21 @@ export function createMemoryStore(): ComputeStore {
 				return sandbox === undefined ? [] : [structuredClone(sandbox)];
 			});
 		},
-		async countActiveSandboxes(accountId) {
-			const active = new Set<string>(ACTIVE_SANDBOX_STATES);
-			let count = 0;
-			for (const sandbox of sandboxes.records.values()) {
-				if (sandbox.accountId === accountId && active.has(sandbox.state)) count++;
-			}
-			return count;
-		},
+		countActiveSandboxes: async (accountId) => activeOf(accountId),
 		async insertSandboxesWithinLimit(records, accountId, limit) {
 			if (records.length === 0) return true;
-			if (limit !== undefined) {
-				const active = new Set<string>(ACTIVE_SANDBOX_STATES);
-				let count = 0;
-				for (const sandbox of sandboxes.records.values()) {
-					if (sandbox.accountId === accountId && active.has(sandbox.state)) count++;
-				}
-				if (count + records.length > limit) return false;
-			}
+			if (limit !== undefined && activeOf(accountId) + records.length > limit) return false;
 			for (const record of records) sandboxes.set(structuredClone(record));
 			return true;
+		},
+		async updateSandboxWithinLimit(id, change, limit) {
+			let full = false;
+			const written = await sandboxes.collection.update(id, (current) => {
+				const next = change(current);
+				full = next !== undefined && takesPlace(current, next) && activeOf(current.accountId) >= limit;
+				return full ? undefined : next;
+			});
+			return full ? "full" : written;
 		},
 		async listMicrovmsMissingPorts() {
 			const missing: string[] = [];
@@ -2887,39 +2957,6 @@ export function createMemoryStore(): ComputeStore {
 				}
 			}
 			return found;
-		},
-	};
-}
-
-/**
- * Spends a host join token the compute API minted, once: for the host registry (`@kantel/hosts`), which registers the
- * host. Answers its name, labels, account and pool, or undefined when it is unknown, used or expired.
- */
-export function joinTokenSpender(store: ComputeStore) {
-	return {
-		async accountOpen(accountId: string) {
-			const account = await store.accounts.get(accountId);
-			return account !== undefined && account.closedAt === undefined;
-		},
-		async spendJoinToken(hash: string, hostId: string, now: number) {
-			const [token] = await store.joinTokens.list({ tokenHash: hash });
-			if (token === undefined) return undefined;
-			// An account's token joins nothing once its account is closed or gone (its person deleted their account).
-			if (token.accountId !== undefined) {
-				const account = await store.accounts.get(token.accountId);
-				if (account === undefined || account.closedAt !== undefined) return undefined;
-			}
-			const spent = await store.joinTokens.update(token.id, (current) =>
-				current.usedAt !== undefined || current.expiresAt <= now ? undefined : { ...current, usedAt: now, hostId },
-			);
-			if (spent === undefined) return undefined;
-			return {
-				id: spent.id,
-				labels: { ...spent.labels },
-				...(spent.name === undefined ? {} : { name: spent.name }),
-				...(spent.accountId === undefined ? {} : { accountId: spent.accountId }),
-				...(spent.poolId === undefined ? {} : { poolId: spent.poolId }),
-			};
 		},
 	};
 }

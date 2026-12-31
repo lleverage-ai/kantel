@@ -829,7 +829,8 @@ export function sandboxScreen(sandbox: Pick<Sandbox, "image">): "desktop" | "bro
 export interface CreateSandboxInput {
 	readonly accountId: string;
 	readonly name?: string;
-	readonly kind: SandboxKind;
+	/** `auto`: a microVM where a host it may go on runs them, else an isolate, as Kantel finds when it places it. */
+	readonly kind: SandboxKind | "auto";
 	/**
 	 * What it gets: vCPUs and memory for a microVM, and a disk where one was chosen; memory alone for an isolate (it
 	 * shares its account's VM's CPU). Absent: the deployment's default.
@@ -872,12 +873,51 @@ export interface SandboxCommand {
 	readonly id: string;
 	readonly command: string;
 	readonly startedAt: number;
+	readonly state: CommandEnd["state"];
 	readonly durationMs?: number;
 	readonly exitCode?: number;
-	/** Who or what ran it: a person, an API key's name. */
+	/** Who or what ran it: a person, an API key's name. Empty where Kantel doesn't say. */
 	readonly by: string;
-	/** The end of what it printed, stdout then stderr, for a command that failed. */
-	readonly output?: string;
+	/** The end of what it printed: a few kilobytes of each stream, or all of it. */
+	readonly stdout: string;
+	readonly stderr: string;
+	/** There is more of it than that, to read with `CommandOutputSource`. */
+	readonly outputCut: boolean;
+}
+
+export type CommandStream = "stdout" | "stderr";
+
+/** Where a command has got to: how it ended, or that it runs. */
+export interface CommandEnd {
+	readonly state: "running" | "exited" | "killed" | "timed_out";
+	readonly durationMs?: number;
+	readonly exitCode?: number;
+}
+
+/** Bytes of a stream from `offset`, how many there are of it now, and whether it went on past what Kantel keeps. */
+export interface CommandOutputPart {
+	readonly bytes: Uint8Array;
+	readonly offset: number;
+	readonly size: number;
+	readonly truncated: boolean;
+}
+
+/** What a command printed, a part at a time, and as it prints it. `signal` lets go of a call. */
+export interface CommandOutputSource {
+	read(
+		sandboxId: string,
+		commandId: string,
+		stream: CommandStream,
+		range: FileRange,
+		signal: AbortSignal,
+	): Promise<CommandOutputPart>;
+	/** Answers once there is more of a stream than `from`, or it has ended, or after a while with neither. */
+	follow(
+		sandboxId: string,
+		commandId: string,
+		from: { readonly [stream in CommandStream]: number },
+		signal: AbortSignal,
+	): Promise<{ readonly end: CommandEnd } & { readonly [stream in CommandStream]?: CommandOutputPart }>;
 }
 
 /** How to reach a sandbox, made when asked for: tokens in it are short-lived. */
@@ -1084,8 +1124,12 @@ export interface SandboxesSource {
 	 * shared ones. Absent, or none: no picker, and Kantel picks.
 	 */
 	hosts?(accountId: string): Promise<readonly HostChoice[]>;
-	/** The account's sandboxes. `show` gets those read so far, where they come in parts. */
-	list(accountId: string, show?: (soFar: readonly Sandbox[]) => void): Promise<readonly Sandbox[]>;
+	/** The account's sandboxes. `show` gets those read so far, where they come in parts; `signal` stops the read. */
+	list(
+		accountId: string,
+		show?: (soFar: readonly Sandbox[]) => void,
+		signal?: AbortSignal,
+	): Promise<readonly Sandbox[]>;
 	/**
 	 * Follows the account's sandboxes live: `changed` with a sandbox's ID each time one changes state, whoever changed it
 	 * (the CLI, the API, an auto-stop), and `deleted` when it was deleted; with none each time the feed reconnects, when
@@ -1129,8 +1173,15 @@ export interface SandboxesSource {
 	 * answers once. Absent: the page offers the CLI's command only.
 	 */
 	sshKey?(id: string, publicKey?: string): Promise<SandboxSshKey>;
-	/** The commands run in it. */
-	history(id: string): Promise<HistoryPage<SandboxCommand>>;
+	/**
+	 * The commands run in it. `newer`: only those started since then, and these by ID as they are now, to bring a history
+	 * already read up to date.
+	 */
+	history(
+		id: string,
+		newer?: { readonly since: number; readonly also: readonly string[] },
+	): Promise<HistoryPage<SandboxCommand>>;
+	readonly commandOutput: CommandOutputSource;
 	/** One sandbox, for its page. */
 	get(id: string): Promise<Sandbox>;
 	/** Its environments, with what each loses to a later one, and attaching and detaching them. Absent: none offered. */
@@ -2087,6 +2138,8 @@ export interface Host {
 	readonly kvm: boolean;
 	/** MicroVMs on it get /dev/kvm of their own. */
 	readonly nestedVirtualisation: boolean;
+	/** Each VM's process runs as a user of its own. Absent when it runs no VMs or hasn't said; only false is shown. */
+	readonly vmsConfined?: boolean;
 	readonly labels: Readonly<Record<string, string>>;
 	readonly lastSeenAt: number;
 	readonly joinedAt: number;

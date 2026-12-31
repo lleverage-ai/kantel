@@ -75,6 +75,61 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a filtered list is as it was after Back, at once",
+		story: "compute--console--sandboxes",
+		run: async (page) => {
+			const search = page.getByLabel("Search sandboxes");
+			await search.fill("er");
+			await page.getByRole("button", { name: "State" }).click();
+			await page.getByRole("menuitemradio", { name: "Running" }).click();
+			const shown = await page.locator("[data-sandbox]").count();
+			await page.locator("[data-sandbox]").first().getByRole("link").first().click();
+			await until(page, "the sandbox is open", () => document.title !== "Sandboxes – Kantel");
+			await page.evaluate(() => history.back());
+			await search.waitFor();
+			is("the search", await search.inputValue(), "er");
+			is("the rows", await page.locator("[data-sandbox]").count(), shown);
+			// Another page and back by its link starts afresh.
+			await page.getByRole("link", { name: "Snapshots" }).click();
+			await page.getByRole("link", { name: "Sandboxes" }).click();
+			await search.waitFor();
+			is("the search from the sidebar", await search.inputValue(), "");
+		},
+	},
+	{
+		name: "a link into another account opens there, and switching away by hand stays away",
+		story: "compute--console--sandbox-in-another-account",
+		run: async (page) => {
+			await until(page, "the sandbox is open", () => document.title === "api-server – Kantel");
+			await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+			const switcher = page.getByRole("complementary").locator("button[aria-haspopup=menu]").first();
+			is("its account is open", (await switcher.textContent())?.includes("Lleverage"), true);
+			await switcher.click();
+			await page.getByRole("menuitemradio", { name: /Personal/ }).click();
+			await until(page, "the list is open", () => document.title === "Sandboxes – Kantel");
+			await page.getByLabel("Search sandboxes").waitFor();
+			await page.waitForTimeout(500);
+			is("the other account stays open", (await switcher.textContent())?.includes("Lleverage"), false);
+		},
+	},
+	{
+		name: "Up and Down walk a long list's every row, and Select all ticks them",
+		story: "compute--sandboxes-page--many",
+		run: async (page) => {
+			const rows = page.locator("tr[data-sandbox]");
+			await rows.nth(59).waitFor({ state: "attached" });
+			await rows
+				.first()
+				.getByRole("button", { name: /^Metrics of/ })
+				.focus();
+			for (let at = 0; at < 59; at++) await page.keyboard.press("ArrowDown");
+			const last = await rows.nth(59).getAttribute("data-sandbox");
+			is("the row", await page.evaluate(() => document.activeElement?.closest("tr")?.dataset.sandbox), last);
+			await page.getByLabel("Select all sandboxes").check();
+			await page.getByText("60 selected").first().waitFor({ state: "attached" });
+		},
+	},
+	{
 		name: "Auto-stop is set from the keyboard, and gives focus back",
 		story: "compute--sandbox-page--overview",
 		run: async (page) => {
@@ -95,6 +150,96 @@ const FLOWS: readonly Flow[] = [
 			await dialog.waitFor({ state: "hidden" });
 			await page.getByText("Stops in 8h").waitFor();
 			is("focus after Save", await focused(page), "button Actions for api-server");
+		},
+	},
+	{
+		name: "a running command's output follows while it is open and on screen, and at no other time",
+		story: "compute--sandbox-logs--default",
+		run: async (page) => {
+			const command = page.getByRole("button", { name: "npm run dev" });
+			const output = page.getByRole("region", { name: "stdout" });
+			const lines = async () => ((await output.textContent()) ?? "").split("\n").length;
+			const show = (state: "visible" | "hidden") =>
+				page.evaluate((visibility) => {
+					Object.defineProperty(document, "visibilityState", { configurable: true, value: visibility });
+					document.dispatchEvent(new Event("visibilitychange"));
+				}, state);
+			await command.press("Enter");
+			is("focus", await focused(page), "button npm run dev");
+			await output.waitFor();
+			const first = await lines();
+			await page.waitForTimeout(2_500);
+			const later = await lines();
+			is("more came while it was open", later > first, true);
+			await show("hidden");
+			const hidden = await lines();
+			await page.waitForTimeout(2_500);
+			is("lines while hidden", await lines(), hidden);
+			await show("visible");
+			await page.waitForTimeout(1_500);
+			is("it goes on when shown again", (await lines()) > hidden, true);
+			await command.press("Enter");
+			is("outputs once closed", await output.count(), 0);
+		},
+	},
+	{
+		name: "a long output is read a page at a time, back and on again",
+		story: "compute--sandbox-logs--long-output",
+		run: async (page) => {
+			const output = page.getByRole("region", { name: "stdout" });
+			await page.getByText("125 KB to 189 KB of 189 KB").waitFor();
+			await page.getByRole("button", { name: "Earlier" }).press("Enter");
+			await page.getByText("61 KB to 125 KB of 189 KB").waitFor();
+			is("one page of it at most", ((await output.textContent()) ?? "").length <= 65_536, true);
+			await page.getByRole("button", { name: "Later" }).click();
+			await page.getByText("125 KB to 189 KB of 189 KB").waitFor();
+		},
+	},
+	{
+		name: "a running command's earlier output is read without being pulled back to its end",
+		story: "compute--sandbox-logs--running-long",
+		run: async (page) => {
+			const output = page.getByRole("region", { name: "stdout" });
+			const text = async () => (await output.textContent()) ?? "";
+			await page.getByRole("button", { name: "Earlier" }).press("Enter");
+			await page.waitForTimeout(500);
+			const earlier = await text();
+			await page.waitForTimeout(2_500);
+			is("it stays while more is printed", (await text()) === earlier, true);
+			await page.getByRole("button", { name: "Later" }).click();
+			await page.waitForTimeout(500);
+			const last = await text();
+			is("it moved on", last === earlier, false);
+			// A page it filled while it was being read is one more press.
+			if (await page.getByRole("button", { name: "Later" }).isEnabled())
+				await page.getByRole("button", { name: "Later" }).click();
+			await page.waitForTimeout(2_500);
+			is("and is followed again", (await text()) === last, false);
+		},
+	},
+	{
+		name: "a running command that isn't followed has its earlier output too",
+		story: "compute--sandbox-logs--four-running",
+		run: async (page) => {
+			const last = page.getByRole("region", { name: "stdout" }).nth(3);
+			const text = async () => (await last.textContent()) ?? "";
+			const earlier = page.getByRole("button", { name: "Earlier" }).nth(3);
+			await earlier.waitFor();
+			const end = await text();
+			await page.waitForTimeout(2_500);
+			is("it isn't followed", (await text()) === end, true);
+			await earlier.click();
+			await page.waitForTimeout(500);
+			const before = await text();
+			is("it went back", before === end, false);
+			// Closing one that is followed gives it that one's place; what is being read stays.
+			await page.getByRole("button", { name: "npm run dev", exact: true }).click();
+			await page.waitForTimeout(2_000);
+			is(
+				"it stays where it was",
+				(await page.getByRole("region", { name: "stdout" }).nth(2).textContent()) === before,
+				true,
+			);
 		},
 	},
 	// In these two the first press is never answered, and a second that got through would be refused with a notice.

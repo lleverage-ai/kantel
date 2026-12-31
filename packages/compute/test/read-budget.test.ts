@@ -699,9 +699,10 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		);
 		expect(sandboxReads.length).toBeLessThanOrEqual(3);
 		expect(
-			observed.some(
-				(sql) =>
-					sql.startsWith("UPDATE compute_api_records SET data = ?, version = version + 1 WHERE kind = ? AND id = ? AND data = ?"),
+			observed.some((sql) =>
+				sql.startsWith(
+					"UPDATE compute_api_records SET data = ?, version = version + 1 WHERE kind = ? AND id = ? AND data = ?",
+				),
 			),
 		).toBe(true);
 

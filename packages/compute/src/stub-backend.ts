@@ -646,6 +646,7 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 
 		async deleteStickyDisk(diskId) {
 			stickyHeads.delete(diskId);
+			return [];
 		},
 
 		start: (sandboxId, options) => reboot(sandboxId, options, false),

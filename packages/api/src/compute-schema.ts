@@ -1401,13 +1401,23 @@ export const ListSandboxesQuery = Type.Object(
 	{ title: "ListSandboxesQuery" },
 );
 
+export const NewSandboxType = Type.Union([Type.Literal("isolate"), Type.Literal("microvm"), Type.Literal("auto")], {
+	title: "NewSandboxType",
+	description:
+		"What to make: a `SandboxType`, or `auto`, a microVM where a host the sandbox may go on (its `host`, `pool` and " +
+		"`hostLabels`) runs them, else an isolate; the answer's `type` says which. A create of type `auto` that names " +
+		"something only a microVM has (`size`, `image`, `mounts`, `stickyDisks`, vCPUs or a disk) makes a microVM, or is " +
+		"refused as one. A Kantel from before `auto` refuses it (`invalid`) and makes nothing. Default: what `from` is a " +
+		"snapshot of, a microVM from a `template`, else an isolate.",
+});
+
 export const CreateSandboxBody = Type.Object(
 	{
 		account: accountQuery,
 		name: Type.Optional(
 			Type.String({ maxLength: 63, description: "Default: a generated name, such as `brave-otter`." }),
 		),
-		type: Type.Optional(SandboxType),
+		type: Type.Optional(NewSandboxType),
 		size: Type.Optional(SandboxSizeName),
 		resources: Type.Optional(SandboxShapeInput),
 		image: Type.Optional(Type.String({ description: "A microVM's base image. Default: the deployment's." })),
@@ -2093,9 +2103,17 @@ export const Command = Type.Object(
 		}),
 		stderr: Type.String(),
 		truncated: Type.Boolean(),
+		outputCut: Type.Optional(
+			Type.Boolean({
+				description:
+					"In a list: `stdout` or `stderr` here is only the end of what Kantel keeps (`outputBytes`). " +
+					"`readCommandOutput` reads the rest, and `getCommand` answers up to 1 MiB of each.",
+			}),
+		),
 		startedAt: Timestamp,
 		endedAt: Type.Optional(Timestamp),
 		durationMs: Type.Optional(Type.Integer()),
+		createdBy: Type.Optional(CreatedBy),
 		needsMicrovm: Type.Optional(
 			Type.Object(
 				{
@@ -2144,6 +2162,41 @@ export const Command = Type.Object(
 );
 
 export const CommandPage = Type.Object({ items: Type.Array(Command), nextCursor }, { title: "CommandPage" });
+
+/** The most of the end of each stream a list answers for a command, in bytes, and how much it does unless asked. */
+export const LIST_OUTPUT_MAX_BYTES = 64 * 1024;
+export const LIST_OUTPUT_DEFAULT_BYTES = 4 * 1024;
+
+export const ListCommandsQuery = Type.Object(
+	{
+		limit,
+		cursor,
+		outputBytes: Type.Optional(
+			Type.Integer({
+				minimum: 0,
+				maximum: LIST_OUTPUT_MAX_BYTES,
+				description:
+					"Answer at most this many bytes of the end of each command's `stdout` and `stderr`: default 4096, at most " +
+					"65536. 0 answers none.",
+			}),
+		),
+		since: Type.Optional(
+			Type.Integer({
+				description:
+					"Only commands started at or after this time. To follow a list, ask from its newest command's `startedAt`, " +
+					"with those last seen running in `also`.",
+			}),
+		),
+		also: Type.Optional(
+			Type.String({
+				maxLength: 4096,
+				description:
+					"With `since`: these commands too, whenever they started, after the others. Their IDs, separated by commas.",
+			}),
+		),
+	},
+	{ title: "ListCommandsQuery" },
+);
 
 export const CommandPath = Type.Object(
 	{ sandboxId: id("The sandbox's ID."), commandId: id("The command's ID.") },
@@ -2292,7 +2345,13 @@ export const FollowCommandQuery = Type.Object(
 	{ title: "FollowCommandQuery" },
 );
 
-const { stdout: _stdout, stderr: _stderr, truncated: _truncated, ...commandStatus } = Command.properties;
+const {
+	stdout: _stdout,
+	stderr: _stderr,
+	truncated: _truncated,
+	outputCut: _outputCut,
+	...commandStatus
+} = Command.properties;
 
 export const CommandStatus = Type.Object(commandStatus, {
 	title: "CommandStatus",
@@ -4517,6 +4576,14 @@ export const Host = Type.Object(
 					"without microVMs, or one from before it said.",
 			}),
 		),
+		vmsConfined: Type.Optional(
+			Type.Boolean({
+				description:
+					"Whether each VM the host starts has its Firecracker process run as a user of its own, seeing only that VM's " +
+					"files. `false`: the machine couldn't do that, so they run as the host agent's own user, and only the VM " +
+					"itself keeps a sandbox in. Absent for a host that runs no VMs, or one from before it said.",
+			}),
+		),
 		capacity: Type.Object(
 			{
 				vcpus: Type.Integer(),
@@ -5368,6 +5435,7 @@ export type Invite = Static<typeof Invite>;
 export type CallerFeatures = Static<typeof CallerFeatures>;
 export type Caller = Static<typeof Caller>;
 export type SandboxType = Static<typeof SandboxType>;
+export type NewSandboxType = Static<typeof NewSandboxType>;
 export type SandboxState = Static<typeof SandboxState>;
 export type SandboxOnHostLost = Static<typeof SandboxOnHostLost>;
 export type SandboxNotRunningCode = Static<typeof SandboxNotRunningCode>;
@@ -5382,6 +5450,7 @@ export type GuestCapabilities = Static<typeof GuestCapabilities>;
 export type GuestFeature = Static<typeof GuestFeature>;
 export type Sandbox = Static<typeof Sandbox>;
 export type CreateSandboxBody = Static<typeof CreateSandboxBody>;
+export type ForkSandboxBody = Static<typeof ForkSandboxBody>;
 export type UpgradeSandboxBody = Static<typeof UpgradeSandboxBody>;
 export type MoveSandboxBody = Static<typeof MoveSandboxBody>;
 export type SandboxMovePlan = Static<typeof SandboxMovePlan>;

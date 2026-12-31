@@ -795,8 +795,28 @@ describe("sandboxes", () => {
 		const { items: commands } = await source.sandboxes.history(made.id);
 		const failed = commands.find((command) => command.exitCode !== undefined && command.exitCode !== 0);
 		const fine = commands.find((command) => command.exitCode === 0);
-		expect(fine?.output).toBeUndefined();
-		expect(failed?.output).toContain("broken");
+		// Each with what it printed, whichever way it ended, and who ran it.
+		expect(fine).toMatchObject({ state: "exited", stdout: "fine\n", outputCut: false, by: "Ada" });
+		expect(failed).toMatchObject({ state: "exited", exitCode: 2, by: "Ada" });
+		expect(failed?.stderr).toContain("broken");
+		// Brought up to date: those since a time, and those named.
+		const newest = commands[0]!;
+		const older = commands.at(-1)!;
+		const newer = await source.sandboxes.history(made.id, { since: newest.startedAt + 1, also: [older.id] });
+		expect(newer.items.map((command) => command.id)).toEqual([older.id]);
+		// Read and followed by the bytes of the stream.
+		const { signal } = new AbortController();
+		const end = await source.sandboxes.commandOutput.read(
+			made.id,
+			fine!.id,
+			"stdout",
+			{ offset: Number.MAX_SAFE_INTEGER, length: 1 },
+			signal,
+		);
+		expect(end).toMatchObject({ offset: 5, size: 5, truncated: false });
+		const rest = await source.sandboxes.commandOutput.follow(made.id, fine!.id, { stdout: 2, stderr: 0 }, signal);
+		expect(rest.end).toMatchObject({ state: "exited", exitCode: 0 });
+		expect(new TextDecoder().decode(rest.stdout?.bytes)).toBe("ne\n");
 	});
 
 	it("reads a path the sandbox refuses (outside an isolate's /workspace) as a refusal, and a failure as a failure", async () => {
@@ -1688,6 +1708,40 @@ describe("hosts", () => {
 			pages += 1;
 		}
 		expect(pages).toBe(25);
+	});
+
+	it("keeps each page's sandboxes as they were first shown, and reads no page nobody wants", async () => {
+		const { api, fetchApi } = setup();
+		const plain = await open(fetchApi);
+		const accountId = await personalAccount(plain);
+		await plain.sandboxes.create({ accountId, kind: "isolate" });
+		await api.service.idle();
+		let read = 0;
+		const paged: typeof fetch = async (input, init) => {
+			const url = new URL(input instanceof Request ? input.url : input, ORIGIN);
+			if (url.pathname !== "/v1/sandboxes") return fetchApi(input, init);
+			init?.signal?.throwIfAborted();
+			const at = read++;
+			url.searchParams.delete("cursor");
+			const { items } = (await (await fetchApi(url, { headers: init?.headers ?? {} })).json()) as {
+				items: { id: string }[];
+			};
+			return Response.json({
+				items: items.map((item) => ({ ...item, id: `${item.id}_${at}` })),
+				...(at === 4 ? {} : { nextCursor: String(at + 1) }),
+			});
+		};
+		const source = await open(paged);
+		const shown: (readonly unknown[])[] = [];
+		const listed = await source.sandboxes.list(accountId, (soFar) => shown.push(soFar));
+		expect(shown.map((soFar) => soFar.length)).toEqual([1, 2, 3, 4]);
+		for (const soFar of shown) for (const [at, box] of soFar.entries()) expect(box).toBe(listed[at]);
+
+		read = 0;
+		const unwanted = new AbortController();
+		const left = source.sandboxes.list(accountId, () => unwanted.abort(), unwanted.signal);
+		await expect(left).rejects.toThrow();
+		expect(read).toBe(1);
 	});
 
 	it("reads a sandbox's metrics over an hour, a day or a week, leaving out what nothing measured", async () => {

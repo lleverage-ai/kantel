@@ -1034,14 +1034,14 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 			});
 		}
 		queries.splice(0);
-		const cmdPage = await store.listCommandsPage?.("sbx_1", { offset: 1, limit: 2 });
-		expect(cmdPage?.items.map((c) => c.id)).toEqual(["cmd_5", "cmd_2"]);
-		expect(cmdPage?.hasMore).toBe(true);
+		const cmdPage = await store.listCommandsPage("sbx_1", { offset: 1, limit: 2, outputBytes: 4, maxBytes: 1e6 });
+		expect(cmdPage.items.map((c) => c.id)).toEqual(["cmd_5", "cmd_2"]);
+		expect(cmdPage.next).toBeDefined();
 		const cmdIdQuery = queries.find((q) => q.sql.startsWith("SELECT id FROM compute_api_records"));
-		const cmdDataQuery = queries.find((q) => q.sql.startsWith("SELECT id, data FROM compute_api_records"));
+		const cmdDataQuery = queries.find((q) => q.sql.includes("json_remove(data, '$.stdout'"));
 		expect(cmdIdQuery).toBeDefined();
 		expect(cmdDataQuery).toBeDefined();
-		expect(cmdDataQuery?.params).toEqual(["cmd_5", "cmd_2"]);
+		expect(cmdDataQuery?.params).toEqual(["cmd_5", "cmd_2", 1e6]);
 		const cmdIdPlan = await planOf(cmdIdQuery!.sql, cmdIdQuery!.params);
 		expect(cmdIdPlan[0]).toContain("USING COVERING INDEX compute_api_records_commands_by_sandbox_started");
 		expect(cmdIdPlan.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
@@ -1779,7 +1779,7 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 
 		// 6. listCommandsPage (including NUL-bearing cmd_0!)
 		captured.splice(0);
-		const cmdPage = await tracedStore.listCommandsPage("sbx_0", { offset: 0, limit: 3 });
+		const cmdPage = await tracedStore.listCommandsPage("sbx_0", { limit: 3, outputBytes: 64, maxBytes: 1e6 });
 		expect(cmdPage.items.length).toBe(3);
 		await expectIndexed("listCommandsPage", captured[0]!, "compute_api_records_commands_by_sandbox_");
 

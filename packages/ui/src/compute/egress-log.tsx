@@ -20,18 +20,9 @@ import { ChevronDownIcon, ChevronRightIcon } from "../primitives/icons.tsx";
 import { BreakableCommand } from "../primitives/one-time-secret.tsx";
 import { StatusLabel } from "../primitives/status.tsx";
 import { bytesText } from "./compute-model.ts";
+import { ALL_SANDBOXES, EGRESS_LOG_FILTERS, type EgressLogFilter, type EgressLogFilters } from "./egress-filters.ts";
 import { type DenialFix, denialFixes, type LoggedEntry, type ProtectedVariableRow } from "./egress-overview.ts";
 import { cellMono, TableFrame, table, td, th } from "./parts.tsx";
-
-export type EgressLogFilter = "all" | "denied" | "swapped";
-
-const FILTERS: readonly { value: EgressLogFilter; label: string }[] = [
-	{ value: "all", label: "All" },
-	{ value: "denied", label: "Denied" },
-	{ value: "swapped", label: "Swapped" },
-];
-
-const ALL_SANDBOXES = "";
 
 const matches = (entry: LoggedEntry, filter: EgressLogFilter): boolean =>
 	filter === "all" || (filter === "denied" ? entry.decision === "denied" : entry.swapped.length > 0);
@@ -58,6 +49,9 @@ export interface EgressLogProps {
 	readonly onAllow?: (entry: LoggedEntry) => void;
 	/** Said when nothing has been logged. */
 	readonly emptyText?: string;
+	/** The filters, where the app keeps them (the address), and how it's told of a change. */
+	readonly filters?: EgressLogFilters;
+	readonly onFilters?: (filters: EgressLogFilters) => void;
 	/** Show this filter, and these denials open, first: for a story. */
 	readonly initialFilter?: EgressLogFilter;
 	readonly initialOpen?: readonly string[];
@@ -72,12 +66,15 @@ export function EgressLog({
 	environmentHref,
 	onAllow,
 	emptyText = "Nothing has left a sandbox yet.",
+	filters: given,
+	onFilters,
 	initialFilter = "all",
 	initialOpen = [],
 }: EgressLogProps) {
-	const [filter, setFilter] = useState<EgressLogFilter>(initialFilter);
-	const [sandbox, setSandbox] = useState(ALL_SANDBOXES);
-	const [query, setQuery] = useState("");
+	const [own, setOwn] = useState<EgressLogFilters>({ show: initialFilter, sandbox: ALL_SANDBOXES, search: "" });
+	const chosen = given ?? own;
+	const { show: filter, sandbox, search: query } = chosen;
+	const set = (change: Partial<EgressLogFilters>) => (onFilters ?? setOwn)({ ...chosen, ...change });
 	const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set(initialOpen));
 	const toggle = (id: string) =>
 		setOpen((current) => {
@@ -89,6 +86,8 @@ export function EgressLog({
 	const sandboxes = [...new Map(entries.map((entry) => [entry.sandboxId, entry.sandboxName])).entries()].sort((a, b) =>
 		a[1].localeCompare(b[1]),
 	);
+	// One the address names that has nothing in the log stays chosen, so it can be cleared.
+	if (sandbox !== ALL_SANDBOXES && !sandboxes.some(([id]) => id === sandbox)) sandboxes.push([sandbox, sandbox]);
 	const inSandbox = entries.filter((entry) => sandbox === ALL_SANDBOXES || entry.sandboxId === sandbox);
 	const needle = query.trim().toLowerCase();
 	const searched = inSandbox.filter(
@@ -100,21 +99,21 @@ export function EgressLog({
 		denied: searched.filter((entry) => matches(entry, "denied")).length,
 		swapped: searched.filter((entry) => matches(entry, "swapped")).length,
 	};
-	const choosing = sandboxColumn && sandboxes.length > 1;
+	const choosing = sandboxColumn && (sandboxes.length > 1 || sandbox !== ALL_SANDBOXES);
 
 	const filters = (
 		<div className="flex min-w-0 flex-wrap items-center gap-2">
 			<div className={narrow ? "basis-full" : "contents"}>
 				<SegmentedControl
 					label="Show"
-					options={FILTERS.map((option) => ({
+					options={EGRESS_LOG_FILTERS.map((option) => ({
 						...option,
 						...(counts[option.value] === undefined ? {} : { count: counts[option.value] }),
 						// Denials are the log's problems: their count in the error colour, as the sandboxes' Error count is.
 						alert: option.value === "denied" && (counts.denied ?? 0) > 0,
 					}))}
 					value={filter}
-					onChange={setFilter}
+					onChange={(show) => set({ show })}
 				/>
 			</div>
 			{/* On a phone the sandbox and the search share the line under the filter, so the log starts sooner. */}
@@ -124,7 +123,7 @@ export function EgressLog({
 					hideLabel
 					{...(narrow ? { className: "min-w-0 flex-1" } : { width: "short" as const })}
 					value={sandbox}
-					onChange={(event) => setSandbox(event.currentTarget.value)}
+					onChange={(event) => set({ sandbox: event.currentTarget.value })}
 					options={[
 						{ value: ALL_SANDBOXES, label: "All sandboxes" },
 						...sandboxes.map(([id, name]) => ({ value: id, label: name })),
@@ -140,7 +139,7 @@ export function EgressLog({
 					type="search"
 					placeholder="Host or path"
 					value={query}
-					onChange={(event) => setQuery(event.currentTarget.value)}
+					onChange={(event) => set({ search: event.currentTarget.value })}
 					spellCheck={false}
 				/>
 			}

@@ -979,6 +979,49 @@ describe("usage ticks across gateway replicas over one store", () => {
 		]);
 	});
 
+	it("keep a mean whose write failed, and write it on a later pass", async () => {
+		let clock = T0;
+		const { store, id } = await replicas(() => clock);
+		let failing: "samples" | "sandbox" | undefined = "samples";
+		const down = async (): Promise<never> => {
+			throw new Error("the database is away");
+		};
+		const { api } = setup(hostless(() => clock).backend, () => clock, {
+			...store,
+			sandboxes: {
+				...store.sandboxes,
+				update: (...args) => (failing === "sandbox" ? down() : store.sandboxes.update(...args)),
+			},
+			sandboxSamples: {
+				...store.sandboxSamples,
+				insert: (record) => (failing === "samples" ? down() : store.sandboxSamples.insert(record)),
+			},
+		});
+		const next = async (cpu: number) => {
+			await api.service.recordUsage(STUB_HOST_ID, tick(clock, [reading(id, cpu)]));
+			clock += ROLLUP_MS;
+		};
+		await next(0.1);
+		// The first 5 minutes close as the store is away, then the second as only the sandbox's own record can't be written.
+		await next(0.2);
+		expect(await store.sandboxSamples.get(id)).toBeUndefined();
+		failing = "sandbox";
+		await next(0.3);
+		failing = undefined;
+		await next(0.4);
+		await api.service.sampleUsage();
+		expect((await store.sandboxSamples.get(id))?.samples.map(({ at, cpu }) => [at, cpu])).toEqual([
+			[T0, 0.1],
+			[T0 + ROLLUP_MS, 0.2],
+			[T0 + 2 * ROLLUP_MS, 0.3],
+			[T0 + 3 * ROLLUP_MS, 0.4],
+		]);
+		// The sandbox's own summary has them all too.
+		expect((await store.sandboxes.get(id))?.sampleSummary?.recent.map((each) => each.cpu)).toEqual([
+			0.1, 0.2, 0.3, 0.4,
+		]);
+	});
+
 	it("keep the summary of the newest samples, whichever replica writes its own last", async () => {
 		let clock = T0;
 		const { b, store, id } = await replicas(() => clock);

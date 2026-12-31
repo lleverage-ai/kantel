@@ -356,6 +356,13 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 
 	/** The session `refused` signs in (`credential`) was refused, or is over. One signed in to since is left alone. */
 	const drop = (refused: Record<string, string>) => {
+		// Asked again on its own, as only its key says which cookie is its: the gateway clears that if the session is over,
+		// and leaves one that an older gateway refused.
+		if (refused[SESSION_KEY_HEADER] !== undefined) {
+			void clientWith(() => refused)
+				.tradeSession()
+				.catch(() => undefined);
+		}
 		if (!isCurrent(refused)) return;
 		if (tokens.get() === undefined && keys.get() !== undefined) cookieRefused = true;
 		tokens.clear();

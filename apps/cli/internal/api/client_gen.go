@@ -358,6 +358,12 @@ type ListCommandsQuery struct {
 	Limit *int64
 	// A previous page's `nextCursor`.
 	Cursor *string
+	// Answer at most this many bytes of the end of each command's `stdout` and `stderr`: default 4096, at most 65536. 0 answers none.
+	OutputBytes *int64
+	// Only commands started at or after this time. To follow a list, ask from its newest command's `startedAt`, with those last seen running in `also`.
+	Since *int64
+	// With `since`: these commands too, whenever they started, after the others. Their IDs, separated by commas.
+	Also *string
 }
 
 func (q *ListCommandsQuery) values() url.Values {
@@ -367,6 +373,9 @@ func (q *ListCommandsQuery) values() url.Values {
 	}
 	setQuery(v, "limit", q.Limit)
 	setQuery(v, "cursor", q.Cursor)
+	setQuery(v, "outputBytes", q.OutputBytes)
+	setQuery(v, "since", q.Since)
+	setQuery(v, "also", q.Also)
 	return v
 }
 
@@ -1637,7 +1646,7 @@ func (c *Client) ListSandboxes(ctx context.Context, query *ListSandboxesQuery, o
 	return &out, nil
 }
 
-// CreateSandbox POST /sandboxes: Create a sandbox. Makes a sandbox and starts it: an isolate unless `type` says `microvm`, from a snapshot when `from` names one. `resources` sets its vCPUs and memory, and a microVM's disk (`diskGb`), which may also go alone or beside `size` (`getSandboxShapes` says what may be asked); `size`, a named size, still works for now. Answers as soon as it is placed (`starting`), or once it runs with `wait`. A full deployment is `exhausted`; no host able to run the type is `unavailable`. `mounts` (experimental) are for microVMs only: an isolate's are refused (`not_supported`), because an isolate is a shell over files the host keeps, with no file system of its own to mount a drive or a bucket into. A mount whose bundle or bucket source isn't the account's is `not_found`; with the deployment's `KANTEL_MOUNTS` switch off, any `mounts` are `not_supported`. A key needs `sandboxes:write`.
+// CreateSandbox POST /sandboxes: Create a sandbox. Makes a sandbox and starts it: an isolate unless `type` says `microvm`, or `auto` for a microVM where a host offers one; from a snapshot when `from` names one. `resources` sets its vCPUs and memory, and a microVM's disk (`diskGb`), which may also go alone or beside `size` (`getSandboxShapes` says what may be asked); `size`, a named size, still works for now. Answers as soon as it is placed (`starting`), or once it runs with `wait`. A full deployment is `exhausted`; no host able to run the type is `unavailable`. `mounts` (experimental) are for microVMs only: an isolate's are refused (`not_supported`), because an isolate is a shell over files the host keeps, with no file system of its own to mount a drive or a bucket into. A mount whose bundle or bucket source isn't the account's is `not_found`; with the deployment's `KANTEL_MOUNTS` switch off, any `mounts` are `not_supported`. A key needs `sandboxes:write`.
 func (c *Client) CreateSandbox(ctx context.Context, body CreateSandboxBody, opts ...CallOption) (*Sandbox, error) {
 	var out Sandbox
 	if err := c.Do(ctx, Call{Method: "POST", Path: "/sandboxes", Query: nil, Body: body, Idempotent: true, Out: &out}, opts...); err != nil {
@@ -1682,7 +1691,7 @@ func (c *Client) OpenBrowser(ctx context.Context, sandboxID string, body ViewAcc
 	return &out, nil
 }
 
-// ListCommands GET /sandboxes/{sandboxId}/commands: List a sandbox's commands. Its commands, newest first, also while it is stopped. A key needs `exec`.
+// ListCommands GET /sandboxes/{sandboxId}/commands: List a sandbox's commands. Its commands, newest first, also while it is stopped, each with the end of its output (`outputBytes`): one with more says so (`outputCut`). A page is about 4 MiB at most, so it may hold fewer than `limit`; `nextCursor` goes on. A key needs `exec`.
 func (c *Client) ListCommands(ctx context.Context, sandboxID string, query *ListCommandsQuery, opts ...CallOption) (*CommandPage, error) {
 	var out CommandPage
 	if err := c.Do(ctx, Call{Method: "GET", Path: fmt.Sprintf("/sandboxes/%s/commands", url.PathEscape(sandboxID)), Query: query.values(), Out: &out}, opts...); err != nil {

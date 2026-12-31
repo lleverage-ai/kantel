@@ -1,21 +1,26 @@
 // A sandbox's Logs tab: one timeline, newest first, of the commands that ran in it and what happened to it (made,
-// snapshots taken, stopped). A failed command opens in place with the end of its output. A table on a wide screen,
-// rows on a phone. Follow reads the commands again every few seconds while it runs.
+// snapshots taken, stopped). A command opens in place with its output, followed while it runs. A table on a wide
+// screen, rows on a phone. Follow asks every few seconds, while the page is on screen, for the commands started since
+// the newest it has and those it last saw running.
 
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "../primitives/button.tsx";
-import { CopyButton, SegmentedControl } from "../primitives/controls.tsx";
+import { useNow } from "../primitives/clock.ts";
+import { SegmentedControl } from "../primitives/controls.tsx";
 import { duration } from "../primitives/format.ts";
+import { ChevronDownIcon, ChevronRightIcon } from "../primitives/icons.tsx";
 import { useReloadOn } from "../primitives/load.ts";
 import { EventIcon } from "../primitives/lucide.tsx";
+import { usePageShown } from "../primitives/page-shown.ts";
 import { SideScroll } from "../primitives/side-scroll.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
-import { Badge } from "../primitives/status.tsx";
+import { Badge, StatusLabel } from "../primitives/status.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import { Switch } from "../primitives/switch.tsx";
+import { CommandOutput } from "./command-output-view.tsx";
 import type { Sandbox, SandboxCommand, SandboxesSource, SandboxSnapshot, SnapshotsSource } from "./compute-model.ts";
 import { ShowMore, useHistory } from "./history.tsx";
-import { CodeWell, messageOf, table, tableFrame } from "./parts.tsx";
+import { messageOf, table, tableFrame } from "./parts.tsx";
 
 export type LogFilter = "all" | "commands" | "events";
 
@@ -32,6 +37,10 @@ const FILTERS: readonly { value: LogFilter; label: string }[] = [
 
 /** How often Follow reads the commands again, in milliseconds. */
 const FOLLOW_MS = 5000;
+/** Follow starts again from the newest page once it has added this many, so a tab left open doesn't grow for ever. */
+const FOLLOWED_MAX = 200;
+/** How many open commands are followed at once, newest first: each holds one of the few connections a browser makes. */
+const OPEN_FOLLOWED = 3;
 
 /**
  * The timeline, newest first: the commands, the sandbox being made (from its environment, or forked), and each
@@ -72,7 +81,146 @@ function timeText(at: number, now: number): string {
 }
 
 const failed = (entry: LogEntry): boolean =>
-	entry.kind === "command" && entry.command.exitCode !== undefined && entry.command.exitCode !== 0;
+	entry.kind === "command" &&
+	(entry.command.state === "timed_out" || (entry.command.state === "exited" && (entry.command.exitCode ?? 0) !== 0));
+
+/** Commands as first read, with what was read of them since, and those started since. An end, once seen, stands. */
+export function broughtUpToDate(
+	read: readonly SandboxCommand[],
+	since: ReadonlyMap<string, SandboxCommand>,
+): readonly SandboxCommand[] {
+	const known = new Set(read.map(({ id }) => id));
+	return [
+		...[...since.values()].filter(({ id }) => !known.has(id)),
+		...read.map((command) => (command.state === "running" ? (since.get(command.id) ?? command) : command)),
+	];
+}
+
+/** What was read since, with `items` read now. Answers come in any order: one that ended doesn't run again. */
+export function withRead(
+	since: ReadonlyMap<string, SandboxCommand>,
+	items: readonly SandboxCommand[],
+): ReadonlyMap<string, SandboxCommand> {
+	const next = new Map(since);
+	for (const item of items) {
+		const seen = next.get(item.id);
+		if (item.state !== "running" || seen === undefined || seen.state === "running") next.set(item.id, item);
+	}
+	return next;
+}
+
+/** What to ask for to bring `commands` up to date: those started since the newest, and those last seen running. */
+export const newerThan = (commands: readonly SandboxCommand[]) =>
+	commands.length === 0
+		? undefined
+		: {
+				since: Math.max(...commands.map(({ startedAt }) => startedAt)),
+				also: commands.filter(({ state }) => state === "running").map(({ id }) => id),
+			};
+
+/** A sandbox's commands, read as far as someone looks, and while `following` brought up to date every `FOLLOW_MS`. */
+function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string, following: boolean) {
+	const ran = useHistory(() => source.history(sandboxId), [source, sandboxId]);
+	const [since, setSince] = useState<ReadonlyMap<string, SandboxCommand>>(new Map());
+	const read = ran.state.status === "ready" ? ran.state.value : undefined;
+	const commands = useMemo(() => (read === undefined ? undefined : broughtUpToDate(read, since)), [read, since]);
+	const latest = useRef(commands);
+	latest.current = commands;
+	const readAt = useRef(0);
+	const take = useCallback((items: readonly SandboxCommand[]) => {
+		setSince((current) => withRead(current, items));
+	}, []);
+	const { reload } = ran;
+	const again = useCallback(() => {
+		setSince(new Map());
+		reload();
+	}, [reload]);
+	// Not while the whole is being read, or couldn't be: `useLoad` tries that again itself, and says so.
+	const ready = ran.state.status === "ready" && ran.state.stale === undefined && !ran.pending;
+	const shown = usePageShown();
+	useEffect(() => {
+		if (!following || !ready || !shown) return;
+		let live = true;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const next = () => {
+			timer = setTimeout(tick, Math.max(0, readAt.current + FOLLOW_MS - Date.now()));
+		};
+		const tick = async () => {
+			readAt.current = Date.now();
+			try {
+				const newer = await source.history(sandboxId, newerThan(latest.current ?? []));
+				if (!live) return;
+				// More at once than a page holds.
+				if (newer.more !== undefined) return again();
+				take(newer.items);
+				next();
+			} catch {
+				if (live) again();
+			}
+		};
+		next();
+		return () => {
+			live = false;
+			clearTimeout(timer);
+		};
+	}, [following, ready, shown, source, sandboxId, take, again]);
+	useEffect(() => {
+		if (since.size > FOLLOWED_MAX) again();
+	}, [since.size, again]);
+	return { ran, commands, take, shown, reload: again };
+}
+
+/** How long a running command has run, ticking on from the page's own time. */
+function RunningFor({ since, now }: { since: number; now: number }) {
+	const tick = useNow(1000);
+	const first = useRef({ now, tick });
+	return <>{duration(first.current.now - since + (tick - first.current.tick))}</>;
+}
+
+const took = (command: SandboxCommand, now: number) =>
+	command.state === "running" ? (
+		<RunningFor since={command.startedAt} now={now} />
+	) : command.durationMs === undefined ? null : (
+		duration(command.durationMs)
+	);
+
+/** How a command stands: Running, or how it ended. `named`: a phone's, with no column to say what the number is. */
+function Outcome({ command, named = false }: { command: SandboxCommand; named?: boolean }) {
+	if (command.state === "running") return <StatusLabel status="working">Running</StatusLabel>;
+	if (command.state === "timed_out") return <Badge tone="error">Timed out</Badge>;
+	if (command.state === "killed") return <span className="text-muted">Killed</span>;
+	if (command.exitCode === undefined) return null;
+	if (command.exitCode !== 0) return <Badge tone="error">{`${named ? "Exit " : ""}${command.exitCode}`}</Badge>;
+	return named ? null : <span className="text-faint">0</span>;
+}
+
+/** A command, as the button that opens its output. */
+function CommandButton({
+	command,
+	open,
+	detailId,
+	onToggle,
+}: {
+	command: SandboxCommand;
+	open: boolean;
+	detailId: string;
+	onToggle: () => void;
+}) {
+	const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
+	return (
+		<button
+			type="button"
+			className="kt-focusable flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-xs text-left font-mono text-code text-fg"
+			aria-expanded={open}
+			aria-controls={open ? detailId : undefined}
+			title={command.command}
+			onClick={onToggle}
+		>
+			<Chevron size="sm" className="flex-none text-faint" />
+			<span className="truncate">{command.command}</span>
+		</button>
+	);
+}
 
 const head = "h-control-md border-b border-border px-2 py-0 label-caps whitespace-nowrap text-muted";
 const cell = "border-b border-border px-2 py-2 align-middle";
@@ -83,33 +231,36 @@ export function SandboxLogs({
 	sandbox,
 	now,
 	narrow = false,
+	initialOpen,
 }: {
-	source: Pick<SandboxesSource, "history">;
+	source: Pick<SandboxesSource, "history" | "commandOutput">;
 	snapshots: Pick<SnapshotsSource, "history">;
 	sandbox: Sandbox;
 	now: number;
 	narrow?: boolean;
+	/** Show these open first: for a story. */
+	initialOpen?: readonly string[];
 }) {
-	const ran = useHistory(() => source.history(sandbox.id), [source, sandbox.id]);
-	const taken = useHistory(() => snapshots.history(sandbox.id), [snapshots, sandbox.id]);
-	const reload = useCallback(() => {
-		ran.reload();
-		taken.reload();
-	}, [ran.reload, taken.reload]);
-	const pending = ran.pending || taken.pending;
 	const [filter, setFilter] = useState<LogFilter>("all");
 	const [follow, setFollow] = useState(false);
-	// Failed commands opened by the person; the newest failure starts open.
-	const [opened, setOpened] = useState<ReadonlySet<string>>();
-	const following = follow && sandbox.state === "running";
-	// The next read is asked for only once none is on its way (Follow's own, a snapshot's, Try again's), so a slow one
-	// isn't overtaken and only one runs. A read starting clears a wait already set.
-	useEffect(() => {
-		if (!following || pending) return;
-		const timer = setTimeout(reload, FOLLOW_MS);
-		return () => clearTimeout(timer);
-	}, [following, pending, reload]);
-	// A stop (or a save) adds a snapshot, and its event, after Follow has ended: read again when it does.
+	const {
+		ran,
+		commands,
+		take,
+		shown,
+		reload: readCommands,
+	} = useCommands(source, sandbox.id, follow && sandbox.state === "running");
+	const taken = useHistory(() => snapshots.history(sandbox.id), [snapshots, sandbox.id]);
+	const reload = useCallback(() => {
+		readCommands();
+		taken.reload();
+	}, [readCommands, taken.reload]);
+	// Opened or closed by the person; the newest failure starts open.
+	const [opened, setOpened] = useState<ReadonlySet<string> | undefined>(() =>
+		initialOpen === undefined ? undefined : new Set(initialOpen),
+	);
+	const details = useId();
+	// A stop (or a save) adds a snapshot, and its event, and a stop ends its commands.
 	useReloadOn(sandbox.snapshot?.id, reload);
 
 	const unread = ran.state.status === "error" ? ran.state : taken.state.status === "error" ? taken.state : undefined;
@@ -127,12 +278,13 @@ export function SandboxLogs({
 			</Notice>
 		);
 	}
-	if (ran.state.status !== "ready" || taken.state.status !== "ready") return <Skeleton lines={5} />;
-	const commands = ran.state.value;
+	if (ran.state.status !== "ready" || commands === undefined || taken.state.status !== "ready")
+		return <Skeleton lines={5} />;
+	const read = ran.state.value;
 	const history = taken.state.value;
 	// Each is read back to a time of its own: before the later of them, one's entries would show without the other's.
 	const from = Math.max(
-		ran.more === undefined ? 0 : (commands.at(-1)?.startedAt ?? 0),
+		ran.more === undefined ? 0 : (read.at(-1)?.startedAt ?? 0),
 		taken.more === undefined ? 0 : (history.at(-1)?.takenAt ?? 0),
 	);
 	const more =
@@ -140,7 +292,7 @@ export function SandboxLogs({
 			? {}
 			: {
 					more: () => {
-						if (ran.more !== undefined && (commands.at(-1)?.startedAt ?? 0) >= from) ran.more();
+						if (ran.more !== undefined && (read.at(-1)?.startedAt ?? 0) >= from) ran.more();
 						if (taken.more !== undefined && (history.at(-1)?.takenAt ?? 0) >= from) taken.more();
 					},
 				};
@@ -160,6 +312,20 @@ export function SandboxLogs({
 		else next.add(id);
 		setOpened(next);
 	};
+	const followed = entries
+		.filter((entry) => entry.kind === "command" && entry.command.state === "running" && open.has(entry.id))
+		.slice(0, OPEN_FOLLOWED);
+	const output = (command: SandboxCommand) => (
+		<CommandOutput
+			source={source.commandOutput}
+			sandboxId={sandbox.id}
+			command={command}
+			live={followed.some(({ id }) => id === command.id)}
+			onScreen={shown}
+			onEnded={(ended) => take([ended])}
+		/>
+	);
+	const detailId = (id: string) => `${details}-${id}`;
 
 	return (
 		<div className="flex min-w-0 flex-col gap-3">
@@ -178,25 +344,23 @@ export function SandboxLogs({
 					{entries.map((entry) => (
 						<li key={entry.id} className="flex min-w-0 flex-col gap-1 border-b border-border py-3" data-log={entry.id}>
 							<span className="flex min-w-0 items-center gap-2">
-								{entry.kind === "command" && failed(entry) && entry.command.output !== undefined ? (
-									<button
-										type="button"
-										className="kt-focusable min-w-0 flex-1 cursor-pointer truncate rounded-xs text-left font-mono text-code text-fg"
-										aria-expanded={open.has(entry.id)}
-										onClick={() => toggle(entry.id)}
-									>
-										{entry.command.command}
-									</button>
-								) : entry.kind === "command" ? (
-									<code className="min-w-0 flex-1 truncate font-mono text-code text-fg">{entry.command.command}</code>
+								{entry.kind === "command" ? (
+									<CommandButton
+										command={entry.command}
+										open={open.has(entry.id)}
+										detailId={detailId(entry.id)}
+										onToggle={() => toggle(entry.id)}
+									/>
 								) : (
 									<span className="flex min-w-0 flex-1 items-center gap-2 text-md text-fg">
 										<EventIcon size="sm" />
 										<span className="truncate">{entry.text}</span>
 									</span>
 								)}
-								{failed(entry) && entry.kind === "command" ? (
-									<Badge tone="error">Exit {entry.command.exitCode}</Badge>
+								{entry.kind === "command" ? (
+									<span className="flex-none empty:hidden">
+										<Outcome command={entry.command} named />
+									</span>
 								) : null}
 							</span>
 							<span className="flex min-w-0 flex-wrap gap-x-3 text-sm text-muted">
@@ -204,14 +368,14 @@ export function SandboxLogs({
 								{(entry.kind === "command" ? entry.command.by : entry.by) === "" ? null : (
 									<span>{entry.kind === "command" ? entry.command.by : entry.by}</span>
 								)}
-								{entry.kind === "command" && entry.command.durationMs !== undefined ? (
-									<span>{duration(entry.command.durationMs)}</span>
+								{entry.kind === "command" ? (
+									<span className="tabular-nums empty:hidden">{took(entry.command, now)}</span>
 								) : null}
 							</span>
-							{entry.kind === "command" && entry.command.output !== undefined && open.has(entry.id) ? (
-								<CodeWell label="Its output" className="mt-1">
-									{entry.command.output}
-								</CodeWell>
+							{entry.kind === "command" && open.has(entry.id) ? (
+								<div id={detailId(entry.id)} className="min-w-0 pt-1">
+									{output(entry.command)}
+								</div>
 							) : null}
 						</li>
 					))}
@@ -240,11 +404,21 @@ export function SandboxLogs({
 						</thead>
 						<tbody>
 							{entries.map((entry) => {
-								const isOpen = open.has(entry.id);
-								const output = entry.kind === "command" ? entry.command.output : undefined;
+								const isOpen = entry.kind === "command" && open.has(entry.id);
 								return (
 									<Fragment key={entry.id}>
-										<tr className={isOpen ? "bg-hover" : "hover:bg-hover"} data-log={entry.id}>
+										{/* A command is one target: a click anywhere on its row opens it, as its button does from the keyboard. */}
+										<tr
+											className={`${isOpen ? "bg-hover" : "hover:bg-hover"} ${entry.kind === "command" ? "cursor-pointer" : ""}`}
+											data-log={entry.id}
+											onClick={
+												entry.kind === "event"
+													? undefined
+													: (event) => {
+															if (!(event.target as HTMLElement).closest("button, a")) toggle(entry.id);
+														}
+											}
+										>
 											<td className={`${cell} font-mono text-code whitespace-nowrap text-faint tabular-nums`}>
 												{timeText(entry.at, now)}
 											</td>
@@ -254,47 +428,30 @@ export function SandboxLogs({
 														<EventIcon size="sm" />
 														{entry.text}
 													</span>
-												) : failed(entry) && output !== undefined ? (
-													<button
-														type="button"
-														className="kt-focusable block max-w-full cursor-pointer truncate rounded-xs text-left font-mono text-code text-fg"
-														aria-expanded={isOpen}
-														onClick={() => toggle(entry.id)}
-													>
-														{entry.command.command}
-													</button>
 												) : (
-													<code className="block truncate font-mono text-code text-fg">{entry.command.command}</code>
+													<CommandButton
+														command={entry.command}
+														open={isOpen}
+														detailId={detailId(entry.id)}
+														onToggle={() => toggle(entry.id)}
+													/>
 												)}
 											</td>
 											<td className={`${cell} whitespace-nowrap text-muted`}>
-												{(entry.kind === "command" ? entry.command.by : entry.by) || "–"}
+												{entry.kind === "command" ? entry.command.by : entry.by}
 											</td>
 											<td className={`${cell} text-right whitespace-nowrap tabular-nums`}>
-												{entry.kind === "event" || entry.command.exitCode === undefined ? (
-													<span className="text-faint">–</span>
-												) : failed(entry) ? (
-													<Badge tone="error">{String(entry.command.exitCode)}</Badge>
-												) : (
-													<span className="text-faint">{entry.command.exitCode}</span>
-												)}
+												{entry.kind === "command" ? <Outcome command={entry.command} /> : null}
 											</td>
 											<td className={`${cell} text-right whitespace-nowrap text-faint tabular-nums`}>
-												{entry.kind === "command" && entry.command.durationMs !== undefined
-													? duration(entry.command.durationMs)
-													: "–"}
+												{entry.kind === "command" ? took(entry.command, now) : null}
 											</td>
 										</tr>
-										{isOpen && output !== undefined ? (
-											<tr>
+										{isOpen ? (
+											<tr id={detailId(entry.id)}>
 												<td className="border-b border-border" />
-												<td className="border-b border-border px-2 pb-3" colSpan={4}>
-													<div className="flex min-w-0 items-start gap-2 rounded-panel border border-border bg-code-surface px-3 py-2">
-														<pre className="kt-selectable m-0 min-w-0 flex-1 overflow-x-auto font-mono text-code leading-normal whitespace-pre-wrap text-fg">
-															{output}
-														</pre>
-														<CopyButton text={output} size="xs" variant="ghost" />
-													</div>
+												<td className="border-b border-border px-2 pt-2 pb-3" colSpan={4}>
+													{output(entry.command)}
 												</td>
 											</tr>
 										) : null}

@@ -39,6 +39,8 @@ import {
 	type EnvironmentVariable as ApiVariable,
 	type Caller,
 	type Command,
+	type CommandOutput,
+	type CommandStatus,
 	type CreatedBy,
 	createKantelClient,
 	type DeviceLoginRequest,
@@ -72,6 +74,8 @@ import type {
 	AccountsSource,
 	ApiKeysSource,
 	BaseImagesSource,
+	CommandEnd,
+	CommandOutputPart,
 	ComputeAccount,
 	ComputeSource,
 	ComputeViewer,
@@ -222,15 +226,16 @@ const LIST_PAGE = 500;
 /** Reads one page of a list: the one at `cursor`, or the first. */
 type ReadPage<T> = (cursor?: string) => Promise<{ readonly items: readonly T[]; readonly nextCursor?: string }>;
 
-/** Every page of a list, `show` getting what there is so far after each but the last. */
-async function allPages<T>(read: ReadPage<T>, show?: (soFar: readonly T[]) => void): Promise<readonly T[]> {
-	let page = await read();
-	let items = page.items;
-	while (page.nextCursor !== undefined) {
-		show?.(items);
-		page = await read(page.nextCursor);
-		items = [...items, ...page.items];
-	}
+/** Every page of a list, `onPage` getting each as it comes, with whether another follows. */
+async function allPages<T>(read: ReadPage<T>, onPage?: (page: readonly T[], more: boolean) => void): Promise<T[]> {
+	const items: T[] = [];
+	let cursor: string | undefined;
+	do {
+		const page = await read(cursor);
+		items.push(...page.items);
+		cursor = page.nextCursor;
+		onPage?.(page.items, cursor !== undefined);
+	} while (cursor !== undefined);
 	return items;
 }
 
@@ -686,32 +691,31 @@ function sandboxOf(sandbox: Sandbox, context: Context): UiSandbox {
 	};
 }
 
-/** How many lines of a failed command's output the Logs tab shows: its end, where the error usually is. */
-const OUTPUT_LINES = 40;
-
-/** The end of what a failed command printed, stdout then stderr; none for one that succeeded or printed nothing. */
-function outputOf(command: Command): { readonly output?: string } {
-	if (command.exitCode === undefined || command.exitCode === 0) return {};
-	const printed = [command.stdout, command.stderr]
-		.map((text) => text.replace(/\s+$/, ""))
-		.filter((text) => text !== "")
-		.join("\n");
-	if (printed === "") return {};
-	return { output: printed.split("\n").slice(-OUTPUT_LINES).join("\n") };
-}
+const endOf = (command: CommandStatus): CommandEnd => ({
+	state: command.state,
+	...(command.durationMs === undefined ? {} : { durationMs: command.durationMs }),
+	...(command.exitCode === undefined ? {} : { exitCode: command.exitCode }),
+});
 
 function commandOf(command: Command): UiCommand {
 	return {
 		id: command.id,
 		command: command.command,
 		startedAt: command.startedAt,
-		...(command.durationMs === undefined ? {} : { durationMs: command.durationMs }),
-		...(command.exitCode === undefined ? {} : { exitCode: command.exitCode }),
-		// The API doesn't say who ran a command.
-		by: "",
-		...outputOf(command),
+		...endOf(command),
+		by: command.createdBy === undefined ? "" : actorName(command.createdBy),
+		stdout: command.stdout,
+		stderr: command.stderr,
+		outputCut: command.outputCut === true,
 	};
 }
+
+const outputPartOf = (part: CommandOutput): CommandOutputPart => ({
+	bytes: contentBytes(part),
+	offset: part.offset,
+	size: part.size,
+	truncated: part.truncated,
+});
 
 function portOf(port: ExposedPort): UiPort {
 	return { port: port.port, url: port.url, public: port.public, createdAt: port.createdAt };
@@ -722,13 +726,31 @@ function sandboxesSource(context: Context): SandboxesSource {
 	const view = (sandbox: Sandbox) => sandboxOf(sandbox, context);
 	return {
 		watch: (accountId, changed) => context.live.watch(accountId, changed),
-		list: async (accountId, show) => {
+		list: async (accountId, show, signal) => {
+			// Each page is shown as it comes, and its names are asked for while the next is read: only where some were is the
+			// list mapped again, once they are known.
+			const shown: UiSandbox[] = [];
+			const showSoFar = () => show?.([...shown]);
+			let asked = false;
+			let names = Promise.resolve();
 			const sandboxes = await allPages(
-				(cursor) => api.listSandboxes({ account: accountId, all: true, limit: LIST_PAGE, ...after(cursor) }),
-				(soFar) => show?.(soFar.map(view)),
+				(cursor) =>
+					api.listSandboxes(
+						{ account: accountId, all: true, limit: LIST_PAGE, ...after(cursor) },
+						signal === undefined ? {} : { signal },
+					),
+				(page, more) => {
+					shown.push(...page.map(view));
+					if (more) showSoFar();
+					const waiting = () => {
+						asked = true;
+						if (!more) showSoFar();
+					};
+					names = names.then(() => learnNames(context, accountId, page, waiting));
+				},
 			);
-			await learnNames(context, accountId, sandboxes, () => show?.(sandboxes.map(view)));
-			return sandboxes.map(view);
+			await names;
+			return asked ? sandboxes.map(view) : shown;
 		},
 		shapes: async (accountId, hostId, poolId) =>
 			shapesOf(
@@ -873,7 +895,32 @@ function sandboxesSource(context: Context): SandboxesSource {
 				...shown,
 			};
 		},
-		history: (id) => historyPage((cursor) => api.listCommands(id, after(cursor)), commandOf),
+		history: (id, newer) =>
+			historyPage(
+				(cursor) =>
+					api.listCommands(id, {
+						...after(cursor),
+						...(newer === undefined ? {} : { since: newer.since, also: newer.also.join(",") }),
+					}),
+				commandOf,
+			),
+		commandOutput: {
+			read: async (id, commandId, stream, range, signal) =>
+				outputPartOf(await api.readCommandOutput(id, commandId, { stream, encoding: "base64", ...range }, { signal })),
+			follow: async (id, commandId, from, signal) => {
+				const { command, stdout, stderr } = await api.followCommand(
+					id,
+					commandId,
+					{ stdoutOffset: from.stdout, stderrOffset: from.stderr },
+					{ signal },
+				);
+				return {
+					end: endOf(command),
+					...(stdout === undefined ? {} : { stdout: outputPartOf(stdout) }),
+					...(stderr === undefined ? {} : { stderr: outputPartOf(stderr) }),
+				};
+			},
+		},
 		environments: {
 			list: async (sandboxId) => sandboxEnvironmentsOf(await api.listSandboxEnvironments(sandboxId), context),
 			attach: async (sandboxId, environmentId, position) =>
@@ -1079,18 +1126,21 @@ function snapshotsSource({ api }: Context): SnapshotsSource {
 			};
 			const view = (snapshot: Snapshot) =>
 				savedSnapshotOf(snapshot, snapshot.sandboxId === undefined ? "" : (names.get(snapshot.sandboxId) ?? ""));
-			const [snapshots, sandboxes] = await Promise.all([
+			const read: Snapshot[] = [];
+			await Promise.all([
 				allPages(
 					(cursor) => api.listSnapshots({ account: accountId, kind: "saved", ...after(cursor) }),
-					(soFar) => show?.(soFar.map(view)),
+					(page, more) => {
+						read.push(...page);
+						if (more) show?.(read.map(view));
+					},
 				),
 				allPages(
 					(cursor) => api.listSandboxes({ account: accountId, all: true, limit: LIST_PAGE, ...after(cursor) }),
 					name,
 				),
 			]);
-			name(sandboxes);
-			return snapshots.map(view);
+			return read.map(view);
 		},
 		history: async (sandboxId) => {
 			// A list defaults to the person's own account, so it names the sandbox's.
@@ -1919,6 +1969,7 @@ function hostOf(host: Host): UiHost {
 		sandboxes: microvmsOnly ? { isolates: 0, microvms: total } : { isolates: total, microvms: 0 },
 		kvm: host.kvm,
 		nestedVirtualisation: host.nestedVirtualisation,
+		...(host.vmsConfined === undefined ? {} : { vmsConfined: host.vmsConfined }),
 		labels: host.labels,
 		// A host not seen since it joined.
 		lastSeenAt: host.lastSeenAt ?? host.joinedAt,

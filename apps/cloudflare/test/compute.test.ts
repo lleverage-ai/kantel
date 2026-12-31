@@ -747,8 +747,9 @@ describe("quiet idle alarm and telemetry", () => {
 					}),
 				);
 				const reg = (await regRes!.json()) as { hostId: string; credential: string };
+				const told: string[] = [];
 				const accepted = await compute.hosts!.connect(reg.credential, {
-					sendText: () => undefined,
+					sendText: (text) => told.push(text),
 					sendBinary: () => undefined,
 					close: () => undefined,
 				});
@@ -779,6 +780,8 @@ describe("quiet idle alarm and telemetry", () => {
 						},
 					}),
 				);
+				// Its ticks count only once it is welcomed, which takes real time: keys are made on the way.
+				await vi.waitFor(() => expect(told.some((text) => text.includes('"welcome"'))).toBe(true), { timeout: 10_000 });
 				await vi.advanceTimersByTimeAsync(100);
 				expect(starts).toHaveBeenCalledTimes(1);
 				// Send valid empty host-only usage ticks every 5 s past IDLE_MS: exporter must stop once IDLE_MS elapses.

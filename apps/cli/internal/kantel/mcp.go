@@ -659,7 +659,7 @@ var mcpTools = []mcpTool{
 					"isolate only for HTTP calls and text or JSON work."}
 			}
 			if v != nil {
-				body.Type = api.Ptr(api.SandboxType(*v))
+				body.Type = api.Ptr(api.NewSandboxType(*v))
 			}
 			if v := a.optChoice("size", Sizes); v != nil {
 				body.Size = api.Ptr(api.SandboxSizeName(*v))
@@ -959,7 +959,7 @@ var mcpTools = []mcpTool{
 			if limit == nil {
 				limit = intp(20)
 			}
-			page, err := t.client.ListCommands(ctx, id, &api.ListCommandsQuery{Limit: limit, Cursor: a.optText("cursor")})
+			page, err := t.client.ListCommands(ctx, id, &api.ListCommandsQuery{Limit: limit, Cursor: a.optText("cursor"), OutputBytes: intp(0)})
 			if err != nil {
 				return toolResult{}, err
 			}

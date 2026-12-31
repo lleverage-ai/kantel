@@ -4,10 +4,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import type { BackendHost, SandboxBackend } from "../src/backend.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
+import { joinTokenSpender } from "../src/join-tokens.ts";
 import { firstPoolId } from "../src/pools.ts";
 import type { ComputeServiceOptions } from "../src/service.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
-import { type ComputeStore, createMemoryStore, joinTokenSpender, OPERATOR_POOLS } from "../src/store.ts";
+import { type ComputeStore, createMemoryStore, OPERATOR_POOLS } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 
 const BASE_URL = "http://compute.test/v1";
@@ -951,6 +952,32 @@ describe.each(STORES)("pools, stored $name", sqlTimeout, ({ make }) => {
 		expect(names(await tom.getSandboxShapes({ pool: "ci", hostLabel: { site: "home" } }))).toEqual(["xlarge"]);
 		const away = await tom.getSandboxShapes({ pool: "ci", hostLabel: { site: "home", tier: "small" } });
 		expect(away.microvm).toBeUndefined();
+	});
+
+	it("makes a create of type auto what its pool's hosts run, as the shapes there say", async () => {
+		const store = await make();
+		const isolates = { ...(await hostLike("host_ci")), tiers: ["isolate" as const] };
+		const { backend } = hostsBackend(() => [isolates]);
+		const { root, tom } = setup(store, backend);
+		await root.createPool({ name: "ci" });
+		await root.listHosts();
+		await root.updateHost("host_ci", { draining: true });
+		await root.updateHost("host_ci", { pool: "ci" });
+		await root.updateHost("host_ci", { draining: false });
+		for (const [asked, type] of [
+			[{}, "microvm"],
+			[{ pool: "ci" }, "isolate"],
+		] as const) {
+			expect((await tom.getSandboxShapes(asked)).microvm === undefined).toBe(type === "isolate");
+			const made = await tom.createSandbox({ ...asked, type: "auto" }, { idempotencyKey: `auto-${type}` });
+			expect(made.type).toBe(type);
+			// Kept as what it is, never as `auto`, and a retry with its key is told the same.
+			expect((await store.sandboxes.get(made.id))?.type).toBe(type);
+			const again = await tom.createSandbox({ ...asked, type: "auto" }, { idempotencyKey: `auto-${type}` });
+			expect(again).toEqual(made);
+		}
+		// One that says nothing is an isolate, as ever.
+		expect((await tom.createSandbox({})).type).toBe("isolate");
 	});
 
 	it("deletes an account's pools with the account", async () => {

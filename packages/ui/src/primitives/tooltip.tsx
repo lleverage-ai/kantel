@@ -5,6 +5,7 @@ import {
 	type PointerEvent,
 	type ReactElement,
 	type ReactNode,
+	type RefObject,
 	useCallback,
 	useEffect,
 	useId,
@@ -113,9 +114,7 @@ export function Tooltip({
 	className,
 }: TooltipProps) {
 	const [open, setOpen] = useState(defaultOpen);
-	const [place, setPlace] = useState<Place>();
 	const anchor = useRef<HTMLSpanElement>(null);
-	const panel = useRef<HTMLDivElement>(null);
 	const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 	const id = useId();
 
@@ -126,57 +125,27 @@ export function Tooltip({
 			if (current) lastHidden = Date.now();
 			return defaultOpen;
 		});
-		setPlace(undefined);
 	}, [defaultOpen]);
 
-	const show = useCallback(
-		(now: boolean) => {
-			if (disabled) return;
-			if (whenTruncated && !cutShort(anchor.current?.firstElementChild ?? null)) return;
-			clearTimeout(timer.current);
-			if (now || Date.now() - lastHidden < SKIP_DELAY_MS) {
-				setOpen(true);
-				return;
-			}
-			timer.current = setTimeout(() => setOpen(true), OPEN_DELAY_MS);
-		},
-		[disabled, whenTruncated],
-	);
+	const show = (now: boolean) => {
+		if (disabled) return;
+		if (whenTruncated && !cutShort(anchor.current?.firstElementChild ?? null)) return;
+		clearTimeout(timer.current);
+		if (now || Date.now() - lastHidden < SKIP_DELAY_MS) {
+			setOpen(true);
+			return;
+		}
+		timer.current = setTimeout(() => setOpen(true), OPEN_DELAY_MS);
+	};
 
 	useEffect(() => () => clearTimeout(timer.current), []);
 	useEffect(() => {
 		if (disabled) hide();
 	}, [disabled, hide]);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: new content has a new size, so it's placed again.
-	useLayoutEffect(() => {
-		if (!open || anchor.current === null || panel.current === null) return;
-		const box = anchor.current.getBoundingClientRect();
-		const size = panel.current.getBoundingClientRect();
-		setPlace(placeTooltip(box, size, { width: window.innerWidth, height: window.innerHeight }, side));
-	}, [open, side, content]);
-
-	// Escape hides it; a scroll moves what it points at, so it hides then too.
-	useEffect(() => {
-		if (!open || defaultOpen) return;
-		const onKey = (event: KeyboardEvent) => {
-			if (event.key === "Escape") hide();
-		};
-		document.addEventListener("keydown", onKey, true);
-		document.addEventListener("scroll", hide, true);
-		return () => {
-			document.removeEventListener("keydown", onKey, true);
-			document.removeEventListener("scroll", hide, true);
-		};
-	}, [open, defaultOpen, hide]);
-
 	const child = isValidElement(children)
 		? cloneElement(children, open && !disabled ? { "aria-describedby": id } : {})
 		: children;
-	// Inside a modal dialog it goes in the dialog: the dialog is in the browser's top layer, over anything in the body.
-	// The dialog has no transform, so the fixed layer still places it against the window.
-	const layer =
-		typeof document === "undefined" ? undefined : (anchor.current?.closest("dialog[open]") ?? document.body);
 	return (
 		<>
 			{/* biome-ignore lint/a11y/noStaticElementInteractions: it only listens for the pointer and focus of what it wraps, which is what a keyboard reaches. */}
@@ -197,23 +166,68 @@ export function Tooltip({
 			>
 				{child}
 			</span>
-			{open && !disabled && layer !== undefined
-				? createPortal(
-						<div className={layerClass}>
-							<div
-								ref={panel}
-								id={id}
-								role="tooltip"
-								className={panelClass}
-								style={place === undefined ? { visibility: "hidden" } : { top: place.top, left: place.left }}
-							>
-								{content}
-							</div>
-						</div>,
-						layer,
-					)
-				: null}
+			{open && !disabled && typeof document !== "undefined" ? (
+				<Panel id={id} anchor={anchor} side={side} content={content} {...(defaultOpen ? {} : { onHide: hide })} />
+			) : null}
 		</>
+	);
+}
+
+/** The tooltip itself, mounted while it shows, so one that doesn't costs its page nothing but the span. */
+function Panel({
+	id,
+	anchor,
+	side,
+	content,
+	onHide,
+}: {
+	id: string;
+	anchor: RefObject<HTMLSpanElement | null>;
+	side: "top" | "bottom";
+	content: ReactNode;
+	/** Hides it, for Escape and a scroll; absent, it is kept. */
+	onHide?: () => void;
+}) {
+	const [place, setPlace] = useState<Place>();
+	const panel = useRef<HTMLDivElement>(null);
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: new content has a new size, so it's placed again.
+	useLayoutEffect(() => {
+		if (anchor.current === null || panel.current === null) return;
+		const box = anchor.current.getBoundingClientRect();
+		const size = panel.current.getBoundingClientRect();
+		setPlace(placeTooltip(box, size, { width: window.innerWidth, height: window.innerHeight }, side));
+	}, [side, content]);
+
+	// Escape hides it; a scroll moves what it points at, so it hides then too.
+	useEffect(() => {
+		if (onHide === undefined) return;
+		const onKey = (event: KeyboardEvent) => {
+			if (event.key === "Escape") onHide();
+		};
+		document.addEventListener("keydown", onKey, true);
+		document.addEventListener("scroll", onHide, true);
+		return () => {
+			document.removeEventListener("keydown", onKey, true);
+			document.removeEventListener("scroll", onHide, true);
+		};
+	}, [onHide]);
+
+	return createPortal(
+		<div className={layerClass}>
+			<div
+				ref={panel}
+				id={id}
+				role="tooltip"
+				className={panelClass}
+				style={place === undefined ? { visibility: "hidden" } : { top: place.top, left: place.left }}
+			>
+				{content}
+			</div>
+		</div>,
+		// Inside a modal dialog it goes in the dialog: the dialog is in the browser's top layer, over anything in the body.
+		// The dialog has no transform, so the fixed layer still places it against the window.
+		anchor.current?.closest("dialog[open]") ?? document.body,
 	);
 }
 

@@ -400,9 +400,11 @@ The personal access token the call was signed in with, when it was one, and its 
 | `stdout` | string | yes | Its output, up to 1 MiB; `truncated` says if there was more. While it runs, its output so far where its sandbox reports it (a microVM on a current kantel-host), and empty elsewhere. |
 | `stderr` | string | yes |  |
 | `truncated` | boolean | yes |  |
+| `outputCut` | boolean | no | In a list: `stdout` or `stderr` here is only the end of what Kantel keeps (`outputBytes`). `readCommandOutput` reads the rest, and `getCommand` answers up to 1 MiB of each. |
 | `startedAt` | integer | yes | Epoch milliseconds, UTC. |
 | `endedAt` | integer | no | Epoch milliseconds, UTC. |
 | `durationMs` | integer | no |  |
+| `createdBy` | [CreatedBy](/api/reference/types/#createdby) | no |  |
 | `needsMicrovm` | [CommandNeedsMicrovm](/api/reference/types/#commandneedsmicrovm) | no |  |
 | `terminated` | [CommandTermination](/api/reference/types/#commandtermination) | no |  |
 | `rerunAs` | string | no | It answered `needsMicrovm` and its sandbox upgraded itself (`autoUpgrade`): the ID of the command run again in the microVM. |
@@ -470,6 +472,7 @@ A command without its output.
 | `startedAt` | integer | yes | Epoch milliseconds, UTC. |
 | `endedAt` | integer | no | Epoch milliseconds, UTC. |
 | `durationMs` | integer | no |  |
+| `createdBy` | [CreatedBy](/api/reference/types/#createdby) | no |  |
 | `needsMicrovm` | [CommandNeedsMicrovm](/api/reference/types/#commandneedsmicrovm) | no |  |
 | `terminated` | [CommandTermination](/api/reference/types/#commandtermination) | no |  |
 | `rerunAs` | string | no | It answered `needsMicrovm` and its sandbox upgraded itself (`autoUpgrade`): the ID of the command run again in the microVM. |
@@ -635,7 +638,7 @@ Every field is optional: `{}` makes a running isolate in the caller's account.
 | --- | --- | --- | --- |
 | `account` | string | no | The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`. |
 | `name` | string | no | Default: a generated name, such as `brave-otter`. (at most 63 characters) |
-| `type` | [SandboxType](/api/reference/types/#sandboxtype) | no |  |
+| `type` | [NewSandboxType](/api/reference/types/#newsandboxtype) | no |  |
 | `size` | [SandboxSizeName](/api/reference/types/#sandboxsizename) | no |  |
 | `resources` | [SandboxShapeInput](/api/reference/types/#sandboxshapeinput) | no |  |
 | `image` | string | no | A microVM's base image. Default: the deployment's. |
@@ -1334,6 +1337,7 @@ A machine that runs sandboxes. It dials out to the control plane; it takes no in
 | `nestedVirtualisation` | boolean | yes |  |
 | `cpuFingerprint` | string | no | Its CPU as a microVM sees it: vendor, family, model and a hash of the CPUID features it offers a guest, such as `AuthenticAMD family 25 model 97, features sha256:0123456789abcdef`. A snapshot's memory restores only onto a host with the same. Absent for a host without microVMs, or one from before it said. |
 | `runtimeFingerprints` | string[] | no | The microVM runtimes it restores snapshots with, one for each host image it has: Firecracker, guest kernel, image, sticky drives and balloon, such as `firecracker=v1.17.0;kernel=6.1.102+0123456789ab;image=host-images-20261103;sticky=4`. A snapshot's memory restores only onto a host with its runtime among these and the same CPU. Absent for a host without microVMs, or one from before it said. |
+| `vmsConfined` | boolean | no | Whether each VM the host starts has its Firecracker process run as a user of its own, seeing only that VM's files. `false`: the machine couldn't do that, so they run as the host agent's own user, and only the VM itself keeps a sandbox in. Absent for a host that runs no VMs, or one from before it said. |
 | `capacity` | [HostCapacity](/api/reference/types/#hostcapacity) | yes |  |
 | `allocated` | [HostAllocated](/api/reference/types/#hostallocated) | yes |  |
 | `labels` | Record&lt;string, string&gt; | yes |  |
@@ -1703,6 +1707,12 @@ Where to move it, and whether its memory goes with it. Every field is optional.
 | `hostId` | string | no | The host to move it to: another host in its pool that it may use. Default: the one the scheduler picks, as for a create, among the pool's hosts that can take a moved sandbox. |
 | `keepMemory` | boolean | no | Keep its memory, so a running or paused sandbox carries on where it left off (default true). Its memory moves where both hosts' CPU and runtime fingerprints match: a running one is copied as it runs, then stopped keeping its memory, and what it wrote since and its memory are copied and restored there, so it is paused for about its memory's copy. Kantel picks a host where it can be kept first; on one where it can't (`hostId` names one, or there is no other), it restarts there instead, and its `move` says why (`restartReason`) before anything is copied; `GET /sandboxes/{sandboxId}/move` says which beforehand. `false` restarts it: it boots on its disk on the new host, a running one copied as it runs, stopped, copied again (only what it wrote since) and started, unavailable only for that stop, the last copy and its boot. A stopped sandbox has no memory. |
 | `wait` | boolean | no | Answer once it runs on the new host (the default), or `false` as soon as the move has begun (`moving`). Either way a failed move leaves it where and as it was. |
+
+### NewSandboxType
+
+What to make: a `SandboxType`, or `auto`, a microVM where a host the sandbox may go on (its `host`, `pool` and `hostLabels`) runs them, else an isolate; the answer's `type` says which. A create of type `auto` that names something only a microVM has (`size`, `image`, `mounts`, `stickyDisks`, vCPUs or a disk) makes a microVM, or is refused as one. A Kantel from before `auto` refuses it (`invalid`) and makes nothing. Default: what `from` is a snapshot of, a microVM from a `template`, else an isolate.
+
+One of: `"isolate"` or `"microvm"` or `"auto"`.
 
 ### PersonalToken
 

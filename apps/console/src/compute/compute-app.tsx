@@ -8,6 +8,7 @@ import {
 	githubReturnOf,
 	type HostingMode,
 	isChunkLoadError,
+	LIST_PARAMS,
 	Notice,
 	reloadForNewBuild,
 } from "@kantel/ui";
@@ -75,14 +76,15 @@ export function wantsSampleData(hosting: HostingMode, search: string = location.
 /**
  * Goes to a page of the compute console. The app's `navigate` keeps the query, which carries `?hosting`; `?new` (open
  * New sandbox) and `?add` (open Add a host) are for the one page they were given to, so they are dropped first. A file
- * browser's place (`?path`, `?file`, `?snapshot`) isn't kept either, though Back still finds it where it was.
+ * browser's place (`?path`, `?file`, `?snapshot`) isn't kept either, nor a list's filters, though Back still finds
+ * them where they were.
  */
-function go(path: string): void {
+function go(path: string, { replace = false }: { readonly replace?: boolean } = {}): void {
 	const search = new URLSearchParams(location.search);
 	if (!path.includes("?") && (search.has("new") || search.has("add"))) {
 		history.replaceState(null, "", `${location.pathname}${searchWithout(location.search, ["new", "add"])}`);
 	}
-	navigate(path, { drop: ["path", "file", "snapshot"] });
+	navigate(path, { replace, drop: ["path", "file", "snapshot", ...LIST_PARAMS] });
 }
 
 /**

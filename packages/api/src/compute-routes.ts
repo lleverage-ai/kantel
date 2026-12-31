@@ -106,6 +106,7 @@ import {
 	IssuedApiKey,
 	IssuedPersonalToken,
 	JoinOrganisationBody,
+	ListCommandsQuery,
 	ListEventsQuery,
 	ListFilesQuery,
 	ListGithubRunnersQuery,
@@ -490,7 +491,8 @@ export const createSandbox = defineRoute({
 	tag: "sandboxes",
 	summary: "Create a sandbox",
 	description: describe(
-		"Makes a sandbox and starts it: an isolate unless `type` says `microvm`, from a snapshot when `from` names one.",
+		"Makes a sandbox and starts it: an isolate unless `type` says `microvm`, or `auto` for a microVM where a host",
+		"offers one; from a snapshot when `from` names one.",
 		"`resources` sets its vCPUs and memory, and a microVM's disk (`diskGb`), which may also go alone or beside `size`",
 		"(`getSandboxShapes` says what may be asked); `size`, a named size, still works for now.",
 		"Answers as soon as it is placed (`starting`), or once it runs with `wait`. A full deployment is `exhausted`; no",
@@ -846,9 +848,13 @@ export const listCommands = defineRoute({
 	path: "/sandboxes/{sandboxId}/commands",
 	tag: "commands",
 	summary: "List a sandbox's commands",
-	description: describe("Its commands, newest first, also while it is stopped.", scope("exec")),
+	description: describe(
+		"Its commands, newest first, also while it is stopped, each with the end of its output (`outputBytes`): one with",
+		"more says so (`outputCut`). A page is about 4 MiB at most, so it may hold fewer than `limit`; `nextCursor` goes on.",
+		scope("exec"),
+	),
 	params: SandboxPath,
-	query: PageQueryCompute,
+	query: ListCommandsQuery,
 	answer: { status: 200, description: "A page of commands.", schema: CommandPage },
 	errors: readErrors,
 });

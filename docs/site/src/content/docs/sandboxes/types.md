@@ -29,7 +29,7 @@ Every sandbox is one of two types. You choose with `type` when you [create it](/
 
 A microVM on Kantel's own image has all of these. One on a [custom image](/sandboxes/custom-images/) has the desktop, browser and Docker only where its image does, and its `capabilities` say so.
 
-An isolate is the default.
+An isolate is the default. `"type": "auto"` makes a microVM where a host the sandbox may go on runs them, or else an isolate, and the answer's `type` says which: it's what `kantel new` and the console's **New** ask for.
 
 ## Choosing one
 

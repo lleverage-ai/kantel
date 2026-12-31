@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/hostinfo"
 	"github.com/lleverage-ai/kantel/apps/host/internal/images"
+	"github.com/lleverage-ai/kantel/apps/host/internal/isolate"
 	"github.com/lleverage-ai/kantel/apps/host/internal/memplan"
+	"github.com/lleverage-ai/kantel/apps/host/internal/microvm"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
@@ -36,7 +39,8 @@ type Config struct {
 	IsolateImage string `json:"isolateImage,omitempty"`
 	Firecracker  string `json:"firecracker,omitempty"`
 	// RequireConfinedVMs refuses to start on a machine where each VM's Firecracker can't run as a user of its own,
-	// seeing only that VM's files (fc.Confiner). Off (the default), such a host says so once and runs them as itself.
+	// seeing only that VM's files (fc.Confiner). A new install sets it, unless told --allow-unconfined-vms. Off (a host
+	// installed before that), such a host says so (its log, doctor, and Facts.VMsConfined) and runs them as itself.
 	RequireConfinedVMs bool `json:"requireConfinedVMs,omitempty"`
 	// IsolateBinary and IsolateAssets are the native isolate runtime's kantel-isolate and its assets directory
 	// (default Root/bin/kantel-isolate and Root/isolate-assets); the VM runtime has both in its image.
@@ -292,6 +296,11 @@ func (c Config) spool() (dir string, maxMiB int64) {
 		return "", maxMiB
 	}
 	return c.SpoolDir, maxMiB
+}
+
+// RunsVMs is whether the config asks for a tier that runs in VMs: microVMs, or isolates not on the native runtime.
+func (c Config) RunsVMs() bool {
+	return len(c.Tiers) == 0 || slices.Contains(c.Tiers, microvm.Tier) || (slices.Contains(c.Tiers, isolate.Tier) && c.IsolateRuntime != "native")
 }
 
 // OwnCosign is Kantel's own copy of cosign, kept at the version kantel-host pins (images.FetchCosign).

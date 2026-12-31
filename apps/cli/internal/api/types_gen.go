@@ -459,15 +459,18 @@ type CallerUser struct {
 }
 
 type Command struct {
-	Command    string  `json:"command"`
-	Cwd        *string `json:"cwd,omitempty"`
-	DurationMs *int64  `json:"durationMs,omitempty"`
+	Command    string     `json:"command"`
+	CreatedBy  *CreatedBy `json:"createdBy,omitempty"`
+	Cwd        *string    `json:"cwd,omitempty"`
+	DurationMs *int64     `json:"durationMs,omitempty"`
 	// Epoch milliseconds, UTC.
 	EndedAt  *int64 `json:"endedAt,omitempty"`
 	ExitCode *int64 `json:"exitCode,omitempty"`
 	// The command's ID, such as `cmd_9a8b7c`.
 	ID           string               `json:"id"`
 	NeedsMicrovm *CommandNeedsMicrovm `json:"needsMicrovm,omitempty"`
+	// In a list: `stdout` or `stderr` here is only the end of what Kantel keeps (`outputBytes`). `readCommandOutput` reads the rest, and `getCommand` answers up to 1 MiB of each.
+	OutputCut *bool `json:"outputCut,omitempty"`
 	// It answered `needsMicrovm` and its sandbox upgraded itself (`autoUpgrade`): the ID of the command run again in the microVM.
 	RerunAs *string `json:"rerunAs,omitempty"`
 	// It is a command run again in the microVM its sandbox was just upgraded to (`autoUpgrade`): the ID of the command that answered `needsMicrovm` in the isolate.
@@ -536,9 +539,10 @@ const (
 
 // A command without its output.
 type CommandStatus struct {
-	Command    string  `json:"command"`
-	Cwd        *string `json:"cwd,omitempty"`
-	DurationMs *int64  `json:"durationMs,omitempty"`
+	Command    string     `json:"command"`
+	CreatedBy  *CreatedBy `json:"createdBy,omitempty"`
+	Cwd        *string    `json:"cwd,omitempty"`
+	DurationMs *int64     `json:"durationMs,omitempty"`
 	// Epoch milliseconds, UTC.
 	EndedAt  *int64 `json:"endedAt,omitempty"`
 	ExitCode *int64 `json:"exitCode,omitempty"`
@@ -784,7 +788,7 @@ type CreateSandboxBody struct {
 	StickyDisks []SandboxStickyDiskInput `json:"stickyDisks,omitzero"`
 	// Make a microVM from this template, a template's ID or name in the account (experimental, `KANTEL_TEMPLATES`): from its newest built snapshot when one is ready, else by booting its image and running its setup. A Dockerfile or image reference boots only once its current version's image is built (`unavailable` until then), on the host that built it. Its variables go under the environment's and `env`, its grants with the sandbox's own, and with `size` left out its resources are the machine's, exactly (`resources`), named by the smallest size with them. Not with `from` or `image`. A template with setup needs a key with `exec` too: a host may boot it fresh whatever its snapshot, running the setup with the sandbox's variables.
 	Template   *string            `json:"template,omitempty"`
-	Type       *SandboxType       `json:"type,omitempty"`
+	Type       *NewSandboxType    `json:"type,omitempty"`
 	Visibility *SandboxVisibility `json:"visibility,omitempty"`
 	// Answer once it is `running` (or `error`) rather than as soon as it is placed.
 	Wait *bool `json:"wait,omitempty"`
@@ -1733,6 +1737,8 @@ type Host struct {
 	Usage           *UsageSparklines   `json:"usage,omitempty"`
 	// Its host agent's version.
 	Version *string `json:"version,omitempty"`
+	// Whether each VM the host starts has its Firecracker process run as a user of its own, seeing only that VM's files. `false`: the machine couldn't do that, so they run as the host agent's own user, and only the VM itself keeps a sandbox in. Absent for a host that runs no VMs, or one from before it said.
+	VmsConfined *bool `json:"vmsConfined,omitempty"`
 }
 
 type HostAllocated struct {
@@ -2183,6 +2189,15 @@ type MoveSandboxBody struct {
 	// Answer once it runs on the new host (the default), or `false` as soon as the move has begun (`moving`). Either way a failed move leaves it where and as it was.
 	Wait *bool `json:"wait,omitempty"`
 }
+
+// What to make: a `SandboxType`, or `auto`, a microVM where a host the sandbox may go on (its `host`, `pool` and `hostLabels`) runs them, else an isolate; the answer's `type` says which. A create of type `auto` that names something only a microVM has (`size`, `image`, `mounts`, `stickyDisks`, vCPUs or a disk) makes a microVM, or is refused as one. A Kantel from before `auto` refuses it (`invalid`) and makes nothing. Default: what `from` is a snapshot of, a microVM from a `template`, else an isolate.
+type NewSandboxType string
+
+const (
+	NewSandboxTypeIsolate NewSandboxType = "isolate"
+	NewSandboxTypeMicrovm NewSandboxType = "microvm"
+	NewSandboxTypeAuto    NewSandboxType = "auto"
+)
 
 // A personal access token (`kpt_…`). Its secret is never stored or shown after it is made.
 type PersonalToken struct {

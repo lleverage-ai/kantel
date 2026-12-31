@@ -4,6 +4,7 @@
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
+import type { AccountFence } from "./account-fence.ts";
 import { actingAccount, type Principal, requireScope } from "./auth.ts";
 import type { BackendDiskUsage, SandboxBackend } from "./backend.ts";
 import { type DiskHolders, GRANT_KEY_UNAVAILABLE, type GrantKeyring } from "./disk-holders.ts";
@@ -14,7 +15,13 @@ import type { Idempotency } from "./idempotency.ts";
 import { type PoolService, poolOwnerOf } from "./pools.ts";
 import { LISTED_STATES, type SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
-import { type ComputeStore, OPERATOR_POOLS, type StoredHost, type StoredSandbox } from "./store.ts";
+import {
+	type ComputeStore,
+	OPERATOR_POOLS,
+	type StoredHost,
+	type StoredJoinToken,
+	type StoredSandbox,
+} from "./store.ts";
 import type { TemplateService } from "./templates.ts";
 import type { Usage } from "./usage.ts";
 import { randomId, randomSecret, sha256Hex } from "./util.ts";
@@ -132,6 +139,7 @@ export interface HostAdminOptions {
 	readonly snapshotBytes: Pick<SnapshotBytes, "keepEverySnapshotsCopies" | "savedRefsOn">;
 	readonly usage: Pick<Usage, "catchUpUsage" | "hostSparklines">;
 	readonly once: Idempotency["once"];
+	readonly fence: Pick<AccountFence, "boundTo">;
 	readonly emit: Events["emit"];
 	/** Tells the GitHub runner broker a host takes sandboxes again. */
 	readonly tellRunnersOfHost: (hostId: string) => Promise<void>;
@@ -155,6 +163,7 @@ export interface HostAdmin {
 }
 
 export function createHostAdmin(options: HostAdminOptions): HostAdmin {
+	const { boundTo } = options.fence;
 	const { store, backend, now, pools, templates, diskHolders, once, emit, tellRunnersOfHost } = options;
 	const { keepGoing } = options.work;
 	const { withState } = options.records;
@@ -251,7 +260,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 			readonly expiresInMinutes?: number;
 		},
 		request: Request,
-		owner?: { readonly accountId: string; readonly createdBy: string },
+		owner?: Pick<StoredJoinToken, "membership"> & { readonly accountId: string; readonly createdBy: string },
 	): Promise<computeSchema.HostJoinToken> {
 		// The pool it joins the host to, by ID: absent, its owner's default when it joins.
 		const pool =
@@ -266,7 +275,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 			labels: { ...body.labels },
 			expiresAt,
 			createdAt: now(),
-			...(owner === undefined ? {} : { accountId: owner.accountId, createdBy: owner.createdBy }),
+			...owner,
 			...(pool === undefined ? {} : { poolId: pool.id }),
 		});
 		const { publicUrl } = await publicUrlView(request);
@@ -426,7 +435,8 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 	 * off; one being deleted is left to its delete. A first create or fork under way there doesn't name its host until
 	 * its boot writes `running`: it is found by where its backend placed it (recorded before the host was asked to make
 	 * it), and marked (`strandedOn`) rather than moved, because only its boot knows which host it ends up on. Its boot's
-	 * one move from `starting` is then `error` if that host is marked (`boot`). A boot that writes `running` before the
+	 * one move from `starting` is then `error` if that host is marked (`boot`). So is one a move has taken there, or is
+	 * taking there, whose record names the host it left until its move is published. A boot that writes `running` before the
 	 * scan's write is found here by its host either way.
 	 *
 	 * A lookup or write that fails fails the revocation, which may be made again to finish, its host revoked already.
@@ -435,10 +445,12 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 		const unattributed =
 			backend.placedOn === undefined
 				? []
-				: (await store.sandboxes.list({ state: "starting" })).filter((sandbox) => sandbox.hostId === undefined);
+				: (await store.sandboxes.list({ state: "starting" })).filter(
+						(sandbox) => sandbox.hostId === undefined || sandbox.moving !== undefined,
+					);
 		const placedHere: StoredSandbox[] = [];
 		for (const sandbox of unattributed) {
-			if ((await backend.placedOn?.(sandbox.id)) === hostId) placedHere.push(sandbox);
+			if (sandbox.moving?.to === hostId || (await backend.placedOn?.(sandbox.id)) === hostId) placedHere.push(sandbox);
 		}
 		for (const sandbox of [...(await store.sandboxes.list({ hostId }, { state: LISTED_STATES })), ...placedHere]) {
 			// From whatever it is when written, not as listed: a boot or stop that lands in between is still caught.
@@ -448,8 +460,12 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 				// A move under way stays as it is, for its gateway or the sweep to settle: its outcome (a copy running on
 				// another host, perhaps) is known only from its hosts, and settlement allows for its source being revoked.
 				if (current.moving !== undefined && (current.state === "starting" || current.state === "running")) {
-					// Its source revoked: kept, so a rollback that puts it back there publishes the revocation (`restoreMove`).
-					if (current.hostId !== hostId || current.strandedOn?.includes(hostId) === true) return undefined;
+					// Either of its hosts revoked: kept, so whichever it ends up on, that is published (`restoreMove`, `boot`).
+					if (
+						(current.hostId !== hostId && !placedHere.includes(sandbox)) ||
+						current.strandedOn?.includes(hostId) === true
+					)
+						return undefined;
 					return { ...current, strandedOn: [...(current.strandedOn ?? []), hostId] };
 				}
 				if (current.hostId === hostId && STRANDABLE.includes(current.state)) {
@@ -544,14 +560,19 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 
 		createAccountJoinToken: async (principal, { body, idempotencyKey }, request) => {
 			requireAccountHosts();
-			const { account, role } = await actingAccount(store, principal, body.account);
+			const acting = await actingAccount(store, principal, body.account);
+			const { account, role } = acting;
 			requireScope(principal, "account:admin", role);
 			return once(
 				principal,
 				"createAccountJoinToken",
 				{ body, idempotencyKey },
 				async () => {
-					const made = await mintJoinToken(body, request, { accountId: account.id, createdBy: principal.userId });
+					const made = await mintJoinToken(body, request, {
+						accountId: account.id,
+						createdBy: principal.userId,
+						...boundTo(acting),
+					});
 					return { ...made, accountId: account.id };
 				},
 				{ secret: true },

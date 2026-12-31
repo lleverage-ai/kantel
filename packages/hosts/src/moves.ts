@@ -201,7 +201,7 @@ export interface Moves {
 	planMove(sandboxId: string, input: MovePlanInput): Promise<readonly MovePlanHost[]>;
 	/**
 	 * Move `operationId`'s outcome, for one whose answer or gateway was lost: done (switched, the sandbox running on its
-	 * new host), or failed and rolled back. Rejects while a host it needs can't be reached.
+	 * new host), or failed and rolled back. Rejects while a host its rollback needs can't be reached.
 	 */
 	settleMove(
 		sandboxId: string,
@@ -311,9 +311,18 @@ export function createMoves(options: MovesOptions): Moves {
 		placement.moved.operationId === operationId &&
 		placement.hostId !== placement.moved.from;
 
-	/** A switched move's sandbox, as its new host has it. */
+	/**
+	 * A switched move's sandbox, as its new host has it, or as its placement does where that host can't say: the switch is
+	 * what settles the move, so a host gone since (away, lost or revoked) never holds it up.
+	 */
 	const movedTo = async (placement: PlacementRecord): Promise<SandboxPlacement> => {
-		const sandbox = await onHost<HostSandbox>(placement.hostId, HostMethods.get, { sandboxId: placement.sandboxId });
+		const { sandboxId, tier, size, createdAt } = placement;
+		const sandbox = await onHost<HostSandbox>(placement.hostId, HostMethods.get, { sandboxId }).catch(
+			(error: unknown): HostSandbox => {
+				if (!isKantelError(error)) throw error;
+				return { id: sandboxId, tier, size, state: placement.state as HostSandbox["state"], createdAt };
+			},
+		);
 		const host = await store.getHost(placement.hostId);
 		return {
 			sandbox,
@@ -326,7 +335,7 @@ export function createMoves(options: MovesOptions): Moves {
 
 	/**
 	 * A move's outcome, settled: one switched (`moved`) is done; one not switched is rolled back, however far it got.
-	 * Rejects while a host it needs can't be reached, or another gateway is settling it.
+	 * Rejects while a host its rollback needs can't be reached, or another gateway is settling it.
 	 */
 	const settleMoveWith = async (
 		sandboxId: string,

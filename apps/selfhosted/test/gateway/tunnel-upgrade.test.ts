@@ -4,6 +4,7 @@
 import { createServer, type Server } from "node:http";
 import { type AddressInfo, connect as connectTcp } from "node:net";
 import type { PortSink } from "@kantel/hosts/hub";
+import { PRE_OPEN_BYTES, PRE_OPEN_MESSAGES } from "@kantel/hosts/pre-open-buffer";
 import { FILE_STREAM_WINDOW_BYTES } from "@kantel/hosts/protocol";
 import { createMemoryRelayStore, type RelayStore } from "@kantel/hosts/relay-store";
 import type { HostsService } from "@kantel/hosts/service";
@@ -22,7 +23,7 @@ afterEach(async () => {
 const relay = createMemoryRelayStore();
 
 /** A gateway's upgrades over a fake registry whose sandbox port echoes what it is sent. */
-async function gateway(store: RelayStore = relay, pours = 0) {
+async function gateway(store: RelayStore = relay, pours = 0, open?: () => Promise<unknown>) {
 	const opened: { sandboxId: string; port: number }[] = [];
 	const poured = { sent: 0 };
 	const service = {
@@ -30,6 +31,7 @@ async function gateway(store: RelayStore = relay, pours = 0) {
 		sandboxes: {
 			async openPort(sandboxId: string, port: number, sink: PortSink) {
 				opened.push({ sandboxId, port });
+				if (open !== undefined) return open();
 				// With `pours`, the port sends that much as a host does: at once, but for what its window holds back.
 				const pour = (taken: number) => {
 					while (poured.sent < pours && (sink.acks !== true || poured.sent - taken < FILE_STREAM_WINDOW_BYTES)) {
@@ -122,6 +124,39 @@ describe("the gateway's tunnel endpoint", () => {
 		client.resume();
 		await eventually(() => expect(got).toBeGreaterThan(all), 15_000);
 		client.destroy();
+	});
+
+	it("closes a client that sends more than is held before its port opens, on a raw tunnel and a WebSocket's", async () => {
+		let open: () => void = () => undefined;
+		const written: number[] = [];
+		const closed = new Set<object>();
+		const slow = async () => {
+			await new Promise<void>((resolve) => {
+				open = resolve;
+			});
+			const stream = { write: (bytes: Uint8Array) => written.push(bytes.byteLength), close: () => closed.add(stream) };
+			return stream;
+		};
+		const { base } = await gateway(relay, 0, slow);
+		const floods = {
+			bytes: Array.from({ length: 5 }, () => Buffer.alloc(PRE_OPEN_BYTES / 4)),
+			messages: Array.from({ length: PRE_OPEN_MESSAGES + 1 }, () => Buffer.alloc(0)),
+		};
+		for (const path of ["", "/devtools"]) {
+			for (const [what, flood] of Object.entries(floods)) {
+				const socket = new WebSocket(`${base}/${await ticket()}${path}`);
+				const code = new Promise((resolve) => socket.on("close", resolve));
+				socket.on("open", () => {
+					for (const message of flood) socket.send(message, { binary: true });
+				});
+				expect(await code, `${what} ${path}`).toBe(1009);
+				const before = closed.size;
+				open();
+				// The port that opens after all is closed, with none of what was held written to it.
+				await eventually(() => expect(closed.size).toBe(before + 1));
+			}
+		}
+		expect(written).toEqual([]);
 	});
 
 	it("refuses forged, altered, expired, too long-lived and malformed tickets before touching a sandbox", async () => {

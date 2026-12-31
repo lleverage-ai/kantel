@@ -595,8 +595,8 @@ func TestMCPPagesThroughCommands(t *testing.T) {
 		t.Error("says there are more")
 	}
 	calls := f.fake.Calls()
-	eq(t, "first query", url.Values(calls[0].Query).Encode(), "limit=1")
-	eq(t, "second query", url.Values(calls[1].Query).Encode(), "cursor=c2&limit=1")
+	eq(t, "first query", url.Values(calls[0].Query).Encode(), "limit=1&outputBytes=0")
+	eq(t, "second query", url.Values(calls[1].Query).Encode(), "cursor=c2&limit=1&outputBytes=0")
 }
 
 func TestMCPListsAndKillsCommands(t *testing.T) {

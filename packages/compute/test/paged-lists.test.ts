@@ -459,6 +459,37 @@ describe("keyset-paged lists", () => {
 		);
 	}
 
+	it("finds every event since a time, those written a little out of order too, and stores one written twice once", async () => {
+		for (const kind of ["memory", "sqlite"] as const) {
+			const store =
+				kind === "memory"
+					? createMemoryStore()
+					: await (async () => {
+							const database = await nodeSqliteDatabase.open();
+							cleanups.push(() => database.close());
+							await migrateComputeStore(database.driver);
+							return createSqlComputeStore(database.driver);
+						})();
+			const { tom } = setup(store);
+			const accountId = (await tom.createSandbox({ wait: true })).accountId;
+			const put = (id: string, at: number, type: StoredEvent["type"] = "sandbox.running") =>
+				store.eventWrites.put({ id, type, accountId, createdAt: NOW + at, data: {} });
+			await put("evt_old", 1_000);
+			await put("evt_first", 100_000);
+			await put("evt_new", 101_000);
+			// Another gateway's, timed before the two above and written after them; and one written again later.
+			await put("evt_late", 60_000);
+			await put("evt_old", 200_000);
+			const since = NOW + 90_000;
+			const ids = async (query: { type?: "sandbox.running" }) =>
+				(await tom.listEvents({ since, ...query })).items.map((event) => event.id);
+			expect(await ids({}), kind).toEqual(["evt_new", "evt_first"]);
+			expect(await ids({ type: "sandbox.running" }), kind).toEqual(["evt_new", "evt_first"]);
+			const again = (await tom.listEvents({})).items.filter((event) => event.id === "evt_old");
+			expect(again.map((event) => event.createdAt - NOW)).toEqual([1_000]);
+		}
+	});
+
 	it("keeps listSandboxes, listEvents (deep page, rare type, since) and listSnapshots O(page) on SQLite", async () => {
 		const database = await nodeSqliteDatabase.open();
 		cleanups.push(() => database.close());

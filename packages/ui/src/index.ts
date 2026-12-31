@@ -23,6 +23,7 @@ export {
 	type ComputePage,
 	type ComputeRoute,
 	computePath,
+	LIST_PARAMS,
 	parseComputePath,
 	preloadComputePath,
 } from "./compute/compute-console.tsx";
@@ -35,6 +36,8 @@ export type {
 	BaseImageTemplate,
 	BaseImageVersion,
 	BillingSource,
+	CommandEnd,
+	CommandOutputPart,
 	ComputeAccount,
 	ComputeSource,
 	ComputeViewer,
