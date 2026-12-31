@@ -1,8 +1,10 @@
 // protocol.ts and kantel-host's Go types describe one protocol by hand. Each is held to the same samples: the Go by
 // samples_test.go in apps/host/internal/proto, and here protocol.ts's types, as this file is typechecked, and its
 // methods and features, as it runs. What the gateway sends is held to them by FakeHost, in every test that has one.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { createHostBackend } from "../src/backend.ts";
 import type { HostFileList } from "../src/backend-files.ts";
+import type { HostSnapshot as SnapshotRead } from "../src/backend-snapshots.ts";
 import {
 	HOST_FEATURES,
 	type HostBucketSource,
@@ -54,6 +56,11 @@ import {
 	type HostTemplateBuilt,
 	type HostTemplateImage,
 } from "../src/protocol.ts";
+import { createMemoryRelayStore } from "../src/relay-store.ts";
+import { createHostsService } from "../src/service.ts";
+import { createMemoryHostStore } from "../src/store.ts";
+import { createTunnelTickets } from "../src/tunnel.ts";
+import { FakeHost, facts } from "./fake-host.ts";
 import { samples } from "./protocol-samples.ts";
 
 type Samples = typeof samples;
@@ -182,6 +189,8 @@ type Differs<T, S, Path extends string> = unknown extends T
 type Differences =
 	| Differs<HostMessage, Samples["messages"][keyof Samples["messages"]], "message">
 	| { [N in keyof Shapes]: Differs<Shapes[N], Samples["shapes"][N], N> }[keyof Shapes]
+	// Only what it reads of one.
+	| Differs<SnapshotRead, Pick<Samples["shapes"]["snapshot"], keyof SnapshotRead>, "snapshot read">
 	| {
 			[M in HostMethod]:
 				| Differs<Calls[M]["params"], Samples["methods"][M]["params"], `${M} params`>
@@ -228,5 +237,47 @@ describe("the host protocol's samples", () => {
 
 	it("have every feature a host reports", () => {
 		expect([...samples.messages.hello.hello.facts.features].sort()).toEqual(Object.values(HOST_FEATURES).sort());
+	});
+
+	// The rest of what is sent with no type of its own is sent in other tests: here, what isn't in any.
+	it("are of what the gateway writes where it sends it", async () => {
+		const service = createHostsService({
+			store: createMemoryHostStore(),
+			publicUrl: "https://kantel.test",
+			log: () => undefined,
+		});
+		const tickets = createTunnelTickets(createMemoryRelayStore());
+		const backend = createHostBackend({ hosts: service, publicUrl: "https://kantel.test", tickets });
+		const { token } = await service.createJoinToken({});
+		const { hostId } = await service.register({ token, facts: facts({}, Object.values(HOST_FEATURES)) });
+		const host = new FakeHost(service, hostId, Object.values(HOST_FEATURES));
+		host.connect();
+		await vi.waitFor(() => expect(host.welcomed()).toBe(true));
+		const signing = { gitSigning: { ...samples.shapes.gitSigning, format: "ssh" }, signingVersion: 1 } as const;
+
+		await service.sandboxes.create({ sandboxId: "sbx_1", tier: "microvm", sshAuthorizedKeys: ["ssh"], ...signing });
+		await service.sandboxes.fork("sbx_1", { newId: "sbx_2", ...signing });
+		await backend.start("sbx_1", { env: {}, eligibleHosts: [hostId], ...signing });
+		host.answer = (method) => (method === HostMethods.fileWrite ? { ok: true, fenced: true } : undefined);
+		const written = await backend.writeFile("sbx_1", "/a", new Uint8Array([1]), 0o600, { fence: 1 });
+		expect(written).toMatchObject({ fenced: true });
+		host.answer = () => ({});
+		await backend.deleteFile("sbx_1", "/a");
+		await backend.updateSecrets?.("sbx_1", 1);
+		await service.stickyDelete(hostId, "disk_1", "v1");
+
+		// FakeHost holds each to its sample; here, that each was sent.
+		const sent = Object.fromEntries(host.calls.map(({ method, params }) => [method, Object.keys(params)]));
+		const boot = Object.keys(signing);
+		expect(sent).toMatchObject({
+			"sandbox.create": expect.arrayContaining(["sshAuthorizedKeys", ...boot]),
+			"sandbox.fork": expect.arrayContaining(boot),
+			"sandbox.start": expect.arrayContaining(boot),
+			"sandbox.files.write": expect.arrayContaining(["fence"]),
+			"sandbox.files.delete": expect.arrayContaining(["recursive"]),
+			"sandbox.secrets": expect.arrayContaining(["version"]),
+			"sticky.delete": expect.arrayContaining(["version"]),
+		});
+		service.close();
 	});
 });
