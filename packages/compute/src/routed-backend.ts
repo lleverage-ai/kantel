@@ -199,16 +199,6 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 						return (await primary.fencedOn?.(sandboxId)) ?? fallback.fencedOn?.(sandboxId);
 					},
 				}),
-		...(primary.createAdmitted === undefined && fallback.createAdmitted === undefined
-			? {}
-			: {
-					async createAdmitted(sandboxId: string, attempt: number) {
-						return (
-							(await primary.createAdmitted?.(sandboxId, attempt)) === true ||
-							(await fallback.createAdmitted?.(sandboxId, attempt)) === true
-						);
-					},
-				}),
 		async capabilities(): Promise<BackendCapabilities> {
 			const [first, second] = await Promise.all([primary.capabilities(), fallback.capabilities()]);
 			const sizes = new Map<string, BackendSize>();
@@ -289,13 +279,15 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 						return backend.settleUpgrade(id, operationId);
 					},
 				}),
-		// A create is settled by the backend that placed it; one neither holds isn't placed, so there's nothing to say yet.
+		// A create is settled by the backend that placed it. One `primary` doesn't hold is `fallback`'s to say, or, where that
+		// never says (the stub), on neither.
 		...(primary.settleCreate === undefined && fallback.settleCreate === undefined
 			? {}
 			: {
-					async settleCreate(id: string, attempt: number): Promise<CreateOutcome> {
-						const backend = (await options.holds(id)) ? primary : fallback;
-						return (await backend.settleCreate?.(id, attempt)) ?? { state: "pending" };
+					async settleCreate(id: string, attempt: number, abandoned: boolean): Promise<CreateOutcome> {
+						const held = await options.holds(id);
+						const outcome = await (held ? primary : fallback).settleCreate?.(id, attempt, abandoned);
+						return outcome ?? { state: held ? "pending" : "unplaced" };
 					},
 				}),
 		// A start is settled by the backend that holds the sandbox; one that can't say leaves it as it is.

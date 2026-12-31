@@ -19,16 +19,14 @@ import { onHostRef, parseRef } from "./backend-snapshots.ts";
 import { hostTemplateBoot } from "./backend-templates.ts";
 import { kantelErrorFromHost, unanswered } from "./host-errors.ts";
 import type { CreateSandboxInput } from "./placing.ts";
-import { HOST_FEATURES, HostMethods, type HostSandbox, SNAPSHOT_VERSIONS } from "./protocol.ts";
+import { HOST_FEATURES, type HostSandbox, SNAPSHOT_VERSIONS } from "./protocol.ts";
 import type { HostsService } from "./service.ts";
 
-/** What a create whose answer was lost is failed with once its host reconnects without it (`settleCreate`). */
-export const CREATE_LOST =
-	"Its host's connection dropped before it answered the create, and on reconnecting the host didn't have it: start it to make it again";
+/** What a create whose answer was lost is failed with once its host is known not to have it (`settleCreate`). */
+export const CREATE_LOST = "Its host's answer to its create was lost, and the host doesn't have it";
 
 /** What a create whose answer was lost is failed with when its host made it and it ended since (`settleCreate`). */
-const CREATE_ENDED =
-	"Its host's connection dropped before it answered the create, and the sandbox it made has ended since";
+const CREATE_ENDED = "Its host's answer to its create was lost, and the sandbox the host made has ended since";
 
 /**
  * How long a create waits for the host it chose to fetch the snapshot it starts from: its disk's blocks over the pool's
@@ -62,16 +60,16 @@ export interface BackendCreatesOptions {
 	readonly warn: (message: string) => void;
 	/** How long a create waits for a snapshot's fetch (default `SNAPSHOT_FETCH_TIMEOUT_MS`). */
 	readonly snapshotFetchTimeoutMs?: number;
-	readonly calls: Pick<BackendCalls, "call" | "tierOf">;
+	readonly calls: Pick<BackendCalls, "tierOf">;
 	readonly settings: Pick<BackendSettings, "egressOf">;
 	readonly placements: BackendPlacements;
 }
 
-export type BackendCreates = Pick<SandboxBackend, "create" | "createAdmitted" | "fork" | "settleCreate">;
+export type BackendCreates = Pick<SandboxBackend, "create" | "fork" | "settleCreate">;
 
 export function createBackendCreates(options: BackendCreatesOptions): BackendCreates {
 	const { hosts, now, warn } = options;
-	const { call, tierOf } = options.calls;
+	const { tierOf } = options.calls;
 	const { egressOf } = options.settings;
 	const { placed, reportedRunning } = options.placements;
 
@@ -363,10 +361,6 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 	}
 
 	return {
-		async createAdmitted(sandboxId, attempt) {
-			const placement = await hosts.sandboxes.placement(sandboxId);
-			return placement !== undefined && placement.attempt === attempt && placement.fenced === undefined;
-		},
 		async create(spec) {
 			try {
 				return await createOne(spec);
@@ -375,21 +369,20 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 				throw isKantelError(error) && unanswered(error) ? createOutcomeUnknown(error) : error;
 			}
 		},
-		async settleCreate(sandboxId, attempt): Promise<CreateOutcome> {
+		async settleCreate(sandboxId, attempt, abandoned): Promise<CreateOutcome> {
 			const placement = await hosts.sandboxes.placement(sandboxId);
-			// Word on this attempt only: its placement, admitted for it, once its host has said. Not placed yet, another
-			// attempt's (a previous one, lost or ended), one that names none (from before attempts were kept), or one whose
-			// host hasn't said: nothing to go by.
-			if (placement === undefined || placement.attempt !== attempt || placement.state === "starting") {
-				return { state: "pending" };
-			}
+			// Word on this attempt only: its placement, admitted for it, never another attempt's (a previous one, lost or
+			// ended). One that names none is a first attempt's, by a gateway from before forks said theirs.
+			if (placement === undefined || (placement.attempt ?? 0) !== attempt) return { state: "unplaced" };
 			// Lost with its host (`fenceHost`): the loss settles it, never a retry or a fail here.
 			if (placement.fenced !== undefined) return { state: "pending" };
+			// Its host hasn't said, and the gateway that asked it may be waiting for its answer.
+			if (placement.state === "starting" && !abandoned) return { state: "pending" };
 			const reportedAt = placement.updatedAt;
-			// Its host's hello didn't name it: never made there, or gone with its create.
-			if (placement.state === "lost") return { state: "lost", reason: CREATE_LOST, reportedAt };
-			// Made there: as the host has it now.
-			const sandbox = await call<HostSandbox>(sandboxId, HostMethods.get);
+			// As the host has it now. Not there: never made, or gone with its create.
+			const sandbox = placement.state === "lost" ? undefined : await hosts.sandboxes.ask(placement);
+			if (sandbox === undefined) return { state: "lost", reason: CREATE_LOST, reportedAt };
+			if (sandbox.state === "starting") return { state: "pending" };
 			const templateOutcome =
 				placement.templateBootedFresh === true ||
 				(placement.templateSnapshotId !== undefined && sandbox.source === "boot")
@@ -428,6 +421,7 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 				const microvmFork = sourceTier === "microvm" && target.type === "microvm";
 				const { sandbox, hostId, ...known } = await hosts.sandboxes.fork(source.sandboxId, {
 					newId: target.sandboxId,
+					...(target.attempt === undefined ? {} : { attempt: target.attempt }),
 					...egressOf(target.egress),
 					...(!microvmFork
 						? {}

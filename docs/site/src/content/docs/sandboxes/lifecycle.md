@@ -236,6 +236,8 @@ The sandbox's gateway keeps it marked as being worked on from the moment it beco
 
 While the host is away or still booting it, the sandbox stays `starting`, and Kantel asks again later.
 
+A create or fork is settled the same way. The sandbox is `running` if its host made it, and `error` if no host did, with `reason` saying what to do: start it to make it again, or, for a fork of a running sandbox, fork that sandbox again.
+
 ## Auto-stop and extending
 
 A sandbox stops by itself `autoStopMinutes` after each create, start or resume. While it runs, `stopsAt` says when. To give it longer, move its stop time from now:

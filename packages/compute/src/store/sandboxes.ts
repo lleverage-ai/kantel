@@ -102,9 +102,9 @@ export type StoredSandbox = Omit<
 	/** The write that last took it a place within its account's limit (`updateSandboxWithinLimit`), by its own ID. */
 	readonly placeId?: string;
 	/**
-	 * An ordinary boot of a placed sandbox under way (a start, resume, recovery or restart on the latest base; it is
-	 * `starting`): when its gateway last said it was at it (`heartbeatAt`), so one gone quiet (its publish failed, its
-	 * host's answer was lost, or the gateway went) is settled by the sweep from what its host has; and, started from
+	 * A boot under way (a create, fork, start, resume, recovery or restart on the latest base; it is `starting`): when its
+	 * gateway last said it was at it (`heartbeatAt`), so one gone quiet (its publish failed, its host's answer was lost,
+	 * or the gateway went) is settled by the sweep from what its host has, or ended where no host has it; and, started from
 	 * paused, what it was paused as (`paused`), which settling it back to `paused` puts back. Written with its move to
 	 * `starting`; any change of its state clears it. A record from before these were kept is given one by the sweep.
 	 */

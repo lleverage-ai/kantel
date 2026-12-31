@@ -219,6 +219,17 @@ describe("createRoutedBackend", () => {
 		});
 	});
 
+	it("says a create that no account host has, and the stub never says of, is on no host", async () => {
+		const routed = createRoutedBackend({
+			primary: { ...createStubBackend(), settleCreate: async () => ({ state: "pending" }) },
+			fallback: createStubBackend(),
+			holds: async (id) => id === "sbx_p1",
+			holdsSnapshot: () => false,
+		});
+		expect(await routed.settleCreate?.("sbx_p1", 0, true)).toEqual({ state: "pending" });
+		expect(await routed.settleCreate?.("sbx_f1", 0, true)).toEqual({ state: "unplaced" });
+	});
+
 	it("puts a sandbox made from a template snapshot on the backend holding the snapshot", async () => {
 		const { routed, primary, fallback } = setup();
 		const template = { baseImage: "kantel/sandbox", baseDigest: "" };

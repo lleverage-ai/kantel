@@ -225,6 +225,14 @@ describe("work its gateway renews between a sweep's two reads of it", () => {
 			under: (sandbox, heartbeatAt) => ({ ...sandbox, state: "starting", booting: { heartbeatAt } }),
 		},
 		{
+			name: "a create",
+			under: ({ hostId: _host, latestSnapshotId: _snapshot, ...sandbox }, heartbeatAt) => ({
+				...sandbox,
+				state: "starting",
+				booting: { heartbeatAt },
+			}),
+		},
+		{
 			name: "a making again on another host",
 			under: ({ hostId: _host, latestSnapshotId: _snapshot, ...sandbox }, heartbeatAt) => ({
 				...sandbox,
@@ -262,9 +270,9 @@ describe("work its gateway renews between a sweep's two reads of it", () => {
 					settled();
 					return { state: "ended", hostState: "error", memory: "unknown", reason: "It isn't there" };
 				},
-				createAdmitted: async () => {
-					settled();
-					return false;
+				settleCreate: async (_sandboxId, _attempt, abandoned) => {
+					if (abandoned) settled();
+					return { state: "unplaced" };
 				},
 			},
 			{

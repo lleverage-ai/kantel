@@ -357,7 +357,7 @@ export function createSweep(options: SweepOptions): Sweep {
 					if (due.recreate <= at) keepGoing(retryStaleRecreate(summary.id), "recreate");
 					else if (due.settleCreate <= at) keepGoing(settleLostCreate(summary.id), "settle-create");
 					// Ordinary boots (starts, resumes, recoveries) whose gateway has gone quiet: settled from what their host has,
-					// in the background, as each may wait on its host. One with no lease (begun before leases were kept) gets one.
+					// in the background, as each may wait on its host. A boot with no lease (begun before they were kept) gets one.
 					if (due.lease <= at) {
 						const full = await loadSandbox(summary.id);
 						if (full !== undefined) {

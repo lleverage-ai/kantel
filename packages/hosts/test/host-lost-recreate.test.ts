@@ -541,6 +541,29 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 		expect(b?.host.calls.filter((call) => call.method === "sandbox.create")).toHaveLength(1);
 	});
 
+	it("is lost, saying why, where its gateway went once it was placed and its new host, there all along, never made it", async () => {
+		const { api, root, b, sandbox, save, a, secondGateway, advance } = await setup({ onHostLost: "recreate" });
+		await save("kept");
+		if (b === undefined) throw new Error("no host b");
+		b.host.hold = (method) => (method === "sandbox.create" ? new Promise<void>(() => undefined) : undefined);
+		a.host.connection.closed(1006, "gone");
+		advance(LOST_AFTER_MS + 1_000);
+		await api.service.sweep();
+		await vi.waitFor(() => expect(b.host.calls.some((call) => call.method === "sandbox.create")).toBe(true));
+		// Its own gateway is taken to have stopped there: another sweeps, once its lease is over.
+		const other = secondGateway();
+		advance(UPGRADE_STALE_MS + 1_000);
+		await other.service.sweep();
+		await vi.waitFor(async () =>
+			expect(await root.getSandbox(sandbox.id)).toMatchObject({
+				state: "lost",
+				reason: expect.stringContaining(NOT_RECREATED.failed),
+			}),
+		);
+		// Lets the call its own gateway still waits on go.
+		b.host.connection.closed(1006, "gone");
+	});
+
 	it("keeps a create admitted on the other host, its answer lost, for that host's word, across its reconnection", async () => {
 		// A deadline long enough for host b to be back within it.
 		const lostAfterMs = 10 * UPGRADE_STALE_MS;
@@ -703,10 +726,9 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 					}
 					return backend.fencedOn?.(sandboxId);
 				},
-				settleCreate: async (sandboxId, attempt) => {
+				settleCreate: async (...asked) => {
 					settlesCreate += 1;
-					if (backend.settleCreate === undefined) return { state: "pending" };
-					return backend.settleCreate(sandboxId, attempt);
+					return (await backend.settleCreate?.(...asked)) ?? { state: "pending" };
 				},
 			}),
 		});

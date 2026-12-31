@@ -98,15 +98,27 @@ const START_LOST_MEMORY =
 	"kantel: killed: the sandbox's start was never seen through, and its host let go of the memory it was paused with, and its processes with it\n";
 
 /**
- * An ordinary boot the sweep may settle (a start, resume, recovery or restart on the latest base): `starting`, placed
- * before (never a create, `unsettledCreate`), and no move, upgrade or stop of its own under way.
+ * How long a create with no lease (one a gateway from before creates kept them may be at) is left before it counts as
+ * quiet, beyond what one with a lease is: as long as that gateway may wait for a host to fetch its snapshot, with
+ * nothing placed yet to show for it.
  */
-const unsettledStart = (sandbox: StoredSandbox): boolean =>
+const UNLEASED_CREATE_MS = 15 * 60_000;
+
+/** Whether a boot is all that is under way on a sandbox: `starting`, with no move, upgrade or stop of its own. */
+const booting = (sandbox: StoredSandbox): boolean =>
 	sandbox.state === "starting" &&
-	!neverPlaced(sandbox) &&
 	sandbox.moving === undefined &&
 	sandbox.upgrading === undefined &&
 	sandbox.stopFor === undefined;
+
+/**
+ * A create (or fork) the sweep may settle: one never placed (`neverPlaced`), so a backend's word on its create is the
+ * only word there is to wait for.
+ */
+export const unsettledCreate = (sandbox: StoredSandbox): boolean => booting(sandbox) && neverPlaced(sandbox);
+
+/** An ordinary boot the sweep may settle (a start, resume, recovery or restart on the latest base): one placed before. */
+const unsettledStart = (sandbox: StoredSandbox): boolean => booting(sandbox) && !neverPlaced(sandbox);
 
 export interface BootsOptions {
 	readonly store: ComputeStore;
@@ -590,8 +602,13 @@ export function createBoots(options: BootsOptions): Boots {
 			throw error;
 		}
 		// Deleted, or being deleted (whose destroy, on another replica, may have come before this machine existed): either
-		// way the machine goes. Destroying is idempotent, so one the delete destroys too is no harm.
-		if ("lost" in result && (result.lost.state === "deleted" || result.lost.state === "deleting")) return orphaned();
+		// way the machine goes. Destroying is idempotent, so one the delete destroys too is no harm. So too for a create
+		// given up on meanwhile as never made (`settleLostCreate`): a start makes it again, which its machine would refuse.
+		if ("lost" in result) {
+			const { state } = result.lost;
+			const givenUp = state === "error" && neverPlaced(result.lost);
+			if (state === "deleted" || state === "deleting" || givenUp) return orphaned();
+		}
 		if (!("moved" in result)) return undefined;
 		const next = result.moved;
 		if (next.state === "error") return undefined;
@@ -617,15 +634,18 @@ export function createBoots(options: BootsOptions): Boots {
 	}
 
 	/**
-	 * An ordinary boot left `starting` with no lease (`booting`): one begun by a gateway from before leases were kept,
-	 * which may still be at it. Given one, said now, so it is settled only once it has gone as long quiet as a boot with
-	 * a lease would have (`settleStuckStart`).
+	 * A boot left `starting` with no lease (`booting`): one begun by a gateway from before leases were kept, which may
+	 * still be at it. Given one, said now, so it is settled only once it has gone as long quiet as a boot with a lease
+	 * would have (`settleStuckStart`), or, a create, longer (`UNLEASED_CREATE_MS`).
 	 */
 	async function leaseStart(sandbox: StoredSandbox, at: number): Promise<StoredSandbox | undefined> {
 		const lifecycle = sandbox.lifecycle ?? 0;
 		return patchSandbox(sandbox.id, (latest) =>
-			unsettledStart(latest) && (latest.lifecycle ?? 0) === lifecycle && latest.booting === undefined
-				? { ...latest, booting: { heartbeatAt: at } }
+			booting(latest) &&
+			(latest.lifecycle ?? 0) === lifecycle &&
+			latest.booting === undefined &&
+			latest.recreating === undefined
+				? { ...latest, booting: { heartbeatAt: neverPlaced(latest) ? at + UNLEASED_CREATE_MS : at } }
 				: undefined,
 		);
 	}

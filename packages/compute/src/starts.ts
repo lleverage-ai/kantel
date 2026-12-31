@@ -395,7 +395,7 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 								stopped.id,
 								() =>
 									bootAgain(
-										stopped,
+										starting,
 										{
 											fromSnapshot,
 											env: starting.env,

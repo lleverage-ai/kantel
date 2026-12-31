@@ -36,7 +36,8 @@ const cases: readonly (readonly [string, Partial<SweepSandboxSummary>, Partial<S
 		{ state: "running", stopsAt: T, movingHeartbeatAt: T },
 		{ settleMove: T + UPGRADE_STALE_MS },
 	],
-	["a create", { state: "starting" }, { settleCreate: ANY_TIME }],
+	["a create", { state: "starting", bootingHeartbeatAt: T }, { settleCreate: ANY_TIME }],
+	["a create with no lease", { state: "starting" }, { lease: ANY_TIME, settleCreate: ANY_TIME }],
 	[
 		"made again on another host",
 		{ state: "starting", recreatingHeartbeatAt: T },

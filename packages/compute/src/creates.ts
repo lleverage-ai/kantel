@@ -8,6 +8,7 @@ import type { AccountFence } from "./account-fence.ts";
 import { actingAccount, encodeGrantee, type Principal, requireScope } from "./auth.ts";
 import type { SandboxBackend, SandboxTemplateBoot } from "./backend.ts";
 import type { Boots } from "./boots.ts";
+import type { SandboxClaims } from "./claims.ts";
 import {
 	type CreateBody,
 	type CreatePlan,
@@ -102,6 +103,7 @@ export interface CreatesOptions extends Omit<CreatePlansOptions, "access" | "egr
 	readonly backend: SandboxBackend;
 	readonly work: Pick<GatewayWork, "keepGoing" | "track">;
 	readonly records: Pick<SandboxRecords, "mustGetSandbox" | "patchSandbox">;
+	readonly claims: Pick<SandboxClaims, "keep">;
 	readonly access: Pick<SandboxAccess, "mayUse" | "sandboxFor" | "settledFor">;
 	readonly snapshotBytes: CreatePlansOptions["snapshotBytes"] & Pick<SnapshotBytes, "adopt" | "deletedMeanwhile">;
 	readonly stickyDisks: StickyDisks;
@@ -141,7 +143,7 @@ export interface Creates {
 type BootEgress = Awaited<ReturnType<Egress["bootEgressFor"]>>;
 
 export function createCreates(options: CreatesOptions): Creates {
-	const { store, backend, now, mounts, once, saying, insertWithinCapacity, sandboxView } = options;
+	const { store, backend, now, claims, mounts, once, saying, insertWithinCapacity, sandboxView } = options;
 	const { keepGoing, track } = options.work;
 	const { mustGetSandbox, patchSandbox } = options.records;
 	const { mayUse, sandboxFor } = options.access;
@@ -157,13 +159,17 @@ export function createCreates(options: CreatesOptions): Creates {
 
 	// What a create and a fork share.
 
-	/** What every new sandbox's record starts with. */
+	/**
+	 * What every new sandbox's record starts with: `starting`, under this gateway's lease (`booting`), kept until its boot
+	 * ends, so one whose gateway stops, wherever it had got to, is settled by the sweep (`settleLostCreate`).
+	 */
 	const newRecord = (principal: Principal, accountId: string, name: string) => ({
 		id: randomId("sbx"),
 		accountId,
 		name,
 		subdomain: subdomainFor(name),
 		state: "starting" as const,
+		booting: { heartbeatAt: now() },
 		createdBy: actorOf(principal),
 		createdOwed: true as const,
 		createdAt: now(),
@@ -363,7 +369,7 @@ export function createCreates(options: CreatesOptions): Creates {
 			const plan = await planCreate(principal, acting, body);
 			const sandbox = recordOf(principal, plan);
 			const { stored, egress } = await storeCreate(principal, plan, sandbox);
-			const work = bootCreated(plan, stored, egress);
+			const work = claims.keep("booting", stored).over(() => bootCreated(plan, stored, egress));
 			// Its host's record from those read for placement, not read again.
 			const placedOn = new Map(plan.hosts.map((host) => [host.id, Promise.resolve<StoredHost | undefined>(host)]));
 			if (body.wait !== true) {
@@ -482,6 +488,7 @@ export function createCreates(options: CreatesOptions): Creates {
 		// key still forks; its forks get no ports.
 		const ports = mayUse(principal, "access", role) ? source.ports.map((port) => ({ ...port })) : [];
 		const grantee = encodeGrantee(principal);
+		const leases = forks.map((fork) => claims.keep("booting", fork));
 		return track([source.id, ...forks.map((fork) => fork.id)], async () => {
 			for (const fork of forks) {
 				const booted = await boot(
@@ -492,6 +499,7 @@ export function createCreates(options: CreatesOptions): Creates {
 							[
 								{
 									sandboxId: fork.id,
+									attempt: fork.lifecycle ?? 0,
 									accountId: fork.accountId,
 									type: fork.type,
 									subdomain: fork.subdomain,
@@ -524,6 +532,8 @@ export function createCreates(options: CreatesOptions): Creates {
 				// them, and never stops the batch's other forks booting.
 				if (fork.capabilities.ports) await copyPorts(booted, ports, grantee).catch(() => undefined);
 			}
+		}).finally(() => {
+			for (const lease of leases) lease.end();
 		});
 	}
 

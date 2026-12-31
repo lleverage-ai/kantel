@@ -110,8 +110,8 @@ export interface PlacementRecord {
 	readonly updatedAt: number;
 	/**
 	 * The create attempt it was admitted for (`CreateSandboxInput.attempt`), which the host's reports of it are about: a
-	 * create's settlement takes only these as word on its own attempt. Absent: none was said (a fork, a placement from
-	 * before it was kept), which settles nothing.
+	 * create's settlement takes only these as word on its own attempt. Absent: a first attempt's (a fork by a gateway from
+	 * before they said theirs).
 	 */
 	readonly attempt?: number;
 	/**

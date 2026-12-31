@@ -170,6 +170,8 @@ export interface Placing {
 		sandboxId: string,
 		input?: {
 			readonly newId?: string;
+			/** The caller's attempt at making it, as a create's (`CreateSandboxInput.attempt`). */
+			readonly attempt?: number;
 			readonly egress?: HostEgress;
 			readonly gitSigning?: HostGitSigning;
 			readonly clearGitSigning?: boolean;
@@ -762,6 +764,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 				state: "starting",
 				createdAt: now,
 				updatedAt: now,
+				...(input.attempt === undefined ? {} : { attempt: input.attempt }),
 			};
 			// Admitted as a create is, on its source's host: refused while that host drains, or once it is in another pool.
 			const admitted = await admit(placement, input.poolId, source.hostId);

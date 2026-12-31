@@ -41,6 +41,11 @@ export interface SandboxReports {
 		now: number,
 	): Promise<{ readonly held: Map<string, HostSandbox>; readonly leftovers: ReadonlySet<string> }>;
 	onEvent(hostId: string, event: HostEvent): void;
+	/**
+	 * Asks a placement's host what it has of its sandbox now, and records it on that placement. Undefined where it has
+	 * none, or is revoked and never says: the placement is `lost`. Rejects while the host can't be asked.
+	 */
+	ask(placement: PlacementRecord, timeoutMs?: number): Promise<HostSandbox | undefined>;
 	/** Follows what the host's hello said it was still making. */
 	onWelcomed(hostId: string): void;
 	/** Settles once the `deleted` events of a sandbox that have come are applied. */
@@ -86,6 +91,32 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			? sandbox.healthAt
 			: undefined;
 
+	const ask = async (placement: PlacementRecord, timeoutMs?: number): Promise<HostSandbox | undefined> => {
+		const { sandboxId, hostId } = placement;
+		const host = await store.getHost(hostId);
+		const sandbox =
+			host === undefined || host.revoked
+				? undefined
+				: await onHost<HostSandbox>(
+						hostId,
+						HostMethods.get,
+						{ sandboxId },
+						timeoutMs === undefined ? undefined : { timeoutMs },
+						host,
+					).catch((error: unknown) => {
+						if (error instanceof KantelError && error.code === "not_found") return undefined;
+						throw error;
+					});
+		await store.updatePlacement(sandboxId, (latest) => {
+			if (latest.hostId !== hostId || latest.createdAt !== placement.createdAt || latest.fenced !== undefined) {
+				return undefined;
+			}
+			const next = asReported(latest, sandbox ?? { state: "lost" }, host, clock.now());
+			return next === latest ? undefined : next;
+		});
+		return sandbox;
+	};
+
 	/** The placements each host's hello said it was still making, followed once it is welcomed (`followStarting`). */
 	const startingOn = new Map<string, PlacementRecord[]>();
 	/**
@@ -102,25 +133,9 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			latest.state === "starting" &&
 			latest.fenced === undefined;
 		while (!closing.signal.aborted && still(await store.getPlacement(sandboxId))) {
-			let state = "lost";
-			let size: unknown;
 			try {
-				const sandbox = await onHost<HostSandbox>(
-					hostId,
-					HostMethods.get,
-					{ sandboxId },
-					{ timeoutMs: TEMPLATE_BUILD_TIMEOUT_MS },
-				);
-				({ state, size } = sandbox);
-			} catch (error) {
-				if (!(error instanceof KantelError && error.code === "not_found")) return;
-			}
-			if (state !== "starting") {
-				const host = await store.getHost(hostId);
-				const at = clock.now();
-				await store.updatePlacement(sandboxId, (latest) =>
-					still(latest) ? { ...asReported(latest, { state, size }, host, at), updatedAt: at } : undefined,
-				);
+				if ((await ask(placement, TEMPLATE_BUILD_TIMEOUT_MS))?.state !== "starting") return;
+			} catch {
 				return;
 			}
 			await pauseUnlessClosed(STARTING_POLL_MS);
@@ -128,6 +143,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 	};
 
 	return {
+		ask,
 		async reconcile(hostId, sandboxes, facts, reported, now) {
 			// Reconcile: what the host holds is the truth about state; a placement the host no longer has is lost.
 			const held = new Map(sandboxes.map((sandbox) => [sandbox.id, sandbox]));

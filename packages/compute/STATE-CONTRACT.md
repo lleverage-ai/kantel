@@ -157,6 +157,10 @@ writes only while the sandbox is still in the state the call read it in:
   reason, whether it keeps the memory), whoever asked, and its gateway moves the claim on every 20 s while it is at it.
   One quiet for 5 minutes is a stop whose gateway died: any gateway's sweep hands the sandbox back as `running`, owed
   that stop (`stopFor`), and makes it again. The first gateway's late writes are fenced by `lifecycle`.
+- **Every boot is claimed.** The write that makes a sandbox `starting` (a create or fork as it is stored, a start, a
+  making again on another host) says when, and its gateway says so again every 20 s until the boot ends. One quiet for 2
+  minutes is a boot whose gateway died: any gateway's sweep takes what its host has, asking it, and ends as `error` one no
+  host was given. A host that is away settles it as it comes back, or is lost.
 - **What is owed, and when, is one table** (`src/due.ts`). The sweep acts on what it says is due, and each gateway is
   woken (by its own timer, or `wakeAt` where it sleeps between requests) for the soonest of the rest, armed on every
   write of a sandbox. No sweep runs every few seconds: a self-hosted gateway otherwise looks once a minute, for what

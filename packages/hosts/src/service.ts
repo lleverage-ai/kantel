@@ -38,7 +38,7 @@ import { createPlacementRecords } from "./placement-records.ts";
 import { createPlacing, type Placing } from "./placing.ts";
 import { HOST_CLOSE_REVOKED, type HostHello, HostMethods, SANDBOX_MEMORY_KIND } from "./protocol.ts";
 import type { HostReleases } from "./releases.ts";
-import { createSandboxReports } from "./sandbox-reports.ts";
+import { createSandboxReports, type SandboxReports } from "./sandbox-reports.ts";
 import { sizeOn } from "./scheduler.ts";
 import { type HostStore, isLeftover, type PlacementRecord } from "./store.ts";
 import { createTemplateBuilds, type TemplateBuilds } from "./template-builds.ts";
@@ -159,6 +159,7 @@ export interface HostsService
 			 */
 			delete(sandboxId: string, options?: { readonly hostId?: string }): Promise<void>;
 			placement(sandboxId: string): Promise<PlacementRecord | undefined>;
+			ask: SandboxReports["ask"];
 			openPort(sandboxId: string, port: number, sink: PortSink): Promise<PortStream>;
 			/**
 			 * Opens a file of the sandbox as a stream on its host (`HostHub.openFile`). Not relayed between gateway replicas:
@@ -812,6 +813,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			placement(sandboxId) {
 				return store.getPlacement(sandboxId);
 			},
+			ask: reports.ask,
 			async openPort(sandboxId, port, sink) {
 				if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new KantelError("invalid", "Not a port");
 				const placement = await placementOf(sandboxId);
