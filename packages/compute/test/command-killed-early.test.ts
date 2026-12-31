@@ -7,7 +7,11 @@ import { createStubBackend } from "../src/stub-backend.ts";
 let api: ComputeApi | undefined;
 afterEach(() => api?.close());
 
-it("never runs a command killed while the checks before it are waited for", async () => {
+it.each([
+	{ what: "killed" },
+	{ what: "forgotten with its sandbox's record" },
+	{ what: "forgotten as a boot dropped its sandbox's memory", dropped: true },
+])("never runs a command $what while the checks before it are waited for", async ({ what, dropped }) => {
 	const memory = createMemoryStore();
 	const stub = createStubBackend();
 	const exec = vi.fn(stub.exec.bind(stub));
@@ -27,6 +31,16 @@ it("never runs a command killed while the checks before it are waited for", asyn
 			put: async (command) => {
 				await memory.commands.put(command);
 				stored = command.id;
+			},
+		},
+		sandboxes: {
+			...memory.sandboxes,
+			// Read with its memory dropped once its command is stored.
+			get: async (id) => {
+				const sandbox = await memory.sandboxes.get(id);
+				return dropped === true && stored !== "" && sandbox !== undefined
+					? { ...sandbox, memoryDropped: { at: 0, generation: 1, why: "restarted" } }
+					: sandbox;
 			},
 		},
 	};
@@ -56,9 +70,11 @@ it("never runs a command killed while the checks before it are waited for", asyn
 
 	const running = tom.runCommand(sandbox.id, { command: "echo never" });
 	await checking;
-	await tom.killCommand(sandbox.id, stored);
+	if (what === "killed") await tom.killCommand(sandbox.id, stored);
+	else await memory.commands.delete(stored);
 	release();
-	expect((await running).state).toBe("killed");
+	if (what === "killed") expect((await running).state).toBe("killed");
+	else await expect(running).rejects.toMatchObject({ code: "not_found" });
 	expect(exec).not.toHaveBeenCalled();
 });
 

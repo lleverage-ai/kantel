@@ -155,25 +155,21 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 			throw error;
 		}
 		const generation = running.memoryDropped?.generation ?? 0;
-		if (generation <= (command.memoryGeneration ?? 0)) {
-			const latest = (await store.commands.get(command.id)) ?? command;
-			return { runs: latest.state === "running", command: latest };
-		}
-		let admitted = false;
-		let seen: StoredCommand | undefined;
-		const updated = await store.commands.update(
-			command.id,
-			(latest) => {
-				seen = latest;
-				admitted = latest.state === "running";
-				return admitted && generation > (latest.memoryGeneration ?? 0)
-					? { ...latest, memoryGeneration: generation }
-					: undefined;
-			},
-			command,
-		);
-		if (!admitted) return { runs: false, command: seen ?? (await store.commands.get(command.id)) ?? command };
-		return { runs: true, command: updated ?? command };
+		const written =
+			generation > (command.memoryGeneration ?? 0)
+				? await store.commands.update(
+						command.id,
+						(latest) =>
+							latest.state === "running" && generation > (latest.memoryGeneration ?? 0)
+								? { ...latest, memoryGeneration: generation }
+								: undefined,
+						command,
+					)
+				: undefined;
+		const latest = written ?? (await store.commands.get(command.id));
+		// Its record went with its sandbox's since: it isn't run, as nothing would record its end.
+		if (latest === undefined) throw notFound("sandbox");
+		return { runs: latest.state === "running", command: latest };
 	}
 
 	/**
