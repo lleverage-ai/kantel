@@ -59,6 +59,8 @@ const LIST_MAX_BYTES = 4 * 1024 * 1024;
 const LIST_AT_ONCE = 8;
 /** The longest a stop, a delete or a list waits to bring in the ends of a sandbox's commands no gateway here follows. */
 const RECONCILE_MS = 5_000;
+/** How long after a boot let go of a sandbox's memory the sweep looks for its commands from before (`killDroppedOf`). */
+export const DROPPED_SWEEP_MS = 60 * 60_000;
 
 /**
  * A part of a command's stream as its record holds it (`stdout` or `stderr`): as much of its start as a record keeps
@@ -692,7 +694,12 @@ export function createCommands(options: CommandsOptions): Commands {
 	 */
 	async function killDroppedOf(sandbox: StoredSandbox): Promise<void> {
 		const dropped = sandbox.memoryDropped;
-		if (dropped === undefined || cleared.get(sandbox.id) === dropped.generation) return;
+		// Oldest first: the sweep no longer looks at those kept longer than it looks for.
+		for (const [id, { at }] of cleared) {
+			if (now() - at < DROPPED_SWEEP_MS) break;
+			cleared.delete(id);
+		}
+		if (dropped === undefined || cleared.get(sandbox.id)?.generation === dropped.generation) return;
 		let all = true;
 		for (const command of await store.commands.list({ sandboxId: sandbox.id, state: "running" })) {
 			const ended = await endedWithMemory(command, sandbox).catch(() => undefined);
@@ -700,11 +707,13 @@ export function createCommands(options: CommandsOptions): Commands {
 			if (ended === undefined && (command.memoryGeneration ?? 0) < dropped.generation) all = false;
 		}
 		// None left from before: this gateway's sweep looks no more, until its memory goes again.
-		if (all) cleared.set(sandbox.id, dropped.generation);
+		if (!all) return;
+		cleared.delete(sandbox.id);
+		cleared.set(sandbox.id, { generation: dropped.generation, at: now() });
 	}
 
-	/** The sandboxes whose commands from before their memory went this gateway has seen all ended, by generation. */
-	const cleared = new Map<string, number>();
+	/** The sandboxes whose commands from before their memory went this gateway has seen all ended, and when, in order. */
+	const cleared = new Map<string, { readonly generation: number; readonly at: number }>();
 
 	/** A command and its sandbox for a call held on them (`follows`), read and answered as its caller may see them each time. */
 	function followedBy(principal: Principal, sandboxId: string, commandId: string) {
