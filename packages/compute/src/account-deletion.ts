@@ -15,6 +15,7 @@ import type { Mounts } from "./mounts-service.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import type { StickyDisks } from "./sticky-disks.ts";
+import type { Stops } from "./stops.ts";
 import {
 	type Collection,
 	type ComputeStore,
@@ -72,14 +73,7 @@ export interface AccountDeletionOptions {
 	/** Tells the deployment a person has gone (`ComputeServiceOptions.deletePerson`). */
 	readonly deletePerson?: (userId: string) => Promise<void>;
 	/** Stops the private sandboxes of someone who has left. */
-	readonly beginStop: (
-		sandbox: StoredSandbox,
-		keepMemory: boolean,
-		reason: string | undefined,
-		actor: Principal | undefined,
-		still?: (current: StoredSandbox) => boolean,
-		handBack?: boolean,
-	) => Promise<{ readonly work: Promise<void> }>;
+	readonly beginStop: Stops["beginStop"];
 
 	// What an account holds, by who forgets it.
 	readonly commands: Pick<Commands, "killCommandsOf">;
@@ -624,7 +618,12 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 					// Now rather than at the next sweep, which has it from here if this can't be made or doesn't finish.
 					const owed = (current: StoredSandbox) =>
 						current.stopFor === left && (current.lifecycle ?? 0) === (due.lifecycle ?? 0);
-					const began = await beginStop(due, false, left, principal, owed, true).catch(() => undefined);
+					const began = await beginStop(due, {
+						reason: left,
+						actor: principal,
+						still: owed,
+						handBack: true,
+					}).catch(() => undefined);
 					if (began !== undefined) keepGoing(began.work, "account-delete");
 				}
 				break;

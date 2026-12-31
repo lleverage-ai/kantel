@@ -369,7 +369,7 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 				if (current.state === "running" || (current.state === "error" && prepared?.running === true)) {
 					// Its disk is saved first, as a stop saves it (without its memory, which a new base can't take): the boot below
 					// starts from that snapshot. Waited for, as the boot needs it.
-					const { work, stopping } = await beginStop(current, false, undefined, principal, unmoved(current));
+					const { work, stopping } = await beginStop(current, { actor: principal, still: unmoved(current) });
 					// Its stop has begun (its commands are ended): from here any failure is `aborted`, which keeps the key.
 					stoppedIt = true;
 					try {

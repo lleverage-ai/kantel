@@ -34,6 +34,20 @@ export interface StopsOptions {
 	readonly saying: Events["saying"];
 }
 
+/** How a sandbox is to be stopped. */
+export interface StopOptions {
+	/** Paused rather than stopped. */
+	readonly keepMemory?: boolean;
+	/** Why Kantel stops it; none for a stop someone asked for. */
+	readonly reason?: string;
+	/** Who asked. */
+	readonly actor?: Principal;
+	/** Only while this holds is it moved to `stopping`. */
+	readonly still?: (current: StoredSandbox) => boolean;
+	/** The sweep's kind: one its host didn't answer is left running, for a later sweep, not in `error`. */
+	readonly handBack?: boolean;
+}
+
 /** A stop begun: its sandbox moved to `stopping`, and claimed. */
 interface BegunStop extends StopAsked {
 	readonly stopping: StoredSandbox;
@@ -57,17 +71,11 @@ type Unsaved = StopDone & { readonly unsaved: KantelError };
 
 export interface Stops {
 	/**
-	 * Moves a sandbox to `stopping`, only while it is as it was read (and `still` holds), and stops it in the background,
-	 * or pauses it (`keepMemory`). With `handBack`, the sweep's: one its host didn't answer is left running, for a later
-	 * sweep, not in `error`.
+	 * Moves a sandbox to `stopping`, only while it is as it was read, and stops it in the background, or pauses it.
 	 */
 	beginStop(
 		sandbox: StoredSandbox,
-		keepMemory: boolean,
-		reason: string | undefined,
-		actor: Principal | undefined,
-		still?: (current: StoredSandbox) => boolean,
-		handBack?: boolean,
+		how: StopOptions,
 	): Promise<{ readonly work: Promise<void>; readonly stopping: StoredSandbox }>;
 	/** Carries out the delete a sandbox just moved to `deleting` is owed. */
 	completeDelete(current: StoredSandbox, asked?: boolean): Promise<void>;
@@ -233,11 +241,7 @@ export function createStops(options: StopsOptions): Stops {
 	 */
 	async function beginStop(
 		sandbox: StoredSandbox,
-		keepMemory: boolean,
-		reason: string | undefined,
-		actor: Principal | undefined,
-		still?: (current: StoredSandbox) => boolean,
-		handBack = false,
+		{ keepMemory = false, reason, actor, still, handBack = false }: StopOptions,
 	): Promise<{ readonly work: Promise<void>; readonly stopping: StoredSandbox }> {
 		// Never while it moves (a running sandbox's first copy being made, on any gateway): its move stops it, and it is
 		// stopped once it runs where it went.
