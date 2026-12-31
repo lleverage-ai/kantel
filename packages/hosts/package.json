@@ -12,6 +12,7 @@
 		"./port-http": "./src/port-http.ts",
 		"./port-websocket": "./src/port-websocket.ts",
 		"./ports": "./src/ports.ts",
+		"./pre-open-buffer": "./src/pre-open-buffer.ts",
 		"./desktop": "./src/desktop.ts",
 		"./relay-access": "./src/relay-access.ts",
 		"./relay-store": "./src/relay-store.ts",

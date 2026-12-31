@@ -275,48 +275,6 @@ export interface TunnelClient {
 }
 
 /** What `onMessages` needs of an accepted WebSocket. */
-/** What a tunnel's client may send before its port is open (SSH sends a line and its key exchange: a few KiB). */
-export const TUNNEL_PENDING_LIMIT = 256 * 1024;
-/** And at most this many messages (an empty one is still an entry to keep). */
-export const TUNNEL_PENDING_MESSAGES = 256;
-
-/**
- * What a tunnel's client sends before the host has opened its port, held to be written once it has. The one stack
- * object holds every tunnel, so it holds at most `limit` bytes in at most `messages` messages: `hold` answers false
- * (and lets go of everything) past either, and the tunnel is closed rather than kept in memory while its host never
- * answers. `clear` lets go of it when the tunnel ends any other way; nothing is held after either.
- */
-export function preOpenBuffer(limit = TUNNEL_PENDING_LIMIT, messages = TUNNEL_PENDING_MESSAGES) {
-	let chunks: Uint8Array[] = [];
-	let bytes = 0;
-	let open = true;
-	const clear = () => {
-		open = false;
-		chunks = [];
-	};
-	return {
-		hold(chunk: Uint8Array): boolean {
-			if (!open) return false;
-			bytes += chunk.byteLength;
-			if (bytes > limit || chunks.length >= messages) {
-				clear();
-				return false;
-			}
-			chunks.push(chunk);
-			return true;
-		},
-		/** Everything held, in order; nothing is held after. */
-		take(): Uint8Array[] {
-			const out = chunks;
-			clear();
-			return out;
-		},
-		clear,
-		/** What it holds now, for tests. */
-		held: () => ({ messages: chunks.length, bytes: chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0) }),
-	};
-}
-
 export interface MessageSocket {
 	binaryType?: string;
 	addEventListener(type: "message", listener: (event: { readonly data: unknown }) => void): void;
@@ -1064,11 +1022,6 @@ async function accountHostsSide(
 				};
 			},
 			relay(target, client, protocols = []) {
-				// What the client sends before the port's server has answered the handshake waits in `openPortWebSocket`;
-				// the one stack object holds every relay, so that is bounded as a raw tunnel's is (`TUNNEL_PENDING_LIMIT`).
-				let open = false;
-				let waiting = 0;
-				let waitingMessages = 0;
 				let ended = false;
 				const decoder = new TextDecoder();
 				let inner: PortWebSocket | undefined;
@@ -1084,26 +1037,15 @@ async function accountHostsSide(
 				});
 				const finish = () => {
 					ended = true;
-					clearTimeout(handshake);
 					settle(undefined);
 					release();
 				};
-				const handshake = setTimeout(() => {
-					if (open || ended) return;
-					finish();
-					closeQuietly(client, 1011, "The sandbox's server didn't answer in time");
-					inner?.close();
-				}, relayLimits.handshakeMs ?? RELAY_HANDSHAKE_MS);
 				inner = openPortWebSocket(
 					(sink) => service.sandboxes.openPort(target.sandboxId, target.port, sink),
 					target.port,
 					target.path,
 					{
-						open: (protocol) => {
-							open = true;
-							clearTimeout(handshake);
-							settle(protocol === undefined ? {} : { protocol });
-						},
+						open: (protocol) => settle(protocol === undefined ? {} : { protocol }),
 						// Never throws into the host's connection: a client that can't take a message is closed instead.
 						message: (data, binary) => {
 							if (ended) return;
@@ -1126,6 +1068,7 @@ async function accountHostsSide(
 						...(target.headers === undefined ? {} : { headers: target.headers }),
 						maxMessageBytes: relayLimits.messageBytes ?? RELAY_MESSAGE_LIMIT,
 						budget: relayBudget.share(target.accountId),
+						openMs: relayLimits.handshakeMs ?? RELAY_HANDSHAKE_MS,
 					},
 				);
 				const opened = inner;
@@ -1135,16 +1078,6 @@ async function accountHostsSide(
 						if (ended) return;
 						const binary = typeof data !== "string";
 						if (target.accept !== undefined && !target.accept(data, binary)) return;
-						if (!open) {
-							waiting += typeof data === "string" ? data.length * 3 : data.byteLength;
-							waitingMessages += 1;
-							if (waiting > TUNNEL_PENDING_LIMIT || waitingMessages > TUNNEL_PENDING_MESSAGES) {
-								finish();
-								closeQuietly(client, 1009, "Too much sent before the sandbox answered");
-								opened.close();
-								return;
-							}
-						}
 						opened.send(data, binary);
 					},
 					close() {
