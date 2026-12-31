@@ -226,12 +226,15 @@ export function measureAlignment(): Misalignment[] {
 			if (spinner != null && visible(spinner)) compare("header spinner", words, centre(spinner), said.centre);
 		}
 	}
-	// Notices: the icon on the first line of text.
+	// Notices: the icon on the first line of text, and the button beside it, where it isn't under the words.
 	for (const notice of root.querySelectorAll(".kt-notice")) {
 		const icon = notice.querySelector(":scope > .kt-icon");
 		const text = notice.querySelector(".kt-notice-text");
 		const line = text === null ? null : textLine(text);
 		if (icon !== null && visible(icon) && line !== null) compare("notice icon", notice, centre(icon), line.centre);
+		const button = notice.querySelector(".kt-notice-action .kt-button");
+		if (button !== null && visible(button) && text !== null && line !== null && sameLine(text, button))
+			compare("notice button", notice, centre(button), line.centre);
 	}
 
 	// The composer. A control with words: the words on the control's centre, its icons on the words. A part that

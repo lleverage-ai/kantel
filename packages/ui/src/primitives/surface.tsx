@@ -57,13 +57,6 @@ const noticeIcon = {
 const noticeClass =
 	"flex min-w-0 items-start gap-2 max-sm:flex-wrap rounded-control border px-2.5 py-2 text-sm leading-normal [&>.kt-icon]:translate-y-(--kt-on-cap) [&>.kt-icon]:self-baseline";
 
-/**
- * A notice with an action, on a wide screen: one line of words is as tall as the button and centred in it, so the
- * words, the icon on their first line and the button share a centre line; longer words wrap and the icon stays on
- * their first line.
- */
-const noticeWithAction = "sm:[&>.kt-notice-text]:min-h-control-xs sm:[&>.kt-notice-text]:content-center";
-
 /** Each level's border, ground, words and icon colour. */
 const noticeLevel = {
 	info: "border-border bg-panel text-muted [&>.kt-icon]:text-faint",
@@ -92,15 +85,15 @@ export function Notice({
 }) {
 	return (
 		<div
-			// With an action, on a wide screen, the icon, the words and the button share one centre line.
-			className={`kt-notice kt-notice-${level} ${noticeClass} ${noticeLevel[level]}${action === undefined ? "" : ` ${noticeWithAction}`}`}
+			className={`kt-notice kt-notice-${level} ${noticeClass} ${noticeLevel[level]}`}
 			role={announce ? (level === "error" ? "alert" : "status") : undefined}
 		>
 			{noticeIcon[level]}
 			<div className="kt-notice-text min-w-0 flex-1 self-baseline wrap-anywhere">{children}</div>
-			{/* On a phone the action goes under the words, lined up with them, so the message keeps the notice's width. */}
+			{/* The button's label is on the first line's baseline, so they share a centre whatever the button's size. On a
+			    phone the action goes under the words, lined up with them, so the message keeps the notice's width. */}
 			{action === undefined ? null : (
-				<div className="kt-notice-action -my-0.5 flex-none max-sm:my-0 max-sm:basis-full max-sm:pl-5.5">{action}</div>
+				<div className="kt-notice-action flex-none self-baseline max-sm:basis-full max-sm:pl-5.5">{action}</div>
 			)}
 		</div>
 	);
