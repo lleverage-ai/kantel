@@ -173,6 +173,12 @@ export interface HostsService
 	close(): void;
 }
 
+/** One connection of a host here, by its claim on the host among replicas. */
+interface HostLink {
+	claimed: boolean;
+	claim: Promise<number | undefined>;
+}
+
 export function createHostsService(options: HostsServiceOptions): HostsService {
 	const clock = options.clock ?? systemClock;
 	const log = options.log ?? ((message: string) => console.error(message));
@@ -212,7 +218,8 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	const room = createHostRoom({ clock });
 	/** When each host's last invalid usage tick was logged. */
 	const badUsageLogged = new Map<string, number>();
-	const hello = async (hostId: string, message: HostHello): Promise<void> => {
+	/** `heldStill`: whether the connection it came on is still the host's last. */
+	const hello = async (hostId: string, message: HostHello, heldStill: () => Promise<boolean>): Promise<void> => {
 		const host = await store.getHost(hostId);
 		if (host === undefined || host.revoked) throw new Error("This host is revoked");
 		const facts = parseHostFacts(message.facts);
@@ -240,7 +247,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		room.reported(hostId);
 		// Go marshals an empty list as null (kantel-host 0.1.0-dev on a host with no sandboxes).
 		const sandboxes = message.sandboxes ?? [];
-		const { held, leftovers } = await reports.reconcile(hostId, sandboxes, facts.value, reported, now);
+		const { held, leftovers } = await reports.reconcile(hostId, sandboxes, facts.value, reported, now, heldStill);
 		snapshots.onHello(hostId, facts.value.features);
 		await copies.onHello(hostId, leftovers, held);
 		if (held.size > 0) {
@@ -250,29 +257,54 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	};
 
 	const cluster = options.cluster;
-	/** Which of its connections here each host is on. */
-	const links = new Map<string, number>();
 	/**
-	 * Whether the connection a host is on here now is still its last, whenever the answer is called: no other has been taken
-	 * since, here or on another replica, though this one may have ended (what it said before it did still counts). Kept by
-	 * counting connections, never by comparing clocks.
+	 * The connection each host is on here, or was last: from its hello, and with its claim on the host (`cluster.claim`),
+	 * made in the order the connections came. `claimed` once it has that.
 	 */
-	const stillHolds = (hostId: string): (() => Promise<boolean>) => {
-		const link = links.get(hostId);
-		const claim = cluster?.claimOf(hostId);
-		return async () => links.get(hostId) === link && (cluster === undefined || (await cluster.holds(hostId, claim)));
+	const links = new Map<string, HostLink>();
+	const linked = (hostId: string): HostLink => {
+		const before = links.get(hostId);
+		const link: HostLink = { claimed: false, claim: Promise.resolve(undefined) };
+		links.set(hostId, link);
+		if (cluster !== undefined) {
+			link.claim = Promise.resolve(before?.claim)
+				.catch(() => undefined)
+				.then(() => cluster.claim(hostId));
+		}
+		link.claim.then(
+			() => {
+				link.claimed = true;
+			},
+			() => undefined,
+		);
+		return link;
+	};
+	/** A connection's claim as it is now: the cluster may have had to make it again. */
+	const claimOf = (hostId: string, link: HostLink) =>
+		link.claimed && links.get(hostId) === link ? cluster?.claimOf(hostId) : link.claim;
+	/**
+	 * Whether `link`, the connection a host is on here now unless given, is still its last, whenever the answer is called:
+	 * no other has been taken since, here or on another replica, though this one may have ended (what it said before it did
+	 * still counts). Kept by counting connections, never by comparing clocks.
+	 */
+	const stillHolds = (hostId: string, link = links.get(hostId)): (() => Promise<boolean>) => {
+		const claim = link === undefined ? undefined : claimOf(hostId, link);
+		return async () =>
+			links.get(hostId) === link && (cluster === undefined || (await cluster.holds(hostId, await claim)));
 	};
 	const local = (options.hub ?? createHostHub)({
 		async onHello(hostId, message) {
 			// First: whatever an earlier connection still has to say of it isn't taken from here on (`stillHolds`), before
 			// this one changes anything by what it says. And before the welcome, so no replica routes elsewhere once the host
 			// takes calls here.
-			links.set(hostId, (links.get(hostId) ?? 0) + 1);
-			await cluster?.claim(hostId);
+			const link = linked(hostId);
+			const heldStill = stillHolds(hostId, link);
+			const claim = await link.claim;
 			try {
-				await hello(hostId, message);
+				await hello(hostId, message, heldStill);
 			} catch (error) {
-				cluster?.release(hostId);
+				// Its own: a later connection, which may be why it is refused, keeps the host.
+				cluster?.release(hostId, claim);
 				throw error;
 			}
 			welcomes.imagesTold(hostId);
@@ -388,7 +420,12 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			copies.onDisconnected(hostId);
 			heartbeats.onDisconnected(hostId);
 			holdings.onDisconnected(hostId);
-			cluster?.release(hostId);
+			const link = links.get(hostId);
+			if (cluster !== undefined && link !== undefined) {
+				const claim = claimOf(hostId, link);
+				if (claim instanceof Promise) report(claim.then((made) => cluster.release(hostId, made)));
+				else cluster.release(hostId, claim);
+			}
 			report(
 				(async () => {
 					await store.updateHost(hostId, (host) => ({ ...host, lastSeenAt: clock.now() }));
