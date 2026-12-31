@@ -178,7 +178,8 @@ describe("several sandboxes' readings", () => {
 		roles.length = 0;
 		const { items } = await tom.listSandboxUsage({ since: Object.fromEntries(made.map(({ id }) => [id, 0])) });
 		expect(items.map((item) => item.sandboxId)).toEqual(made.map(({ id }) => id));
-		expect(roles.sort()).toEqual([...new Set(made.map(({ accountId }) => `${accountId}:usr_tom`))].sort());
+		// Of their own account it was read as they signed in.
+		expect(roles).toEqual([`${org.id}:usr_tom`]);
 	});
 });
 

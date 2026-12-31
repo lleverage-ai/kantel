@@ -10,6 +10,8 @@ import {
 	ensurePerson,
 	liveKeyIn,
 	liveKeyPrincipal,
+	liveTokenIn,
+	personalAccountIdOf,
 	roleIn,
 	roleNow,
 } from "../src/auth.ts";
@@ -145,6 +147,81 @@ describe("what signing in with a key read", () => {
 		expect(await roleIn(store, broker!, "acc_1")).toBeUndefined();
 		expect(await roleNow(store, unused, "acc_1")).toBeUndefined();
 		expect(await liveKeyIn(store, "key_1", "acc_1", T)).toBeUndefined();
+	});
+});
+
+describe("what signing in a person read", () => {
+	/** Ada, an admin of an organisation, signed in and with a personal token. */
+	async function ada() {
+		const store = createMemoryStore();
+		const person = { userId: "usr_1", name: "Ada" };
+		await ensurePerson(store, person, T);
+		await store.accounts.put({
+			id: "acc_org",
+			kind: "organisation",
+			name: "Acme",
+			defaultVisibility: "private",
+			createdAt: T,
+		});
+		const member = { id: "acc_org:usr_1", accountId: "acc_org", userId: "usr_1", joinedAt: T };
+		await store.members.put({ ...member, role: "admin" });
+		await store.personalTokens.put({
+			id: "pat_1",
+			userId: "usr_1",
+			name: "cli",
+			prefix: "kpt_abcd",
+			secretHash: await sha256Hex("kpt_secret"),
+			createdAt: T,
+			expiresAt: T + 60 * MINUTE,
+		});
+		const signedIn = (bearer: string, query = "", init: RequestInit = {}) =>
+			authenticate(
+				new Request(`https://kantel.test/v1/sandboxes${query}`, {
+					...init,
+					headers: { authorization: `Bearer ${bearer}` },
+				}),
+				{ store, now: T, authenticatePerson: async () => person },
+			);
+		return { store, signedIn, leave: () => store.members.delete(member.id) };
+	}
+
+	it.each(["ses_1", "kpt_secret"])("answers the call's first check of that account alone (%s)", async (bearer) => {
+		const { store, signedIn, leave } = await ada();
+		const named = () => signedIn(bearer, "?account=acc_org");
+		const [first, second, elsewhere, afterWrite] = [await named(), await named(), await named(), await named()];
+		const unnamed = await signedIn(bearer);
+		const withBody = await signedIn(bearer, "?account=acc_org", { method: "POST", body: "{}" });
+		await leave();
+		// What the call signed in with, once; then as it is.
+		expect((await actingAccount(store, first, "acc_org")).role).toBe("admin");
+		await expect(actingAccount(store, first, "acc_org")).rejects.toMatchObject({ code: "forbidden" });
+		expect(await roleIn(store, second, "acc_org")).toBe("admin");
+		expect(await roleIn(store, second, "acc_org")).toBeUndefined();
+		// A check of another account is answered of that one, and is the first all the same.
+		expect(await roleIn(store, elsewhere, personalAccountIdOf("usr_1"))).toBe("owner");
+		expect(await roleIn(store, elsewhere, "acc_org")).toBeUndefined();
+		// Never from it: one that follows a write, one of an account the call didn't name, and one that waits for a body.
+		expect(await roleNow(store, afterWrite, "acc_org")).toBeUndefined();
+		expect(await roleIn(store, unnamed, "acc_org")).toBeUndefined();
+		expect(await roleIn(store, withBody, "acc_org")).toBeUndefined();
+		// Nor is any call that signs in from then on.
+		expect(await roleIn(store, await named(), "acc_org")).toBeUndefined();
+	});
+
+	it("holds a personal token to its limits, and refuses it once it is revoked", async () => {
+		const { store, signedIn } = await ada();
+		const acting = async () => actingAccount(store, await signedIn("kpt_secret", "?account=acc_org"), "acc_org");
+		expect((await acting()).role).toBe("admin");
+		await store.accounts.update("acc_org", (account) => ({ ...account, personalTokens: "blocked" }));
+		await expect(acting()).rejects.toThrow(/doesn't allow personal access tokens/);
+		await store.accounts.update("acc_org", ({ personalTokens: _, ...account }) => account);
+		await store.personalTokens.update("pat_1", (token) => ({ ...token, accounts: [personalAccountIdOf("usr_1")] }));
+		await expect(acting()).rejects.toThrow(/can't act in that account/);
+		expect(await liveTokenIn(store, "pat_1", "acc_org", T)).toBeUndefined();
+		expect((await liveTokenIn(store, "pat_1", personalAccountIdOf("usr_1"), T))?.role).toBe("owner");
+		await store.personalTokens.update("pat_1", (token) => ({ ...token, revokedAt: T }));
+		await expect(acting()).rejects.toThrow(/not valid/);
+		expect(await liveTokenIn(store, "pat_1", personalAccountIdOf("usr_1"), T)).toBeUndefined();
 	});
 });
 

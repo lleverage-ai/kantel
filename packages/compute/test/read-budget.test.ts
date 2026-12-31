@@ -980,6 +980,23 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			await keyClient.listSandboxes();
 			expect(counter.stats().statements, `${kind.name} key listSandboxes`).toBe(2);
 
+			// So does a person's, and their personal token's, in their own account or in the one the call names.
+			const issued = await person.createPersonalToken({ name: "cli" });
+			const org = await person.createOrganisation({ name: "Acme" });
+			for (const [who, caller] of [
+				["person", person],
+				["token", authed(issued.secret)],
+			] as const) {
+				for (const query of [{}, { account: org.id }]) {
+					await caller.listSandboxes(query);
+					counter.reset();
+					await caller.listSandboxes(query);
+					expect(counter.stats().statements, `${kind.name} ${who} listSandboxes`).toBe(2);
+				}
+			}
+			await person.revokePersonalToken(issued.token.id);
+			await expect(authed(issued.secret).listSandboxes()).rejects.toThrow();
+
 			// Revoking the key takes effect immediately.
 			await person.revokeApiKey(createdKey.key.id);
 			await expect(keyClient.listSandboxes()).rejects.toThrow();

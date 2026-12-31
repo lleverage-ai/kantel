@@ -11,6 +11,7 @@ import {
 	liveKey,
 	liveKeyIn,
 	liveKeyPrincipal,
+	liveTokenIn,
 	liveTokenPrincipal,
 	memberId,
 	type PersonPrincipal,
@@ -188,9 +189,7 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 			return liveKeyIn(store, principal.keyId, accountId, now());
 		}
 		if (principal.token !== undefined) {
-			const token = await store.personalTokens.get(principal.token.id);
-			if (token === undefined || token.revokedAt !== undefined || token.expiresAt <= now()) return undefined;
-			return personInAccount(token.userId, accountId, (user) => tokenPrincipal(token, user));
+			return liveTokenIn(store, principal.token.id, accountId, now());
 		}
 		const [liveSession, loaded] = await Promise.all([
 			sessionIsLive(principal.session),

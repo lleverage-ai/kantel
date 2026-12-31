@@ -3,10 +3,11 @@
  * memory here and in SQL in `keys-sql.ts`.
  */
 import type { computeSchema } from "@kantel/api";
-import type { StoredAccount, StoredMember } from "./accounts.ts";
+import { PERSONAL_ACCOUNT_PREFIX, type StoredAccount, type StoredMember } from "./accounts.ts";
 import type { Collection } from "./collection.ts";
 import type { StoredDeletion } from "./deletions.ts";
 import { type MemoryTable, memoryCollection, memoryTable, removeSome } from "./memory.ts";
+import type { PeopleStore } from "./people.ts";
 
 export type StoredApiKey = computeSchema.ApiKey & {
 	/**
@@ -63,6 +64,14 @@ export interface KeysStore {
 		readonly account?: StoredAccount;
 		readonly member?: StoredMember;
 	}>;
+	/**
+	 * Reads a personal token as `loadApiKey` does a key, beside its person (`PeopleStore.loadPerson`) and their place in
+	 * `accountId`, or in their personal account without one.
+	 */
+	loadPersonalToken(
+		by: { readonly secretHash: string } | { readonly id: string },
+		accountId?: string,
+	): Promise<{ readonly token?: StoredPersonalToken } & Awaited<ReturnType<PeopleStore["loadPerson"]>>>;
 	readonly apiKeys: Collection<StoredApiKey>;
 	readonly personalTokens: Collection<StoredPersonalToken>;
 	readonly deviceLogins: Collection<StoredDeviceLogin>;
@@ -84,7 +93,9 @@ export function memoryKeys(
 	accounts: MemoryTable<StoredAccount>,
 	members: MemoryTable<StoredMember>,
 	deletions: MemoryTable<StoredDeletion>,
+	loadPerson: PeopleStore["loadPerson"],
 ): KeysStore {
+	const personalTokens = memoryCollection<StoredPersonalToken>();
 	const deviceLogins = memoryTable<StoredDeviceLogin>();
 	return {
 		async loadApiKey(by) {
@@ -105,8 +116,13 @@ export function memoryKeys(
 				...(member === undefined ? {} : { member }),
 			};
 		},
+		async loadPersonalToken(by, accountId) {
+			const token = "id" in by ? await personalTokens.get(by.id) : (await personalTokens.list(by))[0];
+			if (token === undefined) return {};
+			return { token, ...(await loadPerson(token.userId, accountId ?? `${PERSONAL_ACCOUNT_PREFIX}${token.userId}`)) };
+		},
 		apiKeys: apiKeys.collection,
-		personalTokens: memoryCollection(),
+		personalTokens,
 		deviceLogins: deviceLogins.collection,
 		pruneExpiredDeviceLogins: async (before, limit) =>
 			removeSome(deviceLogins, limit, (login) => login.expiresAt <= before),

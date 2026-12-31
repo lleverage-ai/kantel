@@ -223,9 +223,10 @@ export function createMemoryStore(): ComputeStore {
 	const egress = memoryTable<StoredEgressEntry>();
 	const sandboxSamples = memoryTable<StoredSandboxSamples>();
 	const putEvent = memoryPutEvent(events, eventOutbox, webhooks);
+	const people = memoryPeople(users, accounts, members, invites, deletions);
 	return {
-		...memoryPeople(users, accounts, members, invites, deletions),
-		...memoryKeys(apiKeys, accounts, members, deletions),
+		...people,
+		...memoryKeys(apiKeys, accounts, members, deletions, people.loadPerson),
 		...memoryHosts(accounts, members, deletions),
 		...memoryRunners(apiKeys),
 		...memoryMounts(),

@@ -2224,6 +2224,30 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 				expect(keyPlan).toContain("compute_api_records_api_keys_by_secret_hash");
 			}
 
+			await store.personalTokens.put({
+				id: "pat_1",
+				userId: "usr_1",
+				name: "cli",
+				prefix: "kpt_test",
+				secretHash: "hash_2",
+				createdAt: 1,
+				expiresAt: 2,
+			});
+			for (const by of [{ secretHash: "hash_2" }, { id: "pat_1" }]) {
+				queries.splice(0);
+				const loadedToken = await store.loadPersonalToken(by, "acc_1");
+				expect(loadedToken).toMatchObject({ token: { id: "pat_1" }, user: { id: "usr_1" }, member: { role: "owner" } });
+				expect(loadedToken.account?.id).toBe("acc_1");
+				expect(queries).toHaveLength(1);
+				if (!postgres) {
+					const tokenPlan = await explainLast();
+					expect(tokenPlan).not.toContain("SCAN compute_api_records");
+					if ("secretHash" in by) expect(tokenPlan).toContain("compute_api_records_personal_tokens_by_secret_hash");
+				}
+			}
+			// Without an account, their personal one, which this person has under another ID.
+			expect(await store.loadPersonalToken({ id: "pat_1" })).not.toHaveProperty("account");
+
 			queries.splice(0);
 			const loadedPerson = await store.loadPerson("usr_1", "acc_1");
 			expect(loadedPerson.user?.id).toBe("usr_1");
