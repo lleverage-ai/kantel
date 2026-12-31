@@ -159,18 +159,25 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 		how: { readonly listed?: readonly StoredCommand[]; readonly note?: string; readonly reconcile?: boolean } = {},
 	): Promise<void> {
 		const { note } = how;
-		// Read first: a command its next machine runs may be killed as this goes on.
-		for (const id of await store.pendingKills(sandboxId)) {
-			await store.commands.update(id, ({ killPending, killUnsupported: _, ...latest }) =>
-				killPending === true ? latest : undefined,
+		/** Lets go of a kill that hadn't reached a command, of the memory it was listed in where that is known. */
+		const letGo = (id: string, listed?: StoredCommand) =>
+			store.commands.update(id, ({ killPending, killUnsupported: _, ...latest }) =>
+				killPending === true &&
+				(listed === undefined || (latest.memoryGeneration ?? 0) === (listed.memoryGeneration ?? 0))
+					? latest
+					: undefined,
 			);
-		}
+		// Read first: a command its next machine runs may be killed as this goes on.
+		for (const id of await store.pendingKills(sandboxId)) await letGo(id);
 		const reconciled =
 			how.reconcile === false
 				? (how.listed ?? (await store.commands.list({ sandboxId, state: "running" })))
 				: await reconciledCommands(sandboxId, how.listed);
 		for (const command of reconciled) {
-			if (command.state !== "running") continue;
+			if (command.state !== "running") {
+				if (command.killPending === true) await letGo(command.id, command);
+				continue;
+			}
 			const at = now();
 			// Only in the memory it was listed in: one moved on to a later memory since (`runCommandOnce`, sent after its
 			// sandbox's next boot) runs there, and isn't this kill's.
@@ -185,7 +192,11 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 							...(note === undefined ? {} : noted(latest, note)),
 						},
 			);
-			if (killed === undefined) continue;
+			if (killed === undefined) {
+				// Ended since it was listed, perhaps by a kill of its own.
+				await letGo(command.id, command);
+				continue;
+			}
 			runningCommands.get(command.id)?.abort();
 			runningCommands.delete(command.id);
 		}

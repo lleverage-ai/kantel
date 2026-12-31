@@ -528,6 +528,35 @@ describe("sandboxes", () => {
 		expect(await said()).toBeUndefined();
 	});
 
+	it("lets go of a kill recorded as its sandbox's stop ends its commands", async () => {
+		const memory = createMemoryStore();
+		let killNow: (() => Promise<void>) | undefined;
+		const store = {
+			...memory,
+			pendingKills: async (sandboxId: string) => {
+				const pending = await memory.pendingKills(sandboxId);
+				// Between the stop's look at the kills there are and its end of each command.
+				await killNow?.();
+				return pending;
+			},
+		};
+		const killCommand = async () => {
+			throw new KantelError("unavailable", "the host disconnected");
+		};
+		const { tom } = setup({ ...createStubBackend(), killCommand }, { store });
+		const { id } = await tom.createSandbox({ wait: true });
+		const held = await tom.runCommand(id, { command: "sleep 600", detached: true });
+		const kill = vi.fn(async () => {
+			killNow = undefined;
+			expect((await tom.killCommand(id, held.id)).mayBeRunning).toBe(true);
+		});
+		killNow = kill;
+		await tom.stopSandbox(id, { wait: true });
+		expect(kill).toHaveBeenCalledTimes(1);
+		await tom.startSandbox(id, { wait: true });
+		expect(await tom.getCommand(id, held.id)).not.toHaveProperty("mayBeRunning");
+	});
+
 	it("doesn't reopen a delivered kill when an older attempt fails after it", async () => {
 		const stub = createStubBackend();
 		const deliveries: { resolve: () => void; reject: (error: Error) => void }[] = [];
