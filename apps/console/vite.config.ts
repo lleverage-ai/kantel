@@ -1,5 +1,6 @@
 // First: HARBOUR_GATEWAY and HARBOUR_DEV_EMAIL from before the rename still count.
 import "@kantel/contracts/legacy-env";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
 import { themeBootScript } from "@kantel/ui/theme-boot";
@@ -25,11 +26,34 @@ const themeBoot = (): Plugin => ({
 	transformIndexHtml: () => [{ tag: "script", children: themeBootScript, injectTo: "head" }],
 });
 
+/**
+ * The built page's own policy: it runs the build's scripts and the inline one above, by its hash, and no other. So
+ * markup that got into the page could still not act as the person signed in. Not for `pnpm dev`, whose scripts are
+ * inline. What may frame the page is a header's to say (`CONSOLE_PAGE_HEADERS`).
+ */
+const scriptPolicy = (): Plugin => ({
+	name: "kantel-script-policy",
+	apply: "build",
+	transformIndexHtml: {
+		order: "post",
+		handler(html) {
+			const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(
+				([, script = ""]) => `'sha256-${createHash("sha256").update(script).digest("base64")}'`,
+			);
+			const content = `script-src 'self' ${inline.join(" ")}; object-src 'none'; base-uri 'none'`;
+			return [
+				{ tag: "meta", attrs: { "http-equiv": "Content-Security-Policy", content }, injectTo: "head-prepend" as const },
+			];
+		},
+	},
+});
+
 export default defineConfig(() => ({
 	// `pnpm dev` forwards /v1 to a local gateway; KANTEL_GATEWAY points it elsewhere, and KANTEL_DEV_EMAIL signs in as
 	// another invited person than the dev admin.
 	plugins: [
 		themeBoot(),
+		scriptPolicy(),
 		// @kantel/ui's components are styled with Tailwind utilities, built from its src/tokens/tailwind.css.
 		tailwindcss(),
 		react(),

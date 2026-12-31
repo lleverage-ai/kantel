@@ -7,6 +7,7 @@ import { readFile, stat } from "node:fs/promises";
 import { extname, normalize, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress, gzip, constants as zlibConstants } from "node:zlib";
+import { CONSOLE_PAGE_HEADERS } from "@kantel/contracts/console-page";
 
 const compressBrotli = promisify(brotliCompress);
 const compressGzip = promisify(gzip);
@@ -173,6 +174,7 @@ export function createStaticHandler(root: string): (request: Request) => Promise
 			"cache-control": cacheControl,
 			etag: asset.etag,
 			"x-content-type-options": "nosniff",
+			...(extname(path) === ".html" ? CONSOLE_PAGE_HEADERS : {}),
 		};
 		if (asset.compressible) headers.vary = "Accept-Encoding";
 		if (matchesEtag(request.headers.get("if-none-match"), asset.etag)) {

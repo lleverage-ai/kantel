@@ -45,6 +45,7 @@ describe("the console's files", () => {
 		expect(response.status).toBe(200);
 		expect(response.headers.get("content-type")).toBe("text/javascript");
 		expect(response.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+		expect(response.headers.get("content-security-policy")).toBeNull();
 		expect(await response.text()).toBe("export default 1");
 	});
 
@@ -54,6 +55,9 @@ describe("the console's files", () => {
 			const response = await consoleAsset(new Request(`${BASE}${path}`), { ASSETS });
 			expect(response.status).toBe(200);
 			expect(response.headers.get("cache-control")).toBe("no-cache");
+			// No other site shows the console in a frame.
+			expect(response.headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
+			expect(response.headers.get("x-frame-options")).toBe("DENY");
 		}
 		const headersFile = readFileSync(config("../../console/public/_headers"), "utf8");
 		expect(headersFile).toMatch(/\/assets\/\*\s*\n\s*Cache-Control:\s*public, max-age=31536000, immutable/);
