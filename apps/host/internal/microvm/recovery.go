@@ -1,0 +1,328 @@
+package microvm
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/fc"
+	"github.com/lleverage-ai/kantel/apps/host/internal/guest"
+	"github.com/lleverage-ai/kantel/apps/host/internal/network"
+	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
+)
+
+// adopt picks up the sandboxes a previous run of the host left: running VMs whose Firecracker is still alive keep
+// running; the rest are stopped. Creates it left unfinished (starting) aren't sandboxes: reapInterruptedCreates ends them.
+func (m *Manager) adopt() error {
+	entries, err := os.ReadDir(filepath.Join(m.cfg.Root, "sandboxes"))
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		dir := filepath.Join(m.cfg.Root, "sandboxes", e.Name())
+		raw, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+		if err != nil {
+			continue
+		}
+		s := &sandbox{dir: dir}
+		if err := json.Unmarshal(raw, &s.meta); err != nil || s.meta.State == proto.StateStarting {
+			continue
+		}
+		// Its last machine's stamp: a stopped sandbox's exit keeps it, and a later machine's stamps start above it.
+		s.healthAt = s.meta.HealthAt
+		if s.meta.State == proto.StateRunning {
+			machine, err := fc.Attach(s.vmDir(), s.meta.Pid)
+			if err == nil {
+				// Its API asked once, for the log: one that doesn't answer can't be paused, so the VM runs on as it is and its
+				// stop ends it cold (its disk kept, its memory lost), as Stop does for any VM that won't pause.
+				actx, cancel := context.WithTimeout(context.Background(), adoptAPITimeout)
+				if err := machine.Barrier(actx); err != nil {
+					m.log.Warn("adopted a running sandbox whose Firecracker API doesn't answer; its stop will be cold", "sandbox", s.meta.ID, "pid", s.meta.Pid, "error", err)
+				}
+				cancel()
+				link := m.cfg.Network.LinkFor(s.meta.Slot, egressMode(s.meta.Egress))
+				if err := m.cfg.Network.Adopt(link); err != nil {
+					m.log.Warn("adopted sandbox's network rules", "sandbox", s.meta.ID, "error", err)
+				}
+				s.machine, s.link = machine, &link
+				s.guest = guest.NewClient(filepath.Join(s.vmDir(), fc.VsockSocket))
+				m.attach(s, link.Slot)
+				m.watch(s, machine)
+				if m.cfg.Signing != nil {
+					if v := s.signingVersion(); v > 0 {
+						m.cfg.Signing.Store().Require(s.meta.ID, v)
+					}
+				}
+				m.listenSigning(s)
+				if mt := m.mountsOf(s); mt != nil {
+					// The guest's mounts are still up: serve them again (each lists its prefix when first asked). Their
+					// status is pending until ReconcileMounts confirms them with the guest, once the host is connected.
+					if err := mt.Listen(s.vmDir(), fc.VsockSocket); err != nil {
+						m.log.Warn("adopted sandbox's mounts", "sandbox", s.meta.ID, "error", err)
+					}
+					s.adoptedMounts.Store(true)
+				}
+				m.sandboxes[s.meta.ID] = s
+				// A bundle still being built when the host stopped: build it again, and attach it then.
+				m.finishBundles(s)
+				// A commit the previous run had under way may have left a sticky disk frozen.
+				m.thawStickyAfterRestart(s)
+				m.log.Info("adopted running sandbox", "sandbox", s.meta.ID, "pid", s.meta.Pid)
+				if s.meta.GrowDisk {
+					// The previous run answered its create but restarted before growing its disk.
+					if size, err := m.size(s.meta.Size); err == nil {
+						go m.growDisk(s, size.DiskGiB)
+					}
+				}
+				continue
+			}
+		}
+		if s.meta.State != proto.StateStopped {
+			s.meta.State = proto.StateStopped
+			s.meta.Error = "the host restarted while it ran"
+			// The kernel's out-of-memory killer ended it, which, before kantel-host's unit kept running past such a kill
+			// (OOMPolicy=continue), also restarted the host: that is the cause to report.
+			if s.meta.Pid > 0 && m.oomKilled(s.meta.Pid) {
+				s.meta.Error = OOMExit
+			}
+			// Stamped now: after its machine's start, before any later machine's, so Kantel takes the report of this exit
+			// (the hello's) only for the run that machine was. One already stopped keeps the stamp its exit had.
+			s.healthAt = max(time.Now().UnixMilli(), s.healthAt+1)
+			_ = m.writeMeta(s)
+		}
+		m.sandboxes[s.meta.ID] = s
+	}
+	return nil
+}
+
+// adoptedSlots are the network slots of the sandboxes adopt found running.
+func (m *Manager) adoptedSlots() map[int]bool {
+	adopted := map[int]bool{}
+	for _, s := range m.sandboxes {
+		if s.link != nil {
+			adopted[s.link.Slot] = true
+		}
+	}
+	return adopted
+}
+
+// removeLeftoverLink removes the link a machine a previous run of the host left had in slot, unless a sandbox adopted
+// running has that slot (a record of it gone stale).
+func (m *Manager) removeLeftoverLink(slot int, adopted map[int]bool) {
+	if slot > 0 && !adopted[slot] && m.cfg.Network != nil {
+		m.cfg.Network.Remove(m.cfg.Network.LinkFor(slot, network.EgressNone))
+	}
+}
+
+// reapInterruptedBuilds ends the snapshot boots (size templates' and template builds') a previous run of the host left
+// running in their building directories, when it stopped without ending them (a crash, or an update's exit): each
+// Firecracker is killed and gone before New returns, its link is removed, and its building directory with it, so
+// none of their memory, disk or network slots is in use, unaccounted, once the tier takes work. Their builds failed
+// with the run; a retry builds again. Finished snapshots and running sandboxes (adopted already) are left as they are.
+// The helper containers of root filesystems being made go the same way (rootfsBuilder.reap).
+func (m *Manager) reapInterruptedBuilds() {
+	adopted := m.adoptedSlots()
+	var dirs []string
+	for _, parent := range []string{"templates", templateSnapshotsDir} {
+		found, _ := filepath.Glob(filepath.Join(m.cfg.Root, parent, "*.building"))
+		dirs = append(dirs, found...)
+	}
+	for _, dir := range dirs {
+		fc.KillLeftover(filepath.Join(dir, "vm"))
+		raw, err := os.ReadFile(filepath.Join(dir, buildSlotFile))
+		slot, convErr := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if err == nil && convErr == nil {
+			m.removeLeftoverLink(slot, adopted)
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			m.log.Warn("interrupted build's directory", "dir", dir, "error", err)
+			continue
+		}
+		m.log.Info("ended a snapshot boot the host's previous run left", "dir", dir)
+	}
+	m.reapInterruptedBuilders(adopted)
+	if m.tpl != nil {
+		m.tpl.rootfs.reap()
+	}
+}
+
+// reapInterruptedCreates ends the creates a previous run of the host left unfinished when it stopped (a crash, or an
+// update's exit) while their machine started or ran its template's setup, which can take many minutes: each sandbox
+// recorded as starting (startMachine records it before its machine starts) has its Firecracker killed and gone, its
+// link removed, and its directory with them, before New returns, so none of its memory, disk or network slot is in
+// use, unaccounted, once the tier takes work. It isn't adopted as a sandbox, since its setup may have run only in
+// part: its create failed with the run, as one that fails does, so the host doesn't have it and a retry of the create
+// (the control plane's, from the sandbox's saved recipe) makes it again under the same ID.
+func (m *Manager) reapInterruptedCreates() {
+	adopted := m.adoptedSlots()
+	entries, _ := os.ReadDir(filepath.Join(m.cfg.Root, "sandboxes"))
+	for _, e := range entries {
+		dir := filepath.Join(m.cfg.Root, "sandboxes", e.Name())
+		raw, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+		if err != nil {
+			continue
+		}
+		var started meta
+		if err := json.Unmarshal(raw, &started); err != nil || started.State != proto.StateStarting {
+			continue
+		}
+		fc.KillLeftover(filepath.Join(dir, "vm"))
+		m.removeLeftoverLink(started.Slot, adopted)
+		if err := os.RemoveAll(dir); err != nil {
+			m.log.Warn("interrupted create's directory", "dir", dir, "error", err)
+			continue
+		}
+		m.log.Info("ended a create the host's previous run left unfinished", "sandbox", started.ID)
+	}
+}
+
+// reapUnpublished deletes, when the host starts, the sandbox and snapshot directories a previous run began and never
+// published: one with no meta.json. A snapshot's meta.json is written last (liveSnapshot, saveSnapshot), and a
+// create's first after its disk is copied (startMachine, restoreParallel), so a crash or a full disk in between leaves
+// a disk copy that adopt, reapInterruptedCreates and every listing pass over, which nothing would ever delete. One
+// whose meta.json is there but doesn't decode is left, with a warning: records are written durably now, but an older
+// host's could be torn, and that directory may hold a sandbox's only disk. Only at startup, when no create or snapshot
+// is under way, and only directories directly under sandboxes/ and snapshots/: their contents are removed without
+// following links (a sandbox's root filesystem and bundle drives, a snapshot's spooled memory), and a sandbox's
+// Firecracker, if one was launched, is ended first. Its network link, made before its record, is the one thing left:
+// the slot is known only from that record.
+func (m *Manager) reapUnpublished() {
+	for _, kind := range []string{"sandboxes", "snapshots"} {
+		root := filepath.Join(m.cfg.Root, kind)
+		entries, _ := os.ReadDir(root)
+		for _, e := range entries {
+			// A link, a file or a name no ID has isn't the host's to remove.
+			if !e.IsDir() || !validID(e.Name()) {
+				continue
+			}
+			dir := filepath.Join(root, e.Name())
+			raw, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+			if err == nil {
+				// Decoded as adopt and readSnapshot decode it.
+				var record any = &meta{}
+				if kind == "snapshots" {
+					record = &snapshotMeta{}
+				}
+				if json.Unmarshal(raw, record) != nil {
+					m.log.Warn("a record that doesn't decode; leaving its directory for an operator", "dir", dir, "bytes", dirUsage(dir))
+				}
+				continue
+			}
+			if !errors.Is(err, os.ErrNotExist) {
+				// Unreadable for another reason (an I/O error): it may be whole.
+				m.log.Warn("couldn't read a record; leaving its directory", "dir", dir, "error", err)
+				continue
+			}
+			if kind == "sandboxes" {
+				fc.KillLeftover(filepath.Join(dir, "vm"))
+			}
+			size := dirUsage(dir)
+			if err := os.RemoveAll(dir); err != nil {
+				m.log.Warn("an unpublished directory the host's previous run left", "dir", dir, "error", err)
+				continue
+			}
+			m.log.Info("deleted an unpublished directory the host's previous run left", "dir", dir, "bytes", size)
+		}
+	}
+}
+
+// reapTransientSnapshots deletes the live forks' snapshots (snapshotMeta.Transient) a previous run left: one whose fork
+// was made, or failed, before it could delete it, or whose fork was cut short (reapInterruptedCreates) after taking its
+// disk. None is restored again.
+func (m *Manager) reapTransientSnapshots() {
+	entries, _ := os.ReadDir(filepath.Join(m.cfg.Root, "snapshots"))
+	for _, e := range entries {
+		if snap, err := m.readSnapshot(e.Name()); err == nil && snap.Transient {
+			if err := os.RemoveAll(m.snapshotDir(snap.ID)); err != nil {
+				m.log.Warn("a live fork's leftover snapshot", "snapshot", snap.ID, "error", err)
+				continue
+			}
+			m.log.Info("deleted a live fork's snapshot the host's previous run left", "snapshot", snap.ID)
+		}
+	}
+}
+
+// adoptMappedMemory, after the daemon restarts, deals with the spooled files no sandbox or snapshot links to (those that
+// are linked, spool.adopt queues for the disk): one a running machine maps, a live fork's, is counted again until that
+// machine exits; any other, such as an interrupted live fork's, is deleted. A fork's mapping is found in its
+// Firecracker's /proc maps, so nothing about it needs to have been written down before the restart.
+func (m *Manager) adoptMappedMemory() {
+	if m.cfg.SpoolDir == "" {
+		return
+	}
+	dir := filepath.Clean(m.cfg.SpoolDir)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	linked := map[string]bool{}
+	for _, link := range spoolLinks(m.cfg.Root) {
+		if dest, err := os.Readlink(link); err == nil {
+			linked[dest] = true
+		}
+	}
+	mapped := map[string]*fc.Machine{}
+	for _, s := range m.sandboxes {
+		// Under its lock: adopt's watch clears it when the machine exits.
+		s.mu.Lock()
+		machine := s.machine
+		s.mu.Unlock()
+		if machine != nil {
+			for _, path := range mappedFiles(machine.Pid(), dir) {
+				mapped[path] = machine
+			}
+		}
+	}
+	for _, e := range entries {
+		path := filepath.Join(dir, e.Name())
+		if !strings.HasSuffix(e.Name(), ".mem") || linked[path] {
+			continue
+		}
+		if machine := mapped[path]; machine != nil && m.spool.adoptMapped(path) {
+			m.releaseOnExit(machine, path)
+			m.log.Info("counting a running fork's spooled memory again", "file", path)
+			continue
+		}
+		// Mapped with the spool now off, it is unlinked: the RAM goes when the machine does.
+		if err := os.Remove(path); err == nil {
+			m.log.Info("deleted spooled memory nothing uses", "file", path)
+		}
+	}
+}
+
+// spoolLinks are the memory files that may be links to spooled files: the sandboxes' and the snapshots'.
+func spoolLinks(root string) []string {
+	vmMems, _ := filepath.Glob(filepath.Join(root, "sandboxes", "*", "vm", "mem"))
+	snapMems, _ := filepath.Glob(filepath.Join(root, "snapshots", "*", "mem"))
+	return append(vmMems, snapMems...)
+}
+
+// mappedFiles are the files under dir that process pid maps (/proc/<pid>/maps).
+func mappedFiles(pid int, dir string) []string {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/maps", pid))
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		// address perms offset dev inode path, the path last (and possibly with spaces).
+		fields := strings.Fields(line)
+		if len(fields) < 6 {
+			continue
+		}
+		path := strings.TrimSuffix(strings.Join(fields[5:], " "), " (deleted)")
+		path = strings.TrimPrefix(path, fc.Pinned)
+		if strings.HasPrefix(path, dir+"/") && !seen[path] {
+			seen[path] = true
+			out = append(out, path)
+		}
+	}
+	return out
+}
