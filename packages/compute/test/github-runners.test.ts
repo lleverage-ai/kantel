@@ -3,7 +3,7 @@ import { KantelError, placementError } from "@kantel/contracts";
 import { pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { KeyPrincipal } from "../src/auth.ts";
-import type { SandboxBackend } from "../src/backend.ts";
+import type { ExecResult, SandboxBackend } from "../src/backend.ts";
 import { type FailedDelivery, importAppKey, type QueuedJob } from "../src/github-app.ts";
 import {
 	createGithubRunners,
@@ -2494,6 +2494,89 @@ describe("GitHub runners through the API", () => {
 		await tom.deleteGithubRunners(githubRunners.id);
 		await api.service.idle();
 		expect(await live()).toEqual([]);
+	});
+
+	it("keeps an idle runner while its command runs, and ends it once that has ended", async () => {
+		const { commandResult: _asked, ...stub } = createStubBackend();
+		let end: (result: ExecResult) => void = () => {};
+		const backend: SandboxBackend = {
+			...stub,
+			exec: (sandboxId, request) =>
+				request.detached === true
+					? new Promise<ExecResult>((resolve) => {
+							end = resolve;
+						})
+					: stub.exec(sandboxId, request),
+		};
+		let clock = Date.now();
+		const api = createComputeApi({
+			backend,
+			now: () => clock,
+			templates: true,
+			githubRunners: { app: fakeGithub().app },
+			authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom" }),
+		});
+		opened.push(api);
+		const tom = createKantelClient({
+			baseUrl: "http://compute.test/v1",
+			token: "tom-token",
+			fetch: (input, init) =>
+				api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
+		});
+		await tom.createTemplate({ name: "ci", spec: {} });
+		const { githubRunners, webhookSecret } = await tom.createGithubRunners({
+			name: "ci",
+			appId: 1,
+			privateKey: await pem(),
+			owner: "octo-org",
+			runnerGroupId: 7,
+			pools: [POOL],
+		});
+		const body = JSON.stringify({
+			action: "queued",
+			installation: { id: 42 },
+			repository: { full_name: "octo-org/app" },
+			workflow_job: { id: 1, run_id: 2, name: "checks", labels: ["kantel-8vcpu"] },
+		});
+		const algorithm = { name: "HMAC", hash: "SHA-256" };
+		const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(webhookSecret), algorithm, false, [
+			"sign",
+		]);
+		const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body)));
+		await api.service.githubWebhook(
+			githubRunners.id,
+			new Request(githubRunners.webhookUrl, {
+				method: "POST",
+				headers: {
+					"x-github-event": "workflow_job",
+					"x-hub-signature-256": `sha256=${[...mac].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`,
+				},
+				body,
+			}),
+		);
+		const runners = async () => (await tom.listSandboxes()).items.map((sandbox) => sandbox.id);
+		const pass = async () => {
+			clock += 61_000;
+			await api.service.runDuties();
+			return runners();
+		};
+		// Made and registered, its runner's command under way.
+		await expect
+			.poll(async () => {
+				const [runner] = await runners();
+				return runner === undefined ? 0 : (await tom.listCommands(runner)).items.length;
+			})
+			.toBe(1);
+		const made = await runners();
+		expect(await pass()).toEqual(made);
+		end({ exitCode: 0, stdout: "", stderr: "", timedOut: false });
+		await expect
+			.poll(async () => (await tom.listCommands(made[0] ?? "")).items.map((command) => command.state))
+			.toEqual(["exited"]);
+		// In the one pass: many more, and its other time limits would end it anyway.
+		expect(await pass()).not.toContain(made[0]);
+		// Whichever took its place, let go of for the service to close.
+		end({ exitCode: 0, stdout: "", stderr: "", timedOut: false });
 	});
 
 	it("lets an integration's key commit once a pool commits, granted only by a caller who may grant it", async () => {

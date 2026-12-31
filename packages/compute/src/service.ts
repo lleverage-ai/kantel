@@ -5,9 +5,9 @@
  *
  * Each subject is a module of its own, which takes what it needs and gives what others ask of it (`createCommands`,
  * `createUsage`, `createEgress` and the rest); this one makes them and gives them each other. Of what a sandbox goes
- * through, it keeps the calls that make, fork, start, recover, stop and delete one, and the sweep that finishes what a
- * gateway left; how it boots, stops, moves, is upgraded and is made again are modules too (`boots.ts`, `stops.ts`,
- * `moves.ts`, `upgrades.ts`, `recreations.ts`).
+ * through, it keeps the calls that start, recover, stop and delete one, and the sweep that finishes what a gateway left;
+ * how it is made or forked, boots, stops, moves, is upgraded and is made again are modules too (`creates.ts`, `boots.ts`,
+ * `stops.ts`, `moves.ts`, `upgrades.ts`, `recreations.ts`).
  *
  * A sandbox moves `starting` → `running` → `stopping` → `stopped` or `paused`, into `error` when the backend fails, and
  * through `deleting` to `deleted`. A lifecycle call puts the sandbox in its passing state and answers at once, leaving
