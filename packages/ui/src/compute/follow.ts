@@ -35,8 +35,9 @@ export function useFollow<T>(
 			readAt.current = Date.now();
 			const newer = await latest.current.read().catch(() => undefined);
 			if (!live) return;
-			if (newer === undefined) return latest.current.again();
-			latest.current.take(newer);
+			if (newer === undefined) latest.current.again();
+			else latest.current.take(newer);
+			// `again` turns `on` off, which clears this; it goes on where the log was read before that showed.
 			next();
 		};
 		next();
