@@ -10,6 +10,7 @@ import type { Sealer } from "./secrets.ts";
 import { isServedBy } from "./serving-host.ts";
 import type { ComputeStore } from "./store.ts";
 import type { StoredSecrets } from "./stored-secrets.ts";
+import type { ReadProxy } from "./upstream-credentials.ts";
 
 /** A destination a protected value may go to, as the host's proxy is given it: every list present, empty for any. */
 export interface ProtectedBinding {
@@ -46,6 +47,7 @@ export interface EgressValuesOptions {
 	readonly requireSealer: () => Sealer;
 	readonly resolver: Pick<EgressResolver, "environmentsOf" | "resolved">;
 	readonly secrets: Pick<StoredSecrets, "upstream">;
+	readonly readProxy: ReadProxy;
 }
 
 /** Each is `ComputeService`'s method of its name. */
@@ -59,12 +61,12 @@ export interface EgressValues {
 }
 
 export function createEgressValues(options: EgressValuesOptions): EgressValues {
-	const { store, backend, now, requireSealer, secrets } = options;
+	const { store, backend, now, requireSealer, secrets, readProxy } = options;
 	const { environmentsOf, resolved } = options.resolver;
 
 	/** The credentials of an account's upstream proxy, as `protectedTable` answers them; nothing when it has none. */
 	const upstreamOf = async (accountId: string): Promise<Pick<ProtectedTable, "upstream">> => {
-		const proxy = await store.proxies.get(accountId);
+		const proxy = await readProxy(accountId);
 		if (!proxy?.enabled || proxy.upstream === undefined) return {};
 		const headers = { ...(await secrets.upstream.open(proxy)) };
 		return { upstream: { url: proxy.upstream.url, headers, attribution: proxy.attribution } };

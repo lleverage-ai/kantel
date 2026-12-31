@@ -16,6 +16,7 @@ import {
 } from "./environment-resolution.ts";
 import type { ComputeStore, StoredEnvironment, StoredSandbox } from "./store.ts";
 import type { StoredSecrets } from "./stored-secrets.ts";
+import type { ReadProxy } from "./upstream-credentials.ts";
 import { unique } from "./util.ts";
 
 /** What decides a sandbox's egress besides its account's proxy settings. */
@@ -62,6 +63,7 @@ export interface EgressResolverOptions {
 	readonly store: ComputeStore;
 	readonly now: () => number;
 	readonly secrets: StoredSecrets;
+	readonly readProxy: ReadProxy;
 }
 
 export interface EgressResolver {
@@ -89,7 +91,7 @@ export interface EgressResolver {
 }
 
 export function createEgressResolver(options: EgressResolverOptions): EgressResolver {
-	const { store, now, secrets } = options;
+	const { store, now, secrets, readProxy } = options;
 
 	/** A sandbox's environments as they are now, in order; one deleted meanwhile is left out. */
 	async function environmentsOf(
@@ -149,7 +151,7 @@ export function createEgressResolver(options: EgressResolverOptions): EgressReso
 		// read before it (an empty egress included) is then older and refused.
 		const revision = subject?.egressRevision === undefined ? {} : { egressRevision: subject.egressRevision };
 		const [proxy, environments] = await Promise.all([
-			store.proxies.get(accountId),
+			readProxy(accountId),
 			subject === undefined ? [] : environmentsOf(subject),
 		]);
 		const resolution = resolved(environments);
