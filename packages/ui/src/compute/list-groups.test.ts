@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GROUP_ROWS, groupRows, keepSame } from "./list-groups.ts";
+import { GROUP_ROWS, groupRows, keepSame, ticksOf } from "./list-groups.ts";
 
 const row = (id: number) => ({ id: `r${id}` });
 const rowsTo = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, at) => row(from + at));
@@ -59,5 +59,19 @@ describe("a list read again", () => {
 		const kept = keepSame<{ id: string }>(last, next);
 		expect(kept.map((each, at) => each === next[at])).toEqual([true, true, false]);
 		expect(kept[2]).toBe(last[0]);
+	});
+});
+
+describe("the ticks of a long list's groups", () => {
+	it("are the same set for every group but the one whose row was ticked", () => {
+		const groups = groupRows(rowsTo(1, 120), new Map());
+		const before = ticksOf(groups, new Set(["r1"]), new Map());
+		const after = ticksOf(groups, new Set(["r1", "r60"]), before);
+		const same = groups.map(({ key }) => after.get(key) === before.get(key));
+		expect(same).toEqual([true, false, true]);
+		expect(groups.map(({ key }) => [...(after.get(key) ?? [])])).toEqual([["r1"], ["r60"], []]);
+		// Unticked again, and only that one.
+		const undone = ticksOf(groups, new Set(["r60"]), after);
+		expect(groups.map(({ key }) => undone.get(key) === after.get(key))).toEqual([false, true, true]);
 	});
 });

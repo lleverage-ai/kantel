@@ -577,8 +577,11 @@ export function SectionHeading({ title, actions, id }: { title: ReactNode; actio
 	);
 }
 
-/** What a sandbox's state says while a press of Stop, Resume or Recover is on its way. */
-export const ACTING_STATES = { stop: "stopping", resume: "starting", recover: "starting" } as const;
+/** What Stop's tooltip says, where it isn't in a menu. */
+export const STOP_ENDS = "Its programs end. Its files are kept.";
+
+/** What a sandbox's state says while a press of Stop, Pause, Resume or Recover is on its way. */
+export const ACTING_STATES = { stop: "stopping", pause: "stopping", resume: "starting", recover: "starting" } as const;
 
 /**
  * A sandbox's state in its colour: a running one whose guest agent doesn't answer as "Unresponsive", and one whose host

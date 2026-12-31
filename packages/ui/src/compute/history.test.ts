@@ -40,7 +40,7 @@ describe("a sandbox's timeline read in parts", () => {
 		});
 		const box = { id: "sbx_1", createdAt: 1, createdBy: "Tom" };
 		const at = (from?: number) =>
-			sandboxTimeline(box, [command(30), command(20)], [snapshot(25), snapshot(5)], from).map((entry) => entry.at);
+			sandboxTimeline(box, [command(30), command(20)], [snapshot(25), snapshot(5)], [], from).map((entry) => entry.at);
 		expect(at(20)).toEqual([30, 25, 20]);
 		expect(at()).toEqual([30, 25, 20, 5, 1]);
 	});
@@ -54,6 +54,7 @@ describe("what each of a sandbox's Logs' filters is read back to", () => {
 		reading: false,
 		...(more === undefined ? {} : { more }),
 	});
+	const none = history<{ at: number }>([]);
 	const commands = [{ startedAt: 9 }, { startedAt: 3 }];
 	const snapshots = [{ takenAt: 30 }, { takenAt: 20 }];
 
@@ -61,20 +62,24 @@ describe("what each of a sandbox's Logs' filters is read back to", () => {
 		const pressed: string[] = [];
 		const ran = history(commands, () => pressed.push("commands"));
 		const taken = history(snapshots, () => pressed.push("snapshots"));
-		expect(historiesShown("commands", ran, taken).from).toBe(3);
-		expect(historiesShown("events", ran, taken).from).toBe(20);
-		expect(historiesShown("all", ran, taken).from).toBe(20);
-		historiesShown("commands", ran, taken).more?.();
-		historiesShown("events", ran, taken).more?.();
+		expect(historiesShown("commands", ran, taken, none).from).toBe(3);
+		expect(historiesShown("events", ran, taken, none).from).toBe(20);
+		expect(historiesShown("all", ran, taken, none).from).toBe(20);
+		historiesShown("commands", ran, taken, none).more?.();
+		historiesShown("events", ran, taken, none).more?.();
 		// Together, the one that is read back less far.
-		historiesShown("all", ran, taken).more?.();
+		historiesShown("all", ran, taken, none).more?.();
 		expect(pressed).toEqual(["commands", "snapshots", "snapshots"]);
 	});
 
 	it("has no more to read, nor a failure to say, of a history it doesn't show", () => {
 		const ran = history(commands);
 		const taken = { ...history(snapshots, () => {}), reading: true, failed: new Error("no") };
-		expect(historiesShown("commands", ran, taken)).toEqual({ from: 0, reading: false });
-		expect(historiesShown("events", ran, taken)).toMatchObject({ from: 20, reading: true, failed: new Error("no") });
+		expect(historiesShown("commands", ran, taken, none)).toEqual({ from: 0, reading: false });
+		expect(historiesShown("events", ran, taken, none)).toMatchObject({
+			from: 20,
+			reading: true,
+			failed: new Error("no"),
+		});
 	});
 });

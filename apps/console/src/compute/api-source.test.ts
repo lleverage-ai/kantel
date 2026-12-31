@@ -414,6 +414,7 @@ describe("sandboxes", () => {
 		expect(sandboxActions("running", false, away?.hostUnreachable === true)).toEqual({
 			connect: false,
 			stop: true,
+			pause: false,
 			resume: false,
 			fork: false,
 			recover: false,
@@ -457,6 +458,23 @@ describe("sandboxes", () => {
 		// Its page reads it as deleted, as it would after the live feed reconnected having missed the deletion.
 		expect(await source.sandboxes.get(fork.id)).toMatchObject({ id: fork.id, deleted: true });
 		expect(await source.sandboxes.get(made.id)).not.toHaveProperty("deleted");
+	});
+
+	it("pauses a microVM keeping its memory, where the API says it can be, and lists what happened to it", async () => {
+		const { api, fetchApi } = setup();
+		const source = await open(fetchApi);
+		const { id: accountId } = await source.accounts.createOrganisation({ name: "Lab", slug: "lab" });
+		const isolate = await source.sandboxes.create({ accountId, kind: "isolate" });
+		const made = await source.sandboxes.create({ accountId, kind: "microvm" });
+		await api.service.idle();
+		expect((await source.sandboxes.get(isolate.id)).pausable).toBeUndefined();
+		expect((await source.sandboxes.get(made.id)).pausable).toBe(true);
+		expect((await source.sandboxes.pause(made.id)).state).toBe("stopping");
+		await api.service.idle();
+		expect((await source.sandboxes.get(made.id)).state).toBe("paused");
+		// Its account's, not the person's own, which a list defaults to.
+		const { items } = await source.sandboxes.events(made.id, accountId);
+		expect(items.map(({ type }) => type)).toEqual(["sandbox.paused", "sandbox.running", "sandbox.created"]);
 	});
 
 	it("opens only the screen asked for, and says why not where the gateway refuses it", async () => {
@@ -2106,6 +2124,7 @@ describe("moving a sandbox to another host", () => {
 		expect(sandboxActions(copying.state)).toEqual({
 			connect: false,
 			stop: false,
+			pause: false,
 			resume: false,
 			fork: false,
 			recover: false,

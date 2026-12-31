@@ -94,7 +94,7 @@ export interface CommandsOptions {
 	/** How often a sandbox another gateway is changing is read again. */
 	readonly startPollMs: number;
 	readonly work: Pick<GatewayWork, "closed" | "keepGoing" | "pauseUnlessClosed">;
-	readonly access: Pick<SandboxAccess, "mayUse" | "requireRunning" | "sandboxFor" | "sandboxStillFor">;
+	readonly access: Pick<SandboxAccess, "mayUse" | "recordedFor" | "requireRunning" | "sandboxFor" | "sandboxStillFor">;
 	readonly makers: Pick<Makers, "actorOf">;
 	readonly activity: Pick<Activity, "noteActivity">;
 	readonly fence: Pick<AccountFence, "accountClosed" | "accountOpen">;
@@ -140,7 +140,7 @@ export interface Commands {
 export function createCommands(options: CommandsOptions): Commands {
 	const { store, backend, now, startPollMs, once, moveNote, upgradeIsolate } = options;
 	const { closed, keepGoing, pauseUnlessClosed } = options.work;
-	const { mayUse, requireRunning, sandboxFor, sandboxStillFor } = options.access;
+	const { mayUse, recordedFor, requireRunning, sandboxFor, sandboxStillFor } = options.access;
 	const { actorOf } = options.makers;
 	const { noteActivity } = options.activity;
 	const { accountClosed, accountOpen } = options.fence;
@@ -307,7 +307,8 @@ export function createCommands(options: CommandsOptions): Commands {
 		} = {},
 	): Promise<C | StoredCommand> {
 		const { progress, signal, sandbox } = how;
-		if (command.state !== "running") return command;
+		// Nor is a lost sandbox's asked for: its record is all there is until its loss kills it.
+		if (command.state !== "running" || sandbox?.state === "lost") return command;
 		// Its memory let go by a boot since it started: killed, saying why, never asked for.
 		const gone = progress === undefined ? await endedWithMemory(command, sandbox).catch(() => command) : undefined;
 		if (gone !== undefined) return gone;
@@ -1027,7 +1028,7 @@ export function createCommands(options: CommandsOptions): Commands {
 		},
 
 		listCommands: async (principal, { params, query }) => {
-			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "exec");
+			const { sandbox, role } = await recordedFor(principal, params.sandboxId);
 			const { size, after, offset } = await parseNewestCursor(query.limit, query.cursor, (id) =>
 				store.seqOf("commands", id, { sandboxId: sandbox.id }),
 			);
@@ -1060,18 +1061,18 @@ export function createCommands(options: CommandsOptions): Commands {
 			};
 		},
 		getCommand: async (principal, { params }) => {
-			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "exec");
+			const { sandbox, role } = await recordedFor(principal, params.sandboxId);
 			const command = await store.commands.get(params.commandId);
 			if (command === undefined || command.sandboxId !== sandbox.id) throw notFound("command");
 			const fetched = await fetchedCommand(command, { sandbox });
 			// Following a command that still runs (`kantel exec --attach`, an MCP client's `command_get`) is a use.
-			if (fetched.state === "running") noteActivity(sandbox.id);
+			if (fetched.state === "running" && sandbox.state !== "lost") noteActivity(sandbox.id);
 			return commandView(fetched, principal, role);
 		},
 
 		readCommandOutput: async (principal, { params, query }) => {
 			const [{ sandbox }, head] = await Promise.all([
-				sandboxFor(principal, params.sandboxId, "exec"),
+				recordedFor(principal, params.sandboxId),
 				store.commandHead(params.commandId),
 			]);
 			if (head === undefined || head.sandboxId !== sandbox.id) throw notFound("command");
@@ -1102,12 +1103,13 @@ export function createCommands(options: CommandsOptions): Commands {
 				}
 			};
 			const running = sandbox.state === "running";
+			const lost = sandbox.state === "lost";
 			let part = running ? await kept() : undefined;
 			if (part === undefined) {
 				const stored = await store.commands.get(head.id);
 				if (stored === undefined) throw notFound("command");
 				const command = await fetchedCommand(stored, { sandbox });
-				if (command.state === "running") noteActivity(sandbox.id);
+				if (command.state === "running" && !lost) noteActivity(sandbox.id);
 				// Stopped, the record answers for a command that exited (its end its backend's own) with none of it cut;
 				// anything else needs the sandbox running. A record with U+FFFD may stand for bytes that weren't UTF-8 (its
 				// host's JSON replaced them), so its offsets wouldn't be the sandbox's: it doesn't answer for it.
@@ -1116,7 +1118,8 @@ export function createCommands(options: CommandsOptions): Commands {
 					!command.truncated &&
 					!command.stdout.includes("\uFFFD") &&
 					!command.stderr.includes("\uFFFD");
-				if (!running && !whole) part = await kept();
+				// A lost one's record answers whatever it holds.
+				if (!running && !whole && !lost) part = await kept();
 				part ??= await partOf((range) => recordedOutput(command, stream, range));
 			}
 			return {

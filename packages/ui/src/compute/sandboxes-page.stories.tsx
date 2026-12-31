@@ -8,6 +8,7 @@ import {
 	type SandboxShapes,
 } from "./compute-model.ts";
 import {
+	API_SERVER,
 	type ComputeFixtureOptions,
 	createComputeFixtures,
 	FIXTURE_NOW,
@@ -42,6 +43,20 @@ function inPages(source: SandboxesSource): SandboxesSource {
 	};
 }
 
+/** `source`, where a stop, a delete and a rename take a moment, and are refused for api-server. */
+function refusingOne(source: SandboxesSource): SandboxesSource {
+	const slowly = async (id: string) => {
+		await new Promise((resolve) => setTimeout(resolve, 400));
+		if (id === API_SERVER.id) throw new Error("Its host is busy.");
+	};
+	return {
+		...source,
+		stop: (id) => slowly(id).then(() => source.stop(id)),
+		remove: (id) => slowly(id).then(() => source.remove(id)),
+		rename: (id, name) => slowly(id).then(() => source.rename?.(id, name) as Promise<Sandbox>),
+	};
+}
+
 export default { title: "Compute/Sandboxes page" } satisfies StoryDefault;
 
 // Each story keeps its own source, so New, Stop, Resume, Fork and Delete move its sandboxes through their states.
@@ -66,7 +81,10 @@ function Scenario({
 	change,
 	paged = false,
 	refuses,
+	refusesOne = false,
 }: {
+	/** Every stop, delete and rename of api-server is refused, and each takes a moment. */
+	refusesOne?: boolean;
 	/** Why every create is refused. */
 	refuses?: string;
 	/** The sandboxes ticked at first, by ID. */
@@ -105,7 +123,9 @@ function Scenario({
 	const [sandboxes] = useState(() => {
 		const listed =
 			change === undefined
-				? source.sandboxes
+				? refusesOne
+					? refusingOne(source.sandboxes)
+					: source.sandboxes
 				: { ...source.sandboxes, list: async (id: string) => change(await source.sandboxes.list(id)) };
 		const coming = paged ? inPages(listed) : listed;
 		const made =
@@ -244,6 +264,9 @@ const TICKED = ["sbx_7f3k2m9qa1", "sbx_4d8n1x7pe2"];
 
 /** Two ticked: Stop, Delete and Clear take the filters' place, and the table stays where it was. */
 export const Selected: Story = () => <Scenario ticked={TICKED} />;
+
+/** Three ticked, one of which is refused: Stop, or Delete, says how far it is, then names it and leaves it ticked. */
+export const SomeRefused: Story = () => <Scenario ticked={[...TICKED, "sbx_7c4x1n8ka2"]} refusesOne />;
 
 /** The same on a phone, where they take the search's place too, with Select all. */
 export const SelectedMobile: Story = () => <Scenario narrow ticked={TICKED} />;

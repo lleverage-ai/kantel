@@ -34,7 +34,10 @@ type MemberRole = computeSchema.MemberRole;
 /** What someone kept off the shared hosts is told about a sandbox on one. */
 export const SHARED_HOSTS_REFUSED =
 	"This sandbox is on the deployment's shared hosts, which are for its own organisation; use a host of your own";
-/** The scopes of the only calls a lost sandbox takes: reads of it, and its delete. Any other is refused (`sandboxLost`). */
+/**
+ * The scopes of the only calls a lost sandbox takes: reads of it, and its delete. Any other is refused (`sandboxLost`),
+ * but for reads of what Kantel recorded of its commands (`recordedFor`).
+ */
 const LOST_SCOPES: ReadonlySet<computeSchema.ApiKeyScope> = new Set([
 	"sandboxes:read",
 	"sandboxes:delete",
@@ -72,6 +75,11 @@ export interface SandboxAccess {
 		scope: computeSchema.ApiKeyScope,
 		deleted?: boolean,
 	): Promise<{ sandbox: StoredSandbox; role: MemberRole }>;
+	/**
+	 * `sandboxFor` with `exec`, for a read of its commands: a lost one's too. The caller must then answer from what is
+	 * stored alone, as nothing of a lost sandbox is asked of a host.
+	 */
+	recordedFor(principal: Principal, sandboxId: string): Promise<{ sandbox: StoredSandbox; role: MemberRole }>;
 	/**
 	 * `sandboxFor` again, for a call held on a sandbox it answered: for its caller as they are now, in the sandbox's
 	 * account as it was, read with the sandbox in one round trip.
@@ -212,10 +220,23 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		scope: computeSchema.ApiKeyScope,
 		deleted = false,
 	): Promise<{ sandbox: StoredSandbox; role: MemberRole }> {
+		const reached = await reachedFor(principal, sandboxId, scope, deleted);
+		refuseLost(reached.sandbox, scope);
+		return reached;
+	}
+
+	const recordedFor = (principal: Principal, sandboxId: string) => reachedFor(principal, sandboxId, "exec", false);
+
+	/** `sandboxFor`, lost or not. */
+	async function reachedFor(
+		principal: Principal,
+		sandboxId: string,
+		scope: computeSchema.ApiKeyScope,
+		deleted: boolean,
+	): Promise<{ sandbox: StoredSandbox; role: MemberRole }> {
 		const sandbox = await store.sandboxes.get(sandboxId);
 		if (sandbox === undefined || (!deleted && sandbox.state === "deleted")) throw notFound("sandbox");
 		const role = await mayReach(principal, sandbox, scope, await roleIn(store, principal, sandbox.accountId));
-		refuseLost(sandbox, scope);
 		return { sandbox, role };
 	}
 
@@ -413,6 +434,7 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		watcherInAccount,
 		canSee,
 		sandboxFor,
+		recordedFor,
 		sandboxStillFor,
 		readableOf,
 		readableIn,

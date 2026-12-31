@@ -1,5 +1,13 @@
-import { describe, expect, it } from "vitest";
-import { ChangeCounter, keepShown, retryTargets, stillToDo } from "./sandbox-selection.ts";
+import { describe, expect, it, vi } from "vitest";
+import {
+	ChangeCounter,
+	failuresText,
+	keepShown,
+	retryTargets,
+	settledInTurns,
+	stillToDo,
+	unlessAskedSince,
+} from "./sandbox-selection.ts";
 
 describe("a slow bulk-stop answer", () => {
 	it("applies when nothing changed the sandbox after it was asked", () => {
@@ -27,6 +35,39 @@ describe("a slow bulk-stop answer", () => {
 		expect(changes.take("a", asked)).toBe(false);
 		// The row's own changes always apply.
 		expect(changes.take("a")).toBe(true);
+	});
+});
+
+describe("a bulk stop still to reach a sandbox", () => {
+	it("leaves alone one paused meanwhile, answered or not, and stops the rest", async () => {
+		const changes = new ChangeCounter();
+		const targets = ["a", "b", "c", "d", "e", "f"].map((id) => ({ id }));
+		const waiting: (() => void)[] = [];
+		const stopped: string[] = [];
+		const stop = async ({ id }: { id: string }) => {
+			stopped.push(id);
+			await new Promise<void>((done) => waiting.push(done));
+		};
+		const done = settledInTurns(targets, unlessAskedSince(changes, targets, stop), () => {});
+		expect(stopped).toEqual(["a", "b", "c", "d"]);
+		// E is paused from its row, its answer still to come. F is only read again, or renamed, which a stop doesn't undo.
+		changes.runs("e");
+		changes.take("f");
+		for (const answer of waiting.splice(0)) answer();
+		await vi.waitFor(() => expect(waiting).toHaveLength(1));
+		waiting[0]?.();
+		const results = await done;
+		expect(stopped).toEqual(["a", "b", "c", "d", "f"]);
+		// Nothing of it failed, so it isn't left ticked to try again.
+		expect(stillToDo(targets, results)).toEqual([]);
+	});
+
+	it("stops one that was paused and resumed before the stop was asked for", async () => {
+		const changes = new ChangeCounter();
+		changes.runs("a");
+		const stop = vi.fn(async () => {});
+		await unlessAskedSince(changes, [{ id: "a" }], stop)({ id: "a" });
+		expect(stop).toHaveBeenCalledOnce();
 	});
 });
 
@@ -76,5 +117,41 @@ describe("a bulk delete that partly failed", () => {
 		// The same names in a new confirmation are still a new confirmation.
 		const again = ["a", "b"];
 		expect(retryTargets(again, ["a", "b"], partly)).toBe(again);
+	});
+});
+
+describe("a bulk action", () => {
+	const boxes = Array.from({ length: 20 }, (_, at) => ({ name: `box-${at}` }));
+
+	it("sends a few calls at a time, says how many have ended, and answers each in its place", async () => {
+		let under = 0;
+		let most = 0;
+		const ended: number[] = [];
+		const results = await settledInTurns(
+			boxes,
+			async ({ name }) => {
+				most = Math.max(most, ++under);
+				await new Promise((resolve) => setTimeout(resolve, 1));
+				under -= 1;
+				if (name === "box-3") throw new Error("Its host is away");
+			},
+			(count) => ended.push(count),
+		);
+		expect(most).toBe(4);
+		expect(ended).toEqual(boxes.map((_, at) => at + 1));
+		expect(stillToDo(boxes, results)).toEqual([{ name: "box-3" }]);
+	});
+
+	it("names what failed, each reason once, and counts the names past five", () => {
+		const no = (why: string) => ({ status: "rejected", reason: new Error(why) }) as const;
+		const done = { status: "fulfilled", value: undefined } as const;
+		const failed = (...results: PromiseSettledResult<unknown>[]) => failuresText("stop", boxes, results);
+		expect(failed(done, no("Its host is away"))).toBe("Kantel couldn't stop box-1: Its host is away.");
+		expect(failed(no("Away."), no("Moving."), no("Away."))).toBe(
+			"Kantel couldn't stop box-0 and box-2: Away. Kantel couldn't stop box-1: Moving.",
+		);
+		expect(failed(...boxes.map(() => no("Away.")))).toBe(
+			"Kantel couldn't stop box-0, box-1, box-2, box-3, box-4 and 15 more: Away.",
+		);
 	});
 });
