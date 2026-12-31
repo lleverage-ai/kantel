@@ -615,12 +615,14 @@ function FileView({
 	// `too-big`: asked for, it has no link, and is too big to read in parts.
 	const [downloading, setDownloading] = useState<"idle" | "busy" | "too-big" | Error>("idle");
 	const size = entry.sizeBytes ?? (reading.status === "text" || reading.status === "none" ? reading.size : undefined);
+	const tooLong = size !== undefined && size > (source.maxFileBytes ?? DOWNLOAD_MAX_BYTES);
 	const download = async () => {
 		setDownloading("busy");
 		try {
 			const link = await source.downloadLink?.(snapshotId, entry.path);
-			if (link === undefined) saveBytes(await readWhole(source, snapshotId, entry.path), entry.name);
-			else save(link, entry.name);
+			if (link !== undefined) save(link, entry.name);
+			else if (tooLong) throw new FileTooLargeError(size);
+			else saveBytes(await readWhole(source, snapshotId, entry.path), entry.name);
 			setDownloading("idle");
 		} catch (error) {
 			if (error instanceof FileTooLargeError) setDownloading("too-big");
@@ -654,9 +656,7 @@ function FileView({
 								};
 	const tooBig =
 		downloading === "too-big" ||
-		(source.downloadLink === undefined &&
-			((size !== undefined && size > (source.maxFileBytes ?? DOWNLOAD_MAX_BYTES)) ||
-				(reading.status === "none" && reading.tooLarge === true)));
+		(source.downloadLink === undefined && (tooLong || (reading.status === "none" && reading.tooLarge === true)));
 	return (
 		<FilePreview
 			name={entry.name}
