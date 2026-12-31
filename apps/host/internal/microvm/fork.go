@@ -26,7 +26,9 @@ func (m *Manager) Fork(ctx context.Context, p proto.ForkParams) (proto.SandboxIn
 		// Each fork's own is kept in the source's history, so none is shared.
 		of = p.NewID
 	}
-	c, err := m.captures.join(ctx, of, func(c *capture, begin func()) error { return m.capture(ctx, src, p.SnapshotID, c, begin) }, m.dropCapture)
+	c, err := m.captures.join(ctx, of, func(ctx context.Context, c *capture, begin func()) error {
+		return m.capture(ctx, src, p.SnapshotID, c, begin)
+	}, m.dropCapture)
 	if err != nil {
 		return proto.SandboxInfo{}, err
 	}
