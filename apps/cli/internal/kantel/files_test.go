@@ -616,6 +616,37 @@ func TestScpSendsAFileOverOneMiBInParts(t *testing.T) {
 	contains(t, "stdout", r.Stdout, "Copied big.bin (1.0 MiB) to /srv/big.bin.")
 }
 
+func TestScpLeavesTheTargetWhenTheFileChangesOnTheWay(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "big.bin")
+	_ = os.WriteFile(file, bytes.Repeat([]byte{7}, 1024*1024+10), 0o644)
+	var mu sync.Mutex
+	var parts []string
+	r := run(t, []string{"scp", "big.bin", "sbx_test1:/srv/big.bin"}, opts{configDir: dir, routes: routes{
+		"GET /v1/sandboxes/sbx_test1/files/list": func(call) any { return map[string]any{"path": "/srv", "items": []any{}} },
+		"PUT /v1/sandboxes/sbx_test1/files": func(c call) any {
+			mu.Lock()
+			defer mu.Unlock()
+			if parts = append(parts, bodyOf(c).Path); len(parts) == 1 {
+				// Written over in place, as long as it was.
+				_ = os.WriteFile(file, bytes.Repeat([]byte{8}, 1024*1024+10), 0o644)
+			}
+			return map[string]any{"path": "x", "size": 1}
+		},
+		commands: func(call) any { return command(nil) },
+	}})
+	eq(t, "exit", r.Code, 1)
+	contains(t, "stderr", r.Stderr, "changed while it was uploaded")
+	var ran []string
+	for _, c := range r.Calls {
+		if strings.HasSuffix(c.Path, "/commands") {
+			line, _ := c.Body["command"].(string)
+			ran = append(ran, line)
+		}
+	}
+	eqList(t, "commands", ran, "rm -f "+strings.Join(parts, " "))
+}
+
 func TestScpSendsALargeFileInRawParts(t *testing.T) {
 	dir := t.TempDir()
 	big := make([]byte, rawPartSize+1024*1024+10)

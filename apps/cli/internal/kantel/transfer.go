@@ -100,6 +100,15 @@ func shellPath(p string) string {
 	return `"$HOME"/` + ShellQuote(p)
 }
 
+// shellPaths is paths as shellPath names each, with a space between.
+func shellPaths(paths []string) string {
+	named := make([]string, len(paths))
+	for i, p := range paths {
+		named[i] = shellPath(p)
+	}
+	return strings.Join(named, " ")
+}
+
 // textOf is content as text when it is UTF-8 with no NUL.
 func textOf(content []byte) (string, bool) {
 	if bytes.IndexByte(content, 0) >= 0 || !utf8.Valid(content) {
@@ -207,20 +216,16 @@ func putPartsFile(ctx context.Context, client *api.Client, sandboxID, p string, 
 		// Some of it may be staged.
 		return abort(err)
 	}
-	// Hash f while the remaining parts upload: io.Copy streams in 32 KiB chunks, and if the file shrinks or changes
-	// meanwhile either the read comes up short or CompleteFileParts rejects the mismatch.
+	// Hash f while the remaining parts upload: if the file shrinks or changes meanwhile, either the read comes up short
+	// or CompleteFileParts rejects the mismatch.
 	type digest struct {
 		sum string
 		err error
 	}
 	hashed := make(chan digest, 1)
 	go func() {
-		h := sha256.New()
-		n, err := io.Copy(h, io.NewSectionReader(f, 0, size))
-		if err == nil && n != size {
-			err = cli.Fail(fmt.Sprintf("%s changed size while it was uploaded (%d of %d bytes)", f.Name(), n, size))
-		}
-		hashed <- digest{hex.EncodeToString(h.Sum(nil)), err}
+		sum, err := hashFile(f, size)
+		hashed <- digest{sum, err}
 	}()
 	var offsets []int64
 	for offset := int64(firstRawPartSize); offset < size; offset += rawPartSize {
@@ -244,44 +249,68 @@ func putPartsFile(ctx context.Context, client *api.Client, sandboxID, p string, 
 	return nil
 }
 
-// putFileBase64Parts writes size bytes from f to p in 768 KiB base64 parts (reading one chunk at a time) and joins
-// them with one command in the sandbox.
+// hashFile is the SHA-256 of f's first size bytes, read 32 KiB at a time.
+func hashFile(f *os.File, size int64) (string, error) {
+	h := sha256.New()
+	n, err := io.Copy(h, io.NewSectionReader(f, 0, size))
+	if err == nil && n != size {
+		err = cli.Fail(fmt.Sprintf("%s changed size while it was uploaded (%d of %d bytes)", f.Name(), n, size))
+	}
+	return hex.EncodeToString(h.Sum(nil)), err
+}
+
+// putFileBase64Parts writes size bytes from f to p in 768 KiB base64 parts and joins them with one command in the
+// sandbox. A file that couldn't be sent whole leaves p as it was, and its parts are removed.
 func putFileBase64Parts(ctx context.Context, client *api.Client, sandboxID, p string, f *os.File, size int64, mode string) error {
+	parts, err := sendBase64Parts(ctx, client, sandboxID, p, f, size)
+	if err != nil {
+		if len(parts) > 0 {
+			_, _ = runIn(context.WithoutCancel(ctx), client, sandboxID, "rm -f "+shellPaths(parts), 30_000)
+		}
+		return err
+	}
+	target, joined := shellPath(p), shellPaths(parts)
+	chmod := ""
+	if mode != "" {
+		chmod = " && chmod " + mode + " " + target
+	}
+	_, err = runIn(ctx, client, sandboxID, "cat "+joined+" > "+target+" && rm -f "+joined+chmod, 120_000)
+	return err
+}
+
+// sendBase64Parts writes size bytes from f beside p in parts, reading one at a time, and answers their names, those of
+// a part that failed too. What it sent is checked against the file at the end, so a file that changed on the way fails.
+func sendBase64Parts(ctx context.Context, client *api.Client, sandboxID, p string, f *os.File, size int64) ([]string, error) {
 	var parts []string
 	// Each upload's parts have names of their own, so they never take the place of a file beside the target, nor of
 	// another upload's parts.
 	upload := randomSuffix()
 	buf := make([]byte, partSize)
+	sent := sha256.New()
 	for offset := int64(0); offset < size; {
 		want := int(min(int64(partSize), size-offset))
 		n, err := f.ReadAt(buf[:want], offset)
 		if err != nil && !errors.Is(err, io.EOF) {
-			return err
+			return parts, err
 		}
 		if n != want {
-			return cli.Fail(fmt.Sprintf("%s changed size while it was uploaded", f.Name()))
+			return parts, cli.Fail(fmt.Sprintf("%s changed size while it was uploaded", f.Name()))
 		}
+		sent.Write(buf[:n])
 		name := fmt.Sprintf("%s.kantel-part-%s-%d", p, upload, len(parts))
+		parts = append(parts, name)
 		if _, err := client.WriteFile(ctx, sandboxID, api.WriteFileBody{
 			Path: name, Content: base64.StdEncoding.EncodeToString(buf[:n]), Encoding: api.Ptr(api.FileEncodingBase64),
 		}); err != nil {
-			return err
+			return parts, err
 		}
-		parts = append(parts, name)
 		offset += int64(n)
 	}
-	target := shellPath(p)
-	quoted := make([]string, len(parts))
-	for i, part := range parts {
-		quoted[i] = shellPath(part)
+	now, err := hashFile(f, size)
+	if err == nil && now != hex.EncodeToString(sent.Sum(nil)) {
+		err = cli.Fail(fmt.Sprintf("%s changed while it was uploaded", f.Name()))
 	}
-	joined := strings.Join(quoted, " ")
-	chmod := ""
-	if mode != "" {
-		chmod = " && chmod " + mode + " " + target
-	}
-	_, err := runIn(ctx, client, sandboxID, "cat "+joined+" > "+target+" && rm -f "+joined+chmod, 120_000)
-	return err
+	return parts, err
 }
 
 var largerThan = regexp.MustCompile(`larger than`)
