@@ -13,8 +13,6 @@ import {
 	MAX_QUEUED_TOTAL,
 	otlpLogs,
 	otlpMetrics,
-	TELEMETRY_REFRESH_MS,
-	watchTelemetry,
 } from "../src/telemetry.ts";
 
 const event: computeSchema.Event = {
@@ -234,7 +232,7 @@ describe("the exporter", () => {
 			});
 			const { sent, fakeFetch } = fakeCollector(200);
 			const exporter = createTelemetryExporter({ store, fetch: fakeFetch, now: () => 100 });
-			// Warm the exporting-accounts cache.
+			// Nothing to send: nothing but who exports is read.
 			await exporter.flush();
 			queries.length = 0;
 
@@ -256,75 +254,8 @@ describe("the exporter", () => {
 		}
 	});
 
-	it("keeps events arriving before settings are read on a cold start, and never clobbers a concurrent local change", async () => {
-		const base = createMemoryStore();
-		await base.telemetry.put({
-			id: "acc_1",
-			accountId: "acc_1",
-			endpoint: "https://acc1.example",
-			headerNames: [],
-			headers: {},
-			signals: ["logs"],
-			updatedAt: 0,
-		});
-		let releaseFirstList: (() => void) | undefined;
-		let lists = 0;
-		const store = {
-			...base,
-			telemetry: {
-				...base.telemetry,
-				async list(where?: Partial<StoredTelemetry>) {
-					lists += 1;
-					const result = await base.telemetry.list(where);
-					if (lists === 1) {
-						await new Promise<void>((resolve) => {
-							releaseFirstList = resolve;
-						});
-					}
-					return result;
-				},
-			},
-		};
-		const { sent, fakeFetch } = fakeCollector(200);
-		const exporter = createTelemetryExporter({ store, fetch: fakeFetch });
-
-		// Cold start: first record kicks off the list, which hasn't resolved yet.
-		exporter.record({ event: { ...event, id: "evt_cold_1", accountId: "acc_1" } });
-		exporter.record({ event: { ...event, id: "evt_cold_none", accountId: "acc_none" } });
-		expect(lists).toBe(1);
-
-		// Meanwhile a second account enables telemetry locally before the first list resolves.
-		await base.telemetry.put({
-			id: "acc_new",
-			accountId: "acc_new",
-			endpoint: "https://new.example",
-			headerNames: [],
-			headers: {},
-			signals: ["logs"],
-			updatedAt: 0,
-		});
-		exporter.note("acc_new", ["logs"]);
-		exporter.record({ event: { ...event, id: "evt_new_1", accountId: "acc_new" } });
-
-		// First list resolves with only acc_1; acc_new must stay known and queued.
-		releaseFirstList?.();
-		await vi.waitFor(() => expect(lists).toBe(1));
-		await Promise.resolve();
-		await Promise.resolve();
-
-		exporter.record({ event: { ...event, id: "evt_new_2", accountId: "acc_new" } });
-		await exporter.flush();
-
-		const urls = sent.map((request) => request.url).sort();
-		expect(urls).toEqual(["https://acc1.example/v1/logs", "https://new.example/v1/logs"]);
-		const newBody = JSON.parse(
-			sent.find((request) => request.url === "https://new.example/v1/logs")?.body ?? "{}",
-		) as ReturnType<typeof otlpLogs>;
-		expect(newBody.resourceLogs[0]?.scopeLogs[0]?.logRecords).toHaveLength(2);
-	});
-
-	it("applies settings changes made on this gateway at once, and another gateway's within a minute", async () => {
-		let clock = 1_700_000_000_000;
+	it("goes by the settings as they are at each flush, whichever gateway made them", async () => {
+		const clock = 1_700_000_000_000;
 		const store = createMemoryStore();
 		const { sent, fakeFetch } = fakeCollector(200);
 		const api = createComputeApi({
@@ -341,10 +272,6 @@ describe("the exporter", () => {
 				fetch: async (input, init) =>
 					(await api.fetch(new Request(input, init))) ?? new Response(null, { status: 404 }),
 			});
-			// Warm the exporter with no exporting accounts.
-			await api.exporter.flush();
-
-			// Enabling through the API counts immediately without an intervening flush.
 			const saved = await client.putTelemetry({ endpoint: "https://local.example", signals: ["logs"] });
 			const accountId = saved.telemetry.accountId;
 			sent.length = 0;
@@ -353,7 +280,7 @@ describe("the exporter", () => {
 			await api.exporter.flush();
 			expect(sent.map((request) => request.url)).toEqual(["https://local.example/v1/logs"]);
 
-			// Deleting through the API drops queued events and stops queueing at once.
+			// Deleted: what waited isn't sent.
 			sent.length = 0;
 			api.exporter.record({ event: { ...event, id: "evt_before_del", accountId } });
 			await client.deleteTelemetry();
@@ -361,7 +288,8 @@ describe("the exporter", () => {
 			await api.exporter.flush();
 			expect(sent).toHaveLength(0);
 
-			// A change written directly to the shared store by another gateway is picked up once a minute passes.
+			// One another gateway made in the store they share counts at the next flush, for what came before it too.
+			api.exporter.record({ event: { ...event, id: "evt_remote", accountId: "acc_remote" } });
 			await store.telemetry.put({
 				id: "acc_remote",
 				accountId: "acc_remote",
@@ -371,36 +299,11 @@ describe("the exporter", () => {
 				signals: ["logs"],
 				updatedAt: clock,
 			});
-			clock += TELEMETRY_REFRESH_MS;
-			// Triggers the background refresh at the one-minute mark.
-			api.exporter.record({ event: { ...event, id: "evt_tick", accountId: "acc_other" } });
-			await new Promise((resolve) => setTimeout(resolve, 10));
-			api.exporter.record({ event: { ...event, id: "evt_remote", accountId: "acc_remote" } });
 			await api.exporter.flush();
 			expect(sent.map((request) => request.url)).toEqual(["https://remote.example/v1/logs"]);
 		} finally {
 			await api.close();
 		}
-	});
-
-	it("notifies immediately on direct deletes through watchTelemetry (such as account deletion)", async () => {
-		const base = createMemoryStore();
-		const changes: [string, readonly ("metrics" | "logs")[] | undefined][] = [];
-		const telemetry = watchTelemetry(base.telemetry, (accountId, signals) => changes.push([accountId, signals]));
-		await telemetry.put({
-			id: "acc_del",
-			accountId: "acc_del",
-			endpoint: "https://del.example",
-			headerNames: [],
-			headers: {},
-			signals: ["logs", "metrics"],
-			updatedAt: 0,
-		});
-		await telemetry.delete("acc_del");
-		expect(changes).toEqual([
-			["acc_del", ["logs", "metrics"]],
-			["acc_del", undefined],
-		]);
 	});
 
 	it("bounds each account's queue and total memory so a busy account never pushes out a quiet one", async () => {

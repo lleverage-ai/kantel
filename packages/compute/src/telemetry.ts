@@ -7,8 +7,9 @@
  */
 import type { computeSchema } from "@kantel/api";
 import { createOutbound, type Outbound } from "./outbound.ts";
-import type { Collection, ComputeStore, StoredTelemetry } from "./store.ts";
+import type { ComputeStore, StoredTelemetry } from "./store.ts";
 import { createStoredSecrets, type StoredSecrets } from "./stored-secrets.ts";
+import { inTurns } from "./util.ts";
 
 export type TelemetrySignal = "metrics" | "logs";
 
@@ -69,8 +70,6 @@ export interface TelemetryExporter {
 	record(entry: TelemetryLogEntry): void;
 	/** Queues a usage reading for its account's metrics, if it exports metrics. */
 	recordUsage(sample: TelemetryUsageSample): void;
-	/** Notes a change to an account's telemetry settings made on this gateway (`undefined` when deleted), so it counts at once. */
-	note(accountId: string, signals: readonly TelemetrySignal[] | undefined): void;
 	/** Sends every account's queued records (and fresh usage, with `collect`) now. */
 	flush(): Promise<void>;
 	/** Sends an empty export to a target, as saving it does, and answers what the collector said. */
@@ -90,16 +89,12 @@ const text = (key: string, value: string): KeyValue => ({ key, value: { stringVa
 /** Epoch milliseconds as OTLP's nanoseconds, a decimal string. */
 const nanos = (ms: number): string => `${Math.round(ms)}000000`;
 const SCOPE = { name: "kantel.compute", version: "0" };
-/** The most records queued for one account per signal between flushes; older ones of that account are dropped. */
+/** The most records of one signal queued for an account between flushes; its oldest go first. */
 export const MAX_QUEUED_PER_ACCOUNT = 1_000;
-/** The most records queued across all accounts per signal; when full, the largest queue drops its oldest. */
+/** The most queued for all of them; past it, the account with the most loses its oldest. */
 export const MAX_QUEUED_TOTAL = 10_000;
-/** How often the exporting-accounts list is refreshed in the background so another gateway's changes count within a minute. */
-export const TELEMETRY_REFRESH_MS = 60_000;
-/** Wait before retrying a failed background refresh on `record`. */
-const RETRY_LOAD_MS = 5_000;
-/** How many accounts are sent side by side in one flush. */
-const MAX_CONCURRENT_EXPORTS = 16;
+/** How many accounts are sent side by side in one flush, so a slow collector holds up only its own. */
+const EXPORTS_AT_ONCE = 16;
 
 const resource = (accountId: string) => ({
 	attributes: [text("service.name", "kantel"), text("kantel.account.id", accountId)],
@@ -205,151 +200,30 @@ export function otlpMetrics(accountId: string, samples: readonly TelemetryUsageS
 	};
 }
 
-interface AccountQueue<T> {
-	items: (T | undefined)[];
-	head: number;
-}
-
 /**
- * Per-account FIFO queues with both a per-account cap and a total cap across all accounts. A busy account drops its
- * own oldest records first; when total memory hits the cap, the largest queue drops its oldest so a noisy account
- * never pushes out a quiet one.
+ * Records of one signal waiting for the next flush, by account, so a busy account never pushes out another's. Those of an
+ * account that exports nothing wait too, and go unsent: who exports is read once, as they are flushed.
  */
-function createBoundedQueues<T>(perAccount: number, maxTotal: number) {
-	const queues = new Map<string, AccountQueue<T>>();
+function createQueues<T>() {
+	let queues = new Map<string, T[]>();
 	let total = 0;
-
-	const sizeOf = (queue: AccountQueue<T>): number => queue.items.length - queue.head;
-
-	function dropOldest(accountId: string, queue: AccountQueue<T>): void {
-		queue.items[queue.head] = undefined;
-		queue.head += 1;
-		total -= 1;
-		if (queue.head >= queue.items.length) {
-			queues.delete(accountId);
-			return;
-		}
-		if (queue.head >= 64 && queue.head * 2 >= queue.items.length) {
-			queue.items = queue.items.slice(queue.head);
-			queue.head = 0;
-		}
-	}
-
-	function evictLargest(): void {
-		let victimId: string | undefined;
-		let victimQueue: AccountQueue<T> | undefined;
-		let largest = 0;
-		for (const [accountId, queue] of queues) {
-			const size = sizeOf(queue);
-			if (size > largest) {
-				largest = size;
-				victimId = accountId;
-				victimQueue = queue;
-			}
-		}
-		if (victimId !== undefined && victimQueue !== undefined) dropOldest(victimId, victimQueue);
-	}
-
 	return {
 		push(accountId: string, item: T): void {
-			const existing = queues.get(accountId);
-			if (existing !== undefined) {
-				if (sizeOf(existing) >= perAccount) dropOldest(accountId, existing);
-				else if (total >= maxTotal) evictLargest();
-				const target = queues.get(accountId);
-				if (target !== undefined) {
-					target.items.push(item);
-					total += 1;
-					return;
-				}
-			} else if (total >= maxTotal) {
-				evictLargest();
+			const queue = queues.get(accountId) ?? [];
+			let from = queue.length >= MAX_QUEUED_PER_ACCOUNT ? queue : undefined;
+			if (from === undefined && total >= MAX_QUEUED_TOTAL) {
+				for (const each of queues.values()) if (each.length > (from?.length ?? 0)) from = each;
 			}
-			queues.set(accountId, { items: [item], head: 0 });
-			total += 1;
+			if (from === undefined) total += 1;
+			else from.shift();
+			queue.push(item);
+			queues.set(accountId, queue);
 		},
-		delete(accountId: string): void {
-			const queue = queues.get(accountId);
-			if (queue === undefined) return;
-			total -= sizeOf(queue);
-			queues.delete(accountId);
-		},
-		retain(keep: (accountId: string) => boolean): void {
-			for (const [accountId, queue] of queues) {
-				if (keep(accountId)) continue;
-				total -= sizeOf(queue);
-				queues.delete(accountId);
-			}
-		},
-		take(): Map<string, T[]> {
-			const taken = new Map<string, T[]>();
-			for (const [accountId, queue] of queues) {
-				taken.set(accountId, queue.items.slice(queue.head) as T[]);
-			}
-			queues.clear();
+		take(): ReadonlyMap<string, readonly T[]> {
+			const taken = queues;
+			queues = new Map();
 			total = 0;
 			return taken;
-		},
-	};
-}
-
-function sameSignals(
-	a: ReadonlySet<TelemetrySignal> | undefined,
-	b: ReadonlySet<TelemetrySignal> | undefined,
-): boolean {
-	if (a === undefined || b === undefined) return a === b;
-	if (a.size !== b.size) return false;
-	for (const signal of a) if (!b.has(signal)) return false;
-	return true;
-}
-
-async function runBounded<T>(items: readonly T[], limit: number, run: (item: T) => Promise<void>): Promise<void> {
-	let next = 0;
-	const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-		while (next < items.length) {
-			const item = items[next++]!;
-			try {
-				await run(item);
-			} catch {
-				// One account's failure (such as a closed account's store conflict) must not hold up another's export.
-			}
-		}
-	});
-	await Promise.all(workers);
-}
-
-/** Watches writes to `telemetry` so every change made through this gateway is told to `onChange` at once. */
-export function watchTelemetry(
-	telemetry: Collection<StoredTelemetry>,
-	onChange: (accountId: string, signals: readonly TelemetrySignal[] | undefined) => void,
-): Collection<StoredTelemetry> {
-	return {
-		get: (id) => telemetry.get(id),
-		list: (where, anyOf) => telemetry.list(where, anyOf),
-		listNewest: (where, options) => telemetry.listNewest(where, options),
-		async put(record) {
-			await telemetry.put(record);
-			onChange(record.accountId, record.signals);
-		},
-		async insert(record) {
-			const inserted = await telemetry.insert(record);
-			if (inserted) onChange(record.accountId, record.signals);
-			return inserted;
-		},
-		async update(id, change, expected) {
-			const updated = await telemetry.update(id, change, expected);
-			if (updated !== undefined) onChange(updated.accountId, updated.signals);
-			return updated;
-		},
-		async delete(id) {
-			const deleted = await telemetry.delete(id);
-			onChange(id, undefined);
-			return deleted;
-		},
-		async deleteIf(id, should) {
-			const deleted = await telemetry.deleteIf(id, should);
-			if (deleted) onChange(id, undefined);
-			return deleted;
 		},
 	};
 }
@@ -367,97 +241,9 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 	const now = options.now ?? (() => Date.now());
 	const outbound = options.outbound ?? createOutbound(options.fetch === undefined ? {} : { fetch: options.fetch });
 	const timeoutMs = options.timeoutMs ?? 10_000;
-	const logQueues = createBoundedQueues<TelemetryLogEntry>(MAX_QUEUED_PER_ACCOUNT, MAX_QUEUED_TOTAL);
-	const usageQueues = createBoundedQueues<TelemetryUsageSample>(MAX_QUEUED_PER_ACCOUNT, MAX_QUEUED_TOTAL);
-	let known: Map<string, ReadonlySet<TelemetrySignal>> | undefined;
-	let nextLoadAt = Number.NEGATIVE_INFINITY;
-	let generation = 0;
-	let appliedFrom = -1;
-	let inFlightLoads = 0;
-	let inFlight: { readonly started: number; readonly promise: Promise<Map<string, StoredTelemetry>> } | undefined;
-	const overlay = new Map<
-		string,
-		{ readonly generation: number; readonly signals: ReadonlySet<TelemetrySignal> | undefined }
-	>();
+	const logs = createQueues<TelemetryLogEntry>();
+	const usage = createQueues<TelemetryUsageSample>();
 	let timer: ReturnType<typeof setInterval> | undefined;
-
-	function prune(): void {
-		if (known === undefined) return;
-		const current = known;
-		logQueues.retain((accountId) => current.get(accountId)?.has("logs") === true);
-		usageQueues.retain((accountId) => current.get(accountId)?.has("metrics") === true);
-	}
-
-	function note(accountId: string, signals: readonly TelemetrySignal[] | undefined): void {
-		const next = signals === undefined || signals.length === 0 ? undefined : new Set(signals);
-		if (known !== undefined && inFlightLoads === 0 && sameSignals(known.get(accountId), next)) return;
-		generation += 1;
-		if (inFlightLoads > 0) overlay.set(accountId, { generation, signals: next });
-		if (known !== undefined) {
-			if (next === undefined) known.delete(accountId);
-			else known.set(accountId, next);
-		}
-		if (next === undefined || !next.has("logs")) logQueues.delete(accountId);
-		if (next === undefined || !next.has("metrics")) usageQueues.delete(accountId);
-	}
-
-	function startLoad(): { readonly started: number; readonly promise: Promise<Map<string, StoredTelemetry>> } {
-		const started = generation;
-		inFlightLoads += 1;
-		const entry: { readonly started: number; readonly promise: Promise<Map<string, StoredTelemetry>> } = {
-			started,
-			promise: store.telemetry
-				.list()
-				.then((configs) => {
-					const byAccount = new Map<string, StoredTelemetry>();
-					const nextKnown = new Map<string, ReadonlySet<TelemetrySignal>>();
-					for (const config of configs) {
-						byAccount.set(config.accountId, config);
-						if (config.signals.length > 0) nextKnown.set(config.accountId, new Set(config.signals));
-					}
-					if (started >= appliedFrom) {
-						// A change made on this gateway while the list was out wins over what the list read.
-						for (const [accountId, change] of overlay) {
-							if (change.generation <= started) continue;
-							if (change.signals === undefined || change.signals.size === 0) nextKnown.delete(accountId);
-							else nextKnown.set(accountId, change.signals);
-						}
-						appliedFrom = started;
-						known = nextKnown;
-						nextLoadAt = now() + TELEMETRY_REFRESH_MS;
-						prune();
-					}
-					return byAccount;
-				})
-				.catch((error: unknown) => {
-					nextLoadAt = now() + RETRY_LOAD_MS;
-					throw error;
-				})
-				.finally(() => {
-					if (inFlight === entry) inFlight = undefined;
-					inFlightLoads -= 1;
-					if (inFlightLoads === 0) overlay.clear();
-				}),
-		};
-		inFlight = entry;
-		return entry;
-	}
-
-	async function loadForFlush(): Promise<Map<string, StoredTelemetry>> {
-		if (inFlight !== undefined && inFlight.started === generation) {
-			const { started, promise } = inFlight;
-			const configs = await promise;
-			if (generation === started) return configs;
-		}
-		return startLoad().promise;
-	}
-
-	function shouldQueue(accountId: string, signal: TelemetrySignal): boolean {
-		if (now() >= nextLoadAt && inFlight === undefined) void startLoad().promise.catch(() => undefined);
-		// Before the first list returns, keep records so an exporting account loses none on a cold start.
-		if (known === undefined) return true;
-		return known.get(accountId)?.has(signal) === true;
-	}
 
 	/** What went wrong is said in words of ours, as it is kept and answered: a runtime's error may quote a header's value. */
 	async function post(target: TelemetryTarget, path: string, body: unknown): Promise<TelemetryResult> {
@@ -478,13 +264,10 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 		return { ok, ...(status === undefined ? {} : { status }), ...(error === undefined ? {} : { error }) };
 	}
 
-	async function send(
-		config: StoredTelemetry,
-		signal: TelemetrySignal,
-		body: unknown,
-	): Promise<StoredTelemetry | undefined> {
+	/** Sends one signal of an account's to its collector, and keeps what came of it on the export: that as it is then. */
+	async function send(config: StoredTelemetry, path: string, body: unknown): Promise<StoredTelemetry | undefined> {
 		const result = await secrets.telemetry.open(config).then(
-			(headers) => post({ ...config, headers }, signal === "logs" ? "/v1/logs" : "/v1/metrics", body),
+			(headers) => post({ ...config, headers }, path, body),
 			(error: unknown): TelemetryResult => ({
 				ok: false,
 				error: error instanceof Error ? error.message : "The export's header values can't be read",
@@ -497,73 +280,40 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 			...(result.error === undefined ? {} : { error: result.error }),
 		};
 		// Onto the export as it is now: a change made while the request was out stays, its headers above all.
-		const updated = await store.telemetry.update(config.accountId, (current) => ({ ...current, lastExport }), config);
-		if (updated === undefined) note(config.accountId, undefined);
-		return updated;
-	}
-
-	async function flushAccount(
-		initial: StoredTelemetry,
-		entries: readonly TelemetryLogEntry[] | undefined,
-		samples: readonly TelemetryUsageSample[] | undefined,
-	): Promise<void> {
-		let current: StoredTelemetry | undefined = initial;
-		if (entries !== undefined && entries.length > 0 && current.signals.includes("logs")) {
-			current = await send(current, "logs", otlpLogs(current.accountId, entries));
-		}
-		if (current !== undefined && samples !== undefined && samples.length > 0 && current.signals.includes("metrics")) {
-			await send(current, "metrics", otlpMetrics(current.accountId, samples));
-		}
+		return store.telemetry.update(config.accountId, (current) => ({ ...current, lastExport }), config);
 	}
 
 	const exporter: TelemetryExporter = {
 		record(entry) {
-			const { accountId } = entry.event;
-			if (!shouldQueue(accountId, "logs")) return;
-			logQueues.push(accountId, entry);
+			logs.push(entry.event.accountId, entry);
 		},
 
 		recordUsage(sample) {
-			if (!shouldQueue(sample.accountId, "metrics")) return;
-			usageQueues.push(sample.accountId, sample);
+			usage.push(sample.accountId, sample);
 		},
 
-		note,
-
 		async flush() {
-			const configs = await loadForFlush();
-			let collected: readonly TelemetryUsageSample[] = [];
+			const configs = await store.telemetry.list();
 			if (options.collect !== undefined) {
 				// With no account taking metrics too: collecting is also what keeps the last means of sandboxes that stopped.
-				const metricsIds = new Set<string>();
-				for (const config of configs.values()) {
-					if (config.signals.includes("metrics")) metricsIds.add(config.accountId);
+				const metrics = configs.filter((config) => config.signals.includes("metrics"));
+				for (const sample of await options.collect(new Set(metrics.map((config) => config.accountId)))) {
+					usage.push(sample.accountId, sample);
 				}
-				collected = await options.collect(metricsIds);
 			}
-			const takenLogs = logQueues.take();
-			const takenUsage = usageQueues.take();
-			for (const sample of collected) {
-				const config = configs.get(sample.accountId);
-				if (config === undefined || !config.signals.includes("metrics")) continue;
-				const group = takenUsage.get(sample.accountId) ?? [];
-				group.push(sample);
-				takenUsage.set(sample.accountId, group);
-			}
-			const toFlush: {
-				readonly config: StoredTelemetry;
-				readonly entries: readonly TelemetryLogEntry[] | undefined;
-				readonly samples: readonly TelemetryUsageSample[] | undefined;
-			}[] = [];
-			for (const [accountId, config] of configs) {
-				const entries = config.signals.includes("logs") ? takenLogs.get(accountId) : undefined;
-				const samples = config.signals.includes("metrics") ? takenUsage.get(accountId) : undefined;
-				if ((entries?.length ?? 0) === 0 && (samples?.length ?? 0) === 0) continue;
-				toFlush.push({ config, entries, samples });
-			}
-			await runBounded(toFlush, MAX_CONCURRENT_EXPORTS, ({ config, entries, samples }) =>
-				flushAccount(config, entries, samples),
-			);
+			const [entries, samples] = [logs.take(), usage.take()];
+			await inTurns(configs, EXPORTS_AT_ONCE, async (config) => {
+				const { accountId, signals } = config;
+				const events = signals.includes("logs") ? entries.get(accountId) : undefined;
+				const readings = signals.includes("metrics") ? samples.get(accountId) : undefined;
+				// One that can't be sent, or whose account closed meanwhile, holds up no other.
+				try {
+					const latest = events === undefined ? config : await send(config, "/v1/logs", otlpLogs(accountId, events));
+					if (latest !== undefined && readings !== undefined) {
+						await send(latest, "/v1/metrics", otlpMetrics(accountId, readings));
+					}
+				} catch {}
+			});
 		},
 
 		async test(target) {
