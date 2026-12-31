@@ -916,6 +916,36 @@ const FLOWS: readonly Flow[] = [
 			is("the rows", await page.locator("tbody tr").count(), 1_200);
 		},
 	},
+	{
+		name: "a list row keeps its actions while a menu is open from them, wherever the pointer goes",
+		story: "primitives--list-rows",
+		run: async (page) => {
+			for (const [name, trailing, stays] of [
+				["api-server", "Running", false],
+				["DATABASE_URL", "Yesterday", true],
+			] as const) {
+				const row = page.locator(".kt-list-row").filter({ hasText: name });
+				const actions = row.getByRole("button", { name: `Actions for ${name}` });
+				const status = row.getByText(trailing);
+				const fill = () => row.evaluate((element) => getComputedStyle(element).backgroundColor);
+				await page.mouse.move(0, 0);
+				const plain = await fill();
+				is(`${name}'s actions at rest`, await actions.isVisible(), stays);
+				await row.hover();
+				await actions.click();
+				await page.getByRole("menuitem", { name: "Rename" }).waitFor();
+				await page.mouse.move(0, 0);
+				is(`${name}'s actions with the menu open`, await actions.isVisible(), true);
+				is(`${name}'s trailing slot with the menu open`, await status.isVisible(), false);
+				is(`${name} is lit with the menu open`, (await fill()) !== plain, true);
+				await page.keyboard.press("Escape");
+				await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+				is(`${name}'s actions once it is closed`, await actions.isVisible(), stays);
+				is(`${name}'s trailing slot once it is closed`, await status.isVisible(), true);
+				is(`${name} is lit once it is closed`, (await fill()) !== plain, false);
+			}
+		},
+	},
 ];
 
 /** Every flow at once, or those of the chosen stories. */

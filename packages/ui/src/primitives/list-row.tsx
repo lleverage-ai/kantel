@@ -1,4 +1,4 @@
-import { memo, type ReactNode } from "react";
+import { memo, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import "./list-row.css";
 
 // Styled with Tailwind utilities (src/tokens/tailwind.css, docs/tailwind.md).
@@ -27,7 +27,7 @@ export type ListRowProps = {
 	quiet?: boolean;
 };
 
-/** The row: the group its actions and trailing slot answer to (hover, focus inside, an open menu). */
+/** The row: the group its actions and trailing slot answer to (hover, focus inside). */
 const rowClass = "group/list-row relative flex min-w-0 items-stretch rounded-control text-fg";
 
 /** The row's main target: a link, a button or a plain block. */
@@ -69,11 +69,35 @@ const sideDensity = {
  */
 const actionsShown = "inline-flex";
 const actionsOnDemand =
-	"hidden group-hover/list-row:inline-flex group-focus-within/list-row:inline-flex group-has-aria-expanded/list-row:inline-flex pointer-coarse:inline-flex";
+	"hidden group-hover/list-row:inline-flex group-focus-within/list-row:inline-flex pointer-coarse:inline-flex";
 
-/** The trailing slot gives way to the actions while they show. A static row's is in list-row.css. */
-const trailingGivesWay =
-	"group-hover/list-row:hidden group-focus-within/list-row:hidden group-has-aria-expanded/list-row:hidden pointer-coarse:hidden";
+/** The trailing slot gives way to the actions while they show. */
+const trailingGivesWay = "group-hover/list-row:hidden group-focus-within/list-row:hidden pointer-coarse:hidden";
+
+/** A static row's trailing slot stays beside its actions, but for a menu open from them with the pointer elsewhere. */
+const staticTrailingBehindMenu = "hidden group-hover/list-row:inline-flex group-focus-within/list-row:inline-flex";
+
+/**
+ * Whether a menu is open from a row's actions: one of them says it's expanded. Watched here rather than matched with
+ * `:has([aria-expanded="true"])`: with such a rule anywhere in the styles, adding one row whose menu button has that
+ * attribute to a long list, a table's too, restyles all of it.
+ */
+function useMenuOpen(actions: RefObject<HTMLElement | null>, hasActions: boolean): boolean {
+	const [open, setOpen] = useState(false);
+	useLayoutEffect(() => {
+		const box = actions.current;
+		if (!hasActions || box === null) return;
+		const read = () => setOpen(box.querySelector('[aria-expanded="true"]') !== null);
+		read();
+		const observer = new MutationObserver(read);
+		observer.observe(box, { subtree: true, childList: true, attributeFilter: ["aria-expanded"] });
+		return () => {
+			observer.disconnect();
+			setOpen(false);
+		};
+	}, [actions, hasActions]);
+	return open;
+}
 
 /**
  * A row in a list of things: sessions, skills, schedules, memory concepts, audit events, inbox items. One component
@@ -97,7 +121,18 @@ export const ListRow = memo(function ListRow({
 	const isStatic = hasActions && href === undefined && onSelect === undefined;
 	// The row you're on is lit and stays lit under the pointer; another is lit on hover, or while a menu opened from
 	// its actions is open.
-	const fill = selected ? "bg-selected" : "hover:bg-hover has-[.kt-list-row-actions_[aria-expanded=true]]:bg-hover";
+	const actionsBox = useRef<HTMLSpanElement>(null);
+	const menuOpen = useMenuOpen(actionsBox, hasActions);
+	const fill = selected ? "bg-selected" : menuOpen ? "bg-hover" : "hover:bg-hover";
+	const trailingShows = !hasActions
+		? ""
+		: isStatic
+			? menuOpen
+				? staticTrailingBehindMenu
+				: ""
+			: menuOpen
+				? "hidden"
+				: trailingGivesWay;
 	const className = `kt-list-row kt-list-row-${density}${selected ? " kt-list-row-selected" : ""}${quiet ? " kt-list-row-quiet" : ""}${hasActions ? " kt-list-row-has-actions" : ""}${isStatic ? " kt-list-row-static" : ""} ${rowClass} ${fill}`;
 	// The row you're on is never quiet: a settled session that's open reads in full-strength text, not just a fill.
 	const titleTone = selected ? "text-fg" : quiet ? "text-muted" : "";
@@ -117,11 +152,12 @@ export const ListRow = memo(function ListRow({
 			<span
 				className={`kt-list-row-side relative flex flex-none pr-2.5 text-sm text-faint tabular-nums ${sideDensity[density]}`}
 			>
-				{trailing === undefined ? null : (
-					<span className={`kt-list-row-trailing ${hasActions && !isStatic ? trailingGivesWay : ""}`}>{trailing}</span>
-				)}
+				{trailing === undefined ? null : <span className={`kt-list-row-trailing ${trailingShows}`}>{trailing}</span>}
 				{actions === undefined ? null : (
-					<span className={`kt-list-row-actions items-center gap-0.5 ${isStatic ? actionsShown : actionsOnDemand}`}>
+					<span
+						ref={actionsBox}
+						className={`kt-list-row-actions items-center gap-0.5 ${isStatic || menuOpen ? actionsShown : actionsOnDemand}`}
+					>
 						{actions}
 					</span>
 				)}

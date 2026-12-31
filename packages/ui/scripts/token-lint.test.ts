@@ -49,6 +49,20 @@ describe("token and copy lint", () => {
 		expect(lintSource("src/x.tsx", "<p>Use uppercase letters only.</p>")).toEqual([]);
 	});
 
+	it("refuses `:has()` on an attribute", () => {
+		expect(lintSource("src/x.css", '.a:has([aria-expanded="true"]) .b {')).toHaveLength(1);
+		expect(lintSource("src/x.css", ".a:has(.b) {")).toEqual([]);
+		for (const variant of [
+			"group-has-aria-expanded/row:flex",
+			"has-data-open:flex",
+			"has-[.b_[aria-expanded=true]]:flex",
+		]) {
+			expect(lintSource("src/x.tsx", `<div className="${variant}" />`)).toHaveLength(1);
+		}
+		expect(lintSource("src/x.tsx", '<div className="has-[.b]:flex kt-list-row-has-actions" />')).toEqual([]);
+		expect(lintSource("src/x.tsx", '<div className="aria-expanded:flex data-[open]:flex" />')).toEqual([]);
+	});
+
 	it("refuses arrows and middle dots in rendered text, and raw values in TSX", () => {
 		expect(lintSource("src/x.tsx", "<Button>Open in vault →</Button>")).toHaveLength(1);
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: the template is the source text under test.

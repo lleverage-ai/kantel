@@ -63,7 +63,13 @@ async function axe(page: Page): Promise<GateResult["axe"]> {
 	});
 }
 
+/** The keyboard gate, asked once more when it misses a control: a story whose content came while it tabbed has others. */
 async function keyboard(page: Page): Promise<GateResult["keyboard"]> {
+	const first = await tabThrough(page);
+	return first.unreached.length === 0 ? first : tabThrough(page);
+}
+
+async function tabThrough(page: Page): Promise<GateResult["keyboard"]> {
 	const tabbable = await page.evaluate(() => {
 		const selector = "a[href], button, input, textarea, select, [tabindex]";
 		// An open modal dialog makes everything behind it inert, so it is all there is to reach.
@@ -77,6 +83,7 @@ async function keyboard(page: Page): Promise<GateResult["keyboard"]> {
 		});
 		// A native radio group is one Tab stop (arrow keys move within it), so its radios share one index.
 		const radioIndex = new Map<string, number>();
+		for (const element of document.querySelectorAll<HTMLElement>("[data-gate-index]")) delete element.dataset.gateIndex;
 		let count = 0;
 		for (const element of nodes) {
 			const name = element instanceof HTMLInputElement && element.type === "radio" ? element.name : "";
