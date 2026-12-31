@@ -138,18 +138,6 @@ type ExecEvent struct {
 	Error    string `json:"error,omitempty"`
 }
 
-// FileEntry is one entry of a directory listing.
-type FileEntry struct {
-	Name string `json:"name"`
-	Path string `json:"path"`
-	// Type is file, dir, symlink or other.
-	Type    string `json:"type"`
-	Size    int64  `json:"size"`
-	Mode    uint32 `json:"mode"`
-	ModTime int64  `json:"modTimeMs"`
-	Target  string `json:"target,omitempty"`
-}
-
 type Health struct {
 	OK       bool    `json:"ok"`
 	BootID   string  `json:"bootId"`

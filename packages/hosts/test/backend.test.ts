@@ -40,6 +40,8 @@ class FakeHost {
 	readonly params: { method: string; params: { [key: string]: unknown } }[] = [];
 	/** Off: a kantel-host from before ranged reads, which answers a read's whole file and no fileSize. */
 	rangedReads = true;
+	/** Off: a kantel-host from before pages, which lists a whole folder whatever it is asked. */
+	pagedLists = true;
 	/** The host images version it answers `host.images` with; absent, image patching is off on it. */
 	images?: string;
 	/** What its images' guest agent reports; absent, a host from before the guest agent said. */
@@ -231,14 +233,23 @@ class FakeHost {
 				return answer({ data: b64(part), size: part.length, fileSize: data.length });
 			}
 			case "sandbox.files.list":
+			case "snapshot.tree": {
+				const files = sandbox?.files ?? this.snapshots.get(String(p.snapshotId)) ?? new Map<string, string>();
+				const entries = [...files.keys()].sort().map((path) => ({
+					name: path.slice(path.lastIndexOf("/") + 1),
+					path,
+					type: "file",
+					size: files.get(path)?.length ?? 0,
+				}));
+				if (!this.pagedLists || p.limit === undefined) return answer({ entries });
+				const rest = entries.filter(({ name }) => name > atob(String(p.after ?? "")));
+				const page = rest.slice(0, Number(p.limit));
 				return answer({
-					entries: [...(sandbox?.files.keys() ?? [])].map((path) => ({
-						name: path.split("/").pop(),
-						path,
-						type: "file",
-						size: sandbox?.files.get(path)?.length ?? 0,
-					})),
+					entries: page,
+					paged: true,
+					...(page.length < rest.length ? { next: btoa(page.at(-1)?.name ?? "") } : {}),
 				});
+			}
 			case "sandbox.processes":
 				if (this.processes === undefined) return fail("unsupported", `unknown method ${message.method}`);
 				if (sandbox?.tier === "isolate") return fail("unsupported", "isolate sandboxes don't list their processes");
@@ -383,12 +394,38 @@ describe("the compute API on kantel-host hosts", () => {
 		expect(await root.readFile(sandbox.id, ranged)).toMatchObject({ content: "1", size: 2, offset: 1 });
 		host.rangedReads = true;
 
+		// A folder's page is the host's to cut, by the name the page before ended on; one from before pages lists it all.
+		await root.writeFile(sandbox.id, { path: "/home/user/b.txt", content: "" });
+		await root.writeFile(sandbox.id, { path: "/home/user/c.txt", content: "" });
+		const inPages = async (
+			list: (cursor?: string) => Promise<{ items: readonly { name: string }[]; nextCursor?: string }>,
+		) => {
+			const first = await list();
+			const last = await list(first.nextCursor);
+			expect(last.nextCursor).toBeUndefined();
+			return [first, last].map(({ items }) => items.map(({ name }) => name));
+		};
+		const live = (cursor?: string) =>
+			root.listFiles(sandbox.id, { limit: 2, ...(cursor === undefined ? {} : { cursor }) });
+		expect(await inPages(live)).toEqual([["app.txt", "b.txt"], ["c.txt"]]);
+		expect(host.params.at(-1)).toMatchObject({
+			method: "sandbox.files.list",
+			params: { path: "/home/user", limit: 2, after: btoa("b.txt") },
+		});
+		host.pagedLists = false;
+		expect(await inPages(live)).toEqual([["app.txt", "b.txt"], ["c.txt"]]);
+		host.pagedLists = true;
+
 		// A stop takes a snapshot on the host; its files are readable there, and a resume runs again.
 		const stopped = await root.stopSandbox(sandbox.id, { wait: true });
 		expect(stopped.state).toBe("stopped");
 		const snapshotId = stopped.latestSnapshotId ?? "";
 		const file = await root.readSnapshotFile(snapshotId, { path: "/home/user/app.txt" });
 		expect(file.content).toBe("v1");
+		const kept = (cursor?: string) =>
+			root.listSnapshotFiles(snapshotId, { limit: 2, ...(cursor === undefined ? {} : { cursor }) });
+		expect(await inPages(kept)).toEqual([["app.txt", "b.txt"], ["c.txt"]]);
+		expect(host.params.at(-1)).toMatchObject({ method: "snapshot.tree", params: { limit: 2, after: btoa("b.txt") } });
 		expect((await root.resumeSandbox(sandbox.id, { wait: true })).state).toBe("running");
 
 		// Forks and sandboxes made from a snapshot go on the snapshot's host.

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
@@ -71,6 +73,26 @@ func (h *Host) listFiles(ctx context.Context, p proto.FileParams) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	entries, err := t.ListFiles(ctx, p)
-	return map[string]any{"entries": entries}, err
+	list, err := t.ListFiles(ctx, p)
+	return pageOf(list, p.FilePage), err
+}
+
+// pageOf cuts a whole directory to the page asked for, so no more than that crosses the link to Kantel. A list that is
+// already the page, or all that was asked for, is as it was.
+func pageOf(list proto.FileList, page proto.FilePage) proto.FileList {
+	if list.Paged || page.Limit <= 0 {
+		return list
+	}
+	byName := func(e proto.FileEntry, name string) int { return strings.Compare(e.Name, name) }
+	entries := slices.SortedFunc(slices.Values(list.Entries), func(a, b proto.FileEntry) int { return byName(a, b.Name) })
+	from, found := slices.BinarySearchFunc(entries, string(page.After), byName)
+	if found {
+		from++
+	}
+	entries = entries[from:]
+	if len(entries) <= page.Limit {
+		return proto.FileList{Entries: entries, Paged: true}
+	}
+	entries = entries[:page.Limit]
+	return proto.FileList{Entries: entries, Next: []byte(entries[page.Limit-1].Name), Paged: true}
 }

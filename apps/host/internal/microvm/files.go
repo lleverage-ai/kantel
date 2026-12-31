@@ -126,18 +126,14 @@ func (m *Manager) DeleteFile(ctx context.Context, p proto.FileParams) error {
 	return client.DeleteFile(ctx, p.Path, p.Recursive)
 }
 
-func (m *Manager) ListFiles(ctx context.Context, p proto.FileParams) ([]proto.FileEntry, error) {
+func (m *Manager) ListFiles(ctx context.Context, p proto.FileParams) (proto.FileList, error) {
 	client, err := m.running(p.SandboxID)
 	if err != nil {
-		return nil, err
+		return proto.FileList{}, err
 	}
-	entries, err := client.ListFiles(ctx, p.Path)
+	list, err := client.ListFiles(ctx, p.Path, p.FilePage)
 	if guest.IsNotFound(err) {
-		return nil, &proto.Error{Code: proto.ErrNotFound, Message: err.Error()}
+		return proto.FileList{}, &proto.Error{Code: proto.ErrNotFound, Message: err.Error()}
 	}
-	out := make([]proto.FileEntry, len(entries))
-	for i, e := range entries {
-		out[i] = proto.FileEntry(e)
-	}
-	return out, err
+	return list, err
 }

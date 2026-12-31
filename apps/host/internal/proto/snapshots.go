@@ -69,4 +69,6 @@ type SnapshotParams struct {
 	// where it was rather than booting, on the same machine size only. Without it a save keeps the disk alone. A host
 	// from before it kept memory on every save of a running sandbox.
 	Memory bool `json:"memory,omitempty"`
+	// FilePage is snapshot.tree's.
+	FilePage
 }

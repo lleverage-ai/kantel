@@ -77,6 +77,31 @@ describe("createRoutedBackend", () => {
 		expect(fallback.seen).toEqual([{ method: "create", eligible: ["host_stub"] }]);
 	});
 
+	it("asks whichever backend holds a folder for the page it was asked for", async () => {
+		const asked: unknown[] = [];
+		const listing = (name: string) => async (id: string, _path: string, page: unknown) => {
+			asked.push([name, id, page]);
+			return { entries: [] };
+		};
+		const backends = Object.assign(createStubBackend(), {
+			listFiles: listing("files"),
+			listSnapshotFiles: listing("snapshot"),
+		});
+		const both = createRoutedBackend({
+			primary: backends,
+			fallback: backends,
+			holds: async () => true,
+			holdsSnapshot: () => true,
+		});
+		const page = { limit: 2, after: btoa("b") };
+		await both.listFiles("sbx_1", "/x", page);
+		await both.listSnapshotFiles("snap_1", "/x", page);
+		expect(asked).toEqual([
+			["files", "sbx_1", page],
+			["snapshot", "snap_1", page],
+		]);
+	});
+
 	it("reads neither the primary's hosts nor who holds the sandbox for a create on the primary's own", async () => {
 		const primary = fake([host("host_own", "acc_a")]);
 		const asked: string[] = [];

@@ -92,11 +92,11 @@ func (m *Manager) DeleteFile(_ context.Context, p proto.FileParams) error {
 	})
 }
 
-func (m *Manager) ListFiles(_ context.Context, p proto.FileParams) ([]proto.FileEntry, error) {
-	var out []proto.FileEntry
+func (m *Manager) ListFiles(_ context.Context, p proto.FileParams) (proto.FileList, error) {
+	var out proto.FileList
 	err := m.withManifest(p.SandboxID, false, func(_ *sandbox, man Manifest) error {
 		var err error
-		out, err = listManifest(man, p.Path)
+		out.Entries, err = listManifest(man, p.Path)
 		return err
 	})
 	return out, err

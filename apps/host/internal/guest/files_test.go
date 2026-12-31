@@ -15,7 +15,7 @@ import (
 )
 
 // clientFor is a Client that reaches handler over TCP rather than a VM's vsock.
-func clientFor(t *testing.T, handler http.Handler) *Client {
+func clientFor(t testing.TB, handler http.Handler) *Client {
 	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)

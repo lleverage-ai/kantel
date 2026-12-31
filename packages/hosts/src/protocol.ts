@@ -1836,6 +1836,7 @@ export const HostMethods = {
 	fileRead: "sandbox.files.read",
 	fileWrite: "sandbox.files.write",
 	fileDelete: "sandbox.files.delete",
+	/** `{ sandboxId, path, limit?, after? }`: a folder, or a page of it (`FilePage` in proto/files.go). */
 	fileList: "sandbox.files.list",
 	/** `HostProcessesParams` (`HOST_FEATURES.processes`): a running sandbox's busiest processes, `HostProcessList`. */
 	processes: "sandbox.processes",
@@ -1844,6 +1845,7 @@ export const HostMethods = {
 	/** `HostSnapshotKeep` (`HOST_FEATURES.snapshotKeep`): a saved snapshot of another, answered as `snapshot.save`. */
 	snapshotKeep: "snapshot.keep",
 	snapshotDelete: "snapshot.delete",
+	/** `{ snapshotId, path, limit?, after? }`: as `sandbox.files.list`, in a snapshot. */
 	snapshotTree: "snapshot.tree",
 	snapshotRead: "snapshot.read",
 	/**

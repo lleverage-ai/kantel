@@ -125,9 +125,9 @@ export function revivingStub(stub: SandboxBackend, sandboxes: Collection<StoredS
 			if (await hostBacked(id)) throw onHost();
 			return stub.destroy(id, options);
 		},
-		listSnapshotFiles: async (ref, path) => {
+		listSnapshotFiles: async (ref, path, page) => {
 			refuseHostSnapshot(ref);
-			return stub.listSnapshotFiles(ref, path);
+			return stub.listSnapshotFiles(ref, path, page);
 		},
 		readSnapshotFile: async (ref, path) => {
 			refuseHostSnapshot(ref);
@@ -145,7 +145,7 @@ export function revivingStub(stub: SandboxBackend, sandboxes: Collection<StoredS
 		readFile: (id, path, range) => onMachine(id, () => stub.readFile(id, path, range)),
 		writeFile: (id, path, content, mode) => onMachine(id, () => stub.writeFile(id, path, content, mode)),
 		deleteFile: (id, path) => onMachine(id, () => stub.deleteFile(id, path)),
-		listFiles: (id, path) => onMachine(id, () => stub.listFiles(id, path)),
+		listFiles: (id, path, page) => onMachine(id, () => stub.listFiles(id, path, page)),
 		takeSnapshot: (id, options) => onMachine(id, () => stub.takeSnapshot(id, options)),
 		exposePort: (id, port, options) => onMachine(id, () => stub.exposePort(id, port, options)),
 		openSsh: (id, options) => onMachine(id, () => stub.openSsh(id, options)),

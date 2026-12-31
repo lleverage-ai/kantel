@@ -9,6 +9,7 @@ import { actingAccount, type Principal, requireScope, roleIn } from "./auth.ts";
 import { hostNotConnected, type SandboxBackend, type SnapshotMadeOn } from "./backend.ts";
 import type { DiskHolders } from "./disk-holders.ts";
 import type { Events } from "./events.ts";
+import { filesPage } from "./file-pages.ts";
 import { decodeUtf8, type GuestCalls, MAX_FILE_BYTES } from "./guest-calls.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
@@ -22,7 +23,7 @@ import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import { hostRef, refHost, refId } from "./snapshot-refs.ts";
 import type { ComputeStore, StoredHost, StoredSandbox, StoredSnapshot } from "./store.ts";
 import type { ComputeLimits } from "./usage.ts";
-import { bytesToBase64, homeFor, newestFirst, notFound, paginate, randomId, resolvePath, unique } from "./util.ts";
+import { bytesToBase64, homeFor, newestFirst, notFound, randomId, resolvePath, unique } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
 type Sandbox = computeSchema.Sandbox;
@@ -651,8 +652,8 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 			const ref = readyRef(snapshot);
 			// Its files are on its host: refused at once while that's away (its record and history are still answered).
 			await requireSnapshotHostReachable(ref);
-			const page = paginate(await backend.listSnapshotFiles(ref, path), query.limit, query.cursor);
-			return { path, items: page.items.map(fileEntry), nextCursor: page.nextCursor };
+			const { entries, nextCursor } = await filesPage(query, (page) => backend.listSnapshotFiles(ref, path, page));
+			return { path, items: entries.map(fileEntry), nextCursor };
 		},
 
 		readSnapshotFile: async (principal, { params, query }) => {

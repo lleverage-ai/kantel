@@ -5,7 +5,7 @@
 import type { SandboxBackend, SnapshotMadeOn, TakenSnapshot } from "@kantel/compute";
 import { KantelError } from "@kantel/contracts";
 import { type BackendCalls, fromBase64 } from "./backend-calls.ts";
-import { fileEntry, type HostFileEntry } from "./backend-files.ts";
+import { fileList, type HostFileList } from "./backend-files.ts";
 import { DISK_COPY_TIMEOUT_MS } from "./checked-calls.ts";
 import { cpuFingerprint } from "./facts.ts";
 import { kantelErrorFromHost } from "./host-errors.ts";
@@ -162,13 +162,9 @@ export function createBackendSnapshots({ hosts, calls, warn }: BackendSnapshotsO
 			}
 			return sizes;
 		},
-		async listSnapshotFiles(ref, path) {
+		async listSnapshotFiles(ref, path, page) {
 			const { hostId, snapshotId: id } = onHostRef(ref);
-			const { entries } = await hosts.hub.call<{ entries: HostFileEntry[] | null }>(hostId, "snapshot.tree", {
-				snapshotId: id,
-				path,
-			});
-			return (entries ?? []).map(fileEntry);
+			return fileList(await hosts.hub.call<HostFileList>(hostId, "snapshot.tree", { snapshotId: id, path, ...page }));
 		},
 		async readSnapshotFile(ref, path) {
 			const { hostId, snapshotId: id } = onHostRef(ref);

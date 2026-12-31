@@ -378,7 +378,7 @@ func TestAFrozenIsolatesReadsKeepItsManifest(t *testing.T) {
 			t.Fatalf("a frozen isolate's read: %q %v", got, err)
 		}
 	}
-	if list, err := m.ListFiles(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace"}); err != nil || len(list) == 0 {
+	if list, err := m.ListFiles(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace"}); err != nil || len(list.Entries) == 0 {
 		t.Fatalf("a frozen isolate's list: %v %v", list, err)
 	}
 	// Thawed, it reads the file again.

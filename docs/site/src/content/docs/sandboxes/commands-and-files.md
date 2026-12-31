@@ -262,7 +262,7 @@ curl -s "$KANTEL_URL/v1/sandboxes/sbx_4kq9x2mt/files/list?path=app" \
   -H "authorization: Bearer $KANTEL_API_KEY" | jq '.items[] | {name, kind, size}'
 ```
 
-Each entry is a `file`, `directory` or `symlink`, with its size and when it changed. Leave `path` out for the user's home. Long directories come in pages, like the sandbox list.
+Each entry is a `file`, `directory` or `symlink`, with its size and when it changed. Leave `path` out for the user's home. Long directories come in pages, like the sandbox list: 50 entries unless you ask for more with `limit` (up to 500), by name, so files made or deleted while you read them neither repeat an entry nor leave one out.
 
 ## Delete a file
 

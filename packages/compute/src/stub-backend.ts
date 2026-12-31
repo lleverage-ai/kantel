@@ -842,7 +842,7 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 				const stat = await fs.stat(path);
 				if (!stat.isDirectory) throw new KantelError("invalid", `${path} is not a directory`);
 				const entries: BackendFileEntry[] = [];
-				for (const name of (await fs.readdir(path)).sort()) {
+				for (const name of await fs.readdir(path)) {
 					const child = path === "/" ? `/${name}` : `${path}/${name}`;
 					if (reserved(child)) continue;
 					const info = await fs.lstat(child);
@@ -854,7 +854,7 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 						modifiedAt: info.mtime.getTime(),
 					});
 				}
-				return entries;
+				return { entries };
 			} catch (error) {
 				return fsError(error, path);
 			}
@@ -876,7 +876,7 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 				if (tree.files.has(path)) throw new KantelError("invalid", `${path} is not a directory`);
 				throw new KantelError("not_found", `No such directory in the snapshot: ${path}`);
 			}
-			return entries;
+			return { entries };
 		},
 
 		async readSnapshotFile(ref, path) {

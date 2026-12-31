@@ -6,13 +6,14 @@ import { computeSchema, type RouteHandlers, type SignedInComputeRoutes } from "@
 import { KantelError, mountCovering, mountsTouching } from "@kantel/contracts";
 import { encodeGrantee, type Principal } from "./auth.ts";
 import type { BackendFileEntry, SandboxBackend } from "./backend.ts";
+import { filesPage } from "./file-pages.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
 import { sandboxNotRunning } from "./not-running.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { ComputeStore, StoredSandbox } from "./store.ts";
-import { base64ToBytes, bytesToBase64, homeFor, notFound, paginate, resolvePath } from "./util.ts";
+import { base64ToBytes, bytesToBase64, homeFor, notFound, resolvePath } from "./util.ts";
 
 /** Why a sandbox's files aren't written in parts. */
 function partsUnsupported(sandbox: StoredSandbox): KantelError {
@@ -284,8 +285,8 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "files");
 			await requireRunning(principal, sandbox);
 			const path = resolvePath(query.path ?? homeFor(sandbox.type), homeFor(sandbox.type));
-			const page = paginate(await backend.listFiles(sandbox.id, path), query.limit, query.cursor);
-			return { path, items: page.items.map(fileEntry), nextCursor: page.nextCursor };
+			const { entries, nextCursor } = await filesPage(query, (page) => backend.listFiles(sandbox.id, path, page));
+			return { path, items: entries.map(fileEntry), nextCursor };
 		},
 
 		// Read from the sandbox's machine when asked (its guest agent samples its CPU for half a second) and kept nowhere. A
