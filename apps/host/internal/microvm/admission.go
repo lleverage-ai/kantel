@@ -175,7 +175,7 @@ func (m *Manager) sandboxMemoryLocked() (memoryMiB int64) {
 		memoryMiB += int64(resume.MemoryMiB)
 	}
 	for _, s := range m.sandboxes {
-		if s.meta.State != proto.StateRunning && s.meta.State != proto.StateStarting {
+		if !m.holdsLocked(s) {
 			continue
 		}
 		if size, err := m.size(s.meta.Size); err == nil {
@@ -183,6 +183,16 @@ func (m *Manager) sandboxMemoryLocked() (memoryMiB int64) {
 		}
 	}
 	return memoryMiB
+}
+
+// holdsLocked says a sandbox's machine holds memory of its own: it is starting or running, and isn't counted among the
+// resuming, as one is until its start ends, though its record says it runs from before its machine does. Called with m.mu
+// held.
+func (m *Manager) holdsLocked(s *sandbox) bool {
+	if _, resuming := m.held.resuming[s.meta.ID]; resuming {
+		return false
+	}
+	return s.meta.State == proto.StateRunning || s.meta.State == proto.StateStarting
 }
 
 // TemplateBuilds are the template builds admitted and not yet ended (their snapshot IDs), and the memory and disk

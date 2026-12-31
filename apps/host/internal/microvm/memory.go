@@ -37,7 +37,7 @@ func (m *Manager) heldVMsLocked() []memplan.VM {
 		out = append(out, memplan.VM{ID: id, SizeMiB: int64(resume.MemoryMiB)})
 	}
 	for _, s := range m.sandboxes {
-		if s.meta.State != proto.StateRunning && s.meta.State != proto.StateStarting {
+		if !m.holdsLocked(s) {
 			continue
 		}
 		if size, err := m.size(s.meta.Size); err == nil {

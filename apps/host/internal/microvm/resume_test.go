@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -123,7 +122,7 @@ func TestMemoryFromBeforeARunThatEndedUnseenIsGone(t *testing.T) {
 }
 
 // A start whose record can't be written leaves nothing running: not its machine, nor its link. Its memory is kept only if
-// its machine wrote nothing on the disk, and the next start works.
+// its machine wrote on none of its disks, and the next start works.
 func TestAStartThatCantBeRecordedEndsItsMachine(t *testing.T) {
 	for name, c := range map[string]struct {
 		runs   string
@@ -131,19 +130,23 @@ func TestAStartThatCantBeRecordedEndsItsMachine(t *testing.T) {
 	}{
 		"its disk as it was": {unwritable, true},
 		"its disk written":   {unwritable + " && echo more >>" + fc.DiskFile, false},
+		"a sticky disk's":    {unwritable + " && echo more >>" + stickyDriveFile(1), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			// Once: the next start finds no obstacle.
 			m, netm := standInHost(t, "", "[ -e ../once ] || { touch ../once && "+c.runs+"; }")
 			s := pausedSandbox(t, m)
+			s.meta.StickyDrives = 2
+			writeFiles(t, s.vmDir(), map[string]string{stickyDriveFile(0): "", stickyDriveFile(1): "sticky"})
 			_, err := m.Resume(context.Background(), proto.ResumeParams{SandboxID: "sbx_1"}, false)
 			var dropped *proto.MemoryDroppedError
 			if err == nil || errors.As(err, &dropped) == c.memory {
 				t.Fatalf("answered %v", err)
 			}
-			if !ended(t, s.vmDir()) || !slices.Contains(netm.Commands, "ip link del kt1") || s.link != nil {
+			if !ended(t, s.vmDir()) || s.link != nil {
 				t.Errorf("left its machine or its link: %+v", s.link)
 			}
+			leavesNoLink(t, netm)
 			if info, err := m.Get("sbx_1"); err != nil || info.State != proto.StateStopped || info.Memory != c.memory {
 				t.Errorf("%+v %v", info, err)
 			}
@@ -209,7 +212,8 @@ func TestACreateThatCantBeRecordedLeavesNothing(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(m.cfg.Root, "sandboxes", "sbx_new")); !os.IsNotExist(err) {
 		t.Errorf("its directory stayed: %v", err)
 	}
-	if !slices.Contains(netm.Commands, "ip link del kt1") || len(m.List()) != 0 {
-		t.Errorf("left %+v, %q", m.List(), netm.Commands)
+	leavesNoLink(t, netm)
+	if len(m.List()) != 0 {
+		t.Errorf("left %+v", m.List())
 	}
 }

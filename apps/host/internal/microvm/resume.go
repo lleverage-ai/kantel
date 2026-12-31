@@ -93,15 +93,19 @@ func (m *Manager) Resume(ctx context.Context, p proto.ResumeParams, coldBoot boo
 		return proto.SandboxInfo{}, err
 	}
 	t.step("record", &start)
-	disk, err := watchWrites(filepath.Join(s.vmDir(), fc.DiskFile))
+	disks := []string{filepath.Join(s.vmDir(), fc.DiskFile)}
+	for k := range s.meta.StickyDrives {
+		disks = append(disks, filepath.Join(s.vmDir(), stickyDriveFile(k)))
+	}
+	writes, err := watchWrites(disks...)
 	if err == nil {
-		defer disk.close()
+		defer writes.close()
 	}
 	source, err := m.startMachineOf(ctx, s, size, p, coldBoot, t, ph, &start)
 	if err != nil {
 		m.endMachine(s)
-		// What it ran wrote on its disk isn't in the memory it was stopped with, which would go on over the disk it knew.
-		if disk == nil || disk.written() {
+		// What it ran wrote on its disks isn't in the memory it was stopped with, which would go on over those it knew.
+		if writes == nil || writes.written() {
 			s.meta.Memory = false
 		}
 		if werr := m.writeMeta(s); werr != nil {

@@ -19,6 +19,8 @@ func TestAdmitMemoryByUse(t *testing.T) {
 	m.sandboxes = map[string]*sandbox{
 		"sbx_run":     {meta: meta{ID: "sbx_run", Size: "default", State: proto.StateRunning}},
 		"sbx_stopped": {meta: meta{ID: "sbx_stopped", Size: "large", State: proto.StateStopped}},
+		// Its record says it runs from before its machine does: counted once all the same.
+		"sbx_res": {meta: meta{ID: "sbx_res", Size: "large", State: proto.StateRunning}},
 	}
 	m.held.resuming = map[string]proto.Size{"sbx_res": {MemoryMiB: 1024}}
 	m.held.builds = map[string]proto.Size{"tsn_a": {MemoryMiB: 2048}}

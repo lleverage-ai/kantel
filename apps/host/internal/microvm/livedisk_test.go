@@ -226,7 +226,7 @@ func TestCopyQuietDiskFailsClosedWithoutAWatch(t *testing.T) {
 	if tryReflink(t, dir) {
 		t.Skip("this file system has reflinks, which make a copy at one instant without a watch")
 	}
-	watchDisk = func(string) (*writeWatch, error) { return nil, errors.New("too many inotify instances") }
+	watchDisk = func(...string) (*writeWatch, error) { return nil, errors.New("too many inotify instances") }
 	t.Cleanup(func() { watchDisk = watchWrites })
 	disk, dst := filepath.Join(dir, "disk.ext4"), filepath.Join(dir, "snap.ext4")
 	if err := os.WriteFile(disk, make([]byte, 1<<20), 0o600); err != nil {

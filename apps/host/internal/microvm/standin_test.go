@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/fc"
@@ -123,4 +124,18 @@ func savedMemory(t *testing.T, m *Manager, id string) {
 	t.Helper()
 	raw, _ := json.Marshal(snapshotMeta{SnapshotInfo: proto.SnapshotInfo{ID: id, SandboxID: "sbx_from", Kind: "saved", Memory: true, Tier: Tier}, Size: "default"})
 	writeFiles(t, m.snapshotDir(id), map[string]string{"meta.json": string(raw), "state": "state", "mem": "mem", fc.DiskFile: "disk"})
+}
+
+// leavesNoLink checks that the link made for a start that failed was removed since, and that its slot is free.
+func leavesNoLink(t *testing.T, netm *network.Manager) {
+	t.Helper()
+	made := slices.Index(netm.Commands, "ip tuntap add dev kt1 mode tap user 0")
+	if made < 0 || !slices.Contains(netm.Commands[made:], "ip link del kt1") {
+		t.Errorf("no link made, or it stays: %q", netm.Commands)
+	}
+	link, err := netm.Add(network.EgressNone)
+	if err != nil || link.Slot != 1 {
+		t.Errorf("its slot isn't free: %+v %v", link, err)
+	}
+	netm.Remove(link)
 }

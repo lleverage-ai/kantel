@@ -17,20 +17,22 @@ type writeWatch struct {
 	fd int
 }
 
-// watchWrites starts watching path for writes, or says why it can't.
-func watchWrites(path string) (*writeWatch, error) {
+// watchWrites starts watching the files for writes, or says why it can't watch them all.
+func watchWrites(paths ...string) (*writeWatch, error) {
 	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := unix.InotifyAddWatch(fd, path, unix.IN_MODIFY|unix.IN_DELETE_SELF|unix.IN_MOVE_SELF); err != nil {
-		_ = unix.Close(fd)
-		return nil, err
+	for _, path := range paths {
+		if _, err := unix.InotifyAddWatch(fd, path, unix.IN_MODIFY|unix.IN_DELETE_SELF|unix.IN_MOVE_SELF); err != nil {
+			_ = unix.Close(fd)
+			return nil, err
+		}
 	}
 	return &writeWatch{fd: fd}, nil
 }
 
-// written says whether the file was written, truncated, moved or deleted since watchWrites, or an event may have been
+// written says whether a file was written, truncated, moved or deleted since watchWrites, or an event may have been
 // lost (the queue overflowed) or the watch can't be read: anything but certainty that it wasn't is a write.
 func (w *writeWatch) written() bool {
 	buf := make([]byte, 4096)
