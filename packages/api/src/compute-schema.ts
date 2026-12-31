@@ -4189,7 +4189,17 @@ export const Event = Type.Object(
 export const EventPage = Type.Object({ items: Type.Array(Event), nextCursor }, { title: "EventPage" });
 
 export const LiveHello = Type.Object(
-	{ type: Type.Literal("hello"), at: Timestamp },
+	{
+		type: Type.Literal("hello"),
+		at: Timestamp,
+		resumed: Type.Optional(
+			Type.Boolean({
+				description:
+					"True when the stream goes on from the `position` it was opened with: nothing was missed, and what changed " +
+					"since follows, so there is nothing to read again.",
+			}),
+		),
+	},
 	{
 		title: "LiveHello",
 		description:
@@ -4217,7 +4227,34 @@ export const LiveSandboxChange = Type.Object(
 	},
 );
 
-export const LiveFrame = Type.Union([LiveHello, LiveSandboxChange], {
+export const LiveEnd = Type.Object(
+	{
+		type: Type.Literal("end"),
+		position: Type.String({ description: "Where the stream got to: `position` of the next one." }),
+	},
+	{
+		title: "LiveEnd",
+		description:
+			"The server is ending the stream, at the end of its 10 minutes, with everything until now sent. Open the next one " +
+			"at once with this `position`, and its `hello` says whether it `resumed` from there.",
+	},
+);
+
+export const WatchEventsQuery = Type.Object(
+	{
+		account: accountQuery,
+		position: Type.Optional(
+			Type.String({
+				description:
+					"The last stream's, from its `end`: this one goes on from there where Kantel still holds every change since, a few " +
+					"seconds' worth, and its first `hello` then says `resumed`.",
+			}),
+		),
+	},
+	{ title: "WatchEventsQuery" },
+);
+
+export const LiveFrame = Type.Union([LiveHello, LiveSandboxChange, LiveEnd], {
 	title: "LiveFrame",
 	description: "One frame of the account's live stream.",
 });

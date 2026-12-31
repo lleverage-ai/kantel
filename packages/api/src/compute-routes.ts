@@ -203,6 +203,7 @@ import {
 	UploadBundleQuery,
 	UsageQuery,
 	ViewAccessBody,
+	WatchEventsQuery,
 	Webhook,
 	WebhookDelivery,
 	WebhookDeliveryPage,
@@ -2270,11 +2271,12 @@ export const watchEvents = defineRoute({
 		"Server-sent events, one frame each, as the account's sandboxes change state: who changed one makes no difference " +
 			"(the console, the CLI, the API or an SDK, an auto-stop, a host). First a `hello`, then a `sandbox` frame as each " +
 			"sandbox the caller may see changes, and a `hello` again where some may have been missed. A comment line every " +
-			"25 s keeps it open. The server ends it after 10 minutes, once the caller may no longer watch, or when the caller " +
-			"has stopped reading it: reconnect, and read what you show again on each `hello`.",
+			"25 s keeps it open: when nothing has come for a minute, it is dead. The server ends it after 10 minutes, with an " +
+			"`end` frame, once the caller may no longer watch, or when the caller has stopped reading it: reconnect, with the " +
+			"`end`'s `position` if it had one, and read what you show again on each `hello` that isn't `resumed`.",
 		scope("sandboxes:read"),
 	),
-	query: AccountScopedQuery,
+	query: WatchEventsQuery,
 	answer: { status: 200, description: "The account's live changes." },
 	stream: { frame: LiveFrame, eventsOnly: true },
 	errors: ["invalid", "forbidden"],

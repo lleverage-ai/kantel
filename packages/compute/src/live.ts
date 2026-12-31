@@ -6,15 +6,27 @@
  *   wrapped (`watchSandboxes`): a write that moves a record to another state, makes one or deletes one publishes a
  *   change. Nothing that moves a sandbox can go round it, whoever asked.
  * - **The feed** (`createLiveFeed`) hands each change to the watchers of its account in this process, and to a relay
- *   (`LiveRelay`) where gateways share a database, which brings theirs here. A relay that may have missed some (it
- *   reconnected) says so, and each watcher is sent a `hello` again, which tells it to read again. A new watcher is handed
- *   the last few seconds' changes too: one made between its read of the list and its subscription is in neither else.
+ *   (`LiveRelay`) where gateways share a database, which brings theirs here. A new watcher is handed the last few
+ *   seconds' changes too: one made between its read of the list and its subscription is in neither else.
  * - **A watcher** (`watchResponse`) is server-sent events: a `hello`, then a `sandbox` frame per change it may be sent,
- *   a comment line every 25 s so proxies keep it open, and an end after 10 minutes, so a sign-in that has ended doesn't
- *   watch for long. What changes while it is being checked or read is owed it, one change per sandbox, the latest; past
+ *   a comment line every 25 s so proxies keep it open and the watcher knows it is, and an end after 10 minutes, so a
+ *   sign-in that has ended doesn't watch for long. What changes while it is being checked or read is owed it, one change per sandbox, the latest; past
  *   `LIVE_OWED` it is owed a `hello` instead, so a slow one holds no more than that. All it is owed is checked together
  *   just before it is sent (`mayWatch`): the watcher may still act in the account and may see each sandbox, as
  *   `listSandboxes` decides; one that may no longer watch at all is ended.
+ *
+ * **What a watcher is promised:** it is sent every change it may see, or told that it may have missed some. The promise
+ * is of what a frame says, a sandbox's state, health, host and move; the rest of a record (its name, labels, usage, stop
+ * times) changes without a word. Where the feed can't keep it, or can't know, the watcher gets a `hello`:
+ *
+ * - the first of every stream, but one that says `resumed`: the stream goes on from the last one's `end`, whose position
+ *   only the same feed can answer for, while it still holds every change since. After a restart, a deploy or an eviction,
+ *   at another gateway, or later than `LIVE_RECENT_MS`, it doesn't say so;
+ * - one more when the relay missed something, or may have (`LiveRelay.start`), or this watcher fell too far behind.
+ *
+ * **What a watcher does:** read all it shows on each `hello` that isn't `resumed` (but the first, if it read as it
+ * began to watch), and what a `sandbox` frame names. When nothing has come for well over a keep-alive, the promise
+ * is off without a word: drop the stream, open another, and read on a timer until its `hello`.
  *
  * A frame says which sandbox moved and to what state, nothing else: the console reads the sandbox through the API, as
  * it does anyway, so what it shows of one is always what the API answers it.
@@ -57,7 +69,7 @@ export interface LiveWatcher {
 export interface LiveRelay {
 	/** Passes a change made here to the other gateways. It must not come back here. */
 	send(change: SandboxChange): void;
-	/** Starts bringing theirs here: `receive` each, and `resync` when it may have missed some (it reconnected). */
+	/** Starts bringing theirs here: `receive` each, and `resync` whenever it missed some, or can't know that it didn't. */
 	start(receive: (change: SandboxChange) => void, resync: () => void): void;
 	stop(): Promise<void> | void;
 }
@@ -69,10 +81,16 @@ export interface LiveFeed {
 	 */
 	publish(change: SandboxChange, sandbox: StoredSandbox): void;
 	/**
-	 * Adds a watcher of `accountId`'s changes, handing it those of the last `LIVE_RECENT_MS`; answers a function that
-	 * removes it.
+	 * Adds a watcher of `accountId`'s changes, handing it those of the last `LIVE_RECENT_MS`, or, `resumed`, those since
+	 * `position` alone, where that is all it could have missed.
 	 */
-	watch(accountId: string, watcher: LiveWatcher): () => void;
+	watch(
+		accountId: string,
+		watcher: LiveWatcher,
+		position?: string,
+	): { readonly resumed: boolean /** Removes it. */; readonly stop: () => void };
+	/** Where this feed is now, for a watcher sent everything until now to go on from. */
+	position(): string;
 	/** How many watchers there are now, for tests. */
 	readonly watchers: number;
 	/** Ends every watcher and stops the relay. */
@@ -84,7 +102,10 @@ export interface LiveFeedOptions {
 	readonly relay?: LiveRelay;
 }
 
-/** How long before a watcher comes its list may have been read: longer than its stream takes to open beside that read. */
+/**
+ * How long before a watcher comes its list may have been read, or its last stream have ended: longer than a stream takes
+ * to open.
+ */
 export const LIVE_RECENT_MS = 5_000;
 
 export function createLiveFeed(options: LiveFeedOptions): LiveFeed {
@@ -92,8 +113,22 @@ export function createLiveFeed(options: LiveFeedOptions): LiveFeed {
 	let count = 0;
 	/** Each sandbox's last change, by its ID, the newest last. */
 	const recent = new Map<string, { readonly at: number; readonly published: PublishedChange }>();
+	const id = crypto.randomUUID();
+	let latest = 0;
+	/** The time, never earlier than it last was: no change comes before a position given out already. */
+	const tick = () => {
+		latest = Math.max(latest, options.now());
+		return latest;
+	};
+	let resyncedAt = Number.NEGATIVE_INFINITY;
+	/** The time `position` is of, if it is this feed's and every change since is still held. */
+	const heldSince = (position: string | undefined): number | undefined => {
+		const [feed, time] = position?.split("_") ?? [];
+		const at = Number(time);
+		return feed === id && at > tick() - LIVE_RECENT_MS && at > resyncedAt ? at : undefined;
+	};
 	const forgetOld = () => {
-		const since = options.now() - LIVE_RECENT_MS;
+		const since = tick() - LIVE_RECENT_MS;
 		for (const [sandboxId, { at }] of recent) {
 			if (at > since) return;
 			recent.delete(sandboxId);
@@ -103,10 +138,11 @@ export function createLiveFeed(options: LiveFeedOptions): LiveFeed {
 		const { sandboxId, accountId } = published.change;
 		forgetOld();
 		recent.delete(sandboxId);
-		recent.set(sandboxId, { at: options.now(), published });
+		recent.set(sandboxId, { at: tick(), published });
 		for (const watcher of byAccount.get(accountId) ?? []) watcher.change(published);
 	};
 	const resync = () => {
+		resyncedAt = tick();
 		for (const watchers of byAccount.values()) for (const watcher of watchers) watcher.resync();
 	};
 	options.relay?.start((change) => deliver({ change }), resync);
@@ -115,7 +151,8 @@ export function createLiveFeed(options: LiveFeedOptions): LiveFeed {
 			deliver({ change, last: sandbox });
 			options.relay?.send(change);
 		},
-		watch(accountId, watcher) {
+		position: () => `${id}_${tick()}`,
+		watch(accountId, watcher, position) {
 			let watchers = byAccount.get(accountId);
 			if (watchers === undefined) {
 				watchers = new Set();
@@ -124,11 +161,14 @@ export function createLiveFeed(options: LiveFeedOptions): LiveFeed {
 			watchers.add(watcher);
 			count += 1;
 			forgetOld();
-			for (const { published } of recent.values()) {
-				if (published.change.accountId === accountId) watcher.change(published);
+			const since = heldSince(position);
+			for (const { at, published } of recent.values()) {
+				if (published.change.accountId === accountId && at >= (since ?? 0)) watcher.change(published);
 			}
+			// What the relay missed since this watcher's read is in neither.
+			if (since === undefined && resyncedAt > tick() - LIVE_RECENT_MS) watcher.resync();
 			let removed = false;
-			return () => {
+			const stop = () => {
 				if (removed) return;
 				removed = true;
 				count -= 1;
@@ -136,6 +176,7 @@ export function createLiveFeed(options: LiveFeedOptions): LiveFeed {
 				held?.delete(watcher);
 				if (held?.size === 0) byAccount.delete(accountId);
 			};
+			return { resumed: since !== undefined, stop };
 		},
 		get watchers() {
 			return count;
@@ -174,9 +215,10 @@ export function watchSandboxes(
 			before.state === record.state &&
 			before.lifecycle === record.lifecycle &&
 			before.health === record.health &&
-			// A move beginning, going on a phase or ending (not its heartbeat): its API state and `move` change.
+			// A move beginning, being given its host, going on a phase or ending (not its heartbeat): its API state and `move` change.
 			before.moving?.operationId === record.moving?.operationId &&
 			before.moving?.phase === record.moving?.phase &&
+			before.moving?.to === record.moving?.to &&
 			// What an unresponsive one says of why (out of memory now, say), which the console shows.
 			(record.health !== "unresponsive" || before.reason === record.reason)
 		) {
@@ -261,6 +303,8 @@ export interface WatchOptions {
 	 * sent, with none for a `hello` alone. Rejects when it can't tell.
 	 */
 	readonly mayWatch: (changes: readonly PublishedChange[]) => Promise<readonly PublishedChange[] | undefined>;
+	/** Where the watcher's last stream ended (its `end`), to go on from there if the feed still can. */
+	readonly position?: string;
 	/** The request's signal: the stream ends with its connection. */
 	readonly signal?: AbortSignal;
 	readonly now: () => number;
@@ -324,7 +368,7 @@ export function watchResponse(options: WatchOptions): Response {
 			};
 			/** Whether what was last written still waits for the reader. */
 			const full = () => (controller.desiredSize ?? 0) <= 0;
-			const hello = () => eventText({ type: "hello", at: now() });
+			const hello = (resumed = false) => eventText({ type: "hello", at: now(), ...(resumed ? { resumed } : {}) });
 			const fallBehind = () => {
 				owed.clear();
 				behind = true;
@@ -359,28 +403,36 @@ export function watchResponse(options: WatchOptions): Response {
 				write(": keep-alive\n\n");
 				void send();
 			}, options.keepAliveMs ?? LIVE_KEEP_ALIVE_MS);
-			const lifetime = setTimeout(() => end(), options.lifetimeMs ?? LIVE_LIFETIME_MS);
-			const unwatch = feed.watch(accountId, {
-				change(published) {
-					if (behind) return void send();
-					const { sandboxId } = published.change;
-					const earlier = owed.get(sandboxId);
-					owed.set(sandboxId, earlier === undefined ? published : merged(earlier, published));
-					if (owed.size > LIVE_OWED) fallBehind();
-					void send();
+			const lifetime = setTimeout(() => {
+				// One still owed something isn't told where it got to: its next stream's `hello` has it read again.
+				if (!sending && !behind && owed.size === 0) write(eventText({ type: "end", position: feed.position() }));
+				end();
+			}, options.lifetimeMs ?? LIVE_LIFETIME_MS);
+			const watching = feed.watch(
+				accountId,
+				{
+					change(published) {
+						if (behind) return void send();
+						const { sandboxId } = published.change;
+						const earlier = owed.get(sandboxId);
+						owed.set(sandboxId, earlier === undefined ? published : merged(earlier, published));
+						if (owed.size > LIVE_OWED) fallBehind();
+						void send();
+					},
+					resync() {
+						fallBehind();
+						void send();
+					},
+					close: () => end(),
 				},
-				resync() {
-					fallBehind();
-					void send();
-				},
-				close: () => end(),
-			});
+				options.position,
+			);
 			function end() {
 				if (ended) return;
 				ended = true;
 				clearInterval(keepAlive);
 				clearTimeout(lifetime);
-				unwatch();
+				watching.stop();
 				options.signal?.removeEventListener("abort", end);
 				try {
 					controller.close();
@@ -395,7 +447,7 @@ export function watchResponse(options: WatchOptions): Response {
 			};
 			if (options.signal?.aborted === true) return end();
 			options.signal?.addEventListener("abort", end, { once: true });
-			write(hello());
+			write(hello(watching.resumed));
 		},
 		pull() {
 			taken?.();

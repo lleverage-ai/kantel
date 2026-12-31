@@ -36,13 +36,14 @@ The account's events, newest first: what webhooks deliver, and a sandbox's histo
 
 `GET /v1/events/live` (SDK method `watchEvents`)
 
-Server-sent events, one frame each, as the account's sandboxes change state: who changed one makes no difference (the console, the CLI, the API or an SDK, an auto-stop, a host). First a `hello`, then a `sandbox` frame as each sandbox the caller may see changes, and a `hello` again where some may have been missed. A comment line every 25 s keeps it open. The server ends it after 10 minutes, once the caller may no longer watch, or when the caller has stopped reading it: reconnect, and read what you show again on each `hello`. A key needs `sandboxes:read`.
+Server-sent events, one frame each, as the account's sandboxes change state: who changed one makes no difference (the console, the CLI, the API or an SDK, an auto-stop, a host). First a `hello`, then a `sandbox` frame as each sandbox the caller may see changes, and a `hello` again where some may have been missed. A comment line every 25 s keeps it open: when nothing has come for a minute, it is dead. The server ends it after 10 minutes, with an `end` frame, once the caller may no longer watch, or when the caller has stopped reading it: reconnect, with the `end`'s `position` if it had one, and read what you show again on each `hello` that isn't `resumed`. A key needs `sandboxes:read`.
 
 **Query parameters**
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `account` | string | no | The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`. |
+| `position` | string | no | The last stream's, from its `end`: this one goes on from there where Kantel still holds every change since, a few seconds' worth, and its first `hello` then says `resumed`. |
 
 **Answers**
 

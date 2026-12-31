@@ -782,6 +782,8 @@ func (q *UploadBundleQuery) values() url.Values {
 type WatchEventsQuery struct {
 	// The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`.
 	Account *string
+	// The last stream's, from its `end`: this one goes on from there where Kantel still holds every change since, a few seconds' worth, and its first `hello` then says `resumed`.
+	Position *string
 }
 
 func (q *WatchEventsQuery) values() url.Values {
@@ -790,6 +792,7 @@ func (q *WatchEventsQuery) values() url.Values {
 		return v
 	}
 	setQuery(v, "account", q.Account)
+	setQuery(v, "position", q.Position)
 	return v
 }
 

@@ -2023,14 +2023,23 @@ export interface ListTemplatesQuery {
 	readonly baseDigest?: string;
 }
 
+/** The server is ending the stream, at the end of its 10 minutes, with everything until now sent. Open the next one at once with this `position`, and its `hello` says whether it `resumed` from there. */
+export interface LiveEnd {
+	readonly type: "end";
+	/** Where the stream got to: `position` of the next one. */
+	readonly position: string;
+}
+
 /** One frame of the account's live stream. */
-export type LiveFrame = LiveHello | LiveSandboxChange;
+export type LiveFrame = LiveHello | LiveSandboxChange | LiveEnd;
 
 /** The stream is open, or, over one that is, changes may have been missed (the gateway lost its own feed for a while, or this stream fell far behind). Read what you show again after each one: changes made while no stream was open are not sent, but for those of the few seconds before it opened, which follow its first. */
 export interface LiveHello {
 	readonly type: "hello";
 	/** Epoch milliseconds, UTC. */
 	readonly at: number;
+	/** True when the stream goes on from the `position` it was opened with: nothing was missed, and what changed since follows, so there is nothing to read again. */
+	readonly resumed?: boolean;
 }
 
 /** A sandbox moved to `state`, whoever moved it (a call from the console, the CLI, the API or an SDK, its auto-stop, its host). Changes that come close together may be sent as one, to the latest state from the one before them all. No `previousState`: it was just made. Read the sandbox for the rest. */
@@ -3685,6 +3694,13 @@ export interface ViewAccessBody {
 	readonly ttlMinutes?: number;
 }
 
+export interface WatchEventsQuery {
+	/** The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`. */
+	readonly account?: string;
+	/** The last stream's, from its `end`: this one goes on from there where Kantel still holds every change since, a few seconds' worth, and its first `hello` then says `resumed`. */
+	readonly position?: string;
+}
+
 /** An HTTPS endpoint that gets an account's events, signed as Standard Webhooks are: `webhook-id`, `webhook-timestamp` and `webhook-signature` (`v1,` and the base64 HMAC-SHA256 of `id.timestamp.body`, keyed by the secret after its `whsec_`). Failed deliveries are retried with backoff, up to 8 attempts. */
 export interface Webhook {
 	/** The webhook's ID, such as `whk_3m4n5b`. */
@@ -3803,6 +3819,11 @@ export interface StreamHandlers<Frame> {
 	/** The frames of one message, in order: `hello`, then a snapshot or the deltas after `after`, then live deltas. */
 	onFrames(frames: readonly Frame[]): void;
 	onOpen?(): void;
+	/**
+	 * Something came over a server-sent events stream, a keep-alive between frames too. One silent for longer than its
+	 * keep-alives take is dead, though nothing closed it.
+	 */
+	onHeard?(): void;
 	/**
 	 * The socket closed, by either side. Reconnect with `{ after: handle.cursor }` to resume. A server-sent events stream
 	 * that Kantel refused closes with 4000 and the HTTP status (4401 for a sign-in that ended), one that ended with 1000,
@@ -4082,6 +4103,7 @@ function openEvents<Frame>(
 		for (;;) {
 			const { done, value } = await reader.read();
 			if (done) break;
+			if (!closed) handlers.onHeard?.();
 			buffer += decoder.decode(value, { stream: true }).replace(/\r\n?/g, "\n");
 			for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
 				const frame = eventFrame(buffer.slice(0, end));
@@ -4433,8 +4455,8 @@ export interface KantelClient {
 	publishTemplateBase(body: PublishTemplateBaseBody, options?: CallOptions): Promise<TemplateBaseChannel>;
 	/** List events. The account's events, newest first: what webhooks deliver, and a sandbox's history with `sandboxId`. A key needs `sandboxes:read`. `GET /events` */
 	listEvents(query?: ListEventsQuery, options?: CallOptions): Promise<EventPage>;
-	/** Watch sandboxes live. Server-sent events, one frame each, as the account's sandboxes change state: who changed one makes no difference (the console, the CLI, the API or an SDK, an auto-stop, a host). First a `hello`, then a `sandbox` frame as each sandbox the caller may see changes, and a `hello` again where some may have been missed. A comment line every 25 s keeps it open. The server ends it after 10 minutes, once the caller may no longer watch, or when the caller has stopped reading it: reconnect, and read what you show again on each `hello`. A key needs `sandboxes:read`. `GET /events/live` */
-	watchEvents(handlers: StreamHandlers<LiveFrame>, query?: AccountScopedQuery, options?: CallOptions): StreamHandle;
+	/** Watch sandboxes live. Server-sent events, one frame each, as the account's sandboxes change state: who changed one makes no difference (the console, the CLI, the API or an SDK, an auto-stop, a host). First a `hello`, then a `sandbox` frame as each sandbox the caller may see changes, and a `hello` again where some may have been missed. A comment line every 25 s keeps it open: when nothing has come for a minute, it is dead. The server ends it after 10 minutes, with an `end` frame, once the caller may no longer watch, or when the caller has stopped reading it: reconnect, with the `end`'s `position` if it had one, and read what you show again on each `hello` that isn't `resumed`. A key needs `sandboxes:read`. `GET /events/live` */
+	watchEvents(handlers: StreamHandlers<LiveFrame>, query?: WatchEventsQuery, options?: CallOptions): StreamHandle;
 	/** List webhooks. A key needs `account:admin`. `GET /webhooks` */
 	listWebhooks(query?: AccountScopedQuery, options?: CallOptions): Promise<WebhookList>;
 	/** Create a webhook. Its signing secret is answered once. A key needs `account:admin`. Idempotent with `options.idempotencyKey`. `POST /webhooks` */
