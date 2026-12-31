@@ -24,6 +24,7 @@ import { ActionNotice } from "./action-notice.tsx";
 import {
 	type ComputeAccount,
 	type Environment,
+	HOST_NEEDS,
 	type HostingMode,
 	movingPollMs,
 	type Sandbox,
@@ -296,7 +297,7 @@ function NoSandboxes({
 					</a>
 				}
 			>
-				Any Linux machine with outbound HTTPS. It dials out, so it needs no open ports.
+				{HOST_NEEDS}
 			</EmptyState>
 		);
 	}

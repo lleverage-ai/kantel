@@ -9,15 +9,10 @@ import { Button } from "../primitives/button.tsx";
 import { CopyButton, Disclosure, TextAreaField } from "../primitives/controls.tsx";
 import { clockTime } from "../primitives/format.ts";
 import { DownloadIcon } from "../primitives/lucide.tsx";
-import {
-	BreakableCommand,
-	CommandBlock,
-	commandFrameClass,
-	commandPromptClass,
-	commandTextClass,
-} from "../primitives/one-time-secret.tsx";
+import { CommandBlock } from "../primitives/one-time-secret.tsx";
 import { Notice } from "../primitives/surface.tsx";
-import { CLI_INSTALL_COMMAND, cliSshCommand, type SandboxesSource, type SandboxSshKey } from "./compute-model.ts";
+import { CliSetup } from "./cli-setup.tsx";
+import { cliSshCommand, type SandboxesSource, type SandboxSshKey } from "./compute-model.ts";
 import { messageOf, SectionHeading } from "./parts.tsx";
 
 /** One OpenSSH public key, as the API takes it: the type, the key and an optional comment, on one line. */
@@ -30,30 +25,6 @@ export function publicKeyProblem(text: string): string | undefined {
 	if (key === "") return undefined;
 	if (key.includes("PRIVATE KEY")) return "That's a private key: paste the public one, from the .pub file.";
 	return PUBLIC_KEY.test(key) ? undefined : "Paste one OpenSSH public key, such as the line in ~/.ssh/id_ed25519.pub.";
-}
-
-/**
- * A command in code's font, with a Copy pinned to the corner: all of it shown, wrapping at spaces and slashes where it
- * is wider than its box (a phone), so it can be read before it is copied.
- */
-function CommandLine({ command }: { command: string }) {
-	return (
-		<div className={commandFrameClass}>
-			<span className={commandPromptClass} aria-hidden="true">
-				$
-			</span>
-			<code className={`kt-selectable ${commandTextClass}`}>
-				<BreakableCommand command={command} />
-			</code>
-			<span className="max-sm:hidden">
-				<CopyButton text={command} label="Copy" size="sm" variant="ghost" />
-			</span>
-			{/* On a phone Copy is its icon alone, so the command keeps the width. */}
-			<span className="sm:hidden">
-				<CopyButton text={command} label="Copy" size="sm" variant="ghost" iconOnly />
-			</span>
-		</div>
-	);
 }
 
 function saveText(text: string, name: string): void {
@@ -226,15 +197,14 @@ export function SandboxSsh({
 	return (
 		<section className="flex min-w-0 flex-col gap-2" aria-labelledby="sandbox-ssh">
 			<SectionHeading id="sandbox-ssh" title="SSH" />
-			<CommandLine command={cliSshCommand(sandboxId)} />
+			<CommandBlock command={cliSshCommand(sandboxId)} copyLabel="Copy" prompt />
 			{/* The way in stays in front; setting up the CLI, done once, is folded under it. */}
 			<Disclosure summary="Set up the Kantel CLI" defaultOpen={cliSetupOpen}>
 				<div className="flex min-w-0 flex-col gap-2">
 					{cliLogin === undefined ? null : (
 						<p className="m-0 text-sm text-muted">Install it, then sign it in to this Kantel once:</p>
 					)}
-					<CommandLine command={CLI_INSTALL_COMMAND} />
-					{cliLogin === undefined ? null : <CommandLine command={cliLogin} />}
+					<CliSetup login={cliLogin} />
 				</div>
 			</Disclosure>
 			{sshKey === undefined ? null : (

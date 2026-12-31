@@ -3,11 +3,14 @@
 // for the host, then the two steps after it. Once a host joins, `onJoined` lets the console show Sandboxes as usual.
 
 import { type ReactNode, useState } from "react";
-import type { Host, HostsSource } from "./compute-model.ts";
+import { CliSetup } from "./cli-setup.tsx";
+import { HOST_NEEDS, type Host, type HostsSource } from "./compute-model.ts";
 import { HostJoinCommand, JoinWaiting } from "./host-join.tsx";
 
 export interface FirstRunProps {
 	readonly source: HostsSource;
+	/** The command that signs the CLI in to this Kantel (`SandboxesSource.cliLogin`). */
+	readonly cliLogin?: string | undefined;
 	/** A fixed time, for stories. */
 	readonly now?: number;
 	/** A host joined. */
@@ -40,7 +43,7 @@ function Step({ n, current, title, children }: { n: number; current: boolean; ti
 	);
 }
 
-export function FirstRun({ source, now, onJoined, poll = true }: FirstRunProps) {
+export function FirstRun({ source, cliLogin, now, onJoined, poll = true }: FirstRunProps) {
 	const [blocked, setBlocked] = useState(false);
 	return (
 		<section
@@ -51,9 +54,7 @@ export function FirstRun({ source, now, onJoined, poll = true }: FirstRunProps) 
 				<h2 id="kt-first-run-title" className="m-0 text-lg font-strong leading-tight text-fg">
 					Add a host to run sandboxes on
 				</h2>
-				<p className="m-0 text-muted">
-					Any Linux machine with outbound HTTPS. It dials out, so it needs no open ports.
-				</p>
+				<p className="m-0 text-muted">{HOST_NEEDS}</p>
 			</div>
 			<ol className="m-0 flex list-none flex-col p-0">
 				{/* Named for what there is to do: the address first, while hosts can't reach the console. */}
@@ -72,10 +73,8 @@ export function FirstRun({ source, now, onJoined, poll = true }: FirstRunProps) 
 					<span className="-mt-2 text-sm text-faint">Once the host connects.</span>
 				</Step>
 				<Step n={3} current={false} title="Use it from your code">
-					<span className="-mt-2 text-sm text-faint">
-						Sign in with <code className="rounded-xs bg-active px-1 font-mono text-code text-fg">kantel login</code> or
-						an API key.
-					</span>
+					<span className="-mt-2 text-sm text-faint">Install the CLI and sign in, or use an API key.</span>
+					<CliSetup login={cliLogin} />
 				</Step>
 			</ol>
 		</section>

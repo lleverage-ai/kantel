@@ -332,6 +332,80 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "the wait for a host reads nothing while the tab is hidden, and once as it's shown again",
+		story: "compute--host-join--ran-out",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			const reads = async () => Number((await page.getByText("Hosts read:").textContent())?.split(":")[1]);
+			await page.getByText("Commands made: 1").waitFor();
+			await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
+			const first = await reads();
+			await page.clock.runFor(10_000);
+			is("reads in 10 seconds", (await reads()) - first, 3);
+			await show(page, "hidden");
+			const before = await reads();
+			await page.clock.runFor(60_000);
+			is("reads while hidden", await reads(), before);
+			await show(page, "visible");
+			await settles("reads as it's shown again", reads, before + 1);
+			await page.clock.runFor(4_000);
+			await settles("reads four seconds later", reads, before + 2);
+		},
+	},
+	{
+		name: "the wait for a host reads less and less often while reads fail",
+		story: "compute--host-join--unread",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			await page.getByText("Commands made: 1").waitFor();
+			await page.clock.runFor(180_000);
+			// At 3, 6, 12, 24, 48 and 60 seconds apart, where every 3 would be sixty.
+			const reads = Number((await page.getByText("Hosts read:").textContent())?.split(":")[1]);
+			is(`a few reads in three minutes (${reads})`, reads >= 5 && reads <= 8, true);
+		},
+	},
+	...[undefined, phone].map(
+		(size): Flow => ({
+			name: `Add host gives focus to its first field once it has loaded${size === undefined ? "" : ", on a phone too"}`,
+			story: "compute--hosts-page--adding",
+			...(size === undefined ? {} : { page: size }),
+			run: async (page) => {
+				const dialog = page.getByRole("dialog", { name: "Add host" });
+				const pool = dialog.getByLabel("Pool");
+				await pool.waitFor();
+				await settles("focus on Pool", () => pool.evaluate((field) => field === document.activeElement), true);
+			},
+		}),
+	),
+	{
+		name: "a dialog still loading isn't closed by Enter, and leaves focus where the person moved it",
+		story: "compute--hosts-page--adding-slowly",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			const dialog = page.getByRole("dialog", { name: "Add host" });
+			await held(page, async () => {
+				await dialog.waitFor();
+				is("focus while it loads", await focused(page), "h2 Add host");
+				await page.keyboard.press("Enter");
+				is("still open", await dialog.isVisible(), true);
+				await page.keyboard.press("Tab");
+				is("focus after Tab", await focused(page), "button Done");
+			});
+			await dialog.getByLabel("Pool").waitFor();
+			await dialog.getByText("Public URL").waitFor();
+			is("focus once it has loaded", await focused(page), "button Done");
+		},
+	},
+	{
+		name: "Move to host gives focus to the first host once they have loaded",
+		story: "compute--move-to-host--several-hosts",
+		run: async (page) => {
+			const first = page.getByRole("dialog").getByRole("radio").first();
+			await first.waitFor();
+			await settles("focus on it", () => first.evaluate((field) => field === document.activeElement), true);
+		},
+	},
+	{
 		name: "a clock far ahead doesn't make one join command after another",
 		story: "compute--host-join--clock-ahead",
 		before: (page) => page.clock.install(),

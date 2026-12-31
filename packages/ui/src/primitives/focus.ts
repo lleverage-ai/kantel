@@ -28,7 +28,8 @@ const takesFocus = (element: Element): element is HTMLElement =>
 	element.getClientRects().length > 0 &&
 	getComputedStyle(element).visibility !== "hidden";
 
-const firstIn = (element: Element): HTMLElement | undefined =>
+/** The first control in it that takes focus. */
+export const firstIn = (element: Element): HTMLElement | undefined =>
 	[...element.querySelectorAll(FOCUSABLE)].find(takesFocus);
 
 /** Whether nothing on the page has focus, as when what had it was taken away. */

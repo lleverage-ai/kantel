@@ -219,6 +219,9 @@ which stay in view, with a line at whichever end has more past it. A body with n
 while it scrolls. Closing it gives focus back to what opened it, or, where that has gone (the row it deleted), to the
 next row's first control (`src/primitives/focus.ts`).
 
+Mark a body that loads as the dialog opens `aria-busy="true"`: the heading then holds focus, not a button at the foot, and
+the body's first control takes it once it has loaded.
+
 A dialog that makes a change makes it with `useDialogChange` (`src/compute/dialog-change.ts`): one at a time, closing
 once it is made and otherwise staying with why it couldn't be. The change belongs to the opening it was made from. Once
 that was closed, its end leaves every dialog alone, and a failure shows over the page, naming what it was about (`what`),
