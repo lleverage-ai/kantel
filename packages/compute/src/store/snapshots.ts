@@ -87,33 +87,31 @@ export interface SnapshotsStore {
 	snapshotRefCounts(refs: readonly string[]): Promise<Map<string, number>>;
 }
 
-/** The fields of a sandbox that name snapshots it still depends on (`sandboxSnapshotDependencies`). */
-export interface SnapshotDependentFields {
-	readonly state: StoredSandbox["state"];
-	readonly hostId?: string;
-	readonly latestSnapshotId?: string;
-	readonly pausedSnapshotId?: string;
-	readonly sourceSnapshotId?: string;
-	readonly upgradingSnapshotId?: string;
-}
+/** The fields of a sandbox that say which snapshots it still depends on (`sandboxSnapshotDependencies`). */
+export const SNAPSHOT_DEPENDENT_FIELDS = [
+	"state",
+	"hostId",
+	"latestSnapshotId",
+	"pausedSnapshotId",
+	"source",
+	"upgrading",
+] as const satisfies readonly (keyof StoredSandbox)[];
 
 /**
  * The snapshot IDs an undeleted sandbox depends on: what it resumes from, its pause while paused or starting, what a
  * never-placed one is to be made from, and what an upgrade under way starts from. Only a deleted sandbox depends on
- * nothing.
+ * nothing. Every store answers by this alone: SQL finds the sandboxes that name a snapshot at all, whatever their state.
  */
-export function sandboxSnapshotDependencies(sandbox: SnapshotDependentFields): readonly string[] {
+export function sandboxSnapshotDependencies(
+	sandbox: Pick<StoredSandbox, (typeof SNAPSHOT_DEPENDENT_FIELDS)[number]>,
+): readonly string[] {
 	if (sandbox.state === "deleted") return [];
-	const ids: string[] = [];
-	for (const id of [
+	return [
 		sandbox.latestSnapshotId,
 		sandbox.state === "paused" || sandbox.state === "starting" ? sandbox.pausedSnapshotId : undefined,
-		neverPlaced(sandbox) ? sandbox.sourceSnapshotId : undefined,
-		sandbox.upgradingSnapshotId,
-	]) {
-		if (id !== undefined) ids.push(id);
-	}
-	return ids;
+		neverPlaced(sandbox) ? sandbox.source?.snapshotId : undefined,
+		sandbox.upgrading?.snapshotId,
+	].filter((id) => id !== undefined);
 }
 
 /** `SnapshotsStore` over memory tables. */
@@ -178,22 +176,10 @@ export function memorySnapshots(
 			return found;
 		},
 		async snapshotDependents(snapshotIds) {
-			const needed = new Set<string>();
 			const wanted = new Set(snapshotIds);
-			if (wanted.size === 0) return needed;
-			for (const sandbox of sandboxes.records.values()) {
-				for (const id of sandboxSnapshotDependencies({
-					state: sandbox.state,
-					...(sandbox.hostId === undefined ? {} : { hostId: sandbox.hostId }),
-					...(sandbox.latestSnapshotId === undefined ? {} : { latestSnapshotId: sandbox.latestSnapshotId }),
-					...(sandbox.pausedSnapshotId === undefined ? {} : { pausedSnapshotId: sandbox.pausedSnapshotId }),
-					...(sandbox.source?.snapshotId === undefined ? {} : { sourceSnapshotId: sandbox.source.snapshotId }),
-					...(sandbox.upgrading?.snapshotId === undefined ? {} : { upgradingSnapshotId: sandbox.upgrading.snapshotId }),
-				})) {
-					if (wanted.has(id)) needed.add(id);
-				}
-			}
-			return needed;
+			return new Set(
+				[...sandboxes.records.values()].flatMap(sandboxSnapshotDependencies).filter((id) => wanted.has(id)),
+			);
 		},
 		async snapshotRefCounts(refs) {
 			const counts = new Map<string, number>();
