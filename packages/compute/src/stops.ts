@@ -23,7 +23,7 @@ const PAUSE_STOPPED_COLD =
 
 /** Why a sandbox has no snapshot of its stop, which its host carried out all the same. */
 const unsavedReason = (error: unknown): string =>
-	`It was stopped, its disk kept on its host, but the stop couldn't be finished: ${messageOf(error)}`;
+	`Its host kept its disk, but couldn't finish the stop: ${messageOf(error)}`;
 
 /** What a stop adds to the commands it ends: nothing, as whoever asked for it knows. */
 const STOPPED_WITH_IT = "";

@@ -3,7 +3,7 @@
 import { createKantelClient, type KantelClient } from "@kantel/api/sdk";
 import { KantelError } from "@kantel/contracts";
 import { nodeSqliteDatabase } from "@kantel/sql/testing";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendEgress, SandboxBackend } from "../src/backend.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
@@ -321,7 +321,19 @@ describe.each(STORES)(
 			answer: { with?: KantelError },
 			stop: SandboxBackend["stop"] = () => Promise.reject(FAILED),
 		) {
-			const store = await open();
+			const opened = await open();
+			/** Called once, as a sweep has read the sandboxes and not yet acted on them. */
+			const between: { run?: () => Promise<void> } = {};
+			const store: ComputeStore = {
+				...opened,
+				listSandboxesForSweep: async () => {
+					const summaries = await opened.listSandboxesForSweep();
+					const run = between.run;
+					between.run = undefined;
+					await run?.();
+					return summaries;
+				},
+			};
 			const asked: string[] = [];
 			const over: Partial<SandboxBackend> = {
 				stop,
@@ -356,7 +368,7 @@ describe.each(STORES)(
 				const after = await store.sandboxes.get(sandbox.id);
 				return after?.egressApplied === after?.egressRevision;
 			};
-			return { api, tom, store, environment, sandbox, asked, sent, sweep, settled };
+			return { api, tom, store, environment, sandbox, asked, sent, sweep, settled, between };
 		}
 		const FAILED = new KantelError("unavailable", "The host couldn't snapshot it, and left it running");
 
@@ -384,6 +396,25 @@ describe.each(STORES)(
 			await api.service.sweepHost((await store.sandboxes.get(sandbox.id))?.hostId ?? "");
 			expect(await settled()).toBe(true);
 			expect(sent.map(({ egress }) => egress?.deny)).toEqual([["evil.example"]]);
+		});
+
+		it("isn't sent twice by a sweep that read it just before it got through", async () => {
+			const answer: { with?: KantelError } = { with: new KantelError("unavailable", "The host is away") };
+			const { api, tom, store, sandbox, sent, sweep, settled, between } = await pauseFailed(answer);
+			await tom.putProxySettings(DENY);
+			expect(await settled()).toBe(false);
+			answer.with = undefined;
+			const hostId = (await store.sandboxes.get(sandbox.id))?.hostId ?? "";
+			between.run = async () => {
+				await api.service.sweepHost(hostId);
+				await vi.waitFor(async () => {
+					const after = await store.sandboxes.get(sandbox.id);
+					expect(after?.egressApplied).toBe(after?.egressRevision);
+				});
+			};
+			await sweep();
+			expect(between.run).toBeUndefined();
+			expect(sent).toHaveLength(1);
 		});
 
 		it("is settled once its host says it has no such sandbox, and not sent again", async () => {
