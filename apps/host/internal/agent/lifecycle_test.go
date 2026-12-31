@@ -23,8 +23,8 @@ import (
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
-// lifecycleTier is a microVM tier that keeps each sandbox's egress as microvm keeps it in meta.json, inherits it on
-// a fork with none, and can fail or hold its calls for a test.
+// lifecycleTier is a microVM tier that keeps each sandbox's egress as microvm keeps it in meta.json, and can fail or
+// hold its calls for a test.
 type lifecycleTier struct {
 	Tier // unimplemented methods panic
 
@@ -86,13 +86,7 @@ func (f *lifecycleTier) Create(_ context.Context, p proto.CreateParams) (proto.S
 }
 
 func (f *lifecycleTier) Fork(ctx context.Context, p proto.ForkParams) (proto.SandboxInfo, error) {
-	f.mu.Lock()
-	e := p.Egress
-	if e == nil {
-		e = f.egress[p.SandboxID]
-	}
-	f.mu.Unlock()
-	return f.Create(ctx, proto.CreateParams{SandboxID: p.NewID, Egress: e})
+	return f.Create(ctx, proto.CreateParams{SandboxID: p.NewID, Egress: p.Egress})
 }
 
 func (f *lifecycleTier) EgressOf(id string) (*proto.Egress, error) {
@@ -996,6 +990,50 @@ func TestAForkIsNumberedApartFromItsSource(t *testing.T) {
 	} {
 		if err := call(t, h, step.method, step.params); (err != nil) != step.refused {
 			t.Fatalf("%s %+v: %v", step.method, step.params, err)
+		}
+	}
+}
+
+// A fork whose gateway says it has no egress has none, in either tier, whatever its source's host still holds for the
+// source: said by its revision alone, or by an egress with no rules (what a host from before that is told). One whose
+// gateway says nothing has its source's.
+func TestAForkHasTheEgressItsGatewayStates(t *testing.T) {
+	for _, name := range []string{microvm.Tier, isolate.Tier} {
+		for _, c := range []struct {
+			says     string
+			params   proto.ForkParams
+			inherits bool
+		}{
+			{"none, by its revision", proto.ForkParams{Revision: 30}, false},
+			{"none, by an empty egress", proto.ForkParams{Egress: &proto.Egress{Revision: 30}, Revision: 30}, false},
+			{"nothing", proto.ForkParams{}, true},
+		} {
+			t.Run(name+" "+c.says, func(t *testing.T) {
+				tier := newLifecycleTier()
+				h := newLifecycleHost(t, tier)
+				h.tiers, h.order = map[string]Tier{name: tier}, []string{name}
+				held := protectedEgress(1, "api.github.com")
+				held.Revision, held.Upstream = 25, "http://upstream.example:3128"
+				held.Grants = []proto.Grant{{Action: "deny", Host: "a.example", Rule: "deny a.example"}}
+				if err := call(t, h, proto.MethodCreate, proto.CreateParams{SandboxID: "sbx_p", Tier: name, Egress: held}); err != nil {
+					t.Fatal(err)
+				}
+				c.params.SandboxID, c.params.NewID = "sbx_p", "sbx_2"
+				if err := call(t, h, proto.MethodFork, c.params); err != nil {
+					t.Fatal(err)
+				}
+				e, _ := tier.EgressOf("sbx_2")
+				r := h.egressRules("sbx_2", "", e)
+				if has := r.Protected || r.Upstream != "" || len(r.Grants) > 0; has != c.inherits {
+					t.Errorf("the fork's rules: %+v", r)
+				}
+				if _, err := h.cas.Get("sbx_2"); (err == nil) != (c.inherits && name == microvm.Tier) {
+					t.Errorf("the fork's CA: %v", err)
+				}
+				if c.params.Revision > 0 && h.revisionFloor("sbx_2") != c.params.Revision {
+					t.Errorf("the fork is numbered %d", h.revisionFloor("sbx_2"))
+				}
+			})
 		}
 	}
 }

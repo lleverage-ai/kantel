@@ -17,6 +17,7 @@ import (
 	"github.com/lleverage-ai/kantel/apps/host/internal/egress"
 	"github.com/lleverage-ai/kantel/apps/host/internal/egress/protect"
 	"github.com/lleverage-ai/kantel/apps/host/internal/fsutil"
+	"github.com/lleverage-ai/kantel/apps/host/internal/isolate"
 	"github.com/lleverage-ai/kantel/apps/host/internal/microvm"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
@@ -415,13 +416,15 @@ func (h *Host) logf(format string, args ...any) {
 	}
 }
 
-// egressReader is a tier that answers a sandbox's egress as it keeps it (microvm, which a fork inherits from).
+// egressReader is a tier that answers a sandbox's egress as it keeps it, which a fork may inherit: both tiers.
 type egressReader interface {
 	EgressOf(id string) (*proto.Egress, error)
 }
 
-// inheritedEgress is the egress a fork with none of its own takes from its source, without the source's own CA:
-// the fork is given one of its own.
+var _, _ egressReader = (*microvm.Manager)(nil), (*isolate.Manager)(nil)
+
+// inheritedEgress is the egress a fork whose control plane says nothing of it takes from its source, without the
+// source's own CA: the fork is given one of its own.
 func (h *Host) inheritedEgress(t Tier, sourceID string) (*proto.Egress, error) {
 	r, ok := t.(egressReader)
 	if !ok {
