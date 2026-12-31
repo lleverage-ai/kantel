@@ -468,7 +468,7 @@ const FLOWS: readonly Flow[] = [
 		name: "a running command's output follows while it is open and on screen, and at no other time",
 		story: "compute--sandbox-logs--default",
 		run: async (page) => {
-			const command = page.getByRole("button", { name: "npm run dev" });
+			const command = page.getByRole("button", { name: "npm run dev", exact: true });
 			const output = page.getByRole("region", { name: "stdout" });
 			const lines = async () => ((await output.textContent()) ?? "").split("\n").length;
 			await command.press("Enter");
@@ -545,10 +545,13 @@ const FLOWS: readonly Flow[] = [
 			const first = await logTop(page, "cmd_6");
 			await page.clock.runFor(16_000);
 			await page.locator("[data-log=cmd_new_1]").waitFor();
-			// However many a slow machine has had time for.
-			const newest = await page.locator("[data-log]").first().getAttribute("data-log");
-			is("the newest is a new one", newest?.startsWith("cmd_new"), true);
-			still("and is where the last was", await logTop(page, newest ?? ""), first);
+			// However many a slow machine has had time for, and in one read, as another may come at any time.
+			const newest = await page
+				.locator("[data-log]")
+				.first()
+				.evaluate((row) => ({ id: row.getAttribute("data-log"), top: row.getBoundingClientRect().top }));
+			is("the newest is a new one", newest.id?.startsWith("cmd_new"), true);
+			still("and is where the last was", newest.top, first);
 			is(
 				"a later failure's output",
 				await page.getByRole("button", { name: "echo 1" }).getAttribute("aria-expanded"),
@@ -577,7 +580,7 @@ const FLOWS: readonly Flow[] = [
 		story: "compute--sandbox-logs--arriving-unread",
 		before: (page) => page.clock.install(),
 		run: async (page) => {
-			await page.getByRole("button", { name: "npm run dev" }).waitFor();
+			await page.getByRole("button", { name: "npm run dev", exact: true }).waitFor();
 			await page.clock.runFor(16_000);
 			await page.locator("[data-log=cmd_new_1]").waitFor();
 			// Whether it ever goes, however briefly.
@@ -671,6 +674,72 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "Stop ends a running command, whose row says so and takes the focus",
+		story: "compute--sandbox-logs--default",
+		run: async (page) => {
+			const row = page.locator("[data-log=cmd_6]");
+			await row.getByText("Running").waitFor();
+			is("Stops offered", await page.getByRole("button", { name: /^Stop / }).count(), 1);
+			await row.getByRole("button", { name: "Stop npm run dev" }).press("Enter");
+			await row.getByText("Killed").waitFor();
+			is("Stop once it has ended", await row.getByRole("button", { name: /^Stop / }).count(), 0);
+			is("focus", await focused(page), "button npm run dev");
+			is("it stays closed", await row.getByRole("button").getAttribute("aria-expanded"), "false");
+			await page.getByRole("status").filter({ hasText: "npm run dev has ended" }).waitFor();
+			// What is read of it later agrees.
+			await page.waitForTimeout(5_500);
+			is("Running", await row.getByText("Running").count(), 0);
+		},
+	},
+	{
+		name: "a command whose host couldn't be told says so, in Logs opened again too, until it is",
+		story: "compute--sandbox-logs--stop-undelivered",
+		run: async (page) => {
+			const stop = page.getByRole("button", { name: "Stop npm run dev" });
+			const notice = page.getByRole("status").filter({ hasText: "may still be running" });
+			const row = page.locator("[data-log=cmd_6]");
+			const again = page.getByRole("button", { name: "Open Logs again" });
+			await stop.click();
+			await notice.waitFor();
+			await row.getByText("Killed").waitFor();
+			await again.click();
+			await notice.waitFor();
+			await stop.click();
+			await stop.waitFor({ state: "detached" });
+			is("notices once it is told", await notice.count(), 0);
+			await again.click();
+			await row.getByText("Killed").waitFor();
+			is("Stops once Logs is opened again", await stop.count(), 0);
+			is("notices once Logs is opened again", await notice.count(), 0);
+		},
+	},
+	{
+		name: "a stopped command's last output is read though Follow saw it end first",
+		story: "compute--sandbox-logs--stop-seen-first",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			const row = page.locator("[data-log=cmd_6]");
+			await row.getByRole("button", { name: "Stop npm run dev" }).click();
+			await page.clock.runFor(6_000);
+			await row.getByText("Killed").waitFor();
+			await page.clock.runFor(4_000);
+			await page.getByRole("status").filter({ hasText: "npm run dev has ended" }).waitFor();
+			await row.getByRole("button", { name: "npm run dev", exact: true }).click();
+			await page.getByRole("region", { name: "stdout" }).getByText("its last words").waitFor();
+		},
+	},
+	{
+		name: "a command that couldn't be stopped runs on, and says why",
+		story: "compute--sandbox-logs--stop-failed",
+		run: async (page) => {
+			const stop = page.getByRole("button", { name: "Stop npm run dev" });
+			await stop.click();
+			await page.getByRole("alert").getByText("Kantel can't be reached.").waitFor();
+			await page.locator("[data-log=cmd_6]").getByText("Running").waitFor();
+			is("focus", await focused(page), "button Stop npm run dev");
+		},
+	},
+	{
 		name: "a long output is read a page at a time, back and on again",
 		story: "compute--sandbox-logs--long-output",
 		run: async (page) => {
@@ -746,7 +815,7 @@ const FLOWS: readonly Flow[] = [
 			const failure = page.getByRole("alert").filter({ hasText: "Kantel can't be reached" });
 			await failure.waitFor();
 			await page.getByRole("radio", { name: "Commands" }).click();
-			await page.getByRole("button", { name: "npm run dev" }).waitFor();
+			await page.getByRole("button", { name: "npm run dev", exact: true }).waitFor();
 			is("failures over the commands", await failure.count(), 0);
 			await page.getByRole("radio", { name: "Events" }).click();
 			await failure.waitFor();
@@ -796,7 +865,7 @@ const FLOWS: readonly Flow[] = [
 		story: "compute--sandbox-logs--lost-since",
 		before: (page) => page.clock.install(),
 		run: async (page) => {
-			await page.getByRole("button", { name: "npm run dev" }).waitFor();
+			await page.getByRole("button", { name: "npm run dev", exact: true }).waitFor();
 			const row = page.locator("[data-log=cmd_6]");
 			await row.getByText("Killed").waitFor();
 			await page.getByRole("region", { name: "stdout" }).waitFor();
@@ -812,7 +881,7 @@ const FLOWS: readonly Flow[] = [
 		story: "compute--sandbox-logs--event-late",
 		before: (page) => page.clock.install(),
 		run: async (page) => {
-			await page.getByRole("button", { name: "npm run dev" }).waitFor();
+			await page.getByRole("button", { name: "npm run dev", exact: true }).waitFor();
 			is("before it is written", await page.getByText("Written late").count(), 0);
 			await page.clock.runFor(61_000);
 			await page.getByText("Written late").waitFor();

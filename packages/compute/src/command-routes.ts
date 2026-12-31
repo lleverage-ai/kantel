@@ -77,7 +77,9 @@ export function createCommandHandlers(
 		/** Just started and authorised by `runCommand`: used for the immediate first read while it still runs here. */
 		initial?: { readonly sandbox: StoredSandbox; readonly role: MemberRole; readonly command: StoredCommand },
 	) {
-		let reader: { readonly principal: Principal; readonly role: MemberRole; readonly accountId: string } | undefined;
+		let reader:
+			| { readonly principal: Principal; readonly role: MemberRole; readonly sandbox: StoredSandbox }
+			| undefined;
 		let seed = initial;
 		const check = async (): Promise<StoredSandbox> => {
 			// Read again while the call is held, it is for the caller as they are now, as `watchEvents` checks: one whose
@@ -85,15 +87,15 @@ export function createCommandHandlers(
 			const { sandbox, ...current } =
 				reader === undefined
 					? { principal, ...(await sandboxFor(principal, sandboxId, "exec")) }
-					: await sandboxStillFor(principal, { id: sandboxId, accountId: reader.accountId }, "exec");
-			reader = { ...current, accountId: sandbox.accountId };
+					: await sandboxStillFor(principal, { id: sandboxId, accountId: reader.sandbox.accountId }, "exec");
+			reader = { ...current, sandbox };
 			return sandbox;
 		};
 		const read = async () => {
 			const seeded = seed;
 			seed = undefined;
 			if (seeded !== undefined && runningCommands.has(commandId)) {
-				reader = { principal, role: seeded.role, accountId: seeded.sandbox.accountId };
+				reader = { principal, role: seeded.role, sandbox: seeded.sandbox };
 				noteActivity(seeded.sandbox.id);
 				return { sandbox: seeded.sandbox, command: seeded.command };
 			}
@@ -105,9 +107,9 @@ export function createCommandHandlers(
 			return { sandbox, command };
 		};
 		/** Its answer, for the caller as they were last read. */
-		const view = <V>(as: (principal: Principal, role: MemberRole) => V): V => {
+		const view = <V>(as: (sandbox: StoredSandbox, principal: Principal, role: MemberRole) => V): V => {
 			if (reader === undefined) throw notFound("command");
-			return as(reader.principal, reader.role);
+			return as(reader.sandbox, reader.principal, reader.role);
 		};
 		return { check, read, view };
 	}
@@ -183,7 +185,7 @@ export function createCommandHandlers(
 				};
 				const first = await runCommandOnce(principal, sandbox, body, { beforeEnd });
 				startedCommand = rerun ?? first;
-				return commandView(startedCommand, principal, role);
+				return commandView(startedCommand, sandbox, principal, role);
 			});
 			if (started.state !== "running" || body.detached !== true || (body.waitMs ?? 0) === 0) return started;
 			// Held only once its start is kept under its key, so a retry after a dropped connection waits for the same command.
@@ -236,7 +238,7 @@ export function createCommandHandlers(
 			const how = { sandbox, endOnly: outputBytes === 0, signal: letGo.signal };
 			const items = await inTurns(page.items, LIST_AT_ONCE, async (item) => {
 				const fetched = letGo.signal.aborted ? item : ((await Promise.race([fetchedCommand(item, how), over])) ?? item);
-				return commandView(fetched === item ? item : listed(fetched, outputBytes), principal, role);
+				return commandView(fetched === item ? item : listed(fetched, outputBytes), sandbox, principal, role);
 			}).finally(() => clearTimeout(timer));
 			const last = page.next === undefined ? undefined : page.items.at(-1);
 			return {
@@ -251,7 +253,7 @@ export function createCommandHandlers(
 			const fetched = await fetchedCommand(command, { sandbox });
 			// Following a command that still runs (`kantel exec --attach`, an MCP client's `command_get`) is a use.
 			if (fetched.state === "running" && sandbox.state !== "lost") noteActivity(sandbox.id);
-			return commandView(fetched, principal, role);
+			return commandView(fetched, sandbox, principal, role);
 		},
 
 		readCommandOutput: async (principal, { params, query }) => {
@@ -343,7 +345,7 @@ export function createCommandHandlers(
 			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "exec");
 			const stored = await store.commands.get(params.commandId);
 			if (stored === undefined || stored.sandboxId !== sandbox.id) throw notFound("command");
-			return commandView(await killStored(sandbox.id, stored), principal, role);
+			return commandView(await killStored(sandbox.id, stored), sandbox, principal, role);
 		},
 	});
 }

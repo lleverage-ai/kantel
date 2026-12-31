@@ -17,6 +17,7 @@ import type {
 	BillingSummary,
 	BucketSource,
 	Bundle,
+	CommandEnd,
 	CommandOutputSource,
 	CommandStream,
 	ComputeAccount,
@@ -2314,6 +2315,8 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 	const deliveries = new Map<string, WebhookDelivery[]>(
 		Object.entries(DELIVERIES).map(([id, list]) => [id, list.map((entry) => moved(entry, ["at"]))]),
 	);
+	/** The sample commands stopped here, and how each ended. */
+	const stopped = new Map<string, CommandEnd>();
 	const hosts = new Map<string, Host>(
 		(empty || options.noHosts === true ? [] : HOSTS).map((host) => [
 			host.id,
@@ -3093,7 +3096,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 						.map((command) =>
 							command.state === "running" && box.state !== "running"
 								? { ...command, state: "killed" as const, durationMs: MINUTE }
-								: command,
+								: { ...command, ...stopped.get(command.id) },
 						)
 						.filter(
 							({ id, startedAt }) =>
@@ -3103,6 +3106,13 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 					return { items };
 				}),
 			commandOutput: sampleCommandOutput(),
+			// Only one that runs is ever stopped.
+			stopCommand: (_id, commandId) =>
+				gate(() => {
+					const end = stopped.get(commandId) ?? { state: "killed", exitCode: 137, durationMs: 2 * MINUTE };
+					stopped.set(commandId, end);
+					return end;
+				}),
 			get: (id) => gate(() => find(sandboxes, id, "sandbox")),
 			environments: {
 				list: (sandboxId) => gate(() => sandboxEnvironmentsOf(sandboxId)),

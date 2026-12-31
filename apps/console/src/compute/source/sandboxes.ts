@@ -255,6 +255,7 @@ export function sandboxesSource(context: Context): SandboxesSource {
 				};
 			},
 		},
+		stopCommand: async (id, commandId) => endOf(await api.killCommand(id, commandId)),
 		environments: {
 			list: async (sandboxId) => sandboxEnvironmentsOf(await api.listSandboxEnvironments(sandboxId), context),
 			attach: async (sandboxId, environmentId, position) =>

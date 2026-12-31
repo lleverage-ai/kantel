@@ -25,6 +25,8 @@ export interface CommandKillsOptions {
 export interface CommandKills {
 	killStored(sandboxId: string, stored: StoredCommand): Promise<StoredCommand>;
 	sendPendingKills(sandboxId: string): Promise<void>;
+	/** What goes with a sandbox's machine: its commands that run, and those killed whose kill hasn't reached them. */
+	unendedCommands(sandboxId: string): Promise<readonly StoredCommand[]>;
 	killCommandsOf(
 		sandboxId: string,
 		how?: { readonly listed?: readonly StoredCommand[]; readonly note?: string; readonly reconcile?: boolean },
@@ -101,8 +103,9 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 
 	/**
 	 * Sends a killed command's kill to its backend (`killCommand`), the record's `killPending` until it is done: the
-	 * backend took it, or can't ever (`not_supported`, an older host). One that failed otherwise (its host out of reach)
-	 * stays pending, its stderr saying so, and the next kill of it, on any gateway, sends it again.
+	 * backend took it, or what it ran in has gone (`killCommandsOf`). One that failed stays pending, its stderr saying so,
+	 * and the next kill of it, on any gateway, sends it again; so does a resume, but where its host can't stop a command at
+	 * all (`killUnsupported`, an older one).
 	 */
 	async function deliverKill(sandboxId: string, command: StoredCommand): Promise<StoredCommand> {
 		if (backend.killCommand === undefined) return command;
@@ -114,19 +117,19 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 		} catch (error) {
 			failure = error;
 		}
-		const final = delivered || (failure instanceof KantelError && failure.code === "not_supported");
+		const unsupported = failure instanceof KantelError && failure.code === "not_supported";
 		const note = delivered
 			? undefined
 			: `Kantel marked this command killed but couldn't stop it, so it may still be running: ${messageOf(failure)}${
-					final ? "" : "; kill it again to retry"
+					unsupported ? "" : "; kill it again to retry"
 				}\n`;
-		// Only while it is still pending: once another attempt has delivered it, a late failure changes nothing.
+		// Only while it is still pending: once another attempt has delivered it, or its machine has gone, a late failure
+		// changes nothing.
 		const written = await store.commands.update(command.id, (latest) => {
 			if (latest.state !== "killed" || latest.killPending !== true) return undefined;
 			const next = note === undefined || latest.stderr.includes(note) ? latest : { ...latest, ...noted(latest, note) };
-			if (!final) return { ...next, killPending: true };
-			const { killPending: _, ...done } = next;
-			return done;
+			const { killPending: _, killUnsupported: __, ...done } = next;
+			return delivered ? done : { ...done, killPending: true, ...(unsupported ? { killUnsupported: true } : {}) };
 		});
 		return written ?? (await store.commands.get(command.id)) ?? command;
 	}
@@ -138,30 +141,47 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 	async function sendPendingKills(sandboxId: string): Promise<void> {
 		for (const id of await store.pendingKills(sandboxId)) {
 			const command = await store.commands.get(id);
-			if (command?.killPending === true) await deliverKill(sandboxId, command).catch(() => undefined);
+			if (command?.killPending !== true || command.killUnsupported === true) continue;
+			await deliverKill(sandboxId, command).catch(() => undefined);
 		}
+	}
+
+	async function unendedCommands(sandboxId: string): Promise<readonly StoredCommand[]> {
+		// One after the other: a command killed between the two reads is in both, where one killed between them the other
+		// way round would be in neither.
+		const running = await store.commands.list({ sandboxId, state: "running" });
+		const pending = await store.pendingKills(sandboxId);
+		const killed = await Promise.all(pending.map((id) => store.commands.get(id)));
+		return [...running, ...killed.flatMap((command) => (command?.state === "killed" ? [command] : []))];
 	}
 
 	/**
 	 * Marks a sandbox's running commands killed, and stops waiting for them, once what they ran in has gone: never as a
 	 * stop or delete is only asked for, which may fail and leave them running. (A pause keeps them, as it keeps the rest
 	 * of the sandbox's memory, until something lets that memory go.)
-	 * `listed`: those to kill, fixed before its next machine was published (a command started on that machine is never
-	 * one of them); else all of them now. `note`, added to each one's stderr, says why. Each is first asked of its
+	 * `listed`: those to end (`unendedCommands`), fixed before its next machine was published (a command started on that
+	 * machine is never one of them); else all of them now. `note`, added to each one's stderr, says why. Each is first asked of its
 	 * backend, so one that ended keeps its end (`reconciledCommands`), unless `reconcile` is false: the sandbox's memory
-	 * is gone, and the machine its backend would ask now is a new one, which doesn't know them.
+	 * is gone, and the machine its backend would ask now is a new one, which doesn't know them. One killed already needs
+	 * its kill to reach it no more.
 	 */
 	async function killCommandsOf(
 		sandboxId: string,
 		how: { readonly listed?: readonly StoredCommand[]; readonly note?: string; readonly reconcile?: boolean } = {},
 	): Promise<void> {
 		const { note } = how;
-		const reconciled =
-			how.reconcile === false
-				? (how.listed ?? (await store.commands.list({ sandboxId, state: "running" })))
-				: await reconciledCommands(sandboxId, how.listed);
+		/** Lets go of a kill that hadn't reached a command, in the memory it was listed in. */
+		const letGo = (listed: StoredCommand) =>
+			store.commands.update(listed.id, ({ killPending, killUnsupported: _, ...latest }) =>
+				killPending === true && (latest.memoryGeneration ?? 0) === (listed.memoryGeneration ?? 0) ? latest : undefined,
+			);
+		const listed = how.listed ?? (await unendedCommands(sandboxId));
+		const reconciled = how.reconcile === false ? listed : await reconciledCommands(sandboxId, listed);
 		for (const command of reconciled) {
-			if (command.state !== "running") continue;
+			if (command.state !== "running") {
+				if (command.killPending === true) await letGo(command);
+				continue;
+			}
 			const at = now();
 			// Only in the memory it was listed in: one moved on to a later memory since (`runCommandOnce`, sent after its
 			// sandbox's next boot) runs there, and isn't this kill's.
@@ -176,7 +196,11 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 							...(note === undefined ? {} : noted(latest, note)),
 						},
 			);
-			if (killed === undefined) continue;
+			if (killed === undefined) {
+				// Ended since it was listed, perhaps by a kill of its own.
+				await letGo(command);
+				continue;
+			}
 			runningCommands.get(command.id)?.abort();
 			runningCommands.delete(command.id);
 		}
@@ -209,5 +233,5 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 	/** The sandboxes whose commands from before their memory went this gateway has seen all ended, and when, in order. */
 	const cleared = new Map<string, { readonly generation: number; readonly at: number }>();
 
-	return { killStored, sendPendingKills, killCommandsOf, killDroppedOf };
+	return { killStored, sendPendingKills, unendedCommands, killCommandsOf, killDroppedOf };
 }

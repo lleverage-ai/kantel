@@ -3,9 +3,10 @@ import { createKantelClient } from "@kantel/api/sdk";
 import { KantelError } from "@kantel/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { DetachedWaitEnded, type ExecRequest, type ExecResult, type SandboxBackend } from "../src/backend.ts";
+import { mayBeRunning } from "../src/command-views.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createMemoryStore, type StoredCommand } from "../src/store.ts";
-import { createStubBackend } from "../src/stub-backend.ts";
+import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { BASE_URL, failure, opened, PEOPLE, setup } from "./service-fixture.ts";
 
 const MiB = 2 ** 20;
@@ -334,6 +335,12 @@ describe("sandboxes", () => {
 			"Kantel marked this command killed but couldn't stop it, so it may still be running: this sandbox's host can't stop a command; upgrade its kantel-host\n",
 		);
 		expect((await tom.getCommand(sandbox.id, held.id)).stderr).toBe(killed.stderr);
+		// It wasn't told, and is known not to have been, however often that is asked.
+		const listed = (await tom.listCommands(sandbox.id)).items.find(({ id }) => id === held.id);
+		for (const read of [killed, listed, await tom.getCommand(sandbox.id, held.id)]) {
+			expect(read?.mayBeRunning).toBe(true);
+		}
+		expect((await tom.killCommand(sandbox.id, held.id)).mayBeRunning).toBe(true);
 	});
 
 	it("fetches a detached command's end from its backend once the gateway that started it has gone", async () => {
@@ -449,14 +456,155 @@ describe("sandboxes", () => {
 		const first = await tom.killCommand(sandbox.id, held.id);
 		expect(first.state).toBe("killed");
 		expect(first.stderr).toContain("may still be running: the host disconnected; kill it again to retry");
+		// Which every read of it says, for as long as it is so.
+		const reads = async () => [
+			(await tom.listCommands(sandbox.id, {})).items[0],
+			await tom.getCommand(sandbox.id, held.id),
+			(await tom.followCommand(sandbox.id, held.id, { waitMs: 0 })).command,
+		];
+		expect(first.mayBeRunning).toBe(true);
+		for (const read of await reads()) expect(read?.mayBeRunning).toBe(true);
 		// The host is back: the next kill sends it again, and says nothing more.
 		reachable = true;
 		const again = await tom.killCommand(sandbox.id, held.id);
 		expect(again.state).toBe("killed");
 		expect(kills).toEqual([held.id, held.id]);
+		// What it printed keeps the first failure, which says nothing of how it is now.
+		expect(again.stderr).toContain("may still be running");
+		for (const read of [again, ...(await reads())]) expect(read).not.toHaveProperty("mayBeRunning");
 		// Delivered: a third kill sends nothing.
 		await tom.killCommand(sandbox.id, held.id);
 		expect(kills).toEqual([held.id, held.id]);
+	});
+
+	it("says a killed command may still run only while what it ran in is there", () => {
+		const killed = { state: "killed", killPending: true } as StoredCommand;
+		for (const state of ["running", "paused", "stopping"] as const) expect(mayBeRunning(killed, { state })).toBe(true);
+		for (const state of ["stopped", "lost"] as const) expect(mayBeRunning(killed, { state })).toBe(false);
+		// Told, or ended otherwise.
+		expect(mayBeRunning({ ...killed, killPending: undefined }, { state: "running" })).toBe(false);
+		expect(mayBeRunning({ ...killed, state: "exited" }, { state: "running" })).toBe(false);
+		// Booted since without the memory it ran in.
+		const memoryDropped = { at: 200, generation: 1, why: "" };
+		expect(mayBeRunning(killed, { state: "running", memoryDropped })).toBe(false);
+		expect(mayBeRunning({ ...killed, memoryGeneration: 1 }, { state: "running", memoryDropped })).toBe(true);
+	});
+
+	it("lets go of a kill that never arrived once its sandbox has stopped, however late it fails, and not in a pause", async () => {
+		const stub = createStubBackend();
+		let sent = 0;
+		let fail: (() => void) | undefined;
+		const unreachable = new KantelError("unavailable", "the host disconnected");
+		const { tom } = setup({
+			...stub,
+			killCommand: () => {
+				sent += 1;
+				return fail === undefined
+					? Promise.reject(unreachable)
+					: new Promise<void>((_resolve, reject) => {
+							fail = () => reject(unreachable);
+						});
+			},
+		});
+		const { id } = await tom.createSandbox({ type: "microvm", wait: true });
+		const held = await tom.runCommand(id, { command: "sleep 600", detached: true });
+		const said = async () => (await tom.getCommand(id, held.id)).mayBeRunning;
+		expect((await tom.killCommand(id, held.id)).mayBeRunning).toBe(true);
+		// Paused, its process is in its memory: told as it resumes, which fails here too.
+		await tom.stopSandbox(id, { keepMemory: true, wait: true });
+		expect(await said()).toBe(true);
+		await tom.resumeSandbox(id, { wait: true });
+		expect(sent).toBe(2);
+		expect(await said()).toBe(true);
+		// Sent once more, its answer still to come as the sandbox stops, and starts again.
+		fail = () => undefined;
+		const late = tom.killCommand(id, held.id);
+		await vi.waitFor(() => expect(sent).toBe(3));
+		await tom.stopSandbox(id, { wait: true });
+		expect(await said()).toBeUndefined();
+		await tom.startSandbox(id, { wait: true });
+		fail();
+		expect(await late).not.toHaveProperty("mayBeRunning");
+		expect(await said()).toBeUndefined();
+	});
+
+	it.each(["after the stop has listed them", "as the stop lists them, its read of those that run the slower"])(
+		"lets go of a kill recorded %s",
+		async (when) => {
+			const memory = createMemoryStore();
+			let killNow: (() => Promise<void>) | undefined;
+			const slowList = when.startsWith("as");
+			const store = {
+				...memory,
+				commands: {
+					...memory.commands,
+					list: async (where: Parameters<typeof memory.commands.list>[0]) => {
+						// Time for a read of the kills made beside this one to be answered first.
+						if (slowList && killNow !== undefined && where?.state === "running") {
+							await new Promise((resolve) => setTimeout(resolve, 5));
+							await killNow?.();
+						}
+						return memory.commands.list(where);
+					},
+				},
+				pendingKills: async (sandboxId: string) => {
+					const pending = await memory.pendingKills(sandboxId);
+					if (!slowList) await killNow?.();
+					return pending;
+				},
+			};
+			const killCommand = async () => {
+				throw new KantelError("unavailable", "the host disconnected");
+			};
+			const { tom } = setup({ ...createStubBackend(), killCommand }, { store });
+			const { id } = await tom.createSandbox({ wait: true });
+			const held = await tom.runCommand(id, { command: "sleep 600", detached: true });
+			const kill = vi.fn(async () => {
+				killNow = undefined;
+				expect((await tom.killCommand(id, held.id)).mayBeRunning).toBe(true);
+			});
+			killNow = kill;
+			await tom.stopSandbox(id, { wait: true });
+			expect(kill).toHaveBeenCalledTimes(1);
+			await tom.startSandbox(id, { wait: true });
+			expect(await tom.getCommand(id, held.id)).not.toHaveProperty("mayBeRunning");
+		},
+	);
+
+	it("leaves an undelivered kill of the next machine's alone as the last one's commands are ended late", async () => {
+		const store = createMemoryStore();
+		let answer: (() => void) | undefined;
+		const asked = new Promise<void>((resolve) => {
+			answer = resolve;
+		});
+		const stub = createStubBackend();
+		const backend: SandboxBackend = {
+			...stub,
+			exec: (_id, request) =>
+				new Promise((_resolve, reject) =>
+					request.signal?.addEventListener("abort", () => reject(new DetachedWaitEnded())),
+				),
+			killCommand: async () => {
+				throw new KantelError("unavailable", "the host disconnected");
+			},
+		};
+		// Two gateways over one store. The first hears that the machine ended, and is slow to hear of its command.
+		const slow = setup({ ...backend, commandResult: () => asked.then(() => ({ running: true }) as never) }, { store });
+		const other = setup(backend, { store }).tom;
+		const { id } = await other.createSandbox({ wait: true });
+		const run = async () => (await other.runCommand(id, { command: "sleep 600", detached: true })).id;
+		const [old, unheard] = [await run(), await run()];
+		expect((await other.killCommand(id, unheard)).mayBeRunning).toBe(true);
+		await slow.api.service.reportExit(STUB_HOST_ID, id, "it ended");
+		expect((await other.getSandbox(id)).state).toBe("error");
+		await other.startSandbox(id, { wait: true });
+		const next = await run();
+		expect((await other.killCommand(id, next)).mayBeRunning).toBe(true);
+		answer?.();
+		await slow.api.service.idle();
+		const said = async (command: string) => (await other.getCommand(id, command)).mayBeRunning;
+		expect((await other.getCommand(id, old)).state).toBe("killed");
+		expect([await said(old), await said(unheard), await said(next)]).toEqual([undefined, undefined, true]);
 	});
 
 	it("doesn't reopen a delivered kill when an older attempt fails after it", async () => {
