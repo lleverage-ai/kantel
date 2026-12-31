@@ -605,6 +605,25 @@ describe("upgrading an isolate on kantel-host hosts", () => {
 		expect(vms.calls.filter((call) => call.method === "sandbox.exec")).toHaveLength(2);
 	});
 
+	it("sends its host the sandbox's egress, signing key and custom shape", async () => {
+		const features = [HOST_FEATURES.egressPolicy, HOST_FEATURES.isolateUpgrade, HOST_FEATURES.customShapes];
+		const { root, service, hosts } = await setup([
+			{ name: "both", facts: factsOf(BOTH, [...features, HOST_FEATURES.gitSigning]) },
+		]);
+		const { id } = await root.createSandbox({ type: "isolate", wait: true });
+		const shape = { vcpus: 3, memoryMiB: 3072, diskGiB: 30 };
+		const own = {
+			egress: { mode: "none" },
+			gitSigning: { format: "ssh", keyId: "key_1", fingerprint: "SHA256:abc", publicKey: "ssh-ed25519", version: 1 },
+			signingVersion: 1,
+		} as const;
+		await service.sandboxes.upgrade(id, { operationId: "upg_1", shape, ...own });
+		expect(hosts[0]?.calls.find((call) => call.method === "sandbox.upgrade")?.params).toMatchObject({
+			...shape,
+			...own,
+		});
+	});
+
 	it("is refused on a placement a lost host's fence holds, leaving the fence its loss needs", async () => {
 		const both = factsOf(BOTH, [HOST_FEATURES.egressPolicy, HOST_FEATURES.isolateUpgrade]);
 		const store = createMemoryHostStore();
