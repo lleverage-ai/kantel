@@ -1043,11 +1043,13 @@ export function createEnvironments(options: EnvironmentsOptions): Environments {
 						? await readableOf(principal, unique(entries.map((entry) => entry.sandboxId)), "account:read")
 						: new Map([[one.id, one]]);
 				const items = entries.filter((entry) => readable.has(entry.sandboxId)).sort((a, b) => b.at - a.at);
-				return { items: answer(items, readable), followCursor: encodeArrivals(arrived.next) };
+				return { items: answer(items, readable), followCursor: encodeArrivals(arrived.last) };
 			}
-			const { size, after } = parseNewestCursor(query.limit, query.cursor);
+			const { size, after } = await parseNewestCursor(query.limit, query.cursor, (id) =>
+				store.seqOf("egress", id, { accountId }),
+			);
 			// Before the page is read, so what arrives meanwhile is in it or in what follows.
-			const arrivals = query.cursor === undefined ? await store.egressReads.arrivals() : undefined;
+			const arrivals = query.cursor === undefined ? await store.egressReads.arrivals(accountId) : undefined;
 			const readable =
 				one === undefined ? await readableIn(principal, accountId, "account:read") : new Map([[one.id, one]]);
 			const page = await egressPage(store.egressReads, [...readable.keys()], { size, after, wanted });

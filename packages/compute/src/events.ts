@@ -14,6 +14,7 @@ import {
 	type ComputeStore,
 	replaceRecord,
 	type Says,
+	type StoredDelivery,
 	type StoredEvent,
 	type StoredSandbox,
 	type StoredTelemetry,
@@ -190,7 +191,9 @@ export function createEvents(options: EventsOptions): Events {
 		listEvents: async (principal, { query }) => {
 			const { account, role } = await actingAccount(store, principal, query.account);
 			requireScope(principal, "sandboxes:read", role);
-			const { size, beforeSeq, offset } = parseSeqCursor(query.limit, query.cursor);
+			const { size, beforeSeq, offset } = await parseSeqCursor(query.limit, query.cursor, (id) =>
+				store.seqOf("events", id, { accountId: account.id }),
+			);
 			// A sandbox's events are seen only by who may see the sandbox (a private one, a limited key's list); one whose
 			// sandbox is gone stays with the account's admins and unlimited keys. Read each batch's sandboxes in one query.
 			const seen = new Map<string, boolean>();
@@ -230,7 +233,7 @@ export function createEvents(options: EventsOptions): Events {
 				encode: encodeSeqCursor,
 				fetch: async (limit, cursor) => {
 					const batch = await store.events.listNewest(where, { limit, beforeSeq: cursor, filter, since });
-					return { items: batch.items, cursors: batch.seqs, next: batch.nextBeforeSeq };
+					return { items: batch.items, next: batch.nextBeforeSeq };
 				},
 				filterBatch: async (items) => {
 					const ids = items.flatMap((event) =>
@@ -366,12 +369,14 @@ export function createEvents(options: EventsOptions): Events {
 		listWebhookDeliveries: async (principal, { params, query }) => {
 			const webhook = await webhookFor(principal, params.webhookId);
 			const since = now() - 30 * DAY_MS;
-			const { size, after, offset } = parseNewestCursor(query.limit, query.cursor);
+			const { size, after, offset } = await parseNewestCursor(query.limit, query.cursor, (id) =>
+				store.seqOf("deliveries", id, { webhookId: webhook.id }),
+			);
 			const page = await collectPage({
 				size,
 				start: after,
 				offset,
-				encode: encodeNewestCursor,
+				encode: ({ createdAt, id }: StoredDelivery) => encodeNewestCursor({ at: createdAt, id }),
 				fetch: (limit, cursor) => store.listDeliveriesPage(webhook.id, since, { limit, after: cursor }),
 			});
 			return {

@@ -7,7 +7,7 @@ import { expect, it } from "vitest";
 
 it("gives each use of a Postgres advisory lock a number of its own", () => {
 	const root = fileURLToPath(new URL("../../../", import.meta.url));
-	const uses = ["packages", "apps"]
+	const lines = ["packages", "apps"]
 		.flatMap((group) => readdirSync(join(root, group)).map((name) => join(root, group, name, "src")))
 		.flatMap((source) => {
 			try {
@@ -18,8 +18,14 @@ it("gives each use of a Postgres advisory lock a number of its own", () => {
 		})
 		.filter((file) => file.endsWith(".ts"))
 		.flatMap((file) => readFileSync(file, "utf8").split("\n"))
-		.filter((line) => !/^\s*(\*|\/\/)/.test(line))
-		.flatMap((line) => [...line.matchAll(/\b7316102\d{3}\b/g)].map(([number]) => number));
-	expect(uses.length).toBeGreaterThan(5);
-	expect(uses.toSorted()).toEqual([...new Set(uses)].toSorted());
+		.filter((line) => !/^\s*(\*|\/\/)/.test(line));
+	const numbers = (pattern: RegExp) => lines.flatMap((line) => [...line.matchAll(pattern)].map(([, number]) => number));
+	// A lock by two numbers, the second its account's or address's, is in a space of its own.
+	for (const [uses, least] of [
+		[numbers(/\b(7316102\d{3})\b/g), 6],
+		[numbers(/advisory\w*\((\d+), /g), 3],
+	] as const) {
+		expect(uses.length).toBeGreaterThanOrEqual(least);
+		expect(uses.toSorted()).toEqual([...new Set(uses)].toSorted());
+	}
 });

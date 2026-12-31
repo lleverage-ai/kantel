@@ -1919,7 +1919,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		listSandboxes: async (principal, { query }) => {
 			const { account, role } = await actingAccount(store, principal, query.account);
 			requireScope(principal, "sandboxes:read", role);
-			const { size, beforeSeq, offset } = parseSeqCursor(query.limit, query.cursor);
+			const { size, beforeSeq, offset } = await parseSeqCursor(query.limit, query.cursor, (id) =>
+				store.seqOf("sandboxes", id, { accountId: account.id }),
+			);
 			const active: readonly SandboxState[] = ["starting", "running", "stopping"];
 			const hosts = new Map<string, Promise<StoredHost | undefined>>();
 			const reach = new Map<string, Promise<boolean | undefined>>();
@@ -1960,7 +1962,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 							...(query.label === undefined ? {} : { labels: query.label }),
 						},
 					);
-					return { items: batch.items, cursors: batch.seqs, next: batch.nextBeforeSeq };
+					return { items: batch.items, next: batch.nextBeforeSeq };
 				},
 				filterBatch: (items) =>
 					Promise.all(
