@@ -63,7 +63,14 @@ async function sections(noProtectedValues: boolean) {
 
 const dialog = (canProtect: boolean) =>
 	renderToStaticMarkup(
-		createElement(VariableDialog, { protect: false, canProtect, taken: [], onClose: noop, onSave: async () => {} }),
+		createElement(VariableDialog, {
+			environmentId: "env_1",
+			protect: false,
+			canProtect,
+			taken: [],
+			onClose: noop,
+			onSave: async () => {},
+		}),
 	);
 
 describe("Environments on a deployment that keeps no protected values", () => {
@@ -116,6 +123,7 @@ describe("Environments on a deployment that keeps no protected values", () => {
 		expect(dialogProtection(plain, undefined, false)).toEqual({ protect: false, canProtect: false });
 		const editing = renderToStaticMarkup(
 			createElement(VariableDialog, {
+				environmentId: "env_1",
 				variable: kept,
 				...dialogProtection(kept, undefined, false),
 				taken: [],

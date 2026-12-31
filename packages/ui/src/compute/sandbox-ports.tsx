@@ -16,6 +16,7 @@ import { Menu } from "../primitives/menu.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import type { SandboxesSource, SandboxPort } from "./compute-model.ts";
+import { useDialogChange } from "./dialog-change.ts";
 import { type Changes, oneChangeEach } from "./one-change.ts";
 import { messageOf, SectionHeading, table } from "./parts.tsx";
 import type { SandboxNotice } from "./sandbox-actions.tsx";
@@ -276,50 +277,43 @@ export function SandboxPorts({
 					</table>
 				</div>
 			)}
-			<ExposeDialog open={exposing} onClose={() => setExposing(false)} onExpose={expose} />
+			<ExposeDialog sandboxId={sandboxId} open={exposing} onClose={() => setExposing(false)} onExpose={expose} />
 		</section>
 	);
 }
 
 function ExposeDialog({
+	sandboxId,
 	open,
 	onClose,
 	onExpose,
 }: {
+	sandboxId: string;
 	open: boolean;
 	onClose: () => void;
 	onExpose: (port: number, isPublic: boolean) => Promise<void>;
 }) {
 	const [port, setPort] = useState("");
 	const [isPublic, setPublic] = useState(false);
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
+	const { busy, failure, close, make } = useDialogChange({
+		open,
+		onClose: () => {
+			setPort("");
+			setPublic(false);
+			onClose();
+		},
+		what: `expose port ${port}`,
+		of: `${sandboxId} ${port}`,
+	});
 	const number = Number(port);
 	const valid = /^\d+$/.test(port) && number >= 1 && number <= 65535;
-	const close = () => {
-		setPort("");
-		setPublic(false);
-		setFailure(undefined);
-		onClose();
-	};
 	return (
 		<Dialog
 			open={open}
 			title="Expose a port"
 			onClose={close}
 			onSubmit={() => {
-				if (!valid) return;
-				setBusy(true);
-				onExpose(number, isPublic).then(
-					() => {
-						setBusy(false);
-						close();
-					},
-					(caught: unknown) => {
-						setBusy(false);
-						setFailure(messageOf(caught, "Kantel couldn't expose it. Try again."));
-					},
-				);
+				if (valid) make(() => onExpose(number, isPublic));
 			}}
 			actions={
 				<>

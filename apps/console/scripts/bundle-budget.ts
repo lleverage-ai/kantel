@@ -35,6 +35,7 @@ export const FORBIDDEN_FIRST_LOAD_PREFIXES: readonly string[] = [
 	"account-egress-page-",
 	"sandbox-page-",
 	"usage-metrics-",
+	"console-account-dialogs-",
 ];
 
 export interface ChunkSize {

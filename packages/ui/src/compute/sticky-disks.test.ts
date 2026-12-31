@@ -7,7 +7,6 @@ import {
 	chosenPool,
 	commitHosts,
 	defaultPoolId,
-	endSession,
 	groupTitle,
 	headVersion,
 	hostsText,
@@ -237,14 +236,5 @@ describe("the page's own changes beside a read", () => {
 			[pnpm.id, { disk: null, seq: 2 }],
 		]);
 		expect(withLocalChanges([pnpm, committed], 1, changes)).toEqual([committed]);
-	});
-});
-
-describe("a dialog's late request", () => {
-	it("closes its own dialog, and leaves one opened since, or none, as it is", () => {
-		expect(endSession({ session: 2 }, 2)).toBeUndefined();
-		const newer = { session: 3, disk: "pnpm-store" };
-		expect(endSession(newer, 2)).toBe(newer);
-		expect(endSession(undefined, 2)).toBeUndefined();
 	});
 });

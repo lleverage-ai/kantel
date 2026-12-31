@@ -377,7 +377,7 @@ const accountPage = <S,>(
 ): ReactNode => (source === undefined ? null : <Page source={source} account={account} narrow={narrow} {...timing} />);
 
 /** Each page's route, by its chunk. The first run is Sandboxes', not a page. */
-const ROUTES: { readonly [K in Exclude<ComputeChunkKey, "first-run">]: PageRoute<K> } = {
+const ROUTES: { readonly [K in Exclude<ComputeChunkKey, "first-run" | "account-dialogs">]: PageRoute<K> } = {
 	sandboxes: SandboxesRoute,
 	sandbox: SandboxRoute,
 	snapshots: (props) => (

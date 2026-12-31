@@ -204,12 +204,3 @@ export function withLocalChanges(
 	}
 	return [...byId.values()];
 }
-
-/** A dialog opened on the page, numbered so a request it started can tell whether it is still the one showing. */
-export interface DialogSession {
-	readonly session: number;
-}
-
-/** The dialog showing once `session`'s request has finished: closed if it's still that one, else left as it is. */
-export const endSession = <T extends DialogSession>(current: T | undefined, session: number): T | undefined =>
-	current?.session === session ? undefined : current;

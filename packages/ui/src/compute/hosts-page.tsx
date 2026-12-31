@@ -286,7 +286,7 @@ export function HostsPage(props: HostsPageProps) {
 				read={read}
 				poolsRead={poolsRead}
 				dialog={dialog}
-				onClose={(kind) => setDialog((open) => (open?.kind === kind ? undefined : open))}
+				onClose={() => setDialog(undefined)}
 				onEvacuating={(host) =>
 					setOpenings((current) => new Map(current).set(host.id, (current.get(host.id) ?? 0) + 1))
 				}
@@ -314,8 +314,7 @@ function HostsDialogs({
 	read: ReturnType<typeof useHosts>;
 	poolsRead: ReturnType<typeof usePools>;
 	dialog: HostsDialog | undefined;
-	/** Closes the dialog that is done with. A change that settles once another is open leaves that one be. */
-	onClose: (kind: HostsDialog["kind"]) => void;
+	onClose: () => void;
 	/** A host's sandboxes began moving off it. */
 	onEvacuating: (host: Host) => void;
 	say: (text: string) => void;
@@ -338,19 +337,19 @@ function HostsDialogs({
 				now={now}
 				poll={poll}
 				onJoined={(host) => {
-					onClose("add");
+					onClose();
 					say(`${host.name} joined. It shows as Online once its agent checks in.`);
 					reload();
 				}}
 				onClose={() => {
-					onClose("add");
+					onClose();
 					// A host that ran its command shows up as Joining on the next read.
 					reload();
 				}}
 			/>
 			<UpdateDialog
 				host={hostIn("update")}
-				onClose={() => onClose("update")}
+				onClose={onClose}
 				onConfirm={async (host) => {
 					if (source.update === undefined) return;
 					const updated = await source.update(host.id);
@@ -362,7 +361,7 @@ function HostsDialogs({
 			/>
 			<SnapshotLimitDialog
 				host={hostIn("limit")}
-				onClose={() => onClose("limit")}
+				onClose={onClose}
 				onSet={async (host, bytes) => {
 					if (source.setSnapshotLimit === undefined) return;
 					change(host.id, await source.setSnapshotLimit(host.id, bytes));
@@ -375,7 +374,7 @@ function HostsDialogs({
 			/>
 			<RemoveDialog
 				host={dialog?.kind === "remove" ? dialog.host : undefined}
-				onClose={() => onClose("remove")}
+				onClose={onClose}
 				onConfirm={async (host) => {
 					await source.remove(host.id);
 					change(host.id, null);
@@ -384,7 +383,7 @@ function HostsDialogs({
 			/>
 			<EvacuateDialog
 				host={hostIn("evacuate")}
-				onClose={() => onClose("evacuate")}
+				onClose={onClose}
 				onStart={async (host) => {
 					if (source.evacuate === undefined) return;
 					const begun = await source.evacuate(host.id);
@@ -402,7 +401,7 @@ function HostsDialogs({
 				<MoveHostDialog
 					host={hostIn("move")}
 					pools={pools}
-					onClose={() => onClose("move")}
+					onClose={onClose}
 					onDrain={async (host) => {
 						change(host.id, await source.drain(host.id));
 					}}
@@ -440,7 +439,7 @@ function PoolDialogs({
 	source: NonNullable<HostsSource["pools"]>;
 	pools: readonly Pool[] | undefined;
 	dialog: HostsDialog | undefined;
-	onClose: (kind: HostsDialog["kind"]) => void;
+	onClose: () => void;
 	change: (id: string, pool: Pool | null) => void;
 	say: (text: string) => void;
 }) {
@@ -452,7 +451,7 @@ function PoolDialogs({
 			<PoolNameDialog
 				open={dialog?.kind === "new" || renaming !== undefined}
 				{...(renaming === undefined ? {} : { pool: renaming })}
-				onClose={() => onClose(renaming === undefined ? "new" : "rename")}
+				onClose={onClose}
 				onSave={async (name) => {
 					if (renaming !== undefined) {
 						change(renaming.id, await source.rename(renaming.id, name));
@@ -466,7 +465,7 @@ function PoolDialogs({
 			/>
 			<DeletePoolDialog
 				pool={poolIn("delete")}
-				onClose={() => onClose("delete")}
+				onClose={onClose}
 				onDelete={async (pool) => {
 					await source.remove(pool.id);
 					change(pool.id, null);
