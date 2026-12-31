@@ -44,6 +44,7 @@ import {
 	systemClock,
 	systemContext,
 } from "@kantel/contracts";
+import { sessionForPage } from "./console-session.ts";
 import { clearConsoleCookie, readConsoleCookie, setConsoleCookie } from "./cookies.ts";
 import {
 	createSessionStarter,
@@ -450,7 +451,10 @@ export function createOAuthSignIn(options: OAuthSignInOptions): OAuthSignIn {
 			user: signedIn.user,
 			organisationIds: signedIn.organisationIds,
 		};
-		return json(200, body, [clearSession()]);
+		const page = await sessionForPage(request, token, (session.expiresAt - clock.now()) / 1000);
+		return page === undefined
+			? json(200, body, [clearSession()])
+			: json(200, { ...body, key: page.key }, [clearSession(), page.setCookie]);
 	}
 
 	return {

@@ -566,7 +566,8 @@ export interface IdentityDirectory {
  *
  * `POST OTP_VERIFY_PATH` with `OtpVerifyRequest` signs the person in (`signIn` with `EMAIL_OTP_ISSUER`) and answers 200
  * with `OtpVerifyResponse`: a Kantel session token the authenticator accepts as `Authorization: Bearer kts_…`. A
- * wrong, expired, used or burned code, or an email with no code, is 401 with the same body.
+ * wrong, expired, used or burned code, or an email with no code, is 401 with the same body. To the console's own page it
+ * answers `SESSION_COOKIE_PATH`'s cookie and `key` too, so the console needn't trade the session.
  *
  * `POST SESSION_END_PATH` with the session as bearer ends it (204), whatever state it was in.
  *
@@ -607,6 +608,8 @@ export interface OtpVerifyResponse {
 	readonly user: User;
 	/** The organisations the user may act in; name one with `ORGANISATION_HEADER` when there is more than one. */
 	readonly organisationIds: readonly OrganisationId[];
+	/** As `SessionCookieResponse`'s, its cookie set by the same answer: to a browser's page, from a gateway that gives it. */
+	readonly key?: string;
 }
 
 export interface SessionCookieResponse {

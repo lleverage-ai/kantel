@@ -251,7 +251,7 @@ describe("a cookie alone is never a Kantel session", () => {
 		expect(await sandboxNames(token)).not.toContain("planted");
 	});
 
-	test("sign-in answers with no cookie: the session is the bearer in its body", async () => {
+	test("the cookie a sign-in answers with signs nobody in without the key in its body", async () => {
 		const post = (path: string, body: unknown) =>
 			fetch(`${server.url}${path}`, {
 				method: "POST",
@@ -264,8 +264,14 @@ describe("a cookie alone is never a Kantel session", () => {
 		for (let tries = 0; mailer.sent.length === before && tries < 100; tries++) await sleep(10);
 		const verified = await post("/auth/otp/verify", { email: ADMIN, code: mailer.lastCodeFor(ADMIN) });
 		expect(verified.status).toBe(200);
-		expect(verified.headers.get("set-cookie")).toBeNull();
-		expect(String(((await verified.json()) as { token?: string }).token)).toMatch(/^kts_/);
+		const { token = "", key = "" } = (await verified.json()) as { token?: string; key?: string };
+		expect(token).toMatch(/^kts_/);
+		const cookie = verified.headers.get("set-cookie")?.split(";")[0] ?? "";
+		expect(cookie).not.toBe("");
+		expect(cookie).not.toContain(token.slice(4));
+		expect((await call("GET", "/v1/me", { cookie })).status).toBe(401);
+		expect((await call("GET", "/v1/me", { key })).status).toBe(401);
+		expect((await call("GET", "/v1/me", { cookie, key })).status).toBe(200);
 	});
 });
 

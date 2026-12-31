@@ -19,7 +19,7 @@ import {
 } from "@kantel/contracts";
 import { logFailure } from "@kantel/contracts/failure-log";
 import { bearerToken } from "./authenticator.ts";
-import { clearSessionCookies, setSessionCookie, splitSession } from "./console-session.ts";
+import { clearSessionCookies, sessionForPage } from "./console-session.ts";
 import type { EmailOtp } from "./otp.ts";
 
 /** The routes `createOtpHandler` serves. */
@@ -46,6 +46,8 @@ function errorResponse(status: number, code: string, message: string, headers?: 
 	const body: IdentityErrorResponse = { error: { code, message } };
 	return json(status, body, headers);
 }
+
+const secondsUntil = (at: number) => (at - Date.now()) / 1000;
 
 const unauthenticated = (message: string) =>
 	errorResponse(401, "unauthenticated", message, { "www-authenticate": `Bearer realm="kantel"` });
@@ -127,7 +129,10 @@ export function createOtpHandler(options: OtpHandlerOptions): (request: Request)
 					user: session.signIn.user,
 					organisationIds: session.signIn.organisationIds,
 				};
-				return json(200, signedIn);
+				const page = await sessionForPage(request, session.token, secondsUntil(session.expiresAt));
+				return page === undefined
+					? json(200, signedIn)
+					: json(200, { ...signedIn, key: page.key }, { "set-cookie": page.setCookie });
 			}
 			const token = bearerToken(request);
 			if (token === undefined) {
@@ -147,9 +152,8 @@ export function createOtpHandler(options: OtpHandlerOptions): (request: Request)
 
 	/** The session behind `token` as a cookie and its key (`console-session.ts`), for as long as it has left. */
 	async function trade(request: Request, token: string): Promise<Response> {
-		// The page's own scheme, whatever proxies are between: a browser keeps no `Secure` cookie over plain http.
-		const origin = request.headers.get("origin");
-		if (origin === null) throw new KantelError("invalid", "Only the console's own page may ask for the cookie");
+		if (request.headers.get("origin") === null)
+			throw new KantelError("invalid", "Only the console's own page may ask for the cookie");
 		const session = await otp.findSession(token);
 		if (session === undefined) {
 			// Over, whoever ended it: its cookie is no more use to anyone, and no other session's is touched.
@@ -157,15 +161,10 @@ export function createOtpHandler(options: OtpHandlerOptions): (request: Request)
 			for (const cookie of await clearSessionCookies(token)) over.headers.append("set-cookie", cookie);
 			return over;
 		}
-		const halves = await splitSession(token);
-		if (halves === undefined) throw new KantelError("invalid", "This session can't be kept in a cookie");
-		const body: SessionCookieResponse = { key: halves.key, expiresAt: session.expiresAt };
-		return json(200, body, {
-			"set-cookie": setSessionCookie(halves.cookie, {
-				secure: origin.startsWith("https:"),
-				maxAgeSeconds: (session.expiresAt - Date.now()) / 1000,
-			}),
-		});
+		const page = await sessionForPage(request, token, secondsUntil(session.expiresAt));
+		if (page === undefined) throw new KantelError("invalid", "This session can't be kept in a cookie");
+		const body: SessionCookieResponse = { key: page.key, expiresAt: session.expiresAt };
+		return json(200, body, { "set-cookie": page.setCookie });
 	}
 }
 

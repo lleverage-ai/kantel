@@ -10,8 +10,10 @@ import {
 	OTP_VERIFY_PATH,
 	type OtpVerifyResponse,
 	SESSION_END_PATH,
+	SESSION_KEY_HEADER,
 } from "@kantel/contracts";
 import { createAuthenticator } from "@kantel/identity/authenticator";
+import { admitConsole, splitSession } from "@kantel/identity/console-session";
 import { createMemoryIdentity } from "@kantel/identity/memory";
 import {
 	createEmailOtp,
@@ -208,6 +210,32 @@ for (const backend of backends) {
 				});
 				expect(JSON.stringify(h.audit.events)).not.toContain(body.token);
 				expect(JSON.stringify(h.audit.events)).not.toContain(mail?.code);
+			} finally {
+				await h.close();
+			}
+		});
+
+		it("gives a page that signs in its session's cookie and key as well, and anyone else the token alone", async () => {
+			const h = await harness(backend);
+			try {
+				for (const origin of [undefined, "https://kantel.test", "http://localhost:58090"]) {
+					await h.start("ada@example.test");
+					const code = h.mailer.sent.at(-1)?.code ?? "";
+					const from: Record<string, string> = origin === undefined ? {} : { origin };
+					const verified = await h.handler(post(OTP_VERIFY_PATH, { email: "ada@example.test", code }, from));
+					const { token, key } = (await verified.json()) as OtpVerifyResponse;
+					const cookie = verified.headers.get("set-cookie");
+					if (origin === undefined) {
+						expect([key, cookie]).toEqual([undefined, null]);
+						continue;
+					}
+					expect(key).toBe((await splitSession(token))?.key);
+					expect(cookie).toContain("; HttpOnly");
+					expect(cookie?.includes("; Secure")).toBe(origin.startsWith("https:"));
+					const sent = { cookie: cookie?.split(";")[0] ?? "", [SESSION_KEY_HEADER]: key ?? "" };
+					const joined = admitConsole(new Request("https://kantel.test/v1/me", { headers: sent })) as Request;
+					expect(joined.headers.get("authorization")).toBe(`Bearer ${token}`);
+				}
 			} finally {
 				await h.close();
 			}
