@@ -2,7 +2,7 @@
 
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { messageOf } from "./compute-model.ts";
-import { NamedFailure, sayMissed } from "./missed-changes.tsx";
+import { beginChange, NamedFailure } from "./missed-changes.tsx";
 
 /** What a dialog shows of its change: that it's on its way, or why it couldn't be made, with the refusal's code. */
 interface Shown {
@@ -13,10 +13,13 @@ interface Shown {
 
 const NOTHING: Shown = { busy: false };
 
+const STILL = "The last one is still on its way. Try again in a moment.";
+
 /**
  * A dialog's one change: it closes once that is made, and otherwise stays with why it couldn't be. A change belongs to
  * the opening it was made from: once that has closed, however it did, its end does nothing to the dialog, opened again
- * since or not, nor to another opened in its place, and why it failed goes to the console's own notice.
+ * since or not, nor to another opened in its place, and why it failed goes to the console's own notice. Until it ends,
+ * the same change (`what`) isn't made again, from this dialog or another.
  */
 export function useDialogChange({
 	open = true,
@@ -28,7 +31,7 @@ export function useDialogChange({
 	open?: boolean;
 	/** The dialog closed: by hand, or with its change made. */
 	onClose: () => void;
-	/** The change, naming what it's about, after "Kantel couldn't": "revoke ci-runner". */
+	/** The change, naming what it's about, after "Kantel couldn't": "revoke ci-runner". One edit's is one, whatever is typed. */
 	what: string;
 	/** What is said after that when it fails without a reason. */
 	otherwise?: string;
@@ -48,19 +51,29 @@ export function useDialogChange({
 	};
 	/** Makes the change, unless one is on its way or there is none to make (`undefined`). */
 	const make = (change: () => Promise<unknown> | undefined) => {
-		const mine = current.current === undefined ? change() : undefined;
-		if (mine === undefined) return;
+		if (current.current !== undefined) return;
+		const begun = beginChange(what);
+		if (begun === undefined) return setShown({ busy: false, failure: STILL });
+		let mine: Promise<unknown> | undefined;
+		try {
+			mine = change();
+		} catch (caught) {
+			mine = Promise.reject(caught);
+		}
+		if (mine === undefined) return begun.end();
 		current.current = mine;
 		setShown({ busy: true });
 		mine.then(
 			() => {
+				begun.end();
 				if (current.current === mine) close();
 			},
 			(caught: unknown) => {
+				begun.end();
 				const failure = messageOf(caught, `Kantel couldn't ${what}. ${otherwise}`);
 				if (current.current !== mine) {
 					const named = !(caught instanceof Error) || caught instanceof NamedFailure;
-					sayMissed(named ? failure : `Kantel couldn't ${what}: ${failure}`);
+					begun.say(named ? failure : `Kantel couldn't ${what}: ${failure}`);
 					return;
 				}
 				current.current = undefined;

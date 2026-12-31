@@ -1,6 +1,6 @@
 // A dialog's change belongs to the opening it was made from. The hook runs in React itself, in dialogs that draw
 // nothing, so the page React is given needs no more than somewhere to listen for events.
-import { act, createElement, StrictMode } from "react";
+import { act, createElement, Fragment, type ReactNode, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -46,7 +46,7 @@ const kinds = {
 	"that stays mounted": () =>
 		["one", "two"].map((name) => createElement(Dialog, { key: name, name, open: opened === name, onClose: close })),
 };
-let page: () => ReturnType<(typeof kinds)[keyof typeof kinds]>;
+let page: () => ReactNode;
 
 function show(name: string | undefined) {
 	opened = name;
@@ -95,12 +95,18 @@ describe.each(Object.entries(kinds))("a dialog %s", (_kind, drawn) => {
 		await open("one");
 		await make("one", () => undefined);
 		expect(said("one").busy).toBe(false);
+		await make("one", () => {
+			throw new Error("Not a port.");
+		});
+		expect(said("one")).toEqual({ busy: false, failure: "Not a port." });
 		const again = vi.fn(async () => {});
+		const saving = underWay();
 		await act(async () => {
-			the("one").make(underWay().make);
+			the("one").make(saving.make);
 			the("one").make(again);
 		});
 		expect(again).not.toHaveBeenCalled();
+		await saving.done();
 	});
 
 	it.each([
@@ -139,19 +145,36 @@ describe.each(Object.entries(kinds))("a dialog %s", (_kind, drawn) => {
 		await act(async () => forgetMissed(text));
 	});
 
-	it("reopened while it saves, makes its next change, which closes it, not the first", async () => {
-		await open("one");
-		const [first, second] = [underWay(), underWay()];
-		await make("one", first.make);
-		await open(undefined);
-		await open("one");
-		await make("one", second.make);
-		await first.done();
-		expect(opened).toBe("one");
-		expect(said("one").busy).toBe(true);
-		await second.done();
-		expect(opened).toBeUndefined();
-	});
+	it.each(["done", "refuse"] as const)(
+		"reopened while it saves, makes no other until the first ends (%s), so the first never lands after it",
+		async (end) => {
+			await open("one");
+			const [first, second] = [underWay(), underWay()];
+			const next = vi.fn(second.make);
+			await make("one", first.make);
+			await open(undefined);
+			await open("one");
+			await make("one", next);
+			expect(next).not.toHaveBeenCalled();
+			expect(said("one").busy).toBe(false);
+			expect(said("one").failure).toContain("still on its way");
+			// Another thing's goes on as it likes.
+			const other = underWay();
+			await open("two");
+			await make("two", other.make);
+			expect(said("two").busy).toBe(true);
+			await other.done();
+
+			await open("one");
+			await first[end](new NamedFailure("Kantel is busy."));
+			await act(async () => forgetMissed("Kantel is busy."));
+			expect(opened).toBe("one");
+			await make("one", next);
+			expect(said("one").busy).toBe(true);
+			await second.done();
+			expect(opened).toBeUndefined();
+		},
+	);
 
 	it("says nothing of an earlier failure when it's opened again", async () => {
 		await open("one");
@@ -179,4 +202,31 @@ it("forgets what it said once the session it was of is over, not as it begins or
 	expect(console()).toContain("Kantel couldn't revoke ci-runner.");
 	await session("someone else's");
 	expect(console()).toBe("");
+});
+
+it("says nothing of a change that fails after the session it was made in, whoever has signed in by then", async () => {
+	for (const next of [undefined, "someone else's"]) {
+		page = () =>
+			createElement(
+				Fragment,
+				null,
+				createElement(Session, { of: who }),
+				opened !== undefined && createElement(Dialog, { key: opened, name: opened, onClose: close }),
+			);
+		let who: string | undefined = "someone's";
+		await open("one");
+		const [before, after] = [underWay(), underWay()];
+		await make("one", before.make);
+		who = next;
+		await open(undefined);
+		await before.refuse(new Error("Its host is away."));
+		expect(console()).toBe("");
+		// And in the new one, its own are.
+		await open("two");
+		await make("two", after.make);
+		await open(undefined);
+		await after.refuse(new Error("Taken."));
+		expect(console()).toContain("Kantel couldn't save two: Taken.");
+		await act(async () => forgetMissed("Kantel couldn't save two: Taken."));
+	}
 });

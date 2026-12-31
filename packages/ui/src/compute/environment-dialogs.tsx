@@ -81,7 +81,7 @@ export function DetailsDialog({
 			title={title}
 			submitLabel={submitLabel}
 			disabled={name === "" || nameError !== undefined}
-			what={`save the environment ${name}`}
+			what={`save the environment ${environment?.name ?? name}`}
 			onClose={onClose}
 			onSubmit={() =>
 				name === "" || nameError !== undefined ? undefined : onSave({ name, description: description.trim() })

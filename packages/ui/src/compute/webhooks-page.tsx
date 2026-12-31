@@ -514,7 +514,7 @@ function WebhookDialog({
 	);
 	const { busy, failure, make } = useDialogChange({
 		onClose,
-		what: `save the endpoint ${url.trim()}`,
+		what: `save the endpoint ${webhook?.url ?? url.trim()}`,
 	});
 	const badUrl = urlError(url);
 	const valid = url.trim() !== "" && badUrl === undefined && events.length > 0;

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLoad } from "../primitives/load.ts";
 import type { ComputeAccount, ComputeSource, ComputeViewer } from "./compute-model.ts";
 import { LIST_PARAMS, type Navigate, pathAfterAccountSwitch } from "./compute-paths.ts";
+import { sayMissed } from "./missed-changes.tsx";
 import type { OpenAccount } from "./other-account.tsx";
 import { useChunk } from "./shown-page.ts";
 
@@ -127,10 +128,17 @@ export function useAccountDialog(joinCode: string | undefined) {
 	useEffect(() => {
 		if (joinCode !== undefined) setDialog("join");
 	}, [joinCode]);
+	const chunk = useChunk(dialog === undefined ? undefined : "account-dialogs");
+	// Not to be had: said, and let go of, so asking for it again tries again.
+	useEffect(() => {
+		if (chunk.error === undefined) return;
+		sayMissed("Kantel couldn't open that. Check your connection and try again.");
+		setDialog(undefined);
+	}, [chunk.error]);
 	return {
 		dialog,
 		/** What draws them, once one is asked for. */
-		dialogs: useChunk(dialog === undefined ? undefined : "account-dialogs").mod,
+		dialogs: chunk.mod,
 		onCreate: () => setDialog("create"),
 		onJoin: () => setDialog("join"),
 		close: () => setDialog(undefined),

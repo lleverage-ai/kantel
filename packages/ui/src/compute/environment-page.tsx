@@ -92,7 +92,8 @@ export function EnvironmentPage({
 		say(done);
 	};
 	const applyRepos = async (repos: readonly EnvironmentRepo[], done: string): Promise<void> => {
-		if (env === undefined || savingRepos) return;
+		if (env === undefined) return;
+		if (savingRepos) throw new Error("The repositories are still being saved. Try again in a moment.");
 		setSavingRepos(true);
 		try {
 			await apply(source.setRepos(env.id, repos), done);
