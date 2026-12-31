@@ -33,13 +33,18 @@ const REPORTING_WITHIN_MS = 15_000;
 type NumberedUsage = ReportedUsage & { readonly seq: number; readonly run: string };
 
 /**
- * A numbered tick on its way in. `shared`: another replica passed it on. `exported`: whether this replica exports it,
- * once its claim (`claimUsage`) is settled; kept while it is held, so trying it again doesn't claim it again.
+ * Where a tick came from. `shared`: another replica passed it on; `checked`: with only its host's own sandboxes, as that
+ * replica looked them up to take it, so they aren't here.
  */
+interface TickFrom {
+	readonly shared?: boolean;
+	readonly checked?: boolean;
+}
+
+/** A numbered tick on its way in. */
 interface HeldUsage {
 	readonly report: NumberedUsage;
-	readonly shared: boolean;
-	exported?: boolean;
+	readonly from: TickFrom;
 }
 
 export interface UsageTicksOptions {
@@ -54,8 +59,8 @@ export interface UsageTicksOptions {
 }
 
 export interface UsageTicks {
-	/** Takes a host's usage tick (`ComputeService.recordUsage`). */
-	recordUsage(hostId: string, report: ReportedUsage, how?: { readonly shared?: boolean }): Promise<void>;
+	/** Takes a host's usage tick (`ComputeService.recordUsage`): answers whose of it, or undefined for one taken already. */
+	recordUsage(hostId: string, report: ReportedUsage, from?: TickFrom): Promise<ReadonlySet<string> | undefined>;
 	/** Takes the backend's own ticks since the last call (the stub's). */
 	catchUpUsage(): Promise<boolean>;
 	/** Tries every host's held ticks again (before an export). */
@@ -129,7 +134,8 @@ export function createUsageTicks(options: UsageTicksOptions): UsageTicks {
 	 * stub's past ticks, whose later ones would find their 5 minutes already closed). `shared`: it came from the replica
 	 * holding the host, which exports it, so this one doesn't (`UsagePoint.shared`). `exports`, instead: asked whether this
 	 * replica exports it (`claimUsage`), once nothing else can stop the tick going in. It throws only before any reading
-	 * is in (the lookup of the host's sandboxes, or `exports`), so a tick that failed can be taken again whole.
+	 * is in (the lookup of the host's sandboxes, or `exports`), so a tick that failed can be taken again whole. Answers
+	 * which sandboxes' readings were the host's to send.
 	 */
 	async function ingest(
 		hostId: string,
@@ -139,7 +145,7 @@ export function createUsageTicks(options: UsageTicksOptions): UsageTicks {
 			readonly settle?: boolean;
 			readonly shared?: boolean;
 		} = {},
-	): Promise<void> {
+	): Promise<ReadonlySet<string>> {
 		const meta = { intervalMs: report.intervalMs };
 		// The host's own time, unless its clock runs ahead: a reading stamped in the future would hold back every one after
 		// it (a series takes only newer points).
@@ -151,7 +157,8 @@ export function createUsageTicks(options: UsageTicksOptions): UsageTicks {
 		// Read before any reading goes in, so a tick it fails for has none in.
 		const records =
 			report.sandboxes.length === 0 || how.known !== undefined ? undefined : await sandboxRecordsOn(hostId);
-		const held = report.sandboxes.length === 0 ? new Set<string>() : (how.known ?? new Set(records?.keys()));
+		const held: ReadonlySet<string> =
+			report.sandboxes.length === 0 ? new Set() : (how.known ?? new Set(records?.keys()));
 		const shared = how.shared === true;
 		// Numbered ticks from this host carry claim metadata for export-time deduplication (`sampleUsage`), avoiding a
 		// `usageClaims` write on every 5 s tick while staying exact across two gateways, crashes and rolling upgrades.
@@ -231,6 +238,7 @@ export function createUsageTicks(options: UsageTicksOptions): UsageTicks {
 			settledAt = now();
 			keepGoing(settleUsage(), "usage.settle");
 		}
+		return held;
 	}
 
 	/** A reading's guest memory figures, those it has, for its series. */
@@ -265,14 +273,21 @@ export function createUsageTicks(options: UsageTicksOptions): UsageTicks {
 		takenSeq.set(hostId, runs);
 	};
 
+	/** How a tick is taken by where it came from: one checked by the replica that passed it on is all its host's. */
+	const howTaken = ({ sandboxes }: ReportedUsage, { shared = false, checked = false }: TickFrom) => ({
+		shared,
+		...(shared && checked ? { known: new Set(sandboxes.map((sandbox) => sandbox.id)) } : {}),
+	});
+
 	/**
 	 * Takes a numbered tick unless it is taken already: exported here only if this process claims it (`claimUsage`),
 	 * which it does once nothing else can stop the tick going in, so a claim made is a tick in.
 	 */
-	async function takeNumbered(hostId: string, entry: HeldUsage): Promise<void> {
-		if (takenAlready(hostId, entry.report)) return;
-		await ingest(hostId, entry.report, { shared: entry.shared });
+	async function takeNumbered(hostId: string, entry: HeldUsage): Promise<ReadonlySet<string> | undefined> {
+		if (takenAlready(hostId, entry.report)) return undefined;
+		const own = await ingest(hostId, entry.report, howTaken(entry.report, entry.from));
 		noteTaken(hostId, entry.report);
+		return own;
 	}
 
 	/** Takes the host's held ticks, oldest first; one that fails again stays, with every one after it. */
@@ -303,16 +318,19 @@ export function createUsageTicks(options: UsageTicksOptions): UsageTicks {
 	 * what makes the hub's cumulative `usage.ack` true, and no later point gets into a series ahead of a held one (which
 	 * the series would then refuse as older). The held ones are tried again before each tick and each export.
 	 */
-	function ingestInTurn(hostId: string, report: ReportedUsage, shared: boolean): Promise<void> {
+	function ingestInTurn(
+		hostId: string,
+		report: ReportedUsage,
+		from: TickFrom,
+	): Promise<ReadonlySet<string> | undefined> {
 		return inTurn(hostId, async () => {
 			if (report.seq === undefined || report.run === undefined) {
-				await ingest(hostId, report, { shared });
-				return;
+				return ingest(hostId, report, howTaken(report, from));
 			}
-			const entry: HeldUsage = { report: { ...report, seq: report.seq, run: report.run }, shared };
+			const entry: HeldUsage = { report: { ...report, seq: report.seq, run: report.run }, from };
 			try {
 				await takeHeld(hostId);
-				await takeNumbered(hostId, entry);
+				return await takeNumbered(hostId, entry);
 			} catch (error) {
 				hold(hostId, entry);
 				throw error;
@@ -328,10 +346,13 @@ export function createUsageTicks(options: UsageTicksOptions): UsageTicks {
 	}
 
 	/** Runs `work` after the host's tick before it, and before its next. */
-	function inTurn(hostId: string, work: () => Promise<void>): Promise<void> {
+	function inTurn<T>(hostId: string, work: () => Promise<T>): Promise<T> {
 		const before = ingesting.get(hostId) ?? Promise.resolve();
 		const turn = before.then(work);
-		const settled = turn.catch(() => undefined);
+		const settled = turn.then(
+			() => undefined,
+			() => undefined,
+		);
 		ingesting.set(hostId, settled);
 		void settled.then(() => {
 			if (ingesting.get(hostId) === settled) ingesting.delete(hostId);
@@ -411,8 +432,8 @@ export function createUsageTicks(options: UsageTicksOptions): UsageTicks {
 		settleUsage,
 		hostReports,
 
-		recordUsage(hostId, report, how) {
-			return ingestInTurn(hostId, report, how?.shared === true);
+		recordUsage(hostId, report, from = {}) {
+			return ingestInTurn(hostId, report, from);
 		},
 	};
 }

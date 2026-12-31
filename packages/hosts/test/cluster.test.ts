@@ -46,8 +46,11 @@ function cluster(options: { now?: () => number; store?: ClusterStore } = {}) {
 	const forwarded: string[] = [];
 	/** Usage ticks passed on: the peer, and the tick's `seq`. */
 	const sharedUsage: string[] = [];
+	/** Those ticks. */
+	const passedOn: unknown[] = [];
 	const transport: PeerTransport = {
 		usage: async (to, _hostId, usage) => {
+			passedOn.push(usage);
 			sharedUsage.push(`${to.id} ${(usage as { seq?: number }).seq}`);
 		},
 		call: (to, hostId, method, params, callOptions) => {
@@ -94,7 +97,7 @@ function cluster(options: { now?: () => number; store?: ClusterStore } = {}) {
 		const token = await service.createJoinToken({ name: "box" });
 		return (await service.register({ token: token.token, facts: facts() })).hostId;
 	};
-	return { hosts, store, replica, join, forwarded, sharedUsage };
+	return { hosts, store, replica, join, forwarded, sharedUsage, passedOn };
 }
 
 describe("gateway replicas", () => {
@@ -589,17 +592,25 @@ describe("gateway replicas", () => {
 		await migrateRelay(database.driver);
 		const store = createSqlClusterStore(database.driver);
 		await store.putReplica({ id: "rep_a", url: "http://a", publicKey: "k", startedAt: 1, heartbeatAt: 100 });
-		await store.putReplica({ id: "rep_b", url: "http://b", publicKey: "k", startedAt: 1, heartbeatAt: 50 });
+		const b = { id: "rep_b", url: "http://b", publicKey: "k", startedAt: 1, heartbeatAt: 50 };
+		await store.putReplica(b);
 		expect(await store.claimHost("host_1", "rep_a", 10)).toBe(1);
 		expect(await store.claimHost("host_1", "rep_b", 11)).toBe(2);
 		await store.releaseHost("host_1", "rep_a", 1);
-		expect(await store.getOwner("host_1")).toMatchObject({ replicaId: "rep_b", epoch: 2 });
+		expect(await store.getOwner("host_1")).toMatchObject({ replicaId: "rep_b", epoch: 2, replica: b });
 		expect(await store.claimHost("host_2", "rep_a", 12)).toBe(1);
-		expect((await store.liveReplicas(60)).map((replica) => replica.id)).toEqual(["rep_a"]);
+		// A heartbeat answers with everyone, itself as it now is, and every host held.
+		const a = { id: "rep_a", url: "http://a", publicKey: "k", startedAt: 1, heartbeatAt: 101 };
+		const { replicas, owners } = await store.putReplica(a);
+		expect(replicas).toEqual([a, b]);
+		expect(owners.map(({ hostId, replicaId, epoch }) => [hostId, replicaId, epoch]).sort()).toEqual([
+			["host_1", "rep_b", 2],
+			["host_2", "rep_a", 1],
+		]);
 		await store.sweepReplicas(60);
 		expect(await store.getOwner("host_1")).toBeUndefined();
 		// Nobody holds it, and its next claim is still above every one it has had.
-		expect((await store.owners()).map((owner) => owner.hostId)).toEqual(["host_2"]);
+		expect((await store.putReplica(a)).owners.map((owner) => owner.hostId)).toEqual(["host_2"]);
 		expect(await store.lastEpoch("host_1")).toBe(2);
 		expect(await store.claimHost("host_1", "rep_a", 70)).toBe(3);
 		await store.releaseHost("host_1", "rep_a", 3);
@@ -608,7 +619,7 @@ describe("gateway replicas", () => {
 		expect(await store.lastEpoch("host_none")).toBeUndefined();
 		expect(await store.getOwner("host_2")).toMatchObject({ replicaId: "rep_a" });
 		await store.removeReplica("rep_a");
-		expect(await store.owners()).toEqual([]);
+		expect((await store.putReplica(b)).owners).toEqual([]);
 	});
 });
 
@@ -748,8 +759,8 @@ describe("usage ticks from a host held here", () => {
 			secrets: async () => undefined,
 			recordEgress: async () => undefined,
 			recordUsage: (_, usage) =>
-				new Promise<void>((resolve, reject) => {
-					pending.set(usage.seq ?? 0, { resolve, reject });
+				new Promise<undefined>((resolve, reject) => {
+					pending.set(usage.seq ?? 0, { resolve: () => resolve(undefined), reject });
 				}),
 		});
 		await a.node.tick();
@@ -773,6 +784,47 @@ describe("usage ticks from a host held here", () => {
 		pending.get(2)?.reject(new Error("store down"));
 		pending.get(3)?.resolve();
 		await vi.waitFor(() => expect(sharedUsage).toEqual(["rep_b 1", "rep_b 3"]));
+	});
+
+	it("are passed on with only the host's own sandboxes, once those are known, whatever the host says of them", async () => {
+		const { replica, join, passedOn } = cluster();
+		const [a, b] = [await replica("rep_a"), await replica("rep_b")];
+		const hostId = await join(a.service);
+		let own: ReadonlySet<string> | undefined;
+		const taken: unknown[] = [];
+		for (const { service } of [a, b]) {
+			service.useCompute({
+				secrets: async () => undefined,
+				recordEgress: async () => undefined,
+				recordUsage: async (_, usage, from) => {
+					if (from !== undefined) taken.push([usage.sandboxes.map(({ id }) => id), from]);
+					return own;
+				},
+			});
+		}
+		await a.node.tick();
+		const host = new FakeHost(a.service, hostId, ["usage"]);
+		host.connect();
+		await vi.waitFor(() => expect(host.welcomed()).toBe(true));
+		const sandbox = { kind: "microvm", cpu: 0.5, memUsedBytes: 5, memLimitBytes: 6 };
+		const usage = {
+			at: 1_793_793_600_000,
+			intervalMs: 5000,
+			host: { cpu: 0.1, memUsedBytes: 1, memTotalBytes: 2, diskUsedBytes: 3, diskTotalBytes: 4 },
+			sandboxes: ["sbx-own", "sbx-other"].map((id) => ({ id, ...sandbox })),
+			checked: true,
+		};
+		// Had already, so whose they are wasn't looked up: the other looks, as it does for a replica from before `checked`.
+		host.send({ type: "usage", usage });
+		await vi.waitFor(() => expect(passedOn).toHaveLength(1));
+		own = new Set(["sbx-own"]);
+		host.send({ type: "usage", usage });
+		await vi.waitFor(() => expect(passedOn).toHaveLength(2));
+		for (const each of passedOn) await b.service.recordSharedUsage(hostId, each);
+		expect(taken).toEqual([
+			[["sbx-own", "sbx-other"], { shared: true }],
+			[["sbx-own"], { shared: true, checked: true }],
+		]);
 	});
 });
 
@@ -815,119 +867,185 @@ describe("requests between replicas", () => {
 		now += 11_000;
 		expect(await fresh()).toBe(false);
 	});
-});
 
-describe("idle single-replica cluster statement budget", () => {
-	it("slows ticks and sweeps while alone, yet notices a second replica and moved host immediately", async () => {
-		const database = await nodeSqliteDatabase.open();
-		opened.push({ close: () => void database.close() });
-		await migrateRelay(database.driver);
-
-		let statements = 0;
-		const counting: SqlDriver = {
-			dialect: database.driver.dialect,
-			async query<Row extends SqlRow = SqlRow>(sql: string, params?: readonly SqlValue[]): Promise<Row[]> {
-				statements += 1;
-				return database.driver.query<Row>(sql, params);
-			},
-			async batch(stmts) {
-				statements += stmts.length;
-				return database.driver.batch(stmts);
-			},
+	it("have their signer's key imported once, and go by its record as it is for each", async () => {
+		const now = 5_000_000;
+		const store = createMemoryClusterStore();
+		const [first, second] = [await createReplicaKey(), await createReplicaKey()];
+		const as = (key: typeof first) =>
+			store.putReplica({ id: "rep_a", url: "http://a", publicKey: key.publicKey, startedAt: now, heartbeatAt: now });
+		const verify = createPeerVerifier({ replicaId: "rep_b", store, staleMs: 10_000, now: () => now });
+		const request = async (signer: typeof first, hostId?: string) => {
+			const signed = await signPeerRequest(signer, { from: "rep_a", to: "rep_b" }, "usage", "{}", now);
+			const { nonce, signature } = signed;
+			const of = hostId === undefined ? {} : { hostId };
+			return verify({ replicaId: "rep_a", operation: "usage", at: now, nonce, body: "{}", signature, ...of });
 		};
-		const store = createSqlClusterStore(counting);
-		const keyA = await createReplicaKey();
-		const keyB = await createReplicaKey();
-
-		vi.useFakeTimers();
+		const imports = vi.spyOn(crypto.subtle, "importKey");
 		try {
-			const replicas = new Map<string, HostCluster>();
-			const transport: PeerTransport = {
-				call: async () => undefined,
-				openPort: async () => {
-					throw new Error("no");
-				},
-				rewelcome: async () => undefined,
-				disconnect: async () => undefined,
-				wake: async (peer) => {
-					await replicas.get(peer.id)?.tick();
-				},
-			};
-			const hosts = createMemoryHostStore();
-			const a = createHostCluster({
-				store,
-				transport,
-				replicaId: "rep_a",
-				url: "http://a.internal:8080",
-				key: keyA,
-				now: () => Date.now(),
-				log: () => undefined,
-			});
-			replicas.set("rep_a", a);
-			const serviceA = createHostsService({
-				store: hosts,
-				publicUrl: "https://kantel.example.com",
-				clock: { now: () => Date.now() },
-				cluster: a,
-				log: () => undefined,
-			});
-			opened.push(serviceA);
-			await a.start();
-			opened.push({ close: () => void a.stop().catch(() => undefined) });
+			await as(first);
+			for (let sent = 0; sent < 3; sent += 1) expect(await request(first)).toBe(true);
+			expect(imports).toHaveBeenCalledTimes(1);
+			// Another key on its record: the one it replaced is refused at once.
+			await as(second);
+			expect(await request(first)).toBe(false);
+			expect(await request(second)).toBe(true);
+			expect(imports).toHaveBeenCalledTimes(2);
 
-			// Warm up past `staleMs` so steady-state sweeping behaviour is measured.
-			await vi.advanceTimersByTimeAsync(15_000);
-			statements = 0;
-			await vi.advanceTimersByTimeAsync(60_000);
-			const idleStatementsPerMinute = statements;
-			expect(idleStatementsPerMinute, `idle solo statements/min: ${idleStatementsPerMinute}`).toBe(28);
+			// Speaking for a host: only one it holds.
+			const epoch = await store.claimHost("host_1", "rep_a", now);
+			// Who signed it comes with who holds the host, in one read.
+			const [holders, signers] = [vi.spyOn(store, "getOwner"), vi.spyOn(store, "getReplica")];
+			expect(await request(second, "host_1")).toBe(true);
+			expect([holders.mock.calls.length, signers.mock.calls.length]).toEqual([1, 0]);
+			expect(await request(first, "host_1")).toBe(false);
+			await store.releaseHost("host_1", "rep_a", epoch);
+			expect(await request(second, "host_1")).toBe("elsewhere");
+			await store.claimHost("host_1", "rep_c", now);
+			expect(await request(second, "host_1")).toBe("elsewhere");
 
-			// A second replica starts right after a tick: A notices it within 2 s (actually immediately via wake) and switches to 2 s ticks.
-			const b = createHostCluster({
-				store,
-				transport,
-				replicaId: "rep_b",
-				url: "http://b.internal:8080",
-				key: keyB,
-				now: () => Date.now(),
-				log: () => undefined,
-			});
-			replicas.set("rep_b", b);
-			const serviceB = createHostsService({
-				store: hosts,
-				publicUrl: "https://kantel.example.com",
-				clock: { now: () => Date.now() },
-				cluster: b,
-				log: () => undefined,
-			});
-			opened.push(serviceB);
-			await b.start();
-			opened.push({ close: () => void b.stop().catch(() => undefined) });
-			await vi.advanceTimersByTimeAsync(100);
-			expect(a.hasPeers()).toBe(true);
-			expect(b.hasPeers()).toBe(true);
-
-			// A host connected to A reconnects to B: A closes its stale socket within 2 s.
-			const token = await serviceA.createJoinToken({ name: "box" });
-			const { hostId } = await serviceA.register({ token: token.token, facts: facts() });
-			const onA = new FakeHost(serviceA, hostId);
-			onA.connect();
-			await vi.advanceTimersByTimeAsync(100);
-			const onB = new FakeHost(serviceB, hostId);
-			onB.connect();
-			await vi.advanceTimersByTimeAsync(2_000);
-			expect(onA.closedWith?.code).toBe(4008);
-
-			// Once B stops cleanly and the host disconnects, A returns to the quiet solo cadence.
-			onB.connection.closed(1000, "done");
-			await b.stop();
-			await vi.advanceTimersByTimeAsync(2_500);
-			expect(a.hasPeers()).toBe(false);
-			statements = 0;
-			await vi.advanceTimersByTimeAsync(60_000);
-			expect(statements, `solo statements/min after peer stops: ${statements}`).toBe(28);
+			// Stopped: its next request is refused.
+			await store.removeReplica("rep_a");
+			expect(await request(second)).toBe(false);
+			expect(await request(second, "host_1")).toBe(false);
 		} finally {
-			vi.useRealTimers();
+			imports.mockRestore();
 		}
 	});
+});
+
+describe("idle cluster statement budget", () => {
+	// Each refresh is the heartbeat and all it reads: one statement in Postgres, two in SQLite. It was two or three, and
+	// two more every 30 s to sweep: 28 a minute alone, and 94 each of several.
+	it.each([
+		{ kind: nodeSqliteDatabase, each: 2 },
+		{ kind: pgliteDatabase, each: 1 },
+	])(
+		"slows ticks while alone, yet notices a second replica and moved host immediately ($kind.name)",
+		{
+			timeout: pgliteDatabase.testTimeoutMs,
+		},
+		async ({ kind, each }) => {
+			const database = await kind.open();
+			opened.push({ close: () => void database.close() });
+			await migrateRelay(database.driver);
+
+			let statements = 0;
+			const counting: SqlDriver = {
+				dialect: database.driver.dialect,
+				async query<Row extends SqlRow = SqlRow>(sql: string, params?: readonly SqlValue[]): Promise<Row[]> {
+					statements += 1;
+					return database.driver.query<Row>(sql, params);
+				},
+				async batch(stmts) {
+					statements += stmts.length;
+					return database.driver.batch(stmts);
+				},
+			};
+			const store = createSqlClusterStore(counting);
+			const keyA = await createReplicaKey();
+			const keyB = await createReplicaKey();
+
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+			/** Moves the clock on a step at a time, the database answering after each. */
+			const pass = async (ms: number) => {
+				for (let gone = 0; gone < ms; gone += 100) {
+					await vi.advanceTimersByTimeAsync(100);
+					for (let turn = 0; turn < 4; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+				}
+			};
+			try {
+				const replicas = new Map<string, HostCluster>();
+				const transport: PeerTransport = {
+					call: async () => undefined,
+					openPort: async () => {
+						throw new Error("no");
+					},
+					rewelcome: async () => undefined,
+					disconnect: async () => undefined,
+					wake: async (peer) => {
+						await replicas.get(peer.id)?.tick();
+					},
+				};
+				const hosts = createMemoryHostStore();
+				const a = createHostCluster({
+					store,
+					transport,
+					replicaId: "rep_a",
+					url: "http://a.internal:8080",
+					key: keyA,
+					now: () => Date.now(),
+					log: () => undefined,
+				});
+				replicas.set("rep_a", a);
+				const serviceA = createHostsService({
+					store: hosts,
+					publicUrl: "https://kantel.example.com",
+					clock: { now: () => Date.now() },
+					cluster: a,
+					log: () => undefined,
+				});
+				opened.push(serviceA);
+				await a.start();
+				opened.push({ close: () => void a.stop().catch(() => undefined) });
+
+				// Warm up past `staleMs` so steady-state sweeping behaviour is measured.
+				await pass(15_000);
+				statements = 0;
+				await pass(60_000);
+				const idleStatementsPerMinute = statements;
+				expect(idleStatementsPerMinute, `idle solo statements/min: ${idleStatementsPerMinute}`).toBe(12 * each);
+
+				// A second replica starts right after a tick: A notices it within 2 s (actually immediately via wake) and switches to 2 s ticks.
+				const b = createHostCluster({
+					store,
+					transport,
+					replicaId: "rep_b",
+					url: "http://b.internal:8080",
+					key: keyB,
+					now: () => Date.now(),
+					log: () => undefined,
+				});
+				replicas.set("rep_b", b);
+				const serviceB = createHostsService({
+					store: hosts,
+					publicUrl: "https://kantel.example.com",
+					clock: { now: () => Date.now() },
+					cluster: b,
+					log: () => undefined,
+				});
+				opened.push(serviceB);
+				await b.start();
+				opened.push({ close: () => void b.stop().catch(() => undefined) });
+				await pass(100);
+				expect(a.hasPeers()).toBe(true);
+				expect(b.hasPeers()).toBe(true);
+				statements = 0;
+				await pass(60_000);
+				expect(statements, `idle statements/min of two: ${statements}`).toBe(2 * 30 * each);
+
+				// A host connected to A reconnects to B: A closes its stale socket within 2 s.
+				const token = await serviceA.createJoinToken({ name: "box" });
+				const { hostId } = await serviceA.register({ token: token.token, facts: facts() });
+				const onA = new FakeHost(serviceA, hostId);
+				onA.connect();
+				await pass(100);
+				const onB = new FakeHost(serviceB, hostId);
+				onB.connect();
+				await pass(2_000);
+				expect(onA.closedWith?.code).toBe(4008);
+
+				// Once B stops cleanly and the host disconnects, A returns to the quiet solo cadence.
+				onB.connection.closed(1000, "done");
+				await b.stop();
+				await pass(2_500);
+				expect(a.hasPeers()).toBe(false);
+				statements = 0;
+				await pass(60_000);
+				expect(statements, `solo statements/min after peer stops: ${statements}`).toBe(12 * each);
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+	);
 });

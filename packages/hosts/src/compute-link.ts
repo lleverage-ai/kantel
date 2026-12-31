@@ -164,13 +164,14 @@ export interface HostComputeLink {
 	activity?(sandboxId: string): void;
 	/**
 	 * Keeps a host's usage tick, checked (`parseHostUsage`). `shared`: it came from the replica holding the host's
-	 * connection, not from the host (`recordSharedUsage`). Absent: ticks are dropped.
+	 * connection, not from the host (`recordSharedUsage`); `checked`: which took only the host's own sandboxes from it.
+	 * Answers those it took, by ID; none where it had the tick already. Absent: ticks are dropped.
 	 */
 	recordUsage?(
 		hostId: string,
 		usage: HostUsageReport & { readonly sandboxes: readonly HostSandboxUsage[] },
-		options?: { readonly shared?: boolean },
-	): Promise<void>;
+		options?: { readonly shared?: boolean; readonly checked?: boolean },
+	): Promise<ReadonlySet<string> | undefined>;
 	/**
 	 * The host images Kantel wants hosts on, for their welcome (image patching, experimental): from the base image index's
 	 * `host` entry, its `stable` version. Absent (the feature off), or undefined (no such version), the welcome has none
