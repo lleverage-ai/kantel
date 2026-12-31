@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -128,8 +129,10 @@ type Context struct {
 	Program *Program
 	Command *Command
 	// JSON is --json: answers as JSON on stdout, a failure as JSON on stderr.
-	JSON   bool
-	Args   []string
+	JSON bool
+	Args []string
+	// Typed is Args as they were typed, before Prepare.
+	Typed  []string
 	Rest   []string
 	Parsed *Parsed
 	// Style colours stdout's text, ErrStyle stderr's, each only at a terminal.
@@ -505,7 +508,7 @@ func (p *Program) execute(c *Context, cmd *Command, argv []string) (int, error) 
 		}
 		return 0, Usage(fmt.Sprintf(`%s takes no "%s"`, cmd.Name, args[len(cmd.Args)]))
 	}
-	c.Args = args
+	c.Args, c.Typed = args, slices.Clone(args)
 	if p.Before != nil {
 		p.Before(c)
 	}
