@@ -157,13 +157,17 @@ function LostNotice({
 	newFrom: ((snapshotId: string) => void) | undefined;
 }) {
 	const { id, accountId, hostId } = sandbox;
-	const { state } = useLoad(() => snapshots.survivor({ id, accountId, hostId }), [snapshots, id, accountId, hostId]);
+	const { state, reload } = useLoad(
+		() => snapshots.survivor({ id, accountId, hostId }),
+		[snapshots, id, accountId, hostId],
+	);
 	const left = state.status === "ready" ? state.value : undefined;
 	const from = left === undefined || newFrom === undefined ? undefined : () => newFrom(left.id);
+	const failed = state.status === "error";
 	return (
 		<Notice
 			level="error"
-			{...(newLike === undefined && from === undefined
+			{...(newLike === undefined && from === undefined && !failed
 				? {}
 				: {
 						action: (
@@ -173,6 +177,11 @@ function LostNotice({
 										New from snapshot
 									</Button>
 								)}
+								{failed ? (
+									<Button size="xs" onClick={reload}>
+										Check again
+									</Button>
+								) : null}
 								{newLike === undefined ? null : (
 									<Button size="xs" onClick={newLike}>
 										New like this
@@ -184,6 +193,7 @@ function LostNotice({
 		>
 			{sandbox.error ?? "Its host was lost."} Its files went with it.
 			{left === undefined ? null : ` ${left.name}, saved from it ${agoText(left.createdAt, now)}, is on another host.`}
+			{failed ? " Its saved snapshots couldn't be checked." : null}
 		</Notice>
 	);
 }

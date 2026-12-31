@@ -57,7 +57,7 @@ export interface SnapshotsOptions {
 	readonly limits: ComputeLimits;
 	readonly work: Pick<GatewayWork, "settledOn">;
 	readonly records: Pick<SandboxRecords, "mustGetSandbox" | "patchSandbox">;
-	readonly access: Pick<SandboxAccess, "canSee" | "requireRunning" | "sandboxFor" | "settledFor">;
+	readonly access: Pick<SandboxAccess, "canSee" | "canSeeEach" | "requireRunning" | "sandboxFor" | "settledFor">;
 	readonly hosts: Pick<
 		HostRegistry,
 		"hostBack" | "hostFor" | "livePool" | "mayKnowHost" | "poolName" | "requireHostReachable"
@@ -93,7 +93,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 	const { store, backend, now, limits, diskHolders, once, emit, fileEntry, baseView } = options;
 	const { settledOn } = options.work;
 	const { mustGetSandbox, patchSandbox } = options.records;
-	const { canSee, requireRunning, sandboxFor, settledFor } = options.access;
+	const { canSee, canSeeEach, requireRunning, sandboxFor, settledFor } = options.access;
 	const { hostBack, hostFor, livePool, mayKnowHost, poolName, requireHostReachable } = options.hosts;
 	const {
 		adopt,
@@ -373,13 +373,11 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 			const resolveVisibility = async (sandboxIds: readonly string[]): Promise<void> => {
 				const unseen = unique(sandboxIds.filter((id) => !seen.has(id)));
 				if (unseen.length === 0) return;
-				const byId = new Map((await store.sandboxesRead(unseen)).map((sandbox) => [sandbox.id, sandbox]));
-				await Promise.all(
-					unseen.map(async (id) => {
-						const sandbox = byId.get(id);
-						seen.set(id, sandbox === undefined || (await canSee(principal, sandbox, role)));
-					}),
-				);
+				const read = await store.sandboxesRead(unseen);
+				const visible = await canSeeEach(principal, read, role);
+				// One that isn't there hides nothing.
+				for (const id of unseen) seen.set(id, true);
+				for (const [at, { id }] of read.entries()) seen.set(id, visible[at] === true);
 			};
 			const matchesQuery = (snapshot: StoredSnapshot) =>
 				snapshot.accountId === account.id &&

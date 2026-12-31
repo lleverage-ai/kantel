@@ -49,7 +49,7 @@ export interface Collection<T extends { readonly id: string }> {
 	 * `without` names large fields the caller has no use for, which SQLite leaves out as it reads. Other stores answer them
 	 * all the same: Postgres would have to parse each record to do it, and its JSON can't hold every string one may.
 	 */
-	listNewest(
+	listNewest<K extends keyof T & string = never>(
 		where: Partial<T> | undefined,
 		options: {
 			readonly limit: number;
@@ -59,10 +59,13 @@ export interface Collection<T extends { readonly id: string }> {
 			/** Only records whose `labels` have each of these, applied as `filter` is. */
 			readonly labels?: Labels;
 			readonly since?: { readonly field: keyof T & string; readonly at: number };
-			readonly without?: readonly (keyof T & string)[];
+			readonly without?: readonly K[];
 		},
-	): Promise<{ readonly items: T[]; readonly nextBeforeSeq?: number }>;
+	): Promise<{ readonly items: Without<T, K>[]; readonly nextBeforeSeq?: number }>;
 }
+
+/** A record without the fields a list was asked to leave out, whether or not its store did. */
+export type Without<T, K extends keyof T> = [K] extends [never] ? T : Omit<T, K>;
 
 /**
  * Writes what `make` makes of the record with this ID as it is when it is written, or of none when there is none: so what
