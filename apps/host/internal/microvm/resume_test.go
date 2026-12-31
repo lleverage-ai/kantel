@@ -178,6 +178,36 @@ func TestAStartThatCantBeRecordedEndsItsMachine(t *testing.T) {
 	})
 }
 
+// A start or resume of a running machine whose guest doesn't answer changes nothing by itself. Asked to reset it, the host
+// boots it again, on a link made for the egress that boot was given.
+func TestOnlyAResetBootsARunningMachineAgain(t *testing.T) {
+	m, netm := standInHost(t, "", "")
+	s := pausedSandbox(t, m)
+	if _, err := m.Resume(context.Background(), proto.ResumeParams{SandboxID: "sbx_1"}, false); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	machine := s.machine
+	s.unresponsive = "a test"
+	s.mu.Unlock()
+	none := &proto.Egress{Mode: network.EgressNone}
+	netm.Commands = nil
+	for _, coldBoot := range []bool{false, true} {
+		if _, err := m.Resume(context.Background(), proto.ResumeParams{SandboxID: "sbx_1", Egress: none}, coldBoot); !errors.Is(err, ErrNotAnswering) {
+			t.Fatalf("answered %v", err)
+		}
+	}
+	if s.machine != machine || s.meta.Egress != nil || len(netm.Commands) != 0 {
+		t.Fatalf("changed it: %+v, %q", s.meta, netm.Commands)
+	}
+	if _, err := m.Resume(context.Background(), proto.ResumeParams{SandboxID: "sbx_1", Egress: none, Reset: true}, false); err != nil {
+		t.Fatal(err)
+	}
+	if s.machine == machine || s.link == nil || s.link.Egress != network.EgressNone {
+		t.Fatalf("booted again on %+v", s.link)
+	}
+}
+
 // What runs is watched: a machine that exits right after its start has its sandbox stopped.
 func TestAStartedMachineIsWatched(t *testing.T) {
 	m, _ := standInHost(t, "", "")

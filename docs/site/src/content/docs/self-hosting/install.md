@@ -302,6 +302,12 @@ It downloads the latest source, keeps `deploy/compose/.env`, and rebuilds and re
 
 An install from before the compute console opens on it at `/` after the upgrade. A `KANTEL_COMPUTE=experimental` line left in `.env` does nothing now and can go (`kantel-admin config unset KANTEL_COMPUTE`), and old `/compute/...` links still work.
 
+### With several gateways
+
+You can upgrade gateways one at a time. While old and new ones run together, a host works with whichever holds its connection.
+
+One thing can fail for a while: traffic to an account's [upstream proxy](/sandboxes/egress-proxy/#send-traffic-through-your-own-proxy). A newer gateway lets hosts fetch the upstream's headers from it when they need them, and a gateway from before that can't answer. So if a host restarts while it is connected to an older gateway, sandboxes that a newer one started or updated get `503` for traffic bound for the upstream. The host never sends that traffic without its headers. It works again once the host is connected to a newer gateway. If you go back to the older version for good, save the account's proxy settings again, which sends its running sandboxes the headers. A sandbox that is stopped and started gets them too.
+
 ### From a version with sessions
 
 Versions before November 2026 also ran Kantel's agent plane: sessions, agent profiles, models, connections, the vault, Kantel's own browsers, skills and memory. They were removed, and the upgrade stops and removes their services (session hosts, the isolate and browser hosts, MinIO and the vault proxy) with `docker compose up --remove-orphans`. It deletes no data:

@@ -476,19 +476,25 @@ export async function liveKeyIn(
 /**
  * What signing a call in read of an account and its person's place there, for the first check the call makes, which is
  * made then. It answers that one, if it is of that account, and is gone: a later check, however long the call goes on
- * or whatever keeps its principal, reads them as they are by then.
+ * or whatever keeps its principal, reads them as they are by then. So does a first one the call was long in coming to
+ * (`FIRST_CHECK_MS`), which has waited for its body: its person may have been removed meanwhile.
  */
 export interface FirstCheck {
 	/** What was read of the account, if this is the first time anything is asked for. */
 	take(accountId: string): Acting | undefined;
 }
 
+/** How long what signing in read is good for: a body sent with its call is here well within it. */
+const FIRST_CHECK_MS = 2_000;
+
 function firstCheckOf(read: Acting): FirstCheck {
+	const readAt = performance.now();
 	let left: Acting | undefined = read;
 	return {
 		take(accountId) {
 			const acting = left;
 			left = undefined;
+			if (performance.now() - readAt > FIRST_CHECK_MS) return undefined;
 			return acting?.account.id === accountId ? acting : undefined;
 		},
 	};

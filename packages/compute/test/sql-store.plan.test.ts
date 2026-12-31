@@ -1922,6 +1922,22 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		captured.splice(0);
 		await tracedStore.listSandboxesForLossRecovery();
 		await expectIndexed("listSandboxesForLossRecovery", captured[0]!, "compute_api_records_sandboxes_loss_recovery");
+
+		captured.splice(0);
+		await tracedStore.listHostAllocatedSandboxes();
+		await expectIndexed("listHostAllocatedSandboxes (all)", captured[0]!, "compute_api_records_sandboxes_by_state");
+
+		captured.splice(0);
+		await tracedStore.listHostAllocatedSandboxes(["host_1"]);
+		await expectIndexed(
+			"listHostAllocatedSandboxes (subset)",
+			captured[0]!,
+			"compute_api_records_sandboxes_by_host_state",
+		);
+
+		captured.splice(0);
+		await tracedStore.listSavedSnapshotsForDisk();
+		await expectIndexed("listSavedSnapshotsForDisk", captured[0]!, "compute_api_records_snapshots_by_kind_state");
 	});
 
 	it("uses covering/partial SQLite indexes for usage projection, active counts and missing ports, and enforces concurrent limits atomically", async () => {

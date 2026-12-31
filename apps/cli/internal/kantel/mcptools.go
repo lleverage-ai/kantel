@@ -281,7 +281,7 @@ var mcpTools = []mcpTool{
 			sandboxIDProp,
 			boolean("recover", "Restart its machine, for one that is running or in error: its disk is kept and its programs end."),
 		}, "sandboxId"),
-		Annotations: toolAnnotations{Title: "Resume a sandbox", ReadOnlyHint: boolp(false), DestructiveHint: boolp(false), IdempotentHint: boolp(true)},
+		Annotations: toolAnnotations{Title: "Resume a sandbox", ReadOnlyHint: boolp(false), DestructiveHint: boolp(false), IdempotentHint: boolp(false)},
 		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {
 			id, err := a.text("sandboxId")
 			if err != nil {

@@ -6,7 +6,7 @@
  * package doesn't decide who may use which sandbox, only where it runs and how it is reached.
  */
 import { type Clock, KantelError, systemClock } from "@kantel/contracts";
-import { createCheckedCalls } from "./checked-calls.ts";
+import { createCheckedCalls, sendFetched } from "./checked-calls.ts";
 import type { HostCluster } from "./cluster.ts";
 import type { HostBundle, HostComputeLink } from "./compute-link.ts";
 import { createComputeRelays } from "./compute-relays.ts";
@@ -387,7 +387,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	// What every call goes through: one whose host's link drops waits for it and is asked again (`host-calls.ts`).
 	// In multi-replica mode, a placement forwarded to this replica marks the host's next heartbeat to persist `lastSeenAt`
 	// even if capacity returns to its prior values (e.g. create then delete before the next tick) so peer replicas clear
-	// their reservations (`reservedOn`).
+	// their reservations (`reservedOn`). Every egress a host is sent passes here, on the replica whose link it goes over.
 	const called: typeof local = {
 		...local,
 		call<T = unknown>(hostId: string, method: string, params: unknown, callOptions?: CallOptions): Promise<T> {
@@ -400,7 +400,11 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			) {
 				heartbeats.persistNext(hostId);
 			}
-			return deletionTold(method, params, () => local.call<T>(hostId, method, params, callOptions));
+			return deletionTold(method, params, () =>
+				sendFetched(store, hostId, method, params, callOptions, (sent) =>
+					local.call<T>(hostId, method, sent, callOptions),
+				),
+			);
 		},
 	};
 	const returning = createReliableHub(cluster === undefined ? called : cluster.route(called), {

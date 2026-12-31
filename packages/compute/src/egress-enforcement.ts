@@ -58,9 +58,9 @@ export function createEgressEnforcement(options: EgressEnforcementOptions): Egre
 	const unenforceable = (error: unknown) => error instanceof KantelError && error.code === "not_supported";
 
 	/**
-	 * Takes a starting or running sandbox out of service because its egress, as stored, isn't what its host enforces
-	 * (its host lacks the feature, or a boot couldn't get its egress there). It is first made due to stop now, durably
-	 * (`stopsAt`, with `stopFor` the reason), so that whatever happens next it is stopped: then it is stopped as the
+	 * Takes a sandbox whose machine may be running (starting, running, or in `error`) out of service because its egress,
+	 * as stored, isn't what its host enforces (its host lacks the feature, or a boot couldn't get its egress there). It is
+	 * first made due to stop now, durably (`stopsAt`, with `stopFor` the reason), so that whatever happens next it is stopped: then it is stopped as the
 	 * sweep stops a sandbox past its time, and a stop that doesn't reach its host (its link lost) leaves it running and
 	 * due, for the sweep to stop once its host is connected (and one whose gateway went before it was carried out, once
 	 * its claim on it lapses, `STOP_LEASE_MS`).
@@ -92,6 +92,8 @@ export function createEgressEnforcement(options: EgressEnforcementOptions): Egre
 		const due = await patchSandbox(sandboxId, (current) =>
 			fence(current) &&
 			current.state === evaluated.state &&
+			// One in `error` that is owed its delete is that delete's to end, which a stop would lose.
+			current.deleteOwed === undefined &&
 			current.egressRevision === evaluated.egressRevision &&
 			current.signingFloor === evaluated.signingFloor &&
 			// Its host revoked under its boot (`strandOn`): its boot ends it `error`, not a stop its host can't take.

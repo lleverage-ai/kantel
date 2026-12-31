@@ -63,7 +63,7 @@ export function replicaUrl(env: NodeJS.ProcessEnv, port: number): string {
 }
 
 /** What a replica asks another (`POST /…/{operation}`). */
-const PEER_OPERATIONS = new Set(["call", "call-again", "rewelcome", "remesh", "disconnect", "usage"]);
+const PEER_OPERATIONS = new Set(["call", "call-again", "rewelcome", "remesh", "disconnect", "usage", "wake"]);
 
 /** A relayed port that didn't open because its host's link was down or dropped: it may be opened again. */
 const PEER_HOST_GONE = 4010;
@@ -200,6 +200,10 @@ export function createPeerTransport(options: {
 			const response = await post(peer, "usage", { hostId, usage }, AbortSignal.timeout(USAGE_TIMEOUT_MS));
 			await response.body?.cancel().catch(() => undefined);
 			if (!response.ok) throw unavailable(`Gateway replica ${peer.id} refused the usage tick (${response.status})`);
+		},
+		async wake(peer) {
+			const response = await post(peer, "wake", {}, AbortSignal.timeout(USAGE_TIMEOUT_MS));
+			await response.body?.cancel().catch(() => undefined);
 		},
 		async openPort(peer, hostId, sandboxId, port, sink, { timeoutMs, signal } = {}) {
 			const query = new URLSearchParams({
@@ -340,6 +344,10 @@ export async function createGatewayCluster(options: {
 			const cameAt = Date.now();
 			const body = await request.text();
 			if (!(await signedBy(request.headers, operation, body))) return notFound();
+			if (operation === "wake") {
+				void cluster.tick().catch(() => undefined);
+				return new Response(null, { status: 204 });
+			}
 			if (operation === "usage") {
 				const input = JSON.parse(body) as { hostId?: unknown; usage?: unknown };
 				if (typeof input.hostId !== "string") return new Response(null, { status: 400 });

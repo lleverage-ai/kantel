@@ -467,6 +467,18 @@ memory shows nothing.
 
 **Cost:** none: the host sends it with every heartbeat.
 
+### HostJoinCommand
+
+The command that joins a new machine, in Add host and the first run (`src/compute/host-join.tsx`), with how long its
+token has left. While the page is on screen, a command whose token has run out is made again. After two minutes with no
+host it says what to run on the machine.
+
+**States:** waiting long, and ran out and made again, in its own stories; an address hosts can't reach, in the
+Console's and the Hosts page's.
+
+**Cost:** one command as it opens, one each time what it is made with changes, and one an hour while it is on screen.
+The wait reads the hosts every 3 seconds.
+
 ### Pools on the Hosts page
 
 The hosts grouped by the pool they are in (`src/compute/host-pools.tsx`), where the `HostsSource` has `pools`. Each

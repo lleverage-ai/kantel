@@ -71,8 +71,8 @@ func (p *Proxy) snapshot(ctx context.Context, rules Rules) (protect.Provider, []
 	return fixed, fixed.Entries(), nil
 }
 
-// rootsFor is the pool the proxy verifies a real destination with: RootCAs, or the system's with the upstream's CA
-// when the upstream terminates TLS.
+// rootsFor is the pool the proxy verifies a real destination with, and an https:// upstream: RootCAs, or the system's
+// with the upstream's CA when the upstream terminates TLS.
 func (p *Proxy) rootsFor(rules Rules) *x509.CertPool {
 	if p.RootCAs != nil || rules.Upstream == "" || rules.UpstreamCACert == "" {
 		return p.RootCAs
@@ -89,9 +89,9 @@ func (p *Proxy) rootsFor(rules Rules) *x509.CertPool {
 // (its identity on the CONNECT), verified against rootsFor, HTTP/1.1 only, and never decompressing, so what comes
 // back can be scrubbed as it is.
 func (p *Proxy) interceptTransport(rules Rules, attribution string) *http.Transport {
-	tr := &http.Transport{
-		DialContext: func(_ context.Context, network, addr string) (net.Conn, error) {
-			return p.dialFor(rules)(network, addr)
+	return &http.Transport{
+		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+			return p.dialTunnel(ctx, rules, attribution, addr)
 		},
 		TLSClientConfig:     &tls.Config{RootCAs: p.rootsFor(rules), NextProtos: []string{"http/1.1"}},
 		TLSHandshakeTimeout: 15 * time.Second,
@@ -100,19 +100,6 @@ func (p *Proxy) interceptTransport(rules Rules, attribution string) *http.Transp
 		IdleConnTimeout:     30 * time.Second,
 		ForceAttemptHTTP2:   false,
 	}
-	if rules.Upstream != "" {
-		u, err := url.Parse(rules.Upstream)
-		if err != nil || u.Host == "" {
-			// Never straight out instead: the upstream is how the account wants its traffic to leave.
-			tr.Proxy = func(*http.Request) (*url.URL, error) { return nil, &upstreamProxyError{} }
-		} else {
-			tr.Proxy = http.ProxyURL(u)
-			tr.GetProxyConnectHeader = func(context.Context, *url.URL, string) (http.Header, error) {
-				return Headers(rules, attribution, time.Now()), nil
-			}
-		}
-	}
-	return tr
 }
 
 // sameWayOut answers whether two rules make the same transport: everything interceptTransport reads of them, the
@@ -414,23 +401,51 @@ func (p *Proxy) verifyTLS(ctx context.Context, rules Rules, attribution, host st
 	return c.HandshakeContext(ctx)
 }
 
+// upstreamConnect is how long an upstream may take to answer a CONNECT the proxy makes for itself.
+const upstreamConnect = time.Minute
+
+// dialUpstream connects to the sandbox's upstream proxy: the one place that does, so that nothing is ever sent to an
+// https:// one but in TLS, once its certificate has been checked for its name (rootsFor).
+func (p *Proxy) dialUpstream(ctx context.Context, rules Rules) (net.Conn, error) {
+	u, err := url.Parse(rules.Upstream)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, &upstreamProxyError{}
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	conn, err := p.dialFor(rules)("tcp", net.JoinHostPort(u.Hostname(), port))
+	if err != nil {
+		return nil, &upstreamProxyError{err: err}
+	}
+	if u.Scheme == "http" {
+		return conn, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	c := tls.Client(conn, &tls.Config{ServerName: u.Hostname(), RootCAs: p.rootsFor(rules), NextProtos: []string{"http/1.1"}})
+	if err := c.HandshakeContext(ctx); err != nil {
+		conn.Close()
+		return nil, &upstreamProxyError{err: err}
+	}
+	return c, nil
+}
+
 // dialTunnel connects to target as the sandbox's traffic leaves: through its upstream (a CONNECT carrying its
 // identity) when it has one, else straight there.
 func (p *Proxy) dialTunnel(ctx context.Context, rules Rules, attribution, target string) (net.Conn, error) {
 	if rules.Upstream == "" {
 		return p.dialFor(rules)("tcp", target)
 	}
-	u, err := url.Parse(rules.Upstream)
-	if err != nil || u.Host == "" {
-		return nil, &upstreamProxyError{}
-	}
-	c, err := p.dialFor(rules)("tcp", u.Host)
+	c, err := p.dialUpstream(ctx, rules)
 	if err != nil {
 		return nil, err
 	}
-	if d, ok := ctx.Deadline(); ok {
-		_ = c.SetDeadline(d)
-	}
+	ctx, cancel := context.WithTimeout(ctx, upstreamConnect)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Unix(1, 0)) })
+	defer stop()
 	var b strings.Builder
 	fmt.Fprintf(&b, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n", target, target)
 	for k, vs := range Headers(rules, attribution, time.Now()) {
@@ -441,19 +456,18 @@ func (p *Proxy) dialTunnel(ctx context.Context, rules Rules, attribution, target
 	b.WriteString("\r\n")
 	if _, err := io.WriteString(c, b.String()); err != nil {
 		c.Close()
-		return nil, err
+		return nil, &upstreamProxyError{err: err}
 	}
 	br := bufio.NewReader(c)
 	res, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
 	if err != nil {
 		c.Close()
-		return nil, err
+		return nil, &upstreamProxyError{err: err}
 	}
 	if res.StatusCode != http.StatusOK {
 		c.Close()
 		return nil, &upstreamProxyError{status: res.StatusCode}
 	}
-	_ = c.SetDeadline(time.Time{})
 	return &bufferedConn{Conn: c, r: br}, nil
 }
 

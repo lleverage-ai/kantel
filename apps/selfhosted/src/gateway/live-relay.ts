@@ -80,6 +80,8 @@ export interface PostgresLiveRelayOptions {
 	readonly connect: () => pg.Client;
 	readonly log: (message: string) => void;
 	readonly retryMs?: readonly number[];
+	/** Whether another gateway replica is live now; absent, assumes one may be. */
+	readonly hasPeers?: () => boolean;
 }
 
 export function postgresLiveRelay(options: PostgresLiveRelayOptions): LiveRelay {
@@ -121,7 +123,7 @@ export function postgresLiveRelay(options: PostgresLiveRelayOptions): LiveRelay 
 			sent += 1;
 			notify({ seq: sent, change });
 		},
-		start(receive, resync) {
+		start(receive, resync, watching) {
 			/** Each other replica's latest number heard, and when. */
 			const heard = new Map<string, { readonly seq: number; readonly at: number }>();
 			/** Drops the listening connection, for another; absent while none listens. */
@@ -142,6 +144,12 @@ export function postgresLiveRelay(options: PostgresLiveRelayOptions): LiveRelay 
 				if (seq !== (change === undefined ? last : last + 1)) resync();
 			};
 			beats = setInterval(() => {
+				// Skip periodic beats when nobody is watching here and no other replica is live or recently heard.
+				const needed = (watching?.() ?? true) || (options.hasPeers?.() ?? true) || heard.size > 0;
+				if (!needed) {
+					unheard = false;
+					return;
+				}
 				if (unheard) deaf?.();
 				unheard = deaf !== undefined;
 				notify({ seq: sent });

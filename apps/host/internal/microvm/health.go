@@ -31,6 +31,12 @@ var (
 	stopResumeTimeout = 10 * time.Second
 	// adoptAPITimeout bounds asking an adopted VM's Firecracker whether its API answers (adopt).
 	adoptAPITimeout = 2 * time.Second
+	// adoptAskFirst and adoptAskMost are the first and longest waits before an adopted VM's Firecracker that failed to
+	// say whether it is paused is asked again, and adoptGiveUp how long it has to say (wakeAdopted): longer than writing
+	// a large VM's memory, which it answers nothing during.
+	adoptAskFirst = 250 * time.Millisecond
+	adoptAskMost  = 30 * time.Second
+	adoptGiveUp   = 15 * time.Minute
 	// outOfMemoryShare is how little of its memory a guest may have available, as its balloon last reported it, for an
 	// unresponsive one to be called out of memory.
 	outOfMemoryShare = 0.05
@@ -136,7 +142,12 @@ func gbText(n int64) string {
 // answers says whether the guest agent of s, which the host has running, answers within answerTimeout. Called with
 // s.mu held.
 func (m *Manager) answers(ctx context.Context, s *sandbox) bool {
-	if s.unresponsive != "" || s.guest == nil {
+	return s.unresponsive == "" && m.guestAnswers(ctx, s)
+}
+
+// guestAnswers asks the guest agent of s now, whatever the last looks at it found (watchHealth). Called with s.mu held.
+func (m *Manager) guestAnswers(ctx context.Context, s *sandbox) bool {
+	if s.guest == nil {
 		return false
 	}
 	var client healthClient = s.guest

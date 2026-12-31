@@ -21,17 +21,30 @@ type SandboxState = computeSchema.SandboxState;
 const PUSH_AGAIN_MS = 10_000;
 
 /**
- * States where a sandbox runs, is starting (its boot reconciles before it runs), or may run on as it is, should its stop
- * not be carried out: a change to its egress is marked on it in each.
+ * The one answer to whether a sandbox's machine may be running: it runs, is starting or stopping, or is in `error`, which
+ * says a step failed and not what its machine does (a pause whose snapshot failed leaves it running). A change to its
+ * egress or its Git signing is marked on it in each.
  */
-export const POLICY_LIVE_STATES: ReadonlySet<SandboxState> = new Set(["starting", "running", "stopping"]);
+export const MAY_RUN_STATES: ReadonlySet<SandboxState> = new Set(["starting", "running", "stopping", "error"]);
 
 /** An account's sandboxes in those states: the only ones read, as an account keeps many more that are stopped. */
 export const liveIn = (store: Pick<ComputeStore, "sandboxes">, accountId: string): Promise<StoredSandbox[]> =>
-	store.sandboxes.list({ accountId }, { state: [...POLICY_LIVE_STATES] });
+	store.sandboxes.list({ accountId }, { state: [...MAY_RUN_STATES] });
 
-/** States where a microVM may still be running on its host and hold cached signing authority. */
-export const SIGNING_LIVE_STATES: ReadonlySet<SandboxState> = new Set(["running", "stopping", "error"]);
+/** Whether a sandbox's host is sent its Git signing now: a starting one's boot reconciles it before it runs. */
+const takesSigning = ({ state, type }: Pick<StoredSandbox, "state" | "type">): boolean =>
+	type === "microvm" && state !== "starting" && MAY_RUN_STATES.has(state);
+
+/**
+ * Whether a sandbox's host is sent its egress now: as its signing, but not while it stops, as a host refuses a stop from
+ * before an egress it has. Should that stop leave its machine running, it is sent then.
+ */
+const takesEgress = ({ state }: Pick<StoredSandbox, "state">): boolean =>
+	state !== "starting" && state !== "stopping" && MAY_RUN_STATES.has(state);
+
+/** A sandbox in `error` its host doesn't have: no machine of it is left to hold what it had, and its next boot reads it. */
+const goneFrom = (sandbox: Pick<StoredSandbox, "state">, error: unknown): boolean =>
+	sandbox.state === "error" && error instanceof KantelError && error.code === "not_found";
 
 export interface EgressDeliveryOptions {
 	readonly store: ComputeStore;
@@ -46,7 +59,7 @@ export interface EgressDeliveryOptions {
 }
 
 export interface EgressDelivery {
-	// Changes, sent to the hosts of the sandboxes they are for.
+	// Changes, sent to the hosts of those of the sandboxes whose machine may be running.
 	pushEgress(sandboxes: readonly StoredSandbox[]): void;
 	pushSigning(sandboxes: readonly StoredSandbox[]): void;
 	pushEnvironmentSigning(environment: Pick<StoredEnvironment, "id" | "accountId" | "signingVersion">): Promise<void>;
@@ -91,13 +104,16 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 	/**
 	 * Sends a sandbox (as just read) its egress as it is now, and records the revision once its backend has taken it.
 	 * What its egress is made of is read after the sandbox, so the revision sent is never later than what was read with
-	 * it. A failure leaves `egressApplied` behind, for the sweep to send again.
+	 * it. A failure leaves `egressApplied` behind, for the sweep to send again, but one that says its machine is gone. (A
+	 * host that has it stopped takes it as it does a running one's.)
 	 */
 	async function deliverEgress(sandbox: StoredSandbox): Promise<void> {
 		const update = backend.updateEgress?.bind(backend);
 		if (update === undefined) return;
 		const { egress } = await egressFor(sandbox.accountId, sandbox);
-		await update(sandbox.id, egress, sandbox.egressRevision);
+		await update(sandbox.id, egress, sandbox.egressRevision).catch((error: unknown) => {
+			if (!goneFrom(sandbox, error)) throw error;
+		});
 		await markApplied(sandbox.id, sandbox.egressRevision);
 	}
 
@@ -111,17 +127,18 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 	const delivering = new Map<string, number>();
 
 	/**
-	 * Sends each running sandbox its egress as it is now, to the backend, where it can take it while the sandbox runs:
-	 * the sandbox is read again first. A starting one is left to its boot, which reconciles before it runs; one whose
-	 * update fails (its host away) is sent again by the sweep, as it is then.
+	 * Sends each sandbox whose machine may be running its egress as it is now, to the backend, where it can take it while
+	 * the sandbox runs (`takesEgress`): the sandbox is read again first. One whose update fails (its host away) is sent
+	 * again by the sweep, as it is then.
 	 */
 	const pushEgress = (sandboxes: readonly StoredSandbox[]) => {
 		if (backend.updateEgress === undefined) return;
 		for (const sandbox of sandboxes) {
+			if (!takesEgress(sandbox)) continue;
 			delivering.set(sandbox.id, (delivering.get(sandbox.id) ?? 0) + 1);
 			const work = (async () => {
 				const current = await store.sandboxes.get(sandbox.id);
-				if (current === undefined || current.state !== "running") return;
+				if (current === undefined || !takesEgress(current)) return;
 				try {
 					await deliverEgress(current);
 				} catch (error) {
@@ -154,7 +171,7 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 			(sandbox) => sandbox.state !== "deleted" && environmentIdsOf(sandbox).includes(environment.id),
 		);
 
-	/** The sandboxes with an environment that a change to its policy is for now (`POLICY_LIVE_STATES`). */
+	/** The sandboxes with an environment that a change to its policy is for now (`MAY_RUN_STATES`). */
 	const liveFrom = async (environment: Pick<StoredEnvironment, "id" | "accountId">) =>
 		sandboxesWith(environment, await liveIn(store, environment.accountId));
 
@@ -234,13 +251,7 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 		try {
 			await update(current.id, signing, version);
 		} catch (error) {
-			// A sandbox in `error` may never have been created on a host or already be gone there; `not_found` confirms
-			// no running VM remains on any host to hold cached signing authority.
-			if (current.state === "error" && error instanceof KantelError && error.code === "not_found") {
-				await markSigningApplied(current.id, version, state);
-				return { version, state };
-			}
-			throw error;
+			if (!goneFrom(current, error)) throw error;
 		}
 		await markSigningApplied(current.id, version, state);
 		return { version, state };
@@ -252,19 +263,17 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 	const pushSigning = (sandboxes: readonly StoredSandbox[]) => {
 		if (backend.updateSigning === undefined) return;
 		for (const sandbox of sandboxes) {
-			if (sandbox.type !== "microvm") continue;
+			if (!takesSigning(sandbox)) continue;
 			deliveringSigning.set(sandbox.id, (deliveringSigning.get(sandbox.id) ?? 0) + 1);
 			const work = (async () => {
 				const current = await store.sandboxes.get(sandbox.id);
-				if (current === undefined || !SIGNING_LIVE_STATES.has(current.state) || current.type !== "microvm") return;
+				if (current === undefined || !takesSigning(current)) return;
 				try {
 					await deliverSigning(current);
 				} catch (error) {
 					if (!unenforceable(error)) throw error;
 					// Its host doesn't support host-side Git signing: don't leave a running VM pretending signing applied.
-					if (current.state === "running") {
-						await enforceStop(current.id, UNSUPPORTED_SIGNING, true, current);
-					}
+					if (current.state !== "stopping") await enforceStop(current.id, UNSUPPORTED_SIGNING, true, current);
 				}
 			})();
 			keepGoing(
@@ -282,12 +291,10 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 	async function pushEnvironmentSigning(
 		environment: Pick<StoredEnvironment, "id" | "accountId" | "signingVersion">,
 	): Promise<void> {
-		const tracked = (await sandboxesWith(environment)).filter(
-			(sandbox) => sandbox.state === "starting" || SIGNING_LIVE_STATES.has(sandbox.state),
-		);
+		const live = await liveFrom(environment);
 		const bumped = (
 			await Promise.all(
-				tracked.map(async (sandbox) => {
+				live.map(async (sandbox) => {
 					const currentVersion = signingVersionOf(await environmentsOf(sandbox), sandbox.signingFloor) ?? 0;
 					const floor = nextSecretsVersion(Math.max(currentVersion, environment.signingVersion ?? 0), now());
 					return patchSandbox(sandbox.id, (current) => ({
@@ -298,7 +305,7 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 				}),
 			)
 		).filter((sandbox): sandbox is StoredSandbox => sandbox !== undefined);
-		pushSigning(bumped.filter((sandbox) => SIGNING_LIVE_STATES.has(sandbox.state)));
+		pushSigning(bumped);
 	}
 
 	return {

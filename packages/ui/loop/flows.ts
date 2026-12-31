@@ -47,6 +47,13 @@ async function held(page: Page, work: () => Promise<void>): Promise<void> {
 	await page.clock.resume();
 }
 
+/** Puts the page's tab on screen, or off it. */
+const show = (page: Page, state: "visible" | "hidden") =>
+	page.evaluate((visibility) => {
+		Object.defineProperty(document, "visibilityState", { configurable: true, value: visibility });
+		document.dispatchEvent(new Event("visibilitychange"));
+	}, state);
+
 const FLOWS: readonly Flow[] = [
 	{
 		name: "moving between pages names the window and moves focus to the page",
@@ -234,17 +241,64 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a join command that ran out is made again, once, and only on screen",
+		story: "compute--host-join--ran-out",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			await page.getByText("Commands made: 1").waitFor();
+			await page.clock.runFor(2_000);
+			await page.getByText("expires in 59m").waitFor();
+			is("said early", await page.getByText("kantel-host doctor").count(), 0);
+			await page.clock.fastForward(120_000);
+			await page.getByText("kantel-host doctor").waitFor();
+			await show(page, "hidden");
+			for (let hour = 0; hour < 3; hour += 1) await page.clock.fastForward(3_600_000);
+			await page.clock.runFor(5_000);
+			is("made while hidden", await page.getByText("Commands made: 1").count(), 1);
+			await show(page, "visible");
+			await page.getByText("Commands made: 2").waitFor();
+			await page.getByText(/expires in (1h|59m)/).waitFor();
+			await page.clock.runFor(30_000);
+			is("made once shown", await page.getByText("Commands made: 2").count(), 1);
+			is("said of the new one", await page.getByText("kantel-host doctor").count(), 0);
+			await page.clock.fastForward(3_600_000);
+			await page.getByText("Commands made: 3").waitFor();
+		},
+	},
+	{
+		name: "Add host opened again after hours has a command that is good for its hour",
+		story: "compute--hosts-page--adding-reachable",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			const add = page.getByRole("button", { name: "Add host", exact: true });
+			const dialog = page.getByRole("dialog", { name: "Add host" });
+			await dialog.getByText(/expires in/).waitFor();
+			const first = await dialog.getByText(/expires in/).textContent();
+			await page.keyboard.press("Escape");
+			await dialog.waitFor({ state: "hidden" });
+			await page.clock.fastForward(2 * 3_600_000);
+			await add.click();
+			await dialog.getByText(/expires in/).waitFor();
+			is("the time left", await dialog.getByText(/expires in/).textContent(), first);
+		},
+	},
+	{
+		name: "a clock far ahead doesn't make one join command after another",
+		story: "compute--host-join--clock-ahead",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			await page.getByText("Commands made: 1").waitFor();
+			await page.clock.runFor(30_000);
+			is("made in half a minute", await page.getByText("Commands made: 1").count(), 1);
+		},
+	},
+	{
 		name: "a running command's output follows while it is open and on screen, and at no other time",
 		story: "compute--sandbox-logs--default",
 		run: async (page) => {
 			const command = page.getByRole("button", { name: "npm run dev" });
 			const output = page.getByRole("region", { name: "stdout" });
 			const lines = async () => ((await output.textContent()) ?? "").split("\n").length;
-			const show = (state: "visible" | "hidden") =>
-				page.evaluate((visibility) => {
-					Object.defineProperty(document, "visibilityState", { configurable: true, value: visibility });
-					document.dispatchEvent(new Event("visibilitychange"));
-				}, state);
 			await command.press("Enter");
 			is("focus", await focused(page), "button npm run dev");
 			await output.waitFor();
@@ -252,11 +306,11 @@ const FLOWS: readonly Flow[] = [
 			await page.waitForTimeout(2_500);
 			const later = await lines();
 			is("more came while it was open", later > first, true);
-			await show("hidden");
+			await show(page, "hidden");
 			const hidden = await lines();
 			await page.waitForTimeout(2_500);
 			is("lines while hidden", await lines(), hidden);
-			await show("visible");
+			await show(page, "visible");
 			await page.waitForTimeout(1_500);
 			is("it goes on when shown again", (await lines()) > hidden, true);
 			await command.press("Enter");
@@ -948,42 +1002,54 @@ const FLOWS: readonly Flow[] = [
 	},
 ];
 
-/** Every flow at once, or those of the chosen stories. */
-export function runFlows(browser: Browser, url: string, only?: readonly string[]): Promise<FlowResult[]> {
-	return Promise.all(
-		FLOWS.filter(({ story }) => only === undefined || only.includes(story)).map(async (flow) => {
-			const { name, story } = flow;
-			const page = await browser.newPage({
-				viewport: { width: 1280, height: 900 },
-				colorScheme: "dark",
-				reducedMotion: "reduce",
-				...flow.page,
-			});
-			page.setDefaultTimeout(15_000);
-			try {
-				await flow.before?.(page);
-				await page.goto(`${url}?story=${story}&mode=preview`);
-				await page.waitForSelector(".kt-app", { timeout: 60_000 });
-				// The story can be there before its styles, and then nothing is the size or in the place it will be.
-				await until(
-					page,
-					"the story's styles load",
-					() =>
-						[...document.querySelectorAll<HTMLLinkElement>("link[rel=stylesheet]")].every(
-							(link) => link.sheet !== null,
-						) && getComputedStyle(document.documentElement).getPropertyValue("--kt-canvas") !== "",
-				);
-				await page.evaluate(() => document.fonts.ready);
-				await flow.run(page);
-				return { name, story };
-			} catch (cause) {
-				// The first lines: a time-out's next ones say what it was waiting for.
-				const said = cause instanceof Error ? cause.message : String(cause);
-				const error = said.split("\n").slice(0, 4).join(" ");
-				return { name, story, error };
-			} finally {
-				await page.close();
-			}
+/** Every flow, or those of the chosen stories, `jobs` at once: more pages than that keep each other waiting. */
+export async function runFlows(
+	browser: Browser,
+	url: string,
+	jobs: number,
+	only?: readonly string[],
+): Promise<FlowResult[]> {
+	const flows = FLOWS.filter(({ story }) => only === undefined || only.includes(story));
+	const results: FlowResult[] = [];
+	const left = flows.entries();
+	await Promise.all(
+		Array.from({ length: jobs }, async () => {
+			for (const [at, flow] of left) results[at] = await runFlow(browser, url, flow);
 		}),
 	);
+	return results;
+}
+
+async function runFlow(browser: Browser, url: string, flow: Flow): Promise<FlowResult> {
+	const { name, story } = flow;
+	const page = await browser.newPage({
+		viewport: { width: 1280, height: 900 },
+		colorScheme: "dark",
+		reducedMotion: "reduce",
+		...flow.page,
+	});
+	page.setDefaultTimeout(15_000);
+	try {
+		await flow.before?.(page);
+		await page.goto(`${url}?story=${story}&mode=preview`);
+		await page.waitForSelector(".kt-app", { timeout: 60_000 });
+		// The story can be there before its styles, and then nothing is the size or in the place it will be.
+		await until(
+			page,
+			"the story's styles load",
+			() =>
+				[...document.querySelectorAll<HTMLLinkElement>("link[rel=stylesheet]")].every((link) => link.sheet !== null) &&
+				getComputedStyle(document.documentElement).getPropertyValue("--kt-canvas") !== "",
+		);
+		await page.evaluate(() => document.fonts.ready);
+		await flow.run(page);
+		return { name, story };
+	} catch (cause) {
+		// The first lines: a time-out's next ones say what it was waiting for.
+		const said = cause instanceof Error ? cause.message : String(cause);
+		const error = said.split("\n").slice(0, 4).join(" ");
+		return { name, story, error };
+	} finally {
+		await page.close();
+	}
 }

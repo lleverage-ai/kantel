@@ -883,7 +883,7 @@ func startDetached(c *cli.Context, client *api.Client, sandboxID string, body ap
 // a reconnect or a reset connection on the way loses neither it nor its ID; and as it may have no limit, what ends kantel
 // ends it too: Ctrl+C, a termination signal, its terminal closing, or its output's reader going away (| head).
 func runFollowed(c *cli.Context, client *api.Client, sandboxID string, body api.RunCommandBody, onRerun func(*api.Command)) error {
-	whole, stdout := c.Ctx, c.IO.Stdout
+	whole, stdout, stderr := c.Ctx, c.IO.Stdout, c.IO.Stderr
 	following, stop := context.WithCancel(whole)
 	signals := make(chan os.Signal, 1)
 	for _, s := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP} {
@@ -894,16 +894,17 @@ func runFollowed(c *cli.Context, client *api.Client, sandboxID string, body api.
 	}
 	// SIGPIPE itself won't do for the reader's going: a connection to Kantel that closes sends it too.
 	signal.Ignore(syscall.SIGPIPE)
-	c.Ctx, c.IO.Stdout = following, &pipeWriter{stdout, func() {
+	gone := func() {
 		select {
 		case signals <- syscall.SIGPIPE:
 		default:
 		}
-	}}
+	}
+	c.Ctx, c.IO.Stdout, c.IO.Stderr = following, &pipeWriter{stdout, gone}, &pipeWriter{stderr, gone}
 	defer func() {
 		signal.Stop(signals)
 		signal.Reset(syscall.SIGPIPE)
-		c.Ctx, c.IO.Stdout = whole, stdout
+		c.Ctx, c.IO.Stdout, c.IO.Stderr = whole, stdout, stderr
 	}()
 
 	started, listening := make(chan string, 1), make(chan struct{})
@@ -938,12 +939,13 @@ func runFollowed(c *cli.Context, client *api.Client, sandboxID string, body api.
 			o.limitSeconds = api.Ptr(*body.TimeoutMs / 1000)
 		}
 		err = follow(c, client, sandboxID, first.ID, o)
-	} else if by != 0 {
-		c.Note("kantel: " + err.Error())
 	}
 	stop()
 	<-listening
 	if by != 0 {
+		if first == nil {
+			c.Note("kantel: " + err.Error())
+		}
 		return cli.ExitCode(128 + int(by))
 	}
 	return err

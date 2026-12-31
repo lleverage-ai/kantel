@@ -4,7 +4,7 @@
 import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
 import { KantelError } from "@kantel/contracts";
 import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import type { SandboxBackend } from "../src/backend.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
@@ -212,6 +212,49 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 		expect((await store.apiKeys.get(issued.key.id))?.revokedAt).toBeTypeOf("number");
 		expect((await store.sandboxes.get(theirs.id))?.state).toBe("stopped");
 		expect(await store.departures.list()).toEqual([]);
+	});
+
+	it("is asked about again once a call has waited for its body, and only then", async () => {
+		const { store, org, api, ann, tom } = await setup();
+		const issued = await ann.createApiKey({ name: "theirs", preset: "admin", account: org.id });
+		const members = vi.spyOn(store.members, "get");
+		let waited = 0;
+		const real = performance.now.bind(performance);
+		vi.spyOn(performance, "now").mockImplementation(() => real() + waited);
+		/** A write of the proxy settings with their key, whose body comes once `meanwhile` is done, `ms` after its headers. */
+		const write = async (ms: number, meanwhile: () => Promise<unknown>) => {
+			let reads = 0;
+			const body = new ReadableStream<Uint8Array>(
+				{
+					async pull(controller) {
+						await meanwhile();
+						waited += ms;
+						reads = members.mock.calls.length;
+						controller.enqueue(new TextEncoder().encode(JSON.stringify({ enabled: false })));
+						controller.close();
+					},
+				},
+				{ highWaterMark: 0 },
+			);
+			const response = await api.fetch(
+				new Request("http://compute.test/v1/proxy", {
+					method: "PUT",
+					headers: { authorization: `Bearer ${issued.secret}`, "content-type": "application/json" },
+					body,
+					duplex: "half",
+				} as RequestInit),
+			);
+			return { status: response?.status, reads: members.mock.calls.length - reads };
+		};
+		try {
+			const prompt = await write(50, async () => undefined);
+			const slow = await write(60_000, async () => undefined);
+			const removed = await write(60_000, () => tom.removeMember(org.id, "usr_ann"));
+			expect([prompt.status, slow.status, removed.status]).toEqual([200, 200, 403]);
+			expect(slow.reads - prompt.reads).toBe(1);
+		} finally {
+			vi.restoreAllMocks();
+		}
 	});
 
 	it("changes nothing for a last owner who can't leave", async () => {

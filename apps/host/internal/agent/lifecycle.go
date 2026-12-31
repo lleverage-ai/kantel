@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -118,7 +119,12 @@ func (h *Host) bootSandbox(ctx context.Context, p proto.ResumeParams, coldBoot b
 		}
 	}
 	if info, err := t.Get(p.SandboxID); err == nil && info.State == proto.StateRunning && !p.Reset {
-		return h.startRunning(ctx, t, name, p, coldBoot)
+		info, err := h.startRunning(ctx, t, name, p, coldBoot)
+		if !errors.Is(err, microvm.ErrNotAnswering) {
+			return info, err
+		}
+		// Of no use as it runs: booted again, as a recovery is, which takes its egress before its network is up.
+		p.Reset = true
 	}
 	if p, err = h.bootEgress(t, name, p); err != nil {
 		return nil, err
@@ -127,7 +133,7 @@ func (h *Host) bootSandbox(ctx context.Context, p proto.ResumeParams, coldBoot b
 }
 
 // startRunning is bootSandbox for one that runs already, in which the tier changes nothing: the egress it states is taken
-// as a sandbox.egress is. One whose guest doesn't answer is booted again first, with the egress it had.
+// as a sandbox.egress is. One whose guest doesn't answer is left as it is (microvm.ErrNotAnswering).
 func (h *Host) startRunning(ctx context.Context, t Tier, name string, p proto.ResumeParams, coldBoot bool) (any, error) {
 	revision := revisionOf(p)
 	// Taken from here on, so a stop from before it is refused.

@@ -53,12 +53,12 @@ type Rules struct {
 	Account   string
 	// Mode "open", "proxy" or "none".
 	Mode string
-	// Upstream is a proxy URL to chain to (http://host:port); empty goes direct.
+	// Upstream is a proxy URL to chain to (http://host:port, or https:// for one spoken to in TLS); empty goes direct.
 	Upstream string
 	// Token is the sandbox's credential at the upstream.
 	Token string
 	// UpstreamCACert is the upstream's CA (PEM) when it terminates TLS: the proxy trusts it, on top of the system's,
-	// for the requests it makes itself through the upstream.
+	// for an https:// upstream itself and the requests it makes through the upstream.
 	UpstreamCACert string
 	// AttributionKey signs the Kantel-Sandbox/Kantel-Account headers (HMAC-SHA256); empty sends them unsigned.
 	AttributionKey string
@@ -528,6 +528,9 @@ func safeError(err error) string {
 		return ""
 	case errors.As(err, &ref):
 		return ref.Message
+	case errors.As(err, &upstream):
+		// Before what it wraps, so a failure says whose it was: the upstream's certificate, not the destination's.
+		return upstream.Error()
 	case errors.Is(err, ErrDestination):
 		return "it isn't on the public internet"
 	case errors.Is(err, context.Canceled):
@@ -548,22 +551,28 @@ func safeError(err error) string {
 		return "the TLS handshake failed"
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, net.ErrClosed):
 		return "the connection closed early"
-	case errors.As(err, &upstream):
-		return upstream.Error()
 	}
 	return "the request or its answer failed"
 }
 
-// upstreamProxyError is the account's upstream proxy refusing a connection, or its URL not being one; its text holds
-// nothing else (not the URL, whose user info may be a credential).
-type upstreamProxyError struct{ status int }
+// upstreamProxyError is the account's upstream proxy refusing a connection (status), not being reached (err), or its
+// URL not being one; its text holds nothing else (not the URL, whose user info may be a credential).
+type upstreamProxyError struct {
+	status int
+	err    error
+}
 
 func (e *upstreamProxyError) Error() string {
-	if e.status == 0 {
-		return "the upstream proxy's URL is invalid"
+	switch {
+	case e.status != 0:
+		return fmt.Sprintf("the upstream proxy answered %d", e.status)
+	case e.err != nil:
+		return "the upstream proxy can't be reached: " + safeError(e.err)
 	}
-	return fmt.Sprintf("the upstream proxy answered %d", e.status)
+	return "the upstream proxy's URL is invalid"
 }
+
+func (e *upstreamProxyError) Unwrap() error { return e.err }
 
 // claimed is the user name in a Proxy-Authorization the sandbox sent: its own label for the request.
 func claimed(h http.Header) string {
@@ -583,9 +592,14 @@ func claimed(h http.Header) string {
 	return user
 }
 
-// Headers are what the host adds to a request it passes on.
+// Headers are what the host adds to a request it passes on. A user and password in the upstream's URL stand for its
+// Proxy-Authorization, unless the account's headers have one.
 func Headers(r Rules, attribution string, now time.Time) http.Header {
 	h := http.Header{}
+	if u, err := url.Parse(r.Upstream); err == nil && u.User.String() != "" {
+		password, _ := u.User.Password()
+		h.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(u.User.Username()+":"+password)))
+	}
 	for name, value := range r.Headers {
 		if !strings.HasPrefix(strings.ToLower(name), "kantel-") {
 			h.Set(name, value)
@@ -845,11 +859,7 @@ func (p *Proxy) forward(conn net.Conn, reader *bufio.Reader, req *http.Request, 
 		return p.roundTrip(conn, req, tr, entries, status)
 	}
 	if rules.Upstream != "" {
-		u, perr := url.Parse(rules.Upstream)
-		if perr != nil || u.Host == "" {
-			return 0, 0, answer(conn, http.StatusBadGateway, "the upstream proxy's URL is invalid", &upstreamProxyError{})
-		}
-		upstream, err = p.dialFor(rules)("tcp", u.Host)
+		upstream, err = p.dialUpstream(context.Background(), rules)
 		if errors.Is(err, ErrDestination) && rules.PublicOnly {
 			return 0, 0, answer(conn, http.StatusForbidden, "the upstream proxy's address isn't on the public internet, and a template's image build reaches only public addresses", err)
 		}
@@ -857,7 +867,7 @@ func (p *Proxy) forward(conn net.Conn, reader *bufio.Reader, req *http.Request, 
 			return 0, 0, answer(conn, http.StatusForbidden, "the upstream proxy's address isn't one this host may reach (its egressAllowCIDRs)", err)
 		}
 		if err != nil {
-			return 0, 0, answer(conn, http.StatusBadGateway, "the upstream proxy can't be reached: "+safeError(err), err)
+			return 0, 0, answer(conn, http.StatusBadGateway, safeError(err), err)
 		}
 		defer upstream.Close()
 		if req.Method == http.MethodConnect {

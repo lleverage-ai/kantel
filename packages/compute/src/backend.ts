@@ -947,6 +947,8 @@ export interface ExecRequest {
 	readonly signal?: AbortSignal;
 	/** The compute API's ID for it, which `killCommand` and `commandResult` name it by. */
 	readonly commandId?: string;
+	/** The host the sandbox is on, where the backend routing the call has just read it: not looked up again. */
+	readonly hostId?: string;
 	/**
 	 * Started to run in the background, so its end, not one call, is what `exec` waits for: it runs with no limit but
 	 * `timeoutMs`, and `commandResult` can fetch its result later, from any gateway, where the backend keeps it.
@@ -1426,6 +1428,8 @@ export interface SandboxBackend {
 			readonly waitMs?: number;
 			readonly signal?: AbortSignal;
 			readonly onOutput?: (sizes: { readonly stdout: number; readonly stderr: number }) => void;
+			/** As `ExecRequest.hostId`. */
+			readonly hostId?: string;
 		},
 	): Promise<ExecResult | CommandProgress | undefined>;
 	/**
