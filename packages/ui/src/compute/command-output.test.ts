@@ -10,7 +10,7 @@ import {
 	pageOf,
 } from "./command-output.ts";
 import type { CommandOutputSource, HistoryPage, SandboxCommand } from "./compute-model.ts";
-import { broughtUpToDate, endedByLoss, newerThan, readSettled, withRead } from "./sandbox-logs.tsx";
+import { broughtUpToDate, endedByLoss, newerThan, readAfter, readSettled, withRead } from "./sandbox-logs.tsx";
 
 const bytesOf = (text: string) => new TextEncoder().encode(text);
 const never = new AbortController().signal;
@@ -200,6 +200,24 @@ describe("a sandbox's commands brought up to date", () => {
 			["c", "exited"],
 			["b", "exited"],
 			["a", "running"],
+		]);
+	});
+
+	it("lets go of what the whole read again has replaced, and not of what came while it was read", () => {
+		const old = withRead(new Map(), [command("d", 4, "running"), command("e", 5, "running")]);
+		// The end of one came as the whole, asked for before it, was on its way with it still running.
+		const now = withRead(old, [command("d", 4, "exited"), command("f", 6, "running")]);
+		const kept = readAfter(now, old);
+		expect([...kept.keys()]).toEqual(["d", "f"]);
+		expect(
+			broughtUpToDate([command("e", 5, "running"), command("d", 4, "running")], kept).map(({ id, state }) => [
+				id,
+				state,
+			]),
+		).toEqual([
+			["f", "running"],
+			["e", "running"],
+			["d", "exited"],
 		]);
 	});
 

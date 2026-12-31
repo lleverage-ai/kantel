@@ -1,9 +1,9 @@
 // A sandbox's Logs tab: one timeline, newest first, of the commands that ran in it and what happened to it (made,
-// snapshots taken, stopped, short of memory, lost). A command opens in place with its output, followed while it runs. A table on a wide
-// screen, rows on a phone. Follow asks every few seconds, while the page is on screen, for the commands started since
-// the newest it has and those it last saw running.
+// snapshots taken, stopped, short of memory, lost). A command opens in place with its output, followed while it runs. A
+// table on a wide screen, rows on a phone. Follow, on from the start while the sandbox runs, asks every few seconds,
+// while the page is on screen, for the commands started since the newest it has and those it last saw running.
 
-import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../primitives/button.tsx";
 import { useNow } from "../primitives/clock.ts";
 import { SegmentedControl } from "../primitives/controls.tsx";
@@ -28,6 +28,7 @@ import type {
 } from "./compute-model.ts";
 import { FOLLOWED_MAX, useFollow } from "./follow.ts";
 import { type HistoryRead, ShowMore, useHistory } from "./history.tsx";
+import { useKeepPlace } from "./keep-place.ts";
 import { messageOf, table, tableFrame } from "./parts.tsx";
 
 export type LogFilter = "all" | "commands" | "events";
@@ -204,6 +205,12 @@ export function withRead(
 	return next;
 }
 
+/** What of `since` was read after it was `old`. */
+export const readAfter = (
+	since: ReadonlyMap<string, SandboxCommand>,
+	old: ReadonlyMap<string, SandboxCommand>,
+): ReadonlyMap<string, SandboxCommand> => new Map([...since].filter(([id, command]) => old.get(id) !== command));
+
 /** What to ask for to bring `commands` up to date: those started since the newest, and those last seen running. */
 export const newerThan = (commands: readonly SandboxCommand[]) =>
 	commands.length === 0
@@ -258,12 +265,23 @@ function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string
 		setSince((current) => withRead(current, items));
 	}, []);
 	const { reload } = ran;
+	// What was read since stays until the whole has been read again, however long that takes, and then goes but for what
+	// came meanwhile, which may be newer.
+	const latestSince = useRef(since);
+	latestSince.current = since;
+	const replacing = useRef<ReadonlyMap<string, SandboxCommand>>(undefined);
 	const again = useCallback(() => {
-		setSince(new Map());
+		replacing.current = latestSince.current;
 		reload();
 	}, [reload]);
 	// Not while the whole is being read, or couldn't be: `useLoad` tries that again itself, and says so.
 	const ready = ran.state.status === "ready" && ran.state.stale === undefined && !ran.pending;
+	useLayoutEffect(() => {
+		const old = replacing.current;
+		if (!ready || old === undefined) return;
+		replacing.current = undefined;
+		setSince((current) => readAfter(current, old));
+	}, [ready]);
 	const shown = usePageShown();
 	useFollow(
 		following && ready,
@@ -385,15 +403,10 @@ export function SandboxLogs({
 	initialOpen?: readonly string[];
 }) {
 	const [filter, setFilter] = useState<LogFilter>("all");
-	const [follow, setFollow] = useState(false);
+	const [follow, setFollow] = useState(true);
+	const following = follow && sandbox.state === "running";
 	const lost = sandbox.state === "lost";
-	const {
-		ran,
-		commands,
-		take,
-		shown,
-		reload: readCommands,
-	} = useCommands(source, sandbox.id, follow && sandbox.state === "running", lost);
+	const { ran, commands, take, shown, reload: readCommands } = useCommands(source, sandbox.id, following, lost);
 	const taken = useHistory(
 		() => snapshots.history(sandbox.id, sandbox.accountId),
 		[snapshots, sandbox.id, sandbox.accountId],
@@ -412,10 +425,11 @@ export function SandboxLogs({
 		taken.reload();
 		happened.reload();
 	}, [ran.reload, taken.reload, happened.reload]);
-	// Opened or closed by the person; the newest failure starts open.
+	// Opened or closed by the person; the newest failure as they are first read starts open, and later ones don't.
 	const [opened, setOpened] = useState<ReadonlySet<string> | undefined>(() =>
 		initialOpen === undefined ? undefined : new Set(initialOpen),
 	);
+	const startsOpen = useRef<ReadonlySet<string>>(undefined);
 	const details = useId();
 	// A stop (or a save) adds a snapshot, and its event, and a stop ends its commands.
 	useReloadOn(sandbox.snapshot?.id, reload);
@@ -451,14 +465,17 @@ export function SandboxLogs({
 	);
 	const entries = timeline.filter((entry) => shownIn(entry, filter));
 	// The same one whatever is shown.
-	const open =
-		opened ??
-		new Set(
-			sandboxTimeline(sandbox, commands ?? [], [], [])
+	if (commands !== undefined) {
+		startsOpen.current ??= new Set(
+			sandboxTimeline(sandbox, commands, [], [])
 				.filter(failed)
 				.slice(0, 1)
 				.map((entry) => entry.id),
 		);
+	}
+	const open = opened ?? startsOpen.current ?? new Set();
+	const list = useRef<HTMLDivElement>(null);
+	useKeepPlace(list, { ids: entries.map(({ id }) => id).join(), of: filter, opened });
 	const toggle = (id: string) => {
 		const next = new Set(open);
 		if (next.has(id)) next.delete(id);
@@ -481,10 +498,10 @@ export function SandboxLogs({
 	const detailId = (id: string) => `${details}-${id}`;
 
 	return (
-		<div className="flex min-w-0 flex-col gap-3">
+		<div ref={list} className="flex min-w-0 flex-col gap-3 [overflow-anchor:none]">
 			<div className="flex flex-wrap items-center justify-between gap-3">
 				<SegmentedControl label="Show" options={FILTERS} value={filter} onChange={setFilter} />
-				<Switch label="Follow" checked={follow} onChange={setFollow} disabled={sandbox.state !== "running"} />
+				<Switch label="Follow" checked={following} onChange={setFollow} disabled={sandbox.state !== "running"} />
 			</div>
 			{unread !== undefined ? (
 				<Notice
