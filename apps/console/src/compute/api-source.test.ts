@@ -1018,7 +1018,35 @@ describe("snapshots", () => {
 		expect(asked).toHaveLength(4);
 	});
 
-	it("shows the saved snapshots before their sandboxes' names, and asks for only those sandboxes, once each", async () => {
+	it("has the saved snapshots' sandboxes' names with the list, asking for none, not even one it may not read", async () => {
+		const { api, fetchApi } = setup();
+		const made = await open(fetchApi);
+		const accountId = await personalAccount(made);
+		const box = await made.sandboxes.create({ accountId, kind: "isolate" });
+		await api.service.idle();
+		await made.snapshots.save(box.id, "golden");
+		const hidden = await made.snapshots.save(box.id, "hidden");
+		const asked: string[] = [];
+		const source = await open(async (input, init) => {
+			const { pathname } = new URL(input instanceof Request ? input.url : input, ORIGIN);
+			asked.push(pathname);
+			const answer = await fetchApi(input, init);
+			if (pathname !== "/v1/snapshots") return answer;
+			const page: { items: { id: string }[] } = await answer.json();
+			return Response.json({
+				items: page.items.map((each) => (each.id === hidden.id ? { ...each, sandboxName: "" } : each)),
+			});
+		});
+		asked.length = 0;
+		const saved = await source.snapshots.saved(accountId);
+		expect(saved.map((entry) => [entry.name, entry.sandboxName]).sort()).toEqual([
+			["golden", box.name],
+			["hidden", ""],
+		]);
+		expect(asked).toEqual(["/v1/snapshots"]);
+	});
+
+	it("asks an older gateway for the saved snapshots' sandboxes' names, once each, with the snapshots shown", async () => {
 		const { api, fetchApi } = setup();
 		const made = await open(fetchApi);
 		const accountId = await personalAccount(made);
@@ -1039,6 +1067,11 @@ describe("snapshots", () => {
 		});
 		const source = await open(async (input, init) => {
 			const { pathname } = new URL(input instanceof Request ? input.url : input, ORIGIN);
+			if (pathname === "/v1/snapshots") {
+				// As one from before the list named them.
+				const page: { items: object[] } = await (await fetchApi(input, init)).json();
+				return Response.json({ items: page.items.map((each) => ({ ...each, sandboxName: undefined })) });
+			}
 			if (!pathname.startsWith("/v1/sandboxes")) return fetchApi(input, init);
 			asked.push(pathname);
 			await answering;
