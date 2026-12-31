@@ -1,0 +1,334 @@
+package kantel
+
+// Files and directories into a sandbox.
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"unicode/utf8"
+
+	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
+	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
+)
+
+// textOf is content as text when it is UTF-8 with no NUL.
+func textOf(content []byte) (string, bool) {
+	if bytes.IndexByte(content, 0) >= 0 || !utf8.Valid(content) {
+		return "", false
+	}
+	return string(content), true
+}
+
+// writeBody is a file's write: as text where it is, else base64.
+func writeBody(p string, content []byte, mode string) api.WriteFileBody {
+	body := api.WriteFileBody{Path: p}
+	if text, ok := textOf(content); ok {
+		body.Content, body.Encoding = text, api.Ptr(api.FileEncodingUtf8)
+	} else {
+		body.Content, body.Encoding = base64.StdEncoding.EncodeToString(content), api.Ptr(api.FileEncodingBase64)
+	}
+	if mode != "" {
+		body.Mode = &mode
+	}
+	return body
+}
+
+// rawPartSize is a part of a file written in parts (files/parts): raw bytes, at most 64 MiB a part. The first is
+// firstRawPartSize, which says whether parts are taken at all: small enough for a self-hosted gateway from before them,
+// which reads a body it doesn't stream whole, up to 4 MiB, before it answers the route unknown.
+const (
+	rawPartSize      = 16 * 1024 * 1024
+	firstRawPartSize = 1024 * 1024
+	// archivePartSize is a part of an archive made as it is sent, each held in memory until it has arrived.
+	archivePartSize = 8 * 1024 * 1024
+)
+
+// errPartsUnsupported is putParts' answer when the sandbox, its host or Kantel doesn't take files in parts.
+var errPartsUnsupported = errors.New("files in parts aren't supported here")
+
+// partsUpload is one file going up in raw parts (files/parts) to p.
+type partsUpload struct {
+	client           *api.Client
+	sandboxID, p, id string
+}
+
+// begin sends the first part, of firstRawPartSize. errPartsUnsupported when it is refused as not_supported (an isolate, an
+// older host or image) or the route isn't there (an older Kantel).
+func (u *partsUpload) begin(ctx context.Context, part io.Reader) error {
+	err := u.write(ctx, 0, part)
+	var apiErr *api.Error
+	if errors.As(err, &apiErr) && (apiErr.Code == "not_supported" || apiErr.Status == 404 || apiErr.Status == 405 || apiErr.Status == 413) {
+		return errPartsUnsupported
+	}
+	if err != nil {
+		// Some of it may be staged.
+		u.abort(ctx)
+	}
+	return err
+}
+
+// write sends the part at offset.
+func (u *partsUpload) write(ctx context.Context, offset int64, part io.Reader) error {
+	_, err := u.client.WriteFilePart(ctx, u.sandboxID, &api.WriteFilePartQuery{Path: &u.p, Upload: &u.id, Offset: &offset},
+		part, "application/octet-stream")
+	return err
+}
+
+// complete puts the file at p once its size and SHA-256 are checked.
+func (u *partsUpload) complete(ctx context.Context, size int64, sum, mode string) error {
+	body := api.CompleteFilePartsBody{Path: u.p, Upload: u.id, Size: size, SHA256: sum}
+	if mode != "" {
+		body.Mode = &mode
+	}
+	_, err := u.client.CompleteFileParts(ctx, u.sandboxID, body)
+	return err
+}
+
+// abort takes away the parts that were sent.
+func (u *partsUpload) abort(ctx context.Context) {
+	_ = u.client.AbortFileParts(context.WithoutCancel(ctx), u.sandboxID, &api.AbortFilePartsQuery{Path: &u.p, Upload: &u.id})
+}
+
+// putPartsFile writes size bytes from f to p as raw parts (files/parts), four at a time, streaming each part straight
+// from f without holding the whole file in memory, then completes it with its size and SHA-256, so nothing is at p
+// until all of it has arrived and been checked. errPartsUnsupported when the first part is refused as not_supported
+// (an isolate, an older host or image) or the route isn't there (an older Kantel).
+func putPartsFile(ctx context.Context, client *api.Client, sandboxID, p string, f *os.File, size int64, mode string) (err error) {
+	upload := &partsUpload{client, sandboxID, p, randomID()}
+	if err := upload.begin(ctx, io.NewSectionReader(f, 0, min(firstRawPartSize, size))); err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			upload.abort(ctx)
+		}
+	}()
+	// Hash f while the remaining parts upload: if the file shrinks or changes meanwhile, either the read comes up short
+	// or CompleteFileParts rejects the mismatch.
+	type digest struct {
+		sum string
+		err error
+	}
+	hashed := make(chan digest, 1)
+	go func() {
+		sum, err := hashFile(f, size)
+		hashed <- digest{sum, err}
+	}()
+	var offsets []int64
+	for offset := int64(firstRawPartSize); offset < size; offset += rawPartSize {
+		offsets = append(offsets, offset)
+	}
+	if err := eachLimited(offsets, 4, func(offset int64) error {
+		return upload.write(ctx, offset, io.NewSectionReader(f, offset, min(rawPartSize, size-offset)))
+	}); err != nil {
+		return err
+	}
+	d := <-hashed
+	if d.err != nil {
+		return d.err
+	}
+	return upload.complete(ctx, size, d.sum, mode)
+}
+
+// hashFile is the SHA-256 of f's first size bytes, read 32 KiB at a time.
+func hashFile(f *os.File, size int64) (string, error) {
+	h := sha256.New()
+	n, err := io.Copy(h, io.NewSectionReader(f, 0, size))
+	if err == nil && n != size {
+		err = cli.Fail(fmt.Sprintf("%s changed size while it was uploaded (%d of %d bytes)", f.Name(), n, size))
+	}
+	return hex.EncodeToString(h.Sum(nil)), err
+}
+
+// putFileBase64Parts writes size bytes from f to p in 768 KiB base64 parts, which one command in the sandbox joins in
+// a file beside p and then writes to p, with the parts gone so there is room for it. An upload that isn't joined whole
+// leaves p as it was. The command takes away what it used however it ends, and what never got to it is taken away here.
+func putFileBase64Parts(ctx context.Context, client *api.Client, sandboxID, p string, f *os.File, size int64, mode string) error {
+	// Each upload's files have names of their own, so they never take the place of a file beside the target, nor of
+	// another upload's.
+	name := p + ".kantel-part-" + randomSuffix()
+	names, err := sendBase64Parts(ctx, client, sandboxID, name, f, size)
+	target, whole, parts := shellPath(p), shellPath(name), shellPaths(names)
+	ended := true
+	if err == nil {
+		chmod := ""
+		if mode != "" {
+			chmod = " && chmod " + mode + " " + target
+		}
+		ended, err = placeIn(ctx, client, sandboxID, "cat "+parts+" > "+whole+" && rm -f "+parts+" && cat "+whole+" > "+target+chmod+
+			"; s=$?; rm -f "+whole+" "+parts+"; exit $s", 120_000)
+	}
+	if err != nil && ended && len(names) > 0 {
+		_, _ = runIn(context.WithoutCancel(ctx), client, sandboxID, "rm -f "+whole+" "+parts, 30_000)
+	}
+	return err
+}
+
+// sendBase64Parts writes size bytes from f in parts named after name, reading one at a time, and answers their names,
+// that of a part that failed too. What it sent is checked against the file at the end, so a file that changed on the way fails.
+func sendBase64Parts(ctx context.Context, client *api.Client, sandboxID, name string, f *os.File, size int64) ([]string, error) {
+	var parts []string
+	buf := make([]byte, partSize)
+	sent := sha256.New()
+	for offset := int64(0); offset < size; {
+		want := int(min(int64(partSize), size-offset))
+		n, err := f.ReadAt(buf[:want], offset)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return parts, err
+		}
+		if n != want {
+			return parts, cli.Fail(fmt.Sprintf("%s changed size while it was uploaded", f.Name()))
+		}
+		sent.Write(buf[:n])
+		part := fmt.Sprintf("%s-%d", name, len(parts))
+		parts = append(parts, part)
+		if _, err := client.WriteFile(ctx, sandboxID, api.WriteFileBody{
+			Path: part, Content: base64.StdEncoding.EncodeToString(buf[:n]), Encoding: api.Ptr(api.FileEncodingBase64),
+		}); err != nil {
+			return parts, err
+		}
+		offset += int64(n)
+	}
+	now, err := hashFile(f, size)
+	if err == nil && now != hex.EncodeToString(sent.Sum(nil)) {
+		err = cli.Fail(fmt.Sprintf("%s changed while it was uploaded", f.Name()))
+	}
+	return parts, err
+}
+
+// executableMode is a local file's mode for the API when it is executable, such as 0755; else "".
+func executableMode(p string) (string, error) {
+	info, err := os.Stat(p)
+	if err != nil {
+		return "", err
+	}
+	return modeFromInfo(info), nil
+}
+
+func modeFromInfo(info fs.FileInfo) string {
+	perm := info.Mode().Perm()
+	if perm&0o111 == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%04o", uint32(perm))
+}
+
+// uploadFile copies a local file into the sandbox, reading from the file as it goes and answering its size.
+func uploadFile(ctx context.Context, client *api.Client, sandboxID, local, remote string) (int64, error) {
+	// It may be a pipe, as <(command) is: both opening and reading one wait for whoever writes it.
+	f, err := untilStopped(ctx, func() (*os.File, error) { return os.Open(local) })
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	size := info.Size()
+	mode := modeFromInfo(info)
+	if size <= maxFile {
+		content, err := untilStopped(ctx, func() ([]byte, error) { return io.ReadAll(io.LimitReader(f, maxFile+1)) })
+		if err != nil {
+			return 0, err
+		}
+		if len(content) <= maxFile {
+			_, err = client.WriteFile(ctx, sandboxID, writeBody(remote, content, mode))
+			return int64(len(content)), err
+		}
+		// More came than its size says: a pipe, a file under /proc, one still being written. What it holds is what is read
+		// from it, once, so that is kept and sent.
+		kept, err := spool(ctx, "", func(w io.Writer) (int64, error) {
+			return io.Copy(w, io.MultiReader(bytes.NewReader(content), f))
+		})
+		if err != nil {
+			return 0, err
+		}
+		defer kept.discard()
+		f, size = kept.File, kept.size
+	}
+	if err := putPartsFile(ctx, client, sandboxID, remote, f, size, mode); !errors.Is(err, errPartsUnsupported) {
+		return size, err
+	}
+	return size, putFileBase64Parts(ctx, client, sandboxID, remote, f, size, mode)
+}
+
+// uploadTree copies files (relative to root) into target in the sandbox, file by file. Deleted local files are left
+// out quietly.
+func uploadTree(ctx context.Context, client *api.Client, sandboxID, root string, files []string, target string, onFile func(string)) (copied, error) {
+	var mu sync.Mutex
+	var done copied
+	err := eachLimited(files, transferConcurrency, func(file string) error {
+		local := filepath.Join(root, file)
+		info, err := os.Stat(local)
+		if err != nil || !info.Mode().IsRegular() {
+			return nil // Tracked by git but deleted here.
+		}
+		remote := remoteJoin(target, file)
+		size, err := uploadFile(ctx, client, sandboxID, local, remote)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		done.Files++
+		done.Bytes += size
+		if onFile != nil {
+			onFile(remote)
+		}
+		return nil
+	})
+	return done, err
+}
+
+// uploadTreeTo copies files into target as the sandbox takes it best: one tar into a microVM, file by file into an
+// isolate. It answers where they went too: target made absolute from the sandbox's home (a microVM's /home/user, an
+// isolate's /workspace), or target as it is when the key may not read the sandbox to tell.
+func uploadTreeTo(c *cli.Context, client *api.Client, sandboxID, root string, files []string, target string, onFile func(string)) (copied, string, error) {
+	ctx := c.Ctx
+	microvm := false
+	to := target
+	sandbox, err := client.GetSandbox(ctx, sandboxID)
+	if err != nil {
+		// A key that may write files but not read the sandbox (no sandboxes:read) still pushes, one file at a time.
+		var apiErr *api.Error
+		if !errors.As(err, &apiErr) || apiErr.Code != "forbidden" {
+			return copied{}, "", err
+		}
+	} else {
+		microvm = sandbox.Type == api.SandboxTypeMicrovm
+		if !strings.HasPrefix(target, "/") {
+			home := "/home/user"
+			if !microvm {
+				home = "/workspace"
+			}
+			to = remoteJoin(home, target)
+		}
+	}
+	if microvm && archiveFits(ctx, client, sandboxID, target) {
+		done, err := uploadTreeArchive(ctx, client, sandboxID, root, files, target, onFile)
+		if err == nil {
+			return done, to, nil
+		}
+		// Extracting failed in the sandbox (a directory in the tree only root may write, say): the files API, as root,
+		// still can. Anything else, such as the sandbox stopping, fails as it is.
+		var cliErr *cli.Error
+		if !errors.As(err, &cliErr) || !strings.HasPrefix(cliErr.Message, "a command in ") {
+			return copied{}, "", err
+		}
+		c.Note("kantel: the archive couldn't be extracted (" + cliErr.Message + "); sending file by file")
+	}
+	done, err := uploadTree(ctx, client, sandboxID, root, files, target, onFile)
+	return done, to, err
+}
