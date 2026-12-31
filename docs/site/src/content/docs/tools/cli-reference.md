@@ -467,7 +467,7 @@ One word is a shell command line: kantel exec &lt;sandbox&gt; 'make &amp;&amp; m
 | `--attach <command>` | Follow a detached command's output to its end |
 | `--status <command>` | Show a command: its state and output so far |
 | `--kill <command>` | Stop a detached command |
-| `--stdin` | Give the command our stdin, read to its end first |
+| `--stdin` | Give the command our stdin, read to its end first: UTF-8 text only (kantel scp copies any file in) |
 
 ```sh
 # Run a shell command line
@@ -541,7 +541,7 @@ Copy a local file (up to 1 MiB) into a sandbox.
 kantel files put <sandbox> <local> <remote> [flags]
 ```
 
-A local path of - reads stdin. A binary file is sent as base64; an executable keeps its mode.
+A local path of - reads stdin. A binary file is sent as base64; an executable keeps its mode. kantel scp copies a bigger file.
 
 ### kantel files get
 

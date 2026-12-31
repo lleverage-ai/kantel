@@ -622,7 +622,8 @@ func commandsAndFiles() cli.Section {
 			Name:    "files put",
 			Summary: "Copy a local file (up to 1 MiB) into a sandbox",
 			Args:    []cli.Arg{{Name: "sandbox"}, {Name: "local"}, {Name: "remote"}},
-			Details: "A local path of - reads stdin. A binary file is sent as base64; an executable keeps its mode.",
+			Details: "A local path of - reads stdin. A binary file is sent as base64; an executable keeps its mode. kantel scp\n" +
+				"copies a bigger file.",
 			Run: func(c *cli.Context) error {
 				local := c.Arg(1)
 				p := resolvePath(c.IO.Cwd, local)
@@ -637,7 +638,12 @@ func commandsAndFiles() cli.Section {
 					return err
 				}
 				if len(content) > maxFile {
-					return cli.Fail(local + " is " + cli.Bytes(float64(len(content))) + ": copy files over 1 MiB with exec or ssh")
+					what, from := local, ShellQuote(local)
+					if local == "-" {
+						what, from = "stdin", "<file>"
+					}
+					return cli.Fail(what + " is over 1 MiB, the most files put sends. For a file of any size: kantel scp " + from + " " +
+						ShellQuote(c.Arg(0)+":"+c.Arg(2)))
 				}
 				mode := ""
 				if local != "-" {
@@ -753,7 +759,7 @@ func execCommand() *cli.Command {
 			{Name: "attach", Type: cli.String, Value: "<command>", Description: "Follow a detached command's output to its end"},
 			{Name: "status", Type: cli.String, Value: "<command>", Description: "Show a command: its state and output so far"},
 			{Name: "kill", Type: cli.String, Value: "<command>", Description: "Stop a detached command"},
-			{Name: "stdin", Type: cli.Bool, Description: "Give the command our stdin, read to its end first"},
+			{Name: "stdin", Type: cli.Bool, Description: "Give the command our stdin, read to its end first: UTF-8 text only (kantel scp copies any file in)"},
 		},
 		Details: "One word is a shell command line: kantel exec <sandbox> 'make && make test'. Several are a command and its\n" +
 			"arguments, quoted for the shell; put them after -- when they have flags of their own:\n" +
@@ -839,7 +845,12 @@ func runExec(c *cli.Context) error {
 		if err != nil {
 			return err
 		}
-		body.Stdin = api.Ptr(strings.ToValidUTF8(string(input), "�"))
+		// The API takes it as text, so any other byte would reach the command changed.
+		if !utf8.Valid(input) {
+			return cli.Usage("what is on stdin isn't UTF-8 text, all that --stdin can send: copy it in as a file with kantel scp, " +
+				"and have the command read that")
+		}
+		body.Stdin = api.Ptr(string(input))
 	}
 	var raw json.RawMessage
 	result, err := client.RunCommand(c.Ctx, sandboxID, body, api.Raw(&raw))

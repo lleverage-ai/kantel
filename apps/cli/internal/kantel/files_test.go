@@ -491,7 +491,9 @@ func TestFilesPutRefusesOverOneMiBAndSendsBinaryAsBase64(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, "bin"), []byte{0xff, 0, 0xfe}, 0o755)
 	big := run(t, []string{"files", "put", "sbx_test1", "big", "x"}, opts{configDir: dir})
 	eq(t, "big exit", big.Code, 1)
-	contains(t, "big", big.Stderr, "kantel: big is 1.0 MiB: copy files over 1 MiB with exec or ssh")
+	contains(t, "big", big.Stderr, "kantel: big is over 1 MiB, the most files put sends. For a file of any size: kantel scp big sbx_test1:x\n")
+	piped := run(t, []string{"files", "put", "sbx_test1", "-", "x"}, opts{stdin: strings.Repeat("x", maxFile+1)})
+	contains(t, "big stdin", piped.Stderr, "kantel: stdin is over 1 MiB, the most files put sends. For a file of any size: kantel scp <file> sbx_test1:x\n")
 	bin := run(t, []string{"files", "put", "sbx_test1", "bin", "x"}, opts{configDir: dir, routes: routes{
 		"PUT /v1/sandboxes/sbx_test1/files": func(call) any { return map[string]any{"path": "/home/user/x", "kind": "file", "size": 3} },
 	}})
@@ -501,6 +503,25 @@ func TestFilesPutRefusesOverOneMiBAndSendsBinaryAsBase64(t *testing.T) {
 		"PUT /v1/sandboxes/sbx_test1/files": func(call) any { return map[string]any{"path": "/home/user/x", "kind": "file", "size": 10} },
 	}})
 	eq(t, "stdin body", string(stdin.Calls[0].Raw), `{"content":"from stdin","encoding":"utf8","path":"x"}`)
+}
+
+func TestExecRefusesStdinThatIsNotText(t *testing.T) {
+	r := run(t, []string{"exec", "sbx_test1", "--stdin", "--", "tar", "x"}, opts{stdin: "a\xff\x00b"})
+	eq(t, "exit", r.Code, 2)
+	contains(t, "says", r.Stderr, "isn't UTF-8 text")
+	contains(t, "names", r.Stderr, "kantel scp")
+	eq(t, "nothing ran", len(r.Calls), 0)
+
+	// Text goes as it is, a replacement character of its own included.
+	text := "héllo \ufffd\n"
+	r = run(t, []string{"exec", "sbx_test1", "--stdin", "--", "cat"}, opts{stdin: text, routes: routes{
+		"POST /v1/sandboxes/sbx_test1/commands": func(c call) any {
+			return map[string]any{"id": "cmd_1", "sandboxId": "sbx_test1", "command": "cat", "cwd": "/", "state": "exited", "exitCode": 0,
+				"startedAt": 1, "stdout": c.Body["stdin"], "stderr": ""}
+		},
+		"GET /v1/sandboxes/sbx_test1/commands/cmd_1/output": func(c call) any { return kantelError(404, "not_found", "none") },
+	}})
+	eq(t, "text", r.Stdout, text)
 }
 
 func TestFilesLsCatGetAndRm(t *testing.T) {
