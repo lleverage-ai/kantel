@@ -165,6 +165,21 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		}
 	});
 
+	it("lists sandboxes by more labels than a statement takes values", async () => {
+		const { store } = await open();
+		const labels = Object.fromEntries(Array.from({ length: 120 }, (_, at) => [`label-${at}`, "yes"]));
+		for (const [id, own] of [
+			["sbx_all", labels],
+			["sbx_but_last", { ...labels, "label-119": "no" }],
+		] as const) {
+			await store.sandboxes.put({ id, accountId: "acc_a", state: "running", labels: own } as unknown as StoredSandbox);
+		}
+		for (const state of [["running"], ["running", "stopped"]] as const) {
+			const page = await store.sandboxes.listNewest({ accountId: "acc_a" }, { limit: 7, labels, anyOf: { state } });
+			expect(ids(page.items)).toEqual(["sbx_all"]);
+		}
+	});
+
 	it("answers the soonest due deliveries, some webhooks left out, as the memory store does", async () => {
 		const { store } = await open();
 		const memory = createMemoryStore();

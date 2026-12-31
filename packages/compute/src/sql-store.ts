@@ -100,6 +100,8 @@ function isUniqueViolation(error: unknown): boolean {
 
 /** Maximum bound values in a generated `IN (...)` list: stays safely below Cloudflare SQLite/D1's 100-parameter cap. */
 const SQL_IN_CHUNK = 80;
+/** The most labels a list looks for in SQL, as each binds two values; every one is checked on what that finds. */
+const SQL_LABELS = 8;
 
 /** Splits `items` into slices of at most `size` elements so generated `IN (...)` lists stay under the parameter cap. */
 function chunksOf<T>(items: readonly T[], size = SQL_IN_CHUNK): T[][] {
@@ -649,9 +651,9 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 				extra.clauses.push(`${list.column} IN (${list.values.map(() => "?").join(", ")})`);
 				extra.params.push(...list.values);
 			}
-			// Each label narrows the rows here, and is checked below. On Postgres it is looked for in the record's text, which
+			// The first labels narrow the rows here, and each is checked below. On Postgres it is looked for in the record's text, which
 			// is as `JSON.stringify` wrote it: reading the record as JSON takes several times as long.
-			for (const [name, value] of Object.entries(options.labels ?? {})) {
+			for (const [name, value] of Object.entries(options.labels ?? {}).slice(0, SQL_LABELS)) {
 				const key = JSON.stringify(name);
 				if (postgres) {
 					extra.clauses.push("strpos(data, ?) > 0");
