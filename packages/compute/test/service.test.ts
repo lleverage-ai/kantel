@@ -1,6 +1,6 @@
 import type { computeSchema } from "@kantel/api";
 import { createKantelClient, type KantelApiError } from "@kantel/api/sdk";
-import { KantelError } from "@kantel/contracts";
+import { AUTOMATIC_SNAPSHOT_TTL_MS, KantelError } from "@kantel/contracts";
 import { pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type InviteMail, inviteForSomeoneElse, inviteLink } from "../src/accounts.ts";
@@ -31,7 +31,6 @@ import {
 	SAVE_ADMISSION_LEASE_MS,
 	SNAPSHOT_EXPIRY_EVERY_MS,
 } from "../src/snapshot-bytes.ts";
-import { AUTOMATIC_SNAPSHOT_TTL_MS } from "../src/snapshots.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type ComputeStore, createMemoryStore, fenceClosedAccounts, type StoredCommand } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";

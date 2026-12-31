@@ -1,8 +1,8 @@
 // The Snapshots page (compute console, experimental): an account's saved snapshots, each sandbox's own history, and
 // the files in any of them. Saved snapshots have a name, stay until deleted, and new sandboxes start from them; a
-// sandbox's history is taken when it stops and regularly while it runs, and dropped after 14 days. Every call goes
-// through the `SnapshotsSource` the host binds; stories bind it to fixtures. The view is plain state the host can
-// mirror in its address (`view` and `onViewChange`), as the Environments page's is.
+// sandbox's history is taken when it stops, or when asked for, and each is kept for a while. Every call goes through
+// the `SnapshotsSource` the host binds; stories bind it to fixtures. The view is plain state the host can mirror in its
+// address (`view` and `onViewChange`), as the Environments page's is.
 
 import { type ReactNode, useCallback, useState } from "react";
 import { SegmentedControl, SelectField } from "../primitives/controls.tsx";
@@ -11,17 +11,21 @@ import { agoText } from "../primitives/format.ts";
 import { useLoad } from "../primitives/load.ts";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { EmptyState } from "../primitives/surface.tsx";
-import type {
-	ComputeAccount,
-	ComputeSource,
-	Sandbox,
-	SandboxKind,
-	SandboxSnapshot,
-	SavedSnapshot,
-	SnapshotsSource,
+import { ActionNotice } from "./action-notice.tsx";
+import {
+	type ComputeAccount,
+	type ComputeSource,
+	HISTORY_TAKEN,
+	type Sandbox,
+	type SandboxesSource,
+	type SandboxKind,
+	type SandboxSnapshot,
+	type SavedSnapshot,
+	type SnapshotsSource,
 } from "./compute-model.ts";
-import { SaidNotice, useSaid } from "./page-top.tsx";
 import { computePage, ReadFailed, TableSkeleton } from "./parts.tsx";
+import type { SandboxNotice } from "./sandbox-actions.tsx";
+import type { ForkCalls } from "./sandbox-fork.ts";
 import { SandboxHistory } from "./sandbox-history.tsx";
 import { SavedList } from "./saved-snapshots.tsx";
 import { type FilesAt, filesRoot, SnapshotFiles } from "./snapshot-files.tsx";
@@ -65,10 +69,10 @@ export type SnapshotsView =
 
 export interface SnapshotsPageProps {
 	readonly source: SnapshotsSource;
-	/** The account's sandboxes, to pick whose history to show. */
-	readonly sandboxes: {
-		list(accountId: string, show?: (soFar: readonly Sandbox[]) => void): Promise<readonly Sandbox[]>;
-	};
+	/** The account's sandboxes, to pick whose history to show, and to fork one from it. */
+	readonly sandboxes: Pick<SandboxesSource, "list" | "fork">;
+	/** A sandbox's page, to link a fork's from its notice. */
+	readonly sandboxHref?: ForkCalls["sandboxHref"];
 	readonly account: ComputeAccount;
 	/** A fixed time, for stories. */
 	readonly now?: number;
@@ -117,6 +121,7 @@ const backLabel = (back: SnapshotsView): string =>
 export function SnapshotsPage({
 	source,
 	sandboxes,
+	sandboxHref,
 	account,
 	now: fixedNow,
 	view: controlled,
@@ -135,7 +140,7 @@ export function SnapshotsPage({
 		},
 		[onViewChange],
 	);
-	const said = useSaid();
+	const [notice, setNotice] = useState<SandboxNotice>();
 	const now = fixedNow ?? Date.now();
 
 	if (view.name === "files") {
@@ -176,14 +181,14 @@ export function SnapshotsPage({
 	return (
 		<div className={computePage}>
 			<PageHeader title="Snapshots" />
-			<SaidNotice of={said} />
+			{notice === undefined ? null : <ActionNotice notice={notice} onDismiss={() => setNotice(undefined)} />}
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<SegmentedControl
 					label="Show snapshots"
 					options={TABS}
 					value={view.name}
 					onChange={(tab) => {
-						said.dismiss();
+						setNotice(undefined);
 						go(tab === "saved" ? { name: "saved" } : { name: "sandbox" });
 					}}
 				/>
@@ -196,7 +201,7 @@ export function SnapshotsPage({
 					{...(onStartFrom === undefined ? {} : { onStartFrom })}
 					{...(hostsOf === undefined ? {} : { hostsOf })}
 					onBrowse={(saved) => browse(saved.id, saved.name, saved.kind)}
-					say={said.say}
+					say={(text) => setNotice({ level: "info", text })}
 				/>
 			) : (
 				<BySandbox
@@ -207,7 +212,7 @@ export function SnapshotsPage({
 					now={now}
 					onPick={(sandboxId) => go({ name: "sandbox", sandboxId })}
 					onBrowse={(box, snap) => browse(snap.id, `${box.name}, ${agoText(snap.takenAt, now)}`, box.kind)}
-					say={said.say}
+					fork={{ source: sandboxes, onNotice: setNotice, sandboxHref }}
 				/>
 			)}
 		</div>
@@ -222,7 +227,7 @@ function BySandbox({
 	now,
 	onPick,
 	onBrowse,
-	say,
+	fork,
 }: {
 	source: SnapshotsSource;
 	sandboxes: SnapshotsPageProps["sandboxes"];
@@ -231,7 +236,7 @@ function BySandbox({
 	now: number;
 	onPick: (sandboxId: string) => void;
 	onBrowse: (box: Sandbox, snap: SandboxSnapshot) => void;
-	say: (text: string) => void;
+	fork: ForkCalls;
 }) {
 	const { state, reload } = useLoad<readonly Sandbox[]>(
 		(show) => sandboxes.list(account.id, show),
@@ -246,7 +251,7 @@ function BySandbox({
 	if (chosen === undefined) {
 		return (
 			<EmptyState title="No sandboxes yet">
-				Each sandbox keeps its own history here: Kantel takes a snapshot when it stops, and regularly while it runs.
+				Each sandbox's own snapshots show here: Kantel takes one when it stops.
 			</EmptyState>
 		);
 	}
@@ -255,7 +260,7 @@ function BySandbox({
 			<div className="max-w-(--kt-card-width)">
 				<SelectField
 					label="Sandbox"
-					hint="Taken when it stops and regularly while it runs, and kept for 14 days."
+					hint={`${HISTORY_TAKEN}.`}
 					value={chosen.id}
 					onChange={(event) => onPick(event.currentTarget.value)}
 					options={list.map((box) => ({
@@ -271,7 +276,7 @@ function BySandbox({
 				now={now}
 				fill
 				onBrowse={(snap) => onBrowse(chosen, snap)}
-				say={say}
+				fork={fork}
 			/>
 		</>
 	);
@@ -288,6 +293,7 @@ export function SnapshotsRoute({
 	snapshot,
 	at,
 	href,
+	sandboxHref,
 	newFromHref,
 	navigate,
 	timing,
@@ -301,6 +307,7 @@ export function SnapshotsRoute({
 	at: FilesAt;
 	/** The address of the saved list, or a sandbox's history, with a snapshot's files open over it when given. */
 	href: (sandboxId: string | undefined, at: FilesAt, snapshot?: string) => string;
+	sandboxHref: (sandboxId: string) => string;
 	/** The address of New sandbox from a snapshot. */
 	newFromHref: (snapshotId: string) => string;
 	navigate: (path: string) => void;
@@ -339,6 +346,7 @@ export function SnapshotsRoute({
 		<SnapshotsPage
 			source={source.snapshots}
 			sandboxes={source.sandboxes}
+			sandboxHref={sandboxHref}
 			account={account}
 			view={view}
 			onViewChange={(next) => {

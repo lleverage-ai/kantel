@@ -14,6 +14,7 @@ import {
 	type ComputeStore,
 	replaceRecord,
 	type Says,
+	type SeenSandbox,
 	type StoredDelivery,
 	type StoredEvent,
 	type StoredSandbox,
@@ -56,7 +57,7 @@ export interface EventsOptions {
 	readonly secrets: StoredSecrets;
 	readonly sealer?: Sealer;
 	readonly live: LiveFeed;
-	readonly access: Pick<SandboxAccess, "canSee" | "watcherInAccount">;
+	readonly access: Pick<SandboxAccess, "canSee" | "canSeeEach" | "watcherInAccount">;
 	readonly once: Idempotency["once"];
 }
 
@@ -92,7 +93,7 @@ const OUT_OF_ORDER_MS = 60_000;
 
 export function createEvents(options: EventsOptions): Events {
 	const { store, now, dispatcher, exporter, outbound, secrets, sealer, live, once } = options;
-	const { canSee, watcherInAccount } = options.access;
+	const { canSee, canSeeEach, watcherInAccount } = options.access;
 
 	/**
 	 * How `once` keeps an answer holding a webhook's signing secret: sealed, as any secret answer. Without a key it is kept
@@ -271,15 +272,16 @@ export function createEvents(options: EventsOptions): Events {
 					// Asked of their records as they are now: one made private since it changed is its owner's alone at once.
 					const ids = changes.map(({ change }) => change.sandboxId);
 					const records = new Map((await store.sandboxesRead(ids)).map((record) => [record.id, record]));
-					const seen = await Promise.all(
-						changes.map(async ({ change, last }) => {
-							const sandbox = records.get(change.sandboxId) ?? last;
-							// Gone (a create that failed) at another gateway, it stays with the account's admins and unlimited keys.
-							if (sandbox === undefined) return !limited && (roleNow === "owner" || roleNow === "admin");
-							return canSee(current, sandbox, roleNow);
-						}),
-					);
-					return changes.filter((_, at) => seen[at]);
+					const known = new Map<string, SeenSandbox>();
+					for (const { change, last } of changes) {
+						const sandbox = records.get(change.sandboxId) ?? last;
+						if (sandbox !== undefined) known.set(change.sandboxId, sandbox);
+					}
+					const visible = await canSeeEach(current, [...known.values()], roleNow);
+					const seen = new Map([...known.keys()].map((id, at) => [id, visible[at] === true]));
+					// Gone (a create that failed) at another gateway, it stays with the account's admins and unlimited keys.
+					const gone = !limited && (roleNow === "owner" || roleNow === "admin");
+					return changes.filter(({ change }) => seen.get(change.sandboxId) ?? gone);
 				},
 			});
 		},

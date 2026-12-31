@@ -482,13 +482,10 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 					if (where?.accountId !== undefined && anyOf === undefined) unboundedAccountListCalls++;
 					return sql.sandboxes.list(where, anyOf);
 				},
-				listNewest: (
-					where: Parameters<typeof sql.sandboxes.listNewest>[0],
-					opts: Parameters<typeof sql.sandboxes.listNewest>[1],
-				) => {
+				listNewest: ((where, opts) => {
 					listNewestCalls++;
 					return sql.sandboxes.listNewest(where, opts);
-				},
+				}) as typeof sql.sandboxes.listNewest,
 			},
 		};
 		const api = createComputeApi({
@@ -1151,6 +1148,65 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		expect(await statementsOf(12)).toBe(forOne);
 		// Not the shared host, nor one that isn't there, nor another account's.
 		expect(await seen(person("ann"))).toEqual([]);
+	});
+
+	it("asks who has left once for a whole list, and reads the hosts once to plan forks", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		const counter = countingDriver(database.driver);
+		const store = createSqlComputeStore(counter.driver);
+		const stub = createStubBackend({ now: () => NOW });
+		let hostReads = 0;
+		const api = createComputeApi({
+			backend: {
+				...stub,
+				capabilities: async () => {
+					hostReads += 1;
+					return stub.capabilities();
+				},
+			},
+			store,
+			now: () => NOW,
+			authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", email: "tom@example.test" }),
+		});
+		cleanups.push(() => api.close());
+		const tom = createKantelClient({
+			baseUrl: "http://compute.test/v1",
+			token: "tok",
+			fetch: async (input, init) =>
+				(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+		});
+		const account = (await tom.createOrganisation({ name: "Acme" })).id;
+		const of: string[] = [];
+		for (let i = 0; i < 12; i += 1) {
+			const { id } = await tom.createSandbox({ account, visibility: "private", wait: true });
+			await tom.stopSandbox(id, {});
+			// Three each of four people, of whom two have left.
+			const ownerUserId = `usr_${i % 4}`;
+			await store.sandboxes.update(id, (current) => ({ ...current, ownerUserId }));
+			if (i % 4 < 2) of.push(id);
+			else {
+				const member = { id: `${account}:${ownerUserId}`, accountId: account, userId: ownerUserId };
+				await store.members.put({ ...member, role: "member", joinedAt: NOW });
+			}
+		}
+		const listed = async (read: () => Promise<{ readonly items: readonly unknown[] }>) => {
+			await read();
+			counter.reset();
+			const { items } = await read();
+			return { items: items.length, statements: counter.stats().statements };
+		};
+		const sandboxes = await listed(() => tom.listSandboxes({ account, all: true }));
+		const snapshots = await listed(() => tom.listSnapshots({ account }));
+		// Whose people are still there is one statement for either list.
+		expect(sandboxes).toEqual({ items: of.length, statements: 4 });
+		expect(snapshots).toEqual({ items: of.length, statements: 6 });
+
+		const { id } = await tom.createSandbox({ account, wait: true });
+		hostReads = 0;
+		await tom.forkSandbox(id, { count: 3 });
+		expect(hostReads).toBe(1);
 	});
 
 	it("lists sandboxes without how their templates boot or their environments, answering what each alone does", async () => {

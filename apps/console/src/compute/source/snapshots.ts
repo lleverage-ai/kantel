@@ -13,12 +13,13 @@ type UiSavedSnapshot = Awaited<ReturnType<SnapshotsSource["saved"]>>[number];
 /** How many sandboxes are asked for their names at once: what a browser sends one server side by side. */
 const NAMES_AT_ONCE = 6;
 
-/** How many of a lost sandbox's newest saved snapshots are looked at for one another host holds. */
-const SURVIVORS = 3;
+/** How many of a lost sandbox's saved snapshots are looked at together, and in all, for one another host holds. */
+const SURVIVORS_AT_ONCE = 3;
+const SURVIVORS = 100;
 
-/** Why a snapshot was taken: the API's manual and save triggers aren't the UI's, and it has no fork trigger. */
+/** Why a snapshot was taken: a sandbox's own is never the API's `save`, and one that doesn't say was taken as it ran. */
 function reasonOf(trigger: Snapshot["trigger"]): UiSnapshotReason {
-	return trigger === "stop" ? "stop" : "periodic";
+	return trigger === "stop" || trigger === "manual" ? trigger : "periodic";
 }
 
 function sandboxSnapshotOf(snapshot: Snapshot, sandboxId: string): UiSandboxSnapshot {
@@ -29,8 +30,7 @@ function sandboxSnapshotOf(snapshot: Snapshot, sandboxId: string): UiSandboxSnap
 		reason: reasonOf(snapshot.trigger),
 		// The API leaves the size out while it is unknown.
 		sizeBytes: snapshot.sizeBytes ?? 0,
-		// An automatic snapshot always has an expiry; without one, it shows as due now.
-		expiresAt: snapshot.expiresAt ?? snapshot.createdAt,
+		...(snapshot.expiresAt === undefined ? {} : { expiresAt: snapshot.expiresAt }),
 	};
 }
 
@@ -89,9 +89,22 @@ export function snapshotsSource({ api }: Context): SnapshotsSource {
 		survivor: async ({ id, accountId, hostId }) => {
 			// Newest first. Only a snapshot's details say which hosts hold it.
 			const { items } = await api.listSnapshots({ account: accountId, sandboxId: id, kind: "saved", limit: SURVIVORS });
-			const read = await Promise.all(items.map((snapshot) => api.getSnapshot(snapshot.id)));
-			const left = read.find((snapshot) => heldElsewhere(snapshot.hosts ?? [], hostId));
-			return left === undefined ? undefined : savedSnapshotOf(left, "");
+			const failed: unknown[] = [];
+			for (let from = 0; from < items.length; from += SURVIVORS_AT_ONCE) {
+				const read = await Promise.all(
+					items.slice(from, from + SURVIVORS_AT_ONCE).map(({ id }) =>
+						api.getSnapshot(id).catch((error: unknown) => {
+							failed.push(error);
+							return undefined;
+						}),
+					),
+				);
+				const left = read.find((snapshot) => heldElsewhere(snapshot?.hosts ?? [], hostId));
+				if (left !== undefined) return savedSnapshotOf(left, "");
+			}
+			// None that could be read: whether one is left isn't known.
+			if (failed.length > 0) throw failed[0];
+			return undefined;
 		},
 		history: async (sandboxId, accountId) => {
 			// A list defaults to the person's own account, so it names the sandbox's.

@@ -34,7 +34,7 @@ describe("a sandbox's timeline read in parts", () => {
 			id: `snap_${at}`,
 			sandboxId: "sbx_1",
 			takenAt: at,
-			reason: "periodic" as const,
+			reason: "manual" as const,
 			sizeBytes: 1,
 			expiresAt: 100,
 		});

@@ -97,9 +97,7 @@ export function createUsageExport(options: UsageExportOptions): UsageExport {
 				// Nobody is exporting metrics: still settle closed 5-minute means and advance cursors in memory without reading
 				// sandboxes from the store.
 				for (const id of sandboxSeries.keys()) {
-					const from = exportedUntil.get(id) ?? now() - EXPORT_LOOKBACK_MS;
-					const { points } = sandboxSeries.read(id, from);
-					const last = points[points.length - 1];
+					const last = sandboxSeries.latest(id);
 					if (last !== undefined) exportedUntil.set(id, last.at);
 				}
 				await settleUsage();

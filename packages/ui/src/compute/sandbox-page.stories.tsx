@@ -19,6 +19,7 @@ function Scenario({
 	unavailable,
 	usage = "live",
 	unshaped = false,
+	uncheckable = false,
 }: {
 	sandboxId?: string;
 	/** Where the Files tab opens, as the address would say. */
@@ -34,6 +35,8 @@ function Scenario({
 	usage?: "live" | "loading" | "none";
 	/** Made before shapes: the API says nothing of what it was given. */
 	unshaped?: boolean;
+	/** Lost, whether a snapshot of it is left on another host can't be read. */
+	uncheckable?: boolean;
 }) {
 	const [source] = useState(() => {
 		const made = createComputeFixtures({ hosting, ...options });
@@ -63,10 +66,13 @@ function Scenario({
 					}),
 		};
 	});
+	const [snapshots] = useState(() =>
+		uncheckable ? { ...source.snapshots, survivor: () => Promise.reject(new Error("No answer.")) } : source.snapshots,
+	);
 	return (
 		<SandboxPage
 			source={sandboxes}
-			snapshots={source.snapshots}
+			snapshots={snapshots}
 			egress={source.egress}
 			hosting={hosting}
 			sandboxId={sandboxId}
@@ -204,7 +210,12 @@ export const LostWithSnapshot: Story = () => (
 	<Scenario sandboxId="sbx_4d8n1x7pe2" options={{ lost: ["sbx_4d8n1x7pe2"] }} />
 );
 
-/** The same on a phone. */
+/** One lost where whether a snapshot is left can't be read: it says so, and checks again when asked. */
+export const LostUnchecked: Story = () => (
+	<Scenario sandboxId="sbx_4d8n1x7pe2" options={{ lost: ["sbx_4d8n1x7pe2"] }} uncheckable />
+);
+
+/** The same as with a snapshot, on a phone. */
 export const LostWithSnapshotMobile: Story = () => (
 	<Scenario sandboxId="sbx_4d8n1x7pe2" options={{ lost: ["sbx_4d8n1x7pe2"] }} narrow />
 );

@@ -14,19 +14,16 @@ import type { MenuEntry } from "../primitives/menu.tsx";
 import {
 	canMove,
 	HOST_UNREACHABLE_LABEL,
-	SANDBOX_STATE_LABELS,
 	type Sandbox,
 	type SandboxesSource,
 	type SavedSnapshot,
 	type SaveSnapshotOptions,
-	sandboxActions,
-	UNRESPONSIVE_LABEL,
 } from "./compute-model.ts";
 import { ConfirmDialog } from "./confirm-dialog.tsx";
 import { useDialogChange } from "./dialog-change.ts";
-import { autoStopChanges, forks, idleStopChanges } from "./one-change.ts";
-import { messageOf } from "./parts.tsx";
+import { autoStopChanges, idleStopChanges } from "./one-change.ts";
 import { noteRunAsked } from "./run-requests.ts";
+import { forkSandbox, NO_SNAPSHOT, unless, useForking, whyNoFork } from "./sandbox-fork.ts";
 import { MoveDialog } from "./sandbox-move.tsx";
 
 /** What an action came to, for the page to say (`ActionNotice`). */
@@ -121,19 +118,6 @@ export const canUpgrade = (sandbox: Pick<Sandbox, "kind" | "state" | "hostUnreac
 	sandbox.hostUnreachable !== true &&
 	(sandbox.state === "running" || sandbox.state === "stopped");
 
-const NO_SNAPSHOT = "No snapshot yet";
-
-/** Why a sandbox can't be forked now, in the menu's few words; undefined where it can. */
-export function whyNoFork(
-	sandbox: Pick<Sandbox, "state" | "unresponsive" | "snapshot" | "hostUnreachable">,
-): string | undefined {
-	if (sandbox.hostUnreachable === true) return HOST_UNREACHABLE_LABEL;
-	const unresponsive = sandbox.state === "running" && sandbox.unresponsive !== undefined;
-	if (unresponsive) return UNRESPONSIVE_LABEL;
-	if (!sandboxActions(sandbox.state).fork) return SANDBOX_STATE_LABELS[sandbox.state];
-	return sandbox.snapshot === undefined ? NO_SNAPSHOT : undefined;
-}
-
 /**
  * Why a snapshot of a sandbox can't be saved now, undefined where it can: a running one's disk is saved as it is then,
  * any other's latest snapshot, and either is on its host.
@@ -142,9 +126,6 @@ export function whyNoSave(sandbox: Pick<Sandbox, "state" | "snapshot" | "hostUnr
 	if (sandbox.hostUnreachable === true) return HOST_UNREACHABLE_LABEL;
 	return sandbox.state === "running" || sandbox.snapshot !== undefined ? undefined : NO_SNAPSHOT;
 }
-
-/** An item's `disabled`, with why at the row's end. */
-const unless = (why: string | undefined) => (why === undefined ? {} : { disabled: true, detail: why });
 
 /**
  * The menu's items for `sandbox`, and the dialogs they open (render `dialogs` once beside the menu). Each item is
@@ -157,8 +138,8 @@ export function useSandboxMenu(
 	sandbox: Sandbox | undefined,
 	calls: SandboxMenuCalls,
 ): { entries: readonly MenuEntry[]; dialogs: ReactNode; restartOnLatest?: () => void } {
-	const { source, save, onChange, asked, onNotice, sandboxHref } = calls;
-	const forking = useSyncExternalStore(forks.subscribe, forks.changing, forks.changing).has(sandbox?.id ?? "");
+	const { source, save, onChange, asked, onNotice } = calls;
+	const forking = useForking(sandbox?.id ?? "");
 	const [open, setOpen] = useState<"delete" | "save" | "auto-stop" | "idle-stop" | "restart" | "upgrade" | "move">();
 	const close = () => setOpen(undefined);
 	const afresh = (start: () => void) => {
@@ -180,26 +161,7 @@ export function useSandboxMenu(
 						label: forking ? "Forking" : "Fork",
 						icon: <ForkIcon size="sm" />,
 						...(forking ? { disabled: true } : unless(whyNoFork(sandbox))),
-						onSelect: () => {
-							onNotice({ level: "info", text: `Forking ${sandbox.name}…`, busy: true });
-							forks
-								.run(sandbox.id, () => source.fork(sandbox.id))
-								.then(
-									(fork) => {
-										onChange(fork, fork.id);
-										onNotice({
-											level: "info",
-											text: `Forked ${sandbox.name} as ${fork.name}.`,
-											...(sandboxHref === undefined ? {} : { link: { name: fork.name, href: sandboxHref(fork.id) } }),
-										});
-									},
-									(caught: unknown) =>
-										onNotice({
-											level: "error",
-											text: messageOf(caught, `Kantel couldn't fork ${sandbox.name}. Try again.`),
-										}),
-								);
-						},
+						onSelect: () => forkSandbox(calls, sandbox),
 					},
 					...(save === undefined
 						? []

@@ -169,8 +169,8 @@ export function sandboxesSource(context: Context): SandboxesSource {
 		stop: async (id) => view(await api.stopSandbox(id, {})),
 		pause: async (id) => view(await api.stopSandbox(id, { keepMemory: true })),
 		resume: async (id) => view(await api.resumeSandbox(id, {})),
-		fork: async (id) => {
-			const [fork] = (await api.forkSandbox(id, {})).items;
+		fork: async (id, snapshotId) => {
+			const [fork] = (await api.forkSandbox(id, snapshotId === undefined ? {} : { snapshotId })).items;
 			if (fork === undefined) throw new Error("Kantel made no fork of that sandbox.");
 			return view(fork);
 		},

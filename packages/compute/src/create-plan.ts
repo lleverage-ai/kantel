@@ -636,6 +636,7 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 	 * source's own, whatever `size` says: a host copies the running machine as it is.
 	 */
 	async function forkMachine(
+		capabilities: BackendCapabilities,
 		source: StoredSandbox,
 		snapshot: StoredSnapshot | undefined,
 		copies: StoredSandbox | StoredSnapshot,
@@ -644,7 +645,6 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 		if (snapshot === undefined) return sandboxMachine({ copies: source }, {}, []);
 		// Its snapshot is on the source's host, which another size is then made as: its preset, keeping a copied disk
 		// bigger than the preset's own.
-		const capabilities = await backend.capabilities();
 		const on = copiedOn(
 			capabilities.hosts.find((host) => host.id === source.hostId),
 			capabilities.sizes,
@@ -662,13 +662,13 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 	 * after another, and a host may drop one still in use as it takes the next: in turn, unless it says it doesn't (a
 	 * microVM's), or its backend has no such hosts (the stub).
 	 */
-	async function forksAtOnce(
+	function forksAtOnce(
+		{ hosts }: BackendCapabilities,
 		source: StoredSandbox,
 		snapshot: StoredSnapshot | undefined,
 		count: number,
-	): Promise<number> {
+	): number {
 		if (snapshot !== undefined || count === 1) return FORKS_AT_ONCE;
-		const { hosts } = await backend.capabilities();
 		const features = hosts.find((host) => host.id === source.hostId)?.features;
 		const beside = source.type === "microvm" && features?.includes(LIVE_FORKS_FEATURE) === true;
 		return features === undefined || beside ? FORKS_AT_ONCE : 1;
@@ -686,7 +686,8 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 		const account = await store.accounts.get(source.accountId);
 		refuseSharedPersonal(account, body.visibility);
 		await requireCapacity(source.accountId, count);
-		const known = await ensureHosts();
+		const read = backend.capabilities();
+		const [capabilities, known] = await Promise.all([read, ensureHosts(read)]);
 		// Their pool: from a snapshot, the snapshot's (refused where its host has since gone to another), else the
 		// source's, whose host they stay on.
 		const poolId = snapshot === undefined ? source.poolId : ((await poolOfSnapshot(snapshot, known)) ?? source.poolId);
@@ -700,13 +701,13 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 			source.hostPin,
 		);
 		const copies = snapshot !== undefined && recordsMachine(snapshot) ? snapshot : source;
-		const machine = type === "microvm" ? await forkMachine(source, snapshot, copies, body) : undefined;
+		const machine = type === "microvm" ? await forkMachine(capabilities, source, snapshot, copies, body) : undefined;
 		return {
 			body,
 			account,
 			source,
 			count,
-			atOnce: await forksAtOnce(source, snapshot, count),
+			atOnce: forksAtOnce(capabilities, source, snapshot, count),
 			snapshot,
 			ref,
 			type,

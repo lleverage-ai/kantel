@@ -329,7 +329,12 @@ export function SandboxPage(props: SandboxPageProps) {
 					embedded
 				/>
 			) : view === "snapshots" ? (
-				<SnapshotsTab source={snapshots} sandbox={sandbox} now={now} onNotice={setNotice} />
+				<SnapshotsTab
+					source={snapshots}
+					sandbox={sandbox}
+					now={now}
+					fork={{ source, onNotice: setNotice, sandboxHref }}
+				/>
 			) : (
 				<FilesTab
 					source={source}

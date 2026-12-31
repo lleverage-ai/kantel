@@ -1,7 +1,7 @@
 // A sandbox's ports with an HTTPS URL of their own, on its Overview: each private (only with the token from when it
 // was exposed) or public (anyone with the URL). Expose gives a port a URL; a private port's link carries its token and
 // is shown once, to copy. A private port's listed address has no token, so it's shown as an address, not a link: New
-// link gives it another. One change to a port at a time, so a later Hide can't be undone by an earlier change landing
+// link gives it another, which ends the one before, and asks first. One change to a port at a time, so a later Hide can't be undone by an earlier change landing
 // after it; the guard belongs to the sandbox, not to this view, so leaving the tab mid-change doesn't drop it. Every
 // call goes through the `SandboxesSource` the host binds.
 
@@ -16,6 +16,7 @@ import { Menu } from "../primitives/menu.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import type { SandboxesSource, SandboxPort } from "./compute-model.ts";
+import { ConfirmDialog } from "./confirm-dialog.tsx";
 import { useDialogChange } from "./dialog-change.ts";
 import { type Changes, oneChangeEach } from "./one-change.ts";
 import { messageOf, SectionHeading, table } from "./parts.tsx";
@@ -38,6 +39,9 @@ function Visibility({ isPublic }: { isPublic: boolean }) {
 		</span>
 	);
 }
+
+/** What a private port's new link does to one shared before: a port has one token at a time. */
+const endsLink = (port: number): string => `Links to port ${port} shared before stop working.`;
 
 export type PortChanges = Changes<number>;
 
@@ -76,6 +80,8 @@ export function SandboxPorts({
 	const [exposing, setExposing] = useState(false);
 	// A private port's URL with its token, as exposing it answered: shown once.
 	const [issued, setIssued] = useState<SandboxPort>();
+	// The private port whose new link is being asked about.
+	const [renewing, setRenewing] = useState<number>();
 	// The ports with a change on its way: another to the same port waits for it to answer.
 	const changes = sandboxPortChanges(sandboxId);
 	const busy = useSyncExternalStore(changes.subscribe, changes.changing);
@@ -210,7 +216,7 @@ export function SandboxPorts({
 														variant="ghost"
 														icon={<NewLinkIcon size="sm" />}
 														busy={pending}
-														onClick={() => change(port, false)}
+														onClick={() => setRenewing(port.port)}
 													>
 														New link
 													</Button>
@@ -245,7 +251,7 @@ export function SandboxPorts({
 																		label: "New link",
 																		icon: <NewLinkIcon size="sm" />,
 																		disabled: pending,
-																		onSelect: () => change(port, false),
+																		onSelect: () => setRenewing(port.port),
 																	},
 																	{
 																		kind: "item" as const,
@@ -277,18 +283,39 @@ export function SandboxPorts({
 					</table>
 				</div>
 			)}
-			<ExposeDialog sandboxId={sandboxId} open={exposing} onClose={() => setExposing(false)} onExpose={expose} />
+			<ConfirmDialog
+				open={renewing !== undefined}
+				title="New link?"
+				action="New link"
+				variant="primary"
+				what={`make port ${renewing} a new link`}
+				of={`${sandboxId} ${renewing}`}
+				onClose={() => setRenewing(undefined)}
+				onConfirm={() => (renewing === undefined ? undefined : expose(renewing, false))}
+			>
+				<p>{renewing === undefined ? null : endsLink(renewing)}</p>
+			</ConfirmDialog>
+			<ExposeDialog
+				sandboxId={sandboxId}
+				ports={state.status === "ready" ? state.value : []}
+				open={exposing}
+				onClose={() => setExposing(false)}
+				onExpose={expose}
+			/>
 		</section>
 	);
 }
 
 function ExposeDialog({
 	sandboxId,
+	ports,
 	open,
 	onClose,
 	onExpose,
 }: {
 	sandboxId: string;
+	/** Those exposed already: exposing a private one again gives it a new link. */
+	ports: readonly SandboxPort[];
 	open: boolean;
 	onClose: () => void;
 	onExpose: (port: number, isPublic: boolean) => Promise<void>;
@@ -307,6 +334,7 @@ function ExposeDialog({
 	});
 	const number = Number(port);
 	const valid = /^\d+$/.test(port) && number >= 1 && number <= 65535;
+	const renews = valid && !isPublic && ports.some((each) => each.port === number && !each.public);
 	return (
 		<Dialog
 			open={open}
@@ -341,6 +369,7 @@ function ExposeDialog({
 					checked={isPublic}
 					onChange={(event) => setPublic(event.currentTarget.checked)}
 				/>
+				{renews ? <span className="text-sm text-muted">{endsLink(number)}</span> : null}
 			</div>
 			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
 		</Dialog>
