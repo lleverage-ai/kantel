@@ -112,10 +112,7 @@ export function createBackendSnapshots({ hosts, calls, warn }: BackendSnapshotsO
 				sandboxId,
 				"snapshot.save",
 				{ snapshotId: id, ...(options?.memory === true ? { memory: true } : {}) },
-				undefined,
-				DISK_COPY_TIMEOUT_MS,
-				undefined,
-				hostId,
+				{ timeoutMs: DISK_COPY_TIMEOUT_MS, hostId },
 			);
 			return takenOn(hostId, snap);
 		},

@@ -12,13 +12,12 @@ import {
 	type SandboxBackend,
 } from "@kantel/compute";
 import { isKantelError, KantelError } from "@kantel/contracts";
-import { type BackendCalls, fromBase64, pause, toBase64 } from "./backend-calls.ts";
+import { type BackendCallOptions, type BackendCalls, fromBase64, pause, toBase64 } from "./backend-calls.ts";
 import { suspendedOnHost, unanswered } from "./host-errors.ts";
 import {
 	HOST_EVENT_EXEC_MORE,
 	HOST_EXEC_OUTPUT_MAX_READ,
 	HOST_FEATURES,
-	type HostEvent,
 	type HostExecOutput,
 	type HostExecOutputParams,
 	type HostExecParams,
@@ -113,14 +112,11 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 		sandboxId: string,
 		method: string,
 		params: HostExecRef | HostExecOutputParams,
-		signal?: AbortSignal,
-		timeoutMs?: number,
-		onEvent?: (event: HostEvent) => void,
-		hostId?: string,
+		options?: BackendCallOptions,
 	): Promise<T> {
-		const asked = hostId ?? (await placedOn(sandboxId));
+		const asked = options?.hostId ?? (await placedOn(sandboxId));
 		try {
-			return await call<T>(sandboxId, method, params, signal, timeoutMs, onEvent, asked);
+			return await call<T>(sandboxId, method, params, { ...options, hostId: asked });
 		} catch (error) {
 			if (isKantelError(error) && error.code === "not_found" && (await placedOn(sandboxId)) !== asked) {
 				throw new KantelError("unavailable", `${error.message}; the sandbox moved to another host meanwhile`);
@@ -162,8 +158,7 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 					sandboxId,
 					HostMethods.execGet,
 					{ commandId, waitMs: EXEC_WAIT_MS },
-					signal,
-					EXEC_WAIT_MS + 15_000,
+					{ signal, timeoutMs: EXEC_WAIT_MS + 15_000 },
 				);
 			} catch (error) {
 				if (signal?.aborted) throw new DetachedWaitEnded();
@@ -257,10 +252,7 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 						sandboxId,
 						HostMethods.exec,
 						{ ...params, detached: true },
-						request.signal,
-						undefined,
-						undefined,
-						hostId,
+						{ signal: request.signal, hostId },
 					);
 				} catch (error) {
 					if (request.signal?.aborted) throw new DetachedWaitEnded();
@@ -278,16 +270,12 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 			}
 			let result: HostExecResult;
 			try {
-				result = await call<HostExecResult>(
-					sandboxId,
-					HostMethods.exec,
-					params,
-					request.signal,
+				result = await call<HostExecResult>(sandboxId, HostMethods.exec, params, {
+					signal: request.signal,
 					// The command's own limit, and some for the answer to come back; with none, an hour.
-					request.timeoutMs === undefined ? 3_600_000 : request.timeoutMs + 10_000,
-					undefined,
+					timeoutMs: request.timeoutMs === undefined ? 3_600_000 : request.timeoutMs + 10_000,
 					hostId,
-				);
+				});
 			} catch (error) {
 				// Only the wait ended (the gateway closing, or a kill already recorded): a host that runs commands by ID runs it on
 				// past this call, and its end is fetched by its ID, as a detached one's is.
@@ -323,15 +311,7 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 		async killCommand(sandboxId, commandId) {
 			const { hostId, controls } = await commandHost(sandboxId);
 			if (!controls) throw new KantelError("not_supported", OLD_HOST_KILL);
-			await callForCommand<{ killed: boolean }>(
-				sandboxId,
-				HostMethods.execKill,
-				{ commandId },
-				undefined,
-				undefined,
-				undefined,
-				hostId,
-			);
+			await callForCommand<{ killed: boolean }>(sandboxId, HostMethods.execKill, { commandId }, { hostId });
 		},
 		async commandResult(sandboxId, commandId, how) {
 			const { hostId, controls } = await commandHost(sandboxId);
@@ -344,16 +324,19 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 				sandboxId,
 				HostMethods.execGet,
 				{ commandId, ...(waitMs === undefined ? {} : { waitMs }), ...(onOutput === undefined ? {} : { tell: true }) },
-				how?.signal,
-				waitMs === undefined ? undefined : waitMs + 15_000,
-				onOutput === undefined
-					? undefined
-					: ({ kind, stdoutBytes: stdout = 0, stderrBytes: stderr = 0 }) => {
-							if (kind !== HOST_EVENT_EXEC_MORE || !Number.isSafeInteger(stdout) || !Number.isSafeInteger(stderr))
-								return;
-							onOutput({ stdout, stderr });
-						},
-				hostId,
+				{
+					signal: how?.signal,
+					timeoutMs: waitMs === undefined ? undefined : waitMs + 15_000,
+					onEvent:
+						onOutput === undefined
+							? undefined
+							: ({ kind, stdoutBytes: stdout = 0, stderrBytes: stderr = 0 }) => {
+									if (kind !== HOST_EVENT_EXEC_MORE || !Number.isSafeInteger(stdout) || !Number.isSafeInteger(stderr))
+										return;
+									onOutput({ stdout, stderr });
+								},
+					hostId,
+				},
 			);
 			if (status.state === "exited" && status.result !== undefined) return execResult(status.result);
 			// A host that reports a running command's output so far (`HostExecStatus.stdout`): what attach shows.
@@ -374,10 +357,7 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 				sandboxId,
 				HostMethods.execOutput,
 				{ commandId, stream, offset: range.offset, length: Math.min(range.length, HOST_EXEC_OUTPUT_MAX_READ) },
-				signal,
-				undefined,
-				undefined,
-				hostId,
+				{ signal, hostId },
 			);
 			// Decode only if a caller reads `.bytes` (e.g. UTF-8); `encoding=base64` and `follow` pass `answer.data` through.
 			let decoded: Uint8Array | undefined;
@@ -401,15 +381,7 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 			if (!(await featuresOf(hostId)).includes(HOST_FEATURES.processes)) {
 				throw new KantelError("not_supported", "This sandbox's host can't list its processes");
 			}
-			const list = await call<HostProcessList>(
-				sandboxId,
-				HostMethods.processes,
-				{ limit },
-				undefined,
-				undefined,
-				undefined,
-				hostId,
-			);
+			const list = await call<HostProcessList>(sandboxId, HostMethods.processes, { limit }, { hostId });
 			return {
 				processes: (list.processes ?? []).map(({ pid, command, cpuPercent, memoryBytes }) => ({
 					pid,
@@ -429,10 +401,7 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 				{
 					command: "cat /proc/loadavg; nproc; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo",
 				},
-				undefined,
-				undefined,
-				undefined,
-				hostId,
+				{ hostId },
 			);
 			const lines = stdout.trim().split("\n");
 			const load = Number(lines[0]?.split(" ")[0] ?? 0);

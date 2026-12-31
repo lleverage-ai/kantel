@@ -319,7 +319,7 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 				throw new KantelError("not_supported", "This sandbox's host can't extract archives; upgrade kantel-host");
 			}
 			// As long as a large archive takes to write out.
-			await call(sandboxId, HostMethods.fileExtract, { archive, target }, undefined, 30 * 60_000, undefined, hostId);
+			await call(sandboxId, HostMethods.fileExtract, { archive, target }, { timeoutMs: 30 * 60_000, hostId });
 		},
 		async writeFileStream(sandboxId, path, body, mode) {
 			const hostId = await streamingHost(sandboxId);
@@ -403,15 +403,7 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 					data: toBase64(buffer.subarray(0, size)),
 				};
 				filled = 0;
-				const pending = call<{ readonly size: number }>(
-					sandboxId,
-					HostMethods.filePart,
-					params,
-					undefined,
-					undefined,
-					undefined,
-					hostId,
-				)
+				const pending = call<{ readonly size: number }>(sandboxId, HostMethods.filePart, params, { hostId })
 					.then((answer) => {
 						if (answer.size !== size) {
 							throw new KantelError(
@@ -464,21 +456,16 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 			const hostId = await partsHost(sandboxId);
 			const params: HostFilePart = { sandboxId, path, upload, size, sha256, ...(mode === undefined ? {} : { mode }) };
 			// As long as reading a large file through for its SHA-256 takes.
-			const answer = await call<{ readonly size: number }>(
-				sandboxId,
-				HostMethods.fileComplete,
-				params,
-				undefined,
-				30 * 60_000,
-				undefined,
+			const answer = await call<{ readonly size: number }>(sandboxId, HostMethods.fileComplete, params, {
+				timeoutMs: 30 * 60_000,
 				hostId,
-			);
+			});
 			return { name: path.split("/").pop() ?? path, path, kind: "file", size: answer.size, modifiedAt: now() };
 		},
 		async abortFileParts(sandboxId, path, upload) {
 			const hostId = await partsHost(sandboxId);
 			const params: HostFilePart = { sandboxId, path, upload };
-			await call(sandboxId, HostMethods.fileAbort, params, undefined, undefined, undefined, hostId);
+			await call(sandboxId, HostMethods.fileAbort, params, { hostId });
 		},
 		async deleteFile(sandboxId, path) {
 			await call(sandboxId, "sandbox.files.delete", { path, recursive: true });
