@@ -1092,4 +1092,57 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			sessionOpen = true;
 		}
 	});
+
+	it("reads an account's hosts and the caller's place in it once, however many hosts' usage is asked for", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		const counter = countingDriver(database.driver);
+		const stub = createStubBackend({ now: () => NOW });
+		const ids = Array.from({ length: 12 }, (_, i) => `host_own_${i}`);
+		let owner = "";
+		const api = createComputeApi({
+			backend: {
+				...stub,
+				capabilities: async () => {
+					const read = await stub.capabilities();
+					const [host] = read.hosts;
+					if (host === undefined || owner === "") return read;
+					return { ...read, hosts: [host, ...ids.map((id) => ({ ...host, id, name: id, accountId: owner }))] };
+				},
+			},
+			store: createSqlComputeStore(counter.driver),
+			accountHosts: true,
+			now: () => NOW,
+			authenticatePerson: async (request) => {
+				const name = request.headers.get("authorization")?.slice(7) ?? "";
+				return { userId: `usr_${name}`, name, email: `${name}@example.test` };
+			},
+		});
+		cleanups.push(() => api.close());
+		const person = (token: string) =>
+			createKantelClient({
+				baseUrl: "http://compute.test/v1",
+				token,
+				fetch: async (input, init) =>
+					(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+			});
+		const tom = person("tom");
+		owner = (await tom.createOrganisation({ name: "Acme" })).id;
+		const since = Object.fromEntries([...ids, STUB_HOST_ID, "host_none"].map((id) => [id, 0]));
+		const seen = async (who: ReturnType<typeof person>) =>
+			(await who.listHostUsage({ since })).items.map(({ hostId }) => hostId);
+		expect(await seen(tom)).toEqual(ids);
+		const statementsOf = async (count: number) => {
+			counter.reset();
+			await tom.listHostUsage({ since: Object.fromEntries(ids.slice(0, count).map((id) => [id, 0])) });
+			return counter.stats().statements;
+		};
+		// Once first, for what a gateway does only at the start.
+		await statementsOf(1);
+		const forOne = await statementsOf(1);
+		expect(await statementsOf(12)).toBe(forOne);
+		// Not the shared host, nor one that isn't there, nor another account's.
+		expect(await seen(person("ann"))).toEqual([]);
+	});
 });
