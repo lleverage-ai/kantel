@@ -16,9 +16,8 @@ import {
 	commandPromptClass,
 	commandTextClass,
 } from "../primitives/one-time-secret.tsx";
-import { Skeleton } from "../primitives/spinner.tsx";
 import { Notice } from "../primitives/surface.tsx";
-import { CLI_INSTALL_COMMAND, type SandboxAccess, type SandboxesSource, type SandboxSshKey } from "./compute-model.ts";
+import { CLI_INSTALL_COMMAND, cliSshCommand, type SandboxesSource, type SandboxSshKey } from "./compute-model.ts";
 import { messageOf, SectionHeading } from "./parts.tsx";
 
 /** One OpenSSH public key, as the API takes it: the type, the key and an optional comment, on one line. */
@@ -37,32 +36,22 @@ export function publicKeyProblem(text: string): string | undefined {
  * A command in code's font, with a Copy pinned to the corner: all of it shown, wrapping at spaces and slashes where it
  * is wider than its box (a phone), so it can be read before it is copied.
  */
-function CommandLine({ command, copyLabel }: { command: string | undefined; copyLabel: string }) {
+function CommandLine({ command }: { command: string }) {
 	return (
 		<div className={commandFrameClass}>
 			<span className={commandPromptClass} aria-hidden="true">
 				$
 			</span>
-			{command === undefined ? (
-				<span className="flex min-h-control-sm flex-1 items-center">
-					<Skeleton />
-				</span>
-			) : (
-				<code className={`kt-selectable ${commandTextClass}`}>
-					<BreakableCommand command={command} />
-				</code>
-			)}
-			{command === undefined ? null : (
-				<>
-					<span className="max-sm:hidden">
-						<CopyButton text={command} label={copyLabel} size="sm" variant="ghost" />
-					</span>
-					{/* On a phone Copy is its icon alone, so the command keeps the width. */}
-					<span className="sm:hidden">
-						<CopyButton text={command} label={copyLabel} size="sm" variant="ghost" iconOnly />
-					</span>
-				</>
-			)}
+			<code className={`kt-selectable ${commandTextClass}`}>
+				<BreakableCommand command={command} />
+			</code>
+			<span className="max-sm:hidden">
+				<CopyButton text={command} label="Copy" size="sm" variant="ghost" />
+			</span>
+			{/* On a phone Copy is its icon alone, so the command keeps the width. */}
+			<span className="sm:hidden">
+				<CopyButton text={command} label="Copy" size="sm" variant="ghost" iconOnly />
+			</span>
 		</div>
 	);
 }
@@ -220,59 +209,38 @@ function WithoutCli({ grant, now }: { grant: ReturnType<typeof useGrant>; now: n
 export function SandboxSsh({
 	source,
 	sandboxId,
-	access,
-	onAccessRetry,
 	now,
 	withoutCliOpen = false,
 	cliSetupOpen = false,
 }: {
-	source: Pick<SandboxesSource, "sshKey">;
+	source: Pick<SandboxesSource, "sshKey" | "cliLogin">;
 	sandboxId: string;
-	access: SandboxAccess | "loading" | Error | undefined;
-	onAccessRetry: () => void;
 	now: number;
 	/** Starts with "Without the Kantel CLI" open, for stories. */
 	withoutCliOpen?: boolean;
 	/** Starts with "Set up the Kantel CLI" open, for stories and tests. */
 	cliSetupOpen?: boolean;
 }) {
-	const ready = access !== undefined && access !== "loading" && !(access instanceof Error) ? access : undefined;
-	const { sshKey } = source;
+	const { sshKey, cliLogin } = source;
 	const grant = useGrant(sandboxId, sshKey);
 	return (
 		<section className="flex min-w-0 flex-col gap-2" aria-labelledby="sandbox-ssh">
 			<SectionHeading id="sandbox-ssh" title="SSH" />
-			{access instanceof Error ? (
-				<Notice
-					level="error"
-					action={
-						<Button size="sm" onClick={onAccessRetry}>
-							Try again
-						</Button>
-					}
-				>
-					{messageOf(access, "Kantel couldn't reach the sandbox.")}
-				</Notice>
-			) : (
-				<>
-					<CommandLine command={ready?.ssh} copyLabel="Copy" />
-					{/* The way in stays in front; setting up the CLI, done once, is folded under it. */}
-					<Disclosure summary="Set up the Kantel CLI" defaultOpen={cliSetupOpen}>
-						<div className="flex min-w-0 flex-col gap-2">
-							<p className="m-0 text-sm text-muted">
-								It needs Node.js 22 or later.{" "}
-								{ready?.cliLogin === undefined ? "To install it:" : "Install it, then sign it in to this Kantel once:"}
-							</p>
-							<CommandLine command={CLI_INSTALL_COMMAND} copyLabel="Copy" />
-							{ready?.cliLogin === undefined ? null : <CommandLine command={ready.cliLogin} copyLabel="Copy" />}
-						</div>
-					</Disclosure>
-					{ready?.sshWithoutCli === true && sshKey !== undefined ? (
-						<Disclosure summary="Without the Kantel CLI" defaultOpen={withoutCliOpen}>
-							<WithoutCli grant={grant} now={now} />
-						</Disclosure>
-					) : null}
-				</>
+			<CommandLine command={cliSshCommand(sandboxId)} />
+			{/* The way in stays in front; setting up the CLI, done once, is folded under it. */}
+			<Disclosure summary="Set up the Kantel CLI" defaultOpen={cliSetupOpen}>
+				<div className="flex min-w-0 flex-col gap-2">
+					{cliLogin === undefined ? null : (
+						<p className="m-0 text-sm text-muted">Install it, then sign it in to this Kantel once:</p>
+					)}
+					<CommandLine command={CLI_INSTALL_COMMAND} />
+					{cliLogin === undefined ? null : <CommandLine command={cliLogin} />}
+				</div>
+			</Disclosure>
+			{sshKey === undefined ? null : (
+				<Disclosure summary="Without the Kantel CLI" defaultOpen={withoutCliOpen}>
+					<WithoutCli grant={grant} now={now} />
+				</Disclosure>
 			)}
 		</section>
 	);

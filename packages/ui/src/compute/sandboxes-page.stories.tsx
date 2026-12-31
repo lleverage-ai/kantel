@@ -139,6 +139,9 @@ export const CreateRefused: Story = () => (
 /** Kantel slow to answer: a row's Resume or Stop shows in its state at once, and takes no second press. */
 export const AnsweringSlowly: Story = () => <Scenario options={{ slow: true }} />;
 
+/** Kantel refuses the first of each: try Resume or New again, and the failure goes as the second starts. */
+export const RefusedOnce: Story = () => <Scenario options={{ refusesFirst: true }} />;
+
 /** Each running sandbox's usage while its first readings load. */
 export const UsageLoading: Story = () => <Scenario usage="loading" />;
 
@@ -344,6 +347,23 @@ export const CreateNoDisk: Story = () => <Scenario creating shapes={{ ...DEFAULT
 /** New sandbox where the hosts make only their named sizes: a Size list, each size with its own disk. */
 export const CreatePresetsOnly: Story = () => (
 	<Scenario creating shapes={{ ...DEFAULT_SANDBOX_SHAPES, microvm: { ...noDisk, custom: false } }} />
+);
+
+/** New like this on one that stops after 90 minutes, or 45 unused, neither a preset: both are copied as they are. */
+export const CreateLikeOtherStops: Story = () => (
+	<Scenario
+		like="sbx_7f3k2m9qa1"
+		change={(sandboxes) => sandboxes.map((box) => ({ ...box, autoStopMinutes: 90, idleStopMinutes: 45 }))}
+	/>
+);
+
+/** The snapshot asked for is a microVM's, and no host runs them: it's refused, not made into a clean isolate. */
+export const CreateFromSnapshotNoMicrovms: Story = () => (
+	<Scenario
+		creating
+		from="ssn_node22_base"
+		shapes={{ ...DEFAULT_SANDBOX_SHAPES, microvm: { ...DEFAULT_SANDBOX_SHAPES.microvm, available: false } }}
+	/>
 );
 
 /**

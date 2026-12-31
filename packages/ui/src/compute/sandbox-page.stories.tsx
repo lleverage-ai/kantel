@@ -28,7 +28,7 @@ function Scenario({
 	options?: ComputeFixtureOptions;
 	narrow?: boolean;
 	menuOpen?: boolean;
-	/** Why Desktop and Browser can't open, as the console says it. */
+	/** Why its screens can't open, as the console says it. */
 	unavailable?: string;
 	/** `live`: the sample's made-up usage every 5 seconds. `loading`: it never answers. `none`: no live source. */
 	usage?: "live" | "loading" | "none";
@@ -59,10 +59,7 @@ function Scenario({
 			...(unavailable === undefined
 				? {}
 				: {
-						access: async (id: string) => ({
-							...(await source.sandboxes.access(id)),
-							unavailable: { desktop: unavailable, browser: unavailable },
-						}),
+						screen: async () => ({ unavailable }),
 					}),
 		};
 	});
@@ -76,6 +73,7 @@ function Scenario({
 			initialView={view}
 			href={(to) => `#${sandboxId}/${to}`}
 			sandboxesHref="#sandboxes"
+			sandboxHref={(id) => `#${id}/overview`}
 			environmentHref={(id) => `#environments/${id}`}
 			environments={(accountId) => source.environments.list(accountId)}
 			now={FIXTURE_NOW}
@@ -95,10 +93,13 @@ export const Overview: Story = () => <Scenario />;
 /** Kantel slow to answer: press Stop, and it says Stopping at once and takes no second press. */
 export const AnsweringSlowly: Story = () => <Scenario options={{ slow: true }} />;
 
+/** Kantel refuses the first of each: press Stop, then Stop again, and the failure goes as the second starts. */
+export const RefusedOnce: Story = () => <Scenario options={{ refusesFirst: true }} />;
+
 /** Its CPU and memory while their first readings load. */
 export const UsageLoading: Story = () => <Scenario usage="loading" />;
 
-/** Where the source has no live usage: its recent CPU as listed, and memory as a meter. */
+/** Where the source has no live usage: its recent CPU as listed. */
 export const NoLiveUsage: Story = () => <Scenario usage="none" />;
 
 /** The same, for its mounts: a bundle and a bucket in place, and a bundle its host couldn't mount, with why. */
@@ -154,9 +155,6 @@ export const NoDesktopImagePhone: Story = () => <Scenario sandboxId="sbx_7c4x1n8
 
 /** Its address asks for a desktop the image doesn't have: Overview, never a frame onto an error. */
 export const NoDesktopImageAskedForDesktop: Story = () => <Scenario sandboxId="sbx_7c4x1n8ka2" view="desktop" />;
-
-/** Where Desktop and Browser can't open yet: disabled, with why, and no frame onto an error. */
-export const ScreensUnavailable: Story = () => <Scenario unavailable="Not available here yet" />;
 
 /** The same full size, reached from its address. */
 export const DesktopUnavailable: Story = () => <Scenario unavailable="Not available here yet" view="desktop" />;

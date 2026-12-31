@@ -15,7 +15,7 @@ import { KantelLockup, KantelMark } from "../brand/kantel.tsx";
 import { Button } from "../primitives/button.tsx";
 import { CopyButton } from "../primitives/controls.tsx";
 import { AlertIcon } from "../primitives/icons.tsx";
-import { useLoad } from "../primitives/load.ts";
+import { useLoad, useReloadOn } from "../primitives/load.ts";
 import {
 	BackIcon,
 	EnvironmentIcon,
@@ -535,12 +535,13 @@ export function ComputeConsole({
 		[source, superAdmin, me, accountKey],
 	);
 	const hostsShown = hostsSource !== undefined;
-	// Whether there's a host yet: with none, Sandboxes leads to adding one. Read again on every page change, so a host
-	// added on Hosts counts once the person goes back.
+	// Whether there's a host yet: with none, Sandboxes leads to adding one. Read again on the way in or out of Hosts, so
+	// one added or removed there counts at once.
 	const hosts = useLoad(
 		() => (hostsSource !== undefined ? hostsSource.list() : Promise.resolve(undefined)),
-		[hostsSource, pathname],
+		[hostsSource],
 	);
+	useReloadOn(route.page === "hosts", hosts.reload);
 	// The deployment's hosts (a super-admin's) tell whether there's any; an account's own don't, since it may still use
 	// shared hosts, so none of its own only adds a link to Add a host beside New sandbox (PageFor).
 	const noHosts = hosts.state.status === "ready" && hosts.state.value?.length === 0;
@@ -1237,6 +1238,7 @@ function PageFor({
 						view={route.sandboxView ?? "overview"}
 						href={(view) => sandboxHref(route.sandboxId ?? "", view)}
 						sandboxesHref={computePath("sandboxes", base)}
+						sandboxHref={sandboxHref}
 						newLikeHref={`${computePath("sandboxes", base)}?new&like=${encodeURIComponent(route.sandboxId)}`}
 						environmentHref={(id) => computePath("environments", base, id)}
 						environments={(accountId) => source.environments.list(accountId)}

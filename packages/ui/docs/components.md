@@ -150,6 +150,11 @@ and value pairs with an optional `extra` (a badge, a copy button).
 
 **Not for** anything the person must decide (use a card) or a whole empty screen (use `EmptyState`).
 
+What an action on a sandbox came to is an `ActionNotice` (`src/compute/action-notice.tsx`), with Dismiss. The next action
+takes it away as it starts (`onNotice(undefined)`), so a retry that works leaves no failure over it. Good news goes by
+itself after 10 seconds; it stays while the pointer or focus is on it, while its tab is hidden, or with something in it
+to press, such as a fork's Open.
+
 ### useLoad and OutOfDate
 
 **For** one read a page shows: loading, its value or its error, and `reload`. When a reload gets no answer (the network,
@@ -483,7 +488,7 @@ each change made on it.
 
 ### New sandbox's pool picker
 
-New sandbox (`NewSandboxDialog` in `src/compute/sandboxes-page.tsx`) picks the pool a sandbox goes in with the Hosts
+New sandbox (`NewSandboxDialog` in `src/compute/new-sandbox.tsx`, its form one value in `new-sandbox-form.ts`) picks the pool a sandbox goes in with the Hosts
 page's `PoolPicker`, where the `SandboxesSource` has `pools` and the account has more than one, starting on the default
 (or on the page's `pool`). With one pool, while the pools are being read, or with none (account hosts off) there is no
 picker and nothing else changes: the sandbox goes in the default pool. The default sends no `pool`, so a create goes

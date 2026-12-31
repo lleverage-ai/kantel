@@ -6,27 +6,15 @@
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { Breadcrumbs } from "../primitives/breadcrumbs.tsx";
 import { Button, buttonClass, buttonLabelClass, IconButton } from "../primitives/button.tsx";
-import { GlobeIcon } from "../primitives/icons.tsx";
 import { DesktopIcon, FullScreenIcon } from "../primitives/lucide.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { Notice } from "../primitives/surface.tsx";
-import { type SandboxAccess, screenUnavailable } from "./compute-model.ts";
+import type { SandboxScreen, SandboxScreenView } from "./compute-model.ts";
 import { messageOf } from "./parts.tsx";
-
-/** What the viewer shows: the desktop to use, the desktop to watch only, or the browser. */
-export type ScreenView = "desktop" | "watch" | "browser";
 
 /** The size the stand-in is drawn at before it's scaled to fit. */
 const PREVIEW_WIDTH = 1280;
 const PREVIEW_HEIGHT = 800;
-
-/** The address to frame for `view`, or undefined when there's nothing real to frame. */
-export const embedUrl = (access: SandboxAccess, view: ScreenView): string | undefined =>
-	access.embed?.[view === "watch" ? "watch" : view];
-
-/** The address for a tab of its own. */
-export const popOutUrl = (access: SandboxAccess, view: ScreenView): string =>
-	view === "desktop" ? access.desktopUrl : view === "watch" ? access.desktopViewUrl : access.browserUrl;
 
 /** Tracks an element's size, for scaling what's inside it. */
 function useSize<T extends HTMLElement>(): [RefObject<T | null>, { width: number; height: number }] {
@@ -132,20 +120,22 @@ function StandIn({ kind }: { kind: "desktop" | "browser" }) {
 
 export interface SandboxViewerProps {
 	readonly name: string;
-	readonly view: ScreenView;
-	/** The access the page holds: being read, read, or failed. */
-	readonly access: SandboxAccess | "loading" | Error;
+	readonly view: SandboxScreenView;
+	/** This view's screen: being opened, open, or failed. */
+	readonly screen: SandboxScreen | "loading" | Error;
+	/** Whether the sandbox has a desktop, which its browser's page then links to. */
+	readonly desktop: boolean;
 	readonly sandboxesHref: string;
 	readonly sandboxHref: string;
 	/** The address of another view of this sandbox's screen. */
-	readonly viewHref: (view: ScreenView) => string;
+	readonly viewHref: (view: SandboxScreenView) => string;
 	/** Goes to another view in place; without it the links are followed. */
-	readonly onView?: (view: ScreenView) => void;
-	/** Reads the access again, after it failed. */
+	readonly onView?: (view: SandboxScreenView) => void;
+	/** Opens it again, after it failed. */
 	readonly onRetry: () => void;
 	/**
-	 * The page is shown again after its stream was closed while it was hidden (`HIDDEN_CLOSE_MS`): access that's too old
-	 * for a new connection is read again here.
+	 * The page is shown again after its stream was closed while it was hidden (`HIDDEN_CLOSE_MS`): a screen opened too long
+	 * ago for a new connection is opened again here.
 	 */
 	readonly onWake?: () => void;
 	/** A phone: the controls wrap under the trail. */
@@ -160,7 +150,8 @@ export interface SandboxViewerProps {
 export function SandboxViewer({
 	name,
 	view,
-	access,
+	screen,
+	desktop,
 	sandboxesHref,
 	sandboxHref,
 	viewHref,
@@ -172,34 +163,22 @@ export function SandboxViewer({
 	const frame = useRef<HTMLDivElement>(null);
 	// A tab left hidden lets its stream go, and opens it again when it's shown.
 	const asleep = useHiddenFor(HIDDEN_CLOSE_MS, onWake);
-	const ready = access !== "loading" && !(access instanceof Error) ? access : undefined;
-	const unavailable = ready === undefined ? undefined : screenUnavailable(ready, view);
-	const url = ready === undefined || unavailable !== undefined ? undefined : embedUrl(ready, view);
-	const other: ScreenView = view === "browser" ? "desktop" : "browser";
-	const otherUnavailable = ready === undefined ? undefined : screenUnavailable(ready, other);
-	const otherButton =
-		view !== "browser" ? null : otherUnavailable !== undefined ? (
-			<Button
-				size="sm"
-				variant="ghost"
-				icon={other === "browser" ? <GlobeIcon size="sm" /> : <DesktopIcon size="sm" />}
-				disabled
-				title={otherUnavailable}
-			>
-				{other === "browser" ? "Browser" : "Desktop"}
-			</Button>
-		) : (
+	const ready = screen !== "loading" && !(screen instanceof Error) ? screen : undefined;
+	const unavailable = ready?.unavailable;
+	const url = ready?.url;
+	const desktopButton =
+		view !== "browser" || !desktop ? null : (
 			<a
 				className={`${buttonClass("ghost", "sm")} no-underline`}
-				href={viewHref(other)}
+				href={viewHref("desktop")}
 				onClick={(event) => {
 					if (onView === undefined || event.metaKey || event.ctrlKey || event.shiftKey) return;
 					event.preventDefault();
-					onView(other);
+					onView("desktop");
 				}}
 			>
-				{other === "browser" ? <GlobeIcon size="sm" /> : <DesktopIcon size="sm" />}
-				<span className={buttonLabelClass}>{other === "browser" ? "Browser" : "Desktop"}</span>
+				<DesktopIcon size="sm" />
+				<span className={buttonLabelClass}>Desktop</span>
 			</a>
 		);
 	let body: ReactNode;
@@ -209,8 +188,8 @@ export function SandboxViewer({
 				Paused while this tab is hidden
 			</div>
 		);
-	else if (access === "loading") body = <Skeleton lines={3} />;
-	else if (access instanceof Error)
+	else if (screen === "loading") body = <Skeleton lines={3} />;
+	else if (screen instanceof Error)
 		body = (
 			<div className="p-4">
 				<Notice
@@ -221,7 +200,7 @@ export function SandboxViewer({
 						</Button>
 					}
 				>
-					{messageOf(access, "Kantel couldn't reach the sandbox.")}
+					{messageOf(screen, "Kantel couldn't reach the sandbox.")}
 				</Notice>
 			</div>
 		);
@@ -260,7 +239,7 @@ export function SandboxViewer({
 					/>
 				</div>
 				<div className="flex flex-none items-center gap-1">
-					{otherButton}
+					{desktopButton}
 					<IconButton
 						size="sm"
 						variant="ghost"
