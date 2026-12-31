@@ -4,11 +4,11 @@
 // while the page is on screen, for the commands started since the newest it has and those it last saw running.
 
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Button, IconButton } from "../primitives/button.tsx";
+import { Button } from "../primitives/button.tsx";
 import { useNow } from "../primitives/clock.ts";
 import { SegmentedControl } from "../primitives/controls.tsx";
 import { duration } from "../primitives/format.ts";
-import { AlertIcon, ChevronDownIcon, ChevronRightIcon, StopIcon } from "../primitives/icons.tsx";
+import { AlertIcon, ChevronDownIcon, ChevronRightIcon } from "../primitives/icons.tsx";
 import { useReloadOn } from "../primitives/load.ts";
 import { EventIcon } from "../primitives/lucide.tsx";
 import { usePageShown } from "../primitives/page-shown.ts";
@@ -352,18 +352,17 @@ function StopCommand({ command, onStop }: { command: SandboxCommand; onStop: () 
 	return (
 		// No height of its own: a row that lost some as its command ended would move the rows someone is reading.
 		<span ref={box} className="flex h-0 flex-none items-center">
-			<IconButton
+			<Button
 				size="xs"
-				variant="ghost"
-				label={`Stop ${command.command}`}
-				title="Stop"
-				icon={<StopIcon size="sm" />}
+				aria-label={`Stop ${command.command}`}
 				busy={busy}
 				onClick={() => {
 					setBusy(true);
 					void onStop().finally(() => setBusy(false));
 				}}
-			/>
+			>
+				Stop
+			</Button>
 		</span>
 	);
 }
@@ -603,7 +602,7 @@ export function SandboxLogs({
 									<EventText entry={entry} />
 								)}
 								{entry.kind === "command" ? (
-									<span className="flex flex-none items-center gap-1 empty:hidden">
+									<span className="flex flex-none items-center gap-2 empty:hidden">
 										<Outcome command={entry.command} named />
 										{stopOf(entry.command)}
 									</span>
@@ -685,7 +684,7 @@ export function SandboxLogs({
 											</td>
 											<td className={`${cell} text-right whitespace-nowrap tabular-nums`}>
 												{entry.kind === "command" ? (
-													<span className="flex items-center justify-end gap-1">
+													<span className="flex items-center justify-end gap-2">
 														<Outcome command={entry.command} />
 														{stopOf(entry.command)}
 													</span>

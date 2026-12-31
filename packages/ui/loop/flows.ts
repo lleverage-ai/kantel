@@ -526,10 +526,13 @@ const FLOWS: readonly Flow[] = [
 			const first = await logTop(page, "cmd_6");
 			await page.clock.runFor(16_000);
 			await page.locator("[data-log=cmd_new_1]").waitFor();
-			// However many a slow machine has had time for.
-			const newest = await page.locator("[data-log]").first().getAttribute("data-log");
-			is("the newest is a new one", newest?.startsWith("cmd_new"), true);
-			still("and is where the last was", await logTop(page, newest ?? ""), first);
+			// However many a slow machine has had time for, and in one read, as another may come at any time.
+			const newest = await page
+				.locator("[data-log]")
+				.first()
+				.evaluate((row) => ({ id: row.getAttribute("data-log"), top: row.getBoundingClientRect().top }));
+			is("the newest is a new one", newest.id?.startsWith("cmd_new"), true);
+			still("and is where the last was", newest.top, first);
 			is(
 				"a later failure's output",
 				await page.getByRole("button", { name: "echo 1" }).getAttribute("aria-expanded"),
