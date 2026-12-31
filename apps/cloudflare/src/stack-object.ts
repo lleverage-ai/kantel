@@ -20,6 +20,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { markSqlDriverInstrumented, recordStoreQuery } from "@kantel/compute";
 import { withKantelEnv } from "@kantel/contracts/env";
+import { preOpenBuffer } from "@kantel/hosts/pre-open-buffer";
 import type { SqlDriver } from "@kantel/sql";
 import { d1Driver } from "@kantel/sql/sqlite";
 import { objectSqlDriver } from "./audit-outbox.ts";
@@ -28,7 +29,6 @@ import {
 	HOSTS_CONNECT_PATH,
 	hostCredential,
 	onMessages,
-	preOpenBuffer,
 	type StackHosts,
 	tunnelTicket,
 } from "./compute.ts";

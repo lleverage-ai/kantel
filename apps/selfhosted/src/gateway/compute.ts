@@ -172,6 +172,7 @@ import {
 import { closeQuietly, type PortSink, type PortStream } from "@kantel/hosts/hub";
 import { openPortWebSocket } from "@kantel/hosts/port-websocket";
 import { createPortRouter, type PortRouter } from "@kantel/hosts/ports";
+import { preOpenBuffer } from "@kantel/hosts/pre-open-buffer";
 import { FILE_STREAM_ACK_BYTES, HOST_CLOSE_REVOKED, HOST_MAX_MESSAGE_BYTES } from "@kantel/hosts/protocol";
 import {
 	createRelayAccess,
@@ -1011,18 +1012,23 @@ export function withHostUpgrades(
 		function rawTunnel(sandboxId: string, port: number, session: HeldSession) {
 			sockets.handleUpgrade(incoming, socket, head, (accepted) => {
 				hold(accepted, session, (reason) => accepted.close(RELAY_CLOSE_REVOKED, reason));
-				const pending: Uint8Array[] = [];
+				const pending = preOpenBuffer();
 				let stream: { write(bytes: Uint8Array): void; close(): void } | undefined;
 				let done = false;
-				accepted.on("message", (data) => {
-					const chunk = bytesOf(data);
-					if (stream === undefined) pending.push(chunk);
-					else stream.write(chunk);
-				});
-				accepted.on("close", () => {
+				const end = () => {
 					done = true;
+					pending.clear();
 					stream?.close();
+				};
+				accepted.on("message", (data) => {
+					if (done) return;
+					const chunk = bytesOf(data);
+					if (stream !== undefined) return stream.write(chunk);
+					if (pending.hold(chunk)) return;
+					end();
+					closeQuietly(accepted, 1009, "Too much sent before the tunnel opened");
 				});
+				accepted.on("close", end);
 				accepted.on("error", () => accepted.terminate());
 				const paced = pacedByClient(accepted, (sink) => compute.sandboxes.openPort(sandboxId, port, sink));
 				paced
@@ -1035,9 +1041,12 @@ export function withHostUpgrades(
 						(opened) => {
 							stream = opened;
 							if (done) return opened.close();
-							for (const chunk of pending.splice(0)) opened.write(chunk);
+							for (const chunk of pending.take()) opened.write(chunk);
 						},
-						(error: unknown) => closeQuietly(accepted, 1011, error instanceof Error ? error.message : String(error)),
+						(error: unknown) => {
+							end();
+							closeQuietly(accepted, 1011, error instanceof Error ? error.message : String(error));
+						},
 					)
 					.catch(() => closeQuietly(accepted, 1011, "The tunnel failed"));
 			});
