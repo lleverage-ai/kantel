@@ -82,7 +82,7 @@ pi doesn't take MCP servers. It uses the `kantel` command through its shell inst
 | --- | --- |
 | `sandbox_create` | Make a sandbox and wait until it runs. The agent chooses `type`, `isolate` or `microvm`, and the tool's description says when each fits; `from` starts it from a snapshot, whose type it takes, and `environments` with some of the account's environments |
 | `sandbox_list`, `sandbox_get` | The account's sandboxes, a page at a time with `cursor` and only those with given `labels` if asked, or one with its state, capabilities and stop time |
-| `sandbox_stop`, `sandbox_resume` | Stop one, keeping its disk (`pause` keeps a microVM's memory too), and bring it back. `recover` on `sandbox_resume` restarts the machine of one that is stuck or in error, and waits until it runs |
+| `sandbox_stop`, `sandbox_resume` | Stop one, keeping its disk (`pause` keeps a microVM's memory too), and bring it back. `recover` on `sandbox_resume` restarts the machine of one that is stuck or in error |
 | `sandbox_extend` | Have a running sandbox stop so many minutes from now, instead of when it was going to |
 | `sandbox_upgrade` | Turn an isolate into a microVM with the same ID, files (in `/home/user/workspace`, `/workspace` linked there), env and grants, and wait until it runs. The tool's description tells the agent to use it when a command needs a microVM, and `autoUpgrade` on `sandbox_create` has an isolate do it by itself. `from` (and `autoUpgradeFrom` on `sandbox_create`) starts the microVM from a snapshot of one, such as the project's prepared one |
 | `sandbox_fork` | Copies of a sandbox, `count` at a time |

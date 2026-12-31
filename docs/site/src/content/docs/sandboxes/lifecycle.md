@@ -306,9 +306,9 @@ curl -s -X POST "$KANTEL_URL/v1/sandboxes/sbx_4kq9x2mt/recover" \
 
 A resume also works on a sandbox in `error`, from its newest snapshot.
 
-It answers while the sandbox starts; send `{"wait": true}` to have it answer once the sandbox is `running` or `error`.
-
 A running sandbox is recovered too, so a retry would restart it again and end what had started since. Send an `Idempotency-Key` to make a retry answer the first recover instead.
+
+It answers while the sandbox starts; send `{"wait": true}` to have it answer once the sandbox is `running` or `error`.
 
 ## Upgrade an isolate
 
