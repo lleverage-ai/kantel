@@ -169,30 +169,40 @@ func runIn(ctx context.Context, client *api.Client, sandboxID, command string, t
 	if err != nil {
 		return "", err
 	}
-	if result.State != api.CommandStateExited || result.ExitCode == nil || *result.ExitCode != 0 {
-		why := strings.TrimSpace(result.Stderr)
-		if why == "" {
-			why = "it ended " + string(result.State)
-			if result.ExitCode != nil {
-				why += fmt.Sprintf(" %d", *result.ExitCode)
-			}
-		}
-		return "", cli.Fail("a command in " + sandboxID + " failed: " + why)
+	return result.Stdout, commandFailure(sandboxID, result)
+}
+
+// commandFailure is why a command run in the sandbox didn't exit 0, with its stderr; nil when it did.
+func commandFailure(sandboxID string, result *api.Command) error {
+	if result.State == api.CommandStateExited && result.ExitCode != nil && *result.ExitCode == 0 {
+		return nil
 	}
-	return result.Stdout, nil
+	why := strings.TrimSpace(result.Stderr)
+	if why == "" {
+		why = "it ended " + string(result.State)
+		if result.ExitCode != nil {
+			why += fmt.Sprintf(" %d", *result.ExitCode)
+		}
+	}
+	return cli.Fail("a command in " + sandboxID + " failed: " + why)
 }
 
 // placeIn runs a command that puts what was uploaded in its place. Cancelling a request doesn't stop its command, so one
-// that has begun is waited for, Ctrl+C or not, and nothing is taken away from under it. ended is false when it may still
-// be running: its answer was lost.
+// that has begun is waited for, Ctrl+C or not, and nothing is taken away from under it: ended is true only when it was
+// never sent, or its own record says it has ended. Any failure to have that, a refusal too, may be of a request sent
+// again after the first had started it.
 func placeIn(ctx context.Context, client *api.Client, sandboxID, command string, timeoutMs int64) (ended bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return true, err
 	}
-	_, err = runIn(context.WithoutCancel(ctx), client, sandboxID, command, timeoutMs)
-	var failed *cli.Error
-	var refused *api.Error
-	return err == nil || errors.As(err, &failed) || errors.As(err, &refused) && refused.Status < 500, err
+	result, err := client.RunCommand(context.WithoutCancel(ctx), sandboxID, api.RunCommandBody{Command: command, TimeoutMs: &timeoutMs})
+	if err != nil {
+		return false, err
+	}
+	if result.State != api.CommandStateExited && result.State != api.CommandStateTimedOut {
+		return false, cli.Fail(fmt.Sprintf("the command putting what was sent in place in %s is %s, and may not have finished", sandboxID, result.State))
+	}
+	return true, commandFailure(sandboxID, result)
 }
 
 // rawPartSize is a part of a file written in parts (files/parts): raw bytes, at most 64 MiB a part. The first is
@@ -642,11 +652,11 @@ func linkedTo(target string) string {
 	return target
 }
 
-// save writes the file to a new one beside target first, so a transfer that is cut leaves target as it was, and puts it
+// save writes the file to a new one beside named first, so a transfer that is cut leaves named as it was, and puts it
 // in place once it is whole (place). Through a link it is the file linked to that is written; a device or a pipe is
 // written to as the file arrives.
-func (r *remoteFile) save(ctx context.Context, target string) (int64, error) {
-	target = linkedTo(target)
+func (r *remoteFile) save(ctx context.Context, named string) (int64, error) {
+	target := linkedTo(named)
 	created := fs.FileMode(0o666)
 	// Opened as writing over it is, so one that may not be written to is refused before anything is read.
 	existing, err := untilStopped(ctx, func() (*os.File, error) { return os.OpenFile(target, os.O_WRONLY, 0) })
@@ -676,17 +686,23 @@ func (r *remoteFile) save(ctx context.Context, target string) (int64, error) {
 		_, _ = f.Close(), os.Remove(f.Name())
 		return n, err
 	}
-	return n, place(f, target, n)
+	return n, place(f, named, n)
 }
 
-// place makes f, all size bytes of a download, what is at target now that it has arrived: whatever was there when it
-// began may have been replaced since. A file there is written over, which keeps whose it is and who may read it; else f
-// is renamed to it. Once begun it isn't stopped, but by a second Ctrl+C, which leaves f. f is gone after, except where that file could only be written in part: then it is the one whole copy.
-func place(f *os.File, target string, size int64) error {
+// place makes f, all size bytes of a download, what is at named now that it has arrived: whatever was there when it
+// began, a link to somewhere else included, may have been replaced since. A file there is written over, which keeps
+// whose it is and who may read it; else f is renamed to it. Once begun it isn't stopped, but by a second Ctrl+C, which
+// leaves f. f is gone after, except where it is the one whole copy: that file could only be written in part, or named
+// now leads to where f can't be renamed.
+func place(f *os.File, named string, size int64) error {
+	target := linkedTo(named)
 	info, err := os.Lstat(target)
 	if errors.Is(err, fs.ErrNotExist) {
 		if err = f.Close(); err == nil {
 			err = os.Rename(f.Name(), target)
+		}
+		if err != nil && filepath.Dir(target) != filepath.Dir(f.Name()) {
+			return cli.Fail(fmt.Sprintf("%s leads somewhere else since the download began: %s. The whole download is in %s", named, err, f.Name()))
 		}
 		if err != nil {
 			_ = os.Remove(f.Name())

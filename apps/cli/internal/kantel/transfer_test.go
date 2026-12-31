@@ -337,6 +337,10 @@ func TestPushTakesNothingFromACommandThatMayStillRun(t *testing.T) {
 			return command(nil)
 		}, 130},
 		"its answer lost": {func() any { return kantelError(500, "internal", "Something went wrong") }, 1},
+		// As one sent again is told, its first try still at it.
+		"refused":       {func() any { return kantelError(409, "conflict", "The first request is still running") }, 1},
+		"killed":        {func() any { return command(map[string]any{"state": "killed", "exitCode": 137}) }, 1},
+		"still running": {func() any { return command(map[string]any{"state": "running", "exitCode": nil}) }, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := pushedToMicrovm(t, routes{commands: func(asked call) any {

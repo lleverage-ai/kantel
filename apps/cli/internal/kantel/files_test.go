@@ -710,6 +710,10 @@ func TestScpTakesNothingFromAJoinThatMayStillRun(t *testing.T) {
 			return command(nil)
 		}, 130},
 		"its answer lost": {func() any { return kantelError(500, "internal", "Something went wrong") }, 1},
+		// As one sent again is told, its first try still at it.
+		"refused":       {func() any { return kantelError(409, "conflict", "The first request is still running") }, 1},
+		"killed":        {func() any { return command(map[string]any{"state": "killed", "exitCode": 137}) }, 1},
+		"still running": {func() any { return command(map[string]any{"state": "running", "exitCode": nil}) }, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -1448,6 +1452,45 @@ func TestDownloadGoesToWhatIsAtItsPathWhenItArrives(t *testing.T) {
 			eq(t, "the file moved away", string(before), "original")
 			entries, _ := os.ReadDir(dir)
 			eq(t, "files there", len(entries), 2)
+		})
+	}
+}
+
+// A link is followed once the download has arrived: to where it leads then, there already or not.
+func TestDownloadGoesWhereItsLinkLeadsWhenItArrives(t *testing.T) {
+	big := bigPattern(1024*1024 + 64)
+	for name, there := range map[string]bool{"to a file": true, "to nothing yet": false} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			link, first, then := filepath.Join(dir, "got.bin"), filepath.Join(dir, "a", "first"), filepath.Join(dir, "b", "then")
+			for _, file := range []string{first, then} {
+				_ = os.Mkdir(filepath.Dir(file), 0o755)
+				if there || file == first {
+					_ = os.WriteFile(file, []byte("original"), 0o644)
+				}
+			}
+			if err := os.Symlink(first, link); err != nil {
+				t.Fatal(err)
+			}
+			var once sync.Once
+			r := run(t, []string{"files", "get", "sbx_test1", "/srv/big.bin", "got.bin"}, opts{configDir: dir, routes: routes{
+				"GET /v1/sandboxes/sbx_test1/files": func(c call) any {
+					if url.Values(c.Query).Get("offset") != "0" {
+						once.Do(func() { _, _ = os.Remove(link), os.Symlink(then, link) })
+					}
+					return ranged("/srv/big.bin", big)(c)
+				},
+				"POST /v1/sandboxes/sbx_test1/files/download-url": func(call) any { return kantelError(501, "not_supported", "mounts off") },
+			}})
+			eq(t, "exit", r.Code, 0)
+			got, _ := os.ReadFile(then)
+			eq(t, "the download", bytes.Equal(got, big), true)
+			before, _ := os.ReadFile(first)
+			eq(t, "where it led before", string(before), "original")
+			to, _ := os.Readlink(link)
+			eq(t, "the link", to, then)
+			left, _ := os.ReadDir(filepath.Dir(first))
+			eq(t, "files where it led before", len(left), 1)
 		})
 	}
 }
