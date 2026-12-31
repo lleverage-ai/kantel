@@ -185,7 +185,13 @@ echo "KANTEL_SECRETS_KEY=$(openssl rand -base64 32)" >> ~/.kantel/src/deploy/com
 
 Then run the installer with `--upgrade`, as in [Your own settings](#your-own-settings), to restart with it. Without the key, an install that keeps its data in a database refuses protected values and secret files, and plain variables still work. Keep a copy of the key somewhere safe, apart from the [database's backups](/self-hosting/database/#backups-and-restores): without it, the protected values and secret files can't be read, and you have to set them again. Changing the key isn't supported yet, so set it once.
 
-The same key can encrypt what the control plane sends on an account's behalf: [webhooks'](/monitoring/webhooks/) signing secrets, and the header values of the [OpenTelemetry export](/monitoring/opentelemetry/) and of an [upstream proxy](/sandboxes/egress-proxy/#send-traffic-through-your-own-proxy). Until you turn that on, they are readable in the database. With `KANTEL_SECRETS_KEY` set:
+The same key can encrypt what the control plane sends on an account's behalf: [webhooks'](/monitoring/webhooks/) signing secrets, and the header values of the [OpenTelemetry export](/monitoring/opentelemetry/) and of an [upstream proxy](/sandboxes/egress-proxy/#send-traffic-through-your-own-proxy). Until you turn that on, they are readable in the database. On a new install, turn it on along with the key:
+
+```sh
+echo "KANTEL_SEAL_STORED_SECRETS=on" >> ~/.kantel/src/deploy/compose/.env
+```
+
+On one that has run an older version, with `KANTEL_SECRETS_KEY` set:
 
 1. Upgrade every gateway to a version that has `KANTEL_SEAL_STORED_SECRETS`. An older one can't read the encrypted values.
 2. Set `KANTEL_SEAL_STORED_SECRETS=on` and restart. New values are encrypted as they're written, and those already stored within a few minutes; the log says how many.
