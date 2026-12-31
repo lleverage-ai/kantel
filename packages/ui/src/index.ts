@@ -106,6 +106,7 @@ export {
 	FilesRefusedError,
 	FileTooLargeError,
 	heldElsewhere,
+	SNAPSHOT_FILE_MAX_BYTES,
 	sameProxySettings,
 	sandboxActions,
 	sshWithoutCliCommand,

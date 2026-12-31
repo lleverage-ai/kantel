@@ -6,7 +6,7 @@
 
 import type { ReactNode } from "react";
 import { Code, languageForPath } from "../code/code.tsx";
-import { Button, buttonClass, IconButton } from "../primitives/button.tsx";
+import { Button, IconButton } from "../primitives/button.tsx";
 import { fileTypeIcon, fileTypeLabel } from "../primitives/file-icons.ts";
 import { bytesText } from "../primitives/format.ts";
 import { BackIcon, CloseIcon, DownloadIcon } from "../primitives/lucide.tsx";
@@ -26,6 +26,8 @@ export type FilePreviewBody =
 			/** Reads the next part; absent where the preview reads no more (the rest is for Download). */
 			readonly onMore?: () => void;
 			readonly loadingMore?: boolean;
+			/** Why the next part couldn't be read; `onMore` tries again. */
+			readonly moreFailed?: string;
 	  }
 	/** No preview: a binary, or a file Kantel can't show here. */
 	| { readonly status: "none" };
@@ -37,11 +39,11 @@ export interface FilePreviewProps {
 	/** Its size in bytes, where known. */
 	readonly size?: number;
 	readonly body: FilePreviewBody;
-	/** A link that downloads it, where there is one. */
-	readonly downloadHref?: string;
-	/** Downloads it, where there's no link. */
+	/** Downloads it; absent where it can't be, for which `note` says why. */
 	readonly onDownload?: () => void;
 	readonly downloading?: boolean;
+	/** Under the body: why there's no Download, and what does get the file. */
+	readonly note?: ReactNode;
 	readonly onClose?: () => void;
 	/** On a phone, where the preview takes the list's place: back to the list. */
 	readonly onBack?: () => void;
@@ -56,9 +58,9 @@ export function FilePreview({
 	path,
 	size,
 	body,
-	downloadHref,
 	onDownload,
 	downloading = false,
+	note,
 	onClose,
 	onBack,
 	className = "",
@@ -99,17 +101,7 @@ export function FilePreview({
 					</span>
 				</h2>
 				<div className="flex flex-none items-center gap-0.5">
-					{downloadHref !== undefined ? (
-						<a
-							className={`${buttonClass("ghost", "sm", true)} no-underline`}
-							href={downloadHref}
-							download={name}
-							aria-label={`Download ${name}`}
-							title={`Download ${name}`}
-						>
-							<DownloadIcon />
-						</a>
-					) : onDownload !== undefined ? (
+					{onDownload === undefined ? null : (
 						<IconButton
 							variant="ghost"
 							size="sm"
@@ -118,7 +110,7 @@ export function FilePreview({
 							busy={downloading}
 							onClick={onDownload}
 						/>
-					) : null}
+					)}
 					{onClose === undefined ? null : (
 						<IconButton
 							variant="ghost"
@@ -132,6 +124,9 @@ export function FilePreview({
 				</div>
 			</header>
 			<Body name={name} path={path ?? name} size={whole} body={body} />
+			{note === undefined ? null : (
+				<div className="flex-none border-t border-border px-3 py-2.5 text-sm text-muted">{note}</div>
+			)}
 		</section>
 	);
 }
@@ -194,12 +189,18 @@ function Body({
 			</pre>
 			{rest <= 0 ? null : (
 				<div className="flex flex-none items-center justify-between gap-3 border-t border-border px-3 py-1.5 text-sm text-muted">
-					<span className="min-w-0 truncate">
-						First {bytesText(body.shown)} of {bytesText(body.size)}
-					</span>
+					{body.moreFailed === undefined ? (
+						<span className="min-w-0 truncate">
+							First {bytesText(body.shown)} of {bytesText(body.size)}
+						</span>
+					) : (
+						<span role="alert" className="min-w-0 text-status-error">
+							{body.moreFailed}
+						</span>
+					)}
 					{body.onMore === undefined ? null : (
 						<Button size="xs" variant="ghost" busy={body.loadingMore === true} onClick={body.onMore}>
-							Load more
+							{body.moreFailed === undefined ? "Load more" : "Try again"}
 						</Button>
 					)}
 				</div>

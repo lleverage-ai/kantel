@@ -16,6 +16,10 @@ export function cliLoginCommand(url: string): string {
 /** The CLI's command that SSHes into a sandbox. */
 export const cliSshCommand = (sandboxId: string): string => `kantel ssh ${sandboxId}`;
 
+/** The CLI's command that copies a file out of a sandbox, of any size, to the folder it is run in. */
+export const cliCopyOutCommand = (sandboxId: string, path: string): string =>
+	`kantel scp ${shellWord(`${sandboxId}:${path}`)} .`;
+
 /** SSH without the CLI: a key let in for a while, and the plain `ssh` command that connects with it. */
 export interface SandboxSshKey {
 	/** The command that connects, with the key's file in it when Kantel made the key. */

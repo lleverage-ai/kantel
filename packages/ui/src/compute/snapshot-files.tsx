@@ -13,16 +13,18 @@
 import { type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FilePreview, type FilePreviewBody } from "../preview/file-preview.tsx";
 import { Breadcrumbs, type Crumb } from "../primitives/breadcrumbs.tsx";
-import { Button, buttonClass, buttonLabelClass, IconButton } from "../primitives/button.tsx";
+import { Button, IconButton } from "../primitives/button.tsx";
 import { fileTypeIcon } from "../primitives/file-icons.ts";
 import { PageHeader } from "../primitives/form-layout.tsx";
 import { compactAge } from "../primitives/format.ts";
 import { FolderUpIcon, LucideFolderIcon } from "../primitives/lucide.tsx";
+import { CommandBlock } from "../primitives/one-time-secret.tsx";
 import { plainClick } from "../primitives/plain-click.ts";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import {
 	bytesText,
+	cliCopyOutCommand,
 	type FilePart,
 	type FileRange,
 	FilesRefusedError,
@@ -51,8 +53,10 @@ export interface FilesSource {
 	list(id: string, path: string): Promise<HistoryPage<SnapshotEntry>>;
 	/** A part of a file. */
 	read(id: string, path: string, range: FileRange): Promise<FilePart>;
-	/** A link to download a file or folder (a tarball), or undefined where there is none. */
-	downloadUrl?(id: string, path: string): string | undefined;
+	/** The largest file `read` gives: a snapshot's source has one, a sandbox's reads a file of any size in parts. */
+	readonly maxFileBytes?: number;
+	/** A link the browser downloads a file from as it is, of any size. Absent: Download reads it in parts. */
+	downloadLink?(id: string, path: string): Promise<string>;
 }
 
 /** Where a file browser may go, and where it starts. Paths are from the filesystem's root, with no leading slash. */
@@ -130,8 +134,9 @@ export interface SnapshotFilesProps {
 /** How much of a file the preview reads at a time, and the most it reads before leaving the rest to Download. */
 export const PREVIEW_PART_BYTES = 256 * 1024;
 export const PREVIEW_MAX_BYTES = 4 * 1024 * 1024;
-/** Download reads a file in parts of the API's largest, up to this much. */
+/** With no link to one, Download reads a file in parts of the API's largest, a few at a time, up to this much. */
 const DOWNLOAD_PART_BYTES = 1024 * 1024;
+const DOWNLOAD_AT_ONCE = 4;
 export const DOWNLOAD_MAX_BYTES = 64 * 1024 * 1024;
 
 /** Files the preview doesn't read at all: images, archives, media, fonts, binaries and databases. */
@@ -233,7 +238,6 @@ export function SnapshotFiles({
 	// A file named in the address opens at once, before its folder is read (and where the folder doesn't list it).
 	const open: SnapshotEntry | undefined =
 		at.file === undefined ? undefined : (openEntry ?? { name: at.file, path: join(path, at.file), kind: "file" });
-	const folderHref = source.downloadUrl?.(snapshotId, path);
 
 	const folders = foldersBelow(root, path);
 	const place = (to: string) => ({
@@ -284,16 +288,6 @@ export function SnapshotFiles({
 							parents={parents}
 							current={<span className="truncate">{current === undefined ? root.label : nameOf(current)}</span>}
 						/>
-						{folderHref === undefined ? null : (
-							<a
-								className={`${buttonClass("ghost", "sm")} no-underline`}
-								href={folderHref}
-								download
-								title="Download this folder as a tarball"
-							>
-								<span className={buttonLabelClass}>Download</span>
-							</a>
-						)}
 					</div>
 					{state.status === "error" && state.error instanceof FilesRefusedError ? (
 						// A refusal stays a refusal: a line, and the way back to the top, never Try again.
@@ -454,14 +448,16 @@ type Reading =
 			readonly text: string;
 			readonly size: number;
 			readonly more: "idle" | "loading" | "done";
+			/** Why the next part couldn't be read; Load more tries again. */
+			readonly failed?: unknown;
 	  };
 
 /**
  * A file's preview, read a part at a time: the first when it opens, the next on Load more, up to PREVIEW_MAX_BYTES.
- * A file that turns out not to be text is read no further.
+ * A file that turns out not to be text is read no further, and one known to be larger than the source gives not at all.
  */
 export function useFileReading(
-	source: Pick<FilesSource, "read">,
+	source: Pick<FilesSource, "read" | "maxFileBytes">,
 	id: string,
 	entry: Pick<SnapshotEntry, "name" | "path" | "sizeBytes">,
 ) {
@@ -479,7 +475,7 @@ export function useFileReading(
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` is Try again.
 	useEffect(() => {
 		let current = true;
-		if (binaryByName(entry.name)) {
+		if (binaryByName(entry.name) || (entry.sizeBytes ?? 0) > (source.maxFileBytes ?? Number.POSITIVE_INFINITY)) {
 			setReading({ status: "none", ...(entry.sizeBytes === undefined ? {} : { size: entry.sizeBytes }) });
 			return;
 		}
@@ -504,7 +500,8 @@ export function useFileReading(
 	const more = useCallback(() => {
 		const now = latest.current;
 		if (now.status !== "text" || now.more !== "idle") return;
-		setReading({ ...now, more: "loading" });
+		const { failed: _, ...shown } = now;
+		setReading({ ...shown, more: "loading" });
 		source.read(id, entry.path, { offset: now.bytes.byteLength, length: PREVIEW_PART_BYTES }).then(
 			(part) => {
 				if (!live.current || latest.current.status !== "text" || latest.current.bytes !== now.bytes) return;
@@ -520,8 +517,8 @@ export function useFileReading(
 				// Text that stops being text further on: what was shown stays, and no more is read.
 				setReading(next.status === "text" ? next : { ...now, more: "done" });
 			},
-			() => {
-				if (live.current) setReading({ ...now, more: "idle" });
+			(failed: unknown) => {
+				if (live.current) setReading({ ...shown, more: "idle", failed });
 			},
 		);
 	}, [source, id, entry.path]);
@@ -552,42 +549,53 @@ function readingOf(bytes: Uint8Array, size: number): Reading {
 	};
 }
 
-/** Reads a whole file in parts and saves it, as Download does; at most DOWNLOAD_MAX_BYTES. */
+/**
+ * A whole file as Download saves it, at most DOWNLOAD_MAX_BYTES, read a few parts at a time. It is the file as long as it
+ * was at the first part: one that grows meanwhile (a log) is saved to there, and one that shrinks or ends early fails.
+ */
 export async function readWhole(source: Pick<FilesSource, "read">, id: string, path: string): Promise<Uint8Array> {
-	const parts: Uint8Array[] = [];
-	let offset = 0;
-	let size: number | undefined;
-	while (size === undefined || offset < size) {
-		const part = await source.read(id, path, { offset, length: DOWNLOAD_PART_BYTES });
-		// Never a stale prefix saved as the file: one that shrank or ended early fails, to be downloaded again.
-		if (size !== undefined && changedUnder(offset, size, part)) throw new Error(FILE_CHANGED);
-		size = part.size;
-		if (size > DOWNLOAD_MAX_BYTES) throw new Error(`At ${bytesText(size)}, it's too big to download here.`);
-		if (part.bytes.byteLength === 0) {
-			if (offset < size) throw new Error(FILE_CHANGED);
-			break;
+	const { bytes: first, size } = await source.read(id, path, { offset: 0, length: DOWNLOAD_PART_BYTES });
+	if (size > DOWNLOAD_MAX_BYTES) throw new Error(`At ${bytesText(size)}, it's too big to download here.`);
+	if (first.byteLength >= size) return first;
+	const whole = new Uint8Array(size);
+	whole.set(first);
+	let next = first.byteLength;
+	const readOn = async () => {
+		while (next < size) {
+			let at = next;
+			const end = Math.min(at + DOWNLOAD_PART_BYTES, size);
+			next = end;
+			while (at < end) {
+				const part = await source.read(id, path, { offset: at, length: end - at });
+				if (changedUnder(at, size, part)) throw new Error(FILE_CHANGED);
+				whole.set(part.bytes.subarray(0, end - at), at);
+				at += part.bytes.byteLength;
+			}
 		}
-		parts.push(part.bytes);
-		offset += part.bytes.byteLength;
-	}
-	const whole = new Uint8Array(offset);
-	let at = 0;
-	for (const part of parts) {
-		whole.set(part, at);
-		at += part.byteLength;
+	};
+	try {
+		await Promise.all(Array.from({ length: DOWNLOAD_AT_ONCE }, readOn));
+	} finally {
+		// After a failure, the others read no more.
+		next = size;
 	}
 	return whole;
 }
 
-function saveBytes(bytes: Uint8Array, name: string): void {
-	const url = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>]));
+/** Has the browser download what's at `href`. */
+function save(href: string, name: string): void {
 	const link = document.createElement("a");
-	link.href = url;
+	link.href = href;
 	link.download = name;
 	link.rel = "noopener";
 	document.body.append(link);
 	link.click();
 	link.remove();
+}
+
+function saveBytes(bytes: Uint8Array, name: string): void {
+	const url = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>]));
+	save(url, name);
 	setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
@@ -605,15 +613,15 @@ function FileView({
 }) {
 	const { reading, more, retry } = useFileReading(source, snapshotId, entry);
 	const [downloading, setDownloading] = useState<"idle" | "busy" | Error>("idle");
-	const href = source.downloadUrl?.(snapshotId, entry.path);
 	const size = entry.sizeBytes ?? (reading.status === "text" || reading.status === "none" ? reading.size : undefined);
 	const download = () => {
 		setDownloading("busy");
-		readWhole(source, snapshotId, entry.path).then(
-			(bytes) => {
-				saveBytes(bytes, entry.name);
-				setDownloading("idle");
-			},
+		const saved =
+			source.downloadLink === undefined
+				? readWhole(source, snapshotId, entry.path).then((bytes) => saveBytes(bytes, entry.name))
+				: source.downloadLink(snapshotId, entry.path).then((link) => save(link, entry.name));
+		saved.then(
+			() => setDownloading("idle"),
 			(error: unknown) =>
 				setDownloading(error instanceof Error ? error : new Error("Kantel couldn't download this file.")),
 		);
@@ -639,20 +647,34 @@ function FileView({
 									shown: reading.bytes.byteLength,
 									size: reading.size,
 									...(reading.more === "done" ? {} : { onMore: more, loadingMore: reading.more === "loading" }),
+									...(reading.failed === undefined
+										? {}
+										: { moreFailed: messageOf(reading.failed, "Kantel couldn't read more.") }),
 								};
 	const tooBig =
-		(size !== undefined && size > DOWNLOAD_MAX_BYTES) || (reading.status === "none" && reading.tooLarge === true);
+		source.downloadLink === undefined &&
+		((size !== undefined && size > (source.maxFileBytes ?? DOWNLOAD_MAX_BYTES)) ||
+			(reading.status === "none" && reading.tooLarge === true));
 	return (
 		<FilePreview
 			name={entry.name}
 			path={`/${entry.path}`}
 			{...(size === undefined ? {} : { size })}
 			body={body}
-			{...(href !== undefined
-				? { downloadHref: href }
-				: tooBig
-					? {}
-					: { onDownload: download, downloading: downloading === "busy" })}
+			{...(!tooBig
+				? { onDownload: download, downloading: downloading === "busy" }
+				: source.maxFileBytes === undefined
+					? {
+							note: (
+								<CommandBlock
+									label="Too big to download here. Copy it with the CLI:"
+									command={cliCopyOutCommand(snapshotId, `/${entry.path}`)}
+									copyLabel="Copy"
+									prompt
+								/>
+							),
+						}
+					: { note: `Snapshots only give files up to ${source.maxFileBytes / 1024 ** 2} MB.` })}
 			onClose={onClose}
 			onBack={onClose}
 			className="max-h-160 lg:sticky lg:top-0"

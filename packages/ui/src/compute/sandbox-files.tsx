@@ -112,7 +112,7 @@ export function FilesTab({
 		);
 	}
 	if (sandbox.snapshot === undefined) {
-		return <p className="m-0 text-sm text-muted">No files yet: they show here once it's running.</p>;
+		return <p className="m-0 text-sm text-muted">Its files show here once it's running.</p>;
 	}
 	return (
 		<div className="flex min-w-0 flex-col gap-3">

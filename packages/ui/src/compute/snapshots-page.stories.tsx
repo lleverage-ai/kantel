@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
-import type { HistoryPage, SnapshotEntry } from "./compute-model.ts";
+import type { FileRange, HistoryPage, SnapshotEntry } from "./compute-model.ts";
 import {
 	API_SERVER,
 	type ComputeFixtureOptions,
@@ -150,8 +150,39 @@ export const FileOpen: Story = () => <Browser initial={{ path: "home/user/app", 
 /** A file Kantel can't show here: an image, with its size and Download. */
 export const FileBinary: Story = () => <Browser initial={{ path: "home/user/app", file: "screenshot.png" }} />;
 
+/** A running sandbox's log, its next part unreadable the first time where it `refuses`. */
+function Log({ refuses = false }: { refuses?: boolean }) {
+	const [source] = useState(() => {
+		const { files } = createComputeFixtures().sandboxes;
+		if (files === undefined) throw new Error("No files");
+		let refusing = refuses;
+		return {
+			...files,
+			read: async (id: string, path: string, range: FileRange) => {
+				if (range.offset > 0 && refusing) {
+					refusing = false;
+					throw new Error("The gateway didn't answer.");
+				}
+				return files.read(id, path, range);
+			},
+		};
+	});
+	const [at, setAt] = useState<FilesAt>({ path: "var/log", file: "syslog" });
+	return (
+		<div className={computePage}>
+			<SnapshotFiles source={source} snapshotId={API_SERVER.id} at={at} now={FIXTURE_NOW} onNavigate={setAt} />
+		</div>
+	);
+}
+
 /** A large file: its first 256 KB, and Load more. */
-export const FileLarge: Story = () => <Browser initial={{ path: "var/log", file: "syslog" }} />;
+export const FileLarge: Story = () => <Log />;
+
+/** A large file whose next part can't be read: press Load more for why, and Try again. */
+export const FileMoreFailed: Story = () => <Log refuses />;
+
+/** A file over what a snapshot gives: why there's no Download. */
+export const FileTooBig: Story = () => <Browser initial={{ path: "var", file: "backup.tar.gz" }} />;
 
 /** A file while it's read. */
 export const FileLoading: Story = () => (
