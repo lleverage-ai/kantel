@@ -194,6 +194,69 @@ describe("gateway replicas", () => {
 		expect(await hosts.getPlacement("sbx-again")).toMatchObject({ attempt: 2, state: "running" });
 	});
 
+	it.each(["before its placements are read", "as they are"])(
+		"take nothing of a hello once the host has said another here, overtaken %s, whose claim stands",
+		async (when) => {
+			const { hosts, store, replica, join } = cluster();
+			let reading: (() => void) | undefined;
+			let held = false;
+			const holding = async () => {
+				if (!held) return;
+				held = false;
+				await new Promise<void>((resolve) => {
+					reading = resolve;
+				});
+			};
+			const a = await replica("rep_a", {
+				...hosts,
+				updateHost: async (...args) => {
+					if (when.startsWith("before")) await holding();
+					return hosts.updateHost(...args);
+				},
+				placementsOn: async (hostId) => {
+					if (when === "as they are") await holding();
+					return hosts.placementsOn(hostId);
+				},
+			});
+			const hostId = await join(a.service);
+			// It names nothing it says, so what it says counts by its connection alone.
+			const link = (from?: FakeHost) => {
+				const host = new FakeHost(a.service, hostId);
+				for (const [id, sandbox] of from?.sandboxes ?? []) host.sandboxes.set(id, sandbox);
+				host.connect();
+				return host;
+			};
+			const make = (attempt: number) =>
+				a.service.sandboxes.create({ tier: "microvm", sandboxId: "sbx-again", attempt });
+			const first = link();
+			await vi.waitFor(() => expect(first.welcomed()).toBe(true));
+			// Its hello will say it has none of the sandbox.
+			held = true;
+			link();
+			await vi.waitFor(() => expect(reading).toBeDefined());
+			const now = link(first);
+			await vi.waitFor(() => expect(now.welcomed()).toBe(true));
+			await make(2);
+			const owner = await store.getOwner(hostId);
+			reading?.();
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(await hosts.getPlacement("sbx-again")).toMatchObject({ attempt: 2, state: "running" });
+			expect(await store.getOwner(hostId)).toEqual(owner);
+			expect(owner?.epoch).toBe(3);
+			// And what the host says on it since is taken.
+			now.send({
+				type: "event",
+				event: {
+					kind: "sandbox",
+					sandbox: { id: "sbx-again", tier: "microvm", size: "default", state: "stopped", createdAt: 1 },
+				},
+			});
+			await vi.waitFor(async () => expect((await hosts.getPlacement("sbx-again"))?.state).toBe("stopped"));
+			now.connection.closed(1006, "");
+			await vi.waitFor(async () => expect(await store.getOwner(hostId)).toBeUndefined());
+		},
+	);
+
 	it("take nothing of a hello read once the host has said another elsewhere", async () => {
 		const { hosts, replica, join } = cluster();
 		let reading: (() => void) | undefined;

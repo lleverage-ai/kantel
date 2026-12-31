@@ -395,8 +395,8 @@ export interface HostCluster {
 	route(local: HostHub): HostHub;
 	/** This replica's own hub: what a peer's request runs on. */
 	local(): HostHub;
-	/** A host connected here: it is this replica's from then on, whichever held it. */
-	claim(hostId: string): Promise<void>;
+	/** A host connected here: it is this replica's from then on, whichever held it. Resolves the claim, for `holds`. */
+	claim(hostId: string): Promise<number>;
 	/** This replica's claim of a host now, for `holds`: undefined where it has none. */
 	claimOf(hostId: string): number | undefined;
 	/**
@@ -404,8 +404,8 @@ export interface HostCluster {
 	 * not the connection it was made for has ended.
 	 */
 	holds(hostId: string, claim: number | undefined): Promise<boolean>;
-	/** A host's connection here ended. */
-	release(hostId: string): void;
+	/** A host's connection here ended: lets go of `claim`, the one made for it, and never of a later connection's. */
+	release(hostId: string, claim: number | undefined): void;
 	/** Registers this replica and keeps it fresh. */
 	start(): Promise<void>;
 	/** Forgets this replica and the hosts it held, so the others stop routing here. */
@@ -531,6 +531,7 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 		const epoch = await store.claimHost(hostId, replicaId, now());
 		claims.set(hostId, epoch);
 		remote.delete(hostId);
+		return epoch;
 	};
 
 	const safely = (what: string, work: Promise<unknown>) => {
@@ -617,17 +618,14 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 			};
 		},
 		local: hub,
-		async claim(hostId) {
-			await claimHere(hostId);
-		},
+		claim: claimHere,
 		claimOf: (hostId) => claims.get(hostId),
 		async holds(hostId, claim) {
 			return claim !== undefined && (await store.lastEpoch(hostId)) === claim;
 		},
-		release(hostId) {
-			const epoch = claims.get(hostId);
+		release(hostId, epoch) {
 			if (epoch === undefined) return;
-			claims.delete(hostId);
+			if (claims.get(hostId) === epoch) claims.delete(hostId);
 			safely(`releasing host ${hostId}`, store.releaseHost(hostId, replicaId, epoch));
 		},
 		async start() {

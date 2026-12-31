@@ -33,7 +33,8 @@ export interface SandboxReportsOptions {
 export interface SandboxReports {
 	/**
 	 * Takes a hello's `sandboxes`, from the host with `facts`, stored as `reported`. Answers those with no placement there
-	 * (`held`), and the copies left there of sandboxes deleted since (`leftovers`).
+	 * (`held`), and the copies left there of sandboxes deleted since (`leftovers`). Rejects, changing no placement, once
+	 * the connection it came on isn't the host's last (`heldStill`).
 	 */
 	reconcile(
 		hostId: string,
@@ -41,6 +42,7 @@ export interface SandboxReports {
 		facts: HostFacts,
 		reported: HostRecord,
 		now: number,
+		heldStill: () => Promise<boolean>,
 	): Promise<{ readonly held: Map<string, HostSandbox>; readonly leftovers: ReadonlySet<string> }>;
 	onEvent(hostId: string, event: HostEvent): void;
 	/**
@@ -186,7 +188,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 
 	return {
 		ask,
-		async reconcile(hostId, sandboxes, facts, reported, now) {
+		async reconcile(hostId, sandboxes, facts, reported, now, heldStill) {
 			// Reconcile: what the host holds is the truth about state; a placement the host no longer has is lost.
 			const held = new Map(sandboxes.map((sandbox) => [sandbox.id, sandbox]));
 			const bases: { sandboxId: string; base: string; baseAt?: number }[] = [];
@@ -199,7 +201,6 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			const leftovers = new Set<string>();
 			const starting: PlacementRecord[] = [];
 			const strays: HostSandbox[] = [];
-			const heldStill = stillHolds(hostId);
 			const placements = await store.placementsOn(hostId);
 			// Read once another connection had the host, they may be what that one has placed there since.
 			if (!(await heldStill())) throw new Error("A newer connection for the host took over");
