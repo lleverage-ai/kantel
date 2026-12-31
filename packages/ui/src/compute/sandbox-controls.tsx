@@ -14,10 +14,12 @@ import {
 	type SandboxView,
 	sandboxActions,
 	sandboxScreen,
+	sandboxStep,
 } from "./compute-model.ts";
 import { type ACTING_STATES, messageOf, STOP_ENDS } from "./parts.tsx";
 import { noteRunAsked } from "./run-requests.ts";
 import type { SandboxNotice } from "./sandbox-actions.tsx";
+import { recoverEntry } from "./sandbox-row-actions.tsx";
 import { hasWaysIn } from "./sandbox-view.ts";
 
 /** Asks a sandbox to stop, pause, resume or recover, one at a time. It shows what it is then, and is read again. */
@@ -77,6 +79,7 @@ export function SandboxControls({
 	narrow: boolean;
 }) {
 	const can = sandboxActions(sandbox.state, sandbox.unresponsive !== undefined, sandbox.hostUnreachable === true);
+	const step = sandboxStep(sandbox);
 	const stop = () => act("stop", () => source.stop(sandbox.id));
 	const halts: readonly MenuEntry[] = [
 		...(narrow && can.stop
@@ -104,9 +107,15 @@ export function SandboxControls({
 				]
 			: []),
 	];
-	const entries: readonly MenuEntry[] = [
+	const lifecycle: readonly MenuEntry[] = [
 		...halts,
-		...(halts.length === 0 ? [] : [{ kind: "separator" as const, id: "sep-stop" }]),
+		...(step.recover
+			? [recoverEntry(acting !== undefined, () => act("recover", () => source.recover(sandbox.id)))]
+			: []),
+	];
+	const entries: readonly MenuEntry[] = [
+		...lifecycle,
+		...(lifecycle.length === 0 ? [] : [{ kind: "separator" as const, id: "sep-stop" }]),
 		...(newLike === undefined
 			? []
 			: [
@@ -141,21 +150,20 @@ export function SandboxControls({
 				: offered === "desktop"
 					? screenLink("desktop", "Desktop", <DesktopIcon size="sm" />)
 					: screenLink("browser", "Browser", <GlobeIcon size="sm" />)}
-			{can.recover ? (
+			{step.first === "recover" ? (
 				<Button
 					size={narrow ? "md" : "sm"}
 					icon={<ReconnectIcon size="sm" />}
 					busy={acting === "recover"}
-					disabled={acting === "resume"}
 					onClick={() => act("recover", () => source.recover(sandbox.id))}
 				>
 					Recover
 				</Button>
 			) : null}
-			{can.resume ? (
+			{step.first === "resume" ? (
 				<Button
 					size={narrow ? "md" : "sm"}
-					variant={can.recover ? "secondary" : "primary"}
+					variant="primary"
 					icon={<PlayIcon size="sm" />}
 					busy={acting === "resume"}
 					disabled={acting === "recover"}

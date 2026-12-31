@@ -41,7 +41,7 @@ A sandbox is **created** from a base image or a saved snapshot, and runs until y
 - **Stop** shuts the sandbox down and keeps its disk. Running processes end.
 - **Resume** starts a stopped sandbox again from its disk.
 - **Fork** makes a new sandbox from a copy of an existing one, so you can prepare one sandbox and start many agents from it.
-- **Recover** tries to bring back a sandbox that has gone into an error state.
+- **Resume** also brings back a sandbox in `error`. **Recover** restarts the machine of one that has stopped answering, or that a resume couldn't bring back.
 - **Delete permanently** removes the sandbox and its snapshots. It can't be undone.
 
 ## Snapshots

@@ -8,6 +8,7 @@ import { copyGrant } from "./environment-forms.ts";
 import { environmentFields, environmentIdsOf } from "./environment-resolution.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { ImagePatching } from "./image-patching.ts";
+import { nextStepOf } from "./next-step.ts";
 import { pooled } from "./pools.ts";
 import type { ListedSandbox, StoredHost } from "./store.ts";
 import { type RateTable, round, runningMs, type Usage } from "./usage.ts";
@@ -128,6 +129,7 @@ export function createSandboxViews(options: SandboxViewsOptions): SandboxViews {
 			...moveView(sandbox, host),
 			health: sandbox.health,
 			reason: sandbox.reason,
+			nextStep: movingNow(sandbox) ? undefined : nextStepOf(sandbox),
 			placementReason: sandbox.placementReason,
 			visibility: sandbox.visibility,
 			capabilities: withLanguages(sandbox.type, sandbox.capabilities),

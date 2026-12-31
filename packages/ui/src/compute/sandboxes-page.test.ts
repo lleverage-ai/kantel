@@ -14,6 +14,7 @@ import {
 	sandboxActions,
 	sandboxesPollMs,
 	sandboxMachineText,
+	sandboxStep,
 	showsCpu,
 	stoppedByText,
 	type Template,
@@ -553,11 +554,28 @@ describe("the sandboxes list", () => {
 
 	it("says what went wrong under a failed or unresponsive row, and leaves a host that's away to its state", () => {
 		expect(failureOf({ state: "error", error: "Out of disk." })).toBe("Out of disk.");
-		// An error with no words still has a line to put Recover on.
+		// An error with no words still has a line to put its button on.
 		expect(failureOf({ state: "error" })).toBe("It stopped working.");
 		expect(failureOf({ state: "running", unresponsive: "No answer." })).toBe("No answer.");
 		expect(failureOf({ state: "running", unresponsive: "No answer.", hostUnreachable: true })).toBeUndefined();
 		expect(failureOf({ state: "running" })).toBeUndefined();
+	});
+
+	it("offers one step for a sandbox that isn't running, the one Kantel names, with Recover in the menu of one that failed", () => {
+		const resumeFirst = { first: "resume", recover: true };
+		expect(sandboxStep({ state: "error", nextStep: "resume" })).toEqual(resumeFirst);
+		expect(sandboxStep({ state: "error", nextStep: "recover" })).toEqual({ first: "recover", recover: false });
+		expect(sandboxStep({ state: "error", nextStep: "delete" })).toEqual({ first: undefined, recover: false });
+		// An older Kantel names none.
+		expect(sandboxStep({ state: "error" })).toEqual(resumeFirst);
+		expect(sandboxStep({ state: "running", unresponsive: "No answer." })).toEqual({ first: "recover", recover: false });
+		expect(sandboxStep({ state: "stopped" })).toEqual({ first: "resume", recover: false });
+		// One named for a state it has left since.
+		expect(sandboxStep({ state: "running", nextStep: "resume" })).toEqual({ first: undefined, recover: false });
+		expect(sandboxStep({ state: "error", nextStep: "resume", hostUnreachable: true })).toEqual({
+			first: undefined,
+			recover: false,
+		});
 	});
 
 	it("offers only the filters that tell sandboxes apart, and keeps a chosen one so it can be cleared", () => {

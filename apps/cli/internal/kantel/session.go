@@ -148,7 +148,12 @@ func Hint(e *api.Error) string {
 			return "It is still starting: run the command again in a moment."
 		case "sandbox_stopping":
 			return "Once it has stopped, resume it with: " + resume
-		case "sandbox_stopped", "sandbox_paused", "sandbox_error":
+		case "sandbox_error":
+			if step, _ := e.Details["nextStep"].(string); step == string(api.SandboxNextStepDelete) {
+				return "It can't be started again. Delete it with: kantel delete " + id + " --yes"
+			}
+			return "Resume it with: " + resume + "\nIf that fails too, start it from its disk, without any memory it kept: kantel recover " + id
+		case "sandbox_stopped", "sandbox_paused":
 			return "Resume it with: " + resume
 		}
 		if hint, ok := e.Details["hint"].(string); ok && strings.HasPrefix(code, "sandbox_") {

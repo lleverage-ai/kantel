@@ -4,8 +4,8 @@
 // its CPU, memory, disk and IO as one small chart, which opens its metrics, and its actions. What has no column at a
 // width (its ID and latest snapshot under 1440px, and more as the window narrows: `data-from`, table.css) is in the
 // name's tooltip, with its address, environments and host. A failed one says what went wrong under its row, whole, with
-// Recover beside it. The search and filters over it are sandbox-toolbar.tsx's; `/` goes to the search, Enter in it to
-// what it found, and `n` opens New sandbox. Rows on a phone; each row opens the sandbox's page. Copy SSH command and
+// Resume or Recover beside it. The search and filters over it are sandbox-toolbar.tsx's; `/` goes to the search, Enter
+// in it to what it found, and `n` opens New sandbox. Rows on a phone; each row opens the sandbox's page. Copy SSH command and
 // Desktop (or Browser) show on a running microVM's row under the pointer or in focus, Resume on a stopped one's, and ⋯
 // has Stop, New like this and the sandbox menu's own. New makes a sandbox at once with the defaults (a medium microVM
 // that stops after an hour); its caret opens New sandbox to choose. Either way the new row shows at once, starting, at
