@@ -495,12 +495,15 @@ function firstCheckOf(read: Acting): FirstCheck {
 }
 
 /**
- * The account a call signed in as a person is likely to check first, to be read with them: the one its query names, else
- * their personal one (undefined). One named beside a body isn't: the check waits for the body, however long that takes,
- * and they may be removed from an organisation meanwhile, as nobody is from their personal account.
+ * The account a call signed in as a person is likely to check first, to be read with them: the one its path or query
+ * names, else their personal one (undefined). One named beside a body isn't: the check waits for the body, however long
+ * that takes, and they may be removed from an organisation meanwhile, as nobody is from their personal account.
  */
-const firstAccountOf = (request: Request): string | undefined =>
-	request.body === null ? (new URL(request.url).searchParams.get("account") ?? undefined) : undefined;
+function firstAccountOf(request: Request): string | undefined {
+	if (request.body !== null) return undefined;
+	const { pathname, searchParams } = new URL(request.url);
+	return /\/accounts\/([^/]+)/.exec(pathname)?.[1] ?? searchParams.get("account") ?? undefined;
+}
 
 /** A person signed in, with their place in the account read with them for the call's first check, where they have one. */
 function withFirstCheck(

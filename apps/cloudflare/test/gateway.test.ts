@@ -372,7 +372,7 @@ describe("routing POST /v1/keys", () => {
 		const env = { STACK: stack, ASSETS: { fetch: async () => new Response(null) } };
 		const chunk = 64 * 1024;
 		/** A body of `size` that says its length, or comes in chunks without saying it. */
-		const send = async (method: string, path: string, size: number, declared: boolean) => {
+		const send = async (method: string, path: string, size: number, declared: boolean | string) => {
 			let left = size;
 			const chunks = new ReadableStream<Uint8Array>({
 				pull(controller) {
@@ -381,7 +381,7 @@ describe("routing POST /v1/keys", () => {
 					if (left <= 0) controller.close();
 				},
 			});
-			const headers = declared ? { "content-length": String(size) } : undefined;
+			const headers = declared ? { "content-length": declared === true ? String(size) : declared } : undefined;
 			const init = { method, body: chunks, headers, duplex: "half" } as RequestInit;
 			const { status } = await routeRequest(new Request(`${BASE}${path}`, init), env);
 			return [status, ...taken.splice(0)];
@@ -395,7 +395,9 @@ describe("routing POST /v1/keys", () => {
 		}
 		expect(await send("POST", commands, COMPUTE_BODY_LIMIT + 1, true)).toEqual([413]);
 		// Not known to be too long until it has come: the stack is given enough to refuse it too, and no more.
-		expect(await send("POST", commands, 8 * COMPUTE_BODY_LIMIT, false)).toEqual([413, COMPUTE_BODY_LIMIT + 1]);
+		for (const declared of [false, "-1", "1, 1", "1e3", "much"]) {
+			expect(await send("POST", commands, 8 * COMPUTE_BODY_LIMIT, declared)).toEqual([413, COMPUTE_BODY_LIMIT + 1]);
+		}
 	});
 
 	it("answers /healthz itself and sends every other /v1 path to the stack object", async () => {

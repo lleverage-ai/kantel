@@ -64,6 +64,53 @@ afterEach(async () => {
 	for (const close of closers.splice(0).reverse()) await close();
 });
 
+/** A gateway over one SQL database whose statements are counted, a host, and an API key's client. */
+async function gateway() {
+	const database = await nodeSqliteDatabase.open();
+	closers.push(async () => {
+		// The host's disconnect is recorded after the service closes: let it land first.
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		await database.close();
+	});
+	await migrateComputeStore(database.driver);
+	await migrateHosts(database.driver);
+	const sql = counting(database.driver);
+	const startedAt = Date.now();
+	const service = createHostsService({ store: createSqlHostStore(sql.driver), publicUrl: "https://kantel.test" });
+	const api = createComputeApi({
+		store: createSqlComputeStore(sql.driver),
+		backend: createHostBackend({
+			hosts: service,
+			publicUrl: "https://kantel.test",
+			tickets: createTunnelTickets(createMemoryRelayStore()),
+		}),
+		authenticatePerson: async (request) => (request.headers.get("authorization") === "Bearer root" ? ROOT : undefined),
+		fetch: async () => new Response(null, { status: 204 }),
+		publicUrl: "https://kantel.test",
+		// Stopped: a call a second or more after the last sweep sweeps first, and on a busy machine that was the call counted.
+		now: () => startedAt,
+	});
+	service.useJoinTokens(joinTokenSpender(api.store));
+	closers.push(
+		() => service.close(),
+		() => api.close(),
+	);
+	const client = (token: string) =>
+		createKantelClient({
+			baseUrl: "https://kantel.test/v1",
+			token,
+			fetch: (input, init) =>
+				api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
+		});
+	const root = client("root");
+	const token = await root.createHostJoinToken({ name: "box" });
+	const { hostId } = await service.register({ token: token.token });
+	new FakeHost(service, hostId).connect();
+	// A key, as an agent calls with: its lookup is part of every call.
+	const agent = client((await root.createApiKey({ name: "agent", scopes: ["sandboxes:write", "exec"] })).secret);
+	return { sql, agent, service, hostId };
+}
+
 describe("a create on a gateway with shared state", () => {
 	// 28 statements, each its own round, before TASK-4754 cut them.
 	// That nothing can refuse the sandbox any more is written with its `sandbox.created` event, and that it runs with
@@ -77,49 +124,7 @@ describe("a create on a gateway with shared state", () => {
 	// placements, for the vCPUs booked there: one read for all of them however many hosts, after the hosts' own read, which
 	// names them.
 	it("answers a wait: true create in 17 statements and 13 rounds", async () => {
-		const database = await nodeSqliteDatabase.open();
-		closers.push(async () => {
-			// The host's disconnect is recorded after the service closes: let it land first.
-			await new Promise((resolve) => setTimeout(resolve, 10));
-			await database.close();
-		});
-		await migrateComputeStore(database.driver);
-		await migrateHosts(database.driver);
-		const sql = counting(database.driver);
-		const startedAt = Date.now();
-		const service = createHostsService({ store: createSqlHostStore(sql.driver), publicUrl: "https://kantel.test" });
-		const api = createComputeApi({
-			store: createSqlComputeStore(sql.driver),
-			backend: createHostBackend({
-				hosts: service,
-				publicUrl: "https://kantel.test",
-				tickets: createTunnelTickets(createMemoryRelayStore()),
-			}),
-			authenticatePerson: async (request) =>
-				request.headers.get("authorization") === "Bearer root" ? ROOT : undefined,
-			fetch: async () => new Response(null, { status: 204 }),
-			publicUrl: "https://kantel.test",
-			// Stopped: a call a second or more after the last sweep sweeps first, and on a busy machine that was the call counted.
-			now: () => startedAt,
-		});
-		service.useJoinTokens(joinTokenSpender(api.store));
-		closers.push(
-			() => service.close(),
-			() => api.close(),
-		);
-		const client = (token: string) =>
-			createKantelClient({
-				baseUrl: "https://kantel.test/v1",
-				token,
-				fetch: (input, init) =>
-					api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
-			});
-		const root = client("root");
-		const token = await root.createHostJoinToken({ name: "box" });
-		const { hostId } = await service.register({ token: token.token });
-		new FakeHost(service, hostId).connect();
-		// A key, as an agent calls with: its lookup is part of every call.
-		const agent = client((await root.createApiKey({ name: "agent", scopes: ["sandboxes:write"] })).secret);
+		const { sql, agent } = await gateway();
 		// The first call with the key, and the first create, write what later ones needn't (the key's first use, the
 		// host's record in the compute API).
 		await agent.createSandbox({ type: "microvm", wait: true });
@@ -142,5 +147,18 @@ describe("a create on a gateway with shared state", () => {
 		expect(
 			statements.filter((statement) => statement.includes("FROM compute_placements WHERE sandbox_id")),
 		).toHaveLength(1);
+	});
+
+	it("reads its host for a command without the other sandboxes on it", async () => {
+		const { sql, agent, service, hostId } = await gateway();
+		const { id } = await agent.createSandbox({ type: "microvm", wait: true });
+		await agent.runCommand(id, { command: "true" });
+		sql.reset();
+		await agent.runCommand(id, { command: "true" });
+		const { statements } = sql;
+		expect(statements.filter((statement) => /FROM compute_placements .*host_id/.test(statement))).toEqual([]);
+		// Which is read only for what is allocated on it.
+		expect((await service.get(hostId)).allocated.sandboxes).toBe(1);
+		expect((await service.get(hostId, { allocations: false })).allocated.sandboxes).toBe(0);
 	});
 });

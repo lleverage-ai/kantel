@@ -174,9 +174,9 @@ describe("what signing in a person read", () => {
 			createdAt: T,
 			expiresAt: T + 60 * MINUTE,
 		});
-		const signedIn = (bearer: string, query = "", init: RequestInit = {}) =>
+		const signedIn = (bearer: string, query = "", init: RequestInit = {}, path = "/sandboxes") =>
 			authenticate(
-				new Request(`https://kantel.test/v1/sandboxes${query}`, {
+				new Request(`https://kantel.test/v1${path}${query}`, {
 					...init,
 					headers: { authorization: `Bearer ${bearer}` },
 				}),
@@ -191,12 +191,15 @@ describe("what signing in a person read", () => {
 		const [first, second, elsewhere, afterWrite] = [await named(), await named(), await named(), await named()];
 		const unnamed = await signedIn(bearer);
 		const withBody = await signedIn(bearer, "?account=acc_org", { method: "POST", body: "{}" });
+		const inPath = await signedIn(bearer, "", {}, "/accounts/acc_org/members");
+		const inPathWithBody = await signedIn(bearer, "", { method: "PATCH", body: "{}" }, "/accounts/acc_org");
 		await leave();
 		// What the call signed in with, once; then as it is.
 		expect((await actingAccount(store, first, "acc_org")).role).toBe("admin");
 		await expect(actingAccount(store, first, "acc_org")).rejects.toMatchObject({ code: "forbidden" });
 		expect(await roleIn(store, second, "acc_org")).toBe("admin");
 		expect(await roleIn(store, second, "acc_org")).toBeUndefined();
+		expect(await roleIn(store, inPath, "acc_org")).toBe("admin");
 		// A check of another account is answered of that one, and is the first all the same.
 		expect(await roleIn(store, elsewhere, personalAccountIdOf("usr_1"))).toBe("owner");
 		expect(await roleIn(store, elsewhere, "acc_org")).toBeUndefined();
@@ -204,6 +207,7 @@ describe("what signing in a person read", () => {
 		expect(await roleNow(store, afterWrite, "acc_org")).toBeUndefined();
 		expect(await roleIn(store, unnamed, "acc_org")).toBeUndefined();
 		expect(await roleIn(store, withBody, "acc_org")).toBeUndefined();
+		expect(await roleIn(store, inPathWithBody, "acc_org")).toBeUndefined();
 		// Nor is any call that signs in from then on.
 		expect(await roleIn(store, await named(), "acc_org")).toBeUndefined();
 	});

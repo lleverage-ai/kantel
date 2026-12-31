@@ -105,7 +105,7 @@ export function createBackendPlacements(options: BackendPlacementsOptions): Back
 		const readsHost = known.nestedVirtualisation === undefined || (sandbox.state === "running" && stamped);
 		const [placement, host] = await Promise.all([
 			known.placement ?? hosts.sandboxes.placement(sandboxId),
-			readsHost ? hosts.get(hostId).catch(() => undefined) : undefined,
+			readsHost ? hosts.get(hostId, { allocations: false }).catch(() => undefined) : undefined,
 		]);
 		const nested = known.nestedVirtualisation ?? host?.nestedVirtualisation;
 		const tier = placement?.tier ?? (sandbox.tier as SandboxTier);
