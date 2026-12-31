@@ -243,3 +243,6 @@ export const ownedBy = (record: Pick<StoredGithubRunners, "owner">, repository: 
 	repository.split("/")[0]?.toLowerCase() === record.owner.toLowerCase();
 
 export const newGithubRunnersId = (): string => randomId("ghr");
+
+/** Whether a runner may be one of Kantel's, each registered under its sandbox's ID: another's has no machine to look up. */
+export const isKantelRunner = (name: string | undefined): name is string => name?.startsWith("sbx_") === true;

@@ -1282,6 +1282,33 @@ describe("sandboxes", () => {
 		expect((await tom.getSandbox(stopped.id)).resources).toEqual(cold.resources);
 	});
 
+	it("answers forks waited for as they are once the last has booted, not as each one's own boot left it", async () => {
+		const stub = createStubBackend();
+		const store = createMemoryStore();
+		let first: string | undefined;
+		const backend: SandboxBackend = {
+			...stub,
+			fork: async (source, targets) => {
+				const id = targets[0]?.sandboxId ?? "";
+				if (first === undefined) {
+					first = id;
+					return stub.fork(source, targets);
+				}
+				// Another gateway stops the first, once it runs, while this one is still being made.
+				await vi.waitFor(async () => expect((await store.sandboxes.get(first ?? ""))?.state).toBe("running"));
+				await store.sandboxes.update(first, (current) => ({ ...current, state: "stopped" }));
+				return stub.fork(source, targets);
+			},
+		};
+		const { tom } = setup(backend, { store });
+		const source = await tom.createSandbox({ wait: true });
+		const { items } = await tom.forkSandbox(source.id, { count: 2, wait: true });
+		expect(items.map(({ id, state }) => [id === first, state])).toEqual([
+			[true, "stopped"],
+			[false, "running"],
+		]);
+	});
+
 	it("gives a fork its source's exposed ports, each public or gated as it was, under the fork's own name", async () => {
 		const backend = createStubBackend();
 		const expose = vi.spyOn(backend, "exposePort");

@@ -1251,4 +1251,97 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			expect((await store.sandboxes.get(items[0]?.id ?? ""))?.templateBoot?.setup).toBe(setup);
 		}
 	});
+
+	it("skips empty also= lookups on listCommands and answers forks that start without re-reading them", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		const queries: { readonly sql: string; readonly params: readonly SqlValue[] }[] = [];
+		const traced: SqlDriver = {
+			...database.driver,
+			query(sql, params = []) {
+				queries.push({ sql: sql.replace(/\s+/g, " ").trim(), params });
+				return database.driver.query(sql, params);
+			},
+			batch(statements) {
+				for (const statement of statements) {
+					queries.push({ sql: statement.sql.replace(/\s+/g, " ").trim(), params: statement.params ?? [] });
+				}
+				return database.driver.batch(statements);
+			},
+		};
+		const store = createSqlComputeStore(traced);
+		const { usageReports: _, ...backend } = createStubBackend({ now: () => NOW });
+		const api = createComputeApi({
+			backend,
+			store,
+			now: () => NOW,
+			authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", email: "tom@example.test" }),
+		});
+		cleanups.push(() => api.close());
+		const call = async (method: string, path: string, body?: unknown) => {
+			const response = await api.fetch(
+				new Request(`http://compute.test/v1${path}`, {
+					method,
+					headers: {
+						authorization: "Bearer tok",
+						...(body === undefined ? {} : { "content-type": "application/json" }),
+					},
+					...(body === undefined ? {} : { body: JSON.stringify(body) }),
+				}),
+			);
+			if (response === undefined) throw new Error(`Unmatched ${method} ${path}`);
+			return { status: response.status, body: await response.json() };
+		};
+
+		const created = (await call("POST", "/sandboxes", { type: "isolate", wait: true })) as {
+			status: number;
+			body: { id: string };
+		};
+		expect(created.status).toBe(201);
+		const sandboxId = created.body.id;
+		await call("POST", `/sandboxes/${sandboxId}/commands`, { command: "echo hi" });
+
+		// Empty `also=` (and comma-only `also=,,`) must not trigger a `WHERE kind = 'commands' AND id IN ('')` lookup.
+		for (const also of ["", ",,"]) {
+			queries.length = 0;
+			const listed = await call("GET", `/sandboxes/${sandboxId}/commands?since=${NOW + 1_000}&also=${also}`);
+			expect(listed.status).toBe(200);
+			expect(listed.body).toEqual({ items: [] });
+			expect(queries.filter((q) => q.sql.includes("kind = 'commands' AND id IN"))).toEqual([]);
+		}
+
+		// Forks answer from the records just written; waited for, each is read once more after the last has booted.
+		const sandboxSelects = () =>
+			queries.filter((q) => q.sql.startsWith("SELECT") && q.params[0] === "sandboxes").length;
+
+		queries.length = 0;
+		const asyncForks = (await call("POST", `/sandboxes/${sandboxId}/fork`, { count: 4, wait: false })) as {
+			status: number;
+			body: { items: { id: string; state: string }[] };
+		};
+		expect(asyncForks.status).toBe(201);
+		expect(asyncForks.body.items).toHaveLength(4);
+		expect(asyncForks.body.items.every((item) => item.state === "starting")).toBe(true);
+		const selectsWaitFalse = sandboxSelects();
+		await api.service.idle();
+		const selectsWaitFalseAfterBg = sandboxSelects();
+		// No per-fork re-reads before response or during background boot.
+		expect(selectsWaitFalse).toBeLessThanOrEqual(3);
+		expect(selectsWaitFalseAfterBg).toBe(selectsWaitFalse);
+
+		queries.length = 0;
+		const syncForks = (await call("POST", `/sandboxes/${sandboxId}/fork`, { count: 4, wait: true })) as {
+			status: number;
+			body: { items: { id: string; state: string }[] };
+		};
+		expect(syncForks.status).toBe(201);
+		expect(syncForks.body.items).toHaveLength(4);
+		expect(syncForks.body.items.every((item) => item.state === "running")).toBe(true);
+		expect(sandboxSelects()).toBeLessThanOrEqual(3 + 4);
+		for (const item of syncForks.body.items) {
+			const fetched = await call("GET", `/sandboxes/${item.id}`);
+			expect(fetched.body).toEqual(item);
+		}
+	});
 });

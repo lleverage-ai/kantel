@@ -11,6 +11,7 @@ import type { RunnerLeases } from "./runner-lease.ts";
 import type { RunnerPasses } from "./runner-passes.ts";
 import {
 	ACTIVE_TICK_MS,
+	isKantelRunner,
 	jobRecordId,
 	ownedBy,
 	poolFor,
@@ -27,6 +28,8 @@ import { messageOf } from "./util.ts";
 export const LAST_WEBHOOK_EVERY_MS = 60_000;
 /** The largest webhook body read: a `workflow_job` delivery is a few kilobytes. */
 export const MAX_WEBHOOK_BYTES = 1024 * 1024;
+/** Shape of GitHub's `X-Hub-Signature-256` header (`sha256=` and 64 lower-case hex digits). */
+const SIGNATURE_HEADER = /^sha256=[0-9a-f]{64}$/;
 const JOB_ORDER: { readonly [state in computeSchema.GithubRunnerJobState]: number } = {
 	ignored: 0,
 	queued: 1,
@@ -351,6 +354,10 @@ export function createRunnerWebhooks(options: RunnerWebhooksOptions): RunnerWebh
 	return {
 		async receive(integrationId, request) {
 			if (request.method !== "POST") return answer(405, "POST only");
+			const signature = request.headers.get("x-hub-signature-256");
+			if (signature === null || !SIGNATURE_HEADER.test(signature)) {
+				return answer(401, "The signature doesn't match the integration's webhook secret");
+			}
 			const record = await store.githubRunners.get(integrationId);
 			if (record === undefined || record.retiringAt !== undefined) {
 				forgetCaches(integrationId);
@@ -358,12 +365,7 @@ export function createRunnerWebhooks(options: RunnerWebhooksOptions): RunnerWebh
 			}
 			const body = await boundedBody(request, MAX_WEBHOOK_BYTES);
 			if (body === undefined) return answer(413, "Too large for a workflow_job delivery");
-			const signature = request.headers.get("x-hub-signature-256");
-			if (
-				signature === null ||
-				!signature.startsWith("sha256=") ||
-				!(await verifyGithubSignatureWithKey(await webhookKeyOf(record), body, signature))
-			) {
+			if (!(await verifyGithubSignatureWithKey(await webhookKeyOf(record), body, signature))) {
 				return answer(401, "The signature doesn't match the integration's webhook secret");
 			}
 			const event = request.headers.get("x-github-event");
@@ -435,7 +437,7 @@ export function createRunnerWebhooks(options: RunnerWebhooksOptions): RunnerWebh
 				loadMachine: async () => {
 					if (!machineLoaded) {
 						machineLoaded = true;
-						if (runnerName !== undefined) {
+						if (isKantelRunner(runnerName)) {
 							const found = await store.githubRunnerMachines.get(runnerName);
 							if (found !== undefined && registeredBy(found, current.id, installationId, parsed.repository)) {
 								loadedMachine = found;

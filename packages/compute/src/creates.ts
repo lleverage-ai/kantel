@@ -226,13 +226,13 @@ export function createCreates(options: CreatesOptions): Creates {
 	 * Takes environments deleted since a create or fork read them off the sandbox it has just stored: the delete looked
 	 * for its sandboxes before this one was there. Nothing was given its host yet, so only the record changes.
 	 */
-	async function dropDeleted(sandbox: StoredSandbox): Promise<void> {
+	async function dropDeleted(sandbox: StoredSandbox): Promise<StoredSandbox> {
 		const ids = environmentIdsOf(sandbox);
-		if (ids.length === 0) return;
+		if (ids.length === 0) return sandbox;
 		const found = await Promise.all(ids.map((id) => store.environments.get(id)));
 		const missing = new Set(ids.filter((_, index) => found[index] === undefined));
-		if (missing.size === 0) return;
-		await patchSandbox(sandbox.id, (current) => {
+		if (missing.size === 0) return sandbox;
+		const updated = await patchSandbox(sandbox.id, (current) => {
 			let pending: Pick<StoredSandbox, "pendingProvision"> = current;
 			for (const id of missing) pending = pendingWithout(pending, id);
 			return {
@@ -241,6 +241,7 @@ export function createCreates(options: CreatesOptions): Creates {
 				pendingProvision: pending.pendingProvision,
 			};
 		});
+		return updated ?? sandbox;
 	}
 
 	// Creates.
@@ -305,18 +306,18 @@ export function createCreates(options: CreatesOptions): Creates {
 			await forget().catch(() => undefined);
 			throw error;
 		};
-		await dropDeleted(sandbox).catch(refused);
+		const kept = await dropDeleted(sandbox).catch(refused);
 		// Its mounts' sources, still there now it is stored (so a delete from now on counts it): one deleted meanwhile
 		// refuses the create, which forgets the sandbox before anything else saw it.
-		if (sandbox.mounts !== undefined && mounts !== undefined) await mounts.holdSources(sandbox).catch(refused);
+		if (kept.mounts !== undefined && mounts !== undefined) await mounts.holdSources(kept).catch(refused);
 		// Last of all that can refuse it, so a create refused never gives a disk its pool: its sticky disks with no pool
 		// yet get its own. Of two in different pools at once, the one refused is forgotten too.
-		if (sandbox.stickyDisks !== undefined && sandbox.poolId !== undefined) {
-			await bindStickyDisks(sandbox.stickyDisks, sandbox.poolId).catch(refused);
+		if (kept.stickyDisks !== undefined && kept.poolId !== undefined) {
+			await bindStickyDisks(kept.stickyDisks, kept.poolId).catch(refused);
 		}
 		// Its egress is read once it is stored: a change to its environment or the proxy settings from then on moves its
 		// revision on (and its boot reconciles), which one read before couldn't promise.
-		const [egress, stored] = await Promise.all([bootEgressFor(sandbox.accountId, sandbox), announce(sandbox)]);
+		const [egress, stored] = await Promise.all([bootEgressFor(kept.accountId, kept), announce(kept)]);
 		return { stored, egress };
 	}
 
@@ -448,26 +449,28 @@ export function createCreates(options: CreatesOptions): Creates {
 		});
 	}
 
-	/** Stores planned forks, or refuses them leaving none stored. Answers the egress their boots are sent. */
+	/** Stores planned forks, or refuses them leaving none stored. Answers their records and the egress their boots are sent. */
 	async function storeForks(
 		principal: Principal,
 		plan: ForkPlan,
 		forks: readonly StoredSandbox[],
-	): Promise<BootEgress> {
+	): Promise<{ readonly stored: readonly StoredSandbox[]; readonly egress: BootEgress }> {
 		const forget = await storeHeld(principal, plan.source.accountId, forks, plan.snapshot);
 		// Each fork holds its own reference to the source's mounts' sources: checked once they are all stored, as a
 		// create's are, so the source's delete (and the sources' deletes) can't leave one mounting what is gone.
 		const first = forks[0];
+		let kept: StoredSandbox[];
 		try {
 			if (mounts !== undefined && first?.mounts !== undefined) await mounts.holdSources(first);
-			await inTurns(forks, RECORDS_AT_ONCE, dropDeleted);
+			kept = await inTurns(forks, RECORDS_AT_ONCE, dropDeleted);
 		} catch (error) {
 			await forget().catch(() => undefined);
 			throw error;
 		}
-		await inTurns(forks, RECORDS_AT_ONCE, announce);
+		const stored = await inTurns(kept, RECORDS_AT_ONCE, announce);
 		// The forks' egress is alike: their placeholders differ, but not the variables they stand for.
-		return bootEgressFor(plan.source.accountId, first ?? plan.source);
+		const egress = await bootEgressFor(plan.source.accountId, stored[0] ?? plan.source);
+		return { stored, egress };
 	}
 
 	/**
@@ -536,7 +539,7 @@ export function createCreates(options: CreatesOptions): Creates {
 						if (placement === undefined) throw new KantelError("unavailable", "The fork was not placed");
 						return placement;
 					}),
-				undefined,
+				fork,
 				{ egressRevision: fork.egressRevision, ...egress.signing },
 			);
 			if (booted?.state !== "running") return;
@@ -570,14 +573,16 @@ export function createCreates(options: CreatesOptions): Creates {
 		return once(principal, "forkSandbox", { params: { sandboxId }, body, idempotencyKey }, async () => {
 			const plan = await planFork(principal, sandbox.id, body);
 			const forks = forkRecords(principal, plan);
-			const egress = await storeForks(principal, plan, forks);
-			const work = bootForks(principal, role, plan, forks, egress);
+			const { stored, egress } = await storeForks(principal, plan, forks);
+			const work = bootForks(principal, role, plan, stored, egress);
 			if (body.wait === true) await work;
 			else keepGoing(work, "fork");
 			// Their host's record read once for them all.
 			const hosts = new Map<string, Promise<StoredHost | undefined>>();
-			const items = await inTurns(forks, RECORDS_AT_ONCE, async (fork) =>
-				sandboxView(await mustGetSandbox(fork.id), principal, hosts),
+			// As written while they start, without the environments that went meanwhile. Waited for, each is read once all have
+			// booted: one may have been stopped or deleted while the others did.
+			const items = await inTurns(stored, RECORDS_AT_ONCE, async (fork) =>
+				sandboxView(body.wait === true ? await mustGetSandbox(fork.id) : fork, principal, hosts),
 			);
 			return { items };
 		});
