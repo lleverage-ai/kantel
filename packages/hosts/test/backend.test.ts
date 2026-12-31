@@ -77,6 +77,12 @@ class FakeHost {
 		readonly hostId: string,
 	) {}
 
+	/** Connects, and waits for its welcome: its hello is answered once Kantel has read it back (async). */
+	async online() {
+		this.connect();
+		while (!this.service.hub.connected(this.hostId)) await new Promise((resolve) => setTimeout(resolve, 1));
+	}
+
 	connect() {
 		const held = this.service.hub.accept(this.hostId, {
 			sendText: (text) => this.onText(JSON.parse(text) as HostMessage),
@@ -355,9 +361,7 @@ describe("the compute API on kantel-host hosts", () => {
 		const { hostId } = await service.register({ token: token.token, facts });
 		await expect(service.register({ token: token.token, facts })).rejects.toThrow(/unknown, used or expired/);
 		const host = new FakeHost(service, hostId);
-		host.connect();
-		// Its hello is answered once Kantel has read it back (async): it is online once welcomed.
-		while (!service.hub.connected(hostId)) await new Promise((resolve) => setTimeout(resolve, 1));
+		await host.online();
 
 		const listed = (await root.listHosts()).items;
 		expect(listed).toHaveLength(1);
@@ -414,7 +418,7 @@ describe("the compute API on kantel-host hosts", () => {
 		const token = await root.createHostJoinToken({ name: "box-1" });
 		const { hostId } = await service.register({ token: token.token, facts });
 		const host = new FakeHost(service, hostId);
-		host.connect();
+		await host.online();
 		const egressOf = (method: string) => host.params.filter((call) => call.method === method).at(-1)?.params.egress;
 
 		// Off: the host's own default.
@@ -466,7 +470,7 @@ describe("the compute API on kantel-host hosts", () => {
 		const token = await root.createHostJoinToken({});
 		const { hostId } = await service.register({ token: token.token, facts });
 		const host = new FakeHost(service, hostId);
-		host.connect();
+		await host.online();
 		const sandbox = await root.createSandbox({ type: "microvm", wait: true });
 
 		// The desktop is Selkies' page on the gateway, whose stream goes through it with the same ticket.
@@ -531,14 +535,14 @@ describe("the compute API on kantel-host hosts", () => {
 	it("exposes a microVM's ports only with a name for them, token-gated unless public, says so on stop and keeps them through a resume", async () => {
 		const without = setup();
 		const lone = await without.root.createHostJoinToken({});
-		new FakeHost(without.service, (await without.service.register({ token: lone.token, facts })).hostId).connect();
+		await new FakeHost(without.service, (await without.service.register({ token: lone.token, facts })).hostId).online();
 		const plain = await without.root.createSandbox({ type: "microvm", wait: true });
 		expect(plain.capabilities.ports).toBe(false);
 		expect((await failure(without.root.exposePort(plain.id, { port: 3000 }))).code).toBe("not_supported");
 
 		const { service, root, ports, relay } = setup({ ports: true });
 		const token = await root.createHostJoinToken({});
-		new FakeHost(service, (await service.register({ token: token.token, facts })).hostId).connect();
+		await new FakeHost(service, (await service.register({ token: token.token, facts })).hostId).online();
 		const sandbox = await root.createSandbox({ type: "microvm", wait: true });
 		expect(sandbox.capabilities.ports).toBe(true);
 		const gated = await root.exposePort(sandbox.id, { port: 3000 });
@@ -624,7 +628,7 @@ describe("the compute API on kantel-host hosts", () => {
 		const host = new FakeHost(service, hostId);
 		host.facts = { ...facts, isolate: runtime };
 		host.isolate = runtime;
-		host.connect();
+		await host.online();
 		const isolate = await root.createSandbox({ type: "isolate", wait: true });
 		expect(isolate.capabilities).toMatchObject({ javascript: true, python: true, ssh: false });
 		const vm = await root.createSandbox({ type: "microvm", wait: true });
@@ -636,7 +640,7 @@ describe("the compute API on kantel-host hosts", () => {
 		// A second host from before kantel-isolate: an isolate may land there, so memory isn't enforced everywhere.
 		const older = await root.createHostJoinToken({});
 		const second = await service.register({ token: older.token, facts });
-		new FakeHost(service, second.hostId).connect();
+		await new FakeHost(service, second.hostId).online();
 		await expect.poll(async () => (await root.getSandboxShapes()).isolate.enforced).toBe(false);
 	});
 
@@ -658,7 +662,7 @@ describe("the compute API on kantel-host hosts", () => {
 		const host = new FakeHost(service, hostId);
 		host.facts = said;
 		host.madeOn = { cpu, runtime };
-		host.connect();
+		await host.online();
 		const text = "AuthenticAMD family 25 model 97, features sha256:0123456789abcdef";
 		expect((await service.list()).find((view) => view.id === hostId)).toMatchObject({
 			cpuFingerprint: text,
@@ -692,7 +696,7 @@ describe("the compute API on kantel-host hosts", () => {
 		const { service, root } = setup();
 		const token = await root.createHostJoinToken({});
 		const { hostId } = await service.register({ token: token.token, facts });
-		new FakeHost(service, hostId).connect();
+		await new FakeHost(service, hostId).online();
 		const view = (await service.list()).find((each) => each.id === hostId);
 		expect(view).not.toHaveProperty("cpuFingerprint");
 		expect(view).not.toHaveProperty("runtimeFingerprints");
@@ -708,7 +712,7 @@ describe("the compute API on kantel-host hosts", () => {
 		for (const vmsConfined of [false, true, undefined]) {
 			const host = new FakeHost(service, hostId);
 			host.facts = { ...facts, ...(vmsConfined === undefined ? {} : { vmsConfined }) };
-			host.connect();
+			await host.online();
 			await vi.waitFor(async () => expect((await root.getHost(hostId)).vmsConfined).toBe(vmsConfined));
 		}
 		// The first that is heard of a host says it too, before anything has refreshed its record.
@@ -718,7 +722,7 @@ describe("the compute API on kantel-host hosts", () => {
 		const seen = await first.service.register({ token: joining.token, facts: unconfined });
 		const host = new FakeHost(first.service, seen.hostId);
 		host.facts = unconfined;
-		host.connect();
+		await host.online();
 		await vi.waitFor(async () => expect((await first.service.list())[0]?.state).toBe("online"));
 		expect((await first.root.listHosts()).items[0]?.vmsConfined).toBe(false);
 	});
@@ -726,7 +730,7 @@ describe("the compute API on kantel-host hosts", () => {
 	it("runs neither node nor python in an isolate on a host from before kantel-isolate", async () => {
 		const { service, root } = setup();
 		const token = await root.createHostJoinToken({});
-		new FakeHost(service, (await service.register({ token: token.token, facts })).hostId).connect();
+		await new FakeHost(service, (await service.register({ token: token.token, facts })).hostId).online();
 		const isolate = await root.createSandbox({ type: "isolate", wait: true });
 		expect(isolate.capabilities).toMatchObject({ javascript: false, python: false });
 		expect((await root.getSandboxShapes()).isolate.enforced).toBe(false);
@@ -752,7 +756,7 @@ describe("the compute API on kantel-host hosts", () => {
 			docker: { ...has("dockerd"), kvm: false },
 		};
 		host.ownBrowserDisplay = true;
-		host.connect();
+		await host.online();
 		const sandbox = await root.createSandbox({ type: "microvm", wait: true });
 		expect(sandbox.capabilities).toMatchObject({ desktop: true, browser: true, browserSurface: true });
 
@@ -802,7 +806,7 @@ describe("the compute API on kantel-host hosts", () => {
 			browser: lacks("browser"),
 			docker: { ...lacks("Docker"), kvm: true },
 		};
-		host.connect();
+		await host.online();
 
 		const sandbox = await root.createSandbox({ type: "microvm", wait: true });
 		expect(sandbox.capabilities).toMatchObject({
@@ -840,7 +844,7 @@ describe("the compute API on kantel-host hosts", () => {
 		const token = await root.createHostJoinToken({});
 		const { hostId } = await service.register({ token: token.token, facts });
 		const host = new FakeHost(service, hostId);
-		host.connect();
+		await host.online();
 		while (!service.hub.connected(hostId)) await new Promise((resolve) => setTimeout(resolve, 1));
 		const sandbox = await root.createSandbox({ type: "microvm", wait: true });
 		// A host from before phases: none.
@@ -883,7 +887,7 @@ describe("the compute API on kantel-host hosts", () => {
 		const join = async () => {
 			const { hostId } = await service.register({ token: (await root.createHostJoinToken({})).token, facts });
 			const host = new FakeHost(service, hostId);
-			host.connect();
+			await host.online();
 			return hostId;
 		};
 		const first = await join();
@@ -917,7 +921,7 @@ describe("the compute API on kantel-host hosts", () => {
 			});
 			const host = new FakeHost(service, hostId);
 			host.facts = hostFacts;
-			host.connect();
+			await host.online();
 			while (!service.hub.connected(hostId)) await new Promise((resolve) => setTimeout(resolve, 1));
 			return { host, hostId };
 		};
@@ -943,7 +947,7 @@ describe("the compute API on kantel-host hosts", () => {
 		const { service, api, root, backend } = setup();
 		const disk = await root.createStickyDisk({ name: "ci-cache", sizeGb: 50 });
 		const plain = await service.register({ token: (await root.createHostJoinToken({ name: "old" })).token, facts });
-		new FakeHost(service, plain.hostId).connect();
+		await new FakeHost(service, plain.hostId).online();
 		while (!service.hub.connected(plain.hostId)) await new Promise((resolve) => setTimeout(resolve, 1));
 		const refused = await root.createSandbox({
 			type: "microvm",
@@ -959,7 +963,7 @@ describe("the compute API on kantel-host hosts", () => {
 		});
 		const host = new FakeHost(service, hostId);
 		host.facts = sticky;
-		host.connect();
+		await host.online();
 		while (!service.hub.connected(hostId)) await new Promise((resolve) => setTimeout(resolve, 1));
 		const sandbox = await root.createSandbox({
 			type: "microvm",
@@ -1043,7 +1047,7 @@ describe("the compute API on kantel-host hosts", () => {
 			const { hostId } = await service.register({ token, facts: sticky });
 			const host = new FakeHost(service, hostId);
 			host.facts = sticky;
-			host.connect();
+			await host.online();
 			while (!service.hub.connected(hostId)) await new Promise((resolve) => setTimeout(resolve, 1));
 			return { host, hostId };
 		};
@@ -1102,7 +1106,7 @@ describe("the compute API on kantel-host hosts", () => {
 		const { service, root } = setup();
 		const token = await root.createHostJoinToken({});
 		const { hostId, credential } = await service.register({ token: token.token, facts });
-		new FakeHost(service, hostId).connect();
+		await new FakeHost(service, hostId).online();
 		expect((await root.updateHost(hostId, { draining: true })).state).toBe("draining");
 		expect((await service.get(hostId)).state).toBe("draining");
 		expect((await root.revokeHost(hostId)).state).toBe("revoked");
@@ -1123,7 +1127,7 @@ describe("a restart on the latest base, checked with the host first", () => {
 			total: 41,
 			sampleMs: 503,
 		});
-		host.connect();
+		await host.online();
 		while (!service.hub.connected(hostId)) await new Promise((resolve) => setTimeout(resolve, 1));
 		const sandbox = await root.createSandbox({ type: "microvm", wait: true });
 		const asked = () => host.params.filter((call) => call.method === "sandbox.processes").map((call) => call.params);
@@ -1146,7 +1150,7 @@ describe("a restart on the latest base, checked with the host first", () => {
 		const { hostId } = await service.register({ token: token.token, facts: withEnv });
 		const host = new FakeHost(service, hostId);
 		host.facts = withEnv;
-		host.connect();
+		await host.online();
 		while (!service.hub.connected(hostId)) await new Promise((resolve) => setTimeout(resolve, 1));
 		const sandbox = await root.createSandbox({ type: "microvm", wait: true });
 		const sent = () => host.params.filter((call) => call.method === "sandbox.env").map((call) => call.params);
@@ -1165,7 +1169,7 @@ describe("a restart on the latest base, checked with the host first", () => {
 		const token = await root.createHostJoinToken({ name: "box-1" });
 		const { hostId } = await service.register({ token: token.token, facts });
 		const host = new FakeHost(service, hostId);
-		host.connect();
+		await host.online();
 		while (!service.hub.connected(hostId)) await new Promise((resolve) => setTimeout(resolve, 1));
 		const sandbox = await root.createSandbox({ type: "microvm", wait: true });
 		await backend.updateEnv?.(sandbox.id, { A: "1" });
@@ -1177,7 +1181,7 @@ describe("a restart on the latest base, checked with the host first", () => {
 		const token = await root.createHostJoinToken({ name: "box-1" });
 		const { hostId } = await service.register({ token: token.token, facts });
 		const host = new FakeHost(service, hostId);
-		host.connect();
+		await host.online();
 		while (!service.hub.connected(hostId)) await new Promise((resolve) => setTimeout(resolve, 1));
 		const sandbox = await root.createSandbox({ type: "microvm", wait: true });
 		const refused = await failure(root.listSandboxProcesses(sandbox.id));
@@ -1191,7 +1195,7 @@ describe("a restart on the latest base, checked with the host first", () => {
 		const token = await root.createHostJoinToken({ name: "box-1" });
 		const { hostId } = await service.register({ token: token.token, facts });
 		const host = new FakeHost(service, hostId);
-		host.connect();
+		await host.online();
 		const sandbox = await root.createSandbox({ type: "microvm", wait: true });
 		const prepare = (rebaseTo?: string, eligibleHosts: readonly string[] = [hostId]) =>
 			backend.prepareRebase?.(sandbox.id, { eligibleHosts, ...(rebaseTo === undefined ? {} : { rebaseTo }) });
@@ -1260,7 +1264,7 @@ describe("a restart on the latest base that fails on its host", () => {
 		const host = new FakeHost(service, hostId);
 		host.facts = told;
 		host.images = LATEST;
-		host.connect();
+		await host.online();
 		while (!service.hub.connected(hostId)) await new Promise((resolve) => setTimeout(resolve, 1));
 		const sandbox = await root.createSandbox({ type: "microvm", wait: true });
 		await root.stopSandbox(sandbox.id, { keepMemory: true, wait: true });
@@ -1334,7 +1338,7 @@ describe("saving a stopped sandbox on a host", () => {
 		const { hostId } = await service.register({ token: token.token, facts: told });
 		const host = new FakeHost(service, hostId);
 		host.facts = told;
-		host.connect();
+		await host.online();
 		while (!service.hub.connected(hostId)) await new Promise((resolve) => setTimeout(resolve, 1));
 		const sandbox = await root.createSandbox({ type: "microvm", wait: true });
 		await root.writeFile(sandbox.id, { path: "/home/user/app.txt", content: "v1" });
