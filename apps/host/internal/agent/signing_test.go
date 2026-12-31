@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"slices"
@@ -40,6 +41,11 @@ func (f *signingTier) Get(id string) (proto.SandboxInfo, error) {
 		return proto.SandboxInfo{}, &proto.Error{Code: proto.ErrNotFound, Message: id}
 	}
 	return proto.SandboxInfo{ID: id, Tier: f.name, State: proto.StateRunning}, nil
+}
+
+// Resume changes nothing of a sandbox that runs, as the microVM tier's doesn't.
+func (f *signingTier) Resume(_ context.Context, p proto.ResumeParams, _ bool) (proto.SandboxInfo, error) {
+	return f.Get(p.SandboxID)
 }
 
 func (f *signingTier) SigningVersion(id string) int64 {
@@ -252,6 +258,43 @@ func TestSandboxSigningRejectsStaleNotificationsAndAllowsRetries(t *testing.T) {
 	}
 	if _, err := store.Get(context.Background(), "sbx_1"); err != nil || len(*calls) != fetchesBeforeWelcome+1 {
 		t.Fatalf("welcome didn't drop cached signing key: err=%v calls=%d (before %d)", err, len(*calls), fetchesBeforeWelcome)
+	}
+}
+
+// A start or resume of a sandbox that runs already takes the signing key it carries, or its clear, as a sandbox.signing
+// does; one with an older key, or that states none, leaves the key it has.
+func TestAStartOfARunningSandboxTakesItsSigningKey(t *testing.T) {
+	for _, method := range []string{proto.MethodStart, proto.MethodResume} {
+		tier := &signingTier{name: microvm.Tier}
+		h, _ := newSigningHost(t, microvm.Tier, tier)
+		key := func(version int64) *proto.GitSigning {
+			return &proto.GitSigning{Format: "ssh", KeyID: fmt.Sprint("key_", version), Version: version}
+		}
+		for _, c := range []struct {
+			name string
+			p    proto.ResumeParams
+			want string
+		}{
+			{"a key", proto.ResumeParams{GitSigning: key(2), SigningVersion: 2}, "key_2"},
+			{"an older key", proto.ResumeParams{GitSigning: key(1), SigningVersion: 1}, "key_2"},
+			{"nothing", proto.ResumeParams{}, "key_2"},
+			{"a clear", proto.ResumeParams{ClearGitSigning: true, SigningVersion: 3}, ""},
+		} {
+			c.p.SandboxID = "sbx_1"
+			if err := call(t, h, method, c.p); err != nil {
+				t.Fatalf("%s with %s: %v", method, c.name, err)
+			}
+			got := ""
+			if held := tier.current["sbx_1"]; held != nil {
+				got = held.KeyID
+			}
+			if got != c.want {
+				t.Fatalf("%s with %s: signs with %q, not %q", method, c.name, got, c.want)
+			}
+		}
+		if floor := h.signing.Store().MinVersion("sbx_1"); floor != 3 {
+			t.Fatalf("%s: a key of version %d is still used", method, floor)
+		}
 	}
 }
 

@@ -132,8 +132,8 @@ func (h *Host) bootSandbox(ctx context.Context, p proto.ResumeParams, coldBoot b
 	return t.Resume(ctx, h.bootSigning(t, p), coldBoot)
 }
 
-// startRunning is bootSandbox for one that runs already, in which the tier changes nothing: the egress it states is taken
-// as a sandbox.egress is. One whose guest doesn't answer is left as it is (microvm.ErrNotAnswering).
+// startRunning is bootSandbox for one that runs already, in which the tier changes nothing: the egress and the signing key
+// it states are taken as a sandbox.egress and a sandbox.signing are. One whose guest doesn't answer is left as it is (microvm.ErrNotAnswering).
 func (h *Host) startRunning(ctx context.Context, t Tier, name string, p proto.ResumeParams, coldBoot bool) (any, error) {
 	revision := revisionOf(p)
 	// Taken from here on, so a stop from before it is refused.
@@ -141,13 +141,22 @@ func (h *Host) startRunning(ctx context.Context, t Tier, name string, p proto.Re
 		return nil, err
 	}
 	boot := p
-	boot.Egress = nil
-	info, err := t.Resume(ctx, h.bootSigning(t, boot), coldBoot)
+	boot.Egress, boot.GitSigning, boot.ClearGitSigning, boot.SigningVersion = nil, nil, false, 0
+	info, err := t.Resume(ctx, boot, coldBoot)
 	if err != nil {
 		return nil, err
 	}
 	if p.Egress != nil || revision > 0 {
 		if err := h.setEgress(ctx, t, name, p); err != nil {
+			return nil, err
+		}
+	}
+	if _, signs := t.(signingSetter); signs && (p.ClearGitSigning || p.GitSigning != nil) {
+		signing := proto.SigningParams{SandboxID: p.SandboxID, Signing: p.GitSigning, Version: p.SigningVersion}
+		if p.ClearGitSigning {
+			signing.Signing = nil
+		}
+		if err := h.setSigning(ctx, t, name, signing); err != nil {
 			return nil, err
 		}
 	}
