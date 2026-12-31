@@ -174,16 +174,15 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 		// The hosts its microVM may go on, as a create of one would choose: its labels, pin and pool kept. From a snapshot,
 		// as a create from it: its host draining too, where only that host holds it.
 		const pool = await poolOfSandbox(current);
-		const hosts = requireHosts(
-			await known,
-			current.accountId,
-			"microvm",
-			{ ...current.hostLabels },
-			from !== undefined,
-			await mayShare(principal),
-			current.hostPin,
+		const hosts = requireHosts(await known, {
+			accountId: current.accountId,
+			type: "microvm",
+			labels: current.hostLabels,
+			affine: from !== undefined,
+			shared: await mayShare(principal),
+			pin: current.hostPin,
 			pool,
-		);
+		});
 		// From a snapshot, in the pool the sandbox is kept to, as a create naming that pool takes one (`poolOfSnapshot`).
 		if (from !== undefined) await poolOfSnapshot(from, await known, keptPool(pool, UPGRADE_IN_POOL));
 		// From a snapshot, the microVM goes only on the host that holds it: refused now, the isolate untouched, when that
@@ -489,7 +488,7 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 			upgradedFrom: {
 				type: "isolate" as const,
 				at: upgrading.at,
-				...(upgrading.snapshotId === undefined ? {} : { snapshotId: upgrading.snapshotId }),
+				snapshotId: upgrading.snapshotId,
 			},
 			upgrading: undefined,
 			// The isolate's snapshots stay theirs, an isolate's: the microVM's own come with its first stop.
@@ -512,20 +511,15 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 				durationMs: Math.max(0, now() - upgrading.at),
 			},
 		});
-		const sentSigningVersion = signingVersion ?? upgrading.signingVersion;
-		const committed = await boot(
-			latest,
-			async () => placement,
-			undefined,
-			{
+		const committed = await boot(latest, async () => placement, {
+			sent: {
 				egressRevision: upgrading.egressRevision,
-				...(sentSigningVersion === undefined ? {} : { signingVersion: sentSigningVersion }),
-				...(signingState === undefined ? {} : { signingState }),
+				signingVersion: signingVersion ?? upgrading.signingVersion,
+				signingState,
 			},
-			becomes,
-			undefined,
-			() => [upgraded()],
-		);
+			publishing: becomes,
+			says: () => [upgraded()],
+		});
 		// Its host revoked after it replaced the isolate but before the microVM was published: the revocation put the record
 		// in error (strandOn) while it still said isolate, and boot found it no longer starting. The isolate is gone all the
 		// same, so the record says what replaced it, still in error (and not published: no ports, no set-up below).

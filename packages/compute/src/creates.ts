@@ -353,8 +353,7 @@ export function createCreates(options: CreatesOptions): Creates {
 						...(sandbox.mounts === undefined ? {} : { mounts: backendMounts(sandbox.mounts) }),
 						...(await stickySpecOf(sandbox)),
 					}),
-				sandbox,
-				{ egressRevision: plan.egressRevision, ...egress.signing },
+				{ sent: { egressRevision: plan.egressRevision, ...egress.signing }, written: sandbox },
 			);
 			// Queued with the boot, so a call after the create (an exec, a stop) finds the files and repositories there.
 			if (booted?.state === "running" && plan.environments.length > 0) {
@@ -540,8 +539,7 @@ export function createCreates(options: CreatesOptions): Creates {
 						if (placement === undefined) throw new KantelError("unavailable", "The fork was not placed");
 						return placement;
 					}),
-				fork,
-				{ egressRevision: fork.egressRevision, ...egress.signing },
+				{ sent: { egressRevision: fork.egressRevision, ...egress.signing }, written: fork },
 			);
 			if (booted?.state !== "running") return;
 			// An environment attached to its source while stopped: its files and repositories, which the copied disk

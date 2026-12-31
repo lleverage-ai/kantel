@@ -125,13 +125,14 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 				: await options.sharedHosts(sandbox.ownerUserId);
 		const eligibleHosts = requireHostsOrNone(
 			hosts.filter((host) => host.id !== lostHost),
-			sandbox.accountId,
-			"microvm",
-			sandbox.hostLabels,
-			false,
-			shared,
-			false,
-			await poolOfSandbox(sandbox),
+			{
+				accountId: sandbox.accountId,
+				type: "microvm",
+				labels: sandbox.hostLabels,
+				affine: false,
+				shared,
+				pool: await poolOfSandbox(sandbox),
+			},
 		);
 		if (eligibleHosts.length === 0) return NOT_RECREATED.host;
 		const copies = await snapshotCopiesOf(snapshot, hosts, sandbox.poolId ?? snapshot.poolId);
@@ -260,17 +261,10 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 					await loseRecreation(starting.id, claim.mine, notRecreated(`${NOT_RECREATED.failed} (${messageOf(error)})`));
 					return;
 				}
-				const booted = await boot(
-					starting,
-					async () => placement,
-					undefined,
-					{
-						egressRevision: starting.egressRevision,
-						...sentSigningOf(egress),
-					},
-					undefined,
-					unlost,
-				);
+				const booted = await boot(starting, async () => placement, {
+					sent: { egressRevision: starting.egressRevision, ...sentSigningOf(egress) },
+					still: unlost,
+				});
 				// Its environments' files now it runs, as a settled create's are; their repositories wait for a start by someone
 				// who may clone them.
 				if (booted?.state === "running") await provision(booted.id, []).catch(() => undefined);
@@ -433,14 +427,10 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 			if (!gone && outcome.reportedAt + CREATE_SETTLE_GRACE_MS > now()) return false;
 			if (outcome.state === "running") {
 				// What egress the lost create sent isn't known: its boot sends what it has now before it runs.
-				const booted = await boot(
-					read,
-					async () => outcome.placement,
-					undefined,
-					{ egressRevision: undefined },
-					undefined,
-					attempt,
-				);
+				const booted = await boot(read, async () => outcome.placement, {
+					sent: { egressRevision: undefined },
+					still: attempt,
+				});
 				// Its environments' files now it runs; their repositories wait for a start by someone who may clone them.
 				if (booted?.state === "running") await provision(booted.id, []).catch(() => undefined);
 				return false;
