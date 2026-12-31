@@ -129,15 +129,24 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 				"sandbox.files.read",
 				range === undefined ? { path } : { path, offset: range.offset, length: range.length },
 			);
-			const bytes = fromBase64(answer.data);
 			// A kantel-host from before ranged reads answers the whole file, without its fileSize.
 			if (answer.fileSize === undefined) {
+				const bytes = fromBase64(answer.data);
 				const size = bytes.byteLength;
 				if (range === undefined) return { bytes, size };
 				const start = Math.min(range.offset, size);
 				return { bytes: bytes.subarray(start, Math.min(start + range.length, size)), size };
 			}
-			return { bytes, size: answer.fileSize };
+			// Decode only if a caller reads `.bytes` (e.g. UTF-8); `encoding=base64` passes the host's base64 straight through.
+			let decoded: Uint8Array | undefined;
+			return {
+				get bytes() {
+					if (decoded === undefined) decoded = fromBase64(answer.data);
+					return decoded;
+				},
+				base64: answer.data,
+				size: answer.fileSize,
+			};
 		},
 		async writeFile(sandboxId, path, content, mode, options) {
 			// Past the host's message limit the host would drop its whole link, every sandbox's calls and streams on it.
@@ -149,7 +158,7 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 			}
 			const answer = await call<{ readonly fenced?: boolean } | null>(sandboxId, "sandbox.files.write", {
 				path,
-				data: toBase64(content),
+				data: options?.base64 ?? toBase64(content),
 				...(mode === undefined ? {} : { mode }),
 				...(options?.fence === undefined ? {} : { fence: options.fence }),
 			});

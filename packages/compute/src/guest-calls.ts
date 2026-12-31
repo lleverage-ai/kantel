@@ -203,17 +203,17 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 			const offset = query.offset ?? 0;
 			// Without a range, a file over 1 MiB is refused: one more byte is enough to tell, and the host sends no more.
 			const length = ranged ? Math.min(query.length ?? MAX_FILE_BYTES, MAX_FILE_BYTES) : MAX_FILE_BYTES + 1;
-			const { bytes, size } = await backend.readFile(sandbox.id, path, { offset, length });
-			if (!ranged && size > MAX_FILE_BYTES) {
+			const read = await backend.readFile(sandbox.id, path, { offset, length });
+			if (!ranged && read.size > MAX_FILE_BYTES) {
 				throw new KantelError("invalid", `${path} is larger than 1 MiB; read it in parts with offset and length`);
 			}
 			const encoding = query.encoding ?? "utf8";
 			return {
 				path,
 				encoding,
-				content: encoding === "base64" ? bytesToBase64(bytes) : decodeUtf8(bytes, path),
-				size,
-				...(ranged ? { offset: Math.min(offset, size) } : {}),
+				content: encoding === "base64" ? (read.base64 ?? bytesToBase64(read.bytes)) : decodeUtf8(read.bytes, path),
+				size: read.size,
+				...(ranged ? { offset: Math.min(offset, read.size) } : {}),
 			};
 		},
 
@@ -229,7 +229,12 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 				if (!/^0?[0-7]{3,4}$/.test(body.mode)) throw new KantelError("invalid", "mode must be octal, such as 0755");
 				mode = Number.parseInt(body.mode, 8);
 			}
-			return fileEntry(await backend.writeFile(sandbox.id, path, bytes, mode));
+			// Already strictly validated above; pass canonical padded base64 through so host backends skip re-encoding.
+			const passthrough =
+				body.encoding === "base64" && (body.content.length & 3) === 0 && !/[\t\n\f\r ]/.test(body.content)
+					? { base64: body.content }
+					: undefined;
+			return fileEntry(await backend.writeFile(sandbox.id, path, bytes, mode, passthrough));
 		},
 
 		writeFilePart: async (principal, { params, query }, request) => {
