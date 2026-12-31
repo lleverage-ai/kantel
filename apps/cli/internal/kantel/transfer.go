@@ -5,7 +5,8 @@ package kantel
 // down in one stream from a signed URL, or in 1 MiB ranged reads, and is at its path here only once whole. It goes up
 // read from disk as it is sent, in raw parts (files/parts) checked by their SHA-256 on the way in, or where those
 // aren't taken, in 768 KiB base64 parts that one command joins, which needs a shell. A directory is copied file by
-// file, a few at a time, into an isolate; into a microVM it goes as one gzipped tar.
+// file, a few at a time, to and from an isolate; to a microVM it goes as one gzipped tar, and from one its files of up to
+// 1 MiB come as one.
 
 import (
 	"archive/tar"
@@ -52,6 +53,8 @@ const (
 	downloadPart = 512 * 1024
 	// transferConcurrency is how many files go at once, and how many parts of one are read at once.
 	transferConcurrency = 6
+	// listPage is how many of a directory's entries are asked for at once: the most the API gives.
+	listPage = 500
 )
 
 // remoteSpec is a sandbox and a path in it, as scp names one: sbx_123:/home/user/x.
@@ -212,36 +215,70 @@ func placeIn(ctx context.Context, client *api.Client, sandboxID, command string,
 const (
 	rawPartSize      = 16 * 1024 * 1024
 	firstRawPartSize = 1024 * 1024
+	// archivePartSize is a part of an archive made as it is sent, each held in memory until it has arrived.
+	archivePartSize = 8 * 1024 * 1024
 )
 
 // errPartsUnsupported is putParts' answer when the sandbox, its host or Kantel doesn't take files in parts.
 var errPartsUnsupported = errors.New("files in parts aren't supported here")
 
+// partsUpload is one file going up in raw parts (files/parts) to p.
+type partsUpload struct {
+	client           *api.Client
+	sandboxID, p, id string
+}
+
+// begin sends the first part, of firstRawPartSize. errPartsUnsupported when it is refused as not_supported (an isolate, an
+// older host or image) or the route isn't there (an older Kantel).
+func (u *partsUpload) begin(ctx context.Context, part io.Reader) error {
+	err := u.write(ctx, 0, part)
+	var apiErr *api.Error
+	if errors.As(err, &apiErr) && (apiErr.Code == "not_supported" || apiErr.Status == 404 || apiErr.Status == 405 || apiErr.Status == 413) {
+		return errPartsUnsupported
+	}
+	if err != nil {
+		// Some of it may be staged.
+		u.abort(ctx)
+	}
+	return err
+}
+
+// write sends the part at offset.
+func (u *partsUpload) write(ctx context.Context, offset int64, part io.Reader) error {
+	_, err := u.client.WriteFilePart(ctx, u.sandboxID, &api.WriteFilePartQuery{Path: &u.p, Upload: &u.id, Offset: &offset},
+		part, "application/octet-stream")
+	return err
+}
+
+// complete puts the file at p once its size and SHA-256 are checked.
+func (u *partsUpload) complete(ctx context.Context, size int64, sum, mode string) error {
+	body := api.CompleteFilePartsBody{Path: u.p, Upload: u.id, Size: size, SHA256: sum}
+	if mode != "" {
+		body.Mode = &mode
+	}
+	_, err := u.client.CompleteFileParts(ctx, u.sandboxID, body)
+	return err
+}
+
+// abort takes away the parts that were sent.
+func (u *partsUpload) abort(ctx context.Context) {
+	_ = u.client.AbortFileParts(context.WithoutCancel(ctx), u.sandboxID, &api.AbortFilePartsQuery{Path: &u.p, Upload: &u.id})
+}
+
 // putPartsFile writes size bytes from f to p as raw parts (files/parts), four at a time, streaming each part straight
 // from f without holding the whole file in memory, then completes it with its size and SHA-256, so nothing is at p
 // until all of it has arrived and been checked. errPartsUnsupported when the first part is refused as not_supported
 // (an isolate, an older host or image) or the route isn't there (an older Kantel).
-func putPartsFile(ctx context.Context, client *api.Client, sandboxID, p string, f *os.File, size int64, mode string) error {
-	upload := randomID()
-	write := func(offset, length int64) error {
-		n := min(length, size-offset)
-		_, err := client.WriteFilePart(ctx, sandboxID, &api.WriteFilePartQuery{
-			Path: &p, Upload: &upload, Offset: &offset,
-		}, io.NewSectionReader(f, offset, n), "application/octet-stream")
+func putPartsFile(ctx context.Context, client *api.Client, sandboxID, p string, f *os.File, size int64, mode string) (err error) {
+	upload := &partsUpload{client, sandboxID, p, randomID()}
+	if err := upload.begin(ctx, io.NewSectionReader(f, 0, min(firstRawPartSize, size))); err != nil {
 		return err
 	}
-	abort := func(err error) error {
-		_ = client.AbortFileParts(context.WithoutCancel(ctx), sandboxID, &api.AbortFilePartsQuery{Path: &p, Upload: &upload})
-		return err
-	}
-	if err := write(0, firstRawPartSize); err != nil {
-		var apiErr *api.Error
-		if errors.As(err, &apiErr) && (apiErr.Code == "not_supported" || apiErr.Status == 404 || apiErr.Status == 405 || apiErr.Status == 413) {
-			return errPartsUnsupported
+	defer func() {
+		if err != nil {
+			upload.abort(ctx)
 		}
-		// Some of it may be staged.
-		return abort(err)
-	}
+	}()
 	// Hash f while the remaining parts upload: if the file shrinks or changes meanwhile, either the read comes up short
 	// or CompleteFileParts rejects the mismatch.
 	type digest struct {
@@ -257,22 +294,16 @@ func putPartsFile(ctx context.Context, client *api.Client, sandboxID, p string, 
 	for offset := int64(firstRawPartSize); offset < size; offset += rawPartSize {
 		offsets = append(offsets, offset)
 	}
-	uploadErr := eachLimited(offsets, 4, func(offset int64) error { return write(offset, rawPartSize) })
-	if uploadErr != nil {
-		return abort(uploadErr)
+	if err := eachLimited(offsets, 4, func(offset int64) error {
+		return upload.write(ctx, offset, io.NewSectionReader(f, offset, min(rawPartSize, size-offset)))
+	}); err != nil {
+		return err
 	}
 	d := <-hashed
 	if d.err != nil {
-		return abort(d.err)
+		return d.err
 	}
-	body := api.CompleteFilePartsBody{Path: p, Upload: upload, Size: size, SHA256: d.sum}
-	if mode != "" {
-		body.Mode = &mode
-	}
-	if _, err := client.CompleteFileParts(ctx, sandboxID, body); err != nil {
-		return abort(err)
-	}
-	return nil
+	return upload.complete(ctx, size, d.sum, mode)
 }
 
 // hashFile is the SHA-256 of f's first size bytes, read 32 KiB at a time.
@@ -633,7 +664,7 @@ func downloadToFile(ctx context.Context, client *api.Client, sandboxID, p string
 	if err != nil {
 		return "", "", 0, err
 	}
-	size, err := r.save(ctx, target, lands)
+	size, err := save(ctx, target, lands, func(dst io.Writer) (int64, error) { return r.copyTo(ctx, dst) })
 	return r.path, target, size, err
 }
 
@@ -663,9 +694,18 @@ func under(root string) landing {
 	return func(named string) (string, error) { return named, noLinkBelow(root, named) }
 }
 
-// save writes the file to a new one beside named first, so a transfer that is cut leaves named as it was, and puts it
-// in place once it is whole (place). A device or a pipe is written to as the file arrives.
-func (r *remoteFile) save(ctx context.Context, named string, lands landing) (int64, error) {
+// makeFolders makes the folders named goes in, once it may land there: they would be made through a link too
+// (cache → ~/.ssh).
+func (lands landing) makeFolders(named string) error {
+	if _, err := lands(named); err != nil {
+		return err
+	}
+	return os.MkdirAll(filepath.Dir(named), 0o777)
+}
+
+// save writes the file that copyTo brings to a new one beside named first, so a transfer that is cut leaves named as it
+// was, and puts it in place once it is whole (place). A device or a pipe is written to as the file arrives.
+func save(ctx context.Context, named string, lands landing, copyTo func(io.Writer) (int64, error)) (int64, error) {
 	target, err := lands(named)
 	if err != nil {
 		return 0, err
@@ -677,7 +717,7 @@ func (r *remoteFile) save(ctx context.Context, named string, lands landing) (int
 		info, err := existing.Stat()
 		if err == nil && !info.Mode().IsRegular() {
 			return untilStopped(ctx, func() (int64, error) {
-				n, err := r.copyTo(ctx, existing)
+				n, err := copyTo(existing)
 				return n, errors.Join(err, existing.Close())
 			})
 		}
@@ -693,7 +733,7 @@ func (r *remoteFile) save(ctx context.Context, named string, lands landing) (int
 	if err != nil {
 		return 0, err
 	}
-	n, err := r.copyTo(ctx, f)
+	n, err := copyTo(f)
 	if err = errors.Join(err, ctx.Err()); err != nil {
 		_ = f.discard()
 		return n, err
@@ -1392,10 +1432,150 @@ func archiveTargetPath(target string) string {
 
 var errStopPacking = errors.New("stopped")
 
-// uploadTreeArchive copies files (relative to root) into target in a microVM as one gzipped tar: it goes up in 768
-// KiB parts, a few at a time, and one command joins and extracts them. A tree of many small files is a handful of
-// calls rather than one a file. Needs the microVM's shell and tar, so not for an isolate. Deleted local files are
-// left out quietly, as in uploadTree.
+// packTree writes files (relative to root) to w as a gzipped tar, each read as it goes, and answers what went. Deleted
+// local files are left out quietly, as in uploadTree.
+func packTree(w io.Writer, root string, files []string) (sent []string, done copied, err error) {
+	gz, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
+	tw := tar.NewWriter(gz)
+	pack := func(file string) error {
+		local := filepath.Join(root, file)
+		if info, err := os.Stat(local); err != nil || !info.Mode().IsRegular() {
+			return nil // Tracked by git but deleted here.
+		}
+		f, err := os.Open(local)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		// The executable bits as they are here; everything else 0644, as a file put one at a time gets.
+		mode := int64(0o644)
+		if info.Mode().Perm()&0o111 != 0 {
+			mode = int64(info.Mode().Perm())
+		}
+		name, size := filepath.ToSlash(file), info.Size()
+		if err := tw.WriteHeader(&tar.Header{
+			Typeflag: tar.TypeReg, Name: name, Size: size, Mode: mode, ModTime: info.ModTime().Truncate(time.Second),
+		}); err != nil {
+			return err
+		}
+		if n, err := io.Copy(tw, io.LimitReader(f, size)); err != nil {
+			return err
+		} else if n != size {
+			return cli.Fail(fmt.Sprintf("%s changed size while it was uploaded (%d of %d bytes)", local, n, size))
+		}
+		sent = append(sent, name)
+		done.Files++
+		done.Bytes += size
+		return nil
+	}
+	for _, file := range files {
+		if err := pack(file); err != nil {
+			return nil, copied{}, err
+		}
+	}
+	return sent, done, errors.Join(tw.Close(), gz.Close())
+}
+
+// eachChunk reads r to its end in chunks of size, the last one shorter, and has send send each, limit at a time. It
+// answers the first failure, once every chunk begun has been sent or has failed.
+func eachChunk(r io.Reader, size, limit int, send func(at int, chunk []byte) error) error {
+	var mu sync.Mutex
+	var failure error
+	failed := func() error { mu.Lock(); defer mu.Unlock(); return failure }
+	slots := make(chan struct{}, limit)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for at := 0; ; at++ {
+		// Taken before the chunk is read, so no more than limit are held.
+		slots <- struct{}{}
+		if failed() != nil {
+			break
+		}
+		chunk := make([]byte, size)
+		n, err := io.ReadFull(r, chunk)
+		if n > 0 {
+			wg.Go(func() {
+				defer func() { <-slots }()
+				if err := send(at, chunk[:n]); err != nil {
+					mu.Lock()
+					defer mu.Unlock()
+					failure = cmp.Or(failure, err)
+				}
+			})
+		}
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+	}
+	wg.Wait()
+	return failed()
+}
+
+// archiveFileSize is the most of an archive sent as one file in raw parts, which are of at most 64 GiB.
+var archiveFileSize = int64(32 * 1024 * 1024 * 1024)
+
+// sendArchive puts what it reads from archive in the sandbox, in files named after name whose names sort in the order
+// they join: in raw parts, or where what is left is small or those aren't taken, in base64.
+func sendArchive(ctx context.Context, client *api.Client, sandboxID, name string, archive io.Reader) error {
+	first := make([]byte, firstRawPartSize)
+	for file := 0; ; file++ {
+		n, err := io.ReadFull(archive, first)
+		small := err == io.EOF || err == io.ErrUnexpectedEOF
+		if err != nil && !small {
+			return err
+		}
+		upload := &partsUpload{client, sandboxID, fmt.Sprintf("%s-%06d", name, file), randomID()}
+		if !small {
+			err = upload.begin(ctx, bytes.NewReader(first))
+		}
+		if small || errors.Is(err, errPartsUnsupported) {
+			if file > 0 {
+				name = upload.p
+			}
+			return eachChunk(io.MultiReader(bytes.NewReader(first[:n]), archive), partSize, transferConcurrency, func(at int, chunk []byte) error {
+				_, err := client.WriteFile(ctx, sandboxID, api.WriteFileBody{
+					Path: fmt.Sprintf("%s-%06d", name, at), Content: base64.StdEncoding.EncodeToString(chunk), Encoding: api.Ptr(api.FileEncodingBase64),
+				})
+				return err
+			})
+		}
+		if err != nil {
+			return err
+		}
+		sum := sha256.New()
+		sum.Write(first)
+		var rest countingWriter
+		err = eachChunk(io.TeeReader(io.LimitReader(archive, archiveFileSize-firstRawPartSize), io.MultiWriter(sum, &rest)), archivePartSize, 4, func(at int, chunk []byte) error {
+			return upload.write(ctx, firstRawPartSize+int64(at)*archivePartSize, bytes.NewReader(chunk))
+		})
+		if err == nil {
+			err = upload.complete(ctx, firstRawPartSize+int64(rest), hex.EncodeToString(sum.Sum(nil)), "")
+		}
+		if err != nil {
+			upload.abort(ctx)
+			return err
+		}
+	}
+}
+
+// countingWriter counts what is written to it.
+type countingWriter int64
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	*c += countingWriter(len(p))
+	return len(p), nil
+}
+
+// uploadTreeArchive copies files (relative to root) into target in a microVM as one gzipped tar, sent as it is made
+// (sendArchive), which one command extracts. A tree of many small files is a handful of calls rather than one a file.
+// Needs the microVM's shell and tar, so not for an isolate.
 func uploadTreeArchive(ctx context.Context, client *api.Client, sandboxID, root string, files []string, target string, onFile func(string)) (result copied, err error) {
 	// Flat files in /tmp, not a directory of them: a directory the files API makes is root's, so the sandbox's user
 	// couldn't remove the parts from it, while /tmp lets each owner remove their own.
@@ -1403,94 +1583,13 @@ func uploadTreeArchive(ctx context.Context, client *api.Client, sandboxID, root 
 	staging := "/tmp/.kantel-push-" + id
 	var sent []string
 	var done copied
-
 	reader, writer := io.Pipe()
 	go func() {
 		// The pipe's reader sees the packer's end: EOF when it finished, else its error.
-		writer.CloseWithError(func() error {
-			gz, _ := gzip.NewWriterLevel(writer, gzip.BestSpeed)
-			tw := tar.NewWriter(gz)
-			for _, file := range files {
-				local := filepath.Join(root, file)
-				info, err := os.Stat(local)
-				if err != nil || !info.Mode().IsRegular() {
-					continue // Tracked by git but deleted here.
-				}
-				content, err := os.ReadFile(local)
-				if err != nil {
-					return err
-				}
-				// The executable bits as they are here; everything else 0644, as a file put one at a time gets.
-				mode := int64(0o644)
-				if info.Mode().Perm()&0o111 != 0 {
-					mode = int64(info.Mode().Perm())
-				}
-				name := filepath.ToSlash(file)
-				if err := tw.WriteHeader(&tar.Header{
-					Typeflag: tar.TypeReg, Name: name, Size: int64(len(content)), Mode: mode,
-					ModTime: info.ModTime().Truncate(time.Second),
-				}); err != nil {
-					return err
-				}
-				if _, err := tw.Write(content); err != nil {
-					return err
-				}
-				sent = append(sent, name)
-				done.Files++
-				done.Bytes += int64(len(content))
-			}
-			if err := tw.Close(); err != nil {
-				return err
-			}
-			return gz.Close()
-		}())
+		var err error
+		sent, done, err = packTree(writer, root, files)
+		writer.CloseWithError(err)
 	}()
-
-	upload := func() (int, error) {
-		var mu sync.Mutex
-		var failure error
-		failed := func() bool { mu.Lock(); defer mu.Unlock(); return failure != nil }
-		slots := make(chan struct{}, transferConcurrency)
-		var wg sync.WaitGroup
-		parts := 0
-		buf := make([]byte, partSize)
-		var readErr error
-		for !failed() {
-			n, err := io.ReadFull(reader, buf)
-			if n > 0 {
-				chunk := append([]byte(nil), buf[:n]...)
-				name := fmt.Sprintf("%s-%06d", staging, parts)
-				parts++
-				slots <- struct{}{}
-				wg.Go(func() {
-					defer func() { <-slots }()
-					if _, err := client.WriteFile(ctx, sandboxID, api.WriteFileBody{
-						Path: name, Content: base64.StdEncoding.EncodeToString(chunk), Encoding: api.Ptr(api.FileEncodingBase64),
-					}); err != nil {
-						mu.Lock()
-						if failure == nil {
-							failure = err
-						}
-						mu.Unlock()
-					}
-				})
-			}
-			if err == io.EOF || err == io.ErrUnexpectedEOF {
-				break
-			}
-			if err != nil {
-				readErr = err
-				break
-			}
-		}
-		// Every part started has landed or failed before this answers, so none lands after the clean-up.
-		reader.CloseWithError(errStopPacking)
-		wg.Wait()
-		if readErr != nil {
-			return parts, readErr
-		}
-		return parts, failure
-	}
 
 	glob := ShellQuote(staging) + "-*"
 	into := ShellQuote(archiveTargetPath(target))
@@ -1504,14 +1603,12 @@ func uploadTreeArchive(ctx context.Context, client *api.Client, sandboxID, root 
 				"; find -L "+into+" -name .kantel-in-"+id+" -type d -prune -exec rm -rf {} + 2>/dev/null; true", 120_000)
 		}
 	}()
-	parts, err := upload()
+	err = sendArchive(ctx, client, sandboxID, staging, reader)
+	reader.CloseWithError(errStopPacking)
 	if err != nil {
 		return copied{}, err
 	}
-	if parts == 0 {
-		return copied{}, nil
-	}
-	// The parts' names sort in order, so the glob joins them as they were cut. The tar goes into a directory of its
+	// The names sort in order, so the glob joins them as they were cut. The tar goes into a directory of its
 	// own inside the destination first, so one that fails part way (a full disk) leaves the destination as it was.
 	// Then, a directory at a time, its files move into a new hidden directory inside that destination directory, and
 	// from there into place: source and target are in one directory, so that last move is always a rename, and a file
@@ -1583,6 +1680,11 @@ func uploadTreeTo(c *cli.Context, client *api.Client, sandboxID, root string, fi
 	return done, to, err
 }
 
+// safeName is whether a name from the sandbox is that of one file or directory, leading nowhere else as part of a path here.
+func safeName(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, `\/`)
+}
+
 // remoteWalk is the files under p in the sandbox, relative to it.
 func remoteWalk(ctx context.Context, client *api.Client, sandboxID, p string) ([]string, error) {
 	var found []string
@@ -1590,13 +1692,13 @@ func remoteWalk(ctx context.Context, client *api.Client, sandboxID, p string) ([
 	visit = func(dir, prefix string) error {
 		var cursor *string
 		for {
-			page, err := client.ListFiles(ctx, sandboxID, &api.ListFilesQuery{Path: orHome(dir), Cursor: cursor})
+			page, err := client.ListFiles(ctx, sandboxID, &api.ListFilesQuery{Path: orHome(dir), Cursor: cursor, Limit: api.Ptr(int64(listPage))})
 			if err != nil {
 				return err
 			}
 			for _, entry := range page.Items {
 				// The names come from the sandbox, and become paths here: none may lead outside the directory.
-				if entry.Name == "" || entry.Name == "." || entry.Name == ".." || strings.ContainsAny(entry.Name, `\/`) {
+				if !safeName(entry.Name) {
 					quoted, _ := json.Marshal(entry.Name)
 					return cli.Fail(fmt.Sprintf("%s listed %s in %s, which isn't safe here", sandboxID, string(quoted), dir))
 				}
@@ -1627,36 +1729,147 @@ func remoteWalk(ctx context.Context, client *api.Client, sandboxID, p string) ([
 	return found, nil
 }
 
-// downloadTree copies the directory p in the sandbox to target here.
+// downloadTree copies the directory p in the sandbox to target here: from a microVM its small files as one archive and
+// the others one at a time, and all of them one at a time from an isolate, or a microVM that can't pack them.
 func downloadTree(ctx context.Context, client *api.Client, sandboxID, p, target string, onFile func(string)) (copied, error) {
-	files, err := remoteWalk(ctx, client, sandboxID, p)
+	done, files, packed, err := downloadTreeArchive(ctx, client, sandboxID, p, target, onFile)
+	if err == nil && !packed {
+		files, err = remoteWalk(ctx, client, sandboxID, p)
+	}
 	if err != nil {
 		return copied{}, err
 	}
 	var mu sync.Mutex
-	var total int64
 	lands := under(target)
 	err = eachLimited(files, transferConcurrency, func(file string) error {
 		local := filepath.Join(append([]string{target}, strings.Split(file, "/")...)...)
 		_, _, size, err := downloadToFile(ctx, client, sandboxID, remoteJoin(p, file), func(string) (string, error) {
-			// Before its folders are made, as those would go through a link too (cache → ~/.ssh).
-			if _, err := lands(local); err != nil {
-				return "", err
-			}
-			return local, os.MkdirAll(filepath.Dir(local), 0o777)
+			return local, lands.makeFolders(local)
 		}, lands)
 		if err != nil {
 			return err
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		total += size
+		done.Files++
+		done.Bytes += size
 		if onFile != nil {
 			onFile(local)
 		}
 		return nil
 	})
-	return copied{Files: len(files), Bytes: total}, err
+	return done, err
+}
+
+// downloadTreeArchive copies the files of up to 1 MiB in the directory p to target as one gzipped tar, which the sandbox
+// makes in its /tmp and which is unpacked here as it arrives, and answers the larger files, relative to p, for the caller
+// to copy: each streams by itself as fast, without a copy on the sandbox's disk. packed is false, with nothing copied,
+// where there is no archive to be had: an isolate, a key without exec, no GNU tar, or a file only root may read.
+func downloadTreeArchive(ctx context.Context, client *api.Client, sandboxID, p, target string, onFile func(string)) (done copied, larger []string, packed bool, err error) {
+	// Asked first, as a command it can't run would turn an isolate made with autoUpgrade into a microVM.
+	sandbox, err := client.GetSandbox(ctx, sandboxID)
+	if err != nil || sandbox.Type != api.SandboxTypeMicrovm {
+		return copied{}, nil, false, ctx.Err()
+	}
+	// A folder of its own, made first: with it taken away nothing can be written there, so a transfer that is stopped
+	// needn't wait for a tar under way.
+	staging := "/tmp/.kantel-pull-" + randomID()
+	archive, small, large := staging+"/tar", staging+"/small", staging+"/large"
+	defer func() {
+		_, _ = runIn(context.WithoutCancel(ctx), client, sandboxID, "rm -rf "+staging, 30_000)
+	}()
+	if _, err := placeIn(ctx, client, sandboxID, "umask 077 && mkdir "+staging, 30_000); err != nil {
+		return copied{}, nil, false, ctx.Err()
+	}
+	// One find puts each file on one of two lists, so one whose size changes meanwhile is still on one. They are kept in
+	// files, so find's failing fails the command. A file with several names in the tree goes under each, not as a link to
+	// the first.
+	pack := "umask 077 && cd " + ShellQuote(archiveTargetPath(p)) + " && find . -type f ! -path '*/" + path.Base(staging) + "/*'" +
+		" \\( -size +" + strconv.Itoa(maxFile) + "c -fprint0 " + large + " -o -fprint0 " + small + " \\)" +
+		" && tar -czf " + archive + " --hard-dereference --null -T " + small + " && base64 -w0 " + large
+	result, err := client.RunCommand(ctx, sandboxID, api.RunCommandBody{Command: pack, TimeoutMs: api.Ptr(int64(120_000))})
+	if err != nil || result.Truncated || commandFailure(sandboxID, result) != nil {
+		return copied{}, nil, false, ctx.Err()
+	}
+	names, err := base64.StdEncoding.DecodeString(strings.TrimSpace(result.Stdout))
+	if err != nil {
+		return copied{}, nil, false, nil
+	}
+	for _, name := range nul(names) {
+		name, err := unpackedName(sandboxID, name)
+		if err != nil {
+			return copied{}, nil, true, err
+		}
+		larger = append(larger, name)
+	}
+	r, err := openRemote(ctx, client, sandboxID, archive)
+	if err != nil {
+		return copied{}, nil, true, err
+	}
+	arriving, stop := context.WithCancel(ctx)
+	defer stop()
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	go func() {
+		_, err := r.copyTo(arriving, writer)
+		writer.CloseWithError(err)
+	}()
+	done, err = unpackTree(ctx, sandboxID, reader, target, onFile)
+	return done, larger, true, err
+}
+
+// unpackedName is the name of a file in an archive find's paths made, relative to its directory. It comes from the
+// sandbox, and becomes a path here: it may not lead outside the directory.
+func unpackedName(sandboxID, name string) (string, error) {
+	rel := strings.TrimPrefix(name, "./")
+	for _, part := range strings.Split(rel, "/") {
+		if !safeName(part) {
+			return "", cli.Fail(fmt.Sprintf("%s sent %q, which isn't safe here", sandboxID, name))
+		}
+	}
+	return rel, nil
+}
+
+// unpackTree writes the files of a gzipped tar from the sandbox under target, each as a download of its own lands. The
+// sandbox may send what it likes, so anything but a file under target is refused.
+func unpackTree(ctx context.Context, sandboxID string, archive io.Reader, target string, onFile func(string)) (done copied, err error) {
+	gz, err := gzip.NewReader(archive)
+	if err != nil {
+		return copied{}, err
+	}
+	tr := tar.NewReader(gz)
+	lands := under(target)
+	for {
+		header, err := tr.Next()
+		if err == io.EOF {
+			// To gzip's own end, whose checksum says that all of it came.
+			_, err = io.Copy(io.Discard, gz)
+			return done, err
+		}
+		if err != nil {
+			return done, err
+		}
+		name, err := unpackedName(sandboxID, header.Name)
+		if err != nil {
+			return done, err
+		}
+		if header.Typeflag != tar.TypeReg {
+			return done, cli.Fail(fmt.Sprintf("%s sent %q as something other than a file, which isn't safe here", sandboxID, header.Name))
+		}
+		local := filepath.Join(target, filepath.FromSlash(name))
+		if err := lands.makeFolders(local); err != nil {
+			return done, err
+		}
+		size, err := save(ctx, local, lands, func(dst io.Writer) (int64, error) { return io.Copy(dst, tr) })
+		if err != nil {
+			return done, err
+		}
+		done.Files++
+		done.Bytes += size
+		if onFile != nil {
+			onFile(local)
+		}
+	}
 }
 
 // remoteIsDirectory says whether p in the sandbox is a directory: its parent's listing says so.
@@ -1666,7 +1879,7 @@ func remoteIsDirectory(ctx context.Context, client *api.Client, sandboxID, p str
 	}
 	trimmed := strings.TrimRight(p, "/")
 	parent, name := path.Dir(trimmed), path.Base(trimmed)
-	query := &api.ListFilesQuery{}
+	query := &api.ListFilesQuery{Limit: api.Ptr(int64(listPage))}
 	if parent != "." {
 		query.Path = &parent
 	}
