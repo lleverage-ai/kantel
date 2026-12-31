@@ -27,7 +27,7 @@ import type { Events, Said } from "./events.ts";
 import type { Failures } from "./failures.ts";
 import { HOST_REVOKED_REASON } from "./host-admin.ts";
 import type { HostRegistry } from "./host-registry.ts";
-import { laterMountsAt, mountsAfter } from "./mounts-service.ts";
+import { laterMountsAt, mountsAfter } from "./mount-statuses.ts";
 import { pooled } from "./pools.ts";
 import { neverPlaced, type SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";

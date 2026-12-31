@@ -17,7 +17,7 @@ import type { Failures } from "./failures.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { Losses } from "./losses.ts";
 import { HOST_LOST_REASON, NOT_RECREATED, notRecreated } from "./lost-hosts.ts";
-import { backendMounts, pendingMounts } from "./mounts-service.ts";
+import { backendMounts, pendingMounts } from "./mount-statuses.ts";
 import { pooled } from "./pools.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";

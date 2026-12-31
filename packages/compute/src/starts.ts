@@ -17,7 +17,7 @@ import type { EnvironmentSetup, Provisioning } from "./environment-setup.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
 import type { ImagePatching } from "./image-patching.ts";
-import { backendMounts, pendingMounts } from "./mounts-service.ts";
+import { backendMounts, pendingMounts } from "./mount-statuses.ts";
 import { type Moves, movingConflict } from "./moves.ts";
 import { startDropsMemory } from "./not-running.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
