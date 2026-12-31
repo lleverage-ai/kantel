@@ -1,6 +1,6 @@
 // Plans and usage (hosted), and money in words.
 
-import type { SandboxSize } from "../compute-model.ts";
+import type { SandboxSize } from "./sandbox-shapes.ts";
 
 export interface Plan {
 	readonly id: string;

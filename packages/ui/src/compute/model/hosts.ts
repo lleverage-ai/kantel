@@ -1,7 +1,8 @@
 // Hosts and their pools: the deployment's, for a super-admin, and an account's own.
 
 import type { Status } from "../../tokens/tokens.ts";
-import type { SandboxKind, UsageRead } from "../compute-model.ts";
+import type { SandboxKind } from "./sandbox.ts";
+import type { UsageRead } from "./sandboxes.ts";
 
 export type HostState = "online" | "draining" | "offline" | "joining";
 

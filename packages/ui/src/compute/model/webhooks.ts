@@ -1,6 +1,6 @@
 // Webhooks and their deliveries.
 
-import type { HistoryPage } from "../compute-model.ts";
+import type { HistoryPage } from "./sandboxes.ts";
 
 /** The public API's `EventType` (#541). */
 export type WebhookEvent =

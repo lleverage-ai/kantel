@@ -1,0 +1,159 @@
+// Snapshots, and the files in one.
+
+import { DAY, HOUR, MINUTE } from "../../primitives/format.ts";
+import type { SandboxBase } from "./images.ts";
+import type { SandboxKind } from "./sandbox.ts";
+import type { HistoryPage, SandboxFolder } from "./sandboxes.ts";
+
+/** Why a snapshot was taken: on a stop, on the regular save while running, or before a fork. */
+export type SnapshotReason = "stop" | "periodic" | "fork";
+
+/** A snapshot in a sandbox's own history, kept for a while then dropped. */
+export interface SandboxSnapshot {
+	readonly id: string;
+	readonly sandboxId: string;
+	readonly takenAt: number;
+	readonly reason: SnapshotReason;
+	readonly sizeBytes: number;
+	/** When it is dropped. */
+	readonly expiresAt: number;
+}
+
+/** A snapshot saved under a name: kept until deleted, and new sandboxes start from it. */
+export interface SavedSnapshot {
+	readonly id: string;
+	readonly name: string;
+	readonly accountId: string;
+	/** The sandbox it was saved from, if it still exists. */
+	readonly sandboxId?: string;
+	readonly sandboxName: string;
+	readonly kind: SandboxKind;
+	/** What it holds, in its saver's words. */
+	readonly description?: string;
+	/** Its saver's own labels, such as `git.base` for the commit a checkout in it is at. */
+	readonly labels?: { readonly [key: string]: string };
+	readonly createdAt: number;
+	/** Who saved it: unknown for one saved before Kantel kept that. */
+	readonly createdBy?: string;
+	readonly sizeBytes: number;
+	/** Sandboxes started from it. */
+	readonly uses: number;
+	/**
+	 * The base image it was saved on. Sandboxes started from an outdated one start on the old base; a snapshot saved
+	 * from a sandbox restarted on the latest refreshes it.
+	 */
+	readonly base?: SandboxBase;
+	/**
+	 * Whether it holds its sandbox's memory as well as its disk. A sandbox made from one that does is the machine it was
+	 * saved from, whatever New sandbox's sliders say.
+	 */
+	readonly memory?: boolean;
+	/** The vCPUs and memory of the microVM it was saved from, where the source says. */
+	readonly machine?: { readonly vcpus: number; readonly memoryMb: number };
+}
+
+/**
+ * A host a saved snapshot is on, as its hosts last reported: the one it was saved on first, then each with a copy or
+ * fetching one. Kantel names only the hosts the viewer may know of: a shared host, for anyone but a super-admin, has
+ * no ID or name.
+ */
+export interface SnapshotHost {
+	readonly hostId?: string;
+	/** Its name, where `hostId` is given. */
+	readonly hostName?: string;
+	/** `held`: the host has the snapshot's disk. `fetching`: it is copying it from another host. */
+	readonly state: "held" | "fetching";
+	/** Whether a sandbox made from it there restores its memory. Always false for a snapshot without memory. */
+	readonly memory: boolean;
+}
+
+/** A file or folder in a snapshot. */
+export interface SnapshotEntry {
+	readonly name: string;
+	/** From the snapshot's root, with no leading slash: `home/user/app/package.json`. */
+	readonly path: string;
+	readonly kind: "file" | "folder";
+	readonly sizeBytes?: number;
+	readonly modifiedAt?: number;
+}
+
+/** Where a part of a file starts, and the most it holds, in bytes. */
+export interface FileRange {
+	readonly offset: number;
+	readonly length: number;
+}
+
+/**
+ * A part of a file as read: its bytes from the range's offset, and the whole file's size. It may hold more than the
+ * range asked for where the file can only be read whole (a snapshot's, up to 1 MiB).
+ */
+export interface FilePart {
+	readonly bytes: Uint8Array;
+	readonly size: number;
+}
+
+/** A file the source won't read for a preview (a snapshot's over the API's 1 MiB): its name and size, no contents. */
+export class FileTooLargeError extends Error {
+	override readonly name = "FileTooLargeError";
+	constructor(readonly size?: number) {
+		super("This file is too big to show here.");
+	}
+}
+
+/**
+ * A folder or file the sandbox won't read: outside what it has (an isolate has only /workspace), or not there. Trying
+ * again won't change it, so the browser says so in a line, never as an error to try again.
+ */
+export class FilesRefusedError extends Error {
+	override readonly name = "FilesRefusedError";
+}
+
+/** How a running sandbox is saved. */
+export interface SaveSnapshotOptions {
+	/**
+	 * Keep its memory as well as its disk: a sandbox made from it carries on where it was, but only on the same machine.
+	 * Absent: the disk alone.
+	 */
+	readonly memory?: boolean;
+}
+
+export interface SnapshotsSource {
+	/** The account's saved snapshots. `show` gets those read so far, where they come in parts. */
+	saved(accountId: string, show?: (soFar: readonly SavedSnapshot[]) => void): Promise<readonly SavedSnapshot[]>;
+	/** Each sandbox's own snapshots. Without its account, the sandbox is asked for that first. */
+	history(sandboxId: string, accountId?: string): Promise<HistoryPage<SandboxSnapshot>>;
+	save(sandboxId: string, name: string, options?: SaveSnapshotOptions): Promise<SavedSnapshot>;
+	removeSaved(id: string): Promise<void>;
+	removeSnapshot(id: string): Promise<void>;
+	/** A folder in a snapshot, saved or historical: folders first, then files, by name. */
+	list(snapshotId: string, path: string): Promise<SandboxFolder>;
+	/** A part of a file, read when it's opened. */
+	read(snapshotId: string, path: string, range: FileRange): Promise<FilePart>;
+	/** A link to download a file or folder (as a tarball), or undefined where there is none: no Download then. */
+	downloadUrl(snapshotId: string, path: string): string | undefined;
+	/**
+	 * The kind of sandbox a snapshot is of, which says where its files start (an isolate's at /workspace), for a link to
+	 * its files that doesn't say. Absent: such a link shows the whole of the snapshot from its root.
+	 */
+	kindOf?(snapshotId: string): Promise<SandboxKind>;
+	/**
+	 * The hosts a saved snapshot is on, or undefined where the source doesn't list them (a gateway from before it).
+	 * Absent: a saved snapshot's menu doesn't offer Hosts.
+	 */
+	hosts?(snapshotId: string): Promise<readonly SnapshotHost[] | undefined>;
+}
+
+/** "Expires in 3 days", "Expires in 5h", "Expired". */
+export function expiresText(expiresAt: number, now: number): string {
+	const left = untilText(expiresAt, now);
+	return left === undefined ? "Expired" : `Expires ${left}`;
+}
+
+/** "in 69 days", "in 5h", "in 3m": how long until `at`, or undefined once it has passed. */
+export function untilText(at: number, now: number): string | undefined {
+	const left = at - now;
+	if (left <= 0) return undefined;
+	if (left >= 2 * DAY) return `in ${Math.floor(left / DAY)} days`;
+	if (left >= HOUR) return `in ${Math.floor(left / HOUR)}h`;
+	return `in ${Math.max(1, Math.floor(left / MINUTE))}m`;
+}
