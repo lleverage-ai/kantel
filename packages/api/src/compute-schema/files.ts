@@ -100,22 +100,33 @@ export const ListFilesQuery = Type.Object(
 	{ title: "ListFilesQuery" },
 );
 
-export const FileUrlBody = Type.Object(
-	{
-		path: Type.String({
-			minLength: 1,
-			maxLength: 4096,
-			description: "An absolute path, or one relative to a microVM's `/home/user` or an isolate's `/workspace`.",
+const fileUrlBody = {
+	path: Type.String({
+		minLength: 1,
+		maxLength: 4096,
+		description: "An absolute path, or one relative to a microVM's `/home/user` or an isolate's `/workspace`.",
+	}),
+	ttlSeconds: Type.Optional(
+		Type.Integer({
+			minimum: 1,
+			maximum: MAX_FILE_URL_TTL_SECONDS,
+			description: `How long the URL may be used: default ${DEFAULT_FILE_URL_TTL_SECONDS} (15 minutes), at most ${MAX_FILE_URL_TTL_SECONDS}.`,
 		}),
-		ttlSeconds: Type.Optional(
-			Type.Integer({
-				minimum: 1,
-				maximum: MAX_FILE_URL_TTL_SECONDS,
-				description: `How long the URL may be used: default ${DEFAULT_FILE_URL_TTL_SECONDS} (15 minutes), at most ${MAX_FILE_URL_TTL_SECONDS}.`,
+	),
+};
+
+export const FileUrlBody = Type.Object(fileUrlBody, { title: "FileUrlBody" });
+
+export const UploadUrlBody = Type.Object(
+	{
+		...fileUrlBody,
+		mode: Type.Optional(
+			Type.String({
+				description: "The file's octal permissions, such as `0755` (default `0644`); not `0000`.",
 			}),
 		),
 	},
-	{ title: "FileUrlBody" },
+	{ title: "UploadUrlBody" },
 );
 
 export const FileUrl = Type.Object(
@@ -129,6 +140,13 @@ export const FileUrl = Type.Object(
 			description: "`GET` downloads the file. `PUT` uploads the request's raw body as the file.",
 		}),
 		path: Type.String({ description: "The absolute path the URL is bound to." }),
+		mode: Type.Optional(
+			Type.String({
+				description:
+					"The `mode` an upload was asked for with, such as `0755`. Absent from a Kantel from before it took one, whose " +
+					"upload would be `0644`.",
+			}),
+		),
 		expiresAt: Timestamp,
 	},
 	{

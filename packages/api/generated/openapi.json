@@ -4868,7 +4868,7 @@
 			"post": {
 				"operationId": "createUploadUrl",
 				"summary": "Get an upload URL for a file",
-				"description": "A short-lived URL on the API, streamed straight to the sandbox's host: `PUT` the file to it as the raw request body, of any size, with no `Authorization` header; the answer is `{ path, size }`. Missing directories are made, and a file already there is replaced only once the upload is complete. The URL is bound to this sandbox and path, and expires after `ttlSeconds`. A path in a read-only mount is refused (`conflict`). The sandbox must be running when the URL is used. Treat it as a secret. A proxy in front of Kantel may take less in one request than your file: send it in parts (`writeFilePart`) then. microVMs only: `not_supported` for an isolate, a stand-in sandbox, and one whose host is too old to stream files. A key needs `files`.",
+				"description": "A short-lived URL on the API, streamed straight to the sandbox's host: `PUT` the file to it as the raw request body, of any size, with no `Authorization` header; the answer is `{ path, size }`, with the `mode` it was given if you asked for one. Missing directories are made, and a file already there is replaced only once the upload is complete. The URL is bound to this sandbox and path, and expires after `ttlSeconds`. A path in a read-only mount is refused (`conflict`). The sandbox must be running when the URL is used. Treat it as a secret. A proxy in front of Kantel may take less in one request than your file: send it in parts (`writeFilePart`) then. microVMs only: `not_supported` for an isolate, a stand-in sandbox, and one whose host is too old to stream files. A key needs `files`.",
 				"tags": ["files"],
 				"parameters": [
 					{
@@ -4886,7 +4886,7 @@
 					"content": {
 						"application/json": {
 							"schema": {
-								"$ref": "#/components/schemas/FileUrlBody"
+								"$ref": "#/components/schemas/UploadUrlBody"
 							}
 						}
 					}
@@ -19671,6 +19671,10 @@
 						"type": "string",
 						"description": "The absolute path the URL is bound to."
 					},
+					"mode": {
+						"type": "string",
+						"description": "The `mode` an upload was asked for with, such as `0755`. Absent from a Kantel from before it took one, whose upload would be `0644`."
+					},
 					"expiresAt": {
 						"type": "integer",
 						"description": "Epoch milliseconds, UTC."
@@ -25836,6 +25840,29 @@
 				},
 				"title": "UpgradeSandboxBody",
 				"description": "The microVM to make: `size` or `resources`, and `image` or `from`, as a create takes them. Every field is optional: `{}` makes the deployment's default microVM."
+			},
+			"UploadUrlBody": {
+				"type": "object",
+				"required": ["path"],
+				"properties": {
+					"path": {
+						"type": "string",
+						"minLength": 1,
+						"maxLength": 4096,
+						"description": "An absolute path, or one relative to a microVM's `/home/user` or an isolate's `/workspace`."
+					},
+					"ttlSeconds": {
+						"type": "integer",
+						"minimum": 1,
+						"maximum": 3600,
+						"description": "How long the URL may be used: default 900 (15 minutes), at most 3600."
+					},
+					"mode": {
+						"type": "string",
+						"description": "The file's octal permissions, such as `0755` (default `0644`); not `0000`."
+					}
+				},
+				"title": "UploadUrlBody"
 			},
 			"UsageSparklines": {
 				"type": "object",

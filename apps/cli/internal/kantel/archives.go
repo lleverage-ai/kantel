@@ -184,8 +184,26 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// uploadTreeArchive copies files (relative to root) into target in a microVM as one gzipped tar, sent as it is made
-// (sendArchive), which one command extracts. A tree of many small files is a handful of calls rather than one a file.
+// packedFirst is whether files (relative to root) are packed here before any of them is sent, as one stream says how long
+// it is: large ones, soon packed. Many small ones take longer, and go as they are packed; more than keptArchiveSize would
+// take too much room here.
+func packedFirst(root string, files []string) bool {
+	var size int64
+	for _, file := range files {
+		if info, err := os.Stat(filepath.Join(root, file)); err == nil {
+			size += info.Size()
+		}
+	}
+	return size > int64(len(files))*soonPacked && size <= keptArchiveSize
+}
+
+const (
+	soonPacked      = 256 * 1024
+	keptArchiveSize = 1024 * 1024 * 1024
+)
+
+// uploadTreeArchive copies files (relative to root) into target in a microVM as one gzipped tar, sent in one stream
+// (packedFirst) or as it is made (sendArchive), which one command extracts. A tree of many small files is a handful of calls rather than one a file.
 // Needs the microVM's shell and tar, so not for an isolate.
 func uploadTreeArchive(ctx context.Context, client *api.Client, sandboxID, root string, files []string, target string, onFile func(string)) (result copied, err error) {
 	// Flat files in /tmp, not a directory of them: a directory the files API makes is root's, so the sandbox's user
@@ -194,14 +212,6 @@ func uploadTreeArchive(ctx context.Context, client *api.Client, sandboxID, root 
 	staging := "/tmp/.kantel-push-" + id
 	var sent []string
 	var done copied
-	reader, writer := io.Pipe()
-	go func() {
-		// The pipe's reader sees the packer's end: EOF when it finished, else its error.
-		var err error
-		sent, done, err = packTree(writer, root, files)
-		writer.CloseWithError(err)
-	}()
-
 	glob := ShellQuote(staging) + "-*"
 	into := ShellQuote(archiveTargetPath(target))
 	stage := ShellQuote(path.Join(archiveTargetPath(target), ".kantel-push-"+id))
@@ -214,8 +224,39 @@ func uploadTreeArchive(ctx context.Context, client *api.Client, sandboxID, root 
 				"; find -L "+into+" -name .kantel-in-"+id+" -type d -prune -exec rm -rf {} + 2>/dev/null; true", 120_000)
 		}
 	}()
-	err = sendArchive(ctx, client, sandboxID, staging, reader)
-	reader.CloseWithError(errStopPacking)
+	var kept *spooled
+	if packedFirst(root, files) {
+		// Where it can't be kept here (no room, say) it is packed again as it is sent.
+		kept, _ = spool(ctx, "", func(w io.Writer) (int64, error) {
+			var size countingWriter
+			var err error
+			sent, done, err = packTree(io.MultiWriter(w, &size), root, files)
+			return int64(size), err
+		})
+		if kept == nil && ctx.Err() != nil {
+			return copied{}, ctx.Err()
+		}
+	}
+	if kept != nil {
+		defer kept.discard()
+		streamed := false
+		if kept.size > firstRawPartSize {
+			streamed, err = putBySignedURL(ctx, client, sandboxID, staging+"-000000", kept.File, kept.size, "")
+		}
+		if !streamed && err == nil {
+			err = sendArchive(ctx, client, sandboxID, staging, io.NewSectionReader(kept, 0, kept.size))
+		}
+	} else {
+		reader, writer := io.Pipe()
+		go func() {
+			// The pipe's reader sees the packer's end: EOF when it finished, else its error.
+			var err error
+			sent, done, err = packTree(writer, root, files)
+			writer.CloseWithError(err)
+		}()
+		err = sendArchive(ctx, client, sandboxID, staging, reader)
+		reader.CloseWithError(errStopPacking)
+	}
 	if err != nil {
 		return copied{}, err
 	}

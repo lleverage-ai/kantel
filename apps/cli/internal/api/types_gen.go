@@ -1362,6 +1362,8 @@ type FileURL struct {
 	ExpiresAt int64 `json:"expiresAt"`
 	// `GET` downloads the file. `PUT` uploads the request's raw body as the file.
 	Method FileURLMethod `json:"method"`
+	// The `mode` an upload was asked for with, such as `0755`. Absent from a Kantel from before it took one, whose upload would be `0644`.
+	Mode *string `json:"mode,omitempty"`
 	// The absolute path the URL is bound to.
 	Path string `json:"path"`
 	// The signed URL. Send the request straight to it, with no `Authorization` header. Treat it as a secret until it expires.
@@ -3899,6 +3901,15 @@ type UpgradeSandboxBody struct {
 	Size      *SandboxSizeName   `json:"size,omitempty"`
 	// Answer once the microVM runs with the isolate's files (the default), or `false` as soon as the upgrade has begun (`starting`). Either way a failed upgrade leaves the isolate as it was.
 	Wait *bool `json:"wait,omitempty"`
+}
+
+type UploadURLBody struct {
+	// The file's octal permissions, such as `0755` (default `0644`); not `0000`.
+	Mode *string `json:"mode,omitempty"`
+	// An absolute path, or one relative to a microVM's `/home/user` or an isolate's `/workspace`.
+	Path string `json:"path"`
+	// How long the URL may be used: default 900 (15 minutes), at most 3600.
+	TTLSeconds *int64 `json:"ttlSeconds,omitempty"`
 }
 
 // A host's recent CPU and memory, for sparklines.

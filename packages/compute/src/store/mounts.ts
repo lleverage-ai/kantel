@@ -67,6 +67,8 @@ export interface StoredFileUrl {
 	 * gateway from before it never finds it. Absent from one made before it was kept, whose ID is its token's SHA-256.
 	 */
 	readonly grantee?: string;
+	/** An upload's permissions, where asked for: a gateway from before it was kept writes the file 0644. */
+	readonly mode?: number;
 }
 
 /** Mounts' bundles and bucket sources, and file URLs. */

@@ -14,7 +14,7 @@ import { sandboxNotRunning } from "./not-running.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { ComputeStore, StoredSandbox } from "./store.ts";
-import { base64ToBytes, bytesToBase64, homeFor, notFound, resolvePath } from "./util.ts";
+import { base64ToBytes, bytesToBase64, fileMode, homeFor, notFound, resolvePath } from "./util.ts";
 
 /** Why a sandbox's files aren't written in parts. */
 function partsUnsupported(sandbox: StoredSandbox): KantelError {
@@ -257,12 +257,7 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 		completeFileParts: async (principal, { params, body }) => {
 			const { sandbox, running, path } = await filePartsTarget(principal, params.sandboxId, body.path);
 			if (backend.completeFileParts === undefined) throw partsUnsupported(sandbox);
-			let mode: number | undefined;
-			if (body.mode !== undefined) {
-				mode = /^0?[0-7]{3}$/.test(body.mode) ? Number.parseInt(body.mode, 8) : 0;
-				// 0 would read as no mode given, and the file would be 0644.
-				if (mode === 0) throw new KantelError("invalid", "mode must be octal permissions, such as 0755, not 0000");
-			}
+			const mode = fileMode(body.mode);
 			return fileEntry(
 				await backend.completeFileParts(running.id, path, body.upload, body.size, body.sha256.toLowerCase(), mode),
 			);

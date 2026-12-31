@@ -7,13 +7,16 @@ import { FILE_URL_PATH } from "./body-limits.ts";
 import { refuseInMount } from "./guest-calls.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { ComputeStore, StoredFileUrl, StoredSandbox } from "./store.ts";
-import { homeFor, randomSecret, resolvePath, sha256Hex } from "./util.ts";
+import { fileMode, homeFor, randomSecret, resolvePath, sha256Hex } from "./util.ts";
 
 const cantStream = () =>
 	new KantelError(
 		"not_supported",
 		"This sandbox's files can't be streamed: use the file routes, which take parts of one",
 	);
+
+/** The permissions an upload was asked for with, as its URL's answer and its own say them: absent, they weren't heeded. */
+const modeSaid = (mode: number | undefined) => (mode === undefined ? {} : { mode: mode.toString(8).padStart(4, "0") });
 
 const gone = () => new KantelError("not_found", "This file URL is unknown or has expired");
 
@@ -45,13 +48,14 @@ export function createFileUrls(deps: FileUrlsDeps) {
 	async function fileUrl(
 		principal: Principal,
 		sandboxId: string,
-		body: { readonly path: string; readonly ttlSeconds?: number },
+		body: { readonly path: string; readonly ttlSeconds?: number; readonly mode?: string },
 		method: "GET" | "PUT",
 		request: Request,
 	): Promise<computeSchema.FileUrl> {
 		const { sandbox } = await access.sandboxFor(principal, sandboxId, "files");
 		const running = await access.requireRunning(principal, sandbox);
 		const path = resolvePath(body.path, homeFor(sandbox.type));
+		const mode = fileMode(body.mode);
 		if (path === "/") throw new KantelError("invalid", "A file URL is for a file, not /");
 		if (method === "PUT") refuseInMount(running, path);
 		if (!(await backend.streamsFiles?.(running.id))) throw cantStream();
@@ -73,6 +77,7 @@ export function createFileUrls(deps: FileUrlsDeps) {
 			expiresAt,
 			createdAt: at,
 			grantee: encodeGrantee(principal),
+			...(mode === undefined ? {} : { mode }),
 		});
 		// Spent ones go as new ones are made, so the collection stays small.
 		void sweepFileUrls().catch(() => undefined);
@@ -80,6 +85,7 @@ export function createFileUrls(deps: FileUrlsDeps) {
 			url: `${deps.publicUrl(request)}${deps.apiBasePath}${FILE_URL_PATH}/${token}`,
 			method,
 			path,
+			...modeSaid(mode),
 			expiresAt,
 		};
 	}
@@ -143,8 +149,14 @@ export function createFileUrls(deps: FileUrlsDeps) {
 				refuseInMount(sandbox, grant.path);
 				if (request.body === null) throw new KantelError("invalid", "Send the file as the request's body");
 				if (backend.writeFileStream === undefined) throw cantStream();
-				const { size } = await backend.writeFileStream(sandbox.id, grant.path, request.body, undefined, request.signal);
-				return new Response(JSON.stringify({ path: grant.path, size }), {
+				const { size } = await backend.writeFileStream(
+					sandbox.id,
+					grant.path,
+					request.body,
+					grant.mode,
+					request.signal,
+				);
+				return new Response(JSON.stringify({ path: grant.path, size, ...modeSaid(grant.mode) }), {
 					status: 200,
 					headers: { ...headers, "content-type": "application/json; charset=utf-8" },
 				});

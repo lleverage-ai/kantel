@@ -1073,6 +1073,7 @@ A short-lived URL for one file of one sandbox, streamed to or from the sandbox's
 | `url` | string | yes | The signed URL. Send the request straight to it, with no `Authorization` header. Treat it as a secret until it expires. |
 | `method` | `"GET"` or `"PUT"` | yes | `GET` downloads the file. `PUT` uploads the request's raw body as the file. |
 | `path` | string | yes | The absolute path the URL is bound to. |
+| `mode` | string | no | The `mode` an upload was asked for with, such as `0755`. Absent from a Kantel from before it took one, whose upload would be `0644`. |
 | `expiresAt` | integer | yes | Epoch milliseconds, UTC. |
 
 ### FileUrlBody
@@ -3108,6 +3109,14 @@ The microVM to make: `size` or `resources`, and `image` or `from`, as a create t
 | `image` | string | no | The microVM's base image. Default: the deployment's. |
 | `from` | string | no | Start the microVM from this snapshot of a microVM, a snapshot's ID or a saved snapshot's name in the account, as a create from it does: its disk, its memory where it holds it (and then its machine), on the host that holds it. The isolate's `/workspace` files are laid over what it has in `/home/user/workspace`: where both have a file the isolate's wins, and nothing of the snapshot's is deleted. It keeps the snapshot's disk, so not with `resources.diskGb`. Only a snapshot whose guest agent lays files into a real directory alone (saved from a sandbox on a current host) can be upgraded into; one older is refused, `not_supported`. Default: a new microVM of `image`. |
 | `wait` | boolean | no | Answer once the microVM runs with the isolate's files (the default), or `false` as soon as the upgrade has begun (`starting`). Either way a failed upgrade leaves the isolate as it was. |
+
+### UploadUrlBody
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `path` | string | yes | An absolute path, or one relative to a microVM's `/home/user` or an isolate's `/workspace`. (at most 4096 characters) |
+| `ttlSeconds` | integer | no | How long the URL may be used: default 900 (15 minutes), at most 3600. (minimum 1, maximum 3600) |
+| `mode` | string | no | The file's octal permissions, such as `0755` (default `0644`); not `0000`. |
 
 ### UsageSparklines
 

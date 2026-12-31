@@ -253,7 +253,7 @@ How it behaves:
 - **The file is the sandbox user's**, with `mode` from the completion (default `0644`; `0000` is refused).
 - **Abandoned uploads are cleaned up.** `DELETE /v1/sandboxes/{id}/files/parts?path=…&upload=…` (`abortFileParts`) discards one at once. An upload with no part for an hour is discarded, and so is every upload of a sandbox that stops without its memory; a stop that keeps memory keeps its uploads. A sandbox has at most 1024 uploads under way.
 
-Isolates, a deployment's stand-in sandboxes (with no host of their own), an image made before this feature and a host whose kantel-host predates it answer `not_supported`. `kantel scp` writes a file over 1 MiB this way, and falls back to joining smaller base64 parts with a command where parts aren't taken (an isolate, an older host, image or Kantel).
+Isolates, a deployment's stand-in sandboxes (with no host of their own), an image made before this feature and a host whose kantel-host predates it answer `not_supported`. `kantel scp` writes a file over 1 MiB this way where it can't use a signed URL, and falls back to joining smaller base64 parts with a command where parts aren't taken (an isolate, an older host, image or Kantel).
 
 ## Move a file with a signed URL
 
@@ -273,12 +273,13 @@ await fetch(url, { method: "PUT", body });
 ```
 
 - **Treat it as a secret.** Anyone with the URL can use it, for that one file and that way only, until it expires: after 15 minutes unless you set `ttlSeconds`, at most an hour. It stops working sooner if whoever made it loses their access, such as when their key is revoked.
+- **An upload is `0644`** unless you ask for its URL with a `mode`, such as `"0755"`. The answer says the `mode` it will have; one from before Kantel took it says none.
 - **It always downloads.** A browser saves the file and never shows it as a page.
 - **An upload lands whole or not at all.** A proxy in front of Kantel may limit how much one request carries; write a larger file in parts.
 - **It ends if it stops moving.** A transfer that goes a minute with nothing taken or sent is ended; a slow one goes on.
 - **Try again on `429` `exhausted`.** The hosted service streams a few files at a time for each account. Read the file in ranges, or write it in parts, meanwhile.
 
-An isolate, a deployment's stand-in sandboxes and a host whose kantel-host predates it answer `not_supported`. So does an upload that reaches a gateway the sandbox's host isn't connected to, where a deployment runs several: write the file in parts there. `kantel scp` downloads a file over 1 MiB this way, and in ranged reads where it can't.
+An isolate, a deployment's stand-in sandboxes and a host whose kantel-host predates it answer `not_supported`. So does an upload that reaches a gateway the sandbox's host isn't connected to, where a deployment runs several: write the file in parts there. `kantel scp` copies a file over 1 MiB this way, and in parts or ranged reads where it can't.
 
 ## List a directory
 
