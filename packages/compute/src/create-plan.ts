@@ -24,10 +24,9 @@ import {
 	copiedOn,
 	copiedResources,
 	grownDisk,
-	memoryOf,
+	type MachineSource,
 	recordedMachine,
 	recordsMachine,
-	requireMinMemory,
 	restoreAsked,
 	type SandboxMachine,
 	sandboxMachine,
@@ -35,7 +34,15 @@ import {
 import type { Mounts } from "./mounts-service.ts";
 import { movingConflict } from "./moves.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
-import { checkDisk, requireMaker, shapeFor, withoutDisk } from "./shapes.ts";
+import {
+	checkDisk,
+	diskAskedAlone,
+	refuseSizeAndShape,
+	requireMachine,
+	requireSizeOffered,
+	shapeFor,
+	withoutDisk,
+} from "./shapes.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import type { Snapshots } from "./snapshots.ts";
 import type { StickyDisks } from "./sticky-disks.ts";
@@ -49,7 +56,7 @@ import type {
 	StoredTemplate,
 } from "./store.ts";
 import { DEFAULT_TEMPLATE_RESOURCES, type TemplateService } from "./templates.ts";
-import { UPGRADE_IN_POOL } from "./upgrades.ts";
+import { UPGRADE_IN_POOL } from "./upgrade-plan.ts";
 import { notFound } from "./util.ts";
 
 /** How many of a call's forks are made at once, at most. */
@@ -403,31 +410,13 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 		from: StoredSnapshot | undefined,
 		{ capabilities }: Fleet,
 	): Promise<number | undefined> {
-		// A size takes a disk beside it (`resources.diskGb` alone), but not vCPUs or memory.
-		if (
-			body.size !== undefined &&
-			body.resources !== undefined &&
-			(body.resources.vcpus !== undefined || body.resources.memoryMb !== undefined)
-		) {
-			throw new KantelError("invalid", "Give resources or a size, not both");
-		}
+		refuseSizeAndShape(body);
 		let grown: number | undefined;
 		if (from !== undefined && body.resources?.diskGb !== undefined) {
 			const diskGb = checkDisk(type, body.resources.diskGb);
 			if (diskGb !== undefined) grown = grownDisk({ ...from, memory: await holdsMemory(from) }, diskGb);
 		}
-		// A snapshot's own size is its machine, whatever the hosts name now (`restoreAsked` decides a snapshot's).
-		if (
-			body.size !== undefined &&
-			body.size !== from?.size &&
-			!capabilities.sizes.some((size) => size.name === body.size)
-		) {
-			throw placementError(
-				"not_supported",
-				"no_host_offers_size",
-				`This deployment doesn't offer the size ${body.size}`,
-			);
-		}
+		requireSizeOffered(body, from, capabilities.sizes);
 		return grown;
 	}
 
@@ -489,17 +478,12 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 		// A disk asked for alone goes to the machine its size, template or the default gives.
 		// A grown snapshot's disk goes the same way, whatever else it asks for.
 		const shapeAsked = grown === undefined ? body.resources : withoutDisk(body.resources);
-		const diskAlone =
-			grown ??
-			(body.resources !== undefined && body.resources.vcpus === undefined && body.resources.memoryMb === undefined
-				? checkDisk(type, body.resources.diskGb)
-				: undefined);
+		const diskAlone = grown ?? diskAskedAlone(type, body.resources);
 		const asked =
 			(grown !== undefined ? shapeAsked : diskAlone === undefined ? body.resources : undefined) ??
 			(template !== undefined && body.size === undefined ? template.spec.resources : undefined);
 		const shape = shapeFor(type, asked, eligible, capabilities.sizes, from === undefined);
 		if (type !== "microvm") return { machine: undefined, isolateShape: shape };
-		const presets = eligible.flatMap((host) => host.sizes ?? capabilities.sizes);
 		// From a snapshot that holds memory: its own machine, and nothing else (`restoreAsked`), refused here rather than
 		// by its host once the sandbox is stored.
 		const wanted: AskedMachine = {
@@ -521,28 +505,20 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 						capabilities.hosts.find((host) => host.id === fromHostId),
 						capabilities.sizes,
 					);
-		const machine = sandboxMachine(
+		const source: MachineSource =
 			template !== undefined
 				? { template: template.spec.resources ?? DEFAULT_TEMPLATE_RESOURCES }
 				: from === undefined
 					? undefined
-					: { copies: from, on: fromOn },
-			machineAsked,
-			presets,
-		);
-		if (machine === undefined) {
-			throw placementError(
-				"not_supported",
-				"no_host_offers_size",
-				`No host this sandbox may use offers the size ${body.size ?? "default"}`,
-			);
-		}
-		// Not less memory than its snapshot's save asked for (`minMemoryMb`), refused before anything is stored.
-		if (from !== undefined) requireMinMemory(from, memoryOf(machine, fromOn?.presets ?? presets, from));
-		// A disk asked for alone, on the machine it went to: some host must give it, as `shapeFor` checks a whole shape.
-		if (diskAlone !== undefined && machine.shape !== undefined) {
-			requireMaker(eligible, capabilities.sizes, machine.shape);
-		}
+					: { copies: from, on: fromOn };
+		const machine = requireMachine({
+			source,
+			from,
+			wanted,
+			asked: machineAsked,
+			hosts: eligible,
+			deploymentSizes: capabilities.sizes,
+		});
 		return { machine, isolateShape: undefined };
 	}
 

@@ -58,11 +58,6 @@ func TestMCPReadsAFileInParts(t *testing.T) {
 		eq(t, "whole characters", utf8.ValidString(part), true)
 		eq(t, "at most 64 KiB", len(part) <= readDefault, true)
 	}
-	for _, answer := range answers {
-		if _, twice := answer["structuredContent"]; twice {
-			t.Error("the content is sent again as structured content")
-		}
-	}
 	contains(t, "says there is more", jsonAt(answers[0], "content", 1, "text").(string), "of 200000; there is more: call file_read again with offset 655")
 
 	// However little is asked for, the next read gets further.

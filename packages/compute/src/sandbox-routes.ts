@@ -24,7 +24,7 @@ import {
 	type StoredSandbox,
 	UNLISTED_SANDBOX_FIELDS,
 } from "./store.ts";
-import { UPGRADE_IN_POOL } from "./upgrades.ts";
+import { UPGRADE_IN_POOL } from "./upgrade-plan.ts";
 import type { RateTable, Usage } from "./usage.ts";
 import { notFound } from "./util.ts";
 import type { GatewayWork } from "./work.ts";

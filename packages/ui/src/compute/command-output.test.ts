@@ -184,7 +184,10 @@ describe("a sandbox's commands brought up to date", () => {
 
 	it("asks for those after the newest and those still running, and never takes an end back", () => {
 		const read = [command("c", 3, "exited"), command("b", 2, "running"), command("a", 1, "running")];
-		expect(newerThan(read)).toEqual({ since: 3, also: ["b", "a"] });
+		expect(newerThan(read)).toEqual({ since: 3, also: ["b", "a"], except: ["c"] });
+		// Of those that started as the newest did, only what has ended needn't come again.
+		const together = [command("e", 3, "killed"), command("d", 3, "running"), ...read];
+		expect(newerThan(together)).toEqual({ since: 3, also: ["d", "b", "a"], except: ["e", "c"] });
 		expect(newerThan([])).toBeUndefined();
 		const now = broughtUpToDate(
 			read,
