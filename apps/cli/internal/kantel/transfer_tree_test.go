@@ -476,3 +476,47 @@ func TestScpRLeavesNothingOfAnArchiveCutShort(t *testing.T) {
 		})
 	}
 }
+
+// Packing may take a while, and Ctrl+C doesn't wait for it: whatever its command still does, it leaves nothing.
+func TestCtrlCDoesNotWaitForAFolderToBePacked(t *testing.T) {
+	dir, there := t.TempDir(), t.TempDir()
+	files(t, there, "a.txt")
+	runs := realMicrovm(t, nil)[commands]
+	cleaned, packed := make(chan struct{}), make(chan struct{})
+	r := run(t, []string{"scp", "-r", "sbx_test1:" + there, "got"}, opts{configDir: dir, routes: realMicrovm(t, routes{
+		commands: func(c call) any {
+			line := c.Body["command"].(string)
+			if strings.HasPrefix(line, "rm -rf ") {
+				defer close(cleaned)
+			}
+			if !strings.Contains(line, "tar -czf") {
+				return runs(c)
+			}
+			defer close(packed)
+			_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
+			select {
+			case <-cleaned:
+			case <-time.After(10 * time.Second):
+				t.Error("the packing was waited for")
+			}
+			return runs(c)
+		},
+	})})
+	<-packed
+	eq(t, "exit", r.Code, 130)
+	nothingStaged(t, r.Calls)
+	eqTree(t, treeOf(t, dir), map[string]string{})
+}
+
+// One find lists small files and large ones, so one that shrinks or grows as it is read is on one list or the other.
+func TestAFolderIsListedOnce(t *testing.T) {
+	dir, there := t.TempDir(), t.TempDir()
+	files(t, there, "a.txt")
+	_ = os.WriteFile(filepath.Join(there, "limit.bin"), noise(1, maxFile), 0o644)
+	_ = os.WriteFile(filepath.Join(there, "over.bin"), noise(2, maxFile+1), 0o644)
+	r := run(t, []string{"scp", "-r", "sbx_test1:" + there, "got"}, opts{configDir: dir, routes: realMicrovm(t, nil)})
+	eq(t, "exit", r.Code, 0)
+	eq(t, "files", len(treeOf(t, filepath.Join(dir, "got"))), 3)
+	eq(t, "finds", strings.Count(strings.Join(ran(r.Calls), "\n"), "find "), 1)
+	nothingStaged(t, r.Calls)
+}

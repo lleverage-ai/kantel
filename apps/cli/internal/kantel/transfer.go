@@ -191,22 +191,22 @@ func commandFailure(sandboxID string, result *api.Command) error {
 	return cli.Fail("a command in " + sandboxID + " failed: " + why)
 }
 
-// runToEnd runs a command that writes files for a transfer, such as one that puts what was uploaded in its place.
-// Cancelling a request doesn't stop its command, so one that has begun is waited for, Ctrl+C or not, and nothing is taken
-// away from under it: ended is true only when it was never sent, or its own record says it has ended. Any failure to have
-// that, a refusal too, may be of a request sent again after the first had started it.
-func runToEnd(ctx context.Context, client *api.Client, sandboxID, command string, timeoutMs int64) (result *api.Command, ended bool, err error) {
+// placeIn runs a command that puts what was uploaded in its place. Cancelling a request doesn't stop its command, so one
+// that has begun is waited for, Ctrl+C or not, and nothing is taken away from under it: ended is true only when it was
+// never sent, or its own record says it has ended. Any failure to have that, a refusal too, may be of a request sent
+// again after the first had started it.
+func placeIn(ctx context.Context, client *api.Client, sandboxID, command string, timeoutMs int64) (ended bool, err error) {
 	if err := ctx.Err(); err != nil {
-		return nil, true, err
+		return true, err
 	}
-	result, err = client.RunCommand(context.WithoutCancel(ctx), sandboxID, api.RunCommandBody{Command: command, TimeoutMs: &timeoutMs})
+	result, err := client.RunCommand(context.WithoutCancel(ctx), sandboxID, api.RunCommandBody{Command: command, TimeoutMs: &timeoutMs})
 	if err != nil {
-		return nil, false, err
+		return false, err
 	}
 	if result.State != api.CommandStateExited && result.State != api.CommandStateTimedOut {
-		return nil, false, cli.Fail(fmt.Sprintf("the command writing the transfer's files in %s is %s, and may not have finished", sandboxID, result.State))
+		return false, cli.Fail(fmt.Sprintf("the command putting what was sent in place in %s is %s, and may not have finished", sandboxID, result.State))
 	}
-	return result, true, commandFailure(sandboxID, result)
+	return true, commandFailure(sandboxID, result)
 }
 
 // rawPartSize is a part of a file written in parts (files/parts): raw bytes, at most 64 MiB a part. The first is
@@ -331,7 +331,7 @@ func putFileBase64Parts(ctx context.Context, client *api.Client, sandboxID, p st
 		if mode != "" {
 			chmod = " && chmod " + mode + " " + target
 		}
-		_, ended, err = runToEnd(ctx, client, sandboxID, "cat "+parts+" > "+whole+" && rm -f "+parts+" && cat "+whole+" > "+target+chmod+
+		ended, err = placeIn(ctx, client, sandboxID, "cat "+parts+" > "+whole+" && rm -f "+parts+" && cat "+whole+" > "+target+chmod+
 			"; s=$?; rm -f "+whole+" "+parts+"; exit $s", 120_000)
 	}
 	if err != nil && ended && len(names) > 0 {
@@ -1608,7 +1608,7 @@ func uploadTreeArchive(ctx context.Context, client *api.Client, sandboxID, root 
 	// already there is replaced by the whole new one in one step, never missing and never half written. Modes as the
 	// files API sets them, whatever the account's umask: each file's own (0644, or its executable bits), and 0755 for
 	// each directory made.
-	if _, ended, err = runToEnd(ctx, client, sandboxID,
+	if ended, err = placeIn(ctx, client, sandboxID,
 		"umask 022 && mkdir "+stage+" && cat "+glob+" | tar -xzf - -C "+stage+" --no-same-owner --same-permissions && "+
 			"(cd "+stage+" && find . -type d -exec sh -c "+ShellQuote(placeScript)+" "+into+" "+id+" {} +); s=$?; rm -rf "+stage+"; rm -f "+glob+"; exit $s",
 		600_000); err != nil {
@@ -1764,19 +1764,24 @@ func downloadTreeArchive(ctx context.Context, client *api.Client, sandboxID, p, 
 	if err != nil || sandbox.Type != api.SandboxTypeMicrovm {
 		return copied{}, nil, false, ctx.Err()
 	}
-	id := ".kantel-pull-" + randomID()
-	archive := "/tmp/" + id
+	// A folder of its own, made first: with it taken away nothing can be written there, so a transfer that is stopped
+	// needn't wait for a tar under way.
+	staging := "/tmp/.kantel-pull-" + randomID()
+	archive, small, large := staging+"/tar", staging+"/small", staging+"/large"
 	defer func() {
-		_, _ = runIn(context.WithoutCancel(ctx), client, sandboxID, "rm -f "+archive+" "+archive+".list", 30_000)
+		_, _ = runIn(context.WithoutCancel(ctx), client, sandboxID, "rm -rf "+staging, 30_000)
 	}()
-	// find's list is kept in a file, so its failing fails the command. A file with several names in the tree goes under
-	// each, not as a link to the first.
-	find := "find . -type f ! -name '" + id + "*'"
-	result, _, err := runToEnd(ctx, client, sandboxID, "umask 077 && cd "+ShellQuote(archiveTargetPath(p))+
-		" && "+find+" ! -size +"+strconv.Itoa(maxFile)+"c -print0 > "+archive+".list"+
-		" && tar -czf "+archive+" --hard-dereference --null -T "+archive+".list"+
-		" && "+find+" -size +"+strconv.Itoa(maxFile)+"c -print0 > "+archive+".list && base64 -w0 "+archive+".list", 120_000)
-	if err != nil || result.Truncated {
+	if _, err := placeIn(ctx, client, sandboxID, "umask 077 && mkdir "+staging, 30_000); err != nil {
+		return copied{}, nil, false, ctx.Err()
+	}
+	// One find puts each file on one of two lists, so one whose size changes meanwhile is still on one. They are kept in
+	// files, so find's failing fails the command. A file with several names in the tree goes under each, not as a link to
+	// the first.
+	pack := "umask 077 && cd " + ShellQuote(archiveTargetPath(p)) + " && find . -type f ! -path '*/" + path.Base(staging) + "/*'" +
+		" \\( -size +" + strconv.Itoa(maxFile) + "c -fprint0 " + large + " -o -fprint0 " + small + " \\)" +
+		" && tar -czf " + archive + " --hard-dereference --null -T " + small + " && base64 -w0 " + large
+	result, err := client.RunCommand(ctx, sandboxID, api.RunCommandBody{Command: pack, TimeoutMs: api.Ptr(int64(120_000))})
+	if err != nil || result.Truncated || commandFailure(sandboxID, result) != nil {
 		return copied{}, nil, false, ctx.Err()
 	}
 	names, err := base64.StdEncoding.DecodeString(strings.TrimSpace(result.Stdout))
