@@ -716,8 +716,15 @@ export function createCommands(options: CommandsOptions): Commands {
 	const cleared = new Map<string, { readonly generation: number; readonly at: number }>();
 
 	/** A command and its sandbox for a call held on them (`follows`), read and answered as its caller may see them each time. */
-	function followedBy(principal: Principal, sandboxId: string, commandId: string) {
+	function followedBy(
+		principal: Principal,
+		sandboxId: string,
+		commandId: string,
+		/** Just started and authorised by `runCommand`: used for the immediate first read while it still runs here. */
+		initial?: { readonly sandbox: StoredSandbox; readonly role: MemberRole; readonly command: StoredCommand },
+	) {
 		let reader: { readonly principal: Principal; readonly role: MemberRole; readonly accountId: string } | undefined;
+		let seed = initial;
 		const check = async (): Promise<StoredSandbox> => {
 			// Read again while the call is held, it is for the caller as they are now, as `watchEvents` checks: one whose
 			// key or token was revoked or has run out, or whose sign-in has ended, is told no more.
@@ -729,6 +736,13 @@ export function createCommands(options: CommandsOptions): Commands {
 			return sandbox;
 		};
 		const read = async () => {
+			const seeded = seed;
+			seed = undefined;
+			if (seeded !== undefined && runningCommands.has(commandId)) {
+				reader = { principal, role: seeded.role, accountId: seeded.sandbox.accountId };
+				noteActivity(seeded.sandbox.id);
+				return { sandbox: seeded.sandbox, command: seeded.command };
+			}
 			const [sandbox, stored] = await Promise.all([check(), store.commandHead(commandId)]);
 			if (stored === undefined || stored.sandboxId !== sandbox.id) throw notFound("command");
 			const command = (await endedWithMemory(stored, sandbox).catch(() => undefined)) ?? stored;
@@ -878,8 +892,9 @@ export function createCommands(options: CommandsOptions): Commands {
 			// new machine not knowing it), it is killed, saying why; a move that lets its memory go under way, or what
 			// became of its memory not known, nothing yet: a detached one's follow lets it go, and a foreground call waits
 			// on for its end, as recorded or as its backend says.
-			const read = async () =>
-				endable((await store.commands.get(command.id).catch(() => undefined)) ?? currentCommand, answered);
+			// `memoryGeneration` never changes after admission, and any concurrent kill/progress is caught atomically by
+			// `settleCommand` (inside `endedWithMemory` and `endCommand`) or `awaitedEnd` (on `hold`), so no pre-read here.
+			const read = async () => endable(currentCommand, answered);
 			let may = await read();
 			// Not known (its store not answering): asked again, the end it read kept, from 1 s doubling to 30 s apart, until
 			// this gateway closes, which lets it go, left running for the next read.
@@ -946,6 +961,7 @@ export function createCommands(options: CommandsOptions): Commands {
 	const handlers = (upgradeIsolate: Upgrades["upgradeIsolate"]): CommandHandlers => ({
 		runCommand: async (principal, { params, body, idempotencyKey }, request) => {
 			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "exec");
+			let startedCommand: StoredCommand | undefined;
 			const started = await once(principal, "runCommand", { params, body, idempotencyKey }, async () => {
 				let rerun: StoredCommand | undefined;
 				// An isolate with `autoUpgrade` whose command needed a microVM: upgraded, and the command run again there,
@@ -1012,12 +1028,18 @@ export function createCommands(options: CommandsOptions): Commands {
 					return { rerunAs: rerun.id };
 				};
 				const first = await runCommandOnce(principal, sandbox, body, { beforeEnd });
-				return commandView(rerun ?? first, principal, role);
+				startedCommand = rerun ?? first;
+				return commandView(startedCommand, principal, role);
 			});
 			if (started.state !== "running" || body.detached !== true || (body.waitMs ?? 0) === 0) return started;
 			// Held only once its start is kept under its key, so a retry after a dropped connection waits for the same command.
 			// Whatever keeps it from being held (too many are), it has started: its caller follows it.
-			const following = followedBy(principal, sandbox.id, started.id);
+			const following = followedBy(
+				principal,
+				sandbox.id,
+				started.id,
+				startedCommand === undefined ? undefined : { sandbox, role, command: startedCommand },
+			);
 			const held = await follows
 				.follow({
 					caller: encodeGrantee(principal),

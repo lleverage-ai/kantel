@@ -545,6 +545,12 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 					options.fetched(command, () => false, life.signal),
 					command,
 				);
+				// Another gateway may have recorded the end first (so `settleCommand` didn't wake this gateway's watch): wake
+				// sibling followers waiting on the same command.
+				if (command.state !== "running") {
+					watch.changes++;
+					for (const wake of [...watch.wakes]) wake();
+				}
 				continue;
 			}
 			if (wanted && (request.waitMs === 0 || Date.now() >= nextLook(watch, offsets))) {
