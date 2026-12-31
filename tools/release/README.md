@@ -113,11 +113,10 @@ refuse everything after the change until someone runs `kantel-host update --unve
 
 `install.sh` and `install-cli.sh` check who built what they download too (`check_builder`, the same in both). With `gh`
 or `cosign` 3 on the machine they check the signature in `attestation.sigstore.json`, for the same workflow on main.
-Otherwise they ask GitHub's API whether this repository has an attestation for the file's SHA-256: replacing a release's
-files isn't enough to have one, but it doesn't say which workflow or branch made it. Every release since 0.1.0 has one
-there, so a "no" stops the install. They say which check was made, and go on with `SHA256SUMS` alone, saying so, when
-none could be (unless given `--require-attestation`), or for files from `KANTEL_RELEASE_URL` without a verifier or an
-attestation beside them.
+Otherwise they say that nobody checked who built it and go on with `SHA256SUMS`, or stop with `--require-attestation`,
+which only a checked signature satisfies. Unless the files are from `KANTEL_RELEASE_URL`, they first ask GitHub's API
+whether this repository has an attestation for the file's SHA-256. Every release since 0.1.0 has one there, so a "no"
+stops the install; a "yes" doesn't say which workflow or branch made it, so they don't take it as a check.
 
 The host images (`host-images-*` releases, from `apps/host/guest/release.sh`) are separate, and never the latest
 release, so they don't move `releases/latest`.
