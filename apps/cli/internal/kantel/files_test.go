@@ -2034,10 +2034,10 @@ func TestAnUploadOfAFileThatChangesIsNeverWhole(t *testing.T) {
 			whole := make(chan bool, 1)
 			rs := partsInto(make([]byte, len(big)))
 			rs["POST /v1/sandboxes/sbx_test1/files/upload-url"] = func(c call) any { change(path); return signedUpload(c) }
-			rs["PUT /v1/file-urls/kfu_secret"] = answeredBy(func(_ http.ResponseWriter, r *http.Request) {
-				_, err := io.Copy(io.Discard, r.Body)
-				whole <- err == nil
-			})
+			rs["PUT /v1/file-urls/kfu_secret"] = func(c call) any {
+				whole <- len(c.Raw) >= len(big)
+				return map[string]any{"path": "/srv/big", "size": len(c.Raw)}
+			}
 			r := run(t, []string{"scp", "big", "sbx_test1:/srv/big"}, opts{configDir: dir, routes: rs})
 			eq(t, "exit", r.Code, 1)
 			contains(t, "stderr", r.Stderr, "changed while it was uploaded")
