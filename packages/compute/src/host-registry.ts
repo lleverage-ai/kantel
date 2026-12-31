@@ -24,8 +24,9 @@ type Sandbox = computeSchema.Sandbox;
 type SandboxType = computeSchema.SandboxType;
 
 /**
- * How stale a host record's `lastSeenAt` may get before it is written again: it moves on every heartbeat, and the host
- * list answers it fresh from the backend anyway, so the record needn't be written on every create.
+ * How stale what a host record has of its heartbeats (`lastSeenAt`, `capacity`, whose disk is what is free, and
+ * `diskUsage`) may get before it is written again: they move all the time, and `ensureHosts` answers them fresh from the
+ * backend anyway.
  */
 export const HOST_SEEN_PRECISION_MS = 60_000;
 
@@ -76,10 +77,10 @@ function saidOf(host: BackendHost): Pick<StoredHost, "cpuFingerprint" | "runtime
 	};
 }
 
-/** Whether a host record needs writing: anything but `lastSeenAt` changed, or that is `HOST_SEEN_PRECISION_MS` stale. */
+/** Whether a host record needs writing: it changed but for its heartbeats', or they are `HOST_SEEN_PRECISION_MS` stale. */
 function hostChanged(known: StoredHost, next: StoredHost): boolean {
-	const { lastSeenAt: knownSeen, ...knownRest } = known;
-	const { lastSeenAt: nextSeen, ...nextRest } = next;
+	const { lastSeenAt: knownSeen, capacity: _knownCapacity, diskUsage: _knownDisk, ...knownRest } = known;
+	const { lastSeenAt: nextSeen, capacity: _nextCapacity, diskUsage: _nextDisk, ...nextRest } = next;
 	if (JSON.stringify(knownRest) !== JSON.stringify(nextRest)) return true;
 	if (nextSeen === undefined || knownSeen === nextSeen) return false;
 	return knownSeen === undefined || Math.abs(nextSeen - knownSeen) >= HOST_SEEN_PRECISION_MS;
@@ -209,8 +210,8 @@ export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 	// Hosts: the backend's, refreshed whenever they are needed (hosts join, connect and drop off at any time). The
 	// super-admin's name, labels, drain and revocation are kept; what the host is and whether it's connected follow it.
 	// Answers every host record as it is now, oldest first. The records are read in one statement, beside the backend's
-	// hosts (or the caller's read of them), and one is written only when it changed: a host's `lastSeenAt` alone moves
-	// on every heartbeat, so it is written once it is `HOST_SEEN_PRECISION_MS` stale, and the answer has it fresh.
+	// hosts (or the caller's read of them), and one is written only when it changed (`hostChanged`): what moves on every
+	// heartbeat is written once it is `HOST_SEEN_PRECISION_MS` stale, and the answer has it fresh.
 	let hostsReady: Promise<StoredHost[]> | undefined;
 	// The pools as the latest read of the hosts read them, beside the hosts (`placementPool`'s, saving a read a create).
 	let poolsRead: readonly StoredPool[] = [];
