@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useDialogChange } from "./dialog-change.ts";
-import { forgetMissed, MissedChanges, NamedFailure } from "./missed-changes.tsx";
+import { forgetMissed, MissedChanges, NamedFailure, sayMissed, useMissedFor } from "./missed-changes.tsx";
 
 type Change = ReturnType<typeof useDialogChange>;
 
@@ -163,4 +163,20 @@ describe.each(Object.entries(kinds))("a dialog %s", (_kind, drawn) => {
 		await open("one");
 		expect(said("one").failure).toBeUndefined();
 	});
+});
+
+function Session({ of }: { of: string | undefined }) {
+	useMissedFor(of);
+	return null;
+}
+
+it("forgets what it said once the session it was of is over, not as it begins or the page is drawn again", async () => {
+	const session = (of: string | undefined) => act(async () => root.render(createElement(Session, { of })));
+	await session(undefined);
+	sayMissed("Kantel couldn't revoke ci-runner.");
+	await session("someone's");
+	await session("someone's");
+	expect(console()).toContain("Kantel couldn't revoke ci-runner.");
+	await session("someone else's");
+	expect(console()).toBe("");
 });

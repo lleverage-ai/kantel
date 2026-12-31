@@ -1,7 +1,7 @@
 // Changes that failed once the dialog they were made in had closed. Whoever closed it takes the change to be under way,
 // so the console says it wasn't made, over whichever page is open by then.
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { Button } from "../primitives/button.tsx";
 import { Notice } from "../primitives/surface.tsx";
 
@@ -25,6 +25,13 @@ export const sayMissed = (text: string): void => set([...missed.filter((other) =
 
 /** Takes what was said away: someone has read it. */
 export const forgetMissed = (text: string): void => set(missed.filter((other) => other !== text));
+
+/** Forgets all of it once `session`, whose changes they were, is over: they aren't for whoever signs in next. */
+export function useMissedFor(session: unknown): void {
+	useEffect(() => {
+		if (session !== undefined) return () => set([]);
+	}, [session]);
+}
 
 /** What has been said of them, the oldest first. For the one place an app shows it. */
 export function MissedChanges({ className }: { className?: string }) {

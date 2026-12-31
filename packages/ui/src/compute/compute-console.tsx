@@ -9,7 +9,7 @@ import { useConsoleLinks } from "./console-links.ts";
 import { areaOf, ConsoleSidebar, ConsoleSwitcher, ConsoleTopBar, consolePages, PageFrame } from "./console-nav.tsx";
 import { PageFor } from "./console-routes.tsx";
 import { ConsoleLoading, ConsoleUnavailable, PageBoundary, PageNotFound } from "./console-states.tsx";
-import { MissedChanges } from "./missed-changes.tsx";
+import { MissedChanges, useMissedFor } from "./missed-changes.tsx";
 import { OutOfDate } from "./out-of-date.tsx";
 import { usePageFocus, usePageTitle } from "./page-announcement.ts";
 import type { GithubReturn } from "./runners.ts";
@@ -85,6 +85,7 @@ export function ComputeConsole(props: ComputeConsoleProps) {
 	const { me, account } = accounts;
 	const { dialog, dialogs, close, onCreate, onJoin } = useAccountDialog(joinCode);
 	const links = useConsoleLinks(base, navigate);
+	useMissedFor(source);
 
 	const found = parseComputePath(pathname, base);
 	const route = found ?? { page: "sandboxes" as const };
