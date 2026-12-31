@@ -63,6 +63,8 @@ function runnerJobOf({ pool, ...job }: GithubRunnerJob) {
 export function runnersSource(context: Context): RunnersSource {
 	const { api } = context;
 	return {
+		watch: (accountId, changed) => context.live.watch(accountId, changed),
+		following: (accountId) => context.live.following(accountId),
 		// One request for every connection with its queues and shown jobs; falls back to per-connection reads on older gateways.
 		list: async (accountId) => {
 			const { items } = await api.listGithubRunners({ account: accountId, status: true, jobs: true });
