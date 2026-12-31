@@ -112,6 +112,8 @@ export type { PolicyCollection, StoredPolicyChange } from "./store/policy-change
 export { ACTIVE_SANDBOX_STATES, holdsPlace, takesPlace } from "./store/sandbox-places.ts";
 export { SWEEP_SANDBOX_STATES, type SweepSandboxSummary, sweepSummaryOf } from "./store/sandbox-sweep.ts";
 export {
+	HOST_ALLOCATED_SANDBOX_STATES,
+	type HostAllocatedSandbox,
 	type ListedSandbox,
 	LOSS_RECOVERY_SANDBOX_STATES,
 	type OOMPending,
@@ -128,7 +130,7 @@ export {
 	UNLISTED_SANDBOX_FIELDS,
 } from "./store/sandboxes.ts";
 export type { StoredProxy, StoredSetting, StoredTelemetry } from "./store/settings.ts";
-export type { StoredSnapshot } from "./store/snapshots.ts";
+export type { SavedSnapshotDisk, StoredSnapshot } from "./store/snapshots.ts";
 export {
 	STICKY_PREFETCH_MS,
 	STICKY_RAN_EVERY_MS,

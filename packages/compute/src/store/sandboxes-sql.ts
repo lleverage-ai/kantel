@@ -6,6 +6,8 @@ import { type SqlDriver, sqlNumber } from "@kantel/sql";
 import type { StoredEvent } from "./events.ts";
 import { type Landed, sqlSaying } from "./events-sql.ts";
 import {
+	HOST_ALLOCATED_SANDBOX_STATES,
+	type HostAllocatedSandbox,
 	LOSS_RECOVERY_SANDBOX_STATES,
 	type ReadSandbox,
 	type SandboxCollection,
@@ -23,6 +25,7 @@ import {
 	lastRunEnd,
 	parse,
 	SELECT_VERSIONED,
+	SQL_IN_CHUNK,
 	sqlCollection,
 	textField,
 	UPDATE_ATTEMPTS,
@@ -32,6 +35,7 @@ import {
 } from "./sql.ts";
 
 const SANDBOX_RUNS_FIELDS = ["id", "type", "state", "runs", "resources", "shape", "size"] as const;
+const HOST_ALLOCATED_FIELDS = ["hostId", "state", "type", "resources"] as const;
 const SEEN_SANDBOX_FIELDS = [
 	"id",
 	"name",
@@ -217,6 +221,37 @@ export function sqlSandboxes(driver: SqlDriver): SandboxesStore {
 		async listSandboxesForLossRecovery() {
 			const rows = await driver.query(listSandboxesForLossRecoverySql);
 			return rows.map((row) => JSON.parse(String(row.data)) as StoredSandbox);
+		},
+		async listHostAllocatedSandboxes(hostIds) {
+			if (hostIds !== undefined && hostIds.length === 0) return [];
+			const distinct = hostIds === undefined ? undefined : [...new Set(hostIds)];
+			const filterInSql = distinct !== undefined && distinct.length <= SQL_IN_CHUNK;
+			const hostField = textField(postgres, "hostId");
+			const stateList = HOST_ALLOCATED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
+			const hostClause = filterInSql
+				? ` AND ${hostField} ${distinct.length === 1 ? "= ?" : `IN (${distinct.map(() => "?").join(", ")})`}`
+				: "";
+			const where = `kind = 'sandboxes' AND ${stateIs} IN (${stateList})${hostClause}`;
+			const sql = postgres
+				? `WITH matched AS MATERIALIZED (
+					SELECT compute_api_jsonb(data) AS doc FROM compute_api_records WHERE ${where}
+				)
+				SELECT ${fieldsObject(true, HOST_ALLOCATED_FIELDS)} AS data,
+					((doc -> 'deleteOwed') IS NOT NULL) AS has_delete_owed
+				FROM matched`
+				: `SELECT ${fieldsObject(false, HOST_ALLOCATED_FIELDS)} AS data,
+					(json_extract(data, '$.deleteOwed') IS NOT NULL) AS has_delete_owed
+				FROM compute_api_records WHERE ${where}`;
+			const rows = await driver.query(sql, filterInSql ? distinct : []);
+			const wanted = distinct !== undefined && !filterInSql ? new Set(distinct) : undefined;
+			const found: HostAllocatedSandbox[] = [];
+			for (const row of rows) {
+				const parsed = withoutNulls(parse<Omit<HostAllocatedSandbox, "hasDeleteOwed">>(row));
+				if (wanted !== undefined && (parsed.hostId === undefined || !wanted.has(parsed.hostId))) continue;
+				const hasDeleteOwed = row.has_delete_owed === true || row.has_delete_owed === 1 || row.has_delete_owed === "1";
+				found.push(hasDeleteOwed ? { ...parsed, hasDeleteOwed: true } : parsed);
+			}
+			return found;
 		},
 	};
 }
