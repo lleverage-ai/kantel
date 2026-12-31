@@ -33,7 +33,9 @@ func (m *Manager) roomForSnapshot(s *sandbox, disk string) (release func(), err 
 	// Its sticky drives are copied with its disk (keepSticky), so their room is reserved with it.
 	return m.reserveSnapshotRoom(disk, stickyUsage(s), func(free, size int64) error {
 		m.log.Warn("no automatic snapshot on a stop: the host's disk is nearly full", "sandbox", s.meta.ID, "freeBytes", free, "needBytes", size+snapshotHeadroom)
-		return &proto.Error{Code: proto.ErrCapacity, Message: fmt.Sprintf("no snapshot was taken of sandbox %s: the host has %d GiB of disk free, and a copy of its disk needs %d GiB and %d GiB to spare", s.meta.ID, max(free, 0)>>30, size>>30, snapshotHeadroom>>30)}
+		return &proto.Error{Code: proto.ErrCapacity, Message: fmt.Sprintf(
+			"no snapshot was taken of sandbox %s: the host has %s of disk free, and a copy of its disk needs about %s and must leave %s free",
+			s.meta.ID, gibText(max(free, 0)), gibText(size), gibText(snapshotHeadroom))}
 	})
 }
 
