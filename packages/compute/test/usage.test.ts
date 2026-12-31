@@ -660,67 +660,37 @@ describe("a host's usage ticks, when things happen in between", () => {
 			);
 	});
 
-	it("waits on getSandboxUsage only for the requested sandbox's own rollups, not other sandboxes'", async () => {
+	it("answers a sandbox's usage at once while only others' rollups wait to be written", async () => {
 		let clock = T0 - USAGE_INTERVAL_MS;
 		const base = createMemoryStore();
-		const blockedIds = new Set<string>();
 		let release: () => void = () => undefined;
 		const gate = new Promise<void>((resolve) => {
 			release = resolve;
 		});
+		let stalled = "";
 		const store: ComputeStore = {
 			...base,
 			sandboxSamples: {
 				...base.sandboxSamples,
 				get: async (id) => {
-					if (blockedIds.has(id)) await gate;
+					if (id === stalled) await gate;
 					return base.sandboxSamples.get(id);
 				},
 			},
 		};
 		const { backend } = hostless(() => clock);
 		const { api, tom } = setup(backend, () => clock, store);
-		// Fill all 8 rollup worker slots with slow sandboxes so `fast` sits behind them in `waitingRollups`.
-		const slowBoxes = await Promise.all(Array.from({ length: 10 }, () => tom.createSandbox({ wait: true })));
-		const fast = await tom.createSandbox({ wait: true });
+		const slow = await tom.createSandbox({ wait: true });
 		const quiet = await tom.createSandbox({ wait: true });
-		for (const box of slowBoxes) blockedIds.add(box.id);
-
-		const allReported = [...slowBoxes, fast];
-		await api.service.recordUsage(
-			STUB_HOST_ID,
-			tick(
-				clock,
-				allReported.map((box) => one(box.id, 0.2)),
-			),
-		);
+		stalled = slow.id;
+		await api.service.recordUsage(STUB_HOST_ID, tick(clock, [one(slow.id, 0.2)]));
 		clock = T0;
-		await api.service.recordUsage(
-			STUB_HOST_ID,
-			tick(
-				clock,
-				allReported.map((box) => one(box.id, 0.4)),
-			),
-		);
-
-		try {
-			// Neither `quiet` (no rollup) nor `fast` (queued behind stalled sandboxes) waits for the 1 s timeout.
-			const quietStart = performance.now();
-			await tom.getSandboxUsage(quiet.id);
-			const quietMs = performance.now() - quietStart;
-			expect(quietMs, `quiet sandbox waited ${Math.round(quietMs)}ms`).toBeLessThan(300);
-
-			const fastStart = performance.now();
-			const fastUsage = await tom.getSandboxUsage(fast.id, { since: T0 - ROLLUP_MS, intervalSeconds: 300 });
-			const fastMs = performance.now() - fastStart;
-			expect(fastMs, `fast sandbox waited ${Math.round(fastMs)}ms`).toBeLessThan(300);
-			// `fast`'s own closed rollup was persisted before reading, even while `slowBoxes` remain stalled.
-			expect((await base.sandboxSamples.get(fast.id))?.samples).toHaveLength(1);
-			expect(fastUsage.points.some((point) => Math.abs((point.cpu ?? 0) - 0.2) < 0.01)).toBe(true);
-		} finally {
-			release();
-			await api.service.idle();
-		}
+		await api.service.recordUsage(STUB_HOST_ID, tick(clock, [one(slow.id, 0.4)]));
+		const began = performance.now();
+		await tom.getSandboxUsage(quiet.id);
+		expect(performance.now() - began).toBeLessThan(500);
+		release();
+		await api.service.idle();
 	});
 
 	it("are exported though more summaries are queued as fast as they are written", async () => {

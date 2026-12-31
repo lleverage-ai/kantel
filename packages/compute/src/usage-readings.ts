@@ -302,7 +302,8 @@ export function createUsageReadings(options: UsageReadingsOptions): UsageReading
 
 		getSandboxUsage: async (principal, { params, query }) => {
 			await catchUpUsage();
-			// Wait briefly for this sandbox's own just-closed 5-minute means, never for other sandboxes' in the queue.
+			// The 5 minutes just closed, once they are written, but not for long: other hosts' are in the same queue. With none
+			// of its own there, not at all.
 			const over = delay(ROLLUP_WAIT_MS);
 			await Promise.race([rollupsTried(params.sandboxId), over.done]).finally(over.cancel);
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "sandboxes:read", true);
