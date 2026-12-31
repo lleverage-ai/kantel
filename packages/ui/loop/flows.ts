@@ -492,6 +492,28 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a private port's new link says it ends the one before, and is made only once that is confirmed",
+		story: "compute--sandbox-page--overview",
+		run: async (page) => {
+			const made = page.getByText("Copy port 3000's link now.");
+			const ask = page.getByRole("dialog", { name: "New link?" });
+			await page.locator('tr[data-port="3000"]').getByRole("button", { name: "New link" }).click();
+			await ask.getByText("Links to port 3000 shared before stop working.").waitFor();
+			await ask.getByRole("button", { name: "Cancel" }).click();
+			await ask.waitFor({ state: "hidden" });
+			is("a link made by Cancel", await made.count(), 0);
+			await page.locator('tr[data-port="3000"]').getByRole("button", { name: "New link" }).click();
+			await ask.getByRole("button", { name: "New link" }).click();
+			await made.waitFor();
+			await page.getByRole("button", { name: "Expose" }).click();
+			const expose = page.getByRole("dialog", { name: "Expose a port" });
+			await expose.getByLabel("Port").fill("3000");
+			await expose.getByText("Links to port 3000 shared before stop working.").waitFor();
+			await expose.getByLabel("Port").fill("8080");
+			is("a public port's", await expose.getByText("stop working").count(), 0);
+		},
+	},
+	{
 		name: "a fork from a snapshot in a sandbox's history leads to it",
 		story: "compute--console--snapshots",
 		run: async (page) => {
