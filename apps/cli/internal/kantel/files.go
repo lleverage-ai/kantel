@@ -890,8 +890,9 @@ func scpCommand() *cli.Command {
 		Details: "  kantel scp ./report.txt sbx_123:/home/user/      upload a file into a directory\n" +
 			"  kantel scp sbx_123:out.zip .                      download one (relative paths are under a microVM's /home/user, an isolate's /workspace)\n" +
 			"  kantel scp -r ./site sbx_123:/srv/site            upload a directory\n" +
-			"It goes through Kantel's files API, so it works on isolates too. A file over 1 MiB comes down in parts;\n" +
-			"one going up goes in parts that a command joins, which needs a microVM.",
+			"It goes through Kantel's files API, so it works on isolates too, and copies files of any size. A directory\n" +
+			"goes to a microVM as one gzipped tar, and the small files of one come back as one; to and from an isolate it\n" +
+			"goes file by file. Links in a directory aren't copied.",
 		Examples: []cli.Example{
 			{What: "A file into a sandbox", Line: "kantel scp ./data.csv sbx_4kq9x2mt:/home/user/"},
 			{What: "A directory out of one", Line: "kantel scp -r sbx_4kq9x2mt:/home/user/app/dist ./dist"},

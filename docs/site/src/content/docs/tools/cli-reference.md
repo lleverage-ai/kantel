@@ -585,7 +585,7 @@ kantel scp sbx_123:out.zip .                      download one (relative paths a
 kantel scp -r ./site sbx_123:/srv/site            upload a directory
 ```
 
-It goes through Kantel's files API, so it works on isolates too. A file over 1 MiB comes down in parts; one going up goes in parts that a command joins, which needs a microVM.
+It goes through Kantel's files API, so it works on isolates too, and copies files of any size. A directory goes to a microVM as one gzipped tar, and the small files of one come back as one; to and from an isolate it goes file by file. Links in a directory aren't copied.
 
 | Flag | What it does |
 | --- | --- |
