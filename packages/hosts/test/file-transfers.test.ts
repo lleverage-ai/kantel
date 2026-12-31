@@ -238,6 +238,7 @@ it("a download in parts reads a few ahead of its reader and no more, in order ho
 			},
 		} as unknown as BackendCalls,
 	});
+	if (readFileStream === undefined) throw new Error("It streams no files");
 	const reader = (await readFileStream("sbx", "/f")).body.getReader();
 	await reader.read();
 	await pause(60);
