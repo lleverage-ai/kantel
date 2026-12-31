@@ -37,6 +37,17 @@ const focused = (page: Page): Promise<string> =>
 		return `${element?.tagName.toLowerCase()} ${element?.getAttribute("aria-label") ?? element?.textContent}`;
 	});
 
+/** How far down the window one of Logs' rows is. */
+const logTop = (page: Page, id: string): Promise<number> =>
+	page
+		.locator(`[data-log=${id}]`)
+		.first()
+		.evaluate((row) => row.getBoundingClientRect().top);
+
+/** Whether it is where it was: to the pixel a scroll is rounded to, and the one a phone's row loses as its command ends. */
+const still = (what: string, found: number, wanted: number): void =>
+	is(what, Math.abs(found - wanted) <= 2 ? wanted : found, wanted);
+
 /**
  * Does `work` with the page's clock stopped (`clock.install` in the flow's `before`), so what a story answers after a
  * while is still to come however slow the machine is.
@@ -46,6 +57,13 @@ async function held(page: Page, work: () => Promise<void>): Promise<void> {
 	await work();
 	await page.clock.resume();
 }
+
+/** Puts the page's tab on screen, or off it. */
+const show = (page: Page, state: "visible" | "hidden") =>
+	page.evaluate((visibility) => {
+		Object.defineProperty(document, "visibilityState", { configurable: true, value: visibility });
+		document.dispatchEvent(new Event("visibilitychange"));
+	}, state);
 
 const FLOWS: readonly Flow[] = [
 	{
@@ -240,11 +258,6 @@ const FLOWS: readonly Flow[] = [
 			const command = page.getByRole("button", { name: "npm run dev" });
 			const output = page.getByRole("region", { name: "stdout" });
 			const lines = async () => ((await output.textContent()) ?? "").split("\n").length;
-			const show = (state: "visible" | "hidden") =>
-				page.evaluate((visibility) => {
-					Object.defineProperty(document, "visibilityState", { configurable: true, value: visibility });
-					document.dispatchEvent(new Event("visibilitychange"));
-				}, state);
 			await command.press("Enter");
 			is("focus", await focused(page), "button npm run dev");
 			await output.waitFor();
@@ -252,15 +265,148 @@ const FLOWS: readonly Flow[] = [
 			await page.waitForTimeout(2_500);
 			const later = await lines();
 			is("more came while it was open", later > first, true);
-			await show("hidden");
+			await show(page, "hidden");
 			const hidden = await lines();
 			await page.waitForTimeout(2_500);
 			is("lines while hidden", await lines(), hidden);
-			await show("visible");
+			await show(page, "visible");
 			await page.waitForTimeout(1_500);
 			is("it goes on when shown again", (await lines()) > hidden, true);
 			await command.press("Enter");
 			is("outputs once closed", await output.count(), 0);
+		},
+	},
+	{
+		name: "Logs follows from the start, at the top of the list, and asks for nothing while hidden",
+		story: "compute--sandbox-logs--arriving",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			const row = page.locator("[data-log=cmd_6]");
+			await row.getByText("Running").waitFor();
+			is("Follow", await page.getByRole("switch", { name: "Follow" }).isChecked(), true);
+			const first = await logTop(page, "cmd_6");
+			await page.clock.runFor(16_000);
+			await page.locator("[data-log=cmd_new_1]").waitFor();
+			still("the newest is where the last was", await logTop(page, "cmd_new_1"), first);
+			is(
+				"a later failure's output",
+				await page.getByRole("button", { name: "echo 1" }).getAttribute("aria-expanded"),
+				"false",
+			);
+			is(
+				"the first failure's",
+				await page.getByRole("button", { name: "pnpm build" }).getAttribute("aria-expanded"),
+				"true",
+			);
+			await page.clock.runFor(16_000);
+			await row.getByText("Running").waitFor({ state: "detached" });
+			const asked = page.getByText("Asked for:");
+			await show(page, "hidden");
+			await page.clock.runFor(1_000);
+			const before = await asked.textContent();
+			await page.clock.runFor(180_000);
+			is("asked for while hidden", await asked.textContent(), before);
+			await show(page, "visible");
+			await page.clock.runFor(1_000);
+			is("asked again once shown", (await asked.textContent()) === before, false);
+		},
+	},
+	{
+		name: "a read of what is new that fails takes nothing away",
+		story: "compute--sandbox-logs--arriving-unread",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			await page.getByRole("button", { name: "npm run dev" }).waitFor();
+			await page.clock.runFor(16_000);
+			await page.locator("[data-log=cmd_new_1]").waitFor();
+			// Whether it ever goes, however briefly.
+			await page.evaluate(() => {
+				new MutationObserver(() => {
+					if (document.querySelector("[data-log=cmd_new_1]") === null) document.body.dataset.went = "";
+				}).observe(document.body, { childList: true, subtree: true });
+			});
+			await page.clock.runFor(20_000);
+			await page.locator("[data-log=cmd_new_3]").waitFor();
+			is("it went", await page.locator("body[data-went]").count(), 0);
+		},
+	},
+	{
+		name: "a row opened or scrolled to stays where it is as others arrive",
+		story: "compute--sandbox-logs--arriving",
+		// Taller than the list, which can't scroll until it has to.
+		page: { viewport: { width: 1280, height: 1400 } },
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			const arrived = page.locator("[data-log^=cmd_new]");
+			await page.getByRole("button", { name: "npm test" }).click();
+			await page.getByRole("region", { name: "stdout" }).first().waitFor();
+			const opened = await logTop(page, "cmd_5");
+			await page.clock.runFor(21_000);
+			await arrived.nth(1).waitFor();
+			still("the opened row, once two arrived", await logTop(page, "cmd_5"), opened);
+			await page.getByRole("button", { name: "npm test" }).click();
+			await page.locator("[data-log=cmd_4]").evaluate((row) => row.scrollIntoView({ block: "start" }));
+			const scrolled = await logTop(page, "cmd_4");
+			await page.clock.runFor(20_000);
+			await arrived.nth(3).waitFor();
+			still("the row scrolled to, once two more did", await logTop(page, "cmd_4"), scrolled);
+		},
+	},
+	{
+		name: "an output that fills the window stays where it is as others arrive",
+		story: "compute--sandbox-logs--arriving",
+		page: { viewport: { width: 1280, height: 320 } },
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			await page.getByRole("button", { name: "npm ci --loglevel verbose" }).click();
+			const output = page.getByRole("region", { name: "stdout" }).last();
+			await output.evaluate((box) => box.scrollIntoView({ block: "start" }));
+			const top = () => output.evaluate((box) => box.getBoundingClientRect().top);
+			const before = await top();
+			await page.clock.runFor(21_000);
+			await page.locator("[data-log=cmd_new_2]").waitFor();
+			still("the output, once two arrived", await top(), before);
+		},
+	},
+	{
+		name: "and on a phone",
+		story: "compute--sandbox-logs--phone-arriving",
+		page: phone,
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			const arrived = page.locator("[data-log^=cmd_new]");
+			await page.getByRole("button", { name: "npm test" }).click();
+			await page.getByRole("region", { name: "stdout" }).first().waitFor();
+			const opened = await logTop(page, "cmd_5");
+			await page.clock.runFor(21_000);
+			await arrived.nth(1).waitFor();
+			still("the opened row, once two arrived", await logTop(page, "cmd_5"), opened);
+			await page.getByRole("button", { name: "npm test" }).click();
+			await page.locator("[data-log=cmd_4]").evaluate((row) => row.scrollIntoView({ block: "start" }));
+			const scrolled = await logTop(page, "cmd_4");
+			await page.clock.runFor(20_000);
+			await arrived.nth(3).waitFor();
+			still("the row scrolled to, once two more did", await logTop(page, "cmd_4"), scrolled);
+		},
+	},
+	{
+		name: "and in the console, whose page scrolls in a column",
+		story: "compute--sandbox-logs--arriving-in-column",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			const arrived = page.locator("[data-log^=cmd_new]");
+			await page.getByRole("button", { name: "npm test" }).click();
+			await page.getByRole("region", { name: "stdout" }).first().waitFor();
+			const opened = await logTop(page, "cmd_5");
+			await page.clock.runFor(21_000);
+			await arrived.nth(1).waitFor();
+			still("the opened row, once two arrived", await logTop(page, "cmd_5"), opened);
+			await page.getByRole("button", { name: "npm test" }).click();
+			await page.locator("[data-log=cmd_4]").evaluate((row) => row.scrollIntoView({ block: "start" }));
+			const scrolled = await logTop(page, "cmd_4");
+			await page.clock.runFor(20_000);
+			await arrived.nth(3).waitFor();
+			still("the row scrolled to, once two more did", await logTop(page, "cmd_4"), scrolled);
 		},
 	},
 	{

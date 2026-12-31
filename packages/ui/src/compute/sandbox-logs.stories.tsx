@@ -3,6 +3,7 @@ import type { Story, StoryDefault } from "../workbench/ladle.ts";
 import type {
 	CommandOutputSource,
 	Sandbox,
+	SandboxCommand,
 	SandboxesSource,
 	SandboxSnapshot,
 	SnapshotsSource,
@@ -32,7 +33,8 @@ function Scenario({
 	snapshots,
 	sandbox = API_SERVER,
 }: {
-	open?: readonly string[];
+	/** Those a person has opened; or the one that opens by itself, with none opened yet. */
+	open?: readonly string[] | "newest failure";
 	narrow?: boolean;
 	options?: ComputeFixtureOptions;
 	change?: (source: SandboxesSource) => SandboxesSource;
@@ -51,7 +53,7 @@ function Scenario({
 			sandbox={sandbox}
 			now={FIXTURE_NOW}
 			narrow={narrow}
-			initialOpen={open}
+			{...(open === "newest failure" ? {} : { initialOpen: open })}
 		/>
 	);
 }
@@ -244,6 +246,118 @@ export const EventLate: Story = () => (
 		}}
 	/>
 );
+
+/** How often `Arriving` has a new command, and when its running one ends. */
+const EVERY_MS = 10_000;
+const RUNS_MS = 25_000;
+
+/**
+ * Logs as they are asked for: how many times, of each kind. `busy`: a command starts every ten seconds, and the running
+ * one ends after a while. `quiet`: that one runs on. `idle`: nothing runs. `failsOnce`: one read of what is new fails.
+ */
+function Counted({
+	kind,
+	failsOnce = false,
+	narrow = false,
+}: {
+	kind: "busy" | "quiet" | "idle";
+	failsOnce?: boolean;
+	narrow?: boolean;
+}) {
+	const [asked, setAsked] = useState({ commands: 0, events: 0, snapshots: 0, output: 0 });
+	const [{ change, snapshots }] = useState(() => {
+		const made = createComputeFixtures({});
+		const began = Date.now();
+		let failed = !failsOnce;
+		const count = (what: keyof typeof asked) => setAsked((so) => ({ ...so, [what]: so[what] + 1 }));
+		const started = (): SandboxCommand[] =>
+			Array.from({ length: kind === "busy" ? Math.floor((Date.now() - began) / EVERY_MS) : 0 }, (_, at) => ({
+				id: `cmd_new_${at + 1}`,
+				command: `echo ${at + 1}`,
+				startedAt: FIXTURE_NOW + (at + 1) * EVERY_MS,
+				state: "exited" as const,
+				exitCode: at === 0 ? 1 : 0,
+				durationMs: 40,
+				by: "Claude Code",
+				stdout: `${at + 1}\n`,
+				stderr: "",
+				outputCut: false,
+			})).reverse();
+		const ended = { state: "exited", exitCode: 0, durationMs: 145_000 } as const;
+		const over = () => kind === "idle" || (kind === "busy" && Date.now() - began > RUNS_MS);
+		return {
+			change: (source: SandboxesSource): SandboxesSource => ({
+				...source,
+				history: async (id, newer) => {
+					count("commands");
+					const read = await source.history(id, newer);
+					if (newer !== undefined && !failed && Date.now() - began > 2 * EVERY_MS) {
+						failed = true;
+						throw new TypeError("Failed to fetch");
+					}
+					const items = [...started(), ...read.items].map((item) =>
+						item.id === "cmd_6" && over() ? { ...item, ...ended } : item,
+					);
+					return {
+						...read,
+						items: items.filter(
+							({ id, startedAt }) => newer === undefined || startedAt >= newer.since || newer.also.includes(id),
+						),
+					};
+				},
+				events: (...call) => {
+					count("events");
+					return source.events(...call);
+				},
+				commandOutput: {
+					read: (...call) => {
+						count("output");
+						return source.commandOutput.read(...call);
+					},
+					follow: (...call) => {
+						count("output");
+						return source.commandOutput.follow(...call);
+					},
+				},
+			}),
+			snapshots: (...call: Parameters<SnapshotsSource["history"]>) => {
+				count("snapshots");
+				return made.snapshots.history(...call);
+			},
+		};
+	});
+	return (
+		<>
+			<p className="text-sm text-muted">
+				Asked for: commands {asked.commands}, events {asked.events}, snapshots {asked.snapshots}, output {asked.output}
+			</p>
+			<Scenario open="newest failure" narrow={narrow} change={change} snapshots={snapshots} />
+		</>
+	);
+}
+
+/** Followed from the start: what starts elsewhere arrives, and a running one's row says how it ended. */
+export const Arriving: Story = () => <Counted kind="busy" />;
+
+/** The same in a column that scrolls, as the console's page does. */
+export const ArrivingInColumn: Story = () => (
+	<main className="h-96 overflow-y-auto">
+		<Counted kind="busy" />
+	</main>
+);
+
+/** The same on a phone. */
+export const PhoneArriving: Story = () => <Counted kind="busy" narrow />;
+PhoneArriving.meta = { width: 390 };
+
+/** One read of what is new gets no answer: what had arrived stays. */
+export const ArrivingUnread: Story = () => <Counted kind="busy" failsOnce />;
+
+/** One command running, and none starting. */
+export const Quiet: Story = () => <Counted kind="quiet" />;
+
+/** Nothing running. */
+export const Idle: Story = () => <Counted kind="idle" />;
 
 /** One that printed nothing. */
 export const NoOutput: Story = () => <Scenario open={["cmd_4a"]} />;

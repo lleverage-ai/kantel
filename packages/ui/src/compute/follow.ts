@@ -10,9 +10,9 @@ export const FOLLOW_MS = 5000;
 export const FOLLOWED_MAX = 200;
 
 /**
- * Reads what is new while `on` and the page is on screen: at once, then `FOLLOW_MS` after each read began. `take` has
- * each answer; `again` is called in its place when there was none to have, or the read failed, and turns `on` off while
- * the log is read. `deps`: what is followed.
+ * Reads what is new while `on` and the page is on screen: `FOLLOW_MS` after each read began, the first of them the log's
+ * own as it opened, and at once where that is past. `take` has each answer; `again` is called in its place when there
+ * was none to have, or the read failed, and turns `on` off while the log is read. `deps`: what is followed.
  */
 export function useFollow<T>(
 	on: boolean,
@@ -22,7 +22,7 @@ export function useFollow<T>(
 	const shown = usePageShown();
 	const latest = useRef({ read, take, again });
 	latest.current = { read, take, again };
-	const readAt = useRef(0);
+	const readAt = useRef(Date.now());
 	// `deps` are the caller's, as for useEffect.
 	useEffect(() => {
 		if (!on || !shown) return;
