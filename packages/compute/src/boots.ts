@@ -595,7 +595,7 @@ export function createBoots(options: BootsOptions): Boots {
 			const sending = round < BOOT_RECONCILE_ROUNDS ? await sendLacking(machine, lost) : "spent";
 			const reason = stoppedForLacking(sending, lackingOf(machine, lost));
 			// Only for the egress and signing it has still: one changed since is sent next round.
-			if (reason !== undefined && (await enforceStop(lost.id, reason, false, lost, placement, published, fence))) {
+			if (reason !== undefined && (await enforceStop(lost, { reason, placement, publishing: published, fence }))) {
 				return undefined;
 			}
 			if (sending === "failed" || sending === "refused") {
