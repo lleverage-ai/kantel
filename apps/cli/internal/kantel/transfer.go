@@ -2,10 +2,10 @@ package kantel
 
 // Copying files between this computer and a sandbox for kantel scp and kantel push, over the files API only (no SSH,
 // so it works on isolates as well as microVMs). The API reads and writes at most 1 MiB a call. A larger file comes
-// down in one stream from a signed URL, or in 1 MiB ranged reads, to a new file renamed into place once whole; it goes up read from disk as it goes in raw parts
-// (files/parts) checked by their SHA-256 on the way in, or where those aren't taken, in 768 KiB base64 parts that one
-// command joins, which needs a microVM's shell. A directory is copied file by file, a few at a time, into an isolate;
-// into a microVM it goes as one gzipped tar.
+// down in one stream from a signed URL, or in 1 MiB ranged reads, and is at its path here only once whole. It goes up
+// read from disk as it is sent, in raw parts (files/parts) checked by their SHA-256 on the way in, or where those
+// aren't taken, in 768 KiB base64 parts that one command joins, which needs a shell. A directory is copied file by
+// file, a few at a time, into an isolate; into a microVM it goes as one gzipped tar.
 
 import (
 	"archive/tar"
@@ -262,24 +262,23 @@ func hashFile(f *os.File, size int64) (string, error) {
 }
 
 // putFileBase64Parts writes size bytes from f to p in 768 KiB base64 parts, which one command in the sandbox joins in
-// a file beside p and renames into place. An upload that fails leaves p as it was, and nothing beside it.
+// a file beside p and then writes to p, with the parts gone so there is room for it. An upload that isn't joined whole
+// leaves p as it was, and one that fails leaves nothing beside it.
 func putFileBase64Parts(ctx context.Context, client *api.Client, sandboxID, p string, f *os.File, size int64, mode string) error {
 	// Each upload's files have names of their own, so they never take the place of a file beside the target, nor of
 	// another upload's.
 	name := p + ".kantel-part-" + randomSuffix()
-	parts, err := sendBase64Parts(ctx, client, sandboxID, name, f, size)
-	joined := shellPath(name)
+	names, err := sendBase64Parts(ctx, client, sandboxID, name, f, size)
+	target, whole, parts := shellPath(p), shellPath(name), shellPaths(names)
 	if err == nil {
 		chmod := ""
 		if mode != "" {
-			chmod = " && chmod " + mode + " " + joined
+			chmod = " && chmod " + mode + " " + target
 		}
-		// Through a link it is the file linked to that is replaced, by one with its owner and permissions.
-		_, err = runIn(ctx, client, sandboxID, "t=$(readlink -f "+shellPath(p)+") && if [ -e \"$t\" ]; then [ -f \"$t\" ] && cp -p \"$t\" "+joined+"; fi && cat "+
-			shellPaths(parts)+" > "+joined+chmod+" && mv -f "+joined+" \"$t\" && rm -f "+shellPaths(parts), 120_000)
+		_, err = runIn(ctx, client, sandboxID, "cat "+parts+" > "+whole+" && rm -f "+parts+" && cat "+whole+" > "+target+chmod+" && rm -f "+whole, 120_000)
 	}
-	if err != nil && len(parts) > 0 {
-		_, _ = runIn(context.WithoutCancel(ctx), client, sandboxID, "rm -f "+joined+" "+shellPaths(parts), 30_000)
+	if err != nil && len(names) > 0 {
+		_, _ = runIn(context.WithoutCancel(ctx), client, sandboxID, "rm -f "+whole+" "+parts, 30_000)
 	}
 	return err
 }
@@ -368,8 +367,9 @@ func (r *remoteFile) copyTo(ctx context.Context, dst io.Writer) (int64, error) {
 	var written int64
 	if int64(len(r.head)) < r.size {
 		var whole bool
-		if written, whole = r.copyBySignedURL(ctx, dst); whole {
-			return written, nil
+		var err error
+		if written, whole, err = r.copyBySignedURL(ctx, dst); whole || err != nil {
+			return written, err
 		}
 	}
 	if written < int64(len(r.head)) {
@@ -384,18 +384,19 @@ func (r *remoteFile) copyTo(ctx context.Context, dst io.Writer) (int64, error) {
 
 // copyBySignedURL streams the file from a signed download URL: how much it wrote, and whether that was all of it. Its
 // failure is no error, as ranged reads go on from there and say what is wrong; and an HTTP error would name the URL,
-// which is a secret. For that reason no redirect is followed either (it would send the URL on as its referrer).
+// which is a secret. For that reason no redirect is followed either (it would send the URL on as its referrer). Only
+// dst's own failure is an error.
 //
 // Its declared length is the file's size from then on, as the file may have changed since its first read: a stream cut
 // short is always short of it, and ranged reads refuse a file that has changed again. One that declares none isn't used.
-func (r *remoteFile) copyBySignedURL(ctx context.Context, dst io.Writer) (int64, bool) {
+func (r *remoteFile) copyBySignedURL(ctx context.Context, dst io.Writer) (int64, bool, error) {
 	signed, err := r.client.CreateDownloadURL(ctx, r.sandboxID, api.FileURLBody{Path: r.path})
 	if err != nil {
-		return 0, false
+		return 0, false, nil
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, signed.URL, nil)
 	if err != nil {
-		return 0, false
+		return 0, false, nil
 	}
 	if r.client.UserAgent != "" {
 		req.Header.Set("User-Agent", r.client.UserAgent)
@@ -409,17 +410,31 @@ func (r *remoteFile) copyBySignedURL(ctx context.Context, dst io.Writer) (int64,
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	res, err := client.Do(req)
 	if err != nil {
-		return 0, false
+		return 0, false, nil
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK || res.ContentLength < 0 {
-		return 0, false
+		return 0, false, nil
 	}
-	if res.ContentLength != r.size {
-		r.head, r.size = nil, res.ContentLength
+	// What was read before may be of the file as it was then: nothing of it goes with what the stream brings.
+	r.head, r.size = nil, res.ContentLength
+	out := &localWriter{to: dst}
+	n, err := io.Copy(out, res.Body)
+	return n, err == nil, out.failed
+}
+
+// localWriter is where a copy goes, which remembers its own failure apart from the source's.
+type localWriter struct {
+	to     io.Writer
+	failed error
+}
+
+func (d *localWriter) Write(p []byte) (int, error) {
+	n, err := d.to.Write(p)
+	if err != nil {
+		d.failed = err
 	}
-	n, err := io.Copy(dst, res.Body)
-	return n, err == nil
+	return n, err
 }
 
 // copyByRanges writes the file from an offset on, in 1 MiB ranged reads: written in order, the next few read ahead.
@@ -547,7 +562,7 @@ func interruptible(run func(c *cli.Context) error) func(c *cli.Context) error {
 }
 
 // downloadToFile copies the file at p in the sandbox to where targetFor says, given its absolute path: that path, the
-// local one and its size. The local file is replaced only once all of it has arrived, keeping its permissions.
+// local one and its size. The local file is written only once all of it has arrived, and stays whose it was.
 func downloadToFile(ctx context.Context, client *api.Client, sandboxID, p string, targetFor func(remote string) (string, error)) (string, string, int64, error) {
 	r, err := openRemote(ctx, client, sandboxID, p)
 	if err != nil {
@@ -578,51 +593,60 @@ func linkedTo(target string) string {
 	return target
 }
 
-// save writes the file to a new one beside target and renames it into place, so a transfer that is cut leaves target
-// as it was. Through a link it is the file linked to that is replaced; a device or a pipe is written to.
+// save writes the file to a new one beside target first, so a transfer that is cut leaves target as it was. That one
+// then becomes target or, where target is there already, is copied over it, which keeps whose it is and who may read it.
+// Through a link it is the file linked to that is written; a device or a pipe is written to as the file arrives.
 func (r *remoteFile) save(ctx context.Context, target string) (int64, error) {
 	target = linkedTo(target)
-	mode := fs.FileMode(0o666)
-	// Opened as writing over it would, so one that may not be written to is refused.
+	// Opened as writing over it is, so one that may not be written to is refused before anything is read.
 	existing, err := os.OpenFile(target, os.O_WRONLY, 0)
-	replaces := err == nil
-	if replaces {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return 0, err
+	}
+	created := fs.FileMode(0o666)
+	if err == nil {
+		defer existing.Close()
 		info, err := existing.Stat()
-		if err == nil && !info.Mode().IsRegular() {
-			n, err := r.copyTo(ctx, existing)
-			return n, errors.Join(err, existing.Close())
-		}
-		_ = existing.Close()
 		if err != nil {
 			return 0, err
 		}
-		mode = info.Mode().Perm()
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return 0, err
-	}
-	// Until it has the permissions of the file it replaces, only its owner reads it. A new one's are the umask's.
-	created := mode
-	if replaces {
+		if !info.Mode().IsRegular() {
+			n, err := r.copyTo(ctx, existing)
+			return n, errors.Join(err, existing.Close())
+		}
+		// Only its owner reads what has arrived until it is where target's own permissions hold.
 		created = 0o600
+	} else {
+		existing = nil
 	}
 	dir, name := filepath.Split(target)
-	f, err := os.OpenFile(dir+"."+name+".kantel-"+randomSuffix(), os.O_WRONLY|os.O_CREATE|os.O_EXCL, created)
+	f, err := os.OpenFile(dir+"."+name+".kantel-"+randomSuffix(), os.O_RDWR|os.O_CREATE|os.O_EXCL, created)
 	if err != nil {
 		return 0, err
 	}
 	n, err := r.copyTo(ctx, f)
-	if err == nil && replaces {
-		err = f.Chmod(mode)
+	if err = errors.Join(err, ctx.Err()); err == nil && existing != nil {
+		err = copyOver(existing, f, n)
 	}
-	err = errors.Join(err, f.Close(), ctx.Err())
-	if err == nil {
+	err = errors.Join(err, f.Close())
+	if err == nil && existing == nil {
 		err = os.Rename(f.Name(), target)
 	}
-	if err != nil {
+	if err != nil || existing != nil {
 		_ = os.Remove(f.Name())
-		return 0, err
 	}
-	return n, nil
+	return n, err
+}
+
+// copyOver makes to's contents from's, size bytes long.
+func copyOver(to, from *os.File, size int64) error {
+	if _, err := from.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	if _, err := io.Copy(to, from); err != nil {
+		return err
+	}
+	return errors.Join(to.Truncate(size), to.Close())
 }
 
 // executableMode is a local file's mode for the API when it is executable, such as 0755; else "".

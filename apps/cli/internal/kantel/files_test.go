@@ -614,8 +614,7 @@ func TestScpSendsAFileOverOneMiBInParts(t *testing.T) {
 		}
 	}
 	whole := strings.TrimSuffix(p0, "-0")
-	eq(t, "join", joining, "t=$(readlink -f /srv/big.bin) && if [ -e \"$t\" ]; then [ -f \"$t\" ] && cp -p \"$t\" "+whole+"; fi && cat "+
-		p0+" "+p1+" > "+whole+" && mv -f "+whole+" \"$t\" && rm -f "+p0+" "+p1)
+	eq(t, "join", joining, "cat "+p0+" "+p1+" > "+whole+" && rm -f "+p0+" "+p1+" && cat "+whole+" > /srv/big.bin && rm -f "+whole)
 	contains(t, "stdout", r.Stdout, "Copied big.bin (1.0 MiB) to /srv/big.bin.")
 }
 
@@ -684,7 +683,7 @@ func TestScpTakesItsPartsAwayWhenStoppedOrNotJoined(t *testing.T) {
 					mu.Lock()
 					defer mu.Unlock()
 					ran = append(ran, line)
-					if strings.Contains(line, " && cat ") {
+					if strings.HasPrefix(line, "cat ") {
 						return test.joined()
 					}
 					return command(nil)
@@ -745,7 +744,7 @@ func TestScpSendsALargeFileInRawParts(t *testing.T) {
 		},
 		"PUT /v1/sandboxes/sbx_test1/files": func(call) any { return map[string]any{"path": "x", "size": 1} },
 		commands: func(c call) any {
-			joined = strings.Contains(c.Body["command"].(string), " && cat ")
+			joined = strings.HasPrefix(c.Body["command"].(string), "cat ")
 			return command(nil)
 		},
 	}})
@@ -764,7 +763,7 @@ func TestScpSendsALargeFileInRawParts(t *testing.T) {
 		},
 		"PUT /v1/sandboxes/sbx_test1/files": func(call) any { return map[string]any{"path": "x", "size": 1} },
 		commands: func(c call) any {
-			joined = strings.Contains(c.Body["command"].(string), " && cat ")
+			joined = strings.HasPrefix(c.Body["command"].(string), "cat ")
 			return command(nil)
 		},
 	}})
@@ -1288,12 +1287,14 @@ func TestDownloadPreservesExistingPermissionsWithoutBroadTempFile(t *testing.T) 
 	for _, wantMode := range []os.FileMode{0o600, 0o640, 0o755} {
 		name := fmt.Sprintf("file-%04o", wantMode)
 		target := filepath.Join(dir, name)
-		if err := os.WriteFile(target, []byte("old"), wantMode); err != nil {
+		// Longer than what takes its place, so nothing of it may be left after.
+		if err := os.WriteFile(target, bytes.Repeat([]byte("old"), len(big)), wantMode); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Chmod(target, wantMode); err != nil {
 			t.Fatal(err)
 		}
+		before, _ := os.Stat(target)
 		var tempPermSeen os.FileMode
 		r := run(t, []string{"files", "get", "sbx_test1", "/srv/big.bin", name}, opts{configDir: dir, routes: routes{
 			"GET /v1/sandboxes/sbx_test1/files": func(c call) any {
@@ -1324,7 +1325,32 @@ func TestDownloadPreservesExistingPermissionsWithoutBroadTempFile(t *testing.T) 
 			t.Fatal(err)
 		}
 		eq(t, fmt.Sprintf("committed mode %04o", wantMode), info.Mode().Perm(), wantMode)
+		// The same file, so its group and access list are as they were too.
+		eq(t, "the same file", os.SameFile(before, info), true)
+		got, _ := os.ReadFile(target)
+		eq(t, "the new contents", bytes.Equal(got, big), true)
 	}
+}
+
+func TestDownloadThatCantBeWrittenHereStopsAndSaysWhy(t *testing.T) {
+	if _, err := os.Stat("/dev/full"); err != nil {
+		t.Skip("no /dev/full here")
+	}
+	big := bigPattern(3 * 1024 * 1024)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(big)))
+		_, _ = w.Write(big)
+	}))
+	defer server.Close()
+	r := run(t, []string{"files", "get", "sbx_test1", "/srv/big.bin", "/dev/full"}, opts{configDir: t.TempDir(), routes: routes{
+		"GET /v1/sandboxes/sbx_test1/files": ranged("/srv/big.bin", big),
+		"POST /v1/sandboxes/sbx_test1/files/download-url": func(call) any {
+			return map[string]any{"url": server.URL, "method": "GET", "path": "/srv/big.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
+		},
+	}})
+	eq(t, "exit", r.Code, 1)
+	contains(t, "stderr", r.Stderr, "no space left on device")
+	eq(t, "calls", len(r.Calls), 2)
 }
 
 func TestFilesGetStopsWhenAFileChangesSize(t *testing.T) {
