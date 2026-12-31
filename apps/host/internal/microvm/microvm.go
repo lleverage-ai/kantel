@@ -91,6 +91,8 @@ type Manager struct {
 	// autoMu is held while automatic snapshots are removed (pruneAuto, a sandbox's delete) and while one is kept as a
 	// saved snapshot (KeepSnapshot), so a keep never links a snapshot half removed. Taken after bases, never before.
 	autoMu sync.Mutex
+	// captures are the live snapshots forks asked for together are made from (Fork).
+	captures captures
 	// pinning serialises PinBases; pinned is its first success (base.go).
 	pinning sync.Mutex
 	pinned  atomic.Bool

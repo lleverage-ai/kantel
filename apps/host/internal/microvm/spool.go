@@ -33,7 +33,10 @@ type spool struct {
 	// charged is what each spool file counts for in used, given back when it goes: its reservation, not its length
 	// (a shared template's sandbox's memory file spans its whole hotplug region, mostly holes).
 	charged map[string]int64
-	queue   chan string
+	// held is how many hold a live fork's memory file: its snapshot while forks are made from it, and each fork that maps
+	// it. It is cancelled as the last lets go.
+	held  map[string]int
+	queue chan string
 
 	beforeRename func(target string) // tests: called after the copy, before the lock is taken to rename
 }
@@ -46,7 +49,7 @@ func newSpool(dir string, maxBytes int64, log *slog.Logger) *spool {
 		log.Warn("no memory spool", "dir", dir, "error", err)
 		return nil
 	}
-	sp := &spool{dir: dir, max: maxBytes, log: log, targets: map[string][]string{}, charged: map[string]int64{}, queue: make(chan string, 1024)}
+	sp := &spool{dir: dir, max: maxBytes, log: log, targets: map[string][]string{}, charged: map[string]int64{}, held: map[string]int{}, queue: make(chan string, 1024)}
 	go sp.worker()
 	return sp
 }
@@ -81,6 +84,27 @@ func (sp *spool) cancel(path string) {
 	sp.release(path)
 	sp.mu.Unlock()
 	_ = os.Remove(path)
+}
+
+// hold keeps a file that isn't going to the disk until as many have let go of it.
+func (sp *spool) hold(path string) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	sp.held[path]++
+}
+
+// letGo ends one hold of path; the last cancels it.
+func (sp *spool) letGo(path string) {
+	sp.mu.Lock()
+	sp.held[path]--
+	last := sp.held[path] <= 0
+	if last {
+		delete(sp.held, path)
+	}
+	sp.mu.Unlock()
+	if last {
+		sp.cancel(path)
+	}
 }
 
 // release gives back what path was charged, once. Called with mu held.
@@ -237,7 +261,7 @@ func (sp *spool) adopt(paths []string) {
 }
 
 // adoptMapped counts again, after the daemon restarts, a spooled file a running fork still maps (Manager.keepMapped):
-// what it takes in RAM, until it is cancelled when the fork's machine exits. It is never queued for the disk. False when
+// what it takes in RAM, until the last of its forks' machines has exited (hold). It is never queued for the disk. False when
 // path isn't a file of this spool.
 func (sp *spool) adoptMapped(path string) bool {
 	if sp == nil || !strings.HasPrefix(path, sp.dir+"/") {
