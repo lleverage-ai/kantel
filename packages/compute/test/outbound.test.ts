@@ -13,6 +13,8 @@ import {
 } from "../src/outbound.ts";
 import { createMemoryStore, type StoredWebhook } from "../src/store.ts";
 import { createWebhookDispatcher, DISABLE_AFTER_FAILURES, newWebhookSecret, RETRY_DELAYS_MS } from "../src/webhooks.ts";
+// The addresses both this and the host's egress proxy (apps/host/internal/egress/destinations_test.go) are held to.
+import addresses from "./addresses.json" with { type: "json" };
 
 const REQUEST = { headers: {}, body: "{}", timeoutMs: 1_000 };
 
@@ -40,27 +42,20 @@ describe("a public address", () => {
 		return address !== undefined && isPublicAddress(address);
 	};
 
-	it.each([
-		["unspecified", ["0.0.0.0", "::"]],
-		["loopback", ["127.0.0.1", "127.255.255.254", "::1"]],
-		["private", ["10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.1", "fc00::1", "fdff::1"]],
-		["link-local", ["169.254.1.1", "fe80::1", "febf::1"]],
-		["shared (carrier-grade NAT)", ["100.64.0.1", "100.127.255.255"]],
-		["multicast and broadcast", ["224.0.0.1", "239.255.255.255", "255.255.255.255", "ff02::1"]],
-		["cloud metadata", ["169.254.169.254", "100.100.100.200", "168.63.129.16", "192.0.0.192", "fd00:ec2::254"]],
-		["documentation and benchmarking", ["192.0.2.1", "198.18.0.1", "198.51.100.1", "203.0.113.1", "2001:db8::1"]],
-		["IPv4 mapped into IPv6", ["::ffff:127.0.0.1", "::ffff:7f00:1", "0:0:0:0:0:ffff:0a00:0001", "::FFFF:10.0.0.1"]],
-		["IPv4 embedded in IPv6", ["::127.0.0.1", "64:ff9b::10.0.0.1", "64:ff9b:1::1", "2002:7f00:1::1", "2001::1"]],
-		["an ISATAP address", ["2606:4700::5efe:10.0.0.1", "2606:4700::200:5efe:a00:1"]],
-		["not an address it reads", ["fe80::1%eth0", "1.2.3", "256.1.1.1", "example.com", ""]],
-	])("is not one that is %s", (_kind, addresses) => {
-		expect(addresses.filter(isPublic)).toEqual([]);
+	it("is judged as the host's egress proxy judges it", () => {
+		expect(addresses.public.filter((address) => !isPublic(address))).toEqual([]);
+		expect([...addresses.refused, ...addresses.metadata].filter(isPublic)).toEqual([]);
 	});
 
-	it("is any other, mapped or translated ones included", () => {
-		const addresses = ["1.1.1.1", "100.63.255.255", "100.128.0.1", "172.32.0.1", "192.169.0.1", "223.255.255.255"];
-		addresses.push("2606:4700:4700::1111", "2a00:1450::1", "::ffff:1.1.1.1", "64:ff9b::1.1.1.1");
-		expect(addresses.filter((address) => !isPublic(address))).toEqual([]);
+	it.each([
+		[
+			"the ends of a range",
+			["127.255.255.254", "172.31.255.255", "100.127.255.255", "239.255.255.255", "fdff::1", "febf::1"],
+		],
+		["another spelling", ["::ffff:7f00:1", "0:0:0:0:0:ffff:0a00:0001", "::FFFF:10.0.0.1", "2606:4700::5efe:10.0.0.1"]],
+		["not an address it reads", ["fe80::1%eth0", "1.2.3", "256.1.1.1", "example.com", ""]],
+	])("is not one that is %s", (_kind, others) => {
+		expect(others.filter(isPublic)).toEqual([]);
 	});
 });
 

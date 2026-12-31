@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -30,20 +31,44 @@ type Destinations struct {
 	Local func() []netip.Prefix
 }
 
-// Special-purpose ranges netip has no predicate for (RFC 6890 and its updates), all refused.
+// reserved are the ranges that aren't public unicast (RFC 6890 and its updates): in IPv6, those within global6.
 var reserved = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
 	netip.MustParsePrefix("100.64.0.0/10"), // shared address space (carrier-grade NAT, Tailscale)
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("172.16.0.0/12"),
 	netip.MustParsePrefix("192.0.0.0/24"),
 	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"), // 6to4 relays
+	netip.MustParsePrefix("192.168.0.0/16"),
 	netip.MustParsePrefix("198.18.0.0/15"),
 	netip.MustParsePrefix("198.51.100.0/24"),
 	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("224.0.0.0/4"),
 	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("64:ff9b:1::/48"),
-	netip.MustParsePrefix("100::/64"),
-	netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001::/23"), // protocol assignments, Teredo among them
 	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"), // 6to4, which carries an IPv4 address of anyone's choosing
+	netip.MustParsePrefix("3fff::/20"),
+}
+
+// global6 is the one IPv6 range public unicast addresses are in; everything outside it is refused.
+var global6 = netip.MustParsePrefix("2000::/3")
+
+// public says whether ip is a public unicast address. It is the gateway's rule too (isPublicAddress in
+// packages/compute/src/outbound.ts): packages/compute/test/addresses.json holds both to the same cases.
+func public(ip netip.Addr) bool {
+	if ip.Is6() {
+		b := ip.As16()
+		// An ISATAP address carries an IPv4 one in its last bytes, under any prefix.
+		isatap := b[8]&0xfd == 0 && b[9] == 0 && b[10] == 0x5e && b[11] == 0xfe
+		if isatap || !global6.Contains(ip) {
+			return false
+		}
+	}
+	return ip.IsValid() && !slices.ContainsFunc(reserved, func(p netip.Prefix) bool { return p.Contains(ip) })
 }
 
 // metadata is where clouds serve a machine its own credentials and settings, refused whatever Allow says. It is the
@@ -146,18 +171,8 @@ func (d Destinations) Check(ip netip.Addr) error {
 			return nil
 		}
 	}
-	switch {
-	case !ip.IsValid(), ip.IsUnspecified(), ip.IsLoopback(), ip.IsPrivate(), ip.IsLinkLocalUnicast(),
-		ip.IsLinkLocalMulticast(), ip.IsInterfaceLocalMulticast(), ip.IsMulticast():
+	if !public(ip) {
 		return fmt.Errorf("%s: %w", ip, ErrDestination)
-	}
-	if ip.Is4() && ip == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
-		return fmt.Errorf("%s: %w", ip, ErrDestination)
-	}
-	for _, p := range reserved {
-		if p.Contains(ip) {
-			return fmt.Errorf("%s: %w", ip, ErrDestination)
-		}
 	}
 	local := d.Local
 	if local == nil {

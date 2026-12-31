@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -46,6 +47,35 @@ func TestDestinationsRefuseAllButThePublicInternet(t *testing.T) {
 	}
 	if err := d.Check(netip.MustParseAddr("10.231.0.6")); !errors.Is(err, ErrDestination) {
 		t.Error("the sandbox subnet got through an Allow that covers it")
+	}
+}
+
+// The proxy and the gateway judge an address alike: both are held to the same cases.
+func TestDestinationsAreJudgedAsByTheGateway(t *testing.T) {
+	raw, err := os.ReadFile("../../../../packages/compute/test/addresses.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases struct{ Public, Refused, Metadata []string }
+	if err := json.Unmarshal(raw, &cases); err != nil || len(cases.Public) == 0 || len(cases.Refused) == 0 || len(cases.Metadata) == 0 {
+		t.Fatalf("%+v, %v", cases, err)
+	}
+	none := func() []netip.Prefix { return nil }
+	wide := Destinations{Allow: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}, Local: none}
+	for _, c := range []struct {
+		addresses      []string
+		public, opened bool
+	}{{cases.Public, true, true}, {cases.Refused, false, true}, {cases.Metadata, false, false}} {
+		for _, raw := range c.addresses {
+			ip := netip.MustParseAddr(raw)
+			if err := (Destinations{Local: none}).Check(ip); (err == nil) != c.public {
+				t.Errorf("%s: %v, want public %v", raw, err, c.public)
+			}
+			// An operator can open any range but a cloud's metadata.
+			if err := wide.Check(ip); (err == nil) != c.opened {
+				t.Errorf("%s, with every range allowed: %v, want allowed %v", raw, err, c.opened)
+			}
+		}
 	}
 }
 
