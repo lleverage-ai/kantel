@@ -406,7 +406,9 @@ describe("following a command", () => {
 			const key = await client.createApiKey({ name: "ci", scopes: ["exec", "sandboxes:read"] });
 			const held = follow({ stdoutOffset: 0 }, clientFor(key.secret));
 			// Held once its host has been looked at for it: signing in takes real time, whatever the fake clock says.
+			const askedAt = Date.now();
 			while (host.looks.status === 0) await vi.advanceTimersByTimeAsync(10);
+			const heldAfter = Date.now() - askedAt;
 			const [stored] = await store.apiKeys.list({});
 			await store.apiKeys.update(stored?.id as string, (current) => ({ ...current, revokedAt: Date.now() }));
 			host.write(id, "late\n");
@@ -414,8 +416,8 @@ describe("following a command", () => {
 			await vi.advanceTimersByTimeAsync(2_000);
 			const { error, ms } = await held;
 			expect(error).toMatchObject({ status: 401 });
-			// Not for the check made now and then.
-			expect(ms).toBeLessThan(5_000);
+			// Not for the check made now and then, which is due 5 s after it was held.
+			expect(ms - heldAfter).toBeLessThan(5_000);
 		},
 	);
 
