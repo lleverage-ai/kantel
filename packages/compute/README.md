@@ -18,7 +18,8 @@ gateway always serves it, and its console runs on it.
 - `createMemoryStore()` (`src/store.ts`): the records, in memory, behind `ComputeStore`.
   `createSqlComputeStore(driver)` (`./sql`, over `@kantel/sql`; run `migrateComputeStore(driver)` first) keeps them
   in one SQL table instead, Postgres or SQLite, so a gateway keeps them across restarts and its replicas share them.
-  It isn't exported from `.`, so the stub's bundle stays free of it.
+  It isn't exported from `.`, so the stub's bundle stays free of it. Each kind of record's part of both is in
+  `src/store/`: `webhooks.ts` has what one holds and its memory store, and `webhooks-sql.ts` its SQL.
 - Keys: `ksk_…`; only the SHA-256 of the secret is stored. A person's bearer goes to `authenticatePerson` (the
   gateway's sign-in); a person acts in their personal account unless `account` names an organisation they're in.
 - Webhooks (`src/webhooks.ts`) are signed as [Standard Webhooks](https://www.standardwebhooks.com/)

@@ -1,0 +1,153 @@
+/** Events in SQL (`events.ts`), written with what they say in one statement or batch (`sqlSaying`). */
+import { type SqlDriver, sqlNumber } from "@kantel/sql";
+import {
+	type EventsStore,
+	type EventWrites,
+	eventOutboxOf,
+	type StoredEvent,
+	type StoredEventOutbox,
+} from "./events.ts";
+import { type Bound, outboxDueSql, parse, sqlCollection } from "./sql.ts";
+import { type StoredWebhook, webhookWants } from "./webhooks.ts";
+
+/** The kinds of an event and of its outbox record. */
+const EVENTS = "events";
+const EVENT_OUTBOX = "eventOutbox";
+
+/** What came of a write that says events (`sqlSaying`): whether it landed, and the webhooks each event is for. */
+export interface Landed {
+	readonly landed: boolean;
+	/** As `EventWrites.put` answers them, one for each event. */
+	readonly wanted: readonly (readonly StoredWebhook[] | undefined)[];
+}
+
+/**
+ * Events in SQL, written with what they say: their rows and their outbox records' land with it, or none of it does. An
+ * outbox record is written only where an enabled webhook of the event's account is subscribed to its type
+ * (`webhookWants`), sought via `compute_api_records_webhooks_by_account` so accounts with no enabled webhooks never scan
+ * other accounts' webhooks. Stored again (`emit`'s `eventId`), an event stays as it first was, so its time and its place
+ * in the list agree. The events of one write are all of one account.
+ */
+export function sqlSaying(driver: SqlDriver) {
+	/**
+	 * Postgres: one statement, atomic by itself, where a batch is `BEGIN`, each statement and `COMMIT`, a request each
+	 * (`postgresPoolDriver`). `write` answers a row when it lands.
+	 */
+	const inOne = ({ sql, params }: Bound, events: readonly StoredEvent[]): Bound => ({
+		sql: `WITH landed AS (${sql}),
+			said (id, data, outbox, type) AS (
+				VALUES ${events.map(() => "(CAST(? AS text), CAST(? AS text), CAST(? AS text), CAST(? AS text))").join(", ")}
+			),
+			event AS (
+				INSERT INTO compute_api_records (kind, id, seq, version, data)
+				SELECT '${EVENTS}', id, nextval('compute_api_records_seq'), 1, data FROM said
+				WHERE EXISTS (SELECT 1 FROM landed)
+				ON CONFLICT (kind, id) DO NOTHING
+			),
+			webhooks AS (
+				SELECT data, compute_api_jsonb(data) -> 'events' AS types FROM compute_api_records
+				WHERE kind = 'webhooks'
+					AND (compute_api_jsonb(data) ->> 'accountId') = ?
+					AND (compute_api_jsonb(data) ->> 'enabled') = 'true'
+			),
+			outbox AS (
+				INSERT INTO compute_api_records (kind, id, seq, version, data)
+				SELECT '${EVENT_OUTBOX}', id, nextval('compute_api_records_seq'), 1, outbox FROM said
+				WHERE EXISTS (SELECT 1 FROM landed)
+					AND EXISTS (SELECT 1 FROM webhooks WHERE types @> jsonb_build_array(said.type))
+				ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1
+			)
+			SELECT (SELECT COUNT(*) FROM landed) AS landed, webhooks.data FROM (SELECT 1) AS one LEFT JOIN webhooks ON TRUE`,
+		params: [
+			...params,
+			...events.flatMap((event) => [event.id, JSON.stringify(event), JSON.stringify(eventOutboxOf(event)), event.type]),
+			events[0]?.accountId ?? "",
+		],
+	});
+	/** SQLite: each event's two statements, for a batch, made only while `when` holds. The second answers a row if one wants it. */
+	const inBatch = (when: Bound, event: StoredEvent): Bound[] => [
+		{
+			sql: `INSERT INTO compute_api_records (kind, id, seq, version, data)
+				SELECT '${EVENTS}', ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = '${EVENTS}'), 1, ?
+				WHERE ${when.sql}
+				ON CONFLICT (kind, id) DO NOTHING`,
+			params: [event.id, JSON.stringify(event), ...when.params],
+		},
+		{
+			sql: `INSERT INTO compute_api_records (kind, id, seq, version, data)
+				SELECT '${EVENT_OUTBOX}', ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = '${EVENT_OUTBOX}'), 1, ?
+				WHERE ${when.sql} AND EXISTS (
+					SELECT 1 FROM compute_api_records
+					WHERE kind = 'webhooks'
+						AND json_extract(data, '$.accountId') = ?
+						AND json_extract(data, '$.enabled') = 1
+						AND EXISTS (SELECT 1 FROM json_each(data, '$.events') WHERE value = ?)
+				)
+				ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1
+				RETURNING id`,
+			params: [event.id, JSON.stringify(eventOutboxOf(event)), ...when.params, event.accountId, event.type],
+		},
+	];
+	return {
+		/** Postgres: runs `write` with `events`, in one statement. */
+		async together(write: Bound, events: readonly StoredEvent[]): Promise<Landed> {
+			const { sql, params } = inOne(write, events);
+			const rows = await driver.query(sql, params);
+			const webhooks = rows.flatMap((row) =>
+				typeof row.data === "string" ? [parse<StoredWebhook>({ data: row.data })] : [],
+			);
+			return {
+				landed: sqlNumber(rows[0]?.landed) > 0,
+				wanted: events.map((event) => webhooks.filter((webhook) => webhookWants(webhook, event))),
+			};
+		},
+		/**
+		 * SQLite: runs a batch of `events`, made only while `when` holds, and `write`, if any, which answers a row when it
+		 * lands. SQLite has one writer at a time, so what `when` finds is what `write` does.
+		 */
+		async batch(when: Bound, events: readonly StoredEvent[], write?: Bound): Promise<Landed> {
+			// Every SQLite driver answers its batches' rows.
+			if (driver.batchQuery === undefined) throw new Error("The compute store needs a SQLite driver with batchQuery");
+			const answers = await driver.batchQuery([
+				...events.flatMap((event) => inBatch(when, event)),
+				...(write === undefined ? [] : [write]),
+			]);
+			return {
+				landed: write === undefined || (answers.at(-1)?.length ?? 0) > 0,
+				// No outbox record written means no enabled webhook wanted the event: nothing to look up.
+				wanted: events.map((_, at) => ((answers[at * 2 + 1]?.length ?? 0) > 0 ? undefined : [])),
+			};
+		},
+	};
+}
+
+/** `EventWrites` in SQL: an event that no change of a sandbox's record says. */
+function sqlEventWrites(driver: SqlDriver): EventWrites {
+	const saying = sqlSaying(driver);
+	const always: Bound = { sql: "1 = 1", params: [] };
+	return {
+		async put(event) {
+			const { wanted } =
+				driver.dialect === "postgres"
+					? await saying.together({ sql: "SELECT 1", params: [] }, [event])
+					: await saying.batch(always, [event]);
+			return wanted[0];
+		},
+	};
+}
+
+/** `EventsStore` in SQL. */
+export function sqlEvents(driver: SqlDriver): EventsStore {
+	const outboxDueAt = outboxDueSql(driver.dialect === "postgres");
+	const listDueOutboxSql = `SELECT data FROM compute_api_records
+			WHERE kind = 'eventOutbox' AND ${outboxDueAt} <= ?
+			ORDER BY ${outboxDueAt} ASC, seq ASC
+			LIMIT ?`;
+	return {
+		events: sqlCollection(driver, EVENTS),
+		eventOutbox: sqlCollection(driver, EVENT_OUTBOX),
+		eventWrites: sqlEventWrites(driver),
+		listDueOutbox: async (at, limit) =>
+			(await driver.query(listDueOutboxSql, [at, Math.max(1, limit)])).map((row) => parse<StoredEventOutbox>(row)),
+	};
+}
