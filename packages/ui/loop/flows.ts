@@ -3,6 +3,7 @@
 // are only true in a browser. Each flow has a page of its own and throws, saying what was wrong. Keep them to what
 // only a browser can tell; a function's answers belong in a unit test.
 
+import { stat } from "node:fs/promises";
 import type { Browser, BrowserContextOptions, Page } from "playwright-core";
 
 type Flow = {
@@ -1153,6 +1154,37 @@ const FLOWS: readonly Flow[] = [
 			is("the open file's row after the last part", await top("00990-reading.json"), second);
 			is("its state", await row("00990-reading.json").getAttribute("data-row"), "selected");
 			is("the rows", await page.locator("tbody tr").count(), 1_200);
+		},
+	},
+	{
+		name: "a part of a file that can't be read says why, and Try again reads it",
+		story: "compute--snapshots-page--file-more-failed",
+		run: async (page) => {
+			await page.getByRole("button", { name: "Load more" }).click();
+			await page.getByRole("alert").getByText("The gateway didn't answer.").waitFor();
+			await page.getByText("First 256 KB of").waitFor({ state: "detached" });
+			await page.getByRole("button", { name: "Try again" }).click();
+			await page.getByText("First 512 KB of 2.4 MB").waitFor();
+			is("failures left", await page.getByRole("alert").count(), 0);
+		},
+	},
+	{
+		name: "Download saves the whole of a file read in parts",
+		story: "compute--snapshots-page--file-large",
+		run: async (page) => {
+			const saved = page.waitForEvent("download");
+			await page.getByRole("button", { name: "Download syslog" }).click();
+			const file = await saved;
+			is("its size", (await stat(await file.path())).size, 2_481_662);
+		},
+	},
+	{
+		name: "Download follows the deployment's link to a file, however big it is",
+		story: "compute--sandbox-page--file-linked",
+		run: async (page) => {
+			const saved = page.waitForEvent("download");
+			await page.getByRole("button", { name: "Download backup.tar.gz" }).click();
+			is("what it follows", (await saved).url(), "data:text/plain,var/backup.tar.gz");
 		},
 	},
 	{

@@ -1,7 +1,13 @@
 // A sandbox's snapshots, the saved ones, and the files in one.
 
 import type { Snapshot } from "@kantel/api/sdk";
-import { FilesRefusedError, FileTooLargeError, heldElsewhere, type SnapshotsSource } from "@kantel/ui";
+import {
+	FilesRefusedError,
+	FileTooLargeError,
+	heldElsewhere,
+	SNAPSHOT_FILE_MAX_BYTES,
+	type SnapshotsSource,
+} from "@kantel/ui";
 import { absolute, contentBytes, folderPages, refusedPath } from "./files.ts";
 import { baseFieldOf } from "./images.ts";
 import { actorName, after, allPages, type Context, historyPage, isCode } from "./shared.ts";
@@ -129,21 +135,22 @@ export function snapshotsSource({ api }: Context): SnapshotsSource {
 		removeSaved: (id) => api.deleteSnapshot(id),
 		removeSnapshot: (id) => api.deleteSnapshot(id),
 		list: (snapshotId, path) => folderPages(path, (query) => api.listSnapshotFiles(snapshotId, query)),
-		// A snapshot's file comes whole, up to the API's 1 MiB, however little the preview asks for; a larger one is
-		// `invalid`, and shows with its name and size only. Nothing is kept: a second look reads it again.
+		// A snapshot's file comes whole, up to the API's 1 MiB, however little the preview asks for. Nothing is kept: a
+		// second look reads it again.
+		maxFileBytes: SNAPSHOT_FILE_MAX_BYTES,
 		read: async (snapshotId, path) => {
 			try {
 				const file = await api.readSnapshotFile(snapshotId, { path: absolute(path), encoding: "base64" });
 				return { bytes: contentBytes(file), size: file.size };
 			} catch (error) {
-				if (isCode(error, "invalid")) throw new FileTooLargeError();
-				// One that isn't there (any more) is a refusal, not worth trying again.
+				// The gateway's words for one over its 1 MiB, and a host's for one over its own 16.
+				if (isCode(error, "invalid") && /larger than|read it from a running sandbox/.test((error as Error).message))
+					throw new FileTooLargeError();
+				// One that isn't there (any more), or is a link to a folder, is a refusal, not worth trying again.
 				if (refusedPath(error)) throw new FilesRefusedError(error.message);
 				throw error;
 			}
 		},
-		// The API has no download route, and a link can't carry the bearer a read needs: no Download.
-		downloadUrl: () => undefined,
 		// Where a link to a snapshot's files doesn't say, the API does: an isolate's start at /workspace.
 		kindOf: async (snapshotId) => (await api.getSnapshot(snapshotId)).sandboxType,
 		// Only a saved snapshot's details list them; a gateway from before them doesn't.

@@ -325,6 +325,8 @@ export interface SandboxesSource {
 	files?: {
 		list(id: string, path: string): Promise<HistoryPage<SandboxEntry>>;
 		read(id: string, path: string, range: FileRange): Promise<FilePart>;
+		/** A link the browser downloads a file from as it is, of any size. Absent where the deployment has none. */
+		downloadLink?(id: string, path: string): Promise<string>;
 	};
 }
 
