@@ -212,5 +212,37 @@ describe("what a store removes past its time", () => {
 		);
 		expect(plans.filter((plan) => /SCAN (?!CONSTANT ROW)/.test(plan))).toEqual([]);
 		expect(plans[0]).toContain("USING COVERING INDEX compute_api_records_commands_by_sandbox_");
+		// Prune commands batch uses the sandbox+startedAt index order directly without sorting remaining commands.
+		const cmdPlan = plans.find(
+			(_, index) => seen[index]?.sql.includes("octet_length") && seen[index]?.sql.includes("sandboxId"),
+		);
+		expect(cmdPlan).toContain("USING INDEX compute_api_records_commands_by_sandbox_started");
+		expect(cmdPlan).not.toContain("TEMP B-TREE FOR ORDER BY");
+	});
+
+	it("prunes deleted sandbox commands in index order on Postgres without sorting", {
+		timeout: pgliteDatabase.testTimeoutMs,
+	}, async () => {
+		const { expiry, put, seen, driver } = await open(pgliteDatabase);
+		await put("sandboxes", [{ id: "sbx_a", state: "deleted", createdAt: 1, runs: [] }]);
+		await put(
+			"commands",
+			Array.from({ length: 100 }, (_, i) => ({
+				id: `cmd_${String(i).padStart(3, "0")}`,
+				sandboxId: "sbx_a",
+				startedAt: 1000 + i,
+			})),
+		);
+		await driver.query("ANALYZE compute_api_records");
+		seen.length = 0;
+		const batch = await expiry.pruneCommandsOfDeleted("", 100);
+		expect(batch.removed).toBe(25);
+		const cmdQuery = seen.find((q) => q.sql.includes("octet_length") && q.sql.includes("sandboxId"));
+		expect(cmdQuery).toBeDefined();
+		const plan = (await driver.query(`EXPLAIN (ANALYZE, FORMAT TEXT) ${cmdQuery?.sql}`, cmdQuery?.params))
+			.map((row) => String(row["QUERY PLAN"] ?? Object.values(row)[0]))
+			.join("\n");
+		expect(plan).toContain("compute_api_records_commands_by_sandbox_started");
+		expect(plan).not.toMatch(/\bSort\b/);
 	});
 });
