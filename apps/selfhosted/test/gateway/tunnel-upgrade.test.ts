@@ -167,7 +167,7 @@ describe("the gateway's tunnel endpoint", () => {
 		const refused = {
 			"issued by a relay over another store": await ticket({ store: createMemoryRelayStore() }),
 			"another sandbox's ticket ID with this secret": `${other}.${secret}`,
-			"a changed secret": `${id}.${secret.slice(0, -2)}AA`,
+			"a changed secret": `${id}.${secret.slice(0, -2)}${secret.endsWith("AA") ? "BB" : "AA"}`,
 			"a guessed ticket": `${"A".repeat(16)}.${"B".repeat(43)}`,
 			expired: await ticket({ expiresAt: Date.now() - 1 }),
 			"good for longer than the gateway gives": await ticket({

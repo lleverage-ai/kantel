@@ -1,7 +1,7 @@
 /**
  * When the deployment is next asked to wake (`ComputeServiceOptions.wakeAt`): for what a sandbox is owed as it is
- * written, and for whatever another part says falls due. It hears of each write from the store, needs the use of each sandbox this gateway has seen, which
- * puts off its idle stop, and keeps nothing.
+ * written, and for whatever another part says falls due. It hears of each write from the store, needs the use of each
+ * sandbox this gateway has seen, which puts off its idle stop, and keeps nothing.
  */
 import type { Activity } from "./activity.ts";
 import type { SandboxBackend } from "./backend.ts";
