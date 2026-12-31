@@ -30,7 +30,12 @@ import { createTunnelTickets } from "../src/tunnel.ts";
 import { FakeHost } from "./fake-host.ts";
 
 const ROOT = { userId: "usr_root", name: "Root", superAdmin: true };
-const FEATURES = [HOST_FEATURES.egressPolicy, HOST_FEATURES.guestHealth, HOST_FEATURES.exitStamps];
+const FEATURES = [
+	HOST_FEATURES.egressPolicy,
+	HOST_FEATURES.guestHealth,
+	HOST_FEATURES.exitStamps,
+	HOST_FEATURES.making,
+];
 /** The deadline, short for the tests: what `KANTEL_HOST_LOST_AFTER_MINUTES` sets. */
 const LOST_AFTER_MS = 400;
 const closers: (() => Promise<void> | void)[] = [];
@@ -388,7 +393,13 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 		// Host a comes back still running its copy: it is deleted there first, and the sandbox stays on b.
 		expect(a.host.sandboxes.get(sandbox.id)?.state).toBe("running");
 		const back = await reconnectA();
-		expect(back.calls[0]).toMatchObject({ method: "sandbox.delete", params: { sandboxId: sandbox.id } });
+		// By its own name, not its replacement's: sent late, it leaves whatever is made there next.
+		const made = a.host.calls.find((call) => call.method === "sandbox.create")?.params.admission;
+		expect(made).toEqual(expect.stringMatching(/^adm_/));
+		expect(back.calls[0]).toMatchObject({
+			method: "sandbox.delete",
+			params: { sandboxId: sandbox.id, admission: made },
+		});
 		expect(back.sandboxes.has(sandbox.id)).toBe(false);
 		await api.service.idle();
 		const after = await service.sandboxes.placement(sandbox.id);
@@ -539,6 +550,60 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 		await vi.waitFor(async () => expect((await root.getSandbox(sandbox.id)).state).toBe("running"));
 		expect((await service.sandboxes.placement(sandbox.id))?.hostId).toBe(b?.hostId);
 		expect(b?.host.calls.filter((call) => call.method === "sandbox.create")).toHaveLength(1);
+	});
+
+	it("is lost, saying why, where its gateway went once it was placed and its new host, there all along, never made it", async () => {
+		const { api, root, b, sandbox, save, a, secondGateway, advance } = await setup({ onHostLost: "recreate" });
+		await save("kept");
+		if (b === undefined) throw new Error("no host b");
+		let sent = false;
+		b.host.loses = (method) => {
+			sent ||= method === "sandbox.create";
+			return method === "sandbox.create";
+		};
+		a.host.connection.closed(1006, "gone");
+		advance(LOST_AFTER_MS + 1_000);
+		await api.service.sweep();
+		await vi.waitFor(() => expect(sent).toBe(true));
+		// Its own gateway is taken to have stopped there: another sweeps, once its lease is over.
+		const other = secondGateway();
+		advance(UPGRADE_STALE_MS + 1_000);
+		await other.service.sweep();
+		await vi.waitFor(async () =>
+			expect(await root.getSandbox(sandbox.id)).toMatchObject({
+				state: "lost",
+				reason: expect.stringContaining(NOT_RECREATED.failed),
+			}),
+		);
+		// Lets the call its own gateway still waits on go.
+		b.host.connection.closed(1006, "gone");
+	});
+
+	it("lets its new machine go where its gateway comes back and it is made once it was given up on", async () => {
+		let comeBack: () => void = () => undefined;
+		const away = new Promise<void>((resolve) => {
+			comeBack = resolve;
+		});
+		const { api, root, service, b, sandbox, save, a, secondGateway, advance } = await setup({ onHostLost: "recreate" });
+		await save("kept");
+		if (b === undefined) throw new Error("no host b");
+		// Its gateway pauses with the create admitted, before its host has it: asked meanwhile, that host has none.
+		b.host.hold = (method) => (method === "sandbox.create" ? away : undefined);
+		b.host.refuse = (method) => (method === "sandbox.get" ? { code: "not_found", message: "none here" } : undefined);
+		a.host.connection.closed(1006, "gone");
+		advance(LOST_AFTER_MS + 1_000);
+		await api.service.sweep();
+		await vi.waitFor(() => expect(b.host.calls.some((call) => call.method === "sandbox.create")).toBe(true));
+		const other = secondGateway();
+		advance(UPGRADE_STALE_MS + 1_000);
+		await other.service.sweep();
+		await vi.waitFor(async () => expect((await root.getSandbox(sandbox.id)).state).toBe("lost"));
+		comeBack();
+		await api.service.idle();
+		await vi.waitFor(() => expect(b.host.calls.some((call) => call.method === "sandbox.delete")).toBe(true));
+		await vi.waitFor(() => expect(b.host.sandboxes.has(sandbox.id)).toBe(false));
+		expect(await root.getSandbox(sandbox.id)).toMatchObject({ state: "lost", hostId: a.hostId });
+		expect((await service.sandboxes.placement(sandbox.id))?.hostId).not.toBe(b.hostId);
 	});
 
 	it("keeps a create admitted on the other host, its answer lost, for that host's word, across its reconnection", async () => {
@@ -703,10 +768,9 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 					}
 					return backend.fencedOn?.(sandboxId);
 				},
-				settleCreate: async (sandboxId, attempt) => {
+				settleCreate: async (...asked) => {
 					settlesCreate += 1;
-					if (backend.settleCreate === undefined) return { state: "pending" };
-					return backend.settleCreate(sandboxId, attempt);
+					return (await backend.settleCreate?.(...asked)) ?? { state: "pending" };
 				},
 			}),
 		});

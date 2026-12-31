@@ -108,6 +108,9 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 		state: "starting",
 		createdAt: source.createdAt,
 		updatedAt: clock.now(),
+		// The same attempt's sandbox, by the name its host knows it by.
+		...(source.attempt === undefined ? {} : { attempt: source.attempt }),
+		...(source.admission === undefined ? {} : { admission: source.admission }),
 	});
 
 	/** Commits an upgrade its own host did: the placement the microVM's, at `size`. */
@@ -307,6 +310,8 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 			/** A create's params for the microVM, as `create` sends them for the size or shape placed. */
 			const paramsFor = (chosen: { readonly size: HostSize; readonly custom: boolean }) => ({
 				sandboxId,
+				// Still that placement's sandbox: a delete of what an earlier attempt made leaves the microVM as it did the isolate.
+				...(source.admission === undefined ? {} : { admission: source.admission }),
 				tier: "microvm",
 				size: chosen.custom ? "" : chosen.size.name,
 				...(chosen.custom

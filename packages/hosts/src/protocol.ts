@@ -530,6 +530,18 @@ export const HOST_FEATURES = {
 	 */
 	operations: "operations",
 	/**
+	 * `sandbox.get`, `sandbox.list` and the hello name a sandbox a create or fork under way is still to make, `starting`
+	 * and with no tier, before the host has it (a live fork's, while its source's snapshot is taken). So one that says it
+	 * has none has none coming, and is believed at once; one without it may have one coming (`HOST_UNASKED_MS`).
+	 */
+	making: "making",
+	/**
+	 * A sandbox keeps the placement it was made for (`PlacementRecord.admission`, which its create or fork names) and says
+	 * it wherever the host says the sandbox (`HostSandbox.admission`). A delete that names one leaves a sandbox made for
+	 * another, and a create or fork for it is refused from then on (`conflict`), so one sent late makes nothing.
+	 */
+	admissions: "admissions",
+	/**
 	 * The host acks what a port's sandbox has taken of what Kantel sends it (`stream.ack`), as it does a file write's:
 	 * each `FILE_STREAM_ACK_BYTES` or so, and once it has nothing left to hand on. So Kantel keeps within a window of
 	 * what the sandbox takes (stream-window.ts), and a slow port holds up none of the host's calls. Without it, a port's
@@ -537,6 +549,13 @@ export const HOST_FEATURES = {
 	 */
 	portAcks: "port-acks",
 } as const;
+
+/**
+ * How long after a gateway was last at a call to a host that call may still be under way there: a host carries one on
+ * for ten minutes with no connection asking for it (`operationGrace`, apps/host/internal/agent/operations.go), from when
+ * it finds the connection gone.
+ */
+export const HOST_UNASKED_MS = 12 * 60_000;
 
 /** A moved sandbox's parts (`HOST_FEATURES.sandboxMove`), in its manifest's order: its disk and its two sticky drives. */
 export const SANDBOX_PARTS = ["disk", "sticky0", "sticky1"] as const;
@@ -1283,6 +1302,8 @@ export interface HostStartPhases {
 /** A sandbox as its host sees it. */
 export interface HostSandbox {
 	readonly id: string;
+	/** The placement it was made for, as its create or fork named it (`HOST_FEATURES.admissions`). */
+	readonly admission?: string;
 	readonly tier: SandboxTier;
 	readonly size: string;
 	readonly state: SandboxState;
@@ -1784,11 +1805,14 @@ export const HostMethods = {
 	/** Replaces a sandbox's egress: `{ sandboxId, egress }` (null for the host's default). */
 	egress: "sandbox.egress",
 	/**
-	 * `{ sandboxId, keepSnapshots?, exported?, tier? }`: the sandbox and its automatic snapshots go; with `tier`, only a
+	 * `{ sandboxId, keepSnapshots?, exported?, tier?, admission?, unnamed? }`: the sandbox and its automatic snapshots go; with `tier`, only a
 	 * sandbox of that tier (`not_found` otherwise, a host from before `sandboxMove` ignoring it). With `keepSnapshots` (the
 	 * isolate an upgrade left once its microVM runs on another host, or a microVM moved to another host,
 	 * `HOST_FEATURES.sandboxMove`) its snapshots stay, the sandbox's still. With `exported` (a move's operation ID) only
-	 * the copy that move exported goes: `not_found` for one another move made since.
+	 * the copy that move exported goes: `not_found` for one another move made since. With `admission` (what its create or
+	 * fork was sent as) only the sandbox made for that placement goes, or one that names none: `not_found` for one made
+	 * for another since, however late the delete comes or is carried out (`HOST_FEATURES.admissions`; a host from before
+	 * ignores it); with `unnamed`, only one that names no placement.
 	 */
 	delete: "sandbox.delete",
 	get: "sandbox.get",

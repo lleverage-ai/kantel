@@ -123,12 +123,14 @@ export function isBootDroppedMemory(error: unknown): boolean {
 /**
  * A create's outcome as `settleCreate` answers it, from what its host reported since its answer was lost: made and
  * running (its placement); made and ended since (its placement, and the host's word on why); not made (`lost`, why);
- * `pending` while the host hasn't said, or the create isn't placed. `reportedAt` is when its host's report was taken.
+ * `pending` while the host hasn't said; `unplaced` where no host was given this attempt, which its gateway may be about to
+ * do. `reportedAt` is when its host's report was taken.
  */
 export type CreateOutcome =
 	| { readonly state: "running"; readonly placement: Placement; readonly reportedAt: number }
 	| { readonly state: "ended"; readonly placement: Placement; readonly reason: string; readonly reportedAt: number }
 	| { readonly state: "lost"; readonly reason: string; readonly reportedAt: number }
+	| { readonly state: "unplaced" }
 	| { readonly state: "pending" };
 
 /** What a backend's start, resume or recovery whose outcome isn't known was refused with (`startOutcomeUnknown`). */
@@ -356,8 +358,8 @@ export interface BackendCapabilities {
 export interface SandboxSpec {
 	readonly sandboxId: string;
 	/**
-	 * Which attempt at making it this is (its record's `lifecycle` as the create was sent): kept with its placement, so
-	 * that `settleCreate` takes word on this attempt only. Absent: none (a fork), which is never settled that way.
+	 * Which attempt at making it this is (its record's `lifecycle` as the create or fork was sent): kept with its
+	 * placement, so that `settleCreate` takes word on this attempt only. Absent: the first.
 	 */
 	readonly attempt?: number;
 	readonly accountId: string;
@@ -1137,8 +1139,21 @@ export function refusedBeforeTheMachine(error: unknown): boolean {
 	return error instanceof KantelError && refusedBeforeMachine.has(error);
 }
 
+/** What is known of the gateway making a create or fork (`SandboxBackend.settleCreate`). */
+export interface CreateGateway {
+	/** When it last said it was at it. */
+	readonly lastAt: number;
+	/** Whether it has gone quiet since, so a host that hasn't said is asked: nothing more is on its way there. */
+	readonly gone: boolean;
+}
+
 /** What a destroy is told of the sandbox besides its ID. */
 export interface DestroyOptions {
+	/**
+	 * Only the machine this create (or fork) attempt made (`SandboxSpec.attempt`): one of another attempt, which may be
+	 * under way now, is left, and so is a sandbox with none.
+	 */
+	readonly attempt?: number;
 	/**
 	 * The host its record says it is on. A backend with no placement for it (one its host deleted and forgot, whose
 	 * delete's answer was lost) settles it by that host: written off when the host is revoked or gone, deleted there when
@@ -1196,24 +1211,18 @@ export interface SandboxBackend {
 	 */
 	fencedOn?(sandboxId: string): Promise<(HostSandboxRef & { readonly hostId: string }) | undefined>;
 	/**
-	 * Whether a create of a sandbox's `attempt` was admitted on a host and holds its placement there, not under a lost
-	 * host's fence: its outcome is that host's to say (`settleCreate`), so it is never planned again over it. False where
-	 * none was (never sent, refused, or its placement gone or still a lost host's fenced copy). Absent: not known, so a
-	 * create sent again is the backend's to refuse (`conflict`).
-	 */
-	createAdmitted?(sandboxId: string, attempt: number): Promise<boolean>;
-	/**
 	 * Places and boots a new machine. `createOutcomeUnknown` when its host was sent it and didn't answer
 	 * (`settleCreate` says what came of it).
 	 */
 	create(spec: SandboxSpec): Promise<Placement>;
 	/**
-	 * The outcome of create attempt `attempt` (`SandboxSpec.attempt`) whose answer, or whose gateway, was lost, from what
-	 * its host has reported since about that attempt (its hello's sandboxes once it reconnects, or an event): never
-	 * guessed, and never from word on another attempt (`pending`). Rejects while the host it is on can't be asked.
+	 * The outcome of create (or fork) attempt `attempt` (`SandboxSpec.attempt`) whose answer, or whose gateway, was lost,
+	 * from what its host has reported since about that attempt (its hello's sandboxes once it reconnects, or an event):
+	 * never guessed, and never from word on another attempt. `lost` only from what was said after `gateway.lastAt`, and
+	 * only once nothing the gateway asked before then can still make it. Rejects while the host it is on can't be asked.
 	 * Absent: a backend whose creates are always answered (the stub).
 	 */
-	settleCreate?(sandboxId: string, attempt: number): Promise<CreateOutcome>;
+	settleCreate?(sandboxId: string, attempt: number, gateway: CreateGateway): Promise<CreateOutcome>;
 	/**
 	 * Boots a stopped, paused or errored sandbox fresh from a disk snapshot; a paused one's memory is let go. One that
 	 * fails after letting go of it rejects with `bootDroppedMemory`'s error; any other failure kept it. One its host was

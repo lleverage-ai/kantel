@@ -496,6 +496,9 @@ describe("upgrading an isolate on kantel-host hosts", () => {
 		expect(host.methods()).not.toContain("sandbox.files.read");
 		const sent = host.calls.find((call) => call.method === "sandbox.upgrade")?.params;
 		expect(sent).toMatchObject({ sandboxId: sandbox.id, tier: "microvm", size: "default" });
+		// Made for the placement its isolate was, so a late delete of an earlier attempt's leaves it too.
+		expect(sent?.admission).toEqual(expect.stringMatching(/^adm_/));
+		expect(sent?.admission).toBe((await service.sandboxes.placement(sandbox.id))?.admission);
 		expect(await service.sandboxes.placement(sandbox.id)).toMatchObject({ tier: "microvm", hostId: host.hostId });
 		const event = (await root.listEvents({ sandboxId: sandbox.id })).items.find(
 			(each) => each.type === "sandbox.upgraded",

@@ -58,6 +58,10 @@ type Host struct {
 	signingLog *signingBatcher
 	// lifecycle is one CA-changing lifecycle call at a time per sandbox.
 	lifecycle sandboxLocks
+	// making are the sandboxes being made here, which no tier may have yet (making.go).
+	making making
+	// ended are the placements whose sandbox was deleted (proto.DeleteParams.Admission): nothing more is made for them.
+	ended endedAdmissions
 	// runs are the commands with a control plane's ID running, and the detached ones the host ran (commands.go).
 	runs commandRuns
 	// operations are the control plane's calls named by an operation ID, running and lately ended (operations.go).
@@ -382,11 +386,24 @@ func (h *Host) sandboxEvent(info proto.SandboxInfo) {
 	}
 }
 
-// List is every sandbox on the host.
+// List is every sandbox on the host, those still being made among them (starting).
 func (h *Host) List() []proto.SandboxInfo {
+	making := h.making.list()
 	out := []proto.SandboxInfo{} // [], not null, on a host with none
 	for _, name := range h.order {
 		out = append(out, h.tiers[name].List()...)
+	}
+	if len(making) == 0 {
+		return out
+	}
+	has := make(map[string]bool, len(out))
+	for _, info := range out {
+		has[info.ID] = true
+	}
+	for _, info := range making {
+		if !has[info.ID] {
+			out = append(out, info)
+		}
 	}
 	return out
 }

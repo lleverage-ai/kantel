@@ -34,11 +34,11 @@ import { createJoining, type Joining, labelsOf } from "./joining.ts";
 import { createLeftCopies, type LeftCopies } from "./left-copies.ts";
 import { runsMesh } from "./mesh.ts";
 import { createMoves, type Moves, moveLiveVersion } from "./moves.ts";
-import { createPlacementRecords } from "./placement-records.ts";
+import { createPlacementRecords, samePlacement } from "./placement-records.ts";
 import { createPlacing, type Placing } from "./placing.ts";
 import { HOST_CLOSE_REVOKED, type HostHello, HostMethods, SANDBOX_MEMORY_KIND } from "./protocol.ts";
 import type { HostReleases } from "./releases.ts";
-import { createSandboxReports } from "./sandbox-reports.ts";
+import { createSandboxReports, type SandboxReports } from "./sandbox-reports.ts";
 import { sizeOn } from "./scheduler.ts";
 import { type HostStore, isLeftover, type PlacementRecord } from "./store.ts";
 import { createTemplateBuilds, type TemplateBuilds } from "./template-builds.ts";
@@ -155,10 +155,12 @@ export interface HostsService
 			 * plane's record says it is on: then it is settled by that host. Written off when the host is revoked or gone; deleted
 			 * there when the host answers (one it no longer has is gone already); refused (`unavailable`) while the host can't be
 			 * reached, so a disk that may still be on it isn't forgotten. One fenced (`fence`) whose host is away is done: its
-			 * fence deletes it there when the host connects again.
+			 * fence deletes it there when the host connects again. With `options.attempt`, only that attempt at making it ends
+			 * (`LeftCopies.letGo`), and its place is free once its host has deleted what it made.
 			 */
-			delete(sandboxId: string, options?: { readonly hostId?: string }): Promise<void>;
+			delete(sandboxId: string, options?: { readonly hostId?: string; readonly attempt?: number }): Promise<void>;
 			placement(sandboxId: string): Promise<PlacementRecord | undefined>;
+			ask: SandboxReports["ask"];
 			openPort(sandboxId: string, port: number, sink: PortSink): Promise<PortStream>;
 			/**
 			 * Opens a file of the sandbox as a stream on its host (`HostHub.openFile`). Not relayed between gateway replicas:
@@ -169,6 +171,12 @@ export interface HostsService
 	/** Template snapshots, which hosts build and keep apart from sandboxes' snapshots (microVMs only). */
 	readonly templates: TemplateBuilds;
 	close(): void;
+}
+
+/** One connection of a host here, by its claim on the host among replicas. */
+interface HostLink {
+	claimed: boolean;
+	claim: Promise<number | undefined>;
 }
 
 export function createHostsService(options: HostsServiceOptions): HostsService {
@@ -210,7 +218,8 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	const room = createHostRoom({ clock });
 	/** When each host's last invalid usage tick was logged. */
 	const badUsageLogged = new Map<string, number>();
-	const hello = async (hostId: string, message: HostHello): Promise<void> => {
+	/** `heldStill`: whether the connection it came on is still the host's last. */
+	const hello = async (hostId: string, message: HostHello, heldStill: () => Promise<boolean>): Promise<void> => {
 		const host = await store.getHost(hostId);
 		if (host === undefined || host.revoked) throw new Error("This host is revoked");
 		const facts = parseHostFacts(message.facts);
@@ -238,7 +247,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		room.reported(hostId);
 		// Go marshals an empty list as null (kantel-host 0.1.0-dev on a host with no sandboxes).
 		const sandboxes = message.sandboxes ?? [];
-		const { held, leftovers } = await reports.reconcile(hostId, sandboxes, facts.value, reported, now);
+		const { held, leftovers } = await reports.reconcile(hostId, sandboxes, facts.value, reported, now, heldStill);
 		snapshots.onHello(hostId, facts.value.features);
 		await copies.onHello(hostId, leftovers, held);
 		if (held.size > 0) {
@@ -248,12 +257,57 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	};
 
 	const cluster = options.cluster;
+	/**
+	 * The connection each host is on here, or was last: from its hello, and with its claim on the host (`cluster.claim`),
+	 * made in the order the connections came. `claimed` once it has that.
+	 */
+	const links = new Map<string, HostLink>();
+	const linked = (hostId: string): HostLink => {
+		const before = links.get(hostId);
+		const link: HostLink = { claimed: false, claim: Promise.resolve(undefined) };
+		links.set(hostId, link);
+		if (cluster !== undefined) {
+			link.claim = Promise.resolve(before?.claim)
+				.catch(() => undefined)
+				.then(() => cluster.claim(hostId));
+		}
+		link.claim.then(
+			() => {
+				link.claimed = true;
+			},
+			() => undefined,
+		);
+		return link;
+	};
+	/** A connection's claim as it is now: the cluster may have had to make it again. */
+	const claimOf = (hostId: string, link: HostLink) =>
+		link.claimed && links.get(hostId) === link ? cluster?.claimOf(hostId) : link.claim;
+	/**
+	 * Whether `link`, the connection a host is on here now unless given, is still its last, whenever the answer is called:
+	 * no other has been taken since, here or on another replica, though this one may have ended (what it said before it did
+	 * still counts). Kept by counting connections, never by comparing clocks.
+	 */
+	const stillHolds = (hostId: string, link = links.get(hostId)): (() => Promise<boolean>) => {
+		const claim = link === undefined ? undefined : claimOf(hostId, link);
+		return async () =>
+			links.get(hostId) === link && (cluster === undefined || (await cluster.holds(hostId, await claim)));
+	};
 	const local = (options.hub ?? createHostHub)({
 		async onHello(hostId, message) {
-			await hello(hostId, message);
+			// First: whatever an earlier connection still has to say of it isn't taken from here on (`stillHolds`), before
+			// this one changes anything by what it says. And before the welcome, so no replica routes elsewhere once the host
+			// takes calls here.
+			const link = linked(hostId);
+			const heldStill = stillHolds(hostId, link);
+			const claim = await link.claim;
+			try {
+				await hello(hostId, message, heldStill);
+			} catch (error) {
+				// Its own: a later connection, which may be why it is refused, keeps the host.
+				cluster?.release(hostId, claim);
+				throw error;
+			}
 			welcomes.imagesTold(hostId);
-			// Recorded before the welcome, so no replica routes elsewhere once the host takes calls here.
-			await cluster?.claim(hostId);
 			return welcomes.welcomeNow(hostId);
 		},
 		// A change of settings is sent as read afresh, so an older one never lands after a newer.
@@ -366,7 +420,12 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			copies.onDisconnected(hostId);
 			heartbeats.onDisconnected(hostId);
 			holdings.onDisconnected(hostId);
-			cluster?.release(hostId);
+			const link = links.get(hostId);
+			if (cluster !== undefined && link !== undefined) {
+				const claim = claimOf(hostId, link);
+				if (claim instanceof Promise) report(claim.then((made) => cluster.release(hostId, made)));
+				else cluster.release(hostId, claim);
+			}
 			report(
 				(async () => {
 					await store.updateHost(hostId, (host) => ({ ...host, lastSeenAt: clock.now() }));
@@ -380,7 +439,9 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		},
 		async onFence(hostId, call) {
 			// One deferred is tried again once the host is welcomed (`onWelcomed`), and on its heartbeats after.
-			await runFences(hostId, call);
+			await runFences(hostId, (method, params, callOptions) =>
+				deletionTold(method, params, () => call(method, params, callOptions)),
+			);
 		},
 		onWelcomed(hostId) {
 			returning.welcomed(hostId);
@@ -395,28 +456,39 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		...(options.startedAt === undefined ? {} : { startedAt: options.startedAt }),
 		...(options.clock === undefined ? {} : { now: () => clock.now() }),
 	});
+	/**
+	 * What a host says of a sandbox before it answers its delete (that it deleted it, among others) comes on the same link:
+	 * here, on the replica holding it, whichever asked. So all of it is applied before that one hears the answer, and none
+	 * is still to be taken for word on what is placed there next.
+	 */
+	const deletionTold = async <T>(method: string, params: unknown, call: () => Promise<T>): Promise<T> => {
+		if (method !== HostMethods.delete) return call();
+		try {
+			return await call();
+		} finally {
+			await reports.eventsApplied(String((params as { readonly sandboxId?: unknown }).sandboxId));
+		}
+	};
 	// What every call goes through: one whose host's link drops waits for it and is asked again (`host-calls.ts`).
 	// In multi-replica mode, a placement forwarded to this replica marks the host's next heartbeat to persist `lastSeenAt`
 	// even if capacity returns to its prior values (e.g. create then delete before the next tick) so peer replicas clear
 	// their reservations (`reservedOn`).
-	const clusteredLocal: typeof local =
-		cluster === undefined
-			? local
-			: {
-					...local,
-					call<T = unknown>(hostId: string, method: string, params: unknown, callOptions?: CallOptions): Promise<T> {
-						if (
-							method === HostMethods.create ||
-							method === HostMethods.start ||
-							method === HostMethods.resume ||
-							method === HostMethods.upgrade
-						) {
-							heartbeats.persistNext(hostId);
-						}
-						return local.call<T>(hostId, method, params, callOptions);
-					},
-				};
-	const returning = createReliableHub(cluster === undefined ? local : cluster.route(clusteredLocal), {
+	const called: typeof local = {
+		...local,
+		call<T = unknown>(hostId: string, method: string, params: unknown, callOptions?: CallOptions): Promise<T> {
+			if (
+				cluster !== undefined &&
+				(method === HostMethods.create ||
+					method === HostMethods.start ||
+					method === HostMethods.resume ||
+					method === HostMethods.upgrade)
+			) {
+				heartbeats.persistNext(hostId);
+			}
+			return deletionTold(method, params, () => local.call<T>(hostId, method, params, callOptions));
+		},
+	};
+	const returning = createReliableHub(cluster === undefined ? called : cluster.route(called), {
 		host: (hostId) => store.getHost(hostId),
 		now: () => clock.now(),
 		callTimeoutMs: options.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS,
@@ -462,6 +534,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		compute,
 		clustered: cluster !== undefined,
 		clock,
+		callTimeoutMs: options.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS,
 		log,
 		report,
 	});
@@ -532,6 +605,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	const { withMeshAddress, rewelcome, remeshPool, tellMesh } = welcomes;
 	// What hosts say of their sandboxes (`sandbox-reports.ts`).
 	const reports = createSandboxReports({
+		stillHolds,
 		store,
 		onHost,
 		applyReport,
@@ -686,11 +760,13 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				) {
 					const size = (result as { size?: unknown } | undefined)?.size;
 					const tier = (result as { tier?: unknown } | undefined)?.tier ?? placement.tier;
-					await applyReport(sandboxId, placement.hostId, tier, { state, size }, await store.getHost(placement.hostId));
+					await applyReport(placement, tier, { state, size }, await store.getHost(placement.hostId));
 				}
 				return result;
 			},
 			async delete(sandboxId, deleteOptions) {
+				// One attempt's only, while its sandbox may be made again: never by a call that names the sandbox alone.
+				if (deleteOptions?.attempt !== undefined) return copies.letGo(sandboxId, deleteOptions.attempt);
 				const placed = await store.getPlacement(sandboxId);
 				if (placed === undefined) {
 					const hostId = deleteOptions?.hostId;
@@ -772,7 +848,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 					} catch (error) {
 						// Gone on the host already is gone.
 						if (error instanceof KantelError && error.code === "not_found") return "none";
-						if (unanswered(error)) await reports.deletionApplied(sandboxId);
+						if (unanswered(error)) await reports.eventsApplied(sandboxId);
 						if (unanswered(error) && (await store.getPlacement(sandboxId)) === undefined) {
 							log(`[hosts] sandbox ${sandboxId} deleted: its host said so before its answer was lost`);
 							return "forgotten";
@@ -790,8 +866,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 					const said = await askHost(placement.hostId);
 					if (said === "forgotten") return;
 					const read = placement;
-					const ours = (latest: PlacementRecord) =>
-						latest.hostId === read.hostId && latest.createdAt === read.createdAt;
+					const ours = (latest: PlacementRecord) => samePlacement(latest, read);
 					const ended = (latest: PlacementRecord) =>
 						ours(latest) && (said === "deleted" || latest.state === read.state);
 					if (await forgetPlacement(sandboxId, ended)) return;
@@ -812,6 +887,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			placement(sandboxId) {
 				return store.getPlacement(sandboxId);
 			},
+			ask: reports.ask,
 			async openPort(sandboxId, port, sink) {
 				if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new KantelError("invalid", "Not a port");
 				const placement = await placementOf(sandboxId);

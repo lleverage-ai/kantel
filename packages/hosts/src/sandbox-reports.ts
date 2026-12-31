@@ -6,7 +6,7 @@ import { type Clock, KantelError } from "@kantel/contracts";
 import { type OnHost, TEMPLATE_BUILD_TIMEOUT_MS } from "./checked-calls.ts";
 import type { LinkedCompute } from "./compute-link.ts";
 import type { LeftCopies } from "./left-copies.ts";
-import { asReported, type PlacementRecords } from "./placement-records.ts";
+import { asReported, madeFor, type PlacementRecords, samePlacement } from "./placement-records.ts";
 import { HOST_FEATURES, type HostEvent, type HostFacts, HostMethods, type HostSandbox } from "./protocol.ts";
 import { type HostRecord, type HostStore, isLeftover, type PlacementRecord } from "./store.ts";
 
@@ -19,6 +19,8 @@ export interface SandboxReportsOptions {
 	readonly applyReport: PlacementRecords["applyReport"];
 	readonly forgetPlacement: LeftCopies["forgetPlacement"];
 	readonly compute: LinkedCompute;
+	/** Whether the connection a host is on now is still its last, whenever the answer is called. */
+	readonly stillHolds: (hostId: string) => () => Promise<boolean>;
 	/** Aborted as the service closes. */
 	readonly closing: Pick<AbortController, "signal">;
 	/** Resolves after `ms`, or at once when the service closes. */
@@ -31,7 +33,8 @@ export interface SandboxReportsOptions {
 export interface SandboxReports {
 	/**
 	 * Takes a hello's `sandboxes`, from the host with `facts`, stored as `reported`. Answers those with no placement there
-	 * (`held`), and the copies left there of sandboxes deleted since (`leftovers`).
+	 * (`held`), and the copies left there of sandboxes deleted since (`leftovers`). Rejects, changing no placement, once
+	 * the connection it came on isn't the host's last (`heldStill`).
 	 */
 	reconcile(
 		hostId: string,
@@ -39,17 +42,40 @@ export interface SandboxReports {
 		facts: HostFacts,
 		reported: HostRecord,
 		now: number,
+		heldStill: () => Promise<boolean>,
 	): Promise<{ readonly held: Map<string, HostSandbox>; readonly leftovers: ReadonlySet<string> }>;
 	onEvent(hostId: string, event: HostEvent): void;
+	/**
+	 * Asks a placement's host what it has of its sandbox now, and records it on that placement: `none` where it has none,
+	 * or is revoked and never says, and the placement is `lost`. `unsure`, recording nothing, where the placement has
+	 * changed since it was read as given (a newer report than this answer, or another attempt's), and where a host that
+	 * can't say what it is still making (`HOST_FEATURES.making`) has none before `noneFrom`. Rejects while the host can't
+	 * be asked.
+	 */
+	ask(
+		placement: PlacementRecord,
+		options?: { readonly timeoutMs?: number; readonly noneFrom?: number },
+	): Promise<HostSandbox | "none" | "unsure">;
 	/** Follows what the host's hello said it was still making. */
 	onWelcomed(hostId: string): void;
-	/** Settles once the `deleted` events of a sandbox that have come are applied. */
-	deletionApplied(sandboxId: string): Promise<void> | undefined;
+	/** Settles once the events of a sandbox that have come here are applied to its placement. */
+	eventsApplied(sandboxId: string): Promise<void> | undefined;
 }
 
 export function createSandboxReports(options: SandboxReportsOptions): SandboxReports {
-	const { store, onHost, applyReport, forgetPlacement, compute, closing, pauseUnlessClosed, clock, log, report } =
-		options;
+	const {
+		store,
+		onHost,
+		applyReport,
+		forgetPlacement,
+		compute,
+		stillHolds,
+		closing,
+		pauseUnlessClosed,
+		clock,
+		log,
+		report,
+	} = options;
 
 	/** A host sandbox's `baseAt`, when it says one. */
 	const baseAtOf = (sandbox: { baseAt?: unknown }): { baseAt?: number } =>
@@ -76,51 +102,84 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 	/** Each host's events here whose exit report is still being taken (`onEvent`), which its next hello waits for. */
 	const exitsReporting = new Map<string, Set<Promise<void>>>();
 	/**
-	 * Hosts' `deleted` events still being applied, by sandbox: a delete whose answer was lost waits for them before it
-	 * judges, from the placement, whether its host said it was done (`sandboxes.delete`).
+	 * Hosts' events still being applied to their placement, by sandbox. A delete is answered here once they are, so none is
+	 * left to be taken for word on what is placed there next; and one whose answer was lost judges from the placement then
+	 * whether its host said it was done (`sandboxes.delete`).
 	 */
-	const deletionsApplying = new Map<string, Promise<void>>();
+	const eventsApplying = new Map<string, Promise<void>>();
 	/** When it last changed, when the host says. */
 	const healthAtOf = (sandbox: { healthAt?: unknown }): number | undefined =>
 		typeof sandbox.healthAt === "number" && Number.isSafeInteger(sandbox.healthAt) && sandbox.healthAt > 0
 			? sandbox.healthAt
 			: undefined;
 
+	const ask: SandboxReports["ask"] = async (placement, { timeoutMs, noneFrom } = {}) => {
+		const { sandboxId, hostId } = placement;
+		// Its answer is of any moment since: what a gateway asks of the host meanwhile isn't in it.
+		const askedAt = clock.now();
+		const host = await store.getHost(hostId);
+		const answer =
+			host === undefined || host.revoked
+				? undefined
+				: await onHost<HostSandbox>(
+						hostId,
+						HostMethods.get,
+						{ sandboxId },
+						timeoutMs === undefined ? undefined : { timeoutMs },
+						host,
+					).catch((error: unknown) => {
+						if (error instanceof KantelError && error.code === "not_found") return undefined;
+						throw error;
+					});
+		const sandbox = answer !== undefined && madeFor(placement, answer) ? answer : undefined;
+		if (
+			sandbox === undefined &&
+			host !== undefined &&
+			!host.revoked &&
+			host.facts?.features?.includes(HOST_FEATURES.making) !== true &&
+			noneFrom !== undefined &&
+			clock.now() < noneFrom
+		) {
+			return "unsure";
+		}
+		let current = false;
+		await store.updatePlacement(sandboxId, (latest) => {
+			current =
+				samePlacement(latest, placement) &&
+				latest.updatedAt === placement.updatedAt &&
+				latest.state === placement.state &&
+				latest.fenced === undefined;
+			if (!current) return undefined;
+			const next = asReported(latest, sandbox ?? { state: "lost" }, host, askedAt);
+			return next === latest ? undefined : next;
+		});
+		return current ? (sandbox ?? "none") : "unsure";
+	};
+
+	/** What each host's hello named that was made for a placement gone since, deleted once it is welcomed. */
+	const straysOn = new Map<string, HostSandbox[]>();
 	/** The placements each host's hello said it was still making, followed once it is welcomed (`followStarting`). */
 	const startingOn = new Map<string, PlacementRecord[]>();
 	/**
 	 * What came of a create or fork its host was still making as it said hello: the host carries it on past the link it was
 	 * asked on, and one that fails then is said to nobody (the gateway that asked may have gone). Its host is asked, which
-	 * answers once it is made; one it then doesn't have is `lost`, as one missing from its hello is. Only over the
-	 * placement as the hello found it, and only while the host stays: its next hello starts again.
+	 * answers once it is made; one it then doesn't have is `lost`, as one missing from its hello is. Only while the
+	 * placement the hello found is still `starting`, and only while the host stays: its next hello starts again.
 	 */
-	const followStarting = async (placement: PlacementRecord): Promise<void> => {
-		const { sandboxId, hostId } = placement;
-		const still = (latest: PlacementRecord | undefined): latest is PlacementRecord =>
-			latest?.hostId === hostId &&
-			latest.createdAt === placement.createdAt &&
-			latest.state === "starting" &&
-			latest.fenced === undefined;
-		while (!closing.signal.aborted && still(await store.getPlacement(sandboxId))) {
-			let state = "lost";
-			let size: unknown;
-			try {
-				const sandbox = await onHost<HostSandbox>(
-					hostId,
-					HostMethods.get,
-					{ sandboxId },
-					{ timeoutMs: TEMPLATE_BUILD_TIMEOUT_MS },
-				);
-				({ state, size } = sandbox);
-			} catch (error) {
-				if (!(error instanceof KantelError && error.code === "not_found")) return;
+	const followStarting = async (found: PlacementRecord): Promise<void> => {
+		while (!closing.signal.aborted) {
+			const placement = await store.getPlacement(found.sandboxId);
+			if (
+				placement === undefined ||
+				!samePlacement(placement, found) ||
+				placement.state !== "starting" ||
+				placement.fenced !== undefined
+			) {
+				return;
 			}
-			if (state !== "starting") {
-				const host = await store.getHost(hostId);
-				const at = clock.now();
-				await store.updatePlacement(sandboxId, (latest) =>
-					still(latest) ? { ...asReported(latest, { state, size }, host, at), updatedAt: at } : undefined,
-				);
+			try {
+				await ask(placement, { timeoutMs: TEMPLATE_BUILD_TIMEOUT_MS });
+			} catch {
 				return;
 			}
 			await pauseUnlessClosed(STARTING_POLL_MS);
@@ -128,7 +187,8 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 	};
 
 	return {
-		async reconcile(hostId, sandboxes, facts, reported, now) {
+		ask,
+		async reconcile(hostId, sandboxes, facts, reported, now, heldStill) {
 			// Reconcile: what the host holds is the truth about state; a placement the host no longer has is lost.
 			const held = new Map(sandboxes.map((sandbox) => [sandbox.id, sandbox]));
 			const bases: { sandboxId: string; base: string; baseAt?: number }[] = [];
@@ -140,7 +200,11 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			// this host, not reconciled as its sandboxes are, on any gateway, after any restart.
 			const leftovers = new Set<string>();
 			const starting: PlacementRecord[] = [];
-			for (const placement of await store.placementsOn(hostId)) {
+			const strays: HostSandbox[] = [];
+			const placements = await store.placementsOn(hostId);
+			// Read once another connection had the host, they may be what that one has placed there since.
+			if (!(await heldStill())) throw new Error("A newer connection for the host took over");
+			for (const placement of placements) {
 				if (isLeftover(placement)) {
 					leftovers.add(placement.sandboxId);
 					held.delete(placement.sandboxId);
@@ -152,14 +216,17 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 					held.delete(placement.sandboxId);
 					continue;
 				}
-				const sandbox = held.get(placement.sandboxId);
+				const there = held.get(placement.sandboxId);
+				const sandbox = there !== undefined && madeFor(placement, there) ? there : undefined;
+				// What an earlier attempt made there, its gateway gone: deleted once the host is welcomed.
+				if (there !== undefined && sandbox === undefined) strays.push(there);
 				if (sandbox?.state === "starting" && placement.state === "starting") starting.push(placement);
 				const latest = asReported(placement, sandbox ?? { state: "lost" }, reported, now);
 				if (latest !== placement) {
 					await applyReport(
-						placement.sandboxId,
-						hostId,
-						sandbox?.tier ?? placement.tier,
+						placement,
+						// One still being made names none (`HOST_FEATURES.making`).
+						sandbox?.tier || placement.tier,
 						sandbox ?? { state: "lost" },
 						reported,
 					);
@@ -203,16 +270,35 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			}
 			if (starting.length > 0) startingOn.set(hostId, starting);
 			else startingOn.delete(hostId);
+			if (strays.length > 0) straysOn.set(hostId, strays);
+			else straysOn.delete(hostId);
 			return { held, leftovers };
 		},
 		onEvent(hostId, event) {
 			const sandbox = event.sandbox;
 			if (typeof sandbox !== "object" || sandbox === null) return;
 			if (typeof sandbox.id !== "string" || typeof sandbox.state !== "string") return;
+			const heldStill = stillHolds(hostId);
+			let applied: () => void = () => undefined;
+			const applying = Promise.all([
+				eventsApplying.get(sandbox.id),
+				new Promise<void>((resolve) => {
+					applied = resolve;
+				}),
+			]).then(() => undefined);
+			eventsApplying.set(sandbox.id, applying);
+			void applying.then(() => {
+				if (eventsApplying.get(sandbox.id) === applying) eventsApplying.delete(sandbox.id);
+			});
 			const work = (async () => {
 				const placement = await store.getPlacement(sandbox.id);
 				// A fenced one is lost, whatever its host says of it: its fence deletes it there.
 				if (placement === undefined || placement.hostId !== hostId || placement.fenced !== undefined) return;
+				// Nor is what an earlier attempt made this placement's, however late its word is read. It names another; or, from a
+				// host that names none, the host has another connection by then. Without one, nothing has been placed there since
+				// the event came: the earlier one's delete would still be waiting for it (`eventsApplied`).
+				if (!madeFor(placement, sandbox)) return;
+				if (typeof sandbox.admission !== "string" && !(await heldStill())) return;
 				const base = (sandbox as { base?: unknown }).base;
 				if (typeof base === "string" && base !== "" && sandbox.state !== "deleted") {
 					await compute.link?.recordBases?.(hostId, {
@@ -227,10 +313,12 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 					if (await store.removePlacementIf(sandbox.id, (latest) => isLeftover(latest) && latest.hostId === hostId)) {
 						return;
 					}
-					await forgetPlacement(sandbox.id, (latest) => latest.hostId === hostId && latest.tier === tier);
+					// Only the placement it was said of: one made there since is another machine's.
+					await forgetPlacement(sandbox.id, (latest) => samePlacement(latest, placement) && latest.tier === tier);
 					return;
 				}
-				await applyReport(sandbox.id, hostId, tier, sandbox, await store.getHost(hostId));
+				if (!(await applyReport(placement, tier, sandbox, await store.getHost(hostId)))) return;
+				applied();
 				// A running sandbox's guest health, which a host with `guestHealth` sends an event for each time it changes.
 				if (sandbox.state === "running") {
 					await compute.link?.reportHealth?.(
@@ -245,17 +333,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 				// running until told.
 				const exit = exitOf(sandbox);
 				if (exit !== undefined) await compute.link?.reportExit?.(hostId, sandbox.id, exit, healthAtOf(sandbox));
-			})();
-			if (sandbox.state === "deleted") {
-				const before = deletionsApplying.get(sandbox.id);
-				const applying = (before === undefined ? work : Promise.allSettled([before, work]).then(() => undefined)).catch(
-					() => undefined,
-				);
-				deletionsApplying.set(sandbox.id, applying);
-				void applying.finally(() => {
-					if (deletionsApplying.get(sandbox.id) === applying) deletionsApplying.delete(sandbox.id);
-				});
-			}
+			})().finally(() => applied());
 			// An exit's, until it is taken: the host's next hello here waits for it (`reconcile`).
 			if (exitOf(sandbox) !== undefined) {
 				const reporting = exitsReporting.get(hostId) ?? new Set<Promise<void>>();
@@ -274,7 +352,13 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			const starting = startingOn.get(hostId) ?? [];
 			startingOn.delete(hostId);
 			for (const placement of starting) report(followStarting(placement));
+			const strays = straysOn.get(hostId) ?? [];
+			straysOn.delete(hostId);
+			for (const { id: sandboxId, admission } of strays) {
+				log(`[hosts] sandbox ${sandboxId}'s earlier copy on host ${hostId} is deleted: it was given up on`);
+				report(onHost(hostId, HostMethods.delete, { sandboxId, admission }));
+			}
 		},
-		deletionApplied: (sandboxId) => deletionsApplying.get(sandboxId),
+		eventsApplied: (sandboxId) => eventsApplying.get(sandboxId),
 	};
 }

@@ -56,10 +56,12 @@ const (
 
 // SandboxInfo is a sandbox as its host sees it.
 type SandboxInfo struct {
-	ID    string `json:"id"`
-	Tier  string `json:"tier"`
-	Size  string `json:"size"`
-	State string `json:"state"`
+	ID string `json:"id"`
+	// Admission is the placement it was made for (CreateParams.Admission; FeatureAdmissions).
+	Admission string `json:"admission,omitempty"`
+	Tier      string `json:"tier"`
+	Size      string `json:"size"`
+	State     string `json:"state"`
 	// Address is the sandbox's private address on the host (for diagnostics; nothing outside the host reaches it).
 	Address string `json:"address,omitempty"`
 	// Memory says a stopped sandbox kept its memory, so a resume continues its processes.
@@ -148,6 +150,10 @@ type SandboxRef struct {
 // CreateParams is sandbox.create.
 type CreateParams struct {
 	SandboxID string `json:"sandboxId"`
+	// Admission is Kantel's name for the placement this is made for. A sandbox given up on is made again under its ID, so
+	// a delete of what one attempt made, sent or carried out late, names it too (DeleteParams.Admission), and once it has
+	// come nothing more is made for it (ErrConflict).
+	Admission string `json:"admission,omitempty"`
 	Tier      string `json:"tier"`
 	Size      string `json:"size"`
 	// From is a snapshot (of any sandbox on this host) to start from; empty is the tier's base image.
@@ -229,8 +235,10 @@ type ResumeParams struct {
 // ForkParams is sandbox.fork: a new sandbox from the source's current state (running: a live snapshot; stopped: its
 // newest snapshot).
 type ForkParams struct {
-	SandboxID string  `json:"sandboxId"`
-	NewID     string  `json:"newId"`
+	SandboxID string `json:"sandboxId"`
+	NewID     string `json:"newId"`
+	// Admission is the fork's own, as CreateParams.Admission.
+	Admission string  `json:"admission,omitempty"`
 	Egress    *Egress `json:"egress,omitempty"`
 	// SnapshotID names the snapshot a running source's fork takes (kept as an automatic snapshot of the source).
 	SnapshotID string `json:"snapshotId,omitempty"`
@@ -257,6 +265,12 @@ type DeleteParams struct {
 	// Tier, when set, deletes the sandbox only while it is of that tier (ErrNotFound otherwise): an upgrade's late cleanup
 	// of its isolate never removes a microVM of the same ID moved back to this host since.
 	Tier string `json:"tier,omitempty"`
+	// Admission, when set, deletes the sandbox only while it is the one made for that placement
+	// (CreateParams.Admission): ErrNotFound for one made for another. One made for none named goes, as it always did.
+	Admission string `json:"admission,omitempty"`
+	// Unnamed deletes the sandbox only while it names no placement (ErrNotFound otherwise): one made for a placement from
+	// before they were named.
+	Unnamed bool `json:"unnamed,omitempty"`
 }
 
 // EnvParams is sandbox.env (Kantel → host, FeatureSandboxEnv): Env is the sandbox's whole environment from now, as an

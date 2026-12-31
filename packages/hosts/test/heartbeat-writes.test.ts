@@ -187,7 +187,9 @@ describe("heartbeat persistence", () => {
 			cluster: {
 				id: "rep_1",
 				route: (local: unknown) => local,
-				claim: async () => undefined,
+				claim: async () => 1,
+				claimOf: () => 1,
+				holds: async () => true,
 				release: () => undefined,
 				shareUsage: () => undefined,
 				onRemoteChange: () => () => undefined,

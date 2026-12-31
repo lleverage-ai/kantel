@@ -13,8 +13,10 @@ import (
 )
 
 type meta struct {
-	ID        string            `json:"id"`
-	Owner     string            `json:"owner"`
+	ID    string `json:"id"`
+	Owner string `json:"owner"`
+	// Admission is the placement it was made for (proto.CreateParams.Admission).
+	Admission string            `json:"admission,omitempty"`
 	State     string            `json:"state"`
 	CreatedAt int64             `json:"createdAt"`
 	Env       map[string]string `json:"env,omitempty"`
@@ -96,7 +98,7 @@ func validID(id string) bool {
 }
 
 func (m *Manager) info(s *sandbox) proto.SandboxInfo {
-	info := proto.SandboxInfo{ID: s.meta.ID, Tier: Tier, Size: "isolate", State: s.meta.State, Error: s.meta.Error, CreatedAt: s.meta.CreatedAt, Owner: s.meta.Owner, Isolate: m.RuntimeInfo()}
+	info := proto.SandboxInfo{ID: s.meta.ID, Admission: s.meta.Admission, Tier: Tier, Size: "isolate", State: s.meta.State, Error: s.meta.Error, CreatedAt: s.meta.CreatedAt, Owner: s.meta.Owner, Isolate: m.RuntimeInfo()}
 	seen := info
 	s.seen.Store(&seen)
 	return info
@@ -143,7 +145,7 @@ func (m *Manager) Create(ctx context.Context, p proto.CreateParams) (proto.Sandb
 	t := timings{}
 	began := time.Now()
 	dir := filepath.Join(m.cfg.Root, "sandboxes", p.SandboxID)
-	s := &sandbox{dir: dir, meta: meta{ID: p.SandboxID, Owner: p.Owner, State: proto.StateStarting, CreatedAt: time.Now().UnixMilli(), Env: p.Env, Egress: p.Egress, MemoryMiB: memoryMiB}}
+	s := &sandbox{dir: dir, meta: meta{ID: p.SandboxID, Owner: p.Owner, Admission: p.Admission, State: proto.StateStarting, CreatedAt: time.Now().UnixMilli(), Env: p.Env, Egress: p.Egress, MemoryMiB: memoryMiB}}
 	m.info(s)
 	m.mu.Lock()
 	if _, ok := m.sandboxes[p.SandboxID]; ok {
@@ -316,7 +318,7 @@ func (m *Manager) Fork(ctx context.Context, p proto.ForkParams) (proto.SandboxIn
 		return proto.SandboxInfo{}, err
 	}
 	m.pruneAuto(src.meta.ID)
-	info, err := m.Create(ctx, proto.CreateParams{SandboxID: p.NewID, Tier: Tier, From: snapID, Env: env, Egress: eg, Owner: owner, MemoryMiB: memoryMiB})
+	info, err := m.Create(ctx, proto.CreateParams{SandboxID: p.NewID, Admission: p.Admission, Tier: Tier, From: snapID, Env: env, Egress: eg, Owner: owner, MemoryMiB: memoryMiB})
 	if err != nil {
 		return info, err
 	}

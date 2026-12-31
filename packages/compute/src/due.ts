@@ -42,7 +42,7 @@ export interface SandboxDue {
 	readonly remakeStop: number;
 	/** A boot, stop or delete with no lease, begun by a gateway from before they were kept: given one, to go quiet in its turn. */
 	readonly lease: number;
-	/** A create whose answer may be lost, settled from what its host reports. */
+	/** A create whose answer, or whose gateway, may be lost, settled from what its host reports. */
 	readonly settleCreate: number;
 	/** Its making again on another host (`recreating`), tried again. */
 	readonly recreate: number;
@@ -112,8 +112,10 @@ export function sandboxDue(
 			if (moving || sandbox.upgradingHeartbeatAt !== undefined) return { ...NOTHING, settleMove, settleUpgrade };
 			// Never placed: a create, as far as anyone knows.
 			if (sandbox.hostId === undefined && sandbox.latestSnapshotId === undefined) {
+				const leased = sandbox.bootingHeartbeatAt !== undefined || sandbox.recreatingHeartbeatAt !== undefined;
 				return {
 					...NOTHING,
+					lease: context.settles.create && !leased ? ANY_TIME : NEVER,
 					settleCreate: context.settles.create ? ANY_TIME : NEVER,
 					recreate: after(sandbox.recreatingHeartbeatAt, UPGRADE_STALE_MS),
 				};

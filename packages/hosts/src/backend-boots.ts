@@ -272,10 +272,7 @@ export function createBackendBoots(options: BackendBootsOptions): BackendBoots {
 		async destroy(sandboxId, destroyOptions) {
 			await options.ports?.forget(sandboxId);
 			try {
-				await hosts.sandboxes.delete(
-					sandboxId,
-					destroyOptions?.hostId === undefined ? undefined : { hostId: destroyOptions.hostId },
-				);
+				await hosts.sandboxes.delete(sandboxId, destroyOptions);
 			} catch (error) {
 				if (!(error instanceof KantelError && error.code === "not_found")) throw error;
 			}

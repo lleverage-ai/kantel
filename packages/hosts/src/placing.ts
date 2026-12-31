@@ -8,12 +8,12 @@ import { DISK_COPY_TIMEOUT_MS, type OnHost, TEMPLATE_BUILD_TIMEOUT_MS } from "./
 import type { LinkedCompute, PoolPlacement } from "./compute-link.ts";
 import { storedFacts } from "./facts.ts";
 import type { ReliableHub } from "./host-calls.ts";
-import { unanswered, unansweredErrors } from "./host-errors.ts";
+import { takenErrors, unanswered, unansweredErrors } from "./host-errors.ts";
 import type { HostRoom } from "./host-room.ts";
 import { shortId } from "./ids.ts";
-import type { LeftCopies } from "./left-copies.ts";
+import { deletionOf, type LeftCopies, orphanOf } from "./left-copies.ts";
 import { mountHandoff, mountsParam } from "./mount-handoff.ts";
-import { asReported, type PlacementRecords } from "./placement-records.ts";
+import { asReported, type PlacementRecords, samePlacement } from "./placement-records.ts";
 import {
 	HOST_FEATURES,
 	type HostEgress,
@@ -170,6 +170,8 @@ export interface Placing {
 		sandboxId: string,
 		input?: {
 			readonly newId?: string;
+			/** The caller's attempt at making it, as a create's (`CreateSandboxInput.attempt`). */
+			readonly attempt?: number;
 			readonly egress?: HostEgress;
 			readonly gitSigning?: HostGitSigning;
 			readonly clearGitSigning?: boolean;
@@ -216,7 +218,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 			if (await store.replacePlacement(settled)) return settled;
 		} else {
 			const written = await store.updatePlacement(admitted.sandboxId, (latest) =>
-				latest.hostId === admitted.hostId && latest.createdAt === admitted.createdAt && latest.fenced === undefined
+				samePlacement(latest, admitted) && latest.fenced === undefined
 					? { ...asReported(latest, sandbox, host, clock.now()), updatedAt: clock.now() }
 					: undefined,
 			);
@@ -240,21 +242,26 @@ export function createPlacing(options: PlacingOptions): Placing {
 	 * The copy a create or fork made on its host after its admission went, where it can't be fenced there
 	 * (`fenceOrphan`) because the sandbox is placed on another host now (a create of the same ID since): deleted on its
 	 * host now, which has just answered. Never where the placement is on that host (its own fence, or a newer admission
-	 * there, whose copy has this ID), owes that host a copy's removal (which deletes it), or has a move or upgrade under
-	 * way (which may have a copy there). Best effort: one its host doesn't take is logged.
+	 * there, whose copy has this ID), unless the host tells the two apart (`HOST_FEATURES.admissions`); nor where it owes
+	 * that host a copy's removal (which deletes it), or has a move or upgrade under way (which may have a copy there). Best
+	 * effort: one its host doesn't take is logged, and deleted as the host next says hello with it (`reconcile`).
 	 */
 	const deleteStray = async (admitted: PlacementRecord): Promise<void> => {
 		const latest = await store.getPlacement(admitted.sandboxId);
+		const tellsApart =
+			latest?.admission !== admitted.admission &&
+			storedFacts((await store.getHost(admitted.hostId))?.facts)?.features?.includes(HOST_FEATURES.admissions) === true;
 		if (
 			latest === undefined ||
-			latest.hostId === admitted.hostId ||
+			(latest.hostId === admitted.hostId && (!tellsApart || latest.fenced !== undefined)) ||
 			latest.cleanup?.hostId === admitted.hostId ||
 			latest.move !== undefined ||
 			latest.upgrade !== undefined
 		) {
 			return;
 		}
-		await onHost(admitted.hostId, HostMethods.delete, { sandboxId: admitted.sandboxId }).then(
+		// Now or never, unless it can only find its own: sent later, it could find what was placed on this host since.
+		await onHost(admitted.hostId, HostMethods.delete, deletionOf(admitted), tellsApart ? {} : { once: true }).then(
 			() => log(`[hosts] sandbox ${admitted.sandboxId}'s late copy deleted on host ${admitted.hostId}`),
 			(error: unknown) => {
 				const why = error instanceof Error ? error.message : String(error);
@@ -275,15 +282,8 @@ export function createPlacing(options: PlacingOptions): Placing {
 	const fenceOrphan = async (admitted: PlacementRecord): Promise<boolean> => {
 		const hostId = admitted.hostId;
 		const at = clock.now();
-		const { cleanup: _owed, fenced: _fenced, move: _move, upgrade: _upgrade, attempt: _attempt, ...copy } = admitted;
-		const orphan: PlacementRecord = {
-			...copy,
-			state: "lost",
-			fenced: at,
-			orphan: true,
-			createdAt: at,
-			updatedAt: at,
-		};
+		const { cleanup: _owed, ...copy } = admitted;
+		const orphan = orphanOf(copy, at);
 		const over = await store.updatePlacement(admitted.sandboxId, (latest) =>
 			isLeftover(latest) && latest.hostId !== hostId ? { ...orphan, cleanup: latest.cleanup } : undefined,
 		);
@@ -305,9 +305,18 @@ export function createPlacing(options: PlacingOptions): Placing {
 		return error;
 	};
 
+	/** Refusals of an admission because its sandbox's placement had changed since it was read: read again, it may go in. */
+	const changedErrors = new WeakSet<object>();
+	const taken = (message: string) => {
+		const error = new KantelError("conflict", message);
+		takenErrors.add(error);
+		return error;
+	};
+
 	/**
 	 * Admits a new placement (a create, a snapshot's restore, a never-placed start, a fork) on its host: the one rule
-	 * every one is put under (`admits`), in one write (`placeOnTakingHost`). Answers the pool its host was in as it took
+	 * every one is put under (`admits`), in one write (`placeOnTakingHost`), and only over `over`, the placement it read
+	 * and may replace (`refuseTaken`, `lostCopyOf`), as it was: `conflict` (`changedErrors`) once it isn't. Answers the pool its host was in as it took
 	 * it, which the sandbox is in. `unavailable`, `host_unavailable`, writing nothing, while the host drains, once it is
 	 * revoked, or once it is in another pool than `poolId`.
 	 */
@@ -315,13 +324,15 @@ export function createPlacing(options: PlacingOptions): Placing {
 		placement: PlacementRecord,
 		poolId: string | undefined,
 		hostName: string,
-		maxVcpus?: number,
+		maxVcpus: number | undefined,
+		over: PlacementRecord | undefined,
 	): Promise<{ readonly poolId?: string }> => {
-		const admitted = await store.placeOnTakingHost(placement, poolId, maxVcpus);
+		const admitted = await store.placeOnTakingHost(placement, poolId, maxVcpus, over);
 		if (admitted === "vcpus") throw vcpusTaken(hostName);
-		// A late copy of a deleted sandbox with this ID, still to be deleted on its host (`fenceOrphan`).
-		if (admitted === "orphan") {
-			throw new KantelError("conflict", "A sandbox with that ID is still being deleted on its host; try again later");
+		if (admitted === "taken") {
+			const changed = taken("A sandbox with that ID was placed, or was being deleted, meanwhile; try again");
+			changedErrors.add(changed);
+			throw changed;
 		}
 		if (admitted === undefined) {
 			throw placementError(
@@ -344,8 +355,19 @@ export function createPlacing(options: PlacingOptions): Placing {
 		host: HostRecord | undefined,
 		error: unknown,
 	): Promise<unknown> => {
+		// Its host may have something under its ID already, which can only be an earlier attempt's, made late. The placement
+		// becomes that one's, for its fence to find out whose it is and delete it by that: nothing it leaves is untracked.
+		if (isKantelError(error, "conflict")) {
+			const left = await store.updatePlacement(placement.sandboxId, (latest) => {
+				if (!samePlacement(latest, placement) || latest.fenced !== undefined) return undefined;
+				return { ...orphanOf(latest, clock.now()), unidentified: true };
+			});
+			if (left !== undefined) report(fenceConnected(left.hostId));
+			return error;
+		}
 		if (!unanswered(error)) {
-			await store.removePlacement(placement.sandboxId);
+			// Its own only: refused late, it may have been given up on, and the sandbox placed again.
+			await store.removePlacementIf(placement.sandboxId, (latest) => samePlacement(latest, placement));
 			return error;
 		}
 		const name = host?.name ?? placement.hostId;
@@ -363,8 +385,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 	 * own. One the host's hello didn't name is `lost` by it, which it isn't while it is asked for again.
 	 */
 	const stillStarting = async (admitted: PlacementRecord): Promise<boolean> => {
-		const ours = (latest: PlacementRecord) =>
-			latest.hostId === admitted.hostId && latest.createdAt === admitted.createdAt && latest.fenced === undefined;
+		const ours = (latest: PlacementRecord) => samePlacement(latest, admitted) && latest.fenced === undefined;
 		const again = await store.updatePlacement(admitted.sandboxId, (latest) =>
 			ours(latest) && latest.state === "lost" ? { ...latest, state: "starting", updatedAt: clock.now() } : undefined,
 		);
@@ -376,21 +397,24 @@ export function createPlacing(options: PlacingOptions): Placing {
 	/**
 	 * Refuses a create or fork whose ID is placed already. One its host has since said it doesn't have (`lost`, by its
 	 * hello) may be made again: the compute plane retries a create that went unanswered this way. One still `starting`
-	 * from such a create isn't known either way yet; one its host has is there, for a delete to end.
+	 * from such a create isn't known either way yet; one its host has is there, for a delete to end. A later attempt's
+	 * than `attempt` stands whatever became of it: this one was given up on.
 	 */
-	const refuseTaken = (existing: PlacementRecord | undefined) => {
-		// A late copy of a deleted sandbox (`orphan`) is still to be deleted on its host: never placed over.
-		if (existing?.orphan === true) {
-			throw new KantelError("conflict", "A sandbox with that ID is still being deleted on its host; try again later");
+	const refuseTaken = (existing: PlacementRecord | undefined, attempt = 0) => {
+		// A copy no longer wanted (`orphan`), or being deleted on its host now, is never placed over: its delete, which
+		// names the sandbox alone, would take what is made there.
+		if (existing?.orphan === true || existing?.deleter !== undefined) {
+			throw taken("A sandbox with that ID is still being deleted on its host; try again later");
 		}
-		if (existing === undefined || existing.state === "lost") return;
+		if (existing === undefined) return;
+		if ((existing.attempt ?? 0) > attempt) throw taken("The sandbox has been made again since");
+		if (existing.state === "lost") return;
 		if (existing.state === "starting") {
-			throw new KantelError(
-				"conflict",
+			throw taken(
 				"A sandbox with that ID is being made, or its host hasn't said yet whether it made it; try again once it has",
 			);
 		}
-		throw new KantelError("conflict", "A sandbox with that ID exists");
+		throw taken("A sandbox with that ID exists");
 	};
 
 	/**
@@ -408,7 +432,13 @@ export function createPlacing(options: PlacingOptions): Placing {
 		// A late copy of a deleted sandbox (`orphan`) isn't a lost host's: it is still to be deleted.
 		const clear = existing.move === undefined && existing.upgrade === undefined && existing.orphan !== true;
 		if (clear && existing.hostId === lostHost && existing.fenced !== undefined && existing.cleanup === undefined) {
-			return { hostId: lostHost, operationId: shortId("lst"), tier: existing.tier, fenced: true };
+			return {
+				hostId: lostHost,
+				operationId: shortId("lst"),
+				tier: existing.tier,
+				fenced: true,
+				...(existing.admission === undefined ? {} : { admission: existing.admission }),
+			};
 		}
 		const owes = existing.cleanup;
 		if (
@@ -434,8 +464,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 	 * owed. Where there was none, the create's goes.
 	 */
 	const putBackLost = async (written: PlacementRecord, previous: PlacementRecord | undefined): Promise<void> => {
-		const ours = (latest: PlacementRecord) =>
-			latest.hostId === written.hostId && latest.createdAt === written.createdAt && latest.state === "starting";
+		const ours = (latest: PlacementRecord) => samePlacement(latest, written) && latest.state === "starting";
 		// The fenced copy's removal, done meanwhile (its host back): not owed again.
 		const cleaned = (latest: PlacementRecord) => written.cleanup !== undefined && latest.cleanup === undefined;
 		// Nothing to put back: there was none, or what was there was that fenced copy, deleted now.
@@ -619,11 +648,16 @@ export function createPlacing(options: PlacingOptions): Placing {
 			const sandboxId = input.sandboxId ?? shortId("sbx");
 			if (!SANDBOX_ID.test(sandboxId)) throw new KantelError("invalid", "Not a valid sandbox ID");
 			// Two reads that don't depend on each other: one round trip.
-			const [existing, listed] = await Promise.all([store.getPlacement(sandboxId), store.listHosts()]);
+			const [read, listed] = await Promise.all([store.getPlacement(sandboxId), store.listHosts()]);
 			// Made again after its host was lost: over that host's fence, owing it the fenced copy's removal.
 			const replacing = input.replacesLost;
-			const owed = replacing === undefined ? undefined : lostCopyOf(existing, replacing.hostId);
-			if (replacing === undefined) refuseTaken(existing);
+			/** The placement it may replace, and what that owes: refused where it may not. */
+			const replaceable = (existing: PlacementRecord | undefined) => {
+				if (replacing !== undefined) return { existing, owed: lostCopyOf(existing, replacing.hostId) };
+				refuseTaken(existing, input.attempt);
+				return { existing, owed: undefined };
+			};
+			let over = replaceable(read);
 			// Never on the lost host itself.
 			const candidates = replacing === undefined ? listed : listed.filter((host) => host.id !== replacing.hostId);
 			const sticky = (input.stickyDisks?.length ?? 0) > 0;
@@ -632,6 +666,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 				const now = clock.now();
 				const placement: PlacementRecord = {
 					sandboxId,
+					admission: shortId("adm"),
 					hostId: chosen.host.id,
 					tier,
 					size: chosen.size.name,
@@ -650,11 +685,11 @@ export function createPlacing(options: PlacingOptions): Placing {
 					...(input.template?.snapshot !== undefined && template?.snapshot === undefined
 						? { templateBootedFresh: true as const }
 						: {}),
-					...(owed === undefined ? {} : { cleanup: owed }),
+					...(over.owed === undefined ? {} : { cleanup: over.owed }),
 				};
 				// Only while its host still takes sandboxes in its pool, and, under its pool's vCPU cap, still has the vCPUs: a
 				// drain or move since the hosts were read refuses it, and so do creates at once that took the last vCPUs.
-				const admitted = await admit(placement, input.poolId, chosen.host.name, chosen.maxVcpus);
+				const admitted = await admit(placement, input.poolId, chosen.host.name, chosen.maxVcpus, over.existing);
 				return { tier, shape, chosen, template, placement, admitted };
 			};
 			// A create another took the vCPUs from places again, on what is booked now: another host, or none.
@@ -665,6 +700,10 @@ export function createPlacing(options: PlacingOptions): Placing {
 					attempt = await placed();
 				} catch (error) {
 					if (error instanceof Object && vcpusTakenErrors.has(error) && tries < VCPU_PLACE_ATTEMPTS) continue;
+					if (error instanceof Object && changedErrors.has(error) && tries < VCPU_PLACE_ATTEMPTS) {
+						over = replaceable(await store.getPlacement(sandboxId));
+						continue;
+					}
 					// Refused with a host it may use just dropped, which may be the one with room: placed again once one is back.
 					if (waited || !isKantelError(error, "exhausted")) throw error;
 					waited = true;
@@ -683,7 +722,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 				}
 			}
 			const { tier, shape, chosen, template, placement, admitted } = attempt;
-			if (owed?.fenced === true) fenceSoon(owed.hostId);
+			if (over.owed?.fenced === true) fenceSoon(over.owed.hostId);
 			reserve(chosen.host.id, chosen.size.memoryMiB, chosen.size.diskGiB);
 			const mounts = mountHandoff(chosen.host.facts?.features, input.mounts);
 			try {
@@ -692,6 +731,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 					HostMethods.create,
 					{
 						sandboxId,
+						admission: placement.admission,
 						tier,
 						// A custom shape goes as its numbers (the host names it); a named size by its name.
 						size: tier === "isolate" || chosen.custom ? "" : chosen.size.name,
@@ -742,7 +782,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 				if (lateErrors.has(error as object)) throw error;
 				// What a lost host's fence held is put back: its copy's removal is still owed.
 				if (replacing !== undefined && !unanswered(error)) {
-					await putBackLost(placement, existing);
+					await putBackLost(placement, over.existing);
 					throw error;
 				}
 				throw await unplace(placement, chosen.host, error);
@@ -752,19 +792,22 @@ export function createPlacing(options: PlacingOptions): Placing {
 			const source = await placementOf(sandboxId);
 			const newId = input.newId ?? shortId("sbx");
 			if (!SANDBOX_ID.test(newId)) throw new KantelError("invalid", "Not a valid sandbox ID");
-			refuseTaken(await store.getPlacement(newId));
+			const existing = await store.getPlacement(newId);
+			refuseTaken(existing, input.attempt);
 			const now = clock.now();
 			// Its own placement: no attempt of its source's carries over.
 			const { attempt: _sourceAttempt, ...sourced } = source;
 			const placement: PlacementRecord = {
 				...sourced,
 				sandboxId: newId,
+				admission: shortId("adm"),
 				state: "starting",
 				createdAt: now,
 				updatedAt: now,
+				...(input.attempt === undefined ? {} : { attempt: input.attempt }),
 			};
 			// Admitted as a create is, on its source's host: refused while that host drains, or once it is in another pool.
-			const admitted = await admit(placement, input.poolId, source.hostId);
+			const admitted = await admit(placement, input.poolId, source.hostId, undefined, existing);
 			try {
 				// The host is read only for a fork with mounts, to know which it can do.
 				const features =
@@ -778,6 +821,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 					{
 						sandboxId,
 						newId,
+						admission: placement.admission,
 						snapshotId: shortId("snap"),
 						...(input.egress === undefined ? {} : { egress: input.egress }),
 						...(source.tier !== "microvm"

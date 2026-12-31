@@ -4519,9 +4519,11 @@ describe("hosts", () => {
 			store.sandboxes.update(sandboxId, (current) => ({ ...current, lifecycle: (current.lifecycle ?? 0) + 2 }));
 		revokeMeanwhile = () => root.revokeHost(STUB_HOST_ID);
 		const sandbox = await tom.createSandbox({ wait: true });
-		expect(sandbox.state).toBe("running");
+		// Neither the scan's nor the first boot's to end: it is the later boot's.
+		expect(sandbox.state).toBe("starting");
 		const events = (await tom.listEvents({ sandboxId: sandbox.id })).items.map((event) => event.type);
 		expect(events).not.toContain("sandbox.error");
+		expect(events).not.toContain("sandbox.running");
 	});
 
 	it("keeps a revocation that lands while a drain is in flight", async () => {

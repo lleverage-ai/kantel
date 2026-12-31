@@ -58,7 +58,7 @@ func (m *Manager) Fork(ctx context.Context, p proto.ForkParams) (proto.SandboxIn
 		// The fork's own: its protected placeholders aren't its source's.
 		env = p.Env
 	}
-	params := proto.CreateParams{SandboxID: p.NewID, Size: src.meta.Size, From: snapID, Env: env, SSHAuthorizedKeys: src.meta.SSHKeys, Egress: p.Egress, Owner: src.meta.Owner, Mounts: src.meta.Mounts}
+	params := proto.CreateParams{SandboxID: p.NewID, Admission: p.Admission, Size: src.meta.Size, From: snapID, Env: env, SSHAuthorizedKeys: src.meta.SSHKeys, Egress: p.Egress, Owner: src.meta.Owner, Mounts: src.meta.Mounts}
 	if params.Egress == nil {
 		params.Egress = src.meta.Egress
 	}

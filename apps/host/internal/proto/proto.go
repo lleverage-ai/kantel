@@ -109,6 +109,16 @@ func (e *MemoryDroppedError) Unwrap() error { return e.Err }
 // (Hello.Run). A control plane asks again only a host that reports it.
 const FeatureOperations = "operations"
 
+// FeatureMaking (HOST_FEATURES.making): sandbox.get, sandbox.list and the hello name a sandbox a create or fork under
+// way is still to make, as starting (and with no tier), before its tier has it. So a host with it that says it has none
+// has none coming.
+const FeatureMaking = "making"
+
+// FeatureAdmissions (HOST_FEATURES.admissions): a sandbox keeps the placement it was made for (CreateParams.Admission) and
+// names it wherever it is said (SandboxInfo.Admission). A delete that names one leaves a sandbox made for another, and a
+// create or fork for it is refused from then on, so one that comes late makes nothing.
+const FeatureAdmissions = "admissions"
+
 // Event is a sandbox's change of state, or a streamed command's output.
 type Event struct {
 	Kind    string       `json:"kind"`

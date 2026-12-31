@@ -32,7 +32,9 @@ type meta struct {
 	GitSigning     *proto.GitSigning `json:"gitSigning,omitempty"`
 	SigningVersion int64             `json:"signingVersion,omitempty"`
 	Owner          string            `json:"owner,omitempty"`
-	Error          string            `json:"error,omitempty"`
+	// Admission is the placement it was made for (proto.CreateParams.Admission).
+	Admission string `json:"admission,omitempty"`
+	Error     string `json:"error,omitempty"`
 	// HealthAt is the sandbox's healthAt as last written (FeatureExitStamps): its last machine's last health stamp, so a
 	// stopped sandbox's exit keeps naming the machine that ended across restarts of the host, and the next machine's
 	// stamps start above it.
@@ -169,7 +171,7 @@ func (m *Manager) writeMeta(s *sandbox) error {
 }
 
 func (m *Manager) info(s *sandbox) proto.SandboxInfo {
-	info := proto.SandboxInfo{ID: s.meta.ID, Tier: Tier, Size: s.meta.Size, State: s.meta.State, Memory: s.meta.Memory, Error: s.meta.Error, CreatedAt: s.meta.CreatedAt, Owner: s.meta.Owner, Base: baseOf(s.vmDir())}
+	info := proto.SandboxInfo{ID: s.meta.ID, Admission: s.meta.Admission, Tier: Tier, Size: s.meta.Size, State: s.meta.State, Memory: s.meta.Memory, Error: s.meta.Error, CreatedAt: s.meta.CreatedAt, Owner: s.meta.Owner, Base: baseOf(s.vmDir())}
 	if info.Base != "" {
 		info.BaseAt = baseAtOf(s.vmDir())
 	}

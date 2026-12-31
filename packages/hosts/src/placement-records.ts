@@ -38,6 +38,19 @@ export const asReported = (
 	};
 };
 
+/**
+ * Whether what a host says of a sandbox is of the one `placement` had made: not where it names another
+ * (`HOST_FEATURES.admissions`), which an earlier attempt under the same ID made.
+ */
+export const madeFor = (placement: PlacementRecord, sandbox: { readonly admission?: unknown }): boolean =>
+	typeof sandbox.admission !== "string" ||
+	placement.admission === undefined ||
+	sandbox.admission === placement.admission;
+
+/** Whether a placement is still the one read as `read`: on that host, by the name it was admitted with, and then. */
+export const samePlacement = (latest: PlacementRecord, read: PlacementRecord): boolean =>
+	latest.hostId === read.hostId && latest.createdAt === read.createdAt && latest.admission === read.admission;
+
 export interface PlacementRecordsOptions {
 	readonly store: HostStore;
 	readonly clock: Clock;
@@ -46,14 +59,13 @@ export interface PlacementRecordsOptions {
 export interface PlacementRecords {
 	hostOf(hostId: string): Promise<HostRecord>;
 	placementOf(sandboxId: string): Promise<PlacementRecord>;
-	/** Applies a host's report of a sandbox to its placement as it is now, while it is still that host's. */
+	/** Applies a host's report of a sandbox to `read`, its placement as read for it, as that is now: false once it isn't. */
 	applyReport(
-		sandboxId: string,
-		hostId: string,
+		read: PlacementRecord,
 		tier: unknown,
-		reported: { readonly state: string; readonly size?: unknown },
+		reported: { readonly state: string; readonly size?: unknown; readonly admission?: unknown },
 		host: HostRecord | undefined,
-	): Promise<PlacementRecord | undefined>;
+	): Promise<boolean>;
 	/** Writes `placement` with what its host answered of it. */
 	settle(placement: PlacementRecord, sandbox: HostSandbox, host?: HostRecord): Promise<PlacementRecord>;
 }
@@ -75,22 +87,26 @@ export function createPlacementRecords(options: PlacementRecordsOptions): Placem
 
 	/**
 	 * A host's report of a sandbox (an event, its hello, a call's answer), applied to its placement as it is now, never to
-	 * the one read before: only while that placement is still on `hostId`, and of the tier reported (`tier`, or the one
-	 * read for a report that doesn't say), so a report read before an upgrade's handover can't write back the isolate,
-	 * its host or its upgrade. Only its state and size change. Answers what was written, or undefined.
+	 * the one read before: only while it is still that placement (`samePlacement`), and of the tier reported (`tier`, or
+	 * the one read for a report that doesn't say), so a report read before an upgrade's handover can't write back the
+	 * isolate, its host or its upgrade, and one of an earlier attempt's machine never touches a later one's. Only its
+	 * state and size change. Answers whether it was still that placement.
 	 */
-	const applyReport = (
-		sandboxId: string,
-		hostId: string,
+	const applyReport = async (
+		read: PlacementRecord,
 		tier: unknown,
-		reported: { readonly state: string; readonly size?: unknown },
+		reported: { readonly state: string; readonly size?: unknown; readonly admission?: unknown },
 		host: HostRecord | undefined,
-	): Promise<PlacementRecord | undefined> =>
-		store.updatePlacement(sandboxId, (latest) => {
-			if (latest.hostId !== hostId || latest.tier !== tier) return undefined;
+	): Promise<boolean> => {
+		let ours = false;
+		await store.updatePlacement(read.sandboxId, (latest) => {
+			ours = samePlacement(latest, read) && madeFor(latest, reported) && latest.tier === tier;
+			if (!ours) return undefined;
 			const next = asReported(latest, reported, host, clock.now());
 			return next === latest ? undefined : next;
 		});
+		return ours;
+	};
 
 	const settle = async (
 		placement: PlacementRecord,

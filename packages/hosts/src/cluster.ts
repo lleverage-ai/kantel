@@ -53,23 +53,30 @@ export interface ClusterStore {
 	getReplica(id: string): Promise<ReplicaRecord | undefined>;
 	/** Replicas seen at or after `since`. */
 	liveReplicas(since: number): Promise<ReplicaRecord[]>;
-	/** Forgets a replica and every host it held. */
+	/** Forgets a replica, and ends its claims (`releaseHost`). */
 	removeReplica(id: string): Promise<void>;
-	/** Forgets replicas not seen since `before`, and every host they held. */
+	/** Forgets replicas not seen since `before`, and ends their claims. */
 	sweepReplicas(before: number): Promise<void>;
-	/** Records that `replicaId` holds the host now; resolves the claim's epoch. */
+	/** Records that `replicaId` holds the host now; resolves the claim's epoch, above every one the host has had. */
 	claimHost(hostId: string, replicaId: string, now: number): Promise<number>;
-	/** Forgets the claim, if it is still this one. */
+	/** Ends the claim, if it is still this one: nobody holds the host, whose epoch is kept. */
 	releaseHost(hostId: string, replicaId: string, epoch: number): Promise<void>;
+	/** The epoch of a host's last claim, ended or not. */
+	lastEpoch(hostId: string): Promise<number | undefined>;
 	getOwner(hostId: string): Promise<HostOwner | undefined>;
 	owners(): Promise<HostOwner[]>;
 }
+
+/** What a host nobody holds has for its replica: its epoch is kept, so a later claim is never taken for an earlier one. */
+const NOBODY = "";
 
 export function createMemoryClusterStore(): ClusterStore {
 	const replicas = new Map<string, ReplicaRecord>();
 	const owners = new Map<string, HostOwner>();
 	const forgetHostsOf = (replicaId: string) => {
-		for (const [hostId, owner] of owners) if (owner.replicaId === replicaId) owners.delete(hostId);
+		for (const [hostId, owner] of owners) {
+			if (owner.replicaId === replicaId) owners.set(hostId, { ...owner, replicaId: NOBODY });
+		}
 	};
 	return {
 		async putReplica(replica) {
@@ -101,14 +108,19 @@ export function createMemoryClusterStore(): ClusterStore {
 		},
 		async releaseHost(hostId, replicaId, epoch) {
 			const owner = owners.get(hostId);
-			if (owner?.replicaId === replicaId && owner.epoch === epoch) owners.delete(hostId);
+			if (owner?.replicaId === replicaId && owner.epoch === epoch) {
+				owners.set(hostId, { ...owner, replicaId: NOBODY });
+			}
+		},
+		async lastEpoch(hostId) {
+			return owners.get(hostId)?.epoch;
 		},
 		async getOwner(hostId) {
 			const owner = owners.get(hostId);
-			return owner === undefined ? undefined : { ...owner };
+			return owner === undefined || owner.replicaId === NOBODY ? undefined : { ...owner };
 		},
 		async owners() {
-			return [...owners.values()].map((owner) => ({ ...owner }));
+			return [...owners.values()].filter((owner) => owner.replicaId !== NOBODY).map((owner) => ({ ...owner }));
 		},
 	};
 }
@@ -172,15 +184,15 @@ export function createSqlClusterStore(driver: SqlDriver): ClusterStore {
 		},
 		async removeReplica(id) {
 			await driver.batch([
-				{ sql: "DELETE FROM compute_host_owners WHERE replica_id = ?", params: [id] },
+				{ sql: "UPDATE compute_host_owners SET replica_id = ? WHERE replica_id = ?", params: [NOBODY, id] },
 				{ sql: "DELETE FROM compute_gateway_replicas WHERE id = ?", params: [id] },
 			]);
 		},
 		async sweepReplicas(before) {
 			await driver.batch([
 				{
-					sql: "DELETE FROM compute_host_owners WHERE replica_id IN (SELECT id FROM compute_gateway_replicas WHERE heartbeat_at < ?)",
-					params: [before],
+					sql: "UPDATE compute_host_owners SET replica_id = ? WHERE replica_id IN (SELECT id FROM compute_gateway_replicas WHERE heartbeat_at < ?)",
+					params: [NOBODY, before],
 				},
 				{ sql: "DELETE FROM compute_gateway_replicas WHERE heartbeat_at < ?", params: [before] },
 			]);
@@ -196,18 +208,27 @@ export function createSqlClusterStore(driver: SqlDriver): ClusterStore {
 			return sqlNumber(row?.epoch);
 		},
 		async releaseHost(hostId, replicaId, epoch) {
-			await driver.query("DELETE FROM compute_host_owners WHERE host_id = ? AND replica_id = ? AND epoch = ?", [
-				hostId,
-				replicaId,
-				epoch,
-			]);
+			await driver.query(
+				"UPDATE compute_host_owners SET replica_id = ? WHERE host_id = ? AND replica_id = ? AND epoch = ?",
+				[NOBODY, hostId, replicaId, epoch],
+			);
+		},
+		async lastEpoch(hostId) {
+			const [row] = await driver.query("SELECT epoch FROM compute_host_owners WHERE host_id = ?", [hostId]);
+			return row === undefined ? undefined : sqlNumber(row.epoch);
 		},
 		async getOwner(hostId) {
-			const [row] = await driver.query("SELECT * FROM compute_host_owners WHERE host_id = ?", [hostId]);
+			const [row] = await driver.query("SELECT * FROM compute_host_owners WHERE host_id = ? AND replica_id <> ?", [
+				hostId,
+				NOBODY,
+			]);
 			return row === undefined ? undefined : ownerOf(row);
 		},
 		async owners() {
-			return (await driver.query("SELECT * FROM compute_host_owners ORDER BY host_id")).map(ownerOf);
+			const rows = await driver.query("SELECT * FROM compute_host_owners WHERE replica_id <> ? ORDER BY host_id", [
+				NOBODY,
+			]);
+			return rows.map(ownerOf);
 		},
 	};
 }
@@ -374,10 +395,17 @@ export interface HostCluster {
 	route(local: HostHub): HostHub;
 	/** This replica's own hub: what a peer's request runs on. */
 	local(): HostHub;
-	/** A host's connection was welcomed here. */
-	claim(hostId: string): Promise<void>;
-	/** A host's connection here ended. */
-	release(hostId: string): void;
+	/** A host connected here: it is this replica's from then on, whichever held it. Resolves the claim, for `holds`. */
+	claim(hostId: string): Promise<number>;
+	/** This replica's claim of a host now, for `holds`: undefined where it has none. */
+	claimOf(hostId: string): number | undefined;
+	/**
+	 * Whether the claim `claimOf` answered is still a host's last, as the store has it: nobody has held it since, whether or
+	 * not the connection it was made for has ended.
+	 */
+	holds(hostId: string, claim: number | undefined): Promise<boolean>;
+	/** A host's connection here ended: lets go of `claim`, the one made for it, and never of a later connection's. */
+	release(hostId: string, claim: number | undefined): void;
 	/** Registers this replica and keeps it fresh. */
 	start(): Promise<void>;
 	/** Forgets this replica and the hosts it held, so the others stop routing here. */
@@ -503,6 +531,7 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 		const epoch = await store.claimHost(hostId, replicaId, now());
 		claims.set(hostId, epoch);
 		remote.delete(hostId);
+		return epoch;
 	};
 
 	const safely = (what: string, work: Promise<unknown>) => {
@@ -589,13 +618,14 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 			};
 		},
 		local: hub,
-		async claim(hostId) {
-			await claimHere(hostId);
+		claim: claimHere,
+		claimOf: (hostId) => claims.get(hostId),
+		async holds(hostId, claim) {
+			return claim !== undefined && (await store.lastEpoch(hostId)) === claim;
 		},
-		release(hostId) {
-			const epoch = claims.get(hostId);
+		release(hostId, epoch) {
 			if (epoch === undefined) return;
-			claims.delete(hostId);
+			if (claims.get(hostId) === epoch) claims.delete(hostId);
 			safely(`releasing host ${hostId}`, store.releaseHost(hostId, replicaId, epoch));
 		},
 		async start() {

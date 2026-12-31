@@ -530,6 +530,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const creates = createCreates({
 		...base,
 		records,
+		claims,
 		access,
 		hosts: hostRegistry,
 		snapshots,

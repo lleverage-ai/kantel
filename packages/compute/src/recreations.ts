@@ -8,7 +8,7 @@ import { KantelError } from "@kantel/contracts";
 import { ownerRemains } from "./auth.ts";
 import { isCreateOutcomeUnknown, type Placement, type SandboxBackend, type SnapshotCopies } from "./backend.ts";
 import { placedBase } from "./base-status.ts";
-import { type Boots, placedTemplate, sizingOf } from "./boots.ts";
+import { type Boots, placedTemplate, sizingOf, unsettledCreate } from "./boots.ts";
 import type { SandboxClaims } from "./claims.ts";
 import type { Egress } from "./egress.ts";
 import type { EnvironmentSetup } from "./environment-setup.ts";
@@ -19,7 +19,7 @@ import type { Losses } from "./losses.ts";
 import { HOST_LOST_REASON, NOT_RECREATED, notRecreated } from "./lost-hosts.ts";
 import { backendMounts, pendingMounts } from "./mounts-service.ts";
 import { pooled } from "./pools.ts";
-import { neverPlaced, type SandboxRecords } from "./sandbox-records.ts";
+import type { SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import type { StickyDisks } from "./sticky-disks.ts";
 import type { Stops } from "./stops.ts";
@@ -38,16 +38,12 @@ export const RECREATED_STOP_REASON =
 /** The states a sandbox made again on another host is left running in; from any other, it is stopped again. */
 const RECREATED_RUNNING: readonly computeSchema.SandboxState[] = ["starting", "running", "moving"];
 
-/**
- * A create (or fork) the sweep may settle: `starting`, never placed (`neverPlaced`), and no move, upgrade or stop of
- * its own under way, so a backend's word on its create is the only word there is to wait for.
- */
-const unsettledCreate = (sandbox: StoredSandbox): boolean =>
-	sandbox.state === "starting" &&
-	neverPlaced(sandbox) &&
-	sandbox.moving === undefined &&
-	sandbox.upgrading === undefined &&
-	sandbox.stopFor === undefined;
+/** Why a create whose gateway stopped before any host was given it failed (`settleLostCreate`). */
+const NEVER_HANDED_OVER = "The gateway making it stopped before it was on a host";
+
+/** What to do about a sandbox that was never made: started, it is made again, unless it was forked live (`latestRef`). */
+const makeAgain = ({ source }: StoredSandbox): string =>
+	source !== undefined && source.snapshotId === undefined ? "fork its source again" : "start it to make it again";
 
 export interface RecreationsOptions {
 	readonly store: ComputeStore;
@@ -78,8 +74,11 @@ export interface Recreations {
 	finishRecreate(sandbox: StoredSandbox): Promise<void>;
 	/** Settles one being made again whose gateway went quiet, or tries it again. */
 	retryStaleRecreate(sandboxId: string): Promise<void>;
-	/** Settles a create or fork whose answer was lost, from what its host has reported since. */
-	settleLostCreate(sandboxId: string): Promise<void>;
+	/**
+	 * Settles a create or fork whose answer, or whose gateway, was lost, from what its host has reported since. Answers
+	 * whether no host was given it.
+	 */
+	settleLostCreate(sandboxId: string): Promise<boolean>;
 }
 
 export function createRecreations(options: RecreationsOptions): Recreations {
@@ -262,7 +261,7 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 					return;
 				}
 				const booted = await boot(
-					starting.id,
+					starting,
 					async () => placement,
 					undefined,
 					{
@@ -284,20 +283,18 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 
 	/**
 	 * The sweep's settling of a sandbox being made again whose gateway went quiet at it: as a create whose answer was lost
-	 * first (`settleLostCreate`: its host's word, where its create was admitted), then, once that is done and still
-	 * nothing settles it, tried again (`retryRecreate`), unless this gateway is at it. Only one whose create its backend
-	 * doesn't hold admitted (`createAdmitted`: never sent, refused, or its placement gone, the lost host's fenced copy
-	 * deleted as that host came back). One admitted whose host hasn't said yet keeps its attempt for its host's word
-	 * (`settleLostCreate`), never planned again over it.
+	 * first (`settleLostCreate`: its host's word, where its create was admitted), then, where no host was given it, tried
+	 * again (`retryRecreate`), unless this gateway is at it: never sent, refused, or its placement gone, the lost host's
+	 * fenced copy deleted as that host came back. One admitted whose host hasn't said yet keeps its attempt for its host's
+	 * word, never planned again over it.
 	 */
 	async function retryStaleRecreate(sandboxId: string): Promise<void> {
-		await settleLostCreate(sandboxId);
+		if (!(await settleLostCreate(sandboxId))) return;
 		const latest = await store.sandboxes.get(sandboxId);
 		if (latest?.recreating === undefined || !unsettledCreate(latest) || pending.has(sandboxId)) return;
 		// Its new host being lost (`losing`): that loss settles it, never a retry planned against the host it left.
 		if (latest.losing !== undefined) return;
 		if (!claims.stale("recreating", latest)) return;
-		if ((await backend.createAdmitted?.(sandboxId, latest.lifecycle ?? 0)) === true) return;
 		await retryRecreate(latest);
 	}
 
@@ -394,8 +391,11 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 	 *   (`reportExit`): its machine is kept, for a start to boot again or a delete to end;
 	 * - not made, it is `error` saying so, never placed, and a start makes it again (`bootAgain`).
 	 *
-	 * One whose host hasn't said is left `starting`. A report under `CREATE_SETTLE_GRACE_MS` old is left to the gateway
-	 * that may still be finishing it.
+	 * While its gateway may be at it (its lease, `booting` or `recreating`, isn't stale), one whose host hasn't said, or
+	 * which no host was given, is left `starting`, and a report under `CREATE_SETTLE_GRACE_MS` old is left to that gateway.
+	 * Once it is stale nothing more comes of that gateway: a host that hasn't said is asked, and one no host was given is
+	 * `error` too (or, being made again, for the caller to try again). So whenever its gateway stopped, it is settled once
+	 * its lease is over, unless its host is away, whose return or loss settles it.
 	 *
 	 * Everything is keyed on the attempt it read (`lifecycle`, which every move of its state moves on, and which its create
 	 * sent as `SandboxSpec.attempt`). Its evidence is the host's word on that attempt alone: its placement, stamped with
@@ -405,22 +405,36 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 	 * number of gateways may settle the same attempt at once and one wins, and a late one, or one whose gateway went,
 	 * neither reads another attempt's word nor writes over another attempt.
 	 */
-	async function settleLostCreate(sandboxId: string): Promise<void> {
+	async function settleLostCreate(sandboxId: string): Promise<boolean> {
 		const settleCreate = backend.settleCreate;
-		if (settleCreate === undefined) return;
-		await track([sandboxId], async () => {
+		// Not known: a create sent again is the backend's to refuse (`conflict`).
+		if (settleCreate === undefined) return true;
+		return track([sandboxId], async () => {
 			const read = await store.sandboxes.get(sandboxId);
-			if (read === undefined || !unsettledCreate(read)) return;
+			if (read === undefined || !unsettledCreate(read)) return false;
 			const lifecycle = read.lifecycle ?? 0;
+			const work = read.recreating === undefined ? "booting" : "recreating";
+			const lastAt = claims.saidAt(work, read);
+			const gone = claims.stale(work, read);
 			// Never while a loss of its host has begun (`losing`), which settles it; one whose fence didn't land drops it.
 			const attempt = (current: StoredSandbox) =>
 				unsettledCreate(current) && (current.lifecycle ?? 0) === lifecycle && current.losing === undefined;
-			const outcome = await settleCreate.call(backend, sandboxId, lifecycle);
-			if (outcome.state === "pending" || outcome.reportedAt + CREATE_SETTLE_GRACE_MS > now()) return;
+			// That there is no machine holds only while its gateway hasn't said since that it is at it: it may be making one.
+			const unmade = (current: StoredSandbox) => attempt(current) && claims.saidAt(work, current) === lastAt;
+			const outcome = await settleCreate.call(backend, sandboxId, lifecycle, { lastAt: lastAt ?? 0, gone });
+			if (outcome.state === "unplaced") {
+				if (gone && read.recreating === undefined) {
+					const reason = `${NEVER_HANDED_OVER}: ${makeAgain(read)}`;
+					await fail(sandboxId, new KantelError("unavailable", reason), "starting", unmade);
+				}
+				return true;
+			}
+			if (outcome.state === "pending") return false;
+			if (!gone && outcome.reportedAt + CREATE_SETTLE_GRACE_MS > now()) return false;
 			if (outcome.state === "running") {
 				// What egress the lost create sent isn't known: its boot sends what it has now before it runs.
 				const booted = await boot(
-					sandboxId,
+					read,
 					async () => outcome.placement,
 					undefined,
 					{ egressRevision: undefined },
@@ -429,16 +443,17 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 				);
 				// Its environments' files now it runs; their repositories wait for a start by someone who may clone them.
 				if (booted?.state === "running") await provision(booted.id, []).catch(() => undefined);
-				return;
+				return false;
 			}
 			if (outcome.state === "lost") {
 				// One being made again on another host (`recreating`) is lost again, saying why.
 				if (read.recreating !== undefined) {
-					await loseRecreation(sandboxId, attempt, notRecreated(`${NOT_RECREATED.failed} (${outcome.reason})`));
-					return;
+					await loseRecreation(sandboxId, unmade, notRecreated(`${NOT_RECREATED.failed} (${outcome.reason})`));
+					return false;
 				}
-				await fail(sandboxId, new KantelError("unavailable", outcome.reason), "starting", attempt);
-				return;
+				const reason = `${outcome.reason}: ${makeAgain(read)}`;
+				await fail(sandboxId, new KantelError("unavailable", reason), "starting", unmade);
+				return false;
 			}
 			const { placement, reason } = outcome;
 			await transition(
@@ -459,6 +474,7 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 				attempt,
 				saying(() => [{ type: "sandbox.error", data: { previousState: "starting", reason } }]),
 			);
+			return false;
 		});
 	}
 

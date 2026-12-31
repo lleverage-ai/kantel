@@ -6,8 +6,10 @@
 import { type Clock, isKantelError, KantelError } from "@kantel/contracts";
 import type { OnHost } from "./checked-calls.ts";
 import type { LinkedCompute } from "./compute-link.ts";
-import type { ReliableHub } from "./host-calls.ts";
+import type { HostCallOptions, ReliableHub } from "./host-calls.ts";
 import { kantelErrorFromHost } from "./host-errors.ts";
+import { shortId } from "./ids.ts";
+import { samePlacement } from "./placement-records.ts";
 import { HostMethods, type HostSandbox } from "./protocol.ts";
 import { type HostStore, isLeftover, type PlacementRecord } from "./store.ts";
 
@@ -16,6 +18,40 @@ import { type HostStore, isLeftover, type PlacementRecord } from "./store.ts";
  * a replica that didn't yet see the host connected to another is carried out within this.
  */
 const FENCE_CHECK_MS = 60 * 1000;
+/** How long past its delete's time limit a fence's run is waited for (`PlacementRecord.deleter`): a gateway may go. */
+const DELETER_GRACE_MS = 10 * 1000;
+/** How long a host is given to say what it has under a sandbox's ID (`PlacementRecord.unidentified`). */
+const IDENTIFY_MS = 10 * 1000;
+
+/** A host's delete of the copy a placement's own attempt made there, by its name or as one that has none, and no other. */
+export function deletionOf({
+	sandboxId,
+	admission,
+}: {
+	readonly sandboxId: string;
+	readonly admission?: string | undefined;
+}): object {
+	return { sandboxId, ...(admission === undefined ? { unnamed: true } : { admission }) };
+}
+
+/** Calls a host for a fence: over any link it has, or the one it is connecting on (`onFence`). */
+export type FenceCall = (method: string, params: unknown, options?: HostCallOptions) => Promise<unknown>;
+
+/**
+ * A placement as no more than a copy to be deleted on its host (`PlacementRecord.orphan`), fenced there at `at`. Its own
+ * `createdAt`, so what was read of the placement before is never taken for it.
+ */
+export function orphanOf(placement: PlacementRecord, at: number): PlacementRecord {
+	const { move: _move, upgrade: _upgrade, attempt: _attempt, deleter: _deleter, ...copy } = placement;
+	return {
+		...copy,
+		state: "lost",
+		fenced: at,
+		orphan: true,
+		createdAt: Math.max(at, placement.createdAt + 1),
+		updatedAt: at,
+	};
+}
 
 export interface LeftCopiesOptions {
 	readonly store: HostStore;
@@ -25,6 +61,8 @@ export interface LeftCopiesOptions {
 	/** Whether other replicas share the store, any of which may fence a sandbox on a host connected here. */
 	readonly clustered: boolean;
 	readonly clock: Clock;
+	/** The time limit of a delete sent to a host. */
+	readonly callTimeoutMs: number;
 	readonly log: (message: string) => void;
 	readonly report: (work: Promise<unknown>) => void;
 }
@@ -60,7 +98,15 @@ export interface LeftCopies {
 	/** Removes a placement while `should` says so, all but a copy it still owes another host. */
 	forgetPlacement(sandboxId: string, should: (placement: PlacementRecord) => boolean): Promise<boolean>;
 	/** Deletes a host's fenced sandboxes with `call`: how many had to be left for a later try. */
-	runFences(hostId: string, call: (method: string, params: unknown) => Promise<unknown>): Promise<number>;
+	runFences(hostId: string, call: FenceCall): Promise<number>;
+	/**
+	 * Ends one attempt at making a sandbox, given up on: what it made, or may be making, goes, and another attempt's
+	 * placement is left as it is. The placement is made over to its host's fence in one write, and only the fence deletes:
+	 * nothing is placed over it until that has ended (`refuseTaken`), and the delete names what the attempt made
+	 * (`PlacementRecord.admission`), so one a gateway sends late, or its host carries out late, leaves what a later attempt
+	 * made.
+	 */
+	letGo(sandboxId: string, attempt: number): Promise<void>;
 	/** `runFences` for a host connected here, tried again on its heartbeats until it is done. */
 	fenceConnected(hostId: string): Promise<void>;
 	/** `fenceConnected` now if the host is connected, else once it is. */
@@ -73,7 +119,7 @@ export interface LeftCopies {
 }
 
 export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
-	const { store, hub, onHost, compute, clock, log, report } = options;
+	const { store, hub, onHost, compute, clock, callTimeoutMs, log, report } = options;
 
 	/**
 	 * Removes the isolate an upgrade left on `hostId` once its microVM was placed elsewhere (`cleanup`), and clears what
@@ -93,7 +139,7 @@ export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
 			const params = owed.fenced
 				? // A lost host's fenced copy (`replacesLost`) goes as a fence's does, its automatic snapshots with it (the
 					// compute plane forgot them with its loss), and only of its tier.
-					{ sandboxId, tier: owed.tier ?? "microvm" }
+					{ ...deletionOf({ sandboxId, admission: owed.admission }), tier: owed.tier ?? "microvm" }
 				: {
 						sandboxId,
 						// Its snapshots kept: the sandbox lives on, and they stay its, an isolate's (a host from before
@@ -156,7 +202,14 @@ export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
 			const owed = latest.cleanup;
 			if (!should(latest) || owed === undefined || owed.hostId === latest.hostId) return undefined;
 			// A lost host's fence (`fenced`) was this host's: what is owed the other is deleted as any leftover is.
-			const { upgrade: _upgrade, move: _move, fenced: _fenced, ...rest } = latest;
+			const {
+				upgrade: _upgrade,
+				move: _move,
+				fenced: _fenced,
+				deleter: _deleter,
+				unidentified: _unidentified,
+				...rest
+			} = latest;
 			return {
 				...rest,
 				hostId: owed.hostId,
@@ -176,18 +229,61 @@ export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
 	};
 
 	/**
+	 * Takes the deleting of a fenced copy on its host for one run (`PlacementRecord.deleter`): undefined where another run
+	 * has it, or the copy is gone. Its delete is sent once, within the time limit.
+	 */
+	const deleterOf = async (fenced: PlacementRecord) => {
+		const by = shortId("del");
+		const ours = (latest: PlacementRecord) => latest.deleter?.by === by;
+		const taken = await store.updatePlacement(fenced.sandboxId, (latest) => {
+			const same = samePlacement(latest, fenced) && latest.fenced === fenced.fenced;
+			const now = clock.now();
+			if (!same || (latest.deleter !== undefined && latest.deleter.until > now)) return undefined;
+			return { ...latest, deleter: { by, until: now + IDENTIFY_MS + callTimeoutMs + DELETER_GRACE_MS } };
+		});
+		if (taken === undefined) return undefined;
+		const letGo = () =>
+			store.updatePlacement(fenced.sandboxId, (latest) => {
+				if (!ours(latest)) return undefined;
+				const { deleter: _over, ...rest } = latest;
+				return rest;
+			});
+		return { ours, letGo };
+	};
+
+	/**
+	 * A late copy as its host has it under its ID, its name recorded before anything is deleted by it: undefined where the
+	 * host has none, or another run has the copy by now. Throws while the host can't say, leaving it unidentified: nothing
+	 * is deleted on a guess.
+	 */
+	const identified = async (
+		copy: PlacementRecord,
+		ours: (latest: PlacementRecord) => boolean,
+		call: FenceCall,
+	): Promise<PlacementRecord | undefined> => {
+		if (copy.unidentified !== true) return copy;
+		const { admission } = (await call(
+			HostMethods.get,
+			{ sandboxId: copy.sandboxId },
+			{ once: true, timeoutMs: IDENTIFY_MS },
+		)) as Partial<HostSandbox>;
+		return store.updatePlacement(copy.sandboxId, (latest) => {
+			if (!ours(latest)) return undefined;
+			const { unidentified: _known, admission: _own, ...rest } = latest;
+			return { ...rest, ...(typeof admission === "string" ? { admission } : {}) };
+		});
+	};
+
+	/**
 	 * Deletes what a lost host's fence (`sandboxes.fence`) left on it: for each fenced placement, the compute plane first
 	 * records the sandbox as lost (`ComputeHooks.sandboxLost`: done already, unless a loss pass stopped between the fence
 	 * and its record), then the host is asked to delete it with `call`, and then the placement goes, all but a copy still
 	 * owed another host (`forgetPlacement`). A sandbox the host doesn't have is done. One whose loss the compute plane
-	 * defers (a move or upgrade of it under way) is left, fenced and kept, for a later try (its host's heartbeats): the
-	 * count of those is answered. Throws once one can't be done, leaving it and the rest fenced: the host isn't used until
-	 * they are.
+	 * defers (a move or upgrade of it under way), or that another run is deleting (`deleterOf`), is left, fenced and kept,
+	 * for a later try (its host's heartbeats): the count of those is answered. Throws once one can't be done, leaving it
+	 * and the rest fenced: the host isn't used until they are.
 	 */
-	const runFences = async (
-		hostId: string,
-		call: (method: string, params: unknown) => Promise<unknown>,
-	): Promise<number> => {
+	const runFences = async (hostId: string, call: FenceCall): Promise<number> => {
 		const pending = await store.fencedOn(hostId);
 		const fenced = pending.filter((placement) => placement.fenced !== undefined && placement.hostId === hostId);
 		let deferred = 0;
@@ -200,14 +296,28 @@ export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
 				deferred += 1;
 				continue;
 			}
+			const deleter = await deleterOf(placement);
+			if (deleter === undefined) {
+				deferred += 1;
+				continue;
+			}
 			try {
-				await call(HostMethods.delete, { sandboxId: placement.sandboxId });
+				const copy = await identified(placement, deleter.ours, call);
+				if (copy === undefined) {
+					deferred += 1;
+					continue;
+				}
+				await call(HostMethods.delete, deletionOf(copy), { once: true, timeoutMs: callTimeoutMs });
 			} catch (error) {
 				const converted = kantelErrorFromHost(error);
-				if (!(isKantelError(converted) && converted.code === "not_found")) throw converted;
+				if (!(isKantelError(converted) && converted.code === "not_found")) {
+					await deleter.letGo();
+					throw converted;
+				}
 			}
-			await forgetPlacement(placement.sandboxId, (latest) => latest.hostId === hostId && latest.fenced !== undefined);
-			log(`[hosts] sandbox ${placement.sandboxId} deleted on host ${hostId}, which was lost with it`);
+			await forgetPlacement(placement.sandboxId, deleter.ours);
+			const why = placement.orphan === true ? "where it was no longer wanted" : "which was lost with it";
+			log(`[hosts] sandbox ${placement.sandboxId} deleted on host ${hostId}, ${why}`);
 		}
 		// The fenced copies of sandboxes made again on other hosts since (`replacesLost`): deleted as these are, first.
 		for (const placement of pending) {
@@ -235,7 +345,9 @@ export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
 		if (!hub.connected(hostId)) return;
 		fencesDue.delete(hostId);
 		try {
-			const deferred = await runFences(hostId, (method, params) => onHost(hostId, method, params as object));
+			const deferred = await runFences(hostId, (method, params, callOptions) =>
+				onHost(hostId, method, params as object, callOptions),
+			);
 			if (deferred > 0) fencesDue.add(hostId);
 		} catch (error) {
 			const why = error instanceof Error ? error.message : String(error);
@@ -268,15 +380,43 @@ export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
 		cleanupsDue.set(hostId, new Set([...(cleanupsDue.get(hostId) ?? []), sandboxId]));
 	};
 
+	const fenceSoon = (hostId: string) => {
+		if (hub.connected(hostId)) report(fenceConnected(hostId));
+		else fencesDue.add(hostId);
+	};
+
 	return {
 		cleanUpSource,
 		oweCleanup,
 		forgetPlacement,
 		runFences,
 		fenceConnected,
-		fenceSoon(hostId) {
-			if (hub.connected(hostId)) report(fenceConnected(hostId));
-			else fencesDue.add(hostId);
+		fenceSoon,
+		async letGo(sandboxId, attempt) {
+			const left = await store.updatePlacement(sandboxId, (latest) =>
+				(latest.attempt ?? 0) !== attempt ||
+				// Its host said it has none of it, and a new attempt may be about to take its place.
+				latest.state === "lost" ||
+				latest.fenced !== undefined ||
+				isLeftover(latest) ||
+				// One moved or upgraded was taken on: no attempt given up on.
+				latest.move !== undefined ||
+				latest.upgrade !== undefined
+					? undefined
+					: orphanOf(latest, clock.now()),
+			);
+			if (left === undefined) return;
+			const { hostId } = left;
+			const host = await store.getHost(hostId);
+			if (host === undefined || host.revoked) {
+				// It never connects again to delete it: written off, as a delete of the sandbox does.
+				log(`[hosts] sandbox ${sandboxId}'s attempt ${attempt} written off: its host ${hostId} is revoked`);
+				await forgetPlacement(sandboxId, (latest) => samePlacement(latest, left));
+				return;
+			}
+			log(`[hosts] sandbox ${sandboxId}'s attempt ${attempt} was given up on: what it made on host ${hostId} goes`);
+			if (hub.connected(hostId)) await fenceConnected(hostId);
+			else fenceSoon(hostId);
 		},
 		async onHello(hostId, leftovers, held) {
 			// Isolates upgrades left here, their microVMs placed elsewhere: deleted once it is welcomed. Those already owed it

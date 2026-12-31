@@ -449,7 +449,10 @@ describe("a create whose answer was lost, in the compute plane", () => {
 		host.connection.closed(1006, "gone");
 		await api.service.idle();
 		const back = await reconnect([]);
-		expect(await root.getSandbox(id)).toMatchObject({ state: "error", reason: CREATE_LOST });
+		expect(await root.getSandbox(id)).toMatchObject({
+			state: "error",
+			reason: `${CREATE_LOST}: start it to make it again`,
+		});
 		await root.startSandbox(id);
 		await api.service.idle();
 		expect((await root.getSandbox(id)).state).toBe("running");
@@ -650,8 +653,8 @@ describe("a create whose answer was lost, in the compute plane", () => {
 		let decided = false;
 		const slow = restarted((backend) => ({
 			...backend,
-			async settleCreate(sandboxId, attempt) {
-				const outcome = (await backend.settleCreate?.(sandboxId, attempt)) ?? { state: "pending" as const };
+			async settleCreate(...asked) {
+				const outcome = (await backend.settleCreate?.(...asked)) ?? { state: "pending" as const };
 				decided = true;
 				await stalled;
 				return outcome;
@@ -662,7 +665,10 @@ describe("a create whose answer was lost, in the compute plane", () => {
 		// Another fails it meanwhile, and a retry makes the replacement: under way on the host when the stale one goes on.
 		await api.service.sweep();
 		await api.service.idle();
-		expect(await root.getSandbox(id)).toMatchObject({ state: "error", reason: CREATE_LOST });
+		expect(await root.getSandbox(id)).toMatchObject({
+			state: "error",
+			reason: `${CREATE_LOST}: start it to make it again`,
+		});
 		let made: (() => void) | undefined;
 		back.hold = (method) =>
 			method === "sandbox.create"
@@ -700,7 +706,10 @@ describe("a create whose answer was lost, in the compute plane", () => {
 		skip(CREATE_SETTLE_GRACE_MS);
 		await api.service.sweep();
 		await api.service.idle();
-		expect(await root.getSandbox(id)).toMatchObject({ state: "error", reason: CREATE_LOST });
+		expect(await root.getSandbox(id)).toMatchObject({
+			state: "error",
+			reason: `${CREATE_LOST}: start it to make it again`,
+		});
 		// The retry, not placed yet: its placement is still the previous attempt's, lost.
 		let place: () => void = () => undefined;
 		admit = new Promise<void>((resolve) => {

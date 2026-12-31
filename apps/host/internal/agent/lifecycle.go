@@ -27,7 +27,11 @@ func (h *Host) createSandbox(ctx context.Context, p proto.CreateParams) (any, er
 	if _, ok := t.(StickyDisks); len(p.StickyDisks) > 0 && !ok {
 		return nil, &proto.Error{Code: proto.ErrUnsupported, Message: fmt.Sprintf("the %s tier on this host has no sticky disks", h.tierName(p.Tier))}
 	}
+	defer h.making.begin(p.SandboxID, p.Admission)()
 	defer h.lifecycle.lock(p.SandboxID)()
+	if err := h.ended.refuse(p.SandboxID, p.Admission); err != nil {
+		return nil, err
+	}
 	if _, err := h.tierOf(p.SandboxID); err == nil {
 		// Before any CA is made: a new one would replace the CA the running sandbox of that ID trusts.
 		return nil, &proto.Error{Code: proto.ErrConflict, Message: fmt.Sprintf("sandbox %s already exists on this host", p.SandboxID)}
@@ -181,7 +185,11 @@ func (h *Host) bootSigning(t Tier, p proto.ResumeParams) proto.ResumeParams {
 
 // forkSandbox is sandbox.fork.
 func (h *Host) forkSandbox(ctx context.Context, p proto.ForkParams) (any, error) {
+	defer h.making.begin(p.NewID, p.Admission)()
 	defer h.lifecycle.lock(p.SandboxID, p.NewID)()
+	if err := h.ended.refuse(p.NewID, p.Admission); err != nil {
+		return nil, err
+	}
 	t, name, err := h.tierOfNamed(p.SandboxID)
 	if err != nil {
 		return nil, err
@@ -226,10 +234,17 @@ func (h *Host) deleteSandbox(ctx context.Context, p proto.DeleteParams) (any, er
 	if err == nil && p.Tier != "" && name != p.Tier {
 		return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no %s sandbox %s on this host", p.Tier, p.SandboxID)}
 	}
+	h.ended.add(p.Admission)
+	if err == nil && (p.Admission != "" || p.Unnamed) {
+		// What another attempt at making it made, perhaps while this waited for the lock: not what is to go.
+		if made := admissionOf(t, p.SandboxID); made != "" && made != p.Admission {
+			return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("sandbox %s on this host was made for another placement", p.SandboxID)}
+		}
+	}
 	if err != nil {
 		// A source's cleanup (exported, or of a tier) finds nothing of its own: an import under way here is a later
-		// move's, left as it is.
-		if p.Exported != "" || p.Tier != "" {
+		// move's, left as it is. So does the delete of what one attempt made.
+		if p.Exported != "" || p.Tier != "" || p.Admission != "" {
 			return nil, err
 		}
 		// Only an import of it from another host under way here (a move rolled back): that ends, and the delete is done.
