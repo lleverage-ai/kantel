@@ -6,7 +6,7 @@ import { attributeSnapshotBytes } from "../src/snapshot-bytes.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
-import { asOlderSave } from "./snapshot-fixture.ts";
+import { asOlderSave, withoutKeep } from "./snapshot-fixture.ts";
 
 describe("sandboxes", () => {
 	it("says when its latest snapshot was taken, from the snapshot, for a snapshot taken while it runs and an older record", async () => {
@@ -183,7 +183,7 @@ describe("sandboxes", () => {
 			async keepSnapshot(ref) {
 				if (answer === "refused") throw new KantelError("not_supported", "This snapshot's host is too old");
 				// A host whose source has lost its memory to pruning.
-				const kept = await stub.keepSnapshot?.(ref);
+				const kept = await stub.keepSnapshot(ref);
 				return kept && { ...kept, memory: false };
 			},
 		};
@@ -198,10 +198,9 @@ describe("sandboxes", () => {
 		expect((await tom.listSnapshots({ kind: "saved" })).items.map((item) => item.name)).toEqual(["pruned"]);
 	});
 
-	it("shares its source's ref where the backend never drops a snapshot's bytes on its own", async () => {
+	it("shares its source's ref on a host too old to keep a copy", async () => {
 		const store = createMemoryStore();
-		const { keepSnapshot: _none, ...stub } = createStubBackend();
-		const { tom } = setup(stub, { store });
+		const { tom } = setup(withoutKeep(createStubBackend()), { store });
 		const vm = await tom.createSandbox({ type: "microvm", wait: true });
 		const stopped = await tom.stopSandbox(vm.id, { wait: true });
 		const saved = await tom.saveSnapshot({ name: "shared", sandboxId: vm.id });

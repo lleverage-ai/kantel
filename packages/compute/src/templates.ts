@@ -149,7 +149,7 @@ export interface TemplateService
 	extends TemplateRoutes,
 		TemplateStarts,
 		Pick<TemplateCache, "markDirty" | "reconcileAll"> {
-	/** Whether templates are on with a backend that has them. */
+	/** Whether templates are on. */
 	readonly enabled: boolean;
 	/**
 	 * Retires every template of an account being deleted: their records, versions and cache entries (their bytes through
@@ -161,12 +161,6 @@ export interface TemplateService
 /** The templates, their versions, their snapshot cache and the base channels, over the store and the backend. */
 export function createTemplateService(options: TemplateServiceOptions): TemplateService {
 	const { store, backend, now } = options;
-	const supported =
-		options.enabled &&
-		backend.templateRuntimes !== undefined &&
-		backend.buildTemplate !== undefined &&
-		backend.deleteTemplateSnapshot !== undefined;
-
 	const { keepGoing, buildHosts, buildEgress, normaliseGrants, checkVariableName, checkResources, actorOf, once } =
 		options;
 	const copies = options.takesCopies === undefined ? {} : { takesCopies: options.takesCopies };
@@ -187,7 +181,7 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 	const cache = createTemplateCache({
 		store,
 		now,
-		supported,
+		enabled: options.enabled,
 		...copies,
 		fleet: hosts,
 		bases,
@@ -199,7 +193,6 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 		store,
 		now,
 		enabled: options.enabled,
-		supported,
 		actorOf,
 		once,
 		fleet: hosts,
@@ -214,7 +207,7 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 
 	return {
 		...routes,
-		enabled: supported,
+		enabled: options.enabled,
 		startFor: starts.startFor,
 		reconcileAll: cache.reconcileAll,
 		markDirty,

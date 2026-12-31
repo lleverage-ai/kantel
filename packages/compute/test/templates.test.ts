@@ -535,11 +535,6 @@ describe("the switch", () => {
 		// Sandboxes without one are made as ever.
 		expect((await tom.createSandbox({ wait: true })).state).toBe("running");
 	});
-
-	it("on, with a backend that can't build templates, answers not_supported", async () => {
-		const { tom } = setup({ backendTemplates: false });
-		expect((await failure(tom.listTemplates())).code).toBe("not_supported");
-	});
 });
 
 const sqlTimeout = pgliteDatabase.testTimeoutMs === undefined ? {} : { timeout: pgliteDatabase.testTimeoutMs };
@@ -632,7 +627,7 @@ describe("a template snapshot the backend lost", () => {
 		const ready = (await tom.getTemplate(template.id)).build.ready;
 		const stored = await api.store.templateSnapshots.get(ready?.id ?? "");
 		// As a restart loses the stub's template snapshots, while their records outlast it.
-		await stub.deleteTemplateSnapshot?.({ snapshotId: ready?.id ?? "", hostId: STUB_HOST_ID, ref: stored?.ref ?? "" });
+		await stub.deleteTemplateSnapshot({ snapshotId: ready?.id ?? "", hostId: STUB_HOST_ID, ref: stored?.ref ?? "" });
 
 		const sandbox = await tom.createSandbox({ template: "web", env: { OWN: "mine" }, wait: true });
 		expect(sandbox.state).toBe("running");
@@ -682,7 +677,7 @@ describe("a template's machine", () => {
 		expect((await tom.createSandbox({ template: "web", wait: true })).template).toMatchObject({ start: "snapshot" });
 		noDiskLimits.delete(STUB_HOST_ID);
 		// Its snapshot lost to the backend: booted fresh as the same machine still.
-		await stub.deleteTemplateSnapshot?.({ snapshotId: ready?.id ?? "", hostId: STUB_HOST_ID });
+		await stub.deleteTemplateSnapshot({ snapshotId: ready?.id ?? "", hostId: STUB_HOST_ID });
 		const lost = await tom.createSandbox({ template: "web", wait: true });
 		expect(lost.resources).toEqual(fresh.resources);
 

@@ -142,7 +142,7 @@ export function createSnapshotSizes(
 			if (record.fullSizeBytes !== undefined || record.state === "deleting" || record.ref === undefined) continue;
 			if ((await hostOfSnapshot(record)) === hostId) legacy.push(record);
 		}
-		if (legacy.length === 0 || backend.snapshotSizes === undefined) return saved;
+		if (legacy.length === 0) return saved;
 		let sizes: ReadonlyMap<string, number> | undefined;
 		try {
 			sizes = await backend.snapshotSizes(hostId);

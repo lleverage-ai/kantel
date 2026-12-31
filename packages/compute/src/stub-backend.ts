@@ -638,6 +638,10 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 			return { types, sizes: SIZES, defaultImage: "ubuntu-26.04", hosts: [host] };
 		},
 
+		// It has no connection to lose, and no word on any other host.
+		hostConnected: async () => true,
+		hostReached: async () => true,
+
 		create,
 
 		async commitStickyDisk(sandboxId, diskId, version) {
@@ -654,6 +658,12 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 			stickyHeads.delete(diskId);
 			return [];
 		},
+
+		// It reports nothing: what it holds is what the catalogue says.
+		stickyHoldings: async () => [],
+
+		// Its images have no versions, so a rebase is a plain start.
+		prepareRebase: async () => undefined,
 
 		start: (sandboxId, options) => reboot(sandboxId, options, false),
 
@@ -868,6 +878,9 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 			// A tree is never changed once taken: the new ref shares it, and each ref goes on its own.
 			return keep(snapshotTree(ref));
 		},
+
+		// It measures none.
+		snapshotSizes: async () => undefined,
 
 		async listSnapshotFiles(ref, path) {
 			const tree = snapshotTree(ref);

@@ -64,8 +64,6 @@ export interface TemplateRoutesOptions {
 	readonly now: () => number;
 	/** `KANTEL_TEMPLATES=experimental`. Off, every template route and a create naming a template answer `not_supported`. */
 	readonly enabled: boolean;
-	/** Whether they are on with a backend that has them. */
-	readonly supported: boolean;
 	readonly actorOf: (principal: Principal) => Actor;
 	/** Does `work` once for the call's `Idempotency-Key` and request, answering a retry the first answer (`idempotency.ts`). */
 	readonly once: <T>(
@@ -83,7 +81,7 @@ export interface TemplateRoutesOptions {
 
 export interface TemplateRoutes {
 	readonly handlers: TemplateHandlers;
-	/** Refuses with `not_supported` while templates are off, or the backend has none. */
+	/** Refuses with `not_supported` while templates are off. */
 	requireTemplates(): void;
 	/** The template a create names in an account, by ID or name: `not_found` when there's none. */
 	templateIn(accountId: string, ref: string): Promise<StoredTemplate>;
@@ -92,7 +90,7 @@ export interface TemplateRoutes {
 }
 
 export function createTemplateRoutes(options: TemplateRoutesOptions): TemplateRoutes {
-	const { store, now, supported } = options;
+	const { store, now } = options;
 	const { fleet } = options.fleet;
 	const { normaliseSpec } = options.specs;
 	const { behindOf, checkBase } = options.bases;
@@ -101,7 +99,6 @@ export function createTemplateRoutes(options: TemplateRoutesOptions): TemplateRo
 
 	const requireTemplates = () => {
 		if (!options.enabled) throw new KantelError("not_supported", TEMPLATES_OFF);
-		if (!supported) throw new KantelError("not_supported", "This deployment's hosts can't build templates");
 	};
 
 	const nameTaken = (name: string) => new KantelError("conflict", `The account has a template named ${name}`);

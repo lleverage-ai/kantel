@@ -32,8 +32,8 @@ export const TEMPLATE_RECONCILE_SAFETY_MS = 5 * 60_000;
 export interface TemplateCacheOptions {
 	readonly store: Pick<ComputeStore, "accounts" | "templateSnapshots" | "templateVersions" | "templates">;
 	readonly now: () => number;
-	/** Whether templates are on with a backend that has them: the sweep does nothing otherwise. */
-	readonly supported: boolean;
+	/** Whether templates are on: the sweep does nothing otherwise. */
+	readonly enabled: boolean;
 	/**
 	 * Whether a host takes copies of its pool's template snapshots now: it is in its pool's mesh, with the pool's sync on.
 	 * Absent: none does, and each entry is only on the host that built it.
@@ -63,7 +63,7 @@ export interface TemplateCache {
 }
 
 export function createTemplateCache(options: TemplateCacheOptions): TemplateCache {
-	const { store, now, supported, builds } = options;
+	const { store, now, builds } = options;
 	const { eligibleRuntimes, fleet } = options.fleet;
 	const { resolveBase } = options.bases;
 	const { copiesOf, discard, retryDeletions, setAside } = options.cleanup;
@@ -265,7 +265,7 @@ export function createTemplateCache(options: TemplateCacheOptions): TemplateCach
 	let reconciling: Promise<void> | undefined;
 
 	function reconcileAll(): Promise<void> {
-		if (!supported) return Promise.resolve();
+		if (!options.enabled) return Promise.resolve();
 		reconciling ??= (async () => {
 			const at = now();
 			const safetyDue = at - lastCleanAt >= TEMPLATE_RECONCILE_SAFETY_MS;

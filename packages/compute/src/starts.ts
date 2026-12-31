@@ -359,7 +359,7 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 				const onHostImages = current.base === undefined || baseImageOf(current.base) === HOST_BASE_IMAGE;
 				const baseIndex = lastIndex();
 				const rebaseTo = onHostImages && baseIndex !== undefined ? hostImageChannel(baseIndex)?.version : undefined;
-				const prepared = await backend.prepareRebase?.(current.id, {
+				const prepared = await backend.prepareRebase(current.id, {
 					eligibleHosts: hosts,
 					...(rebaseTo === undefined ? {} : { rebaseTo }),
 				});

@@ -8,6 +8,7 @@ import { RETIRE_LEASE_MS, SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { BASE_URL, opened, PEOPLE } from "./service-fixture.ts";
+import { withoutKeep } from "./snapshot-fixture.ts";
 
 describe("snapshot deletes under random interleavings", () => {
 	/** A small seeded generator (mulberry32), so a failing seed can be run again. */
@@ -49,9 +50,8 @@ describe("snapshot deletes under random interleavings", () => {
 		const violations: string[] = [];
 		const oldHost = seed % 2 === 0;
 		// Half the seeds on a host without snapshot.keep, where a save shares its source's bytes.
-		const { keepSnapshot: _keep, ...withoutKeep } = stub;
 		const backend: SandboxBackend = {
-			...(seed % 2 === 0 ? withoutKeep : stub),
+			...(oldHost ? withoutKeep(stub) : stub),
 			deleteSnapshot: async (ref) => {
 				if (flaky()) throw fail();
 				// Bytes are deleted only once every record that names them is settling; and expiry deletes nothing on a

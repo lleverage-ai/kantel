@@ -87,13 +87,11 @@ function setup(options: Options = {}) {
 			upgrades.push({ sandboxId, spec, operationId });
 			const instead = options.upgrade?.(sandboxId, spec, operationId);
 			if (instead !== undefined) return instead;
-			if (stub.upgrade === undefined) throw new Error("The stub upgrades isolates");
 			return stub.upgrade(sandboxId, spec, operationId);
 		},
 		settleUpgrade: async (sandboxId, operationId) => {
 			const instead = options.settle?.(sandboxId, operationId);
 			if (instead !== undefined) return instead;
-			if (stub.settleUpgrade === undefined) throw new Error("The stub settles upgrades");
 			return stub.settleUpgrade(sandboxId, operationId);
 		},
 		takeSnapshot: async (sandboxId, snapshotOptions) => {
@@ -109,7 +107,7 @@ function setup(options: Options = {}) {
 			? {}
 			: {
 					killCommand: async (sandboxId: string, commandId: string) => {
-						await stub.killCommand?.(sandboxId, commandId);
+						await stub.killCommand(sandboxId, commandId);
 						options.kill?.(sandboxId, commandId);
 					},
 				}),
@@ -333,7 +331,7 @@ describe("upgrading an isolate to a microVM", () => {
 		const { tom, stub } = setup({
 			upgrade: async (sandboxId, spec, operationId) => {
 				await held;
-				return stub.upgrade?.(sandboxId, spec, operationId) as Promise<UpgradedPlacement>;
+				return stub.upgrade(sandboxId, spec, operationId) as Promise<UpgradedPlacement>;
 			},
 		});
 		const sandbox = await isolateWithFiles(tom);
@@ -378,29 +376,11 @@ describe("upgrading an isolate to a microVM", () => {
 		expect((await writer.upgradeSandbox(sandbox.id, {})).type).toBe("microvm");
 	});
 
-	it("refuses an isolate that is neither running nor stopped, and a deployment that can't upgrade", async () => {
+	it("refuses an isolate that is neither running nor stopped", async () => {
 		const { tom } = setup();
 		const sandbox = await tom.createSandbox({ wait: true });
 		await tom.deleteSandbox(sandbox.id);
 		expect((await failure(tom.upgradeSandbox(sandbox.id, {}))).status).toBe(404);
-
-		const { upgrade: _none, ...plain } = createStubBackend();
-		const api = createComputeApi({
-			backend: plain,
-			authenticatePerson: async () => PEOPLE["tom-token"],
-			fetch: async () => new Response(null, { status: 204 }),
-		});
-		opened.push(api);
-		const other = createKantelClient({
-			baseUrl: BASE_URL,
-			token: "tom-token",
-			fetch: (input, init) =>
-				api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
-		});
-		const isolate = await other.createSandbox({ wait: true });
-		const refused = await failure(other.upgradeSandbox(isolate.id, {}));
-		expect(refused.status).toBe(501);
-		expect((await other.getSandbox(isolate.id)).type).toBe("isolate");
 	});
 });
 
@@ -429,7 +409,7 @@ describe("a command that needs a microVM", () => {
 				return { ...NEEDS_TAR, timedOut: false };
 			},
 			upgrade: async (sandboxId, spec, operationId) => {
-				const placed = await (stub.upgrade?.(sandboxId, spec, operationId) as Promise<UpgradedPlacement>);
+				const placed = await (stub.upgrade(sandboxId, spec, operationId) as Promise<UpgradedPlacement>);
 				upgraded = true;
 				return placed;
 			},
@@ -502,7 +482,7 @@ describe("commands that need a microVM, at once", () => {
 				return { ...NEEDS_TAR, timedOut: false };
 			},
 			upgrade: async (sandboxId, spec, operationId) => {
-				const placed = await (made.stub.upgrade?.(sandboxId, spec, operationId) as Promise<UpgradedPlacement>);
+				const placed = await (made.stub.upgrade(sandboxId, spec, operationId) as Promise<UpgradedPlacement>);
 				upgraded = true;
 				return placed;
 			},
@@ -542,7 +522,7 @@ describe("commands that need a microVM, at once", () => {
 				request.command === "tar fast" && !upgraded ? { ...NEEDS_TAR, timedOut: false } : undefined,
 			upgrade: async (sandboxId, spec, operationId) => {
 				await gate;
-				const placed = await (a.stub.upgrade?.(sandboxId, spec, operationId) as Promise<UpgradedPlacement>);
+				const placed = await (a.stub.upgrade(sandboxId, spec, operationId) as Promise<UpgradedPlacement>);
 				upgraded = true;
 				return placed;
 			},
@@ -600,7 +580,7 @@ describe("commands that need a microVM, at once", () => {
 			exec,
 			upgrade: async (sandboxId, spec, operationId) => {
 				await gate;
-				const placed = await (a.stub.upgrade?.(sandboxId, spec, operationId) as Promise<UpgradedPlacement>);
+				const placed = await (a.stub.upgrade(sandboxId, spec, operationId) as Promise<UpgradedPlacement>);
 				upgraded = true;
 				return placed;
 			},
@@ -677,7 +657,7 @@ describe("a command killed while autoUpgrade runs it again", () => {
 			},
 			upgrade: async (sandboxId, spec, operationId) => {
 				await gate;
-				const placed = await (made.stub.upgrade?.(sandboxId, spec, operationId) as Promise<UpgradedPlacement>);
+				const placed = await (made.stub.upgrade(sandboxId, spec, operationId) as Promise<UpgradedPlacement>);
 				upgraded = true;
 				return placed;
 			},
@@ -840,7 +820,7 @@ describe("an upgrade's outcome, when its answer is lost", () => {
 		const { tom, stub, upgrades } = setup({
 			// The host did it, then its answer was lost.
 			upgrade: async (sandboxId, spec, operationId) => {
-				await stub.upgrade?.(sandboxId, spec, operationId);
+				await stub.upgrade(sandboxId, spec, operationId);
 				throw upgradeOutcomeUnknown("The host didn't answer within the call's time");
 			},
 		});
@@ -857,7 +837,7 @@ describe("an upgrade's outcome, when its answer is lost", () => {
 		const { tom, api, stub } = setup({
 			now: () => at,
 			upgrade: async (sandboxId, spec, operationId) => {
-				await stub.upgrade?.(sandboxId, spec, operationId);
+				await stub.upgrade(sandboxId, spec, operationId);
 				throw upgradeOutcomeUnknown("The host went away during the upgrade");
 			},
 			settle: (sandboxId, operationId) =>
@@ -994,7 +974,7 @@ describe("an upgrade's egress and billing", () => {
 		const { tom, stub, api } = setup({
 			upgrade: async (sandboxId, spec, operationId) => {
 				await held;
-				return stub.upgrade?.(sandboxId, spec, operationId) as Promise<UpgradedPlacement>;
+				return stub.upgrade(sandboxId, spec, operationId) as Promise<UpgradedPlacement>;
 			},
 			updateEgress: async (sandboxId, egress, revision) => {
 				const state = (await storeOf?.sandboxes.get(sandboxId))?.state;
@@ -1027,7 +1007,7 @@ describe("an upgrade's egress and billing", () => {
 		const { tom, stub, api, client } = setup({
 			// The host replaces the isolate, then is revoked before the control plane publishes the microVM.
 			upgrade: async (sandboxId, spec, operationId) => {
-				const placed = await (stub.upgrade?.(sandboxId, spec, operationId) as Promise<UpgradedPlacement>);
+				const placed = await (stub.upgrade(sandboxId, spec, operationId) as Promise<UpgradedPlacement>);
 				await root?.revokeHost(STUB_HOST_ID);
 				return placed;
 			},
@@ -1054,7 +1034,7 @@ describe("an upgrade's egress and billing", () => {
 		const { tom, stub, api } = setup({
 			upgrade: async (sandboxId, spec, operationId) => {
 				await held;
-				return stub.upgrade?.(sandboxId, spec, operationId) as Promise<UpgradedPlacement>;
+				return stub.upgrade(sandboxId, spec, operationId) as Promise<UpgradedPlacement>;
 			},
 			// The microVM's host refuses the egress changed while it was made.
 			updateEgress: async (sandboxId) => {
@@ -1345,7 +1325,7 @@ describe("autoUpgrade's limits", () => {
 					: undefined,
 			upgrade: async (sandboxId, spec, operationId) => {
 				await held;
-				const placed = await (stub.upgrade?.(sandboxId, spec, operationId) as Promise<UpgradedPlacement>);
+				const placed = await (stub.upgrade(sandboxId, spec, operationId) as Promise<UpgradedPlacement>);
 				upgraded = true;
 				return placed;
 			},
@@ -1690,7 +1670,7 @@ describe("upgrading an isolate into a snapshot", () => {
 		const { tom, api, stub } = setup({
 			upgrade: async (sandboxId, spec, operationId) => {
 				await held;
-				return stub.upgrade?.(sandboxId, spec, operationId) as Promise<UpgradedPlacement>;
+				return stub.upgrade(sandboxId, spec, operationId) as Promise<UpgradedPlacement>;
 			},
 		});
 		const saved = await projectSnapshot(tom);
@@ -1735,7 +1715,7 @@ describe("autoUpgrade into a named snapshot", () => {
 		const { tom, upgrades, stub } = setup({
 			exec: needsTar(() => upgraded),
 			upgrade: async (sandboxId, spec, operationId) => {
-				const placed = await (stub.upgrade?.(sandboxId, spec, operationId) as Promise<UpgradedPlacement>);
+				const placed = await (stub.upgrade(sandboxId, spec, operationId) as Promise<UpgradedPlacement>);
 				upgraded = true;
 				return placed;
 			},

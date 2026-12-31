@@ -139,7 +139,7 @@ export function revivingStub(stub: SandboxBackend, sandboxes: Collection<StoredS
 		},
 		keepSnapshot: async (ref) => {
 			refuseHostSnapshot(ref);
-			return stub.keepSnapshot?.(ref);
+			return stub.keepSnapshot(ref);
 		},
 		exec: (id, request) => onMachine(id, () => stub.exec(id, request)),
 		readFile: (id, path, range) => onMachine(id, () => stub.readFile(id, path, range)),

@@ -174,7 +174,7 @@ export function createSweep(options: SweepOptions): Sweep {
 
 	/** `ComputeService.sweepHost`. The rules are `sweep`'s own, which still does all of this for any host left out. */
 	async function sweepHost(hostId: string): Promise<void> {
-		if ((await backend.hostConnected?.(hostId).catch(() => undefined)) === false) return;
+		if ((await backend.hostConnected(hostId).catch(() => undefined)) === false) return;
 		await flushActivity();
 		const at = now();
 		const environments = new Map<string, Promise<StoredEnvironment | undefined>>();

@@ -138,60 +138,52 @@ export function controllableBackend(
 			return stub.deleteSnapshot(ref);
 		},
 	};
-	const {
-		templateRuntimes: _runtimes,
-		buildTemplate: _build,
-		deleteTemplateSnapshot: _delete,
-		...withoutTemplates
-	} = base;
-	const backend: SandboxBackend =
-		options.templates === false
-			? withoutTemplates
-			: {
-					...base,
-					templateRuntimes: async () =>
-						runtimeHosts.map((hostId) => ({
-							hostId,
-							...(options.hostRuntime?.(hostId) ?? runtime),
-							...(customImageHosts.has(hostId) ? { customImages: true } : {}),
-						})),
-					buildTemplate: (spec) =>
-						new Promise<BuiltTemplate>((resolve, reject) => {
-							let released = false;
-							// The stub builds as its own host; the bytes are on the host asked.
-							const make = () =>
-								(stub.buildTemplate as NonNullable<SandboxBackend["buildTemplate"]>)({
-									...spec,
-									hostId: STUB_HOST_ID,
-								}).then((built) => {
-									bytesOnHosts.add(`${spec.hostId} ${spec.snapshotId}`);
-									return { ...built, hostId: spec.hostId };
-								});
-							const run = (answer: (built: BuiltTemplate) => void) => {
-								if (released) return;
-								released = true;
-								make().then(answer, reject);
-							};
-							const held: HeldBuild = {
-								spec,
-								release: () => run(resolve),
-								releaseWith: (change) => run((built) => resolve(change(built))),
-								fail: (message) => reject(new Error(message)),
-								reject,
-								timeOut: () =>
-									run(() => reject(new KantelError("unavailable", "The host didn't answer the build in time"))),
-								finishUnanswered: () => run(() => undefined),
-							};
-							builds.push(held);
-							waiting.get(builds.length - 1)?.(held);
-						}),
-					deleteTemplateSnapshot: async (bytes) => {
-						if (refuse.deletes) throw new KantelError("unavailable", "The host isn't connected");
-						deletedTemplateSnapshots.push(bytes.ref ?? bytes.snapshotId);
-						bytesOnHosts.delete(`${bytes.hostId} ${bytes.snapshotId}`);
-						return stub.deleteTemplateSnapshot?.(bytes);
-					},
+	const backend: SandboxBackend = {
+		...base,
+		templateRuntimes: async () =>
+			runtimeHosts.map((hostId) => ({
+				hostId,
+				...(options.hostRuntime?.(hostId) ?? runtime),
+				...(customImageHosts.has(hostId) ? { customImages: true } : {}),
+			})),
+		buildTemplate: (spec) =>
+			new Promise<BuiltTemplate>((resolve, reject) => {
+				let released = false;
+				// The stub builds as its own host; the bytes are on the host asked.
+				const make = () =>
+					stub
+						.buildTemplate({
+							...spec,
+							hostId: STUB_HOST_ID,
+						})
+						.then((built) => {
+							bytesOnHosts.add(`${spec.hostId} ${spec.snapshotId}`);
+							return { ...built, hostId: spec.hostId };
+						});
+				const run = (answer: (built: BuiltTemplate) => void) => {
+					if (released) return;
+					released = true;
+					make().then(answer, reject);
 				};
+				const held: HeldBuild = {
+					spec,
+					release: () => run(resolve),
+					releaseWith: (change) => run((built) => resolve(change(built))),
+					fail: (message) => reject(new Error(message)),
+					reject,
+					timeOut: () => run(() => reject(new KantelError("unavailable", "The host didn't answer the build in time"))),
+					finishUnanswered: () => run(() => undefined),
+				};
+				builds.push(held);
+				waiting.get(builds.length - 1)?.(held);
+			}),
+		deleteTemplateSnapshot: async (bytes) => {
+			if (refuse.deletes) throw new KantelError("unavailable", "The host isn't connected");
+			deletedTemplateSnapshots.push(bytes.ref ?? bytes.snapshotId);
+			bytesOnHosts.delete(`${bytes.hostId} ${bytes.snapshotId}`);
+			return stub.deleteTemplateSnapshot(bytes);
+		},
+	};
 	/** Releases every build asked for, as they are asked for, until nothing is left running. */
 	const releaseAll = async (idle: () => Promise<void>): Promise<void> => {
 		let done = false;
@@ -232,7 +224,6 @@ export function controllableBackend(
 export function setup(
 	options: {
 		readonly templates?: boolean;
-		readonly backendTemplates?: boolean;
 		readonly store?: ComputeStore;
 		readonly sizes?: readonly BackendSize[];
 		readonly moreHosts?: readonly string[];
@@ -246,7 +237,6 @@ export function setup(
 	const fake = controllableBackend({
 		...(options.hostAs === undefined ? {} : { hostAs: options.hostAs }),
 		...(options.hostRuntime === undefined ? {} : { hostRuntime: options.hostRuntime }),
-		...(options.backendTemplates === false ? { templates: false } : {}),
 		...(options.sizes === undefined ? {} : { sizes: options.sizes }),
 		...(options.moreHosts === undefined ? {} : { moreHosts: options.moreHosts }),
 		...(options.bytesOnHosts === undefined ? {} : { bytesOnHosts: options.bytesOnHosts }),

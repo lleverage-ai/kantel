@@ -17,10 +17,6 @@ import { hostRef, refHost } from "./snapshot-refs.ts";
 import type { Snapshots } from "./snapshots.ts";
 import type { StoredSandbox, StoredSnapshot } from "./store.ts";
 
-/** What an upgrade is refused with where no backend upgrades isolates. */
-export const UPGRADE_UNSUPPORTED =
-	"This deployment's hosts don't upgrade isolates to microVMs; make a microVM and copy the files across";
-
 /** What an upgrade into a snapshot whose pool can't be told is told to do instead (`poolOfSnapshot`). */
 export const UPGRADE_IN_POOL = "upgrade into a snapshot saved in the sandbox's pool";
 
@@ -29,8 +25,6 @@ export type UpgradeBody = DeepReadonly<computeSchema.UpgradeSandboxBody>;
 export interface UpgradePlan {
 	/** The isolate, as the plan read it: the upgrade begins only while it is still that. */
 	readonly isolate: StoredSandbox;
-	/** The backend's upgrade, which some have none of. */
-	readonly upgrade: NonNullable<SandboxBackend["upgrade"]>;
 	readonly machine: SandboxMachine;
 	readonly image: string | undefined;
 	readonly eligibleHosts: readonly string[];
@@ -91,7 +85,7 @@ export function upgradingRecord(
 }
 
 export interface UpgradePlansOptions {
-	readonly backend: Pick<SandboxBackend, "capabilities" | "upgrade">;
+	readonly backend: Pick<SandboxBackend, "capabilities">;
 	readonly hosts: Pick<
 		HostRegistry,
 		"ensureHosts" | "keptPool" | "mayKnowHost" | "mayShare" | "poolOfSandbox" | "requireHosts"
@@ -200,8 +194,6 @@ export function createUpgradePlans(options: UpgradePlansOptions): UpgradePlans {
 				`The sandbox is ${isolate.state}: an isolate is upgraded while it is running or stopped`,
 			);
 		}
-		const { upgrade } = backend;
-		if (upgrade === undefined) throw new KantelError("not_supported", UPGRADE_UNSUPPORTED);
 		const from = await originOf(principal, isolate, body);
 		const read = backend.capabilities();
 		const known = ensureHosts(read);
@@ -217,7 +209,6 @@ export function createUpgradePlans(options: UpgradePlansOptions): UpgradePlans {
 		const machine = await machineOf(body, from, holder, eligibleHosts, capabilities);
 		return {
 			isolate,
-			upgrade,
 			machine,
 			image: body.image ?? capabilities.defaultImage,
 			eligibleHosts,

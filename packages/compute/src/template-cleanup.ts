@@ -78,7 +78,7 @@ export function createTemplateCleanup(options: TemplateCleanupOptions): Template
 			const { id, ref, hostId, startedAt } = cleaned;
 			if (hostId !== undefined) {
 				try {
-					await backend.deleteTemplateSnapshot?.({ snapshotId: id, hostId, ...(ref === undefined ? {} : { ref }) });
+					await backend.deleteTemplateSnapshot({ snapshotId: id, hostId, ...(ref === undefined ? {} : { ref }) });
 				} catch (error) {
 					if (!isKantelError(error, "not_found")) return;
 				}
@@ -171,7 +171,7 @@ export function createTemplateCleanup(options: TemplateCleanupOptions): Template
 		for (const copy of await copiesOf(snapshotId)) {
 			if (copy.hostId !== builtOn) {
 				try {
-					await backend.deleteTemplateSnapshot?.({ snapshotId, hostId: copy.hostId });
+					await backend.deleteTemplateSnapshot({ snapshotId, hostId: copy.hostId });
 				} catch (error) {
 					if (!isKantelError(error, "not_found")) {
 						all = false;

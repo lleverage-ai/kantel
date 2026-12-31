@@ -97,7 +97,6 @@ function setUp(
 			return backend.create(fresh);
 		},
 		async commitStickyDisk(sandboxId, diskId, version) {
-			if (backend.commitStickyDisk === undefined) throw new Error("The stub commits sticky disks");
 			const committed = await backend.commitStickyDisk(sandboxId, diskId, version);
 			const mapDigest = options.mapDigest?.();
 			return mapDigest === undefined ? committed : { ...committed, mapDigest };

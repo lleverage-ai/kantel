@@ -78,7 +78,7 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 			exitCode: 137,
 			endedAt: at,
 			durationMs: at - latest.startedAt,
-			...(backend.killCommand === undefined ? {} : { killPending: true }),
+			killPending: true,
 		}));
 		if (killed === undefined) return reachRerun(sandboxId, (await store.commands.get(command.id)) ?? command);
 		runningCommands.get(command.id)?.abort();
@@ -121,7 +121,6 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 	 * (`killUnsupported`, an older host).
 	 */
 	async function deliverKill<C extends CommandHead>(sandboxId: string, command: C): Promise<C | StoredCommand> {
-		if (backend.killCommand === undefined) return command;
 		let failure: unknown;
 		let delivered = false;
 		try {

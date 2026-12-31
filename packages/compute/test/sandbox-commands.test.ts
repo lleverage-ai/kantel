@@ -198,7 +198,7 @@ describe("sandboxes", () => {
 			},
 			killCommand: async (id, commandId) => {
 				kills.push(commandId);
-				await stub.killCommand?.(id, commandId);
+				await stub.killCommand(id, commandId);
 			},
 		};
 		const { api, tom } = setup(backend);

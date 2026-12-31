@@ -8,6 +8,7 @@ import { RETIRE_LEASE_MS, SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { BASE_URL, failure, opened, PEOPLE } from "./service-fixture.ts";
+import { withoutKeep } from "./snapshot-fixture.ts";
 
 describe("snapshot expiry", () => {
 	/**
@@ -19,9 +20,8 @@ describe("snapshot expiry", () => {
 		const stub = createStubBackend();
 		const released: string[] = [];
 		const failing = { deletes: false };
-		const { keepSnapshot: _keep, ...withoutKeep } = stub;
 		const backend: SandboxBackend = {
-			...(options.oldHost === true ? withoutKeep : stub),
+			...(options.oldHost === true ? withoutKeep(stub) : stub),
 			deleteSnapshot: async (ref) => {
 				if (failing.deletes) throw new KantelError("unavailable", "The host is away");
 				released.push(ref);

@@ -74,11 +74,11 @@ export function createSnapshotExpiry(
 
 	/**
 	 * Whether the host a snapshot's bytes are on keeps a copy of its own for every save (`snapshot.keep`), so nothing
-	 * there ever shares the snapshot's ref. The host is its ref's (`<hostId>/<id>`), else its sandbox's. A backend that
-	 * can't keep copies, or a host that can't be told, doesn't.
+	 * there ever shares the snapshot's ref. The host is its ref's (`<hostId>/<id>`), else its sandbox's. One that can't be
+	 * told doesn't.
 	 */
 	async function keepsCopies(snapshot: StoredSnapshot, hosts: ReadonlyMap<string, BackendHost>): Promise<boolean> {
-		if (backend.keepSnapshot === undefined || snapshot.ref === undefined) return false;
+		if (snapshot.ref === undefined) return false;
 		const slash = snapshot.ref.indexOf("/");
 		const hostId =
 			slash > 0

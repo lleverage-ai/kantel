@@ -1,15 +1,7 @@
 // The routed backend: each call goes to the backend that holds the sandbox or snapshot, and gets the service's
 // eligible hosts narrowed to that backend's own, so the service's constraints (type, labels, owner) survive.
 import { describe, expect, it } from "vitest";
-import type {
-	BackendCapabilities,
-	BackendHost,
-	BuiltTemplate,
-	SandboxBackend,
-	TemplateBuildSpec,
-	TemplateRuntime,
-	TemplateSnapshotBytes,
-} from "../src/backend.ts";
+import type { BackendCapabilities, BackendHost, SandboxBackend, TemplateBuildSpec } from "../src/backend.ts";
 import { createRoutedBackend, HELD_ELSEWHERE, NOT_HELD } from "../src/routed-backend.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 
@@ -144,10 +136,10 @@ describe("createRoutedBackend", () => {
 	it("upgrades an isolate into a snapshot only on the backend that holds the isolate", async () => {
 		const { routed, primary, fallback } = setup();
 		const into = (intoSnapshot: string) => ({ ...spec("sbx_p1", ["host_own", "host_stub"]), intoSnapshot });
-		await routed.upgrade?.("sbx_p1", into("host_own/snap_1"), "upg_1");
+		await routed.upgrade("sbx_p1", into("host_own/snap_1"), "upg_1");
 		expect(primary.seen).toEqual([{ method: "upgrade", eligible: ["host_own"] }]);
 		// A snapshot the other backend holds is out of its reach: refused, nothing sent to either.
-		await expect(routed.upgrade?.("sbx_p1", into("ref_stub_snapshot"), "upg_2")).rejects.toMatchObject({
+		await expect(routed.upgrade("sbx_p1", into("ref_stub_snapshot"), "upg_2")).rejects.toMatchObject({
 			code: "unavailable",
 			message: expect.stringContaining("an isolate upgrades into a snapshot on its own hosts"),
 		});
@@ -162,12 +154,16 @@ describe("createRoutedBackend", () => {
 		expect(primary.seen.map((call) => call.eligible)).toEqual([["host_own"], ["host_own"]]);
 	});
 
-	it("asks the backend that holds a sandbox whether a rebase can land, among its own hosts", async () => {
+	it("asks the backend that holds a sandbox whether a rebase can land, among its own hosts, refusing nothing itself", async () => {
 		const { routed, primary, fallback } = setup();
-		await routed.prepareRebase?.("sbx_p1", { eligibleHosts: ["host_own", "host_stub"], rebaseTo: "v2" });
-		await routed.prepareRebase?.("sbx_f1", { eligibleHosts: ["host_own", "host_stub"] });
+		await routed.prepareRebase("sbx_p1", { eligibleHosts: ["host_own", "host_stub"], rebaseTo: "v2" });
+		await routed.prepareRebase("sbx_f1", { eligibleHosts: ["host_own", "host_stub"] });
 		expect(primary.seen).toEqual([{ method: "prepareRebase", eligible: ["host_own"] }]);
-		expect(fallback.seen).toEqual([{ method: "prepareRebase", eligible: ["host_stub"] }]);
+		await routed.prepareRebase("sbx_f1", { eligibleHosts: ["host_own"] });
+		expect(fallback.seen).toEqual([
+			{ method: "prepareRebase", eligible: ["host_stub"] },
+			{ method: "prepareRebase", eligible: [] },
+		]);
 	});
 
 	it("refuses a sandbox neither holds rather than ask the fallback for it, and places it again only with create", async () => {
@@ -269,25 +265,21 @@ describe("createRoutedBackend", () => {
 });
 
 describe("createRoutedBackend's templates", () => {
-	/** A backend with `hosts` and, unless `templates` is false, templates on each of them; it records its template calls. */
-	function templated(hosts: BackendHost[], templates = true) {
+	/** A backend with `hosts` and templates on each of them, recording its template calls. */
+	function templated(hosts: BackendHost[]) {
 		const calls: string[] = [];
-		const backend = {
-			capabilities: async (): Promise<BackendCapabilities> => ({ types: ["microvm"], sizes: [], hosts }),
-			...(templates
-				? {
-						templateRuntimes: async (): Promise<TemplateRuntime[]> =>
-							hosts.map((each) => ({ hostId: each.id, kernel: "6.1", firecracker: "v1.17.0" })),
-						buildTemplate: async (spec: TemplateBuildSpec): Promise<BuiltTemplate> => {
-							calls.push(`build ${spec.hostId}`);
-							return { ref: `${spec.hostId}/${spec.snapshotId}`, hostId: spec.hostId, sizeBytes: 1 };
-						},
-						deleteTemplateSnapshot: async (bytes: TemplateSnapshotBytes) => {
-							calls.push(`delete ${bytes.ref ?? `${bytes.hostId} ${bytes.snapshotId}`}`);
-						},
-					}
-				: {}),
-		} as unknown as SandboxBackend;
+		const backend: SandboxBackend = {
+			...createStubBackend(),
+			capabilities: async () => ({ types: ["microvm"], sizes: [], hosts }),
+			templateRuntimes: async () => hosts.map((each) => ({ hostId: each.id, kernel: "6.1", firecracker: "v1.17.0" })),
+			buildTemplate: async (spec) => {
+				calls.push(`build ${spec.hostId}`);
+				return { ref: `${spec.hostId}/${spec.snapshotId}`, hostId: spec.hostId, sizeBytes: 1 };
+			},
+			deleteTemplateSnapshot: async (bytes) => {
+				calls.push(`delete ${bytes.ref ?? `${bytes.hostId} ${bytes.snapshotId}`}`);
+			},
+		};
 		return { backend, calls };
 	}
 	const buildSpec = (hostId: string): TemplateBuildSpec => ({
@@ -314,100 +306,53 @@ describe("createRoutedBackend's templates", () => {
 		const primary = templated([host("host_own", "acc_a")]);
 		const fallback = templated([host("host_stub")]);
 		const routed = route(primary.backend, fallback.backend);
-		expect((await routed.templateRuntimes?.())?.map((runtime) => runtime.hostId)).toEqual(["host_own", "host_stub"]);
-		await routed.buildTemplate?.(buildSpec("host_own"));
-		await routed.buildTemplate?.(buildSpec("host_stub"));
-		await routed.deleteTemplateSnapshot?.({ snapshotId: "tsn_1", hostId: "host_own", ref: "host_own/tsn_1" });
-		await routed.deleteTemplateSnapshot?.({ snapshotId: "tsn_1", hostId: "host_stub", ref: "tpl-snap:tsn_1" });
+		expect((await routed.templateRuntimes()).map((runtime) => runtime.hostId)).toEqual(["host_own", "host_stub"]);
+		await routed.buildTemplate(buildSpec("host_own"));
+		await routed.buildTemplate(buildSpec("host_stub"));
+		await routed.deleteTemplateSnapshot({ snapshotId: "tsn_1", hostId: "host_own", ref: "host_own/tsn_1" });
+		await routed.deleteTemplateSnapshot({ snapshotId: "tsn_1", hostId: "host_stub", ref: "tpl-snap:tsn_1" });
 		// A build that never answered has no ref: its bytes are deleted by ID on the host it was built on.
-		await routed.deleteTemplateSnapshot?.({ snapshotId: "tsn_2", hostId: "host_own" });
-		await routed.deleteTemplateSnapshot?.({ snapshotId: "tsn_3", hostId: "host_stub" });
+		await routed.deleteTemplateSnapshot({ snapshotId: "tsn_2", hostId: "host_own" });
+		await routed.deleteTemplateSnapshot({ snapshotId: "tsn_3", hostId: "host_stub" });
 		expect(primary.calls).toEqual(["build host_own", "delete host_own/tsn_1", "delete host_own tsn_2"]);
 		expect(fallback.calls).toEqual(["build host_stub", "delete tpl-snap:tsn_1", "delete host_stub tsn_3"]);
 	});
-
-	it("has templates when either backend has, and none when neither has", async () => {
-		const bare = route(templated([host("host_own")], false).backend, templated([host("host_stub")], false).backend);
-		expect(bare.templateRuntimes).toBeUndefined();
-		expect(bare.buildTemplate).toBeUndefined();
-		expect(bare.deleteTemplateSnapshot).toBeUndefined();
-		const half = route(templated([host("host_own")], false).backend, templated([host("host_stub")]).backend);
-		expect((await half.templateRuntimes?.())?.map((runtime) => runtime.hostId)).toEqual(["host_stub"]);
-		await expect(half.buildTemplate?.(buildSpec("host_own"))).rejects.toMatchObject({ code: "not_supported" });
-	});
 });
 
-describe("createRoutedBackend's keepSnapshot", () => {
-	const kept = { ref: "kept", sizeBytes: 1 };
-	const keeping = (calls: string[], keeps: boolean): SandboxBackend => {
-		const { keepSnapshot: _own, ...stub } = createStubBackend();
-		return keeps
-			? {
-					...stub,
-					keepSnapshot: async (ref: string) => {
-						calls.push(ref);
-						return kept;
-					},
-				}
-			: stub;
+describe("createRoutedBackend's snapshots", () => {
+	/** A backend with one host, recording the snapshots it is asked to keep and the hosts it is asked the sizes of. */
+	const recording = (hostId: string) => {
+		const calls: string[] = [];
+		const backend: SandboxBackend = {
+			...createStubBackend(),
+			capabilities: async () => ({ types: ["microvm"], sizes: [], hosts: [host(hostId)] }),
+			keepSnapshot: async (ref) => {
+				calls.push(`keep ${ref}`);
+				return { ref: `kept on ${hostId}`, sizeBytes: 1 };
+			},
+			snapshotSizes: async (asked) => {
+				calls.push(`sizes ${asked}`);
+				return new Map([[`${asked}/snap_1`, 7]]);
+			},
+		};
+		return { backend, calls };
 	};
-	const route = (primary: SandboxBackend, fallback: SandboxBackend) =>
-		createRoutedBackend({
-			primary,
-			fallback,
+
+	it("keeps a snapshot on the backend its ref is on, and asks the backend whose host it is for its sizes", async () => {
+		const primary = recording("host_a");
+		const fallback = recording("host_b");
+		const routed = createRoutedBackend({
+			primary: primary.backend,
+			fallback: fallback.backend,
 			hostOf: async () => undefined,
 			holdsSnapshot: (ref) => ref.startsWith("host_"),
 		});
-
-	it("keeps a snapshot on the backend its ref is on, and answers none where that backend has no keep", async () => {
-		const primary: string[] = [];
-		const fallback: string[] = [];
-		const routed = route(keeping(primary, true), keeping(fallback, true));
-		expect(await routed.keepSnapshot?.("host_own/snap_1")).toEqual(kept);
-		expect(await routed.keepSnapshot?.("ref_stub")).toEqual(kept);
-		expect(primary).toEqual(["host_own/snap_1"]);
-		expect(fallback).toEqual(["ref_stub"]);
-		const half = route(keeping([], true), keeping([], false));
-		expect(await half.keepSnapshot?.("ref_stub")).toBeUndefined();
-		expect(route(keeping([], false), keeping([], false)).keepSnapshot).toBeUndefined();
-	});
-});
-
-describe("createRoutedBackend's snapshotSizes", () => {
-	/** A backend with one host that answers its snapshots' sizes (`measures`), or has no `snapshotSizes`. */
-	const sizing = (hostId: string, calls: string[], measures: boolean): SandboxBackend => {
-		const { snapshotSizes: _none, ...stub } = createStubBackend();
-		const own: SandboxBackend = {
-			...stub,
-			capabilities: async () => ({ types: ["microvm"], sizes: [], hosts: [host(hostId)] }),
-		};
-		return measures
-			? {
-					...own,
-					snapshotSizes: async (asked: string) => {
-						calls.push(asked);
-						return new Map([[`${asked}/snap_1`, 7]]);
-					},
-				}
-			: own;
-	};
-	const route = (primary: SandboxBackend, fallback: SandboxBackend) =>
-		createRoutedBackend({ primary, fallback, hostOf: async () => undefined, holdsSnapshot: () => false });
-
-	it("asks the backend whose host it is, and answers none where that backend can't say", async () => {
-		const primary: string[] = [];
-		const fallback: string[] = [];
-		const routed = route(sizing("host_a", primary, true), sizing("host_b", fallback, true));
-		expect(await routed.snapshotSizes?.("host_a")).toEqual(new Map([["host_a/snap_1", 7]]));
-		expect(await routed.snapshotSizes?.("host_b")).toEqual(new Map([["host_b/snap_1", 7]]));
-		expect(primary).toEqual(["host_a"]);
-		expect(fallback).toEqual(["host_b"]);
-		// The fallback's host, on a fallback without it: none, not the primary's answer.
-		const asked: string[] = [];
-		const half = route(sizing("host_a", asked, true), sizing("host_b", [], false));
-		expect(await half.snapshotSizes?.("host_b")).toBeUndefined();
-		expect(asked).toEqual([]);
-		expect(route(sizing("host_a", [], false), sizing("host_b", [], false)).snapshotSizes).toBeUndefined();
+		expect((await routed.keepSnapshot("host_a/snap_1"))?.ref).toBe("kept on host_a");
+		expect((await routed.keepSnapshot("ref_stub"))?.ref).toBe("kept on host_b");
+		expect(await routed.snapshotSizes("host_a")).toEqual(new Map([["host_a/snap_1", 7]]));
+		expect(await routed.snapshotSizes("host_b")).toEqual(new Map([["host_b/snap_1", 7]]));
+		expect(primary.calls).toEqual(["keep host_a/snap_1", "sizes host_a"]);
+		expect(fallback.calls).toEqual(["keep ref_stub", "sizes host_b"]);
 	});
 });
 

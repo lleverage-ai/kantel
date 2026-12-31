@@ -108,7 +108,7 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 	const { requireRunning, sandboxFor } = options.access;
 
 	const requireSticky = (): void => {
-		if (options.stickyDisks !== true || backend.commitStickyDisk === undefined) {
+		if (options.stickyDisks !== true) {
 			throw new KantelError("not_supported", STICKY_DISKS_OFF);
 		}
 	};
@@ -268,7 +268,7 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 	 */
 	async function deleteStickyDiskNow(diskId: string): Promise<void> {
 		await forgetStickyDisk(diskId);
-		await backend.deleteStickyDisk?.(diskId).catch(() => undefined);
+		await backend.deleteStickyDisk(diskId).catch(() => undefined);
 	}
 	/** Its tombstone, and its catalogue versions gone: all of a delete but its versions on the hosts. */
 	async function forgetStickyDisk(diskId: string): Promise<void> {
@@ -288,7 +288,7 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 		const left = new Set<string>();
 		for (const disk of await store.stickyDisks.list({ accountId })) {
 			await forgetStickyDisk(disk.id);
-			for (const hostId of (await backend.deleteStickyDisk?.(disk.id)) ?? []) left.add(hostId);
+			for (const hostId of await backend.deleteStickyDisk(disk.id)) left.add(hostId);
 		}
 		return left;
 	}
@@ -313,16 +313,14 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 			return;
 		}
 		const disks = await store.stickyDisks.list();
-		if (backend.deleteStickyDisk !== undefined) {
-			for (const disk of disks) {
-				if (disk.deletedAt === undefined) continue;
-				for (const version of await store.stickyDiskVersions.list({ diskId: disk.id })) {
-					await store.stickyDiskVersions.delete(version.id);
-				}
-				await diskHolders.forget("sticky", disk.id);
-				await backend.deleteStickyDisk(disk.id).catch(() => undefined);
-				if (t - disk.deletedAt > STICKY_TOMBSTONE_MS) await store.stickyDisks.delete(disk.id);
+		for (const disk of disks) {
+			if (disk.deletedAt === undefined) continue;
+			for (const version of await store.stickyDiskVersions.list({ diskId: disk.id })) {
+				await store.stickyDiskVersions.delete(version.id);
 			}
+			await diskHolders.forget("sticky", disk.id);
+			await backend.deleteStickyDisk(disk.id).catch(() => undefined);
+			if (t - disk.deletedAt > STICKY_TOMBSTONE_MS) await store.stickyDisks.delete(disk.id);
 		}
 		await diskHolders.sweep(t);
 		await forgetDroppedStickyVersions(disks);
@@ -339,7 +337,6 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 	 * gets the one its host reports.
 	 */
 	async function forgetDroppedStickyVersions(disks: readonly StoredStickyDisk[]): Promise<void> {
-		if (backend.stickyHoldings === undefined) return;
 		const live = disks.filter((disk) => disk.deletedAt === undefined);
 		if (live.length === 0) return;
 		const reports = new Map<
@@ -523,8 +520,7 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 			running.poolId ?? (running.hostId === undefined ? undefined : (await store.hosts.get(running.hostId))?.poolId);
 		if (inPool !== undefined) await bindStickyDisks([attached], inPool);
 		const id = randomId("sdv");
-		const committed = await backend.commitStickyDisk?.(sandbox.id, disk.id, id);
-		if (committed === undefined) throw new KantelError("not_supported", STICKY_DISKS_OFF);
+		const committed = await backend.commitStickyDisk(sandbox.id, disk.id, id);
 		const version: StoredStickyDiskVersion = {
 			id,
 			diskId: disk.id,
@@ -544,7 +540,7 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 		// records it.
 		const recorded = await store.stickyDiskWrites.commit(version, now());
 		if (recorded === undefined) {
-			await backend.deleteStickyDisk?.(disk.id).catch(() => undefined);
+			await backend.deleteStickyDisk(disk.id).catch(() => undefined);
 			throw new KantelError("not_found", "The sticky disk was deleted");
 		}
 		// Its host holds it from now; its reports keep that so (`recordHoldings`).
