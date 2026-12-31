@@ -17,6 +17,7 @@ import {
 } from "../src/backend.ts";
 import { SHARED_KEY_REFUSED } from "../src/credentials.ts";
 import { HOST_REVOKED_REASON, isLoopbackUrl, publicOrigin } from "../src/host-admin.ts";
+import { HOST_SEEN_PRECISION_MS } from "../src/host-registry.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { joinTokenSpender } from "../src/join-tokens.ts";
 import { memoryOf, restoreAsked } from "../src/machine.ts";
@@ -3499,6 +3500,32 @@ describe("organisations", () => {
 		expect((await root.runCommand(roots.id, { command: "echo hi" })).stdout).toBe("hi\n");
 	});
 
+	it("asks only whose a sandbox's own host is, of someone kept off the shared ones, each time as it is now", async () => {
+		const store = createMemoryStore();
+		const { tom, ann } = setup(createStubBackend(), { store, sharedHosts: async (userId) => userId === "usr_tom" });
+		const org = await tom.createOrganisation({ name: "Acme" });
+		await ann.joinOrganisation({ code: (await tom.createInvite(org.id, { role: "admin" })).code ?? "" });
+		const [first, second] = [
+			await tom.createSandbox({ account: org.id, wait: true }),
+			await tom.createSandbox({ account: org.id, wait: true }),
+		];
+		const [every, one] = [vi.spyOn(store.hosts, "list"), vi.spyOn(store.hosts, "get")];
+		expect((await failure(ann.getSandbox(first.id))).message).toBe(SHARED_HOSTS_REFUSED);
+		// The host is the organisation's own, from the very next check.
+		await store.hosts.update(STUB_HOST_ID, (host) => ({ ...host, accountId: org.id }));
+		expect((await ann.getSandbox(first.id)).id).toBe(first.id);
+		expect(every).not.toHaveBeenCalled();
+		expect(one).toHaveBeenCalledWith(STUB_HOST_ID);
+		// Several sandboxes' hosts are read together.
+		one.mockClear();
+		await ann.listEgress({ account: org.id });
+		expect(every.mock.calls).toEqual([[{}, { id: [STUB_HOST_ID] }]]);
+		expect(one).not.toHaveBeenCalled();
+		// Nobody's, as a host with no record is: refused again.
+		await store.hosts.delete(STUB_HOST_ID);
+		expect((await failure(ann.runCommand(second.id, { command: "true" }))).message).toBe(SHARED_HOSTS_REFUSED);
+	});
+
 	it("sends a sandbox the routed backend's fallback has just made its egress before it runs, and refuses one never made", async () => {
 		const stub = createStubBackend();
 		let release = () => {};
@@ -3825,6 +3852,51 @@ describe("hosts", () => {
 			savedSnapshotsBytes: 110,
 			automaticSnapshotsBytes: 190,
 		});
+	});
+
+	it("answers a host's room as it is now, and writes it down once a minute", async () => {
+		const store = createMemoryStore();
+		const stub = createStubBackend();
+		let [clock, diskGb] = [Date.now(), 500];
+		const held = {
+			snapshotsBytes: 0,
+			sandboxesBytes: 0,
+			imagesBytes: 0,
+			templatesBytes: 0,
+			bundlesBytes: 0,
+			otherBytes: 0,
+		};
+		const backend: SandboxBackend = {
+			...stub,
+			capabilities: async () => {
+				const read = await stub.capabilities();
+				return {
+					...read,
+					hosts: read.hosts.map((host) => ({
+						...host,
+						capacity: { ...host.capacity, diskGb },
+						diskUsage: { ...held, totalBytes: 1_000, usedBytes: 1_000 - diskGb, measuredAt: clock },
+					})),
+				};
+			},
+		};
+		const { root } = setup(backend, { store, now: () => clock });
+		const kept = async () => (await store.hosts.get(STUB_HOST_ID))?.capacity.diskGb;
+		// The second read writes the new record once more, its fields in another order.
+		await root.listHosts();
+		await root.listHosts();
+		const written = vi.spyOn(store.hosts, "update");
+		clock += HOST_SEEN_PRECISION_MS - 1;
+		diskGb = 400;
+		const now = { capacity: { diskGb: 400 }, diskUsage: { usedBytes: 600 } };
+		expect((await root.listHosts()).items[0]).toMatchObject(now);
+		expect(written).not.toHaveBeenCalled();
+		// A change to the host answers it as fresh, though its record has the older.
+		expect(await root.updateHost(STUB_HOST_ID, { savedSnapshotBytesLimit: 5 })).toMatchObject(now);
+		expect(await kept()).toBe(500);
+		clock += 1;
+		await root.listHosts();
+		expect(await kept()).toBe(400);
 	});
 
 	it("refuses a save past a host's limit on each account's saved snapshots, set by its admin", async () => {

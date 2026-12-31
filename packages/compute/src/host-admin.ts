@@ -232,6 +232,10 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 		};
 	}
 
+	/** `written`, `host`'s record after a change to it, with the room `host` was read with: the record's is a while old. */
+	const changedView = ({ capacity, diskUsage }: StoredHost, written: StoredHost) =>
+		hostView({ ...written, capacity, ...(diskUsage === undefined ? {} : { diskUsage }) });
+
 	/** The grant keys as the API answers them. */
 	function grantKeysView(keys: GrantKeyring): computeSchema.GrantKeys {
 		return {
@@ -347,7 +351,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 			) {
 				throw new KantelError("invalid", "Move a host to another pool on its own, with no other change");
 			}
-			return hostView(await moveHost(host, await pools.poolIn(poolOwnerOf(host), body.pool)));
+			return changedView(host, await moveHost(host, await pools.poolIn(poolOwnerOf(host), body.pool)));
 		}
 		// A drain or undrain takes the next place in order here first (an undrain ending the drain here with it, so a move
 		// checked under the drain won't land), then is told the registry with it, which takes it only over an older one.
@@ -402,7 +406,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 		if (updated === undefined) throw new KantelError("not_found", "No such host");
 		templates.markDirty();
 		if (body.draining === false || body.labels !== undefined) await tellRunnersOfHost(host.id);
-		return hostView(updated);
+		return changedView(host, updated);
 	}
 
 	/**
@@ -419,7 +423,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 		const { version } = await backend.updateHostAgent(host.id);
 		const updating = { version, requestedAt };
 		const updated = await store.hosts.update(host.id, (current) => ({ ...current, updating }));
-		return hostView(updated ?? { ...host, updating });
+		return changedView(host, updated ?? { ...host, updating });
 	}
 
 	async function revokeStoredHost(host: StoredHost): Promise<computeSchema.Host> {
@@ -434,7 +438,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 		await strandOn(host.id);
 		// Its copies of saved snapshots no longer count: each is made again on another host from the one left.
 		keepGoing(keepEverySnapshotsCopies(), "snapshot-copies");
-		return hostView(revoked ?? { ...host, state: "revoked" });
+		return changedView(host, revoked ?? { ...host, state: "revoked" });
 	}
 
 	/**

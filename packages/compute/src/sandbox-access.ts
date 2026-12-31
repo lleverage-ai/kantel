@@ -25,8 +25,8 @@ import {
 import type { HostRegistry } from "./host-registry.ts";
 import { delay, sandboxNotRunning, sandboxUnresponsive } from "./not-running.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
-import type { ComputeStore, ReadSandbox, SeenSandbox, StoredSandbox, StoredUser } from "./store.ts";
-import { notFound } from "./util.ts";
+import type { ComputeStore, ReadSandbox, SeenSandbox, StoredHost, StoredSandbox, StoredUser } from "./store.ts";
+import { notFound, unique } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
 type MemberRole = computeSchema.MemberRole;
@@ -56,7 +56,7 @@ export interface SandboxAccessOptions {
 	readonly sessionLive?: (session: string) => Promise<boolean>;
 	readonly work: Pick<GatewayWork, "pending" | "settledOn">;
 	readonly records: Pick<SandboxRecords, "mustGetSandbox">;
-	readonly hosts: Pick<HostRegistry, "ensureHosts" | "mayShare" | "requireHostReachable">;
+	readonly hosts: Pick<HostRegistry, "mayShare" | "requireHostReachable">;
 	readonly activity: Pick<Activity, "noteActivity">;
 }
 
@@ -112,7 +112,7 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 	const { store, now, apiBasePath, startHoldMs, startPollMs } = options;
 	const { pending, settledOn } = options.work;
 	const { mustGetSandbox } = options.records;
-	const { ensureHosts, mayShare, requireHostReachable } = options.hosts;
+	const { mayShare, requireHostReachable } = options.hosts;
 	const { noteActivity } = options.activity;
 
 	/** Whether `principal` may make calls that need `scope` where they have `role` (`requireScope`), without refusing. */
@@ -290,10 +290,11 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		scope: computeSchema.ApiKeyScope,
 		role: MemberRole | undefined,
 		hasLeft?: HasLeft,
+		hostOf?: HostOf,
 	): Promise<MemberRole> {
 		if (role === undefined || !(await canSee(principal, sandbox, role, hasLeft))) throw notFound("sandbox");
 		requireScope(principal, scope, role);
-		await refuseShared(principal, sandbox);
+		await refuseShared(principal, sandbox, hostOf);
 		return role;
 	}
 
@@ -325,11 +326,14 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		});
 		const there = new Set((await store.members.list({}, { id: asked.map(ownerMembership) })).map(({ id }) => id));
 		const hasLeft: HasLeft = (sandbox) => !there.has(ownerMembership(sandbox));
+		// And their hosts, for someone kept off the shared ones.
+		const hostIds = (await mayShare(principal)) ? [] : found.flatMap(({ hostId }) => hostId ?? []);
+		const hosts = new Map((await store.hosts.list({}, { id: unique(hostIds) })).map((host) => [host.id, host]));
 		const allowed = new Map<string, T>();
 		await Promise.all(
 			found.map(async (sandbox) => {
 				try {
-					await mayReach(principal, sandbox, scope, roles.get(sandbox.accountId), hasLeft);
+					await mayReach(principal, sandbox, scope, roles.get(sandbox.accountId), hasLeft, (id) => hosts.get(id));
 					allowed.set(sandbox.id, sandbox);
 				} catch (error) {
 					if (!(error instanceof KantelError && (error.code === "not_found" || error.code === "forbidden")))
@@ -340,14 +344,21 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		return allowed;
 	}
 
+	type HostOf = (hostId: string) => StoredHost | undefined | Promise<StoredHost | undefined>;
+
 	/**
 	 * Refuses someone kept off the shared hosts (`mayShare`) a sandbox on one, though a member shared its account. A
 	 * sandbox with no host yet passes, so whatever then waits on it checks again once it is placed (`settledFor`): a
-	 * create or start under way may put it on a shared host before the caller's call reaches it.
+	 * create or start under way may put it on a shared host before the caller's call reaches it. Whose a host is comes
+	 * from its record as it is now, here or as `hostOf` has it; one with no record is taken for shared.
 	 */
-	async function refuseShared(principal: Principal, sandbox: Pick<SeenSandbox, "hostId">): Promise<void> {
+	async function refuseShared(
+		principal: Principal,
+		sandbox: Pick<SeenSandbox, "hostId">,
+		hostOf: HostOf = (hostId) => store.hosts.get(hostId),
+	): Promise<void> {
 		if (sandbox.hostId === undefined || (await mayShare(principal))) return;
-		const host = (await ensureHosts()).find((known) => known.id === sandbox.hostId);
+		const host = await hostOf(sandbox.hostId);
 		if (host?.accountId === undefined) throw new KantelError("forbidden", SHARED_HOSTS_REFUSED);
 	}
 
