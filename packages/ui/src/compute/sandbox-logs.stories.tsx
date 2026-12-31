@@ -1,7 +1,13 @@
 import { useState } from "react";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
 import type { SandboxesSource } from "./compute-model.ts";
-import { API_SERVER, type ComputeFixtureOptions, createComputeFixtures, FIXTURE_NOW } from "./fixtures.ts";
+import {
+	API_SERVER,
+	type ComputeFixtureOptions,
+	createComputeFixtures,
+	FIXTURE_NOW,
+	sampleCommandOutput,
+} from "./fixtures.ts";
 import { SandboxLogs } from "./sandbox-logs.tsx";
 
 export default { title: "Compute/Sandbox logs" } satisfies StoryDefault;
@@ -38,6 +44,11 @@ export const Default: Story = () => <Scenario />;
 
 /** A running one, open: its output as it comes. */
 export const Running: Story = () => <Scenario open={["cmd_6"]} />;
+
+/** A running one that has printed more than a page: what came before is a press away, and following waits meanwhile. */
+export const RunningLong: Story = () => (
+	<Scenario open={["cmd_6"]} change={(source) => ({ ...source, commandOutput: sampleCommandOutput(5_000) })} />
+);
 
 /** One that passed, with what it printed: all of it was in the list. */
 export const Passed: Story = () => <Scenario open={["cmd_5"]} />;

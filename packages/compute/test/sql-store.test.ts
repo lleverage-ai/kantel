@@ -565,6 +565,19 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		await store.commands.put({ ...other, id: "cmd_other", sandboxId: "sbx_2" });
 		const also = { ...whole, since: 1100, also: ["cmd_1", "cmd_2", "cmd_other", "cmd_none"], limit: 5 };
 		expect(ids((await store.listCommandsPage("sbx_1", also)).items)).toEqual(["cmd_2", "cmd_3", "cmd_1"]);
+		// One list to page through, by number and by size: nothing named comes round again.
+		const named = { ...also, also: ["cmd_0", "cmd_1", "cmd_3", "cmd_other"] };
+		for (const bound of [{ limit: 1 }, { limit: 3 }, { limit: 10, maxBytes: 1 }]) {
+			const seen: string[] = [];
+			for (let after: NewestCursor | undefined, turns = 0; turns < 6; turns++) {
+				const page = await store.listCommandsPage("sbx_1", { ...named, ...bound, after });
+				expect(page.items.length).toBeLessThanOrEqual(bound.limit);
+				seen.push(...ids(page.items));
+				if (page.next === undefined) break;
+				after = page.next;
+			}
+			expect(seen).toEqual(["cmd_2", "cmd_3", "cmd_0", "cmd_1"]);
+		}
 
 		for (let i = 0; i < 5; i++) {
 			await store.snapshots.put({

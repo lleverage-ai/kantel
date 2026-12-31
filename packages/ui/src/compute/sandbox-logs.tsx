@@ -96,6 +96,19 @@ export function broughtUpToDate(
 	];
 }
 
+/** What was read since, with `items` read now. Answers come in any order: one that ended doesn't run again. */
+export function withRead(
+	since: ReadonlyMap<string, SandboxCommand>,
+	items: readonly SandboxCommand[],
+): ReadonlyMap<string, SandboxCommand> {
+	const next = new Map(since);
+	for (const item of items) {
+		const seen = next.get(item.id);
+		if (item.state !== "running" || seen === undefined || seen.state === "running") next.set(item.id, item);
+	}
+	return next;
+}
+
 /** What to ask for to bring `commands` up to date: those started since the newest, and those last seen running. */
 export const newerThan = (commands: readonly SandboxCommand[]) =>
 	commands.length === 0
@@ -115,7 +128,7 @@ function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string
 	latest.current = commands;
 	const readAt = useRef(0);
 	const take = useCallback((items: readonly SandboxCommand[]) => {
-		setSince((current) => new Map([...current, ...items.map((item) => [item.id, item] as const)]));
+		setSince((current) => withRead(current, items));
 	}, []);
 	const { reload } = ran;
 	const again = useCallback(() => {

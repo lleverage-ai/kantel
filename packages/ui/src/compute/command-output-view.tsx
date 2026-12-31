@@ -33,6 +33,8 @@ export function CommandOutput({ source, sandboxId, command, live, onEnded }: Com
 	const [busy, setBusy] = useState<CommandStream | "all">();
 	const [failed, setFailed] = useState<{ readonly error: unknown }>();
 	const [tries, setTries] = useState(0);
+	/** An earlier page of a running one is being read, so it isn't followed until its last is come back to. */
+	const [looking, setLooking] = useState(false);
 	const latest = useRef({ command, onEnded });
 	latest.current = { command, onEnded };
 	const running = command.state === "running";
@@ -45,7 +47,7 @@ export function CommandOutput({ source, sandboxId, command, live, onEnded }: Com
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `tries` is Try again.
 	useEffect(() => {
-		if (whole || (running && !live)) return;
+		if (whole || looking || (running && !live)) return;
 		const letGo = new AbortController();
 		const { signal } = letGo;
 		setFailed(undefined);
@@ -75,14 +77,17 @@ export function CommandOutput({ source, sandboxId, command, live, onEnded }: Com
 				if (!signal.aborted) setBusy(undefined);
 			});
 		return () => letGo.abort();
-	}, [source, sandboxId, command.id, running, live, whole, read, tries]);
+	}, [source, sandboxId, command.id, running, live, looking, whole, read, tries]);
 
 	const turn = async (stream: CommandStream, next: (reader: ReturnType<typeof read>) => Promise<OutputPage>) => {
 		setBusy(stream);
 		setFailed(undefined);
+		if (running) setLooking(true);
 		try {
 			const page = await next(read(new AbortController().signal));
 			setPages((current) => ({ ...current, [stream]: page }));
+			// Of a running one there is always more to come: its last page is where it is followed from.
+			if (isLast(page)) setLooking(false);
 		} catch (error) {
 			setFailed({ error });
 		} finally {
@@ -106,7 +111,7 @@ export function CommandOutput({ source, sandboxId, command, live, onEnded }: Com
 					<div key={stream} className="flex min-w-0 flex-col gap-1">
 						{shown.length > 1 ? <span className="label-caps text-muted">{stream}</span> : null}
 						<OutputWell label={stream} text={text} />
-						{running || page === undefined || (page.from === 0 && isLast(page)) ? null : (
+						{page === undefined || (page.from === 0 && isLast(page)) ? null : (
 							<div className="flex flex-wrap items-center gap-2 text-sm text-muted">
 								<Button
 									size="sm"
@@ -145,7 +150,13 @@ export function CommandOutput({ source, sandboxId, command, live, onEnded }: Com
 					<span role="alert" className="text-sm text-status-error">
 						{messageOf(failed.error, "Kantel couldn't read the rest.")}
 					</span>
-					<Button size="sm" onClick={() => setTries((count) => count + 1)}>
+					<Button
+						size="sm"
+						onClick={() => {
+							setLooking(false);
+							setTries((count) => count + 1);
+						}}
+					>
 						Try again
 					</Button>
 				</div>

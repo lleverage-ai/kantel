@@ -1952,14 +1952,17 @@ const SAMPLE_COMMANDS: readonly SampleCommand[] = [
 
 export const COMMANDS: readonly SandboxCommand[] = SAMPLE_COMMANDS.map(listed);
 
-/** The sample commands' output, read and followed as the API has it: a running one prints a line every second. */
-export function sampleCommandOutput(): CommandOutputSource {
+/**
+ * The sample commands' output, read and followed as the API has it: a running one prints a line every second, after the
+ * `printed` it had before.
+ */
+export function sampleCommandOutput(printed = 0): CommandOutputSource {
 	const openedAt = Date.now();
 	const textOf = (commandId: string, stream: CommandStream): string => {
 		const command = SAMPLE_COMMANDS.find(({ id }) => id === commandId);
 		if (command === undefined) throw new Error("No such command");
 		if (command.state !== "running" || stream === "stderr") return command[stream];
-		const lines = Math.floor((Date.now() - openedAt) / 1000);
+		const lines = printed + Math.floor((Date.now() - openedAt) / 1000);
 		return `${command.stdout}${lines === 0 ? "" : numbered(lines, (at) => `GET /api/sandboxes 200 in ${10 + ((at * 7) % 40)}ms`)}`;
 	};
 	const part = (commandId: string, stream: CommandStream, offset: number, length: number) => {

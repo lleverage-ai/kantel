@@ -10,7 +10,7 @@ import {
 	pageOf,
 } from "./command-output.ts";
 import type { CommandOutputSource, SandboxCommand } from "./compute-model.ts";
-import { broughtUpToDate, newerThan } from "./sandbox-logs.tsx";
+import { broughtUpToDate, newerThan, withRead } from "./sandbox-logs.tsx";
 
 const bytesOf = (text: string) => new TextEncoder().encode(text);
 const never = new AbortController().signal;
@@ -148,5 +148,18 @@ describe("a sandbox's commands brought up to date", () => {
 			["b", "exited"],
 			["a", "running"],
 		]);
+	});
+
+	it("keeps an end it has seen when an answer from before it comes late", () => {
+		const ended = withRead(withRead(new Map(), [command("d", 4, "running")]), [command("d", 4, "exited")]);
+		expect(withRead(ended, [command("d", 4, "running"), command("e", 5, "running")])).toEqual(
+			new Map([
+				["d", command("d", 4, "exited")],
+				["e", command("e", 5, "running")],
+			]),
+		);
+		// One still running has its newest output.
+		const later = { ...command("e", 5, "running"), stdout: "more" };
+		expect(withRead(new Map([["e", command("e", 5, "running")]]), [later]).get("e")).toEqual(later);
 	});
 });

@@ -140,6 +140,28 @@ const FLOWS: readonly Flow[] = [
 			await page.getByText("125 KB to 189 KB of 189 KB").waitFor();
 		},
 	},
+	{
+		name: "a running command's earlier output is read without being pulled back to its end",
+		story: "compute--sandbox-logs--running-long",
+		run: async (page) => {
+			const output = page.getByRole("region", { name: "stdout" });
+			const text = async () => (await output.textContent()) ?? "";
+			await page.getByRole("button", { name: "Earlier" }).press("Enter");
+			await page.waitForTimeout(500);
+			const earlier = await text();
+			await page.waitForTimeout(2_500);
+			is("it stays while more is printed", (await text()) === earlier, true);
+			await page.getByRole("button", { name: "Later" }).click();
+			await page.waitForTimeout(500);
+			const last = await text();
+			is("it moved on", last === earlier, false);
+			// A page it filled while it was being read is one more press.
+			if (await page.getByRole("button", { name: "Later" }).isEnabled())
+				await page.getByRole("button", { name: "Later" }).click();
+			await page.waitForTimeout(2_500);
+			is("and is followed again", (await text()) === last, false);
+		},
+	},
 	// In these two the first press is never answered, and a second that got through would be refused with a notice.
 	{
 		name: "Stop, pressed twice, is asked once and keeps focus",

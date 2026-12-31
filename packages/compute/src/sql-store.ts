@@ -2037,24 +2037,34 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		diskHolderWrites: sqlDiskHolderWrites(driver),
 		async listCommandsPage(sandboxId, { limit, after, offset = 0, since, also = [], outputBytes, maxBytes }) {
 			const take = Math.max(1, limit);
-			const clauses = [commandBySandbox];
-			const params: SqlValue[] = [sandboxId];
-			if (since !== undefined) {
-				clauses.push(`${commandStarted} >= ?`);
-				params.push(since);
-			}
-			if (after !== undefined) {
-				clauses.push(`${commandStarted} <= ? AND (${commandStarted} < ? OR seq > ?)`);
-				params.push(after.at, after.at, after.seq);
-			}
+			const past = after === undefined ? "" : ` AND ${commandStarted} <= ? AND (${commandStarted} < ? OR seq > ?)`;
+			const pastParams: SqlValue[] = after === undefined ? [] : [after.at, after.at, after.seq];
+			const order = `ORDER BY ${commandStarted} DESC, seq ASC`;
 			const rows = await driver.query(
-				`SELECT id FROM compute_api_records WHERE kind = 'commands' AND ${clauses.join(" AND ")}
-				ORDER BY ${commandStarted} DESC, seq ASC LIMIT ? OFFSET ?`,
-				[...params, take + 1, offset],
+				`SELECT id FROM compute_api_records WHERE kind = 'commands' AND ${commandBySandbox}${
+					since === undefined ? "" : ` AND ${commandStarted} >= ?`
+				}${past} ${order} LIMIT ? OFFSET ?`,
+				[sandboxId, ...(since === undefined ? [] : [since]), ...pastParams, take + 1, offset],
 			);
-			// Those asked for by ID come after the rest, once there is no more of it to page through.
-			const named = rows.length > take || since === undefined ? [] : also;
-			const pageIds = [...new Set([...rows.slice(0, take).map((row) => String(row.id)), ...named])];
+			const found = rows.map((row) => String(row.id));
+			// Then those named that started before `since`, which come after every one since it: one list, in one order, with
+			// one cursor.
+			if (since !== undefined && found.length <= take) {
+				const older: { readonly id: string; readonly at: number; readonly seq: number }[] = [];
+				for (const named of chunksOf(also)) {
+					const chunk = await driver.query(
+						`SELECT id, ${commandStarted} AS started_at, seq FROM compute_api_records
+						WHERE kind = 'commands' AND id IN (${named.map(() => "?").join(", ")})
+							AND ${commandBySandbox} AND ${commandStarted} < ?${past}`,
+						[...named, sandboxId, since, ...pastParams],
+					);
+					for (const row of chunk)
+						older.push({ id: String(row.id), at: sqlNumber(row.started_at), seq: sqlNumber(row.seq) });
+				}
+				older.sort((a, b) => b.at - a.at || a.seq - b.seq);
+				found.push(...older.map(({ id }) => id));
+			}
+			const pageIds = found.slice(0, take);
 			const items: ListedCommand[] = [];
 			let last: NewestCursor | undefined;
 			let left = maxBytes;
@@ -2062,7 +2072,6 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				if (left <= 0) break;
 				for (const row of await driver.query(commandEndsSql(chunk.length, outputBytes), [...chunk, left])) {
 					const head = parse<CommandHead & Pick<StoredCommand, "truncated">>(row);
-					if (head.sandboxId !== sandboxId) continue;
 					const cut = { stdout: sqlNumber(row.stdout_cut) === 1, stderr: sqlNumber(row.stderr_cut) === 1 };
 					const end = (stream: CommandStream) =>
 						cut[stream] ? outputEnd(String(row[stream]), outputBytes) : String(row[stream]);
@@ -2076,7 +2085,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 					left -= sqlNumber(row.bytes);
 				}
 			}
-			const more = rows.length > take || (left <= 0 && items.at(-1)?.id !== pageIds.at(-1));
+			const more = found.length > take || (left <= 0 && items.at(-1)?.id !== pageIds.at(-1));
 			return { items, ...(more && last !== undefined ? { next: last } : {}) };
 		},
 		async pendingKills(sandboxId) {
