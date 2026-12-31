@@ -114,6 +114,11 @@ const FeatureOperations = "operations"
 // has none coming.
 const FeatureMaking = "making"
 
+// FeatureAdmissions (HOST_FEATURES.admissions): a sandbox keeps the placement it was made for (CreateParams.Admission) and
+// names it wherever it is said (SandboxInfo.Admission). A delete that names one leaves a sandbox made for another, and a
+// create or fork for it is refused from then on, so one that comes late makes nothing.
+const FeatureAdmissions = "admissions"
+
 // Event is a sandbox's change of state, or a streamed command's output.
 type Event struct {
 	Kind    string       `json:"kind"`

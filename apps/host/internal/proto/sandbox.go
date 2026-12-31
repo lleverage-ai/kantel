@@ -56,10 +56,12 @@ const (
 
 // SandboxInfo is a sandbox as its host sees it.
 type SandboxInfo struct {
-	ID    string `json:"id"`
-	Tier  string `json:"tier"`
-	Size  string `json:"size"`
-	State string `json:"state"`
+	ID string `json:"id"`
+	// Admission is the placement it was made for (CreateParams.Admission; FeatureAdmissions).
+	Admission string `json:"admission,omitempty"`
+	Tier      string `json:"tier"`
+	Size      string `json:"size"`
+	State     string `json:"state"`
 	// Address is the sandbox's private address on the host (for diagnostics; nothing outside the host reaches it).
 	Address string `json:"address,omitempty"`
 	// Memory says a stopped sandbox kept its memory, so a resume continues its processes.
@@ -149,7 +151,8 @@ type SandboxRef struct {
 type CreateParams struct {
 	SandboxID string `json:"sandboxId"`
 	// Admission is Kantel's name for the placement this is made for. A sandbox given up on is made again under its ID, so
-	// a delete of what one attempt made, sent or carried out late, names it too (DeleteParams.Admission).
+	// a delete of what one attempt made, sent or carried out late, names it too (DeleteParams.Admission), and once it has
+	// come nothing more is made for it (ErrConflict).
 	Admission string `json:"admission,omitempty"`
 	Tier      string `json:"tier"`
 	Size      string `json:"size"`

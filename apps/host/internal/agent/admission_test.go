@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/microvm"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
@@ -23,7 +24,11 @@ func (a *admittedTier) Create(ctx context.Context, p proto.CreateParams) (proto.
 	return info, err
 }
 
-func (a *admittedTier) Admission(id string) string { return a.admissions[id] }
+func (a *admittedTier) Get(id string) (proto.SandboxInfo, error) {
+	info, err := a.lifecycleTier.Get(id)
+	info.Admission = a.admissions[id]
+	return info, err
+}
 
 func (a *admittedTier) Delete(_ context.Context, id string) error {
 	a.mu.Lock()
@@ -67,5 +72,40 @@ func TestDeleteOfOneAdmissionLeavesAnothers(t *testing.T) {
 				t.Fatalf("deleted: %v, want %v", !tier.running["sbx_1"], c.goes)
 			}
 		})
+	}
+}
+
+// A create or fork that comes once its placement was given up on makes nothing: another placement may have its ID.
+func TestNothingIsMadeForAnEndedAdmission(t *testing.T) {
+	tier := &admittedTier{newLifecycleTier(), map[string]string{}}
+	h := newLifecycleHost(t, tier.lifecycleTier)
+	h.tiers[microvm.Tier] = tier
+	if err := call(t, h, proto.MethodCreate, proto.CreateParams{SandboxID: "sbx_source"}); err != nil {
+		t.Fatal(err)
+	}
+	var pe *proto.Error
+	// The delete finds nothing, as the create it is of hasn't come.
+	err := call(t, h, proto.MethodDelete, proto.DeleteParams{SandboxID: "sbx_1", Admission: "adm_1"})
+	if !errors.As(err, &pe) || pe.Code != proto.ErrNotFound {
+		t.Fatalf("the delete: %v", err)
+	}
+	for method, params := range map[string]any{
+		proto.MethodCreate: proto.CreateParams{SandboxID: "sbx_1", Admission: "adm_1"},
+		proto.MethodFork:   proto.ForkParams{SandboxID: "sbx_source", NewID: "sbx_1", Admission: "adm_1"},
+	} {
+		if err := call(t, h, method, params); !errors.As(err, &pe) || pe.Code != proto.ErrConflict {
+			t.Fatalf("a late %s: %v", method, err)
+		}
+	}
+	if err := call(t, h, proto.MethodCreate, proto.CreateParams{SandboxID: "sbx_1", Admission: "adm_2"}); err != nil {
+		t.Fatalf("the next placement's: %v", err)
+	}
+}
+
+func TestEndedAdmissionsAreForgottenInTime(t *testing.T) {
+	e := endedAdmissions{at: map[string]time.Time{"adm_old": time.Now().Add(-endedAdmissionsKept - time.Second)}}
+	e.add("adm_new")
+	if e.refuse("sbx_1", "adm_old") != nil || e.refuse("sbx_1", "adm_new") == nil || len(e.at) != 1 {
+		t.Fatalf("kept %v", e.at)
 	}
 }

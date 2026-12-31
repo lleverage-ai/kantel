@@ -307,6 +307,8 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 			/** A create's params for the microVM, as `create` sends them for the size or shape placed. */
 			const paramsFor = (chosen: { readonly size: HostSize; readonly custom: boolean }) => ({
 				sandboxId,
+				// Still that placement's sandbox: a delete of what an earlier attempt made leaves the microVM as it did the isolate.
+				...(source.admission === undefined ? {} : { admission: source.admission }),
 				tier: "microvm",
 				size: chosen.custom ? "" : chosen.size.name,
 				...(chosen.custom

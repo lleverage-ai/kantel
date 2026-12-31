@@ -536,6 +536,12 @@ export const HOST_FEATURES = {
 	 */
 	making: "making",
 	/**
+	 * A sandbox keeps the placement it was made for (`PlacementRecord.admission`, which its create or fork names) and says
+	 * it wherever the host says the sandbox (`HostSandbox.admission`). A delete that names one leaves a sandbox made for
+	 * another, and a create or fork for it is refused from then on (`conflict`), so one sent late makes nothing.
+	 */
+	admissions: "admissions",
+	/**
 	 * The host acks what a port's sandbox has taken of what Kantel sends it (`stream.ack`), as it does a file write's:
 	 * each `FILE_STREAM_ACK_BYTES` or so, and once it has nothing left to hand on. So Kantel keeps within a window of
 	 * what the sandbox takes (stream-window.ts), and a slow port holds up none of the host's calls. Without it, a port's
@@ -1296,6 +1302,8 @@ export interface HostStartPhases {
 /** A sandbox as its host sees it. */
 export interface HostSandbox {
 	readonly id: string;
+	/** The placement it was made for, as its create or fork named it (`HOST_FEATURES.admissions`). */
+	readonly admission?: string;
 	readonly tier: SandboxTier;
 	readonly size: string;
 	readonly state: SandboxState;
@@ -1803,7 +1811,7 @@ export const HostMethods = {
 	 * `HOST_FEATURES.sandboxMove`) its snapshots stay, the sandbox's still. With `exported` (a move's operation ID) only
 	 * the copy that move exported goes: `not_found` for one another move made since. With `admission` (what its create or
 	 * fork was sent as) only the sandbox made for that placement goes, or one that names none: `not_found` for one made
-	 * for another since, however late the delete comes or is carried out (a host from before ignores it).
+	 * for another since, however late the delete comes or is carried out (`HOST_FEATURES.admissions`; a host from before ignores it).
 	 */
 	delete: "sandbox.delete",
 	get: "sandbox.get",

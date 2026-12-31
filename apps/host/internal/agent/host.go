@@ -60,6 +60,8 @@ type Host struct {
 	lifecycle sandboxLocks
 	// making are the sandboxes being made here, which no tier may have yet (making.go).
 	making making
+	// ended are the placements whose sandbox was deleted (proto.DeleteParams.Admission): nothing more is made for them.
+	ended endedAdmissions
 	// runs are the commands with a control plane's ID running, and the detached ones the host ran (commands.go).
 	runs commandRuns
 	// operations are the control plane's calls named by an operation ID, running and lately ended (operations.go).
