@@ -16,7 +16,7 @@ import type { SandboxBackend } from "./backend.ts";
 import { type ComputeApi, createComputeApi } from "./http.ts";
 import { OUTBOUND_ALLOW_SETTING, parseOutboundAllow } from "./outbound.ts";
 import { createNodeOutbound } from "./outbound-node.ts";
-import { parseSecretsKey } from "./secrets.ts";
+import { OTHER_KEYS_SETTING, parseOtherKeys, parseSecretsKey } from "./secrets.ts";
 import { type ComputeStore, createMemoryStore, type StoredApiKey } from "./store.ts";
 import { createStubBackend } from "./stub-backend.ts";
 import { randomId, sha256Hex } from "./util.ts";
@@ -144,6 +144,7 @@ export async function startComputeServer(options: ComputeServerOptions = {}): Pr
 	const secretsKey = options.secretsKey ?? (fromEnv === undefined || fromEnv === "" ? undefined : fromEnv);
 	// Checked before listening, so a key that isn't one leaves no server behind.
 	if (secretsKey !== undefined) parseSecretsKey(secretsKey);
+	const otherSecretsKeys = parseOtherKeys(process.env[OTHER_KEYS_SETTING], secretsKey);
 	const allow = parseOutboundAllow(process.env[OUTBOUND_ALLOW_SETTING]);
 	const server = createServer();
 	await new Promise<void>((resolve, reject) => {
@@ -162,7 +163,7 @@ export async function startComputeServer(options: ComputeServerOptions = {}): Pr
 		duties: { mode: "timer" },
 		...(options.authenticatePerson === undefined ? {} : { authenticatePerson: options.authenticatePerson }),
 		...(options.fetch === undefined ? { outbound: createNodeOutbound(allow) } : { fetch: options.fetch }),
-		...(secretsKey === undefined ? {} : { secretsKey }),
+		...(secretsKey === undefined ? {} : { secretsKey, otherSecretsKeys }),
 	});
 	const apiKey = await bootstrapSuperAdmin(
 		store,

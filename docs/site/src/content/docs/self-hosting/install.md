@@ -183,7 +183,7 @@ An account's [proxy settings](/sandboxes/egress-proxy/) (`PUT /v1/proxy`) reach 
 echo "KANTEL_SECRETS_KEY=$(openssl rand -base64 32)" >> ~/.kantel/src/deploy/compose/.env
 ```
 
-Then run the installer with `--upgrade`, as in [Your own settings](#your-own-settings), to restart with it. Without the key, an install that keeps its data in a database refuses protected values and secret files, and plain variables still work. Keep a copy of the key somewhere safe, apart from the [database's backups](/self-hosting/database/#backups-and-restores): without it, the protected values and secret files can't be read, and you have to set them again. Changing the key isn't supported yet, so set it once.
+Then run the installer with `--upgrade`, as in [Your own settings](#your-own-settings), to restart with it. Without the key, an install that keeps its data in a database refuses protected values and secret files, and plain variables still work. Keep a copy of the key somewhere safe, apart from the [database's backups](/self-hosting/database/#backups-and-restores): without it, the protected values and secret files can't be read, and you have to set them again. To change it, see [Change the secrets key](#change-the-secrets-key).
 
 The same key can encrypt what the control plane sends on an account's behalf: [webhooks'](/monitoring/webhooks/) signing secrets, and the header values of the [OpenTelemetry export](/monitoring/opentelemetry/) and of an [upstream proxy](/sandboxes/egress-proxy/#send-traffic-through-your-own-proxy). Until you turn that on, they are readable in the database. With `KANTEL_SECRETS_KEY` set:
 
@@ -196,7 +196,21 @@ That includes the answers kept for calls that made or rotated a webhook's secret
 
 To go back to a version without the setting, first set it to `undo` on every gateway and restart them. Then wait for the log of the last one you restarted to say that none of them is sealed: a gateway still set to `on` can encrypt a value after another has looked. Setting it to `off` only stops encrypting new values. If you lose the key, rotate each webhook's secret and set the headers again.
 
-With [sticky disks](/sandboxes/sticky-disks/) on, the control plane also keeps the key it signs hosts' disk fetch grants with sealed with `KANTEL_SECRETS_KEY`. To replace that grant key, if you think it has leaked, run `kantel-admin grant-key rotate` (or `POST /v1/admin/grant-key/rotate`): connected hosts get the new key at once, it signs grants from 3 minutes later, and hosts accept the old one for 16 minutes after that, so fetches under way finish. If the secrets key changes, the first gateway that can't open the grant key as it signs a grant replaces it, with a new key that signs at once; change the secrets key on every gateway together, as gateways with different secrets keys can't sign with each other's grant keys. Update the control plane before hosts: a host on an older kantel-host holds one key, takes the new one when it begins signing, and asks again for a grant only for a fetch already under way.
+With [sticky disks](/sandboxes/sticky-disks/) on, the control plane also keeps the key it signs hosts' disk fetch grants with sealed with `KANTEL_SECRETS_KEY`. To replace that grant key, if you think it has leaked, run `kantel-admin grant-key rotate` (or `POST /v1/admin/grant-key/rotate`): connected hosts get the new key at once, it signs grants from 3 minutes later, and hosts accept the old one for 16 minutes after that, so fetches under way finish. A gateway that can't open the grant key with any secrets key it has, as it signs a grant, replaces it with a new key that signs at once. Update the control plane before hosts: a host on an older kantel-host holds one key, takes the new one when it begins signing, and asks again for a grant only for a fetch already under way.
+
+### Change the secrets key
+
+Change `KANTEL_SECRETS_KEY` if it may have leaked, or if your policy asks for it. Nothing is lost and nothing stops: the control plane opens values with every key it's given, and encrypts them again with the new one in the background. Keep the old key until the last step.
+
+1. Upgrade every gateway to a version that has `KANTEL_SECRETS_OTHER_KEYS`. An older one reads what this version writes, but takes only one key.
+2. Make a new key (`openssl rand -base64 32`). With several gateways, set `KANTEL_SECRETS_OTHER_KEYS` to it on every one and restart them, so each can read what the others are about to write.
+3. Set `KANTEL_SECRETS_KEY` to the new key and `KANTEL_SECRETS_OTHER_KEYS` to the old one, together, and restart each gateway. Separate several old keys with commas.
+4. Wait for the log of the last gateway you restarted to say `0 stored secrets are left on another key`. It goes through up to 100 records a second (10 for environments), and starts from the beginning if it's restarted. If it says some could not be encrypted again, add the key they need, or set those values again.
+5. Remove `KANTEL_SECRETS_OTHER_KEYS` and restart.
+
+Encrypting values again doesn't help if someone has both the old key and a copy of the database: replace the secrets themselves too. Backups made before the change need the old key, so keep it in your secrets manager for as long as you keep them. After restoring one, set the old key in `KANTEL_SECRETS_OTHER_KEYS` and carry on from step 4. A gateway that starts without a key its stored values may need says so in its log.
+
+To go back to a version without the setting, finish the change first, or undo it by swapping the two settings and waiting as in step 4. That version then reads everything with its one key.
 
 ## Send webhooks and telemetry to your own network
 
@@ -255,7 +269,8 @@ The stack reads its settings from `~/.kantel/src/deploy/compose/.env`, which upg
 | `KANTEL_COMPUTE_IMAGES` | An http(s) URL with the kernel and images hosts install from, instead of Kantel's published ones, or `off`. See [Hosts](/hosts/#get-kantel-host-and-the-images) |
 | `KANTEL_COMPUTE_PORTS_DOMAIN` | The domain sandboxes' [public ports](/sandboxes/public-ports/) are served under. The console shows sandboxes' addresses under it too (`<subdomain>.<domain>`); without it, under the console's own host |
 | `KANTEL_EGRESS_ATTRIBUTION_KEY` | The secret hosts sign the [`Kantel-Sandbox` and `Kantel-Account` headers](/sandboxes/egress-proxy/#send-traffic-through-your-own-proxy) with |
-| `KANTEL_SECRETS_KEY` | 32 random bytes in base64 (`openssl rand -base64 32`) that environments' [protected values and secret files](/sandboxes/environments/) are encrypted with, and, with sticky disks on, the key the control plane signs hosts' disk fetch grants with. Without it, an install with a database refuses protected values and signs no grants. Losing it loses them, and changing it isn't supported yet |
+| `KANTEL_SECRETS_KEY` | 32 random bytes in base64 (`openssl rand -base64 32`) that environments' [protected values and secret files](/sandboxes/environments/) are encrypted with, and, with sticky disks on, the key the control plane signs hosts' disk fetch grants with. Without it, an install with a database refuses protected values and signs no grants. Losing it loses them. See [Change the secrets key](#change-the-secrets-key) |
+| `KANTEL_SECRETS_OTHER_KEYS` | While you change `KANTEL_SECRETS_KEY`: other keys that stored values may be encrypted with, separated by commas. They only decrypt, and what they encrypted is encrypted again with `KANTEL_SECRETS_KEY`. See [Change the secrets key](#change-the-secrets-key) |
 | `KANTEL_OUTBOUND_ALLOW` | Hosts, addresses and ranges on your own network that webhooks and OpenTelemetry exports may go to, besides public HTTPS endpoints. Default none. See [Send webhooks and telemetry to your own network](#send-webhooks-and-telemetry-to-your-own-network) |
 | `KANTEL_SEAL_STORED_SECRETS` | `on` also encrypts webhooks' signing secrets, and the header values of OpenTelemetry exports and upstream proxies, with `KANTEL_SECRETS_KEY`. `off` by default. `undo` decrypts them before a downgrade. Turn it on only once every gateway runs a version that has it: see [above](#your-own-settings) |
 | `KANTEL_REPLICA_URL` | With several gateways, where the others reach this one on your private network, such as `http://10.0.3.7:8080` |

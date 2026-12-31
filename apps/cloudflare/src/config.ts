@@ -7,6 +7,7 @@ import {
 	DEFAULT_BASE_IMAGE_INDEX,
 	experimentalSwitch,
 	hostLostAfterSetting,
+	parseOtherKeys,
 	parseSealMode,
 	parseSecretsKey,
 	SEAL_STORED_SETTING,
@@ -103,9 +104,14 @@ export interface GatewayVars {
 	 * The key environments' protected variables and secret files (and bucket sources' credentials) are sealed with in the
 	 * stack object's SQLite, as self-hosted's (`@kantel/compute/secrets`): 32 random bytes in base64, a Worker secret set
 	 * with `wrangler secret put KANTEL_SECRETS_KEY` (README). Unset: they are refused, and plain variables still work.
-	 * Losing or changing it loses every value sealed with it.
+	 * Losing it loses every value sealed with it.
 	 */
 	readonly KANTEL_SECRETS_KEY?: string;
+	/**
+	 * Keys, separated by commas, that open what they sealed while KANTEL_SECRETS_KEY is changed (README): a Worker secret
+	 * too. What they sealed is sealed again with KANTEL_SECRETS_KEY in the background.
+	 */
+	readonly KANTEL_SECRETS_OTHER_KEYS?: string;
 	/**
 	 * Whether webhooks' signing secrets and the header values of telemetry exports and proxies' upstreams are kept sealed
 	 * with that key: `on`, `undo` (opened again, before a rollback past the version that reads them sealed) or `off`, the
@@ -188,6 +194,8 @@ export interface GatewayConfig {
 	readonly hostLostAfterMs?: number;
 	/** KANTEL_SECRETS_KEY, checked: 32 bytes in base64. Absent, protected values and secret files are refused. */
 	readonly secretsKey?: string;
+	/** From KANTEL_SECRETS_OTHER_KEYS, each checked as that is. Absent, none. */
+	readonly otherSecretsKeys?: readonly string[];
 	/** From KANTEL_SEAL_STORED_SECRETS. Absent, off. */
 	readonly sealStoredSecrets?: SealMode;
 	/**
@@ -255,12 +263,12 @@ export function gatewayConfig(vars: GatewayVars): GatewayConfig {
 	const sealing = sealSwitch(vars.KANTEL_SEAL_STORED_SECRETS, secretsKey !== "");
 	// A key that isn't one is refused here, as the self-hosted gateway refuses to start with it, rather than on the first
 	// protected value. The message names the setting, never the value.
-	if (secretsKey !== "") {
-		try {
-			parseSecretsKey(secretsKey);
-		} catch (error) {
-			throw new KantelError("invalid", error instanceof Error ? error.message : "KANTEL_SECRETS_KEY isn't a key");
-		}
+	let otherSecretsKeys: readonly string[];
+	try {
+		if (secretsKey !== "") parseSecretsKey(secretsKey);
+		otherSecretsKeys = parseOtherKeys(vars.KANTEL_SECRETS_OTHER_KEYS, secretsKey);
+	} catch (error) {
+		throw new KantelError("invalid", error instanceof Error ? error.message : "KANTEL_SECRETS_KEY isn't a key");
 	}
 	// Set either way, the switch says the public origin may be for hosts alone: turning them off keeps it valid.
 	const emailSignIn = emailSignInConfig(vars, trimmed(vars.KANTEL_ACCOUNT_HOSTS) !== "");
@@ -289,6 +297,7 @@ export function gatewayConfig(vars: GatewayVars): GatewayConfig {
 		...(requireConfinedVms ? { requireConfinedVms } : {}),
 		...(hostLostAfterMs === undefined ? {} : { hostLostAfterMs }),
 		...(secretsKey === "" ? {} : { secretsKey }),
+		...(otherSecretsKeys.length === 0 ? {} : { otherSecretsKeys }),
 		...(sealing === "off" ? {} : { sealStoredSecrets: sealing }),
 	};
 }

@@ -267,6 +267,7 @@ export async function serveGateway(cfg = gatewayConfig()) {
 		...(cfg.compute.stickyDisks === true ? { stickyDisks: true } : {}),
 		...(cfg.compute.snapshotExpiry === true ? { snapshotExpiry: true } : {}),
 		...(cfg.compute.requireConfinedVms === true ? { requireConfinedVms: true } : {}),
+		...(cfg.compute.otherSecretsKeys === undefined ? {} : { otherSecretsKeys: cfg.compute.otherSecretsKeys }),
 		...(cfg.compute.sealStoredSecrets === undefined ? {} : { sealStoredSecrets: cfg.compute.sealStoredSecrets }),
 		...(cfg.compute.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: cfg.compute.hostLostAfterMs }),
 		...(cfg.compute.outboundAllow === undefined ? {} : { outboundAllow: cfg.compute.outboundAllow }),

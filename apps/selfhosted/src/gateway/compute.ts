@@ -82,6 +82,8 @@
  *                                `collector.internal:4318, 10.20.0.0/16` (`parseOutboundAllow`), over http:// too. Default
  *                                none. One saved already that isn't allowed is named in the log at start and keeps its
  *                                settings (`refusedDestinations`)
+ *   KANTEL_SECRETS_OTHER_KEYS    keys, separated by commas, that open what they sealed while KANTEL_SECRETS_KEY is changed;
+ *                                it is sealed again with KANTEL_SECRETS_KEY in the background
  *   KANTEL_SEAL_STORED_SECRETS   `on` keeps webhooks' signing secrets and the header values of OpenTelemetry exports and
  *                                proxies' upstreams sealed with KANTEL_SECRETS_KEY, those stored already included (off by
  *                                default: gateways from before this can't read them sealed, so a replicated install turns
@@ -133,9 +135,11 @@ import {
 	type InviteMailing,
 	joinTokenSpender,
 	type LiveRelay,
+	OTHER_KEYS_SETTING,
 	OUTBOUND_ALLOW_SETTING,
 	type OutboundAllow,
 	type PersonDirectory,
+	parseOtherKeys,
 	parseOutboundAllow,
 	parseSealMode,
 	personSignedIn,
@@ -245,6 +249,8 @@ export interface ComputeConfig {
 	readonly snapshotExpiry?: boolean;
 	/** New microVMs only on shared hosts that confine their VMs (KANTEL_REQUIRE_CONFINED_VMS=on). Default off. */
 	readonly requireConfinedVms?: boolean;
+	/** Keys that only open what they sealed, from KANTEL_SECRETS_OTHER_KEYS. Absent, none. */
+	readonly otherSecretsKeys?: readonly string[];
 	/** Whether webhook secrets and header values are kept sealed, from KANTEL_SEAL_STORED_SECRETS. Absent, `off`. */
 	readonly sealStoredSecrets?: SealMode;
 	/**
@@ -276,9 +282,11 @@ export function computeConfig(env: NodeJS.ProcessEnv): ComputeConfig {
 	};
 	const allow = parseOutboundAllow(env[OUTBOUND_ALLOW_SETTING]);
 	const sealing = parseSealMode(env[SEAL_STORED_SETTING]);
+	const otherKeys = parseOtherKeys(env[OTHER_KEYS_SETTING], env.KANTEL_SECRETS_KEY);
 	const expiry = {
 		...(allow.length === 0 ? {} : { outboundAllow: allow }),
 		...(sealing === "off" ? {} : { sealStoredSecrets: sealing }),
+		...(otherKeys.length === 0 ? {} : { otherSecretsKeys: otherKeys }),
 		...(onOffSwitch(env.KANTEL_SNAPSHOT_EXPIRY, "KANTEL_SNAPSHOT_EXPIRY") ? { snapshotExpiry: true } : {}),
 		...(onOffSwitch(env.KANTEL_REQUIRE_CONFINED_VMS, "KANTEL_REQUIRE_CONFINED_VMS")
 			? { requireConfinedVms: true }
@@ -584,6 +592,8 @@ export async function gatewayCompute(options: {
 	 * Postgres store refuses them (a memory store seals with a key of its own, lost with the process).
 	 */
 	readonly secretsKey?: string;
+	/** Keys that only open what they sealed, while the key is changed (KANTEL_SECRETS_OTHER_KEYS). Default none. */
+	readonly otherSecretsKeys?: readonly string[];
 	/** Image patching (KANTEL_IMAGE_PATCHING=experimental), from `computeConfig`; absent, off. */
 	readonly imagePatching?: { readonly indexUrl: string };
 	/** The base image index's fetch, for tests; default the global one. */
@@ -681,6 +691,7 @@ export async function gatewayCompute(options: {
 		...(options.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: options.hostLostAfterMs }),
 		...(options.now === undefined ? {} : { now: options.now }),
 		...(options.secretsKey === undefined ? {} : { secretsKey: options.secretsKey }),
+		...(options.otherSecretsKeys === undefined ? {} : { otherSecretsKeys: options.otherSecretsKeys }),
 		...(options.sealStoredSecrets === undefined ? {} : { sealStoredSecrets: options.sealStoredSecrets }),
 		...(baseImages === undefined ? {} : { baseImages }),
 		...(bundleStore === undefined ? {} : { mounts: { bundles: bundleStore } }),

@@ -1803,7 +1803,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		},
 		// Still due after its turn is only more than one drain sends.
 		{ name: "sending webhooks", run: () => dispatcher.drain(), againMs: 1_000 },
-		// Webhook secrets and header values stored in the other form: still due after its turn is another page.
+		// Secrets stored in the other form or sealed with another key: still due after its turn is another page.
 		{
 			name: "sealing stored secrets",
 			run: async () => {
