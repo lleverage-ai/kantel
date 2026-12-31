@@ -164,10 +164,12 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 
 	/**
 	 * Records a command and checks it may still run: `runs`, with the memory it runs in on its record, or not, as it was
-	 * killed meanwhile. Throws, its record forgotten, where its account or sandbox no longer takes it.
+	 * killed meanwhile. Throws, its record forgotten, where its account or sandbox no longer takes it. `current`: its
+	 * sandbox as just read running, before it was recorded.
 	 */
 	async function admit(
 		principal: Principal,
+		current: StoredSandbox,
 		command: StoredCommand,
 	): Promise<{ readonly runs: boolean; readonly command: StoredCommand }> {
 		await store.commands.put(command);
@@ -185,7 +187,7 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 		let running: StoredSandbox;
 		try {
 			if (latestSandbox === undefined) throw notFound("sandbox");
-			running = await requireRunning(principal, latestSandbox);
+			running = await requireRunning(principal, latestSandbox, current);
 		} catch (error) {
 			await store.commands.delete(command.id).catch(() => undefined);
 			throw error;
@@ -333,7 +335,7 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 		const current = await requireRunning(principal, sandbox);
 		if (!current.capabilities.exec) throw new KantelError("not_supported", "This sandbox runs no commands");
 		const command = newCommand(principal, current, body, how);
-		const admitted = await admit(principal, command);
+		const admitted = await admit(principal, current, command);
 		if (!admitted.runs) return admitted.command;
 		const controller = new AbortController();
 		runningCommands.set(command.id, controller);

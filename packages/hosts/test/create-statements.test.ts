@@ -9,6 +9,7 @@ import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { createHostBackend } from "../src/backend.ts";
+import { HOST_FEATURES } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService } from "../src/service.ts";
 import { createSqlHostStore, migrateHosts } from "../src/store.ts";
@@ -59,6 +60,8 @@ function counting(inner: SqlDriver) {
 }
 
 const ROOT = { userId: "usr_root", name: "Root", superAdmin: true };
+/** Someone kept off the shared hosts, with one of their own. */
+const ANN = { userId: "usr_ann", name: "Ann" };
 const closers: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
 	for (const close of closers.splice(0).reverse()) await close();
@@ -84,7 +87,11 @@ async function gateway() {
 			publicUrl: "https://kantel.test",
 			tickets: createTunnelTickets(createMemoryRelayStore()),
 		}),
-		authenticatePerson: async (request) => (request.headers.get("authorization") === "Bearer root" ? ROOT : undefined),
+		authenticatePerson: async (request) =>
+			({ "Bearer root": ROOT, "Bearer ann": ANN })[request.headers.get("authorization") ?? ""],
+		sharedHosts: async (userId) => userId === ROOT.userId,
+		accountHosts: true,
+		limits: { concurrentSandboxes: 50 },
 		fetch: async () => new Response(null, { status: 204 }),
 		publicUrl: "https://kantel.test",
 		// Stopped: a call a second or more after the last sweep sweeps first, and on a busy machine that was the call counted.
@@ -105,10 +112,24 @@ async function gateway() {
 	const root = client("root");
 	const token = await root.createHostJoinToken({ name: "box" });
 	const { hostId } = await service.register({ token: token.token });
-	new FakeHost(service, hostId).connect();
+	new FakeHost(service, hostId, Object.values(HOST_FEATURES)).connect();
 	// A key, as an agent calls with: its lookup is part of every call.
-	const agent = client((await root.createApiKey({ name: "agent", scopes: ["sandboxes:write", "exec"] })).secret);
-	return { sql, agent, service, hostId };
+	const agent = client(
+		(await root.createApiKey({ name: "agent", scopes: ["sandboxes:write", "snapshots:write", "exec"] })).secret,
+	);
+	const ann = client("ann");
+	const own = await service.register({ token: (await ann.createAccountJoinToken({})).token });
+	new FakeHost(service, own.hostId, Object.values(HOST_FEATURES)).connect();
+	/** The statements and rounds of a call, all it left in the background too, and its trace for a broken budget. */
+	const spent = async (call: () => Promise<unknown>) => {
+		await api.service.idle();
+		sql.reset();
+		await call();
+		await api.service.idle();
+		const trace = sql.statements.map((statement, index) => `${index + 1}. ${statement.slice(0, 140)}`).join("\n");
+		return { took: [sql.statements.length, sql.rounds], trace };
+	};
+	return { sql, agent, ann, service, hostId, spent };
 }
 
 describe("a create on a gateway with shared state", () => {
@@ -147,6 +168,30 @@ describe("a create on a gateway with shared state", () => {
 		expect(
 			statements.filter((statement) => statement.includes("FROM compute_placements WHERE sandbox_id")),
 		).toHaveLength(1);
+	});
+
+	// Before, a create asked three times whether its snapshot holds memory and again for its caller's place in the account,
+	// and a fork read its source, its account's sandboxes' count and its host twice: 25 in 19, 24 in 21 and 58 in 22, and
+	// 26 in 23 and 60 in 24 by someone kept off the shared hosts, whose own host was read again with their sandbox. What a
+	// fork still costs each is its own: its placement, that it was made and runs, and its read once the last has booted.
+	it("reads what a create from a snapshot and a fork are made from once each, whoever asks", async () => {
+		const { agent, ann, spent } = await gateway();
+		// Whose the source's host is, asked for someone kept off the shared ones: one more, in a round of its own.
+		for (const [caller, more] of [
+			[agent, 0],
+			[ann, 1],
+		] as const) {
+			const { id } = await caller.createSandbox({ type: "microvm", wait: true });
+			const { id: from } = await caller.saveSnapshot({ sandboxId: id, name: "saved" });
+			for (const [call, took] of [
+				[() => caller.createSandbox({ from, resources: { diskGb: 40 }, wait: true }), [21, 16]],
+				[() => caller.forkSandbox(id, { wait: true }), [21 + more, 17 + more]],
+				[() => caller.forkSandbox(id, { count: 4, wait: true }), [55 + more, 18 + more]],
+			] as const) {
+				const counted = await spent(call);
+				expect(counted.took, counted.trace).toEqual(took);
+			}
+		}
 	});
 
 	it("reads its host for a command without the other sandboxes on it", async () => {

@@ -33,7 +33,6 @@ import {
 } from "./machine.ts";
 import type { Mounts } from "./mounts-service.ts";
 import { movingConflict } from "./moves.ts";
-import type { SandboxAccess } from "./sandbox-access.ts";
 import {
 	checkDisk,
 	diskAskedAlone,
@@ -137,7 +136,7 @@ export interface CreatePlan extends PlannedEnv, Attached {
 export interface ForkPlan {
 	readonly body: ForkBody;
 	readonly account: StoredAccount | undefined;
-	/** The sandbox forked, as it is now. */
+	/** The sandbox forked. */
 	readonly source: StoredSandbox;
 	readonly count: number;
 	/** How many of them are made at once. */
@@ -150,6 +149,8 @@ export interface ForkPlan {
 	readonly machine: SandboxMachine | undefined;
 	readonly resources: StoredSandbox["resources"];
 	readonly eligibleHosts: readonly string[];
+	/** The hosts' records as read for it. */
+	readonly hosts: readonly StoredHost[];
 }
 
 export interface CreatePlansOptions {
@@ -171,7 +172,6 @@ export interface CreatePlansOptions {
 		| "poolChoiceOf"
 		| "requireHosts"
 	>;
-	readonly access: Pick<SandboxAccess, "settledFor">;
 	readonly snapshots: Pick<Snapshots, "checkAutoUpgradeFrom" | "poolOfSnapshot" | "readyRef" | "snapshotFrom">;
 	readonly snapshotBytes: Pick<SnapshotBytes, "holdsMemory" | "hostOfSnapshot" | "snapshotCopiesOf">;
 	readonly stickyDisks: Pick<
@@ -183,13 +183,12 @@ export interface CreatePlansOptions {
 	readonly mounts?: Pick<Mounts, "checkCreate">;
 	readonly environments: Pick<Environments, "environmentsNamed" | "refuseProtectedClashes">;
 	readonly egress: Pick<Egress, "resolved">;
-	/** Refuses with `exhausted` where the account may not run `adding` more sandboxes. */
-	readonly requireCapacity: (accountId: string, adding: number) => Promise<void>;
 }
 
 export interface CreatePlans {
 	planCreate(principal: Principal, acting: Pick<Acting, "account" | "role">, body: CreateBody): Promise<CreatePlan>;
-	planFork(principal: Principal, sandboxId: string, body: ForkBody): Promise<ForkPlan>;
+	/** `source`: the sandbox forked, with nothing under way on it (`settledFrom`). */
+	planFork(principal: Principal, source: StoredSandbox, body: ForkBody): Promise<ForkPlan>;
 }
 
 /** Whether a create names something only a microVM has, so one of type `auto` can only mean that. */
@@ -211,7 +210,7 @@ function refuseSharedPersonal(
 }
 
 export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
-	const { store, backend, now, mounts, requireCapacity } = options;
+	const { store, backend, now, mounts } = options;
 	const {
 		ensureHosts,
 		hostsAskedFor,
@@ -223,7 +222,6 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 		poolChoiceOf,
 		requireHosts,
 	} = options.hosts;
-	const { settledFor } = options.access;
 	const { checkAutoUpgradeFrom, poolOfSnapshot, readyRef, snapshotFrom } = options.snapshots;
 	const { holdsMemory, hostOfSnapshot, snapshotCopiesOf } = options.snapshotBytes;
 	const { poolOfStickyDisks, requireSticky, stickyDisksFor, stickyPoolRefusal } = options.stickyDisks;
@@ -243,7 +241,7 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 		{ account, role }: Pick<Acting, "account" | "role">,
 		body: CreateBody,
 	): Promise<Origin> {
-		const from = body.from === undefined ? undefined : await snapshotFrom(principal, account.id, body.from);
+		const from = body.from === undefined ? undefined : await snapshotFrom(principal, account.id, body.from, role);
 		const template = body.template === undefined ? undefined : await templateIn(account.id, body.template);
 		if (template !== undefined) {
 			if (from !== undefined)
@@ -404,17 +402,17 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 	 * given to the machine the rest of the create makes as a disk asked for alone is, so vCPUs and memory beside it are
 	 * still checked as a shape.
 	 */
-	async function checkSizing(
+	function checkSizing(
 		type: SandboxType,
 		body: CreateBody,
 		from: StoredSnapshot | undefined,
 		{ capabilities }: Fleet,
-	): Promise<number | undefined> {
+	): number | undefined {
 		refuseSizeAndShape(body);
 		let grown: number | undefined;
 		if (from !== undefined && body.resources?.diskGb !== undefined) {
 			const diskGb = checkDisk(type, body.resources.diskGb);
-			if (diskGb !== undefined) grown = grownDisk({ ...from, memory: await holdsMemory(from) }, diskGb);
+			if (diskGb !== undefined) grown = grownDisk(from, diskGb);
 		}
 		requireSizeOffered(body, from, capabilities.sizes);
 		return grown;
@@ -491,8 +489,7 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 			...(shape === undefined ? {} : { shape }),
 			...(diskAlone === undefined ? {} : { diskGb: diskAlone }),
 		};
-		const machineAsked =
-			from === undefined ? wanted : restoreAsked({ ...from, memory: await holdsMemory(from) }, wanted);
+		const machineAsked = from === undefined ? wanted : restoreAsked(from, wanted);
 		// The shape asked for, its template's, that of the sandbox its snapshot was taken of, or its size's; a shape named
 		// by the preset it matches, so a host restores that size's template snapshot rather than booting it.
 		// A snapshot's disk is on the host its sandbox is on: another size or shape is that host's.
@@ -549,11 +546,14 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 				throw new KantelError("invalid", "autoUpgradeFrom is an isolate's: a microVM isn't upgraded");
 			autoUpgradeFrom = await checkAutoUpgradeFrom(principal, account.id, body.autoUpgradeFrom);
 		}
-		const grown = await checkSizing(type, body, from, fleet);
+		// Whether its bytes hold memory is asked once, as its copies are read (`holdsMemory`): its record may not say.
+		const { snapshotCopies } = place;
+		const held = from === undefined || snapshotCopies === undefined ? from : { ...from, memory: snapshotCopies.memory };
+		const grown = checkSizing(type, body, held, fleet);
 		refuseSharedPersonal(account, body.visibility);
 		const { eligible, placeOn, poolId } = await hostsOf(account.id, type, body, from, autoUpgradeFrom, place, fleet);
 		const eligibleNow = capabilities.hosts.filter((host) => eligible.includes(host.id));
-		const { machine, isolateShape } = await machineOf(type, body, origin, grown, eligibleNow, fleet);
+		const { machine, isolateShape } = await machineOf(type, body, { from: held, template }, grown, eligibleNow, fleet);
 		// From the template's newest ready snapshot built as that machine, on its host, or a fresh boot.
 		const start =
 			template === undefined || machine?.shape === undefined
@@ -582,7 +582,7 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 			image: type === "microvm" ? (start?.image ?? body.image ?? capabilities.defaultImage) : undefined,
 			start,
 			eligibleHosts: start?.eligibleHosts ?? placeOn,
-			snapshotCopies: place.snapshotCopies,
+			snapshotCopies,
 			hosts,
 		};
 	}
@@ -649,8 +649,7 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 		return features === undefined || beside ? FORKS_AT_ONCE : 1;
 	}
 
-	async function planFork(principal: Principal, sandboxId: string, body: ForkBody): Promise<ForkPlan> {
-		const source = await settledFor(principal, sandboxId);
+	async function planFork(principal: Principal, source: StoredSandbox, body: ForkBody): Promise<ForkPlan> {
 		const count = body.count ?? 1;
 		const snapshot = await forkedFrom(source, body);
 		const ref = snapshot === undefined ? undefined : readyRef(snapshot);
@@ -658,20 +657,20 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 		// or forked live, what the source is now.
 		const type = snapshot?.sandboxType ?? source.type;
 		if (type === "isolate" && body.size !== undefined) throw new KantelError("invalid", "Isolates have no size");
-		const account = await store.accounts.get(source.accountId);
+		const [account, { capabilities, hosts, shared }] = await Promise.all([
+			store.accounts.get(source.accountId),
+			readFleet(principal),
+		]);
 		refuseSharedPersonal(account, body.visibility);
-		await requireCapacity(source.accountId, count);
-		const read = backend.capabilities();
-		const [capabilities, known] = await Promise.all([read, ensureHosts(read)]);
 		// Their pool: from a snapshot, the snapshot's (refused where its host has since gone to another), else the
 		// source's, whose host they stay on.
-		const poolId = snapshot === undefined ? source.poolId : ((await poolOfSnapshot(snapshot, known)) ?? source.poolId);
-		const eligibleHosts = requireHosts(known, {
+		const poolId = snapshot === undefined ? source.poolId : ((await poolOfSnapshot(snapshot, hosts)) ?? source.poolId);
+		const eligibleHosts = requireHosts(hosts, {
 			accountId: source.accountId,
 			type,
 			labels: source.hostLabels,
 			affine: true,
-			shared: await mayShare(principal),
+			shared,
 			pin: source.hostPin,
 		});
 		const copies = snapshot !== undefined && recordsMachine(snapshot) ? snapshot : source;
@@ -691,6 +690,7 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 			// reads as having no machine (shown as the smallest size) while it starts. Their placements then say what they got.
 			resources: type === "microvm" ? copiedResources(copies, machine) : undefined,
 			eligibleHosts,
+			hosts,
 		};
 	}
 
