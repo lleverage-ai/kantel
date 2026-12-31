@@ -41,6 +41,7 @@ func kantelError(status int, code, message string) reply {
 	return reply{Status: status, Body: map[string]any{"error": map[string]any{"code": code, "message": message}}}
 }
 
+// routes answer calls; an http.HandlerFunc as the answer writes it itself.
 type routes map[string]func(call) any
 
 type fake struct {
@@ -67,6 +68,10 @@ func newFake(t *testing.T, r routes) *fake {
 			return
 		}
 		answer := route(c)
+		if stream, ok := answer.(http.HandlerFunc); ok {
+			stream(w, req)
+			return
+		}
 		status := 200
 		if rep, ok := answer.(reply); ok {
 			status = rep.Status

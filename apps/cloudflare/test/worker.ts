@@ -5,8 +5,13 @@ import { fileURLToPath } from "node:url";
 import {
 	decodeStreamFrame,
 	encodeStreamFrame,
+	FILE_STREAM_ACK_BYTES,
+	FILE_STREAM_WINDOW_BYTES,
+	HOST_FEATURES,
+	type HostFileOpen,
 	type HostHello,
 	type HostMessage,
+	HostMethods,
 	type HostSandbox,
 } from "@kantel/hosts/protocol";
 import { build } from "esbuild";
@@ -211,7 +216,8 @@ const HeaderSocket = WebSocket as unknown as new (
 
 /**
  * A host over a real WebSocket, which it dials again a moment after it drops, as kantel-host does. Its sandboxes are a
- * table, a command answers its own text, and a port echoes, answers one HTTP request, or a WebSocket's messages.
+ * table, a command answers its own text, and a port echoes, answers one HTTP request, or a WebSocket's messages. Its files
+ * are streamed as kantel-host streams them, no further ahead of the other side than the window.
  */
 export class DialledHost {
 	readonly sandboxes = new Map<string, HostSandbox>();
@@ -225,6 +231,19 @@ export class DialledHost {
 	/** What each stream to a port has been asked so far, and the WebSocket handshakes among them, whole. */
 	readonly #heads = new Map<number, string>();
 	readonly handshakes: string[] = [];
+	/** Its files, by path, and what is written to them once all of it has come. */
+	readonly files = new Map<string, Uint8Array>();
+	/** Its streams of files so far, with how far each has gone. `ended`: Kantel closed it, or it is done. */
+	readonly streams: {
+		readonly stream: number;
+		readonly open: HostFileOpen;
+		readonly data: Uint8Array[];
+		moved: number;
+		acked: number;
+		ended: boolean;
+	}[] = [];
+	/** Whether what is written to it is taken, and so acked. */
+	takes = true;
 	#socket: WebSocket | undefined;
 	#stopped = false;
 	/** What a command waits for before it answers. */
@@ -286,7 +305,7 @@ export class DialledHost {
 				sizes: [{ name: "default", vcpus: 1, memoryMiB: 512, diskGiB: 5 }],
 				egress: "open",
 				labels: {},
-				features: ["operations"],
+				features: ["operations", HOST_FEATURES.fileStreams],
 			},
 			run: "run_1",
 			sandboxes: [...this.sandboxes.values()],
@@ -300,12 +319,48 @@ export class DialledHost {
 
 	async #text(message: HostMessage) {
 		if (message.type === "welcome") this.welcomes += 1;
+		const file = this.streams.find(({ stream }) => stream === message.stream);
+		if (message.type === "stream.close" && file !== undefined) file.ended = true;
+		if (message.type === "stream.ack" && file !== undefined) {
+			file.acked = message.acked ?? 0;
+			this.#sendFile(file);
+		}
 		if (message.type !== "call") return;
 		const { id, operationId } = message;
 		const known = operationId === undefined ? undefined : this.#operations.get(operationId);
 		const answer = known ?? this.#carryOut(message);
 		if (operationId !== undefined) this.#operations.set(operationId, answer);
 		this.#send({ type: "result", id, ...((await answer) as object) });
+		if (message.method !== HostMethods.fileOpen) return;
+		const opened = this.streams.find(({ stream }) => stream === (message.params as HostFileOpen).stream);
+		if (opened?.open.op === "read") this.#sendFile(opened);
+	}
+
+	#sendFile(file: DialledHost["streams"][number]) {
+		const [data = new Uint8Array()] = file.data;
+		while (!file.ended && file.moved < data.byteLength && file.moved - file.acked < FILE_STREAM_WINDOW_BYTES) {
+			const part = data.subarray(file.moved, file.moved + 32 * 1024);
+			file.moved += part.byteLength;
+			this.#socket?.send(encodeStreamFrame(file.stream, part) as Uint8Array<ArrayBuffer>);
+		}
+		if (!file.ended && file.moved === data.byteLength) this.#endFile(file);
+	}
+
+	#endFile(file: DialledHost["streams"][number]) {
+		file.ended = true;
+		this.#send({ type: "stream.close", stream: file.stream, reason: `ok ${file.moved}` });
+	}
+
+	/** Takes what has been written to its files and waits, as a sandbox that had stalled does. */
+	take() {
+		this.takes = true;
+		for (const file of this.streams) if (file.open.op === "write") this.#ackFile(file);
+	}
+
+	#ackFile(file: DialledHost["streams"][number]) {
+		if (!this.takes || file.moved - file.acked < FILE_STREAM_ACK_BYTES) return;
+		file.acked = file.moved;
+		this.#send({ type: "stream.ack", stream: file.stream, acked: file.moved });
 	}
 
 	async #carryOut({ method, params }: HostMessage): Promise<object> {
@@ -329,6 +384,14 @@ export class DialledHost {
 				return { result: { exitCode: 0, stdout: `${given.command}\n`, stderr: "" } };
 			case "port.open":
 				return { result: {} };
+			case HostMethods.fileOpen: {
+				const open = params as HostFileOpen;
+				const data = this.files.get(open.path);
+				if (open.op === "read" && data === undefined) return { error: { code: "not_found", message: "no such file" } };
+				const held = open.op === "read" && data !== undefined ? [data] : [];
+				this.streams.push({ stream: open.stream, open, data: held, moved: 0, acked: 0, ended: false });
+				return { result: open.op === "read" ? { size: data?.byteLength } : {} };
+			}
 			default:
 				return { error: { code: "unsupported", message: `no ${method}` } };
 		}
@@ -336,6 +399,16 @@ export class DialledHost {
 
 	#binary(bytes: Uint8Array) {
 		const frame = decodeStreamFrame(bytes);
+		const file = this.streams.find(({ stream }) => stream === frame?.stream);
+		if (frame !== undefined && file !== undefined) {
+			if (frame.payload.byteLength > 0) {
+				file.data.push(frame.payload);
+				file.moved += frame.payload.byteLength;
+				return this.#ackFile(file);
+			}
+			this.files.set(file.open.path, new Uint8Array(Buffer.concat(file.data)));
+			return this.#endFile(file);
+		}
 		if (frame === undefined || frame.payload.byteLength === 0) return;
 		const { stream } = frame;
 		const say = (data: Uint8Array) => this.#socket?.send(encodeStreamFrame(stream, data) as Uint8Array<ArrayBuffer>);

@@ -1,16 +1,16 @@
 /**
  * Mounts' part of the compute service (experimental, `KANTEL_MOUNTS=experimental`): bundles (`bundle-records.ts`), bucket
- * sources (`bucket-sources.ts`), a sandbox's mounts as its create names them, signed file URLs and archive extraction
- * (`file-urls.ts`), and what a host asks for (a bundle's tar, a bucket source's credentials). `service.ts` makes one when
- * the deployment turned mounts on, and answers `not_supported` for all of it when not.
+ * sources (`bucket-sources.ts`), a sandbox's mounts as its create names them, archive extraction (`archives.ts`), and
+ * what a host asks for (a bundle's tar, a bucket source's credentials). `service.ts` makes one when the deployment turned
+ * mounts on, and answers `not_supported` for all of it when not.
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { KantelError, MOUNTS_OFF, mountPathsProblem } from "@kantel/contracts";
+import { createArchives } from "./archives.ts";
 import type { Principal } from "./auth.ts";
 import type { SandboxBackend } from "./backend.ts";
 import { createBucketSources } from "./bucket-sources.ts";
 import { bundleKey, createBundles } from "./bundle-records.ts";
-import { createFileUrls } from "./file-urls.ts";
 import { createMountSources } from "./mount-sources.ts";
 import { pendingMounts } from "./mount-statuses.ts";
 import type { MountsOptions } from "./mounts.ts";
@@ -20,8 +20,6 @@ import { resolvePath } from "./util.ts";
 
 type MountRoutes =
 	| "refreshSandboxMounts"
-	| "createUploadUrl"
-	| "createDownloadUrl"
 	| "extractArchive"
 	| "uploadBundle"
 	| "listBundles"
@@ -42,10 +40,6 @@ export interface MountsDeps {
 	readonly options: MountsOptions;
 	readonly now: () => number;
 	readonly sealer: () => Sealer;
-	/** The control plane's public URL, with no trailing slash, for a request. */
-	readonly publicUrl: (request: Request) => string;
-	/** The API's base path, such as `/v1`, with no trailing slash: where the file URL route is served. */
-	readonly apiBasePath: string;
 	/** The sandbox, if `principal` may use it with `scope` (`not_found` otherwise). */
 	readonly sandboxFor: (
 		principal: Principal,
@@ -54,10 +48,6 @@ export interface MountsDeps {
 	) => Promise<{ readonly sandbox: StoredSandbox }>;
 	/** The sandbox, as just read, once its queued work ends, refused (`conflict`) unless it is running. */
 	readonly requireRunning: (principal: Principal, read: StoredSandbox) => Promise<StoredSandbox>;
-	/** `requireRunning` (a starting sandbox waited for) for a call a signed file URL authorises, with no principal. */
-	readonly requireRunningByToken: (sandboxId: string) => Promise<StoredSandbox>;
-	/** Whoever made a file URL (`encodeGrantee`'s text), as they are now; undefined once they may no longer act. */
-	readonly granteePrincipal: (grantee: string) => Promise<Principal | undefined>;
 	/** Does `work` once for the call's `Idempotency-Key` and request, answering a retry the first answer (`idempotency.ts`). */
 	/**
 	 * Whether an account still takes new records: it exists, and no account deletion holds it (`holdAccount` in the
@@ -78,12 +68,11 @@ export function createMounts(deps: MountsDeps) {
 	const { claimed, holdRecord } = sources;
 	const bundles = createBundles(deps, sources);
 	const bucketSources = createBucketSources(deps, sources);
-	const fileUrls = createFileUrls(deps);
 
 	const handlers: MountHandlers = {
 		...bundles.handlers,
 		...bucketSources.handlers,
-		...fileUrls.handlers,
+		...createArchives(deps),
 
 		// What the sandbox shows of its buckets after the call: never an older listing passed off as current, so a
 		// caller that changed a bucket (a skill published) knows the sandbox has the change before it uses it.
@@ -148,7 +137,6 @@ export function createMounts(deps: MountsDeps) {
 		forgetBundle: bundles.forgetBundle,
 		bundleForHost: bundles.bundleForHost,
 		bucketSourceForHost: bucketSources.bucketSourceForHost,
-		serveFileUrl: fileUrls.serveFileUrl,
 
 		/**
 		 * A create's (or a fork's) mounts, checked: their paths, and that each source is the account's. microVMs only.
@@ -224,8 +212,6 @@ async function mountsOff(): Promise<never> {
 
 const MOUNTS_OFF_HANDLERS: MountHandlers = {
 	refreshSandboxMounts: mountsOff,
-	createUploadUrl: mountsOff,
-	createDownloadUrl: mountsOff,
 	extractArchive: mountsOff,
 	uploadBundle: mountsOff,
 	listBundles: mountsOff,
@@ -239,9 +225,8 @@ const MOUNTS_OFF_HANDLERS: MountHandlers = {
 };
 
 /** What the service answers of mounts with them off. */
-export const NO_MOUNTS: Pick<Mounts, "handlers" | "bundleForHost" | "bucketSourceForHost" | "serveFileUrl"> = {
+export const NO_MOUNTS: Pick<Mounts, "handlers" | "bundleForHost" | "bucketSourceForHost"> = {
 	handlers: MOUNTS_OFF_HANDLERS,
 	bundleForHost: async () => undefined,
 	bucketSourceForHost: async () => undefined,
-	serveFileUrl: mountsOff,
 };

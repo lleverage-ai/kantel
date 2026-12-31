@@ -6,7 +6,7 @@ import type { BackendFileEntry, BackendFileList, FileStream, SandboxBackend } fr
 import { type ErrorCode, KantelError } from "@kantel/contracts";
 import { type BackendCalls, fromBase64, toBase64 } from "./backend-calls.ts";
 import { HOST_DISCONNECTED } from "./hub-connections.ts";
-import type { FileStreamHandle, PortSink } from "./hub-streams.ts";
+import { CLOSED_BY_CLIENT, type FileStreamHandle, type PortSink } from "./hub-streams.ts";
 import {
 	FILE_PART_CALL_MAX_BYTES,
 	FILE_STREAM_ACK_BYTES,
@@ -107,6 +107,7 @@ export type BackendFiles = Pick<
 	| "listFiles"
 	| "readFile"
 	| "readFileStream"
+	| "streamsFiles"
 	| "writeFile"
 	| "writeFilePart"
 	| "writeFileStream"
@@ -115,15 +116,16 @@ export type BackendFiles = Pick<
 export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): BackendFiles {
 	const { call, featuresOf, tierOf } = calls;
 
-	/**
-	 * Refuses a file stream with `not_supported` unless the sandbox's host can stream files, so the compute service falls
-	 * back to `readFile` and `writeFile`, returning its host ID so callers don't look it up again.
-	 */
-	async function streamingHost(sandboxId: string): Promise<string> {
-		const { hostId } = await tierOf(sandboxId);
-		if (!(await featuresOf(hostId)).includes(HOST_FEATURES.fileStreams)) {
-			throw new KantelError("not_supported", "This sandbox's host can't stream files");
-		}
+	/** The sandbox's host, where it streams the sandbox's files: a microVM's, on a host that can. */
+	async function streamingHost(sandboxId: string): Promise<string | undefined> {
+		const { tier, hostId } = await tierOf(sandboxId);
+		return tier === "microvm" && (await featuresOf(hostId)).includes(HOST_FEATURES.fileStreams) ? hostId : undefined;
+	}
+
+	/** `streamingHost`, refused with `not_supported` where there is none, so callers don't look it up again. */
+	async function requireStreamingHost(sandboxId: string): Promise<string> {
+		const hostId = await streamingHost(sandboxId);
+		if (hostId === undefined) throw new KantelError("not_supported", "This sandbox's host can't stream its files");
 		return hostId;
 	}
 
@@ -185,8 +187,9 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 				...(answer?.fenced === true ? { fenced: true } : {}),
 			};
 		},
+		streamsFiles: async (sandboxId) => (await streamingHost(sandboxId)) !== undefined,
 		async readFileStream(sandboxId, path): Promise<FileStream> {
-			const hostId = await streamingHost(sandboxId);
+			const hostId = await requireStreamingHost(sandboxId);
 			// The sink is made before the stream is opened: the host may send a small file whole before `openFile`
 			// resolves. What arrives waits here until the reader takes it, and the reader's takings go back to the host
 			// (`stream.ack`), which sends no more than FILE_STREAM_WINDOW_BYTES past them: a slow client holds the host
@@ -321,8 +324,8 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 			// As long as a large archive takes to write out.
 			await call(sandboxId, HostMethods.fileExtract, { archive, target }, { timeoutMs: 30 * 60_000, hostId });
 		},
-		async writeFileStream(sandboxId, path, body, mode) {
-			const hostId = await streamingHost(sandboxId);
+		async writeFileStream(sandboxId, path, body, mode, signal) {
+			const hostId = await requireStreamingHost(sandboxId);
 			let settle: (reason: string) => void = () => undefined;
 			const ended = new Promise<string>((resolve) => {
 				settle = resolve;
@@ -346,34 +349,56 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 				},
 				hostId,
 			);
-			reader = body.getReader();
-			try {
-				for (;;) {
-					const next = hostEnded ? undefined : await reader.read();
-					// Ended by the host (its end cancelled the read): not the body's own end, so nothing is finished.
-					if (next === undefined || hostEnded) {
-						reader.cancel().catch(() => undefined);
-						break;
+			const source = body.getReader();
+			reader = source;
+			const send = async () => {
+				try {
+					for (;;) {
+						const next = hostEnded ? undefined : await source.read();
+						// Ended by the host (its end cancelled the read): not the body's own end, so nothing is finished.
+						if (next === undefined || hostEnded) {
+							source.cancel().catch(() => undefined);
+							break;
+						}
+						if (next.done) {
+							handle.finish();
+							finished = true;
+							break;
+						}
+						// Not more than the socket's buffer ahead of the host: a 500 MB body isn't held in memory.
+						await handle.drained();
+						handle.write(next.value);
 					}
-					if (next.done) {
-						handle.finish();
-						finished = true;
-						break;
-					}
-					// Not more than the socket's buffer ahead of the host: a 500 MB body isn't held in memory.
-					await handle.drained();
-					handle.write(next.value);
+				} catch (error) {
+					// The body failed (its client went away): nothing is moved into place.
+					handle.close();
+					throw error;
 				}
-			} catch (error) {
-				// The body failed (its client went away): nothing is moved into place.
-				handle.close();
-				throw error;
+				const end = fileStreamEnd(await ended);
+				if (end instanceof KantelError) throw end;
+				if (!finished)
+					throw new KantelError("unavailable", "The sandbox's host ended the write before all of it arrived");
+				return { size: end.size };
+			};
+			if (signal === undefined) return send();
+			// Given up on: the host is told, and `send`, waiting on the host's window or its last word, ends too.
+			let stop = (): void => undefined;
+			const stopped = new Promise<never>((_, reject) => {
+				stop = () => {
+					handle.close();
+					hostEnded = true;
+					settle(CLOSED_BY_CLIENT);
+					source.cancel(signal.reason).catch(() => undefined);
+					reject(signal.reason);
+				};
+			});
+			signal.addEventListener("abort", stop);
+			if (signal.aborted) stop();
+			try {
+				return await Promise.race([send(), stopped]);
+			} finally {
+				signal.removeEventListener("abort", stop);
 			}
-			const end = fileStreamEnd(await ended);
-			if (end instanceof KantelError) throw end;
-			if (!finished)
-				throw new KantelError("unavailable", "The sandbox's host ended the write before all of it arrived");
-			return { size: end.size };
 		},
 		async writeFilePart(sandboxId, path, upload, offset, body) {
 			const hostId = await partsHost(sandboxId);

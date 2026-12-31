@@ -67,8 +67,8 @@
  *                                Read at most every 5 minutes; a failure is kept for a minute and shown in the admin
  *                                list
  *   KANTEL_MOUNTS                `experimental` turns on read-only mounts (bundles and bucket prefixes in a sandbox),
- *                                bundles (`POST /v1/bundles`), bucket sources, signed file URLs (`/v1/file-urls/...`)
- *                                and archive extraction, with either backend. A bundle's tar is kept once per account under
+ *                                bundles (`POST /v1/bundles`), bucket sources and archive extraction, with either
+ *                                backend. A bundle's tar is kept once per account under
  *                                `bundles/` beside the bootstrap file (KANTEL_BOOTSTRAP_FILE, a volume in Compose), or
  *                                in KANTEL_BUNDLES_DIR, which replicas over one database must share: one whose store
  *                                isn't the deployment's refuses bundles' bytes (`BundleBlobStore.mark`).
@@ -230,7 +230,7 @@ export interface ComputeHostsConfig {
 /** The compute plane's settings: `hosts` is set when sandboxes run on joined hosts, not the stub. */
 export interface ComputeConfig extends DeploymentSettings {
 	readonly hosts?: ComputeHostsConfig;
-	/** Mounts, bundles and signed file URLs (KANTEL_MOUNTS=experimental), on either backend. */
+	/** Mounts and bundles (KANTEL_MOUNTS=experimental), on either backend. */
 	readonly mounts?: boolean;
 	/** Where webhooks and exports may go besides public HTTPS endpoints, from KANTEL_OUTBOUND_ALLOW. Absent, nowhere. */
 	readonly outboundAllow?: OutboundAllow;
@@ -556,7 +556,7 @@ export interface GatewayComputeOptions extends GatewaySettings {
 	/** Where the API's records are kept: Postgres with a database. Default in memory. */
 	readonly store?: ComputeStore;
 	/**
-	 * Mounts, bundles and signed file URLs (KANTEL_MOUNTS=experimental); absent, off. Bundles' tars are kept in
+	 * Mounts and bundles (KANTEL_MOUNTS=experimental); absent, off. Bundles' tars are kept in
 	 * `bundlesDir`, or in memory without one (gone with the process, though the API's records may outlast it).
 	 */
 	readonly mounts?: { readonly bundlesDir?: string };

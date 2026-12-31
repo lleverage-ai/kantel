@@ -150,3 +150,22 @@ describe("a streamed body", () => {
 		expect(Date.now() - started).toBeLessThan(5_000);
 	}, 20_000);
 });
+
+describe("an answer whose body fails part way", () => {
+	it("ends its connection at once, rather than leave the client waiting for the length it declared", async () => {
+		const server = await serve(async () => {
+			let parts = 0;
+			const body = new ReadableStream<Uint8Array>({
+				pull(controller) {
+					if (parts++ < 2) controller.enqueue(new Uint8Array(1024));
+					else controller.error(new Error("The host went away"));
+				},
+			});
+			return new Response(body, { headers: { "content-length": "1000000" } });
+		}, 5_000);
+		const started = Date.now();
+		const answer = await fetch(server.url);
+		await expect(answer.arrayBuffer()).rejects.toThrow();
+		expect(Date.now() - started).toBeLessThan(2_000);
+	});
+});

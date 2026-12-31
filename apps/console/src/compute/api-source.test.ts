@@ -991,6 +991,35 @@ describe("templates", () => {
 });
 
 describe("a running sandbox's downloads", () => {
+	it("have the gateway's own link where the sandbox's host streams files, with mounts off, and none where it doesn't", async () => {
+		// The stub's host doesn't stream files; this one's does.
+		const stub = createStubBackend();
+		const streams: SandboxBackend = {
+			...stub,
+			streamsFiles: async () => true,
+			readFileStream: async (sandboxId, path) => {
+				const { bytes, size } = await stub.readFile(sandboxId, path);
+				return { size, body: new Blob([bytes.slice()]).stream() };
+			},
+		};
+		for (const [backend, body] of [
+			[streams, "Hello"],
+			[createStubBackend(), undefined],
+		] as const) {
+			// The public address isn't the one the page is on.
+			const { api, fetchApi } = setup({ backend, publicUrl: "https://elsewhere.test" });
+			vi.stubGlobal("fetch", fetchApi);
+			const source = await open(fetchApi);
+			const sandbox = await source.sandboxes.create({ accountId: await personalAccount(source), kind: "microvm" });
+			await api.service.idle();
+			const sdk = createKantelClient({ baseUrl: "/v1", token: "person-ada", fetch: fetchApi });
+			await sdk.writeFile(sandbox.id, { path: "my notes.txt", content: "Hello" });
+			const link = await source.sandboxes.files?.downloadLink?.(sandbox.id, "home/user/my notes.txt");
+			expect(link === undefined ? undefined : await (await fetchApi(link)).text()).toBe(body);
+		}
+		vi.unstubAllGlobals();
+	});
+
 	it("have a link on this page's own gateway, and none where the host or the gateway has no file URLs", async () => {
 		const { api, fetchApi } = setup();
 		let answer = () => Response.json({}, { status: 500 });

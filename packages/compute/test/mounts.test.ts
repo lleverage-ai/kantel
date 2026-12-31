@@ -1,6 +1,6 @@
 // Read-only mounts (experimental): bundles and bucket sources over the API, a create's mounts checked and handed to the
-// backend, each mount's status, what hosts are given, signed file URLs and archive extraction, and that all of it is
-// refused with mounts off.
+// backend, each mount's status, what hosts are given and archive extraction, and that all of it is refused with mounts
+// off; and signed file URLs, which need no mounts.
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
@@ -18,6 +18,7 @@ import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { entryPath, linkStaysInside, MAX_LINK_NODES, TarCheck } from "../src/tar.ts";
 import { bytesToBase64, sha256Hex } from "../src/util.ts";
+import { streaming } from "./streaming.ts";
 
 const BASE_URL = "http://compute.test/v1";
 const PEOPLE: { readonly [token: string]: PersonIdentity } = {
@@ -112,6 +113,7 @@ function setup(options: SetupOptions = {}) {
 	const specs: SandboxSpec[] = [];
 	const backend: SandboxBackend = {
 		...stub,
+		...streaming(stub),
 		create: async (spec) => {
 			specs.push(spec);
 			return stub.create(spec);
@@ -942,7 +944,7 @@ describe("a host's report that lands before its boot's answer is written", () =>
 
 describe("signed file URLs", () => {
 	it("download and upload a file with no credential, bound to their path and method, until they expire", async () => {
-		const { tom, fetchApi } = setup();
+		const { tom, fetchApi } = setup({ mounts: false });
 		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
 		const big = new Uint8Array(1024 * 1024 + 17).map((_, index) => index % 251);
 
@@ -971,14 +973,13 @@ describe("signed file URLs", () => {
 		expect(await stopped.json()).toMatchObject({
 			error: { code: "conflict", details: { code: "sandbox_stopped", sandboxId: sandbox.id, state: "stopped" } },
 		});
-		// The stub's files are slow at a megabyte, which the read in parts needs.
-	}, 30_000);
+	});
 
 	it("stop working once whoever made them may no longer: a revoked token or key, an expiring token", async () => {
 		const start = Date.now();
 		// A day's token made all but half an hour ago, so it ends half an hour from now.
 		let clock = start - 24 * 3_600_000 + 30 * 60_000;
-		const { tom, client, fetchApi, store } = setup({ now: () => clock });
+		const { tom, client, fetchApi, store } = setup({ mounts: false, now: () => clock });
 		const issued = await tom.createPersonalToken({ name: "t", expiresInDays: 1 });
 		clock = start;
 		expect(issued.token.expiresAt).toBe(clock + 30 * 60_000);
@@ -1024,6 +1025,7 @@ describe("signed file URLs", () => {
 			release = resolve;
 		});
 		const { tom, fetchApi } = setup({
+			mounts: false,
 			backend: (stub) => ({
 				resume: async (sandboxId, options) => {
 					await gate;
@@ -1042,6 +1044,45 @@ describe("signed file URLs", () => {
 		const got = await held;
 		expect(got.status).toBe(200);
 		expect(await got.text()).toBe("kept");
+	});
+
+	it("aren't given for a sandbox whose files can't be streamed, and a stream refused later is passed on as it is", async () => {
+		const refusal = new KantelError("not_supported", "This sandbox's host can't stream its files");
+		let streams = false;
+		let whole = 0;
+		const { tom, fetchApi } = setup({
+			mounts: false,
+			backend: (stub) => ({
+				streamsFiles: async () => streams,
+				readFileStream: async () => Promise.reject(refusal),
+				writeFileStream: async () => Promise.reject(refusal),
+				writeFile: async (...args) => {
+					whole++;
+					return stub.writeFile(...args);
+				},
+			}),
+		});
+		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
+		expect((await failure(tom.createUploadUrl(sandbox.id, { path: "f.txt" }))).code).toBe("not_supported");
+		expect((await failure(tom.createDownloadUrl(sandbox.id, { path: "f.txt" }))).code).toBe("not_supported");
+		// It moved to a host that can't once its URLs were made: nothing is held here whole instead.
+		streams = true;
+		const upload = await tom.createUploadUrl(sandbox.id, { path: "f.txt" });
+		const download = await tom.createDownloadUrl(sandbox.id, { path: "f.txt" });
+		expect((await fetchApi(upload.url, { method: "PUT", body: "hello" })).status).toBe(501);
+		expect((await fetchApi(download.url)).status).toBe(501);
+		expect(whole).toBe(0);
+	});
+
+	it("are minted under the API's own base path", async () => {
+		const { tom, fetchApi } = setup({ mounts: false, basePath: "/api/compute" });
+		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
+		const upload = await tom.createUploadUrl(sandbox.id, { path: "f.txt" });
+		expect(upload.url).toMatch(/^http:\/\/compute\.test\/api\/compute\/file-urls\/kfu_/);
+		expect((await fetchApi(upload.url, { method: "PUT", body: "hi" })).status).toBe(200);
+		const download = await tom.createDownloadUrl(sandbox.id, { path: "f.txt" });
+		expect(await (await fetchApi(download.url)).text()).toBe("hi");
+		expect((await fetchApi(download.url, { method: "HEAD" })).status).toBe(200);
 	});
 
 	it("refuse uploads, writes and archives into a mount", async () => {
@@ -1130,66 +1171,6 @@ describe("archives", () => {
 		const refused = await failure(tom.extractArchive(sandbox.id, SKILLS.slice().buffer, { path: "work" }));
 		expect(refused.code).toBe("not_supported");
 		expect(commands).toBe(0);
-	});
-});
-
-describe("file streams a backend refuses", () => {
-	const refusal = () => new KantelError("not_supported", "This sandbox's host can't stream files");
-
-	it("fall back to the backend's reads and writes when it refuses before reading", async () => {
-		const { tom, fetchApi } = setup({
-			backend: () => ({
-				readFileStream: async () => {
-					throw refusal();
-				},
-				writeFileStream: async () => {
-					throw refusal();
-				},
-			}),
-		});
-		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
-		const upload = await tom.createUploadUrl(sandbox.id, { path: "f.txt" });
-		const put = await fetchApi(upload.url, { method: "PUT", body: "hello" });
-		expect(await put.json()).toEqual({ path: "/home/user/f.txt", size: 5 });
-		const download = await tom.createDownloadUrl(sandbox.id, { path: "f.txt" });
-		expect(await (await fetchApi(download.url)).text()).toBe("hello");
-	});
-
-	it("aren't tried again once the backend has read some of the body, nor for other errors", async () => {
-		let writes = 0;
-		const { tom, fetchApi } = setup({
-			backend: (stub) => ({
-				writeFileStream: async (_sandboxId, _path, body) => {
-					await body.getReader().read();
-					throw refusal();
-				},
-				readFileStream: async () => {
-					throw new KantelError("unavailable", "The host went away");
-				},
-				writeFile: async (...args) => {
-					writes++;
-					return stub.writeFile(...args);
-				},
-			}),
-		});
-		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
-		const upload = await tom.createUploadUrl(sandbox.id, { path: "f.txt" });
-		expect((await fetchApi(upload.url, { method: "PUT", body: "hello" })).status).toBe(501);
-		expect(writes).toBe(0);
-		await tom.writeFile(sandbox.id, { path: "f.txt", content: "x" });
-		const download = await tom.createDownloadUrl(sandbox.id, { path: "f.txt" });
-		expect((await fetchApi(download.url)).status).toBe(503);
-	});
-
-	it("are minted under the API's own base path", async () => {
-		const { tom, fetchApi } = setup({ basePath: "/api/compute" });
-		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
-		const upload = await tom.createUploadUrl(sandbox.id, { path: "f.txt" });
-		expect(upload.url).toMatch(/^http:\/\/compute\.test\/api\/compute\/file-urls\/kfu_/);
-		expect((await fetchApi(upload.url, { method: "PUT", body: "hi" })).status).toBe(200);
-		const download = await tom.createDownloadUrl(sandbox.id, { path: "f.txt" });
-		expect(await (await fetchApi(download.url)).text()).toBe("hi");
-		expect((await fetchApi(download.url, { method: "HEAD" })).status).toBe(200);
 	});
 });
 

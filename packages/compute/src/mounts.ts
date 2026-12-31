@@ -95,6 +95,3 @@ export interface ResolvedBucketSource {
 		| { readonly serviceAccountKey: string }
 		| { readonly accessToken: string; readonly expiresAt: number };
 }
-
-/** The path of a signed file URL, under the API's base path: `/v1/file-urls/{token}`. */
-export const FILE_URL_PATH = "/file-urls";

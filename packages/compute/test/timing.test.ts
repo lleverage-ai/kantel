@@ -67,7 +67,7 @@ describe("per-request handler timing", () => {
 		expect(polled.status).toBe(200);
 
 		const fileUrl = await call("GET", "/v1/file-urls/tok_very_secret_grant_123?download=1");
-		expect(fileUrl.status).toBe(501);
+		expect(fileUrl.status).toBe(404);
 
 		const webhook = await call("POST", "/v1/github-runners/ghr_abc123def456/webhook?delivery=secret_delivery", {
 			action: "queued",
@@ -81,7 +81,7 @@ describe("per-request handler timing", () => {
 			["POST", "/v1/sandboxes", 201],
 			["POST", "/v1/sandboxes/{sandboxId}/commands", 200],
 			["GET", "/v1/sandboxes/{sandboxId}/commands/{commandId}", 200],
-			["GET", "/v1/file-urls/{token}", 501],
+			["GET", "/v1/file-urls/{token}", 404],
 			["POST", "/v1/github-runners/{integrationId}/webhook", 501],
 			["PATCH", "/v1/sandboxes/{sandboxId}/commands/{commandId}", 405],
 		]);

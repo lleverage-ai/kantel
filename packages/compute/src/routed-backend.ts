@@ -369,6 +369,7 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		writeFile: async (id, path, content, mode, options) => (await on(id)).writeFile(id, path, content, mode, options),
 		deleteFile: async (id, path) => (await on(id)).deleteFile(id, path),
 		listFiles: async (id, path, page) => (await on(id)).listFiles(id, path, page),
+		streamsFiles: async (id) => (await (await on(id)).streamsFiles?.(id)) ?? false,
 		...(primary.readFileStream === undefined && fallback.readFileStream === undefined
 			? {}
 			: {
@@ -380,16 +381,21 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 						return backend.readFileStream(id, path);
 					},
 				}),
-		// Refused with its body unread, which the caller may then send in parts.
 		...(primary.writeFileStream === undefined && fallback.writeFileStream === undefined
 			? {}
 			: {
-					async writeFileStream(id: string, path: string, body: ReadableStream<Uint8Array>, mode?: number) {
+					async writeFileStream(
+						id: string,
+						path: string,
+						body: ReadableStream<Uint8Array>,
+						mode?: number,
+						signal?: AbortSignal,
+					) {
 						const backend = await on(id);
 						if (backend.writeFileStream === undefined) {
 							throw new KantelError("not_supported", "This sandbox's backend can't stream files");
 						}
-						return backend.writeFileStream(id, path, body, mode);
+						return backend.writeFileStream(id, path, body, mode, signal);
 					},
 				}),
 		...(primary.extractArchive === undefined && fallback.extractArchive === undefined

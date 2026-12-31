@@ -424,12 +424,13 @@ describe("createRoutedBackend's optional file and mount methods", () => {
 		const stub = createStubBackend();
 		const primary: SandboxBackend = {
 			...stub,
+			streamsFiles: async () => true,
 			readFileStream: async (id, path) => {
 				calls.push(`readFileStream ${id} ${path}`);
 				return { size: 0, body: emptyStream() };
 			},
-			writeFileStream: async (id, path, _body, mode) => {
-				calls.push(`writeFileStream ${id} ${path} ${mode ?? ""}`.trim());
+			writeFileStream: async (id, path, _body, mode, signal) => {
+				calls.push(`writeFileStream ${id} ${path} ${mode ?? ""}${signal?.aborted === true ? " given up" : ""}`.trim());
 				return { size: 3 };
 			},
 			extractArchive: async (id, archive, target) => {
@@ -447,13 +448,17 @@ describe("createRoutedBackend's optional file and mount methods", () => {
 			holdsSnapshot: () => false,
 		});
 
+		expect(await routed.streamsFiles?.("sbx_p1")).toBe(true);
+		expect(await routed.streamsFiles?.("sbx_f1")).toBe(false);
 		expect((await routed.readFileStream?.("sbx_p1", "/a"))?.size).toBe(0);
 		expect(await routed.writeFileStream?.("sbx_p1", "/a", emptyStream(), 0o644)).toEqual({ size: 3 });
+		await routed.writeFileStream?.("sbx_p1", "/b", emptyStream(), undefined, AbortSignal.abort());
 		await routed.extractArchive?.("sbx_p1", "/tmp/a.tar", "/out");
 		expect(await routed.refreshMounts?.("sbx_p1", "/data")).toEqual([{ path: "/data", status: "ready", listedAt: 1 }]);
 		expect(calls).toEqual([
 			"readFileStream sbx_p1 /a",
 			"writeFileStream sbx_p1 /a 420",
+			"writeFileStream sbx_p1 /b  given up",
 			"extractArchive sbx_p1 /tmp/a.tar /out",
 			"refreshMounts sbx_p1 /data",
 		]);

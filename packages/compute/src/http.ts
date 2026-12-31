@@ -5,7 +5,7 @@
  * answer `{ error: { code, message, details? } }` with `STATUS_BY_CODE`'s status, and 401 `unauthenticated` for a missing or
  * bad credential.
  *
- * A signed file URL (`/v1/file-urls/{token}`, with mounts) is answered before any of that, with no credential: its
+ * A signed file URL (`/v1/file-urls/{token}`) is answered before any of that, with no credential: its
  * token is the grant. Nothing here reads a request's body: the router reads a route's JSON body (up to
  * `COMPUTE_BODY_LIMIT`), and a route with a raw body (`rawBody`: a bundle's tar, an archive) or a file URL gets the
  * request with its body unread, to stream however large it is.
@@ -20,9 +20,8 @@ import {
 import { isKantelError } from "@kantel/contracts";
 import { logFailure } from "@kantel/contracts/failure-log";
 import { type AuthenticatePerson, authenticate, UnauthenticatedError } from "./auth.ts";
-import { COMPUTE_BODY_LIMIT, FILE_URL, GITHUB_WEBHOOK } from "./body-limits.ts";
+import { COMPUTE_BODY_LIMIT, FILE_URL, FILE_URL_PATH, GITHUB_WEBHOOK } from "./body-limits.ts";
 import { createDutyTimer, type DutySchedule, type DutyTimer, NEVER } from "./due.ts";
-import { FILE_URL_PATH } from "./mounts.ts";
 import { createOutbound, type Outbound } from "./outbound.ts";
 import { sealerFor } from "./secrets.ts";
 import { type ComputeService, type ComputeServiceOptions, createComputeService } from "./service.ts";

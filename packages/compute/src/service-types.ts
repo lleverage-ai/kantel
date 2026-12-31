@@ -61,7 +61,7 @@ export interface ComputeServiceOptions {
 	 */
 	readonly accountHosts?: boolean;
 	/**
-	 * Read-only mounts, bundles, bucket sources, signed file URLs and archive extraction (experimental). Absent, off:
+	 * Read-only mounts, bundles, bucket sources and archive extraction (experimental). Absent, off:
 	 * their routes, and a create naming `mounts`, answer `not_supported`. The gateways turn it on with
 	 * `KANTEL_MOUNTS=experimental`.
 	 */

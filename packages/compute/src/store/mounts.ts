@@ -49,7 +49,7 @@ export interface StoredBucketSource {
 }
 
 /**
- * A signed file URL (mounts): its ID is the SHA-256 hex of its token, which only its answer shows. It is for one file
+ * A signed file URL: its ID is the SHA-256 hex of its token, which only its answer shows. It is for one file
  * of one sandbox, one way, until `expiresAt`.
  */
 export interface StoredFileUrl {
@@ -71,7 +71,6 @@ export interface StoredFileUrl {
 
 /** Mounts' bundles and bucket sources, and file URLs. */
 export interface MountsStore {
-	/** Mounts' bundles, bucket sources and signed file URLs (experimental). */
 	readonly bundles: Collection<StoredBundle>;
 	readonly bucketSources: Collection<StoredBucketSource>;
 	readonly fileUrls: Collection<StoredFileUrl>;

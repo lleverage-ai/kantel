@@ -111,12 +111,19 @@ func (r *remoteFile) copyTo(ctx context.Context, dst io.Writer) (int64, error) {
 //
 // Its declared length is the file's size from then on, as the file may have changed since its first read: a stream cut
 // short is always short of it, and ranged reads refuse a file that has changed again. One that declares none isn't used.
+//
+// It is fetched from where Kantel answers this CLI, not from the origin the URL names: that is the deployment's public
+// address, which may not be reachable from here (hosts' own, or a loopback one where none is set).
 func (r *remoteFile) copyBySignedURL(ctx context.Context, dst io.Writer) (int64, bool, error) {
 	signed, err := r.client.CreateDownloadURL(ctx, r.sandboxID, api.FileURLBody{Path: r.path})
 	if err != nil {
 		return 0, false, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, signed.URL, nil)
+	_, token, ok := strings.Cut(signed.URL, "/file-urls/")
+	if !ok {
+		return 0, false, nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(r.client.BaseURL, "/")+"/file-urls/"+token, nil)
 	if err != nil {
 		return 0, false, nil
 	}

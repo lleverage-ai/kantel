@@ -3,11 +3,12 @@
  * a longer one before it reaches the API.
  */
 import { computeRoutes, pathPattern } from "@kantel/api";
-import { FILE_URL_PATH } from "./mounts.ts";
 import { MAX_WEBHOOK_BYTES } from "./runner-webhooks.ts";
 
 /** The longest body a compute route reads: a 1 MiB file in base64, with room for the rest. */
 export const COMPUTE_BODY_LIMIT = 2 * 1024 * 1024;
+/** The path of a signed file URL, under the API's base path: `/v1/file-urls/{token}`. */
+export const FILE_URL_PATH = "/file-urls";
 /** A signed file URL's path under the base path: its token is one path segment. */
 export const FILE_URL = new RegExp(`^${FILE_URL_PATH}/([A-Za-z0-9_-]+)$`);
 /** A GitHub App's webhook for a runner integration: no sign-in, its signature is the check (`githubWebhook`). */

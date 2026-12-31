@@ -11,7 +11,6 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -1116,19 +1115,25 @@ func ranged(path string, content []byte) func(call) any {
 	}
 }
 
+// signedOrigin is what signed URLs name in these tests: an address no request from here reaches, as a deployment's public
+// one may be. Their files come from the Kantel the command talks to.
+const signedOrigin = "https://kantel.invalid"
+
+// answeredBy answers a call with a stream's own writes.
+func answeredBy(stream http.HandlerFunc) func(call) any { return func(call) any { return stream } }
+
 func TestScpStreamsALargeFileFromASignedDownloadURL(t *testing.T) {
 	dir := t.TempDir()
 	big := bigPattern(2*1024*1024 + 513)
 	var authSeen string
 	var streamHits atomic.Int32
-	streamServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	stream := func(w http.ResponseWriter, r *http.Request) {
 		streamHits.Add(1)
 		authSeen = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Length", strconv.Itoa(len(big)))
 		_, _ = w.Write(big)
-	}))
-	defer streamServer.Close()
+	}
 
 	r := run(t, []string{"scp", "sbx_test1:/srv/big.bin", "got.bin"}, opts{configDir: dir, routes: routes{
 		"GET /v1/sandboxes/sbx_test1/files/list": func(call) any {
@@ -1140,9 +1145,10 @@ func TestScpStreamsALargeFileFromASignedDownloadURL(t *testing.T) {
 			return map[string]any{"path": "/srv/big.bin", "encoding": "base64", "size": len(big), "offset": offset,
 				"content": base64.StdEncoding.EncodeToString(big[offset:min(offset+length, len(big))])}
 		},
+		"GET /v1/file-urls/kfu_tok": answeredBy(stream),
 		"POST /v1/sandboxes/sbx_test1/files/download-url": func(c call) any {
 			eq[any](t, "download-url path", c.Body["path"], "/srv/big.bin")
-			return map[string]any{"url": streamServer.URL + "/v1/files/kfu_tok", "method": "GET", "path": "/srv/big.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
+			return map[string]any{"url": signedOrigin + "/v1/file-urls/kfu_tok", "method": "GET", "path": "/srv/big.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
 		},
 	}})
 	eq(t, "exit", r.Code, 0)
@@ -1167,17 +1173,17 @@ func TestDownloadGoesOnInRangedReadsFromWhereItsStreamWasCut(t *testing.T) {
 	dir := t.TempDir()
 	big := bigPattern(3*1024*1024 + 100)
 	const sent = maxFile + 128*1024
-	cutServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	stream := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(big)))
 		_, _ = w.Write(big[:sent])
 		panic(http.ErrAbortHandler)
-	}))
-	defer cutServer.Close()
+	}
 	signed := func(call) any {
-		return map[string]any{"url": cutServer.URL + "/v1/files/kfu_secret", "method": "GET", "path": "/srv/big.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
+		return map[string]any{"url": signedOrigin + "/v1/file-urls/kfu_secret", "method": "GET", "path": "/srv/big.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
 	}
 	r := run(t, []string{"files", "get", "sbx_test1", "/srv/big.bin", "got.bin"}, opts{configDir: dir, routes: routes{
 		"GET /v1/sandboxes/sbx_test1/files":               ranged("/srv/big.bin", big),
+		"GET /v1/file-urls/kfu_secret":                    answeredBy(stream),
 		"POST /v1/sandboxes/sbx_test1/files/download-url": signed,
 	}})
 	eq(t, "exit", r.Code, 0)
@@ -1203,6 +1209,7 @@ func TestDownloadGoesOnInRangedReadsFromWhereItsStreamWasCut(t *testing.T) {
 				}
 				return ranged("/srv/big.bin", big)(c)
 			},
+			"GET /v1/file-urls/kfu_secret":                    answeredBy(stream),
 			"POST /v1/sandboxes/sbx_test1/files/download-url": signed,
 		}})
 		eq(t, "exit", r.Code, 1)
@@ -1227,18 +1234,18 @@ func TestCtrlCDuringADownloadLeavesNothingBehind(t *testing.T) {
 	big := bigPattern(3*1024*1024 + 100)
 	file := filepath.Join(dir, "got.bin")
 	_ = os.WriteFile(file, []byte("original"), 0o644)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	stream := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(big)))
 		_, _ = w.Write(big[:maxFile+1024])
 		w.(http.Flusher).Flush()
 		_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
 		<-r.Context().Done()
-	}))
-	defer server.Close()
+	}
 	r := run(t, []string{"files", "get", "sbx_test1", "/srv/big.bin", "got.bin"}, opts{configDir: dir, routes: routes{
 		"GET /v1/sandboxes/sbx_test1/files": ranged("/srv/big.bin", big),
+		"GET /v1/file-urls/kfu_tok":         answeredBy(stream),
 		"POST /v1/sandboxes/sbx_test1/files/download-url": func(call) any {
-			return map[string]any{"url": server.URL, "method": "GET", "path": "/srv/big.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
+			return map[string]any{"url": signedOrigin + "/v1/file-urls/kfu_tok", "method": "GET", "path": "/srv/big.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
 		},
 	}})
 	eq(t, "exit", r.Code, 130)
@@ -1256,15 +1263,14 @@ func TestCtrlCEndsEveryFileOfADirectorysDownload(t *testing.T) {
 	waiting := filepath.Join(dir, "out", "srv", "a.txt")
 	_ = os.WriteFile(waiting, []byte("original"), 0o644)
 	stopped := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	stream := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(big)))
 		_, _ = w.Write(big[:maxFile+1024])
 		w.(http.Flusher).Flush()
 		_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
 		<-r.Context().Done()
 		close(stopped)
-	}))
-	defer server.Close()
+	}
 	r := run(t, []string{"scp", "-r", "sbx_test1:/srv", "out"}, opts{configDir: dir, routes: routes{
 		"GET /v1/sandboxes/sbx_test1/files/list": func(c call) any {
 			if url.Values(c.Query).Get("path") == "/" {
@@ -1283,8 +1289,9 @@ func TestCtrlCEndsEveryFileOfADirectorysDownload(t *testing.T) {
 			}
 			return ranged("/srv/b.bin", big)(c)
 		},
+		"GET /v1/file-urls/kfu_tok": answeredBy(stream),
 		"POST /v1/sandboxes/sbx_test1/files/download-url": func(call) any {
-			return map[string]any{"url": server.URL, "method": "GET", "path": "/srv/b.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
+			return map[string]any{"url": signedOrigin + "/v1/file-urls/kfu_tok", "method": "GET", "path": "/srv/b.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
 		},
 	}})
 	eq(t, "exit", r.Code, 130)
@@ -1316,14 +1323,13 @@ func TestDownloadIsAllOfWhatItsStreamDeclares(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "got.bin"), []byte("original"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			stream := func(w http.ResponseWriter, _ *http.Request) {
 				if !c.undeclared {
 					w.Header().Set("Content-Length", strconv.Itoa(len(c.now)))
 				}
 				_, _ = w.Write(c.now[:c.sent])
 				w.(http.Flusher).Flush()
-			}))
-			defer server.Close()
+			}
 			first := true
 			r := run(t, []string{"files", "get", "sbx_test1", "/srv/big.bin", "got.bin"}, opts{configDir: dir, routes: routes{
 				"GET /v1/sandboxes/sbx_test1/files": func(call call) any {
@@ -1333,8 +1339,9 @@ func TestDownloadIsAllOfWhatItsStreamDeclares(t *testing.T) {
 					}
 					return ranged("/srv/big.bin", c.after)(call)
 				},
+				"GET /v1/file-urls/kfu_secret": answeredBy(stream),
 				"POST /v1/sandboxes/sbx_test1/files/download-url": func(call) any {
-					return map[string]any{"url": server.URL + "/v1/files/kfu_secret", "method": "GET", "path": "/srv/big.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
+					return map[string]any{"url": signedOrigin + "/v1/file-urls/kfu_secret", "method": "GET", "path": "/srv/big.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
 				},
 			}})
 			eq(t, "exit", r.Code, c.exit)
@@ -1809,20 +1816,20 @@ func TestDownloadThatCantBeWrittenHereStopsAndSaysWhy(t *testing.T) {
 		t.Skip("no /dev/full here")
 	}
 	big := bigPattern(3 * 1024 * 1024)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	stream := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(big)))
 		_, _ = w.Write(big)
-	}))
-	defer server.Close()
+	}
 	r := run(t, []string{"files", "get", "sbx_test1", "/srv/big.bin", "/dev/full"}, opts{configDir: t.TempDir(), routes: routes{
 		"GET /v1/sandboxes/sbx_test1/files": ranged("/srv/big.bin", big),
+		"GET /v1/file-urls/kfu_tok":         answeredBy(stream),
 		"POST /v1/sandboxes/sbx_test1/files/download-url": func(call) any {
-			return map[string]any{"url": server.URL, "method": "GET", "path": "/srv/big.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
+			return map[string]any{"url": signedOrigin + "/v1/file-urls/kfu_tok", "method": "GET", "path": "/srv/big.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
 		},
 	}})
 	eq(t, "exit", r.Code, 1)
 	contains(t, "stderr", r.Stderr, "no space left on device")
-	eq(t, "calls", len(r.Calls), 2)
+	eq(t, "calls", len(r.Calls), 3)
 }
 
 func TestFilesGetStopsWhenAFileChangesSize(t *testing.T) {
