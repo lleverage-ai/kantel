@@ -287,7 +287,10 @@ const FLOWS: readonly Flow[] = [
 			const first = await logTop(page, "cmd_6");
 			await page.clock.runFor(16_000);
 			await page.locator("[data-log=cmd_new_1]").waitFor();
-			still("the newest is where the last was", await logTop(page, "cmd_new_1"), first);
+			// However many a slow machine has had time for.
+			const newest = await page.locator("[data-log]").first().getAttribute("data-log");
+			is("the newest is a new one", newest?.startsWith("cmd_new"), true);
+			still("and is where the last was", await logTop(page, newest ?? ""), first);
 			is(
 				"a later failure's output",
 				await page.getByRole("button", { name: "echo 1" }).getAttribute("aria-expanded"),
@@ -1094,42 +1097,54 @@ const FLOWS: readonly Flow[] = [
 	},
 ];
 
-/** Every flow at once, or those of the chosen stories. */
-export function runFlows(browser: Browser, url: string, only?: readonly string[]): Promise<FlowResult[]> {
-	return Promise.all(
-		FLOWS.filter(({ story }) => only === undefined || only.includes(story)).map(async (flow) => {
-			const { name, story } = flow;
-			const page = await browser.newPage({
-				viewport: { width: 1280, height: 900 },
-				colorScheme: "dark",
-				reducedMotion: "reduce",
-				...flow.page,
-			});
-			page.setDefaultTimeout(15_000);
-			try {
-				await flow.before?.(page);
-				await page.goto(`${url}?story=${story}&mode=preview`);
-				await page.waitForSelector(".kt-app", { timeout: 60_000 });
-				// The story can be there before its styles, and then nothing is the size or in the place it will be.
-				await until(
-					page,
-					"the story's styles load",
-					() =>
-						[...document.querySelectorAll<HTMLLinkElement>("link[rel=stylesheet]")].every(
-							(link) => link.sheet !== null,
-						) && getComputedStyle(document.documentElement).getPropertyValue("--kt-canvas") !== "",
-				);
-				await page.evaluate(() => document.fonts.ready);
-				await flow.run(page);
-				return { name, story };
-			} catch (cause) {
-				// The first lines: a time-out's next ones say what it was waiting for.
-				const said = cause instanceof Error ? cause.message : String(cause);
-				const error = said.split("\n").slice(0, 4).join(" ");
-				return { name, story, error };
-			} finally {
-				await page.close();
-			}
+/** Every flow, or those of the chosen stories, `jobs` at once: more pages than that keep each other waiting. */
+export async function runFlows(
+	browser: Browser,
+	url: string,
+	jobs: number,
+	only?: readonly string[],
+): Promise<FlowResult[]> {
+	const flows = FLOWS.filter(({ story }) => only === undefined || only.includes(story));
+	const results: FlowResult[] = [];
+	const left = flows.entries();
+	await Promise.all(
+		Array.from({ length: jobs }, async () => {
+			for (const [at, flow] of left) results[at] = await runFlow(browser, url, flow);
 		}),
 	);
+	return results;
+}
+
+async function runFlow(browser: Browser, url: string, flow: Flow): Promise<FlowResult> {
+	const { name, story } = flow;
+	const page = await browser.newPage({
+		viewport: { width: 1280, height: 900 },
+		colorScheme: "dark",
+		reducedMotion: "reduce",
+		...flow.page,
+	});
+	page.setDefaultTimeout(15_000);
+	try {
+		await flow.before?.(page);
+		await page.goto(`${url}?story=${story}&mode=preview`);
+		await page.waitForSelector(".kt-app", { timeout: 60_000 });
+		// The story can be there before its styles, and then nothing is the size or in the place it will be.
+		await until(
+			page,
+			"the story's styles load",
+			() =>
+				[...document.querySelectorAll<HTMLLinkElement>("link[rel=stylesheet]")].every((link) => link.sheet !== null) &&
+				getComputedStyle(document.documentElement).getPropertyValue("--kt-canvas") !== "",
+		);
+		await page.evaluate(() => document.fonts.ready);
+		await flow.run(page);
+		return { name, story };
+	} catch (cause) {
+		// The first lines: a time-out's next ones say what it was waiting for.
+		const said = cause instanceof Error ? cause.message : String(cause);
+		const error = said.split("\n").slice(0, 4).join(" ");
+		return { name, story, error };
+	} finally {
+		await page.close();
+	}
 }
