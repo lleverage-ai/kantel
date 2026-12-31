@@ -81,6 +81,7 @@ import {
 	sandboxActions,
 	sandboxesPollMs,
 	sandboxMachineText,
+	sandboxMoving,
 	sandboxScreen,
 	sandboxSpec,
 	showsCpu,

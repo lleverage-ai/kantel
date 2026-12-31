@@ -10,10 +10,10 @@
  *   seconds' changes too: one made between its read of the list and its subscription is in neither else.
  * - **A watcher** (`watchResponse`) is server-sent events: a `hello`, then a `sandbox` frame per change it may be sent,
  *   a comment line every 25 s so proxies keep it open and the watcher knows it is, and an end after 10 minutes, so a
- *   sign-in that has ended doesn't watch for long. What changes while it is being checked or read is owed it, one change per sandbox, the latest; past
- *   `LIVE_OWED` it is owed a `hello` instead, so a slow one holds no more than that. All it is owed is checked together
- *   just before it is sent (`mayWatch`): the watcher may still act in the account and may see each sandbox, as
- *   `listSandboxes` decides; one that may no longer watch at all is ended.
+ *   sign-in that has ended doesn't watch for long. What changes while it is being checked or read is owed it, one change
+ *   per sandbox, the latest; past `LIVE_OWED` it is owed a `hello` instead, so a slow one holds no more than that. All it
+ *   is owed is checked together just before it is sent (`mayWatch`): the watcher may still act in the account and may see
+ *   each sandbox, as `listSandboxes` decides; one that may no longer watch at all is ended.
  *
  * **What a watcher is promised:** it is sent every change it may see, or told that it may have missed some. The promise
  * is of what a frame says, a sandbox's state, health, host and move; the rest of a record (its name, labels, usage, stop
