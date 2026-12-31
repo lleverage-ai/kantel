@@ -144,7 +144,7 @@ describe("paged histories and prefix deletion", () => {
 				const older = await tom.listCommands(sandbox!.id, { limit: 2, cursor: btoa("4") });
 				expect(older.items.map((item) => item.id)).toEqual(["cmd_2", "cmd_3"]);
 				expect(older.nextCursor).toBe(answers[1]?.cursors[2]);
-				expect(atob(older.nextCursor ?? "")).toMatch(/^t:2000:\d+$/);
+				expect(atob(older.nextCursor ?? "")).toBe("t:2000:cmd_3");
 			},
 		);
 

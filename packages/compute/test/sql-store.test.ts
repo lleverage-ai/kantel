@@ -414,11 +414,6 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		await items.put({ ...item("i0", "a", true, 99) });
 		const page1 = await items.listNewest({ group: "a" }, { limit: 2 });
 		expect(ids(page1.items)).toEqual(["i4", "i2"]);
-		expect(page1.seqs).toHaveLength(2);
-		expect(page1.nextBeforeSeq).toBe(page1.seqs[1]);
-		// Mid-batch resume from seqs[0] yields i2 next without repeating i4.
-		const fromFirst = await items.listNewest({ group: "a" }, { limit: 2, beforeSeq: page1.seqs[0] });
-		expect(ids(fromFirst.items)).toEqual(["i2", "i0"]);
 		const page2 = await items.listNewest({ group: "a" }, { limit: 2, beforeSeq: page1.nextBeforeSeq });
 		expect(ids(page2.items)).toEqual(["i0"]);
 		expect(page2.nextBeforeSeq).toBeUndefined();
@@ -472,7 +467,6 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		expect(multi2.nextBeforeSeq).toBeUndefined();
 		expect(await store.events.listNewest({ accountId: "acc_a" }, { limit: 5, anyOf: { type: [] } })).toEqual({
 			items: [],
-			seqs: [],
 		});
 	});
 
@@ -782,11 +776,18 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		}
 		const d1 = await store.listDeliveriesPage("whk_1", 3100, { limit: 2 });
 		expect(ids(d1.items)).toEqual(["dlv_3", "dlv_2"]);
-		expect(d1.cursors).toHaveLength(2);
 		expect(d1.next).toBeDefined();
 		const d2 = await store.listDeliveriesPage("whk_1", 3100, { limit: 2, after: d1.next });
 		expect(ids(d2.items)).toEqual(["dlv_1"]);
 		expect(d2.next).toBeUndefined();
+
+		// The place of a record is looked up among one owner's, and no other's.
+		expect(await store.seqOf("deliveries", "dlv_2", { webhookId: "whk_1" })).toBe(d1.next?.seq);
+		expect(await store.seqOf("deliveries", "dlv_2", { webhookId: "whk_2" })).toBeUndefined();
+		expect(await store.seqOf("snapshots", "snap_3", { accountId: "acc_a" })).toBe(s1.next?.seq);
+		expect(await store.seqOf("snapshots", "snap_3", { accountId: "acc_b" })).toBeUndefined();
+		expect(await store.seqOf("commands", "cmd_0", { sandboxId: "sbx_1" })).toBe(cmdPage.next?.seq);
+		expect(await store.seqOf("commands", "cmd_none", { sandboxId: "sbx_1" })).toBeUndefined();
 	});
 
 	it("handles webhook delivery scheduling, atomic completion, pruning and egress writes identically", async () => {
@@ -858,13 +859,14 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 			bytesUp: 0,
 			bytesDown: 0,
 		});
-		await store.egressWrites.append(
-			"sbx_live",
-			[makeEgress("sbx_live", 1, 200), makeEgress("sbx_live", 2, 300), makeEgress("sbx_live", 3, 300)],
-			2,
-		);
+		await store.egressWrites.append([
+			makeEgress("sbx_live", 1, 200),
+			makeEgress("sbx_live", 2, 300),
+			makeEgress("sbx_live", 3, 300),
+		]);
+		await store.egressWrites.trim("sbx_live", 2);
 		expect(ids(await store.egress.list({ sandboxId: "sbx_live" }))).toEqual(["egr_sbx_live_2", "egr_sbx_live_3"]);
-		await store.egressWrites.append("sbx_dead", [makeEgress("sbx_dead", 1, 100), makeEgress("sbx_dead", 2, 900)], 10);
+		await store.egressWrites.append([makeEgress("sbx_dead", 1, 100), makeEgress("sbx_dead", 2, 900)]);
 		await store.sandboxes.put({
 			id: "sbx_live",
 			accountId: "acc_a",
@@ -1222,27 +1224,24 @@ for (const kind of testDatabaseKinds()) {
 				[
 					"egressWrites.append",
 					() =>
-						store.egressWrites?.append(
-							"sbx_1",
-							[
-								{
-									id: "e1",
-									sandboxId: "sbx_1",
-									accountId: "acc_a",
-									at: 1,
-									method: "CONNECT",
-									host: "example.test",
-									port: 443,
-									decision: "allowed",
-									swapped: [],
-									inspected: false,
-									bytesUp: 0,
-									bytesDown: 0,
-								},
-							],
-							10,
-						) ?? Promise.resolve(),
+						store.egressWrites?.append([
+							{
+								id: "e1",
+								sandboxId: "sbx_1",
+								accountId: "acc_a",
+								at: 1,
+								method: "CONNECT",
+								host: "example.test",
+								port: 443,
+								decision: "allowed",
+								swapped: [],
+								inspected: false,
+								bytesUp: 0,
+								bytesDown: 0,
+							},
+						]) ?? Promise.resolve(),
 				],
+				["egressWrites.trim", () => store.egressWrites.trim("sbx_1", 5)],
 				["egressWrites.deleteForSandbox", () => store.egressWrites?.deleteForSandbox("sbx_1") ?? Promise.resolve()],
 				["egressWrites.pruneDeleted", () => store.egressWrites?.pruneDeleted(0, 100, 10) ?? Promise.resolve()],
 			];

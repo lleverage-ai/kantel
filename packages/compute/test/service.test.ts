@@ -4297,9 +4297,9 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 		const sandbox = await ann.createSandbox({ wait: true });
 		// The first entry lands and the account closes; the second write fails.
 		const append = store.egressWrites.append.bind(store.egressWrites);
-		store.egressWrites.append = async (sandboxId, entries, maxEntries) => {
+		store.egressWrites.append = async (entries) => {
 			const first = entries[0];
-			if (first !== undefined) await append(sandboxId, [first], maxEntries);
+			if (first !== undefined) await append([first]);
 			await close(store, personal);
 			throw new Error("the database went away");
 		};

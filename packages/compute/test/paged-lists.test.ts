@@ -203,14 +203,58 @@ describe("keyset-paged lists", () => {
 		}
 
 		// 3. Malformed and cross-endpoint cursors are refused with `invalid`.
-		for (const bad of ["not-base64!!!", "", btoa("nope"), btoa("s:0"), btoa("s:-1"), snapLegacy.nextCursor!]) {
+		for (const bad of ["not-base64!!!", "", btoa("nope"), btoa("s:3"), btoa("s:a\0"), snapLegacy.nextCursor!]) {
 			expect((await failure(tom.listSandboxes({ cursor: bad }))).code).toBe("invalid");
 			expect((await failure(tom.listEvents({ cursor: bad }))).code).toBe("invalid");
 		}
-		for (const bad of ["not-base64!!!", "", btoa("t:100:0"), sbxLegacy.nextCursor!]) {
+		for (const bad of ["not-base64!!!", "", btoa("t:100:"), btoa("t:1e9:a"), sbxLegacy.nextCursor!]) {
 			expect((await failure(tom.listSnapshots({ cursor: bad }))).code).toBe("invalid");
 			expect((await failure(tom.listWebhookDeliveries(webhook.id, { cursor: bad }))).code).toBe("invalid");
 		}
+
+		// 4. A cursor names the page's last item, and holds nothing that counts what other accounts have.
+		expect(atob(sbxLegacy.nextCursor!)).toBe(`s:${boxes[1]}`);
+		expect(atob(evLegacy.nextCursor!)).toBe(`s:${evLegacy.items[1]?.id}`);
+		expect(atob(snapLegacy.nextCursor!)).toBe(`t:${NOW + 1_000}:snap_1`);
+		expect(atob(dlvLegacy.nextCursor!)).toBe(`t:${NOW + 1_000}:dlv_1`);
+		// One from when it held a place in the whole store goes on by its time, whatever that place.
+		for (const place of [0, 3, 9_999]) {
+			const older = await tom.listSnapshots({ cursor: btoa(`t:${NOW + 1_500}:${place}`) });
+			expect(older.items.map((s) => s.id)).toEqual(["snap_1", "snap_0"]);
+		}
+	});
+
+	it("goes on from an item deleted between pages, and from no other account's", async () => {
+		const store = createMemoryStore();
+		const { tom, ann } = setup(store);
+		const box = await tom.createSandbox({ wait: true });
+		const other = await ann.createSandbox({ wait: true });
+		// Three at one time, across the first page's end.
+		for (const [index, at] of [5, 4, 4, 4, 3].entries()) {
+			await store.snapshots.put({
+				id: `snap_${index}`,
+				accountId: box.accountId,
+				kind: "saved",
+				sandboxId: box.id,
+				sandboxType: "isolate",
+				state: "ready",
+				trigger: "manual",
+				memory: false,
+				sizeBytes: 100,
+				createdAt: at,
+				takenAt: at,
+				createdBy: { kind: "user", id: "usr_tom", name: "Tom" },
+			});
+		}
+		const first = await tom.listSnapshots({ limit: 2 });
+		const second = async () =>
+			(await tom.listSnapshots({ limit: 5, cursor: first.nextCursor })).items.map((snapshot) => snapshot.id);
+		expect(first.items.map((snapshot) => snapshot.id)).toEqual(["snap_0", "snap_1"]);
+		expect(await second()).toEqual(["snap_2", "snap_3", "snap_4"]);
+		await store.snapshots.delete("snap_1");
+		expect(await second()).toEqual(["snap_2", "snap_3", "snap_4"]);
+		expect((await failure(tom.listSandboxes({ cursor: btoa(`s:${other.id}`) }))).code).toBe("invalid");
+		expect((await failure(tom.listSandboxes({ cursor: btoa("s:sbx_none") }))).code).toBe("invalid");
 	});
 
 	it("never repeats or skips unchanged records when sandboxes are created, deleted, or made private between pages", async () => {

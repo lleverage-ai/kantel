@@ -73,8 +73,7 @@ export interface Collection<T extends { readonly id: string }> {
 	 *
 	 * `where` (and `anyOf`) name the indexed fields the store seeks by; `filter` names extra equality filters applied in
 	 * SQL after the seek so they never displace the index or hide `since`. With `since`, the store stops scanning once
-	 * records ordered by `seq` descending fall below `since.at` on `since.field`. `seqs` matches `items` index-for-index
-	 * so a caller stopping mid-batch can resume from that exact record.
+	 * records ordered by `seq` descending fall below `since.at` on `since.field`.
 	 */
 	listNewest(
 		where: Partial<T> | undefined,
@@ -87,7 +86,7 @@ export interface Collection<T extends { readonly id: string }> {
 			readonly labels?: Labels;
 			readonly since?: { readonly field: keyof T & string; readonly at: number };
 		},
-	): Promise<{ readonly items: T[]; readonly seqs: readonly number[]; readonly nextBeforeSeq?: number }>;
+	): Promise<{ readonly items: T[]; readonly nextBeforeSeq?: number }>;
 }
 
 export type Labels = { readonly [key: string]: string };
@@ -1579,35 +1578,32 @@ export interface CommandsPage {
 	readonly next?: NewestCursor;
 }
 
-/** One newest-first batch keyed by `NewestCursor`, with each item's cursor and where the next batch starts. */
+/** The kinds whose lists the API pages by a cursor, and whose each list is. */
+export type PagedKind = "sandboxes" | "events" | "snapshots" | "deliveries" | "commands" | "egress";
+export type PagedBy = { readonly accountId: string } | { readonly sandboxId: string } | { readonly webhookId: string };
+
+/** One newest-first batch keyed by `NewestCursor`, and where the next batch starts. */
 export interface NewestPage<T> {
 	readonly items: T[];
-	/** Each returned item's cursor, matching `items` index-for-index. */
-	readonly cursors: readonly NewestCursor[];
 	readonly next?: NewestCursor;
 }
 
 /**
- * Fast-path egress log writes on SQL stores: batch-inserts and trims in SQL without loading the sandbox's whole log
- * into memory on every host report, deletes one sandbox's log in one statement, and prunes expired egress of deleted
+ * Fast-path egress log writes on SQL stores: batch-inserts and trims in SQL without loading a sandbox's whole log into
+ * memory, deletes one sandbox's log in one statement, and prunes expired egress of deleted
  * sandboxes in bounded cursor batches.
  */
 export interface EgressWrites {
-	append(sandboxId: string, entries: readonly StoredEgressEntry[], maxEntries: number): Promise<void>;
+	/** Adds these entries, all of one account, to their sandboxes' logs. */
+	append(entries: readonly StoredEgressEntry[]): Promise<void>;
+	/** Leaves the sandbox's log its newest `maxEntries`. It reads that many places however few go, so not at every append. */
+	trim(sandboxId: string, maxEntries: number): Promise<void>;
 	deleteForSandbox(sandboxId: string): Promise<void>;
 	pruneDeleted(
 		afterSeq: number,
 		before: number,
 		limit: number,
 	): Promise<{ readonly removed: number; readonly nextAfterSeq: number; readonly done: boolean }>;
-}
-
-/** Where a reader of the egress log's new entries has read to (`EgressReads.arrived`): the last entry it saw, any account's. */
-export interface EgressArrivals {
-	/** Its place in the store; 0 where there was none. */
-	readonly seq: number;
-	/** Its ID, as SQLite gives a place out again once the entries from it on are gone. */
-	readonly id: string;
 }
 
 /** Reads of the egress log, by the indexes it has: `egress-log.ts` makes one log of several sandboxes' with them. */
@@ -1619,18 +1615,18 @@ export interface EgressReads {
 	): Promise<readonly (readonly NewestCursor[])[]>;
 	/** The entries at these places in the store, by place. One trimmed since is missing. */
 	at(seqs: readonly number[]): Promise<ReadonlyMap<number, StoredEgressEntry>>;
-	/** Where a reader of what arrives from now on begins. */
-	arrivals(): Promise<EgressArrivals>;
+	/** The ID of the account's last entry to arrive, where a reader of what arrives from now on begins; `""` for none. */
+	arrivals(accountId: string): Promise<string>;
 	/**
-	 * The account's entries that arrived after `read`, in the order they did, and where the next read begins. None where
-	 * more than `limit` arrived, in any account, too many to look through, or where that place can't be told any more, its
-	 * entry gone: the log is to be read again.
+	 * The account's entries that arrived after its entry `last`, in the order they did, and the last of them, where the
+	 * next read begins. None where more than `limit` did, or `last` is gone, or isn't the account's: the log is to be read
+	 * again.
 	 */
 	arrived(
 		accountId: string,
-		read: EgressArrivals,
+		last: string,
 		limit: number,
-	): Promise<{ readonly entries: readonly StoredEgressEntry[]; readonly next: EgressArrivals } | undefined>;
+	): Promise<{ readonly entries: readonly StoredEgressEntry[]; readonly last: string } | undefined>;
 }
 
 /**
@@ -1754,6 +1750,11 @@ export interface ComputeStore {
 	/** Batched egress writes, per-sandbox trims and dead-sandbox pruning. */
 	readonly egressWrites: EgressWrites;
 	readonly egressReads: EgressReads;
+	/**
+	 * The place among its kind's (`seq`) of the record a list's cursor names, if it is there and is `of`'s. A place in the
+	 * whole store: never to be answered, or read from what a caller sent.
+	 */
+	seqOf(kind: PagedKind, id: string, of: PagedBy): Promise<number | undefined>;
 	/** Removes what would otherwise be kept for ever (`expiry.ts`). */
 	readonly expiry: ExpiryWrites;
 	/** Mounts' bundles, bucket sources and signed file URLs (experimental). */
@@ -2293,7 +2294,7 @@ function memoryTable<T extends { readonly id: string }>(unique?: (record: T) => 
 		async listNewest(where, options) {
 			const limit = Math.max(1, options.limit);
 			const items: T[] = [];
-			const seqs: number[] = [];
+			let lastSeq: number | undefined;
 			const ordered = entries();
 			let hitSince = false;
 			for (let index = ordered.length - 1; index >= 0; index--) {
@@ -2311,13 +2312,11 @@ function memoryTable<T extends { readonly id: string }>(unique?: (record: T) => 
 				}
 				if (!matches(record, options.filter) || !hasLabels(record, options.labels)) continue;
 				items.push(structuredClone(record));
-				seqs.push(seq);
+				lastSeq = seq;
 				if (items.length === limit) break;
 			}
-			const lastSeq = seqs.at(-1);
 			return {
 				items,
-				seqs,
 				...(!hitSince && items.length === limit && lastSeq !== undefined ? { nextBeforeSeq: lastSeq } : {}),
 			};
 		},
@@ -2588,15 +2587,15 @@ function memoryEgressWrites(
 	sandboxes: MemoryTable<StoredSandbox>,
 ): EgressWrites {
 	return {
-		async append(sandboxId, entries, maxEntries) {
-			if (entries.length === 0) return;
-			const keep = Math.max(0, maxEntries);
+		async append(entries) {
 			for (const entry of entries) egress.set(entry);
+		},
+		async trim(sandboxId, maxEntries) {
 			const ordered = egress
 				.entries()
 				.filter(({ record }) => record.sandboxId === sandboxId)
 				.sort((a, b) => b.record.at - a.record.at || b.seq - a.seq);
-			for (const stale of ordered.slice(keep)) egress.remove(stale.record.id);
+			for (const stale of ordered.slice(Math.max(0, maxEntries))) egress.remove(stale.record.id);
 		},
 		async deleteForSandbox(sandboxId) {
 			for (const { record } of egress.entries()) {
@@ -2630,6 +2629,7 @@ function memoryEgressWrites(
 
 /** `EgressReads` over a memory table. */
 function memoryEgressReads(egress: MemoryTable<StoredEgressEntry>): EgressReads {
+	const ofAccount = (accountId: string) => recordsOf(egress).filter((entry) => entry.accountId === accountId);
 	return {
 		places: async (logs, take) =>
 			logs.map(({ sandboxId, after }) =>
@@ -2647,18 +2647,13 @@ function memoryEgressReads(egress: MemoryTable<StoredEgressEntry>): EgressReads 
 				egress.entries().flatMap(({ record, seq }) => (wanted.has(seq) ? [[seq, structuredClone(record)]] : [])),
 			);
 		},
-		async arrivals() {
-			const last = egress.entries().at(-1);
-			return { seq: last?.seq ?? 0, id: last?.record.id ?? "" };
-		},
-		async arrived(accountId, read, limit) {
-			const rows = egress.entries().filter(({ seq }) => seq > read.seq);
-			if (rows.length > limit) return undefined;
-			const last = rows.at(-1);
-			return {
-				entries: rows.flatMap(({ record }) => (record.accountId === accountId ? [structuredClone(record)] : [])),
-				next: last === undefined ? read : { seq: last.seq, id: last.record.id },
-			};
+		arrivals: async (accountId) => ofAccount(accountId).at(-1)?.id ?? "",
+		async arrived(accountId, last, limit) {
+			const all = ofAccount(accountId);
+			const from = last === "" ? 0 : all.findIndex(({ id }) => id === last) + 1;
+			const entries = structuredClone(all.slice(from));
+			if ((last !== "" && from === 0) || entries.length > limit) return undefined;
+			return { entries, last: entries.at(-1)?.id ?? last };
 		},
 	};
 }
@@ -2820,6 +2815,12 @@ export function createMemoryStore(): ComputeStore {
 		egress: egress.collection,
 		egressWrites: memoryEgressWrites(egress, sandboxes),
 		egressReads: memoryEgressReads(egress),
+		async seqOf(kind, id, of) {
+			const found = { sandboxes, events, snapshots, deliveries, commands, egress }[kind]
+				.entries()
+				.find(({ record }) => record.id === id);
+			return found !== undefined && matches(found.record, of) ? found.seq : undefined;
+		},
 		expiry: memoryExpiryWrites({ idempotency, deliveries }, commands, sandboxes),
 		bundles: memoryCollection(),
 		bucketSources: memoryCollection(),
@@ -2983,7 +2984,6 @@ export function createMemoryStore(): ComputeStore {
 			const last = sorted.at(-1);
 			return {
 				items: sorted.map(({ record }) => structuredClone(record)),
-				cursors: sorted.map(({ seq, record }): NewestCursor => ({ at: record.createdAt, seq })),
 				...(sorted.length === take && last !== undefined
 					? { next: { at: last.record.createdAt, seq: last.seq } satisfies NewestCursor }
 					: {}),
@@ -3004,7 +3004,6 @@ export function createMemoryStore(): ComputeStore {
 			const last = sorted.at(-1);
 			return {
 				items: sorted.map(({ record }) => structuredClone(record)),
-				cursors: sorted.map(({ seq, record }): NewestCursor => ({ at: record.createdAt, seq })),
 				...(sorted.length === take && last !== undefined
 					? { next: { at: last.record.createdAt, seq: last.seq } satisfies NewestCursor }
 					: {}),

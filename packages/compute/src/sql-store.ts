@@ -338,9 +338,9 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 		// Commands: covering IDs for newest-first paging, running/killed per sandbox.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_commands_by_sandbox_started ON compute_api_records (${k(`${str("sandboxId")}, ${num("startedAt")} DESC, seq ASC, id`)}) WHERE kind = 'commands'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_commands_by_sandbox_state ON compute_api_records (${k(`${str("sandboxId")}, ${str("state")}, seq`)}) WHERE kind = 'commands'`,
-		// Egress: per-sandbox trim & list, account teardown.
+		// Egress: per-sandbox trim & list, what arrived in an account, account teardown.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_egress_by_sandbox_at ON compute_api_records (${k(`${str("sandboxId")}, ${num("at")} DESC, seq DESC`)}) WHERE kind = 'egress'`,
-		`CREATE INDEX IF NOT EXISTS compute_api_records_egress_by_account ON compute_api_records (${k(str("accountId"))}) WHERE kind = 'egress'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_egress_by_account ON compute_api_records (${k(`${str("accountId")}, seq`)}) WHERE kind = 'egress'`,
 		// Samples kept beside sandboxes: account teardown.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_sandbox_samples_by_account ON compute_api_records (${k(str("accountId"))}) WHERE kind = 'sandboxSamples'`,
 		// Usage claims, idempotency expiry & GitHub runners.
@@ -634,7 +634,7 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 			const anyOfFields: { readonly column: string; readonly values: readonly string[] }[] = [];
 			for (const [name, values] of Object.entries(options.anyOf ?? {}) as [string, readonly unknown[] | undefined][]) {
 				if (values === undefined) continue;
-				if (values.length === 0) return { items: [], seqs: [] };
+				if (values.length === 0) return { items: [] };
 				const column = field(name);
 				if (!values.every((value): value is string => typeof value === "string")) continue;
 				if (postgres && values.some(hasUncastableJsonChar)) continue;
@@ -711,16 +711,12 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 					if (sqlNumber(row.is_edge) === 1) edgeRow = row;
 					else matchedRows.push(row);
 				}
-				if (edgeRow === undefined) return { items: [], seqs: [] };
+				if (edgeRow === undefined) return { items: [] };
 				const items: T[] = [];
-				const seqs: number[] = [];
 				for (const row of matchedRows) {
 					const record = parse<T>(row);
 					const asked = matches(record, where, options.anyOf) && matches(record, options.filter);
-					if (asked && hasLabels(record, options.labels)) {
-						items.push(record);
-						seqs.push(sqlNumber(row.seq));
-					}
+					if (asked && hasLabels(record, options.labels)) items.push(record);
 				}
 				let nextBeforeSeq: number | undefined;
 				if (matchedRows.length === limit) {
@@ -735,7 +731,6 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 				}
 				return {
 					items,
-					seqs,
 					...(nextBeforeSeq !== undefined ? { nextBeforeSeq } : {}),
 				};
 			}
@@ -781,7 +776,6 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 			}
 
 			const items: T[] = [];
-			const seqs: number[] = [];
 			let hitSince = false;
 			for (const row of rows) {
 				const record = parse<T>(row);
@@ -795,12 +789,10 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 				if (!matches(record, where, options.anyOf) || !matches(record, options.filter)) continue;
 				if (!hasLabels(record, options.labels)) continue;
 				items.push(record);
-				seqs.push(sqlNumber(row.seq));
 			}
 			const last = rows.at(-1);
 			return {
 				items,
-				seqs,
 				...(!hitSince && rows.length === limit && last !== undefined ? { nextBeforeSeq: sqlNumber(last.seq) } : {}),
 			};
 		},
@@ -1465,10 +1457,11 @@ function sqlDiskHolderWrites(driver: SqlDriver): DiskHolderWrites {
 function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 	const postgres = driver.dialect === "postgres";
 	const upsert = upsertSql(driver.dialect);
-	// One batch at a time on Postgres, whichever gateway's, held until it is committed: so entries get their places in the
-	// order they can be read, and a reader of what arrives (`EgressReads.arrived`) passes none that turns up behind it. In
-	// one statement, as each would wait for the last. (A gateway from before this takes no turn, until it is upgraded.)
-	const takingTurns = "SELECT pg_advisory_xact_lock(7316102026)";
+	// One batch of an account's at a time on Postgres, whichever gateway's, held until it is committed: so its entries get
+	// their places in the order they can be read, and a reader of what arrives (`EgressReads.arrived`) passes none that
+	// turns up behind it. In one statement, as each would wait for the last. (A gateway from before this takes no turn,
+	// until it is upgraded.)
+	const takingTurns = "SELECT pg_advisory_xact_lock(731610202, hashtext(?))";
 	const insertAllSql = `INSERT INTO compute_api_records (kind, id, seq, version, data)
 		SELECT 'egress', entry.id, nextval('compute_api_records_seq'), 1, entry.data FROM (
 			SELECT made ->> 0 AS id, made ->> 1 AS data
@@ -1512,16 +1505,23 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 			ORDER BY e.seq ASC
 			LIMIT ?`;
 	return {
-		async append(sandboxId, entries, maxEntries) {
-			if (entries.length === 0) return;
-			const keep = Math.max(0, maxEntries);
-			const inserts = postgres
-				? [
-						{ sql: takingTurns, params: [] },
-						{ sql: insertAllSql, params: [JSON.stringify(entries.map((entry) => [entry.id, JSON.stringify(entry)]))] },
-					]
-				: entries.map((entry) => ({ sql: upsert, params: ["egress", entry.id, "egress", JSON.stringify(entry)] }));
-			await driver.batch([...inserts, { sql: trimSql, params: [sandboxId, keep] }]);
+		async append(entries) {
+			const [first] = entries;
+			if (first === undefined) return;
+			await driver.batch(
+				postgres
+					? [
+							{ sql: takingTurns, params: [first.accountId] },
+							{
+								sql: insertAllSql,
+								params: [JSON.stringify(entries.map((entry) => [entry.id, JSON.stringify(entry)]))],
+							},
+						]
+					: entries.map((entry) => ({ sql: upsert, params: ["egress", entry.id, "egress", JSON.stringify(entry)] })),
+			);
+		},
+		async trim(sandboxId, maxEntries) {
+			await driver.query(trimSql, [sandboxId, Math.max(0, maxEntries)]);
 		},
 		async deleteForSandbox(sandboxId) {
 			await driver.query(deleteForSandboxSql, [sandboxId]);
@@ -1554,7 +1554,7 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 
 /**
  * `EgressReads`. A log's places come from `egress_by_sandbox_at` alone, however many logs in one statement, each seeking
- * to its own; what arrived, from the kind's own order.
+ * to its own; what arrived in an account, from `egress_by_account` alone, which has them in the order they did.
  */
 function sqlEgressReads(driver: SqlDriver): EgressReads {
 	const postgres = driver.dialect === "postgres";
@@ -1581,10 +1581,11 @@ function sqlEgressReads(driver: SqlDriver): EgressReads {
 				SELECT seq, data FROM compute_api_records WHERE kind = 'egress' AND seq = asked.seq::bigint LIMIT 1
 			) AS entry`
 		: "SELECT seq, data FROM compute_api_records WHERE kind = 'egress' AND seq IN (SELECT value FROM json_each(?))";
-	// Every account's come in one order, so the others' are passed over here, and only counted.
-	const arrivedSql = `SELECT seq, id, CASE WHEN ${accountId} = ? THEN data END AS data FROM compute_api_records
-		WHERE kind = 'egress' AND seq > ? ORDER BY seq LIMIT ?`;
-	const stillThereSql = "SELECT 1 AS there FROM compute_api_records WHERE kind = 'egress' AND seq = ? AND id = ?";
+	const newestSql = `SELECT id FROM compute_api_records WHERE kind = 'egress' AND ${accountId} = ? ORDER BY seq DESC LIMIT 1`;
+	const arrivedSql = (from: string) => `SELECT id, data FROM compute_api_records
+		WHERE kind = 'egress' AND ${accountId} = ? AND seq >= ${from} ORDER BY seq LIMIT ?`;
+	const fromStartSql = arrivedSql("0");
+	const fromLastSql = arrivedSql("(SELECT seq FROM compute_api_records WHERE kind = 'egress' AND id = ?)");
 	return {
 		async places(logs, take) {
 			if (logs.length === 0) return [];
@@ -1605,26 +1606,21 @@ function sqlEgressReads(driver: SqlDriver): EgressReads {
 			const rows = seqs.length === 0 ? [] : await driver.query(atSql, [JSON.stringify(seqs)]);
 			return new Map(rows.map((row) => [sqlNumber(row.seq), parse<StoredEgressEntry>(row)]));
 		},
-		async arrivals() {
-			const [row] = await driver.query(
-				"SELECT seq, id FROM compute_api_records WHERE kind = 'egress' ORDER BY seq DESC LIMIT 1",
-			);
-			return row === undefined ? { seq: 0, id: "" } : { seq: sqlNumber(row.seq), id: String(row.id) };
+		async arrivals(accountId) {
+			const [row] = await driver.query(newestSql, [accountId]);
+			return row === undefined ? "" : String(row.id);
 		},
-		async arrived(accountId, read, limit) {
-			// Entries get their places in the order they are committed (`sqlEgressWrites`), so none turns up behind one read.
-			const rows = await driver.query(arrivedSql, [accountId, read.seq, limit + 1]);
+		async arrived(accountId, last, limit) {
+			// An account's entries get their places in the order they are committed (`sqlEgressWrites`), so none turns up behind
+			// one read. The last read is read again with them, in one statement: while it is there, SQLite, whose next place is
+			// the last there is and one more, has given no place before it again.
+			const rows =
+				last === ""
+					? await driver.query(fromStartSql, [accountId, limit + 1])
+					: await driver.query(fromLastSql, [accountId, last, limit + 2]);
+			if (last !== "" && rows.shift()?.id !== last) return undefined;
 			if (rows.length > limit) return undefined;
-			// SQLite's next place is the last there is and one more: while the entry read to is there, none before it is given
-			// again. Looked for once the others are read, so it was there as they were.
-			if (!postgres && read.seq > 0 && (await driver.query(stillThereSql, [read.seq, read.id])).length === 0) {
-				return undefined;
-			}
-			const last = rows.at(-1);
-			return {
-				entries: rows.flatMap((row) => (row.data === null ? [] : [parse<StoredEgressEntry>(row)])),
-				next: last === undefined ? read : { seq: sqlNumber(last.seq), id: String(last.id) },
-			};
+			return { entries: rows.map((row) => parse<StoredEgressEntry>(row)), last: String(rows.at(-1)?.id ?? last) };
 		},
 	};
 }
@@ -2267,6 +2263,15 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		egress,
 		egressWrites: sqlEgressWrites(driver),
 		egressReads: sqlEgressReads(driver),
+		async seqOf(kind, id, of) {
+			const [[field, owner]] = Object.entries(of) as [[string, string]];
+			const owned = postgres ? `(compute_api_jsonb(data) ->> '${field}')` : `json_extract(data, '$.${field}')`;
+			const [row] = await driver.query(
+				`SELECT seq FROM compute_api_records WHERE kind = ? AND id = ? AND ${owned} = ?`,
+				[kind, id, owner],
+			);
+			return row === undefined ? undefined : sqlNumber(row.seq);
+		},
 		expiry: sqlExpiryWrites(driver),
 		bundles: sqlCollection(driver, "bundles"),
 		bucketSources: sqlCollection(driver, "bucketSources"),
@@ -2513,7 +2518,6 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				LIMIT ?`;
 			const rows = await driver.query(sql, params);
 			const items: StoredSnapshot[] = [];
-			const cursors: NewestCursor[] = [];
 			for (const row of rows) {
 				const snapshot = parse<StoredSnapshot>(row);
 				if (
@@ -2523,13 +2527,11 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 					snapshot.state !== "deleting"
 				) {
 					items.push(snapshot);
-					cursors.push({ at: sqlNumber(row.created_at), seq: sqlNumber(row.seq) });
 				}
 			}
 			const last = rows.at(-1);
 			return {
 				items,
-				cursors,
 				...(rows.length === take && last !== undefined
 					? { next: { at: sqlNumber(last.created_at), seq: sqlNumber(last.seq) } satisfies NewestCursor }
 					: {}),
@@ -2551,16 +2553,10 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				LIMIT ?`,
 				params,
 			);
-			const items: StoredDelivery[] = [];
-			const cursors: NewestCursor[] = [];
-			for (const row of rows) {
-				items.push(parse<StoredDelivery>(row));
-				cursors.push({ at: sqlNumber(row.created_at), seq: sqlNumber(row.seq) });
-			}
+			const items = rows.map((row) => parse<StoredDelivery>(row));
 			const last = rows.at(-1);
 			return {
 				items,
-				cursors,
 				...(rows.length === take && last !== undefined
 					? { next: { at: sqlNumber(last.created_at), seq: sqlNumber(last.seq) } satisfies NewestCursor }
 					: {}),
