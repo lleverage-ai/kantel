@@ -8,10 +8,10 @@ import { DISK_COPY_TIMEOUT_MS, type OnHost, TEMPLATE_BUILD_TIMEOUT_MS } from "./
 import type { LinkedCompute, PoolPlacement } from "./compute-link.ts";
 import { storedFacts } from "./facts.ts";
 import type { ReliableHub } from "./host-calls.ts";
-import { unanswered, unansweredErrors } from "./host-errors.ts";
+import { takenErrors, unanswered, unansweredErrors } from "./host-errors.ts";
 import type { HostRoom } from "./host-room.ts";
 import { shortId } from "./ids.ts";
-import type { LeftCopies } from "./left-copies.ts";
+import { type LeftCopies, orphanOf } from "./left-copies.ts";
 import { mountHandoff, mountsParam } from "./mount-handoff.ts";
 import { asReported, type PlacementRecords } from "./placement-records.ts";
 import {
@@ -256,7 +256,8 @@ export function createPlacing(options: PlacingOptions): Placing {
 		) {
 			return;
 		}
-		await onHost(admitted.hostId, HostMethods.delete, { sandboxId: admitted.sandboxId }).then(
+		// Now or never: sent later, it could find what was placed on this host since.
+		await onHost(admitted.hostId, HostMethods.delete, { sandboxId: admitted.sandboxId }, { once: true }).then(
 			() => log(`[hosts] sandbox ${admitted.sandboxId}'s late copy deleted on host ${admitted.hostId}`),
 			(error: unknown) => {
 				const why = error instanceof Error ? error.message : String(error);
@@ -277,15 +278,8 @@ export function createPlacing(options: PlacingOptions): Placing {
 	const fenceOrphan = async (admitted: PlacementRecord): Promise<boolean> => {
 		const hostId = admitted.hostId;
 		const at = clock.now();
-		const { cleanup: _owed, fenced: _fenced, move: _move, upgrade: _upgrade, attempt: _attempt, ...copy } = admitted;
-		const orphan: PlacementRecord = {
-			...copy,
-			state: "lost",
-			fenced: at,
-			orphan: true,
-			createdAt: at,
-			updatedAt: at,
-		};
+		const { cleanup: _owed, ...copy } = admitted;
+		const orphan = orphanOf(copy, at);
 		const over = await store.updatePlacement(admitted.sandboxId, (latest) =>
 			isLeftover(latest) && latest.hostId !== hostId ? { ...orphan, cleanup: latest.cleanup } : undefined,
 		);
@@ -307,6 +301,12 @@ export function createPlacing(options: PlacingOptions): Placing {
 		return error;
 	};
 
+	const taken = (message: string) => {
+		const error = new KantelError("conflict", message);
+		takenErrors.add(error);
+		return error;
+	};
+
 	/**
 	 * Admits a new placement (a create, a snapshot's restore, a never-placed start, a fork) on its host: the one rule
 	 * every one is put under (`admits`), in one write (`placeOnTakingHost`). Answers the pool its host was in as it took
@@ -322,9 +322,8 @@ export function createPlacing(options: PlacingOptions): Placing {
 		const admitted = await store.placeOnTakingHost(placement, poolId, maxVcpus);
 		if (admitted === "vcpus") throw vcpusTaken(hostName);
 		// A late copy of a deleted sandbox with this ID, still to be deleted on its host (`fenceOrphan`).
-		if (admitted === "orphan") {
-			throw new KantelError("conflict", "A sandbox with that ID is still being deleted on its host; try again later");
-		}
+		if (admitted === "orphan")
+			throw taken("A sandbox with that ID is still being deleted on its host; try again later");
 		if (admitted === undefined) {
 			throw placementError(
 				"unavailable",
@@ -347,7 +346,11 @@ export function createPlacing(options: PlacingOptions): Placing {
 		error: unknown,
 	): Promise<unknown> => {
 		if (!unanswered(error)) {
-			await store.removePlacement(placement.sandboxId);
+			// Its own only: refused late, it may have been given up on, and the sandbox placed again.
+			await store.removePlacementIf(
+				placement.sandboxId,
+				(latest) => latest.hostId === placement.hostId && latest.createdAt === placement.createdAt,
+			);
 			return error;
 		}
 		const name = host?.name ?? placement.hostId;
@@ -383,16 +386,15 @@ export function createPlacing(options: PlacingOptions): Placing {
 	const refuseTaken = (existing: PlacementRecord | undefined) => {
 		// A late copy of a deleted sandbox (`orphan`) is still to be deleted on its host: never placed over.
 		if (existing?.orphan === true) {
-			throw new KantelError("conflict", "A sandbox with that ID is still being deleted on its host; try again later");
+			throw taken("A sandbox with that ID is still being deleted on its host; try again later");
 		}
 		if (existing === undefined || existing.state === "lost") return;
 		if (existing.state === "starting") {
-			throw new KantelError(
-				"conflict",
+			throw taken(
 				"A sandbox with that ID is being made, or its host hasn't said yet whether it made it; try again once it has",
 			);
 		}
-		throw new KantelError("conflict", "A sandbox with that ID exists");
+		throw taken("A sandbox with that ID exists");
 	};
 
 	/**

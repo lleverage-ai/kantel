@@ -212,9 +212,16 @@ export interface PlacementRecord {
 	/**
 	 * A copy its host made after the sandbox's placement went (a create's or fork's late answer, `fenceOrphan`), fenced
 	 * only so it is deleted there as a lost host's copy is: never a loss of the sandbox, so it is never reported to the
-	 * compute plane (`ComputeHooks.sandboxLost`) nor offered to its loss passes. It names no attempt.
+	 * compute plane (`ComputeHooks.sandboxLost`) nor offered to its loss passes. So too for the copy of an attempt at
+	 * making the sandbox that was given up on (`LeftCopies.letGo`). It names no attempt, and nothing is placed over it.
 	 */
 	readonly orphan?: true;
+	/**
+	 * The gateway's run that is deleting a fenced copy on its host (`LeftCopies.runFences`), and when that is over
+	 * whatever became of the run. A delete names a sandbox by its ID alone, so one is at its host at a time and the
+	 * placement stays until it has ended: none is left to land on what is placed there next.
+	 */
+	readonly deleter?: { readonly by: string; readonly until: number };
 }
 
 /** What placement needs from each host's placements: its booked microVM vCPUs and isolate owners. */

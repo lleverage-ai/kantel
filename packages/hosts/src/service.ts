@@ -155,8 +155,8 @@ export interface HostsService
 			 * plane's record says it is on: then it is settled by that host. Written off when the host is revoked or gone; deleted
 			 * there when the host answers (one it no longer has is gone already); refused (`unavailable`) while the host can't be
 			 * reached, so a disk that may still be on it isn't forgotten. One fenced (`fence`) whose host is away is done: its
-			 * fence deletes it there when the host connects again. With `options.attempt`, only a placement admitted for that
-			 * attempt at making it (`PlacementRecord.attempt`), or nothing.
+			 * fence deletes it there when the host connects again. With `options.attempt`, only that attempt at making it ends
+			 * (`LeftCopies.letGo`), and its place is free once its host has deleted what it made.
 			 */
 			delete(sandboxId: string, options?: { readonly hostId?: string; readonly attempt?: number }): Promise<void>;
 			placement(sandboxId: string): Promise<PlacementRecord | undefined>;
@@ -464,6 +464,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		compute,
 		clustered: cluster !== undefined,
 		clock,
+		callTimeoutMs: options.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS,
 		log,
 		report,
 	});
@@ -693,15 +694,9 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				return result;
 			},
 			async delete(sandboxId, deleteOptions) {
+				// One attempt's only, while its sandbox may be made again: never by a call that names the sandbox alone.
+				if (deleteOptions?.attempt !== undefined) return copies.letGo(sandboxId, deleteOptions.attempt);
 				const placed = await store.getPlacement(sandboxId);
-				// Another attempt's, or none: that attempt left nothing. One `lost` its host has none of, and a new attempt may
-				// be about to take its place.
-				if (
-					deleteOptions?.attempt !== undefined &&
-					(placed === undefined || (placed.attempt ?? 0) !== deleteOptions.attempt || placed.state === "lost")
-				) {
-					return;
-				}
 				if (placed === undefined) {
 					const hostId = deleteOptions?.hostId;
 					if (hostId === undefined) throw new KantelError("not_found", "No such sandbox");

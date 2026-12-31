@@ -144,6 +144,8 @@ export interface HostCallOptions extends CallOptions {
 	 * host's hello called lost). False: it is no longer wanted, and is asked again only for what became of it.
 	 */
 	readonly onAskAgain?: () => Promise<boolean>;
+	/** Sent now or never, and never asked again: a call that must not reach its host once its caller has let go of it. */
+	readonly once?: true;
 }
 
 /** What says whether a host is expected back. */
@@ -330,9 +332,9 @@ export function createReliableHub(
 		hostId: string,
 		method: string,
 		params: unknown,
-		{ onAskAgain, ...callOptions }: HostCallOptions = {},
+		{ onAskAgain, once, ...callOptions }: HostCallOptions = {},
 	): Promise<T> => {
-		if (waitMs <= 0) return hub.call<T>(hostId, method, params, callOptions);
+		if (waitMs <= 0 || once === true) return hub.call<T>(hostId, method, params, callOptions);
 		const replay = replayOf(method);
 		const operationId = replay === "operation" ? `op_${crypto.randomUUID()}` : undefined;
 		const named = (params ?? {}) as Params;

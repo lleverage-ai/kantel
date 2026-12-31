@@ -47,9 +47,10 @@ function holding(method: string) {
 async function setup(features: readonly string[] | undefined = [HOST_FEATURES.making]) {
 	let skew = 0;
 	const now = () => Date.now() + skew;
+	const store = createMemoryHostStore();
 	const service = createHostsService({
 		reconnectWaitMs: 0,
-		store: createMemoryHostStore(),
+		store,
 		publicUrl: "https://kantel.test",
 		log: () => undefined,
 		clock: { now },
@@ -119,7 +120,12 @@ async function setup(features: readonly string[] | undefined = [HOST_FEATURES.ma
 		await api.service.sweep();
 		await api.service.idle();
 	};
-	return { api, root, service, hosts, gateway, host, stopping, sweep, now };
+	/** Moves time on by `ms` from here, and says when that is. */
+	const later = (ms: number) => {
+		skew += ms;
+		return now();
+	};
+	return { api, root, service, store, hosts, gateway, host, stopping, sweep, now, later };
 }
 
 type Setup = Awaited<ReturnType<typeof setup>>;
@@ -345,6 +351,128 @@ describe("a create placed late, once a start has taken its place", () => {
 		expect((await root.getSandbox(id)).state).toBe("running");
 		expect(host.sandboxes.get(id)?.state).toBe("running");
 		expect((await made.service.sandboxes.placement(id))?.attempt).toBeGreaterThan(0);
+	});
+});
+
+describe("the clean-ups of an attempt given up on", () => {
+	/** An attempt's machine on its host, and the calls that delete it there, each held until it is let go. */
+	async function leftOver() {
+		const made = await setup();
+		const { service, host } = made;
+		const id = "sbx-again";
+		await service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt: 0 });
+		const deletes = holding("sandbox.delete");
+		host.hold = deletes.hold;
+		const asked = () => host.calls.filter((call) => call.method === "sandbox.delete").length;
+		const again = () => service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt: 2 });
+		/** What a later attempt made there is as it was, once every clean-up is over. */
+		const stands = async () => {
+			await vi.waitFor(async () => expect(await service.sandboxes.placement(id)).toMatchObject({ attempt: 2 }));
+			expect(host.sandboxes.get(id)?.state).toBe("running");
+			expect(await service.sandboxes.placement(id)).toMatchObject({ state: "running", attempt: 2 });
+		};
+		return { ...made, id, deletes, asked, again, stands };
+	}
+
+	it("ask its host once between them, and never after a later attempt is placed there", async () => {
+		const { service, host, id, deletes, asked, again, stands } = await leftOver();
+		const first = service.sandboxes.delete(id, { attempt: 0 });
+		await deletes.held();
+		const second = service.sandboxes.delete(id, { attempt: 0 });
+		// As the host's heartbeats, and another gateway's fence, would have it looked at again.
+		const third = service.sandboxes.fence(host.hostId, [], undefined);
+		await Promise.all([second, third]);
+		expect(asked()).toBe(1);
+		await expect(again()).rejects.toThrow(/still being deleted/);
+		deletes.letGo();
+		await first;
+		await again();
+		await service.sandboxes.delete(id, { attempt: 0 });
+		expect(asked()).toBe(1);
+		await stands();
+	});
+
+	it("leave what a later attempt made where one read the placement before the other had ended", async () => {
+		const { service, store, id, deletes, asked, again, stands } = await leftOver();
+		const reads = holding("read");
+		const read = store.fencedOn.bind(store);
+		vi.spyOn(store, "fencedOn").mockImplementationOnce(async (hostId) => {
+			const fenced = await read(hostId);
+			await reads.hold("read");
+			return fenced;
+		});
+		const stalled = service.sandboxes.delete(id, { attempt: 0 });
+		await reads.held();
+		const other = service.sandboxes.fence((await service.sandboxes.placement(id))?.hostId ?? "", [], undefined);
+		await deletes.held();
+		deletes.letGo();
+		await other;
+		await again();
+		reads.letGo();
+		await stalled;
+		expect(asked()).toBe(1);
+		await stands();
+	});
+
+	it("are carried out by another gateway once the one at it has been gone for as long as its call could last", async () => {
+		const { service, store, host, id, deletes, asked, again, stands, later } = await leftOver();
+		// Its gateway went with the delete unsent.
+		host.hold = undefined;
+		await store.updatePlacement(id, (latest) => ({
+			...latest,
+			state: "lost",
+			fenced: 1,
+			orphan: true,
+			attempt: undefined,
+			deleter: { by: "del_gone", until: later(0) + 130_000 },
+		}));
+		await service.sandboxes.fence(host.hostId, [], undefined);
+		expect(asked()).toBe(0);
+		await expect(again()).rejects.toThrow(/still being deleted/);
+		later(131_000);
+		host.hold = deletes.hold;
+		const ending = service.sandboxes.fence(host.hostId, [], undefined);
+		await deletes.held();
+		deletes.letGo();
+		await ending;
+		await again();
+		await stands();
+	});
+
+	it("leave a later attempt placed where the host refuses the first one's create after", async () => {
+		const { service, host, later } = await setup();
+		const id = "sbx-refused";
+		const creates = holding("sandbox.create");
+		host.hold = creates.hold;
+		const first = service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt: 0 });
+		await creates.held();
+		await service.sandboxes.delete(id, { attempt: 0 });
+		later(1_000);
+		host.hold = undefined;
+		await service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt: 2 });
+		creates.letGo();
+		await expect(first).rejects.toThrow();
+		expect(host.sandboxes.get(id)?.state).toBe("running");
+		expect(await service.sandboxes.placement(id)).toMatchObject({ state: "running", attempt: 2 });
+	});
+
+	it("are waited for by the start that takes the attempt's place", async () => {
+		const { hosts, host, id, deletes, service, stands } = await leftOver();
+		const ending = service.sandboxes.delete(id, { attempt: 0 });
+		await deletes.held();
+		const starting = hosts.create({
+			sandboxId: id,
+			attempt: 2,
+			accountId: "acc_1",
+			type: "microvm",
+			subdomain: id,
+			env: {},
+			eligibleHosts: [host.hostId],
+		});
+		deletes.letGo();
+		await ending;
+		await starting;
+		await stands();
 	});
 });
 
