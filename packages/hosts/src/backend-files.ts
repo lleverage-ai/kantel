@@ -362,6 +362,7 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 			let failed = false;
 			let firstError: unknown;
 			const inFlight = new Set<Promise<void>>();
+			const reader = body.getReader();
 			const dispatch = async () => {
 				// Wait for a free slot before encoding or reading further so host backpressure bounds gateway memory.
 				while (inFlight.size >= FILE_PART_IN_FLIGHT) {
@@ -401,6 +402,8 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 						if (!failed) {
 							failed = true;
 							firstError = error;
+							// Wake any pending `reader.read()` immediately so a stalled client stream doesn't hold the failure.
+							reader.cancel().catch(() => undefined);
 						}
 					})
 					.finally(() => {
@@ -408,11 +411,11 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 					});
 				inFlight.add(pending);
 			};
-			const reader = body.getReader();
 			try {
 				for (;;) {
 					if (failed) throw firstError;
 					const { value, done } = await reader.read();
+					if (failed) throw firstError;
 					if (done) break;
 					let at = 0;
 					while (at < value.byteLength) {
@@ -423,6 +426,7 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 						if (filled === buffer.byteLength) await dispatch();
 					}
 				}
+				if (failed) throw firstError;
 				// An empty part still makes the upload (an empty file).
 				if (filled > 0 || sent === 0) await dispatch();
 				await Promise.all(inFlight);
@@ -430,7 +434,7 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 			} catch (error) {
 				reader.cancel().catch(() => undefined);
 				await Promise.allSettled(inFlight);
-				throw error;
+				throw failed ? firstError : error;
 			}
 			return { size: written };
 		},

@@ -984,6 +984,30 @@ describe("the backend's file streams", () => {
 		expect(missingHostId).toBe(0);
 		expect(maxInFlight).toBe(2);
 		expect(host.parts.filter((part) => part.upload === "upload-pipe")).toHaveLength(totalChunks);
+
+		// A host failure cancels a stalled body read immediately rather than waiting for further client input.
+		host.failPartAt = 0;
+		let cancelled = false;
+		let sentFirst = false;
+		const stalled = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				if (!sentFirst) {
+					sentFirst = true;
+					controller.enqueue(chunk);
+					return;
+				}
+				// Stall indefinitely until cancelled.
+				return new Promise<void>(() => undefined);
+			},
+			cancel() {
+				cancelled = true;
+			},
+		});
+		const err = await failure(
+			backend.writeFilePart?.("sbx_one", "/home/user/stalled", "upload-fail", 0, stalled) ?? Promise.resolve(),
+		);
+		expect(err.code).toBe("exhausted");
+		expect(cancelled).toBe(true);
 	});
 
 	it("write a body through, and answer the size the host says it wrote", async () => {
