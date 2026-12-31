@@ -1,10 +1,11 @@
 // A sandbox's Snapshots and Files tabs: its own history, and the files in a snapshot or in it now.
 
 import { useState } from "react";
+import { agoText } from "../primitives/format.ts";
 import type { Sandbox, SandboxesSource, SnapshotsSource } from "./compute-model.ts";
 import type { SandboxNotice } from "./sandbox-actions.tsx";
 import { type FilesAt, filesRoot, SnapshotFiles } from "./snapshot-files.tsx";
-import { agoText, SandboxHistory } from "./snapshots-page.tsx";
+import { SandboxHistory } from "./snapshots-page.tsx";
 
 /** Its own history, and the files in one of its snapshots in place. */
 export function SnapshotsTab({

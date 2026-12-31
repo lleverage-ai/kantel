@@ -9,7 +9,7 @@ import { Button } from "../primitives/button.tsx";
 import { SegmentedControl, SelectField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
 import { PageHeader } from "../primitives/form-layout.tsx";
-import { compactAge } from "../primitives/format.ts";
+import { agoText, compactAge } from "../primitives/format.ts";
 import { FolderIcon, PlusIcon } from "../primitives/icons.tsx";
 import { useLoad, useReloadOn } from "../primitives/load.ts";
 import { EllipsisIcon, ServerIcon, TrashIcon } from "../primitives/lucide.tsx";
@@ -30,6 +30,7 @@ import {
 	type SnapshotReason,
 	type SnapshotsSource,
 } from "./compute-model.ts";
+import { ConfirmDelete } from "./dialog-change.tsx";
 import { ShowMore, useHistory } from "./history.tsx";
 import { cellSub, computePage, messageOf, rowHover, TableFrame, table, tableFrame, td, th } from "./parts.tsx";
 import { type FilesAt, filesRoot, SnapshotFiles } from "./snapshot-files.tsx";
@@ -131,12 +132,6 @@ const TABS: readonly { value: "saved" | "sandbox"; label: string }[] = [
 ];
 
 type NoticeSetter = (notice: { level: "info" | "error"; text: string } | undefined) => void;
-
-/** "2m ago", or "just now" under a minute. */
-export const agoText = (at: number, now: number): string => {
-	const age = compactAge(at, now);
-	return age === "now" ? "just now" : `${age} ago`;
-};
 
 const backLabel = (back: SnapshotsView): string =>
 	back.name === "saved"
@@ -476,7 +471,7 @@ function SavedList({
 					<SavedSnapshotHosts key={hostsShown.id} source={source} snapshot={hostsShown} />
 				)}
 			</Dialog>
-			<DeleteDialog
+			<ConfirmDelete
 				open={deleting !== undefined}
 				title="Delete saved snapshot?"
 				onClose={() => setDeleting(undefined)}
@@ -491,7 +486,7 @@ function SavedList({
 				<p>
 					<strong>{deleting?.name}</strong> goes for good. Sandboxes already started from it keep their own disks.
 				</p>
-			</DeleteDialog>
+			</ConfirmDelete>
 		</>
 	);
 }
@@ -665,7 +660,7 @@ export function SandboxHistory({
 				</table>
 			</TableFrame>
 			<ShowMore of={read} />
-			<DeleteDialog
+			<ConfirmDelete
 				open={deleting !== undefined}
 				title="Delete snapshot?"
 				onClose={() => setDeleting(undefined)}
@@ -683,64 +678,8 @@ export function SandboxHistory({
 				<p>
 					{sandbox.name}'s snapshot from {deleting === undefined ? "" : agoText(deleting.takenAt, now)} goes for good.
 				</p>
-			</DeleteDialog>
+			</ConfirmDelete>
 		</>
-	);
-}
-
-/** Asks before a delete; stays open with the reason when it fails. */
-function DeleteDialog({
-	open,
-	title,
-	children,
-	onClose,
-	onDelete,
-}: {
-	open: boolean;
-	title: string;
-	children: ReactNode;
-	onClose: () => void;
-	onDelete: () => Promise<void>;
-}) {
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
-	const close = () => {
-		setFailure(undefined);
-		onClose();
-	};
-	return (
-		<Dialog
-			open={open}
-			title={title}
-			onClose={close}
-			actions={
-				<>
-					<Button onClick={close}>Cancel</Button>
-					<Button
-						variant="danger"
-						busy={busy}
-						onClick={() => {
-							setBusy(true);
-							onDelete().then(
-								() => {
-									setBusy(false);
-									close();
-								},
-								(caught: unknown) => {
-									setBusy(false);
-									setFailure(messageOf(caught, "Kantel couldn't delete it. Try again."));
-								},
-							);
-						}}
-					>
-						Delete
-					</Button>
-				</>
-			}
-		>
-			{children}
-			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
-		</Dialog>
 	);
 }
 
