@@ -326,7 +326,7 @@ describe("a sandbox whose upstream's header values can't be opened", () => {
 	}
 	const unopened = { state: "error", reason: expect.stringContaining("set them again") };
 
-	it("ends in `error`, saying so, and never `starting` for good: a create, a fork's whole batch, a start", async () => {
+	it("ends in `error`, saying so, and never `starting` for good: a create, a fork's whole batch", async () => {
 		const { store, client, api, egress, stopped } = await rekeyed();
 		const made = await client.createSandbox({ wait: true });
 		expect(made).toMatchObject(unopened);
@@ -334,11 +334,13 @@ describe("a sandbox whose upstream's header values can't be opened", () => {
 		expect(forks).toMatchObject([unopened, unopened]);
 		// The source is as it was.
 		expect((await client.getSandbox(stopped.id)).state).toBe("stopped");
-		// One never made, and one a backend has.
+		// Started, one never made and one a backend has are refused, and left as they were.
 		for (const id of [made.id, stopped.id]) {
-			await client.startSandbox(id, { wait: true });
+			const was = await client.getSandbox(id);
+			await expect(client.startSandbox(id, { wait: true })).rejects.toThrow("set them again");
 			await api.service.idle();
-			expect(await client.getSandbox(id)).toMatchObject(unopened);
+			const { state, reason } = await client.getSandbox(id);
+			expect([state, reason]).toEqual([was.state, was.reason]);
 		}
 		// Nothing was sent on without the header the upstream decides by.
 		expect(egress).toEqual([]);
@@ -352,6 +354,28 @@ describe("a sandbox whose upstream's header values can't be opened", () => {
 			expect((await client.getSandbox(id)).state, id).toBe("running");
 		}
 		expect(egress.map((each) => each?.upstream?.headers)).toEqual(Array(4).fill(PROXY.upstream.headers));
+	});
+
+	it("is left running, its ports with it, by a recovery, and paused by a resume", async () => {
+		const { store } = await database();
+		const stub = createStubBackend();
+		const before = gateway(store, "on", KEY, stub);
+		const running = await before.client.createSandbox({ type: "microvm", wait: true });
+		await before.client.exposePort(running.id, { port: 3000 });
+		const paused = await before.client.createSandbox({ type: "microvm", wait: true });
+		await before.client.stopSandbox(paused.id, { keepMemory: true, wait: true });
+		await before.client.putProxySettings(PROXY);
+		const asked = [vi.spyOn(stub, "recover"), vi.spyOn(stub, "resume")];
+		const { client, api } = gateway(store, "on", OTHER_KEY, stub);
+		const ports = (await client.listPorts(running.id)).items;
+		expect(ports).toHaveLength(1);
+		await expect(client.recoverSandbox(running.id)).rejects.toThrow("set them again");
+		await expect(client.resumeSandbox(paused.id, { wait: true })).rejects.toThrow("set them again");
+		await api.service.idle();
+		expect((await client.getSandbox(running.id)).state).toBe("running");
+		expect((await client.listPorts(running.id)).items).toEqual(ports);
+		expect((await client.getSandbox(paused.id)).state).toBe("paused");
+		for (const call of asked) expect(call).not.toHaveBeenCalled();
 	});
 
 	it("keeps a delete made while its create was failing", async () => {

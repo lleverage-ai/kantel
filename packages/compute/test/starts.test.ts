@@ -64,6 +64,34 @@ describe("starts, resumes and recoveries", () => {
 		expect(resume).toHaveBeenLastCalledWith(sandbox.id, expect.objectContaining({ ports: [8080] }));
 	});
 
+	it("starts one whose stop ends as the start reads it", async () => {
+		const stub = createStubBackend();
+		let stop = () => {};
+		const stopped = new Promise<void>((resolve) => {
+			stop = resolve;
+		});
+		const backend: SandboxBackend = {
+			...stub,
+			stop: async (...asked) => {
+				await stopped;
+				return stub.stop(...asked);
+			},
+		};
+		const store = createMemoryStore();
+		const { api, tom } = setup(backend, { store });
+		const { id } = await tom.createSandbox({ type: "microvm", wait: true });
+		expect((await tom.stopSandbox(id, {})).state).toBe("stopping");
+		const { get } = store.sandboxes;
+		const reading = vi.spyOn(store.sandboxes, "get").mockImplementationOnce(async (asked) => {
+			const read = await get(asked);
+			stop();
+			await api.service.idle();
+			return read;
+		});
+		expect((await tom.startSandbox(id, { wait: true })).state).toBe("running");
+		expect(reading).toHaveBeenCalled();
+	});
+
 	it("makes a sandbox whose create or fork failed from its source again, never as an empty one", async () => {
 		const stub = createStubBackend();
 		let failing = false;
@@ -421,5 +449,52 @@ describe("a start whose preparation fails", () => {
 		};
 		expect((await failure(tom.startSandbox(id, {}))).code).toBe("unavailable");
 		expect((await store.sandboxes.get(id))?.state).toBe("deleted");
+	});
+
+	it.each([
+		["deleted", { state: "deleted" }],
+		["stopped", { state: "stopping" }],
+		["started again", { state: "starting" }],
+	] as const)("boots nothing where one with ports is %s as its recovery is prepared", async (_what, moved) => {
+		const { store, hook } = preparing();
+		const backend = createStubBackend();
+		const recover = vi.spyOn(backend, "recover");
+		const { api, tom } = setup(backend, { store });
+		const { id } = await make(tom);
+		await tom.exposePort(id, { port: 3000 });
+		let left: StoredSandbox | undefined;
+		hook.reading = async () => {
+			hook.reading = undefined;
+			left = await store.sandboxes.update(id, (current) => ({
+				...current,
+				...moved,
+				lifecycle: (current.lifecycle ?? 0) + 1,
+			}));
+		};
+		expect(await failure(tom.recoverSandbox(id))).toMatchObject({
+			code: "conflict",
+			message: `The sandbox is ${moved.state}`,
+		});
+		await api.service.idle();
+		expect(recover).not.toHaveBeenCalled();
+		// As whoever moved it left it.
+		expect(left?.ports).toHaveLength(1);
+		expect(await store.sandboxes.get(id)).toEqual(left);
+	});
+
+	it("puts one back once where its account no longer takes it", async () => {
+		const { store, hook } = preparing("accounts");
+		const { tom } = setup(createStubBackend(), { store });
+		const { id, accountId } = await make(tom);
+		await tom.stopSandbox(id, { wait: true });
+		const update = vi.spyOn(store.sandboxes, "update");
+		hook.reading = async () => {
+			hook.reading = undefined;
+			await store.accounts.update(accountId, (account) => ({ ...account, closingAt: 1 }));
+			update.mockClear();
+		};
+		expect((await failure(tom.startSandbox(id, {}))).code).toBe("conflict");
+		expect(update).toHaveBeenCalledTimes(1);
+		expect((await store.sandboxes.get(id))?.state).toBe("stopped");
 	});
 });

@@ -23,8 +23,7 @@ export interface AccountFence {
 	/** What a call is refused with once its account has closed. */
 	accountClosed(): KantelError;
 	holdSnapshot(snapshot: StoredSnapshot): Promise<void>;
-	holdAccount(principal: Principal, accountId: string, undo: () => Promise<unknown>): Promise<void>;
-	holdStart(principal: Principal, was: StoredSandbox, starting: StoredSandbox): Promise<void>;
+	holdAccount(principal: Principal, accountId: string, undo?: () => Promise<unknown>): Promise<void>;
 	putBack(was: StoredSandbox, starting: StoredSandbox): Promise<unknown>;
 	holdKey(key: StoredApiKey, revoke?: (revoked: StoredApiKey) => Promise<unknown>): Promise<void>;
 	boundTo(acting: Acting): Pick<StoredApiKey, "membership">;
@@ -95,9 +94,14 @@ export function createAccountFence(options: AccountFenceOptions): AccountFence {
 	/**
 	 * What a call will boot (new sandboxes, or one on its way to running again), once stored and before anything boots:
 	 * undone and refused if its account has closed, or whoever asked may no longer act there. Of this and their departure,
-	 * one sees the other: `stopPrivateSandboxesOf` finds what was stored before their membership went.
+	 * one sees the other: `stopPrivateSandboxesOf` finds what was stored before their membership went. A caller that undoes
+	 * it on any failure of its own gives no `undo`.
 	 */
-	async function holdAccount(principal: Principal, accountId: string, undo: () => Promise<unknown>): Promise<void> {
+	async function holdAccount(
+		principal: Principal,
+		accountId: string,
+		undo: () => Promise<unknown> = async () => undefined,
+	): Promise<void> {
 		const reading = store.accounts.get(accountId);
 		const [open, role] = await Promise.all([
 			takesNew(accountId, reading),
@@ -132,10 +136,6 @@ export function createAccountFence(options: AccountFenceOptions): AccountFence {
 		);
 	}
 
-	/** `holdAccount` for a sandbox a call moved to `starting` from `was`: `putBack` where it is refused. */
-	const holdStart = (principal: Principal, was: StoredSandbox, starting: StoredSandbox): Promise<void> =>
-		holdAccount(principal, starting.accountId, () => putBack(was, starting));
-
 	return {
 		accountOpen,
 		accountsOpen,
@@ -143,7 +143,6 @@ export function createAccountFence(options: AccountFenceOptions): AccountFence {
 		accountClosed,
 		holdSnapshot,
 		holdAccount,
-		holdStart,
 		putBack,
 		holdKey,
 		boundTo,

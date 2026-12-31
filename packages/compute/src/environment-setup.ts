@@ -214,9 +214,10 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 		lenient = false,
 	): Promise<Provisioning | undefined> {
 		let pending = sandbox.pendingProvision ?? [];
-		const environments = await environmentsOf(sandbox);
 		const older = sandbox.envLayers === undefined && neverPlaced(sandbox) && sandbox.source === undefined;
-		if (pending.length === 0 && older) {
+		if (pending.length === 0 && !older) return undefined;
+		const environments = await environmentsOf(sandbox);
+		if (pending.length === 0) {
 			const work = environments.flatMap(workFor);
 			if (work.length === 0) return undefined;
 			await patchSandbox(sandbox.id, (latest) =>
@@ -224,7 +225,6 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 			);
 			pending = work;
 		}
-		if (pending.length === 0) return undefined;
 		const cloning = new Set(pending.filter((work) => work.kind === "repos").map((work) => work.environmentId));
 		let authorised = environments.filter((environment) => cloning.has(environment.id));
 		if (authorised.length > 0) {
