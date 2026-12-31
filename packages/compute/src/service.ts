@@ -336,6 +336,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const commands = createCommands({
 		...base,
 		startPollMs,
+		live,
 		access,
 		makers,
 		activity,

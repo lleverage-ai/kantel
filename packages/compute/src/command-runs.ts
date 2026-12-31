@@ -8,6 +8,7 @@ import { type ExecResult, isDetachedWaitEnded, type SandboxBackend } from "./bac
 import type { CommandEnds } from "./command-ends.ts";
 import { type CommandResults, EXEC_FOLLOW_MAX_MS, EXEC_FOLLOW_MIN_MS } from "./command-results.ts";
 import { ACTIVITY_WRITE_MS } from "./due.ts";
+import type { LiveFeed } from "./live.ts";
 import type { Makers } from "./makers.ts";
 import { moveNote } from "./move-notes.ts";
 import { delay } from "./not-running.ts";
@@ -20,6 +21,8 @@ import type { GatewayWork } from "./work.ts";
 const DEFAULT_TIMEOUT_MS = 30_000;
 /** The longest a command's failed call waits for its sandbox's stop to settle before its failure is recorded. */
 const STOP_SETTLE_MS = 120_000;
+/** The longest between two reads of a sandbox whose stop is waited for: one made here is heard of at once. */
+const STOP_POLL_MAX_MS = 5_000;
 
 export interface CommandRunsOptions {
 	readonly store: ComputeStore;
@@ -27,6 +30,8 @@ export interface CommandRunsOptions {
 	readonly now: () => number;
 	/** How often a sandbox another gateway is changing is read again. */
 	readonly startPollMs: number;
+	/** Where changes of sandboxes are heard of, this gateway's and, with a relay, the others'. */
+	readonly live: Pick<LiveFeed, "watch">;
 	readonly work: Pick<GatewayWork, "closed" | "keepGoing" | "pauseUnlessClosed">;
 	readonly access: Pick<SandboxAccess, "requireRunning">;
 	readonly makers: Pick<Makers, "actorOf">;
@@ -77,7 +82,7 @@ interface CommandRun {
 }
 
 export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
-	const { store, backend, now, startPollMs, running: runningCommands } = options;
+	const { store, backend, now, startPollMs, live, running: runningCommands } = options;
 	const { closed, keepGoing, pauseUnlessClosed } = options.work;
 	const { requireRunning } = options.access;
 	const { actorOf } = options.makers;
@@ -86,16 +91,47 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 	const { endable, endCommand, settleCommand } = options.ends;
 	const { awaitedEnd } = options.results;
 
+	/** The waits for a sandbox's stop under way here (`stopSettled`), by its ID: one for all its commands. */
+	const settling = new Map<string, Promise<void>>();
+
 	/**
 	 * Waits, for at most `STOP_SETTLE_MS`, while a sandbox is being stopped or deleted: that kills its commands once its
 	 * machine is down (a pause doesn't, unless its host stops it cold), and leaves them running where it fails.
 	 */
-	async function stopSettled(sandboxId: string): Promise<void> {
+	function stopSettled(sandbox: Pick<StoredCommand, "sandboxId" | "accountId">): Promise<void> {
+		const { sandboxId } = sandbox;
+		const wait = settling.get(sandboxId) ?? untilStopSettled(sandbox).finally(() => settling.delete(sandboxId));
+		settling.set(sandboxId, wait);
+		return wait;
+	}
+
+	async function untilStopSettled({
+		sandboxId,
+		accountId,
+	}: Pick<StoredCommand, "sandboxId" | "accountId">): Promise<void> {
 		const until = Date.now() + STOP_SETTLE_MS;
-		while (Date.now() < until) {
-			const state = (await store.sandboxes.get(sandboxId).catch(() => undefined))?.state;
-			if (state !== "stopping" && state !== "deleting") return;
-			await delay(startPollMs).done;
+		let wake = () => {};
+		const { stop } = live.watch(accountId, {
+			change: ({ change }) => {
+				if (change.sandboxId === sandboxId) wake();
+			},
+			resync: () => wake(),
+			close: () => wake(),
+		});
+		try {
+			for (let wait = startPollMs; Date.now() < until; wait = Math.min(wait * 2, STOP_POLL_MAX_MS)) {
+				// Listened for from before the read, so a change that lands as it is read is heard.
+				const heard = new Promise<void>((resolve) => {
+					wake = resolve;
+				});
+				const state = (await store.sandboxes.get(sandboxId).catch(() => undefined))?.state;
+				if (state !== "stopping" && state !== "deleting") return;
+				const poll = delay(wait);
+				await Promise.race([heard, poll.done]);
+				poll.cancel();
+			}
+		} finally {
+			stop();
 		}
 	}
 
@@ -226,7 +262,7 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 		let may = await read();
 		// Its sandbox being stopped or deleted, which may be what ended it: whether that kills it is waited for.
 		if (may === "hold") {
-			await stopSettled(admitted.sandboxId);
+			await stopSettled(admitted);
 			may = await read();
 		}
 		// Not known (its store not answering): asked again, the end it read kept, from 1 s doubling to 30 s apart, until
@@ -277,10 +313,8 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 			runningCommands.delete(id);
 			return (await store.commands.get(id)) ?? run.command;
 		}
-		// Its call may have broken as its sandbox was paused, by a host that then stopped it cold instead: that stop's
-		// kill, saying so, is waited for, and lands first.
-		if ((await store.commands.get(id).catch(() => undefined))?.state === "running") await stopSettled(sandboxId);
-		// Its call may have broken as its sandbox's move stopped it: said so, beside the failure.
+		// Its call may have broken as its sandbox's move stopped it: said so, beside the failure. (Or as it was paused, by a
+		// host that then stopped it cold instead: that stop's kill, saying so, is waited for by `finish`, and lands first.)
 		const note = await moveNote(store, sandboxId);
 		const stderr = `${messageOf(error)}\n${note ?? ""}`;
 		return finish(run, { exitCode: 1, stdout: "", stderr, timedOut: false }, false);
