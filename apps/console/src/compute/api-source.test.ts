@@ -890,6 +890,10 @@ describe("sandboxes", () => {
 			if (url.pathname.endsWith("/commands")) historyUrls.push(url);
 			return fetchApi(input, init);
 		});
+		// One it has the end of is left out.
+		const except = await traced.sandboxes.history(made.id, { since: newest.startedAt, also: [], except: [newest.id] });
+		expect(except.items.map((command) => command.id)).not.toContain(newest.id);
+		expect(historyUrls.pop()?.searchParams.get("except")).toBe(newest.id);
 		const quiet = await traced.sandboxes.history(made.id, { since: newest.startedAt + 1, also: [] });
 		expect(quiet.items).toEqual([]);
 		expect(historyUrls).toHaveLength(1);

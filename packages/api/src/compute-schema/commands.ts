@@ -149,7 +149,7 @@ export const ListCommandsQuery = Type.Object(
 			Type.Integer({
 				description:
 					"Only commands started at or after this time. To follow a list, ask from its newest command's `startedAt`, " +
-					"with those last seen running in `also`.",
+					"with those last seen running in `also`, and those that had ended by then in `except`.",
 			}),
 		),
 		also: Type.Optional(
@@ -157,6 +157,14 @@ export const ListCommandsQuery = Type.Object(
 				maxLength: 4096,
 				description:
 					"With `since`: these commands too, whenever they started, after the others. Their IDs, separated by commas.",
+			}),
+		),
+		except: Type.Optional(
+			Type.String({
+				maxLength: 4096,
+				description:
+					"With `since`: not these commands, which the caller has: their output is neither read nor answered. Their IDs, " +
+					"separated by commas. A gateway from before it answers them all the same.",
 			}),
 		),
 	},

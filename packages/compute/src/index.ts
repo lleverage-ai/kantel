@@ -19,7 +19,7 @@ export {
 	type GrantKeyView,
 } from "./disk-grant-keys.ts";
 export * from "./disk-holders.ts";
-export { HOLDINGS_RECONCILE_MS, SNAPSHOT_ORPHAN_GRACE_MS } from "./disk-holdings.ts";
+export { HOLDINGS_RECONCILE_MS } from "./disk-holdings.ts";
 export type { DiskLocateRequest, DiskLocation } from "./disk-locate.ts";
 export { ROOTFS_VERSION, SNAPSHOT_VERSIONS, TEMPLATE_VERSION } from "./disk-objects.ts";
 export {
@@ -37,6 +37,7 @@ export * from "./git-signing.ts";
 export * from "./github-app.ts";
 export * from "./github-runners.ts";
 export * from "./grants.ts";
+export { SNAPSHOT_ORPHAN_GRACE_MS } from "./holdings-outcomes.ts";
 export type { FetchesReport, HoldingsReport, ObjectHoldingsReport, StickyHoldingsReport } from "./holdings-report.ts";
 export { DEFAULT_HOST_JOIN_COMMAND, HOST_NOT_REVOCABLE, publicOrigin } from "./host-admin.ts";
 export * from "./http.ts";

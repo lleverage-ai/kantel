@@ -213,14 +213,22 @@ export const readAfter = (
 	old: ReadonlyMap<string, SandboxCommand>,
 ): ReadonlyMap<string, SandboxCommand> => new Map([...since].filter(([id, command]) => old.get(id) !== command));
 
-/** What to ask for to bring `commands` up to date: those started since the newest, and those last seen running. */
-export const newerThan = (commands: readonly SandboxCommand[]) =>
-	commands.length === 0
-		? undefined
-		: {
-				since: Math.max(...commands.map(({ startedAt }) => startedAt)),
-				also: commands.filter(({ state }) => state === "running").map(({ id }) => id),
-			};
+/**
+ * What to ask for to bring `commands` up to date: those started since the newest, and those last seen running. Another
+ * may have started in the same millisecond as the newest, so that time is asked for again, but for those of it that have
+ * ended: with nothing new there is then nothing to send.
+ */
+export function newerThan(commands: readonly SandboxCommand[]) {
+	if (commands.length === 0) return undefined;
+	const since = Math.max(...commands.map(({ startedAt }) => startedAt));
+	const ids = (of: (command: SandboxCommand) => boolean) => commands.filter(of).map(({ id }) => id);
+	return {
+		since,
+		also: ids(({ state }) => state === "running"),
+		// As many as are asked for at once: any past them are only read again.
+		except: ids(({ state, startedAt }) => state !== "running" && startedAt === since).slice(0, SETTLED_AT_ONCE),
+	};
+}
 
 /**
  * A lost sandbox's commands: none runs, whatever was read of it. Its loss kills each that did, but is recorded before
@@ -240,7 +248,7 @@ export async function readSettled(
 	if (newer === undefined) return;
 	for (let at = 0; at < newer.also.length; at += SETTLED_AT_ONCE) {
 		let page = await source.history(sandboxId, {
-			since: newer.since,
+			...newer,
 			also: newer.also.slice(at, at + SETTLED_AT_ONCE),
 		});
 		take(page.items);

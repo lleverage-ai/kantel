@@ -360,10 +360,12 @@ type ListCommandsQuery struct {
 	Cursor *string
 	// Answer at most this many bytes of the end of each command's `stdout` and `stderr`: default 4096, at most 65536. 0 answers none.
 	OutputBytes *int64
-	// Only commands started at or after this time. To follow a list, ask from its newest command's `startedAt`, with those last seen running in `also`.
+	// Only commands started at or after this time. To follow a list, ask from its newest command's `startedAt`, with those last seen running in `also`, and those that had ended by then in `except`.
 	Since *int64
 	// With `since`: these commands too, whenever they started, after the others. Their IDs, separated by commas.
 	Also *string
+	// With `since`: not these commands, which the caller has: their output is neither read nor answered. Their IDs, separated by commas. A gateway from before it answers them all the same.
+	Except *string
 }
 
 func (q *ListCommandsQuery) values() url.Values {
@@ -376,6 +378,7 @@ func (q *ListCommandsQuery) values() url.Values {
 	setQuery(v, "outputBytes", q.OutputBytes)
 	setQuery(v, "since", q.Since)
 	setQuery(v, "also", q.Also)
+	setQuery(v, "except", q.Except)
 	return v
 }
 

@@ -115,7 +115,11 @@ export function createBackendBoots(options: BackendBootsOptions): BackendBoots {
 			throw error;
 		}
 		const statuses = mounts.status(sandbox);
-		return placed(sandboxId, sandbox, hostId, statuses === undefined ? {} : { mounts: statuses });
+		return {
+			...(await placed(sandboxId, sandbox, hostId, statuses === undefined ? {} : { mounts: statuses })),
+			// Its host had no memory of it left (it is kept in RAM, which a reboot empties), or never had.
+			...(method === "sandbox.resume" && sandbox.source === "boot" ? { resumedCold: true } : {}),
+		};
 	}
 
 	/**

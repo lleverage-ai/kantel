@@ -217,7 +217,13 @@ export function sandboxesSource(context: Context): SandboxesSource {
 						...after(cursor),
 						...(newer === undefined
 							? {}
-							: { since: newer.since, ...(newer.also.length === 0 ? {} : { also: newer.also.join(",") }) }),
+							: {
+									since: newer.since,
+									...(newer.also.length === 0 ? {} : { also: newer.also.join(",") }),
+									...(newer.except === undefined || newer.except.length === 0
+										? {}
+										: { except: newer.except.join(",") }),
+								}),
 					}),
 				commandOf,
 			),
