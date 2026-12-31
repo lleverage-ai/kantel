@@ -26,6 +26,11 @@ export interface Context {
 	 */
 	readonly hostNames: Map<string, string>;
 	/**
+	 * Sandboxes' names by ID, as last read: saving a snapshot may answer without the sandbox's name, and the UI shows
+	 * it on the saved snapshot row. Every sandbox the console reads goes in.
+	 */
+	readonly sandboxNames: Map<string, string>;
+	/**
 	 * Bucket sources' names and buckets by ID, as last read: a sandbox's bucket mount names only its source's ID, and the
 	 * UI shows the name and the bucket where it knows them. Every bucket source the console reads goes in.
 	 */
