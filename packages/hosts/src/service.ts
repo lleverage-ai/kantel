@@ -169,7 +169,7 @@ export interface HostsService
 			openPort(sandboxId: string, port: number, sink: PortSink): Promise<PortStream>;
 			/**
 			 * Opens a file of the sandbox as a stream on its host (`HostHub.openFile`). Not relayed between gateway replicas:
-			 * `unavailable` when the host is connected to another one. `hostId`, when the caller just read it, skips looking
+			 * `not_supported` when the host is connected to another one. `hostId`, when the caller just read it, skips looking
 			 * up placement again.
 			 */
 			openFile(
@@ -540,7 +540,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	// What an operator changes of a host (`host-changes.ts`).
 	const changes = createHostChanges({ store, hub, hostOf, view, welcomes, clock });
 	// Calls to placed sandboxes, and their deletes (`sandbox-calls.ts`, `sandbox-deletes.ts`).
-	const calls = createSandboxCalls({ store, hub, local, onHost, records, compute });
+	const calls = createSandboxCalls({ store, hub, onHost, records, compute });
 	const deleteSandbox = createSandboxDeletes({ store, hub, onHost, placementOf, copies, reports, log });
 
 	return {

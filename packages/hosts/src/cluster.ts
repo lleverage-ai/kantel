@@ -632,12 +632,13 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 					if (peer === undefined) throw NOT_CONNECTED(hostId);
 					return transport.openPort(peer, hostId, sandboxId, port, sink, opening);
 				},
-				// A file stream isn't relayed between replicas: its host must be connected to this one.
+				// A file stream isn't relayed between replicas: its host must be connected to this one. A read goes on in parts,
+				// which are calls (`readInParts`).
 				async openFile(hostId, params, sink, opening) {
 					if (local.connected(hostId)) return local.openFile(hostId, params, sink, opening);
 					if ((await beforeSend(ownerOf(hostId), opening?.signal)) === undefined) throw NOT_CONNECTED(hostId);
 					throw new HostCallError({
-						code: "unavailable",
+						code: "unsupported",
 						message: `File streams need host ${hostId} connected to this gateway`,
 					});
 				},

@@ -289,14 +289,14 @@ export function createHeldHosts(hooks: HostHubOptions): HeldHosts {
 					held.atEnd.delete(cut);
 					void out?.flushed().finally(finish);
 				},
-				async drained() {
+				async drained(left) {
 					if (over) return;
 					await out?.flushed();
 					if (over) return;
 					await new Promise<void>((resolve) => {
 						held.atEnd.add(resolve);
 						stream
-							.drained()
+							.drained(left)
 							.catch(() => undefined)
 							.finally(() => {
 								held.atEnd.delete(resolve);

@@ -23,6 +23,7 @@ import { createMemoryHostStore, createSqlHostStore, migrateHosts } from "@kantel
 import { createTunnelTickets, type TunnelTickets } from "@kantel/hosts/tunnel";
 import type { SqlDriver } from "@kantel/sql";
 import { buffered, HOST_REGISTER_BODY_LIMIT, HOST_RELEASE_CHECK_BODY_LIMIT } from "./bodies.ts";
+import { filePlaces } from "./file-streams.ts";
 import { createGrants, unknownHost } from "./host-grants.ts";
 import { createHostObjects, type HostObjects } from "./host-ways.ts";
 import { createPortServing } from "./port-serving.ts";
@@ -164,7 +165,14 @@ export async function accountHostsSide(
 		notRunning,
 		now,
 	});
-	const backend = createHostBackend({ hosts: service, publicUrl: config.publicUrl, tickets, ports, now });
+	const backend = createHostBackend({
+		hosts: service,
+		publicUrl: config.publicUrl,
+		tickets,
+		ports,
+		now,
+		files: { place: filePlaces(accountOf) },
+	});
 	// A desktop's page and Selkies' files (`openDesktop`'s URL), for a live desktop ticket whose holder still has access.
 	const desktops = createDesktopRoutes({
 		tickets,

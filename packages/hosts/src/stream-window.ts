@@ -39,8 +39,8 @@ export interface SendWindow {
 	sent(bytes: number): void;
 	/** The host's `stream.ack`: its sandbox has taken `bytes` in all. */
 	taken(bytes: number): void;
-	/** Whether all that was sent has been taken. */
-	settled(): boolean;
+	/** How much of what was sent hasn't been taken. */
+	untaken(): number;
 	/** The stream is over: what was on its way counts no more. */
 	end(): void;
 }
@@ -94,7 +94,7 @@ export function createLinkWindow(): LinkWindow {
 					unacked += bytes;
 				},
 				taken: acked,
-				settled: () => taken === sent,
+				untaken: () => sent - taken,
 				end: () => acked(sent),
 			};
 		},
@@ -220,7 +220,7 @@ export function createPortWriter(
 		unhook?.();
 		unhook = undefined;
 		told();
-		if (closing && window.settled()) end();
+		if (closing && window.untaken() === 0) end();
 	};
 	return {
 		write(bytes) {

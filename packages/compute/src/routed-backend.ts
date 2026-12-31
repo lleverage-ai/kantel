@@ -381,6 +381,17 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 						return backend.readFileStream(id, path);
 					},
 				}),
+		...(primary.fileStreamSize === undefined && fallback.fileStreamSize === undefined
+			? {}
+			: {
+					async fileStreamSize(id: string, path: string) {
+						const backend = await on(id);
+						if (backend.fileStreamSize === undefined) {
+							throw new KantelError("not_supported", "This sandbox's backend can't stream files");
+						}
+						return backend.fileStreamSize(id, path);
+					},
+				}),
 		...(primary.writeFileStream === undefined && fallback.writeFileStream === undefined
 			? {}
 			: {

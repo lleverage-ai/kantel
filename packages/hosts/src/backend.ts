@@ -28,7 +28,7 @@ import { createBackendCalls } from "./backend-calls.ts";
 import { createBackendCommands } from "./backend-commands.ts";
 import { createBackendCreates } from "./backend-creates.ts";
 import { createBackendDisks } from "./backend-disks.ts";
-import { createBackendFiles } from "./backend-files.ts";
+import { createBackendFiles, type FileTransferLimits } from "./backend-files.ts";
 import { createBackendHosts } from "./backend-hosts.ts";
 import { createBackendMoves } from "./backend-moves.ts";
 import { createBackendPlacements } from "./backend-placements.ts";
@@ -51,10 +51,11 @@ export {
 	SUSPENDED_COMMAND_LOST,
 } from "./backend-commands.ts";
 export { CREATE_LOST, SNAPSHOT_FETCH_TIMEOUT_MS } from "./backend-creates.ts";
-export { fileStreamEnd } from "./backend-files.ts";
+export type { FileTransferLimits } from "./backend-files.ts";
 export { capabilitiesOf } from "./backend-placements.ts";
 export { hostEgress, hostMount } from "./backend-settings.ts";
 export { BROWSER_STREAM_PORT, DESKTOP_PORT } from "./desktop.ts";
+export { fileStreamEnd } from "./file-reads.ts";
 
 export interface HostBackendOptions {
 	readonly hosts: HostsService;
@@ -74,6 +75,8 @@ export interface HostBackendOptions {
 	readonly log?: (message: string) => void;
 	/** How long a create waits for a snapshot's fetch (default `SNAPSHOT_FETCH_TIMEOUT_MS`). */
 	readonly snapshotFetchTimeoutMs?: number;
+	/** What bounds the files streamed through this deployment. */
+	readonly files?: FileTransferLimits;
 }
 
 export function createHostBackend(options: HostBackendOptions): SandboxBackend {
@@ -101,7 +104,7 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 		...createBackendMoves({ hosts, ...ports, calls, settings, placements }),
 		...settings.methods,
 		...createBackendCommands({ calls }),
-		...createBackendFiles({ hosts, now, calls }),
+		...createBackendFiles({ hosts, now, calls, ...(options.files === undefined ? {} : { limits: options.files }) }),
 		...createBackendAccess({ hosts, now, publicUrl, tickets, ...ports, calls }),
 		...createBackendSnapshots({ hosts, calls, warn }),
 		...createBackendTemplates({ hosts, settings }),

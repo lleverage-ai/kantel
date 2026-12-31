@@ -1001,6 +1001,7 @@ describe("a running sandbox's downloads", () => {
 				const { bytes, size } = await stub.readFile(sandboxId, path);
 				return { size, body: new Blob([bytes.slice()]).stream() };
 			},
+			fileStreamSize: async (sandboxId, path) => (await stub.readFile(sandboxId, path)).size,
 		};
 		for (const [backend, body] of [
 			[streams, "Hello"],

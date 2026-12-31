@@ -191,7 +191,12 @@ export async function connectHost(
 	 * `portOpenError`: refuse every `port.open` with this message, as a host may with anything. `facts`: more it says of
 	 * itself in its hello, such as its features.
 	 */
-	options: { readonly portOpenError?: string; readonly facts?: { readonly [key: string]: unknown } } = {},
+	options: {
+		readonly portOpenError?: string;
+		readonly facts?: { readonly [key: string]: unknown };
+		/** Its sandboxes' files, by path: read in ranges and streamed whole. */
+		readonly files?: ReadonlyMap<string, Uint8Array>;
+	} = {},
 ): Promise<ConnectedHost> {
 	const socket = new WebSocket(`${target.url.replace("http", "ws")}${HOSTS_CONNECT_PATH}`, {
 		headers: { authorization: `Bearer ${credential}` },
@@ -258,6 +263,23 @@ export async function connectHost(
 						});
 					}
 					return answer({ ok: true });
+				case "sandbox.files.read":
+				case "sandbox.files.open": {
+					const file = message.params as { path: string; offset?: number; length?: number; stream?: number };
+					const data = options.files?.get(file.path);
+					if (data === undefined) {
+						return send({ type: "result", id: message.id, error: { code: "not_found", message: "no such file" } });
+					}
+					if (message.method === "sandbox.files.read") {
+						const part = data.subarray(file.offset, (file.offset ?? 0) + (file.length ?? data.byteLength));
+						return answer({ data: Buffer.from(part).toString("base64"), fileSize: data.byteLength });
+					}
+					answer({ size: data.byteLength });
+					for (let at = 0; at < data.byteLength; at += 32 * 1024) {
+						socket.send(encodeStreamFrame(file.stream ?? 0, data.subarray(at, at + 32 * 1024)));
+					}
+					return send({ type: "stream.close", stream: file.stream, reason: `ok ${data.byteLength}` });
+				}
 				default:
 					return send({ type: "result", id: message.id, error: { code: "unsupported", message: "no" } });
 			}

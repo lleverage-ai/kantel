@@ -83,7 +83,7 @@ export interface LinkStream {
 	readonly size?: number;
 	readonly take: (done: readonly StreamDone[]) => Promise<void>;
 	/** `FileStreamHandle.drained`; a port's resolves at once. */
-	readonly drained: () => Promise<void>;
+	readonly drained: (left?: number) => Promise<void>;
 }
 
 /** Why a side is over: with `code`, the host's link is to be closed with it. */

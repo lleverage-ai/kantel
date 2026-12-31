@@ -456,7 +456,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 
 		// 5. Mint signed file URL + background sweep: prunes a bounded batch (<= 100) in SQL.
 		counter.reset();
-		await client.createDownloadUrl(liveBox.id, { path: "/tmp/a.txt" });
+		const download = await client.createDownloadUrl(liveBox.id, { path: "/tmp/a.txt" });
 		let prev = -1;
 		while (counter.stats().statements !== prev) {
 			prev = counter.stats().statements;
@@ -466,6 +466,16 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		expect(fileStats.statements, `createDownloadUrl stats: ${JSON.stringify(fileStats)}`).toBeLessThanOrEqual(20);
 		expect(fileStats.rowsRead, `createDownloadUrl stats: ${JSON.stringify(fileStats)}`).toBeLessThanOrEqual(120);
 		expect(fileStats.bytesRead, `createDownloadUrl stats: ${JSON.stringify(fileStats)}`).toBeLessThan(32 * 1024);
+
+		// Used, with nothing to wait for: the URL, its maker, and the sandbox once.
+		await client.writeFile(liveBox.id, { path: "/tmp/a.txt", content: "a" });
+		for (const method of ["HEAD", "GET"]) {
+			counter.reset();
+			const used = await api.fetch(new Request(download.url, { method }));
+			expect(used?.status).toBe(200);
+			expect(counter.stats().statements, `${method} file URL stats`).toBeLessThanOrEqual(5);
+			await used?.body?.cancel();
+		}
 
 		// 6. Stop sandbox: seeks running commands via (sandboxId, state), never loads the 200 exited commands.
 		counter.reset();

@@ -111,7 +111,7 @@ export interface SandboxAccess {
 	): Promise<Map<string, SeenSandbox>>;
 	settledFor(principal: Principal, sandboxId: string): Promise<StoredSandbox>;
 	requireRunning(principal: Principal, read: StoredSandbox): Promise<StoredSandbox>;
-	requireRunningByToken(sandboxId: string): Promise<StoredSandbox>;
+	requireRunningByToken(sandboxId: string, read?: StoredSandbox): Promise<StoredSandbox>;
 	/** Whether someone given access to a sandbox may still open it (`ComputeService.stillAllowed`). */
 	stillAllowed(text: string | undefined, sandboxId: string): Promise<boolean>;
 }
@@ -415,10 +415,11 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 
 	/**
 	 * `requireRunning` for a call a token authorises rather than a principal (a signed file URL): the same wait and the
-	 * same refusals, with no check of who may use the sandbox, which the token already made.
+	 * same refusals, with no check of who may use the sandbox, which the token already made. Answers `read` itself, the
+	 * sandbox as just read, where nothing was queued on it and it hadn't to start.
 	 */
-	async function requireRunningByToken(sandboxId: string): Promise<StoredSandbox> {
-		return runningOnce(await mustGetSandbox(sandboxId), async (id) => {
+	async function requireRunningByToken(sandboxId: string, read?: StoredSandbox): Promise<StoredSandbox> {
+		return runningOnce(read ?? (await mustGetSandbox(sandboxId)), async (id) => {
 			await settledOn(id);
 			return mustGetSandbox(id);
 		});

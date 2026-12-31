@@ -276,8 +276,8 @@ export function createLinkHolder(options: LinkHolderOptions): LinkHolder {
 								else cut();
 							}
 						},
-						async drained() {
-							if ("drained" in opened) await opened.drained();
+						async drained(left) {
+							if ("drained" in opened) await opened.drained(left);
 						},
 					},
 				};

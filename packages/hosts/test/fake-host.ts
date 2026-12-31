@@ -474,6 +474,14 @@ export class FakeHost {
 				const has = sandbox.state === "running" || this.memories.has(sandbox.id);
 				return answer({ memory: has, bytes: has ? 512 * 1024 * 1024 : 0, ...(has ? { runtime: this.runtime } : {}) });
 			}
+			case "sandbox.files.read": {
+				const { path, offset = 0, length = 0 } = message.params as { path: string; offset?: number; length?: number };
+				const data = this.files.get(path);
+				if (data === undefined) return fail("not_found", "no such file");
+				// A length of 0 is the whole file, as kantel-host takes it.
+				const part = length > 0 ? data.subarray(offset, offset + length) : data;
+				return answer({ data: Buffer.from(part).toString("base64"), fileSize: data.byteLength });
+			}
 			case "sandbox.files.open": {
 				const open = message.params as HostFileOpen;
 				if (open.op === "write") {

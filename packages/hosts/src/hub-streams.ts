@@ -64,9 +64,10 @@ export interface FileStreamHandle extends PortStream {
 	/**
 	 * Resolves once the sandbox has taken all but `FILE_STREAM_WINDOW_BYTES` of what was written (the host's
 	 * `stream.ack`), and the host's socket has less than `FILE_STREAM_BUFFER_BYTES` waiting to go out, so a writer
-	 * doesn't pile a whole file into memory; at once when the stream has ended.
+	 * doesn't pile a whole file into memory; at once when the stream has ended. With `left`, once at most that much of it
+	 * hasn't been taken: a holder from before that (held-link.ts) resolves as without.
 	 */
-	drained(): Promise<void>;
+	drained(left?: number): Promise<void>;
 	/**
 	 * A read's reader has taken `taken` bytes of it in all: a `stream.ack` to the host, which sends no more than
 	 * `FILE_STREAM_WINDOW_BYTES` past what it was last told.
@@ -223,10 +224,10 @@ export function createHubStreams({ current }: Pick<HubConnections, "current">): 
 				ack(bytes) {
 					if (params.op === "read" && open()) send(connection, { type: "stream.ack", stream, acked: bytes });
 				},
-				drained() {
+				drained(left = Number.POSITIVE_INFINITY) {
 					const waiting = () => {
 						if (!open()) return false;
-						if (window.room() <= 0) return true;
+						if (window.room() <= 0 || window.untaken() > left) return true;
 						const buffered = connection.socket.bufferedAmount?.();
 						return buffered !== undefined && buffered >= FILE_STREAM_BUFFER_BYTES;
 					};

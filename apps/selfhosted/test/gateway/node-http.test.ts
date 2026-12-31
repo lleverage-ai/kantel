@@ -136,6 +136,25 @@ describe("a streamed body", () => {
 		expect(streamed).toContain('{"bytes":20}');
 	}, 20_000);
 
+	it("tells the handler its client has gone, though it has all of the body", async () => {
+		let told: () => void = () => undefined;
+		const left = new Promise<void>((resolve) => {
+			told = resolve;
+		});
+		const server = await serve(async (request) => {
+			await request.arrayBuffer();
+			request.signal.addEventListener("abort", told);
+			socket.destroy();
+			await left;
+			return new Response(null, { status: 204 });
+		}, 60_000);
+		const socket = connect(server.port, "127.0.0.1", () => {
+			socket.write("PUT /v1/file-urls/kfu_a HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\n\r\nbody");
+		});
+		socket.on("error", () => undefined);
+		await left;
+	});
+
 	it("is cut off once it stops arriving for the timeout", async () => {
 		const server = await serve(counting, 500);
 		const started = Date.now();

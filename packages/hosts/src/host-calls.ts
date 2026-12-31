@@ -18,7 +18,13 @@ import { HostCallError } from "./host-call-error.ts";
 import type { HostHub } from "./hub.ts";
 import { type CallOptions, UNKNOWN_OPERATION } from "./hub-calls.ts";
 import { OPEN_TIMEOUT_MS, type OpenedFile, type OpenOptions, type PortSink, type PortStream } from "./hub-streams.ts";
-import { FILE_STREAM_FRAME_MAX_BYTES, FILE_STREAM_WINDOW_BYTES, HostMethods, type HostSandbox } from "./protocol.ts";
+import {
+	FILE_STREAM_FRAME_MAX_BYTES,
+	FILE_STREAM_FRAMES_MAX,
+	FILE_STREAM_WINDOW_BYTES,
+	HostMethods,
+	type HostSandbox,
+} from "./protocol.ts";
 
 /**
  * How long calls wait for a host whose link dropped, from when it did: past a host's first tries to connect again (1 to
@@ -35,8 +41,6 @@ const POLL_MS = 50;
 const MAX_PACE_MS = 1_000;
 /** The most a host may send on a stream before it is open: a file's window, and the frame that fills it. */
 const MAX_EARLY_BYTES = FILE_STREAM_WINDOW_BYTES + FILE_STREAM_FRAME_MAX_BYTES;
-/** What a frame held counts beyond its bytes, so empty ones aren't free. */
-const EARLY_FRAME_OVERHEAD = 64;
 /** How many times one call may be sent and go unanswered: a link that drops under every try is given up on. */
 const MAX_UNANSWERED = 4;
 
@@ -431,12 +435,14 @@ export function createReliableHub(
 				const tooMuch = new Promise<never>((_, reject) => {
 					refuse = reject;
 				});
-				const pass = (size: number, deliver: (sink: PortSink) => void) => {
+				let frames = 0;
+				const pass = (size: number | undefined, deliver: (sink: PortSink) => void) => {
 					// Dropped: a sink never throws at whoever delivers to it, which may be a socket's callback.
 					if (refused) return;
 					if (early === undefined) return deliver(sink);
-					bytes += size + EARLY_FRAME_OVERHEAD;
-					if (size > FILE_STREAM_FRAME_MAX_BYTES || bytes > MAX_EARLY_BYTES) {
+					if (size !== undefined) frames += 1;
+					bytes += size ?? 0;
+					if ((size ?? 0) > FILE_STREAM_FRAME_MAX_BYTES || bytes > MAX_EARLY_BYTES || frames > FILE_STREAM_FRAMES_MAX) {
 						early = [];
 						refused = true;
 						refuse(
@@ -450,7 +456,7 @@ export function createReliableHub(
 					{
 						...sink,
 						data: (data) => pass(data.byteLength, (to) => to.data(data)),
-						end: (reason) => pass(0, (to) => to.end(reason)),
+						end: (reason) => pass(undefined, (to) => to.end(reason)),
 					},
 					{ timeoutMs: left, signal },
 				);

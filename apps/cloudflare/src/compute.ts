@@ -66,7 +66,6 @@ import type { SqlDriver } from "@kantel/sql";
 import { accountHostsSide, type StackHosts } from "./account-hosts.ts";
 import { HOSTED_PORTS_DOMAIN, isPortName } from "./config.ts";
 import { whileBusy } from "./exporting.ts";
-import { boundedFileStreams } from "./file-streams.ts";
 import { membersOf, outsideOf } from "./members.ts";
 import { createPortServing } from "./port-serving.ts";
 import { isHostSnapshotRef, revivingStub } from "./reviving-stub.ts";
@@ -219,7 +218,7 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 			own === undefined
 				? stub
 				: createRoutedBackend({
-						primary: boundedFileStreams(own.backend, accountOf),
+						primary: own.backend,
 						fallback: stub,
 						hostOf: async (sandboxId) => (await own.service.sandboxes.placement(sandboxId))?.hostId,
 						// The stub's are those it placed. One no host holds and the stub never placed (its create on an account's
