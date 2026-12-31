@@ -1,0 +1,834 @@
+{
+	"shapes": {
+		"cpu": { "vendor": "AuthenticAMD", "family": 25, "model": 17, "featuresHash": "c0ffee" },
+		"isolate": {
+			"runtime": "kantel-isolate",
+			"version": "0.1.0",
+			"javascript": true,
+			"python": true,
+			"memoryEnforced": true
+		},
+		"meshPeer": { "hostId": "host_2", "publicKey": "a2V5", "address": "fd00::2", "endpoints": ["192.0.2.2:51820"] },
+		"holding": {
+			"objectId": "tpl_1",
+			"versions": [
+				{
+					"version": "v1",
+					"mapDigest": "sha256:aaaaaaaa",
+					"allocatedBytes": 4096,
+					"pool": "pool_1",
+					"cpu": { "$cpu": {} },
+					"runtime": "firecracker=v1",
+					"copy": true
+				}
+			]
+		},
+		"capacity": {
+			"freeMemoryMiB": 16384,
+			"freeDiskGiB": 400,
+			"running": 2,
+			"stopped": 1,
+			"load1": 0.5,
+			"warm": { "*": 1 },
+			"builds": ["tpl_1"],
+			"disk": {
+				"totalBytes": 1000,
+				"usedBytes": 600,
+				"snapshotsBytes": 100,
+				"snapshotOwnBytes": { "*": 50 },
+				"snapshotShared": [{ "snapshots": ["snap_1", "snap_2"], "bytes": 50 }],
+				"sandboxesBytes": 200,
+				"imagesBytes": 100,
+				"templatesBytes": 100,
+				"bundlesBytes": 50,
+				"otherBytes": 50,
+				"measuredAt": 1767225600000
+			},
+			"stickyDisks": [
+				{
+					"diskId": "disk_1",
+					"versions": [{ "version": "v1", "allocatedBytes": 4096, "at": 1767225600000, "mapDigest": "sha256:aaaaaaaa" }]
+				}
+			],
+			"holdings": {
+				"rootfs": [{ "$holding": {} }],
+				"template": [{ "$holding": {} }],
+				"snapshot": [{ "$holding": {} }]
+			},
+			"fetches": [
+				{
+					"kind": "sticky",
+					"objectId": "disk_1",
+					"version": "v1",
+					"state": "running",
+					"blocks": 10,
+					"inPlace": 4,
+					"bytes": 4096,
+					"error": "no holder answered"
+				}
+			],
+			"memory": {
+				"mode": "used",
+				"totalMiB": 32768,
+				"reserveMiB": 2048,
+				"capacityMiB": 30720,
+				"reservedMiB": 4096,
+				"committedMiB": 2048,
+				"guestUsedMiB": 1024,
+				"residentMiB": 1536,
+				"availableMiB": 28672,
+				"swapUsedMiB": 1,
+				"pressureSome": 0.5,
+				"pressureFull": 0.25,
+				"maxRatio": 1.5,
+				"state": "ok",
+				"measuredAt": 1767225600000,
+				"admission": {
+					"reservableMiB": 26624,
+					"committableMiB": 24576,
+					"startMiB": 512,
+					"headroomMiB": 1024,
+					"headroomPercent": 12.5
+				}
+			},
+			"mesh": {
+				"address": "fd00::1",
+				"peers": [
+					{
+						"hostId": "host_2",
+						"path": "direct",
+						"endpoint": "192.0.2.2:51820",
+						"lastHandshake": 1767225600000,
+						"rttMs": 1.5,
+						"fetchBytesPerSecond": 1048576,
+						"fetchRateAt": 1767225600000
+					}
+				]
+			},
+			"updateFailed": { "version": "0.2.0", "reason": "its checksum didn't match", "at": 1767225600000 }
+		},
+		"mountStatus": {
+			"path": "/mnt/data",
+			"kind": "bucket",
+			"status": "ready",
+			"error": "access denied",
+			"objects": 3,
+			"bytes": 4096,
+			"refreshedAt": 1767225600000,
+			"listedAt": 1767225600000,
+			"listCalls": 2
+		},
+		"mount": {
+			"path": "/mnt/data",
+			"kind": "bucket",
+			"digest": "sha256:aaaaaaaa",
+			"manifestKey": "manifest.json",
+			"bucketSourceId": "bkt_1",
+			"prefix": "data/",
+			"refreshTtlSeconds": 60
+		},
+		"sandbox": {
+			"id": "sbx_1",
+			"admission": "adm_1",
+			"tier": "microvm",
+			"size": "default",
+			"state": "running",
+			"address": "10.0.0.2",
+			"memory": true,
+			"error": "it didn't boot",
+			"createdAt": 1767225600000,
+			"timings": { "*": 1.5 },
+			"phases": {
+				"disk": "reflink",
+				"diskMs": 1.5,
+				"snapshotMs": 2.5,
+				"bootMs": 100.5,
+				"agentMs": 20.5,
+				"totalMs": 125.5
+			},
+			"source": "boot",
+			"owner": "acct_1",
+			"moved": { "files": 3, "bytes": 4096 },
+			"base": "images-1",
+			"baseAt": 1767225600000,
+			"guest": {
+				"reportedAt": 1767225600000,
+				"agent": { "version": "0.1.0", "injected": true },
+				"os": { "id": "debian", "name": "Debian GNU/Linux 13", "version": "13" },
+				"arch": "x86_64",
+				"libc": "glibc",
+				"shell": "/bin/bash",
+				"init": "systemd",
+				"desktop": { "available": true, "detail": "xfce", "reason": "no X server" },
+				"browser": { "available": true, "detail": "chromium", "reason": "no browser" },
+				"browserSurface": { "available": true, "detail": "chromium", "reason": "no browser" },
+				"docker": { "available": true, "detail": "28.0", "reason": "no docker", "kvm": true }
+			},
+			"isolate": { "$isolate": {} },
+			"mounts": [{ "$mountStatus": {} }],
+			"mountsAt": 1767225600000,
+			"health": "unresponsive",
+			"healthReason": "no answer for 30 s",
+			"healthAt": 1767225600000,
+			"stickyDisks": [
+				{ "diskId": "disk_1", "path": "/data", "version": "v1", "state": "mounted", "reason": "its copy is gone" }
+			]
+		},
+		"snapshot": {
+			"id": "snap_1",
+			"sandboxId": "sbx_1",
+			"kind": "saved",
+			"name": "before",
+			"createdAt": 1767225600000,
+			"sizeBytes": 4096,
+			"memory": true,
+			"memoryKept": true,
+			"tier": "microvm",
+			"base": "images-1",
+			"takenAt": 1767225600000,
+			"uniqueBytes": 1024,
+			"shared": [{ "snapshots": ["snap_1", "snap_2"], "bytes": 3072 }],
+			"cpu": { "$cpu": {} },
+			"runtime": "firecracker=v1"
+		},
+		"egress": {
+			"mode": "proxy",
+			"upstream": "https://proxy.example",
+			"token": "token",
+			"caCert": "PEM",
+			"attributionKey": "a2V5",
+			"headers": { "*": "value" },
+			"upstreamCredentials": true,
+			"protected": { "version": 1, "intercept": ["api.example"] },
+			"grants": [
+				{ "action": "allow", "host": "api.example", "methods": ["GET"], "paths": ["/v1/*"], "rule": "rule_1" }
+			],
+			"revision": 1,
+			"allow": ["example.com"],
+			"deny": ["bad.example"],
+			"defaultDeny": true
+		},
+		"gitSigning": {
+			"format": "ssh",
+			"keyId": "key_1",
+			"fingerprint": "SHA256:abc",
+			"publicKey": "ssh-ed25519 AAAA",
+			"version": 1
+		},
+		"templateImage": { "kind": "dockerfile", "dockerfile": "FROM debian", "ref": "debian:13", "scope": "scope_1" },
+		"create": {
+			"sandboxId": "sbx_1",
+			"admission": "adm_1",
+			"tier": "microvm",
+			"size": "default",
+			"from": "snap_1",
+			"env": { "*": "value" },
+			"sshAuthorizedKeys": ["ssh-ed25519 AAAA"],
+			"egress": { "$egress": {} },
+			"revision": 1,
+			"owner": "acct_1",
+			"vcpus": 2,
+			"memoryMiB": 2048,
+			"diskGiB": 20,
+			"template": {
+				"rootfsKey": "rootfs_1",
+				"baseImage": "kantel/sandbox",
+				"baseDigest": "sha256:aaaaaaaa",
+				"image": { "$templateImage": {} },
+				"setup": "apt-get update",
+				"snapshot": "tpl_1"
+			},
+			"mounts": [{ "$mount": {} }],
+			"stickyDisks": [{ "diskId": "disk_1", "path": "/data", "sizeGiB": 10, "version": "v1" }],
+			"guestFeatures": ["extract-real-target"],
+			"gitSigning": { "$gitSigning": {} },
+			"signingVersion": 1
+		},
+		"boot": {
+			"sandboxId": "sbx_1",
+			"egress": { "$egress": {} },
+			"revision": 1,
+			"rebase": true,
+			"rebaseTo": "images-1",
+			"reset": true,
+			"gitSigning": { "$gitSigning": {} },
+			"clearGitSigning": true,
+			"signingVersion": 1,
+			"mounts": [{ "$mount": {} }]
+		},
+		"execResult": {
+			"exitCode": 1,
+			"stdout": "b3V0",
+			"stderr": "ZXJy",
+			"truncated": true,
+			"timedOut": true,
+			"durationMs": 12,
+			"pid": 7,
+			"needsMicrovm": { "command": "docker", "reason": "isolates have no docker", "inferred": true },
+			"terminated": "out of memory"
+		},
+		"execStatus": {
+			"commandId": "cmd_1",
+			"state": "exited",
+			"pid": 7,
+			"result": { "$execResult": {} },
+			"stdout": "out",
+			"stderr": "err",
+			"truncated": true,
+			"unconfirmed": true
+		},
+		"fileList": {
+			"entries": [
+				{
+					"name": "a",
+					"path": "/home/user/a",
+					"type": "symlink",
+					"size": 5,
+					"mode": 420,
+					"modTimeMs": 1767225600000,
+					"target": "b"
+				}
+			],
+			"next": "YQ==",
+			"paged": true
+		}
+	},
+	"messages": {
+		"hello": {
+			"type": "hello",
+			"hello": {
+				"hostId": "host_1",
+				"facts": {
+					"version": "0.1.0",
+					"protocol": 1,
+					"os": "linux",
+					"arch": "amd64",
+					"kernel": "6.12",
+					"hostname": "host-1",
+					"cpus": 16,
+					"memoryMiB": 32768,
+					"diskGiB": 500,
+					"kvm": true,
+					"nested": true,
+					"tiers": ["microvm", "isolate"],
+					"sizes": [{ "name": "default", "vcpus": 2, "memoryMiB": 2048, "diskGiB": 20 }],
+					"disk": { "minGiB": 5, "maxGiB": 200 },
+					"labels": { "*": "value" },
+					"egress": "proxy",
+					"features": [
+						"egress-policy",
+						"image-patching",
+						"mounts-bundle",
+						"sticky-disks",
+						"mounts-bucket",
+						"mounts-sync",
+						"mounts-manifest",
+						"file-streams",
+						"files-extract",
+						"file-parts",
+						"custom-shapes",
+						"usage",
+						"template-build",
+						"usage-acks",
+						"template-image-build",
+						"exec-control",
+						"exec-output",
+						"processes",
+						"snapshot-keep",
+						"snapshot-sizes",
+						"guest-health",
+						"exit-stamps",
+						"sandbox-env",
+						"isolate-upgrade",
+						"isolate-upgrade-from",
+						"guest-features",
+						"isolate-freeze",
+						"mesh",
+						"disk-sync",
+						"rootfs-sync",
+						"template-sync",
+						"template-image-copies",
+						"snapshot-sync",
+						"sandbox-move",
+						"sandbox-move-running",
+						"sandbox-move-memory",
+						"fetch-bytes",
+						"start-memory-dropped",
+						"git-signing",
+						"operations",
+						"making",
+						"admissions",
+						"port-acks",
+						"live-forks",
+						"upstream-fetch"
+					],
+					"images": {
+						"version": "images-1",
+						"firecracker": "v1.17.0",
+						"autoUpdate": true,
+						"signatures": "required",
+						"state": "running"
+					},
+					"firecracker": "v1.17.0",
+					"guestKernel": "6.1.155",
+					"isolate": { "$isolate": {} },
+					"cpu": { "$cpu": {} },
+					"runtimes": [{ "image": "images-1", "runtime": "firecracker=v1" }],
+					"mesh": { "publicKey": "a2V5", "listenPort": 51820, "endpoints": ["192.0.2.1:51820"] },
+					"vmsConfined": true
+				},
+				"sandboxes": [{ "$sandbox": {} }],
+				"capacity": { "$capacity": {} },
+				"run": "run_1"
+			}
+		},
+		"welcome": {
+			"type": "welcome",
+			"welcome": {
+				"hostId": "host_1",
+				"heartbeatSeconds": 15,
+				"poolId": "pool_1",
+				"desiredVersion": "0.2.0",
+				"updateUrl": "https://downloads.example",
+				"pools": {},
+				"draining": true,
+				"images": { "channel": "stable", "version": "images-2", "url": "https://images.example" },
+				"usageAcks": true,
+				"holdingsDelta": true,
+				"upstreamFetch": true,
+				"grantKey": "a2V5",
+				"grantKeys": [{ "id": "key_1", "publicKey": "a2V5", "until": 1767225600000, "from": 1767225600000 }],
+				"mesh": { "address": "fd00::1", "prefix": "fd00::/64", "peers": [{ "$meshPeer": {} }] }
+			}
+		},
+		"heartbeat": { "type": "heartbeat", "heartbeat": { "capacity": { "$capacity": {} } } },
+		"usage": {
+			"type": "usage",
+			"usage": {
+				"seq": 1,
+				"run": "run_1",
+				"at": 1767225600000,
+				"intervalMs": 5000,
+				"host": {
+					"cpu": 0.25,
+					"memUsedBytes": 1024,
+					"memTotalBytes": 2048,
+					"diskUsedBytes": 1024,
+					"diskTotalBytes": 2048
+				},
+				"sandboxes": [
+					{
+						"id": "sbx_1",
+						"kind": "microvm",
+						"cpu": 0.5,
+						"memUsedBytes": 512,
+						"memLimitBytes": 1024,
+						"memSource": "guest",
+						"diskUsedBytes": 512,
+						"diskTotalBytes": 1024,
+						"ioPressure": 0.5,
+						"oomKills": 1,
+						"memPressureSome": 0.5,
+						"memPressureFull": 0.25
+					}
+				]
+			}
+		},
+		"usage.ack": { "type": "usage.ack", "acked": 1 },
+		"call": {
+			"type": "call",
+			"id": "1",
+			"method": "sandbox.get",
+			"params": { "sandboxId": "sbx_1" },
+			"operationId": "op_1",
+			"run": "run_1"
+		},
+		"result": {
+			"type": "result",
+			"id": "1",
+			"result": {},
+			"error": { "code": "internal", "message": "it failed", "memoryDropped": true, "left": "paused" }
+		},
+		"event": {
+			"type": "event",
+			"call": "1",
+			"event": {
+				"kind": "sandbox",
+				"sandbox": { "$sandbox": {} },
+				"stdout": "b3V0",
+				"stderr": "ZXJy",
+				"stdoutBytes": 3,
+				"stderrBytes": 3,
+				"at": 1767225600000,
+				"egress": [
+					{
+						"at": 1767225600000,
+						"sandboxId": "sbx_1",
+						"method": "GET",
+						"host": "api.example",
+						"port": 443,
+						"path": "/v1",
+						"allowed": true,
+						"reason": "a rule",
+						"rule": "rule_1",
+						"code": "denied",
+						"swapped": ["API_KEY"],
+						"inspected": true,
+						"status": 200,
+						"bytesUp": 10,
+						"bytesDown": 20
+					}
+				],
+				"signing": [
+					{
+						"at": 1767225600000,
+						"sandboxId": "sbx_1",
+						"allowed": true,
+						"format": "ssh",
+						"keyId": "key_1",
+						"fingerprint": "SHA256:abc",
+						"objectType": "commit",
+						"committer": "a@example.com",
+						"object": "c0ffee",
+						"reason": "not an allowed email"
+					}
+				]
+			}
+		},
+		"stream.close": { "type": "stream.close", "stream": 1, "reason": "ok 5" },
+		"stream.ack": { "type": "stream.ack", "stream": 1, "acked": 5 },
+		"mesh.peers": { "type": "mesh.peers", "peers": [{ "$meshPeer": {} }] }
+	},
+	"methods": {
+		"sandbox.create": { "params": { "$create": {} }, "result": { "$sandbox": {} } },
+		"sandbox.stop": {
+			"params": { "sandboxId": "sbx_1", "snapshotId": "snap_1", "memory": true, "export": "move_1", "revision": 1 },
+			"result": { "$snapshot": {} }
+		},
+		"sandbox.resume": { "params": { "$boot": {} }, "result": { "$sandbox": {} } },
+		"sandbox.start": { "params": { "$boot": {} }, "result": { "$sandbox": {} } },
+		"sandbox.fork": {
+			"params": {
+				"sandboxId": "sbx_1",
+				"newId": "sbx_2",
+				"admission": "adm_2",
+				"egress": { "$egress": {} },
+				"revision": 1,
+				"snapshotId": "snap_1",
+				"live": true,
+				"env": { "*": "value" },
+				"gitSigning": { "$gitSigning": {} },
+				"clearGitSigning": true,
+				"signingVersion": 1,
+				"mounts": [{ "$mount": {} }]
+			},
+			"result": { "$sandbox": {} }
+		},
+		"sandbox.egress": {
+			"params": { "sandboxId": "sbx_1", "egress": { "$egress": {} }, "revision": 1 },
+			"result": { "ok": true }
+		},
+		"sandbox.delete": {
+			"params": {
+				"sandboxId": "sbx_1",
+				"keepSnapshots": true,
+				"exported": "move_1",
+				"tier": "microvm",
+				"admission": "adm_1",
+				"unnamed": true,
+				"revision": 1
+			},
+			"result": { "ok": true }
+		},
+		"sandbox.get": { "params": { "sandboxId": "sbx_1" }, "result": { "$sandbox": {} } },
+		"sandbox.list": { "params": {}, "result": [{ "$sandbox": {} }] },
+		"sandbox.exec": {
+			"params": {
+				"sandboxId": "sbx_1",
+				"command": "echo hi",
+				"argv": ["echo", "hi"],
+				"cwd": "/home/user",
+				"env": { "*": "value" },
+				"user": "root",
+				"timeoutMs": 1000,
+				"stdin": "aW4=",
+				"stream": true,
+				"detached": true,
+				"attribution": "acct_1",
+				"commandId": "cmd_1"
+			},
+			"result": { "$execResult": {}, "$execStatus": {} }
+		},
+		"sandbox.exec.get": {
+			"params": { "sandboxId": "sbx_1", "commandId": "cmd_1", "waitMs": 1000, "tell": true },
+			"result": { "$execStatus": {} }
+		},
+		"sandbox.exec.kill": { "params": { "sandboxId": "sbx_1", "commandId": "cmd_1" }, "result": { "killed": true } },
+		"sandbox.exec.output": {
+			"params": { "sandboxId": "sbx_1", "commandId": "cmd_1", "stream": "stdout", "offset": 1, "length": 2 },
+			"result": { "data": "b3V0", "offset": 1, "size": 3, "ended": true, "truncated": true, "limit": 1048576 }
+		},
+		"sandbox.files.read": {
+			"params": { "sandboxId": "sbx_1", "path": "/home/user/a", "offset": 1, "length": 4 },
+			"result": { "data": "cGFydA==", "mode": 420, "size": 4, "fileSize": 9, "revision": "1f-2a" }
+		},
+		"sandbox.files.write": {
+			"params": { "sandboxId": "sbx_1", "path": "/home/user/a", "data": "cGFydA==", "mode": 384, "fence": 1 },
+			"result": { "ok": true, "fenced": true }
+		},
+		"sandbox.files.delete": {
+			"params": { "sandboxId": "sbx_1", "path": "/home/user/a", "recursive": true },
+			"result": { "ok": true }
+		},
+		"sandbox.files.list": {
+			"params": { "sandboxId": "sbx_1", "path": "/home/user", "after": "YQ==", "limit": 100 },
+			"result": { "$fileList": {} }
+		},
+		"sandbox.files.open": {
+			"params": { "sandboxId": "sbx_1", "stream": 1, "path": "/home/user/a", "op": "read", "mode": 420, "acks": true },
+			"result": { "size": 5 }
+		},
+		"sandbox.files.extract": {
+			"params": { "sandboxId": "sbx_1", "archive": "/tmp/a.tar", "target": "/home/user", "realTarget": true },
+			"result": { "ok": true }
+		},
+		"sandbox.files.part": {
+			"params": { "sandboxId": "sbx_1", "path": "/home/user/a", "upload": "upload-1", "offset": 1, "data": "cGFydA==" },
+			"result": { "size": 4 }
+		},
+		"sandbox.files.complete": {
+			"params": {
+				"sandboxId": "sbx_1",
+				"path": "/home/user/a",
+				"upload": "upload-1",
+				"size": 5,
+				"sha256": "abababababababababababababababababababababababababababababababab",
+				"mode": 420
+			},
+			"result": { "size": 5, "mode": "644" }
+		},
+		"sandbox.files.abort": {
+			"params": { "sandboxId": "sbx_1", "path": "/home/user/a", "upload": "upload-1" },
+			"result": {}
+		},
+		"sandbox.processes": {
+			"params": { "sandboxId": "sbx_1", "limit": 10 },
+			"result": {
+				"processes": [{ "pid": 7, "command": "node", "cpuPercent": 1.5, "memoryBytes": 4096 }],
+				"total": 1,
+				"sampleMs": 200
+			}
+		},
+		"sandbox.secrets": { "params": { "sandboxId": "sbx_1", "version": 1 }, "result": {} },
+		"sandbox.env": { "params": { "sandboxId": "sbx_1", "env": { "*": "value" } }, "result": { "ok": true } },
+		"sandbox.signing": {
+			"params": { "sandboxId": "sbx_1", "signing": { "$gitSigning": {} }, "version": 1 },
+			"result": { "ok": true }
+		},
+		"sandbox.mounts.refresh": {
+			"params": { "sandboxId": "sbx_1", "path": "/mnt/data", "sync": true },
+			"result": [{ "$mountStatus": {} }]
+		},
+		"sandbox.upgrade": { "params": { "$create": {}, "operationId": "op_1" }, "result": { "$sandbox": {} } },
+		"sandbox.upgrade.freeze": {
+			"params": { "sandboxId": "sbx_1", "operationId": "op_1", "waitMs": 1000 },
+			"result": { "ok": true }
+		},
+		"sandbox.upgrade.thaw": {
+			"params": { "sandboxId": "sbx_1", "operationId": "op_1", "waitMs": 1000 },
+			"result": { "ok": true }
+		},
+		"sandbox.upgrade.settle": {
+			"params": { "sandboxId": "sbx_1", "operationId": "op_1", "waitMs": 1000 },
+			"result": { "state": "done", "sandbox": { "$sandbox": {} }, "error": "it was rolled back" }
+		},
+		"sandbox.export": {
+			"params": { "sandboxId": "sbx_1", "version": "move_1", "live": true, "base": "move_0", "memory": true },
+			"result": {
+				"mapDigest": "sha256:aaaaaaaa",
+				"allocatedBytes": 4096,
+				"memoryMapDigest": "sha256:bbbbbbbb",
+				"memoryAllocatedBytes": 8192
+			}
+		},
+		"sandbox.export.delete": { "params": { "sandboxId": "sbx_1", "version": "move_1" }, "result": {} },
+		"sandbox.import": {
+			"params": {
+				"sandboxId": "sbx_1",
+				"version": "move_1",
+				"mapDigest": "sha256:aaaaaaaa",
+				"holders": [{ "hostId": "host_2", "address": "fd00::2" }],
+				"grant": "grant",
+				"stage": true,
+				"base": "move_0",
+				"memory": {
+					"mapDigest": "sha256:bbbbbbbb",
+					"holders": [{ "hostId": "host_2", "address": "fd00::2" }],
+					"grant": "grant"
+				}
+			},
+			"result": { "$sandbox": {} }
+		},
+		"sandbox.import.cancel": { "params": { "sandboxId": "sbx_1", "version": "move_1" }, "result": {} },
+		"sandbox.memory": {
+			"params": { "sandboxId": "sbx_1" },
+			"result": {
+				"memory": true,
+				"runtime": "firecracker=v1",
+				"bytes": 8192,
+				"refused": "its runtime isn't this host's"
+			}
+		},
+		"snapshot.list": {
+			"params": { "sandboxId": "sbx_1" },
+			"result": { "snapshots": [{ "$snapshot": {} }], "shared": [{ "snapshots": ["snap_1", "snap_2"], "bytes": 3072 }] }
+		},
+		"snapshot.save": {
+			"params": { "sandboxId": "sbx_1", "snapshotId": "snap_1", "memory": true },
+			"result": { "$snapshot": {} }
+		},
+		"snapshot.keep": {
+			"params": { "snapshotId": "snap_2", "from": "snap_1", "name": "before" },
+			"result": { "$snapshot": {} }
+		},
+		"snapshot.delete": { "params": { "snapshotId": "snap_1" }, "result": { "ok": true } },
+		"snapshot.tree": {
+			"params": { "snapshotId": "snap_1", "path": "/home/user", "after": "YQ==", "limit": 100 },
+			"result": { "$fileList": {} }
+		},
+		"snapshot.read": {
+			"params": { "snapshotId": "snap_1", "path": "/home/user/a" },
+			"result": { "data": "cGFydA==", "size": 4 }
+		},
+		"port.open": {
+			"params": { "sandboxId": "sbx_1", "port": 8080, "stream": 1, "acks": true },
+			"result": { "ok": true }
+		},
+		"host.update": {
+			"params": {
+				"version": "0.2.0",
+				"url": "https://downloads.example",
+				"sha256": "abababababababababababababababababababababababababababababababab"
+			},
+			"result": { "ok": true }
+		},
+		"host.images": {
+			"params": { "sandboxId": "sbx_1" },
+			"result": {
+				"version": "images-1",
+				"firecracker": "v1.17.0",
+				"autoUpdate": true,
+				"signatures": "required",
+				"state": "running"
+			}
+		},
+		"host.pools": { "params": {}, "result": {} },
+		"sticky.commit": {
+			"params": { "sandboxId": "sbx_1", "diskId": "disk_1", "version": "v2" },
+			"result": {
+				"version": "v2",
+				"sizeBytes": 8192,
+				"allocatedBytes": 4096,
+				"mapDigest": "sha256:aaaaaaaa",
+				"thawError": "the guest didn't answer"
+			}
+		},
+		"sticky.delete": { "params": { "diskId": "disk_1", "version": "v1" }, "result": {} },
+		"disk.fetch": {
+			"params": {
+				"kind": "sticky",
+				"objectId": "disk_1",
+				"version": "v1",
+				"mapDigest": "sha256:aaaaaaaa",
+				"holders": [{ "hostId": "host_2", "address": "fd00::2" }],
+				"grant": "grant"
+			},
+			"result": {}
+		},
+		"template.build": {
+			"params": {
+				"snapshotId": "tpl_1",
+				"baseImage": "kantel/sandbox",
+				"baseDigest": "sha256:aaaaaaaa",
+				"image": { "$templateImage": {} },
+				"setup": "apt-get update",
+				"env": { "*": "value" },
+				"vcpus": 2,
+				"memoryMiB": 2048,
+				"diskGiB": 20,
+				"keyHash": "c0ffee",
+				"egress": { "$egress": {} },
+				"owner": "acct_1",
+				"copy": { "rootfsKey": "rootfs_1", "imageDigest": "sha256:bbbbbbbb" }
+			},
+			"result": {
+				"ref": "tpl_1",
+				"imageDigest": "sha256:bbbbbbbb",
+				"rootfsKey": "rootfs_1",
+				"source": "dockerfile",
+				"dockerfileDigest": "sha256:cccccccc",
+				"imageRef": "debian:13",
+				"sizeBytes": 4096,
+				"timings": { "*": 1.5 },
+				"cpu": { "$cpu": {} },
+				"runtime": "firecracker=v1"
+			}
+		},
+		"template.delete": { "params": { "snapshotId": "tpl_1" }, "result": { "ok": true } },
+		"secrets.fetch": {
+			"params": { "sandboxId": "sbx_1", "upstream": true },
+			"result": {
+				"version": 1,
+				"entries": [
+					{
+						"placeholder": "ktl_1",
+						"name": "API_KEY",
+						"value": "value",
+						"bindings": [{ "host": "api.example", "pathPrefixes": ["/v1"], "methods": ["GET"] }]
+					}
+				],
+				"upstream": { "url": "https://proxy.example", "headers": { "*": "value" }, "attributionKey": "a2V5" }
+			}
+		},
+		"env.fetch": { "params": { "sandboxId": "sbx_1" }, "result": { "env": { "*": "value" } } },
+		"signing.fetch": {
+			"params": { "sandboxId": "sbx_1" },
+			"result": {
+				"version": 1,
+				"enabled": true,
+				"format": "ssh",
+				"keyId": "key_1",
+				"fingerprint": "SHA256:abc",
+				"allowedEmails": ["a@example.com"],
+				"privateKey": "PEM",
+				"passphrase": "phrase"
+			}
+		},
+		"bucket.fetch": {
+			"params": { "sandboxId": "sbx_1", "bucketSourceId": "bkt_1" },
+			"result": {
+				"id": "bkt_1",
+				"provider": "s3",
+				"bucket": "data",
+				"endpoint": "https://s3.example",
+				"region": "eu-west-1",
+				"credentials": {
+					"accessKeyId": "id",
+					"secretAccessKey": "secret",
+					"sessionToken": "session",
+					"serviceAccountKey": "{}",
+					"accessToken": "token",
+					"expiresAt": 1767225600000
+				}
+			}
+		},
+		"disk.locate": {
+			"params": { "kind": "sticky", "objectId": "disk_1", "version": "v1" },
+			"result": {
+				"mapDigest": "sha256:aaaaaaaa",
+				"holders": [{ "hostId": "host_2", "address": "fd00::2" }],
+				"grant": "grant"
+			}
+		}
+	}
+}

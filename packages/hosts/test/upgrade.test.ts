@@ -13,6 +13,7 @@ import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService, type HostsService } from "../src/service.ts";
 import { createMemoryHostStore, type HostStore, type PlacementRecord } from "../src/store.ts";
 import { createTunnelTickets } from "../src/tunnel.ts";
+import { answeredByHost, sentToHost } from "./protocol-samples.ts";
 
 const BOTH = ["microvm", "isolate"] as const;
 
@@ -177,7 +178,11 @@ class Host {
 		if (message.type !== "call") return;
 		const p = message.params as { [key: string]: unknown };
 		this.calls.push({ method: message.method ?? "", params: p });
-		const answer = (result: unknown) => this.receive(JSON.stringify({ type: "result", id: message.id, result }));
+		sentToHost(message);
+		const answer = (result: unknown) => {
+			answeredByHost(message.method, result);
+			this.receive(JSON.stringify({ type: "result", id: message.id, result }));
+		};
 		const fail = (error: { code: string; message: string }) =>
 			this.receive(JSON.stringify({ type: "result", id: message.id, error }));
 		const id = String(p.sandboxId);

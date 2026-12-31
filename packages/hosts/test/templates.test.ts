@@ -22,6 +22,7 @@ import { createHostsService, type HostsService } from "../src/service.ts";
 import { createMemoryHostStore, type HostStore } from "../src/store.ts";
 import { createTunnelTickets } from "../src/tunnel.ts";
 import { FakeHost, facts } from "./fake-host.ts";
+import { unlikeSamples } from "./protocol-samples.ts";
 
 const RUNTIME = { firecracker: "v1.17.0", guestKernel: "6.1.102+0123456789ab" };
 
@@ -216,6 +217,7 @@ describe("host backend templates", () => {
 		const odd = await backend.buildTemplate?.(buildSpec("host_a"));
 		expect(odd).not.toHaveProperty("cpu");
 		expect(odd).not.toHaveProperty("runtime");
+		expect(unlikeSamples()).toEqual(["template.build result.cpu.model"]);
 	});
 
 	it("builds on an account's own host only for that account, and gives it no attribution key", async () => {

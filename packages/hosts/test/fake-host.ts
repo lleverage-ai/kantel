@@ -17,6 +17,7 @@ import {
 	type HostSandbox,
 } from "../src/protocol.ts";
 import type { HostsService } from "../src/service.ts";
+import { answeredByHost, sentToHost } from "./protocol-samples.ts";
 
 export const facts = (labels: { [key: string]: string } = {}, features?: readonly string[]): HostFacts => ({
 	version: "0.1.0",
@@ -276,6 +277,7 @@ export class FakeHost {
 
 	private onText(message: HostMessage) {
 		this.sent.push(message);
+		sentToHost(message);
 		if (message.type === "stream.close" && typeof message.stream === "number") {
 			// An abort: a write under way is dropped, nothing put in place.
 			this.writes.delete(message.stream);
@@ -375,7 +377,10 @@ export class FakeHost {
 			newId?: string;
 			mounts?: HostMount[];
 		};
-		const answer = (result: unknown) => reply({ result });
+		const answer = (result: unknown) => {
+			answeredByHost(message.method, result);
+			reply({ result });
+		};
 		const fail = (code: string, text: string) => reply({ error: { code, message: text } });
 		/** A sandbox as answered: with its mounts' statuses when the test reports them. */
 		const withMounts = (sandbox: HostSandbox): HostSandbox =>
@@ -441,13 +446,16 @@ export class FakeHost {
 				if (keeps && sandbox.state === "running") this.memories.set(sandbox.id, ran ?? "booted");
 				if (!keeps) this.memories.delete(sandbox.id);
 				this.processes.delete(sandbox.id);
-				const stopped = { ...sandbox, state: "stopped" as const, memory: keeps };
-				this.sandboxes.set(sandbox.id, stopped);
+				this.sandboxes.set(sandbox.id, { ...sandbox, state: "stopped", memory: keeps });
+				// As a host answers it: the automatic snapshot it took.
+				const { snapshotId } = message.params as { snapshotId: string };
+				const { id: sandboxId, tier } = sandbox;
+				const taken = { id: snapshotId, sandboxId, kind: "auto", createdAt: 1, sizeBytes: 0, memory: keeps, tier };
 				if (cold) {
-					setTimeout(() => answer(stopped), 200);
+					setTimeout(() => answer(taken), 200);
 					return;
 				}
-				return answer(stopped);
+				return answer(taken);
 			}
 			case "sandbox.start":
 			case "sandbox.resume": {
