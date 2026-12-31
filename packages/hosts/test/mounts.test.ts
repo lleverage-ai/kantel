@@ -1109,7 +1109,7 @@ describe("the backend's file streams", () => {
 		expect(host.files.has("/home/user/d.txt")).toBe(false);
 	});
 
-	it("read placement once through createRoutedBackend for readFileStream and writeFileStream", async () => {
+	it("go through createRoutedBackend, reading the placement once to route and once to stream", async () => {
 		const { service, store, hostId, backend, connect } = await setup([HOST_FEATURES.fileStreams]);
 		await connect();
 		await backend.create(spec("sbx_one", hostId));
@@ -1121,12 +1121,12 @@ describe("the backend's file streams", () => {
 		});
 		const reads = vi.spyOn(store, "getPlacement");
 		expect(await write(routed, "sbx_one", "/home/user/s.txt", streamOf("hello"))).toEqual({ size: 5 });
-		expect(reads).toHaveBeenCalledTimes(1);
+		expect(reads).toHaveBeenCalledTimes(2);
 		reads.mockClear();
 		const opened = await routed.readFileStream?.("sbx_one", "/home/user/s.txt");
 		expect(opened?.size).toBe(5);
 		expect(await new Response(opened!.body).text()).toBe("hello");
-		expect(reads).toHaveBeenCalledTimes(1);
+		expect(reads).toHaveBeenCalledTimes(2);
 	});
 });
 

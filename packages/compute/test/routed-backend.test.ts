@@ -10,13 +10,7 @@ import type {
 	TemplateRuntime,
 	TemplateSnapshotBytes,
 } from "../src/backend.ts";
-import {
-	createRoutedBackend,
-	HELD_ELSEWHERE,
-	NOT_HELD,
-	rememberRoutedPlacement,
-	takeRoutedPlacement,
-} from "../src/routed-backend.ts";
+import { createRoutedBackend, HELD_ELSEWHERE, NOT_HELD } from "../src/routed-backend.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 
 const host = (id: string, accountId?: string): BackendHost => ({
@@ -469,31 +463,5 @@ describe("createRoutedBackend's optional file and mount methods", () => {
 		expect(bare.writeFileStream).toBeUndefined();
 		expect(bare.extractArchive).toBeUndefined();
 		expect(bare.refreshMounts).toBeUndefined();
-	});
-
-	it("hands a placement read by holds to primary once, leaving later reads in the same call fresh", async () => {
-		const stub = createStubBackend();
-		const seen: (unknown | undefined)[] = [];
-		const primary: SandboxBackend = {
-			...stub,
-			readFile: async (id) => {
-				seen.push(takeRoutedPlacement(id));
-				// A second lookup in the same call gets nothing, and nothing re-arms it after holds returns.
-				rememberRoutedPlacement(id, { hostId: "stale" });
-				seen.push(takeRoutedPlacement(id));
-				return { bytes: new Uint8Array(), size: 0 };
-			},
-		};
-		const routed = createRoutedBackend({
-			primary,
-			fallback: stub,
-			holds: async (id) => {
-				rememberRoutedPlacement(id, { hostId: "host_own" });
-				return true;
-			},
-			holdsSnapshot: () => false,
-		});
-		await routed.readFile("sbx_p1", "/a");
-		expect(seen).toEqual([{ hostId: "host_own" }, undefined]);
 	});
 });

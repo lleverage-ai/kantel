@@ -5,7 +5,6 @@
  * The public sandbox API (docs/site/src/content/docs/api/reference/sandboxes.md) is built over `sandboxes` here; this
  * package doesn't decide who may use which sandbox, only where it runs and how it is reached.
  */
-import { rememberRoutedPlacement, takeRoutedPlacement } from "@kantel/compute";
 import { type Clock, isKantelError, KantelError, systemClock } from "@kantel/contracts";
 import { createCheckedCalls } from "./checked-calls.ts";
 import type { HostCluster } from "./cluster.ts";
@@ -761,10 +760,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				}
 				if (method.startsWith("host.")) throw new KantelError("forbidden", "Host methods aren't a sandbox's");
 				const { hostId: knownHostId, ...hubOptions } = callOptions ?? {};
-				const placement =
-					knownHostId === undefined
-						? (takeRoutedPlacement<PlacementRecord>(sandboxId) ?? (await placementOf(sandboxId)))
-						: undefined;
+				const placement = knownHostId === undefined ? await placementOf(sandboxId) : undefined;
 				const hostId = knownHostId ?? placement!.hostId;
 				const extra = method === HostMethods.stop && !("snapshotId" in params) ? { snapshotId: shortId("snap") } : {};
 				const result = await onHost<T>(hostId, method, { ...params, ...extra, sandboxId }, hubOptions);
@@ -783,7 +779,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			async delete(sandboxId, deleteOptions) {
 				// One attempt's only, while its sandbox may be made again: never by a call that names the sandbox alone.
 				if (deleteOptions?.attempt !== undefined) return copies.letGo(sandboxId, deleteOptions.attempt);
-				const placed = takeRoutedPlacement<PlacementRecord>(sandboxId) ?? (await store.getPlacement(sandboxId));
+				const placed = await store.getPlacement(sandboxId);
 				if (placed === undefined) {
 					const hostId = deleteOptions?.hostId;
 					if (hostId === undefined) throw new KantelError("not_found", "No such sandbox");
@@ -900,12 +896,8 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			},
 			fence: copies.fence,
 			placedOnHost: copies.placedOnHost,
-			async placement(sandboxId) {
-				const routed = takeRoutedPlacement<PlacementRecord>(sandboxId);
-				if (routed !== undefined) return routed;
-				const found = await store.getPlacement(sandboxId);
-				if (found !== undefined) rememberRoutedPlacement(sandboxId, found);
-				return found;
+			placement(sandboxId) {
+				return store.getPlacement(sandboxId);
 			},
 			ask: reports.ask,
 			async openPort(sandboxId, port, sink) {
@@ -940,8 +932,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			},
 			async openFile(sandboxId, params, sink, knownHostId) {
 				if (params.op !== "read" && params.op !== "write") throw new KantelError("invalid", "op is read or write");
-				const hostId =
-					knownHostId ?? (takeRoutedPlacement<PlacementRecord>(sandboxId) ?? (await placementOf(sandboxId))).hostId;
+				const hostId = knownHostId ?? (await placementOf(sandboxId)).hostId;
 				// A file stream's bytes aren't relayed between replicas (`cluster.ts` relays calls and port streams only): the
 				// compute service falls back to the file calls, which are.
 				if (!local.connected(hostId) && hub.connected(hostId)) {
