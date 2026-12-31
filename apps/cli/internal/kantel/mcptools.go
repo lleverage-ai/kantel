@@ -99,7 +99,7 @@ var (
 )
 
 var (
-	sandboxIDProp = str("sandboxId", "The sandbox's ID, such as sbx_4kq9x2mt.")
+	sandboxIDProp = str("sandboxId", "The sandbox's ID, such as sbx_4kq9x2mt, or its name.")
 	commandIDProp = str("commandId", "The command's ID, such as cmd_9a8b7c.")
 	limitProp     = integer("limit", "At most this many; default 50.", intp(1), intp(500))
 	cursorProp    = str("cursor", "A previous answer's nextCursor, for the page after it.")
@@ -772,7 +772,7 @@ var mcpTools = []mcpTool{
 		Name:        "snapshot_list",
 		Description: "List snapshots, newest first: the account's saved ones, or one sandbox's history.",
 		Schema: schema(properties{
-			str("sandboxId", "Only this sandbox's snapshots."),
+			str("sandboxId", "Only this sandbox's snapshots, by its ID or name."),
 			boolean("saved", "Only saved snapshots."),
 			limitProp,
 			cursorProp,

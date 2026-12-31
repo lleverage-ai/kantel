@@ -368,6 +368,68 @@ func TestMCPKantelErrorsAreToolResults(t *testing.T) {
 	}
 }
 
+func TestAConflictsHintIsForWhatConflicts(t *testing.T) {
+	details := func(code, state string) map[string]any {
+		return map[string]any{"code": code, "sandboxId": "sbx_1", "state": state, "hint": "for the CLI"}
+	}
+	for name, tc := range map[string]struct {
+		message string
+		details map[string]any
+		hint    string
+	}{
+		"stopped":       {"The sandbox is stopped", details("sandbox_stopped", "stopped"), "Resume it with sandbox_resume first."},
+		"paused":        {"The sandbox is paused", details("sandbox_paused", "paused"), "Resume it with sandbox_resume first."},
+		"stopping":      {"The sandbox is stopping", details("sandbox_stopping", "stopping"), "Once it has stopped, resume it with sandbox_resume."},
+		"deleting":      {"The sandbox is being deleted", details("sandbox_deleting", "deleting"), ""},
+		"lost":          {"The sandbox is lost", details("sandbox_lost", "lost"), agentSteps[api.SandboxNextStepDelete]},
+		"a name taken":  {"A saved snapshot is already named base", nil, "Choose another name, or pass replace to replace that snapshot."},
+		"a mount":       {"/data/x is in the read-only mount at /data", nil, ""},
+		"other details": {"It changed meanwhile", map[string]any{"code": "pool_in_use"}, ""},
+	} {
+		want := "conflict: " + tc.message
+		if tc.hint != "" {
+			want += "\n" + tc.hint
+		}
+		eq(t, name, kantelErrorResult(&api.Error{Status: 409, Code: "conflict", Message: tc.message, Details: tc.details}).Content[0].Text, want)
+	}
+}
+
+func TestMCPTakesASandboxesNameForItsID(t *testing.T) {
+	web := mcpSandbox(map[string]any{"id": "sbx_web", "name": "web"})
+	twins := []any{mcpSandbox(map[string]any{"id": "sbx_a", "name": "twin"}), mcpSandbox(map[string]any{"id": "sbx_b", "name": "twin"})}
+	f := newFake(t, routes{
+		"GET /v1/sandboxes":         func(call) any { return map[string]any{"items": append([]any{web}, twins...)} },
+		"GET /v1/sandboxes/sbx_web": func(call) any { return web },
+		"GET /v1/snapshots":         func(call) any { return map[string]any{"items": []any{}} },
+	})
+	fixture := &mcpFixture{server: newMCPServer(&api.Client{BaseURL: f.server.URL + "/v1", Token: "ksk_test"}, "", "acc_1", nil), fake: f}
+	asked := 0
+	call := func(tool, ref string) (callResult, string) {
+		answer := resultOf(t, fixture.handle(t, toolCall(asked, tool, map[string]any{"sandboxId": ref}), nil))
+		calls := f.Lines()[asked:]
+		asked += len(calls)
+		return answer, strings.Join(calls, ", ")
+	}
+	_, calls := call("sandbox_get", "web")
+	eq(t, "by name", calls, "GET /v1/sandboxes, GET /v1/sandboxes/sbx_web")
+	query := url.Values(f.Calls()[0].Query)
+	eq(t, "looked up", query.Get("name")+" "+query.Get("all")+" "+query.Get("account"), "web true acc_1")
+	_, calls = call("sandbox_get", "sbx_web")
+	eq(t, "an ID asks nothing more", calls, "GET /v1/sandboxes/sbx_web")
+	call("snapshot_list", "web")
+	eq(t, "a filter", url.Values(f.Calls()[asked-1].Query).Get("sandboxId"), "sbx_web")
+
+	none, calls := call("sandbox_delete", "wbe")
+	eq(t, "none", none.isError, true)
+	contains(t, "none", none.text, `there is no sandbox called "wbe" in this account`)
+	contains(t, "none", none.text, "sandbox_list with all")
+	eq(t, "none calls", calls, "GET /v1/sandboxes")
+	several, calls := call("sandbox_delete", "twin")
+	contains(t, "several", several.text, `2 sandboxes are called "twin": give the ID of the one you mean`)
+	contains(t, "several", several.text, "sbx_b")
+	eq(t, "several calls", calls, "GET /v1/sandboxes")
+}
+
 func TestMCPNamesWhyASandboxCantBePlaced(t *testing.T) {
 	f := newMCPFixture(t, 5*time.Millisecond)
 	away := resultOf(t, f.handle(t, toolCall(20, "sandbox_resume", map[string]any{"sandboxId": "sbx_away"}), nil))
