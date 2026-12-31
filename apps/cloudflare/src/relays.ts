@@ -5,41 +5,39 @@
  *
  * Portable (no `cloudflare:workers`), so the tests run it in Node.
  */
-import { viewerMessage } from "@kantel/hosts/desktop";
+import { desktopSocketPath, HOSTS_DESKTOP_PATH, viewerMessage } from "@kantel/hosts/desktop";
 import { createFairBudget } from "@kantel/hosts/fair-budget";
 import { closeQuietly, type PortSink, type PortStream } from "@kantel/hosts/hub";
 import { openPortWebSocket, type PortWebSocket } from "@kantel/hosts/port-websocket";
-import { LEGACY_PORT_COOKIE, PORT_COOKIE, PORT_COOKIE_BASE } from "@kantel/hosts/ports";
+import { LEGACY_PORT_COOKIE, PORT_COOKIE, PORT_COOKIE_BASE, upgradePath } from "@kantel/hosts/ports";
 import { type PortExposure, RELAY_CLOSE_REVOKED, type RelayAccess } from "@kantel/hosts/relay-access";
+import { HOSTS_TUNNEL_PATH } from "@kantel/hosts/tunnel";
 
-/** The most of one message from a sandbox a relay holds while it arrives. */
+/**
+ * The most of one message from a sandbox a relay holds while it arrives: past it, the socket is closed (1009) before
+ * more of it is held.
+ */
 export const RELAY_MESSAGE_LIMIT = 16 * 1024 * 1024;
-/** The most every relay together holds of messages from sandboxes still arriving, shared fairly between accounts. */
+/**
+ * The most every relay in one object together holds of messages from sandboxes still arriving, shared fairly between
+ * accounts: one there is no room for closes its socket (1009) too.
+ */
 export const RELAY_BUDGET = 32 * 1024 * 1024;
 /** How long a sandbox's server has to answer a relayed WebSocket's handshake. */
 export const RELAY_HANDSHAKE_MS = 15_000;
 
-/**
- * Bounds on relayed WebSockets in one object, which holds more than them: a message from a sandbox past `messageBytes`, or one
- * there is no room for in `budgetBytes`, which every relay shares, or in its account's part of them, closes its socket
- * (1009) before more of it is held.
- */
-export interface RelayLimits {
-	readonly messageBytes?: number;
-	readonly budgetBytes?: number;
-	readonly handshakeMs?: number;
-}
+/** `/v1/hosts/tunnel/{ticket}[/{path}]`: a sandbox's port, as the ticket grants. */
+export const TUNNEL_PATH = new RegExp(`^${HOSTS_TUNNEL_PATH}/([A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+)(/.*)?$`);
 
-/** A WebSocket to pass through to a sandbox's port. */
-export interface SocketTarget {
+/**
+ * What the stack decides of a WebSocket it lets in to a sandbox's port. The rest of its target is the request's own
+ * (`socketTargetOf`), so this stays small however big that is, for the Worker to pass on beside it.
+ */
+export interface SocketGrant {
 	readonly sandboxId: string;
 	/** The sandbox's account, for its part of `RELAY_BUDGET`. */
 	readonly accountId: string;
 	readonly port: number;
-	/** Path and query on the port. */
-	readonly path: string;
-	/** The Host it is opened with: an exposed port's public name; absent, `127.0.0.1:{port}` (DevTools wants that). */
-	readonly host?: string;
 	/** A view-only desktop's: only what a viewer needs to watch passes (`viewerMessage`). */
 	readonly viewOnly?: boolean;
 	/** What the relay's access log calls it: `desktop`, `cdp`, `port 3000`. */
@@ -47,6 +45,14 @@ export interface SocketTarget {
 	readonly grantee?: string;
 	/** An exposed port's: the relay ends with that exposure. */
 	readonly exposure?: PortExposure;
+}
+
+/** A WebSocket to pass through to a sandbox's port. */
+export interface SocketTarget extends SocketGrant {
+	/** Path and query on the port. */
+	readonly path: string;
+	/** The Host it is opened with: an exposed port's public name; absent, `127.0.0.1:{port}` (DevTools wants that). */
+	readonly host?: string;
 	/**
 	 * Headers for the sandbox's server: an exposed port's application cookies (Kantel's gate cookie taken out) and
 	 * `Authorization`, as its pages get them. None for a desktop or CDP, which never get the console's credentials.
@@ -153,14 +159,13 @@ export interface RelaysOptions {
 	readonly openPort: (sandboxId: string, port: number, sink: PortSink) => Promise<PortStream>;
 	/** What each is held in while it is open, and ended by. */
 	readonly access: Pick<RelayAccess, "track" | "start" | "stop" | "size">;
-	readonly limits?: RelayLimits;
 }
 
 export interface Relays {
 	/**
 	 * Opens `target`'s WebSocket on the sandbox's port, offering the client's `protocols`, and passes messages both ways;
 	 * closed with 4003 once its holder loses access to the sandbox. What the sandbox sends is held only within
-	 * `RelayLimits` while it arrives.
+	 * `RELAY_MESSAGE_LIMIT` and `RELAY_BUDGET` while it arrives.
 	 */
 	relay(target: SocketTarget, client: SocketClient, protocols?: readonly string[]): RelayedSocket;
 	/** Opens a raw tunnel, closed with 4003 once its holder loses access. Undefined, the client closed, if it fails. */
@@ -170,9 +175,9 @@ export interface Relays {
 	): Promise<{ write(bytes: Uint8Array): void; close(): void } | undefined>;
 }
 
-export function createRelays({ openPort, access, limits = {} }: RelaysOptions): Relays {
+export function createRelays({ openPort, access }: RelaysOptions): Relays {
 	/** What every relay holds together of messages from sandboxes still arriving (`openPortWebSocket`'s budget). */
-	const relayBudget = createFairBudget(limits.budgetBytes ?? RELAY_BUDGET);
+	const relayBudget = createFairBudget(RELAY_BUDGET);
 	/** Holds a session in the relay's access while it is open; the answer lets go of it. */
 	const held = (
 		session: Pick<SocketTarget, "sandboxId" | "kind" | "grantee" | "exposure">,
@@ -240,9 +245,9 @@ export function createRelays({ openPort, access, limits = {} }: RelaysOptions): 
 				{
 					protocols,
 					...(target.headers === undefined ? {} : { headers: target.headers }),
-					maxMessageBytes: limits.messageBytes ?? RELAY_MESSAGE_LIMIT,
+					maxMessageBytes: RELAY_MESSAGE_LIMIT,
 					budget: relayBudget.share(target.accountId),
-					openMs: limits.handshakeMs ?? RELAY_HANDSHAKE_MS,
+					openMs: RELAY_HANDSHAKE_MS,
 				},
 			);
 			const opened = inner;
@@ -321,6 +326,24 @@ export function portSocketHeaders(headers: Headers, url: URL): Record<string, st
 	const address = headers.get("cf-connecting-ip");
 	if (address !== null) out["x-forwarded-for"] = address;
 	return out;
+}
+
+/** Where the WebSocket `request` opens goes, as `grant` lets it. */
+export function socketTargetOf(grant: SocketGrant, request: Request): SocketTarget {
+	const url = new URL(request.url);
+	if (grant.exposure !== undefined) {
+		return {
+			...grant,
+			path: upgradePath(url),
+			host: request.headers.get("host") ?? url.host,
+			headers: portSocketHeaders(request.headers, url),
+		};
+	}
+	if (url.pathname.startsWith(`${HOSTS_DESKTOP_PATH}/`)) {
+		return { ...grant, path: desktopSocketPath(grant.viewOnly === true, url.search) };
+	}
+	// A tunnel's path takes the request's query.
+	return { ...grant, path: `${TUNNEL_PATH.exec(url.pathname)?.[2] ?? "/"}${url.search}` };
 }
 
 /** A close code a client may be sent: the port's own, or 1011 for one only a runtime may use. */

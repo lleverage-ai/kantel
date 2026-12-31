@@ -129,6 +129,41 @@ describe("a host's link in an object of its own", { timeout: 60_000 }, () => {
 		expect(await worker.stackEcho(id, 128)).toEqual({ came: 128, inOrder: true });
 	});
 
+	it("passes on the largest request there is as the stack does, adding no more to it than to a small one", async () => {
+		const seen: string[][] = [];
+		for (const objects of ["on", "host_someoneelse"]) {
+			const { worker, host, hostId, id } = await setup(objects);
+			const { body: port } = await worker.api<{ url: string }>("POST", `/v1/sandboxes/${id}/ports`, { port: 3000 });
+			// Cloudflare takes 16 KB of address and 128 KB of headers.
+			const url = `${port.url}&next=${"n".repeat(15_000)}`;
+			const headers = {
+				cookie: `app=${"c".repeat(110_000)}; kantel_port=theirs`,
+				authorization: `Bearer ${"a".repeat(8_000)}`,
+			};
+			const page = await worker.miniflare.dispatchFetch(url, {
+				headers: { ...headers, "sec-fetch-site": "cross-site" },
+			});
+			expect(page.status).toBe(200);
+			const live = await client(worker, url, headers);
+			live.socket.send("hot");
+			await eventually(() => expect(live.got).toEqual(["hot"]));
+			const [handshake = ""] = host.handshakes;
+			// What differs by the run: the sandbox's name, and the handshake's key.
+			const same = (head: string) =>
+				head.replaceAll(new URL(port.url).host, "HOST").replace(/(sec-websocket-key: ).*/i, "$1KEY");
+			seen.push([same(await page.text()), same(handshake)]);
+			if (objects === "on") expect(await worker.mostAdded(hostId)).toBeLessThan(1_000);
+		}
+		const [apart, stacks] = seen;
+		expect(apart).toEqual(stacks);
+		for (const head of apart ?? []) {
+			expect(head.startsWith(`GET /?next=${"n".repeat(15_000)} HTTP/1.1\r\nHost: HOST\r\n`)).toBe(true);
+			expect(head).toContain(`app=${"c".repeat(110_000)}\r\n`);
+			expect(head).toContain(`Bearer ${"a".repeat(8_000)}\r\n`);
+			expect(head).not.toMatch(/kantel_port|_token|x-kantel-way/i);
+		}
+	});
+
 	it("does a command once whose object is reset under it", async () => {
 		const { worker, host, hostId, run } = await setup();
 		let finish: () => void = () => undefined;
@@ -185,6 +220,57 @@ describe("a host's link in an object of its own", { timeout: 60_000 }, () => {
 });
 
 describe("the switch", { timeout: 60_000 }, () => {
+	it.each(["on", "host_someoneelse"])(
+		"asks the stack once of a request, whoever's it is to serve: %s",
+		async (objects) => {
+			const { worker, id } = await setup(objects);
+			const { body: port } = await worker.api<{ url: string }>("POST", `/v1/sandboxes/${id}/ports`, { port: 3000 });
+			const open = port.url.replace(/\?.*/, "");
+			const calls = async (
+				url: string,
+				init: { method?: string; body?: string; headers?: Record<string, string> } = {},
+			) => {
+				await worker.stackCalls();
+				const answer = await worker.miniflare.dispatchFetch(url, { redirect: "manual", ...init });
+				return { answer, text: await answer.text(), calls: await worker.stackCalls() };
+			};
+			const upload = { method: "POST", body: "hello" };
+			expect(await calls(open, upload)).toMatchObject({ answer: { status: 401 }, calls: 1 });
+			expect(await calls(open.replace("3000-", "4000-"))).toMatchObject({ answer: { status: 404 }, calls: 1 });
+			const traded = await calls(port.url);
+			expect(traded).toMatchObject({ answer: { status: 303 }, calls: 1 });
+			const cookie = traded.answer.headers.get("set-cookie")?.replace(/;.*/, "") ?? "";
+			const posted = await calls(open, { ...upload, headers: { cookie } });
+			expect(posted).toMatchObject({ answer: { status: 200 }, calls: 1 });
+			expect(posted.text).toMatch(/^POST \/ HTTP\/1\.1\r\n[\s\S]*\r\n\r\nhello$/);
+			expect(posted.answer.headers.get("cache-control")).toBe("private, no-cache");
+			// A WebSocket refused: closed with the stack's code, by the Worker.
+			for (const [url, code] of [
+				[open, 4401],
+				[`${ORIGIN}/v1/hosts/tunnel/${"a".repeat(16)}.${"b".repeat(43)}`, 4003],
+				[`${ORIGIN}/v1/hosts/desktop/${"a".repeat(16)}.${"b".repeat(43)}/api/websockets`, 4003],
+				[`${ORIGIN}/v1/hosts/connect`, 4003],
+			] as const) {
+				await worker.stackCalls();
+				const refused = await client(worker, url);
+				await eventually(() => expect(refused.closed).toEqual([code]));
+				expect(await worker.stackCalls()).toBe(1);
+			}
+		},
+	);
+
+	it("leaves a request to a stack that can't be asked yet, as during a deploy, its body and all", async () => {
+		const { worker, id } = await setup();
+		const { body: port } = await worker.api<{ url: string }>("POST", `/v1/sandboxes/${id}/ports`, { port: 3000 });
+		await worker.olderStack();
+		const headers = { "sec-fetch-site": "cross-site" };
+		const page = await worker.miniflare.dispatchFetch(port.url, { method: "POST", body: "hello", headers });
+		expect([page.status, await page.text()]).toEqual([200, expect.stringMatching(/\r\n\r\nhello$/)]);
+		const live = await client(worker, port.url);
+		live.socket.send("hot");
+		await eventually(() => expect(live.got).toEqual(["hot"]));
+	});
+
 	it("holds only the hosts it names apart, and leaves the rest and everything refused to the stack", async () => {
 		const worker = await startWorker("host_someoneelse");
 		closers.push(() => worker.close());

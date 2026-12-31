@@ -15,7 +15,11 @@ host ──WebSocket──► Worker ──► KantelHostLink ◄── Worker �
 - The object runs a gateway's own hub (`createHostHub`): the same windows, timeouts and close codes. What the hub asks
   of its service goes to the stack (`@kantel/hosts/link-holder`), whose service has a hub that reaches those links
   (`@kantel/hosts/held-hosts`) and still takes a host that dials it.
-- The Worker asks the stack where a host's dial or a port's client goes (`wayTo`). The stack answers all it refuses.
+- The Worker asks the stack once what becomes of a host's dial or a port's client (`wayTo`): the way to an object, a
+  refusal, a redirect, or the page itself where the stack holds the link. Only a WebSocket over a link the stack holds is
+  asked for again, once a session, as none can be handed back over RPC.
+- The way says only what the stack decided, under 1 KB beside the request's own headers (Cloudflare takes 128 KB in all).
+  The object reads the path, cookies and the rest off the request.
 
 **The replicas' seams.** Reused: `HostHub`, `createReliableHub`, `createRelayAccess` and their tests, which run over both
 kinds of link. Not reused: `ClusterStore`'s claims and heartbeats, and signed requests. Replicas are equals that meet
@@ -31,6 +35,24 @@ The stack checks the credential before the Worker hands the socket over, and the
 | Key revoked, sign-in ended, person left, port hidden (4003, asked every 2 s) | The same code in the object, asking the stack for all its sessions in one call |
 | Newer connection (4008), silent host (4009) | The same, by the object's hub |
 | Sandbox stopped or deleted | The same: its host ends the stream |
+
+### Why each page's request still asks the stack
+
+A page with 80 assets is 80 calls of the stack, though its bytes pass it by. A port hidden, or given another token, is
+refused from the next request; a key revoked, a sign-in ended or a person removed, within the second an answer is reused
+for (`RelayAccess.allowed`). For the host's object to decide instead:
+
+- The Worker would have to know the host by the port's name. A guess kept from the last answer would do, if the object
+  checked it.
+- The object would have to hear of every change before the stack answers whoever made it: ports, keys, sign-ins,
+  members and who sees a sandbox. Those are in several stores, some end by the clock, and none says so today. While an
+  object can't be told, either the change waits or the port stays open.
+- With an answer kept for a time instead, a hidden port would stay open for that time.
+
+So access would end later than now, or a revocation would depend on an object answering. A call is about 1 ms of CPU
+(the Worker's part included, on a busy machine), so those 80 are under a tenth of a second of the stack's time: not worth
+either. If the calls themselves become the load, the object can ask about all the requests that reach it in one turn
+together, as it does for open sessions. That is as prompt as now, but saves calls, not checks, and still needs the guess.
 
 ## One owner
 
@@ -71,7 +93,8 @@ Past 8 MiB unsaid, the object closes its host's link, and the host says everythi
 - **Memory:** 128 MB for one host. The stack's budgets are now each object's: 32 MiB waiting for the host, 32 MiB of
   relayed messages, 24 MiB of pages, 12 MiB of uploads, 8 MiB unsaid. All full they come close to it, as in the stack
   today, but then only that host's object goes.
-- **RPC:** none for a port's frame. One for a heartbeat or tick. For a command, one, and one per batch of output.
+- **RPC:** none for a port's frame. One for a page's request, a session's opening, a heartbeat or a tick. For a command,
+  one, and one per batch of output.
 - **A quiet host, a day:** its object never sleeps, so 10,800 GB-s, about $0.14 at list price. Its 23,040 messages count as
   1,152 requests.
 - **Hibernation: later.** It needs 10 s of quiet and a host ticks every 5 s, and it wouldn't keep links up over a deploy.
@@ -85,6 +108,12 @@ Past 8 MiB unsaid, the object closes its host's link, and the host says everythi
 3. Name a few hosts by ID, separated by commas, then set `on`. `off` turns it off. Each deploy reconnects every host once.
 
 An old host or CLI sees nothing. After a stack reset a host gets one more welcome, as when its settings change.
+
+## Changing what they say to each other
+
+A deploy reaches the Worker at once, and the stack and each host's object some minutes later, each in its own time. So once
+the class has been deployed, a change to `wayTo`, to `HostWay` or to what an object asks of the stack takes two deploys: the
+first reads the new form beside the old, and the second writes it. A rollback is the same in reverse.
 
 ## Measured
 

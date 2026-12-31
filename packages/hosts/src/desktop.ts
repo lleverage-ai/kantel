@@ -60,6 +60,11 @@ export function desktopPath(ticket: string, mode: DesktopMode): string {
 	return `${HOSTS_DESKTOP_PATH}/${ticket}/${mode === "view" ? "#shared" : ""}`;
 }
 
+/** Path and query on the port of a desktop's socket: a viewer's own query (a role, a player slot, a token) never reaches Selkies. */
+export function desktopSocketPath(viewOnly: boolean, search: string): string {
+	return `${DESKTOP_SOCKET}${viewOnly ? "?role=viewer" : search}`;
+}
+
 /** The ticket and the rest of the path, for a path under `HOSTS_DESKTOP_PATH`. */
 export function parseDesktopPath(pathname: string): { readonly ticket: string; readonly rest?: string } | undefined {
 	const match = PATH.exec(pathname);
@@ -281,18 +286,15 @@ export function createDesktopRoutes(options: DesktopRoutesOptions): DesktopRoute
 			const grant = await grantOf(target.ticket);
 			if (grant === undefined || target.rest !== DESKTOP_SOCKET) return "refused";
 			const surface = STREAM_PORTS.get(grant.port) ?? "desktop";
-			if (grant.desktop === "view") {
-				// The client's own query (a role, a player slot, a token) never reaches Selkies.
-				return {
-					sandboxId: grant.sandboxId,
-					port: grant.port,
-					surface,
-					path: `${DESKTOP_SOCKET}?role=viewer`,
-					accept: viewerMessage,
-					grant,
-				};
-			}
-			return { sandboxId: grant.sandboxId, port: grant.port, surface, path: `${DESKTOP_SOCKET}${url.search}`, grant };
+			const viewOnly = grant.desktop === "view";
+			return {
+				sandboxId: grant.sandboxId,
+				port: grant.port,
+				surface,
+				path: desktopSocketPath(viewOnly, url.search),
+				...(viewOnly ? { accept: viewerMessage } : {}),
+				grant,
+			};
 		},
 	};
 }
