@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -234,15 +235,16 @@ func withoutPEM(bundle, own string) string {
 }
 
 // egressRevision is the revision of the egress a sandbox has: the latest the host has taken (kept on disk, a null
-// egress's too), or what its kept egress says (from a host before the floor was kept).
-func (h *Host) egressRevision(t Tier, sandboxID string) int64 {
-	held := h.revisionFloor(sandboxID)
+// egress's too), or what its kept egress says (from a host before the floor was kept). unread is why its floor can't be
+// read: it has had held at least, and maybe a later one.
+func (h *Host) egressRevision(t Tier, sandboxID string) (held int64, unread error) {
+	held, _, unread = h.loadFloor(sandboxID)
 	if r, ok := t.(egressReader); ok {
 		if e, err := r.EgressOf(sandboxID); err == nil && e != nil && e.Revision > held {
 			held = e.Revision
 		}
 	}
-	return held
+	return held, unread
 }
 
 // withRevision is e (a copy) carrying revision, which the tier keeps with it; e itself when unordered or nil.
@@ -281,7 +283,8 @@ func forkRevisionOf(p proto.ForkParams) int64 {
 
 // floorDir holds each sandbox's revision floor: a file per sandbox holding the latest egress revision the host has
 // taken for it. It outlives a null egress, which leaves nothing in meta.json to order by, and a host restart. As every
-// boot takes a revision of its own, it also tells a stop of an earlier run (proto.StopParams.Revision).
+// boot takes a revision of its own, it also tells a stop of an earlier run (proto.StopParams.Revision). A file that can't
+// be read may be removed by hand: its sandbox is then ordered by the egress it has kept alone.
 func (h *Host) floorDir() string { return filepath.Join(h.cfg.Root, "egress-revision") }
 
 // floorFile is a sandbox's floor file, or "" for an ID that isn't a plain name (never one of Kantel's).
@@ -292,25 +295,59 @@ func (h *Host) floorFile(sandboxID string) string {
 	return filepath.Join(h.floorDir(), sandboxID)
 }
 
-// revisionFloor is the latest egress revision the host has taken for a sandbox, 0 for none.
-func (h *Host) revisionFloor(sandboxID string) int64 {
-	taken, _ := h.loadFloor(sandboxID)
-	return taken
-}
-
-// loadFloor is a sandbox's floor as taken and as it is on disk, read from there the first time.
-func (h *Host) loadFloor(sandboxID string) (taken, durable int64) {
+// loadFloor is a sandbox's floor as taken and as it is on disk (0 for none), read from there the first time. A file that
+// is there but can't be read, or says no revision, isn't none: that is an error, and it is read again the next time, so
+// one that comes back, or is mended or removed by hand, needs no restart.
+func (h *Host) loadFloor(sandboxID string) (taken, durable int64, err error) {
 	if taken, durable, ok := h.floors.get(sandboxID); ok {
-		return taken, durable
+		return taken, durable, nil
 	}
 	var v int64
 	if path := h.floorFile(sandboxID); path != "" {
-		if raw, err := os.ReadFile(path); err == nil {
-			v, _ = strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+		raw, err := os.ReadFile(path)
+		if err == nil {
+			if v, err = strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64); err == nil && v <= 0 {
+				err = fmt.Errorf("%d is no revision", v)
+			}
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return 0, 0, err
 		}
 	}
 	h.floors.set(sandboxID, v, v)
-	return v, v
+	return v, v, nil
+}
+
+// floorClockSlack is how far apart Kantel's clock and the host's may be (afterUnreadFloor).
+const floorClockSlack = time.Minute
+
+// afterUnreadFloor is whether what Kantel decided at revision came after a sandbox's floor that can't be read. The floor
+// was taken no later than its file was written, and Kantel numbers by its clock (in milliseconds), so a revision from
+// after that is a later one: any new boot's or change of rules'. So is anything that comes once no call from
+// before it was written can still be on its way, which bounds how long the owner's stop or delete may be refused.
+func (h *Host) afterUnreadFloor(sandboxID string, revision int64) bool {
+	written := h.floorWritten(sandboxID)
+	return revision > written.Add(floorClockSlack).UnixMilli() || time.Since(written) > endedAdmissionsKept
+}
+
+// hostStarted is when this run of the host began.
+var hostStarted = time.Now()
+
+// floorWritten is when a sandbox's floor that this run hasn't read was written, at the latest: when its file was, or,
+// where that can't be told, before this run began.
+func (h *Host) floorWritten(sandboxID string) time.Time {
+	if st, err := os.Lstat(h.floorFile(sandboxID)); err == nil && st.ModTime().Before(time.Now()) {
+		return st.ModTime()
+	}
+	return hostStarted
+}
+
+// errFloorUnread refuses what may have been decided before a sandbox's floor that can't be read.
+func (h *Host) errFloorUnread(sandboxID, what string, unread error) error {
+	h.logf("egress revision floor for %s can't be read: %v", sandboxID, unread)
+	return &proto.Error{Code: proto.ErrUnavailable, Message: fmt.Sprintf(
+		"the host can't read the egress revision it keeps of sandbox %s, so it can't tell whether this %s is from before its last start or change of rules: start it or change its rules again, or try this again after %s",
+		sandboxID, what, h.floorWritten(sandboxID).Add(endedAdmissionsKept).UTC().Format("15:04 UTC on 2 January"))}
 }
 
 // egressFloors are the latest egress revisions the host has taken, by sandbox ID, and what of them is on disk (floorDir):
@@ -318,32 +355,59 @@ func (h *Host) loadFloor(sandboxID string) (taken, durable int64) {
 // floor holds that sandbox's lifecycle lock, which keeps its file and what is held here in step. mu is the whole host's,
 // so it is never held over the disk: one sandbox's slow write would hold up every other's boot and rules.
 type egressFloors struct {
-	mu      sync.Mutex
-	taken   map[string]int64
-	durable map[string]int64
+	mu   sync.Mutex
+	held map[string]egressFloor
+}
+
+type egressFloor struct {
+	taken, durable int64
+	// at is when it was last set.
+	at time.Time
 }
 
 func (f *egressFloors) get(sandboxID string) (taken, durable int64, ok bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	taken, ok = f.taken[sandboxID]
-	return taken, f.durable[sandboxID], ok
+	floor, ok := f.held[sandboxID]
+	return floor.taken, floor.durable, ok
 }
 
 func (f *egressFloors) set(sandboxID string, taken, durable int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.taken == nil {
-		f.taken, f.durable = map[string]int64{}, map[string]int64{}
+	if f.held == nil {
+		f.held = map[string]egressFloor{}
 	}
-	f.taken[sandboxID], f.durable[sandboxID] = taken, durable
+	f.held[sandboxID] = egressFloor{taken: taken, durable: durable, at: time.Now()}
 }
 
 func (f *egressFloors) forget(sandboxID string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	delete(f.taken, sandboxID)
-	delete(f.durable, sandboxID)
+	delete(f.held, sandboxID)
+}
+
+// release lets go of a floor that is all on disk, to be read from there again.
+func (f *egressFloors) release(sandboxID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if floor := f.held[sandboxID]; floor.durable >= floor.taken {
+		delete(f.held, sandboxID)
+	}
+}
+
+// ids are the sandboxes a floor is held for.
+func (f *egressFloors) ids() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Collect(maps.Keys(f.held))
+}
+
+// lastSet is when a sandbox's floor was last set here, zero for none.
+func (f *egressFloors) lastSet(sandboxID string) time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.held[sandboxID].at
 }
 
 // floorWriteAttempts is how many times a floor write is tried before the call that needs it fails.
@@ -364,7 +428,7 @@ func (h *Host) orderEgress(t Tier, sandboxID string, revision int64) (bool, erro
 	if revision <= 0 {
 		return true, nil
 	}
-	if h.egressRevision(t, sandboxID) > revision {
+	if held, _ := h.egressRevision(t, sandboxID); held > revision {
 		return false, nil
 	}
 	return true, h.raiseFloor(sandboxID, revision)
@@ -386,12 +450,16 @@ func (h *Host) orderNew(t Tier, sandboxID string, revision int64) error {
 
 // raiseFloor records that the host takes a sandbox's egress at revision (it never goes down) and writes it to disk,
 // synced, unless it is there already: the same revision again (a retry) writes it again if an earlier write failed.
-// An error means it is held in memory only.
+// An error means it is held in memory only, or, where the floor there is can't be read, that revision may be older than it
+// (afterUnreadFloor): one that isn't takes its place.
 func (h *Host) raiseFloor(sandboxID string, revision int64) error {
 	if revision <= 0 {
 		return nil
 	}
-	taken, durable := h.loadFloor(sandboxID)
+	taken, durable, unread := h.loadFloor(sandboxID)
+	if unread != nil && !h.afterUnreadFloor(sandboxID, revision) {
+		return h.errFloorUnread(sandboxID, "call", unread)
+	}
 	want := max(taken, revision)
 	h.floors.set(sandboxID, want, durable)
 	if durable >= want {
@@ -419,8 +487,80 @@ func (h *Host) raiseFloor(sandboxID string, revision int64) error {
 func (h *Host) forgetFloor(sandboxID string) {
 	if path := h.floorFile(sandboxID); path != "" {
 		_ = os.Remove(path)
+		// What a write that was cut short left.
+		_ = os.Remove(path + floorPartial)
 	}
 	h.floors.forget(sandboxID)
+}
+
+// floorPartial ends the name of a floor's file as it is written (fsutil.WriteFileDurably).
+const floorPartial = ".tmp"
+
+// floorSweepEvery is how often sweepFloors runs.
+const floorSweepEvery = time.Hour
+
+func (h *Host) sweepFloorsEvery(ctx context.Context) {
+	ticker := time.NewTicker(floorSweepEvery)
+	defer ticker.Stop()
+	for {
+		h.sweepFloors()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// sweepFloors drops the floors of sandboxes this host doesn't have: those whose create or fork failed (unmade), kept to
+// refuse an older attempt until none can still be on its way (endedAdmissionsKept).
+func (h *Host) sweepFloors() {
+	ids := h.floors.ids()
+	files, err := os.ReadDir(h.floorDir())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		h.logf("egress revision floors: %v", err)
+	}
+	for _, f := range files {
+		ids = append(ids, strings.TrimSuffix(f.Name(), floorPartial))
+	}
+	slices.Sort(ids)
+	for _, id := range slices.Compact(ids) {
+		if _, making := h.making.get(id); !making && !h.onHost(id) {
+			h.sweepFloor(id)
+		}
+	}
+}
+
+func (h *Host) sweepFloor(id string) {
+	defer h.lifecycle.lock(id)()
+	if h.onHost(id) {
+		return
+	}
+	last := h.floors.lastSet(id)
+	if path := h.floorFile(id); path != "" {
+		for _, p := range []string{path, path + floorPartial} {
+			st, err := os.Lstat(p)
+			if err == nil && st.ModTime().After(last) {
+				last = st.ModTime()
+			} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return
+			}
+		}
+	}
+	if time.Since(last) > endedAdmissionsKept {
+		h.forgetFloor(id)
+	}
+}
+
+// onHost is whether the host has a sandbox: in a tier, or on disk alone, as its tier may be off this time.
+func (h *Host) onHost(id string) bool {
+	if _, _, err := h.tierWith(id); err == nil {
+		return true
+	}
+	return slices.ContainsFunc([]string{microvm.Tier, isolate.Tier}, func(tier string) bool {
+		_, err := os.Lstat(filepath.Join(h.cfg.Root, tier, "sandboxes", id))
+		return !errors.Is(err, os.ErrNotExist)
+	})
 }
 
 func (h *Host) logf(format string, args ...any) {

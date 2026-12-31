@@ -150,9 +150,10 @@ func (h *Host) Run(ctx context.Context, update Updater) error {
 		return errors.New("not registered: run `kantel-host join`")
 	}
 	// Usage samples go out on whichever connection is up, and wait (a bounded few) while none is.
-	usageCtx, stopUsage := context.WithCancel(ctx)
-	defer stopUsage()
-	go h.RunUsage(usageCtx)
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	go h.RunUsage(runCtx)
+	go h.sweepFloorsEvery(runCtx)
 	h.awaitIsolateRuntime(ctx, isolateRuntimeWait)
 	var again reconnects
 	var giveUp time.Time
