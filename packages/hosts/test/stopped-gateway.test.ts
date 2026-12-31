@@ -46,14 +46,14 @@ function holding(method: string) {
 
 async function setup(
 	features: readonly string[] | undefined = [HOST_FEATURES.making],
-	options: { readonly callTimeoutMs?: number } = {},
+	options: { readonly callTimeoutMs?: number; readonly reconnectWaitMs?: number } = {},
 ) {
 	let skew = 0;
 	const now = () => Date.now() + skew;
 	const store = createMemoryHostStore();
 	const service = createHostsService({
-		...options,
 		reconnectWaitMs: 0,
+		...options,
 		store,
 		publicUrl: "https://kantel.test",
 		log: () => undefined,
@@ -645,6 +645,61 @@ describe("the clean-ups of an attempt given up on", () => {
 		}
 
 		it("is never taken for word on a later attempt's: that it stopped", () => overtaken("getHost", "stopped"));
+	});
+
+	describe("and what comes late of a call for it, once another is placed at the same time by the clock", () => {
+		const id = "sbx-same-time";
+		/** Another attempt's placement in its place, told apart by its name alone. */
+		const replace = async (store: Setup["store"], state: string) => {
+			const next = await store.updatePlacement(id, (latest) => ({ ...latest, admission: "adm_next", state }));
+			return { stands: async () => expect(await store.getPlacement(id)).toEqual(next) };
+		};
+
+		it("leaves it as it is: what its host has", async () => {
+			const { service, store, host } = await setup(NAMES);
+			await service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt: 0 });
+			const read = await store.updatePlacement(id, (latest) => ({ ...latest, state: "starting" }));
+			if (read === undefined) throw new Error("not placed");
+			const gets = holding("sandbox.get");
+			host.hold = gets.hold;
+			const asked = service.sandboxes.ask(read);
+			await gets.held();
+			const { stands } = await replace(store, "starting");
+			gets.letGo();
+			expect(await asked).toBe("unsure");
+			await stands();
+		});
+
+		it.each(["made", "refused"])("leaves it as it is: one made again after its host was lost, %s", async (came) => {
+			const { service, store, host } = await setup(NAMES);
+			const creates = holding("sandbox.create");
+			host.hold = creates.hold;
+			const again = service.sandboxes.create({
+				tier: "microvm",
+				sandboxId: id,
+				attempt: 1,
+				replacesLost: { hostId: "host_gone" },
+			});
+			const refused = expect(again).rejects.toThrow();
+			await creates.held();
+			const { stands } = await replace(store, "starting");
+			if (came === "refused") host.refuse = () => ({ code: "internal", message: "no such luck" });
+			creates.letGo();
+			await refused;
+			await stands();
+		});
+
+		it("leaves it as it is: a create its host's link lost, never asked again", async () => {
+			const { service, store, host } = await setup([...NAMES, HOST_FEATURES.operations], { reconnectWaitMs: 2_000 });
+			let replaced: ReturnType<typeof replace> | undefined;
+			host.cut = (message) => {
+				if (message.method !== "sandbox.create" || replaced !== undefined) return undefined;
+				replaced = replace(store, "lost");
+				return "received";
+			};
+			await expect(service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt: 0 })).rejects.toThrow();
+			await (await replaced)?.stands();
+		});
 	});
 
 	it("clear what holds a sandbox's ID there, whoever made it, so it can be made again", async () => {

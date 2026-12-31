@@ -19,7 +19,7 @@ export interface SandboxReportsOptions {
 	readonly applyReport: PlacementRecords["applyReport"];
 	readonly forgetPlacement: LeftCopies["forgetPlacement"];
 	readonly compute: LinkedCompute;
-	/** Whether the connection a host is on now is still the one that holds it, whenever the answer is called. */
+	/** Whether the connection a host is on now is still its last, whenever the answer is called. */
 	readonly stillHolds: (hostId: string) => () => Promise<boolean>;
 	/** Aborted as the service closes. */
 	readonly closing: Pick<AbortController, "signal">;
@@ -143,8 +143,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 		let current = false;
 		await store.updatePlacement(sandboxId, (latest) => {
 			current =
-				latest.hostId === hostId &&
-				latest.createdAt === placement.createdAt &&
+				samePlacement(latest, placement) &&
 				latest.updatedAt === placement.updatedAt &&
 				latest.state === placement.state &&
 				latest.fenced === undefined;
@@ -169,8 +168,8 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 		while (!closing.signal.aborted) {
 			const placement = await store.getPlacement(found.sandboxId);
 			if (
-				placement?.hostId !== found.hostId ||
-				placement.createdAt !== found.createdAt ||
+				placement === undefined ||
+				!samePlacement(placement, found) ||
 				placement.state !== "starting" ||
 				placement.fenced !== undefined
 			) {

@@ -194,6 +194,51 @@ describe("gateway replicas", () => {
 		expect(await hosts.getPlacement("sbx-again")).toMatchObject({ attempt: 2, state: "running" });
 	});
 
+	it.each(["nobody", "another replica, gone again"])(
+		"take what a host said before its link ended, read once that is let go, unless it was held since: by %s",
+		async (since) => {
+			const database = await pgliteDatabase.open();
+			opened.push({ close: () => void database.close() });
+			await migrateRelay(database.driver);
+			const { hosts, store, replica, join } = cluster({ store: createSqlClusterStore(database.driver) });
+			const reads: (() => void)[] = [];
+			let held = false;
+			const a = await replica("rep_a", {
+				...hosts,
+				getPlacement: async (sandboxId) => {
+					if (held) {
+						held = false;
+						await new Promise<void>((resolve) => reads.push(resolve));
+					}
+					return hosts.getPlacement(sandboxId);
+				},
+			});
+			const hostId = await join(a.service);
+			const host = new FakeHost(a.service, hostId);
+			host.connect();
+			await vi.waitFor(() => expect(host.welcomed()).toBe(true));
+			await a.service.sandboxes.create({ tier: "microvm", sandboxId: "sbx-said" });
+			held = true;
+			host.send({
+				type: "event",
+				event: {
+					kind: "sandbox",
+					sandbox: { id: "sbx-said", tier: "microvm", size: "default", state: "deleted", createdAt: 1 },
+				},
+			});
+			await vi.waitFor(() => expect(reads).toHaveLength(1));
+			host.connection.closed(1006, "");
+			await vi.waitFor(async () => expect(await store.getOwner(hostId)).toBeUndefined());
+			if (since !== "nobody") {
+				await store.releaseHost(hostId, "rep_b", await store.claimHost(hostId, "rep_b", Date.now()));
+				expect(await store.getOwner(hostId)).toBeUndefined();
+			}
+			reads[0]?.();
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			expect((await hosts.getPlacement("sbx-said"))?.state).toBe(since === "nobody" ? undefined : "running");
+		},
+	);
+
 	it.each([
 		{ clocks: "behind", offsetMs: -1_000 },
 		{ clocks: "the same", offsetMs: 0 },
@@ -413,6 +458,14 @@ describe("gateway replicas", () => {
 		expect((await store.liveReplicas(60)).map((replica) => replica.id)).toEqual(["rep_a"]);
 		await store.sweepReplicas(60);
 		expect(await store.getOwner("host_1")).toBeUndefined();
+		// Nobody holds it, and its next claim is still above every one it has had.
+		expect((await store.owners()).map((owner) => owner.hostId)).toEqual(["host_2"]);
+		expect(await store.lastEpoch("host_1")).toBe(2);
+		expect(await store.claimHost("host_1", "rep_a", 70)).toBe(3);
+		await store.releaseHost("host_1", "rep_a", 3);
+		expect(await store.getOwner("host_1")).toBeUndefined();
+		expect(await store.lastEpoch("host_1")).toBe(3);
+		expect(await store.lastEpoch("host_none")).toBeUndefined();
 		expect(await store.getOwner("host_2")).toMatchObject({ replicaId: "rep_a" });
 		await store.removeReplica("rep_a");
 		expect(await store.owners()).toEqual([]);
