@@ -1,0 +1,184 @@
+/** The egress log in SQL (`egress.ts`). */
+import { type SqlDriver, sqlNumber } from "@kantel/sql";
+import type { NewestCursor } from "./collection.ts";
+import type { EgressReads, EgressStore, EgressWrites, StoredEgressEntry } from "./egress.ts";
+import { chunksOf, parse, sqlCollection, textField, upsertSql } from "./sql.ts";
+
+/** Batched egress log inserts, SQL-side per-sandbox trimming, and bounded cursor pruning for deleted sandboxes. */
+function sqlEgressWrites(driver: SqlDriver): EgressWrites {
+	const postgres = driver.dialect === "postgres";
+	const upsert = upsertSql(driver.dialect);
+	// One batch of an account's at a time on Postgres, whichever gateway's, held until it is committed: so its entries get
+	// their places in the order they can be read, and a reader of what arrives (`EgressReads.arrived`) passes none that
+	// turns up behind it. In one statement, as each would wait for the last. (A gateway from before this takes no turn,
+	// until it is upgraded.)
+	const takingTurns = "SELECT pg_advisory_xact_lock(731610202, hashtext(?))";
+	const insertAllSql = `INSERT INTO compute_api_records (kind, id, seq, version, data)
+		SELECT 'egress', entry.id, nextval('compute_api_records_seq'), 1, entry.data FROM (
+			SELECT made ->> 0 AS id, made ->> 1 AS data
+			FROM jsonb_array_elements(CAST(? AS jsonb)) WITH ORDINALITY AS each (made, nth) ORDER BY nth
+		) AS entry
+		ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1`;
+	// Retain the newest `maxEntries` by event time (`at DESC`), with later arrival (`seq DESC`) breaking ties — matching `egressLog`.
+	const trimSql = postgres
+		? `DELETE FROM compute_api_records
+			WHERE kind = 'egress' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'egress' AND (compute_api_jsonb(data) ->> 'sandboxId') = ?
+				ORDER BY (compute_api_jsonb(data) ->> 'at')::double precision DESC, seq DESC
+				OFFSET ?
+			)`
+		: `DELETE FROM compute_api_records
+			WHERE kind = 'egress' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'egress' AND json_extract(data, '$.sandboxId') = ?
+				ORDER BY json_extract(data, '$.at') DESC, seq DESC
+				LIMIT -1 OFFSET ?
+			)`;
+	const deleteForSandboxSql = postgres
+		? "DELETE FROM compute_api_records WHERE kind = 'egress' AND (compute_api_jsonb(data) ->> 'sandboxId') = ?"
+		: "DELETE FROM compute_api_records WHERE kind = 'egress' AND json_extract(data, '$.sandboxId') = ?";
+	const scanDeletedSql = postgres
+		? `SELECT e.seq, e.id,
+				((compute_api_jsonb(e.data) ->> 'at')::double precision < ? AND (s.id IS NULL OR (compute_api_jsonb(s.data) ->> 'state') = 'deleted')) AS expired
+			FROM compute_api_records e
+			LEFT JOIN compute_api_records s
+				ON s.kind = 'sandboxes' AND s.id = (compute_api_jsonb(e.data) ->> 'sandboxId')
+			WHERE e.kind = 'egress' AND e.seq > ?
+			ORDER BY e.seq ASC
+			LIMIT ?`
+		: `SELECT e.seq, e.id,
+				(json_extract(e.data, '$.at') < ? AND (s.id IS NULL OR json_extract(s.data, '$.state') = 'deleted')) AS expired
+			FROM compute_api_records e
+			LEFT JOIN compute_api_records s
+				ON s.kind = 'sandboxes' AND s.id = json_extract(e.data, '$.sandboxId')
+			WHERE e.kind = 'egress' AND e.seq > ?
+			ORDER BY e.seq ASC
+			LIMIT ?`;
+	return {
+		async append(entries) {
+			const [first] = entries;
+			if (first === undefined) return;
+			await driver.batch(
+				postgres
+					? [
+							{ sql: takingTurns, params: [first.accountId] },
+							{
+								sql: insertAllSql,
+								params: [JSON.stringify(entries.map((entry) => [entry.id, JSON.stringify(entry)]))],
+							},
+						]
+					: entries.map((entry) => ({ sql: upsert, params: ["egress", entry.id, "egress", JSON.stringify(entry)] })),
+			);
+		},
+		async trim(sandboxId, maxEntries) {
+			await driver.query(trimSql, [sandboxId, Math.max(0, maxEntries)]);
+		},
+		async deleteForSandbox(sandboxId) {
+			await driver.query(deleteForSandboxSql, [sandboxId]);
+		},
+		async pruneDeleted(afterSeq, before, limit) {
+			const batch = Math.max(1, Math.min(limit, 500));
+			let rows: readonly Record<string, unknown>[];
+			const expiredIds: string[] = [];
+			rows = await driver.query(scanDeletedSql, [before, afterSeq, batch]);
+			if (rows.length === 0) return { removed: 0, nextAfterSeq: afterSeq, done: true };
+			for (const row of rows) {
+				if (row.expired === true || row.expired === 1 || row.expired === "1") expiredIds.push(String(row.id));
+			}
+			if (expiredIds.length > 0) {
+				const deletes = chunksOf(expiredIds).map((chunk) => ({
+					sql: `DELETE FROM compute_api_records WHERE kind = 'egress' AND id IN (${chunk.map(() => "?").join(", ")})`,
+					params: chunk,
+				}));
+				await driver.batch(deletes);
+			}
+			const last = rows.at(-1);
+			return {
+				removed: expiredIds.length,
+				nextAfterSeq: last === undefined ? afterSeq : sqlNumber(last.seq),
+				done: rows.length < batch,
+			};
+		},
+	};
+}
+
+/**
+ * `EgressReads`. A log's places come from `egress_by_sandbox_at` alone, however many logs in one statement, each seeking
+ * to its own; what arrived in an account, from `egress_by_account` alone, which has them in the order they did.
+ */
+function sqlEgressReads(driver: SqlDriver): EgressReads {
+	const postgres = driver.dialect === "postgres";
+	const sandboxId = textField(postgres, "sandboxId");
+	const accountId = textField(postgres, "accountId");
+	const at = postgres ? "((compute_api_jsonb(data) ->> 'at')::double precision)" : "json_extract(data, '$.at')";
+	/** The places in one log, asked for as `[sandboxId, at, seq]`: those strictly past that place. */
+	const placesOf = (asked: (index: number) => string) => `SELECT ${at} AS at, seq FROM compute_api_records
+			WHERE kind = 'egress' AND ${sandboxId} = ${asked(0)} AND ${at} <= ${asked(1)}
+				AND (${at} < ${asked(1)} OR seq < ${asked(2)})
+			ORDER BY ${at} DESC, seq DESC LIMIT ?`;
+	const placesSql = postgres
+		? `SELECT log.nth - 1 AS log, place.at, place.seq
+			FROM jsonb_array_elements(CAST(? AS jsonb)) WITH ORDINALITY AS log (asked, nth)
+			CROSS JOIN LATERAL (${placesOf((index) => (index === 0 ? "(log.asked ->> 0)" : `(log.asked ->> ${index})::${index === 1 ? "double precision" : "bigint"}`))}) AS place`
+		: `SELECT log.key AS log, (
+				SELECT json_group_array(json_array(at, seq)) FROM (${placesOf((index) => `json_extract(log.value, '$[${index}]')`)})
+			) AS places
+			FROM json_each(?) AS log`;
+	// On Postgres each is looked up on its own (`LIMIT`), or a planner with few statistics reads the whole kind for them.
+	const atSql = postgres
+		? `SELECT entry.seq, entry.data FROM jsonb_array_elements_text(CAST(? AS jsonb)) AS asked (seq)
+			CROSS JOIN LATERAL (
+				SELECT seq, data FROM compute_api_records WHERE kind = 'egress' AND seq = asked.seq::bigint LIMIT 1
+			) AS entry`
+		: "SELECT seq, data FROM compute_api_records WHERE kind = 'egress' AND seq IN (SELECT value FROM json_each(?))";
+	const newestSql = `SELECT id FROM compute_api_records WHERE kind = 'egress' AND ${accountId} = ? ORDER BY seq DESC LIMIT 1`;
+	const arrivedSql = (from: string) => `SELECT id, data FROM compute_api_records
+		WHERE kind = 'egress' AND ${accountId} = ? AND seq >= ${from} ORDER BY seq LIMIT ?`;
+	const fromStartSql = arrivedSql("0");
+	const fromLastSql = arrivedSql("(SELECT seq FROM compute_api_records WHERE kind = 'egress' AND id = ?)");
+	return {
+		async places(logs, take) {
+			if (logs.length === 0) return [];
+			const end = Number.MAX_SAFE_INTEGER;
+			const asked = JSON.stringify(
+				logs.map(({ sandboxId, after }) => [sandboxId, after?.at ?? end, after?.seq ?? end]),
+			);
+			const found: NewestCursor[][] = logs.map(() => []);
+			for (const row of await driver.query(placesSql, postgres ? [asked, take] : [take, asked])) {
+				const places = found[sqlNumber(row.log)];
+				if (postgres) places?.push({ at: Number(row.at), seq: sqlNumber(row.seq) });
+				else for (const [at, seq] of JSON.parse(String(row.places)) as [number, number][]) places?.push({ at, seq });
+			}
+			for (const places of found) places.sort((a, b) => b.at - a.at || b.seq - a.seq);
+			return found;
+		},
+		async at(seqs) {
+			const rows = seqs.length === 0 ? [] : await driver.query(atSql, [JSON.stringify(seqs)]);
+			return new Map(rows.map((row) => [sqlNumber(row.seq), parse<StoredEgressEntry>(row)]));
+		},
+		async arrivals(accountId) {
+			const [row] = await driver.query(newestSql, [accountId]);
+			return row === undefined ? "" : String(row.id);
+		},
+		async arrived(accountId, last, limit) {
+			// An account's entries get their places in the order they are committed (`sqlEgressWrites`), so none turns up behind
+			// one read. The last read is read again with them, in one statement: while it is there, SQLite, whose next place is
+			// the last there is and one more, has given no place before it again.
+			const rows =
+				last === ""
+					? await driver.query(fromStartSql, [accountId, limit + 1])
+					: await driver.query(fromLastSql, [accountId, last, limit + 2]);
+			if (last !== "" && rows.shift()?.id !== last) return undefined;
+			if (rows.length > limit) return undefined;
+			return { entries: rows.map((row) => parse<StoredEgressEntry>(row)), last: String(rows.at(-1)?.id ?? last) };
+		},
+	};
+}
+
+/** `EgressStore` in SQL. */
+export const sqlEgress = (driver: SqlDriver): EgressStore => ({
+	egress: sqlCollection(driver, "egress"),
+	egressWrites: sqlEgressWrites(driver),
+	egressReads: sqlEgressReads(driver),
+});

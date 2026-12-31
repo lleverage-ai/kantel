@@ -1,0 +1,98 @@
+/** Snapshots, but templates' (`SnapshotsStore`), in memory here and in SQL in `snapshots-sql.ts`. */
+import type { computeSchema } from "@kantel/api";
+import type { SnapshotMadeOn } from "../backend.ts";
+import type { Collection, NewestCursor, NewestPage } from "./collection.ts";
+import { type MemoryTable, newestPage } from "./memory.ts";
+import type { StoredSandbox } from "./sandboxes.ts";
+
+/**
+ * A snapshot and the backend's reference to its bytes (absent until it is ready), the base image version its root
+ * file system is (`TakenSnapshot.base`), answered as the API's `base`, and what a microVM's was made on where its host
+ * said (`SnapshotMadeOn`), which the API doesn't answer.
+ */
+export type StoredSnapshot = Omit<computeSchema.Snapshot, "base" | "hosts"> & {
+	readonly ref?: string;
+	/**
+	 * The host it was taken on, as its backend said (`TakenSnapshot.hostId`): its first holder where `ref` names none (a
+	 * saved snapshot's ID alone), its copy there named `<hostId>/<ref>`. Absent for one taken before this was kept, whose
+	 * ref names its host, and for a backend with no hosts.
+	 */
+	readonly hostId?: string;
+	readonly base?: string;
+	/**
+	 * All its files take on its host's disk, those it shares with other snapshots included, as the host last said (a
+	 * keep, a live save, a refresh), where `sizeBytes` counts shared files for one holder only. A host's limit on saved
+	 * bytes counts each save at this, its full size (`savedBytesOver`). Absent: `sizeBytes`.
+	 */
+	readonly fullSizeBytes?: number;
+	/**
+	 * While expiry deletes it (`deleting`): the process whose mark it is, the mark's token, since when; `settling` once its
+	 * bytes are being deleted, after which it is never put back.
+	 */
+	readonly retiring?: {
+		readonly by: string;
+		readonly token?: string;
+		readonly at: number;
+		readonly settling?: boolean;
+	};
+	/**
+	 * A saved snapshot's last ask of a host to keep a copy of it (`snapshot-copies.ts`): the host told to fetch it, and
+	 * when. Written over the record as it was read, so of the gateways that find a copy missing at once, one asks.
+	 */
+	readonly copying?: { readonly hostId: string; readonly at: number };
+} & SnapshotMadeOn;
+
+/** The snapshots, and how many sandboxes use each. */
+export interface SnapshotsStore {
+	readonly snapshots: Collection<StoredSnapshot>;
+	/**
+	 * Counts how many of `accountId`'s sandboxes (deleted included) name each snapshot in `source.snapshotId` or
+	 * `upgradedFrom.snapshotId`, of `snapshotIds`.
+	 */
+	snapshotUses(accountId: string, snapshotIds: readonly string[]): Promise<Map<string, number>>;
+	/**
+	 * Up to `limit` non-deleting snapshots matching `where`, newest first (`createdAt` descending, then `seq` descending,
+	 * as `newestFirst`), strictly past `after` when given. SQL stores walk an index on the narrowed key without
+	 * reading the rest of the account's snapshot history.
+	 */
+	listSnapshotsPage(
+		where: { readonly accountId: string; readonly sandboxId?: string; readonly kind?: computeSchema.SnapshotKind },
+		options: { readonly limit: number; readonly after?: NewestCursor },
+	): Promise<NewestPage<StoredSnapshot>>;
+}
+
+/** `SnapshotsStore` over memory tables. */
+export function memorySnapshots(
+	snapshots: MemoryTable<StoredSnapshot>,
+	sandboxes: MemoryTable<StoredSandbox>,
+): SnapshotsStore {
+	return {
+		snapshots: snapshots.collection,
+		async snapshotUses(accountId, snapshotIds) {
+			const uses = new Map<string, number>();
+			const wanted = new Set(snapshotIds);
+			for (const sandbox of sandboxes.records.values()) {
+				if (sandbox.accountId !== accountId) continue;
+				const from = sandbox.source?.snapshotId;
+				if (from !== undefined && wanted.has(from)) {
+					uses.set(from, (uses.get(from) ?? 0) + 1);
+				}
+				const into = sandbox.upgradedFrom?.snapshotId;
+				if (into !== undefined && wanted.has(into)) {
+					uses.set(into, (uses.get(into) ?? 0) + 1);
+				}
+			}
+			return uses;
+		},
+		listSnapshotsPage: async (where, page) =>
+			newestPage(
+				snapshots,
+				(record) =>
+					record.accountId === where.accountId &&
+					(where.sandboxId === undefined || record.sandboxId === where.sandboxId) &&
+					(where.kind === undefined || record.kind === where.kind) &&
+					record.state !== "deleting",
+				page,
+			),
+	};
+}

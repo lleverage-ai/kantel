@@ -20,12 +20,13 @@
 
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
-import type { BackendDiskUsage, CpuFingerprint, SnapshotMadeOn } from "./backend.ts";
-import { type ListedCommand, listed, type SizedCommand } from "./command-output.ts";
+import type { BackendDiskUsage } from "./backend.ts";
 import type { StoredGithubRunnerJob, StoredGithubRunnerMachine, StoredGithubRunners } from "./github-runners.ts";
-import type { DiskKind } from "./grants.ts";
 import type { SealedValue } from "./secrets.ts";
-import type { Collection, CursorsStore, NewestCursor, NewestPage } from "./store/collection.ts";
+import type { Collection, CursorsStore } from "./store/collection.ts";
+import { type CommandsStore, memoryCommands, type StoredCommand } from "./store/commands.ts";
+import { type DiskHoldersStore, memoryDiskHolders, type StoredDiskHolder } from "./store/disk-holders.ts";
+import { type EgressStore, memoryEgress, type StoredEgressEntry } from "./store/egress.ts";
 import {
 	type EventsStore,
 	memoryEvents,
@@ -33,10 +34,20 @@ import {
 	type StoredEvent,
 	type StoredEventOutbox,
 } from "./store/events.ts";
-import { type MemoryTable, memoryCollection, memoryCursors, memoryTable, recordsOf } from "./store/memory.ts";
+import { type ExpiryStore, memoryExpiry } from "./store/expiry.ts";
+import { type IdempotencyStore, memoryIdempotency, type StoredIdempotency } from "./store/idempotency.ts";
+import { type MemoryTable, memoryCollection, memoryCursors, memoryTable } from "./store/memory.ts";
 import { memorySandboxPlaces, type SandboxPlacesStore } from "./store/sandbox-places.ts";
 import { memorySandboxSweep, type SandboxSweepStore } from "./store/sandbox-sweep.ts";
 import { memorySandboxes, type SandboxesStore, type Says, type StoredSandbox } from "./store/sandboxes.ts";
+import { memorySnapshots, type SnapshotsStore, type StoredSnapshot } from "./store/snapshots.ts";
+import {
+	memoryStickyDisks,
+	type StickyDisksStore,
+	type StoredStickyDiskVersion,
+	stickyDiskNameId,
+} from "./store/sticky-disks.ts";
+import { memoryTemplates, type TemplatesStore } from "./store/templates.ts";
 import { memoryUsage, type StoredSandboxSamples, type UsageStore } from "./store/usage.ts";
 import { memoryWebhooks, type StoredDelivery, type StoredWebhook, type WebhooksStore } from "./store/webhooks.ts";
 
@@ -53,6 +64,14 @@ export {
 	replaceRecord,
 	UniqueViolation,
 } from "./store/collection.ts";
+export type { CommandsPage, CommandsPageOptions, StoredCommand } from "./store/commands.ts";
+export {
+	type DiskHolderWrites,
+	diskHolderId,
+	type StoredDiskHolder,
+	type StoredDiskReport,
+} from "./store/disk-holders.ts";
+export type { EgressReads, EgressWrites, StoredEgressEntry } from "./store/egress.ts";
 export {
 	type EventWrites,
 	eventOutboxOf,
@@ -61,6 +80,8 @@ export {
 	type StoredEvent,
 	type StoredEventOutbox,
 } from "./store/events.ts";
+export type { ExpiryWrites } from "./store/expiry.ts";
+export type { StoredIdempotency } from "./store/idempotency.ts";
 export { memoryCollection } from "./store/memory.ts";
 export { ACTIVE_SANDBOX_STATES, holdsPlace, takesPlace } from "./store/sandbox-places.ts";
 export { SWEEP_SANDBOX_STATES, type SweepSandboxSummary, sweepSummaryOf } from "./store/sandbox-sweep.ts";
@@ -78,6 +99,26 @@ export {
 	type StoredSandbox,
 	UNDELETED_SANDBOX_STATES,
 } from "./store/sandboxes.ts";
+export type { StoredSnapshot } from "./store/snapshots.ts";
+export {
+	STICKY_PREFETCH_MS,
+	STICKY_RAN_EVERY_MS,
+	type StickyDiskWrites,
+	type StoredStickyDisk,
+	type StoredStickyDiskName,
+	type StoredStickyDiskVersion,
+	stickyDiskNameId,
+	stickyRunNoted,
+} from "./store/sticky-disks.ts";
+export {
+	type StoredTemplate,
+	type StoredTemplateBase,
+	type StoredTemplateSnapshot,
+	type StoredTemplateVersion,
+	type TemplateChange,
+	type TemplateWrites,
+	templateNameKey,
+} from "./store/templates.ts";
 export {
 	type HostSandboxUsageInfo,
 	type RunPeriod,
@@ -215,76 +256,6 @@ export interface StoredInvite {
 	readonly revokedAt?: number;
 }
 
-export type StoredCommand = computeSchema.Command & {
-	readonly accountId: string;
-	/** Run detached: its result can be fetched from the backend (`commandResult`) by any gateway. */
-	readonly detached?: boolean;
-	/** Killed, and its kill not yet taken by its backend: a later kill sends it again. */
-	readonly killPending?: boolean;
-	/**
-	 * Its sandbox's `memoryDropped.generation` (absent: 0) as it started: the memory it runs in. One still running once
-	 * its sandbox's generation is past it ran in a memory let go, and is killed, saying why, never taken as lost.
-	 */
-	readonly memoryGeneration?: number;
-	/** Its sandbox was an isolate with `autoUpgrade` when it started: a needsMicrovm end may be run again. */
-	readonly autoUpgrade?: true;
-	/**
-	 * When its end, needing a microVM, was first seen while its sandbox upgrades and it runs again: until its owner records
-	 * that end with its run again (`rerunAs`), or `RERUN_CLAIM_MS` passes, no other reader records it ended.
-	 */
-	readonly rerunPending?: number;
-	/**
-	 * The ID its run again takes, written while it still runs once its sandbox is upgraded and before its run again is
-	 * recorded: only a command still running gets one, so one killed first is never run again, and a kill landing after
-	 * it reaches its run again (`killCommand`), which itself starts only while this one still runs.
-	 */
-	readonly rerunStarting?: string;
-	/**
-	 * Whether some of each stream was left out as it was recorded (`command-output.ts`), and how long what is kept was
-	 * then: `truncated` says only that one was. A gateway from before this leaves it as it is while the stream grows.
-	 */
-	readonly cut?: {
-		readonly [stream in "stdout" | "stderr"]?: { readonly length: number; readonly cut: boolean };
-	};
-};
-
-/**
- * A snapshot and the backend's reference to its bytes (absent until it is ready), the base image version its root
- * file system is (`TakenSnapshot.base`), answered as the API's `base`, and what a microVM's was made on where its host
- * said (`SnapshotMadeOn`), which the API doesn't answer.
- */
-export type StoredSnapshot = Omit<computeSchema.Snapshot, "base" | "hosts"> & {
-	readonly ref?: string;
-	/**
-	 * The host it was taken on, as its backend said (`TakenSnapshot.hostId`): its first holder where `ref` names none (a
-	 * saved snapshot's ID alone), its copy there named `<hostId>/<ref>`. Absent for one taken before this was kept, whose
-	 * ref names its host, and for a backend with no hosts.
-	 */
-	readonly hostId?: string;
-	readonly base?: string;
-	/**
-	 * All its files take on its host's disk, those it shares with other snapshots included, as the host last said (a
-	 * keep, a live save, a refresh), where `sizeBytes` counts shared files for one holder only. A host's limit on saved
-	 * bytes counts each save at this, its full size (`savedBytesOver`). Absent: `sizeBytes`.
-	 */
-	readonly fullSizeBytes?: number;
-	/**
-	 * While expiry deletes it (`deleting`): the process whose mark it is, the mark's token, since when; `settling` once its
-	 * bytes are being deleted, after which it is never put back.
-	 */
-	readonly retiring?: {
-		readonly by: string;
-		readonly token?: string;
-		readonly at: number;
-		readonly settling?: boolean;
-	};
-	/**
-	 * A saved snapshot's last ask of a host to keep a copy of it (`snapshot-copies.ts`): the host told to fetch it, and
-	 * when. Written over the record as it was read, so of the gateways that find a copy missing at once, one asks.
-	 */
-	readonly copying?: { readonly hostId: string; readonly at: number };
-} & SnapshotMadeOn;
-
 export type StoredApiKey = computeSchema.ApiKey & {
 	/**
 	 * The membership of its person's in its organisation that it was made under (`membershipOf`): it ends with that one,
@@ -384,121 +355,6 @@ export interface StoredEnvironment {
  */
 export const environmentNameKey = (environment: { readonly accountId: string; readonly name: string }) =>
 	JSON.stringify([environment.accountId, environment.name]);
-
-/** A template: its current version and spec (every default filled in), and its versions beside it. */
-export interface StoredTemplate {
-	readonly id: string;
-	readonly accountId: string;
-	readonly name: string;
-	readonly description?: string;
-	readonly version: number;
-	readonly spec: computeSchema.TemplateSpec;
-	/**
-	 * Moves on with each rebuild: part of its snapshots' IDs (`templateSnapshotId`), so a rebuild's builds never meet the
-	 * ones it threw away.
-	 */
-	readonly cacheEpoch: number;
-	/** The person it belongs to: its maker, or the person whose key made it. Its builds use the shared hosts they may. */
-	readonly ownerUserId: string;
-	readonly createdAt: number;
-	readonly updatedAt: number;
-	readonly createdBy: computeSchema.Sandbox["createdBy"];
-	/**
-	 * When its retirement (its deletion, or its account's) began: from then it is gone to every caller and every build,
-	 * and its record is kept, last, until its versions and cache entries have gone, so a retirement cut short is
-	 * finished by a sweep.
-	 */
-	readonly retiredAt?: number;
-}
-
-/**
- * The key no two templates may share, an account's and a name, kept as an environment's is (`environmentNameKey`): the
- * store refuses a write that would give a second template of the account the name (`UniqueViolation`).
- */
-export const templateNameKey = (template: { readonly accountId: string; readonly name: string }) =>
-	JSON.stringify([template.accountId, template.name]);
-
-/** One version of a template, never changed; its ID is `<templateId>@<version>`. */
-export interface StoredTemplateVersion {
-	readonly id: string;
-	readonly templateId: string;
-	readonly version: number;
-	readonly spec: computeSchema.TemplateSpec;
-	readonly createdAt: number;
-	readonly createdBy: computeSchema.Sandbox["createdBy"];
-	/** The SQL store's mark of the one write attempt that recorded it, which tells that attempt it was its own. */
-	readonly writeId?: string;
-}
-
-/**
- * A template snapshot (a cache entry, never a user snapshot): its wire shape, its account, the backend's reference
- * to its bytes once it is built, and what it was made on where its host said (`SnapshotMadeOn`), which the API doesn't
- * answer.
- */
-export type StoredTemplateSnapshot = Omit<computeSchema.TemplateSnapshot, "state"> & {
-	/**
-	 * Its wire states, and `deleting`: thrown away (`discarded` on the wire) with its bytes, at `ref` (or, its build
-	 * never having answered, under its ID on its host), not yet deleted from its host; every sweep tries again until they
-	 * are, whether its template is still there or not.
-	 */
-	readonly state: computeSchema.TemplateSnapshotState | "deleting";
-	readonly accountId: string;
-	readonly ref?: string;
-	/**
-	 * When its host had no room for its build (`exhausted`), which left it `queued` with no gateway working on it: the
-	 * first reconcile `TEMPLATE_BUILD_RETRY_MS` after claims it and tries again.
-	 */
-	readonly deferred?: number;
-	/**
-	 * Thrown away (`deleting`) while it built: when its build's lease ends (`TEMPLATE_BUILD_LEASE_MS` from `startedAt`).
-	 * Until then its bytes are left to its build, which holds them on its host and deletes them when it ends; after, its
-	 * gateway is taken to have died with it, and a sweep deletes them by its ID.
-	 */
-	readonly buildLeaseEnds?: number;
-	/**
-	 * A custom image's: the key's hash it was claimed under, before its build named the image's digest. Its `keyHash`
-	 * covers the digest once its build has answered (`key.imageDigest`); a reconcile wants it by this one. Absent, its
-	 * `keyHash`.
-	 */
-	readonly claimHash?: string;
-	/** A custom image's root filesystem on its host, which a fresh boot there boots (`SandboxTemplateBoot.rootfsKey`). */
-	readonly rootfsKey?: string;
-} & SnapshotMadeOn;
-
-/** A template as `TemplateWrites.update` changes it, and the version the change makes when it makes one. */
-export interface TemplateChange {
-	readonly template: StoredTemplate;
-	/** The template's new version (`<templateId>@<version>`), present only when the change moves its version on. */
-	readonly version?: StoredTemplateVersion;
-}
-
-/**
- * Writes of a template that record a version of it: the template and its version are written together or not at all,
- * so no template is at a version its history lacks, and no version is recorded that its template never reached. Each
- * throws `UniqueViolation` for a write that would give the template a name another of its account holds
- * (`templateNameKey`).
- */
-export interface TemplateWrites {
-	/** Inserts a new template and its first version; false, writing neither, when a template has its ID. */
-	insert(template: StoredTemplate, version: StoredTemplateVersion): Promise<boolean>;
-	/**
-	 * Changes a template as `Collection.update` does, and records the change's version in the same write when it gives
-	 * one. A version already recorded under that ID is kept as it is.
-	 */
-	update(
-		id: string,
-		change: (current: StoredTemplate) => TemplateChange | undefined,
-	): Promise<StoredTemplate | undefined>;
-}
-
-/** A base image's channel; its ID is `<image>:<channel>`. */
-export type StoredTemplateBase = computeSchema.TemplateBaseChannel & { readonly id: string };
-
-/** One entry of a sandbox's egress log, as its host reported it; the newest `MAX_EGRESS_ENTRIES` are kept per sandbox. */
-export type StoredEgressEntry = computeSchema.EgressEntry & {
-	readonly sandboxId: string;
-	readonly accountId: string;
-};
 
 /** A host, its disk as it measured it (`BackendDiskUsage`), answered split by the snapshot records (`hostView`). */
 export type StoredHost = Omit<computeSchema.Host, "diskUsage"> & {
@@ -817,116 +673,6 @@ export interface StoredDeviceLogin {
 	readonly collectedAt?: number;
 }
 
-/**
- * An idempotent call's key, claimed (`insert`) before the call does its work, and then its first answer; its ID is
- * `<caller>:<operation>:<key>`.
- */
-export interface StoredIdempotency {
-	readonly id: string;
-	/**
-	 * The answer's JSON, once the first call has answered; absent while it is still working. For an answer that holds a
-	 * secret, the JSON of the answer sealed (`secret: "sealed"`), or `null` when it wasn't kept (`"withheld"`).
-	 */
-	readonly body?: string;
-	/** The answer held a secret: kept sealed with the deployment's secrets key, or, with none, not kept. */
-	readonly secret?: "sealed" | "withheld";
-	/** The SHA-256 of the request it was for (path parameters, query and body); absent on keys kept before. */
-	readonly fingerprint?: string;
-	readonly createdAt: number;
-	/** While it is working: who holds the claim (a random ID), so only the holder renews it. */
-	readonly claim?: string;
-	/**
-	 * While it is working: when the claim lapses unless the holder renews it, so a gateway that died mid-call doesn't
-	 * hold the key for ever; another call may then take the claim over.
-	 */
-	readonly claimExpiresAt?: number;
-}
-
-export interface CommandsPageOptions {
-	readonly limit: number;
-	/** Strictly past this, or past the first `offset` (an older gateway's cursor). */
-	readonly after?: NewestCursor;
-	readonly offset?: number;
-	/** Only those started at or after this, and those of these IDs. */
-	readonly since?: number;
-	readonly also?: readonly string[];
-	readonly outputBytes: number;
-	/** Stops after the command that takes the page to this many bytes of JSON: one at least is answered. */
-	readonly maxBytes: number;
-}
-
-export interface CommandsPage {
-	readonly items: ListedCommand[];
-	/** Where the next page starts; absent when nothing follows. */
-	readonly next?: NewestCursor;
-}
-
-/**
- * Fast-path egress log writes on SQL stores: batch-inserts and trims in SQL without loading a sandbox's whole log into
- * memory, deletes one sandbox's log in one statement, and prunes expired egress of deleted
- * sandboxes in bounded cursor batches.
- */
-export interface EgressWrites {
-	/** Adds these entries, all of one account, to their sandboxes' logs. */
-	append(entries: readonly StoredEgressEntry[]): Promise<void>;
-	/** Leaves the sandbox's log its newest `maxEntries`. It reads that many places however few go, so not at every append. */
-	trim(sandboxId: string, maxEntries: number): Promise<void>;
-	deleteForSandbox(sandboxId: string): Promise<void>;
-	pruneDeleted(
-		afterSeq: number,
-		before: number,
-		limit: number,
-	): Promise<{ readonly removed: number; readonly nextAfterSeq: number; readonly done: boolean }>;
-}
-
-/** Reads of the egress log, by the indexes it has: `egress-log.ts` makes one log of several sandboxes' with them. */
-export interface EgressReads {
-	/** The next `take` places in each sandbox's log, newest first, strictly past `after`; one list for each asked for. */
-	places(
-		logs: readonly { readonly sandboxId: string; readonly after?: NewestCursor }[],
-		take: number,
-	): Promise<readonly (readonly NewestCursor[])[]>;
-	/** The entries at these places in the store, by place. One trimmed since is missing. */
-	at(seqs: readonly number[]): Promise<ReadonlyMap<number, StoredEgressEntry>>;
-	/** The ID of the account's last entry to arrive, where a reader of what arrives from now on begins; `""` for none. */
-	arrivals(accountId: string): Promise<string>;
-	/**
-	 * The account's entries that arrived after its entry `last`, in the order they did, and the last of them, where the
-	 * next read begins. None where more than `limit` did, or `last` is gone, or isn't the account's: the log is to be read
-	 * again.
-	 */
-	arrived(
-		accountId: string,
-		last: string,
-		limit: number,
-	): Promise<{ readonly entries: readonly StoredEgressEntry[]; readonly last: string } | undefined>;
-}
-
-/**
- * Removes records nothing can read any more, a small batch at a time, by the indexes the store has for its reads: it has
- * none of its own, as each would cost every write of these busy kinds. Each answers where the next batch begins, or no
- * `next` once there is nothing more to remove for now.
- */
-export interface ExpiryWrites {
-	/**
-	 * Of the oldest records after `afterSeq`, those made before `before`: idempotency keys, or deliveries no longer
-	 * `pending`. Records go in as they are made, so it ends at the first one that is newer.
-	 */
-	pruneOldest(
-		kind: "idempotency" | "deliveries",
-		afterSeq: number,
-		before: number,
-	): Promise<{ readonly removed: number; readonly next?: number }>;
-	/**
-	 * The commands, with their output, of the next sandbox after `afterSandboxId` (`""`: the first) that has any, if it
-	 * was deleted and last ran before `before`, or its record is gone. A deleted sandbox's commands can't be read.
-	 */
-	pruneCommandsOfDeleted(
-		afterSandboxId: string,
-		before: number,
-	): Promise<{ readonly removed: number; readonly next?: string }>;
-}
-
 /** Every record the compute plane keeps. */
 export interface ComputeStore
 	extends SandboxesStore,
@@ -935,6 +681,14 @@ export interface ComputeStore
 		UsageStore,
 		EventsStore,
 		WebhooksStore,
+		CommandsStore,
+		SnapshotsStore,
+		EgressStore,
+		TemplatesStore,
+		StickyDisksStore,
+		DiskHoldersStore,
+		IdempotencyStore,
+		ExpiryStore,
 		CursorsStore {
 	/**
 	 * The records outlast the process (SQL). Sealed values then need the deployment's own key: a key made at random for
@@ -969,8 +723,6 @@ export interface ComputeStore
 	readonly accounts: Collection<StoredAccount>;
 	readonly members: Collection<StoredMember>;
 	readonly invites: Collection<StoredInvite>;
-	readonly commands: Collection<StoredCommand>;
-	readonly snapshots: Collection<StoredSnapshot>;
 	readonly apiKeys: Collection<StoredApiKey>;
 	readonly personalTokens: Collection<StoredPersonalToken>;
 	readonly telemetry: Collection<StoredTelemetry>;
@@ -987,37 +739,14 @@ export interface ComputeStore
 	): Promise<StoredJoinToken | undefined>;
 	/** No two with one owner and name (`poolNameKey`): a write that would make two throws. */
 	readonly pools: Collection<StoredPool>;
-	readonly idempotency: Collection<StoredIdempotency>;
 	readonly deviceLogins: Collection<StoredDeviceLogin>;
 	/** No two with one account and name (`environmentNameKey`): a write that would make two throws. */
 	readonly environments: Collection<StoredEnvironment>;
-	readonly egress: Collection<StoredEgressEntry>;
-	/** Batched egress writes, per-sandbox trims and dead-sandbox pruning. */
-	readonly egressWrites: EgressWrites;
-	readonly egressReads: EgressReads;
-	/** Removes what would otherwise be kept for ever (`expiry.ts`). */
-	readonly expiry: ExpiryWrites;
 	/** Mounts' bundles, bucket sources and signed file URLs (experimental). */
 	readonly bundles: Collection<StoredBundle>;
 	readonly bucketSources: Collection<StoredBucketSource>;
 	readonly fileUrls: Collection<StoredFileUrl>;
 	readonly settings: Collection<StoredSetting>;
-	/**
-	 * No two with one account and name (`templateNameKey`): a write that would make two throws. A write that makes a
-	 * version goes through `templateWrites`.
-	 */
-	readonly templates: Collection<StoredTemplate>;
-	readonly templateVersions: Collection<StoredTemplateVersion>;
-	/** A template and its version, written together. */
-	readonly templateWrites: TemplateWrites;
-	/** Template snapshots: a cache, apart from `snapshots`, which the template code never reads or writes. */
-	readonly templateSnapshots: Collection<StoredTemplateSnapshot>;
-	readonly templateBases: Collection<StoredTemplateBase>;
-	/**
-	 * Counts how many of `accountId`'s sandboxes (deleted included) name each snapshot in `source.snapshotId` or
-	 * `upgradedFrom.snapshotId`, of `snapshotIds`.
-	 */
-	snapshotUses(accountId: string, snapshotIds: readonly string[]): Promise<Map<string, number>>;
 	/** Account deletions under way (`StoredDeletion`). */
 	readonly deletions: Collection<StoredDeletion>;
 	/** Members' removals not finished yet (`StoredDeparture`). */
@@ -1042,64 +771,10 @@ export interface ComputeStore
 	 */
 	pruneGithubRunnerJobs(integrationId: string, before: number, limit: number): Promise<number>;
 	readonly githubRunnerMachines: Collection<StoredGithubRunnerMachine>;
-	/**
-	 * Sticky disks and their versions (docs/design/disk-store.md). A write that makes a disk, tombstones one or records a
-	 * version goes through `stickyDiskWrites`, with the disk's name claim or its version.
-	 */
-	readonly stickyDisks: Collection<StoredStickyDisk>;
-	readonly stickyDiskVersions: Collection<StoredStickyDiskVersion>;
-	/** Each live sticky disk's name in its account (`stickyDiskNameId`), claimed and released with its disk. */
-	readonly stickyDiskNames: Collection<StoredStickyDiskName>;
-	/** A sticky disk with its name's claim or its version, written together. */
-	readonly stickyDiskWrites: StickyDiskWrites;
-	/** Which hosts hold which versions of the disk store's objects (`StoredDiskHolder`). */
-	readonly diskHolders: Collection<StoredDiskHolder>;
-	/** Each host's newest holdings report, and holders reconciled from reports, written together. */
-	readonly diskReports: Collection<StoredDiskReport>;
-	readonly diskHolderWrites: DiskHolderWrites;
 	/** A person's first records, only while they are active. */
 	readonly personWrites: PersonWrites;
 	/** Writes that may take an owner from an organisation, which never leave it without one. */
 	readonly ownerWrites: OwnerWrites;
-	/**
-	 * Up to `limit` of `sandboxId`'s commands, newest first (`startedAt` descending, then `seq` descending, as
-	 * `newestFirst`), each with at most the last `outputBytes` of its stdout and stderr. SQL stores pick the page's IDs
-	 * from a covering index and cut the output in the database, so the rest of it is never read out; there a NUL or a lone
-	 * surrogate may come as U+FFFD.
-	 */
-	listCommandsPage(sandboxId: string, options: CommandsPageOptions): Promise<CommandsPage>;
-	/** A command without its output, which stays unread; as in a page, a NUL or a lone surrogate may come as U+FFFD. */
-	commandHead(commandId: string): Promise<SizedCommand | undefined>;
-	/** The IDs of `sandboxId`'s killed commands whose kill its backend hasn't taken yet (`killPending`). */
-	pendingKills(sandboxId: string): Promise<string[]>;
-	/**
-	 * Up to `limit` non-deleting snapshots matching `where`, newest first (`createdAt` descending, then `seq` descending,
-	 * as `newestFirst`), strictly past `after` when given. SQL stores walk an index on the narrowed key without
-	 * reading the rest of the account's snapshot history.
-	 */
-	listSnapshotsPage(
-		where: { readonly accountId: string; readonly sandboxId?: string; readonly kind?: computeSchema.SnapshotKind },
-		options: { readonly limit: number; readonly after?: NewestCursor },
-	): Promise<NewestPage<StoredSnapshot>>;
-	/**
-	 * Deletes up to `limit` idempotency records whose ID starts with `prefix` directly in the database without loading
-	 * the deployment's idempotency records into memory; answers how many rows were removed.
-	 */
-	deleteIdempotencyByPrefix(prefix: string, limit: number): Promise<number>;
-	/**
-	 * Deletes up to `limit` stored commands of `sandboxId` directly in the database without loading command output
-	 * into memory; answers how many rows were removed.
-	 */
-	deleteCommandsForSandbox(sandboxId: string, limit: number): Promise<number>;
-	/**
-	 * Deletes up to `limit` records of an account's history collection (`deliveries`, `events`, `eventOutbox`,
-	 * `egress` or `sandboxSamples`) directly in the database without loading them into memory; answers how many rows were removed.
-	 */
-	deleteAccountHistory(
-		kind: "deliveries" | "events" | "eventOutbox" | "egress" | "sandboxSamples",
-		accountId: string,
-		limit: number,
-	): Promise<number>;
 	/**
 	 * Deletes up to `limit` expired signed file URLs (`expiresAt <= before`) directly in the database without loading
 	 * the collection into memory; answers how many rows were removed.
@@ -1115,341 +790,6 @@ export interface ComputeStore
 	 * without loading device login records into memory.
 	 */
 	countPendingDeviceLogins(at: number): Promise<number>;
-}
-
-/** A sticky disk: an account's named, versioned disk (docs/design/disk-store.md). */
-export interface StoredStickyDisk {
-	readonly id: string;
-	readonly accountId: string;
-	readonly name: string;
-	readonly description?: string;
-	readonly sizeGb: number;
-	/** The newest committed version. */
-	readonly head?: string;
-	/** How many versions have been committed: the next one's `seq` is one more. */
-	readonly commits?: number;
-	/**
-	 * The pool it belongs to (`StoredPool`): the one its create named, else the first sandbox's it was attached to, set
-	 * once and never changed. It is attached only to sandboxes in that pool. Absent until then.
-	 */
-	readonly poolId?: string;
-	/**
-	 * The hosts a sandbox with it started on lately, each with when one last did (to within `STICKY_RAN_EVERY_MS`): those
-	 * within `STICKY_PREFETCH_MS` are sent each new head (docs/design/disk-store.md, 2d). Older entries go as one is written.
-	 */
-	readonly ranOn?: { readonly [hostId: string]: number };
-	/**
-	 * When it was deleted: from then it is gone to every caller and its name is free, and the record is kept so passes
-	 * delete its versions from hosts that were away (`STICKY_TOMBSTONE_MS`).
-	 */
-	readonly deletedAt?: number;
-	readonly createdAt: number;
-	readonly updatedAt: number;
-}
-
-/** A sticky disk's claim on its name in its account. */
-export interface StoredStickyDiskName {
-	/** `stickyDiskNameId(accountId, name)`. */
-	readonly id: string;
-	readonly accountId: string;
-	readonly diskId: string;
-}
-
-export const stickyDiskNameId = (accountId: string, name: string): string => `${accountId}:${name}`;
-
-/**
- * One committed version of a sticky disk: where it was made, from what. Never changed, but for its `mapDigest` given
- * after its commit.
- */
-export interface StoredStickyDiskVersion {
-	readonly id: string;
-	readonly diskId: string;
-	readonly accountId: string;
-	readonly parent?: string;
-	readonly hostId: string;
-	readonly sandboxId: string;
-	readonly sizeBytes: number;
-	readonly allocatedBytes: number;
-	/**
-	 * Its block map's digest (`sha256:` and hex; docs/design/disk-store.md, 2b): from the commit's answer, or, when the
-	 * map took longer, from its host's next report of what it holds. Absent until then, and for a host from before maps.
-	 */
-	readonly mapDigest?: string;
-	/** Its place among its disk's commits, from 1: what orders them, as two may share a millisecond. */
-	readonly seq: number;
-	readonly createdAt: number;
-	/** The write that recorded it, in SQL: how that write tells it landed (`StickyDiskWrites.commit`). */
-	readonly writeId?: string;
-}
-
-/**
- * A host's copy of one version of a disk store object (docs/design/disk-store.md, 2c): what the host reports it holds,
- * reconciled from each of its capacity reports, so these are the copies there are rather than the ones asked for. A
- * version's own `hostId` stays the host it was made on; this is every host that has it. Its ID is `diskHolderId`.
- */
-export interface StoredDiskHolder {
-	readonly id: string;
-	readonly kind: DiskKind;
-	/**
-	 * The object: a sticky disk's ID, a template root filesystem's key, a template snapshot's ID, or a saved snapshot's ID
-	 * on its host.
-	 */
-	readonly objectId: string;
-	readonly version: string;
-	readonly hostId: string;
-	/**
-	 * `held`: the host has it in full. `fetching`: it is fetching it from others (its reports' `fetches`: under way,
-	 * waiting its turn, or failed with what it fetched left to go on), and reports it held once it has it; it is never
-	 * offered to fetch from, and isn't a copy anything can count on. `deleting`: it has been told to let it go.
-	 */
-	readonly state: "fetching" | "held" | "deleting";
-	/** When it reached `state`. */
-	readonly since: number;
-	/**
-	 * The digest of its block map as its host reported it, for a kind whose copies may differ or whose versions have no
-	 * record with one (a template's root filesystem, a template snapshot: a host that built its own holds other bytes
-	 * than one that fetched it; a saved snapshot's disk or memory); absent for a sticky disk's, whose version has it.
-	 */
-	readonly mapDigest?: string;
-	/**
-	 * The pool the copy was made in, as its host stamped it, for a template's root filesystem or snapshot: it is offered
-	 * only there, so a host moved to another pool doesn't take the old pool's copies with it.
-	 */
-	readonly poolId?: string;
-	/**
-	 * What a template snapshot's copy was made on, as its host reported it: its CPU and its runtime fingerprint. Its
-	 * memory restores, and it is offered to fetch, only on a host they match (`memoryRestoresOn`).
-	 */
-	readonly cpu?: CpuFingerprint;
-	readonly runtime?: string;
-	/**
-	 * For a saved snapshot's holder, the ref of the snapshot it is a copy of (`{hostId}/{id}`, the host that saved it):
-	 * the snapshot is found by it once that host holds it no longer.
-	 */
-	readonly ref?: string;
-}
-
-export const diskHolderId = (kind: DiskKind, objectId: string, version: string, hostId: string): string =>
-	`${kind}:${objectId}:${version}:${hostId}`;
-
-/** The newest holdings report a host's holders were reconciled from (`DiskHolderWrites`); its ID is the host's. */
-export interface StoredDiskReport {
-	readonly id: string;
-	readonly at: number;
-}
-
-/**
- * Reconciling a host's holders from its reports, fenced so the newest report wins on every gateway:
- *
- * - `claim` makes a report the host's newest (`StoredDiskReport`), unless one as new or newer has been claimed.
- * - `reconcile` deletes the holders `release` names, each only as it was read, and inserts those `hold` names, a sticky
- *   disk's each only while its version's record is there; all of it only while `at` is still the host's newest report. So a report
- *   held up behind a newer one, here or on another gateway, changes nothing. Recording a holder changes its version's
- *   record (in SQL, its row's version), so a `StickyDiskWrites.forget` that read the holders before it reads them again.
- */
-export interface DiskHolderWrites {
-	/** Whether the report received at `at` is now the host's newest. */
-	claim(hostId: string, at: number): Promise<boolean>;
-	reconcile(
-		hostId: string,
-		at: number,
-		changes: { readonly hold: readonly StoredDiskHolder[]; readonly release: readonly StoredDiskHolder[] },
-	): Promise<void>;
-}
-
-/**
- * Writes of a sticky disk that must land with another record or not at all, so no interruption leaves a name claimed
- * without its live disk, or a disk's head without its version:
- *
- * - `create` inserts a disk and its name's claim together.
- * - `tombstone` marks a disk deleted and releases its name's claim together, only a claim that names that disk, so a
- *   delayed delete never frees a newer disk's name.
- * - `commit` records a version and makes it the disk's head, numbered after its other commits, together, and only while
- *   the disk is there and not tombstoned: once a tombstone lands, no version of the disk is recorded again.
- * - `forget` deletes a version's record only while it isn't its disk's head, so the head always has its version, and,
- *   given `keep`, only while `keep` passes over its holders as they are when it lands: a holder recorded meanwhile
- *   (`DiskHolderWrites.reconcile` changes the version's record as it records one) means it reads them again.
- * - `pool` gives a sandbox's disks its pool, all of them or none: those with none get it only while every one of them
- *   still has none or that pool, so a set refused for one disk in another pool leaves no other with its pool.
- */
-export interface StickyDiskWrites {
-	/** Inserts `disk` and claims its name in its account; false, writing neither, when the name or the ID is taken. */
-	create(disk: StoredStickyDisk): Promise<boolean>;
-	/**
-	 * Tombstones the disk (`deletedAt`) and releases its name's claim; one tombstoned already keeps its time and has its
-	 * claim released again. Answers the tombstoned disk, or undefined when there is none.
-	 */
-	tombstone(id: string, at: number): Promise<StoredStickyDisk | undefined>;
-	/**
-	 * Records `version` (its `seq` set to the disk's next) as its live disk's head. Answers the version recorded, or
-	 * undefined, writing nothing, when the disk is gone or tombstoned.
-	 */
-	commit(version: StoredStickyDiskVersion, at: number): Promise<StoredStickyDiskVersion | undefined>;
-	/**
-	 * Deletes the version `id`'s record (its host no longer holds it) unless it is its disk's head, or `keep` says to keep
-	 * it given its holders (`StoredDiskHolder`). Answers whether it is gone, false leaving it as it was.
-	 */
-	forget(id: string, keep?: (holders: readonly StoredDiskHolder[]) => boolean): Promise<boolean>;
-	/**
-	 * Gives each of the disks `ids` with no pool yet `poolId`, in one write, only while none is in another pool (a
-	 * missing or tombstoned one is passed over). Answers a disk in another pool and that pool, writing nothing, or
-	 * undefined once every one is in `poolId`.
-	 */
-	pool(
-		ids: readonly string[],
-		poolId: string,
-	): Promise<{ readonly diskId: string; readonly poolId: string } | undefined>;
-	/**
-	 * Notes that a sandbox with the live disk `id` started on `hostId` at `at` (`stickyRunNoted`), over the disk as it is
-	 * now, so a commit or tombstone meanwhile is kept. Never fenced by its account: a note neither adds a disk nor takes
-	 * one out, so it can't remove a disk or tombstone while the account closes.
-	 */
-	noteRun(id: string, hostId: string, at: number): Promise<void>;
-}
-
-/** How lately a host must have started a sandbox with a sticky disk to be sent each new head of it. */
-export const STICKY_PREFETCH_MS = 7 * 24 * 3_600_000;
-/**
- * How often a host's start of a sandbox with a sticky disk is written down (`StoredStickyDisk.ranOn`): at most once an
- * hour for each host and disk, so a burst of jobs costs a read each, not a write.
- */
-export const STICKY_RAN_EVERY_MS = 3_600_000;
-
-/**
- * `disk` with `hostId`'s start at `at` in its `ranOn`, entries past `STICKY_PREFETCH_MS` dropped; undefined, to write
- * nothing, for a tombstoned disk or a host noted within `STICKY_RAN_EVERY_MS`.
- */
-export function stickyRunNoted(disk: StoredStickyDisk, hostId: string, at: number): StoredStickyDisk | undefined {
-	if (disk.deletedAt !== undefined || (disk.ranOn?.[hostId] ?? Number.NEGATIVE_INFINITY) > at - STICKY_RAN_EVERY_MS) {
-		return undefined;
-	}
-	const recent = Object.entries(disk.ranOn ?? {}).filter(([, when]) => when > at - STICKY_PREFETCH_MS);
-	return { ...disk, ranOn: { ...Object.fromEntries(recent), [hostId]: at } };
-}
-
-/** `TemplateWrites` over memory tables: each write is made in one turn, so nothing reads half of it. */
-function memoryTemplateWrites(
-	templates: MemoryTable<StoredTemplate>,
-	versions: MemoryTable<StoredTemplateVersion>,
-): TemplateWrites {
-	const record = (version: StoredTemplateVersion | undefined) => {
-		if (version !== undefined && !versions.records.has(version.id)) {
-			versions.set(version);
-		}
-	};
-	return {
-		async insert(template, version) {
-			if (templates.records.has(template.id)) return false;
-			templates.check(template);
-			templates.set(template);
-			record(version);
-			return true;
-		},
-		async update(id, change) {
-			const current = templates.records.get(id);
-			if (current === undefined) return undefined;
-			const next = change(structuredClone(current));
-			if (next === undefined) return undefined;
-			templates.check(next.template);
-			templates.set(next.template);
-			record(next.version);
-			return structuredClone(next.template);
-		},
-	};
-}
-
-/** `StickyDiskWrites` over memory tables: each write is made in one turn, so nothing reads half of it. */
-function memoryStickyDiskWrites(
-	disks: MemoryTable<StoredStickyDisk>,
-	names: MemoryTable<StoredStickyDiskName>,
-	versions: MemoryTable<StoredStickyDiskVersion>,
-	holders: MemoryTable<StoredDiskHolder>,
-): StickyDiskWrites {
-	return {
-		async create(disk) {
-			const claim = stickyDiskNameId(disk.accountId, disk.name);
-			if (disks.records.has(disk.id) || names.records.has(claim)) return false;
-			disks.set(disk);
-			names.set({ id: claim, accountId: disk.accountId, diskId: disk.id });
-			return true;
-		},
-		async tombstone(id, at) {
-			const current = disks.records.get(id);
-			if (current === undefined) return undefined;
-			const tombstoned = current.deletedAt === undefined ? { ...current, deletedAt: at, updatedAt: at } : current;
-			disks.set(tombstoned);
-			const claim = stickyDiskNameId(current.accountId, current.name);
-			if (names.records.get(claim)?.diskId === id) names.remove(claim);
-			return structuredClone(tombstoned);
-		},
-		async commit(version, at) {
-			const current = disks.records.get(version.diskId);
-			if (current === undefined || current.deletedAt !== undefined || versions.records.has(version.id)) {
-				return undefined;
-			}
-			const commits = (current.commits ?? 0) + 1;
-			const recorded = { ...version, seq: commits };
-			disks.set({ ...current, head: version.id, commits, updatedAt: at });
-			versions.set(recorded);
-			return structuredClone(recorded);
-		},
-		async forget(id, keep) {
-			const version = versions.records.get(id);
-			if (version === undefined) return true;
-			if (disks.records.get(version.diskId)?.head === id) return false;
-			if (keep?.(memoryHoldersOf(holders, version)) === true) return false;
-			versions.remove(id);
-			return true;
-		},
-		async pool(ids, poolId) {
-			const live = ids.flatMap((id) => {
-				const disk = disks.records.get(id);
-				return disk === undefined || disk.deletedAt !== undefined ? [] : [disk];
-			});
-			const other = live.find((disk) => disk.poolId !== undefined && disk.poolId !== poolId);
-			if (other?.poolId !== undefined) return { diskId: other.id, poolId: other.poolId };
-			for (const disk of live) {
-				if (disk.poolId === undefined) disks.set({ ...structuredClone(disk), poolId });
-			}
-			return undefined;
-		},
-		async noteRun(id, hostId, at) {
-			await disks.collection.update(id, (disk) => stickyRunNoted(disk, hostId, at));
-		},
-	};
-}
-
-/** A sticky version's holders in a memory table. */
-const memoryHoldersOf = (holders: MemoryTable<StoredDiskHolder>, version: StoredStickyDiskVersion) =>
-	[...holders.records.values()]
-		.filter((holder) => holder.kind === "sticky" && holder.objectId === version.diskId && holder.version === version.id)
-		.map((holder) => structuredClone(holder));
-
-/** `DiskHolderWrites` over memory tables: each write is made in one turn, so nothing reads half of it. */
-function memoryDiskHolderWrites(
-	reports: MemoryTable<StoredDiskReport>,
-	holders: MemoryTable<StoredDiskHolder>,
-	versions: MemoryTable<StoredStickyDiskVersion>,
-): DiskHolderWrites {
-	return {
-		async claim(hostId, at) {
-			const newest = reports.records.get(hostId);
-			if (newest !== undefined && newest.at >= at) return false;
-			reports.set({ id: hostId, at });
-			return true;
-		},
-		async reconcile(hostId, at, { hold, release }) {
-			if (reports.records.get(hostId)?.at !== at) return;
-			for (const holder of release) {
-				if (JSON.stringify(holders.records.get(holder.id)) === JSON.stringify(holder)) holders.remove(holder.id);
-			}
-			for (const holder of hold) {
-				if (holders.records.has(holder.id)) continue;
-				if (holder.kind === "sticky" && !versions.records.has(holder.version)) continue;
-				holders.set(holder);
-			}
-		},
-	};
 }
 
 /** `OwnerWrites` over memory tables: each is made in one turn, so nothing changes between its check and its write. */
@@ -1511,119 +851,8 @@ function memoryOwnerWrites(
 	};
 }
 
-/** `ExpiryWrites` in memory: all there is to remove in one batch. */
-function memoryExpiryWrites(
-	oldest: { readonly idempotency: MemoryTable<StoredIdempotency>; readonly deliveries: MemoryTable<StoredDelivery> },
-	commands: MemoryTable<StoredCommand>,
-	sandboxes: MemoryTable<StoredSandbox>,
-): ExpiryWrites {
-	return {
-		async pruneOldest(kind, afterSeq, before) {
-			let removed = 0;
-			for (const { seq, record } of oldest[kind].entries()) {
-				if (seq <= afterSeq) continue;
-				if (record.createdAt >= before) break;
-				if ("state" in record && record.state === "pending") continue;
-				if (oldest[kind].remove(record.id)) removed++;
-			}
-			return { removed };
-		},
-		async pruneCommandsOfDeleted(afterSandboxId, before) {
-			let removed = 0;
-			for (const { record } of commands.entries()) {
-				if (record.sandboxId <= afterSandboxId) continue;
-				const sandbox = sandboxes.records.get(record.sandboxId);
-				const kept =
-					sandbox !== undefined &&
-					(sandbox.state !== "deleted" || (sandbox.runs.at(-1)?.to ?? sandbox.createdAt) >= before);
-				if (!kept && commands.remove(record.id)) removed++;
-			}
-			return { removed };
-		},
-	};
-}
-
-/** `EgressWrites` over memory tables, matching the SQL store's ordering, trimming and cursor pruning. */
-function memoryEgressWrites(
-	egress: MemoryTable<StoredEgressEntry>,
-	sandboxes: MemoryTable<StoredSandbox>,
-): EgressWrites {
-	return {
-		async append(entries) {
-			for (const entry of entries) egress.set(entry);
-		},
-		async trim(sandboxId, maxEntries) {
-			const ordered = egress
-				.entries()
-				.filter(({ record }) => record.sandboxId === sandboxId)
-				.sort((a, b) => b.record.at - a.record.at || b.seq - a.seq);
-			for (const stale of ordered.slice(Math.max(0, maxEntries))) egress.remove(stale.record.id);
-		},
-		async deleteForSandbox(sandboxId) {
-			for (const { record } of egress.entries()) {
-				if (record.sandboxId === sandboxId) egress.remove(record.id);
-			}
-		},
-		async pruneDeleted(afterSeq, before, limit) {
-			const batch = Math.max(1, Math.min(limit, 500));
-			const rows = egress
-				.entries()
-				.filter(({ seq }) => seq > afterSeq)
-				.slice(0, batch);
-			if (rows.length === 0) return { removed: 0, nextAfterSeq: afterSeq, done: true };
-			let removed = 0;
-			for (const { record } of rows) {
-				if (record.at >= before) continue;
-				const sandbox = sandboxes.records.get(record.sandboxId);
-				if (sandbox === undefined || sandbox.state === "deleted") {
-					if (egress.remove(record.id)) removed++;
-				}
-			}
-			const last = rows.at(-1);
-			return {
-				removed,
-				nextAfterSeq: last === undefined ? afterSeq : last.seq,
-				done: rows.length < batch,
-			};
-		},
-	};
-}
-
-/** `EgressReads` over a memory table. */
-function memoryEgressReads(egress: MemoryTable<StoredEgressEntry>): EgressReads {
-	const ofAccount = (accountId: string) => recordsOf(egress).filter((entry) => entry.accountId === accountId);
-	return {
-		places: async (logs, take) =>
-			logs.map(({ sandboxId, after }) =>
-				egress
-					.entries()
-					.filter(({ record }) => record.sandboxId === sandboxId)
-					.map(({ record, seq }) => ({ at: record.at, seq }))
-					.filter(({ at, seq }) => after === undefined || at < after.at || (at === after.at && seq < after.seq))
-					.sort((a, b) => b.at - a.at || b.seq - a.seq)
-					.slice(0, take),
-			),
-		async at(seqs) {
-			const wanted = new Set(seqs);
-			return new Map(
-				egress.entries().flatMap(({ record, seq }) => (wanted.has(seq) ? [[seq, structuredClone(record)]] : [])),
-			);
-		},
-		arrivals: async (accountId) => ofAccount(accountId).at(-1)?.id ?? "",
-		async arrived(accountId, last, limit) {
-			const all = ofAccount(accountId);
-			const from = last === "" ? 0 : all.findIndex(({ id }) => id === last) + 1;
-			const entries = structuredClone(all.slice(from));
-			if ((last !== "" && from === 0) || entries.length > limit) return undefined;
-			return { entries, last: entries.at(-1)?.id ?? last };
-		},
-	};
-}
-
 /** A `ComputeStore` in memory. */
 export function createMemoryStore(): ComputeStore {
-	const templates = memoryTable<StoredTemplate>(templateNameKey);
-	const templateVersions = memoryTable<StoredTemplateVersion>();
 	const users = memoryTable<StoredUser>();
 	const accounts = memoryTable<StoredAccount>();
 	const members = memoryTable<StoredMember>();
@@ -1634,11 +863,8 @@ export function createMemoryStore(): ComputeStore {
 	const apiKeys = memoryTable<StoredApiKey>();
 	const deletions = memoryTable<StoredDeletion>();
 	const departures = memoryTable<StoredDeparture>();
-	const stickyDisks = memoryTable<StoredStickyDisk>();
-	const stickyDiskNames = memoryTable<StoredStickyDiskName>();
 	const stickyDiskVersions = memoryTable<StoredStickyDiskVersion>();
 	const diskHolders = memoryTable<StoredDiskHolder>();
-	const diskReports = memoryTable<StoredDiskReport>();
 	const events = memoryTable<StoredEvent>();
 	const eventOutbox = memoryTable<StoredEventOutbox>();
 	const webhooks = memoryTable<StoredWebhook>();
@@ -1657,7 +883,6 @@ export function createMemoryStore(): ComputeStore {
 	};
 	const joinTokens = memoryTable<StoredJoinToken>();
 	const putEvent = memoryPutEvent(events, eventOutbox, webhooks);
-	const historyTables = { deliveries, events, eventOutbox, egress, sandboxSamples } as const;
 	return {
 		...memorySandboxes(sandboxes, putEvent),
 		...memorySandboxPlaces(sandboxes),
@@ -1665,6 +890,14 @@ export function createMemoryStore(): ComputeStore {
 		...memoryUsage(sandboxes, sandboxSamples),
 		...memoryEvents(events, eventOutbox, putEvent),
 		...memoryWebhooks(webhooks, deliveries),
+		...memoryCommands(commands),
+		...memorySnapshots(snapshots, sandboxes),
+		...memoryEgress(egress, sandboxes),
+		...memoryTemplates(),
+		...memoryStickyDisks(stickyDiskVersions, diskHolders),
+		...memoryDiskHolders(diskHolders, stickyDiskVersions),
+		...memoryIdempotency(idempotency),
+		...memoryExpiry({ commands, sandboxes, idempotency, deliveries, events, eventOutbox, egress, sandboxSamples }),
 		...memoryCursors({ sandboxes, events, snapshots, deliveries, commands, egress }),
 		users: users.collection,
 		async loadPerson(userId, accountId) {
@@ -1723,8 +956,6 @@ export function createMemoryStore(): ComputeStore {
 			},
 		},
 		invites: invites.collection,
-		commands: commands.collection,
-		snapshots: snapshots.collection,
 		apiKeys: apiKeys.collection,
 		personalTokens: memoryCollection(),
 		telemetry: memoryCollection(),
@@ -1743,43 +974,17 @@ export function createMemoryStore(): ComputeStore {
 				});
 			}),
 		pools: memoryCollection<StoredPool>(poolNameKey),
-		idempotency: idempotency.collection,
 		deviceLogins: deviceLogins.collection,
 		environments: memoryCollection<StoredEnvironment>(environmentNameKey),
-		egress: egress.collection,
-		egressWrites: memoryEgressWrites(egress, sandboxes),
-		egressReads: memoryEgressReads(egress),
-		expiry: memoryExpiryWrites({ idempotency, deliveries }, commands, sandboxes),
 		bundles: memoryCollection(),
 		bucketSources: memoryCollection(),
 		fileUrls: fileUrls.collection,
 		settings: memoryCollection(),
-		async snapshotUses(accountId, snapshotIds) {
-			const uses = new Map<string, number>();
-			const wanted = new Set(snapshotIds);
-			for (const sandbox of sandboxes.records.values()) {
-				if (sandbox.accountId !== accountId) continue;
-				const from = sandbox.source?.snapshotId;
-				if (from !== undefined && wanted.has(from)) {
-					uses.set(from, (uses.get(from) ?? 0) + 1);
-				}
-				const into = sandbox.upgradedFrom?.snapshotId;
-				if (into !== undefined && wanted.has(into)) {
-					uses.set(into, (uses.get(into) ?? 0) + 1);
-				}
-			}
-			return uses;
-		},
 		deletions: deletions.collection,
 		ownerWrites: memoryOwnerWrites(members, accounts, deletions, departures, active),
 		departures: departures.collection,
 		organisationDeletions: memoryCollection(),
 		evacuations: memoryCollection(),
-		templates: templates.collection,
-		templateVersions: templateVersions.collection,
-		templateWrites: memoryTemplateWrites(templates, templateVersions),
-		templateSnapshots: memoryCollection(),
-		templateBases: memoryCollection(),
 		githubRunners: githubRunners.collection,
 		async connectGithubRunners(record, key) {
 			// Both copied before either is written.
@@ -1814,102 +1019,6 @@ export function createMemoryStore(): ComputeStore {
 			return removed;
 		},
 		githubRunnerMachines: memoryCollection(),
-		stickyDisks: stickyDisks.collection,
-		stickyDiskVersions: stickyDiskVersions.collection,
-		stickyDiskNames: stickyDiskNames.collection,
-		stickyDiskWrites: memoryStickyDiskWrites(stickyDisks, stickyDiskNames, stickyDiskVersions, diskHolders),
-		diskHolders: diskHolders.collection,
-		diskReports: diskReports.collection,
-		diskHolderWrites: memoryDiskHolderWrites(diskReports, diskHolders, stickyDiskVersions),
-		async listCommandsPage(sandboxId, { limit, after, offset = 0, since, also = [], outputBytes, maxBytes }) {
-			const sorted = commands
-				.entries()
-				.filter(
-					({ seq, record }) =>
-						record.sandboxId === sandboxId &&
-						(since === undefined || record.startedAt >= since || also.includes(record.id)) &&
-						(after === undefined || record.startedAt < after.at || (record.startedAt === after.at && seq < after.seq)),
-				)
-				.sort((a, b) => b.record.startedAt - a.record.startedAt || b.seq - a.seq)
-				.slice(offset);
-			const items: ListedCommand[] = [];
-			let bytes = 0;
-			for (const { record } of sorted.slice(0, Math.max(1, limit))) {
-				if (bytes >= maxBytes) break;
-				const item = listed(structuredClone(record), outputBytes);
-				bytes += new TextEncoder().encode(JSON.stringify(item)).byteLength;
-				items.push(item);
-			}
-			const last = sorted[items.length - 1];
-			return {
-				items,
-				...(last !== undefined && items.length < sorted.length
-					? { next: { at: last.record.startedAt, seq: last.seq } }
-					: {}),
-			};
-		},
-		async commandHead(commandId) {
-			const command = await commands.collection.get(commandId);
-			if (command === undefined) return undefined;
-			const { stdout: _stdout, stderr: _stderr, ...head } = command;
-			return head;
-		},
-		async pendingKills(sandboxId) {
-			return commands
-				.entries()
-				.filter(({ record }) => record.sandboxId === sandboxId && record.state === "killed" && record.killPending)
-				.map(({ record }) => record.id);
-		},
-		async listSnapshotsPage(where, { limit, after }) {
-			const take = Math.max(1, limit);
-			const sorted = snapshots
-				.entries()
-				.filter(
-					({ seq, record }) =>
-						record.accountId === where.accountId &&
-						(where.sandboxId === undefined || record.sandboxId === where.sandboxId) &&
-						(where.kind === undefined || record.kind === where.kind) &&
-						record.state !== "deleting" &&
-						(after === undefined || record.createdAt < after.at || (record.createdAt === after.at && seq < after.seq)),
-				)
-				.sort((a, b) => b.record.createdAt - a.record.createdAt || b.seq - a.seq)
-				.slice(0, take);
-			const last = sorted.at(-1);
-			return {
-				items: sorted.map(({ record }) => structuredClone(record)),
-				...(sorted.length === take && last !== undefined
-					? { next: { at: last.record.createdAt, seq: last.seq } satisfies NewestCursor }
-					: {}),
-			};
-		},
-		async deleteIdempotencyByPrefix(prefix, limit) {
-			const batch = Math.max(1, limit);
-			let removed = 0;
-			for (const { record } of idempotency.entries()) {
-				if (removed >= batch) break;
-				if (record.id.startsWith(prefix) && idempotency.remove(record.id)) removed++;
-			}
-			return removed;
-		},
-		async deleteCommandsForSandbox(sandboxId, limit) {
-			const batch = Math.max(1, limit);
-			let removed = 0;
-			for (const { record } of commands.entries()) {
-				if (removed >= batch) break;
-				if (record.sandboxId === sandboxId && commands.remove(record.id)) removed++;
-			}
-			return removed;
-		},
-		async deleteAccountHistory(kind, accountId, limit) {
-			const batch = Math.max(1, limit);
-			const table = historyTables[kind];
-			let removed = 0;
-			for (const { record } of table.entries()) {
-				if (removed >= batch) break;
-				if (record.accountId === accountId && table.remove(record.id)) removed++;
-			}
-			return removed;
-		},
 		async pruneExpiredFileUrls(before, limit) {
 			const batch = Math.max(1, limit);
 			let removed = 0;

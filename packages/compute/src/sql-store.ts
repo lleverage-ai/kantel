@@ -20,853 +20,56 @@
  * It is `persistent`: the service seals nothing without the deployment's own secrets key.
  */
 import { type SqlDriver, type SqlRow, type SqlValue, sqlNumber } from "@kantel/sql";
-import {
-	type CommandHead,
-	type CommandStream,
-	type ListedCommand,
-	outputEnd,
-	type SizedCommand,
-} from "./command-output.ts";
 import type { StoredGithubRunnerJob } from "./github-runners.ts";
-import type { NewestCursor } from "./store/collection.ts";
+import { sqlCommands } from "./store/commands-sql.ts";
+import { sqlDiskHolders } from "./store/disk-holders-sql.ts";
+import { sqlEgress } from "./store/egress-sql.ts";
 import { sqlEvents } from "./store/events-sql.ts";
+import { sqlExpiry } from "./store/expiry-sql.ts";
+import { sqlIdempotency } from "./store/idempotency-sql.ts";
 import { sqlSandboxPlaces } from "./store/sandbox-places-sql.ts";
 import { sqlSandboxSweep } from "./store/sandbox-sweep-sql.ts";
 import { sqlSandboxes } from "./store/sandboxes-sql.ts";
+import { sqlSnapshots } from "./store/snapshots-sql.ts";
 import {
 	type Bound,
-	chunksOf,
-	lastRunEnd,
 	parse,
 	SELECT_DATA,
 	SELECT_VERSIONED,
-	snapshotOf,
 	sqlCollection,
 	sqlCursors,
 	UPDATE_ATTEMPTS,
-	UPDATE_VERSIONED,
-	uniqueOf,
 	upsertSql,
 } from "./store/sql.ts";
+import { sqlStickyDisks } from "./store/sticky-disks-sql.ts";
+import { sqlTemplates } from "./store/templates-sql.ts";
 import { sqlUsage } from "./store/usage-sql.ts";
 import { sqlWebhooks } from "./store/webhooks-sql.ts";
-import {
-	type ComputeStore,
-	type DiskHolderWrites,
-	type EgressReads,
-	type EgressWrites,
-	type ExpiryWrites,
-	type MemberWritten,
-	type OwnerWrites,
-	type PersonWrites,
-	type StickyDiskWrites,
-	type StoredAccount,
-	type StoredApiKey,
-	type StoredCommand,
-	type StoredDeletion,
-	type StoredDeparture,
-	type StoredDeviceLogin,
-	type StoredDiskHolder,
-	type StoredDiskReport,
-	type StoredEgressEntry,
-	type StoredFileUrl,
-	type StoredIdempotency,
-	type StoredJoinToken,
-	type StoredMember,
-	type StoredSnapshot,
-	type StoredStickyDisk,
-	type StoredStickyDiskVersion,
-	type StoredTemplate,
-	type StoredTemplateVersion,
-	type StoredUser,
-	stickyDiskNameId,
-	stickyRunNoted,
-	type TemplateWrites,
+import type {
+	ComputeStore,
+	MemberWritten,
+	OwnerWrites,
+	PersonWrites,
+	StoredAccount,
+	StoredApiKey,
+	StoredDeletion,
+	StoredDeparture,
+	StoredDeviceLogin,
+	StoredFileUrl,
+	StoredJoinToken,
+	StoredMember,
+	StoredUser,
 } from "./store.ts";
 
 export { computeStoreSchema, type IndexChange, migrateComputeStore, pendingIndexChanges } from "./store/schema.ts";
 export { sqlCollection } from "./store/sql.ts";
 
-/** The bytes that go on a UTF-8 character rather than start one, for Postgres. */
-const UTF8_CONTINUATION = `'\\x${Array.from({ length: 64 }, (_, at) => (0x80 + at).toString(16)).join("")}'::bytea`;
 /** The record whose version every write of `OwnerWrites` moves on, on Postgres: one for the whole deployment. */
 const OWNER_TURNS = "ownerTurns";
-/** `text` as a `LIKE` pattern that matches it literally, with `!` as the escape character. */
-const likeLiteral = (text: string) => text.replace(/[!%_]/g, (char) => `!${char}`);
-
-/**
- * The least string strictly greater than every string starting with `prefix` in binary code-unit order, so SQLite can
- * seek a prefix range on the primary key `(kind, id)` directly without a `LIKE` (which is case-insensitive in SQLite).
- */
-function prefixUpperBound(prefix: string): string | undefined {
-	if (prefix.length === 0) return undefined;
-	const last = prefix.charCodeAt(prefix.length - 1);
-	if (last >= 0xffff) return undefined;
-	return `${prefix.slice(0, -1)}${String.fromCharCode(last + 1)}`;
-}
-
-/** `text` as a SQLite `GLOB` pattern that matches it literally. */
-const globLiteral = (text: string) => text.replace(/[*?[\]]/g, (char) => `[${char}]`);
-
-/** The kinds `sqlTemplateWrites` writes, as `createSqlComputeStore` names their collections. */
-const TEMPLATES = "templates";
-const TEMPLATE_VERSIONS = "templateVersions";
-
-/**
- * `TemplateWrites` in SQL: each a batch (one transaction) of the template's write and its version's insert, which
- * inserts only when the template's row then holds exactly the template written, so a template write that didn't happen
- * (another writer's came first) records no version either. Whether the batch wrote is read back from the version, which
- * is never changed, rather than the template, which another writer may already have changed again: by the version's
- * `writeId`, each attempt's own, never by what the version says, which another writer's may say too (the same spec
- * with another name or description, say).
- */
-function sqlTemplateWrites(driver: SqlDriver): TemplateWrites {
-	const postgres = driver.dialect === "postgres";
-	const seq = postgres
-		? "nextval('compute_api_records_seq')"
-		: "(SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = ?)";
-	const seqParams = (kind: string): SqlValue[] => (postgres ? [] : [kind]);
-	const insertTemplate = `INSERT INTO compute_api_records (kind, id, seq, version, data)
-		VALUES (?, ?, ${seq}, 1, ?) ON CONFLICT (kind, id) DO NOTHING`;
-	const insertVersion = `INSERT INTO compute_api_records (kind, id, seq, version, data)
-		SELECT ?, ?, ${seq}, 1, ?
-		WHERE EXISTS (SELECT 1 FROM compute_api_records WHERE kind = ? AND id = ? AND data = ?)
-		ON CONFLICT (kind, id) DO NOTHING`;
-	const versionStatement = (version: StoredTemplateVersion, templateData: string, writeId: string) => ({
-		sql: insertVersion,
-		params: [
-			TEMPLATE_VERSIONS,
-			version.id,
-			...seqParams(TEMPLATE_VERSIONS),
-			JSON.stringify({ ...version, writeId } satisfies StoredTemplateVersion),
-			TEMPLATES,
-			version.templateId,
-			templateData,
-		],
-	});
-	const batch = async (statements: Parameters<SqlDriver["batch"]>[0]) => {
-		try {
-			await driver.batch(statements);
-		} catch (error) {
-			uniqueOf(TEMPLATES, error);
-		}
-	};
-	/** Whether the version `id` is recorded by the write `writeId`. */
-	const recordedBy = async (id: string, writeId: string): Promise<boolean> => {
-		const [row] = await driver.query(SELECT_DATA, [TEMPLATE_VERSIONS, id]);
-		return row !== undefined && parse<StoredTemplateVersion>(row).writeId === writeId;
-	};
-	return {
-		async insert(template, version) {
-			const data = JSON.stringify(template);
-			const writeId = crypto.randomUUID();
-			await batch([
-				{ sql: insertTemplate, params: [TEMPLATES, template.id, ...seqParams(TEMPLATES), data] },
-				versionStatement(version, data, writeId),
-			]);
-			return recordedBy(version.id, writeId);
-		},
-		async update(id, change) {
-			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
-				const [row] = await driver.query(SELECT_VERSIONED, [TEMPLATES, id]);
-				if (row === undefined) return undefined;
-				const next = change(parse<StoredTemplate>(row));
-				if (next === undefined) return undefined;
-				const data = JSON.stringify(next.template);
-				const params = [data, TEMPLATES, id, sqlNumber(row.version), String(row.data)];
-				if (next.version === undefined) {
-					try {
-						if ((await driver.query(UPDATE_VERSIONED, params)).length > 0) return JSON.parse(data) as StoredTemplate;
-					} catch (error) {
-						uniqueOf(TEMPLATES, error);
-					}
-					continue;
-				}
-				const writeId = crypto.randomUUID();
-				await batch([{ sql: UPDATE_VERSIONED, params }, versionStatement(next.version, data, writeId)]);
-				if (await recordedBy(next.version.id, writeId)) return JSON.parse(data) as StoredTemplate;
-			}
-			throw new Error(`The template ${id} kept changing while it was updated; gave up after ${UPDATE_ATTEMPTS} tries`);
-		},
-	};
-}
-
-/** The kinds `sqlStickyDiskWrites` writes, as `createSqlComputeStore` names their collections. */
-const STICKY_DISKS = "stickyDisks";
-const STICKY_DISK_NAMES = "stickyDiskNames";
-const STICKY_DISK_VERSIONS = "stickyDiskVersions";
-
-/**
- * `StickyDiskWrites` in SQL, each a batch (one transaction), so an interruption leaves all of a write or none of it:
- *
- * - `create`: the name's claim, inserted unless the name is claimed, and the disk, inserted only when the claim then
- *   names it. Whether it landed is read back from the disk, whose ID is the create's own.
- * - `tombstone`: the disk's write over the version it read (as `update`), and the release of its name's claim, only a
- *   claim naming this disk and only while the disk's row holds exactly the tombstone written (or, tombstoned already,
- *   read); another writer's change first means neither lands, and it reads again.
- *
- * Rows are matched by their exact stored text, never by a field read out of it: Postgres can't cast to `jsonb` the JSON
- * JavaScript writes for a NUL or a lone surrogate, which a disk's description may hold, and such a disk must stay
- * deletable. A claim's text is always `claimData`'s.
- * - `commit`: the disk's write over the live version it read, and the version's insert, only when the disk's row then
- *   holds exactly what was written, so a tombstone (or another commit) that came first means no version is recorded.
- *   Whether it landed is read back from the version, by its `writeId`, as `sqlTemplateWrites` does.
- * - `forget`: the version's delete, only while its disk's row holds exactly what was read, which named another head,
- *   and while the version's row is still at the version it was read at, before its holders were: a commit (or
- *   tombstone) that came first, or a holder recorded meanwhile (`sqlDiskHolderWrites` changes the row's version as it
- *   records one), means it reads again.
- * - `pool`: each disk with no pool written over the version it read, only while every other disk being given the pool
- *   still holds what was read of it or what this write gives it, so a disk another writer changed since it was read
- *   means none lands, and it reads again. On Postgres their rows are locked first (`FOR UPDATE`), so none changes
- *   between the batch's statements; SQLite (D1 too) has one writer at a time.
- * - `noteRun`: the disk's `update` over the version it read, unfenced.
- */
-function sqlStickyDiskWrites(driver: SqlDriver): StickyDiskWrites {
-	const disks = sqlCollection<StoredStickyDisk>(driver, STICKY_DISKS);
-	const postgres = driver.dialect === "postgres";
-	const seq = postgres
-		? "nextval('compute_api_records_seq')"
-		: "(SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = ?)";
-	const seqParams = (kind: string): SqlValue[] => (postgres ? [] : [kind]);
-	const insertClaim = `INSERT INTO compute_api_records (kind, id, seq, version, data)
-		VALUES (?, ?, ${seq}, 1, ?) ON CONFLICT (kind, id) DO NOTHING`;
-	const insertDisk = `INSERT INTO compute_api_records (kind, id, seq, version, data)
-		SELECT ?, ?, ${seq}, 1, ?
-		WHERE EXISTS (SELECT 1 FROM compute_api_records n WHERE n.kind = ? AND n.id = ? AND n.data = ?)
-		ON CONFLICT (kind, id) DO NOTHING`;
-	const releaseClaim = `DELETE FROM compute_api_records
-		WHERE kind = ? AND id = ? AND data = ?
-		AND EXISTS (SELECT 1 FROM compute_api_records d WHERE d.kind = ? AND d.id = ? AND d.data = ?)`;
-	/** A disk's claim on its name, as `create` writes it: the text every claim of that disk has. */
-	const claimData = (disk: StoredStickyDisk): string =>
-		JSON.stringify({ id: stickyDiskNameId(disk.accountId, disk.name), accountId: disk.accountId, diskId: disk.id });
-	const insertVersion = `INSERT INTO compute_api_records (kind, id, seq, version, data)
-		SELECT ?, ?, ${seq}, 1, ?
-		WHERE EXISTS (SELECT 1 FROM compute_api_records d WHERE d.kind = ? AND d.id = ? AND d.data = ?)
-		ON CONFLICT (kind, id) DO NOTHING`;
-	const deleteVersion = `DELETE FROM compute_api_records
-		WHERE kind = ? AND id = ? AND version = ?
-		AND EXISTS (SELECT 1 FROM compute_api_records d WHERE d.kind = ? AND d.id = ? AND d.data = ?)`;
-	const holders = sqlCollection<StoredDiskHolder>(driver, DISK_HOLDERS);
-	const read = async <T>(kind: string, id: string): Promise<T | undefined> => {
-		const [row] = await driver.query(SELECT_DATA, [kind, id]);
-		return row === undefined ? undefined : parse<T>(row);
-	};
-	return {
-		async create(disk) {
-			const claim = stickyDiskNameId(disk.accountId, disk.name);
-			const claimed = claimData(disk);
-			await driver.batch([
-				{ sql: insertClaim, params: [STICKY_DISK_NAMES, claim, ...seqParams(STICKY_DISK_NAMES), claimed] },
-				{
-					sql: insertDisk,
-					params: [
-						STICKY_DISKS,
-						disk.id,
-						...seqParams(STICKY_DISKS),
-						JSON.stringify(disk),
-						STICKY_DISK_NAMES,
-						claim,
-						claimed,
-					],
-				},
-			]);
-			const [row] = await driver.query(SELECT_DATA, [STICKY_DISKS, disk.id]);
-			return row !== undefined && String(row.data) === JSON.stringify(disk);
-		},
-		async tombstone(id, at) {
-			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
-				const [row] = await driver.query(SELECT_VERSIONED, [STICKY_DISKS, id]);
-				if (row === undefined) return undefined;
-				const current = parse<StoredStickyDisk>(row);
-				const claim = stickyDiskNameId(current.accountId, current.name);
-				// Released only while the disk's row is exactly `tombstone`: the one this attempt wrote, or read.
-				const release = (tombstone: string) => ({
-					sql: releaseClaim,
-					params: [STICKY_DISK_NAMES, claim, claimData(current), STICKY_DISKS, id, tombstone],
-				});
-				let tombstone = String(row.data);
-				if (current.deletedAt === undefined) {
-					tombstone = JSON.stringify({ ...current, deletedAt: at, updatedAt: at } satisfies StoredStickyDisk);
-					await driver.batch([
-						{ sql: UPDATE_VERSIONED, params: [tombstone, STICKY_DISKS, id, sqlNumber(row.version), String(row.data)] },
-						release(tombstone),
-					]);
-				} else {
-					await driver.batch([release(tombstone)]);
-				}
-				// Done once the disk is tombstoned and holds no claim: lost to another writer, read again.
-				const [after] = await driver.query(SELECT_DATA, [STICKY_DISKS, id]);
-				if (after === undefined) return undefined;
-				const now = parse<StoredStickyDisk>(after);
-				if (now.deletedAt === undefined) continue;
-				const [held] = await driver.query(SELECT_DATA, [STICKY_DISK_NAMES, claim]);
-				if (held === undefined || String(held.data) !== claimData(current)) return now;
-			}
-			throw new Error(
-				`The sticky disk ${id} kept changing while it was deleted; gave up after ${UPDATE_ATTEMPTS} tries`,
-			);
-		},
-		async commit(version, at) {
-			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
-				const [row] = await driver.query(SELECT_VERSIONED, [STICKY_DISKS, version.diskId]);
-				if (row === undefined) return undefined;
-				const current = parse<StoredStickyDisk>(row);
-				if (current.deletedAt !== undefined) return undefined;
-				const commits = (current.commits ?? 0) + 1;
-				const data = JSON.stringify({
-					...current,
-					head: version.id,
-					commits,
-					updatedAt: at,
-				} satisfies StoredStickyDisk);
-				const recorded: StoredStickyDiskVersion = { ...version, seq: commits, writeId: crypto.randomUUID() };
-				await driver.batch([
-					{
-						sql: UPDATE_VERSIONED,
-						params: [data, STICKY_DISKS, version.diskId, sqlNumber(row.version), String(row.data)],
-					},
-					{
-						sql: insertVersion,
-						params: [
-							STICKY_DISK_VERSIONS,
-							version.id,
-							...seqParams(STICKY_DISK_VERSIONS),
-							JSON.stringify(recorded),
-							STICKY_DISKS,
-							version.diskId,
-							data,
-						],
-					},
-				]);
-				const stored = await read<StoredStickyDiskVersion>(STICKY_DISK_VERSIONS, version.id);
-				if (stored?.writeId === recorded.writeId) return stored;
-				// Recorded by another write under this ID: never this commit's.
-				if (stored !== undefined) return undefined;
-			}
-			throw new Error(
-				`The sticky disk ${version.diskId} kept changing while a version was committed; gave up after ${UPDATE_ATTEMPTS} tries`,
-			);
-		},
-		async forget(id, keep) {
-			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
-				const [versionRow] = await driver.query(SELECT_VERSIONED, [STICKY_DISK_VERSIONS, id]);
-				if (versionRow === undefined) return true;
-				const version = parse<StoredStickyDiskVersion>(versionRow);
-				const [row] = await driver.query(SELECT_DATA, [STICKY_DISKS, version.diskId]);
-				if (row !== undefined && parse<StoredStickyDisk>(row).head === id) return false;
-				if (keep !== undefined) {
-					const held = (await holders.list({ objectId: version.diskId })).filter(
-						(holder) => holder.kind === "sticky" && holder.version === id,
-					);
-					if (keep(held)) return false;
-				}
-				const at = sqlNumber(versionRow.version);
-				await driver.batch([
-					row === undefined
-						? {
-								sql: "DELETE FROM compute_api_records WHERE kind = ? AND id = ? AND version = ?",
-								params: [STICKY_DISK_VERSIONS, id, at],
-							}
-						: {
-								sql: deleteVersion,
-								params: [STICKY_DISK_VERSIONS, id, at, STICKY_DISKS, version.diskId, String(row.data)],
-							},
-				]);
-				if ((await read<StoredStickyDiskVersion>(STICKY_DISK_VERSIONS, id)) === undefined) return true;
-			}
-			throw new Error(
-				`The sticky disk version ${id} kept changing while it was forgotten; gave up after ${UPDATE_ATTEMPTS} tries`,
-			);
-		},
-		async pool(ids, poolId) {
-			const unique = [...new Set(ids)].sort();
-			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
-				const read: { id: string; version: SqlValue; was: string; disk: StoredStickyDisk }[] = [];
-				for (const id of unique) {
-					const [row] = await driver.query(SELECT_VERSIONED, [STICKY_DISKS, id]);
-					if (row === undefined) continue;
-					const disk = parse<StoredStickyDisk>(row);
-					if (disk.deletedAt !== undefined) continue;
-					if (disk.poolId !== undefined && disk.poolId !== poolId) return { diskId: id, poolId: disk.poolId };
-					read.push({ id, version: sqlNumber(row.version), was: String(row.data), disk });
-				}
-				const giving = read
-					.filter((each) => each.disk.poolId === undefined)
-					.map((each) => ({ ...each, next: JSON.stringify({ ...each.disk, poolId } satisfies StoredStickyDisk) }));
-				if (giving.length === 0) return undefined;
-				const marks = giving.map(() => "?").join(", ");
-				const statements: { sql: string; params: SqlValue[] }[] = postgres
-					? [
-							{
-								sql: `SELECT id FROM compute_api_records WHERE kind = ? AND id IN (${marks}) ORDER BY id FOR UPDATE`,
-								params: [STICKY_DISKS, ...giving.map((each) => each.id)],
-							},
-						]
-					: [];
-				for (const each of giving) {
-					const others = giving.filter((other) => other.id !== each.id);
-					// Every other disk as it was read, or as this write gives it.
-					const unchanged = others
-						.map(
-							() =>
-								" AND EXISTS (SELECT 1 FROM compute_api_records o WHERE o.kind = ? AND o.id = ? AND (o.data = ? OR o.data = ?))",
-						)
-						.join("");
-					statements.push({
-						sql: `UPDATE compute_api_records SET data = ?, version = version + 1
-							WHERE kind = ? AND id = ? AND version = ? AND data = ?${unchanged}`,
-						params: [
-							each.next,
-							STICKY_DISKS,
-							each.id,
-							each.version,
-							each.was,
-							...others.flatMap((other) => [STICKY_DISKS, other.id, other.was, other.next]),
-						],
-					});
-				}
-				await driver.batch(statements);
-				// Landed, all of it, or none: read again to tell which.
-				let landed = true;
-				for (const each of giving) {
-					const [row] = await driver.query(SELECT_DATA, [STICKY_DISKS, each.id]);
-					if (row === undefined) continue;
-					const now = parse<StoredStickyDisk>(row);
-					if (now.deletedAt !== undefined) continue;
-					if (now.poolId !== poolId) landed = false;
-				}
-				if (landed) return undefined;
-			}
-			throw new Error(
-				`The sticky disks ${unique.join(", ")} kept changing while they were given a pool; gave up after ${UPDATE_ATTEMPTS} tries`,
-			);
-		},
-		async noteRun(id, hostId, at) {
-			await disks.update(id, (disk) => stickyRunNoted(disk, hostId, at));
-		},
-	};
-}
-
-/** The kinds `sqlDiskHolderWrites` writes. */
-const DISK_HOLDERS = "diskHolders";
-const DISK_REPORTS = "diskReports";
-
-/**
- * `DiskHolderWrites` in SQL. `claim` is one conditional write of the host's report row. `reconcile` is one batch (one
- * transaction), each statement only while the report row holds exactly the report's `at`. It starts by moving that row's
- * version on, which takes the row: on Postgres a newer report's `claim` waits for the batch to commit (and then finds the
- * row changed, and reads it again), so the newer report reads the holders only once the older batch has landed, and an
- * older batch that starts after a newer claim finds the row changed and writes nothing. Then the releases, each only as
- * it was read; then for each holder, its sticky version's row's version moved on (which takes the row, so a `forget`
- * deleting it at the version it read waits and then finds it changed) and the holder's insert, only while that version's
- * row is there.
- */
-function sqlDiskHolderWrites(driver: SqlDriver): DiskHolderWrites {
-	const postgres = driver.dialect === "postgres";
-	const seq = postgres
-		? "nextval('compute_api_records_seq')"
-		: "(SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = ?)";
-	const reports = sqlCollection<StoredDiskReport>(driver, DISK_REPORTS);
-	const newest = "EXISTS (SELECT 1 FROM compute_api_records r WHERE r.kind = ? AND r.id = ? AND r.data = ?)";
-	const release = `DELETE FROM compute_api_records WHERE kind = ? AND id = ? AND data = ? AND ${newest}`;
-	const touch = `UPDATE compute_api_records SET version = version + 1 WHERE kind = ? AND id = ? AND ${newest}`;
-	const lockReport = "UPDATE compute_api_records SET version = version + 1 WHERE kind = ? AND id = ? AND data = ?";
-	const hold = `INSERT INTO compute_api_records (kind, id, seq, version, data)
-		SELECT ?, ?, ${seq}, 1, ?
-		WHERE EXISTS (SELECT 1 FROM compute_api_records v WHERE v.kind = ? AND v.id = ?) AND ${newest}
-		ON CONFLICT (kind, id) DO NOTHING`;
-	// A holder of a kind with no version record of its own (a template's root filesystem).
-	const holdUnrecorded = `INSERT INTO compute_api_records (kind, id, seq, version, data)
-		SELECT ?, ?, ${seq}, 1, ?
-		WHERE ${newest}
-		ON CONFLICT (kind, id) DO NOTHING`;
-	return {
-		async claim(hostId, at) {
-			const report: StoredDiskReport = { id: hostId, at };
-			if (await reports.insert(report)) return true;
-			return (await reports.update(hostId, (current) => (current.at < at ? report : undefined))) !== undefined;
-		},
-		async reconcile(hostId, at, changes) {
-			const report = [DISK_REPORTS, hostId, JSON.stringify({ id: hostId, at } satisfies StoredDiskReport)];
-			const statements = [
-				{ sql: lockReport, params: report },
-				...changes.release.map((holder) => ({
-					sql: release,
-					params: [DISK_HOLDERS, holder.id, JSON.stringify(holder), ...report],
-				})),
-				...changes.hold.flatMap((holder) =>
-					holder.kind !== "sticky"
-						? [
-								{
-									sql: holdUnrecorded,
-									params: [
-										DISK_HOLDERS,
-										holder.id,
-										...(postgres ? [] : [DISK_HOLDERS]),
-										JSON.stringify(holder),
-										...report,
-									],
-								},
-							]
-						: [
-								{ sql: touch, params: [STICKY_DISK_VERSIONS, holder.version, ...report] },
-								{
-									sql: hold,
-									params: [
-										DISK_HOLDERS,
-										holder.id,
-										...(postgres ? [] : [DISK_HOLDERS]),
-										JSON.stringify(holder),
-										STICKY_DISK_VERSIONS,
-										holder.version,
-										...report,
-									],
-								},
-							],
-				),
-			];
-			if (statements.length > 1) await driver.batch(statements);
-		},
-	};
-}
-
-/** Batched egress log inserts, SQL-side per-sandbox trimming, and bounded cursor pruning for deleted sandboxes. */
-function sqlEgressWrites(driver: SqlDriver): EgressWrites {
-	const postgres = driver.dialect === "postgres";
-	const upsert = upsertSql(driver.dialect);
-	// One batch of an account's at a time on Postgres, whichever gateway's, held until it is committed: so its entries get
-	// their places in the order they can be read, and a reader of what arrives (`EgressReads.arrived`) passes none that
-	// turns up behind it. In one statement, as each would wait for the last. (A gateway from before this takes no turn,
-	// until it is upgraded.)
-	const takingTurns = "SELECT pg_advisory_xact_lock(731610202, hashtext(?))";
-	const insertAllSql = `INSERT INTO compute_api_records (kind, id, seq, version, data)
-		SELECT 'egress', entry.id, nextval('compute_api_records_seq'), 1, entry.data FROM (
-			SELECT made ->> 0 AS id, made ->> 1 AS data
-			FROM jsonb_array_elements(CAST(? AS jsonb)) WITH ORDINALITY AS each (made, nth) ORDER BY nth
-		) AS entry
-		ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1`;
-	// Retain the newest `maxEntries` by event time (`at DESC`), with later arrival (`seq DESC`) breaking ties — matching `egressLog`.
-	const trimSql = postgres
-		? `DELETE FROM compute_api_records
-			WHERE kind = 'egress' AND id IN (
-				SELECT id FROM compute_api_records
-				WHERE kind = 'egress' AND (compute_api_jsonb(data) ->> 'sandboxId') = ?
-				ORDER BY (compute_api_jsonb(data) ->> 'at')::double precision DESC, seq DESC
-				OFFSET ?
-			)`
-		: `DELETE FROM compute_api_records
-			WHERE kind = 'egress' AND id IN (
-				SELECT id FROM compute_api_records
-				WHERE kind = 'egress' AND json_extract(data, '$.sandboxId') = ?
-				ORDER BY json_extract(data, '$.at') DESC, seq DESC
-				LIMIT -1 OFFSET ?
-			)`;
-	const deleteForSandboxSql = postgres
-		? "DELETE FROM compute_api_records WHERE kind = 'egress' AND (compute_api_jsonb(data) ->> 'sandboxId') = ?"
-		: "DELETE FROM compute_api_records WHERE kind = 'egress' AND json_extract(data, '$.sandboxId') = ?";
-	const scanDeletedSql = postgres
-		? `SELECT e.seq, e.id,
-				((compute_api_jsonb(e.data) ->> 'at')::double precision < ? AND (s.id IS NULL OR (compute_api_jsonb(s.data) ->> 'state') = 'deleted')) AS expired
-			FROM compute_api_records e
-			LEFT JOIN compute_api_records s
-				ON s.kind = 'sandboxes' AND s.id = (compute_api_jsonb(e.data) ->> 'sandboxId')
-			WHERE e.kind = 'egress' AND e.seq > ?
-			ORDER BY e.seq ASC
-			LIMIT ?`
-		: `SELECT e.seq, e.id,
-				(json_extract(e.data, '$.at') < ? AND (s.id IS NULL OR json_extract(s.data, '$.state') = 'deleted')) AS expired
-			FROM compute_api_records e
-			LEFT JOIN compute_api_records s
-				ON s.kind = 'sandboxes' AND s.id = json_extract(e.data, '$.sandboxId')
-			WHERE e.kind = 'egress' AND e.seq > ?
-			ORDER BY e.seq ASC
-			LIMIT ?`;
-	return {
-		async append(entries) {
-			const [first] = entries;
-			if (first === undefined) return;
-			await driver.batch(
-				postgres
-					? [
-							{ sql: takingTurns, params: [first.accountId] },
-							{
-								sql: insertAllSql,
-								params: [JSON.stringify(entries.map((entry) => [entry.id, JSON.stringify(entry)]))],
-							},
-						]
-					: entries.map((entry) => ({ sql: upsert, params: ["egress", entry.id, "egress", JSON.stringify(entry)] })),
-			);
-		},
-		async trim(sandboxId, maxEntries) {
-			await driver.query(trimSql, [sandboxId, Math.max(0, maxEntries)]);
-		},
-		async deleteForSandbox(sandboxId) {
-			await driver.query(deleteForSandboxSql, [sandboxId]);
-		},
-		async pruneDeleted(afterSeq, before, limit) {
-			const batch = Math.max(1, Math.min(limit, 500));
-			let rows: readonly Record<string, unknown>[];
-			const expiredIds: string[] = [];
-			rows = await driver.query(scanDeletedSql, [before, afterSeq, batch]);
-			if (rows.length === 0) return { removed: 0, nextAfterSeq: afterSeq, done: true };
-			for (const row of rows) {
-				if (row.expired === true || row.expired === 1 || row.expired === "1") expiredIds.push(String(row.id));
-			}
-			if (expiredIds.length > 0) {
-				const deletes = chunksOf(expiredIds).map((chunk) => ({
-					sql: `DELETE FROM compute_api_records WHERE kind = 'egress' AND id IN (${chunk.map(() => "?").join(", ")})`,
-					params: chunk,
-				}));
-				await driver.batch(deletes);
-			}
-			const last = rows.at(-1);
-			return {
-				removed: expiredIds.length,
-				nextAfterSeq: last === undefined ? afterSeq : sqlNumber(last.seq),
-				done: rows.length < batch,
-			};
-		},
-	};
-}
-
-/**
- * `EgressReads`. A log's places come from `egress_by_sandbox_at` alone, however many logs in one statement, each seeking
- * to its own; what arrived in an account, from `egress_by_account` alone, which has them in the order they did.
- */
-function sqlEgressReads(driver: SqlDriver): EgressReads {
-	const postgres = driver.dialect === "postgres";
-	const sandboxId = postgres ? "(compute_api_jsonb(data) ->> 'sandboxId')" : "json_extract(data, '$.sandboxId')";
-	const accountId = postgres ? "(compute_api_jsonb(data) ->> 'accountId')" : "json_extract(data, '$.accountId')";
-	const at = postgres ? "((compute_api_jsonb(data) ->> 'at')::double precision)" : "json_extract(data, '$.at')";
-	/** The places in one log, asked for as `[sandboxId, at, seq]`: those strictly past that place. */
-	const placesOf = (asked: (index: number) => string) => `SELECT ${at} AS at, seq FROM compute_api_records
-			WHERE kind = 'egress' AND ${sandboxId} = ${asked(0)} AND ${at} <= ${asked(1)}
-				AND (${at} < ${asked(1)} OR seq < ${asked(2)})
-			ORDER BY ${at} DESC, seq DESC LIMIT ?`;
-	const placesSql = postgres
-		? `SELECT log.nth - 1 AS log, place.at, place.seq
-			FROM jsonb_array_elements(CAST(? AS jsonb)) WITH ORDINALITY AS log (asked, nth)
-			CROSS JOIN LATERAL (${placesOf((index) => (index === 0 ? "(log.asked ->> 0)" : `(log.asked ->> ${index})::${index === 1 ? "double precision" : "bigint"}`))}) AS place`
-		: `SELECT log.key AS log, (
-				SELECT json_group_array(json_array(at, seq)) FROM (${placesOf((index) => `json_extract(log.value, '$[${index}]')`)})
-			) AS places
-			FROM json_each(?) AS log`;
-	// On Postgres each is looked up on its own (`LIMIT`), or a planner with few statistics reads the whole kind for them.
-	const atSql = postgres
-		? `SELECT entry.seq, entry.data FROM jsonb_array_elements_text(CAST(? AS jsonb)) AS asked (seq)
-			CROSS JOIN LATERAL (
-				SELECT seq, data FROM compute_api_records WHERE kind = 'egress' AND seq = asked.seq::bigint LIMIT 1
-			) AS entry`
-		: "SELECT seq, data FROM compute_api_records WHERE kind = 'egress' AND seq IN (SELECT value FROM json_each(?))";
-	const newestSql = `SELECT id FROM compute_api_records WHERE kind = 'egress' AND ${accountId} = ? ORDER BY seq DESC LIMIT 1`;
-	const arrivedSql = (from: string) => `SELECT id, data FROM compute_api_records
-		WHERE kind = 'egress' AND ${accountId} = ? AND seq >= ${from} ORDER BY seq LIMIT ?`;
-	const fromStartSql = arrivedSql("0");
-	const fromLastSql = arrivedSql("(SELECT seq FROM compute_api_records WHERE kind = 'egress' AND id = ?)");
-	return {
-		async places(logs, take) {
-			if (logs.length === 0) return [];
-			const end = Number.MAX_SAFE_INTEGER;
-			const asked = JSON.stringify(
-				logs.map(({ sandboxId, after }) => [sandboxId, after?.at ?? end, after?.seq ?? end]),
-			);
-			const found: NewestCursor[][] = logs.map(() => []);
-			for (const row of await driver.query(placesSql, postgres ? [asked, take] : [take, asked])) {
-				const places = found[sqlNumber(row.log)];
-				if (postgres) places?.push({ at: Number(row.at), seq: sqlNumber(row.seq) });
-				else for (const [at, seq] of JSON.parse(String(row.places)) as [number, number][]) places?.push({ at, seq });
-			}
-			for (const places of found) places.sort((a, b) => b.at - a.at || b.seq - a.seq);
-			return found;
-		},
-		async at(seqs) {
-			const rows = seqs.length === 0 ? [] : await driver.query(atSql, [JSON.stringify(seqs)]);
-			return new Map(rows.map((row) => [sqlNumber(row.seq), parse<StoredEgressEntry>(row)]));
-		},
-		async arrivals(accountId) {
-			const [row] = await driver.query(newestSql, [accountId]);
-			return row === undefined ? "" : String(row.id);
-		},
-		async arrived(accountId, last, limit) {
-			// An account's entries get their places in the order they are committed (`sqlEgressWrites`), so none turns up behind
-			// one read. The last read is read again with them, in one statement: while it is there, SQLite, whose next place is
-			// the last there is and one more, has given no place before it again.
-			const rows =
-				last === ""
-					? await driver.query(fromStartSql, [accountId, limit + 1])
-					: await driver.query(fromLastSql, [accountId, last, limit + 2]);
-			if (last !== "" && rows.shift()?.id !== last) return undefined;
-			if (rows.length > limit) return undefined;
-			return { entries: rows.map((row) => parse<StoredEgressEntry>(row)), last: String(rows.at(-1)?.id ?? last) };
-		},
-	};
-}
-
-/** How many records one batch of `ExpiryWrites` looks at, and about how many bytes of them it removes at most. */
-const EXPIRY_BATCH = 25;
-const EXPIRY_BATCH_BYTES = 4 * 1024 * 1024;
-
-/** `ExpiryWrites`. Each batch is stored before it answers (`flush`), so batches never pile up unwritten in an object. */
-function sqlExpiryWrites(driver: SqlDriver): ExpiryWrites {
-	const postgres = driver.dialect === "postgres";
-	const text = (name: string) =>
-		postgres ? `(compute_api_jsonb(data) ->> '${name}')` : `json_extract(data, '$.${name}')`;
-	const createdAt = postgres ? `(${text("createdAt")}::double precision)` : text("createdAt");
-	const oldestSql = (kind: string) => `SELECT seq, id, octet_length(data) AS bytes,
-			CASE WHEN ${createdAt} < ? THEN 1 ELSE 0 END AS old,
-			${kind === "deliveries" ? `CASE WHEN ${text("state")} = 'pending' THEN 0 ELSE 1 END` : "1"} AS ended
-		FROM compute_api_records WHERE kind = '${kind}' AND seq > ? ORDER BY seq LIMIT ${EXPIRY_BATCH}`;
-	// Read from an index alone (`compute_api_records_commands_by_sandbox_started`), not from the commands, which hold
-	// their output.
-	const nextSandboxSql = `SELECT ${text("sandboxId")} AS id FROM compute_api_records
-		WHERE kind = 'commands' AND ${text("sandboxId")} > ? ORDER BY ${text("sandboxId")} LIMIT 1`;
-	const goneSql = `SELECT 1 AS gone WHERE NOT EXISTS (
-			SELECT 1 FROM compute_api_records WHERE kind = 'sandboxes' AND id = ?
-				AND (${text("state")} <> 'deleted' OR COALESCE(${lastRunEnd(postgres)}, ${createdAt}) >= ?)
-		)`;
-	const commandsSql = `SELECT id, octet_length(data) AS bytes FROM compute_api_records
-		WHERE kind = 'commands' AND ${text("sandboxId")} = ? ORDER BY ${postgres ? "seq" : "+seq"} LIMIT ${EXPIRY_BATCH}`;
-
-	/** `rows` up to `EXPIRY_BATCH_BYTES`, one at least. */
-	const fitting = (rows: readonly SqlRow[]): readonly SqlRow[] => {
-		let bytes = 0;
-		const over = rows.findIndex((row, index) => {
-			bytes += sqlNumber(row.bytes);
-			return index > 0 && bytes > EXPIRY_BATCH_BYTES;
-		});
-		return over === -1 ? rows : rows.slice(0, over);
-	};
-	const remove = async (kind: string, ids: readonly string[]): Promise<void> => {
-		if (ids.length === 0) return;
-		await driver.query(`DELETE FROM compute_api_records WHERE kind = ? AND id IN (${ids.map(() => "?").join(", ")})`, [
-			kind,
-			...ids,
-		]);
-		await driver.flush?.();
-	};
-
-	return {
-		async pruneOldest(kind, afterSeq, before) {
-			const rows = await driver.query(oldestSql(kind), [before, afterSeq]);
-			const newer = rows.findIndex((row) => sqlNumber(row.old) !== 1);
-			const old = newer === -1 ? rows : rows.slice(0, newer);
-			const batch = fitting(old);
-			const ended = batch.filter((row) => sqlNumber(row.ended) === 1).map((row) => String(row.id));
-			await remove(kind, ended);
-			const last = batch.at(-1);
-			const more = batch.length < old.length || (newer === -1 && rows.length === EXPIRY_BATCH);
-			return { removed: ended.length, ...(last !== undefined && more ? { next: sqlNumber(last.seq) } : {}) };
-		},
-		async pruneCommandsOfDeleted(afterSandboxId, before) {
-			const [found] = await driver.query(nextSandboxSql, [afterSandboxId]);
-			if (found === undefined) return { removed: 0 };
-			const sandboxId = String(found.id);
-			const gone = (await driver.query(goneSql, [sandboxId, before])).length > 0;
-			if (!gone) return { removed: 0, next: sandboxId };
-			const rows = await driver.query(commandsSql, [sandboxId]);
-			const batch = fitting(rows);
-			await remove(
-				"commands",
-				batch.map((row) => String(row.id)),
-			);
-			// The same sandbox again while it has more.
-			const more = rows.length === EXPIRY_BATCH || batch.length < rows.length;
-			return { removed: batch.length, next: more ? afterSandboxId : sandboxId };
-		},
-	};
-}
-
 /** A `ComputeStore` in SQL. Run `migrateComputeStore` first. */
 export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 	const postgres = driver.dialect === "postgres";
-	const commands = sqlCollection<StoredCommand>(driver, "commands");
-	const snapshots = sqlCollection<StoredSnapshot>(driver, "snapshots");
-	const egress = sqlCollection<StoredEgressEntry>(driver, "egress");
-	const idempotency = sqlCollection<StoredIdempotency>(driver, "idempotency");
 	const githubRunnerJobs = sqlCollection<StoredGithubRunnerJob>(driver, "githubRunnerJobs");
-	const commandStarted = postgres
-		? "(compute_api_jsonb(data) ->> 'startedAt')::double precision"
-		: "json_extract(data, '$.startedAt')";
-	const commandBySandbox = postgres
-		? "(compute_api_jsonb(data) ->> 'sandboxId') = ?"
-		: "json_extract(data, '$.sandboxId') = ?";
-	const commandHeadSql = `SELECT ${
-		postgres ? "(compute_api_jsonb(data) - 'stdout' - 'stderr')::text" : "json_remove(data, '$.stdout', '$.stderr')"
-	} AS data FROM compute_api_records WHERE kind = 'commands' AND id = ?`;
-	const pendingKillsSql = `SELECT id FROM compute_api_records
-		WHERE kind = 'commands' AND ${commandBySandbox} AND ${
-			postgres
-				? "(compute_api_jsonb(data) ->> 'state') = 'killed' AND (compute_api_jsonb(data) ->> 'killPending') = 'true'"
-				: "json_extract(data, '$.state') = 'killed' AND json_extract(data, '$.killPending') = 1"
-		} ORDER BY seq`;
-	/**
-	 * Commands by ID, newest first, with the last `outputBytes` of each stream (`ListedCommand`), up to the one that takes
-	 * their JSON to the bytes asked for (its last parameter). Both count from the end in bytes: SQLite's `substr` of text
-	 * stops at a NUL, and Postgres's `right` reads all of it. A character the cut falls in goes: Postgres trims what is
-	 * left of it, and SQLite answers 3 bytes over, for `outputEnd` to cut. SQLite's end of an empty blob is NULL.
-	 */
-	const commandEndsSql = (ids: number, outputBytes: number): string => {
-		const stream = (name: string) => (postgres ? `(doc ->> '${name}')` : `json_extract(data, '$.${name}')`);
-		const end = (name: string) =>
-			postgres
-				? `convert_from(ltrim(substring(convert_to(${stream(name)}, 'UTF8')
-					FROM greatest(1, octet_length(${stream(name)}) - ${outputBytes - 1})), ${UTF8_CONTINUATION}), 'UTF8')`
-				: `COALESCE(CAST(substr(CAST(${stream(name)} AS BLOB), -${outputBytes + 3}) AS TEXT), '')`;
-		const cut = (name: string) => `CASE WHEN octet_length(${stream(name)}) > ${outputBytes} THEN 1 ELSE 0 END`;
-		const quoted = (name: string) => (postgres ? `to_json(${name})::text` : `json_quote(${name})`);
-		const where = `FROM compute_api_records WHERE kind = 'commands' AND id IN (${Array(ids).fill("?").join(", ")})`;
-		const [docs, startedAt, rest, from] = postgres
-			? [
-					`WITH docs AS MATERIALIZED (SELECT seq, compute_api_jsonb(data) AS doc ${where}) `,
-					"(doc ->> 'startedAt')::double precision",
-					"(doc - 'stdout' - 'stderr' - 'cut')::text",
-					"FROM docs",
-				]
-			: ["", commandStarted, "json_remove(data, '$.stdout', '$.stderr', '$.cut')", where];
-		return `${docs}SELECT * FROM (
-			SELECT *, SUM(bytes) OVER (ORDER BY started_at DESC, seq DESC) - bytes AS bytes_before FROM (
-				SELECT *, octet_length(data) + octet_length(${quoted("stdout")}) + octet_length(${quoted("stderr")}) AS bytes
-				FROM (
-					SELECT seq, ${startedAt} AS started_at, ${rest} AS data,
-						${end("stdout")} AS stdout, ${cut("stdout")} AS stdout_cut,
-						${end("stderr")} AS stderr, ${cut("stderr")} AS stderr_cut
-					${from}
-				) AS ends
-			) AS sized
-		) AS counted WHERE bytes_before < ? ORDER BY started_at DESC, seq DESC`;
-	};
-	const snapshotCreated = postgres
-		? "(compute_api_jsonb(data) ->> 'createdAt')::double precision"
-		: "json_extract(data, '$.createdAt')";
-	const snapshotNotDeleting = postgres
-		? "(compute_api_jsonb(data) ->> 'state') != 'deleting'"
-		: "json_extract(data, '$.state') != 'deleting'";
-	const snapshotBySandbox = postgres
-		? "(compute_api_jsonb(data) ->> 'sandboxId') = ?"
-		: "json_extract(data, '$.sandboxId') = ?";
-	const snapshotByAccount = postgres
-		? "(compute_api_jsonb(data) ->> 'accountId') = ?"
-		: "json_extract(data, '$.accountId') = ?";
-	const snapshotByKind = postgres ? "(compute_api_jsonb(data) ->> 'kind') = ?" : "json_extract(data, '$.kind') = ?";
-	const deleteIdempotencyLikeSql = `DELETE FROM compute_api_records
-		WHERE kind = 'idempotency' AND id IN (
-			SELECT id FROM compute_api_records
-			WHERE kind = 'idempotency' AND id LIKE ? ESCAPE '!'
-			LIMIT ?
-		) RETURNING id`;
-	const deleteIdempotencyRangeSql = `DELETE FROM compute_api_records
-		WHERE kind = 'idempotency' AND id IN (
-			SELECT id FROM compute_api_records
-			WHERE kind = 'idempotency' AND id >= ? AND id < ?
-			LIMIT ?
-		) RETURNING id`;
-	const deleteIdempotencyGlobSql = `DELETE FROM compute_api_records
-		WHERE kind = 'idempotency' AND id IN (
-			SELECT id FROM compute_api_records
-			WHERE kind = 'idempotency' AND id GLOB ?
-			LIMIT ?
-		) RETURNING id`;
 	const loadApiKeySql = (byId: boolean) => {
 		const ownerExpr = postgres ? "(compute_api_jsonb(data) ->> 'ownerUserId')" : "json_extract(data, '$.ownerUserId')";
 		const accountExpr = postgres ? "(compute_api_jsonb(data) ->> 'accountId')" : "json_extract(data, '$.accountId')";
@@ -898,9 +101,6 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		SELECT kind, data FROM compute_api_records WHERE kind = 'accounts' AND id = ?
 		UNION ALL
 		SELECT kind, data FROM compute_api_records WHERE kind = 'members' AND id = ?`;
-	const accountIs = postgres
-		? "(compute_api_jsonb(data) ->> 'accountId') = ?"
-		: "json_extract(data, '$.accountId') = ?";
 	const listRecentGithubRunnerJobsSql = postgres
 		? `SELECT data FROM compute_api_records
 			WHERE kind = 'githubRunnerJobs' AND (compute_api_jsonb(data) ->> 'integrationId') = ?
@@ -931,40 +131,6 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			) RETURNING id`;
 	const fileUrls = sqlCollection<StoredFileUrl>(driver, "fileUrls");
 	const deviceLogins = sqlCollection<StoredDeviceLogin>(driver, "deviceLogins");
-	const deleteCommandsForSandboxSql = postgres
-		? `DELETE FROM compute_api_records
-			WHERE kind = 'commands' AND id IN (
-				SELECT id FROM compute_api_records
-				WHERE kind = 'commands' AND (compute_api_jsonb(data) ->> 'sandboxId') = ?
-				LIMIT ?
-			) RETURNING id`
-		: `DELETE FROM compute_api_records
-			WHERE kind = 'commands' AND id IN (
-				SELECT id FROM compute_api_records
-				WHERE kind = 'commands' AND json_extract(data, '$.sandboxId') = ?
-				LIMIT ?
-			) RETURNING id`;
-	const deleteAccountHistorySqlFor = (kind: "deliveries" | "events" | "eventOutbox" | "egress" | "sandboxSamples") =>
-		postgres
-			? `DELETE FROM compute_api_records
-				WHERE kind = '${kind}' AND id IN (
-					SELECT id FROM compute_api_records
-					WHERE kind = '${kind}' AND (compute_api_jsonb(data) ->> 'accountId') = ?
-					LIMIT ?
-				) RETURNING id`
-			: `DELETE FROM compute_api_records
-				WHERE kind = '${kind}' AND id IN (
-					SELECT id FROM compute_api_records
-					WHERE kind = '${kind}' AND json_extract(data, '$.accountId') = ?
-					LIMIT ?
-				) RETURNING id`;
-	const deleteAccountHistorySql = {
-		deliveries: deleteAccountHistorySqlFor("deliveries"),
-		events: deleteAccountHistorySqlFor("events"),
-		eventOutbox: deleteAccountHistorySqlFor("eventOutbox"),
-		egress: deleteAccountHistorySqlFor("egress"),
-		sandboxSamples: deleteAccountHistorySqlFor("sandboxSamples"),
-	} as const;
 	const pruneExpiredFileUrlsSql = postgres
 		? `DELETE FROM compute_api_records
 			WHERE kind = 'fileUrls' AND id IN (
@@ -1008,6 +174,14 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		...sqlUsage(driver),
 		...sqlEvents(driver),
 		...sqlWebhooks(driver),
+		...sqlCommands(driver),
+		...sqlSnapshots(driver),
+		...sqlEgress(driver),
+		...sqlTemplates(driver),
+		...sqlStickyDisks(driver),
+		...sqlDiskHolders(driver),
+		...sqlIdempotency(driver),
+		...sqlExpiry(driver),
 		...sqlCursors(driver),
 		users: sqlCollection(driver, "users"),
 		async loadPerson(userId, accountId) {
@@ -1067,8 +241,6 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		accounts: sqlCollection(driver, "accounts"),
 		members: sqlCollection(driver, "members"),
 		invites: sqlCollection(driver, "invites"),
-		commands,
-		snapshots,
 		apiKeys: sqlCollection(driver, "apiKeys"),
 		personalTokens: sqlCollection(driver, "personalTokens"),
 		telemetry: sqlCollection(driver, "telemetry"),
@@ -1117,55 +289,18 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			);
 		},
 		pools: sqlCollection(driver, "pools"),
-		idempotency,
 		deviceLogins,
 		environments: sqlCollection(driver, "environments"),
-		egress,
-		egressWrites: sqlEgressWrites(driver),
-		egressReads: sqlEgressReads(driver),
-		expiry: sqlExpiryWrites(driver),
 		bundles: sqlCollection(driver, "bundles"),
 		bucketSources: sqlCollection(driver, "bucketSources"),
 		fileUrls,
 		settings: sqlCollection(driver, "settings"),
-		async snapshotUses(accountId, snapshotIds) {
-			const uses = new Map<string, number>();
-			const wanted = new Set(snapshotIds);
-			if (wanted.size === 0) return uses;
-			// The IDs as one JSON array, so one statement whatever their number. The few upgraded are all read, and counted
-			// for both the snapshots they name.
-			const isWanted = postgres
-				? "= ANY (ARRAY(SELECT jsonb_array_elements_text(CAST(? AS jsonb))))"
-				: "IN (SELECT value FROM json_each(?))";
-			const [source, upgraded] = [snapshotOf(postgres, "source"), snapshotOf(postgres, "upgradedFrom")];
-			const snapshotted = `kind = 'sandboxes' AND ${accountIs} AND (${source} IS NOT NULL OR ${upgraded} IS NOT NULL)`;
-			const rows = await driver.query(
-				`SELECT source, upgraded, COUNT(*) AS uses FROM (
-					SELECT ${source} AS source, NULL AS upgraded FROM compute_api_records
-						WHERE ${snapshotted} AND ${upgraded} IS NULL AND ${source} ${isWanted}
-					UNION ALL
-					SELECT ${source}, ${upgraded} FROM compute_api_records WHERE ${snapshotted} AND ${upgraded} > ''
-				) AS named GROUP BY source, upgraded`,
-				[accountId, JSON.stringify([...wanted]), accountId],
-			);
-			for (const row of rows) {
-				for (const id of [row.source, row.upgraded]) {
-					if (typeof id === "string" && wanted.has(id)) uses.set(id, (uses.get(id) ?? 0) + sqlNumber(row.uses));
-				}
-			}
-			return uses;
-		},
 		deletions: sqlCollection(driver, "deletions"),
 		departures: sqlCollection(driver, "departures"),
 		organisationDeletions: sqlCollection(driver, "organisationDeletions"),
 		evacuations: sqlCollection(driver, "evacuations"),
 		personWrites: sqlPersonWrites(driver),
 		ownerWrites: sqlOwnerWrites(driver),
-		templates: sqlCollection(driver, TEMPLATES),
-		templateVersions: sqlCollection(driver, TEMPLATE_VERSIONS),
-		templateWrites: sqlTemplateWrites(driver),
-		templateSnapshots: sqlCollection(driver, "templateSnapshots"),
-		templateBases: sqlCollection(driver, "templateBases"),
 		githubRunners: sqlCollection(driver, "githubRunners"),
 		async connectGithubRunners(record, key) {
 			const put = (kind: string, { id }: { readonly id: string }, data: string): Bound => ({
@@ -1189,146 +324,6 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			return rows.length;
 		},
 		githubRunnerMachines: sqlCollection(driver, "githubRunnerMachines"),
-		stickyDisks: sqlCollection(driver, STICKY_DISKS),
-		stickyDiskVersions: sqlCollection(driver, STICKY_DISK_VERSIONS),
-		stickyDiskNames: sqlCollection(driver, STICKY_DISK_NAMES),
-		stickyDiskWrites: sqlStickyDiskWrites(driver),
-		diskHolders: sqlCollection(driver, DISK_HOLDERS),
-		diskReports: sqlCollection(driver, DISK_REPORTS),
-		diskHolderWrites: sqlDiskHolderWrites(driver),
-		async listCommandsPage(sandboxId, { limit, after, offset = 0, since, also = [], outputBytes, maxBytes }) {
-			const take = Math.max(1, limit);
-			const past = after === undefined ? "" : ` AND ${commandStarted} <= ? AND (${commandStarted} < ? OR seq < ?)`;
-			const pastParams: SqlValue[] = after === undefined ? [] : [after.at, after.at, after.seq];
-			const order = `ORDER BY ${commandStarted} DESC, seq DESC`;
-			const rows = await driver.query(
-				`SELECT id FROM compute_api_records WHERE kind = 'commands' AND ${commandBySandbox}${
-					since === undefined ? "" : ` AND ${commandStarted} >= ?`
-				}${past} ${order} LIMIT ? OFFSET ?`,
-				since === undefined
-					? [sandboxId, ...pastParams, take + 1, offset]
-					: [sandboxId, since, ...pastParams, offset + take + 1, 0],
-			);
-			const found = rows.map((row) => String(row.id));
-			// Then those named that started before `since`, which come after every one since it: one list, in one order, with
-			// one cursor.
-			if (since !== undefined && found.length <= offset + take) {
-				const older: { readonly id: string; readonly at: number; readonly seq: number }[] = [];
-				for (const named of chunksOf(also)) {
-					const chunk = await driver.query(
-						`SELECT id, ${commandStarted} AS started_at, seq FROM compute_api_records
-						WHERE kind = 'commands' AND id IN (${named.map(() => "?").join(", ")})
-							AND ${commandBySandbox} AND ${commandStarted} < ?${past}`,
-						[...named, sandboxId, since, ...pastParams],
-					);
-					for (const row of chunk)
-						older.push({ id: String(row.id), at: sqlNumber(row.started_at), seq: sqlNumber(row.seq) });
-				}
-				older.sort((a, b) => b.at - a.at || b.seq - a.seq);
-				found.push(...older.map(({ id }) => id));
-			}
-			if (since !== undefined) found.splice(0, offset);
-			const pageIds = found.slice(0, take);
-			const items: ListedCommand[] = [];
-			let last: NewestCursor | undefined;
-			let left = maxBytes;
-			for (const chunk of chunksOf(pageIds)) {
-				if (left <= 0) break;
-				for (const row of await driver.query(commandEndsSql(chunk.length, outputBytes), [...chunk, left])) {
-					const head = parse<CommandHead & Pick<StoredCommand, "truncated">>(row);
-					const cut = { stdout: sqlNumber(row.stdout_cut) === 1, stderr: sqlNumber(row.stderr_cut) === 1 };
-					const end = (stream: CommandStream) =>
-						cut[stream] ? outputEnd(String(row[stream]), outputBytes) : String(row[stream]);
-					items.push({
-						...head,
-						stdout: end("stdout"),
-						stderr: end("stderr"),
-						outputCut: cut.stdout || cut.stderr,
-					});
-					last = { at: sqlNumber(row.started_at), seq: sqlNumber(row.seq) };
-					left -= sqlNumber(row.bytes);
-				}
-			}
-			const more = found.length > take || (left <= 0 && items.at(-1)?.id !== pageIds.at(-1));
-			return { items, ...(more && last !== undefined ? { next: last } : {}) };
-		},
-		async commandHead(commandId) {
-			const [row] = await driver.query(commandHeadSql, [commandId]);
-			return row === undefined ? undefined : parse<SizedCommand>(row);
-		},
-		async pendingKills(sandboxId) {
-			return (await driver.query(pendingKillsSql, [sandboxId])).map((row) => String(row.id));
-		},
-		async listSnapshotsPage(where, { limit, after }) {
-			const take = Math.max(1, limit);
-			// Narrow by sandboxId alone when given so SQLite chooses the sandbox index rather than scanning the account.
-			const clauses: string[] = [];
-			const params: SqlValue[] = [];
-			if (where.sandboxId !== undefined) {
-				clauses.push(snapshotBySandbox);
-				params.push(where.sandboxId);
-			} else if (where.kind !== undefined) {
-				clauses.push(snapshotByAccount, snapshotByKind);
-				params.push(where.accountId, where.kind);
-			} else {
-				clauses.push(snapshotByAccount);
-				params.push(where.accountId);
-			}
-			clauses.push(snapshotNotDeleting);
-			if (after !== undefined) {
-				clauses.push(`${snapshotCreated} <= ? AND (${snapshotCreated} < ? OR seq < ?)`);
-				params.push(after.at, after.at, after.seq);
-			}
-			params.push(take);
-			const sql = `SELECT data, ${snapshotCreated} AS created_at, seq FROM compute_api_records
-				WHERE kind = 'snapshots' AND ${clauses.join(" AND ")}
-				ORDER BY ${snapshotCreated} DESC, seq DESC
-				LIMIT ?`;
-			const rows = await driver.query(sql, params);
-			const items: StoredSnapshot[] = [];
-			for (const row of rows) {
-				const snapshot = parse<StoredSnapshot>(row);
-				if (
-					snapshot.accountId === where.accountId &&
-					(where.sandboxId === undefined || snapshot.sandboxId === where.sandboxId) &&
-					(where.kind === undefined || snapshot.kind === where.kind) &&
-					snapshot.state !== "deleting"
-				) {
-					items.push(snapshot);
-				}
-			}
-			const last = rows.at(-1);
-			return {
-				items,
-				...(rows.length === take && last !== undefined
-					? { next: { at: sqlNumber(last.created_at), seq: sqlNumber(last.seq) } satisfies NewestCursor }
-					: {}),
-			};
-		},
-		async deleteIdempotencyByPrefix(prefix, limit) {
-			const batch = Math.max(1, limit);
-			if (postgres) {
-				const rows = await driver.query(deleteIdempotencyLikeSql, [`${likeLiteral(prefix)}%`, batch]);
-				return rows.length;
-			}
-			const upper = prefixUpperBound(prefix);
-			if (upper !== undefined) {
-				const rows = await driver.query(deleteIdempotencyRangeSql, [prefix, upper, batch]);
-				return rows.length;
-			}
-			const rows = await driver.query(deleteIdempotencyGlobSql, [`${globLiteral(prefix)}*`, batch]);
-			return rows.length;
-		},
-		async deleteCommandsForSandbox(sandboxId, limit) {
-			const batch = Math.max(1, limit);
-			const rows = await driver.query(deleteCommandsForSandboxSql, [sandboxId, batch]);
-			return rows.length;
-		},
-		async deleteAccountHistory(kind, accountId, limit) {
-			const batch = Math.max(1, limit);
-			const rows = await driver.query(deleteAccountHistorySql[kind], [accountId, batch]);
-			return rows.length;
-		},
 		async pruneExpiredFileUrls(before, limit) {
 			const batch = Math.max(1, limit);
 			const rows = await driver.query(pruneExpiredFileUrlsSql, [before, batch]);
