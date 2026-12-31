@@ -1,4 +1,4 @@
-import { isKantelError } from "@kantel/contracts";
+import { failureKind, failurePlace } from "@kantel/contracts/failure-log";
 
 /** At most one logged failure per background work name within this window. */
 export const BACKGROUND_ERROR_LOG_MS = 60_000;
@@ -28,8 +28,8 @@ export interface GatewayWork {
 	readonly pending: ReadonlyMap<string, Promise<void>>;
 	/** Aborted once the service closes. */
 	readonly closed: AbortSignal;
-	/** Goes on with work in the background; logs unexpected rejections rate-limited by `name`. */
-	keepGoing(work: Promise<unknown>, name?: string): void;
+	/** Goes on with work in the background; logs unexpected rejections rate-limited by `name`, what the work is. */
+	keepGoing(work: Promise<unknown>, name: string): void;
 	/** Captures background promises started from now until `settle(limitMs)` finishes. */
 	capture(): CapturedWork;
 	pauseUnlessClosed(ms: number): Promise<void>;
@@ -40,13 +40,6 @@ export interface GatewayWork {
 	idle(): Promise<void>;
 	/** Aborts `closed`. */
 	close(): void;
-}
-
-/** Short, secret-free error label for background failure logs (never raw message, stack, URLs, or IDs). */
-function errorKind(error: unknown): string {
-	if (isKantelError(error)) return error.code;
-	if (error instanceof Error) return error.name || "Error";
-	return typeof error;
 }
 
 export function createGatewayWork(options: GatewayWorkOptions = {}): GatewayWork {
@@ -83,10 +76,10 @@ export function createGatewayWork(options: GatewayWorkOptions = {}): GatewayWork
 		const suppressed = previous?.suppressed ?? 0;
 		logged.set(name, { at, suppressed: 0 });
 		const suffix = suppressed > 0 ? `; ${suppressed} earlier suppressed` : "";
-		onError(`kantel: background work "${name}" failed (${errorKind(error)}${suffix})`);
+		onError(`kantel: background work "${name}" failed (${failureKind(error)}${suffix})${failurePlace(error)}`);
 	};
 
-	const keepGoing = (work: Promise<unknown>, name = "background") => {
+	const keepGoing = (work: Promise<unknown>, name: string) => {
 		const tracked: Promise<unknown> = work
 			.catch((error) => {
 				reportFailure(name, error);

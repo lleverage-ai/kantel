@@ -829,6 +829,7 @@ export function createUsage(options: UsageOptions): Usage {
 					await new Promise((resolve) => setTimeout(resolve, CLAIM_SWEEP_PAUSE_MS));
 				}
 			})(),
+			"usage-claims",
 		);
 	}
 
@@ -1209,6 +1210,7 @@ export function createUsage(options: UsageOptions): Usage {
 						},
 						read,
 					),
+					"usage-summary",
 				);
 			}
 			const kept = withPartial(current, storedSamples);
@@ -1261,7 +1263,7 @@ export function createUsage(options: UsageOptions): Usage {
 					const sandbox = readable.get(id);
 					if (sandbox === undefined) return [];
 					// The fallback's reading runs a command in the sandbox: the next poll has it, so one slow sandbox holds up none.
-					keepGoing(readUsage(sandbox, FALLBACK_READ_GAP_MS, hosts));
+					keepGoing(readUsage(sandbox, FALLBACK_READ_GAP_MS, hosts), "usage-read");
 					return [{ sandboxId: sandbox.id, ...readingsView(sandbox, since) }];
 				}),
 			};

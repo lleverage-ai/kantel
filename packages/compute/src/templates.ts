@@ -59,6 +59,7 @@
  * sandbox starts from one), `template-fleet.ts` (the hosts they are built for) and `template-records.ts` (what their
  * records say).
  */
+
 import type { computeSchema } from "@kantel/api";
 import type { Principal } from "./auth.ts";
 import type { BackendEgress, SandboxBackend } from "./backend.ts";
@@ -72,6 +73,7 @@ import { createTemplateFleet } from "./template-fleet.ts";
 import { type Actor, createTemplateRoutes, type TemplateRoutes } from "./template-routes.ts";
 import { createTemplateSpecs, type GrantInput } from "./template-specs.ts";
 import { createTemplateStarts, type TemplateStarts } from "./template-starts.ts";
+import type { GatewayWork } from "./work.ts";
 
 export {
 	TEMPLATE_BUILD_RETRY_MS,
@@ -108,7 +110,7 @@ export interface TemplateServiceOptions {
 	/** `KANTEL_TEMPLATES=experimental`. Off, every template route and a create naming a template answer `not_supported`. */
 	readonly enabled: boolean;
 	/** Runs work in the background, tracked so the service's `idle()` waits for it. */
-	readonly keepGoing: (work: Promise<unknown>) => void;
+	readonly keepGoing: GatewayWork["keepGoing"];
 	/**
 	 * The hosts an account's template may be built on: connected, not draining, running microVMs, which it may use (its
 	 * own when it has any, else the shared ones `userId` may use), each with its pool. Empty when there are none.

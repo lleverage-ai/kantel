@@ -454,6 +454,7 @@ export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 					if (!kept) toldUnkept.set(hostId, poolId);
 				})
 				.finally(() => telling.delete(hostId)),
+			"host-pool",
 		);
 	}
 

@@ -17,6 +17,7 @@ import {
 	SESSION_END_PATH,
 	type SessionCookieResponse,
 } from "@kantel/contracts";
+import { logFailure } from "@kantel/contracts/failure-log";
 import { bearerToken } from "./authenticator.ts";
 import { clearSessionCookies, setSessionCookie, splitSession } from "./console-session.ts";
 import type { EmailOtp } from "./otp.ts";
@@ -102,7 +103,7 @@ export interface OtpHandlerOptions {
  * Serves the four routes; any other path is 404, any other method 405. Start is always 202 with the same body for
  * a well-formed email. Verify is 200 with the session, or 401 with one body for every failure. Session end is 204
  * once a session bearer is given. Malformed bodies are 400; an unavailable store or directory is 503; anything else
- * is 500 with no detail. No response echoes a code or a token it was given.
+ * is 500, with no detail but the reference it is logged under. No response echoes a code or a token it was given.
  */
 export function createOtpHandler(options: OtpHandlerOptions): (request: Request) => Promise<Response> {
 	const { otp } = options;
@@ -172,5 +173,5 @@ function failed(error: unknown, unauthenticatedMessage: string): Response {
 	if (authenticationFailureOf(error) !== undefined) return unauthenticated(unauthenticatedMessage);
 	if (isKantelError(error, "invalid")) return errorResponse(400, "invalid", error.message);
 	if (isKantelError(error, "unavailable")) return errorResponse(503, "unavailable", "Sign-in is unavailable");
-	return errorResponse(500, "internal", "Internal error");
+	return errorResponse(500, "internal", `Internal error (${logFailure("sign-in", error)})`);
 }

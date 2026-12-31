@@ -44,6 +44,7 @@ export function createActivity(options: ActivityOptions): Activity {
 					flushActivity().then(() => {
 						if (activity.size > 0) scheduleActivityFlush();
 					}),
+					"activity",
 				);
 			},
 			Math.max(0, delayMs),
@@ -97,7 +98,7 @@ export function createActivity(options: ActivityOptions): Activity {
 			scheduleActivityFlush(Math.max(0, seen.tried + ACTIVITY_WRITE_MS - at));
 			return;
 		}
-		keepGoing(persistActivity(sandboxId, seen));
+		keepGoing(persistActivity(sandboxId, seen), "activity");
 	}
 
 	/** The latest use this gateway saw of a sandbox, stored or not, for the sweep's idle stop. */

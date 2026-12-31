@@ -612,7 +612,7 @@ export function createBoots(options: BootsOptions): Boots {
 		// if not now).
 		if (drops) await killDroppedOf(next).catch(() => undefined);
 		// Its host uses its sticky disks: sent their new heads from now on.
-		if (next.stickyDisks !== undefined && next.stickyDisks.length > 0) keepGoing(noteStickyRuns(next));
+		if (next.stickyDisks !== undefined && next.stickyDisks.length > 0) keepGoing(noteStickyRuns(next), "sticky-runs");
 		return next;
 	}
 
