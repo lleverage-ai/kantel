@@ -17,6 +17,7 @@ import { createEnvironmentRecords } from "./environment-records.ts";
 import { createEnvironmentHandlers } from "./environment-routes.ts";
 import type { Events } from "./events.ts";
 import type { Idempotency } from "./idempotency.ts";
+import type { PolicyChanges } from "./policy-changes.ts";
 import { createProxyHandlers } from "./proxy-settings.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import { createSandboxEnvironments, type SandboxEnvironments } from "./sandbox-environments.ts";
@@ -44,6 +45,7 @@ export interface EnvironmentsOptions {
 	readonly records: Pick<SandboxRecords, "later" | "patchSandbox" | "undeleted">;
 	readonly access: Pick<SandboxAccess, "readableIn" | "readableOf" | "sandboxFor">;
 	readonly egress: Egress;
+	readonly policy: Pick<PolicyChanges, "changing">;
 	readonly once: Idempotency["once"];
 	readonly emit: Events["emit"];
 	/** Puts the files and repositories a running sandbox has just been given in place. */

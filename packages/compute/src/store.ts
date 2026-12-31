@@ -40,11 +40,12 @@ import { memoryCollection, memoryCursors, memoryTable } from "./store/memory.ts"
 import { type MountsStore, memoryMounts } from "./store/mounts.ts";
 import { memoryOwnerWrites, type OwnerWrites } from "./store/owners.ts";
 import { memoryActive, memoryPeople, type PeopleStore, type StoredUser } from "./store/people.ts";
+import { memoryPolicyCollection, type PolicyChangesStore, type StoredPolicyChange } from "./store/policy-changes.ts";
 import { memoryRunners, type RunnersStore } from "./store/runners.ts";
 import { memorySandboxPlaces, type SandboxPlacesStore } from "./store/sandbox-places.ts";
 import { memorySandboxSweep, type SandboxSweepStore } from "./store/sandbox-sweep.ts";
 import { memorySandboxes, type SandboxesStore, type StoredSandbox } from "./store/sandboxes.ts";
-import type { StoredProxy, StoredSetting, StoredTelemetry } from "./store/settings.ts";
+import type { StoredSetting, StoredTelemetry } from "./store/settings.ts";
 import { memorySnapshots, type SnapshotsStore, type StoredSnapshot } from "./store/snapshots.ts";
 import { memoryStickyDisks, type StickyDisksStore, type StoredStickyDiskVersion } from "./store/sticky-disks.ts";
 import { memoryTemplates, type TemplatesStore } from "./store/templates.ts";
@@ -107,6 +108,7 @@ export { memoryCollection } from "./store/memory.ts";
 export type { DeleteClaim, StoredBucketSource, StoredBundle, StoredFileUrl } from "./store/mounts.ts";
 export type { MemberWritten, OwnerWrites } from "./store/owners.ts";
 export type { CountedAccount, PersonWrites, StoredUser } from "./store/people.ts";
+export type { PolicyCollection, StoredPolicyChange } from "./store/policy-changes.ts";
 export { ACTIVE_SANDBOX_STATES, holdsPlace, takesPlace } from "./store/sandbox-places.ts";
 export { SWEEP_SANDBOX_STATES, type SweepSandboxSummary, sweepSummaryOf } from "./store/sandbox-sweep.ts";
 export {
@@ -179,6 +181,7 @@ export interface ComputeStore
 		DiskHoldersStore,
 		IdempotencyStore,
 		ExpiryStore,
+		PolicyChangesStore,
 		CursorsStore {
 	/**
 	 * The records outlast the process (SQL). Sealed values then need the deployment's own key: a key made at random for
@@ -189,9 +192,6 @@ export interface ComputeStore
 	readonly members: Collection<StoredMember>;
 	readonly invites: Collection<StoredInvite>;
 	readonly telemetry: Collection<StoredTelemetry>;
-	readonly proxies: Collection<StoredProxy>;
-	/** No two with one account and name (`environmentNameKey`): a write that would make two throws. */
-	readonly environments: Collection<StoredEnvironment>;
 	readonly settings: Collection<StoredSetting>;
 	/** Account deletions under way (`StoredDeletion`). */
 	readonly deletions: Collection<StoredDeletion>;
@@ -224,6 +224,7 @@ export function createMemoryStore(): ComputeStore {
 	const idempotency = memoryTable<StoredIdempotency>();
 	const egress = memoryTable<StoredEgressEntry>();
 	const sandboxSamples = memoryTable<StoredSandboxSamples>();
+	const policyChanges = memoryTable<StoredPolicyChange>();
 	const putEvent = memoryPutEvent(events, eventOutbox, webhooks);
 	const people = memoryPeople(users, accounts, members, invites, deletions);
 	return {
@@ -251,8 +252,9 @@ export function createMemoryStore(): ComputeStore {
 		members: members.collection,
 		invites: invites.collection,
 		telemetry: memoryCollection(),
-		proxies: memoryCollection(),
-		environments: memoryCollection<StoredEnvironment>(environmentNameKey),
+		proxies: memoryPolicyCollection(memoryCollection(), policyChanges),
+		environments: memoryPolicyCollection(memoryCollection<StoredEnvironment>(environmentNameKey), policyChanges),
+		policyChanges: policyChanges.collection,
 		settings: memoryCollection(),
 		deletions: deletions.collection,
 		ownerWrites: memoryOwnerWrites(members, accounts, deletions, departures, memoryActive(users)),
