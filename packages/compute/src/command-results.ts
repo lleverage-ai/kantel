@@ -1,0 +1,225 @@
+/** Running commands brought up to date from their sandbox's backend: their output so far, and their ends. */
+import { KantelError } from "@kantel/contracts";
+import { type CommandProgress, type ExecResult, isCommandProgress, type SandboxBackend } from "./backend.ts";
+import type { CommandEnds } from "./command-ends.ts";
+import { type CommandHead, outputUnkept, recordOutput } from "./command-output.ts";
+import type { ComputeStore, StoredCommand, StoredSandbox } from "./store.ts";
+import type { GatewayWork } from "./work.ts";
+
+/** How long after its start a detached command its backend doesn't know is taken as lost, not as not yet started. */
+const LOST_COMMAND_MS = 60_000;
+/** How often a foreground call whose follow can't say asks for its command's end: from the first to the second. */
+export const EXEC_FOLLOW_MIN_MS = 1_000;
+export const EXEC_FOLLOW_MAX_MS = 30_000;
+/** The longest a stop, a delete or a list waits to bring in the ends of a sandbox's commands no gateway here follows. */
+export const RECONCILE_MS = 5_000;
+
+export interface CommandResultsOptions {
+	readonly store: ComputeStore;
+	readonly backend: SandboxBackend;
+	readonly now: () => number;
+	readonly work: Pick<GatewayWork, "closed" | "pauseUnlessClosed">;
+	/** The commands this gateway is waiting for, and what ends each wait. */
+	readonly running: Map<string, AbortController>;
+	readonly ends: CommandEnds;
+}
+
+export interface CommandResults {
+	fetchedCommand<C extends CommandHead>(
+		command: C,
+		how?: {
+			readonly progress?: (progress: CommandProgress) => boolean;
+			readonly signal?: AbortSignal;
+			readonly sandbox?: StoredSandbox;
+			readonly endOnly?: boolean;
+		},
+	): Promise<C | StoredCommand>;
+	reconciledCommands(sandboxId: string, listed?: readonly StoredCommand[]): Promise<StoredCommand[]>;
+	awaitedEnd(command: StoredCommand): Promise<StoredCommand>;
+}
+
+export function createCommandResults(options: CommandResultsOptions): CommandResults {
+	const { store, backend, now, running: runningCommands } = options;
+	const { closed, pauseUnlessClosed } = options.work;
+	const { endCommand, heldForRerun, endable, endedWithMemory } = options.ends;
+
+	/**
+	 * A running command as its backend has it now: its output so far (what `attach` shows while it runs), and ended once
+	 * the backend says so. One no gateway here is waiting for (the one that started it closed, or is another replica) is
+	 * lost once the backend no longer knows it; one a gateway here follows is left to that gateway to end.
+	 *
+	 * `progress`, a held follow's (`follow.ts`), is given its output so far, and says whether to record it: it looks more
+	 * often than the record needs writing, and has just read the command with its sandbox (`endedWithMemory`) itself.
+	 * `signal` ends its wait for the backend, which leaves the command as it was. `sandbox`: its sandbox as just read, if
+	 * the caller has it. `endOnly`: its output so far isn't wanted, only its end.
+	 */
+	async function fetchedCommand<C extends CommandHead>(
+		command: C,
+		how: {
+			readonly progress?: (progress: CommandProgress) => boolean;
+			readonly signal?: AbortSignal;
+			readonly sandbox?: StoredSandbox;
+			readonly endOnly?: boolean;
+		} = {},
+	): Promise<C | StoredCommand> {
+		const { progress, signal, sandbox } = how;
+		// Nor is a lost sandbox's asked for: its record is all there is until its loss kills it.
+		if (command.state !== "running" || sandbox?.state === "lost") return command;
+		// Its memory let go by a boot since it started: killed, saying why, never asked for.
+		const gone = progress === undefined ? await endedWithMemory(command, sandbox).catch(() => command) : undefined;
+		if (gone !== undefined) return gone;
+		if (backend.commandResult === undefined) return command;
+		const followed = runningCommands.has(command.id);
+		if (how.endOnly === true && (followed || (await stillRuns(command, signal)))) return command;
+		// A foreground one a gateway here waits for is ended by that wait, and only its output so far is recorded; one none
+		// here does outlived its gateway (on a backend that runs commands on past their call) or is another replica's, and
+		// is asked for as a detached one is.
+		if (command.detached !== true && followed) return progressOf(command, progress, signal);
+		let result: ExecResult | CommandProgress | undefined;
+		// Made up here (its backend no longer knows it), not its backend's answer.
+		let lost = false;
+		try {
+			result = await backend.commandResult(command.sandboxId, command.id, { signal });
+		} catch (error) {
+			// Not just started (a start the backend hasn't recorded yet reads as unknown too).
+			// Nor while its sandbox isn't running: paused, its commands run on in its memory; starting, they are its
+			// machine before's, which whatever lets that machine go kills, saying why, before it runs again.
+			if (
+				followed ||
+				!(error instanceof KantelError && error.code === "not_found") ||
+				now() - command.startedAt < LOST_COMMAND_MS ||
+				(await store.sandboxes.get(command.sandboxId).catch(() => undefined))?.state !== "running"
+			) {
+				return command;
+			}
+			lost = true;
+			result = {
+				exitCode: 1,
+				stdout: "",
+				stderr:
+					"Kantel lost this command's result: its sandbox's host no longer knows it (it or the sandbox restarted)\n",
+				timedOut: false,
+			};
+		}
+		if (result === undefined) return command;
+		if (isCommandProgress(result)) {
+			if (progress?.(result) === false) return command;
+			return (await recordProgress(command.id, result)) ?? command;
+		}
+		// Checked again now it has been read: a boot may have let go of its memory meanwhile.
+		const may = await endable(command, !lost);
+		if (may === "hold" || may === "unknown") return command;
+		if (may !== "end") return may.gone;
+		// Its owner runs it again in the microVM its sandbox upgrades to, and records its end with that: seen, and left.
+		if (heldForRerun(command, result, now())) {
+			if (command.rerunPending !== undefined) return command;
+			return (
+				(await store.commands.update(command.id, (latest) =>
+					latest.state === "running" && latest.rerunPending === undefined
+						? { ...latest, rerunPending: now() }
+						: undefined,
+				)) ?? command
+			);
+		}
+		return (await endCommand(command.id, result)) ?? command;
+	}
+
+	/**
+	 * Whether a command's sandbox, asked for none of its output, says it still runs, or can't be asked now. Not where it
+	 * has ended, or keeps no output to say so with: its result says then.
+	 */
+	async function stillRuns({ sandboxId, id }: CommandHead, signal?: AbortSignal): Promise<boolean> {
+		if (backend.commandOutput === undefined) return false;
+		const none = { offset: Number.MAX_SAFE_INTEGER, length: 1 };
+		try {
+			return !(await backend.commandOutput(sandboxId, id, "stdout", none, signal)).ended;
+		} catch (error) {
+			return !outputUnkept(error);
+		}
+	}
+
+	/**
+	 * A running foreground command's output so far, from its backend, for one a gateway here waits for: recorded, while
+	 * its end is left to that wait (the backend's answer to it has the whole of its output). A backend that can't say
+	 * leaves it as it is.
+	 */
+	async function progressOf<C extends CommandHead>(
+		command: C,
+		progress?: (progress: CommandProgress) => boolean,
+		signal?: AbortSignal,
+	): Promise<C | StoredCommand> {
+		const result = await backend.commandResult?.(command.sandboxId, command.id, { signal }).catch(() => undefined);
+		if (result === undefined || !isCommandProgress(result)) return command;
+		if (progress?.(result) === false) return command;
+		return (await recordProgress(command.id, result)) ?? command;
+	}
+
+	/**
+	 * A running command's output so far, written while it is still running and only when it has more than is recorded
+	 * (its backend keeps the start of each stream, so it only grows).
+	 */
+	async function recordProgress(commandId: string, progress: CommandProgress): Promise<StoredCommand | undefined> {
+		let seen: StoredCommand | undefined;
+		return store.commands
+			.update(commandId, (latest) => {
+				seen = latest;
+				if (latest.state !== "running") return undefined;
+				const output = recordOutput(latest, progress, "running");
+				// Nothing new of it: most of a full command's readings.
+				const same =
+					output.stdout === latest.stdout &&
+					output.stderr === latest.stderr &&
+					output.truncated === latest.truncated &&
+					(["stdout", "stderr"] as const).every(
+						(stream) => output.cut?.[stream]?.cut === (latest.cut?.[stream]?.cut ?? false),
+					);
+				return same ? undefined : { ...latest, ...output };
+			})
+			.then((written) => written ?? seen);
+	}
+
+	/**
+	 * A sandbox's running commands (`listed`, else all of them now) as its backend has them: one that ended where no
+	 * gateway here saw it gets its end. Asked for all at once, for at most RECONCILE_MS in all, so a stop or delete never
+	 * waits long on a host that doesn't answer; one not answered in time is as it was.
+	 */
+	async function reconciledCommands(sandboxId: string, listed?: readonly StoredCommand[]): Promise<StoredCommand[]> {
+		const running = listed ?? (await store.commands.list({ sandboxId, state: "running" }));
+		if (running.length === 0) return [];
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const budget = new Promise<undefined>((resolve) => {
+			timer = setTimeout(() => resolve(undefined), RECONCILE_MS);
+		});
+		const reconciled = await Promise.all(
+			running.map(
+				async (listed) => (await Promise.race([fetchedCommand(listed).catch(() => listed), budget])) ?? listed,
+			),
+		);
+		if (timer !== undefined) clearTimeout(timer);
+		return reconciled;
+	}
+
+	/**
+	 * A foreground command's end, for a call whose follow of it read an end that can't be recorded yet (`endable`): its
+	 * record read, and asked of its backend as a detached one is (`fetchedCommand`, which holds as `endable` does), from
+	 * 1 s doubling to 30 s apart, until it ends: killed by the move's commit, or its own end once the move is over.
+	 */
+	async function awaitedEnd(command: StoredCommand): Promise<StoredCommand> {
+		let wait = EXEC_FOLLOW_MIN_MS;
+		for (;;) {
+			const stored = await store.commands.get(command.id).catch(() => undefined);
+			if (stored !== undefined && stored.state !== "running") return stored;
+			if (stored !== undefined) {
+				const fetched = await fetchedCommand(stored).catch(() => stored);
+				if (fetched.state !== "running") return fetched;
+			}
+			// This gateway closing: the wait is let go, the command left running for the next read, as a closing gateway
+			// leaves any it follows.
+			if (closed.aborted) return stored ?? command;
+			await pauseUnlessClosed(wait);
+			wait = Math.min(wait * 2, EXEC_FOLLOW_MAX_MS);
+		}
+	}
+
+	return { fetchedCommand, reconciledCommands, awaitedEnd };
+}

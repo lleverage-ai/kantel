@@ -7,7 +7,8 @@
 import type { Activity } from "./activity.ts";
 import type { SandboxBackend } from "./backend.ts";
 import type { Boots } from "./boots.ts";
-import { type Commands, DROPPED_SWEEP_MS } from "./commands.ts";
+import { DROPPED_SWEEP_MS } from "./command-kills.ts";
+import type { Commands } from "./commands.ts";
 import { evacuationDue, NEVER, SWEEP_AGAIN_MS, soonestWake } from "./due.ts";
 import type { Egress } from "./egress.ts";
 import { environmentIdsOf, signingVersionOf } from "./environment-resolution.ts";
