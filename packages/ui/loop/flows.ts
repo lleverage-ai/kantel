@@ -315,7 +315,7 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
-		name: "a read of what is new that fails takes nothing away",
+		name: "reads that fail, of what is new and then of the whole, take nothing away",
 		story: "compute--sandbox-logs--arriving-unread",
 		before: (page) => page.clock.install(),
 		run: async (page) => {
@@ -328,7 +328,7 @@ const FLOWS: readonly Flow[] = [
 					if (document.querySelector("[data-log=cmd_new_1]") === null) document.body.dataset.went = "";
 				}).observe(document.body, { childList: true, subtree: true });
 			});
-			await page.clock.runFor(20_000);
+			await page.clock.runFor(30_000);
 			await page.locator("[data-log=cmd_new_3]").waitFor();
 			is("it went", await page.locator("body[data-went]").count(), 0);
 		},

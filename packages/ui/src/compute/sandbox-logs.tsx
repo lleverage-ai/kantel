@@ -205,6 +205,12 @@ export function withRead(
 	return next;
 }
 
+/** What of `since` was read after it was `old`. */
+export const readAfter = (
+	since: ReadonlyMap<string, SandboxCommand>,
+	old: ReadonlyMap<string, SandboxCommand>,
+): ReadonlyMap<string, SandboxCommand> => new Map([...since].filter(([id, command]) => old.get(id) !== command));
+
 /** What to ask for to bring `commands` up to date: those started since the newest, and those last seen running. */
 export const newerThan = (commands: readonly SandboxCommand[]) =>
 	commands.length === 0
@@ -259,18 +265,22 @@ function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string
 		setSince((current) => withRead(current, items));
 	}, []);
 	const { reload } = ran;
-	// What was read since stays until the whole has been read again, however long that takes.
-	const starting = useRef(false);
+	// What was read since stays until the whole has been read again, however long that takes, and then goes but for what
+	// came meanwhile, which may be newer.
+	const latestSince = useRef(since);
+	latestSince.current = since;
+	const replacing = useRef<ReadonlyMap<string, SandboxCommand>>(undefined);
 	const again = useCallback(() => {
-		starting.current = true;
+		replacing.current = latestSince.current;
 		reload();
 	}, [reload]);
 	// Not while the whole is being read, or couldn't be: `useLoad` tries that again itself, and says so.
 	const ready = ran.state.status === "ready" && ran.state.stale === undefined && !ran.pending;
 	useLayoutEffect(() => {
-		if (!ready || !starting.current) return;
-		starting.current = false;
-		setSince(new Map());
+		const old = replacing.current;
+		if (!ready || old === undefined) return;
+		replacing.current = undefined;
+		setSince((current) => readAfter(current, old));
 	}, [ready]);
 	const shown = usePageShown();
 	useFollow(

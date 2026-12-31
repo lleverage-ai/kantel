@@ -91,7 +91,7 @@ function useParts<T>(
 					setReading(false);
 				};
 	return {
-		state: { status: "ready", value: items },
+		state: { ...state, value: items },
 		reload,
 		pending,
 		reading,

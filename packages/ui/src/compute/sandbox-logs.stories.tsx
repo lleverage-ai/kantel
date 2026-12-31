@@ -253,22 +253,23 @@ const RUNS_MS = 25_000;
 
 /**
  * Logs as they are asked for: how many times, of each kind. `busy`: a command starts every ten seconds, and the running
- * one ends after a while. `quiet`: that one runs on. `idle`: nothing runs. `failsOnce`: one read of what is new fails.
+ * one ends after a while. `quiet`: that one runs on. `idle`: nothing runs. `fails`: one read of what is new
+ * fails, and the whole read again after it.
  */
 function Counted({
 	kind,
-	failsOnce = false,
+	fails = false,
 	narrow = false,
 }: {
 	kind: "busy" | "quiet" | "idle";
-	failsOnce?: boolean;
+	fails?: boolean;
 	narrow?: boolean;
 }) {
 	const [asked, setAsked] = useState({ commands: 0, events: 0, snapshots: 0, output: 0 });
 	const [{ change, snapshots }] = useState(() => {
 		const made = createComputeFixtures({});
 		const began = Date.now();
-		let failed = !failsOnce;
+		let left = fails ? 2 : 0;
 		const count = (what: keyof typeof asked) => setAsked((so) => ({ ...so, [what]: so[what] + 1 }));
 		const started = (): SandboxCommand[] =>
 			Array.from({ length: kind === "busy" ? Math.floor((Date.now() - began) / EVERY_MS) : 0 }, (_, at) => ({
@@ -291,8 +292,8 @@ function Counted({
 				history: async (id, newer) => {
 					count("commands");
 					const read = await source.history(id, newer);
-					if (newer !== undefined && !failed && Date.now() - began > 2 * EVERY_MS) {
-						failed = true;
+					if (left > 0 && Date.now() - began > 2 * EVERY_MS) {
+						left -= 1;
 						throw new TypeError("Failed to fetch");
 					}
 					const items = [...started(), ...read.items].map((item) =>
@@ -350,8 +351,8 @@ export const ArrivingInColumn: Story = () => (
 export const PhoneArriving: Story = () => <Counted kind="busy" narrow />;
 PhoneArriving.meta = { width: 390 };
 
-/** One read of what is new gets no answer: what had arrived stays. */
-export const ArrivingUnread: Story = () => <Counted kind="busy" failsOnce />;
+/** Neither a read of what is new nor the whole read again gets an answer: what had arrived stays. */
+export const ArrivingUnread: Story = () => <Counted kind="busy" fails />;
 
 /** One command running, and none starting. */
 export const Quiet: Story = () => <Counted kind="quiet" />;
