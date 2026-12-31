@@ -5,6 +5,7 @@ import {
 	Button,
 	type ComputeSource,
 	Dialog,
+	ErrorBoundary,
 	type HostingMode,
 	handleVitePreloadError,
 	isChunkLoadError,
@@ -248,6 +249,21 @@ const firstBoot: BootRun | undefined = source === "recorded" ? undefined : start
 /** The app's ground while the console settles a sign-out or OAuth callback: no spinner on a reload. */
 const Ground = () => <div className="kt-app h-dvh" aria-busy="true" />;
 
+const Stopped = () => (
+	<div className={BOOT}>
+		<Notice
+			level="error"
+			action={
+				<Button size="sm" onClick={() => location.reload()}>
+					Reload
+				</Button>
+			}
+		>
+			The console stopped working.
+		</Notice>
+	</div>
+);
+
 /** The console on the API: boots `/v1/me` and `/v1/whoami` in parallel, showing the shell at once. */
 function ApiConsole({ first }: { first: BootRun }) {
 	const [run, setRun] = useState(first);
@@ -426,14 +442,17 @@ window.addEventListener("vite:preloadError", () => {
 
 createRoot(document.getElementById("root")!).render(
 	<StrictMode>
-		{source === "recorded" ? (
-			<ComputeApp />
-		) : firstBoot !== undefined ? (
-			<ApiConsole first={firstBoot} />
-		) : (
-			<div className={BOOT}>
-				<Spinner label="Opening the console" />
-			</div>
-		)}
+		{/* The console's shell itself: a page that can't be drawn is kept to its own place inside it. */}
+		<ErrorBoundary fallback={() => <Stopped />}>
+			{source === "recorded" ? (
+				<ComputeApp />
+			) : firstBoot !== undefined ? (
+				<ApiConsole first={firstBoot} />
+			) : (
+				<div className={BOOT}>
+					<Spinner label="Opening the console" />
+				</div>
+			)}
+		</ErrorBoundary>
 	</StrictMode>,
 );

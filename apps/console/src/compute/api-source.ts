@@ -126,6 +126,7 @@ import {
 	sameProxySettings,
 	sshWithoutCliCommand,
 } from "@kantel/ui";
+import { withCreateKeys } from "./create-keys.ts";
 import { type LiveSandboxes, liveSandboxes } from "./live-sandboxes.ts";
 import { liveUsage, withUsage } from "./live-usage.ts";
 
@@ -1115,9 +1116,10 @@ function snapshotsSource({ api }: Context): SnapshotsSource {
 		save: async (sandboxId, name, options) => {
 			const [snapshot, sandbox] = await Promise.all([
 				api.saveSnapshot({ name, sandboxId, ...(options?.memory === true ? { memory: true } : {}) }),
-				api.getSandbox(sandboxId),
+				// Only for its name: it is saved without.
+				api.getSandbox(sandboxId).catch(() => undefined),
 			]);
-			return savedSnapshotOf(snapshot, sandbox.name);
+			return savedSnapshotOf(snapshot, sandbox?.name ?? "");
 		},
 		removeSaved: (id) => api.deleteSnapshot(id),
 		removeSnapshot: (id) => api.deleteSnapshot(id),
@@ -2725,7 +2727,7 @@ export async function apiCompute(options: ComputeApiOptions = {}): Promise<Compu
 		...(options.headers === undefined ? {} : { headers: options.headers }),
 		fetch: watched,
 	};
-	const api = createKantelClient(clientOptions);
+	const api = withCreateKeys(createKantelClient(clientOptions));
 	let caller: Caller;
 	let context: Context;
 	let ownHostsOffered: boolean;
