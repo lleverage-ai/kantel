@@ -52,6 +52,21 @@ import {
 } from "./protocol.ts";
 import { createLinkWindow } from "./stream-window.ts";
 
+export { HostCallError } from "./host-call-error.ts";
+export { beforeSend, type CallOptions, DEFAULT_CALL_TIMEOUT_MS, UNKNOWN_OPERATION } from "./hub-calls.ts";
+export { HOST_DISCONNECTED, type HostLinkClose, type HostSocket } from "./hub-connections.ts";
+export {
+	FILE_STREAM_BUFFER_BYTES,
+	type FileOpenParams,
+	type FileStreamHandle,
+	OPEN_TIMEOUT_MS,
+	type OpenedFile,
+	type OpenOptions,
+	type PortSink,
+	type PortStream,
+} from "./hub-streams.ts";
+export { closeQuietly, closeReason } from "./socket-close.ts";
+
 /** What the hub gives back: the server feeds it the socket's frames. */
 export interface AcceptedHost {
 	receive(frame: string | Uint8Array): void;
