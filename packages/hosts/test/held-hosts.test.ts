@@ -335,6 +335,105 @@ describe("a client's stream on the holder", () => {
 	});
 });
 
+describe("what an opened stream holds of its holder's session", () => {
+	/** A control plane with one host held, whose holder answers an `open` as told, and how often each answer was let go of. */
+	async function opening() {
+		const hosts = createHeldHosts({ onHello: async (hostId) => ({ hostId, heartbeatSeconds: 15 }) });
+		const took: string[] = [];
+		let released = 0;
+		let arrive: (answer: unknown) => void = () => undefined;
+		let say: (said: readonly unknown[]) => void = () => undefined;
+		const attached = await hosts.attach(
+			"host_1",
+			{ facts: {}, sandboxes: [] } as never,
+			{
+				call: async () => ({ value: undefined }),
+				open: (_what: unknown, _timeout: unknown, given: typeof say) => {
+					say = given;
+					return new Promise((resolve) => {
+						arrive = resolve;
+					});
+				},
+				rewelcome: async () => undefined,
+				remesh: async () => undefined,
+				over: () => new Promise(() => undefined),
+			} as never,
+		);
+		if (!("seat" in attached)) throw new Error("Not taken");
+		await attached.seat.welcomed();
+		// As an RPC answer: the functions in it last until all of it is let go of, not a part of it.
+		const answer = {
+			value: {
+				stream: 1,
+				size: 5,
+				take: async (done: readonly object[]) => {
+					if (released > 0) throw new Error("Used after it was let go of");
+					took.push(...done.flatMap((each) => Object.keys(each)));
+				},
+				drained: async () => undefined,
+			},
+			[Symbol.dispose]: () => {
+				released += 1;
+			},
+		};
+		const ends: string[] = [];
+		const abort = new AbortController();
+		const opened = hosts.hub.openFile(
+			"host_1",
+			{ sandboxId: "sbx_1", path: "/a", mode: "read" } as never,
+			{ data: () => undefined, end: (reason) => ends.push(reason) },
+			{ signal: abort.signal },
+		);
+		opened.catch(() => undefined);
+		return {
+			opened,
+			ends,
+			took,
+			abort,
+			arrive: () => arrive(answer),
+			end: () => say([{ data: new Uint8Array(5) }, { end: "" }]),
+			released: () => released,
+		};
+	}
+	const settled = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+	it("is let go of once, when its other side ends it or this one closes it", async () => {
+		const ended = await opening();
+		ended.arrive();
+		await ended.opened;
+		expect(ended.released()).toBe(0);
+		ended.end();
+		await settled();
+		expect([ended.released(), ended.ends]).toEqual([1, [""]]);
+
+		const closed = await opening();
+		closed.arrive();
+		const { stream } = await closed.opened;
+		stream.close();
+		stream.close();
+		await settled();
+		expect([closed.released(), closed.took]).toEqual([1, ["close"]]);
+	});
+
+	it("is let go of when all of it came before the answer to its opening", async () => {
+		const small = await opening();
+		small.end();
+		small.arrive();
+		expect((await small.opened).size).toBe(5);
+		await settled();
+		expect([small.released(), small.ends]).toEqual([1, [""]]);
+	});
+
+	it("is closed, then let go of, when it opens after it was given up on", async () => {
+		const late = await opening();
+		late.abort.abort();
+		await expect(late.opened).rejects.toThrow("aborted");
+		late.arrive();
+		await settled();
+		expect([late.released(), late.took]).toEqual([1, ["close"]]);
+	});
+});
+
 describe("what goes to the other side", () => {
 	it("goes in order, a batch at a time, and stops past its bound", async () => {
 		const sent: number[][] = [];

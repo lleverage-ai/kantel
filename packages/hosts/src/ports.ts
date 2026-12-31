@@ -328,6 +328,52 @@ export function createPortRouter(options: PortRouterOptions): PortRouter {
 		return site === null && request.headers.get("origin") === null;
 	}
 
+	const admit: PortRouter["admit"] = async (request) => {
+		const url = new URL(request.url);
+		const exposure = await lookup(url.hostname);
+		if (exposure === undefined) return undefined;
+		if (exposure === null) return text(404, "No sandbox port is exposed here.");
+		const query = url.searchParams.get(PORT_TOKEN_PARAM);
+		const cookie = request.headers.get("cookie");
+		// A cookie another sandbox's page (or another site) sent along counts as no cookie: the same 401.
+		const honoured =
+			query !== null ||
+			exposure.tokenHash === undefined ||
+			(cookie !== null && (await cookieHonoured(exposure, request, url.hostname.toLowerCase())));
+		const token = await admitted(exposure, query, honoured ? cookie : undefined);
+		if (token === undefined) {
+			return text(401, "This port needs its token: open the URL Kantel gave you, with its _token.");
+		}
+		if (options.stillAllowed !== undefined && !(await options.stillAllowed(exposure.grantee, exposure.sandboxId))) {
+			return text(403, "Whoever exposed this port no longer has access to its sandbox.");
+		}
+		if (query !== null) {
+			url.searchParams.delete(PORT_TOKEN_PARAM);
+			if (
+				exposure.tokenHash !== undefined &&
+				(request.method === "GET" || request.method === "HEAD") &&
+				tradesForCookie(request)
+			) {
+				// Trade the token for a cookie on this one name, and take it out of the address bar and history.
+				return new Response(null, {
+					status: 303,
+					headers: {
+						location: `${url.pathname}${url.search}`,
+						"set-cookie": setConsoleCookie(PORT_COOKIE_BASE, token, { secure: scheme === "https" }),
+						"cache-control": "no-store",
+						"referrer-policy": "no-referrer",
+					},
+				});
+			}
+		}
+		return {
+			sandboxId: exposure.sandboxId,
+			port: exposure.port,
+			path: `${url.pathname}${url.search}`,
+			gated: exposure.tokenHash !== undefined,
+		};
+	};
+
 	return {
 		domain,
 		async expose(sandboxId, port, { public: isPublic, subdomain, grantee, ifAbsent }) {
@@ -358,53 +404,9 @@ export function createPortRouter(options: PortRouterOptions): PortRouter {
 				if (!keep.includes(exposure.port)) await store.removeExposures(sandboxId, exposure.port);
 			}
 		},
-		async admit(request) {
-			const url = new URL(request.url);
-			const exposure = await lookup(url.hostname);
-			if (exposure === undefined) return undefined;
-			if (exposure === null) return text(404, "No sandbox port is exposed here.");
-			const query = url.searchParams.get(PORT_TOKEN_PARAM);
-			const cookie = request.headers.get("cookie");
-			// A cookie another sandbox's page (or another site) sent along counts as no cookie: the same 401.
-			const honoured =
-				query !== null ||
-				exposure.tokenHash === undefined ||
-				(cookie !== null && (await cookieHonoured(exposure, request, url.hostname.toLowerCase())));
-			const token = await admitted(exposure, query, honoured ? cookie : undefined);
-			if (token === undefined) {
-				return text(401, "This port needs its token: open the URL Kantel gave you, with its _token.");
-			}
-			if (options.stillAllowed !== undefined && !(await options.stillAllowed(exposure.grantee, exposure.sandboxId))) {
-				return text(403, "Whoever exposed this port no longer has access to its sandbox.");
-			}
-			if (query !== null) {
-				url.searchParams.delete(PORT_TOKEN_PARAM);
-				if (
-					exposure.tokenHash !== undefined &&
-					(request.method === "GET" || request.method === "HEAD") &&
-					tradesForCookie(request)
-				) {
-					// Trade the token for a cookie on this one name, and take it out of the address bar and history.
-					return new Response(null, {
-						status: 303,
-						headers: {
-							location: `${url.pathname}${url.search}`,
-							"set-cookie": setConsoleCookie(PORT_COOKIE_BASE, token, { secure: scheme === "https" }),
-							"cache-control": "no-store",
-							"referrer-policy": "no-referrer",
-						},
-					});
-				}
-			}
-			return {
-				sandboxId: exposure.sandboxId,
-				port: exposure.port,
-				path: `${url.pathname}${url.search}`,
-				gated: exposure.tokenHash !== undefined,
-			};
-		},
+		admit,
 		async fetch(request, client) {
-			const passage = await this.admit(request);
+			const passage = await admit(request);
 			if (passage === undefined || passage instanceof Response) return passage;
 			client?.admitted?.(passage.sandboxId);
 			return passPort(passage, request, { ...options, scheme, address: client?.address });

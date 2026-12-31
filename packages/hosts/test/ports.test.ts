@@ -62,6 +62,14 @@ describe("an exposed port's name", () => {
 		return { router, store, ...port };
 	};
 
+	it("is served by its handler on its own, as a gateway passes it on, which leaves other names be", async () => {
+		const { router } = setup();
+		const { url } = await router.expose("sbx_1", 3000, { public: true, subdomain: "brave-otter-ab12cd" });
+		const { fetch: handler } = router;
+		expect((await handler(new Request(url)))?.status).toBe(200);
+		expect(await handler(new Request("https://kantel.test/v1/whoami"))).toBeUndefined();
+	});
+
 	it("keeps its exposures in the store, a token only as its hash, so another gateway over it serves them", async () => {
 		const { router, store } = setup();
 		const { url } = await router.expose("sbx_1", 3000, { public: false, subdomain: "brave-otter-ab12cd" });

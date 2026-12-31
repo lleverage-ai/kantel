@@ -217,12 +217,19 @@ export function createHeldHosts(hooks: HostHubOptions): HeldHosts {
 		refuseAborted("Opening the stream", opening.signal);
 		let over = false;
 		let out: Pump<StreamDone> | undefined;
-		let there: LinkStream | undefined;
+		/** The holder's whole answer: letting go of that lets go of the functions in it. */
+		let answer: Answered<LinkStream> | undefined;
+		let givenUp = false;
+		const release = () => {
+			letGo(answer);
+			answer = undefined;
+		};
 		const finish = () => {
 			over = true;
 			out?.stop();
 			held.atEnd.delete(cut);
-			letGo(there);
+			// One given up on is closed first.
+			if (!givenUp) release();
 		};
 		const cut = () => {
 			if (over) return;
@@ -240,20 +247,29 @@ export function createHeldHosts(hooks: HostHubOptions): HeldHosts {
 				}
 			}
 		});
+		work.then(
+			(given) => {
+				answer = given;
+				// All of it came, and its end, before this did.
+				if (over && !givenUp) release();
+			},
+			() => undefined,
+		);
+		let stream: LinkStream;
 		try {
-			there = await answered(held, work, opening);
+			stream = await answered(held, work, opening);
 		} catch (error) {
-			// Given up on, it may open yet: closed then.
+			givenUp = true;
+			// It may open yet: closed then.
 			work
 				.then(async (late) => {
 					if (!("error" in late)) await late.value.take([{ close: true }]);
-					letGo(late);
 				})
-				.catch(() => undefined);
+				.catch(() => undefined)
+				.finally(release);
 			finish();
 			throw error;
 		}
-		const stream = there;
 		out = createPump<StreamDone>({
 			send: (done) => stream.take(done),
 			size: (done) => ("data" in done ? done.data.byteLength : 0),
