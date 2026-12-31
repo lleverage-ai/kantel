@@ -224,7 +224,7 @@ func (t timings) step(name string, since *time.Time) {
 	*since = now
 }
 
-func (m *Manager) Stop(ctx context.Context, p proto.StopParams) (proto.SnapshotInfo, error) {
+func (m *Manager) Stop(ctx context.Context, p proto.StopParams) (_ proto.SnapshotInfo, err error) {
 	if p.Memory != nil && *p.Memory {
 		return proto.SnapshotInfo{}, unsupported("keeping memory")
 	}
@@ -234,6 +234,12 @@ func (m *Manager) Stop(ctx context.Context, p proto.StopParams) (proto.SnapshotI
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Whatever fails, one that no longer runs is said not to.
+	defer func() {
+		if err != nil && s.meta.State == proto.StateStopped {
+			err = &proto.StoppedError{Err: err}
+		}
+	}()
 	if s.meta.State != proto.StateRunning {
 		return proto.SnapshotInfo{}, conflict("sandbox %s is %s, not running", s.meta.ID, s.meta.State)
 	}

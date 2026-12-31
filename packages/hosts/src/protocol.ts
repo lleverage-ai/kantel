@@ -68,6 +68,12 @@ export interface HostError {
 	 * machine that wrote on its disks before it failed has left it behind. Absent, the memory is where it was.
 	 */
 	readonly memoryDropped?: boolean;
+	/**
+	 * A `sandbox.stop` that failed with the sandbox's machine down all the same, such as one whose snapshot couldn't be
+	 * saved: `stopped`, or `paused` with its memory kept to resume. Absent, its machine may run, or its host is from before
+	 * it said.
+	 */
+	readonly left?: "stopped" | "paused";
 }
 
 export type SandboxTier = "microvm" | "isolate";

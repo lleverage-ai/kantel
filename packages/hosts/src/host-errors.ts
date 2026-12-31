@@ -58,6 +58,14 @@ export function memoryDroppedOnHost(error: unknown): boolean {
 	return typeof error === "object" && error !== null && memoryDroppedErrors.has(error);
 }
 
+/** What the hosts that Kantel's errors for failed stops came from said they left (`HostError.left`). */
+const leftErrors = new WeakMap<object, "stopped" | "paused">();
+
+/** What a host said its failed stop left, its machine down: undefined where it may still run, or the host didn't say. */
+export function leftOnHost(error: unknown): "stopped" | "paused" | undefined {
+	return typeof error === "object" && error !== null ? leftErrors.get(error) : undefined;
+}
+
 /** A host's error as Kantel's: the codes line up where they can. */
 export function kantelErrorFromHost(error: unknown): unknown {
 	if (!(error instanceof HostCallError)) return error;
@@ -66,6 +74,7 @@ export function kantelErrorFromHost(error: unknown): unknown {
 	if (error.disconnected) awayErrors.add(mapped);
 	if (error.code === "suspended") suspendedErrors.add(mapped);
 	if (error.memoryDropped) memoryDroppedErrors.add(mapped);
+	if (error.left !== undefined) leftErrors.set(mapped, error.left);
 	return mapped;
 }
 
