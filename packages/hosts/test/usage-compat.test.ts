@@ -4,10 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostHub, type HostHub } from "../src/hub.ts";
 import type { HostMessage } from "../src/protocol.ts";
 import { facts } from "./fake-host.ts";
+import { samples } from "./protocol-samples.ts";
 
-/** What kantel-host's Go side marshals (TestUsageEventWireShape in apps/host/internal/agent/usage_test.go). */
-const USAGE_FRAME =
-	'{"type":"usage","usage":{"at":1,"intervalMs":5000,"host":{"cpu":0.25,"memUsedBytes":1,"memTotalBytes":2,"diskUsedBytes":3,"diskTotalBytes":4},"sandboxes":[{"id":"sbx_a","kind":"microvm","cpu":0.5,"memUsedBytes":5,"memLimitBytes":6,"memSource":"guest"}]}}';
+const USAGE_FRAME = JSON.stringify(samples.messages.usage);
 
 const hubs: HostHub[] = [];
 

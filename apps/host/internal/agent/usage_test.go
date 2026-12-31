@@ -867,22 +867,8 @@ func TestUsageIntervalInRange(t *testing.T) {
 	}
 }
 
-// The wire shape the control plane reads (packages/hosts/src/protocol.ts HostUsageReport): keep the two in step.
-func TestUsageEventWireShape(t *testing.T) {
-	m := proto.Message{Type: "usage", Usage: &proto.UsageSample{
-		At: 1, IntervalMs: 5000,
-		Host:      proto.HostUsage{CPU: 0.25, MemUsedBytes: 1, MemTotalBytes: 2, DiskUsedBytes: 3, DiskTotalBytes: 4},
-		Sandboxes: []proto.SandboxUsage{{ID: "sbx_a", Kind: "microvm", CPU: 0.5, MemUsedBytes: 5, MemLimitBytes: 6, MemSource: "guest"}},
-	}}
-	raw, err := json.Marshal(m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := `{"type":"usage","usage":{"at":1,"intervalMs":5000,"host":{"cpu":0.25,"memUsedBytes":1,"memTotalBytes":2,"diskUsedBytes":3,"diskTotalBytes":4},"sandboxes":[{"id":"sbx_a","kind":"microvm","cpu":0.5,"memUsedBytes":5,"memLimitBytes":6,"memSource":"guest"}]}}`
-	if string(raw) != want {
-		t.Fatalf("got  %s\nwant %s", raw, want)
-	}
-	// A host with no running sandbox sends [], not null.
+// A host with no running sandbox sends [], not null.
+func TestUsageOfNoSandboxesIsAnEmptyList(t *testing.T) {
 	empty, _ := json.Marshal((&fakeProc{}).sampler().sandboxes(nil, usage.Memory{}))
 	if string(empty) != "[]" {
 		t.Fatalf("no sandboxes: %s", empty)

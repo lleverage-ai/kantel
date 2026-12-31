@@ -11,6 +11,7 @@ import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService, type HostsService } from "../src/service.ts";
 import { createMemoryHostStore } from "../src/store.ts";
 import { createTunnelTickets, HOSTS_TUNNEL_PATH } from "../src/tunnel.ts";
+import { answeredByHost, sentToHost, unlikeSamples } from "./protocol-samples.ts";
 
 const facts: HostFacts = {
 	version: "0.1.0",
@@ -110,7 +111,11 @@ class FakeHost {
 		this.calls.push(message.method ?? "");
 		const p = message.params as { [key: string]: unknown };
 		this.params.push({ method: message.method ?? "", params: p });
-		const answer = (result: unknown) => this.receive(JSON.stringify({ type: "result", id: message.id, result }));
+		sentToHost(message);
+		const answer = (result: unknown) => {
+			answeredByHost(message.method, result);
+			this.receive(JSON.stringify({ type: "result", id: message.id, result }));
+		};
 		const fail = (code: string, text: string) =>
 			this.receive(JSON.stringify({ type: "result", id: message.id, error: { code, message: text } }));
 		const sandbox = this.sandboxes.get(String(p.sandboxId));
@@ -727,6 +732,7 @@ describe("the compute API on kantel-host hosts", () => {
 		const kept = await api.store.snapshots.get(older.id);
 		expect(kept).not.toHaveProperty("cpu");
 		expect(kept).not.toHaveProperty("runtime");
+		expect(unlikeSamples()).toEqual(["snapshot.save result.cpu.family", "snapshot.save result.runtime"]);
 	});
 
 	it("shows no fingerprints for a host from before it said them", async () => {
@@ -915,6 +921,7 @@ describe("the compute API on kantel-host hosts", () => {
 		host.phases = { disk: "teleport", diskMs: -1, bootMs: "fast", agentMs: 1, totalMs: 2 };
 		const odd = await root.createSandbox({ type: "microvm", from: saved.id, wait: true });
 		expect(odd.startup).toBeUndefined();
+		expect(unlikeSamples()).toEqual(["sandbox.create result.phases.bootMs"]);
 	});
 
 	it("says why a sandbox can't be placed, at its create and when its host is gone", async () => {

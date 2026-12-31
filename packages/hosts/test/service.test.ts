@@ -7,7 +7,7 @@ import { HostCallError } from "../src/host-call-error.ts";
 import { kantelErrorFromHost } from "../src/host-errors.ts";
 import { SNAPSHOT_SIZES_REFRESH_MS } from "../src/host-snapshots.ts";
 import { createHostsApi } from "../src/http.ts";
-import { HOST_CLOSE_REPLACED, HOST_CLOSE_REVOKED, HOST_FEATURES, type HostSandbox } from "../src/protocol.ts";
+import { HOST_CLOSE_REPLACED, HOST_CLOSE_REVOKED, HOST_FEATURES, type HostSnapshot } from "../src/protocol.ts";
 import { createHostsService, type HostsService } from "../src/service.ts";
 import { createMemoryHostStore } from "../src/store.ts";
 import { IMAGES_REFRESH_MS } from "../src/welcomes.ts";
@@ -131,10 +131,10 @@ describe("hosts service", () => {
 		);
 		expect(result).toMatchObject({ exitCode: 0, stdout: "hi\n" });
 		expect(events).toEqual(["exec.output"]);
-		const stopped = await service.sandboxes.call<HostSandbox>("sbx-one", "sandbox.stop");
-		expect(stopped.state).toBe("stopped");
+		const taken = await service.sandboxes.call<HostSnapshot>("sbx-one", "sandbox.stop");
+		expect(taken.id).toMatch(/^snap_/);
 		const stopCall = host.sent.find((message) => message.method === "sandbox.stop");
-		expect((stopCall?.params as { snapshotId?: string } | undefined)?.snapshotId).toMatch(/^snap_/);
+		expect((stopCall?.params as { snapshotId?: string } | undefined)?.snapshotId).toBe(taken.id);
 		expect((await store.getPlacement("sbx-one"))?.state).toBe("stopped");
 		await expect(service.sandboxes.call("sbx-one", "host.update", {})).rejects.toSatisfy((error) =>
 			isKantelError(error, "forbidden"),

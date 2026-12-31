@@ -100,6 +100,17 @@ describe.each(STORES)("an account's active limit, $name", ({ open, timeout }) =>
 		expect(states.filter((state) => state !== "running" && state !== "stopped")).toEqual([]);
 	});
 
+	it("makes all of a call's forks or none, counted as they are stored", timed, async () => {
+		const { a, b, store } = await gateways(4);
+		const { id } = await a.createSandbox({ type: "microvm", wait: true });
+		const refused = await Promise.allSettled([a.forkSandbox(id, { count: 4, wait: true })]);
+		expect(refusals(refused)).toEqual(["exhausted account_limit"]);
+		expect(await store.sandboxes.list()).toHaveLength(1);
+		const outcomes = await Promise.allSettled([a, b].map((each) => each.forkSandbox(id, { count: 2, wait: true })));
+		expect(refusals(outcomes)).toEqual(["exhausted account_limit"]);
+		expect(await store.sandboxes.list()).toHaveLength(3);
+	});
+
 	it("counts a recovery and a resume as it does a start, and never refuses a stop", timed, async () => {
 		const { a, b, store } = await gateways(1);
 		const make = async () => (await a.createSandbox({ type: "microvm", wait: true })).id;

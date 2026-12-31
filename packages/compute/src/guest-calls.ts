@@ -9,6 +9,7 @@ import type { BackendFileEntry, SandboxBackend } from "./backend.ts";
 import { filesPage } from "./file-pages.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
+import { withSources } from "./next-step.ts";
 import { sandboxNotRunning } from "./not-running.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
@@ -308,7 +309,10 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 			if (backend.processes === undefined) {
 				throw new KantelError("not_supported", "This deployment's sandboxes can't list their processes");
 			}
-			if (sandbox.state !== "running") throw sandboxNotRunning(sandbox, apiBasePath);
+			if (sandbox.state !== "running") {
+				const [told = sandbox] = await withSources(store.snapshots, [sandbox]);
+				throw sandboxNotRunning(told, apiBasePath);
+			}
 			await requireHostReachable(sandbox);
 			const { processes, total } = await backend.processes(sandbox.id, query.limit ?? 10);
 			return {

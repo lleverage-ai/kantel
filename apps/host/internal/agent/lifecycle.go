@@ -14,7 +14,7 @@ import (
 // (Host.lifecycle).
 
 // createSandbox is sandbox.create: a new sandbox on the tier it asks for, with an interception CA of its own.
-func (h *Host) createSandbox(ctx context.Context, p proto.CreateParams) (any, error) {
+func (h *Host) createSandbox(ctx context.Context, p proto.CreateParams) (_ any, err error) {
 	t, err := h.tier(p.Tier)
 	if err != nil {
 		return nil, err
@@ -37,21 +37,23 @@ func (h *Host) createSandbox(ctx context.Context, p proto.CreateParams) (any, er
 		// Before any CA is made: a new one would replace the CA the running sandbox of that ID trusts.
 		return nil, &proto.Error{Code: proto.ErrConflict, Message: fmt.Sprintf("sandbox %s already exists on this host", p.SandboxID)}
 	}
+	defer func() {
+		if err != nil {
+			h.unmade(p.SandboxID)
+		}
+	}()
 	if err := h.orderNew(t, p.SandboxID, createRevisionOf(p)); err != nil {
 		return nil, err
 	}
 	h.takeEgress(p.SandboxID, p.Egress)
 	h.requireSigningVersion(p.SandboxID, p.GitSigning, p.SigningVersion)
-	e, fresh, err := h.prepareEgress(h.tierName(p.Tier), p.SandboxID, p.Egress)
+	e, _, err := h.prepareEgress(h.tierName(p.Tier), p.SandboxID, p.Egress)
 	if err != nil {
 		return nil, err
 	}
 	p.Egress = e
 	info, err := t.Create(ctx, p)
 	if err != nil {
-		if fresh {
-			_ = h.cas.Forget(p.SandboxID)
-		}
 		return nil, err
 	}
 	if err := requireGuest(ctx, t, p); err != nil {
@@ -60,9 +62,6 @@ func (h *Host) createSandbox(ctx context.Context, p proto.CreateParams) (any, er
 		defer cancel()
 		if derr := t.Delete(cleanup, p.SandboxID); derr != nil {
 			h.log.Warn("create: the sandbox its guest agent can't serve couldn't be deleted", "sandbox", p.SandboxID, "err", derr)
-		}
-		if fresh {
-			_ = h.cas.Forget(p.SandboxID)
 		}
 		return nil, err
 	}
@@ -105,10 +104,18 @@ func (h *Host) stopSandbox(ctx context.Context, p proto.StopParams) (any, error)
 }
 
 // refuseEarlierRun refuses what (a stop or a delete) decided at revision before the sandbox last booted, its gateway held
-// up since and another at it: that isn't the run it was to end. No revision is an older control plane's, never refused.
+// up since and another at it: that isn't the run it was to end. One that may have been, where the sandbox's floor can't be
+// read, is refused for a while too (afterUnreadFloor). No revision is an older control plane's, never refused.
 func (h *Host) refuseEarlierRun(t Tier, id string, revision int64, what string) error {
-	if revision > 0 && h.egressRevision(t, id) > revision {
+	if revision <= 0 {
+		return nil
+	}
+	held, unread := h.egressRevision(t, id)
+	if held > revision {
 		return &proto.Error{Code: proto.ErrConflict, Message: fmt.Sprintf("sandbox %s has been started or changed since this %s was asked for", id, what)}
+	}
+	if unread != nil && !h.afterUnreadFloor(id, revision) {
+		return h.errFloorUnread(id, what, unread)
 	}
 	return nil
 }
@@ -249,7 +256,7 @@ func (h *Host) liveForks() bool {
 }
 
 // forkSandbox is sandbox.fork.
-func (h *Host) forkSandbox(ctx context.Context, p proto.ForkParams) (any, error) {
+func (h *Host) forkSandbox(ctx context.Context, p proto.ForkParams) (_ any, err error) {
 	defer h.making.begin(p.NewID, p.Admission)()
 	defer h.lockFork(p)()
 	if err := h.ended.refuse(p.NewID, p.Admission); err != nil {
@@ -270,22 +277,24 @@ func (h *Host) forkSandbox(ctx context.Context, p proto.ForkParams) (any, error)
 			return nil, err
 		}
 	}
+	defer func() {
+		if err != nil {
+			h.unmade(p.NewID)
+		}
+	}()
 	if err := h.orderNew(t, p.NewID, forkRevisionOf(p)); err != nil {
 		return nil, err
 	}
 	h.takeEgress(p.NewID, p.Egress)
 	h.requireSigningVersion(p.NewID, p.GitSigning, p.SigningVersion)
 	// The fork gets its own CA: its parent's would let one sandbox's key be used for another's traffic.
-	e, fresh, err := h.prepareEgress(name, p.NewID, p.Egress)
+	e, _, err := h.prepareEgress(name, p.NewID, p.Egress)
 	if err != nil {
 		return nil, err
 	}
 	p.Egress = e
 	info, err := t.Fork(ctx, p)
 	if err != nil {
-		if fresh {
-			_ = h.cas.Forget(p.NewID)
-		}
 		return nil, err
 	}
 	return info, nil
@@ -397,15 +406,31 @@ func (h *Host) changeSigning(ctx context.Context, p proto.SigningParams) (any, e
 	return done(h.setSigning(ctx, t, name, p))
 }
 
-// forgetSandbox lets go of what the host keeps of a sandbox it has deleted: its protected values, its signing key, its
-// egress CA, its egress revision floor and its commands.
+// forgetSandbox lets go of what the host keeps of a sandbox it has deleted: what forgetHeld does, and its egress
+// revision floor.
 func (h *Host) forgetSandbox(id string) {
+	h.forgetHeld(id)
+	h.forgetFloor(id)
+}
+
+// unmade lets go of what the host keeps of a sandbox whose create or fork failed, unless a tier has it all the same (its
+// clean-up failed). Its floor stays, on disk where it could be written, so that an older attempt still on its way makes
+// nothing: sweepFloors drops it once none can be. The caller holds the sandbox's lifecycle lock.
+func (h *Host) unmade(id string) {
+	if _, _, err := h.tierWith(id); err == nil {
+		return
+	}
+	h.forgetHeld(id)
+	h.floors.release(id)
+}
+
+// forgetHeld lets go of a sandbox's protected values, its signing key, its egress CA and its commands.
+func (h *Host) forgetHeld(id string) {
 	h.undropped.Delete(id)
 	h.forgetSecrets(id)
 	h.forgetSigning(id)
 	if h.cas != nil {
 		_ = h.cas.Forget(id)
 	}
-	h.forgetFloor(id)
 	h.runs.forget(id)
 }

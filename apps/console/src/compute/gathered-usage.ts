@@ -32,9 +32,8 @@ export function gatheredUsage(many: UsageReadMany, one: UsageRead): UsageRead {
 	let waiting = new Map<string, Asked>();
 	let served = true;
 
-	const send = async (batch: readonly (readonly [string, Asked])[]) => {
+	const send = async (account: string | undefined, batch: readonly (readonly [string, Asked])[]) => {
 		try {
-			const account = batch[0]?.[1].accountId;
 			const read = await many({
 				since: Object.fromEntries(batch.map(([id, { since }]) => [id, since])),
 				...(account === undefined ? {} : { account }),
@@ -60,9 +59,13 @@ export function gatheredUsage(many: UsageReadMany, one: UsageRead): UsageRead {
 		if (!served) return one(id, since);
 		if (waiting.size === 0) {
 			setTimeout(() => {
-				const all = [...waiting];
+				// An account's own: Kantel answers one at a time, and a page moving to another may ask of both at once.
+				const asked = [...waiting];
 				waiting = new Map();
-				for (let at = 0; at < all.length; at += MOST_AT_ONCE) void send(all.slice(at, at + MOST_AT_ONCE));
+				for (const account of new Set(asked.map(([, { accountId }]) => accountId))) {
+					const all = asked.filter(([, { accountId }]) => accountId === account);
+					for (let at = 0; at < all.length; at += MOST_AT_ONCE) void send(account, all.slice(at, at + MOST_AT_ONCE));
+				}
 			}, GATHER_MS);
 		}
 		const asked = waiting.get(id) ?? ask(since, accountId);

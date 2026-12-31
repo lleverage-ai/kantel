@@ -771,6 +771,33 @@ describe("a host's usage ticks, when things happen in between", () => {
 		expect((await api.service.sampleUsage()).map((each) => each.at)).toEqual([clock]);
 	});
 
+	it("another replica checked aren't looked up again; one from before it said so has them looked up here", async () => {
+		let clock = T0;
+		const { backend } = hostless(() => clock);
+		const store = createMemoryStore();
+		const looked = vi.spyOn(store, "listHostSandboxesForUsage");
+		const { api, tom } = setup(backend, () => clock, store);
+		const box = await tom.createSandbox({ wait: true });
+		const taken = async (from?: { readonly shared: boolean; readonly checked?: boolean }) => {
+			clock += USAGE_INTERVAL_MS;
+			const sent = tick(clock, [one(box.id, 0.4), one("sbx_elsewhere", 0.4)]);
+			return [...((await api.service.recordUsage(STUB_HOST_ID, sent, from)) ?? [])];
+		};
+		expect(await taken()).toEqual([box.id]);
+		expect(await taken({ shared: true })).toEqual([box.id]);
+		expect(looked).toHaveBeenCalledTimes(2);
+		// Its sender sent only the host's own: all of them are taken.
+		clock += USAGE_INTERVAL_MS;
+		const checked = { shared: true, checked: true };
+		await api.service.recordUsage(STUB_HOST_ID, tick(clock, [one(box.id, 0.4)]), checked);
+		expect(looked).toHaveBeenCalledTimes(2);
+		expect((await tom.getSandboxUsage(box.id)).series.points).toHaveLength(3);
+		// A host's own word that it is checked counts for nothing.
+		clock += USAGE_INTERVAL_MS;
+		await api.service.recordUsage(STUB_HOST_ID, tick(clock, [one(box.id, 0.4)]), { checked: true });
+		expect(looked).toHaveBeenCalledTimes(3);
+	});
+
 	it("replayed from the stub after a gap make one whole mean per 5 minutes", async () => {
 		let clock = T0;
 		const { api, tom, root } = setup(createStubBackend({ now: () => clock }), () => clock);

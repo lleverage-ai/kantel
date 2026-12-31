@@ -11,6 +11,7 @@ import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService } from "../src/service.ts";
 import { createMemoryHostStore } from "../src/store.ts";
 import { createTunnelTickets } from "../src/tunnel.ts";
+import { answeredByHost, sentToHost } from "./protocol-samples.ts";
 
 const baseFacts: HostFacts = {
 	version: "0.2.0",
@@ -164,7 +165,11 @@ class CommandHost {
 		const p = (message.params ?? {}) as { [key: string]: unknown };
 		this.calls.push({ method: message.method ?? "", params: p });
 		const receive = this.receive;
-		const answer = (result: unknown) => receive?.(JSON.stringify({ type: "result", id: message.id, result }));
+		sentToHost(message);
+		const answer = (result: unknown) => {
+			answeredByHost(message.method, result);
+			receive?.(JSON.stringify({ type: "result", id: message.id, result }));
+		};
 		const fail = (code: string, text: string) =>
 			receive?.(JSON.stringify({ type: "result", id: message.id, error: { code, message: text } }));
 		switch (message.method) {

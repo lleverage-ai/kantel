@@ -1031,8 +1031,8 @@ func TestAForkHasTheEgressItsGatewayStates(t *testing.T) {
 				if _, err := h.cas.Get("sbx_2"); (err == nil) != (c.inherits && name == microvm.Tier) {
 					t.Errorf("the fork's CA: %v", err)
 				}
-				if c.params.Revision > 0 && h.revisionFloor("sbx_2") != c.params.Revision {
-					t.Errorf("the fork is numbered %d", h.revisionFloor("sbx_2"))
+				if c.params.Revision > 0 && revisionFloor(h, "sbx_2") != c.params.Revision {
+					t.Errorf("the fork is numbered %d", revisionFloor(h, "sbx_2"))
 				}
 			})
 		}
@@ -1100,7 +1100,7 @@ func TestASlowFloorWriteHoldsUpItsOwnSandboxAlone(t *testing.T) {
 	// Its write is under way once the host has taken its revision.
 	taken := make(chan error, 1)
 	go func() {
-		for h.revisionFloor("sbx_slow") != 10 {
+		for revisionFloor(h, "sbx_slow") != 10 {
 			time.Sleep(time.Millisecond)
 		}
 		taken <- nil
@@ -1132,7 +1132,7 @@ func TestASlowFloorWriteHoldsUpItsOwnSandboxAlone(t *testing.T) {
 	restarted := newLifecycleHost(t, tier)
 	restarted.cfg = h.cfg
 	for id, want := range map[string]int64{"sbx_slow": 20, "sbx_1": 3, "sbx_2": 0} {
-		if got := restarted.revisionFloor(id); got != want {
+		if got := revisionFloor(restarted, id); got != want {
 			t.Errorf("a restarted host has %s at %d, want %d", id, got, want)
 		}
 	}

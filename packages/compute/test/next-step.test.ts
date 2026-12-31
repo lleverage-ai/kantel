@@ -19,6 +19,16 @@ describe("a sandbox's next step", () => {
 			{ state: "error", hostId: "h1", source: { sandboxId: "sbx_1" } },
 			"resume",
 		],
+		[
+			"one whose snapshot has gone is deleted",
+			{ state: "error", source: { snapshotId: "snp_1" }, sourceGone: true },
+			"delete",
+		],
+		[
+			"one placed since is resumed, its source gone or not",
+			{ state: "error", hostId: "h1", source: { snapshotId: "snp_1" }, sourceGone: true },
+			"resume",
+		],
 		["one on a revoked host is deleted", { state: "error", hostId: "h1", reason: HOST_REVOKED_REASON }, "delete"],
 		["one whose agent doesn't answer is recovered", { state: "running", health: "unresponsive" }, "recover"],
 		["a lost one is deleted", { state: "lost" }, "delete"],
@@ -51,6 +61,35 @@ describe("a sandbox's next step", () => {
 		failing = true;
 		const [copy] = (await tom.forkSandbox(failed.id, { wait: true })).items;
 		expect(copy).toMatchObject({ state: "error", nextStep: "delete" });
+	});
+
+	it("is a delete for one never made whose snapshot was replaced since, in every answer of it", async () => {
+		let failing = false;
+		const stub = createStubBackend();
+		const { tom } = setup({
+			...stub,
+			create: (spec) =>
+				failing ? Promise.reject(new KantelError("unavailable", "the host is full")) : stub.create(spec),
+		});
+		const { id: sandboxId } = await tom.createSandbox({ autoStopMinutes: null, wait: true });
+		await tom.saveSnapshot({ name: "base", sandboxId });
+		await tom.saveSnapshot({ name: "other", sandboxId });
+		failing = true;
+		const lost = await tom.createSandbox({ from: "base", wait: true });
+		const kept = await tom.createSandbox({ from: "other", wait: true });
+		expect([lost.nextStep, kept.nextStep]).toEqual(["resume", "resume"]);
+		failing = false;
+		await tom.saveSnapshot({ name: "base", sandboxId, replace: true });
+
+		expect((await tom.getSandbox(lost.id)).nextStep).toBe("delete");
+		const listed = new Map((await tom.listSandboxes({ all: true })).items.map((item) => [item.id, item.nextStep]));
+		expect([listed.get(lost.id), listed.get(kept.id), listed.get(sandboxId)]).toEqual(["delete", "resume", undefined]);
+		const refused = await failure(tom.runCommand(lost.id, { command: "true" }));
+		expect(refused.message).toContain("it can only be deleted");
+		expect(refused.details).toMatchObject({ nextStep: "delete" });
+		// As it says: the one can't be resumed, and the other can.
+		expect((await failure(tom.resumeSandbox(lost.id, { wait: true }))).message).toContain("no snapshot left");
+		expect((await tom.resumeSandbox(kept.id, { wait: true })).state).toBe("running");
 	});
 
 	it("says a sandbox nothing can start again can only be deleted", () => {

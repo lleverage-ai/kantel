@@ -2108,6 +2108,7 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 					id: `snap_${index}`,
 					accountId: `acc_${index % 30}`,
 					kind: index % 5 === 0 ? "saved" : "automatic",
+					name: index === 0 ? "name_60" : `name_${index}`,
 					state: index === 0 ? "creating" : "ready",
 					createdAt: index,
 				});
@@ -2127,8 +2128,9 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 					return (await database.driver.batchQuery?.(statements)) ?? [];
 				},
 			});
-			const replaced = await store.admitSavedSnapshot({ id: "snap_0", accountId: "acc_0" }, (saved) =>
-				saved.slice(0, 1),
+			const replaced = await store.admitSavedSnapshot(
+				{ id: "snap_0", accountId: "acc_0", name: "name_60" },
+				({ named }) => named,
 			);
 			expect(replaced).toHaveLength(1);
 			const byAccount = ran.filter(({ sql }) => sql.includes("'accountId'") || sql.includes("$.accountId"));
