@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -80,8 +79,9 @@ func TestAFailedRestoreLeavesNothing(t *testing.T) {
 					t.Errorf("its machine (%d) runs on", pid)
 				}
 			}
-			if !slices.Contains(netm.Commands, "ip link del kt1") || len(m.List()) != 0 {
-				t.Errorf("left %+v, %q", m.List(), netm.Commands)
+			leavesNoLink(t, netm)
+			if len(m.List()) != 0 {
+				t.Errorf("left %+v", m.List())
 			}
 			if _, err := os.Stat(filepath.Join(m.cfg.Root, "sandboxes", "sbx_new")); !os.IsNotExist(err) {
 				t.Errorf("its directory stayed: %v", err)
