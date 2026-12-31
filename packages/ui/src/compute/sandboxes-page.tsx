@@ -28,15 +28,7 @@ import {
 	useState,
 } from "react";
 import { Button, buttonClass, buttonLabelClass, IconButton } from "../primitives/button.tsx";
-import {
-	CopyButton,
-	Disclosure,
-	inputClass,
-	SegmentedControl,
-	SelectField,
-	TextField,
-} from "../primitives/controls.tsx";
-import { Dialog } from "../primitives/dialog.tsx";
+import { CopyButton, inputClass } from "../primitives/controls.tsx";
 import { focusLost, keepingFocus } from "../primitives/focus.ts";
 import { compactAge, HOUR, MINUTE } from "../primitives/format.ts";
 import {
@@ -52,42 +44,28 @@ import { useLoad } from "../primitives/load.ts";
 import { CloseIcon, DesktopIcon, EllipsisIcon, PlayIcon, ReconnectIcon, TrashIcon } from "../primitives/lucide.tsx";
 import { Menu, type MenuEntry } from "../primitives/menu.tsx";
 import { useOnScreen } from "../primitives/on-screen.ts";
-import { OrderedSelectField } from "../primitives/ordered-select.tsx";
 import { useShortcuts } from "../primitives/shortcuts.ts";
 import { SideScroll } from "../primitives/side-scroll.tsx";
-import { SliderField } from "../primitives/slider.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { SplitButton } from "../primitives/split-button.tsx";
 import { EmptyState, Notice } from "../primitives/surface.tsx";
 import { Tooltip } from "../primitives/tooltip.tsx";
+import { ActionNotice } from "./action-notice.tsx";
 import { BaseOutdatedBadge } from "./base-outdated.tsx";
 import {
 	type ComputeAccount,
 	type CreateSandboxInput,
 	cliSshCommand,
 	costText,
-	customShapes,
 	DEFAULT_SANDBOX_SHAPES,
-	diskRangeFor,
 	type Environment,
 	environmentNamesText,
-	fitDisk,
-	fitMemory,
-	type HostChoice,
 	type HostingMode,
-	MAX_SANDBOX_ENVIRONMENTS,
-	memoryRangeFor,
 	memoryText,
-	microvmsAvailable,
 	movingPollMs,
-	onGrid,
-	type Pool,
-	presetOf,
 	SANDBOX_KIND_LABELS,
 	type Sandbox,
 	type SandboxesSource,
-	type SandboxKind,
-	type SandboxShape,
 	type SandboxShapes,
 	type SavedSnapshot,
 	type SaveSnapshotOptions,
@@ -96,32 +74,21 @@ import {
 	sandboxMachineText,
 	sandboxScreen,
 	sandboxSpec,
-	shapeCentsPerHour,
-	shapeCreatable,
-	shapeOffered,
 	showsCpu,
 	showsHostUnreachable,
 	sizeText,
 	stoppedByText,
 	stopsInText,
 	type Template,
-	unlikeTemplate,
-	vcpuRangeFor,
 } from "./compute-model.ts";
 import { groupRows, keepSame, type RowGroup } from "./list-groups.ts";
 import { keepSandboxes, ListKeeper, lastSandboxes, useFollowSandboxes } from "./live-sandboxes.ts";
 import { seriesOf, useLiveUsage } from "./live-usage.ts";
 import { preloadMetrics, SandboxMetricsDialog } from "./metrics-dialog.tsx";
+import { NewSandboxDialog } from "./new-sandbox.tsx";
+import { typedName } from "./new-sandbox-form.ts";
 import { ACTING_STATES, computePage, messageOf, SandboxStateLabel, tableFrame, th } from "./parts.tsx";
-import { PoolPicker } from "./pool-picker.tsx";
-import {
-	AUTO_STOP_CHOICES,
-	DeleteDialog,
-	IDLE_STOP_CHOICES,
-	IDLE_STOP_HINT,
-	type SandboxNotice,
-	useSandboxMenu,
-} from "./sandbox-actions.tsx";
+import { DeleteDialog, type SandboxNotice, useSandboxMenu } from "./sandbox-actions.tsx";
 import {
 	creatorCount,
 	creatorText,
@@ -132,7 +99,6 @@ import {
 } from "./sandbox-filters.ts";
 import { ChangeCounter, changeTaken, keepShown, retryTargets } from "./sandbox-selection.ts";
 import { SandboxToolbar } from "./sandbox-toolbar.tsx";
-import { buildPollMs, resourcesText, TEMPLATE_POLL_MS, templatePickHint } from "./template-summary.ts";
 import { ROW_USAGE_SPAN_MS, UsageSparkline } from "./usage-sparkline.tsx";
 
 export { sandboxesShown } from "./sandbox-filters.ts";
@@ -399,8 +365,9 @@ export function SandboxesPage({
 	// Which New sandbox shows now, for a create's answer to tell whether it is still the one it came from, closed.
 	const dialog = useRef({ open: newOpen, like });
 	dialog.current = { open: newOpen, like };
-	const create = async (input: CreateSandboxInput, refused?: (why: string) => void) => {
+	const create = async (input: CreateSandboxInput, refused?: (why: string) => boolean) => {
 		setNewOpen(false);
+		setNotice(undefined);
 		// The new row is at the top, so show it whatever was filtered.
 		setFilters(NO_FILTERS);
 		// The row shows at once under a temporary id; the real one replaces it when the call answers.
@@ -440,10 +407,8 @@ export function SandboxesPage({
 			change(null, pendingId);
 			const text = messageOf(caught, "Kantel couldn't create the sandbox. Try again.");
 			// Back to the choices it was refused with, unless the person has moved on to another.
-			if (refused !== undefined && !dialog.current.open && dialog.current.like === like) {
-				refused(text);
-				setNewOpen(true);
-			} else setNotice({ level: "error", text });
+			if (!dialog.current.open && dialog.current.like === like && refused?.(text) === true) setNewOpen(true);
+			else setNotice({ level: "error", text });
 		}
 	};
 
@@ -491,18 +456,7 @@ export function SandboxesPage({
 				</h1>
 				{newButton}
 			</header>
-			{notice === undefined ? null : (
-				<Notice
-					level={notice.level}
-					action={
-						<Button size="xs" variant="ghost" onClick={() => setNotice(undefined)}>
-							Dismiss
-						</Button>
-					}
-				>
-					{notice.text}
-				</Notice>
-			)}
+			{notice === undefined ? null : <ActionNotice notice={notice} onDismiss={() => setNotice(undefined)} />}
 			{state.status === "error" && sandboxes === undefined ? (
 				<Notice
 					level="error"
@@ -721,6 +675,7 @@ function SandboxList({
 	const [stopping, setStopping] = useState(false);
 	const stopSelected = async () => {
 		setStopping(true);
+		onNotice(undefined);
 		// Each answer shows as it comes, unless that sandbox changed since (a row's own stop or delete).
 		const results = await Promise.allSettled(
 			stoppable.map(async (box) => {
@@ -1218,9 +1173,6 @@ function SandboxFacts({ sandbox, creator, now }: { sandbox: Sandbox; creator: st
 	);
 }
 
-/** A name as it's typed: "My box" is "my-box", which Kantel takes, rather than an error to correct. */
-const typedName = (text: string): string => text.toLowerCase().replaceAll(" ", "-");
-
 /** The longest name, in characters, with room for its ID beside it: a longer one has the ID's room too. */
 const NAME_BESIDE_ID = 22;
 
@@ -1279,6 +1231,7 @@ function NameCell({
 			return;
 		}
 		setBusy(true);
+		calls.onNotice(undefined);
 		try {
 			const since = calls.asked?.(sandbox.id);
 			calls.onChange(await rename(sandbox.id, name), sandbox.id, since);
@@ -1407,6 +1360,7 @@ function useRowActions(sandbox: Sandbox, calls: RowCalls) {
 	const act = async (what: keyof typeof ACTING_STATES, call: () => Promise<Sandbox>) => {
 		if (busy !== undefined) return;
 		setBusy(what);
+		onNotice(undefined);
 		regain.current = true;
 		try {
 			// As the menu's: an answer overtaken by a later change to it (a Delete) is dropped.
@@ -1448,7 +1402,7 @@ function RowMenu({
 	onStop: () => void;
 	onRename?: () => void;
 }) {
-	const { source, save, onChange, asked, onNotice, onLike } = calls;
+	const { source, save, onChange, asked, onNotice, onLike, sandboxHref } = calls;
 	const can = sandboxActions(sandbox.state, sandbox.unresponsive !== undefined, sandbox.hostUnreachable === true);
 	const menu = useSandboxMenu(sandbox, {
 		source,
@@ -1456,6 +1410,7 @@ function RowMenu({
 		onChange,
 		...(asked === undefined ? {} : { asked }),
 		onNotice,
+		...(sandboxHref === undefined ? {} : { sandboxHref }),
 	});
 	const lost = sandbox.state === "lost";
 	const entries: MenuEntry[] = [
@@ -1958,978 +1913,3 @@ const readShapes = (
 	poolId?: string,
 ): Promise<SandboxShapes> =>
 	source.shapes === undefined ? Promise.resolve(DEFAULT_SANDBOX_SHAPES) : source.shapes(accountId, hostId, poolId);
-
-/**
- * New sandbox's size. A microVM: vCPUs, then memory, which follows the vCPUs within what each may hold; a tick marks each
- * shape the hosts offer by name. An isolate: memory alone, since it shares its account's VM's CPU. Under them its price,
- * where there is one (hosted). Where no host makes a shape off the presets (older hosts), a microVM is one of the
- * presets, chosen from a list. Its disk is `DiskField`'s.
- */
-export function ShapeFields({
-	kind,
-	shapes,
-	hosting,
-	shape,
-	onVcpus,
-	onMemory,
-	onPreset,
-}: {
-	kind: SandboxKind;
-	shapes: SandboxShapes;
-	hosting: HostingMode;
-	shape: SandboxShape;
-	onVcpus: (vcpus: number) => void;
-	onMemory: (memoryMb: number) => void;
-	/** A preset chosen whole, where only presets may be. */
-	onPreset: (shape: SandboxShape) => void;
-}) {
-	const cents = hosting === "hosted" ? shapeCentsPerHour(shapes, kind, shape) : undefined;
-	const price =
-		cents === undefined ? null : (
-			<p className="m-0 text-sm text-muted tabular-nums">
-				<span className="text-fg">{costText(cents)}</span> an hour
-			</p>
-		);
-	if (kind === "isolate") {
-		const range = shapes.isolate.memoryMb;
-		return (
-			<div className="flex flex-col gap-4">
-				<SliderField
-					label="Memory"
-					value={shape.memoryMb}
-					min={range.min}
-					max={range.max}
-					step={range.step}
-					format={memoryText}
-					marks={[range.default]}
-					onChange={onMemory}
-				/>
-				{price}
-			</div>
-		);
-	}
-	const { presets } = shapes.microvm;
-	const cpuRange = vcpuRangeFor(shapes);
-	const memory = memoryRangeFor(shapes, shape.vcpus);
-	if (!customShapes(shapes)) {
-		// An option is a whole shape: hosts may give one name different shapes, and each submits its own.
-		const shapeKey = (entry: SandboxShape) => `${entry.vcpus}/${entry.memoryMb}`;
-		const options = [...new Map(presets.map((entry) => [shapeKey(entry), entry])).values()];
-		const chosen = presetOf(shapes, shape) ?? options[0];
-		if (chosen === undefined) {
-			return (
-				<Notice level="warning">
-					These hosts make only their named sizes, and name none this console knows, so no microVM can be made here.
-					Update kantel-host, or use an isolate.
-				</Notice>
-			);
-		}
-		return (
-			<div className="flex flex-col gap-4">
-				<SelectField
-					label="Size"
-					hint="These hosts make only their named sizes; update kantel-host for any vCPUs and memory."
-					value={shapeKey(chosen)}
-					onChange={(event) => {
-						const next = options.find((entry) => shapeKey(entry) === event.currentTarget.value);
-						if (next !== undefined) onPreset({ vcpus: next.vcpus, memoryMb: next.memoryMb });
-					}}
-					options={options.map((entry) => ({
-						value: shapeKey(entry),
-						label: `${entry.vcpus} vCPU, ${memoryText(entry.memoryMb)}`,
-					}))}
-				/>
-				{price}
-			</div>
-		);
-	}
-	return (
-		<div className="flex flex-col gap-4">
-			<SliderField
-				label="vCPUs"
-				value={shape.vcpus}
-				min={cpuRange.min}
-				max={cpuRange.max}
-				step={cpuRange.step}
-				format={(value) => `${value} vCPU`}
-				marks={presets.map((entry) => entry.vcpus)}
-				formatMark={String}
-				onChange={onVcpus}
-			/>
-			<SliderField
-				label="Memory"
-				value={shape.memoryMb}
-				min={memory.min}
-				max={memory.max}
-				step={memory.step}
-				format={memoryText}
-				marks={presets.filter((entry) => entry.vcpus === shape.vcpus).map((entry) => entry.memoryMb)}
-				onChange={onMemory}
-			/>
-			{price}
-		</div>
-	);
-}
-
-/**
- * A microVM's disk, chosen only where the hosts take one off their presets and it doesn't start from a snapshot, which
- * keeps its own. Otherwise it is the host's to give, and the sandbox shows the disk it got once it runs. It isn't priced.
- */
-export function DiskField({
-	shapes,
-	diskGb,
-	kept = false,
-	inherited = false,
-	onDisk,
-}: {
-	shapes: SandboxShapes;
-	diskGb: number | undefined;
-	/** It starts from a snapshot, which keeps its own disk: no disk may be chosen. */
-	kept?: boolean;
-	/**
-	 * It is a template's own machine, whose disk its host gives, until a disk is chosen (`onDisk`): no disk is shown as
-	 * chosen, since none is asked for.
-	 */
-	inherited?: boolean;
-	onDisk: (diskGb: number) => void;
-}) {
-	const range = diskRangeFor(shapes);
-	if (range === undefined) return null;
-	if (kept) return <p className="m-0 text-sm text-muted">A sandbox made from a snapshot keeps its disk.</p>;
-	if (inherited)
-		return (
-			<div className="flex flex-wrap items-center justify-between gap-2">
-				<p className="m-0 text-sm text-muted">Disk: the template's own, as its host gives it.</p>
-				<Button size="xs" variant="ghost" onClick={() => onDisk(onGrid(range, range.default))}>
-					Choose a disk
-				</Button>
-			</div>
-		);
-	return (
-		<SliderField
-			label="Disk"
-			value={diskGb ?? onGrid(range, range.default)}
-			min={range.min}
-			max={range.max}
-			step={range.step}
-			format={(value) => `${value} GB`}
-			marks={shapes.microvm.presets.map((entry) => entry.diskGb)}
-			formatMark={String}
-			onChange={onDisk}
-		/>
-	);
-}
-
-/** The type and size of a sandbox, to make another as; undefined while its size isn't known. */
-function shapeLike(box: Sandbox): { readonly kind: SandboxKind; readonly shape: SandboxShape } | undefined {
-	const spec = sandboxSpec(box);
-	if (spec === undefined) return undefined;
-	const diskGb = box.kind === "microvm" && box.resources !== undefined ? { diskGb: box.resources.diskGb } : {};
-	return { kind: box.kind, shape: { vcpus: spec.vcpus, memoryMb: Math.round(spec.memoryGb * 1024), ...diskGb } };
-}
-
-/** What New sandbox's folded options are set to, in a line: "60 GB disk, stops after 1 hour". */
-export function optionsText(set: {
-	/** The template or saved snapshot it starts from, by name. */
-	readonly from: string | undefined;
-	readonly environments: readonly string[];
-	readonly autoStop: string;
-	readonly idleStop: string;
-	readonly diskGb: number | undefined;
-	/** The pool or host picked, by name; absent, Kantel picks. */
-	readonly pool: string | undefined;
-	readonly host: string | undefined;
-}): string {
-	const words = (choices: readonly { value: string; label: string }[], value: string) =>
-		choices.find((choice) => choice.value === value)?.label ?? `${value} minutes`;
-	const stops = [
-		...(set.autoStop === "never" ? [] : [`after ${words(AUTO_STOP_CHOICES, set.autoStop)}`]),
-		...(set.idleStop === "never" ? [] : [`after ${words(IDLE_STOP_CHOICES, set.idleStop)} unused`]),
-	];
-	return [
-		...(set.from === undefined ? [] : [`from ${set.from}`]),
-		...(set.environments.length === 0 ? [] : [`with ${set.environments.join(" and ")}`]),
-		stops.length === 0 ? "never stops" : `stops ${stops.join(" or ")}`,
-		...(set.diskGb === undefined ? [] : [`${set.diskGb} GB disk`]),
-		...(set.pool === undefined ? [] : [`in ${set.pool}`]),
-		...(set.host === undefined ? [] : [`on ${set.host}`]),
-	].join(", ");
-}
-
-/** Where a read New sandbox waits for is: read (or the source has none, so the defaults stand), being read, or not read. */
-type FormRead = "ready" | "reading" | "failed";
-
-/** New sandbox's read of the account's templates: loading, read, or failed with nothing read yet. */
-export type TemplatesRead =
-	| { readonly status: "loading" }
-	| { readonly status: "failed" }
-	| { readonly status: "ready"; readonly value: readonly Template[] };
-
-/**
- * The template asked for in New sandbox (picked, or named by the page that opened it): the list's record of it, still
- * `pending` while the list is read, or a `problem` once it can't be had. Create waits on the first and shows the
- * second, so a sandbox asked for from a template is never quietly made without it.
- */
-export function requestedTemplate(
-	templateId: string,
-	read: TemplatesRead,
-	type: NewSandboxType,
-): { readonly template?: Template; readonly pending: boolean; readonly problem?: string } {
-	if (templateId === "") return { pending: false };
-	// An isolate takes no template, but only one the user chose drops it: one picked for them keeps it, refused.
-	if (type.kind === "isolate")
-		return type.chosen
-			? { pending: false }
-			: {
-					pending: false,
-					problem:
-						"A template makes a microVM, and none of this organisation's hosts run them. Pick None or choose Isolate to make a clean isolate.",
-				};
-	if (read.status === "loading") return { pending: true };
-	if (read.status === "failed")
-		return { pending: false, problem: "Kantel couldn't read the templates. Close this and try again, or pick None." };
-	const template = read.value.find((entry) => entry.id === templateId);
-	return template === undefined
-		? { pending: false, problem: "That template isn't in this account. Pick another, or None." }
-		: { template, pending: false };
-}
-
-/** The type New sandbox makes, and whether the user chose it rather than having it picked for them. */
-export interface NewSandboxType {
-	readonly kind: SandboxKind;
-	readonly chosen: boolean;
-}
-
-/**
- * The type New sandbox makes: the one chosen, else a microVM. Where no host runs microVMs an isolate is all that can
- * be made, so it's an isolate, chosen only if the user chose it.
- */
-export function newSandboxType(chosen: SandboxKind | undefined, microvms: boolean): NewSandboxType {
-	if (!microvms) return { kind: "isolate", chosen: chosen === "isolate" };
-	return { kind: chosen ?? "microvm", chosen: chosen !== undefined };
-}
-
-/** What New sandbox's form asks for. */
-export interface NewSandboxForm {
-	readonly accountId: string;
-	readonly name: string;
-	readonly kind: SandboxKind;
-	readonly shape: SandboxShape;
-	/** Whether the sliders were moved from the template's own vCPUs, memory and disk. */
-	readonly shapeChosen: boolean;
-	readonly from: string;
-	/** Whether the snapshot it starts from holds memory, so the sandbox is that snapshot's machine. */
-	readonly fromMemory?: boolean;
-	/** The environments it starts with, by ID, in the order picked: the later one wins where two set the same thing. */
-	readonly environments: readonly string[];
-	/** The template a microVM is made from, resolved by `requestedTemplate`. */
-	readonly template?: Template;
-	readonly autoStop: string;
-	/** Minutes unused before its idle stop, or `never`; absent: none. */
-	readonly idleStop?: string;
-	/** The host it goes on; absent or empty: Kantel picks. */
-	readonly host?: string;
-	/** The pool it goes in, by ID; absent or empty: the default (`CreateSandboxInput.poolId`). */
-	readonly pool?: string;
-}
-
-/**
- * The create New sandbox sends. A microVM from a template whose sliders weren't moved names no shape, so the
- * template's own vCPUs and memory apply; moved, the shape overrides them, and the sandbox boots fresh (a template's
- * snapshot restores only into its own machine). A template's sandbox starts from its snapshot, not a saved one. One
- * from a saved snapshot that holds memory names no shape either: it restores only into the machine it was saved from.
- * A disk goes only with a microVM that doesn't start from a saved snapshot: one that does keeps the snapshot's disk.
- */
-export function newSandboxInput(form: NewSandboxForm): CreateSandboxInput {
-	const template = form.kind === "microvm" ? form.template : undefined;
-	const from = form.from === "" || template !== undefined ? undefined : form.from;
-	const keepsMachine = form.kind === "microvm" && from !== undefined && form.fromMemory === true;
-	const { diskGb, ...withoutDisk } = form.shape;
-	const shape = diskGb === undefined || form.kind === "isolate" || from !== undefined ? withoutDisk : form.shape;
-	return {
-		accountId: form.accountId,
-		...(form.name === "" ? {} : { name: form.name }),
-		kind: form.kind,
-		...((template !== undefined && !form.shapeChosen) || keepsMachine ? {} : { shape }),
-		...(from === undefined ? {} : { fromSnapshot: from }),
-		...(form.environments.length === 0 ? {} : { environmentIds: form.environments }),
-		...(template === undefined ? {} : { templateId: template.id }),
-		...(form.autoStop === "never" ? {} : { autoStopMinutes: Number(form.autoStop) }),
-		...(form.idleStop === undefined || form.idleStop === "never" ? {} : { idleStopMinutes: Number(form.idleStop) }),
-		...(form.host === undefined || form.host === "" ? {} : { hostId: form.host }),
-		...(form.pool === undefined || form.pool === "" ? {} : { poolId: form.pool }),
-	};
-}
-
-/**
- * The host picker's options: Kantel's pick, then each host that can take the type now. One that can't is listed only
- * while it is the one picked, with why, so a choice never silently changes.
- */
-export function hostOptions(
-	hosts: readonly HostChoice[],
-	kind: SandboxKind,
-	picked: string,
-): { value: string; label: string }[] {
-	const why = (host: HostChoice) =>
-		host.state !== "online" ? host.state : host.kinds.includes(kind) ? undefined : `no ${kind}s`;
-	const label = (host: HostChoice) => {
-		const reason = why(host);
-		const name = host.shared ? `${host.name} (shared)` : host.name;
-		return reason === undefined ? name : `${name}: ${reason}`;
-	};
-	return [
-		{ value: "", label: "Any host" },
-		...hosts
-			.filter((host) => why(host) === undefined || host.id === picked)
-			.map((host) => ({ value: host.id, label: label(host) })),
-	];
-}
-
-/**
- * The hosts New sandbox's host picker offers in the pool picked: every host for the default (a host picked there goes
- * on that host, in whatever pool it is), else that pool's hosts alone.
- */
-export const hostsInPool = (hosts: readonly HostChoice[], pool: string): readonly HostChoice[] =>
-	pool === "" ? hosts : hosts.filter((host) => host.poolId === pool);
-
-/** What New sandbox knows of the account's pools: being read, read, or not read (it goes in the default). */
-export type PoolsRead =
-	| { readonly status: "loading" }
-	| { readonly status: "ready"; readonly pools: readonly Pool[] }
-	| { readonly status: "failed" };
-
-/**
- * The pools New sandbox's picker offers, or undefined for no picker: only once they're read and there's more than one,
- * so an account with one pool (or pools not read yet, or not read at all) sees nothing new.
- */
-export function poolChoices(read: PoolsRead): readonly Pool[] | undefined {
-	return read.status === "ready" && read.pools.length > 1 ? read.pools : undefined;
-}
-
-/**
- * The pool New sandbox sends for the one picked (`pool`, an ID; empty is the default): none for the default, or for
- * one the account no longer has, so the create goes in the default pools as it would naming none. Naming the account's
- * default pool would keep the sandbox off the deployment's shared hosts, which a create naming none may use.
- */
-export function poolSent(pools: readonly Pool[] | undefined, pool: string): string {
-	if (pools === undefined || pool === "") return "";
-	const picked = pools.find((each) => each.id === pool);
-	return picked === undefined || picked.default ? "" : picked.id;
-}
-
-/** Why the picked host can't take a sandbox of `kind` now, or undefined when it can (or none is picked). */
-export function hostProblem(hosts: readonly HostChoice[], kind: SandboxKind, picked: string): string | undefined {
-	if (picked === "") return undefined;
-	const host = hosts.find((each) => each.id === picked);
-	if (host === undefined) return "That host is gone. Pick another.";
-	if (host.state !== "online") return `${host.name} is ${host.state}, so it takes no new sandboxes.`;
-	if (!host.kinds.includes(kind)) return `${host.name} doesn't run ${kind}s.`;
-	return undefined;
-}
-
-/**
- * Reads the account's templates each time New sandbox opens, and again while one builds so the picker's hint keeps up.
- * A failed read keeps the last list, and is shown only when there's none.
- */
-function useTemplatesRead(
-	open: boolean,
-	templates: (() => Promise<readonly Template[]>) | undefined,
-	pollMs: number,
-): TemplatesRead {
-	const [read, setRead] = useState<TemplatesRead>(
-		templates === undefined ? { status: "ready", value: [] } : { status: "loading" },
-	);
-	const [generation, setGeneration] = useState(0);
-	// The page passes a new function each render: the read follows the latest without reading again for it.
-	const latest = useRef(templates);
-	latest.current = templates;
-	const offered = templates !== undefined;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `generation` is a read again.
-	useEffect(() => {
-		const list = latest.current;
-		if (!open || list === undefined) return;
-		let live = true;
-		list().then(
-			(value) => {
-				if (live) setRead({ status: "ready", value });
-			},
-			() => {
-				// A fresh object keeps the polling going after a failed read of a list already shown.
-				if (live) setRead((current) => (current.status === "ready" ? { ...current } : { status: "failed" }));
-			},
-		);
-		return () => {
-			live = false;
-		};
-	}, [open, offered, generation]);
-	const wait = open && read.status === "ready" ? buildPollMs(read.value, pollMs) : undefined;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: each read schedules the next while a template builds.
-	useEffect(() => {
-		if (wait === undefined) return;
-		const timer = setTimeout(() => setGeneration((value) => value + 1), wait);
-		return () => clearTimeout(timer);
-	}, [wait, read]);
-	return read;
-}
-
-export function NewSandboxDialog({
-	open,
-	account,
-	hosting,
-	shapes: loadShapes,
-	savedSnapshots,
-	environments,
-	templates,
-	template: initialTemplate,
-	hosts: loadHosts,
-	pools: loadPools,
-	pool: initialPool,
-	from: initialFrom,
-	like,
-	now,
-	onClose,
-	onCreate,
-}: {
-	open: boolean;
-	account: ComputeAccount;
-	hosting: HostingMode;
-	/** What the hosts offer: all the account may use, or with `hostId` that one host's, or with `poolId` that pool's. */
-	shapes?: (hostId?: string, poolId?: string) => Promise<SandboxShapes>;
-	/** The hosts it may be put on (`SandboxesSource.hosts`); absent or none, no picker. */
-	hosts?: () => Promise<readonly HostChoice[]>;
-	/** The account's pools (`SandboxesSource.pools`); absent, or one, no picker. */
-	pools?: () => Promise<readonly Pool[]>;
-	/** The pool picked at first, by ID; absent, the default. */
-	pool?: string;
-	savedSnapshots?: () => Promise<readonly SavedSnapshot[]>;
-	environments?: () => Promise<readonly Environment[]>;
-	templates?: () => Promise<readonly Template[]>;
-	template?: string;
-	/** The saved snapshot picked at first, by ID, which sets the type to its own. */
-	from?: string;
-	/** A sandbox the new one starts set as: its type, size, template, environments, pool and stops, not its files. */
-	like?: Sandbox;
-	now: number;
-	onClose: () => void;
-	/** `refused`: call it with why, before opening this again, when the create is refused. */
-	onCreate: (input: CreateSandboxInput, refused: (why: string) => void) => void;
-}) {
-	const [name, setName] = useState("");
-	const [chosenKind, setChosenKind] = useState<SandboxKind | undefined>(like?.kind);
-	const [shapes, setShapes] = useState<SandboxShapes>(DEFAULT_SANDBOX_SHAPES);
-	const [vcpus, setVcpus] = useState(DEFAULT_SANDBOX_SHAPES.microvm.vcpus.default);
-	const [memoryMb, setMemoryMb] = useState(DEFAULT_SANDBOX_SHAPES.microvm.memoryMb.default);
-	// A microVM's disk, where the hosts take one off their presets.
-	const [diskGb, setDiskGb] = useState(fitDisk(DEFAULT_SANDBOX_SHAPES));
-	const [isolateMb, setIsolateMb] = useState(DEFAULT_SANDBOX_SHAPES.isolate.memoryMb.default);
-	const [autoStop, setAutoStop] = useState(like?.state === "running" && like.stopsAt === undefined ? "never" : "60");
-	const [idleStop, setIdleStop] = useState<string>(
-		IDLE_STOP_CHOICES.find((choice) => choice.value === String(like?.idleStopMinutes))?.value ?? "never",
-	);
-	const [from, setFrom] = useState(initialFrom ?? "");
-	const [environmentIds, setEnvironmentIds] = useState<readonly string[]>(
-		like?.environments?.map((env) => env.id) ?? [],
-	);
-	const [saved, setSaved] = useState<readonly SavedSnapshot[]>([]);
-	const [savedRead, setSavedRead] = useState<FormRead>(savedSnapshots === undefined ? "ready" : "reading");
-	const [envs, setEnvs] = useState<readonly Environment[]>([]);
-	const [hostList, setHostList] = useState<readonly HostChoice[]>([]);
-	const [host, setHost] = useState("");
-	const [poolsRead, setPoolsRead] = useState<PoolsRead>(
-		loadPools === undefined ? { status: "ready", pools: [] } : { status: "loading" },
-	);
-	// The pool picked, by ID; empty is the default.
-	const [pool, setPool] = useState(like?.poolId ?? initialPool ?? "");
-	// A source that says what its hosts offer: nothing may be chosen or created until it has, so a create never goes
-	// with the sample's figures. One that can't say keeps the defaults.
-	const [shapesRead, setShapesRead] = useState<FormRead>(loadShapes === undefined ? "ready" : "reading");
-	const [templateId, setTemplateId] = useState(like?.template?.id ?? initialTemplate ?? "");
-	const tplRead = useTemplatesRead(open, templates, TEMPLATE_POLL_MS);
-	// Whether the sliders were moved from a picked template's own vCPUs, memory and disk.
-	const [shapeChosen, setShapeChosen] = useState(false);
-	// The microVM size of the one it is to be like, as the hosts offer it.
-	const [likeShape, setLikeShape] = useState<SandboxShape>();
-	const [more, setMore] = useState(false);
-	// Why the last create was refused.
-	const [refusal, setRefusal] = useState<string>();
-	const asked = useRef(false);
-	// The newest read of the shapes: one for a host picked before it lands is dropped.
-	const shapesReads = useRef(0);
-	const startShapes = useCallback(
-		(shapesOf: SandboxShapes) => {
-			// Set on each read, before any slider can move: the controls show only once this lands.
-			const presets = shapesOf.microvm.presets;
-			const cpus = vcpuRangeFor(shapesOf).default;
-			const start = customShapes(shapesOf)
-				? { vcpus: cpus, memoryMb: fitMemory(shapesOf, cpus, shapesOf.microvm.memoryMb.default) }
-				: (presets.find(
-						(preset) =>
-							preset.vcpus === shapesOf.microvm.vcpus.default && preset.memoryMb === shapesOf.microvm.memoryMb.default,
-					) ?? presets[0]);
-			// The size of the one it is to be like, where these hosts can make it.
-			const wanted = like === undefined ? undefined : shapeLike(like);
-			const same = wanted === undefined ? undefined : shapeOffered(shapesOf, wanted.kind, wanted.shape);
-			const sameMicrovm = wanted?.kind === "microvm" ? same : undefined;
-			const microvm = sameMicrovm ?? start;
-			setLikeShape(sameMicrovm);
-			setShapes(shapesOf);
-			if (microvm !== undefined) {
-				setVcpus(microvm.vcpus);
-				setMemoryMb(microvm.memoryMb);
-			}
-			setDiskGb(sameMicrovm?.diskGb ?? fitDisk(shapesOf));
-			setIsolateMb(
-				wanted?.kind === "isolate" && same !== undefined
-					? same.memoryMb
-					: onGrid(shapesOf.isolate.memoryMb, shapesOf.isolate.memoryMb.default),
-			);
-		},
-		[like],
-	);
-	const readShapesNow = useCallback(
-		(hostId: string, poolId: string) => {
-			if (loadShapes === undefined) {
-				// The defaults stand, with the size of the one it is to be like.
-				if (like !== undefined) startShapes(DEFAULT_SANDBOX_SHAPES);
-				return;
-			}
-			const read = ++shapesReads.current;
-			setShapesRead("reading");
-			loadShapes(hostId === "" ? undefined : hostId, poolId === "" ? undefined : poolId).then(
-				(shapesOf) => {
-					if (read !== shapesReads.current) return;
-					startShapes(shapesOf);
-					setShapesRead("ready");
-				},
-				() => {
-					if (read === shapesReads.current) setShapesRead("failed");
-				},
-			);
-		},
-		[loadShapes, like, startShapes],
-	);
-	// Pools it can't read leave the sandbox to go in the default pool, and the dialog says so.
-	const readPools = useCallback(() => {
-		if (loadPools === undefined) return;
-		setPoolsRead({ status: "loading" });
-		loadPools().then(
-			(pools) => setPoolsRead({ status: "ready", pools }),
-			() => setPoolsRead({ status: "failed" }),
-		);
-	}, [loadPools]);
-	const readSaved = useCallback(() => {
-		if (savedSnapshots === undefined) return;
-		setSavedRead("reading");
-		savedSnapshots().then(
-			(read) => {
-				setSaved(read);
-				const start = read.find((entry) => entry.id === initialFrom);
-				if (start !== undefined) setChosenKind(start.kind);
-				// One since deleted: a clean start, and the options say so.
-				else setFrom((current) => (current === initialFrom ? "" : current));
-				setSavedRead("ready");
-			},
-			() => setSavedRead("failed"),
-		);
-	}, [savedSnapshots, initialFrom]);
-	// The pool the create names, and the shapes are read for: none for the default (`poolSent`).
-	const choices = poolChoices(poolsRead);
-	const sentPool = poolSent(choices, pool);
-	// The shapes were last read for this pool: a change of pool (or the pools landing with one picked) reads them again.
-	const shapesPool = useRef("");
-	useEffect(() => {
-		if (!open || asked.current) return;
-		asked.current = true;
-		readSaved();
-		environments?.().then(
-			(read) => {
-				setEnvs(read);
-				// One since deleted isn't asked for again.
-				setEnvironmentIds((ids) => ids.filter((id) => read.some((env) => env.id === id)));
-			},
-			() => setEnvs([]),
-		);
-		// Hosts it can't read leave Kantel to pick, as with none.
-		loadHosts?.().then(setHostList, () => setHostList([]));
-		readPools();
-		readShapesNow("", "");
-	}, [open, readSaved, environments, loadHosts, readPools, readShapesNow]);
-	useEffect(() => {
-		if (!open || sentPool === shapesPool.current) return;
-		shapesPool.current = sentPool;
-		// A host picked in another pool isn't this one's (picked by hand, or before the pools landed with one picked at
-		// first): Kantel picks among this pool's again.
-		const kept = host === "" || hostsInPool(hostList, sentPool).some((each) => each.id === host) ? host : "";
-		if (kept !== host) setHost(kept);
-		// What that pool's hosts offer, or the default pools' again: the sliders start over from its defaults.
-		setShapeChosen(false);
-		readShapesNow(kept, sentPool);
-	}, [open, sentPool, host, hostList, readShapesNow]);
-	const valid = name === "" || /^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$/.test(name);
-	const noMicrovms = shapesRead === "ready" && !microvmsAvailable(shapes);
-	const type = newSandboxType(chosenKind, !noMicrovms);
-	const kind = type.kind;
-	const fromOptions = saved.filter((entry) => entry.kind === kind);
-	const tpls = tplRead.status === "ready" ? tplRead.value : [];
-	const requested = requestedTemplate(templateId, tplRead, type);
-	const picked = requested.template;
-	// The one it is to be like was made from this template with a size of its own: the new one has that size.
-	const likeOwnSize =
-		picked !== undefined &&
-		picked.id === like?.template?.id &&
-		likeShape !== undefined &&
-		unlikeTemplate(shapes, likeShape, picked.spec);
-	// Otherwise a template's sandbox gets the template's own vCPUs and memory until a slider moves.
-	const ownShape = picked !== undefined && !shapeChosen && !likeOwnSize;
-	// A sandbox from a saved snapshot keeps the snapshot's disk, so none is asked for; a template's takes no saved one.
-	const diskKept = from !== "" && picked === undefined;
-	const disk = diskKept || diskGb === undefined ? {} : { diskGb };
-	// A saved snapshot that holds memory restores only into the machine it was saved from: no slider can change it.
-	const startFrom =
-		kind === "microvm" && picked === undefined ? fromOptions.find((entry) => entry.id === from) : undefined;
-	const keepsMachine = startFrom?.memory === true;
-	// The snapshot asked for says what may be made from it (its type, and whether it holds a machine), once it's read.
-	const startUnread = from !== "" && from === initialFrom && picked === undefined && savedRead !== "ready";
-	const shape: SandboxShape =
-		kind === "isolate"
-			? { vcpus: 0, memoryMb: isolateMb }
-			: ownShape
-				? // Its host gives the template's machine its disk: none is chosen until one is (`diskInherited`).
-					{ vcpus: picked.spec.vcpus, memoryMb: picked.spec.memoryMb }
-				: { vcpus, memoryMb, ...disk };
-	// A microVM's shape is one the hosts can make: a preset, or one within both memory bounds, and any disk in range.
-	const hostError = hostProblem(hostList, kind, host);
-	const pooledHosts = hostsInPool(hostList, sentPool);
-	const pickedPool = choices?.find((each) => each.id === sentPool);
-	// A pool with no hosts can't take a sandbox: said here rather than refused once Create is pressed.
-	const poolError =
-		pickedPool !== undefined && pickedPool.hosts === 0
-			? `No host is in ${pickedPool.name} yet. Add one to it under Hosts, or pick another pool.`
-			: undefined;
-	const ready =
-		valid &&
-		hostError === undefined &&
-		poolError === undefined &&
-		!startUnread &&
-		shapesRead === "ready" &&
-		(ownShape || keepsMachine || shapeCreatable(shapes, kind, shape)) &&
-		!requested.pending &&
-		requested.problem === undefined;
-	const submit = () => {
-		if (!ready) return;
-		onCreate(
-			newSandboxInput({
-				accountId: account.id,
-				name,
-				kind,
-				shape,
-				shapeChosen: !ownShape,
-				from,
-				fromMemory: keepsMachine,
-				environments: environmentIds,
-				...(picked === undefined ? {} : { template: picked }),
-				autoStop,
-				idleStop,
-				host,
-				pool: sentPool,
-			}),
-			(why) => {
-				setName(name);
-				setFrom(from);
-				setEnvironmentIds(environmentIds);
-				setTemplateId(templateId);
-				setShapeChosen(shapeChosen);
-				setRefusal(why);
-			},
-		);
-		setRefusal(undefined);
-		setName("");
-		setFrom("");
-		setEnvironmentIds([]);
-		setTemplateId("");
-		setShapeChosen(false);
-	};
-	const close = () => {
-		setRefusal(undefined);
-		onClose();
-	};
-	// A template the page asked for is what this is about, so it is in front; one picked here is an option.
-	const templateFirst = initialTemplate !== undefined && like === undefined;
-	// A requested template stays in view when an isolate was picked for the user, refused until they choose.
-	const templateField = (
-		kind === "microvm"
-			? tpls.length > 0 || templateId !== ""
-			: templateId !== "" && !type.chosen
-	) ? (
-		<SelectField
-			label="Template"
-			value={templateId}
-			onChange={(event) => {
-				setTemplateId(event.currentTarget.value);
-				setShapeChosen(false);
-			}}
-			hint={
-				picked !== undefined
-					? templatePickHint(picked, now, shape)
-					: requested.pending
-						? "Reading the templates."
-						: undefined
-			}
-			{...(requested.problem === undefined ? {} : { error: requested.problem })}
-			options={[
-				{ value: "", label: "None: Kantel's base image" },
-				// The one asked for, until the list has it: it stays picked rather than becoming None.
-				...(templateId === "" || tpls.some((entry) => entry.id === templateId)
-					? []
-					: [{ value: templateId, label: templateId }]),
-				...tpls.map((entry) => ({
-					value: entry.id,
-					label: `${entry.name} (v${entry.version}, ${resourcesText(entry.spec)})`,
-				})),
-			]}
-		/>
-	) : null;
-	// What stops Create is never behind the fold.
-	const moreOpen =
-		more ||
-		poolError !== undefined ||
-		hostError !== undefined ||
-		(!templateFirst && (requested.problem !== undefined || requested.pending));
-	const optionsSet = optionsText({
-		from: picked !== undefined ? picked.name : fromOptions.find((entry) => entry.id === from)?.name,
-		environments: environmentIds.map(
-			(id) => [...envs, ...(like?.environments ?? [])].find((env) => env.id === id)?.name ?? id,
-		),
-		autoStop,
-		idleStop,
-		diskGb:
-			kind === "microvm" && shapesRead === "ready" && diskRangeFor(shapes) !== undefined ? shape.diskGb : undefined,
-		pool: pickedPool?.name,
-		host: hostList.find((each) => each.id === host)?.name,
-	});
-	return (
-		<Dialog
-			open={open}
-			title={like === undefined ? "New sandbox" : `New sandbox like ${like.name}`}
-			onClose={close}
-			onSubmit={submit}
-			actions={
-				<>
-					<Button onClick={close}>Cancel</Button>
-					<Button type="submit" variant="primary" busy={requested.pending} disabled={!ready}>
-						Create
-					</Button>
-				</>
-			}
-		>
-			<div className="flex flex-col gap-4 pt-1">
-				{refusal === undefined ? null : <Notice level="error">{refusal}</Notice>}
-				<TextField
-					label="Name"
-					value={name}
-					onChange={(event) => setName(typedName(event.currentTarget.value))}
-					placeholder="Optional"
-					{...(valid ? {} : { error: "Use lowercase letters, digits and dashes, up to 40." })}
-				/>
-				<div className="flex flex-col gap-1.5">
-					<span className="text-sm text-muted">Type</span>
-					<SegmentedControl
-						label="Type"
-						options={[
-							{ value: "microvm", label: "MicroVM", ...(noMicrovms ? { disabled: true } : {}) },
-							{ value: "isolate", label: "Isolate" },
-						]}
-						value={kind}
-						onChange={setChosenKind}
-					/>
-					<span className="text-sm text-muted">
-						{noMicrovms
-							? pickedPool !== undefined
-								? poolError !== undefined
-									? `No host is in ${pickedPool.name} yet, so nothing can be made in it.`
-									: `None of the hosts in ${pickedPool.name} run microVMs, so only isolates can be made in it.`
-								: "None of this organisation's hosts run microVMs, so only isolates can be made here."
-							: kind === "microvm"
-								? "A whole machine, with root and Docker. Up in about a second."
-								: "Node and Python only, no Docker or packages. Up in milliseconds."}
-					</span>
-				</div>
-				{templateFirst ? templateField : null}
-				{shapesRead === "reading" ? (
-					<p className="m-0 text-sm text-muted" role="status">
-						Reading what the hosts offer…
-					</p>
-				) : shapesRead === "failed" ? (
-					<Notice
-						level="error"
-						action={
-							<Button size="sm" onClick={() => readShapesNow(host, sentPool)}>
-								Try again
-							</Button>
-						}
-					>
-						Kantel couldn't read what the hosts offer, so a size can't be chosen yet.
-					</Notice>
-				) : startUnread ? (
-					savedRead === "reading" ? (
-						<p className="m-0 text-sm text-muted" role="status">
-							Reading the snapshot…
-						</p>
-					) : (
-						<Notice
-							level="error"
-							action={
-								<Button size="sm" onClick={readSaved}>
-									Try again
-								</Button>
-							}
-						>
-							Kantel couldn't read the snapshot, so a sandbox can't be made from it yet.
-						</Notice>
-					)
-				) : keepsMachine ? (
-					<p className="m-0 text-sm text-muted">
-						This snapshot holds its sandbox's memory, so the new sandbox is the machine it was saved from
-						{startFrom?.machine === undefined
-							? "."
-							: `: ${startFrom.machine.vcpus} vCPU, ${memoryText(startFrom.machine.memoryMb)} memory.`}
-					</p>
-				) : (
-					<ShapeFields
-						kind={kind}
-						shapes={shapes}
-						hosting={hosting}
-						shape={shape}
-						onVcpus={(next) => {
-							// From what the sliders show: a picked template's own shape until one moves.
-							setShapeChosen(true);
-							setVcpus(next);
-							setMemoryMb(fitMemory(shapes, next, shape.memoryMb));
-						}}
-						onMemory={(next) => {
-							if (kind === "isolate") {
-								setIsolateMb(next);
-								return;
-							}
-							setShapeChosen(true);
-							setVcpus(shape.vcpus);
-							setMemoryMb(next);
-						}}
-						onPreset={(next) => {
-							setShapeChosen(true);
-							setVcpus(next.vcpus);
-							setMemoryMb(next.memoryMb);
-						}}
-					/>
-				)}
-				<div className="flex min-w-0 flex-col border-t border-border pt-3">
-					<Disclosure
-						open={moreOpen}
-						onOpenChange={setMore}
-						summary={<span className="font-medium text-fg">Options</span>}
-					>
-						<div className="flex flex-col gap-4 pt-2 pb-1">
-							{savedSnapshots === undefined || picked !== undefined ? null : (
-								<SelectField
-									label="Start from"
-									value={from}
-									onChange={(event) => setFrom(event.currentTarget.value)}
-									options={[
-										{ value: "", label: kind === "microvm" ? "A clean Ubuntu" : "A clean isolate" },
-										// The one asked for, until it's read: it stays picked rather than becoming a clean start.
-										...(startUnread ? [{ value: from, label: `Saved snapshot ${from}` }] : []),
-										...fromOptions.map((entry) => ({ value: entry.id, label: `Saved snapshot ${entry.name}` })),
-									]}
-								/>
-							)}
-							{templateFirst ? null : templateField}
-							{envs.length === 0 ? null : (
-								<OrderedSelectField
-									label="Environments"
-									value={environmentIds}
-									onChange={setEnvironmentIds}
-									options={envs.map((env) => ({ value: env.id, label: env.name }))}
-									placeholder="Pick an environment"
-									max={MAX_SANDBOX_ENVIRONMENTS}
-									hint={environmentIds.length > 1 ? "Where two set the same thing, the later one wins." : undefined}
-								/>
-							)}
-							<SelectField
-								label="Stop after"
-								value={autoStop}
-								onChange={(event) => setAutoStop(event.currentTarget.value)}
-								options={AUTO_STOP_CHOICES}
-							/>
-							<SelectField
-								label="Stop when unused for"
-								value={idleStop}
-								onChange={(event) => setIdleStop(event.currentTarget.value)}
-								options={IDLE_STOP_CHOICES}
-								hint={IDLE_STOP_HINT}
-							/>
-							{kind === "isolate" || shapesRead !== "ready" ? null : (
-								<DiskField
-									shapes={shapes}
-									diskGb={shape.diskGb}
-									kept={diskKept}
-									inherited={ownShape}
-									onDisk={(next) => {
-										setShapeChosen(true);
-										setVcpus(shape.vcpus);
-										setMemoryMb(shape.memoryMb);
-										setDiskGb(next);
-									}}
-								/>
-							)}
-							{choices === undefined ? null : (
-								<PoolPicker
-									pools={choices}
-									value={sentPool === "" ? (choices.find((each) => each.default)?.id ?? "") : sentPool}
-									onChange={(picked) => {
-										const next = choices.find((each) => each.id === picked)?.default === true ? "" : picked;
-										setPool(next);
-									}}
-									{...(poolError === undefined ? {} : { error: poolError })}
-								/>
-							)}
-							{pooledHosts.length === 0 ? null : (
-								<SelectField
-									label="Host"
-									value={host}
-									onChange={(event) => {
-										const picked = event.currentTarget.value;
-										setHost(picked);
-										// What that host offers, or every host's again: the sliders start over from its defaults.
-										setShapeChosen(false);
-										readShapesNow(picked, sentPool);
-									}}
-									options={hostOptions(pooledHosts, kind, host)}
-									hint="It stays on the host it starts on."
-									{...(hostError === undefined ? {} : { error: hostError })}
-								/>
-							)}
-						</div>
-					</Disclosure>
-					{/* What is set in it, whole, while it's folded. */}
-					{moreOpen ? null : (
-						<p className="kt-options-set m-0 pl-4 text-sm text-muted">
-							{optionsSet.charAt(0).toUpperCase() + optionsSet.slice(1)}
-						</p>
-					)}
-				</div>
-				{poolsRead.status === "failed" ? (
-					<Notice
-						level="warning"
-						action={
-							<Button size="sm" onClick={readPools}>
-								Try again
-							</Button>
-						}
-					>
-						Kantel couldn't read the pools, so the sandbox goes in the default pool.
-					</Notice>
-				) : null}
-			</div>
-		</Dialog>
-	);
-}

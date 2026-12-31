@@ -189,20 +189,21 @@ func (p *Program) groupHelp(group string, s Styler) string {
 	}, "\n")
 }
 
+// commandHelp is a command's help: how it is typed, by example and flag, then the rest of what there is to know of it.
 func (p *Program) commandHelp(c *Command, s Styler) string {
 	lines := []string{s.Paint(Bold, "Usage:") + " " + p.usageLine(c), "", c.Summary + "."}
-	if c.Details != "" {
-		lines = append(lines, "", c.Details)
-	}
-	if own := flagRows(c.Flags); len(own) > 0 {
-		lines = append(lines, "", s.Paint(Bold, "Flags:")+"\n"+indent(PlainFields(own)))
-	}
 	if len(c.Examples) > 0 {
 		var shown []string
 		for _, e := range c.Examples {
 			shown = append(shown, "  "+s.Paint(Dim, "# "+e.What)+"\n  "+e.Line)
 		}
 		lines = append(lines, "", s.Paint(Bold, "Examples:")+"\n"+strings.Join(shown, "\n\n"))
+	}
+	if own := flagRows(c.Flags); len(own) > 0 {
+		lines = append(lines, "", s.Paint(Bold, "Flags:")+"\n"+indent(PlainFields(own)))
+	}
+	if c.Details != "" {
+		lines = append(lines, "", s.Paint(Bold, "Details:")+"\n"+c.Details)
 	}
 	lines = append(lines, "", s.Paint(Bold, "Flags on every command:")+"\n"+indent(PlainFields(flagRows(p.GlobalFlags))))
 	return strings.Join(lines, "\n")

@@ -18,11 +18,19 @@ import {
 	type SaveSnapshotOptions,
 	sandboxActions,
 } from "./compute-model.ts";
-import { autoStopChanges, idleStopChanges } from "./one-change.ts";
+import { autoStopChanges, forks, idleStopChanges } from "./one-change.ts";
 import { messageOf } from "./parts.tsx";
 import { MoveDialog } from "./sandbox-move.tsx";
 
-export type SandboxNotice = { readonly level: "info" | "error"; readonly text: string };
+/** What an action came to, for the page to say (`ActionNotice`). */
+export interface SandboxNotice {
+	readonly level: "info" | "error";
+	readonly text: string;
+	/** The sandbox it made, to open. */
+	readonly link?: { readonly name: string; readonly href: string };
+	/** It's still on its way: this stays until it answers. */
+	readonly busy?: true;
+}
 
 /** How long a sandbox runs before auto-stop stops it, as New sandbox and Auto-stop offer it. */
 export const AUTO_STOP_CHOICES = [
@@ -57,7 +65,10 @@ export interface SandboxMenuCalls {
 	readonly onChange: (box: Sandbox | null, id: string, asked?: number) => void;
 	/** Where a sandbox's changes have got to, as the list counts them; without it every answer applies. */
 	readonly asked?: (id: string) => number;
+	/** What an action came to; undefined as one starts, which takes the last one's away. */
 	readonly onNotice: (notice: SandboxNotice | undefined) => void;
+	/** A sandbox's page, to link a fork's from its notice. */
+	readonly sandboxHref?: (sandboxId: string) => string;
 }
 
 /**
@@ -116,9 +127,14 @@ export function useSandboxMenu(
 	sandbox: Sandbox | undefined,
 	calls: SandboxMenuCalls,
 ): { entries: readonly MenuEntry[]; dialogs: ReactNode; restartOnLatest?: () => void } {
-	const { source, save, onChange, asked, onNotice } = calls;
+	const { source, save, onChange, asked, onNotice, sandboxHref } = calls;
+	const forking = useSyncExternalStore(forks.subscribe, forks.changing, forks.changing).has(sandbox?.id ?? "");
 	const [open, setOpen] = useState<"delete" | "save" | "auto-stop" | "idle-stop" | "restart" | "upgrade" | "move">();
 	const close = () => setOpen(undefined);
+	const afresh = (start: () => void) => {
+		onNotice(undefined);
+		start();
+	};
 	const can = sandboxActions(
 		sandbox?.state ?? "stopped",
 		sandbox?.unresponsive !== undefined,
@@ -136,21 +152,28 @@ export function useSandboxMenu(
 					{
 						kind: "item",
 						id: "fork",
-						label: "Fork",
+						label: forking ? "Forking" : "Fork",
 						icon: <ForkIcon size="sm" />,
-						disabled: !can.fork || sandbox.snapshot === undefined,
+						disabled: !can.fork || sandbox.snapshot === undefined || forking,
 						onSelect: () => {
-							source.fork(sandbox.id).then(
-								(fork) => {
-									onChange(fork, fork.id);
-									onNotice({ level: "info", text: `Forked ${sandbox.name} as ${fork.name}.` });
-								},
-								(caught: unknown) =>
-									onNotice({
-										level: "error",
-										text: messageOf(caught, `Kantel couldn't fork ${sandbox.name}. Try again.`),
-									}),
-							);
+							onNotice({ level: "info", text: `Forking ${sandbox.name}…`, busy: true });
+							forks
+								.run(sandbox.id, () => source.fork(sandbox.id))
+								.then(
+									(fork) => {
+										onChange(fork, fork.id);
+										onNotice({
+											level: "info",
+											text: `Forked ${sandbox.name} as ${fork.name}.`,
+											...(sandboxHref === undefined ? {} : { link: { name: fork.name, href: sandboxHref(fork.id) } }),
+										});
+									},
+									(caught: unknown) =>
+										onNotice({
+											level: "error",
+											text: messageOf(caught, `Kantel couldn't fork ${sandbox.name}. Try again.`),
+										}),
+								);
 						},
 					},
 					...(save === undefined
@@ -324,7 +347,9 @@ export function useSandboxMenu(
 			)}
 		</>
 	);
-	const offered = sandbox?.state === "lost" ? entries.filter((entry) => entry.id === "delete") : entries;
+	const offered = (sandbox?.state === "lost" ? entries.filter((entry) => entry.id === "delete") : entries).map(
+		(entry) => (entry.kind === "item" ? { ...entry, onSelect: () => afresh(entry.onSelect) } : entry),
+	);
 	return { entries: offered, dialogs, ...(restartable ? { restartOnLatest: () => setOpen("restart") } : {}) };
 }
 
@@ -598,28 +623,23 @@ function RestartOnLatestDialog({
 }
 
 /** "1 minute", "45 minutes", "2 hours", "1 day": an auto-stop's or idle stop's minutes as its choice reads. */
-function minutesText(minutes: number): string {
+export function minutesText(minutes: number): string {
 	const [count, unit] =
 		minutes % 1440 === 0 ? [minutes / 1440, "day"] : minutes % 60 === 0 ? [minutes / 60, "hour"] : [minutes, "minute"];
 	return `${count} ${unit}${count === 1 ? "" : "s"}`;
 }
 
+type StopChoice = { readonly value: string; readonly label: string };
+
 /**
- * The Idle stop dialog's choices and its first one for a sandbox: the presets, and its own minutes among them where it
- * has a time they don't offer (set by the CLI or API), so saving without a new choice keeps that time, not a preset's.
+ * `presets` with `value` in its place among them where it's a time they don't offer (set by the CLI or API), so a form
+ * that starts from it keeps that time, not a preset's.
  */
-export function idleStopChoices(minutes: number | undefined): {
-	readonly options: readonly { readonly value: string; readonly label: string }[];
-	readonly choice: string;
-} {
-	if (minutes === undefined) return { options: IDLE_STOP_CHOICES, choice: "never" };
-	const choice = String(minutes);
-	if (IDLE_STOP_CHOICES.some((offered) => offered.value === choice)) return { options: IDLE_STOP_CHOICES, choice };
-	const [never, ...presets] = IDLE_STOP_CHOICES;
-	const options = [...presets, { value: choice, label: minutesText(minutes) }].sort(
-		(a, b) => Number(a.value) - Number(b.value),
-	);
-	return { options: [never, ...options], choice };
+export function stopChoices(presets: readonly StopChoice[], value: string): readonly StopChoice[] {
+	if (presets.some((offered) => offered.value === value)) return presets;
+	const longer = presets.findIndex((offered) => Number(offered.value) > Number(value));
+	const at = longer === -1 ? presets.findLastIndex((offered) => offered.value !== "never") + 1 : longer;
+	return [...presets.slice(0, at), { value, label: minutesText(Number(value)) }, ...presets.slice(at)];
 }
 
 function IdleStopDialog({
@@ -636,8 +656,8 @@ function IdleStopDialog({
 	const changing = useSyncExternalStore(idleStopChanges.subscribe, idleStopChanges.changing);
 	const elsewhere = !busy && sandbox !== undefined && changing.has(sandbox.id);
 	// What it has now, until another is picked.
-	const offered = idleStopChoices(sandbox?.idleStopMinutes);
-	const shown = choice ?? offered.choice;
+	const has = String(sandbox?.idleStopMinutes ?? "never");
+	const shown = choice ?? has;
 	const close = () => {
 		setFailure(undefined);
 		setChoice(undefined);
@@ -669,7 +689,7 @@ function IdleStopDialog({
 					label="Stop when unused for"
 					value={shown}
 					onChange={(event) => setChoice(event.currentTarget.value)}
-					options={offered.options}
+					options={stopChoices(IDLE_STOP_CHOICES, has)}
 				/>
 				<span className="text-sm text-muted">{IDLE_STOP_HINT} Counts from now; its auto-stop still applies.</span>
 			</div>

@@ -22,6 +22,10 @@ import type { SandboxNotice } from "./sandbox-actions.tsx";
 
 type PortsSource = Required<Pick<SandboxesSource, "ports" | "exposePort" | "hidePort">>;
 
+/** Whether a source can list ports and change them: without it the page has no Ports. */
+export const listsPorts = (source: SandboxesSource): source is SandboxesSource & PortsSource =>
+	source.ports !== undefined && source.exposePort !== undefined && source.hidePort !== undefined;
+
 /** The tag on a port: a lock for private, a globe in the highlight colour for public. */
 function Visibility({ isPublic }: { isPublic: boolean }) {
 	return (
@@ -74,7 +78,10 @@ export function SandboxPorts({
 	// The ports with a change on its way: another to the same port waits for it to answer.
 	const changes = sandboxPortChanges(sandboxId);
 	const busy = useSyncExternalStore(changes.subscribe, changes.changing);
-	const one = <T,>(port: number, call: () => Promise<T>): Promise<T> => changes.run(port, call);
+	const one = <T,>(port: number, call: () => Promise<T>): Promise<T> => {
+		onNotice(undefined);
+		return changes.run(port, call);
+	};
 	// Read the ports again whenever a change to one ends, including one started before this view mounted.
 	const before = useRef(busy);
 	useEffect(() => {

@@ -155,6 +155,8 @@ type followOptions struct {
 	announce bool
 	// limitSeconds is its limit, said when it timed out.
 	limitSeconds *int64
+	// defaultLimit: nobody gave its limit, so its end says how to run it without one.
+	defaultLimit bool
 	// marker: its stdout is shown up to this, and what follows held back (the pseudo-shell's trailer, shell.go).
 	marker string
 	// onRerun, when set, is told its sandbox upgraded itself and ran it again, and says so instead of follow.
@@ -379,7 +381,7 @@ func follow(c *cli.Context, client *api.Client, sandboxID, commandID string, o f
 			}
 			c.Note("kantel: it needed a microVM" + what + "; " + sandboxID + " is one now, and it runs again there as " + *command.RerunAs)
 		}
-		return follow(c, client, sandboxID, *command.RerunAs, followOptions{limitSeconds: o.limitSeconds,
+		return follow(c, client, sandboxID, *command.RerunAs, followOptions{limitSeconds: o.limitSeconds, defaultLimit: o.defaultLimit,
 			marker: o.marker, onRerun: o.onRerun, quietNeedsMicrovm: o.quietNeedsMicrovm, onEnd: o.onEnd})
 	}
 	if o.onEnd != nil {
@@ -397,7 +399,11 @@ func follow(c *cli.Context, client *api.Client, sandboxID, commandID string, o f
 			if o.limitSeconds != nil {
 				after = fmt.Sprintf(" after %d s", *o.limitSeconds)
 			}
-			c.Note("kantel: the command timed out" + after + " and was killed")
+			note := "kantel: the command timed out" + after + " and was killed"
+			if o.defaultLimit {
+				note += "; --timeout 0 runs it with no limit"
+			}
+			c.Note(note)
 		case api.CommandStateKilled:
 			c.Note("kantel: the command was killed")
 		}
@@ -846,7 +852,8 @@ func runExec(c *cli.Context) error {
 		return cli.Fail(why + "; it may have started: kantel ps " + sandboxID + " lists it")
 	}
 	if !detach {
-		return follow(c, client, sandboxID, result.ID, followOptions{first: result, raw: raw, announce: unlimited, limitSeconds: limit})
+		return follow(c, client, sandboxID, result.ID, followOptions{first: result, raw: raw, announce: unlimited, limitSeconds: limit,
+			defaultLimit: seconds == nil})
 	}
 	if c.JSON {
 		c.Out(cli.IndentJSON(raw, result))
