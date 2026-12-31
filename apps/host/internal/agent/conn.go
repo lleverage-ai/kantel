@@ -263,9 +263,10 @@ func connectURL(origin string) string {
 
 // welcomeWait is how long a hello waits for its welcome before the host dials again: until then it sends nothing, so a
 // control plane that has gone would otherwise be waited for as long as the kernel takes to notice, if it does. The
-// welcome comes once the control plane has taken in every sandbox the hello names, six statements one after another for
-// each that ended while the host was away: for a thousand, 15 s at 2 ms a statement, a minute at 10 ms. What a hello
-// given up on got done is kept, so the next has less to do.
+// welcome comes once the control plane has taken in every sandbox the hello names, a few at once, five statements one
+// after another for each that ended while the host was away: for a thousand, some 5 s at 2 ms a statement (one from
+// before it took a few at once needs three times that, or a minute at 10 ms). What a hello given up on got done is kept,
+// so the next has less to do.
 const welcomeWait = 3 * time.Minute
 
 // connectOnce is one connection, from its dial to its end. dialBy, when set, is when it gives up a dial still under way.
