@@ -78,6 +78,21 @@ export function objectSqlDriver(
 			});
 			onQuery?.(statements.length, rowsRead);
 		},
+		async batchQuery(statements: readonly SqlStatement[]): Promise<SqlRow[][]> {
+			if (statements.length === 0) return [];
+			let rowsRead = 0;
+			const out: SqlRow[][] = [];
+			transactionSync(() => {
+				for (const statement of statements) {
+					const cursor = sql.exec(statement.sql, ...(statement.params ?? []));
+					const rows = cursor.toArray() as SqlRow[];
+					out.push(rows);
+					rowsRead += typeof cursor.rowsRead === "number" ? cursor.rowsRead : rows.length;
+				}
+			});
+			onQuery?.(statements.length, rowsRead);
+			return out;
+		},
 	};
 }
 

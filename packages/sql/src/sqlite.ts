@@ -46,6 +46,23 @@ export function d1Driver(database: D1Like, onQuery?: (statements: number, rowsRe
 				onQuery(statements.length, rowsRead);
 			}
 		},
+		async batchQuery(statements: readonly SqlStatement[]): Promise<SqlRow[][]> {
+			if (statements.length === 0) return [];
+			const results = await database.batch(statements.map((statement) => prepared(statement.sql, statement.params)));
+			const out: SqlRow[][] = [];
+			let rowsRead = 0;
+			for (const entry of results) {
+				const raw =
+					typeof entry === "object" && entry !== null && "results" in entry
+						? (entry as { readonly results?: unknown }).results
+						: undefined;
+				const rows = Array.isArray(raw) ? (raw as SqlRow[]) : [];
+				out.push(rows);
+				rowsRead += d1RowsRead(entry, rows.length);
+			}
+			onQuery?.(statements.length, rowsRead);
+			return out;
+		},
 	};
 }
 
@@ -71,6 +88,21 @@ export function syncSqliteDriver(database: SyncSqliteLike): SqlDriver {
 			try {
 				for (const statement of statements) database.prepare(statement.sql).all(...(statement.params ?? []));
 				database.exec("COMMIT");
+			} catch (error) {
+				database.exec("ROLLBACK");
+				throw error;
+			}
+		},
+		async batchQuery(statements: readonly SqlStatement[]): Promise<SqlRow[][]> {
+			if (statements.length === 0) return [];
+			database.exec("BEGIN");
+			try {
+				const out: SqlRow[][] = [];
+				for (const statement of statements) {
+					out.push(database.prepare(statement.sql).all(...(statement.params ?? [])) as SqlRow[]);
+				}
+				database.exec("COMMIT");
+				return out;
 			} catch (error) {
 				database.exec("ROLLBACK");
 				throw error;

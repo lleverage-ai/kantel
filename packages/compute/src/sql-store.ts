@@ -40,6 +40,8 @@ import {
 	type ReadSandbox,
 	type SandboxRuns,
 	type StickyDiskWrites,
+	type StoredAccount,
+	type StoredApiKey,
 	type StoredCommand,
 	type StoredDeletion,
 	type StoredDelivery,
@@ -447,6 +449,7 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 			ON CONFLICT (kind, id) DO NOTHING RETURNING id`;
 	const field = (name: string) => {
 		if (!FIELD_NAME.test(name)) throw new Error(`A compute record has no field ${JSON.stringify(name)} to list by`);
+		if (name === "id") return "id";
 		return postgres ? `(compute_api_jsonb(data) ->> '${name}')` : `json_extract(data, '$.${name}')`;
 	};
 	// The kind as a literal, not a parameter: a partial index (`WHERE kind = 'sandboxes'`) is one SQLite can use only
@@ -526,13 +529,18 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 			throw new Error(`The ${kind} record kept changing while it was deleted; gave up after ${UPDATE_ATTEMPTS} tries`);
 		},
 		async list(where, anyOf) {
-			// String fields narrow the rows in SQL; the rest (booleans, numbers) only in the check below, which every row
-			// passes through so the answer is the memory store's.
+			// String and boolean fields narrow the rows in SQL; numbers only in the check below, which every row passes
+			// through so the answer is the memory store's.
 			const whereClauses: string[] = [];
 			const whereParams: SqlValue[] = [];
 			for (const [name, value] of Object.entries(where ?? {})) {
 				if (value === undefined) continue;
 				const column = field(name);
+				if (typeof value === "boolean") {
+					whereClauses.push(`${column} = ?`);
+					whereParams.push(postgres ? (value ? "true" : "false") : value ? 1 : 0);
+					continue;
+				}
 				if (typeof value !== "string" || (postgres && hasUncastableJsonChar(value))) continue;
 				whereClauses.push(`${column} = ?`);
 				whereParams.push(value);
@@ -575,6 +583,11 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 				for (const [name, value] of Object.entries(fields ?? {})) {
 					if (value === undefined) continue;
 					const column = field(name);
+					if (typeof value === "boolean") {
+						clauses.push(`${column} = ?`);
+						params.push(postgres ? (value ? "true" : "false") : value ? 1 : 0);
+						continue;
+					}
 					if (typeof value !== "string" || (postgres && hasUncastableJsonChar(value))) continue;
 					clauses.push(`${column} = ?`);
 					params.push(value);
@@ -808,47 +821,72 @@ const globLiteral = (text: string) => text.replace(/[*?[\]]/g, (char) => `[${cha
 function sqlEventWrites(driver: SqlDriver): EventWrites {
 	const postgres = driver.dialect === "postgres";
 	const upsert = upsertSql(driver.dialect);
-	const seq = postgres
-		? "nextval('compute_api_records_seq')"
-		: "(SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = ?)";
-	const wantedWebhook = postgres
-		? `SELECT 1 FROM compute_api_records
-			WHERE kind = 'webhooks'
-				AND (compute_api_jsonb(data) ->> 'accountId') = ?
-				AND (compute_api_jsonb(data) ->> 'enabled') = 'true'
-				AND (compute_api_jsonb(data) -> 'events') @> jsonb_build_array(CAST(? AS text))`
-		: `SELECT 1 FROM compute_api_records
+	const outboxWhereExistsSqlite = `INSERT INTO compute_api_records (kind, id, seq, version, data)
+		SELECT ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = ?), 1, ?
+		WHERE EXISTS (
+			SELECT 1 FROM compute_api_records
 			WHERE kind = 'webhooks'
 				AND json_extract(data, '$.accountId') = ?
 				AND json_extract(data, '$.enabled') = 1
-				AND EXISTS (SELECT 1 FROM json_each(data, '$.events') WHERE value = ?)`;
-	const upsertWanted = `INSERT INTO compute_api_records (kind, id, seq, version, data)
-		SELECT ?, ?, ${seq}, 1, ?
-		WHERE EXISTS (${wantedWebhook})
+				AND EXISTS (SELECT 1 FROM json_each(data, '$.events') WHERE value = ?)
+		)
 		ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1`;
-	// Postgres runs a `WITH`'s data-modifying statement to completion whether or not the query reads it.
-	const both = `WITH event AS (${upsert})\n${upsertWanted}`;
+	const outboxWhereExistsReturningSqlite = `${outboxWhereExistsSqlite} RETURNING id`;
+	// Postgres runs a `WITH`'s data-modifying statements to completion and returns the matching webhooks in one round trip.
+	const bothPg = `WITH event AS (${upsert}),
+		wanted AS (
+			SELECT data FROM compute_api_records
+			WHERE kind = 'webhooks'
+				AND (compute_api_jsonb(data) ->> 'accountId') = ?
+				AND (compute_api_jsonb(data) ->> 'enabled') = 'true'
+				AND (compute_api_jsonb(data) -> 'events') @> jsonb_build_array(CAST(? AS text))
+		),
+		outbox AS (
+			INSERT INTO compute_api_records (kind, id, seq, version, data)
+			SELECT ?, ?, nextval('compute_api_records_seq'), 1, ?
+			WHERE EXISTS (SELECT 1 FROM wanted)
+			ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1
+		)
+		SELECT data FROM wanted`;
 	return {
 		async put(event) {
 			const data = JSON.stringify(event);
 			const outbox = eventOutboxOf(event);
-			const eventParams: SqlValue[] = postgres ? [EVENTS, event.id, data] : [EVENTS, event.id, EVENTS, data];
+			if (postgres) {
+				const rows = await driver.query(bothPg, [
+					EVENTS,
+					event.id,
+					data,
+					event.accountId,
+					event.type,
+					EVENT_OUTBOX,
+					outbox.id,
+					JSON.stringify(outbox),
+				]);
+				return rows.map((row) => parse<StoredWebhook>(row));
+			}
+			const eventParams: SqlValue[] = [EVENTS, event.id, EVENTS, data];
 			const outboxParams: SqlValue[] = [
 				EVENT_OUTBOX,
 				outbox.id,
-				...(postgres ? [] : [EVENT_OUTBOX]),
+				EVENT_OUTBOX,
 				JSON.stringify(outbox),
 				event.accountId,
 				event.type,
 			];
-			if (postgres) {
-				await driver.query(both, [...eventParams, ...outboxParams]);
-				return;
+			if (driver.batchQuery !== undefined) {
+				const [, outboxRows] = await driver.batchQuery([
+					{ sql: upsert, params: eventParams },
+					{ sql: outboxWhereExistsReturningSqlite, params: outboxParams },
+				]);
+				// No outbox row written means no enabled webhook wanted the event: skip the second lookup in `emit`.
+				return outboxRows === undefined || outboxRows.length === 0 ? [] : undefined;
 			}
 			await driver.batch([
 				{ sql: upsert, params: eventParams },
-				{ sql: upsertWanted, params: outboxParams },
+				{ sql: outboxWhereExistsSqlite, params: outboxParams },
 			]);
+			return undefined;
 		},
 	};
 }
@@ -1554,6 +1592,43 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			WHERE kind = 'idempotency' AND id GLOB ?
 			LIMIT ?
 		) RETURNING id`;
+	const loadApiKeySql = (byId: boolean) => {
+		const ownerExpr = postgres ? "(compute_api_jsonb(data) ->> 'ownerUserId')" : "json_extract(data, '$.ownerUserId')";
+		const accountExpr = postgres ? "(compute_api_jsonb(data) ->> 'accountId')" : "json_extract(data, '$.accountId')";
+		const matchExpr = byId
+			? "id = ?"
+			: postgres
+				? "(compute_api_jsonb(data) ->> 'secretHash') = ?"
+				: "json_extract(data, '$.secretHash') = ?";
+		return `WITH key_row AS MATERIALIZED (
+				SELECT data, ${ownerExpr} AS owner_id, ${accountExpr} AS account_id
+				FROM compute_api_records
+				WHERE kind = 'apiKeys' AND ${matchExpr}
+				LIMIT 1
+			)
+			SELECT 'apiKeys' AS kind, data FROM key_row
+			UNION ALL
+			SELECT r.kind, r.data FROM compute_api_records r JOIN key_row k ON r.kind = 'deletions' AND r.id = k.owner_id
+			UNION ALL
+			SELECT r.kind, r.data FROM compute_api_records r JOIN key_row k ON r.kind = 'accounts' AND r.id = k.account_id
+			UNION ALL
+			SELECT r.kind, r.data FROM compute_api_records r JOIN key_row k ON r.kind = 'members' AND r.id = k.account_id || ':' || k.owner_id`;
+	};
+	const loadApiKeyByHashSql = loadApiKeySql(false);
+	const loadApiKeyByIdSql = loadApiKeySql(true);
+	const loadPersonWithAccountSql = `SELECT kind, data FROM compute_api_records WHERE kind = 'users' AND id = ?
+		UNION ALL
+		SELECT kind, data FROM compute_api_records WHERE kind = 'deletions' AND id = ?
+		UNION ALL
+		SELECT kind, data FROM compute_api_records WHERE kind = 'accounts' AND id = ?
+		UNION ALL
+		SELECT kind, data FROM compute_api_records WHERE kind = 'members' AND id = ?`;
+	const snapshotSrcExpr = postgres
+		? "(compute_api_jsonb(data) -> 'source' ->> 'snapshotId')"
+		: "json_extract(data, '$.source.snapshotId')";
+	const snapshotUpgExpr = postgres
+		? "(compute_api_jsonb(data) -> 'upgradedFrom' ->> 'snapshotId')"
+		: "json_extract(data, '$.upgradedFrom.snapshotId')";
 	const snapshotUsesSql = postgres
 		? `SELECT compute_api_jsonb(data) -> 'source' ->> 'snapshotId' AS src,
 				compute_api_jsonb(data) -> 'upgradedFrom' ->> 'snapshotId' AS upg
@@ -1813,21 +1888,58 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 	return {
 		persistent: true,
 		users: sqlCollection(driver, "users"),
-		async loadPerson(userId) {
-			const rows = await driver.query<{ kind: unknown; data: unknown }>(
-				"SELECT kind, data FROM compute_api_records WHERE id = ? AND kind IN ('deletions', 'users')",
-				[userId],
-			);
+		async loadPerson(userId, accountId) {
+			const rows =
+				accountId === undefined
+					? await driver.query<{ kind: unknown; data: unknown }>(
+							"SELECT kind, data FROM compute_api_records WHERE id = ? AND kind IN ('deletions', 'users')",
+							[userId],
+						)
+					: await driver.query<{ kind: unknown; data: unknown }>(loadPersonWithAccountSql, [
+							userId,
+							userId,
+							accountId,
+							`${accountId}:${userId}`,
+						]);
 			let user: StoredUser | undefined;
 			let deletion: StoredDeletion | undefined;
+			let account: StoredAccount | undefined;
+			let member: StoredMember | undefined;
 			for (const row of rows) {
 				if (typeof row.data !== "string") continue;
 				if (row.kind === "users") user = JSON.parse(row.data) as StoredUser;
 				else if (row.kind === "deletions") deletion = JSON.parse(row.data) as StoredDeletion;
+				else if (row.kind === "accounts") account = JSON.parse(row.data) as StoredAccount;
+				else if (row.kind === "members") member = JSON.parse(row.data) as StoredMember;
 			}
 			return {
 				...(user === undefined ? {} : { user }),
 				...(deletion === undefined ? {} : { deletion }),
+				...(account === undefined ? {} : { account }),
+				...(member === undefined ? {} : { member }),
+			};
+		},
+		async loadApiKey(by) {
+			const rows = await driver.query<{ kind: unknown; data: unknown }>(
+				"id" in by ? loadApiKeyByIdSql : loadApiKeyByHashSql,
+				["id" in by ? by.id : by.secretHash],
+			);
+			let key: StoredApiKey | undefined;
+			let deletion: StoredDeletion | undefined;
+			let account: StoredAccount | undefined;
+			let member: StoredMember | undefined;
+			for (const row of rows) {
+				if (typeof row.data !== "string") continue;
+				if (row.kind === "apiKeys") key = JSON.parse(row.data) as StoredApiKey;
+				else if (row.kind === "deletions") deletion = JSON.parse(row.data) as StoredDeletion;
+				else if (row.kind === "accounts") account = JSON.parse(row.data) as StoredAccount;
+				else if (row.kind === "members") member = JSON.parse(row.data) as StoredMember;
+			}
+			return {
+				...(key === undefined ? {} : { key }),
+				...(deletion === undefined ? {} : { deletion }),
+				...(account === undefined ? {} : { account }),
+				...(member === undefined ? {} : { member }),
 			};
 		},
 		accounts: sqlCollection(driver, "accounts"),
@@ -1932,12 +2044,43 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				};
 			});
 		},
-		async snapshotUses(accountId) {
+		async snapshotUses(accountId, snapshotIds) {
 			const uses = new Map<string, number>();
-			const rows = await driver.query(snapshotUsesSql, [accountId]);
-			for (const row of rows) {
-				if (typeof row.src === "string") uses.set(row.src, (uses.get(row.src) ?? 0) + 1);
-				if (typeof row.upg === "string") uses.set(row.upg, (uses.get(row.upg) ?? 0) + 1);
+			if (snapshotIds === undefined) {
+				const rows = await driver.query(snapshotUsesSql, [accountId]);
+				for (const row of rows) {
+					if (typeof row.src === "string") uses.set(row.src, (uses.get(row.src) ?? 0) + 1);
+					if (typeof row.upg === "string") uses.set(row.upg, (uses.get(row.upg) ?? 0) + 1);
+				}
+				return uses;
+			}
+			const wanted = [...new Set(snapshotIds)];
+			if (wanted.length === 0) return uses;
+			const chunkSize = Math.floor((SQL_IN_CHUNK - 2) / 2);
+			for (const chunk of chunksOf(wanted, chunkSize)) {
+				const placeholders = chunk.map(() => "?").join(", ");
+				const rows = await driver.query(
+					`SELECT snap_id, COUNT(*) AS uses FROM (
+						SELECT ${snapshotSrcExpr} AS snap_id
+						FROM compute_api_records
+						WHERE kind = 'sandboxes'
+							AND ${accountIs}
+							AND (${snapshotSrcExpr} IS NOT NULL OR ${snapshotUpgExpr} IS NOT NULL)
+							AND ${snapshotSrcExpr} IN (${placeholders})
+						UNION ALL
+						SELECT ${snapshotUpgExpr} AS snap_id
+						FROM compute_api_records
+						WHERE kind = 'sandboxes'
+							AND ${accountIs}
+							AND (${snapshotSrcExpr} IS NOT NULL OR ${snapshotUpgExpr} IS NOT NULL)
+							AND ${snapshotUpgExpr} IN (${placeholders})
+					) AS matched
+					GROUP BY snap_id`,
+					[accountId, ...chunk, accountId, ...chunk],
+				);
+				for (const row of rows) {
+					if (typeof row.snap_id === "string") uses.set(row.snap_id, (uses.get(row.snap_id) ?? 0) + sqlNumber(row.uses));
+				}
 			}
 			return uses;
 		},
@@ -2109,9 +2252,33 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			const rows = await driver.query(deleteIdempotencyGlobSql, [`${globLiteral(prefix)}*`, batch]);
 			return rows.length;
 		},
-		async listDueDeliveries(at, limit) {
+		async listDueDeliveries(at, limit, options) {
 			const take = Math.max(1, limit);
-			const rows = await driver.query(listDueDeliveriesSql, [at, take]);
+			const excluded =
+				options?.excludeWebhookIds !== undefined && options.excludeWebhookIds.length > 0
+					? [...new Set(options.excludeWebhookIds)].slice(0, SQL_IN_CHUNK - 2)
+					: [];
+			if (excluded.length === 0) {
+				const rows = await driver.query(listDueDeliveriesSql, [at, take]);
+				return rows.map((row) => parse<StoredDelivery>(row));
+			}
+			const placeholders = excluded.map(() => "?").join(", ");
+			const sql = postgres
+				? `SELECT data FROM compute_api_records
+					WHERE kind = 'deliveries'
+						AND (compute_api_jsonb(data) ->> 'state') = 'pending'
+						AND COALESCE((compute_api_jsonb(data) ->> 'nextAttemptAt')::double precision, 0) <= ?
+						AND (compute_api_jsonb(data) ->> 'webhookId') NOT IN (${placeholders})
+					ORDER BY COALESCE((compute_api_jsonb(data) ->> 'nextAttemptAt')::double precision, 0) ASC, seq ASC
+					LIMIT ?`
+				: `SELECT data FROM compute_api_records
+					WHERE kind = 'deliveries'
+						AND json_extract(data, '$.state') = 'pending'
+						AND COALESCE(json_extract(data, '$.nextAttemptAt'), 0) <= ?
+						AND json_extract(data, '$.webhookId') NOT IN (${placeholders})
+					ORDER BY COALESCE(json_extract(data, '$.nextAttemptAt'), 0) ASC, seq ASC
+					LIMIT ?`;
+			const rows = await driver.query(sql, [at, ...excluded, take]);
 			return rows.map((row) => parse<StoredDelivery>(row));
 		},
 		listDueOutbox: async (at, limit) =>

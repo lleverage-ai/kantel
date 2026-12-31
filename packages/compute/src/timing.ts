@@ -109,6 +109,18 @@ export function instrumentSqlDriver(
 			await driver.batch(statements);
 			onQuery(statements.length, 0);
 		},
+		...(driver.batchQuery === undefined
+			? {}
+			: {
+					async batchQuery(statements: readonly SqlStatement[]): Promise<SqlRow[][]> {
+						if (statements.length === 0) return [];
+						const results = await driver.batchQuery!(statements);
+						let rowsRead = 0;
+						for (const rows of results) rowsRead += rows.length;
+						onQuery(statements.length, rowsRead);
+						return results;
+					},
+				}),
 	};
 	instrumentedDrivers.add(wrapped);
 	return wrapped;

@@ -10,9 +10,11 @@ import {
 	liveKeyPrincipal,
 	liveTokenPrincipal,
 	memberId,
+	personRoleFrom,
 	type Principal,
 	requireScope,
 	roleIn,
+	tokenPrincipal,
 } from "./auth.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import { personName } from "./names.ts";
@@ -54,6 +56,11 @@ export interface SandboxAccess {
 	mayUse(principal: Principal, scope: computeSchema.ApiKeyScope, role: MemberRole): boolean;
 	granteePrincipal(text: string): Promise<Principal | undefined>;
 	watcherNow(principal: Principal): Promise<Principal | undefined>;
+	/** A watcher as they are now, together with their current role in `accountId`, in one store lookup where possible. */
+	watcherInAccount(
+		principal: Principal,
+		accountId: string,
+	): Promise<{ readonly principal: Principal; readonly role: MemberRole } | undefined>;
 	canSee(principal: Principal, sandbox: ReadSandbox, role: MemberRole): Promise<boolean>;
 	sandboxFor(
 		principal: Principal,
@@ -123,11 +130,50 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 	async function watcherNow(principal: Principal): Promise<Principal | undefined> {
 		if (principal.kind === "key") return liveKeyPrincipal(store, principal.keyId, now());
 		if (principal.token !== undefined) return liveTokenPrincipal(store, principal.token.id, now());
-		if (principal.session !== undefined && options.sessionLive !== undefined) {
-			if (!(await options.sessionLive(principal.session))) return undefined;
-		}
-		const { user, deletion } = await store.loadPerson(principal.userId);
+		const [liveSession, { user, deletion }] = await Promise.all([
+			principal.session !== undefined && options.sessionLive !== undefined
+				? options.sessionLive(principal.session)
+				: Promise.resolve(true),
+			store.loadPerson(principal.userId),
+		]);
+		if (!liveSession) return undefined;
 		return user === undefined || user.retiredAt !== undefined || deletion !== undefined ? undefined : principal;
+	}
+
+	/**
+	 * Checks a watcher's current credential and role in `accountId` fresh against the store without caching, so a removed
+	 * member, revoked key/token or ended session is cut off immediately on every gateway while combining the store reads
+	 * into one lookup (and overlapping `sessionLive` with it).
+	 */
+	async function watcherInAccount(
+		principal: Principal,
+		accountId: string,
+	): Promise<{ readonly principal: Principal; readonly role: MemberRole } | undefined> {
+		if (principal.kind === "key") {
+			const current = await liveKeyPrincipal(store, principal.keyId, now());
+			if (current === undefined || current.accountId !== accountId) return undefined;
+			const role = current.acting?.role ?? (await roleIn(store, current, accountId));
+			return role === undefined ? undefined : { principal: current, role };
+		}
+		if (principal.token !== undefined) {
+			const token = await store.personalTokens.get(principal.token.id);
+			if (token === undefined || token.revokedAt !== undefined || token.expiresAt <= now()) return undefined;
+			const { user, deletion, account, member } = await store.loadPerson(token.userId, accountId);
+			if (user === undefined || user.retiredAt !== undefined || deletion !== undefined) return undefined;
+			const current = tokenPrincipal(token, user);
+			const role = personRoleFrom(current, accountId, account, member);
+			return role === undefined ? undefined : { principal: current, role };
+		}
+		const [liveSession, { user, deletion, account, member }] = await Promise.all([
+			principal.session !== undefined && options.sessionLive !== undefined
+				? options.sessionLive(principal.session)
+				: Promise.resolve(true),
+			store.loadPerson(principal.userId, accountId),
+		]);
+		if (!liveSession) return undefined;
+		if (user === undefined || user.retiredAt !== undefined || deletion !== undefined) return undefined;
+		const role = personRoleFrom(principal, accountId, account, member);
+		return role === undefined ? undefined : { principal, role };
 	}
 
 	/** Whether the caller may see a sandbox in an account where they have `role`. */
@@ -263,14 +309,16 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 					await requireHostReachable(latest);
 				}
 				if (latest.state !== "starting") {
-					// As before: whatever is queued on it (a stop, a fork of it) ends first, however long that takes. But a
-					// running sandbox's move, whose first copy is made as it runs on: until its move stops it, it is used as it is.
+					// As before: whatever is queued on it (a stop, a fork of it) ends first, however long that takes. With
+					// nothing queued on it here, `latest` is already fresh, authorised and host-checked; a running sandbox's
+					// move, whose first copy is made as it runs on, is also used as it is until its move stops it.
 					const moving = latest.state === "running" && latest.moving?.from === "running" && pending.has(sandboxId);
-					const sandbox = moving ? latest : await settled(sandboxId);
+					const waited = pending.has(sandboxId) && !moving;
+					const sandbox = waited ? await settled(sandboxId) : latest;
 					if (sandbox.state === "running") {
 						// Its host went while the call waited: nothing reaches the machine (an SSH or desktop grant would only
 						// fail when used).
-						await requireHostReachable(sandbox);
+						if (waited) await requireHostReachable(sandbox);
 						// Its guest agent doesn't answer its host: the call would only hang.
 						if (sandbox.health === "unresponsive") throw sandboxUnresponsive(sandbox, apiBasePath);
 						// Owed a stop (`enforceStop`: its egress as stored isn't what its host enforces) that didn't reach its host:
@@ -307,6 +355,7 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		mayUse,
 		granteePrincipal,
 		watcherNow,
+		watcherInAccount,
 		canSee,
 		sandboxFor,
 		readableOf,

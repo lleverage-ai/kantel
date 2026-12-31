@@ -14,8 +14,10 @@ const WARN_FROM = 0.7;
 export const STORAGE_REPORT_EVERY_MS = 24 * 3_600_000;
 /** How long after the first start the first is made, once the calls that waited for the start are answered. */
 export const FIRST_STORAGE_REPORT_MS = 60_000;
-/** Each is one look-up by `rowid`: a few milliseconds for all of them. */
+/** Each is one look-up by `rowid`. */
 const PROBES = 3_000;
+/** How many probes `createStorageReporter` runs per event-loop turn (and per `IN (...)` query) before yielding. */
+export const STORAGE_REPORT_BATCH = 50;
 /** How many of a kind's fields and states are named. */
 const NAMED = 5;
 
@@ -59,26 +61,40 @@ const largest = (of: ReadonlyMap<string, number>, whole: number): Share[] =>
 		.map(([name, bytes]) => ({ name, bytes: percent(bytes, whole) }));
 
 /**
- * A record's own fields and their sizes as stored (`->` answers a field's own JSON): their names are the code's, and
- * what they hold is never read out.
+ * A batch of records' own fields and their sizes as stored: their names are the code's, and what they hold is never
+ * read out. Sized from `json_each`'s `field.value` directly (using `json_quote` for strings to include escapes and
+ * quotes) rather than `data -> field.fullkey`, which re-parses the whole record once per field.
  */
-const FIELDS_SQL = `SELECT field.key AS name,
-		octet_length(compute_api_records.data -> field.fullkey) AS size,
+const fieldsSql = (count: number) => `SELECT compute_api_records.rowid AS rid,
+		field.key AS name,
+		CASE field.type
+			WHEN 'text' THEN octet_length(json_quote(field.value))
+			WHEN 'true' THEN 4
+			WHEN 'false' THEN 5
+			WHEN 'null' THEN 4
+			ELSE octet_length(CAST(field.value AS TEXT))
+		END AS size,
 		CASE WHEN field.key = 'state' THEN field.value END AS state
-	FROM compute_api_records, json_each(compute_api_records.data) AS field WHERE compute_api_records.rowid = ?`;
+	FROM compute_api_records, json_each(compute_api_records.data) AS field
+	WHERE compute_api_records.rowid IN (${Array.from({ length: count }, () => "?").join(", ")})`;
 /** The longest record read for its fields, in bytes: one longer counts among its kind's bytes alone. */
 const READ_WHOLE = 256 * 1024;
+interface SampleRow {
+	readonly rid: number;
+	readonly kind: string;
+	readonly size: number;
+}
 interface Field {
+	readonly rid: number;
 	readonly name: string;
 	readonly size: number | null;
 	readonly state: string | null;
 }
 
-/** Reads the report: `sql` is the object's `storage.sql`. `random` answers 0 to 1, for tests. */
-export function storageReport(
+function startStorageReport(
 	sql: ObjectSqlLike & { readonly databaseSize: number },
 	random: () => number = Math.random,
-): StorageReport {
+) {
 	const one = (query: string, ...bindings: number[]) =>
 		sql.exec(query, ...bindings).toArray()[0] as { readonly [column: string]: unknown } | undefined;
 	const first = Number(one("SELECT rowid AS at FROM compute_api_records ORDER BY rowid LIMIT 1")?.at ?? 0);
@@ -87,55 +103,136 @@ export function storageReport(
 		string,
 		{ rows: number; bytes: number; fields: Map<string, number>; states: Map<string, number> }
 	>();
+	let probed = 0;
 	let rows = 0;
 	let bytes = 0;
 	const range = last - first + 1;
-	for (let probe = 0; probe < PROBES && range > 0; probe += 1) {
-		const at = first + Math.floor(random() * range);
-		// That `rowid` alone: the next one there is would count for every record deleted before it. `octet_length` reads a
-		// row's header, never a long record's pages.
-		const row = one("SELECT kind, octet_length(data) AS size FROM compute_api_records WHERE rowid = ?", at);
-		if (row === undefined) continue;
-		const kind = found.get(String(row.kind)) ?? { rows: 0, bytes: 0, fields: new Map(), states: new Map() };
-		kind.rows += 1;
-		kind.bytes += Number(row.size);
-		if (Number(row.size) <= READ_WHOLE) {
-			for (const { name, size, state } of sql.exec(FIELDS_SQL, at).toArray() as unknown as Field[]) {
-				add(kind.fields, name, Number(size ?? 0));
-				if (state !== null) add(kind.states, state, Number(row.size));
+	const totalProbes = range > 0 ? PROBES : 0;
+
+	const runSubBatch = (count: number): void => {
+		const counts = new Map<number, number>();
+		const end = Math.min(totalProbes, probed + count);
+		for (; probed < end; probed += 1) {
+			const at = first + Math.floor(random() * range);
+			counts.set(at, (counts.get(at) ?? 0) + 1);
+		}
+		const rowids = [...counts.keys()];
+		if (rowids.length === 0) return;
+		// Those `rowid`s alone: the next one there is would count for every record deleted before it. `octet_length` reads
+		// a row's header, never a long record's pages.
+		const marks = rowids.map(() => "?").join(", ");
+		const sampledRows = sql
+			.exec(`SELECT rowid AS rid, kind, octet_length(data) AS size FROM compute_api_records WHERE rowid IN (${marks})`, ...rowids)
+			.toArray() as unknown as SampleRow[];
+		if (sampledRows.length === 0) return;
+		const byRid = new Map<
+			number,
+			{ kind: { rows: number; bytes: number; fields: Map<string, number>; states: Map<string, number> }; size: number; weight: number }
+		>();
+		const fieldRowids: number[] = [];
+		for (const row of sampledRows) {
+			const rid = Number(row.rid);
+			const weight = counts.get(rid) ?? 1;
+			const size = Number(row.size);
+			const kindName = String(row.kind);
+			const kind = found.get(kindName) ?? { rows: 0, bytes: 0, fields: new Map(), states: new Map() };
+			kind.rows += weight;
+			kind.bytes += size * weight;
+			found.set(kindName, kind);
+			rows += weight;
+			bytes += size * weight;
+			if (size <= READ_WHOLE) {
+				fieldRowids.push(rid);
+				byRid.set(rid, { kind, size, weight });
 			}
 		}
-		found.set(String(row.kind), kind);
-		rows += 1;
-		bytes += Number(row.size);
-	}
-	const tables: [string, number][] = [];
-	for (const { name } of sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'").toArray() as {
-		name: string;
-	}[]) {
-		try {
-			const newest = Number(one(`SELECT max(rowid) AS at FROM "${name.replaceAll('"', '""')}"`)?.at ?? 0);
-			if (newest > 0) tables.push([name, newest]);
-		} catch {
-			// One without a `rowid`, or one of the runtime's own that SQL may not read.
+		if (fieldRowids.length > 0) {
+			for (const { rid, name, size, state } of sql.exec(fieldsSql(fieldRowids.length), ...fieldRowids).toArray() as unknown as Field[]) {
+				const entry = byRid.get(Number(rid));
+				if (entry === undefined) continue;
+				add(entry.kind.fields, name, Number(size ?? 0) * entry.weight);
+				if (state !== null) add(entry.kind.states, state, entry.size * entry.weight);
+			}
 		}
-	}
-	return {
-		bytes: sql.databaseSize,
-		percentFull: percent(sql.databaseSize, OBJECT_STORAGE_LIMIT),
-		records: Math.round((rows / PROBES) * range),
-		sampled: rows,
-		kinds: [...found]
-			.map(([kind, of]) => ({
-				kind,
-				rows: percent(of.rows, rows),
-				bytes: percent(of.bytes, bytes),
-				fields: largest(of.fields, of.bytes),
-				...(of.states.size === 0 ? {} : { states: largest(of.states, of.bytes) }),
-			}))
-			.sort((a, b) => b.bytes - a.bytes || b.rows - a.rows),
-		tables: Object.fromEntries(tables.sort((a, b) => b[1] - a[1])),
 	};
+
+	return {
+		get done(): boolean {
+			return probed >= totalProbes;
+		},
+		step(count: number): void {
+			let remaining = Math.min(count, totalProbes - probed);
+			while (remaining > 0) {
+				const chunk = Math.min(remaining, STORAGE_REPORT_BATCH);
+				runSubBatch(chunk);
+				remaining -= chunk;
+			}
+		},
+		finish(): StorageReport {
+			const tables: [string, number][] = [];
+			for (const { name } of sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'").toArray() as {
+				name: string;
+			}[]) {
+				try {
+					const newest = Number(one(`SELECT max(rowid) AS at FROM "${name.replaceAll('"', '""')}"`)?.at ?? 0);
+					if (newest > 0) tables.push([name, newest]);
+				} catch {
+					// One without a `rowid`, or one of the runtime's own that SQL may not read.
+				}
+			}
+			return {
+				bytes: sql.databaseSize,
+				percentFull: percent(sql.databaseSize, OBJECT_STORAGE_LIMIT),
+				records: Math.round((rows / PROBES) * range),
+				sampled: rows,
+				kinds: [...found]
+					.map(([kind, of]) => ({
+						kind,
+						rows: percent(of.rows, rows),
+						bytes: percent(of.bytes, bytes),
+						fields: largest(of.fields, of.bytes),
+						...(of.states.size === 0 ? {} : { states: largest(of.states, of.bytes) }),
+					}))
+					.sort((a, b) => b.bytes - a.bytes || b.rows - a.rows),
+				tables: Object.fromEntries(tables.sort((a, b) => b[1] - a[1])),
+			};
+		},
+	};
+}
+
+/** Reads the report synchronously: `sql` is the object's `storage.sql`. `random` answers 0 to 1, for tests. */
+export function storageReport(
+	sql: ObjectSqlLike & { readonly databaseSize: number },
+	random: () => number = Math.random,
+): StorageReport {
+	const state = startStorageReport(sql, random);
+	state.step(PROBES);
+	return state.finish();
+}
+
+/**
+ * Reads the report in bounded batches, yielding to the event loop between batches so requests and WebSocket frames on
+ * the Durable Object aren't blocked for the whole sample.
+ */
+export async function storageReportChunked(
+	sql: ObjectSqlLike & { readonly databaseSize: number },
+	{
+		random = Math.random,
+		batchSize = STORAGE_REPORT_BATCH,
+		yieldTurn = () => new Promise<void>((resolve) => setTimeout(resolve, 0)),
+	}: {
+		readonly random?: () => number;
+		readonly batchSize?: number;
+		readonly yieldTurn?: () => Promise<void>;
+	} = {},
+): Promise<StorageReport> {
+	const state = startStorageReport(sql, random);
+	const step = Math.max(1, batchSize);
+	while (!state.done) {
+		state.step(step);
+		if (!state.done) await yieldTurn();
+	}
+	return state.finish();
 }
 
 /**
@@ -147,8 +244,8 @@ const DUE_KEY = "kantel:storage-report-due:2";
 export interface StorageReporter {
 	/** When the next report is due: a while after the first start, then a day after each. */
 	dueAt(): number;
-	/** Logs the report if it is due, and answers when the next one is. It never throws. */
-	report(): number;
+	/** Logs the report if it is due (in yielded batches), and answers when the next one is. It never throws. */
+	report(): Promise<number>;
 }
 
 /** The daily report, for the object's alarm. `kv` is its `storage.kv`. */
@@ -179,11 +276,11 @@ export function createStorageReporter(
 	};
 	return {
 		dueAt,
-		report() {
+		async report() {
 			if (now() < dueAt()) return dueAt();
 			const next = setDue(now() + STORAGE_REPORT_EVERY_MS);
 			try {
-				const report = storageReport(storage.sql);
+				const report = await storageReportChunked(storage.sql);
 				const say = report.percentFull >= WARN_FROM * 100 ? console.warn : console.log;
 				say(`kantel: the stack object's storage is ${report.percentFull}% full`, JSON.stringify(report));
 			} catch (error) {

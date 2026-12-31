@@ -54,6 +54,21 @@ function countingDriver(inner: SqlDriver) {
 			statements += stmts.length;
 			return inner.batch(stmts);
 		},
+		...(inner.batchQuery === undefined
+			? {}
+			: {
+					async batchQuery(stmts) {
+						statements += stmts.length;
+						const results = await inner.batchQuery!(stmts);
+						for (const rows of results) {
+							rowsRead += rows.length;
+							for (const row of rows) {
+								if (typeof row.data === "string") bytesRead += row.data.length;
+							}
+						}
+						return results;
+					},
+				}),
 	};
 	return {
 		driver,
@@ -676,13 +691,19 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		expect(statements).toBeLessThanOrEqual(4);
 		expect(bytesRead).toBeLessThan(20_000);
 
-		// A command: its sandbox read as the call is authorised, as it is let run, once it is stored, and as it ends.
+		// A command: its sandbox read at most 3 times (authorisation, post-put running check, finish) and updated by expected value.
 		reset();
 		await client.runCommand(targetId, { command: "true" });
 		const sandboxReads = observed.filter(
 			(sql, index) => sql.startsWith("SELECT data FROM") && kinds[index] === "sandboxes",
 		);
-		expect(sandboxReads.length).toBeLessThanOrEqual(4);
+		expect(sandboxReads.length).toBeLessThanOrEqual(3);
+		expect(
+			observed.some(
+				(sql) =>
+					sql.startsWith("UPDATE compute_api_records SET data = ?, version = version + 1 WHERE kind = ? AND id = ? AND data = ?"),
+			),
+		).toBe(true);
 
 		// 4: updateSandbox (label edit) and listSandboxes stay slim despite 288 stored samples per sandbox.
 		reset();
@@ -767,5 +788,162 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		await api.service.sweep();
 		await api.service.idle();
 		expect(statements).toBeGreaterThan(8);
+	});
+
+	it("cuts repeated reads in key sign-in, snapshot lists, watchers, webhook emit, and duties across SQLite and Postgres", {
+		timeout: 60_000,
+	}, async () => {
+		for (const kind of [nodeSqliteDatabase, pgliteDatabase]) {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+
+			const counter = countingDriver(database.driver);
+			const store = createSqlComputeStore(counter.driver);
+			let clock = NOW;
+			let sessionOpen = true;
+			const stub = createStubBackend();
+			let capabilityCalls = 0;
+			const backend = {
+				...stub,
+				usageReports: undefined,
+				fenceHost: async () => undefined,
+				capabilities: async () => {
+					capabilityCalls += 1;
+					return stub.capabilities!();
+				},
+			};
+			const api = createComputeApi({
+				backend,
+				store,
+				mounts: { bundles: createMemoryBundleStore() },
+				now: () => clock,
+				authenticatePerson: async () => ({
+					userId: "usr_tom",
+					name: "Tom",
+					email: "tom@example.test",
+					superAdmin: false,
+					session: "ses_1",
+				}),
+				sessionLive: async () => sessionOpen,
+			});
+			cleanups.push(() => api.close());
+
+			const authed = (token: string) =>
+				createKantelClient({
+					baseUrl: "http://compute.test/v1",
+					token,
+					fetch: async (input, init) =>
+						(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+				});
+
+			const person = authed("tok");
+			const createdKey = await person.createApiKey({ name: "ci", scopes: ["sandboxes:read", "sandboxes:write"] });
+			const keyClient = authed(createdKey.secret);
+
+			// Point 1: warm API key request signs in + resolves actingAccount/roleIn in 1 SQL statement (2 total for listSandboxes).
+			await keyClient.listSandboxes(); // first use stamps lastUsedAt
+			counter.reset();
+			await keyClient.listSandboxes();
+			expect(counter.stats().statements, `${kind.name} key listSandboxes`).toBe(2);
+
+			// Revoking the key takes effect immediately.
+			await person.revokeApiKey(createdKey.key.id);
+			await expect(keyClient.listSandboxes()).rejects.toThrow();
+			const freshKey = await person.createApiKey({
+				name: "ci-2",
+				scopes: ["sandboxes:read", "sandboxes:write", "snapshots:read", "snapshots:write"],
+			});
+			const freshKeyClient = authed(freshKey.secret);
+
+			// Point 3: listSnapshots and getSnapshot only aggregate uses for their own snapshot IDs and look up their own hosts.
+			const box = await freshKeyClient.createSandbox({ wait: true });
+			const snap = await freshKeyClient.takeSnapshot(box.id, { name: "base" });
+			const snapRecord = (await store.snapshots.get(snap.id)) as StoredSnapshot;
+			await store.snapshots.put({
+				...snapRecord,
+				hosts: { [STUB_HOST_ID]: { ref: snapRecord.ref, sizeBytes: 1024, state: "ready" } },
+			});
+			const boxRecord = (await store.sandboxes.get(box.id)) as StoredSandbox;
+			for (let i = 0; i < 120; i += 1) {
+				await store.sandboxes.put({
+					...boxRecord,
+					id: `sbx_snap_child_${i}`,
+					state: "stopped",
+					source: { kind: "snapshot", snapshotId: i < 2 ? snap.id : `snp_other_${i % 20}` },
+				});
+			}
+			for (let i = 0; i < 40; i += 1) {
+				await store.hosts.put({
+					id: `host_extra_${i}`,
+					name: `extra-${i}`,
+					region: "eu-west",
+					status: "online",
+					tiers: ["microvm"],
+					createdAt: NOW,
+				});
+			}
+			counter.reset();
+			const listedSnaps = await freshKeyClient.listSnapshots({ limit: 1 });
+			expect(listedSnaps.items).toHaveLength(1);
+			expect(listedSnaps.items[0]?.uses).toBe(2);
+			expect(counter.stats().rowsRead, `${kind.name} listSnapshots`).toBeLessThanOrEqual(10);
+
+			counter.reset();
+			const oneSnap = await freshKeyClient.getSnapshot(snap.id);
+			expect(oneSnap.uses).toBe(2);
+			expect(counter.stats().rowsRead, `${kind.name} getSnapshot`).toBeLessThanOrEqual(12);
+
+			// Point 5: boolean filter pushed to SQL (0 disabled webhooks read) and emit skips second lookup when none wants it.
+			for (let i = 0; i < 20; i += 1) {
+				await store.webhooks.put({
+					id: `whk_disabled_${i}`,
+					accountId: box.accountId,
+					name: `disabled-${i}`,
+					url: `https://disabled.example/${i}`,
+					secret: newWebhookSecret(),
+					events: ["sandbox.stopped"],
+					enabled: false,
+					consecutiveFailures: 0,
+					createdAt: NOW,
+				});
+			}
+			counter.reset();
+			expect(await store.webhooks.list({ accountId: box.accountId, enabled: true })).toEqual([]);
+			expect(counter.stats().rowsRead, `${kind.name} enabled webhook filter`).toBe(0);
+
+			// Point 4: watchEvents cuts off immediately when a key is revoked or a session ends.
+			const watchRes = await api.fetch(
+				new Request("http://compute.test/v1/events/live", { headers: { authorization: `Bearer ${freshKey.secret}` } }),
+			);
+			expect(watchRes?.status).toBe(200);
+			const reader = watchRes!.body!.getReader();
+			await reader.read(); // hello
+			await person.revokeApiKey(freshKey.key.id);
+			await person.stopSandbox(box.id);
+			const ended = await reader.read();
+			expect(ended.done, `${kind.name} revoked key watch cutoff`).toBe(true);
+
+			const personWatch = await api.fetch(
+				new Request("http://compute.test/v1/events/live", { headers: { authorization: "Bearer tok" } }),
+			);
+			expect(personWatch?.status).toBe(200);
+			const personReader = personWatch!.body!.getReader();
+			await personReader.read(); // hello
+			sessionOpen = false;
+			await person.startSandbox(box.id);
+			const personEnded = await personReader.read();
+			expect(personEnded.done, `${kind.name} ended session watch cutoff`).toBe(true);
+			sessionOpen = true;
+
+			// Point 7: runDuties respects markLostHosts's interval instead of forcing a scan on every call.
+			await api.service.runDuties();
+			const callsAfterFirst = capabilityCalls;
+			await api.service.runDuties();
+			expect(capabilityCalls, `${kind.name} immediate second runDuties`).toBe(callsAfterFirst);
+			clock += 6_000;
+			await api.service.runDuties();
+			expect(capabilityCalls, `${kind.name} runDuties after HOST_LOST_CHECK_MS`).toBeGreaterThan(callsAfterFirst);
+		}
 	});
 });

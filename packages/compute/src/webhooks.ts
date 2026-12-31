@@ -175,12 +175,11 @@ export interface WebhookDispatcherOptions {
 export interface WebhookDispatcher {
 	/**
 	 * Queues a delivery of `event` to each of its account's enabled webhooks that wants it, unless one is queued already,
-	 * then deletes the event's outbox record, and answers the deliveries it queued. With `written` (the event's own
-	 * write), it looks the webhooks up meanwhile but queues nothing until that write has resolved, and nothing if it
-	 * fails: a delivery never outlives an event that wasn't stored. Should it fail after the write, the outbox record
-	 * stays, and `drain()` queues them.
+	 * then deletes the event's outbox record, and answers the deliveries it queued. With `written` as a promise (the
+	 * event's own write), it looks the webhooks up meanwhile but queues nothing until that write has resolved; with
+	 * `written` as the already-read webhooks returned by `EventWrites.put`, it skips the second webhook lookup.
 	 */
-	enqueue(event: computeSchema.Event, written?: Promise<unknown>): Promise<StoredDelivery[]>;
+	enqueue(event: computeSchema.Event, written?: Promise<unknown> | readonly StoredWebhook[]): Promise<StoredDelivery[]>;
 	/** Sends a signed `sandbox.created` event for a made-up sandbox to the webhook now, and answers the delivery. */
 	test(webhookId: string): Promise<StoredDelivery>;
 	/**
@@ -429,9 +428,46 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 			// re-reads the webhook right before claiming and sending so disables, URL edits and secret rotations made
 			// mid-drain take effect immediately and per-endpoint caps follow the live URL.
 			const endpointHints = new Map<string, string>();
-			for (const webhookId of new Set(due.map((delivery) => delivery.webhookId))) {
-				const webhook = await store.webhooks.get(webhookId);
-				endpointHints.set(webhookId, webhook?.url ?? webhookId);
+			const resolveHints = async (deliveries: readonly StoredDelivery[]) => {
+				for (const webhookId of new Set(deliveries.map((delivery) => delivery.webhookId))) {
+					if (endpointHints.has(webhookId)) continue;
+					const webhook = await store.webhooks.get(webhookId);
+					endpointHints.set(webhookId, webhook?.url ?? webhookId);
+				}
+			};
+			await resolveHints(due);
+			// If a full batch of due deliveries is dominated by a few webhooks, pull due deliveries for other webhooks too so
+			// one slow endpoint's backlog cannot fill the batch and hold up healthy endpoints behind it.
+			if (due.length >= batchSize) {
+				const seenIds = new Set(due.map((delivery) => delivery.id));
+				const countsByWebhook = new Map<string, number>();
+				for (const delivery of due) {
+					countsByWebhook.set(delivery.webhookId, (countsByWebhook.get(delivery.webhookId) ?? 0) + 1);
+				}
+				const excluded = new Set<string>();
+				const distinctEndpoints = () => new Set(endpointHints.values()).size;
+				const maxExtraRounds = Math.min(maxConcurrency, 50);
+				for (let round = 0; round < maxExtraRounds && distinctEndpoints() < maxConcurrency; round++) {
+					let addedExclusion = false;
+					for (const [webhookId, count] of countsByWebhook) {
+						if (count >= maxPerEndpoint && !excluded.has(webhookId)) {
+							excluded.add(webhookId);
+							addedExclusion = true;
+						}
+					}
+					if (!addedExclusion || excluded.size >= 50) break;
+					const extra = await store.listDueDeliveries(at, batchSize, { excludeWebhookIds: [...excluded] });
+					if (extra.length === 0) break;
+					const fresh = extra.filter((delivery) => !seenIds.has(delivery.id));
+					if (fresh.length === 0) break;
+					for (const delivery of fresh) {
+						seenIds.add(delivery.id);
+						due.push(delivery);
+						countsByWebhook.set(delivery.webhookId, (countsByWebhook.get(delivery.webhookId) ?? 0) + 1);
+					}
+					await resolveHints(fresh);
+					if (extra.length < batchSize) break;
+				}
 			}
 			const endpointOf = (webhookId: string) => endpointHints.get(webhookId) ?? webhookId;
 			const remaining = [...due];
@@ -450,9 +486,18 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 
 			const schedule = () => {
 				while (inFlightTotal < maxConcurrency && now() - at < DRAIN_MS) {
-					const index = remaining.findIndex(
-						(delivery) => (inFlightByEndpoint.get(endpointOf(delivery.webhookId)) ?? 0) < maxPerEndpoint,
-					);
+					// Pick the eligible delivery whose endpoint has the fewest in-flight attempts so every endpoint in the
+					// batch gets a slot before a slow one takes another.
+					let index = -1;
+					let lowestLoad = maxPerEndpoint;
+					for (let i = 0; i < remaining.length; i++) {
+						const load = inFlightByEndpoint.get(endpointOf(remaining[i]!.webhookId)) ?? 0;
+						if (load < lowestLoad) {
+							lowestLoad = load;
+							index = i;
+							if (load === 0) break;
+						}
+					}
 					if (index < 0) break;
 					const [delivery] = remaining.splice(index, 1);
 					if (delivery === undefined) break;
@@ -502,12 +547,18 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 	}
 
 	/** Queues `event`'s deliveries, each unless it is queued already, and answers those it queued. */
-	async function queueDeliveries(event: computeSchema.Event, written: Promise<unknown> | undefined) {
-		const webhooks = await store.webhooks.list({ accountId: event.accountId, enabled: true });
-		const wanted = webhooks.filter((webhook) => webhookWants(webhook, event));
+	async function queueDeliveries(
+		event: computeSchema.Event,
+		written: Promise<unknown> | readonly StoredWebhook[] | undefined,
+	) {
+		const wanted = Array.isArray(written)
+			? written.filter((webhook) => webhookWants(webhook, event))
+			: (await store.webhooks.list({ accountId: event.accountId, enabled: true })).filter((webhook) =>
+					webhookWants(webhook, event),
+				);
 		// Should this gateway go before they are queued, its outbox record is due then.
 		if (wanted.length > 0) wakeAt(now() + OUTBOX_GRACE_MS);
-		await written;
+		if (!Array.isArray(written)) await written;
 		const deliveries = await Promise.all(wanted.map((webhook) => newDelivery(webhook, event)));
 		// Inserted, not put: a delivery queued before (this event queued again) is left as it is.
 		const inserted = await Promise.all(deliveries.map((delivery) => store.deliveries.insert(delivery)));

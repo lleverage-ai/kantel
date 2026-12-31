@@ -89,6 +89,7 @@ func Attach(dir string, pid int) (*Machine, error) {
 		for alive(proc) {
 			time.Sleep(time.Second)
 		}
+		m.http.CloseIdleConnections()
 		close(m.done)
 	}()
 	return m, nil
@@ -97,6 +98,7 @@ func Attach(dir string, pid int) (*Machine, error) {
 // Moved is m after its directory was renamed to dir: the process's working directory follows the rename, but the
 // API socket's path changed.
 func Moved(m *Machine, dir string) *Machine {
+	m.http.CloseIdleConnections()
 	m.Dir = dir
 	m.http = apiClient(dir)
 	return m
@@ -155,6 +157,7 @@ func Launch(ctx context.Context, cfg LaunchConfig) (*Machine, error) {
 		if cfg.Confine != nil {
 			cfg.Confine.freeID(m.id)
 		}
+		m.http.CloseIdleConnections()
 		close(m.done)
 	}()
 	socket := filepath.Join(dir, APISocket)
@@ -501,19 +504,37 @@ type BalloonStats struct {
 	ActualMiB int64 `json:"actual_mib"`
 }
 
-// SetBalloon sets the balloon's target of the Firecracker running in dir (PATCH /balloon): the guest's driver gives it
-// that much memory, dropping page cache to, and Firecracker frees it on the host; 0 gives it all back. With
-// deflate_on_oom the guest takes pages back from it rather than kill a process. Its own connection, as
-// ReadBalloonStats.
-func SetBalloon(ctx context.Context, dir string, mib int64) error {
+func oneShotClient(dir string) *http.Client {
 	socket := filepath.Join(dir, APISocket)
-	client := &http.Client{Transport: &http.Transport{
+	return &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", socket)
 		},
 		DisableKeepAlives: true,
 	}}
+}
+
+// SetBalloon sets the balloon's target of this Firecracker (PATCH /balloon), reusing its persistent API client.
+func (m *Machine) SetBalloon(ctx context.Context, mib int64) error {
+	return setBalloon(ctx, m.http, mib)
+}
+
+// ReadBalloonStats asks this Firecracker for its balloon's statistics, reusing its persistent API client and Unix
+// socket connection rather than creating a new client and connection on every 5 s tick.
+func (m *Machine) ReadBalloonStats(ctx context.Context) (BalloonStats, error) {
+	return readBalloonStats(ctx, m.http)
+}
+
+// SetBalloon sets the balloon's target of the Firecracker running in dir (PATCH /balloon): the guest's driver gives it
+// that much memory, dropping page cache to, and Firecracker frees it on the host; 0 gives it all back. With
+// deflate_on_oom the guest takes pages back from it rather than kill a process. Its own connection, as
+// ReadBalloonStats.
+func SetBalloon(ctx context.Context, dir string, mib int64) error {
+	return setBalloon(ctx, oneShotClient(dir), mib)
+}
+
+func setBalloon(ctx context.Context, client *http.Client, mib int64) error {
 	raw, err := json.Marshal(map[string]int64{"amount_mib": max(0, mib)})
 	if err != nil {
 		return err
@@ -540,14 +561,10 @@ func SetBalloon(ctx context.Context, dir string, mib int64) error {
 //
 // It opens its own connection to the API socket and closes it, so it needs no Machine (and none of its locks).
 func ReadBalloonStats(ctx context.Context, dir string) (BalloonStats, error) {
-	socket := filepath.Join(dir, APISocket)
-	client := &http.Client{Transport: &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", socket)
-		},
-		DisableKeepAlives: true,
-	}}
+	return readBalloonStats(ctx, oneShotClient(dir))
+}
+
+func readBalloonStats(ctx context.Context, client *http.Client) (BalloonStats, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://firecracker/balloon/statistics", nil)
 	if err != nil {
 		return BalloonStats{}, err

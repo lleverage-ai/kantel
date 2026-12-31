@@ -6,6 +6,7 @@ import {
 	OBJECT_STORAGE_LIMIT,
 	STORAGE_REPORT_EVERY_MS,
 	storageReport,
+	storageReportChunked,
 } from "../src/storage-report.ts";
 
 function objectSql(databaseSize: number) {
@@ -65,10 +66,11 @@ describe("the stack object's storage report", () => {
 		]);
 		expect(JSON.stringify(report)).not.toContain("é");
 		expect(report.tables).toEqual({ compute_api_records: 100, left_over: 2 });
-		const [sample] = statements.filter((query) => query.includes("rowid = ?"));
+		const [sample] = statements.filter((query) => query.includes("rowid IN (") && !query.includes("json_each"));
 		const [fields] = statements.filter((query) => query.includes("json_each"));
 		for (const query of [sample, fields]) {
-			const plan = JSON.stringify(db.prepare(`EXPLAIN QUERY PLAN ${query}`).all(1));
+			const params = Array.from({ length: (query!.match(/\?/g) ?? []).length }, (_, i) => i + 1);
+			const plan = JSON.stringify(db.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...params));
 			expect(plan).toContain("SEARCH compute_api_records USING INTEGER PRIMARY KEY (rowid=?)");
 		}
 	});
@@ -110,31 +112,52 @@ describe("the stack object's storage report", () => {
 			at = 0;
 		});
 
-		it("logs a while after the first start and then once a day, as a warning once nearly full", () => {
+		it("logs a while after the first start and then once a day, as a warning once nearly full", async () => {
 			const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
 			const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 			const roomy = reporter(objectSql(OBJECT_STORAGE_LIMIT / 2).sql);
 			expect(roomy.dueAt()).toBe(FIRST_STORAGE_REPORT_MS);
-			expect(roomy.report()).toBe(FIRST_STORAGE_REPORT_MS);
+			expect(await roomy.report()).toBe(FIRST_STORAGE_REPORT_MS);
 			expect(log).not.toHaveBeenCalled();
 			at = FIRST_STORAGE_REPORT_MS;
-			expect(roomy.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
-			expect(roomy.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
+			expect(await roomy.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
+			expect(await roomy.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
 			expect(log).toHaveBeenCalledTimes(1);
 			expect(log.mock.calls[0]?.[0]).toContain("50% full");
 			at += STORAGE_REPORT_EVERY_MS;
-			roomy.report();
+			await roomy.report();
 			expect(log).toHaveBeenCalledTimes(2);
 
 			at = 0;
 			const full = reporter(objectSql(OBJECT_STORAGE_LIMIT * 0.9).sql);
 			full.dueAt();
 			at = FIRST_STORAGE_REPORT_MS;
-			full.report();
+			await full.report();
 			expect(warn.mock.calls[0]?.[0]).toContain("90% full");
 		});
 
-		it("makes it though the object was evicted before the first, and before each after it", () => {
+		it("yields between probe batches while producing the same figures as storageReport", async () => {
+			const { db, sql } = objectSql(OBJECT_STORAGE_LIMIT / 4);
+			const put = db.prepare("INSERT INTO compute_api_records VALUES (?, ?, ?)");
+			for (let i = 0; i < 40; i += 1) {
+				put.run(i % 2 === 0 ? "commands" : "events", `r${i}`, JSON.stringify({ state: "exited", output: "x".repeat(50) }));
+			}
+			let syncNext = 0;
+			const syncReport = storageReport(sql, () => ((syncNext++ % 40) + 0.5) / 40);
+			let chunkNext = 0;
+			let yields = 0;
+			const chunked = await storageReportChunked(sql, {
+				random: () => ((chunkNext++ % 40) + 0.5) / 40,
+				batchSize: 150,
+				yieldTurn: async () => {
+					yields += 1;
+				},
+			});
+			expect(chunked).toEqual(syncReport);
+			expect(yields).toBe(19);
+		});
+
+		it("makes it though the object was evicted before the first, and before each after it", async () => {
 			const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
 			const { sql } = objectSql(1);
 			const kv = kvOf();
@@ -143,12 +166,12 @@ describe("the stack object's storage report", () => {
 				// The alarm wakes a new object, whose start asks when the report is due and whose alarm then makes it.
 				const woken = reporter(sql, kv);
 				at = woken.dueAt();
-				expect(woken.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
+				expect(await woken.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
 				expect(log).toHaveBeenCalledTimes(made);
 			}
 		});
 
-		it("never throws, and is made though its time can't be kept", () => {
+		it("never throws, and is made though its time can't be kept", async () => {
 			const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
 			const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
 			const fail = () => {
@@ -156,13 +179,13 @@ describe("the stack object's storage report", () => {
 			};
 			const broken = reporter({ databaseSize: 1, exec: fail });
 			at = broken.dueAt();
-			expect(broken.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
+			expect(await broken.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
 			expect(error).toHaveBeenCalledTimes(1);
 
 			const full = reporter(objectSql(1).sql, { ...kvOf(), put: fail });
 			at = full.dueAt();
-			expect(full.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
-			expect(full.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
+			expect(await full.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
+			expect(await full.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
 			expect(log).toHaveBeenCalledTimes(1);
 		});
 	});

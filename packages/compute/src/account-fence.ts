@@ -90,7 +90,7 @@ export function createAccountFence(options: AccountFenceOptions): AccountFence {
 		const reading = store.accounts.get(accountId);
 		const [open, role] = await Promise.all([
 			takesNew(accountId, reading),
-			roleIn(store, principal, accountId, reading),
+			roleIn(store, principal, accountId, reading, { fresh: true }),
 		]);
 		if (open && role !== undefined) return;
 		await undo();

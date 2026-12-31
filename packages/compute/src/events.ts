@@ -47,7 +47,7 @@ export interface EventsOptions {
 	readonly secrets: StoredSecrets;
 	readonly sealer?: Sealer;
 	readonly live: LiveFeed;
-	readonly access: Pick<SandboxAccess, "canSee" | "watcherNow">;
+	readonly access: Pick<SandboxAccess, "canSee" | "watcherInAccount">;
 	readonly once: Idempotency["once"];
 }
 
@@ -63,7 +63,7 @@ export interface Events {
 
 export function createEvents(options: EventsOptions): Events {
 	const { store, now, dispatcher, exporter, outbound, secrets, sealer, live, once } = options;
-	const { canSee, watcherNow } = options.access;
+	const { canSee, watcherInAccount } = options.access;
 
 	/**
 	 * How `once` keeps an answer holding a webhook's signing secret: sealed, as any secret answer. Without a key it is kept
@@ -111,11 +111,12 @@ export function createEvents(options: EventsOptions): Events {
 				...fields.data,
 			},
 		};
-		// The webhooks are looked up while the event is written, but a delivery is queued only once the event is stored. The
-		// event's outbox record is written with it, and deleted once its deliveries are queued: should queueing fail, or this
-		// gateway die first, a dispatcher's `drain()` queues them from the record (`webhooks.ts`).
-		const written = store.eventWrites.put(event);
-		await Promise.all([written, dispatcher.enqueue(event, written).catch(() => undefined)]);
+		// `eventWrites.put` stores the event with its outbox record and returns the subscribed enabled webhooks in one
+		// lookup, so `enqueue` doesn't query webhooks a second time (and is skipped altogether when none wants it).
+		const wanted = await store.eventWrites.put(event);
+		if (wanted === undefined || wanted.length > 0) {
+			await dispatcher.enqueue(event, wanted).catch(() => undefined);
+		}
 		exporter.record({ event, sandboxType: sandbox?.type });
 	}
 
@@ -195,10 +196,9 @@ export function createEvents(options: EventsOptions): Events {
 				// Each change is checked as `listSandboxes` and `listEvents` check what they answer, against the caller as they
 				// are now: one whose key or sign-in has ended, or who has left the account, watches no more.
 				mayWatch: async (published): Promise<WatchVerdict> => {
-					const current = await watcherNow(principal);
-					if (current === undefined) return "end";
-					const roleNow = await roleIn(store, current, account.id);
-					if (roleNow === undefined) return "end";
+					const verified = await watcherInAccount(principal, account.id);
+					if (verified === undefined) return "end";
+					const { principal: current, role: roleNow } = verified;
 					try {
 						requireScope(current, "sandboxes:read", roleNow);
 					} catch {

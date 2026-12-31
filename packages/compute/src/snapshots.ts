@@ -188,7 +188,9 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 				})
 				.sort((a, b) => Number(b.hostId === origin) - Number(a.hostId === origin));
 		}
-		const hosts = new Map((await store.hosts.list()).map((host) => [host.id, host]));
+		if (entries.length === 0) return [];
+		const hostIds = unique(entries.map(({ hostId }) => hostId));
+		const hosts = new Map((await store.hosts.list(undefined, { id: hostIds })).map((host) => [host.id, host]));
 		return entries.flatMap(({ hostId, state, memory }) => {
 			const host = hosts.get(hostId);
 			if (host?.state === "revoked") return [];
@@ -213,8 +215,8 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 	 * from it; `upgradedFrom.snapshotId`: an upgrade into it), deleted ones included, by the snapshot's ID: a snapshot's
 	 * `uses`.
 	 */
-	async function usesIn(accountId: string): Promise<Map<string, number>> {
-		return store.snapshotUses(accountId);
+	async function usesIn(accountId: string, snapshotIds: readonly string[]): Promise<Map<string, number>> {
+		return store.snapshotUses(accountId, snapshotIds);
 	}
 
 	/** A snapshot as the API answers it; `uses` from `usesIn`, 0 for one just made. */
@@ -412,7 +414,13 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 			});
 			const pageItems = page.items;
 			const nextCursor = page.nextCursor;
-			const uses = pageItems.length === 0 ? new Map<string, number>() : await usesIn(account.id);
+			const uses =
+				pageItems.length === 0
+					? new Map<string, number>()
+					: await usesIn(
+							account.id,
+							pageItems.map((snapshot) => snapshot.id),
+						);
 			const missingRefs = [
 				...new Set(pageItems.flatMap((snapshot) => (!snapshot.memory && snapshot.ref ? [snapshot.ref] : []))),
 			];
@@ -620,7 +628,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 
 		getSnapshot: async (principal, { params }) => {
 			const snapshot = await snapshotFor(principal, params.snapshotId, "snapshots:read");
-			const uses = (await usesIn(snapshot.accountId)).get(snapshot.id) ?? 0;
+			const uses = (await usesIn(snapshot.accountId, [snapshot.id])).get(snapshot.id) ?? 0;
 			const memory = await holdsMemory(snapshot);
 			const hosts = await snapshotHostsView(principal, { ...snapshot, memory });
 			return { ...snapshotView({ ...snapshot, memory }, uses), ...(hosts === undefined ? {} : { hosts }) };

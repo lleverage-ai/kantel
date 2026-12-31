@@ -145,7 +145,7 @@ func (m *Manager) Reclaim(ctx context.Context, id string) (int64, error) {
 		if inflated {
 			// Always given back, even when ctx has ended.
 			release, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			if err := fc.SetBalloon(release, machine.Dir, 0); err != nil {
+			if err := machine.SetBalloon(release, 0); err != nil {
 				m.log.Warn("could not deflate a sandbox's balloon after reclaiming", "sandbox", id, "err", err)
 			}
 			cancel()
@@ -157,8 +157,7 @@ func (m *Manager) Reclaim(ctx context.Context, id string) (int64, error) {
 		}
 		s.mu.Unlock()
 	}()
-	dir := machine.Dir
-	stats, err := fc.ReadBalloonStats(ctx, dir)
+	stats, err := machine.ReadBalloonStats(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -173,7 +172,7 @@ func (m *Manager) Reclaim(ctx context.Context, id string) (int64, error) {
 	}
 	// Inflated from here: an error setting it may still have reached Firecracker.
 	inflated = true
-	if err := fc.SetBalloon(ctx, dir, target); err != nil {
+	if err := machine.SetBalloon(ctx, target); err != nil {
 		return 0, err
 	}
 	var took int64
@@ -186,7 +185,7 @@ func (m *Manager) Reclaim(ctx context.Context, id string) (int64, error) {
 			return took, nil
 		case <-time.After(reclaimPoll):
 		}
-		st, err := fc.ReadBalloonStats(ctx, dir)
+		st, err := machine.ReadBalloonStats(ctx)
 		if err != nil {
 			continue
 		}

@@ -612,6 +612,120 @@ describe("the dispatcher", () => {
 		}
 	});
 
+	it("delivers to a healthy endpoint behind 100 due deliveries for a slow endpoint in the same drain", {
+		timeout: 60_000,
+	}, async () => {
+		const stores: { readonly name: string; readonly open: () => Promise<ComputeStore> }[] = [
+			{ name: "memory", open: async () => createMemoryStore() },
+			...testDatabaseKinds().map((kind) => ({
+				name: kind.name,
+				open: async () => {
+					const database = await kind.open();
+					cleanups.push(() => database.close());
+					await migrateComputeStore(database.driver);
+					return createSqlComputeStore(database.driver);
+				},
+			})),
+		];
+		for (const each of stores) {
+			const store = await each.open();
+			const secret = newWebhookSecret();
+			await store.webhooks.put({
+				id: "whk_slow",
+				accountId: "acc_slow",
+				name: "slow",
+				url: "https://slow.example/hook",
+				events: ["sandbox.running"],
+				enabled: true,
+				createdAt: NOW - 10_000,
+				secret,
+				consecutiveFailures: 0,
+			});
+			await store.webhooks.put({
+				id: "whk_fast",
+				accountId: "acc_fast",
+				name: "fast",
+				url: "https://fast.example/hook",
+				events: ["sandbox.running"],
+				enabled: true,
+				createdAt: NOW - 10_000,
+				secret,
+				consecutiveFailures: 0,
+			});
+			// 100 due deliveries for the slow endpoint queued earlier than 1 due delivery for the healthy endpoint.
+			for (let i = 0; i < 100; i += 1) {
+				await store.deliveries.put({
+					id: `dlv_slow_${String(i).padStart(3, "0")}`,
+					webhookId: "whk_slow",
+					accountId: "acc_slow",
+					eventId: `evt_slow_${i}`,
+					eventType: "sandbox.running",
+					state: "pending",
+					attempts: 0,
+					createdAt: NOW - 2_000 + i,
+					nextAttemptAt: NOW - 2_000 + i,
+					body: "{}",
+					history: [],
+				});
+			}
+			await store.deliveries.put({
+				id: "dlv_fast_000",
+				webhookId: "whk_fast",
+				accountId: "acc_fast",
+				eventId: "evt_fast_0",
+				eventType: "sandbox.running",
+				state: "pending",
+				attempts: 0,
+				createdAt: NOW - 100,
+				nextAttemptAt: NOW - 100,
+				body: "{}",
+				history: [],
+			});
+
+			let releaseSlow!: () => void;
+			const slowReleased = new Promise<void>((resolve) => {
+				releaseSlow = resolve;
+			});
+			let fastDelivered!: () => void;
+			const fastDone = new Promise<void>((resolve) => {
+				fastDelivered = resolve;
+			});
+			let slowStarted = 0;
+			let slowMaxInFlight = 0;
+			let slowInFlight = 0;
+			const dispatcher = createWebhookDispatcher({
+				store,
+				now: () => NOW,
+				fetch: async (input) => {
+					const url = new Request(input).url;
+					if (url.includes("slow.example")) {
+						slowStarted += 1;
+						slowInFlight += 1;
+						slowMaxInFlight = Math.max(slowMaxInFlight, slowInFlight);
+						await slowReleased;
+						slowInFlight -= 1;
+						return new Response("", { status: 200 });
+					}
+					fastDelivered();
+					return new Response("", { status: 200 });
+				},
+			});
+
+			const draining = dispatcher.drain();
+			await Promise.race([
+				fastDone,
+				new Promise<never>((_, reject) =>
+					setTimeout(() => reject(new Error(`${each.name}: healthy endpoint starved behind slow backlog`)), 5_000),
+				),
+			]);
+			expect(slowMaxInFlight, each.name).toBeLessThanOrEqual(4);
+			expect(slowStarted, each.name).toBeGreaterThan(0);
+			releaseSlow();
+			await draining;
+			expect((await store.deliveries.get("dlv_fast_000"))?.state, each.name).toBe("delivered");
+		}
+	});
+
 	it("re-reads mutable webhook settings at dispatch time and enforces per-endpoint cap on changed URLs", {
 		timeout: 60_000,
 	}, async () => {
@@ -984,8 +1098,9 @@ function dyingGateway(store: ComputeStore, dies: "after the event" | "after its 
 		...store,
 		eventWrites: {
 			async put(event) {
-				await store.eventWrites.put(event);
+				const wanted = await store.eventWrites.put(event);
 				if (dies === "after the event") dead = true;
+				return wanted;
 			},
 		},
 		deliveries: {

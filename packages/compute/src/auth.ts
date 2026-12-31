@@ -20,6 +20,7 @@ import {
 	PERSONAL_ACCOUNT_PREFIX,
 	type StoredAccount,
 	type StoredApiKey,
+	type StoredDeletion,
 	type StoredMember,
 	type StoredPersonalToken,
 	type StoredUser,
@@ -63,6 +64,12 @@ export interface KeyPrincipal {
 	 * person's membership, has ended. Never on a call's principal.
 	 */
 	readonly cleanup?: true;
+	/**
+	 * The key's account and role as verified when this principal was loaded (`authenticate`, `liveKeyPrincipal`): reused
+	 * within the same call by `actingAccount`, `accountById` and `roleIn` so they don't read the account and membership
+	 * again. Absent on principals constructed directly (`keyPrincipal`, `cleanupPrincipal`).
+	 */
+	readonly acting?: Acting;
 }
 
 /** What a personal access token limits its person to (`PersonPrincipal.token`). */
@@ -394,8 +401,42 @@ export async function ownerRemains(
 		store.members.get(memberId(key.accountId, key.ownerUserId)),
 		store.accounts.get(key.accountId),
 	]);
-	if (deletion !== undefined || account === undefined || beingDeleted(account)) return false;
-	return account.kind === "personal" || (member !== undefined && madeUnder(key, member));
+	return standingOfLoadedKey(key, { deletion, member, account }) !== undefined;
+}
+
+/** The key's standing in its account from already-read deletion, account and member records, or undefined if none. */
+function standingOfLoadedKey(
+	key: Pick<StoredApiKey, "accountId" | "ownerUserId" | "membership" | "createdAt">,
+	loaded: {
+		readonly deletion?: StoredDeletion;
+		readonly account?: StoredAccount;
+		readonly member?: StoredMember;
+	},
+): Acting | undefined {
+	const { deletion, account, member } = loaded;
+	if (deletion !== undefined || account === undefined || beingDeleted(account)) return undefined;
+	if (account.kind === "personal") {
+		return {
+			account,
+			role: member?.role ?? "member",
+			...(member === undefined ? {} : { membership: membershipOf(member) }),
+		};
+	}
+	if (member === undefined || !madeUnder(key, member)) return undefined;
+	return { account, role: member.role, membership: membershipOf(member) };
+}
+
+async function loadLiveKey(
+	store: ComputeStore,
+	by: { readonly secretHash: string } | { readonly id: string },
+	now: number,
+): Promise<{ readonly key: StoredApiKey; readonly acting: Acting } | undefined> {
+	const loaded = await store.loadApiKey(by);
+	const { key } = loaded;
+	if (key === undefined || key.revokedAt !== undefined) return undefined;
+	if (key.expiresAt !== undefined && key.expiresAt <= now) return undefined;
+	const acting = standingOfLoadedKey(key, loaded);
+	return acting === undefined ? undefined : { key, acting };
 }
 
 /** The API key a secret is, while it is neither revoked nor expired and its person is still in its account. */
@@ -404,11 +445,7 @@ export async function keyForSecret(
 	secret: string,
 	now: number,
 ): Promise<StoredApiKey | undefined> {
-	const [key] = await store.apiKeys.list({ secretHash: await sha256Hex(secret) });
-	if (key === undefined || key.revokedAt !== undefined) return undefined;
-	if (key.expiresAt !== undefined && key.expiresAt <= now) return undefined;
-	if (!(await ownerRemains(store, key))) return undefined;
-	return key;
+	return (await loadLiveKey(store, { secretHash: await sha256Hex(secret) }, now))?.key;
 }
 
 /** The principal the key with `keyId` is, while it is neither revoked nor expired and its person is in its account. */
@@ -417,11 +454,8 @@ export async function liveKeyPrincipal(
 	keyId: string,
 	now: number,
 ): Promise<KeyPrincipal | undefined> {
-	const key = await store.apiKeys.get(keyId);
-	if (key === undefined || key.revokedAt !== undefined) return undefined;
-	if (key.expiresAt !== undefined && key.expiresAt <= now) return undefined;
-	if (!(await ownerRemains(store, key))) return undefined;
-	return keyPrincipal(key);
+	const live = await loadLiveKey(store, { id: keyId }, now);
+	return live === undefined ? undefined : { ...keyPrincipal(live.key), acting: live.acting };
 }
 
 /**
@@ -474,8 +508,9 @@ export async function authenticate(request: Request, options: AuthenticateOption
 	const token = bearerOf(request);
 	if (token === undefined) throw new UnauthenticatedError("This call needs a bearer: an API key or a sign-in");
 	if (token.startsWith(API_KEY_PREFIX)) {
-		const key = await keyForSecret(store, token, now);
-		if (key === undefined) throw new UnauthenticatedError("The API key is not valid");
+		const live = await loadLiveKey(store, { secretHash: await sha256Hex(token) }, now);
+		if (live === undefined) throw new UnauthenticatedError("The API key is not valid");
+		const { key, acting } = live;
 		// The use is recorded at most once a minute (`API_KEY_LAST_USED_PRECISION_MS`), off the call's path: a busy key
 		// costs one write a minute, and no call waits for it. It is written only while the key is still this secret and
 		// unrevoked, so a revoke or a rotation that lands meanwhile is never undone, and only while the stored use is still
@@ -492,7 +527,7 @@ export async function authenticate(request: Request, options: AuthenticateOption
 				)
 				.catch(() => undefined);
 		}
-		return keyPrincipal(key);
+		return { ...keyPrincipal(key), acting };
 	}
 	if (token.startsWith(PERSONAL_TOKEN_PREFIX)) {
 		const [found] = await store.personalTokens.list({ secretHash: await sha256Hex(token) });
@@ -555,9 +590,36 @@ export async function roleIn(
 	principal: Principal,
 	accountId: string,
 	/** The account, where the caller is reading it too. */
-	reading: Promise<StoredAccount | undefined> = store.accounts.get(accountId),
+	reading?: Promise<StoredAccount | undefined>,
+	/** Force a fresh store read (e.g. post-write membership fences in `holdAccount`). */
+	options?: { readonly fresh?: boolean },
 ): Promise<computeSchema.MemberRole | undefined> {
-	return (await standingIn(store, principal, accountId, reading))?.role;
+	if (principal.kind === "key" && principal.accountId !== accountId) {
+		reading?.catch(() => undefined);
+		return undefined;
+	}
+	if (
+		options?.fresh !== true &&
+		principal.kind === "key" &&
+		principal.cleanup !== true &&
+		principal.acting !== undefined
+	) {
+		reading?.catch(() => undefined);
+		return principal.acting.role;
+	}
+	return (await standingIn(store, principal, accountId, reading ?? store.accounts.get(accountId)))?.role;
+}
+
+/** A person's role in an account from already-read account and member records (`loadPerson` with `accountId`). */
+export function personRoleFrom(
+	principal: PersonPrincipal,
+	accountId: string,
+	account: StoredAccount | undefined,
+	member: StoredMember | undefined,
+): computeSchema.MemberRole | undefined {
+	if (tokenRefusal(principal, accountId, account) !== undefined) return undefined;
+	if (account !== undefined && beingDeleted(account)) return undefined;
+	return member?.role;
 }
 
 /** The caller's role in an account as `roleIn` has it, with the membership of their person's that gives it. */
@@ -644,6 +706,9 @@ export async function actingAccount(
 	if (principal.kind === "key" && requested !== undefined && requested !== principal.accountId) {
 		throw new KantelError("forbidden", "An API key acts in its own account only");
 	}
+	if (principal.kind === "key" && principal.cleanup !== true && principal.acting !== undefined) {
+		return principal.acting;
+	}
 	const accountId = requested ?? defaultAccountOf(principal);
 	// Two reads that don't depend on each other: one round trip.
 	const reading = store.accounts.get(accountId);
@@ -661,6 +726,12 @@ export async function actingAccount(
  * in it, so its existence isn't given away.
  */
 export async function accountById(store: ComputeStore, principal: Principal, accountId: string): Promise<Acting> {
+	if (principal.kind === "key" && principal.accountId !== accountId) {
+		throw new KantelError("not_found", "No such account");
+	}
+	if (principal.kind === "key" && principal.cleanup !== true && principal.acting !== undefined) {
+		return principal.acting;
+	}
 	const reading = store.accounts.get(accountId);
 	const [role, account] = await Promise.all([roleIn(store, principal, accountId, reading), reading]);
 	if (role === undefined || account === undefined) throw new KantelError("not_found", "No such account");

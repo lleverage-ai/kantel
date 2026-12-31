@@ -411,7 +411,7 @@ const READS: readonly Read[] = [
 		kind: "webhooks",
 		where: { accountId: "acc_3", enabled: true },
 		index: "compute_api_records_webhooks_by_account",
-		fields: 1,
+		fields: 2,
 	},
 ];
 
@@ -2136,5 +2136,111 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		expect(built).toBeGreaterThan(3);
 		await migrateComputeStore(database.driver);
 		expect(await indexes()).toBe(built);
+	});
+
+	it("uses indexes (no table scan) for loadApiKey, loadPerson with account, targeted snapshotUses, host PK batch and excluded due deliveries", async () => {
+		for (const kind of [nodeSqliteDatabase, pgliteDatabase]) {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const postgres = database.driver.dialect === "postgres";
+			const queries: { sql: string; params: readonly SqlValue[] }[] = [];
+			const driver: SqlDriver = {
+				...database.driver,
+				query(sql, params = []) {
+					queries.push({ sql, params });
+					return database.driver.query(sql, params);
+				},
+			};
+			const store = createSqlComputeStore(driver);
+			await store.users.put({
+				id: "usr_1",
+				name: "Tom",
+				superAdmin: false,
+				personalAccountId: "acc_1",
+				createdAt: 1,
+			});
+			await store.accounts.put({ id: "acc_1", kind: "personal", name: "Tom", createdAt: 1 });
+			await store.members.put({ id: "acc_1:usr_1", accountId: "acc_1", userId: "usr_1", role: "owner", createdAt: 1 });
+			await store.apiKeys.put({
+				id: "key_1",
+				accountId: "acc_1",
+				ownerUserId: "usr_1",
+				name: "k",
+				prefix: "knt_test",
+				secretHash: "hash_1",
+				scopes: ["sandboxes:read"],
+				createdAt: 1,
+			});
+			for (let i = 0; i < 60; i += 1) {
+				await store.hosts.put({
+					id: `host_${i}`,
+					name: `h-${i}`,
+					region: "eu",
+					status: "online",
+					tiers: ["microvm"],
+					createdAt: i,
+				});
+			}
+
+			const explainLast = async (): Promise<string> => {
+				const last = queries.at(-1)!;
+				if (postgres) {
+					const rows = await database.driver.query(`EXPLAIN ${last.sql}`, last.params);
+					return rows.map((row) => String(row["QUERY PLAN"])).join("\n");
+				}
+				const rows = await database.driver.query(`EXPLAIN QUERY PLAN ${last.sql}`, last.params);
+				return rows.map((row) => String(row.detail)).join("\n");
+			};
+
+			queries.splice(0);
+			const loadedKey = await store.loadApiKey({ secretHash: "hash_1" });
+			expect(loadedKey.key?.id).toBe("key_1");
+			expect(loadedKey.account?.id).toBe("acc_1");
+			expect(loadedKey.member?.role).toBe("owner");
+			expect(queries).toHaveLength(1);
+			const keyPlan = await explainLast();
+			if (!postgres) {
+				expect(keyPlan).not.toContain("SCAN compute_api_records");
+				expect(keyPlan).toContain("compute_api_records_api_keys_by_secret_hash");
+			}
+
+			queries.splice(0);
+			const loadedPerson = await store.loadPerson("usr_1", "acc_1");
+			expect(loadedPerson.user?.id).toBe("usr_1");
+			expect(loadedPerson.account?.id).toBe("acc_1");
+			expect(loadedPerson.member?.role).toBe("owner");
+			expect(queries).toHaveLength(1);
+			if (!postgres) {
+				const personPlan = await explainLast();
+				expect(personPlan).not.toContain("SCAN compute_api_records");
+				expect(personPlan).toContain("sqlite_autoindex_compute_api_records_1");
+			}
+
+			queries.splice(0);
+			const hostBatch = await store.hosts.list(undefined, { id: ["host_1", "host_2"] });
+			expect(hostBatch.map((h) => h.id)).toEqual(["host_1", "host_2"]);
+			if (!postgres) {
+				const hostPlan = await explainLast();
+				expect(hostPlan).toContain("sqlite_autoindex_compute_api_records_1");
+				expect(hostPlan).not.toContain("SCAN compute_api_records");
+			}
+
+			queries.splice(0);
+			await store.snapshotUses("acc_1", ["snp_1", "snp_2"]);
+			if (!postgres) {
+				const usesPlan = await explainLast();
+				expect(usesPlan).toContain("compute_api_records_sandboxes_by_snapshot_source");
+				expect(usesPlan).not.toContain("SCAN compute_api_records");
+			}
+
+			queries.splice(0);
+			await store.listDueDeliveries(1000, 10, { excludeWebhookIds: ["whk_slow"] });
+			if (!postgres) {
+				const duePlan = await explainLast();
+				expect(duePlan).toContain("compute_api_records_deliveries_pending_due");
+				expect(duePlan).not.toContain("SCAN compute_api_records");
+			}
+		}
 	});
 });

@@ -1211,12 +1211,12 @@ export const webhookWants = (webhook: StoredWebhook, event: StoredEvent): boolea
 export interface EventWrites {
 	/**
 	 * Stores the event, replacing one with its ID, and in the same write its outbox record (unclaimed), when a webhook
-	 * wants it then (`webhookWants`): an event no webhook wants has no delivery to queue, and costs no record. A store may
-	 * write the record for an event no webhook wants (the SQL store matches webhooks' JSON as text, and may match too
-	 * much), never skip it for one a webhook wants. Storing an event again under its ID adds no delivery: deliveries' IDs
-	 * come from the event's and the webhook's.
+	 * wants it then (`webhookWants`): an event no webhook wants has no delivery to queue, and costs no record. Answers
+	 * the enabled webhooks subscribed to the event when the write already read them (or `[]` when none wants it), or
+	 * `undefined` when the caller should look them up. Storing an event again under its ID adds no delivery: deliveries'
+	 * IDs come from the event's and the webhook's.
 	 */
-	put(event: StoredEvent): Promise<void>;
+	put(event: StoredEvent): Promise<readonly StoredWebhook[] | undefined>;
 }
 
 /**
@@ -1560,10 +1560,29 @@ export interface ComputeStore {
 	readonly persistent?: boolean;
 	readonly users: Collection<StoredUser>;
 	/**
-	 * Reads a user's `users` and `deletions` records together in one store lookup (`authenticate`, `liveToken`), cutting
-	 * two point reads down to one without caching.
+	 * Reads a user's `users` and `deletions` records together in one store lookup (`authenticate`, `liveToken`), and
+	 * optionally their `accounts` and `members` records for `accountId` (`watchEvents`), cutting multiple point reads
+	 * down to one without caching.
 	 */
-	loadPerson(userId: string): Promise<{ readonly user?: StoredUser; readonly deletion?: StoredDeletion }>;
+	loadPerson(
+		userId: string,
+		accountId?: string,
+	): Promise<{
+		readonly user?: StoredUser;
+		readonly deletion?: StoredDeletion;
+		readonly account?: StoredAccount;
+		readonly member?: StoredMember;
+	}>;
+	/**
+	 * Reads an API key (by `secretHash` or `id`) together with its owner's deletion, account and membership in one store
+	 * lookup (`authenticate`, `liveKeyPrincipal`), cutting four reads down to one without caching.
+	 */
+	loadApiKey(by: { readonly secretHash: string } | { readonly id: string }): Promise<{
+		readonly key?: StoredApiKey;
+		readonly deletion?: StoredDeletion;
+		readonly account?: StoredAccount;
+		readonly member?: StoredMember;
+	}>;
 	readonly accounts: Collection<StoredAccount>;
 	readonly members: Collection<StoredMember>;
 	readonly invites: Collection<StoredInvite>;
@@ -1619,10 +1638,10 @@ export interface ComputeStore {
 	listSandboxesForSweep(): Promise<SweepSandboxSummary[]>;
 	/**
 	 * Counts how many of `accountId`'s sandboxes (deleted included) name each snapshot in `source.snapshotId` or
-	 * `upgradedFrom.snapshotId`. SQL stores answer this from an index over snapshot-backed sandboxes without loading
-	 * template-backed runner sandboxes into memory.
+	 * `upgradedFrom.snapshotId`. When `snapshotIds` is given, counts only those snapshots so a page read never returns
+	 * every snapshot-backed sandbox in the account.
 	 */
-	snapshotUses(accountId: string): Promise<Map<string, number>>;
+	snapshotUses(accountId: string, snapshotIds?: readonly string[]): Promise<Map<string, number>>;
 	/**
 	 * The running time of `accountId`'s sandboxes since `since`: every undeleted one, then the deleted ones whose last run
 	 * ended after it, at most `limit` a page, `after` being the last page's `next`. A sandbox deleted between the two
@@ -1715,9 +1734,14 @@ export interface ComputeStore {
 	deleteIdempotencyByPrefix(prefix: string, limit: number): Promise<number>;
 	/**
 	 * Up to `limit` pending webhook deliveries due by `at` (`nextAttemptAt <= at`, or absent), oldest due first,
-	 * without loading pending deliveries due later into memory.
+	 * without loading pending deliveries due later into memory. `excludeWebhookIds` skips webhooks whose in-flight
+	 * slots are already full so one slow backlog cannot starve other endpoints.
 	 */
-	listDueDeliveries(at: number, limit: number): Promise<StoredDelivery[]>;
+	listDueDeliveries(
+		at: number,
+		limit: number,
+		options?: { readonly excludeWebhookIds?: readonly string[] },
+	): Promise<StoredDelivery[]>;
 	/** Up to `limit` outbox records due by `at` (`outboxDue`), oldest due first, without loading the rest. */
 	listDueOutbox(at: number, limit: number): Promise<StoredEventOutbox[]>;
 	/**
@@ -2241,9 +2265,11 @@ function memoryEventWrites(
 	return {
 		async put(event) {
 			events.set(event);
-			if ([...webhooks.records.values()].some((webhook) => webhookWants(webhook, event))) {
-				outbox.set(eventOutboxOf(event));
-			}
+			const wanted = [...webhooks.records.values()]
+				.filter((webhook) => webhookWants(webhook, event))
+				.map((webhook) => structuredClone(webhook));
+			if (wanted.length > 0) outbox.set(eventOutboxOf(event));
+			return wanted;
 		},
 	};
 }
@@ -2443,6 +2469,7 @@ export function createMemoryStore(): ComputeStore {
 	const sandboxes = memoryTable<StoredSandbox>();
 	const commands = memoryTable<StoredCommand>();
 	const snapshots = memoryTable<StoredSnapshot>();
+	const apiKeys = memoryTable<StoredApiKey>();
 	const deletions = memoryTable<StoredDeletion>();
 	const departures = memoryTable<StoredDeparture>();
 	const stickyDisks = memoryTable<StoredStickyDisk>();
@@ -2469,11 +2496,36 @@ export function createMemoryStore(): ComputeStore {
 	const historyTables = { deliveries, events, eventOutbox, egress, sandboxSamples } as const;
 	return {
 		users: users.collection,
-		async loadPerson(userId) {
-			const [user, deletion] = await Promise.all([users.collection.get(userId), deletions.collection.get(userId)]);
+		async loadPerson(userId, accountId) {
+			const [user, deletion, account, member] = await Promise.all([
+				users.collection.get(userId),
+				deletions.collection.get(userId),
+				accountId === undefined ? Promise.resolve(undefined) : accounts.collection.get(accountId),
+				accountId === undefined ? Promise.resolve(undefined) : members.collection.get(`${accountId}:${userId}`),
+			]);
 			return {
 				...(user === undefined ? {} : { user }),
 				...(deletion === undefined ? {} : { deletion }),
+				...(account === undefined ? {} : { account }),
+				...(member === undefined ? {} : { member }),
+			};
+		},
+		async loadApiKey(by) {
+			const key =
+				"id" in by
+					? await apiKeys.collection.get(by.id)
+					: (await apiKeys.collection.list({ secretHash: by.secretHash }))[0];
+			if (key === undefined) return {};
+			const [deletion, account, member] = await Promise.all([
+				deletions.collection.get(key.ownerUserId),
+				accounts.collection.get(key.accountId),
+				members.collection.get(`${key.accountId}:${key.ownerUserId}`),
+			]);
+			return {
+				key,
+				...(deletion === undefined ? {} : { deletion }),
+				...(account === undefined ? {} : { account }),
+				...(member === undefined ? {} : { member }),
 			};
 		},
 		accounts: accounts.collection,
@@ -2503,7 +2555,7 @@ export function createMemoryStore(): ComputeStore {
 		sandboxes: sandboxes.collection,
 		commands: commands.collection,
 		snapshots: snapshots.collection,
-		apiKeys: memoryCollection(),
+		apiKeys: apiKeys.collection,
 		personalTokens: memoryCollection(),
 		webhooks: webhooks.collection,
 		deliveries: deliveries.collection,
@@ -2533,14 +2585,20 @@ export function createMemoryStore(): ComputeStore {
 				.filter(({ record }) => wanted.has(record.state))
 				.map(({ record }) => sweepSummaryOf(structuredClone(record)));
 		},
-		async snapshotUses(accountId) {
+		async snapshotUses(accountId, snapshotIds) {
 			const uses = new Map<string, number>();
+			const filter = snapshotIds === undefined ? undefined : new Set(snapshotIds);
+			if (filter !== undefined && filter.size === 0) return uses;
 			for (const sandbox of sandboxes.records.values()) {
 				if (sandbox.accountId !== accountId) continue;
 				const from = sandbox.source?.snapshotId;
-				if (from !== undefined) uses.set(from, (uses.get(from) ?? 0) + 1);
+				if (from !== undefined && (filter === undefined || filter.has(from))) {
+					uses.set(from, (uses.get(from) ?? 0) + 1);
+				}
 				const into = sandbox.upgradedFrom?.snapshotId;
-				if (into !== undefined) uses.set(into, (uses.get(into) ?? 0) + 1);
+				if (into !== undefined && (filter === undefined || filter.has(into))) {
+					uses.set(into, (uses.get(into) ?? 0) + 1);
+				}
 			}
 			return uses;
 		},
@@ -2687,13 +2745,20 @@ export function createMemoryStore(): ComputeStore {
 			}
 			return removed;
 		},
-		listDueDeliveries: async (at, limit) =>
-			soonestDue(
-				recordsOf(deliveries).filter((delivery) => delivery.state === "pending"),
+		listDueDeliveries: async (at, limit, options) => {
+			const excluded =
+				options?.excludeWebhookIds !== undefined && options.excludeWebhookIds.length > 0
+					? new Set(options.excludeWebhookIds)
+					: undefined;
+			return soonestDue(
+				recordsOf(deliveries).filter(
+					(delivery) => delivery.state === "pending" && (excluded === undefined || !excluded.has(delivery.webhookId)),
+				),
 				(delivery) => delivery.nextAttemptAt ?? 0,
 				at,
 				limit,
-			),
+			);
+		},
 		listDueOutbox: async (at, limit) => soonestDue(recordsOf(eventOutbox), outboxDue, at, limit),
 		async completeDelivery(deliveryId, webhookId, apply) {
 			const currentDelivery = deliveries.records.get(deliveryId);
@@ -2954,7 +3019,7 @@ export function fenceClosedAccounts(store: ComputeStore): ComputeStore {
 		// outbox record first, behind the write.
 		eventWrites: {
 			async put(event) {
-				await store.eventWrites.put(event);
+				const wanted = await store.eventWrites.put(event);
 				open(event.accountId)
 					.then(async (yes) => {
 						if (yes) return;
@@ -2962,6 +3027,7 @@ export function fenceClosedAccounts(store: ComputeStore): ComputeStore {
 						await store.events.delete(event.id);
 					})
 					.catch(() => undefined);
+				return wanted;
 			},
 		},
 		sandboxSamples: fenced(store.sandboxSamples, byAccount),
