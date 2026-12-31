@@ -15,6 +15,7 @@ import { FILE_STREAM_WINDOW_BYTES } from "@kantel/hosts/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import { CLUSTER_PATH, createGatewayCluster, createPeerTransport } from "../../src/gateway/cluster.ts";
+import { eventually } from "./eventually.ts";
 
 const MIB = 1024 * 1024;
 const servers: Server[] = [];
@@ -102,10 +103,10 @@ describe("a port's stream between replicas", () => {
 		await settled();
 		expect(port.sent).toBe(FILE_STREAM_WINDOW_BYTES);
 		const reading = setInterval(() => stream.ack?.(got.bytes), 1);
-		await vi.waitFor(() => expect(got.bytes).toBe(32 * MIB), 10_000);
+		await eventually(() => expect(got.bytes).toBe(32 * MIB), 10_000);
 		clearInterval(reading);
 		stream.write(new TextEncoder().encode("7"));
-		await vi.waitFor(() => expect(port.written).toEqual(["7"]));
+		await eventually(() => expect(port.written).toEqual(["7"]));
 		stream.close();
 	});
 
@@ -127,7 +128,7 @@ describe("a port's stream between replicas", () => {
 			if (binary) bytes += data.byteLength;
 			else text.push(data.toString());
 		});
-		await vi.waitFor(() => expect(bytes).toBe(8 * MIB), 10_000);
+		await eventually(() => expect(bytes).toBe(8 * MIB), 10_000);
 		expect(text).toEqual(["open"]);
 		expect(port.sent).toBe(8 * MIB);
 		socket.terminate();
@@ -143,10 +144,10 @@ describe("a port's stream between replicas", () => {
 		});
 		const peer = { id: "rep_b", url: await listening(server), publicKey: "", startedAt: 0, heartbeatAt: 0 };
 		const { stream, got } = await open(peer, await createReplicaKey(), true);
-		await vi.waitFor(() => expect(got.bytes).toBe(2 * MIB));
+		await eventually(() => expect(got.bytes).toBe(2 * MIB));
 		stream.ack?.(got.bytes);
 		stream.write(new TextEncoder().encode("hello"));
-		await vi.waitFor(() => expect(written).toContain("hello"));
+		await eventually(() => expect(written).toContain("hello"));
 		expect(written).toEqual(["hello"]);
 	});
 });
