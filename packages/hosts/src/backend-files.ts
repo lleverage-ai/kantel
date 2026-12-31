@@ -72,6 +72,12 @@ interface ReadQueue {
 	wake?: () => void;
 }
 
+/**
+ * How many `sandbox.files.part` calls one `writeFilePart` keeps in flight at once: overlaps host round trips while
+ * keeping gateway memory bounded (one 2 MiB fill buffer plus at most two 2 MiB chunks encoded in flight per part).
+ */
+const FILE_PART_IN_FLIGHT = 2;
+
 export interface BackendFilesOptions {
 	readonly hosts: Pick<HostsService, "sandboxes">;
 	readonly now: () => number;
@@ -106,12 +112,13 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 		}
 	}
 
-	/** Refuses a sandbox whose host doesn't take files in parts: an older kantel-host would answer an unknown method. */
-	async function partsHost(sandboxId: string): Promise<void> {
+	/** Refuses a sandbox whose host doesn't take files in parts, returning its host ID so callers don't look it up again. */
+	async function partsHost(sandboxId: string): Promise<string> {
 		const { hostId } = await tierOf(sandboxId);
 		if (!(await featuresOf(hostId)).includes(HOST_FEATURES.fileParts)) {
 			throw new KantelError("not_supported", "This sandbox's host can't take files in parts; upgrade kantel-host");
 		}
+		return hostId;
 	}
 
 	return {
@@ -288,7 +295,7 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 				throw new KantelError("not_supported", "This sandbox's host can't extract archives; upgrade kantel-host");
 			}
 			// As long as a large archive takes to write out.
-			await call(sandboxId, HostMethods.fileExtract, { archive, target }, undefined, 30 * 60_000);
+			await call(sandboxId, HostMethods.fileExtract, { archive, target }, undefined, 30 * 60_000, undefined, hostId);
 		},
 		async writeFileStream(sandboxId, path, body, mode) {
 			await streamingHost(sandboxId);
@@ -344,33 +351,67 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 			return { size: end.size };
 		},
 		async writeFilePart(sandboxId, path, upload, offset, body) {
-			await partsHost(sandboxId);
-			// The body goes to the host in calls of at most FILE_PART_CALL_MAX_BYTES at their own offsets, one at a time:
-			// each is relayed between replicas as any call is, and no more than one is held here.
+			const hostId = await partsHost(sandboxId);
+			// The host's binary file stream (`sandbox.files.open`) writes a whole file only (no upload ID or offset), so
+			// parts stay on `sandbox.files.part` calls of at most FILE_PART_CALL_MAX_BYTES — relayed between replicas as any
+			// call is — with the sandbox's host looked up once and up to FILE_PART_IN_FLIGHT calls under way at once.
 			const buffer = new Uint8Array(FILE_PART_CALL_MAX_BYTES);
 			let filled = 0;
+			let sent = 0;
 			let written = 0;
-			const flush = async () => {
+			let failed = false;
+			let firstError: unknown;
+			const inFlight = new Set<Promise<void>>();
+			const dispatch = async () => {
+				// Wait for a free slot before encoding or reading further so host backpressure bounds gateway memory.
+				while (inFlight.size >= FILE_PART_IN_FLIGHT) {
+					await Promise.race(inFlight);
+					if (failed) throw firstError;
+				}
+				const size = filled;
+				const at = offset + sent;
+				sent += size;
 				const params: HostFilePart = {
 					sandboxId,
 					path,
 					upload,
-					offset: offset + written,
-					data: toBase64(buffer.subarray(0, filled)),
+					offset: at,
+					data: toBase64(buffer.subarray(0, size)),
 				};
-				const answer = await call<{ readonly size: number }>(sandboxId, HostMethods.filePart, params);
-				if (answer.size !== filled) {
-					throw new KantelError(
-						"unavailable",
-						`The sandbox's host wrote ${answer.size} bytes of a ${filled}-byte part`,
-					);
-				}
-				written += filled;
 				filled = 0;
+				const pending = call<{ readonly size: number }>(
+					sandboxId,
+					HostMethods.filePart,
+					params,
+					undefined,
+					undefined,
+					undefined,
+					hostId,
+				)
+					.then((answer) => {
+						if (answer.size !== size) {
+							throw new KantelError(
+								"unavailable",
+								`The sandbox's host wrote ${answer.size} bytes of a ${size}-byte part`,
+							);
+						}
+						written += size;
+					})
+					.catch((error) => {
+						if (!failed) {
+							failed = true;
+							firstError = error;
+						}
+					})
+					.finally(() => {
+						inFlight.delete(pending);
+					});
+				inFlight.add(pending);
 			};
 			const reader = body.getReader();
 			try {
 				for (;;) {
+					if (failed) throw firstError;
 					const { value, done } = await reader.read();
 					if (done) break;
 					let at = 0;
@@ -379,19 +420,22 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 						buffer.set(value.subarray(at, at + take), filled);
 						filled += take;
 						at += take;
-						if (filled === buffer.byteLength) await flush();
+						if (filled === buffer.byteLength) await dispatch();
 					}
 				}
 				// An empty part still makes the upload (an empty file).
-				if (filled > 0 || written === 0) await flush();
+				if (filled > 0 || sent === 0) await dispatch();
+				await Promise.all(inFlight);
+				if (failed) throw firstError;
 			} catch (error) {
 				reader.cancel().catch(() => undefined);
+				await Promise.allSettled(inFlight);
 				throw error;
 			}
 			return { size: written };
 		},
 		async completeFileParts(sandboxId, path, upload, size, sha256, mode) {
-			await partsHost(sandboxId);
+			const hostId = await partsHost(sandboxId);
 			const params: HostFilePart = { sandboxId, path, upload, size, sha256, ...(mode === undefined ? {} : { mode }) };
 			// As long as reading a large file through for its SHA-256 takes.
 			const answer = await call<{ readonly size: number }>(
@@ -400,13 +444,15 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 				params,
 				undefined,
 				30 * 60_000,
+				undefined,
+				hostId,
 			);
 			return { name: path.split("/").pop() ?? path, path, kind: "file", size: answer.size, modifiedAt: now() };
 		},
 		async abortFileParts(sandboxId, path, upload) {
-			await partsHost(sandboxId);
+			const hostId = await partsHost(sandboxId);
 			const params: HostFilePart = { sandboxId, path, upload };
-			await call(sandboxId, HostMethods.fileAbort, params);
+			await call(sandboxId, HostMethods.fileAbort, params, undefined, undefined, undefined, hostId);
 		},
 		async deleteFile(sandboxId, path) {
 			await call(sandboxId, "sandbox.files.delete", { path, recursive: true });
