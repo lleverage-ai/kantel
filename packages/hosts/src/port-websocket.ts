@@ -64,12 +64,85 @@ const HANDSHAKE_HEADERS = new Set(["host", "upgrade", "connection", "content-len
 const NO_ROOM = "Too much is on its way to clients at once: try again shortly";
 const clean = (value: string) => value.replace(/[\r\n]+/g, " ");
 
-function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
-	if (a.length === 0) return b;
-	const out = new Uint8Array(a.length + b.length);
-	out.set(a);
-	out.set(b, a.length);
-	return out;
+/** How much room an empty `Unread` keeps for the next message, in bytes: little, as a gateway holds many quiet sockets. */
+const KEPT_ROOM = 4096;
+
+/**
+ * What a server sent and nobody has read yet, in one piece. Each byte is copied about once however small the pieces it
+ * came in and however large the message: room is doubled as it runs out, and what is read is only stepped over. The room
+ * is what it costs, so that is what is counted (`held`), and room more than half empty is let go.
+ */
+class Unread {
+	#bytes = new Uint8Array(0);
+	#from = 0;
+	#to = 0;
+	/** How long the frame it begins with says it is, once known: room for it needn't be more. */
+	expected = 0;
+
+	get length(): number {
+		return this.#to - this.#from;
+	}
+
+	/** What it takes, in bytes, with `more` added: its room, or while that is little, what is in it. */
+	held(more = 0): number {
+		const room = this.#roomWith(more);
+		return room > KEPT_ROOM ? room : this.length + more;
+	}
+
+	/** The room it has, or would have with `more` bytes added. */
+	#roomWith(more: number): number {
+		const needed = this.length + more;
+		// What was read is written over where it is as long as what is unread, so moving that was paid for by reading it.
+		const fits = this.#to + more <= this.#bytes.length || (this.#from >= this.length && needed <= this.#bytes.length);
+		if (fits) return this.#bytes.length;
+		const doubled = Math.max(needed, this.length * 2);
+		return this.expected === 0 ? doubled : Math.max(needed, Math.min(doubled, this.expected));
+	}
+
+	/** What is unread: a view that the next `add` may move. */
+	view(): Uint8Array {
+		return this.#bytes.subarray(this.#from, this.#to);
+	}
+
+	add(more: Uint8Array): void {
+		if (this.#to + more.length > this.#bytes.length) {
+			const unread = this.view();
+			const room = this.#roomWith(more.length);
+			if (room !== this.#bytes.length) this.#bytes = new Uint8Array(room);
+			this.#bytes.set(unread);
+			this.#from = 0;
+			this.#to = unread.length;
+		}
+		this.#bytes.set(more, this.#to);
+		this.#to += more.length;
+	}
+
+	/** Steps over the first `count` bytes. What is left is copied out of room twice its size, which reading that paid for. */
+	skip(count: number): void {
+		this.expected = 0;
+		this.#from += count;
+		if (this.#bytes.length > KEPT_ROOM && this.length * 2 < this.#bytes.length) {
+			this.#bytes = this.#bytes.slice(this.#from, this.#to);
+			this.#to = this.#bytes.length;
+			this.#from = 0;
+		} else if (this.#from === this.#to) {
+			this.#from = 0;
+			this.#to = 0;
+		}
+	}
+
+	clear(): void {
+		this.expected = 0;
+		this.#from = 0;
+		this.#to = 0;
+		this.#bytes = new Uint8Array(0);
+	}
+}
+
+/** What a server answers `key` with. */
+async function acceptOf(key: string): Promise<string> {
+	const digest = await crypto.subtle.digest("SHA-1", encoder.encode(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`));
+	return btoa(String.fromCharCode(...new Uint8Array(digest)));
 }
 
 /** One client frame: FIN set, masked as RFC 6455 requires of a client. */
@@ -114,15 +187,15 @@ export function openPortWebSocket(
 	let stream: PortStream | undefined;
 	let closed = false;
 	let handshaken = false;
-	let buffer: Uint8Array = new Uint8Array(0);
+	const unread = new Unread();
 	const pending = preOpenBuffer();
 	let fragments: Uint8Array[] = [];
 	let fragmentBinary = false;
 	let fragmentBytes = 0;
-	/** What this socket has counted against `budget`: its buffer and fragments, as last counted. */
+	/** What this socket has counted against `budget`: what is unread and its fragments, as last counted. */
 	let counted = 0;
-	/** What it holds: its buffer, its fragments' bytes, and each fragment's own keep however few bytes it has. */
-	const holding = () => buffer.length + fragmentBytes + fragments.length * FRAGMENT_OVERHEAD;
+	/** What it holds: what is unread, its fragments' bytes, and each fragment's own keep however few bytes it has. */
+	const holding = (more = 0) => unread.held(more) + fragmentBytes + fragments.length * FRAGMENT_OVERHEAD;
 	/** Counts `now` as what it holds; false, with nothing changed, when that is more than the budget lets it. */
 	const recount = (now: number): boolean => {
 		if (now > counted && budget?.take(now - counted) === false) return false;
@@ -141,7 +214,7 @@ export function openPortWebSocket(
 		closed = true;
 		clearTimeout(opening);
 		pending.clear();
-		buffer = new Uint8Array(0);
+		unread.clear();
 		fragments = [];
 		fragmentBytes = 0;
 		recount(0);
@@ -154,6 +227,8 @@ export function openPortWebSocket(
 	);
 
 	const key = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+	/** What the server is to answer it with, known before it is asked. */
+	let accept: string | undefined;
 	const extra = Object.entries(options.headers ?? {})
 		.filter(([name]) => {
 			const lower = name.toLowerCase();
@@ -169,6 +244,7 @@ export function openPortWebSocket(
 
 	const frames = () => {
 		for (;;) {
+			const buffer = unread.view();
 			if (buffer.length < 2) return;
 			const first = buffer[0] ?? 0;
 			const second = buffer[1] ?? 0;
@@ -197,11 +273,14 @@ export function openPortWebSocket(
 			if (opcode >= 0x8 && length > 125) return finish(1002, "A control frame is too big");
 			const maskKey = masked ? buffer.subarray(offset, offset + 4) : undefined;
 			if (masked) offset += 4;
-			if (buffer.length < offset + length) return;
+			if (buffer.length < offset + length) {
+				unread.expected = offset + length;
+				return;
+			}
 			const payload = buffer.slice(offset, offset + length);
 			if (maskKey !== undefined)
 				for (let i = 0; i < payload.length; i++) payload[i] = (payload[i] ?? 0) ^ (maskKey[i & 3] ?? 0);
-			buffer = buffer.slice(offset + length);
+			unread.skip(offset + length);
 			if (opcode === 0x8) {
 				const code = payload.length >= 2 ? ((payload[0] ?? 0) << 8) | (payload[1] ?? 0) : 1005;
 				write(encodeClientFrame(0x8, payload.subarray(0, 2)));
@@ -243,9 +322,10 @@ export function openPortWebSocket(
 	const receive = (bytes: Uint8Array) => {
 		if (closed) return;
 		// Counted before it is held: with no room for it, the socket is closed instead.
-		if (!recount(holding() + bytes.length)) return finish(1009, NO_ROOM);
-		buffer = concat(buffer, bytes);
+		if (!recount(holding(bytes.length))) return finish(1009, NO_ROOM);
+		unread.add(bytes);
 		if (!handshaken) {
+			const buffer = unread.view();
 			let end = -1;
 			for (let i = 3; i < buffer.length; i++) {
 				if (buffer[i - 3] === 13 && buffer[i - 2] === 10 && buffer[i - 1] === 13 && buffer[i] === 10) {
@@ -259,12 +339,16 @@ export function openPortWebSocket(
 			}
 			const head = decoder.decode(buffer.subarray(0, end));
 			if (!/^HTTP\/1\.1 101 /.test(head)) return finish(1011, `The server refused: ${head.split("\r\n")[0] ?? ""}`);
+			// What only a server that read this request as a WebSocket's would answer (RFC 6455, 4.1), as browsers ask of it.
+			if (/\r\nsec-websocket-accept:[ \t]*([^\r\n]*)/i.exec(head)?.[1]?.trim() !== accept) {
+				return finish(1002, "The server's handshake isn't an answer to this one");
+			}
 			// The server may choose only one of those offered, as RFC 6455 says; none offered, none chosen.
 			const chosen = /\r\nsec-websocket-protocol:[ \t]*([^\r\n]*)/i.exec(head)?.[1]?.trim();
 			if (chosen !== undefined && chosen !== "" && !offered.includes(chosen)) {
 				return finish(1002, "The server chose a subprotocol nobody offered");
 			}
-			buffer = buffer.slice(end);
+			unread.skip(end);
 			handshaken = true;
 			clearTimeout(opening);
 			for (const bytes of pending.take()) stream?.write(bytes);
@@ -274,9 +358,10 @@ export function openPortWebSocket(
 		if (!closed) recount(holding());
 	};
 
-	open({ data: receive, end: (reason) => finish(1006, reason) }).then(
-		(opened) => {
+	Promise.all([open({ data: receive, end: (reason) => finish(1006, reason) }), acceptOf(key)]).then(
+		([opened, expected]) => {
 			if (closed) return opened.close();
+			accept = expected;
 			stream = opened;
 			opened.write(encoder.encode(request));
 		},
