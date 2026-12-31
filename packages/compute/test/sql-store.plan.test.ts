@@ -2104,9 +2104,10 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 					ran.push({ sql, params });
 					return database.driver.query(sql, params);
 				},
-				batch(statements) {
+				batch: (statements) => database.driver.batch(statements),
+				async batchQuery(statements) {
 					ran.push(...statements);
-					return database.driver.batch(statements);
+					return (await database.driver.batchQuery?.(statements)) ?? [];
 				},
 			});
 			const replaced = await store.admitSavedSnapshot({ id: "snap_0", accountId: "acc_0" }, (saved) =>

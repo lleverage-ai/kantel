@@ -1418,9 +1418,10 @@ for (const kind of testDatabaseKinds()) {
 			const store = createSqlComputeStore({
 				dialect: database.driver.dialect,
 				query: (sql, params) => database.driver.query(sql, params),
-				async batch(statements) {
+				batch: (statements) => database.driver.batch(statements),
+				async batchQuery(statements) {
 					await meanwhile.shift()?.();
-					await database.driver.batch(statements);
+					return (await database.driver.batchQuery?.(statements)) ?? [];
 				},
 			});
 			const other = createSqlComputeStore(database.driver);
@@ -1449,6 +1450,60 @@ for (const kind of testDatabaseKinds()) {
 			await store.admitSavedSnapshot({ id: "snap_c", accountId: "acc_a" }, retire);
 			expect(await store.snapshots.get("snap_b")).toBeUndefined();
 			expect((await store.snapshots.get("snap_c"))?.state).toBe("ready");
+
+			// Taken back by the sweep: nothing written, and what it was to replace left as it is.
+			await store.snapshots.put(save("snap_d", "creating"));
+			meanwhile.push(() => other.snapshots.update("snap_d", (current) => ({ ...current, state: "deleting" })));
+			expect(await store.admitSavedSnapshot({ id: "snap_d", accountId: "acc_a" }, retire)).toBeUndefined();
+			expect((await store.snapshots.get("snap_c"))?.state).toBe("ready");
+		});
+
+		it("answers a save by what it wrote, though another has replaced it before the answer comes", async () => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			// What another gateway does once the save is written, before its answer is here.
+			const after: (() => Promise<unknown>)[] = [];
+			const store = createSqlComputeStore({
+				dialect: database.driver.dialect,
+				query: (sql, params) => database.driver.query(sql, params),
+				batch: (statements) => database.driver.batch(statements),
+				async batchQuery(statements) {
+					const answers = (await database.driver.batchQuery?.(statements)) ?? [];
+					await after.shift()?.();
+					return answers;
+				},
+			});
+			const other = createSqlComputeStore(database.driver);
+			const save = (id: string, state: StoredSnapshot["state"]): StoredSnapshot => ({
+				id,
+				accountId: "acc_a",
+				sandboxType: "microvm",
+				kind: "saved",
+				name: "one",
+				state,
+				memory: false,
+				createdAt: 100,
+			});
+			const retire = (saved: readonly StoredSnapshot[]) =>
+				saved.map((snapshot) => ({ ...snapshot, state: "deleting" as const }));
+			// Its record marked by the other, or gone altogether.
+			for (const gone of [false, true]) {
+				const [old, first, second] = [`snap_old_${gone}`, `snap_first_${gone}`, `snap_second_${gone}`];
+				await store.snapshots.put(save(old, "ready"));
+				await store.snapshots.put(save(first, "creating"));
+				await store.snapshots.put(save(second, "creating"));
+				let others: readonly StoredSnapshot[] | undefined;
+				after.push(async () => {
+					others = await other.admitSavedSnapshot({ id: second, accountId: "acc_a" }, retire);
+					if (gone) await other.snapshots.delete(first);
+				});
+				const replaced = await store.admitSavedSnapshot({ id: first, accountId: "acc_a" }, retire);
+				expect(ids(replaced ?? [])).toEqual([old]);
+				expect(ids(others ?? [])).toEqual([first]);
+				expect(ids(await store.snapshots.list({ state: "ready" }))).toEqual([second]);
+				await store.snapshots.delete(second);
+			}
 		});
 
 		it("leaves one saved snapshot ready where saves, and a change of the one replaced, meet as they write", async () => {
@@ -1459,13 +1514,17 @@ for (const kind of testDatabaseKinds()) {
 			const store = createSqlComputeStore({
 				...database.driver,
 				query: (sql, params) => database.driver.query(sql, params),
-				batch(statements) {
+				batchQuery(statements) {
 					const first = statements.findIndex(({ sql }) => sql.startsWith("UPDATE"));
 					const slowly =
 						database.driver.dialect === "postgres"
 							? statements.toSpliced(first + 1, 0, { sql: "SELECT pg_sleep(0.3)" })
 							: statements;
-					return database.driver.batch(slowly);
+					if (database.driver.batchQuery === undefined) throw new Error("no batchQuery");
+					// Its answer is told by its place, so the sleep's is left out of them.
+					return database.driver
+						.batchQuery(slowly)
+						.then((answers) => (slowly === statements ? answers : answers.toSpliced(first + 1, 1)));
 				},
 			});
 			const save = (id: string, state: StoredSnapshot["state"]): StoredSnapshot => ({
@@ -1517,6 +1576,10 @@ for (const kind of testDatabaseKinds()) {
 					throw Object.assign(new Error("query timeout"), { code: "57014" });
 				},
 				async batch() {
+					queries++;
+					throw Object.assign(new Error("connection dropped"), { code: "08006" });
+				},
+				async batchQuery() {
 					queries++;
 					throw Object.assign(new Error("connection dropped"), { code: "08006" });
 				},

@@ -3,7 +3,8 @@
 The SQL seam Kantel's durable stores run on, so one store serves the self-hosted target (Postgres) and Cloudflare
 (D1, or a Durable Object's SQLite).
 
-- `SqlDriver` (`.`): `dialect`, `query(sql, params)` and `batch(statements)`, which runs statements atomically.
+- `SqlDriver` (`.`): `dialect`, `query(sql, params)`, `batch(statements)`, which runs statements atomically, and
+  `batchQuery(statements)`, the same with each statement's rows.
   Statements use `?` placeholders. There are no interactive transactions, because D1 has none.
 - `@kantel/sql/postgres`: `postgresPoolDriver(pool)` over `pg`'s `Pool` (each batch in `BEGIN` … `COMMIT`),
   `postgresTransactionalDriver(db)` over PGlite, and `postgresClientDriver(client)` over a client already in the

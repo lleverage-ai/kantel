@@ -29,8 +29,8 @@ export interface SqlDriver {
 	 */
 	batch(statements: readonly SqlStatement[]): Promise<void>;
 	/**
-	 * Optional atomic batch that returns each statement's result rows in order. Present on SQLite drivers whose batch
-	 * runs in one request or transaction and already receives every statement's rows.
+	 * `batch`, answering each statement's rows in order: what a write in it did, told by the write itself. Every driver
+	 * here has it; optional for one that wraps another.
 	 */
 	batchQuery?(statements: readonly SqlStatement[]): Promise<SqlRow[][]>;
 	/**

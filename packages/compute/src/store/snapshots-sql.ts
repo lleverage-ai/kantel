@@ -12,7 +12,6 @@ import {
 	fieldsObject,
 	numberField,
 	parse,
-	SELECT_VERSIONED,
 	snapshotOf,
 	sqlCollection,
 	textField,
@@ -189,6 +188,7 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 			return (await driver.query(expiredAutomaticSql, [at])).map((row) => parse<StoredSnapshot>(row));
 		},
 		async admitSavedSnapshot({ id, accountId }, admit) {
+			if (driver.batchQuery === undefined) throw new Error("The compute store needs a SQL driver with batchQuery");
 			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
 				const rows = (
 					await driver.query(
@@ -202,21 +202,22 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 				if (saving?.state !== "creating") return undefined;
 				const replaced = admit(rows.flatMap(({ record }) => (record.state === "ready" ? [record] : [])));
 				const data = JSON.stringify({ ...saving, state: "ready" } satisfies StoredSnapshot);
-				const written = [id, ...replaced.map((record) => record.id)];
-				await driver.batch([
-					// On Postgres, saves of one account take turns, and what is to be written is held from here: so what the first
-					// write finds as read still is for the rest. SQLite has one writer at a time.
-					...(postgres
-						? [
-								{ sql: "SELECT pg_advisory_xact_lock(731610203, hashtext(?))", params: [accountId] },
-								{
-									sql: `SELECT id FROM compute_api_records WHERE kind = 'snapshots' AND id IN (${written.map(() => "?").join(", ")}) ORDER BY id FOR UPDATE`,
-									params: written,
-								},
-							]
-						: []),
+				const writes = [id, ...replaced.map((record) => record.id)];
+				// On Postgres, saves of one account take turns, and what is to be written is held from here: so what the first
+				// write finds as read still is for the rest. SQLite has one writer at a time.
+				const turn = postgres
+					? [
+							{ sql: "SELECT pg_advisory_xact_lock(731610203, hashtext(?))", params: [accountId] },
+							{
+								sql: `SELECT id FROM compute_api_records WHERE kind = 'snapshots' AND id IN (${writes.map(() => "?").join(", ")}) ORDER BY id FOR UPDATE`,
+								params: writes,
+							},
+						]
+					: [];
+				const answers = await driver.batchQuery([
+					...turn,
 					{
-						sql: `${writeAsRead} AND ${savedAsRead}`,
+						sql: `${writeAsRead} AND ${savedAsRead} RETURNING id`,
 						params: [
 							data,
 							id,
@@ -231,9 +232,8 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 						params: [JSON.stringify(record), record.id, versionOf(record.id), id, versionOf(id) + 1, data],
 					})),
 				]);
-				// A batch answers nothing, so whether it landed is read back: only this makes the save `ready`.
-				const [after] = await driver.query(SELECT_VERSIONED, ["snapshots", id]);
-				if (after !== undefined && parse<StoredSnapshot>(after).state === "ready") return replaced;
+				// By that write's own answer: read back, the save may have been replaced by another already.
+				if ((answers[turn.length]?.length ?? 0) > 0) return replaced;
 			}
 			throw new Error(
 				`The account's saved snapshots kept changing as one was saved; gave up after ${UPDATE_ATTEMPTS} tries`,

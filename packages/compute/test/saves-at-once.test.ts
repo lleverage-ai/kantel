@@ -1,9 +1,11 @@
 /** Saves at once under one name, or for the last place their account has, and a replacement cut short. */
 import type { KantelApiError } from "@kantel/api/sdk";
+import { testDatabaseKinds } from "@kantel/sql/testing";
 import { describe, expect, it } from "vitest";
 import { SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
+import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import type { ComputeStore } from "../src/store.ts";
-import { failure, setup } from "./service-fixture.ts";
+import { failure, opened, setup } from "./service-fixture.ts";
 import { refOf, sizedBackend } from "./snapshot-fixture.ts";
 import { STORES, sqlTimeout } from "./stores-fixture.ts";
 
@@ -141,5 +143,57 @@ describe.each(STORES)("a replacement cut short, stored $name", sqlTimeout, ({ ma
 			{ id: old.id, state: "ready" },
 		]);
 		expect(released).not.toContain(await refOf(store, old.id));
+	});
+});
+
+describe.each(testDatabaseKinds())("a save replaced before its answer comes, on $name", (kind) => {
+	it("is answered as saved, says so, and isn't made again by a retry of the call", { timeout: 60_000 }, async () => {
+		const database = await kind.open();
+		try {
+			await migrateComputeStore(database.driver);
+			// What happens once a save is written, before its gateway hears.
+			let meanwhile: (() => Promise<unknown>) | undefined;
+			const held = createSqlComputeStore({
+				...database.driver,
+				async batchQuery(statements) {
+					const answers = (await database.driver.batchQuery?.(statements)) ?? [];
+					if (statements.some(({ sql }) => sql.startsWith("UPDATE") && sql.includes("kind = 'snapshots'"))) {
+						const then = meanwhile;
+						meanwhile = undefined;
+						await then?.();
+					}
+					return answers;
+				},
+			});
+			const store = createSqlComputeStore(database.driver);
+			const { backend, takes } = sizedBackend();
+			const one = setup(backend, { store: held });
+			const two = setup(backend, { store });
+			const { id: sandboxId } = await one.tom.createSandbox({ autoStopMinutes: null, wait: true });
+			const old = await one.tom.saveSnapshot({ name: "one", sandboxId });
+
+			let last: { readonly id: string } | undefined;
+			meanwhile = async () => {
+				last = await two.tom.saveSnapshot({ name: "one", sandboxId, replace: true });
+			};
+			const replace = { name: "one", sandboxId, replace: true };
+			const first = await one.tom.saveSnapshot(replace, { idempotencyKey: "replace" });
+			expect(last).toBeDefined();
+			const taken = takes.count;
+			for (const { tom } of [one, two]) {
+				expect((await tom.saveSnapshot(replace, { idempotencyKey: "replace" })).id).toBe(first.id);
+			}
+			expect(takes.count).toBe(taken);
+			expect((await store.snapshots.list({ kind: "saved" })).map(({ id, state }) => ({ id, state }))).toEqual([
+				{ id: last?.id, state: "ready" },
+			]);
+			const said = async (type: "snapshot.saved" | "snapshot.deleted") =>
+				(await store.events.list({ type })).map(({ snapshotId }) => snapshotId).sort();
+			expect(await said("snapshot.saved")).toEqual([old.id, first.id, last?.id].sort());
+			expect(await said("snapshot.deleted")).toEqual([old.id, first.id].sort());
+		} finally {
+			await Promise.all(opened.splice(0).map((api) => api.close()));
+			await database.close();
+		}
 	});
 });
