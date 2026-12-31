@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { MINUTE } from "../primitives/format.ts";
 import { DEFAULT_SANDBOX_SHAPES } from "./compute-model.ts";
 import {
+	jobHref,
 	jobState,
 	kindChange,
 	kindMemoryError,
@@ -28,6 +29,7 @@ const kind = (rest: Partial<RunnerKind> = {}): RunnerKind => ({
 });
 const job = (id: string, rest: Partial<RunnerJob> = {}): RunnerJob => ({
 	id,
+	runId: 7,
 	name: id,
 	repository: "octo-org/app",
 	labels: ["small"],
@@ -35,6 +37,12 @@ const job = (id: string, rest: Partial<RunnerJob> = {}): RunnerJob => ({
 	state: "queued",
 	queuedAt: NOW,
 	...rest,
+});
+
+describe("a job's page on GitHub", () => {
+	it("is the job's own, in its run", () => {
+		expect(jobHref(job("42"))).toBe("https://github.com/octo-org/app/actions/runs/7/job/42");
+	});
 });
 
 describe("the queue in words", () => {

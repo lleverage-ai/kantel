@@ -334,6 +334,7 @@ export function SandboxPage(props: SandboxPageProps) {
 					sandbox={sandbox}
 					now={now}
 					fork={{ source, onNotice: setNotice, sandboxHref }}
+					onSave={menu.saveSnapshot}
 				/>
 			) : (
 				<FilesTab

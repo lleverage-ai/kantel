@@ -77,7 +77,7 @@ export function Disclosure({
 				{trailing}
 			</button>
 			{open ? (
-				<div id={id} className="kt-disclosure-detail min-w-0 pt-1 pr-0 pb-2 pl-4">
+				<div id={id} className="kt-disclosure-detail min-w-0 pt-1 pr-0 pb-2 pl-5">
 					{children}
 				</div>
 			) : null}

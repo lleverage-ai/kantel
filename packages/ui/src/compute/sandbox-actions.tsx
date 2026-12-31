@@ -131,13 +131,13 @@ export function whyNoSave(sandbox: Pick<Sandbox, "state" | "snapshot" | "hostUnr
  * The menu's items for `sandbox`, and the dialogs they open (render `dialogs` once beside the menu). Each item is
  * there whatever the state, disabled when it can't be done now, so the menu doesn't change shape under the pointer;
  * Restart on latest base is there only for a sandbox on an outdated base that can restart now, where the source can
- * do it. A lost one, which nothing brings back, has Delete alone. `restartOnLatest` opens its confirmation from
- * elsewhere on the page (the sandbox page's notice), when offered.
+ * do it. A lost one, which nothing brings back, has Delete alone. `restartOnLatest` and `saveSnapshot` open their
+ * dialogs from elsewhere on the page (its notice, its Snapshots tab), where they can be done.
  */
 export function useSandboxMenu(
 	sandbox: Sandbox | undefined,
 	calls: SandboxMenuCalls,
-): { entries: readonly MenuEntry[]; dialogs: ReactNode; restartOnLatest?: () => void } {
+): { entries: readonly MenuEntry[]; dialogs: ReactNode; restartOnLatest?: () => void; saveSnapshot?: () => void } {
 	const { source, save, onChange, asked, onNotice } = calls;
 	const forking = useForking(sandbox?.id ?? "");
 	const [open, setOpen] = useState<"delete" | "save" | "auto-stop" | "idle-stop" | "restart" | "upgrade" | "move">();
@@ -340,7 +340,14 @@ export function useSandboxMenu(
 	const offered = (sandbox?.state === "lost" ? entries.filter((entry) => entry.id === "delete") : entries).map(
 		(entry) => (entry.kind === "item" ? { ...entry, onSelect: () => afresh(entry.onSelect) } : entry),
 	);
-	return { entries: offered, dialogs, ...(restartable ? { restartOnLatest: () => setOpen("restart") } : {}) };
+	const savable =
+		sandbox !== undefined && sandbox.state !== "lost" && save !== undefined && whyNoSave(sandbox) === undefined;
+	return {
+		entries: offered,
+		dialogs,
+		...(restartable ? { restartOnLatest: () => setOpen("restart") } : {}),
+		...(savable ? { saveSnapshot: () => setOpen("save") } : {}),
+	};
 }
 
 /** Delete permanently, for one sandbox from its menu or several ticked in the list. */

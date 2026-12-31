@@ -83,17 +83,18 @@ export const SandboxPhoneRow = memo(function SandboxPhoneRow({
 					{pending || !ready ? null : <RowMenu sandbox={sandbox} calls={calls} actions={actions} />}
 				</div>
 			) : (
-				<>
+				<div className="relative flex min-w-0 flex-1 items-center gap-3">
+					{/* The link is the whole line under the chart, so a tap on the chevron opens it too. */}
 					<a
-						className="kt-focusable flex min-w-0 flex-1 items-center gap-2 py-3 text-inherit no-underline"
+						className="kt-focusable flex min-w-0 flex-1 items-center gap-2 py-3 text-inherit no-underline after:absolute after:inset-0"
 						href={href()}
 						onClick={onLink}
 					>
 						{body}
 					</a>
-					{usage}
+					{usage === null ? null : <span className="relative inline-flex flex-none">{usage}</span>}
 					<ChevronRightIcon size="sm" className="flex-none text-faint" />
-				</>
+				</div>
 			)}
 			{failure === undefined ? null : (
 				<Failure

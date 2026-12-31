@@ -1,7 +1,7 @@
 import { type ComponentProps, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { onStep, sliderKey, sliderPercent, sliderStops, sliderValue } from "../primitives/slider.tsx";
+import { doublings, onStep, sliderKey, sliderPercent, sliderStops, sliderValue } from "../primitives/slider.tsx";
 import {
 	customShapes,
 	DEFAULT_SANDBOX_SHAPES,
@@ -103,6 +103,9 @@ describe("slider steps", () => {
 	});
 
 	it("spaces a slider's marks evenly, with every step between them reached by pointer and by key", () => {
+		expect(doublings(2048, 32768)).toEqual([4096, 8192, 16384]);
+		expect(doublings(1536, 8192)).toEqual([3072, 6144]);
+		expect(doublings(0, 8192)).toEqual([]);
 		const stops = sliderStops(1, 16, [8, 2, 4, 4, 16, 32]);
 		expect(stops).toEqual([1, 2, 4, 8, 16]);
 		expect(stops.map((stop) => sliderPercent(stop, stops))).toEqual([0, 25, 50, 75, 100]);
