@@ -716,8 +716,15 @@ export function createCommands(options: CommandsOptions): Commands {
 	const cleared = new Map<string, { readonly generation: number; readonly at: number }>();
 
 	/** A command and its sandbox for a call held on them (`follows`), read and answered as its caller may see them each time. */
-	function followedBy(principal: Principal, sandboxId: string, commandId: string) {
+	function followedBy(
+		principal: Principal,
+		sandboxId: string,
+		commandId: string,
+		/** Just started and authorised by `runCommand`: used for the immediate first read while it still runs here. */
+		initial?: { readonly sandbox: StoredSandbox; readonly role: MemberRole; readonly command: StoredCommand },
+	) {
 		let reader: { readonly principal: Principal; readonly role: MemberRole; readonly accountId: string } | undefined;
+		let seed = initial;
 		const check = async (): Promise<StoredSandbox> => {
 			// Read again while the call is held, it is for the caller as they are now, as `watchEvents` checks: one whose
 			// key or token was revoked or has run out, or whose sign-in has ended, is told no more.
@@ -729,6 +736,13 @@ export function createCommands(options: CommandsOptions): Commands {
 			return sandbox;
 		};
 		const read = async () => {
+			const seeded = seed;
+			seed = undefined;
+			if (seeded !== undefined && runningCommands.has(commandId)) {
+				reader = { principal, role: seeded.role, accountId: seeded.sandbox.accountId };
+				noteActivity(seeded.sandbox.id);
+				return { sandbox: seeded.sandbox, command: seeded.command };
+			}
 			const [sandbox, stored] = await Promise.all([check(), store.commandHead(commandId)]);
 			if (stored === undefined || stored.sandboxId !== sandbox.id) throw notFound("command");
 			const command = (await endedWithMemory(stored, sandbox).catch(() => undefined)) ?? stored;
@@ -789,74 +803,84 @@ export function createCommands(options: CommandsOptions): Commands {
 			// The memory it runs in, as its sandbox was read running.
 			...(current.memoryDropped === undefined ? {} : { memoryGeneration: current.memoryDropped.generation }),
 		};
-		await store.commands.put(command);
-		// Checked once stored, as a create is: a command landing as its sandbox's account is deleted (its sandbox gone
-		// or the account closed) is forgotten and never run, and the sandbox is read again right before sending so a boot
-		// that dropped its memory or a stop that landed meanwhile is caught. Read together: one round trip.
-		const [open, latestSandbox] = await Promise.all([accountOpen(current.accountId), store.sandboxes.get(current.id)]);
-		if (!open) {
-			await store.commands.delete(command.id);
-			throw accountClosed();
-		}
-		let running: StoredSandbox;
-		try {
-			if (latestSandbox === undefined) throw notFound("sandbox");
-			running = await requireRunning(principal, latestSandbox);
-		} catch (error) {
-			await store.commands.delete(command.id).catch(() => undefined);
-			throw error;
-		}
-		let currentCommand = command;
-		const generation = running.memoryDropped?.generation ?? 0;
-		if (generation > (command.memoryGeneration ?? 0)) {
-			let admitted = false;
-			let seen: StoredCommand | undefined;
-			const updated = await store.commands.update(
-				command.id,
-				(latest) => {
-					seen = latest;
-					admitted = latest.state === "running";
-					return admitted && generation > (latest.memoryGeneration ?? 0)
-						? { ...latest, memoryGeneration: generation }
-						: undefined;
-				},
-				command,
-			);
-			if (!admitted) return seen ?? (await store.commands.get(command.id)) ?? command;
-			if (updated !== undefined) currentCommand = updated;
-		} else {
-			const latest = await store.commands.get(command.id);
-			if (latest !== undefined && latest.state !== "running") return latest;
-			if (latest !== undefined) currentCommand = latest;
-		}
 		const controller = new AbortController();
 		runningCommands.set(command.id, controller);
-		// A run again starts only while the command it runs again still runs: one killed meanwhile (the kill found no run
-		// again recorded to reach, `reachRerun`) has it killed before it starts, as one killed since is.
-		if (rerunOf !== undefined) {
-			const original = await store.commands.get(rerunOf);
-			if (original?.state !== "running") {
-				runningCommands.delete(command.id);
-				const at = now();
-				const unrun = await settleCommand(command.id, (latest) => ({
-					...latest,
-					state: "killed",
-					exitCode: 137,
-					stderr: "kantel: not run again: the command it runs again was killed while its sandbox upgraded\n",
-					endedAt: at,
-					durationMs: at - latest.startedAt,
-				}));
-				// The kill found no run again to link (it wasn't recorded yet): link it now, leaving the original as it ended,
-				// so the killed command still says which run again it had.
-				if (original !== undefined) {
-					await store.commands.update(original.id, (latest) =>
-						latest.rerunAs === undefined && latest.sandboxId === command.sandboxId
-							? { ...latest, rerunAs: command.id }
-							: undefined,
-					);
-				}
-				return unrun ?? (await store.commands.get(command.id)) ?? command;
+		let currentCommand = command;
+		let startedExec = false;
+		try {
+			await store.commands.put(command);
+			// Checked once stored, as a create is: a command landing as its sandbox's account is deleted (its sandbox gone
+			// or the account closed) is forgotten and never run, and the sandbox is read again right before sending so a boot
+			// that dropped its memory or a stop that landed meanwhile is caught. Read together: one round trip.
+			const [open, latestSandbox] = await Promise.all([
+				accountOpen(current.accountId),
+				store.sandboxes.get(current.id),
+			]);
+			if (!open) {
+				await store.commands.delete(command.id);
+				throw accountClosed();
 			}
+			let running: StoredSandbox;
+			try {
+				if (latestSandbox === undefined) throw notFound("sandbox");
+				running = await requireRunning(principal, latestSandbox);
+			} catch (error) {
+				await store.commands.delete(command.id).catch(() => undefined);
+				throw error;
+			}
+			const generation = running.memoryDropped?.generation ?? 0;
+			if (generation > (command.memoryGeneration ?? 0)) {
+				let admitted = false;
+				let seen: StoredCommand | undefined;
+				const updated = await store.commands.update(
+					command.id,
+					(latest) => {
+						seen = latest;
+						admitted = latest.state === "running";
+						return admitted && generation > (latest.memoryGeneration ?? 0)
+							? { ...latest, memoryGeneration: generation }
+							: undefined;
+					},
+					command,
+				);
+				if (!admitted) return seen ?? (await store.commands.get(command.id)) ?? command;
+				if (updated !== undefined) currentCommand = updated;
+			} else if (controller.signal.aborted || running !== latestSandbox) {
+				// Killed here during the checks (`controller.signal`), or `requireRunning` waited for a boot/queued work
+				// (`running !== latestSandbox`) during which another gateway may have killed it.
+				const latest = await store.commands.get(command.id);
+				if (latest !== undefined && latest.state !== "running") return latest;
+				if (latest !== undefined) currentCommand = latest;
+			}
+			// A run again starts only while the command it runs again still runs: one killed meanwhile (the kill found no run
+			// again recorded to reach, `reachRerun`) has it killed before it starts, as one killed since is.
+			if (rerunOf !== undefined) {
+				const original = await store.commands.get(rerunOf);
+				if (original?.state !== "running") {
+					const at = now();
+					const unrun = await settleCommand(command.id, (latest) => ({
+						...latest,
+						state: "killed",
+						exitCode: 137,
+						stderr: "kantel: not run again: the command it runs again was killed while its sandbox upgraded\n",
+						endedAt: at,
+						durationMs: at - latest.startedAt,
+					}));
+					// The kill found no run again to link (it wasn't recorded yet): link it now, leaving the original as it ended,
+					// so the killed command still says which run again it had.
+					if (original !== undefined) {
+						await store.commands.update(original.id, (latest) =>
+							latest.rerunAs === undefined && latest.sandboxId === command.sandboxId
+								? { ...latest, rerunAs: command.id }
+								: undefined,
+						);
+					}
+					return unrun ?? (await store.commands.get(command.id)) ?? command;
+				}
+			}
+			startedExec = true;
+		} finally {
+			if (!startedExec) runningCommands.delete(command.id);
 		}
 		// Someone waits on an attached command for as long as it runs: it is a use of the sandbox throughout, so a
 		// long build isn't stopped under them. A detached one counts only while it is followed (`getCommand`).
@@ -878,8 +902,9 @@ export function createCommands(options: CommandsOptions): Commands {
 			// new machine not knowing it), it is killed, saying why; a move that lets its memory go under way, or what
 			// became of its memory not known, nothing yet: a detached one's follow lets it go, and a foreground call waits
 			// on for its end, as recorded or as its backend says.
-			const read = async () =>
-				endable((await store.commands.get(command.id).catch(() => undefined)) ?? currentCommand, answered);
+			// `memoryGeneration` never changes after admission, and any concurrent kill/progress is caught atomically by
+			// `settleCommand` (inside `endedWithMemory` and `endCommand`) or `awaitedEnd` (on `hold`), so no pre-read here.
+			const read = async () => endable(currentCommand, answered);
 			let may = await read();
 			// Not known (its store not answering): asked again, the end it read kept, from 1 s doubling to 30 s apart, until
 			// this gateway closes, which lets it go, left running for the next read.
@@ -946,6 +971,7 @@ export function createCommands(options: CommandsOptions): Commands {
 	const handlers = (upgradeIsolate: Upgrades["upgradeIsolate"]): CommandHandlers => ({
 		runCommand: async (principal, { params, body, idempotencyKey }, request) => {
 			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "exec");
+			let startedCommand: StoredCommand | undefined;
 			const started = await once(principal, "runCommand", { params, body, idempotencyKey }, async () => {
 				let rerun: StoredCommand | undefined;
 				// An isolate with `autoUpgrade` whose command needed a microVM: upgraded, and the command run again there,
@@ -1012,12 +1038,18 @@ export function createCommands(options: CommandsOptions): Commands {
 					return { rerunAs: rerun.id };
 				};
 				const first = await runCommandOnce(principal, sandbox, body, { beforeEnd });
-				return commandView(rerun ?? first, principal, role);
+				startedCommand = rerun ?? first;
+				return commandView(startedCommand, principal, role);
 			});
 			if (started.state !== "running" || body.detached !== true || (body.waitMs ?? 0) === 0) return started;
 			// Held only once its start is kept under its key, so a retry after a dropped connection waits for the same command.
 			// Whatever keeps it from being held (too many are), it has started: its caller follows it.
-			const following = followedBy(principal, sandbox.id, started.id);
+			const following = followedBy(
+				principal,
+				sandbox.id,
+				started.id,
+				startedCommand === undefined ? undefined : { sandbox, role, command: startedCommand },
+			);
 			const held = await follows
 				.follow({
 					caller: encodeGrantee(principal),

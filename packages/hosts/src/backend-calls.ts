@@ -7,7 +7,7 @@ import type { HostEvent, SandboxTier } from "./protocol.ts";
 import type { HostsService } from "./service.ts";
 
 export interface BackendCalls {
-	/** A call relayed to the sandbox's host. */
+	/** A call relayed to the sandbox's host. `hostId`, when the caller just read it, skips looking up placement again. */
 	call<T>(
 		sandboxId: string,
 		method: string,
@@ -15,6 +15,7 @@ export interface BackendCalls {
 		signal?: AbortSignal,
 		timeoutMs?: number,
 		onEvent?: (event: HostEvent) => void,
+		hostId?: string,
 	): Promise<T>;
 	/** The sandbox's type and host; `not_found` for one on no host. */
 	tierOf(sandboxId: string): Promise<{ tier: SandboxTier; hostId: string }>;
@@ -73,11 +74,13 @@ export function createBackendCalls({
 		signal?: AbortSignal,
 		timeoutMs?: number,
 		onEvent?: (event: HostEvent) => void,
+		hostId?: string,
 	) =>
 		hosts.sandboxes.call<T>(sandboxId, method, params, {
 			...(signal === undefined ? {} : { signal }),
 			...(timeoutMs === undefined ? {} : { timeoutMs }),
 			...(onEvent === undefined ? {} : { onEvent }),
+			...(hostId === undefined ? {} : { hostId }),
 		});
 
 	async function tierOf(sandboxId: string): Promise<{ tier: SandboxTier; hostId: string }> {

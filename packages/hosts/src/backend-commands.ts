@@ -116,10 +116,11 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 		signal?: AbortSignal,
 		timeoutMs?: number,
 		onEvent?: (event: HostEvent) => void,
+		hostId?: string,
 	): Promise<T> {
-		const asked = await placedOn(sandboxId);
+		const asked = hostId ?? (await placedOn(sandboxId));
 		try {
-			return await call<T>(sandboxId, method, params, signal, timeoutMs, onEvent);
+			return await call<T>(sandboxId, method, params, signal, timeoutMs, onEvent, asked);
 		} catch (error) {
 			if (isKantelError(error) && error.code === "not_found" && (await placedOn(sandboxId)) !== asked) {
 				throw new KantelError("unavailable", `${error.message}; the sandbox moved to another host meanwhile`);
@@ -128,10 +129,10 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 		}
 	}
 
-	/** Whether the sandbox's host runs commands by Kantel's ID (`execControl`): detached ones, and kills. */
-	async function controlsCommands(sandboxId: string): Promise<boolean> {
+	/** The sandbox's host and whether it runs commands by Kantel's ID (`execControl`): detached ones, and kills. */
+	async function commandHost(sandboxId: string): Promise<{ readonly hostId: string; readonly controls: boolean }> {
 		const { hostId } = await tierOf(sandboxId);
-		return (await featuresOf(hostId)).includes(HOST_FEATURES.execControl);
+		return { hostId, controls: (await featuresOf(hostId)).includes(HOST_FEATURES.execControl) };
 	}
 
 	/**
@@ -236,7 +237,9 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 
 	return {
 		async exec(sandboxId, request): Promise<ExecResult> {
-			const controls = request.commandId !== undefined && (await controlsCommands(sandboxId));
+			const checked = request.commandId !== undefined ? await commandHost(sandboxId) : undefined;
+			const controls = checked?.controls === true;
+			const hostId = checked?.hostId;
 			const params: HostExecParams = {
 				command: request.command,
 				...(request.cwd === undefined ? {} : { cwd: request.cwd }),
@@ -255,6 +258,9 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 						HostMethods.exec,
 						{ ...params, detached: true },
 						request.signal,
+						undefined,
+						undefined,
+						hostId,
 					);
 				} catch (error) {
 					if (request.signal?.aborted) throw new DetachedWaitEnded();
@@ -279,6 +285,8 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 					request.signal,
 					// The command's own limit, and some for the answer to come back; with none, an hour.
 					request.timeoutMs === undefined ? 3_600_000 : request.timeoutMs + 10_000,
+					undefined,
+					hostId,
 				);
 			} catch (error) {
 				// Only the wait ended (the gateway closing, or a kill already recorded): a host that runs commands by ID runs it on
@@ -313,11 +321,21 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 			return ended;
 		},
 		async killCommand(sandboxId, commandId) {
-			if (!(await controlsCommands(sandboxId))) throw new KantelError("not_supported", OLD_HOST_KILL);
-			await callForCommand<{ killed: boolean }>(sandboxId, HostMethods.execKill, { commandId });
+			const { hostId, controls } = await commandHost(sandboxId);
+			if (!controls) throw new KantelError("not_supported", OLD_HOST_KILL);
+			await callForCommand<{ killed: boolean }>(
+				sandboxId,
+				HostMethods.execKill,
+				{ commandId },
+				undefined,
+				undefined,
+				undefined,
+				hostId,
+			);
 		},
 		async commandResult(sandboxId, commandId, how) {
-			if (!(await controlsCommands(sandboxId))) {
+			const { hostId, controls } = await commandHost(sandboxId);
+			if (!controls) {
 				throw new KantelError("not_supported", "This sandbox's host keeps no command results");
 			}
 			const waitMs = how?.waitMs;
@@ -335,6 +353,7 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 								return;
 							onOutput({ stdout, stderr });
 						},
+				hostId,
 			);
 			if (status.state === "exited" && status.result !== undefined) return execResult(status.result);
 			// A host that reports a running command's output so far (`HostExecStatus.stdout`): what attach shows.
@@ -356,6 +375,9 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 				HostMethods.execOutput,
 				{ commandId, stream, offset: range.offset, length: Math.min(range.length, HOST_EXEC_OUTPUT_MAX_READ) },
 				signal,
+				undefined,
+				undefined,
+				hostId,
 			);
 			return {
 				bytes: fromBase64(answer.data),
@@ -373,7 +395,15 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 			if (!(await featuresOf(hostId)).includes(HOST_FEATURES.processes)) {
 				throw new KantelError("not_supported", "This sandbox's host can't list its processes");
 			}
-			const list = await call<HostProcessList>(sandboxId, HostMethods.processes, { limit });
+			const list = await call<HostProcessList>(
+				sandboxId,
+				HostMethods.processes,
+				{ limit },
+				undefined,
+				undefined,
+				undefined,
+				hostId,
+			);
 			return {
 				processes: (list.processes ?? []).map(({ pid, command, cpuPercent, memoryBytes }) => ({
 					pid,
@@ -385,11 +415,19 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 			};
 		},
 		async usage(sandboxId) {
-			const { tier } = await tierOf(sandboxId);
+			const { tier, hostId } = await tierOf(sandboxId);
 			if (tier !== "microvm") throw new KantelError("not_supported", "An isolate reports no usage");
-			const { stdout } = await call<{ stdout: string }>(sandboxId, "sandbox.exec", {
-				command: "cat /proc/loadavg; nproc; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo",
-			});
+			const { stdout } = await call<{ stdout: string }>(
+				sandboxId,
+				"sandbox.exec",
+				{
+					command: "cat /proc/loadavg; nproc; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo",
+				},
+				undefined,
+				undefined,
+				undefined,
+				hostId,
+			);
 			const lines = stdout.trim().split("\n");
 			const load = Number(lines[0]?.split(" ")[0] ?? 0);
 			const cpus = Math.max(1, Number(lines[1] ?? 1));
