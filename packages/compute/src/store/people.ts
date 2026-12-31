@@ -46,9 +46,9 @@ export interface PersonWrites {
 export interface PeopleStore {
 	readonly users: Collection<StoredUser>;
 	/**
-	 * Reads a user's `users` and `deletions` records together in one store lookup (`authenticate`, `liveToken`), and
-	 * optionally their `accounts` and `members` records for `accountId` (`watchEvents`), cutting multiple point reads
-	 * down to one without caching.
+	 * Reads a user's `users` and `deletions` records together in one store lookup, and optionally their `accounts` and
+	 * `members` records for `accountId` (`authenticate`, `watchEvents`), cutting multiple point reads down to one without
+	 * caching.
 	 */
 	loadPerson(
 		userId: string,

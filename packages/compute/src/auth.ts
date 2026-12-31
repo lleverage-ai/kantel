@@ -91,6 +91,8 @@ export interface PersonPrincipal {
 	readonly session?: string;
 	/** Signed in with a personal access token: its limits. */
 	readonly token?: PersonalTokenLimits;
+	/** As a key's: only on a call's own principal. */
+	readonly firstCheck?: FirstCheck;
 }
 
 export type Principal = KeyPrincipal | PersonPrincipal;
@@ -472,28 +474,44 @@ export async function liveKeyIn(
 }
 
 /**
- * What signing a call in with a key read of its account and its person's place there, for the first check the call
- * makes of them, which is made then. It answers that one and is gone: a later check, however long the call goes on
+ * What signing a call in read of an account and its person's place there, for the first check the call makes, which is
+ * made then. It answers that one, if it is of that account, and is gone: a later check, however long the call goes on
  * or whatever keeps its principal, reads them as they are by then.
  */
 export interface FirstCheck {
-	/** What was read, the first time it is asked for; then undefined. */
-	take(): Acting | undefined;
+	/** What was read of the account, if this is the first time anything is asked for. */
+	take(accountId: string): Acting | undefined;
 }
 
 function firstCheckOf(read: Acting): FirstCheck {
 	let left: Acting | undefined = read;
 	return {
-		take() {
+		take(accountId) {
 			const acting = left;
 			left = undefined;
-			return acting;
+			return acting?.account.id === accountId ? acting : undefined;
 		},
 	};
 }
 
-const takeFirstCheck = (principal: Principal): Acting | undefined =>
-	principal.kind === "key" ? principal.firstCheck?.take() : undefined;
+/**
+ * The account a call signed in as a person is likely to check first, to be read with them: the one its query names, else
+ * their personal one (undefined). One named beside a body isn't: the check waits for the body, however long that takes,
+ * and they may be removed from an organisation meanwhile, as nobody is from their personal account.
+ */
+const firstAccountOf = (request: Request): string | undefined =>
+	request.body === null ? (new URL(request.url).searchParams.get("account") ?? undefined) : undefined;
+
+/** A person signed in, with their place in the account read with them for the call's first check, where they have one. */
+function withFirstCheck(
+	principal: PersonPrincipal,
+	{ account, member }: { readonly account?: StoredAccount; readonly member?: StoredMember },
+): PersonPrincipal {
+	if (account === undefined || member === undefined) return principal;
+	const role = personRoleFrom(principal, account.id, account, member);
+	if (role === undefined) return principal;
+	return { ...principal, firstCheck: firstCheckOf({ account, role, membership: membershipOf(member) }) };
+}
 
 /** The person while they exist, aren't retired and have no account deletion recorded. */
 export function activePerson(loaded: {
@@ -520,16 +538,20 @@ export function personPrincipal(user: StoredUser, session?: string): PersonPrinc
 
 /**
  * A personal access token while it is neither revoked nor expired and its person is still here: not retired, and with
- * no account deletion recorded (a token made while the deletion ran works nowhere either).
+ * no account deletion recorded (a token made while the deletion ran works nowhere either). `loaded` has their place in
+ * the account asked for (`loadPersonalToken`).
  */
-async function liveToken(
+async function loadLiveToken(
 	store: ComputeStore,
-	token: StoredPersonalToken | undefined,
+	by: { readonly secretHash: string } | { readonly id: string },
 	now: number,
-): Promise<{ token: StoredPersonalToken; user: StoredUser } | undefined> {
+	accountId?: string,
+) {
+	const loaded = await store.loadPersonalToken(by, accountId);
+	const { token } = loaded;
 	if (token === undefined || token.revokedAt !== undefined || token.expiresAt <= now) return undefined;
-	const user = activePerson(await store.loadPerson(token.userId));
-	return user === undefined ? undefined : { token, user };
+	const user = activePerson(loaded);
+	return user === undefined ? undefined : { token, principal: tokenPrincipal(token, user), loaded };
 }
 
 /** The principal a personal access token signs in as. Never a super-admin: a token doesn't manage the deployment. */
@@ -557,8 +579,20 @@ export async function liveTokenPrincipal(
 	tokenId: string,
 	now: number,
 ): Promise<PersonPrincipal | undefined> {
-	const live = await liveToken(store, await store.personalTokens.get(tokenId), now);
-	return live === undefined ? undefined : tokenPrincipal(live.token, live.user);
+	return (await loadLiveToken(store, { id: tokenId }, now))?.principal;
+}
+
+/** The same, with its person's role in `accountId` as read with it: undefined where they have none there. */
+export async function liveTokenIn(
+	store: ComputeStore,
+	tokenId: string,
+	accountId: string,
+	now: number,
+): Promise<{ readonly principal: PersonPrincipal; readonly role: computeSchema.MemberRole } | undefined> {
+	const live = await loadLiveToken(store, { id: tokenId }, now, accountId);
+	if (live === undefined) return undefined;
+	const role = personRoleFrom(live.principal, accountId, live.loaded.account, live.loaded.member);
+	return role === undefined ? undefined : { principal: live.principal, role };
 }
 
 /** Who is calling; rejects with `UnauthenticatedError` for no bearer or one that is not valid. */
@@ -589,8 +623,7 @@ export async function authenticate(request: Request, options: AuthenticateOption
 		return { ...keyPrincipal(key), firstCheck: firstCheckOf(acting) };
 	}
 	if (token.startsWith(PERSONAL_TOKEN_PREFIX)) {
-		const [found] = await store.personalTokens.list({ secretHash: await sha256Hex(token) });
-		const live = await liveToken(store, found, now);
+		const live = await loadLiveToken(store, { secretHash: await sha256Hex(token) }, now, firstAccountOf(request));
 		if (live === undefined) throw new UnauthenticatedError("The personal access token is not valid");
 		// Its use is recorded as a key's is: at most once a minute, off the call's path, never over a revoke.
 		const stale = (lastUsedAt: number | undefined) =>
@@ -602,13 +635,14 @@ export async function authenticate(request: Request, options: AuthenticateOption
 				)
 				.catch(() => undefined);
 		}
-		return tokenPrincipal(live.token, live.user);
+		return withFirstCheck(live.principal, live.loaded);
 	}
 	const identity = await options.authenticatePerson?.(request);
 	if (identity === undefined) throw new UnauthenticatedError("The credentials are not valid");
-	// Read deletion status and existing user record together in one store lookup.
+	// Read deletion status, existing user record and their place in an account together in one store lookup.
 	// Someone whose account deletion is under way is never let in again, nor made afresh by `ensurePerson`.
-	const loaded = await store.loadPerson(identity.userId);
+	const accountId = firstAccountOf(request) ?? personalAccountIdOf(identity.userId);
+	const loaded = await store.loadPerson(identity.userId, accountId);
 	if (loaded.deletion !== undefined) {
 		throw new UnauthenticatedError("This account is being deleted");
 	}
@@ -627,7 +661,9 @@ export async function authenticate(request: Request, options: AuthenticateOption
 	if (ensured.wrote && (await store.deletions.get(identity.userId)) !== undefined) {
 		throw new UnauthenticatedError("This account is being deleted");
 	}
-	return personPrincipal(ensured.user, identity.session);
+	const principal = personPrincipal(ensured.user, identity.session);
+	// What was written may have changed what was read.
+	return ensured.wrote ? principal : withFirstCheck(principal, loaded);
 }
 
 /**
@@ -646,7 +682,7 @@ export async function roleIn(
 		reading?.catch(() => undefined);
 		return undefined;
 	}
-	const known = takeFirstCheck(principal);
+	const known = principal.firstCheck?.take(accountId);
 	if (known !== undefined) {
 		reading?.catch(() => undefined);
 		return known.role;
@@ -661,7 +697,7 @@ export function roleNow(
 	accountId: string,
 	reading?: Promise<StoredAccount | undefined>,
 ): Promise<computeSchema.MemberRole | undefined> {
-	takeFirstCheck(principal);
+	principal.firstCheck?.take(accountId);
 	return roleIn(store, principal, accountId, reading);
 }
 
@@ -761,9 +797,9 @@ export async function actingAccount(
 	if (principal.kind === "key" && requested !== undefined && requested !== principal.accountId) {
 		throw new KantelError("forbidden", "An API key acts in its own account only");
 	}
-	const known = takeFirstCheck(principal);
-	if (known !== undefined) return known;
 	const accountId = requested ?? defaultAccountOf(principal);
+	const known = principal.firstCheck?.take(accountId);
+	if (known !== undefined) return known;
 	// Two reads that don't depend on each other: one round trip.
 	const reading = store.accounts.get(accountId);
 	const [standing, account] = await Promise.all([standingIn(store, principal, accountId, reading), reading]);
@@ -783,7 +819,7 @@ export async function accountById(store: ComputeStore, principal: Principal, acc
 	if (principal.kind === "key" && principal.accountId !== accountId) {
 		throw new KantelError("not_found", "No such account");
 	}
-	const known = takeFirstCheck(principal);
+	const known = principal.firstCheck?.take(accountId);
 	if (known !== undefined) return known;
 	const reading = store.accounts.get(accountId);
 	const [role, account] = await Promise.all([roleIn(store, principal, accountId, reading), reading]);

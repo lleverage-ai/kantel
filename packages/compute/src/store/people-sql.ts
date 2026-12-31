@@ -1,5 +1,5 @@
 /** The people who sign in, in SQL (`people.ts`). */
-import type { SqlDriver } from "@kantel/sql";
+import type { SqlDriver, SqlRow } from "@kantel/sql";
 import type { StoredAccount, StoredMember } from "./accounts.ts";
 import type { StoredDeletion } from "./deletions.ts";
 import type { PeopleStore, PersonWrites, StoredUser } from "./people.ts";
@@ -13,6 +13,24 @@ export const loadPersonWithAccountSql = `SELECT kind, data FROM compute_api_reco
 		SELECT kind, data FROM compute_api_records WHERE kind = 'accounts' AND id = ?
 		UNION ALL
 		SELECT kind, data FROM compute_api_records WHERE kind = 'members' AND id = ?`;
+
+/** The person, their deletion, the account and their membership of it among rows of several kinds. */
+export function personIn(rows: readonly SqlRow[]): Awaited<ReturnType<PeopleStore["loadPerson"]>> {
+	const read = <T>(kind: string): T | undefined => {
+		const row = rows.find((one) => one.kind === kind);
+		return row === undefined ? undefined : parse<T>(row);
+	};
+	const user = read<StoredUser>("users");
+	const deletion = read<StoredDeletion>("deletions");
+	const account = read<StoredAccount>("accounts");
+	const member = read<StoredMember>("members");
+	return {
+		...(user === undefined ? {} : { user }),
+		...(deletion === undefined ? {} : { deletion }),
+		...(account === undefined ? {} : { account }),
+		...(member === undefined ? {} : { member }),
+	};
+}
 
 /**
  * A person's first records, each one conditional insert: written only while the user's record exists with no
@@ -96,35 +114,14 @@ export function sqlPeople(driver: SqlDriver): PeopleStore {
 	return {
 		users: sqlCollection(driver, "users"),
 		async loadPerson(userId, accountId) {
-			const rows =
+			return personIn(
 				accountId === undefined
-					? await driver.query<{ kind: unknown; data: unknown }>(
+					? await driver.query(
 							"SELECT kind, data FROM compute_api_records WHERE id = ? AND kind IN ('deletions', 'users')",
 							[userId],
 						)
-					: await driver.query<{ kind: unknown; data: unknown }>(loadPersonWithAccountSql, [
-							userId,
-							userId,
-							accountId,
-							`${accountId}:${userId}`,
-						]);
-			let user: StoredUser | undefined;
-			let deletion: StoredDeletion | undefined;
-			let account: StoredAccount | undefined;
-			let member: StoredMember | undefined;
-			for (const row of rows) {
-				if (typeof row.data !== "string") continue;
-				if (row.kind === "users") user = JSON.parse(row.data) as StoredUser;
-				else if (row.kind === "deletions") deletion = JSON.parse(row.data) as StoredDeletion;
-				else if (row.kind === "accounts") account = JSON.parse(row.data) as StoredAccount;
-				else if (row.kind === "members") member = JSON.parse(row.data) as StoredMember;
-			}
-			return {
-				...(user === undefined ? {} : { user }),
-				...(deletion === undefined ? {} : { deletion }),
-				...(account === undefined ? {} : { account }),
-				...(member === undefined ? {} : { member }),
-			};
+					: await driver.query(loadPersonWithAccountSql, [userId, userId, accountId, `${accountId}:${userId}`]),
+			);
 		},
 		personWrites: sqlPersonWrites(driver),
 	};
