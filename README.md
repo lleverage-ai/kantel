@@ -104,13 +104,23 @@ suite.
 ## Names
 
 The product was called Harbour, and for a day Partan, before it was renamed Kantel. Packages are `@kantel/*`, settings
-`KANTEL_*`, headers `kantel-*`, new API keys `ktk_…`, sign-in sessions `kts_…` and host join tokens `kth_…`. What was
-named before the rename still works: a `HARBOUR_*` setting when its `KANTEL_*` one isn't set, a `harbour-*` header,
-an `hbr_` or `hbs_` token, the `harbour` browser provider and the `harbour` and `harbour-light` theme IDs.
+`KANTEL_*` and headers `kantel-*`. What was named before the rename still works: a `HARBOUR_*` setting when its
+`KANTEL_*` one isn't set, a `harbour-*` header, an `hbr_` or `hbs_` token, the `harbour` browser provider and the
+`harbour` and `harbour-light` theme IDs.
 The repository moved from `tvdavies/harbour` to `lleverage-ai/kantel`; GitHub redirects the old name. Some names stay
 as they are, because something outside the code holds them: the deployed Workers (`harbour`, `harbour-dev`) and hostname (`harbour.myslop.app`), the D1 databases and R2 buckets,
 the browser and sandbox Durable Object classes (`HarbourBrowser`, `HarbourSandbox`) and their container apps, stored
 names such as the self-hosted `harbour` Postgres schema, and `harbour/*` keys in tool calls' `_meta`.
+
+A secret's prefix says what it is:
+
+| Prefix | What it is |
+| --- | --- |
+| `ksk_…` | An API key for the compute API: sandboxes, snapshots and the rest of what `kantel` uses |
+| `kpt_…` | A person's personal access token for the compute API, which `kantel login` gets |
+| `ktk_…` | The API key of an app built on Kantel, for the identity and audit routes; the compute API doesn't take it |
+| `kts_…` | A sign-in session |
+| `kth_…` | A token that joins one host |
 
 ## Licence
 
