@@ -41,6 +41,7 @@ import { gatewayConfig } from "./config.ts";
 import { createGateway, type Gateway } from "./gateway.ts";
 import { createIndexBuilder } from "./index-builds.ts";
 import type { MailCounts, SendEmailBinding } from "./mail.ts";
+import type { SocketRefusal } from "./relays.ts";
 import { type PlacementVars, type RequestHead, STACK_HEALTH_PATH } from "./route.ts";
 import type { SignUpRecord } from "./sign-up.ts";
 import { hostConnection, isWebSocket, rawTunnel, relaySocket } from "./sockets.ts";
@@ -237,8 +238,12 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 		return (await this.ready()).stack.compute.hosts?.objects;
 	}
 
-	async wayTo(head: RequestHead): Promise<HostWay | undefined> {
-		return (await this.#objects())?.wayTo(new Request(head.url, head));
+	async wayTo(
+		head: RequestHead,
+		body?: () => Promise<ReadableStream<Uint8Array>>,
+	): Promise<HostWay | Response | SocketRefusal | undefined> {
+		const init = body === undefined ? head : { ...head, body: onceRead(body), duplex: "half" };
+		return (await this.#objects())?.wayTo(new Request(head.url, init));
 	}
 
 	async attachHost(hostId: string, hello: HostHello, link: HeldLink): Promise<Attached> {
@@ -255,6 +260,23 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 	async portNotRunning(sandboxId: string): Promise<string | undefined> {
 		return (await this.#objects())?.notRunning(sandboxId);
 	}
+}
+
+/** The body the Worker holds, asked for only when it is read: one the stack doesn't serve is left for who does. */
+function onceRead(body: () => Promise<ReadableStream<Uint8Array>>): ReadableStream<Uint8Array> {
+	let source: Promise<ReadableStreamDefaultReader<Uint8Array>> | undefined;
+	return new ReadableStream<Uint8Array>(
+		{
+			async pull(controller) {
+				source ??= body().then((stream) => stream.getReader());
+				const { done, value } = await (await source).read();
+				if (done) controller.close();
+				else controller.enqueue(value);
+			},
+			cancel: async (reason) => (await source)?.cancel(reason),
+		},
+		{ highWaterMark: 0 },
+	);
 }
 
 /** A WebSocket to a sandbox's port (`StackHosts.socketTarget`); undefined for an upgrade that is none of these. */

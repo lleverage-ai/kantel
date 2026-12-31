@@ -55,13 +55,31 @@ const ENTRY = `
 			port.close();
 			return { came, inOrder };
 		}
+		/** The Worker's calls of it for a request, and whether it is one of a version from before it is asked over RPC. */
+		calls = 0;
+		older = false;
+		called() { const { calls } = this; this.calls = 0; return calls; }
+		beOlder() { this.older = true; }
+		wayTo(...asked) {
+			if (this.older) throw new TypeError('The RPC receiver does not implement the method "wayTo".');
+			this.calls += 1;
+			return super.wayTo(...asked);
+		}
 		fetch(request) {
+			this.calls += 1;
 			const count = (bytes) => { this.counted.frames += 1; this.counted.bytes += bytes; };
 			return counting.run(count, () => super.fetch(request));
 		}
 	}
 	export class KantelHostLink extends Link {
+		added = 0;
 		reset() { this.ctx.abort("reset by the test"); }
+		/** The most the Worker has added to the headers of a request it passed on. */
+		mostAdded() { return this.added; }
+		fetch(request) {
+			this.added = Math.max(this.added, (request.headers.get("x-kantel-way") ?? "").length);
+			return super.fetch(request);
+		}
 	}
 `;
 
@@ -79,6 +97,12 @@ export interface TestWorker {
 	/** What the stack object's WebSockets have carried, either way: hosts' links and clients' alike. */
 	stackFrames(): Promise<{ readonly frames: number; readonly bytes: number }>;
 	resetHost(hostId: string): Promise<void>;
+	/** How many times the Worker has called the stack object since this was last asked. */
+	stackCalls(): Promise<number>;
+	/** The stack object is from now on one the Worker can't ask over RPC, as during a deploy. */
+	olderStack(): Promise<void>;
+	/** The most the Worker has added to the headers of a request it passed to the host's object. */
+	mostAdded(hostId: string): Promise<number>;
 	/** A host joined to the admin's account, not connected yet. */
 	join(): Promise<{ readonly hostId: string; readonly credential: string }>;
 	close(): Promise<void>;
@@ -143,6 +167,9 @@ export async function startWorker(objects: string): Promise<TestWorker> {
 			reset(): Promise<void>;
 			frames(): Promise<{ frames: number; bytes: number }>;
 			echo(sandboxId: string, chunks: number): Promise<{ came: number; inOrder: boolean }>;
+			called(): Promise<number>;
+			beOlder(): Promise<void>;
+			mostAdded(): Promise<number>;
 		};
 	};
 	// The call fails as the object goes.
@@ -161,6 +188,9 @@ export async function startWorker(objects: string): Promise<TestWorker> {
 			return { frames, bytes };
 		},
 		resetHost: (hostId) => reset("HOST_LINKS", hostId),
+		stackCalls: async () => (await object("STACK", "m1")).called(),
+		olderStack: async () => (await object("STACK", "m1")).beOlder(),
+		mostAdded: async (hostId) => (await object("HOST_LINKS", hostId)).mostAdded(),
 		async join() {
 			const { body } = await api<{ token: string }>("POST", "/v1/hosts/join-tokens", { name: "box" });
 			const registered = await api<{ hostId: string; credential: string }>("POST", "/v1/hosts/register", {
@@ -192,7 +222,9 @@ export class DialledHost {
 	readonly closes: number[] = [];
 	connections = 0;
 	welcomes = 0;
+	/** What each stream to a port has been asked so far, and the WebSocket handshakes among them, whole. */
 	readonly #heads = new Map<number, string>();
+	readonly handshakes: string[] = [];
 	#socket: WebSocket | undefined;
 	#stopped = false;
 	/** What a command waits for before it answers. */
@@ -315,10 +347,12 @@ export class DialledHost {
 			const data = frame.payload.subarray(6).map((byte, at) => byte ^ (mask[at & 3] ?? 0));
 			return say(Uint8Array.of(frame.payload[0] ?? 0x81, data.byteLength, ...data));
 		}
-		const asked = new TextDecoder().decode(frame.payload);
+		const asked = (head ?? "") + new TextDecoder().decode(frame.payload);
 		if (!asked.startsWith("GET ") && !asked.startsWith("POST ")) return say(frame.payload);
+		if (!asked.includes("\r\n\r\n")) return void this.#heads.set(stream, asked);
 		if (/\r\nupgrade: websocket\r\n/i.test(asked)) {
 			this.#heads.set(stream, "socket");
+			this.handshakes.push(asked);
 			const key = /\r\nsec-websocket-key: ([^\r\n]+)/i.exec(asked)?.[1];
 			const accept = createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
 			return text(

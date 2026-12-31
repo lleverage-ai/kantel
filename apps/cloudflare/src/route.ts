@@ -31,6 +31,8 @@ import { HOSTS_CONNECT_PATH } from "@kantel/hosts/http";
 import { HOSTS_TUNNEL_PATH } from "@kantel/hosts/tunnel";
 import { API_KEY_BODY_LIMIT } from "@kantel/identity/http";
 import { type GatewayVars, isPortName, portsDomainOf } from "./config.ts";
+import type { SocketRefusal } from "./relays.ts";
+import { isWebSocket, relaySocket } from "./sockets.ts";
 
 /** The one stack object's name. */
 export const STACK_NAME = "m1";
@@ -142,16 +144,19 @@ export async function readLimited(request: Request, limit: number): Promise<Uint
 	return body;
 }
 
-/** What of a request says where it goes, its body left out. */
+/** What of a request says where it goes, its body left out: the stack asks for that only if it serves the request. */
 export interface RequestHead {
 	readonly method: string;
 	readonly url: string;
 	readonly headers: [string, string][];
 }
 
-/** The stack, as asked over RPC: whose link a request goes to (`HostObjects.wayTo`). */
+/** The stack, as asked over RPC: whose link a request goes to, or what it answers itself (`HostObjects.wayTo`). */
 interface Ways {
-	wayTo(head: RequestHead): Promise<{ readonly hostId: string } | undefined>;
+	wayTo(
+		head: RequestHead,
+		body?: () => ReadableStream<Uint8Array>,
+	): Promise<{ readonly hostId: string } | Response | SocketRefusal | undefined>;
 }
 
 /** What routing needs from the Worker's bindings. */
@@ -221,9 +226,9 @@ export function wayOf<Way>(request: Request): { readonly way: Way; readonly requ
 }
 
 /**
- * The answer of the object that holds a host's link (KANTEL_HOST_OBJECTS), for a request that is its to serve: a host's
- * dial, or a client's of a sandbox's port. The stack says which those are, having checked who asks; undefined for any
- * other, which the stack answers itself. With the switch off nothing is asked.
+ * With KANTEL_HOST_OBJECTS, the answer to a host's dial or a client's request to a sandbox's port. The stack checks who
+ * asks, once, and says whose it is to serve: the object's that holds the host's link, or its own, which it may answer
+ * there and then. Undefined for one to be fetched from the stack. With the switch off nothing is asked.
  */
 async function toHostObject<StackId>(
 	request: Request,
@@ -235,20 +240,22 @@ async function toHostObject<StackId>(
 	const switched = (env.KANTEL_HOST_OBJECTS ?? "").trim();
 	if (links === undefined || switched === "" || switched === "off") return undefined;
 	const relayed = [HOSTS_CONNECT_PATH, `${HOSTS_TUNNEL_PATH}/`, `${HOSTS_DESKTOP_PATH}/`];
-	const socket = request.headers.get("upgrade")?.toLowerCase() === "websocket";
 	const mayBe =
-		isPortName(url.hostname, portsDomainOf(env)) || (socket && relayed.some((path) => url.pathname.startsWith(path)));
+		isPortName(url.hostname, portsDomainOf(env)) ||
+		(isWebSocket(request) && relayed.some((path) => url.pathname.startsWith(path)));
 	if (!mayBe) return undefined;
-	let way: { readonly hostId: string } | undefined;
+	let way: Awaited<ReturnType<Ways["wayTo"]>>;
+	const { body } = request;
 	try {
 		const head = { method: request.method, url: request.url, headers: [...request.headers] as [string, string][] };
-		way = await (stack as unknown as Ways).wayTo(head);
+		way = await (stack as unknown as Ways).wayTo(head, ...(body === null ? [] : [() => body]));
 	} catch (error) {
 		if (isTransientObjectError(error)) throw error;
 		// A stack of a version from before it can say, during a deploy: it serves the request as it did.
 		console.warn("kantel: the stack couldn't say whose link a request goes to; it serves it", error);
 	}
-	if (way === undefined) return undefined;
+	if (way === undefined || way instanceof Response) return way;
+	if ("refused" in way) return relaySocket(request, way);
 	const headers = new Headers(request.headers);
 	const bytes = new TextEncoder().encode(JSON.stringify(way));
 	headers.set(WAY_HEADER, btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join("")));
