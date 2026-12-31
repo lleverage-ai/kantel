@@ -807,10 +807,12 @@ const globLiteral = (text: string) => text.replace(/[*?[\]]/g, (char) => `[${cha
  */
 function sqlEventWrites(driver: SqlDriver): EventWrites {
 	const postgres = driver.dialect === "postgres";
-	const upsert = upsertSql(driver.dialect);
 	const seq = postgres
 		? "nextval('compute_api_records_seq')"
 		: "(SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = ?)";
+	// Stored again (`emit`'s `eventId`), an event stays as it first was, so its time and its place in the list agree.
+	const insert = `INSERT INTO compute_api_records (kind, id, seq, version, data)
+		VALUES (?, ?, ${seq}, 1, ?) ON CONFLICT (kind, id) DO NOTHING`;
 	const wantedWebhook = postgres
 		? `SELECT 1 FROM compute_api_records
 			WHERE kind = 'webhooks'
@@ -827,7 +829,7 @@ function sqlEventWrites(driver: SqlDriver): EventWrites {
 		WHERE EXISTS (${wantedWebhook})
 		ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1`;
 	// Postgres runs a `WITH`'s data-modifying statement to completion whether or not the query reads it.
-	const both = `WITH event AS (${upsert})\n${upsertWanted}`;
+	const both = `WITH event AS (${insert})\n${upsertWanted}`;
 	return {
 		async put(event) {
 			const data = JSON.stringify(event);
@@ -846,7 +848,7 @@ function sqlEventWrites(driver: SqlDriver): EventWrites {
 				return;
 			}
 			await driver.batch([
-				{ sql: upsert, params: eventParams },
+				{ sql: insert, params: eventParams },
 				{ sql: upsertWanted, params: outboxParams },
 			]);
 		},

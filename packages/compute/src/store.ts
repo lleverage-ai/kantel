@@ -2240,7 +2240,8 @@ function memoryEventWrites(
 ): EventWrites {
 	return {
 		async put(event) {
-			events.set(event);
+			// As it first was, when stored again.
+			if (!events.records.has(event.id)) events.set(event);
 			if ([...webhooks.records.values()].some((webhook) => webhookWants(webhook, event))) {
 				outbox.set(eventOutboxOf(event));
 			}

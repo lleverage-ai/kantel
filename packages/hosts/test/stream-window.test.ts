@@ -160,7 +160,7 @@ describe("a link whose ports take nothing", () => {
 		expect(small.written - host.got(small.stream)).toBeGreaterThan(0);
 		for (let i = 0; i < 60; i++) {
 			await open(8 * MiB);
-			expect(held()).toBeLessThanOrEqual(40 * MiB);
+			expect(held()).toBeLessThanOrEqual(32 * MiB);
 		}
 		expect(small.ended).toBe(false);
 		// The newest is kept too: a port isn't refused for what others hold. Each one ended is told to the host once.
@@ -175,11 +175,13 @@ describe("a link whose ports take nothing", () => {
 	it("tells the host of a port that was closing when its room is needed", async () => {
 		const host = await hostWith();
 		for (let i = 0; i < 5; i++) (await host.port()).write(new Uint8Array(8 * MiB));
+		// What waits: 15 MiB of this one's, then 7 of each: the third's is too much.
 		const closing = await host.port();
 		closing.write(new Uint8Array(15 * MiB));
 		closing.close();
 		expect(host.closes).toEqual([]);
-		for (let i = 0; i < 4; i++) (await host.port()).write(new Uint8Array(8 * MiB));
+		for (let i = 0; i < 3; i++) (await host.port()).write(new Uint8Array(7 * MiB));
+		expect(host.closes).toHaveLength(1);
 		expect(host.closes[0]).toMatchObject({ stream: closing.stream, reason: "closed by the client" });
 		expect(host.ends).toEqual([]);
 	});
@@ -227,14 +229,14 @@ describe("a stream whose sandbox takes nothing", () => {
 		const [ended, dropped] = [await host.port(), await host.port()];
 		// Enough on their way that each one's end leaves room for another's bytes.
 		for (let i = 0; i < 5; i++) (await host.port()).write(new Uint8Array(PORT_WINDOW_BYTES));
-		for (const port of [ended, dropped, await host.port(), await host.port()]) port.write(new Uint8Array(9 * MiB));
+		for (const port of [ended, dropped, await host.port()]) port.write(new Uint8Array(9 * MiB));
 		ended.close();
 		host.send({ type: "stream.close", stream: ended.stream, reason: "closed by the sandbox" });
 		dropped.close();
 		host.closed();
 		expect(vi.getTimerCount()).toBe(0);
 		expect(host.closes).toEqual([]);
-		expect(host.ends).toHaveLength(7);
+		expect(host.ends).toHaveLength(6);
 	});
 
 	it("has its host told when what takes its bytes fails", async () => {

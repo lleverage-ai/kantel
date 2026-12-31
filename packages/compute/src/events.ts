@@ -61,6 +61,12 @@ export interface Events {
 	): Promise<void>;
 }
 
+/**
+ * How far apart two events' times may be from their order in the store: an event is timed before it is written, by its
+ * own gateway's clock. A list reads that much past its `since` before it takes the rest for older.
+ */
+const OUT_OF_ORDER_MS = 60_000;
+
 export function createEvents(options: EventsOptions): Events {
 	const { store, now, dispatcher, exporter, outbound, secrets, sealer, live, once } = options;
 	const { canSee, watcherNow } = options.access;
@@ -95,7 +101,7 @@ export function createEvents(options: EventsOptions): Events {
 		type: EventType,
 		accountId: string,
 		fields: { sandbox?: StoredSandbox; snapshotId?: string; data?: EventData },
-		/** Its ID, for an event that may be stored again (written over, not added twice); default a new one. */
+		/** Its ID, for an event that may be stored again (it stays as it first was, once); default a new one. */
 		eventId: string = randomId("evt"),
 	): Promise<void> {
 		const { sandbox } = fields;
@@ -157,7 +163,8 @@ export function createEvents(options: EventsOptions): Events {
 			}
 			const where = query.sandboxId !== undefined ? { sandboxId: query.sandboxId } : { accountId: account.id };
 			const filter = query.type !== undefined ? { type: query.type } : undefined;
-			const since = query.since !== undefined ? { field: "createdAt" as const, at: query.since } : undefined;
+			const since =
+				query.since === undefined ? undefined : { field: "createdAt" as const, at: query.since - OUT_OF_ORDER_MS };
 			const matchesQuery = (event: StoredEvent) =>
 				event.accountId === account.id &&
 				(query.sandboxId === undefined || event.sandboxId === query.sandboxId) &&
