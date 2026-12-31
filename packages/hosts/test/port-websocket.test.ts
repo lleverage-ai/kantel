@@ -343,6 +343,38 @@ describe("what a relayed WebSocket holds of the server's messages", () => {
 		expect(small.held).toBe(0);
 	});
 
+	it("keeps none of a large message's room once it is passed on, though the next has begun", async () => {
+		const budget = createFairBudget(3_000_000);
+		const large = serverFrame(0x2, new Uint8Array(1_000_000).fill(97));
+		const next = serverFrame(0x1, enc("next"));
+		const sockets = [];
+		// More of them than the budget holds large messages, one after another, each left with one byte of its next.
+		for (let i = 0; i < 6; i++) {
+			const socket = withOptions({ budget: budget.share("acc_1") });
+			await tick();
+			socket.server(enc(`${switched(socket.written)}\r\n`));
+			const sent = new Uint8Array(large.length + 1);
+			sent.set(large);
+			sent.set(next.subarray(0, 1), large.length);
+			let most = 0;
+			for (let at = 0; at < sent.length; at += 50_000) {
+				socket.server(sent.subarray(at, at + 50_000));
+				most = Math.max(most, budget.held);
+			}
+			// While it came: its room, never much more than the message.
+			expect(most).toBeGreaterThan(900_000);
+			expect(most).toBeLessThan(large.length + 50_000 + 6);
+			expect(budget.held).toBe(i + 1);
+			sockets.push(socket);
+		}
+		for (const socket of sockets) {
+			socket.server(next.subarray(1));
+			expect(socket.messages.map((message) => message.length)).toEqual([1_000_000, 4]);
+			expect(socket.closes).toEqual([]);
+		}
+		expect(budget.held).toBe(0);
+	});
+
 	it("shares one budget between sockets, a message split across many chunks counted as it comes", async () => {
 		const budget = createFairBudget(8192);
 		const first = withOptions({ budget: budget.share("acc_1") });

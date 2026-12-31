@@ -69,15 +69,34 @@ const KEPT_ROOM = 4096;
 
 /**
  * What a server sent and nobody has read yet, in one piece. Each byte is copied about once however small the pieces it
- * came in and however large the message: room is doubled as it runs out, and what is read is only stepped over.
+ * came in and however large the message: room is doubled as it runs out, and what is read is only stepped over. The room
+ * is what it costs, so that is what is counted (`held`), and room more than half empty is let go.
  */
 class Unread {
 	#bytes = new Uint8Array(0);
 	#from = 0;
 	#to = 0;
+	/** How long the frame it begins with says it is, once known: room for it needn't be more. */
+	expected = 0;
 
 	get length(): number {
 		return this.#to - this.#from;
+	}
+
+	/** What it takes, in bytes, with `more` added: its room, or while that is little, what is in it. */
+	held(more = 0): number {
+		const room = this.#roomWith(more);
+		return room > KEPT_ROOM ? room : this.length + more;
+	}
+
+	/** The room it has, or would have with `more` bytes added. */
+	#roomWith(more: number): number {
+		const needed = this.length + more;
+		// What was read is written over where it is as long as what is unread, so moving that was paid for by reading it.
+		const fits = this.#to + more <= this.#bytes.length || (this.#from >= this.length && needed <= this.#bytes.length);
+		if (fits) return this.#bytes.length;
+		const doubled = Math.max(needed, this.length * 2);
+		return this.expected === 0 ? doubled : Math.max(needed, Math.min(doubled, this.expected));
 	}
 
 	/** What is unread: a view that the next `add` may move. */
@@ -88,9 +107,8 @@ class Unread {
 	add(more: Uint8Array): void {
 		if (this.#to + more.length > this.#bytes.length) {
 			const unread = this.view();
-			// Over what was read already where that is as long at least, so moving it was paid for by reading that.
-			const over = this.#from >= unread.length && unread.length + more.length <= this.#bytes.length;
-			if (!over) this.#bytes = new Uint8Array(Math.max(unread.length + more.length, unread.length * 2));
+			const room = this.#roomWith(more.length);
+			if (room !== this.#bytes.length) this.#bytes = new Uint8Array(room);
 			this.#bytes.set(unread);
 			this.#from = 0;
 			this.#to = unread.length;
@@ -99,16 +117,22 @@ class Unread {
 		this.#to += more.length;
 	}
 
-	/** Steps over the first `count` bytes. With none left, a large message's room is let go. */
+	/** Steps over the first `count` bytes. What is left is copied out of room twice its size, which reading that paid for. */
 	skip(count: number): void {
+		this.expected = 0;
 		this.#from += count;
-		if (this.#from < this.#to) return;
-		this.#from = 0;
-		this.#to = 0;
-		if (this.#bytes.length > KEPT_ROOM) this.#bytes = new Uint8Array(0);
+		if (this.#bytes.length > KEPT_ROOM && this.length * 2 < this.#bytes.length) {
+			this.#bytes = this.#bytes.slice(this.#from, this.#to);
+			this.#to = this.#bytes.length;
+			this.#from = 0;
+		} else if (this.#from === this.#to) {
+			this.#from = 0;
+			this.#to = 0;
+		}
 	}
 
 	clear(): void {
+		this.expected = 0;
 		this.#from = 0;
 		this.#to = 0;
 		this.#bytes = new Uint8Array(0);
@@ -171,7 +195,7 @@ export function openPortWebSocket(
 	/** What this socket has counted against `budget`: what is unread and its fragments, as last counted. */
 	let counted = 0;
 	/** What it holds: what is unread, its fragments' bytes, and each fragment's own keep however few bytes it has. */
-	const holding = () => unread.length + fragmentBytes + fragments.length * FRAGMENT_OVERHEAD;
+	const holding = (more = 0) => unread.held(more) + fragmentBytes + fragments.length * FRAGMENT_OVERHEAD;
 	/** Counts `now` as what it holds; false, with nothing changed, when that is more than the budget lets it. */
 	const recount = (now: number): boolean => {
 		if (now > counted && budget?.take(now - counted) === false) return false;
@@ -249,7 +273,10 @@ export function openPortWebSocket(
 			if (opcode >= 0x8 && length > 125) return finish(1002, "A control frame is too big");
 			const maskKey = masked ? buffer.subarray(offset, offset + 4) : undefined;
 			if (masked) offset += 4;
-			if (buffer.length < offset + length) return;
+			if (buffer.length < offset + length) {
+				unread.expected = offset + length;
+				return;
+			}
 			const payload = buffer.slice(offset, offset + length);
 			if (maskKey !== undefined)
 				for (let i = 0; i < payload.length; i++) payload[i] = (payload[i] ?? 0) ^ (maskKey[i & 3] ?? 0);
@@ -295,7 +322,7 @@ export function openPortWebSocket(
 	const receive = (bytes: Uint8Array) => {
 		if (closed) return;
 		// Counted before it is held: with no room for it, the socket is closed instead.
-		if (!recount(holding() + bytes.length)) return finish(1009, NO_ROOM);
+		if (!recount(holding(bytes.length))) return finish(1009, NO_ROOM);
 		unread.add(bytes);
 		if (!handshaken) {
 			const buffer = unread.view();
