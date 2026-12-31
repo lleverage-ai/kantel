@@ -341,6 +341,28 @@ describe("a start whose preparation fails", () => {
 		expect((await store.sandboxes.get(id))?.state).toBe("stopped");
 	});
 
+	it("keeps a port exposed as a recovery was prepared, beside those it had", async () => {
+		const { store, hook } = preparing();
+		const { tom } = setup(createStubBackend(), { store });
+		const { id } = await make(tom);
+		await tom.exposePort(id, { port: 3000 });
+		const [first] = (await store.sandboxes.get(id))?.ports ?? [];
+		if (first === undefined) expect.fail("no port");
+		hook.reading = async (starting) => {
+			hook.reading = undefined;
+			// As one asked for while it ran is recorded.
+			await store.sandboxes.update(starting.id, (current) => ({
+				...current,
+				ports: [...current.ports, { ...first, port: 8080 }],
+			}));
+			await refused();
+		};
+		expect((await failure(tom.recoverSandbox(id))).code).toBe("unavailable");
+		const now = await store.sandboxes.get(id);
+		expect(now?.state).toBe("running");
+		expect(now?.ports.map(({ port }) => port)).toEqual([3000, 8080]);
+	});
+
 	it("leaves one deleted meanwhile deleted", async () => {
 		const { store, hook } = preparing();
 		const { tom } = setup(createStubBackend(), { store });

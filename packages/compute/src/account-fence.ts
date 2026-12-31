@@ -109,19 +109,31 @@ export function createAccountFence(options: AccountFenceOptions): AccountFence {
 	}
 
 	/**
-	 * Puts a sandbox a call moved to `starting` from `was` back as it was, but for what else changed on it since, its
+	 * Puts a sandbox a call moved to `starting` from `was` back as it was, but for what has changed on it since, its
 	 * machine never asked for anything. One stopped, deleted or started again meanwhile is left as that left it.
 	 */
 	function putBack(was: StoredSandbox, starting: StoredSandbox) {
 		const fields = Object.keys({ ...was, ...starting }) as (keyof StoredSandbox)[];
-		const written = fields.filter((field) => JSON.stringify(was[field]) !== JSON.stringify(starting[field]));
-		const before = Object.fromEntries(written.map((field) => [field, was[field]]));
+		const same = (one: unknown, other: unknown) => JSON.stringify(one) === JSON.stringify(other);
+		const written = fields.filter((field) => !same(was[field], starting[field]));
 		return transition(
 			starting.id,
 			"starting",
 			(latest) => ({
 				...latest,
-				...before,
+				// Only what is still as the start wrote it.
+				...Object.fromEntries(
+					written.filter((field) => same(latest[field], starting[field])).map((field) => [field, was[field]]),
+				),
+				// Its machine was asked for nothing, so the ports the start let go of are exposed still, beside any since.
+				...(written.includes("ports")
+					? {
+							ports: [
+								...was.ports.filter(({ port }) => !latest.ports.some((each) => each.port === port)),
+								...latest.ports,
+							],
+						}
+					: {}),
 				lifecycle: (latest.lifecycle ?? 0) + 1,
 				egressRevision: latest.egressRevision,
 			}),
