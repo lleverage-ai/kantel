@@ -641,7 +641,7 @@ func TestMCPDetachedCommand(t *testing.T) {
 	contains(t, "exec", described["sandbox_exec"], "no time limit unless you give it a timeoutMs")
 	contains(t, "exec", described["sandbox_exec"], "predates exec-control still ends it after about 2 minutes")
 	contains(t, "kill", described["command_kill"], "Kill a running command and the processes it started")
-	contains(t, "kill", described["command_kill"], "predates exec-control it is only marked killed")
+	contains(t, "kill", described["command_kill"], "it is only marked killed: the answer says it may still be running")
 }
 
 func TestMCPCommandGetWaits(t *testing.T) {
@@ -740,12 +740,36 @@ func TestClipOutput(t *testing.T) {
 
 func TestKilledCommandsAnswer(t *testing.T) {
 	base := api.Command{ID: "cmd_k", SandboxID: "sbx_mcp1", Command: "./serve", State: "killed", ExitCode: api.Ptr(int64(137)), StartedAt: 1}
-	text := func(c api.Command) string { return commandResult(c).Content[0].Text }
-	contains(t, "killed", text(base), "The command was killed, and the processes it started with it.")
-	old := base
-	old.Stderr = "Kantel marked this command killed but couldn't stop it, so it may still be running: upgrade\n"
-	contains(t, "old host", text(old), "its host couldn't stop it")
-	contains(t, "old host", text(old), "pkill -f")
+	unsupported := "Kantel marked this command killed but couldn't stop it, so it may still be running: upgrade its kantel-host\n"
+	const killed, again, byHand = "The command was killed, and the processes it started with it.",
+		"Kill it again with command_kill", "nd it with sandbox_exec, such as pkill -f"
+	for name, tc := range map[string]struct {
+		may    bool
+		stderr string
+		says   []string
+	}{
+		"told":                {says: []string{killed}},
+		"paused":              {may: true, says: []string{"its sandbox hasn't been told yet", again, "on a paused sandbox, the kill goes as it resumes"}},
+		"failed":              {may: true, stderr: killNote, says: []string{"its sandbox hasn't been told yet", again}},
+		"a host that can't":   {may: true, stderr: killNote + unsupported, says: []string{"its host couldn't stop it", byHand}},
+		"its own words alone": {stderr: "it may still be running\n", says: []string{killed}},
+		// The same answer from a current gateway whose retry arrived and from an older one whose kill didn't.
+		"a note alone":              {stderr: killNote, says: []string{"unless a later kill has, it may still be running", again, byHand}},
+		"a note alone, can't again": {stderr: unsupported, says: []string{"unless a later kill has, it may still be running", byHand}},
+	} {
+		c := base
+		c.Stderr = tc.stderr
+		if tc.may {
+			c.MayBeRunning = api.Ptr(true)
+		}
+		said, _, _ := strings.Cut(commandResult(c).Content[0].Text, "\n")
+		for _, want := range tc.says {
+			contains(t, name, said, want)
+		}
+		if tc.says[0] != killed && strings.Contains(said, killed) {
+			t.Errorf("%s: says it was killed: %q", name, said)
+		}
+	}
 }
 
 // Serving on stdio.

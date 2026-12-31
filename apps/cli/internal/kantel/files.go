@@ -76,7 +76,7 @@ func printOutput(c *cli.Context, command *api.Command) {
 			" reads all Kantel kept")
 	}
 	if command.State == api.CommandStateKilled {
-		c.Note("kantel: the command was killed")
+		noteKilled(c, command)
 	}
 	noteIsolate(c, command, true)
 }
@@ -110,6 +110,9 @@ func showCommand(c *cli.Context, raw json.RawMessage, command *api.Command) erro
 
 func killed(c *cli.Context, raw json.RawMessage, command *api.Command) error {
 	c.Emit(raw, command, func() string { return command.ID + " " + string(command.State) })
+	if !c.JSON && cliKillDoubt(command) != "" {
+		noteKilled(c, command)
+	}
 	return nil
 }
 
@@ -360,7 +363,8 @@ func (f *follower) hold() (*api.Command, error) {
 			}
 			continue
 		}
-		if c.JSON {
+		// A killed one's own record, as what was shown of its stderr isn't kept: a kill that failed says there what to do.
+		if c.JSON || (out.ended && errs.ended && answer.Command.State == api.CommandStateKilled) {
 			return f.look()
 		}
 		if out.ended && errs.ended {
@@ -436,7 +440,7 @@ func (f *follower) printEnd(command *api.Command) {
 		}
 		c.Note(note)
 	case api.CommandStateKilled:
-		c.Note("kantel: the command was killed")
+		noteKilled(c, command)
 	}
 	noteIsolate(c, command, !f.o.quietNeedsMicrovm)
 }
@@ -451,7 +455,7 @@ func wholeRecord(command *api.Command) bool {
 // commandOf is a command as its last held look gave it, with the text of its output where that was kept.
 func commandOf(s api.CommandStatus, stdout, stderr string) *api.Command {
 	return &api.Command{Command: s.Command, Cwd: s.Cwd, DurationMs: s.DurationMs, EndedAt: s.EndedAt, ExitCode: s.ExitCode,
-		ID: s.ID, NeedsMicrovm: s.NeedsMicrovm, RerunAs: s.RerunAs, RerunOf: s.RerunOf, SandboxID: s.SandboxID,
+		ID: s.ID, MayBeRunning: s.MayBeRunning, NeedsMicrovm: s.NeedsMicrovm, RerunAs: s.RerunAs, RerunOf: s.RerunOf, SandboxID: s.SandboxID,
 		StartedAt: s.StartedAt, State: s.State, Terminated: s.Terminated, Stdout: stdout, Stderr: stderr}
 }
 
@@ -602,6 +606,9 @@ func commandsAndFiles() cli.Section {
 						state := string(command.State)
 						if command.ExitCode != nil {
 							state = fmt.Sprintf("%s %d", command.State, *command.ExitCode)
+						}
+						if mayBeRunning(&command) {
+							state += " (may still be running)"
 						}
 						took := ""
 						if command.DurationMs != nil {
@@ -1028,11 +1035,10 @@ func endCommand(c *cli.Context, client *api.Client, sandboxID, commandID string)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Ctx), followLook)
 	defer cancel()
 	killed, err := client.KillCommand(ctx, sandboxID, commandID)
-	if err == nil && strings.Contains(killed.Stderr, "may still be running") {
-		err = errors.New("its host didn't take it")
-	}
 	if err != nil {
 		c.Note("kantel: couldn't end the command (" + err.Error() + "): kantel kill " + sandboxID + " " + commandID + " tries again")
+	} else if cliKillDoubt(killed) != "" {
+		noteKilled(c, killed)
 	}
 }
 

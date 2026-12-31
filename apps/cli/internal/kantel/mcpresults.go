@@ -211,9 +211,8 @@ func commandResult(c api.Command) toolResult {
 	case "timed_out":
 		lines = append(lines, fmt.Sprintf("The command timed out and was killed. Give it a longer timeoutMs, up to %d.", maxWaitMs))
 	case "killed":
-		if strings.Contains(c.Stderr, "may still be running") {
-			lines = append(lines, "The command is marked killed, but its host couldn't stop it (its stderr says why): to be sure, end it "+
-				"with sandbox_exec, such as pkill -f.")
+		if doubt := killDoubt(&c, "command_kill", "sandbox_exec, such as pkill -f"); doubt != "" {
+			lines = append(lines, "The command is marked killed, but "+doubt+".")
 		} else {
 			lines = append(lines, "The command was killed, and the processes it started with it.")
 		}
