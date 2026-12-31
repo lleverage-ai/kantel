@@ -21,15 +21,10 @@ export * from "./hub.ts";
 export { hashSecret } from "./ids.ts";
 export { type ExternalJoinTokens, HOST_CREDENTIAL_PREFIX, JOIN_TOKEN_PREFIX, type JoinTokenView } from "./joining.ts";
 export { type HandoffMountStatus, type MountHandoff, mountHandoff } from "./mount-handoff.ts";
-export {
-	MOVE_COPY_CEILING_MS,
-	MOVE_COPY_STALL_MS,
-	MOVE_RECONNECT_WAIT_MS,
-	type MovePlanHost,
-	type MovePlanInput,
-	type MoveSandboxInput,
-	moveLiveVersion,
-} from "./moves.ts";
+export { MOVE_COPY_CEILING_MS, MOVE_COPY_STALL_MS, MOVE_RECONNECT_WAIT_MS } from "./move-copies.ts";
+export { moveLiveVersion } from "./move-records.ts";
+export type { MovePlanHost, MovePlanInput } from "./move-targets.ts";
+export type { MoveSandboxInput } from "./moves.ts";
 export type { CreateSandboxInput, SandboxPlacement } from "./placing.ts";
 export * from "./protocol.ts";
 export * from "./relay-access.ts";
