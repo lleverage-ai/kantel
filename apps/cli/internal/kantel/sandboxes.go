@@ -112,10 +112,13 @@ const (
 )
 
 // recoverAndWait recovers a sandbox and answers it once it runs or has failed. A Kantel from before a recovery could wait
-// answers at once, so the sandbox is read until it is no longer starting.
-func recoverAndWait(ctx context.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
+// answers at once, so the sandbox is read until it is no longer starting: still so after longest, it is an error.
+func recoverAndWait(ctx context.Context, client *api.Client, id string, raw *json.RawMessage, longest time.Duration) (*api.Sandbox, error) {
 	sandbox, err := client.RecoverSandbox(ctx, id, api.RecoverSandboxBody{Wait: api.Ptr(true)}, api.Raw(raw))
-	for deadline := time.Now().Add(recoverWait); err == nil && sandbox.State == api.SandboxStateStarting && time.Now().Before(deadline); {
+	for deadline := time.Now().Add(longest); err == nil && sandbox.State == api.SandboxStateStarting; {
+		if !time.Now().Before(deadline) {
+			return nil, fmt.Errorf("sandbox %s is still starting after %s: its recovery may yet finish", id, longest)
+		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -228,7 +231,7 @@ func sandboxes() cli.Section {
 				if c.Bool("no-wait") {
 					return client.RecoverSandbox(c.Ctx, id, api.RecoverSandboxBody{}, api.Raw(raw))
 				}
-				return recoverAndWait(c.Ctx, client, id, raw)
+				return recoverAndWait(c.Ctx, client, id, raw, recoverWait)
 			}),
 		upgradeCommand(),
 		moveCommand(),

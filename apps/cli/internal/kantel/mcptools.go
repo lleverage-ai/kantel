@@ -290,7 +290,7 @@ var mcpTools = []mcpTool{
 			}
 			var raw json.RawMessage
 			if a.isTrue("recover") {
-				s, err := recoverAndWait(ctx, t.client, id, &raw)
+				s, err := recoverAndWait(ctx, t.client, id, &raw, recoverWait)
 				if err != nil {
 					return toolResult{}, err
 				}

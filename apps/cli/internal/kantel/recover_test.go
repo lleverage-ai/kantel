@@ -1,6 +1,13 @@
 package kantel
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
+)
 
 func TestRecoverWaitsUntilItRunsOrFailed(t *testing.T) {
 	is := func(state string) func(call) any {
@@ -29,5 +36,16 @@ func TestRecoverWaitsUntilItRunsOrFailed(t *testing.T) {
 			eq(t, "body", string(r.Calls[0].Raw), c.body)
 			contains(t, "says", r.Stdout, c.state)
 		})
+	}
+}
+
+func TestARecoveryStillStartingAfterItsWaitIsNoSuccess(t *testing.T) {
+	starting := func(call) any { return sandbox(map[string]any{"state": "starting"}) }
+	f := newFake(t, routes{"POST /v1/sandboxes/sbx_test1/recover": starting, "GET /v1/sandboxes/sbx_test1": starting})
+	client := &api.Client{BaseURL: f.server.URL + "/v1", Token: "ksk_test"}
+	var raw json.RawMessage
+	s, err := recoverAndWait(t.Context(), client, "sbx_test1", &raw, time.Millisecond)
+	if s != nil || err == nil || !strings.Contains(err.Error(), "still starting") {
+		t.Fatalf("answered %+v, %v", s, err)
 	}
 }
