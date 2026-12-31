@@ -143,7 +143,8 @@ async function openSsh(
 	};
 }
 
-export function sandboxesSource(context: Context): SandboxesSource {
+/** `fileLinks`: the deployment answers signed file URLs, which come with mounts. */
+export function sandboxesSource(context: Context, fileLinks: boolean): SandboxesSource {
 	const { api } = context;
 	const view = (sandbox: Sandbox) => sandboxOf(sandbox, context);
 	return {
@@ -268,6 +269,14 @@ export function sandboxesSource(context: Context): SandboxesSource {
 		files: {
 			list: (id, path) => folderPages(path, (query) => api.listFiles(id, query)),
 			read: (id, path, range) => refusing(() => readSandboxFile(context, id, path, range)),
+			...(fileLinks
+				? {
+						// Its path alone, so it's asked of the gateway this page is on: the URL's own origin is the deployment's
+						// public address, which this browser may not reach. It's followed at once, so it needn't last.
+						downloadLink: async (id: string, path: string) =>
+							new URL((await api.createDownloadUrl(id, { path: absolute(path), ttlSeconds: 60 })).url).pathname,
+					}
+				: {}),
 		},
 	};
 }

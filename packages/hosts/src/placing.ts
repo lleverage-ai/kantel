@@ -174,6 +174,8 @@ export interface Placing {
 			readonly newId?: string;
 			/** The caller's attempt at making it, as a create's (`CreateSandboxInput.attempt`). */
 			readonly attempt?: number;
+			/** Of its source as it runs: refused (`conflict`) once that has stopped. */
+			readonly live?: boolean;
 			readonly egress?: HostEgress;
 			/** Orders it as its egress's revision does, and the egress its host gives it of its source's where it names none. */
 			readonly revision?: number;
@@ -802,10 +804,16 @@ export function createPlacing(options: PlacingOptions): Placing {
 			const existing = await store.getPlacement(newId);
 			refuseTaken(existing, input.attempt);
 			const now = clock.now();
-			// Its own placement: no attempt of its source's carries over.
-			const { attempt: _sourceAttempt, ...sourced } = source;
+			// Its own placement: of its source's, only where it is and what it is made as. Its attempts, moves and upgrades, and
+			// what they still owe another host, are the source's alone.
 			const placement: PlacementRecord = {
-				...sourced,
+				hostId: source.hostId,
+				tier: source.tier,
+				size: source.size,
+				...(source.owner === undefined ? {} : { owner: source.owner }),
+				vcpus: source.vcpus,
+				memoryMiB: source.memoryMiB,
+				diskGiB: source.diskGiB,
 				sandboxId: newId,
 				admission: shortId("adm"),
 				state: "starting",
@@ -830,6 +838,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 						newId,
 						admission: placement.admission,
 						snapshotId: shortId("snap"),
+						...(input.live === true ? { live: true } : {}),
 						...(input.egress === undefined ? {} : { egress: input.egress }),
 						...(input.revision === undefined ? {} : { revision: input.revision }),
 						...(source.tier !== "microvm"

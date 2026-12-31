@@ -9,6 +9,7 @@ import type { Failures } from "./failures.ts";
 import { recordedMachine } from "./machine.ts";
 import type { Makers } from "./makers.ts";
 import { movingConflict } from "./moves.ts";
+import { stoppedBecause } from "./not-running.ts";
 import { pooled } from "./pools.ts";
 import { pausedMemoryGone, type SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
@@ -24,6 +25,19 @@ const PAUSE_STOPPED_COLD =
 /** Why a sandbox has no snapshot of its stop, which its host carried out all the same: its reason, and its caller's error. */
 const unsavedReason = (error: unknown, left: "paused" | "stopped"): string =>
 	`It is ${left}, its disk kept on its host, but the stop couldn't be finished: ${messageOf(error)}`;
+
+/** Why it stopped as well, where Kantel stopped it: both in words, as a code (`auto-stop`) with more after it is neither. */
+function whyUnsaved(
+	sandbox: StoredSandbox,
+	reason: string | undefined,
+	error: unknown,
+	left: "paused" | "stopped",
+): string {
+	const unsaved = unsavedReason(error, left);
+	if (reason === undefined) return unsaved;
+	const why = stoppedBecause({ state: left, reason, idleStopMinutes: sandbox.idleStopMinutes });
+	return `${why.charAt(0).toUpperCase()}${why.slice(1)}. ${unsaved}`;
+}
 
 /** What a stop adds to the commands it ends: nothing, as whoever asked for it knows. */
 const STOPPED_WITH_IT = "";
@@ -330,7 +344,7 @@ export function createStops(options: StopsOptions): Stops {
 						pausedSnapshotId: kept ? snapshot?.id : undefined,
 						// Why Kantel stopped it (its auto-stop time, a rule), for a call refused while it is stopped; until it starts.
 						reason:
-							reason ?? ("unsaved" in taken ? unsavedReason(taken.unsaved, kept ? "paused" : "stopped") : undefined),
+							"unsaved" in taken ? whyUnsaved(sandbox, reason, taken.unsaved, kept ? "paused" : "stopped") : reason,
 					});
 				const said = saying(() => [
 					{

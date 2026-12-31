@@ -100,7 +100,10 @@ describe("a URL as it is saved", () => {
 	it("without a way to choose the address (a Worker), has its scheme, address and private names checked", async () => {
 		const send = vi.fn<typeof fetch>(async () => new Response(null, { status: 302 }));
 		const outbound = createOutbound({ fetch: send });
-		for (const url of ["http://hooks.example/", "https://10.0.0.1/", "https://localhost/", "https://db.internal/"]) {
+		const named = ["db.internal", "db.localdomain", "db.corp", "nas.home", "router.home.arpa"].map(
+			(h) => `https://${h}/`,
+		);
+		for (const url of ["http://hooks.example/", "https://10.0.0.1/", "https://localhost/", ...named]) {
 			await expect(outbound.check(url, "The URL"), url).rejects.toMatchObject({ code: "invalid" });
 			expect(await outbound.post(url, "The endpoint", REQUEST), url).toMatchObject({ refused: true });
 		}

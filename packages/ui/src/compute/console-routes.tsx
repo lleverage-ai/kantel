@@ -158,6 +158,7 @@ const SandboxesRoute: PageRoute<"sandboxes"> = (props) => {
 						firstRun: (
 							<props.firstRun.FirstRun
 								source={props.hosts.source}
+								cliLogin={props.source.sandboxes.cliLogin}
 								onJoined={props.hosts.read.reload}
 								{...props.timing}
 							/>

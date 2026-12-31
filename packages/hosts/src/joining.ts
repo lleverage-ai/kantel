@@ -129,6 +129,8 @@ export function createJoining(options: JoiningOptions): Joining {
 			const reported = input.facts === undefined ? undefined : parseHostFacts(input.facts);
 			if (reported?.ok === false) throw new KantelError("invalid", `facts aren't valid: ${reported.reason}`);
 			const facts = reported?.value;
+			// All that is said of the host is checked before its token is spent, so the same command works once put right.
+			const labels = labelsOf(input.labels);
 			const hostId = shortId("host");
 			const now = clock.now();
 			const token = await joinTokens.spendJoinToken(await hashSecret(input.token), hostId, now);
@@ -139,7 +141,7 @@ export function createJoining(options: JoiningOptions): Joining {
 			await store.insertHost({
 				id: hostId,
 				name,
-				labels: { ...labelsOf(input.labels), ...token.labels },
+				labels: { ...labels, ...token.labels },
 				credentialHash: await hashSecret(credential),
 				revoked: false,
 				draining: false,

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
 	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
@@ -234,7 +235,22 @@ func sandboxes() cli.Section {
 				if err != nil {
 					return err
 				}
-				c.Emit(raw, forked, func() string { return SandboxTable(c, forked.Items) })
+				var failed []string
+				for _, s := range forked.Items {
+					if s.State == api.SandboxStateError {
+						failed = append(failed, s.ID)
+					}
+				}
+				c.Emit(raw, forked, func() string {
+					table := SandboxTable(c, forked.Items)
+					if len(failed) == 0 {
+						return table
+					}
+					return table + "\n\n" + failedNext(c, failed...)
+				})
+				if len(failed) > 0 {
+					return cli.ExitCode(cli.ExitFailed)
+				}
 				return nil
 			},
 		},
@@ -608,6 +624,10 @@ func runNew(c *cli.Context) error {
 	}
 	s := c.Style
 	c.Emit(raw, value, func() string {
+		if sandbox.State == api.SandboxStateError {
+			return fmt.Sprintf("Couldn't start %s (%s): %s%s, %s.\n", s.Paint(cli.Bold, sandbox.ID), sandbox.Name,
+				KindOf(*sandbox), diskOf(*sandbox), s.State(StateOf(*sandbox))) + failedNext(c, sandbox.ID)
+		}
 		tick := ""
 		if s.On {
 			tick = s.Paint(cli.Green, "✓") + " "
@@ -638,6 +658,12 @@ func runNew(c *cli.Context) error {
 		return cli.ExitCode(cli.ExitFailed)
 	}
 	return nil
+}
+
+// failedNext is what to type next for sandboxes that were made but couldn't start: they are kept, in error.
+func failedNext(c *cli.Context, ids ...string) string {
+	return "  " + c.Style.Paint(cli.Dim, "Try again:") + "  " + commandFor("kantel start", ids) + "\n" +
+		"  " + c.Style.Paint(cli.Dim, "Delete:") + "     " + commandFor("kantel delete", ids, "--yes")
 }
 
 // refusesAuto is whether a create of type auto was refused by a Kantel from before it, which checks the body before
@@ -717,7 +743,7 @@ func listCommand() *cli.Command {
 					if all {
 						return "No sandboxes."
 					}
-					return "No running sandboxes; --all shows stopped ones."
+					return "No running sandboxes."
 				}
 				// The next page's command keeps this one's filters: the cursor is an offset into the same filtered list.
 				command := []string{"kantel list"}
@@ -735,9 +761,64 @@ func listCommand() *cli.Command {
 				}
 				return SandboxTable(c, page.Items) + More(page.NextCursor, strings.Join(command, " "))
 			})
+			if !all && !c.JSON && page.NextCursor == nil {
+				if note := notShown(c, client, *query, page.Items); note != "" {
+					c.Note(note)
+				}
+			}
 			return nil
 		},
 	}
+}
+
+// onlyRunningShown is what a list without --all leaves out, where it can't say how many.
+const onlyRunningShown = "Stopped, paused and failed sandboxes aren't shown; --all shows them."
+
+// notShown is what the list query answered leaves out, by state: "2 not shown: 1 in error, 1 stopped; --all shows them."
+// It asks once for a page of the same list with all, and where that fails, or the list ran to several pages, gives no
+// numbers.
+func notShown(c *cli.Context, client *api.Client, query api.ListSandboxesQuery, shown []api.Sandbox) string {
+	if query.Cursor != nil {
+		return onlyRunningShown
+	}
+	ctx, cancel := withTimeout(c, 2*time.Second)
+	defer cancel()
+	client.RetryDelays = []time.Duration{}
+	query.All = api.Ptr(true)
+	page, err := client.ListSandboxes(ctx, &query)
+	if err != nil {
+		return onlyRunningShown
+	}
+	listed := map[string]bool{}
+	for _, s := range shown {
+		listed[s.ID] = true
+	}
+	count, states := 0, map[string]int{}
+	for _, s := range page.Items {
+		if !listed[s.ID] {
+			count++
+			states[string(s.State)]++
+		}
+	}
+	if count == 0 {
+		if page.NextCursor != nil {
+			return onlyRunningShown
+		}
+		return ""
+	}
+	var parts []string
+	for _, state := range sortedKeys(states) {
+		in := ""
+		if state == string(api.SandboxStateError) {
+			in = "in "
+		}
+		parts = append(parts, fmt.Sprintf("%d %s%s", states[state], in, state))
+	}
+	atLeast := ""
+	if page.NextCursor != nil {
+		atLeast = "At least "
+	}
+	return fmt.Sprintf("%s%d not shown: %s; --all shows them.", atLeast, count, strings.Join(parts, ", "))
 }
 
 // accountsAtOnce is how many accounts list --every-account asks about at once.
@@ -800,7 +881,7 @@ func listEveryAccount(c *cli.Context, client *api.Client, query *api.ListSandbox
 			if query.All != nil {
 				return "No sandboxes."
 			}
-			return "No running sandboxes; --all shows stopped ones."
+			return "No running sandboxes."
 		}
 		var rows [][]string
 		for _, s := range found {
@@ -816,6 +897,9 @@ func listEveryAccount(c *cli.Context, client *api.Client, query *api.ListSandbox
 		}
 		return cli.Table(c.Style, []string{"ACCOUNT", "ID", "NAME", "TYPE", "STATE", "BY"}, rows)
 	})
+	if query.All == nil && !c.JSON {
+		c.Note(onlyRunningShown)
+	}
 	if failed {
 		return cli.ExitCode(cli.ExitFailed)
 	}

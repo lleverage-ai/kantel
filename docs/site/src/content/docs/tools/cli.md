@@ -154,7 +154,7 @@ Created sbx_g2yy5jhyqr (fix-login-bug): microvm default, running.
   Stop it:        kantel stop sbx_g2yy5jhyqr
 ```
 
-It waits until the sandbox runs; add `--no-wait` to answer at once. Without `--type`, you get a microVM where a host you may use offers one, or an isolate where none does, and it says so; `--type isolate` asks for an isolate. See [Isolates and microVMs](/sandboxes/types/). `kantel upgrade <sandbox>` turns an isolate into a microVM with the same ID and files when the work needs one, and `kantel new --auto-upgrade` makes an isolate that does it by itself when a command needs it; `--from` and `--auto-upgrade-from` [upgrade it into a snapshot](/sandboxes/types/#upgrade-into-a-snapshot). `--from <snapshot>` starts it from a [saved snapshot](/snapshots/saved/), `--env K=V` sets a variable every command sees, `--env <env>` starts it from an [environment](#environments-and-protected-variables), and `--port 3000` gives a port a URL as soon as it runs.
+It waits until the sandbox runs; add `--no-wait` to answer at once. If it can't start, such as when the hosts are full, `kantel new` says why and exits `1`; the sandbox is kept, in error, and `kantel start <sandbox>` tries again. Without `--type`, you get a microVM where a host you may use offers one, or an isolate where none does, and it says so; `--type isolate` asks for an isolate. See [Isolates and microVMs](/sandboxes/types/). `kantel upgrade <sandbox>` turns an isolate into a microVM with the same ID and files when the work needs one, and `kantel new --auto-upgrade` makes an isolate that does it by itself when a command needs it; `--from` and `--auto-upgrade-from` [upgrade it into a snapshot](/sandboxes/types/#upgrade-into-a-snapshot). `--from <snapshot>` starts it from a [saved snapshot](/snapshots/saved/), `--env K=V` sets a variable every command sees, `--env <env>` starts it from an [environment](#environments-and-protected-variables), and `--port 3000` gives a port a URL as soon as it runs.
 
 A microVM's machine is a named size (`--size large`) or a shape of its own (`--vcpus 8 --memory 16`, in GB). Which sizes there are, and what each holds, is up to the hosts: `kantel sizes` lists them, with the most `--vcpus` and `--memory` may ask for. On app.kantel.dev the sizes are `small`, `default` and `large` (4 vCPU, 8 GB); a large monorepo's type-check needs about 16 GB, so ask for that shape. From a snapshot, a sandbox is the machine the snapshot was taken of, unless you give `--size` or `--vcpus` and `--memory`: a snapshot of the disk alone (what `kantel snapshot save` keeps unless you add `--memory`) starts at any of them, as in `kantel new --from monorepo-ci --vcpus 8 --memory 16`. A snapshot that holds its sandbox's memory has that sandbox's machine, and Kantel refuses another before it makes anything.
 
@@ -175,7 +175,7 @@ kantel resume sbx_g2yy5jhyqr
 
 Wherever a command takes a `<sandbox>`, give its ID or its name. An ID always wins. A name is looked up in the account you act in, stopped sandboxes included, and when several share it the command lists them and does nothing.
 
-`kantel list` shows your running sandboxes (`--all` for the stopped ones too, `--mine` for only your own, not the ones others share in an organisation, and `--on <host>` for those on one host), `kantel info <sandbox>` one of them, `kantel fork <sandbox> --count 3` makes copies, and `kantel delete <sandbox> --yes` erases one for good. `stop`, `start`, `resume`, `recover` and `delete` take several: `kantel stop web api worker`.
+`kantel list` shows your running sandboxes, and says on stderr how many it leaves out and in which state (`--all` for those too, `--mine` for only your own, not the ones others share in an organisation, and `--on <host>` for those on one host), `kantel info <sandbox>` one of them, `kantel fork <sandbox> --count 3` makes copies (and exits `1` if any couldn't start), and `kantel delete <sandbox> --yes` erases one for good. `stop`, `start`, `resume`, `recover` and `delete` take several: `kantel stop web api worker`.
 
 A command that erases something for good needs `--yes` (or `-y`): `delete`, `snapshot rm`, `env delete` and `org delete`, and so does `hosts rm`; `files rm` deletes a directory only with `-r`. Without it they change nothing, say what to run and exit `2`, at a terminal and in a script alike. `snapshot rm` and `env delete` didn't need it in earlier releases, so add it to scripts that use them; those releases refuse the flag as unknown.
 
@@ -209,14 +209,15 @@ A detached command keeps running after `kantel` answers. Follow it, see what is 
 
 ```sh
 cmd=$(kantel exec sbx_g2yy5jhyqr -d -- 'cd app && npm run dev')
-kantel attach sbx_g2yy5jhyqr "$cmd"     # its output so far, then more as it comes; Ctrl-C stops following
+kantel logs sbx_g2yy5jhyqr              # the newest command's output so far, then more as it comes; Ctrl-C stops following
+kantel logs sbx_g2yy5jhyqr "$cmd"       # one command's, as kantel attach does
 kantel ps sbx_g2yy5jhyqr                # the sandbox's commands, newest first
 kantel kill sbx_g2yy5jhyqr "$cmd"
 ```
 
 `kantel ps --json` has the end of each command's output, with `outputCut` where there is more; `attach` prints it from the start.
 
-`attach` exits with the command's exit code once it ends. It prints all Kantel keeps of the output: up to 64 MiB of each stream from a microVM, and the first 1 MiB from an isolate or a microVM whose host runs an older kantel-host ([what is kept, and where](/sandboxes/commands-and-files/#read-output-past-1-mib)). `kantel` says when some was cut: send a job's output to a file and copy the file out when it writes more than that.
+`logs` and `attach` exit with the command's exit code once it ends. They print all Kantel keeps of the output: up to 64 MiB of each stream from a microVM, and the first 1 MiB from an isolate or a microVM whose host runs an older kantel-host ([what is kept, and where](/sandboxes/commands-and-files/#read-output-past-1-mib)). `kantel` says when some was cut: send a job's output to a file and copy the file out when it writes more than that.
 
 `kantel exec` starts every command by its ID and follows it, so a command keeps running when its sandbox's host reconnects to Kantel or Kantel's gateway restarts, and `exec` and `attach` carry on following it, its output still coming as it is written. If `kantel` can't reach Kantel for two minutes, its own connection reset included, it stops following and exits `1` with the command's ID, which may still be running: `kantel attach <sandbox> <command>` picks it up again, from its output so far. If the start itself gets no answer, `kantel` can't know the ID and says so: `kantel ps <sandbox>` lists the command if it started. A host on a kantel-host from before this ends its commands when it reconnects, and says so in the command's stderr.
 

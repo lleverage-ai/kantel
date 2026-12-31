@@ -234,6 +234,8 @@ An answer without `X-Kantel-Egress` came from the site. Once the proxy has opene
 | 502 | `the upstream proxy can't be reached: connection refused` | The upstream's address doesn't answer. The reason is `its TLS certificate isn't valid for it` or `the TLS handshake failed` for an `https://` upstream whose certificate doesn't check, or that doesn't speak TLS |
 | 403 | `the upstream proxy's address isn't one this host may reach (its egressAllowCIDRs)` | The upstream is on a private address the host doesn't allow |
 
+The proxy gives your upstream proxy a minute to open a tunnel. Where it reads the answer itself (a plain `http://` request, or one to a host whose HTTPS it terminates), it gives the answer 30 minutes to begin, longer than a slow model takes and its client waits. Both end as a 502 with `timed out`. An open tunnel, and an answer that has begun, have no limit.
+
 A refusal from your own upstream proxy reaches the sandbox as the upstream sent it, with `X-Kantel-Egress: upstream-proxy` added to say whose it is.
 
 The egress log records each of the proxy's own failures as the sandbox saw it: allowed, with its status and the `upstream-failed` code, and the reason, so `kantel egress <sandbox>` shows `allowed 502  upstream-failed: can't connect to example.com:443: timed out`. A tunnel's entry has no status, because the proxy never reads inside it.

@@ -42,7 +42,9 @@ interface NotRunningSandbox {
 }
 
 /** Why a sandbox stopped, in words, from its recorded `reason`: its auto-stop, its idle stop, a rule's, or nobody's. */
-function stoppedBecause(sandbox: NotRunningSandbox & { readonly idleStopMinutes?: number | null }): string {
+export function stoppedBecause(
+	sandbox: Pick<NotRunningSandbox, "state" | "reason"> & { readonly idleStopMinutes?: number | null },
+): string {
 	const reason = sandbox.reason?.trim().replace(/\.$/, "") ?? "";
 	if (reason === "idle-stop") {
 		const minutes = sandbox.idleStopMinutes;

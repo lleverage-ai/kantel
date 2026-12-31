@@ -478,6 +478,8 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 				const { sandbox, hostId, ...known } = await settledLater(() =>
 					hosts.sandboxes.fork(source.sandboxId, {
 						newId: target.sandboxId,
+						// Its source may be stopped by the time its host is asked, and have only an older snapshot there.
+						live: true,
 						...(target.attempt === undefined ? {} : { attempt: target.attempt }),
 						...egressOf(target.egress),
 						...(target.egressRevision === undefined ? {} : { revision: target.egressRevision }),

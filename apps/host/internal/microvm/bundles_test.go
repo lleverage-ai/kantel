@@ -9,8 +9,10 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -367,5 +369,34 @@ func TestMountsAtOnlyMovesOn(t *testing.T) {
 			t.Fatalf("MountsAt %d isn't after %d", s.meta.MountsAt, last)
 		}
 		last = s.meta.MountsAt
+	}
+}
+
+// A bundle stays on the drive it is on, so its mount isn't disturbed, and a new one takes the first drive that is empty
+// or whose bundle is no longer wanted.
+func TestAssignDrives(t *testing.T) {
+	for name, c := range map[string]struct {
+		slots, want, next []string
+		slotOf            map[string]int
+	}{
+		"no drives":                             {[]string{}, []string{"a"}, []string{}, map[string]int{}},
+		"nothing wanted, nothing held":          {[]string{"", ""}, nil, []string{"", ""}, map[string]int{}},
+		"new ones in their order":               {[]string{"", "", ""}, []string{"b", "a"}, []string{"b", "a", ""}, map[string]int{"b": 0, "a": 1}},
+		"one bundle mounted twice":              {[]string{"", ""}, []string{"a", "a", "b"}, []string{"a", "b"}, map[string]int{"a": 0, "b": 1}},
+		"one held stays, whatever the order":    {[]string{"", "a", ""}, []string{"b", "a", "c"}, []string{"b", "a", "c"}, map[string]int{"a": 1, "b": 0, "c": 2}},
+		"one no longer wanted lets its go":      {[]string{"a", "b"}, []string{"b"}, []string{"", "b"}, map[string]int{"b": 1}},
+		"a new one in place of one let go":      {[]string{"a", "b"}, []string{"c", "b"}, []string{"c", "b"}, map[string]int{"b": 1, "c": 0}},
+		"one held goes before one listed first": {[]string{"a"}, []string{"b", "a"}, []string{"a"}, map[string]int{"a": 0}},
+		"more than there are drives":            {[]string{"", ""}, []string{"a", "b", "c"}, []string{"a", "b"}, map[string]int{"a": 0, "b": 1}},
+		"all let go":                            {[]string{"a", "b"}, nil, []string{"", ""}, map[string]int{}},
+	} {
+		held := slices.Clone(c.slots)
+		next, slotOf := assignDrives(c.slots, c.want)
+		if !slices.Equal(next, c.next) || !maps.Equal(slotOf, c.slotOf) {
+			t.Errorf("%s: drives %q %v, want %q %v", name, next, slotOf, c.next, c.slotOf)
+		}
+		if !slices.Equal(c.slots, held) {
+			t.Errorf("%s: what the drives hold now was changed to %q", name, c.slots)
+		}
 	}
 }

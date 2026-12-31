@@ -1,6 +1,7 @@
 package isolate
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -59,7 +60,9 @@ func (m *Manager) withManifest(id string, write bool, fn func(s *sandbox, man Ma
 	if err != nil {
 		return err
 	}
+	var run context.Context
 	if write {
+		run = s.currentRun()
 		// Not between a command's read of the manifest and its write.
 		s.exec.Lock()
 		defer s.exec.Unlock()
@@ -68,6 +71,9 @@ func (m *Manager) withManifest(id string, write bool, fn func(s *sandbox, man Ma
 	defer s.mu.Unlock()
 	if write && s.meta.Frozen != "" {
 		return beingUpgraded(id)
+	}
+	if write && run.Err() != nil {
+		return conflict("%v", context.Cause(run))
 	}
 	man, err := s.manifest(write)
 	if err != nil {

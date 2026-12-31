@@ -992,7 +992,14 @@ describe("signed file URLs", () => {
 		const brief = await pat.createDownloadUrl(sandbox.id, { path: "note.txt", ttlSeconds: 60 });
 		expect(brief.expiresAt).toBe(clock + 60_000);
 		const download = await pat.createDownloadUrl(sandbox.id, { path: "note.txt" });
-		expect((await fetchApi(download.url)).status).toBe(200);
+		const answer = await fetchApi(download.url);
+		expect(answer.status).toBe(200);
+		// The URL is the permission, so nothing keeps it or passes it on.
+		expect(Object.fromEntries(answer.headers)).toMatchObject({
+			"cache-control": "no-store",
+			"referrer-policy": "no-referrer",
+			"x-content-type-options": "nosniff",
+		});
 		await tom.revokePersonalToken(issued.token.id);
 		expect((await fetchApi(download.url)).status).toBe(404);
 

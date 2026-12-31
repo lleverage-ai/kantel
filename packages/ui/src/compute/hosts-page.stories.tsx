@@ -23,6 +23,7 @@ function Scenario({
 	poolDialog,
 	usage = "live",
 	updateFails = false,
+	poolsAfterMs,
 }: {
 	hosting?: HostingMode;
 	options?: ComputeFixtureOptions;
@@ -40,9 +41,24 @@ function Scenario({
 	usage?: "live" | "loading" | "none";
 	/** Update is refused by the host. */
 	updateFails?: boolean;
+	/** How long the pools take to come. */
+	poolsAfterMs?: number;
 }) {
 	const [source] = useState(() => {
-		const { usage: live, ...fixture } = createComputeFixtures({ hosting, ...options }).hosts as HostsSource;
+		const { usage: live, ...made } = createComputeFixtures({ hosting, ...options }).hosts as HostsSource;
+		const fixture: HostsSource =
+			poolsAfterMs === undefined || made.pools === undefined
+				? made
+				: {
+						...made,
+						pools: {
+							...made.pools,
+							list: async () => {
+								await new Promise((resolve) => setTimeout(resolve, poolsAfterMs));
+								return made.pools?.list() ?? [];
+							},
+						},
+					};
 		const hosts: HostsSource = updateFails
 			? {
 					...fixture,
@@ -157,6 +173,9 @@ export const NoLiveUsage: Story = () => <Scenario usage="none" />;
 
 /** Add host, open, on a default install: its address is loopback, so the warning asks for one hosts can reach. */
 export const Adding: Story = () => <Scenario adding />;
+
+/** Add host while the pools are still coming: its heading holds focus, not Done. */
+export const AddingSlowly: Story = () => <Scenario adding poolsAfterMs={3_000} />;
 
 /** Add host where the deployment has an address hosts can reach: just the command. */
 export const AddingReachable: Story = () => <Scenario adding options={{ publicUrl: "https://kantel.example.com" }} />;

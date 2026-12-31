@@ -93,12 +93,13 @@ func (p *Proxy) interceptTransport(rules Rules, attribution string) *http.Transp
 		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 			return p.dialTunnel(ctx, rules, attribution, addr)
 		},
-		TLSClientConfig:     &tls.Config{RootCAs: p.rootsFor(rules), NextProtos: []string{"http/1.1"}},
-		TLSHandshakeTimeout: 15 * time.Second,
-		DisableCompression:  true,
-		MaxIdleConnsPerHost: 4,
-		IdleConnTimeout:     30 * time.Second,
-		ForceAttemptHTTP2:   false,
+		TLSClientConfig:       &tls.Config{RootCAs: p.rootsFor(rules), NextProtos: []string{"http/1.1"}},
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: p.headerWait,
+		DisableCompression:    true,
+		MaxIdleConnsPerHost:   4,
+		IdleConnTimeout:       30 * time.Second,
+		ForceAttemptHTTP2:     false,
 	}
 }
 
@@ -332,12 +333,18 @@ func (p *Proxy) webSocket(ctx context.Context, client *tls.Conn, br *bufio.Reade
 	return false
 }
 
-// upstreamRefusal is the answer to a request that couldn't be sent on.
+// upstreamRefusal is the answer to a request that couldn't be sent on: a failure of the sandbox's upstream proxy is
+// said to be that one's, not the host's.
 func upstreamRefusal(host string, err error) refusal {
 	var ref *protect.Refusal
+	var upstream *upstreamProxyError
 	switch {
 	case errors.As(err, &ref):
 		return rewriteRefusal(ref)
+	case errors.As(err, &upstream) && errors.Is(err, ErrDestination):
+		return refusal{status: http.StatusForbidden, code: CodeDenied, message: upstream.Error()}
+	case errors.As(err, &upstream):
+		return refusal{status: http.StatusBadGateway, code: CodeUpstream, message: upstream.Error()}
 	case errors.Is(err, ErrDestination):
 		return refusal{status: http.StatusForbidden, code: CodeDenied, message: host + " isn't on the public internet"}
 	}
@@ -401,9 +408,6 @@ func (p *Proxy) verifyTLS(ctx context.Context, rules Rules, attribution, host st
 	return c.HandshakeContext(ctx)
 }
 
-// upstreamConnect is how long an upstream may take to answer a CONNECT the proxy makes for itself.
-const upstreamConnect = time.Minute
-
 // dialUpstream connects to the sandbox's upstream proxy: the one place that does, so that nothing is ever sent to an
 // https:// one but in TLS, once its certificate has been checked for its name (rootsFor).
 func (p *Proxy) dialUpstream(ctx context.Context, rules Rules) (net.Conn, error) {
@@ -417,7 +421,7 @@ func (p *Proxy) dialUpstream(ctx context.Context, rules Rules) (net.Conn, error)
 	}
 	conn, err := p.dialFor(rules)("tcp", net.JoinHostPort(u.Hostname(), port))
 	if err != nil {
-		return nil, &upstreamProxyError{err: err}
+		return nil, &upstreamProxyError{err: err, publicOnly: rules.PublicOnly}
 	}
 	if u.Scheme == "http" {
 		return conn, nil
@@ -438,12 +442,26 @@ func (p *Proxy) dialTunnel(ctx context.Context, rules Rules, attribution, target
 	if rules.Upstream == "" {
 		return p.dialFor(rules)("tcp", target)
 	}
-	c, err := p.dialUpstream(ctx, rules)
+	c, res, err := p.connectUpstream(ctx, rules, attribution, target)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, upstreamConnect)
-	defer cancel()
+	if res.StatusCode != http.StatusOK {
+		c.Close()
+		return nil, &upstreamProxyError{status: res.StatusCode}
+	}
+	return c, nil
+}
+
+// connectUpstream asks the sandbox's upstream for a tunnel to target, with a CONNECT carrying its identity, and answers
+// the connection with the upstream's response. The response is waited for until ctx ends, connectWait at most, and so is
+// a refusal's body; a tunnel (200) has no deadline.
+func (p *Proxy) connectUpstream(ctx context.Context, rules Rules, attribution, target string) (*bufferedConn, *http.Response, error) {
+	c, err := p.dialUpstream(ctx, rules)
+	if err != nil {
+		return nil, nil, err
+	}
+	_ = c.SetDeadline(time.Now().Add(p.connectWait))
 	stop := context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Unix(1, 0)) })
 	defer stop()
 	var b strings.Builder
@@ -456,19 +474,19 @@ func (p *Proxy) dialTunnel(ctx context.Context, rules Rules, attribution, target
 	b.WriteString("\r\n")
 	if _, err := io.WriteString(c, b.String()); err != nil {
 		c.Close()
-		return nil, &upstreamProxyError{err: err}
+		return nil, nil, &upstreamProxyError{err: err}
 	}
 	br := bufio.NewReader(c)
 	res, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
 	if err != nil {
 		c.Close()
-		return nil, &upstreamProxyError{err: err}
+		return nil, nil, &upstreamProxyError{err: err}
 	}
-	if res.StatusCode != http.StatusOK {
-		c.Close()
-		return nil, &upstreamProxyError{status: res.StatusCode}
+	// Not once ctx has ended: its deadline stands, and the caller has given up.
+	if res.StatusCode == http.StatusOK && stop() {
+		_ = c.SetDeadline(time.Time{})
 	}
-	return &bufferedConn{Conn: c, r: br}, nil
+	return &bufferedConn{Conn: c, r: br}, res, nil
 }
 
 // Placeholders is the answer to GET http://kantel.check/placeholders.

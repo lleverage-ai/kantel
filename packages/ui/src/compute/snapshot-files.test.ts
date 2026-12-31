@@ -152,6 +152,7 @@ describe("the file preview", () => {
 		const whole = await readWhole({ read }, "sbx_1", "var/log/syslog");
 		expect(whole.byteLength).toBe(samplePart("var/log/syslog", { offset: 0, length: 1 }).size);
 		expect(ranges.map((range) => range.offset)).toEqual([0, 1024 * 1024, 2 * 1024 * 1024]);
+		expect(Buffer.compare(whole, samplePart("var/log/syslog", { offset: 0, length: whole.byteLength }).bytes)).toBe(0);
 
 		const huge = async (): Promise<FilePart> => ({ bytes: new Uint8Array(8), size: DOWNLOAD_MAX_BYTES + 1 });
 		await expect(readWhole({ read: huge }, "sbx_1", "big.iso")).rejects.toThrow(/too big/);
@@ -203,11 +204,41 @@ describe("the file preview", () => {
 		};
 		await expect(readWhole({ read: early }, "sbx_1", "short")).rejects.toThrow(/changed/);
 
-		// One that grows as it's read (a log being written) reads on to its new end.
+		// One that grows as it's read (a log being written) is saved as long as it was at first.
 		const growing = { bytes: new Uint8Array(1_500_000) };
 		const grows = ranged(growing, (calls) => {
 			if (calls === 1) growing.bytes = new Uint8Array(1_600_000);
 		});
-		expect((await readWhole({ read: grows }, "sbx_1", "app.log")).byteLength).toBe(1_600_000);
+		expect((await readWhole({ read: grows }, "sbx_1", "app.log")).byteLength).toBe(1_500_000);
+	});
+
+	it("reads the parts four at a time, puts together ones that come short and out of order, and stops at a failure", async () => {
+		const MB = 1024 * 1024;
+		const file = Uint8Array.from({ length: 12 * MB }, (_, at) => (at * 31 + (at >> 13)) % 251);
+		let open = 0;
+		let most = 0;
+		let reads = 0;
+		const reading =
+			(failsAt?: number) =>
+			async (_id: string, _path: string, { offset, length }: FileRange): Promise<FilePart> => {
+				open += 1;
+				reads += 1;
+				most = Math.max(most, open);
+				// The earlier of those asked for together come last, and each part but the first comes in two.
+				await new Promise((resolve) => setTimeout(resolve, 8 - ((offset / MB) % 4) * 2));
+				open -= 1;
+				if (offset === failsAt) throw new Error("No answer.");
+				const got = offset === 0 ? length : Math.min(length, 600_000);
+				return { bytes: file.slice(offset, offset + got), size: file.byteLength };
+			};
+		const whole = await readWhole({ read: reading() }, "sbx_1", "data.bin");
+		expect(Buffer.compare(whole, file)).toBe(0);
+		expect(most).toBe(4);
+
+		reads = 0;
+		await expect(readWhole({ read: reading(MB) }, "sbx_1", "data.bin")).rejects.toThrow("No answer.");
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		// The first part, then one or two reads for each of the four on their way, and none after.
+		expect(reads).toBeLessThanOrEqual(1 + 4 * 2 + 3);
 	});
 });

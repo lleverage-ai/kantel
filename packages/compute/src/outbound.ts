@@ -243,7 +243,7 @@ export interface OutboundOptions {
 }
 
 /** Names that are private by convention, for a runtime that can't say where a name leads. */
-const PRIVATE_NAME = /^[^.]+$|(?:^|\.)(?:localhost|local|internal|intranet|lan|home\.arpa)$/;
+const PRIVATE_NAME = /^[^.]+$|(?:^|\.)(?:localhost|local|localdomain|internal|intranet|lan|corp|home|home\.arpa)$/;
 /** Headers that frame the request, which the sender sets itself. */
 const FRAMING = [
 	"connection",

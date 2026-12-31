@@ -175,6 +175,46 @@ func TestFollowsWithLooksKantelHolds(t *testing.T) {
 	eq(t, "slept", sum(r.Slept), followPoll)
 }
 
+const commandList = "GET /v1/sandboxes/sbx_test1/commands"
+
+// logs is attach for whoever has no command's ID: the newest one's output, followed while it runs.
+func TestLogsFollowsTheNewestCommand(t *testing.T) {
+	var asked []string
+	newest := func(call) any {
+		return map[string]any{"items": []any{running(map[string]any{"command": "npm run dev"})}, "nextCursor": "older"}
+	}
+	following := routes{
+		commandList:   newest,
+		commandFollow: followed(&asked, step{stdout: "one\n"}, step{stdout: "one\ntwo\n", stderr: "warn\n", end: map[string]any{"exitCode": 4}}),
+	}
+	r := run(t, []string{"logs", "sbx_test1"}, opts{routes: following})
+	eq(t, "exit", r.Code, 4)
+	eq(t, "stdout", r.Stdout, "one\ntwo\n")
+	eq(t, "stderr", r.Stderr, "kantel: cmd_1: npm run dev\nwarn\n")
+	eq(t, "asked for one", url.Values(r.Calls[0].Query).Encode(), "limit=1&outputBytes=0")
+
+	// One that is named, which has ended: its output, with no list.
+	asked = nil
+	r = run(t, []string{"logs", "sbx_test1", "cmd_1"}, opts{routes: routes{
+		commandFollow: followed(&asked, step{stdout: "done\n", end: map[string]any{"exitCode": 0}}),
+	}})
+	eq(t, "named exit", r.Code, 0)
+	eq(t, "named stdout", r.Stdout, "done\n")
+	eq(t, "named stderr", r.Stderr, "")
+	eq(t, "named calls", len(r.Calls), 1)
+
+	asked = nil
+	following[commandFollow] = followed(&asked, step{end: map[string]any{"exitCode": 0}})
+	following[commandOne] = func(call) any { return command(map[string]any{"stdout": "x"}) }
+	r = run(t, []string{"logs", "sbx_test1", "--json"}, opts{routes: following})
+	contains(t, "json", r.Stdout, `"stdout": "x"`)
+	eq(t, "json stderr", r.Stderr, "")
+
+	none := run(t, []string{"logs", "sbx_test1"}, opts{routes: routes{commandList: func(call) any { return map[string]any{"items": []any{}} }}})
+	eq(t, "none exit", none.Code, 1)
+	contains(t, "none", none.Stderr, "sbx_test1 has run no commands yet\nRun one with: kantel exec sbx_test1 -- <command>")
+}
+
 func TestFollowsPastOneAnswerAndInJSONToTheEndAlone(t *testing.T) {
 	var asked []string
 	large := strings.Repeat("a", 1<<20) + strings.Repeat("b", 1<<20) + "end\n"

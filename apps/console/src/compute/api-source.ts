@@ -147,7 +147,10 @@ export async function apiCompute(options: ComputeApiOptions = {}): Promise<Compu
 			return context.domain();
 		},
 		accounts: accountsSource(context),
-		sandboxes: { ...withUsage(sandboxesSource(context), "usageSeries", usage.sandbox), usageHistory: usage.history },
+		sandboxes: {
+			...withUsage(sandboxesSource(context, offered.mounts), "usageSeries", usage.sandbox),
+			usageHistory: usage.history,
+		},
 		snapshots: snapshotsSource(context),
 		keys: keysSource(context),
 		proxy: proxySource(context),

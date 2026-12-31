@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CLI_INSTALL_COMMAND, cliSshCommand, sshWithoutCliCommand } from "./compute-model.ts";
+import { CLI_INSTALL_COMMAND, cliCopyOutCommand, cliSshCommand, sshWithoutCliCommand } from "./compute-model.ts";
 import { publicKeyProblem } from "./sandbox-ssh.tsx";
 
 const RELAY = { sandboxId: "sbx_3ucrku3aio", user: "user", host: "app.kantel.dev", port: 443 };
@@ -8,6 +8,10 @@ const URL = "wss://app.kantel.dev/v1/hosts/tunnel/C9Kd0r-jfuU36OaE.PUuh3fNVUMx2M
 describe("the SSH box's commands", () => {
 	it("leads with the CLI's command, which carries no token, and installs the CLI from kantel.dev", () => {
 		expect(cliSshCommand("sbx_3ucrku3aio")).toBe("kantel ssh sbx_3ucrku3aio");
+		expect(cliCopyOutCommand("sbx_1", "/var/backup.tar.gz")).toBe("kantel scp sbx_1:/var/backup.tar.gz .");
+		expect(cliCopyOutCommand("sbx_1", "/home/user/it's here.zip")).toBe(
+			"kantel scp 'sbx_1:/home/user/it'\\''s here.zip' .",
+		);
 		expect(CLI_INSTALL_COMMAND).toBe("curl -fsSL https://kantel.dev/cli.sh | sh");
 	});
 

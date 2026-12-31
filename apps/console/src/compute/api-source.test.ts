@@ -12,9 +12,10 @@ import {
 	type PersonIdentity,
 	type SandboxBackend,
 } from "@kantel/compute";
+import { createMemoryBundleStore } from "@kantel/compute/bundles";
 import { createStubBackend, STUB_HOST_ID } from "@kantel/compute/stub";
 import { KantelError } from "@kantel/contracts";
-import { type ComputeSource, FilesRefusedError, sandboxActions } from "@kantel/ui";
+import { type ComputeSource, FilesRefusedError, FileTooLargeError, sandboxActions } from "@kantel/ui";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { apiCompute } from "./api-source.ts";
 import { sandboxMeans } from "./live-usage.ts";
@@ -55,6 +56,8 @@ function setup(
 		stickyDisks?: boolean;
 		templates?: boolean;
 		githubRunners?: Parameters<typeof createComputeApi>[0]["githubRunners"];
+		mounts?: Parameters<typeof createComputeApi>[0]["mounts"];
+		publicUrl?: string;
 	} = {},
 ) {
 	const { backend = createStubBackend(), ...rest } = options;
@@ -988,6 +991,27 @@ describe("templates", () => {
 	});
 });
 
+describe("a running sandbox's downloads", () => {
+	it("have a link on this page's own gateway where the deployment signs file URLs, and none elsewhere", async () => {
+		const bundles = createMemoryBundleStore();
+		// The public address isn't the one the page is on.
+		const { api, fetchApi } = setup({ mounts: { bundles }, publicUrl: "https://elsewhere.test" });
+		const source = await open(fetchApi);
+		const sandbox = await source.sandboxes.create({ accountId: await personalAccount(source), kind: "isolate" });
+		await api.service.idle();
+		const sdk = createKantelClient({ baseUrl: "/v1", token: "person-ada", fetch: fetchApi });
+		await sdk.writeFile(sandbox.id, { path: "my notes.txt", content: "Hello" });
+		const link = await source.sandboxes.files?.downloadLink?.(sandbox.id, "workspace/my notes.txt");
+		expect(link).toMatch(/^\/v1\/file-urls\/kfu_/);
+		const answer = await fetchApi(link as string);
+		expect([answer.status, await answer.text()]).toEqual([200, "Hello"]);
+
+		const without = await open(setup().fetchApi);
+		expect(without.sandboxes.files?.read).toBeDefined();
+		expect(without.sandboxes.files?.downloadLink).toBeUndefined();
+	});
+});
+
 describe("snapshots", () => {
 	it("lists a stop's snapshot and its files, and saves one under a name", async () => {
 		const { api, fetchApi } = setup();
@@ -1038,6 +1062,36 @@ describe("snapshots", () => {
 
 		await source.snapshots.removeSaved(saved.id);
 		expect(await source.snapshots.saved(accountId)).toEqual([]);
+	});
+
+	it("says a snapshot's file is too large only where it is", async () => {
+		const stub = createStubBackend();
+		const refusal = { message: "" };
+		const { api, fetchApi } = setup({
+			backend: {
+				...stub,
+				readSnapshotFile: async (ref, path) => {
+					if (refusal.message !== "") throw new KantelError("invalid", refusal.message);
+					return stub.readSnapshotFile(ref, path);
+				},
+			},
+		});
+		const source = await open(fetchApi);
+		const sandbox = await source.sandboxes.create({ accountId: await personalAccount(source), kind: "isolate" });
+		await api.service.idle();
+		// Past what one write takes, so straight to its disk.
+		await stub.writeFile(sandbox.id, "/workspace/big.bin", new Uint8Array(1024 * 1024 + 1));
+		await source.sandboxes.stop(sandbox.id);
+		await api.service.idle();
+		const [taken] = (await source.snapshots.history(sandbox.id)).items;
+		if (taken === undefined) throw new Error("No snapshot");
+		const read = () => source.snapshots.read(taken.id, "workspace/big.bin", { offset: 0, length: 1024 });
+		await expect(read()).rejects.toBeInstanceOf(FileTooLargeError);
+		// A host's own words, for one over what it reads at all.
+		refusal.message = "/workspace/big.bin is 20000000 bytes; read it from a running sandbox";
+		await expect(read()).rejects.toBeInstanceOf(FileTooLargeError);
+		refusal.message = "/workspace/link is not a file";
+		await expect(read()).rejects.toEqual(new FilesRefusedError("/workspace/link is not a file"));
 	});
 
 	it("tells a snapshot someone asked for from a stop's, and still reads one taken while it ran", async () => {
