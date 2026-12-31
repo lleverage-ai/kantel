@@ -5,12 +5,11 @@
 // `SandboxEnvironmentsSource` the host binds.
 
 import { useEffect, useState } from "react";
-import { Button, IconButton } from "../primitives/button.tsx";
+import { Button } from "../primitives/button.tsx";
 import { SelectField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
 import { PlusIcon } from "../primitives/icons.tsx";
 import { useLoad, useReloadOn } from "../primitives/load.ts";
-import { UnplugIcon } from "../primitives/lucide.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { Badge } from "../primitives/status.tsx";
 import { Notice } from "../primitives/surface.tsx";
@@ -240,13 +239,9 @@ function EnvironmentRow({
 					</span>
 				))}
 			</div>
-			<IconButton
-				size="xs"
-				variant="ghost"
-				icon={<UnplugIcon size="sm" />}
-				label={`Detach ${env.name}`}
-				onClick={onDetach}
-			/>
+			<Button size="xs" variant="ghost" aria-label={`Detach ${env.name}`} onClick={onDetach}>
+				Detach
+			</Button>
 		</li>
 	);
 }

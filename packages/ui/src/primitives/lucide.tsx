@@ -40,7 +40,6 @@ import {
 	ShieldCheck,
 	Star,
 	Trash2,
-	Unplug,
 	User,
 	UserPlus,
 	UserX,
@@ -100,7 +99,6 @@ export const FileImageIcon = /* @__PURE__ */ lucide(FileImage, "FileImageIcon");
 export const FileCodeIcon = /* @__PURE__ */ lucide(FileCode, "FileCodeIcon");
 export const FileSpreadsheetIcon = /* @__PURE__ */ lucide(FileSpreadsheet, "FileSpreadsheetIcon");
 export const ExpandIcon = /* @__PURE__ */ lucide(ChevronsUpDown, "ExpandIcon");
-export const UnplugIcon = /* @__PURE__ */ lucide(Unplug, "UnplugIcon");
 export const ServerIcon = /* @__PURE__ */ lucide(Server, "ServerIcon");
 /** A host moved to another pool. */
 export const MoveIcon = /* @__PURE__ */ lucide(FolderInput, "MoveIcon");
