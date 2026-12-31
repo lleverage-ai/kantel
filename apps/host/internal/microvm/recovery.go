@@ -109,18 +109,36 @@ func (m *Manager) adoptRunning(s *sandbox, machine *fc.Machine) {
 		s.adoptedMounts.Store(true)
 	}
 	m.sandboxes[s.meta.ID] = s
+	// Seen before anything in the background holds its lock, so the first List, the hello's, waits for none of it.
+	s.mu.Lock()
+	m.info(s)
+	s.mu.Unlock()
 	// A bundle still being built when the host stopped: build it again, and attach it then.
 	m.finishBundles(s)
 	// A commit the previous run had under way may have left a sticky disk frozen.
 	m.thawStickyAfterRestart(s)
 	m.log.Info("adopted running sandbox", "sandbox", s.meta.ID, "pid", s.meta.Pid)
-	// In the background: nothing waits for a Firecracker that doesn't answer.
-	go m.wakeAdopted(s, machine)
 	if s.meta.GrowDisk {
 		// The previous run answered its create but restarted before growing its disk.
 		if size, err := m.size(s.meta.Size); err == nil {
 			go m.growDisk(s, size.DiskGiB)
 		}
+	}
+}
+
+// wakeAllAdopted resumes, in the background, each adopted VM the previous run left paused: nothing waits for a
+// Firecracker that doesn't answer. New calls it last, as wakeAdopted holds a sandbox's lock while its VM is resumed, and
+// what else New does takes those locks.
+func (m *Manager) wakeAllAdopted() {
+	for _, s := range m.sandboxes {
+		go func() {
+			s.mu.Lock()
+			machine := s.machine
+			s.mu.Unlock()
+			if machine != nil {
+				m.wakeAdopted(s, machine)
+			}
+		}()
 	}
 }
 

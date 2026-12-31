@@ -143,8 +143,21 @@ func TestAdoptResumesAVMLeftPaused(t *testing.T) {
 		return m, ev
 	}
 	t.Run("paused", func(t *testing.T) {
-		api := &fakeVMAPI{paused: true}
+		api := &fakeVMAPI{paused: true, holdResume: make(chan struct{})}
 		m, _ := adopt(t, api)
+		// The hello's list has it while its resume is waited for.
+		waitFor(t, "the resume asked for", api.resuming.Load)
+		listed := make(chan []proto.SandboxInfo, 1)
+		go func() { listed <- m.List() }()
+		select {
+		case all := <-listed:
+			if len(all) != 1 || all[0].State != proto.StateRunning || all[0].HealthAt == 0 {
+				t.Errorf("%+v", all)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("the list waited for the resume")
+		}
+		close(api.holdResume)
 		waitFor(t, "the resume", func() bool { _, paused := api.state(); return !paused })
 		if info, err := m.Get("sbx_a"); err != nil || info.State != proto.StateRunning || info.Error != "" {
 			t.Fatalf("%+v, %v", info, err)

@@ -207,6 +207,7 @@ func New(cfg Config) (*Manager, error) {
 	m.mapOldTemplates()
 	// And of saved snapshots.
 	m.mapOldSnapshots()
+	m.wakeAllAdopted()
 	return m, nil
 }
 

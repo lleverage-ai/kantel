@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -34,6 +35,9 @@ type fakeVMAPI struct {
 	dropPause    bool
 	failResume   bool
 	failSnapshot bool
+	// holdResume, when set, is what a resume waits for.
+	holdResume chan struct{}
+	resuming   atomic.Bool
 }
 
 func (f *fakeVMAPI) serve(t *testing.T, dir string) {
@@ -68,6 +72,10 @@ func (f *fakeVMAPI) serve(t *testing.T, dir string) {
 			State string `json:"state"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.State == "Resumed" && f.holdResume != nil {
+			f.resuming.Store(true)
+			<-f.holdResume
+		}
 		f.mu.Lock()
 		f.asked = append(f.asked, body.State)
 		switch body.State {
