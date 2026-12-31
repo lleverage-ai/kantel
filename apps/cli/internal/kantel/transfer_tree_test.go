@@ -73,6 +73,13 @@ func realMicrovm(t *testing.T, overrides routes) routes {
 			}
 			return ranged(p, content)(c)
 		},
+		// As the guest agent has it, as root.
+		"DELETE /v1/sandboxes/sbx_test1/files": func(c call) any {
+			if err := os.RemoveAll(url.Values(c.Query).Get("path")); err != nil {
+				return kantelError(500, "internal", err.Error())
+			}
+			return nil
+		},
 		"PUT /v1/sandboxes/sbx_test1/files": func(c call) any { return write(bodyOf(c).Path, decoded(bodyOf(c))) },
 		"PUT /v1/sandboxes/sbx_test1/files/parts": func(c call) any {
 			q := url.Values(c.Query)
@@ -332,6 +339,9 @@ func TestScpRFetchesAFolderAsOneArchive(t *testing.T) {
 		if strings.HasSuffix(c.Path, "/files") && !strings.HasPrefix(p, "/tmp/.kantel-pull-") && !strings.HasSuffix(p, ".bin") {
 			t.Errorf("%s was read by itself", p)
 		}
+		if strings.HasSuffix(c.Path, "/commands") && strings.HasPrefix(c.Body["command"].(string), "rm ") {
+			t.Error("a command cleared up")
+		}
 		if strings.HasSuffix(c.Path, "/files/list") && p != filepath.Dir(there) {
 			t.Errorf("%s was listed", p)
 		}
@@ -342,19 +352,21 @@ func TestScpRGoesFileByFileWhereThereIsNoArchive(t *testing.T) {
 	for name, c := range map[string]struct {
 		overrides routes
 		commands  bool
+		says      string
 	}{
 		// A command that needs more than its shell would turn one made with autoUpgrade into a microVM.
-		"an isolate": {routes{"GET /v1/sandboxes/sbx_test1": func(call) any { return sandbox(nil) }}, false},
+		"an isolate": {routes{"GET /v1/sandboxes/sbx_test1": func(call) any { return sandbox(nil) }}, false, ""},
 		"a key that can't read the sandbox": {routes{"GET /v1/sandboxes/sbx_test1": func(call) any {
 			return kantelError(403, "forbidden", "This key can't read sandboxes")
-		}}, false},
-		"a key without exec": {routes{commands: func(call) any { return kantelError(403, "forbidden", "This key can't run commands") }}, true},
+		}}, false, ""},
+		"a key without exec": {routes{commands: func(call) any { return kantelError(403, "forbidden", "This key can't run commands") }}, true,
+			"kantel: the directory couldn't be sent as one archive (forbidden: This key can't run commands); copying file by file"},
 		"no tar": {routes{commands: func(call) any {
 			return command(map[string]any{"exitCode": 127, "stderr": "tar: command not found"})
-		}}, true},
+		}}, true, "tar: command not found); copying file by file"},
 		"more large files than an answer holds": {routes{commands: func(call) any {
 			return command(map[string]any{"stdout": base64.StdEncoding.EncodeToString([]byte("./a.txt")), "truncated": true})
-		}}, true},
+		}}, true, "too many large files"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir, there := t.TempDir(), t.TempDir()
@@ -363,6 +375,8 @@ func TestScpRGoesFileByFileWhereThereIsNoArchive(t *testing.T) {
 			eq(t, "exit", r.Code, 0)
 			eqTree(t, treeOf(t, filepath.Join(dir, "got")), map[string]string{"a.txt": "a.txt\n", "deep": "dir", "deep/b.txt": "deep/b.txt\n"})
 			eq(t, "ran commands", len(ran(r.Calls)) > 0, c.commands)
+			contains(t, "says", r.Stderr, c.says)
+			eq(t, "said", strings.Contains(r.Stderr, "one archive"), c.says != "")
 			for _, asked := range r.Calls {
 				if strings.HasSuffix(asked.Path, "/files/list") {
 					eq(t, "entries asked for", url.Values(asked.Query).Get("limit"), "500")
@@ -510,15 +524,14 @@ func TestScpRLeavesNothingOfAnArchiveCutShort(t *testing.T) {
 func TestCtrlCDoesNotWaitForAFolderToBePacked(t *testing.T) {
 	dir, there := t.TempDir(), t.TempDir()
 	files(t, there, "a.txt")
-	runs := realMicrovm(t, nil)[commands]
+	const deletes = "DELETE /v1/sandboxes/sbx_test1/files"
+	runs, removes := realMicrovm(t, nil)[commands], realMicrovm(t, nil)[deletes]
 	cleaned, packed := make(chan struct{}), make(chan struct{})
 	r := run(t, []string{"scp", "-r", "sbx_test1:" + there, "got"}, opts{configDir: dir, routes: realMicrovm(t, routes{
+		deletes: func(c call) any { defer close(cleaned); return removes(c) },
 		commands: func(c call) any {
 			line := c.Body["command"].(string)
-			if strings.HasPrefix(line, "rm -rf ") {
-				defer close(cleaned)
-			}
-			if !strings.Contains(line, "tar -czf") {
+			if !strings.Contains(line, "tar -I") {
 				return runs(c)
 			}
 			defer close(packed)
@@ -547,5 +560,49 @@ func TestAFolderIsListedOnce(t *testing.T) {
 	eq(t, "exit", r.Code, 0)
 	eq(t, "files", len(treeOf(t, filepath.Join(dir, "got"))), 3)
 	eq(t, "finds", strings.Count(strings.Join(ran(r.Calls), "\n"), "find "), 1)
+	nothingStaged(t, r.Calls)
+}
+
+// Its files are checked only by gzip's sum at the end, and an incompressible one is stored as it is: a byte changed on
+// the way reads as any other.
+func TestADamagedArchiveChangesNothing(t *testing.T) {
+	content := noise(1, 200_000)
+	var b bytes.Buffer
+	gz, _ := gzip.NewWriterLevel(&b, gzip.BestSpeed)
+	tw := tar.NewWriter(gz)
+	for _, name := range []string{"./a.bin", "./new/b.bin"} {
+		_ = tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: name, Size: int64(len(content)), Mode: 0o644})
+		_, _ = tw.Write(content)
+	}
+	if err := errors.Join(tw.Close(), gz.Close()); err != nil {
+		t.Fatal(err)
+	}
+	damaged := b.Bytes()
+	damaged[100_000] ^= 1
+	dir, there := t.TempDir(), t.TempDir()
+	files(t, there, "a.bin")
+	files(t, filepath.Join(dir, "got", filepath.Base(there)), "a.bin")
+	before := treeOf(t, dir)
+	r := run(t, []string{"scp", "-r", "sbx_test1:" + there, "got"}, opts{configDir: dir, routes: realMicrovm(t, routes{
+		"GET /v1/sandboxes/sbx_test1/files": ranged("x", damaged),
+	})})
+	eq(t, "exit", r.Code, 1)
+	contains(t, "stderr", r.Stderr, "gzip: invalid checksum")
+	eqTree(t, treeOf(t, dir), before)
+	nothingStaged(t, r.Calls)
+}
+
+func TestMakesNoArchiveOfNoSmallFiles(t *testing.T) {
+	dir, there := t.TempDir(), t.TempDir()
+	large := noise(1, maxFile+1)
+	_ = os.WriteFile(filepath.Join(there, "large.bin"), large, 0o644)
+	r := run(t, []string{"scp", "-r", "sbx_test1:" + there, "got"}, opts{configDir: dir, routes: realMicrovm(t, nil)})
+	eq(t, "exit", r.Code, 0)
+	eqTree(t, treeOf(t, filepath.Join(dir, "got")), map[string]string{"large.bin": string(large)})
+	for _, c := range r.Calls {
+		if strings.HasPrefix(url.Values(c.Query).Get("path"), "/tmp/.kantel-") && c.Method == "GET" {
+			t.Error("an archive was asked for")
+		}
+	}
 	nothingStaged(t, r.Calls)
 }

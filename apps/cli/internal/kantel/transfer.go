@@ -384,11 +384,17 @@ type remoteFile struct {
 	// size is all of it; -1 where a control plane from before ranged reads refused a file over 1 MiB, which commands
 	// read instead.
 	size int64
+	// unread: nothing of it has been read, nor its size.
+	unread bool
 }
 
-// openRemote reads the start of the file at p in the sandbox.
-func openRemote(ctx context.Context, client *api.Client, sandboxID, p string) (*remoteFile, error) {
-	r := &remoteFile{client: client, sandboxID: sandboxID, path: p}
+// openRemote reads the start of the file at p in the sandbox: all of it, for most. Of one known to be large (over 1 MiB)
+// it reads nothing, as its stream brings all of it.
+func openRemote(ctx context.Context, client *api.Client, sandboxID, p string, large bool) (*remoteFile, error) {
+	r := &remoteFile{client: client, sandboxID: sandboxID, path: p, unread: large}
+	if large {
+		return r, nil
+	}
 	first, err := client.ReadFile(ctx, sandboxID, &api.ReadFileQuery{
 		Path: &p, Encoding: api.Ptr(api.FileEncodingBase64), Offset: api.Ptr(int64(0)), Length: api.Ptr(int64(maxFile)),
 	})
@@ -418,16 +424,23 @@ func openRemote(ctx context.Context, client *api.Client, sandboxID, p string) (*
 // 1 MiB comes in one stream from a signed URL; what that doesn't bring (a control plane without them, a stream cut
 // part way) comes in ranged reads from where it stopped.
 func (r *remoteFile) copyTo(ctx context.Context, dst io.Writer) (int64, error) {
-	if r.size < 0 {
-		return r.copyByCommands(ctx, dst)
-	}
 	var written int64
-	if int64(len(r.head)) < r.size {
+	if r.unread || int64(len(r.head)) < r.size {
 		var whole bool
 		var err error
 		if written, whole, err = r.copyBySignedURL(ctx, dst); whole || err != nil {
 			return written, err
 		}
+	}
+	if r.unread && written == 0 {
+		read, err := openRemote(ctx, r.client, r.sandboxID, r.path, false)
+		if err != nil {
+			return 0, err
+		}
+		*r = *read
+	}
+	if r.size < 0 {
+		return r.copyByCommands(ctx, dst)
 	}
 	if written < int64(len(r.head)) {
 		n, err := dst.Write(r.head[written:])
@@ -591,7 +604,7 @@ func (r *remoteFile) copyByCommands(ctx context.Context, dst io.Writer) (int64, 
 
 // copyRemote writes the file at p in the sandbox to dst as it comes.
 func copyRemote(ctx context.Context, client *api.Client, sandboxID, p string, dst io.Writer) error {
-	r, err := openRemote(ctx, client, sandboxID, p)
+	r, err := openRemote(ctx, client, sandboxID, p, false)
 	if err != nil {
 		return err
 	}
@@ -652,11 +665,11 @@ func interruptible(run func(c *cli.Context) error) func(c *cli.Context) error {
 	}
 }
 
-// downloadToFile copies the file at p in the sandbox to where targetFor says, given its absolute path: that path, the
+// downloadToFile copies the file at p in the sandbox, large where it is known to be (openRemote), to where targetFor says, given its absolute path: that path, the
 // local one and its size. The local file is written only once all of it has arrived, and stays whose it was. Where a path
 // here lands, or that it may not, is for lands to say.
-func downloadToFile(ctx context.Context, client *api.Client, sandboxID, p string, targetFor func(remote string) (string, error), lands landing) (string, string, int64, error) {
-	r, err := openRemote(ctx, client, sandboxID, p)
+func downloadToFile(ctx context.Context, client *api.Client, sandboxID, p string, large bool, targetFor func(remote string) (string, error), lands landing) (string, string, int64, error) {
+	r, err := openRemote(ctx, client, sandboxID, p, large)
 	if err != nil {
 		return "", "", 0, err
 	}
@@ -889,16 +902,16 @@ func (s *spooled) discard() {
 	_ = os.Remove(s.Name())
 }
 
-// spool keeps what was read from a source, and all that is left in it, in a temporary file only its owner can read.
-func spool(ctx context.Context, read []byte, rest io.Reader) (*spooled, error) {
-	f, err := os.CreateTemp("", "kantel-upload-*")
+// spool keeps what fill writes in a temporary file in dir ("" for the usual place) that only its owner can read.
+func spool(ctx context.Context, dir string, fill func(io.Writer) (int64, error)) (*spooled, error) {
+	f, err := os.CreateTemp(dir, ".kantel-*")
 	if err != nil {
 		return nil, err
 	}
 	s := &spooled{File: f}
 	// Gone from its folder at once where an open file can be, so nothing is left however kantel ends.
 	_ = os.Remove(f.Name())
-	s.size, err = untilStopped(ctx, func() (int64, error) { return io.Copy(f, io.MultiReader(bytes.NewReader(read), rest)) })
+	s.size, err = untilStopped(ctx, func() (int64, error) { return fill(f) })
 	if err != nil {
 		s.discard()
 		return nil, err
@@ -931,7 +944,9 @@ func uploadFile(ctx context.Context, client *api.Client, sandboxID, local, remot
 		}
 		// More came than its size says: a pipe, a file under /proc, one still being written. What it holds is what is read
 		// from it, once, so that is kept and sent.
-		kept, err := spool(ctx, content, f)
+		kept, err := spool(ctx, "", func(w io.Writer) (int64, error) {
+			return io.Copy(w, io.MultiReader(bytes.NewReader(content), f))
+		})
 		if err != nil {
 			return 0, err
 		}
@@ -1685,9 +1700,15 @@ func safeName(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, `\/`)
 }
 
-// remoteWalk is the files under p in the sandbox, relative to it.
-func remoteWalk(ctx context.Context, client *api.Client, sandboxID, p string) ([]string, error) {
-	var found []string
+// remoteName is a file in a directory of a sandbox: its name relative to that, and whether it is over 1 MiB.
+type remoteName struct {
+	name  string
+	large bool
+}
+
+// remoteWalk is the files under p in the sandbox.
+func remoteWalk(ctx context.Context, client *api.Client, sandboxID, p string) ([]remoteName, error) {
+	var found []remoteName
 	var visit func(dir, prefix string) error
 	visit = func(dir, prefix string) error {
 		var cursor *string
@@ -1712,7 +1733,7 @@ func remoteWalk(ctx context.Context, client *api.Client, sandboxID, p string) ([
 						return err
 					}
 				case api.FileEntryKindFile:
-					found = append(found, rel)
+					found = append(found, remoteName{rel, entry.Size > maxFile})
 				}
 			}
 			if page.NextCursor == nil {
@@ -1725,14 +1746,15 @@ func remoteWalk(ctx context.Context, client *api.Client, sandboxID, p string) ([
 	if err := visit(p, ""); err != nil {
 		return nil, err
 	}
-	sort.Strings(found)
+	sort.Slice(found, func(i, j int) bool { return found[i].name < found[j].name })
 	return found, nil
 }
 
 // downloadTree copies the directory p in the sandbox to target here: from a microVM its small files as one archive and
-// the others one at a time, and all of them one at a time from an isolate, or a microVM that can't pack them.
-func downloadTree(ctx context.Context, client *api.Client, sandboxID, p, target string, onFile func(string)) (copied, error) {
-	done, files, packed, err := downloadTreeArchive(ctx, client, sandboxID, p, target, onFile)
+// the others one at a time, and all of them one at a time from an isolate, or a microVM that can't pack them, which note is
+// told.
+func downloadTree(ctx context.Context, client *api.Client, sandboxID, p, target string, onFile, note func(string)) (copied, error) {
+	done, files, packed, err := downloadTreeArchive(ctx, client, sandboxID, p, target, onFile, note)
 	if err == nil && !packed {
 		files, err = remoteWalk(ctx, client, sandboxID, p)
 	}
@@ -1741,9 +1763,9 @@ func downloadTree(ctx context.Context, client *api.Client, sandboxID, p, target 
 	}
 	var mu sync.Mutex
 	lands := under(target)
-	err = eachLimited(files, transferConcurrency, func(file string) error {
-		local := filepath.Join(append([]string{target}, strings.Split(file, "/")...)...)
-		_, _, size, err := downloadToFile(ctx, client, sandboxID, remoteJoin(p, file), func(string) (string, error) {
+	err = eachLimited(files, transferConcurrency, func(file remoteName) error {
+		local := filepath.Join(append([]string{target}, strings.Split(file.name, "/")...)...)
+		_, _, size, err := downloadToFile(ctx, client, sandboxID, remoteJoin(p, file.name), file.large, func(string) (string, error) {
 			return local, lands.makeFolders(local)
 		}, lands)
 		if err != nil {
@@ -1762,10 +1784,11 @@ func downloadTree(ctx context.Context, client *api.Client, sandboxID, p, target 
 }
 
 // downloadTreeArchive copies the files of up to 1 MiB in the directory p to target as one gzipped tar, which the sandbox
-// makes in its /tmp and which is unpacked here as it arrives, and answers the larger files, relative to p, for the caller
-// to copy: each streams by itself as fast, without a copy on the sandbox's disk. packed is false, with nothing copied,
-// where there is no archive to be had: an isolate, a key without exec, no GNU tar, or a file only root may read.
-func downloadTreeArchive(ctx context.Context, client *api.Client, sandboxID, p, target string, onFile func(string)) (done copied, larger []string, packed bool, err error) {
+// makes in its /tmp and which is unpacked once all of it is here, and answers the larger files for the caller to copy: each
+// streams by itself as fast, without a copy on the sandbox's disk. packed is false, with nothing copied, where there is no
+// archive to be had: an isolate; or, which note is told, a key without exec, no GNU tar, a file only root may read, or one
+// that takes too long to make.
+func downloadTreeArchive(ctx context.Context, client *api.Client, sandboxID, p, target string, onFile, note func(string)) (done copied, larger []remoteName, packed bool, err error) {
 	// Asked first, as a command it can't run would turn an isolate made with autoUpgrade into a microVM.
 	sandbox, err := client.GetSandbox(ctx, sandboxID)
 	if err != nil || sandbox.Type != api.SandboxTypeMicrovm {
@@ -1776,45 +1799,69 @@ func downloadTreeArchive(ctx context.Context, client *api.Client, sandboxID, p, 
 	staging := "/tmp/.kantel-pull-" + randomID()
 	archive, small, large := staging+"/tar", staging+"/small", staging+"/large"
 	defer func() {
-		_, _ = runIn(context.WithoutCancel(ctx), client, sandboxID, "rm -rf "+staging, 30_000)
+		_ = client.DeleteFile(context.WithoutCancel(ctx), sandboxID, &api.DeleteFileQuery{Path: &staging})
 	}()
-	if _, err := placeIn(ctx, client, sandboxID, "umask 077 && mkdir "+staging, 30_000); err != nil {
+	unpacked := func(why error) (copied, []remoteName, bool, error) {
+		if ctx.Err() == nil {
+			note("kantel: the directory couldn't be sent as one archive (" + why.Error() + "); copying file by file")
+		}
 		return copied{}, nil, false, ctx.Err()
+	}
+	if _, err := placeIn(ctx, client, sandboxID, "umask 077 && mkdir "+staging, 30_000); err != nil {
+		return unpacked(err)
 	}
 	// One find puts each file on one of two lists, so one whose size changes meanwhile is still on one. They are kept in
 	// files, so find's failing fails the command. A file with several names in the tree goes under each, not as a link to
-	// the first.
+	// the first. It answers the archive's size on a line of its own, where there are small files to make one of, and then
+	// the large ones' names.
 	pack := "umask 077 && cd " + ShellQuote(archiveTargetPath(p)) + " && find . -type f ! -path '*/" + path.Base(staging) + "/*'" +
 		" \\( -size +" + strconv.Itoa(maxFile) + "c -fprint0 " + large + " -o -fprint0 " + small + " \\)" +
-		" && tar -czf " + archive + " --hard-dereference --null -T " + small + " && base64 -w0 " + large
-	result, err := client.RunCommand(ctx, sandboxID, api.RunCommandBody{Command: pack, TimeoutMs: api.Ptr(int64(120_000))})
-	if err != nil || result.Truncated || commandFailure(sandboxID, result) != nil {
-		return copied{}, nil, false, ctx.Err()
+		" && if test -s " + small + "; then tar -I 'gzip -1' -cf " + archive + " --hard-dereference --null -T " + small +
+		" && stat -c %s " + archive + "; fi && base64 -w0 " + large
+	result, err := client.RunCommand(ctx, sandboxID, api.RunCommandBody{Command: pack, TimeoutMs: api.Ptr(int64(600_000))})
+	if err == nil {
+		err = commandFailure(sandboxID, result)
 	}
-	names, err := base64.StdEncoding.DecodeString(strings.TrimSpace(result.Stdout))
+	if err == nil && result.Truncated {
+		err = errors.New("it holds too many large files to list at once")
+	}
 	if err != nil {
-		return copied{}, nil, false, nil
+		return unpacked(err)
+	}
+	size, list, made := strings.Cut(result.Stdout, "\n")
+	if !made {
+		list = result.Stdout
+	}
+	names, err := base64.StdEncoding.DecodeString(strings.TrimSpace(list))
+	if err != nil {
+		return unpacked(err)
 	}
 	for _, name := range nul(names) {
 		name, err := unpackedName(sandboxID, name)
 		if err != nil {
 			return copied{}, nil, true, err
 		}
-		larger = append(larger, name)
+		larger = append(larger, remoteName{name, true})
 	}
-	r, err := openRemote(ctx, client, sandboxID, archive)
+	if !made {
+		return copied{}, larger, true, nil
+	}
+	archived, _ := strconv.ParseInt(size, 10, 64)
+	r, err := openRemote(ctx, client, sandboxID, archive, archived > maxFile)
 	if err != nil {
 		return copied{}, nil, true, err
 	}
-	arriving, stop := context.WithCancel(ctx)
-	defer stop()
-	reader, writer := io.Pipe()
-	defer reader.Close()
-	go func() {
-		_, err := r.copyTo(arriving, writer)
-		writer.CloseWithError(err)
-	}()
-	done, err = unpackTree(ctx, sandboxID, reader, target, onFile)
+	// Kept on the disk its files are for, as /tmp may be memory.
+	beside := target
+	for !isDirectory(beside) && beside != filepath.Dir(beside) {
+		beside = filepath.Dir(beside)
+	}
+	kept, err := spool(ctx, beside, func(w io.Writer) (int64, error) { return r.copyTo(ctx, w) })
+	if err != nil {
+		return copied{}, nil, true, err
+	}
+	defer kept.discard()
+	done, err = unpackTree(ctx, sandboxID, kept, target, onFile)
 	return done, larger, true, err
 }
 
@@ -1830,52 +1877,79 @@ func unpackedName(sandboxID, name string) (string, error) {
 	return rel, nil
 }
 
-// unpackTree writes the files of a gzipped tar from the sandbox under target, each as a download of its own lands. The
-// sandbox may send what it likes, so anything but a file under target is refused.
-func unpackTree(ctx context.Context, sandboxID string, archive io.Reader, target string, onFile func(string)) (done copied, err error) {
+// eachPacked gives each file of a gzipped tar from the sandbox to visit. The sandbox may send what it likes, so anything but
+// a file under the directory it is for is refused.
+func eachPacked(sandboxID string, archive io.Reader, visit func(name string, content io.Reader) error) error {
 	gz, err := gzip.NewReader(archive)
 	if err != nil {
-		return copied{}, err
+		return err
 	}
 	tr := tar.NewReader(gz)
-	lands := under(target)
 	for {
 		header, err := tr.Next()
 		if err == io.EOF {
-			// To gzip's own end, whose checksum says that all of it came.
+			// To gzip's own end, whose checksum says that all of it came, as it was sent.
 			_, err = io.Copy(io.Discard, gz)
-			return done, err
+			return err
 		}
 		if err != nil {
-			return done, err
+			return err
 		}
 		name, err := unpackedName(sandboxID, header.Name)
 		if err != nil {
-			return done, err
+			return err
 		}
 		if header.Typeflag != tar.TypeReg {
-			return done, cli.Fail(fmt.Sprintf("%s sent %q as something other than a file, which isn't safe here", sandboxID, header.Name))
+			return cli.Fail(fmt.Sprintf("%s sent %q as something other than a file, which isn't safe here", sandboxID, header.Name))
 		}
+		if err := visit(name, tr); err != nil {
+			return err
+		}
+	}
+}
+
+// unpackTree writes the files of a gzipped tar from the sandbox under target, each as a download of its own lands. All of
+// the archive is read and checked first, so a damaged one changes nothing here.
+func unpackTree(ctx context.Context, sandboxID string, archive io.ReadSeeker, target string, onFile func(string)) (done copied, err error) {
+	read := func(visit func(name string, content io.Reader) error) error {
+		if _, err := archive.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		return eachPacked(sandboxID, archive, visit)
+	}
+	if err := read(func(string, io.Reader) error { return ctx.Err() }); err != nil {
+		return copied{}, err
+	}
+	lands := under(target)
+	err = read(func(name string, content io.Reader) error {
 		local := filepath.Join(target, filepath.FromSlash(name))
 		if err := lands.makeFolders(local); err != nil {
-			return done, err
+			return err
 		}
-		size, err := save(ctx, local, lands, func(dst io.Writer) (int64, error) { return io.Copy(dst, tr) })
+		size, err := save(ctx, local, lands, func(dst io.Writer) (int64, error) { return io.Copy(dst, content) })
 		if err != nil {
-			return done, err
+			return err
 		}
 		done.Files++
 		done.Bytes += size
 		if onFile != nil {
 			onFile(local)
 		}
-	}
+		return nil
+	})
+	return done, err
 }
 
-// remoteIsDirectory says whether p in the sandbox is a directory: its parent's listing says so.
+// remoteIsDirectory says whether p in the sandbox is a directory.
 func remoteIsDirectory(ctx context.Context, client *api.Client, sandboxID, p string) (bool, error) {
+	entry, err := remoteEntry(ctx, client, sandboxID, p)
+	return entry.Kind == api.FileEntryKindDirectory, err
+}
+
+// remoteEntry is what is at p in the sandbox, as its parent's listing has it; empty where nothing is.
+func remoteEntry(ctx context.Context, client *api.Client, sandboxID, p string) (api.FileEntry, error) {
 	if p == "" || p == "/" || p == "~" {
-		return true, nil
+		return api.FileEntry{Kind: api.FileEntryKindDirectory}, nil
 	}
 	trimmed := strings.TrimRight(p, "/")
 	parent, name := path.Dir(trimmed), path.Base(trimmed)
@@ -1888,17 +1962,17 @@ func remoteIsDirectory(ctx context.Context, client *api.Client, sandboxID, p str
 		if err != nil {
 			var apiErr *api.Error
 			if errors.As(err, &apiErr) && apiErr.Code == "not_found" {
-				return false, nil
+				return api.FileEntry{}, nil
 			}
-			return false, err
+			return api.FileEntry{}, err
 		}
 		for _, item := range page.Items {
 			if item.Name == name {
-				return item.Kind == api.FileEntryKindDirectory, nil
+				return item, nil
 			}
 		}
 		if page.NextCursor == nil {
-			return false, nil
+			return api.FileEntry{}, nil
 		}
 		query.Cursor = page.NextCursor
 	}

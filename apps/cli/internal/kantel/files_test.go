@@ -1080,14 +1080,14 @@ func TestScpStreamsALargeFileFromASignedDownloadURL(t *testing.T) {
 	eq(t, "same", bytes.Equal(got, big), true)
 	eq(t, "stream hits", streamHits.Load(), int32(1))
 	eq(t, "no auth on signed url", authSeen, "")
-	// Only the initial 1 MiB read went to /files; no further ranged reads.
+	// Its size was in the listing, so none of it is read before its stream.
 	ranged := 0
 	for _, c := range r.Calls {
 		if c.Method == "GET" && strings.HasSuffix(c.Path, "/files") {
 			ranged++
 		}
 	}
-	eq(t, "ranged calls", ranged, 1)
+	eq(t, "ranged calls", ranged, 0)
 }
 
 func TestDownloadGoesOnInRangedReadsFromWhereItsStreamWasCut(t *testing.T) {
