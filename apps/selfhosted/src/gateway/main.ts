@@ -23,6 +23,9 @@
 //                               before TCP keepalive starts (default 10000). A `-c` setting in the URL's `options` wins
 //                               over these. At start the gateway waits for Postgres with backoff, for as long as it
 //                               takes, instead of exiting
+//   KANTEL_DATABASE_MAX_CONNECTIONS
+//                               the most connections to Postgres this gateway's calls share, 2 to 500; default 10. It
+//                               has one more, for live changes. A log line says when calls wait for one
 //   KANTEL_ORGANISATION_NAME    default "Kantel"
 //   KANTEL_PROJECT_NAME         default "default"
 //   KANTEL_PROJECTS             comma-separated names of more projects: each made once and found by name after that,
@@ -72,7 +75,12 @@ import { kantelSessionProvider } from "@kantel/identity/otp";
 import { replicaUrl } from "./cluster.ts";
 import { type Bootstrap, bootstrap, createGatewayComponents } from "./components.ts";
 import { computeConfig, computeInvites, gatewayCompute, gatewayRelay, withHostUpgrades } from "./compute.ts";
-import { createDurableGatewayComponents, type DatabaseTimeouts, type DurableConfig } from "./durable.ts";
+import {
+	createDurableGatewayComponents,
+	DATABASE_CONNECTIONS,
+	type DatabaseTimeouts,
+	type DurableConfig,
+} from "./durable.ts";
 import { createGateway } from "./gateway.ts";
 import { createMailer, describeMail, mailConfig, plausibleAddress } from "./mail.ts";
 import { listen } from "./node-http.ts";
@@ -144,11 +152,24 @@ export function projectList(value: string | undefined): string[] {
 export function durableConfig(env: NodeJS.ProcessEnv = process.env): DurableConfig | undefined {
 	const databaseUrl = env.KANTEL_DATABASE_URL?.trim() ?? "";
 	if (databaseUrl === "") return undefined;
+	const maxConnections = databaseConnections(env);
 	return {
 		databaseUrl,
 		schema: env.KANTEL_GATEWAY_SCHEMA?.trim() || "harbour_m1",
 		timeouts: databaseTimeouts(env),
+		...(maxConnections === undefined ? {} : { maxConnections }),
 	};
+}
+
+/** KANTEL_DATABASE_MAX_CONNECTIONS, when it is set: a whole number within `DATABASE_CONNECTIONS`. */
+export function databaseConnections(env: NodeJS.ProcessEnv = process.env): number | undefined {
+	const value = env.KANTEL_DATABASE_MAX_CONNECTIONS?.trim() ?? "";
+	if (value === "") return undefined;
+	const { least, most } = DATABASE_CONNECTIONS;
+	if (!/^\d{1,4}$/.test(value) || Number(value) < least || Number(value) > most) {
+		throw new Error(`KANTEL_DATABASE_MAX_CONNECTIONS must be a whole number from ${least} to ${most}`);
+	}
+	return Number(value);
 }
 
 /** The KANTEL_DATABASE_*_MS settings that are set, each a whole number of milliseconds, 0 for no limit. */
