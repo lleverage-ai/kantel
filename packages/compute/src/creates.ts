@@ -2,7 +2,7 @@
  * Making a sandbox, new or a fork: planned (`create-plan.ts`, where every check that can refuse it unstored is), made a
  * record of, stored and held, then booted. The API's handlers and the GitHub runner broker call the same functions.
  */
-import type { computeSchema } from "@kantel/api";
+import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
 import type { AccountFence } from "./account-fence.ts";
 import { actingAccount, encodeGrantee, type Principal, requireScope } from "./auth.ts";
@@ -126,6 +126,7 @@ export interface CreatesOptions extends Omit<CreatePlansOptions, "access" | "egr
 }
 
 export interface Creates {
+	readonly handlers: Pick<RouteHandlers<SignedInComputeRoutes, Principal>, "createSandbox" | "forkSandbox">;
 	/** `POST /sandboxes`. */
 	createSandbox(principal: Principal, body: CreateBody, idempotencyKey?: string): Promise<Sandbox>;
 	/** `POST /sandboxes/{id}/fork`. */
@@ -546,5 +547,12 @@ export function createCreates(options: CreatesOptions): Creates {
 		});
 	}
 
-	return { createSandbox, forkSandbox };
+	const handlers: Creates["handlers"] = {
+		createSandbox: async (principal, { body, idempotencyKey }) => createSandbox(principal, body, idempotencyKey),
+
+		forkSandbox: async (principal, { params, body, idempotencyKey }) =>
+			forkSandbox(principal, params.sandboxId, body, idempotencyKey),
+	};
+
+	return { handlers, createSandbox, forkSandbox };
 }

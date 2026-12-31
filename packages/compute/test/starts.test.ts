@@ -1,0 +1,259 @@
+import { KantelError } from "@kantel/contracts";
+import { describe, expect, it, vi } from "vitest";
+import type { SandboxBackend, SandboxSpec } from "../src/backend.ts";
+import { NEVER_MADE } from "../src/boots.ts";
+import { PLACEHOLDER_RATES } from "../src/service.ts";
+import { createStubBackend } from "../src/stub-backend.ts";
+import { hourlyRate } from "../src/usage.ts";
+import { failure, setup } from "./service-fixture.ts";
+
+describe("starts, resumes and recoveries", () => {
+	it("starts a paused sandbox afresh unless the start says to keep its memory, which leaves it paused to resume", async () => {
+		const backend = createStubBackend();
+		const start = vi.spyOn(backend, "start");
+		const { tom } = setup(backend);
+		const vm = await tom.createSandbox({ type: "microvm", wait: true });
+		await tom.stopSandbox(vm.id, { keepMemory: true, wait: true });
+		const refused = await failure(tom.startSandbox(vm.id, { dropMemory: false, wait: true }));
+		expect(refused.code).toBe("conflict");
+		expect(refused.details).toMatchObject({ code: "sandbox_paused", sandboxId: vm.id, state: "paused" });
+		expect(start).not.toHaveBeenCalled();
+		expect((await tom.getSandbox(vm.id)).state).toBe("paused");
+		expect((await tom.resumeSandbox(vm.id, { wait: true })).state).toBe("running");
+
+		// A stopped one has no memory to lose, so what a script starts still starts.
+		await tom.stopSandbox(vm.id, { wait: true });
+		expect((await tom.startSandbox(vm.id, { dropMemory: false, wait: true })).state).toBe("running");
+
+		// A client from before the field starts a paused one as it always did, and one that says so does too.
+		for (const body of [{}, { dropMemory: true }]) {
+			await tom.stopSandbox(vm.id, { keepMemory: true, wait: true });
+			expect((await tom.startSandbox(vm.id, { ...body, wait: true })).state).toBe("running");
+		}
+	});
+
+	it("keeps a sandbox's exposed ports through a stop, and boots it again with them, as they were", async () => {
+		const backend = createStubBackend();
+		const resume = vi.spyOn(backend, "resume");
+		const start = vi.spyOn(backend, "start");
+		const { tom } = setup(backend);
+		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
+		await tom.exposePort(sandbox.id, { port: 8080, public: true });
+		await tom.exposePort(sandbox.id, { port: 3000 });
+		const before = (await tom.listPorts(sandbox.id)).items;
+
+		await tom.stopSandbox(sandbox.id, { wait: true });
+		expect((await tom.listPorts(sandbox.id)).items).toEqual(before);
+		await tom.resumeSandbox(sandbox.id, { wait: true });
+		expect((await tom.listPorts(sandbox.id)).items).toEqual(before);
+		expect(resume).toHaveBeenLastCalledWith(sandbox.id, expect.objectContaining({ ports: [8080, 3000] }));
+
+		// A pause and a start from its disk keep them too.
+		await tom.stopSandbox(sandbox.id, { keepMemory: true, wait: true });
+		expect((await tom.getSandbox(sandbox.id)).state).toBe("paused");
+		await tom.startSandbox(sandbox.id, { wait: true });
+		expect((await tom.listPorts(sandbox.id)).items).toEqual(before);
+		expect(start).toHaveBeenLastCalledWith(sandbox.id, expect.objectContaining({ ports: [8080, 3000] }));
+
+		// A port hidden while it is stopped isn't booted again.
+		await tom.stopSandbox(sandbox.id, { wait: true });
+		await tom.hidePort(sandbox.id, "3000");
+		await tom.resumeSandbox(sandbox.id, { wait: true });
+		expect((await tom.listPorts(sandbox.id)).items.map((entry) => entry.port)).toEqual([8080]);
+		expect(resume).toHaveBeenLastCalledWith(sandbox.id, expect.objectContaining({ ports: [8080] }));
+	});
+
+	it("makes a sandbox whose create or fork failed from its source again, never as an empty one", async () => {
+		const stub = createStubBackend();
+		let failing = false;
+		const refuse = () => Promise.reject(new KantelError("unavailable", "The host is away"));
+		const backend: SandboxBackend = {
+			...stub,
+			create: (spec) => (failing ? refuse() : stub.create(spec)),
+			fork: (source, targets) => (failing ? refuse() : stub.fork(source, targets)),
+		};
+		const { tom } = setup(backend);
+		const source = await tom.createSandbox({ type: "microvm", wait: true });
+		await tom.writeFile(source.id, { path: "/home/user/kept.txt", content: "kept" });
+		const stopped = await tom.stopSandbox(source.id, { wait: true });
+		const snapshotId = stopped.latestSnapshotId ?? "";
+		await tom.startSandbox(source.id, { wait: true });
+
+		// Its create from the snapshot fails, and so does a fork of the running sandbox (it has no snapshot of its own).
+		failing = true;
+		const fromSnapshot = await tom.createSandbox({ type: "microvm", from: snapshotId, wait: true });
+		expect(fromSnapshot.state).toBe("error");
+		const [fork] = (await tom.forkSandbox(source.id, { wait: true })).items;
+		expect(fork?.state).toBe("error");
+		failing = false;
+
+		// Started again, the first is made from the snapshot, its file there; the fork can't be, so it is refused.
+		expect((await tom.startSandbox(fromSnapshot.id, { wait: true })).state).toBe("running");
+		expect((await tom.readFile(fromSnapshot.id, { path: "/home/user/kept.txt" })).content).toBe("kept");
+		for (const call of [tom.startSandbox(fork?.id ?? "", { wait: true }), tom.recoverSandbox(fork?.id ?? "")]) {
+			expect(await failure(call)).toMatchObject({ code: "conflict", message: NEVER_MADE });
+		}
+		expect((await tom.getSandbox(fork?.id ?? "")).state).toBe("error");
+
+		// One of a shape of its own is made again as that shape; a size named on its start replaces it.
+		failing = true;
+		const shaped = await tom.createSandbox({
+			type: "microvm",
+			from: snapshotId,
+			resources: { vcpus: 3, memoryMb: 6144 },
+			wait: true,
+		});
+		const sized = await tom.createSandbox({
+			type: "microvm",
+			from: snapshotId,
+			resources: { vcpus: 3, memoryMb: 6144 },
+			wait: true,
+		});
+		failing = false;
+		const again = await tom.startSandbox(shaped.id, { wait: true });
+		expect(again.resources).toMatchObject({ vcpus: 3, memoryMb: 6144 });
+		const large = await tom.startSandbox(sized.id, { size: "large", wait: true });
+		expect(large).toMatchObject({ size: "large", resources: { vcpus: 4, memoryMb: 8192 } });
+	});
+
+	it("runs a restart that names a size as that size, even the name it had, and one that names none as it was", async () => {
+		const { tom } = setup();
+		const custom = { vcpus: 3, memoryMb: 6144 };
+		const made = await tom.createSandbox({ type: "microvm", resources: custom, wait: true });
+		const name = made.size ?? "default";
+		await tom.stopSandbox(made.id, { wait: true });
+		const kept = await tom.startSandbox(made.id, { wait: true });
+		expect(kept.resources).toMatchObject(custom);
+		// Its own size's name, given: that size, not the custom shape it had.
+		await tom.stopSandbox(made.id, { keepMemory: true, wait: true });
+		const named = await tom.resumeSandbox(made.id, { size: name, wait: true });
+		const size = (await tom.getSandboxShapes()).microvm?.presets.find((preset) => preset.name === name);
+		expect(named.resources).toMatchObject({ vcpus: size?.vcpus, memoryMb: size?.memoryMb });
+		expect(named.cost.ratePerHour).toBe(
+			hourlyRate(PLACEHOLDER_RATES, "microvm", { vcpus: size?.vcpus ?? 0, memoryMb: size?.memoryMb ?? 0 }),
+		);
+		// Another size, then a fork and a plain restart: each the size it now runs as.
+		await tom.stopSandbox(made.id, { wait: true });
+		const large = await tom.startSandbox(made.id, { size: "large", wait: true });
+		expect(large).toMatchObject({ size: "large", resources: { vcpus: 4, memoryMb: 8192 } });
+		const [fork] = (await tom.forkSandbox(made.id, { wait: true })).items;
+		expect(fork?.resources).toMatchObject({ vcpus: 4, memoryMb: 8192 });
+		await tom.stopSandbox(made.id, { wait: true });
+		expect((await tom.startSandbox(made.id, { wait: true })).resources).toMatchObject({ vcpus: 4, memoryMb: 8192 });
+	});
+
+	it("makes a plain sandbox whose create failed again as its create would, on recover, start or resume", async () => {
+		const stub = createStubBackend();
+		let failing = true;
+		const creates: string[] = [];
+		const backend: SandboxBackend = {
+			...stub,
+			create: (spec) => {
+				creates.push(spec.sandboxId);
+				return failing
+					? Promise.reject(new KantelError("unavailable", "The disk couldn't be made"))
+					: stub.create(spec);
+			},
+		};
+		const { api, tom } = setup(backend);
+		// Made from no snapshot, each create fails: no backend has them, and they have no snapshot of their own.
+		const made = [];
+		for (let i = 0; i < 3; i++) made.push(await tom.createSandbox({ type: "microvm", wait: true }));
+		expect(made.map((sandbox) => sandbox.state)).toEqual(["error", "error", "error"]);
+		failing = false;
+
+		// Each is made again with the backend's create, as its create made it, rather than asked of a backend without it.
+		const [recovered, started, resumed] = made.map((sandbox) => sandbox.id);
+		await tom.recoverSandbox(recovered ?? "");
+		await api.service.idle();
+		expect((await tom.startSandbox(started ?? "", { wait: true })).state).toBe("running");
+		expect((await tom.resumeSandbox(resumed ?? "", { wait: true })).state).toBe("running");
+		for (const sandbox of made) {
+			expect((await tom.getSandbox(sandbox.id)).state).toBe("running");
+			expect((await tom.runCommand(sandbox.id, { command: "echo hi" })).stdout).toBe("hi\n");
+		}
+		expect(creates.filter((id) => id === recovered)).toHaveLength(2);
+	});
+
+	it("makes a sandbox from a memory snapshot whose create or fork failed again as the snapshot's machine", async () => {
+		const stub = createStubBackend();
+		let failing = false;
+		const creates: SandboxSpec[] = [];
+		const backend: SandboxBackend = {
+			...stub,
+			create: (spec) => {
+				creates.push(spec);
+				return failing ? Promise.reject(new KantelError("unavailable", "The host is full")) : stub.create(spec);
+			},
+			fork: (source, targets) => {
+				creates.push(...targets);
+				return failing
+					? Promise.reject(new KantelError("unavailable", "The host is full"))
+					: stub.fork(source, targets);
+			},
+		};
+		const { api, tom } = setup(backend);
+		const vm = await tom.createSandbox({ type: "microvm", size: "large", wait: true });
+		await tom.stopSandbox(vm.id, { keepMemory: true, wait: true });
+		const [pause] = (await tom.listSnapshots({ sandboxId: vm.id })).items;
+		// Its vCPUs and memory, and the disk it copies.
+		const own = pause?.resources && {
+			vcpus: pause.resources.vcpus,
+			memoryMb: pause.resources.memoryMb,
+			diskGb: pause.resources.diskGb,
+		};
+		expect(own).toBeDefined();
+		failing = true;
+		const made = await tom.createSandbox({ from: pause?.id ?? "", wait: true });
+		const [fork] = (await tom.forkSandbox(vm.id, { wait: true })).items;
+		expect([made.state, fork?.state]).toEqual(["error", "error"]);
+		failing = false;
+
+		for (const id of [made.id, fork?.id ?? ""]) {
+			await tom.recoverSandbox(id);
+			await api.service.idle();
+			expect((await tom.getSandbox(id)).state).toBe("running");
+			const remade = creates.filter((spec) => spec.sandboxId === id);
+			expect(remade).toHaveLength(2);
+			// The snapshot's own machine each time, which its host makes as the snapshot's size.
+			for (const spec of remade) expect(spec.shape).toEqual(own);
+		}
+	});
+
+	it("makes a plain microVM of its own shape whose create failed again as that shape, on recover, start or resume", async () => {
+		const stub = createStubBackend();
+		let failing = true;
+		const creates: { readonly sandboxId: string; readonly size?: string; readonly shape?: unknown }[] = [];
+		const backend: SandboxBackend = {
+			...stub,
+			create: (spec) => {
+				creates.push({ sandboxId: spec.sandboxId, size: spec.size, shape: spec.shape });
+				return failing
+					? Promise.reject(new KantelError("unavailable", "The disk couldn't be made"))
+					: stub.create(spec);
+			},
+		};
+		const { api, tom } = setup(backend);
+		const custom = { vcpus: 3, memoryMb: 6144 };
+		const made = [];
+		for (let i = 0; i < 3; i++) made.push(await tom.createSandbox({ type: "microvm", resources: custom, wait: true }));
+		expect(made.map((sandbox) => sandbox.state)).toEqual(["error", "error", "error"]);
+		failing = false;
+
+		// Each is made again at the shape it asked for: no preset's size in its place.
+		const [recovered, started, resumed] = made.map((sandbox) => sandbox.id);
+		await tom.recoverSandbox(recovered ?? "");
+		await api.service.idle();
+		await tom.startSandbox(started ?? "", { wait: true });
+		await tom.resumeSandbox(resumed ?? "", { wait: true });
+		for (const sandbox of made) {
+			const again = await tom.getSandbox(sandbox.id);
+			expect(again.state).toBe("running");
+			expect(again.resources).toMatchObject(custom);
+			const remade = creates.filter((create) => create.sandboxId === sandbox.id);
+			expect(remade).toHaveLength(2);
+			expect(remade[1]).toMatchObject({ shape: custom });
+			expect(remade[1]?.size).toBeUndefined();
+		}
+	});
+});

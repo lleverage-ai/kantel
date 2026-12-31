@@ -13,8 +13,10 @@ import type { SandboxClaims } from "./claims.ts";
 import type { Egress } from "./egress.ts";
 import type { EnvironmentSetup } from "./environment-setup.ts";
 import type { Events } from "./events.ts";
+import type { Failures } from "./failures.ts";
 import type { HostRegistry } from "./host-registry.ts";
-import { HOST_LOST_REASON, type LostHosts, NOT_RECREATED, notRecreated } from "./lost-hosts.ts";
+import type { Losses } from "./losses.ts";
+import { HOST_LOST_REASON, NOT_RECREATED, notRecreated } from "./lost-hosts.ts";
 import { backendMounts, pendingMounts } from "./mounts-service.ts";
 import { pooled } from "./pools.ts";
 import { neverPlaced, type SandboxRecords } from "./sandbox-records.ts";
@@ -57,11 +59,12 @@ export interface RecreationsOptions {
 	readonly records: Pick<SandboxRecords, "droppedMemory" | "later" | "transition" | "withState">;
 	readonly claims: SandboxClaims;
 	readonly hosts: Pick<HostRegistry, "ensureHosts" | "poolOfSandbox" | "requireHostsOrNone">;
-	readonly lostHosts: Pick<LostHosts, "endWithLostHost" | "finishLoss">;
+	readonly losses: Losses;
 	readonly egress: Pick<Egress, "backendEgressOf" | "egressFor" | "sentSigningOf">;
 	readonly snapshotBytes: Pick<SnapshotBytes, "snapshotCopiesOf">;
 	readonly stickyDisks: Pick<StickyDisks, "stickySpecOf">;
-	readonly boots: Pick<Boots, "boot" | "fail">;
+	readonly boots: Pick<Boots, "boot">;
+	readonly failures: Failures;
 	readonly stops: Pick<Stops, "beginStop">;
 	readonly environmentSetup: Pick<EnvironmentSetup, "provision">;
 	readonly saying: Events["saying"];
@@ -84,11 +87,12 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 	const { keepGoing, pending, track } = options.work;
 	const { droppedMemory, later, transition, withState } = options.records;
 	const { ensureHosts, poolOfSandbox, requireHostsOrNone } = options.hosts;
-	const { endWithLostHost, finishLoss } = options.lostHosts;
+	const { endLoss, endWithLostHost } = options.losses;
 	const { backendEgressOf, egressFor, sentSigningOf } = options.egress;
 	const { snapshotCopiesOf } = options.snapshotBytes;
 	const { stickySpecOf } = options.stickyDisks;
-	const { boot, fail } = options.boots;
+	const { boot } = options.boots;
+	const { fail } = options.failures;
 	const { beginStop } = options.stops;
 	const { provision } = options.environmentSetup;
 
@@ -320,7 +324,7 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 
 	/**
 	 * Puts a sandbox whose making again failed (`recreating`, `starting`, while `still` holds) back in `lost`, with its
-	 * loss's event owed (`lostEvent`, the same ID) saying why, then finishes that loss (`finishLoss`).
+	 * loss's event owed (`lostEvent`, the same ID) saying why, then ends that loss (`endLoss`).
 	 */
 	async function loseRecreation(
 		sandboxId: string,
@@ -344,7 +348,7 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 			// didn't land, dropped, for a later retry (`retryStaleRecreate`).
 			(current) => still(current) && current.recreating !== undefined && current.losing === undefined,
 		);
-		if ("moved" in result) await finishLoss(result.moved, false);
+		if ("moved" in result) await endLoss(result.moved);
 	}
 
 	/**

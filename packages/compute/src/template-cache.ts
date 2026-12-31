@@ -13,6 +13,7 @@ import {
 	TEMPLATE_SYNC_FEATURE,
 	type TemplateBuilds,
 } from "./template-builds.ts";
+import type { TemplateChanges } from "./template-changes.ts";
 import type { TemplateCleanup } from "./template-cleanup.ts";
 import { type Fleet, type PooledRuntime, runtimesFor, type TemplateFleet } from "./template-fleet.ts";
 import {
@@ -42,6 +43,7 @@ export interface TemplateCacheOptions {
 	readonly bases: Pick<TemplateBases, "resolveBase">;
 	readonly cleanup: Pick<TemplateCleanup, "copiesOf" | "discard" | "retryDeletions" | "setAside">;
 	readonly builds: TemplateBuilds;
+	readonly changes: TemplateChanges;
 }
 
 export interface TemplateCache {
@@ -66,14 +68,9 @@ export function createTemplateCache(options: TemplateCacheOptions): TemplateCach
 	const { resolveBase } = options.bases;
 	const { copiesOf, discard, retryDeletions, setAside } = options.cleanup;
 	const { claim, spread } = builds;
-	let dirty = true;
-	let dirtyVersion = 0;
+	const { isDirty, markDirty, seen, version } = options.changes;
 	let hasPending = false;
 	let lastCleanAt = Number.NEGATIVE_INFINITY;
-	const markDirty = (): void => {
-		dirty = true;
-		dirtyVersion += 1;
-	};
 
 	/** Each template's reconciles and its retirement, one after another on this gateway. */
 	const chains = new Map<string, Promise<void>>();
@@ -272,9 +269,9 @@ export function createTemplateCache(options: TemplateCacheOptions): TemplateCach
 		reconciling ??= (async () => {
 			const at = now();
 			const safetyDue = at - lastCleanAt >= TEMPLATE_RECONCILE_SAFETY_MS;
-			const mustRun = dirty || hasPending || builds.underWay() || safetyDue;
+			const mustRun = isDirty() || hasPending || builds.underWay() || safetyDue;
 			if (!mustRun) return;
-			const startedVersion = dirtyVersion;
+			const startedVersion = version();
 			hasPending = false;
 			const listed = await store.templates.list();
 			if (listed.length > 0) {
@@ -285,8 +282,8 @@ export function createTemplateCache(options: TemplateCacheOptions): TemplateCach
 				}
 			}
 			if (await retryDeletions()) hasPending = true;
-			if (dirtyVersion === startedVersion) dirty = false;
-			if (!dirty && !hasPending && !builds.underWay()) lastCleanAt = now();
+			seen(startedVersion);
+			if (!isDirty() && !hasPending && !builds.underWay()) lastCleanAt = now();
 		})().finally(() => {
 			reconciling = undefined;
 		});

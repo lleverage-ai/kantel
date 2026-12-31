@@ -202,8 +202,17 @@ export interface DiskHolders {
 	 * holds nor has a holder for becomes `fetching` there (by the same rules as one held), and a `fetching` holder it
 	 * neither reports fetching nor holding is let go. Nothing of sticky disks with them off, nor of root filesystems or
 	 * template snapshots with templates off, nor of saved snapshots with both off. Answers whether any holder changed.
+	 *
+	 * `snapshotHeld` is told of each saved snapshot's disk the report has the host hold that it didn't (its save mapped, or a
+	 * copy fetched), by the ref the holder was recorded with, once the report is recorded, so its copies can be counted
+	 * (`snapshot-copies.ts`).
 	 */
-	recordHoldings(hostId: string, at: number, report: HoldingsReport): Promise<boolean>;
+	recordHoldings(
+		hostId: string,
+		at: number,
+		report: HoldingsReport,
+		snapshotHeld: (ref: string) => void,
+	): Promise<boolean>;
 	/** Forgets this gateway's cached last-applied holdings report for `hostId` (on reconnect or disconnect). */
 	forgetHost(hostId: string): void;
 	/** A version just committed on `hostId`: the host it was made on holds it. */
@@ -355,11 +364,6 @@ export function createDiskHolders(options: {
 	 * that still lists it asks again a grace later.
 	 */
 	readonly deleteSnapshotCopy?: (hostId: string, objectId: string) => Promise<void>;
-	/**
-	 * A host's report has it hold a saved snapshot's disk it didn't (its save mapped, or a copy fetched), by the ref the
-	 * holder was recorded with: told once the report is recorded, so its copies can be counted (`snapshot-copies.ts`).
-	 */
-	readonly snapshotHeld?: (ref: string) => void;
 }): DiskHolders {
 	const { store, now, sealer } = options;
 	/** Saved snapshots are synced where there is a grant key: sticky disks or templates on. */
@@ -860,7 +864,7 @@ export function createDiskHolders(options: {
 		forgetHost(hostId) {
 			lastApplied.delete(hostId);
 		},
-		async recordHoldings(hostId, at, report) {
+		async recordHoldings(hostId, at, report, snapshotHeld) {
 			const sticky = options.stickyDisks ? report.stickyDisks : undefined;
 			const rootfs = options.templates ? report.objects?.rootfs : undefined;
 			const template = options.templates ? report.objects?.template : undefined;
@@ -1147,7 +1151,7 @@ export function createDiskHolders(options: {
 			const changed = hold.length > 0 || release.length > 0;
 			if (changed) await store.diskHolderWrites.reconcile(hostId, at, { hold, release });
 			for (const objectId of orphans) await options.deleteSnapshotCopy?.(hostId, objectId).catch(() => undefined);
-			for (const ref of nowHeld) options.snapshotHeld?.(ref);
+			for (const ref of nowHeld) snapshotHeld(ref);
 			if (unstable || orphans.size > 0) lastApplied.delete(hostId);
 			else lastApplied.set(hostId, { fingerprint, retryAt: Math.min(at + HOLDINGS_RECONCILE_MS, earliestDeferred) });
 			return changed;

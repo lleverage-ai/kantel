@@ -66,6 +66,7 @@ import type { ComputeStore } from "./store.ts";
 import { createTemplateBases } from "./template-bases.ts";
 import { createTemplateBuilds } from "./template-builds.ts";
 import { createTemplateCache, type TemplateCache } from "./template-cache.ts";
+import type { TemplateChanges } from "./template-changes.ts";
 import { createTemplateCleanup } from "./template-cleanup.ts";
 import { createTemplateFleet } from "./template-fleet.ts";
 import { type Actor, createTemplateRoutes, type TemplateRoutes } from "./template-routes.ts";
@@ -102,6 +103,8 @@ export interface TemplateServiceOptions {
 	readonly store: ComputeStore;
 	readonly backend: SandboxBackend;
 	readonly now: () => number;
+	/** Told as what templates are built from and for changes, by the host registry as well. */
+	readonly changes: TemplateChanges;
 	/** `KANTEL_TEMPLATES=experimental`. Off, every template route and a create naming a template answer `not_supported`. */
 	readonly enabled: boolean;
 	/** Runs work in the background, tracked so the service's `idle()` waits for it. */
@@ -188,6 +191,7 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 		bases,
 		cleanup,
 		builds,
+		changes: options.changes,
 	});
 	const routes = createTemplateRoutes({
 		store,
