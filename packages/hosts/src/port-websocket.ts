@@ -6,6 +6,7 @@
  */
 import type { BudgetShare } from "./fair-budget.ts";
 import type { PortSink, PortStream } from "./hub.ts";
+import { preOpenBuffer } from "./pre-open-buffer.ts";
 
 export interface PortWebSocketHandlers {
 	message(data: Uint8Array, binary: boolean): void;
@@ -36,6 +37,8 @@ export interface PortWebSocketOptions {
 	 * more is closed (1009) before holding it.
 	 */
 	readonly budget?: BudgetShare;
+	/** How long the port may take to open and its server to answer the handshake (default `PORT_WEBSOCKET_OPEN_MS`). */
+	readonly openMs?: number;
 }
 
 export interface PortWebSocket {
@@ -47,6 +50,8 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 /** A message this big ends the connection: more than any DevTools answer (a full-page screenshot) needs. */
 export const MAX_MESSAGE_BYTES = 256 * 1024 * 1024;
+/** How long a port has to open (`OPEN_TIMEOUT_MS` of it, at most) and its server to answer the handshake. */
+export const PORT_WEBSOCKET_OPEN_MS = 30_000;
 /** The most frames one message may come in: far more than any server splits one into. */
 export const MAX_FRAGMENTS = 4096;
 /** What a fragment held costs beyond its bytes, counted against a shared budget so empty ones aren't free. */
@@ -91,7 +96,8 @@ export function encodeClientFrame(opcode: number, payload: Uint8Array): Uint8Arr
 
 /**
  * Opens a WebSocket to `path` on the port `open` connects to, as a client on `127.0.0.1:{port}`, or with `host` as its
- * Host (an exposed port's public name).
+ * Host (an exposed port's public name). What is sent before the server has answered waits here, bounded
+ * (`preOpenBuffer`): past that, or past `openMs`, the socket is closed.
  */
 export function openPortWebSocket(
 	open: (sink: PortSink) => Promise<PortStream>,
@@ -109,7 +115,7 @@ export function openPortWebSocket(
 	let closed = false;
 	let handshaken = false;
 	let buffer: Uint8Array = new Uint8Array(0);
-	const pending: Uint8Array[] = [];
+	const pending = preOpenBuffer();
 	let fragments: Uint8Array[] = [];
 	let fragmentBinary = false;
 	let fragmentBytes = 0;
@@ -127,12 +133,14 @@ export function openPortWebSocket(
 
 	const write = (bytes: Uint8Array) => {
 		if (closed) return;
-		if (stream === undefined || !handshaken) pending.push(bytes);
-		else stream.write(bytes);
+		if (stream !== undefined && handshaken) stream.write(bytes);
+		else if (!pending.hold(bytes)) finish(1009, "Too much sent before the sandbox answered");
 	};
 	const finish = (code: number, reason: string) => {
 		if (closed) return;
 		closed = true;
+		clearTimeout(opening);
+		pending.clear();
 		buffer = new Uint8Array(0);
 		fragments = [];
 		fragmentBytes = 0;
@@ -140,6 +148,10 @@ export function openPortWebSocket(
 		stream?.close();
 		handlers.close(code, reason);
 	};
+	const opening = setTimeout(
+		() => finish(1011, "The sandbox's server didn't answer in time"),
+		options.openMs ?? PORT_WEBSOCKET_OPEN_MS,
+	);
 
 	const key = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
 	const extra = Object.entries(options.headers ?? {})
@@ -254,7 +266,8 @@ export function openPortWebSocket(
 			}
 			buffer = buffer.slice(end);
 			handshaken = true;
-			for (const bytes of pending.splice(0)) stream?.write(bytes);
+			clearTimeout(opening);
+			for (const bytes of pending.take()) stream?.write(bytes);
 			handlers.open?.(chosen === "" ? undefined : chosen);
 		}
 		frames();

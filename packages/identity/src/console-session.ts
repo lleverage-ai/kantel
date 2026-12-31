@@ -19,7 +19,9 @@
  *   names (`__Host-` over https, bare over plain http) can be read whatever scheme the request seems to have.
  *
  * Each session's cookie has a name of its own, so an answer that sets or clears one, however late it reaches the
- * browser, leaves a newer sign-in's alone, as does another console on another port of the host name.
+ * browser, leaves a newer sign-in's alone, as does another console on another port of the host name. Nor can a gateway
+ * tell from a cookie alone whose it is, so it never clears one it wasn't sent the key of: signing out clears a session's,
+ * as does asking about one that is over, and any other goes when its session would have run out.
  *
  * The key is a digest of the token and the cookie is the token XOR that digest, so nothing new is stored, and two tabs
  * trading the same token at once get the same halves.

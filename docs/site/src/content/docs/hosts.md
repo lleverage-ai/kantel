@@ -80,13 +80,14 @@ The line works the same in bash, zsh and fish, since the script runs under `sh`.
 
 ### What the installer checks
 
-`SHA256SUMS` shows that the download is whole, but it comes from the same place as the binary. So the script also checks who built it, and its output says how:
+`SHA256SUMS` shows that the download is whole, but it comes from the same place as the binary. So the script also checks who built it, where it can, and its output says what it checked:
 
 - **`Checked with gh`** or **`Checked with cosign`**: `gh`, or `cosign` 3 or later, is on the machine, and the release's attestation is signed by Kantel's release workflow on its main branch. `gh` needs no sign-in for this. This is the check a host makes of its [updates](#what-an-update-checks).
-- **`Checked with GitHub`**: neither is there, so the script asked GitHub whether Kantel's repository has an attestation for that SHA-256. It has one for every release. This doesn't check the signature, nor which workflow or branch made it.
-- **`Not checked who built`**: neither was possible, such as when GitHub's API can't be reached, or the files come from `KANTEL_RELEASE_URL` with no verifier or no `attestation.sigstore.json` beside them. The install goes on. Add `--require-attestation`, before the other options, to stop instead.
+- **`Not checked who built`**: neither is there, or there is no `attestation.sigstore.json` beside the files. A shell script can't check a signature itself, so the install goes on with the SHA-256 alone. For files from Kantel's own releases the script still asks GitHub whether it lists an attestation from Kantel's repository for that SHA-256, as it does for every release, and says so. That doesn't check the signature, nor which workflow or branch made it.
 
-If a check says no, nothing is installed. To check a binary you downloaded yourself, run `gh attestation verify kantel-host-linux-amd64 --repo lleverage-ai/kantel`.
+Add `--require-attestation`, before the other options, to stop unless `gh` or `cosign` checked the signature and the workflow.
+
+If a check says no, or GitHub lists no attestation, nothing is installed. To check a binary you downloaded yourself, run `gh attestation verify kantel-host-linux-amd64 --repo lleverage-ai/kantel`.
 
 To build `kantel-host` yourself instead, with Go 1.26 or later:
 

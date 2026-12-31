@@ -572,8 +572,9 @@ export interface IdentityDirectory {
  *
  * `POST SESSION_COOKIE_PATH` with the session as bearer, from the console's own page, trades it for a cookie no script
  * can read: 200 with `SessionCookieResponse`, whose `key` the console sends in `SESSION_KEY_HEADER` from then on, in
- * place of the bearer. The cookie or the key alone is worth nothing. 401 when the session is over. An older gateway
- * has no such route, and the console then keeps sending the bearer.
+ * place of the bearer. The cookie or the key alone is worth nothing. 401 when the session is over, with its cookie
+ * cleared: the console asks this way, with the key, once a call was refused. An older gateway has no such route, and the
+ * console then keeps sending the bearer.
  *
  * Failures answer `IdentityErrorResponse`: 400 `invalid` (a malformed body), 401 `unauthenticated`, 503 `unavailable`.
  */

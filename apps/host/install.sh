@@ -5,16 +5,17 @@
 #
 # The same line works in bash, zsh and fish: the script runs under sh whatever your shell is. It
 #   1. picks the binary for this machine (Linux x86_64 or arm64);
-#   2. downloads it and SHA256SUMS from the release this script came from, checks the binary's SHA-256, and checks that
-#      Kantel's release workflow built it: its attestation's signature with gh or cosign 3 where one is installed, else
-#      by asking GitHub whether it has an attestation for that SHA-256. It says which, and stops if the answer is no;
+#   2. downloads it and SHA256SUMS from the release this script came from, and checks the binary's SHA-256. With gh or
+#      cosign 3 installed it checks that Kantel's release workflow built it too, by its attestation's signature. Without,
+#      it can't, and says so: it only asks GitHub whether it lists an attestation for that SHA-256. It stops if either
+#      says no;
 #   3. puts it at /usr/local/bin/kantel-host, and runs its `install` with your options, which checks /dev/kvm,
 #      fetches Firecracker and the images, registers with Kantel and starts the service.
 #
 # Every option goes on to `kantel-host install` (`kantel-host install -h` lists them), except these, which come first:
 #   --version V   install release V (such as 0.1.0) rather than this script's own
 #   --require-attestation
-#                 stop, rather than go on with SHA256SUMS alone, when there is no way to check who built it
+#                 stop unless gh or cosign 3 is here to check that signature
 #   --no-join     only put the binary in /usr/local/bin (KANTEL_BIN_DIR), without installing the service
 #   --check       only check this machine: run the downloaded binary's `doctor` from a temporary directory, and exit
 #                 with its status (0 only when every required check passes). Nothing is installed
@@ -69,12 +70,16 @@ with_cosign() {
 }
 
 # check_builder ASSET SHA256: who built $work/ASSET, which SHA256SUMS can't show, as it comes from the same place. It says
-# what was checked, and stops the install on a no; when nothing here can tell, only with --require-attestation.
+# what was checked, and stops the install on a no. Only gh or cosign can check the signature and whose it is: without
+# them --require-attestation stops, and otherwise GitHub is asked whether it lists an attestation at all, which can refuse
+# a file but never shows who built it.
 check_builder() {
 	[ -f "$work/attestation.json" ] ||
 		curl -fsSL --retry 3 -o "$work/attestation.json" "$base/attestation.sigstore.json" 2>/dev/null ||
 		rm -f "$work/attestation.json"
+	why="there is no attestation.sigstore.json beside it"
 	if [ -f "$work/attestation.json" ]; then
+		why="no gh or cosign 3 here could check its attestation"
 		for tool in gh cosign; do
 			answer=0
 			"with_$tool" "$work/$1" || answer=$?
@@ -87,21 +92,19 @@ check_builder() {
 			esac
 		done
 	fi
-	why="no gh or cosign 3 here could check its attestation"
+	[ "$require" = 0 ] || die "couldn't check who built $1: $why; not installing it, as --require-attestation says"
 	# Files from elsewhere may be someone's own build, which GitHub knows nothing of.
 	if [ -z "${KANTEL_RELEASE_URL:-}" ]; then
 		code=$(curl -sSL --connect-timeout 10 --max-time 30 -o "$work/attested" -w '%{http_code}' \
 			"https://api.github.com/repos/$REPO/attestations/sha256:$2" 2>/dev/null) || code=000
 		case "$code $(cat "$work/attested" 2>/dev/null)" in
 		200*'"bundle"'*)
-			say "Checked with GitHub that a workflow of $REPO built $1, by its SHA-256 (install gh or cosign to check the signature)"
-			return 0
+			why="$why. GitHub lists one from $REPO for its SHA-256, but not checked: its signature, or which workflow made it"
 			;;
 		200* | 404*) die "GitHub has no attestation that $REPO built $1; not installing it" ;;
+		*) why="$why, and GitHub couldn't be asked" ;;
 		esac
-		why="$why, and GitHub couldn't be asked"
 	fi
-	[ "$require" = 0 ] || die "couldn't check who built $1: $why; not installing it, as --require-attestation says"
 	say "Not checked who built $1, only that it matches SHA256SUMS: $why"
 }
 

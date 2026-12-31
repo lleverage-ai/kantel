@@ -213,6 +213,20 @@ describe("the console's session: a cookie no script reads, and the page's key", 
 		]);
 		expect((await call("GET", "/v1/me", { cookie, key })).status).toBe(401);
 		expect((await call("GET", "/v1/me", { token })).status).toBe(401);
+		// A browser that wasn't told asks with the key: that session's cookie goes, and a live one's never does.
+		const live = await trade(adminToken);
+		const ask = (key: string) =>
+			fetch(`${server.url}${SESSION_COOKIE_PATH}`, {
+				method: "POST",
+				headers: { cookie: `${cookie}; ${live.cookie}`, [SESSION_KEY_HEADER]: key, ...headersOf(fromConsole()) },
+			});
+		const over = await ask(key);
+		expect(over.status).toBe(401);
+		const gone = over.headers.getSetCookie().map((each) => each.slice(0, each.indexOf("=")));
+		expect(gone).toEqual([`__Host-${name}`, name]);
+		const still = await ask(live.key);
+		expect(still.status).toBe(200);
+		expect(still.headers.getSetCookie().map((each) => each.split(";")[0])).toEqual([live.cookie]);
 	});
 });
 

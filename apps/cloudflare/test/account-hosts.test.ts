@@ -9,6 +9,7 @@ import { createStubBackend, STUB_HOST_ID } from "@kantel/compute/stub";
 import type { Authenticator } from "@kantel/contracts";
 import { ORGANISATION_HEADER } from "@kantel/contracts/identity";
 import type { HostSocket } from "@kantel/hosts/hub";
+import { PRE_OPEN_MESSAGES } from "@kantel/hosts/pre-open-buffer";
 import { decodeStreamFrame, encodeStreamFrame, type HostMessage } from "@kantel/hosts/protocol";
 import { DEFAULT_HOST_RELEASES_URL } from "@kantel/hosts/releases";
 import { createMockAccess } from "@kantel/identity/testing";
@@ -23,12 +24,9 @@ import {
 	hostCredential,
 	type MessageSocket,
 	onMessages,
-	preOpenBuffer,
 	revivingStub,
 	type StackCompute,
 	sweptAsUsed,
-	TUNNEL_PENDING_LIMIT,
-	TUNNEL_PENDING_MESSAGES,
 	tunnelTicket,
 } from "../src/compute.ts";
 import { type GatewayVars, gatewayConfig } from "../src/config.ts";
@@ -457,33 +455,6 @@ describe("Account hosts on the Worker", () => {
 		const forkId = ((fork.body.items as { id: string }[] | undefined)?.[0]?.id ?? fork.body.id) as string;
 		await expect.poll(async () => (await call("GET", `/v1/sandboxes/${forkId}`)).body.state).toBe("running");
 		expect(host.sandboxes.has(forkId)).toBe(false);
-	});
-
-	it("holds at most TUNNEL_PENDING_LIMIT bytes for a tunnel whose port isn't open yet", () => {
-		const pending = preOpenBuffer();
-		expect(pending.hold(new Uint8Array(1024))).toBe(true);
-		expect(pending.hold(new Uint8Array(2048))).toBe(true);
-		expect(pending.take().map((chunk) => chunk.byteLength)).toEqual([1024, 2048]);
-		expect(pending.take()).toEqual([]);
-		const flooded = preOpenBuffer();
-		let held = 0;
-		while (flooded.hold(new Uint8Array(64 * 1024))) held++;
-		expect(held * 64 * 1024).toBeLessThanOrEqual(TUNNEL_PENDING_LIMIT);
-		// Past the limit nothing is kept: the tunnel is closed, not written.
-		expect(flooded.take()).toEqual([]);
-		// Empty messages count too.
-		const empties = preOpenBuffer();
-		let kept = 0;
-		while (empties.hold(new Uint8Array(0))) kept++;
-		expect(kept).toBe(TUNNEL_PENDING_MESSAGES);
-		expect(empties.held()).toEqual({ messages: 0, bytes: 0 });
-		// A tunnel that ends before its port opens lets go of what it held, and holds nothing after.
-		const ended = preOpenBuffer();
-		ended.hold(new TextEncoder().encode("SSH-2.0-client\r\n"));
-		ended.clear();
-		expect(ended.held()).toEqual({ messages: 0, bytes: 0 });
-		expect(ended.hold(new Uint8Array(1))).toBe(false);
-		expect(ended.take()).toEqual([]);
 	});
 
 	it("answers a registration GET or HEAD with the host handler's 405", async () => {
@@ -1002,7 +973,7 @@ describe("Account hosts on the Worker", () => {
 		// What a client sends before the sandbox's server has answered is bounded, as a raw tunnel's is.
 		const flooder = socketClient();
 		const flooding = hosts.relay(cdp, flooder.client);
-		for (let i = 0; i <= TUNNEL_PENDING_MESSAGES; i++) flooding.send("x");
+		for (let i = 0; i <= PRE_OPEN_MESSAGES; i++) flooding.send("x");
 		expect(flooder.closed()).toEqual({ code: 1009, reason: "Too much sent before the sandbox answered" });
 
 		// An organisation with no host of its own keeps the stub.

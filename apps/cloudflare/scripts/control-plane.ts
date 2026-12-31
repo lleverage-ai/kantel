@@ -125,7 +125,7 @@ export function whyDeploy(
 }
 
 /** `wrangler <args> --json`, parsed; `undefined` if it fails or says something else. */
-function wranglerJson(args: string[]): unknown {
+export function wranglerJson(args: string[]): unknown {
 	const run = spawnSync("pnpm", ["exec", "wrangler", ...args, "--json"], {
 		encoding: "utf8",
 		stdio: ["ignore", "pipe", "pipe"],

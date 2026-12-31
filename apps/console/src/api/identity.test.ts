@@ -238,6 +238,24 @@ describe("the console's session, out of reach of scripts", () => {
 		expectKind(await openPage().boot(), "sign-in");
 	});
 
+	it("clears the cookie of a session that was ended elsewhere, and no other", async () => {
+		for (const learnt of ["on a page load", "from another call"] as const) {
+			const { openPage, signInOn, keys, browser, fetch } = await world();
+			const page = openPage();
+			await signInOn(page);
+			expectKind(await page.boot(), "signed-in");
+			const [ended, key] = [browser.cookie ?? "", keys.get() ?? ""];
+			await fetch(`${ORIGIN}/auth/session/end`, { method: "POST", headers: { [SESSION_KEY_HEADER]: key } });
+			// That answer went to another browser; this one has another console's cookie on the host name too.
+			browser.cookie = ended;
+			browser.cookie = "kantel_session_another-port=its-own";
+			if (learnt === "from another call") page.forget();
+			await signInOn(page);
+			await vi.waitFor(() => expect(browser.cookie, learnt).toBe("kantel_session_another-port=its-own"));
+			expectKind(await page.boot(), "signed-in");
+		}
+	});
+
 	it("doesn't call someone signed out while the gateway hasn't ended their session, and ends it when asked again", async () => {
 		const { openPage, signInOn, gateway, keys, browser } = await world();
 		const page = openPage();

@@ -1,9 +1,10 @@
 // The WebSocket client the gateway opens over a sandbox's port stream (for Chromium's DevTools): its handshake, masked
 // frames out, and unmasked, fragmented, extended-length and control frames in.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createFairBudget } from "../src/fair-budget.ts";
 import type { PortSink } from "../src/hub.ts";
 import { openPortWebSocket } from "../src/port-websocket.ts";
+import { PRE_OPEN_BYTES, PRE_OPEN_MESSAGES } from "../src/pre-open-buffer.ts";
 
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
@@ -115,6 +116,47 @@ describe("a WebSocket over a port stream", () => {
 		server(enc("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"));
 		expect(closes[0]?.code).toBe(1011);
 		expect(closes[0]?.reason).toContain("403");
+	});
+});
+
+describe("a WebSocket whose server hasn't answered", () => {
+	it("is closed past what is held for it, with none of that sent", async () => {
+		const floods: Record<string, (socket: ReturnType<typeof setup>["socket"]) => void> = {
+			bytes: (socket) => socket.send(new Uint8Array(PRE_OPEN_BYTES), true),
+			messages: (socket) => {
+				for (let i = 0; i <= PRE_OPEN_MESSAGES; i++) socket.send("", false);
+			},
+		};
+		for (const [what, flood] of Object.entries(floods)) {
+			const { socket, written, server, closes } = setup();
+			await tick();
+			flood(socket);
+			expect(closes, what).toEqual([{ code: 1009, reason: "Too much sent before the sandbox answered" }]);
+			server(enc("HTTP/1.1 101 Switching Protocols\r\n\r\n"));
+			expect(written, what).toHaveLength(1);
+		}
+	});
+
+	it("is closed when the port doesn't open, or its server doesn't answer, in time", async () => {
+		vi.useFakeTimers();
+		try {
+			const closes: { code: number; reason: string }[] = [];
+			const handlers = {
+				message: () => undefined,
+				close: (code: number, reason: string) => closes.push({ code, reason }),
+			};
+			const never = () => new Promise<never>(() => undefined);
+			const silent = async () => ({ stream: 1, write: () => undefined, close: () => undefined });
+			for (const open of [never, silent]) openPortWebSocket(open, 3000, "/", handlers, undefined, { openMs: 1000 });
+			await vi.advanceTimersByTimeAsync(999);
+			expect(closes).toEqual([]);
+			await vi.advanceTimersByTimeAsync(1);
+			const late = { code: 1011, reason: "The sandbox's server didn't answer in time" };
+			expect(closes).toEqual([late, late]);
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
 
