@@ -75,6 +75,17 @@ export interface SnapshotsStore {
 	 */
 	listExpiredAutomaticSnapshots(at: number): Promise<StoredSnapshot[]>;
 	/**
+	 * Makes a save's record `ready`, and writes what `admit` answers of its account's other ready saved snapshots (those it
+	 * replaces, as they are to be), all or none, and only while the account's saved snapshots are still as `admit` was
+	 * given them: so of saves at once, on any gateway, each is decided on what the last came to. `admit` may throw to
+	 * write nothing, and may run more than once. Answers what `admit` did; undefined, with nothing written, once the save
+	 * is no longer `creating`.
+	 */
+	admitSavedSnapshot(
+		saving: Pick<StoredSnapshot, "id" | "accountId">,
+		admit: (saved: readonly StoredSnapshot[]) => readonly StoredSnapshot[],
+	): Promise<readonly StoredSnapshot[] | undefined>;
+	/**
 	 * Of `snapshotIds`, those an undeleted sandbox depends on: its `latestSnapshotId`, its `pausedSnapshotId` while
 	 * `paused` or `starting`, its `source.snapshotId` while never placed (`hostId` and `latestSnapshotId` both absent),
 	 * or its `upgrading.snapshotId`. Only a `deleted` sandbox depends on nothing.
@@ -174,6 +185,18 @@ export function memorySnapshots(
 				}
 			}
 			return found;
+		},
+		// Read and written with no await between, so nothing else runs in the middle.
+		async admitSavedSnapshot({ id, accountId }, admit) {
+			const saving = snapshots.records.get(id);
+			if (saving?.state !== "creating") return undefined;
+			const saved = snapshots
+				.entries()
+				.map(({ record }) => record)
+				.filter((record) => record.accountId === accountId && record.kind === "saved" && record.state === "ready");
+			const replaced = admit(structuredClone(saved));
+			for (const record of [{ ...saving, state: "ready" as const }, ...replaced]) snapshots.set(record);
+			return replaced;
 		},
 		async snapshotDependents(snapshotIds) {
 			const wanted = new Set(snapshotIds);

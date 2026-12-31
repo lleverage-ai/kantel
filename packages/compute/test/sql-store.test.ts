@@ -20,6 +20,7 @@ import {
 	type StoredCommand,
 	type StoredDelivery,
 	type StoredSandbox,
+	type StoredSnapshot,
 	sweepSummaryOf,
 	UNDELETED_SANDBOX_STATES,
 } from "../src/store.ts";
@@ -818,6 +819,62 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		]);
 	});
 
+	it("lets a save through with what it replaces, each decided on the last, or writes nothing", async () => {
+		const { store } = await open();
+		const put = (id: string, fields: Partial<StoredSnapshot> = {}) =>
+			store.snapshots.put({
+				id,
+				accountId: "acc_a",
+				sandboxType: "microvm",
+				kind: "saved",
+				name: "one",
+				state: "creating",
+				memory: false,
+				createdAt: 100,
+				...fields,
+			});
+		const states = async () =>
+			Object.fromEntries((await store.snapshots.list()).map((snapshot) => [snapshot.id, snapshot.state]));
+		await put("snap_other_account", { accountId: "acc_b", state: "ready" });
+		await put("snap_automatic", { kind: "automatic", state: "ready" });
+		await put("snap_deleting", { state: "deleting" });
+		const names = Array.from({ length: 6 }, (_, index) => `snap_${index}`);
+		for (const id of names) await put(id);
+		const seen: string[][] = [];
+		const onlyOne = (saved: readonly StoredSnapshot[]) => {
+			seen.push(ids(saved));
+			if (saved.length > 0) throw new Error("taken");
+			return [];
+		};
+		const landed = await Promise.allSettled(
+			names.map((id) => store.admitSavedSnapshot({ id, accountId: "acc_a" }, onlyOne)),
+		);
+		expect(landed.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+		const [first] = names.filter((_, index) => landed[index]?.status === "fulfilled");
+		const after = await states();
+		expect(names.filter((id) => after[id] === "ready")).toEqual([first]);
+		// Of its account's ready saved snapshots alone.
+		expect(new Set(seen.flat())).toEqual(new Set([first]));
+
+		// Each of several replacing whatever is there: one is left ready, the rest as `admit` wrote them.
+		const replacing = names.filter((id) => id !== first);
+		await Promise.all(
+			replacing.map((id) =>
+				store.admitSavedSnapshot({ id, accountId: "acc_a" }, (saved) =>
+					saved.map((snapshot) => ({ ...snapshot, state: "deleting" })),
+				),
+			),
+		);
+		const left = await states();
+		expect(names.filter((id) => left[id] === "ready")).toHaveLength(1);
+		expect(names.filter((id) => left[id] === "deleting")).toHaveLength(names.length - 1);
+		expect(left).toMatchObject({ snap_other_account: "ready", snap_automatic: "ready", snap_deleting: "deleting" });
+		// Not one that is no longer being saved, or is gone.
+		for (const id of ["snap_deleting", "snap_none"]) {
+			expect(await store.admitSavedSnapshot({ id, accountId: "acc_a" }, () => [])).toBeUndefined();
+		}
+	});
+
 	it("lists only the end of each command's output, in whole characters, and as much as its page may take", async () => {
 		const { store } = await open();
 		const put = (id: string, startedAt: number, record: Partial<StoredCommand>) =>
@@ -1407,6 +1464,161 @@ for (const kind of testDatabaseKinds()) {
 			};
 		}, true);
 
+		it("replaces a saved snapshot as it is when the save is let through, and none that has just gone", async () => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			// What another gateway does once the save has read its account's saved snapshots, before it writes.
+			const meanwhile: (() => Promise<unknown>)[] = [];
+			const store = createSqlComputeStore({
+				dialect: database.driver.dialect,
+				query: (sql, params) => database.driver.query(sql, params),
+				batch: (statements) => database.driver.batch(statements),
+				async batchQuery(statements) {
+					await meanwhile.shift()?.();
+					return (await database.driver.batchQuery?.(statements)) ?? [];
+				},
+			});
+			const other = createSqlComputeStore(database.driver);
+			const save = (id: string, state: StoredSnapshot["state"]): StoredSnapshot => ({
+				id,
+				accountId: "acc_a",
+				sandboxType: "microvm",
+				kind: "saved",
+				name: "one",
+				state,
+				memory: false,
+				createdAt: 100,
+			});
+			const retire = (saved: readonly StoredSnapshot[]) =>
+				saved.map((snapshot) => ({ ...snapshot, state: "deleting" as const }));
+			await store.snapshots.put(save("snap_a", "ready"));
+			await store.snapshots.put(save("snap_b", "creating"));
+			// Its size measured meanwhile.
+			meanwhile.push(() => other.snapshots.update("snap_a", (current) => ({ ...current, sizeBytes: 7 })));
+			await store.admitSavedSnapshot({ id: "snap_b", accountId: "acc_a" }, retire);
+			expect(await store.snapshots.get("snap_a")).toMatchObject({ state: "deleting", sizeBytes: 7 });
+			expect((await store.snapshots.get("snap_b"))?.state).toBe("ready");
+
+			await store.snapshots.put(save("snap_c", "creating"));
+			meanwhile.push(() => other.snapshots.delete("snap_b"));
+			await store.admitSavedSnapshot({ id: "snap_c", accountId: "acc_a" }, retire);
+			expect(await store.snapshots.get("snap_b")).toBeUndefined();
+			expect((await store.snapshots.get("snap_c"))?.state).toBe("ready");
+
+			// Taken back by the sweep: nothing written, and what it was to replace left as it is.
+			await store.snapshots.put(save("snap_d", "creating"));
+			meanwhile.push(() => other.snapshots.update("snap_d", (current) => ({ ...current, state: "deleting" })));
+			expect(await store.admitSavedSnapshot({ id: "snap_d", accountId: "acc_a" }, retire)).toBeUndefined();
+			expect((await store.snapshots.get("snap_c"))?.state).toBe("ready");
+		});
+
+		it("answers a save by what it wrote, though another has replaced it before the answer comes", async () => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			// What another gateway does once the save is written, before its answer is here.
+			const after: (() => Promise<unknown>)[] = [];
+			const store = createSqlComputeStore({
+				dialect: database.driver.dialect,
+				query: (sql, params) => database.driver.query(sql, params),
+				batch: (statements) => database.driver.batch(statements),
+				async batchQuery(statements) {
+					const answers = (await database.driver.batchQuery?.(statements)) ?? [];
+					await after.shift()?.();
+					return answers;
+				},
+			});
+			const other = createSqlComputeStore(database.driver);
+			const save = (id: string, state: StoredSnapshot["state"]): StoredSnapshot => ({
+				id,
+				accountId: "acc_a",
+				sandboxType: "microvm",
+				kind: "saved",
+				name: "one",
+				state,
+				memory: false,
+				createdAt: 100,
+			});
+			const retire = (saved: readonly StoredSnapshot[]) =>
+				saved.map((snapshot) => ({ ...snapshot, state: "deleting" as const }));
+			// Its record marked by the other, or gone altogether.
+			for (const gone of [false, true]) {
+				const [old, first, second] = [`snap_old_${gone}`, `snap_first_${gone}`, `snap_second_${gone}`];
+				await store.snapshots.put(save(old, "ready"));
+				await store.snapshots.put(save(first, "creating"));
+				await store.snapshots.put(save(second, "creating"));
+				let others: readonly StoredSnapshot[] | undefined;
+				after.push(async () => {
+					others = await other.admitSavedSnapshot({ id: second, accountId: "acc_a" }, retire);
+					if (gone) await other.snapshots.delete(first);
+				});
+				const replaced = await store.admitSavedSnapshot({ id: first, accountId: "acc_a" }, retire);
+				expect(ids(replaced ?? [])).toEqual([old]);
+				expect(ids(others ?? [])).toEqual([first]);
+				expect(ids(await store.snapshots.list({ state: "ready" }))).toEqual([second]);
+				await store.snapshots.delete(second);
+			}
+		});
+
+		it("leaves one saved snapshot ready where saves, and a change of the one replaced, meet as they write", async () => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			// Each held open a while on Postgres between making the save ready and ending what it replaces.
+			const store = createSqlComputeStore({
+				...database.driver,
+				query: (sql, params) => database.driver.query(sql, params),
+				batchQuery(statements) {
+					const first = statements.findIndex(({ sql }) => sql.startsWith("UPDATE"));
+					const slowly =
+						database.driver.dialect === "postgres"
+							? statements.toSpliced(first + 1, 0, { sql: "SELECT pg_sleep(0.3)" })
+							: statements;
+					if (database.driver.batchQuery === undefined) throw new Error("no batchQuery");
+					// Its answer is told by its place, so the sleep's is left out of them.
+					return database.driver
+						.batchQuery(slowly)
+						.then((answers) => (slowly === statements ? answers : answers.toSpliced(first + 1, 1)));
+				},
+			});
+			const save = (id: string, state: StoredSnapshot["state"]): StoredSnapshot => ({
+				id,
+				accountId: "acc_a",
+				sandboxType: "microvm",
+				kind: "saved",
+				name: "one",
+				state,
+				memory: false,
+				createdAt: 100,
+			});
+			const soon = (then: () => Promise<unknown>) => new Promise((resolve) => setTimeout(resolve, 100)).then(then);
+			const ready = async () => ids(await store.snapshots.list({ state: "ready" }));
+			// Two for a name nobody has: the second finds it taken.
+			await store.snapshots.put(save("snap_a", "creating"));
+			await store.snapshots.put(save("snap_b", "creating"));
+			const onlyOne = (saved: readonly StoredSnapshot[]) => {
+				if (saved.length > 0) throw new Error("taken");
+				return [];
+			};
+			const landed = await Promise.allSettled([
+				store.admitSavedSnapshot({ id: "snap_a", accountId: "acc_a" }, onlyOne),
+				soon(() => store.admitSavedSnapshot({ id: "snap_b", accountId: "acc_a" }, onlyOne)),
+			]);
+			expect(landed.map(({ status }) => status)).toEqual(["fulfilled", "rejected"]);
+			expect(await ready()).toEqual(["snap_a"]);
+
+			// One replaced as its size is measured.
+			await Promise.all([
+				store.admitSavedSnapshot({ id: "snap_b", accountId: "acc_a" }, (saved) =>
+					saved.map((snapshot) => ({ ...snapshot, state: "deleting" })),
+				),
+				soon(() => store.snapshots.update("snap_a", (current) => ({ ...current, sizeBytes: 7 }))),
+			]);
+			expect(await ready()).toEqual(["snap_b"]);
+			expect(await store.snapshots.get("snap_a")).toMatchObject({ state: "deleting", sizeBytes: 7 });
+		});
+
 		it("propagates database errors instead of silently falling back to a full-kind scan", async () => {
 			const database = await kind.open();
 			cleanups.push(() => database.close());
@@ -1419,6 +1631,10 @@ for (const kind of testDatabaseKinds()) {
 					throw Object.assign(new Error("query timeout"), { code: "57014" });
 				},
 				async batch() {
+					queries++;
+					throw Object.assign(new Error("connection dropped"), { code: "08006" });
+				},
+				async batchQuery() {
 					queries++;
 					throw Object.assign(new Error("connection dropped"), { code: "08006" });
 				},
@@ -1441,6 +1657,7 @@ for (const kind of testDatabaseKinds()) {
 				["listCommandsPage", () => store.listCommandsPage("sbx_1", { limit: 10, outputBytes: 10, maxBytes: 1e6 })],
 				["commandHead", () => store.commandHead("cmd_1")],
 				["pendingKills", () => store.pendingKills("sbx_1")],
+				["admitSavedSnapshot", () => store.admitSavedSnapshot({ id: "snap_1", accountId: "acc_a" }, () => [])],
 				[
 					"listSnapshotsPage",
 					() => store.listSnapshotsPage?.({ accountId: "acc_a" }, { limit: 10 }) ?? Promise.resolve(),

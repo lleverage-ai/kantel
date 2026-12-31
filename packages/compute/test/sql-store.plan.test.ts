@@ -2080,6 +2080,57 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		}
 	});
 
+	it("lets a save through by its account's saved snapshots alone, read and checked through their index", async () => {
+		for (const factory of [nodeSqliteDatabase, pgliteDatabase] as const) {
+			const database = await factory.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const snapshots = sqlCollection<Row & { readonly createdAt: number }>(database.driver, "snapshots");
+			for (const index of Array(600).keys()) {
+				await snapshots.put({
+					id: `snap_${index}`,
+					accountId: `acc_${index % 30}`,
+					kind: index % 5 === 0 ? "saved" : "automatic",
+					state: index === 0 ? "creating" : "ready",
+					createdAt: index,
+				});
+			}
+			const postgres = database.driver.dialect === "postgres";
+			if (postgres) await database.driver.query("ANALYZE compute_api_records");
+			const ran: { sql: string; params?: readonly SqlValue[] }[] = [];
+			const store = createSqlComputeStore({
+				dialect: database.driver.dialect,
+				query(sql, params) {
+					ran.push({ sql, params });
+					return database.driver.query(sql, params);
+				},
+				batch: (statements) => database.driver.batch(statements),
+				async batchQuery(statements) {
+					ran.push(...statements);
+					return (await database.driver.batchQuery?.(statements)) ?? [];
+				},
+			});
+			const replaced = await store.admitSavedSnapshot({ id: "snap_0", accountId: "acc_0" }, (saved) =>
+				saved.slice(0, 1),
+			);
+			expect(replaced).toHaveLength(1);
+			const byAccount = ran.filter(({ sql }) => sql.includes("'accountId'") || sql.includes("$.accountId"));
+			expect(byAccount).toHaveLength(2);
+			for (const { sql, params = [] } of ran) {
+				if (sql.includes("advisory")) continue;
+				const plan = postgres
+					? await pgExplain(database.driver, sql, params)
+					: (await database.driver.query<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, params))
+							.map((row) => row.detail)
+							.join("\n");
+				expect(plan).not.toMatch(/Seq Scan on compute_api_records|SCAN compute_api_records|compute_api_records_order/);
+				if (byAccount.some((read) => read.sql === sql)) {
+					expect(plan).toContain("compute_api_records_snapshots_by_account_");
+				}
+			}
+		}
+	});
+
 	it("builds Postgres indexes CONCURRENTLY outside a transaction and indexes NUL/lone-surrogate rows cleanly", async () => {
 		const database = await pgliteDatabase.open();
 		cleanups.push(() => database.close());

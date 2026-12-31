@@ -28,8 +28,10 @@ async function rowsOf<Row extends SqlRow>(
 	return result.rows as Row[];
 }
 
-async function runAll(client: PostgresQueryable, statements: readonly SqlStatement[]): Promise<void> {
-	for (const statement of statements) await rowsOf(client, statement.sql, statement.params);
+async function runAll(client: PostgresQueryable, statements: readonly SqlStatement[]): Promise<SqlRow[][]> {
+	const rows: SqlRow[][] = [];
+	for (const statement of statements) rows.push(await rowsOf(client, statement.sql, statement.params));
+	return rows;
 }
 
 /**
@@ -166,6 +168,34 @@ export function postgresPoolDriver(pool: PostgresPool, options: PostgresPoolDriv
 			throw new NotSent(error);
 		}
 	};
+	const batchQuery = async (statements: readonly SqlStatement[]): Promise<SqlRow[][]> => {
+		if (statements.length === 0) return [];
+		return unwrap(
+			withRetries(async () => {
+				const client = await connect();
+				let committing = false;
+				let failed = false;
+				try {
+					await client.query("BEGIN");
+					const rows = await runAll(client, statements);
+					committing = true;
+					await client.query("COMMIT");
+					return rows;
+				} catch (error) {
+					failed = true;
+					const failure = postgresFailure(error);
+					lost(error);
+					if (failure === "unavailable" && committing) throw new PostgresCommitUnknownError(error);
+					// On a connection that still answers, end the transaction; a broken one is closed, which ends it.
+					if (failure !== "unavailable") await client.query("ROLLBACK").catch(() => undefined);
+					// Before COMMIT, a broken connection or a read-only server leaves nothing applied.
+					throw failure === "other" ? error : new NotSent(error);
+				} finally {
+					client.release(failed);
+				}
+			}, retryable),
+		);
+	};
 	return {
 		dialect: "postgres",
 		query: <Row extends SqlRow>(text: string, params?: readonly SqlValue[]) =>
@@ -185,33 +215,8 @@ export function postgresPoolDriver(pool: PostgresPool, options: PostgresPoolDriv
 					}
 				}, retryable),
 			),
-		async batch(statements) {
-			if (statements.length === 0) return;
-			await unwrap(
-				withRetries(async () => {
-					const client = await connect();
-					let committing = false;
-					let failed = false;
-					try {
-						await client.query("BEGIN");
-						await runAll(client, statements);
-						committing = true;
-						await client.query("COMMIT");
-					} catch (error) {
-						failed = true;
-						const failure = postgresFailure(error);
-						lost(error);
-						if (failure === "unavailable" && committing) throw new PostgresCommitUnknownError(error);
-						// On a connection that still answers, end the transaction; a broken one is closed, which ends it.
-						if (failure !== "unavailable") await client.query("ROLLBACK").catch(() => undefined);
-						// Before COMMIT, a broken connection or a read-only server leaves nothing applied.
-						throw failure === "other" ? error : new NotSent(error);
-					} finally {
-						client.release(failed);
-					}
-				}, retryable),
-			);
-		},
+		batch: async (statements) => void (await batchQuery(statements)),
+		batchQuery,
 	};
 }
 
@@ -303,13 +308,13 @@ export function postgresRenewingPool(
 
 /** A driver over a database with `transaction(callback)`, such as PGlite. */
 export function postgresTransactionalDriver(database: PostgresTransactional): SqlDriver {
+	const batchQuery = async (statements: readonly SqlStatement[]) =>
+		statements.length === 0 ? [] : database.transaction((tx) => runAll(tx, statements));
 	return {
 		dialect: "postgres",
 		query: (text, params) => rowsOf(database, text, params),
-		async batch(statements) {
-			if (statements.length === 0) return;
-			await database.transaction((tx) => runAll(tx, statements));
-		},
+		batch: async (statements) => void (await batchQuery(statements)),
+		batchQuery,
 	};
 }
 
@@ -321,6 +326,7 @@ export function postgresClientDriver(client: PostgresQueryable): SqlDriver {
 	return {
 		dialect: "postgres",
 		query: (text, params) => rowsOf(client, text, params),
-		batch: (statements) => runAll(client, statements),
+		batch: async (statements) => void (await runAll(client, statements)),
+		batchQuery: (statements) => runAll(client, statements),
 	};
 }

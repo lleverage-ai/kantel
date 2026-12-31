@@ -55,10 +55,10 @@ for (const kind of testDatabaseKinds()) {
 			}
 		});
 
-		it("answers each statement's rows from a batch that reads, in order, and undoes all of one that fails", async (test) => {
+		it("answers each statement's rows from a batch that reads, in order, and undoes all of one that fails", async () => {
 			const { driver, close } = await kind.open();
 			try {
-				if (driver.batchQuery === undefined) return test.skip();
+				if (driver.batchQuery === undefined) throw new Error("every driver answers its batches' rows");
 				await driver.query("CREATE TABLE items (id TEXT PRIMARY KEY)");
 				const insert = "INSERT INTO items (id) VALUES (?) ON CONFLICT (id) DO NOTHING RETURNING id";
 				expect(
@@ -66,7 +66,7 @@ for (const kind of testDatabaseKinds()) {
 				).toEqual([[{ id: "a" }], [], [{ id: "b" }], [{ id: "a" }, { id: "b" }]]);
 				await expect(
 					driver.batchQuery([sql(insert, "c"), sql("INSERT INTO items (id) VALUES (?)", "a")]),
-				).rejects.toThrow(/UNIQUE constraint failed/);
+				).rejects.toThrow(/UNIQUE constraint failed|duplicate key value/);
 				expect(await driver.query("SELECT id FROM items ORDER BY id")).toEqual([{ id: "a" }, { id: "b" }]);
 			} finally {
 				await close();
