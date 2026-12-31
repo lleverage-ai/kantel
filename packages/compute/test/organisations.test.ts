@@ -251,7 +251,7 @@ describe("organisations", () => {
 		const routed = createRoutedBackend({
 			primary,
 			fallback,
-			holds: async () => false,
+			hostOf: async () => undefined,
 			fallbackHolds: async (id) => (await records.api?.store.sandboxes.get(id))?.hostId === STUB_HOST_ID,
 			holdsSnapshot: () => false,
 		});

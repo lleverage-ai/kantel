@@ -291,7 +291,7 @@ describe("a create made again over two backends", () => {
 		const backend = createRoutedBackend({
 			primary,
 			fallback,
-			holds: async (sandboxId) => (await service.sandboxes.placement(sandboxId)) !== undefined,
+			hostOf: async (sandboxId) => (await service.sandboxes.placement(sandboxId))?.hostId,
 			holdsSnapshot: (ref) => ref.startsWith(`${hostId}/`),
 		});
 		const spec = (sandboxId: string, eligibleHosts: readonly string[]) => ({
@@ -778,7 +778,7 @@ describe("a sandbox whose host deleted it and forgot its placement", () => {
 					tickets: createTunnelTickets(createMemoryRelayStore()),
 				}),
 				fallback,
-				holds: async (sandboxId) => (await service.sandboxes.placement(sandboxId)) !== undefined,
+				hostOf: async (sandboxId) => (await service.sandboxes.placement(sandboxId))?.hostId,
 				fallbackHolds: async (sandboxId) => (await records?.sandboxes.get(sandboxId))?.hostId === STUB_HOST_ID,
 				holdsSnapshot: (ref) => ref.startsWith("host_"),
 			}),

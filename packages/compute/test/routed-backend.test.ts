@@ -54,7 +54,7 @@ describe("createRoutedBackend", () => {
 		const routed = createRoutedBackend({
 			primary: primary.backend,
 			fallback: fallback.backend,
-			holds: async (id) => id.startsWith("sbx_p"),
+			hostOf: async (id) => (id.startsWith("sbx_p") ? "host_own" : undefined),
 			holdsSnapshot: (ref) => ref.startsWith("host_"),
 		});
 		return { routed, primary, fallback };
@@ -90,7 +90,7 @@ describe("createRoutedBackend", () => {
 		const both = createRoutedBackend({
 			primary: backends,
 			fallback: backends,
-			holds: async () => true,
+			hostOf: async () => "host_own",
 			holdsSnapshot: () => true,
 		});
 		const page = { limit: 2, after: btoa("b") };
@@ -108,9 +108,9 @@ describe("createRoutedBackend", () => {
 		const routed = createRoutedBackend({
 			primary: { ...createStubBackend(), create: primary.backend.create, capabilities: () => Promise.reject("read") },
 			fallback: createStubBackend(),
-			holds: async (id) => {
+			hostOf: async (id) => {
 				asked.push(id);
-				return id === "sbx_held";
+				return id === "sbx_held" ? "host_own" : undefined;
 			},
 			holdsSnapshot: (ref) => ref.startsWith("host_"),
 		});
@@ -187,7 +187,7 @@ describe("createRoutedBackend", () => {
 		const routed = createRoutedBackend({
 			primary: destroying("primary", primary.backend),
 			fallback: destroying("fallback", fallback.backend),
-			holds: async (id) => id.startsWith("sbx_p"),
+			hostOf: async (id) => (id.startsWith("sbx_p") ? "host_own" : undefined),
 			fallbackHolds: async (id) => id.startsWith("sbx_f"),
 			holdsSnapshot: (ref) => ref.startsWith("host_"),
 		});
@@ -226,7 +226,7 @@ describe("createRoutedBackend", () => {
 		const routed = createRoutedBackend({
 			primary: fake([host("host_own", "acc_a")]).backend,
 			fallback: stub,
-			holds: async () => false,
+			hostOf: async () => undefined,
 			holdsSnapshot: () => false,
 		});
 		await routed.create(spec("sbx_f1", [STUB_HOST_ID]));
@@ -248,7 +248,7 @@ describe("createRoutedBackend", () => {
 		const routed = createRoutedBackend({
 			primary: { ...createStubBackend(), settleCreate: async () => ({ state: "pending" }) },
 			fallback: createStubBackend(),
-			holds: async (id) => id === "sbx_p1",
+			hostOf: async (id) => (id === "sbx_p1" ? "host_own" : undefined),
 			holdsSnapshot: () => false,
 		});
 		expect(await routed.settleCreate?.("sbx_p1", 0, { lastAt: 0, gone: true })).toEqual({ state: "pending" });
@@ -306,7 +306,7 @@ describe("createRoutedBackend's templates", () => {
 		createRoutedBackend({
 			primary,
 			fallback,
-			holds: async () => false,
+			hostOf: async () => undefined,
 			holdsSnapshot: (ref) => ref.startsWith("host_"),
 		});
 
@@ -355,7 +355,7 @@ describe("createRoutedBackend's keepSnapshot", () => {
 		createRoutedBackend({
 			primary,
 			fallback,
-			holds: async () => false,
+			hostOf: async () => undefined,
 			holdsSnapshot: (ref) => ref.startsWith("host_"),
 		});
 
@@ -392,7 +392,7 @@ describe("createRoutedBackend's snapshotSizes", () => {
 			: own;
 	};
 	const route = (primary: SandboxBackend, fallback: SandboxBackend) =>
-		createRoutedBackend({ primary, fallback, holds: async () => false, holdsSnapshot: () => false });
+		createRoutedBackend({ primary, fallback, hostOf: async () => undefined, holdsSnapshot: () => false });
 
 	it("asks the backend whose host it is, and answers none where that backend can't say", async () => {
 		const primary: string[] = [];
@@ -443,7 +443,7 @@ describe("createRoutedBackend's optional file and mount methods", () => {
 		const routed = createRoutedBackend({
 			primary,
 			fallback: stub,
-			holds: async (id) => id.startsWith("sbx_p"),
+			hostOf: async (id) => (id.startsWith("sbx_p") ? "host_own" : undefined),
 			holdsSnapshot: () => false,
 		});
 
@@ -481,7 +481,7 @@ describe("createRoutedBackend's optional file and mount methods", () => {
 		const bare = createRoutedBackend({
 			primary: stub,
 			fallback: stub,
-			holds: async () => false,
+			hostOf: async () => undefined,
 			holdsSnapshot: () => false,
 		});
 		expect(bare.readFileStream).toBeUndefined();

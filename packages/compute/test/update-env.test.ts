@@ -51,7 +51,7 @@ describe("the routed backend's updateEnv", () => {
 		const routed = createRoutedBackend({
 			primary: recording(primary, true),
 			fallback: recording(fallback, true),
-			holds: async (id) => id.startsWith("sbx_p"),
+			hostOf: async (id) => (id.startsWith("sbx_p") ? "host_own" : undefined),
 			holdsSnapshot: () => false,
 		});
 		await routed.updateEnv?.("sbx_p1", { A: "1" });
@@ -62,7 +62,7 @@ describe("the routed backend's updateEnv", () => {
 		const half = createRoutedBackend({
 			primary: recording([], false),
 			fallback: recording(fallback, true),
-			holds: async (id) => id.startsWith("sbx_p"),
+			hostOf: async (id) => (id.startsWith("sbx_p") ? "host_own" : undefined),
 			holdsSnapshot: () => false,
 		});
 		// The primary's sandbox gets it at its next boot: nothing is sent, not to the fallback either.
@@ -73,7 +73,7 @@ describe("the routed backend's updateEnv", () => {
 		const neither = createRoutedBackend({
 			primary: recording([], false),
 			fallback: recording([], false),
-			holds: async () => true,
+			hostOf: async () => "host_own",
 			holdsSnapshot: () => false,
 		});
 		expect(neither.updateEnv).toBeUndefined();

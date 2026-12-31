@@ -220,7 +220,7 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 				: createRoutedBackend({
 						primary: own.backend,
 						fallback: stub,
-						holds: async (sandboxId) => (await own.service.sandboxes.placement(sandboxId)) !== undefined,
+						hostOf: async (sandboxId) => (await own.service.sandboxes.placement(sandboxId))?.hostId,
 						// The stub's are those it placed. One no host holds and the stub never placed (its create on an account's
 						// host failed) isn't revived on the stub: it is made again where its create would put it, and its delete
 						// goes to the account's hosts, which settle it by the host its record names.
