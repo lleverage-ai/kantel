@@ -922,6 +922,94 @@ describe("the backend's file streams", () => {
 		});
 	});
 
+	it("pipelines file part calls at bounded concurrency and looks up placement once per part", async () => {
+		const { host, hostId, service, backend, connect } = await setup([HOST_FEATURES.fileParts]);
+		await connect();
+		await backend.create(spec("sbx_one", hostId));
+		// Spy on placement lookups and wrap `sandboxes.call` to observe concurrency and `hostId`.
+		let placementLookups = 0;
+		const origPlacement = service.sandboxes.placement.bind(service.sandboxes);
+		const origCall = service.sandboxes.call.bind(service.sandboxes);
+		let inFlight = 0;
+		let maxInFlight = 0;
+		let missingHostId = 0;
+		let pulled = 0;
+		const chunk = new Uint8Array(FILE_PART_CALL_MAX_BYTES);
+		for (let i = 0; i < 64; i++) chunk[i] = i;
+		const totalChunks = 6;
+		const body = new ReadableStream<Uint8Array>(
+			{
+				pull(controller) {
+					if (pulled >= totalChunks) {
+						controller.close();
+						return;
+					}
+					pulled += 1;
+					controller.enqueue(chunk);
+				},
+			},
+			{ highWaterMark: 0 },
+		);
+		const instrumented = createHostBackend({
+			hosts: {
+				...service,
+				sandboxes: {
+					...service.sandboxes,
+					placement(id) {
+						placementLookups += 1;
+						return origPlacement(id);
+					},
+					async call(id, method, params, options) {
+						if (method === "sandbox.files.part") {
+							if (options?.hostId === undefined) missingHostId += 1;
+							inFlight += 1;
+							maxInFlight = Math.max(maxInFlight, inFlight);
+							try {
+								await pause(20);
+								return await origCall(id, method, params, options);
+							} finally {
+								inFlight -= 1;
+							}
+						}
+						return origCall(id, method, params, options);
+					},
+				},
+			},
+			publicUrl: "https://kantel.test",
+			tickets: createTunnelTickets(createMemoryRelayStore()),
+		});
+		const written = await instrumented.writeFilePart?.("sbx_one", "/home/user/big", "upload-pipe", 0, body);
+		expect(written).toEqual({ size: totalChunks * FILE_PART_CALL_MAX_BYTES });
+		expect(placementLookups).toBe(1);
+		expect(missingHostId).toBe(0);
+		expect(maxInFlight).toBe(2);
+		expect(host.parts.filter((part) => part.upload === "upload-pipe")).toHaveLength(totalChunks);
+
+		// A host failure cancels a stalled body read immediately rather than waiting for further client input.
+		host.failPartAt = 0;
+		let cancelled = false;
+		let sentFirst = false;
+		const stalled = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				if (!sentFirst) {
+					sentFirst = true;
+					controller.enqueue(chunk);
+					return;
+				}
+				// Stall indefinitely until cancelled.
+				return new Promise<void>(() => undefined);
+			},
+			cancel() {
+				cancelled = true;
+			},
+		});
+		const err = await failure(
+			backend.writeFilePart?.("sbx_one", "/home/user/stalled", "upload-fail", 0, stalled) ?? Promise.resolve(),
+		);
+		expect(err.code).toBe("exhausted");
+		expect(cancelled).toBe(true);
+	});
+
 	it("write a body through, and answer the size the host says it wrote", async () => {
 		const { host, hostId, backend, connect } = await setup([HOST_FEATURES.fileStreams]);
 		await connect();

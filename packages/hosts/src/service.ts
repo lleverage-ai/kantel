@@ -150,7 +150,12 @@ export interface HostsService
 		Pick<Moves, "move" | "planMove" | "settleMove"> &
 		Pick<LeftCopies, "fence" | "placedOnHost"> & {
 			/** Any other method of a sandbox, on its host: stop, resume, exec, files, snapshots. */
-			call<T = unknown>(sandboxId: string, method: string, params?: object, options?: CallOptions): Promise<T>;
+			call<T = unknown>(
+				sandboxId: string,
+				method: string,
+				params?: object,
+				options?: CallOptions & { readonly hostId?: string },
+			): Promise<T>;
 			/**
 			 * Deletes it where it is placed. With no placement, `not_found`, unless `options.hostId` names the host the compute
 			 * plane's record says it is on: then it is settled by that host. Written off when the host is revoked or gone; deleted
@@ -741,7 +746,12 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			move: moves.move,
 			planMove: moves.planMove,
 			settleMove: moves.settleMove,
-			async call<T>(sandboxId: string, method: string, params: object = {}, callOptions?: CallOptions) {
+			async call<T>(
+				sandboxId: string,
+				method: string,
+				params: object = {},
+				callOptions?: CallOptions & { readonly hostId?: string },
+			) {
 				if (
 					method === HostMethods.create ||
 					method === HostMethods.fork ||
@@ -751,17 +761,20 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 					throw new KantelError("invalid", `${method} has its own entry point`);
 				}
 				if (method.startsWith("host.")) throw new KantelError("forbidden", "Host methods aren't a sandbox's");
-				const placement = await placementOf(sandboxId);
+				const { hostId: knownHostId, ...hubOptions } = callOptions ?? {};
+				const placement = knownHostId === undefined ? await placementOf(sandboxId) : undefined;
+				const hostId = knownHostId ?? placement!.hostId;
 				const extra = method === HostMethods.stop && !("snapshotId" in params) ? { snapshotId: shortId("snap") } : {};
-				const result = await onHost<T>(placement.hostId, method, { ...params, ...extra, sandboxId }, callOptions);
+				const result = await onHost<T>(hostId, method, { ...params, ...extra, sandboxId }, hubOptions);
 				const state = method === HostMethods.stop ? "stopped" : (result as { state?: unknown } | undefined)?.state;
 				if (
 					typeof state === "string" &&
 					(method === HostMethods.stop || (result as { id?: unknown }).id === sandboxId)
 				) {
+					const placed = placement ?? (await placementOf(sandboxId));
 					const size = (result as { size?: unknown } | undefined)?.size;
-					const tier = (result as { tier?: unknown } | undefined)?.tier ?? placement.tier;
-					await applyReport(placement, tier, { state, size }, await store.getHost(placement.hostId));
+					const tier = (result as { tier?: unknown } | undefined)?.tier ?? placed.tier;
+					await applyReport(placed, tier, { state, size }, await store.getHost(placed.hostId));
 				}
 				return result;
 			},
