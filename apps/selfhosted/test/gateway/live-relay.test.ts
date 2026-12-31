@@ -58,9 +58,17 @@ describe("a notice that never came", () => {
 		vi.useRealTimers();
 	});
 
-	const beats = (count: number) => vi.advanceTimersByTimeAsync(BEAT_MS * count);
+	/** Moves the clock on by `ms`, a step at a time, what is waiting on promises going on after each. Bun has only this. */
+	const pass = async (ms: number) => {
+		const step = Math.min(ms, 500);
+		for (let gone = 0; gone < ms; gone += step) {
+			vi.advanceTimersByTime(step);
+			for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+		}
+	};
+	const beats = (count: number) => pass(BEAT_MS * count);
 	/** What was sent arrives, with no beat. */
-	const arrives = () => vi.advanceTimersByTimeAsync(10);
+	const arrives = () => pass(10);
 
 	/** Postgres's channel, as far as a relay sees it: each notice goes to every connection that listens and isn't cut. */
 	class Bus {

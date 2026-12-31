@@ -130,9 +130,21 @@ jobs:
 
       # A GitHub-hosted runner's size.
       - name: Test what changed
+        id: affected
         env:
           VITEST_MAX_WORKERS: "4"
         run: node tools/ci/test-affected.ts
+
+      # The gateway's tests on Bun, the runtime its image runs it on, as selfhosted-spike.yml runs them on main: Bun has
+      # less of Vitest than Node does, so a test can pass above and fail there. Report-only for now: it warns, and
+      # fails nothing.
+      - name: Gateway tests on Bun (report only)
+        if: ${{ !cancelled() && steps.affected.outputs.selfhosted == 'true' }}
+        working-directory: apps/selfhosted
+        run: |
+          npm install --global bun@1.4.5
+          bun test --timeout 60000 ./test/gateway/ ||
+            echo "::warning title=Gateway tests on Bun::The self-hosted gateway's tests fail on Bun, as they will on main. See the Tests job's log."
 
   host-go:
     # The host agent and the guest agent (apps/host) are Go, outside the pnpm workspace, so the check above never
