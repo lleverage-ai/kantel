@@ -19,7 +19,7 @@ var ErrNotAnswering = conflict("the sandbox's guest agent doesn't answer")
 
 // Resume restores a stopped sandbox from its memory snapshot, or boots it from its disk when it has none.
 //
-// A start that fails after it let go of the memory the sandbox was stopped with (a rebase clears it) says so, as a
+// A start that fails after it let go of the sandbox's memory (a rebase clears it, a reset ends it) says so, as a
 // proto.MemoryDroppedError (FeatureStartMemoryDropped).
 func (m *Manager) Resume(ctx context.Context, p proto.ResumeParams, coldBoot bool) (_ proto.SandboxInfo, err error) {
 	s, err := m.get(p.SandboxID)
@@ -28,8 +28,17 @@ func (m *Manager) Resume(ctx context.Context, p proto.ResumeParams, coldBoot boo
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// The memory it was stopped with, or runs in: one this start lets go of, and then fails, is said gone, so Kantel ends
+	// the commands that ran in it rather than wait for them to come back.
+	hadMemory := s.meta.Memory
+	defer func() {
+		if err != nil && hadMemory && !s.meta.Memory {
+			err = &proto.MemoryDroppedError{Err: err}
+		}
+	}()
 	if s.meta.State == proto.StateRunning && s.machine != nil {
 		if p.Reset {
+			hadMemory = true
 			// Its disk kept and its memory lost, and booted cold from that disk below, with the egress and signing p gives it.
 			m.reset(s, "asked to")
 			coldBoot = true
@@ -64,14 +73,6 @@ func (m *Manager) Resume(ctx context.Context, p proto.ResumeParams, coldBoot boo
 	}
 	defer release()
 	s.takeBootParams(p)
-	// Its memory as it was stopped: one this start lets go of, and then fails, is said gone, so Kantel ends the commands
-	// that ran in it rather than wait for them to come back.
-	hadMemory := s.meta.Memory
-	defer func() {
-		if err != nil && hadMemory && !s.meta.Memory {
-			err = &proto.MemoryDroppedError{Err: err}
-		}
-	}()
 	if coldBoot && p.Rebase {
 		if err := m.rebase(s, p.RebaseTo); err != nil {
 			return proto.SandboxInfo{}, err
@@ -135,7 +136,18 @@ func (m *Manager) startMachineOf(ctx context.Context, s *sandbox, size proto.Siz
 	}
 	t.step("identity", since)
 	pending := m.mountAgain(ctx, s, t, since)
-	return source, m.nowRunning(s, size, pending)
+	bootedAt := s.meta.BootedAt
+	if source == "boot" {
+		// Before its first health stamp (watch), so what Kantel records of this run is never earlier.
+		s.setUnresponsive("")
+		s.meta.BootedAt = s.healthAt
+	}
+	if err := m.nowRunning(s, size, pending); err != nil {
+		// It never ran: the memory it was stopped with may be there still.
+		s.meta.BootedAt = bootedAt
+		return "", err
+	}
+	return source, nil
 }
 
 // runningAlready answers a start or resume of a sandbox that runs (a retry, say). A rebase is a cold boot on the target

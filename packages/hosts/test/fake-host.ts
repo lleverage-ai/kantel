@@ -161,6 +161,11 @@ export class FakeHost {
 	 */
 	stopsCold = false;
 	/**
+	 * Its machines are stamped as kantel-host's are (`HOST_FEATURES.exitStamps`): `healthAt` as each starts, and
+	 * `bootedAt` where it booted from its disk in place of what the sandbox ran before.
+	 */
+	stampsMachines = false;
+	/**
 	 * The commands each sandbox's guest keeps by ID (`<sandboxId>/<commandId>`), in its memory: every host's, as a
 	 * sandbox moved with its memory has the same guest. A test ends one by setting its result.
 	 */
@@ -413,6 +418,7 @@ export class FakeHost {
 					state: "running",
 					createdAt: 1,
 					source: this.createSource,
+					...(this.stampsMachines ? { healthAt: Date.now() } : {}),
 				};
 				this.sandboxes.set(id, sandbox);
 				return answer(withMounts(sandbox));
@@ -455,9 +461,21 @@ export class FakeHost {
 				if (sandbox === undefined) return fail("not_found", "no such sandbox");
 				// How its machine came back, as kantel-host says: from its memory, or booted. One that runs already says neither.
 				let source: string | undefined;
-				if (sandbox.state !== "running") {
+				let stamps: Pick<HostSandbox, "healthAt" | "bootedAt"> = {};
+				const reset =
+					(message.params as { reset?: boolean }).reset === true &&
+					this.features?.includes(HOST_FEATURES.guestHealth) === true;
+				if (sandbox.state !== "running" || reset) {
+					// A machine reset breaks its commands' calls.
+					for (const [key, end] of this.foreground) {
+						if (key.startsWith(`${sandbox.id}/`)) end({ error: { code: "internal", message: "guest: EOF" } });
+					}
 					const kept = message.method === "sandbox.resume" ? this.memories.get(sandbox.id) : undefined;
 					source = kept === undefined ? "boot" : "snapshot";
+					if (this.stampsMachines) {
+						const healthAt = Math.max(Date.now(), (sandbox.healthAt ?? 0) + 1);
+						stamps = { healthAt, ...(kept === undefined ? { bootedAt: healthAt } : {}) };
+					}
 					this.processes.set(sandbox.id, kept ?? "booted");
 					this.memories.delete(sandbox.id);
 					// Booted afresh, its guest knows none of the commands its memory ran.
@@ -467,7 +485,7 @@ export class FakeHost {
 						}
 					}
 				}
-				const running = { ...sandbox, state: "running" as const };
+				const running = { ...sandbox, ...stamps, state: "running" as const };
 				this.sandboxes.set(sandbox.id, running);
 				return answer({ ...withMounts(running), ...(source === undefined ? {} : { source }) });
 			}

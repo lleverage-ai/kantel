@@ -208,6 +208,45 @@ func TestOnlyAResetBootsARunningMachineAgain(t *testing.T) {
 	}
 }
 
+// A sandbox says when it was last booted from its disk, by the clock of its machines' health: after every machine before
+// that boot, and no later than its own. One restored from its memory says what it did, as does the host after a restart.
+func TestABootFromItsDiskIsSaidWithTheSandbox(t *testing.T) {
+	m, _ := standInHost(t, "", "[ ! -e ../fails ] || { "+unwritable+"; }")
+	s := pausedSandbox(t, m)
+	start := func(p proto.ResumeParams) proto.SandboxInfo {
+		t.Helper()
+		p.SandboxID = "sbx_1"
+		info, err := m.Resume(context.Background(), p, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	restored := start(proto.ResumeParams{})
+	if restored.Source != "snapshot" || restored.BootedAt != 0 {
+		t.Fatalf("restored: %+v", restored)
+	}
+	booted := start(proto.ResumeParams{Reset: true})
+	if booted.Source != "boot" || booted.BootedAt <= restored.HealthAt || booted.BootedAt > booted.HealthAt {
+		t.Fatalf("reset: %+v, after %+v", booted, restored)
+	}
+	if rec := recordIn(t, filepath.Join(s.dir, "meta.json")); rec.BootedAt != booted.BootedAt {
+		t.Errorf("recorded %d, not %d", rec.BootedAt, booted.BootedAt)
+	}
+	if info, err := m.Get("sbx_1"); err != nil || info.BootedAt != booted.BootedAt {
+		t.Errorf("asked: %+v %v", info, err)
+	}
+	// Reset by a boot that then fails: its memory is said gone, and that boot isn't one it had.
+	writeFiles(t, s.dir, map[string]string{"fails": ""})
+	var dropped *proto.MemoryDroppedError
+	if _, err := m.Resume(context.Background(), proto.ResumeParams{SandboxID: "sbx_1", Reset: true}, false); !errors.As(err, &dropped) {
+		t.Fatalf("answered %v", err)
+	}
+	if info, err := m.Get("sbx_1"); err != nil || info.State != proto.StateStopped || info.BootedAt != booted.BootedAt {
+		t.Errorf("after a failed boot: %+v %v", info, err)
+	}
+}
+
 // What runs is watched: a machine that exits right after its start has its sandbox stopped.
 func TestAStartedMachineIsWatched(t *testing.T) {
 	m, _ := standInHost(t, "", "")

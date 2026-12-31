@@ -150,13 +150,13 @@ export const sizingOf = (sandbox: StoredSandbox): Pick<BootOptions, "size" | "sh
 	...(sandbox.shape === undefined ? {} : { shape: sandbox.shape }),
 });
 
-/** What the commands a paused sandbox's memory kept running say once a boot of it failed and lost that memory. */
-const FAILED_BOOT_LOST_MEMORY =
-	"kantel: killed: the sandbox failed to start, and its host let go of the memory it was paused with, and its processes with it\n";
-
-/** What they say once a start of it, never seen through, lost that memory. */
-const START_LOST_MEMORY =
-	"kantel: killed: the sandbox's start was never seen through, and its host let go of the memory it was paused with, and its processes with it\n";
+/** What the commands that ran in a sandbox's memory say once a boot that didn't run, for `why`, lost that memory. */
+const lostMemorySaying = (why: string, { booting, pausedSnapshotId }: StoredSandbox): string =>
+	`kantel: killed: ${why}, and its host let go of ${
+		booting?.paused !== undefined || pausedSnapshotId !== undefined ? "the memory it was paused with" : "its memory"
+	}, and its processes with it\n`;
+const FAILED_BOOT = "the sandbox failed to start";
+const UNSEEN_START = "the sandbox's start was never seen through";
 
 /**
  * How long a create with no lease (one a gateway from before creates kept them may be at) is left before it counts as
@@ -408,8 +408,8 @@ export function createBoots(options: BootsOptions): Boots {
 	}
 
 	/**
-	 * An ordinary boot's lease (`StoredSandbox.booting`), written with its move to `starting` from `latest`: said now, and,
-	 * from paused, what it was paused as, for its settling to put back. Kept from that move on (`claims.keep`), through the
+	 * An ordinary boot's lease (`StoredSandbox.booting`), written with its move to `starting` from `latest`: said now, with
+	 * the state it is booted from, and, from paused, what it was paused as, for its settling to put back. Kept from that move on (`claims.keep`), through the
 	 * boot's preparation, queueing and publishing, so the sweep, on any gateway, never settles a boot this gateway is still
 	 * at. Once it ends with the sandbox still `starting` (its preparation or publish failed, its host's answer was lost),
 	 * the lease goes quiet, and the sweep settles it from what its host has (`settleStuckStart`).
@@ -417,6 +417,7 @@ export function createBoots(options: BootsOptions): Boots {
 	const bootLease = (latest: StoredSandbox): Pick<StoredSandbox, "booting"> => ({
 		booting: {
 			heartbeatAt: now(),
+			from: latest.state,
 			...(latest.state === "paused"
 				? {
 						paused: {
@@ -520,7 +521,7 @@ export function createBoots(options: BootsOptions): Boots {
 			// `error` of a start that failed before the drop: the backend's word is that the memory went.
 			(current) =>
 				failedBootOutcome(error, current) === "memory lost"
-					? droppedMemory(current, current.memoryDropping ?? FAILED_BOOT_LOST_MEMORY)
+					? droppedMemory(current, current.memoryDropping ?? lostMemorySaying(FAILED_BOOT, current))
 					: {},
 		);
 		if (failed !== undefined && failedBootOutcome(error, failed) === "memory lost") {
@@ -758,7 +759,9 @@ export function createBoots(options: BootsOptions): Boots {
 					outcome.memory === "gone" &&
 					(wasPaused || current.memoryDropping !== undefined || current.booting?.paused !== undefined);
 				const failed = await fail(sandbox.id, new KantelError("unavailable", reason), "starting", held, (current) =>
-					lostMemory(current) ? droppedMemory(current, current.memoryDropping ?? START_LOST_MEMORY) : {},
+					lostMemory(current)
+						? droppedMemory(current, current.memoryDropping ?? lostMemorySaying(UNSEEN_START, current))
+						: {},
 				);
 				if (
 					failed?.memoryDropped !== undefined &&

@@ -39,17 +39,35 @@ describe("the memory a booted sandbox's commands ran in", () => {
 	const moving = (keepMemory: boolean) => ({ keepMemory }) as StoredSandbox["moving"];
 	const gone = expect.stringContaining("the memory it was paused with was gone");
 
+	const from = (state: StoredSandbox["state"]) => ({ booting: { heartbeatAt: 1, from: state } });
+	const afresh = expect.stringContaining("the sandbox was started afresh from its disk");
+
 	it.each([
 		["paused, and resumed", { booting: paused }, undefined, gone],
 		["in error after a failed resume, and resumed", { pausedSnapshotId: "snap_1" }, undefined, gone],
 		["stopped with it for a move, and resumed where it was", { moving: moving(true) }, undefined, gone],
 		["stopped for a move without it", { moving: moving(false) }, undefined, undefined],
-		["stopped, and resumed", { booting: { heartbeatAt: 1 } }, undefined, undefined],
+		["running, and recovered", from("running"), undefined, afresh],
+		["in error, and started", from("error"), undefined, afresh],
+		["stopped, and resumed", from("stopped"), undefined, undefined],
+		["booted by an older gateway", { booting: { heartbeatAt: 1 } }, undefined, undefined],
 		["paused, and started from its disk", { booting: paused, memoryDropping: "why" }, "why", "why"],
-	] as const)("(%s) goes, or not, by how its machine came back", (_name, sandbox, restored, cold) => {
-		const record = { memoryDropping: undefined, booting: undefined, pausedSnapshotId: undefined, moving: undefined };
-		expect(memoryLetGo({ ...record, ...sandbox }, {})).toBe(restored);
-		expect(memoryLetGo({ ...record, ...sandbox }, { resumedCold: true })).toEqual(cold);
+	] as const)("(%s) goes, or not, by how its machine came back", (_name, sandbox, kept, cold) => {
+		const record = {
+			memoryDropping: undefined,
+			booting: undefined,
+			pausedSnapshotId: undefined,
+			moving: undefined,
+			machineAt: 5,
+			...sandbox,
+		};
+		expect(memoryLetGo(record, {})).toBe(kept);
+		// Booted from its disk before the run its record has, as its host says of a machine whose memory came back.
+		expect(memoryLetGo(record, { bootedAt: 5 })).toBe(kept);
+		expect(memoryLetGo(record, { bootedAt: 6 })).toEqual(cold);
+		expect(memoryLetGo(record, { bootedCold: true })).toEqual(cold);
+		// A record that names no machine has nothing to compare.
+		expect(memoryLetGo({ ...record, machineAt: undefined }, { bootedAt: 6 })).toBe(kept);
 	});
 });
 

@@ -57,7 +57,7 @@ const failingPublish =
 	});
 
 /** The compute API over one host, on a clock the test moves on, with a running microVM on it. */
-async function setup(features?: readonly string[]) {
+async function setup(features?: readonly string[], stampsMachines = false) {
 	let skew = 0;
 	const service = createHostsService({
 		// The hosts here stay away: calls wait for none (host-calls.test.ts has those that come back).
@@ -99,6 +99,7 @@ async function setup(features?: readonly string[]) {
 	service.useCompute({ secrets: async () => undefined, recordEgress: async () => undefined });
 	const { hostId } = await service.register({ token: (await root.createHostJoinToken({ name: "box" })).token });
 	const host = new FakeHost(service, hostId, features);
+	host.stampsMachines = stampsMachines;
 	host.connect();
 	await vi.waitFor(() => expect(host.welcomed()).toBe(true));
 	const { id } = await root.createSandbox({ type: "microvm", wait: true });
@@ -561,6 +562,147 @@ describe("a resume whose host booted it from its disk", () => {
 		await root.resumeSandbox(id, { wait: true });
 		expect(await stored()).toMatchObject({ state: "running" });
 		expect((await stored()).memoryDropped).toBeUndefined();
+	});
+});
+
+describe("a boot whose answer was lost, on a host that says when it booted a machine", () => {
+	const FEATURES = [HOST_FEATURES.exitStamps, HOST_FEATURES.guestHealth, HOST_FEATURES.startMemoryDropped];
+
+	/** A microVM whose memory runs a command. `lose`: its host's next boot, carried out or not, is never answered. */
+	async function ran() {
+		const set = await setup(FEATURES, true);
+		const { api, host, id } = set;
+		await set.keptCommand("cmd_kept");
+		const command = () => api.store.commands.get("cmd_kept");
+		const lose = (carriedOut = true) => {
+			const boots = ["sandbox.start", "sandbox.resume"];
+			host.cut = ({ method = "" }) => (boots.includes(method) ? (carriedOut ? "done" : "unsent") : undefined);
+			vi.spyOn(host, "drop").mockImplementation(() => host.connection.closed(1006, "gone"));
+		};
+		/** Its host back, saying of the machine what it wrote down, and the sweep past the boot's lease. */
+		const settled = async () => {
+			await api.service.idle();
+			expect((await set.stored()).state).toBe("starting");
+			await set.reconnect([host.sandboxes.get(id) as HostSandbox]);
+			await set.sweepPastLeases();
+			return set.stored();
+		};
+		return { ...set, command, lose, settled };
+	}
+
+	it("ends what a paused sandbox ran where its resume found its memory gone", async () => {
+		const { root, host, id, command, lose, settled } = await ran();
+		await root.stopSandbox(id, { keepMemory: true, wait: true });
+		host.memories.delete(id);
+		lose();
+		await root.resumeSandbox(id);
+		expect(await settled()).toMatchObject({ state: "running", memoryDropped: { generation: 1 } });
+		expect(await command()).toMatchObject({
+			state: "killed",
+			stderr: expect.stringContaining("the memory it was paused with was gone"),
+		});
+	});
+
+	it("ends nothing where the resume brought its memory back, whenever that was booted", async () => {
+		const { api, root, id, command, lose, settled } = await ran();
+		await root.recoverSandbox(id, { wait: true });
+		await api.store.commands.update("cmd_kept", (kept) => ({ ...kept, state: "running", memoryGeneration: 1 }));
+		await root.stopSandbox(id, { keepMemory: true, wait: true });
+		lose();
+		await root.resumeSandbox(id);
+		expect(await settled()).toMatchObject({ state: "running", memoryDropped: { generation: 1 } });
+		expect((await command())?.state).toBe("running");
+	});
+
+	it("ends what a running sandbox ran where its recovery reset it", async () => {
+		const { root, id, command, lose, settled } = await ran();
+		lose();
+		await root.recoverSandbox(id);
+		expect(await settled()).toMatchObject({ state: "running", memoryDropped: { generation: 1 } });
+		expect(await command()).toMatchObject({
+			state: "killed",
+			stderr: expect.stringContaining("started afresh from its disk"),
+		});
+	});
+
+	it("ends nothing where the recovery never reached its host", async () => {
+		const { root, id, command, lose, settled } = await ran();
+		lose(false);
+		await root.recoverSandbox(id);
+		const sandbox = await settled();
+		expect(sandbox.state).toBe("running");
+		expect(sandbox.memoryDropped).toBeUndefined();
+		expect((await command())?.state).toBe("running");
+	});
+
+	it("records no memory lost by a stopped sandbox's start, which had none", async () => {
+		const { root, id, lose, settled } = await ran();
+		await root.stopSandbox(id, { wait: true });
+		lose();
+		await root.startSandbox(id);
+		const sandbox = await settled();
+		expect(sandbox.state).toBe("running");
+		expect(sandbox.memoryDropped).toBeUndefined();
+	});
+});
+
+describe("a recovery its host answered", () => {
+	it.each([true, false])("ends what the machine it reset ran (its boots stamped: %s)", async (stamps) => {
+		const { api, root, id, stored, keptCommand } = await setup(
+			[HOST_FEATURES.guestHealth, HOST_FEATURES.exitStamps],
+			stamps,
+		);
+		await keptCommand("cmd_kept");
+		await root.recoverSandbox(id, { wait: true });
+		expect(await stored()).toMatchObject({ state: "running", memoryDropped: { generation: 1 } });
+		expect(await api.store.commands.get("cmd_kept")).toMatchObject({
+			state: "killed",
+			stderr: expect.stringContaining("started afresh from its disk"),
+		});
+	});
+
+	it("ends a command whose call the reset broke as its memory's, not as one that failed", async () => {
+		const { api, root, host, id } = await setup([
+			HOST_FEATURES.guestHealth,
+			HOST_FEATURES.exitStamps,
+			HOST_FEATURES.execControl,
+		]);
+		host.keepsCommands = true;
+		const run = root.runCommand(id, { command: "make" });
+		await vi.waitFor(() => expect(host.calls.some((call) => call.method === "sandbox.exec")).toBe(true));
+		// Its host resets the machine at once, and answers for its boot a moment later.
+		const send = host.send.bind(host);
+		vi.spyOn(host, "send").mockImplementation((message) => {
+			const boot = (message as { result?: { source?: string } }).result?.source === "boot";
+			if (boot) setTimeout(() => send(message), 100);
+			else send(message);
+		});
+		await root.recoverSandbox(id, { wait: true });
+		expect(await run).toMatchObject({
+			state: "killed",
+			stderr: expect.stringContaining("started afresh from its disk"),
+		});
+		await api.service.idle();
+	});
+
+	it("ends nothing on a host that resets none", async () => {
+		const { api, root, id, stored, keptCommand } = await setup();
+		await keptCommand("cmd_kept");
+		await root.recoverSandbox(id, { wait: true });
+		expect((await stored()).memoryDropped).toBeUndefined();
+		expect((await api.store.commands.get("cmd_kept"))?.state).toBe("running");
+	});
+
+	it("ends it too where the recovery failed after the reset", async () => {
+		const { api, root, host, id, stored, keptCommand } = await setup([HOST_FEATURES.startMemoryDropped]);
+		await keptCommand("cmd_kept");
+		host.refuse = (called) =>
+			called === "sandbox.start" ? { code: "internal", message: "no room", memoryDropped: true } : undefined;
+		await root.recoverSandbox(id, { wait: true });
+		expect(await stored()).toMatchObject({ state: "error", memoryDropped: { generation: 1 } });
+		const command = await api.store.commands.get("cmd_kept");
+		expect(command).toMatchObject({ state: "killed", stderr: expect.stringContaining("let go of its memory") });
+		expect(command?.stderr).not.toContain("paused");
 	});
 });
 

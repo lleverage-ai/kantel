@@ -517,8 +517,8 @@ export const HOST_FEATURES = {
 	 */
 	fetchBytes: "fetch-bytes",
 	/**
-	 * A `sandbox.start` or `sandbox.resume` that fails after its host let go of the memory the sandbox was stopped with
-	 * says so in its error (`HostError.memoryDropped`), so Kantel ends the commands that ran in that memory; one that
+	 * A `sandbox.start` or `sandbox.resume` that fails after its host let go of the memory the sandbox was stopped with,
+	 * or ran in (a `reset`), says so in its error (`HostError.memoryDropped`), so Kantel ends the commands that ran in that memory; one that
 	 * fails without it kept the memory. A host from before says neither, and its failed boot is taken to have kept it.
 	 * The microVM tier.
 	 */
@@ -1378,6 +1378,12 @@ export interface HostSandbox {
 	readonly healthReason?: string;
 	/** When its `health` last changed (the host's clock, ms), which orders reports of it; absent: it never has. */
 	readonly healthAt?: number;
+	/**
+	 * When a start or resume last booted a microVM from its disk, in place of the memory it had (`healthAt`'s clock): one
+	 * restored from its memory since keeps it. Later than the `healthAt` its last run was recorded with
+	 * (`Placement.machineAt`), that run's memory is gone. Absent: never, or a host too old to say.
+	 */
+	readonly bootedAt?: number;
 	/** In `sandbox.upgrade`'s answer: what of the isolate went into the microVM, its entries and its files' bytes. */
 	readonly moved?: { readonly files: number; readonly bytes: number };
 }

@@ -1,6 +1,7 @@
 /** How a running command's record ends: once, by whichever gateway comes first, and only as the memory it ran in allows. */
 import type { CommandProgress, ExecResult } from "./backend.ts";
 import { isCommandProgress } from "./backend.ts";
+import { mayHaveRun } from "./boot-outcomes.ts";
 import { type CommandHead, noted, recordOutput } from "./command-output.ts";
 import type { ComputeStore, StoredCommand, StoredSandbox } from "./store.ts";
 
@@ -133,7 +134,8 @@ export function createCommandEnds(options: CommandEndsOptions): CommandEnds {
 	 * - `hold`: nothing, for now: its sandbox is booting fresh from paused, or being moved without its memory past where
 	 *   anything ends in it (paused, or its source being stopped for the move, where only an answer from the source is
 	 *   still a real end), and its publishing kills it, or a failed boot or a rollback leaves it running; or its sandbox is
-	 *   being stopped or deleted, which kills it once its machine is down, or fails and leaves it running;
+	 *   being stopped or deleted, which kills it once its machine is down, or fails and leaves it running; or its call
+	 *   failed as its sandbox was booted again (a recovery resets the machine), whose publishing says whether it ended;
 	 * - `unknown`: its sandbox or that kill couldn't be read or written, so whether its memory went isn't known: asked
 	 *   again;
 	 * - `end`: the end is its own, read from the memory it runs in (a boot that lets that memory go writes so before
@@ -157,6 +159,8 @@ export function createCommandEnds(options: CommandEndsOptions): CommandEnds {
 		if (!certain && (sandbox?.state === "stopping" || sandbox?.state === "deleting")) return "hold";
 		// A boot from its disk under way that lets its paused memory go once it has booted fresh.
 		if (sandbox?.memoryDropping !== undefined) return "hold";
+		// A boot of a sandbox that ran under way: a failed call may be its machine reset, which its publishing ends it for.
+		if (!answered && sandbox?.state === "starting" && mayHaveRun(sandbox.booting)) return "hold";
 		// A move that lets its memory go: from paused, or from running once its source is being stopped. From then on a
 		// failed call is its machine's stop, and its kill is the move's. While it is `stopping`, an answer its source gave
 		// is still its real end (the source may not have stopped yet); from `final-copy` on, nothing ends there.
