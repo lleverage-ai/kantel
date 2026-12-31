@@ -94,7 +94,7 @@ describe("Account hosts", () => {
 		expect(joinToken.id).toMatch(/^enr_/);
 		expect(joinToken.token).toMatch(/^kth_/);
 		expect(joinToken.command).toBe(
-			`curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url https://kantel.test --token ${joinToken.token}`,
+			`curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --url https://kantel.test --token ${joinToken.token}`,
 		);
 		const own = await join(joinToken.token);
 

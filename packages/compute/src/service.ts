@@ -1010,7 +1010,7 @@ function withoutPortToken(url: string): string {
  * bash, zsh and fish alike.
  */
 export const DEFAULT_HOST_JOIN_COMMAND =
-	"curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url {url} --token {token}";
+	"curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --url {url} --token {token}";
 /**
  * An account deletion's last pass comes this long after its first: long enough for any write already under way when
  * the account closed (a request in flight, a host registering) to have landed, so that pass clears it.

@@ -39,7 +39,7 @@ export const VERSION: string = packageJson.version;
 /** Where the installer comes from; `KANTEL_INSTALLER_URL` changes it. */
 export const INSTALLER_URL = "https://kantel.dev/install.sh";
 /** The host installer `host join` runs, from Kantel's latest GitHub Release; `KANTEL_HOST_INSTALLER_URL` changes it. */
-export const HOST_INSTALLER_URL = "https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh";
+export const HOST_INSTALLER_URL = "https://kantel.dev/host.sh";
 /** The control plane's port on 127.0.0.1 unless `KANTEL_GATEWAY_PORT` says otherwise. */
 const DEFAULT_PORT = "58090";
 
