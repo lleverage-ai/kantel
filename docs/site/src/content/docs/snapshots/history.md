@@ -15,10 +15,10 @@ A snapshot is a copy of a sandbox's disk at one moment, and, for a paused microV
 
 | Kind | Made by | Kept |
 | --- | --- | --- |
-| `automatic` | Kantel, as the sandbox runs and at every stop, or you with [Take a snapshot now](#take-a-snapshot-now) | Until it expires (`expiresAt`, 7 days after it was taken), or the sandbox is deleted. A sandbox's newest snapshot is kept past its time, as is one another snapshot record shares bytes with. On a host whose kantel-host can't keep a saved snapshot's own copy, the host prunes old ones itself instead. Expiry runs on app.kantel.dev; a self-hosted Kantel turns it on with `KANTEL_SNAPSHOT_EXPIRY=on` ([Install](/self-hosting/install/)) |
+| `automatic` | Kantel, at every stop or pause, or you with [Take a snapshot now](#take-a-snapshot-now) | Until it expires (`expiresAt`, 7 days after it was taken), or the sandbox is deleted. A sandbox's newest snapshot is kept past its time, as is one another snapshot record shares bytes with. On a host whose kantel-host can't keep a saved snapshot's own copy, the host prunes old ones itself instead. Expiry runs on app.kantel.dev; a self-hosted Kantel turns it on with `KANTEL_SNAPSHOT_EXPIRY=on` ([Install](/self-hosting/install/)) |
 | `saved` | You, under a name | Until you delete it, even after its sandbox is gone. See [Saved snapshots](/snapshots/saved/) |
 
-A sandbox's newest snapshot is what a resume or a fork starts from, and the sandbox names it in `latestSnapshotId`.
+A sandbox's newest snapshot is what a resume starts from, and a fork of one that isn't running. The sandbox names it in `latestSnapshotId`.
 
 The examples use `KANTEL_URL`, `KANTEL_API_KEY` and the `kantel` client set up in [Create and manage sandboxes](/sandboxes/lifecycle/#before-you-start). Reading snapshots needs a key with `snapshots:read`, and taking or deleting them `snapshots:write`.
 
@@ -50,7 +50,7 @@ Snapshots come newest first, in pages like sandboxes. Each is a [Snapshot](/api/
 }
 ```
 
-`trigger` says what took it: `periodic` while the sandbox ran, `stop` at a stop or pause, `manual` when you asked, and `save` for a saved snapshot. `memory` is `true` for a pause, which kept the sandbox's memory too. A snapshot is usable once its `state` is `ready`.
+`trigger` says what took it: `stop` for a stop or pause, `manual` when you asked, and `save` for a saved snapshot. Kantel takes none by itself while a sandbox runs, so none is `periodic` now. `memory` is `true` for a pause, which kept the sandbox's memory too. A snapshot is usable once its `state` is `ready`.
 
 `sizeBytes` is the space the snapshot takes on its host's disk now, and Kantel updates it every few minutes from what the host measures. It counts the blocks the snapshot's files have allocated. A file several snapshots share counts once: for a saved snapshot before an automatic one, otherwise for the oldest. So a snapshot you save from a sandbox's history shows the files it shares with that automatic snapshot, and the automatic one shows only what is its own. A size can change when a snapshot it shares files with is deleted. A copy that shares disk blocks without sharing the file, such as a reflinked copy, counts in full. Memory that hasn't been written to the disk yet doesn't count. `uses` counts the sandboxes made or forked from the snapshot, including deleted ones.
 
@@ -71,7 +71,7 @@ curl -s "$KANTEL_URL/v1/sandboxes/sbx_4kq9x2mt/snapshots" \
 const before = await kantel.takeSnapshot("sbx_4kq9x2mt", { description: "Before the schema migration" });
 ```
 
-It keeps the disk alone; add `"memory": true` to keep a running microVM's memory too (see [Disk only, or memory too](/snapshots/saved/#disk-only-or-memory-too)). It answers at once, with the snapshot in `creating`. It joins the sandbox's history like any automatic snapshot, so it expires too: to keep it, [save it](/snapshots/saved/#save-a-snapshot).
+It keeps the disk alone; add `"memory": true` to keep a running microVM's memory too (see [Disk only, or memory too](/snapshots/saved/#disk-only-or-memory-too)). It answers once the snapshot is taken, `ready` to use. It joins the sandbox's history like any automatic snapshot, so it expires too: to keep it, [save it](/snapshots/saved/#save-a-snapshot).
 
 A host refuses a snapshot that would leave it short of disk: less than 10 GiB free once it has copied the disk (and, for a running sandbox, written its memory), counting other snapshots still being written. That answers `429` with `exhausted`, and the message says how much is free. Delete snapshots you no longer need and try again. Saving from a sandbox's history links the files it already has, so it needs no room of its own.
 

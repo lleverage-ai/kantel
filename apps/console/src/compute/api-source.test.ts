@@ -479,6 +479,47 @@ describe("sandboxes", () => {
 		expect(items.map(({ type }) => type)).toEqual(["sandbox.paused", "sandbox.running", "sandbox.created"]);
 	});
 
+	it("forks a sandbox in each state its menu offers Fork in, and from a snapshot in its history", async () => {
+		const { api, fetchApi } = setup();
+		const source = await open(fetchApi);
+		const { id: accountId } = await source.accounts.createOrganisation({ name: "Lab", slug: "lab" });
+		const sdk = createKantelClient({ baseUrl: "/v1", token: "person-ada", fetch: fetchApi });
+		/** What a fork of it holds once it runs, or why there's none. */
+		const forked = async (id: string, snapshotId?: string) => {
+			expect(sandboxActions((await source.sandboxes.get(id)).state).fork).toBe(true);
+			try {
+				const fork = await source.sandboxes.fork(id, snapshotId);
+				await api.service.idle();
+				return (await sdk.readFile(fork.id, { path: "at.txt" })).content;
+			} catch (error) {
+				return error instanceof Error ? error.message : error;
+			}
+		};
+		for (const kind of ["isolate", "microvm"] as const) {
+			const { id } = await source.sandboxes.create({ accountId, kind });
+			await api.service.idle();
+			const at = (content: string) => sdk.writeFile(id, { path: "at.txt", content });
+			// Running, it is copied as it is now, with no snapshot of it or a newer one.
+			await at("made");
+			expect((await source.sandboxes.get(id)).snapshot).toBeUndefined();
+			expect(await forked(id)).toBe("made");
+			const { id: early } = await sdk.takeSnapshot(id, {});
+			await at("later");
+			expect(await forked(id)).toBe("later");
+			expect(await forked(id, early)).toBe("made");
+			// Stopped, paused or failed, from its newest snapshot, or the one asked for.
+			await (kind === "microvm" ? source.sandboxes.pause(id) : source.sandboxes.stop(id));
+			await api.service.idle();
+			for (const state of [kind === "microvm" ? "paused" : "stopped", "stopped", "error"] as const) {
+				await api.store.sandboxes.update(id, (box) => ({ ...box, state }));
+				expect(await forked(id)).toBe("later");
+				expect(await forked(id, early)).toBe("made");
+			}
+			await api.store.sandboxes.update(id, (box) => ({ ...box, latestSnapshotId: undefined }));
+			expect(await forked(id)).toBe("The sandbox has no snapshot to fork from");
+		}
+	});
+
 	it("opens only the screen asked for, and says why not where the gateway refuses it", async () => {
 		const { api, fetchApi } = setup();
 		const asked: string[] = [];
@@ -978,6 +1019,23 @@ describe("snapshots", () => {
 		expect(await source.snapshots.saved(accountId)).toEqual([]);
 	});
 
+	it("tells a snapshot someone asked for from a stop's, and still reads one taken while it ran", async () => {
+		const { api, fetchApi } = setup();
+		const source = await open(fetchApi);
+		const accountId = await personalAccount(source);
+		const sandbox = await source.sandboxes.create({ accountId, kind: "isolate" });
+		await api.service.idle();
+		const sdk = createKantelClient({ baseUrl: "/v1", token: "person-ada", fetch: fetchApi });
+		const asked = await sdk.takeSnapshot(sandbox.id, {});
+		await source.sandboxes.stop(sandbox.id);
+		await api.service.idle();
+		const reasons = async () =>
+			(await source.snapshots.history(sandbox.id, accountId)).items.map(({ reason }) => reason).sort();
+		expect(await reasons()).toEqual(["manual", "stop"]);
+		await api.store.snapshots.update(asked.id, (kept) => ({ ...kept, trigger: "periodic" }));
+		expect(await reasons()).toEqual(["periodic", "stop"]);
+	});
+
 	it("finds the newest snapshot saved from a lost sandbox that another host holds", async () => {
 		const { fetchApi } = setup();
 		const made = await open(fetchApi);
@@ -987,7 +1045,9 @@ describe("snapshots", () => {
 			["snap_new", ["host_lost"]],
 			["snap_old", ["host_lost", "host_b"]],
 			["snap_older", ["host_b"]],
+			["snap_oldest", ["host_c"]],
 		] as const;
+		let unread: readonly string[] = [];
 		const listed = snapshots.map(([id], at) => ({
 			id,
 			accountId,
@@ -1006,16 +1066,26 @@ describe("snapshots", () => {
 			asked.push(`${url.pathname}${url.search}`);
 			const at = listed.findIndex(({ id }) => url.pathname === `/v1/snapshots/${id}`);
 			if (at < 0) return Response.json({ items: listed });
+			if (unread.includes(listed[at]?.id ?? "")) return new Response(null, { status: 403 });
 			const hosts = snapshots[at]?.[1].map((hostId) => ({ hostId, state: "held", memory: false }));
 			return Response.json({ ...listed[at], hosts });
 		});
-		expect(await source.snapshots.survivor({ id: sandbox.id, accountId, hostId: "host_lost" })).toMatchObject({
-			id: "snap_old",
-			name: "snap_old",
-		});
+		const survivor = () => source.snapshots.survivor({ id: sandbox.id, accountId, hostId: "host_lost" });
+		expect(await survivor()).toMatchObject({ id: "snap_old", name: "snap_old" });
 		const query = new URLSearchParams(asked[0]?.split("?")[1]);
-		expect(Object.fromEntries(query)).toEqual({ account: accountId, sandboxId: sandbox.id, kind: "saved", limit: "3" });
+		expect(Object.fromEntries(query)).toEqual({
+			account: accountId,
+			sandboxId: sandbox.id,
+			kind: "saved",
+			limit: "100",
+		});
 		expect(asked).toHaveLength(4);
+		// Past ones that can't be read, and past the newest few.
+		unread = ["snap_old", "snap_older"];
+		expect(await survivor()).toMatchObject({ id: "snap_oldest" });
+		// It isn't known that there is none.
+		unread = ["snap_old", "snap_older", "snap_oldest"];
+		await expect(survivor()).rejects.toThrow();
 	});
 
 	it("has the saved snapshots' sandboxes' names with the list, asking for none, not even one it may not read", async () => {

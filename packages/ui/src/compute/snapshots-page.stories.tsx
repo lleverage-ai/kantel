@@ -1,6 +1,13 @@
 import { useState } from "react";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
-import { API_SERVER, type ComputeFixtureOptions, createComputeFixtures, FIXTURE_NOW, LLEVERAGE } from "./fixtures.ts";
+import {
+	API_SERVER,
+	type ComputeFixtureOptions,
+	createComputeFixtures,
+	DEBIAN_CI,
+	FIXTURE_NOW,
+	LLEVERAGE,
+} from "./fixtures.ts";
 import { computePage } from "./parts.tsx";
 import { type FilesAt, SnapshotFiles } from "./snapshot-files.tsx";
 import { SnapshotsPage, type SnapshotsView } from "./snapshots-page.tsx";
@@ -22,6 +29,7 @@ function Scenario({
 		<SnapshotsPage
 			source={source.snapshots}
 			sandboxes={source.sandboxes}
+			sandboxHref={(id) => `#${id}/overview`}
 			account={LLEVERAGE}
 			now={FIXTURE_NOW}
 			{...(initialView === undefined ? {} : { initialView })}
@@ -38,8 +46,11 @@ export const Saved: Story = () => <Scenario />;
 /** node22-base was saved on an outdated base: sandboxes started from it start on the old one, its badge says. */
 export const BaseOutdated: Story = () => <Scenario />;
 
-/** One sandbox's history: the regular saves while it runs, newest first. */
+/** One sandbox's history, newest first: taken when it stopped, and when someone asked. */
 export const BySandbox: Story = () => <Scenario initialView={{ name: "sandbox", sandboxId: API_SERVER.id }} />;
+
+/** A running sandbox that never stopped, so with no snapshot yet. */
+export const BySandboxNoneYet: Story = () => <Scenario initialView={{ name: "sandbox", sandboxId: DEBIAN_CI.id }} />;
 
 /** A history that goes on past what was read: Show more reads its next part, which here can't be read the first time. */
 export const HistoryGoesOn: Story = () => {
@@ -56,6 +67,7 @@ export const HistoryGoesOn: Story = () => {
 						...item,
 						id: `${item.id}_older`,
 						takenAt: item.takenAt - 3 * 86_400_000,
+						...(item.expiresAt === undefined ? {} : { expiresAt: item.expiresAt - 3 * 86_400_000 }),
 					}));
 					const more = async () => {
 						tries += 1;

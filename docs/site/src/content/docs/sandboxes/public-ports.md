@@ -47,7 +47,7 @@ The cookie works for the app's own pages, for a link followed to it, and for the
 
 A token-gated port's answers go out with `Cache-Control: private, no-cache`, whatever the app sets, so the browser checks with Kantel before reusing anything it cached; an `ETag` or `Last-Modified` still saves downloading it again. A public port keeps the app's own caching.
 
-To end a token, hide the port: exposing it afterwards gives it a new one. Deleting the sandbox ends its ports too. Stopping it doesn't: see [When the sandbox stops](#when-the-sandbox-stops).
+To end a token, hide the port, or expose it again, which gives it a new one: links with the old token stop working. Deleting the sandbox ends its ports too. Stopping it doesn't: see [When the sandbox stops](#when-the-sandbox-stops).
 
 To let anyone open it with no token, such as a preview you want to post in a pull request, expose it with `public`:
 

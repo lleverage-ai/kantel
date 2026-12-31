@@ -307,11 +307,11 @@ export function createUsageSeries(): UsageSeries {
 		read(key, since) {
 			const track = tracks.get(key);
 			if (track === undefined) return { meta: undefined, points: [] };
-			const points = live(track);
-			if (since === undefined) return { meta: track.meta, points };
+			const { points, start } = track;
+			if (since === undefined) return { meta: track.meta, points: live(track) };
 			// Points are in order: find the first after `since` from the end, as a poll asks for the newest few.
 			let first = points.length;
-			while (first > 0 && (points[first - 1]?.at ?? 0) > since) first -= 1;
+			while (first > start && (points[first - 1]?.at ?? 0) > since) first -= 1;
 			return { meta: track.meta, points: points.slice(first) };
 		},
 		latest(key) {

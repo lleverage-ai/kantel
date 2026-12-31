@@ -2666,9 +2666,9 @@ export const BrowserAccess = Type.Object(
 export const SnapshotKind = Type.Union([Type.Literal("automatic"), Type.Literal("saved")], {
 	title: "SnapshotKind",
 	description:
-		"`automatic`: one of a sandbox's own history, taken as it runs and at each stop; the newest is what a resume or " +
-		"fork uses, and older ones expire. `saved`: kept under a name until deleted, and usable as a template for new " +
-		"sandboxes, even after its sandbox is deleted.",
+		"`automatic`: one of a sandbox's own history, taken at each stop or pause and when asked for; the newest is what " +
+		"a resume, or a fork of a stopped sandbox, uses, and older ones expire. `saved`: kept under a name until " +
+		"deleted, and usable as a template for new sandboxes, even after its sandbox is deleted.",
 });
 
 export const SnapshotState = Type.Union(
@@ -2724,7 +2724,8 @@ export const Snapshot = Type.Object(
 		state: SnapshotState,
 		trigger: Type.Optional(
 			Type.Union([Type.Literal("periodic"), Type.Literal("stop"), Type.Literal("manual"), Type.Literal("save")], {
-				description: "What took it.",
+				description:
+					"What took it: `stop` a stop or a pause, `manual` someone who asked, `save` a saved snapshot. `periodic` is one taken as it ran, which Kantel doesn't do now.",
 			}),
 		),
 		memory: Type.Boolean({ description: "Whether it holds the sandbox's memory as well as its disk (a pause)." }),

@@ -98,8 +98,7 @@ function TableHead({
 				</Heading>
 				<Heading width={column.snapshot} from="wide">
 					<HeadHint label="Snapshot">
-						When its latest snapshot was saved: on stop, every so often while it runs, or by a fork. It starts again
-						from this one.
+						When its latest snapshot was taken, on its last stop or when asked for. It starts again from this one.
 					</HeadHint>
 				</Heading>
 				{hosting === "hosted" ? (

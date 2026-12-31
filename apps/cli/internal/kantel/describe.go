@@ -27,9 +27,25 @@ func diskOf(s api.Sandbox) string {
 	return ""
 }
 
-// StateOf is a sandbox's state with why: `error (insufficient_capacity): out of memory`.
+// hostUnreachable is whether a sandbox's state is only its last known one: it may have a machine up, and its host isn't
+// connected. Nothing on the host changes the others.
+func hostUnreachable(s api.Sandbox) bool {
+	if s.HostReachable == nil || *s.HostReachable {
+		return false
+	}
+	switch s.State {
+	case api.SandboxStateStarting, api.SandboxStateRunning, api.SandboxStateStopping, api.SandboxStatePaused, api.SandboxStateMoving:
+		return true
+	}
+	return false
+}
+
+// StateOf is a sandbox's state with why: `error (insufficient_capacity): out of memory`, `running (host unreachable)`.
 func StateOf(s api.Sandbox) string {
 	state := string(s.State)
+	if hostUnreachable(s) {
+		state += " (host unreachable)"
+	}
 	if s.Move != nil {
 		state += " (" + string(s.Move.Phase) + ")"
 	}
