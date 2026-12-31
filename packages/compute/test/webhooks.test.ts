@@ -718,8 +718,9 @@ describe("the dispatcher", () => {
 					setTimeout(() => reject(new Error(`${each.name}: healthy endpoint starved behind slow backlog`)), 5_000),
 				),
 			]);
+			// The healthy one may be done before the first slow one is sent.
+			await vi.waitFor(() => expect(slowStarted, each.name).toBeGreaterThan(0));
 			expect(slowMaxInFlight, each.name).toBeLessThanOrEqual(4);
-			expect(slowStarted, each.name).toBeGreaterThan(0);
 			releaseSlow();
 			await draining;
 			expect((await store.deliveries.get("dlv_fast_000"))?.state, each.name).toBe("delivered");

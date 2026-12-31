@@ -412,31 +412,25 @@ function standingOfLoadedKey(
 		readonly account?: StoredAccount;
 		readonly member?: StoredMember;
 	},
-): Acting | undefined {
+): { readonly acting?: Acting } | undefined {
 	const { deletion, account, member } = loaded;
 	if (deletion !== undefined || account === undefined || beingDeleted(account)) return undefined;
-	if (account.kind === "personal") {
-		return {
-			account,
-			role: member?.role ?? "member",
-			...(member === undefined ? {} : { membership: membershipOf(member) }),
-		};
-	}
-	if (member === undefined || !madeUnder(key, member)) return undefined;
-	return { account, role: member.role, membership: membershipOf(member) };
+	if (account.kind !== "personal" && (member === undefined || !madeUnder(key, member))) return undefined;
+	// A personal account's key works while its account does: with no role in it, what it asks for is refused, not it.
+	return member === undefined ? {} : { acting: { account, role: member.role, membership: membershipOf(member) } };
 }
 
 async function loadLiveKey(
 	store: ComputeStore,
 	by: { readonly secretHash: string } | { readonly id: string },
 	now: number,
-): Promise<{ readonly key: StoredApiKey; readonly acting: Acting } | undefined> {
+): Promise<{ readonly key: StoredApiKey; readonly acting?: Acting } | undefined> {
 	const loaded = await store.loadApiKey(by);
 	const { key } = loaded;
 	if (key === undefined || key.revokedAt !== undefined) return undefined;
 	if (key.expiresAt !== undefined && key.expiresAt <= now) return undefined;
-	const acting = standingOfLoadedKey(key, loaded);
-	return acting === undefined ? undefined : { key, acting };
+	const standing = standingOfLoadedKey(key, loaded);
+	return standing === undefined ? undefined : { key, ...standing };
 }
 
 /** The API key a secret is, while it is neither revoked nor expired and its person is still in its account. */
@@ -455,7 +449,9 @@ export async function liveKeyPrincipal(
 	now: number,
 ): Promise<KeyPrincipal | undefined> {
 	const live = await loadLiveKey(store, { id: keyId }, now);
-	return live === undefined ? undefined : { ...keyPrincipal(live.key), acting: live.acting };
+	return live === undefined
+		? undefined
+		: { ...keyPrincipal(live.key), ...(live.acting === undefined ? {} : { acting: live.acting }) };
 }
 
 /**
@@ -527,7 +523,7 @@ export async function authenticate(request: Request, options: AuthenticateOption
 				)
 				.catch(() => undefined);
 		}
-		return { ...keyPrincipal(key), acting };
+		return { ...keyPrincipal(key), ...(acting === undefined ? {} : { acting }) };
 	}
 	if (token.startsWith(PERSONAL_TOKEN_PREFIX)) {
 		const [found] = await store.personalTokens.list({ secretHash: await sha256Hex(token) });

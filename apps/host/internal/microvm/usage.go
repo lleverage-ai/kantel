@@ -33,16 +33,16 @@ func (m *Manager) Processes() []usage.Process {
 			continue
 		}
 		running := s.meta.State == proto.StateRunning && s.machine != nil
-		id, sizeName, pid, machine, agent := s.meta.ID, s.meta.Size, 0, s.machine, s.guest
+		id, sizeName, pid, dir, agent := s.meta.ID, s.meta.Size, 0, "", s.guest
 		if running {
-			pid = machine.Pid()
+			pid, dir = s.machine.Pid(), s.machine.Dir
 		}
 		s.mu.Unlock()
 		if !running || pid <= 0 {
 			continue
 		}
 		p := usage.Process{SandboxID: id, Pid: pid, ReadGuest: func(ctx context.Context) (usage.Memory, error) {
-			return machineGuestMemory(ctx, machine)
+			return guestMemory(ctx, dir)
 		}}
 		if agent != nil {
 			// Its disk and IO, which only the guest knows: its agent answers them (an agent from before /stats answers
@@ -70,14 +70,7 @@ func (m *Manager) Processes() []usage.Process {
 // guestMemory is the guest's MemTotal and MemAvailable as the balloon of the Firecracker in dir last had them from its
 // driver; an error for a VM without the balloon's statistics, or before the driver has reported both.
 func guestMemory(ctx context.Context, dir string) (usage.Memory, error) {
-	return balloonMemory(fc.ReadBalloonStats(ctx, dir))
-}
-
-func machineGuestMemory(ctx context.Context, machine *fc.Machine) (usage.Memory, error) {
-	return balloonMemory(machine.ReadBalloonStats(ctx))
-}
-
-func balloonMemory(stats fc.BalloonStats, err error) (usage.Memory, error) {
+	stats, err := fc.ReadBalloonStats(ctx, dir)
 	if err != nil {
 		return usage.Memory{}, err
 	}

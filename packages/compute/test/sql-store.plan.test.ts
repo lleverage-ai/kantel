@@ -2160,8 +2160,14 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 				personalAccountId: "acc_1",
 				createdAt: 1,
 			});
-			await store.accounts.put({ id: "acc_1", kind: "personal", name: "Tom", createdAt: 1 });
-			await store.members.put({ id: "acc_1:usr_1", accountId: "acc_1", userId: "usr_1", role: "owner", createdAt: 1 });
+			await store.accounts.put({
+				id: "acc_1",
+				kind: "personal",
+				name: "Tom",
+				defaultVisibility: "private",
+				createdAt: 1,
+			});
+			await store.members.put({ id: "acc_1:usr_1", accountId: "acc_1", userId: "usr_1", role: "owner", joinedAt: 1 });
 			await store.apiKeys.put({
 				id: "key_1",
 				accountId: "acc_1",
@@ -2170,16 +2176,21 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 				prefix: "knt_test",
 				secretHash: "hash_1",
 				scopes: ["sandboxes:read"],
+				createdBy: { kind: "user", id: "usr_1", name: "Tom" },
 				createdAt: 1,
 			});
 			for (let i = 0; i < 60; i += 1) {
 				await store.hosts.put({
 					id: `host_${i}`,
 					name: `h-${i}`,
-					region: "eu",
-					status: "online",
+					state: "online",
 					tiers: ["microvm"],
-					createdAt: i,
+					kvm: true,
+					nestedVirtualisation: false,
+					capacity: { vcpus: 8, memoryMb: 16_384, diskGb: 100 },
+					allocated: { sandboxes: 0, vcpus: 0, memoryMb: 0, diskGb: 0 },
+					labels: {},
+					joinedAt: i,
 				});
 			}
 

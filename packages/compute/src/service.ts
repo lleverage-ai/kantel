@@ -1783,7 +1783,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const otherDuties: readonly Duty[] = [
 		{
 			name: "checking lost hosts",
-			run: () => markLostHosts(now()),
+			run: () => markLostHosts(now(), { forced: true }),
 			againMs: SWEEP_AGAIN_MS,
 		},
 		{ name: "carrying on deletions", run: carryOnDeletions, againMs: 60_000 },

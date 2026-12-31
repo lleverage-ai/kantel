@@ -791,7 +791,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		expect(statements).toBeGreaterThan(8);
 	});
 
-	it("cuts repeated reads in key sign-in, snapshot lists, watchers, webhook emit, and duties across SQLite and Postgres", {
+	it("cuts repeated reads in key sign-in, snapshot lists, watchers and webhook emit across SQLite and Postgres", {
 		timeout: 60_000,
 	}, async () => {
 		for (const kind of [nodeSqliteDatabase, pgliteDatabase]) {
@@ -801,24 +801,13 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 
 			const counter = countingDriver(database.driver);
 			const store = createSqlComputeStore(counter.driver);
-			let clock = NOW;
 			let sessionOpen = true;
-			const stub = createStubBackend();
-			let capabilityCalls = 0;
-			const backend = {
-				...stub,
-				usageReports: undefined,
-				fenceHost: async () => undefined,
-				capabilities: async () => {
-					capabilityCalls += 1;
-					return stub.capabilities!();
-				},
-			};
+			const backend = { ...createStubBackend(), usageReports: undefined };
 			const api = createComputeApi({
 				backend,
 				store,
 				mounts: { bundles: createMemoryBundleStore() },
-				now: () => clock,
+				now: () => NOW,
 				authenticatePerson: async () => ({
 					userId: "usr_tom",
 					name: "Tom",
@@ -859,29 +848,28 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 
 			// Point 3: listSnapshots and getSnapshot only aggregate uses for their own snapshot IDs and look up their own hosts.
 			const box = await freshKeyClient.createSandbox({ wait: true });
-			const snap = await freshKeyClient.takeSnapshot(box.id, { name: "base" });
-			const snapRecord = (await store.snapshots.get(snap.id)) as StoredSnapshot;
-			await store.snapshots.put({
-				...snapRecord,
-				hosts: { [STUB_HOST_ID]: { ref: snapRecord.ref, sizeBytes: 1024, state: "ready" } },
-			});
+			const snap = await freshKeyClient.takeSnapshot(box.id, {});
 			const boxRecord = (await store.sandboxes.get(box.id)) as StoredSandbox;
 			for (let i = 0; i < 120; i += 1) {
 				await store.sandboxes.put({
 					...boxRecord,
 					id: `sbx_snap_child_${i}`,
 					state: "stopped",
-					source: { kind: "snapshot", snapshotId: i < 2 ? snap.id : `snp_other_${i % 20}` },
+					source: { snapshotId: i < 2 ? snap.id : `snp_other_${i % 20}` },
 				});
 			}
 			for (let i = 0; i < 40; i += 1) {
 				await store.hosts.put({
 					id: `host_extra_${i}`,
 					name: `extra-${i}`,
-					region: "eu-west",
-					status: "online",
+					state: "online",
 					tiers: ["microvm"],
-					createdAt: NOW,
+					kvm: true,
+					nestedVirtualisation: false,
+					capacity: { vcpus: 8, memoryMb: 16_384, diskGb: 100 },
+					allocated: { sandboxes: 0, vcpus: 0, memoryMb: 0, diskGb: 0 },
+					labels: {},
+					joinedAt: NOW,
 				});
 			}
 			counter.reset();
@@ -936,15 +924,6 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			const personEnded = await personReader.read();
 			expect(personEnded.done, `${kind.name} ended session watch cutoff`).toBe(true);
 			sessionOpen = true;
-
-			// Point 7: runDuties respects markLostHosts's interval instead of forcing a scan on every call.
-			await api.service.runDuties();
-			const callsAfterFirst = capabilityCalls;
-			await api.service.runDuties();
-			expect(capabilityCalls, `${kind.name} immediate second runDuties`).toBe(callsAfterFirst);
-			clock += 6_000;
-			await api.service.runDuties();
-			expect(capabilityCalls, `${kind.name} runDuties after HOST_LOST_CHECK_MS`).toBeGreaterThan(callsAfterFirst);
 		}
 	});
 });

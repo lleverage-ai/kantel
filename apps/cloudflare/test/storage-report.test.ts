@@ -140,7 +140,11 @@ describe("the stack object's storage report", () => {
 			const { db, sql } = objectSql(OBJECT_STORAGE_LIMIT / 4);
 			const put = db.prepare("INSERT INTO compute_api_records VALUES (?, ?, ?)");
 			for (let i = 0; i < 40; i += 1) {
-				put.run(i % 2 === 0 ? "commands" : "events", `r${i}`, JSON.stringify({ state: "exited", output: "x".repeat(50) }));
+				put.run(
+					i % 2 === 0 ? "commands" : "events",
+					`r${i}`,
+					JSON.stringify({ state: "exited", output: "x".repeat(50) }),
+				);
 			}
 			let syncNext = 0;
 			const syncReport = storageReport(sql, () => ((syncNext++ % 40) + 0.5) / 40);

@@ -122,12 +122,19 @@ function startStorageReport(
 		// a row's header, never a long record's pages.
 		const marks = rowids.map(() => "?").join(", ");
 		const sampledRows = sql
-			.exec(`SELECT rowid AS rid, kind, octet_length(data) AS size FROM compute_api_records WHERE rowid IN (${marks})`, ...rowids)
+			.exec(
+				`SELECT rowid AS rid, kind, octet_length(data) AS size FROM compute_api_records WHERE rowid IN (${marks})`,
+				...rowids,
+			)
 			.toArray() as unknown as SampleRow[];
 		if (sampledRows.length === 0) return;
 		const byRid = new Map<
 			number,
-			{ kind: { rows: number; bytes: number; fields: Map<string, number>; states: Map<string, number> }; size: number; weight: number }
+			{
+				kind: { rows: number; bytes: number; fields: Map<string, number>; states: Map<string, number> };
+				size: number;
+				weight: number;
+			}
 		>();
 		const fieldRowids: number[] = [];
 		for (const row of sampledRows) {
@@ -147,7 +154,9 @@ function startStorageReport(
 			}
 		}
 		if (fieldRowids.length > 0) {
-			for (const { rid, name, size, state } of sql.exec(fieldsSql(fieldRowids.length), ...fieldRowids).toArray() as unknown as Field[]) {
+			for (const { rid, name, size, state } of sql
+				.exec(fieldsSql(fieldRowids.length), ...fieldRowids)
+				.toArray() as unknown as Field[]) {
 				const entry = byRid.get(Number(rid));
 				if (entry === undefined) continue;
 				add(entry.kind.fields, name, Number(size ?? 0) * entry.weight);

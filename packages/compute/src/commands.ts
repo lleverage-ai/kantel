@@ -829,7 +829,8 @@ export function createCommands(options: CommandsOptions): Commands {
 			// new machine not knowing it), it is killed, saying why; a move that lets its memory go under way, or what
 			// became of its memory not known, nothing yet: a detached one's follow lets it go, and a foreground call waits
 			// on for its end, as recorded or as its backend says.
-			const read = async () => endable(currentCommand, answered);
+			const read = async () =>
+				endable((await store.commands.get(command.id).catch(() => undefined)) ?? currentCommand, answered);
 			let may = await read();
 			// Not known (its store not answering): asked again, the end it read kept, from 1 s doubling to 30 s apart, until
 			// this gateway closes, which lets it go, left running for the next read.
