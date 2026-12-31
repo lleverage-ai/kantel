@@ -563,6 +563,42 @@ describe("a gateway that stops straight after a sandbox's change", () => {
 		expect(sent).toEqual([]);
 	});
 
+	it("keeps a create or fork whose event couldn't be written once nothing could refuse it, and says it as it boots", async () => {
+		const { store, gateway } = gateways();
+		const { tom } = gateway();
+		const { id } = await tom.createSandbox({ type: "microvm", wait: true });
+		await tom.stopSandbox(id, { wait: true });
+		const before = new Set((await store.sandboxes.list()).map((one) => one.id));
+		const failed: string[] = [];
+		const failing = gateway({
+			...store,
+			sandboxes: {
+				...store.sandboxes,
+				// The first write of the second one made, and every one after, that says only that it was created.
+				async update(one, change, expected, says) {
+					const made = (await store.sandboxes.list()).filter((each) => !before.has(each.id));
+					const current = await store.sandboxes.get(one);
+					const next = current === undefined ? undefined : change(structuredClone(current));
+					const only = current?.createdOwed === true && next?.state === "starting" && next.createdOwed === undefined;
+					if (only && made.length !== 3) failed.push(one);
+					else if (only && made[0]?.id !== one) failed.push(one);
+					else return store.sandboxes.update(one, change, expected, says);
+					throw new Error("the event couldn't be written");
+				},
+			},
+		});
+		const forks = (await failing.tom.forkSandbox(id, { count: 3, wait: true })).items;
+		expect(failed).toHaveLength(2);
+		for (const fork of forks) before.add(fork.id);
+		const made = await failing.tom.createSandbox({ type: "microvm", wait: true });
+		expect(failed).toHaveLength(3);
+		for (const one of [...forks, made]) {
+			expect(one.state).toBe("running");
+			const said = (await store.events.list()).filter((event) => event.sandboxId === one.id);
+			expect(said.map(({ type }) => type)).toEqual(["sandbox.created", "sandbox.running"]);
+		}
+	});
+
 	it("says a sandbox deleted before its create was settled was created, then deleted, though it is then refused", async () => {
 		const { store, gateway } = gateways();
 		const { tom } = gateway();
