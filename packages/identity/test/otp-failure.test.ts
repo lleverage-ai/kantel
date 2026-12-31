@@ -1,6 +1,7 @@
+import { OTP_START_PATH } from "@kantel/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import type { EmailOtp } from "../src/otp.ts";
-import { createOtpHandler, OTP_START_PATH } from "../src/otp-http.ts";
+import { createOtpHandler } from "../src/otp-http.ts";
 
 afterEach(() => vi.restoreAllMocks());
 
