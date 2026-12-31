@@ -313,15 +313,14 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 				// A running one holds its place already; the hosts are checked before it is stopped, so a sandbox no host can
 				// take now is refused as it is, not left stopped.
 				if (current.state !== "running") await requireCapacity(current.accountId, 1);
-				const hosts = requireHosts(
-					await ensureHosts(),
-					current.accountId,
-					current.type,
-					current.hostLabels,
-					true,
-					await mayShare(principal),
-					current.hostPin,
-				);
+				const hosts = requireHosts(await ensureHosts(), {
+					accountId: current.accountId,
+					type: current.type,
+					labels: current.hostLabels,
+					affine: true,
+					shared: await mayShare(principal),
+					pin: current.hostPin,
+				});
 				// Where it is to land: the host images version the index's `stable` names, whatever base it reported (none, for
 				// one from before image patching); a container's image (a digest) is its backend's to pick. Checked with the
 				// machine its disk is on before anything stops, so a restart that can't get there (no stable host images in the

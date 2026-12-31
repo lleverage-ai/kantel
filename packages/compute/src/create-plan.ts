@@ -384,7 +384,7 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 		if (capabilities.types.includes(type)) return;
 		let reason: PlacementReason = "no_host_for_type";
 		try {
-			requireHosts(hosts, accountId, type, { ...body.hostLabels }, affine, shared, hostPin, pool);
+			requireHosts(hosts, { accountId, type, labels: body.hostLabels ?? {}, affine, shared, pin: hostPin, pool });
 		} catch (error) {
 			reason = placementReasonOf(error) ?? reason;
 		}
@@ -440,16 +440,15 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 		{ hostPin, pool, stickyPool, snapshotPool, snapshotCopies }: Place,
 		{ hosts, shared }: Fleet,
 	): Promise<Placed> {
-		const eligible = requireHosts(
-			hosts,
+		const eligible = requireHosts(hosts, {
 			accountId,
 			type,
-			{ ...body.hostLabels },
-			from !== undefined && (snapshotCopies?.holders.map((holder) => holder.hostId) ?? []),
+			labels: body.hostLabels ?? {},
+			affine: from !== undefined && (snapshotCopies?.holders.map((holder) => holder.hostId) ?? []),
 			shared,
-			hostPin,
+			pin: hostPin,
 			pool,
-		);
+		});
 		// From a snapshot, placed in its pool, where a copy of it may be fetched as well as on its holders. None there
 		// now: the create is kept, and fails as it boots, to be made again once one is.
 		const inSnapshotPool = new Set(hosts.filter((host) => host.poolId === snapshotPool).map((host) => host.id));
@@ -691,15 +690,14 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 		// Their pool: from a snapshot, the snapshot's (refused where its host has since gone to another), else the
 		// source's, whose host they stay on.
 		const poolId = snapshot === undefined ? source.poolId : ((await poolOfSnapshot(snapshot, known)) ?? source.poolId);
-		const eligibleHosts = requireHosts(
-			known,
-			source.accountId,
+		const eligibleHosts = requireHosts(known, {
+			accountId: source.accountId,
 			type,
-			source.hostLabels,
-			true,
-			await mayShare(principal),
-			source.hostPin,
-		);
+			labels: source.hostLabels,
+			affine: true,
+			shared: await mayShare(principal),
+			pin: source.hostPin,
+		});
 		const copies = snapshot !== undefined && recordsMachine(snapshot) ? snapshot : source;
 		const machine = type === "microvm" ? await forkMachine(capabilities, source, snapshot, copies, body) : undefined;
 		return {

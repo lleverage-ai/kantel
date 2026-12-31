@@ -116,16 +116,14 @@ export function createMoves(options: MovesOptions): Moves {
 	 * pool), its own host among them, which its backend leaves out.
 	 */
 	async function moveHostsOf(principal: Principal, current: StoredSandbox): Promise<readonly string[]> {
-		return requireHosts(
-			await ensureHosts(),
-			current.accountId,
-			"microvm",
-			{ ...current.hostLabels },
-			current.hostId === undefined ? [] : [current.hostId],
-			await mayShare(principal),
-			undefined,
-			await poolOfSandbox(current),
-		);
+		return requireHosts(await ensureHosts(), {
+			accountId: current.accountId,
+			type: "microvm",
+			labels: current.hostLabels,
+			affine: current.hostId === undefined ? [] : [current.hostId],
+			shared: await mayShare(principal),
+			pool: await poolOfSandbox(current),
+		});
 	}
 
 	/**
@@ -593,12 +591,10 @@ export function createMoves(options: MovesOptions): Moves {
 				if (resumes) await sendPendingKills(sandboxId).catch(() => undefined);
 				return placement;
 			},
-			undefined,
 			{
-				egressRevision: again.egressRevision,
-				...egress.signing,
+				sent: { egressRevision: again.egressRevision, ...egress.signing },
+				publishing: (latest) => ({ moving: undefined, ...owedStop(latest) }),
 			},
-			(latest) => ({ moving: undefined, ...owedStop(latest) }),
 		).catch(() => undefined);
 		// A boot that failed leaves it `error` with its move, which is undone: cleared, as the error leaves it.
 		await patchSandbox(sandboxId, (latest) =>
@@ -633,17 +629,13 @@ export function createMoves(options: MovesOptions): Moves {
 		// runs on its new machine already, before it is published (whatever happens to its publishing).
 		if (moving.from !== "stopped" && moving.keepMemory === true)
 			await sendPendingKills(sandboxId).catch(() => undefined);
-		const sentSigningVersion = signingVersion ?? moving.signingVersion;
-		const committed = await boot(
-			latest,
-			async () => placement,
-			undefined,
-			{
+		const committed = await boot(latest, async () => placement, {
+			sent: {
 				egressRevision: moving.egressRevision,
-				...(sentSigningVersion === undefined ? {} : { signingVersion: sentSigningVersion }),
-				...(signingState === undefined ? {} : { signingState }),
+				signingVersion: signingVersion ?? moving.signingVersion,
+				signingState,
 			},
-			(latest) => ({
+			publishing: (latest) => ({
 				moving: undefined,
 				latestSnapshotId: undefined,
 				latestSnapshotAt: undefined,
@@ -652,12 +644,12 @@ export function createMoves(options: MovesOptions): Moves {
 				moved: {
 					at: now(),
 					keptMemory: latest.moving?.keepMemory === true,
-					...(latest.moving?.restartReason === undefined ? {} : { restartReason: latest.moving.restartReason }),
+					restartReason: latest.moving?.restartReason,
 				},
 				...(drops ? droppedMemory(latest, restartedByMove(moving.restartReason)) : {}),
 				...owedStop(latest),
 			}),
-		);
+		});
 		return committed;
 	}
 

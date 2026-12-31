@@ -125,6 +125,8 @@ export const unsettledCreate = (sandbox: StoredSandbox): boolean => booting(sand
 /** An ordinary boot the sweep may settle (a start, resume, recovery or restart on the latest base): one placed before. */
 const unsettledStart = (sandbox: StoredSandbox): boolean => booting(sandbox) && !neverPlaced(sandbox);
 
+type Transitioned = Awaited<ReturnType<SandboxRecords["transition"]>>;
+
 export interface BootsOptions {
 	readonly store: ComputeStore;
 	readonly backend: SandboxBackend;
@@ -153,34 +155,39 @@ export interface BootsOptions {
 	readonly saying: Events["saying"];
 }
 
+/** What a machine was sent of its sandbox's egress and Git signing: their revision, version and state as sent. */
+export interface SentConfig {
+	readonly egressRevision: number | undefined;
+	readonly signingVersion?: number;
+	readonly signingState?: string;
+}
+
+/** How a boot's sandbox is published once it runs. */
+export interface BootPublishing {
+	/** What `run` sent, read before it. */
+	readonly sent: SentConfig;
+	/** The record as this gateway last wrote it, where it did: its publishing may skip reading it (`transition`). */
+	readonly written?: StoredSandbox;
+	/** What else changes as it is published (an upgrade's microVM: its type, size and image). */
+	readonly publishing?: (sandbox: StoredSandbox) => Partial<StoredSandbox>;
+	/** Only while this holds is it published or its egress sent (a settlement's claim, `settleLostCreate`). */
+	readonly still?: (sandbox: StoredSandbox) => boolean;
+	/** What its publishing says after `sandbox.running`. */
+	readonly says?: () => readonly Said[];
+}
+
 export interface Boots {
 	/**
 	 * Boots a sandbox with `run`: `began` is the record as it was moved to (or read in) `starting` for this boot. Answers
 	 * it running; undefined where it isn't, whatever became of it.
 	 */
-	boot(
-		began: StoredSandbox,
-		run: () => Promise<Placement>,
-		written?: StoredSandbox,
-		sent?: {
-			readonly egressRevision: number | undefined;
-			readonly signingVersion?: number;
-			readonly signingState?: string;
-		},
-		publishing?: (sandbox: StoredSandbox) => Partial<StoredSandbox>,
-		fence?: (sandbox: StoredSandbox) => boolean,
-		says?: () => readonly Said[],
-	): Promise<StoredSandbox | undefined>;
+	boot(began: StoredSandbox, run: () => Promise<Placement>, how: BootPublishing): Promise<StoredSandbox | undefined>;
 	/** `boot`, with the environments' set-up a start or recovery may do once it runs. */
 	bootProvisioned(
 		began: StoredSandbox,
 		run: () => Promise<Placement>,
 		provisioning: Provisioning | undefined,
-		sent: {
-			readonly egressRevision: number | undefined;
-			readonly signingVersion?: number;
-			readonly signingState?: string;
-		},
+		sent: SentConfig,
 	): Promise<StoredSandbox | undefined>;
 	/** Boots one its backend has with `booted`, or makes one that was never placed as its create would have. */
 	bootAgain(
@@ -248,17 +255,16 @@ export function createBoots(options: BootsOptions): Boots {
 	 */
 	async function hostsToBoot(principal: Principal, sandbox: StoredSandbox): Promise<string[]> {
 		const affine = !neverPlaced(sandbox) || sandbox.source !== undefined;
-		return requireHosts(
-			await ensureHosts(),
-			sandbox.accountId,
-			sandbox.type,
-			sandbox.hostLabels,
+		return requireHosts(await ensureHosts(), {
+			accountId: sandbox.accountId,
+			type: sandbox.type,
+			labels: sandbox.hostLabels,
 			affine,
-			await mayShare(principal),
-			sandbox.hostPin,
+			shared: await mayShare(principal),
+			pin: sandbox.hostPin,
 			// Placed afresh, in its pool again.
-			affine ? undefined : await poolOfSandbox(sandbox),
-		);
+			pool: affine ? undefined : await poolOfSandbox(sandbox),
+		});
 	}
 
 	/**
@@ -370,16 +376,78 @@ export function createBoots(options: BootsOptions): Boots {
 		began: StoredSandbox,
 		run: () => Promise<Placement>,
 		provisioning: Provisioning | undefined,
-		sent: {
-			readonly egressRevision: number | undefined;
-			readonly signingVersion?: number;
-			readonly signingState?: string;
-		},
+		sent: SentConfig,
 	): Promise<StoredSandbox | undefined> {
-		const booted = await boot(began, run, undefined, sent);
+		const booted = await boot(began, run, { sent });
 		if (booted?.state === "running" && provisioning !== undefined)
 			await provision(booted.id, provisioning.environments).catch(() => undefined);
 		return booted;
+	}
+
+	/** Whether a booted machine that has `has` has its sandbox's egress as it is now. */
+	const hasEgress = (sandbox: StoredSandbox, has: SentConfig) =>
+		backend.updateEgress === undefined || sandbox.egressRevision === has.egressRevision;
+
+	/** Whether it has its Git signing. `sandbox` as it is published: an upgrade's is the microVM it becomes. */
+	const hasSigning = (sandbox: StoredSandbox, has: SentConfig) =>
+		backend.updateSigning === undefined ||
+		sandbox.type !== "microvm" ||
+		sandbox.signingFloor === undefined ||
+		(has.signingVersion ?? Number.NEGATIVE_INFINITY) >= sandbox.signingFloor;
+
+	/**
+	 * Sends a booted machine what its egress or Git signing is made of that changed while it started (a grant, its
+	 * environment, the proxy settings, a signing key), where its publishing lost to it: a change skips a starting sandbox,
+	 * so it is sent now, before it is running, and again for each change made while that was sent, `publish` tried again
+	 * after each. `first` is the first try's outcome, and `machine.has` is kept as what the machine has. Answers the last
+	 * try's. One whose egress or signing can't be got there (its host can't enforce or sign, or it fails or keeps changing
+	 * for every round) never runs: it is stopped, as `enforceStop` does, never given up on, and answered undefined.
+	 */
+	async function sendChangesUntilPublished(
+		first: Transitioned,
+		publish: () => Promise<Transitioned>,
+		machine: {
+			readonly placement: Placement;
+			has: SentConfig;
+			readonly published: (sandbox: StoredSandbox) => StoredSandbox;
+			readonly fence: (sandbox: StoredSandbox) => boolean;
+		},
+	): Promise<Transitioned | undefined> {
+		const { placement, published, fence } = machine;
+		let result = first;
+		for (let round = 0; "lost" in result && result.lost.state === "starting" && fence(result.lost); round++) {
+			const lost = result.lost;
+			const stop = (reason: string) => enforceStop(lost.id, reason, false, lost, placement, published, fence);
+			if (round >= BOOT_RECONCILE_ROUNDS) {
+				const reason = hasSigning(published(lost), machine.has)
+					? "Its egress couldn't be applied to it while it started"
+					: "Its Git signing configuration couldn't be applied to it while it started";
+				if (await stop(reason)) return undefined;
+				result = await publish();
+				continue;
+			}
+			let sendingSigning = false;
+			try {
+				if (!hasEgress(lost, machine.has)) {
+					await deliverEgress(lost);
+					machine.has = { ...machine.has, egressRevision: lost.egressRevision };
+				}
+				if (!hasSigning(published(lost), machine.has)) {
+					sendingSigning = true;
+					const signing = await deliverSigning(published(lost));
+					if (signing !== undefined) {
+						machine.has = { ...machine.has, signingVersion: signing.version, signingState: signing.state };
+					}
+				}
+			} catch (error) {
+				// Refused for the egress or signing it has still: stopped. One changed since is sent next round.
+				if (unenforceable(error) && (await stop(sendingSigning ? UNSUPPORTED_SIGNING : UNENFORCED))) return undefined;
+				// A call that didn't get through: tried again, a moment on.
+				await new Promise((resolve) => setTimeout(resolve, 100 * 2 ** round));
+			}
+			result = await publish();
+		}
+		return result;
 	}
 
 	/**
@@ -390,19 +458,7 @@ export function createBoots(options: BootsOptions): Boots {
 	async function boot(
 		began: StoredSandbox,
 		run: () => Promise<Placement>,
-		written?: StoredSandbox,
-		/** The `egressRevision`, `signingVersion` and `signingState` of what `run` sent, read before it. */
-		sent?: {
-			readonly egressRevision: number | undefined;
-			readonly signingVersion?: number;
-			readonly signingState?: string;
-		},
-		/** What else changes as it is published (an upgrade's microVM: its type, size and image). */
-		publishing?: (sandbox: StoredSandbox) => Partial<StoredSandbox>,
-		/** Only while this holds is it published or its egress sent (a settlement's claim, `settleLostCreate`). */
-		still: (sandbox: StoredSandbox) => boolean = () => true,
-		/** What its publishing says after `sandbox.running`. */
-		says: () => readonly Said[] = () => [],
+		{ sent, written, publishing, still = () => true, says = () => [] }: BootPublishing,
 	): Promise<StoredSandbox | undefined> {
 		const sandboxId = began.id;
 		const lifecycle = began.lifecycle ?? 0;
@@ -439,27 +495,26 @@ export function createBoots(options: BootsOptions): Boots {
 			placement.startup === undefined
 				? undefined
 				: { ...placement.startup, totalMs: Math.max(placement.startup.hostMs, now() - calledAt) };
-		// The revision and signing version/state its backend has: what the boot sent, or what reconciling sent since.
-		let applied = sent?.egressRevision;
-		let signingApplied = sent?.signingVersion;
-		let signingAppliedState = sent?.signingState;
 		// What its publishing changes goes with every outcome once its machine exists: running, stopped for its egress, or
 		// `error` with its host revoked. An upgrade's isolate is gone by then, so none of them may say it is one.
 		// A drop of its memory pending (`memoryDropping`): its machine booted fresh, so that memory is gone, written as it
-		// is published (`memoryDropped`), whatever the outcome. `drops`: whether its publishing let go of its memory
-		// (pending, or as a move's publishing says), so its commands go.
-		let drops = false;
+		// is published (`memoryDropped`), whatever the outcome.
 		const published = (stored: StoredSandbox): StoredSandbox => {
 			const dropped =
 				stored.memoryDropping === undefined
 					? stored
 					: { ...stored, ...droppedMemory(stored, stored.memoryDropping), memoryDropping: undefined };
-			const out = publishing === undefined ? dropped : { ...dropped, ...publishing(dropped) };
-			drops = (out.memoryDropped?.generation ?? 0) > (stored.memoryDropped?.generation ?? 0);
-			return out;
+			return publishing === undefined ? dropped : { ...dropped, ...publishing(dropped) };
 		};
+		// `has`: what its machine has, what the boot sent or what was sent since.
+		const machine = { placement, has: sent, published, fence };
 		const toRunning = (stored: StoredSandbox) => {
 			const sandbox = published(stored);
+			const {
+				egressRevision: applied,
+				signingVersion: signingApplied,
+				signingState: signingAppliedState,
+			} = machine.has;
 			return withState(sandbox, "running", {
 				hostId: placement.hostId,
 				// The pool its host was in as its backend admitted it there, where it says: the one it was kept to, or for one
@@ -517,24 +572,15 @@ export function createBoots(options: BootsOptions): Boots {
 							}),
 			});
 		};
-		const reconciles = sent !== undefined && backend.updateEgress !== undefined;
-		const targetType = (sandbox: StoredSandbox) =>
-			publishing === undefined ? sandbox.type : (publishing(sandbox).type ?? sandbox.type);
-		const signingPending = (sandbox: StoredSandbox) =>
-			sent !== undefined &&
-			backend.updateSigning !== undefined &&
-			targetType(sandbox) === "microvm" &&
-			sandbox.signingFloor !== undefined &&
-			(signingApplied ?? Number.NEGATIVE_INFINITY) < sandbox.signingFloor;
-		const egressUpToDate = (sandbox: StoredSandbox) => !reconciles || sandbox.egressRevision === applied;
 		// Running only if its egress and signing are what its backend has (what the boot sent, at first), on every move to
 		// running: the usual case, in one write.
-		const upToDate = (sandbox: StoredSandbox) => egressUpToDate(sandbox) && !signingPending(sandbox);
+		const upToDate = (sandbox: StoredSandbox) =>
+			hasEgress(sandbox, machine.has) && hasSigning(published(sandbox), machine.has);
 		// Its host revoked while it booted, by a scan that found it placed there (`strandOn`): its own move from `starting`
 		// is its outcome, `error`, whenever it comes (now, or after its egress is reconciled), and its egress isn't waited
 		// for. A host another attempt was placed on, or this one before it moved, isn't its host and doesn't count.
 		const revokedUnder = (sandbox: StoredSandbox) => sandbox.strandedOn?.includes(placement.hostId) === true;
-		const publish = (sandbox: StoredSandbox) =>
+		const outcome = (sandbox: StoredSandbox) =>
 			revokedUnder(sandbox)
 				? withState(published(sandbox), "error", {
 						reason: HOST_REVOKED_REASON,
@@ -559,60 +605,21 @@ export function createBoots(options: BootsOptions): Boots {
 						...says(),
 					],
 		);
+		const publish = (expected?: StoredSandbox) => transition(sandboxId, "starting", outcome, ready, said, expected);
 		// Its record deleted, or being deleted, while it booted (a delete, or its account's deletion, whose destroy may have
 		// come before this machine existed): what booted is destroyed, so no machine outlives its record.
 		const orphaned = async () => {
 			await backend.destroy(sandboxId).catch(() => undefined);
 			return undefined;
 		};
-		let result: Awaited<ReturnType<typeof transition>>;
+		let result: Transitioned | undefined;
 		try {
-			result = await transition(sandboxId, "starting", publish, ready, said, written);
-			// What its egress or Git signing is made of changed while it started (a grant, its environment, the proxy
-			// settings, a signing key): a change skips a starting sandbox, so it is sent now, before it is running, and
-			// again for each change made while that was sent. One whose egress or signing can't be got there (its host can't
-			// enforce or sign, or it fails or keeps changing for every round) never runs: it is stopped, as `enforceStop`
-			// does, never given up on.
-			for (let round = 0; "lost" in result && result.lost.state === "starting" && fence(result.lost); round++) {
-				const lost = result.lost;
-				if (round >= BOOT_RECONCILE_ROUNDS) {
-					const reason = signingPending(lost)
-						? "Its Git signing configuration couldn't be applied to it while it started"
-						: "Its egress couldn't be applied to it while it started";
-					if (await enforceStop(sandboxId, reason, false, lost, placement, published, fence)) return undefined;
-					result = await transition(sandboxId, "starting", publish, ready, said);
-					continue;
-				}
-				let reconcilingSigning = false;
-				try {
-					if (!egressUpToDate(lost)) {
-						await deliverEgress(lost);
-						applied = lost.egressRevision;
-					}
-					if (signingPending(lost)) {
-						reconcilingSigning = true;
-						const appliedSigning = await deliverSigning(published(lost));
-						if (appliedSigning !== undefined) {
-							signingApplied = appliedSigning.version;
-							signingAppliedState = appliedSigning.state;
-						}
-						reconcilingSigning = false;
-					}
-				} catch (error) {
-					// Refused for the egress or signing it has still: stopped. One changed since is sent next round.
-					if (unenforceable(error)) {
-						const reason = reconcilingSigning ? UNSUPPORTED_SIGNING : UNENFORCED;
-						if (await enforceStop(sandboxId, reason, false, lost, placement, published, fence)) return undefined;
-					}
-					// A call that didn't get through: tried again, a moment on.
-					await new Promise((resolve) => setTimeout(resolve, 100 * 2 ** round));
-				}
-				result = await transition(sandboxId, "starting", publish, ready, said);
-			}
+			result = await sendChangesUntilPublished(await publish(written), publish, machine);
 		} catch (error) {
 			if (error instanceof KantelError && error.code === "not_found") return orphaned();
 			throw error;
 		}
+		if (result === undefined) return undefined;
 		// Deleted, or being deleted (whose destroy, on another replica, may have come before this machine existed): either
 		// way the machine goes. Destroying is idempotent, so one the delete destroys too is no harm.
 		if ("lost" in result) {
@@ -631,13 +638,12 @@ export function createBoots(options: BootsOptions): Boots {
 			}
 		}
 		if (!("moved" in result)) return undefined;
-		const next = result.moved;
+		const { moved: next, was } = result;
 		if (next.state === "error") return undefined;
 		// Changed again while that was sent (or committed to an environment before `signingFloor` was written): now it
 		// runs, an ordinary update.
-		if (sent !== undefined && next.egressRevision !== applied) pushEgress([next]);
+		if (next.egressRevision !== machine.has.egressRevision) pushEgress([next]);
 		if (
-			sent !== undefined &&
 			next.type === "microvm" &&
 			(next.signingFloor !== undefined ||
 				next.signingAppliedState !== undefined ||
@@ -646,9 +652,11 @@ export function createBoots(options: BootsOptions): Boots {
 		) {
 			pushSigning([next]);
 		}
-		// Its memory let go as it was published: the commands it ran killed, saying why (and by any later read or sweep,
-		// if not now).
-		if (drops) await killDroppedOf(next).catch(() => undefined);
+		// Its memory let go as it was published (a drop pending, or as a move's publishing says): the commands it ran
+		// killed, saying why (and by any later read or sweep, if not now).
+		if ((next.memoryDropped?.generation ?? 0) > (was.memoryDropped?.generation ?? 0)) {
+			await killDroppedOf(next).catch(() => undefined);
+		}
 		// Its host uses its sticky disks: sent their new heads from now on.
 		if (next.stickyDisks !== undefined && next.stickyDisks.length > 0) keepGoing(noteStickyRuns(next), "sticky-runs");
 		return next;
@@ -712,14 +720,10 @@ export function createBoots(options: BootsOptions): Boots {
 					// Resumed: a kill made while it was paused reaches the command its memory kept, as its boot would have sent it.
 					if (read.memoryDropping === undefined) await sendPendingKills(sandbox.id).catch(() => undefined);
 					// What egress its boot sent isn't known: its boot sends what it has now before it runs.
-					const booted = await boot(
-						read,
-						async () => outcome.placement,
-						undefined,
-						{ egressRevision: undefined },
-						undefined,
-						held,
-					);
+					const booted = await boot(read, async () => outcome.placement, {
+						sent: { egressRevision: undefined },
+						still: held,
+					});
 					// Its environments' files now it runs; their repositories wait for a start by someone who may clone them.
 					if (booted?.state === "running") await provision(booted.id, []).catch(() => undefined);
 					return;

@@ -33,28 +33,43 @@ export interface HostEligibilityOptions {
 	readonly placementPool: PlacementPools["placementPool"];
 }
 
+/** What a sandbox asks of the hosts it may go on. */
+export interface HostsWanted {
+	readonly accountId: string;
+	readonly type: SandboxType;
+	/** The labels each host must carry. */
+	readonly labels: { readonly [key: string]: string };
+	/**
+	 * For a machine or snapshot that already has a disk somewhere (start, resume, recover, fork, a create from a snapshot),
+	 * every qualifying host the account may use, its own and shared alike, draining ones too (a drain stops new sandboxes,
+	 * not what a host already holds). The backend boots it where its disk is, only if that host is in the list; preferring
+	 * the account's hosts there would leave a disk on a shared host with nowhere eligible to boot. Where it may also go on
+	 * a host that would first be sent a copy (a move, a create from a saved snapshot), the hosts that have it: any other is
+	 * new to it, so must be one that takes new VMs (`refusesNewVms`).
+	 */
+	readonly affine: boolean | readonly string[];
+	/**
+	 * Whether the caller may use the shared hosts at all (`ComputeServiceOptions.sharedHosts`); without, only the
+	 * account's own.
+	 */
+	readonly shared: boolean;
+	/** The pools it may go in (`PoolChoice`), before its labels choose among their hosts; absent, any. */
+	readonly pool?: PoolChoice;
+}
+
 export interface HostEligibility {
 	refusesNewVms(host: StoredHost): boolean;
 	requireHosts(
 		hosts: readonly StoredHost[],
-		accountId: string,
-		type: SandboxType,
-		labels: { readonly [key: string]: string },
-		affine: boolean | readonly string[],
-		shared: boolean,
-		pin?: string,
-		pool?: PoolChoice,
+		wanted: HostsWanted & {
+			/**
+			 * The one host it was asked to go on (`CreateSandboxBody.host`), whether or not the account has hosts of its own;
+			 * `host_unavailable` when that host can't take it now.
+			 */
+			readonly pin?: string;
+		},
 	): string[];
-	requireHostsOrNone(
-		hosts: readonly StoredHost[],
-		accountId: string,
-		type: SandboxType,
-		labels: { readonly [key: string]: string },
-		affine: boolean | readonly string[],
-		shared: boolean,
-		refuse?: boolean,
-		pool?: PoolChoice,
-	): string[];
+	requireHostsOrNone(hosts: readonly StoredHost[], wanted: HostsWanted): string[];
 	hostsAskedFor(
 		principal: Principal,
 		accountId: string,
@@ -84,36 +99,15 @@ export function createHostEligibility(options: HostEligibilityOptions): HostElig
 	 * The hosts of `hosts` (`ensureHosts`'s answer) an account's sandbox of `type` may go on: online, running the type
 	 * and carrying every label; `unavailable` when none does. An account with hosts of its own (account hosts) that
 	 * qualify uses only those; otherwise the deployment's shared hosts. Another account's hosts never qualify.
-	 *
-	 * `affine`: for a machine or snapshot that already has a disk somewhere (start, resume, recover, fork, a create from
-	 * a snapshot), every qualifying host the account may use, its own and shared alike, draining ones too (a drain stops
-	 * new sandboxes, not what a host already holds). The backend boots it where its disk is, only if that host is in the
-	 * list; preferring the account's hosts there would leave a disk on a shared host with nowhere eligible to boot.
-	 * Where it may also go on a host that would first be sent a copy (a move, a create from a saved snapshot), the hosts
-	 * that have it: any other is new to it, so must be one that takes new VMs (`refusesNewVms`).
-	 *
-	 * `shared`: whether the caller may use the shared hosts at all (`ComputeServiceOptions.sharedHosts`); without, only
-	 * the account's own.
-	 *
-	 * `pin`: the one host it was asked to go on (`CreateSandboxBody.host`), whether or not the account has hosts of its
-	 * own; `host_unavailable` when that host can't take it now.
-	 *
-	 * `pool`: the pools it may go in (`PoolChoice`), before its labels choose among their hosts; absent, any.
 	 */
 	function requireHosts(
 		hosts: readonly StoredHost[],
-		accountId: string,
-		type: SandboxType,
-		labels: { readonly [key: string]: string },
-		affine: boolean | readonly string[],
-		shared: boolean,
-		pin?: string,
-		pool?: PoolChoice,
+		{ pin, ...wanted }: HostsWanted & { readonly pin?: string },
 	): string[] {
+		const { type, affine, shared, pool } = wanted;
 		if (pin !== undefined) {
 			const pinned = hosts.find((host) => host.id === pin);
-			const eligible =
-				pinned === undefined ? [] : requireHostsOrNone([pinned], accountId, type, labels, affine, shared, false, pool);
+			const eligible = pinned === undefined ? [] : requireHostsOrNone([pinned], wanted);
 			if (eligible.length === 0) {
 				if (type === "microvm" && affine !== true && pinned?.state === "online" && refusesNewVms(pinned)) {
 					throw placementError("unavailable", "host_unavailable", `The host ${pinned.name} ${UNCONFINED}`);
@@ -126,21 +120,43 @@ export function createHostEligibility(options: HostEligibilityOptions): HostElig
 			}
 			return eligible;
 		}
-		return requireHostsOrNone(hosts, accountId, type, labels, affine, shared, true, pool);
+		const { up, typed, qualifying, eligible } = narrowed(hosts, wanted);
+		if (eligible.length > 0) return eligible;
+		if (qualifying.length > 0) {
+			throw placementError(
+				"unavailable",
+				affine === false ? "no_host_for_type" : "host_unavailable",
+				`Every host that could run it ${UNCONFINED}`,
+			);
+		}
+		// Bound to its disk or snapshot, it can go only on that one host, whatever else the fleet has: that host is the
+		// reason, as it is when the boot finds it gone with other hosts up.
+		const reason: PlacementReason =
+			affine !== false
+				? "host_unavailable"
+				: up.length === 0
+					? "no_host"
+					: typed.length === 0
+						? "no_host_for_type"
+						: "no_host_with_labels";
+		const what = `${article(type)} ${type} sandbox${reason === "no_host_with_labels" ? " with those host labels" : ""}`;
+		throw placementError(
+			"unavailable",
+			reason,
+			pool?.name !== undefined
+				? `No host in pool ${pool.name} can run ${what} now`
+				: shared
+					? `No host can run ${what} now`
+					: `No host of this account's own can run ${what} now. Add one with kantel hosts add, or under Hosts in the console`,
+		);
 	}
 
-	/** `requireHosts` without a pin: the eligible hosts, or with `refuse` an `unavailable` error when there are none. */
-	function requireHostsOrNone(
-		hosts: readonly StoredHost[],
-		accountId: string,
-		type: SandboxType,
-		labels: { readonly [key: string]: string },
-		affine: boolean | readonly string[],
-		shared: boolean,
-		refuse = false,
-		pool?: PoolChoice,
-	): string[] {
-		// The hosts it may use, narrowed a check at a time, so a refusal says which check left none: its pool first.
+	/** `requireHosts` without a pin or a refusal: the eligible hosts, if any. */
+	const requireHostsOrNone = (hosts: readonly StoredHost[], wanted: HostsWanted): string[] =>
+		narrowed(hosts, wanted).eligible;
+
+	/** The hosts it may use, narrowed a check at a time, so a refusal says which check left none: its pool first. */
+	function narrowed(hosts: readonly StoredHost[], { accountId, type, labels, affine, shared, pool }: HostsWanted) {
 		const up = hosts
 			.filter((host) => host.accountId === accountId || (shared && host.accountId === undefined))
 			.filter(
@@ -158,36 +174,7 @@ export function createHostEligibility(options: HostEligibilityOptions): HostElig
 			(host) => host.accountId === undefined && (type !== "microvm" || holds(host) || !refusesNewVms(host)),
 		);
 		const eligible = (affine !== false ? [...own, ...common] : own.length > 0 ? own : common).map((host) => host.id);
-		if (eligible.length === 0 && refuse) {
-			if (qualifying.length > 0) {
-				throw placementError(
-					"unavailable",
-					affine === false ? "no_host_for_type" : "host_unavailable",
-					`Every host that could run it ${UNCONFINED}`,
-				);
-			}
-			// Bound to its disk or snapshot, it can go only on that one host, whatever else the fleet has: that host is the
-			// reason, as it is when the boot finds it gone with other hosts up.
-			const reason: PlacementReason =
-				affine !== false
-					? "host_unavailable"
-					: up.length === 0
-						? "no_host"
-						: typed.length === 0
-							? "no_host_for_type"
-							: "no_host_with_labels";
-			const what = `${article(type)} ${type} sandbox${reason === "no_host_with_labels" ? " with those host labels" : ""}`;
-			throw placementError(
-				"unavailable",
-				reason,
-				pool?.name !== undefined
-					? `No host in pool ${pool.name} can run ${what} now`
-					: shared
-						? `No host can run ${what} now`
-						: `No host of this account's own can run ${what} now. Add one with kantel hosts add, or under Hosts in the console`,
-			);
-		}
-		return eligible;
+		return { up, typed, qualifying, eligible };
 	}
 
 	/**
@@ -207,7 +194,8 @@ export function createHostEligibility(options: HostEligibilityOptions): HostElig
 				? undefined
 				: await placementPool(accountId, asked.pool, hosts, shared);
 		const among = pinned === undefined ? hosts : [pinned];
-		return (type) => requireHostsOrNone(among, accountId, type, asked.hostLabels ?? {}, false, shared, false, pool);
+		return (type) =>
+			requireHostsOrNone(among, { accountId, type, labels: asked.hostLabels ?? {}, affine: false, shared, pool });
 	}
 
 	async function buildHosts(
@@ -217,7 +205,7 @@ export function createHostEligibility(options: HostEligibilityOptions): HostElig
 		const shared = options.sharedHosts === undefined || (await options.sharedHosts(userId));
 		const known = await ensureHosts();
 		try {
-			return requireHosts(known, accountId, "microvm", {}, false, shared).map((id) => ({
+			return requireHosts(known, { accountId, type: "microvm", labels: {}, affine: false, shared }).map((id) => ({
 				id,
 				...pooled(known.find((host) => host.id === id)?.poolId),
 			}));

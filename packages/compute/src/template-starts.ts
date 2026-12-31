@@ -67,6 +67,24 @@ export interface TemplateStarts {
 	): Promise<TemplateStart>;
 }
 
+/** What `startFor` has worked out of a template with a custom image by the time it starts one (`startCustom`). */
+interface CustomStart {
+	readonly shape: BackendShape;
+	readonly base: ResolvedBase;
+	/** The runtimes of the hosts that build custom images. */
+	readonly hostRuntimes: readonly TemplateRuntime[];
+	/** Every entry of the template's cache: one is offered by whichever of its hosts are in its pool now. */
+	readonly entries: readonly StoredTemplateSnapshot[];
+	/** The hosts the create may use, of those. */
+	readonly eligibleHosts: readonly string[];
+	/** Whether an entry's own host is still in the pool it was built in. */
+	readonly inItsPool: (entry: StoredTemplateSnapshot) => boolean;
+	/** The hosts among `among` that would restore an entry: its own, and those with a copy whose memory restores there. */
+	readonly restoringHosts: (entry: StoredTemplateSnapshot, among: readonly string[]) => Promise<string[]>;
+	/** The hosts among `among` with a copy of an entry, which hold its image too. */
+	readonly copyHosts: (entry: StoredTemplateSnapshot, among: readonly string[]) => Promise<string[]>;
+}
+
 export function createTemplateStarts(options: TemplateStartsOptions): TemplateStarts {
 	const { store } = options;
 	const { runtimes } = options.fleet;
@@ -171,18 +189,16 @@ export function createTemplateStarts(options: TemplateStartsOptions): TemplateSt
 				}
 				return out;
 			};
-			return startCustom(
-				template,
-				start.shape,
+			return startCustom(template, {
+				shape,
 				base,
 				hostRuntimes,
-				// Its own host's pool is no copy's concern: an entry is offered by whichever of its hosts are in its pool now.
 				entries,
-				eligible,
+				eligibleHosts: eligible,
 				inItsPool,
 				restoringHosts,
 				copyHosts,
-			);
+			});
 		}
 		// A snapshot is the machine it was built as: only one built as this sandbox's shape will do, so a restore and a
 		// fresh boot give it the same machine. Across a heterogeneous pool (for example during a rolling kernel or image
@@ -257,14 +273,7 @@ export function createTemplateStarts(options: TemplateStartsOptions): TemplateSt
 	 */
 	async function startCustom(
 		template: StoredTemplate,
-		shape: BackendShape,
-		base: ResolvedBase,
-		hostRuntimes: readonly TemplateRuntime[],
-		entries: readonly StoredTemplateSnapshot[],
-		eligibleHosts: readonly string[],
-		inItsPool: (entry: StoredTemplateSnapshot) => boolean,
-		restoringHosts: (entry: StoredTemplateSnapshot, among: readonly string[]) => Promise<string[]>,
-		copyHosts: (entry: StoredTemplateSnapshot, among: readonly string[]) => Promise<string[]>,
+		{ shape, base, hostRuntimes, entries, eligibleHosts, inItsPool, restoringHosts, copyHosts }: CustomStart,
 	): Promise<TemplateStart> {
 		const { spec } = template;
 		const image = spec.image as CustomSource["image"];
@@ -337,8 +346,8 @@ export function createTemplateStarts(options: TemplateStartsOptions): TemplateSt
 			baseDigest: base.digest,
 			image: backendImage(image, template.id, newest.version, cacheEpochOf(newest.id)),
 			rootfsKey: newest.rootfsKey,
-			...(newest.key.imageDigest === undefined ? {} : { imageDigest: newest.key.imageDigest }),
-			...(spec.setup === undefined ? {} : { setup: spec.setup }),
+			imageDigest: newest.key.imageDigest,
+			setup: spec.setup,
 			...(snapshot?.ref === undefined
 				? {}
 				: { snapshot: snapshot.ref, snapshotHosts, ...(multiSnapshot ? { hostSnapshots } : {}) }),
@@ -350,7 +359,7 @@ export function createTemplateStarts(options: TemplateStartsOptions): TemplateSt
 				id: template.id,
 				name: template.name,
 				version: template.version,
-				...(snapshot === undefined ? {} : { snapshotId: snapshot.id }),
+				snapshotId: snapshot?.id,
 				start: snapshot === undefined ? "boot" : "snapshot",
 			},
 			image: templateBootImage(boot),
