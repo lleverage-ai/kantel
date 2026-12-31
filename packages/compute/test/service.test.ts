@@ -87,6 +87,7 @@ function setup(
 		| "fetch"
 		| "githubRunners"
 		| "stickyDisks"
+		| "requireConfinedVms"
 	> = {},
 ) {
 	const api = createComputeApi({
@@ -3151,6 +3152,39 @@ describe("placement reasons", () => {
 		expect(again.placementReason).toBeUndefined();
 	});
 
+	it("strands nothing where shared hosts come to be asked to confine their VMs, and says which are left out", async () => {
+		const planMove = vi.fn<NonNullable<SandboxBackend["planMove"]>>(async () => []);
+		const backend: SandboxBackend = {
+			...placing((own) => ({
+				...own,
+				hosts: own.hosts.flatMap((stub) => [
+					{ ...stub, vmsConfined: false },
+					{ ...stub, id: "host_not", name: "not", vmsConfined: false },
+					{ ...stub, id: "host_silent", name: "silent", vmsConfined: undefined },
+					{ ...stub, id: "host_confined", name: "confined", vmsConfined: true },
+				]),
+			})),
+			move: async () => {
+				throw new Error("nothing moves here");
+			},
+			planMove,
+		};
+		const store = createMemoryStore();
+		const before = setup(backend, { store });
+		const sandbox = await before.tom.createSandbox({ type: "microvm", wait: true });
+		expect((await before.root.listHosts()).items.some((host) => host.refusesNewMicrovms)).toBe(false);
+
+		const { tom, root } = setup(backend, { store, requireConfinedVms: true });
+		const leftOut = (await root.listHosts()).items.filter((host) => host.refusesNewMicrovms).map((host) => host.id);
+		expect(leftOut.sort()).toEqual([STUB_HOST_ID, "host_not", "host_silent"].sort());
+		// It runs on, and forks, stops and starts where it is; it moves only to a host that confines its VMs.
+		expect((await tom.forkSandbox(sandbox.id, { wait: true })).items[0]?.state).toBe("running");
+		await tom.planSandboxMove(sandbox.id);
+		expect(planMove.mock.lastCall?.[1].eligibleHosts).toEqual(["host_confined"]);
+		await tom.stopSandbox(sandbox.id, { wait: true });
+		expect((await tom.startSandbox(sandbox.id, { wait: true })).state).toBe("running");
+	});
+
 	it("names a refusal for the type by the hosts the caller may use, and a snapshot's by its host", async () => {
 		let microvmHost = true;
 		let isolatesUp = true;
@@ -4858,7 +4892,7 @@ describe("hosts", () => {
 		const token = await ops.createHostJoinToken({ name: "box" });
 		expect(token.token).toMatch(/^kth_/);
 		expect(token.command).toBe(
-			`curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url http://compute.test --token ${token.token}`,
+			`curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --url http://compute.test --token ${token.token}`,
 		);
 
 		const drained = await ops.updateHost(STUB_HOST_ID, { draining: true });

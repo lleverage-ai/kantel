@@ -425,7 +425,7 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 		body: CreateBody,
 		from: StoredSnapshot | undefined,
 		autoUpgradeFrom: StoredSnapshot | undefined,
-		{ hostPin, pool, stickyPool, snapshotPool }: Place,
+		{ hostPin, pool, stickyPool, snapshotPool, snapshotCopies }: Place,
 		{ hosts, shared }: Fleet,
 	): Promise<Placed> {
 		const eligible = requireHosts(
@@ -433,7 +433,7 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 			accountId,
 			type,
 			{ ...body.hostLabels },
-			from !== undefined,
+			from !== undefined && (snapshotCopies?.holders.map((holder) => holder.hostId) ?? []),
 			shared,
 			hostPin,
 			pool,

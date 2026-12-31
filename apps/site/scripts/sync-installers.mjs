@@ -5,6 +5,9 @@
 //
 // The copy is unstamped (tools/release/pack.sh stamps a release's version into its own copy), so it installs the latest
 // GitHub Release, checking every file against that release's SHA256SUMS. _headers serves both as text.
+//
+// The host installer, apps/host/install.sh, is copied in as host.sh the same way: always the repository's own, never a
+// release's, since it is served here so that whoever could replace a release's files can't replace what checks them.
 
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -15,14 +18,20 @@ const here = dirname(fileURLToPath(import.meta.url));
 const source = join(here, "../../../apps/cli/install-cli.sh");
 const INSTALLER_COPIES = ["cli.sh", "install-cli.sh"];
 
-let script = readFileSync(source, "utf8");
-// The release's placeholder must still be there, or the copy would pin whatever version someone stamped in.
-if (!/^KANTEL_RELEASE_VERSION="__KANTEL_VERSION__"$/m.test(script)) {
-	console.error(
-		`sync-installers: ${source} has no unstamped KANTEL_RELEASE_VERSION, so it wouldn't install the latest`,
-	);
-	process.exit(1);
+/** The installer at `path`, whose release placeholder must still be there, or the copy would pin whatever was stamped in. */
+function unstamped(path) {
+	const text = readFileSync(path, "utf8");
+	if (!/^KANTEL_RELEASE_VERSION="__KANTEL_VERSION__"$/m.test(text)) {
+		console.error(
+			`sync-installers: ${path} has no unstamped KANTEL_RELEASE_VERSION, so it wouldn't install the latest`,
+		);
+		process.exit(1);
+	}
+	return text;
 }
+writeFileSync(join(here, "../public/host.sh"), unstamped(join(here, "../../host/install.sh")), { mode: 0o644 });
+
+let script = unstamped(source);
 // The unstamped copy installs the latest release, so it must read that release's files. Until the latest release has
 // the native binaries (kantel-<os>-<arch>, since Kantel's CLI became a Go binary), the site serves that release's own
 // installer instead, which matches its files; the release workflow redeploys the site once a release has them. CI
@@ -57,4 +66,6 @@ writeFileSync(
 		sha256: createHash("sha256").update(script).digest("hex"),
 	})}\n`,
 );
-console.log(`sync-installers: ${from} into public/ as ${INSTALLER_COPIES.join(" and ")}`);
+console.log(
+	`sync-installers: ${from} into public/ as ${INSTALLER_COPIES.join(" and ")}, apps/host/install.sh as host.sh`,
+);

@@ -44,7 +44,7 @@ Kantel Connect, a link through kantel.dev for hosts and self-hosted control plan
 To check a machine before it joins, run the installer with `--check`. It downloads `kantel-host` into a temporary directory, checks it against `SHA256SUMS`, runs its `doctor` from there and installs nothing:
 
 ```sh
-curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --check
+curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --check
 ```
 
 ```text
@@ -70,24 +70,31 @@ On a machine that already has `kantel-host`, `sudo kantel-host doctor` runs the 
 
 ## Get kantel-host and the images
 
-Each of Kantel's [GitHub Releases](https://github.com/lleverage-ai/kantel/releases) carries `kantel-host` for Linux on x86_64 and arm64 (`kantel-host-linux-amd64`, `kantel-host-linux-arm64`), the host installer `install.sh`, and `SHA256SUMS`. The join command Kantel prints runs that installer from the latest release:
+Each of Kantel's [GitHub Releases](https://github.com/lleverage-ai/kantel/releases) carries `kantel-host` for Linux on x86_64 and arm64 (`kantel-host-linux-amd64`, `kantel-host-linux-arm64`), the host installer `install.sh`, and `SHA256SUMS`. The join command Kantel prints runs that installer, as kantel.dev serves it, which installs the latest release:
 
 ```sh
-curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url https://kantel.example.com --token kth_…
+curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --url https://kantel.example.com --token kth_…
 ```
 
-The line works the same in bash, zsh and fish, since the script runs under `sh`. It picks the binary for the machine's architecture, downloads it with `SHA256SUMS` from the same release, refuses it if its SHA-256 doesn't match or [Kantel didn't build it](#what-the-installer-checks), and then runs `kantel-host install` with the options after `--`. Its own options come first: `--version 0.2.0` installs that release rather than the latest, `--no-join` only puts the binary in `/usr/local/bin`, and `--check` only [checks the machine](#check-a-machine). `--dry-run`, anywhere in the options, [shows what the install would do](#see-what-install-will-do) and changes nothing.
+The line works the same in bash, zsh and fish, since the script runs under `sh`. It picks the binary for the machine's architecture, downloads it with `SHA256SUMS` from the same release, refuses it unless [Kantel's release workflow built it](#what-the-installer-checks), and then runs `kantel-host install` with the options after `--`. Its own options come first: `--version 0.2.0` installs that release rather than the latest, `--no-join` only puts the binary in `/usr/local/bin`, and `--check` only [checks the machine](#check-a-machine). `--dry-run`, anywhere in the options, [shows what the install would do](#see-what-install-will-do) and changes nothing.
 
 ### What the installer checks
 
-`SHA256SUMS` shows that the download is whole, but it comes from the same place as the binary. So the script also checks who built it, where it can, and its output says what it checked:
+The installer comes from kantel.dev, which is deployed from Kantel's main branch, apart from the releases. So whoever could replace a release's files couldn't replace the script that checks them. It installs a binary only when:
 
-- **`Checked with gh`** or **`Checked with cosign`**: `gh`, or `cosign` 3 or later, is on the machine, and the release's attestation is signed by Kantel's release workflow on its main branch. `gh` needs no sign-in for this. This is the check a host makes of its [updates](#what-an-update-checks).
-- **`Not checked who built`**: neither is there, or there is no `attestation.sigstore.json` beside the files. A shell script can't check a signature itself, so the install goes on with the SHA-256 alone. For files from Kantel's own releases the script still asks GitHub whether it lists an attestation from Kantel's repository for that SHA-256, as it does for every release, and says so. That doesn't check the signature, nor which workflow or branch made it.
+- its SHA-256 matches the release's `SHA256SUMS`, which shows that the download is whole;
+- its [build provenance attestation](https://docs.github.com/en/actions/concepts/security/artifact-attestations) is signed by Kantel's release workflow on its main branch. The script checks that with [cosign](https://github.com/sigstore/cosign), which it downloads (146 MB) and holds to a SHA-256 of its own, so there's nothing to install first;
+- it's `kantel-host`, of the release asked for: `--version`'s, or the one GitHub names as the latest.
 
-Add `--require-attestation`, before the other options, to stop unless `gh` or `cosign` checked the signature and the workflow.
+This is the check a host makes of its [updates](#what-an-update-checks). It needs to reach github.com, api.github.com and tuf-repo-cdn.sigstore.dev. If it can't, or a check says no, nothing is installed and the script says why.
 
-If a check says no, or GitHub lists no attestation, nothing is installed. To check a binary you downloaded yourself, run `gh attestation verify kantel-host-linux-amd64 --repo lleverage-ai/kantel`.
+To install from a mirror, set `KANTEL_RELEASE_URL` to the directory that holds the release's files. They're checked the same way.
+
+For a build of your own, or a network that can't reach those hosts, put `--allow-unverified` right after `sh -s --`. The script then checks only that the binary matches the `SHA256SUMS` beside it, so whoever can change those two files can run anything as root on your machine.
+
+The copy of the installer in each release (`install.sh`) makes the same checks, from the first release after 0.17.1. Older releases' copies check the signature only where `gh` or `cosign` 3 is installed. Control planes from before this print a command that runs the release's copy; replace its URL with `https://kantel.dev/host.sh`.
+
+To check a binary you downloaded yourself, run `gh attestation verify kantel-host-linux-amd64 --repo lleverage-ai/kantel`.
 
 To build `kantel-host` yourself instead, with Go 1.26 or later:
 
@@ -123,10 +130,10 @@ apps/host/dist/kantel-host manifest ~/kantel-images
 In the console, open **Settings**, then **Hosts**, and select **Add a host** (or run `kantel hosts add <name>`). It makes a one-time token for the space you're in, your personal space or an organisation you're an admin of, and shows the command to run on the machine:
 
 ```sh
-curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url https://app.kantel.dev --token kth_…
+curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --url https://app.kantel.dev --token kth_…
 ```
 
-That is the host installer on Kantel's latest GitHub Release, below. The host belongs to that space: only its members' sandboxes run on it. Add any of the [installer's flags](#what-the-installer-does) after the token. See [Your own hosts](/own-hosts/).
+That is Kantel's host installer, below. The host belongs to that space: only its members' sandboxes run on it. Add any of the [installer's flags](#what-the-installer-does) after the token. See [Your own hosts](/own-hosts/).
 
 ### On a self-hosted control plane
 
@@ -149,7 +156,7 @@ kantel-admin host add --name builder-1 --label zone=ams
 A token works once, and for an hour unless `--expires-minutes` says otherwise. The host takes its name and labels from it. On the machine, run the printed command:
 
 ```sh
-curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url https://kantel.example.com --token kth_…
+curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --url https://kantel.example.com --token kth_…
 ```
 
 ### Over a private network
@@ -199,7 +206,7 @@ Every step can run again. A file already in place with the right digest is kept,
 `--dry-run` prints every step: each download with its URL and expected SHA-256, each directory and file it writes with its mode, the systemd unit and the `systemctl` commands, and the registration. Then it exits without changing anything, and without using the token:
 
 ```sh
-curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --dry-run --url https://kantel.example.com --token kth_…
+curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --dry-run --url https://kantel.example.com --token kth_…
 ```
 
 ```text
@@ -268,7 +275,7 @@ Over the mesh, hosts fetch sticky disk versions from each other. A host fetches 
 A machine with no usable `/dev/kvm` can still run isolates, with `kantel-isolate` straight on the host rather than inside a microVM:
 
 ```sh
-curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url https://kantel.example.com --token kth_… --tiers isolate --isolate-runtime native --images …
+curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --url https://kantel.example.com --token kth_… --tiers isolate --isolate-runtime native --images …
 ```
 
 Every isolate of an account then runs in one process on the host, with no VM around it, so give such a host only code you trust. `kantel-host` keeps accounts' runtimes apart as far as it can without one: each runs as a uid of its own (from 1900000000), in a cgroup of its own (`/sys/fs/cgroup/kantel-isolate`, with the account's memory as `memory.max` and a `pids.max`), and reaches the host only through Unix sockets in its own directory under `/run/kantel-isolate`. A host installed with workerd and updated by its binary alone keeps running workerd, with a warning in its log, until the install command is run again. The install fetches `kantel-isolate-amd64` (or `-arm64`) and `isolate-assets-amd64.tar.gz` from the images, which image releases carry from the first one built with `kantel-isolate`; older releases have neither. The binary needs glibc 2.36 or later.
@@ -283,6 +290,14 @@ A microVM is kept in by the CPU's virtualisation (KVM), and the Firecracker proc
 - **`false`**, for a host installed before that or with `--allow-unconfined-vms`: `kantel-host` runs Firecracker as its own user, so only the VM itself keeps a sandbox in. It warns in its log, in `sudo kantel-host doctor` and on the console's Hosts page, and the host's record has `vmsConfined: false`.
 
 Updating a host, or running install again, never changes the setting. A host that several accounts share should have it: once its record says `vmsConfined: true`, set `requireConfinedVMs` to `true` and restart `kantel-host`.
+
+On a deployment whose shared hosts run several accounts' sandboxes, set `KANTEL_REQUIRE_CONFINED_VMS=on` once they do. New microVMs then go only on shared hosts whose record says `vmsConfined: true`:
+
+- A host that says `false`, or says nothing (`kantel-host` from before it could), gets no new microVMs. Its record has `refusesNewMicrovms: true`, and the console's Hosts page, `kantel-admin host list` and `kantel-admin host info` mark it.
+- What is on such a host already carries on. It starts, resumes and forks there, and a sandbox can still be made there from a snapshot the host holds. Moves off it work, but only to a host that qualifies.
+- A sandbox [made again](/sandboxes/lifecycle/) after its host is lost goes only on a host that qualifies.
+- A create with no host left is refused with `503 unavailable`, and its message says why. One of type `auto` becomes an isolate.
+- An account's [own hosts](/own-hosts/) aren't asked, since they run that account's sandboxes only. Isolates aren't affected.
 
 VMs already running when a host is updated carry on as they are, until they next stop and start.
 

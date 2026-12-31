@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -91,7 +93,7 @@ func inView(t *testing.T, spool string, cfg LaunchConfig, f func(v *view)) {
 		t.Skipf("can't mount here: %v", err)
 	}
 	defer empty.Close()
-	c := &Confiner{spool: spool, empty: empty, used: map[uint32]bool{}}
+	c := &Confiner{spool: spool, groups: filepath.Join(t.TempDir(), "groups"), empty: empty, used: map[uint32]bool{}}
 	if err := onOwnThread(func() error {
 		v, err := c.enter(cfg, vmmGroup+1)
 		if err == nil {
@@ -139,7 +141,7 @@ func TestAViewThroughALinkedRoot(t *testing.T) {
 	}
 	linked := filepath.Join(root, "vm")
 	state, mem := filepath.Join(linked, "state"), filepath.Join(linked, "mem")
-	inView(t, "", LaunchConfig{Binary: binary, Dir: linked, Reads: []string{state, mem}}, func(v *view) {
+	inView(t, "", LaunchConfig{Binary: binary, Dir: linked, Snapshot: []string{state, mem}}, func(v *view) {
 		holds(t, v.names[state], "state")
 		holds(t, v.names[mem], "mem")
 		holds(t, state, "state")
@@ -171,7 +173,7 @@ func TestAViewKeepsSpooledMemoryTheSpoolMoves(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	inView(t, spool, LaunchConfig{Binary: binary, Dir: vm, Reads: []string{state, mem}}, func(v *view) {
+	inView(t, spool, LaunchConfig{Binary: binary, Dir: vm, Snapshot: []string{state, mem}}, func(v *view) {
 		close(entered)
 		<-moved
 		if _, err := os.Stat(spooled); err == nil {
@@ -192,7 +194,7 @@ func TestAViewLeavesFirecrackerItsMode(t *testing.T) {
 		binary := write(t, filepath.Join(dir, "firecracker"), "fc", mode)
 		vm := filepath.Join(dir, "vm")
 		mem := write(t, filepath.Join(vm, "mem"), "mem", 0o700)
-		inView(t, "", LaunchConfig{Binary: binary, Dir: vm, Reads: []string{mem}}, func(*view) {})
+		inView(t, "", LaunchConfig{Binary: binary, Dir: vm, Snapshot: []string{mem}}, func(*view) {})
 		info, err := os.Stat(binary)
 		if err != nil {
 			t.Fatal(err)
@@ -203,5 +205,123 @@ func TestAViewLeavesFirecrackerItsMode(t *testing.T) {
 		if info, _ := os.Stat(mem); info.Mode().Perm() != 0o640 {
 			t.Errorf("a memory file is left %o", info.Mode().Perm())
 		}
+	}
+}
+
+// No two snapshots' files are given one group, whatever stops the host between them; a file keeps the one it has.
+func TestSnapshotFilesNeverShareAGroup(t *testing.T) {
+	groups := filepath.Join(t.TempDir(), "groups")
+	seen := map[uint32]bool{}
+	take := func(c *Confiner, gid uint32) uint32 {
+		t.Helper()
+		group, err := c.fileGroup(gid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if group < fileGroups || group >= fileGroups+fileGroupCount {
+			t.Fatalf("group %d isn't a snapshot file's", group)
+		}
+		return group
+	}
+	for range 3 {
+		c := &Confiner{groups: groups}
+		for range groupBlock + 1 {
+			group := take(c, 0)
+			if seen[group] {
+				t.Fatalf("group %d was given twice", group)
+			}
+			seen[group] = true
+			if again := take(c, group); again != group {
+				t.Fatalf("a file of group %d is given %d", group, again)
+			}
+		}
+	}
+	// One picked at random, by a kantel-host from before they were counted, may be another file's too.
+	if old := uint32(vmmGroup + vmmIDs + 7); take(&Confiner{groups: groups}, old) == old {
+		t.Error("a file keeps a group picked at random")
+	}
+	if err := os.WriteFile(groups, []byte("not a number\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if group, err := (&Confiner{groups: groups}).fileGroup(0); err == nil {
+		t.Errorf("gave group %d without knowing which are given", group)
+	}
+}
+
+// VMs restored from one snapshot at once are let read its file by the same group: one given to each would shut out all but
+// the last.
+func TestVMsRestoringOneSnapshotShareItsGroup(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("needs root, to give a file a group")
+	}
+	dir := t.TempDir()
+	c := &Confiner{groups: filepath.Join(dir, "groups")}
+	for i := range 50 {
+		mem := write(t, filepath.Join(dir, strconv.Itoa(i)), "mem", 0o600)
+		groups := make(chan uint32, 8)
+		start := make(chan struct{})
+		for range cap(groups) {
+			go func() {
+				<-start
+				v := &view{names: map[string]string{}, links: map[string]string{}}
+				if err := c.pin(v, mem, 0); err != nil {
+					t.Error(err)
+				}
+				for _, mt := range v.mounts {
+					_ = unix.Close(mt.tree)
+				}
+				groups <- append(v.groups, 0)[0]
+			}()
+		}
+		close(start)
+		first := <-groups
+		for range cap(groups) - 1 {
+			if group := <-groups; group != first || group == 0 {
+				t.Fatalf("one VM has group %d, another %d", first, group)
+			}
+		}
+	}
+}
+
+// A snapshot's files are its VMs' alone, whoever could read them (a Firecracker that wasn't confined leaves them readable
+// by all); what VMs share is left as it is where all may read it, and is every VM's where not.
+func TestAViewsFilesAreReadOnlyByWhoMay(t *testing.T) {
+	dir := t.TempDir()
+	vm := filepath.Join(dir, "vm")
+	mode := func(path string) (fs.FileMode, uint32) {
+		t.Helper()
+		var st unix.Stat_t
+		if err := unix.Stat(path, &st); err != nil {
+			t.Fatal(err)
+		}
+		return fs.FileMode(st.Mode & 0o777), st.Gid
+	}
+	binary := write(t, filepath.Join(dir, "firecracker"), "fc", 0o755)
+	kernel := write(t, filepath.Join(dir, "vmlinux"), "kernel", 0o644)
+	private := write(t, filepath.Join(dir, "initramfs"), "initramfs", 0o600)
+	state := write(t, filepath.Join(vm, "state"), "state", 0o644)
+	mem := write(t, filepath.Join(vm, "mem"), "mem", 0o666)
+	if err := os.Chmod(mem, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	inView(t, "", LaunchConfig{Binary: binary, Dir: vm, Images: []string{kernel, private, ""}, Snapshot: []string{state, mem}}, func(v *view) {
+		holds(t, v.names[kernel], "kernel")
+		holds(t, v.names[mem], "mem")
+		_, ofState := mode(v.names[state])
+		_, ofMem := mode(v.names[mem])
+		if !slices.Equal(v.groups, []uint32{vmmGroup, ofState, ofMem}) || ofState == ofMem {
+			t.Errorf("the VM has groups %v; its files' are %d and %d", v.groups, ofState, ofMem)
+		}
+	})
+	for _, path := range []string{state, mem} {
+		if perm, group := mode(path); perm != 0o640 || group < fileGroups {
+			t.Errorf("%s is left %o, group %d", filepath.Base(path), perm, group)
+		}
+	}
+	if perm, group := mode(kernel); perm != 0o644 || group == vmmGroup {
+		t.Errorf("a kernel all may read is left %o, group %d", perm, group)
+	}
+	if perm, group := mode(private); perm != 0o640 || group != vmmGroup {
+		t.Errorf("an image only the host could read is left %o, group %d", perm, group)
 	}
 }

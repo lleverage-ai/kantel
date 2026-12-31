@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -61,8 +62,29 @@ func tiers(h api.Host, sep string) string {
 	names := make([]string, len(h.Tiers))
 	for i, t := range h.Tiers {
 		names[i] = string(t)
+		if t == api.SandboxTypeMicrovm && refusesNewMicrovms(h) {
+			names[i] += " (no new ones)"
+		}
 	}
 	return strings.Join(names, sep)
+}
+
+// refusesNewMicrovms is whether the deployment puts no new microVM on h, a shared host that hasn't said it confines them.
+func refusesNewMicrovms(h api.Host) bool { return h.RefusesNewMicrovms != nil && *h.RefusesNewMicrovms }
+
+// confined says whether h confines each VM's process, and what comes of it where it hasn't said it does.
+func confined(h api.Host) string {
+	said := ""
+	if h.VmsConfined != nil {
+		said = map[bool]string{true: "yes", false: "no: see why with sudo kantel-host doctor on it"}[*h.VmsConfined]
+	}
+	if !refusesNewMicrovms(h) {
+		return said
+	}
+	if said == "" {
+		said = "not said: update kantel-host on it"
+	}
+	return said + ". New microVMs go only on shared hosts that confine them, so none are placed here; those here carry on"
 }
 
 func hostTable(c *cli.Context, hosts []api.Host) string {
@@ -122,6 +144,7 @@ func describeHost(c *cli.Context, h api.Host) string {
 		{"machine", strings.Join(machine, " ")},
 		{"runs", tiers(h, ", ")},
 		{"kvm", kvm},
+		{"VMs confined", confined(h)},
 		{"sandboxes", strconv.FormatInt(h.Allocated.Sandboxes, 10)},
 		{"pool", deref(h.PoolID)},
 		{"labels", strings.Join(labels, ", ")},
@@ -401,6 +424,24 @@ func hostAdd(c *cli.Context, sys System) error {
 	return nil
 }
 
+// installerOptions splits off the options at the front of args that are the installer's own (apps/host/install.sh), which
+// it reads only before any of kantel-host's.
+func installerOptions(args []string) (own, rest []string) {
+	n := 0
+	for n < len(args) {
+		switch arg := args[n]; {
+		case arg == "--version" && n+1 < len(args):
+			n += 2
+		case strings.HasPrefix(arg, "--version="),
+			arg == "--allow-unverified", arg == "--require-attestation", arg == "--no-join", arg == "--check":
+			n++
+		default:
+			return args[:n], args[n:]
+		}
+	}
+	return args, nil
+}
+
 func hostJoin(c *cli.Context, sys System) error {
 	url, hasURL := c.Str("url")
 	token, hasToken := c.Str("token")
@@ -425,7 +466,8 @@ func hostJoin(c *cli.Context, sys System) error {
 	if err != nil {
 		return err
 	}
-	args := append([]string{"--url", cli.Origin(base), "--token", token}, c.Rest...)
+	own, rest := installerOptions(c.Rest)
+	args := slices.Concat(own, []string{"--url", cli.Origin(base), "--token", token}, rest)
 	c.Note("kantel-admin: running " + installer + " " + redact(strings.Join(args, " "), token))
 	ran, err := sys.Spawn(c.Ctx, "sh", append([]string{"-s", "--"}, args...), SpawnOptions{Input: &script})
 	if err != nil {

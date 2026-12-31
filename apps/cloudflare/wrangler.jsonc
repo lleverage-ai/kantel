@@ -115,6 +115,9 @@
 		// Expiry of automatic snapshots past their expiresAt (packages/compute, expireSnapshots). The deployment runs one
 		// stack object, whose first pass waits 15 minutes after it starts, past a deploy's overlap with the one it replaces.
 		"KANTEL_SNAPSHOT_EXPIRY": "on",
+		// `on` puts new microVMs only on shared hosts that say they confine each VM's process (packages/compute,
+		// refusesNewVms). An account's own hosts aren't asked. Empty: off.
+		"KANTEL_REQUIRE_CONFINED_VMS": "",
 		// `on` keeps webhooks' signing secrets and the header values of telemetry exports and proxies' upstreams sealed with
 		// the KANTEL_SECRETS_KEY secret (packages/compute, stored-secrets.ts), those stored already included. Off until a
 		// version that reads them sealed has been deployed, as one from before can't; `undo` opens them for a rollback.

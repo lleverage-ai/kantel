@@ -29,6 +29,11 @@ type SandboxType = computeSchema.SandboxType;
  */
 export const HOST_SEEN_PRECISION_MS = 60_000;
 
+/** Why a host that `refusesNewVms` takes no microVM, after what names it. */
+const UNCONFINED =
+	"is shared and hasn't said that it confines each VM's process, which this deployment asks of a shared host before " +
+	"it takes a new microVM. Its operator can update kantel-host there, or see why with kantel-host doctor";
+
 /** "a" or "an" before a sandbox type: an isolate, a microvm. */
 function article(type: string): string {
 	return /^[aeiou]/i.test(type) ? "an" : "a";
@@ -90,6 +95,7 @@ function hostTemplateChanged(known: StoredHost, next: StoredHost): boolean {
 		known.arch !== next.arch ||
 		known.kvm !== next.kvm ||
 		known.version !== next.version ||
+		known.vmsConfined !== next.vmsConfined ||
 		JSON.stringify(known.tiers) !== JSON.stringify(next.tiers) ||
 		JSON.stringify(known.cpuFingerprint) !== JSON.stringify(next.cpuFingerprint) ||
 		JSON.stringify(known.runtimeFingerprints) !== JSON.stringify(next.runtimeFingerprints)
@@ -108,18 +114,21 @@ export interface HostRegistryOptions {
 	readonly sharedHosts?: (userId: string) => Promise<boolean>;
 	/** `KANTEL_ACCOUNT_HOSTS`. Off, a call for an account's own hosts is `not_supported`. */
 	readonly accountHosts?: boolean;
+	/** `KANTEL_REQUIRE_CONFINED_VMS` (`ComputeServiceOptions.requireConfinedVms`): see `refusesNewVms`. */
+	readonly requireConfinedVms?: boolean;
 }
 
 export interface HostRegistry {
 	/** Every host as it is now, oldest first, its record brought up to date. */
 	ensureHosts(read?: Promise<BackendCapabilities>): Promise<StoredHost[]>;
 	moveHost(host: StoredHost, into: StoredPool): Promise<StoredHost>;
+	refusesNewVms(host: StoredHost): boolean;
 	requireHosts(
 		hosts: readonly StoredHost[],
 		accountId: string,
 		type: SandboxType,
 		labels: { readonly [key: string]: string },
-		affine: boolean,
+		affine: boolean | readonly string[],
 		shared: boolean,
 		pin?: string,
 		pool?: PoolChoice,
@@ -129,7 +138,7 @@ export interface HostRegistry {
 		accountId: string,
 		type: SandboxType,
 		labels: { readonly [key: string]: string },
-		affine: boolean,
+		affine: boolean | readonly string[],
 		shared: boolean,
 		refuse?: boolean,
 		pool?: PoolChoice,
@@ -510,6 +519,17 @@ export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 	}
 
 	/**
+	 * Whether the deployment puts no new microVM on `host`: with `requireConfinedVms`, a host several accounts share that
+	 * doesn't say its VMs are confined, one that says nothing (from before it could) included. What has its disk there
+	 * still starts, resumes and forks there, so turning it on strands nothing. An account's own host is its own to trust.
+	 */
+	const refusesNewVms = (host: StoredHost): boolean =>
+		options.requireConfinedVms === true &&
+		host.accountId === undefined &&
+		host.vmsConfined !== true &&
+		host.tiers.includes("microvm");
+
+	/**
 	 * The hosts of `hosts` (`ensureHosts`'s answer) an account's sandbox of `type` may go on: online, running the type
 	 * and carrying every label; `unavailable` when none does. An account with hosts of its own (account hosts) that
 	 * qualify uses only those; otherwise the deployment's shared hosts. Another account's hosts never qualify.
@@ -518,6 +538,8 @@ export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 	 * a snapshot), every qualifying host the account may use, its own and shared alike, draining ones too (a drain stops
 	 * new sandboxes, not what a host already holds). The backend boots it where its disk is, only if that host is in the
 	 * list; preferring the account's hosts there would leave a disk on a shared host with nowhere eligible to boot.
+	 * Where it may also go on a host that would first be sent a copy (a move, a create from a saved snapshot), the hosts
+	 * that have it: any other is new to it, so must be one that takes new VMs (`refusesNewVms`).
 	 *
 	 * `shared`: whether the caller may use the shared hosts at all (`ComputeServiceOptions.sharedHosts`); without, only
 	 * the account's own.
@@ -532,7 +554,7 @@ export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 		accountId: string,
 		type: SandboxType,
 		labels: { readonly [key: string]: string },
-		affine: boolean,
+		affine: boolean | readonly string[],
 		shared: boolean,
 		pin?: string,
 		pool?: PoolChoice,
@@ -542,6 +564,9 @@ export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 			const eligible =
 				pinned === undefined ? [] : requireHostsOrNone([pinned], accountId, type, labels, affine, shared, false, pool);
 			if (eligible.length === 0) {
+				if (type === "microvm" && affine !== true && pinned?.state === "online" && refusesNewVms(pinned)) {
+					throw placementError("unavailable", "host_unavailable", `The host ${pinned.name} ${UNCONFINED}`);
+				}
 				throw placementError(
 					"unavailable",
 					"host_unavailable",
@@ -559,7 +584,7 @@ export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 		accountId: string,
 		type: SandboxType,
 		labels: { readonly [key: string]: string },
-		affine: boolean,
+		affine: boolean | readonly string[],
 		shared: boolean,
 		refuse = false,
 		pool?: PoolChoice,
@@ -571,24 +596,35 @@ export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 				(host) =>
 					pool === undefined || (host.accountId === undefined ? host.poolId === pool.shared : host.poolId === pool.own),
 			)
-			.filter((host) => host.state === "online" || (affine && host.state === "draining"));
+			.filter((host) => host.state === "online" || (affine !== false && host.state === "draining"));
 		const typed = up.filter((host) => host.tiers.includes(type));
 		const qualifying = typed.filter((host) =>
 			Object.entries(labels).every(([key, value]) => host.labels[key] === value),
 		);
 		const own = qualifying.filter((host) => host.accountId === accountId);
-		const common = shared ? qualifying.filter((host) => host.accountId === undefined) : [];
-		const eligible = (affine ? [...own, ...common] : own.length > 0 ? own : common).map((host) => host.id);
+		const holds = (host: StoredHost) => (typeof affine === "boolean" ? affine : affine.includes(host.id));
+		const common = qualifying.filter(
+			(host) => host.accountId === undefined && (type !== "microvm" || holds(host) || !refusesNewVms(host)),
+		);
+		const eligible = (affine !== false ? [...own, ...common] : own.length > 0 ? own : common).map((host) => host.id);
 		if (eligible.length === 0 && refuse) {
+			if (qualifying.length > 0) {
+				throw placementError(
+					"unavailable",
+					affine === false ? "no_host_for_type" : "host_unavailable",
+					`Every host that could run it ${UNCONFINED}`,
+				);
+			}
 			// Bound to its disk or snapshot, it can go only on that one host, whatever else the fleet has: that host is the
 			// reason, as it is when the boot finds it gone with other hosts up.
-			const reason: PlacementReason = affine
-				? "host_unavailable"
-				: up.length === 0
-					? "no_host"
-					: typed.length === 0
-						? "no_host_for_type"
-						: "no_host_with_labels";
+			const reason: PlacementReason =
+				affine !== false
+					? "host_unavailable"
+					: up.length === 0
+						? "no_host"
+						: typed.length === 0
+							? "no_host_for_type"
+							: "no_host_with_labels";
 			const what = `${article(type)} ${type} sandbox${reason === "no_host_with_labels" ? " with those host labels" : ""}`;
 			throw placementError(
 				"unavailable",
@@ -855,6 +891,7 @@ export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 	return {
 		ensureHosts,
 		moveHost,
+		refusesNewVms,
 		requireHosts,
 		requireHostsOrNone,
 		placementPool,

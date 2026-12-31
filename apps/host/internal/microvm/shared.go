@@ -365,7 +365,7 @@ func (m *Manager) restoreParallel(ctx context.Context, vm, diskPath, statePath, 
 	}()
 	go func() {
 		defer wg.Done()
-		machine, launchErr = m.launch(ctx, vm, statePath, memPath)
+		machine, launchErr = m.launch(ctx, vm, fc.LaunchConfig{Snapshot: []string{statePath, memPath}})
 		launchMs = elapsed(start)
 	}()
 	wg.Wait()

@@ -1,4 +1,5 @@
 /** A host joining: the tokens that let it, the credential it is given for one, and its connection checked by that. */
+import { DEFAULT_HOST_JOIN_COMMAND } from "@kantel/compute";
 import { type Clock, KantelError } from "@kantel/contracts";
 import { parseHostFacts } from "./facts.ts";
 import { hashSecret, secret, shortId } from "./ids.ts";
@@ -43,8 +44,6 @@ export interface ExternalJoinTokens {
 	>;
 }
 
-const DEFAULT_JOIN_COMMAND =
-	"curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url {url} --token {token}";
 const LABEL_KEY = /^[a-z0-9][a-z0-9._/-]{0,62}$/i;
 
 export function labelsOf(value: unknown): { [key: string]: string } {
@@ -114,7 +113,7 @@ export function createJoining(options: JoiningOptions): Joining {
 			};
 			await store.insertJoinToken(record);
 			const url = options.publicUrl.replace(/\/+$/, "");
-			const command = (options.joinCommand ?? DEFAULT_JOIN_COMMAND)
+			const command = (options.joinCommand ?? DEFAULT_HOST_JOIN_COMMAND)
 				.replaceAll("{url}", url)
 				.replaceAll("{token}", token);
 			return { id: record.id, token, command, expiresAt: record.expiresAt };

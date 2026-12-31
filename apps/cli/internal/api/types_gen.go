@@ -1770,6 +1770,8 @@ type Host struct {
 	OS                   *string     `json:"os,omitempty"`
 	// The pool it is in (`Pool`): one of its account's pools, or of the deployment's for a shared host. Absent only from a host this control plane hasn't seen since pools came in.
 	PoolID *string `json:"poolId,omitempty"`
+	// `true` when the deployment puts no new microVM on this host: it asks a shared host for `vmsConfined: true` first (`KANTEL_REQUIRE_CONFINED_VMS`), and this one says `false` or nothing. MicroVMs already on it run on, start again and fork there, and move off it. Absent otherwise.
+	RefusesNewMicrovms *bool `json:"refusesNewMicrovms,omitempty"`
 	// The microVM runtimes it restores snapshots with, one for each host image it has: Firecracker, guest kernel, image, sticky drives and balloon, such as `firecracker=v1.17.0;kernel=6.1.102+0123456789ab;image=host-images-20261103;sticky=4`. A snapshot's memory restores only onto a host with its runtime among these and the same CPU. Absent for a host without microVMs, or one from before it said.
 	RuntimeFingerprints []string `json:"runtimeFingerprints,omitzero"`
 	// The most bytes of saved snapshots each account may keep on this host. Each saved snapshot counts at its full size, the files it shares with other snapshots included, so copies that share files count separately. A save past it answers `exhausted`. Absent: no limit.

@@ -280,6 +280,14 @@ describe("deploy config", () => {
 		expect(() => gatewayConfig({ ...access, KANTEL_SNAPSHOT_EXPIRY: "yes" })).toThrow("KANTEL_SNAPSHOT_EXPIRY");
 	});
 
+	it("asks shared hosts to confine their VMs only once the var says so, read strictly", () => {
+		const access = { KANTEL_ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com", KANTEL_ACCESS_AUD: "aud" };
+		const deployed = deployConfig(rawConfig, deployValues(configured, "deploy")).vars as Record<string, string>;
+		expect(gatewayConfig({ ...access, ...deployed }).requireConfinedVms).toBeUndefined();
+		expect(gatewayConfig({ ...access, KANTEL_REQUIRE_CONFINED_VMS: "on" }).requireConfinedVms).toBe(true);
+		expect(() => gatewayConfig({ ...access, KANTEL_REQUIRE_CONFINED_VMS: "yes" })).toThrow("CONFINED_VMS");
+	});
+
 	it("leaves the lost-host deadline at its default unless KANTEL_HOST_LOST_AFTER_MINUTES sets it, read strictly", () => {
 		const access = { KANTEL_ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com", KANTEL_ACCESS_AUD: "aud" };
 		const deployed = deployConfig(rawConfig, deployValues(configured, "deploy")).vars as Record<string, string>;

@@ -906,19 +906,31 @@ function UpdateFailure({ host, now }: { host: Host; now: number }) {
 	);
 }
 
-/** In an opened host, that its VMs aren't confined, and where to see why. */
+/** In an opened host, that its VMs aren't confined or it hasn't said, what that keeps off it, and where to see why. */
 function UnconfinedVms({ host }: { host: Host }) {
-	if (host.vmsConfined !== false) return null;
+	if (host.vmsConfined !== false && host.refusesNewMicrovms !== true) return null;
 	return (
 		<Notice level="warning" announce={false}>
-			VMs on this host aren't confined: their processes share the host agent's own user. Run sudo kantel-host doctor on
-			the machine to see why.
+			{host.vmsConfined === false
+				? "VMs on this host aren't confined: their processes share the host agent's own user."
+				: "This host hasn't said whether its VMs are confined. Update its host agent so that it does."}
+			{host.refusesNewMicrovms === true
+				? " New microVMs go only on shared hosts that confine them, so none are placed here. Those already here carry on."
+				: null}
+			{host.vmsConfined === false ? " Run sudo kantel-host doctor on the machine to see why." : null}
 		</Notice>
 	);
 }
 
-/** "Ubuntu 24.04 x86_64", when it has no /dev/kvm, that it runs isolates only, and when they aren't, that VMs aren't confined. */
+/** In a host's row, what `UnconfinedVms` says once it's opened: that it takes no new microVMs, or that VMs aren't confined. */
+function vmsNote(host: Host): string | undefined {
+	if (host.refusesNewMicrovms === true) return "No new microVMs";
+	return host.vmsConfined === false ? "VMs not confined" : undefined;
+}
+
+/** "Ubuntu 24.04 x86_64", when it has no /dev/kvm, that it runs isolates only, and what there is to say of its VMs (`vmsNote`). */
 function Machine({ host }: { host: Host }) {
+	const note = vmsNote(host);
 	return (
 		<span className="flex flex-col">
 			<span className="text-fg">
@@ -928,7 +940,7 @@ function Machine({ host }: { host: Host }) {
 				</span>
 			</span>
 			{host.kvm ? null : <span className="text-sm text-muted">No KVM, isolates only</span>}
-			{host.vmsConfined === false ? <span className="text-sm text-status-approval">VMs not confined</span> : null}
+			{note === undefined ? null : <span className="text-sm text-status-approval">{note}</span>}
 		</span>
 	);
 }
@@ -1152,7 +1164,7 @@ function HostPhoneRow({
 							) : host.updateAvailable === undefined ? null : (
 								<span className="text-status-approval">Out of date</span>
 							)}
-							{host.vmsConfined === false ? <span className="text-status-approval">VMs not confined</span> : null}
+							{vmsNote(host) === undefined ? null : <span className="text-status-approval">{vmsNote(host)}</span>}
 						</span>
 						<HostLabels host={host} />
 					</span>

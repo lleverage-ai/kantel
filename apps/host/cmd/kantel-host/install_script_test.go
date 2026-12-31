@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -55,7 +56,7 @@ func TestInstallScriptDryRunAndCheck(t *testing.T) {
 	run := func(root bool, args ...string) (string, int) {
 		t.Helper()
 		_ = os.Remove(calls)
-		cmd := exec.Command("sh", append([]string{script}, args...)...)
+		cmd := exec.Command("sh", append([]string{script, "--allow-unverified"}, args...)...)
 		path := os.Getenv("PATH")
 		if root {
 			path = shim + ":" + path
@@ -130,11 +131,233 @@ func TestInstallScriptDryRunAndCheck(t *testing.T) {
 	}
 }
 
-// Who built what an installer downloads: both installers, over a release in a directory, with stand-ins for curl, gh and
-// cosign as the only ones there are.
-func TestInstallersCheckWhoBuiltIt(t *testing.T) {
+// standInSource is a stand-in for one of a release's programs, a binary as they are: it says it is what follows the last line
+// of its own file, and adds what it was run with to the file $RAN.
+const standInSource = `package main
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"strings"
+)
+
+func main() {
+	self, _ := os.Executable()
+	raw, _ := os.ReadFile(self)
+	f, _ := os.OpenFile(os.Getenv("RAN"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	fmt.Fprintln(f, strings.Join(os.Args[1:], " "))
+	fmt.Printf("%s: a stand-in.\n", raw[bytes.LastIndexByte(raw, '\n')+1:])
+}
+`
+
+// What install.sh installs: only the kantel-host of the release asked for, shown by its attestation to be what Kantel's
+// release workflow built. With stand-ins for curl and cosign, which it holds to its own SHA-256.
+func TestInstallScriptInstallsOnlyWhatIsShownToBeOurs(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("install.sh runs on Linux")
+	}
+	source := filepath.Join(t.TempDir(), "main.go")
+	if err := os.WriteFile(source, []byte(standInSource), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	built := filepath.Join(t.TempDir(), "program")
+	if out, err := exec.Command("go", "build", "-o", built, source).CombinedOutput(); err != nil {
+		t.Skipf("needs Go: %v: %s", err, out)
+	}
+	raw, err := os.ReadFile(built)
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := func(is string) string { return string(raw) + "\n" + is }
+	ours, older := program("kantel-host 1.2.3"), program("kantel-host 1.2.2")
+	const (
+		release  = ".github/workflows/release.yml@refs/heads/main"
+		checked  = "Checked that Kantel's release workflow built it: kantel-host 1.2.3"
+		anyway   = "put --allow-unverified right after"
+		notOurs  = "isn't what Kantel's release workflow built"
+		notAsked = "it isn't kantel-host 1.2.3"
+	)
+	// What the stand-in cosign takes for an attestation of a file by a workflow.
+	signed := func(file, by string) string { return `{"by":"` + by + ` ` + sumOf(file) + `"}` }
+	// GitHub's answer, laid out as it is.
+	github := func(bundles ...string) string {
+		var each []string
+		for _, b := range bundles {
+			each = append(each, "    {\n      \"repository_id\": 1,\n      \"bundle_url\": \"https://x.invalid/1\",\n      \"bundle\": "+b+"\n    }")
+		}
+		return "{\n  \"attestations\": [\n" + strings.Join(each, ",\n") + "\n  ]\n}\n"
+	}
+	for name, c := range map[string]struct {
+		binary   string // "": ours
+		sums     string // what SHA256SUMS is of; "": binary
+		beside   string // attestation.sigstore.json
+		github   string // its answer; "": 404
+		missing  string // the part of the network that isn't there
+		cosign   string // added to cosign, whose SHA-256 is then another
+		mirror   bool
+		args     []string
+		installs bool
+		says     string
+	}{
+		"ours, its attestation beside it":       {beside: signed(ours, release), installs: true, says: checked},
+		"ours, its attestation at GitHub":       {github: github(signed(ours, release)), installs: true, says: checked},
+		"ours, by the second of GitHub's":       {github: github(signed(older, release), signed(ours, release)), installs: true, says: checked},
+		"another's attestation beside it":       {beside: signed(older, release), github: github(signed(ours, release)), installs: true, says: checked},
+		"changed":                               {binary: ours + "x", sums: ours, beside: signed(ours, release), says: "but SHA256SUMS says"},
+		"changed, and SHA256SUMS too":           {binary: ours + "x", beside: signed(ours, release), says: notOurs},
+		"changed, SHA256SUMS too, none beside":  {binary: ours + "x", says: "GitHub has no attestation"},
+		"built by another workflow":             {beside: signed(ours, ".github/workflows/ci.yml@refs/heads/main"), says: notOurs},
+		"built on another branch":               {github: github(signed(ours, ".github/workflows/release.yml@refs/heads/x")), says: notOurs},
+		"an older release of ours":              {binary: older, beside: signed(older, release), says: notAsked},
+		"another program of ours":               {binary: program("kantel 1.2.3"), beside: signed(program("kantel 1.2.3"), release), says: notAsked},
+		"an installer of ours":                  {binary: "#!/bin/sh\necho x >>$RAN\n", beside: signed("#!/bin/sh\necho x >>$RAN\n", release), says: notAsked},
+		"the release asked for":                 {binary: older, beside: signed(older, release), args: []string{"--version", "1.2.2"}, installs: true, says: "kantel-host 1.2.2"},
+		"another cosign":                        {beside: signed(ours, release), cosign: "x", says: anyway},
+		"no cosign":                             {beside: signed(ours, release), missing: "sigstore/cosign", says: anyway},
+		"no Sigstore":                           {beside: signed(ours, release), missing: "keys", says: "couldn't get Sigstore's keys"},
+		"no GitHub API":                         {missing: "api.github.com", says: "GitHub couldn't be asked"},
+		"no network":                            {missing: "github", says: "couldn't reach"},
+		"no network, unchecked":                 {missing: "github", args: []string{"--allow-unverified"}, says: "couldn't reach"},
+		"a mirror of ours":                      {mirror: true, beside: signed(ours, release), installs: true, says: checked},
+		"a mirror of an older release":          {mirror: true, binary: older, beside: signed(older, release), installs: true, says: "kantel-host 1.2.2"},
+		"a mirror of another than asked for":    {mirror: true, binary: older, beside: signed(older, release), args: []string{"--version=1.2.3"}, says: notAsked},
+		"a mirror, and no network":              {mirror: true, missing: "github", beside: signed(ours, release), says: anyway},
+		"a mirror, no network, unchecked":       {mirror: true, missing: "github", args: []string{"--allow-unverified"}, installs: true, says: "Not checked who built"},
+		"one's own build":                       {mirror: true, binary: program("kantel-host dev"), says: anyway},
+		"one's own build, unchecked":            {mirror: true, binary: program("kantel-host dev"), args: []string{"--allow-unverified"}, installs: true, says: "Not checked who built"},
+		"one's own build, unchecked, changed":   {mirror: true, binary: ours + "x", sums: ours, args: []string{"--allow-unverified"}, says: "but SHA256SUMS says"},
+		"ours, with an older command's options": {beside: signed(ours, release), args: []string{"--require-attestation"}, installs: true, says: checked},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			tools, bin, ran := toolsIn(t, dir, "od", "head", "sed", "tr"), filepath.Join(dir, "bin"), filepath.Join(dir, "ran")
+			if c.binary == "" {
+				c.binary = ours
+			}
+			if c.sums == "" {
+				c.sums = c.binary
+			}
+			asset := "kantel-host-linux-" + archName()
+			writeProgram(t, filepath.Join(dir, "release", asset), c.binary)
+			writeProgram(t, filepath.Join(dir, "release", "SHA256SUMS"), sumOf(c.sums)+"  "+asset+"\n")
+			if c.beside != "" {
+				writeProgram(t, filepath.Join(dir, "release", attestationAsset), c.beside)
+			}
+			if c.github != "" {
+				writeProgram(t, filepath.Join(dir, "github"), c.github)
+			}
+			// Takes only the release workflow on main, for the very file it is given.
+			cosign := `#!/bin/sh
+echo cosign >>'` + filepath.Join(dir, "verifier") + `'
+[ '` + c.missing + `' != keys ] || { echo 'Error: setting trusted material: no route to host'; exit 1; }
+case "$*" in "verify-blob-attestation --bundle "*" --type slsaprovenance1 --certificate-identity https://github.com/lleverage-ai/kantel/` + release + ` --certificate-oidc-issuer https://token.actions.githubusercontent.com "*) ;; *) exit 9 ;; esac
+for file; do :; done
+case "$(cat "$3")" in *'"` + release + ` '"$(sha256sum "$file" | cut -d ' ' -f 1)"'"'*) echo 'Verified OK'; exit 0 ;; esac
+echo 'Error: it was built by someone else'; exit 1
+`
+			writeProgram(t, filepath.Join(dir, "cosign"), cosign+c.cosign)
+			writeProgram(t, filepath.Join(tools, "curl"), `#!/bin/sh
+while [ $# -gt 0 ]; do
+	case "$1" in -o) out=$2; shift ;; https://*) url=$1 ;; esac
+	shift
+done
+[ -z '`+c.missing+`' ] || case "$url" in *'`+c.missing+`'*) printf 000; exit 6 ;; esac
+case "$url" in
+https://github.com/lleverage-ai/kantel/releases/latest) printf https://github.com/lleverage-ai/kantel/releases/tag/v1.2.3; exit 0 ;;
+https://api.github.com/repos/lleverage-ai/kantel/attestations/sha256:`+sumOf(c.binary)+`)
+	[ -f '`+dir+`/github' ] || { printf 404; exit 0; }
+	from='`+dir+`/github'; printf 200 ;;
+https://github.com/sigstore/cosign/releases/download/v3.1.4/cosign-linux-`+archName()+`) from='`+dir+`/cosign' ;;
+https://github.com/lleverage-ai/kantel/releases/download/v1.2.[23]/* | https://mirror.invalid/*) from='`+dir+`/release/'$(basename "$url") ;;
+*) exit 3 ;;
+esac
+[ -f "$from" ] || exit 22
+cat "$from" >"$out"
+`)
+			// The script with this cosign's SHA-256 for the real one's.
+			script, err := os.ReadFile("../../install.sh")
+			if err != nil {
+				t.Fatal(err)
+			}
+			pinned := regexp.MustCompile(`(?m)^(COSIGN_SHA256_[A-Z0-9]+)="[0-9a-f]{64}"$`).ReplaceAll(script, []byte(`$1="`+sumOf(cosign)+`"`))
+			writeProgram(t, filepath.Join(dir, "install.sh"), string(pinned))
+
+			cmd := exec.Command(filepath.Join(tools, "sh"), append(append([]string{filepath.Join(dir, "install.sh")}, c.args...), "--no-join")...)
+			cmd.Env = []string{"PATH=" + tools, "HOME=" + dir, "TMPDIR=" + dir, "KANTEL_BIN_DIR=" + bin, "RAN=" + ran}
+			if c.mirror {
+				cmd.Env = append(cmd.Env, "KANTEL_RELEASE_URL=https://mirror.invalid/kantel")
+			}
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != c.installs || !strings.Contains(string(out), c.says) {
+				t.Errorf("err = %v, want installed %v, saying %q:\n%s", err, c.installs, c.says, out)
+			}
+			got, _ := os.ReadFile(filepath.Join(bin, "kantel-host"))
+			if want := map[bool]string{true: c.binary}[c.installs]; string(got) != want {
+				t.Errorf("installed %d bytes, want %d", len(got), len(want))
+			}
+			// Nothing refused is run, but one of ours to ask which it is.
+			if raw, _ := os.ReadFile(ran); !c.installs && strings.Trim(string(raw), "help\n") != "" || c.says == notOurs && len(raw) > 0 {
+				t.Errorf("ran it: %q", raw)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "verifier")); err == nil && c.cosign != "" {
+				t.Error("ran a cosign that isn't the one pinned")
+			}
+			if left, _ := filepath.Glob(filepath.Join(dir, "tmp.*")); len(left) > 0 {
+				t.Errorf("left %v", left)
+			}
+		})
+	}
+}
+
+// The real thing: the latest release, by the script as it is.
+func TestInstallScriptInstallsThePublishedRelease(t *testing.T) {
+	if os.Getenv("KANTEL_NETWORK_TESTS") == "" {
+		t.Skip("downloads a release and cosign from GitHub: set KANTEL_NETWORK_TESTS=1")
+	}
+	bin := t.TempDir()
+	cmd := exec.Command("sh", "../../install.sh", "--no-join")
+	cmd.Env = append(os.Environ(), "KANTEL_BIN_DIR="+bin)
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "Checked that Kantel's release workflow built it: kantel-host ") {
+		t.Errorf("%v\n%s", err, out)
+	}
+}
+
+func writeProgram(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// toolsIn is a directory in dir with the programs an installer may count on, and more, for a PATH with no others.
+func toolsIn(t *testing.T, dir string, more ...string) string {
+	t.Helper()
+	tools := filepath.Join(dir, "tools")
+	if err := os.MkdirAll(tools, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range append(more, "sh", "awk", "basename", "cat", "chmod", "cp", "cut", "id", "mkdir", "mktemp", "mv", "rm", "sha256sum", "uname") {
+		path, err := exec.LookPath(tool)
+		if err != nil {
+			t.Skip("needs " + tool)
+		}
+		if err := os.Symlink(path, filepath.Join(tools, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return tools
+}
+
+// Who built what the CLI's installer downloads, where the machine can tell: over a release in a directory, with stand-ins
+// for curl, gh and cosign as the only ones there are.
+func TestCLIInstallerChecksWhoBuiltIt(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("its stand-ins are Linux's")
 	}
 	const (
 		yes     = "exit 0"
@@ -174,44 +397,24 @@ func TestInstallersCheckWhoBuiltIt(t *testing.T) {
 		"a mirror with it, gh says no":     {mirror: true, gh: no, beside: true, says: "someone else"},
 		"a mirror with it, cosign says so": {mirror: true, cosign: yes, beside: true, installs: true, says: "Checked with cosign"},
 	} {
-		for script, command := range map[string]string{"../../install.sh": "kantel-host", "../../../cli/install-cli.sh": "kantel"} {
-			t.Run(name+"/"+command, func(t *testing.T) {
-				dir := t.TempDir()
-				release, tools, bin := filepath.Join(dir, "release"), filepath.Join(dir, "tools"), filepath.Join(dir, "bin")
-				write := func(path, text string) {
-					t.Helper()
-					if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.WriteFile(path, []byte(text), 0o755); err != nil {
-						t.Fatal(err)
-					}
-				}
-				for _, tool := range []string{"sh", "awk", "basename", "cat", "chmod", "cp", "cut", "id", "mkdir", "mktemp", "mv", "rm", "sha256sum", "uname"} {
-					path, err := exec.LookPath(tool)
-					if err != nil {
-						t.Skip("needs " + tool)
-					}
-					if err := os.MkdirAll(tools, 0o755); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.Symlink(path, filepath.Join(tools, tool)); err != nil {
-						t.Fatal(err)
-					}
-				}
-				asset := command + "-linux-" + archName()
-				ran := filepath.Join(dir, "ran")
-				stand := "#!/bin/sh\necho ran >>" + ran + "\n"
-				write(filepath.Join(release, asset), stand)
-				write(filepath.Join(release, "SHA256SUMS"), sumOf(stand)+"  "+asset+"\n")
-				if c.beside {
-					write(filepath.Join(release, beside), "{}")
-				}
-				if c.github != "" {
-					write(filepath.Join(dir, "github"), c.github)
-				}
-				// Reads the last URL's file: GitHub's API by the SHA-256 it is asked about, anything else from the release.
-				write(filepath.Join(tools, "curl"), `#!/bin/sh
+		t.Run(name, func(t *testing.T) {
+			const command = "kantel"
+			dir := t.TempDir()
+			release, tools, bin := filepath.Join(dir, "release"), toolsIn(t, dir), filepath.Join(dir, "bin")
+			write := func(path, text string) { t.Helper(); writeProgram(t, path, text) }
+			asset := command + "-linux-" + archName()
+			ran := filepath.Join(dir, "ran")
+			stand := "#!/bin/sh\necho ran >>" + ran + "\n"
+			write(filepath.Join(release, asset), stand)
+			write(filepath.Join(release, "SHA256SUMS"), sumOf(stand)+"  "+asset+"\n")
+			if c.beside {
+				write(filepath.Join(release, beside), "{}")
+			}
+			if c.github != "" {
+				write(filepath.Join(dir, "github"), c.github)
+			}
+			// Reads the last URL's file: GitHub's API by the SHA-256 it is asked about, anything else from the release.
+			write(filepath.Join(tools, "curl"), `#!/bin/sh
 while [ $# -gt 0 ]; do
 	case "$1" in -o) out=$2; shift ;; https://* | http://*) url=$1 ;; esac
 	shift
@@ -227,41 +430,36 @@ https://github.com/lleverage-ai/kantel/releases/* | https://mirror.invalid/*)
 *) exit 3 ;;
 esac
 `)
-				// Each answers only when asked for exactly the release workflow on main.
-				const signer = "https://github.com/lleverage-ai/kantel/.github/workflows/release.yml@refs/heads/main"
-				if c.gh != "" {
-					write(filepath.Join(tools, "gh"), "#!/bin/sh\ncase \"$*\" in *--help) echo '--cert-identity'; exit 0 ;; *'--cert-identity "+signer+"') "+c.gh+" ;; esac\nexit 9\n")
+			// Each answers only when asked for exactly the release workflow on main.
+			const signer = "https://github.com/lleverage-ai/kantel/.github/workflows/release.yml@refs/heads/main"
+			if c.gh != "" {
+				write(filepath.Join(tools, "gh"), "#!/bin/sh\ncase \"$*\" in *--help) echo '--cert-identity'; exit 0 ;; *'--cert-identity "+signer+"') "+c.gh+" ;; esac\nexit 9\n")
+			}
+			if c.cosign != "" {
+				version := c.cosignVersion
+				if version == "" {
+					version = "v3.1.4"
 				}
-				if c.cosign != "" {
-					version := c.cosignVersion
-					if version == "" {
-						version = "v3.1.4"
-					}
-					write(filepath.Join(tools, "cosign"), "#!/bin/sh\ncase \"$*\" in version) echo 'GitVersion:    "+version+"'; exit 0 ;; *'--certificate-identity "+signer+" '*) "+c.cosign+" ;; esac\nexit 9\n")
-				}
-				args := append([]string{script}, c.args...)
-				if command == "kantel-host" {
-					args = append(args, "--no-join")
-				}
-				cmd := exec.Command(filepath.Join(tools, "sh"), args...)
-				cmd.Env = []string{"PATH=" + tools, "HOME=" + dir, "KANTEL_BIN_DIR=" + bin}
-				if c.mirror {
-					cmd.Env = append(cmd.Env, "KANTEL_RELEASE_URL=https://mirror.invalid/kantel")
-				}
-				out, err := cmd.CombinedOutput()
-				if (err == nil) != c.installs || !strings.Contains(string(out), c.says) {
-					t.Errorf("err = %v, want installed %v, saying %q:\n%s", err, c.installs, c.says, out)
-				}
-				if verified := c.installs && (c.gh == yes || c.cosign == yes) && c.beside; strings.Contains(string(out), "release workflow built") && !verified && c.installs {
-					t.Errorf("claims who built it, which nothing checked:\n%s", out)
-				}
-				if _, err := os.Stat(filepath.Join(bin, command)); (err == nil) != c.installs {
-					t.Errorf("installed: %v, want %v", err == nil, c.installs)
-				}
-				if _, err := os.Stat(ran); err == nil && !c.installs {
-					t.Error("it was run before it was checked")
-				}
-			})
-		}
+				write(filepath.Join(tools, "cosign"), "#!/bin/sh\ncase \"$*\" in version) echo 'GitVersion:    "+version+"'; exit 0 ;; *'--certificate-identity "+signer+" '*) "+c.cosign+" ;; esac\nexit 9\n")
+			}
+			cmd := exec.Command(filepath.Join(tools, "sh"), append([]string{"../../../cli/install-cli.sh"}, c.args...)...)
+			cmd.Env = []string{"PATH=" + tools, "HOME=" + dir, "KANTEL_BIN_DIR=" + bin}
+			if c.mirror {
+				cmd.Env = append(cmd.Env, "KANTEL_RELEASE_URL=https://mirror.invalid/kantel")
+			}
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != c.installs || !strings.Contains(string(out), c.says) {
+				t.Errorf("err = %v, want installed %v, saying %q:\n%s", err, c.installs, c.says, out)
+			}
+			if verified := c.installs && (c.gh == yes || c.cosign == yes) && c.beside; strings.Contains(string(out), "release workflow built") && !verified && c.installs {
+				t.Errorf("claims who built it, which nothing checked:\n%s", out)
+			}
+			if _, err := os.Stat(filepath.Join(bin, command)); (err == nil) != c.installs {
+				t.Errorf("installed: %v, want %v", err == nil, c.installs)
+			}
+			if _, err := os.Stat(ran); err == nil && !c.installs {
+				t.Error("it was run before it was checked")
+			}
+		})
 	}
 }

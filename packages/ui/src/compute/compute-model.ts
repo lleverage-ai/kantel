@@ -2144,6 +2144,8 @@ export interface Host {
 	readonly nestedVirtualisation: boolean;
 	/** Each VM's process runs as a user of its own. Absent when it runs no VMs or hasn't said; only false is shown. */
 	readonly vmsConfined?: boolean;
+	/** The deployment puts no new microVM on it: it's shared, and hasn't said its VMs are confined. */
+	readonly refusesNewMicrovms?: boolean;
 	readonly labels: Readonly<Record<string, string>>;
 	readonly lastSeenAt: number;
 	readonly joinedAt: number;

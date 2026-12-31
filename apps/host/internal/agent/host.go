@@ -322,7 +322,7 @@ func confiner(cfg Config, trial string) (*fc.Confiner, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	spool, _ := cfg.spool()
-	return fc.NewConfiner(ctx, cfg.Firecracker, trial, spool)
+	return fc.NewConfiner(ctx, cfg.Firecracker, trial, spool, filepath.Join(cfg.Root, "snapshot-groups"))
 }
 
 // CheckConfinement adds doctor's check that this machine can run each VM's Firecracker confined, once there is one to

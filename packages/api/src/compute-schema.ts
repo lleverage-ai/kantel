@@ -4655,6 +4655,14 @@ export const Host = Type.Object(
 					"itself keeps a sandbox in. Absent for a host that runs no VMs, or one from before it said.",
 			}),
 		),
+		refusesNewMicrovms: Type.Optional(
+			Type.Boolean({
+				description:
+					"`true` when the deployment puts no new microVM on this host: it asks a shared host for `vmsConfined: true` " +
+					"first (`KANTEL_REQUIRE_CONFINED_VMS`), and this one says `false` or nothing. MicroVMs already on it run on, " +
+					"start again and fork there, and move off it. Absent otherwise.",
+			}),
+		),
 		capacity: Type.Object(
 			{
 				vcpus: Type.Integer(),
