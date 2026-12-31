@@ -214,7 +214,7 @@ export const FilesChanging: Story = () => {
 			list: async () => {
 				count += 1;
 				setReads(count);
-				const names = Array.from({ length: 60 }, (_, at) => `run-${String(at + 1).padStart(2, "0")}.json`);
+				const names = Array.from({ length: 59 }, (_, at) => `run-${String(at + 1).padStart(2, "0")}.json`);
 				return part(["app.log", ...(count > 1 ? [`made-${count}.txt`] : []), ...names.slice(count - 1)]);
 			},
 			read: async (_id: string, _path: string, { offset, length }: FileRange) => {
