@@ -829,7 +829,8 @@ export function sandboxScreen(sandbox: Pick<Sandbox, "image">): "desktop" | "bro
 export interface CreateSandboxInput {
 	readonly accountId: string;
 	readonly name?: string;
-	readonly kind: SandboxKind;
+	/** `auto`: a microVM where a host it may go on runs them, else an isolate, as Kantel finds when it places it. */
+	readonly kind: SandboxKind | "auto";
 	/**
 	 * What it gets: vCPUs and memory for a microVM, and a disk where one was chosen; memory alone for an isolate (it
 	 * shares its account's VM's CPU). Absent: the deployment's default.
