@@ -649,6 +649,20 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a tap on a phone row's chevron opens the sandbox",
+		story: "compute--sandboxes-page--mobile",
+		page: phone,
+		run: async (page) => {
+			const row = page.locator("li.kt-sandbox-row", { hasText: "api-server" });
+			const href = await row.getByRole("link").first().getAttribute("href");
+			const at = await row.boundingBox();
+			if (at === null || href === null) throw new Error("no row that is a link");
+			// At the row's end, where the chevron is.
+			await page.touchscreen.tap(at.x + at.width - 6, at.y + at.height / 2);
+			await page.waitForURL((url) => url.href.endsWith(href));
+		},
+	},
+	{
 		name: "a chart's readings are read with the keyboard",
 		story: "compute--sandboxes-page--metrics",
 		before: (page) => page.clock.install(),
@@ -718,6 +732,22 @@ const FLOWS: readonly Flow[] = [
 			await page.getByRole("button", { name: "Try again" }).click();
 			await page.getByRole("region", { name: "octo-org" }).waitFor();
 			is("failures left", await page.getByRole("button", { name: "Try again" }).count(), 0);
+		},
+	},
+	{
+		name: "paused runners are resumed from beside the word that says so",
+		story: "compute--runners-page--broken",
+		run: async (page) => {
+			await page.getByRole("button", { name: "Resume" }).click();
+			await page.getByText("Paused", { exact: true }).waitFor({ state: "detached" });
+		},
+	},
+	{
+		name: "a snapshot is saved from the Snapshots tab",
+		story: "compute--sandbox-page--snapshots",
+		run: async (page) => {
+			await page.getByRole("button", { name: "Save snapshot" }).click();
+			await page.getByRole("dialog", { name: "Save snapshot" }).waitFor();
 		},
 	},
 	{

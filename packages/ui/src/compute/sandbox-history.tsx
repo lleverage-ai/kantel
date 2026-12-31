@@ -17,7 +17,7 @@ import {
 } from "./compute-model.ts";
 import { ConfirmDelete } from "./confirm-dialog.tsx";
 import { ShowMore, useHistory } from "./history.tsx";
-import { ReadFailed, rowHover, TableFrame, TableSkeleton, table, td, th } from "./parts.tsx";
+import { None, ReadFailed, rowHover, TableFrame, TableSkeleton, table, td, th } from "./parts.tsx";
 import { type ForkCalls, forkSandbox, unless, useForking, whyNoForkFrom } from "./sandbox-fork.ts";
 import { useSnapshotDelete } from "./snapshot-delete.ts";
 
@@ -129,7 +129,9 @@ export function SandboxHistory({
 									</td>
 									<td className={td}>{SNAPSHOT_REASON_LABELS[snap.reason]}</td>
 									<td className={`${td} text-right tabular-nums`}>{bytesText(snap.sizeBytes)}</td>
-									<td className={`${td} text-muted`}>{snapshotLeftText(snap, sandbox.snapshot?.id, now)}</td>
+									<td className={`${td} text-muted`}>
+										{snapshotLeftText(snap, sandbox.snapshot?.id, now) ?? <None className="text-faint" />}
+									</td>
 									<td className={`${td} w-0 text-right`}>
 										<Menu
 											label={`Actions for the snapshot ${agoText(snap.takenAt, now)}`}

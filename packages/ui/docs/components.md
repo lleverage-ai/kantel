@@ -386,7 +386,7 @@ several (use a `SegmentedControl`).
 **For** a number chosen along a range, where the position matters more than typing it: a new sandbox's vCPUs and
 memory. The browser's range input, so arrow keys move a step, Page Up and Down further and Home and End to the ends,
 and a screen reader reads `format`'s words ("4 vCPU", "256 MB") as its value. The value shows beside the label, the
-range's ends and each of `marks` (a few: the shapes a host offers by name) under the track, evenly spaced however far
+range's ends and each of `marks` (a few: the shapes a host offers by name, or `doublings` of the least) under the track, evenly spaced however far
 apart their values are. `onChange` gets a
 value already on a step and within `min` and `max`; the owner may narrow `min` and `max` as other fields change (memory
 follows vCPUs). Its track and thumb are drawn in controls.css, since they are engine pseudo-elements.

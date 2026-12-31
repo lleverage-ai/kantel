@@ -43,6 +43,13 @@ export const sliderStops = (min: number, max: number, marks: readonly number[] =
 	...(max > min ? [max] : []),
 ];
 
+/** `min` doubled again and again until `max`: the marks of a range whose values are thought of in doublings, as memory. */
+export function doublings(min: number, max: number): readonly number[] {
+	const marks: number[] = [];
+	for (let mark = min * 2; min > 0 && mark < max; mark *= 2) marks.push(mark);
+	return marks;
+}
+
 /**
  * Where `value` sits along a track with these `stops`, 0 to 100. The stops are evenly spaced and the values between two
  * of them evenly between, so shapes that double (1, 2, 4, 8 vCPU) aren't bunched at the left.

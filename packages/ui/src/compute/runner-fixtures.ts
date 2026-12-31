@@ -72,6 +72,7 @@ function sampleJobs(scenario: RunnerScenario, now: number): RunnerJob[] {
 	if (scenario === "no-kinds" || scenario === "not-installed") return [];
 	const job = (id: number, name: string, rest: Partial<RunnerJob>): RunnerJob => ({
 		id: String(id),
+		runId: 4000 + id,
 		name,
 		repository: "octo-org/engine",
 		labels: ["kantel-8vcpu"],

@@ -16,6 +16,7 @@ import { creates } from "./one-change.ts";
 import { cellSub, messageOf, None, TableFrame, table, td, tdName, th } from "./parts.tsx";
 import { GroupDialog, KindDialog } from "./runner-dialogs.tsx";
 import {
+	jobHref,
 	jobState,
 	kindChange,
 	oldestWait,
@@ -85,6 +86,12 @@ export function Connection({
 	const failed = recentError(connection, now);
 	const listed = shownJobs(jobs);
 	const removing = typeof asking === "object" ? asking : undefined;
+	const enable = (enabled: boolean) => {
+		setFailure(undefined);
+		source.update(id, { enabled }).then(onChanged, (caught: unknown) => {
+			setFailure(messageOf(caught, "Kantel couldn't change it. Try again."));
+		});
+	};
 	const add = (
 		<Button variant="primary" icon={<PlusIcon size="sm" />} onClick={() => setEditing("new")}>
 			Add runner
@@ -106,12 +113,7 @@ export function Connection({
 									kind: "item",
 									id: "enabled",
 									label: connection.enabled ? "Pause" : "Resume",
-									onSelect: () => {
-										setFailure(undefined);
-										source.update(id, { enabled: !connection.enabled }).then(onChanged, (caught: unknown) => {
-											setFailure(messageOf(caught, "Kantel couldn't change it. Try again."));
-										});
-									},
+									onSelect: () => enable(!connection.enabled),
 								},
 								...(connection.runnerGroupId === undefined
 									? []
@@ -139,7 +141,14 @@ export function Connection({
 				}
 			>
 				<span className="truncate">{owner}</span>
-				{connection.enabled ? null : <Badge>Paused</Badge>}
+				{connection.enabled ? null : (
+					<>
+						<Badge>Paused</Badge>
+						<Button size="xs" onClick={() => enable(true)}>
+							Resume
+						</Button>
+					</>
+				)}
 			</Heading>
 			{failure === undefined ? null : <Notice level="error">{failure}</Notice>}
 			{problems.map((problem) => (
@@ -407,7 +416,14 @@ function Jobs({
 						return (
 							<tr key={job.id} data-job={job.id}>
 								<td className={tdName}>
-									<span className="block wrap-anywhere whitespace-normal text-fg">{job.name}</span>
+									<a
+										className="kt-focusable block w-fit wrap-anywhere whitespace-normal text-fg no-underline hover:underline"
+										href={jobHref(job)}
+										target="_blank"
+										rel="noreferrer"
+									>
+										{job.name}
+									</a>
 									<span className={`${cellSub} wrap-anywhere whitespace-normal`}>
 										{job.repository}, on {job.kind ?? job.labels.join(", ")}
 									</span>
@@ -420,6 +436,9 @@ function Jobs({
 								<td className={td}>
 									{job.sandboxId === undefined ? (
 										<None className="text-faint" />
+									) : job.state === "completed" ? (
+										// Deleted with the job's end, so there is no page to open.
+										<span className="font-mono text-code text-muted">{job.sandboxId}</span>
 									) : (
 										<a className="kt-focusable font-mono text-code text-fg" href={sandboxHref(job.sandboxId)}>
 											{job.sandboxId}

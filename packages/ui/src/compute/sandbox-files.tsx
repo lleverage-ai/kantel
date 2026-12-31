@@ -1,23 +1,27 @@
 // A sandbox's Snapshots and Files tabs: its own history, and the files in a snapshot or in it now.
 
 import { useState } from "react";
+import { Button } from "../primitives/button.tsx";
 import { agoText } from "../primitives/format.ts";
+import { SnapshotIcon } from "../primitives/lucide.tsx";
 import type { Sandbox, SandboxesSource, SnapshotsSource } from "./compute-model.ts";
 import type { ForkCalls } from "./sandbox-fork.ts";
 import { SandboxHistory } from "./sandbox-history.tsx";
 import { type FilesAt, filesRoot, SnapshotFiles } from "./snapshot-files.tsx";
 
-/** Its own history, and the files in one of its snapshots in place. */
+/** Its own history, and the files in one of its snapshots in place. `onSave` opens Save snapshot, where one can be saved. */
 export function SnapshotsTab({
 	source,
 	sandbox,
 	now,
 	fork,
+	onSave,
 }: {
 	source: SnapshotsSource;
 	sandbox: Sandbox;
 	now: number;
 	fork: ForkCalls;
+	onSave?: (() => void) | undefined;
 }) {
 	const [browsing, setBrowsing] = useState<{ snapshotId: string; at: FilesAt }>();
 	if (browsing !== undefined) {
@@ -39,6 +43,13 @@ export function SnapshotsTab({
 	}
 	return (
 		<div className="flex min-w-0 flex-col gap-4">
+			{onSave === undefined ? null : (
+				<div className="flex justify-end">
+					<Button icon={<SnapshotIcon />} onClick={onSave}>
+						Save snapshot
+					</Button>
+				</div>
+			)}
 			<SandboxHistory
 				source={source}
 				sandbox={sandbox}
