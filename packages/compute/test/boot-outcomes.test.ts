@@ -6,6 +6,7 @@ import {
 	failedBootOutcome,
 	type Lacking,
 	lacking,
+	memoryLetGo,
 	publishedState,
 	stoppedForLacking,
 	unpublishedMachine,
@@ -30,6 +31,25 @@ describe("a boot that failed", () => {
 	] as const)("(%s) leaves its sandbox %s, or %s with no lease", (_name, leased, unleased, error) => {
 		expect(failedBootOutcome(error, { booting: { heartbeatAt: 1 } })).toBe(leased);
 		expect(failedBootOutcome(error, { booting: undefined })).toBe(unleased);
+	});
+});
+
+describe("the memory a booted sandbox's commands ran in", () => {
+	const paused = { heartbeatAt: 1, paused: {} };
+	const moving = (keepMemory: boolean) => ({ keepMemory }) as StoredSandbox["moving"];
+	const gone = expect.stringContaining("the memory it was paused with was gone");
+
+	it.each([
+		["paused, and resumed", { booting: paused }, undefined, gone],
+		["in error after a failed resume, and resumed", { pausedSnapshotId: "snap_1" }, undefined, gone],
+		["stopped with it for a move, and resumed where it was", { moving: moving(true) }, undefined, gone],
+		["stopped for a move without it", { moving: moving(false) }, undefined, undefined],
+		["stopped, and resumed", { booting: { heartbeatAt: 1 } }, undefined, undefined],
+		["paused, and started from its disk", { booting: paused, memoryDropping: "why" }, "why", "why"],
+	] as const)("(%s) goes, or not, by how its machine came back", (_name, sandbox, restored, cold) => {
+		const record = { memoryDropping: undefined, booting: undefined, pausedSnapshotId: undefined, moving: undefined };
+		expect(memoryLetGo({ ...record, ...sandbox }, {})).toBe(restored);
+		expect(memoryLetGo({ ...record, ...sandbox }, { resumedCold: true })).toEqual(cold);
 	});
 });
 

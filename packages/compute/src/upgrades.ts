@@ -1,10 +1,10 @@
 /**
- * Upgrading an isolate to a microVM under its own ID: what machine it becomes and where, the upgrade itself, what puts
+ * Upgrading an isolate to a microVM under its own ID, as planned (`upgrade-plan.ts`): begun, sent and settled, what puts
  * the isolate back where it didn't happen, and the settling of one whose gateway has gone quiet. The backend makes the
  * microVM (`SandboxBackend.upgrade`); what the record says meanwhile (`upgrading`) is written here.
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
-import { KantelError, placementError } from "@kantel/contracts";
+import { KantelError } from "@kantel/contracts";
 import type { AccountFence } from "./account-fence.ts";
 import { encodeGrantee, type Principal } from "./auth.ts";
 import {
@@ -14,7 +14,7 @@ import {
 	type UpgradeOutcome,
 } from "./backend.ts";
 import { BOOT_RECONCILE_ROUNDS, type Boots } from "./boots.ts";
-import type { SandboxClaims } from "./claims.ts";
+import type { SandboxClaim, SandboxClaims } from "./claims.ts";
 import type { Egress } from "./egress.ts";
 import { UNENFORCED } from "./egress-enforcement.ts";
 import { type EnvironmentSetup, workFor } from "./environment-setup.ts";
@@ -22,17 +22,15 @@ import type { Events, Said } from "./events.ts";
 import type { GuestCalls } from "./guest-calls.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
-import { type AskedMachine, copiedOn, memoryOf, requireMinMemory, restoreAsked, sandboxMachine } from "./machine.ts";
 import type { Makers } from "./makers.ts";
 import { pooled } from "./pools.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { SandboxViews } from "./sandbox-view.ts";
-import { checkDisk, requireMaker, shapeFor } from "./shapes.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
-import { hostRef, refHost } from "./snapshot-refs.ts";
 import type { Snapshots } from "./snapshots.ts";
 import type { ComputeStore, StoredSandbox } from "./store.ts";
+import { createUpgradePlans, type UpgradePlan, upgradingRecord } from "./upgrade-plan.ts";
 import type { Usage } from "./usage.ts";
 import { messageOf, randomId } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
@@ -43,13 +41,6 @@ type MemberRole = computeSchema.MemberRole;
 export const UPGRADE_OUTCOME_UNKNOWN =
 	"The sandbox's host didn't answer, so whether it is a microVM yet isn't known: it stays starting until Kantel " +
 	"settles the upgrade with its host, and is then the microVM or the isolate it was";
-
-/** What an upgrade is refused with where no backend upgrades isolates. */
-export const UPGRADE_UNSUPPORTED =
-	"This deployment's hosts don't upgrade isolates to microVMs; make a microVM and copy the files across";
-
-/** What an upgrade into a snapshot whose pool can't be told is told to do instead (`poolOfSnapshot`). */
-export const UPGRADE_IN_POOL = "upgrade into a snapshot saved in the sandbox's pool";
 
 export interface UpgradesOptions {
 	readonly store: ComputeStore;
@@ -80,6 +71,15 @@ export interface UpgradesOptions {
 	readonly sandboxView: SandboxViews["sandboxView"];
 }
 
+/** An upgrade begun: its operation, the record as that left it, and this gateway's claim on it. */
+interface Begun {
+	readonly operationId: string;
+	readonly starting: StoredSandbox;
+	readonly claim: SandboxClaim;
+}
+
+type SentEgress = Awaited<ReturnType<Egress["egressFor"]>>;
+
 export interface Upgrades {
 	readonly handlers: Pick<RouteHandlers<SignedInComputeRoutes, Principal>, "upgradeSandbox">;
 	/** `POST /sandboxes/{id}/upgrade`. A microVM is answered as it is. */
@@ -97,17 +97,119 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 	const { store, backend, now, claims, emit, once, sandboxView } = options;
 	const { keepGoing, track } = options.work;
 	const { later, mustGetSandbox, transition } = options.records;
-	const { ensureHosts, keptPool, mayKnowHost, mayShare, poolOfSandbox, requireHosts } = options.hosts;
 	const { mayUse, sandboxFor, settledFor } = options.access;
 	const { holdAccount } = options.fence;
 	const { backendEgressOf, deliverEgress, egressFor, enforceStop, environmentsOf, unenforceable } = options.egress;
-	const { poolOfSnapshot, requireMicrovmSnapshot, snapshotFrom } = options.snapshots;
-	const { adopt, deletedMeanwhile, holdsMemory } = options.snapshotBytes;
+	const { adopt, deletedMeanwhile } = options.snapshotBytes;
 	const { copyPorts } = options.guestCalls;
-	const { boot, latestRef } = options.boots;
+	const { boot } = options.boots;
 	const { provision } = options.environmentSetup;
 	const { actorOf } = options.makers;
 	const { rateOf } = options.usage;
+	const { planUpgrade } = createUpgradePlans(options);
+
+	/**
+	 * Begins a planned upgrade: the record `starting` with it (`upgradingRecord`), and this gateway's claim on it. Where
+	 * its snapshot or its account has gone meanwhile the isolate is put back, nothing sent. Answers the microVM where
+	 * another upgrade made it one first.
+	 */
+	async function beginUpgrade(
+		principal: Principal,
+		{ isolate, machine, image, from }: UpgradePlan,
+	): Promise<Begun | { readonly microvm: StoredSandbox }> {
+		const operationId = randomId("upg");
+		const began = await transition(
+			isolate.id,
+			isolate.state,
+			(latest) => {
+				const at = now();
+				const isolateRate = rateOf(latest);
+				const egressRevision = later(latest.egressRevision);
+				return upgradingRecord(latest, { machine, image, from }, { operationId, at, isolateRate, egressRevision });
+			},
+			(latest) => latest.type === "isolate" && latest.lifecycle === isolate.lifecycle,
+		);
+		if (!("moved" in began)) {
+			if (began.lost.type === "microvm") return { microvm: began.lost };
+			throw new KantelError("conflict", `The sandbox is ${began.lost.state}; try the upgrade again`);
+		}
+		const starting = began.moved;
+		const undo = () => restoreUpgrade(starting.id, operationId);
+		// Kept from now, its wait for its turn included: a record gone quiet is a gateway gone, settled by the sweep.
+		const claim = claims.keep("upgrading", starting);
+		try {
+			// Depending on its snapshot from the record on (`dependents`), as a create does (`adopt`): one deleted or expired
+			// meanwhile puts the isolate back.
+			if (from !== undefined && !(await adopt(from.id, async () => undefined, undo))) throw deletedMeanwhile();
+			await holdAccount(principal, starting.accountId, undo);
+		} catch (error) {
+			claim.end();
+			throw error;
+		}
+		return { operationId, starting, claim };
+	}
+
+	/**
+	 * Has the backend make the microVM, with the egress the record says now. A failure the backend is sure of puts the
+	 * isolate back; an outcome it can't tell is asked after (`settleSent`).
+	 */
+	async function sendUpgrade(
+		{ isolate, upgrade, machine, image, eligibleHosts, intoSnapshot, fromSnapshot }: UpgradePlan,
+		{ operationId, starting }: Begun,
+	): Promise<{ readonly placement: UpgradedPlacement; readonly egress: SentEgress }> {
+		let egress: SentEgress;
+		try {
+			egress = await egressFor(starting.accountId, starting);
+		} catch (error) {
+			await restoreUpgrade(isolate.id, operationId);
+			throw error;
+		}
+		try {
+			const placement = await upgrade(
+				isolate.id,
+				{
+					sandboxId: isolate.id,
+					accountId: isolate.accountId,
+					type: "microvm",
+					subdomain: isolate.subdomain,
+					...(machine.size === undefined ? {} : { size: machine.size }),
+					...(machine.shape === undefined ? {} : { shape: machine.shape }),
+					image,
+					env: starting.env,
+					eligibleHosts,
+					// Its microVM in its pool: kept to it as its host admits it.
+					...pooled(isolate.poolId),
+					...(fromSnapshot === undefined ? {} : { fromSnapshot }),
+					...(intoSnapshot === undefined ? {} : { intoSnapshot }),
+					...backendEgressOf(egress),
+				},
+				operationId,
+			);
+			return { placement, egress };
+		} catch (error) {
+			if (isUpgradeOutcomeUnknown(error))
+				return { placement: await settleSent(isolate.id, operationId, error), egress };
+			await restoreUpgrade(isolate.id, operationId);
+			throw error;
+		}
+	}
+
+	/**
+	 * Asks the backend what became of an upgrade sent and not answered (`unanswered`), never guessing: made, its microVM;
+	 * not made, the isolate is put back. One that can't be told yet stays `starting`, for the sweep to settle once its
+	 * host answers.
+	 */
+	async function settleSent(sandboxId: string, operationId: string, unanswered: unknown): Promise<UpgradedPlacement> {
+		let outcome: UpgradeOutcome | undefined;
+		try {
+			outcome = await backend.settleUpgrade?.(sandboxId, operationId);
+		} catch {
+			throw new KantelError("unavailable", UPGRADE_OUTCOME_UNKNOWN);
+		}
+		if (outcome?.state === "done") return outcome.placement;
+		await restoreUpgrade(sandboxId, operationId);
+		throw new KantelError("unavailable", `The upgrade didn't happen: ${outcome?.reason ?? messageOf(unanswered)}`);
+	}
 
 	/**
 	 * `POST /sandboxes/{id}/upgrade`: an isolate made a microVM with the same ID, its files, settings and history.
@@ -131,245 +233,17 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 	): Promise<StoredSandbox> {
 		const current = await settledFor(principal, sandboxId);
 		if (current.type === "microvm") return current;
-		if (current.state !== "running" && current.state !== "stopped") {
-			throw new KantelError(
-				"conflict",
-				`The sandbox is ${current.state}: an isolate is upgraded while it is running or stopped`,
-			);
-		}
-		const upgrade = backend.upgrade;
-		if (upgrade === undefined) throw new KantelError("not_supported", UPGRADE_UNSUPPORTED);
-		// A microVM's snapshot to start from, as a create from it takes one.
-		const from = body.from === undefined ? undefined : await snapshotFrom(principal, current.accountId, body.from);
-		if (from !== undefined) requireMicrovmSnapshot(from);
-		if (
-			body.size !== undefined &&
-			body.resources !== undefined &&
-			(body.resources.vcpus !== undefined || body.resources.memoryMb !== undefined)
-		) {
-			throw new KantelError("invalid", "Give resources or a size, not both");
-		}
-		if (from !== undefined && body.resources?.diskGb !== undefined) {
-			throw new KantelError("invalid", "A sandbox made from a snapshot keeps the snapshot's disk; leave out diskGb");
-		}
-		const read = backend.capabilities();
-		const known = ensureHosts(read);
-		known.catch(() => undefined);
-		const capabilities = await read;
-		if (!capabilities.types.includes("microvm")) {
-			throw placementError("unavailable", "no_host_for_type", "No host runs microvm sandboxes");
-		}
-		// A snapshot's own size is its machine, whatever the hosts name now, as for a create from it.
-		if (
-			body.size !== undefined &&
-			body.size !== from?.size &&
-			!capabilities.sizes.some((size) => size.name === body.size)
-		) {
-			throw placementError(
-				"not_supported",
-				"no_host_offers_size",
-				`This deployment doesn't offer the size ${body.size}`,
-			);
-		}
-		// The hosts its microVM may go on, as a create of one would choose: its labels, pin and pool kept. From a snapshot,
-		// as a create from it: its host draining too, where only that host holds it.
-		const pool = await poolOfSandbox(current);
-		const hosts = requireHosts(await known, {
-			accountId: current.accountId,
-			type: "microvm",
-			labels: current.hostLabels,
-			affine: from !== undefined,
-			shared: await mayShare(principal),
-			pin: current.hostPin,
-			pool,
-		});
-		// From a snapshot, in the pool the sandbox is kept to, as a create naming that pool takes one (`poolOfSnapshot`).
-		if (from !== undefined) await poolOfSnapshot(from, await known, keptPool(pool, UPGRADE_IN_POOL));
-		// From a snapshot, the microVM goes only on the host that holds it: refused now, the isolate untouched, when that
-		// host isn't one the sandbox may use.
-		const into = from === undefined ? undefined : hostRef(from);
-		const holder = into === undefined ? undefined : refHost(into);
-		if (holder !== undefined && !hosts.includes(holder)) {
-			const named = (await known).find((host) => host.id === holder);
-			throw placementError(
-				"unavailable",
-				"host_unavailable",
-				`The snapshot is on a host this sandbox can't use now (${named !== undefined && mayKnowHost(principal, named, current.accountId) ? named.name : "not one you can name"}): it is offline, or outside the sandbox's host labels or pin`,
-			);
-		}
-		const eligible = capabilities.hosts.filter((host) => hosts.includes(host.id));
-		const diskAlone =
-			body.resources !== undefined && body.resources.vcpus === undefined && body.resources.memoryMb === undefined
-				? checkDisk("microvm", body.resources.diskGb)
-				: undefined;
-		const shape = shapeFor(
-			"microvm",
-			diskAlone === undefined ? body.resources : undefined,
-			eligible,
-			capabilities.sizes,
-			from === undefined,
-		);
-		const presets = eligible.flatMap((host) => host.sizes ?? capabilities.sizes);
-		const wanted: AskedMachine = {
-			...(body.size === undefined ? {} : { size: body.size }),
-			...(shape === undefined ? {} : { shape }),
-			...(diskAlone === undefined ? {} : { diskGb: diskAlone }),
-		};
-		// Its machine as a create from the snapshot decides it: one that holds memory restores it, so it is that machine.
-		const fromOn =
-			from === undefined
-				? undefined
-				: copiedOn(
-						capabilities.hosts.find((host) => host.id === holder),
-						capabilities.sizes,
-					);
-		const machine = sandboxMachine(
-			from === undefined ? undefined : { copies: from, on: fromOn },
-			from === undefined ? wanted : restoreAsked({ ...from, memory: await holdsMemory(from) }, wanted),
-			presets,
-		);
-		if (machine === undefined) {
-			throw placementError(
-				"not_supported",
-				"no_host_offers_size",
-				`No host this sandbox may use offers the size ${body.size ?? "default"}`,
-			);
-		}
-		if (from !== undefined) requireMinMemory(from, memoryOf(machine, fromOn?.presets ?? presets, from));
-		if (diskAlone !== undefined && machine.shape !== undefined)
-			requireMaker(eligible, capabilities.sizes, machine.shape);
-		// A stopped isolate's files, for a backend that keeps them in its stop's snapshot (the stub); a host keeps them.
-		const fromSnapshot = current.state === "stopped" ? await latestRef(current) : undefined;
-		const image = body.image ?? capabilities.defaultImage;
-		const operationId = randomId("upg");
-		const began = await transition(
-			current.id,
-			current.state,
-			(latest) => {
-				const at = now();
-				const isolateRate = rateOf(latest);
-				const egressRevision = later(latest.egressRevision);
-				return {
-					...latest,
-					state: "starting",
-					lifecycle: (latest.lifecycle ?? 0) + 1,
-					// Its egress is read afresh for the microVM: an update read before it is older, and loses.
-					egressRevision,
-					// Its time as an isolate ends now, and every run it had is priced as an isolate's, so none is billed at the
-					// microVM's rate once it is one.
-					runs: latest.runs.map((run) => ({ ...run, to: run.to ?? at, ratePerHour: run.ratePerHour ?? isolateRate })),
-					upgrading: {
-						operationId,
-						at,
-						heartbeatAt: at,
-						from: latest.state === "stopped" ? "stopped" : "running",
-						before: {
-							runs: latest.runs,
-							...(latest.stopsAt === undefined ? {} : { stopsAt: latest.stopsAt }),
-							...(latest.startedAt === undefined ? {} : { startedAt: latest.startedAt }),
-							...(latest.stoppedAt === undefined ? {} : { stoppedAt: latest.stoppedAt }),
-							...(latest.lastActiveAt === undefined ? {} : { lastActiveAt: latest.lastActiveAt }),
-							// Whether the isolate's host had its egress as it was (an update not yet delivered, it hadn't).
-							egressInSync:
-								latest.egressRevision === undefined ||
-								(latest.egressApplied ?? Number.NEGATIVE_INFINITY) >= latest.egressRevision,
-						},
-						...(machine.size === undefined ? {} : { size: machine.size }),
-						...(machine.shape === undefined ? {} : { shape: machine.shape }),
-						...(image === undefined ? {} : { image }),
-						...(from === undefined ? {} : { snapshotId: from.id }),
-						egressRevision,
-						...(latest.signingFloor === undefined ? {} : { signingVersion: latest.signingFloor }),
-					},
-				};
-			},
-			(latest) => latest.type === "isolate" && latest.lifecycle === current.lifecycle,
-		);
-		if (!("moved" in began)) {
-			if (began.lost.type === "microvm") return began.lost;
-			throw new KantelError("conflict", `The sandbox is ${began.lost.state}; try the upgrade again`);
-		}
-		// Depending on its snapshot from the record on (`dependents`), as a create does (`adopt`): one deleted or expired
-		// meanwhile puts the isolate back, nothing sent.
-		const starting = began.moved;
-		// Kept from now, its wait for its turn included: a record gone quiet is a gateway gone, settled by the sweep.
-		const claim = claims.keep("upgrading", starting);
-		try {
-			if (
-				from !== undefined &&
-				!(await adopt(
-					from.id,
-					async () => undefined,
-					() => restoreUpgrade(sandboxId, operationId),
-				))
-			) {
-				throw deletedMeanwhile();
-			}
-			await holdAccount(principal, starting.accountId, () => restoreUpgrade(sandboxId, operationId));
-		} catch (error) {
-			claim.end();
-			throw error;
-		}
-		const work = track([current.id], async (): Promise<StoredSandbox> => {
+		const plan = await planUpgrade(principal, current, body);
+		const begun = await beginUpgrade(principal, plan);
+		if ("microvm" in begun) return begun.microvm;
+		const { operationId, starting, claim } = begun;
+		const work = track([sandboxId], async (): Promise<StoredSandbox> => {
 			try {
-				let egress: Awaited<ReturnType<typeof egressFor>>;
-				try {
-					egress = await egressFor(starting.accountId, starting);
-				} catch (error) {
-					await restoreUpgrade(sandboxId, operationId);
-					throw error;
-				}
-				let placement: UpgradedPlacement;
-				try {
-					placement = await upgrade(
-						current.id,
-						{
-							sandboxId: current.id,
-							accountId: current.accountId,
-							type: "microvm",
-							subdomain: current.subdomain,
-							...(machine.size === undefined ? {} : { size: machine.size }),
-							...(machine.shape === undefined ? {} : { shape: machine.shape }),
-							image,
-							env: starting.env,
-							eligibleHosts: hosts,
-							// Its microVM in its pool: kept to it as its host admits it.
-							...pooled(current.poolId),
-							...(fromSnapshot === undefined ? {} : { fromSnapshot }),
-							...(into === undefined ? {} : { intoSnapshot: into }),
-							...backendEgressOf(egress),
-						},
-						operationId,
-					);
-				} catch (error) {
-					if (!isUpgradeOutcomeUnknown(error)) {
-						await restoreUpgrade(sandboxId, operationId);
-						throw error;
-					}
-					// Sent, and not answered: asked what became of it, never guessed. One that can't be told yet stays
-					// `starting`, for the sweep to settle once its host answers.
-					let outcome: UpgradeOutcome | undefined;
-					try {
-						outcome = await backend.settleUpgrade?.(sandboxId, operationId);
-					} catch {
-						throw new KantelError("unavailable", UPGRADE_OUTCOME_UNKNOWN);
-					}
-					if (outcome?.state !== "done") {
-						await restoreUpgrade(sandboxId, operationId);
-						throw new KantelError("unavailable", `The upgrade didn't happen: ${outcome?.reason ?? messageOf(error)}`);
-					}
-					placement = outcome.placement;
-				}
-				return (
-					(await commitUpgrade(
-						sandboxId,
-						operationId,
-						placement,
-						{ principal, role },
-						egress.signingVersion,
-						egress.signingState,
-					)) ?? (await mustGetSandbox(sandboxId))
-				);
+				const { placement, egress } = await sendUpgrade(plan, begun);
+				const { signingVersion, signingState } = egress;
+				const by = { principal, role };
+				const upgraded = await commitUpgrade(sandboxId, operationId, placement, by, signingVersion, signingState);
+				return upgraded ?? (await mustGetSandbox(sandboxId));
 			} finally {
 				claim.end();
 			}
@@ -433,13 +307,16 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 				const lost = result.lost;
 				// Stopped, its isolate's time ending now, never running again with the egress it had.
 				const stop = (reason: string) =>
-					enforceStop(sandboxId, reason, false, lost, undefined, (latest) => {
-						const at = now();
-						const was = before(latest);
-						return {
-							...was,
-							runs: (was.runs ?? latest.runs).map((run) => (run.to === undefined ? { ...run, to: at } : run)),
-						};
+					enforceStop(lost, {
+						reason,
+						publishing: (latest) => {
+							const at = now();
+							const was = before(latest);
+							return {
+								...was,
+								runs: (was.runs ?? latest.runs).map((run) => (run.to === undefined ? { ...run, to: at } : run)),
+							};
+						},
 					});
 				if (round >= BOOT_RECONCILE_ROUNDS) {
 					if (await stop("Its egress couldn't be applied to it as its upgrade was undone")) return;

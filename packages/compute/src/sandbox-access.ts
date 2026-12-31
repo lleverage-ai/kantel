@@ -122,7 +122,10 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 	const { mustGetSandbox } = options.records;
 	const { mayShare, requireHostReachable } = options.hosts;
 	const { noteActivity } = options.activity;
-	/** Placed sandbox records that `reachedFor` already checked with `refuseShared` for this call's principal. */
+	/**
+	 * Whom each sandbox, as a call read it, has passed `refuseShared` for: `requireRunning` is mostly given the very record
+	 * its call has just checked, whose host needn't be read again. One read again is checked again.
+	 */
 	const sharedChecked = new WeakMap<StoredSandbox, Principal>();
 
 	/** Whether `principal` may make calls that need `scope` where they have `role` (`requireScope`), without refusing. */

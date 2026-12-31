@@ -215,13 +215,14 @@ export function createCommandHandlers(
 				store.seqOf("commands", id, { sandboxId: sandbox.id }),
 			);
 			const outputBytes = query.outputBytes ?? computeSchema.LIST_OUTPUT_DEFAULT_BYTES;
-			const also = query.also?.split(",").filter((id) => id !== "");
+			const named = (ids: string | undefined) => ids?.split(",").filter((id) => id !== "") ?? [];
 			const page = await store.listCommandsPage(sandbox.id, {
 				limit: size,
 				after,
 				offset,
 				since: query.since,
-				...(also === undefined || also.length === 0 ? {} : { also }),
+				also: named(query.also),
+				except: named(query.except),
 				outputBytes,
 				maxBytes: LIST_MAX_BYTES,
 			});

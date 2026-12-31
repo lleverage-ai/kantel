@@ -1,10 +1,8 @@
 /** Commands and their output (`CommandsStore`), in memory here and in SQL in `commands-sql.ts`. */
 import type { computeSchema } from "@kantel/api";
 import { type ListedCommand, listed, type SizedCommand } from "../command-output.ts";
-import type { StoredAccount } from "./accounts.ts";
 import type { Collection, NewestCursor } from "./collection.ts";
 import { type MemoryTable, removeSome } from "./memory.ts";
-import type { StoredSandbox } from "./sandboxes.ts";
 
 export type StoredCommand = computeSchema.Command & {
 	readonly accountId: string;
@@ -44,9 +42,10 @@ export interface CommandsPageOptions {
 	/** Strictly past this, or past the first `offset` (an older gateway's cursor). */
 	readonly after?: NewestCursor;
 	readonly offset?: number;
-	/** Only those started at or after this, and those of these IDs. */
+	/** Only those started at or after this, and those of these IDs, but not those of `except`. */
 	readonly since?: number;
 	readonly also?: readonly string[];
+	readonly except?: readonly string[];
 	readonly outputBytes: number;
 	/** Stops after the command that takes the page to this many bytes of JSON: one at least is answered. */
 	readonly maxBytes: number;
@@ -58,19 +57,9 @@ export interface CommandsPage {
 	readonly next?: NewestCursor;
 }
 
-/** Commands collection with atomic conditional admission (`admit`). */
-export interface CommandCollection extends Collection<StoredCommand> {
-	/**
-	 * Atomically inserts a new running command only while its account is open (`closedAt` absent) and its sandbox is
-	 * still `running` on the same `hostId`, responsive, without `stopFor`, and at or before `command.memoryGeneration`.
-	 * Returns true when inserted, or false so the caller can fall back to the full admission checks.
-	 */
-	admit(command: StoredCommand, expected: Pick<StoredSandbox, "hostId">): Promise<boolean>;
-}
-
 /** The commands, and reads of them that leave their output where it is. */
 export interface CommandsStore {
-	readonly commands: CommandCollection;
+	readonly commands: Collection<StoredCommand>;
 	/**
 	 * Up to `limit` of `sandboxId`'s commands, newest first (`startedAt` descending, then `seq` descending, as
 	 * `newestFirst`), each with at most the last `outputBytes` of its stdout and stderr. SQL stores pick the page's IDs
@@ -89,42 +78,21 @@ export interface CommandsStore {
 	deleteCommandsForSandbox(sandboxId: string, limit: number): Promise<number>;
 }
 
-/** `CommandsStore` over memory tables. */
-export function memoryCommands(
-	commands: MemoryTable<StoredCommand>,
-	accounts: MemoryTable<StoredAccount>,
-	sandboxes: MemoryTable<StoredSandbox>,
-): CommandsStore {
-	const collection: CommandCollection = {
-		...commands.collection,
-		async admit(command, expected) {
-			if (commands.records.has(command.id)) return false;
-			const account = accounts.records.get(command.accountId);
-			if (account === undefined || account.closedAt !== undefined) return false;
-			const sandbox = sandboxes.records.get(command.sandboxId);
-			if (
-				sandbox === undefined ||
-				sandbox.state !== "running" ||
-				sandbox.hostId !== expected.hostId ||
-				sandbox.health === "unresponsive" ||
-				sandbox.stopFor !== undefined ||
-				(sandbox.memoryDropped?.generation ?? 0) > (command.memoryGeneration ?? 0)
-			) {
-				return false;
-			}
-			commands.set(command);
-			return true;
-		},
-	};
+/** `CommandsStore` over a memory table. */
+export function memoryCommands(commands: MemoryTable<StoredCommand>): CommandsStore {
 	return {
-		commands: collection,
-		async listCommandsPage(sandboxId, { limit, after, offset = 0, since, also = [], outputBytes, maxBytes }) {
+		commands: commands.collection,
+		async listCommandsPage(
+			sandboxId,
+			{ limit, after, offset = 0, since, also = [], except = [], outputBytes, maxBytes },
+		) {
 			const sorted = commands
 				.entries()
 				.filter(
 					({ seq, record }) =>
 						record.sandboxId === sandboxId &&
-						(since === undefined || record.startedAt >= since || also.includes(record.id)) &&
+						(since === undefined ||
+							((record.startedAt >= since || also.includes(record.id)) && !except.includes(record.id))) &&
 						(after === undefined || record.startedAt < after.at || (record.startedAt === after.at && seq < after.seq)),
 				)
 				.sort((a, b) => b.record.startedAt - a.record.startedAt || b.seq - a.seq)

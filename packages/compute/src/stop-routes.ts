@@ -144,7 +144,7 @@ export function createStopRoutes(options: StopRoutesOptions): StopRoutes {
 			if (current.state !== "running" && !(current.state === "paused" && !keepMemory) && !stopsError) {
 				throw new KantelError("conflict", `The sandbox is ${current.state}`);
 			}
-			const { work } = await beginStop(current, keepMemory, undefined, principal);
+			const { work } = await beginStop(current, { keepMemory, actor: principal });
 			if (body.wait === true) await work;
 			else keepGoing(work, "stop");
 			return sandboxView(await mustGetSandbox(sandbox.id), principal);

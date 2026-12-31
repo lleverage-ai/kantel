@@ -10,23 +10,24 @@ import { createKantelClient } from "@kantel/api/sdk";
 import { AUTOMATIC_SNAPSHOT_TTL_MS } from "@kantel/contracts";
 import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMemoryBundleStore } from "../src/bundles.ts";
 import { IDLE_TICK_MS, ORPHAN_SWEEP_EVERY_MS, RUNNER_LABEL } from "../src/github-runners.ts";
 import { HOST_SEEN_PRECISION_MS } from "../src/host-records.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
-import type {
-	StoredCommand,
-	StoredDelivery,
-	StoredDeviceLogin,
-	StoredEgressEntry,
-	StoredEvent,
-	StoredFileUrl,
-	StoredSample,
-	StoredSandbox,
-	StoredSnapshot,
+import {
+	createMemoryStore,
+	type StoredCommand,
+	type StoredDelivery,
+	type StoredDeviceLogin,
+	type StoredEgressEntry,
+	type StoredEvent,
+	type StoredFileUrl,
+	type StoredSample,
+	type StoredSandbox,
+	type StoredSnapshot,
 } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { TEMPLATE_RECONCILE_SAFETY_MS } from "../src/templates.ts";
@@ -876,13 +877,13 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		expect(statements).toBeLessThanOrEqual(4);
 		expect(bytesRead).toBeLessThan(20_000);
 
-		// A command: its sandbox read twice (authorisation, finish) with admission atomic and end updated by expected value.
+		// A command: its sandbox read at most 3 times (authorisation, post-put running check, finish) and updated by expected value.
 		reset();
 		await client.runCommand(targetId, { command: "true" });
 		const sandboxReads = observed.filter(
 			(sql, index) => sql.startsWith("SELECT data FROM") && kinds[index] === "sandboxes",
 		);
-		expect(sandboxReads.length).toBeLessThanOrEqual(2);
+		expect(sandboxReads.length).toBeLessThanOrEqual(3);
 		expect(
 			observed.some((sql) =>
 				sql.startsWith(
@@ -1348,6 +1349,19 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			expect(listed.body).toEqual({ items: [] });
 			expect(queries.filter((q) => q.sql.includes("kind = 'commands' AND id IN"))).toEqual([]);
 		}
+
+		// Followed with nothing new, the newest command's output is neither read nor sent again; one started in the same
+		// millisecond is.
+		const newest = `/sandboxes/${sandboxId}/commands?since=${NOW}`;
+		const { items } = (await call("GET", newest)).body as { items: { id: string }[] };
+		queries.length = 0;
+		expect((await call("GET", `${newest}&except=${items[0]?.id}`)).body).toEqual({ items: [] });
+		expect(queries.filter((q) => q.sql.includes("kind = 'commands'"))).toHaveLength(1);
+		const { body: second } = await call("POST", `/sandboxes/${sandboxId}/commands`, { command: "echo again" });
+		const { body: found } = await call("GET", `${newest}&except=${items[0]?.id}`);
+		expect((found as typeof second & { items: unknown[] }).items).toMatchObject([
+			{ id: (second as { id: string }).id },
+		]);
 
 		// Forks answer from the records just written; waited for, each is read once more after the last has booted.
 		const sandboxSelects = () =>
@@ -1890,84 +1904,31 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		},
 	);
 
-	it.each([nodeSqliteDatabase, pgliteDatabase])(
-		"runs a short command in 5 statements (6 for non-shared-host callers) with 1 host check ($name)",
-		async (kind) => {
-			const database = await kind.open();
-			cleanups.push(() => database.close());
-			await migrateComputeStore(database.driver);
-			const observed: { readonly sql: string; readonly params: readonly SqlValue[] }[] = [];
-			const inner = countingDriver(database.driver);
-			const traced: SqlDriver = {
-				dialect: inner.driver.dialect,
-				query(sql, params = []) {
-					observed.push({ sql, params });
-					return inner.driver.query(sql, params);
-				},
-				batch: (stmts) => inner.driver.batch(stmts),
-				...(inner.driver.batchQuery === undefined ? {} : { batchQuery: (stmts) => inner.driver.batchQuery!(stmts) }),
-			};
-			const store = createSqlComputeStore(traced);
-			let allowShared = true;
-			const api = createComputeApi({
-				backend: { ...createStubBackend(), usageReports: undefined },
-				store,
-				now: () => NOW,
-				authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", superAdmin: false }),
-				sharedHosts: async () => allowShared,
-			});
-			cleanups.push(() => api.close());
-			const tom = createKantelClient({
-				baseUrl: "http://compute.test/v1",
-				token: "tok",
-				fetch: async (input, init) =>
-					(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
-			});
-			const box = await tom.createSandbox({ wait: true, autoStopMinutes: 600 });
-			// Warm up noteActivity (debounced for 15s) and user provisioning.
-			await tom.runCommand(box.id, { command: "true" });
-			await api.service.idle();
-
-			// Shared-host allowed: authenticate (1), sandboxFor (1), commands.admit (1), endable (1), endCommand (1) = 5.
-			observed.splice(0);
-			inner.reset();
-			const res = await tom.runCommand(box.id, { command: "true" });
-			expect(res.state).toBe("exited");
-			expect(inner.stats().statements).toBe(5);
-			expect(
-				observed.filter(
-					({ sql, params }) =>
-						sql.startsWith("SELECT data FROM compute_api_records WHERE kind = ? AND id = ?") &&
-						params[0] === "sandboxes",
-				),
-			).toHaveLength(2);
-
-			// Non-shared-host caller on an account host: only 1 hosts.get across sandboxFor + requireRunning + admit (6 total).
-			await store.hosts.put({
-				id: STUB_HOST_ID,
-				name: "own",
-				accountId: box.accountId,
-				state: "online",
-				tiers: ["microvm", "isolate"],
-				kvm: true,
-				nestedVirtualisation: false,
-				capacity: { vcpus: 4, memoryMb: 8192, diskGb: 100 },
-				allocated: { sandboxes: 0, vcpus: 0, memoryMb: 0, diskGb: 0 },
-				labels: {},
-				joinedAt: NOW,
-			});
-			allowShared = false;
-			observed.splice(0);
-			inner.reset();
-			const restricted = await tom.runCommand(box.id, { command: "true" });
-			expect(restricted.state).toBe("exited");
-			expect(inner.stats().statements).toBe(6);
-			expect(
-				observed.filter(
-					({ sql, params }) =>
-						sql.startsWith("SELECT data FROM compute_api_records WHERE kind = ? AND id = ?") && params[0] === "hosts",
-				),
-			).toHaveLength(1);
-		},
-	);
+	it("checks the host of someone kept off the shared ones once for a call, and again only once it is read again", async () => {
+		const store = createMemoryStore();
+		let kept = false;
+		const api = createComputeApi({
+			backend: createStubBackend(),
+			store,
+			authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", superAdmin: false }),
+			sharedHosts: async () => !kept,
+		});
+		cleanups.push(() => api.close());
+		const tom = createKantelClient({
+			baseUrl: "http://compute.test/v1",
+			token: "tok",
+			fetch: async (input, init) => (await api.fetch(new Request(input, init))) ?? new Response(null, { status: 404 }),
+		});
+		const { id } = await tom.createSandbox({ wait: true });
+		const { hostId = "", accountId } = (await store.sandboxes.get(id)) ?? {};
+		await store.hosts.put({ id: hostId, name: "own", accountId, state: "online", tiers: [], labels: {} } as never);
+		kept = true;
+		const reads = vi.spyOn(store.hosts, "get");
+		await tom.readFile(id, { path: "/" }).catch(() => undefined);
+		expect(reads).toHaveBeenCalledTimes(1);
+		// A command's sandbox is read again once it is recorded.
+		reads.mockClear();
+		expect((await tom.runCommand(id, { command: "true" })).state).toBe("exited");
+		expect(reads).toHaveBeenCalledTimes(2);
+	});
 });

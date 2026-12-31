@@ -579,10 +579,14 @@ describe("moving a stopped sandbox to another host", () => {
 		expect((await root.listSandboxes({ state: "moving" })).items.map((each) => each.id)).toEqual([sandbox.id]);
 		expect((await root.listSandboxes({ state: "starting" })).items).toEqual([]);
 		// It boots on its target: that host, not its source, may fetch its mounts' sources now.
+		const given = async () =>
+			Promise.all([a, b].map(async (host) => (await api.service.sandboxEnv(host.hostId, sandbox.id)) !== undefined));
 		expect(await backend.placedOn?.(sandbox.id)).toBe(b.hostId);
+		expect(await given()).toEqual([false, true]);
 		release();
 		await moving;
 		expect(await backend.placedOn?.(sandbox.id)).toBe(b.hostId);
+		expect(await given()).toEqual([false, true]);
 		expect((await root.listSandboxes({ state: "moving" })).items).toEqual([]);
 	});
 
@@ -2312,8 +2316,6 @@ describe("pausing a sandbox keeps its commands running", () => {
 			}
 			return patch(sandboxId, change, ...rest);
 		};
-		const admit = api.store.commands.admit.bind(api.store.commands);
-		api.store.commands.admit = async () => false;
 		const put = api.store.commands.put.bind(api.store.commands);
 		let admitting = false;
 		let starting: Promise<unknown> | undefined;
@@ -2335,7 +2337,6 @@ describe("pausing a sandbox keeps its commands running", () => {
 		admitting = true;
 		const started = await root.runCommand(sandbox.id, { command: "./serve", detached: true });
 		api.store.commands.put = put;
-		api.store.commands.admit = admit;
 		expect(starting).toBeDefined();
 		await starting;
 		// Recorded before the pause, it was of the memory let go, and killed with it as the start was published: never

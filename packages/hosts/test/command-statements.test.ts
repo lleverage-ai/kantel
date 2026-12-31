@@ -142,9 +142,8 @@ async function setup(routed = false) {
 }
 
 describe("a command on a gateway with shared state", () => {
-	// 12 statements in 11 rounds before dropping the command's read before its end and the second placement lookup;
-	// 10 statements in 9 rounds before atomic command admission checked the account and sandbox inside the insert.
-	it("answers a short foreground command in 7 statements and 7 rounds", async () => {
+	// 12 statements in 11 rounds before dropping the command's read before its end and the second placement lookup.
+	it("answers a short foreground command in 10 statements and 9 rounds", async () => {
 		const { sql, agent, sandbox } = await setup();
 		sql.reset();
 		const result = await agent.runCommand(sandbox.id, { command: "echo hi" });
@@ -152,24 +151,16 @@ describe("a command on a gateway with shared state", () => {
 		const statements = sql.statements;
 		const rounds = sql.rounds;
 		const trace = statements.map((statement, index) => `${index + 1}. ${statement.slice(0, 140)}`).join("\n");
-		expect(statements.length, trace).toBeLessThanOrEqual(7);
-		expect(rounds, trace).toBeLessThanOrEqual(7);
+		expect(statements.length, trace).toBeLessThanOrEqual(10);
+		expect(rounds, trace).toBeLessThanOrEqual(9);
 		// Placement is looked up once (for `exec-control` + `sandbox.exec`), not twice.
 		expect(
 			statements.filter((statement) => statement.includes("FROM compute_placements WHERE sandbox_id")),
 			trace,
 		).toHaveLength(1);
-		// No control-plane reads sit between the atomic admit INSERT and the host placement lookup.
-		const insertAt = statements.findIndex((statement) => statement.startsWith("INSERT"));
-		const placementAt = statements.findIndex((statement) =>
-			statement.includes("FROM compute_placements WHERE sandbox_id"),
-		);
-		expect(insertAt, trace).toBeGreaterThan(-1);
-		expect(placementAt, trace).toBe(insertAt + 1);
 	});
 
-	// 11 statements in 10 rounds before the router passed on the host it had read;
-	// 10 statements in 9 rounds before atomic command admission.
+	// 11 statements in 10 rounds before the router passed on the host it had read.
 	it("costs no more behind the router, which reads where the sandbox is once for both", async () => {
 		const { sql, host, backend, agent, sandbox } = await setup(true);
 		const placementReads = () =>
@@ -177,7 +168,7 @@ describe("a command on a gateway with shared state", () => {
 		sql.reset();
 		expect((await agent.runCommand(sandbox.id, { command: "echo hi" })).state).toBe("exited");
 		const trace = sql.statements.map((statement, index) => `${index + 1}. ${statement.slice(0, 140)}`).join("\n");
-		expect([sql.statements.length, sql.rounds], trace).toEqual([7, 7]);
+		expect([sql.statements.length, sql.rounds], trace).toEqual([10, 9]);
 		expect(placementReads(), trace).toHaveLength(1);
 
 		host.keepsCommands = true;
@@ -200,8 +191,7 @@ describe("a command on a gateway with shared state", () => {
 		expect(await own.commandResult?.(sandbox.id, started.id)).toMatchObject({ running: true });
 	});
 
-	// 15 statements in 12 rounds before seeding initial follow state and passing hostId through `callForCommand`;
-	// 10 statements in 9 rounds before atomic command admission.
+	// 15 statements in 12 rounds before seeding initial follow state and passing hostId through `callForCommand`.
 	it("starts and holds a detached command with waitMs without re-reading placement or initial follow state", async () => {
 		const { sql, host, backend, agent, sandbox } = await setup();
 		host.keepsCommands = true;
@@ -211,8 +201,8 @@ describe("a command on a gateway with shared state", () => {
 		const statements = sql.statements;
 		const rounds = sql.rounds;
 		const trace = statements.map((statement, index) => `${index + 1}. ${statement.slice(0, 140)}`).join("\n");
-		expect(statements.length, trace).toBeLessThanOrEqual(7);
-		expect(rounds, trace).toBeLessThanOrEqual(7);
+		expect(statements.length, trace).toBeLessThanOrEqual(10);
+		expect(rounds, trace).toBeLessThanOrEqual(9);
 
 		// `commandResult`, `commandOutput`, and `killCommand` each look up placement once (was 3 times).
 		for (const call of [
@@ -234,10 +224,7 @@ describe("a command on a gateway with shared state", () => {
 	});
 
 	it("sends no command another gateway killed during the checks before it is sent", async () => {
-		const { sql, host, api, agent, sandbox, elsewhere } = await setup();
-		// Exercise the fallback admission path (where post-insert checks still run before sending).
-		const realAdmit = api.store.commands.admit;
-		api.store.commands.admit = async () => false;
+		const { sql, host, agent, sandbox, elsewhere } = await setup();
 		let recorded = false;
 		let killed = 0;
 		sql.hold(async (statement) => {
@@ -249,16 +236,12 @@ describe("a command on a gateway with shared state", () => {
 					await elsewhere.commands.update(id, (latest) => ({ ...latest, state: "killed", exitCode: 137 }));
 			}
 		});
-		try {
-			const result = await agent.runCommand(sandbox.id, { command: "echo never" });
-			expect(killed).toBe(1);
-			expect(result.state).toBe("killed");
-			const sent = host.calls.filter((call) => (call.params as { command?: string }).command === "echo never");
-			expect(sent).toEqual([]);
-		} finally {
-			sql.hold(undefined);
-			api.store.commands.admit = realAdmit;
-		}
+		const result = await agent.runCommand(sandbox.id, { command: "echo never" });
+		sql.hold(undefined);
+		expect(killed).toBe(1);
+		expect(result.state).toBe("killed");
+		const sent = host.calls.filter((call) => (call.params as { command?: string }).command === "echo never");
+		expect(sent).toEqual([]);
 	});
 
 	it("preserves a kill that lands while a foreground command runs, without re-reading before endable", async () => {

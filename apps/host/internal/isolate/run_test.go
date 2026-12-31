@@ -175,3 +175,19 @@ func TestAForkLeavesTheSourcesCommandRunning(t *testing.T) {
 		}
 	}
 }
+
+// A fork has the egress it is given, none included: what one inherits is resolved before it comes to the tier.
+func TestAForkTakesNoEgressOfItsSource(t *testing.T) {
+	m, _, _ := commandsManager(t)
+	if err := m.SetEgress("iso_1", &proto.Egress{Mode: "proxy", Upstream: "http://upstream.example:3128"}); err != nil {
+		t.Fatal(err)
+	}
+	for id, given := range map[string]*proto.Egress{"iso_2": nil, "iso_3": {Mode: "none"}} {
+		if _, err := m.Fork(context.Background(), proto.ForkParams{SandboxID: "iso_1", NewID: id, Egress: given}); err != nil {
+			t.Fatal(err)
+		}
+		if e, err := m.EgressOf(id); err != nil || (e == nil) != (given == nil) || e != nil && e.Mode != given.Mode {
+			t.Errorf("%s has %+v (%v), want %+v", id, e, err, given)
+		}
+	}
+}

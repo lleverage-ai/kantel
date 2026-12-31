@@ -262,6 +262,33 @@ describe("a host away past the deadline", () => {
 		await vi.waitFor(async () => expect((await root.getSandbox(sandbox.id)).state).toBe("deleted"));
 	});
 
+	it("is given nothing of its sandboxes' once they are lost, back or not, and all of it while it is only away", async () => {
+		const { api, backend, service, hostId, host, sandbox, pass } = await setup();
+		const given = async () => (await api.service.sandboxEnv(hostId, sandbox.id)) !== undefined;
+		expect(await given()).toBe(true);
+		host.connection.closed(1006, "gone");
+		await pass(LOST_AFTER_MS / 4);
+		expect(await given()).toBe(true);
+		// Its loss begun, and its fence not landed: it may be back in time yet.
+		const spy = vi.spyOn(backend, "fenceHost").mockRejectedValue(new Error("store unavailable"));
+		await pass(LOST_AFTER_MS + 1_000);
+		spy.mockRestore();
+		expect((await api.store.sandboxes.get(sandbox.id))?.losing?.hostId).toBe(hostId);
+		expect(await given()).toBe(true);
+		// Fenced, by a pass that stopped before it recorded the loss.
+		await fence(service, hostId, [sandbox.id]);
+		expect((await api.store.sandboxes.get(sandbox.id))?.state).toBe("running");
+		expect(await given()).toBe(false);
+		await pass(LOST_AFTER_MS + 1_000);
+		expect((await api.store.sandboxes.get(sandbox.id))?.state).toBe("lost");
+		expect(await given()).toBe(false);
+		// Back, its copy deleted and its fence gone with it: what is recorded of the sandbox still names it.
+		await reconnect(service, hostId, host);
+		expect(await service.sandboxes.placement(sandbox.id)).toBeUndefined();
+		expect((await api.store.sandboxes.get(sandbox.id))?.hostId).toBe(hostId);
+		expect(await given()).toBe(false);
+	});
+
 	it("deletes on its return a lost sandbox that was deleted while it was away", async () => {
 		const { root, service, hostId, host, sandbox, pass } = await setup();
 		host.connection.closed(1006, "gone");
