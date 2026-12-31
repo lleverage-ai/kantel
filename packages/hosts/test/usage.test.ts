@@ -149,7 +149,7 @@ describe("the link's usage message", () => {
 });
 
 /** A service with compute's `recordUsage` (absent, `compute: false`), and a joined host's id. */
-async function linked(recordUsage?: (hostId: string, usage: unknown) => Promise<void>) {
+async function linked(recordUsage?: (hostId: string, usage: unknown) => Promise<undefined>) {
 	const service = createHostsService({
 		store: createMemoryHostStore(),
 		publicUrl: "https://kantel.example.com/",
@@ -193,8 +193,8 @@ describe("acknowledged usage ticks (usage-acks)", () => {
 		const holds = new Map<number, { resolve: () => void; reject: (error: Error) => void }>();
 		const { service, hostId } = await linked(
 			(_, usage) =>
-				new Promise<void>((resolve, reject) => {
-					holds.set((usage as { seq: number }).seq, { resolve, reject });
+				new Promise<undefined>((resolve, reject) => {
+					holds.set((usage as { seq: number }).seq, { resolve: () => resolve(undefined), reject });
 				}),
 		);
 		const host = new FakeHost(service, hostId, ["usage", "usage-acks"]);

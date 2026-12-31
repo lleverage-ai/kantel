@@ -180,7 +180,7 @@ type Proxy struct {
 	publicTransport     *http.Transport
 	publicTransportOnce sync.Once
 	// The constants of those names (tests shorten them).
-	connectWait, headerWait time.Duration
+	connectWait, headerWait, bodyWait, lookEvery time.Duration
 }
 
 // connectWait is how long an upstream proxy may take to answer a CONNECT, which asks of it only a connection.
@@ -193,7 +193,7 @@ const connectWait = time.Minute
 const headerWait = 30 * time.Minute
 
 func New(log *slog.Logger) *Proxy {
-	p := &Proxy{log: log, connectWait: connectWait, headerWait: headerWait}
+	p := &Proxy{log: log, connectWait: connectWait, headerWait: headerWait, bodyWait: bodyWait, lookEvery: lookEvery}
 	d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second, Control: p.control}
 	p.Dial = d.Dial
 	p.transport = &http.Transport{
@@ -906,35 +906,7 @@ func (p *Proxy) forward(conn net.Conn, reader *bufio.Reader, req *http.Request, 
 		// another host) past the rules.
 		req.RequestURI = ""
 		req.Close = true
-		counted := &countWriter{w: upstream}
-		if err := req.WriteProxy(counted); err != nil {
-			var ref *protect.Refusal
-			if errors.As(err, &ref) {
-				_ = rewriteRefusal(ref).write(conn)
-			}
-			return counted.n, 0, err
-		}
-		_ = upstream.SetReadDeadline(time.Now().Add(p.headerWait))
-		res, err := http.ReadResponse(bufio.NewReader(upstream), req)
-		if err != nil {
-			return counted.n, 0, answer(conn, http.StatusBadGateway, "the upstream proxy didn't answer: "+safeError(err), err)
-		}
-		_ = upstream.SetReadDeadline(time.Time{})
-		defer res.Body.Close()
-		if entries != nil {
-			// A body protect can't read could carry a value back: refused, never passed on.
-			if err := protect.ScrubResponse(res, entries); err != nil {
-				_ = rewriteRefusal(err).write(conn)
-				return counted.n, 0, err
-			}
-		}
-		if status != nil {
-			*status = res.StatusCode
-		}
-		res.Close = true
-		down := &countWriter{w: conn}
-		err = res.Write(down)
-		return counted.n, down.n, err
+		return p.exchange(conn, req, upstream, entries, status)
 	}
 	if req.Method != http.MethodConnect {
 		return p.direct(conn, req, rules, entries, status)
@@ -959,15 +931,135 @@ func (p *Proxy) direct(conn net.Conn, req *http.Request, rules Rules, entries []
 	return p.roundTrip(conn, req, p.directTransportFor(rules), entries, status)
 }
 
+// exchange sends req to upstream as to a proxy, and writes the scrubbed answer back. The answer is read as the request is
+// sent, as it may begin before the body has ended.
+func (p *Proxy) exchange(conn net.Conn, req *http.Request, upstream net.Conn, entries []protect.Entry, status *int) (int64, int64, error) {
+	bodyEnded := takeUpload(req, conn, p.bodyWait)
+	a := p.attend(req.Context(), conn)
+	defer a.end()
+	defer context.AfterFunc(a.ctx, func() { upstream.Close() })()
+	a.sending(upstream)
+	up := &sender{w: upstream}
+	sent := make(chan error, 1)
+	answer := &answerWait{conn: upstream, wait: p.headerWait}
+	go func() {
+		err := req.WriteProxy(up)
+		if err != nil && !up.failed.Load() {
+			// The body couldn't be read, or was refused: what was sent of it is no request.
+			upstream.Close()
+		}
+		answer.sent()
+		sent <- err
+	}()
+	// failed ends both ways: err, or the refusal of the body that caused it.
+	failed := func(down int64, err error) (int64, int64, error) {
+		upstream.Close()
+		_ = conn.SetReadDeadline(time.Unix(1, 0))
+		var ref *protect.Refusal
+		if serr := <-sent; errors.As(serr, &ref) {
+			return up.n.Load(), down, serr
+		}
+		return up.n.Load(), down, a.why(err)
+	}
+	from := bufio.NewReader(upstream)
+	res, err := http.ReadResponse(from, &http.Request{Method: req.Method})
+	for err == nil && res.StatusCode < http.StatusOK && res.StatusCode != http.StatusSwitchingProtocols {
+		// Not the answer yet; the sandbox may be waiting for this one to send its body.
+		if res.StatusCode == http.StatusContinue {
+			_, _ = io.WriteString(conn, "HTTP/1.1 100 Continue\r\n\r\n")
+		}
+		res, err = http.ReadResponse(from, &http.Request{Method: req.Method})
+	}
+	answer.begun()
+	a.answered()
+	if err != nil {
+		sentUp, _, err := failed(0, err)
+		var ref *protect.Refusal
+		if errors.As(err, &ref) {
+			_ = rewriteRefusal(ref).write(conn)
+			return sentUp, 0, err
+		}
+		return sentUp, 0, answerWith(conn, refusalFor(http.StatusBadGateway, "the upstream proxy didn't answer: "+safeError(err)), err)
+	}
+	defer res.Body.Close()
+	if entries != nil {
+		// A body protect can't read could carry a value back: refused, never passed on.
+		if err := protect.ScrubResponse(res, entries); err != nil {
+			_ = rewriteRefusal(err).write(conn)
+			return failed(0, err)
+		}
+	}
+	if status != nil {
+		*status = res.StatusCode
+	}
+	res.Close = true
+	down := &countWriter{w: conn}
+	if err := res.Write(down); err != nil {
+		return failed(down.n, err)
+	}
+	// Answered in full, and what is left of the body still goes.
+	closeWrite(conn)
+	a.sending(upstream)
+	err = <-sent
+	bodyEnded()
+	var ref *protect.Refusal
+	if !errors.As(err, &ref) {
+		err = nil
+	}
+	return up.n.Load(), down.n, err
+}
+
+// sender counts what is written, and says whether a write failed.
+type sender struct {
+	w      io.Writer
+	n      atomic.Int64
+	failed atomic.Bool
+}
+
+func (s *sender) Write(b []byte) (int, error) {
+	n, err := s.w.Write(b)
+	s.n.Add(int64(n))
+	if err != nil {
+		s.failed.Store(true)
+	}
+	return n, err
+}
+
+// answerWait is the wait for an answer to begin, from when its request has all been sent.
+type answerWait struct {
+	conn net.Conn
+	wait time.Duration
+	mu   sync.Mutex
+	done bool
+}
+
+func (w *answerWait) sent() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.done {
+		_ = w.conn.SetReadDeadline(time.Now().Add(w.wait))
+	}
+}
+
+func (w *answerWait) begun() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.done = true
+	_ = w.conn.SetReadDeadline(time.Time{})
+}
+
 // roundTrip makes one proxy-form request with tr and writes the scrubbed answer back.
 func (p *Proxy) roundTrip(conn net.Conn, req *http.Request, tr http.RoundTripper, entries []protect.Entry, status *int) (int64, int64, error) {
 	req.RequestURI = ""
 	req.Close = true
+	bodyEnded := takeUpload(req, conn, p.bodyWait)
 	var up int64
 	if req.ContentLength > 0 {
 		up = req.ContentLength
 	}
-	res, err := tr.RoundTrip(req)
+	a := p.attend(req.Context(), conn)
+	defer a.end()
+	res, err := a.roundTrip(tr, req)
 	if err != nil {
 		return up, 0, answerWith(conn, upstreamRefusal(req.URL.Host, err), err)
 	}
@@ -983,8 +1075,12 @@ func (p *Proxy) roundTrip(conn net.Conn, req *http.Request, tr http.RoundTripper
 	}
 	res.Close = true
 	counter := &countWriter{w: conn}
-	err = res.Write(counter)
-	return up, counter.n, err
+	if err := res.Write(counter); err != nil {
+		return up, counter.n, a.why(err)
+	}
+	closeWrite(conn)
+	bodyEnded()
+	return up, counter.n, nil
 }
 
 type countWriter struct {

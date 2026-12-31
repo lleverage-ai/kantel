@@ -142,7 +142,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		now,
 		...(limits.concurrentSandboxes === undefined ? {} : { activeLimit: limits.concurrentSandboxes }),
 	});
-	const { requireCapacity, insertWithinCapacity } = records;
+	const { insertWithinCapacity } = records;
 	const claims = createSandboxClaims({ now, records });
 	const rates = options.rates ?? PLACEHOLDER_RATES;
 	const mode = options.mode ?? "selfhosted";
@@ -268,7 +268,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const { recordUsage, sampleUsage, waitingSummaries } = usage;
 
 	// Sandboxes as the API answers them (`sandbox-view.ts`).
-	const views = createSandboxViews({ now, rates, hosts: hostRegistry, usage, baseView });
+	const views = createSandboxViews({ store, now, rates, hosts: hostRegistry, usage, baseView });
 	const { sandboxView } = views;
 
 	// Sticky disks (`sticky-disks.ts`).
@@ -569,7 +569,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		makers,
 		once,
 		saying,
-		requireCapacity,
 		insertWithinCapacity,
 		sandboxView,
 	});

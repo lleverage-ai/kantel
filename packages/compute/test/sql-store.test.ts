@@ -17,6 +17,7 @@ import {
 	createMemoryStore,
 	memoryCollection,
 	type NewestCursor,
+	type SavedForName,
 	type StoredCommand,
 	type StoredDelivery,
 	type StoredSandbox,
@@ -841,13 +842,13 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		const names = Array.from({ length: 6 }, (_, index) => `snap_${index}`);
 		for (const id of names) await put(id);
 		const seen: string[][] = [];
-		const onlyOne = (saved: readonly StoredSnapshot[]) => {
-			seen.push(ids(saved));
-			if (saved.length > 0) throw new Error("taken");
+		const onlyOne = ({ named, count }: SavedForName) => {
+			seen.push(ids(named));
+			if (count > 0) throw new Error("taken");
 			return [];
 		};
 		const landed = await Promise.allSettled(
-			names.map((id) => store.admitSavedSnapshot({ id, accountId: "acc_a" }, onlyOne)),
+			names.map((id) => store.admitSavedSnapshot({ id, accountId: "acc_a", name: "one" }, onlyOne)),
 		);
 		expect(landed.filter((result) => result.status === "fulfilled")).toHaveLength(1);
 		const [first] = names.filter((_, index) => landed[index]?.status === "fulfilled");
@@ -860,8 +861,8 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		const replacing = names.filter((id) => id !== first);
 		await Promise.all(
 			replacing.map((id) =>
-				store.admitSavedSnapshot({ id, accountId: "acc_a" }, (saved) =>
-					saved.map((snapshot) => ({ ...snapshot, state: "deleting" })),
+				store.admitSavedSnapshot({ id, accountId: "acc_a", name: "one" }, ({ named }) =>
+					named.map((snapshot) => ({ ...snapshot, state: "deleting" })),
 				),
 			),
 		);
@@ -871,7 +872,7 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		expect(left).toMatchObject({ snap_other_account: "ready", snap_automatic: "ready", snap_deleting: "deleting" });
 		// Not one that is no longer being saved, or is gone.
 		for (const id of ["snap_deleting", "snap_none"]) {
-			expect(await store.admitSavedSnapshot({ id, accountId: "acc_a" }, () => [])).toBeUndefined();
+			expect(await store.admitSavedSnapshot({ id, accountId: "acc_a", name: "one" }, () => [])).toBeUndefined();
 		}
 	});
 
@@ -1490,27 +1491,103 @@ for (const kind of testDatabaseKinds()) {
 				memory: false,
 				createdAt: 100,
 			});
-			const retire = (saved: readonly StoredSnapshot[]) =>
-				saved.map((snapshot) => ({ ...snapshot, state: "deleting" as const }));
+			const retire = ({ named }: SavedForName) =>
+				named.map((snapshot) => ({ ...snapshot, state: "deleting" as const }));
 			await store.snapshots.put(save("snap_a", "ready"));
 			await store.snapshots.put(save("snap_b", "creating"));
 			// Its size measured meanwhile.
 			meanwhile.push(() => other.snapshots.update("snap_a", (current) => ({ ...current, sizeBytes: 7 })));
-			await store.admitSavedSnapshot({ id: "snap_b", accountId: "acc_a" }, retire);
+			await store.admitSavedSnapshot({ id: "snap_b", accountId: "acc_a", name: "one" }, retire);
 			expect(await store.snapshots.get("snap_a")).toMatchObject({ state: "deleting", sizeBytes: 7 });
 			expect((await store.snapshots.get("snap_b"))?.state).toBe("ready");
 
 			await store.snapshots.put(save("snap_c", "creating"));
 			meanwhile.push(() => other.snapshots.delete("snap_b"));
-			await store.admitSavedSnapshot({ id: "snap_c", accountId: "acc_a" }, retire);
+			await store.admitSavedSnapshot({ id: "snap_c", accountId: "acc_a", name: "one" }, retire);
 			expect(await store.snapshots.get("snap_b")).toBeUndefined();
 			expect((await store.snapshots.get("snap_c"))?.state).toBe("ready");
 
 			// Taken back by the sweep: nothing written, and what it was to replace left as it is.
 			await store.snapshots.put(save("snap_d", "creating"));
 			meanwhile.push(() => other.snapshots.update("snap_d", (current) => ({ ...current, state: "deleting" })));
-			expect(await store.admitSavedSnapshot({ id: "snap_d", accountId: "acc_a" }, retire)).toBeUndefined();
+			expect(await store.admitSavedSnapshot({ id: "snap_d", accountId: "acc_a", name: "one" }, retire)).toBeUndefined();
 			expect((await store.snapshots.get("snap_c"))?.state).toBe("ready");
+		});
+
+		it("decides a save again where the one it replaces has made way for another, or one more is saved", async () => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const meanwhile: (() => Promise<unknown>)[] = [];
+			const store = createSqlComputeStore({
+				...database.driver,
+				async batchQuery(statements) {
+					await meanwhile.shift()?.();
+					return (await database.driver.batchQuery?.(statements)) ?? [];
+				},
+			});
+			const other = createSqlComputeStore(database.driver);
+			const put = (id: string, name: string, state: StoredSnapshot["state"] = "ready") =>
+				other.snapshots.put({
+					id,
+					accountId: "acc_a",
+					sandboxType: "microvm",
+					kind: "saved",
+					name,
+					state,
+					memory: false,
+					createdAt: 100,
+				});
+			/** An account that may keep two. */
+			const seen: { readonly named: readonly string[]; readonly count: number }[] = [];
+			const twoAtMost = ({ named, count }: SavedForName) => {
+				seen.push({ named: ids(named), count });
+				if (named.length === 0 && count >= 2) throw new Error("full");
+				return named.map((snapshot) => ({ ...snapshot, state: "deleting" as const }));
+			};
+			await put("snap_old", "one");
+			await put("snap_x", "x");
+			await put("snap_new", "one", "creating");
+			// As many saved as it was told, but none of its name any more: it would be a third.
+			meanwhile.push(async () => {
+				await other.snapshots.delete("snap_old");
+				await put("snap_y", "y");
+			});
+			const saving = { id: "snap_new", accountId: "acc_a", name: "one" };
+			await expect(store.admitSavedSnapshot(saving, twoAtMost)).rejects.toThrow("full");
+			expect(seen).toEqual([
+				{ named: ["snap_old"], count: 2 },
+				{ named: [], count: 2 },
+			]);
+
+			// As many again, one of them now of its name: it is to replace that.
+			seen.length = 0;
+			await other.snapshots.delete("snap_y");
+			meanwhile.push(async () => {
+				await other.snapshots.delete("snap_x");
+				await put("snap_first", "one");
+			});
+			expect(ids((await store.admitSavedSnapshot(saving, twoAtMost)) ?? [])).toEqual(["snap_first"]);
+			expect(seen).toEqual([
+				{ named: [], count: 1 },
+				{ named: ["snap_first"], count: 1 },
+			]);
+
+			// One more saved as the last place is taken. One fewer changes nothing of it.
+			for (const { id } of await other.snapshots.list()) await other.snapshots.delete(id);
+			await put("snap_x", "x");
+			await put("snap_new", "one", "creating");
+			meanwhile.push(() => put("snap_z", "z"));
+			await expect(store.admitSavedSnapshot(saving, twoAtMost)).rejects.toThrow("full");
+			await other.snapshots.delete("snap_z");
+			seen.length = 0;
+			meanwhile.push(() => other.snapshots.delete("snap_x"));
+			expect(await store.admitSavedSnapshot(saving, twoAtMost)).toEqual([]);
+			expect(seen).toEqual([{ named: [], count: 1 }]);
+			expect(await store.savedForName("acc_a", "one")).toEqual({
+				named: [await store.snapshots.get("snap_new")],
+				count: 1,
+			});
 		});
 
 		it("answers a save by what it wrote, though another has replaced it before the answer comes", async () => {
@@ -1540,8 +1617,8 @@ for (const kind of testDatabaseKinds()) {
 				memory: false,
 				createdAt: 100,
 			});
-			const retire = (saved: readonly StoredSnapshot[]) =>
-				saved.map((snapshot) => ({ ...snapshot, state: "deleting" as const }));
+			const retire = ({ named }: SavedForName) =>
+				named.map((snapshot) => ({ ...snapshot, state: "deleting" as const }));
 			// Its record marked by the other, or gone altogether.
 			for (const gone of [false, true]) {
 				const [old, first, second] = [`snap_old_${gone}`, `snap_first_${gone}`, `snap_second_${gone}`];
@@ -1550,10 +1627,10 @@ for (const kind of testDatabaseKinds()) {
 				await store.snapshots.put(save(second, "creating"));
 				let others: readonly StoredSnapshot[] | undefined;
 				after.push(async () => {
-					others = await other.admitSavedSnapshot({ id: second, accountId: "acc_a" }, retire);
+					others = await other.admitSavedSnapshot({ id: second, accountId: "acc_a", name: "one" }, retire);
 					if (gone) await other.snapshots.delete(first);
 				});
-				const replaced = await store.admitSavedSnapshot({ id: first, accountId: "acc_a" }, retire);
+				const replaced = await store.admitSavedSnapshot({ id: first, accountId: "acc_a", name: "one" }, retire);
 				expect(ids(replaced ?? [])).toEqual([old]);
 				expect(ids(others ?? [])).toEqual([first]);
 				expect(ids(await store.snapshots.list({ state: "ready" }))).toEqual([second]);
@@ -1597,21 +1674,21 @@ for (const kind of testDatabaseKinds()) {
 			// Two for a name nobody has: the second finds it taken.
 			await store.snapshots.put(save("snap_a", "creating"));
 			await store.snapshots.put(save("snap_b", "creating"));
-			const onlyOne = (saved: readonly StoredSnapshot[]) => {
-				if (saved.length > 0) throw new Error("taken");
+			const onlyOne = ({ named }: SavedForName) => {
+				if (named.length > 0) throw new Error("taken");
 				return [];
 			};
 			const landed = await Promise.allSettled([
-				store.admitSavedSnapshot({ id: "snap_a", accountId: "acc_a" }, onlyOne),
-				soon(() => store.admitSavedSnapshot({ id: "snap_b", accountId: "acc_a" }, onlyOne)),
+				store.admitSavedSnapshot({ id: "snap_a", accountId: "acc_a", name: "one" }, onlyOne),
+				soon(() => store.admitSavedSnapshot({ id: "snap_b", accountId: "acc_a", name: "one" }, onlyOne)),
 			]);
 			expect(landed.map(({ status }) => status)).toEqual(["fulfilled", "rejected"]);
 			expect(await ready()).toEqual(["snap_a"]);
 
 			// One replaced as its size is measured.
 			await Promise.all([
-				store.admitSavedSnapshot({ id: "snap_b", accountId: "acc_a" }, (saved) =>
-					saved.map((snapshot) => ({ ...snapshot, state: "deleting" })),
+				store.admitSavedSnapshot({ id: "snap_b", accountId: "acc_a", name: "one" }, ({ named }) =>
+					named.map((snapshot) => ({ ...snapshot, state: "deleting" })),
 				),
 				soon(() => store.snapshots.update("snap_a", (current) => ({ ...current, sizeBytes: 7 }))),
 			]);

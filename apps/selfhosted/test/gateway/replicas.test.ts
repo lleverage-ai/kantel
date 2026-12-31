@@ -274,9 +274,19 @@ describe("gateway replicas behind a load balancer", { timeout: 30_000 }, () => {
 
 	it("pass a host's usage ticks on to each other, taken only from the replica holding the host", async () => {
 		const driver = await sharedDatabase(cleanups);
+		const ownerReads: string[] = [];
+		const counted: typeof driver = {
+			...driver,
+			query: (sql, params) => {
+				if (sql.includes("FROM compute_host_owners held")) ownerReads.push(sql);
+				return driver.query(sql, params);
+			},
+		};
 		const a = await startReplica(driver, cleanups);
-		const b = await startReplica(driver, cleanups);
-		const recorded = { a: vi.fn(async () => undefined), b: vi.fn(async () => undefined) };
+		const b = await startReplica(counted, cleanups);
+		// Its host's, as A looked them up to take the tick.
+		const own = async () => new Set(["sbx-1"]);
+		const recorded = { a: vi.fn(own), b: vi.fn(own) };
 		for (const [name, replica] of [
 			["a", a],
 			["b", b],
@@ -297,10 +307,12 @@ describe("gateway replicas behind a load balancer", { timeout: 30_000 }, () => {
 			host: { cpu: 0.25, memUsedBytes: 1, memTotalBytes: 2, diskUsedBytes: 3, diskTotalBytes: 4 },
 			sandboxes: [{ id: "sbx-1", kind: "microvm", cpu: 0.5, memUsedBytes: 5, memLimitBytes: 6 }],
 		};
+		ownerReads.length = 0;
 		host.socket.send(JSON.stringify({ type: "usage", usage }));
 		await eventually(() => expect(recorded.b).toHaveBeenCalledTimes(1));
 		expect(recorded.a).toHaveBeenCalledWith(hostId, usage);
-		expect(recorded.b).toHaveBeenCalledWith(hostId, usage, { shared: true });
+		expect(recorded.b).toHaveBeenCalledWith(hostId, usage, { shared: true, checked: true });
+		expect(ownerReads).toHaveLength(1);
 
 		// A replica that doesn't hold the host can't speak for it, even signed.
 		const store = createSqlClusterStore(driver);
