@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { EMAIL_OTP_ISSUER, type IdentityDirectory } from "@kantel/contracts";
 import { createSqlIdentity, migrateIdentity } from "@kantel/identity/sql";
 import { createMockAccess } from "@kantel/identity/testing";
+import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
 import { syncSqliteDriver } from "@kantel/sql/sqlite";
 import { describe, expect, it } from "vitest";
 import { COMPUTE_MEMBERS_ONLY } from "../src/compute.ts";
@@ -535,5 +536,154 @@ describe("the daily mail budget", () => {
 		expect(await budget.take()).toBe(false);
 		now = Date.parse("2026-11-04T00:01:00Z");
 		expect(await budget.take()).toBe(true);
+	});
+});
+
+describe("signed-in call read budget and instant revocation", () => {
+	it("runs warm signed-in calls in 1 D1 round trip, 1 stmt for kts_ sessions and 2 stmts for Access JWTs, and reflects revocations/role changes immediately", async () => {
+		const mock = createMockAccess({ teamDomain: TEAM_DOMAIN, audience: AUD });
+		const rawId = syncSqliteDriver(new DatabaseSync(":memory:"));
+		const rawCompute = syncSqliteDriver(new DatabaseSync(":memory:"));
+		const countDriver = (inner: SqlDriver) => {
+			let statements = 0;
+			let writes = 0;
+			const driver: SqlDriver = {
+				dialect: inner.dialect,
+				async query<Row extends SqlRow = SqlRow>(sql: string, params?: readonly SqlValue[]): Promise<Row[]> {
+					statements++;
+					if (/^\s*(INSERT|UPDATE|DELETE)\b/i.test(sql)) writes++;
+					return inner.query<Row>(sql, params);
+				},
+				async batch(stmts) {
+					statements += stmts.length;
+					for (const stmt of stmts) if (/^\s*(INSERT|UPDATE|DELETE)\b/i.test(stmt.sql)) writes++;
+					return inner.batch(stmts);
+				},
+			};
+			return {
+				driver,
+				reset: () => {
+					statements = 0;
+					writes = 0;
+				},
+				stats: () => ({ statements, writes }),
+			};
+		};
+		const idCounts = countDriver(rawId);
+		const sent: Sent[] = [];
+		const pending: Promise<unknown>[] = [];
+		const stack = await createStack({
+			config: gatewayConfig({
+				KANTEL_ACCESS_TEAM_DOMAIN: TEAM_DOMAIN,
+				KANTEL_ACCESS_AUD: AUD,
+				KANTEL_ADMIN_EMAIL: ADMIN,
+				KANTEL_PUBLIC_URL: PUBLIC,
+				KANTEL_SIGN_IN_FROM: FROM,
+			}),
+			accessFetch: mock.fetch,
+			storage: { sql: idCounts.driver, compute: rawCompute },
+			mail: {
+				binding: {
+					send: async (message) => {
+						sent.push(message);
+						return { messageId: `m${sent.length}` };
+					},
+				},
+				counts: memoryMailCounts(),
+				defer: (work) => {
+					pending.push(work);
+				},
+			},
+		});
+		const gateway = createGateway(stack);
+		const accessJwt = await mock.sign({ sub: "access-subject-1", email: ADMIN });
+
+		try {
+			// Warm up first sign-in for Access JWT (links the bootstrap admin to Cloudflare Access).
+			const warmAccess = await gateway.fetch(
+				new Request(`${ACCESS_HOST}/v1/whoami`, { headers: { "cf-access-jwt-assertion": accessJwt } }),
+			);
+			expect(warmAccess.status).toBe(200);
+
+			// Create a second admin user who signs in via kts_ OTP session.
+			const otpAdminEmail = "otp-admin@kantel.test";
+			const otpAdmin = await stack.identity.createUser(stack.admin, {
+				name: "OTP Admin",
+				email: otpAdminEmail,
+			});
+			await stack.identity.grantRole(stack.admin, {
+				principal: { kind: "user", userId: otpAdmin.id },
+				role: "admin",
+			});
+			const started = await gateway.fetch(
+				new Request(`${PUBLIC}/auth/otp/start`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ email: otpAdminEmail }),
+				}),
+			);
+			expect(started.status).toBe(202);
+			await Promise.all(pending.splice(0));
+			const code = /code is (\d{6})/.exec(sent.at(-1)?.text ?? "")?.[1];
+			const verified = await gateway.fetch(
+				new Request(`${PUBLIC}/auth/otp/verify`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ email: otpAdminEmail, code }),
+				}),
+			);
+			expect(verified.status).toBe(200);
+			const { token: sessionToken } = (await verified.json()) as { token: string };
+
+			const warmSession = await gateway.fetch(
+				new Request(`${PUBLIC}/v1/whoami`, { headers: { authorization: `Bearer ${sessionToken}` } }),
+			);
+			expect(warmSession.status).toBe(200);
+
+			// Warm Access JWT call: 2 D1 statements (1 concurrent round trip).
+			idCounts.reset();
+			const accessRes = await gateway.fetch(
+				new Request(`${ACCESS_HOST}/v1/whoami`, { headers: { "cf-access-jwt-assertion": accessJwt } }),
+			);
+			expect(accessRes.status).toBe(200);
+			expect(await accessRes.json()).toMatchObject({ superAdmin: true });
+			expect(idCounts.stats()).toEqual({ statements: 2, writes: 0 });
+
+			// Warm kts_ session call: 1 D1 statement (the session with its person).
+			idCounts.reset();
+			const sessionRes = await gateway.fetch(
+				new Request(`${PUBLIC}/v1/whoami`, { headers: { authorization: `Bearer ${sessionToken}` } }),
+			);
+			expect(sessionRes.status).toBe(200);
+			const sessionBody = (await sessionRes.json()) as { superAdmin: boolean; user: { id: string } };
+			expect(sessionBody).toMatchObject({ superAdmin: true });
+			expect(idCounts.stats()).toEqual({ statements: 1, writes: 0 });
+
+			// Demoting admin to viewer takes effect on the very next call (zero caching).
+			await stack.identity.grantRole(stack.admin, {
+				principal: { kind: "user", userId: sessionBody.user.id },
+				role: "viewer",
+			});
+			const afterDemote = await gateway.fetch(
+				new Request(`${PUBLIC}/v1/whoami`, { headers: { authorization: `Bearer ${sessionToken}` } }),
+			);
+			expect(afterDemote.status).toBe(200);
+			expect(await afterDemote.json()).toMatchObject({ superAdmin: false });
+
+			// Signing out revokes the kts_ session on the very next call.
+			const signOut = await gateway.fetch(
+				new Request(`${PUBLIC}/auth/session/end`, {
+					method: "POST",
+					headers: { authorization: `Bearer ${sessionToken}` },
+				}),
+			);
+			expect(signOut.status).toBe(204);
+			const afterSignOut = await gateway.fetch(
+				new Request(`${PUBLIC}/v1/whoami`, { headers: { authorization: `Bearer ${sessionToken}` } }),
+			);
+			expect(afterSignOut.status).toBe(401);
+		} finally {
+			await stack.compute.close();
+		}
 	});
 });

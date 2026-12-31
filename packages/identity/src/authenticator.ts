@@ -90,17 +90,19 @@ export function createAuthenticator(options: AuthenticatorOptions): Authenticato
 	const oidcProviders = providers.filter((provider) => provider.method === "oidc");
 	const sessionProviders = providers.filter((provider) => provider.method === "harbour_session");
 
+	/** With `invites`, whoever `token` names has accepted every invite waiting for them by the time this answers. */
 	async function human(
 		candidates: readonly SignInProvider[],
 		token: string,
+		invites: boolean,
 	): Promise<{ readonly signedIn: SignedIn; readonly raw: SignIn }> {
 		const provider = providerFor(candidates, token);
-		const external = await provider.verify(token);
+		const { person: known, ...external } = await provider.verify(token);
 		const boundTo = external.userId;
 		if (signIn === undefined) throw authenticationError("invalid", INVALID_MESSAGE);
 		let raw: SignIn;
 		try {
-			raw = await signIn(AUTHENTICATOR_CONTEXT, external);
+			raw = known !== undefined && !invites ? known : await signIn(AUTHENTICATOR_CONTEXT, external);
 		} catch (error) {
 			if (isKantelError(error, "forbidden")) throw authenticationError("invalid", INVALID_MESSAGE);
 			throw error;
@@ -121,24 +123,27 @@ export function createAuthenticator(options: AuthenticatorOptions): Authenticato
 	 * The person a request's credentials name, with every organisation they may act in; undefined for an API key (the
 	 * bearer `apiKey` is then the key). Missing or invalid credentials throw as `authenticate` does.
 	 */
-	async function person(request: AuthenticatorRequest): Promise<{ person?: SignedIn; raw?: SignIn; apiKey?: string }> {
+	async function person(
+		request: AuthenticatorRequest,
+		invites: boolean,
+	): Promise<{ person?: SignedIn; raw?: SignIn; apiKey?: string }> {
 		// An API key comes first: a host app behind Cloudflare Access may also carry an Access service token.
 		const token = bearerToken(request);
 		// A Kantel session is a bearer of its own shape, so it never reaches a JWT provider.
 		if (token !== undefined && isSessionToken(token)) {
 			if (sessionProviders.length === 0) throw authenticationError("invalid", INVALID_MESSAGE);
-			const found = await human(sessionProviders, token);
+			const found = await human(sessionProviders, token, invites);
 			return { person: found.signedIn, raw: found.raw };
 		}
 		if (token === undefined || !isApiKeySecret(token)) {
 			const accessToken = accessProviders[0]?.token(request);
 			if (accessToken !== undefined) {
-				const found = await human(accessProviders, accessToken);
+				const found = await human(accessProviders, accessToken, invites);
 				return { person: found.signedIn, raw: found.raw };
 			}
 			if (token === undefined) throw authenticationError("missing", "This call needs credentials");
 			if (oidcProviders.length === 0) throw authenticationError("invalid", INVALID_MESSAGE);
-			const found = await human(oidcProviders, token);
+			const found = await human(oidcProviders, token, invites);
 			return { person: found.signedIn, raw: found.raw };
 		}
 		return { apiKey: token };
@@ -146,9 +151,16 @@ export function createAuthenticator(options: AuthenticatorOptions): Authenticato
 
 	const authenticator: Authenticator = {
 		async authenticate(request) {
-			const { person: signedIn, raw, apiKey: token = "" } = await person(request);
+			let { person: signedIn, raw, apiKey: token = "" } = await person(request, false);
 			if (signedIn !== undefined) {
-				const organisationId = organisationFor(request, signedIn.organisationIds);
+				let organisationId: OrganisationId;
+				try {
+					organisationId = organisationFor(request, signedIn.organisationIds);
+				} catch {
+					// Refused only once any invite waiting for them is accepted: it may be to this organisation.
+					({ person: signedIn = signedIn, raw } = await person(request, true));
+					organisationId = organisationFor(request, signedIn.organisationIds);
+				}
 				const caller: AuthenticatedCaller = {
 					method: signedIn.method,
 					actor: signedIn.actor,
@@ -174,7 +186,7 @@ export function createAuthenticator(options: AuthenticatorOptions): Authenticato
 			}
 		},
 	};
-	registerSignedIn(authenticator, async (request) => (await person(request)).person);
+	registerSignedIn(authenticator, async (request) => (await person(request, true)).person);
 	return authenticator;
 }
 

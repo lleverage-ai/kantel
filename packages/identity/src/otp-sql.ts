@@ -11,6 +11,13 @@
 import type { SqlDialect, SqlDriver, SqlStatement } from "@kantel/sql";
 import { sql, sqlNumber, sqlOptionalString } from "@kantel/sql";
 import type { OtpCodeStore, SessionRecord, SessionStore } from "./otp.ts";
+import {
+	matchedUserSql,
+	SIGNED_IN_BINDINGS,
+	SIGNED_IN_COLUMNS,
+	type SignedInRow,
+	signedInOf,
+} from "./sql-signed-in.ts";
 
 /** The one-time PIN and session tables; `identitySchema` includes them. Every statement is idempotent. */
 export function otpSchema(dialect: SqlDialect): readonly string[] {
@@ -54,6 +61,9 @@ type SessionRow = {
 	created_at: unknown;
 	expires_at: unknown;
 };
+
+/** A session with its person (`findWithPerson`): its own columns are named apart from theirs. */
+type LiveSessionRow = SignedInRow & { readonly [column in keyof SessionRow as `session_${column}`]: unknown };
 
 const SESSION_COLUMNS = "id, token_hash, user_id, issuer, subject, email, created_at, expires_at";
 
@@ -165,6 +175,37 @@ export function createSqlOtpStores(driver: SqlDriver): {
 					[tokenHash, now],
 				);
 				return row === undefined ? undefined : sessionOf(row);
+			},
+
+			async findWithPerson(tokenHash, now) {
+				// `externalSubjectOf`, in SQL.
+				const subject = "(SELECT issuer || ' ' || subject FROM live)";
+				const rows = await driver.query<LiveSessionRow>(
+					`WITH live AS (
+						SELECT ${SESSION_COLUMNS} FROM identity_sessions WHERE token_hash = ? AND ended_at IS NULL AND expires_at > ?
+					), ${matchedUserSql(subject)}
+					SELECT ${SESSION_COLUMNS.split(", ")
+						.map((column) => `live.${column} AS session_${column}`)
+						.join(", ")}, ${SIGNED_IN_COLUMNS}
+					FROM live LEFT JOIN matched m ON 1 = 1 ${SIGNED_IN_BINDINGS} ORDER BY b.seq`,
+					[tokenHash, now],
+				);
+				const [row] = rows;
+				if (row === undefined) return undefined;
+				const person = signedInOf(rows)?.signIn;
+				return {
+					session: sessionOf({
+						id: row.session_id,
+						token_hash: row.session_token_hash,
+						user_id: row.session_user_id,
+						issuer: row.session_issuer,
+						subject: row.session_subject,
+						email: row.session_email,
+						created_at: row.session_created_at,
+						expires_at: row.session_expires_at,
+					}),
+					...(person === undefined ? {} : { person }),
+				};
 			},
 
 			async end(tokenHash, now) {
