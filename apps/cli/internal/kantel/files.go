@@ -75,9 +75,7 @@ func printOutput(c *cli.Context, command *api.Command) {
 		c.Note("kantel: this shows its first 1 MiB of output; kantel attach " + command.SandboxID + " " + command.ID +
 			" reads all Kantel kept")
 	}
-	if command.State == api.CommandStateKilled {
-		noteKilled(c, command)
-	}
+	noteKilled(c, command)
 	noteIsolate(c, command, true)
 }
 
@@ -427,8 +425,7 @@ func (f *follower) printEnd(command *api.Command) {
 	if note := cutNote(command, f.out, f.errs); note != "" {
 		c.Note(note)
 	}
-	switch command.State {
-	case api.CommandStateTimedOut:
+	if command.State == api.CommandStateTimedOut {
 		after := ""
 		if f.o.limitSeconds != nil {
 			after = fmt.Sprintf(" after %d s", *f.o.limitSeconds)
@@ -439,9 +436,8 @@ func (f *follower) printEnd(command *api.Command) {
 				"allows it longer, up to 600"
 		}
 		c.Note(note)
-	case api.CommandStateKilled:
-		noteKilled(c, command)
 	}
+	noteKilled(c, command)
 	noteIsolate(c, command, !f.o.quietNeedsMicrovm)
 }
 

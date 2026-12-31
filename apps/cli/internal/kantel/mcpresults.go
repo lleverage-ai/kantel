@@ -205,15 +205,14 @@ func pickUp(c api.Command) string {
 func commandResult(c api.Command) toolResult {
 	stdout, stderr := clipOutput(c.Stdout, c.ID, api.CommandStreamStdout), clipOutput(c.Stderr, c.ID, api.CommandStreamStderr)
 	var lines []string
+	doubt := killDoubt(&c, "command_kill", "sandbox_exec, such as pkill -f")
 	switch c.State {
 	case api.CommandStateRunning:
 		lines = append(lines, fmt.Sprintf("The command %s is still running. %s", c.ID, pickUp(c)))
 	case "timed_out":
 		lines = append(lines, fmt.Sprintf("The command timed out and was killed. Give it a longer timeoutMs, up to %d.", maxWaitMs))
 	case "killed":
-		if doubt := killDoubt(&c, "command_kill", "sandbox_exec, such as pkill -f"); doubt != "" {
-			lines = append(lines, "The command is marked killed, but "+doubt+".")
-		} else {
+		if doubt == "" {
 			lines = append(lines, "The command was killed, and the processes it started with it.")
 		}
 	default:
@@ -222,6 +221,9 @@ func commandResult(c api.Command) toolResult {
 			code = fmt.Sprint(*c.ExitCode)
 		}
 		lines = append(lines, "The command "+c.ID+" exited with code "+code+".")
+	}
+	if doubt != "" {
+		lines = append(lines, "The command "+doubt+".")
 	}
 	if c.RerunOf != nil {
 		lines = append(lines, fmt.Sprintf("Its isolate needed a microVM for it (%s said so): Kantel upgraded %s to a microVM, "+
