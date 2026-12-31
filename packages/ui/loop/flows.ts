@@ -674,6 +674,15 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a GitHub App whose connecting got no answer is asked after again with the same code",
+		story: "compute--runners-page--back-unanswered",
+		run: async (page) => {
+			await page.getByRole("button", { name: "Try again" }).click();
+			await page.getByRole("region", { name: "octo-org" }).waitFor();
+			is("failures left", await page.getByRole("button", { name: "Try again" }).count(), 0);
+		},
+	},
+	{
 		name: "the metrics dialog opens at its size, before its code or its readings",
 		story: "compute--sandboxes-page--self-hosted",
 		page: { viewport: { width: 1280, height: 1200 } },
