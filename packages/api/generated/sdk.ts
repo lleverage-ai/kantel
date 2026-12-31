@@ -18,6 +18,8 @@ export interface Account {
 	readonly personalTokens?: PersonalTokenPolicy;
 	/** Whether Kantel keeps each saved snapshot on two hosts of its pool, where the pool has two or more that can hold it, so losing one host loses none of the account's saved snapshots. Default true. Absent from a gateway before it. */
 	readonly snapshotCopies?: boolean;
+	/** Only in the list of accounts (`listAccounts`): how many people are in it. Absent from a gateway before it. */
+	readonly memberCount?: number;
 	/** Epoch milliseconds, UTC. */
 	readonly createdAt: number;
 }

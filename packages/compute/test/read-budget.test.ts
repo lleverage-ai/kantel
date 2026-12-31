@@ -160,8 +160,15 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			// None of the rest is read out for the one with the label, nor for a page of every one, past the page and the next.
 			expect(many[0]?.rowsRead).toBe(few[0]?.rowsRead);
 			expect((many[1]?.rowsRead ?? 0) - (few[1]?.rowsRead ?? 0)).toBeLessThanOrEqual(11);
-			expect((await accounts()).items).toHaveLength(13);
 			expect((await members()).items).toHaveLength(13);
+			// Each with its people counted, read as no more rows than its accounts and the caller's memberships.
+			const listed = (await client.listAccounts()).items;
+			expect(listed).toHaveLength(13);
+			expect(listed.find(({ id }) => id === "acc_org_0")?.memberCount).toBe(13);
+			expect(listed.filter(({ memberCount }) => memberCount === 1)).toHaveLength(12);
+			expect((many[2]?.rowsRead ?? 0) - (few[2]?.rowsRead ?? 0)).toBe(22);
+			// Who is calling needs no count, nor pays for one.
+			expect((await client.getCaller()).accounts.every(({ memberCount }) => memberCount === undefined)).toBe(true);
 		},
 	);
 

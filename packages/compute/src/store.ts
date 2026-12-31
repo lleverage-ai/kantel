@@ -106,7 +106,7 @@ export type { StoredApiKey, StoredDeviceLogin, StoredPersonalToken } from "./sto
 export { memoryCollection } from "./store/memory.ts";
 export type { DeleteClaim, StoredBucketSource, StoredBundle, StoredFileUrl } from "./store/mounts.ts";
 export type { MemberWritten, OwnerWrites } from "./store/owners.ts";
-export type { PersonWrites, StoredUser } from "./store/people.ts";
+export type { CountedAccount, PersonWrites, StoredUser } from "./store/people.ts";
 export { ACTIVE_SANDBOX_STATES, holdsPlace, takesPlace } from "./store/sandbox-places.ts";
 export { SWEEP_SANDBOX_STATES, type SweepSandboxSummary, sweepSummaryOf } from "./store/sandbox-sweep.ts";
 export {

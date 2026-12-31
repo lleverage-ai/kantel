@@ -24,7 +24,7 @@ import type { Makers } from "./makers.ts";
 import { isPlaceholderName, personName } from "./names.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
-import type { AnyOf, Collection, ComputeStore, StoredAccount, StoredInvite } from "./store.ts";
+import type { AnyOf, Collection, ComputeStore, CountedAccount, StoredAccount, StoredInvite } from "./store.ts";
 import { newestFirst, notFound, randomId, randomSecret, sha256Hex } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
@@ -121,8 +121,8 @@ export interface AccountsOptions {
 
 export interface Accounts {
 	readonly handlers: AccountHandlers;
-	/** The accounts a caller may act in, their own first. */
-	accountsOf(principal: Principal): Promise<computeSchema.Account[]>;
+	/** The accounts a caller may act in, their own first; `counted`: each with how many people are in it. */
+	accountsOf(principal: Principal, counted?: boolean): Promise<computeSchema.Account[]>;
 }
 
 export function createAccounts(options: AccountsOptions): Accounts {
@@ -184,12 +184,12 @@ export function createAccounts(options: AccountsOptions): Accounts {
 	 * A personal account named for its person (`name`) when it was made with their user ID for a name, as gateways named
 	 * people once; any other account as it is.
 	 */
-	const personalNamed = (account: StoredAccount, name: string | undefined): StoredAccount =>
+	const personalNamed = <T extends StoredAccount>(account: T, name: string | undefined): T =>
 		account.kind === "personal" && name !== undefined && isPlaceholderName(account.name)
 			? { ...account, name }
 			: account;
 
-	const accountView = (account: StoredAccount, role: MemberRole): computeSchema.Account => ({
+	const accountView = (account: StoredAccount & Partial<CountedAccount>, role: MemberRole): computeSchema.Account => ({
 		id: account.id,
 		kind: account.kind,
 		name: account.name,
@@ -197,6 +197,7 @@ export function createAccounts(options: AccountsOptions): Accounts {
 		defaultVisibility: account.defaultVisibility,
 		personalTokens: account.personalTokens ?? "allowed",
 		snapshotCopies: account.snapshotCopies !== false,
+		...(account.memberCount === undefined ? {} : { memberCount: account.memberCount }),
 		createdAt: account.createdAt,
 	});
 
@@ -223,9 +224,13 @@ export function createAccounts(options: AccountsOptions): Accounts {
 		});
 	}
 
-	async function accountsOf(principal: Principal): Promise<computeSchema.Account[]> {
+	async function accountsOf(principal: Principal, counted = false): Promise<computeSchema.Account[]> {
+		const read = async (ids: readonly string[]): Promise<Map<string, StoredAccount & Partial<CountedAccount>>> =>
+			counted
+				? new Map((await store.accountsCounted(ids)).map((account) => [account.id, account]))
+				: byIds(store.accounts, ids);
 		if (principal.kind === "key") {
-			const account = await store.accounts.get(principal.accountId);
+			const account = (await read([principal.accountId])).get(principal.accountId);
 			const role = await roleIn(store, principal, principal.accountId);
 			if (account === undefined || role === undefined) return [];
 			const named =
@@ -236,10 +241,7 @@ export function createAccounts(options: AccountsOptions): Accounts {
 		}
 		const accounts: computeSchema.Account[] = [];
 		const members = await store.members.list({ userId: principal.userId });
-		const records = await byIds(
-			store.accounts,
-			members.map((member) => member.accountId),
-		);
+		const records = await read(members.map((member) => member.accountId));
 		for (const member of members) {
 			const account = records.get(member.accountId);
 			// A personal token lists only the accounts it may act in.
@@ -307,7 +309,7 @@ export function createAccounts(options: AccountsOptions): Accounts {
 
 		listAccounts: async (principal) => {
 			requireScope(principal, "account:read");
-			return { items: await accountsOf(principal) };
+			return { items: await accountsOf(principal, true) };
 		},
 
 		createOrganisation: async (principal, { body, idempotencyKey }) => {

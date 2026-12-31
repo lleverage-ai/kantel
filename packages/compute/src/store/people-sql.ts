@@ -1,9 +1,9 @@
 /** The people who sign in, in SQL (`people.ts`). */
-import type { SqlDriver, SqlRow } from "@kantel/sql";
+import { type SqlDriver, type SqlRow, sqlNumber } from "@kantel/sql";
 import type { StoredAccount, StoredMember } from "./accounts.ts";
 import type { StoredDeletion } from "./deletions.ts";
 import type { PeopleStore, PersonWrites, StoredUser } from "./people.ts";
-import { parse, SELECT_DATA, sqlCollection } from "./sql.ts";
+import { chunksOf, parse, SELECT_DATA, sqlCollection, textField } from "./sql.ts";
 
 /** A person's record and account deletion, and an account and their membership of it, by the four IDs. */
 export const loadPersonWithAccountSql = `SELECT kind, data FROM compute_api_records WHERE kind = 'users' AND id = ?
@@ -111,6 +111,12 @@ function sqlPersonWrites(driver: SqlDriver): PersonWrites {
 
 /** `PeopleStore` in SQL. */
 export function sqlPeople(driver: SqlDriver): PeopleStore {
+	const inAccount = textField(driver.dialect === "postgres", "accountId", "member.data");
+	const countedAccounts = `SELECT data, (
+			SELECT COUNT(*) FROM compute_api_records member
+			WHERE member.kind = 'members' AND ${inAccount} = account.id
+		) AS members
+		FROM compute_api_records account WHERE kind = 'accounts'`;
 	return {
 		users: sqlCollection(driver, "users"),
 		async loadPerson(userId, accountId) {
@@ -122,6 +128,14 @@ export function sqlPeople(driver: SqlDriver): PeopleStore {
 						)
 					: await driver.query(loadPersonWithAccountSql, [userId, userId, accountId, `${accountId}:${userId}`]),
 			);
+		},
+		async accountsCounted(ids) {
+			const parts = await Promise.all(
+				chunksOf([...new Set(ids)]).map((part) =>
+					driver.query(`${countedAccounts} AND id IN (${part.map(() => "?").join(", ")})`, part),
+				),
+			);
+			return parts.flat().map((row) => ({ ...parse<StoredAccount>(row), memberCount: sqlNumber(row.members) }));
 		},
 		personWrites: sqlPersonWrites(driver),
 	};

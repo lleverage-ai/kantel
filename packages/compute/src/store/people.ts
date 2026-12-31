@@ -42,6 +42,9 @@ export interface PersonWrites {
 	join(invite: StoredInvite, member: StoredMember, usedAt: number): Promise<boolean>;
 }
 
+/** An account, and how many people are in it. */
+export type CountedAccount = StoredAccount & { readonly memberCount: number };
+
 /** The people, and the first records made for them. */
 export interface PeopleStore {
 	readonly users: Collection<StoredUser>;
@@ -59,6 +62,8 @@ export interface PeopleStore {
 		readonly account?: StoredAccount;
 		readonly member?: StoredMember;
 	}>;
+	/** The accounts with these IDs, in no order, each with how many people are in it, counted as it is read. */
+	accountsCounted(ids: readonly string[]): Promise<CountedAccount[]>;
 	/** A person's first records, only while they are active. */
 	readonly personWrites: PersonWrites;
 }
@@ -95,6 +100,14 @@ export function memoryPeople(
 				...(account === undefined ? {} : { account }),
 				...(member === undefined ? {} : { member }),
 			};
+		},
+		async accountsCounted(ids) {
+			const found = await accounts.collection.list(undefined, { id: ids });
+			const all = [...members.records.values()];
+			return found.map((account) => ({
+				...account,
+				memberCount: all.filter(({ accountId }) => accountId === account.id).length,
+			}));
 		},
 		personWrites: {
 			async insertAccount(account, userId) {
