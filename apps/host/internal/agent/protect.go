@@ -293,15 +293,14 @@ func (h *Host) floorFile(sandboxID string) string {
 
 // revisionFloor is the latest egress revision the host has taken for a sandbox, 0 for none.
 func (h *Host) revisionFloor(sandboxID string) int64 {
-	h.floors.mu.Lock()
-	defer h.floors.mu.Unlock()
-	return h.loadFloorLocked(sandboxID)
+	taken, _ := h.loadFloor(sandboxID)
+	return taken
 }
 
-// loadFloorLocked is revisionFloor with floors.mu held: read from disk the first time, which is then what is durable.
-func (h *Host) loadFloorLocked(sandboxID string) int64 {
-	if v, ok := h.floors.taken[sandboxID]; ok {
-		return v
+// loadFloor is a sandbox's floor as taken and as it is on disk, read from there the first time.
+func (h *Host) loadFloor(sandboxID string) (taken, durable int64) {
+	if taken, durable, ok := h.floors.get(sandboxID); ok {
+		return taken, durable
 	}
 	var v int64
 	if path := h.floorFile(sandboxID); path != "" {
@@ -309,21 +308,41 @@ func (h *Host) loadFloorLocked(sandboxID string) int64 {
 			v, _ = strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
 		}
 	}
-	if h.floors.taken == nil {
-		h.floors.taken = map[string]int64{}
-		h.floors.durable = map[string]int64{}
-	}
-	h.floors.taken[sandboxID] = v
-	h.floors.durable[sandboxID] = v
-	return v
+	h.floors.set(sandboxID, v, v)
+	return v, v
 }
 
 // egressFloors are the latest egress revisions the host has taken, by sandbox ID, and what of them is on disk (floorDir):
-// a retry of the same revision writes a floor an earlier write failed to.
+// a retry of the same revision writes a floor an earlier write failed to. Whoever reads, raises or forgets a sandbox's
+// floor holds that sandbox's lifecycle lock, which keeps its file and what is held here in step. mu is the whole host's,
+// so it is never held over the disk: one sandbox's slow write would hold up every other's boot and rules.
 type egressFloors struct {
 	mu      sync.Mutex
 	taken   map[string]int64
 	durable map[string]int64
+}
+
+func (f *egressFloors) get(sandboxID string) (taken, durable int64, ok bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	taken, ok = f.taken[sandboxID]
+	return taken, f.durable[sandboxID], ok
+}
+
+func (f *egressFloors) set(sandboxID string, taken, durable int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.taken == nil {
+		f.taken, f.durable = map[string]int64{}, map[string]int64{}
+	}
+	f.taken[sandboxID], f.durable[sandboxID] = taken, durable
+}
+
+func (f *egressFloors) forget(sandboxID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.taken, sandboxID)
+	delete(f.durable, sandboxID)
 }
 
 // floorWriteAttempts is how many times a floor write is tried before the call that needs it fails.
@@ -371,13 +390,10 @@ func (h *Host) raiseFloor(sandboxID string, revision int64) error {
 	if revision <= 0 {
 		return nil
 	}
-	h.floors.mu.Lock()
-	defer h.floors.mu.Unlock()
-	if revision > h.loadFloorLocked(sandboxID) {
-		h.floors.taken[sandboxID] = revision
-	}
-	want := h.floors.taken[sandboxID]
-	if h.floors.durable[sandboxID] >= want {
+	taken, durable := h.loadFloor(sandboxID)
+	want := max(taken, revision)
+	h.floors.set(sandboxID, want, durable)
+	if durable >= want {
 		return nil
 	}
 	path := h.floorFile(sandboxID)
@@ -390,7 +406,7 @@ func (h *Host) raiseFloor(sandboxID string, revision int64) error {
 			err = fsutil.WriteFileDurably(path, []byte(strconv.FormatInt(want, 10)), 0o600)
 		}
 		if err == nil {
-			h.floors.durable[sandboxID] = want
+			h.floors.set(sandboxID, want, want)
 			return nil
 		}
 	}
@@ -400,13 +416,10 @@ func (h *Host) raiseFloor(sandboxID string, revision int64) error {
 
 // forgetFloor drops a deleted sandbox's floor.
 func (h *Host) forgetFloor(sandboxID string) {
-	h.floors.mu.Lock()
-	defer h.floors.mu.Unlock()
-	delete(h.floors.taken, sandboxID)
-	delete(h.floors.durable, sandboxID)
 	if path := h.floorFile(sandboxID); path != "" {
 		_ = os.Remove(path)
 	}
+	h.floors.forget(sandboxID)
 }
 
 func (h *Host) logf(format string, args ...any) {
