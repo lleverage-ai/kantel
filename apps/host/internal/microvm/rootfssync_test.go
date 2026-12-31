@@ -179,7 +179,7 @@ func TestRootfsFetchStore(t *testing.T) {
 // A fetch reserves its room beside the host's other copies, and is refused without it.
 func TestRootfsFetchReservesRoom(t *testing.T) {
 	m, _ := testManager(t)
-	m.statfs = func(_ string, st *syscall.Statfs_t) error {
+	m.room.statfs = func(_ string, st *syscall.Statfs_t) error {
 		st.Bavail, st.Bsize = 1<<20, 4096 // 4 GiB, less than a gigabyte's fetch and snapshotHeadroom
 		return nil
 	}

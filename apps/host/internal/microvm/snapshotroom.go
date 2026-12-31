@@ -10,6 +10,16 @@ import (
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
+// snapshotRoom is the bytes snapshots and sticky disks' full copies have been let copy and haven't finished copying,
+// which the file system's free space doesn't show yet (reserveRoom).
+type snapshotRoom struct {
+	mu       sync.Mutex
+	reserved int64
+	// statfs measures the file system a stop's snapshot goes on (roomForSnapshot): syscall.Statfs when nil, tests
+	// replace it.
+	statfs func(path string, st *syscall.Statfs_t) error
+}
+
 // snapshotHeadroom is the free space an automatic snapshot on a stop leaves on the host's disk, beyond its copy of the
 // sandbox's disk: room for the other sandboxes' writes meanwhile.
 const snapshotHeadroom = 10 << 30
@@ -63,12 +73,12 @@ func (m *Manager) reserveSnapshotRoom(disk string, extra int64, refuse func(free
 // and the size. Every copy the host makes of a disk on its own initiative (snapshots, and sticky disks' full copies)
 // reserves here, so two never count the same free space. A file system that can't be measured is let through.
 func (m *Manager) reserveRoom(size int64, refuse func(free, size int64) error) (release func(), err error) {
-	statfs := m.statfs
+	statfs := m.room.statfs
 	if statfs == nil {
 		statfs = syscall.Statfs
 	}
-	m.snapshotRoom.Lock()
-	defer m.snapshotRoom.Unlock()
+	m.room.mu.Lock()
+	defer m.room.mu.Unlock()
 	// Memory still in the RAM spool reaches this disk once it is flushed: counted as taken already. Read before the
 	// file system, so a flush that finishes between the two reads is counted twice (in both), never in neither.
 	pending := m.spool.pending()
@@ -76,18 +86,18 @@ func (m *Manager) reserveRoom(size int64, refuse func(free, size int64) error) (
 	if err := statfs(filepath.Join(m.cfg.Root, "snapshots"), &st); err != nil {
 		return func() {}, nil
 	}
-	free := int64(st.Bavail)*st.Bsize - m.snapshotReserved - pending
+	free := int64(st.Bavail)*st.Bsize - m.room.reserved - pending
 	need := size + snapshotHeadroom
 	if free < need {
 		return nil, refuse(free, size)
 	}
-	m.snapshotReserved += size
+	m.room.reserved += size
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			m.snapshotRoom.Lock()
-			m.snapshotReserved -= size
-			m.snapshotRoom.Unlock()
+			m.room.mu.Lock()
+			m.room.reserved -= size
+			m.room.mu.Unlock()
 		})
 	}, nil
 }

@@ -33,6 +33,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -53,6 +54,17 @@ const stickyKeep = 2
 
 // stickyAttached is a disk on its drive whose guest mount isn't known yet (between its attach and mountSticky).
 const stickyAttached = "attached"
+
+// stickyVersions guards the sticky disk versions the host holds.
+type stickyVersions struct {
+	// mu is read while a version is cloned, written while one is added or removed.
+	mu sync.RWMutex
+	// commits are the versions being committed now, by "<disk>/<version>" (reserveStickyVersion).
+	commits map[string]bool
+	// answering are the versions published whose commit isn't answered yet, by "<disk>/<version>", each until when it is
+	// kept from a prune at most (pinStickyAnswer).
+	answering map[string]time.Time
+}
 
 // stickyDisk is one of a sandbox's sticky disks: on drive Slot (-1: none, it failed before it had one), cloned from
 // Version ("" a new disk), mounted at Path, and how that went.
@@ -492,7 +504,7 @@ func (m *Manager) stickyVersionFile(diskID, version string) string {
 const stickyOrderFile = ".order.json"
 
 // stickyOrder is a disk's publication sequence: each version's place (Seq), and the next one's (Next). Written under
-// stickyMu, durably, as each version is published or removed, so "newest" is the last published, whatever the
+// sticky.mu, durably, as each version is published or removed, so "newest" is the last published, whatever the
 // clock or the versions' names say.
 type stickyOrder struct {
 	Next int64            `json:"next"`
@@ -579,8 +591,8 @@ func (m *Manager) listStickyVersions(diskID string) ([]stickyVersion, error) {
 // host hasn't: a cache never needs the newest) its newest. It answers the version cloned, "" when the host has none.
 func (m *Manager) cloneStickyVersion(diskID, want, dst string) (string, error) {
 	// Read-locked: a commit's prune or a delete doesn't remove the version while it's cloned.
-	m.stickyMu.RLock()
-	defer m.stickyMu.RUnlock()
+	m.sticky.mu.RLock()
+	defer m.sticky.mu.RUnlock()
 	version := ""
 	if want != "" && fileExists(m.stickyVersionFile(diskID, want)) {
 		version = want
@@ -728,9 +740,9 @@ func (m *Manager) commitSticky(ctx context.Context, p proto.StickyCommitParams) 
 // commit is making, is a conflict.
 func (m *Manager) reserveStickyVersion(diskID, version string) (release func(), err error) {
 	key := diskID + "/" + version
-	m.stickyMu.Lock()
-	defer m.stickyMu.Unlock()
-	if m.stickyCommits[key] || fileExists(m.stickyVersionFile(diskID, version)) {
+	m.sticky.mu.Lock()
+	defer m.sticky.mu.Unlock()
+	if m.sticky.commits[key] || fileExists(m.stickyVersionFile(diskID, version)) {
 		return nil, conflict("this host has version %s of sticky disk %s already, or is committing it", version, diskID)
 	}
 	if err := os.MkdirAll(filepath.Join(m.stickyRoot(), diskID), 0o700); err != nil {
@@ -738,22 +750,22 @@ func (m *Manager) reserveStickyVersion(diskID, version string) (release func(), 
 	}
 	// A map an older version of the name left (its delete couldn't remove it) isn't this one's.
 	m.removeStickyMap(diskID, version)
-	if m.stickyCommits == nil {
-		m.stickyCommits = map[string]bool{}
+	if m.sticky.commits == nil {
+		m.sticky.commits = map[string]bool{}
 	}
-	m.stickyCommits[key] = true
+	m.sticky.commits[key] = true
 	return func() {
-		m.stickyMu.Lock()
-		delete(m.stickyCommits, key)
-		m.stickyMu.Unlock()
+		m.sticky.mu.Lock()
+		delete(m.sticky.commits, key)
+		m.sticky.mu.Unlock()
 	}, nil
 }
 
 // publishSticky makes tmp the disk's version, last in its publication sequence, without ever replacing a file of that
 // name (link(2): EEXIST is a conflict), then prunes the disk to its stickyKeep newest versions.
 func (m *Manager) publishSticky(diskID, version, tmp string) error {
-	m.stickyMu.Lock()
-	defer m.stickyMu.Unlock()
+	m.sticky.mu.Lock()
+	defer m.sticky.mu.Unlock()
 	final := m.stickyVersionFile(diskID, version)
 	if err := os.Link(tmp, final); err != nil {
 		if errors.Is(err, fs.ErrExist) {
@@ -970,7 +982,7 @@ func (m *Manager) thawStickyAfterRestart(s *sandbox) <-chan struct{} {
 }
 
 // pruneStickyLocked deletes all but the disk's stickyKeep newest versions, and those whose commit is still to be
-// answered (pinStickyAnswer). Called with stickyMu held.
+// answered (pinStickyAnswer). Called with sticky.mu held.
 func (m *Manager) pruneStickyLocked(diskID string) {
 	held := m.stickyVersions(diskID)
 	if len(held) <= stickyKeep {
@@ -998,8 +1010,8 @@ func (m *Manager) DeleteSticky(p proto.StickyDeleteParams) error {
 	if !validID(p.DiskID) || (p.Version != "" && !validID(p.Version)) {
 		return &proto.Error{Code: proto.ErrInvalid, Message: "bad sticky disk ID or version"}
 	}
-	m.stickyMu.Lock()
-	defer m.stickyMu.Unlock()
+	m.sticky.mu.Lock()
+	defer m.sticky.mu.Unlock()
 	dir := filepath.Join(m.stickyRoot(), p.DiskID)
 	if p.Version == "" {
 		// A commit under way keeps its own file and fails to publish into the gone directory.
@@ -1026,10 +1038,10 @@ func (m *Manager) DeleteSticky(p proto.StickyDeleteParams) error {
 	return nil
 }
 
-// stickyCommitsOf are the versions of a disk being committed now. Called with stickyMu held.
+// stickyCommitsOf are the versions of a disk being committed now. Called with sticky.mu held.
 func (m *Manager) stickyCommitsOf(diskID string) []string {
 	var out []string
-	for key := range m.stickyCommits {
+	for key := range m.sticky.commits {
 		if d, v, _ := strings.Cut(key, "/"); d == diskID {
 			out = append(out, v)
 		}

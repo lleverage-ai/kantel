@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/fsutil"
@@ -14,6 +15,14 @@ import (
 	"github.com/lleverage-ai/kantel/apps/host/internal/images"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
+
+// guestReports are what each image has, as the agent in a template on it reported (guestFile), by that image's version
+// ("" when the images aren't versioned); a nil report is an agent too old to say. A sandbox is told its own base's:
+// with image patching, sandboxes on older versions run beside ones on the current version.
+type guestReports struct {
+	mu     sync.Mutex
+	byBase map[string]*proto.GuestCapabilities
+}
 
 // guestFile, in a template, is its agent's capability report. The manager's root keeps each image's too (guestPath),
 // from a template or a custom shape's boot (which has no template), so a host that restarts still has them, and a
@@ -40,12 +49,12 @@ func (m *Manager) noteBootGuest(base string, caps *proto.GuestCapabilities) {
 
 // keepGuest is what image version base has, in memory and in the root (guestPath).
 func (m *Manager) keepGuest(base string, caps *proto.GuestCapabilities) {
-	m.guestsMu.Lock()
-	if m.guests == nil {
-		m.guests = map[string]*proto.GuestCapabilities{}
+	m.guests.mu.Lock()
+	if m.guests.byBase == nil {
+		m.guests.byBase = map[string]*proto.GuestCapabilities{}
 	}
-	m.guests[base] = caps
-	m.guestsMu.Unlock()
+	m.guests.byBase[base] = caps
+	m.guests.mu.Unlock()
 	if m.cfg.Root != "" {
 		writeGuest(m.guestPath(base), caps)
 	}
@@ -118,9 +127,9 @@ func (m *Manager) keepAskedGuest(s *sandbox, fromTemplate bool, origin sandboxOr
 // sandbox without its version's report would be offered what that image may lack. An injected agent that can't say
 // fails the boot, as for a custom shape's create.
 func (m *Manager) rebasedGuest(ctx context.Context, client *guest.Client, base string, size proto.Size) error {
-	m.guestsMu.Lock()
-	_, known := m.guests[base]
-	m.guestsMu.Unlock()
+	m.guests.mu.Lock()
+	_, known := m.guests.byBase[base]
+	m.guests.mu.Unlock()
 	if known {
 		return nil
 	}
@@ -139,17 +148,17 @@ func (m *Manager) rebasedGuest(ctx context.Context, client *guest.Client, base s
 // PinBases has just pinned) would otherwise take its image's report with it when it is rebuilt on another.
 func (m *Manager) loadGuest(dir string) {
 	base := images.VersionOf(m.sizeTemplateRootfs(dir))
-	m.guestsMu.Lock()
-	defer m.guestsMu.Unlock()
-	if _, known := m.guests[base]; known {
+	m.guests.mu.Lock()
+	defer m.guests.mu.Unlock()
+	if _, known := m.guests.byBase[base]; known {
 		return
 	}
 	var caps proto.GuestCapabilities
 	if raw, err := os.ReadFile(filepath.Join(dir, guestFile)); err == nil && json.Unmarshal(raw, &caps) == nil {
-		if m.guests == nil {
-			m.guests = map[string]*proto.GuestCapabilities{}
+		if m.guests.byBase == nil {
+			m.guests.byBase = map[string]*proto.GuestCapabilities{}
 		}
-		m.guests[base] = &caps
+		m.guests.byBase[base] = &caps
 		if base != "" && m.cfg.Root != "" {
 			writeGuest(m.guestPath(base), &caps)
 		}
@@ -165,35 +174,35 @@ func (m *Manager) loadGuests() {
 			bases = append(bases, base)
 		}
 	}
-	m.guestsMu.Lock()
-	defer m.guestsMu.Unlock()
+	m.guests.mu.Lock()
+	defer m.guests.mu.Unlock()
 	for _, base := range bases {
 		var caps proto.GuestCapabilities
 		if raw, err := os.ReadFile(m.guestPath(base)); err == nil && json.Unmarshal(raw, &caps) == nil {
-			if m.guests == nil {
-				m.guests = map[string]*proto.GuestCapabilities{}
+			if m.guests.byBase == nil {
+				m.guests.byBase = map[string]*proto.GuestCapabilities{}
 			}
-			m.guests[base] = &caps
+			m.guests.byBase[base] = &caps
 		}
 	}
 }
 
 // guestOf is what the image version base has, as its template's agent reported (nil when no report is known).
 func (m *Manager) guestOf(base string) *proto.GuestCapabilities {
-	m.guestsMu.Lock()
-	defer m.guestsMu.Unlock()
-	return m.guests[base]
+	m.guests.mu.Lock()
+	defer m.guests.mu.Unlock()
+	return m.guests.byBase[base]
 }
 
 // ForgetGuests drops the reports kept for image versions a prune removed.
 func (m *Manager) ForgetGuests(versions []string) {
-	m.guestsMu.Lock()
-	defer m.guestsMu.Unlock()
+	m.guests.mu.Lock()
+	defer m.guests.mu.Unlock()
 	for _, v := range versions {
 		if !images.ValidVersion(v) {
 			continue
 		}
-		delete(m.guests, v)
+		delete(m.guests.byBase, v)
 		_ = os.Remove(m.guestPath(v))
 	}
 }

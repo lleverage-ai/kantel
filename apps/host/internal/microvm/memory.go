@@ -33,7 +33,7 @@ const KilledForMemory = "out of memory: the host ran short of memory, and Kantel
 // resuming or running, and the template builds (in full). Called with m.mu held.
 func (m *Manager) heldVMsLocked() []memplan.VM {
 	var out []memplan.VM
-	for id, resume := range m.resuming {
+	for id, resume := range m.held.resuming {
 		out = append(out, memplan.VM{ID: id, SizeMiB: int64(resume.MemoryMiB)})
 	}
 	for _, s := range m.sandboxes {
@@ -44,10 +44,10 @@ func (m *Manager) heldVMsLocked() []memplan.VM {
 			out = append(out, memplan.VM{ID: s.meta.ID, SizeMiB: int64(size.MemoryMiB)})
 		}
 	}
-	for _, build := range m.builds {
+	for _, build := range m.held.builds {
 		out = append(out, memplan.VM{SizeMiB: int64(build.MemoryMiB), Full: true})
 	}
-	for _, build := range m.ownBuilds {
+	for _, build := range m.held.ownBuilds {
 		out = append(out, memplan.VM{SizeMiB: int64(build.MemoryMiB), Full: true})
 	}
 	return out

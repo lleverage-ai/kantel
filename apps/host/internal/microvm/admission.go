@@ -10,6 +10,21 @@ import (
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
+// heldMachines are the machines the tier has admitted beside its sandboxes running or starting, with what each holds.
+// Guarded by Manager.mu, with sandboxes, so a create and a build are admitted one at a time against what both hold.
+type heldMachines struct {
+	// builds are the template builds admitted and not yet ended, by snapshot ID, with their machines.
+	builds map[string]proto.Size
+	// resuming are the stopped sandboxes admitted to start again (Resume) and not yet running, by ID, with the memory
+	// and disk each holds meanwhile (holdResume).
+	resuming map[string]proto.Size
+	// ownBuilds are the tier's own background template builds (a shared template's, or a template's rebuild on new
+	// images) admitted and not yet ended, with their machines (holdOwnBuild): held as builds are, but no control plane
+	// asked for them, so TemplateBuilds counts them without naming them. ownBuildSeq names them.
+	ownBuilds   map[int]proto.Size
+	ownBuildSeq int
+}
+
 // admit refuses (ErrCapacity) a machine of size that the budget hasn't room for beside what the tier holds
 // (heldLocked). Called with m.mu held: what it admits is registered or held before the lock goes, so two never share
 // the same room.
@@ -63,19 +78,19 @@ func (m *Manager) unregister(id string) {
 func (m *Manager) holdBuild(id string, size proto.Size) (release func(), err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.builds[id]; ok {
+	if _, ok := m.held.builds[id]; ok {
 		return nil, &proto.Error{Code: proto.ErrCapacity, Message: fmt.Sprintf("template snapshot %s is building already", id)}
 	}
 	if err := m.admit(size, "template build", memplan.VM{SizeMiB: int64(size.MemoryMiB), Full: true}); err != nil {
 		return nil, err
 	}
-	if m.builds == nil {
-		m.builds = map[string]proto.Size{}
+	if m.held.builds == nil {
+		m.held.builds = map[string]proto.Size{}
 	}
-	m.builds[id] = size
+	m.held.builds[id] = size
 	return func() {
 		m.mu.Lock()
-		delete(m.builds, id)
+		delete(m.held.builds, id)
 		m.mu.Unlock()
 	}, nil
 }
@@ -90,15 +105,15 @@ func (m *Manager) holdOwnBuild(sh shape) (release func(), err error) {
 	if err := m.admit(sh.Size, "template build", memplan.VM{SizeMiB: int64(sh.Size.MemoryMiB), Full: true}); err != nil {
 		return nil, err
 	}
-	if m.ownBuilds == nil {
-		m.ownBuilds = map[int]proto.Size{}
+	if m.held.ownBuilds == nil {
+		m.held.ownBuilds = map[int]proto.Size{}
 	}
-	m.ownBuildSeq++
-	id := m.ownBuildSeq
-	m.ownBuilds[id] = sh.Size
+	m.held.ownBuildSeq++
+	id := m.held.ownBuildSeq
+	m.held.ownBuilds[id] = sh.Size
 	return func() {
 		m.mu.Lock()
-		delete(m.ownBuilds, id)
+		delete(m.held.ownBuilds, id)
 		m.mu.Unlock()
 	}, nil
 }
@@ -116,13 +131,13 @@ func (m *Manager) holdResume(s *sandbox, size proto.Size) (release func(), err e
 	if err := m.admit(need, "sandbox to start", memplan.VM{ID: id, SizeMiB: int64(need.MemoryMiB)}); err != nil {
 		return nil, err
 	}
-	if m.resuming == nil {
-		m.resuming = map[string]proto.Size{}
+	if m.held.resuming == nil {
+		m.held.resuming = map[string]proto.Size{}
 	}
-	m.resuming[id] = need
+	m.held.resuming[id] = need
 	return func() {
 		m.mu.Lock()
-		delete(m.resuming, id)
+		delete(m.held.resuming, id)
 		m.mu.Unlock()
 	}, nil
 }
@@ -140,14 +155,14 @@ func (m *Manager) heldLocked() (memoryMiB, diskGiB int64) {
 			diskGiB += int64(size.DiskGiB)
 		}
 	}
-	for _, resume := range m.resuming {
+	for _, resume := range m.held.resuming {
 		diskGiB += int64(resume.DiskGiB)
 	}
-	for _, build := range m.builds {
+	for _, build := range m.held.builds {
 		memoryMiB += int64(build.MemoryMiB)
 		diskGiB += int64(build.DiskGiB)
 	}
-	for _, build := range m.ownBuilds {
+	for _, build := range m.held.ownBuilds {
 		memoryMiB += int64(build.MemoryMiB)
 		diskGiB += int64(build.DiskGiB)
 	}
@@ -156,7 +171,7 @@ func (m *Manager) heldLocked() (memoryMiB, diskGiB int64) {
 
 // sandboxMemoryLocked is the memory of the sandboxes starting, resuming or running. Called with m.mu held.
 func (m *Manager) sandboxMemoryLocked() (memoryMiB int64) {
-	for _, resume := range m.resuming {
+	for _, resume := range m.held.resuming {
 		memoryMiB += int64(resume.MemoryMiB)
 	}
 	for _, s := range m.sandboxes {
@@ -175,12 +190,12 @@ func (m *Manager) sandboxMemoryLocked() (memoryMiB int64) {
 func (m *Manager) TemplateBuilds() (ids []string, memoryMiB, diskGiB int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for id, size := range m.builds {
+	for id, size := range m.held.builds {
 		ids = append(ids, id)
 		memoryMiB += int64(size.MemoryMiB)
 		diskGiB += int64(size.DiskGiB)
 	}
-	for _, size := range m.ownBuilds {
+	for _, size := range m.held.ownBuilds {
 		memoryMiB += int64(size.MemoryMiB)
 		diskGiB += int64(size.DiskGiB)
 	}

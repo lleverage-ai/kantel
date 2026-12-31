@@ -38,8 +38,8 @@ func (m *Manager) StickyPartial(diskID, version string) (string, error) {
 	if !validID(diskID) || !validID(version) {
 		return "", fmt.Errorf("bad sticky disk ID or version")
 	}
-	m.stickyMu.Lock()
-	defer m.stickyMu.Unlock()
+	m.sticky.mu.Lock()
+	defer m.sticky.mu.Unlock()
 	if err := os.MkdirAll(filepath.Join(m.stickyRoot(), diskID), 0o700); err != nil {
 		return "", err
 	}
@@ -89,8 +89,8 @@ func (m *Manager) ReserveStickyFetch(bytes int64) (release func(), err error) {
 // openNearestSticky opens the newest version of the disk with a map other than version, read-locked, and reads its
 // map: nil when there is none.
 func (m *Manager) openNearestSticky(diskID, version string) (*os.File, *blockmap.Map, string) {
-	m.stickyMu.RLock()
-	defer m.stickyMu.RUnlock()
+	m.sticky.mu.RLock()
+	defer m.sticky.mu.RUnlock()
 	for _, v := range m.stickyVersions(diskID) {
 		if v.version == version {
 			continue
@@ -105,12 +105,12 @@ func (m *Manager) openNearestSticky(diskID, version string) (*os.File, *blockmap
 // openStickyWithMap opens a version of a disk the host holds with its map, read-locked, and reads its map: nil when
 // it hasn't both.
 func (m *Manager) openStickyWithMap(diskID, version string) (*os.File, *blockmap.Map) {
-	m.stickyMu.RLock()
-	defer m.stickyMu.RUnlock()
+	m.sticky.mu.RLock()
+	defer m.sticky.mu.RUnlock()
 	return m.openStickyMapped(diskID, version)
 }
 
-// openStickyMapped is openStickyWithMap, with stickyMu held.
+// openStickyMapped is openStickyWithMap, with sticky.mu held.
 func (m *Manager) openStickyMapped(diskID, version string) (*os.File, *blockmap.Map) {
 	bm, _, err := blockmap.ReadFile(m.stickyMapFile(diskID, version))
 	if err != nil {
@@ -132,8 +132,8 @@ func (m *Manager) openStickyMapped(diskID, version string) (*os.File, *blockmap.
 // prunes the disk to its stickyKeep newest versions. A version the host holds already is kept, and the partial dropped.
 // A partial removed meanwhile (its version, or its disk, deleted) isn't published.
 func (m *Manager) PublishFetchedSticky(diskID, version string, partial *os.File, mapFile []byte) error {
-	m.stickyMu.Lock()
-	defer m.stickyMu.Unlock()
+	m.sticky.mu.Lock()
+	defer m.sticky.mu.Unlock()
 	final := m.stickyVersionFile(diskID, version)
 	if fileExists(final) {
 		m.discardPartialLocked(diskID, version)
@@ -215,8 +215,8 @@ func (m *Manager) DiscardStickyPartial(diskID, version string) {
 	if !validID(diskID) || !validID(version) {
 		return
 	}
-	m.stickyMu.Lock()
-	defer m.stickyMu.Unlock()
+	m.sticky.mu.Lock()
+	defer m.sticky.mu.Unlock()
 	m.discardPartialLocked(diskID, version)
 }
 
@@ -229,7 +229,7 @@ func (m *Manager) discardPartialLocked(diskID, version string) {
 	}
 }
 
-// fetchingStickyLocked says whether a fetch of a version of the disk has a partial file. Called with stickyMu held.
+// fetchingStickyLocked says whether a fetch of a version of the disk has a partial file. Called with sticky.mu held.
 func (m *Manager) fetchingStickyLocked(diskID string) bool {
 	entries, _ := os.ReadDir(filepath.Join(m.stickyRoot(), diskID))
 	for _, e := range entries {

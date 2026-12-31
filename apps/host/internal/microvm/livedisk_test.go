@@ -315,7 +315,7 @@ func TestLiveDiskSnapshotMeasuresItsRoomOncePaused(t *testing.T) {
 	m, s := liveDiskSetup(t, api, http.StatusOK)
 	disk := filepath.Join(s.vmDir(), fc.DiskFile)
 	size := diskUsage(disk)
-	m.statfs = func(_ string, st *syscall.Statfs_t) error {
+	m.room.statfs = func(_ string, st *syscall.Statfs_t) error {
 		st.Bsize, st.Bavail = 1, uint64(int64(snapshotHeadroom)+size+(1<<20))
 		return nil
 	}
@@ -357,7 +357,7 @@ func TestLiveDiskSnapshotMeasuresItsRoomOncePaused(t *testing.T) {
 		t.Fatalf("the VM was asked %v (paused now: %v)", asked, paused)
 	}
 	noSnapshotDir(t, m, snap.ID)
-	if m.snapshotReserved != 0 {
-		t.Fatalf("%d bytes still reserved", m.snapshotReserved)
+	if m.room.reserved != 0 {
+		t.Fatalf("%d bytes still reserved", m.room.reserved)
 	}
 }

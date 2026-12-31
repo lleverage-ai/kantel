@@ -37,7 +37,6 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/fc"
@@ -78,14 +77,9 @@ type Manager struct {
 	builders sync.WaitGroup
 	// holdGrowth (tests) makes growDisk give up as a stop or a restart before it would: the growth stays pending.
 	holdGrowth atomic.Bool
-	// statfs measures the file system a stop's snapshot goes on (roomForSnapshot): syscall.Statfs when nil, tests
-	// replace it.
-	statfs func(path string, st *syscall.Statfs_t) error
-	// snapshotRoom guards snapshotReserved: the bytes snapshots and sticky disks' full copies have been let copy and
-	// haven't finished copying, which the file system's free space doesn't show yet (reserveRoom).
-	snapshotRoom     sync.Mutex
-	snapshotReserved int64
-	spool            *spool
+	// room is the disk space promised to copies under way (snapshotroom.go).
+	room  snapshotRoom
+	spool *spool
 	// inUse is held (read) from picking a template until restoring it, so a background rebuild swaps it in between
 	// creates (base.go): a named size's (made in New) or a shared template's (made on first use), by name.
 	inUse map[string]*sync.RWMutex
@@ -102,11 +96,8 @@ type Manager struct {
 	// pinning serialises PinBases; pinned is its first success (base.go).
 	pinning sync.Mutex
 	pinned  atomic.Bool
-	// guests are what each image has, as the agent in a template on it reported (guestFile), by that image's version
-	// ("" when the images aren't versioned); a nil report is an agent too old to say. A sandbox is told its own base's:
-	// with image patching, sandboxes on older versions run beside ones on the current version.
-	guestsMu sync.Mutex
-	guests   map[string]*proto.GuestCapabilities
+	// guests are what each image has, as its guest agent reported it (guestreport.go).
+	guests guestReports
 	// hostMemoryMiB is the machine's memory, a custom shape's ceiling (0: unknown, no ceiling but the sanity cap).
 	hostMemoryMiB int64
 	// tpl is templates' root filesystems and snapshots (templates.go).
@@ -116,36 +107,16 @@ type Manager struct {
 	// snapshotRetired are the snapshots deleted on this host since it started, which no fetch from a peer publishes
 	// again (snapshotsync.go); under autoMu.
 	snapshotRetired map[string]bool
-	// builds are the template builds admitted and not yet ended, by snapshot ID, with their machines: guarded by mu,
-	// with sandboxes, so a create and a build are admitted one at a time against what both hold.
-	builds map[string]proto.Size
-	// resuming are the stopped sandboxes admitted to start again (Resume) and not yet running, by ID, with the memory
-	// and disk each holds meanwhile (holdResume): guarded by mu, as builds are.
-	resuming map[string]proto.Size
-	// ownBuilds are the tier's own background template builds (a shared template's, or a template's rebuild on new
-	// images) admitted and not yet ended, with their machines (holdOwnBuild): held as builds are, but no control plane
-	// asked for them, so TemplateBuilds counts them without naming them. Guarded by mu; ownBuildSeq names them.
-	ownBuilds   map[int]proto.Size
-	ownBuildSeq int
+	// held are the machines admitted that aren't sandboxes running or starting (admission.go). Guarded by mu.
+	held heldMachines
 	// prepareOnce starts the shared templates' preparation once (PrepareTemplates).
 	prepareOnce sync.Once
-	// stickyMu guards the sticky disk versions the host holds (sticky.go): read while one is cloned, written while one
-	// is added or removed.
-	stickyMu sync.RWMutex
+	// sticky guards the sticky disk versions the host holds (sticky.go), and stickyMaps their block maps (stickymap.go).
+	sticky     stickyVersions
+	stickyMaps stickyMaps
 	// holdingsGen advances whenever this manager publishes, maps or deletes a sticky disk version, template root
 	// filesystem, template snapshot or saved snapshot, so callers can reuse cached holdings between changes.
 	holdingsGen atomic.Uint64
-	// stickyCommits are the versions being committed now, by "<disk>/<version>" (reserveStickyVersion). Guarded by
-	// stickyMu.
-	stickyCommits map[string]bool
-	// stickyMaps are the sticky disk versions' block maps being made now, by "<disk>/<version>" (startStickyMap), and
-	// stickyDigests each map's digest as last read (stickyMapDigest). Guarded by stickyMapMu.
-	stickyMapMu   sync.Mutex
-	stickyMaps    map[string]*stickyMapJob
-	stickyDigests map[string]stickyDigest
-	// stickyAnswering are the versions published whose commit isn't answered yet, by "<disk>/<version>", each until
-	// when it is kept from a prune at most (pinStickyAnswer). Guarded by stickyMu.
-	stickyAnswering map[string]time.Time
 	// holdMaps (tests), when set, holds every block map started meanwhile once its files are open.
 	holdMaps *mapHold
 	// fingerprints is the CPU and the runtime's files, as fingerprint.go reads them.

@@ -76,7 +76,7 @@ func TestSaveSnapshotRemovesItsCopyWhenItsRecordFails(t *testing.T) {
 func TestStopSnapshotNeedsRoom(t *testing.T) {
 	m, s := stoppedSandbox(t)
 	free := uint64(snapshotHeadroom)
-	m.statfs = func(_ string, st *syscall.Statfs_t) error {
+	m.room.statfs = func(_ string, st *syscall.Statfs_t) error {
 		st.Bsize, st.Bavail = 1, free
 		return nil
 	}
@@ -282,7 +282,7 @@ func TestStopSnapshotsReserveTheirRoom(t *testing.T) {
 		t.Skip("no allocated blocks to measure on this file system")
 	}
 	// Room for one copy and its headroom, not two.
-	m.statfs = func(_ string, st *syscall.Statfs_t) error {
+	m.room.statfs = func(_ string, st *syscall.Statfs_t) error {
 		st.Bsize, st.Bavail = 1, uint64(snapshotHeadroom+size+size/2)
 		return nil
 	}
@@ -301,8 +301,8 @@ func TestStopSnapshotsReserveTheirRoom(t *testing.T) {
 		t.Fatalf("once the first is done: %v", err)
 	}
 	second()
-	if m.snapshotReserved != 0 {
-		t.Fatalf("%d bytes still reserved", m.snapshotReserved)
+	if m.room.reserved != 0 {
+		t.Fatalf("%d bytes still reserved", m.room.reserved)
 	}
 
 	// A copy that fails (its source gone) gives its room back.
@@ -314,7 +314,7 @@ func TestStopSnapshotsReserveTheirRoom(t *testing.T) {
 		t.Fatal("a copy of a missing disk succeeded")
 	}
 	absent(t, m.snapshotDir(broken.ID))
-	if m.snapshotReserved != 0 {
-		t.Fatalf("a failed copy left %d bytes reserved", m.snapshotReserved)
+	if m.room.reserved != 0 {
+		t.Fatalf("a failed copy left %d bytes reserved", m.room.reserved)
 	}
 }
