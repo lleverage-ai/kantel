@@ -1,8 +1,8 @@
 import type { ThemePreference } from "@kantel/contracts";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { TabBar, type TabBarItem } from "../primitives/tab-bar.tsx";
-import { type ComputeSource, messageOf } from "./compute-model.ts";
-import { computePath, isScreen, type Navigate, parseComputePath, subjectOf } from "./compute-paths.ts";
+import { type ComputeSource, isScreen, messageOf } from "./compute-model.ts";
+import { computePath, type Navigate, parseComputePath, subjectOf } from "./compute-paths.ts";
 import { consoleAccess, openPage, useConsoleHosts } from "./console-access.ts";
 import { useConsoleAccounts } from "./console-account.ts";
 import { AccountDialogs, useAccountDialog } from "./console-account-dialogs.tsx";

@@ -1,7 +1,7 @@
 // The compute console's addresses: which page a path under its `base` names, the path of each page and of the one thing
 // it is about, and what a page keeps in the query (a list's filters, a file browser's place, Egress's tab).
 
-import { type EgressTab, SANDBOX_VIEWS, type SandboxView } from "./compute-model.ts";
+import { type EgressTab, isScreen, SANDBOX_VIEWS, type SandboxView } from "./compute-model.ts";
 import { EGRESS_LOG_PARAMS } from "./egress-filters.ts";
 import { SANDBOX_FILTER_PARAMS } from "./sandbox-filters.ts";
 import type { FilesAt } from "./snapshot-files.tsx";
@@ -183,10 +183,6 @@ export function screenSearch(search: string, tabQuery = ""): string {
 	const query = params.toString();
 	return query === "" ? "" : `?${query}`;
 }
-
-/** Whether a sandbox's view is one of its screens, its desktop or browser: a page of its own, the whole window. */
-export const isScreen = (view: SandboxView | undefined): boolean =>
-	view === "desktop" || view === "watch" || view === "browser";
 
 /** The address of a sandbox's view: a screen's carries the query a new tab needs (`screenSearch`). */
 export function sandboxViewPath(base: string, sandboxId: string, view: SandboxView, query: string): string {
