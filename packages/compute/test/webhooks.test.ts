@@ -1362,6 +1362,7 @@ for (const each of STORES) {
 					await store.webhooks.put({
 						id: webhookId,
 						accountId: "acc_1",
+						name: `hook-${i}`,
 						url: `https://hook-${i}.example.test/events`,
 						events: ["sandbox.running"],
 						secret: "whsec_test",

@@ -14,6 +14,7 @@ import { createMemoryBundleStore } from "../src/bundles.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import type {
+	ComputeStore,
 	StoredCommand,
 	StoredDelivery,
 	StoredDeviceLogin,

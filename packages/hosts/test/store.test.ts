@@ -557,12 +557,17 @@ for (const kind of testDatabaseKinds()) {
 						poolId: pick(["pool_a", "pool_b", undefined]),
 						facts: {
 							version: "0.1.0",
+							protocol: 1,
 							hostname: id,
 							os: "linux",
 							arch: "x86_64",
+							kernel: "6.1",
 							cpus,
 							memoryMiB: mem,
 							diskGiB: 200,
+							kvm: true,
+							nested: false,
+							egress: "open",
 							tiers: ["microvm", "isolate"],
 							sizes: [
 								{ name: "default", vcpus: 2, memoryMiB: 2048, diskGiB: 20 },
