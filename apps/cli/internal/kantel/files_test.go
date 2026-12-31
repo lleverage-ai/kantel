@@ -929,6 +929,65 @@ func TestDownloadGoesOnInRangedReadsFromWhereItsStreamWasCut(t *testing.T) {
 	}
 }
 
+// The file changed between its first read and its stream, which is then what the download is.
+func TestDownloadIsAllOfWhatItsStreamDeclares(t *testing.T) {
+	was := bigPattern(2 * 1024 * 1024)
+	for name, c := range map[string]struct {
+		now  []byte
+		sent int
+		// undeclared sends no length. after is the file once the stream has ended.
+		undeclared bool
+		after      []byte
+		exit       int
+	}{
+		"grown":                            {now: bigPattern(4 * 1024 * 1024), sent: 4 * 1024 * 1024, after: bigPattern(4 * 1024 * 1024)},
+		"shrunk":                           {now: bigPattern(1000), sent: 1000, after: bigPattern(1000)},
+		"grown, cut past its old size":     {now: bigPattern(4 * 1024 * 1024), sent: 3 * 1024 * 1024, after: bigPattern(4 * 1024 * 1024)},
+		"grown, cut, then changed again":   {now: bigPattern(4 * 1024 * 1024), sent: 3 * 1024 * 1024, after: bigPattern(5 * 1024 * 1024), exit: 1},
+		"cut at its old size, then as was": {now: bigPattern(4 * 1024 * 1024), sent: 2 * 1024 * 1024, after: was, exit: 1},
+		"undeclared length, and cut":       {now: was, sent: 100, undeclared: true, after: was},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "got.bin"), []byte("original"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if !c.undeclared {
+					w.Header().Set("Content-Length", strconv.Itoa(len(c.now)))
+				}
+				_, _ = w.Write(c.now[:c.sent])
+				w.(http.Flusher).Flush()
+			}))
+			defer server.Close()
+			first := true
+			r := run(t, []string{"files", "get", "sbx_test1", "/srv/big.bin", "got.bin"}, opts{configDir: dir, routes: routes{
+				"GET /v1/sandboxes/sbx_test1/files": func(call call) any {
+					if first {
+						first = false
+						return ranged("/srv/big.bin", was)(call)
+					}
+					return ranged("/srv/big.bin", c.after)(call)
+				},
+				"POST /v1/sandboxes/sbx_test1/files/download-url": func(call) any {
+					return map[string]any{"url": server.URL + "/v1/files/kfu_secret", "method": "GET", "path": "/srv/big.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
+				},
+			}})
+			eq(t, "exit", r.Code, c.exit)
+			want := c.after
+			if c.exit != 0 {
+				want = []byte("original")
+				contains(t, "says why", r.Stderr, "changed size")
+			}
+			got, _ := os.ReadFile(filepath.Join(dir, "got.bin"))
+			eq(t, "the file", bytes.Equal(got, want), true)
+			if strings.Contains(r.Stderr+r.Stdout, "kfu_secret") {
+				t.Errorf("the signed URL was told: %s", r.Stderr)
+			}
+		})
+	}
+}
+
 func TestDownloadWritesThroughLinks(t *testing.T) {
 	dir := t.TempDir()
 	real := filepath.Join(dir, "real.txt")
@@ -951,6 +1010,23 @@ func TestDownloadWritesThroughLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	eq(t, "still a link", link.Mode()&os.ModeSymlink != 0, true)
+	// One whose file isn't there yet, in a directory reached through a link of its own.
+	if err := os.MkdirAll(filepath.Join(dir, "far", "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for link, to := range map[string]string{"near": "far/data", "far/report.txt": "data/../new.txt", "out.txt": "near/../report.txt", "loop": "loop"} {
+		if err := os.Symlink(to, filepath.Join(dir, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eq(t, "exit", get("out.txt").Code, 0)
+	got, _ = os.ReadFile(filepath.Join(dir, "far", "new.txt"))
+	eq(t, "the missing file linked to", string(got), "new")
+	for _, name := range []string{"out.txt", "far/report.txt"} {
+		link, err := os.Lstat(filepath.Join(dir, name))
+		eq(t, name+" still a link", err == nil && link.Mode()&os.ModeSymlink != 0, true)
+	}
+	eq(t, "a loop is refused", get("loop").Code, 1)
 	if err := os.Chmod(real, 0o440); err != nil {
 		t.Fatal(err)
 	}

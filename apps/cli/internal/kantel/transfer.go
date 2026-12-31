@@ -353,6 +353,9 @@ func (r *remoteFile) copyTo(ctx context.Context, dst io.Writer) (int64, error) {
 // copyBySignedURL streams the file from a signed download URL: how much it wrote, and whether that was all of it. Its
 // failure is no error, as ranged reads go on from there and say what is wrong; and an HTTP error would name the URL,
 // which is a secret. For that reason no redirect is followed either (it would send the URL on as its referrer).
+//
+// Its declared length is the file's size from then on, as the file may have changed since its first read: a stream cut
+// short is always short of it, and ranged reads refuse a file that has changed again. One that declares none isn't used.
 func (r *remoteFile) copyBySignedURL(ctx context.Context, dst io.Writer) (int64, bool) {
 	signed, err := r.client.CreateDownloadURL(ctx, r.sandboxID, api.FileURLBody{Path: r.path})
 	if err != nil {
@@ -369,14 +372,19 @@ func (r *remoteFile) copyBySignedURL(ctx context.Context, dst io.Writer) (int64,
 	if r.client.HTTP != nil {
 		client = *r.client.HTTP
 	}
+	// Never compressed, which would hide its length.
+	req.Header.Set("Accept-Encoding", "identity")
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	res, err := client.Do(req)
 	if err != nil {
 		return 0, false
 	}
 	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
+	if res.StatusCode != http.StatusOK || res.ContentLength < 0 {
 		return 0, false
+	}
+	if res.ContentLength != r.size {
+		r.head, r.size = nil, res.ContentLength
 	}
 	n, err := io.Copy(dst, res.Body)
 	return n, err == nil
@@ -502,12 +510,27 @@ func downloadToFile(ctx context.Context, client *api.Client, sandboxID, p string
 	return r.path, target, size, err
 }
 
+// linkedTo is the path a file written at target ends up at: through each link, to a file that may not be there yet.
+func linkedTo(target string) string {
+	// A loop of links ends where opening it says so.
+	for range 40 {
+		link, err := os.Readlink(target)
+		if err != nil {
+			break
+		}
+		if !filepath.IsAbs(link) {
+			dir, _ := filepath.Split(target)
+			link = dir + link
+		}
+		target = link
+	}
+	return target
+}
+
 // save writes the file to a new one beside target and renames it into place, so a transfer that is cut leaves target
 // as it was. Through a link it is the file linked to that is replaced; a device or a pipe is written to.
 func (r *remoteFile) save(ctx context.Context, target string) (int64, error) {
-	if real, err := filepath.EvalSymlinks(target); err == nil {
-		target = real
-	}
+	target = linkedTo(target)
 	mode := fs.FileMode(0o666)
 	// Opened as writing over it would, so one that may not be written to is refused.
 	existing, err := os.OpenFile(target, os.O_WRONLY, 0)
@@ -531,8 +554,8 @@ func (r *remoteFile) save(ctx context.Context, target string) (int64, error) {
 	if replaces {
 		created = 0o600
 	}
-	f, err := os.OpenFile(filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".kantel-"+randomSuffix()),
-		os.O_WRONLY|os.O_CREATE|os.O_EXCL, created)
+	dir, name := filepath.Split(target)
+	f, err := os.OpenFile(dir+"."+name+".kantel-"+randomSuffix(), os.O_WRONLY|os.O_CREATE|os.O_EXCL, created)
 	if err != nil {
 		return 0, err
 	}
