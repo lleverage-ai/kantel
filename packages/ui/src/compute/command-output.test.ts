@@ -10,7 +10,7 @@ import {
 	pageOf,
 } from "./command-output.ts";
 import type { CommandOutputSource, SandboxCommand } from "./compute-model.ts";
-import { broughtUpToDate, newerThan, withRead } from "./sandbox-logs.tsx";
+import { broughtUpToDate, endedByLoss, newerThan, withRead } from "./sandbox-logs.tsx";
 
 const bytesOf = (text: string) => new TextEncoder().encode(text);
 const never = new AbortController().signal;
@@ -217,5 +217,10 @@ describe("a sandbox's commands brought up to date", () => {
 		// One still running has its newest output.
 		const later = { ...command("e", 5, "running"), stdout: "more" };
 		expect(withRead(new Map([["e", command("e", 5, "running")]]), [later]).get("e")).toEqual(later);
+	});
+
+	it("shows none running in a sandbox that was lost, however long ago it was read, and leaves how the rest ended", () => {
+		const read = [command("a", 2, "running"), command("b", 1, "exited")];
+		expect(endedByLoss(read)).toEqual([{ ...read[0], state: "killed" }, read[1]]);
 	});
 });

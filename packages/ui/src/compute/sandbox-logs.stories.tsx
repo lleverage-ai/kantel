@@ -204,26 +204,32 @@ export const EventsUnread: Story = () => <Scenario snapshots={unread} />;
 /** Its commands can't be read: All says so, and Events shows what happened all the same. */
 export const CommandsUnread: Story = () => <Scenario change={(source) => ({ ...source, history: unread })} />;
 
-/** Opened as its sandbox was lost: its command is ended a little later, and is never followed. */
+/** Opened as its sandbox was lost, its command still recorded as running: killed, as it will be, and never followed. */
 export const LostSince: Story = () => (
 	<Scenario
 		open={["cmd_6"]}
 		sandbox={{ ...API_SERVER, state: "lost" }}
+		change={(source) => ({
+			...source,
+			commandOutput: {
+				...source.commandOutput,
+				follow: () => Promise.reject(new Error("A lost sandbox's command was followed.")),
+			},
+		})}
+	/>
+);
+
+/** One in a sandbox that runs, whose event is written well after its page last changed. */
+export const EventLate: Story = () => (
+	<Scenario
 		change={(source) => {
-			const endsAt = Date.now() + 8_000;
+			const writtenAt = Date.now() + 30_000;
 			return {
 				...source,
-				history: async (id, newer) => {
-					const read = await source.history(id, newer);
-					if (Date.now() < endsAt) return read;
-					const items = read.items.map((command) =>
-						command.state === "running" ? { ...command, state: "killed" as const, durationMs: 60_000 } : command,
-					);
-					return { ...read, items };
-				},
-				commandOutput: {
-					...source.commandOutput,
-					follow: () => Promise.reject(new Error("A lost sandbox's command was followed.")),
+				events: async (id, accountId) => {
+					const read = await source.events(id, accountId);
+					const late = { id: "evt_late", type: "sandbox.degraded", at: FIXTURE_NOW, reason: "Written late" };
+					return Date.now() < writtenAt ? read : { ...read, items: [late, ...read.items] };
 				},
 			};
 		}}

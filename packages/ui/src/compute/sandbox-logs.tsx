@@ -54,9 +54,8 @@ const FILTERS: readonly { value: LogFilter; label: string }[] = [
 /** How many open commands are followed at once, newest first: each holds one of the few connections a browser makes. */
 const OPEN_FOLLOWED = 3;
 
-/** When the events are read again after the sandbox changes: Kantel writes an event down after its change shows. */
-const EVENT_WRITTEN_MS: readonly number[] = [2_000, 10_000, 60_000];
-/** How long the events are left at least, between reads that come with the page's reads of a running sandbox. */
+/** When the events are read again soon after the sandbox changes, and how often in any case. */
+const EVENT_WRITTEN_MS: readonly number[] = [2_000, 10_000];
 const EVENTS_AGAIN_MS = 60_000;
 
 /**
@@ -210,17 +209,20 @@ export const newerThan = (commands: readonly SandboxCommand[]) =>
 			};
 
 /**
- * A sandbox's commands, read as far as someone looks, and while `following` brought up to date as Follow does. So are a
- * lost one's until none is left running (`ending`): Kantel ends them only after it says the sandbox is lost.
+ * A lost sandbox's commands: none runs, whatever was read of it. Its loss kills each that did, but is recorded before
+ * they are, so one still recorded as running shows as it will be.
  */
-function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string, following: boolean, lost: boolean) {
+export const endedByLoss = (commands: readonly SandboxCommand[]): readonly SandboxCommand[] =>
+	commands.map((command) => (command.state === "running" ? { ...command, state: "killed" } : command));
+
+/** A sandbox's commands, read as far as someone looks, and while `following` brought up to date as Follow does. */
+function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string, following: boolean) {
 	const ran = useHistory(() => source.history(sandboxId), [source, sandboxId]);
 	const [since, setSince] = useState<ReadonlyMap<string, SandboxCommand>>(new Map());
 	const read = ran.state.status === "ready" ? ran.state.value : undefined;
 	const commands = useMemo(() => (read === undefined ? undefined : broughtUpToDate(read, since)), [read, since]);
 	const latest = useRef(commands);
 	latest.current = commands;
-	const ending = lost && commands?.some(({ state }) => state === "running") === true;
 	const take = useCallback((items: readonly SandboxCommand[]) => {
 		setSince((current) => withRead(current, items));
 	}, []);
@@ -233,7 +235,7 @@ function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string
 	const ready = ran.state.status === "ready" && ran.state.stale === undefined && !ran.pending;
 	const shown = usePageShown();
 	useFollow(
-		(following || ending) && ready,
+		following && ready,
 		{
 			// None to have when it is more at once than a page holds.
 			read: async () => {
@@ -248,7 +250,7 @@ function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string
 	useEffect(() => {
 		if (since.size > FOLLOWED_MAX) again();
 	}, [since.size, again]);
-	return { ran, commands, ending, take, shown, reload: again };
+	return { ran, commands, take, shown, reload: again };
 }
 
 /** How long a running command has run, ticking on from the page's own time. */
@@ -338,12 +340,12 @@ export function SandboxLogs({
 	const lost = sandbox.state === "lost";
 	const {
 		ran,
-		commands,
-		ending,
+		commands: read,
 		take,
 		shown,
 		reload: readCommands,
-	} = useCommands(source, sandbox.id, follow && sandbox.state === "running", lost);
+	} = useCommands(source, sandbox.id, follow && sandbox.state === "running");
+	const commands = useMemo(() => (lost && read !== undefined ? endedByLoss(read) : read), [lost, read]);
 	const taken = useHistory(
 		() => snapshots.history(sandbox.id, sandbox.accountId),
 		[snapshots, sandbox.id, sandbox.accountId],
@@ -364,22 +366,20 @@ export function SandboxLogs({
 	const details = useId();
 	// A stop (or a save) adds a snapshot, and its event, and a stop ends its commands.
 	useReloadOn(sandbox.snapshot?.id, reload);
-	// Its page reads the sandbox as it changes, and what each event is about shows in it. A loss can take a snapshot, and
-	// its event is written before its commands end.
+	// Its page reads the sandbox as it changes, and most of what the events are about shows in it. A loss can take a
+	// snapshot, and ends its commands.
 	useReloadOn(
 		[sandbox.state, sandbox.kind, sandbox.unresponsive, sandbox.oomKills].join(),
 		lost ? reload : happened.reload,
 		EVENT_WRITTEN_MS,
 	);
-	useReloadOn(ending, happened.reload);
-	// One whose write failed is tried again for as long as the sandbox runs, with nothing in the sandbox to say when it is
-	// there: so they are read with the page's own reads of a running one too, now and then.
-	const eventsRead = useRef(Date.now());
-	useReloadOn(sandbox, () => {
-		if (sandbox.state !== "running" || Date.now() - eventsRead.current < EVENTS_AGAIN_MS) return;
-		eventsRead.current = Date.now();
-		happened.reload();
-	});
+	// But an event is written after its change shows, however long after where a write had to be tried again, and nothing
+	// says when: so they are also read now and then, while they are on screen.
+	useEffect(() => {
+		if (!shown) return;
+		const timer = setInterval(happened.reload, EVENTS_AGAIN_MS);
+		return () => clearInterval(timer);
+	}, [shown, happened.reload]);
 
 	// Only what is shown is waited for, so one history that can't be read leaves the other to be seen.
 	const needed = [
@@ -412,12 +412,9 @@ export function SandboxLogs({
 		else next.add(id);
 		setOpened(next);
 	};
-	// Nothing more comes from a lost one, even of a command last seen running.
-	const followed = lost
-		? []
-		: entries
-				.filter((entry) => entry.kind === "command" && entry.command.state === "running" && open.has(entry.id))
-				.slice(0, OPEN_FOLLOWED);
+	const followed = entries
+		.filter((entry) => entry.kind === "command" && entry.command.state === "running" && open.has(entry.id))
+		.slice(0, OPEN_FOLLOWED);
 	const output = (command: SandboxCommand) => (
 		<CommandOutput
 			source={source.commandOutput}
