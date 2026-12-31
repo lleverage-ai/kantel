@@ -63,6 +63,24 @@ describe("hosts service", () => {
 		});
 	});
 
+	it("keeps the token of a host whose labels are refused, for the same command put right", async () => {
+		const { service } = await setup();
+		const token = await service.createJoinToken({});
+		const refusedLabels: { [key: string]: string }[] = [{ region: "x".repeat(201) }, { "not a key": "eu" }];
+		for (const labels of refusedLabels) {
+			const refused = service.register({ token: token.token, labels });
+			await expect(refused).rejects.toMatchObject({
+				code: "invalid",
+				message: expect.stringContaining(Object.keys(labels)[0] ?? ""),
+			});
+		}
+		const { hostId } = await service.register({ token: token.token, labels: { region: "eu" } });
+		expect((await service.get(hostId)).labels).toEqual({ region: "eu" });
+		await expect(service.register({ token: token.token, labels: { region: "eu" } })).rejects.toMatchObject({
+			code: "forbidden",
+		});
+	});
+
 	it("refuses an expired token", async () => {
 		let now = 1_000;
 		const { service } = await setup({ now: () => now });

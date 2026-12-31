@@ -802,10 +802,16 @@ export function createPlacing(options: PlacingOptions): Placing {
 			const existing = await store.getPlacement(newId);
 			refuseTaken(existing, input.attempt);
 			const now = clock.now();
-			// Its own placement: no attempt of its source's carries over.
-			const { attempt: _sourceAttempt, ...sourced } = source;
+			// Its own placement: of its source's, only where it is and what it is made as. Its attempts, moves and upgrades, and
+			// what they still owe another host, are the source's alone.
 			const placement: PlacementRecord = {
-				...sourced,
+				hostId: source.hostId,
+				tier: source.tier,
+				size: source.size,
+				...(source.owner === undefined ? {} : { owner: source.owner }),
+				vcpus: source.vcpus,
+				memoryMiB: source.memoryMiB,
+				diskGiB: source.diskGiB,
 				sandboxId: newId,
 				admission: shortId("adm"),
 				state: "starting",

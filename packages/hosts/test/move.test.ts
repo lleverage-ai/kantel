@@ -393,6 +393,33 @@ describe("moving a stopped sandbox to another host", () => {
 		expect((await service.sandboxes.placement(sandbox.id))?.hostId).toBe(b.hostId);
 	});
 
+	it("owes a fork of it nothing of that: the fork moves with the first host still away", async () => {
+		const { root, api, service, join } = await setup();
+		const a = await join();
+		const b = await join();
+		const sandbox = await stoppedOn(root, a, "disk");
+		await unpinned(api, sandbox.id);
+		a.refuse = (method) => (method === "sandbox.delete" ? { code: "unavailable", message: "away" } : undefined);
+		await root.moveSandbox(sandbox.id, {});
+		const moved = await service.sandboxes.placement(sandbox.id);
+		expect(moved).toMatchObject({ hostId: b.hostId, cleanup: { hostId: a.hostId } });
+
+		await root.startSandbox(sandbox.id, { wait: true });
+		const [fork] = (await root.forkSandbox(sandbox.id, { wait: true })).items;
+		const forkId = fork?.id ?? "";
+		// Where its source is and as what it is made, and nothing of how that came there.
+		const placed = await service.sandboxes.placement(forkId);
+		expect(placed).toMatchObject({ hostId: b.hostId, tier: "microvm", size: moved?.size, owner: moved?.owner });
+		expect(placed).not.toHaveProperty("cleanup");
+		expect(placed).not.toHaveProperty("moved");
+		const c = await join();
+		await root.stopSandbox(forkId, { wait: true });
+		await unpinned(api, forkId);
+		await root.moveSandbox(forkId, {});
+		expect((await service.sandboxes.placement(forkId))?.hostId).toBe(c.hostId);
+		expect((await service.sandboxes.placement(sandbox.id))?.cleanup?.hostId).toBe(a.hostId);
+	});
+
 	it("still owes the source's copy when the store fails as it is cleared, and clears it on a later heartbeat", async () => {
 		const { root, api, service, store, join } = await setup();
 		const a = await join();
