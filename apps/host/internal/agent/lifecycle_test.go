@@ -32,7 +32,10 @@ type lifecycleTier struct {
 	egress  map[string]*proto.Egress
 	running map[string]bool
 	stopped map[string]bool
-	execs   []proto.ExecParams
+	// silent has the guests of its running sandboxes not answer, and booted is the egress of each boot of one.
+	silent bool
+	booted []*proto.Egress
+	execs  []proto.ExecParams
 	// failExecs is how many installs fail before they work.
 	failExecs int
 	// failSetEgress is how many SetEgress calls fail (a meta.json that can't be written).
@@ -138,17 +141,21 @@ func (f *lifecycleTier) Stop(_ context.Context, p proto.StopParams) (proto.Snaps
 	return proto.SnapshotInfo{}, nil
 }
 
-// Resume is as both tiers have it: nothing at all when it runs, unless it is reset; otherwise it boots, with the egress
-// given, if any.
+// Resume is as both tiers have it: nothing at all when it runs (refused while its guest is silent), unless it is reset;
+// otherwise it boots, with the egress given, if any.
 func (f *lifecycleTier) Resume(_ context.Context, p proto.ResumeParams, _ bool) (proto.SandboxInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.running[p.SandboxID] && f.silent && !p.Reset {
+		return proto.SandboxInfo{}, microvm.ErrNotAnswering
+	}
 	if !f.running[p.SandboxID] || p.Reset {
 		if p.Egress != nil {
 			f.egress[p.SandboxID] = p.Egress
 		}
 		delete(f.stopped, p.SandboxID)
 		f.running[p.SandboxID] = true
+		f.booted = append(f.booted, f.egress[p.SandboxID])
 	}
 	return proto.SandboxInfo{ID: p.SandboxID, Tier: microvm.Tier, State: proto.StateRunning}, nil
 }
@@ -612,6 +619,57 @@ func TestAStartOfARunningSandboxTakesItsEgress(t *testing.T) {
 	}
 	if held, _ := tier.EgressOf("sbx_1"); held == nil || held.Revision != 40 || !strings.Contains(held.CACert, now.CertPEM()) {
 		t.Fatalf("a real start didn't take its egress: %+v", held)
+	}
+}
+
+// A start or resume of a running sandbox whose guest doesn't answer boots it again, once, with the egress it carries: its
+// machine never runs with the one before. One that is stale, or states none, boots it with the egress it has; one whose
+// egress can't be taken fails, and boots nothing.
+func TestARunningSandboxBootedAgainHasItsNewEgressFirst(t *testing.T) {
+	at := func(rev int64) *proto.Egress {
+		e := protectedEgress(1, "api.github.com")
+		e.Revision = rev
+		return e
+	}
+	for _, method := range []string{proto.MethodStart, proto.MethodResume} {
+		for _, c := range []struct {
+			name   string
+			p      proto.ResumeParams
+			failed bool
+			want   int64
+		}{
+			{"newer", proto.ResumeParams{Egress: at(20)}, false, 20},
+			{"cleared", proto.ResumeParams{Revision: 20}, false, 0},
+			{"stale", proto.ResumeParams{Egress: at(5)}, false, 10},
+			{"none stated", proto.ResumeParams{}, false, 10},
+			{"not taken", proto.ResumeParams{Revision: 20}, true, 10},
+		} {
+			t.Run(method+", "+c.name, func(t *testing.T) {
+				tier := newLifecycleTier()
+				h := newLifecycleHost(t, tier)
+				if err := call(t, h, proto.MethodCreate, proto.CreateParams{SandboxID: "sbx_1", Egress: at(10)}); err != nil {
+					t.Fatal(err)
+				}
+				tier.silent = true
+				if c.failed {
+					tier.failSetEgress = 1
+				}
+				c.p.SandboxID = "sbx_1"
+				if err := call(t, h, method, c.p); (err != nil) != c.failed {
+					t.Fatal(err)
+				}
+				if want := map[bool]int{false: 1, true: 0}[c.failed]; len(tier.booted) != want {
+					t.Fatalf("booted %d times", len(tier.booted))
+				}
+				var held int64
+				if e, _ := tier.EgressOf("sbx_1"); e != nil {
+					held = e.Revision
+				}
+				if held != c.want || !c.failed && (tier.booted[0] == nil) != (c.want == 0) || !c.failed && c.want > 0 && tier.booted[0].Revision != c.want {
+					t.Fatalf("holds %d, booted with %+v", held, tier.booted)
+				}
+			})
+		}
 	}
 }
 
