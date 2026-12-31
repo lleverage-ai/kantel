@@ -97,27 +97,8 @@ var lifecycleDoing = map[string]string{"start": "Starting", "stop": "Stopping", 
 func lifecycle(verb, summary string, flags []cli.Flag, examples []cli.Example,
 	call func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error)) *cli.Command {
 	return &cli.Command{
-		Name: verb, Summary: summary, Args: SandboxArg, Flags: flags, Examples: examples,
-		Run: func(c *cli.Context) error {
-			client, err := Client(c)
-			if err != nil {
-				return err
-			}
-			var raw json.RawMessage
-			var sandbox *api.Sandbox
-			err = c.Spin(lifecycleDoing[verb]+" "+c.Arg(0)+"…", func() error {
-				sandbox, err = call(c, client, c.Arg(0), &raw)
-				return err
-			})
-			if err != nil {
-				return err
-			}
-			c.Emit(raw, sandbox, func() string { return sandbox.ID + " " + c.Style.State(StateOf(*sandbox)) })
-			if sandbox.State == api.SandboxStateError {
-				return cli.ExitCode(cli.ExitFailed)
-			}
-			return nil
-		},
+		Name: verb, Summary: summary, Args: SandboxArgs, Flags: flags, Examples: examples,
+		Run: func(c *cli.Context) error { return eachSandbox(c, lifecycleDoing[verb], call) },
 	}
 }
 
@@ -194,13 +175,14 @@ func sandboxes() cli.Section {
 				}
 				return sandbox, err
 			}),
-		lifecycle("stop", "Stop a sandbox, keeping its disk; it then costs nothing to run",
+		lifecycle("stop", "Stop sandboxes, keeping their disks; they then cost nothing to run",
 			[]cli.Flag{
 				{Name: "pause", Type: cli.Bool, Description: "Pause instead, keeping its memory too (microVMs only)"},
 				{Name: "wait", Type: cli.Bool, Description: "Answer once it has stopped"},
 			},
 			[]cli.Example{
 				{What: "Stop it, keeping its disk", Line: "kantel stop sbx_4kq9x2mt"},
+				{What: "Stop several", Line: "kantel stop web api worker"},
 				{What: "Pause a microVM, keeping its memory too", Line: "kantel stop sbx_4kq9x2mt --pause"},
 			},
 			func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
@@ -254,27 +236,21 @@ func sandboxes() cli.Section {
 			},
 		},
 		{
-			Name: "delete", Summary: "Delete a sandbox for good (needs --yes)", Args: SandboxArg,
-			Flags:    []cli.Flag{{Name: "yes", Type: cli.Bool, Short: "y", Description: "Yes, delete it: this can't be undone"}},
-			Details:  "It erases the sandbox and its automatic snapshots; saved snapshots of it stay.",
-			Examples: []cli.Example{{What: "Delete a sandbox for good", Line: "kantel delete sbx_4kq9x2mt --yes"}},
+			Name: "delete", Summary: "Delete sandboxes for good (needs --yes)", Args: SandboxArgs,
+			Flags:   []cli.Flag{{Name: "yes", Type: cli.Bool, Short: "y", Description: "Yes, delete it: this can't be undone"}},
+			Details: "It erases the sandbox and its automatic snapshots; saved snapshots of it stay.",
+			Examples: []cli.Example{
+				{What: "Delete a sandbox for good", Line: "kantel delete sbx_4kq9x2mt --yes"},
+				{What: "Delete several", Line: "kantel delete web api worker --yes"},
+			},
 			Run: func(c *cli.Context) error {
-				id := c.Arg(0)
-				if !c.Bool("yes") {
+				if ids := strings.Join(c.Args, " "); !c.Bool("yes") {
 					return cli.Usage(fmt.Sprintf("deleting a sandbox is permanent: it erases %s and its automatic snapshots. "+
-						"To delete it, run: kantel delete %s --yes (or kantel stop %s keeps it)", id, id, id))
+						"To delete it, run: kantel delete %s --yes (or kantel stop %s keeps it)", ids, ids, ids))
 				}
-				client, err := Client(c)
-				if err != nil {
-					return err
-				}
-				var raw json.RawMessage
-				sandbox, err := client.DeleteSandbox(c.Ctx, id, api.Raw(&raw))
-				if err != nil {
-					return err
-				}
-				c.Emit(raw, sandbox, func() string { return sandbox.ID + " " + c.Style.State(string(sandbox.State)) })
-				return nil
+				return eachSandbox(c, "Deleting", func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
+					return client.DeleteSandbox(c.Ctx, id, api.Raw(raw))
+				})
 			},
 		},
 		{

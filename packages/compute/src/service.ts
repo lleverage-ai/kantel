@@ -516,6 +516,10 @@ export interface ComputeService {
 	poolSync(poolId: string): Promise<boolean>;
 	/** A pool's placement settings (`Pool.vcpusPerCpu`, `Pool.placement`): undefined for a pool that has gone. */
 	poolPlacement(poolId: string): Promise<{ readonly vcpusPerCpu?: number; readonly balanced?: boolean } | undefined>;
+	/** Placement settings for several pools in one store read. */
+	poolPlacements(
+		poolIds: readonly string[],
+	): Promise<ReadonlyMap<string, { readonly vcpusPerCpu?: number; readonly balanced?: boolean }>>;
 	/**
 	 * A host's later word on a sandbox's mounts (a `sandbox.mounts` event): each status replaces the one at its path.
 	 * Dropped unless the sandbox is on `hostId`, or is starting (its boot's host not recorded yet: the caller checks that
@@ -684,7 +688,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		now,
 		...(limits.concurrentSandboxes === undefined ? {} : { activeLimit: limits.concurrentSandboxes }),
 	});
-	const { undeleted, later, mustGetSandbox, transition, patchSandbox, withState } = records;
+	const { later, mustGetSandbox, transition, patchSandbox, withState } = records;
 	const claims = createSandboxClaims({ now, records });
 	const rates = options.rates ?? PLACEHOLDER_RATES;
 	const mode = options.mode ?? "selfhosted";
@@ -1541,15 +1545,20 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				}
 			},
 			async listMadeBy(accountId, keyId, labels) {
-				return (await undeleted({ accountId }))
-					.filter(
-						(sandbox) =>
-							sandbox.state !== "deleted" &&
-							sandbox.createdBy.kind === "api_key" &&
-							sandbox.createdBy.id === keyId &&
-							Object.entries(labels).every(([key, value]) => sandbox.labels?.[key] === value),
-					)
-					.map((sandbox) => ({ id: sandbox.id, createdAt: sandbox.createdAt }));
+				const made: { readonly id: string; readonly createdAt: number }[] = [];
+				let beforeSeq: number | undefined;
+				do {
+					// By their label in the store, so the rest of the account's are never read out of it.
+					const page = await store.sandboxes.listNewest(
+						{ accountId },
+						{ limit: 100, anyOf: { state: LISTED_STATES }, labels, ...(beforeSeq === undefined ? {} : { beforeSeq }) },
+					);
+					for (const { id, createdAt, createdBy } of page.items) {
+						if (createdBy.kind === "api_key" && createdBy.id === keyId) made.push({ id, createdAt });
+					}
+					beforeSeq = page.nextBeforeSeq;
+				} while (beforeSeq !== undefined);
+				return made;
 			},
 		},
 	});
@@ -1803,7 +1812,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		},
 		// Still due after its turn is only more than one drain sends.
 		{ name: "sending webhooks", run: () => dispatcher.drain(), againMs: 1_000 },
-		// Webhook secrets and header values stored in the other form: still due after its turn is another page.
+		// Secrets stored in the other form or sealed with another key: still due after its turn is another page.
 		{
 			name: "sealing stored secrets",
 			run: async () => {
@@ -1914,7 +1923,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		listSandboxes: async (principal, { query }) => {
 			const { account, role } = await actingAccount(store, principal, query.account);
 			requireScope(principal, "sandboxes:read", role);
-			const { size, beforeSeq, offset } = parseSeqCursor(query.limit, query.cursor);
+			const { size, beforeSeq, offset } = await parseSeqCursor(query.limit, query.cursor, (id) =>
+				store.seqOf("sandboxes", id, { accountId: account.id }),
+			);
 			const active: readonly SandboxState[] = ["starting", "running", "stopping"];
 			const hosts = new Map<string, Promise<StoredHost | undefined>>();
 			const reach = new Map<string, Promise<boolean | undefined>>();
@@ -1955,7 +1966,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 							...(query.label === undefined ? {} : { labels: query.label }),
 						},
 					);
-					return { items: batch.items, cursors: batch.seqs, next: batch.nextBeforeSeq };
+					return { items: batch.items, next: batch.nextBeforeSeq };
 				},
 				filterBatch: (items) =>
 					Promise.all(
@@ -3097,6 +3108,19 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				...(pool.vcpusPerCpu === undefined ? {} : { vcpusPerCpu: pool.vcpusPerCpu }),
 				...(pool.placement === "balanced" ? { balanced: true } : {}),
 			};
+		},
+
+		async poolPlacements(poolIds) {
+			const unique = [...new Set(poolIds)];
+			const result = new Map<string, { readonly vcpusPerCpu?: number; readonly balanced?: boolean }>();
+			if (unique.length === 0) return result;
+			for (const pool of await store.pools.list(undefined, { id: unique })) {
+				result.set(pool.id, {
+					...(pool.vcpusPerCpu === undefined ? {} : { vcpusPerCpu: pool.vcpusPerCpu }),
+					...(pool.placement === "balanced" ? { balanced: true } : {}),
+				});
+			}
+			return result;
 		},
 
 		recordHoldings: async (hostId, at, report) => {

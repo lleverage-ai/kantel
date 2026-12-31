@@ -217,6 +217,12 @@ export interface PlacementRecord {
 	readonly orphan?: true;
 }
 
+/** What placement needs from each host's placements: its booked microVM vCPUs and isolate owners. */
+export interface HostPlacementSummary {
+	readonly bookedVcpus: number;
+	readonly owners: ReadonlySet<string>;
+}
+
 export interface HostStore {
 	insertJoinToken(token: JoinTokenRecord): Promise<void>;
 	/**
@@ -300,6 +306,8 @@ export interface HostStore {
 	placementsOn(hostId: string): Promise<PlacementRecord[]>;
 	/** The placements on each of `hostIds`, in one read: a host with none is absent. */
 	placementsOnHosts(hostIds: readonly string[]): Promise<Map<string, PlacementRecord[]>>;
+	/** Each host's booked microVM vCPUs (`BOOKING_STATES`) and isolate owners, in one read: a host with neither is absent. */
+	placementSummaries(hostIds: readonly string[]): Promise<Map<string, HostPlacementSummary>>;
 	removePlacement(sandboxId: string): Promise<void>;
 	/** Removes a placement only if, as it is now, `should` says so: whether it did. */
 	removePlacementIf(sandboxId: string, should: (placement: PlacementRecord) => boolean): Promise<boolean>;
@@ -458,6 +466,25 @@ export function createMemoryHostStore(): HostStore {
 					.map(copy),
 			);
 		},
+		async placementSummaries(hostIds) {
+			const wanted = new Set(hostIds);
+			const totals = new Map<string, { bookedVcpus: number; owners: Set<string> }>();
+			for (const placement of placements.values()) {
+				if (!wanted.has(placement.hostId)) continue;
+				const liveMicrovm = placement.tier === "microvm" && BOOKING_STATES.includes(placement.state);
+				const isolateOwner =
+					placement.tier === "isolate" && placement.owner !== undefined ? placement.owner : undefined;
+				if (!liveMicrovm && isolateOwner === undefined) continue;
+				let entry = totals.get(placement.hostId);
+				if (entry === undefined) {
+					entry = { bookedVcpus: 0, owners: new Set() };
+					totals.set(placement.hostId, entry);
+				}
+				if (liveMicrovm) entry.bookedVcpus += placement.vcpus;
+				if (isolateOwner !== undefined) entry.owners.add(isolateOwner);
+			}
+			return totals;
+		},
 		async removePlacement(sandboxId) {
 			placements.delete(sandboxId);
 		},
@@ -572,18 +599,26 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 			postgres ? `(${table}.data::jsonb ->> '${name}')` : `json_extract(${table}.data, '$.${name}')`;
 		const vcpus = postgres ? `(${field("vcpus", "p")})::integer` : field("vcpus", "p");
 		const states = BOOKING_STATES.map(() => "?").join(", ");
-		const booked = `(SELECT COALESCE(SUM(${vcpus}), 0) FROM compute_placements p WHERE p.host_id = h.id AND p.sandbox_id <> ? AND ${field("tier", "p")} = 'microvm' AND ${field("state", "p")} IN (${states}))`;
 		const pooled = poolId === undefined ? "" : ` AND (${field("poolId", "h")} IS NULL OR ${field("poolId", "h")} = ?)`;
 		const data = JSON.stringify(placement);
 		const insert = {
-			sql: `INSERT INTO compute_placements (sandbox_id, host_id, created_at, data)
-				SELECT ?, ?, ?, ? FROM compute_hosts h
+			sql: `WITH booked AS (
+					SELECT COALESCE(SUM(${vcpus}), 0) AS total
+					FROM compute_placements p
+					WHERE p.host_id = ? AND p.sandbox_id <> ? AND ${field("tier", "p")} = 'microvm' AND ${field("state", "p")} IN (${states})
+				)
+				INSERT INTO compute_placements (sandbox_id, host_id, created_at, data)
+				SELECT ?, ?, ?, ?
+				FROM compute_hosts h, booked b
 				WHERE h.id = ? AND h.data NOT LIKE ? AND h.data NOT LIKE ?${pooled}
-					AND (${booked} = 0 OR ${booked} + ? <= ?)
+					AND (b.total = 0 OR b.total + ? <= ?)
 				ON CONFLICT (sandbox_id) DO UPDATE SET host_id = excluded.host_id, created_at = excluded.created_at,
 					data = excluded.data
 				WHERE ${notOrphan}`,
 			params: [
+				placement.hostId,
+				placement.sandboxId,
+				...BOOKING_STATES,
 				placement.sandboxId,
 				placement.hostId,
 				placement.createdAt,
@@ -592,10 +627,6 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 				DRAINING_PATTERN,
 				REVOKED_PATTERN,
 				...(poolId === undefined ? [] : [poolId]),
-				placement.sandboxId,
-				...BOOKING_STATES,
-				placement.sandboxId,
-				...BOOKING_STATES,
 				placement.vcpus,
 				maxVcpus,
 			] satisfies SqlValue[],
@@ -657,17 +688,19 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 		},
 		async putHost(host) {
 			// Revocation sticks: a report or change that read the host before it was revoked (on any replica) can't write
-			// `revoked: false` back. A revoked row takes the new record only with `revoked` kept true, each statement atomic.
-			await driver.query(
+			// `revoked: false` back. A non-revoked host finishes in one statement; only an already-revoked row takes the
+			// second update keeping `revoked` true.
+			const written = await driver.query(
 				`INSERT INTO compute_hosts (id, credential_hash, joined_at, data) VALUES (?, ?, ?, ?)
 				ON CONFLICT (id) DO UPDATE SET credential_hash = excluded.credential_hash, joined_at = excluded.joined_at,
 					data = excluded.data
-				WHERE compute_hosts.data NOT LIKE ?`,
+				WHERE compute_hosts.data NOT LIKE ?
+				RETURNING id`,
 				[host.id, host.credentialHash, host.joinedAt, JSON.stringify(host), REVOKED_PATTERN],
 			);
-			if (!host.revoked) {
+			if (written.length === 0) {
 				await driver.query("UPDATE compute_hosts SET data = ? WHERE id = ? AND data LIKE ?", [
-					JSON.stringify({ ...host, revoked: true }),
+					JSON.stringify(host.revoked ? host : { ...host, revoked: true }),
 					host.id,
 					REVOKED_PATTERN,
 				]);
@@ -873,6 +906,55 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 				for (const row of rows) all.push(parse<PlacementRecord>(row));
 			}
 			return byHost(all);
+		},
+		async placementSummaries(hostIds) {
+			const unique = [...new Set(hostIds)];
+			if (unique.length === 0) return new Map();
+			const pg = driver.dialect === "postgres";
+			const states = BOOKING_STATES.map((state) => `'${state}'`).join(", ");
+			const chunks: string[][] = [];
+			for (let from = 0; from < unique.length; from += SQL_IN_CHUNK)
+				chunks.push(unique.slice(from, from + SQL_IN_CHUNK));
+			const batches = await Promise.all(
+				chunks.map((chunk) => {
+					const placeholders = chunk.map(() => "?").join(", ");
+					const sql = pg
+						? `WITH matched AS MATERIALIZED (
+								SELECT host_id, data::jsonb AS doc
+								FROM compute_placements
+								WHERE host_id IN (${placeholders})
+							)
+							SELECT
+								host_id,
+								COALESCE(SUM((doc ->> 'vcpus')::integer) FILTER (WHERE (doc ->> 'tier') = 'microvm' AND (doc ->> 'state') IN (${states})), 0) AS booked_vcpus,
+								COALESCE(jsonb_agg(DISTINCT (doc ->> 'owner')) FILTER (WHERE (doc ->> 'tier') = 'isolate' AND (doc ->> 'owner') IS NOT NULL), '[]'::jsonb)::text AS owners
+							FROM matched
+							WHERE ((doc ->> 'tier') = 'microvm' AND (doc ->> 'state') IN (${states}))
+								OR ((doc ->> 'tier') = 'isolate' AND (doc ->> 'owner') IS NOT NULL)
+							GROUP BY host_id`
+						: `SELECT
+								host_id,
+								COALESCE(SUM(json_extract(data, '$.vcpus')) FILTER (WHERE json_extract(data, '$.tier') = 'microvm' AND json_extract(data, '$.state') IN (${states})), 0) AS booked_vcpus,
+								COALESCE(json_group_array(DISTINCT json_extract(data, '$.owner')) FILTER (WHERE json_extract(data, '$.tier') = 'isolate' AND json_extract(data, '$.owner') IS NOT NULL), '[]') AS owners
+							FROM compute_placements
+							WHERE host_id IN (${placeholders})
+								AND ((json_extract(data, '$.tier') = 'microvm' AND json_extract(data, '$.state') IN (${states}))
+									OR (json_extract(data, '$.tier') = 'isolate' AND json_extract(data, '$.owner') IS NOT NULL))
+							GROUP BY host_id`;
+					return driver.query(sql, chunk);
+				}),
+			);
+			const summaries = new Map<string, HostPlacementSummary>();
+			for (const rows of batches) {
+				for (const row of rows) {
+					const hostId = String(row.host_id);
+					const bookedVcpus = Number(row.booked_vcpus ?? 0);
+					const rawOwners = typeof row.owners === "string" ? (JSON.parse(row.owners) as unknown[]) : [];
+					const owners = new Set(rawOwners.filter((owner): owner is string => typeof owner === "string"));
+					summaries.set(hostId, { bookedVcpus, owners });
+				}
+			}
+			return summaries;
 		},
 		async removePlacement(sandboxId) {
 			await driver.query("DELETE FROM compute_placements WHERE sandbox_id = ?", [sandboxId]);

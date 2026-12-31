@@ -11,7 +11,7 @@ import type { ReportedEgress } from "../src/egress.ts";
 import { EGRESS_LOOKED_THROUGH, egressPage, encodeArrivals } from "../src/egress-log.ts";
 import { createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
-import { type ComputeStore, createMemoryStore, type NewestCursor, type StoredEgressEntry } from "../src/store.ts";
+import { type ComputeStore, createMemoryStore, type StoredEgressEntry } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 
 const PEOPLE: { readonly [token: string]: PersonIdentity } = {
@@ -91,6 +91,12 @@ const reported = (sandboxId: string, at: number, over: Partial<ReportedEgress> =
 	...over,
 });
 
+/** Where the page after one that ended at `last` begins. */
+const placeOf = async (store: ComputeStore, last: StoredEgressEntry | undefined) => {
+	const seq = last && (await store.seqOf("egress", last.id, { accountId: last.accountId }));
+	return last === undefined || seq === undefined ? undefined : { at: last.at, seq };
+};
+
 /** Every page of a log, `limit` at a time. */
 async function wholeLog(client: KantelClient, query: Parameters<KantelClient["listEgress"]>[0]) {
 	const items: Awaited<ReturnType<KantelClient["listEgress"]>>["items"][number][] = [];
@@ -124,22 +130,22 @@ describe.each(STORES)("an account's egress log, $name", sqlTimeout, ({ make }) =
 			sbx_late: Array.from({ length: 30 }, (_, n) => entry("sbx_late", n, 2300 - n)),
 		};
 		const arrived: StoredEgressEntry[] = [];
-		for (const [sandboxId, entries] of Object.entries(logs)) {
-			await store.egressWrites.append(sandboxId, entries, 1000);
+		for (const entries of Object.values(logs)) {
+			await store.egressWrites.append(entries);
 			arrived.push(...entries);
 		}
-		await store.egressWrites.append("sbx_else", [entry("sbx_else", 0, 9999)], 1000);
+		await store.egressWrites.append([entry("sbx_else", 0, 9999)]);
 		const expected = arrived
 			.map((each, index) => ({ each, index }))
 			.sort((a, b) => b.each.at - a.each.at || b.index - a.index)
 			.map(({ each }) => each.id);
 		for (const size of [1, 7, 50, 191, 400]) {
 			const read: string[] = [];
-			let after: NewestCursor | undefined;
+			let after: Awaited<ReturnType<typeof placeOf>>;
 			do {
 				const page = await egressPage(store.egressReads, [...Object.keys(logs), "sbx_none"], { size, after });
 				read.push(...page.items.map(({ id }) => id));
-				after = page.next;
+				after = await placeOf(store, page.next);
 			} while (after !== undefined);
 			expect(read, `${size} at a time`).toEqual(expected);
 		}
@@ -211,7 +217,7 @@ describe.each(STORES)("an account's egress log, $name", sqlTimeout, ({ make }) =
 			await Promise.all(
 				callers.map(async ([who, caller]) => {
 					const page = await caller.listEgress({ account }).catch(() => undefined);
-					return [who, page?.followCursor ?? encodeArrivals({ seq: 0, id: "" })] as const;
+					return [who, page?.followCursor ?? encodeArrivals("")] as const;
 				}),
 			),
 		);
@@ -284,7 +290,7 @@ describe.each(STORES)("an account's egress log, $name", sqlTimeout, ({ make }) =
 			}),
 		);
 		await store.sandboxes.put({ id: "sbx_1", accountId: "acc_a", state: "running" } as never);
-		await store.egressWrites.append("sbx_1", entries, 1000);
+		await store.egressWrites.append(entries);
 		const { egressWanted } = await import("../src/egress-log.ts");
 		const ids = async (query: Parameters<typeof egressWanted>[0]) =>
 			(await egressPage(store.egressReads, ["sbx_1"], { size: 100, wanted: egressWanted(query) })).items.map(
@@ -301,24 +307,47 @@ describe.each(STORES)("an account's egress log, $name", sqlTimeout, ({ make }) =
 	it("follows what arrived, late entries too, and says to start over when too much did", async () => {
 		const store = await make();
 		const reads = store.egressReads;
-		await store.egressWrites.append("sbx_1", [entry("sbx_1", 1, 1000)], 1000);
-		const start = await reads.arrivals();
+		await store.egressWrites.append([entry("sbx_1", 1, 1000)]);
+		const start = await reads.arrivals("acc_a");
 		const quiet = await reads.arrived("acc_a", start, 100);
-		expect(quiet?.entries).toEqual([]);
+		expect(quiet).toEqual({ entries: [], last: start });
 		// Made before the newest there is, as a long request is by the time it ends.
-		await store.egressWrites.append("sbx_2", [entry("sbx_2", 1, 5)], 1000);
-		await store.egressWrites.append("sbx_3", [entry("sbx_3", 1, 2000, { accountId: "acc_b" })], 1000);
-		const first = await reads.arrived("acc_a", quiet?.next ?? start, 100);
+		await store.egressWrites.append([entry("sbx_2", 1, 5)]);
+		await store.egressWrites.append([entry("sbx_3", 1, 2000, { accountId: "acc_b" })]);
+		const first = await reads.arrived("acc_a", quiet?.last ?? "", 100);
 		expect(first?.entries.map(({ id }) => id)).toEqual(["egr_sbx_2_1"]);
-		const second = await reads.arrived("acc_a", first?.next ?? start, 100);
-		expect((await reads.arrived("acc_a", second?.next ?? start, 100))?.entries).toEqual([]);
-		await store.egressWrites.append(
-			"sbx_1",
-			Array.from({ length: 6 }, (_, n) => entry("sbx_1", `more${n}`, n)),
-			1000,
-		);
-		expect(await reads.arrived("acc_a", second?.next ?? start, 5)).toBeUndefined();
-		expect((await reads.arrived("acc_a", second?.next ?? start, 100))?.entries).toHaveLength(6);
+		const second = await reads.arrived("acc_a", first?.last ?? "", 100);
+		expect(second?.entries).toEqual([]);
+		await store.egressWrites.append(Array.from({ length: 6 }, (_, n) => entry("sbx_1", `more${n}`, n)));
+		expect(await reads.arrived("acc_a", second?.last ?? "", 5)).toBeUndefined();
+		expect((await reads.arrived("acc_a", second?.last ?? "", 100))?.entries).toHaveLength(6);
+	});
+
+	it("follows an account by its own entries, whatever another does", async () => {
+		const store = await make();
+		const reads = store.egressReads;
+		const append = (sandboxId: string, accountId: string, from: number, count: number) =>
+			store.egressWrites.append(
+				Array.from({ length: count }, (_, n) => entry(sandboxId, from + n, from + n, { accountId })),
+			);
+		await append("sbx_busy", "acc_busy", 0, 50);
+		// With none of its own yet, it is told nothing of the other's, and misses none of its first.
+		const none = await reads.arrivals("acc_quiet");
+		expect(none).toBe("");
+		await append("sbx_quiet", "acc_quiet", 0, 2);
+		await append("sbx_busy", "acc_busy", 50, 50);
+		const first = await reads.arrived("acc_quiet", none, 10);
+		expect(first?.entries.map(({ id }) => id)).toEqual(["egr_sbx_quiet_0", "egr_sbx_quiet_1"]);
+		expect(first?.last).toBe("egr_sbx_quiet_1");
+		expect(await reads.arrivals("acc_quiet")).toBe("egr_sbx_quiet_1");
+		await append("sbx_quiet", "acc_quiet", 2, 1);
+		await append("sbx_busy", "acc_busy", 100, 50);
+		expect((await reads.arrived("acc_quiet", "egr_sbx_quiet_1", 10))?.entries.map(({ id }) => id)).toEqual([
+			"egr_sbx_quiet_2",
+		]);
+		// Another account's entry says no more than one that is gone.
+		expect(await reads.arrived("acc_quiet", "egr_sbx_busy_0", 1000)).toBeUndefined();
+		expect(await reads.arrived("acc_quiet", "egr_none", 1000)).toBeUndefined();
 	});
 });
 
@@ -326,25 +355,29 @@ describe.each(testDatabaseKinds())("following on $name", sqlTimeout, (kind) => {
 	it("passes no entry, however many batches are written at once as it reads", async () => {
 		const { store } = await sqlStore(kind);
 		const batches = Array.from({ length: 80 }, (_, batch) =>
-			Array.from({ length: 1 + (batch % 4) }, (_, n) => entry(`sbx_${batch % 9}`, `${batch}_${n}`, batch)),
+			Array.from({ length: 1 + (batch % 4) }, (_, n) =>
+				entry(`sbx_${batch % 9}`, `${batch}_${n}`, batch, { accountId: `acc_${batch % 3}` }),
+			),
 		);
 		const waiting = [...batches];
 		const seen: string[] = [];
-		let at = await store.egressReads.arrivals();
+		const read = new Map(["acc_0", "acc_1", "acc_2"].map((accountId) => [accountId, ""]));
 		let writing = true;
 		const written = Promise.all(
 			Array.from({ length: 6 }, async () => {
 				for (let batch = waiting.shift(); batch !== undefined; batch = waiting.shift())
-					await store.egressWrites.append(batch[0]?.sandboxId ?? "", batch, 1000);
+					await store.egressWrites.append(batch);
 			}),
 		).finally(() => {
 			writing = false;
 		});
 		for (let last = false; !last; ) {
 			last = !writing;
-			const read = await store.egressReads.arrived("acc_a", at, 1000);
-			seen.push(...(read?.entries ?? []).map(({ id }) => id));
-			at = read?.next ?? at;
+			for (const [accountId, from] of read) {
+				const arrived = await store.egressReads.arrived(accountId, from, 1000);
+				seen.push(...(arrived?.entries ?? []).map(({ id }) => id));
+				read.set(accountId, arrived?.last ?? from);
+			}
 		}
 		await written;
 		expect(seen.toSorted()).toEqual(
@@ -353,6 +386,36 @@ describe.each(testDatabaseKinds())("following on $name", sqlTimeout, (kind) => {
 				.map(({ id }) => id)
 				.toSorted(),
 		);
+	});
+
+	it("reads what a host's report needs once, however many sandboxes it is about", async () => {
+		const { store, asked } = await sqlStore(kind);
+		const api = createComputeApi({
+			store,
+			backend: createStubBackend(),
+			authenticatePerson: async () => PEOPLE["tom-token"],
+			fetch: async () => new Response(null, { status: 204 }),
+		});
+		closers.push(() => api.close());
+		const client = createKantelClient({
+			baseUrl: "http://compute.test/v1",
+			token: "tom-token",
+			fetch: async (input, init) => (await api.fetch(new Request(input, init))) ?? new Response(null, { status: 404 }),
+		});
+		const made: { readonly id: string }[] = [];
+		for (let n = 0; n < 6; n++) made.push(await client.createSandbox({ name: `s${n}`, wait: true }));
+		await api.service.idle();
+		const report = async (sandboxes: readonly { readonly id: string }[]) => {
+			asked.length = 0;
+			await api.service.recordEgress(
+				STUB_HOST_ID,
+				sandboxes.map(({ id }, n) => reported(id, n)),
+			);
+			return asked.length;
+		};
+		const one = await report(made.slice(0, 1));
+		expect(await report(made)).toBe(one);
+		expect((await client.listEgress()).items).toHaveLength(7);
 	});
 
 	it("writes entries while an index is being built, on Postgres", async () => {
@@ -366,28 +429,67 @@ describe.each(testDatabaseKinds())("following on $name", sqlTimeout, (kind) => {
 				built = true;
 			});
 		await new Promise((resolve) => setTimeout(resolve, 200));
-		await store.egressWrites.append("sbx_1", [entry("sbx_1", 1, 1)], 1000);
+		await store.egressWrites.append([entry("sbx_1", 1, 1)]);
 		expect(built).toBe(false);
 		await building;
 	});
 
-	it("shows what arrives in the places of entries that are gone, or says to start over", async () => {
+	it("keeps an account's entries in order while a write waits, and another's not waiting, on Postgres", async () => {
 		const { store, driver } = await sqlStore(kind);
+		if (driver.dialect !== "postgres" || kind.testTimeoutMs !== undefined) return;
+		const { egressReads, egressWrites } = store;
+		const pause = () => new Promise((resolve) => setTimeout(resolve, 200));
+		await egressWrites.append([entry("sbx_1", "old", 1)]);
+		const start = await egressReads.arrivals("acc_a");
+		const held = driver.batch([
+			{
+				sql: "UPDATE compute_api_records SET version = version WHERE kind = 'egress' AND id = ?",
+				params: ["egr_sbx_1_old"],
+			},
+			{ sql: "SELECT pg_sleep(2)" },
+		]);
+		await pause();
+		// Its first entry has its place, and the second, reported again, waits for the row.
+		let written = false;
+		const first = egressWrites.append([entry("sbx_1", "first", 2), entry("sbx_1", "old", 1)]).then(() => {
+			written = true;
+		});
+		await pause();
+		const second = egressWrites.append([entry("sbx_2", "second", 3)]);
+		await egressWrites.append([entry("sbx_3", "other", 4, { accountId: "acc_b" })]);
+		await pause();
+		const during = await egressReads.arrived("acc_a", start, 100);
+		expect(written).toBe(false);
+		await Promise.all([held, first, second]);
+		const after = await egressReads.arrived("acc_a", during?.last ?? "", 100);
+		expect([...(during?.entries ?? []), ...(after?.entries ?? [])].map(({ id }) => id)).toEqual([
+			"egr_sbx_1_first",
+			"egr_sbx_2_second",
+		]);
+	});
+
+	it("shows what arrives in the places of entries that are gone, or says to start over", async () => {
+		const { store } = await sqlStore(kind);
 		const reads = store.egressReads;
-		await store.egressWrites.append("sbx_1", [entry("sbx_1", 1, 1)], 1000);
+		await store.egressWrites.append([entry("sbx_1", 1, 1)]);
 		const append = (sandboxId: string, id: number, accountId = "acc_a") =>
-			store.egressWrites.append(sandboxId, [entry(sandboxId, id, id, { accountId })], 1000);
-		// The newest is another account's, which then goes; what comes next is as far along as it was, or further.
-		for (const more of [1, 2]) {
-			await append("sbx_gone", more, "acc_b");
-			const start = await reads.arrivals();
+			store.egressWrites.append([entry(sandboxId, id, id, { accountId })]);
+		// The newest there is then goes, another account's or its own; what comes next is as far along as it was, or further.
+		for (const [gone, more] of [
+			["acc_b", 1],
+			["acc_b", 2],
+			["acc_a", 3],
+			["acc_a", 4],
+		] as const) {
+			await append("sbx_gone", more, gone);
+			const start = await reads.arrivals("acc_a");
 			await store.egressWrites.deleteForSandbox("sbx_gone");
 			for (let n = 0; n < more; n++) await append("sbx_1", 10 * more + n);
 			const read = await reads.arrived("acc_a", start, 100);
-			if (read !== undefined) expect(read.entries).toHaveLength(more);
-			else expect(driver.dialect).toBe("sqlite");
+			if (gone === "acc_b") expect(read?.entries).toHaveLength(more);
+			else expect(read).toBeUndefined();
 			// Started over, it goes on from there.
-			const again = await reads.arrivals();
+			const again = await reads.arrivals("acc_a");
 			await append("sbx_1", 100 * more);
 			expect((await reads.arrived("acc_a", again, 100))?.entries).toHaveLength(1);
 		}
@@ -457,8 +559,12 @@ describe.each([nodeSqliteDatabase, pgliteDatabase])("what a page of the log read
 		await store.sandboxes.put({ id: "sbx_0", accountId: "acc_a", name: "a", state: "running" } as never);
 		asked.length = 0;
 		const page = await egressPage(reads, ids, { size: 50 });
-		await egressPage(reads, ids, { size: 50, after: page.next });
-		await reads.arrived("acc_a", { seq: 5950, id: "gone" }, 100);
+		const after = await placeOf(store, page.next);
+		asked.pop();
+		await egressPage(reads, ids, { size: 50, after });
+		// The first of these is the last but 50 to be stored.
+		await reads.arrived("acc_a", "egr_sbx_59_50", 100);
+		await reads.arrivals("acc_a");
 		const plans = await Promise.all(
 			[...new Map(asked.map((each) => [each.sql, each])).values()].map(async ({ sql, params }) => {
 				const rows = await driver.query(
@@ -470,10 +576,8 @@ describe.each([nodeSqliteDatabase, pgliteDatabase])("what a page of the log read
 		);
 		const using = (index: string) => plans.filter((plan) => plan.includes(index));
 		expect(using("compute_api_records_egress_by_sandbox_at")).toHaveLength(1);
-		// Where the last read had got to, asked of SQLite by its ID.
-		const byId = using("sqlite_autoindex_compute_api_records_1").length;
-		expect(byId).toBe(driver.dialect === "sqlite" ? 1 : 0);
-		expect(using("compute_api_records_order")).toHaveLength(plans.length - 1 - byId);
+		expect(using("compute_api_records_egress_by_account")).toHaveLength(2);
+		expect(using("compute_api_records_order")).toHaveLength(plans.length - 3);
 		for (const plan of plans) {
 			expect(plan).not.toContain("Seq Scan on compute_api_records");
 			expect(plan).not.toContain("SCAN compute_api_records\n");

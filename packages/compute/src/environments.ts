@@ -53,7 +53,7 @@ import { type SealedValue, type Sealer, sameSealedValue } from "./secrets.ts";
 import {
 	type ComputeStore,
 	type ProvisionWork,
-	type StoredAccount,
+	replaceRecord,
 	type StoredEgressEntry,
 	type StoredEnvironment,
 	type StoredEnvironmentFile,
@@ -504,35 +504,6 @@ export function createEnvironments(options: EnvironmentsOptions): Environments {
 		}
 	}
 
-	/**
-	 * Replaces an account's proxy settings with `replacing` of them, only while they are still `expected` (`proxyKey`):
-	 * otherwise `conflict`. Settings never written read as `unsetProxy`'s, and the first write inserts them; another
-	 * writer's insert meanwhile is read and compared like any change. The settings appearing and going again and again
-	 * meanwhile is a `conflict` too.
-	 */
-	async function replaceProxyAsRead(
-		account: StoredAccount,
-		expected: string,
-		replacing: (existing: StoredProxy | undefined) => StoredProxy,
-	): Promise<StoredProxy> {
-		const what = "The proxy settings";
-		for (let attempt = 0; attempt < 3; attempt++) {
-			const existing = await store.proxies.get(account.id);
-			if (existing === undefined) {
-				requireUnchanged(expected, proxyKey(proxyView(unsetProxy(account))), what);
-				const settings = replacing(undefined);
-				if (await store.proxies.insert(settings)) return settings;
-				continue;
-			}
-			const changed = await store.proxies.update(account.id, (current) => {
-				requireUnchanged(expected, proxyKey(proxyView(current)), what);
-				return replacing(current);
-			});
-			if (changed !== undefined) return changed;
-		}
-		throw new KantelError("conflict", `${what} keep changing; read them again and redo the change`);
-	}
-
 	/** Changes an environment with `update`, answering it as written; `not_found` when it went meanwhile. */
 	async function changeEnvironment(
 		environmentId: string,
@@ -588,17 +559,14 @@ export function createEnvironments(options: EnvironmentsOptions): Environments {
 						: { sealedUpstreamHeaders: existing.sealedUpstreamHeaders }),
 				};
 			};
-			let settings: StoredProxy;
-			const checked = (existing: StoredProxy | undefined): StoredProxy => {
+			const what = "The proxy settings";
+			const expected = body.expected && proxyKey(body.expected);
+			const settings = await replaceRecord(store.proxies, account.id, what, (existing) => {
+				// Settings never written read as `unsetProxy`'s.
+				requireUnchanged(expected, proxyKey(proxyView(existing ?? unsetProxy(account))), what);
 				if (body.upstream) requireSameOrigin(existing?.upstream, body.upstream, "The upstream");
 				return replacing(existing);
-			};
-			if (body.expected === undefined) {
-				settings = checked(await store.proxies.get(account.id));
-				await store.proxies.put(settings);
-			} else {
-				settings = await replaceProxyAsRead(account, proxyKey(body.expected), checked);
-			}
+			});
 			// Header values kept from before may be in the clear.
 			await secrets.upstream.convert(settings);
 			// Running sandboxes take them now where the backend can; the rest when they next boot. Each with its own
@@ -1075,11 +1043,13 @@ export function createEnvironments(options: EnvironmentsOptions): Environments {
 						? await readableOf(principal, unique(entries.map((entry) => entry.sandboxId)), "account:read")
 						: new Map([[one.id, one]]);
 				const items = entries.filter((entry) => readable.has(entry.sandboxId)).sort((a, b) => b.at - a.at);
-				return { items: answer(items, readable), followCursor: encodeArrivals(arrived.next) };
+				return { items: answer(items, readable), followCursor: encodeArrivals(arrived.last) };
 			}
-			const { size, after } = parseNewestCursor(query.limit, query.cursor);
+			const { size, after } = await parseNewestCursor(query.limit, query.cursor, (id) =>
+				store.seqOf("egress", id, { accountId }),
+			);
 			// Before the page is read, so what arrives meanwhile is in it or in what follows.
-			const arrivals = query.cursor === undefined ? await store.egressReads.arrivals() : undefined;
+			const arrivals = query.cursor === undefined ? await store.egressReads.arrivals(accountId) : undefined;
 			const readable =
 				one === undefined ? await readableIn(principal, accountId, "account:read") : new Map([[one.id, one]]);
 			const page = await egressPage(store.egressReads, [...readable.keys()], { size, after, wanted });

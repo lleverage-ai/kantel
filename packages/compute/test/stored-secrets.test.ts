@@ -4,6 +4,7 @@ import { testDatabaseKinds } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendEgress, SandboxBackend } from "../src/backend.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
+import { SEALED_COLLECTIONS } from "../src/resealing.ts";
 import { createSealer } from "../src/secrets.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type ComputeStore, createMemoryStore, type StoredWebhook } from "../src/store.ts";
@@ -47,6 +48,7 @@ function gateway(
 	mode: SealMode | undefined,
 	secretsKey: string | undefined = KEY,
 	stub: SandboxBackend = createStubBackend(),
+	otherSecretsKeys: readonly string[] = [],
 ) {
 	const sent: Sent[] = [];
 	const egress: (BackendEgress | undefined)[] = [];
@@ -65,6 +67,7 @@ function gateway(
 		store,
 		backend,
 		...(secretsKey === undefined || secretsKey === "" ? {} : { secretsKey }),
+		otherSecretsKeys,
 		...(mode === undefined ? {} : { sealStoredSecrets: mode }),
 		authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", email: "tom@example.com" }),
 		fetch: async (input, init) => {
@@ -79,9 +82,9 @@ function gateway(
 		token: "tom",
 		fetch: async (input, init) => (await api.fetch(new Request(input, init))) ?? new Response(null, { status: 404 }),
 	});
-	/** Does what is due until the migration has been through every kind of record. */
+	/** Does what is due until the migration has been through every kind of record, and again to find nothing left. */
 	const migrate = async () => {
-		for (let step = 0; step < 6; step++) {
+		for (let step = 0; step < 18; step++) {
 			await api.service.runDuties();
 			await api.service.idle();
 		}
@@ -280,6 +283,36 @@ describe("a value that can't be opened", () => {
 	});
 });
 
+describe("changing the secrets key", () => {
+	it("keeps every secret working and a retry answered, while the key is changed and once the old one has gone", async () => {
+		const { store } = await database();
+		const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		try {
+			const before = gateway(store, "on");
+			await before.client.putTelemetry(OTEL);
+			await before.client.putProxySettings(PROXY);
+			const made = await before.client.createWebhook(HOOK, { idempotencyKey: "make" });
+			const working = async (now: ReturnType<typeof gateway>) => {
+				await expectWorking(now, made.webhook.id, made.secret);
+				expect(await now.client.createWebhook(HOOK, { idempotencyKey: "make" })).toEqual(made);
+			};
+			const changed = gateway(store, "on", OTHER_KEY, undefined, [KEY]);
+			await working(changed);
+			await changed.migrate();
+			await working(changed);
+			expect(log.mock.calls.flat().join("\n")).toMatch(/0 stored secrets are left on another key/);
+			const after = gateway(store, "on", OTHER_KEY);
+			await after.migrate();
+			await working(after);
+			expect(warn).not.toHaveBeenCalled();
+		} finally {
+			log.mockRestore();
+			warn.mockRestore();
+		}
+	});
+});
+
 describe("a sandbox whose upstream's header values can't be opened", () => {
 	/** An account with a stopped sandbox and its proxy's header values, then a gateway with another key. */
 	async function rekeyed() {
@@ -417,7 +450,7 @@ describe("the migration", () => {
 				},
 			});
 			cleanups.push(() => api.close());
-			await new Promise((resolve) => setImmediate(resolve));
+			await vi.waitFor(() => expect(alarm).toBeDefined());
 			/** Sleeps until the alarm, as a Durable Object does, and answers how long that was. */
 			const sleep = async () => {
 				if (alarm === undefined) throw new Error("nothing would wake it");
@@ -428,7 +461,7 @@ describe("the migration", () => {
 				return slept;
 			};
 			// Two pages of webhooks, then one of each other kind.
-			for (let page = 0; page < 5; page++) expect(await sleep()).toBeLessThanOrEqual(1_000);
+			for (let page = 0; page < 1 + SEALED_COLLECTIONS.length; page++) expect(await sleep()).toBeLessThanOrEqual(1_000);
 			expect(await left()).toBe(1);
 			refuse = false;
 			expect(await sleep()).toBe(60 * 60_000);
@@ -439,7 +472,7 @@ describe("the migration", () => {
 	});
 
 	it("says an older version can read them all only after a look that found none sealed", async () => {
-		const { store } = await database();
+		const store = createMemoryStore();
 		const running = createStoredSecrets({ store, sealer, mode: "on" });
 		const record = hook("whk_1", "whsec_1");
 		await store.webhooks.put((await running.webhook.keep("whk_1", "whsec_1"))(record));
@@ -497,6 +530,80 @@ describe("the migration", () => {
 		const mine = (await secrets.webhook.keep("whk_1", "whsec_mine"))(bare);
 		expect(await secrets.webhook.open(mine)).toBe("whsec_mine");
 		await expect(secrets.webhook.open({ ...mine, id: "whk_2" })).rejects.toMatchObject({ code: "unavailable" });
+	});
+});
+
+describe("an edit that keeps the header values", () => {
+	/** Both edits over a store where `meanwhile` happens just after each has read its record, if it reads it first. */
+	async function editing(meanwhile: (store: ComputeStore) => Promise<unknown>) {
+		const { store } = await database();
+		const old = gateway(store, "on");
+		const { accountId } = (await old.client.putTelemetry(OTEL)).telemetry;
+		await old.client.putProxySettings(PROXY);
+		let left = 0;
+		const once = async () => {
+			if (left-- > 0) await meanwhile(store);
+		};
+		const reading = <T extends "telemetry" | "proxies">(kind: T): ComputeStore[T] => ({
+			...store[kind],
+			get: async (id: string) => {
+				const read = await store[kind].get(id);
+				await once();
+				return read;
+			},
+		});
+		const { client } = gateway({ ...store, telemetry: reading("telemetry"), proxies: reading("proxies") }, "on");
+		/** `edit`, with `meanwhile` done by its end whether or not it read first. */
+		const through = async (edit: () => Promise<unknown>) => {
+			left = 1;
+			await edit();
+			await once();
+		};
+		return { store, client, accountId, through };
+	}
+	const reseal = (store: ComputeStore) => gateway(store, "on", OTHER_KEY, createStubBackend(), [KEY]).migrate();
+	const alone = createSealer(OTHER_KEY);
+
+	it("keeps them as another gateway has sealed them again, not as it read them", async () => {
+		const { store, client, accountId, through } = await editing(reseal);
+		await through(() => client.putTelemetry({ endpoint: `${OTEL.endpoint}/v2`, signals: ["logs"] }));
+		const telemetry = await store.telemetry.get(accountId);
+		expect(telemetry).toMatchObject({ endpoint: `${OTEL.endpoint}/v2`, signals: ["logs"], headerNames: ["x-otel"] });
+		const headers = telemetry?.sealedHeaders;
+		expect(headers && JSON.parse(await alone.openText(headers, `telemetry:${accountId}:headers`))).toEqual(
+			OTEL.headers,
+		);
+
+		await through(() => client.putProxySettings({ enabled: false, upstream: { url: PROXY.upstream.url } }));
+		const proxy = await store.proxies.get(accountId);
+		expect(proxy).toMatchObject({ enabled: false, upstream: { headerNames: ["x-proxy"] } });
+		const upstream = proxy?.sealedUpstreamHeaders;
+		expect(upstream && JSON.parse(await alone.openText(upstream, `proxies:${accountId}:upstreamHeaders`))).toEqual(
+			PROXY.upstream.headers,
+		);
+	});
+
+	it("gives way to ones it is given", async () => {
+		const { store, client, accountId, through } = await editing(reseal);
+		await through(() => client.putTelemetry({ ...OTEL, headers: { "x-new": "one" } }));
+		const { telemetry } = createStoredSecrets({ store, sealer: createSealer(OTHER_KEY, [KEY]) });
+		const saved = await store.telemetry.get(accountId);
+		expect(saved?.headerNames).toEqual(["x-new"]);
+		expect(saved && (await telemetry.open(saved))).toEqual({ "x-new": "one" });
+	});
+
+	it("never takes values given meanwhile for another address to its own", async () => {
+		const elsewhere = { endpoint: "https://elsewhere.example", headers: { "x-theirs": "theirs" } };
+		const { store, client, accountId, through } = await editing((store) =>
+			gateway(store, "on").client.putTelemetry(elsewhere),
+		);
+		await through(() =>
+			expect(client.putTelemetry({ endpoint: OTEL.endpoint })).rejects.toMatchObject({ code: "invalid" }),
+		);
+		expect(await store.telemetry.get(accountId)).toMatchObject({
+			endpoint: elsewhere.endpoint,
+			headerNames: ["x-theirs"],
+		});
 	});
 });
 

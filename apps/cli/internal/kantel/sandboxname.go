@@ -17,16 +17,21 @@ const sandboxWord = "sandbox"
 // SandboxArg is a command's one argument, a sandbox's ID or name.
 var SandboxArg = []cli.Arg{{Name: sandboxWord}}
 
+// SandboxArgs is the argument of a command that takes one or more of them.
+var SandboxArgs = []cli.Arg{{Name: sandboxWord, Variadic: true}}
+
 func nameSandboxes(c *cli.Context) error {
 	for i, arg := range c.Command.Args {
-		if arg.Name != sandboxWord || i >= len(c.Args) {
+		if arg.Name != sandboxWord {
 			continue
 		}
-		id, err := sandboxID(c, c.Args[i])
-		if err != nil {
-			return err
+		for at := i; at < len(c.Args) && (at == i || arg.Variadic); at++ {
+			id, err := sandboxID(c, c.Args[at])
+			if err != nil {
+				return err
+			}
+			c.Args[at] = id
 		}
-		c.Args[i] = id
 	}
 	named := c.List(sandboxWord)
 	for i, ref := range named {

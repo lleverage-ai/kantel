@@ -105,19 +105,21 @@ import { createTunnelTickets, HOSTS_TUNNEL_PATH, type TunnelTickets } from "@kan
 import { hashSessionToken, isSessionToken } from "@kantel/identity/otp";
 import type { SqlDriver } from "@kantel/sql";
 import { HOSTED_PORTS_DOMAIN, isPortName } from "./config.ts";
-import { createPortServing, type PortServingLimits } from "./port-serving.ts";
+import { createPortServing } from "./port-serving.ts";
 import {
 	createRelays,
-	portSocketHeaders,
 	type RelayedSocket,
-	type RelayLimits,
 	type SocketClient,
+	type SocketGrant,
 	type SocketRefusal,
 	type SocketTarget,
+	socketTargetOf,
+	TUNNEL_PATH,
 	type TunnelClient,
 	type TunnelTarget,
 } from "./relays.ts";
 import { buffered } from "./route.ts";
+import { isWebSocket } from "./sockets.ts";
 
 /** Where Cloudflare Access puts the signed-in person's token on each request it lets through. */
 const ACCESS_ASSERTION = "cf-access-jwt-assertion";
@@ -198,7 +200,7 @@ export interface StackHosts {
 	/**
 	 * Opens `target`'s WebSocket on the sandbox's port, over its host's connection, offering the client's `protocols`,
 	 * and passes messages both ways; held in the relay's access while open and closed with 4003 once its holder loses
-	 * access to the sandbox. What the sandbox sends is held only within `RelayLimits` while it arrives.
+	 * access to the sandbox. What the sandbox sends is held only within `RELAY_BUDGET` while it arrives.
 	 */
 	relay(target: SocketTarget, client: SocketClient, protocols?: readonly string[]): RelayedSocket;
 	/** With hosts' links in objects of their own (`src/host-object.ts`): what those and the Worker ask. Absent, none are. */
@@ -208,29 +210,31 @@ export interface StackHosts {
 /** Whether something a client was let in to may stay open: a grantee's access to a sandbox, or a port's exposure. */
 export type StillOpen = { readonly sandboxId: string; readonly grantee?: string } | { readonly exposure: PortExposure };
 
-/** Where the Worker takes a request itself: to the object holding the host's link, for this. */
+/**
+ * Where the Worker takes a request itself: to the object holding the host's link, for this. Only what the stack decided:
+ * what the request says is the object's to read off it.
+ */
 export type HostWay = { readonly hostId: string } & (
 	| { readonly to: "connect" }
 	| { readonly to: "tunnel"; readonly target: TunnelTarget }
-	| { readonly to: "socket"; readonly target: SocketTarget }
+	| { readonly to: "socket"; readonly target: SocketGrant }
 	| { readonly to: "page"; readonly passage: PortPassage; readonly accountId: string }
 );
 
 export interface HostObjects {
 	/**
-	 * Where a request goes that isn't to pass the stack: a host's dial, or a client let in to a port of a sandbox whose
-	 * host's link an object holds. Undefined for every other, one that is to be refused included: the stack answers it.
+	 * What becomes of a host's dial or a client's request to a sandbox's port, asked once: the way to the object holding
+	 * the host's link, a page's answer from here (a refusal, a redirect, or the port's own where this holds the link), or
+	 * how a WebSocket is refused. Undefined for one to be fetched from here: a WebSocket over a link this holds, which
+	 * can't be handed back over RPC.
 	 */
-	wayTo(request: Request): Promise<HostWay | undefined>;
+	wayTo(request: Request): Promise<HostWay | Response | SocketRefusal | undefined>;
 	/** An object takes the link of the host it is for (`HeldHosts.attach`). */
 	attach(hostId: string, hello: HostHello, link: HeldLink): Promise<Attached>;
 	stillOpen(questions: readonly StillOpen[]): Promise<boolean[]>;
 	/** `PortRouterOptions.notRunning`. */
 	notRunning(sandboxId: string): Promise<string | undefined>;
 }
-
-/** `/v1/hosts/tunnel/{ticket}[/{path}]`: a sandbox's port, as the ticket grants. */
-const TUNNEL_PATH = new RegExp(`^${HOSTS_TUNNEL_PATH}/([A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+)(/.*)?$`);
 
 /** The close code standing for an HTTP refusal of an upgrade, as self-hosted's (4000 plus the status). */
 const refusalCode = (status: number) => 4000 + status;
@@ -248,7 +252,8 @@ export interface AlarmStorage {
 /**
  * Coordinates Durable Object alarm wakes: `wakeAt` arms an alarm unless one is already armed sooner (logging any
  * failure before rethrowing), and `run` arms a safety wake before running `work`, then replaces or removes it from
- * `work`'s answer and any `wakeAt` calls made while `work` ran.
+ * `work`'s answer and any `wakeAt` calls made while `work` ran. Each reads the alarm and sets it in a turn of its own, or
+ * of two asked for at once the later could be the one left armed.
  */
 export function createAlarmCoordinator(
 	storage: AlarmStorage,
@@ -263,13 +268,26 @@ export function createAlarmCoordinator(
 	const log = options.log ?? ((message, error) => console.error(message, error));
 	let active = false;
 	let pendingWake = Number.POSITIVE_INFINITY;
+	let last: Promise<unknown> = Promise.resolve();
+	const inTurn = <T>(change: () => Promise<T>): Promise<T> => {
+		const turn = last.then(change);
+		last = turn.catch(() => undefined);
+		return turn;
+	};
+	/** Arms the alarm for `at` unless one is armed sooner; answers whether it did. */
+	const armBy = (at: number) =>
+		inTurn(async () => {
+			const armed = await storage.getAlarm();
+			if (armed !== null && armed <= at) return false;
+			await storage.setAlarm(at);
+			return true;
+		});
 
 	return {
 		async wakeAt(at: number): Promise<void> {
 			if (active && at < pendingWake) pendingWake = at;
 			try {
-				const armed = await storage.getAlarm();
-				if (armed === null || at < armed) await storage.setAlarm(at);
+				await armBy(at);
 			} catch (error) {
 				log("kantel: could not set alarm", error);
 				throw error;
@@ -279,8 +297,7 @@ export function createAlarmCoordinator(
 			const safetyAt = now() + safetyMs;
 			let safetyArmed = false;
 			try {
-				await storage.setAlarm(safetyAt);
-				safetyArmed = true;
+				safetyArmed = await armBy(safetyAt);
 			} catch (error) {
 				log("kantel: could not set safety alarm", error);
 			}
@@ -295,14 +312,16 @@ export function createAlarmCoordinator(
 			const during = pendingWake;
 			pendingWake = Number.POSITIVE_INFINITY;
 			try {
-				const armed = await storage.getAlarm();
-				const realArmed = armed !== null && (!safetyArmed || armed !== safetyAt) ? armed : Number.POSITIVE_INFINITY;
-				const desired = Math.min(next ?? Number.POSITIVE_INFINITY, realArmed, during);
-				if (Number.isFinite(desired)) {
-					if (armed !== desired) await storage.setAlarm(desired);
-				} else if (safetyArmed && armed === safetyAt) {
-					await storage.deleteAlarm();
-				}
+				await inTurn(async () => {
+					const armed = await storage.getAlarm();
+					const realArmed = armed !== null && (!safetyArmed || armed !== safetyAt) ? armed : Number.POSITIVE_INFINITY;
+					const desired = Math.min(next ?? Number.POSITIVE_INFINITY, realArmed, during);
+					if (Number.isFinite(desired)) {
+						if (armed !== desired) await storage.setAlarm(desired);
+					} else if (safetyArmed && armed === safetyAt) {
+						await storage.deleteAlarm();
+					}
+				});
 			} catch (error) {
 				log("kantel: could not update alarm after duties", error);
 			}
@@ -355,10 +374,6 @@ export interface StackComputeOptions {
 	 * stub backend only names the URLs; account hosts' microVMs' ports are served on them (`servePort`).
 	 */
 	readonly portsDomain?: string;
-	/** Bounds on exposed ports' traffic in this object (`src/port-serving.ts`). Default its constants. */
-	readonly portLimits?: PortServingLimits;
-	/** Bounds on relayed WebSockets (desktops, CDP, exposed ports) in this object. Default `RELAY_*`. */
-	readonly relayLimits?: RelayLimits;
 	/**
 	 * Account hosts (KANTEL_ACCOUNT_HOSTS=experimental): where hosts reach this Worker, and where the latest kantel-host
 	 * release is read (`releasesUrl`; absent, it isn't, and no host is said to be out of date). Absent, off.
@@ -388,6 +403,8 @@ export interface StackComputeOptions {
 	 * object's SQLite store refuses them (`not_supported`); the memory store (tests) seals with a key of its own.
 	 */
 	readonly secretsKey?: string;
+	/** Keys that only open what they sealed, while the key is changed (KANTEL_SECRETS_OTHER_KEYS). Default none. */
+	readonly otherSecretsKeys?: readonly string[];
 	/** Whether webhook secrets and header values are kept sealed (KANTEL_SEAL_STORED_SECRETS). Default `off`. */
 	readonly sealStoredSecrets?: SealMode;
 	/** Without `wakeAt`, how often everything is checked whether or not it is due. Default never. */
@@ -507,7 +524,6 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 					{
 						...options.accountHosts,
 						portsDomain,
-						...(options.relayLimits === undefined ? {} : { relayLimits: options.relayLimits }),
 						...(options.fetch === undefined ? {} : { fetch: options.fetch }),
 						...(options.startedAt === undefined ? {} : { startedAt: options.startedAt }),
 					},
@@ -591,6 +607,7 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 		...(options.requireConfinedVms === true ? { requireConfinedVms: true } : {}),
 		...(options.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: options.hostLostAfterMs }),
 		...(options.secretsKey === undefined ? {} : { secretsKey: options.secretsKey }),
+		...(options.otherSecretsKeys === undefined ? {} : { otherSecretsKeys: options.otherSecretsKeys }),
 		onRequest: options.onRequest ?? createRequestTimingLogger(),
 		...(options.sealStoredSecrets === undefined ? {} : { sealStoredSecrets: options.sealStoredSecrets }),
 	});
@@ -638,7 +655,7 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 		sandboxLost: (...report) => api.service.reportSandboxLost(...report),
 		// Which pools' hosts peer in their pool's mesh.
 		poolSync: (poolId) => api.service.poolSync(poolId),
-		poolPlacement: (poolId) => api.service.poolPlacement(poolId),
+		poolPlacements: (poolIds) => api.service.poolPlacements(poolIds),
 		// Which hosts hold which disk versions, from their reports, and where a host fetches one from, with a grant.
 		recordHoldings: (hostId, at, holdings) => api.service.recordHoldings(hostId, at, holdings),
 		locateDisk: (hostId, params) => api.service.locateDisk(hostId, params),
@@ -685,7 +702,7 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 		binding: `${records}, stub backend${own === undefined ? "" : " and account hosts"} (experimental)`,
 		...(own === undefined ? {} : { hosts: own.hosts }),
 		isPortName: (hostname) => isPortName(hostname, portsDomain),
-		servePort: createPortServing(own?.hosts.ports, accountOf, options.portLimits),
+		servePort: own?.servePort ?? createPortServing(undefined, accountOf),
 		async fetch(request) {
 			const answer = await api.fetch(request);
 			if (answer !== undefined) timers.touch();
@@ -718,7 +735,6 @@ async function accountHostsSide(
 	config: {
 		readonly publicUrl: string;
 		readonly portsDomain: string;
-		readonly relayLimits?: RelayLimits;
 		readonly releasesUrl?: string;
 		readonly releaseToken?: string;
 		readonly hostObjects?: ReadonlySet<string> | "all";
@@ -734,6 +750,7 @@ async function accountHostsSide(
 	publicUrl: string;
 	hosts: StackHosts;
 	access: ReturnType<typeof createRelayAccess>;
+	servePort: StackCompute["servePort"];
 	bind(
 		stillAllowed: (grantee: string | undefined, sandboxId: string) => Promise<boolean>,
 		notRunning?: (sandboxId: string) => Promise<string | undefined>,
@@ -810,8 +827,18 @@ async function accountHostsSide(
 	const relays = createRelays({
 		openPort: (sandboxId, port, sink) => service.sandboxes.openPort(sandboxId, port, sink),
 		access,
-		...(config.relayLimits === undefined ? {} : { limits: config.relayLimits }),
 	});
+	/** Every page over a link held here, bounded together; one `wayTo` let in comes with its passage. */
+	const pages = createPortServing<PortPassage | undefined>(
+		{
+			fetch: (request, client, passage) =>
+				passage === undefined ? ports.fetch(request, client) : ports.pass(passage, request, client),
+		},
+		accountOf,
+	);
+	const hostOf = async (credential: string | undefined) =>
+		credential === undefined ? undefined : service.authenticate(credential);
+	const unknownHost = refused(HOST_CLOSE_REVOKED, "The host credential is unknown or revoked");
 	/** Where a raw tunnel's ticket goes, while its holder may still open the sandbox. */
 	const tunnelTarget = async (ticket: string): Promise<TunnelTarget | SocketRefusal> => {
 		const grant = await tickets.verify(ticket, now());
@@ -825,7 +852,8 @@ async function accountHostsSide(
 		const { sandboxId, port, grantee } = grant;
 		return { sandboxId, port, ...(grantee === undefined ? {} : { grantee }) };
 	};
-	const socketTarget: StackHosts["socketTarget"] = async (request) => {
+	/** Whether a WebSocket upgrade may go to a sandbox's port: `StackHosts.socketTarget`, less what the request says. */
+	const socketGrant = async (request: Request): Promise<SocketGrant | SocketRefusal | undefined> => {
 		const url = new URL(request.url);
 		if (isPortName(url.hostname, config.portsDomain)) {
 			// An exposed port's name (a dev server's hot reload, an app's own WebSocket): only with its token, as its
@@ -844,12 +872,9 @@ async function accountHostsSide(
 				sandboxId: port.sandboxId,
 				accountId: await accountOf(port.sandboxId),
 				port: port.port,
-				path: port.path,
-				host: port.host,
 				kind: `port ${port.port}`,
 				...(port.grantee === undefined ? {} : { grantee: port.grantee }),
 				exposure: port.exposure,
-				headers: portSocketHeaders(request.headers, url),
 			};
 		}
 		if (url.pathname.startsWith(`${HOSTS_DESKTOP_PATH}/`)) {
@@ -862,7 +887,6 @@ async function accountHostsSide(
 				sandboxId: target.sandboxId,
 				accountId: await accountOf(target.sandboxId),
 				port: target.port,
-				path: target.path,
 				...(target.grant.desktop === "view" ? { viewOnly: true } : {}),
 				kind: target.surface,
 				...(target.grant.grantee === undefined ? {} : { grantee: target.grant.grantee }),
@@ -877,11 +901,13 @@ async function accountHostsSide(
 			sandboxId: grant.sandboxId,
 			accountId: await accountOf(grant.sandboxId),
 			port: grant.port,
-			// A tunnel's path takes the request's query.
-			path: `${tunnel[2]}${url.search}`,
 			kind: sessionKind(grant.port, tunnel[2]),
 			...(grant.grantee === undefined ? {} : { grantee: grant.grantee }),
 		};
+	};
+	const socketTarget: StackHosts["socketTarget"] = async (request) => {
+		const grant = await socketGrant(request);
+		return grant === undefined || "refused" in grant ? grant : socketTargetOf(grant, request);
 	};
 	const hostObjects = (links: HeldHosts): HostObjects => {
 		/** The host of a sandbox, if an object has its link, or is to once the host is back from a moment ago. */
@@ -895,28 +921,28 @@ async function accountHostsSide(
 		return {
 			async wayTo(request) {
 				const url = new URL(request.url);
-				const socket = request.headers.get("upgrade")?.toLowerCase() === "websocket";
-				if (isPortName(url.hostname, config.portsDomain) && !socket) {
-					const passage = await ports.admit(request);
-					if (passage === undefined || passage instanceof Response) return undefined;
+				const portName = isPortName(url.hostname, config.portsDomain);
+				if (!isWebSocket(request)) {
+					const passage = portName ? await ports.admit(request) : undefined;
+					if (passage === undefined || passage instanceof Response) return passage;
 					const hostId = await objectOf(passage.sandboxId);
-					if (hostId === undefined) return undefined;
+					if (hostId === undefined) return pages(request, passage);
 					return { hostId, to: "page", passage, accountId: await accountOf(passage.sandboxId) };
 				}
-				if (!socket) return undefined;
-				if (url.pathname === HOSTS_CONNECT_PATH && !isPortName(url.hostname, config.portsDomain)) {
-					const credential = hostCredential(request);
-					const host = credential === undefined ? undefined : await service.authenticate(credential);
-					return host === undefined || !inObject(host.id) ? undefined : { hostId: host.id, to: "connect" };
+				if (url.pathname === HOSTS_CONNECT_PATH && !portName) {
+					const host = await hostOf(hostCredential(request));
+					if (host === undefined) return unknownHost;
+					return inObject(host.id) ? { hostId: host.id, to: "connect" } : undefined;
 				}
-				const ticket = isPortName(url.hostname, config.portsDomain) ? undefined : tunnelTicket(url.pathname);
+				const ticket = portName ? undefined : tunnelTicket(url.pathname);
 				if (ticket !== undefined) {
 					const target = await tunnelTarget(ticket);
-					const hostId = "refused" in target ? undefined : await objectOf(target.sandboxId);
-					return hostId === undefined ? undefined : { hostId, to: "tunnel", target: target as TunnelTarget };
+					if ("refused" in target) return target;
+					const hostId = await objectOf(target.sandboxId);
+					return hostId === undefined ? undefined : { hostId, to: "tunnel", target };
 				}
-				const target = await socketTarget(request);
-				if (target === undefined || "refused" in target) return undefined;
+				const target = await socketGrant(request);
+				if (target === undefined || "refused" in target) return target;
 				const hostId = await objectOf(target.sandboxId);
 				return hostId === undefined ? undefined : { hostId, to: "socket", target };
 			},
@@ -925,14 +951,30 @@ async function accountHostsSide(
 				if (!inObject(hostId)) return Promise.resolve({ refused: "The host's link is the stack's to hold" });
 				return links.attach(hostId, hello, link);
 			},
-			stillOpen: (questions) =>
-				Promise.all(
+			stillOpen: (questions) => {
+				// Ask once per distinct grantee/sandbox or port exposure in one round.
+				const asked = new Map<string, Promise<boolean>>();
+				const once = (key: string, ask: () => Promise<boolean>): Promise<boolean> => {
+					let answer = asked.get(key);
+					if (answer === undefined) {
+						answer = ask();
+						asked.set(key, answer);
+					}
+					return answer;
+				};
+				return Promise.all(
 					questions.map((each) =>
 						"exposure" in each
-							? ports.stillExposed(each.exposure)
-							: (check?.(each.grantee, each.sandboxId) ?? Promise.resolve(false)),
+							? once(`port\n${each.exposure.label}\n${each.exposure.tokenHash ?? ""}`, () =>
+									ports.stillExposed(each.exposure),
+								)
+							: once(
+									`access\n${each.sandboxId}\n${each.grantee === undefined ? "u" : `g:${each.grantee}`}`,
+									() => check?.(each.grantee, each.sandboxId) ?? Promise.resolve(false),
+								),
 					),
-				),
+				);
+			},
 			notRunning: (sandboxId) => stopped?.(sandboxId) ?? Promise.resolve(undefined),
 		};
 	};
@@ -947,6 +989,7 @@ async function accountHostsSide(
 		service,
 		backend,
 		access,
+		servePort: (request) => pages(request, undefined),
 		publicUrl: config.publicUrl,
 		bind(stillAllowed, notRunning) {
 			check = stillAllowed;
@@ -982,9 +1025,9 @@ async function accountHostsSide(
 			},
 			socketTarget,
 			async connect(credential, socket) {
-				const host = credential === undefined ? undefined : await service.authenticate(credential);
+				const host = await hostOf(credential);
 				if (host === undefined) {
-					socket.close(HOST_CLOSE_REVOKED, "The host credential is unknown or revoked");
+					socket.close(unknownHost.refused.code, unknownHost.refused.reason);
 					return undefined;
 				}
 				return service.hub.accept(host.id, socket);

@@ -9,8 +9,8 @@ A Kantel release is one version of everything, on the GitHub Release `v<version>
 | `install-cli.sh`, the CLIs' installer | `apps/cli/install-cli.sh` | `curl -fsSL https://kantel.dev/cli.sh \| sh` (kantel.dev serves the repository's copy, unstamped, which installs the latest release), or this release's own stamped copy |
 | `kantel-host-linux-amd64`, `kantel-host-linux-arm64`, the host agent | `apps/host` | `install.sh` downloads it |
 | `install.sh`, the host installer | `apps/host/install.sh` | the join command: `curl -fsSL https://kantel.dev/host.sh \| sudo sh -s -- --url … --token kth_…`, which kantel.dev serves from main (`apps/site`). Each release has its own copy too, which control planes from before that print |
-| `SHA256SUMS` | | both installers check what they download against it |
-| `attestation.sigstore.json`, the build provenance attestation of every file above | the release workflow | hosts check an update with it, and both installers what they download, with `gh` or `cosign` where there is one |
+| `SHA256SUMS` | | the host installer checks what it downloads against it, and kantel.dev publishes it once it verifies |
+| `attestation.sigstore.json`, the build provenance attestation of every file above | the release workflow | hosts check an update with it, and the host installer what it downloads; kantel.dev publishes only the checksums it covers |
 
 Both one-liners work pasted into bash, zsh and fish: the scripts run under `sh`.
 
@@ -21,20 +21,21 @@ Node.js, no libc of a particular version. Each has the release's version stamped
 release has no `kantel-admin`.
 
 `install-cli.sh` needs no sudo: it picks the binary for the machine (`uname`: Linux or macOS, x86_64 or arm64; arm64
-on an Apple silicon Mac under Rosetta), checks it against `SHA256SUMS` and that it runs, and puts it in
+on an Apple silicon Mac under Rosetta), checks it against kantel.dev's checksums and that it runs, and puts it in
 `~/.local/bin` (`KANTEL_BIN_DIR`, or `--dir DIR`), beside the old one and renamed over it. It says how to put that
 directory on the `PATH` in fish, bash and zsh. An update keeps a `kantel-admin` it installed before unless given
 `--no-admin`, and `--version V` installs a release other than the script's own. It replaces an install by a Node.js
 release (a link to `~/.local/share/kantel/kantel.mjs`), but not a file or link it didn't put there. Run it again, or
 `kantel update`, to update.
 
-`kantel update` does the same from the binary itself: it finds the latest release where `releases/latest` redirects
-(or takes `--version`), downloads `kantel-<os>-<arch>` and `SHA256SUMS`, checks the one against the other and that it
+`kantel update` does the same from the binary itself: it asks kantel.dev for the latest release
+(or takes `--version`), downloads `kantel-<os>-<arch>` from GitHub, checks it against kantel.dev's checksums and that it
 runs and prints the version, and renames it over the running binary (its links resolved), and over `kantel-admin`
 when that is in the same directory. After a command, `kantel` prints one line on stderr when a newer release is out,
-asking GitHub at most once a day (`~/.cache/kantel/update-check.json`), never for a script, CI or a coding agent.
+asking kantel.dev at most once a day (`~/.cache/kantel/update-check.json`), never for a script, CI or a coding agent.
 `KANTEL_RELEASE_URL`, a directory holding a release's files, points the installer, `kantel update` and the notice at
-a mirror (`smoke.sh` uses `file://`); `kantel` reads which release it holds from its stamped `install-cli.sh`.
+a mirror (`smoke.sh` uses `file://`); `kantel` reads which release it holds from its stamped `install-cli.sh`,
+and holds its files to kantel.dev's checksums for that release unless given `--allow-unverified`.
 
 npm publishing is off. The npm package `kantel` was the Node.js CLI; the CLI is a Go binary now, so `pack.sh` builds
 no npm package, and the workflow's `dry-run` and `publish` jobs (`publish.sh`, left as it was) are switched off with
@@ -117,13 +118,20 @@ What it verified then says which program and release it is (`kantel-host <versio
 must be the one asked for, so that line is part of what installs rely on too. `--allow-unverified` skips it all but
 `SHA256SUMS`. kantel.dev serves it from main, so a release's files can't change what checks them.
 
-`install-cli.sh` checks a signature only where `gh` or `cosign` 3 is on the machine. Otherwise it says that nobody checked
-who built it and goes on with `SHA256SUMS`, or stops with `--require-attestation`, which only a checked signature
-satisfies. Unless the files are from `KANTEL_RELEASE_URL`, it first asks GitHub's API whether this repository has an
-attestation for the file's SHA-256. Every release since 0.1.0 has one there, so a "no" stops the install; a "yes" doesn't
-say which workflow or branch made it, so it isn't taken as a check. `kantel update` checks `SHA256SUMS` alone. Neither
-needs root, and a `cosign` of 146 MB for a command of 8 MB is a lot to ask of every laptop; checking signatures
-in `kantel` itself, with Sigstore's Go library, is what would bring both to the hosts' standard.
+`install-cli.sh` and `kantel update` check no signature: a `cosign` of 146 MB for a command of 8 MB is a lot to ask of
+every laptop. kantel.dev's deploy checks them instead (`site-checksums.ts`): for every release, that its attestation is by
+the release workflow on main, covers exactly the files in its `SHA256SUMS`, and is of that version, by the version stamped
+in the `install-cli.sh` it covers. It then publishes the checksums, and which release GitHub names as the latest, at
+`kantel.dev/releases/`, where both read them, and they install nothing kantel.dev has no checksum for. So replacing the
+CLI takes both a release and kantel.dev, which is deployed from main.
+
+- The workflow redeploys kantel.dev once a release is out. Until that ends, the release before is the latest, and the new
+  one's own `install-cli.sh` says to try again soon. If the deploy fails, that stays so until one succeeds: run
+  `gh workflow run site-deploy.yml --ref main`.
+- One release that doesn't verify stops every deploy of kantel.dev, which keeps the checksums it had. Find out why before
+  deleting that release.
+- CLIs up to 0.17.1 ask GitHub which release is the latest and check the `SHA256SUMS` in it, so releases keep both.
+- `--require-attestation`, an option `install-cli.sh` had for a while, is taken and changes nothing.
 
 The host images (`host-images-*` releases, from `apps/host/guest/release.sh`) are separate, and never the latest
 release, so they don't move `releases/latest`.

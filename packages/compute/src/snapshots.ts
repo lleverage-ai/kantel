@@ -365,7 +365,9 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		listSnapshots: async (principal, { query }) => {
 			const { account, role } = await actingAccount(store, principal, query.account);
 			requireScope(principal, "snapshots:read", role);
-			const { size, after, offset } = parseNewestCursor(query.limit, query.cursor);
+			const { size, after, offset } = await parseNewestCursor(query.limit, query.cursor, (id) =>
+				store.seqOf("snapshots", id, { accountId: account.id }),
+			);
 			// Cache per-sandbox visibility within this call and read each batch's unseen sandboxes in one query.
 			const seen = new Map<string, boolean>();
 			const resolveVisibility = async (sandboxIds: readonly string[]): Promise<void> => {
@@ -388,7 +390,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 				size,
 				start: after,
 				offset,
-				encode: encodeNewestCursor,
+				encode: ({ createdAt, id }: StoredSnapshot) => encodeNewestCursor({ at: createdAt, id }),
 				fetch: (limit, cursor) =>
 					store.listSnapshotsPage(
 						{

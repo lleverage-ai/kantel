@@ -13,7 +13,7 @@ import type { HostRoom } from "./host-room.ts";
 import { shortId } from "./ids.ts";
 import type { LeftCopies } from "./left-copies.ts";
 import { mountHandoff, mountsParam } from "./mount-handoff.ts";
-import { asReported, LIVE, type PlacementRecords } from "./placement-records.ts";
+import { asReported, type PlacementRecords } from "./placement-records.ts";
 import {
 	HOST_FEATURES,
 	type HostEgress,
@@ -184,16 +184,12 @@ export interface Placing {
 	): Promise<SandboxPlacement>;
 }
 
+const EMPTY_OWNERS: ReadonlySet<string> = new Set();
+
 export function createPlacing(options: PlacingOptions): Placing {
 	const { store, hub, onHost, placementOf, compute, clock, log, report } = options;
 	const { reservedOn, reserve } = options.room;
 	const { fenceConnected, fenceSoon } = options.copies;
-
-	/** The vCPUs of the live microVMs among `placements` (`LIVE`): what a host's CPUs are booked for. */
-	const bookedVcpus = (placements: readonly PlacementRecord[]): number =>
-		placements
-			.filter((placement) => placement.tier === "microvm" && LIVE.has(placement.state))
-			.reduce((sum, placement) => sum + placement.vcpus, 0);
 
 	/**
 	 * Records what a host said of a create or fork it made, as `settle` does, but only on its own admission as it is now
@@ -546,35 +542,31 @@ export function createPlacing(options: PlacingOptions): Placing {
 				"No host that could take it supports host-side Git signing; upgrade kantel-host",
 			);
 		}
-		// Every candidate's placements in one read: the owners' isolates there, and the vCPUs booked.
-		const placed = await store.placementsOnHosts(hosts.map((host) => host.id));
-		// Each pool's vCPU cap, read once for its hosts.
-		const settings = new Map<string, PoolPlacement | undefined>();
-		if (tier === "microvm" && compute.link?.poolPlacement !== undefined) {
-			for (const poolId of new Set(hosts.flatMap((host) => (host.poolId === undefined ? [] : [host.poolId])))) {
-				settings.set(poolId, await compute.link.poolPlacement(poolId));
-			}
-		}
-		const candidates: Candidate[] = await Promise.all(
-			hosts.map(async (host) => {
-				const placements = placed.get(host.id) ?? [];
-				const held = reservedOn(host);
-				return {
-					host,
-					connected: hub.connected(host.id),
-					reservedMemoryMiB: held.memoryMiB,
-					reservedDiskGiB: held.diskGiB,
-					heldMemory: held.memory,
-					owners: new Set(
-						placements
-							.filter((placement) => placement.tier === "isolate" && placement.owner !== undefined)
-							.map((placement) => placement.owner as string),
-					),
-					bookedVcpus: bookedVcpus(placements),
-					...poolSettings(host.poolId === undefined ? undefined : settings.get(host.poolId)),
-				};
-			}),
-		);
+		const poolIds =
+			tier === "microvm" && compute.link?.poolPlacements !== undefined
+				? [...new Set(hosts.flatMap((host) => (host.poolId === undefined ? [] : [host.poolId])))]
+				: [];
+		// Every candidate's booked vCPUs and isolate owners in SQL, alongside its pools' caps in one batch.
+		const [summaries, settings] = await Promise.all([
+			store.placementSummaries(hosts.map((host) => host.id)),
+			poolIds.length > 0 && compute.link?.poolPlacements !== undefined
+				? compute.link.poolPlacements(poolIds)
+				: Promise.resolve<ReadonlyMap<string, PoolPlacement>>(new Map()),
+		]);
+		const candidates: Candidate[] = hosts.map((host) => {
+			const summary = summaries.get(host.id);
+			const held = reservedOn(host);
+			return {
+				host,
+				connected: hub.connected(host.id),
+				reservedMemoryMiB: held.memoryMiB,
+				reservedDiskGiB: held.diskGiB,
+				heldMemory: held.memory,
+				owners: summary?.owners ?? EMPTY_OWNERS,
+				bookedVcpus: summary?.bookedVcpus ?? 0,
+				...poolSettings(host.poolId === undefined ? undefined : settings.get(host.poolId)),
+			};
+		});
 		const request = {
 			tier,
 			...(input.size === undefined ? {} : { size: input.size }),

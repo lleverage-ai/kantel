@@ -1,6 +1,8 @@
 package kantel
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -83,4 +85,48 @@ func TestSuggestsTheCommandAWordIsTriedFor(t *testing.T) {
 	contains(t, "shell", r.Stderr, "Did you mean kantel ssh?")
 	r = run(t, []string{"exec", "sbx_1", "ls", "-la"}, opts{})
 	contains(t, "its own flag", r.Stderr, "A flag of the command's own goes after --.\nUsage: kantel exec <sandbox> [flags] -- <command…>\n")
+}
+
+func TestStopsAndDeletesSeveral(t *testing.T) {
+	web, api := sandbox(map[string]any{"id": "sbx_web", "name": "web"}), sandbox(map[string]any{"id": "sbx_api", "name": "api"})
+	gone := func(id string) func(call) any {
+		return func(call) any { return sandbox(map[string]any{"id": id, "state": "stopped"}) }
+	}
+	r := run(t, []string{"stop", "web", "sbx_b", "api"}, opts{routes: named(routes{
+		"POST /v1/sandboxes/sbx_web/stop": gone("sbx_web"),
+		"POST /v1/sandboxes/sbx_b/stop":   func(call) any { return kantelError(409, "conflict", "It is moving") },
+		"POST /v1/sandboxes/sbx_api/stop": gone("sbx_api"),
+	}, web, api)})
+	eq(t, "one failed", r.Code, 1)
+	eq(t, "the rest, in the order given", r.Stdout, "sbx_web stopped\nsbx_api stopped\n")
+	contains(t, "says which, and why", r.Stderr, "sbx_b: It is moving")
+
+	several := routes{}
+	args := []string{"delete", "--yes", "--json"}
+	for i := range 20 {
+		id := fmt.Sprintf("sbx_%02d", i)
+		args = append(args, id)
+		several["DELETE /v1/sandboxes/"+id] = gone(id)
+	}
+	r = run(t, args, opts{routes: several})
+	eq(t, "all of them", r.Code, 0)
+	eq(t, "calls", len(r.Calls), 20)
+	var out struct{ Items []struct{ ID string } }
+	if err := json.Unmarshal([]byte(r.Stdout), &out); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "items", len(out.Items), 20)
+	eq(t, "in order", out.Items[19].ID, "sbx_19")
+
+	r = run(t, []string{"delete", "sbx_a", "sbx_a", "--yes"}, opts{})
+	eq(t, "twice", r.Code, 2)
+	eq(t, "nothing done", len(r.Calls), 0)
+	r = run(t, []string{"delete", "sbx_a", "sbx_b"}, opts{})
+	contains(t, "says how", r.Stderr, "kantel delete sbx_a sbx_b --yes")
+}
+
+func TestCompletesEverySandboxOfSeveral(t *testing.T) {
+	web := sandbox(map[string]any{"id": "sbx_web", "name": "web"})
+	r := run(t, []string{"__complete", "--", "stop", "sbx_a", "sbx_b", "sbx_w"}, opts{routes: named(nil, web)})
+	contains(t, "the third too", r.Stdout, "sbx_web")
 }

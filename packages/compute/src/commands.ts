@@ -1029,7 +1029,9 @@ export function createCommands(options: CommandsOptions): Commands {
 
 		listCommands: async (principal, { params, query }) => {
 			const { sandbox, role } = await recordedFor(principal, params.sandboxId);
-			const { size, after, offset } = parseNewestCursor(query.limit, query.cursor);
+			const { size, after, offset } = await parseNewestCursor(query.limit, query.cursor, (id) =>
+				store.seqOf("commands", id, { sandboxId: sandbox.id }),
+			);
 			const outputBytes = query.outputBytes ?? computeSchema.LIST_OUTPUT_DEFAULT_BYTES;
 			const page = await store.listCommandsPage(sandbox.id, {
 				limit: size,
@@ -1052,7 +1054,11 @@ export function createCommands(options: CommandsOptions): Commands {
 				const fetched = letGo.signal.aborted ? item : ((await Promise.race([fetchedCommand(item, how), over])) ?? item);
 				return commandView(fetched === item ? item : listed(fetched, outputBytes), principal, role);
 			}).finally(() => clearTimeout(timer));
-			return { items, ...(page.next === undefined ? {} : { nextCursor: encodeNewestCursor(page.next) }) };
+			const last = page.next === undefined ? undefined : page.items.at(-1);
+			return {
+				items,
+				...(last === undefined ? {} : { nextCursor: encodeNewestCursor({ at: last.startedAt, id: last.id }) }),
+			};
 		},
 		getCommand: async (principal, { params }) => {
 			const { sandbox, role } = await recordedFor(principal, params.sandboxId);

@@ -1329,6 +1329,83 @@ for (const each of STORES) {
 				// Read back above: one query more. In Postgres the write is one statement, as a batch there is a request a statement.
 				expect(requests).toEqual(postgres ? { queries: 2, batches: 0 } : { queries: 1, batches: 1 });
 			});
+
+			it("batches resolveHints in one query and claims deliveries with expected (no extra read)", async () => {
+				const database = await each.kind!.open();
+				cleanups.push(() => database.close());
+				await migrateComputeStore(database.driver);
+				const queries: { readonly sql: string; readonly params: readonly unknown[] }[] = [];
+				const driver: SqlDriver = {
+					dialect: database.driver.dialect,
+					async query(sql, params = []) {
+						queries.push({ sql, params });
+						return database.driver.query(sql, params);
+					},
+					async batch(statements) {
+						for (const s of statements) queries.push({ sql: s.sql, params: s.params ?? [] });
+						return database.driver.batch(statements);
+					},
+					...(database.driver.batchQuery === undefined
+						? {}
+						: {
+								async batchQuery(statements) {
+									for (const s of statements) queries.push({ sql: s.sql, params: s.params ?? [] });
+									return database.driver.batchQuery!(statements);
+								},
+							}),
+				};
+				const store = createSqlComputeStore(driver);
+				const clock = 1_800_000_000_000;
+				const hookCount = 12;
+				for (let i = 0; i < hookCount; i++) {
+					const webhookId = `whk_batch_${i}`;
+					await store.webhooks.put({
+						id: webhookId,
+						accountId: "acc_1",
+						name: `hook-${i}`,
+						url: `https://hook-${i}.example.test/events`,
+						events: ["sandbox.running"],
+						secret: "whsec_test",
+						enabled: true,
+						consecutiveFailures: 0,
+						createdAt: clock,
+					});
+					await store.deliveries.put({
+						id: `dlv_batch_${i}`,
+						webhookId,
+						accountId: "acc_1",
+						eventId: `evt_batch_${i}`,
+						eventType: "sandbox.running",
+						body: JSON.stringify({ id: `evt_batch_${i}` }),
+						state: "pending",
+						attempts: 0,
+						nextAttemptAt: clock - 1,
+						history: [],
+						createdAt: clock,
+					});
+				}
+				const dispatcher = createWebhookDispatcher({
+					store,
+					now: () => clock,
+					fetch: async () => new Response(null, { status: 204 }),
+				});
+				queries.length = 0;
+				await dispatcher.drain();
+
+				// resolveHints fetched all 12 webhooks in one batched `IN (...)` query, not 12 sequential `get` calls.
+				const batchedHintQueries = queries.filter(
+					(q) => q.sql.includes("kind = 'webhooks'") && q.sql.includes("id IN ("),
+				);
+				expect(batchedHintQueries).toHaveLength(1);
+				// Each delivery was claimed via UPDATE_IF_SAME (`expected`), with zero extra SELECT version, data reads on deliveries.
+				const deliveryVersionReads = queries.filter(
+					(q) => q.sql.includes("SELECT version, data") && q.params[0] === "deliveries",
+				);
+				expect(deliveryVersionReads).toHaveLength(0);
+				for (let i = 0; i < hookCount; i++) {
+					expect((await store.deliveries.get(`dlv_batch_${i}`))?.state).toBe("delivered");
+				}
+			});
 		}
 	});
 }

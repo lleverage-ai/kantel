@@ -767,14 +767,14 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 				if (sql.includes("FROM compute_api_records e") && sql.includes("e.kind = 'egress'")) {
 					lastEgressPruneScan = { sql, params };
 				}
+				if (sql.startsWith("DELETE FROM compute_api_records") && sql.includes("OFFSET")) {
+					lastEgressTrim = { sql, params };
+				}
 				return database.driver.query(sql, params);
 			},
 			batch(statements) {
 				for (const stmt of statements) {
 					maxBoundParams = Math.max(maxBoundParams, (stmt.params ?? []).length);
-					if (stmt.sql.startsWith("DELETE FROM compute_api_records") && stmt.sql.includes("ORDER BY")) {
-						lastEgressTrim = { sql: stmt.sql, params: stmt.params ?? [] };
-					}
 				}
 				return database.driver.batch(statements);
 			},
@@ -842,18 +842,19 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 			bytesDown: 0,
 		});
 		// First 3 entries: at=200 (early), at=300 (tie-1), at=300 (tie-2).
-		await store.egressWrites?.append(
-			"sbx_live",
-			[makeEgress("sbx_live", 1, 200), makeEgress("sbx_live", 2, 300), makeEgress("sbx_live", 3, 300)],
-			3,
-		);
+		await store.egressWrites?.append([
+			makeEgress("sbx_live", 1, 200),
+			makeEgress("sbx_live", 2, 300),
+			makeEgress("sbx_live", 3, 300),
+		]);
 		// Late-arriving old tunnel (at=100) and newer tie (at=300) + newest (at=400):
 		// top 3 by (at DESC, seq DESC) must be id=6 (400), id=5 (300, later), id=3 (300, later than id=2); old tunnel id=4 (100) dropped.
-		await store.egressWrites?.append(
-			"sbx_live",
-			[makeEgress("sbx_live", 4, 100), makeEgress("sbx_live", 5, 300), makeEgress("sbx_live", 6, 400)],
-			3,
-		);
+		await store.egressWrites?.append([
+			makeEgress("sbx_live", 4, 100),
+			makeEgress("sbx_live", 5, 300),
+			makeEgress("sbx_live", 6, 400),
+		]);
+		await store.egressWrites.trim("sbx_live", 3);
 		expect((await store.egress.list({ sandboxId: "sbx_live" })).map((entry) => entry.id)).toEqual([
 			"egr_sbx_live_3",
 			"egr_sbx_live_5",
@@ -868,9 +869,9 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 		// Dead-sandbox egress pruning: 500 expired rows in one batch must succeed while keeping every statement <= 100 params.
 		const bulkDead = Array.from({ length: 500 }, (_, i) => makeEgress("sbx_dead", i, 100));
 		for (let from = 0; from < bulkDead.length; from += 50) {
-			await store.egressWrites?.append("sbx_dead", bulkDead.slice(from, from + 50), 1000);
+			await store.egressWrites?.append(bulkDead.slice(from, from + 50));
 		}
-		await store.egressWrites?.append("sbx_dead", [makeEgress("sbx_dead", 999, 1000)], 1000);
+		await store.egressWrites?.append([makeEgress("sbx_dead", 999, 1000)]);
 		maxBoundParams = 0;
 		const firstPrune = await store.egressWrites?.pruneDeleted(0, 500, 500);
 		const secondPrune = await store.egressWrites?.pruneDeleted(firstPrune?.nextAfterSeq ?? 0, 500, 500);
@@ -1040,13 +1041,13 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 		}
 		queries.splice(0);
 		const cmdPage = await store.listCommandsPage("sbx_1", { offset: 1, limit: 2, outputBytes: 4, maxBytes: 1e6 });
-		expect(cmdPage.items.map((c) => c.id)).toEqual(["cmd_5", "cmd_2"]);
+		expect(cmdPage.items.map((c) => c.id)).toEqual(["cmd_4", "cmd_3"]);
 		expect(cmdPage.next).toBeDefined();
 		const cmdIdQuery = queries.find((q) => q.sql.startsWith("SELECT id FROM compute_api_records"));
 		const cmdDataQuery = queries.find((q) => q.sql.includes("json_remove(data, '$.stdout'"));
 		expect(cmdIdQuery).toBeDefined();
 		expect(cmdDataQuery).toBeDefined();
-		expect(cmdDataQuery?.params).toEqual(["cmd_5", "cmd_2", 1e6]);
+		expect(cmdDataQuery?.params).toEqual(["cmd_4", "cmd_3", 1e6]);
 		const cmdIdPlan = await planOf(cmdIdQuery!.sql, cmdIdQuery!.params);
 		expect(cmdIdPlan[0]).toContain("USING COVERING INDEX compute_api_records_commands_by_sandbox_started");
 		expect(cmdIdPlan.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
@@ -1846,30 +1847,26 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		await tracedStore.pruneUsageClaims(130, 5);
 		await expectIndexed("pruneUsageClaims", captured[0]!, "compute_api_records_usage_claims_keep_until");
 
-		// 10. egressWrites.append trim
+		// 10. egressWrites.trim
+		await tracedStore.egressWrites.append([
+			{
+				id: "egr_new",
+				sandboxId: "sbx_1",
+				accountId: "acc_1",
+				at: 9999,
+				method: "CONNECT",
+				host: "example.test",
+				port: 443,
+				decision: "allowed",
+				swapped: [],
+				inspected: false,
+				bytesUp: 0,
+				bytesDown: 0,
+			},
+		]);
 		captured.splice(0);
-		await tracedStore.egressWrites.append(
-			"sbx_1",
-			[
-				{
-					id: "egr_new",
-					sandboxId: "sbx_1",
-					accountId: "acc_1",
-					at: 9999,
-					method: "CONNECT",
-					host: "example.test",
-					port: 443,
-					decision: "allowed",
-					swapped: [],
-					inspected: false,
-					bytesUp: 0,
-					bytesDown: 0,
-				},
-			],
-			5,
-		);
-		const trimStmt = captured.find((q) => q.sql.startsWith("DELETE FROM compute_api_records"));
-		await expectIndexed("egressWrites trim", trimStmt!, "compute_api_records_egress_by_sandbox_at");
+		await tracedStore.egressWrites.trim("sbx_1", 5);
+		await expectIndexed("egressWrites.trim", captured[0]!, "compute_api_records_egress_by_sandbox_at");
 
 		// 11. deleteCommandsForSandbox, deleteDeliveriesForWebhook, deleteAccountHistory (every kind)
 		captured.splice(0);

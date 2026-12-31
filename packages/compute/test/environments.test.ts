@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // The command line, against this service: its edits are checked end to end.
 import type { PersonIdentity } from "../src/auth.ts";
 import type { BackendEgress, ExecRequest, ExecResult, SandboxBackend, SandboxSpec } from "../src/backend.ts";
-import { MAX_EGRESS_ENTRIES, type ReportedEgress } from "../src/egress.ts";
+import { EGRESS_TRIM_MS, MAX_EGRESS_ENTRIES, type ReportedEgress } from "../src/egress.ts";
 import { repoCredential } from "../src/environment-forms.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createEphemeralSealer, createSealer, parseSecretsKey, sealedAt } from "../src/secrets.ts";
@@ -44,6 +44,7 @@ const opened: ComputeApi[] = [];
 const cleanups: (() => Promise<void>)[] = [];
 
 afterEach(async () => {
+	vi.useRealTimers();
 	for (const api of opened.splice(0)) await api.close();
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
@@ -727,6 +728,7 @@ describe("recordEgress", () => {
 	it("keeps a host's reports for its own sandboxes, without query strings, the newest 1000", async () => {
 		const { api, tom } = setup();
 		const sandbox = await tom.createSandbox({ wait: true });
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		const record = (at: number, extra: Partial<ReportedEgress> = {}): ReportedEgress => ({
 			at,
 			sandboxId: sandbox.id,
@@ -800,7 +802,7 @@ describe("recordEgress", () => {
 		});
 		expect(JSON.stringify(await api.store.egress.list())).not.toContain(SECRET);
 
-		// 2 + 998 is 1000; 7 more push the oldest 7 out.
+		// 2 + 998 is 1000; 7 more push the oldest 7 out, in a while.
 		await api.service.recordEgress(
 			STUB_HOST_ID,
 			Array.from({ length: 998 }, (_, index) => record(100 + index)),
@@ -810,6 +812,11 @@ describe("recordEgress", () => {
 			STUB_HOST_ID,
 			Array.from({ length: 7 }, (_, index) => record(5000 + index)),
 		);
+		await vi.advanceTimersByTimeAsync(EGRESS_TRIM_MS - 1);
+		await api.service.idle();
+		expect(await api.store.egress.list({ sandboxId: sandbox.id })).toHaveLength(MAX_EGRESS_ENTRIES + 7);
+		await vi.advanceTimersByTimeAsync(1);
+		await api.service.idle();
 		const kept = await api.store.egress.list({ sandboxId: sandbox.id });
 		expect(kept).toHaveLength(MAX_EGRESS_ENTRIES);
 		const times = kept.map((entry) => entry.at);
@@ -818,6 +825,21 @@ describe("recordEgress", () => {
 		const answered = await tom.getSandboxEgress(sandbox.id, { limit: 3 });
 		expect(answered.entries.map((entry) => entry.at)).toEqual([5006, 5005, 5004]);
 		expect((await tom.getSandboxEgress(sandbox.id)).entries).toHaveLength(100);
+
+		// Many at once are not waited for, nor is what a gateway owes when it closes.
+		const more = (count: number) =>
+			api.service.recordEgress(
+				STUB_HOST_ID,
+				Array.from({ length: count }, (_, index) => record(6000 + index)),
+			);
+		const held = async () => (await api.store.egress.list({ sandboxId: sandbox.id })).length;
+		await more(500);
+		await api.service.idle();
+		expect(await held()).toBe(MAX_EGRESS_ENTRIES);
+		await more(5);
+		expect(await held()).toBe(MAX_EGRESS_ENTRIES + 5);
+		await api.close();
+		expect(await held()).toBe(MAX_EGRESS_ENTRIES);
 	});
 });
 
@@ -2002,6 +2024,22 @@ describe("a sandbox with several environments", () => {
 		expect((await tom.getSandbox(sandbox.id)).environmentIds).toEqual([sandbox.environmentId]);
 		const table = await api.service.protectedTable(STUB_HOST_ID, sandbox.id);
 		expect(table?.entries.map((entry) => entry.name)).toEqual(["GH_TOKEN"]);
+	});
+
+	it("a create answers without an environment deleted as it was stored", async () => {
+		const store = createMemoryStore();
+		const { tom } = setup({ store });
+		await githubEnvironment(tom);
+		const npm = await npmEnvironment(tom);
+		// The delete lands just after the sandbox's insert, after it looked for the environment's sandboxes.
+		const get = store.environments.get.bind(store.environments);
+		store.environments.get = async (id) => {
+			if (id === npm.id && (await store.sandboxes.list()).length > 0) await store.environments.delete(id);
+			return get(id);
+		};
+		const made = await tom.createSandbox({ environments: ["backend", "npm"] });
+		expect(made.environmentIds).toEqual((await tom.getSandbox(made.id)).environmentIds);
+		expect(made.environmentIds).toHaveLength(1);
 	});
 
 	it("a rotation in an environment whose version is behind another's still moves the sandbox's version on", async () => {

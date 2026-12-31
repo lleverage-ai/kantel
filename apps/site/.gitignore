@@ -5,4 +5,5 @@ public/cli.sh
 public/install-cli.sh
 public/host.sh
 .astro/
-/.cli-installer.json
+# Written by tools/release/site-checksums.ts on every dev and build.
+public/releases/

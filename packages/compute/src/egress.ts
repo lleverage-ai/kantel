@@ -101,6 +101,12 @@ export interface ReportedEgress {
 const PUSH_AGAIN_MS = 10_000;
 /** The egress log entries kept per sandbox, newest first. */
 export const MAX_EGRESS_ENTRIES = 1000;
+/**
+ * How long a sandbox's log may hold more than that, and by about how many: a trim reads the whole log's places, so it
+ * isn't made at every report, of up to 100 entries and as often as they fill.
+ */
+export const EGRESS_TRIM_MS = 10_000;
+const EGRESS_TRIM_ENTRIES = 500;
 /** How long a deleted sandbox's egress log stays readable before background pruning removes it. */
 const DELETED_EGRESS_RETENTION_MS = 24 * 3_600_000;
 /** Egress pruning batch size and max batches per sweep so historical backlogs drain without spiking DO CPU. */
@@ -138,7 +144,11 @@ const whole = (value: unknown): number =>
 	typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
 
 /** A host's report as a log entry: checked field by field, as a host is trusted with no more than its own sandboxes. */
-function egressEntryFrom(record: ReportedEgress, sandbox: StoredSandbox, at: number): StoredEgressEntry {
+function egressEntryFrom(
+	record: ReportedEgress,
+	sandbox: Pick<StoredSandbox, "id" | "accountId">,
+	at: number,
+): StoredEgressEntry {
 	const text = (value: unknown, length: number): string | undefined =>
 		typeof value === "string" && value !== "" ? clip(value, length) : undefined;
 	// Never a query string or a fragment, even when a host sends one.
@@ -191,7 +201,7 @@ export interface EgressOptions {
 	readonly requireSealer: () => Sealer;
 	readonly work: Pick<GatewayWork, "closed" | "keepGoing" | "pauseUnlessClosed">;
 	readonly records: Pick<SandboxRecords, "later" | "patchSandbox" | "undeleted">;
-	readonly fence: Pick<AccountFence, "accountOpen">;
+	readonly fence: Pick<AccountFence, "accountOpen" | "accountsOpen">;
 	readonly emit: Events["emit"];
 	/** Stops a sandbox whose egress isn't what its host enforces. */
 	readonly beginStop: (
@@ -283,12 +293,44 @@ export function createEgress(options: EgressOptions): Egress {
 	const { store, backend, now, secrets, requireSealer, emit, beginStop, wake } = options;
 	const { closed, keepGoing, pauseUnlessClosed } = options.work;
 	const { later, patchSandbox, undeleted } = options.records;
-	const { accountOpen } = options.fence;
+	const { accountOpen, accountsOpen } = options.fence;
 
 	/** Cursor and last completed full-pass time for background pruning of deleted sandboxes' egress rows. */
 	let egressPruneSeq = 0;
 	let egressPrunedAt = Number.NEGATIVE_INFINITY;
 	let pruningEgress = false;
+
+	/** How many entries each sandbox's log was given here since it was last trimmed. */
+	const untrimmed = new Map<string, number>();
+	let trimming: ReturnType<typeof setTimeout> | undefined;
+	/** Trims these logs, one after another. One that fails is tried again with the next. */
+	async function trimLogs(sandboxIds: readonly string[]): Promise<void> {
+		let failed: { readonly error: unknown } | undefined;
+		for (const sandboxId of sandboxIds) {
+			untrimmed.delete(sandboxId);
+			try {
+				await store.egressWrites.trim(sandboxId, MAX_EGRESS_ENTRIES);
+			} catch (error) {
+				failed = { error };
+				if (!closed.aborted) grown(sandboxId, 0);
+			}
+		}
+		if (failed !== undefined) throw failed.error;
+	}
+	/** Has a log trimmed, now that it has `count` more entries: at once if it was given many, or else in a while. */
+	function grown(sandboxId: string, count: number): void {
+		const total = (untrimmed.get(sandboxId) ?? 0) + count;
+		untrimmed.set(sandboxId, total);
+		if (closed.aborted || total >= EGRESS_TRIM_ENTRIES) keepGoing(trimLogs([sandboxId]), "egress-trim");
+		else trimming ??= setTimeout(trimGrown, EGRESS_TRIM_MS);
+	}
+	function trimGrown(): void {
+		if (trimming !== undefined) clearTimeout(trimming);
+		trimming = undefined;
+		keepGoing(trimLogs([...untrimmed.keys()]), "egress-trim");
+	}
+	// What is owed is done before the gateway goes: `close` waits for it.
+	closed.addEventListener("abort", trimGrown, { once: true });
 
 	/** A sandbox's environments as they are now, in order; one deleted meanwhile is left out. */
 	async function environmentsOf(
@@ -828,7 +870,7 @@ export function createEgress(options: EgressOptions): Egress {
 
 	async function sandboxEgressView(sandbox: StoredSandbox, limit: number): Promise<computeSchema.SandboxEgress> {
 		// Where to follow from first: what arrives as the log is read is then in it or in what follows.
-		const arrivals = await store.egressReads.arrivals();
+		const arrivals = await store.egressReads.arrivals(sandbox.accountId);
 		const [environments, log] = await Promise.all([
 			environmentsOf(sandbox),
 			egressPage(store.egressReads, [sandbox.id], { size: limit }),
@@ -987,26 +1029,37 @@ export function createEgress(options: EgressOptions): Egress {
 				batch.push(record);
 				bySandbox.set(record.sandboxId, batch);
 			}
-			for (const [sandboxId, batch] of bySandbox) {
-				const sandbox = await store.sandboxes.get(sandboxId);
-				// A host reports only its own live sandboxes, in an open account; anything else is dropped.
-				if (sandbox === undefined || sandbox.hostId !== hostId || sandbox.state === "deleted") continue;
-				if (!(await accountOpen(sandbox.accountId))) continue;
-				// Checked again once written (`accountOpen`): a report that lands as its account closes goes, and so does what
-				// one that failed partway wrote, its error kept.
-				const forget = () => store.egressWrites.deleteForSandbox(sandboxId);
-				const at = now();
-				const entries = batch.slice(-MAX_EGRESS_ENTRIES).map((record) => egressEntryFrom(record, sandbox, at));
-				try {
-					await store.egressWrites.append(sandboxId, entries, MAX_EGRESS_ENTRIES);
-				} catch (error) {
-					if (!(await accountOpen(sandbox.accountId))) await forget().catch(() => undefined);
-					throw error;
-				}
-				if (!(await accountOpen(sandbox.accountId))) {
-					await forget();
-				}
+			const sandboxes = await store.sandboxesRead([...bySandbox.keys()]);
+			// A host reports only its own live sandboxes, in an open account; anything else is dropped.
+			const own = sandboxes.filter((sandbox) => sandbox.hostId === hostId && sandbox.state !== "deleted");
+			const open = await accountsOpen(unique(own.map((sandbox) => sandbox.accountId)));
+			const at = now();
+			const byAccount = new Map<string, StoredEgressEntry[]>();
+			for (const sandbox of own) {
+				if (!open.has(sandbox.accountId)) continue;
+				const batch = bySandbox.get(sandbox.id)?.slice(-MAX_EGRESS_ENTRIES) ?? [];
+				const entries = batch.map((record) => egressEntryFrom(record, sandbox, at));
+				byAccount.set(sandbox.accountId, [...(byAccount.get(sandbox.accountId) ?? []), ...entries]);
 			}
+			let failed: { readonly error: unknown } | undefined;
+			try {
+				for (const entries of byAccount.values()) await store.egressWrites.append(entries);
+			} catch (error) {
+				failed = { error };
+			}
+			for (const { id, accountId } of own) {
+				if (byAccount.has(accountId)) grown(id, bySandbox.get(id)?.length ?? 0);
+			}
+			// Checked again once written (`accountOpen`): a report that lands as its account closes goes, and so does what one
+			// that failed partway wrote, its error kept.
+			try {
+				const still = await accountsOpen([...byAccount.keys()]);
+				const closing = own.filter(({ accountId }) => byAccount.has(accountId) && !still.has(accountId));
+				for (const { id } of closing) await store.egressWrites.deleteForSandbox(id);
+			} catch (error) {
+				failed ??= { error };
+			}
+			if (failed !== undefined) throw failed.error;
 		},
 
 		async recordSigning(hostId, records) {

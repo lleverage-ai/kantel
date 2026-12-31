@@ -10,7 +10,16 @@ import type { Outbound } from "./outbound.ts";
 import { collectPage, encodeNewestCursor, encodeSeqCursor, parseNewestCursor, parseSeqCursor } from "./paging.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { Sealer } from "./secrets.ts";
-import type { ComputeStore, Says, StoredEvent, StoredSandbox, StoredTelemetry, StoredWebhook } from "./store.ts";
+import {
+	type ComputeStore,
+	replaceRecord,
+	type Says,
+	type StoredDelivery,
+	type StoredEvent,
+	type StoredSandbox,
+	type StoredTelemetry,
+	type StoredWebhook,
+} from "./store.ts";
 import { requireSameOrigin, type StoredSecrets } from "./stored-secrets.ts";
 import type { TelemetryExporter } from "./telemetry.ts";
 import { DAY_MS, notFound, randomId, unique } from "./util.ts";
@@ -182,7 +191,9 @@ export function createEvents(options: EventsOptions): Events {
 		listEvents: async (principal, { query }) => {
 			const { account, role } = await actingAccount(store, principal, query.account);
 			requireScope(principal, "sandboxes:read", role);
-			const { size, beforeSeq, offset } = parseSeqCursor(query.limit, query.cursor);
+			const { size, beforeSeq, offset } = await parseSeqCursor(query.limit, query.cursor, (id) =>
+				store.seqOf("events", id, { accountId: account.id }),
+			);
 			// A sandbox's events are seen only by who may see the sandbox (a private one, a limited key's list); one whose
 			// sandbox is gone stays with the account's admins and unlimited keys. Read each batch's sandboxes in one query.
 			const seen = new Map<string, boolean>();
@@ -222,7 +233,7 @@ export function createEvents(options: EventsOptions): Events {
 				encode: encodeSeqCursor,
 				fetch: async (limit, cursor) => {
 					const batch = await store.events.listNewest(where, { limit, beforeSeq: cursor, filter, since });
-					return { items: batch.items, cursors: batch.seqs, next: batch.nextBeforeSeq };
+					return { items: batch.items, next: batch.nextBeforeSeq };
 				},
 				filterBatch: async (items) => {
 					const ids = items.flatMap((event) =>
@@ -358,12 +369,14 @@ export function createEvents(options: EventsOptions): Events {
 		listWebhookDeliveries: async (principal, { params, query }) => {
 			const webhook = await webhookFor(principal, params.webhookId);
 			const since = now() - 30 * DAY_MS;
-			const { size, after, offset } = parseNewestCursor(query.limit, query.cursor);
+			const { size, after, offset } = await parseNewestCursor(query.limit, query.cursor, (id) =>
+				store.seqOf("deliveries", id, { webhookId: webhook.id }),
+			);
 			const page = await collectPage({
 				size,
 				start: after,
 				offset,
-				encode: encodeNewestCursor,
+				encode: ({ createdAt, id }: StoredDelivery) => encodeNewestCursor({ at: createdAt, id }),
 				fetch: (limit, cursor) => store.listDeliveriesPage(webhook.id, since, { limit, after: cursor }),
 			});
 			return {
@@ -384,31 +397,32 @@ export function createEvents(options: EventsOptions): Events {
 			const { account, role } = await actingAccount(store, principal, body.account);
 			requireScope(principal, "account:admin", role);
 			await outbound.check(body.endpoint, "The endpoint");
-			const existing = await store.telemetry.get(account.id);
-			const given = existing && { url: existing.endpoint, headerNames: existing.headerNames };
-			requireSameOrigin(given, { url: body.endpoint, headers: body.headers }, "The endpoint");
+			/** Refuses to send the header values an export has to another origin than they were given for. */
+			const checked = (existing: StoredTelemetry | undefined) => {
+				const given = existing && { url: existing.endpoint, headerNames: telemetryView(existing).headerNames };
+				requireSameOrigin(given, { url: body.endpoint, headers: body.headers }, "The endpoint");
+				return existing;
+			};
+			const before = checked(await store.telemetry.get(account.id));
 			const signals: readonly ("metrics" | "logs")[] = body.signals ?? ["metrics", "logs"];
-			const headers = body.headers ?? (existing === undefined ? {} : await secrets.telemetry.open(existing));
+			const headers = body.headers ?? (before === undefined ? {} : await secrets.telemetry.open(before));
 			const configured = { endpoint: body.endpoint, signals: unique(signals), updatedAt: now() };
 			const test = await exporter.test({ ...configured, headers });
-			// Header values kept from before stay in the form they are in until they are converted, below.
-			const place =
-				body.headers !== undefined || existing === undefined
-					? await secrets.telemetry.keep(account.id, headers)
-					: (record: StoredTelemetry): StoredTelemetry => ({
-							...record,
-							headers: existing.headers,
-							...(existing.sealedHeaders === undefined ? {} : { sealedHeaders: existing.sealedHeaders }),
-						});
-			const saved = place({
-				id: account.id,
-				accountId: account.id,
-				...configured,
-				headerNames: Object.keys(headers),
-				headers: {},
-				lastExport: { at: now(), ok: test.ok, status: test.status, error: test.error },
+			const withGiven = body.headers && (await secrets.telemetry.keep(account.id, body.headers));
+			const lastExport = { at: now(), ok: test.ok, status: test.status, error: test.error };
+			const saved = await replaceRecord(store.telemetry, account.id, "The export's settings", (current) => {
+				const existing = checked(current);
+				const settings = { id: account.id, accountId: account.id, ...configured, headers: {}, lastExport };
+				if (withGiven !== undefined) return withGiven({ ...settings, headerNames: Object.keys(headers) });
+				// Header values kept from before are the record's as it is now, and in the form they are in until they are
+				// converted, below: they may have been sealed again, or set, since they were read for the test.
+				return {
+					...settings,
+					headerNames: existing === undefined ? [] : telemetryView(existing).headerNames,
+					headers: existing?.headers ?? {},
+					...(existing?.sealedHeaders === undefined ? {} : { sealedHeaders: existing.sealedHeaders }),
+				};
 			});
-			await store.telemetry.put(saved);
 			await secrets.telemetry.convert(saved);
 			return { telemetry: telemetryView(saved), test: { ok: test.ok, status: test.status, error: test.error } };
 		},

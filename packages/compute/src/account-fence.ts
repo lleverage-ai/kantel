@@ -17,6 +17,8 @@ export interface AccountFenceOptions {
 
 export interface AccountFence {
 	accountOpen(accountId: string): Promise<boolean>;
+	/** Those of these accounts that are open (`accountOpen`), in one read. */
+	accountsOpen(accountIds: readonly string[]): Promise<ReadonlySet<string>>;
 	takesNew(accountId: string, reading?: Promise<StoredAccount | undefined>): Promise<boolean>;
 	/** What a call is refused with once its account has closed. */
 	accountClosed(): KantelError;
@@ -42,6 +44,11 @@ export function createAccountFence(options: AccountFenceOptions): AccountFence {
 	async function accountOpen(accountId: string): Promise<boolean> {
 		const account = await store.accounts.get(accountId);
 		return account !== undefined && account.closedAt === undefined;
+	}
+
+	async function accountsOpen(accountIds: readonly string[]): Promise<ReadonlySet<string>> {
+		const accounts = await store.accounts.list(undefined, { id: accountIds });
+		return new Set(accounts.filter((account) => account.closedAt === undefined).map(({ id }) => id));
 	}
 
 	/** Whether an account takes new sandboxes, saved snapshots and bundles: open, and its deletion not being decided. */
@@ -121,6 +128,7 @@ export function createAccountFence(options: AccountFenceOptions): AccountFence {
 
 	return {
 		accountOpen,
+		accountsOpen,
 		takesNew,
 		accountClosed,
 		holdSnapshot,

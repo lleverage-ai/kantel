@@ -11,10 +11,10 @@
 # The same line works in bash, zsh and fish: the script runs under sh whatever your shell is. It
 #   1. picks the binary for this machine: kantel-<os>-<arch>, for Linux or macOS on x86_64 or arm64 (one static
 #      binary, with nothing else to install);
-#   2. downloads it and SHA256SUMS from the release (kantel-admin-<os>-<arch> too, with --admin), and checks its
-#      SHA-256 and that it runs. With gh or cosign 3 installed it checks that Kantel's release workflow built it too, by
-#      its attestation's signature. Without, it can't, and says so: it only asks GitHub whether it lists an attestation
-#      for that SHA-256. It stops if either says no;
+#   2. downloads it from the release on GitHub (kantel-admin-<os>-<arch> too, with --admin), and checks that it runs and
+#      that its SHA-256 is the one kantel.dev has for that release. kantel.dev is deployed apart from the releases, and
+#      only with checksums that Kantel's release workflow signed (tools/release/site-checksums.ts), so whoever could
+#      replace a release's files couldn't replace what they are held to;
 #   3. puts it in ~/.local/bin (KANTEL_BIN_DIR, or --dir), and says how to put that on your PATH if it isn't.
 # Run it again to update (or run `kantel update`); a running command keeps its file. It replaces a kantel installed
 # by an older release of this script, when kantel was a Node.js program (a link to ~/.local/share/kantel/kantel.mjs).
@@ -26,11 +26,12 @@
 #   --version V   install release V (such as 0.1.0) rather than this script's own
 #   --dir DIR     install the commands in DIR rather than ~/.local/bin (KANTEL_BIN_DIR)
 #   --admin       install `kantel-admin` as well
-#   --require-attestation
-#                 stop unless gh or cosign 3 is here to check that signature
 #   --no-admin    install `kantel` only, even where kantel-admin is installed already
-# KANTEL_RELEASE_URL downloads from elsewhere: a directory URL holding the release's files, for a mirror or a test. Who
-# built those is checked only with gh or cosign, and attestation.sigstore.json beside them.
+#   --allow-unverified
+#                 hold the download to the SHA256SUMS beside it, not to kantel.dev's: for a build of your own. Whoever
+#                 could change those files could run anything as you
+# KANTEL_RELEASE_URL downloads from elsewhere: a directory URL holding a release's files, for a mirror or a test. They are
+# checked the same way.
 #
 # tools/release/pack.sh stamps the release's version below; unstamped, as kantel.dev serves it, it installs the latest.
 # The whole script is read before anything runs (see the last line), so a download cut short does nothing.
@@ -38,6 +39,7 @@ set -eu
 
 KANTEL_RELEASE_VERSION="__KANTEL_VERSION__"
 REPO="lleverage-ai/kantel"
+CHECKSUMS="https://kantel.dev/releases"
 
 say() { printf '%s\n' "$*" >&2; }
 die() {
@@ -77,82 +79,46 @@ platform() {
 	printf '%s-%s\n' "$os" "$arch"
 }
 
-# with_gh FILE, with_cosign FILE: whether the attestation in $work shows that Kantel's release workflow, on main, built
-# FILE: 0 it does, 1 it doesn't, 2 this machine can't tell. What the tool said is in $said.
-SIGNER="https://github.com/$REPO/.github/workflows/release.yml@refs/heads/main"
-with_gh() {
-	command -v gh >/dev/null 2>&1 || return 2
-	# An older one doesn't have the command, or the option.
-	case "$(gh attestation verify --help 2>/dev/null)" in *--cert-identity*) ;; *) return 2 ;; esac
-	said=$(gh attestation verify "$1" --repo "$REPO" --bundle "$work/attestation.json" --cert-identity "$SIGNER" 2>&1) && return 0
-	case "$said" in *"Sigstore verifier"*) return 2 ;; esac
-	return 1
-}
-with_cosign() {
-	command -v cosign >/dev/null 2>&1 || return 2
-	# Versions before 3 don't read this kind of attestation by default.
-	case "$(cosign version 2>&1 | awk '$1 == "GitVersion:" { print $2 }')" in v[3-9].* | v[1-9][0-9].*) ;; *) return 2 ;; esac
-	said=$(cosign verify-blob-attestation --bundle "$work/attestation.json" --type slsaprovenance1 \
-		--certificate-identity "$SIGNER" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$1" 2>&1) && return 0
-	case "$said" in *"trusted material"*) return 2 ;; esac
-	return 1
+# published PATH FILE: kantel.dev's PATH, into $work/FILE. It is 1 when there is none, and stops on anything else that
+# isn't an answer. Redirects aren't followed: kantel.dev has none here, but a network's sign-in page does.
+published() {
+	code=$(curl -sS --retry 3 --connect-timeout 10 --max-time 60 -o "$work/$2" -w '%{http_code}' "$CHECKSUMS/$1") ||
+		die "couldn't download $CHECKSUMS/$1; not installing anything"
+	case "$code" in
+	200) ;;
+	404) return 1 ;;
+	*) die "$CHECKSUMS/$1 answered HTTP $code; not installing anything" ;;
+	esac
 }
 
-# check_builder ASSET SHA256: who built $work/ASSET, which SHA256SUMS can't show, as it comes from the same place. It says
-# what was checked, and stops the install on a no. Only gh or cosign can check the signature and whose it is: without
-# them --require-attestation stops, and otherwise GitHub is asked whether it lists an attestation at all, which can refuse
-# a file but never shows who built it.
-check_builder() {
-	[ -f "$work/attestation.json" ] ||
-		curl -fsSL --retry 3 -o "$work/attestation.json" "$base/attestation.sigstore.json" 2>/dev/null ||
-		rm -f "$work/attestation.json"
-	why="there is no attestation.sigstore.json beside it"
-	if [ -f "$work/attestation.json" ]; then
-		why="no gh or cosign 3 here could check its attestation"
-		for tool in gh cosign; do
-			answer=0
-			"with_$tool" "$work/$1" || answer=$?
-			case "$answer" in
-			0)
-				say "Checked with $tool that Kantel's release workflow built $1"
-				return 0
-				;;
-			1) die "$tool says $1 isn't what Kantel's release workflow built; not installing it: $said" ;;
-			esac
-		done
-	fi
-	[ "$require" = 0 ] || die "couldn't check who built $1: $why; not installing it, as --require-attestation says"
-	# Files from elsewhere may be someone's own build, which GitHub knows nothing of.
-	if [ -z "${KANTEL_RELEASE_URL:-}" ]; then
-		code=$(curl -sSL --connect-timeout 10 --max-time 30 -o "$work/attested" -w '%{http_code}' \
-			"https://api.github.com/repos/$REPO/attestations/sha256:$2" 2>/dev/null) || code=000
-		case "$code $(cat "$work/attested" 2>/dev/null)" in
-		200*'"bundle"'*)
-			why="$why. GitHub lists one from $REPO for its SHA-256, but not checked: its signature, or which workflow made it"
-			;;
-		200* | 404*) die "GitHub has no attestation that $REPO built $1; not installing it" ;;
-		*) why="$why, and GitHub couldn't be asked" ;;
-		esac
-	fi
-	say "Not checked who built $1, only that it matches SHA256SUMS: $why"
+# is_version TEXT: whether TEXT is a version, such as 0.1.0 or 0.2.0-rc.1, and nothing more.
+is_version() {
+	case "$1" in
+	*[!0-9A-Za-z.-]*) return 1 ;;
+	[0-9]*.[0-9]*.[0-9]*) ;;
+	*) return 1 ;;
+	esac
 }
 
 main() {
 	version=$KANTEL_RELEASE_VERSION
+	asked=
 	bin=${KANTEL_BIN_DIR:-}
 	# kantel-admin: 1 asked for, 0 refused, empty for "only if it's installed already".
 	admin=
-	require=0
+	unverified=0
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--version)
 			[ $# -ge 2 ] || die "--version needs a value, such as 0.1.0"
 			version=${2#v}
+			asked=$version
 			shift 2
 			;;
 		--version=*)
 			version=${1#--version=}
 			version=${version#v}
+			asked=$version
 			shift
 			;;
 		--dir)
@@ -172,15 +138,17 @@ main() {
 			admin=0
 			shift
 			;;
-		--require-attestation)
-			require=1
+		--allow-unverified)
+			unverified=1
 			shift
 			;;
+		# What it does unless told otherwise, since it no longer needs gh or cosign to be here.
+		--require-attestation) shift ;;
 		-h | --help)
-			say "usage: install-cli.sh [--version V] [--dir DIR] [--admin | --no-admin] [--require-attestation]"
+			say "usage: install-cli.sh [--version V] [--dir DIR] [--admin | --no-admin] [--allow-unverified]"
 			return 0
 			;;
-		*) die "unknown option $1 (--version, --dir, --admin, --no-admin and --require-attestation are the options)" ;;
+		*) die "unknown option $1 (--version, --dir, --admin, --no-admin and --allow-unverified are the options)" ;;
 		esac
 	done
 
@@ -194,13 +162,6 @@ main() {
 	command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 ||
 		die "needs sha256sum (coreutils) or shasum to check the download"
 
-	if [ -n "${KANTEL_RELEASE_URL:-}" ]; then
-		base=${KANTEL_RELEASE_URL%/}
-	elif [ "$version" = "__KANTEL_""VERSION__" ] || [ "$version" = latest ]; then
-		base="https://github.com/$REPO/releases/latest/download"
-	else
-		base="https://github.com/$REPO/releases/download/v$version"
-	fi
 	# Neither flag: kantel-admin is updated where it is installed already, by this script (a binary) or an older one
 	# (a link to kantel-admin.mjs).
 	if [ -z "$admin" ]; then
@@ -225,20 +186,58 @@ main() {
 	trap 'rm -rf "$work"' EXIT
 	trap 'rm -rf "$work"; exit 130' INT
 	trap 'rm -rf "$work"; exit 143' TERM
-	curl -fsSL --retry 3 -o "$work/SHA256SUMS" "$base/SHA256SUMS" || die "couldn't download $base/SHA256SUMS"
+
+	if [ "$version" = "__KANTEL_""VERSION__" ] || [ "$version" = latest ]; then
+		version=
+		asked=
+	fi
+	own=
+	if [ -n "${KANTEL_RELEASE_URL:-}" ]; then
+		own=". For a build of your own, --allow-unverified installs it unchecked"
+		base=${KANTEL_RELEASE_URL%/}
+		# A mirror holds the release it holds, whatever this script's own is: its install-cli.sh says which.
+		version=$asked
+		if [ -z "$version" ] && [ "$unverified" = 0 ]; then
+			curl -fsSL --retry 3 -o "$work/theirs" "$base/install-cli.sh" ||
+				die "couldn't download $base/install-cli.sh to tell which release that is: give --version"
+			version=$(awk -F '"' '/^KANTEL_RELEASE_VERSION="/ { print $2; exit }' "$work/theirs")
+			is_version "$version" || die "$base/install-cli.sh doesn't say which release that is: give --version"
+		fi
+	else
+		if [ -z "$version" ]; then
+			published latest.txt latest || die "kantel.dev doesn't say which release is the latest ($CHECKSUMS/latest.txt isn't there); not installing anything"
+			version=$(cat "$work/latest")
+			is_version "$version" || die "$CHECKSUMS/latest.txt isn't a version, so something else answered for kantel.dev, such as a proxy or a network's sign-in page; not installing anything"
+		fi
+		base="https://github.com/$REPO/releases/download/v$version"
+	fi
+	if [ "$unverified" = 1 ]; then
+		sums="$base/SHA256SUMS"
+		curl -fsSL --retry 3 -o "$work/SHA256SUMS" "$sums" || die "couldn't download $sums"
+	else
+		is_version "$version" || die "'$version' isn't a version, such as 0.1.0"
+		sums="$CHECKSUMS/v$version/SHA256SUMS"
+		published "v$version/SHA256SUMS" SHA256SUMS ||
+			die "kantel.dev has no checksums for Kantel $version ($sums), so it can't be checked; not installing it. There is no such release, or it came out in the last few minutes: try again soon$own"
+		awk 'length($1) == 64 && $1 !~ /[^0-9a-f]/ && NF == 2 { ok = 1 } END { exit !ok }' "$work/SHA256SUMS" ||
+			die "$sums isn't a list of checksums, so something else answered for kantel.dev, such as a proxy or a network's sign-in page; not installing anything"
+	fi
 	for command in $commands; do
 		asset="$command-$plat"
 		say "Downloading $asset from $base"
 		want=$(listed "$asset")
-		[ -n "$want" ] || die "SHA256SUMS has no line for $asset: the release has no $command for this machine"
+		[ -n "$want" ] || die "$sums has no line for $asset: the release has no $command for this machine"
 		curl -fsSL --retry 3 -o "$work/$asset" "$base/$asset" || die "couldn't download $base/$asset"
 		got=$(sha256 "$work/$asset")
-		[ "$got" = "$want" ] || die "$asset's SHA-256 is $got, but SHA256SUMS says $want; not installing it"
-		check_builder "$asset" "$got"
+		[ "$got" = "$want" ] || die "$asset's SHA-256 is $got, but $sums says $want; not installing it$own"
 		chmod 0755 "$work/$asset"
 		"$work/$asset" --version >/dev/null 2>&1 || die "the downloaded $asset doesn't run on this machine; not installing it"
 	done
-	say "Checked the download against SHA256SUMS"
+	if [ "$unverified" = 1 ]; then
+		say "Not checked who built it, only that it matches the SHA256SUMS beside it, as --allow-unverified says"
+	else
+		say "Checked the download against kantel.dev's checksums for Kantel $version"
+	fi
 
 	# Copied in beside the old one and renamed over it, so a command that is running keeps its file and an install cut
 	# short leaves the old one as it was.

@@ -157,6 +157,9 @@ func (p *Program) completions(c *Context, words []string, current string) []Cand
 	if count == 0 {
 		out = subcommandsOf(cmd.Name)
 	}
+	if last := len(cmd.Args) - 1; count > last && last >= 0 && cmd.Args[last].Variadic {
+		count = last
+	}
 	if count < len(cmd.Args) && p.Complete != nil {
 		c.Parsed = p.GlobalValues(words)
 		out = append(out, p.Complete(c, cmd.Args[count])...)

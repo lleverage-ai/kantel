@@ -17,7 +17,7 @@ import { passPort } from "@kantel/hosts/ports";
 import { createRelayAccess } from "@kantel/hosts/relay-access";
 import type { HostWay, StillOpen } from "./compute.ts";
 import { createPortServing } from "./port-serving.ts";
-import { createRelays, type Relays } from "./relays.ts";
+import { createRelays, type Relays, socketTargetOf } from "./relays.ts";
 import { namedObject, STACK_NAME, wayOf } from "./route.ts";
 import { hostConnection, rawTunnel, relaySocket } from "./sockets.ts";
 import type { Env, KantelStackBase } from "./stack-object.ts";
@@ -86,7 +86,9 @@ export class KantelHostLink extends DurableObject<Env> {
 			case "tunnel":
 				return rawTunnel(request, (client) => relays.tunnel(way.target, client));
 			case "socket":
-				return relaySocket(request, (client, offered) => relays.relay(way.target, client, offered));
+				return relaySocket(request, (client, offered) =>
+					relays.relay(socketTargetOf(way.target, request), client, offered),
+				);
 			case "page":
 				return page(way, request);
 		}

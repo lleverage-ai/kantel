@@ -104,14 +104,18 @@ export type PortUpgrade =
 	  }
 	| { readonly ok: false; readonly status: number; readonly reason: string };
 
-/** A request the gate let in: where it goes, its token taken off. */
+/** A request the gate let in: which port it goes to. The rest is the request's own (`passPort`). */
 export interface PortPassage {
 	readonly sandboxId: string;
 	readonly port: number;
-	/** Path and query on the port. */
-	readonly path: string;
 	/** The port has a token: its answers aren't kept by a shared cache. */
 	readonly gated: boolean;
+}
+
+export interface PortClient {
+	readonly address?: string;
+	/** Told whose port it is once the request is let in, before its body is read. */
+	readonly admitted?: (sandboxId: string) => void;
 }
 
 export interface PortRouter {
@@ -138,15 +142,10 @@ export interface PortRouter {
 	forget(sandboxId: string, keep?: readonly number[]): Promise<void>;
 	/** The gate alone, for whoever passes the request on (`passPort`): what it answers itself, or where it goes. */
 	admit(request: Request): Promise<PortPassage | Response | undefined>;
+	/** The port's answer to a request `admit` let in. */
+	pass(passage: PortPassage, request: Request, client?: PortClient): Promise<Response>;
 	/** The answer for a request to a port's name; undefined when the request isn't for one. */
-	fetch(
-		request: Request,
-		client?: {
-			readonly address?: string;
-			/** Told whose port it is once the request is let in, before its body is read. */
-			readonly admitted?: (sandboxId: string) => void;
-		},
-	): Promise<Response | undefined>;
+	fetch(request: Request, client?: PortClient): Promise<Response | undefined>;
 	/**
 	 * For a WebSocket upgrade: undefined when it isn't for a port's name. `from` is what the request says about where it
 	 * comes from: the cookie counts only from this port's name or another port of the same sandbox.
@@ -217,6 +216,20 @@ const text = (status: number, body: string, headers: Record<string, string> = {}
 		headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", ...headers },
 	});
 
+const pathOf = (url: URL) => `${url.pathname}${url.search}`;
+
+/** The path and query a port's server sees of a page's address: all of it but the port's token. */
+function pagePath(url: URL): string {
+	if (url.searchParams.has(PORT_TOKEN_PARAM)) url.searchParams.delete(PORT_TOKEN_PARAM);
+	return pathOf(url);
+}
+
+/** The same of a WebSocket's address, its query always written out again. */
+export function upgradePath(url: URL): string {
+	url.searchParams.delete(PORT_TOKEN_PARAM);
+	return pathOf(url);
+}
+
 /** Passes a request the gate let in to its port, and the port's answer back. */
 export async function passPort(
 	passage: PortPassage,
@@ -227,13 +240,14 @@ export async function passPort(
 		readonly address?: string | undefined;
 	},
 ): Promise<Response> {
-	const { host } = new URL(request.url);
+	const url = new URL(request.url);
+	const { host } = url;
 	const forwarded: Record<string, string> = { "x-forwarded-proto": how.scheme, "x-forwarded-host": host };
 	if (how.address !== undefined) forwarded["x-forwarded-for"] = how.address;
 	try {
 		const answer = await proxyHttp((sink) => how.openPort(passage.sandboxId, passage.port, sink), request, {
 			host,
-			path: passage.path,
+			path: pagePath(url),
 			forwarded,
 			// Every name the gate's cookie has had, whatever this gateway's scheme: none reaches the sandbox.
 			dropCookies: [PORT_COOKIE, PORT_COOKIE_BASE, LEGACY_PORT_COOKIE],
@@ -347,31 +361,29 @@ export function createPortRouter(options: PortRouterOptions): PortRouter {
 		if (options.stillAllowed !== undefined && !(await options.stillAllowed(exposure.grantee, exposure.sandboxId))) {
 			return text(403, "Whoever exposed this port no longer has access to its sandbox.");
 		}
-		if (query !== null) {
-			url.searchParams.delete(PORT_TOKEN_PARAM);
-			if (
-				exposure.tokenHash !== undefined &&
-				(request.method === "GET" || request.method === "HEAD") &&
-				tradesForCookie(request)
-			) {
-				// Trade the token for a cookie on this one name, and take it out of the address bar and history.
-				return new Response(null, {
-					status: 303,
-					headers: {
-						location: `${url.pathname}${url.search}`,
-						"set-cookie": setConsoleCookie(PORT_COOKIE_BASE, token, { secure: scheme === "https" }),
-						"cache-control": "no-store",
-						"referrer-policy": "no-referrer",
-					},
-				});
-			}
+		if (
+			query !== null &&
+			exposure.tokenHash !== undefined &&
+			(request.method === "GET" || request.method === "HEAD") &&
+			tradesForCookie(request)
+		) {
+			// Trade the token for a cookie on this one name, and take it out of the address bar and history.
+			return new Response(null, {
+				status: 303,
+				headers: {
+					location: pagePath(url),
+					"set-cookie": setConsoleCookie(PORT_COOKIE_BASE, token, { secure: scheme === "https" }),
+					"cache-control": "no-store",
+					"referrer-policy": "no-referrer",
+				},
+			});
 		}
-		return {
-			sandboxId: exposure.sandboxId,
-			port: exposure.port,
-			path: `${url.pathname}${url.search}`,
-			gated: exposure.tokenHash !== undefined,
-		};
+		return { sandboxId: exposure.sandboxId, port: exposure.port, gated: exposure.tokenHash !== undefined };
+	};
+
+	const pass: PortRouter["pass"] = (passage, request, client) => {
+		client?.admitted?.(passage.sandboxId);
+		return passPort(passage, request, { ...options, scheme, address: client?.address });
 	};
 
 	return {
@@ -405,11 +417,10 @@ export function createPortRouter(options: PortRouterOptions): PortRouter {
 			}
 		},
 		admit,
+		pass,
 		async fetch(request, client) {
 			const passage = await admit(request);
-			if (passage === undefined || passage instanceof Response) return passage;
-			client?.admitted?.(passage.sandboxId);
-			return passPort(passage, request, { ...options, scheme, address: client?.address });
+			return passage === undefined || passage instanceof Response ? passage : pass(passage, request, client);
 		},
 		async upgrade(host, path, cookie, from) {
 			const hostname = host.replace(/:\d+$/, "");
@@ -436,12 +447,11 @@ export function createPortRouter(options: PortRouterOptions): PortRouter {
 				const first = stopped.split(/(?<=\.)\s/)[0] ?? stopped;
 				return { ok: false, status: PORT_NOT_RUNNING_STATUS, reason: closeReason(first) };
 			}
-			url.searchParams.delete(PORT_TOKEN_PARAM);
 			return {
 				ok: true,
 				sandboxId: exposure.sandboxId,
 				port: exposure.port,
-				path: `${url.pathname}${url.search}`,
+				path: upgradePath(url),
 				host,
 				...(exposure.grantee === undefined ? {} : { grantee: exposure.grantee }),
 				exposure: {
