@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -337,6 +338,28 @@ func TestForksFoundAgainKeepTheirMemoryWhileOneExits(t *testing.T) {
 			t.Fatalf("%d bytes still counted once all had exited", used(sp))
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A fork asked for of its source as it ran isn't made from the snapshot of an earlier stop.
+func TestALiveForkOfAStoppedSourceIsRefused(t *testing.T) {
+	m := &Manager{cfg: Config{Root: t.TempDir()}, sandboxes: map[string]*sandbox{}}
+	s := &sandbox{dir: t.TempDir()}
+	s.meta.ID, s.meta.State = "sbx_src", proto.StateStopped
+	m.sandboxes["sbx_src"] = s
+	if err := os.MkdirAll(m.snapshotDir("snap_old"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.snapshotDir("snap_old"), "meta.json"), []byte(`{"id":"snap_old","sandboxId":"sbx_src","kind":"auto"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := m.Fork(context.Background(), proto.ForkParams{SandboxID: "sbx_src", NewID: "sbx_new", SnapshotID: "snap_new", Live: true})
+	var pe *proto.Error
+	if !errors.As(err, &pe) || pe.Code != proto.ErrConflict || !strings.Contains(pe.Message, "stopped before") {
+		t.Fatalf("answered %v", err)
+	}
+	if len(m.captures.open) != 0 || m.latestSnapshot("sbx_src") != "snap_old" {
+		t.Fatalf("left %d captures, and its snapshot %q", len(m.captures.open), m.latestSnapshot("sbx_src"))
 	}
 }
 
