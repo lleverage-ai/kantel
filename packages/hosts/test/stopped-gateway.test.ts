@@ -570,6 +570,34 @@ describe("the clean-ups of an attempt given up on", () => {
 		});
 	});
 
+	it("take what the first one's create made late, its place given to another with nothing to delete then", async () => {
+		const { service, store, host } = await setup(NAMES);
+		const id = "sbx-late";
+		const admitted = holding("admitted");
+		const admit = store.placeOnTakingHost.bind(store);
+		vi.spyOn(store, "placeOnTakingHost").mockImplementationOnce(async (...args) => {
+			const answer = await admit(...args);
+			await admitted.hold("admitted");
+			return answer;
+		});
+		const first = service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt: 0 });
+		await admitted.held();
+		// Its host said hello without it.
+		await store.updatePlacement(id, (latest) => ({ ...latest, state: "lost" }));
+		const creates = holding("sandbox.create");
+		host.hold = creates.hold;
+		const second = service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt: 2 });
+		await creates.held();
+		host.hold = undefined;
+		admitted.letGo();
+		await expect(first).rejects.toThrow(/replaced/);
+		expect(host.sandboxes.has(id)).toBe(false);
+		creates.letGo();
+		await second;
+		expect(host.sandboxes.get(id)?.state).toBe("running");
+		expect(await service.sandboxes.placement(id)).toMatchObject({ state: "running", attempt: 2 });
+	});
+
 	it("leave a later attempt placed where the host's word that it deleted the first comes after", async () => {
 		const { service, host, id, again, stands } = await leftOver();
 		const { admission } = (await service.sandboxes.placement(id)) ?? {};

@@ -108,6 +108,9 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 		state: "starting",
 		createdAt: source.createdAt,
 		updatedAt: clock.now(),
+		// The same attempt's sandbox, by the name its host knows it by.
+		...(source.attempt === undefined ? {} : { attempt: source.attempt }),
+		...(source.admission === undefined ? {} : { admission: source.admission }),
 	});
 
 	/** Commits an upgrade its own host did: the placement the microVM's, at `size`. */
