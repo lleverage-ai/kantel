@@ -5,15 +5,15 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { EnvironmentVariable } from "./compute-model.ts";
+import { FilesSection } from "./environment-files.tsx";
+import { VariableDialog } from "./environment-variable-dialog.tsx";
 import {
 	dialogProtection,
-	EnvironmentsPage,
-	FilesSection,
 	NO_PROTECTED_VALUES_TEXT,
-	VariableDialog,
 	VariablesSection,
 	variableMenu,
-} from "./environments-page.tsx";
+} from "./environment-variables.tsx";
+import { EnvironmentsPage } from "./environments-page.tsx";
 import { createComputeFixtures, FIXTURE_NOW, LLEVERAGE } from "./fixtures.ts";
 
 const list = (noProtectedValues: boolean) =>

@@ -7,6 +7,7 @@ import { type ReactNode, useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "../primitives/button.tsx";
 import { CheckboxField, SelectField, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
+import { plural } from "../primitives/format.ts";
 import { ClockIcon, ForkIcon } from "../primitives/icons.tsx";
 import { MoveHostIcon, ReplayIcon, ServerIcon, SnapshotIcon, TrashIcon } from "../primitives/lucide.tsx";
 import type { MenuEntry } from "../primitives/menu.tsx";
@@ -58,7 +59,9 @@ export const IDLE_STOP_HINT =
 export interface SandboxMenuCalls {
 	readonly source: SandboxesSource;
 	/** Saves a sandbox's latest snapshot under a name; without it there's no Save snapshot. */
-	readonly save?: (sandboxId: string, name: string, options?: SaveSnapshotOptions) => Promise<SavedSnapshot>;
+	readonly save?:
+		| ((sandboxId: string, name: string, options?: SaveSnapshotOptions) => Promise<SavedSnapshot>)
+		| undefined;
 	/**
 	 * A sandbox changed or was made (a fork); `null` when it was deleted. `asked`, where given, is what `asked` read as the
 	 * call was made: the answer is dropped if the sandbox changed since (a Stop or a Delete that answered first).
@@ -69,7 +72,7 @@ export interface SandboxMenuCalls {
 	/** What an action came to; undefined as one starts, which takes the last one's away. */
 	readonly onNotice: (notice: SandboxNotice | undefined) => void;
 	/** A sandbox's page, to link a fork's from its notice. */
-	readonly sandboxHref?: (sandboxId: string) => string;
+	readonly sandboxHref?: ((sandboxId: string) => string) | undefined;
 }
 
 /**
@@ -388,7 +391,7 @@ export function DeleteDialog({
 }: {
 	sandboxes: readonly Sandbox[] | undefined;
 	/** How far a delete of several is: the button says so while it runs. */
-	progress?: string;
+	progress?: string | undefined;
 	onClose: () => void;
 	onDelete: (boxes: readonly Sandbox[]) => Promise<void>;
 }) {
@@ -634,7 +637,7 @@ function RestartOnLatestDialog({
 export function minutesText(minutes: number): string {
 	const [count, unit] =
 		minutes % 1440 === 0 ? [minutes / 1440, "day"] : minutes % 60 === 0 ? [minutes / 60, "hour"] : [minutes, "minute"];
-	return `${count} ${unit}${count === 1 ? "" : "s"}`;
+	return plural(count, unit);
 }
 
 type StopChoice = { readonly value: string; readonly label: string };

@@ -32,6 +32,7 @@ import {
 import type { HostActions, HostRowProps } from "./host-row.tsx";
 import { HostsList, HostsSkeleton } from "./hosts-list.tsx";
 import { useHosts, usePools } from "./hosts-read.ts";
+import { type Said, SaidNotice, useSaid } from "./page-top.tsx";
 import { computePage, messageOf } from "./parts.tsx";
 
 export interface HostsPageProps {
@@ -85,22 +86,8 @@ function dialogAtFirst(props: HostsPageProps): HostsDialog | undefined {
 	return props.poolDialog;
 }
 
-/** What the page last did, over the list, and saying it: a change made, or why one couldn't be. */
-function useSaid() {
-	const [notice, setNotice] = useState<{ readonly level: "info" | "error"; readonly text: string }>();
-	return {
-		notice,
-		dismiss: () => setNotice(undefined),
-		say: (text: string) => setNotice({ level: "info", text }),
-		sayFailed: (caught: unknown, otherwise: string) =>
-			setNotice({ level: "error", text: messageOf(caught, otherwise) }),
-	};
-}
-
-type Say = ReturnType<typeof useSaid>;
-
 /** Check for updates: Kantel's latest release read again now, rather than within the hour. Absent where it can't be. */
-function useUpdateCheck(check: HostsSource["checkForUpdates"], { say, sayFailed }: Say, reload: () => void) {
+function useUpdateCheck(check: HostsSource["checkForUpdates"], { say, sayFailed }: Said, reload: () => void) {
 	const [checking, setChecking] = useState(false);
 	if (check === undefined) return undefined;
 	return {
@@ -128,7 +115,7 @@ function useUpdateCheck(check: HostsSource["checkForUpdates"], { say, sayFailed 
  * Make default, one change at a time, from any pool's menu: Kantel makes the one it handles last the default, so two in
  * flight could land in either order. It is greyed out on every pool until the change settles.
  */
-function useMakeDefault(source: HostsSource, { say, sayFailed }: Say, change: (id: string, pool: Pool) => void) {
+function useMakeDefault(source: HostsSource, { say, sayFailed }: Said, change: (id: string, pool: Pool) => void) {
 	const [gate] = useState(oneAtATime);
 	const [defaulting, setDefaulting] = useState(false);
 	const makeDefault = (pool: Pool) =>
@@ -157,7 +144,7 @@ export function HostsPage(props: HostsPageProps) {
 	// Rows asked to open (each time Move sandboxes off begins on one), by host ID.
 	const [openings, setOpenings] = useState<ReadonlyMap<string, number>>(new Map());
 	const said = useSaid();
-	const { notice, say, sayFailed } = said;
+	const { say, sayFailed } = said;
 	// The deployment's hosts only.
 	const updates = useUpdateCheck(owner === undefined ? source.checkForUpdates : undefined, said, reload);
 	const { defaulting, makeDefault } = useMakeDefault(source, said, poolsRead.change);
@@ -246,18 +233,7 @@ export function HostsPage(props: HostsPageProps) {
 					{hosting === "hosted" ? " At home or behind NAT is fine." : null}
 				</p>
 			)}
-			{notice === undefined ? null : (
-				<Notice
-					level={notice.level}
-					action={
-						<Button size="xs" variant="ghost" onClick={said.dismiss}>
-							Dismiss
-						</Button>
-					}
-				>
-					{notice.text}
-				</Notice>
-			)}
+			<SaidNotice of={said} />
 			{poolsRead.failed === undefined ? null : (
 				<Notice
 					level="error"

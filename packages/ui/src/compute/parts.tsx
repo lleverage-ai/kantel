@@ -3,9 +3,12 @@
 // alike, and turn into the same stacked cards on a phone.
 
 import { type ComponentProps, type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
+import { Button } from "../primitives/button.tsx";
 import { ChevronDownIcon } from "../primitives/icons.tsx";
 import { SideScroll } from "../primitives/side-scroll.tsx";
+import { Skeleton } from "../primitives/spinner.tsx";
 import { StatusLabel } from "../primitives/status.tsx";
+import { Notice } from "../primitives/surface.tsx";
 import {
 	HOST_UNREACHABLE_LABEL,
 	HOST_UNREACHABLE_STATUS,
@@ -485,6 +488,36 @@ export function CapacityBar({ share, children }: { share: number; children: Reac
 				<span className={`block h-full rounded-mark ${tone}`} style={{ width: `${Math.round(clamped * 100)}%` }} />
 			</span>
 		</span>
+	);
+}
+
+/** In place of a table while its list is read. */
+export function TableSkeleton({ rows, lines = 1 }: { rows: number; lines?: number }) {
+	return (
+		<div className={tableFrame} aria-busy="true">
+			<div className="flex flex-col gap-3 p-4">
+				{Array.from({ length: rows }, (_, row) => (
+					// biome-ignore lint/suspicious/noArrayIndexKey: they never move.
+					<Skeleton key={row} lines={lines} />
+				))}
+			</div>
+		</div>
+	);
+}
+
+/** In place of what couldn't be read: why, or `otherwise`, and Try again. */
+export function ReadFailed({ error, otherwise, onRetry }: { error: unknown; otherwise: string; onRetry: () => void }) {
+	return (
+		<Notice
+			level="error"
+			action={
+				<Button size="sm" onClick={onRetry}>
+					Try again
+				</Button>
+			}
+		>
+			{messageOf(error, otherwise)}
+		</Notice>
 	);
 }
 

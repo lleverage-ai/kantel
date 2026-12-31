@@ -3,15 +3,13 @@
 // in while that code loads and while its readings do, each the size of what takes its place, so nothing moves.
 
 import { type ReactNode, useEffect, useState } from "react";
-import { Button } from "../primitives/button.tsx";
 import { SegmentedControl } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
 import { TelemetryIcon } from "../primitives/lucide.tsx";
 import { skeletonClass } from "../primitives/spinner.tsx";
 import { isChunkLoadError, reloadForNewBuild, trackSpeculativeLoad } from "../primitives/stale-build.ts";
-import { Notice } from "../primitives/surface.tsx";
 import type { Sandbox, SandboxesSource, UsageRange } from "./compute-model.ts";
-import { messageOf } from "./parts.tsx";
+import { ReadFailed } from "./parts.tsx";
 import { breathe, METRICS, type Metric } from "./usage-sparkline.tsx";
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -202,16 +200,7 @@ export function SandboxMetricsDialog({
 			) : error === undefined ? (
 				<MetricsShape sandbox={sandbox} />
 			) : (
-				<Notice
-					level="error"
-					action={
-						<Button size="sm" onClick={load}>
-							Try again
-						</Button>
-					}
-				>
-					{messageOf(error, "Couldn't open metrics. Try again in a moment.")}
-				</Notice>
+				<ReadFailed error={error} otherwise="Couldn't open metrics. Try again in a moment." onRetry={load} />
 			)}
 		</Dialog>
 	);

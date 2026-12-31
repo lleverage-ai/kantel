@@ -8,6 +8,7 @@ import { Button, buttonClass, buttonLabelClass } from "../primitives/button.tsx"
 import { SelectField, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
 import { keepingFocus } from "../primitives/focus.ts";
+import { plural } from "../primitives/format.ts";
 import { ChevronDownIcon } from "../primitives/icons.tsx";
 import { CloseIcon, FilterIcon } from "../primitives/lucide.tsx";
 import { Menu } from "../primitives/menu.tsx";
@@ -188,7 +189,7 @@ function FilterDialog({
 						Clear
 					</Button>
 					<Button type="submit" variant="primary">
-						{`Show ${left} ${left === 1 ? "sandbox" : "sandboxes"}`}
+						{`Show ${plural(left, "sandbox", "sandboxes")}`}
 					</Button>
 				</>
 			}

@@ -294,21 +294,21 @@ export function NewSandboxDialog({
 	account: ComputeAccount;
 	hosting: HostingMode;
 	/** What the hosts offer: all the account may use, or with `hostId` that one host's, or with `poolId` that pool's. */
-	shapes?: (hostId?: string, poolId?: string) => Promise<SandboxShapes>;
+	shapes?: ((hostId?: string, poolId?: string) => Promise<SandboxShapes>) | undefined;
 	/** The hosts it may be put on (`SandboxesSource.hosts`); absent or none, no picker. */
-	hosts?: () => Promise<readonly HostChoice[]>;
+	hosts?: (() => Promise<readonly HostChoice[]>) | undefined;
 	/** The account's pools (`SandboxesSource.pools`); absent, or one, no picker. */
-	pools?: () => Promise<readonly Pool[]>;
+	pools?: (() => Promise<readonly Pool[]>) | undefined;
 	/** The pool picked at first, by ID; absent, the default. */
-	pool?: string;
-	savedSnapshots?: () => Promise<readonly SavedSnapshot[]>;
-	environments?: () => Promise<readonly Environment[]>;
-	templates?: () => Promise<readonly Template[]>;
-	template?: string;
+	pool?: string | undefined;
+	savedSnapshots?: (() => Promise<readonly SavedSnapshot[]>) | undefined;
+	environments?: (() => Promise<readonly Environment[]>) | undefined;
+	templates?: (() => Promise<readonly Template[]>) | undefined;
+	template?: string | undefined;
 	/** The saved snapshot picked at first, by ID, which sets the type to its own. */
-	from?: string;
+	from?: string | undefined;
 	/** A sandbox the new one starts set as: its type, size, template, environments, pool and stops, not its files. */
-	like?: Sandbox;
+	like?: Sandbox | undefined;
 	now: number;
 	onClose: () => void;
 	/**

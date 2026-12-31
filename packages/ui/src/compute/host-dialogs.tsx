@@ -4,31 +4,8 @@ import { type ReactNode, useState } from "react";
 import { Button } from "../primitives/button.tsx";
 import { TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
-import { type Host, messageOf } from "./compute-model.ts";
-
-/** A dialog's one change: it closes once that is made, and otherwise stays with why it couldn't be. */
-function useDialogChange(onClose: () => void, otherwise: string) {
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
-	const close = () => {
-		setFailure(undefined);
-		onClose();
-	};
-	const make = (change: Promise<void>) => {
-		setBusy(true);
-		change.then(
-			() => {
-				setBusy(false);
-				close();
-			},
-			(caught: unknown) => {
-				setBusy(false);
-				setFailure(messageOf(caught, otherwise));
-			},
-		);
-	};
-	return { busy, failure, setFailure, close, make };
-}
+import type { Host } from "./compute-model.ts";
+import { useDialogChange } from "./dialog-change.tsx";
 
 /**
  * A limit's bytes as GB to edit, unrounded, so that reading it back (`limitBytes`) gives the same bytes: the shortest

@@ -1,0 +1,28 @@
+import { useState } from "react";
+
+/**
+ * Deleting one of a list of snapshots: the one it asks about, what the dialog that asks is given (`ConfirmDelete`), and
+ * the list without those deleted here, ahead of the next read. `onDeleted` says it, and reads the list again.
+ */
+export function useSnapshotDelete<T extends { readonly id: string }>(
+	remove: (id: string) => Promise<void>,
+	onDeleted: (gone: T) => void,
+) {
+	const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set());
+	const [deleting, setDeleting] = useState<T>();
+	return {
+		left: (snapshots: readonly T[]) => snapshots.filter(({ id }) => !removed.has(id)),
+		deleting,
+		ask: setDeleting,
+		confirm: {
+			open: deleting !== undefined,
+			onClose: () => setDeleting(undefined),
+			onDelete: async () => {
+				if (deleting === undefined) return;
+				await remove(deleting.id);
+				setRemoved((current) => new Set(current).add(deleting.id));
+				onDeleted(deleting);
+			},
+		},
+	};
+}

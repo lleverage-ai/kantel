@@ -1,7 +1,7 @@
 // A sandbox's Overview: the ways in, its environments, how it's doing, and what it is.
 
 import { CopyButton } from "../primitives/controls.tsx";
-import { compactAge } from "../primitives/format.ts";
+import { agoText, compactAge } from "../primitives/format.ts";
 import { CheckIcon, MinusCircleIcon } from "../primitives/icons.tsx";
 import { BaseOutdatedBadge, behindText } from "./base-outdated.tsx";
 import {
@@ -27,7 +27,6 @@ import { SandboxMounts } from "./sandbox-mounts.tsx";
 import { listsPorts, SandboxPorts } from "./sandbox-ports.tsx";
 import { SandboxSsh } from "./sandbox-ssh.tsx";
 import { hasWaysIn } from "./sandbox-view.ts";
-import { agoText } from "./snapshots-page.tsx";
 
 const dt = "text-muted";
 const dd = "m-0 min-w-0 text-fg";

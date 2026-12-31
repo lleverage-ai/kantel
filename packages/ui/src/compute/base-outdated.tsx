@@ -3,19 +3,17 @@
 // page and the Snapshots page show the same one. Kantel never patches a running sandbox; it moves to the latest base
 // when it restarts on it, and a snapshot only by saving a new one.
 
-import { compactAge } from "../primitives/format.ts";
+import { agoText, plural } from "../primitives/format.ts";
 import { AlertIcon } from "../primitives/icons.tsx";
 import { Badge } from "../primitives/status.tsx";
 import { Tooltip } from "../primitives/tooltip.tsx";
 import type { SandboxBase } from "./compute-model.ts";
 
-const count = (value: number, one: string, many: string): string => `${value} ${value === 1 ? one : many}`;
-
 /** "6 days, 3 versions behind", "1 version behind", "under a day behind". */
 export function behindText(behind: { readonly days: number; readonly versions: number }): string {
 	const parts = [
-		...(behind.days > 0 ? [count(behind.days, "day", "days")] : []),
-		...(behind.versions > 0 ? [count(behind.versions, "version", "versions")] : []),
+		...(behind.days > 0 ? [plural(behind.days, "day")] : []),
+		...(behind.versions > 0 ? [plural(behind.versions, "version")] : []),
 	];
 	return parts.length === 0 ? "under a day behind" : `${parts.join(", ")} behind`;
 }
@@ -33,7 +31,7 @@ export function baseOutdatedTitle(
 	const latest =
 		base.latest === undefined
 			? "a newer version is out"
-			: `the latest is ${base.latest.version}${now === undefined ? "" : `, built ${builtText(base.latest.builtAt, now)}`}`;
+			: `the latest is ${base.latest.version}${now === undefined ? "" : `, built ${agoText(base.latest.builtAt, now)}`}`;
 	const behind = base.behind === undefined ? "" : ` (${behindText(base.behind)})`;
 	const security = base.security === true ? " It has security fixes." : "";
 	const next =
@@ -42,12 +40,6 @@ export function baseOutdatedTitle(
 			: "Sandboxes started from it start on the old base. Save a new snapshot from a sandbox restarted on latest to refresh it.";
 	return `${on}; ${latest}${behind}.${security} ${next}`;
 }
-
-/** "3h ago", "just now". */
-const builtText = (at: number, now: number): string => {
-	const age = compactAge(at, now);
-	return age === "now" ? "just now" : `${age} ago`;
-};
 
 /**
  * "Base outdated", amber, or red when the newer base has security fixes, with the versions in its tooltip. Nothing
