@@ -126,6 +126,8 @@ function setup(
 		/** Awaited inside the backend's file write, before it is made: throwing fails it. */
 		readonly onWrite?: (path: string, fence: number | undefined) => Promise<void>;
 		readonly now?: () => number;
+		/** In place of the recording one. */
+		readonly backend?: SandboxBackend;
 	} = {},
 ) {
 	const { backend, recorded } = recordingBackend(
@@ -138,7 +140,7 @@ function setup(
 	/** The bodies of the webhook requests sent. */
 	const sent: string[] = [];
 	const api = createComputeApi({
-		backend,
+		backend: options.backend ?? backend,
 		...(options.store === undefined ? {} : { store: options.store }),
 		...(options.secretsKey === undefined ? {} : { secretsKey: options.secretsKey }),
 		...(options.now === undefined ? {} : { now: options.now }),
@@ -685,6 +687,76 @@ describe("no protected value leaves Kantel but to its sandbox's host", () => {
 		]) {
 			expect(JSON.stringify(records)).not.toContain(SECRET);
 		}
+	});
+});
+
+describe("what is one sandbox's", () => {
+	it("goes to the host it was placed on as it starts, not the one it was on before, and to its own once it runs", async () => {
+		let placed: string | undefined = STUB_HOST_ID;
+		let booting: Promise<void> | undefined;
+		const { backend } = recordingBackend();
+		const held: SandboxBackend = {
+			...backend,
+			placedOn: async () => {
+				if (placed === undefined) throw new Error("the database is away");
+				return placed;
+			},
+			start: async (...args) => {
+				await booting;
+				return backend.start(...args);
+			},
+			create: async (spec) => {
+				await booting;
+				return backend.create(spec);
+			},
+		};
+		const { api, tom } = setup({ backend: held });
+		const { service } = api;
+		const environment = await githubEnvironment(tom);
+		/** Whether each of a sandbox's is given to a host: its protected values, its signing key and its env. */
+		const given = async (hostId: string, id: string) =>
+			(
+				await Promise.all([
+					service.protectedTable(hostId, id),
+					service.signingKey(hostId, id),
+					service.sandboxEnv(hostId, id),
+				])
+			).map((answer) => answer !== undefined);
+		const all = [true, true, true];
+		const none = [false, false, false];
+		const hold = () => {
+			let release: () => void = () => undefined;
+			booting = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			return release;
+		};
+
+		// Its first boot, whose record names no host yet: what its setup needs is there for the host that boots it.
+		placed = "host_selected";
+		let release = hold();
+		const { id } = await tom.createSandbox({ environment: environment.id });
+		expect((await tom.getSandbox(id)).state).toBe("starting");
+		expect(await given("host_selected", id)).toEqual(all);
+		expect(await given(STUB_HOST_ID, id)).toEqual(none);
+		release();
+		await service.idle();
+		expect(await given("host_selected", id)).toEqual(none);
+		expect(await given(STUB_HOST_ID, id)).toEqual(all);
+
+		// Started again elsewhere: its record still names the host it stopped on.
+		await tom.stopSandbox(id, { wait: true });
+		release = hold();
+		await tom.startSandbox(id);
+		expect((await tom.getSandbox(id)).state).toBe("starting");
+		expect(await given("host_selected", id)).toEqual(all);
+		expect(await given(STUB_HOST_ID, id)).toEqual(none);
+		// Where it is placed can't be read: the host is told to ask again, not that the sandbox isn't its own.
+		placed = undefined;
+		await expect(service.protectedTable("host_selected", id)).rejects.toThrow("the database is away");
+		placed = "host_selected";
+		release();
+		await service.idle();
 	});
 });
 
