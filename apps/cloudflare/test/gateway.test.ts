@@ -4,11 +4,13 @@
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { COMPUTE_BODY_LIMIT } from "@kantel/compute";
 import { isKantelError } from "@kantel/contracts";
 import { DEFAULT_HOST_RELEASES_URL } from "@kantel/hosts/releases";
 import { API_KEY_BODY_LIMIT } from "@kantel/identity/http";
 import { createMockAccess } from "@kantel/identity/testing";
 import { describe, expect, it } from "vitest";
+import { HOST_REGISTER_BODY_LIMIT } from "../src/bodies.ts";
 import { gatewayConfig, HOSTED_PORTS_DOMAIN } from "../src/config.ts";
 import { createGateway } from "../src/gateway.ts";
 import { routeRequest, STACK_NAME } from "../src/route.ts";
@@ -354,6 +356,46 @@ describe("routing POST /v1/keys", () => {
 		expect(seen).toEqual([`${STACK_NAME} POST /v1/keys {"name":"a"}`, `${STACK_NAME} POST /v1/keys/key_1/revoke {}`]);
 		expect((await post("/v1/keys", "x".repeat(API_KEY_BODY_LIMIT + 1))).status).toBe(413);
 		expect(seen).toHaveLength(2);
+	});
+
+	it("holds every route's body to its own limit, and passes a file on however long it is", async () => {
+		const taken: number[] = [];
+		const stack = {
+			idFromName: (name: string) => name,
+			get: () => ({
+				fetch: async (request: Request) => {
+					taken.push((await request.arrayBuffer()).byteLength);
+					return new Response(null, { status: 204 });
+				},
+			}),
+		};
+		const env = { STACK: stack, ASSETS: { fetch: async () => new Response(null) } };
+		const chunk = 64 * 1024;
+		/** A body of `size` that says its length, or comes in chunks without saying it. */
+		const send = async (method: string, path: string, size: number, declared: boolean) => {
+			let left = size;
+			const chunks = new ReadableStream<Uint8Array>({
+				pull(controller) {
+					if (left > 0) controller.enqueue(new Uint8Array(Math.min(left, chunk)));
+					left -= chunk;
+					if (left <= 0) controller.close();
+				},
+			});
+			const headers = declared ? { "content-length": String(size) } : undefined;
+			const init = { method, body: chunks, headers, duplex: "half" } as RequestInit;
+			const { status } = await routeRequest(new Request(`${BASE}${path}`, init), env);
+			return [status, ...taken.splice(0)];
+		};
+		const commands = "/v1/sandboxes/sbx_1/commands";
+		for (const declared of [true, false]) {
+			expect(await send("POST", commands, COMPUTE_BODY_LIMIT, declared)).toEqual([204, COMPUTE_BODY_LIMIT]);
+			const part = COMPUTE_BODY_LIMIT + chunk;
+			expect(await send("PUT", "/v1/sandboxes/sbx_1/files/parts", part, declared)).toEqual([204, part]);
+			expect(await send("POST", "/v1/hosts/register", HOST_REGISTER_BODY_LIMIT + 1, declared)).toEqual([413]);
+		}
+		expect(await send("POST", commands, COMPUTE_BODY_LIMIT + 1, true)).toEqual([413]);
+		// Not known to be too long until it has come: the stack is given enough to refuse it too, and no more.
+		expect(await send("POST", commands, 8 * COMPUTE_BODY_LIMIT, false)).toEqual([413, COMPUTE_BODY_LIMIT + 1]);
 	});
 
 	it("answers /healthz itself and sends every other /v1 path to the stack object", async () => {

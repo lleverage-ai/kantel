@@ -18,10 +18,10 @@ import type { SqlValue } from "@kantel/sql";
 import { syncSqliteDriver } from "@kantel/sql/sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ObjectSqlLike, objectSqlDriver } from "../src/audit-outbox.ts";
+import { HOST_REGISTER_BODY_LIMIT } from "../src/bodies.ts";
 import {
 	COMPUTE_MEMBERS_ONLY,
 	createStackCompute,
-	HOST_REGISTER_BODY_LIMIT,
 	hostCredential,
 	revivingStub,
 	type StackCompute,

@@ -105,6 +105,40 @@ describe("a host's link in an object of its own", { timeout: 60_000 }, () => {
 		await eventually(() => expect(again.got).toEqual(["again"]));
 	});
 
+	it("tells a caller to try again when it can't read what for, as from a Worker of another version", async () => {
+		const { worker, hostId } = await setup();
+		const links = await worker.miniflare.getDurableObjectNamespace("HOST_LINKS");
+		const link = links.get(links.idFromName(hostId));
+		const unknown = btoa(JSON.stringify({ hostId, to: "elsewhere" }));
+		for (const way of [undefined, "%", btoa("{}"), unknown]) {
+			const headers: Record<string, string> = way === undefined ? {} : { "x-kantel-way": way };
+			const answer = await link.fetch(`${ORIGIN}/v1/hosts/connect`, { headers });
+			expect([answer.status, answer.headers.get("retry-after")]).toEqual([503, "1"]);
+			expect(await answer.json()).toMatchObject({ error: { code: "unavailable" } });
+		}
+	});
+
+	it("refuses a body longer than its route takes as it comes, in workerd too", async () => {
+		const worker = await startWorker("");
+		closers.push(() => worker.close());
+		const send = async (path: string, megabytes: number) => {
+			let left = megabytes;
+			const body = new ReadableStream<Uint8Array>({
+				pull(controller) {
+					if (left-- > 0) controller.enqueue(new Uint8Array(1024 * 1024).fill(32));
+					else controller.close();
+				},
+			});
+			const init = { method: "POST", body, duplex: "half" } as never;
+			const answer = await worker.miniflare.dispatchFetch(`${ORIGIN}${path}`, init);
+			await answer.text();
+			return answer.status;
+		};
+		// Asked with no sign-in, so its body is always read.
+		expect(await send("/v1/auth/device", 1)).not.toBe(413);
+		expect(await send("/v1/auth/device", 3)).toBe(413);
+	});
+
 	it("serves a desktop, whose watchers can only watch", async () => {
 		const { worker, id } = await setup();
 		const desktop = async (viewOnly: boolean) => {

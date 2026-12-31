@@ -24,12 +24,12 @@
  * `agent-plane-archive-2026-11-03` tag (`e496aeb2`). Their Durable Object classes stay exported, inert
  * (`src/retired.ts`), so the deploy deletes neither them nor their storage.
  */
-import { API_KEYS_PATH, INVITES_PATH, KantelError } from "@kantel/contracts";
+import { KantelError } from "@kantel/contracts";
 import { CONSOLE_PAGE_HEADERS } from "@kantel/contracts/console-page";
 import { HOSTS_DESKTOP_PATH } from "@kantel/hosts/desktop";
 import { HOSTS_CONNECT_PATH } from "@kantel/hosts/http";
 import { HOSTS_TUNNEL_PATH } from "@kantel/hosts/tunnel";
-import { API_KEY_BODY_LIMIT } from "@kantel/identity/http";
+import { SIGN_IN_PREFIX, withinLimit } from "./bodies.ts";
 import { type GatewayVars, isPortName, portsDomainOf } from "./config.ts";
 import type { SocketRefusal } from "./relays.ts";
 import { isWebSocket, relaySocket } from "./sockets.ts";
@@ -39,11 +39,6 @@ export const STACK_NAME = "m1";
 
 /** Whether the stack object is up, and which version it runs. A deploy reaches the Worker some minutes before it. */
 export const STACK_HEALTH_PATH = "/healthz/stack";
-
-/** Sign-in's routes (`/auth/otp/…`, `/auth/session/end`, `/auth/oauth/…`), served by the stack. */
-export const SIGN_IN_PREFIX = "/auth/";
-/** Their bodies are an email and a code: refused past this before the stack reads them. */
-const SIGN_IN_BODY_LIMIT = 4096;
 
 /** Something that answers a request: a Durable Object stub, or the assets fetcher. */
 export interface Answers {
@@ -101,49 +96,6 @@ export function namedObject<Id, Stub>(namespace: NamedObjects<Id, Stub>, name: s
 	return namespace.get(namespace.idFromName(name), { locationHint: locationHint(vars) });
 }
 
-const tooLarge = (limit: number) =>
-	Response.json(
-		{ error: { code: "invalid", message: `The body is larger than ${limit} bytes` } },
-		{ status: 413, headers: { "cache-control": "no-store" } },
-	);
-
-/** The request with its body read here, up to `limit`, or a 413. */
-export async function buffered(request: Request, limit: number): Promise<Request | Response> {
-	// A GET or HEAD has no body to bound, and a Request can't be made with one (sign-in with GitHub and Google's
-	// start and callback are GETs).
-	if (request.method === "GET" || request.method === "HEAD") return request;
-	const body = await readLimited(request, limit);
-	if (body === undefined) return tooLarge(limit);
-	return new Request(request.url, { method: request.method, headers: request.headers, body });
-}
-
-/** The whole body, or `undefined` once it passes `limit` bytes. Counts what arrives, not what Content-Length claims. */
-export async function readLimited(request: Request, limit: number): Promise<Uint8Array<ArrayBuffer> | undefined> {
-	const declared = Number(request.headers.get("content-length") ?? "0");
-	if (declared > limit) return undefined;
-	if (request.body === null) return new Uint8Array();
-	const reader = request.body.getReader();
-	const chunks: Uint8Array[] = [];
-	let size = 0;
-	for (;;) {
-		const { done, value } = await reader.read();
-		if (done) break;
-		size += value.byteLength;
-		if (size > limit) {
-			await reader.cancel();
-			return undefined;
-		}
-		chunks.push(value);
-	}
-	const body = new Uint8Array(size);
-	let offset = 0;
-	for (const chunk of chunks) {
-		body.set(chunk, offset);
-		offset += chunk.byteLength;
-	}
-	return body;
-}
-
 /** What of a request says where it goes, its body left out: the stack asks for that only if it serves the request. */
 export interface RequestHead {
 	readonly method: string;
@@ -168,9 +120,6 @@ export interface RouteEnv<StackId = unknown, LinkId = unknown>
 	readonly HOST_LINKS?: NamedObjects<LinkId>;
 	readonly ASSETS: Answers;
 }
-
-const routeRefused = (status: number, code: string, message: string, headers: { [name: string]: string } = {}) =>
-	Response.json({ error: { code, message } }, { status, headers: { "cache-control": "no-store", ...headers } });
 
 type ObjectErrorMarks = {
 	readonly retryable?: unknown;
@@ -207,22 +156,38 @@ export async function routeRequest<StackId>(request: Request, env: RouteEnv<Stac
 	} catch (error) {
 		if (!isTransientObjectError(error)) throw error;
 		console.warn("kantel: a Durable Object was reset or overloaded under a request; answered 503", error);
-		return routeRefused(503, "unavailable", "Kantel is restarting or busy; try again shortly", {
-			"retry-after": retryAfter(error),
-		});
+		return tryAgain(retryAfter(error));
 	}
 }
+
+/** What a request that can't be answered just now is told: a host dials again on it, as a client asks again. */
+export const tryAgain = (seconds: string): Response =>
+	Response.json(
+		{ error: { code: "unavailable", message: "Kantel is restarting or busy; try again shortly" } },
+		{ status: 503, headers: { "cache-control": "no-store", "retry-after": seconds } },
+	);
 
 /** Where the Worker says what a request it hands a host's object is for. Only ever read there, and always set here. */
 const WAY_HEADER = "x-kantel-way";
 
-/** What `toHostObject` wrote, taken off the request. */
-export function wayOf<Way>(request: Request): { readonly way: Way; readonly request: Request } {
+/**
+ * What `toHostObject` wrote, taken off the request. No way where it isn't there or can't be read, as from a Worker of
+ * another version during a deploy.
+ */
+export function wayOf<Way extends { readonly hostId: string }>(
+	request: Request,
+): { readonly way: Way | undefined; readonly request: Request } {
 	const headers = new Headers(request.headers);
 	const text = headers.get(WAY_HEADER) ?? "";
 	headers.delete(WAY_HEADER);
-	const bytes = Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
-	return { way: JSON.parse(new TextDecoder().decode(bytes)) as Way, request: new Request(request, { headers }) };
+	const passed = new Request(request, { headers });
+	try {
+		const bytes = Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
+		const way = JSON.parse(new TextDecoder().decode(bytes)) as Way | null;
+		return { way: typeof way?.hostId === "string" ? way : undefined, request: passed };
+	} catch {
+		return { way: undefined, request: passed };
+	}
 }
 
 /**
@@ -272,21 +237,11 @@ async function routeOnce<StackId>(request: Request, env: RouteEnv<StackId>): Pro
 	if (path === "/healthz") return Response.json({ ok: true, service: "kantel" });
 	const stack = namedObject(env.STACK, STACK_NAME, env);
 	if (path === STACK_HEALTH_PATH) return stack.fetch(request);
-	// Email-code sign-in: the stack answers it on the public origin only, and 404s it anywhere else.
-	if (path.startsWith(SIGN_IN_PREFIX)) {
-		const forwarded = await buffered(request, SIGN_IN_BODY_LIMIT);
-		if (forwarded instanceof Response) return forwarded;
-		return stack.fetch(forwarded);
+	// Sign-in: the stack answers it on the public origin only, and 404s it anywhere else.
+	if (path === "/v1" || path.startsWith("/v1/") || path.startsWith(SIGN_IN_PREFIX)) {
+		return withinLimit(request, (bounded) => stack.fetch(bounded));
 	}
-	if (path !== "/v1" && !path.startsWith("/v1/")) return consoleAsset(request, env);
-	const keysOrInvites = [API_KEYS_PATH, INVITES_PATH].some((base) => path === base || path.startsWith(`${base}/`));
-	if (request.method === "POST" && keysOrInvites) {
-		// Issuing or revoking a key or an invite: the stack refuses a stranger before it reads the small JSON body.
-		const forwarded = await buffered(request, API_KEY_BODY_LIMIT);
-		if (forwarded instanceof Response) return forwarded;
-		return stack.fetch(forwarded);
-	}
-	return stack.fetch(request);
+	return consoleAsset(request, env);
 }
 
 /** Where the console's build puts its scripts, styles and fonts, each named by a hash of its contents. */
