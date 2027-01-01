@@ -188,3 +188,17 @@ describe("an answer whose body fails part way", () => {
 		expect(Date.now() - started).toBeLessThan(2_000);
 	});
 });
+
+describe("a buffered body", () => {
+	it("delivers single-chunk and multi-chunk bodies verbatim without extra bytes from a shared slab", async () => {
+		const server = await serve(async (request) => {
+			const got = new Uint8Array(await request.arrayBuffer());
+			return new Response(got, { status: 200 });
+		}, 5_000);
+		for (const payload of [new Uint8Array([1, 2, 3, 4, 5]), new Uint8Array(256 * 1024).map((_, i) => i & 0xff)]) {
+			const response = await fetch(`${server.url}/v1/projects`, { method: "POST", body: payload });
+			expect(response.status).toBe(200);
+			expect(new Uint8Array(await response.arrayBuffer())).toEqual(payload);
+		}
+	});
+});

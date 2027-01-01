@@ -30,13 +30,25 @@ func response(header http.Header, body []byte, oneByte bool) *http.Response {
 }
 
 func TestScrubResponseHeaders(t *testing.T) {
-	resp := response(http.Header{"X-Echo": {"token " + githubValue}, "Set-Cookie": {"a=" + npmValue, "b=c"}}, nil, false)
+	resp := response(http.Header{
+		"X-Echo":       {"token " + githubValue},
+		"X-Escaped":    {"%67hp_" + githubValue[4:]},
+		"X-Near-Miss":  {githubValue[:4] + "not-the-secret"},
+		"Set-Cookie":   {"a=" + npmValue, "b=c"},
+		"Content-Type": {"application/json"},
+	}, nil, false)
 	resp.Body = http.NoBody
 	if err := NewFixed(testEntries()).ScrubResponse(resp); err != nil {
 		t.Fatal(err)
 	}
 	if got := resp.Header.Get("X-Echo"); got != "token "+phGitHub {
 		t.Fatalf("X-Echo is %q", got)
+	}
+	if got := resp.Header.Get("X-Escaped"); got != phGitHub {
+		t.Fatalf("X-Escaped is %q", got)
+	}
+	if got := resp.Header.Get("X-Near-Miss"); got != githubValue[:4]+"not-the-secret" {
+		t.Fatalf("X-Near-Miss is %q", got)
 	}
 	if got := resp.Header.Values("Set-Cookie"); len(got) != 2 || got[0] != "a="+phNPM || got[1] != "b=c" {
 		t.Fatalf("Set-Cookie is %q", got)

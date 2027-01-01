@@ -118,3 +118,32 @@ func BenchmarkScrubResponses(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkScrubHeaders is an HTTP response with 15 typical headers and no protected value in them.
+func BenchmarkScrubHeaders(b *testing.B) {
+	sc := newScrubber([]Entry{
+		{Placeholder: phGitHub, Value: githubValue},
+		{Placeholder: phAwkward, Value: awkwardValue},
+	})
+	h := http.Header{
+		"Content-Type":              {"application/json; charset=utf-8"},
+		"Date":                      {"Fri, 01 Jan 2027 20:00:00 GMT"},
+		"Server":                    {"cloudflare"},
+		"Cache-Control":             {"private, max-age=60, s-maxage=60"},
+		"Etag":                      {`W/"4a8b9c0d1e2f3a4b5c6d7e8f"`},
+		"Vary":                      {"Accept, Authorization, Cookie, X-GitHub-OTP"},
+		"X-Request-Id":              {"9f8e7d6c-5b4a-3210-fedc-ba9876543210"},
+		"X-Ratelimit-Limit":         {"5000"},
+		"X-Ratelimit-Remaining":     {"4999"},
+		"X-Ratelimit-Reset":         {"1798837200"},
+		"X-Frame-Options":           {"deny"},
+		"X-Content-Type-Options":    {"nosniff"},
+		"Strict-Transport-Security": {"max-age=31536000; includeSubdomains; preload"},
+		"Referrer-Policy":           {"origin-when-cross-origin, strict-origin-when-cross-origin"},
+		"Set-Cookie":                {"_octo=GH1.1.123456789.1798833600; Path=/; Domain=github.com; Secure; SameSite=Lax"},
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		sc.header(h)
+	}
+}

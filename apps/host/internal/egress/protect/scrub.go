@@ -263,7 +263,7 @@ func spellingPrefixes(s string, depth, n int) []string {
 
 // mayBegin reports whether a match can begin at s, where buf[s] starts an escape: whether the text there begins as
 // one of the gate's spellings. With fewer than gateLen bytes left, it can't tell, so it says yes.
-func (sc *scrubber) mayBegin(buf []byte, s int) bool {
+func mayBegin[T ~string | ~[]byte](sc *scrubber, buf T, s int) bool {
 	if len(buf)-s < gateLen {
 		return true
 	}
@@ -283,6 +283,33 @@ func (sc *scrubber) mayBegin(buf []byte, s int) bool {
 		node = next
 	}
 	return sc.gate[node].match
+}
+
+func (sc *scrubber) mayBegin(buf []byte, s int) bool {
+	return mayBegin(sc, buf, s)
+}
+
+// mayMatch reports whether any byte in buf passes the prefilter and needs full matching at EOF.
+func mayMatch[T ~string | ~[]byte](sc *scrubber, buf T) bool {
+	for s := 0; s < len(buf); s++ {
+		b0 := buf[s]
+		if !sc.starts[b0] {
+			continue
+		}
+		if escapeStart[b0] {
+			if mayBegin(sc, buf, s) {
+				return true
+			}
+		} else if s+1 < len(buf) {
+			b1 := buf[s+1]
+			if sc.twoByte[b0][b1>>6]&(1<<(b1&63)) != 0 {
+				return true
+			}
+		} else if sc.oneByte[b0] {
+			return true
+		}
+	}
+	return false
 }
 
 // step scrubs buf, holding back only from the first byte where a match has begun but runs past the end of buf, so
@@ -385,14 +412,64 @@ func (sc *scrubber) matchAt(d *decoder, s int) (end, which int, short bool) {
 
 // replace scrubs a whole buffer, answering whether anything changed.
 func (sc *scrubber) replace(b []byte) ([]byte, bool) {
+	var d *decoder
+	return sc.replaceWith(&d, b)
+}
+
+// replaceWith scrubs a whole buffer, allocating neither a decoder nor an output slice until needed, and reusing *dp
+// across calls when non-nil.
+func (sc *scrubber) replaceWith(dp **decoder, b []byte) ([]byte, bool) {
 	if sc == nil || len(b) == 0 {
 		return b, false
 	}
-	out, _, _ := sc.step(nil, b, true)
-	if bytes.Equal(out, b) {
+	var dst []byte
+	matched := false
+	pos := 0
+	for s := 0; s < len(b); s++ {
+		b0 := b[s]
+		if !sc.starts[b0] {
+			continue
+		}
+		if escapeStart[b0] {
+			if !mayBegin(sc, b, s) {
+				continue
+			}
+		} else if s+1 < len(b) {
+			b1 := b[s+1]
+			if sc.twoByte[b0][b1>>6]&(1<<(b1&63)) == 0 {
+				continue
+			}
+		} else if !sc.oneByte[b0] {
+			continue
+		}
+		if *dp == nil {
+			*dp = new(decoder)
+		}
+		d := *dp
+		d.buf = b
+		d.eof = true
+		end, which, _ := sc.matchAt(d, s)
+		d.buf = nil
+		if which < 0 {
+			continue
+		}
+		if !matched {
+			dst = make([]byte, 0, len(b))
+			matched = true
+		}
+		dst = append(dst, b[pos:s]...)
+		dst = append(dst, sc.repl[which]...)
+		pos = end
+		s = end - 1
+	}
+	if !matched {
 		return b, false
 	}
-	return out, true
+	dst = append(dst, b[pos:]...)
+	if bytes.Equal(dst, b) {
+		return b, false
+	}
+	return dst, true
 }
 
 type matchState struct{ off, k int }
