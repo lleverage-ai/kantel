@@ -63,6 +63,10 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 			AND COUNT(*) FILTER (WHERE ${isNamed}) = ?
 			AND COUNT(*) FILTER (WHERE (id || ':' || version) IN (${postgres ? "SELECT jsonb_array_elements_text(CAST(? AS jsonb))" : "SELECT value FROM json_each(?)"})) = ?
 		FROM compute_api_records WHERE ${savedOfAccount})`;
+	/** One of the values of a JSON array bound as one parameter, so one statement whatever their number. */
+	const inJson = postgres
+		? "= ANY (ARRAY(SELECT jsonb_array_elements_text(CAST(? AS jsonb))))"
+		: "IN (SELECT value FROM json_each(?))";
 	const undeletedStateList = UNDELETED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
 	const expiredAutomaticSql = `SELECT data FROM compute_api_records
 		WHERE kind = 'snapshots'
@@ -71,8 +75,8 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 			AND ${snapshotExpires} IS NOT NULL
 			AND ${snapshotExpires} <= ?
 		ORDER BY ${postgres ? "seq" : "+seq"}`;
-	// Those that name one of the snapshots asked for: whether each depends on it is `sandboxSnapshotDependencies`'s to say.
-	const undeleted = `kind = 'sandboxes' AND ${textField(postgres, "state")} IN (${undeletedStateList})`;
+	// Those of the accounts asked for that name one of the snapshots asked for: whether each depends on it is `sandboxSnapshotDependencies`'s to say.
+	const undeleted = `kind = 'sandboxes' AND ${textField(postgres, "accountId")} ${inJson} AND ${textField(postgres, "state")} IN (${undeletedStateList})`;
 	const named = (["latestSnapshotId", "pausedSnapshotId", "source.snapshotId", "upgrading.snapshotId"] as const)
 		.map((path) => (postgres ? `(doc #>> '{${path.replace(".", ",")}}')` : `json_extract(data, '$.${path}')`))
 		.map((id) => `${id} IN (SELECT id FROM wanted)`)
@@ -171,17 +175,13 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 			const uses = new Map<string, number>();
 			const wanted = new Set(snapshotIds);
 			if (wanted.size === 0) return uses;
-			// The IDs as one JSON array, so one statement whatever their number. The few upgraded are all read, and counted
-			// for both the snapshots they name.
-			const isWanted = postgres
-				? "= ANY (ARRAY(SELECT jsonb_array_elements_text(CAST(? AS jsonb))))"
-				: "IN (SELECT value FROM json_each(?))";
+			// The few upgraded are all read, and counted for both the snapshots they name.
 			const [source, upgraded] = [snapshotOf(postgres, "source"), snapshotOf(postgres, "upgradedFrom")];
 			const snapshotted = `kind = 'sandboxes' AND ${accountIs} AND (${source} IS NOT NULL OR ${upgraded} IS NOT NULL)`;
 			const rows = await driver.query(
 				`SELECT source, upgraded, COUNT(*) AS uses FROM (
 					SELECT ${source} AS source, NULL AS upgraded FROM compute_api_records
-						WHERE ${snapshotted} AND ${upgraded} IS NULL AND ${source} ${isWanted}
+						WHERE ${snapshotted} AND ${upgraded} IS NULL AND ${source} ${inJson}
 					UNION ALL
 					SELECT ${source}, ${upgraded} FROM compute_api_records WHERE ${snapshotted} AND ${upgraded} > ''
 				) AS named GROUP BY source, upgraded`,
@@ -308,10 +308,14 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 				`The account's saved snapshots kept changing as one was saved; gave up after ${UPDATE_ATTEMPTS} tries`,
 			);
 		},
-		async snapshotDependents(snapshotIds) {
-			const wanted = new Set(snapshotIds);
+		async snapshotDependents(asked) {
+			const wanted = new Set(asked.map(({ id }) => id));
 			if (wanted.size === 0) return new Set();
-			const rows = await driver.query(snapshotDependentsSql, [JSON.stringify([...wanted])]);
+			const accounts = new Set(asked.map(({ accountId }) => accountId));
+			const rows = await driver.query(snapshotDependentsSql, [
+				JSON.stringify([...wanted]),
+				JSON.stringify([...accounts]),
+			]);
 			return new Set(
 				rows
 					.flatMap((row) => sandboxSnapshotDependencies(withoutNulls(parse<StoredSandbox>(row))))
@@ -323,12 +327,9 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 			const wanted = new Set(refs);
 			if (wanted.size === 0) return counts;
 			const refField = textField(postgres, "ref");
-			const isWanted = postgres
-				? "= ANY (ARRAY(SELECT jsonb_array_elements_text(CAST(? AS jsonb))))"
-				: "IN (SELECT value FROM json_each(?))";
 			const rows = await driver.query(
 				`SELECT ${refField} AS ref, COUNT(*) AS count FROM compute_api_records
-					WHERE kind = 'snapshots' AND ${refField} ${isWanted}
+					WHERE kind = 'snapshots' AND ${refField} ${inJson}
 					GROUP BY ${refField}`,
 				[JSON.stringify([...wanted])],
 			);

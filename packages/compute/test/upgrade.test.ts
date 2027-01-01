@@ -1694,7 +1694,7 @@ describe("upgrading an isolate into a snapshot", () => {
 		const stored = await api.store.sandboxes.get(sandbox.id);
 		expect(stored).toMatchObject({ type: "isolate", state: "error", reason: HOST_REVOKED_REASON });
 		expect(stored?.upgrading).toBeUndefined();
-		expect([...(await api.store.snapshotDependents([saved.id]))]).toEqual([]);
+		expect([...(await api.store.snapshotDependents([saved]))]).toEqual([]);
 	});
 
 	it("depends on the snapshot while it is under way, and refuses one deleted before it began", async () => {
