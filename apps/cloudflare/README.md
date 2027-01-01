@@ -195,10 +195,11 @@ that isn't 32 bytes of base64 stops the object starting, naming the setting and 
 file is additive, so a deploy keeps the key.
 
 Webhooks' signing secrets, and the header values of telemetry exports and proxies' upstreams, are sealed with the same
-key once the var `KANTEL_SEAL_STORED_SECRETS` is `on` (`wrangler.jsonc`), those stored already included. Every version
-since it was added reads both forms, and none before it reads the sealed one: set it to `on` in a deploy after the one
-that brings it, and to `undo` before a rollback past that one, waiting for the log to say that none is sealed. The stack
-object's alarm converts what is stored, 100 records at a time, whether or not requests come.
+key while the var `KANTEL_SEAL_STORED_SECRETS` is `on`, as `wrangler.jsonc` has it, those stored already included. With it
+on, the stack doesn't start without the key: set the key before the first deploy, or the var to `off`. Every version since
+it was added reads both forms, and none before it reads the sealed one: a deployment that has run an older one first
+deploys a newer with the var `off`. Set it to `undo` before a rollback past that one, waiting for the log to say that none
+is sealed. The stack object's alarm converts what is stored, 100 records at a time, whether or not requests come.
 
 ### Release checks
 
