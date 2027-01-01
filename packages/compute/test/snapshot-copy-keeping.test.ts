@@ -352,7 +352,9 @@ describe.each(STORES)("a copy a create is to have fetched, stored $name", { time
 		expect(await recorded()).toEqual([refs[0]]);
 		await expect(claim(2)).rejects.toMatchObject({
 			code: "exhausted",
-			message: expect.stringContaining("may keep 5.0 GiB of saved snapshots on the host host_b, and has 3.0 GiB"),
+			message: expect.stringContaining(
+				"may keep 5.0 GiB of saved snapshots on a host that could fetch this one, and has 3.0 GiB",
+			),
 		});
 		// Nor does a pass find room beside it.
 		const fetches: string[] = [];
