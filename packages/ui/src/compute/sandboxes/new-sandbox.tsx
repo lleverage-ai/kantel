@@ -48,7 +48,7 @@ import {
 	withTemplate,
 } from "./new-sandbox-form.ts";
 import { newSandboxView, placeOf, withSize } from "./new-sandbox-view.ts";
-import { AUTO_STOP_CHOICES, IDLE_STOP_CHOICES, IDLE_STOP_HINT, stopChoices } from "./sandbox-actions.tsx";
+import { AUTO_STOP_CHOICES, IDLE_STOP_CHOICES, IDLE_STOP_HINT, stopChoices } from "./sandbox-stops.tsx";
 
 /**
  * New sandbox's size. A microVM: vCPUs, then memory, which follows the vCPUs within what each may hold; a tick marks each

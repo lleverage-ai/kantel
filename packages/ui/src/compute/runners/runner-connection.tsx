@@ -263,7 +263,7 @@ export function Connection({
 									</td>
 									<td className={td} data-phone="pair">
 										<span className="tabular-nums">{runnersText(kind)}</span>
-										<span className={cellSub}>At most {kind.maxRunners}</span>
+										<span className={cellSub}>of up to {kind.maxRunners}</span>
 									</td>
 									<td className={`${td} w-0 text-right`}>
 										<Menu

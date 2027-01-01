@@ -11,7 +11,7 @@ import { isPlaceholder } from "../live-sandboxes.ts";
 import { NamedFailure } from "../missed-changes.tsx";
 import { unlessAskedSince } from "../run-requests.ts";
 import { TickBox } from "../tick-box.tsx";
-import { DeleteDialog } from "./sandbox-actions.tsx";
+import { DeleteDialog } from "./sandbox-dialogs.tsx";
 import type { RowCalls } from "./sandbox-row-actions.tsx";
 import { failuresText, keepShown, retryTargets, settledInTurns, stillToDo } from "./sandbox-selection.ts";
 
