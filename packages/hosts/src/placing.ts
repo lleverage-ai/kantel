@@ -8,12 +8,14 @@ import { DISK_COPY_TIMEOUT_MS, type OnHost, TEMPLATE_BUILD_TIMEOUT_MS } from "./
 import type { LinkedCompute, PoolPlacement } from "./compute-link.ts";
 import { storedFacts } from "./facts.ts";
 import type { ReliableHub } from "./host-calls.ts";
-import { answerLost, takenErrors, unanswered, unansweredErrors } from "./host-errors.ts";
+import { answerLost, unanswered, unansweredErrors } from "./host-errors.ts";
 import type { HostRoom } from "./host-room.ts";
 import { shortId } from "./ids.ts";
 import { deletionOf, type LeftCopies, orphanOf } from "./left-copies.ts";
 import { mountHandoff, mountsParam } from "./mount-handoff.ts";
 import { asReported, type PlacementRecords, samePlacement } from "./placement-records.ts";
+import { admissionOf, type Chosen, chosenHost, createParams, type Takers, takersOf } from "./placing-choice.ts";
+import { failedPlacing, lostCopyOf, putBackLost, refuseTaken, strayToDelete, taken } from "./placing-outcomes.ts";
 import {
 	HOST_FEATURES,
 	type HostEgress,
@@ -24,19 +26,9 @@ import {
 	type HostSandbox,
 	type HostStickyDisk,
 	type HostTemplateBoot,
-	needsEgressPolicy,
 	type SandboxTier,
 } from "./protocol.ts";
-import { buildsTemplateImages, enforcesPolicy, runsTemplates, sane, supportsGitSigning } from "./reported-host.ts";
-import {
-	bootsFreshInstead,
-	type Candidate,
-	type Placement as HostPlacement,
-	isRefusal,
-	makesCustomShapes,
-	place,
-	type Shape,
-} from "./scheduler.ts";
+import type { Candidate, Shape } from "./scheduler.ts";
 import { type HostRecord, type HostStore, isLeftover, type PlacementRecord } from "./store.ts";
 
 export interface CreateSandboxInput {
@@ -126,21 +118,6 @@ export interface SandboxPlacement {
 /** How many times a create places itself when creates at once take the vCPUs its pool lets the host chosen book. */
 const VCPU_PLACE_ATTEMPTS = 3;
 const SANDBOX_ID = /^[a-z0-9][a-z0-9_-]{2,62}$/;
-
-/** A shape as asked: whole vCPUs (0 for an isolate) and memory in MiB, at least 128, and a microVM's whole GiB of disk. */
-export function shapeIn(shape: Shape, tier: SandboxTier): Shape {
-	const { vcpus, memoryMiB, diskGiB } = shape;
-	if (!Number.isInteger(vcpus) || !Number.isInteger(memoryMiB) || memoryMiB < 128) {
-		throw new KantelError("invalid", "A shape is whole vCPUs and at least 128 MiB of memory");
-	}
-	if (tier === "microvm" ? vcpus < 1 : vcpus !== 0) {
-		throw new KantelError("invalid", tier === "microvm" ? "A microVM has at least 1 vCPU" : "An isolate has no vCPUs");
-	}
-	if (diskGiB === undefined) return { vcpus, memoryMiB };
-	if (tier !== "microvm") throw new KantelError("invalid", "An isolate has no disk of its own");
-	if (!Number.isInteger(diskGiB) || diskGiB < 1) throw new KantelError("invalid", "A disk is whole GiB, at least 1");
-	return { vcpus, memoryMiB, diskGiB };
-}
 
 /**
  * Refusals of a create's or fork's answer that came after its admission was taken (`settleAdmitted`): what it made is
@@ -261,25 +238,15 @@ export function createPlacing(options: PlacingOptions): Placing {
 	/**
 	 * The copy a create or fork made on its host after its admission went, where it can't be fenced there
 	 * (`fenceOrphan`) because the sandbox is placed on another host now (a create of the same ID since): deleted on its
-	 * host now, which has just answered. Never where the placement is on that host (its own fence, or a newer admission
-	 * there, whose copy has this ID), unless the host tells the two apart (`HOST_FEATURES.admissions`); nor where it owes
-	 * that host a copy's removal (which deletes it), or has a move or upgrade under way (which may have a copy there). Best
-	 * effort: one its host doesn't take is logged, and deleted as the host next says hello with it (`reconcile`).
+	 * host now, which has just answered, where it may be (`strayToDelete`). Best effort: one its host doesn't take is
+	 * logged, and deleted as the host next says hello with it (`reconcile`).
 	 */
 	const deleteStray = async (admitted: PlacementRecord): Promise<void> => {
 		const latest = await store.getPlacement(admitted.sandboxId);
 		const tellsApart =
 			latest?.admission !== admitted.admission &&
 			storedFacts((await store.getHost(admitted.hostId))?.facts)?.features?.includes(HOST_FEATURES.admissions) === true;
-		if (
-			latest === undefined ||
-			(latest.hostId === admitted.hostId && (!tellsApart || latest.fenced !== undefined)) ||
-			latest.cleanup?.hostId === admitted.hostId ||
-			latest.move !== undefined ||
-			latest.upgrade !== undefined
-		) {
-			return;
-		}
+		if (!strayToDelete(latest, admitted.hostId, tellsApart)) return;
 		// Now or never, unless it can only find its own: sent later, it could find what was placed on this host since.
 		await onHost(admitted.hostId, HostMethods.delete, deletionOf(admitted), tellsApart ? {} : { once: true }).then(
 			() => log(`[hosts] sandbox ${admitted.sandboxId}'s late copy deleted on host ${admitted.hostId}`),
@@ -327,11 +294,6 @@ export function createPlacing(options: PlacingOptions): Placing {
 
 	/** Refusals of an admission because its sandbox's placement had changed since it was read: read again, it may go in. */
 	const changedErrors = new WeakSet<object>();
-	const taken = (message: string) => {
-		const error = new KantelError("conflict", message);
-		takenErrors.add(error);
-		return error;
-	};
 
 	/**
 	 * Admits a new placement (a create, a snapshot's restore, a never-placed start, a fork) on its host: the one rule
@@ -365,19 +327,16 @@ export function createPlacing(options: PlacingOptions): Placing {
 	};
 
 	/**
-	 * A create or fork that failed. What the host refused, or a call that never reached it, made nothing: its placement
-	 * goes. One sent and never answered may have made the sandbox there, so its placement stays, `starting`, counted on
-	 * that host, until the host says: its event once it is made, or its next hello (what it holds, or `lost`). Answers the
-	 * error to throw, which says the outcome isn't known.
+	 * Does with the placement of a create or fork that failed what its failure says (`failedPlacing`), and answers the
+	 * error to throw: of one never answered, that its outcome isn't known.
 	 */
 	const unplace = async (
 		placement: PlacementRecord,
 		host: HostRecord | undefined,
 		error: unknown,
 	): Promise<unknown> => {
-		// Its host may have something under its ID already, which can only be an earlier attempt's, made late. The placement
-		// becomes that one's, for its fence to find out whose it is and delete it by that: nothing it leaves is untracked.
-		if (isKantelError(error, "conflict")) {
+		const outcome = failedPlacing(error);
+		if (outcome === "another's") {
 			const left = await store.updatePlacement(placement.sandboxId, (latest) => {
 				if (!samePlacement(latest, placement) || latest.fenced !== undefined) return undefined;
 				return { ...orphanOf(latest, clock.now()), unidentified: true };
@@ -385,7 +344,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 			if (left !== undefined) report(fenceConnected(left.hostId));
 			return error;
 		}
-		if (!unanswered(error)) {
+		if (outcome === "removed") {
 			// Its own only: refused late, it may have been given up on, and the sandbox placed again.
 			await store.removePlacementIf(placement.sandboxId, (latest) => samePlacement(latest, placement));
 			return error;
@@ -414,91 +373,14 @@ export function createPlacing(options: PlacingOptions): Placing {
 		return latest !== undefined && ours(latest);
 	};
 
-	/**
-	 * Refuses a create or fork whose ID is placed already. One its host has since said it doesn't have (`lost`, by its
-	 * hello) may be made again: the compute plane retries a create that went unanswered this way. One still `starting`
-	 * from such a create isn't known either way yet; one its host has is there, for a delete to end. A later attempt's
-	 * than `attempt` stands whatever became of it: this one was given up on.
-	 */
-	const refuseTaken = (existing: PlacementRecord | undefined, attempt = 0) => {
-		// A copy no longer wanted (`orphan`), or being deleted on its host now, is never placed over: its delete, which
-		// names the sandbox alone, would take what is made there.
-		if (existing?.orphan === true || existing?.deleter !== undefined) {
-			throw taken("A sandbox with that ID is still being deleted on its host; try again later");
-		}
-		if (existing === undefined) return;
-		if ((existing.attempt ?? 0) > attempt) throw taken("The sandbox has been made again since");
-		if (existing.state === "lost") return;
-		if (existing.state === "starting") {
-			throw taken(
-				"A sandbox with that ID is being made, or its host hasn't said yet whether it made it; try again once it has",
-			);
-		}
-		throw taken("A sandbox with that ID exists");
-	};
-
-	/**
-	 * What a create that makes a lost host's sandbox again (`CreateSandboxInput.replacesLost`) owes that host, from its
-	 * placement as it is: the fenced copy's removal (`cleanup`, `fenced`) where that host's fence holds it, and owes no
-	 * other host anything; what an earlier try of it owes, where that try's host said it doesn't have it (`lost`, never
-	 * fenced); nothing where it has no placement (its fence was done, the copy deleted). `conflict` otherwise: a try still
-	 * being made, a placement owing another host, or one that isn't this lost host's.
-	 */
-	const lostCopyOf = (
-		existing: PlacementRecord | undefined,
-		lostHost: string,
-	): PlacementRecord["cleanup"] | undefined => {
-		if (existing === undefined) return undefined;
-		// A late copy of a deleted sandbox (`orphan`) isn't a lost host's: it is still to be deleted.
-		const clear = existing.move === undefined && existing.upgrade === undefined && existing.orphan !== true;
-		if (clear && existing.hostId === lostHost && existing.fenced !== undefined && existing.cleanup === undefined) {
-			return {
-				hostId: lostHost,
-				operationId: shortId("lst"),
-				tier: existing.tier,
-				fenced: true,
-				...(existing.admission === undefined ? {} : { admission: existing.admission }),
-			};
-		}
-		const owes = existing.cleanup;
-		if (
-			clear &&
-			existing.hostId !== lostHost &&
-			existing.state === "lost" &&
-			existing.fenced === undefined &&
-			(owes === undefined || (owes.fenced === true && owes.hostId === lostHost))
-		) {
-			return owes;
-		}
-		throw new KantelError(
-			"conflict",
-			existing.state === "starting"
-				? "The sandbox is being made again on another host, or its host hasn't said yet whether it made it"
-				: "The sandbox's placement isn't the one its lost host's fence holds, or a copy of it on another host is still to be deleted",
-		);
-	};
-
-	/**
-	 * Puts back the placement a create that made a lost host's sandbox again took over (`replacesLost`), once that create
-	 * failed: only while the placement is still the one it wrote, so what was fenced stays fenced and its copy's removal
-	 * owed. Where there was none, the create's goes.
-	 */
-	const putBackLost = async (written: PlacementRecord, previous: PlacementRecord | undefined): Promise<void> => {
-		const ours = (latest: PlacementRecord) => samePlacement(latest, written) && latest.state === "starting";
-		// The fenced copy's removal, done meanwhile (its host back): not owed again.
-		const cleaned = (latest: PlacementRecord) => written.cleanup !== undefined && latest.cleanup === undefined;
-		// Nothing to put back: there was none, or what was there was that fenced copy, deleted now.
-		const gone = (latest: PlacementRecord) =>
-			previous === undefined || (cleaned(latest) && previous.hostId === written.cleanup?.hostId);
+	/** Leaves the placement of a create that made a lost host's sandbox again, and failed, as `putBackLost` says. */
+	const putBack = async (written: PlacementRecord, previous: PlacementRecord | undefined): Promise<void> => {
+		const outcome = (latest: PlacementRecord) => putBackLost(latest, written, previous, clock.now());
 		const left = await store.updatePlacement(written.sandboxId, (latest) => {
-			if (previous === undefined || !ours(latest) || gone(latest)) return undefined;
-			if (cleaned(latest)) {
-				const { cleanup: _done, ...rest } = previous;
-				return { ...rest, updatedAt: clock.now() };
-			}
-			return { ...previous, updatedAt: clock.now() };
+			const back = outcome(latest);
+			return typeof back === "string" ? undefined : back;
 		});
-		if (left === undefined) await store.removePlacementIf(written.sandboxId, (latest) => ours(latest) && gone(latest));
+		if (left === undefined) await store.removePlacementIf(written.sandboxId, (latest) => outcome(latest) === "removed");
 	};
 
 	const poolSettings = (settings: PoolPlacement | undefined) => ({
@@ -506,91 +388,10 @@ export function createPlacing(options: PlacingOptions): Placing {
 		...(settings?.balanced === true ? { balanced: true } : {}),
 	});
 
-	/**
-	 * Where a create goes (`place`) among the hosts `input` may use (`hostIds`, of `listed`): its tier and shape checked,
-	 * then only hosts that run what it needs (templates, egress policy, sticky disks), and among them the one placement
-	 * prefers with room. Refused `exhausted` (a refusal's reason) when none has room, or of the hosts named, none is up.
-	 */
-	async function placeAmong(
-		input: CreateSandboxInput,
-		listed: readonly HostRecord[],
-	): Promise<{
-		readonly tier: SandboxTier;
-		readonly shape: Shape | undefined;
-		readonly chosen: HostPlacement;
-		/** Its template as the host chosen boots it: without its snapshot where an emptier host boots it fresh. */
-		readonly template: HostTemplateBoot | undefined;
-	}> {
-		const tier = input.tier;
-		if (tier !== "microvm" && tier !== "isolate") throw new KantelError("invalid", "tier is microvm or isolate");
-		const shape = input.shape === undefined ? undefined : shapeIn(input.shape, tier);
-		const only = input.hostIds === undefined ? undefined : new Set(input.hostIds);
-		// A sandbox's snapshot is on the hosts named: the one it was taken on and those with a copy, or one about to fetch it.
-		if (input.from !== undefined && (only === undefined || only.size === 0)) {
-			throw new KantelError("invalid", "A sandbox made from a snapshot goes on a host that holds it");
-		}
-		// The hosts without the template snapshot that may boot it fresh instead.
-		const fresh = new Set(
-			input.template?.snapshot === undefined || only === undefined
-				? []
-				: (input.freshHosts ?? []).filter((hostId) => !only.has(hostId)),
-		);
-		if (input.template !== undefined && tier !== "microvm") {
-			throw new KantelError("invalid", "A sandbox made from a template is a microVM");
-		}
-		// A template snapshot is on the hosts named: the one that built it and those with a copy, any of which restores it.
-		if (input.template?.snapshot !== undefined && (only === undefined || only.size === 0)) {
-			throw new KantelError("invalid", "A sandbox made from a template snapshot goes on a host that holds it");
-		}
-		const usable = listed
-			.map(sane)
-			.filter((host) => only === undefined || only.has(host.id) || fresh.has(host.id))
-			// An account's own host takes only that account's sandboxes, whatever the caller named.
-			.filter((host) => host.accountId === undefined || host.accountId === input.owner);
-		// A template goes only to a host that runs templates; a custom image's only to one that builds them.
-		const templating =
-			input.template === undefined
-				? usable
-				: usable.filter(input.template.image === undefined ? runsTemplates : buildsTemplateImages);
-		if (templating.length === 0 && usable.length > 0) {
-			throw placementError(
-				"not_supported",
-				"no_host_for_template",
-				"No host that could take it runs templates; upgrade kantel-host",
-			);
-		}
-		// Grants and protected variables go only where they are enforced.
-		const enforcing = needsEgressPolicy(input.egress) ? templating.filter(enforcesPolicy) : templating;
-		if (enforcing.length === 0 && templating.length > 0) {
-			throw placementError(
-				"not_supported",
-				"no_host_enforces_egress",
-				"No host that could take it enforces egress grants or protected variables; upgrade kantel-host",
-			);
-		}
-		// Sticky disks go only where they can be attached.
-		const sticky = (input.stickyDisks?.length ?? 0) > 0;
-		if (sticky && tier !== "microvm") throw new KantelError("invalid", "Sticky disks are a microVM's");
-		const stickyHosts = sticky
-			? enforcing.filter((host) => host.facts?.features?.includes(HOST_FEATURES.stickyDisks) === true)
-			: enforcing;
-		if (stickyHosts.length === 0 && enforcing.length > 0) {
-			throw placementError(
-				"not_supported",
-				"no_host_for_type",
-				"No host that could take it runs sticky disks; upgrade kantel-host",
-			);
-		}
-		// Host-side Git signing goes only to microVM hosts that support it.
-		const wantsGitSigning = input.gitSigning !== undefined && tier === "microvm";
-		const hosts = wantsGitSigning ? stickyHosts.filter(supportsGitSigning) : stickyHosts;
-		if (hosts.length === 0 && stickyHosts.length > 0) {
-			throw placementError(
-				"not_supported",
-				"no_host_for_type",
-				"No host that could take it supports host-side Git signing; upgrade kantel-host",
-			);
-		}
+	/** Where a create goes (`takersOf`, `chosenHost`), of `listed`, with what each host that can take it has booked now. */
+	async function placeAmong(input: CreateSandboxInput, listed: readonly HostRecord[]): Promise<Takers & Chosen> {
+		const takers = takersOf(input, listed);
+		const { tier, hosts } = takers;
 		const poolIds =
 			tier === "microvm" && compute.link?.poolPlacements !== undefined
 				? [...new Set(hosts.flatMap((host) => (host.poolId === undefined ? [] : [host.poolId])))]
@@ -616,48 +417,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 				...poolSettings(host.poolId === undefined ? undefined : settings.get(host.poolId)),
 			};
 		});
-		const request = {
-			tier,
-			...(input.size === undefined ? {} : { size: input.size }),
-			...(shape === undefined ? {} : { shape }),
-			...(input.owner === undefined ? {} : { owner: input.owner }),
-			...(input.labels === undefined ? {} : { labels: input.labels }),
-			// A host holding each disk's head (the version asked for) is preferred.
-			...(sticky ? { stickyDisks: input.stickyDisks } : {}),
-		};
-		let template = input.template;
-		let chosen = place(
-			request,
-			candidates.filter((candidate) => !fresh.has(candidate.host.id)),
-		);
-		// On a host with the template snapshot, unless that host would be much fuller than the emptiest without it, which
-		// boots the template fresh instead. With no room on any host with it, the caller boots it fresh elsewhere.
-		let swappedFresh = false;
-		if (!isRefusal(chosen) && fresh.size > 0) {
-			const instead = place(
-				request,
-				candidates.filter((candidate) => fresh.has(candidate.host.id)),
-			);
-			if (!isRefusal(instead) && template !== undefined && bootsFreshInstead(chosen, instead)) {
-				const { snapshot: _restore, ...boot } = template;
-				template = boot;
-				chosen = instead;
-				swappedFresh = true;
-			}
-		}
-		if (!isRefusal(chosen) && !swappedFresh && template !== undefined && input.templateSnapshots !== undefined) {
-			const hostSnapshot = input.templateSnapshots[chosen.host.id];
-			if (hostSnapshot !== undefined) {
-				template = { ...template, snapshot: hostSnapshot };
-			}
-		}
-		if (isRefusal(chosen)) {
-			// From a snapshot it goes only on the hosts that hold it: those not being up is the reason, not a lack of hosts.
-			const pinned = input.from !== undefined || input.template?.snapshot !== undefined;
-			const reason = pinned && chosen.code === "no_host" ? "host_unavailable" : chosen.code;
-			throw placementError("exhausted", reason, chosen.reason);
-		}
-		return { tier, shape, chosen, template };
+		return { ...takers, ...chosenHost(input, takers, candidates) };
 	}
 
 	return {
@@ -673,44 +433,22 @@ export function createPlacing(options: PlacingOptions): Placing {
 			const replacing = input.replacesLost;
 			/** The placement it may replace, and what that owes: refused where it may not. */
 			const replaceable = (existing: PlacementRecord | undefined) => {
-				if (replacing !== undefined) return { existing, owed: lostCopyOf(existing, replacing.hostId) };
+				if (replacing !== undefined) return { existing, owed: lostCopyOf(existing, replacing.hostId, shortId("lst")) };
 				refuseTaken(existing, input.attempt);
 				return { existing, owed: undefined };
 			};
 			let over = replaceable(read);
 			// Never on the lost host itself.
 			const candidates = replacing === undefined ? listed : listed.filter((host) => host.id !== replacing.hostId);
-			const sticky = (input.stickyDisks?.length ?? 0) > 0;
 			const placed = async () => {
-				const { tier, shape, chosen, template } = await placeAmong(input, candidates);
-				const now = clock.now();
-				const placement: PlacementRecord = {
-					sandboxId,
-					admission: shortId("adm"),
-					hostId: chosen.host.id,
-					tier,
-					size: chosen.size.name,
-					...(input.owner === undefined ? {} : { owner: input.owner }),
-					vcpus: chosen.size.vcpus,
-					memoryMiB: chosen.size.memoryMiB,
-					diskGiB: chosen.size.diskGiB,
-					state: "starting",
-					createdAt: now,
-					updatedAt: now,
-					...(input.attempt === undefined ? {} : { attempt: input.attempt }),
-					...(template?.snapshot === undefined ? {} : { templateSnapshotId: template.snapshot }),
-					...(template?.snapshot !== undefined && input.templateSnapshotImages?.[chosen.host.id] !== undefined
-						? { templateImage: input.templateSnapshotImages[chosen.host.id] }
-						: {}),
-					...(input.template?.snapshot !== undefined && template?.snapshot === undefined
-						? { templateBootedFresh: true as const }
-						: {}),
-					...(over.owed === undefined ? {} : { cleanup: over.owed }),
-				};
+				const placing = await placeAmong(input, candidates);
+				const { chosen } = placing;
+				const named = { sandboxId, admission: shortId("adm"), owed: over.owed };
+				const placement = admissionOf(input, placing, named, clock.now());
 				// Only while its host still takes sandboxes in its pool, and, under its pool's vCPU cap, still has the vCPUs: a
 				// drain or move since the hosts were read refuses it, and so do creates at once that took the last vCPUs.
 				const admitted = await admit(placement, input.poolId, chosen.host.name, chosen.maxVcpus, over.existing);
-				return { tier, shape, chosen, template, placement, admitted };
+				return { placing, placement, admitted };
 			};
 			// A create another took the vCPUs from places again, on what is booked now: another host, or none.
 			let attempt: Awaited<ReturnType<typeof placed>> | undefined;
@@ -741,7 +479,8 @@ export function createPlacing(options: PlacingOptions): Placing {
 					});
 				}
 			}
-			const { tier, shape, chosen, template, placement, admitted } = attempt;
+			const { placing, placement, admitted } = attempt;
+			const { chosen, template } = placing;
 			if (over.owed?.fenced === true) fenceSoon(over.owed.hostId);
 			const release = reserve(chosen.host.id, chosen.size.memoryMiB, chosen.size.diskGiB);
 			const mounts = mountHandoff(chosen.host.facts?.features, input.mounts);
@@ -749,34 +488,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 				const sandbox = await onHost<HostSandbox>(
 					chosen.host.id,
 					HostMethods.create,
-					{
-						sandboxId,
-						admission: placement.admission,
-						tier,
-						// A custom shape goes as its numbers (the host names it); a named size by its name.
-						size: tier === "isolate" || chosen.custom ? "" : chosen.size.name,
-						...(chosen.custom
-							? { vcpus: chosen.size.vcpus, memoryMiB: chosen.size.memoryMiB, diskGiB: chosen.size.diskGiB }
-							: {}),
-						// What an isolate asked for, recorded by a host that knows of it.
-						...(tier === "isolate" && shape !== undefined && makesCustomShapes(chosen.host)
-							? { memoryMiB: shape.memoryMiB }
-							: {}),
-						...(input.from === undefined ? {} : { from: input.from }),
-						// Its template boots as the size or custom shape placed, restoring its snapshot only if built as that.
-						...(template === undefined ? {} : { template }),
-						...(input.owner === undefined ? {} : { owner: input.owner }),
-						...(input.env === undefined ? {} : { env: input.env }),
-						...(input.sshAuthorizedKeys === undefined ? {} : { sshAuthorizedKeys: input.sshAuthorizedKeys }),
-						...(input.egress === undefined ? {} : { egress: input.egress }),
-						...(input.revision === undefined ? {} : { revision: input.revision }),
-						...(input.gitSigning === undefined || tier !== "microvm" ? {} : { gitSigning: input.gitSigning }),
-						...(input.signingVersion === undefined || tier !== "microvm"
-							? {}
-							: { signingVersion: input.signingVersion }),
-						...mountsParam(mounts),
-						...(sticky ? { stickyDisks: input.stickyDisks } : {}),
-					},
+					{ ...createParams(input, placement, placing), ...mountsParam(mounts) },
 					// From a template, as long as a build: a fresh boot pulls its base image and runs its setup. From a sandbox's
 					// snapshot, as long as its disk takes to copy.
 					{
@@ -805,7 +517,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 				if (!unanswered(error)) release();
 				// What a lost host's fence held is put back: its copy's removal is still owed.
 				if (replacing !== undefined && !unanswered(error)) {
-					await putBackLost(placement, over.existing);
+					await putBack(placement, over.existing);
 					throw error;
 				}
 				throw await unplace(placement, chosen.host, error);

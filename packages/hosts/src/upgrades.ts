@@ -11,7 +11,8 @@ import type { HostRoom } from "./host-room.ts";
 import { shortId } from "./ids.ts";
 import type { LeftCopies } from "./left-copies.ts";
 import type { PlacementRecords } from "./placement-records.ts";
-import { type CreateSandboxInput, type SandboxPlacement, shapeIn } from "./placing.ts";
+import type { CreateSandboxInput, SandboxPlacement } from "./placing.ts";
+import { shapeIn } from "./placing-choice.ts";
 import {
 	GUEST_FEATURES,
 	HOST_FEATURES,
