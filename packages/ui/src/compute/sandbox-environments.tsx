@@ -66,7 +66,7 @@ export function SandboxEnvironments({
 	onNotice,
 	attachOpen = false,
 }: SandboxEnvironmentsProps) {
-	const { state: read, reload, pending: reading } = useLoad(() => source.list(sandboxId), [source, sandboxId]);
+	const { state: read, reload, pending } = useLoad(() => source.list(sandboxId), [source, sandboxId]);
 	useReloadOn(refreshKey, reload);
 	// What an attach or a detach answered, ahead of the next read.
 	const [answered, setAnswered] = useState<SandboxEnvironmentList>();
@@ -86,7 +86,7 @@ export function SandboxEnvironments({
 	// A running sandbox sets up what is pending in the background, and its host takes its rules, with nothing else about
 	// it changing.
 	const settingUp = state === "running" && (listed ?? []).some((env) => env.pending);
-	useReadAgain(settingUp || shown?.rulesPending === true, reading, reload);
+	useReadAgain(settingUp || shown?.rulesPending === true, { state: read, pending, reload });
 
 	return (
 		<section className="flex min-w-0 flex-col gap-2" aria-labelledby="sandbox-environments">

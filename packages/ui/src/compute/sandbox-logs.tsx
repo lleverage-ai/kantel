@@ -493,7 +493,7 @@ export function SandboxLogs({
 	);
 	// But an event is written after its change shows, however long after where a write had to be tried again, and nothing
 	// says when: so they are also read now and then, while they are on screen.
-	useOnScreenTimer(happened.reload, happened.pending ? undefined : EVENTS_AGAIN_MS, happened.pending);
+	useOnScreenTimer(happened.reload, happened.pending ? undefined : EVENTS_AGAIN_MS, happened.lastRead);
 
 	// Only what is shown is waited for, so one history that can't be read leaves the other to be seen.
 	const needed = [

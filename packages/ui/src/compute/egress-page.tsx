@@ -93,7 +93,7 @@ export function EgressPage({
 	const [filter, setFilter] = useState<LogFilter>(initialFilter);
 	const egress = saved ?? (state.status === "ready" ? state.value : undefined);
 	const settled = !pending && (state.status !== "ready" || state.stale === undefined);
-	useReadAgain(egress?.pending === true, pending, reload);
+	useReadAgain(egress?.pending === true, { state, pending, reload });
 	const newer = useNewerEgress(egress, follow && running && settled, reload);
 	const back = embedded ? null : (
 		<a

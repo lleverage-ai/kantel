@@ -2,6 +2,7 @@
 // is read whole again when that fails or there is too much of it.
 
 import { type DependencyList, useEffect, useRef } from "react";
+import type { useLoad } from "../primitives/load.ts";
 import { afterOnScreen, useOnScreenTimer } from "../primitives/page-shown.ts";
 
 /** How often Follow reads what is new, in milliseconds. */
@@ -14,11 +15,15 @@ const AGAIN_MS = 3000;
 
 /**
  * Reads what a page shows again, a while after each read ends, while `on`: it shows something unfinished that changes
- * with nothing to say so. Not while `reading`, which it would overtake, nor while the page is off screen (it reads at
+ * with nothing to say so. Not while a read is under way, which it would overtake, nor while the page is off screen (it reads at
  * once on return if one came due).
  */
-export function useReadAgain(on: boolean, reading: boolean, reload: () => void): void {
-	useOnScreenTimer(reload, on && !reading ? AGAIN_MS : undefined, reading);
+export function useReadAgain(
+	on: boolean,
+	{ state, pending, reload }: Pick<ReturnType<typeof useLoad>, "state" | "pending" | "reload">,
+): void {
+	// From the read, which is another each time: one that ends before React draws it under way never shows as `pending`.
+	useOnScreenTimer(reload, on && !pending ? AGAIN_MS : undefined, state);
 }
 
 /**

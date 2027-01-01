@@ -178,6 +178,7 @@ describe("what each of a sandbox's Logs' filters is read back to", () => {
 		state: { status: "ready" as const, value },
 		reload: () => {},
 		pending: false,
+		lastRead: undefined,
 		reading: false,
 		...(more === undefined ? {} : { more }),
 	});
