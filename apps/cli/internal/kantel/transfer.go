@@ -11,6 +11,7 @@ package kantel
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -304,6 +305,18 @@ func remoteIsDirectory(ctx context.Context, client *api.Client, sandboxID, p str
 	return entry.Kind == api.FileEntryKindDirectory, err
 }
 
+// cursorAt is a listing's cursor for the page that starts at name, if there is such a file. A cursor says which name its
+// page follows (packages/compute/src/file-pages.ts), there or not: here the last one before name that could be, a name
+// being at most 255 bytes.
+func cursorAt(name string) string {
+	before := []byte(name)
+	before[len(before)-1]--
+	for len(before) < 255 {
+		before = append(before, 0xff)
+	}
+	return "n." + base64.RawURLEncoding.EncodeToString(before)
+}
+
 // remoteEntry is what is at p in the sandbox, as its parent's listing has it; empty where nothing is.
 func remoteEntry(ctx context.Context, client *api.Client, sandboxID, p string) (api.FileEntry, error) {
 	if p == "" || p == "/" || p == "~" {
@@ -311,7 +324,9 @@ func remoteEntry(ctx context.Context, client *api.Client, sandboxID, p string) (
 	}
 	trimmed := strings.TrimRight(p, "/")
 	parent, name := path.Dir(trimmed), path.Base(trimmed)
-	query := &api.ListFilesQuery{Limit: api.Ptr(int64(listPage))}
+	// That entry alone. A Kantel from before such cursors refuses it, and is asked for all of them.
+	query := &api.ListFilesQuery{Limit: api.Ptr(int64(1)), Cursor: api.Ptr(cursorAt(name))}
+	alone := true
 	if parent != "." {
 		query.Path = &parent
 	}
@@ -322,6 +337,11 @@ func remoteEntry(ctx context.Context, client *api.Client, sandboxID, p string) (
 			if errors.As(err, &apiErr) && apiErr.Code == "not_found" {
 				return api.FileEntry{}, nil
 			}
+			if alone && errors.As(err, &apiErr) && apiErr.Code == "invalid" {
+				alone = false
+				query.Limit, query.Cursor = api.Ptr(int64(listPage)), nil
+				continue
+			}
 			return api.FileEntry{}, err
 		}
 		for _, item := range page.Items {
@@ -329,7 +349,7 @@ func remoteEntry(ctx context.Context, client *api.Client, sandboxID, p string) (
 				return item, nil
 			}
 		}
-		if page.NextCursor == nil {
+		if alone || page.NextCursor == nil {
 			return api.FileEntry{}, nil
 		}
 		query.Cursor = page.NextCursor

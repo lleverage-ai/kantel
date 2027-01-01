@@ -1120,6 +1120,57 @@ func bigPattern(n int) []byte {
 	return b
 }
 
+// What is at one path is asked for alone, however much is beside it; an older Kantel, which has no such cursor, lists it all.
+func TestOnePathIsAskedForAlone(t *testing.T) {
+	names := []string{"é", "zz"}
+	for n := range 1200 {
+		names = append(names, fmt.Sprintf("f%04d", n))
+	}
+	sort.Strings(names)
+	for _, c := range []struct {
+		old        bool
+		path       string
+		exit, asks int
+	}{
+		{false, "/srv/f1100", 2, 1}, {false, "/srv/é", 2, 1}, {false, "/srv/f110", 0, 1}, {false, "/srv/zzz", 0, 1},
+		{true, "/srv/f1100", 2, 4}, {true, "/srv/f110", 0, 4},
+	} {
+		t.Run(fmt.Sprintf("%s old=%v", c.path, c.old), func(t *testing.T) {
+			asks := 0
+			r := run(t, []string{"files", "rm", "sbx_test1", c.path}, opts{routes: routes{
+				"GET /v1/sandboxes/sbx_test1/files/list": func(asked call) any {
+					asks++
+					q := url.Values(asked.Query)
+					limit, _ := strconv.Atoi(q.Get("limit"))
+					from := 0
+					if name, named := strings.CutPrefix(q.Get("cursor"), "n."); named && !c.old {
+						after, err := base64.RawURLEncoding.DecodeString(name)
+						eq(t, "cursor", err, nil)
+						from = sort.Search(len(names), func(i int) bool { return names[i] > string(after) })
+					} else if at, err := strconv.Atoi(q.Get("cursor")); err == nil {
+						from = at
+					} else if q.Has("cursor") {
+						return kantelError(400, "invalid", "The cursor is not valid")
+					}
+					to := min(from+limit, len(names))
+					items := []any{}
+					for _, name := range names[from:to] {
+						items = append(items, map[string]any{"name": name, "path": "/srv/" + name, "kind": "directory", "size": 0})
+					}
+					page := map[string]any{"path": "/srv", "items": items}
+					if to < len(names) {
+						page["nextCursor"] = strconv.Itoa(to)
+					}
+					return page
+				},
+				"DELETE /v1/sandboxes/sbx_test1/files": func(call) any { return nil },
+			}})
+			eq(t, "exit", r.Code, c.exit)
+			eq(t, "asks", asks, c.asks)
+		})
+	}
+}
+
 func TestScpReadsAFileOverOneMiBInRangedReads(t *testing.T) {
 	dir := t.TempDir()
 	big := bigPattern(2*1024*1024 + 300)

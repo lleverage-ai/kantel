@@ -188,13 +188,21 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 // it is: large ones, soon packed. Many small ones take longer, and go as they are packed; more than keptArchiveSize would
 // take too much room here.
 func packedFirst(root string, files []string) bool {
+	// So many can't be both, and aren't looked at: the packer looks at each too.
+	most := int64(len(files)) * soonPacked
+	if most >= keptArchiveSize {
+		return false
+	}
 	var size int64
 	for _, file := range files {
 		if info, err := os.Stat(filepath.Join(root, file)); err == nil {
 			size += info.Size()
 		}
+		if size > keptArchiveSize {
+			return false
+		}
 	}
-	return size > int64(len(files))*soonPacked && size <= keptArchiveSize
+	return size > most
 }
 
 const (

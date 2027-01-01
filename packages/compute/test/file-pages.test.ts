@@ -66,6 +66,24 @@ describe("a folder's pages", () => {
 		expect(namesOf(await filesPage({ limit: 2, cursor: page.nextCursor }, host.list))).toEqual(["e"]);
 	});
 
+	// As kantel asks for what is at one path (`cursorAt` in apps/cli's transfer.go), for as long as its versions are used.
+	it("start at one name, whatever host lists it, for a cursor of the last name there could be before it", async () => {
+		const host = folder("a", "b", "b!", "bb", "\uff5e");
+		const at = (name: string) => {
+			const before = new Uint8Array(255).fill(0xff);
+			before.set(new TextEncoder().encode(name));
+			const last = new TextEncoder().encode(name).length - 1;
+			before[last] = (before[last] ?? 0) - 1;
+			return `n.${Buffer.from(before).toString("base64url")}`;
+		};
+		for (const pages of [true, false]) {
+			host.pages = pages;
+			for (const name of host.names)
+				expect(namesOf(await filesPage({ limit: 1, cursor: at(name) }, host.list))).toEqual([name]);
+			expect(namesOf(await filesPage({ limit: 1, cursor: at("ba") }, host.list))).toEqual(["bb"]);
+		}
+	});
+
 	it("never end between files whose names read alike, as those that aren't UTF-8 do from an older host", async () => {
 		const entries = ["a", "\ufffd", "\ufffd", "\ufffd", "\uffff"].map((name, size) => {
 			return { name, path: `/x/${name}`, kind: "file" as const, size };

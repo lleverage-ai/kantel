@@ -379,7 +379,12 @@ func TestScpRGoesFileByFileWhereThereIsNoArchive(t *testing.T) {
 			eq(t, "said", strings.Contains(r.Stderr, "one archive"), c.says != "")
 			for _, asked := range r.Calls {
 				if strings.HasSuffix(asked.Path, "/files/list") {
-					eq(t, "entries asked for", url.Values(asked.Query).Get("limit"), "500")
+					// What is at the path, then all that is in it.
+					want := "500"
+					if url.Values(asked.Query).Get("path") == filepath.Dir(there) {
+						want = "1"
+					}
+					eq(t, "entries asked for", url.Values(asked.Query).Get("limit"), want)
 				}
 			}
 		})
