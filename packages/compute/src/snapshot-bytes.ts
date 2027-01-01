@@ -12,7 +12,7 @@ import { createSnapshotCopyKeeping, type SnapshotCopyKeeping } from "./snapshot-
 import { createSnapshotExpiry, type SnapshotExpiry } from "./snapshot-expiry.ts";
 import { hostRef, recordedHost, refHost, refId } from "./snapshot-refs.ts";
 import { createSnapshotSizes, type SnapshotSizes } from "./snapshot-sizes.ts";
-import type { ComputeStore, SavedForName, StoredSandbox, StoredSnapshot } from "./store.ts";
+import type { ComputeStore, SavedForName, Says, StoredSandbox, StoredSnapshot } from "./store.ts";
 import type { GatewayWork } from "./work.ts";
 
 export {
@@ -48,6 +48,8 @@ export interface SaveTerms {
 	readonly closed: () => KantelError;
 	/** Those it replaces, of what its account has saved as it is let through; throws to refuse it. */
 	readonly replaces: (saved: SavedForName) => readonly StoredSnapshot[];
+	/** What it says as it is let through, and those it replaces as they go. */
+	readonly says: Says<StoredSnapshot>;
 }
 
 export interface SnapshotBytes
@@ -56,8 +58,8 @@ export interface SnapshotBytes
 		Pick<SnapshotExpiry, "expireSnapshots" | "withdrawSave"> {
 	hostOfSnapshot(snapshot: StoredSnapshot): Promise<string | undefined>;
 	holdsMemory(snapshot: StoredSnapshot): Promise<boolean>;
-	/** Lets a stored save through or refuses it; answers the saved snapshots it replaced, still to be deleted. */
-	admitSave(snapshot: StoredSnapshot, terms: SaveTerms): Promise<readonly StoredSnapshot[]>;
+	/** Lets a stored save through or refuses it; the bytes of those it replaced are deleted in the background. */
+	admitSave(snapshot: StoredSnapshot, terms: SaveTerms): Promise<void>;
 	/**
 	 * Stores a snapshot just taken of a sandbox, and what `change` makes of the sandbox with it (`putSnapshotOf`).
 	 * `conflict`, its bytes deleted as `deleteForGood` has them, where the sandbox was deleted or lost as it was taken, or
@@ -72,9 +74,10 @@ export interface SnapshotBytes
 	deletedMeanwhile(): KantelError;
 	/**
 	 * Deletes a snapshot unless its sandbox names it as its newest, and answers whether it did: it is gone to every caller
-	 * from then on, and its record stays, settling, until its bytes are deleted (`releaseBytes`).
+	 * from then on, and its record stays, settling, until its bytes are deleted (`releaseBytes`). What `says` has of that
+	 * is written with it.
 	 */
-	deleteUnnamed(snapshot: StoredSnapshot): Promise<boolean>;
+	deleteUnnamed(snapshot: StoredSnapshot, says: Says<StoredSnapshot>): Promise<boolean>;
 	/**
 	 * Deletes a snapshot of a sandbox that is lost, or of a sandbox or account being deleted, whatever names it, without
 	 * waiting for its host: its record stays, settling, until its bytes are deleted (`releaseBytes`), and keeps nothing
@@ -112,8 +115,8 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 		return (await store.snapshots.list({ ref: snapshot.ref, memory: true })).length > 0;
 	}
 
-	async function deleteUnnamed(snapshot: StoredSnapshot): Promise<boolean> {
-		const settled = await store.changeUnnamed(snapshot.id, settling);
+	async function deleteUnnamed(snapshot: StoredSnapshot, says: Says<StoredSnapshot>): Promise<boolean> {
+		const settled = await store.changeUnnamed(snapshot.id, settling, says);
 		if (settled === "named") return false;
 		if (settled !== undefined) await releaseBytes(settled);
 		return true;
@@ -271,12 +274,13 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 	 * took back meanwhile fails, `conflict`, its bytes already released.
 	 *
 	 * Those it replaces are marked settling in the write that makes it `ready` (`admitSavedSnapshot`), so one is ready
-	 * under its name whatever is cut short: they are the caller's to delete (`releaseBytes`), or else the sweep's.
+	 * under its name whatever is cut short. Their bytes are deleted in the background (`releaseBytes`), as their hosts may
+	 * be slow to or away, and nothing counts them any more: what fails, or goes with this gateway, is the sweep's.
 	 */
 	async function admitSave(
 		snapshot: StoredSnapshot,
-		{ reserved, replacing, closed, replaces }: SaveTerms,
-	): Promise<readonly StoredSnapshot[]> {
+		{ reserved, replacing, closed, replaces, says }: SaveTerms,
+	): Promise<void> {
 		const gone = () =>
 			new KantelError("conflict", "The snapshot was deleted, or given up on, while it was being saved");
 		const creating: StoredSnapshot = { ...snapshot, state: "creating" };
@@ -297,11 +301,11 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 			}
 			const over = await sizes.savedBytesOver(snapshot.accountId, await hostOfSnapshot(snapshot), replacing, snapshot);
 			if (over !== undefined) throw over;
-			const replaced = await store.admitSavedSnapshot(snapshot, (saved) => replaces(saved).map(settling));
+			const replaced = await store.admitSavedSnapshot(snapshot, (saved) => replaces(saved).map(settling), says);
 			if (replaced === "closed") throw closed();
 			if (replaced === undefined) throw gone();
 			keepGoing(copiesOnceReady(snapshot), "snapshot-copies", `snapshot ${snapshot.id}`);
-			return replaced;
+			for (const gone of replaced) keepGoing(releaseBytes(gone), "snapshot-release", `snapshot ${gone.id}`);
 		} catch (error) {
 			await withdrawSave(snapshot.id).catch(() => undefined);
 			throw error;

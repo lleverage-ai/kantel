@@ -488,18 +488,18 @@ export interface SandboxRunsCursor {
 }
 
 /**
- * The events a change of a sandbox's record says, written with it (`SandboxCollection.update`), each with its outbox
- * record: the change and its events land together or not at all, so no failure or restart leaves a change whose event
- * nobody will write.
+ * The events a change of a record says, a sandbox's (`SandboxCollection.update`) or a snapshot's (`SnapshotsStore`),
+ * written with it, each with its outbox record: the change and its events land together or not at all, so no failure or
+ * restart leaves a change whose event nobody will write.
  */
-export interface Says {
+export interface Says<Of = StoredSandbox> {
 	/**
 	 * The events, from the record as it is written and as it was. Asked again whenever the change is made again; only those
 	 * of the change that lands are stored.
 	 */
-	events(written: StoredSandbox, was: StoredSandbox): readonly StoredEvent[];
+	events(written: Of, was: Of): readonly StoredEvent[];
 	/** Told of each event once it has landed, with `wanted` as `EventWrites.put` answers it; the write waits for it. */
-	stored(event: StoredEvent, sandbox: StoredSandbox, wanted: readonly StoredWebhook[] | undefined): Promise<void>;
+	stored(event: StoredEvent, of: Of, wanted: readonly StoredWebhook[] | undefined): Promise<void>;
 }
 
 /** The sandboxes, whose changes may say events (`Says`). */
@@ -559,19 +559,22 @@ export interface SandboxesStore {
 }
 
 /**
- * Writes sandboxes' records and what they say to memory tables, in one turn: everything is copied before any of it is
- * written, so a record that can't be leaves nothing behind. Answers what tells `says` they have landed.
+ * Writes records and what they say to memory tables, in one turn: everything is copied before any of it is written, so
+ * a record that can't be leaves nothing behind. Answers what tells `says` they have landed.
  */
-const memorySaid =
-	(sandboxes: MemoryTable<StoredSandbox>, putEvent: (event: StoredEvent) => readonly StoredWebhook[]) =>
-	(changes: readonly { readonly next: StoredSandbox; readonly was: StoredSandbox }[], says: Says | undefined) => {
+export const memorySaid =
+	<Of extends { readonly id: string }>(
+		records: MemoryTable<Of>,
+		putEvent: (event: StoredEvent) => readonly StoredWebhook[],
+	) =>
+	(changes: readonly { readonly next: Of; readonly was: Of }[], says: Says<Of> | undefined) => {
 		const said = structuredClone(
-			changes.flatMap(({ next, was }) => (says?.events(next, was) ?? []).map((event) => ({ event, sandbox: next }))),
+			changes.flatMap(({ next, was }) => (says?.events(next, was) ?? []).map((event) => ({ event, of: next }))),
 		);
-		for (const { next } of structuredClone(changes)) sandboxes.set(next);
+		for (const { next } of structuredClone(changes)) records.set(next);
 		const landed = said.map((one) => ({ ...one, wanted: putEvent(one.event) }));
 		return async () => {
-			for (const { event, sandbox, wanted } of landed) await says?.stored(event, sandbox, wanted);
+			for (const { event, of, wanted } of landed) await says?.stored(event, of, wanted);
 		};
 	};
 

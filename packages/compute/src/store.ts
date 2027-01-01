@@ -252,7 +252,7 @@ export function createMemoryStore(): ComputeStore {
 		...memoryEvents(events, eventOutbox, putEvent),
 		...memoryWebhooks(webhooks, deliveries),
 		...memoryCommands(commands),
-		...memorySnapshots(snapshots, sandboxes, diskHolders, accounts),
+		...memorySnapshots(snapshots, sandboxes, diskHolders, accounts, putEvent),
 		...memoryEgress(egress, sandboxes),
 		...memoryTemplates(),
 		...memoryStickyDisks(stickyDiskVersions, diskHolders),

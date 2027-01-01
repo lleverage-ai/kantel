@@ -1,5 +1,5 @@
 /** Events in SQL (`events.ts`), written with what they say in one statement or batch (`sqlSaying`). */
-import { type SqlDriver, sqlNumber } from "@kantel/sql";
+import { type SqlDriver, type SqlRow, sqlNumber } from "@kantel/sql";
 import {
 	type EventsStore,
 	type EventWrites,
@@ -99,18 +99,41 @@ export function sqlSaying(driver: SqlDriver) {
 			],
 		},
 	];
+	/** `Landed`, of what `inOne` of `events` answered. */
+	const ofOne = (rows: readonly SqlRow[], events: readonly StoredEvent[]): Landed => {
+		const webhooks = rows.flatMap((row) =>
+			typeof row.data === "string" ? [parse<StoredWebhook>({ data: row.data })] : [],
+		);
+		return {
+			landed: sqlNumber(rows[0]?.landed) > 0,
+			wanted: events.map((event) => webhooks.filter((webhook) => webhookWants(webhook, event))),
+		};
+	};
+	/** `Landed.wanted`, of what each event's `inBatch` answered: no outbox record means no enabled webhook wanted it. */
+	const ofBatch = (answers: readonly (readonly SqlRow[])[], events: readonly StoredEvent[]): Landed["wanted"] =>
+		events.map((_, at) => ((answers[at * 2 + 1]?.length ?? 0) > 0 ? undefined : []));
 	return {
+		/**
+		 * The statements that write `events` in a batch of the caller's, made only while `when` holds (the write they are
+		 * of is before them, and `when` finds it), and `wanted`, as `Landed` has it, of what those statements answer.
+		 */
+		within(when: Bound, events: readonly StoredEvent[]) {
+			if (events.length === 0) return { statements: [], wanted: () => [] };
+			if (driver.dialect === "postgres") {
+				return {
+					statements: [inOne({ sql: `SELECT 1 WHERE ${when.sql}`, params: when.params }, events)],
+					wanted: ([rows = []]: readonly (readonly SqlRow[])[]) => ofOne(rows, events).wanted,
+				};
+			}
+			return {
+				statements: events.flatMap((event) => inBatch(when, event)),
+				wanted: (answers: readonly (readonly SqlRow[])[]) => ofBatch(answers, events),
+			};
+		},
 		/** Postgres: runs `write` with `events`, in one statement. */
 		async together(write: Bound, events: readonly StoredEvent[]): Promise<Landed> {
 			const { sql, params } = inOne(write, events);
-			const rows = await driver.query(sql, params);
-			const webhooks = rows.flatMap((row) =>
-				typeof row.data === "string" ? [parse<StoredWebhook>({ data: row.data })] : [],
-			);
-			return {
-				landed: sqlNumber(rows[0]?.landed) > 0,
-				wanted: events.map((event) => webhooks.filter((webhook) => webhookWants(webhook, event))),
-			};
+			return ofOne(await driver.query(sql, params), events);
 		},
 		/**
 		 * SQLite: runs a batch of `events`, made only while `when` holds, and `write`, if any, which answers a row when it
@@ -125,8 +148,7 @@ export function sqlSaying(driver: SqlDriver) {
 			]);
 			return {
 				landed: write === undefined || (answers.at(-1)?.length ?? 0) > 0,
-				// No outbox record written means no enabled webhook wanted the event: nothing to look up.
-				wanted: events.map((_, at) => ((answers[at * 2 + 1]?.length ?? 0) > 0 ? undefined : [])),
+				wanted: ofBatch(answers, events),
 			};
 		},
 	};

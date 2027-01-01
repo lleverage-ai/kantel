@@ -1,7 +1,9 @@
 /** Snapshots in SQL (`snapshots.ts`). */
-import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
+import { type SqlDriver, type SqlRow, type SqlValue, sqlNumber } from "@kantel/sql";
 import type { NewestCursor } from "./collection.ts";
-import { type StoredSandbox, UNDELETED_SANDBOX_STATES } from "./sandboxes.ts";
+import { sqlSaying } from "./events-sql.ts";
+import { type Says, type StoredSandbox, UNDELETED_SANDBOX_STATES } from "./sandboxes.ts";
+import { tellStored } from "./sandboxes-sql.ts";
 import {
 	COUNTED_HOLDER_FIELDS,
 	COUNTED_SNAPSHOT_FIELDS,
@@ -16,6 +18,7 @@ import {
 	takesHistory,
 } from "./snapshots.ts";
 import {
+	type Bound,
 	fieldsObject,
 	inJson,
 	nextSeq,
@@ -41,6 +44,33 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 	const savedOfAccount = `kind = 'snapshots' AND ${accountIs} AND ${snapshotByKind}`;
 	const writeAsRead =
 		"UPDATE compute_api_records SET data = ?, version = version + 1 WHERE kind = 'snapshots' AND id = ? AND version = ?";
+	/** Whether a batch's write of a snapshot landed, asked in the same batch: its record is at `version` with `data`. */
+	const isWritten = (id: string, version: number, data: string): Bound => ({
+		sql: "EXISTS (SELECT 1 FROM compute_api_records WHERE kind = 'snapshots' AND id = ? AND version = ? AND data = ?)",
+		params: [id, version, data],
+	});
+	const saying = sqlSaying(driver);
+	/** What `changes` of snapshots say, and the statements that write it once the write `landed` tells of has. */
+	function saidOf(
+		says: Says<StoredSnapshot> | undefined,
+		changes: readonly { readonly written: StoredSnapshot; readonly was: StoredSnapshot }[],
+		landed: Bound,
+	) {
+		const said = changes.flatMap(({ written, was }) =>
+			(says?.events(written, was) ?? []).map((event) => ({ event, of: written })),
+		);
+		const { statements, wanted } = saying.within(
+			landed,
+			said.map(({ event }) => event),
+		);
+		return {
+			statements,
+			/** Tells `says` of them, by what those statements answered. */
+			tell: async (answers: readonly (readonly SqlRow[])[]) => {
+				if (says !== undefined) await tellStored(says, said, wanted(answers));
+			},
+		};
+	}
 	const isReady = `${textField(postgres, "state")} = 'ready'`;
 	const isCreating = `${textField(postgres, "state")} = 'creating'`;
 	const isNamed = `${isReady} AND ${textField(postgres, "name")} = ?`;
@@ -222,7 +252,7 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 				`The sandbox ${sandboxId} kept changing as it was to name a snapshot; gave up after ${UPDATE_ATTEMPTS} tries`,
 			);
 		},
-		async changeUnnamed(id, change) {
+		async changeUnnamed(id, change, says) {
 			if (driver.batchQuery === undefined) throw new Error("The compute store needs a SQL driver with batchQuery");
 			const namedSql = `SELECT 1 AS named FROM compute_api_records
 				WHERE kind = 'sandboxes' AND id = ? AND ${textField(postgres, "latestSnapshotId")} = ?`;
@@ -232,15 +262,22 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 				const current = parse<StoredSnapshot>(row);
 				const naming = [current.sandboxId ?? "", id];
 				const data = JSON.stringify(change(current));
-				const [, written, namedBy] = await driver.batchQuery([
+				const version = sqlNumber(row.version);
+				const next = JSON.parse(data) as StoredSnapshot;
+				const said = saidOf(says, [{ written: next, was: current }], isWritten(id, version + 1, data));
+				const [, written, namedBy, ...answers] = await driver.batchQuery([
 					{ sql: heldSql, params: [id] },
 					{
 						sql: `${writeAsRead} AND NOT EXISTS (${namedSql}) RETURNING id`,
-						params: [data, id, sqlNumber(row.version), ...naming],
+						params: [data, id, version, ...naming],
 					},
 					{ sql: namedSql, params: naming },
+					...said.statements,
 				]);
-				if ((written?.length ?? 0) > 0) return JSON.parse(data) as StoredSnapshot;
+				if ((written?.length ?? 0) > 0) {
+					await said.tell(answers);
+					return next;
+				}
 				if ((namedBy?.length ?? 0) > 0) return "named";
 			}
 			throw new Error(`The snapshot ${id} kept changing as it was changed; gave up after ${UPDATE_ATTEMPTS} tries`);
@@ -345,7 +382,7 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 			};
 		},
 		savedForName: async (accountId, name) => (await readSaved(accountId, name, "")).saved,
-		async admitSavedSnapshot({ id, accountId, name = "" }, admit) {
+		async admitSavedSnapshot({ id, accountId, name = "" }, admit, says) {
 			if (driver.batchQuery === undefined) throw new Error("The compute store needs a SQL driver with batchQuery");
 			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
 				const { found, named, saved } = await readSaved(accountId, name, id);
@@ -354,7 +391,15 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 				const saving = found.find(({ record }) => record.id === id)?.record;
 				if (saving?.state !== "creating") return undefined;
 				const replaced = admit(saved);
-				const data = JSON.stringify({ ...saving, state: "ready" } satisfies StoredSnapshot);
+				const ready: StoredSnapshot = { ...saving, state: "ready" };
+				const data = JSON.stringify(ready);
+				const landed = isWritten(id, versionOf(id) + 1, data);
+				const records = new Map(found.map(({ record }) => [record.id, record]));
+				const said = saidOf(
+					says,
+					[...replaced, ready].map((written) => ({ written, was: records.get(written.id) ?? written })),
+					landed,
+				);
 				const writes = [id, ...replaced.map((record) => record.id)];
 				// On Postgres, saves of one account take turns, and what is to be written is held from here: so what the first
 				// write finds as read still is for the rest. So is its account's row: a deletion's `closingAt` waits for this to
@@ -392,12 +437,16 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 						],
 					},
 					...replaced.map((record) => ({
-						sql: `${writeAsRead} AND EXISTS (SELECT 1 FROM compute_api_records WHERE kind = 'snapshots' AND id = ? AND version = ? AND data = ?)`,
-						params: [JSON.stringify(record), record.id, versionOf(record.id), id, versionOf(id) + 1, data],
+						sql: `${writeAsRead} AND ${landed.sql}`,
+						params: [JSON.stringify(record), record.id, versionOf(record.id), ...landed.params],
 					})),
+					...said.statements,
 				]);
 				// By that write's own answer: read back, the save may have been replaced by another already.
-				if ((answers[turn.length]?.length ?? 0) > 0) return replaced;
+				if ((answers[turn.length]?.length ?? 0) > 0) {
+					await said.tell(answers.slice(turn.length + 1 + replaced.length));
+					return replaced;
+				}
 				if ((await driver.query(takesSaves, [accountId])).length === 0) return "closed";
 			}
 			throw new Error(
