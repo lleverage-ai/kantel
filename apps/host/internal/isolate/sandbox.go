@@ -86,6 +86,9 @@ type sandbox struct {
 	// Immutable once stored, so readers share it without copying and a failed write leaves it untouched. Nil while it is
 	// stopped (keep). Under mu.
 	man Manifest
+	// children are man's names by the directory they are in, while an upgrade holds the sandbox still and lists every one
+	// (listed). Immutable once stored. Under mu.
+	children map[string][]string
 	// seen is what info last answered, or its start: what a List says of one an operation holds.
 	seen atomic.Pointer[proto.SandboxInfo]
 	// rules is the built egress.Rules for meta.Egress (reused across requests so the proxy keeps its ways);

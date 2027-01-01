@@ -166,6 +166,9 @@ const FeatureMaking = "making"
 // create or fork for it is refused from then on, so one that comes late makes nothing.
 const FeatureAdmissions = "admissions"
 
+// FeatureReadsTogether (HOST_FEATURES.readsTogether): a sandbox.files.read reads parts of more files too (FileParams.Also).
+const FeatureReadsTogether = "reads-together"
+
 // EventTaken is an event of a sandbox.egress, .env or .signing call: the host has the change, an egress's rules are in
 // force, and the answer waits only for the sandbox's guest. The host sees to that from then on, though the call fails or
 // the host restarts.

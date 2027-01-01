@@ -2,10 +2,16 @@ package isolate
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
@@ -76,4 +82,92 @@ func TestAMissingSnapshotIsToldFromAMissingPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("a snapshot's files", "snap_1", true)
+}
+
+// A read holds nothing while it reads the disk: others, and lists, go on beside one that waits for its file.
+func TestAReadHoldsUpNoOther(t *testing.T) {
+	m, _ := upgradeManager(t, proto.StateRunning, map[string]string{"slow": "slow", "fast": "fast"}, nil, nil)
+	ctx := t.Context()
+	sum := sha256.Sum256([]byte("slow"))
+	blob := m.blobPath("acct", hex.EncodeToString(sum[:]))
+	// A pipe in its blob's place, whose opening waits for a writer.
+	if err := errors.Join(os.Remove(blob), syscall.Mkfifo(blob, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	read := make(chan error, 1)
+	go func() {
+		_, err := m.ReadFile(ctx, proto.FileParams{SandboxID: "iso_1", Path: "/workspace/slow"})
+		read <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	others := make(chan error, 1)
+	go func() {
+		got, err := m.ReadFile(ctx, proto.FileParams{SandboxID: "iso_1", Path: "/workspace/fast"})
+		if err == nil && string(got.Data) != "fast" {
+			err = fmt.Errorf("read %q", got.Data)
+		}
+		_, lerr := m.ListFiles(ctx, proto.FileParams{SandboxID: "iso_1", Path: "/workspace"})
+		others <- errors.Join(err, lerr)
+	}()
+	select {
+	case err := <-others:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("a read and a list waited for another read")
+	}
+	w, err := os.OpenFile(blob, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	<-read
+}
+
+// What an upgrade lists of an isolate it holds still is what is there, directory by directory, as it is when nothing
+// holds it: a stopped one's manifest is then kept too, rather than read again for every call, and let go by the thaw.
+func TestAFrozenIsolateListsAsAnyOther(t *testing.T) {
+	for _, state := range []string{proto.StateRunning, proto.StateStopped} {
+		m, _ := upgradeManager(t, state, map[string]string{"a": "a", "src/b": "b", "src/deep/c": "c", "srcs/d": "d"}, nil, map[string]string{"src/link": "b"})
+		s := m.sandboxes["iso_1"]
+		list := func() map[string][]proto.FileEntry {
+			out := map[string][]proto.FileEntry{}
+			for _, dir := range []string{"/workspace", "/workspace/src", "/workspace/src/", "/workspace/src/deep", "/workspace/srcs"} {
+				got, err := m.ListFiles(t.Context(), proto.FileParams{SandboxID: "iso_1", Path: dir})
+				if err != nil {
+					t.Fatal(dir, err)
+				}
+				out[dir] = got.Entries
+			}
+			for _, none := range []string{"/workspace/a", "/workspace/none"} {
+				if _, err := m.ListFiles(t.Context(), proto.FileParams{SandboxID: "iso_1", Path: none}); codeOf(err) != proto.ErrNotFound {
+					t.Errorf("listing %s: %v", none, err)
+				}
+			}
+			return out
+		}
+		before := list()
+		if err := m.Freeze("iso_1", "upg_1", 0); err != nil {
+			t.Fatal(err)
+		}
+		if frozen := list(); !reflect.DeepEqual(frozen, before) || len(frozen["/workspace/src"]) != 3 {
+			t.Errorf("%s, frozen, lists %v, not %v", state, frozen, before)
+		}
+		if s.man == nil || s.children == nil {
+			t.Errorf("%s, frozen: its manifest isn't kept", state)
+		}
+		if err := m.Thaw("iso_1", "upg_1", true); err != nil {
+			t.Fatal(err)
+		}
+		if s.man != nil || s.children != nil {
+			t.Errorf("%s, thawed: what was listed is kept", state)
+		}
+		if err := m.WriteFile(t.Context(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/src/new"}, []byte("new")); err != nil {
+			t.Fatal(err)
+		}
+		if after := list(); len(after["/workspace/src"]) != 4 {
+			t.Errorf("%s: a file written since isn't listed: %v", state, after["/workspace/src"])
+		}
+	}
 }

@@ -34,7 +34,12 @@ const bytes = (size: number, seed = 1) => {
 /** An isolate's host with `workspace`, and a microVM's that keeps what is written, joins it and extracts it. */
 function hosts(
 	workspace: ReadonlyMap<string, Entry>,
-	{ place = true, parts = true, olderAgent = false }: { place?: boolean; parts?: boolean; olderAgent?: boolean } = {},
+	{
+		place = true,
+		parts = true,
+		olderAgent = false,
+		together = true,
+	}: { place?: boolean; parts?: boolean; olderAgent?: boolean; together?: boolean } = {},
 ) {
 	const written = new Map<string, Buffer>();
 	const methods = new Set<string>();
@@ -43,7 +48,8 @@ function hosts(
 	const at = mkdtempSync(join(tmpdir(), "kantel-copy-"));
 	dirs.push(at);
 	const under = { lists: 0, calls: 0, places: 0 };
-	const most = { lists: 0, places: 0, read: 0, written: 0 };
+	const most = { lists: 0, places: 0, read: 0, written: 0, together: 0 };
+	let shortReads = false;
 	let refuse: ((method: string) => boolean) | undefined;
 	let hang: ((method: string) => boolean) | undefined;
 	const answer = (method: string, p: { [key: string]: unknown }): unknown => {
@@ -64,11 +70,20 @@ function hosts(
 			return { entries };
 		}
 		if (method === "sandbox.files.read") {
-			const entry = workspace.get(path.slice("/workspace/".length));
-			if (entry === undefined || !("data" in entry)) throw new KantelError("not_found", path);
-			const part = entry.data.subarray(Number(p.offset), Number(p.offset) + Number(p.length));
-			most.read = Math.max(most.read, part.length);
-			return { data: part.toString("base64"), fileSize: entry.data.length };
+			const also = (p.also ?? []) as { path: string; offset: number; length: number }[];
+			const asked = [{ path, offset: Number(p.offset), length: Number(p.length) }, ...also];
+			most.together = Math.max(most.together, asked.length);
+			most.read = Math.max(
+				most.read,
+				asked.reduce((sum, { length }) => sum + length, 0),
+			);
+			const [first, ...rest] = asked.map((each) => {
+				const entry = workspace.get(each.path.slice("/workspace/".length));
+				if (entry === undefined || !("data" in entry)) throw new KantelError("not_found", each.path);
+				const part = entry.data.subarray(each.offset, each.offset + each.length);
+				return { data: part.toString("base64"), fileSize: entry.data.length };
+			});
+			return { ...first, ...(p.also === undefined ? {} : { also: shortReads ? rest.slice(1) : rest }) };
 		}
 		if (method === "sandbox.files.write") {
 			const data = Buffer.from(String(p.data), "base64");
@@ -144,7 +159,12 @@ function hosts(
 			: {}),
 	});
 	const move = async () =>
-		files.moveFiles("sbx", await files.listWorkspace("sbx", "from"), "from", { hostId: "to", parts });
+		files.moveFiles(
+			"sbx",
+			await files.listWorkspace("sbx", "from"),
+			{ hostId: "from", together },
+			{ hostId: "to", parts },
+		);
 	/** What was extracted, as the workspace was. */
 	const extracted = () => {
 		const found = new Map<string, Entry>();
@@ -176,6 +196,9 @@ function hosts(
 		refuseWhen: (when: (method: string) => boolean) => {
 			refuse = when;
 		},
+		readShort: () => {
+			shortReads = true;
+		},
 		hangWhen: (when: (method: string) => boolean) => {
 			hang = when;
 		},
@@ -196,6 +219,7 @@ describe("an isolate's files on their way to another host", () => {
 		["in parts of one file, never by the sandbox's shell", {}],
 		["in files of their own, its host older", { parts: false }],
 		["in files of their own, its guest agent older", { olderAgent: true }],
+		["read one by one, the isolate's host older", { together: false }],
 	])(
 		"are the same there, however they fall across the pieces, which are all that is held here: %s",
 		async (_, older) => {
@@ -216,7 +240,9 @@ describe("an isolate's files on their way to another host", () => {
 			const { move, extracted, most, under, methods } = hosts(workspace, older);
 			const size = [...workspace.values()].reduce((sum, entry) => sum + ("data" in entry ? entry.data.length : 0), 0);
 			expect(await move()).toEqual({ files: workspace.size, bytes: size, linked: !("olderAgent" in older) });
-			expect(methods.has("sandbox.exec")).toBe(Object.keys(older).length > 0);
+			expect(methods.has("sandbox.exec")).toBe("parts" in older || "olderAgent" in older);
+			if ("together" in older) expect(most.together).toBe(1);
+			else expect(most.together).toBeGreaterThan(100);
 			expect(sorted(extracted())).toEqual(sorted(workspace));
 			expect(most.read).toBeLessThanOrEqual(edge);
 			expect(most.written).toBeLessThanOrEqual(edge);
@@ -246,6 +272,14 @@ describe("an isolate's files on their way to another host", () => {
 	])("aren't moved where one listed at %i bytes has %i", async (listed, size) => {
 		const { move, extracted } = hosts(new Map([["a", { kind: "file", data: bytes(size), listed }]]));
 		await expect(move()).rejects.toThrow("/workspace/a changed as it was moved");
+		expect(extracted().size).toBe(0);
+	});
+
+	it("aren't moved where their host answers fewer than it was asked", async () => {
+		const few = new Map(["a", "b", "c"].map((name): [string, Entry] => [name, { kind: "file", data: bytes(3) }]));
+		const { move, readShort, extracted } = hosts(few);
+		readShort();
+		await expect(move()).rejects.toThrow("didn't read all it was asked");
 		expect(extracted().size).toBe(0);
 	});
 

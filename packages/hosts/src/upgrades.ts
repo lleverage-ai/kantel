@@ -498,7 +498,7 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 		}
 		const { intent, poolId } = await admitCopy(upgrading, chosen);
 		reserve(target.id, chosen.size.memoryMiB, chosen.size.diskGiB);
-		const { sandbox, moved } = await copyTo(upgrading, chosen, intent).catch((error: unknown) =>
+		const { sandbox, moved } = await copyTo(upgrading, sane(sourceHost), chosen, intent).catch((error: unknown) =>
 			rollBack(upgrading, intent, error),
 		);
 		const placement = await handOver(upgrading, chosen, intent, sandbox);
@@ -548,7 +548,7 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 	};
 
 	/** Makes the microVM on `chosen`'s host with the isolate's files, the isolate held still first: nothing it writes is lost. */
-	const copyTo = async (upgrading: Upgrading, chosen: Placement, intent: Intent) => {
+	const copyTo = async (upgrading: Upgrading, from: HostRecord, chosen: Placement, intent: Intent) => {
 		const { sandboxId, input, source } = upgrading;
 		const target = chosen.host;
 		await onHost(
@@ -568,9 +568,16 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 			target,
 		);
 		const admission = nameOf(intent, source);
-		const parts = target.facts?.features?.includes(HOST_FEATURES.fileParts) === true;
-		const to = { hostId: target.id, admission, parts };
-		const { linked: done, ...moved } = await moveFiles(sandboxId, listing, source.hostId, to);
+		const { linked: done, ...moved } = await moveFiles(
+			sandboxId,
+			listing,
+			{ hostId: from.id, together: from.facts?.features?.includes(HOST_FEATURES.readsTogether) === true },
+			{
+				hostId: target.id,
+				admission,
+				parts: target.facts?.features?.includes(HOST_FEATURES.fileParts) === true,
+			},
+		);
 		if (done) return { sandbox, moved };
 		const linked = await onHost<HostExecResult>(target.id, HostMethods.exec, {
 			sandboxId,

@@ -361,6 +361,7 @@
 						"operations",
 						"making",
 						"admissions",
+						"reads-together",
 						"port-acks",
 						"live-forks",
 						"upstream-fetch"
@@ -587,8 +588,21 @@
 			"result": { "data": "b3V0", "offset": 1, "size": 3, "ended": true, "truncated": true, "limit": 1048576 }
 		},
 		"sandbox.files.read": {
-			"params": { "sandboxId": "sbx_1", "path": "/home/user/a", "offset": 1, "length": 4 },
-			"result": { "data": "cGFydA==", "mode": 420, "size": 4, "fileSize": 9, "revision": "1f-2a" }
+			"params": {
+				"sandboxId": "sbx_1",
+				"path": "/home/user/a",
+				"offset": 1,
+				"length": 4,
+				"also": [{ "path": "/home/user/b", "offset": 1, "length": 4 }]
+			},
+			"result": {
+				"data": "cGFydA==",
+				"mode": 420,
+				"size": 4,
+				"fileSize": 9,
+				"revision": "1f-2a",
+				"also": [{ "data": "cGFydA==", "fileSize": 9 }]
+			}
 		},
 		"sandbox.files.write": {
 			"params": {

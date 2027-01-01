@@ -306,6 +306,11 @@ export const HOST_FEATURES = {
 	 */
 	admissions: "admissions",
 	/**
+	 * A `sandbox.files.read` of a part reads more parts too, of other files (`also`), each answered in its `also`: an
+	 * upgrade's copy reads an isolate's small files many to a call. Without it, a call each.
+	 */
+	readsTogether: "reads-together",
+	/**
 	 * The host acks what a port's sandbox has taken of what Kantel sends it (`stream.ack`), as it does a file write's:
 	 * each `FILE_STREAM_ACK_BYTES` or so, and once it has nothing left to hand on. So Kantel keeps within a window of
 	 * what the sandbox takes (stream-window.ts), and a slow port holds up none of the host's calls. Without it, a port's

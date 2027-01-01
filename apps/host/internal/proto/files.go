@@ -24,6 +24,9 @@ type FileParams struct {
 	Recursive bool   `json:"recursive,omitempty"`
 	Offset    int64  `json:"offset,omitempty"`
 	Length    int64  `json:"length,omitempty"`
+	// Also, for a read of a part, are more parts to read in the one call, of this file or others: at most FileReadsMax,
+	// and FilePartMaxBytes with this one. The answer's also has each, in order (FeatureReadsTogether).
+	Also []FileRange `json:"also,omitempty"`
 	// Fence orders a write (sandbox.files.write) among those Kantel's environment set-ups make: one with a fence below
 	// the highest the host has taken for the sandbox is from an older set-up, delivered late, and is dropped (answered
 	// {ok, fenced}), so it never lands over a newer one. 0 is unfenced.
@@ -33,6 +36,16 @@ type FileParams struct {
 	Admission string `json:"admission,omitempty"`
 	FilePage
 }
+
+// FileRange is a part of a file to read (FileParams.Also).
+type FileRange struct {
+	Path   string `json:"path"`
+	Offset int64  `json:"offset,omitempty"`
+	Length int64  `json:"length"`
+}
+
+// FileReadsMax is the most parts one sandbox.files.read reads beside its own.
+const FileReadsMax = 256
 
 // SetUpFences are the fences a sandbox's host has taken of its set-ups' writes (FileParams.Fence), by path, as its tier
 // keeps them in the sandbox's record: an agent that restarts has them, and a move takes them to the sandbox's next host.

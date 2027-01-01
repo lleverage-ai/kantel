@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
@@ -89,6 +90,65 @@ func BenchmarkReadFile(b *testing.B) {
 				if _, err := m.ReadFile(ctx, proto.FileParams{SandboxID: "iso_1", Path: "/workspace/src/file_0000.txt"}); err != nil {
 					b.Fatal(err)
 				}
+			}
+		})
+	}
+}
+
+// BenchmarkFrozenWorkspace is what an upgrade to another host asks of an isolate it holds still, eight calls at once:
+// every directory listed (5,000 files of 1 KiB in 500 directories), then every file read.
+func BenchmarkFrozenWorkspace(b *testing.B) {
+	for _, state := range []string{proto.StateRunning, proto.StateStopped} {
+		m := benchManager(b, 0)
+		man := Manifest{}
+		dirs, files := []string{""}, []string{}
+		for d := range 500 {
+			dir := fmt.Sprintf("d%03d", d)
+			man[dir] = Entry{Kind: "dir"}
+			dirs = append(dirs, dir)
+			for f := range 10 {
+				sha, err := m.putBlob("acct", bytes.Repeat(fmt.Appendf(nil, "%08d", d*10+f), 128))
+				if err != nil {
+					b.Fatal(err)
+				}
+				files = append(files, fmt.Sprintf("%s/f%d", dir, f))
+				man[files[len(files)-1]] = Entry{Kind: "file", SHA: sha, Size: 1024, Mode: 0o644}
+			}
+		}
+		s := m.sandboxes["iso_1"]
+		s.meta.State = state
+		if err := writeJSONFile(filepath.Join(s.dir, "manifest.json"), man); err != nil {
+			b.Fatal(err)
+		}
+		if err := m.Freeze("iso_1", "upg_1", 0); err != nil {
+			b.Fatal(err)
+		}
+		each := func(paths []string, call func(proto.FileParams) error) {
+			var g sync.WaitGroup
+			next := make(chan string)
+			for range 8 {
+				g.Go(func() {
+					for p := range next {
+						if err := call(proto.FileParams{SandboxID: "iso_1", Path: "/workspace/" + p}); err != nil {
+							b.Error(err)
+						}
+					}
+				})
+			}
+			for _, p := range paths {
+				next <- p
+			}
+			close(next)
+			g.Wait()
+		}
+		b.Run(state+"/list", func(b *testing.B) {
+			for b.Loop() {
+				each(dirs, func(p proto.FileParams) error { _, err := m.ListFiles(b.Context(), p); return err })
+			}
+		})
+		b.Run(state+"/read", func(b *testing.B) {
+			for b.Loop() {
+				each(files, func(p proto.FileParams) error { _, err := m.ReadFile(b.Context(), p); return err })
 			}
 		})
 	}

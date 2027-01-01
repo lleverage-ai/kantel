@@ -42,7 +42,7 @@ func (h *Host) makeFacts() proto.Facts {
 // features are what the host does beyond protocol 1 as first released (proto.Facts.Features), but the template builds,
 // which come and go with its Docker (Facts).
 func (h *Host) features() []string {
-	features := []string{proto.FeatureEgressPolicy, proto.FeatureCustomShapes, proto.FeatureExecControl, proto.FeatureExecOutput, proto.FeatureSnapshotKeep, proto.FeatureSnapshotMaking, proto.FeatureSandboxEnv, proto.FeatureOperations, proto.FeatureMaking, proto.FeatureAdmissions, proto.FeaturePortAcks, proto.FeatureUpstreamFetch}
+	features := []string{proto.FeatureEgressPolicy, proto.FeatureCustomShapes, proto.FeatureExecControl, proto.FeatureExecOutput, proto.FeatureSnapshotKeep, proto.FeatureSnapshotMaking, proto.FeatureSandboxEnv, proto.FeatureOperations, proto.FeatureMaking, proto.FeatureAdmissions, proto.FeaturePortAcks, proto.FeatureUpstreamFetch, proto.FeatureReadsTogether}
 	// File streams are served for a tier's sandboxes only when it streams files (the microVM tier); a call for another's
 	// is refused as unsupported.
 	if anyTier[FileStreamer](h) {
