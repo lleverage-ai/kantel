@@ -692,7 +692,9 @@ func (h *Host) setEgress(t Tier, tier string, p proto.ResumeParams) (untold bool
 
 // trustStep has a running microVM's guest trust the certificates of the egress the sandbox has and no earlier ones of
 // Kantel's. That is confirmed only if the sandbox's egress still has them once the guest was checked to.
-func (h *Host) trustStep(t Tier, tier, sandboxID string) *guestWork {
+func (h *Host) trustStep() guestStep { return guestStep{work: h.trusting, slow: true} }
+
+func (h *Host) trusting(t Tier, tier, sandboxID string) *guestWork {
 	inForce := func() string {
 		if r, ok := t.(egressReader); ok {
 			if e, err := r.EgressOf(sandboxID); err == nil && e != nil {

@@ -669,3 +669,49 @@ func TestLaterCertificatesDontWaitForEarlierOnes(t *testing.T) {
 		}
 	}
 }
+
+// An env and a signing key wait for no certificates, which take a guest many seconds: they cut those off, or go before
+// them where both are new, and the certificates are seen to after. One that fails holds up neither the certificates nor
+// their caller.
+func TestAnEnvAndAKeyGoBeforeCertificates(t *testing.T) {
+	signing := proto.SigningParams{SandboxID: "sbx_1", Signing: &proto.GitSigning{Format: "ssh", KeyID: "key", Version: 1}, Version: 1}
+	for name, fails := range map[string]bool{"each taken": false, "an env that can't be written": true} {
+		t.Run(name, func(t *testing.T) {
+			h, tier, send := slowHost(t)
+			h.envFetch = func(context.Context, string) (map[string]string, error) { return map[string]string{"A": "new"}, nil }
+			next := func(what string) string { return soon(t, what, func() string { return <-tier.asked }) }
+			trusted := send(proto.MethodEgress, rules(20, "a.example.com"))
+			certs := next("the certificates")
+			if fails {
+				tier.failEnvs(1000)
+			}
+			env := send(proto.MethodEnv, proto.EnvParams{SandboxID: "sbx_1"})
+			if told := next("the env"); !strings.Contains(told, "new") {
+				t.Fatalf("told %q before its env", told)
+			}
+			// The key comes while the guest is at the env, which it doesn't cut off.
+			key := send(proto.MethodSigning, signing)
+			eventually(t, "the key left to tell", func() bool { return h.untold("sbx_1", toldSigning) != "" })
+			tier.answers <- struct{}{}
+			if told := next("the key"); told != "key" {
+				t.Fatalf("told %q before its key", told)
+			}
+			tier.answers <- struct{}{}
+			if told := next("the certificates again"); told != certs {
+				t.Fatalf("told %q, not the certificates", told)
+			}
+			tier.answer()
+			for what, a := range map[string]<-chan error{"the certificates": trusted, "the key": key} {
+				if err := soon(t, what, func() error { return <-a }); err != nil {
+					t.Fatalf("%s: %v", what, err)
+				}
+			}
+			if err := soon(t, "the env", func() error { return <-env }); (err != nil) != fails {
+				t.Fatalf("the env: %v", err)
+			}
+			if !h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) || tier.atOnce() != 1 {
+				t.Fatalf("trusted %v, %d at once", h.cas.Holds("sbx_1", certificates(tier, "sbx_1")), tier.atOnce())
+			}
+		})
+	}
+}

@@ -111,11 +111,15 @@ func (h *Host) setSigning(t Tier, tier string, p proto.SigningParams) (untold bo
 	if err := h.leaveUntold(p.SandboxID, toldSigning); err != nil {
 		return false, err
 	}
-	return true, setter.SetSigning(p.SandboxID, p.Signing, version)
+	err = setter.SetSigning(p.SandboxID, p.Signing, version)
+	h.cutSlow(p.SandboxID)
+	return true, err
 }
 
 // signingStep has a running microVM's Git sign with the key the sandbox has, or not at all.
-func (h *Host) signingStep(t Tier, _, sandboxID string) *guestWork {
+func (h *Host) signingStep() guestStep { return guestStep{work: h.tellingSigning} }
+
+func (h *Host) tellingSigning(t Tier, _, sandboxID string) *guestWork {
 	s, ok := t.(signingSetter)
 	if !ok {
 		return nil
