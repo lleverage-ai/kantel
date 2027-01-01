@@ -37,3 +37,7 @@ follows from `/v1/me` (`src/state/theme-sync.ts`).
 
 `pnpm --filter @kantel/console test` runs the console's tests, including the token and copy lint over its CSS and
 TSX (`src/ui/tokens.test.ts`) and the compute API source (`src/compute/api-source.test.ts`).
+
+`pnpm --filter @kantel/console policy`, after a build, opens every page of it in headless Chromium and fails on anything
+its content policy (`vite.config.ts`) stops, which neither the tests nor `pnpm dev` would show. CI runs it with the
+browser gates and only warns.
