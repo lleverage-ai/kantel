@@ -22,10 +22,10 @@
  *   an older one is named only while that is ready, in one write (`nameSnapshot`), so it needs no rolling back.
  * - `releaseBytes` deletes a settling record's bytes, unless another record has their ref, and then the record; a
  *   host that can't delete them leaves it settling, and the sweep tries again.
- * - A save's own record, and that of a snapshot taken by hand, is stored before its host is asked for its bytes, `creating`, so they are on record whatever
- *   becomes of its gateway: its lease (`SAVE_ADMISSION_LEASE_MS`) begins once its gateway has stopped waiting for them
- *   (`SAVE_TAKING_MS`). Taken back with no answer seen (`StoredSnapshot.taking`), it stays settling until its host has
- *   deleted them, or says none is coming.
+ * - A save's own record, and that of a snapshot taken by hand, is stored before its host is asked for its bytes,
+ *   `creating`, so they are on record whatever becomes of its gateway: its lease (`SAVE_ADMISSION_LEASE_MS`) begins once
+ *   its gateway has stopped waiting for them (`SAVE_TAKING_MS`). Taken back with no answer seen
+ *   (`StoredSnapshot.taking`), it stays settling until its host has deleted them, or says none is coming.
  * - `withdrawSave` moves a save's own record that its host's limit refused (`admitSave`) from `creating` straight to
  *   settling: nothing can depend on a snapshot that was never ready. The sweep retries these with expiry off too, and
  *   takes back a save left `creating` past `SAVE_ADMISSION_LEASE_MS` the same way. A saved snapshot that another replaces
