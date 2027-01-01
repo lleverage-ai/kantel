@@ -69,10 +69,12 @@ export function createEgressHandlers(
 				const items = entries.filter((entry) => readable.has(entry.sandboxId)).sort((a, b) => b.at - a.at);
 				return { items: answer(items, readable), followCursor: encodeArrivals(arrived.last) };
 			}
-			// Before the page is read, so what arrives meanwhile is in it or in what follows.
-			const [{ size, after }, arrivals, readable] = await Promise.all([
+			// Capture the follow boundary before discovering sandboxes so a sandbox created and logging right after
+			// discovery can't sit outside the page yet behind `followCursor`. Cursor-based pages have no follow
+			// boundary, so cursor lookup and sandbox discovery run concurrently.
+			const arrivals = query.cursor === undefined ? await store.egressReads.arrivals(followed) : undefined;
+			const [{ size, after }, readable] = await Promise.all([
 				parseNewestCursor(query.limit, query.cursor, (id) => store.seqOf("egress", id, { accountId })),
-				query.cursor === undefined ? store.egressReads.arrivals(followed) : Promise.resolve(undefined),
 				one === undefined
 					? readableIn(principal, accountId, "account:read", acting)
 					: Promise.resolve(new Map([[one.id, one]])),

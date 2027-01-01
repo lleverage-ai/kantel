@@ -847,28 +847,36 @@ it("trims the logs of a write that failed too, as it may have landed with its an
 	expect(trimmed).toEqual([sbxAnn.id, sbxBob.id]);
 });
 
-it("reads arrivals and readable sandboxes concurrently on account GET /egress without re-reading caller standing", async () => {
+it("captures arrivals before sandbox discovery on initial GET /egress, overlaps cursor lookup on later pages, and checks caller standing once", async () => {
 	const { store, asked } = await sqlStore(nodeSqliteDatabase);
-	let releaseArrivals: (() => void) | undefined;
-	const arrivalsWaiting = new Promise<void>((resolve) => {
-		releaseArrivals = resolve;
+	const order: string[] = [];
+	let releaseSeqOf: (() => void) | undefined;
+	const seqOfWaiting = new Promise<void>((resolve) => {
+		releaseSeqOf = resolve;
 	});
-	let seenSandboxesWhileArrivalsPending = false;
-	let arrivalsPending = false;
+	let seqOfPending = false;
+	let sandboxesSeenDuringSeqOf = false;
 	const wrapped: ComputeStore = {
 		...store,
 		egressReads: {
 			...store.egressReads,
 			async arrivals(log) {
-				arrivalsPending = true;
-				await arrivalsWaiting;
-				arrivalsPending = false;
-				return store.egressReads.arrivals(log);
+				order.push("arrivals:start");
+				const result = await store.egressReads.arrivals(log);
+				order.push("arrivals:end");
+				return result;
 			},
 		},
+		async seqOf(kind, id, of) {
+			seqOfPending = true;
+			await seqOfWaiting;
+			seqOfPending = false;
+			return store.seqOf(kind, id, of);
+		},
 		async sandboxesSeen(accountId) {
-			if (arrivalsPending) seenSandboxesWhileArrivalsPending = true;
-			releaseArrivals?.();
+			order.push("sandboxesSeen");
+			if (seqOfPending) sandboxesSeenDuringSeqOf = true;
+			releaseSeqOf?.();
 			return store.sandboxesSeen(accountId);
 		},
 	};
@@ -885,12 +893,19 @@ it("reads arrivals and readable sandboxes concurrently on account GET /egress wi
 		fetch: async (input, init) => (await api.fetch(new Request(input, init))) ?? new Response(null, { status: 404 }),
 	});
 	const org = await tom.createOrganisation({ name: "ParallelOrg" });
-	await tom.createSandbox({ account: org.id, name: "one", wait: true });
+	const box = await tom.createSandbox({ account: org.id, name: "one", wait: true });
+	await api.service.recordEgress(STUB_HOST_ID, [reported(box.id, 100), reported(box.id, 200)]);
 	await api.service.idle();
 	asked.length = 0;
-	await tom.listEgress({ account: org.id });
-	expect(seenSandboxesWhileArrivalsPending).toBe(true);
+	order.length = 0;
+	const first = await tom.listEgress({ account: org.id, limit: 1 });
+	// Follow boundary is captured before readable sandboxes are discovered.
+	expect(order).toEqual(["arrivals:start", "arrivals:end", "sandboxesSeen"]);
 	// Caller's own standing is checked once by `actingAccount`, not repeated inside `readableIn`.
 	const memberReads = asked.filter(({ params }) => params.includes(`${org.id}:usr_tom`));
 	expect(memberReads).toHaveLength(1);
+	// Cursor-based pages overlap cursor resolution (`seqOf`) with sandbox discovery (`sandboxesSeen`).
+	expect(first.nextCursor).toBeDefined();
+	await tom.listEgress({ account: org.id, limit: 1, cursor: first.nextCursor });
+	expect(sandboxesSeenDuringSeqOf).toBe(true);
 });
