@@ -118,8 +118,17 @@ type bounded struct {
 }
 
 func (b *bounded) Read(p []byte) (int, error) {
-	if b.left == 0 {
+	if b.left < 0 {
 		return 0, errAnswerTooLong
+	}
+	if b.left == 0 {
+		var extra [1]byte
+		n, err := b.from.Read(extra[:])
+		if n > 0 {
+			b.left = -1
+			return 0, errAnswerTooLong
+		}
+		return 0, err
 	}
 	n, err := b.from.Read(p[:min(len(p), b.left)])
 	b.left -= n

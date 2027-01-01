@@ -165,15 +165,16 @@ export const heldElsewhere = (hosts: readonly SnapshotHost[], lost: string | und
 };
 
 /**
- * "in 3 days", under Expires, or nothing for one that isn't about to go: a sandbox's newest (`newest`, by ID) is kept for as
- * long as it is that, and one past its time is there because Kantel keeps it.
+ * "in 3 days", under Expires, or nothing for one that isn't about to go, as one past its time is there because Kantel keeps
+ * it. A sandbox's newest (`newest`, by ID) is kept for as long as it is that.
  */
 export function snapshotLeftText(
 	{ id, expiresAt }: Pick<SandboxSnapshot, "id" | "expiresAt">,
 	newest: string | undefined,
 	now: number,
 ): string | undefined {
-	return id === newest || expiresAt === undefined ? undefined : untilText(expiresAt, now);
+	if (id === newest) return "Not while newest";
+	return expiresAt === undefined ? undefined : untilText(expiresAt, now);
 }
 
 /** "Expires in 3 days", "Expires in 5h", "Expired". */

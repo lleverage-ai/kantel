@@ -3,6 +3,7 @@ package isolate
 import (
 	"context"
 	"errors"
+	"maps"
 	"path/filepath"
 	"strings"
 	"time"
@@ -41,7 +42,9 @@ func (m *Manager) Exec(ctx context.Context, p proto.ExecParams, onOutput func(st
 	if p.Stdin != "" {
 		return proto.ExecResult{}, unsupported("stdin")
 	}
-	manifest, err := readManifest(filepath.Join(s.dir, "manifest.json"))
+	s.mu.Lock()
+	manifest, err := s.manifest()
+	s.mu.Unlock()
 	if err != nil {
 		return proto.ExecResult{}, err
 	}
@@ -76,8 +79,13 @@ func (m *Manager) Exec(ctx context.Context, p proto.ExecParams, onOutput func(st
 	s.mu.Lock()
 	if ended := context.Cause(run); ended != nil {
 		err = ended
-	} else if err == nil && res.Manifest != nil {
-		err = writeJSONFile(filepath.Join(s.dir, "manifest.json"), res.Manifest)
+	} else if err == nil && res.Manifest != nil && !maps.Equal(manifest, res.Manifest) {
+		if err = writeJSONFile(filepath.Join(s.dir, "manifest.json"), res.Manifest); err == nil {
+			s.man = res.Manifest
+		} else {
+			// writeJSONFile renames before syncing the directory, so on error the file on disk may already hold the new manifest.
+			s.man = nil
+		}
 	}
 	s.mu.Unlock()
 	if err != nil {

@@ -171,7 +171,7 @@ export const NoNewMicrovmsUnsaid: Story = () => <Scenario options={LEFT_OUT} ope
 /** Where the source has no live usage: what's allocated on each, as bars. */
 export const NoLiveUsage: Story = () => <Scenario usage="none" />;
 
-/** Add host, open, on a default install: its address is loopback, so the warning asks for one hosts can reach. */
+/** Add host, open, on a default install: its address is loopback, so the command is for this machine, and another needs an address first. */
 export const Adding: Story = () => <Scenario adding />;
 
 /** Add host while the pools are still coming: its heading holds focus, not Done. */

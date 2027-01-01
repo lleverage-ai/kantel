@@ -394,6 +394,7 @@ func (m *Manager) DeleteSnapshot(id string) error {
 		return err
 	}
 	err := os.RemoveAll(m.snapshotDir(id))
+	m.listings.forget(id)
 	m.noteHoldingsChanged()
 	return err
 }

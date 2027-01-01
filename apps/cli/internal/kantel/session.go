@@ -282,10 +282,14 @@ func CommandLine(words []string) string {
 	return strings.Join(quoted, " ")
 }
 
-// More is the line that fetches a list's next page, or nothing. What needs quoting in command is the caller's to quote.
-func More(cursor *string, command string) string {
+// More is the line that fetches a list's next page, or nothing, in the same account where --account said which. What needs
+// quoting in command is the caller's to quote.
+func More(c *cli.Context, cursor *string, command string) string {
 	if cursor == nil {
 		return ""
+	}
+	if account, ok := c.Str("account"); ok {
+		command += " --account " + ShellQuote(account)
 	}
 	return "\n\nMore: " + command + " --cursor " + ShellQuote(*cursor)
 }

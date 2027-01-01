@@ -32,9 +32,34 @@ type scrubber struct {
 	repl   [][]byte
 	// starts are the bytes a match can begin at: each value's first byte, and the first byte of an escape.
 	starts [256]bool
-	// gate holds the first gateLen bytes (or fewer, for a shorter one) of every spelling of each value's first
-	// character, scrubDepth layers deep: an escape whose text begins otherwise can't begin a match.
-	gate map[string]bool
+	// byFirst indexes values by their first byte so a non-escape byte tries only the values that begin with it;
+	// all holds every index, for an escape start that may decode to any value's first byte.
+	byFirst [256][]int
+	all     []int
+	// gate is a prefix trie of the first gateLen bytes (or fewer, for a shorter one) of every escape spelling of each
+	// value's first character, scrubDepth layers deep: an escape whose text begins otherwise can't begin a match.
+	// gateRoot maps an escape-start byte to its root node index in gate (0 means none).
+	gateRoot [256]int32
+	gate     []gateNode
+}
+
+type gateEdge struct {
+	b    byte
+	next int32
+}
+
+type gateNode struct {
+	match bool
+	edges []gateEdge
+}
+
+func (n *gateNode) step(b byte) int32 {
+	for _, e := range n.edges {
+		if e.b == b {
+			return e.next
+		}
+	}
+	return 0
 }
 
 // gateLen is how much of an escape's text the gate looks at.
@@ -49,9 +74,13 @@ func newScrubber(entries []Entry) *scrubber {
 			continue
 		}
 		seen[e.Value] = true
-		sc.values = append(sc.values, []byte(e.Value))
+		idx := len(sc.values)
+		v := []byte(e.Value)
+		sc.values = append(sc.values, v)
 		sc.repl = append(sc.repl, []byte(e.Placeholder))
-		sc.starts[e.Value[0]] = true
+		sc.starts[v[0]] = true
+		sc.byFirst[v[0]] = append(sc.byFirst[v[0]], idx)
+		sc.all = append(sc.all, idx)
 	}
 	if len(sc.values) == 0 {
 		return nil
@@ -59,13 +88,39 @@ func newScrubber(entries []Entry) *scrubber {
 	for b, ok := range escapeStart {
 		sc.starts[b] = sc.starts[b] || ok
 	}
-	sc.gate = map[string]bool{}
+	// Node 0 is unused so 0 means no transition.
+	sc.gate = []gateNode{{}}
 	for _, v := range sc.values {
 		for _, p := range gateFor(v) {
-			sc.gate[p] = true
+			if len(p) > 0 && escapeStart[p[0]] {
+				sc.addGate(p)
+			}
 		}
 	}
 	return sc
+}
+
+func (sc *scrubber) addGate(p string) {
+	node := sc.gateRoot[p[0]]
+	if node == 0 {
+		node = int32(len(sc.gate))
+		sc.gate = append(sc.gate, gateNode{})
+		sc.gateRoot[p[0]] = node
+	}
+	for i := 1; i < len(p); i++ {
+		if sc.gate[node].match {
+			return
+		}
+		next := sc.gate[node].step(p[i])
+		if next == 0 {
+			next = int32(len(sc.gate))
+			sc.gate = append(sc.gate, gateNode{})
+			sc.gate[node].edges = append(sc.gate[node].edges, gateEdge{b: p[i], next: next})
+		}
+		node = next
+	}
+	sc.gate[node].match = true
+	sc.gate[node].edges = nil
 }
 
 // gates caches gateFor by a value's first character: working it out takes far longer than the rest of a scrubber.
@@ -196,12 +251,22 @@ func (sc *scrubber) mayBegin(buf []byte, s int) bool {
 	if len(buf)-s < gateLen {
 		return true
 	}
-	for n := 1; n <= gateLen; n++ {
-		if sc.gate[string(buf[s:s+n])] {
+	node := sc.gateRoot[buf[s]]
+	if node == 0 {
+		return false
+	}
+	for i := 1; i < gateLen; i++ {
+		n := &sc.gate[node]
+		if n.match {
 			return true
 		}
+		next := n.step(buf[s+i])
+		if next == 0 {
+			return false
+		}
+		node = next
 	}
-	return false
+	return sc.gate[node].match
 }
 
 // step scrubs buf, holding back only from the first byte where a match has begun but runs past the end of buf, so
@@ -241,9 +306,13 @@ func (sc *scrubber) matchAt(d *decoder, s int) (end, which int, short bool) {
 	if len(d.memo) > 0 {
 		clear(d.memo)
 	}
+	candidates := sc.byFirst[d.buf[s]]
+	if escapeStart[d.buf[s]] {
+		candidates = sc.all
+	}
 	var tied []int
-	for i, v := range sc.values {
-		e := d.match(v, s, scrubDepth)
+	for _, i := range candidates {
+		e := d.match(sc.values[i], s, scrubDepth)
 		switch {
 		case e < 0 || e < end:
 		case e > end:

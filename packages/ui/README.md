@@ -121,7 +121,7 @@ and what it leaves to others. Words, rules and sums are in `.ts` files, apart fr
 | Subject | Shows it | Reads it, or has its rules and words |
 | --- | --- | --- |
 | The console: which page, whose account, navigation | `compute-console.tsx`, `console-routes.tsx`, `console-nav.tsx`, `console-states.tsx`, `page-top.tsx` | `compute-paths.ts`, `console-account.ts`, `console-access.ts`, `page-chunks.ts`, `shown-page.ts` |
-| What the host gives it, and sample data | none | `compute-model.ts` (from `model/`), `fixtures.ts`, `usage-stub.ts` |
+| What the host gives it, and sample data | none | `compute-model.ts` (from `model/`), `fixtures.ts` (from `fixtures/`), `usage-stub.ts` |
 | Pieces every page shares: a table, which folds to cards on a phone, graphs, confirming | `parts.tsx`, `confirm-dialog.tsx`, `action-notice.tsx`, `missed-changes.tsx` | `one-change.ts`, `dialog-change.ts`, `run-requests.ts` |
 | Long lists and logs | `history.tsx` | `list-groups.ts`, `keep-place.ts`, `follow.ts` |
 | The Sandboxes page | `sandboxes-page.tsx`, `sandboxes-list.tsx`, `sandboxes-table.tsx`, `sandbox-toolbar.tsx`, `first-run.tsx` | `sandboxes-read.ts`, `live-sandboxes.ts`, `sandbox-filters.ts`, `sandboxes-groups.ts` |

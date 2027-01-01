@@ -88,7 +88,7 @@ func BenchmarkScrubAPIJSON(b *testing.B) {
 // BenchmarkScrubResponses is one response after another to a sandbox whose values stay as they are, each with the
 // sandbox's values as the proxy takes them for its request.
 func BenchmarkScrubResponses(b *testing.B) {
-	for _, secrets := range []int{1, 50} {
+	for _, secrets := range []int{1, 10, 50} {
 		var entries []Entry
 		for i := range secrets {
 			entries = append(entries, Entry{Placeholder: fmt.Sprintf("kph_%040d", i), Value: fmt.Sprintf("%c%c_secret%030d", 'a'+i%26, 'A'+i%26, i)})

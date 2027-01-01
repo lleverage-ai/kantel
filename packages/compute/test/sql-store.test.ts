@@ -22,6 +22,7 @@ import {
 	type StoredCommand,
 	type StoredDelivery,
 	type StoredEgressEntry,
+	type StoredEnvironment,
 	type StoredSandbox,
 	type StoredSnapshot,
 	sweepSummaryOf,
@@ -663,6 +664,30 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 			]),
 		);
 		expect(await store.environmentSandboxCounts("acc_ec_none")).toEqual(new Map());
+
+		// environmentSigning: its own version, else its key's, else none, past what one statement binds; none for one gone.
+		const key = { version: 3 } as NonNullable<StoredEnvironment["gitSigning"]>;
+		const signing = Array.from({ length: 90 }, (_, index) => ({
+			id: `env_sign_${index}`,
+			...(index === 0
+				? { signingVersion: 1_900_000_000_000, gitSigning: key }
+				: index === 1
+					? { gitSigning: key }
+					: {}),
+		}));
+		for (const { id, ...versions } of signing) {
+			await store.environments.put({
+				...{ id, accountId: "acc_a", name: id, variables: [], files: [], repos: [], grants: [] },
+				...{ secretsVersion: 1, createdAt: 1, updatedAt: 1 },
+				...versions,
+			});
+		}
+		const versions = await store.environmentSigning([...signing.map(({ id }) => id), "env_sign_gone", "env_sign_0"]);
+		expect(versions.size).toBe(90);
+		expect(versions.get("env_sign_0")).toEqual({ id: "env_sign_0", signingVersion: 1_900_000_000_000 });
+		expect(versions.get("env_sign_1")).toEqual({ id: "env_sign_1", signingVersion: 3 });
+		expect(versions.get("env_sign_89")).toEqual({ id: "env_sign_89" });
+		expect(await store.environmentSigning([])).toEqual(new Map());
 
 		// hasAny: matches memory, SQLite and Postgres across equality, exclude, absent and missing fields.
 		expect(await store.sandboxes.hasAny({ accountId: "acc_a" })).toBe(true);

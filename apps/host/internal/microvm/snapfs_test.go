@@ -5,10 +5,14 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/fc"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
@@ -204,5 +208,252 @@ func TestSnapshotFilesReadTheRootfsTheSnapshotRestoresOnto(t *testing.T) {
 	}
 	if _, _, err := m.snapshotLayers("snap_none"); err == nil {
 		t.Fatal("a snapshot that isn't there has layers")
+	}
+}
+
+// ext4Image makes an ext4 image of files (a name ending in / is a directory), then runs debugfs commands on it: what an
+// overlay marks a deleted file and an opaque directory with, which only root may make on a mounted file system.
+func ext4Image(t testing.TB, files map[string]string, commands ...string) string {
+	t.Helper()
+	for _, tool := range []string{"mkfs.ext4", "debugfs"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip("no " + tool)
+		}
+	}
+	src := t.TempDir()
+	for name, content := range files {
+		full := filepath.Join(src, name)
+		dir := filepath.Dir(full)
+		if strings.HasSuffix(name, "/") {
+			dir = full
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if dir == full {
+			continue
+		}
+		if target, link := strings.CutPrefix(content, "-> "); link {
+			if err := os.Symlink(target, full); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	image := filepath.Join(t.TempDir(), "image.ext4")
+	if out, err := exec.Command("mkfs.ext4", "-q", "-F", "-d", src, image, "64M").CombinedOutput(); err != nil {
+		t.Fatalf("mkfs.ext4: %v %s", err, out)
+	}
+	if len(commands) > 0 {
+		cmd := exec.Command("debugfs", "-w", "-f", "-", image)
+		cmd.Stdin = strings.NewReader(strings.Join(commands, "\n") + "\n")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("debugfs: %v %s", err, out)
+		}
+	}
+	return image
+}
+
+// layeredSnapshot is a Manager with a snapshot whose disk is over image.
+func layeredSnapshot(t testing.TB, id, disk, image string) *Manager {
+	t.Helper()
+	m := &Manager{cfg: Config{Root: t.TempDir(), Rootfs: image}}
+	dir := m.snapshotDir(id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(disk, filepath.Join(dir, fc.DiskFile)); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(snapshotMeta{SnapshotInfo: proto.SnapshotInfo{ID: id}})
+	if err := os.WriteFile(filepath.Join(dir, "meta.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func codeOf(err error) string {
+	var perr *proto.Error
+	if errors.As(err, &perr) {
+		return perr.Code
+	}
+	return ""
+}
+
+// What a directory's listing says is there and what can be read by its path are the same, as the sandbox saw them:
+// whatever is deleted, replaced or hidden by an opaque directory, at any level above it.
+func TestSnapshotListingAndReadingAgree(t *testing.T) {
+	image := ext4Image(t, map[string]string{
+		"etc/kept": "image", "etc/changed": "image", "etc/gone": "image",
+		"opaque/image": "image", "opaque/sub/image": "image", "opaque/sub/deep/image": "image",
+		"removed/sub/image": "image", "replaced/sub/image": "image", "linked/sub/image": "image",
+		`we"ird/image`: "image",
+	})
+	disk := ext4Image(t, map[string]string{
+		"root/etc/changed": "disk", "root/etc/new": "disk",
+		"root/opaque/disk": "disk", "root/opaque/sub/disk": "disk",
+		"root/replaced": "disk", "root/linked": "-> real", "root/real/sub/disk": "disk",
+		`root/we"ird/disk`: "disk",
+		"work/":            "",
+	}, "cd /root", "mknod removed c 0 0", "cd /root/etc", "mknod gone c 0 0", "ea_set /root/opaque trusted.overlay.opaque y")
+	m := layeredSnapshot(t, "snap1", disk, image)
+
+	want := map[string]string{
+		"/etc/kept": "image", "/etc/changed": "disk", "/etc/new": "disk",
+		"/opaque/disk": "disk", "/opaque/sub/disk": "disk",
+		"/replaced": "disk", "/real/sub/disk": "disk",
+		`/we"ird/image`: "image", `/we"ird/disk`: "disk",
+	}
+	listed := map[string]bool{}
+	var walk func(dir string)
+	walk = func(dir string) {
+		entries, err := m.SnapshotFiles("snap1", dir)
+		if err != nil {
+			t.Fatalf("%s: %v", dir, err)
+		}
+		for _, e := range entries {
+			switch {
+			case e.Name == "lost+found":
+			case e.Type == "dir":
+				walk(e.Path)
+			case e.Type == "file":
+				listed[e.Path] = true
+			}
+		}
+	}
+	walk("/")
+	for p, content := range want {
+		if !listed[p] {
+			t.Errorf("%s isn't listed", p)
+		}
+		if got, err := m.SnapshotRead("snap1", p); err != nil || string(got) != content {
+			t.Errorf("%s reads %q (%v), want the %s's", p, got, err, content)
+		}
+	}
+	for p := range listed {
+		if want[p] == "" {
+			t.Errorf("%s is listed", p)
+		}
+	}
+	for _, p := range []string{
+		"/etc/gone", "/opaque/image", "/opaque/sub/image", "/opaque/sub/deep/image", "/removed/sub/image", "/replaced/sub/image",
+		"/linked/sub/image", "/nope/file",
+	} {
+		if got, err := m.SnapshotRead("snap1", p); codeOf(err) != proto.ErrNotFound {
+			t.Errorf("%s reads %q (%v), want not_found", p, got, err)
+		}
+		if got, err := m.SnapshotFiles("snap1", filepath.Dir(p)); err == nil && slices.ContainsFunc(got, func(e proto.FileEntry) bool { return e.Path == p }) {
+			t.Errorf("%s is listed in its directory", p)
+		}
+	}
+	for _, dir := range []string{"/removed", "/removed/sub", "/replaced/sub", "/opaque/sub/deep", "/replaced", "/nope"} {
+		if got, err := m.SnapshotFiles("snap1", dir); codeOf(err) != proto.ErrNotFound {
+			t.Errorf("%s lists %v (%v), want not_found", dir, got, err)
+		}
+	}
+	// A file reached through a link of the disk's, as before.
+	if got, err := m.SnapshotRead("snap1", "/linked/sub/disk"); err != nil || string(got) != "disk" {
+		t.Errorf("through a link: %q %v", got, err)
+	}
+	if _, err := m.SnapshotRead("snap1", "/etc"); codeOf(err) != proto.ErrInvalid {
+		t.Errorf("a directory read as a file: %v", err)
+	}
+}
+
+// A disk that can't be read is an error, never an image's file in place of the one the sandbox changed or deleted.
+func TestAnUnreadableSnapshotDiskIsAnError(t *testing.T) {
+	image := ext4Image(t, map[string]string{"etc/file": "image"})
+	disk := filepath.Join(t.TempDir(), "disk")
+	if err := os.WriteFile(disk, make([]byte, 1<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := layeredSnapshot(t, "snap1", disk, image)
+	if got, err := m.SnapshotRead("snap1", "/etc/file"); err == nil || codeOf(err) == proto.ErrNotFound {
+		t.Errorf("read %q, %v", got, err)
+	}
+	if got, err := m.SnapshotFiles("snap1", "/etc"); err == nil || codeOf(err) == proto.ErrNotFound {
+		t.Errorf("listed %v, %v", got, err)
+	}
+}
+
+// A directory listed again is answered from what was kept, until its snapshot is deleted or its image is replaced.
+func TestSnapshotListingsAreKept(t *testing.T) {
+	image := ext4Image(t, map[string]string{"etc/file": "image"})
+	m := layeredSnapshot(t, "snap1", ext4Image(t, map[string]string{"root/etc/new": "disk"}), image)
+	first, err := m.SnapshotFiles("snap1", "/etc")
+	if err != nil || len(first) != 2 {
+		t.Fatal(first, err)
+	}
+	if again, err := m.SnapshotFiles("snap1", "/etc/"); err != nil || &again[0] != &first[0] {
+		t.Fatalf("listed again: %v", err)
+	}
+	if err := os.Chtimes(image, time.Now(), time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if replaced, err := m.SnapshotFiles("snap1", "/etc"); err != nil || &replaced[0] == &first[0] {
+		t.Fatalf("over another image, the listing kept is answered (%v)", err)
+	}
+	m.listings.forget("snap1")
+	if len(m.listings.kept) != 0 {
+		t.Fatal("a deleted snapshot's listings are kept")
+	}
+}
+
+func TestListingsKeptAreBounded(t *testing.T) {
+	var l listings
+	of := func(p string) listingOf { return listingOf{id: "snap1", path: p} }
+	for i := range maxListings {
+		l.keep(of(strings.Repeat("a", i+1)), make([]proto.FileEntry, 1))
+	}
+	// The oldest is asked for, so the next oldest goes.
+	if _, ok := l.get(of("a")); !ok {
+		t.Fatal("not kept")
+	}
+	l.keep(of("new"), nil)
+	if _, ok := l.get(of("aa")); ok || len(l.kept) != maxListings {
+		t.Fatalf("%d are kept, the one least lately asked for among them: %v", len(l.kept), ok)
+	}
+	l.keep(of("large"), make([]proto.FileEntry, maxListingEntries))
+	if _, ok := l.get(of("large")); !ok || len(l.kept) != 1 && len(l.kept) != 2 {
+		t.Fatalf("%d are kept beside one of as many entries as all may have", len(l.kept))
+	}
+	l.keep(of("larger"), make([]proto.FileEntry, maxListingEntries+1))
+	if len(l.kept) != 0 {
+		t.Fatalf("one of more entries than all may have is kept: %d", len(l.kept))
+	}
+}
+
+// A page of a directory of 10,000 files, half of them the image's: the first, and any after it.
+func BenchmarkSnapshotDirectoryPage(b *testing.B) {
+	files := func(under, of string) map[string]string {
+		out := map[string]string{}
+		for i := range 5000 {
+			out[fmt.Sprintf("%shome/user/dir/%s-%05d.txt", under, of, i)] = ""
+		}
+		return out
+	}
+	m := layeredSnapshot(b, "snap1", ext4Image(b, files("root/", "disk")), ext4Image(b, files("", "image")))
+	for _, page := range []string{"first", "later"} {
+		b.Run(page, func(b *testing.B) {
+			for range b.N {
+				if page == "first" {
+					m.listings.forget("snap1")
+				}
+				if entries, err := m.SnapshotFiles("snap1", "/home/user/dir"); err != nil || len(entries) != 10_000 {
+					b.Fatal(len(entries), err)
+				}
+			}
+		})
+	}
+}
+
+// A small file read by its path, four directories down in the disk.
+func BenchmarkSnapshotRead(b *testing.B) {
+	m := layeredSnapshot(b, "snap1", ext4Image(b, map[string]string{"root/home/user/app/src/a.txt": "a"}), ext4Image(b, map[string]string{"home/user/x": ""}))
+	for range b.N {
+		if _, err := m.SnapshotRead("snap1", "/home/user/app/src/a.txt"); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

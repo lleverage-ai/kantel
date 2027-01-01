@@ -29,6 +29,7 @@ import {
 import type { SandboxClaims } from "./claims.ts";
 import type { Commands } from "./commands.ts";
 import type { Egress } from "./egress.ts";
+import { signingIn } from "./egress-resolution.ts";
 import { environmentIdsOf } from "./environment-resolution.ts";
 import type { EnvironmentSetup, Provisioning } from "./environment-setup.ts";
 import type { Events, Said } from "./events.ts";
@@ -205,13 +206,7 @@ export interface BootsOptions {
 	readonly commands: Pick<Commands, "killDroppedOf" | "sendPendingKills">;
 	readonly egress: Pick<
 		Egress,
-		| "deliverEgress"
-		| "deliverSigning"
-		| "enforceStop"
-		| "environmentsOf"
-		| "hasPendingSigning"
-		| "pushSigning"
-		| "unenforceable"
+		"deliverEgress" | "deliverSigning" | "enforceStop" | "hasPendingSigning" | "pushSigning" | "unenforceable"
 	>;
 	readonly environmentSetup: Pick<EnvironmentSetup, "provision">;
 	readonly snapshots: Pick<Snapshots, "readyRef">;
@@ -294,8 +289,7 @@ export function createBoots(options: BootsOptions): Boots {
 	const { ensureHosts, mayShare, poolOfSandbox, refusesNewVms, requireHosts } = options.hosts;
 	const { killDroppedOf, sendPendingKills } = options.commands;
 	const { fail } = options.failures;
-	const { deliverEgress, deliverSigning, enforceStop, environmentsOf, hasPendingSigning, pushSigning, unenforceable } =
-		options.egress;
+	const { deliverEgress, deliverSigning, enforceStop, hasPendingSigning, pushSigning, unenforceable } = options.egress;
 	const { provision } = options.environmentSetup;
 	const { readyRef } = options.snapshots;
 	const { snapshotCopiesOf } = options.snapshotBytes;
@@ -667,10 +661,13 @@ export function createBoots(options: BootsOptions): Boots {
 			sandbox.type === "microvm" &&
 			(sandbox.signingFloor !== undefined ||
 				sandbox.signingAppliedState !== undefined ||
-				environmentIdsOf(sandbox).length > 0) &&
-			hasPendingSigning(sandbox, await environmentsOf(sandbox))
+				environmentIdsOf(sandbox).length > 0)
 		) {
-			pushSigning([sandbox]);
+			const reading = store.environmentSigning(environmentIdsOf(sandbox));
+			keepGoing(reading, "signing-versions", sandbox.id);
+			const read = await reading.catch(() => undefined);
+			// Where that isn't known it is sent what it has now, which changes nothing where it had it, and is tried again.
+			if (read === undefined || hasPendingSigning(sandbox, signingIn(read, sandbox))) pushSigning([sandbox]);
 		}
 		// Its memory let go as it was published (a drop pending, or as a move's publishing says): the commands it ran
 		// killed, saying why (and by any later read or sweep, if not now).

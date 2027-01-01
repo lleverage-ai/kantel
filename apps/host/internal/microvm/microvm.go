@@ -67,7 +67,9 @@ type Manager struct {
 	// removed once, when a shared template is first ready.
 	sizeTemplatesDropped sync.Once
 	nextCID              atomic.Uint32
-	closed               atomic.Bool
+	// listings are the directories of snapshots lately listed (SnapshotFiles).
+	listings listings
+	closed   atomic.Bool
 	// bg is the background template builds' context, ended by Close, which waits for builders (counted, under mu, only
 	// while not closed) to settle: their VMs are disposable, unlike sandboxes', which outlive the daemon.
 	bg       context.Context

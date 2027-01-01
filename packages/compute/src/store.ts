@@ -25,7 +25,12 @@ import { type CommandsStore, memoryCommands, type StoredCommand } from "./store/
 import type { StoredDeletion, StoredDeparture, StoredOrganisationDeletion } from "./store/deletions.ts";
 import { type DiskHoldersStore, memoryDiskHolders, type StoredDiskHolder } from "./store/disk-holders.ts";
 import { type EgressStore, memoryEgress, type StoredEgressEntry } from "./store/egress.ts";
-import { environmentNameKey, type StoredEnvironment } from "./store/environments.ts";
+import {
+	type EnvironmentsStore,
+	environmentNameKey,
+	memoryEnvironments,
+	type StoredEnvironment,
+} from "./store/environments.ts";
 import {
 	type EventsStore,
 	memoryEvents,
@@ -79,7 +84,9 @@ export {
 } from "./store/disk-holders.ts";
 export type { EgressReads, EgressWrites, StoredEgressEntry } from "./store/egress.ts";
 export {
+	type EnvironmentSigning,
 	environmentNameKey,
+	environmentSigningVersion,
 	type StoredEnvironment,
 	type StoredEnvironmentFile,
 	type StoredEnvironmentGitSigning,
@@ -186,6 +193,7 @@ export interface ComputeStore
 		CommandsStore,
 		SnapshotsStore,
 		EgressStore,
+		EnvironmentsStore,
 		TemplatesStore,
 		StickyDisksStore,
 		DiskHoldersStore,
@@ -238,6 +246,7 @@ export function createMemoryStore(): ComputeStore {
 	const policyChanges = memoryTable<StoredPolicyChange>();
 	const open = memoryOpen(accounts);
 	const putEvent = memoryPutEvent(events, eventOutbox, webhooks, open);
+	const environments = memoryCollection<StoredEnvironment>(environmentNameKey);
 	const people = memoryPeople(users, accounts, members, invites, deletions);
 	const store: ComputeStore = {
 		...people,
@@ -275,7 +284,8 @@ export function createMemoryStore(): ComputeStore {
 		invites: invites.collection,
 		telemetry: memoryCollection(),
 		proxies: memoryPolicyCollection(memoryCollection(), policyChanges),
-		environments: memoryPolicyCollection(memoryCollection<StoredEnvironment>(environmentNameKey), policyChanges),
+		environments: memoryPolicyCollection(environments, policyChanges),
+		...memoryEnvironments(environments),
 		policyChanges: policyChanges.collection,
 		settings: memoryCollection(),
 		deletions: deletions.collection,
