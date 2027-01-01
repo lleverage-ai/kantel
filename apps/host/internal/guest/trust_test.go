@@ -2,7 +2,10 @@ package guest
 
 import (
 	"bufio"
+	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -124,6 +127,30 @@ func (s guestImage) change(want string) error {
 	return nil
 }
 
+// agent is the host's client of the image's guest agent, which trusts what it is told to in it.
+func (s guestImage) agent() *Client {
+	tool := "kantel-has-no-such-tool"
+	if s.tool {
+		tool = filepath.Join(s.tools, "update-ca-certificates")
+	}
+	return clientFor(s.t, (&Server{trust: s.trustStore, trustTool: tool}).Handler())
+}
+
+// route has the guest's agent do it as the host asks, which has to say once that programs trust want.
+func (s guestImage) route(want string) error {
+	said := 0
+	err := s.agent().SetTrust(context.Background(), want, func() { said++ })
+	if said > 1 || said == 0 && err == nil {
+		s.t.Errorf("said %d times that they are trusted (%v)", said, err)
+	}
+	return err
+}
+
+// whoever are those that change what a guest trusts.
+var whoever = map[string]func(guestImage, string) error{
+	"the guest agent": guestImage.boot, "the host's script": guestImage.change, "the host's call": guestImage.route,
+}
+
 // older does what a guest agent from before the record does at a boot.
 func (s guestImage) older(want string) error {
 	if want == "" {
@@ -186,7 +213,7 @@ func TestAGuestTrustsTheEgressCertificatesInForce(t *testing.T) {
 		"an upstream the system had, then another": {system + user, []string{system + old, now}, []string{old}},
 	} {
 		for _, tool := range []bool{true, false} {
-			for _, who := range []string{"the guest agent", "the host", "both in turn", "an older agent, then the host", "an older agent, then the guest agent"} {
+			for _, who := range []string{"the guest agent", "the host's script", "the host's call", "both in turn", "an older agent, then the host's script", "an older agent, then the guest agent", "an older agent, then the host's call"} {
 				failures := []string{"", "record", "bundle", "file"}
 				if tool {
 					failures = append(failures, "rebuild", "rebuilt bundle")
@@ -206,6 +233,9 @@ func TestAGuestTrustsTheEgressCertificatesInForce(t *testing.T) {
 						set := func(step int, want string) error {
 							if strings.HasSuffix(who, "the guest agent") || who == "both in turn" && step%2 == 0 {
 								return s.boot(want)
+							}
+							if strings.HasSuffix(who, "the host's call") {
+								return s.route(want)
 							}
 							return s.change(want)
 						}
@@ -266,7 +296,7 @@ func TestAGuestTrustsTheEgressCertificatesInForce(t *testing.T) {
 func TestAFailedChangeSaysSo(t *testing.T) {
 	system, upstream := certOf("c3lzdGVt"), certOf("dXBzdHJlYW0=")
 	for _, failing := range []string{"record", "bundle", "file", "rebuild"} {
-		for who, set := range map[string]func(guestImage, string) error{"the guest agent": guestImage.boot, "the host": guestImage.change} {
+		for who, set := range whoever {
 			s := newImage(t, true, system)
 			if err := set(s, upstream); err != nil {
 				t.Fatal(err)
@@ -337,7 +367,7 @@ func TestABootDoesNothingOnlyWhereAllAgree(t *testing.T) {
 
 // A bundle that is a link stays one: what it names is what changes.
 func TestABundleThatIsALinkStaysOne(t *testing.T) {
-	for who, set := range map[string]func(guestImage, string) error{"the guest agent": guestImage.boot, "the host": guestImage.change} {
+	for who, set := range whoever {
 		s := newImage(t, false, certOf("c3lzdGVt"))
 		at := filepath.Join(s.dir, "certs", "named.crt")
 		if err := os.Rename(s.bundle, at); err != nil {
@@ -430,6 +460,156 @@ func TestAChangeEndedPartWayIsMadeGoodByTheNext(t *testing.T) {
 			last := kantelCA(t, "sbx_1")
 			whole(last, gone...)
 			gone = append(gone, last)
+		}
+	}
+}
+
+// A change of the host's that is at the slow part, building the trust store again, is ended by the host giving up on it or by
+// its next change, and the next makes good what it left: its own certificates are trusted, and none of the one before.
+func TestTheNextChangeEndsTheSlowPartOfTheLast(t *testing.T) {
+	system, other := certOf("c3lzdGVt"), certOf("b3RoZXI=")
+	for _, abandoned := range []bool{true, false} {
+		for name, second := range map[string]string{"others": kantelCA(t, "sbx_1"), "none": ""} {
+			s := newImage(t, true, system+other)
+			client, first := s.agent(), kantelCA(t, "sbx_1")
+			slow := filepath.Join(s.dir, "slow")
+			if err := syscall.Mkfifo(slow, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, giveUp := context.WithCancel(context.Background())
+			defer giveUp()
+			trusted, ended := make(chan struct{}), make(chan error, 1)
+			go func() { ended <- client.SetTrust(ctx, first, func() { close(trusted) }) }()
+			select {
+			case <-trusted:
+			case err := <-ended:
+				t.Fatalf("it ended before it was trusted: %v", err)
+			}
+			for deadline := time.Now().Add(5 * time.Second); s.read(filepath.Join(s.dir, "seen")) == ""; time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("it never got to the trust store")
+				}
+			}
+			if got := s.read(s.bundle); !strings.Contains(got, strings.TrimSpace(first)) || s.read(s.file) != first {
+				t.Errorf("said to be trusted before they were:\n%s", got)
+			}
+			if abandoned {
+				giveUp()
+			}
+			// The one under way goes on waiting for the pipe it opened, and the next has none to open.
+			if err := os.Remove(slow); err != nil {
+				t.Fatal(err)
+			}
+			limited, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := client.SetTrust(limited, second, func() {}); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-ended; err == nil {
+				t.Errorf("%s, abandoned %v: the first was taken as done", name, abandoned)
+			}
+			if seen := s.read(filepath.Join(s.dir, "seen")); strings.Contains(seen, strings.TrimSpace(first)) || !strings.Contains(seen, strings.TrimSpace(second)) {
+				t.Errorf("%s, abandoned %v: not what programs trusted as the trust store was built again:\n%s", name, abandoned, seen)
+			}
+			got := s.read(s.bundle)
+			for _, cert := range append([]string{system, other}, certificates(second)...) {
+				if strings.Count(got, strings.TrimSpace(cert)) != 1 {
+					t.Errorf("%s, abandoned %v: not one of\n%s in\n%s", name, abandoned, cert, got)
+				}
+			}
+			if strings.Contains(got, strings.TrimSpace(first)) {
+				t.Errorf("%s, abandoned %v: the first are still trusted", name, abandoned)
+			}
+			if changed, err := s.set(second, func() error { return nil }); changed || err != nil {
+				t.Errorf("%s, abandoned %v: left unfinished (%v)", name, abandoned, err)
+			}
+		}
+	}
+}
+
+// What a guest's own tool said as it failed is in the answer, its end where it said a lot, and an answer that ends early or
+// goes on for ever is no success.
+func TestAGuestThatFailsToBuildItsTrustStoreSaysWhy(t *testing.T) {
+	s := newImage(t, true, certOf("c3lzdGVt"))
+	tool := filepath.Join(s.tools, "update-ca-certificates")
+	syscall.ForkLock.RLock()
+	err := os.WriteFile(tool, []byte("#!/bin/sh\ni=0\nwhile [ $i -lt 2000 ]; do echo padding; i=$((i+1)); done\necho 'no such hook' >&2\nexit 3\n"), 0o755)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.route(kantelCA(t, "sbx_1")); err == nil || !strings.Contains(err.Error(), "exit status 3") || !strings.HasSuffix(err.Error(), "no such hook") || len(err.Error()) > 1500 {
+		t.Errorf("said %v", err)
+	}
+
+	for name, answer := range map[string]http.HandlerFunc{
+		"one cut off": func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(TrustEvent{Trusted: true}) },
+		"an endless one": func(w http.ResponseWriter, _ *http.Request) {
+			for json.NewEncoder(w).Encode(TrustEvent{Trusted: true}) == nil {
+			}
+		},
+	} {
+		said := 0
+		if err := clientFor(t, answer).SetTrust(context.Background(), "", func() { said++ }); err == nil || said != 1 {
+			t.Errorf("%s: %v, trusted %d times", name, err, said)
+		}
+	}
+	wordy := func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(strings.Repeat("no ", maxRefusal)))
+	}
+	if err := clientFor(t, http.HandlerFunc(wordy)).SetTrust(context.Background(), "", nil); err == nil || len(RefusalMessage(err)) > maxRefusal {
+		t.Errorf("a refusal without end: %d bytes of it kept", len(RefusalMessage(err)))
+	}
+	if err := clientFor(t, http.NewServeMux()).SetTrust(context.Background(), "", func() { t.Error("trusted") }); !IsUnknownRoute(err) {
+		t.Errorf("an agent from before it: %v", err)
+	}
+}
+
+// The script writes a bundle with nothing of Kantel's in it once before it says that programs trust the certificates, and one
+// that lost some of what it had, or has earlier ones, whole.
+func TestTheScriptWritesACleanBundleOnce(t *testing.T) {
+	system, user, other := certOf("c3lzdGVt"), certOf("dXNlcg=="), certOf("b3RoZXI=")
+	for name, c := range map[string]struct {
+		bundle, record, want string
+		writes               int
+	}{
+		"its first":                 {system + user, "", kantelCA(t, "sbx_1"), 1},
+		"one the user had":          {system + user, "", user, 0},
+		"none wanted":               {system + user, "", "", 0},
+		"an earlier one unrecorded": {system + user + kantelCA(t, "sbx_2"), "", kantelCA(t, "sbx_1"), 2},
+		"one lost part way":         {system + user, recordOf(nil, certificates(system+user+other)), user, 1},
+	} {
+		s := newImage(t, false, c.bundle)
+		if c.record != "" {
+			s.write(s.record, c.record)
+		}
+		// Each file is moved into place as it is written.
+		moved, mv := filepath.Join(s.dir, "moved"), filepath.Join(s.tools, "mv")
+		at, err := os.Readlink(mv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(mv); err != nil {
+			t.Fatal(err)
+		}
+		syscall.ForkLock.RLock()
+		err = os.WriteFile(mv, []byte("#!/bin/sh\necho \"$2\" >> "+moved+"\nexec "+at+" \"$@\"\n"), 0o755)
+		syscall.ForkLock.RUnlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.change(c.want); err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(s.read(moved), s.bundle+"\n"); n != c.writes {
+			t.Errorf("%s: written %d times, not %d", name, n, c.writes)
+		}
+		got := s.read(s.bundle)
+		for _, cert := range append(certificates(system+user+c.want), certificates(strings.ReplaceAll(c.record, c.bundle, ""))...) {
+			if strings.Count(got, cert) != 1 {
+				t.Errorf("%s: not one of\n%s in\n%s", name, cert, got)
+			}
 		}
 	}
 }

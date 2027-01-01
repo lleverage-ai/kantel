@@ -103,14 +103,17 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader, ou
 	return res, nil
 }
 
-// refusal is the agent's answer of 300 or more as an apiError, with its JSON error or else its text. It closes the
-// body.
+// maxRefusal is the most that is read of a refusal: a guest's own words, which may be anything.
+const maxRefusal = 64 << 10
+
+// refusal is the agent's answer of 300 or more as an apiError, with its JSON error or else its text, cut short at
+// maxRefusal. It closes the body.
 func refusal(res *http.Response) error {
 	defer res.Body.Close()
 	var e struct {
 		Error string `json:"error"`
 	}
-	raw, _ := io.ReadAll(res.Body)
+	raw, _ := io.ReadAll(io.LimitReader(res.Body, maxRefusal))
 	_ = json.Unmarshal(raw, &e)
 	if e.Error == "" {
 		e.Error = strings.TrimSpace(string(raw))
@@ -240,6 +243,36 @@ func (c *Client) SetSigning(ctx context.Context, cfg *GitSigningConfig) error {
 	}{cfg}
 	_, err := c.do(ctx, http.MethodPost, "/signing", jsonBody(body), &map[string]any{})
 	return err
+}
+
+// SetTrust has a running guest trust certPEM and no other certificate of Kantel's, "" for none (POST /trust). trusted is
+// called once its programs do, which is well before its whole trust store is built again and this returns. An agent from
+// before it answers IsUnknownRoute.
+func (c *Client) SetTrust(ctx context.Context, certPEM string, trusted func()) error {
+	res, err := c.do(ctx, http.MethodPost, "/trust", jsonBody(TrustRequest{CACert: certPEM}), nil)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	// Two short lines: a guest that sends more is cut short.
+	lines := json.NewDecoder(io.LimitReader(res.Body, 64<<10))
+	told := false
+	for {
+		var event TrustEvent
+		if err := lines.Decode(&event); err != nil {
+			return fmt.Errorf("its guest never said that its trust store was built: %w", err)
+		}
+		if event.Error != "" {
+			return errors.New("its guest: " + event.Error)
+		}
+		if !told && (event.Trusted || event.Done) {
+			told = true
+			trusted()
+		}
+		if event.Done {
+			return nil
+		}
+	}
 }
 
 // GrowDisk grows the file system on the sandbox's disk (/dev/vdb) to fill the device, online, after the host made the
