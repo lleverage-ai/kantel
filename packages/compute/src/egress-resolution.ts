@@ -105,12 +105,14 @@ export interface EgressResolver {
 export function createEgressResolver(options: EgressResolverOptions): EgressResolver {
 	const { store, now, secrets, readProxy } = options;
 
-	/** A sandbox's environments as they are now, in order; one deleted meanwhile is left out. */
+	/** A sandbox's environments as they are now, in order, in one read; one deleted meanwhile is left out. */
 	async function environmentsOf(
 		sandbox: Pick<StoredSandbox, "environmentIds" | "environmentId">,
 	): Promise<StoredEnvironment[]> {
-		const found = await Promise.all(environmentIdsOf(sandbox).map((id) => store.environments.get(id)));
-		return found.filter((environment): environment is StoredEnvironment => environment !== undefined);
+		const ids = environmentIdsOf(sandbox);
+		if (ids.length === 0) return [];
+		const found = new Map((await store.environments.list(undefined, { id: ids })).map((each) => [each.id, each]));
+		return ids.flatMap((id) => found.get(id) ?? []);
 	}
 
 	/** What `environments` give a sandbox, in order (`resolveEnvironments`). */

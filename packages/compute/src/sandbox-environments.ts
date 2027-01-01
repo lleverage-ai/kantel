@@ -28,7 +28,7 @@ import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import { isServedBy } from "./serving-host.ts";
 import type { ComputeStore, ProvisionWork, StoredEnvironment, StoredSandbox } from "./store.ts";
-import { notFound, randomId } from "./util.ts";
+import { notFound, randomId, unique } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
 /** Whether two lists of IDs are the same, in the same order. */
@@ -129,9 +129,11 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 		throw new KantelError("invalid", `${name} is a protected variable ${of}; leave it out of env`);
 	}
 
-	/** A sandbox's environments, in order, with what each gives it and whether its files and repositories are to come. */
-	async function sandboxEnvironmentsView(sandbox: StoredSandbox): Promise<computeSchema.SandboxEnvironments> {
-		const environments = await environmentsOf(sandbox);
+	/** A sandbox's `environments`, in order, with what each gives it and whether its files and repositories are to come. */
+	function sandboxEnvironmentsView(
+		sandbox: StoredSandbox,
+		environments: readonly StoredEnvironment[],
+	): computeSchema.SandboxEnvironments {
 		const resolution = resolved(environments);
 		const { own } = envLayersOf(sandbox);
 		// Pending: its own files or repositories, or a path a move gave it whose file isn't written yet.
@@ -183,10 +185,15 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 		}
 		const settled = ["running", "stopped", "paused", "error"];
 		if (!settled.includes(sandbox.state)) throw new KantelError("conflict", `The sandbox is ${sandbox.state}`);
-		const read = await Promise.all(ids.map((id) => store.environments.get(id)));
-		const environments = read.filter((environment): environment is StoredEnvironment => environment !== undefined);
-		// The version its host was last given: the new floor goes past it, so no fetch answers below what it holds.
-		const had = await environmentsOf(sandbox);
+		/** Those it had and those it gets, as they are now, in one read. */
+		const readAll = async () => {
+			const read = await environmentsOf({ environmentIds: unique([...before, ...ids]) });
+			const among = (wanted: readonly string[]) => wanted.flatMap((id) => read.find((each) => each.id === id) ?? []);
+			return { had: among(before), environments: among(ids) };
+		};
+		// What it had says the version its host was last given: the new floor goes past it, so no fetch answers below what
+		// it holds.
+		const { had, environments } = await readAll();
 		const given = secretsVersionOf(had, sandbox.secretsFloor) ?? 0;
 		const hadSigning = signingVersionOf(had, sandbox.signingFloor);
 		const resolution = resolved(environments);
@@ -243,12 +250,14 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 			};
 		});
 		if (changed === undefined) throw notFound("sandbox");
+		// Read again now that it is written, which the two below need; then passed along.
+		const written = await readAll();
 		// Deleted while it was being attached, after the delete looked for its sandboxes: taken off again here, as the
 		// delete would have, with the floor moved past what it may have given.
-		const gone = attached !== undefined && (await store.environments.get(attached.id)) === undefined;
+		const gone = attached !== undefined && !written.environments.some(({ id }) => id === attached.id);
 		// One it had may have been changed on another gateway since it was read, and its host given that until this was
 		// written: read again, as it can have been given nothing later.
-		const since = secretsVersionOf(await environmentsOf(sandbox), attached?.secretsVersion) ?? 0;
+		const since = secretsVersionOf(written.had, attached?.secretsVersion) ?? 0;
 		if (gone || since >= (changed.secretsFloor ?? 0)) {
 			const floor = nextSecretsVersion(Math.max(since, changed.secretsFloor ?? 0), now());
 			changed = await patchSandbox(sandbox.id, (current) => ({
@@ -296,14 +305,16 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 				onceHeld(done, (trusted) => setUp([{ id, repos, workId: item.id }], trusted));
 			}
 		}
-		const pushed = pushedEgress(done, { signing: signingTouched });
-		return sandboxEnvironmentsView(await pushed);
+		const pushed = await pushedEgress(done, { signing: signingTouched });
+		// The second write may have taken one off, or found others another change gave it since.
+		const same = sameIds(environmentIdsOf(pushed), ids);
+		return sandboxEnvironmentsView(pushed, same ? written.environments : await environmentsOf(pushed));
 	}
 
 	const handlers: SandboxEnvironments["handlers"] = {
 		listSandboxEnvironments: async (principal, { params }) => {
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "sandboxes:read");
-			return sandboxEnvironmentsView(sandbox);
+			return sandboxEnvironmentsView(sandbox, await environmentsOf(sandbox));
 		},
 
 		attachSandboxEnvironment: async (principal, { params, body }) => {
