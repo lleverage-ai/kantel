@@ -220,6 +220,8 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 			return;
 		}
 		const before = now() - DELETED_EGRESS_RETENTION_MS;
+		// Closed by now, it has gone over nothing, which isn't a pass that ended.
+		if (closed.aborted) return;
 		for (let step = 0; step < EGRESS_PRUNE_BATCHES_PER_SWEEP && !closed.aborted; step += 1) {
 			if (step > 0) await pauseUnlessClosed(EGRESS_PRUNE_PAUSE_MS);
 			const result = await store.egressWrites.pruneDeleted(after, before, EGRESS_PRUNE_BATCH);

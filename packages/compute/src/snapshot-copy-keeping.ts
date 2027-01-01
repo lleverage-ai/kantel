@@ -381,7 +381,7 @@ export function createSnapshotCopyKeeping(
 	 */
 	async function keepEverySnapshotsCopies(everyMs?: number): Promise<void> {
 		if (!keepsCopies()) return;
-		if (everyMs !== undefined && (await takePass(store, "snapshotCopies", everyMs, now())) === undefined) return;
+		if (everyMs !== undefined && !(await takePass(store, "snapshotCopies", everyMs, now()))) return;
 		const pass = await newPass();
 		let after: number | undefined;
 		do {

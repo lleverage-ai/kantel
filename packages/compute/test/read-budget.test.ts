@@ -18,6 +18,7 @@ import { IDLE_TICK_MS, ORPHAN_SWEEP_EVERY_MS, RUNNER_LABEL } from "../src/github
 import { HOST_SEEN_PRECISION_MS } from "../src/host-records.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { RETIRE_LEASE_MS, SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
+import { EXPIRED_SNAPSHOTS_PAGE } from "../src/snapshot-expiry.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import {
 	createMemoryStore,
@@ -2545,10 +2546,11 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 				({ sql }) => sql.includes("kind = 'snapshots'") && sql.includes("ORDER BY seq DESC LIMIT"),
 			);
 			expect(fullSnapshotScans).toHaveLength(0);
+			// One for each page of them.
 			const groupedRefQueries = observed.filter(
 				({ sql }) => sql.includes("kind = 'snapshots'") && sql.includes("GROUP BY"),
 			);
-			expect(groupedRefQueries).toHaveLength(1);
+			expect(groupedRefQueries).toHaveLength(Math.ceil(expiredCount / EXPIRED_SNAPSHOTS_PAGE));
 			expect((await store.snapshots.get("snap_exp_0"))?.state).toBe("ready");
 			expect(await store.snapshots.get("snap_exp_1")).toBeUndefined();
 			expect(await store.snapshots.get("snap_unrelated_0")).toBeDefined();

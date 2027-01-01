@@ -26,8 +26,8 @@ export type StoredProxy = computeSchema.ProxySettings & {
  * bundle store, which any gateway's must hold for it to keep, serve or remove bundles' bytes (`BundleBlobStore.mark`);
  * `sealKeys`, the IDs of the secrets keys that may have sealed a stored value (`resealing.ts`); `snapshotCopies`, when a
  * gateway last began a pass over every saved snapshot's copies (`updatedAt`; `snapshot-copy-keeping.ts`);
- * `snapshotExpiry`, when one last began to expire automatic snapshots, and the `seq` it got to; `snapshotCleanup`, when
- * one last went over those left part way, before it may expire any (`snapshot-expiry.ts`); `egressPrune`, the `seq` the
+ * `snapshotExpiry`, when one last began to expire automatic snapshots; `snapshotCleanup`, when one last went over those
+ * left part way, before it may expire any (`snapshot-expiry.ts`); `egressPrune`, the `seq` the
  * pass over deleted sandboxes' egress got to, and when, or 0 and when the last one ended (`egress-reports.ts`).
  */
 export interface StoredSetting {

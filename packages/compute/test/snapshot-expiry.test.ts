@@ -578,7 +578,7 @@ describe("snapshot expiry across gateways", () => {
 		expect((await store.snapshots.get(kept.id))?.state).toBe("ready");
 	});
 
-	it("runs one expiry pass per interval across replicas and advances past depended-on snapshots without starving later ones", async () => {
+	it("has one gateway go over all that is due, a page at a time, past those depended on, and over those again", async () => {
 		const base = createMemoryStore();
 		let listCalls = 0;
 		const wrapped = {
@@ -621,23 +621,20 @@ describe("snapshot expiry across gateways", () => {
 			}
 		}
 
-		// Pass 1: both replicas sweep at once, only one runs the pass (takePass), reading only the first page (all depended on).
+		const held = async () =>
+			(await store.snapshots.list({ state: "ready" })).filter(({ id }) => id.startsWith("snap_page_")).length;
+		// Both sweep at once, and one goes over both pages.
 		clock.at += SNAPSHOT_EXPIRY_EVERY_MS;
 		listCalls = 0;
 		await Promise.all([sweep(a), sweep(b)]);
-		expect(listCalls).toBe(1);
-		expect(await store.snapshots.get(`snap_page_${depended}`)).toBeDefined();
+		expect(listCalls).toBe(2);
+		expect(await held()).toBe(depended);
 
-		// Pass 2: cursor advances past the first page of depended-on snapshots and expires all 15 expirable ones.
+		// One nothing depends on any more goes with the next pass, though it was passed over.
+		await store.sandboxes.update("sbx_hold_0", (latest) => ({ ...latest, state: "deleted" }));
 		clock.at += SNAPSHOT_EXPIRY_EVERY_MS;
-		listCalls = 0;
 		await Promise.all([sweep(a), sweep(b)]);
-		expect(listCalls).toBe(1);
-		for (let i = 0; i < depended; i += 1) {
-			expect((await store.snapshots.get(`snap_page_${String(i).padStart(3, "0")}`))?.state).toBe("ready");
-		}
-		for (let i = depended; i < total; i += 1) {
-			expect(await store.snapshots.get(`snap_page_${String(i).padStart(3, "0")}`)).toBeUndefined();
-		}
+		expect(await store.snapshots.get("snap_page_000")).toBeUndefined();
+		expect(await held()).toBe(depended - 1);
 	});
 });

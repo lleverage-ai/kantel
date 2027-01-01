@@ -693,3 +693,48 @@ describe.each([nodeSqliteDatabase, pgliteDatabase])("what a page of the log read
 			expect(using("compute_api_records_egress_by_sandbox_at")[0]).toContain("USING COVERING INDEX");
 	});
 });
+
+it("takes a prune of deleted sandboxes' egress that closing kept from beginning for none", async () => {
+	const base = createMemoryStore();
+	let asked: () => void = () => undefined;
+	const reading = new Promise<void>((resolve) => {
+		asked = resolve;
+	});
+	let answer: () => void = () => undefined;
+	const held = new Promise<void>((resolve) => {
+		answer = resolve;
+	});
+	const store: ComputeStore = {
+		...base,
+		settings: {
+			...base.settings,
+			async get(id) {
+				if (id === "egressPrune") {
+					asked();
+					await held;
+				}
+				return base.settings.get(id);
+			},
+		},
+	};
+	const api = createComputeApi({
+		backend: createStubBackend(),
+		store,
+		authenticatePerson: async () => undefined,
+	});
+	await api.service.sweep();
+	await reading;
+	const closed = api.close();
+	answer();
+	await closed;
+	expect(await base.settings.get("egressPrune")).toBeUndefined();
+	const next = createComputeApi({
+		backend: createStubBackend(),
+		store: base,
+		authenticatePerson: async () => undefined,
+	});
+	await next.service.sweep();
+	await next.service.idle();
+	expect(await base.settings.get("egressPrune")).toMatchObject({ value: "0" });
+	await next.close();
+});
