@@ -161,10 +161,10 @@ export interface PlacementRecord {
 		readonly rollingBack?: true;
 	};
 	/**
-	 * The last upgrade settled as one that didn't happen (its operation ID): it never begins after that, however late its
-	 * gateway gets to it, as the compute plane has the isolate back.
+	 * The last upgrades settled as ones that didn't happen (their operation IDs, newest last, `UPGRADES_OVER_KEPT` at
+	 * most): none begins after that, however late its gateway gets to it, as the compute plane has the isolate back.
 	 */
-	readonly upgradeOver?: string;
+	readonly upgradesOver?: readonly string[];
 	/**
 	 * A microVM's move to another host under way (docs/design/disk-store.md, "Moving a sandbox to another host"), kept
 	 * before anything is sent: its operation ID (the version its source exports, `sandbox.export`), the host it is (or

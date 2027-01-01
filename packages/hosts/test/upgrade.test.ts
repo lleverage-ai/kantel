@@ -2172,10 +2172,11 @@ describe("an upgrade to another host, its gateway slow or its store failing at a
 	}
 
 	it.each([
-		["left so", false, false],
-		["upgraded again since", true, false],
-		["left so, as it was rolling back", false, true],
-		["upgraded again since, as it was rolling back", true, true],
+		["left so", "no", false],
+		["upgraded again since", "done", false],
+		["an upgrade since failed too", "failed", false],
+		["left so, as it was rolling back", "no", true],
+		["upgraded again since, as it was rolling back", "done", true],
 	])(
 		"held at any step as another gateway settles it, never undoes what that left: %s",
 		{ timeout: 60_000 },
@@ -2204,13 +2205,19 @@ describe("an upgrade to another host, its gateway slow or its store failing at a
 				time.now += 10 * 60_000;
 				const settled = await service.sandboxes.settleUpgrade(id, "upg_1");
 				came.add(settled.state);
-				if (again) other.microvmExitCode = 0;
-				if (again && settled.state === "failed") await service.sandboxes.upgrade(id, { operationId: "upg_2" });
+				if (again !== "no") other.microvmExitCode = again === "failed" ? 1 : 0;
+				if (again !== "no" && settled.state === "failed") {
+					await service.sandboxes.upgrade(id, { operationId: "upg_2" }).catch((error: unknown) => {
+						if (again === "done") throw error;
+					});
+					// Nothing but its being over stops the first from here.
+					other.microvmExitCode = 0;
+				}
 				release();
 				const ended = await late;
 				expect({ at, whole: await whole() }).toEqual({
 					at,
-					whole: again || settled.state === "done" ? "microvm" : "isolate",
+					whole: again === "done" || settled.state === "done" ? "microvm" : "isolate",
 				});
 				if (settled.state === "failed") expect({ at, ended }).toEqual({ at, ended: "failed" });
 			}

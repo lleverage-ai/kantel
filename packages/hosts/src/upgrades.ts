@@ -52,6 +52,11 @@ export interface UpgradedSandbox extends SandboxPlacement {
 
 /** Makes `/workspace` a link to the upgraded files, as root: an empty directory there is replaced. */
 const UPGRADE_LINK = `set -e\nif [ -d /workspace ] && [ ! -L /workspace ]; then rmdir /workspace; fi\nln -sfn ${UPGRADE_WORKSPACE} /workspace`;
+/**
+ * How many upgrades that didn't happen a placement remembers (`upgradesOver`): far more than can fail while the gateway
+ * of an earlier one is still to begin it, and few enough that a sandbox whose upgrades keep failing stays small.
+ */
+const UPGRADES_OVER_KEPT = 16;
 /** How long an isolate's host may take to hold it still for an upgrade: its wait for a command under way, and more. */
 const FREEZE_TIMEOUT_MS = 3 * 60_000;
 
@@ -110,6 +115,12 @@ const nameOf = (intent: Intent, source: PlacementRecord): string | undefined => 
 
 /** `admission` as a call or a placement has it. */
 const named = (admission: string | undefined) => (admission === undefined ? {} : { admission });
+
+/** A placement on which upgrade `operationId` never begins from now on. */
+const withOver = (placement: PlacementRecord, operationId: string): PlacementRecord => {
+	const others = (placement.upgradesOver ?? []).filter((each) => each !== operationId);
+	return { ...placement, upgradesOver: [...others, operationId].slice(-UPGRADES_OVER_KEPT) };
+};
 
 /** A store's failure once an upgrade may be on its placement: what the placement says is settled, never guessed. */
 const unsure = (error: unknown): never => {
@@ -238,7 +249,7 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 	/**
 	 * Clears upgrade `operationId` off its isolate's placement (`settling` by `token`, where given), as the placement is
 	 * now: its host's reports since are kept, and a placement another gateway settled, or a later upgrade's, is left as
-	 * it is. It never begins again (`upgradeOver`), unless it `goesOn` to another host. Whether it did.
+	 * it is. It never begins again (`upgradesOver`), unless it `goesOn` to another host. Whether it did.
 	 */
 	const clearUpgrade = async (
 		sandboxId: string,
@@ -249,7 +260,7 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 			if (!upgradingBy(latest, operationId)) return undefined;
 			if (token !== undefined && latest.upgrade?.settling?.by !== token) return undefined;
 			const { upgrade: _done, ...placed } = latest;
-			return { ...placed, ...(goesOn ? {} : { upgradeOver: operationId }), updatedAt: clock.now() };
+			return { ...(goesOn ? placed : withOver(placed, operationId)), updatedAt: clock.now() };
 		})) !== undefined;
 
 	/**
@@ -337,7 +348,7 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 			// Nor does it from here: its gateway may only have been slow to begin it, and the isolate runs again now.
 			const over = await store.updatePlacement(sandboxId, (latest) =>
 				latest.tier === "isolate" && latest.upgrade?.operationId !== operationId
-					? { ...latest, upgradeOver: operationId }
+					? withOver(latest, operationId)
 					: undefined,
 			);
 			if (over === undefined) throw new KantelError("unavailable", "The upgrade began as it was being settled");
@@ -391,7 +402,7 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 		const written = await store
 			.updatePlacement(sandboxId, (latest) => {
 				if (latest.tier !== "isolate" || latest.hostId !== source.hostId) return undefined;
-				if (latest.fenced !== undefined || latest.upgradeOver === operationId) return undefined;
+				if (latest.fenced !== undefined || latest.upgradesOver?.includes(operationId) === true) return undefined;
 				const kept = latest.upgrade;
 				const same = kept?.operationId === operationId && kept.target === host.id && kept.phase === phase;
 				if (kept !== undefined && (!same || kept.rollingBack === true || kept.settling !== undefined)) return undefined;
