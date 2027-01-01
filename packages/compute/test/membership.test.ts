@@ -337,6 +337,36 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 		},
 	);
 
+	it("takes someone deleting their account out at once, though their own account can't be cleared yet", async () => {
+		const { store, gateway, org, ann } = await setup();
+		const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+		// One of their own, stored just as they ask, on a host that is away.
+		const own = await store.sandboxes.get((await ann.createSandbox({ wait: true })).id);
+		if (own === undefined) throw new Error("no sandbox");
+		await store.sandboxes.delete(own.id);
+		const away = gateway(
+			{
+				ownerWrites: {
+					...store.ownerWrites,
+					recordDeletion: async (deletion) => {
+						await store.sandboxes.put(own);
+						return store.ownerWrites.recordDeletion(deletion);
+					},
+				},
+			},
+			{ destroy: () => Promise.reject(new KantelError("unavailable", "The host is away")) },
+		);
+		await away.ann.deleteCaller();
+		await away.api.service.idle();
+		expect(await store.deletions.get("usr_ann")).toMatchObject({
+			stage: "running",
+			lastError: expect.stringContaining("The host is away"),
+		});
+		expect(await store.members.get(`${org.id}:usr_ann`)).toBeUndefined();
+		expect((await store.sandboxes.get(theirs.id))?.state).toBe("stopped");
+		expect(await store.departures.list()).toEqual([]);
+	});
+
 	it("asks for a wake before a member goes, and again should the clean-up fail once that has passed", async () => {
 		const { store, backend, clock, org } = await setup();
 		const wakes: number[] = [];

@@ -1786,7 +1786,7 @@ type Host struct {
 	RefusesNewMicrovms *bool `json:"refusesNewMicrovms,omitempty"`
 	// The microVM runtimes it restores snapshots with, one for each host image it has: Firecracker, guest kernel, image, sticky drives and balloon, such as `firecracker=v1.17.0;kernel=6.1.102+0123456789ab;image=host-images-20261103;sticky=4`. A snapshot's memory restores only onto a host with its runtime among these and the same CPU. Absent for a host without microVMs, or one from before it said.
 	RuntimeFingerprints []string `json:"runtimeFingerprints,omitzero"`
-	// The most bytes of saved snapshots each account may keep on this host. Each saved snapshot counts at its full size, the files it shares with other snapshots included, so copies that share files count separately. A save past it answers `exhausted`. Absent: no limit.
+	// The most bytes of saved snapshots each account may keep on this host. Each saved snapshot counts at its full size, the files it shares with other snapshots included, so copies that share files count separately. A save past it answers `exhausted`, counting what the account saved on this host; a copy of a snapshot saved on another host is made here only where the account's saves and copies here leave room for it. Absent: no limit.
 	SavedSnapshotBytesLimit *int64    `json:"savedSnapshotBytesLimit,omitempty"`
 	State                   HostState `json:"state"`
 	// The sandbox types it runs.
