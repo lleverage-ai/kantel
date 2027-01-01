@@ -44,10 +44,10 @@ describe("stops", () => {
 		});
 
 		// One whose record can't be deleted now fails the delete, which is owed still, the others seen to.
-		const remove = store.snapshots.delete.bind(store.snapshots);
-		const failing = vi.spyOn(store.snapshots, "delete").mockImplementation(async (snapshotId) => {
+		const update = store.snapshots.update.bind(store.snapshots);
+		const failing = vi.spyOn(store.snapshots, "update").mockImplementation(async (snapshotId, change) => {
 			if (snapshotId === "snp_2") throw new Error("the store is away");
-			return remove(snapshotId);
+			return update(snapshotId, change);
 		});
 		await failure(tom.deleteSandbox(id));
 		expect((await store.sandboxes.get(id))?.deleteOwed).toBeDefined();
@@ -58,6 +58,7 @@ describe("stops", () => {
 		failing.mockRestore();
 		await tom.deleteSandbox(id);
 		expect((await store.sandboxes.get(id))?.state).toBe("deleted");
+		expect((await store.snapshots.list({ kind: "automatic" })).map((snapshot) => snapshot.id)).toEqual([]);
 		expect(new Set(dropped.filter((ref) => ref.includes("snap_")))).toEqual(
 			new Set(Array.from({ length: 9 }, (_, at) => `${STUB_HOST_ID}/snap_${at + 1}`)),
 		);
@@ -66,6 +67,41 @@ describe("stops", () => {
 		const saved = await store.snapshots.get("snp_saved");
 		expect(saved).toMatchObject({ memory: true });
 		expect(saved?.sandboxId).toBeUndefined();
+	});
+
+	it("deletes a sandbox whose snapshot is on a host that is away, and its bytes once the host is back", async () => {
+		let clock = Date.UTC(2026, 0, 1);
+		const store = createMemoryStore();
+		const gone: string[] = [];
+		let away = true;
+		const backend: SandboxBackend = {
+			...createStubBackend(),
+			deleteSnapshot: async (ref) => {
+				if (away && ref.startsWith("hst_before/")) throw new KantelError("unavailable", "Its host is away");
+				gone.push(ref);
+			},
+		};
+		const { api, tom } = setup(backend, { store, now: () => clock });
+		const { id } = await tom.createSandbox({ type: "microvm", wait: true });
+		await tom.takeSnapshot(id);
+		const [taken] = await store.snapshots.list({ sandboxId: id });
+		if (taken === undefined) throw new Error("no snapshot");
+		// Taken on the host it was on before it moved.
+		await store.snapshots.put({ ...taken, id: "snp_before", ref: "hst_before/snap_1", hostId: "hst_before" });
+
+		await tom.deleteSandbox(id);
+		expect((await store.sandboxes.get(id))?.state).toBe("deleted");
+		expect((await store.snapshots.list()).map((snapshot) => [snapshot.id, snapshot.state])).toEqual([
+			["snp_before", "deleting"],
+		]);
+		expect(gone).not.toContain("hst_before/snap_1");
+
+		away = false;
+		clock += 60 * 60_000;
+		await api.service.sweep();
+		await api.service.idle();
+		expect(gone).toContain("hst_before/snap_1");
+		expect(await store.snapshots.list()).toEqual([]);
 	});
 
 	it("stops with a history snapshot and resumes with its files", async () => {

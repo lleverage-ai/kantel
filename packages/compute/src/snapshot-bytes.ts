@@ -65,8 +65,8 @@ export interface SnapshotBytes extends SnapshotCopyKeeping, SnapshotSizes, Pick<
 	 */
 	deleteUnnamed(snapshot: StoredSnapshot): Promise<boolean>;
 	/**
-	 * Deletes a snapshot of an account that is being deleted, whatever names it, without waiting for its host: its record
-	 * stays, settling, until its bytes are deleted (`releaseBytes`), and keeps nothing its people wrote.
+	 * Deletes a snapshot of a sandbox or account that is being deleted, whatever names it, without waiting for its host:
+	 * its record stays, settling, until its bytes are deleted (`releaseBytes`), and keeps nothing its people wrote.
 	 */
 	deleteForGood(snapshotId: string): Promise<void>;
 	/** Deletes a settling snapshot's bytes, then its record. False: its host couldn't, and the sweep will try again. */

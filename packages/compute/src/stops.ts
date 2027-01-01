@@ -32,7 +32,7 @@ export interface StopsOptions {
 	readonly failures: Failures;
 	readonly commands: Pick<Commands, "killCommandsOf" | "reconciledCommands">;
 	readonly snapshots: Pick<Snapshots, "poolOfTaken">;
-	readonly snapshotBytes: Pick<SnapshotBytes, "forgetSnapshot" | "releaseRef">;
+	readonly snapshotBytes: Pick<SnapshotBytes, "deleteForGood" | "releaseRef">;
 	readonly fence: Pick<AccountFence, "holdSnapshot">;
 	readonly makers: Pick<Makers, "actorOf">;
 	readonly saying: Events["saying"];
@@ -94,7 +94,7 @@ export function createStops(options: StopsOptions): Stops {
 	const { fail } = options.failures;
 	const { killCommandsOf, reconciledCommands } = options.commands;
 	const { poolOfTaken } = options.snapshots;
-	const { forgetSnapshot, releaseRef } = options.snapshotBytes;
+	const { deleteForGood, releaseRef } = options.snapshotBytes;
 	const { holdSnapshot } = options.fence;
 	const { actorOf } = options.makers;
 
@@ -117,9 +117,9 @@ export function createStops(options: StopsOptions): Stops {
 		new KantelError("conflict", "The sandbox wasn't deleted: another call changed it meanwhile");
 
 	/**
-	 * Deletes a deleted sandbox's automatic snapshots, a few at a time, and has those saved of it stand alone. Each one's
-	 * record goes before its bytes are looked for, so of several with the same bytes the last lets them go. All are seen
-	 * to before one that failed fails the delete: none is still under way when it is tried again.
+	 * Deletes a deleted sandbox's automatic snapshots, a few at a time, and has those saved of it stand alone. One on a
+	 * host that is away (the sandbox has moved since) goes once that is back. All are seen to before one that failed fails
+	 * the delete: none is still under way when it is tried again.
 	 */
 	async function dropSnapshots(snapshots: readonly StoredSnapshot[]): Promise<void> {
 		const ended = await inTurns(snapshots, SNAPSHOTS_AT_ONCE, async (snapshot) => {
@@ -127,10 +127,9 @@ export function createStops(options: StopsOptions): Stops {
 				// Deleted already: its record goes with its bytes.
 				if (snapshot.retiring?.settling) return;
 				if (snapshot.kind === "automatic") {
-					await forgetSnapshot(snapshot);
-					await releaseRef(snapshot);
+					await deleteForGood(snapshot.id);
 				} else {
-					// As it is now: forgetting an automatic one may have just passed its memory flag on to it.
+					// As it is now: deleting an automatic one may have just passed its memory flag on to it.
 					await store.snapshots.update(snapshot.id, (latest) => ({ ...latest, sandboxId: undefined }));
 				}
 			};
