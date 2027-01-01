@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -309,6 +310,31 @@ func pushedToMicrovm(t *testing.T, overrides routes) microvmPush {
 	}
 	r := run(t, []string{"push", "sbx_test1", "app"}, o)
 	return microvmPush{r, w, lines}
+}
+
+// As many files as can't be large and few enough bytes at once aren't looked at to tell.
+func TestAFolderIsPackedFirstOnlyWhereItsFilesAreLarge(t *testing.T) {
+	root := t.TempDir()
+	for name, size := range map[string]int64{"large": soonPacked + 1, "small": 10, "huge": keptArchiveSize} {
+		f, err := os.Create(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Truncate(size)
+		_ = f.Close()
+	}
+	many := slices.Repeat([]string{"huge"}, keptArchiveSize/soonPacked)
+	for name, c := range map[string]struct {
+		files []string
+		want  bool
+	}{
+		"large ones":            {[]string{"large", "large"}, true},
+		"small ones":            {[]string{"large", "small", "small"}, false},
+		"more than is kept":     {[]string{"huge", "large"}, false},
+		"so many they can't be": {many, false},
+	} {
+		eq(t, name, packedFirst(root, c.files), c.want)
+	}
 }
 
 func TestPushGoesFileByFileWhenItCantReadTheSandboxOrWriteTheDestination(t *testing.T) {
