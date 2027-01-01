@@ -93,6 +93,7 @@ describe("migratePostgresIndexes", { timeout: 30_000 }, () => {
 			]);
 			expect(warn).toHaveBeenCalledTimes(1);
 			expect(warn.mock.calls[0]?.[0]).toContain("things_new_a");
+			expect(warn.mock.calls[0]?.[0]).toContain("things_old_a");
 
 			// Once the collision is resolved, a rerun finishes the swap.
 			await driver.query("DELETE FROM things WHERE id = 2");
@@ -111,6 +112,75 @@ describe("migratePostgresIndexes", { timeout: 30_000 }, () => {
 				{ name: "things_new_a", valid: true },
 				{ name: "things_new_b", valid: true },
 			]);
+		} finally {
+			warn.mockRestore();
+			await close();
+		}
+	});
+
+	it("fails loudly and removes the invalid build when colliding rows have no valid previous unique index", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		const { driver, close } = await pgliteDatabase.open();
+		try {
+			await driver.batch([
+				{ sql: "CREATE TABLE things (id INTEGER, grp TEXT, name TEXT)" },
+				{ sql: "INSERT INTO things VALUES (1, 'a', 'one'), (2, 'a', 'one')" },
+			]);
+			// No previous unique index at all.
+			await expect(
+				migratePostgresIndexes(
+					driver,
+					["things"],
+					["CREATE UNIQUE INDEX IF NOT EXISTS things_uniq ON things (grp, name)"],
+				),
+			).rejects.toThrow(/unique|duplicate/i);
+			expect(await indexesOf(driver)).toEqual([]);
+			expect(warn).not.toHaveBeenCalled();
+
+			// A replaced entry pointing to a non-unique index does not count as a previous unique guard.
+			await driver.query("CREATE INDEX things_plain ON things (grp, name)");
+			await expect(
+				migratePostgresIndexes(
+					driver,
+					["things"],
+					["CREATE UNIQUE INDEX IF NOT EXISTS things_uniq ON things (grp, name)", "DROP INDEX IF EXISTS things_plain"],
+					{ replaces: { things_plain: "things_uniq" } },
+				),
+			).rejects.toThrow(/unique|duplicate/i);
+			expect(await indexesOf(driver)).toEqual([{ name: "things_plain", valid: true }]);
+
+			// A replaced entry whose previous unique index is absent or invalid also fails loudly.
+			await expect(
+				migratePostgresIndexes(
+					driver,
+					["things"],
+					[
+						"CREATE UNIQUE INDEX IF NOT EXISTS things_uniq ON things (grp, name)",
+						"DROP INDEX IF EXISTS things_missing_old",
+					],
+					{ replaces: { things_missing_old: "things_uniq" } },
+				),
+			).rejects.toThrow(/unique|duplicate/i);
+			await driver.batch([
+				{ sql: "CREATE UNIQUE INDEX things_invalid_old ON things (id)" },
+				{ sql: "UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'things_invalid_old'::regclass" },
+			]);
+			await expect(
+				migratePostgresIndexes(
+					driver,
+					["things"],
+					[
+						"CREATE UNIQUE INDEX IF NOT EXISTS things_uniq ON things (grp, name)",
+						"DROP INDEX IF EXISTS things_invalid_old",
+					],
+					{ replaces: { things_invalid_old: "things_uniq" } },
+				),
+			).rejects.toThrow(/unique|duplicate/i);
+			expect(await indexesOf(driver)).toEqual([
+				{ name: "things_invalid_old", valid: false },
+				{ name: "things_plain", valid: true },
+			]);
+			expect(warn).not.toHaveBeenCalled();
 		} finally {
 			warn.mockRestore();
 			await close();

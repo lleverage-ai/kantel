@@ -218,7 +218,15 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 	];
 }
 
-/** Old Postgres `data::jsonb` unique indexes dropped only once their `compute_api_jsonb` replacements are valid. */
+/**
+ * Old Postgres `data::jsonb` unique indexes dropped only once their `compute_api_jsonb` replacements are valid.
+ *
+ * Every release since each kind was introduced (`#616` for environments, `#653` for templates, `#855` for pools)
+ * created its old unique index before serving, and `data::jsonb` refused escaped NULs and lone surrogates on write, so
+ * no deployed store can lack the old index while holding rows that collide under `compute_api_jsonb`. If a store ever
+ * does hold colliding rows without a valid previous unique index, `migratePostgresIndexes` drops the invalid build and
+ * fails startup rather than serving without uniqueness.
+ */
 const POSTGRES_REPLACED_UNIQUE: Readonly<Record<string, string>> = {
 	compute_api_records_environment_name: "compute_api_records_environments_by_account_name",
 	compute_api_records_template_name: "compute_api_records_templates_by_account_name",

@@ -2526,7 +2526,7 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		).rejects.toThrow(UniqueViolation);
 	});
 
-	it("replaces old Postgres data::jsonb unique indexes only once the compute_api_jsonb replacements are valid, and survives collisions", async () => {
+	it("replaces old Postgres data::jsonb unique indexes only once the compute_api_jsonb replacements are valid, and refuses colliding rows with no previous unique index", async () => {
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 		const database = await pgliteDatabase.open();
 		cleanups.push(() => database.close());
@@ -2568,22 +2568,17 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 				idx(/CREATE UNIQUE INDEX CONCURRENTLY.*pools_by_owner_name/),
 			);
 
-			// Now simulate an existing store that already holds two environment names `compute_api_jsonb` sees as equal.
+			// If a store somehow holds colliding rows with no previous unique index left to protect it,
+			// migration must refuse to start rather than serving without uniqueness, and leave no invalid index behind.
 			await database.driver.query("DROP INDEX IF EXISTS compute_api_records_environments_by_account_name");
-			await database.driver.query("DROP INDEX IF EXISTS compute_api_records_templates_by_account_name");
-			await database.driver.query(
-				"CREATE UNIQUE INDEX compute_api_records_template_name ON compute_api_records (((data::jsonb ->> 'accountId')), ((data::jsonb ->> 'name'))) WHERE kind = 'templates'",
-			);
 			await database.driver.query(
 				`INSERT INTO compute_api_records (kind, id, seq, version, data) VALUES
 					('environments', 'env_col_1', 1001, 1, '{"id":"env_col_1","accountId":"acc_col","name":"dup\\u0000"}'),
 					('environments', 'env_col_2', 1002, 1, '{"id":"env_col_2","accountId":"acc_col","name":"dup\\ufffd"}')`,
 			);
 			warn.mockClear();
-			// Migration must not fail or stop the gateway, leaves no invalid index behind, and still swaps templates.
-			await migrateComputeStore(database.driver);
-			expect(warn).toHaveBeenCalledTimes(1);
-			expect(warn.mock.calls[0]?.[0]).toContain("compute_api_records_environments_by_account_name");
+			await expect(migrateComputeStore(database.driver)).rejects.toThrow(/unique|duplicate/i);
+			expect(warn).not.toHaveBeenCalled();
 			const rows = await database.driver.query<{ name: string; valid: boolean }>(
 				`SELECT c.relname AS name, i.indisvalid AS valid
 				FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
@@ -2592,8 +2587,6 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 			);
 			const byName = new Map(rows.map((row) => [row.name, row.valid]));
 			expect(byName.has("compute_api_records_environments_by_account_name")).toBe(false);
-			expect(byName.get("compute_api_records_templates_by_account_name")).toBe(true);
-			expect(byName.has("compute_api_records_template_name")).toBe(false);
 			expect([...byName.values()].every((valid) => valid === true)).toBe(true);
 		} finally {
 			warn.mockRestore();
