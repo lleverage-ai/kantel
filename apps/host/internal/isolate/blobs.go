@@ -41,7 +41,21 @@ const storeTimeout = 5 * time.Minute
 // putBlob keeps data as a blob of the account's. It may not be on the disk yet: whoever writes a manifest that names it
 // syncs it first (syncBlobs).
 func (m *Manager) putBlob(account string, data []byte) (string, error) {
+	sum := sha256.Sum256(data)
+	sha := hex.EncodeToString(sum[:])
+	if m.keptBlob(account, sha, int64(len(data))) {
+		return sha, nil
+	}
 	return m.putBlobFrom(account, bytes.NewReader(data))
+}
+
+// keptBlob is whether the blob being put is there already, and stays: it is noted before it is looked for, so a collection
+// leaves it or has deleted it already (collect.go). One of another size isn't all there: a crash before its bytes were
+// written, by a host that didn't sync them.
+func (m *Manager) keptBlob(account, sha string, size int64) bool {
+	m.uses.put(sha)
+	info, err := os.Stat(m.blobPath(account, sha))
+	return err == nil && info.Size() == size
 }
 
 // putBlobFrom is putBlob of all that body has, none of it held in memory: what names a blob is known only once it has
@@ -67,13 +81,10 @@ func (m *Manager) putBlobFrom(account string, body io.Reader) (string, error) {
 		return "", err
 	}
 	sha := hex.EncodeToString(sum.Sum(nil))
-	p := m.blobPath(account, sha)
-	// Before it is looked for, so a collection leaves it or has deleted it already (collect.go).
-	m.uses.put(sha)
-	// One of another size isn't all there: a crash before its bytes were written, by a host that didn't sync them.
-	if info, err := os.Stat(p); err == nil && info.Size() == size {
+	if m.keptBlob(account, sha, size) {
 		return sha, nil
 	}
+	p := m.blobPath(account, sha)
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return "", err
 	}
