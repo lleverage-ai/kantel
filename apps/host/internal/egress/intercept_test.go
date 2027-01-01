@@ -91,12 +91,43 @@ func newProtectedEnv(t testing.TB, grants ...Grant) *protectedEnv {
 		t.Fatal(err)
 	}
 	env.destinationCA = upCA.Certificate()
+	var connMu sync.Mutex
+	openConns := map[net.Conn]http.ConnState{}
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(env.serve))
+	srv.Config.ConnState = func(c net.Conn, state http.ConnState) {
+		connMu.Lock()
+		defer connMu.Unlock()
+		switch state {
+		case http.StateClosed, http.StateHijacked:
+			delete(openConns, c)
+		default:
+			openConns[c] = state
+		}
+	}
 	srv.TLS = &tls.Config{GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) { return upCA.Leaf(h.ServerName) }}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	env.destination = srv.Listener.Addr().String()
 	env.closeIdle = func() {
+		// Wait until every server-side connection has reached StateIdle before toggling keep-alives off: after the
+		// client reads a response, the server goroutine may still be finishing the request in StateActive, which
+		// SetKeepAlivesEnabled(false) skips and SetKeepAlivesEnabled(true) would then keep open.
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			connMu.Lock()
+			busy := false
+			for _, st := range openConns {
+				if st != http.StateIdle {
+					busy = true
+					break
+				}
+			}
+			connMu.Unlock()
+			if !busy || time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
 		srv.Config.SetKeepAlivesEnabled(false)
 		srv.Config.SetKeepAlivesEnabled(true)
 	}
