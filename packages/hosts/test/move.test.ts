@@ -333,6 +333,42 @@ describe("moving a stopped sandbox to another host", () => {
 		expect(a.exports.size).toBe(0);
 	});
 
+	it("puts the sandbox back at once when its account can't be read as the move begins", async () => {
+		const { root, api, join, gateway } = await setup();
+		const a = await join();
+		await join();
+		const sandbox = await stoppedOn(root, a, "disk");
+		await unpinned(api, sandbox.id);
+		const was = await api.store.sandboxes.get(sandbox.id);
+		const other = gateway({
+			wrap: (store) => ({
+				...store,
+				accounts: {
+					...store.accounts,
+					get: async (id) => {
+						if ((await store.sandboxes.get(sandbox.id))?.moving !== undefined) throw new Error("the store is down");
+						return store.accounts.get(id);
+					},
+				},
+			}),
+		});
+		await failure(other.root.moveSandbox(sandbox.id, {}));
+		const left = await api.store.sandboxes.get(sandbox.id);
+		expect(left).toMatchObject({ state: "stopped", hostId: a.hostId, stoppedAt: was?.stoppedAt });
+		expect(left?.moving).toBeUndefined();
+	});
+
+	it("sends its target its egress once, however its clock moves as the move begins", async () => {
+		let at = Date.now();
+		const { root, api, join } = await setup({ now: () => at++ });
+		const a = await join();
+		const b = await join();
+		const sandbox = await stoppedOn(root, a, "disk");
+		await unpinned(api, sandbox.id);
+		expect(await root.moveSandbox(sandbox.id, {})).toMatchObject({ state: "running", hostId: b.hostId });
+		expect(b.calls.filter((call) => call.method === "sandbox.egress")).toEqual([]);
+	});
+
 	it("refuses what it can't move, leaving the sandbox as it was", async () => {
 		const { root, api, join } = await setup();
 		const a = await join();
@@ -1552,6 +1588,82 @@ describe("moving a sandbox with its memory", () => {
 		const booted = b.calls.filter((call) => call.method === "sandbox.start" || call.method === "sandbox.resume");
 		expect(booted.map((call) => call.method)).toEqual(["sandbox.resume"]);
 		expect(a.sandboxes.has(sandbox.id)).toBe(false);
+	});
+
+	describe.each([
+		{ how: "keeping its memory", keepMemory: true, boots: "sandbox.resume" },
+		{ how: "with a restart", keepMemory: false, boots: "sandbox.start" },
+	])("whose environments change as its first copy is made, $how", ({ keepMemory, boots }) => {
+		/** A sandbox with an environment, moving, its first copy held until `copied`; `root` on the gateway the change is made on. */
+		async function copying(on: "this gateway" | "another gateway") {
+			const { root, api, join, gateway } = await setup();
+			const a = await join(MOVES_MEMORY, undefined, fingerprints());
+			const b = await join(MOVES_MEMORY, undefined, fingerprints());
+			const sandbox = await runningOn(root, api, a, "disk");
+			const had = await root.createEnvironment({ name: "had" });
+			await root.setEnvironmentVariable(had.id, "MODE", { value: "had" });
+			await root.attachSandboxEnvironment(sandbox.id, { environment: had.id });
+			const more = await root.createEnvironment({ name: "more" });
+			await root.setEnvironmentVariable(more.id, "MORE", { value: "attached" });
+			const copied = holding(b, (method, params) => method === "sandbox.import" && params.stage === true);
+			const moving = root.moveSandbox(sandbox.id, { keepMemory });
+			await vi.waitFor(() => expect(b.calls.some((call) => call.method === "sandbox.import")).toBe(true));
+			const changer = on === "this gateway" ? root : gateway().root;
+			return { api, a, b, sandbox, had, more, copied, moving, root: changer };
+		}
+
+		it.each([
+			["an attach", "this gateway"],
+			["an attach", "another gateway"],
+			["a detach", "this gateway"],
+			["a detach", "another gateway"],
+		] as const)("starts it with its env as %s on %s left it", async (change, on) => {
+			const { api, a, b, sandbox, had, more, copied, moving, root } = await copying(on);
+			if (change === "an attach") await root.attachSandboxEnvironment(sandbox.id, { environment: more.id });
+			else await root.detachSandboxEnvironment(sandbox.id, had.id);
+			copied();
+			expect(await moving).toMatchObject({ state: "running", hostId: b.hostId, moved: { keptMemory: keepMemory } });
+			const record = await api.store.sandboxes.get(sandbox.id);
+			expect(record?.env).toEqual(change === "an attach" ? { MODE: "had", MORE: "attached" } : {});
+			const booted = b.calls.filter((call) => call.method === "sandbox.start" || call.method === "sandbox.resume");
+			expect(booted.map((call) => [call.method, call.params.env])).toEqual([[boots, record?.env]]);
+			// Its egress, which the change moved on too, is the one its record has before it is said to run.
+			const sent = b.calls.findLast((call) => call.method === "sandbox.egress" || call.method === boots);
+			expect(sent?.params.revision).toBe(record?.egressRevision);
+			expect(a.sandboxes.has(sandbox.id)).toBe(false);
+		});
+
+		it.each([
+			["where it went", false],
+			["where it was, its move undone after it was stopped", true],
+		] as const)("sets up what the stop kept from being set up, %s", async (_where, undone) => {
+			const { api, a, b, sandbox, more, copied, moving, root } = await copying("another gateway");
+			const file = { path: "/home/user/.token", content: "abc" };
+			await root.setEnvironmentFile(more.id, file);
+			const written = (host: FakeHost) => host.calls.filter((call) => call.method === "sandbox.files.write").length;
+			// Its host stopping it: the file isn't written there, and is owed still.
+			a.refuse = (method) =>
+				method === "sandbox.files.write" ? { code: "unavailable", message: "it is stopping" } : undefined;
+			await root.attachSandboxEnvironment(sandbox.id, { environment: more.id });
+			await vi.waitFor(() => expect(written(a)).toBe(1));
+			a.refuse = undefined;
+			if (undone) {
+				b.refuse = (method, params) =>
+					method === "sandbox.import" && params.stage !== true
+						? { code: "unavailable", message: "no room" }
+						: undefined;
+			}
+			copied();
+			if (undone) await failure(moving);
+			else await moving;
+			expect([written(a), written(b)]).toEqual(undone ? [2, 0] : [1, 1]);
+			const record = await api.store.sandboxes.get(sandbox.id);
+			expect(record).toMatchObject({ state: "running", hostId: undone ? a.hostId : b.hostId });
+			expect(record?.pendingProvision).toBeUndefined();
+			// Started again where it was, it has the env it was attached with too.
+			const booted = a.calls.findLast((call) => call.method === boots);
+			if (undone) expect(booted?.params.env).toEqual({ MODE: "had", MORE: "attached" });
+		});
 	});
 
 	it("keeps its commands running when its memory goes, and ends them when it restarts", async () => {

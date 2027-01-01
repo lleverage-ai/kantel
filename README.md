@@ -38,12 +38,36 @@ Each app and target has a README. A package has a README or a `CONTRACT.md`, exc
 | `images/*` | Container images: the sandbox, the browser and the isolate host |
 | `docs/site` | The documentation site |
 
-## Development
+## Run it locally
 
-Node 22.19 or later and pnpm 10.
+With Node 22.19 or later and pnpm 10, and no host:
 
 ```sh
 pnpm install
+pnpm --filter @kantel/console dev:recorded   # the console on sample data, at http://127.0.0.1:5173
+node packages/compute/src/serve.ts           # the API at http://127.0.0.1:58190, its sandboxes in memory
+```
+
+The API prints a `KANTEL_URL` and a `KANTEL_API_KEY`. In another terminal, give them to the CLI (Go 1.26 or later):
+
+```sh
+export KANTEL_URL=http://127.0.0.1:58190 KANTEL_API_KEY=ksk_…
+cd apps/cli
+go run ./cmd/kantel new --name first
+go run ./cmd/kantel exec first -- echo hello
+```
+
+Then:
+
+- To see how the parts fit, follow [one call, from the API to the guest](apps/selfhosted/README.md#one-call-from-the-api-to-the-guest).
+- To find where something is decided, use the compute plane's [table by subject](packages/compute/README.md#where-things-are).
+- To work on the console with a gateway behind it, see [apps/console](apps/console/README.md).
+- To run the whole stack, see [deploy/compose](deploy/compose/README.md). For sandboxes on a real machine, add a
+  [host](apps/host/README.md).
+
+## Development
+
+```sh
 pnpm check        # typecheck, Biome and the tests
 ```
 

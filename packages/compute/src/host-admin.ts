@@ -10,6 +10,7 @@ import type { BackendDiskUsage, SandboxBackend } from "./backend.ts";
 import { offered } from "./capabilities.ts";
 import { GRANT_KEY_UNAVAILABLE, type GrantKeyring } from "./disk-grant-keys.ts";
 import type { DiskHolders } from "./disk-holders.ts";
+import { ANY_TIME, NEVER, SWEEP_AGAIN_MS } from "./due.ts";
 import { evacuationProgress } from "./evacuations.ts";
 import type { Events } from "./events.ts";
 import { isUpdating } from "./host-records.ts";
@@ -145,6 +146,8 @@ export interface HostAdminOptions {
 	readonly once: Idempotency["once"];
 	readonly fence: Pick<AccountFence, "boundTo">;
 	readonly saying: Events["saying"];
+	/** Asks the deployment to wake at a time, for a revocation to be finished. */
+	readonly wake: (at: number) => Promise<void>;
 	/** Tells the GitHub runner broker a host takes sandboxes again. */
 	readonly tellRunnersOfHost: (hostId: string) => Promise<void>;
 }
@@ -163,12 +166,17 @@ export interface HostAdmin {
 		},
 	): Promise<computeSchema.Host>;
 	revokeStoredHost(host: StoredHost): Promise<computeSchema.Host>;
+	/**
+	 * Finishes each revocation whose gateway went, or failed, after it ended the host's credential. Answers when to look
+	 * again: any time with one that couldn't be finished, else `NEVER`.
+	 */
+	finishRevocations(): Promise<number>;
 	publicUrlView(request: Request): Promise<computeSchema.PublicUrl>;
 }
 
 export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 	const { boundTo } = options.fence;
-	const { store, backend, now, pools, templates, diskHolders, once, saying, tellRunnersOfHost } = options;
+	const { store, backend, now, pools, templates, diskHolders, once, saying, tellRunnersOfHost, wake } = options;
 	const { keepGoing } = options.work;
 	const { withState } = options.records;
 	const {
@@ -309,6 +317,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 				evacuation: _evacuation,
 				overdueAt: _overdue,
 				lostMarkedAt: _lost,
+				strandOwed: _strand,
 				drainedAt,
 				...rest
 			} = host;
@@ -500,19 +509,49 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 		return changedView(host, updated ?? { ...host, updating });
 	}
 
+	/**
+	 * Revokes a host: its credential ended first and at once, then what follows from that (`finishRevocation`). A wake is
+	 * asked for as it begins, without holding that up: should this gateway go, the sweep finishes it (`finishRevocations`).
+	 */
 	async function revokeStoredHost(host: StoredHost): Promise<computeSchema.Host> {
+		const woken = wake(now() + SWEEP_AGAIN_MS).catch(() => undefined);
 		if (backend.joinedHosts !== undefined) await backend.joinedHosts.revoke(host.id);
 		else if (!(await backend.capabilities()).hosts.some((known) => known.id === host.id)) {
 			// Its credential is with a backend that isn't running here now (account hosts, switched off): marked revoked,
 			// it would still sign in once that backend is back.
 			throw new KantelError("unavailable", HOST_NOT_REVOCABLE);
 		}
-		const revoked = await store.hosts.update(host.id, (current) => ({ ...current, state: "revoked" }));
+		await woken;
+		return changedView(host, (await finishRevocation(host.id)) ?? { ...host, state: "revoked" });
+	}
+
+	/**
+	 * What follows the end of a host's credential: its record `revoked`, and its sandboxes marked as out of reach
+	 * (`strandOn`), which the record says it owes until they are. Each step can be made again, by two gateways at once too.
+	 */
+	async function finishRevocation(hostId: string): Promise<StoredHost | undefined> {
+		await store.hosts.update(hostId, (current) => ({ ...current, state: "revoked", strandOwed: true }));
 		templates.markDirty();
-		await strandOn(host.id);
+		await strandOn(hostId);
+		const revoked = await store.hosts.update(hostId, ({ strandOwed: _stranded, ...current }) => current);
 		// Its copies of saved snapshots no longer count: each is made again on another host from the one left.
 		keepGoing(keepEverySnapshotsCopies(), "snapshot-copies");
-		return changedView(host, revoked ?? { ...host, state: "revoked" });
+		return revoked;
+	}
+
+	/** Those the backend has revoked and whose record doesn't say so, and those whose record owes the rest. */
+	async function finishRevocations(): Promise<number> {
+		const [{ revokedHosts = [] }, recorded] = await Promise.all([
+			backend.capabilities(),
+			store.hosts.list({ state: "revoked" }),
+		]);
+		const known = new Set(recorded.map((host) => host.id));
+		const id = revokedHosts.filter((hostId) => !known.has(hostId));
+		// One revoked before it was ever listed here has no record, and nothing to finish.
+		const unmarked = id.length === 0 ? [] : await store.hosts.list(undefined, { id });
+		const owed = [...unmarked, ...recorded.filter((host) => host.strandOwed === true)];
+		const ends = await Promise.allSettled(owed.map((host) => finishRevocation(host.id)));
+		return ends.some((end) => end.status === "rejected") ? ANY_TIME : NEVER;
 	}
 
 	/**
@@ -525,7 +564,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 	 * taking there, whose record names the host it left until its move is published. A boot that writes `running` before the
 	 * scan's write is found here by its host either way.
 	 *
-	 * A lookup or write that fails fails the revocation, which may be made again to finish, its host revoked already.
+	 * A lookup or write that fails fails the revocation, its host revoked already, and leaves the rest to the sweep.
 	 */
 	async function strandOn(hostId: string): Promise<void> {
 		const unattributed =
@@ -680,5 +719,5 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 			revokeStoredHost((await accountHostFor(principal, params.hostId, "account:admin")).host),
 	};
 
-	return { handlers, changeHost, revokeStoredHost, publicUrlView };
+	return { handlers, changeHost, revokeStoredHost, finishRevocations, publicUrlView };
 }

@@ -87,7 +87,7 @@ func pools() cli.Section {
 			Name:    "pool add",
 			Summary: "Make an empty pool",
 			Args:    []cli.Arg{{Name: "name"}},
-			Details: "Put hosts in it with host add --pool <name>, or host move <hostId> <name>.",
+			Details: "Put hosts in it with kantel-admin host add --pool <name>, or kantel-admin host move <hostId> <name>.",
 			Run: func(c *cli.Context) error {
 				return poolCall(c, func(client *api.Client, raw *json.RawMessage) (*api.Pool, error) {
 					return client.CreatePool(c.Ctx, api.CreatePoolBody{Name: c.Arg(0)}, api.Raw(raw))

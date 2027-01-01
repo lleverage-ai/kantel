@@ -4,6 +4,7 @@
  */
 import type { AccountDeletion } from "./account-deletion.ts";
 import { type Duty, runDuties, SWEEP_AGAIN_MS } from "./due.ts";
+import type { HostAdmin } from "./host-admin.ts";
 import type { LostHosts } from "./lost-hosts.ts";
 import type { ComputeService } from "./service-types.ts";
 import type { StoredSecrets } from "./stored-secrets.ts";
@@ -19,6 +20,7 @@ export interface DutiesOptions {
 	readonly secrets: Pick<StoredSecrets, "dueAt" | "pass">;
 	readonly wakes: Pick<Wakes, "wakeLater">;
 	readonly lostHosts: Pick<LostHosts, "markLostHosts">;
+	readonly hostAdmin: Pick<HostAdmin, "finishRevocations">;
 	readonly deletion: Pick<AccountDeletion, "carryOnDeletions">;
 	/** The GitHub runner broker's pass, when one is due: answers when the next is. */
 	readonly runnerPass: () => Promise<number>;
@@ -40,6 +42,7 @@ export function createDuties(options: DutiesOptions): Pick<ComputeService, "runD
 			run: () => markLostHosts(now(), { forced: true }),
 			againMs: SWEEP_AGAIN_MS,
 		},
+		{ name: "finishing revocations", run: options.hostAdmin.finishRevocations, againMs: SWEEP_AGAIN_MS },
 		{ name: "carrying on deletions", run: carryOnDeletions, againMs: 60_000 },
 		{
 			name: "the GitHub runner pass",

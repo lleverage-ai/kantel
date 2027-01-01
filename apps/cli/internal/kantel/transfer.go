@@ -32,6 +32,8 @@ import (
 const (
 	// maxFile is the most the files API takes or gives in one call.
 	maxFile = 1024 * 1024
+	// maxBody is the longest request body the API reads, in JSON: text longer than it is refused however it is sent.
+	maxBody = 2 * 1024 * 1024
 	// partSize is a part of a larger file: 768 KiB, which is 1 MiB in base64.
 	partSize = 768 * 1024
 	// downloadPart is a part of a larger file coming down through a command, from a control plane before ranged

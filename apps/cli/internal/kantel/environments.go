@@ -1,6 +1,7 @@
 package kantel
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -74,6 +75,12 @@ func environments() cli.Section {
 				if err != nil {
 					return err
 				}
+				// Asked too, so whoever makes one for a protected value hears before setting it that it can't be.
+				beside := extrasOf(c)
+				defer beside.drop()
+				offered := extra(beside, func(ctx context.Context) (*bool, error) {
+					return protectedValuesOffered(ctx, client, api.NoRetry()), nil
+				})
 				var raw json.RawMessage
 				environment, err := client.CreateEnvironment(c.Ctx, api.CreateEnvironmentBody{
 					Account: account, Name: c.Arg(0), Description: StrPtr(c, "description"),
@@ -81,8 +88,6 @@ func environments() cli.Section {
 				if err != nil {
 					return err
 				}
-				// Asked too, so whoever makes one for a protected value hears before setting it that it can't be.
-				offered := protectedValuesOffered(c, client)
 				emitWithoutProtectedValues(c, raw, environment, func() string {
 					lines := []string{
 						fmt.Sprintf("Created %s (%s).", environment.ID, environment.Name),
@@ -90,7 +95,7 @@ func environments() cli.Section {
 						"  Use it:          kantel new --env " + environment.Name,
 						"  Attach it:       kantel env attach <sandbox> " + environment.Name,
 					}
-					if offered != nil && !*offered {
+					if keeps := offered(); keeps != nil && !*keeps {
 						lines = append(lines, "Note: "+NoProtectedValues+".")
 					}
 					return strings.Join(lines, "\n")
