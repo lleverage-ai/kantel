@@ -61,11 +61,22 @@ const (
 // errPartsUnsupported is putParts' answer when the sandbox, its host or Kantel doesn't take files in parts.
 var errPartsUnsupported = errors.New("files in parts aren't supported here")
 
+// uploadProbes remembers fast upload paths this sandbox or gateway doesn't offer, shared across a tree's files so
+// later large files skip probes that already came back unsupported.
+type uploadProbes struct {
+	noSignedURL atomic.Bool
+	noRawParts  atomic.Bool
+}
+
 // putBySignedURL streams size bytes from f to p by a signed upload URL, and answers whether p is that file now. Its
 // failure is no error, for the reasons copyBySignedURL's isn't: nothing is at p until all of it has arrived, so parts
 // begin again and say what is wrong. That f changed as it was read is one. An older Kantel, or gateway, heeds no mode and
 // doesn't say it did: p isn't f until it has its mode.
 func putBySignedURL(ctx context.Context, client *api.Client, sandboxID, p string, f *os.File, size int64, mode string) (bool, error) {
+	return putBySignedURLWith(ctx, client, sandboxID, p, f, size, mode, nil)
+}
+
+func putBySignedURLWith(ctx context.Context, client *api.Client, sandboxID, p string, f *os.File, size int64, mode string, probes *uploadProbes) (bool, error) {
 	was, err := f.Stat()
 	if err != nil {
 		return false, err
@@ -75,7 +86,14 @@ func putBySignedURL(ctx context.Context, client *api.Client, sandboxID, p string
 		ask.Mode = &mode
 	}
 	signed, err := client.CreateUploadURL(ctx, sandboxID, ask)
-	if err != nil || Deref(signed.Mode) != mode {
+	if err != nil {
+		var apiErr *api.Error
+		if probes != nil && errors.As(err, &apiErr) && (apiErr.Code == "not_supported" || apiErr.Status == 404 || apiErr.Status == 405) {
+			probes.noSignedURL.Store(true)
+		}
+		return false, nil
+	}
+	if Deref(signed.Mode) != mode {
 		return false, nil
 	}
 	body := &steadyFile{f: f, size: size, was: was}
@@ -327,6 +345,10 @@ func modeFromInfo(info fs.FileInfo) string {
 
 // uploadFile copies a local file into the sandbox, reading from the file as it goes and answering its size.
 func uploadFile(ctx context.Context, client *api.Client, sandboxID, local, remote string) (int64, error) {
+	return uploadFileWith(ctx, client, sandboxID, local, remote, nil)
+}
+
+func uploadFileWith(ctx context.Context, client *api.Client, sandboxID, local, remote string, probes *uploadProbes) (int64, error) {
 	// It may be a pipe, as <(command) is: both opening and reading one wait for whoever writes it.
 	f, err := untilStopped(ctx, func() (*os.File, error) { return os.Open(local) })
 	if err != nil {
@@ -359,11 +381,18 @@ func uploadFile(ctx context.Context, client *api.Client, sandboxID, local, remot
 		defer kept.discard()
 		f, size = kept.File, kept.size
 	}
-	if done, err := putBySignedURL(ctx, client, sandboxID, remote, f, size, mode); done || err != nil {
-		return size, err
+	if probes == nil || !probes.noSignedURL.Load() {
+		if done, err := putBySignedURLWith(ctx, client, sandboxID, remote, f, size, mode, probes); done || err != nil {
+			return size, err
+		}
 	}
-	if err := putPartsFile(ctx, client, sandboxID, remote, f, size, mode); !errors.Is(err, errPartsUnsupported) {
-		return size, err
+	if probes == nil || !probes.noRawParts.Load() {
+		if err := putPartsFile(ctx, client, sandboxID, remote, f, size, mode); !errors.Is(err, errPartsUnsupported) {
+			return size, err
+		}
+		if probes != nil {
+			probes.noRawParts.Store(true)
+		}
 	}
 	return size, putFileBase64Parts(ctx, client, sandboxID, remote, f, size, mode)
 }
@@ -373,6 +402,7 @@ func uploadFile(ctx context.Context, client *api.Client, sandboxID, local, remot
 func uploadTree(ctx context.Context, client *api.Client, sandboxID, root string, files []string, target string, onFile func(string)) (copied, error) {
 	var mu sync.Mutex
 	var done copied
+	var probes uploadProbes
 	err := eachLimited(files, transferConcurrency, func(file string) error {
 		local := filepath.Join(root, file)
 		info, err := os.Stat(local)
@@ -380,7 +410,7 @@ func uploadTree(ctx context.Context, client *api.Client, sandboxID, root string,
 			return nil // Tracked by git but deleted here.
 		}
 		remote := remoteJoin(target, file)
-		size, err := uploadFile(ctx, client, sandboxID, local, remote)
+		size, err := uploadFileWith(ctx, client, sandboxID, local, remote, &probes)
 		if err != nil {
 			return err
 		}

@@ -2,9 +2,11 @@ package kantel
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -463,6 +465,48 @@ func TestNewKeepsTheSandboxWhenAPortFails(t *testing.T) {
 	contains(t, "starting", r.Stdout, "Created sbx_test1")
 	contains(t, "starting why", r.Stderr, "sbx_test1 is still starting")
 	contains(t, "starting again", r.Stderr, "kantel port expose sbx_test1 3000 --public; kantel port expose sbx_test1 8080")
+}
+
+// Distinct --port flags are exposed concurrently while preserving their order in output and errors.
+func TestNewExposesDistinctPortsConcurrentlyInOrder(t *testing.T) {
+	var inFlight, maxInFlight int64
+	var mu sync.Mutex
+	allStarted := make(chan struct{})
+	const want = 4
+	r := run(t, []string{"new", "--port", "3000", "--port", "5173:public", "--port", "8080", "--port", "9222"}, opts{routes: routes{
+		"POST /v1/sandboxes": func(call) any { return sandbox(map[string]any{"state": "running"}) },
+		"POST /v1/sandboxes/sbx_test1/ports": func(c call) any {
+			mu.Lock()
+			inFlight++
+			if inFlight > maxInFlight {
+				maxInFlight = inFlight
+			}
+			if inFlight == want {
+				close(allStarted)
+			}
+			mu.Unlock()
+			select {
+			case <-allStarted:
+			case <-time.After(2 * time.Second):
+			}
+			mu.Lock()
+			inFlight--
+			mu.Unlock()
+			port := int(c.Body["port"].(float64))
+			return map[string]any{"port": port, "url": fmt.Sprintf("https://p%d.kantel.test", port), "public": c.Body["public"] == true, "createdAt": 1}
+		},
+	}})
+	eq(t, "exit", r.Code, 0)
+	if maxInFlight < want {
+		t.Fatalf("max concurrent ExposePort = %d, want %d", maxInFlight, want)
+	}
+	i3000 := strings.Index(r.Stdout, "Port 3000:")
+	i5173 := strings.Index(r.Stdout, "Port 5173:")
+	i8080 := strings.Index(r.Stdout, "Port 8080:")
+	i9222 := strings.Index(r.Stdout, "Port 9222:")
+	if !(i3000 > 0 && i3000 < i5173 && i5173 < i8080 && i8080 < i9222) {
+		t.Fatalf("ports out of order:\n%s", r.Stdout)
+	}
 }
 
 // Starting a paused sandbox drops its memory, so it takes saying so. Kantel decides, on the state it starts it from.

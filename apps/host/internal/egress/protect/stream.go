@@ -153,9 +153,18 @@ func escaped(v string, escape func(string) string) string {
 
 // header scrubs every value of h in place.
 func (sc *scrubber) header(h http.Header) {
+	if sc == nil || len(h) == 0 {
+		return
+	}
+	var d *decoder
+	var scratch []byte
 	for _, values := range h {
 		for i, v := range values {
-			if out, changed := sc.replace([]byte(v)); changed {
+			if v == "" || !mayMatch(sc, v) {
+				continue
+			}
+			scratch = append(scratch[:0], v...)
+			if out, changed := sc.replaceWith(&d, scratch); changed {
 				values[i] = string(out)
 			}
 		}

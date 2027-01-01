@@ -819,3 +819,89 @@ func TestRemoteWalkParallelBoundsSafetyAndChanges(t *testing.T) {
 		}
 	})
 }
+
+// A tree of large files uploaded file by file remembers when signed URLs and raw parts are unsupported, so later files
+// skip both probes instead of sending another upload-url call and 1 MiB first part each.
+func TestUploadTreeSharesUnsupportedProbesAcrossLargeFiles(t *testing.T) {
+	dir := t.TempDir()
+	const fileCount = 14
+	var names []string
+	content := bytes.Repeat([]byte("a"), maxFile+1024)
+	for i := range fileCount {
+		name := fmt.Sprintf("f%02d.bin", i)
+		if err := os.WriteFile(filepath.Join(dir, name), content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, name)
+	}
+	var signedCalls, partCalls atomic.Int64
+	f := newFake(t, routes{
+		"POST /v1/sandboxes/sbx_1/files/upload-url": func(call) any {
+			signedCalls.Add(1)
+			return kantelError(501, "not_supported", "no signed urls")
+		},
+		"PUT /v1/sandboxes/sbx_1/files/parts": func(call) any {
+			partCalls.Add(1)
+			return kantelError(501, "not_supported", "no raw parts")
+		},
+		"PUT /v1/sandboxes/sbx_1/files": func(c call) any {
+			return map[string]any{"path": bodyOf(c).Path, "size": len(decoded(bodyOf(c)))}
+		},
+		"POST /v1/sandboxes/sbx_1/commands": func(call) any {
+			return command(nil)
+		},
+	})
+	client := &api.Client{BaseURL: f.server.URL + "/v1", HTTP: f.server.Client(), RetryDelays: []time.Duration{}}
+	done, err := uploadTree(context.Background(), client, "sbx_1", dir, names, "/work", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "files", done.Files, fileCount)
+	if n := signedCalls.Load(); n < 1 || n > transferConcurrency {
+		t.Fatalf("signed URL probes = %d, want between 1 and %d (of %d files)", n, transferConcurrency, fileCount)
+	}
+	if n := partCalls.Load(); n < 1 || n > transferConcurrency {
+		t.Fatalf("raw part probes = %d, want between 1 and %d (of %d files)", n, transferConcurrency, fileCount)
+	}
+}
+
+// A transient signed-URL failure (such as a proxy 413 on one file) doesn't stop later files from using signed URLs.
+func TestUploadTreeKeepsTryingSignedURLsAfterTransientPutFailure(t *testing.T) {
+	dir := t.TempDir()
+	content := bytes.Repeat([]byte("b"), maxFile+1024)
+	names := []string{"first.bin", "second.bin"}
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(dir, name), content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var signedCalls, streamed atomic.Int64
+	f := newFake(t, routes{
+		"POST /v1/sandboxes/sbx_1/files/upload-url": func(c call) any {
+			signedCalls.Add(1)
+			p := c.Body["path"].(string)
+			return map[string]any{"url": "/v1/file-urls/" + filepath.Base(p), "path": p}
+		},
+		"PUT /v1/file-urls/first.bin": func(call) any {
+			return reply{Status: 413, Text: "too large for proxy"}
+		},
+		"PUT /v1/file-urls/second.bin": func(c call) any {
+			streamed.Add(1)
+			return map[string]any{"path": "/work/second.bin", "size": len(c.Raw)}
+		},
+		"PUT /v1/sandboxes/sbx_1/files/parts": func(c call) any {
+			return map[string]any{"path": "x", "upload": "u", "offset": 0, "size": len(c.Raw)}
+		},
+		"POST /v1/sandboxes/sbx_1/files/parts/complete": func(c call) any {
+			return map[string]any{"name": "first.bin", "path": "/work/first.bin", "kind": "file", "size": c.Body["size"]}
+		},
+	})
+	client := &api.Client{BaseURL: f.server.URL + "/v1", HTTP: f.server.Client(), RetryDelays: []time.Duration{}}
+	done, err := uploadTree(context.Background(), client, "sbx_1", dir, names, "/work", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "files", done.Files, 2)
+	eq(t, "signed calls", signedCalls.Load(), int64(2))
+	eq(t, "streamed", streamed.Load(), int64(1))
+}

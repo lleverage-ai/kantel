@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
 	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
@@ -328,21 +329,44 @@ type newPorts struct {
 // said so already, and its ports are left.
 func exposeNew(c *cli.Context, client *api.Client, sandbox *api.Sandbox, ref string, ports []api.ExposePortBody) newPorts {
 	var done newPorts
-	if sandbox.State == api.SandboxStateError {
+	if sandbox.State == api.SandboxStateError || len(ports) == 0 {
 		return done
 	}
-	for _, p := range ports {
-		var port *api.ExposedPort
-		err := error(cli.Fail(fmt.Sprintf("%s is still %s, so its ports have no URLs yet", sandbox.ID, sandbox.State)))
-		if sandbox.State == api.SandboxStateRunning {
-			port, err = client.ExposePort(c.Ctx, sandbox.ID, p)
+	type outcome struct {
+		port *api.ExposedPort
+		err  error
+	}
+	outcomes := make([]outcome, len(ports))
+	if sandbox.State != api.SandboxStateRunning {
+		err := cli.Fail(fmt.Sprintf("%s is still %s, so its ports have no URLs yet", sandbox.ID, sandbox.State))
+		for i := range outcomes {
+			outcomes[i].err = err
 		}
-		if err == nil {
-			done.exposed = append(done.exposed, *port)
+	} else if len(ports) == 1 || hasDuplicatePort(ports) {
+		for i, p := range ports {
+			outcomes[i].port, outcomes[i].err = client.ExposePort(c.Ctx, sandbox.ID, p)
+		}
+	} else {
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, transferConcurrency)
+		for i, p := range ports {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				outcomes[i].port, outcomes[i].err = client.ExposePort(c.Ctx, sandbox.ID, p)
+			}()
+		}
+		wg.Wait()
+	}
+	for i, p := range ports {
+		if outcomes[i].err == nil {
+			done.exposed = append(done.exposed, *outcomes[i].port)
 			continue
 		}
 		if done.err == nil {
-			done.err = err
+			done.err = outcomes[i].err
 		}
 		command := fmt.Sprintf("kantel port expose %s %d", ref, p.Port)
 		if p.Public != nil {
@@ -351,6 +375,17 @@ func exposeNew(c *cli.Context, client *api.Client, sandbox *api.Sandbox, ref str
 		done.again = append(done.again, command)
 	}
 	return done
+}
+
+func hasDuplicatePort(ports []api.ExposePortBody) bool {
+	seen := make(map[int64]struct{}, len(ports))
+	for _, p := range ports {
+		if _, ok := seen[p.Port]; ok {
+			return true
+		}
+		seen[p.Port] = struct{}{}
+	}
+	return false
 }
 
 // reportNew prints a new sandbox, called ref in the commands to go on with, and its ports' URLs. The sandbox is there

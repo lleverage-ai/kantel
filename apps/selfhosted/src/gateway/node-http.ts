@@ -81,11 +81,18 @@ function toRequest(incoming: IncomingMessage, body: Buffer | undefined, signal: 
 		else if (Array.isArray(value)) for (const item of value) headers.append(name, item);
 	}
 	const method = incoming.method ?? "GET";
+	// View the buffer in place rather than copying it into a fresh Uint8Array: nothing writes to `body` after this.
+	const view =
+		body === undefined || method === "GET" || method === "HEAD"
+			? undefined
+			: body.buffer instanceof ArrayBuffer
+				? new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
+				: new Uint8Array(body);
 	return new Request(`http://${incoming.headers.host ?? "localhost"}${incoming.url ?? "/"}`, {
 		method,
 		headers,
 		signal,
-		...(body === undefined || method === "GET" || method === "HEAD" ? {} : { body: new Uint8Array(body) }),
+		...(view === undefined ? {} : { body: view }),
 	});
 }
 
@@ -278,7 +285,7 @@ export async function listen(handler: FetchHandler, port: number, options: Liste
 		incoming.on("end", async () => {
 			clearTimeout(deadline);
 			if (outgoing.headersSent) return;
-			const body = chunks.length === 0 ? undefined : Buffer.concat(chunks);
+			const body = chunks.length === 0 ? undefined : chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
 			const response = await answer(() => toRequest(incoming, body, controller.signal));
 			await write(response, outgoing, incoming.method === "HEAD", drainTimeoutMs);
 		});
