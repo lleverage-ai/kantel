@@ -20,7 +20,7 @@ import {
 	signPeerRequest,
 } from "../src/cluster.ts";
 import { createHostHub, type HostHubOptions } from "../src/hub.ts";
-import { HOST_CLOSE_REVOKED, HOST_FEATURES, type HostSandbox } from "../src/protocol.ts";
+import { HOST_CLOSE_REVOKED, HOST_EVENT_TAKEN, HOST_FEATURES, type HostSandbox } from "../src/protocol.ts";
 import { migrateRelay } from "../src/relay-store.ts";
 import { createHostsService, type HostsService } from "../src/service.ts";
 import { createMemoryHostStore, type HostStore, migrateHosts } from "../src/store.ts";
@@ -178,6 +178,31 @@ describe("gateway replicas", () => {
 			expect(sent).toEqual(holding === "older" ? { upstream, headers } : { upstream, upstreamCredentials: true });
 		},
 	);
+
+	it("hear that a host has a change before the sandbox's guest lets it answer", async () => {
+		const { replica, join } = cluster();
+		const a = await replica("rep_a");
+		const b = await replica("rep_b");
+		const host = new FakeHost(a.service, await join(a.service));
+		host.connect();
+		await tick();
+		await b.node.tick();
+		await b.service.sandboxes.create({ tier: "microvm", sandboxId: "sbx-far" });
+		const heard: string[] = [];
+		let letGo: () => void = () => undefined;
+		host.saysTaken = () => true;
+		host.hold = () =>
+			new Promise((resolve) => {
+				letGo = resolve;
+			});
+		const change = b.service.sandboxes
+			.call("sbx-far", "sandbox.egress", { egress: null }, { onEvent: ({ kind }) => heard.push(kind) })
+			.then(() => heard.push("answered"));
+		await vi.waitFor(() => expect(heard).toEqual([HOST_EVENT_TAKEN]));
+		letGo();
+		await change;
+		expect(heard).toEqual([HOST_EVENT_TAKEN, "answered"]);
+	});
 
 	it("hear that a sandbox is deleted once its host's word of it is taken by the replica holding the host", async () => {
 		const { hosts, replica, join, forwarded } = cluster();

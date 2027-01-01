@@ -16,7 +16,6 @@ import { createEphemeralSealer, createSealer, parseSecretsKey, sealedAt } from "
 import { PROTECTED_VALUES_UNSUPPORTED } from "../src/service.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import {
-	type AnyOf,
 	type ComputeStore,
 	createMemoryStore,
 	type StoredEnvironment,
@@ -2418,17 +2417,22 @@ describe("a sandbox with several environments", () => {
 });
 
 describe("listing environments", () => {
-	it("reads the account's sandboxes once for every environment's count, never its deleted ones", async () => {
+	it("counts the account's undeleted sandboxes once for every environment without listing full records", async () => {
 		const store = createMemoryStore();
-		const reads: { readonly where: Partial<StoredSandbox>; readonly anyOf?: AnyOf<StoredSandbox> }[] = [];
+		const fullLists: Partial<StoredSandbox>[] = [];
+		const countReads: string[] = [];
 		const watched: ComputeStore = {
 			...store,
 			sandboxes: {
 				...store.sandboxes,
 				list: (where, anyOf) => {
-					reads.push({ where: { ...where }, ...(anyOf === undefined ? {} : { anyOf }) });
+					fullLists.push({ ...where });
 					return store.sandboxes.list(where, anyOf);
 				},
+			},
+			environmentSandboxCounts: (accountId) => {
+				countReads.push(accountId);
+				return store.environmentSandboxCounts(accountId);
 			},
 		};
 		const { tom } = setup({ store: watched });
@@ -2441,20 +2445,21 @@ describe("listing environments", () => {
 		await tom.deleteSandbox(gone.id);
 		expect((await store.sandboxes.get(gone.id))?.state).toBe("deleted");
 
-		reads.splice(0);
+		fullLists.splice(0);
+		countReads.splice(0);
 		const counts = Object.fromEntries(
 			(await tom.listEnvironments()).items.map((each) => [each.name, each.sandboxCount]),
 		);
 		expect(counts).toEqual({ first: 2, second: 1, third: 0 });
-		// One read of the account's sandboxes for all three, naming the states it wants, never `deleted`.
-		expect(reads.filter(({ where }) => where.accountId !== undefined)).toEqual([
-			{ where: { accountId: first.accountId }, anyOf: { state: expect.not.arrayContaining(["deleted"]) } },
-		]);
+		// One counted read for all three environments, never loading full sandbox records.
+		expect(fullLists).toEqual([]);
+		expect(countReads).toEqual([first.accountId]);
 
 		// One environment's count reads the same way.
-		reads.splice(0);
+		fullLists.splice(0);
+		countReads.splice(0);
 		expect((await tom.getEnvironment(second.id)).sandboxCount).toBe(1);
-		expect(reads).toHaveLength(1);
-		expect(reads[0]?.anyOf?.state).not.toContain("deleted");
+		expect(fullLists).toEqual([]);
+		expect(countReads).toEqual([first.accountId]);
 	});
 });

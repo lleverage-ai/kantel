@@ -315,7 +315,7 @@ func TestAHostThatRestartsFinishesWhatItWasDoingInAGuest(t *testing.T) {
 				t.Fatal(err)
 			}
 		} else {
-			next.finishInGuest("sbx_1")
+			next.finishInGuest("sbx_1", 0)
 		}
 		eventually(t, "the guest trusts what is in force", func() bool { return next.cas.Holds("sbx_1", certificates(tier, "sbx_1")) })
 	}
@@ -410,5 +410,66 @@ func TestWhatIsCutOffIsToldAgain(t *testing.T) {
 			_, two := h.cutOff.Load("sbx_2")
 			return !one && !two
 		})
+	}
+}
+
+// A guest that took its certificates is asked again, by the host itself, where that couldn't be recorded.
+func TestATrustThatCantBeRecordedIsMadeAgain(t *testing.T) {
+	defer func(d time.Duration) { trustAgain = d }(trustAgain)
+	trustAgain = 5 * time.Millisecond
+	h, tier, calls := slowHost(t)
+	answer := calls(proto.MethodEgress, rules(20, "a.example.com"))
+	<-tier.asked
+	inTheWay := h.cfg.Root + "/egress-ca/sbx_1.guest.tmp"
+	if err := os.Mkdir(inTheWay, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tier.answer()
+	if err := <-answer; err == nil {
+		t.Fatal("what couldn't be recorded was answered as done")
+	}
+	if err := os.Remove(inTheWay); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the guest is known to trust them", func() bool { return h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) })
+}
+
+// A change is said to be taken once its rules are in force and only the guest is left, and not where nothing is. A guest that
+// then fails is given its certificates again by the host itself, until it takes them, with nothing sent again.
+func TestAChangeIsSaidToBeTakenBeforeItsGuestAnswers(t *testing.T) {
+	defer func(d time.Duration) { trustAgain = d }(trustAgain)
+	trustAgain = 5 * time.Millisecond
+	h, tier, _ := slowHost(t)
+	tier.failExecs = 2
+	change := func(p proto.ResumeParams) (<-chan string, <-chan error) {
+		taken, answer := make(chan string, 9), make(chan error, 1)
+		raw, _ := json.Marshal(p)
+		go func() {
+			_, err := h.Call(context.Background(), proto.MethodEgress, raw, func(e proto.Event) {
+				if in, _ := tier.EgressOf("sbx_1"); in != nil && in.Revision == p.Revision {
+					taken <- e.Kind
+				}
+			})
+			answer <- err
+		}()
+		return taken, answer
+	}
+	taken, answer := change(rules(20, "a.example.com"))
+	if kind := soon(t, "the word that it is taken", func() string { return <-taken }); kind != proto.EventTaken {
+		t.Fatal(kind)
+	}
+	select {
+	case err := <-answer:
+		t.Fatalf("answered before its guest: %v", err)
+	default:
+	}
+	tier.answer()
+	if err := <-answer; err == nil {
+		t.Fatal("a guest that failed was taken to trust its certificates")
+	}
+	eventually(t, "the guest trusts them, asked again", func() bool { return h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) })
+	taken, answer = change(rules(30, "a.example.com"))
+	if err := <-answer; err != nil || len(taken) != 0 || tier.execCount() != 3 {
+		t.Fatalf("a change with nothing for its guest: %v, %d said, %d execs", err, len(taken), tier.execCount())
 	}
 }

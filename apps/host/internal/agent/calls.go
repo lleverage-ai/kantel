@@ -8,7 +8,8 @@ import (
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
-// Call runs one control-plane call. onEvent receives a streamed command's output.
+// Call runs one control-plane call. onEvent receives what is said of it before its answer: a streamed command's output, a
+// change the host has taken (proto.EventTaken).
 func (h *Host) Call(ctx context.Context, method string, params json.RawMessage, onEvent func(proto.Event)) (any, error) {
 	switch method {
 	case proto.MethodCreate:
@@ -24,13 +25,13 @@ func (h *Host) Call(ctx context.Context, method string, params json.RawMessage, 
 	case proto.MethodStop:
 		return answer(ctx, params, h.stopSandbox)
 	case proto.MethodEgress:
-		return answer(ctx, params, h.changeEgress)
+		return answer(ctx, params, func(ctx context.Context, p proto.ResumeParams) (any, error) { return h.changeEgress(ctx, p, onEvent) })
 	case proto.MethodEnv:
-		return answer(ctx, params, h.changeEnv)
+		return answer(ctx, params, func(ctx context.Context, p proto.EnvParams) (any, error) { return h.changeEnv(ctx, p, onEvent) })
 	case proto.MethodSecrets:
 		return answer(ctx, params, h.changeSecrets)
 	case proto.MethodSigning:
-		return answer(ctx, params, h.changeSigning)
+		return answer(ctx, params, func(ctx context.Context, p proto.SigningParams) (any, error) { return h.changeSigning(ctx, p, onEvent) })
 	case proto.MethodStart, proto.MethodResume:
 		return answer(ctx, params, func(ctx context.Context, p proto.ResumeParams) (any, error) {
 			return h.bootSandbox(ctx, p, method == proto.MethodStart)

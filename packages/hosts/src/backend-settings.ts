@@ -11,8 +11,9 @@ import type {
 	SandboxBackend,
 } from "@kantel/compute";
 import { KantelError } from "@kantel/contracts";
-import type { BackendCalls } from "./backend-calls.ts";
+import type { BackendCallOptions, BackendCalls } from "./backend-calls.ts";
 import {
+	HOST_EVENT_TAKEN,
 	HOST_FEATURES,
 	type HostEgress,
 	type HostEnvParams,
@@ -106,6 +107,10 @@ export interface BackendSettings {
 	readonly methods: Pick<Required<SandboxBackend>, "policyUpdates" | "refreshMounts" | "updateEnv">;
 }
 
+/** Has a call say when its host has the change (`HOST_EVENT_TAKEN`). */
+const onTaken = (taken: (() => void) | undefined): Pick<BackendCallOptions, "onEvent"> =>
+	taken === undefined ? {} : { onEvent: ({ kind }) => kind === HOST_EVENT_TAKEN && taken() };
+
 export function createBackendSettings(options: BackendSettingsOptions): BackendSettings {
 	const { call, featuresOf, tierOf } = options.calls;
 
@@ -118,18 +123,19 @@ export function createBackendSettings(options: BackendSettingsOptions): BackendS
 		egressOf,
 		methods: {
 			policyUpdates: {
-				async egress(sandboxId, egress, revision) {
-					await call(sandboxId, "sandbox.egress", {
+				async egress(sandboxId, egress, revision, taken) {
+					const params = {
 						egress: hostEgress(egress, options.attributionKey) ?? null,
 						// A null egress is ordered too: the host ignores one older than the egress it has.
 						...(revision === undefined ? {} : { revision }),
-					});
+					};
+					await call(sandboxId, "sandbox.egress", params, onTaken(taken));
 				},
 				async secrets(sandboxId, version) {
 					// The host drops its copy; its next request that needs one fetches the new values.
 					await call(sandboxId, HostMethods.secrets, { sandboxId, version });
 				},
-				async signing(sandboxId, signing: BackendGitSigning | null, version: number) {
+				async signing(sandboxId, signing: BackendGitSigning | null, version: number, taken) {
 					const { hostId, tier } = await tierOf(sandboxId);
 					if (tier !== "microvm") return;
 					if (!(await featuresOf(hostId)).includes(HOST_FEATURES.gitSigning)) {
@@ -141,7 +147,7 @@ export function createBackendSettings(options: BackendSettingsOptions): BackendS
 					}
 					const hostSigning: HostGitSigning | null = signing === null ? null : { ...signing };
 					const params: HostSigningParams = { sandboxId, signing: hostSigning, version };
-					await call(sandboxId, HostMethods.signing, params, { hostId });
+					await call(sandboxId, HostMethods.signing, params, { hostId, ...onTaken(taken) });
 				},
 			},
 			async updateEnv(sandboxId, env) {

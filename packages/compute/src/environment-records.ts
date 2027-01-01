@@ -4,7 +4,6 @@
  */
 import type { computeSchema } from "@kantel/api";
 import { type Principal, requireScope, roleIn } from "./auth.ts";
-import type { Egress } from "./egress.ts";
 import { copyBinding, copyGrant, copyRepo } from "./environment-forms.ts";
 import type {
 	ComputeStore,
@@ -13,20 +12,18 @@ import type {
 	StoredEnvironmentGitSigning,
 	StoredEnvironmentVariable,
 	StoredPolicyChange,
-	StoredSandbox,
 } from "./store.ts";
 import { notFound } from "./util.ts";
 
 export interface EnvironmentRecordsOptions {
 	readonly store: ComputeStore;
-	readonly egress: Pick<Egress, "sandboxesWith">;
 }
 
 export interface EnvironmentRecords {
-	/** An environment as the API answers it; `account`, its account's sandboxes as `undeleted` read them, if read already. */
+	/** An environment as the API answers it; `counts`, its account's sandbox counts per environment, if read already. */
 	environmentView(
 		environment: StoredEnvironment,
-		account?: readonly StoredSandbox[],
+		counts?: ReadonlyMap<string, number>,
 	): Promise<computeSchema.Environment>;
 	/** An environment the caller may act on with `scope`; `not_found` when it doesn't exist or isn't in their accounts. */
 	environmentFor(
@@ -46,7 +43,6 @@ export interface EnvironmentRecords {
 
 export function createEnvironmentRecords(options: EnvironmentRecordsOptions): EnvironmentRecords {
 	const { store } = options;
-	const { sandboxesWith } = options.egress;
 
 	const variableView = (variable: StoredEnvironmentVariable): computeSchema.EnvironmentVariable => ({
 		name: variable.name,
@@ -75,9 +71,10 @@ export function createEnvironmentRecords(options: EnvironmentRecordsOptions): En
 
 	async function environmentView(
 		environment: StoredEnvironment,
-		account?: readonly StoredSandbox[],
+		counts?: ReadonlyMap<string, number>,
 	): Promise<computeSchema.Environment> {
-		const made = await sandboxesWith(environment, account);
+		const sandboxCount =
+			(counts ?? (await store.environmentSandboxCounts(environment.accountId))).get(environment.id) ?? 0;
 		return {
 			id: environment.id,
 			accountId: environment.accountId,
@@ -88,7 +85,7 @@ export function createEnvironmentRecords(options: EnvironmentRecordsOptions): En
 			repos: environment.repos.map(copyRepo),
 			grants: environment.grants.map(copyGrant),
 			...(environment.gitSigning === undefined ? {} : { gitSigning: gitSigningView(environment.gitSigning) }),
-			sandboxCount: made.length,
+			sandboxCount,
 			createdAt: environment.createdAt,
 			updatedAt: environment.updatedAt,
 		};

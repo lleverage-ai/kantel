@@ -1966,6 +1966,10 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 			{ id: "snap_2", accountId: "acc_2" },
 		]);
 		await expectIndexed("snapshotDependents", captured[0]!, "compute_api_records_sandboxes_by_account_");
+
+		captured.splice(0);
+		await tracedStore.environmentSandboxCounts("acc_1");
+		await expectIndexed("environmentSandboxCounts", captured[0]!, "compute_api_records_sandboxes_by_account_");
 	});
 
 	it("uses covering/partial SQLite indexes for usage projection, active counts and missing ports, and enforces concurrent limits atomically", async () => {
@@ -2084,6 +2088,12 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 
 				captured.splice(0);
 				await tracedStore.snapshotDependents([{ id: "snap_1", accountId: "acc_1" }]);
+				expect(await explain(captured[0]!)).toContain(
+					"USING INDEX compute_api_records_sandboxes_by_account_state (kind=? AND <expr>=? AND <expr>=?)",
+				);
+
+				captured.splice(0);
+				await tracedStore.environmentSandboxCounts("acc_1");
 				expect(await explain(captured[0]!)).toContain(
 					"USING INDEX compute_api_records_sandboxes_by_account_state (kind=? AND <expr>=? AND <expr>=?)",
 				);
