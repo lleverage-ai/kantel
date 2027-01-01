@@ -99,7 +99,8 @@ function sentBytes(text, most) {
 	for (let i = 0; i < text.length && n <= most; i++) {
 		const c = text.charCodeAt(i);
 		if (c < 0x80) {
-			if (c === 0x22 || c === 0x5c || c === 0x0a || c === 0x0d || c === 0x09) n++;
+			// A quote, a backslash, and the controls with a short escape: \b, \t, \n, \f and \r.
+			if (c === 0x22 || c === 0x5c || c === 0x08 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d) n++;
 			else if (c < 0x20 || c === 0x3c || c === 0x3e || c === 0x26) n += 5;
 		} else if (c < 0x800 || (c >= 0xd800 && c < 0xe000)) n++;
 		else n += c === 0x2028 || c === 0x2029 ? 5 : 2;

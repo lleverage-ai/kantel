@@ -124,10 +124,13 @@ describe("an answer's output", () => {
 		expect((await answer("printf '%0200d' 1")).stdout).toHaveLength(200);
 	});
 	it("is counted as the host's JSON writes it", async () => {
-		// Go's encoding/json: <, > and & as six bytes each, a newline as two, é as two, € as three.
+		// Go's encoding/json: <, > and & as six bytes each, a newline, a backspace or a form feed as two, another control
+		// as six, é as two, € as three.
 		for (const [text, size] of [
 			["<&>", 18],
 			["\n\n", 4],
+			["\b\f", 4],
+			["\x01", 6],
 			["é€", 5],
 		] as const) {
 			expect((await answer(`printf '%s' '${text}'`, size)).stdout, text).toBe(text);
