@@ -114,6 +114,9 @@ type ExecRequest struct {
 	// them), for GET /exec/{id}, as a detached command's is. Without it, the connection going ends the command. A guest
 	// from before it ignores it.
 	Keep bool `json:"keep,omitempty"`
+	// Configures says it is the host's own change of the guest's configuration, which takes its turn with the others
+	// (configuration). It goes in the request's query, which a guest from before it ignores.
+	Configures bool `json:"-"`
 	// ProxyUser, when set, replaces the user name in the proxy URLs of this command's environment, so the egress
 	// proxy can tell this command's requests from the rest of the sandbox's (advisory; see the proxy notes).
 	ProxyUser string `json:"proxyUser,omitempty"`

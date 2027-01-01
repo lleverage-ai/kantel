@@ -98,7 +98,7 @@ const (
 
 // writeGuestEnv makes a running microVM's env file hold exactly env (none for an empty one), as root.
 func writeGuestEnv(ctx context.Context, t Tier, sandboxID string, env map[string]string) error {
-	p := proto.ExecParams{SandboxID: sandboxID, Argv: []string{"/bin/sh", "-c", envRemoveScript}, User: "root", TimeoutMs: 30_000}
+	p := proto.ExecParams{SandboxID: sandboxID, Argv: []string{"/bin/sh", "-c", envRemoveScript}, User: "root", TimeoutMs: 30_000, Configures: true}
 	if len(env) > 0 {
 		p.Argv[2] = envWriteScript
 		p.Stdin = base64.StdEncoding.EncodeToString([]byte(guest.EnvFileContent(env)))

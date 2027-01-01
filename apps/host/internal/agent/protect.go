@@ -602,11 +602,12 @@ func trustInGuest(ctx context.Context, t Tier, sandboxID, certPEM string) error 
 		what = "remove"
 	}
 	res, err := t.Exec(ctx, proto.ExecParams{
-		SandboxID: sandboxID,
-		Argv:      []string{"/bin/sh", "-c", guest.EgressCAScript(), "sh", what, guest.EgressCAFile, guest.SystemCABundle, guest.EgressCARecord},
-		User:      "root",
-		Stdin:     base64.StdEncoding.EncodeToString([]byte(certPEM)),
-		TimeoutMs: 60_000,
+		SandboxID:  sandboxID,
+		Argv:       []string{"/bin/sh", "-c", guest.EgressCAScript(), "sh", what, guest.EgressCAFile, guest.SystemCABundle, guest.EgressCARecord},
+		User:       "root",
+		Stdin:      base64.StdEncoding.EncodeToString([]byte(certPEM)),
+		TimeoutMs:  60_000,
+		Configures: true,
 	}, nil)
 	if err != nil {
 		return err
@@ -636,6 +637,9 @@ func (h *Host) guestTrusts(t Tier, tier, sandboxID, certPEM string) bool {
 // may leave earlier ones, and what is being changed in sourceID's guest is cut off. So a guest given any has that on record from before it was, whatever can be written later.
 func (h *Host) bootsTrusting(t Tier, tier, sourceID, sandboxID string, e *proto.Egress) error {
 	h.cutInGuest(sourceID)
+	if _, cut := h.cutOff.Load(sourceID); cut {
+		h.cutOff.Store(sandboxID, struct{}{})
+	}
 	given := h.cas != nil && tier == microvm.Tier && e != nil && e.CACert != ""
 	if !given && (sourceID == "" || h.guestTrusts(t, tier, sourceID, "")) {
 		return nil

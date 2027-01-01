@@ -53,7 +53,10 @@ func (h *Host) stepInGuest(ctx context.Context, sandboxID string, step guestStep
 	switch {
 	case ctx.Err() != nil:
 		return true, nil
-	case settle == nil:
+	case err == nil:
+		h.cutOff.Delete(sandboxID)
+	}
+	if settle == nil {
 		return false, err
 	}
 	return settle(err)
@@ -77,19 +80,32 @@ func (h *Host) beginInGuest(sandboxID string, step guestStep, cut context.Cancel
 
 // cutInGuest ends what the host is doing in a sandbox's guest: its call, and so the command there. The caller holds the
 // sandbox's lifecycle lock, and is about to stop, boot or fork it, or has deleted it.
+//
+// That ends the host's wait, and not at once the guest's work, which a pause or a fork takes along in its memory. A guest
+// agent applies one change at a time, and a later one ends and waits for it (guest's configuration). One from before that
+// doesn't, so what was cut off is told again once the guest runs (finishInGuest), by when such work is long over.
 func (h *Host) cutInGuest(sandboxID string) {
 	if cut, ok := h.cuts.Load(sandboxID); ok {
+		h.cutOff.Store(sandboxID, struct{}{})
 		cut.(context.CancelFunc)()
 	}
 }
 
-// finishTrust finishes, in its own time, a change of what a guest trusts that was cut off, or came while it was stopped.
-func (h *Host) finishTrust(sandboxID string) {
-	if h.cas == nil || !h.cas.Unfinished(sandboxID) {
+// finishInGuest tells a guest that runs now, in its own time, what was cut off or came while it was stopped: what it
+// trusts, which is known to be unfinished however long ago that was, and what else cutInGuest ended.
+func (h *Host) finishInGuest(sandboxID string) {
+	var steps []guestStep
+	if h.cas != nil && h.cas.Unfinished(sandboxID) {
+		steps = append(steps, h.trustStep)
+	}
+	if _, cut := h.cutOff.LoadAndDelete(sandboxID); cut {
+		steps = append(steps, envStep, signingStep)
+	}
+	if len(steps) == 0 {
 		return
 	}
 	go func() {
-		if err := h.inGuest(context.Background(), sandboxID, h.trustStep); err != nil {
+		if err := h.inGuest(context.Background(), sandboxID, steps...); err != nil {
 			h.logf("sandbox %s: %v", sandboxID, err)
 		}
 	}()
