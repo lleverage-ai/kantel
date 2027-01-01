@@ -40,7 +40,7 @@ func (m *Manager) saveSnapshot(s *sandbox, snap *proto.SnapshotInfo) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	man, err := readManifest(filepath.Join(s.dir, "manifest.json"))
+	man, err := s.manifest()
 	if err != nil {
 		return err
 	}

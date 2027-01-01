@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -189,5 +190,60 @@ func TestAForkTakesNoEgressOfItsSource(t *testing.T) {
 		if e, err := m.EgressOf(id); err != nil || (e == nil) != (given == nil) || e != nil && e.Mode != given.Mode {
 			t.Errorf("%s has %+v (%v), want %+v", id, e, err, given)
 		}
+	}
+}
+
+// A command that leaves the manifest unchanged does not rewrite manifest.json, and a changed one updates both disk and
+// the in-memory manifest seen by later file calls.
+func TestExecSkipsUnchangedManifestWrite(t *testing.T) {
+	m, _ := upgradeManager(t, proto.StateRunning, map[string]string{"a.txt": "a"}, nil, nil)
+	s := m.sandboxes["iso_1"]
+	manPath := filepath.Join(s.dir, "manifest.json")
+	initial, err := readManifest(manPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	returned := initial
+	m.runtimes = map[string]*runtime{"acct": runtimeAt(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"exitCode": 0, "stdout": "ok\n", "manifest": returned})
+	}))}
+
+	before, err := os.Stat(manPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Exec(context.Background(), proto.ExecParams{SandboxID: "iso_1", Command: "true"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(manPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) {
+		t.Fatal("unchanged Exec replaced manifest.json on disk")
+	}
+
+	// A command that changes the manifest writes it durably and updates what file calls see.
+	sha, err := m.putBlob("acct", []byte("next"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	returned = Manifest{"a.txt": initial["a.txt"], "b.txt": {Kind: "file", SHA: sha, Size: 4, Mode: 0o644}}
+	if _, err := m.Exec(context.Background(), proto.ExecParams{SandboxID: "iso_1", Command: "touch b.txt"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := os.Stat(manPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(before, changed) {
+		t.Fatal("changed Exec did not write a new manifest.json")
+	}
+	read, err := m.ReadFile(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/b.txt"})
+	if err != nil || string(read.Data) != "next" {
+		t.Fatalf("ReadFile after Exec change: %q %v", read.Data, err)
+	}
+	if got := filesOf(t, m, "sandboxes/iso_1"); got != "a.txt b.txt" {
+		t.Fatalf("on-disk manifest holds %q, want %q", got, "a.txt b.txt")
 	}
 }

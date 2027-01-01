@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -70,7 +69,7 @@ func (m *Manager) Thaw(id, opID string) error {
 		return nil
 	}
 	s.meta.Frozen = ""
-	s.held, s.heldBy = nil, ""
+	s.man = nil
 	return s.saveMeta()
 }
 
@@ -99,7 +98,7 @@ func (m *Manager) ExportTar(id string, w io.Writer) (entries int, bytes int64, e
 	defer s.exec.Unlock()
 	s.mu.Lock()
 	owner := s.meta.Owner
-	man, err := readManifest(filepath.Join(s.dir, "manifest.json"))
+	man, err := s.manifest()
 	s.mu.Unlock()
 	if err != nil {
 		return 0, 0, err
