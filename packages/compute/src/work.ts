@@ -41,6 +41,10 @@ export interface GatewayWork {
 	track<T>(ids: readonly string[], work: () => Promise<T>): Promise<T>;
 	/** Resolves once what is queued on a sandbox now has ended. */
 	settledOn(id: string): Promise<void>;
+	/** Does part of a sandbox's queued work that gives way: aborted for as long as anything is `aheadOf` it. */
+	givingWay<T>(id: string, work: (cut: AbortSignal) => Promise<T>): Promise<T>;
+	/** Does what waits for a sandbox's queue to take its machine down, cutting off what gives way there meanwhile. */
+	aheadOf<T>(id: string, wait: () => Promise<T>): Promise<T>;
 	/** Resolves once everything queued or in the background, and all it goes on to begin, has ended. */
 	idle(): Promise<void>;
 	/** Aborts `closed`. */
@@ -157,6 +161,32 @@ export function createGatewayWork(options: GatewayWorkOptions = {}): GatewayWork
 		await pending.get(id);
 	};
 
+	/** How many wait `aheadOf` each sandbox's queue, while any do: what gives way may not have begun yet. */
+	const ahead = new Map<string, number>();
+	/** What is giving way on each sandbox: one thing at a time, as its queue is. */
+	const giving = new Map<string, AbortController>();
+	async function givingWay<T>(id: string, work: (cut: AbortSignal) => Promise<T>): Promise<T> {
+		const cut = new AbortController();
+		if (ahead.has(id)) cut.abort();
+		giving.set(id, cut);
+		try {
+			return await work(cut.signal);
+		} finally {
+			if (giving.get(id) === cut) giving.delete(id);
+		}
+	}
+	async function aheadOf<T>(id: string, wait: () => Promise<T>): Promise<T> {
+		ahead.set(id, (ahead.get(id) ?? 0) + 1);
+		giving.get(id)?.abort();
+		try {
+			return await wait();
+		} finally {
+			const left = (ahead.get(id) ?? 1) - 1;
+			if (left > 0) ahead.set(id, left);
+			else ahead.delete(id);
+		}
+	}
+
 	async function idle(): Promise<void> {
 		for (;;) {
 			const waiting = [...pending.values(), ...background];
@@ -174,6 +204,8 @@ export function createGatewayWork(options: GatewayWorkOptions = {}): GatewayWork
 		atMost,
 		track,
 		settledOn,
+		givingWay,
+		aheadOf,
 		idle,
 		close: () => closed.abort(),
 	};

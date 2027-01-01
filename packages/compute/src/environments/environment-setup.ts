@@ -14,7 +14,7 @@ import type { Sealer } from "../secrets.ts";
 import type { ComputeStore, ProvisionWork, StoredEnvironment, StoredEnvironmentFile, StoredSandbox } from "../store.ts";
 import { clip, messageOf, randomId } from "../util.ts";
 import type { GatewayWork } from "../work.ts";
-import { clonePath, fileAad, gitCredentialArgs, repoCredential, shellWord } from "./environment-forms.ts";
+import { cloneCommand, clonePath, fileAad, gitCredentialArgs, repoCredential } from "./environment-forms.ts";
 import { protectedWinners } from "./environment-resolution.ts";
 import { CLONE_CLAIM_MS, CLONE_TIMEOUT_MS, claimedRepos, isWaiting, waitingDue, withClaims } from "./waiting-clones.ts";
 
@@ -66,7 +66,7 @@ export interface EnvironmentSetupOptions {
 	readonly requireSealer: () => Sealer;
 	readonly records: Pick<SandboxRecords, "patchSandbox">;
 	readonly egress: Pick<Egress, "environmentsOf" | "resolved" | "whenHeld">;
-	readonly work: Pick<GatewayWork, "keepGoing" | "track">;
+	readonly work: Pick<GatewayWork, "givingWay" | "keepGoing" | "track">;
 	readonly emit: Events["emit"];
 	readonly now: () => number;
 }
@@ -99,7 +99,7 @@ export interface EnvironmentSetup {
 export function createEnvironmentSetup(options: EnvironmentSetupOptions): EnvironmentSetup {
 	const { store, backend, requireSealer, emit, now } = options;
 	const { patchSandbox } = options.records;
-	const { keepGoing, track } = options.work;
+	const { givingWay, keepGoing, track } = options.work;
 	const { environmentsOf, resolved, whenHeld } = options.egress;
 
 	/** The latest of a sandbox's rules that its host has: all of them, where its backend keeps none. */
@@ -116,9 +116,9 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 	 * and never one another change added. Each set-up takes a fence past every earlier one's (in the store), which its
 	 * writes carry: the host drops one below a fence it has taken, so an older set-up's write, however late it lands,
 	 * never overwrites a newer one's. Every change that moves a file's winner records the item that writes it, so the
-	 * newest set-up writes the newest winner. A host knows only the fences taken since it started, and a sandbox's new
-	 * host none of them, so one whose clones took a while writes nothing more once a newer one has begun: that has every
-	 * item this one hasn't taken off.
+	 * newest set-up writes the newest winner. A host keeps the fences it has taken with the sandbox, through its own
+	 * restart and the sandbox's moves, but one from before hosts did forgets them at either: so a set-up whose clones took
+	 * a while writes nothing more once a newer one has begun, which has every item this one hasn't taken off.
 	 *
 	 * `authorised` is the environments whose repositories the call that started it may have cloned (its caller may run
 	 * commands, and a clone runs with the sandbox's env), as it read them: not any added since. A repositories item of
@@ -127,7 +127,8 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 	 *
 	 * A clone that fails is done with, as it may never succeed, but for one that may have failed for want of its sandbox's
 	 * rules: its guest not known to trust their certificates (`waited.trusts`), or later ones still on their way to its
-	 * host. That waits for the next start, which boots it with them.
+	 * host. That waits for the next start, which boots it with them, as does one cut off for its sandbox to be stopped,
+	 * paused or deleted (`givingWay`): those wait for this in its queue, and a clone may take long.
 	 */
 	async function provision(
 		sandboxId: string,
@@ -225,47 +226,53 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 			const latest = await store.sandboxes.get(sandboxId).catch(() => undefined);
 			return latest !== undefined && rulesPending(backend, latest);
 		};
-		let claimedAt = began;
-		/** Whether a clone begun now ends within this set-up's claim on those that waited, renewed where it has run a while. */
-		const holdsClaim = async (item: ProvisionWork): Promise<boolean> => {
-			if (waited === undefined || now() - claimedAt < CLONE_CLAIM_MS - CLONE_TIMEOUT_MS) return true;
-			const renewed = await patchSandbox(sandboxId, (latest) =>
-				latest.pendingProvision?.some(({ id, waits }) => id === item.id && waits?.claim?.by === waited.by)
-					? claimed(latest)
-					: undefined,
-			);
-			claimedAt = now();
-			return renewed !== undefined;
+		/** The record as this set-up last claimed what waited, and when that was. */
+		let held = { as: fenced, at: began };
+		/** Whether a clone begun now ends within this set-up's claim on a piece that waited, renewed where it has run a while. */
+		const holdsClaim = async ({ id }: ProvisionWork): Promise<boolean> => {
+			if (waited === undefined) return true;
+			const holds = (sandbox: StoredSandbox) =>
+				sandbox.pendingProvision?.some(
+					(item) => item.id === id && claimedRepos(sandbox, item, waited.by) !== undefined,
+				) === true;
+			if (now() - held.at >= CLONE_CLAIM_MS - CLONE_TIMEOUT_MS) {
+				const at = now();
+				const renewed = await patchSandbox(sandboxId, (latest) => (holds(latest) ? claimed(latest) : undefined));
+				if (renewed === undefined) return false;
+				held = { as: renewed, at };
+			}
+			return holds(held.as);
 		};
-		/** Clones a repository; false when its outcome is unknown or it lacked its rules, so its item stays pending. */
-		const clone = async ({
-			environment,
-			item: repo,
-		}: {
-			environment: StoredEnvironment;
-			item: computeSchema.EnvironmentRepo;
-		}) => {
+		/** Where each piece's repositories are that are cloned. */
+		const cloned = new Map(work.map(({ id, cloned: before = [] }) => [id, [...before]]));
+		/**
+		 * Clones a repository; false when its outcome is unknown, it lacked its rules or it was cut off, so its item stays
+		 * pending.
+		 */
+		const clone = async (
+			{ environment, item: repo }: { environment: StoredEnvironment; item: computeSchema.EnvironmentRepo },
+			into: string[],
+			cut: AbortSignal,
+		) => {
+			if (cut.aborted) return false;
 			const path = clonePath(repo);
 			// Git reads no token from the environment: a credential helper answers with the placeholder of the protected
 			// variable bound to the repository, which the host's proxy swaps for the token inside Basic auth.
 			const credential = repoCredential(credentials, repo, fenced.placeholders ?? {});
-			const command = [
-				"git",
-				...(credential === undefined ? [] : gitCredentialArgs(credential)),
-				"clone --depth 1",
-				...(repo.ref === undefined ? [] : [`--branch ${shellWord(repo.ref)}`]),
-				"--",
-				shellWord(repo.url),
-				shellWord(path),
-			].join(" ");
+			const command = cloneCommand(repo, {
+				credential: credential === undefined ? [] : gitCredentialArgs(credential),
+				attempt: fence,
+			});
 			try {
 				const result = await backend.exec(sandboxId, {
 					command,
 					// No terminal to ask on: a repository that wants a login fails at once, saying so.
 					env: { ...fenced.env, GIT_TERMINAL_PROMPT: "0" },
 					timeoutMs: CLONE_TIMEOUT_MS,
+					signal: cut,
 				});
 				if (result.exitCode !== 0 || result.timedOut) {
+					if (cut.aborted) return false;
 					const why = result.timedOut
 						? "it took too long"
 						: clip(result.stderr.trim(), 500) || `exit ${result.exitCode}`;
@@ -275,8 +282,10 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 					);
 					return !again;
 				}
+				into.push(path);
 				return true;
 			} catch (error) {
+				if (cut.aborted) return false;
 				await degraded(`${label(environment)} repository ${repo.url} wasn't cloned into ${path}: ${messageOf(error)}`);
 				return false;
 			}
@@ -293,8 +302,14 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 					continue;
 				}
 				for (const winner of resolution.repos.values()) {
-					if (winner.environment.id !== item.environmentId) continue;
-					if (!(await holdsClaim(item)) || !(await clone(winner))) finished = false;
+					const into = cloned.get(item.id) ?? [];
+					if (winner.environment.id !== item.environmentId || into.includes(clonePath(winner.item))) continue;
+					// Another set-up's by now, or nobody's: none of the rest of it is cloned here.
+					if (!(await holdsClaim(item))) {
+						finished = false;
+						break;
+					}
+					if (!(await givingWay(sandboxId, (cut) => clone(winner, into, cut)))) finished = false;
 				}
 			} else {
 				const targets =
@@ -321,7 +336,16 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 			const pending = (latest.pendingProvision ?? [])
 				.filter((item) => !done.includes(item.id))
 				// What failed for now no gateway takes up again in this run.
-				.map((item) => (leaves(item) ? { ...item, waits: undefined, leftIn: fenced.startedAt } : item));
+				.map((item) => {
+					if (!leaves(item)) return item;
+					const into = cloned.get(item.id) ?? [];
+					return {
+						...item,
+						waits: undefined,
+						leftIn: fenced.startedAt,
+						...(into.length === 0 ? {} : { cloned: into }),
+					};
+				});
 			return { ...latest, pendingProvision: pending.length === 0 ? undefined : pending };
 		});
 	}

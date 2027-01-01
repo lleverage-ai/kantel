@@ -257,6 +257,30 @@ export function clonePath(repo: computeSchema.EnvironmentRepo): string {
 /** One word for `sh`, quoted. */
 export const shellWord = (word: string): string => `'${word.replaceAll("'", `'\\''`)}'`;
 
+/**
+ * Clones a repository, beside its path and then moved there whole: git refuses a directory with anything in it, as a
+ * clone cut off with its machine leaves one, so a later one would fail for it. `attempt` tells this one's from an
+ * earlier one's, which may go on yet in memory its sandbox was paused with, and is cleared away here. Into what is
+ * there already it clones as git does, or is refused as git does.
+ */
+export function cloneCommand(
+	repo: computeSchema.EnvironmentRepo,
+	{ credential, attempt }: { readonly credential: readonly string[]; readonly attempt: number },
+): string {
+	const path = shellWord(clonePath(repo));
+	const clone = [
+		"git",
+		...credential,
+		"clone --depth 1",
+		...(repo.ref === undefined ? [] : [`--branch ${shellWord(repo.ref)}`]),
+		"--",
+		shellWord(repo.url),
+		'"$into"',
+	].join(" ");
+	const beside = `{ rm -rf ${path}.kantel-*; into=${path}.kantel-${attempt}; }`;
+	return `into=${path}; [ -e ${path} ] || ${beside}; ${clone} && { [ "$into" = ${path} ] || mv "$into" ${path}; }`;
+}
+
 /** Whether a binding's host pattern (`example.com`, `*.example.com`) covers a host. */
 function coversHost(pattern: string, host: string): boolean {
 	const want = host.toLowerCase();

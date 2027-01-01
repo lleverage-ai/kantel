@@ -57,7 +57,7 @@ export interface SweepOptions {
 	readonly store: ComputeStore;
 	readonly backend: SandboxBackend;
 	readonly now: () => number;
-	readonly work: Pick<GatewayWork, "closed" | "keepGoing" | "pending">;
+	readonly work: Pick<GatewayWork, "aheadOf" | "closed" | "keepGoing" | "pending" | "settledOn">;
 	readonly records: Pick<SandboxRecords, "patchSandbox" | "transition">;
 	readonly activity: Pick<Activity, "flushActivity">;
 	readonly wakes: Pick<Wakes, "dueOf" | "wakeLater">;
@@ -123,7 +123,7 @@ interface StartedStop {
 
 export function createSweep(options: SweepOptions): Sweep {
 	const { store, backend, now, templates } = options;
-	const { closed, keepGoing, pending } = options.work;
+	const { aheadOf, closed, keepGoing, pending, settledOn } = options.work;
 	const { patchSandbox, transition } = options.records;
 	const { flushActivity } = options.activity;
 	const { dueOf, wakeLater } = options.wakes;
@@ -465,7 +465,19 @@ export function createSweep(options: SweepOptions): Sweep {
 	async function beginDueStop(scan: Scan, summary: SweepSandboxSummary): Promise<StartedStop[]> {
 		const { at, latestSummaries } = scan;
 		const { id, state, hostId } = summary;
-		if (dueOf(summary).stop > at || pending.has(id) || hostId === undefined) return [];
+		if (dueOf(summary).stop > at || hostId === undefined) return [];
+		if (pending.has(id)) {
+			// What is queued on it ends first, but for a clone, which its time being up cuts off: it is stopped once they have.
+			// Not its idle time: one being set up isn't idle, and might never be set up if each run ended so.
+			const over = summary.stopFor !== undefined || (summary.stopsAt ?? NEVER) <= at;
+			if (state === "running" && over && (await scan.connected()).has(hostId)) {
+				keepGoing(
+					aheadOf(id, () => settledOn(id)).then(() => wakeLater(now())),
+					"due-stop",
+				);
+			}
+			return [];
+		}
 		if (!(await scan.connected()).has(hostId)) {
 			if (state !== "error" || (await store.hosts.get(hostId))?.state !== "revoked") return [];
 			const settled = await patchSandbox(id, (current) =>
