@@ -112,10 +112,10 @@ export function EgressPage({
 		);
 	}
 	const log = (ofAccount: string) => (
-		<section className="flex min-w-0 flex-col gap-2" aria-labelledby="egress-log-title">
+		// Keyed, as it is on the page before the rest is read: it is the same log, with what was opened in it, after.
+		<section key={sandboxId} className="flex min-w-0 flex-col gap-2" aria-labelledby="egress-log-title">
 			<SectionHeading id="egress-log-title" title="Log" />
 			<AccountLog
-				key={sandboxId}
 				source={source}
 				accountId={ofAccount}
 				sandboxes={

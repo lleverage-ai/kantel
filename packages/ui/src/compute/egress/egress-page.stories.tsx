@@ -24,6 +24,7 @@ function Scenario({
 	pending = false,
 	narrow = false,
 	live = false,
+	embedded = false,
 }: {
 	options?: ComputeFixtureOptions;
 	sandboxId?: string;
@@ -35,9 +36,15 @@ function Scenario({
 	narrow?: boolean;
 	/** On the browser's own time, for what comes in. */
 	live?: boolean;
+	/** As the sandbox page's tab, with its variables and grants a second behind its log. */
+	embedded?: boolean;
 }) {
 	const [source] = useState(() => {
 		const { egress } = createComputeFixtures(options);
+		if (embedded) {
+			const late = () => new Promise((done) => setTimeout(done, 1_000));
+			return { ...egress, get: (id: string) => late().then(() => egress.get(id)) };
+		}
 		return pending ? { ...egress, get: async (id: string) => ({ ...(await egress.get(id)), pending }) } : egress;
 	});
 	return (
@@ -49,6 +56,7 @@ function Scenario({
 			sandboxesHref="#sandboxes"
 			environmentHref={(id) => `#${id}`}
 			narrow={narrow}
+			embedded={embedded}
 			{...(live ? {} : { now: FIXTURE_NOW })}
 			{...(initialFilter === undefined ? {} : { initialFilter })}
 		/>
@@ -81,6 +89,9 @@ export const Stopped: Story = () => <Scenario running={false} />;
 
 /** An older Kantel, whose log can't be followed. */
 export const OlderKantel: Story = () => <Scenario options={{ egress: "older-kantel" }} />;
+
+/** On the sandbox's page: its log first, and its variables and grants once they are read. */
+export const LogFirst: Story = () => <Scenario embedded />;
 
 /** While it loads. */
 export const Loading: Story = () => <Scenario options={{ hang: true }} />;

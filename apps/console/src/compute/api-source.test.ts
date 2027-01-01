@@ -1991,6 +1991,9 @@ describe("egress", () => {
 		expect(own.whole).toBeUndefined();
 		expect(older.asked.filter((path) => path.startsWith("/v1/sandboxes"))).toEqual([`/v1/sandboxes/${box?.id}/egress`]);
 		expect((await older.source.egress.log(older.accountId, { ...ALL, sandbox: "sbx_gone" })).items).toEqual([]);
+		// Nor is it in another account's.
+		const other = await older.source.accounts.createOrganisation({ name: "Other", slug: "other" });
+		expect((await older.source.egress.log(other.id, { ...ALL, sandbox: box?.id ?? "" })).items).toEqual([]);
 
 		const { source, accountId, asked } = await logged();
 		expect((await source.egress.log(accountId, { ...ALL, sandbox: "sbx_gone" })).items).toEqual([]);

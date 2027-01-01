@@ -1047,6 +1047,17 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a sandbox's Egress tab keeps its log as it was when its variables and grants arrive",
+		story: "compute--egress-page--log-first",
+		run: async (page) => {
+			const denial = page.getByRole("button", { name: /webhook\.site/ });
+			await denial.click();
+			is("read with the rest on its way", await page.getByRole("heading", { name: "Grants" }).count(), 0);
+			await page.getByRole("heading", { name: "Grants" }).waitFor();
+			is("still open", await denial.getAttribute("aria-expanded"), "true");
+		},
+	},
+	{
 		name: "a sandbox's Egress tab reads past its first page, and has Kantel answer a filter",
 		story: "compute--egress-page--long",
 		run: async (page) => {

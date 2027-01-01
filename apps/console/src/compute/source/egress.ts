@@ -143,7 +143,8 @@ export function egressSource(context: Context): EgressSource {
 			if (served) return { items: [] };
 			if (sandbox === "") return oneByOne(accountId);
 			const own = await api.getSandboxEgress(sandbox).catch(missing);
-			return { items: own === undefined ? [] : ownLogOf(own) };
+			// As the route answers it: another account's sandbox isn't in this one's log.
+			return { items: own?.accountId === accountId ? ownLogOf(own) : [] };
 		},
 		setGrants: async (sandboxId, grants, expected) =>
 			view(await api.putSandboxGrants(sandboxId, { grants: grants.map(grantInput), ...expectedOf(expected) })),
