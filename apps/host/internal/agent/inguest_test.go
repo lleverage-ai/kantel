@@ -89,6 +89,12 @@ func (f *slowGuest) Exec(ctx context.Context, p proto.ExecParams, on func(string
 	return f.lifecycleTier.Exec(ctx, p, on)
 }
 
+func (f *slowGuest) failEnvs(times int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failEnv = times
+}
+
 // toldEnv is a guest's env file, as last written.
 func (f *slowGuest) toldEnv() string {
 	f.mu.Lock()
@@ -423,8 +429,13 @@ func TestWhatIsCutOffIsToldAgain(t *testing.T) {
 		if err := soon(t, "the change", func() error { return <-change }); err != nil {
 			t.Fatal(err)
 		}
-		if again := soon(t, name, func() string { return <-tier.asked }); again != "k" {
-			t.Fatalf("%s: told %q again", name, again)
+		for _, id := range []string{"sbx_1", "sbx_2"} {
+			if !tier.Has(id) {
+				continue
+			}
+			if again := soon(t, name+": "+id, func() string { return <-tier.asked }); again != "k" {
+				t.Fatalf("%s: told %q again", name, again)
+			}
 		}
 		eventually(t, name+": nothing left to tell", func() bool { return len(h.unfinished("sbx_1"))+len(h.unfinished("sbx_2")) == 0 })
 	}
@@ -501,26 +512,28 @@ func TestEachThingAGuestIsToBeToldIsToldUntilItHasIt(t *testing.T) {
 	rulesSent := send(proto.MethodEgress, rules(20, "a.example.com"))
 	<-tier.asked
 	_ = send(proto.MethodEnv, proto.EnvParams{SandboxID: "sbx_1"})
-	eventually(t, "the env on the host", func() bool { env, _ := tier.EnvOf("sbx_1"); return env["A"] == "new" })
+	_ = send(proto.MethodSigning, proto.SigningParams{SandboxID: "sbx_1", Signing: &proto.GitSigning{Format: "ssh", KeyID: "key", Version: 1}, Version: 1})
+	eventually(t, "all three left to tell", func() bool { return len(h.unfinished("sbx_1")) == 3 })
 	if err := soon(t, "a stop", func() error { return <-send(proto.MethodStop, proto.StopParams{SandboxID: "sbx_1"}) }); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-rulesSent; err != nil {
 		t.Fatal(err)
 	}
-	// The env fails twice, and the certificates told before it don't.
-	tier.failEnv = 2
+	tier.failEnvs(2)
 	if err := <-send(proto.MethodResume, proto.ResumeParams{SandboxID: "sbx_1"}); err != nil {
 		t.Fatal(err)
 	}
 	tier.answer()
 	eventually(t, "the guest trusts what is in force", func() bool { return h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) })
-	eventually(t, "the guest has its env", func() bool { return strings.Contains(tier.toldEnv(), "new") })
+	eventually(t, "the guest has its env", func() bool { return strings.Contains(tier.toldEnv(), "new") && h.untold("sbx_1", toldEnv) == "" })
 }
 
-// An env and a signing key the host was telling a guest of as it stopped are told by the next run of the host, and then
-// nothing is left of them. What is kept for that holds neither, and goes with the sandbox.
+// An env and a signing key the host was telling a guest of as it stopped are told by the next run of the host, each for as
+// long as it fails and whether or not the other does, and then nothing is left of them. What is kept for that holds neither, and goes with the sandbox.
 func TestAHostThatRestartsTellsAGuestWhatItHadYetTo(t *testing.T) {
+	defer func(d time.Duration) { tellAgain = d }(tellAgain)
+	tellAgain = 5 * time.Millisecond
 	h, tier, send := slowHost(t)
 	h.envFetch = func(context.Context, string) (map[string]string, error) {
 		return map[string]string{"A": "kph_new"}, nil
@@ -553,12 +566,11 @@ func TestAHostThatRestartsTellsAGuestWhatItHadYetTo(t *testing.T) {
 	tier.answers = make(chan struct{})
 	tier.mu.Unlock()
 	tier.answer()
+	tier.failEnvs(1_000_000)
 	next.finishInGuest("sbx_1", 0)
-	eventually(t, "the guest has its env and its key", func() bool {
-		tier.mu.Lock()
-		defer tier.mu.Unlock()
-		return strings.Contains(tier.envFile, "kph_new") && tier.toldKey == "key"
-	})
+	eventually(t, "the guest has its key", func() bool { return len(next.unfinished("sbx_1")) == 1 })
+	tier.failEnvs(0)
+	eventually(t, "the guest has its env", func() bool { return strings.Contains(tier.toldEnv(), "kph_new") })
 	eventually(t, "nothing left to tell", func() bool { left, _ := os.ReadDir(next.cfg.Root + "/untold"); return len(left) == 0 })
 
 	for _, what := range []string{toldEnv, toldSigning} {
