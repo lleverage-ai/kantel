@@ -832,6 +832,36 @@ describe("a start held for its command's end", () => {
 	});
 });
 
+describe("waiting for a command's end alone", () => {
+	it("answers its output with its end, however much it wrote before, and looks at none meanwhile", async () => {
+		const host = machine({ ranges: true });
+		const { id, follow } = await running(host);
+		host.write(id, "one\n");
+		const held = follow({ stdoutOffset: 0, stderrOffset: 0, outputAtEnd: true });
+		await vi.advanceTimersByTimeAsync(5_000);
+		host.write(id, "two\n");
+		expect(host.looks).toMatchObject({ status: 0, ranges: [] });
+		await vi.advanceTimersByTimeAsync(5_000);
+		host.end(id, { exitCode: 3 });
+		await vi.advanceTimersByTimeAsync(1_000);
+		const { followed } = await held;
+		expect(followed.command).toMatchObject({ state: "exited", exitCode: 3 });
+		expect(text(followed.stdout)).toBe("one\ntwo\n");
+		expect(followed.stderr).toMatchObject({ content: "", ended: true });
+	});
+
+	it("answers one still running after its wait with none of it", async () => {
+		const host = machine({ ranges: true });
+		const { id, follow } = await running(host);
+		host.write(id, "one\n");
+		const held = follow({ stdoutOffset: 0, outputAtEnd: true, waitMs: 2_000 });
+		await vi.advanceTimersByTimeAsync(2_000);
+		const { followed } = await held;
+		expect(followed).toMatchObject({ command: { state: "running" } });
+		expect(followed.stdout).toBeUndefined();
+	});
+});
+
 describe("reading a running command's output, and a list of them", () => {
 	it("reads a microVM's from the sandbox alone, and the end of it with one call where it is short", async () => {
 		const host = machine({ ranges: true });

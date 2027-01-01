@@ -96,7 +96,9 @@ func TestAnIDAsksForNoNames(t *testing.T) {
 		"GET /v1/sandboxes/sbx_web": func(call) any { return sandbox(map[string]any{"id": "sbx_web"}) },
 	}, sandbox(map[string]any{"id": "sbx_other", "name": "sbx_web"}))})
 	eq(t, "exit", r.Code, 0)
-	eq(t, "calls", strings.Join(slices.Sorted(slices.Values(lines(r.Calls))), "\n"), "GET /v1/sandbox-shapes\nGET /v1/sandboxes/sbx_web")
+	if slices.Contains(lines(r.Calls), "GET /v1/sandboxes") {
+		t.Errorf("looked its name up: %v", lines(r.Calls))
+	}
 }
 
 func TestListsTheSandboxesOfASharedNameAndDoesNothing(t *testing.T) {

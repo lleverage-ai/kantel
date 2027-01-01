@@ -35,25 +35,34 @@ type toolAnnotations struct {
 	OpenWorldHint   *bool  `json:"openWorldHint,omitempty"`
 }
 
-// waitForEnd waits until a command ends or deadline, with calls Kantel holds. It returns false at once where Kantel can't
-// (a gateway from before followCommand), for the caller to ask on a timer.
-func waitForEnd(ctx context.Context, client *api.Client, sandbox, command string, deadline time.Time) (bool, error) {
+// waitForEnd waits until a command ends or deadline, with calls Kantel holds. With output, it answers the command with its
+// output where the answer that says it ended has all its record would, else nil. It returns false at once where Kantel
+// can't hold a call (a gateway from before followCommand), for the caller to ask on a timer.
+func waitForEnd(ctx context.Context, client *api.Client, sandbox, command string, deadline time.Time, output bool) (*api.Command, bool, error) {
 	for {
 		from := time.Now()
 		left := deadline.Sub(from).Milliseconds()
 		if left <= 0 {
-			return true, nil
+			return nil, true, nil
 		}
-		followed, err := client.FollowCommand(ctx, sandbox, command,
-			&api.FollowCommandQuery{WaitMs: api.Ptr(min(left, followHold.Milliseconds()))})
+		query := &api.FollowCommandQuery{WaitMs: api.Ptr(min(left, followHold.Milliseconds()))}
+		if output {
+			query.StdoutOffset, query.StderrOffset, query.OutputAtEnd = intp(0), intp(0), api.Ptr(true)
+		}
+		followed, err := client.FollowCommand(ctx, sandbox, command, query)
 		if err != nil {
 			if cantHold(err) {
-				return false, nil
+				return nil, false, nil
 			}
-			return false, err
+			return nil, false, err
 		}
 		if followed.Command.State != api.CommandStateRunning {
-			return true, nil
+			return endedWith(followed), true, nil
+		}
+		// A gateway from before outputAtEnd answers with output so far: its end alone is waited for from then on.
+		if followed.Stdout != nil || followed.Stderr != nil {
+			output = false
+			continue
 		}
 		// Answered early while it runs (a gateway closing): not asked again at once.
 		if time.Since(from) < followPoll {
@@ -61,11 +70,33 @@ func waitForEnd(ctx context.Context, client *api.Client, sandbox, command string
 			select {
 			case <-ctx.Done():
 				timer.Stop()
-				return false, ctx.Err()
+				return nil, false, ctx.Err()
 			case <-timer.C:
 			}
 		}
 	}
+}
+
+// endedWith is an ended command with the output that came with its end, or nil where its record has to be read: some of
+// its output couldn't be, or it was killed, and a kill that failed says in its record what to do.
+func endedWith(followed *api.CommandFollow) *api.Command {
+	stdout, stderr := followed.Stdout, followed.Stderr
+	if followed.Command.State == api.CommandStateKilled || stdout == nil || stderr == nil || !stdout.Ended || !stderr.Ended {
+		return nil
+	}
+	truncated := false
+	var texts []string
+	for _, part := range []*api.CommandOutput{stdout, stderr} {
+		data, err := base64.StdEncoding.DecodeString(part.Content)
+		if err != nil {
+			return nil
+		}
+		truncated = truncated || part.Truncated || int64(len(data)) < part.Size
+		texts = append(texts, strings.ToValidUTF8(string(data), "\uFFFD"))
+	}
+	command := commandOf(followed.Command, texts[0], texts[1])
+	command.Truncated = truncated
+	return command
 }
 
 type toolContext struct {
@@ -496,14 +527,16 @@ var mcpTools = []mcpTool{
 				return read()
 			}
 			deadline := time.Now().Add(time.Duration(wait) * time.Millisecond)
-			waited, err := waitForEnd(ctx, t.client, sandbox, id, deadline)
+			ended, waited, err := waitForEnd(ctx, t.client, sandbox, id, deadline, !reads)
 			if err != nil {
 				return toolResult{}, err
 			}
 			if waited && reads {
 				return read()
 			}
-			// A held wait answers none of the output.
+			if ended != nil {
+				return commandResult(*ended), nil
+			}
 			cmd, err := t.client.GetCommand(ctx, sandbox, id)
 			if err != nil {
 				return toolResult{}, err

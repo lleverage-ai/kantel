@@ -107,7 +107,7 @@ for (;;) {
 }
 ```
 
-The answer is a [CommandFollow](/api/reference/types/#commandfollow): the command without its output, and each stream you gave an offset for, when there is more of it. Output shows within about a second while it comes, and within about two after a quiet spell. Leave the offsets out to wait for the end alone. Once the command has ended, a stream that isn't in the answer can't be read now, and [`readCommandOutput`](#read-output-past-1-mib) says why. A gateway holds at most 32 of these calls for a sandbox and 256 for a caller at once; past that it answers `429` with `exhausted`, so call `getCommand` every few seconds instead. A control plane from before this route answers `404`.
+The answer is a [CommandFollow](/api/reference/types/#commandfollow): the command without its output, and each stream you gave an offset for, when there is more of it. Output shows within about a second while it comes, and within about two after a quiet spell. Leave the offsets out to wait for the end alone. With `outputAtEnd: true` beside them it waits for the end alone too, and answers it with the output from them. Once the command has ended, a stream that isn't in the answer can't be read now, and [`readCommandOutput`](#read-output-past-1-mib) says why. A gateway holds at most 32 of these calls for a sandbox and 256 for a caller at once; past that it answers `429` with `exhausted`, so call `getCommand` every few seconds instead. A control plane from before this route answers `404`.
 
 `kantel exec`, `kantel attach` and the MCP server's `command_get` with `waitMs` follow commands this way.
 
