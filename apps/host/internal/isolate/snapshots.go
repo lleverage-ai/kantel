@@ -11,6 +11,8 @@ import (
 	"sort"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
@@ -79,18 +81,10 @@ func (m *Manager) saveSnapshot(s *sandbox, snap *proto.SnapshotInfo) error {
 
 // publishSnapshot writes a snapshot, whole or not at all: in making, then moved to its place. One cut short where it is
 // kept would have files and no record, so nothing would delete it, and a collection would keep its files for every
-// account. One that is there already, which a call made again writes again, is whole: its files are replaced in place.
+// account. One that is there already, which a call made again writes again, changes places with it in one step, so there is
+// always the one or the other, its files and its record each other's.
 func (m *Manager) publishSnapshot(man Manifest, snap snapshotMeta) error {
-	write := func(dir string) error {
-		if err := writeJSONFile(filepath.Join(dir, "manifest.json"), man); err != nil {
-			return err
-		}
-		return writeJSONFile(filepath.Join(dir, "meta.json"), snap)
-	}
 	dir := m.snapshotDir(snap.ID)
-	if _, err := os.Lstat(dir); err == nil {
-		return write(dir)
-	}
 	making, err := m.making()
 	if err != nil {
 		return err
@@ -99,19 +93,38 @@ func (m *Manager) publishSnapshot(man Manifest, snap snapshotMeta) error {
 	if err != nil {
 		return err
 	}
-	// Once it is in its place, there is none to remove.
+	// What was there, where there was one; else, once it is in its place, there is none to remove.
 	defer os.RemoveAll(made)
-	if err := write(made); err != nil {
+	if err := writeJSONFile(filepath.Join(made, "manifest.json"), man); err != nil {
 		return err
 	}
-	if err := os.Rename(made, dir); err != nil {
+	if err := writeJSONFile(filepath.Join(made, "meta.json"), snap); err != nil {
+		return err
+	}
+	_, err = os.Lstat(dir)
+	replaces := err == nil
+	if replaces {
+		err = exchange(made, dir)
+	} else {
+		err = os.Rename(made, dir)
+	}
+	if err != nil {
 		return err
 	}
 	if err := syncDir(filepath.Dir(dir)); err != nil {
-		_ = os.RemoveAll(dir)
+		if replaces {
+			_ = exchange(made, dir)
+		} else {
+			_ = os.RemoveAll(dir)
+		}
 		return err
 	}
 	return nil
+}
+
+// exchange has two directories of one file system change places, in one step.
+func exchange(a, b string) error {
+	return unix.Renameat2(unix.AT_FDCWD, a, unix.AT_FDCWD, b, unix.RENAME_EXCHANGE)
 }
 
 func (m *Manager) snapshotsOf(sandboxID string) []snapshotMeta {

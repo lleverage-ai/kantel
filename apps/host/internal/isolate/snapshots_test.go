@@ -3,6 +3,7 @@ package isolate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -117,6 +118,62 @@ func TestASnapshotIsMadeWholeOrNotAtAll(t *testing.T) {
 	}
 	if err := save("snap_save"); err != nil || filesOf(t, m, "snapshots/snap_save") != "a.txt b.txt" {
 		t.Errorf("saved again: %v, with %s", err, filesOf(t, m, "snapshots/snap_save"))
+	}
+}
+
+// A snapshot saved again under its ID is the one or the other, never the files of one with the record of the other,
+// wherever its save fails: before its record is written over, and as it is put in its place.
+func TestASnapshotSavedAgainIsReplacedWholeOrNotAtAll(t *testing.T) {
+	const first, second = "first (1 bytes): a.txt", "second (3 bytes): a.txt b.txt"
+	for name, hinder := range map[string]func(snapshots, snap string) (undo func() error, err error){
+		// A record is written through a file beside it.
+		"its record": func(_, snap string) (func() error, error) {
+			beside := filepath.Join(snap, "meta.json.tmp")
+			return func() error { return os.RemoveAll(beside) }, os.Mkdir(beside, 0o700)
+		},
+		"its place": func(snapshots, _ string) (func() error, error) {
+			return func() error { return os.Chmod(snapshots, 0o700) }, os.Chmod(snapshots, 0o500)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, _ := upgradeManager(t, proto.StateRunning, map[string]string{"a.txt": "a"}, nil, nil)
+			save := func(name string) error {
+				_, err := m.SaveSnapshot(t.Context(), proto.SnapshotParams{SandboxID: "iso_1", SnapshotID: "snap_1", Name: name})
+				return err
+			}
+			holds := func() string {
+				t.Helper()
+				snap, err := m.readSnapshot("snap_1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return fmt.Sprintf("%s (%d bytes): %s", snap.Name, snap.SizeBytes, filesOf(t, m, "snapshots/snap_1"))
+			}
+			err := save("first")
+			if err := errors.Join(err, m.WriteFile(t.Context(), proto.FileParams{SandboxID: "iso_1", Path: "b.txt"}, []byte("bb"))); err != nil {
+				t.Fatal(err)
+			}
+			undo, err := hinder(filepath.Join(m.cfg.Root, "snapshots"), m.snapshotDir("snap_1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := second
+			if err = save("second"); err != nil {
+				want = first
+			}
+			if got := holds(); got != want {
+				t.Errorf("saved again (%v), it is %s", err, got)
+			}
+			if err := undo(); err != nil {
+				t.Fatal(err)
+			}
+			if err := save("second"); err != nil || holds() != second {
+				t.Errorf("saved once more (%v), it is %s", err, holds())
+			}
+			if left := unfinished(t, m); len(left) > 0 {
+				t.Errorf("left %v", left)
+			}
+		})
 	}
 }
 

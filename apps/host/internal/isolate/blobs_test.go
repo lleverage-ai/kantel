@@ -99,6 +99,26 @@ func TestPutBlobLeavesAWholeBlobOrNone(t *testing.T) {
 	}
 }
 
+// Bytes in memory that are kept already are looked for before anything is written.
+func TestPutBlobWritesNothingOfWhatIsKept(t *testing.T) {
+	m := &Manager{cfg: Config{Root: t.TempDir()}}
+	sha, err := m.putBlob("acct", []byte("kept"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Nothing can be written now.
+	making := filepath.Join(m.cfg.Root, makingDir)
+	if err := errors.Join(os.RemoveAll(making), os.WriteFile(making, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := m.putBlob("acct", []byte("kept")); err != nil || again != sha {
+		t.Errorf("put again: %q %v", again, err)
+	}
+	if _, err := m.putBlob("acct", []byte("new")); err == nil {
+		t.Error("put what couldn't be written")
+	}
+}
+
 type zeros struct{}
 
 func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }
