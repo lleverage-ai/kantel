@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
@@ -143,7 +144,7 @@ type partsUpload struct {
 
 // begin sends the first part, of firstRawPartSize. errPartsUnsupported when it is refused as not_supported (an isolate, an
 // older host or image) or the route isn't there (an older Kantel).
-func (u *partsUpload) begin(ctx context.Context, part io.Reader) error {
+func (u *partsUpload) begin(ctx context.Context, part io.ReadSeeker) error {
 	err := u.write(ctx, 0, part)
 	var apiErr *api.Error
 	if errors.As(err, &apiErr) && (apiErr.Code == "not_supported" || apiErr.Status == 404 || apiErr.Status == 405 || apiErr.Status == 413) {
@@ -156,11 +157,33 @@ func (u *partsUpload) begin(ctx context.Context, part io.Reader) error {
 	return err
 }
 
-// write sends the part at offset.
-func (u *partsUpload) write(ctx context.Context, offset int64, part io.Reader) error {
-	_, err := u.client.WriteFilePart(ctx, u.sandboxID, &api.WriteFilePartQuery{Path: &u.p, Upload: &u.id, Offset: &offset},
-		part, "application/octet-stream")
-	return err
+// partTries is how many times a part is sent to a Kantel with no room for it, each after that has waited for some.
+const partTries = 10
+
+// write sends the part at offset, again where Kantel has too many on their way and says when to come back: a part sent
+// again writes the same.
+func (u *partsUpload) write(ctx context.Context, offset int64, part io.ReadSeeker) error {
+	for try := 1; ; try++ {
+		_, err := u.client.WriteFilePart(ctx, u.sandboxID, &api.WriteFilePartQuery{Path: &u.p, Upload: &u.id, Offset: &offset},
+			part, "application/octet-stream")
+		var apiErr *api.Error
+		if !errors.As(err, &apiErr) || apiErr.Code != "exhausted" || try == partTries {
+			return err
+		}
+		// A full disk is exhausted too, and says no such thing.
+		seconds, _ := apiErr.Details["retryAfterSeconds"].(float64)
+		if seconds <= 0 {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(api.Spread(time.Duration(seconds * float64(time.Second)))):
+		}
+		if _, err := part.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+	}
 }
 
 // complete puts the file at p once its size and SHA-256 are checked.

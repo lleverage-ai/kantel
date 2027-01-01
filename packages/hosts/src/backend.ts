@@ -51,7 +51,7 @@ export {
 	SUSPENDED_COMMAND_LOST,
 } from "./backend-commands.ts";
 export { CREATE_LOST, SNAPSHOT_FETCH_TIMEOUT_MS } from "./backend-creates.ts";
-export type { FileTransferLimits } from "./backend-files.ts";
+export type { FileHeld, FileTransferLimits } from "./backend-files.ts";
 export { capabilitiesOf } from "./backend-placements.ts";
 export { hostEgress, hostMount } from "./backend-settings.ts";
 export { BROWSER_STREAM_PORT, DESKTOP_PORT } from "./desktop.ts";

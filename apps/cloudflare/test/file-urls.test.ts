@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { type IncomingMessage, request } from "node:http";
 import { FILE_STREAM_WINDOW_BYTES } from "@kantel/hosts/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FILE_STREAMS } from "../src/file-streams.ts";
+import { FILE_BYTES, FILE_HELD } from "../src/file-streams.ts";
 import { DialledHost, ORIGIN, startWorker } from "./worker.ts";
 
 const closers: (() => Promise<void> | void)[] = [];
@@ -13,6 +13,8 @@ afterEach(async () => {
 });
 
 const MiB = 1024 * 1024;
+/** More streams than there is room for. */
+const FILE_STREAMS = FILE_BYTES / FILE_HELD.stream;
 /** What may wait outside the object besides: the runtime's pipes and both sockets' buffers. */
 const BUFFERS = 12 * MiB;
 const eventually = (check: () => void | Promise<void>) => vi.waitFor(check, { timeout: 15_000, interval: 50 });
@@ -61,7 +63,20 @@ async function setup(objects: string) {
 			if (body === undefined) asked.end();
 			else body(asked);
 		});
-	return { host, mint, send };
+	/** Parts of 16 MiB of a file, sent at once: what each is answered. */
+	const parts = (count: number) =>
+		Promise.all(
+			Array.from({ length: count }, async (_, n) => {
+				const query = new URLSearchParams({ path: "big", upload: "upload-0001", offset: String(n * 16 * MiB) });
+				const answer = await worker.miniflare.dispatchFetch(
+					`${ORIGIN}/v1/sandboxes/${made.body.id}/files/parts?${query}`,
+					{ method: "PUT", headers: worker.headers(), body: new Uint8Array(16 * MiB) },
+				);
+				await answer.text();
+				return answer.status;
+			}),
+		);
+	return { host, mint, send, parts };
 }
 
 const readAll = async (answer: IncomingMessage) => {
@@ -118,6 +133,19 @@ describe.each([
 		expect(new Set(statuses)).toEqual(new Set([200, 429]));
 		// And said so of a HEAD, asked before a browser is sent to the file.
 		expect((await send("HEAD", path)).statusCode).toBe(429);
+	});
+
+	it("goes up in parts held to the same room, however many are sent, each in its turn", async () => {
+		const { host, parts } = await setup(objects);
+		let take = () => {};
+		host.holdParts = new Promise((resolve) => {
+			take = resolve;
+		});
+		const sending = parts(8);
+		expect(await settled(() => host.partBytes)).toBeLessThanOrEqual((FILE_BYTES * 3) / 4);
+		take();
+		expect(await sending).toEqual(Array(8).fill(200));
+		expect(host.partBytes).toBe(8 * 16 * MiB);
 	});
 
 	it("goes up no faster than its sandbox takes it, whole", async () => {
