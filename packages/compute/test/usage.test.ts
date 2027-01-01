@@ -1649,14 +1649,47 @@ describe("numbered usage ticks sent again after a reconnect", () => {
 			[1, 2].map((seq) => T0 + seq * USAGE_INTERVAL_MS),
 		);
 		expect(await a.api.service.sampleUsage()).toEqual([]);
-		// One claimed before the store failed is exported then, and the rest once it answers.
+		// Another replica claiming tick 3 while A loses the reply on its batch for 3 and 4: A exports only 4 once.
+		const b = setup(hostless(() => clock).backend, () => clock, store());
 		await a.api.service.recordUsage(STUB_HOST_ID, numbered(box.id, 3));
 		await a.api.service.recordUsage(STUB_HOST_ID, numbered(box.id, 4));
-		state.after = 1;
+		await b.api.service.recordUsage(STUB_HOST_ID, numbered(box.id, 3));
+		expect((await b.api.service.sampleUsage()).map((each) => each.at)).toEqual([T0 + 3 * USAGE_INTERVAL_MS]);
 		state.lose = true;
-		expect((await a.api.service.sampleUsage()).map((each) => each.at)).toEqual([T0 + 3 * USAGE_INTERVAL_MS]);
+		expect(await a.api.service.sampleUsage()).toEqual([]);
 		expect((await a.api.service.sampleUsage()).map((each) => each.at)).toEqual([T0 + 4 * USAGE_INTERVAL_MS]);
+		expect(await a.api.service.sampleUsage()).toEqual([]);
 	});
+
+	it.each([nodeSqliteDatabase, pgliteDatabase])(
+		"claims a pass's numbered ticks in one batched insert on $name",
+		async (kind) => {
+			const database = await kind.open();
+			databases.push(database);
+			await migrateComputeStore(database.driver);
+			let claimInserts = 0;
+			const driver: SqlDriver = {
+				...database.driver,
+				async query(text, params) {
+					if (text.includes("INSERT INTO") && params?.[0] === "usageClaims") claimInserts += 1;
+					return database.driver.query(text, params);
+				},
+			};
+			let clock = T0;
+			const { api, tom } = setup(hostless(() => clock).backend, () => clock, createSqlComputeStore(driver));
+			const box = await tom.createSandbox({ wait: true });
+			for (let seq = 1; seq <= 12; seq += 1) {
+				clock = T0 + seq * USAGE_INTERVAL_MS;
+				await api.service.recordUsage(STUB_HOST_ID, numbered(box.id, seq));
+			}
+			claimInserts = 0;
+			const exported = await api.service.sampleUsage();
+			expect(exported).toHaveLength(12);
+			expect(claimInserts).toBe(1);
+			expect(await api.service.sampleUsage()).toEqual([]);
+		},
+		pgliteDatabase.testTimeoutMs,
+	);
 
 	it("of a restarted host's new run aren't exported twice when an old run's tick comes late to another replica", async () => {
 		let clock = T0;

@@ -2,7 +2,7 @@
 import { type SqlDriver, sqlNumber } from "@kantel/sql";
 import type { NewestCursor } from "./collection.ts";
 import type { EgressReads, EgressStore, EgressWrites, StoredEgressEntry } from "./egress.ts";
-import { chunksOf, parse, sqlCollection, textField } from "./sql.ts";
+import { ACCOUNT_OPEN, chunksOf, parse, sqlCollection, textField } from "./sql.ts";
 
 /** Batched egress log inserts, SQL-side per-sandbox trimming, and bounded cursor pruning for deleted sandboxes. */
 function sqlEgressWrites(driver: SqlDriver): EgressWrites {
@@ -13,23 +13,27 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 	// until it is upgraded.)
 	const takingTurns = "SELECT pg_advisory_xact_lock(731610202, hashtext(?))";
 	// One statement per batch on both dialects: Postgres uses the shared sequence, SQLite reads `MAX(seq)` once and
-	// numbers each entry by its array index so order is preserved without N statements or N MAX lookups.
+	// numbers each entry by its array index so order is preserved without N statements or N MAX lookups. Gated on
+	// `ACCOUNT_OPEN` so nothing lands once the account has closed.
 	const insertAllSql = postgres
 		? `INSERT INTO compute_api_records (kind, id, seq, version, data)
 			SELECT 'egress', entry.id, nextval('compute_api_records_seq'), 1, entry.data FROM (
 				SELECT made ->> 0 AS id, made ->> 1 AS data
 				FROM jsonb_array_elements(CAST(? AS jsonb)) WITH ORDINALITY AS each (made, nth) ORDER BY nth
 			) AS entry
-			ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1`
+			WHERE ${ACCOUNT_OPEN}
+			ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1
+			RETURNING id`
 		: `WITH base AS (
 				SELECT COALESCE(MAX(seq), 0) AS seq FROM compute_api_records WHERE kind = 'egress'
 			)
 			INSERT INTO compute_api_records (kind, id, seq, version, data)
 			SELECT 'egress', json_extract(each.value, '$[0]'), base.seq + each.key + 1, 1, json_extract(each.value, '$[1]')
 			FROM base, json_each(?) AS each
-			WHERE true
+			WHERE ${ACCOUNT_OPEN}
 			ORDER BY each.key
-			ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1`;
+			ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1
+			RETURNING id`;
 	// Retain the newest `maxEntries` by event time (`at DESC`), with later arrival (`seq DESC`) breaking ties — matching `egressLog`.
 	const trimSql = postgres
 		? `DELETE FROM compute_api_records
@@ -69,16 +73,19 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 	return {
 		async append(entries) {
 			const [first] = entries;
-			if (first === undefined) return;
+			if (first === undefined) return false;
 			const payload = JSON.stringify(entries.map((entry) => [entry.id, JSON.stringify(entry)]));
 			if (postgres) {
-				await driver.batch([
+				if (driver.batchQuery === undefined)
+					throw new Error("The compute store needs a Postgres driver with batchQuery");
+				const results = await driver.batchQuery([
 					{ sql: takingTurns, params: [first.accountId] },
-					{ sql: insertAllSql, params: [payload] },
+					{ sql: insertAllSql, params: [payload, first.accountId] },
 				]);
-				return;
+				return (results[1]?.length ?? 0) > 0;
 			}
-			await driver.query(insertAllSql, [payload]);
+			const rows = await driver.query(insertAllSql, [payload, first.accountId]);
+			return rows.length > 0;
 		},
 		async trim(sandboxId, maxEntries) {
 			await driver.query(trimSql, [sandboxId, Math.max(0, maxEntries)]);

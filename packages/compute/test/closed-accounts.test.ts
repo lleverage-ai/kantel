@@ -140,6 +140,31 @@ describe.each(STORES)("an account that closes, $name", ({ open, timeout }) => {
 		expect((await store.eventOutbox.list()).map(({ id }) => id)).toEqual(["evt_1"]);
 	});
 
+	it("keeps no egress entry once closed or gone, and answers whether a batch landed", timed, async () => {
+		const store = await openAccounts(await open(), "acc_1", "acc_2");
+		const entry = (id: string, accountId: string) => ({
+			id,
+			sandboxId: "sbx_1",
+			accountId,
+			at: 1,
+			method: "CONNECT",
+			host: "example.test",
+			port: 443,
+			decision: "allowed" as const,
+			swapped: [],
+			inspected: false,
+			bytesUp: 0,
+			bytesDown: 0,
+		});
+		expect(await store.egressWrites.append([entry("egr_open", "acc_1")])).toBe(true);
+		await close(store, "acc_1");
+		expect(await store.egressWrites.append([entry("egr_closed", "acc_1")])).toBe(false);
+		await store.accounts.delete("acc_1");
+		expect(await store.egressWrites.append([entry("egr_gone", "acc_1")])).toBe(false);
+		expect(await store.egressWrites.append([entry("egr_other", "acc_2")])).toBe(true);
+		expect((await store.egress.list()).map(({ id }) => id)).toEqual(["egr_open", "egr_other"]);
+	});
+
 	it("has each write that races its close, or its writer is told it hasn't", timed, async () => {
 		const store = await openAccounts(await open(), "acc_1");
 		const ids = Array.from({ length: 30 }, (_, at) => `whk_${at}`);

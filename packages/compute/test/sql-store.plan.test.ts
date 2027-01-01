@@ -1730,6 +1730,10 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 				for (const s of statements) captured.push({ sql: s.sql, params: s.params ?? [] });
 				return database.driver.batch(statements);
 			},
+			batchQuery(statements) {
+				for (const s of statements) captured.push({ sql: s.sql, params: s.params ?? [] });
+				return database.driver.batchQuery!(statements);
+			},
 		};
 		const tracedStore = createSqlComputeStore(traced);
 

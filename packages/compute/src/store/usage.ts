@@ -105,6 +105,11 @@ export interface UsageStore {
 	/** Which replica exports each numbered usage tick (`StoredUsageClaim`). */
 	readonly usageClaims: Collection<StoredUsageClaim>;
 	/**
+	 * Claims a batch of numbered usage ticks for their `owner`, returning the IDs owned by that owner (newly claimed now,
+	 * or already held by the same owner from a retried write).
+	 */
+	claimUsageTicks(claims: readonly StoredUsageClaim[]): Promise<ReadonlySet<string>>;
+	/**
 	 * Deletes up to `limit` expired `usageClaims` (`keepUntil < before`) in the database without loading them into
 	 * memory; answers how many rows were removed.
 	 */
@@ -134,6 +139,19 @@ export function memoryUsage(
 	const usageClaims = memoryTable<StoredUsageClaim>();
 	return {
 		usageClaims: usageClaims.collection,
+		async claimUsageTicks(claims) {
+			const owned = new Set<string>();
+			for (const claim of claims) {
+				const existing = usageClaims.records.get(claim.id);
+				if (existing === undefined) {
+					usageClaims.set(claim);
+					owned.add(claim.id);
+				} else if (existing.owner === claim.owner) {
+					owned.add(claim.id);
+				}
+			}
+			return owned;
+		},
 		pruneUsageClaims: async (before, limit) => removeSome(usageClaims, limit, (claim) => claim.keepUntil < before),
 		sandboxSamples: sandboxSamples.collection,
 		async loadRollupBatch(ids) {
