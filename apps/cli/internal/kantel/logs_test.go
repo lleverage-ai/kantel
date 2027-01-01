@@ -139,6 +139,18 @@ func TestLogsNoFollowShowsWhatIsRecorded(t *testing.T) {
 	eq(t, "last line by range", r.Stdout, "c\n")
 	eq(t, "nothing recorded since", r.Stderr, runsOn)
 
+	// A host that can't be read is said, and asked for one stream only.
+	reads := 0
+	gone := func(call) any { reads++; return kantelError(503, "unavailable", "Its host isn't connected") }
+	r = logs(running(nil), step{}, gone)
+	eq(t, "nothing recorded", r.Stdout, "")
+	eq(t, "why", r.Stderr, "kantel: can't read the rest of its stdout: unavailable: Its host isn't connected\n"+runsOn)
+	eq(t, "reads", reads, 1)
+	eq(t, "recorded before", logs(kept, step{}, gone).Stdout, "a\nb\nc\n")
+	// One that has written nothing says nothing.
+	r = logs(kept, step{}, keptOutput("", "", false))
+	eq(t, "none written", r.Stdout+r.Stderr, runsOn)
+
 	// What is cut is said of one still running too.
 	r = logs(running(map[string]any{"stdout": "a\n", "truncated": true}), step{}, nil)
 	eq(t, "cut record", r.Stderr, "kantel: the output was cut at 1 MiB\n"+runsOn)

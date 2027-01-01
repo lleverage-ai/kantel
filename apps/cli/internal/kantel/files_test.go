@@ -673,6 +673,8 @@ func TestFilesLsCatGetAndRm(t *testing.T) {
 	rm := run(t, []string{"files", "rm", "sbx_test1", "a.txt"}, opts{routes: rs})
 	eq(t, "rm", rm.Stdout, "Deleted a.txt.\n")
 	eq(t, "rm query", rm.Calls[1].Query["path"][0], "a.txt")
+	nothing := run(t, []string{"files", "rm", "sbx_test1", "gone.txt"}, opts{routes: rs})
+	eq(t, "rm of nothing", nothing.Stdout, "There was nothing at gone.txt.\n")
 	// A directory, however it is named, only with -r.
 	for _, dir := range []string{"app", "app/", "/home/user/app", ".", "app/..", "/"} {
 		refused := run(t, []string{"files", "rm", "sbx_test1", dir}, opts{routes: rs})
