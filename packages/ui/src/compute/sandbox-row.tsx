@@ -86,7 +86,6 @@ export const SandboxRow = memo(function SandboxRow({
 	creator,
 	hosting,
 	now,
-	fixedNow,
 	ready,
 	ticking,
 	state: stateWidth,
@@ -100,7 +99,6 @@ export const SandboxRow = memo(function SandboxRow({
 	creator: string | undefined;
 	hosting: HostingMode;
 	now: number;
-	fixedNow: boolean;
 	/** It has its chart, menu and buttons: it is near the window. */
 	ready: boolean;
 	/** Its countdown moves. */
@@ -171,7 +169,7 @@ export const SandboxRow = memo(function SandboxRow({
 				<Created sandbox={sandbox} creator={creator} now={now} />
 			</td>
 			<td className={`${cell} ${column.stops}`} data-from="half">
-				<Countdown sandbox={sandbox} now={now} live={!fixedNow && ticking} />
+				<Countdown sandbox={sandbox} now={now} live={ticking} />
 			</td>
 			<td className={`${cell} ${column.snapshot}`} data-from="wide">
 				<SnapshotCell sandbox={sandbox} now={now} />

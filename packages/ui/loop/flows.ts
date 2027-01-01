@@ -4,7 +4,7 @@
 // only a browser can tell; a function's answers belong in a unit test.
 
 import { stat } from "node:fs/promises";
-import type { Browser, BrowserContextOptions, Page } from "playwright-core";
+import type { Browser, BrowserContextOptions, Locator, Page } from "playwright-core";
 
 type Flow = {
 	name: string;
@@ -77,7 +77,42 @@ const show = (page: Page, state: "visible" | "hidden") =>
 		document.dispatchEvent(new Event("visibilitychange"));
 	}, state);
 
+/** A sandbox 140 seconds from its auto-stop, `said` somewhere, counts down by minutes and then each second. */
+const countsDown = (
+	where: string,
+	story: string,
+	said: (page: Page) => Locator,
+	page?: BrowserContextOptions,
+): Flow => ({
+	name: `an auto-stop counts down in seconds in its last minute ${where}`,
+	story,
+	...(page === undefined ? {} : { page }),
+	before: (page) => page.clock.install(),
+	run: async (page) => {
+		const time = async () => (await said(page).textContent())?.replace(/^Stops in /, "");
+		await said(page).waitFor();
+		is("at first", await time(), "3m");
+		await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 95_000);
+		await said(page).filter({ hasText: /\ds$/ }).waitFor();
+		const left = Number.parseInt((await time()) ?? "", 10);
+		await page.clock.runFor(1_000);
+		await settles("a second later", time, `${left - 1}s`);
+		await page.clock.runFor(left * 1_000);
+		await settles("once due", time, where === "on its page" ? "Stopping now" : "Now");
+	},
+});
+
 const FLOWS: readonly Flow[] = [
+	countsDown("in the table", "compute--sandboxes-page--stopping-soon", (page) =>
+		page.locator("tr[data-sandbox]", { hasText: "dev-stack" }).locator("td").nth(5),
+	),
+	countsDown(
+		"on a phone",
+		"compute--sandboxes-page--stopping-soon-mobile",
+		(page) => page.locator("li[data-sandbox]", { hasText: "dev-stack" }).locator("span:has(> .kt-sr-only)"),
+		phone,
+	),
+	countsDown("on its page", "compute--sandbox-page--stopping-soon", (page) => page.getByText(/^Stop(s in |ping now)/)),
 	{
 		name: "a read that got no answer isn't tried again behind another tab, and is as soon as the page is back",
 		story: "compute--console--out-of-date",

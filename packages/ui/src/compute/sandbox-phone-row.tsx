@@ -8,6 +8,7 @@ import { SandboxStateLabel } from "./parts.tsx";
 import { type RowCalls, useRowActions } from "./sandbox-row-actions.tsx";
 import { machineText, Usage } from "./sandbox-row-cells.tsx";
 import { Failure, failureOf } from "./sandbox-row-failure.tsx";
+import { useStopClock } from "./stop-clock.ts";
 import { TickBox } from "./tick-box.tsx";
 
 /**
@@ -21,6 +22,7 @@ export const SandboxPhoneRow = memo(function SandboxPhoneRow({
 	creator,
 	now,
 	ready,
+	ticking,
 	calls,
 	ticked,
 	onTick,
@@ -31,12 +33,14 @@ export const SandboxPhoneRow = memo(function SandboxPhoneRow({
 	now: number;
 	/** It has its chart: it is near the window. */
 	ready: boolean;
+	/** Its countdown moves. */
+	ticking: boolean;
 	calls: RowCalls;
 	ticked: boolean;
 	onTick: (id: string, on: boolean) => void;
 }) {
 	const { place, shown, busy, pending, href, onLink, step, act } = useRowActions(sandbox, calls);
-	const stops = stopsInText(sandbox, now);
+	const stops = stopsInText(sandbox, useStopClock(sandbox, now, ticking));
 	const failure = failureOf(sandbox);
 	const made = creator === "" ? undefined : creator;
 	const name = "min-w-0 wrap-anywhere text-md font-medium text-fg";
