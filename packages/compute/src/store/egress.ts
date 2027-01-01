@@ -20,11 +20,8 @@ export type StoredEgressEntry = computeSchema.EgressEntry & {
 export interface EgressWrites {
 	/** Adds these entries, all of one account, to their sandboxes' logs. */
 	append(entries: readonly StoredEgressEntry[]): Promise<void>;
-	/**
-	 * Leaves the sandbox's log its newest `maxEntries`, answering how many went and how many remain so callers far below
-	 * the cap can defer later trims. It reads up to that many places however few go, so not at every append.
-	 */
-	trim(sandboxId: string, maxEntries: number): Promise<{ readonly removed: number; readonly remaining: number }>;
+	/** Leaves the sandbox's log its newest `maxEntries`. It reads that many places however few go, so not at every append. */
+	trim(sandboxId: string, maxEntries: number): Promise<void>;
 	deleteForSandbox(sandboxId: string): Promise<void>;
 	pruneDeleted(
 		afterSeq: number,
@@ -80,14 +77,11 @@ function memoryEgressWrites(
 			for (const entry of entries) egress.set(entry);
 		},
 		async trim(sandboxId, maxEntries) {
-			const keep = Math.max(0, maxEntries);
 			const ordered = egress
 				.entries()
 				.filter(({ record }) => record.sandboxId === sandboxId)
 				.sort((a, b) => b.record.at - a.record.at || b.seq - a.seq);
-			const stale = ordered.slice(keep);
-			for (const entry of stale) egress.remove(entry.record.id);
-			return { removed: stale.length, remaining: Math.min(ordered.length, keep) };
+			for (const stale of ordered.slice(Math.max(0, maxEntries))) egress.remove(stale.record.id);
 		},
 		async deleteForSandbox(sandboxId) {
 			for (const { record } of egress.entries()) {

@@ -126,32 +126,14 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 
 	/** How many entries each sandbox's log was given here since it was last trimmed. */
 	const untrimmed = new Map<string, number>();
-	/**
-	 * How many more entries a sandbox known to sit below `MAX_EGRESS_ENTRIES` can take before it could need trimming.
-	 * Bounded so old sandbox IDs don't accumulate on a long-lived gateway.
-	 */
-	const headroom = new Map<string, number>();
-	const MAX_TRACKED_HEADROOM = 4096;
-	function rememberHeadroom(sandboxId: string, space: number): void {
-		headroom.delete(sandboxId);
-		if (headroom.size >= MAX_TRACKED_HEADROOM) {
-			const oldest = headroom.keys().next().value;
-			if (oldest !== undefined) headroom.delete(oldest);
-		}
-		headroom.set(sandboxId, space);
-	}
 	let trimming: ReturnType<typeof setTimeout> | undefined;
 	/** Trims these logs, one after another. One that fails is tried again with the next. */
 	async function trimLogs(sandboxIds: readonly string[]): Promise<void> {
 		let failed: { readonly error: unknown } | undefined;
 		for (const sandboxId of sandboxIds) {
 			untrimmed.delete(sandboxId);
-			headroom.delete(sandboxId);
 			try {
-				const { remaining } = await store.egressWrites.trim(sandboxId, MAX_EGRESS_ENTRIES);
-				if (remaining < MAX_EGRESS_ENTRIES && !untrimmed.has(sandboxId)) {
-					rememberHeadroom(sandboxId, MAX_EGRESS_ENTRIES - remaining);
-				}
+				await store.egressWrites.trim(sandboxId, MAX_EGRESS_ENTRIES);
 			} catch (error) {
 				failed = { error };
 				if (!closed.aborted) grown(sandboxId, 0);
@@ -161,16 +143,6 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 	}
 	/** Has a log trimmed, now that it has `count` more entries: at once if it was given many, or else in a while. */
 	function grown(sandboxId: string, count: number): void {
-		const space = headroom.get(sandboxId);
-		if (space !== undefined) {
-			const left = space - count;
-			if (left >= 0) {
-				headroom.set(sandboxId, left);
-				return;
-			}
-			headroom.delete(sandboxId);
-			count = -left;
-		}
 		const total = (untrimmed.get(sandboxId) ?? 0) + count;
 		untrimmed.set(sandboxId, total);
 		if (closed.aborted || total >= EGRESS_TRIM_ENTRIES) keepGoing(trimLogs([sandboxId]), "egress-trim");
@@ -179,7 +151,7 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 	function trimGrown(): void {
 		if (trimming !== undefined) clearTimeout(trimming);
 		trimming = undefined;
-		if (untrimmed.size > 0) keepGoing(trimLogs([...untrimmed.keys()]), "egress-trim");
+		keepGoing(trimLogs([...untrimmed.keys()]), "egress-trim");
 	}
 	// What is owed is done before the gateway goes: `close` waits for it.
 	closed.addEventListener("abort", trimGrown, { once: true });
