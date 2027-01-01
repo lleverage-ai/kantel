@@ -3,7 +3,8 @@
  * for, and what it fails with when none got it.
  */
 import type { SnapshotCopies, SnapshotCopyClaim } from "@kantel/compute";
-import { isKantelError, KantelError } from "@kantel/contracts";
+import { isKantelError, KantelError, placementReasonOf } from "@kantel/contracts";
+import { failureReference } from "@kantel/contracts/failure-log";
 import { pause } from "./backend-calls.ts";
 import { kantelErrorFromHost, unanswered } from "./host-errors.ts";
 import { SNAPSHOT_VERSIONS } from "./protocol.ts";
@@ -60,7 +61,7 @@ export interface SnapshotFetches {
 	 * it; a create before then boots on the disk.
 	 *
 	 * One host is asked at a time, those asked before it watched meanwhile. Another is once that one has no room for the copy in the account's allowance
-	 * (`FetchingCreate.claim`), can't be asked, reports its fetch failed, has no room by the
+	 * (`FetchingCreate.claim`), can't be asked, reports its fetch failed, is revoked, has no room by the
 	 * time it has the disk, or hasn't got further for `stallMs`; one that only stalled (or never answered, and may have
 	 * started) is watched still, and serves the create if it gets there first. All of it ends `timeoutMs` after the create
 	 * began.
@@ -81,15 +82,19 @@ interface Fetching {
 	movedAt: number;
 }
 
-/** Why a host won't serve the create: with the error it was refused with, where it was for want of room. */
+/**
+ * Why a host won't serve the create. Whoever reads the sandbox's record may not be one to know of the host, so what they
+ * are `told` names none and has no words of a host's: those (`why`) are for the log.
+ */
 interface Refusal {
 	readonly why: string;
+	readonly told: string;
+	/** What it was refused with by its room or its state, in words of Kantel's own: the code and the reason are as they were. */
 	readonly error?: KantelError;
 }
 
-interface PassedOver extends Refusal {
-	readonly host: string;
-}
+/** A host's own words for the log: on one line, and no longer than tells what is wrong. */
+const quoted = (said: string): string => JSON.stringify(said.slice(0, 500));
 
 export function createSnapshotFetches(options: SnapshotFetchesOptions): SnapshotFetches {
 	const { hosts, now, warn } = options;
@@ -108,7 +113,7 @@ export function createSnapshotFetches(options: SnapshotFetchesOptions): Snapshot
 			claimed = await claim?.(hostId);
 		} catch (error) {
 			if (!isKantelError(error)) throw error;
-			return { why: error.message, error };
+			return { why: error.message, told: "what the account has saved leaves no room for it on one", error };
 		}
 		const limit = { timeoutMs: Math.max(1, Math.min(stallMs, until - now())) };
 		try {
@@ -120,16 +125,18 @@ export function createSnapshotFetches(options: SnapshotFetchesOptions): Snapshot
 			if (unanswered(known)) return { hostId, askedAt: now(), got: 0, movedAt: Number.NEGATIVE_INFINITY };
 			await claimed?.withdraw();
 			if (!isKantelError(known)) throw known;
-			return { why: known.message };
+			return { why: quoted(known.message), told: "one couldn't be asked" };
 		}
 	}
 
 	/** What a host's last report says of its fetch: a failure only where the report came after it was asked. */
-	async function look(fetching: Fetching, snapshotId: string): Promise<"held" | "fetching" | { failed: string }> {
-		const { at, held, fetch } = await hosts.objectFetch(fetching.hostId, "snapshot", snapshotId, version);
+	async function look(fetching: Fetching, snapshotId: string): Promise<"held" | "fetching" | Refusal> {
+		const { at, held, gone, fetch } = await hosts.objectFetch(fetching.hostId, "snapshot", snapshotId, version);
+		if (gone) return { why: "it is revoked", told: "one was revoked" };
 		if (held) return "held";
 		if (fetch === undefined || at === undefined || at <= fetching.askedAt) return "fetching";
-		if (fetch.state === "failed") return { failed: fetch.error ?? "its fetch failed" };
+		if (fetch.state === "failed")
+			return { why: quoted(fetch.error ?? "it didn't say why"), told: "its fetch failed on one" };
 		const got = (fetch.bytes ?? 0) + fetch.inPlace;
 		if (got > fetching.got) {
 			fetching.got = got;
@@ -138,17 +145,14 @@ export function createSnapshotFetches(options: SnapshotFetchesOptions): Snapshot
 		return "fetching";
 	}
 
-	/** What the create fails with: every host tried, and the last one's refusal where it was for want of room. */
-	function failure(passedOver: readonly PassedOver[]): KantelError {
+	/** What the create fails with: what became of the hosts tried, and the last one's refusal where it was for want of room. */
+	function failure(passedOver: readonly Refusal[], reference: string): KantelError {
 		const last = passedOver.at(-1)?.error;
 		if (last !== undefined && passedOver.length === 1) return last;
-		const tried =
-			passedOver.length === 1
-				? `The host ${passedOver[0]?.host} couldn't fetch the snapshot's disk (${passedOver[0]?.why})`
-				: `No host could fetch the snapshot's disk and take it (${passedOver.map(({ host, why }) => `${host}: ${why}`).join("; ")})`;
+		const told = [...new Set(passedOver.map((refusal) => refusal.told))].join("; ");
 		return new KantelError(
 			last?.code ?? "unavailable",
-			`${tried}: try again, or start it on a host that holds it`,
+			`No host could fetch the snapshot's disk and take it (${told}; ${reference}): try again, or start it on a host that holds it`,
 			last?.details,
 		);
 	}
@@ -157,12 +161,14 @@ export function createSnapshotFetches(options: SnapshotFetchesOptions): Snapshot
 		const { snapshotId } = create;
 		const until = create.since + timeoutMs;
 		const asked = new Set<Fetching>();
-		const passedOver: PassedOver[] = [];
+		const passedOver: Refusal[] = [];
+		/** What each was passed over for is logged under it, and the caller told it. */
+		const reference = failureReference();
 		let left = create.among;
 		let asks = SNAPSHOT_FETCH_HOSTS;
 		const passOver = (host: string, refusal: Refusal) => {
-			passedOver.push({ host, ...refusal });
-			warn(`hosts: ${host} passed over for a create from snapshot ${snapshotId}: ${refusal.why}`);
+			passedOver.push(refusal);
+			warn(`hosts: ${host} passed over for a create from snapshot ${snapshotId}, ${reference}: ${refusal.why}`);
 		};
 
 		const askNext = async () => {
@@ -171,7 +177,7 @@ export function createSnapshotFetches(options: SnapshotFetchesOptions): Snapshot
 				hostId = await create.choose(left);
 			} catch (error) {
 				if (!isKantelError(error)) throw error;
-				passedOver.push({ host: left.join(", "), why: error.message, error });
+				passOver(left.join(", "), { why: error.message, told: error.message, error });
 				left = [];
 				return;
 			}
@@ -198,14 +204,21 @@ export function createSnapshotFetches(options: SnapshotFetchesOptions): Snapshot
 				if (state === "fetching") continue;
 				asked.delete(fetching);
 				if (state !== "held") {
-					passOver(hostId, { why: state.failed });
+					passOver(hostId, state);
 					continue;
 				}
 				try {
 					return await create.make(hostId);
 				} catch (error) {
 					if (!isKantelError(error, "exhausted")) throw error;
-					passOver(hostId, { why: error.message, error });
+					const told = "the one that fetched it can't take the sandbox now";
+					const reason = placementReasonOf(error);
+					const inOurWords = `The snapshot was fetched, and ${told}`;
+					passOver(hostId, {
+						why: quoted(error.message),
+						told,
+						error: new KantelError(error.code, inOurWords, reason === undefined ? undefined : { reason }),
+					});
 				}
 			}
 			// By what they have just said: one that got further keeps its turn.
@@ -216,12 +229,15 @@ export function createSnapshotFetches(options: SnapshotFetchesOptions): Snapshot
 				await asking;
 				const minutes = Math.round(timeoutMs / 60_000);
 				for (const { hostId } of asked)
-					passOver(hostId, { why: `it didn't have it within ${minutes} minutes, and may yet` });
-				throw failure(passedOver);
+					passOver(hostId, {
+						why: `it didn't have it within ${minutes} minutes, and may yet`,
+						told: `one didn't have it within ${minutes} minutes, and may yet`,
+					});
+				throw failure(passedOver, reference);
 			}
 			if (asking !== undefined) await Promise.race([asking, pause(SNAPSHOT_FETCH_POLL_MS, undefined)]);
 			else if (asked.size > 0) await pause(SNAPSHOT_FETCH_POLL_MS, undefined);
-			else if (left.length === 0 || asks === 0) throw failure(passedOver);
+			else if (left.length === 0 || asks === 0) throw failure(passedOver, reference);
 		}
 	}
 

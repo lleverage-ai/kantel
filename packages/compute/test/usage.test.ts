@@ -2392,6 +2392,57 @@ describe("sampleUsage scoping", () => {
 		expect(getIds).not.toContain(rootBox.id);
 	});
 
+	it("resolves uncached sandboxes in one batched sandboxesRead call without reading non-exporting sandboxes whole", async () => {
+		const clock = ROLLUP_MS * 1000;
+		const store = createMemoryStore();
+		const { backend } = hostless(() => clock);
+		const readBatches: string[][] = [];
+		const getIds: string[] = [];
+		const watched: ComputeStore = {
+			...store,
+			sandboxesRead: (ids) => {
+				readBatches.push([...ids]);
+				return store.sandboxesRead(ids);
+			},
+			sandboxes: {
+				...store.sandboxes,
+				get: (id) => {
+					getIds.push(id);
+					return store.sandboxes.get(id);
+				},
+			},
+		};
+		const { api, tom, root } = setup(backend, () => clock, watched);
+		const tomRunning = await tom.createSandbox({ wait: true });
+		const tomStopped = await tom.createSandbox({ wait: true });
+		const otherBoxes = await Promise.all(Array.from({ length: 5 }, () => root.createSandbox({ wait: true })));
+		await api.service.recordUsage(
+			STUB_HOST_ID,
+			tick(clock, [
+				{ id: tomRunning.id, kind: "microvm", cpu: 0.2, memUsedBytes: 100 * MIB, memLimitBytes: 0 },
+				{ id: tomStopped.id, kind: "microvm", cpu: 0.4, memUsedBytes: 120 * MIB, memLimitBytes: 0 },
+				...otherBoxes.map((box) => ({
+					id: box.id,
+					kind: "microvm" as const,
+					cpu: 0.8,
+					memUsedBytes: 200 * MIB,
+					memLimitBytes: 0,
+				})),
+			]),
+		);
+		await tom.stopSandbox(tomStopped.id, { wait: true });
+
+		readBatches.length = 0;
+		getIds.length = 0;
+		const samples = await api.service.sampleUsage(new Set([tomRunning.accountId]));
+		expect(samples.map((sample) => sample.sandboxId).sort()).toEqual([tomRunning.id, tomStopped.id].sort());
+		// All uncached non-running sandboxes (tom's stopped one + root's 5) were resolved in one batched call.
+		expect(readBatches).toHaveLength(1);
+		expect(readBatches[0]?.sort()).toEqual([tomStopped.id, ...otherBoxes.map((box) => box.id)].sort());
+		// Only tom's stopped sandbox (which exports) was loaded whole; none of root's 5 were.
+		expect(getIds).toEqual([tomStopped.id]);
+	});
+
 	it("persists five-minute rollups with expected (no extra sandbox read) and bounded concurrency", async () => {
 		const database = await nodeSqliteDatabase.open();
 		databases.push(database);

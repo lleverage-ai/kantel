@@ -19,7 +19,7 @@ const CLAIM_SWEEP_PAUSE_MS = 50;
 const EXPORT_LOOKBACK_MS = 5 * 60_000;
 
 export interface UsageExportOptions {
-	readonly store: Pick<ComputeStore, "pruneUsageClaims" | "sandboxes" | "usageClaims">;
+	readonly store: Pick<ComputeStore, "pruneUsageClaims" | "sandboxes" | "sandboxesRead" | "usageClaims">;
 	readonly now: () => number;
 	readonly work: Pick<GatewayWork, "closed" | "keepGoing">;
 	readonly sandboxSeries: UsageSeries;
@@ -123,6 +123,11 @@ export function createUsageExport(options: UsageExportOptions): UsageExport {
 			const byId = new Map(running.map((sandbox) => [sandbox.id, sandbox]));
 			// Cache tick claim outcomes across sandboxes sharing the same host tick in this export pass.
 			const claimedInPass = new Map<string, boolean>();
+			const pending: {
+				readonly id: string;
+				readonly lastAt: number;
+				readonly taken: ReturnType<UsageSeries["read"]>["points"];
+			}[] = [];
 			// Every reading not yet taken, whatever the sandbox's state now: one that stopped since still sends what it had.
 			for (const id of sandboxSeries.keys()) {
 				// A sandbox the export hasn't taken from yet (this process just began exporting): its last few minutes, not
@@ -143,17 +148,37 @@ export function createUsageExport(options: UsageExportOptions): UsageExport {
 					until.set(id, last.at);
 					continue;
 				}
+				pending.push({ id, lastAt: last.at, taken });
+			}
+			// Look up uncached sandboxes' accounts in one batched projection so non-exporting accounts' sandboxes are never
+			// loaded whole one at a time.
+			if (accountIds !== undefined) {
+				const unknownIds = pending.filter(({ id }) => !byId.has(id) && !sandboxAccount.has(id)).map(({ id }) => id);
+				if (unknownIds.length > 0) {
+					for (const sandbox of await store.sandboxesRead(unknownIds)) {
+						sandboxAccount.set(sandbox.id, sandbox.accountId);
+					}
+				}
+			}
+			for (const { id, lastAt, taken } of pending) {
+				if (accountIds !== undefined && !byId.has(id)) {
+					const accountId = sandboxAccount.get(id);
+					if (accountId === undefined || !accountIds.has(accountId)) {
+						until.set(id, lastAt);
+						continue;
+					}
+				}
 				const sandbox = byId.get(id) ?? (await store.sandboxes.get(id));
 				if (sandbox === undefined) {
-					until.set(id, last.at);
+					until.set(id, lastAt);
 					continue;
 				}
 				sandboxAccount.set(id, sandbox.accountId);
 				if (accountIds !== undefined && !accountIds.has(sandbox.accountId)) {
-					until.set(id, last.at);
+					until.set(id, lastAt);
 					continue;
 				}
-				let upTo = last.at;
+				let upTo = lastAt;
 				for (const point of taken) {
 					if (point.claim !== undefined) {
 						// Not known whose it is, as the store failed: it and what follows are left for the next export.

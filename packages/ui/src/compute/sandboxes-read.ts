@@ -1,7 +1,7 @@
 // Reading an account's sandboxes for the Sandboxes page, with what the page changed shown until a read has it, and what
 // changed elsewhere read again as it does.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLoad } from "../primitives/load.ts";
 import { type Sandbox, type SandboxesSource, sandboxesPollMs, sandboxMoving } from "./compute-model.ts";
 import { keepSame } from "./list-groups.ts";
@@ -31,7 +31,23 @@ function useListRead(source: SandboxesSource, accountId: string) {
 				reads.of.set(boxes, read);
 				return boxes;
 			};
-			return answered(await source.list(accountId, (soFar) => show(answered(soFar)), signal));
+			let firstShown = false;
+			return answered(
+				await source.list(
+					accountId,
+					(soFar) => {
+						const next = answered(soFar);
+						// Show the first page urgently so rows appear at once; later pages yield to keep fetching and typing responsive.
+						if (!firstShown) {
+							firstShown = true;
+							show(next);
+						} else {
+							startTransition(() => show(next));
+						}
+					},
+					signal,
+				),
+			);
 		},
 		[source, accountId],
 		{ last: last?.sandboxes },

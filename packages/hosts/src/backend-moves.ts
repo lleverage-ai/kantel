@@ -1,6 +1,6 @@
 /**
  * A sandbox made a microVM, or moved to another host, by the hosts service: what each is asked with, and its placement
- * once done. It needs that service, how settings and placements are said, and the ports a move ends, and keeps nothing.
+ * once done. It needs that service, how settings and placements are said, and the ports a move keeps, and keeps nothing.
  */
 import {
 	type BackendScheduler,
@@ -87,9 +87,9 @@ export function createBackendMoves(options: BackendMovesOptions): BackendMoves {
 			async move(sandboxId, spec, operationId): Promise<Placement> {
 				const { tier } = await tierOf(sandboxId);
 				if (tier !== "microvm") throw new KantelError("conflict", "Only a microVM moves to another host");
-				// Its ports' exposures end as it boots again, as at any boot: a running sandbox's once it is stopped, as it
-				// serves them until then.
-				if (spec.running !== true) await options.ports?.forget(sandboxId);
+				// Those it still lists are served as they were, wherever it boots, and any other ends, as at every boot: a running
+				// one's once it is to be stopped, as it serves them until then.
+				if (spec.running !== true) await options.ports?.forget(sandboxId, spec.ports);
 				const wanted = mountsOf(spec.mounts);
 				// What it boots with there: a running one's as its stop said, whatever changed as its first copy was made.
 				let boot: Omit<MoveStopping, "onStopped"> = spec;
@@ -106,7 +106,7 @@ export function createBackendMoves(options: BackendMovesOptions): BackendMoves {
 								onStopping: async (target: string) => {
 									const stopping = await spec.onStopping?.(target);
 									boot = stopping ?? boot;
-									await options.ports?.forget(sandboxId);
+									await options.ports?.forget(sandboxId, boot.ports);
 									return stopping?.onStopped;
 								},
 							}

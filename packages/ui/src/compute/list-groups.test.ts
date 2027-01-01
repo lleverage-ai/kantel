@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { GROUP_ROWS, groupRows, keepSame, ticksOf } from "./list-groups.ts";
+import { FIRST_ROWS, MORE_ROWS, visibleRowCount } from "./sandboxes-groups.ts";
 
 const row = (id: number) => ({ id: `r${id}` });
 const rowsTo = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, at) => row(from + at));
@@ -73,5 +74,16 @@ describe("the ticks of a long list's groups", () => {
 		// Unticked again, and only that one.
 		const undone = ticksOf(groups, new Set(["r60"]), after);
 		expect(groups.map(({ key }) => undone.get(key) === after.get(key))).toEqual([false, true, true]);
+	});
+});
+
+describe("how many rows a long list mounts at first", () => {
+	it("stops at the current step when many remain, and absorbs a tiny tail rather than offering Show more for a handful", () => {
+		expect(visibleRowCount(60, FIRST_ROWS)).toBe(60);
+		expect(visibleRowCount(FIRST_ROWS, FIRST_ROWS)).toBe(FIRST_ROWS);
+		expect(visibleRowCount(FIRST_ROWS + 20, FIRST_ROWS)).toBe(FIRST_ROWS + 20);
+		expect(visibleRowCount(FIRST_ROWS + 21, FIRST_ROWS)).toBe(FIRST_ROWS);
+		expect(visibleRowCount(5_000, FIRST_ROWS)).toBe(FIRST_ROWS);
+		expect(visibleRowCount(5_000, FIRST_ROWS + MORE_ROWS)).toBe(FIRST_ROWS + MORE_ROWS);
 	});
 });

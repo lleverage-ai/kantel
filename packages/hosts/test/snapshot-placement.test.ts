@@ -145,16 +145,19 @@ async function setup(
 	} = {},
 ) {
 	const store = options.store ?? createMemoryHostStore();
+	/** What its operator's log says. */
+	const logged: string[] = [];
 	const service = createHostsService({ store, publicUrl: "https://kantel.test", log: () => undefined });
 	services.push(service);
 	const backend: SandboxBackend = createHostBackend({
 		hosts: service,
 		publicUrl: "https://kantel.test",
 		tickets: createTunnelTickets(createMemoryRelayStore()),
+		log: (line) => logged.push(line),
 		...(options.snapshotFetchTimeoutMs === undefined ? {} : { snapshotFetchTimeoutMs: options.snapshotFetchTimeoutMs }),
 		...(options.snapshotFetchStallMs === undefined ? {} : { snapshotFetchStallMs: options.snapshotFetchStallMs }),
 	});
-	return { store, service, backend };
+	return { store, service, backend, logged };
 }
 
 const spec = (
@@ -483,8 +486,8 @@ describe("a create from a saved snapshot", () => {
 		expect(c.calls.map((call) => call.method)).toEqual(["disk.fetch", "sandbox.create"]);
 	});
 
-	it("fails at once with its host's error when the last host fetching it reports the fetch failed", async () => {
-		const { store, service, backend } = await setup();
+	it("fails at once when the last host fetching it reports the fetch failed, its words in the log alone", async () => {
+		const { store, service, backend, logged } = await setup();
 		await addHost(store, service, "host_a", { freeMemoryMiB: 100 });
 		const c = await addHost(store, service, "host_c");
 		// Under way, then failed.
@@ -504,14 +507,19 @@ describe("a create from a saved snapshot", () => {
 			.catch((error: unknown) => error);
 		expect(Date.now() - started).toBeLessThan(ONE_REPORT_MS);
 		expect(failed).toMatchObject({ code: "unavailable" });
-		expect((failed as Error).message).toBe(
-			"The host host_c couldn't fetch the snapshot's disk (the root image isn't in the pool): try again, or start it on a host that holds it",
+		const { message } = failed as Error;
+		expect(message).toMatch(
+			/^No host could fetch the snapshot's disk and take it \(its fetch failed on one; err_\w+\): try again, or start it on a host that holds it$/,
 		);
+		const reference = /err_\w+/.exec(message)?.[0];
+		expect(logged).toEqual([
+			`hosts: host_c passed over for a create from snapshot ${SNAPSHOT}, ${reference}: "the root image isn't in the pool"`,
+		]);
 		expect(creates(c)).toEqual([]);
 	});
 
 	it("tries three hosts at most whose fetches fail", async () => {
-		const { store, service, backend } = await setup();
+		const { store, service, backend, logged } = await setup();
 		await addHost(store, service, "host_a", { freeMemoryMiB: 100 });
 		const fetchers = [];
 		for (const [id, free] of [
@@ -533,7 +541,9 @@ describe("a create from a saved snapshot", () => {
 				}),
 			)
 			.catch((error: unknown) => error);
-		expect((failed as Error).message).toContain("host_d is out of disk");
+		expect((failed as Error).message).toContain("(its fetch failed on one; err_");
+		expect(logged).toHaveLength(3);
+		expect(logged[2]).toContain("host_d is out of disk");
 		expect(fetchers.map((host) => host.calls.length)).toEqual([1, 1, 1, 0]);
 	});
 
@@ -603,7 +613,7 @@ describe("a create from a saved snapshot", () => {
 			)
 			.catch((error: unknown) => error);
 		expect(Date.now() - started).toBeGreaterThanOrEqual(1_500);
-		expect((failed as Error).message).toContain("host_c couldn't fetch the snapshot's disk (it didn't have it within");
+		expect((failed as Error).message).toContain("(one didn't have it within");
 		expect(creates(c)).toEqual([]);
 	});
 
@@ -620,7 +630,7 @@ describe("a create from a saved snapshot", () => {
 			await addHost(store, service, "host_a", { freeMemoryMiB: 100 });
 			const b = await addHost(store, service, "host_b", { freeMemoryMiB: 30_000 });
 			const c = await addHost(store, service, "host_c", { freeMemoryMiB: 10_000 });
-			return { backend, b, c };
+			return { service, store, backend, b, c };
 		}
 
 		it("passes over one that can't be asked", async () => {
@@ -631,6 +641,30 @@ describe("a create from a saved snapshot", () => {
 			const placed = await backend.create(fetchedByAny(["host_b", "host_c"]));
 			expect(placed.hostId).toBe("host_c");
 			expect(creates(b)).toEqual([]);
+		});
+
+		it("keeps why the one that fetched it can't take it now, in words that name no host", async () => {
+			const fetchedBy = async (drains: boolean) => {
+				const { store, backend, b } = await fetchers();
+				if (!drains) b.refuse = (method) => (method === "sandbox.create" ? full : undefined);
+				fetchesThen(b, (host) => {
+					if (!drains) return reportsHolding(host);
+					store
+						.updateHost("host_b", (record) => ({ ...record, draining: true }))
+						.then(
+							() => reportsHolding(host),
+							() => undefined,
+						);
+				});
+				const failed = await backend.create(fetchedByAny(["host_b"])).catch((error: unknown) => error);
+				expect(isKantelError(failed) && failed.message).toBe(
+					"The snapshot was fetched, and the one that fetched it can't take the sandbox now",
+				);
+				return placementReasonOf(failed);
+			};
+			const full = { code: "capacity", message: "host_b has 3 MiB left in /srv/b" };
+			expect(await fetchedBy(false)).toBe("insufficient_capacity");
+			expect(await fetchedBy(true)).toBe("host_unavailable");
 		});
 
 		it("asks another when one doesn't answer whether it will", async () => {
@@ -720,7 +754,7 @@ describe("a create from a saved snapshot", () => {
 					.create(counted(["host_b", "host_c"], ["host_b", "host_c"]).create)
 					.catch((error: unknown) => error);
 				expect(both).toMatchObject({ code: "exhausted" });
-				expect((both as Error).message).toContain("host_b: No allowance on host_b; host_c: No allowance on host_c");
+				expect((both as Error).message).toContain("(what the account has saved leaves no room for it on one; err_");
 				expect([...b.calls, ...c.calls]).toEqual([]);
 			});
 
@@ -742,8 +776,28 @@ describe("a create from a saved snapshot", () => {
 			const failed = await backend.create(fetchedByAny(["host_b", "host_c"])).catch((error: unknown) => error);
 			expect(Date.now() - started).toBeLessThan(3_500);
 			expect(failed).toMatchObject({ code: "unavailable" });
-			expect((failed as Error).message).toContain("host_b: no room for the snapshot's disk; host_c: it didn't have it");
+			expect((failed as Error).message).toMatch(
+				/\(its fetch failed on one; one didn't have it within \d+ minutes, and may yet; /,
+			);
+			expect((failed as Error).message).not.toMatch(/host_|no room/);
 			expect([...creates(b), ...creates(c)]).toEqual([]);
+		});
+
+		it("waits no longer for one that is revoked: asks another at once, and fails with none left", async () => {
+			const { service, backend, b, c } = await fetchers();
+			fetchesThen(b, (host) => {
+				reportsFetch(host, "running", undefined, 1);
+				setTimeout(() => void service.revoke("host_b"), 50);
+			});
+			fetchesThen(c, (host) => {
+				reportsFetch(host, "running", undefined, 1);
+				setTimeout(() => void service.revoke("host_c"), 50);
+			});
+			const started = Date.now();
+			const failed = await backend.create(fetchedByAny(["host_b", "host_c"])).catch((error: unknown) => error);
+			expect(Date.now() - started).toBeLessThan(ONE_REPORT_MS);
+			expect(c.calls.map((call) => call.method)).toEqual(["disk.fetch"]);
+			expect(failed).toMatchObject({ code: "unavailable", message: expect.stringContaining("(one was revoked; ") });
 		});
 	});
 

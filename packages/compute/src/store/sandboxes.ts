@@ -455,11 +455,11 @@ export type SandboxRuns = Pick<StoredSandbox, "id" | "type" | "state" | "runs" |
 /** What of a sandbox its readings are answered from, and who may see them decided by (`ComputeStore.sandboxesRead`). */
 export type ReadSandbox = Pick<
 	StoredSandbox,
-	"id" | "name" | "accountId" | "state" | "hostId" | "ownerUserId" | "visibility" | "createdBy" | "resources"
+	"id" | "name" | "accountId" | "state" | "type" | "hostId" | "ownerUserId" | "visibility" | "createdBy" | "resources"
 >;
 
 /** What of a sandbox decides who may see it, and its name (`ComputeStore.sandboxesSeen`). */
-export type SeenSandbox = Omit<ReadSandbox, "resources">;
+export type SeenSandbox = Omit<ReadSandbox, "resources" | "type">;
 
 /** What a host view's `allocated` counts need of each placed sandbox (`ComputeStore.listHostAllocatedSandboxes`). */
 export type HostAllocatedSandbox = Pick<StoredSandbox, "hostId" | "state" | "type" | "resources"> & {
@@ -577,12 +577,21 @@ const readSandboxOf = (sandbox: StoredSandbox): ReadSandbox => ({
 	name: sandbox.name,
 	accountId: sandbox.accountId,
 	state: sandbox.state,
+	type: sandbox.type,
 	...(sandbox.hostId === undefined ? {} : { hostId: sandbox.hostId }),
 	ownerUserId: sandbox.ownerUserId,
 	visibility: sandbox.visibility,
 	createdBy: structuredClone(sandbox.createdBy),
 	...(sandbox.resources === undefined ? {} : { resources: structuredClone(sandbox.resources) }),
 });
+
+/** Recursively freezes `value` so `sandboxes.update` tests fail loudly if a `change` callback mutates its argument. */
+function deepFreeze<T>(value: T): T {
+	if (value === null || typeof value !== "object") return value;
+	Object.freeze(value);
+	for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
+	return value;
+}
 
 /** `SandboxesStore` over a memory table; the events a change says are written with `putEvent`. */
 export function memorySandboxes(
@@ -595,7 +604,7 @@ export function memorySandboxes(
 			...sandboxes.collection,
 			async update(id, change, _expected, says) {
 				const was = sandboxes.records.get(id);
-				const next = was === undefined ? undefined : change(structuredClone(was));
+				const next = was === undefined ? undefined : change(deepFreeze(structuredClone(was)));
 				if (was === undefined || next === undefined) return undefined;
 				await writeSaid([{ next, was: structuredClone(was) }], says)();
 				return structuredClone(next);

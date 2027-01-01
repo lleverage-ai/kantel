@@ -9,6 +9,7 @@
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
 import { nextStepOf } from "./next-step.ts";
+import type { StoredSandbox } from "./store.ts";
 
 /** How long a call waits for a sandbox that is starting to run, before it answers `sandbox_starting`. */
 export const START_HOLD_MS = 60_000;
@@ -61,31 +62,38 @@ export function stoppedBecause(
 
 /**
  * What a request to a hosted port of `sandbox` is told while it isn't running: a plain page with its state, why, and
- * how to resume it. Kantel doesn't resume it for the request (see the module's comment), and its ports' URLs end once it
- * starts again, so the page says to expose the port again too.
+ * how to resume it. Kantel doesn't resume it for the request (see the module's comment). A port its record still lists
+ * comes back at the same URL and token once it runs; with none listed, this one ends as it next boots.
  */
 export function portNotRunningText(
-	sandbox: NotRunningSandbox & { readonly name: string; readonly idleStopMinutes?: number | null },
+	sandbox: NotRunningSandbox &
+		Pick<StoredSandbox, "moving" | "ports"> & { readonly name: string; readonly idleStopMinutes?: number | null },
 	apiBasePath: string,
 ): string {
 	const resume = `kantel resume ${sandbox.id}, Resume on its page in the Kantel console, or POST ${apiBasePath.replace(/\/+$/, "")}/sandboxes/${sandbox.id}/resume`;
 	const named = `This port's sandbox, ${sandbox.name} (${sandbox.id}),`;
+	const then =
+		sandbox.ports.length > 0
+			? "This URL works again once it runs and its server is up."
+			: "Once it runs, expose this port again: this URL has ended.";
 	switch (sandbox.state) {
 		case "stopped":
-			return `${named} is stopped: ${stoppedBecause(sandbox)}. Its disk is kept. Whoever runs it can resume it (${resume}), then expose this port again.`;
+			return `${named} is stopped: ${stoppedBecause(sandbox)}. Its disk is kept. Whoever runs it can resume it (${resume}). ${then}`;
 		case "paused":
-			return `${named} is paused: ${stoppedBecause(sandbox)}. Whoever runs it can resume it (${resume}), then expose this port again.`;
+			return `${named} is paused: ${stoppedBecause(sandbox)}. Whoever runs it can resume it (${resume}). ${then}`;
 		case "starting":
-			return `${named} is starting. Once it runs, expose this port again.`;
+			return `${named} is ${sandbox.moving === undefined ? "starting" : "moving to another host"}. ${then}`;
 		case "stopping":
-			return `${named} is stopping. Whoever runs it can resume it once it has stopped (${resume}).`;
+			return `${named} is stopping. Whoever runs it can resume it once it has stopped (${resume}). ${then}`;
 		case "deleting":
 			return `${named} is being deleted.`;
 		case "lost":
 			return `${named} was lost with its host, which stayed disconnected too long. It can only be deleted.`;
 		default: {
 			const does =
-				nextStepOf(sandbox) === "delete" ? "It can only be deleted." : `Whoever runs it can resume it (${resume}).`;
+				nextStepOf(sandbox) === "delete"
+					? "It can only be deleted."
+					: `Whoever runs it can resume it (${resume}). ${then}`;
 			return `${named} is in error${sandbox.reason === undefined ? "" : ` (${sandbox.reason.replace(/\.$/, "")})`}. ${does}`;
 		}
 	}

@@ -1,6 +1,8 @@
 /** Calls on a sandbox that isn't running. */
 import { describe, expect, it } from "vitest";
 import type { SandboxBackend } from "../src/backend.ts";
+import { portNotRunningText } from "../src/not-running.ts";
+import type { StoredSandbox } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
 
@@ -138,5 +140,42 @@ describe("calls on a sandbox that isn't running", () => {
 		// Not `details.reason`, which the SDK reads as a placement's.
 		expect(refused.details).not.toHaveProperty("reason");
 		expect(refused.details?.hint).toContain(`kantel resume ${sandbox.id}`);
+	});
+});
+
+describe("what a request to a port is told while its sandbox isn't running", () => {
+	const resume = "(kantel resume sbx_1, Resume on its page in the Kantel console, or POST /v1/sandboxes/sbx_1/resume)";
+	const port = { port: 3000, url: "https://3000-web.test/", public: true, createdAt: 1 };
+	const told = (fields: Partial<StoredSandbox>) =>
+		portNotRunningText({ id: "sbx_1", name: "web", ports: [port], ...fields } as StoredSandbox, "/v1").replace(
+			"This port's sandbox, web (sbx_1), ",
+			"",
+		);
+	const back = "This URL works again once it runs and its server is up.";
+	const ended = "Once it runs, expose this port again: this URL has ended.";
+
+	it.each([
+		[
+			"stopped",
+			{},
+			`is stopped: someone stopped it. Its disk is kept. Whoever runs it can resume it ${resume}. ${back}`,
+		],
+		["paused", {}, `is paused: someone paused it. Whoever runs it can resume it ${resume}. ${back}`],
+		["starting", {}, `is starting. ${back}`],
+		["starting", { moving: {} }, `is moving to another host. ${back}`],
+		["stopping", {}, `is stopping. Whoever runs it can resume it once it has stopped ${resume}. ${back}`],
+		["deleting", {}, "is being deleted."],
+		["lost", {}, "was lost with its host, which stayed disconnected too long. It can only be deleted."],
+		// A boot that failed leaves its ports listed; a machine that exited doesn't.
+		[
+			"error",
+			{ hostId: "h", reason: "It exited." },
+			`is in error (It exited). Whoever runs it can resume it ${resume}. ${back}`,
+		],
+		["error", { hostId: "h", ports: [] }, `is in error. Whoever runs it can resume it ${resume}. ${ended}`],
+		["error", { deleteOwed: {} }, "is in error. It can only be deleted."],
+		["starting", { ports: [] }, `is starting. ${ended}`],
+	] as const)("(%s, %o)", (state, fields, text) => {
+		expect(told({ state, ...fields } as unknown as Partial<StoredSandbox>)).toBe(text);
 	});
 });

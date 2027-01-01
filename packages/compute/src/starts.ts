@@ -9,7 +9,7 @@ import type { AccountFence } from "./account-fence.ts";
 import type { Principal } from "./auth.ts";
 import type { BootOptions, SandboxBackend } from "./backend.ts";
 import { baseImageOf, HOST_BASE_IMAGE, hostImageChannel } from "./base-status.ts";
-import { type Boots, sizingOf } from "./boots.ts";
+import { type Boots, portsOf, sizingOf } from "./boots.ts";
 import type { SandboxClaim, SandboxClaims } from "./claims.ts";
 import type { Commands } from "./commands.ts";
 import type { Egress } from "./egress.ts";
@@ -221,7 +221,7 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 			...egress,
 			...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
 			// The ports it kept through its stop come back as they were. One in `error` has none (its exit cleared them).
-			...(starting.ports.length === 0 ? {} : { ports: starting.ports.map((entry) => entry.port) }),
+			...portsOf(starting),
 			...(rebase === undefined ? {} : { rebase: true, ...rebase }),
 		};
 		const boot = async () => {

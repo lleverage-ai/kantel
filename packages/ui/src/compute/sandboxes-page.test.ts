@@ -674,6 +674,28 @@ describe("the sandboxes list", () => {
 		expect(offered([box("a", "running")], { ...NO_FILTERS, host: "gone" })).toEqual(["state", "snapshot", "host"]);
 	});
 
+	it("matches full-list filter counts when reusing the already-filtered list", () => {
+		const all: Sandbox[] = [
+			box("a", "running"),
+			{ ...box("b", "stopped"), kind: "isolate" },
+			box("c", "error"),
+			{ ...box("d", "running"), kind: "isolate" },
+		];
+		for (const active of [
+			NO_FILTERS,
+			{ ...NO_FILTERS, state: "running" as const },
+			{ ...NO_FILTERS, type: "isolate" as const, search: "b" },
+		]) {
+			const matched = sandboxesShown(all, active, 0);
+			expect([...filterCounts(all, active, "state", STATE_FILTERS, 0, matched)]).toEqual([
+				...filterCounts(all, active, "state", STATE_FILTERS, 0),
+			]);
+			expect([...filterCounts(all, active, "type", TYPE_FILTERS, 0, matched)]).toEqual([
+				...filterCounts(all, active, "type", TYPE_FILTERS, 0),
+			]);
+		}
+	});
+
 	it("shortens a long ID to its start and end, and leaves a short one whole", () => {
 		expect(shortId("sbx_9f2k7d1qzz4m")).toBe("sbx_9f2k…zz4m");
 		expect(shortId("sbx_33aa")).toBe("sbx_33aa");

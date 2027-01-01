@@ -265,13 +265,12 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 				: [];
 		if (fetchers.length === 0) {
 			if (refused !== undefined) throw refused;
-			const named = copies.holders.map((holder) => holder.hostId).join(", ");
 			throw placementError(
 				"unavailable",
 				"host_unavailable",
 				copies.holders.length === 1
-					? `The host its disk is on (${named}) can't take it now`
-					: `None of the hosts its disk is on (${named}) can take it now`,
+					? "The host its disk is on can't take it now"
+					: "None of the hosts its disk is on can take it now",
 			);
 		}
 		const fetching = now();

@@ -6,8 +6,8 @@ import { nodeSqliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { HOST_HEARTBEAT_PERSIST_MS } from "../src/heartbeats.ts";
 import { createHostsService } from "../src/service.ts";
-import { createSqlHostStore, migrateHosts } from "../src/store.ts";
-import { facts } from "./fake-host.ts";
+import { createMemoryHostStore, createSqlHostStore, type HostStore, migrateHosts } from "../src/store.ts";
+import { FakeHost, facts } from "./fake-host.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
 
@@ -404,5 +404,37 @@ describe("heartbeat persistence", () => {
 		expect(stored?.capacity?.fetches).toEqual([]);
 		// Omitted holdings on heartbeats do not re-invoke compute.recordHoldings; only reports carrying holdings do.
 		expect(receivedHoldings).toEqual([]);
+	});
+});
+
+describe("what a create waiting for its snapshot reads of the hosts fetching it", () => {
+	it("is a connected host's last report, with no read, and one read shared of any other host", async () => {
+		const memory = createMemoryHostStore();
+		let reads = 0;
+		const store: HostStore = {
+			...memory,
+			getHost: (hostId) => {
+				reads++;
+				return memory.getHost(hostId);
+			},
+		};
+		const service = createHostsService({ store, publicUrl: "https://kantel.test", log: () => undefined });
+		cleanups.push(async () => service.close());
+		const record = { labels: {}, credentialHash: "x", revoked: false, draining: false, joinedAt: 1 };
+		for (const id of ["host_here", "host_away"]) await memory.insertHost({ id, name: id, ...record });
+		new FakeHost(service, "host_here").connect();
+		await expect.poll(() => service.hub.connected("host_here")).toBe(true);
+		const ask = (hostId: string) => service.objectFetch(hostId, "snapshot", "snp_1", "disk");
+
+		reads = 0;
+		await Promise.all(Array.from({ length: 20 }, () => ask("host_here")));
+		expect(reads).toBe(0);
+		await Promise.all(Array.from({ length: 20 }, () => ask("host_away")));
+		expect(reads).toBe(1);
+
+		// Revoked here, it is known at once; there being no such host is as good.
+		await service.revoke("host_here");
+		expect(await ask("host_here")).toEqual({ held: false, gone: true });
+		expect(await ask("host_none")).toEqual({ held: false, gone: true });
 	});
 });
