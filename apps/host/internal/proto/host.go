@@ -30,6 +30,9 @@ type Welcome struct {
 	// UsageAcks says Kantel acknowledges usage ticks on this connection (usage.ack, FeatureUsageAcks). The connection's
 	// first welcome decides it; a later one doesn't change it.
 	UsageAcks bool `json:"usageAcks,omitempty"`
+	// SigningAcks says Kantel acknowledges the batches of Git signing decisions it has stored (signing.ack,
+	// Event.SigningBatch). The connection's first welcome decides it.
+	SigningAcks bool `json:"signingAcks,omitempty"`
 	// HoldingsDelta says Kantel carries forward omitted stickyDisks, holdings and fetches from earlier reports on this
 	// connection, so heartbeats may leave them out when unchanged. The connection's first welcome decides it.
 	HoldingsDelta bool `json:"holdingsDelta,omitempty"`

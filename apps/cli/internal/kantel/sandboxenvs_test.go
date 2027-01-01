@@ -116,7 +116,7 @@ func TestEnvDetach(t *testing.T) {
 
 	missing := run(t, []string{"env", "detach", "sbx_test1", "web"}, opts{routes: r})
 	eq(t, "missing exit", missing.Code, 1)
-	contains(t, "missing", missing.Stderr, `sbx_test1 has no environment called "web": kantel env ls --sandbox sbx_test1 shows its environments`)
+	contains(t, "missing", missing.Stderr, `sbx_test1 has no environment called "web": kantel env list sbx_test1 shows its environments`)
 	eq(t, "missing calls", len(missing.Calls), 1)
 
 	empty := run(t, []string{"env", "detach", "sbx_test1", "env_npm1"}, opts{routes: routes{
@@ -133,7 +133,7 @@ func TestEnvListForASandbox(t *testing.T) {
 			sandboxEnv("env_npm1", "npm", false, nil, nil, nil),
 		)
 	}}
-	listed := run(t, []string{"env", "ls", "--sandbox", "sbx_test1"}, opts{routes: r})
+	listed := run(t, []string{"env", "list", "sbx_test1"}, opts{routes: r})
 	eq(t, "exit", listed.Code, 0)
 	matches(t, "first", listed.Stdout, `(?m)^0\s+env_back1\s+backend\s+variables NODE_ENV, LOG_LEVEL; repos app\s*$`)
 	matches(t, "second", listed.Stdout, `(?m)^1\s+env_npm1\s+npm\s*$`)
@@ -148,6 +148,8 @@ func TestEnvListForASandbox(t *testing.T) {
 
 	gone := run(t, []string{"env", "ls", "--sandbox", "sbx_nope"}, opts{routes: r})
 	eq(t, "missing sandbox", gone.Code, 1)
+	twice := run(t, []string{"env", "list", "sbx_test1", "--sandbox", "sbx_test1"}, opts{routes: r})
+	eq(t, "given both ways", twice.Code, 2)
 }
 
 func TestInfoAndEgressShowEveryEnvironment(t *testing.T) {

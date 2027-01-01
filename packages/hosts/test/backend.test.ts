@@ -2,7 +2,7 @@
 // host joins with a token the API minted, shows up in the API's host list, and runs a sandbox's lifecycle, commands,
 // files, snapshots and forks; desktop, browser and SSH access come back as signed tunnel URLs.
 import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
-import { type ComputeApi, createComputeApi, joinTokenSpender } from "@kantel/compute";
+import { type ComputeApi, createComputeApi, isSnapshotNotHeld, joinTokenSpender } from "@kantel/compute";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BROWSER_DISPLAY_RECORD, BROWSER_SURFACE_MARK, createHostBackend } from "../src/backend.ts";
 import { createPortRouter } from "../src/ports.ts";
@@ -43,6 +43,9 @@ class FakeHost {
 	rangedReads = true;
 	/** Off: a kantel-host from before pages, which lists a whole folder whatever it is asked. */
 	pagedLists = true;
+	/** As a host from before `snapshot.read` was told the most wanted. */
+	ignoresMaxBytes = false;
+	readLimit: number | undefined;
 	/** The host images version it answers `host.images` with; absent, image patching is off on it. */
 	images?: string;
 	/** What its images' guest agent reports; absent, a host from before the guest agent said. */
@@ -66,8 +69,12 @@ class FakeHost {
 	processes?: (params: { [key: string]: unknown }) => unknown;
 	/** What its snapshots' answers say they were made on (`cpu`, `runtime`); absent, a host from before it said. */
 	madeOn?: { readonly [key: string]: unknown };
+	/** The snapshot its `snapshot.save` and `snapshot.keep` say they made, whichever they were asked for. */
+	saysMade?: string;
 	/** An error `snapshot.keep` answers instead of keeping, such as a conflict on its ID. */
 	keepRefusal?: { code: string; message: string };
+	/** What it refuses `snapshot.tree` and `snapshot.read` with, `not_found`. */
+	snapshotRefusal?: string;
 	/** What `snapshot.list` answers, and whether it refuses instead. */
 	listing: { id: string; sizeBytes?: number }[] = [];
 	listRefusal = false;
@@ -185,7 +192,7 @@ class FakeHost {
 				this.snapshots.set(String(p.snapshotId), new Map(sandbox.files));
 				if (message.method === "sandbox.stop") sandbox.state = "stopped";
 				return answer({
-					id: p.snapshotId,
+					id: (message.method === "snapshot.save" ? this.saysMade : undefined) ?? p.snapshotId,
 					sandboxId: sandbox.id,
 					kind: "auto",
 					sizeBytes: 42,
@@ -249,6 +256,8 @@ class FakeHost {
 			}
 			case "sandbox.files.list":
 			case "snapshot.tree": {
+				if (message.method === "snapshot.tree" && this.snapshotRefusal !== undefined)
+					return fail("not_found", this.snapshotRefusal);
 				const files = sandbox?.files ?? this.snapshots.get(String(p.snapshotId)) ?? new Map<string, string>();
 				const entries = [...files.keys()].sort().map((path) => ({
 					name: path.slice(path.lastIndexOf("/") + 1),
@@ -272,8 +281,13 @@ class FakeHost {
 					? fail("unsupported", "this sandbox's guest agent is from before it could list its processes")
 					: answer(this.processes(p));
 			case "snapshot.read": {
+				if (this.snapshotRefusal !== undefined) return fail("not_found", this.snapshotRefusal);
 				const data = this.snapshots.get(String(p.snapshotId))?.get(String(p.path));
-				return data === undefined ? fail("not_found", "no such file") : answer({ data: b64(data) });
+				if (data === undefined) return fail("not_found", "no such file");
+				const size = Buffer.byteLength(data);
+				if (this.readLimit !== undefined && size > this.readLimit)
+					return fail("invalid", `${String(p.path)} is ${size} bytes; read it from a running sandbox`);
+				return answer({ data: size > Number(p.maxBytes) && !this.ignoresMaxBytes ? "" : b64(data), size });
 			}
 			case "snapshot.delete":
 				this.snapshots.delete(String(p.snapshotId));
@@ -284,7 +298,7 @@ class FakeHost {
 				if (from === undefined) return fail("not_found", `no snapshot ${String(p.from)} on this host`);
 				this.snapshots.set(String(p.snapshotId), new Map(from));
 				// As a host whose source has lost its memory to pruning answers.
-				return answer({ id: p.snapshotId, kind: "saved", sizeBytes: 40, memory: false, base: "v2" });
+				return answer({ id: this.saysMade ?? p.snapshotId, kind: "saved", sizeBytes: 40, memory: false, base: "v2" });
 			}
 			case "snapshot.list":
 				return this.listRefusal
@@ -440,6 +454,21 @@ describe("the compute API on kantel-host hosts", () => {
 			code: "not_found",
 			status: 404,
 		});
+		// One over the API's 1 MiB is refused by its size, its bytes not sent; an older host sends them all the same.
+		const files = [...host.snapshots.values()].at(-1);
+		files?.set("/home/user/big.bin", "x".repeat(1024 * 1024 + 1));
+		const tooLarge = { code: "invalid", reason: "file_too_large" };
+		const readBig = () => root.readSnapshotFile(snapshotId, { path: "/home/user/big.bin" });
+		await expect(readBig()).rejects.toMatchObject(tooLarge);
+		expect(host.params.at(-1)).toMatchObject({ method: "snapshot.read", params: { maxBytes: 1024 * 1024 } });
+		host.ignoresMaxBytes = true;
+		await expect(readBig()).rejects.toMatchObject(tooLarge);
+		// And refuses one over its own limit in words of its own.
+		host.readLimit = 1024 * 1024;
+		await expect(readBig()).rejects.toMatchObject(tooLarge);
+		host.readLimit = undefined;
+		host.ignoresMaxBytes = false;
+		files?.delete("/home/user/big.bin");
 		const kept = (cursor?: string) =>
 			root.listSnapshotFiles(snapshotId, { limit: 2, ...(cursor === undefined ? {} : { cursor }) });
 		expect(await inPages(kept)).toEqual([["app.txt", "b.txt"], ["c.txt"]]);
@@ -1427,7 +1456,7 @@ describe("a restart on the latest base that fails on its host", () => {
 
 describe("saving a stopped sandbox on a host", () => {
 	async function connected(features: readonly string[]) {
-		const { service, root, backend } = setup();
+		const { service, api, root, backend } = setup();
 		const told = { ...facts, features: [...features] };
 		const token = await root.createHostJoinToken({ name: "box-1" });
 		const { hostId } = await service.register({ token: token.token, facts: told });
@@ -1439,8 +1468,31 @@ describe("saving a stopped sandbox on a host", () => {
 		await root.writeFile(sandbox.id, { path: "/home/user/app.txt", content: "v1" });
 		const stopped = await root.stopSandbox(sandbox.id, { wait: true });
 		const stopSnapshot = String(host.params.find((call) => call.method === "sandbox.stop")?.params.snapshotId);
-		return { service, hostId, root, host, backend, sandbox, stopped, stopSnapshot };
+		return { service, hostId, api, root, host, backend, sandbox, stopped, stopSnapshot };
 	}
+
+	it.each([
+		{ it: "kept", method: "snapshot.keep" },
+		{ it: "taken", method: "snapshot.save" },
+	])(
+		"refuses one $it that its host names as another, leaving what was asked for to be cleaned up",
+		async ({ method }) => {
+			const { hostId, api, root, host, sandbox, stopSnapshot } = await connected(["snapshot-keep"]);
+			if (method === "snapshot.save") await root.startSandbox(sandbox.id, { wait: true });
+			host.saysMade = stopSnapshot;
+			const refused = await failure(root.saveSnapshot({ name: "kept", sandboxId: sandbox.id }));
+			expect([refused.status, refused.code]).toEqual([503, "unavailable"]);
+			const asked = host.params.findLast((call) => call.method === method)?.params.snapshotId;
+			const [left, ...others] = (await api.store.snapshots.list({ sandboxId: sandbox.id })).filter(
+				({ kind }) => kind === "saved",
+			);
+			expect(others).toEqual([]);
+			expect(left).toMatchObject({ state: "creating", taking: true, ref: `${hostId}/${String(asked)}` });
+			// Nothing is deleted yet: not the one it named, nor the one asked for, which it may be making still.
+			expect(host.calls).not.toContain("snapshot.delete");
+			expect((await root.listSnapshots({ kind: "saved" })).items).toEqual([]);
+		},
+	);
 
 	it("reads each snapshot's full size from a host that measures them, for a limit on saved bytes", async () => {
 		const { hostId, host, backend } = await connected(["snapshot-keep", "snapshot-sizes"]);
@@ -1455,6 +1507,25 @@ describe("saving a stopped sandbox on a host", () => {
 		// A host that can't answer: an error, not a guess.
 		host.listRefusal = true;
 		await expect(backend.snapshotSizes(hostId)).rejects.toMatchObject({ code: "unavailable" });
+	});
+
+	it("tells a host that hasn't the snapshot from a path that isn't in it", async () => {
+		const { hostId, host, backend } = await connected([]);
+		for (const [refusal, lacks] of [
+			["no snapshot snap_1 on this host", true],
+			["snapshot snap_1 has no files on this host", true],
+			["no file /home/user/none in snapshot snap_1", false],
+			["no file /no snapshot snap_1 on this host", false],
+			["no snapshot snap_2 on this host", false],
+		] as const) {
+			host.snapshotRefusal = refusal;
+			const [ref, path] = [`${hostId}/snap_1`, "/home/user/none"];
+			for (const read of [() => backend.readSnapshotFile(ref, path, 10), () => backend.listSnapshotFiles(ref, path)]) {
+				const error = await read().catch((thrown: unknown) => thrown);
+				expect(error).toMatchObject({ code: "not_found", message: refusal });
+				expect(isSnapshotNotHeld(error)).toBe(lacks);
+			}
+		}
 	});
 
 	it("says nothing of snapshots' full sizes for a host that doesn't measure them, and doesn't ask it", async () => {

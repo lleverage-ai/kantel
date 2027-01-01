@@ -46,19 +46,28 @@ func environments() cli.Section {
 func envListCommand() *cli.Command {
 	return &cli.Command{
 		Name: "env list", Summary: "The account's environments, or a sandbox's in order",
-		Flags: []cli.Flag{{Name: "sandbox", Type: cli.String, Value: "<sandbox>",
-			Description: "A sandbox's environments instead, in order: what each loses to a later one, and what is pending"}},
-		Details: sandboxEnvironmentsDetails,
+		Args: []cli.Arg{{Name: sandboxWord, Optional: true}},
+		// How a sandbox was given before it was the argument.
+		Flags: []cli.Flag{{Name: sandboxWord, Type: cli.String, Value: "<sandbox>", Hidden: true, Description: "As the argument"}},
+		Details: "Given a sandbox, it lists that one's instead: what each loses to a later one, and what is pending.\n\n" +
+			sandboxEnvironmentsDetails,
 		Examples: []cli.Example{
 			{What: "The account's environments", Line: "kantel env list"},
-			{What: "A sandbox's, in order", Line: "kantel env ls --sandbox sbx_4kq9x2mt"},
+			{What: "A sandbox's, in order", Line: "kantel env list sbx_4kq9x2mt"},
 		},
 		Run: func(c *cli.Context) error {
+			id, ok := c.Optional(0)
+			if flag, given := c.Str(sandboxWord); given {
+				if ok {
+					return cli.Usage("give the sandbox once: kantel env list <sandbox>")
+				}
+				id, ok = flag, true
+			}
 			client, err := Client(c)
 			if err != nil {
 				return err
 			}
-			if id, ok := c.Str("sandbox"); ok {
+			if ok {
 				var raw json.RawMessage
 				list, err := client.ListSandboxEnvironments(c.Ctx, id, api.Raw(&raw))
 				if err != nil {

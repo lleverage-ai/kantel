@@ -50,6 +50,8 @@ import {
 	type HostSigningParams,
 	type HostSnapshot,
 	type HostSnapshotKeep,
+	type HostSnapshotRead,
+	type HostSnapshotReadParams,
 	type HostStickyCommitParams,
 	type HostStickyCommitResult,
 	type HostTemplateBuild,
@@ -138,7 +140,7 @@ interface Calls extends Record<HostMethod, Untyped> {
 	"snapshot.keep": Call<HostSnapshotKeep, HostSnapshot>;
 	"snapshot.delete": Untyped;
 	"snapshot.tree": Result<HostFileList>;
-	"snapshot.read": Untyped;
+	"snapshot.read": Call<HostSnapshotReadParams, HostSnapshotRead>;
 	"port.open": Untyped;
 	"host.update": Untyped;
 	"host.images": Result<HostImages>;

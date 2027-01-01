@@ -144,9 +144,9 @@ func (f *upgradeMicrovmTier) GuestFeatures(context.Context, string) ([]string, e
 	return guest.Features, nil
 }
 
-func (f *upgradeMicrovmTier) HasSnapshot(id string) bool {
+func (f *upgradeMicrovmTier) HasSnapshot(id string) (bool, error) {
 	_, ok := f.snapshots[id]
-	return ok
+	return ok, nil
 }
 
 func (f *upgradeMicrovmTier) Create(ctx context.Context, p proto.CreateParams) (proto.SandboxInfo, error) {
@@ -951,12 +951,14 @@ func TestDeletingAnUpgradedIsolateKeepsItsSnapshots(t *testing.T) {
 		if _, err := iso.Get(id); err == nil {
 			t.Fatalf("keep %v: the isolate is still there", keep)
 		}
-		data, err := iso.SnapshotRead("snap_stopped", "/workspace/a.txt")
+		data, _, err := iso.SnapshotRead("snap_stopped", "/workspace/a.txt", 1<<20)
 		switch {
 		case keep && (err != nil || string(data) != "a\n"):
 			t.Fatalf("its snapshot after the upgrade's delete: %q %v", data, err)
-		case !keep && iso.HasSnapshot("snap_stopped"):
-			t.Fatal("a plain delete left its automatic snapshot")
+		case !keep:
+			if has, err := iso.HasSnapshot("snap_stopped"); has || err != nil {
+				t.Fatalf("a plain delete left its automatic snapshot: %v %v", has, err)
+			}
 		}
 	}
 }

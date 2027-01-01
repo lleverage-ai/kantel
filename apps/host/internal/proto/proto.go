@@ -12,10 +12,17 @@
 // features that announce them in the file named for it.
 package proto
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+)
 
 // ProtocolVersion is bumped on any incompatible change; Kantel refuses a host whose version it doesn't speak.
 const ProtocolVersion = 1
+
+// MaxMessageBytes is the largest message either end takes: one past it ends the link. Kantel's side is
+// HOST_MAX_MESSAGE_BYTES in packages/hosts/src/protocol/link.ts.
+const MaxMessageBytes = 64 << 20
 
 // Message is any text frame. Type says which fields are set.
 type Message struct {
@@ -52,7 +59,8 @@ type Message struct {
 	// stream.ack, on a file stream (FeatureFileStreams) or a port's (FeaturePortAcks): the bytes of it its receiver has
 	// taken so far. Host → Kantel on a write or what a port is sent, the sandbox's, sent every FileStreamAckBytes or so
 	// and once nothing waits for it; Kantel → host on a read or what a port sends (Acks), its reader's. The sender keeps
-	// within FileStreamWindowBytes of it.
+	// within FileStreamWindowBytes of it. On a signing.ack (Kantel → host), the SigningBatch of the one batch whose
+	// decisions are all stored.
 	Acked int64 `json:"acked,omitempty"`
 
 	// usage (host → Kantel): one tick of the host's and its sandboxes' readings. Its answer, on a connection whose
@@ -106,6 +114,13 @@ const (
 )
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
+
+// IsNotFound says whether err is the host's answer that it hasn't what was asked for, which Kantel takes as proof: any
+// other failure leaves that open.
+func IsNotFound(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Code == ErrNotFound
+}
 
 // MemoryDroppedError is a failed start's error once the host has let go of the sandbox's memory: sent as an Error with
 // MemoryDropped.
@@ -161,4 +176,8 @@ type Event struct {
 	Egress []EgressRecord `json:"egress,omitempty"`
 	// Signing, for "signing" events: the host's Git signing decisions (FeatureGitSigning), at most 100 to an event.
 	Signing []SigningRecord `json:"signing,omitempty"`
+	// SigningBatch, on a connection whose welcome had SigningAcks, numbers the event's batch and asks for a signing.ack of
+	// it. SigningDropped is how many decisions the host let go of since it last said, for want of room.
+	SigningBatch   int64 `json:"signingBatch,omitempty"`
+	SigningDropped int64 `json:"signingDropped,omitempty"`
 }

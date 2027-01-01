@@ -79,7 +79,7 @@ kantel new --type microvm --env work --env lleverage-github
 
 Where two set the same variable, secret file path or repository path, the later one wins: here `lleverage-github`'s `GH_TOKEN` over any `GH_TOKEN` in `work`. A protected variable's value comes from the environment that wins its name. Grants add up: the sandbox has every environment's, and where a deny and an allow both match a request, the deny wins. The sandbox's own variables come last, over all of them.
 
-`kantel env ls --sandbox <sandbox>` lists a sandbox's environments in order, with what each loses to a later one, as the console's sandbox page does.
+`kantel env list <sandbox>` lists a sandbox's environments in order, with what each loses to a later one, as the console's sandbox page does.
 
 ## Attach and detach
 

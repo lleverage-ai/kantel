@@ -7,8 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -211,7 +209,7 @@ func (f *follower) ask(once func(ctx context.Context, retry bool) error, final f
 		}
 		why := transient(err)
 		if deadline {
-			why = fmt.Sprintf("Kantel didn't answer within %d s", int(math.Round(limit.Seconds())))
+			why = "Kantel didn't answer within " + cli.Duration(limit.Seconds())
 		}
 		if why == "" {
 			return err
@@ -417,7 +415,7 @@ func (f *follower) printEnd(command *api.Command) {
 	if command.State == api.CommandStateTimedOut {
 		after := ""
 		if f.o.limitSeconds != nil {
-			after = fmt.Sprintf(" after %d s", *f.o.limitSeconds)
+			after = " after " + cli.Duration(float64(*f.o.limitSeconds))
 		}
 		note := "kantel: the command timed out" + after + " and was killed"
 		if f.o.noLimit {

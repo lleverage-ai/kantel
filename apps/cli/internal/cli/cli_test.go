@@ -60,7 +60,7 @@ func TestMinutes(t *testing.T) {
 	for _, given := range []string{"", "0", "4m", "-5", "1.5h", "30s", "1h30m", "2 h", "never", "99999999999999999999", "9223372036854775807d"} {
 		_, err := Minutes(given, "--idle-stop", 5)
 		var refused *Error
-		want := `--idle-stop must be a time of at least 5 min, in minutes, or as 30m, 2h or 1d, not "` + given + `"`
+		want := `--idle-stop must be a time of at least 5m, in minutes, or as 30m, 2h or 1d, not "` + given + `"`
 		if !errors.As(err, &refused) || refused.Exit != ExitUsage || refused.Message != want {
 			t.Errorf("%q: %v", given, err)
 		}
@@ -80,9 +80,9 @@ func TestTimesInOtherUnits(t *testing.T) {
 		"seconds": {Seconds, 0, map[string]int64{"0": 0, "300": 300, "90s": 90, "5m": 300, "10m": 600, "1h": 3600},
 			[]string{"", "5 m", "1.5m", "-1", "5M", "9223372036854775807m"}, "--x must be a time, in seconds, or as 90s or 5m, not "},
 		"hours": {Hours, 1, map[string]int64{"168": 168, "12h": 12, "7d": 168, "120m": 2},
-			[]string{"0", "90m", "3600s", "never"}, "--x must be a time of at least 1 h, in whole hours, or as 12h or 7d, not "},
+			[]string{"0", "90m", "3600s", "never"}, "--x must be a time of at least 1h, in whole hours, or as 12h or 7d, not "},
 		"days": {Days, 1, map[string]int64{"30": 30, "30d": 30, "48h": 2},
-			[]string{"0", "0d", "36h", "86400s"}, "--x must be a time of at least 1 d, in whole days, or as 48h or 30d, not "},
+			[]string{"0", "0d", "36h", "86400s"}, "--x must be a time of at least 1d, in whole days, or as 48h or 30d, not "},
 	} {
 		for given, want := range c.given {
 			if got, err := c.read(given, "--x", c.min); err != nil || got != want {

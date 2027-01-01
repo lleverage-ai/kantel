@@ -55,12 +55,31 @@ impl Workspace for Slow {
 }
 
 /// The reference provider, where the host writes `path` (as a host command's outputs would) just before the
-/// command's own commit, which the store then refuses if `fail`.
+/// command's own commit, which the store then refuses if `fail`, or before it refuses the command's `large.bin`.
 struct HostFirst {
     inner: Arc<dyn Workspace>,
     records: Arc<RecordProvider>,
     path: &'static str,
     fail: bool,
+}
+
+impl HostFirst {
+    async fn write(&self) -> anyhow::Result<()> {
+        let now = self.inner.view().await?;
+        let staged = self.inner.stage(self.path, b"host\n".to_vec()).await?;
+        let host = Commit {
+            operation_id: "host".into(),
+            base: now.generation,
+            puts: vec![kantel_isolate::workspace::Put {
+                path: self.path.into(),
+                blob: staged.blob,
+                mode: None,
+            }],
+            ..Commit::default()
+        };
+        self.inner.commit(host).await?;
+        Ok(())
+    }
 }
 
 impl Workspace for HostFirst {
@@ -79,23 +98,17 @@ impl Workspace for HostFirst {
         self.inner.read(file, cap, charge)
     }
     fn stage<'a>(&'a self, path: &'a str, bytes: Vec<u8>) -> BoxFuture<'a, anyhow::Result<Staged>> {
+        if path == "large.bin" {
+            return Box::pin(async {
+                self.write().await?;
+                anyhow::bail!("file too large")
+            });
+        }
         self.inner.stage(path, bytes)
     }
     fn commit(&self, commit: Commit) -> BoxFuture<'_, anyhow::Result<CommitReply>> {
         Box::pin(async move {
-            let now = self.inner.view().await?;
-            let staged = self.inner.stage(self.path, b"host\n".to_vec()).await?;
-            let host = Commit {
-                operation_id: "host".into(),
-                base: now.generation,
-                puts: vec![kantel_isolate::workspace::Put {
-                    path: self.path.into(),
-                    blob: staged.blob,
-                    mode: None,
-                }],
-                ..Commit::default()
-            };
-            self.inner.commit(host).await?;
+            self.write().await?;
             if self.fail {
                 self.records.inject("s", Fault::Fail);
             }
@@ -107,7 +120,8 @@ impl Workspace for HostFirst {
     }
 }
 
-/// The reference provider, whose failed commits say a quota refused them: the embedder's detail beside the error.
+/// The reference provider, whose failed commits say a quota refused them: the embedder's detail beside the error. It
+/// takes no file called `large.bin`.
 struct OverQuota {
     inner: Arc<dyn Workspace>,
     detail: serde_json::Map<String, Value>,
@@ -129,6 +143,9 @@ impl Workspace for OverQuota {
         self.inner.read(file, cap, charge)
     }
     fn stage<'a>(&'a self, path: &'a str, bytes: Vec<u8>) -> BoxFuture<'a, anyhow::Result<Staged>> {
+        if path == "large.bin" {
+            return Box::pin(async { anyhow::bail!("file too large") });
+        }
         self.inner.stage(path, bytes)
     }
     fn commit(&self, commit: Commit) -> BoxFuture<'_, anyhow::Result<CommitReply>> {
@@ -305,6 +322,29 @@ fn the_guest_shell_commits_to_a_persistent_workspace_and_reports_unsaved_changes
     );
     assert!(!records.files("s").contains_key("full.txt"));
 
+    // A file the workspace won't take: nothing of the command's is saved, and its reply has its output and says why.
+    let refusing: Arc<dyn Workspace> = Arc::new(OverQuota {
+        inner: open(),
+        detail: serde_json::Map::new(),
+    });
+    let reply = io.block_on(run(
+        &shell,
+        refusing,
+        "echo done && echo 1 > kept.txt && echo 2 > large.bin",
+    ));
+    assert_eq!(reply["exitCode"], 1, "{reply}");
+    assert_eq!(reply["stdout"], "done\n", "{reply}");
+    assert_eq!(reply["commit"]["status"], "failed", "{reply}");
+    assert_eq!(reply["changed"], json!([]), "{reply}");
+    assert!(
+        reply["stderr"].as_str().unwrap().ends_with(
+            "kantel: the command's file changes weren't saved: large.bin: file too large\n"
+        ),
+        "{reply}"
+    );
+    assert!(reply["manifest"].get("kept.txt").is_none(), "{reply}");
+    assert!(!records.files("s").contains_key("kept.txt"));
+
     // Refused after the host wrote too: the command's change isn't saved, but the reply has the host's file.
     let host_first: Arc<dyn Workspace> = Arc::new(HostFirst {
         inner: open(),
@@ -317,6 +357,23 @@ fn the_guest_shell_commits_to_a_persistent_workspace_and_reports_unsaved_changes
     assert!(reply["manifest"].get("host.txt").is_some(), "{reply}");
     assert!(reply["manifest"].get("mine.txt").is_none(), "{reply}");
     assert_eq!(reply["changed"], json!(["host.txt"]), "{reply}");
+
+    // And where it is a file of the command's that is refused, before there is a commit.
+    let host_first: Arc<dyn Workspace> = Arc::new(HostFirst {
+        inner: open(),
+        records: records.clone(),
+        path: "meanwhile.txt",
+        fail: false,
+    });
+    let reply = io.block_on(run(
+        &shell,
+        host_first,
+        "rm host.txt && echo mine > mine.txt && echo 2 > large.bin",
+    ));
+    assert_eq!(reply["commit"]["status"], "failed", "{reply}");
+    assert!(reply["manifest"].get("host.txt").is_some(), "{reply}");
+    assert!(reply["manifest"].get("mine.txt").is_none(), "{reply}");
+    assert_eq!(reply["changed"], json!(["meanwhile.txt"]), "{reply}");
 
     // Stopped while its commit is in flight: the commit isn't cut off, and the reply says what the workspace holds
     // (here the commit landed, so the file is in it).

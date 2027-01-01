@@ -53,3 +53,16 @@ export interface HostSnapshotKeep {
  * `SnapshotBundleVersion`), which hosts fetch from each other by themselves.
  */
 export const SNAPSHOT_VERSIONS = { disk: "disk", memory: "memory" } as const;
+
+/** `snapshot.read`'s params: the file's bytes are wanted only up to `maxBytes`, which a host from before it ignores. */
+export interface HostSnapshotReadParams {
+	readonly snapshotId: string;
+	readonly path: string;
+	readonly maxBytes: number;
+}
+
+/** `snapshot.read`'s answer: the file in base64, empty where `size` is past `maxBytes`. */
+export interface HostSnapshotRead {
+	readonly data: string;
+	readonly size: number;
+}

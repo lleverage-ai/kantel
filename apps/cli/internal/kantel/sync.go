@@ -1,6 +1,6 @@
 package kantel
 
-// kantel sync <sandbox> --git: brings a git checkout in a microVM to this working tree by sending one patch against the
+// kantel sync <sandbox>: brings a git checkout in a microVM to this working tree by sending one patch against the
 // commit the checkout started from, rather than every file as kantel push does. The sandbox's clone, its node_modules
 // and its build caches stay; only the difference goes over.
 //
@@ -64,7 +64,7 @@ func short(commit string) string {
 func gitOut(cwd string, args []string, env []string, input *string) ([]byte, error) {
 	run, err := runGit(cwd, args, env, input)
 	if err != nil {
-		return nil, cli.Fail("couldn't run git (" + err.Error() + "): kantel sync --git needs git on your PATH")
+		return nil, cli.Fail("couldn't run git (" + err.Error() + "): kantel sync needs git on your PATH")
 	}
 	if run.code != 0 {
 		why := run.stderr
@@ -80,11 +80,11 @@ func gitOut(cwd string, args []string, env []string, input *string) ([]byte, err
 func repositoryTop(dir string) (string, error) {
 	run, err := runGit(dir, []string{"rev-parse", "--show-toplevel"}, nil, nil)
 	if err != nil {
-		return "", cli.Fail("couldn't run git (" + err.Error() + "): kantel sync --git needs git on your PATH")
+		return "", cli.Fail("couldn't run git (" + err.Error() + "): kantel sync needs git on your PATH")
 	}
 	top := strings.TrimSpace(string(run.stdout))
 	if run.code != 0 || top == "" {
-		return "", cli.Fail(dir + " isn't in a git working tree: sync --git sends a patch of one; kantel push copies any directory")
+		return "", cli.Fail(dir + " isn't in a git working tree: sync sends a patch of one; kantel push copies any directory")
 	}
 	return resolvePath(dir, top), nil
 }
@@ -148,7 +148,7 @@ var (
 func resolveLocalBase(top string, base chosenBase) (string, error) {
 	run, err := runGit(top, []string{"rev-parse", "--verify", "--quiet", base.Commit + "^{commit}"}, nil, nil)
 	if err != nil {
-		return "", cli.Fail("couldn't run git (" + err.Error() + "): kantel sync --git needs git on your PATH")
+		return "", cli.Fail("couldn't run git (" + err.Error() + "): kantel sync needs git on your PATH")
 	}
 	commit := strings.TrimSpace(string(run.stdout))
 	if run.code != 0 || !fullCommit.MatchString(commit) {
@@ -418,10 +418,10 @@ func probeCheckout(ctx context.Context, client *api.Client, sandboxID, p string)
 	first, _, _ := strings.Cut(strings.TrimSpace(r.Stdout), "\n")
 	switch first {
 	case "missing":
-		return checkout{}, cli.Fail(fmt.Sprintf("%s isn't in %s: sync --git needs a clone of this repository there (--to names another "+
+		return checkout{}, cli.Fail(fmt.Sprintf("%s isn't in %s: sync needs a clone of this repository there (--to names another "+
 			"path); kantel push copies the whole tree", p, sandboxID))
 	case "not-git":
-		return checkout{}, cli.Fail(fmt.Sprintf("%s in %s isn't a git checkout: sync --git needs a clone of this repository there; kantel "+
+		return checkout{}, cli.Fail(fmt.Sprintf("%s in %s isn't a git checkout: sync needs a clone of this repository there; kantel "+
 			"push copies the whole tree", p, sandboxID))
 	}
 	values := map[string]string{}
@@ -431,10 +431,10 @@ func probeCheckout(ctx context.Context, client *api.Client, sandboxID, p string)
 		}
 	}
 	if values["gzip"] != "yes" {
-		return checkout{}, cli.Fail(sandboxID + " has no gzip, which sync --git needs")
+		return checkout{}, cli.Fail(sandboxID + " has no gzip, which sync needs")
 	}
 	if values["flock"] != "yes" {
-		return checkout{}, cli.Fail(sandboxID + " has no flock, which sync --git needs so two syncs into one checkout take turns: install " +
+		return checkout{}, cli.Fail(sandboxID + " has no flock, which sync needs so two syncs into one checkout take turns: install " +
 			"util-linux there (apt-get install util-linux)")
 	}
 	top := values["top"]
@@ -587,7 +587,7 @@ func syncGit(ctx context.Context, client *api.Client, sandboxID string, o syncOp
 	if sandbox != nil && sandbox.Type != api.SandboxTypeMicrovm {
 		cancelProbe()
 		probing.Wait()
-		return nil, cli.Fail(sandboxID + " is an isolate: sync --git needs a microVM, with git")
+		return nil, cli.Fail(sandboxID + " is an isolate: sync needs a microVM, with git")
 	}
 	probing.Wait()
 	if probeErr != nil {
@@ -659,9 +659,9 @@ func syncGit(ctx context.Context, client *api.Client, sandboxID string, o syncOp
 	case exitReset:
 		return nil, cli.Fail(fmt.Sprintf("couldn't reset %s to %s%s", where, short(base), why))
 	case exitNoLock:
-		return nil, cli.Fail(sandboxID + " has no flock, which sync --git needs: install util-linux there")
+		return nil, cli.Fail(sandboxID + " has no flock, which sync needs: install util-linux there")
 	case exitBusy:
-		return nil, cli.Fail(fmt.Sprintf("another sync into %s has been running for %d minutes: try again once it ends", where, lockWaitSeconds/60))
+		return nil, cli.Fail(fmt.Sprintf("another sync into %s has been running for %s: try again once it ends", where, cli.Duration(lockWaitSeconds)))
 	case exitApply:
 		return nil, cli.Fail(fmt.Sprintf("the patch didn't apply to %s%s. It's left at %s, with nothing applied", where, why, short(base)))
 	case exitTree:

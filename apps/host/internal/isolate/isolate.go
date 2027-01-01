@@ -105,6 +105,9 @@ type Manager struct {
 	// autoMu is held while snapshots are removed (pruneAuto, a sandbox's delete, DeleteSnapshot) and while one is kept
 	// as a saved snapshot (KeepSnapshot), so a keep never copies a snapshot being removed.
 	autoMu sync.Mutex
+	// uses is what a collection of blobs must leave (collect.go), and largeDeletes asks for one soon.
+	uses         blobUses
+	largeDeletes chan struct{}
 	// runtimeInfo is what the runtime last said it is (its /healthz), nil until one has answered (or, for the VM
 	// runtime, until a template made from these images is found on disk with its record).
 	runtimeInfo atomic.Pointer[proto.IsolateRuntime]
@@ -154,7 +157,7 @@ func New(cfg Config) (*Manager, error) {
 			return nil, err
 		}
 	}
-	m := &Manager{cfg: cfg, log: cfg.Log.With("tier", Tier), sandboxes: map[string]*sandbox{}, runtimes: map[string]*runtime{}, stopReap: make(chan struct{}), prepared: make(chan struct{})}
+	m := &Manager{cfg: cfg, log: cfg.Log.With("tier", Tier), sandboxes: map[string]*sandbox{}, runtimes: map[string]*runtime{}, stopReap: make(chan struct{}), largeDeletes: make(chan struct{}, 1), prepared: make(chan struct{})}
 	m.loadRuntimeInfo()
 	sbs, _ := os.ReadDir(filepath.Join(root, "sandboxes"))
 	for _, e := range sbs {
@@ -173,6 +176,7 @@ func New(cfg Config) (*Manager, error) {
 		m.sandboxes[s.meta.ID] = s
 	}
 	go m.reap()
+	go m.collect()
 	return m, nil
 }
 

@@ -1576,9 +1576,9 @@ describe("numbered usage ticks sent again after a reconnect", () => {
 			...inner,
 			sandboxes: {
 				...inner.sandboxes,
-				get: async (id) => {
-					if (down) throw new Error("store down");
-					return inner.sandboxes.get(id);
+				list: async (where, anyOf) => {
+					if (down && anyOf?.id !== undefined) throw new Error("store down");
+					return inner.sandboxes.list(where, anyOf);
 				},
 			},
 		};
@@ -1590,7 +1590,7 @@ describe("numbered usage ticks sent again after a reconnect", () => {
 			seq: 1,
 			run: RUN,
 		});
-		// One that stopped is looked up by itself, after the running one's readings were gathered.
+		// One that stopped is loaded in the batched lookup, after the running list was read.
 		await tom.stopSandbox(stopped.id, { wait: true });
 		down = true;
 		await expect(api.service.sampleUsage()).rejects.toThrow("store down");
@@ -2425,11 +2425,12 @@ describe("sampleUsage scoping", () => {
 		expect(getIds).not.toContain(rootBox.id);
 	});
 
-	it("resolves uncached sandboxes in one batched sandboxesRead call without reading non-exporting sandboxes whole", async () => {
+	it("resolves uncached sandboxes and loads stopped exporting sandboxes in one batch each without reading non-exporting sandboxes whole", async () => {
 		const clock = ROLLUP_MS * 1000;
 		const store = createMemoryStore();
 		const { backend } = hostless(() => clock);
 		const readBatches: string[][] = [];
+		const idListBatches: string[][] = [];
 		const getIds: string[] = [];
 		const watched: ComputeStore = {
 			...store,
@@ -2439,6 +2440,10 @@ describe("sampleUsage scoping", () => {
 			},
 			sandboxes: {
 				...store.sandboxes,
+				list: (where, anyOf) => {
+					if (where === undefined && anyOf?.id !== undefined) idListBatches.push([...anyOf.id]);
+					return store.sandboxes.list(where, anyOf);
+				},
 				get: (id) => {
 					getIds.push(id);
 					return store.sandboxes.get(id);
@@ -2447,13 +2452,19 @@ describe("sampleUsage scoping", () => {
 		};
 		const { api, tom, root } = setup(backend, () => clock, watched);
 		const tomRunning = await tom.createSandbox({ wait: true });
-		const tomStopped = await tom.createSandbox({ wait: true });
+		const tomStopped = await Promise.all(Array.from({ length: 3 }, () => tom.createSandbox({ wait: true })));
 		const otherBoxes = await Promise.all(Array.from({ length: 5 }, () => root.createSandbox({ wait: true })));
 		await api.service.recordUsage(
 			STUB_HOST_ID,
 			tick(clock, [
 				{ id: tomRunning.id, kind: "microvm", cpu: 0.2, memUsedBytes: 100 * MIB, memLimitBytes: 0 },
-				{ id: tomStopped.id, kind: "microvm", cpu: 0.4, memUsedBytes: 120 * MIB, memLimitBytes: 0 },
+				...tomStopped.map((box) => ({
+					id: box.id,
+					kind: "microvm" as const,
+					cpu: 0.4,
+					memUsedBytes: 120 * MIB,
+					memLimitBytes: 0,
+				})),
 				...otherBoxes.map((box) => ({
 					id: box.id,
 					kind: "microvm" as const,
@@ -2463,17 +2474,22 @@ describe("sampleUsage scoping", () => {
 				})),
 			]),
 		);
-		await tom.stopSandbox(tomStopped.id, { wait: true });
+		await Promise.all(tomStopped.map((box) => tom.stopSandbox(box.id, { wait: true })));
 
 		readBatches.length = 0;
+		idListBatches.length = 0;
 		getIds.length = 0;
 		const samples = await api.service.sampleUsage(new Set([tomRunning.accountId]));
-		expect(samples.map((sample) => sample.sandboxId).sort()).toEqual([tomRunning.id, tomStopped.id].sort());
-		// All uncached non-running sandboxes (tom's stopped one + root's 5) were resolved in one batched call.
+		expect(samples.map((sample) => sample.sandboxId).sort()).toEqual(
+			[tomRunning.id, ...tomStopped.map((box) => box.id)].sort(),
+		);
+		// All uncached non-running sandboxes (tom's 3 stopped + root's 5) were resolved in one batched call.
 		expect(readBatches).toHaveLength(1);
-		expect(readBatches[0]?.sort()).toEqual([tomStopped.id, ...otherBoxes.map((box) => box.id)].sort());
-		// Only tom's stopped sandbox (which exports) was loaded whole; none of root's 5 were.
-		expect(getIds).toEqual([tomStopped.id]);
+		expect(readBatches[0]?.sort()).toEqual([...tomStopped, ...otherBoxes].map((box) => box.id).sort());
+		// Only tom's 3 stopped sandboxes (which export) were loaded whole, in one batched list; none via per-sandbox get.
+		expect(idListBatches).toHaveLength(1);
+		expect(idListBatches[0]?.sort()).toEqual(tomStopped.map((box) => box.id).sort());
+		expect(getIds).toEqual([]);
 	});
 
 	it("persists five-minute rollups with expected (no extra sandbox read) and bounded concurrency", async () => {

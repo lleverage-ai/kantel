@@ -1,6 +1,6 @@
 // A sandbox's snapshots, the saved ones, and the files in one.
 
-import type { Snapshot } from "@kantel/api/sdk";
+import { KantelApiError, type Snapshot } from "@kantel/api/sdk";
 import {
 	FilesRefusedError,
 	FileTooLargeError,
@@ -10,7 +10,7 @@ import {
 } from "@kantel/ui";
 import { absolute, contentBytes, folderPages, refusedPath } from "./files.ts";
 import { baseFieldOf } from "./images.ts";
-import { actorName, after, allPages, type Context, historyPage, isCode, LIST_PAGE } from "./shared.ts";
+import { actorName, after, allPages, type Context, historyPage, LIST_PAGE } from "./shared.ts";
 
 type UiSandboxSnapshot = Awaited<ReturnType<SnapshotsSource["history"]>>["items"][number];
 type UiSnapshotReason = UiSandboxSnapshot["reason"];
@@ -151,9 +151,7 @@ export function snapshotsSource({ api, sandboxNames }: Context): SnapshotsSource
 				const file = await api.readSnapshotFile(snapshotId, { path: absolute(path), encoding: "base64" });
 				return { bytes: contentBytes(file), size: file.size };
 			} catch (error) {
-				// The gateway's words for one over its 1 MiB, and a host's for one over its own 16.
-				if (isCode(error, "invalid") && /larger than|read it from a running sandbox/.test((error as Error).message))
-					throw new FileTooLargeError();
+				if (error instanceof KantelApiError && error.reason === "file_too_large") throw new FileTooLargeError();
 				// One that isn't there (any more), or is a link to a folder, is a refusal, not worth trying again.
 				if (refusedPath(error)) throw new FilesRefusedError(error.message);
 				throw error;

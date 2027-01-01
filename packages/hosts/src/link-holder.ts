@@ -53,6 +53,8 @@ import {
 export const UNSAID_BYTES = 8 * 1024 * 1024;
 /** Usage ticks kept that were said and not taken yet, an hour's: past it the oldest is the host's alone to say again. */
 const MAX_TICKS = 720;
+/** The most batches of signing decisions not settled yet: more than the host itself keeps (1,000 decisions, in hundreds). */
+const MAX_SIGNINGS = 100;
 /** A command's output on its way to the control plane; past it, the call fails as a dropped link's does. */
 const EVENTS_BYTES = 4 * 1024 * 1024;
 /** What a port or file may have on its way to the control plane. */
@@ -103,6 +105,8 @@ interface Link {
 	capacity: HostCapacity;
 	/** Usage ticks not taken yet, oldest first, and the last seat each was said to. */
 	readonly ticks: Map<number, { readonly usage: unknown; readonly taken: () => void; saidTo?: Seat }>;
+	/** What acknowledges each batch of signing decisions said and not settled yet. */
+	readonly signings: Map<number, () => void>;
 	/** What of sandboxes' states and heartbeats a later hello said over again. */
 	covered: number;
 	last: number;
@@ -184,8 +188,14 @@ export function createLinkHolder(options: LinkHolderOptions): LinkHolder {
 			if (tick !== undefined) tick.saidTo = seat;
 		}
 		const { taken, dropped } = await within(seat.say(items), ANSWER_MS, "Saying what the host said");
-		for (const n of taken) link.ticks.get(n)?.taken();
-		for (const n of [...taken, ...dropped]) link.ticks.delete(n);
+		for (const n of taken) {
+			link.ticks.get(n)?.taken();
+			link.signings.get(n)?.();
+		}
+		for (const n of [...taken, ...dropped]) {
+			link.ticks.delete(n);
+			link.signings.delete(n);
+		}
 	};
 
 	const ask = async <T>(question: SeatQuestion, ...params: readonly unknown[]): Promise<T> => {
@@ -408,6 +418,7 @@ export function createLinkHolder(options: LinkHolderOptions): LinkHolder {
 			waiting: new Set(),
 			capacity: hello.capacity,
 			ticks: new Map(),
+			signings: new Map(),
 			covered: 0,
 			last: 0,
 			ended,
@@ -418,6 +429,7 @@ export function createLinkHolder(options: LinkHolderOptions): LinkHolder {
 					link.over = over;
 					link.pump.stop();
 					link.ticks.clear();
+					link.signings.clear();
 					settle(over);
 					wake(link);
 					// Once the control plane has heard that it ended.
@@ -478,7 +490,17 @@ export function createLinkHolder(options: LinkHolderOptions): LinkHolder {
 		},
 		onEvent: (_, event) => say({ kind: "event", event }),
 		onEgress: (_, records) => say({ kind: "egress", records }),
-		onSigning: (_, records) => say({ kind: "signing", records }),
+		onSigning(_, records) {
+			const link = current;
+			if (link === undefined) return undefined;
+			return new Promise<void>((stored) => {
+				// A seat that went, or is from before it settled them, never does: the host sends those again, and the oldest go.
+				const [oldest] = link.signings.keys();
+				if (oldest !== undefined && link.signings.size >= MAX_SIGNINGS) link.signings.delete(oldest);
+				link.signings.set(link.last + 1, stored);
+				say({ kind: "signing", records });
+			});
+		},
 		onMounts: (_, sandboxId, mounts, at) =>
 			say({ kind: "mounts", sandboxId, mounts, ...(at === undefined ? {} : { at }) }),
 		welcomeNow: () => ask<HostWelcome>("welcomeNow"),

@@ -44,8 +44,7 @@ func startCommand() *cli.Command {
 				DropMemory: api.Ptr(c.Bool("drop-memory"))}, api.Raw(raw))
 			var refused *api.Error
 			if errors.As(err, &refused) && refused.Details["code"] == "sandbox_paused" {
-				err = &cli.Hinted{Err: err, Hint: "Carry on where it left off with: kantel resume " + id +
-					"\nOr let its memory go with: kantel start " + id + " --drop-memory"}
+				err = &cli.Hinted{Err: err, Hint: pausedHint(id)}
 			}
 			if err != nil || !*body.Wait {
 				return sandbox, err
@@ -53,6 +52,11 @@ func startCommand() *cli.Command {
 			// One another call was starting already is answered as it is, still starting.
 			return onceStarted(c.Ctx, client, sandbox, raw, stateWait)
 		})
+}
+
+// pausedHint is what to do with a paused sandbox that wasn't started, for the memory it would lose.
+func pausedHint(id string) string {
+	return "Carry on where it left off with: kantel resume " + id + "\nOr let its memory go with: kantel start " + id + " --drop-memory"
 }
 
 func stopCommand() *cli.Command {
@@ -250,7 +254,7 @@ func onceNot(ctx context.Context, client *api.Client, passing api.SandboxState, 
 	id := sandbox.ID
 	for deadline := time.Now().Add(longest); sandbox.State == passing; {
 		if !time.Now().Before(deadline) {
-			return nil, fmt.Errorf("sandbox %s is still %s after %s: %s", id, passing, longest, yet)
+			return nil, fmt.Errorf("sandbox %s is still %s after %s: %s", id, passing, cli.Duration(longest.Seconds()), yet)
 		}
 		select {
 		case <-ctx.Done():

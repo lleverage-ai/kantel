@@ -23,7 +23,7 @@ func TestTemplateList(t *testing.T) {
 		r := run(t, []string{"template", name, "--account", "acc_1"}, opts{routes: answers(webDev)})
 		eq(t, "exit", r.Code, 0)
 		matches(t, "header", r.Stdout, `^ID\s+NAME\s+VERSION\s+MACHINE\s+BUILD\s+SANDBOXES\s+UPDATED\n`)
-		matches(t, "row", r.Stdout, `tpl_web1\s+web-dev\s+3\s+4 vCPU, 8192 MB\s+ready\s+2\s+2h`)
+		matches(t, "row", r.Stdout, `tpl_web1\s+web-dev\s+3\s+4 vCPU, 8 GB memory\s+ready\s+2\s+2h`)
 		eq(t, "account", strings.Join(last(r).Query["account"], ","), "acc_1")
 	}
 	asJSON := run(t, []string{"template", "list", "--json"}, opts{routes: answers(webDev)})

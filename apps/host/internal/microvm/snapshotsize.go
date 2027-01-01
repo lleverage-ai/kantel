@@ -3,6 +3,7 @@ package microvm
 import (
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -90,13 +91,83 @@ func (m *Manager) measureSnapshots(snaps []snapshotMeta) (held, unique map[strin
 // fileID is a file on the host: its device and inode, the same for every hard link to it.
 type fileID struct{ dev, ino uint64 }
 
-// snapshotFiles calls each with every file a snapshot's directory has on the disk now, and the blocks it has allocated
-// (a sparse disk's holes take none), each file once. Left out: a memory file still in RAM, a symlink into the spool
-// until it is flushed to the disk; and any of the bundle cache's images (cached, by file: its bundle drives' links to
-// them), which are the cache's. A bundle image that is no link to the cache, such as one a copy fetched from a peer
-// (snapshotsync.go) and every snapshot later linking it, is the snapshot's own and counts.
-func snapshotFiles(dir string, cached map[fileID]bool, each func(id fileID, bytes int64)) {
-	seen := map[fileID]bool{}
+// measureKeptSnapshot measures a newly kept snapshot (id) against its source (fromID), matching measureSnapshots over
+// every snapshot on the host without walking the rest when link counts prove no other snapshot holds any of id's files.
+func (m *Manager) measureKeptSnapshot(id, fromID, sandboxID string) (held, unique int64, shared []proto.SharedBytes) {
+	type keptFile struct {
+		bytes int64
+		nlink uint64
+		links uint64
+		inSrc bool
+	}
+	cached := m.cachedImages()
+	files := map[fileID]*keptFile{}
+	walkRegularFiles(m.snapshotDir(id), func(fid fileID, bytes int64, nlink uint64) {
+		if cached[fid] {
+			return
+		}
+		f := files[fid]
+		if f == nil {
+			f = &keptFile{bytes: bytes, nlink: nlink}
+			files[fid] = f
+			held += bytes
+		}
+		f.links++
+	})
+	if fromID != "" && fromID != id {
+		if src, err := m.readSnapshot(fromID); err == nil && !src.Transient {
+			walkRegularFiles(m.snapshotDir(fromID), func(fid fileID, _ int64, _ uint64) {
+				if f := files[fid]; f != nil {
+					f.links++
+					f.inSrc = true
+				}
+			})
+		}
+	}
+	unaccounted := func() bool {
+		for _, f := range files {
+			if f.links < f.nlink {
+				return true
+			}
+		}
+		return false
+	}
+	// A stopped sandbox's VM dir often still links the snapshot's memory and state files; account for those non-snapshot
+	// links so keeping the newest auto snapshot doesn't scan every snapshot on the host.
+	if unaccounted() && validID(sandboxID) {
+		walkRegularFiles(filepath.Join(m.cfg.Root, "sandboxes", sandboxID, "vm"), func(fid fileID, _ int64, _ uint64) {
+			if f := files[fid]; f != nil {
+				f.links++
+			}
+		})
+	}
+	if unaccounted() {
+		allHeld, allUnique, allShared := m.measureSnapshots(m.snapshotsOf(""))
+		for _, group := range allShared {
+			if slices.Contains(group.Snapshots, id) {
+				shared = append(shared, group)
+			}
+		}
+		return allHeld[id], allUnique[id], shared
+	}
+	var sharedBytes int64
+	for _, f := range files {
+		if f.inSrc {
+			sharedBytes += f.bytes
+		} else {
+			unique += f.bytes
+		}
+	}
+	if sharedBytes > 0 {
+		holders := []string{id, fromID}
+		sort.Strings(holders)
+		shared = []proto.SharedBytes{{Snapshots: holders, Bytes: sharedBytes}}
+	}
+	return held, unique, shared
+}
+
+// walkRegularFiles calls each for every regular file entry under dir with its inode identity, allocated bytes and link count.
+func walkRegularFiles(dir string, each func(id fileID, bytes int64, nlink uint64)) {
 	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || !d.Type().IsRegular() {
 			return nil
@@ -105,13 +176,24 @@ func snapshotFiles(dir string, cached map[fileID]bool, each func(id fileID, byte
 		if syscall.Lstat(path, &st) != nil {
 			return nil
 		}
-		id := fileID{uint64(st.Dev), st.Ino}
+		each(fileID{uint64(st.Dev), st.Ino}, st.Blocks*512, uint64(st.Nlink))
+		return nil
+	})
+}
+
+// snapshotFiles calls each with every file a snapshot's directory has on the disk now, and the blocks it has allocated
+// (a sparse disk's holes take none), each file once. Left out: a memory file still in RAM, a symlink into the spool
+// until it is flushed to the disk; and any of the bundle cache's images (cached, by file: its bundle drives' links to
+// them), which are the cache's. A bundle image that is no link to the cache, such as one a copy fetched from a peer
+// (snapshotsync.go) and every snapshot later linking it, is the snapshot's own and counts.
+func snapshotFiles(dir string, cached map[fileID]bool, each func(id fileID, bytes int64)) {
+	seen := map[fileID]bool{}
+	walkRegularFiles(dir, func(id fileID, bytes int64, _ uint64) {
 		if seen[id] || cached[id] {
-			return nil
+			return
 		}
 		seen[id] = true
-		each(id, st.Blocks*512)
-		return nil
+		each(id, bytes)
 	})
 }
 

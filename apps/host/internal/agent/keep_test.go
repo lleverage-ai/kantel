@@ -18,7 +18,7 @@ type keepTier struct {
 	kept []proto.SnapshotParams
 }
 
-func (f *keepTier) HasSnapshot(id string) bool { return slices.Contains(f.has, id) }
+func (f *keepTier) HasSnapshot(id string) (bool, error) { return slices.Contains(f.has, id), nil }
 
 func (f *keepTier) KeepSnapshot(_ context.Context, p proto.SnapshotParams) (proto.SnapshotInfo, error) {
 	f.kept = append(f.kept, p)

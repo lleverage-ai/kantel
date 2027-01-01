@@ -263,7 +263,8 @@ export interface ComputeService {
 	recordEgress(hostId: string, records: readonly ReportedEgress[]): Promise<void>;
 	/**
 	 * Records host-side Git signing audit events (`sandbox.git_signed` / `sandbox.git_sign_refused`) reported by a host
-	 * for sandboxes placed on `hostId`.
+	 * for sandboxes placed on `hostId`. Resolves once all are stored, and rejects where any couldn't be, for the host to
+	 * report them again: one with an `id` stays one event however often it is reported.
 	 */
 	recordSigning(hostId: string, records: readonly ReportedSigning[]): Promise<void>;
 	/**

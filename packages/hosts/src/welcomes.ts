@@ -87,6 +87,8 @@ export function createWelcomes(options: WelcomesOptions): Welcomes {
 		// Ticks are acknowledged once this gateway's compute plane has taken them (`onUsage`): with none linked, nothing
 		// would be, so the host is told nothing and does as with an older Kantel.
 		...(compute.link?.recordUsage === undefined ? {} : { usageAcks: true }),
+		// Signing decisions once it has stored them (`onSigning`), likewise.
+		...(compute.link?.recordSigning === undefined ? {} : { signingAcks: true }),
 		holdingsDelta: true,
 		...(compute.link === undefined ? {} : { upstreamFetch: true }),
 	});

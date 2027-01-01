@@ -604,6 +604,20 @@ func TestADamagedArchiveChangesNothing(t *testing.T) {
 	nothingStaged(t, r.Calls)
 }
 
+// What isn't safe here is found before any of the archive is unpacked, wherever in it that is.
+func TestAnArchiveThatLeadsElsewhereAtItsEndChangesNothing(t *testing.T) {
+	dir, there := t.TempDir(), t.TempDir()
+	files(t, there, "a.txt")
+	archive := tarOf(t, tar.Header{Typeflag: tar.TypeReg, Name: "./a.txt"}, tar.Header{Typeflag: tar.TypeReg, Name: "./../evil"})
+	r := run(t, []string{"scp", "-r", "sbx_test1:" + there, "got"}, opts{configDir: dir, routes: realMicrovm(t, routes{
+		"GET /v1/sandboxes/sbx_test1/files": ranged("x", archive),
+	})})
+	eq(t, "exit", r.Code, 1)
+	contains(t, "stderr", r.Stderr, "isn't safe here")
+	eqTree(t, treeOf(t, dir), map[string]string{})
+	nothingStaged(t, r.Calls)
+}
+
 func TestMakesNoArchiveOfNoSmallFiles(t *testing.T) {
 	dir, there := t.TempDir(), t.TempDir()
 	large := noise(1, maxFile+1)

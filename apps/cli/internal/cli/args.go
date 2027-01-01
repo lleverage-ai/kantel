@@ -187,8 +187,8 @@ var timeGiven = regexp.MustCompile(`^(\d+)([smhd]?)$`)
 type timeUnit struct {
 	suffix  string
 	seconds int64
-	// short is the unit after a number, and units how a time is given in it, for the refusal.
-	short, units string
+	// units is how a time is given in it, for the refusal.
+	units string
 }
 
 // read is a time a person gives, in whole units, of at least min: a bare number, or one with s, m, h or d after it, for
@@ -203,27 +203,27 @@ func (u timeUnit) read(value, what string, min int64) (int64, error) {
 	}
 	atLeast := ""
 	if min > 0 {
-		atLeast = fmt.Sprintf(" of at least %d %s", min, u.short)
+		atLeast = fmt.Sprintf(" of at least %d%s", min, u.suffix)
 	}
 	return 0, Usage(fmt.Sprintf(`%s must be a time%s, %s, not "%s"`, what, atLeast, u.units, value))
 }
 
 // Seconds is a time a person gives, in whole seconds, of at least min: a bare number is seconds.
 func Seconds(value, what string, min int64) (int64, error) {
-	return timeUnit{"s", 1, "s", SecondUnits}.read(value, what, min)
+	return timeUnit{"s", 1, SecondUnits}.read(value, what, min)
 }
 
 // Minutes is a time a person gives, in whole minutes, of at least min: a bare number is minutes.
 func Minutes(value, what string, min int64) (int64, error) {
-	return timeUnit{"m", 60, "min", TimeUnits}.read(value, what, min)
+	return timeUnit{"m", 60, TimeUnits}.read(value, what, min)
 }
 
 // Hours is a time a person gives, in whole hours, of at least min: a bare number is hours.
 func Hours(value, what string, min int64) (int64, error) {
-	return timeUnit{"h", 3600, "h", HourUnits}.read(value, what, min)
+	return timeUnit{"h", 3600, HourUnits}.read(value, what, min)
 }
 
 // Days is a time a person gives, in whole days, of at least min: a bare number is days.
 func Days(value, what string, min int64) (int64, error) {
-	return timeUnit{"d", 24 * 3600, "d", DayUnits}.read(value, what, min)
+	return timeUnit{"d", 24 * 3600, DayUnits}.read(value, what, min)
 }

@@ -54,7 +54,7 @@ func templateTable(c *cli.Context, templates []api.Template) string {
 	for _, t := range templates {
 		machine := ""
 		if r := t.Spec.Resources; r != nil {
-			machine = fmt.Sprintf("%d vCPU, %d MB", r.VCPUs, r.MemoryMb)
+			machine = machineText(r.VCPUs, r.MemoryMb, 0)
 		}
 		rows = append(rows, []string{t.ID, t.Name, fmt.Sprint(t.Version), machine, c.Style.State(string(t.Build.State)),
 			fmt.Sprint(t.SandboxCount), cli.Ago(t.UpdatedAt, now(c))})

@@ -14,7 +14,7 @@ import { protectedWinners } from "./environment-resolution.ts";
 import type { Events } from "./events.ts";
 import { isServedBy } from "./serving-host.ts";
 import type { ComputeStore, ReadSandbox, StoredEgressEntry, StoredSandbox, StoredSetting } from "./store.ts";
-import { clip, HOUR_MS, randomId, unique } from "./util.ts";
+import { clip, DAY_MS, HOUR_MS, randomId, sha256Hex, unique } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
 type EventType = computeSchema.EventType;
@@ -51,11 +51,19 @@ const DELETED_EGRESS_RETENTION_MS = 24 * 3_600_000;
 const EGRESS_PRUNE_BATCH = 500;
 const EGRESS_PRUNE_BATCHES_PER_SWEEP = 4;
 const EGRESS_PRUNE_PAUSE_MS = 25;
+/** How far ahead of this gateway's clock a host's may be for when it says it signed to be taken. */
+const SIGNED_AHEAD_MS = 60_000;
+/** And how long ago: a host holds what it signed in memory until it is told of, so older is of a clock that isn't set. */
+const SIGNED_AGO_MS = 365 * DAY_MS;
 /** How many of a placeholder's characters the API shows: `kph_` and 4 more, to tell it apart, never to use it. */
 export const PLACEHOLDER_PREFIX_CHARS = 8;
 
 const whole = (value: unknown): number =>
 	typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
+
+/** The ID of the event of a host's decision `id` for a sandbox: the same each time it is reported, and no other host's. */
+const signingEventId = async (hostId: string, sandboxId: string, id: string): Promise<string> =>
+	`evt_${(await sha256Hex(JSON.stringify([hostId, sandboxId, id]))).slice(0, 24)}`;
 
 /** A host's report as a log entry: checked field by field, as a host is trusted with no more than its own sandboxes. */
 function egressEntryFrom(
@@ -328,32 +336,49 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 					sandbox,
 				]),
 			);
+			const failures: unknown[] = [];
 			for (const record of valid) {
 				const sandbox = own.get(record.sandboxId);
 				if (sandbox === undefined) continue;
+				const named = typeof record.id === "string" && record.id !== "" && record.id.length <= 128;
+				const { at } = record;
+				const sane = Number.isSafeInteger(at) && at >= now() - SIGNED_AGO_MS && at <= now() + SIGNED_AHEAD_MS;
 				const type: EventType = record.allowed ? "sandbox.git_signed" : "sandbox.git_sign_refused";
 				const format = record.format === "gpg" || record.format === "ssh" ? record.format : undefined;
 				const objectType =
 					record.objectType === "commit" || record.objectType === "tag" || record.objectType === "unknown"
 						? record.objectType
 						: undefined;
-				await emit(type, sandbox.accountId, {
-					sandbox,
-					data: {
-						...(format === undefined ? {} : { format }),
-						...(typeof record.keyId === "string" && record.keyId !== "" ? { keyId: clip(record.keyId, 64) } : {}),
-						...(typeof record.fingerprint === "string" && record.fingerprint !== ""
-							? { fingerprint: clip(record.fingerprint, 128) }
-							: {}),
-						...(objectType === undefined ? {} : { objectType }),
-						...(typeof record.committer === "string" && record.committer !== ""
-							? { committer: clip(record.committer, 320) }
-							: {}),
-						...(typeof record.object === "string" && record.object !== "" ? { object: clip(record.object, 128) } : {}),
-						...(typeof record.reason === "string" && record.reason !== "" ? { reason: clip(record.reason, 500) } : {}),
+				const eventId = named ? await signingEventId(hostId, sandbox.id, record.id) : undefined;
+				// The rest are stored all the same: only what failed is missing should the host never report them again.
+				await emit(
+					type,
+					sandbox.accountId,
+					{
+						sandbox,
+						data: {
+							...(sane ? { occurredAt: at } : {}),
+							...(format === undefined ? {} : { format }),
+							...(typeof record.keyId === "string" && record.keyId !== "" ? { keyId: clip(record.keyId, 64) } : {}),
+							...(typeof record.fingerprint === "string" && record.fingerprint !== ""
+								? { fingerprint: clip(record.fingerprint, 128) }
+								: {}),
+							...(objectType === undefined ? {} : { objectType }),
+							...(typeof record.committer === "string" && record.committer !== ""
+								? { committer: clip(record.committer, 320) }
+								: {}),
+							...(typeof record.object === "string" && record.object !== ""
+								? { object: clip(record.object, 128) }
+								: {}),
+							...(typeof record.reason === "string" && record.reason !== ""
+								? { reason: clip(record.reason, 500) }
+								: {}),
+						},
 					},
-				}).catch(() => undefined);
+					eventId,
+				).catch((error: unknown) => failures.push(error));
 			}
+			if (failures.length > 0) throw failures[0];
 		},
 	};
 }

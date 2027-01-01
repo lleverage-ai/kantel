@@ -397,6 +397,7 @@
 				"draining": true,
 				"images": { "channel": "stable", "version": "images-2", "url": "https://images.example" },
 				"usageAcks": true,
+				"signingAcks": true,
 				"holdingsDelta": true,
 				"upstreamFetch": true,
 				"grantKey": "a2V5",
@@ -438,6 +439,7 @@
 			}
 		},
 		"usage.ack": { "type": "usage.ack", "acked": 1 },
+		"signing.ack": { "type": "signing.ack", "acked": 1 },
 		"call": {
 			"type": "call",
 			"id": "1",
@@ -484,6 +486,7 @@
 				],
 				"signing": [
 					{
+						"id": "run_1-1",
 						"at": 1767225600000,
 						"sandboxId": "sbx_1",
 						"allowed": true,
@@ -495,7 +498,9 @@
 						"object": "c0ffee",
 						"reason": "not an allowed email"
 					}
-				]
+				],
+				"signingBatch": 1,
+				"signingDropped": 2
 			}
 		},
 		"stream.close": { "type": "stream.close", "stream": 1, "reason": "ok 5" },
@@ -701,7 +706,7 @@
 			"result": { "$fileList": {} }
 		},
 		"snapshot.read": {
-			"params": { "snapshotId": "snap_1", "path": "/home/user/a" },
+			"params": { "snapshotId": "snap_1", "path": "/home/user/a", "maxBytes": 1048576 },
 			"result": { "data": "cGFydA==", "size": 4 }
 		},
 		"port.open": {

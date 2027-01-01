@@ -902,10 +902,11 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 			return { entries };
 		},
 
-		async readSnapshotFile(ref, path) {
+		async readSnapshotFile(ref, path, maxBytes) {
 			const file = snapshotTree(ref).files.get(path);
 			if (file === undefined) throw new KantelError("not_found", `No such file in the snapshot: ${path}`);
-			return new Uint8Array(file.bytes);
+			const size = file.bytes.byteLength;
+			return { bytes: size > maxBytes ? new Uint8Array() : new Uint8Array(file.bytes), size };
 		},
 
 		async deleteSnapshot(ref) {

@@ -27,17 +27,27 @@ type Entry struct {
 // Manifest is a sandbox's files: path (relative to /workspace) → entry.
 type Manifest map[string]Entry
 
-// manifest is the sandbox's manifest, cached in memory once read. Callers must not mutate it; writers clone it and
+// manifest is the sandbox's manifest, kept in memory once read (keep). Callers must not mutate it; writers clone it and
 // replace s.man only once the new manifest is on disk. Under mu.
 func (s *sandbox) manifest() (Manifest, error) {
-	if s.man == nil {
-		man, err := readManifest(filepath.Join(s.dir, "manifest.json"))
-		if err != nil {
-			return nil, err
-		}
-		s.man = man
+	if s.man != nil {
+		return s.man, nil
 	}
-	return s.man, nil
+	man, err := readManifest(filepath.Join(s.dir, "manifest.json"))
+	if err != nil {
+		return nil, err
+	}
+	s.keep(man)
+	return man, nil
+}
+
+// keep keeps the manifest on the disk in memory, unless the sandbox is stopped: a host has many more of those than run,
+// and few are read before they start again. Under mu.
+func (s *sandbox) keep(man Manifest) {
+	s.man = man
+	if s.meta.State == proto.StateStopped {
+		s.man = nil
+	}
 }
 
 func readManifest(path string) (Manifest, error) {
@@ -69,6 +79,7 @@ func (m *Manager) withManifest(id string, write bool, fn func(s *sandbox, man Ma
 		// Not between a command's read of the manifest and its write.
 		s.exec.Lock()
 		defer s.exec.Unlock()
+		defer m.uses.begin()()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -94,7 +105,7 @@ func (m *Manager) withManifest(id string, write bool, fn func(s *sandbox, man Ma
 			s.man = nil
 			return err
 		}
-		s.man = man
+		s.keep(man)
 	}
 	return nil
 }
