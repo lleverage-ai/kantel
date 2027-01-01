@@ -5,12 +5,14 @@
  * so the rule lives in one place.
  */
 import type { computeSchema } from "@kantel/api";
-import type {
-	StoredEnvironment,
-	StoredEnvironmentFile,
-	StoredEnvironmentGitSigning,
-	StoredEnvironmentVariable,
-	StoredSandbox,
+import {
+	type EnvironmentSigning,
+	environmentSigningVersion,
+	type StoredEnvironment,
+	type StoredEnvironmentFile,
+	type StoredEnvironmentGitSigning,
+	type StoredEnvironmentVariable,
+	type StoredSandbox,
 } from "./store.ts";
 
 /** At most this many environments on one sandbox. */
@@ -148,13 +150,11 @@ export const secretsVersionOf = (
  * (moved on by an attach, detach, key update or delete) when that is later.
  */
 export const signingVersionOf = (
-	environments: readonly StoredEnvironment[],
+	environments: readonly EnvironmentSigning[],
 	floor: number | undefined,
 ): number | undefined => {
 	const versions = [
-		...environments
-			.map((environment) => environment.signingVersion ?? environment.gitSigning?.version)
-			.filter((version): version is number => version !== undefined),
+		...environments.map(environmentSigningVersion).filter((version): version is number => version !== undefined),
 		...(floor === undefined ? [] : [floor]),
 	];
 	return versions.length === 0 ? undefined : Math.max(...versions);

@@ -1712,6 +1712,10 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 				createdAt: 100 + i * 10,
 				body: "{}",
 			});
+			await store.environments.put({
+				...{ id: `env_${i}`, accountId: "acc_1", name: `env-${i}`, variables: [], files: [], repos: [], grants: [] },
+				...{ secretsVersion: 1, createdAt: 100, updatedAt: 100 },
+			});
 		}
 		await database.driver.query("ANALYZE compute_api_records");
 
@@ -1993,6 +1997,10 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		captured.splice(0);
 		await tracedStore.environmentSandboxCounts("acc_1");
 		await expectIndexed("environmentSandboxCounts", captured[0]!, "compute_api_records_sandboxes_by_account_");
+
+		captured.splice(0);
+		await tracedStore.environmentSigning(["env_1", "env_2"]);
+		await expectIndexed("environmentSigning", captured[0]!, "compute_api_records_pkey");
 	});
 
 	it("uses covering/partial SQLite indexes for usage projection, active counts and missing ports, and enforces concurrent limits atomically", async () => {

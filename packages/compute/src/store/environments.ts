@@ -1,6 +1,7 @@
 /** Environments: what a sandbox starts with, its secrets sealed. */
 import type { computeSchema } from "@kantel/api";
 import type { SealedValue } from "../secrets.ts";
+import type { Collection } from "./collection.ts";
 
 /** An environment's variable: a plain one's value, or a protected one's sealed. */
 export interface StoredEnvironmentVariable {
@@ -54,6 +55,41 @@ export interface StoredEnvironment {
 	readonly signingVersion?: number;
 	readonly createdAt: number;
 	readonly updatedAt: number;
+}
+
+/** What of an environment says whether a sandbox's Git signing is behind: a whole one does, or `environmentSigning`'s. */
+export interface EnvironmentSigning {
+	readonly id: string;
+	readonly signingVersion?: number;
+	/** Its key's own version, for one from before `signingVersion`. */
+	readonly gitSigning?: { readonly version: number };
+}
+
+/** The version of an environment's Git signing key; none where it never had one. */
+export const environmentSigningVersion = (environment: EnvironmentSigning): number | undefined =>
+	environment.signingVersion ?? environment.gitSigning?.version;
+
+export interface EnvironmentsStore {
+	/**
+	 * The signing versions of these environments, by ID, without reading out their records, which carry their secret files;
+	 * one there isn't is left out.
+	 */
+	environmentSigning(ids: readonly string[]): Promise<ReadonlyMap<string, EnvironmentSigning>>;
+}
+
+/** `EnvironmentsStore` over a memory collection. */
+export function memoryEnvironments(environments: Pick<Collection<StoredEnvironment>, "list">): EnvironmentsStore {
+	return {
+		async environmentSigning(ids) {
+			const read = ids.length === 0 ? [] : await environments.list(undefined, { id: ids });
+			return new Map(
+				read.map((environment) => {
+					const signingVersion = environmentSigningVersion(environment);
+					return [environment.id, { id: environment.id, ...(signingVersion === undefined ? {} : { signingVersion }) }];
+				}),
+			);
+		},
+	};
 }
 
 /**

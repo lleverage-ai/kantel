@@ -2,12 +2,13 @@ import { createKantelClient } from "@kantel/api/sdk";
 import { KantelError } from "@kantel/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { SandboxBackend } from "../src/backend.ts";
-import { ACTIVITY_WRITE_MS, IDLE_STOP_GRACE_MS } from "../src/due.ts";
-import { createComputeApi } from "../src/http.ts";
+import { ACTIVITY_WRITE_MS, IDLE_STOP_GRACE_MS, SWEEP_AGAIN_MS, UPGRADE_STALE_MS } from "../src/due.ts";
+import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
+import { forged } from "./forged.ts";
 import { BASE_URL, failure, opened, PEOPLE, setup } from "./service-fixture.ts";
-import { policyUpdates } from "./whole.ts";
+import { policyUpdates, whole } from "./whole.ts";
 
 describe("the sweep", () => {
 	it("extends a running sandbox's stop time and stops it once that passes", async () => {
@@ -589,23 +590,27 @@ describe("idle stop", () => {
 		expect(stopped.reason).toBe("auto-stop");
 	});
 
-	it("batches environment reads for signing checks and sandbox reads for quick stops", async () => {
+	it("reads the signing versions alone of every environment at once and sandbox reads for quick stops", async () => {
 		const baseStore = createMemoryStore();
-		let envGets = 0;
-		let envLists = 0;
+		let wholeReads = 0;
+		let signingReads = 0;
 		let sandboxListsById = 0;
 		const store: ComputeStore = {
 			...baseStore,
 			environments: {
 				...baseStore.environments,
 				get: (id) => {
-					envGets += 1;
+					wholeReads += 1;
 					return baseStore.environments.get(id);
 				},
 				list: (where, anyOf) => {
-					envLists += 1;
+					wholeReads += 1;
 					return baseStore.environments.list(where, anyOf);
 				},
+			},
+			environmentSigning: (ids) => {
+				signingReads += 1;
+				return baseStore.environmentSigning(ids);
 			},
 			sandboxes: {
 				...baseStore.sandboxes,
@@ -641,25 +646,85 @@ describe("idle stop", () => {
 		}
 		await api.service.idle();
 
-		envGets = 0;
-		envLists = 0;
+		wholeReads = 0;
+		signingReads = 0;
 		await api.service.sweep({ scanOnly: true });
-		expect(envGets).toBe(0);
-		expect(envLists).toBe(1);
+		expect(wholeReads).toBe(0);
+		expect(signingReads).toBe(1);
 
-		envGets = 0;
-		envLists = 0;
+		wholeReads = 0;
+		signingReads = 0;
 		await api.service.sweepHost(STUB_HOST_ID);
-		expect(envGets).toBe(0);
-		expect(envLists).toBe(1);
+		expect(wholeReads).toBe(0);
+		expect(signingReads).toBe(1);
 
 		clock += 2 * 60_000;
-		envGets = 0;
-		envLists = 0;
+		wholeReads = 0;
+		signingReads = 0;
 		sandboxListsById = 0;
 		await api.service.sweep({ scanOnly: true });
-		expect(envGets).toBe(0);
-		expect(envLists).toBe(1);
+		expect(wholeReads).toBe(0);
+		expect(signingReads).toBe(1);
 		expect(sandboxListsById).toBe(1);
+	});
+
+	describe.each([
+		{ name: "a sweep", scan: (api: ComputeApi) => api.service.sweep() },
+		{ name: "a host's reconnect", scan: (api: ComputeApi) => api.service.sweepHost(STUB_HOST_ID) },
+	])("where the environments' signing versions can't be read, on $name", ({ scan }) => {
+		it("stops what is due, settles a stuck start, and leaves the signing to a sweep it asks for", async () => {
+			const clock = { at: Date.UTC(2026, 0, 1) };
+			const base = createMemoryStore();
+			let failing = false;
+			const store: ComputeStore = {
+				...base,
+				environmentSigning: async (ids) => {
+					if (failing) throw new Error("the store didn't answer");
+					return base.environmentSigning(ids);
+				},
+			};
+			const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+			const signed: string[] = [];
+			const wakes: number[] = [];
+			const { api, tom } = setup(
+				{
+					...createStubBackend({ now: () => clock.at }),
+					policyUpdates: policyUpdates({ signing: async (id) => void signed.push(id) }),
+					settling: whole({
+						start: async () => ({ state: "running", placement: { hostId: STUB_HOST_ID, capabilities: {} } }) as never,
+					}),
+				},
+				{ store, now: () => clock.at, duties: { mode: "alarm", wakeAt: (at) => void wakes.push(at) } },
+			);
+			const environment = await tom.createEnvironment({ name: "work" });
+			const create = (autoStopMinutes: number | null) =>
+				tom.createSandbox({ type: "microvm", environment: environment.id, autoStopMinutes, wait: true });
+			const [due, stuck, behind] = [await create(1), await create(null), await create(null)];
+			await forged(store, stuck.id, (current) => ({
+				...current,
+				state: "starting",
+				booting: { heartbeatAt: clock.at },
+			}));
+			await store.sandboxes.update(behind.id, (current) => ({ ...current, signingFloor: clock.at }));
+			await api.service.idle();
+			signed.length = 0;
+			const states = async () => Promise.all([due, stuck].map(async ({ id }) => (await tom.getSandbox(id)).state));
+
+			clock.at += UPGRADE_STALE_MS;
+			failing = true;
+			wakes.length = 0;
+			await scan(api);
+			await api.service.idle();
+			expect(await states()).toEqual(["stopped", "running"]);
+			expect(signed).not.toContain(behind.id);
+			expect(logged.mock.calls.flat().join("\n")).toContain('background work "signing-versions" failed');
+			expect(wakes).toContain(clock.at + SWEEP_AGAIN_MS);
+
+			failing = false;
+			await scan(api);
+			await api.service.idle();
+			expect(signed).toContain(behind.id);
+			logged.mockRestore();
+		});
 	});
 });
