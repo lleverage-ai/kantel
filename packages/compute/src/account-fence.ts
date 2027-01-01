@@ -12,7 +12,7 @@ export interface AccountFenceOptions {
 	readonly store: ComputeStore;
 	readonly now: () => number;
 	readonly records: Pick<SandboxRecords, "transition">;
-	readonly snapshotBytes: Pick<SnapshotBytes, "forgetSnapshot" | "releaseRef">;
+	readonly snapshotBytes: Pick<SnapshotBytes, "deleteForGood">;
 }
 
 export interface AccountFence {
@@ -32,7 +32,7 @@ export interface AccountFence {
 export function createAccountFence(options: AccountFenceOptions): AccountFence {
 	const { store, now } = options;
 	const { transition } = options.records;
-	const { forgetSnapshot, releaseRef } = options.snapshotBytes;
+	const { deleteForGood } = options.snapshotBytes;
 
 	/**
 	 * Whether an account takes new records: it exists, and its person's account deletion hasn't closed it
@@ -79,16 +79,15 @@ export function createAccountFence(options: AccountFenceOptions): AccountFence {
 	}
 
 	/**
-	 * A snapshot, once stored: forgotten, its bytes released as a delete does (`forgetSnapshot`, `releaseRef`), if its
-	 * account has closed or gone meanwhile, so a snapshot taken as the account was deleted never outlives it. Where that
-	 * can't be read an automatic one stands: it is good, may be in use already, and goes with its sandbox or its time.
+	 * A snapshot, once stored: deleted as its account's deletion does (`deleteForGood`) if that account has closed or gone
+	 * meanwhile, so a snapshot taken as the account was deleted never outlives it. Where that can't be read an automatic
+	 * one stands: it is good, may be in use already, and goes with its sandbox or its time.
 	 */
 	async function holdSnapshot(snapshot: StoredSnapshot): Promise<void> {
 		// A stop's own snapshot is its sandbox's disk, and that sandbox refuses the deletion: only a new save waits on it.
 		const { accountId } = snapshot;
 		if (await (snapshot.kind === "saved" ? takesNew(accountId) : accountOpen(accountId).catch(() => true))) return;
-		await forgetSnapshot(snapshot);
-		await releaseRef(snapshot);
+		await deleteForGood(snapshot.id);
 		throw accountClosed();
 	}
 
