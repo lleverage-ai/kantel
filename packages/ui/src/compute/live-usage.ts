@@ -3,8 +3,7 @@
 // through it, and every source reads through a `UsageRead`, so the sample data and the API differ only in that read.
 
 import { useEffect, useRef, useState } from "react";
-import { useNow } from "../primitives/clock.ts";
-import { agoText, MINUTE } from "../primitives/format.ts";
+import { agoText, DAY, HOUR, MINUTE } from "../primitives/format.ts";
 import { afterOnScreen } from "../primitives/page-shown.ts";
 import type { UsagePoint, UsageRead, UsageSeries } from "./compute-model.ts";
 import type { TimedLine } from "./parts.tsx";
@@ -181,27 +180,41 @@ export interface LastReading {
 /** How long without a reading is stopped: a minute, or the three intervals that break its line where those are longer. */
 const stoppedAfter = (series: UsageSeries): number => Math.max(MINUTE, 3 * series.intervalMs);
 
+/** When `agoText(at, now)` next says something else. */
+function nextAgeChange(at: number, now: number): number {
+	const age = Math.max(0, now - at);
+	const step = age < HOUR ? MINUTE : age < DAY ? HOUR : age < 7 * DAY ? DAY : 7 * DAY;
+	return at + (Math.floor(age / step) + 1) * step;
+}
+
 /**
  * `series`'s last reading once its readings have stopped (`stoppedAfter`). Undefined while they come. `behind` is how
- * far the readings' clock is behind this one.
+ * far the readings' clock is behind this one; `seenAt`, when given, bounds the reading's time by when this browser saw
+ * it, so a host whose clock is ahead still becomes stale after `stoppedAfter`.
  */
-export function lastReading(series: UsageSeries | undefined, behind: number, now: number): LastReading | undefined {
+export function lastReading(
+	series: UsageSeries | undefined,
+	behind: number,
+	now: number,
+	seenAt?: number,
+): LastReading | undefined {
 	const newest = series?.points.at(-1)?.at;
 	if (series === undefined || newest === undefined) return undefined;
-	const at = newest + behind;
+	const at = seenAt === undefined ? newest + behind : Math.min(newest + behind, seenAt);
 	if (now - at < stoppedAfter(series)) return undefined;
 	return { from: agoText(at - USAGE_KEEP_MS, now), at: agoText(at, now) };
 }
 
 /**
- * `lastReading` of a live series as the time moves: an empty read draws nothing again, so this keeps its own clock.
- * Readings have their host's time, which may be minutes behind: as newer ones come, the least any was behind this
- * browser's clock is taken for that. Only one soon after the last counts, seen to come: the first read, and the first
- * after a while hidden, may be of a series that has stopped since.
+ * `lastReading` of a live series as the time moves: schedules one wakeup for when it becomes stale, and once stale
+ * wakes only when its displayed age changes (once a minute under an hour, then slower), pausing while the tab is
+ * hidden. Readings have their host's time, which may be minutes off: as newer ones come, the least any was behind this
+ * browser's clock is taken for that, and a first reading from a host ahead of this browser is bounded by when it was
+ * seen.
  */
 export function useLastReading(series: UsageSeries | undefined): LastReading | undefined {
 	const newest = series?.points.at(-1)?.at;
-	useNow(USAGE_POLL_MS, newest !== undefined);
+	const [tick, setTick] = useState(0);
 	const now = Date.now();
 	const seen = useRef<{ readonly newest: number | undefined; readonly at: number; readonly behind?: number }>({
 		newest,
@@ -210,7 +223,7 @@ export function useLastReading(series: UsageSeries | undefined): LastReading | u
 	if (seen.current.newest !== newest) {
 		const { newest: before, at, behind } = seen.current;
 		const came =
-			series !== undefined && newest !== undefined && before !== undefined && now - at < stoppedAfter(series);
+			series !== undefined && newest !== undefined && before !== undefined && now - at <= stoppedAfter(series);
 		// With none, it is another series, or none yet: what was learnt of the last one's clock goes.
 		const least = came
 			? Math.min(behind ?? Number.POSITIVE_INFINITY, now - newest)
@@ -219,7 +232,22 @@ export function useLastReading(series: UsageSeries | undefined): LastReading | u
 				: behind;
 		seen.current = { newest, at: now, ...(least === undefined ? {} : { behind: least }) };
 	}
-	return lastReading(series, seen.current.behind ?? 0, now);
+	const behind = seen.current.behind ?? 0;
+	const at = series === undefined || newest === undefined ? undefined : Math.min(newest + behind, seen.current.at);
+	const staleAt = series === undefined || at === undefined ? undefined : at + stoppedAfter(series);
+	const dueAt =
+		staleAt === undefined || at === undefined
+			? undefined
+			: now < staleAt
+				? staleAt
+				: Math.min(nextAgeChange(at, now), nextAgeChange(at - USAGE_KEEP_MS, now));
+	// `tick` re-arms if a browser timer wakes a millisecond early before `dueAt` advances.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `tick` intentionally re-arms early wakeups.
+	useEffect(() => {
+		if (dueAt === undefined) return;
+		return afterOnScreen(dueAt, () => setTick((value) => value + 1));
+	}, [dueAt, tick]);
+	return lastReading(series, behind, now, seen.current.at);
 }
 
 const GB = 1024 ** 3;

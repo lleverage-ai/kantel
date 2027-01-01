@@ -286,11 +286,14 @@ describe("useLiveUsage", () => {
 			};
 			const onRender = (said: LastReading | undefined) => {
 				last = said;
+				renders += 1;
 			};
+			let renders = 0;
 			const root = createRoot({ ...listens, nodeType: 1, tagName: "DIV", ownerDocument: page } as unknown as Element);
 			await act(async () => root.render(createElement(LastReadingProbe, { read, onRender })));
 			return {
 				last: () => last,
+				renders: () => renders,
 				stop: () => {
 					newest = Date.now();
 				},
@@ -343,6 +346,50 @@ describe("useLiveUsage", () => {
 			expect(live.last()?.at).toBe("10m ago");
 			await live.pass(60_000);
 			expect(live.last()?.at).toBe("11m ago");
+			await live.close();
+		});
+
+		it("becomes stale by browser time when a host's clock is ahead and stops after its first reading", async () => {
+			const live = await graph({ behind: -10 * 60_000 });
+			expect(live.last()).toBeUndefined();
+			live.stop();
+			await live.pass(50_000);
+			expect(live.last()).toBeUndefined();
+			await live.pass(10_000);
+			expect(live.last()).toEqual({ from: "11m ago", at: "1m ago" });
+			await live.pass(4 * 60_000);
+			expect(live.last()).toEqual({ from: "15m ago", at: "5m ago" });
+			await live.close();
+		});
+
+		it("does not re-render on a 5-second clock while live or stopped, waking only when the label changes", async () => {
+			const live = await graph();
+			const beforeLive = live.renders();
+			// 5 minutes of live 5-second readings: 60 data updates, 0 extra clock ticks from useLastReading.
+			for (let i = 0; i < 60; i += 1) await live.pass(5_000);
+			const liveRenders = live.renders() - beforeLive;
+			expect(liveRenders).toBe(60);
+
+			live.stop();
+			const beforeStopped = live.renders();
+			// 5 minutes with no new readings: renders only at 1m, 2m, 3m, 4m, 5m (not every 5s).
+			for (let i = 0; i < 60; i += 1) await live.pass(5_000);
+			const stoppedRenders = live.renders() - beforeStopped;
+			expect(stoppedRenders).toBe(5);
+			expect(live.last()).toEqual({ from: "15m ago", at: "5m ago" });
+			await live.close();
+		});
+
+		it("updates immediately on tab return when readings stopped before the tab was hidden", async () => {
+			const live = await graph();
+			live.stop();
+			await live.pass(10_000);
+			expect(live.last()).toBeUndefined();
+			await show("hidden");
+			expect(vi.getTimerCount()).toBe(0);
+			await live.pass(10 * 60_000);
+			await show("visible");
+			expect(live.last()?.at).toBe("10m ago");
 			await live.close();
 		});
 	});

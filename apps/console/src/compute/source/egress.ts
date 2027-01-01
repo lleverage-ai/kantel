@@ -21,6 +21,8 @@ import { after, allPages, type Context, LIST_PAGE } from "./shared.ts";
 
 /** How much of an account's egress log is read at once. */
 const EGRESS_PAGE = 100;
+/** How many sandboxes' logs are read at once from a gateway without `/v1/egress`. */
+const LEGACY_AT_ONCE = 6;
 
 const egressEntryOf = (entry: ApiEgressEntry): UiEgressEntry => {
 	// A refusal's `X-Kantel-Proxy-Error` code says why when the proxy gave no reason in words.
@@ -105,23 +107,41 @@ export function egressSource(context: Context): EgressSource {
 			items: items.map(egressLogEntryOf),
 			...(nextCursor === undefined ? {} : { more: () => logPage(asked, nextCursor) }),
 			...(followCursor === undefined ? {} : { newer: newer(asked, followCursor) }),
-			// Of the account alone, with nothing asked of it.
-			...(nextCursor === undefined && cursor === undefined && Object.keys(asked).length === 1
+			// Unfiltered for this scope (the account, or one sandbox): further show/search filters need no other read.
+			...(nextCursor === undefined &&
+			cursor === undefined &&
+			asked.decision === undefined &&
+			asked.swapped === undefined &&
+			asked.search === undefined
 				? { whole: true as const }
 				: {}),
 		};
 	};
-	/** A gateway from before the account's log has each sandbox's: all of them, their newest 100, whatever is asked for. */
+	/**
+	 * A gateway from before the account's log has each sandbox's, its newest 100: all of them, read a few at a time, and
+	 * all kept, as every filter is answered from them.
+	 */
 	const oneByOne = async (accountId: string): Promise<EgressLogPage> => {
 		const sandboxes = await allPages((cursor) =>
 			api.listSandboxes({ account: accountId, all: true, limit: LIST_PAGE, ...after(cursor) }),
 		);
-		const read = await Promise.allSettled(sandboxes.map(({ id }) => api.getSandboxEgress(id)));
-		const items = read.flatMap((result) => (result.status === "rejected" ? [] : ownLogOf(result.value)));
+		const items: UiEgressLogEntry[] = [];
+		const unread: (string | undefined)[] = Array.from({ length: sandboxes.length });
+		const left = sandboxes.entries();
+		const turn = async () => {
+			for (const [index, sandbox] of left) {
+				try {
+					items.push(...ownLogOf(await api.getSandboxEgress(sandbox.id)));
+				} catch {
+					unread[index] = sandbox.name;
+				}
+			}
+		};
+		await Promise.all(Array.from({ length: Math.min(LEGACY_AT_ONCE, sandboxes.length) }, turn));
 		return {
 			items: items.sort((a, b) => b.at - a.at),
 			whole: true,
-			unread: sandboxes.flatMap(({ name }, index) => (read[index]?.status === "rejected" ? [name] : [])),
+			unread: unread.filter((name): name is string => name !== undefined),
 		};
 	};
 	return {
@@ -141,12 +161,13 @@ export function egressSource(context: Context): EgressSource {
 			const page = await logPage(asked).catch(missing);
 			if (page !== undefined) return page;
 			// Not there: the route, or the sandbox an old address names.
-			const served = sandbox !== "" && (await logPage({ account: accountId }).catch(missing)) !== undefined;
+			const served =
+				sandbox !== "" && (await api.listEgress({ account: accountId, limit: 1 }).catch(missing)) !== undefined;
 			if (served) return { items: [] };
 			if (sandbox === "") return oneByOne(accountId);
 			const own = await api.getSandboxEgress(sandbox).catch(missing);
 			// As the route answers it: another account's sandbox isn't in this one's log.
-			return { items: own?.accountId === accountId ? ownLogOf(own) : [] };
+			return own?.accountId === accountId ? { items: ownLogOf(own), whole: true } : { items: [] };
 		},
 		setGrants: async (sandboxId, grants, expected) =>
 			view(await api.putSandboxGrants(sandboxId, { grants: grants.map(grantInput), ...expectedOf(expected) })),
