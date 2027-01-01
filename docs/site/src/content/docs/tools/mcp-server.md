@@ -92,6 +92,7 @@ pi doesn't take MCP servers. It uses the `kantel` command through its shell inst
 | `command_get`, `command_list`, `command_kill` | A command's state and output, waiting up to `waitMs` for it to end, or the part of its stdout or stderr from an `offset`; a sandbox's commands, a page at a time with `cursor`; mark one killed |
 | `file_read`, `file_write`, `file_list` | A sandbox's files, as text or base64: a read answers 64 KiB, or `length` bytes from `offset`, and says when there is more; a write is up to 1 MiB; a directory's entries come a page at a time with `cursor` |
 | `port_expose` | An HTTPS URL for a port in the sandbox |
+| `sandbox_egress` | The sandbox's [outbound requests](/sandboxes/environments/#the-egress-log), newest first: allowed or denied, and by which rule, with the grants that apply to it; only the refused ones with `denied` |
 | `snapshot_save`, `snapshot_list` | Save a sandbox's state under a name, and list saved snapshots or one sandbox's history, a page at a time with `cursor` |
 | `browser_open`, `desktop_open` | URLs to watch and drive a microVM's browser or desktop, and the browser's CDP URL |
 
@@ -105,7 +106,7 @@ The tools leave out what a sandbox costs: where a deployment has set no prices, 
 
 A command that needed a microVM says so in its answer (`needsMicrovm`), with what to do: `sandbox_upgrade`, then run it again. In an isolate with `autoUpgrade`, `sandbox_exec` answers the command run again in the microVM (`rerunOf`), and `command_get` on a detached one that was run again names the new one (`rerunAs`).
 
-`sandbox_exec` waits up to its `timeoutMs`: 30 seconds unless the agent asks for more, and at most 10 minutes, after which the command is killed. `sandbox_create`, `sandbox_fork`, `sandbox_upgrade` and `sandbox_resume` wait until the sandbox runs, `sandbox_stop` until it has stopped (unless `wait` is `false`), and `snapshot_save` until the snapshot is saved.
+`sandbox_exec` waits up to its `timeoutMs`: 30 seconds unless the agent asks for more, and at most 10 minutes (24 hours for a microVM's detached command, which isn't waited for), after which the command is killed. `sandbox_create`, `sandbox_fork`, `sandbox_upgrade` and `sandbox_resume` wait until the sandbox runs, `sandbox_stop` until it has stopped (unless `wait` is `false`), and `snapshot_save` until the snapshot is saved.
 
 While a call waits, the server sends the client a progress notification every 15 seconds if the request asked for them with a progress token. Claude Code counts these against its idle timeout, but not its tool timeout. When the client cancels a call, the server stops waiting and sends no answer. What it started carries on: a command runs to its own timeout.
 

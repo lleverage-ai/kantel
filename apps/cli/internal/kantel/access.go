@@ -241,17 +241,21 @@ type sshShownDirect struct {
 }
 
 func runSSHCommand(c *cli.Context) error {
-	sandboxID := c.Arg(0)
 	remote := c.Rest
 	print := c.Bool("print") || c.JSON
 	if print && len(remote) > 0 {
 		return cli.Usage("--print prints the ssh command; give it no command")
 	}
+	body, err := sshAccessBody(c)
+	if err != nil {
+		return err
+	}
 	client, err := Client(c)
 	if err != nil {
 		return err
 	}
-	access, err := openSSHAccess(c, client, sandboxID)
+	sandboxID := c.Arg(0)
+	access, err := client.OpenSSH(c.Ctx, sandboxID, body)
 	if err != nil {
 		// An isolate has no SSH: a pseudo-shell over the commands API stands in for it (shell.go).
 		var apiErr *api.Error
@@ -269,8 +273,8 @@ func runSSHCommand(c *cli.Context) error {
 	return connectSSH(c, sandboxID, access, remote, sshOptions{print: print})
 }
 
-// openSSHAccess asks Kantel to let a key in to a microVM's SSH: --public-key's, else a key pair Kantel makes.
-func openSSHAccess(c *cli.Context, client *api.Client, sandboxID string) (*api.SSHAccess, error) {
+// sshAccessBody is what lets a key in to a microVM's SSH: --public-key's, else a key pair Kantel makes.
+func sshAccessBody(c *cli.Context) (api.SSHAccessBody, error) {
 	body := api.SSHAccessBody{}
 	if keyPath, ok := c.Str("public-key"); ok {
 		if !filepath.IsAbs(keyPath) {
@@ -278,17 +282,14 @@ func openSSHAccess(c *cli.Context, client *api.Client, sandboxID string) (*api.S
 		}
 		key, err := os.ReadFile(keyPath)
 		if err != nil {
-			return nil, err
+			return body, err
 		}
 		trimmed := strings.TrimSpace(string(key))
 		body.PublicKey = &trimmed
 	}
 	ttl, err := Minutes(c, "ttl", 1)
-	if err != nil {
-		return nil, err
-	}
 	body.TTLMinutes = ttl
-	return client.OpenSSH(c.Ctx, sandboxID, body)
+	return body, err
 }
 
 // sshOptions say how connectSSH connects.

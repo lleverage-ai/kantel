@@ -54,7 +54,7 @@ Check `exitCode`, not the HTTP status: a command that fails still answers `200`,
 | `cwd` | The directory to run in. Default the sandbox user's home |
 | `env` | More environment variables, for this command only |
 | `stdin` | Text to send to its standard input |
-| `timeoutMs` | How long to wait. Default 30,000 (30 seconds), at most 600,000 (10 minutes). A detached command has no limit unless you give one |
+| `timeoutMs` | How long to wait. Default 30,000 (30 seconds), at most 600,000 (10 minutes). A detached command has no limit unless you give one, which in a microVM may be up to 86,400,000 (24 hours) |
 | `detached` | Start it and answer at once. See [below](#long-commands-and-servers) |
 
 A command still running at `timeoutMs` is killed, and the answer has `state: "timed_out"`. `stdout` and `stderr` each hold up to 1 MiB; when there was more, `truncated` is `true`, and you can [read the rest](#read-output-past-1-mib).

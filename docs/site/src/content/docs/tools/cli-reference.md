@@ -531,7 +531,7 @@ One word is a shell command line: kantel exec &lt;sandbox&gt; 'make &amp;&amp; m
 | --- | --- |
 | `--cwd <dir>` | Run it here (default the sandbox user's home) |
 | `--env <K=V>` | An environment variable; repeat it |
-| `--timeout <time>` | Kill it after this long, in seconds, or as 90s or 5m, at most 10m; default no limit (an isolate stops one after 30 s unless this says longer) |
+| `--timeout <time>` | Kill it after this long, in seconds, or as 90s or 5m, at most 24h; default no limit (an isolate stops one after 30 s unless this says longer, up to 10m) |
 | `-d, --detach` | Start it and print its ID at once, with no time limit unless --timeout gives one |
 | `--attach <command>` | Follow a detached command's output to its end |
 | `--status <command>` | Show a command: its state and output so far |
@@ -1223,8 +1223,8 @@ CODE/RULE is the X-Kantel-Proxy-Error code the sandbox saw, and the grant or set
 
 | Flag | What it does |
 | --- | --- |
-| `--denied` | Only the refused requests |
-| `--limit <n>` | At most this many, newest first (Kantel keeps 1000) |
+| `--denied` | Only the refused requests, of all Kantel keeps |
+| `--limit <n>` | At most this many, newest first (default 100, or with --denied all; Kantel keeps 1000) |
 
 ### kantel egress policy
 

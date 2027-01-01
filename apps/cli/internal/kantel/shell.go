@@ -480,7 +480,11 @@ func (s *shellSession) upgrade() bool {
 func (s *shellSession) switchToSSH() int {
 	dir := microvmPath(s.state.cwd)
 	s.c.Note("Switching to SSH on the microVM, in " + dir + ".")
-	access, err := openSSHAccess(s.c, s.client, s.sandbox.ID)
+	var access *api.SSHAccess
+	body, err := sshAccessBody(s.c)
+	if err == nil {
+		access, err = s.client.OpenSSH(s.c.Ctx, s.sandbox.ID, body)
+	}
 	if err == nil {
 		err = connectSSH(s.c, s.sandbox.ID, access, []string{loginShellIn(dir)}, sshOptions{tty: true})
 	}

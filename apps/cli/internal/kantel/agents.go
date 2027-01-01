@@ -194,6 +194,8 @@ const cheatSheet = "- Create one: `id=$(kantel new --type microvm --json | jq -r
 	"  a clone of the repository (one from a snapshot), `kantel sync \"$id\" --git` sends only a patch; or\n" +
 	"  `kantel scp ./file \"$id\":/home/user/` and `kantel scp \"$id\":/home/user/out.zip .` (`-r` for a directory).\n" +
 	"- A URL for a port: `kantel port expose \"$id\" 3000` (private, with a token; `--public` for none).\n" +
+	"- A 403 with `X-Kantel-Egress: denied` (over HTTPS, `CONNECT tunnel failed, response 403`) is Kantel's egress proxy\n" +
+	"  refusing the request, not the site: `kantel egress \"$id\" --denied` says why. Ask the user to allow the domain.\n" +
 	"- When done: `kantel stop \"$id\"`. It keeps the disk, costs nothing stopped, and `kantel resume \"$id\"`\n" +
 	"  brings it back. Don't delete sandboxes: tell the user the IDs you made.\n" +
 	"- Always pass the sandbox ID. `kantel help --all` lists every command; `--json` prints Kantel's answer as JSON."
@@ -487,11 +489,8 @@ func mcpCommand() *cli.Command {
 			if err != nil {
 				return err
 			}
-			client, err := Client(c)
-			if err != nil {
-				return err
-			}
-			server := newMCPServer(client, Version, account, func(line string) { c.Note(line) })
+			// Without a key too (ClientFor, not Client): each tool's answer then says what is missing, where the agent reads it.
+			server := newMCPServer(ClientFor(c, s), Version, account, func(line string) { c.Note(line) })
 			return serveMCP(c.Ctx, server, c.IO.Stdin, c.IO.Stdout, c.IO.Stderr)
 		},
 	}

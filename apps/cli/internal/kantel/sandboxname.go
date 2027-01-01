@@ -12,7 +12,7 @@ import (
 )
 
 // Sandboxes by name. An argument or flag called sandbox is a sandbox's ID or its name; nameSandboxes makes each an ID
-// before the command runs (Program.Prepare), so a command only ever has an ID. scp's <sandbox>:<path> asks for itself, and
+// as the command asks for its client (Client), so what it calls Kantel with is only ever an ID. scp's <sandbox>:<path> asks for itself, and
 // the MCP server for each tool call (mcp.go).
 
 // sandboxWord is what an argument or flag that is a sandbox is called.
@@ -25,6 +25,10 @@ var SandboxArg = []cli.Arg{{Name: sandboxWord}}
 var SandboxArgs = []cli.Arg{{Name: sandboxWord, Variadic: true}}
 
 func nameSandboxes(c *cli.Context) error {
+	if c.Command == nil {
+		// Completion, which has no command to run.
+		return nil
+	}
 	var refs []*string
 	for i, arg := range c.Command.Args {
 		if arg.Name != sandboxWord {

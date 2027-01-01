@@ -516,7 +516,7 @@ var mcpTools = []mcpTool{
 	{
 		Name: "sandbox_exec",
 		Description: "Run a shell command line in a running sandbox (bash -lc on a microVM) and wait for it to end; answers its " +
-			"exit code, stdout and stderr, each cut to about 64 KiB (command_get reads the rest). Default timeout 30 s, at most 10 minutes: past it the " +
+			"exit code, stdout and stderr, each cut to about 64 KiB (command_get reads the rest). Default timeout 30 s, at most 10 minutes unless detached: past it the " +
 			"command is killed. With detached it starts and answers its commandId at once, for when your MCP client " +
 			"gives up on a call sooner than the command takes; then wait for it with command_get. A detached command has " +
 			"no time limit unless you give it a timeoutMs; a host whose kantel-host predates exec-control still ends it after " +
@@ -525,7 +525,8 @@ var mcpTools = []mcpTool{
 			sandboxIDProp,
 			str("command", "A shell command line, such as 'npm test 2>&1 | tail -50'."),
 			str("cwd", "The directory to run it in; default the sandbox user's home."),
-			integer("timeoutMs", "Kill it after this many milliseconds; default 30000, and none for a detached command.", intp(1), intp(maxWaitMs)),
+			integer("timeoutMs", "Kill it after this many milliseconds; default 30000, and none for a detached command. At most 600000, or "+
+				"86400000 (24 hours) for a detached command in a microVM.", intp(1), intp(maxDetachedMs)),
 			boolean("detached", "Start it and answer its commandId at once; it runs until it ends, its timeoutMs, or command_kill."),
 			stringsProp("env", "Environment variables for this command."),
 		}, "sandboxId", "command"),
@@ -540,6 +541,10 @@ var mcpTools = []mcpTool{
 				return toolResult{}, err
 			}
 			detached := a.isTrue("detached")
+			if n := a.optInt("timeoutMs"); !detached && n != nil && *n > maxWaitMs {
+				return toolResult{}, &argumentError{fmt.Sprintf("timeoutMs is at most %d for a command that is waited for: start a longer one "+
+					"with detached, then wait for it with command_get", maxWaitMs)}
+			}
 			body := api.RunCommandBody{Command: line, Cwd: a.optText("cwd"), TimeoutMs: a.optInt("timeoutMs"), Env: a.optStrings("env")}
 			if detached {
 				body.Detached = api.Ptr(true)
@@ -839,6 +844,34 @@ var mcpTools = []mcpTool{
 				return toolResult{}, err
 			}
 			return jsonResult(raw, fmt.Sprintf("Port %d is at %s", exposed.Port, exposed.URL)), nil
+		},
+	},
+	{
+		Name: "sandbox_egress",
+		Description: "What a sandbox's outbound requests came to, newest first: each allowed or denied by Kantel's egress proxy, with the " +
+			"rule or reason, and the grants that apply to it. Use it when a request in the sandbox fails with a 403 that has " +
+			"X-Kantel-Egress: denied, or over HTTPS with \"CONNECT tunnel failed, response 403\": the proxy refused it, not the site. " +
+			"The code placeholder-unbound is a protected variable sent to a domain it isn't bound to.",
+		Schema: schema(properties{
+			sandboxIDProp,
+			boolean("denied", "Only the refused requests."),
+			limitProp,
+		}, "sandboxId"),
+		Annotations: toolAnnotations{Title: "See a sandbox's outbound requests", ReadOnlyHint: boolp(true)},
+		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {
+			id, err := a.text("sandboxId")
+			if err != nil {
+				return toolResult{}, err
+			}
+			limit, denied := a.optInt("limit"), a.isTrue("denied")
+			if limit == nil {
+				limit = intp(50)
+			}
+			egress, raw, err := readEgress(ctx, t.client, id, denied, limit)
+			if err != nil {
+				return toolResult{}, err
+			}
+			return jsonResult(WithoutProtectedValues(raw), egressLead(egress, denied)), nil
 		},
 	},
 	{

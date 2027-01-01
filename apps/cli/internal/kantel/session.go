@@ -45,7 +45,9 @@ func ClientFor(c *cli.Context, s cli.Settings) *api.Client {
 	return &api.Client{BaseURL: s.URL, Token: s.APIKey, UserAgent: UserAgent(), HTTP: c.IO.HTTP, Sleep: c.IO.Sleep}
 }
 
-// Client is the command's client. It needs only the URL and the credential, never the account.
+// Client is the command's client, and where its calls begin: signed out, it says so rather than ask, and the sandboxes the
+// command was given by name are their IDs from here on (sandboxname.go). So a command checks what it was given before it
+// asks for its client, and reads which sandboxes after. It needs only the URL and the credential, never the account.
 func Client(c *cli.Context) (*api.Client, error) {
 	if client, ok := c.Values["client"].(*api.Client); ok {
 		return client, nil
@@ -54,10 +56,15 @@ func Client(c *cli.Context) (*api.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	if s.APIKey == "" {
+		return nil, &cli.Error{Message: "you aren't signed in to " + cli.Origin(s.URL), Code: "unauthenticated", Hint: signInHint, Exit: cli.ExitSignIn}
+	}
 	client := ClientFor(c, s)
 	c.Values["client"] = client
-	return client, nil
+	return client, nameSandboxes(c)
 }
+
+const signInHint = "Sign in with: kantel login (or set KANTEL_API_KEY)"
 
 // isAccountID says whether ref is an account's ID (acc_…) rather than its name.
 func isAccountID(ref string) bool { return strings.HasPrefix(ref, "acc_") }
@@ -134,7 +141,7 @@ func AccountPtr(c *cli.Context) (*string, error) {
 // Hint says what to do about one of Kantel's errors, where there is something to do.
 func Hint(e *api.Error) string {
 	if e.Code == "unauthenticated" {
-		return "Sign in with: kantel login (or set KANTEL_API_KEY)"
+		return signInHint
 	}
 	if step, ok := placementSteps[api.PlacementReason(e.Reason)]; ok {
 		return step.person

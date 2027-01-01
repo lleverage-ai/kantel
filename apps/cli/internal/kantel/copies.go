@@ -203,7 +203,6 @@ func pushCommand() *cli.Command {
 }
 
 func runPush(c *cli.Context) error {
-	sandboxID := c.Arg(0)
 	dir, ok := c.Optional(1)
 	if !ok {
 		dir = "."
@@ -244,7 +243,7 @@ func runPush(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	done, where, err := uploadTreeTo(c, client, sandboxID, root, sent, target, logPath(c))
+	done, where, err := uploadTreeTo(c, client, c.Arg(0), root, sent, target, logPath(c))
 	if err != nil {
 		return err
 	}
@@ -293,7 +292,6 @@ func syncCommand() *cli.Command {
 }
 
 func runSync(c *cli.Context) error {
-	sandboxID := c.Arg(0)
 	named, ok := c.Optional(1)
 	if !ok {
 		named = "."
@@ -329,6 +327,7 @@ func runSync(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
+	sandboxID := c.Arg(0)
 	s, err := syncGit(c.Ctx, client, sandboxID, o)
 	if err != nil {
 		return err

@@ -29,7 +29,7 @@ var protocolVersions = []string{"2025-06-18", "2025-03-26", "2024-11-05"}
 // mcpInstructions is what initialize tells the agent about using the tools.
 const mcpInstructions = "Kantel gives you sandboxes: machines of your own to run code in, away from the user's computer. Create one with " +
 	"sandbox_create and keep its id. " + choosingAType + " Run commands in it with sandbox_exec, and move files with " +
-	"file_write, file_read and file_list. port_expose gives a server in it a URL; snapshot_save keeps its state to " +
+	"file_write, file_read and file_list. port_expose gives a server in it a URL; sandbox_egress says why Kantel's egress proxy refused a request it made; snapshot_save keeps its state to " +
 	"start new sandboxes from. Stop it with sandbox_stop when you are done: a stopped sandbox keeps its disk, " +
 	"and sandbox_resume brings it back; sandbox_extend keeps one that stops by itself running longer. If a command may take longer than your MCP client waits " +
 	"for a call, run sandbox_exec with detached, then wait for it with command_get; it runs with no time limit unless you " +
@@ -43,6 +43,8 @@ const (
 	progressInterval = 15 * time.Second
 	// maxWaitMs is the longest any one tool call waits: an exec's longest timeout, or command_get's longest waitMs.
 	maxWaitMs = 600_000
+	// maxDetachedMs is the longest limit a detached command may be given.
+	maxDetachedMs = 86_400_000
 )
 
 const (
