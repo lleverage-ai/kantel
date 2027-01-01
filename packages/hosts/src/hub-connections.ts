@@ -89,6 +89,8 @@ export interface Connection {
 	 * fence may still hold up.
 	 */
 	readonly earlySigning: (readonly HostSigningRecord[])[];
+	/** How long those were as they came, which is bounded. */
+	earlyLength: number;
 	/** The rewelcomes read and sent in turn. */
 	rewelcoming?: Promise<void>;
 	readonly pending: Map<string, Pending>;

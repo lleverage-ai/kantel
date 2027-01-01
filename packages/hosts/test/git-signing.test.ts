@@ -160,12 +160,21 @@ describe("the hub's signing.fetch and signing events", () => {
 		say(3);
 		expect(onSigning.mock.calls).toEqual([1, 2, 3].map((at) => ["host_a", decided(at)]));
 
-		// One refused, or gone before, leaves nothing behind it, however much it sent.
+		// The 1,000 a host keeps are all let in; what is past any host's isn't, whether many or long.
+		onSigning.mockClear();
 		const more = connect(hubWith({ onSigning, onFence }), "host_b");
 		await more.welcomed();
-		for (let at = 0; at < 50; at++) more.send({ type: "event", event: { kind: "signing", at, signing: decided(at) } });
+		const batch = (length: number) => Array.from({ length }, () => ({ ...decided(4)[0], object: "a".repeat(200) }));
+		const sendBatch = (length: number) =>
+			more.send({ type: "event", event: { kind: "signing", at: 4, signing: batch(length) } });
+		for (let sent = 0; sent < 10; sent++) sendBatch(100);
+		for (let sent = 0; sent < 20; sent++) sendBatch(5_000);
+		for (let sent = 0; sent < 100; sent++) sendBatch(100);
 		fenced();
-		await vi.waitFor(() => expect(onSigning).toHaveBeenCalledTimes(3 + 20));
+		await vi.waitFor(() => expect(onSigning).toHaveBeenCalled());
+		const kept = onSigning.mock.calls.map(([, records]) => records);
+		expect(kept.slice(0, 10).map((records) => records.length)).toEqual(Array.from({ length: 10 }, () => 100));
+		expect(JSON.stringify(kept).length).toBeLessThan(1024 * 1024);
 	});
 });
 

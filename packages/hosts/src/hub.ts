@@ -139,8 +139,11 @@ export const featuresSaid = (hello: HostHello): readonly string[] =>
 	Array.isArray(hello.facts?.features) ? hello.facts.features : [];
 
 const DEFAULT_HELLO_TIMEOUT_MS = 30_000;
-/** The most batches of signing decisions kept of a host not welcomed yet: it keeps 1,000 itself, sent 100 at a time. */
-const EARLY_SIGNING = 20;
+/**
+ * The most of its signing decisions kept of a host not welcomed yet, in characters as they came: a host keeps 1,000 while
+ * it is away, a few hundred characters each. Anyone's machine can be a host, so what it sends isn't trusted to be that.
+ */
+const EARLY_SIGNING_LENGTH = 1024 * 1024;
 
 export function createHostHub(options: HostHubOptions): HostHub {
 	const now = options.now ?? (() => Date.now());
@@ -209,6 +212,7 @@ export function createHostHub(options: HostHubOptions): HostHub {
 				socket,
 				welcomed: false,
 				earlySigning: [],
+				earlyLength: 0,
 				closed: false,
 				pending: new Map(),
 				streams: new Map(),
@@ -300,8 +304,10 @@ export function createHostHub(options: HostHubOptions): HostHub {
 						if (message.event.kind === "signing") {
 							if (!Array.isArray(message.event.signing)) return;
 							if (connection.welcomed) signing(hostId, message.event.signing);
-							else if (connection.earlySigning.length < EARLY_SIGNING)
+							else if (connection.earlyLength + frame.length <= EARLY_SIGNING_LENGTH) {
+								connection.earlyLength += frame.length;
 								connection.earlySigning.push(message.event.signing);
+							}
 							return;
 						}
 						if (message.event.kind === HOST_EVENT_MOUNTS) {
