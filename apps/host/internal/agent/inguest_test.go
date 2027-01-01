@@ -796,7 +796,17 @@ func TestEveryCallIsAnsweredByTheCertificatesInForce(t *testing.T) {
 		t.Fatal("confirmed before the guest was done")
 	}
 
-	// Stopped, and then started with other certificates: what the one before the stop prints is nothing to the new call.
+	// Other certificates are trusted by none of that.
+	others := send(proto.MethodEgress, rules(45, "c.example.com"))
+	<-tier.asked
+	unanswered(t, "by the certificates they replaced", others)
+	tier.printing()(guest.EgressCATrusted)
+	if err := soon(t, "the others' answer", func() error { return <-others }); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stopped, and started again: what the one before the stop prints, or had, is nothing to a new call, though it is for the
+	// same certificates.
 	before := tier.printing()
 	if err := soon(t, "a stop", func() error { return <-send(proto.MethodStop, proto.StopParams{SandboxID: "sbx_1"}) }); err != nil {
 		t.Fatal(err)
@@ -804,7 +814,7 @@ func TestEveryCallIsAnsweredByTheCertificatesInForce(t *testing.T) {
 	if err := soon(t, "a start", func() error { return <-send(proto.MethodResume, proto.ResumeParams{SandboxID: "sbx_1"}) }); err != nil {
 		t.Fatal(err)
 	}
-	third := send(proto.MethodEgress, rules(50, "b.example.com", "c.example.com"))
+	third := send(proto.MethodEgress, rules(50, "c.example.com"))
 	before(guest.EgressCATrusted)
 	unanswered(t, "by what was cut off", third)
 	tier.answer()

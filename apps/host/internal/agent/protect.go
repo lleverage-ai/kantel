@@ -752,10 +752,10 @@ type trustWaits struct {
 }
 
 // nowTrusted answers them, whichever change work was begun for: its guest's programs trust its certificates. What it says
-// once it was cut off, or others are in force, answers none.
+// once it was cut off, as it is by a stop and where others come into force (cutOutdated), answers none.
 func (h *Host) nowTrusted(sandboxID string, work *guestWork) {
 	defer h.lifecycle.lock(sandboxID)()
-	if work.ended || work.outdated() {
+	if work.ended {
 		return
 	}
 	work.trusted = true
@@ -772,7 +772,7 @@ func (h *Host) nowTrusted(sandboxID string, work *guestWork) {
 // work that is not done yet. The caller holds the sandbox's lifecycle lock.
 func (h *Host) awaitTrust(sandboxID string, wait chan struct{}) {
 	if under, ok := h.cuts.Load(sandboxID); ok {
-		if work := under.(*guestWork); work.trusted && !work.ended && !work.outdated() {
+		if work := under.(*guestWork); work.trusted && !work.ended {
 			close(wait)
 			return
 		}
