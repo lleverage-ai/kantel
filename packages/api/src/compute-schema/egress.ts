@@ -153,6 +153,19 @@ export const EgressEntry = Type.Object(
 		code: Type.Optional(
 			Type.String({ description: "A refusal's `X-Kantel-Proxy-Error` code, such as `placeholder-unbound`." }),
 		),
+		variable: Type.Optional(
+			Type.String({
+				description:
+					"The protected variable whose placeholder was refused, by name. An older host names it in `reason` alone.",
+			}),
+		),
+		noRule: Type.Optional(
+			Type.Boolean({
+				description:
+					"True where it was denied only because no rule allows its host, so one that does would let it through. An " +
+					"older host says so in `reason` alone.",
+			}),
+		),
 		swapped: Type.Array(Type.String(), {
 			description: "The protected variables whose values the proxy put in, by name.",
 		}),

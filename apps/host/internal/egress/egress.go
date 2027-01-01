@@ -57,6 +57,10 @@ type Record struct {
 	Rule string `json:"rule,omitempty"`
 	// Code is the X-Kantel-Proxy-Error code of a refusal.
 	Code string `json:"code,omitempty"`
+	// Variable is the protected variable whose placeholder was refused, by name.
+	Variable string `json:"variable,omitempty"`
+	// NoRule says a request was refused only as no rule allows its host: one that does would let it through.
+	NoRule bool `json:"noRule,omitempty"`
 	// Swapped are the names of the variables swapped in.
 	Swapped []string `json:"swapped,omitempty"`
 	// Inspected says the proxy read the request rather than passing bytes through.
@@ -258,6 +262,8 @@ type refusal struct {
 	// remedy follows message in the answer, where the account's own rules refused it: where to change them. The log has the
 	// message alone.
 	remedy string
+	// noRule is Record's.
+	noRule bool
 	// check is the answer to a proxy check, which carries its code in CheckHeader too.
 	check bool
 }
@@ -360,6 +366,7 @@ func answerWith(w io.Writer, f refusal, err error) error {
 func (p *Proxy) refuseRecord(w io.Writer, rec Record, f refusal) bool {
 	rec.Allowed = f.code == CodeUpstream
 	rec.Code, rec.Reason, rec.Status = f.code, f.message, f.status
+	rec.Variable, rec.NoRule = f.variable, f.noRule
 	if f.rule != "" {
 		rec.Rule = f.rule
 	}

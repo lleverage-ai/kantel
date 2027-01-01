@@ -18665,6 +18665,14 @@
 						"type": "string",
 						"description": "A refusal's `X-Kantel-Proxy-Error` code, such as `placeholder-unbound`."
 					},
+					"variable": {
+						"type": "string",
+						"description": "The protected variable whose placeholder was refused, by name. An older host names it in `reason` alone."
+					},
+					"noRule": {
+						"type": "boolean",
+						"description": "True where it was denied only because no rule allows its host, so one that does would let it through. An older host says so in `reason` alone."
+					},
 					"swapped": {
 						"type": "array",
 						"items": {
@@ -18873,6 +18881,14 @@
 					"code": {
 						"type": "string",
 						"description": "A refusal's `X-Kantel-Proxy-Error` code, such as `placeholder-unbound`."
+					},
+					"variable": {
+						"type": "string",
+						"description": "The protected variable whose placeholder was refused, by name. An older host names it in `reason` alone."
+					},
+					"noRule": {
+						"type": "boolean",
+						"description": "True where it was denied only because no rule allows its host, so one that does would let it through. An older host says so in `reason` alone."
 					},
 					"swapped": {
 						"type": "array",

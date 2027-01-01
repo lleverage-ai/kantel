@@ -105,6 +105,10 @@ export interface HostEgressRecord {
 	readonly rule?: string;
 	/** The `X-Kantel-Proxy-Error` code of a refusal. */
 	readonly code?: string;
+	/** The protected variable whose placeholder was refused, by name. Absent too from a host from before it was sent. */
+	readonly variable?: string;
+	/** It was refused only as no rule allows its host. Absent too from a host from before it was sent. */
+	readonly noRule?: boolean;
 	/** The protected variables swapped in, by name. */
 	readonly swapped: readonly string[];
 	readonly inspected: boolean;

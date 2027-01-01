@@ -144,6 +144,10 @@ type EgressRecord struct {
 	Rule    string `json:"rule,omitempty"`
 	// Code is the X-Kantel-Proxy-Error code of a refusal.
 	Code string `json:"code,omitempty"`
+	// Variable is the protected variable whose placeholder was refused, by name.
+	Variable string `json:"variable,omitempty"`
+	// NoRule says it was refused only as no rule allows its host: one that does would let it through.
+	NoRule bool `json:"noRule,omitempty"`
 	// Swapped are the names of the variables swapped in.
 	Swapped []string `json:"swapped"`
 	// Inspected says the proxy read the request (plain HTTP, proxy-form https or an intercepted host).

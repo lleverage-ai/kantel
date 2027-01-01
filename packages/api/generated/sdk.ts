@@ -871,6 +871,10 @@ export interface EgressEntry {
 	readonly rule?: string;
 	/** A refusal's `X-Kantel-Proxy-Error` code, such as `placeholder-unbound`. */
 	readonly code?: string;
+	/** The protected variable whose placeholder was refused, by name. An older host names it in `reason` alone. */
+	readonly variable?: string;
+	/** True where it was denied only because no rule allows its host, so one that does would let it through. An older host says so in `reason` alone. */
+	readonly noRule?: boolean;
 	/** The protected variables whose values the proxy put in, by name. */
 	readonly swapped: readonly string[];
 	/** Whether the proxy looked inside the HTTPS. */
@@ -934,6 +938,10 @@ export interface EgressLogEntry {
 	readonly rule?: string;
 	/** A refusal's `X-Kantel-Proxy-Error` code, such as `placeholder-unbound`. */
 	readonly code?: string;
+	/** The protected variable whose placeholder was refused, by name. An older host names it in `reason` alone. */
+	readonly variable?: string;
+	/** True where it was denied only because no rule allows its host, so one that does would let it through. An older host says so in `reason` alone. */
+	readonly noRule?: boolean;
 	/** The protected variables whose values the proxy put in, by name. */
 	readonly swapped: readonly string[];
 	/** Whether the proxy looked inside the HTTPS. */

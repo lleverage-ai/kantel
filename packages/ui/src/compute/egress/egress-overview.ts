@@ -109,7 +109,7 @@ export type DenialFix =
 
 /**
  * The fixes a denial offers, in the order shown. A placeholder sent to an unbound host is fixed in the environment its
- * value comes from, by binding the variable there (its name, when the reason gives it): of a sandbox's several, the one
+ * value comes from, by binding the variable there (its name, when the host gives it): of a sandbox's several, the one
  * that wins the name, so the last of them that has it. With several and no name, there's no saying which. A host the
  * rules don't allow is fixed by a rule. A request a deny rule refused, or one to the cloud metadata address, offers
  * none: the rule is on the Rules tab.
@@ -118,9 +118,9 @@ export function denialFixes(entry: LoggedEntry, variables: readonly ProtectedVar
 	if (entry.decision !== "denied") return [];
 	if (entry.code === UNBOUND_CODE) {
 		const envs = entry.environments ?? [];
+		const refused = entry.variable ?? FIRST_NAME.exec(entry.reason ?? "")?.[0];
 		const named = variables.find(
-			(variable) =>
-				envs.some((env) => env.id === variable.environment.id) && entry.reason?.includes(variable.name) === true,
+			(variable) => variable.name === refused && envs.some((env) => env.id === variable.environment.id),
 		);
 		if (named === undefined)
 			return envs.length === 1 && envs[0] !== undefined ? [{ kind: "bind", environment: envs[0] }] : [];
@@ -130,18 +130,22 @@ export function denialFixes(entry: LoggedEntry, variables: readonly ProtectedVar
 			.find((env) => variables.some((each) => each.name === named.name && each.environment.id === env.id));
 		return from === undefined ? [] : [{ kind: "bind", variable: named.name, environment: from }];
 	}
-	// The host records every policy refusal as `denied`, its reason saying which. Only a host no rule allows can be let
-	// through by allowing it: a deny rule wins over an allow, and a sandbox with no network has none to allow.
+	// The host records every policy refusal as `denied`, with `noRule` where no rule allows the host. Only that one can be
+	// let through by allowing it: a deny rule wins over an allow, and a sandbox with no network has none to allow.
 	if (entry.code !== undefined && entry.code !== DENIED_CODE) return [];
 	if (entry.rule !== undefined || isMetadataHost(entry.host)) return [];
-	if (entry.reason !== undefined && !ALLOW_LIST_MISS.test(entry.reason)) return [];
+	if (entry.noRule !== true && entry.reason !== undefined && !ALLOW_LIST_MISS.test(entry.reason)) return [];
 	return [{ kind: "allow" }];
 }
 
 /** The host's code for a request its rules refused. */
 const DENIED_CODE = "denied";
-/** The host's reason for a host no allow list or grant names (apps/host/internal/egress, `Decide`). */
+/**
+ * What an older host says in its reason alone, before it sent `noRule` and `variable`: that no allow list or grant names
+ * the host, and the variable a placeholder was for, which the reason begins with ("GH_TOKEN may not be sent to …").
+ */
 const ALLOW_LIST_MISS = /allow list/i;
+const FIRST_NAME = /^[A-Za-z_][A-Za-z0-9_]*/;
 
 /** The cloud metadata address, which is always blocked. */
 const isMetadataHost = (host: string): boolean => host === "169.254.169.254";

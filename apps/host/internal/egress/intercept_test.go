@@ -416,7 +416,7 @@ func TestInterceptRefusesAnUnboundPlaceholder(t *testing.T) {
 		t.Fatal("the refused request reached the destination")
 	}
 	recs := env.recordsAtLeast(1)
-	if len(recs) == 0 || recs[len(recs)-1].Allowed || recs[len(recs)-1].Code != protect.CodeUnbound {
+	if len(recs) == 0 || recs[len(recs)-1].Allowed || recs[len(recs)-1].Code != protect.CodeUnbound || recs[len(recs)-1].Variable != "GITHUB_TOKEN" {
 		t.Fatalf("records %+v", recs)
 	}
 	// Bound by path too: NPM_TOKEN goes only under /npm.
@@ -681,6 +681,14 @@ func TestInterceptWebSocket(t *testing.T) {
 	env.mu.Unlock()
 	if len(got) != 1 || got[0] != "token=ghs_realValue_1" {
 		t.Fatalf("the destination got %q", got)
+	}
+	// One bound elsewhere ends it, and the record names it.
+	if err := writeFrame(tc, 1, []byte("token="+npmPlaceholder), true); err != nil {
+		t.Fatal(err)
+	}
+	recs := env.recordsAtLeast(1)
+	if last := recs[len(recs)-1]; last.Allowed || last.Code != protect.CodeUnbound || last.Variable != "NPM_TOKEN" {
+		t.Fatalf("recorded %+v", last)
 	}
 }
 

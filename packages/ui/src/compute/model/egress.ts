@@ -78,6 +78,10 @@ export interface EgressEntry {
 	readonly rule?: string;
 	/** A refusal's code, such as `placeholder-unbound`: a protected variable's placeholder sent to another host. */
 	readonly code?: string;
+	/** The protected variable whose placeholder was refused. Absent too from an older host, whose `reason` names it. */
+	readonly variable?: string;
+	/** Denied only as no rule allows its host. Absent too from an older host, whose `reason` says so. */
+	readonly noRule?: boolean;
 	/** The protected variables whose values the proxy put in, by name. Empty: none. */
 	readonly swapped: readonly string[];
 	/** Whether the proxy looked inside the HTTPS (a protected variable's host or a method or path grant). */

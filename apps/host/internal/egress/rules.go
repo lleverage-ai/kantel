@@ -114,8 +114,8 @@ func (r Rules) lists(host string) (listed, denied bool, reason string) {
 	return false, false, ""
 }
 
-// notAllowed is the reason for a host no rule allows. The console offers to allow it by these words ("allow list"), so they
-// stay in any other put in their place.
+// notAllowed is the reason for a host no rule allows. Record.NoRule says so to Kantel; a console from before that goes by
+// these words ("allow list"), so they stay in any other put in their place.
 const notAllowed = "not on the account's allow list"
 
 // Decide applies a sandbox's allow and deny lists to a destination host (grants aside).

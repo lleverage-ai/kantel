@@ -97,6 +97,21 @@ describe("a denial's fixes", () => {
 		]);
 	});
 
+	it("takes the whole name of the variable refused, from its field or an older host's words", () => {
+		const environment = { id: "env_backend", name: "backend-dev" };
+		const both = ["TOKEN", "GH_TOKEN"].map((name) => ({ name, bindings: [], environment }));
+		const unbound = { ...base, code: "placeholder-unbound" };
+		for (const list of [both, both.toReversed()]) {
+			for (const variable of ["TOKEN", "GH_TOKEN"]) {
+				const fix = [{ kind: "bind", variable, environment }];
+				expect(denialFixes({ ...unbound, variable, reason: "A placeholder was refused." }, list)).toEqual(fix);
+				// The host named like the other variable doesn't matter.
+				const reason = `${variable} may not be sent to TOKEN.example, which isn't one of its destinations`;
+				expect(denialFixes({ ...unbound, reason }, list)).toEqual(fix);
+			}
+		}
+	});
+
 	it("binds it in the environment that wins its name, of a sandbox's several", () => {
 		const backend = { id: "env_backend", name: "backend-dev" };
 		const other = { id: "env_other", name: "other" };
@@ -123,6 +138,8 @@ describe("a denial's fixes", () => {
 			{ kind: "allow" },
 		]);
 		expect(denialFixes(base, [])).toEqual([{ kind: "allow" }]);
+		// Said in a field, whatever the words.
+		expect(denialFixes({ ...miss, noRule: true, reason: "nothing lets it through" }, [])).toEqual([{ kind: "allow" }]);
 	});
 
 	it("offers no allow where an allow rule wouldn't help", () => {
@@ -134,6 +151,7 @@ describe("a denial's fixes", () => {
 		expect(denialFixes({ ...denied, reason: "denied by the account's deny list (webhook.site)" }, [])).toEqual([]);
 		expect(denialFixes({ ...denied, reason: "denied by the proxy settings (webhook.site)" }, [])).toEqual([]);
 		expect(denialFixes({ ...denied, reason: "this sandbox has no network" }, [])).toEqual([]);
+		expect(denialFixes({ ...denied, host: "169.254.169.254", noRule: true }, [])).toEqual([]);
 		expect(
 			denialFixes({ ...denied, host: "169.254.169.254", reason: "not on the proxy settings' allow list" }, []),
 		).toEqual([]);

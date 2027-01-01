@@ -276,7 +276,7 @@ func (p *Proxy) interceptOne(ctx context.Context, client *tls.Conn, br *bufio.Re
 		rec.Reason = safeError(err)
 		var ref *protect.Refusal
 		if errors.As(err, &ref) {
-			rec.Code, rec.Reason = ref.Code, ref.Message
+			rec.Code, rec.Reason, rec.Variable = ref.Code, ref.Message, ref.Variable
 		}
 	}
 	p.record(rec)
@@ -350,7 +350,7 @@ func (p *Proxy) webSocket(ctx context.Context, a *attended, client *tls.Conn, br
 	switch {
 	case errors.As(err, &ref):
 		rec.Allowed = false
-		rec.Code, rec.Reason = ref.Code, ref.Message
+		rec.Code, rec.Reason, rec.Variable = ref.Code, ref.Message, ref.Variable
 	case err != nil:
 		rec.Reason = safeError(err)
 	}
