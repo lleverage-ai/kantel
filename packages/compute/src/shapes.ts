@@ -248,6 +248,22 @@ export function requireSizeOffered(
 	throw placementError("not_supported", "no_host_offers_size", `This deployment doesn't offer the size ${size}`);
 }
 
+/** What Kantel's own microVM image (apps/host/guest/Dockerfile) is called. */
+export const KANTEL_IMAGE = "ubuntu-26.04";
+
+/**
+ * Refuses an image other than the one the deployment's microVMs are on, as a host boots the image it has and is told no
+ * name. Where its hosts don't say which that is (`offered` undefined), Kantel's own name is taken, and not recorded: a
+ * host's operator may have given it another.
+ */
+export function requireImage(image: string | undefined, offered: string | undefined): void {
+	if (image === undefined || image === (offered ?? KANTEL_IMAGE)) return;
+	throw new KantelError(
+		"invalid",
+		"There is no image by that name. Leave image out for the one this deployment's microVMs are on, or start from a saved snapshot (from) or a template (template) with what you need in it",
+	);
+}
+
 /** The disk asked for alone, checked, which goes to the machine the rest of the call comes to; else undefined. */
 export function diskAskedAlone(
 	type: computeSchema.SandboxType,

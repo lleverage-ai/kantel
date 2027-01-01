@@ -17,6 +17,24 @@ describe("sandboxes", () => {
 		expect(fork?.size).toBe("large");
 	});
 
+	it("starts, forks and saves one whose record names an image a create no longer takes", async () => {
+		const memory = createMemoryStore();
+		const { tom } = setup(createStubBackend(), { store: memory });
+		const { id } = await tom.createSandbox({ type: "microvm", wait: true });
+		await memory.sandboxes.update(id, (current) => ({ ...current, image: "registry.example/none:1" }));
+		const saved = await tom.saveSnapshot({ name: "kept", sandboxId: id });
+		await tom.stopSandbox(id, { wait: true });
+		expect((await tom.forkSandbox(id, { wait: true })).items[0]?.state).toBe("running");
+		expect((await tom.startSandbox(id, { wait: true })).state).toBe("running");
+		expect(await tom.createSandbox({ from: saved.id, wait: true })).toMatchObject({
+			state: "running",
+			image: "ubuntu-26.04",
+		});
+		expect((await failure(tom.createSandbox({ type: "microvm", image: "registry.example/none:1" }))).code).toBe(
+			"invalid",
+		);
+	});
+
 	it("forks a source being stopped, here or by another gateway, from what its stop leaves", async () => {
 		const stub = createStubBackend();
 		const memory = createMemoryStore();

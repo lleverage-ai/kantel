@@ -332,7 +332,12 @@ export const Sandbox = Type.Object(
 		shape: Type.Optional(SandboxShape),
 		resources: Type.Optional(SandboxResources),
 		image: Type.Optional(
-			Type.String({ description: "The base image a microVM was made from, such as `ubuntu-26.04`." }),
+			Type.String({
+				description:
+					"The image a microVM was made from, where the deployment knows it: a template's, such as " +
+					"`kantel/sandbox@sha256:…`. Absent where its host booted the image it has: `capabilities.guest.os` says what " +
+					"that is.",
+			}),
 		),
 		state: SandboxState,
 		health: Type.Optional(SandboxHealth),
@@ -593,7 +598,14 @@ export const CreateSandboxBody = Type.Object(
 		type: Type.Optional(NewSandboxType),
 		size: Type.Optional(SandboxSizeName),
 		resources: Type.Optional(SandboxShapeInput),
-		image: Type.Optional(Type.String({ description: "A microVM's base image. Default: the deployment's." })),
+		image: Type.Optional(
+			Type.String({
+				description:
+					"Chooses nothing: a microVM boots the image its host has, and only that one's name is taken, " +
+					"`ubuntu-26.04` for Kantel's own. Any other is refused, `invalid`. Leave it out; to start with your own " +
+					"tools, use `from` or `template`.",
+			}),
+		),
 		from: Type.Optional(
 			Type.String({
 				description: "Start from this snapshot: a snapshot's ID or a saved snapshot's name in the account.",
@@ -764,7 +776,11 @@ export const UpgradeSandboxBody = Type.Object(
 	{
 		size: Type.Optional(SandboxSizeName),
 		resources: Type.Optional(SandboxShapeInput),
-		image: Type.Optional(Type.String({ description: "The microVM's base image. Default: the deployment's." })),
+		image: Type.Optional(
+			Type.String({
+				description: "As a create's: chooses nothing, and any name but the host's own image's is refused.",
+			}),
+		),
 		from: Type.Optional(
 			Type.String({
 				description:
@@ -774,7 +790,7 @@ export const UpgradeSandboxBody = Type.Object(
 					"where both have a file the isolate's wins, and nothing of the snapshot's is deleted. It keeps the snapshot's " +
 					"disk, so not with `resources.diskGb`. Only a snapshot whose guest agent lays files into a real directory " +
 					"alone (saved from a sandbox on a current host) can be upgraded into; one older is refused, `not_supported`. " +
-					"Default: a new microVM of `image`.",
+					"Default: a new microVM on its host's own image.",
 			}),
 		),
 		wait: Type.Optional(
@@ -788,7 +804,7 @@ export const UpgradeSandboxBody = Type.Object(
 	{
 		title: "UpgradeSandboxBody",
 		description:
-			"The microVM to make: `size` or `resources`, and `image` or `from`, as a create takes them. Every field is " +
+			"The microVM to make: `size` or `resources`, and `from`, as a create takes them. Every field is " +
 			"optional: `{}` makes the deployment's default microVM.",
 	},
 );

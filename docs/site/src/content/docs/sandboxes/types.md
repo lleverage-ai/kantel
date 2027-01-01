@@ -87,7 +87,7 @@ curl -s -X POST "$KANTEL_URL/v1/sandboxes/sbx_4kq9x2mt/upgrade" \
   -d '{"size": "large"}'
 ```
 
-The body takes `size` or `resources`, and `image`, as a [create](/sandboxes/lifecycle/#create-a-sandbox) does; `{}` makes the deployment's default microVM. The call answers once the microVM runs with the files, or with `"wait": false` as soon as the upgrade has begun (`starting`). A key needs `sandboxes:write`, and the call takes an `Idempotency-Key`. In the console, an isolate's ⋯ menu has **Upgrade to microVM**.
+The body takes `size` or `resources`, as a [create](/sandboxes/lifecycle/#create-a-sandbox) does; `{}` makes the deployment's default microVM. The call answers once the microVM runs with the files, or with `"wait": false` as soon as the upgrade has begun (`starting`). A key needs `sandboxes:write`, and the call takes an `Idempotency-Key`. In the console, an isolate's ⋯ menu has **Upgrade to microVM**.
 
 - **A running or a stopped isolate** can be upgraded. A stopped one comes back as a running microVM: the files go into a machine that runs. Stop it afterwards if you want it stopped. One that is starting, stopping or in `error` is `conflict`.
 - **Commands and file calls sent during the upgrade wait for it**, as calls during a start do, and then run in the microVM.
@@ -198,7 +198,9 @@ A microVM's disk can be larger than its size gives, without more vCPUs or memory
 
 ## Base images
 
-A microVM starts from a base image, such as `ubuntu-26.04`, which its `image` field names. Leave `image` out to get the deployment's default. To start every sandbox with your own tools already installed, set one up once and save it as a [saved snapshot](/snapshots/saved/), then create from that with `from`.
+A microVM boots the image its host has, so there is no image to choose on a create or an upgrade: leave `image` out. It takes only the name of the image the deployment's microVMs are on, `ubuntu-26.04` for Kantel's own, and any other is refused (`invalid`) before anything is made. To start every sandbox with your own tools already installed, set one up once and save it as a [saved snapshot](/snapshots/saved/), then create from that with `from`. To start from an image of your own, use a [template](/sandboxes/custom-images/#a-templates-custom-image) (experimental).
+
+A running microVM's `capabilities.guest.os` says what its image is. Its `image` is there where Kantel knows it, as it does for one made from a template.
 
 Kantel's own image, which hosts run unless their operator set another, is Ubuntu 26.04 LTS with systemd, Docker, git, build tools, Python 3, Go, Node, an Openbox desktop with Chromium, and SSH. `/etc/kantel/image.json` in a sandbox lists the version of each part that went in.
 

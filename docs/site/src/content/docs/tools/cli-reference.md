@@ -142,7 +142,7 @@ Give --env &lt;env&gt; more than once for several environments, in order (up to 
 | `--memory <GB>` | A microVM's memory in GB, in place of --size; with --vcpus |
 | `--name <name>` | Default: a generated name |
 | `--from <snapshot>` | Start from a snapshot's ID or a saved one's name |
-| `--image <image>` | A microVM's base image |
+| `--image <image>` | Only the one microVMs are on is taken (Kantel's: ubuntu-26.04); for your own tools, use --from or --template |
 | `--auto-stop <minutes\|never>` | Stop by itself this long after it starts (default 60) |
 | `--idle-stop <minutes\|never>` | Also stop once it goes this long unused: no command, SSH, desktop, browser or port traffic (default never) |
 | `--label <k=v>` | A label; repeat for more |
@@ -366,7 +366,7 @@ Upgrade when a command says it needs a microVM, or before work an isolate can't 
 | `--vcpus <n>` | The microVM's vCPUs, in place of --size; with --memory |
 | `--memory <GB>` | The microVM's memory in GB, in place of --size; with --vcpus |
 | `--disk <GB>` | The microVM's disk in GB (default: its size's) |
-| `--image <image>` | The microVM's base image |
+| `--image <image>` | Only the one microVMs are on is taken (Kantel's: ubuntu-26.04); for your own tools, use --from |
 | `--from <snapshot>` | Start the microVM from a microVM's snapshot, its ID or a saved one's name |
 | `--wait` | Answer once the microVM runs (the default) |
 | `--no-wait` | Answer at once rather than once it runs |

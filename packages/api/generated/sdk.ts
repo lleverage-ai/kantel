@@ -713,7 +713,7 @@ export interface CreateSandboxBody {
 	readonly size?: SandboxSizeName;
 	/** What a new sandbox gets. A microVM restores a template snapshot on its host: by default the one its host keeps for its vCPU count, whatever its memory and disk, so a shape off the presets is as fast as a preset once that count's template is made. A host with shared templates turned off keeps one per preset, and a shape off the presets boots from scratch. */
 	readonly resources?: SandboxShapeInput;
-	/** A microVM's base image. Default: the deployment's. */
+	/** Chooses nothing: a microVM boots the image its host has, and only that one's name is taken, `ubuntu-26.04` for Kantel's own. Any other is refused, `invalid`. Leave it out; to start with your own tools, use `from` or `template`. */
 	readonly image?: string;
 	/** Start from this snapshot: a snapshot's ID or a saved snapshot's name in the account. */
 	readonly from?: string;
@@ -2443,7 +2443,7 @@ export interface Sandbox {
 	/** The vCPUs and memory a sandbox asked for: the shape it was made with (a fork, its source's), and once its host places it, what it runs as. Known from the moment it's made, before its host says what it got (`resources`, with its disk). Absent: made by a named size and not yet placed, or made before shapes. */
 	readonly shape?: SandboxShape;
 	readonly resources?: SandboxResources;
-	/** The base image a microVM was made from, such as `ubuntu-26.04`. */
+	/** The image a microVM was made from, where the deployment knows it: a template's, such as `kantel/sandbox@sha256:…`. Absent where its host booted the image it has: `capabilities.guest.os` says what that is. */
 	readonly image?: string;
 	/** `starting`: being placed and booted. `running`: commands run now. `stopping`: its disk is being saved. `moving`: being moved to another host (`POST /sandboxes/{sandboxId}/move`; its `move` says how far), then started there; commands and file calls wait for it as they do for a start, except while a running sandbox's first copy is made (`copying`), when it still runs them. `stopped`: no machine; its disk is kept as its newest snapshot, and running programs are gone. `paused`: like `stopped`, but its memory is kept too, so `resume` carries on where it left off (microVMs only). `error`: the last operation failed or the machine was lost; its `nextStep` says what to do. `lost`: its host stayed disconnected past the deployment's deadline (`KANTEL_HOST_LOST_AFTER_MINUTES`, 5 minutes by default), so Kantel no longer counts on its machine or disk; the host deletes it if it comes back, and the only call it takes is a delete. A sandbox whose `onHostLost` is `recreate` is made again on another host instead, where it can be. `deleting`, `deleted`: erased for good, with its snapshots. */
 	readonly state: SandboxState;
@@ -3670,15 +3670,15 @@ export interface UpdateWebhookBody {
 	readonly enabled?: boolean;
 }
 
-/** The microVM to make: `size` or `resources`, and `image` or `from`, as a create takes them. Every field is optional: `{}` makes the deployment's default microVM. */
+/** The microVM to make: `size` or `resources`, and `from`, as a create takes them. Every field is optional: `{}` makes the deployment's default microVM. */
 export interface UpgradeSandboxBody {
 	/** A microVM's named size; a deployment may offer fewer. Isolates have none. Superseded by `resources` on create: a named size is still taken for now, alone or with a disk of its own (`resources` with only `diskGb`). */
 	readonly size?: SandboxSizeName;
 	/** What a new sandbox gets. A microVM restores a template snapshot on its host: by default the one its host keeps for its vCPU count, whatever its memory and disk, so a shape off the presets is as fast as a preset once that count's template is made. A host with shared templates turned off keeps one per preset, and a shape off the presets boots from scratch. */
 	readonly resources?: SandboxShapeInput;
-	/** The microVM's base image. Default: the deployment's. */
+	/** As a create's: chooses nothing, and any name but the host's own image's is refused. */
 	readonly image?: string;
-	/** Start the microVM from this snapshot of a microVM, a snapshot's ID or a saved snapshot's name in the account, as a create from it does: its disk, its memory where it holds it (and then its machine), on the host that holds it. The isolate's `/workspace` files are laid over what it has in `/home/user/workspace`: where both have a file the isolate's wins, and nothing of the snapshot's is deleted. It keeps the snapshot's disk, so not with `resources.diskGb`. Only a snapshot whose guest agent lays files into a real directory alone (saved from a sandbox on a current host) can be upgraded into; one older is refused, `not_supported`. Default: a new microVM of `image`. */
+	/** Start the microVM from this snapshot of a microVM, a snapshot's ID or a saved snapshot's name in the account, as a create from it does: its disk, its memory where it holds it (and then its machine), on the host that holds it. The isolate's `/workspace` files are laid over what it has in `/home/user/workspace`: where both have a file the isolate's wins, and nothing of the snapshot's is deleted. It keeps the snapshot's disk, so not with `resources.diskGb`. Only a snapshot whose guest agent lays files into a real directory alone (saved from a sandbox on a current host) can be upgraded into; one older is refused, `not_supported`. Default: a new microVM on its host's own image. */
 	readonly from?: string;
 	/** Answer once the microVM runs with the isolate's files (the default), or `false` as soon as the upgrade has begun (`starting`). Either way a failed upgrade leaves the isolate as it was. */
 	readonly wait?: boolean;

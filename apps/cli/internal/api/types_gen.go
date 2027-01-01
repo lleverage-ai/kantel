@@ -780,7 +780,7 @@ type CreateSandboxBody struct {
 	HostLabels map[string]string `json:"hostLabels,omitzero"`
 	// Stop it once it has gone this long without use (`idle-stop`), whatever its auto-stop says; with `autoStopMinutes: null`, it runs while it is used. Default `null`: no idle stop. See the sandbox's `idleStopMinutes` for what counts as use.
 	IdleStopMinutes Nullable[int64] `json:"idleStopMinutes,omitzero"`
-	// A microVM's base image. Default: the deployment's.
+	// Chooses nothing: a microVM boots the image its host has, and only that one's name is taken, `ubuntu-26.04` for Kantel's own. Any other is refused, `invalid`. Leave it out; to start with your own tools, use `from` or `template`.
 	Image  *string           `json:"image,omitempty"`
 	Labels map[string]string `json:"labels,omitzero"`
 	// Files from outside the sandbox, read-only inside it: at most 16, at paths that don't overlap. A bundle or bucket source it names must be the account's. microVMs only: an isolate is refused (`not_supported`). A host that can't mount a source marks that mount `failed`, and the sandbox runs without it. A fork keeps its source's mounts. Experimental: `not_supported` unless the deployment has turned mounts on (`KANTEL_MOUNTS=experimental`).
@@ -2643,7 +2643,7 @@ type Sandbox struct {
 	IdleStopMinutes Nullable[int64] `json:"idleStopMinutes,omitzero"`
 	// When its idle stop will stop it if it isn't used before then, while running with one: `lastActiveAt` plus `idleStopMinutes`. It stops within about 30 seconds after, once every gateway's record of use is in.
 	IdleStopsAt *int64 `json:"idleStopsAt,omitempty"`
-	// The base image a microVM was made from, such as `ubuntu-26.04`.
+	// The image a microVM was made from, where the deployment knows it: a template's, such as `kantel/sandbox@sha256:…`. Absent where its host booted the image it has: `capabilities.guest.os` says what that is.
 	Image *string `json:"image,omitempty"`
 	// The caller's own labels.
 	Labels map[string]string `json:"labels"`
@@ -3891,11 +3891,11 @@ type UpdateWebhookBody struct {
 	URL     *string     `json:"url,omitempty"`
 }
 
-// The microVM to make: `size` or `resources`, and `image` or `from`, as a create takes them. Every field is optional: `{}` makes the deployment's default microVM.
+// The microVM to make: `size` or `resources`, and `from`, as a create takes them. Every field is optional: `{}` makes the deployment's default microVM.
 type UpgradeSandboxBody struct {
-	// Start the microVM from this snapshot of a microVM, a snapshot's ID or a saved snapshot's name in the account, as a create from it does: its disk, its memory where it holds it (and then its machine), on the host that holds it. The isolate's `/workspace` files are laid over what it has in `/home/user/workspace`: where both have a file the isolate's wins, and nothing of the snapshot's is deleted. It keeps the snapshot's disk, so not with `resources.diskGb`. Only a snapshot whose guest agent lays files into a real directory alone (saved from a sandbox on a current host) can be upgraded into; one older is refused, `not_supported`. Default: a new microVM of `image`.
+	// Start the microVM from this snapshot of a microVM, a snapshot's ID or a saved snapshot's name in the account, as a create from it does: its disk, its memory where it holds it (and then its machine), on the host that holds it. The isolate's `/workspace` files are laid over what it has in `/home/user/workspace`: where both have a file the isolate's wins, and nothing of the snapshot's is deleted. It keeps the snapshot's disk, so not with `resources.diskGb`. Only a snapshot whose guest agent lays files into a real directory alone (saved from a sandbox on a current host) can be upgraded into; one older is refused, `not_supported`. Default: a new microVM on its host's own image.
 	From *string `json:"from,omitempty"`
-	// The microVM's base image. Default: the deployment's.
+	// As a create's: chooses nothing, and any name but the host's own image's is refused.
 	Image     *string            `json:"image,omitempty"`
 	Resources *SandboxShapeInput `json:"resources,omitempty"`
 	Size      *SandboxSizeName   `json:"size,omitempty"`

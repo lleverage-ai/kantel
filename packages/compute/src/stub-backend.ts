@@ -38,6 +38,7 @@ import {
 	type UsageSample,
 } from "./backend.ts";
 import { needsMicrovmOf } from "./needs-microvm.ts";
+import { KANTEL_IMAGE } from "./shapes.ts";
 import { type BackendUsageReport, RAW_WINDOW_MS, USAGE_INTERVAL_MS } from "./usage-series.ts";
 import { baseName, HOME, homeFor, randomId, randomSecret, sha256Hex, sliceRange } from "./util.ts";
 
@@ -635,7 +636,7 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 
 	return {
 		async capabilities(): Promise<BackendCapabilities> {
-			return { types, sizes: SIZES, defaultImage: "ubuntu-26.04", hosts: [host] };
+			return { types, sizes: SIZES, defaultImage: KANTEL_IMAGE, hosts: [host] };
 		},
 
 		// It has no connection to lose, and no word on any other host.

@@ -645,7 +645,7 @@ Every field is optional: `{}` makes a running isolate in the caller's account.
 | `type` | [NewSandboxType](/api/reference/types/#newsandboxtype) | no |  |
 | `size` | [SandboxSizeName](/api/reference/types/#sandboxsizename) | no |  |
 | `resources` | [SandboxShapeInput](/api/reference/types/#sandboxshapeinput) | no |  |
-| `image` | string | no | A microVM's base image. Default: the deployment's. |
+| `image` | string | no | Chooses nothing: a microVM boots the image its host has, and only that one's name is taken, `ubuntu-26.04` for Kantel's own. Any other is refused, `invalid`. Leave it out; to start with your own tools, use `from` or `template`. |
 | `from` | string | no | Start from this snapshot: a snapshot's ID or a saved snapshot's name in the account. |
 | `autoStopMinutes` | integer or null | no | Default 60. `null`: never stop by itself. |
 | `idleStopMinutes` | integer or null | no | Stop it once it has gone this long without use (`idle-stop`), whatever its auto-stop says; with `autoStopMinutes: null`, it runs while it is used. Default `null`: no idle stop. See the sandbox's `idleStopMinutes` for what counts as use. |
@@ -1993,7 +1993,7 @@ A bucket mount as the sandbox shows it after a refresh.
 | `size` | [SandboxSizeName](/api/reference/types/#sandboxsizename) | no |  |
 | `shape` | [SandboxShape](/api/reference/types/#sandboxshape) | no |  |
 | `resources` | [SandboxResources](/api/reference/types/#sandboxresources) | no |  |
-| `image` | string | no | The base image a microVM was made from, such as `ubuntu-26.04`. |
+| `image` | string | no | The image a microVM was made from, where the deployment knows it: a template's, such as `kantel/sandbox@sha256:…`. Absent where its host booted the image it has: `capabilities.guest.os` says what that is. |
 | `state` | [SandboxState](/api/reference/types/#sandboxstate) | yes |  |
 | `health` | [SandboxHealth](/api/reference/types/#sandboxhealth) | no |  |
 | `reason` | string | no | Why it is in `error` or `degraded`, in words; or why Kantel stopped or paused it: `auto-stop` when its auto-stop time came, `idle-stop` when it went `idleStopMinutes` without use, or a rule's reason. A stop someone asked for has none. |
@@ -3100,14 +3100,14 @@ A `spec` that differs from the current one makes a new version.
 
 ### UpgradeSandboxBody
 
-The microVM to make: `size` or `resources`, and `image` or `from`, as a create takes them. Every field is optional: `{}` makes the deployment's default microVM.
+The microVM to make: `size` or `resources`, and `from`, as a create takes them. Every field is optional: `{}` makes the deployment's default microVM.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `size` | [SandboxSizeName](/api/reference/types/#sandboxsizename) | no |  |
 | `resources` | [SandboxShapeInput](/api/reference/types/#sandboxshapeinput) | no |  |
-| `image` | string | no | The microVM's base image. Default: the deployment's. |
-| `from` | string | no | Start the microVM from this snapshot of a microVM, a snapshot's ID or a saved snapshot's name in the account, as a create from it does: its disk, its memory where it holds it (and then its machine), on the host that holds it. The isolate's `/workspace` files are laid over what it has in `/home/user/workspace`: where both have a file the isolate's wins, and nothing of the snapshot's is deleted. It keeps the snapshot's disk, so not with `resources.diskGb`. Only a snapshot whose guest agent lays files into a real directory alone (saved from a sandbox on a current host) can be upgraded into; one older is refused, `not_supported`. Default: a new microVM of `image`. |
+| `image` | string | no | As a create's: chooses nothing, and any name but the host's own image's is refused. |
+| `from` | string | no | Start the microVM from this snapshot of a microVM, a snapshot's ID or a saved snapshot's name in the account, as a create from it does: its disk, its memory where it holds it (and then its machine), on the host that holds it. The isolate's `/workspace` files are laid over what it has in `/home/user/workspace`: where both have a file the isolate's wins, and nothing of the snapshot's is deleted. It keeps the snapshot's disk, so not with `resources.diskGb`. Only a snapshot whose guest agent lays files into a real directory alone (saved from a sandbox on a current host) can be upgraded into; one older is refused, `not_supported`. Default: a new microVM on its host's own image. |
 | `wait` | boolean | no | Answer once the microVM runs with the isolate's files (the default), or `false` as soon as the upgrade has begun (`starting`). Either way a failed upgrade leaves the isolate as it was. |
 
 ### UploadUrlBody
