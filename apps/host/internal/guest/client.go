@@ -242,6 +242,36 @@ func (c *Client) SetSigning(ctx context.Context, cfg *GitSigningConfig) error {
 	return err
 }
 
+// SetTrust has a running guest trust certPEM and no other certificate of Kantel's, "" for none (POST /trust). trusted is
+// called once its programs do, which is well before its whole trust store is built again and this returns. An agent from
+// before it answers IsUnknownRoute.
+func (c *Client) SetTrust(ctx context.Context, certPEM string, trusted func()) error {
+	res, err := c.do(ctx, http.MethodPost, "/trust", jsonBody(TrustRequest{CACert: certPEM}), nil)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	// Two short lines: a guest that sends more is cut short.
+	lines := json.NewDecoder(io.LimitReader(res.Body, 64<<10))
+	told := false
+	for {
+		var event TrustEvent
+		if err := lines.Decode(&event); err != nil {
+			return fmt.Errorf("its guest never said that its trust store was built: %w", err)
+		}
+		if event.Error != "" {
+			return errors.New("its guest: " + event.Error)
+		}
+		if !told && (event.Trusted || event.Done) {
+			told = true
+			trusted()
+		}
+		if event.Done {
+			return nil
+		}
+	}
+}
+
 // GrowDisk grows the file system on the sandbox's disk (/dev/vdb) to fill the device, online, after the host made the
 // device bytes long: the agent first waits until the guest kernel sees that capacity. An older agent answers 404
 // (IsNotFound).
