@@ -35,7 +35,16 @@ export interface StoredSetting {
 	 * write (`update`); once `next.from` has passed it is the key that signs and the one before it is retired, whether or
 	 * not a later write has moved them into `value` and `retired` yet (`../disk-holders.ts`).
 	 */
-	readonly id: "publicUrl" | "bundleStore" | "grantKey" | "sealKeys" | "snapshotCopies";
+	readonly id:
+		| "publicUrl"
+		| "bundleStore"
+		| "grantKey"
+		| "sealKeys"
+		| "snapshotCopies"
+		| "snapshotExpiry"
+		| "snapshotCleanup"
+		| "egressPrune"
+		| "egressTrimOwed";
 	readonly value: string;
 	/** A value kept sealed beside `value`: the grant key's private key. */
 	readonly sealed?: SealedValue;

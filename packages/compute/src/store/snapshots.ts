@@ -141,10 +141,14 @@ export interface SnapshotsStore {
 	/** The same of all an account's saved snapshots with a `ref`, but those being deleted. */
 	countedSnapshotsOf(accountId: string): Promise<readonly CountedSnapshot[]>;
 	/**
-	 * Ready automatic snapshots whose `expiresAt` is at or before `at`, oldest first, filtered in SQL so an expiry pass
-	 * with nothing due reads no rows out of the store.
+	 * Up to `limit` ready automatic snapshots whose `expiresAt` is at or before `at`, oldest first (`seq > after`),
+	 * with `next` set to the last returned `seq` when the page is full so the caller can move past snapshots that
+	 * cannot be expired yet. Filtered in SQL so an expiry pass with nothing due reads no rows out of the store.
 	 */
-	listExpiredAutomaticSnapshots(at: number): Promise<StoredSnapshot[]>;
+	listExpiredAutomaticSnapshots(
+		at: number,
+		page?: { readonly limit: number; readonly after?: number },
+	): Promise<{ readonly items: StoredSnapshot[]; readonly next?: number }>;
 	/** An account's ready saved snapshots, as a save under `name` needs them. SQL stores read none of another name out. */
 	savedForName(accountId: string, name: string): Promise<SavedForName>;
 	/**
@@ -304,19 +308,28 @@ export function memorySnapshots(
 		},
 		countedSnapshotsOf: async (accountId) =>
 			counted((record) => record.accountId === accountId && record.state !== "deleting").map(({ record }) => record),
-		async listExpiredAutomaticSnapshots(at) {
-			const found: StoredSnapshot[] = [];
-			for (const { record } of snapshots.entries()) {
+		async listExpiredAutomaticSnapshots(at, page) {
+			const limit = Math.max(1, page?.limit ?? 200);
+			const after = page?.after ?? 0;
+			const matched: { readonly seq: number; readonly record: StoredSnapshot }[] = [];
+			for (const entry of snapshots.entries()) {
+				const { seq, record } = entry;
 				if (
+					seq > after &&
 					record.kind === "automatic" &&
 					record.state === "ready" &&
 					record.expiresAt !== undefined &&
 					record.expiresAt <= at
 				) {
-					found.push(structuredClone(record));
+					matched.push(entry);
+					if (matched.length === limit) break;
 				}
 			}
-			return found;
+			const last = matched.at(-1);
+			return {
+				items: matched.map(({ record }) => structuredClone(record)),
+				...(matched.length === limit && last !== undefined ? { next: last.seq } : {}),
+			};
 		},
 		savedForName: async (accountId, name) => savedForName(accountId, name),
 		// Read and written with no await between, so nothing else runs in the middle.

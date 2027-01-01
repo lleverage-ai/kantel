@@ -2078,7 +2078,9 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 
 				captured.splice(0);
 				await tracedStore.listExpiredAutomaticSnapshots(500);
-				expect(await explain(captured[0]!)).toContain("USING INDEX compute_api_records_snapshots_by_kind_state");
+				const expiredPlan = await explain(captured[0]!);
+				expect(expiredPlan).toContain("USING INDEX compute_api_records_snapshots_by_kind_state");
+				expect(expiredPlan).not.toContain("TEMP B-TREE");
 
 				captured.splice(0);
 				await tracedStore.snapshotDependents([{ id: "snap_1", accountId: "acc_1" }]);
