@@ -70,11 +70,9 @@ func (m *Manager) SigningVersion(id string) int64 {
 	return s.signingVersion()
 }
 
-// SetSigning replaces a sandbox's Git signing key (its public half: nil for none) in meta.json, and in its guest
-// when it runs. Notifications older than the sandbox's accepted SigningVersion are ignored; equal-version retries are
-// applied so a partial guest update can finish. A guest agent from before POST /signing keeps its configuration until
-// its next boot, resume or fork.
-func (m *Manager) SetSigning(ctx context.Context, id string, cfg *proto.GitSigning, version int64) error {
+// SetSigning replaces a sandbox's Git signing key (its public half: nil for none) in meta.json; a running guest is then
+// to be told (TellSigning). Notifications older than the sandbox's accepted SigningVersion are ignored.
+func (m *Manager) SetSigning(id string, cfg *proto.GitSigning, version int64) error {
 	s, err := m.get(id)
 	if err != nil {
 		return err
@@ -96,7 +94,25 @@ func (m *Manager) SetSigning(ctx context.Context, id string, cfg *proto.GitSigni
 		return nil
 	}
 	m.listenSigning(s)
-	if err := s.guest.SetSigning(ctx, guestSigning(cfg)); err != nil {
+	return nil
+}
+
+// TellSigning has a running sandbox's guest sign with the key the sandbox has, or not at all. It waits for the guest
+// without the sandbox's lock: a stop or a change of its rules doesn't. A guest agent from before POST /signing keeps its
+// configuration until its next boot, resume or fork.
+func (m *Manager) TellSigning(ctx context.Context, id string) error {
+	s, err := m.get(id)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	client, cfg := s.guest, guestSigning(s.meta.GitSigning)
+	running := s.meta.State == proto.StateRunning && client != nil
+	s.mu.Unlock()
+	if !running {
+		return nil
+	}
+	if err := client.SetSigning(ctx, cfg); err != nil {
 		if guest.IsNotFound(err) {
 			m.log.Warn("the guest agent predates git signing; its configuration changes at its next boot", "sandbox", id)
 			return nil

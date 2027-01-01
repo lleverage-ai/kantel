@@ -1,0 +1,414 @@
+package agent
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/egress"
+	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
+)
+
+// slowGuest is a tier whose guests answer nothing until they are told to (answer), or the call is cut off.
+type slowGuest struct {
+	*lifecycleTier
+
+	mu      sync.Mutex
+	answers chan struct{}
+	// asked has one for each time a guest is asked something; at and most are how many are at work now, and were at once.
+	asked    chan string
+	at, most int
+	env      map[string]string
+	key      *proto.GitSigning
+	toldKey  string
+}
+
+func newSlowGuest() *slowGuest {
+	return &slowGuest{lifecycleTier: newLifecycleTier(), answers: make(chan struct{}), asked: make(chan string, 100)}
+}
+
+// wait is a guest at work on what, until it answers.
+func (f *slowGuest) wait(ctx context.Context, what string) error {
+	f.mu.Lock()
+	f.at++
+	f.most = max(f.most, f.at)
+	answers := f.answers
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		f.at--
+		f.mu.Unlock()
+	}()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	f.asked <- what
+	select {
+	case <-answers:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// atOnce is the most a guest was at work on at once.
+func (f *slowGuest) atOnce() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.most
+}
+
+// answer has every guest answer at once, from now on.
+func (f *slowGuest) answer() { close(f.answers) }
+
+func (f *slowGuest) Exec(ctx context.Context, p proto.ExecParams, on func(string, string)) (proto.ExecResult, error) {
+	stdin, _ := base64.StdEncoding.DecodeString(p.Stdin)
+	if err := f.wait(ctx, string(stdin)); err != nil {
+		return proto.ExecResult{}, err
+	}
+	return f.lifecycleTier.Exec(ctx, p, on)
+}
+
+func (f *slowGuest) SetEnv(_ string, env map[string]string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.env = maps.Clone(env)
+	return nil
+}
+
+func (f *slowGuest) EnvOf(string) (map[string]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.env), nil
+}
+
+func (f *slowGuest) SetSigning(_ string, cfg *proto.GitSigning, _ int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.key = cfg
+	return nil
+}
+
+func (f *slowGuest) TellSigning(ctx context.Context, _ string) error {
+	f.mu.Lock()
+	key := ""
+	if f.key != nil {
+		key = f.key.KeyID
+	}
+	f.mu.Unlock()
+	if err := f.wait(ctx, key); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.toldKey = key
+	return nil
+}
+
+// soon is what work answers, which waits for no guest.
+func soon[T any](t *testing.T, what string, work func() T) T {
+	t.Helper()
+	out := make(chan T, 1)
+	go func() { out <- work() }()
+	select {
+	case v := <-out:
+		return v
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s waited for the guest", what)
+		panic("unreachable")
+	}
+}
+
+func eventually(t *testing.T, what string, is func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !is(); time.Sleep(2 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("never: %s", what)
+		}
+	}
+}
+
+// slowHost is a host with sbx_1 running in a guest that is slow, and call makes a call to it, answered on the channel.
+func slowHost(t *testing.T) (*Host, *slowGuest, func(method string, params any) <-chan error) {
+	t.Helper()
+	tier := newSlowGuest()
+	h := newLifecycleHost(t, tier.lifecycleTier)
+	for name := range h.tiers {
+		h.tiers[name] = tier
+	}
+	if err := call(t, h, proto.MethodCreate, proto.CreateParams{SandboxID: "sbx_1"}); err != nil {
+		t.Fatal(err)
+	}
+	return h, tier, func(method string, params any) <-chan error {
+		out := make(chan error, 1)
+		raw, _ := json.Marshal(params)
+		go func() {
+			_, err := h.Call(context.Background(), method, raw, nil)
+			out <- err
+		}()
+		return out
+	}
+}
+
+func rules(revision int64, hosts ...string) proto.ResumeParams {
+	e := protectedEgress(1, hosts...)
+	e.Revision = revision
+	return proto.ResumeParams{SandboxID: "sbx_1", Egress: e, Revision: revision}
+}
+
+// certificates are those of the egress a sandbox has now.
+func certificates(tier *slowGuest, id string) string {
+	if e, _ := tier.EgressOf(id); e != nil {
+		return e.CACert
+	}
+	return ""
+}
+
+// New rules are in force while the guest is still at work on an earlier change's certificates, or on their own; an older
+// change is passed over as ever; and what the guest is confirmed to trust, one change at a time, is what is in force at
+// the end.
+func TestNewRulesWaitForNothingInTheGuest(t *testing.T) {
+	deny := rules(30, "a.example.com")
+	deny.Egress.Grants = []proto.Grant{{Action: "deny", Host: "evil.example", Rule: "deny evil.example"}}
+	for name, then := range map[string][]proto.ResumeParams{
+		"a rule that needs no other certificate": {deny},
+		"another certificate":                    {rules(30, "b.example.com")},
+		"another, and the first's again":         {rules(30, "b.example.com"), rules(40, "a.example.com")},
+		"none any more":                          {{SandboxID: "sbx_1", Revision: 30}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, tier, send := slowHost(t)
+			answers := []<-chan error{send(proto.MethodEgress, rules(20, "a.example.com"))}
+			given := <-tier.asked
+			for _, p := range then {
+				answers = append(answers, send(proto.MethodEgress, p))
+				eventually(t, "the new rules", func() bool {
+					e, _ := tier.EgressOf("sbx_1")
+					return p.Egress == nil && e == nil || p.Egress != nil && e != nil && e.Revision == p.Revision && len(e.Grants) == len(p.Egress.Grants)
+				})
+			}
+			if err := soon(t, "an older change", func() error { return <-send(proto.MethodEgress, rules(10, "old.example.com")) }); err != nil {
+				t.Fatal(err)
+			}
+			if e, _ := tier.EgressOf("sbx_1"); e != nil && e.Revision == 10 {
+				t.Fatal("an older change was taken")
+			}
+			for _, a := range answers {
+				select {
+				case err := <-a:
+					t.Fatalf("answered before the guest trusted its certificates: %v", err)
+				default:
+				}
+			}
+			if h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) || h.cas.Holds("sbx_1", given) {
+				t.Fatal("confirmed before the guest answered")
+			}
+			if certificates(tier, "sbx_1") != given {
+				// The first change's is done, and isn't what is in force by now: that is next, and nothing is confirmed.
+				tier.answers <- struct{}{}
+				soon(t, "what is in force", func() string { return <-tier.asked })
+				if h.cas.Holds("sbx_1", given) {
+					t.Fatal("confirmed for certificates no longer in force")
+				}
+			}
+			tier.answer()
+			for _, a := range answers {
+				if err := soon(t, "an answer", func() error { return <-a }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) || tier.atOnce() != 1 {
+				t.Fatalf("confirmed %v, with %d changes at once in the guest", h.cas.Holds("sbx_1", certificates(tier, "sbx_1")), tier.atOnce())
+			}
+		})
+	}
+}
+
+// A stop, a recovery, a start, a fork and a delete don't wait for what the host does in a guest. What they cut off is never
+// taken as done, and is done again in the guest that runs then, the fork's too.
+func TestNoLifecycleChangeWaitsForTheGuest(t *testing.T) {
+	stop := func(send func(string, any) <-chan error) error {
+		return <-send(proto.MethodStop, proto.StopParams{SandboxID: "sbx_1"})
+	}
+	start := func(p proto.ResumeParams) func(func(string, any) <-chan error) error {
+		p.SandboxID = "sbx_1"
+		return func(send func(string, any) <-chan error) error { return <-send(proto.MethodResume, p) }
+	}
+	for name, steps := range map[string][]func(func(string, any) <-chan error) error{
+		"a stop and a start":              {stop, start(proto.ResumeParams{})},
+		"a stop and a start with its own": {stop, start(rules(30, "b.example.com"))},
+		"a stop and a start with none":    {stop, start(proto.ResumeParams{Revision: 30})},
+		"a recovery":                      {start(proto.ResumeParams{Reset: true})},
+		"a fork": {func(send func(string, any) <-chan error) error {
+			return <-send(proto.MethodFork, proto.ForkParams{SandboxID: "sbx_1", NewID: "sbx_2"})
+		}},
+		"a stop, and a fork of it as it is, then": {stop, func(send func(string, any) <-chan error) error {
+			return <-send(proto.MethodFork, proto.ForkParams{SandboxID: "sbx_1", NewID: "sbx_2", Revision: 1})
+		}, start(proto.ResumeParams{})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, tier, send := slowHost(t)
+			first := send(proto.MethodEgress, rules(20, "a.example.com"))
+			given := <-tier.asked
+			for _, step := range steps {
+				if err := soon(t, name, func() error { return step(send) }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if h.cas.Holds("sbx_1", given) || h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) {
+				t.Fatal("what was cut off is taken as done")
+			}
+			soon(t, "the work again", func() string { return <-tier.asked })
+			tier.answer()
+			if err := soon(t, "the first change", func() error { return <-first }); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{"sbx_1", "sbx_2"} {
+				if tier.Has(id) {
+					eventually(t, id+" trusts what is in force", func() bool { return h.cas.Holds(id, certificates(tier, id)) })
+				}
+			}
+			if tier.atOnce() > 2 || tier.atOnce() > 1 && !tier.Has("sbx_2") {
+				t.Fatalf("%d changes at once in a guest", tier.atOnce())
+			}
+		})
+	}
+
+	h, tier, send := slowHost(t)
+	first := send(proto.MethodEgress, rules(20, "a.example.com"))
+	<-tier.asked
+	if err := soon(t, "a delete", func() error { return <-send(proto.MethodDelete, proto.SandboxRef{SandboxID: "sbx_1"}) }); err != nil {
+		t.Fatal(err)
+	}
+	var perr *proto.Error
+	if err := soon(t, "the change", func() error { return <-first }); !errors.As(err, &perr) || perr.Code != proto.ErrNotFound {
+		t.Fatalf("a deleted sandbox's change: %v", err)
+	}
+	if left, err := os.ReadDir(h.cfg.Root + "/egress-ca"); err != nil || len(left) != 0 {
+		t.Fatalf("left of a deleted sandbox: %v (%v)", left, err)
+	}
+}
+
+// A guest the host was at work in as it stopped is known to be unfinished by the next run of the host, which finishes it,
+// whether or not the change is sent again.
+func TestAHostThatRestartsFinishesWhatItWasDoingInAGuest(t *testing.T) {
+	for _, sentAgain := range []bool{false, true} {
+		h, tier, send := slowHost(t)
+		_ = send(proto.MethodEgress, rules(20, "a.example.com"))
+		<-tier.asked
+		next := newLifecycleHost(t, tier.lifecycleTier)
+		next.cfg, next.tiers, next.cas = h.cfg, h.tiers, egress.NewCAStore(h.cfg.Root+"/egress-ca")
+		if next.cas.Holds("sbx_1", certificates(tier, "sbx_1")) {
+			t.Fatal("unfinished work is taken as done by the next run")
+		}
+		h.cutInGuest("sbx_1")
+		tier.answer()
+		if sentAgain {
+			if err := call(t, next, proto.MethodEgress, rules(20, "a.example.com")); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			next.finishInGuest("sbx_1")
+		}
+		eventually(t, "the guest trusts what is in force", func() bool { return next.cas.Holds("sbx_1", certificates(tier, "sbx_1")) })
+	}
+}
+
+// A sandbox's env and its signing key change on the host without waiting for the guest too, which has the last of each once
+// it answers; and a stop cuts them off.
+func TestEnvAndSigningDontHoldUpTheSandbox(t *testing.T) {
+	env := func(v string) (string, any) {
+		return proto.MethodEnv, proto.EnvParams{SandboxID: "sbx_1", Env: map[string]string{"A": v}}
+	}
+	key := func(v string) (string, any) {
+		version := int64(len(v))
+		return proto.MethodSigning, proto.SigningParams{SandboxID: "sbx_1", Signing: &proto.GitSigning{Format: "ssh", KeyID: v, Version: version}, Version: version}
+	}
+	for name, change := range map[string]func(string) (string, any){"env": env, "signing": key} {
+		for _, stopped := range []bool{false, true} {
+			h, tier, send := slowHost(t)
+			h.envFetch = func(context.Context, string) (map[string]string, error) {
+				return nil, &proto.Error{Code: proto.ErrUnsupported, Message: "Kantel answers no env.fetch call"}
+			}
+			answers := []<-chan error{send(change("k"))}
+			<-tier.asked
+			answers = append(answers, send(change("kk")))
+			eventually(t, "the "+name+" on the host", func() bool {
+				tier.mu.Lock()
+				defer tier.mu.Unlock()
+				return tier.env["A"] == "kk" || tier.key != nil && tier.key.KeyID == "kk"
+			})
+			rulesSent := send(proto.MethodEgress, proto.ResumeParams{SandboxID: "sbx_1", Egress: &proto.Egress{Mode: "none"}})
+			if err := soon(t, "a rule change", func() error { return <-rulesSent }); err != nil {
+				t.Fatal(err)
+			}
+			if stopped {
+				if err := soon(t, "a stop", func() error { return <-send(proto.MethodStop, proto.StopParams{SandboxID: "sbx_1"}) }); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				tier.answer()
+			}
+			for _, a := range answers {
+				if err := soon(t, "an answer", func() error { return <-a }); err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+			}
+			if stopped {
+				continue
+			}
+			tier.lifecycleTier.mu.Lock()
+			last := tier.toldKey
+			if n := len(tier.execs); n > 0 {
+				raw, _ := base64.StdEncoding.DecodeString(tier.execs[n-1].Stdin)
+				last = string(raw)
+			}
+			tier.lifecycleTier.mu.Unlock()
+			if !strings.Contains(last, "kk") || tier.atOnce() != 1 {
+				t.Errorf("%s: the guest has %q, told %d at once", name, last, tier.atOnce())
+			}
+		}
+	}
+}
+
+// An env or a signing key cut off by a fork, or by a stop that keeps the memory, is told again once that guest runs, and the
+// fork's: a guest agent that doesn't end what it was at may write it after its identity.
+func TestWhatIsCutOffIsToldAgain(t *testing.T) {
+	for name, then := range map[string][]func(send func(string, any) <-chan error) error{
+		"a fork": {func(send func(string, any) <-chan error) error {
+			return <-send(proto.MethodFork, proto.ForkParams{SandboxID: "sbx_1", NewID: "sbx_2"})
+		}},
+		"a pause and a resume": {func(send func(string, any) <-chan error) error {
+			return <-send(proto.MethodStop, proto.StopParams{SandboxID: "sbx_1"})
+		}, func(send func(string, any) <-chan error) error {
+			return <-send(proto.MethodResume, proto.ResumeParams{SandboxID: "sbx_1"})
+		}},
+	} {
+		h, tier, send := slowHost(t)
+		change := send(proto.MethodSigning, proto.SigningParams{SandboxID: "sbx_1", Signing: &proto.GitSigning{Format: "ssh", KeyID: "k", Version: 1}, Version: 1})
+		<-tier.asked
+		for _, step := range then {
+			if err := soon(t, name, func() error { return step(send) }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tier.answer()
+		if err := soon(t, "the change", func() error { return <-change }); err != nil {
+			t.Fatal(err)
+		}
+		// Its env too, as the two are told together.
+		eventually(t, name+": told again", func() bool { return tier.execCount() == 1 })
+		eventually(t, name+": nothing left to tell", func() bool {
+			_, one := h.cutOff.Load("sbx_1")
+			_, two := h.cutOff.Load("sbx_2")
+			return !one && !two
+		})
+	}
+}
