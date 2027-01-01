@@ -28,7 +28,7 @@ const characters = new Intl.Segmenter("en", { granularity: "grapheme" });
 /** Why the API would refuse `name` for a sandbox, or undefined when it takes it. */
 export function sandboxNameProblem(name: string): string | undefined {
 	return [...characters.segment(name)].length > SANDBOX_NAME_MAX_LENGTH
-		? `Use up to ${SANDBOX_NAME_MAX_LENGTH} characters.`
+		? `A name is up to ${SANDBOX_NAME_MAX_LENGTH} characters.`
 		: undefined;
 }
 

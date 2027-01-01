@@ -105,7 +105,7 @@ describe("what New sandbox shows and sends", () => {
 		}
 		for (const name of ["", "  "]) expect(view({ name }).input).not.toHaveProperty("name");
 		const refused = view({ name: "a".repeat(64) });
-		expect(refused.nameProblem).toBe("Use up to 63 characters.");
+		expect(refused.nameProblem).toBe("A name is up to 63 characters.");
 		expect(refused.input).toBeUndefined();
 	});
 

@@ -5,7 +5,7 @@
 // `createComputeFixtures` serves it all from memory as a `ComputeSource`, so stories and the console's sample data can
 // create, stop, resume, fork and delete. Nothing leaves the page.
 
-import { AUTOMATIC_SNAPSHOT_TTL_MS } from "@kantel/contracts";
+import { AUTOMATIC_SNAPSHOT_TTL_MS, sandboxNameProblem } from "@kantel/contracts";
 import { DAY, HOUR, MINUTE } from "../primitives/format.ts";
 import type {
 	ApiKey,
@@ -3185,16 +3185,8 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 			rename: (id, name) =>
 				gate(() => {
 					const box = find(sandboxes, id, "sandbox");
-					if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name))
-						throw new Error(
-							"A name is lowercase letters, digits and dashes, and starts and ends with a letter or digit.",
-						);
-					if (
-						[...sandboxes.values()].some(
-							(other) => other.id !== id && other.accountId === box.accountId && other.name === name,
-						)
-					)
-						throw new Error(`This account already has a sandbox called ${name}.`);
+					const problem = sandboxNameProblem(name);
+					if (problem !== undefined) throw new Error(problem);
 					// As the API's: the name only, its address stays.
 					return put({ ...box, name });
 				}),
