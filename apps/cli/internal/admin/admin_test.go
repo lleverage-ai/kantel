@@ -88,6 +88,7 @@ func TestStatus(t *testing.T) {
 	contains(t, "services", r.Out, "2 of 3 running")
 	contains(t, "backend", r.Out, "your hosts")
 	contains(t, "public", r.Out, "hosts on this machine join at http://127.0.0.1:58123")
+	contains(t, "readable secrets", r.Out, "readable in the database: see KANTEL_SEAL_STORED_SECRETS in https://")
 
 	// It exits 1 when the console doesn't answer, and says when nothing is installed.
 	missing := newTester(t).run([]string{"status"}, opts{})
@@ -95,7 +96,9 @@ func TestStatus(t *testing.T) {
 	contains(t, "missing", missing.Err, "there is no Kantel install in")
 
 	tt = newTester(t)
-	tt.install(defaultEnv)
+	tt.install(defaultEnv + "KANTEL_SEAL_STORED_SECRETS=on\n")
+	sealed := tt.run([]string{"status"}, opts{unreachable: true})
+	contains(t, "sealed secrets", sealed.Out, "set to be encrypted in the database")
 	down := tt.run([]string{"status", "--json"}, opts{unreachable: true})
 	eq(t, "down exit", down.Code, 1)
 	var got map[string]any
@@ -105,6 +108,7 @@ func TestStatus(t *testing.T) {
 	eq(t, "healthy", got["healthy"], any(false))
 	eq(t, "compute", got["compute"], any("on"))
 	eq(t, "backend", got["computeBackend"], any("hosts"))
+	eq(t, "seal", got["sealStoredSecrets"], any("on"))
 	eq(t, "stderr", down.Err, "")
 }
 
