@@ -200,8 +200,15 @@ describe("snapshot expiry", () => {
 				await api.service.idle();
 			};
 			if (on) {
-				// Within the delay: kept; past it: expired.
+				// Within the delay: kept, though what was deleted before goes; past it: expired.
+				const deleted = await tom.takeSnapshot(running.id, {});
+				await store.snapshots.update(deleted.id, (current) => ({
+					...current,
+					state: "deleting",
+					retiring: { by: "gateway-gone", at: 0, settling: true },
+				}));
 				await sweep(delay - 1);
+				expect(await store.snapshots.get(deleted.id)).toBeUndefined();
 				expect((await store.snapshots.get(old.id))?.state).toBe("ready");
 				await sweep(2);
 				expect(await store.snapshots.get(old.id)).toBeUndefined();

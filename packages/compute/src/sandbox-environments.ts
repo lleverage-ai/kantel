@@ -240,16 +240,22 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 		if (changed === undefined) throw notFound("sandbox");
 		// Deleted while it was being attached, after the delete looked for its sandboxes: taken off again here, as the
 		// delete would have, with the floor moved past what it may have given.
-		let gone = false;
-		if (attached !== undefined && (await store.environments.get(attached.id)) === undefined) {
-			gone = true;
-			const floor = nextSecretsVersion(Math.max(given, attached.secretsVersion, changed.secretsFloor ?? 0), now());
+		const gone = attached !== undefined && (await store.environments.get(attached.id)) === undefined;
+		// One it had may have been changed on another gateway since it was read, and its host given that until this was
+		// written: read again, as it can have been given nothing later.
+		const since = secretsVersionOf(await environmentsOf(sandbox), attached?.secretsVersion) ?? 0;
+		if (gone || since >= (changed.secretsFloor ?? 0)) {
+			const floor = nextSecretsVersion(Math.max(since, changed.secretsFloor ?? 0), now());
 			changed = await patchSandbox(sandbox.id, (current) => ({
 				...current,
-				...environmentFields(environmentIdsOf(current).filter((id) => id !== attached.id)),
-				...pendingWithout(current, attached.id),
+				...(gone
+					? {
+							...environmentFields(environmentIdsOf(current).filter((id) => id !== attached.id)),
+							...pendingWithout(current, attached.id),
+						}
+					: {}),
 				secretsFloor: Math.max(floor, current.secretsFloor ?? 0),
-				...(signingTouched
+				...(gone && signingTouched
 					? {
 							signingFloor: nextSecretsVersion(
 								Math.max(hadSigning ?? 0, attached.signingVersion ?? 0, current.signingFloor ?? 0),

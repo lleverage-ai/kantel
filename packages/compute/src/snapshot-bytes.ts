@@ -59,8 +59,13 @@ export interface SnapshotBytes extends SnapshotCopyKeeping, SnapshotSizes, Pick<
 	adopt(snapshotId: string, depend: () => Promise<void>, undo: () => Promise<void>): Promise<boolean>;
 	deletedMeanwhile(): KantelError;
 	forgetSnapshot(snapshot: StoredSnapshot): Promise<void>;
-	/** `forgetSnapshot`, unless its sandbox names it as its newest: answers whether it has gone. */
-	forgetUnnamed(snapshot: StoredSnapshot): Promise<boolean>;
+	/**
+	 * Deletes a snapshot unless its sandbox names it as its newest, and answers whether it did: it is gone to every caller
+	 * from then on, and its record stays, settling, until its bytes are deleted (`releaseBytes`).
+	 */
+	deleteUnnamed(snapshot: StoredSnapshot): Promise<boolean>;
+	/** Deletes a settling snapshot's bytes, then its record. False: its host couldn't, and the sweep will try again. */
+	releaseBytes(snapshot: StoredSnapshot): Promise<boolean>;
 	releaseRef(bytes: Pick<StoredSnapshot, "ref" | "hostId">): Promise<void>;
 }
 
@@ -98,9 +103,11 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 		await store.snapshots.delete(snapshot.id);
 	}
 
-	async function forgetUnnamed(snapshot: StoredSnapshot): Promise<boolean> {
-		await passMemoryOn(snapshot);
-		return store.deleteUnnamed(snapshot);
+	async function deleteUnnamed(snapshot: StoredSnapshot): Promise<boolean> {
+		const settled = await store.changeUnnamed(snapshot.id, settling);
+		if (settled === "named") return false;
+		if (settled !== undefined) await releaseBytes(settled);
+		return true;
 	}
 
 	async function passMemoryOn(snapshot: StoredSnapshot): Promise<void> {
@@ -124,8 +131,8 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 	 * copies other hosts fetched of it, or are fetching (`disk-holders.ts`, kind `snapshot`: the holders recorded as copies
 	 * of this ref, never of another ref that shares its host's ID), whose holders go with them. That is the prompt path
 	 * only: a copy it doesn't reach (its host away, or told to fetch it just as this ran) is deleted when its host next
-	 * reports it (`DiskHolders.recordHoldings`). Bytes their host no longer has count as deleted; any other failure there
-	 * is thrown, and the copies are left for a retry.
+	 * reports it (`DiskHolders.recordHoldings`). Bytes their host no longer has count as deleted, as do those of a host that
+	 * is revoked, which never answers again; any other failure there is thrown, and the copies are left for a retry.
 	 */
 	async function deleteSnapshotBytes(bytes: { readonly ref: string; readonly hostId?: string }): Promise<void> {
 		const { ref } = bytes;
@@ -133,7 +140,7 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 		try {
 			await backend.deleteSnapshot(named);
 		} catch (error) {
-			if (!goneAlready(error)) throw error;
+			if (!goneAlready(error) && (await hostState(named)) !== "revoked") throw error;
 		}
 		const hostId = refHost(named);
 		if (hostId === undefined) return;
@@ -148,22 +155,29 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 		for (const holder of copies) await store.diskHolders.delete(holder.id);
 	}
 
+	const hostState = async (ref: string) => {
+		const hostId = refHost(ref);
+		return hostId === undefined ? undefined : (await store.hosts.get(hostId))?.state;
+	};
+
 	/**
 	 * Deletes a settling record: its bytes, unless another record has their ref, then the record. False, the record
-	 * kept for the sweep to try again, when a read failed or the host couldn't delete them; bytes the host no longer
-	 * has count as deleted.
+	 * kept for the sweep to try again, when a read or a write failed or the host couldn't delete them. Another that is
+	 * settling too has no need of them, so of two that go at once one always deletes them.
 	 */
 	async function releaseBytes(snapshot: StoredSnapshot): Promise<boolean> {
-		const { ref } = snapshot;
-		if (ref !== undefined && !(await store.snapshots.list({ ref })).some((other) => other.id !== snapshot.id)) {
-			try {
-				await deleteSnapshotBytes({ ref, ...(snapshot.hostId === undefined ? {} : { hostId: snapshot.hostId }) });
-			} catch (error) {
-				if (!goneAlready(error)) return false;
+		const { id, ref, hostId } = snapshot;
+		try {
+			const others = ref === undefined ? [] : await store.snapshots.list({ ref });
+			if (ref !== undefined && others.every((other) => other.id === id || other.retiring?.settling === true)) {
+				await deleteSnapshotBytes({ ref, ...(hostId === undefined ? {} : { hostId }) });
 			}
+			await passMemoryOn(snapshot);
+			await store.snapshots.deleteIf(id, (latest) => latest.state === "deleting");
+			return true;
+		} catch {
+			return false;
 		}
-		await store.snapshots.deleteIf(snapshot.id, (latest) => latest.state === "deleting");
-		return true;
 	}
 
 	const copies = createSnapshotCopyKeeping({ ...options, hostOfSnapshot, holdsMemory });
@@ -198,7 +212,7 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 	 * took back meanwhile fails, `conflict`, its bytes already released.
 	 *
 	 * Those it replaces are marked settling in the write that makes it `ready` (`admitSavedSnapshot`), so one is ready
-	 * under its name whatever is cut short: they are the caller's to delete, or else the sweep's.
+	 * under its name whatever is cut short: they are the caller's to delete (`releaseBytes`), or else the sweep's.
 	 */
 	async function admitSave(
 		snapshot: StoredSnapshot,
@@ -230,7 +244,8 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 		adopt,
 		deletedMeanwhile,
 		forgetSnapshot,
-		forgetUnnamed,
+		deleteUnnamed,
+		releaseBytes,
 		releaseRef,
 	};
 }

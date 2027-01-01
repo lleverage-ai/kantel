@@ -129,11 +129,11 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 	const { hostBack, hostFor, livePool, mayKnowHost, poolName, requireHostReachable } = options.hosts;
 	const {
 		admitSave,
-		forgetSnapshot,
-		forgetUnnamed,
+		deleteUnnamed,
 		holdsMemory,
 		hostOfSnapshot,
 		keptSize,
+		releaseBytes,
 		releaseRef,
 		savedBytesOver,
 		sendSnapshotFetch,
@@ -363,7 +363,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		role?: computeSchema.MemberRole,
 	): Promise<StoredSnapshot> {
 		const byId = await store.snapshots.get(from);
-		if (byId !== undefined && byId.accountId === accountId && (await canSeeSnapshot(principal, byId, role))) {
+		if (byId?.accountId === accountId && !byId.retiring?.settling && (await canSeeSnapshot(principal, byId, role))) {
 			if (byId.state !== "ready" || byId.ref === undefined)
 				throw new KantelError("conflict", "The snapshot isn't ready");
 			return byId;
@@ -394,7 +394,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		scope: computeSchema.ApiKeyScope,
 	): Promise<StoredSnapshot> {
 		const snapshot = await store.snapshots.get(snapshotId);
-		// One expiry is deleting is gone to every read.
+		// One being deleted is gone to every read.
 		if (snapshot === undefined || snapshot.state === "deleting" || !(await canSeeSnapshot(principal, snapshot))) {
 			throw notFound("snapshot");
 		}
@@ -615,7 +615,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 						: current.state === "running" || current.latestSnapshotId === undefined
 							? undefined
 							: await store.snapshots.get(current.latestSnapshotId);
-				if (body.snapshotId !== undefined && (source === undefined || source.sandboxId !== current.id)) {
+				if (body.snapshotId !== undefined && (source?.sandboxId !== current.id || source.retiring?.settling)) {
 					throw notFound("snapshot of this sandbox");
 				}
 				// What its bytes are of: a copied snapshot's own (an upgraded sandbox's from before are an isolate's), else what
@@ -714,8 +714,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 				};
 				const replaced = await admitSave(snapshot, { replacing: existing, hold: holdSnapshot, replaces });
 				for (const gone of replaced) {
-					await forgetSnapshot(gone);
-					await releaseRef(gone);
+					await releaseBytes(gone);
 					await emit("snapshot.deleted", gone.accountId, {
 						snapshotId: gone.id,
 						data: { name: gone.name, actor: actorOf(principal) },
@@ -783,8 +782,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 					}
 					await moveNewestBack(current, snapshot);
 				}
-			} while (!(await forgetUnnamed(snapshot)));
-			await releaseRef(snapshot);
+			} while (!(await deleteUnnamed(snapshot)));
 			if (snapshot.kind === "saved") {
 				await emit("snapshot.deleted", snapshot.accountId, {
 					snapshotId: snapshot.id,

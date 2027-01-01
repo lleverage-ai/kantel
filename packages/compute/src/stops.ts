@@ -152,6 +152,8 @@ export function createStops(options: StopsOptions): Stops {
 				reconcile: false,
 			});
 			for (const snapshot of await store.snapshots.list({ sandboxId: current.id })) {
+				// Deleted already: its record goes with its bytes.
+				if (snapshot.retiring?.settling) continue;
 				if (snapshot.kind === "automatic") {
 					await forgetSnapshot(snapshot);
 					await releaseRef(snapshot);

@@ -1,5 +1,6 @@
 /**
- * Expiry of automatic snapshots, and the taking back of saves that weren't admitted. A record goes ready → marked
+ * Expiry of automatic snapshots, the taking back of saves that weren't admitted, and the end of a snapshot deleted by
+ * hand or replaced. A record goes ready → marked
  * (`deleting`, `retiring` {by, token, at}, which may be put back) → settling (`retiring.settling`, never put back) →
  * gone; each move a compare-and-set on the record (`update`, which the SQL store writes only over the version it read):
  *
@@ -21,9 +22,10 @@
  *   settling: nothing can depend on a snapshot that was never ready. The sweep retries these with expiry off too, and
  *   takes back a save left `creating` past `SAVE_ADMISSION_LEASE_MS` the same way. A saved snapshot that another replaces
  *   goes straight to settling too, in the write that makes the other `ready`.
+ * - A delete by hand goes straight to settling, whatever marked it, in a write that holds only while its sandbox doesn't
+ *   name it (`changeUnnamed`): expiry's compare-and-sets then find its own mark gone and do nothing.
  *
- * A delete by hand, a save and a sandbox's delete are as they were: a delete of a snapshot expiry has marked simply
- * wins (expiry's compare-and-sets then find no record and do nothing), and a record a delete removes is no holder.
+ * A settling record is for its bytes alone: to every caller, and for its name and its place, the snapshot has gone.
  */
 import { type BackendHost, SNAPSHOT_KEEP_FEATURE } from "./backend.ts";
 import type { SnapshotBytesOptions } from "./snapshot-bytes.ts";
@@ -207,14 +209,14 @@ export function createSnapshotExpiry(
 	/**
 	 * Expires automatic snapshots past their `expiresAt` (the model above), at most once each `SNAPSHOT_EXPIRY_EVERY_MS`,
 	 * in the background: first what is left `deleting` (settling ones, and marks past their lease), then the expired,
-	 * marked, one read of what depends on them, and each settled for its own mark. With expiry off, only the settling
-	 * ones (a refused save's bytes, `withdrawSave`) are tried again. Either way, a save left `creating` past
+	 * marked, one read of what depends on them, and each settled for its own mark. With expiry off, or before it
+	 * may start, only the settling ones are tried again. Either way, a save left `creating` past
 	 * `SAVE_ADMISSION_LEASE_MS` (its gateway died) is taken back first.
 	 */
 	function expireSnapshots(): void {
-		const expiring = options.snapshotExpiry === true;
-		if (expiring && now() < expiryStartsAt) return;
-		if (now() - snapshotsExpiredAt < SNAPSHOT_EXPIRY_EVERY_MS) return;
+		const expiring = options.snapshotExpiry === true && now() >= expiryStartsAt;
+		const first = expiring && snapshotsExpiredAt < expiryStartsAt;
+		if (!first && now() - snapshotsExpiredAt < SNAPSHOT_EXPIRY_EVERY_MS) return;
 		snapshotsExpiredAt = now();
 		keepGoing(
 			(async () => {

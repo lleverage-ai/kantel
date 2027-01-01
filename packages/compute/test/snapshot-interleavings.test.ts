@@ -59,7 +59,7 @@ describe("snapshot deletes under random interleavings", () => {
 				for (const record of await base.snapshots.list({ ref })) {
 					const settling = record.state === "deleting" && record.retiring?.settling === true;
 					if (!settling) violations.push(`seed ${seed}: ${ref} deleted under ${record.id} (${record.state})`);
-					else if (oldHost) {
+					else if (oldHost && !refsDeletedByHand.has(ref)) {
 						violations.push(`seed ${seed}: expiry deleted ${ref} on a host that can't keep copies`);
 					}
 				}
@@ -176,7 +176,6 @@ describe("snapshot deletes under random interleavings", () => {
 						const snapshot = rng.pick(snapshots);
 						if (snapshot !== undefined) {
 							deletedByHand.add(snapshot.id);
-							// A delete by hand gives up on bytes its host couldn't delete, as it always has: not expiry's leak.
 							if (snapshot.ref !== undefined) refsDeletedByHand.add(snapshot.ref);
 							await done(() => client().deleteSnapshot(snapshot.id));
 						}
@@ -276,7 +275,7 @@ describe("snapshot deletes under random interleavings", () => {
 			`seed ${seed}: deletes left settling`,
 		).toEqual([]);
 		const named = new Set(records.flatMap((record) => (record.ref === undefined ? [] : [record.ref])));
-		const leaked = [...seen].filter((ref) => !named.has(ref) && !deleted.has(ref) && !refsDeletedByHand.has(ref));
+		const leaked = [...seen].filter((ref) => !named.has(ref) && !deleted.has(ref));
 		expect(leaked, `seed ${seed}: bytes no record names`).toEqual([]);
 	}
 

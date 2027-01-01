@@ -218,7 +218,7 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 	async function holdsItsPeoples(accountId: string): Promise<boolean> {
 		return (
 			(await undeleted({ accountId })).length > 0 ||
-			(await store.snapshots.list({ accountId, kind: "saved" })).length > 0 ||
+			(await store.snapshots.list({ accountId, kind: "saved" })).some(({ state }) => state !== "deleting") ||
 			(await store.bundles.list({ accountId })).length > 0
 		);
 	}

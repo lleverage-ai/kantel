@@ -136,8 +136,8 @@ func Hint(e *api.Error) string {
 	if e.Code == "unauthenticated" {
 		return "Sign in with: kantel login (or set KANTEL_API_KEY)"
 	}
-	if e.Reason == "no_host_offers_size" {
-		return "kantel sizes lists the sizes and shapes the hosts offer."
+	if step, ok := placementSteps[api.PlacementReason(e.Reason)]; ok {
+		return step.person
 	}
 	if e.Code == "conflict" {
 		code, _ := e.Details["code"].(string)

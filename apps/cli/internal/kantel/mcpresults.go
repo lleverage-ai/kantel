@@ -145,8 +145,8 @@ func stateLine(s api.Sandbox) string {
 	why, reason, hint := "", "", ""
 	if s.PlacementReason != nil {
 		why = " (" + string(*s.PlacementReason) + ")"
-		if h, ok := placementHints[string(*s.PlacementReason)]; ok {
-			hint = "\n" + h
+		if step, ok := placementSteps[*s.PlacementReason]; ok {
+			hint = "\n" + step.agent
 		}
 	}
 	if s.Reason != nil {
@@ -287,20 +287,6 @@ var idempotencyHints = map[string]string{
 	"withheld": "The call was done, but its secret isn't kept for a retry: look the record up instead.",
 }
 
-// placementHints say what to do about a sandbox that can't be placed, by its reason.
-var placementHints = map[string]string{
-	"no_host":                 "No host is connected to run it. Try again once one is, or tell the user.",
-	"no_host_for_type":        "No host runs this type. Try the other type (isolate or microvm), or tell the user.",
-	"no_host_with_labels":     "No host has those host labels. Ask for others, or none.",
-	"no_host_offers_size":     "No host offers that size or resources. Ask for a smaller size or other resources.",
-	"no_host_enforces_egress": "No host that could take it enforces egress grants. Tell the user to upgrade kantel-host.",
-	"no_host_for_template":    "No host runs this template. Create the sandbox without it, or tell the user.",
-	"insufficient_capacity":   "The hosts are full now. Try again in a minute, or ask for a smaller size.",
-	"host_unavailable": "The host this sandbox is on, or was asked to go on, can't take it now. Try again later, or create a new " +
-		"sandbox.",
-	"account_limit": "The account runs as many sandboxes as it may. Stop or delete one first.",
-}
-
 // notRunningOf is a conflict's details when it says a sandbox isn't running: its stable code, ID, state and hint.
 func notRunningOf(e *api.Error) map[string]any {
 	if e.Code != "conflict" || e.Details == nil {
@@ -329,8 +315,8 @@ func kantelErrorResult(e *api.Error) toolResult {
 		hint = h
 	} else if held, ok := e.Details["idempotencyKey"].(string); ok {
 		hint = idempotencyHints[held]
-	} else if h, ok := placementHints[e.Reason]; ok && e.Reason != "" {
-		hint = h
+	} else if step, ok := placementSteps[api.PlacementReason(e.Reason)]; ok {
+		hint = step.agent
 	} else if e.Code == "conflict" && strings.HasPrefix(e.Message, snapshotNameTaken) {
 		hint = "Choose another name, or pass replace to replace that snapshot."
 	} else {

@@ -274,7 +274,9 @@ export function createAccounts(options: AccountsOptions): Accounts {
 				// Bundles too: deleting one (`deleteBundle`) removes its bytes from the deployment's store, which only it checks.
 				if (
 					(await undeleted({ accountId: personal })).length > 0 ||
-					(await store.snapshots.list({ accountId: personal, kind: "saved" })).length > 0 ||
+					(await store.snapshots.list({ accountId: personal, kind: "saved" })).some(
+						({ state }) => state !== "deleting",
+					) ||
 					(await store.bundles.list({ accountId: personal })).length > 0
 				) {
 					throw new KantelError("conflict", "Delete your sandboxes, saved snapshots and bundles first");

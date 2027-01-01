@@ -20,6 +20,11 @@ export interface StoredPolicyChange {
 	readonly environmentId?: string;
 	/** The environment's `secretsVersion`, where its protected values changed: its sandboxes' versions move past it. */
 	readonly secretsVersion?: number;
+	/**
+	 * A plain variable of the environment that was set or deleted: for the sandboxes with a placeholder of its name and
+	 * another environment alone, whose protected value it may now shadow, or no longer does.
+	 */
+	readonly shadowing?: string;
 	/** The environment was deleted: it is taken off its sandboxes, whose signing versions move past `signingVersion`. */
 	readonly deleted?: { readonly signingVersion?: number };
 	/** The sandboxes it has yet to be marked on, once an attempt marked the rest; absent, every one it is for. */
@@ -36,7 +41,8 @@ export interface PolicyCollection<T extends { readonly id: string }> extends Col
 		/** Asked of the record as it is about to be written; none where its sandboxes needn't hear of it. */
 		owes?: (written: T) => StoredPolicyChange | undefined,
 	): Promise<T | undefined>;
-	delete(id: string, owes?: StoredPolicyChange): Promise<boolean>;
+	/** `owes` is asked of the record as it is deleted. */
+	delete(id: string, owes?: (deleted: T) => StoredPolicyChange): Promise<boolean>;
 }
 
 export interface PolicyChangesStore {
@@ -65,8 +71,12 @@ export function memoryPolicyCollection<T extends { readonly id: string }>(
 			return written;
 		},
 		async delete(id, owes) {
-			const deleted = await collection.delete(id);
-			if (deleted && owes !== undefined) changes.set(owes);
+			let owed: StoredPolicyChange | undefined;
+			const deleted = await collection.deleteIf(id, (current) => {
+				owed = owes?.(current);
+				return true;
+			});
+			if (deleted && owed !== undefined) changes.set(owed);
 			return deleted;
 		},
 	};

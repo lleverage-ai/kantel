@@ -223,6 +223,7 @@ const skillMD = "---\n" +
 	"- SSH (microVMs): `kantel ssh \"$id\"` connects; `-- <command>` runs one there and `--print` prints the ssh command\n" +
 	"  instead. Prefer `exec` for commands.\n" +
 	"- Keep it running longer: `kantel extend \"$id\" 120` (minutes from now).\n" +
+	"- Give one another name: `kantel rename \"$id\" <name>`.\n" +
 	"- Every command and flag: `kantel help --all`, `kantel help <command>`.\n"
 
 // Where the skill goes, relative to a project (or the home, with --global).
