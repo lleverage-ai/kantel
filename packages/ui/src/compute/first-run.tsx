@@ -78,7 +78,7 @@ function MakeOne({ onNew, login }: { onNew: (() => void) | undefined; login: str
 			)}
 			<CliSetup login={login} next={onNew === undefined ? undefined : "kantel new"} />
 			<p className="m-0 text-sm text-muted">
-				<Command>kantel init</Command> teaches a project's coding agents to use Kantel.
+				<Command>kantel agent setup</Command> teaches a project's coding agents to use Kantel.
 			</p>
 		</>
 	);
@@ -94,11 +94,11 @@ export function FirstRun({ addHost, onNew, ownHostHref, cliLogin, now }: FirstRu
 		>
 			<div className="flex min-w-0 flex-col gap-2">
 				<h2 id="kt-first-run-title" className="m-0 text-lg font-strong leading-tight text-fg">
-					Create a sandbox
+					Get started
 				</h2>
 				<p className="m-0 text-muted">
-					A Linux machine for an agent: an isolate that starts in milliseconds, or a microVM with root, Docker and its
-					own kernel.
+					A sandbox is a Linux machine for an agent: an isolate that starts in milliseconds, or a microVM with root,
+					Docker and its own kernel.
 				</p>
 			</div>
 			{addHost === undefined ? (
@@ -116,8 +116,7 @@ export function FirstRun({ addHost, onNew, ownHostHref, cliLogin, now }: FirstRu
 						{addHost.done ? (
 							<Step n={1} state="done" title="Add a host" />
 						) : (
-							// Named for what there is to do: the address first, while hosts can't reach the console.
-							<Step n={1} state="current" title={blocked ? "Give hosts an address" : "Add a host"}>
+							<Step n={1} state="current" title="Add a host">
 								{blocked ? null : (
 									<p className="m-0 text-sm text-muted">
 										Run this on the host. It dials out, so it needs no open ports.
@@ -132,10 +131,10 @@ export function FirstRun({ addHost, onNew, ownHostHref, cliLogin, now }: FirstRu
 								/>
 							</Step>
 						)}
-						<Step n={2} state={addHost.done ? "current" : "next"} title="Create one">
+						<Step n={2} state={addHost.done ? "current" : "next"} title="Create a sandbox">
 							{/* What unlocks the step, so a quiet step reads as next rather than unavailable. */}
 							{addHost.done ? null : (
-								<p className="m-0 -mt-2 text-sm text-faint">Once the host connects, here or with the CLI.</p>
+								<p className="m-0 -mt-2 text-sm text-faint">Once the host connects. Until then, set up the CLI:</p>
 							)}
 							{/* No address to sign in at while the one to use is still to be given. */}
 							<MakeOne

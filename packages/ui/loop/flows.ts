@@ -158,7 +158,7 @@ const FLOWS: readonly Flow[] = [
 			const choose = current.getByRole("button", { name: "New sandbox" });
 			is("New sandbox before there is a host", await choose.count(), 0);
 			await page.clock.runFor(10_000);
-			await current.getByRole("heading", { name: "Step 2: Create one" }).waitFor();
+			await current.getByRole("heading", { name: "Step 2: Create a sandbox" }).waitFor();
 			await page.getByRole("heading", { name: "Step 1, done: Add a host" }).waitFor();
 			is("the CLI's commands once it joined", await cli.count(), 1);
 			await choose.click();
@@ -642,8 +642,27 @@ const FLOWS: readonly Flow[] = [
 				is("focus after Tab", await focused(page), "button Close");
 			});
 			await dialog.getByLabel("Pool").waitFor();
-			await dialog.getByText("Public URL").waitFor();
+			await dialog.getByRole("radio", { name: "This machine" }).waitFor();
 			is("focus once it has loaded", await focused(page), "button Close");
+		},
+	},
+	{
+		name: "a console only this machine can reach has a command for it, and for another machine asks for an address first",
+		story: "compute--hosts-page--adding",
+		run: async (page) => {
+			const dialog = page.getByRole("dialog", { name: "Add host" });
+			const command = dialog.getByText(/curl -fsSL/);
+			await command.waitFor();
+			await dialog.getByRole("radio", { name: "Another machine" }).click();
+			await command.waitFor({ state: "detached" });
+			await dialog.getByLabel("Public URL").fill("https://kantel.example.com");
+			await dialog.getByRole("radio", { name: "This machine" }).click();
+			await dialog.getByLabel("Public URL").waitFor({ state: "hidden" });
+			await dialog.getByRole("radio", { name: "Another machine" }).click();
+			is("what was typed", await dialog.getByLabel("Public URL").inputValue(), "https://kantel.example.com");
+			await dialog.getByRole("button", { name: "Save" }).click();
+			await dialog.getByText(/curl -fsSL.*https:\/\/kantel\.example\.com/).waitFor();
+			is("the choice has gone with its reason", await dialog.getByRole("radio", { name: "This machine" }).count(), 0);
 		},
 	},
 	{

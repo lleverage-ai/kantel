@@ -180,7 +180,7 @@ func snapshots() cli.Section {
 					if c.Bool("saved") {
 						next += " --saved"
 					}
-					return cli.Table(c.Style, header, rows) + More(page.NextCursor, next)
+					return cli.Table(c.Style, header, rows) + More(c, page.NextCursor, next)
 				})
 				return nil
 			},
@@ -292,7 +292,7 @@ func snapshots() cli.Section {
 				if err != nil {
 					return err
 				}
-				next := More(list.NextCursor, commandFor("kantel snapshot files", []string{snapshotID, list.Path}))
+				next := More(c, list.NextCursor, commandFor("kantel snapshot files", []string{snapshotID, list.Path}))
 				c.Emit(raw, list, func() string { return fileTable(c, list) + next })
 				return nil
 			},

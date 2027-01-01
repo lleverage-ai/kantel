@@ -109,10 +109,7 @@ export function useBulkActions({ selected, untick }: Selection, { source, onChan
 		}
 		onNotice({
 			level: "info",
-			text:
-				gone.length === 1
-					? `Deleted ${gone[0]?.name} and its snapshots.`
-					: `Deleted ${plural(gone.length, "sandbox", "sandboxes")} and their snapshots.`,
+			text: gone.length === 1 ? `Deleted ${gone[0]?.name}.` : `Deleted ${plural(gone.length, "sandbox", "sandboxes")}.`,
 		});
 	};
 	const dialog = (

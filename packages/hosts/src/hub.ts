@@ -139,6 +139,8 @@ export const featuresSaid = (hello: HostHello): readonly string[] =>
 	Array.isArray(hello.facts?.features) ? hello.facts.features : [];
 
 const DEFAULT_HELLO_TIMEOUT_MS = 30_000;
+/** The most batches of signing decisions kept of a host not welcomed yet: it keeps 1,000 itself, sent 100 at a time. */
+const EARLY_SIGNING = 20;
 
 export function createHostHub(options: HostHubOptions): HostHub {
 	const now = options.now ?? (() => Date.now());
@@ -189,6 +191,7 @@ export function createHostHub(options: HostHubOptions): HostHub {
 			}
 			connection.welcomed = true;
 			options.onWelcomed?.(connection.hostId);
+			for (const records of connection.earlySigning.splice(0)) signing(connection.hostId, records);
 			const later = connection.later;
 			connection.later = undefined;
 			if (later === true) refresh(connection);
@@ -205,6 +208,7 @@ export function createHostHub(options: HostHubOptions): HostHub {
 				hostId,
 				socket,
 				welcomed: false,
+				earlySigning: [],
 				closed: false,
 				pending: new Map(),
 				streams: new Map(),
@@ -294,7 +298,10 @@ export function createHostHub(options: HostHubOptions): HostHub {
 							return;
 						}
 						if (message.event.kind === "signing") {
-							if (connection.welcomed && Array.isArray(message.event.signing)) signing(hostId, message.event.signing);
+							if (!Array.isArray(message.event.signing)) return;
+							if (connection.welcomed) signing(hostId, message.event.signing);
+							else if (connection.earlySigning.length < EARLY_SIGNING)
+								connection.earlySigning.push(message.event.signing);
 							return;
 						}
 						if (message.event.kind === HOST_EVENT_MOUNTS) {

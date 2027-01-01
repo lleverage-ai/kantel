@@ -17,7 +17,7 @@ describe("how long until a key expires", () => {
 		expect(expiresText(FIXTURE_NOW - 1, FIXTURE_NOW)).toBe("Expired");
 	});
 
-	it("says nothing of a snapshot that is kept: its sandbox's newest, or one still there past its time", () => {
+	it("says its sandbox's newest is kept, and nothing of one still there past its time", () => {
 		const text = (left: number | undefined, newest = "snap_newest") =>
 			snapshotLeftText(
 				{ id: "snap_1", ...(left === undefined ? {} : { expiresAt: FIXTURE_NOW + left }) },
@@ -25,8 +25,8 @@ describe("how long until a key expires", () => {
 				FIXTURE_NOW,
 			);
 		expect(text(3 * DAY)).toBe("in 3 days");
-		expect(text(3 * DAY, "snap_1")).toBeUndefined();
-		expect(text(-DAY, "snap_1")).toBeUndefined();
+		expect(text(3 * DAY, "snap_1")).toBe("Not while newest");
+		expect(text(-DAY, "snap_1")).toBe("Not while newest");
 		expect(text(-DAY)).toBeUndefined();
 		expect(text(undefined)).toBeUndefined();
 	});
