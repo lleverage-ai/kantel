@@ -70,14 +70,15 @@ carries out what it says.
 | What becomes of exposed ports | `ports-kept.ts` | each step that ends them |
 | Upgrading an isolate | `upgrade-plan.ts` | `upgrades.ts` |
 | A lost host's sandboxes | `hosts/lost-hosts.ts`, `losses.ts`, `recreations.ts` | none |
-| What is due, and what a gateway left part way | `due.ts`, `sweep.ts`, `claims.ts` | none |
+| What is due, and what a gateway left part way | `due.ts`, `sweep.ts` and its parts in `sweep/`, `claims.ts` | none |
 | A sandbox's record, who may reach it, what to do next | `sandbox-records.ts`, `store/sandbox-rules.ts`, `sandbox-access.ts`, `next-step.ts` | `sandbox-routes.ts` |
 | Commands | `commands/command-runs.ts`, `commands/command-ends.ts`, `commands/command-kills.ts` | `commands/command-routes.ts` |
 | Files, processes, ports, SSH, desktop, browser | `guest-calls.ts` | `guest-calls.ts`, `file-urls.ts` |
 | Snapshots | `snapshots/snapshot-outcomes.ts`, `snapshots/snapshot-pools.ts`, `snapshots/snapshot-copies.ts`, `snapshots/snapshot-expiry.ts` | `snapshots/snapshots.ts` |
 | Egress and Git signing | `egress/egress-resolution.ts`, `egress/egress-enforcement.ts`, `egress/egress-delivery.ts` | `egress/egress-routes.ts`, `egress/proxy-settings.ts` |
 | Environments | `environments/environment-resolution.ts`, `environments/environment-forms.ts`, `environments/environment-setup.ts`, `environments/waiting-clones.ts` | `environments/environment-routes.ts`, `environments/environment-contents.ts`, `environments/environment-git-signing.ts`, `environments/sandbox-environments.ts` |
-| Hosts | `hosts/host-eligibility.ts`, `hosts/host-access.ts`, `hosts/host-registry.ts` | `hosts/host-admin.ts`, `hosts/evacuations.ts` |
+| Hosts | `hosts/host-eligibility.ts`, `hosts/host-access.ts`, `hosts/host-registry.ts` | `hosts/host-admin.ts` |
+| Moving every sandbox off a host | `hosts/evacuation-outcomes.ts`, `hosts/evacuations.ts`, `hosts/evacuation-moves.ts` | `hosts/evacuation-routes.ts` |
 | What hosts report and ask | `hosts/host-reports.ts`, `hosts/host-answers.ts` | none: over the host's link |
 | Pools | `hosts/placement-pools.ts`, `hosts/host-pool-moves.ts` | `hosts/pools.ts` |
 | Accounts, members, invites | `accounts/account-fence.ts` | `accounts/accounts.ts` |
@@ -89,7 +90,7 @@ carries out what it says.
 | Sticky disks, and which hosts hold what | `disks/holdings-outcomes.ts`, `disks/disk-locate.ts`, `disks/sticky-disk-pools.ts` | `disks/sticky-disks.ts` |
 | Mounts | `mounts/mount-sources.ts`, `mounts/mount-statuses.ts` | `mounts/mounts-service.ts`, `mounts/bundle-records.ts`, `mounts/bucket-sources.ts`, `archives.ts` |
 | Templates and base images | `templates/template-specs.ts`, `templates/template-starts.ts`, `templates/template-cache.ts`, `templates/base-status.ts` | `templates/template-routes.ts`, `templates/image-patching.ts` |
-| GitHub runners | `runners/runner-plan.ts`, `runners/runner-room.ts`, `runners/runner-life.ts` | `runners/runner-integrations.ts`, `runners/runner-webhooks.ts` |
+| GitHub runners | `runners/runner-plan.ts`, `runners/runner-room.ts`, `runners/runner-life.ts`, `runners/runner-kinds.ts` | `runners/runner-integrations.ts`, `runners/runner-connections.ts`, `runners/runner-kind-routes.ts`, `runners/runner-webhooks.ts` |
 
 ## A local server
 
