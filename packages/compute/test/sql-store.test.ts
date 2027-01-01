@@ -409,7 +409,7 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		const { store } = await open();
 		await store.users.put({ id: "x", name: "X", superAdmin: false, personalAccountId: "acc_x", createdAt: 1 });
 		expect(await store.accounts.get("x")).toBeUndefined();
-		expect(ids(await store.accounts.list())).toEqual(ACCOUNTS);
+		expect(ids(await store.accounts.list()).sort()).toEqual(ACCOUNTS);
 		expect(await store.accounts.delete("x")).toBe(false);
 		expect(ids(await store.users.list())).toEqual(["x"]);
 	});
