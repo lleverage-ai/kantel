@@ -77,7 +77,7 @@ export interface AccountDeletionOptions {
 
 	// What an account holds, by who forgets it.
 	readonly commands: Pick<Commands, "killCommandsOf">;
-	readonly snapshotBytes: Pick<SnapshotBytes, "forgetSnapshot" | "releaseRef">;
+	readonly snapshotBytes: Pick<SnapshotBytes, "deleteForGood">;
 	readonly mounts?: Pick<Mounts, "forgetBundle">;
 	readonly templates: Pick<TemplateService, "retireAccount">;
 	readonly hosts: Pick<HostRegistry, "ensureHosts">;
@@ -110,7 +110,7 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 	const { patchSandbox, undeleted } = options.records;
 	const { accountOpen } = options.fence;
 	const { killCommandsOf } = options.commands;
-	const { forgetSnapshot, releaseRef } = options.snapshotBytes;
+	const { deleteForGood } = options.snapshotBytes;
 	const { ensureHosts } = options.hosts;
 	const { revokeStoredHost } = options.hostAdmin;
 	const { forgetStickyDisks } = options.stickyDisks;
@@ -145,10 +145,7 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 			await killCommandsOf(sandbox.id);
 			await backend.destroy(sandbox.id, sandbox.hostId === undefined ? undefined : { hostId: sandbox.hostId });
 		}
-		await forEachPage(store.snapshots, { sandboxId: sandbox.id }, async (snapshot) => {
-			await forgetSnapshot(snapshot);
-			await releaseRef(snapshot);
-		});
+		await forEachPage(store.snapshots, { sandboxId: sandbox.id }, ({ id }) => deleteForGood(id));
 		while ((await store.deleteCommandsForSandbox(sandbox.id, 200)) === 200) {
 			// Bounded SQL batches without loading command stdout/stderr JSON into memory.
 		}
@@ -340,10 +337,7 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 		// Sandboxes (their machines destroyed), saved snapshots, bundles (bytes and all).
 		await forgetEach(store.sandboxes, accountId, hold, forgetSandbox);
 		for (const url of await store.fileUrls.list({ accountId })) await store.fileUrls.delete(url.id);
-		await forgetEach(store.snapshots, accountId, hold, async (snapshot) => {
-			await forgetSnapshot(snapshot);
-			await releaseRef(snapshot);
-		});
+		await forgetEach(store.snapshots, accountId, hold, ({ id }) => deleteForGood(id));
 		for (const bundle of await store.bundles.list({ accountId })) {
 			if (mounts === undefined) throw new KantelError("unavailable", "Bundles can't be deleted while mounts are off");
 			await mounts.forgetBundle(bundle);
@@ -400,7 +394,7 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 	/**
 	 * The kinds of record a cleared account still has any of. Not those something else sees to the end, which outlive the
 	 * account on purpose: a revoked host's or key's record, a deleted sticky disk's tombstone (`sweepStickyDisks`), and a
-	 * template snapshot whose bytes are still being deleted (`reconcileAll`).
+	 * snapshot (`expireSnapshots`) or template snapshot (`reconcileAll`) whose bytes are still being deleted.
 	 */
 	async function stillOwned(accountId: string): Promise<string[]> {
 		const owned = async <T extends { readonly id: string; readonly accountId?: string }>(
@@ -409,7 +403,7 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 		) => (await collection.list({ accountId } as Partial<T>)).some(counts);
 		const kinds: Record<string, Promise<boolean>> = {
 			sandboxes: owned(store.sandboxes),
-			snapshots: owned(store.snapshots),
+			snapshots: owned(store.snapshots, (snapshot) => snapshot.state !== "deleting"),
 			bundles: owned(store.bundles),
 			hosts: owned(store.hosts, (host) => host.state !== "revoked"),
 			"join tokens": owned(store.joinTokens),

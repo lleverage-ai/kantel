@@ -17,91 +17,7 @@
  * super-admin's key is kept either way: the gateway keeps its secret in the bootstrap file and makes it again on a start
  * that doesn't find it.
  *
- *   KANTEL_COMPUTE_BACKEND       `hosts` runs sandboxes on joined hosts, `stub` on the stand-in; default `hosts` when
- *                                one of the URLs below is set, else `stub`
- *   KANTEL_COMPUTE_PUBLIC_URL    with `hosts`: where hosts and clients reach this gateway (join commands, desktop,
- *                                browser and SSH tunnels); default KANTEL_PUBLIC_URL, one of which `hosts` needs.
- *                                deploy/compose/compose.yaml sets it to the gateway's local address by default
- *   KANTEL_COMPUTE_POOLS         no longer read: hosts keep no warm pools (a create restores a snapshot); set, it is
- *                                ignored with a warning
- *   KANTEL_COMPUTE_JOIN_COMMAND  the join command shown with a token, with {url} and {token}; default the host
- *                                installer from Kantel's latest GitHub Release (DEFAULT_HOST_JOIN_COMMAND)
- *   KANTEL_HOST_VERSION, KANTEL_HOST_UPDATE_URL
- *                                the kantel-host version hosts should run and where they fetch it ({version}, {os},
- *                                {arch}; default that version's GitHub Release, DEFAULT_HOST_UPDATE_URL); without a
- *                                version, hosts aren't asked to update on their own
- *   KANTEL_HOST_RELEASES         without KANTEL_HOST_VERSION: where the latest kantel-host release is read, hourly, to
- *                                say which hosts are out of date and update one from the console. A URL answering
- *                                `{"tag_name": "v0.4.2"}` or `{"version": "0.4.2"}`; default Kantel's latest GitHub
- *                                Release (DEFAULT_HOST_RELEASES_URL); `off` reads none
- *   KANTEL_RELEASE_CHECK_TOKEN   with KANTEL_HOST_RELEASES read: a shared secret (32 characters or more, such as
- *                                `openssl rand -hex 32`) that `POST /v1/hosts/releases/check` takes as its bearer to
- *                                read the latest release again at once, as the hosted control plane's release
- *                                workflow does. Unset, every call there is refused; a super-admin's Check for updates
- *                                (`POST /v1/admin/hosts/check-for-updates`) works either way
- *   KANTEL_COMPUTE_IMAGES        where `kantel-host install` gets the kernel and images (GET /v1/hosts/images/...): a
- *                                directory this gateway serves (with manifest.json from `kantel-host manifest <dir>`), or
- *                                an http(s) URL it redirects to; `off` serves none. Default: Kantel's published images,
- *                                DEFAULT_HOST_IMAGES. The images are public (an Ubuntu root file system with Chromium,
- *                                Docker and a desktop, the guest agent, a kernel), so the route asks no credential.
- *   KANTEL_COMPUTE_PORTS_DOMAIN  with `hosts`: the name exposed ports are served under, `{port}-{subdomain}.{domain}`;
- *                                point a wildcard DNS name and certificate (`*.{domain}`) at this gateway. Use a
- *                                registrable domain of its own (not under the gateway's), so a sandbox's page can't set
- *                                cookies for the console. Unset, sandboxes expose no ports
- *   KANTEL_EGRESS_ATTRIBUTION_KEY
- *                                signs the Kantel-Sandbox and Kantel-Account headers hosts send an account's proxy
- *                                upstream when its settings ask for attribution (share it with the upstream); unset,
- *                                they go unsigned
- *   KANTEL_ACCOUNT_HOSTS         `experimental` turns on account hosts with `hosts`: an account's people add machines
- *                                of their own (`POST /v1/hosts/join-tokens`, `kantel hosts add`), which dial out to
- *                                this gateway like any host and run only that account's sandboxes. Default off: the
- *                                `/v1/hosts` routes for them answer 501 not_supported
- *   KANTEL_IMAGE_PATCHING        `experimental` turns on image patching: sandboxes and saved snapshots say which base
- *                                image they are on and how far behind it is (`base`), `POST
- *                                /v1/sandboxes/{id}/restart-on-latest` moves one onto the newest, `GET
- *                                /v1/admin/hosts/images` lists the base images and their CVE scans, and hosts are
- *                                told the host images to fetch in their welcome. Default off: no `base`, and those
- *                                routes answer 501 not_supported
- *   KANTEL_BASE_IMAGE_INDEX      with image patching: where the base image index CI publishes is read, an http(s) URL;
- *                                default the `base-images` GitHub Release's index.json (DEFAULT_BASE_IMAGE_INDEX).
- *                                Read at most every 5 minutes; a failure is kept for a minute and shown in the admin
- *                                list
- *   KANTEL_MOUNTS                `experimental` turns on read-only mounts (bundles and bucket prefixes in a sandbox),
- *                                bundles (`POST /v1/bundles`), bucket sources and archive extraction, with either
- *                                backend. A bundle's tar is kept once per account under
- *                                `bundles/` beside the bootstrap file (KANTEL_BOOTSTRAP_FILE, a volume in Compose), or
- *                                in KANTEL_BUNDLES_DIR, which replicas over one database must share: one whose store
- *                                isn't the deployment's refuses bundles' bytes (`BundleBlobStore.mark`).
- *                                Default off: their routes answer 501 not_supported
- *   KANTEL_REQUIRE_CONFINED_VMS  `on` puts new microVMs only on those of the deployment's shared hosts that say they
- *                                confine each VM's process (`vmsConfined`). Default off
- *   KANTEL_SNAPSHOT_EXPIRY       `on` deletes automatic snapshots past their expiry, on hosts that keep their own copies
- *                                (off by default; a replicated install turns it on once every gateway runs this version)
- *   KANTEL_OUTBOUND_ALLOW        where webhooks and OpenTelemetry exports may go besides public HTTPS endpoints: host
- *                                names, addresses and ranges (CIDR), separated by commas, such as
- *                                `collector.internal:4318, 10.20.0.0/16` (`parseOutboundAllow`), over http:// too. Default
- *                                none. One saved already that isn't allowed is named in the log at start and keeps its
- *                                settings (`refusedDestinations`)
- *   KANTEL_SECRETS_OTHER_KEYS    keys, separated by commas, that open what they sealed while KANTEL_SECRETS_KEY is changed;
- *                                it is sealed again with KANTEL_SECRETS_KEY in the background
- *   KANTEL_SEAL_STORED_SECRETS   `on` keeps webhooks' signing secrets and the header values of OpenTelemetry exports and
- *                                proxies' upstreams sealed with KANTEL_SECRETS_KEY, those stored already included (off by
- *                                default: gateways from before this can't read them sealed, so a replicated install turns
- *                                it on once every gateway runs this version). `undo` opens them again, before going back
- *                                to such a version
- *   KANTEL_HOST_LOST_AFTER_MINUTES
- *                                how long a host may stay disconnected before it counts as lost (default 5, at least 1):
- *                                its sandboxes move to `lost`, with a `sandbox.lost` event each, and it deletes them when
- *                                it connects again, before it is used. Counted from when the gateway started at the
- *                                earliest, so a restart alone loses nothing
- *   KANTEL_TEMPLATES             `experimental` turns on templates: versioned microVM profiles whose snapshots are built
- *                                in the background (`/v1/templates`, `/v1/template-bases`), on the stub or on hosts
- *                                that build them. Default off: those routes answer 501 not_supported
- *   KANTEL_STICKY_DISKS          `experimental` turns on sticky disks (`/v1/sticky-disks`): an account's named,
- *                                versioned disks, cloned into microVMs. Default off: those routes answer 501 not_supported
- *   KANTEL_GITHUB_RUNNERS        `experimental` turns on GitHub Actions runners (`/v1/github-runners`): GitHub Apps
- *                                whose `workflow_job` webhooks get an ephemeral microVM runner each, made from a
- *                                template (so KANTEL_TEMPLATES too). Default off: those routes answer 501 not_supported
+ * Its settings are in `compute-config.ts`.
  *
  * An account's proxy settings (PUT /v1/proxy) reach its sandboxes as they boot (create, start, resume, fork): the host's
  * egress proxy applies the allow and deny rules, and with the host's --proxy-data-path switch on passes allowed
@@ -121,31 +37,20 @@ import type { IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { type Duplex, Readable } from "node:stream";
 import {
-	baseImageIndexUrl,
 	type ComputeApi,
 	type ComputeStore,
 	createGatewayApi,
 	createMemoryStore,
-	type DeploymentSettings,
-	experimentalSwitch,
 	type GatewaySettings,
-	HOST_LOST_AFTER_SETTING,
-	hostLostAfterSetting,
 	type InviteMailing,
 	joinTokenSpender,
 	type LiveRelay,
-	OTHER_KEYS_SETTING,
-	OUTBOUND_ALLOW_SETTING,
 	type OutboundAllow,
 	type PersonDirectory,
-	parseOtherKeys,
-	parseOutboundAllow,
-	parseSealMode,
 	personSignedIn,
 	recordHostWait,
 	refusedDestinations,
 	type SandboxBackend,
-	SEAL_STORED_SETTING,
 } from "@kantel/compute";
 import { createDirBundleStore, createMemoryBundleStore } from "@kantel/compute/bundles";
 import { createNodeOutbound } from "@kantel/compute/outbound-node";
@@ -156,7 +61,6 @@ import {
 	EMAIL_OTP_ISSUER,
 	type IdentityDirectory,
 	KantelError,
-	MOUNTS_SWITCH,
 	normaliseEmail,
 	systemContext,
 } from "@kantel/contracts";
@@ -165,7 +69,6 @@ import type { HostCluster } from "@kantel/hosts/cluster";
 import { createDesktopRoutes, type DesktopSocket, HOSTS_DESKTOP_PATH } from "@kantel/hosts/desktop";
 import {
 	createHostsApi,
-	DEFAULT_HOST_IMAGES,
 	HOSTS_BUNDLES_PATH,
 	HOSTS_CONNECT_PATH,
 	HOSTS_IMAGES_PATH,
@@ -186,12 +89,7 @@ import {
 	type RelayAccess,
 } from "@kantel/hosts/relay-access";
 import type { RelayStore } from "@kantel/hosts/relay-store";
-import {
-	createHostReleases,
-	DEFAULT_HOST_RELEASES_URL,
-	DEFAULT_HOST_UPDATE_URL,
-	type HostReleasesStore,
-} from "@kantel/hosts/releases";
+import { createHostReleases, type HostReleasesStore } from "@kantel/hosts/releases";
 import { createHostsService, type HostsService } from "@kantel/hosts/service";
 import type { HostStore } from "@kantel/hosts/store";
 import { createTunnelTickets, HOSTS_TUNNEL_PATH, type IssuedGrant, type TunnelTickets } from "@kantel/hosts/tunnel";
@@ -199,6 +97,7 @@ import type { InviteMailer } from "@kantel/identity/invites";
 import { hashSessionToken, isSessionToken } from "@kantel/identity/otp";
 import { type WebSocket, WebSocketServer } from "ws";
 import { CLUSTER_PATH, type GatewayCluster } from "./cluster.ts";
+import type { ComputeHostsConfig } from "./compute-config.ts";
 import type { UpgradeHandler } from "./node-http.ts";
 import { refuseUpgrade } from "./upgrade-refusal.ts";
 
@@ -208,143 +107,6 @@ const TELEMETRY_INTERVAL_MS = 60_000;
 const TICKET_SWEEP_MS = 10 * 60_000;
 /** How often a self-hosted gateway checks for duties left behind by another replica in the shared database. */
 const DUTY_RECONCILE_MS = 60_000;
-
-/** The `hosts` backend's settings. */
-export interface ComputeHostsConfig {
-	readonly publicUrl: string;
-	readonly joinCommand?: string;
-	readonly desiredVersion?: string;
-	readonly updateUrl?: string;
-	/** Where the latest kantel-host release is read; absent, it isn't (KANTEL_HOST_RELEASES=off). */
-	readonly releasesUrl?: string;
-	/** KANTEL_RELEASE_CHECK_TOKEN: the bearer `POST /v1/hosts/releases/check` takes. Absent, it refuses every call. */
-	readonly releaseToken?: string;
-	readonly images?: string;
-	readonly attributionKey?: string;
-	/** Exposed ports' wildcard name's parent, such as `kantel-ports.example`. */
-	readonly portsDomain?: string;
-	/** Account hosts (KANTEL_ACCOUNT_HOSTS=experimental): accounts add hosts of their own. */
-	readonly accountHosts?: boolean;
-}
-
-/** The compute plane's settings: `hosts` is set when sandboxes run on joined hosts, not the stub. */
-export interface ComputeConfig extends DeploymentSettings {
-	readonly hosts?: ComputeHostsConfig;
-	/** Mounts and bundles (KANTEL_MOUNTS=experimental), on either backend. */
-	readonly mounts?: boolean;
-	/** Where webhooks and exports may go besides public HTTPS endpoints, from KANTEL_OUTBOUND_ALLOW. Absent, nowhere. */
-	readonly outboundAllow?: OutboundAllow;
-}
-
-/**
- * The compute plane's settings. (`KANTEL_COMPUTE`, which once had to be `experimental` to turn it on, is no longer
- * read.)
- */
-export function computeConfig(env: NodeJS.ProcessEnv): ComputeConfig {
-	const publicUrl = (env.KANTEL_COMPUTE_PUBLIC_URL?.trim() || env.KANTEL_PUBLIC_URL?.trim()) ?? "";
-	const backend = env.KANTEL_COMPUTE_BACKEND?.trim().toLowerCase() || (publicUrl === "" ? "stub" : "hosts");
-	// Left out when off, so a config without it is as it was.
-	const patching = experimentalSwitch(env.KANTEL_IMAGE_PATCHING, "KANTEL_IMAGE_PATCHING")
-		? { imagePatching: { indexUrl: baseImageIndexUrl(env.KANTEL_BASE_IMAGE_INDEX) } }
-		: {};
-	// Read whatever the backend, so a typo stops the gateway on the stub too.
-	const mounts = experimentalSwitch(env[MOUNTS_SWITCH], MOUNTS_SWITCH);
-	const templates = experimentalSwitch(env.KANTEL_TEMPLATES, "KANTEL_TEMPLATES") ? { templates: true } : {};
-	const runners = {
-		...(experimentalSwitch(env.KANTEL_GITHUB_RUNNERS, "KANTEL_GITHUB_RUNNERS") ? { githubRunners: true } : {}),
-		...(experimentalSwitch(env.KANTEL_STICKY_DISKS, "KANTEL_STICKY_DISKS") ? { stickyDisks: true } : {}),
-	};
-	const allow = parseOutboundAllow(env[OUTBOUND_ALLOW_SETTING]);
-	const sealing = parseSealMode(env[SEAL_STORED_SETTING]);
-	const otherKeys = parseOtherKeys(env[OTHER_KEYS_SETTING], env.KANTEL_SECRETS_KEY);
-	const expiry = {
-		...(allow.length === 0 ? {} : { outboundAllow: allow }),
-		...(sealing === "off" ? {} : { sealStoredSecrets: sealing }),
-		...(otherKeys.length === 0 ? {} : { otherSecretsKeys: otherKeys }),
-		...(onOffSwitch(env.KANTEL_SNAPSHOT_EXPIRY, "KANTEL_SNAPSHOT_EXPIRY") ? { snapshotExpiry: true } : {}),
-		...(onOffSwitch(env.KANTEL_REQUIRE_CONFINED_VMS, "KANTEL_REQUIRE_CONFINED_VMS")
-			? { requireConfinedVms: true }
-			: {}),
-		...hostLostAfter(env[HOST_LOST_AFTER_SETTING]),
-	};
-	if (backend === "stub") return { ...(mounts ? { mounts } : {}), ...templates, ...runners, ...patching, ...expiry };
-	if (backend !== "hosts") throw new Error("KANTEL_COMPUTE_BACKEND is `stub` or `hosts`");
-	if (!/^https?:\/\/[^/]+\/?$/.test(publicUrl)) {
-		throw new Error(
-			"KANTEL_COMPUTE_BACKEND=hosts needs KANTEL_COMPUTE_PUBLIC_URL or KANTEL_PUBLIC_URL: where hosts reach this gateway",
-		);
-	}
-	if ((env.KANTEL_COMPUTE_POOLS?.trim() ?? "") !== "") {
-		// An install from before warm pools were removed may still set it: it starts, without them.
-		console.warn("[compute] KANTEL_COMPUTE_POOLS is ignored: hosts keep no warm pools, a create restores a snapshot");
-	}
-	const version = env.KANTEL_HOST_VERSION?.trim() ?? "";
-	const updateUrl = env.KANTEL_HOST_UPDATE_URL?.trim() || DEFAULT_HOST_UPDATE_URL;
-	const rawReleases = env.KANTEL_HOST_RELEASES?.trim() || DEFAULT_HOST_RELEASES_URL;
-	const releasesUrl = rawReleases.toLowerCase() === "off" ? "" : rawReleases;
-	if (releasesUrl !== "" && !/^https?:\/\/[^/\s]+/.test(releasesUrl)) {
-		throw new Error("KANTEL_HOST_RELEASES is an http(s) URL, or `off`");
-	}
-	const releaseToken = env.KANTEL_RELEASE_CHECK_TOKEN?.trim() ?? "";
-	const rawImages = env.KANTEL_COMPUTE_IMAGES?.trim() || DEFAULT_HOST_IMAGES;
-	const images = rawImages.toLowerCase() === "off" ? "" : rawImages;
-	const joinCommand = env.KANTEL_COMPUTE_JOIN_COMMAND?.trim() ?? "";
-	const accountHosts = experimentalSwitch(env.KANTEL_ACCOUNT_HOSTS, "KANTEL_ACCOUNT_HOSTS");
-	const attributionKey = env.KANTEL_EGRESS_ATTRIBUTION_KEY?.trim() ?? "";
-	const portsDomain =
-		env.KANTEL_COMPUTE_PORTS_DOMAIN?.trim()
-			.toLowerCase()
-			.replace(/^\*?\.+|\.+$/g, "") ?? "";
-	if (portsDomain !== "") {
-		if (!/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(portsDomain)) {
-			throw new Error("KANTEL_COMPUTE_PORTS_DOMAIN is a DNS name such as kantel-ports.example");
-		}
-		const gateway = new URL(publicUrl).hostname;
-		if (gateway === portsDomain || gateway.endsWith(`.${portsDomain}`)) {
-			throw new Error("KANTEL_COMPUTE_PORTS_DOMAIN can't be the gateway's own name or a parent of it");
-		}
-	}
-	return {
-		...(mounts ? { mounts } : {}),
-		...templates,
-		...runners,
-		...expiry,
-		hosts: {
-			publicUrl: new URL(publicUrl).origin,
-			...(accountHosts ? { accountHosts } : {}),
-			...(portsDomain === "" ? {} : { portsDomain }),
-			...(attributionKey === "" ? {} : { attributionKey }),
-			...(images === "" ? {} : { images }),
-			...(joinCommand === "" ? {} : { joinCommand }),
-			...(version === "" || updateUrl === "" ? {} : { desiredVersion: version }),
-			...(updateUrl === "" ? {} : { updateUrl }),
-			...(version !== "" || releasesUrl === "" ? {} : { releasesUrl }),
-			...(releaseToken === "" ? {} : { releaseToken }),
-		},
-		...patching,
-	};
-}
-
-/**
- * KANTEL_HOST_LOST_AFTER_MINUTES (`hostLostAfterSetting`): left out when unset, so a config without it is as it was.
- * Anything but a number of minutes, at least 1, stops the gateway.
- */
-export function hostLostAfter(raw: string | undefined): { readonly hostLostAfterMs?: number } {
-	if ((raw?.trim() ?? "") === "") return {};
-	try {
-		return { hostLostAfterMs: hostLostAfterSetting(raw) };
-	} catch (error) {
-		throw new Error(error instanceof Error ? error.message : `${HOST_LOST_AFTER_SETTING} isn't valid`);
-	}
-}
-
-/** A switch that is `on` or off (unset, empty or `off`). Anything else stops the gateway. */
-function onOffSwitch(raw: string | undefined, name: string): boolean {
-	const value = raw?.trim().toLowerCase() ?? "";
-	if (value === "" || value === "off") return false;
-	if (value === "on") return true;
-	throw new Error(`${name} is \`on\` or \`off\``);
-}
 
 /** The registry of hosts (`@kantel/hosts`) the `hosts` backend places sandboxes on. */
 export function gatewayHosts(
@@ -378,13 +140,6 @@ export function gatewayHosts(
 
 /** `GET /v1/hosts/images/{file}`: the host images `kantel-host install` fetches. */
 export const HOST_IMAGES_PATH = HOSTS_IMAGES_PATH;
-
-/** Kantel's published host images (`@kantel/hosts/http`); the hosted gateway serves the same ones. */
-/**
- * Where a host fetches the kantel-host it's moved to (KANTEL_HOST_VERSION's, or the latest release's): that version's
- * GitHub Release; and where the latest release is read.
- */
-export { DEFAULT_HOST_IMAGES, DEFAULT_HOST_RELEASES_URL, DEFAULT_HOST_UPDATE_URL };
 
 /**
  * Serves the host images from a directory, or redirects to where they are; undefined for any other path. A file name

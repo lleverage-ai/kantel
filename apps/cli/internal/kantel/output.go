@@ -109,7 +109,8 @@ func (t *outputTail) takeBytes(w io.Writer, part *api.CommandOutput, data []byte
 }
 
 // more reads the stream on from what is shown, a part at a time, writing it to w, until it has caught up with what
-// Kantel keeps. With final, the command has ended: a part Kantel can't answer for now is asked for again a few times.
+// Kantel keeps. With final, the command has ended: a part Kantel can't answer for now is asked for again a few times, but
+// with once.
 func (t *outputTail) more(c *cli.Context, client *api.Client, sandboxID, commandID string, w io.Writer, final bool) {
 	if t.record || t.stopped || t.ended {
 		return
@@ -131,11 +132,11 @@ func (t *outputTail) more(c *cli.Context, client *api.Client, sandboxID, command
 			if deadline {
 				why = fmt.Sprintf("Kantel didn't answer within %d s", int(followLook.Seconds()))
 			}
-			if why != "" && !final {
+			if why != "" && !final && !t.once {
 				// Asked again at the next look.
 				return
 			}
-			if why != "" && tries < 5 {
+			if why != "" && !t.once && tries < 5 {
 				tries++
 				if sleep(c, followRetryPause) == nil {
 					continue
