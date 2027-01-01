@@ -335,6 +335,27 @@ describe.each(STORES)("files given to a running sandbox, %s", timeout, (_name, o
 		first.host.write = async () => undefined;
 	});
 
+	it("are still found where a sweep read their sandbox as a stop that was undone was under way", async () => {
+		const { clock, store, gateway, said, id } = await abandoned();
+		const other = gateway();
+		const list = store.sandboxes.list.bind(store.sandboxes);
+		const state = (to: "running" | "stopping") =>
+			store.sandboxes.update(id, (current) => ({ ...current, state: to, stopClaimedAt: clock.at }));
+		const between = vi.spyOn(store.sandboxes, "list").mockImplementation(async (where, anyOf) => {
+			if (anyOf?.id === undefined) return list(where, anyOf);
+			await state("stopping");
+			const read = await list(where, anyOf);
+			await state("running");
+			return read;
+		});
+		await other.sweep();
+		expect(between.mock.calls.some(([, anyOf]) => anyOf?.id !== undefined)).toBe(true);
+		between.mockRestore();
+		clock.at += FILES_LATE_MS;
+		await other.sweep();
+		expect(await said()).toBe("done");
+	});
+
 	it("are said to wait for the next start once another couldn't write them either, which no sweep tries again", async () => {
 		const { clock, gateway, said } = await abandoned();
 		const writes: string[] = [];

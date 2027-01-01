@@ -553,7 +553,10 @@ export function createSweep(options: SweepOptions): Sweep {
 		const read = may.length === 0 ? [] : await store.sandboxes.list(undefined, { id: may });
 		for (const sandbox of read) {
 			if (setUpDue(sandbox) <= at) setUpWaiting(sandbox);
-			else if (takenUpDue(sandbox) === NEVER) without.set(sandbox.id, sandbox.egressRevision ?? 0);
+			// Only one that runs still says it has none: a stop or an upgrade begun since may be undone, and its run go on.
+			else if (sandbox.state === "running" && takenUpDue(sandbox) === NEVER) {
+				without.set(sandbox.id, sandbox.egressRevision ?? 0);
+			}
 		}
 		setUpBy = without;
 		return read.map(setUpDue);
