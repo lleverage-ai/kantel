@@ -3,7 +3,9 @@ package microvm
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -23,6 +25,90 @@ import (
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
+var (
+	// snapfsTimeout caps one snapshot file listing or read (debugfs or unsquashfs).
+	snapfsTimeout = 30 * time.Second
+	// snapfsMaxOutput caps stdout from a metadata command (stat, ls -p, unsquashfs -lln).
+	snapfsMaxOutput int64 = 32 << 20
+	// snapfsMaxStderr caps stderr kept from debugfs or unsquashfs.
+	snapfsMaxStderr int64 = 1 << 20
+)
+
+// snapfsMaxPath is the longest path looked up, Linux's own limit: each directory above it is looked up too, so what that
+// takes grows with the square of it.
+const snapfsMaxPath = 4096
+
+// snapfsMaxBatch is about the most bytes of paths that are looked up in one run of debugfs.
+const snapfsMaxBatch = 64 << 10
+
+var errOutputLimit = errors.New("output limit exceeded")
+
+type limitedBuffer struct {
+	buf      bytes.Buffer
+	limit    int64
+	exceeded bool
+	cancel   context.CancelFunc
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if int64(b.buf.Len())+int64(len(p)) > b.limit {
+		b.exceeded = true
+		if b.cancel != nil {
+			b.cancel()
+		}
+		return 0, errOutputLimit
+	}
+	return b.buf.Write(p)
+}
+
+func withSnapfsTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(ctx, snapfsTimeout)
+}
+
+// runSnapfsCmd runs debugfs or unsquashfs under ctx, stopping the child immediately if stdout exceeds maxOut or stderr
+// exceeds snapfsMaxStderr.
+func runSnapfsCmd(ctx context.Context, stdin string, maxOut int64, name string, args ...string) (stdout, stderr []byte, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, name, args...)
+	cmd.WaitDelay = 2 * time.Second
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	outBuf := limitedBuffer{limit: maxOut, cancel: cancel}
+	errBuf := limitedBuffer{limit: snapfsMaxStderr, cancel: cancel}
+	cmd.Stdout, cmd.Stderr = &outBuf, &errBuf
+	runErr := cmd.Run()
+	if outBuf.exceeded {
+		return nil, nil, &proto.Error{Code: proto.ErrInvalid, Message: fmt.Sprintf("%s output exceeded %d bytes; start the sandbox to read it", name, maxOut)}
+	}
+	if errBuf.exceeded {
+		return nil, nil, fmt.Errorf("%s: stderr exceeded %d bytes", name, snapfsMaxStderr)
+	}
+	if runErr != nil {
+		if ctx.Err() != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil, nil, &proto.Error{Code: proto.ErrTimeout, Message: fmt.Sprintf("%s timed out", name)}
+			}
+			return nil, nil, fmt.Errorf("%s: %w", name, ctx.Err())
+		}
+		return nil, errBuf.buf.Bytes(), runErr
+	}
+	return outBuf.buf.Bytes(), errBuf.buf.Bytes(), nil
+}
+
+func isDebugfsNotFound(complaint string) bool {
+	return strings.HasSuffix(complaint, "File not found by ext2_lookup") ||
+		strings.HasSuffix(complaint, "Ext2 inode is not a directory")
+}
+
 // A snapshot's files are read without starting it: its disk holds the overlay's upper layer (/root on the disk) over
 // its root filesystem (the host image version, or the template's base, it records), so a path is looked up in the upper layer
 // first, then in the root filesystem, as overlayfs does in the guest. debugfs (e2fsprogs) reads both ext4 images
@@ -40,29 +126,30 @@ type dentry struct {
 // debugfs runs one command of debugfs on an ext4 image. found is false where the path it names isn't there, or is under
 // something that isn't a directory. debugfs exits 0 whatever happens, so any other complaint is the error: an image or a
 // directory it couldn't read, or not whole.
-func debugfs(image, command string) (out string, found bool, err error) {
-	cmd := exec.Command("debugfs", "-R", command, image)
-	cmd.Env = append(os.Environ(), "LC_ALL=C")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return "", false, fmt.Errorf("debugfs: %w: %s", err, strings.TrimSpace(stderr.String()))
+func debugfs(ctx context.Context, image, command string) (out string, found bool, err error) {
+	stdout, stderr, err := runSnapfsCmd(ctx, "", snapfsMaxOutput, "debugfs", "-R", command, image)
+	if err != nil {
+		var perr *proto.Error
+		if errors.As(err, &perr) || (ctx != nil && ctx.Err() != nil) {
+			return "", false, err
+		}
+		return "", false, fmt.Errorf("debugfs: %w: %s", err, strings.TrimSpace(string(stderr)))
 	}
 	// Its name and version come first.
-	_, complaint, _ := strings.Cut(stderr.String(), "\n")
+	_, complaint, _ := strings.Cut(string(stderr), "\n")
 	complaint = strings.TrimSpace(complaint)
 	switch {
 	case complaint == "":
-		return stdout.String(), true, nil
-	case strings.HasSuffix(complaint, "File not found by ext2_lookup"), strings.HasSuffix(complaint, "Ext2 inode is not a directory"):
+		return string(stdout), true, nil
+	case isDebugfsNotFound(complaint):
 		return "", false, nil
 	}
 	return "", false, fmt.Errorf("debugfs: %s", complaint)
 }
 
 // debugfsList lists a directory of an ext4 image (`ls -p`: /inode/mode/uid/gid/name/size/).
-func debugfsList(image, dir string) ([]dentry, bool, error) {
-	out, found, err := debugfs(image, "ls -p "+quoteDebugfs(dir))
+func debugfsList(ctx context.Context, image, dir string) ([]dentry, bool, error) {
+	out, found, err := debugfs(ctx, image, "ls -p "+quoteDebugfs(dir))
 	if err != nil || !found {
 		return nil, false, err
 	}
@@ -98,20 +185,120 @@ var (
 // statTypes are the types debugfs's stat names, as mode bits; any other is none of a file, directory, link or whiteout.
 var statTypes = map[string]uint32{"regular": 0o100000, "directory": 0o040000, "symlink": 0o120000, "character special": 0o020000}
 
-// debugfsStat is what is at a path of an ext4 image, and whether it is an opaque directory.
-func debugfsStat(image, p string) (e dentry, opaque, found bool, err error) {
-	out, found, err := debugfs(image, "stat "+quoteDebugfs(p))
-	if err != nil || !found {
-		return dentry{}, false, false, err
-	}
+func parseDebugfsStat(out, p string) (e dentry, opaque bool, err error) {
 	inode, size := statInode.FindStringSubmatch(out), statSize.FindStringSubmatch(out)
 	if inode == nil || size == nil {
-		return dentry{}, false, false, fmt.Errorf("debugfs: stat %s answered something else", p)
+		return dentry{}, false, fmt.Errorf("debugfs: stat %s answered something else", p)
 	}
 	mode, _ := strconv.ParseUint(inode[3], 8, 32)
 	e = dentry{name: path.Base(p), mode: statTypes[inode[2]] | uint32(mode), inode: inode[1]}
 	e.size, _ = strconv.ParseInt(size[1], 10, 64)
-	return e, statOpaque.MatchString(out), true, nil
+	return e, statOpaque.MatchString(out), nil
+}
+
+// debugfsStat is what is at a path of an ext4 image, and whether it is an opaque directory.
+func debugfsStat(ctx context.Context, image, p string) (e dentry, opaque, found bool, err error) {
+	out, found, err := debugfs(ctx, image, "stat "+quoteDebugfs(p))
+	if err != nil || !found {
+		return dentry{}, false, false, err
+	}
+	e, opaque, err = parseDebugfsStat(out, p)
+	if err != nil {
+		return dentry{}, false, false, err
+	}
+	return e, opaque, true, nil
+}
+
+type statResult struct {
+	e      dentry
+	opaque bool
+	found  bool
+}
+
+// debugfsStats runs `stat` for every path in one debugfs -f - invocation. Callers only pass paths without CR, LF or
+// NUL, since -f reads one command per line. If stdout has unexpected "debugfs: " lines (such as a fast symlink whose
+// target holds one), ok is false so the caller falls back to one -R per path.
+func debugfsStats(ctx context.Context, image string, paths []string) (results []statResult, ok bool, err error) {
+	cmds := make([]string, len(paths))
+	var script strings.Builder
+	for i, p := range paths {
+		cmds[i] = "stat " + quoteDebugfs(p)
+		script.WriteString(cmds[i])
+		script.WriteByte('\n')
+	}
+	stdout, stderr, err := runSnapfsCmd(ctx, script.String(), snapfsMaxOutput, "debugfs", "-f", "-", image)
+	if err != nil {
+		var perr *proto.Error
+		if errors.As(err, &perr) || (ctx != nil && ctx.Err() != nil) {
+			return nil, true, err
+		}
+		return nil, true, fmt.Errorf("debugfs: %w: %s", err, strings.TrimSpace(string(stderr)))
+	}
+	// Line 1 is debugfs's banner; every remaining complaint must be a lookup miss, not a disk or parse error.
+	_, complaints, _ := strings.Cut(string(stderr), "\n")
+	for _, line := range strings.Split(complaints, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !isDebugfsNotFound(line) {
+			return nil, true, fmt.Errorf("debugfs: %s", line)
+		}
+	}
+	sections, matched := splitDebugfsBatch(string(stdout), cmds)
+	if !matched {
+		return nil, false, nil
+	}
+	results = make([]statResult, len(paths))
+	for i, sec := range sections {
+		if strings.TrimSpace(sec) == "" {
+			continue
+		}
+		e, opaque, err := parseDebugfsStat(sec, paths[i])
+		if err != nil {
+			return nil, true, err
+		}
+		results[i] = statResult{e: e, opaque: opaque, found: true}
+	}
+	return results, true, nil
+}
+
+// splitDebugfsBatch divides `debugfs -f -` stdout into one section per command. Every line beginning with "debugfs: "
+// must match the commands sent, in order; any extra one (for instance from a fast symlink target) rejects the batch.
+func splitDebugfsBatch(out string, cmds []string) ([]string, bool) {
+	type header struct {
+		start, body int
+		line        string
+	}
+	var headers []header
+	pos := 0
+	for pos < len(out) {
+		end := strings.IndexByte(out[pos:], '\n')
+		next := len(out)
+		if end >= 0 {
+			end += pos
+			next = end + 1
+		} else {
+			end = len(out)
+		}
+		line := out[pos:end]
+		if strings.HasPrefix(line, "debugfs: ") {
+			headers = append(headers, header{start: pos, body: next, line: line})
+		}
+		pos = next
+	}
+	if len(headers) != len(cmds) || (len(headers) > 0 && headers[0].start != 0) {
+		return nil, false
+	}
+	sections := make([]string, len(cmds))
+	for i, h := range headers {
+		if h.line != "debugfs: "+cmds[i] {
+			return nil, false
+		}
+		limit := len(out)
+		if i+1 < len(headers) {
+			limit = headers[i+1].start
+		}
+		sections[i] = out[h.body:limit]
+	}
+	return sections, true
 }
 
 // imageFormat is an image file's file system, by its magic: "ext4" (any ext), "squashfs", "erofs" or "".
@@ -137,28 +324,56 @@ func imageFormat(image string) string {
 // imageList lists a directory of a snapshot's image (the overlay's lower layer: rootfs, the host's or a template's),
 // whichever file system it is: found is whether the directory is there; an error is an image this host can't read,
 // never an empty directory.
-func imageList(rootfs, dir string) (entries []dentry, found bool, err error) {
+func imageList(ctx context.Context, rootfs, dir string) (entries []dentry, found bool, err error) {
 	switch format := imageFormat(rootfs); format {
 	case "ext4":
-		return debugfsList(rootfs, dir)
+		return debugfsList(ctx, rootfs, dir)
 	case "squashfs":
-		return unsquashfsList(rootfs, dir)
+		return unsquashfsList(ctx, rootfs, dir)
 	default:
 		return nil, false, unreadable(format)
 	}
 }
 
-// imageRead reads a file of the image found by imageList.
-func imageRead(rootfs, p string, e dentry) ([]byte, error) {
+// imageStat looks up one path of a snapshot's image directly on ext4 (avoiding listing its whole directory), or through
+// its parent directory on squashfs.
+func imageStat(ctx context.Context, rootfs, p string) (*dentry, error) {
+	switch format := imageFormat(rootfs); format {
+	case "ext4":
+		e, _, found, err := debugfsStat(ctx, rootfs, p)
+		if err != nil || !found {
+			return nil, err
+		}
+		return &e, nil
+	case "squashfs":
+		entries, _, err := unsquashfsList(ctx, rootfs, path.Dir(p))
+		if err != nil {
+			return nil, err
+		}
+		if i := slices.IndexFunc(entries, func(e dentry) bool { return e.name == path.Base(p) }); i >= 0 {
+			return &entries[i], nil
+		}
+		return nil, nil
+	default:
+		return nil, unreadable(format)
+	}
+}
+
+// imageRead reads a file of the image found by imageStat or imageList, bounded to most bytes.
+func imageRead(ctx context.Context, rootfs, p string, e dentry, most int64) ([]byte, error) {
 	if imageFormat(rootfs) == "squashfs" {
 		// -no-wildcards: the path is a name, not a pattern (a file called "[ab].txt" beside a.txt).
-		out, err := exec.Command("unsquashfs", "-no-wildcards", "-cat", rootfs, p).Output()
+		out, _, err := runSnapfsCmd(ctx, "", most, "unsquashfs", "-no-wildcards", "-cat", rootfs, p)
 		if err != nil {
+			var perr *proto.Error
+			if errors.As(err, &perr) || (ctx != nil && ctx.Err() != nil) {
+				return nil, err
+			}
 			return nil, fmt.Errorf("unsquashfs -cat %s: %w", p, err)
 		}
 		return out, nil
 	}
-	return debugfsDump(rootfs, e)
+	return debugfsDump(ctx, rootfs, e, most)
 }
 
 func unreadable(format string) error {
@@ -172,7 +387,7 @@ func unreadable(format string) error {
 var unsquashfsLine = regexp.MustCompile(`^([-dlpcbs][-rwxsStT]{9})\s+\S+\s+(\d+)\s+\S+\s+\S+\s(.*)$`)
 
 // unsquashfsList lists a directory of a squashfs image with unsquashfs (squashfs-tools 4.6 or later), one level deep.
-func unsquashfsList(image, dir string) ([]dentry, bool, error) {
+func unsquashfsList(ctx context.Context, image, dir string) ([]dentry, bool, error) {
 	if _, err := exec.LookPath("unsquashfs"); err != nil {
 		return nil, false, &proto.Error{Code: proto.ErrUnsupported, Message: "reading a stopped sandbox's files from a squashfs image needs unsquashfs (squashfs-tools 4.6 or later) on the host: install it, or start the sandbox to read them"}
 	}
@@ -184,8 +399,12 @@ func unsquashfsList(image, dir string) ([]dentry, bool, error) {
 		args = append(args, dir)
 	}
 	args = append([]string{"-max-depth", strconv.Itoa(depth)}, args...)
-	out, err := exec.Command("unsquashfs", args...).Output()
+	out, _, err := runSnapfsCmd(ctx, "", snapfsMaxOutput, "unsquashfs", args...)
 	if err != nil {
+		var perr *proto.Error
+		if errors.As(err, &perr) || (ctx != nil && ctx.Err() != nil) {
+			return nil, false, err
+		}
 		return nil, false, fmt.Errorf("unsquashfs -lln %s: %w", dir, err)
 	}
 	return parseUnsquashfs(string(out), dir)
@@ -253,18 +472,34 @@ func modeOf(s string) uint32 {
 	return mode
 }
 
-// debugfsDump reads a file of an ext4 image by its inode.
-func debugfsDump(image string, e dentry) ([]byte, error) {
+// debugfsDump reads a file of an ext4 image by its inode, bounded to most bytes.
+func debugfsDump(ctx context.Context, image string, e dentry, most int64) ([]byte, error) {
 	tmp, err := os.CreateTemp("", "kantel-snapread-")
 	if err != nil {
 		return nil, err
 	}
 	tmp.Close()
 	defer os.Remove(tmp.Name())
-	if _, found, err := debugfs(image, "dump <"+e.inode+"> "+quoteDebugfs(tmp.Name())); err != nil || !found {
+	if _, found, err := debugfs(ctx, image, "dump <"+e.inode+"> "+quoteDebugfs(tmp.Name())); err != nil || !found {
+		var perr *proto.Error
+		if errors.As(err, &perr) || (ctx != nil && ctx.Err() != nil) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("reading %s: %w", e.name, cmp.Or(err, fs.ErrNotExist))
 	}
-	return os.ReadFile(tmp.Name())
+	f, err := os.Open(tmp.Name())
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, most+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > most {
+		return nil, &proto.Error{Code: proto.ErrInvalid, Message: fmt.Sprintf("%s exceeded %d bytes; start the sandbox to read it", e.name, most)}
+	}
+	return data, nil
 }
 
 // quoteDebugfs is p as one argument of a debugfs command, in which a quote is written twice.
@@ -313,8 +548,43 @@ func (m *Manager) HasSnapshot(id string) (bool, error) {
 // nothing), and lower is whether the image under it may be looked in for it too. It may not where the path itself, or
 // anything on the way there, is deleted, opaque or not a directory on the disk. An error is a disk that couldn't be read,
 // never a path that isn't there.
-func resolveUpper(disk, p string) (upper *dentry, lower bool, err error) {
-	e, opaque, found, err := debugfsStat(disk, path.Join("/root", p))
+func resolveUpper(ctx context.Context, disk, p string) (upper *dentry, lower bool, err error) {
+	paths := make([]string, 1, strings.Count(p, "/")+1)
+	paths[0] = path.Join("/root", p)
+	for i := 1; i < len(p); i++ {
+		if p[i] == '/' {
+			paths = append(paths, path.Join("/root", p[:i]))
+		}
+	}
+	// Of a path so deep that asking for all of it at once is much, one at a time: that ends at the first that isn't there.
+	if len(paths) > 1 && len(paths)*len(p) <= snapfsMaxBatch && !strings.ContainsAny(p, "\r\n") {
+		results, ok, err := debugfsStats(ctx, disk, paths)
+		if err != nil {
+			return nil, false, err
+		}
+		if ok {
+			if results[0].found {
+				if whiteout(results[0].e) {
+					return nil, false, nil
+				}
+				e := results[0].e
+				upper = &e
+				if results[0].opaque || kind(e.mode) != "dir" {
+					return upper, false, nil
+				}
+			}
+			for _, r := range results[1:] {
+				if !r.found {
+					break
+				}
+				if r.opaque || kind(r.e.mode) != "dir" {
+					return upper, false, nil
+				}
+			}
+			return upper, true, nil
+		}
+	}
+	e, opaque, found, err := debugfsStat(ctx, disk, paths[0])
 	if err != nil {
 		return nil, false, err
 	}
@@ -328,11 +598,8 @@ func resolveUpper(disk, p string) (upper *dentry, lower bool, err error) {
 			return upper, false, nil
 		}
 	}
-	for i := 1; i < len(p); i++ {
-		if p[i] != '/' {
-			continue
-		}
-		e, opaque, found, err := debugfsStat(disk, path.Join("/root", p[:i]))
+	for _, anc := range paths[1:] {
+		e, opaque, found, err := debugfsStat(ctx, disk, anc)
 		if err != nil {
 			return nil, false, err
 		}
@@ -420,18 +687,30 @@ func (l *listings) forget(id string) {
 	l.kept = slices.DeleteFunc(l.kept, func(kept listing) bool { return kept.of.id == id })
 }
 
+func tooLongPath() error {
+	return &proto.Error{Code: proto.ErrInvalid, Message: fmt.Sprintf("the path is longer than %d bytes", snapfsMaxPath)}
+}
+
 // SnapshotFiles lists a directory of a snapshot as the sandbox saw it, by name. The caller doesn't change what it answers.
-func (m *Manager) SnapshotFiles(id, p string) ([]proto.FileEntry, error) {
+func (m *Manager) SnapshotFiles(ctx context.Context, id, p string) ([]proto.FileEntry, error) {
 	disk, rootfs, err := m.snapshotLayers(id)
 	if err != nil {
 		return nil, err
+	}
+	if strings.ContainsRune(p, 0) {
+		return nil, &proto.Error{Code: proto.ErrNotFound, Message: "no directory " + p + " in snapshot " + id}
+	}
+	if len(p) > snapfsMaxPath {
+		return nil, tooLongPath()
 	}
 	p = path.Clean("/" + p)
 	of := listingOf{id: id, path: p, disk: stampOf(disk), lower: stampOf(rootfs)}
 	if entries, ok := m.listings.get(of); ok {
 		return entries, nil
 	}
-	entries, err := listLayers(disk, rootfs, p)
+	ctx, cancel := withSnapfsTimeout(ctx)
+	defer cancel()
+	entries, err := listLayers(ctx, disk, rootfs, p)
 	if err != nil {
 		return nil, err
 	}
@@ -443,21 +722,21 @@ func (m *Manager) SnapshotFiles(id, p string) ([]proto.FileEntry, error) {
 }
 
 // listLayers lists a directory through a snapshot's layers, nil where there is none.
-func listLayers(disk, rootfs, p string) ([]proto.FileEntry, error) {
-	at, inImage, err := resolveUpper(disk, p)
+func listLayers(ctx context.Context, disk, rootfs, p string) ([]proto.FileEntry, error) {
+	at, inImage, err := resolveUpper(ctx, disk, p)
 	if err != nil {
 		return nil, err
 	}
 	var upper, lower []dentry
 	found := at != nil && kind(at.mode) == "dir"
 	if found {
-		if upper, _, err = debugfsList(disk, path.Join("/root", p)); err != nil {
+		if upper, _, err = debugfsList(ctx, disk, path.Join("/root", p)); err != nil {
 			return nil, err
 		}
 	}
 	if inImage {
 		var there bool
-		if lower, there, err = imageList(rootfs, p); err != nil {
+		if lower, there, err = imageList(ctx, rootfs, p); err != nil {
 			return nil, err
 		}
 		found = found || there
@@ -486,25 +765,32 @@ func listLayers(disk, rootfs, p string) ([]proto.FileEntry, error) {
 }
 
 // SnapshotRead reads a file of a snapshot, and answers the size alone of one larger than most.
-func (m *Manager) SnapshotRead(id, p string, most int64) ([]byte, int64, error) {
+func (m *Manager) SnapshotRead(ctx context.Context, id, p string, most int64) ([]byte, int64, error) {
 	disk, rootfs, err := m.snapshotLayers(id)
 	if err != nil {
 		return nil, 0, err
 	}
+	if strings.ContainsRune(p, 0) {
+		return nil, 0, &proto.Error{Code: proto.ErrNotFound, Message: "no file " + p + " in snapshot " + id}
+	}
+	if len(p) > snapfsMaxPath {
+		return nil, 0, tooLongPath()
+	}
+	ctx, cancel := withSnapfsTimeout(ctx)
+	defer cancel()
 	p = path.Clean("/" + p)
-	at, inImage, err := resolveUpper(disk, p)
+	at, inImage, err := resolveUpper(ctx, disk, p)
 	if err != nil {
 		return nil, 0, err
 	}
-	read := func() ([]byte, error) { return debugfsDump(disk, *at) }
+	read := func() ([]byte, error) { return debugfsDump(ctx, disk, *at, most) }
 	if at == nil && inImage {
-		entries, _, err := imageList(rootfs, path.Dir(p))
+		at, err = imageStat(ctx, rootfs, p)
 		if err != nil {
 			return nil, 0, err
 		}
-		if i := slices.IndexFunc(entries, func(e dentry) bool { return e.name == path.Base(p) }); i >= 0 {
-			at = &entries[i]
-			read = func() ([]byte, error) { return imageRead(rootfs, p, *at) }
+		if at != nil {
+			read = func() ([]byte, error) { return imageRead(ctx, rootfs, p, *at, most) }
 		}
 	}
 	switch {

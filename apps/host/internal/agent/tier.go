@@ -34,9 +34,9 @@ type Tier interface {
 	DeleteSnapshot(id string) error
 	// HasSnapshot is whether a snapshot is the tier's; an error is one it couldn't tell of, never one it hasn't.
 	HasSnapshot(id string) (bool, error)
-	SnapshotFiles(id, path string) ([]proto.FileEntry, error)
+	SnapshotFiles(ctx context.Context, id, path string) ([]proto.FileEntry, error)
 	// SnapshotRead answers a snapshot's file and its size, without its bytes where it is larger than most.
-	SnapshotRead(id, path string, most int64) ([]byte, int64, error)
+	SnapshotRead(ctx context.Context, id, path string, most int64) ([]byte, int64, error)
 	ResetTemplates()
 	SetEgress(id string, e *proto.Egress) error
 	Usage() (memoryMiB int64, running int, stopped int)

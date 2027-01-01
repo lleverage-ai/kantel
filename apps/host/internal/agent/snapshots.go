@@ -90,17 +90,17 @@ func (h *Host) deleteSnapshot(_ context.Context, p proto.SnapshotParams) (any, e
 }
 
 // listSnapshotFiles is snapshot.tree.
-func (h *Host) listSnapshotFiles(_ context.Context, p proto.SnapshotParams) (any, error) {
+func (h *Host) listSnapshotFiles(ctx context.Context, p proto.SnapshotParams) (any, error) {
 	t, err := h.tierOfSnapshot(p.SnapshotID)
 	if err != nil {
 		return nil, err
 	}
-	entries, err := t.SnapshotFiles(p.SnapshotID, p.Path)
+	entries, err := t.SnapshotFiles(ctx, p.SnapshotID, p.Path)
 	return pageOf(proto.FileList{Entries: entries}, p.FilePage), err
 }
 
 // readSnapshotFile is snapshot.read.
-func (h *Host) readSnapshotFile(_ context.Context, p proto.SnapshotParams) (any, error) {
+func (h *Host) readSnapshotFile(ctx context.Context, p proto.SnapshotParams) (any, error) {
 	t, err := h.tierOfSnapshot(p.SnapshotID)
 	if err != nil {
 		return nil, err
@@ -109,7 +109,7 @@ func (h *Host) readSnapshotFile(_ context.Context, p proto.SnapshotParams) (any,
 	if p.MaxBytes > 0 {
 		most = min(most, p.MaxBytes)
 	}
-	data, size, err := t.SnapshotRead(p.SnapshotID, p.Path, most)
+	data, size, err := t.SnapshotRead(ctx, p.SnapshotID, p.Path, most)
 	if err != nil {
 		return nil, err
 	}

@@ -136,10 +136,10 @@ func TestDisposeRemovesTheIsolateButKeepsItsSnapshots(t *testing.T) {
 		}
 	}
 	// The one it stopped with is whole: listed, read, made a sandbox from (its manifest, as a create reads it), saved.
-	if list, err := m.SnapshotFiles("snap_stop", "/workspace"); err != nil || len(list) != 1 || list[0].Name != "a.txt" {
+	if list, err := m.SnapshotFiles(t.Context(), "snap_stop", "/workspace"); err != nil || len(list) != 1 || list[0].Name != "a.txt" {
 		t.Fatalf("its files: %v %v", list, err)
 	}
-	if data, _, err := m.SnapshotRead("snap_stop", "/workspace/a.txt", 1<<20); err != nil || string(data) != "a" {
+	if data, _, err := m.SnapshotRead(t.Context(), "snap_stop", "/workspace/a.txt", 1<<20); err != nil || string(data) != "a" {
 		t.Fatalf("read %q %v", data, err)
 	}
 	if man, err := m.snapshotManifest("snap_stop", "acct"); err != nil || man["a.txt"].Kind != "file" {

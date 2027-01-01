@@ -274,12 +274,12 @@ describe("image patching on", () => {
 		const { id: environment } = await tom.createEnvironment({ name: "work" });
 		const sandbox = await tom.createSandbox({ environment, wait: true });
 		const { environments, sandboxes } = api.store;
-		const get = environments.get.bind(environments);
-		(environments as { get: typeof get }).get = async (id) => {
+		const list = environments.list.bind(environments);
+		(environments as { list: typeof list }).list = async (...asked) => {
 			if ((await sandboxes.list({ state: "starting" })).length > 0) {
 				throw new KantelError("unavailable", "The store is away");
 			}
-			return get(id);
+			return list(...asked);
 		};
 		const first = await failure(tom.restartSandboxOnLatest(sandbox.id, { idempotencyKey: "k-unprepared" }));
 		expect(first).toMatchObject({ code: "aborted", message: "The sandbox was stopped: The store is away" });
