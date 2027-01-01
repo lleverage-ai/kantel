@@ -1049,10 +1049,13 @@ const FLOWS: readonly Flow[] = [
 	{
 		name: "a sandbox's Egress tab keeps its log as it was when its variables and grants arrive",
 		story: "compute--egress-page--log-first",
+		before: (page) => page.clock.install(),
 		run: async (page) => {
 			const denial = page.getByRole("button", { name: /webhook\.site/ });
 			await denial.click();
 			is("read with the rest on its way", await page.getByRole("heading", { name: "Grants" }).count(), 0);
+			// As long as the story keeps them back.
+			await page.clock.fastForward(10_000);
 			await page.getByRole("heading", { name: "Grants" }).waitFor();
 			is("still open", await denial.getAttribute("aria-expanded"), "true");
 		},

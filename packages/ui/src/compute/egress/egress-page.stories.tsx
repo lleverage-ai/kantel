@@ -36,13 +36,13 @@ function Scenario({
 	narrow?: boolean;
 	/** On the browser's own time, for what comes in. */
 	live?: boolean;
-	/** As the sandbox page's tab, with its variables and grants a second behind its log. */
+	/** As the sandbox page's tab, with its variables and grants ten seconds behind its log: what is done in it first has the time. */
 	embedded?: boolean;
 }) {
 	const [source] = useState(() => {
 		const { egress } = createComputeFixtures(options);
 		if (embedded) {
-			const late = () => new Promise((done) => setTimeout(done, 1_000));
+			const late = () => new Promise((done) => setTimeout(done, 10_000));
 			return { ...egress, get: (id: string) => late().then(() => egress.get(id)) };
 		}
 		return pending ? { ...egress, get: async (id: string) => ({ ...(await egress.get(id)), pending }) } : egress;
