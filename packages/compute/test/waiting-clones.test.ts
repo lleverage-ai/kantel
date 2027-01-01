@@ -207,9 +207,9 @@ describe.each(STORES)("a clone that waits for its sandbox's rules, %s", timeout,
 		expect(await record()).toMatchObject({ state: "stopping", egressRevision: claimed });
 	});
 
-	it("is numbered past its sandbox's start by a gateway whose clock is behind", async () => {
-		const { clock, attach, record } = await setup(open);
-		clock.at -= 10_000;
+	it("is numbered past its sandbox's start, which a gateway whose clock is ahead gave it", async () => {
+		const { clock, store, attach, id, record } = await setup(open);
+		await store.sandboxes.update(id, (current) => ({ ...current, startedAt: clock.at + 10_000 }));
 		await attach();
 		const { egressRevision = 0, startedAt = 0 } = (await record()) ?? {};
 		expect(egressRevision).toBeGreaterThan(startedAt);
