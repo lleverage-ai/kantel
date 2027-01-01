@@ -30,8 +30,13 @@ export interface StoredDiskHolder {
 	 * that is owed: the holder stays until the host has deleted it, or is revoked.
 	 */
 	readonly state: "fetching" | "held" | "deleting";
-	/** When it reached `state`. */
+	/** When it reached `state`; `fetching`, when it was last asked to. */
 	readonly since: number;
+	/**
+	 * For a saved snapshot's copy asked for more than once while `fetching`, when each of the latest asks was made, oldest
+	 * first, but those taken back (`DiskHolderRecords.recordSnapshotFetch`).
+	 */
+	readonly asks?: readonly number[];
 	/**
 	 * The digest of its block map as its host reported it, for a kind whose copies may differ or whose versions have no
 	 * record with one (a template's root filesystem, a template snapshot: a host that built its own holds other bytes
