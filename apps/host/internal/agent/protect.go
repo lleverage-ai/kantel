@@ -696,13 +696,17 @@ func (h *Host) trustStep(t Tier, tier, sandboxID string) (func(context.Context) 
 	}
 	do := func(ctx context.Context) error { return trustInGuest(ctx, t, sandboxID, want) }
 	return do, func(err error) (bool, error) {
-		switch {
-		case inForce() != want:
+		if inForce() != want {
 			return true, nil
-		case err != nil:
+		}
+		if err == nil {
+			err = h.cas.Confirm(sandboxID, want)
+		}
+		if err != nil {
+			h.finishTrust(sandboxID, trustAgain)
 			return false, fmt.Errorf("the egress changed, but which egress certificates the sandbox trusts couldn't be: %w", err)
 		}
-		return false, h.cas.Confirm(sandboxID, want)
+		return false, nil
 	}
 }
 

@@ -65,6 +65,8 @@ type Host struct {
 	// what ends the one under way, by sandbox (inguest.go).
 	guests sandboxLocks
 	cuts   sync.Map
+	// finishing are the guests whose trust is to be finished at a time (finishTrust).
+	finishing trustTimers
 	// undropped are the sandboxes whose upstream credentials are off their egress but maybe not off its disk
 	// (dropCredentialsOf).
 	undropped sync.Map
@@ -198,7 +200,7 @@ func New(cfg Config, version string, log *slog.Logger) (*Host, error) {
 	}
 	if mv, ok := h.tiers[microvm.Tier]; ok {
 		for _, info := range mv.List() {
-			h.finishTrust(info.ID)
+			h.finishTrust(info.ID, 0)
 		}
 	}
 	go h.egressLog.run()

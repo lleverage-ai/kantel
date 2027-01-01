@@ -141,6 +141,11 @@ const FeatureMaking = "making"
 // create or fork for it is refused from then on, so one that comes late makes nothing.
 const FeatureAdmissions = "admissions"
 
+// EventTaken is an event of a sandbox.egress, .env or .signing call: the host has the change, an egress's rules are in
+// force, and the answer waits only for the sandbox's guest. An egress's certificates the host sees to from then on, though
+// the call fails.
+const EventTaken = "change.taken"
+
 // Event is a sandbox's change of state, or a streamed command's output.
 type Event struct {
 	Kind    string       `json:"kind"`

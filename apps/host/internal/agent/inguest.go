@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
@@ -83,14 +84,47 @@ func (h *Host) cutInGuest(sandboxID string) {
 	}
 }
 
-// finishTrust finishes, in its own time, a change of what a guest trusts that was cut off, or came while it was stopped.
-func (h *Host) finishTrust(sandboxID string) {
+// trustAgain is how long after a guest failed to take its certificates it is given them again.
+var trustAgain = 30 * time.Second
+
+// trustTimers are the next time each sandbox's guest is looked at again (finishTrust): one each.
+type trustTimers struct {
+	mu   sync.Mutex
+	next map[string]*time.Timer
+}
+
+// finishTrust sees to it after wait, in its own time, that a guest trusts what is in force, where that is still to be done:
+// cut off, come while it was stopped, or failed. The host alone knows of it once it has said it took the change
+// (proto.EventTaken), so it tries again itself for as long as that fails (trustStep).
+func (h *Host) finishTrust(sandboxID string, wait time.Duration) {
 	if h.cas == nil || !h.cas.Unfinished(sandboxID) {
 		return
 	}
-	go func() {
+	f := &h.finishing
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if due := f.next[sandboxID]; due != nil {
+		if wait > 0 {
+			return
+		}
+		due.Stop()
+	}
+	if f.next == nil {
+		f.next = map[string]*time.Timer{}
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(wait, func() {
+		f.mu.Lock()
+		if f.next[sandboxID] == timer {
+			delete(f.next, sandboxID)
+		}
+		f.mu.Unlock()
+		if !h.cas.Unfinished(sandboxID) {
+			return
+		}
 		if err := h.inGuest(context.Background(), sandboxID, h.trustStep); err != nil {
 			h.logf("sandbox %s: %v", sandboxID, err)
 		}
-	}()
+	})
+	f.next[sandboxID] = timer
 }

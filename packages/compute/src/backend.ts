@@ -1366,8 +1366,12 @@ export interface BackendDiskSync {
 
 /** What a running sandbox may reach and sign with, changed while it runs. */
 export interface BackendPolicyUpdates {
-	/** The account's proxy settings, or the sandbox's grants, changed: apply them (undefined when there are none now). */
-	egress(sandboxId: string, egress: BackendEgress | undefined, revision?: number): Promise<void>;
+	/**
+	 * The account's proxy settings, or the sandbox's grants, changed: apply them (undefined when there are none now). It
+	 * resolves once the sandbox's guest trusts the certificates they need too. `taken` is called before that, once they are
+	 * in force, by a host that can say so, which then sees to the guest itself, though this fails.
+	 */
+	egress(sandboxId: string, egress: BackendEgress | undefined, revision?: number, taken?: () => void): Promise<void>;
 	/**
 	 * The sandbox's protected values changed (a rotation, a binding edit, a variable added or removed): the host drops
 	 * what it holds of them, and fetches them again on the sandbox's next request.
@@ -1375,9 +1379,10 @@ export interface BackendPolicyUpdates {
 	secrets(sandboxId: string, version: number): Promise<void>;
 	/**
 	 * The sandbox's host-side Git signing key changed (set, rotated, updated, detached or removed): the host drops its
-	 * cached private key, enforces the version floor and updates a running microVM's signing config.
+	 * cached private key, enforces the version floor and updates a running microVM's signing config. `taken` is called, by
+	 * a host that can say so, once only that last is left.
 	 */
-	signing(sandboxId: string, signing: BackendGitSigning | null, version: number): Promise<void>;
+	signing(sandboxId: string, signing: BackendGitSigning | null, version: number, taken?: () => void): Promise<void>;
 }
 
 /** What sandboxes keep of the commands they ran, whichever gateway started them. */

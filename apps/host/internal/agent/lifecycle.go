@@ -178,7 +178,7 @@ func (h *Host) boot(ctx context.Context, p proto.ResumeParams, coldBoot bool) (_
 	}
 	info, err := t.Resume(ctx, h.bootSigning(t, p), coldBoot)
 	if err == nil {
-		h.finishTrust(p.SandboxID)
+		h.finishTrust(p.SandboxID, 0)
 	}
 	return info, nil, err
 }
@@ -355,7 +355,7 @@ func (h *Host) forkSandbox(ctx context.Context, p proto.ForkParams) (_ any, err 
 	if err != nil {
 		return nil, err
 	}
-	h.finishTrust(p.NewID)
+	h.finishTrust(p.NewID, 0)
 	return info, nil
 }
 
@@ -415,8 +415,8 @@ func removeSandbox(ctx context.Context, t Tier, p proto.DeleteParams) error {
 }
 
 // change makes a change to a sandbox on the host (set, under its lifecycle lock) and then, where that leaves its guest
-// untold, takes step there, which only the answer waits for.
-func (h *Host) change(ctx context.Context, sandboxID string, step guestStep, set func(t Tier, tier string) (untold bool, err error)) (any, error) {
+// untold, takes step there, which only the answer waits for: onEvent hears first that the host has the change.
+func (h *Host) change(ctx context.Context, sandboxID string, onEvent func(proto.Event), step guestStep, set func(t Tier, tier string) (untold bool, err error)) (any, error) {
 	untold, err := func() (bool, error) {
 		defer h.lifecycle.lock(sandboxID)()
 		t, name, err := h.tierOfNamed(sandboxID)
@@ -426,22 +426,25 @@ func (h *Host) change(ctx context.Context, sandboxID string, step guestStep, set
 		return set(t, name)
 	}()
 	if err == nil && untold {
+		if onEvent != nil {
+			onEvent(proto.Event{Kind: proto.EventTaken})
+		}
 		err = h.inGuest(ctx, sandboxID, step)
 	}
 	return done(err)
 }
 
 // changeEgress is sandbox.egress.
-func (h *Host) changeEgress(ctx context.Context, p proto.ResumeParams) (any, error) {
-	return h.change(ctx, p.SandboxID, h.trustStep, func(t Tier, tier string) (bool, error) { return h.setEgress(t, tier, p) })
+func (h *Host) changeEgress(ctx context.Context, p proto.ResumeParams, onEvent func(proto.Event)) (any, error) {
+	return h.change(ctx, p.SandboxID, onEvent, h.trustStep, func(t Tier, tier string) (bool, error) { return h.setEgress(t, tier, p) })
 }
 
 // changeEnv is sandbox.env.
-func (h *Host) changeEnv(ctx context.Context, p proto.EnvParams) (any, error) {
+func (h *Host) changeEnv(ctx context.Context, p proto.EnvParams, onEvent func(proto.Event)) (any, error) {
 	if p.SandboxID == "" {
 		return nil, invalid("sandbox.env needs sandboxId")
 	}
-	return h.change(ctx, p.SandboxID, envStep, func(t Tier, tier string) (bool, error) { return tier == microvm.Tier, h.setEnv(ctx, t, tier, p) })
+	return h.change(ctx, p.SandboxID, onEvent, envStep, func(t Tier, tier string) (bool, error) { return tier == microvm.Tier, h.setEnv(ctx, t, tier, p) })
 }
 
 // changeSecrets is sandbox.secrets.
@@ -458,11 +461,11 @@ func (h *Host) changeSecrets(_ context.Context, p proto.SecretsParams) (any, err
 }
 
 // changeSigning is sandbox.signing.
-func (h *Host) changeSigning(ctx context.Context, p proto.SigningParams) (any, error) {
+func (h *Host) changeSigning(ctx context.Context, p proto.SigningParams, onEvent func(proto.Event)) (any, error) {
 	if p.SandboxID == "" {
 		return nil, invalid("sandbox.signing needs sandboxId")
 	}
-	return h.change(ctx, p.SandboxID, signingStep, func(t Tier, tier string) (bool, error) { return h.setSigning(t, tier, p) })
+	return h.change(ctx, p.SandboxID, onEvent, signingStep, func(t Tier, tier string) (bool, error) { return h.setSigning(t, tier, p) })
 }
 
 // forgetSandbox lets go of what the host keeps of a sandbox it has deleted: what forgetHeld does, and its egress

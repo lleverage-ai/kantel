@@ -9,6 +9,7 @@ import type { LinkHolderOptions } from "../src/link-holder.ts";
 import {
 	HOST_CLOSE_PROTOCOL,
 	HOST_CLOSE_REPLACED,
+	HOST_EVENT_TAKEN,
 	HOST_FEATURES,
 	type HostCapacity,
 	HostMethods,
@@ -211,6 +212,27 @@ describe("the control plane reset under a held link", () => {
 		plane.reset();
 		for (let seq = 1; seq < 100 && host.closedWith === undefined; seq += 1) host.send(tick(seq));
 		expect(host.closedWith).toEqual({ code: 1011, reason: "Kantel couldn't take what the host said" });
+	});
+});
+
+describe("a change a host takes before the sandbox's guest lets it answer", () => {
+	it("is heard of through the link's holder at once", async () => {
+		const { service, host } = await setup();
+		await service.sandboxes.create({ tier: "microvm", sandboxId: "sbx-a" });
+		const heard: string[] = [];
+		let letGo: () => void = () => undefined;
+		host.saysTaken = () => true;
+		host.hold = () =>
+			new Promise((resolve) => {
+				letGo = resolve;
+			});
+		const change = service.sandboxes
+			.call("sbx-a", "sandbox.egress", { egress: null }, { onEvent: ({ kind }) => heard.push(kind) })
+			.then(() => heard.push("answered"));
+		await vi.waitFor(() => expect(heard).toEqual([HOST_EVENT_TAKEN]));
+		letGo();
+		await change;
+		expect(heard).toEqual([HOST_EVENT_TAKEN, "answered"]);
 	});
 });
 
