@@ -298,6 +298,7 @@ const FLOWS: readonly Flow[] = [
 	{
 		name: "a rename closed while it is on its way holds back another, and leaves that one open",
 		story: "compute--sandboxes-page--some-refused",
+		before: (page) => page.clock.install(),
 		run: async (page) => {
 			const rename = async (to: string) => {
 				await page.getByRole("button", { name: "Actions for dev-stack" }).press("Enter");
@@ -307,9 +308,11 @@ const FLOWS: readonly Flow[] = [
 				await field.press("Enter");
 				return field;
 			};
-			await (await rename("first")).press("Escape");
-			await rename("second");
-			await page.getByRole("alert").getByText("Its last name is still being saved.").waitFor();
+			await held(page, async () => {
+				await (await rename("first")).press("Escape");
+				await rename("second");
+				await page.getByRole("alert").getByText("Its last name is still being saved.").waitFor();
+			});
 			// The first has answered, and the second's field is there still, with what was typed.
 			const field = page.getByLabel("New name for first");
 			await field.waitFor();
