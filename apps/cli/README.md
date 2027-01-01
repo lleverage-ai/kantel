@@ -21,9 +21,10 @@ go run ./cmd/kantel-docs -check      # CI: fails if it is out of date (so does g
 - `internal/cli` is what both programs are built on: the command table (`Program`, `Section`, `Command`, `Flag`), from
   which help, `help --json`, completion and the docs' reference are made; the parser; errors and exit codes; colour,
   tables and spinners for a terminal only; config.
-- `internal/kantel` is `kantel`'s commands, one file per section of its help (`sandboxes.go` is "Sandboxes"). A command
-  reads its flags from `*cli.Context`, gets its client with `Client(c)`, and prints with `c.Emit(raw, value, human)`:
-  Kantel's raw answer with `--json`, else the human text.
+- `internal/kantel` is `kantel`'s commands, a file for each section of its help, which lists the section's commands
+  (`sandboxes.go` is "Sandboxes"); those of a longer section are in files by what they are about (`sandboxnew.go`,
+  `sandboxlist.go`, `lifecycle.go`, `move.go`). A command reads its flags from `*cli.Context`, gets its client with
+  `Client(c)`, and prints with `c.Emit(raw, value, human)`: Kantel's raw answer with `--json`, else the human text.
 - `internal/admin` is `kantel-admin`'s commands on the same framework: the stack (`stack.go`: install, upgrade,
   apply, status, settings, the bootstrap key) and hosts (`hosts.go`). It runs docker compose, sh, ssh and kantel-host
   through `admin.System`'s `Spawn`, which its tests replace, as they replace its HTTP client with a fake Kantel.

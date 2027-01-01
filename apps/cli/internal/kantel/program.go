@@ -1,5 +1,6 @@
 // Package kantel is the kantel command line: a table of commands, from which its help, its JSON description, its
-// completion and the docs' command reference are made. Each section of the help is a file of its own here.
+// completion and the docs' command reference are made. Each section of the help has a file of its own here,
+// and a longer one's commands are in files by what they are about.
 package kantel
 
 import (

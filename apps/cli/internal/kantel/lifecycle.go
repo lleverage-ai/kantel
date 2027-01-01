@@ -1,0 +1,271 @@
+package kantel
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
+	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
+)
+
+// Commands that start, stop and delete sandboxes, and the waits for what they begin.
+
+var lifecycleDoing = map[string]string{"start": "Starting", "stop": "Stopping", "resume": "Resuming", "recover": "Recovering", "upgrade": "Upgrading"}
+
+// lifecycle is the start, stop, resume and recover commands, alike but for the call.
+func lifecycle(verb, summary string, flags []cli.Flag, examples []cli.Example,
+	call func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error)) *cli.Command {
+	return &cli.Command{
+		Name: verb, Summary: summary, Args: SandboxArgs, Flags: flags, Examples: examples,
+		Run: func(c *cli.Context) error { return eachSandbox(c, lifecycleDoing[verb], call) },
+	}
+}
+
+func startCommand() *cli.Command {
+	return lifecycle("start", "Boot a stopped sandbox fresh from its newest snapshot",
+		[]cli.Flag{
+			{Name: "drop-memory", Type: cli.Bool, Description: "Start a paused sandbox too, booting it on its disk (its memory is lost)"},
+			noWaitFlag, sizeFlag,
+		},
+		[]cli.Example{
+			{What: "Boot a stopped sandbox", Line: "kantel start sbx_4kq9x2mt"},
+			{What: "Boot a paused one afresh, letting go of the memory it was paused with", Line: "kantel start sbx_4kq9x2mt --drop-memory"},
+		},
+		func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
+			body, err := resumeBody(c)
+			if err != nil {
+				return nil, err
+			}
+			sandbox, err := client.StartSandbox(c.Ctx, id, api.StartSandboxBody{Size: body.Size, Wait: body.Wait,
+				DropMemory: api.Ptr(c.Bool("drop-memory"))}, api.Raw(raw))
+			var refused *api.Error
+			if errors.As(err, &refused) && refused.Details["code"] == "sandbox_paused" {
+				err = &cli.Hinted{Err: err, Hint: "Carry on where it left off with: kantel resume " + id +
+					"\nOr let its memory go with: kantel start " + id + " --drop-memory"}
+			}
+			if err != nil || !*body.Wait {
+				return sandbox, err
+			}
+			// One another call was starting already is answered as it is, still starting.
+			return onceStarted(c.Ctx, client, sandbox, raw, stateWait)
+		})
+}
+
+func stopCommand() *cli.Command {
+	return lifecycle("stop", "Stop sandboxes, keeping their disks; they then cost nothing to run",
+		[]cli.Flag{
+			{Name: "pause", Type: cli.Bool, Description: "Pause instead, keeping its memory too (microVMs only)"},
+			{Name: "wait", Type: cli.Bool, Description: "Answer once it has stopped (the default)"},
+			{Name: "no-wait", Type: cli.Bool, Description: "Answer at once rather than once it has stopped"},
+		},
+		[]cli.Example{
+			{What: "Stop it, keeping its disk", Line: "kantel stop sbx_4kq9x2mt"},
+			{What: "Stop several", Line: "kantel stop web api worker"},
+			{What: "Pause a microVM, keeping its memory too", Line: "kantel stop sbx_4kq9x2mt --pause"},
+		},
+		func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
+			wait, err := waits(c)
+			if err != nil {
+				return nil, err
+			}
+			if !wait {
+				return client.StopSandbox(c.Ctx, id, api.StopSandboxBody{KeepMemory: TruePtr(c, "pause")}, api.Raw(raw))
+			}
+			return stopAndWait(c.Ctx, client, id, TruePtr(c, "pause"), raw, stateWait)
+		})
+}
+
+func resumeCommand() *cli.Command {
+	return lifecycle("resume", "Carry on a paused or stopped sandbox, with the same ID", []cli.Flag{noWaitFlag, sizeFlag}, nil,
+		func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
+			body, err := resumeBody(c)
+			if err != nil {
+				return nil, err
+			}
+			if !*body.Wait {
+				return client.ResumeSandbox(c.Ctx, id, body, api.Raw(raw))
+			}
+			return resumeAndWait(c.Ctx, client, id, body, raw)
+		})
+}
+
+func recoverCommand() *cli.Command {
+	return lifecycle("recover", "Restart the machine of a sandbox that is stuck or in error", []cli.Flag{noWaitFlag}, nil,
+		func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
+			if c.Bool("no-wait") {
+				return client.RecoverSandbox(c.Ctx, id, api.RecoverSandboxBody{}, api.Raw(raw))
+			}
+			return recoverAndWait(c.Ctx, client, id, raw, stateWait)
+		})
+}
+
+func deleteCommand() *cli.Command {
+	return &cli.Command{
+		Name: "delete", Summary: "Delete sandboxes for good (needs --yes)", Args: SandboxArgs,
+		Flags:   []cli.Flag{{Name: "yes", Type: cli.Bool, Short: "y", Description: "Yes, delete it: this can't be undone"}},
+		Details: "It erases the sandbox and its automatic snapshots; saved snapshots of it stay.",
+		Examples: []cli.Example{
+			{What: "Delete a sandbox for good", Line: "kantel delete sbx_4kq9x2mt --yes"},
+			{What: "Delete several", Line: "kantel delete web api worker --yes"},
+		},
+		Run: func(c *cli.Context) error {
+			if !c.Bool("yes") {
+				return cli.Usage(fmt.Sprintf("deleting a sandbox is permanent: it erases %s and its automatic snapshots. "+
+					"To delete it, run: %s (or %s keeps it)", strings.Join(c.Typed, " and "),
+					commandFor("kantel delete", c.Typed, "--yes"), commandFor("kantel stop", c.Typed)))
+			}
+			return eachSandbox(c, "Deleting", func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
+				return client.DeleteSandbox(c.Ctx, id, api.Raw(raw))
+			})
+		},
+	}
+}
+
+func extendCommand() *cli.Command {
+	return &cli.Command{
+		Name:    "extend",
+		Summary: "Move a sandbox's auto-stop to this long from now, or change its idle stop",
+		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "time", Optional: true}},
+		Flags:   []cli.Flag{idleStop},
+		Details: "<time> is " + cli.TimeUnits + ": kantel extend <sandbox> 2h moves its stop to two hours from now.\n" +
+			"kantel extend <sandbox> --idle-stop 30m stops it once it goes 30 minutes unused, counting from now;\n" +
+			"--idle-stop never turns that off. Both may be given.",
+		Run: func(c *cli.Context) error {
+			body := api.UpdateSandboxBody{}
+			if m, ok := c.Optional(1); ok {
+				n, err := cli.Minutes(m, "<time>", 1)
+				if err != nil {
+					return err
+				}
+				body.ExtendMinutes = &n
+			}
+			idle, err := MinutesOrNever(c, "idle-stop")
+			if err != nil {
+				return err
+			}
+			body.IdleStopMinutes = idle
+			if body.ExtendMinutes == nil && !idle.Set {
+				return cli.Usage("give the time to extend it by, or --idle-stop <time|never>")
+			}
+			client, err := Client(c)
+			if err != nil {
+				return err
+			}
+			var raw json.RawMessage
+			sandbox, err := client.UpdateSandbox(c.Ctx, c.Arg(0), body, api.Raw(&raw))
+			if err != nil {
+				return err
+			}
+			c.Emit(raw, sandbox, func() string {
+				line := sandbox.ID + " " + string(sandbox.State)
+				if sandbox.StopsAt != nil {
+					line = sandbox.ID + " stops " + cli.Until(*sandbox.StopsAt, now(c))
+				}
+				if idle.Set {
+					text := idleStopText(c, *sandbox)
+					if text == "" {
+						text = "never"
+					}
+					line += "\nidle stop: " + text
+				}
+				return line
+			})
+			return nil
+		},
+	}
+}
+
+func resumeBody(c *cli.Context) (api.ResumeSandboxBody, error) {
+	size, err := sizeOf(c)
+	return api.ResumeSandboxBody{Wait: api.Ptr(!c.Bool("no-wait")), Size: size}, err
+}
+
+// statePoll is how often a sandbox is asked after, where Kantel answered while it was still starting or stopping, and
+// stateWait the longest it is.
+const (
+	statePoll = time.Second
+	stateWait = 10 * time.Minute
+)
+
+// waits is whether a command of --wait and --no-wait is to wait, as it does unless told not to.
+func waits(c *cli.Context) (bool, error) {
+	if c.Bool("wait") && c.Bool("no-wait") {
+		return false, cli.Usage("give --wait or --no-wait, not both")
+	}
+	return !c.Bool("no-wait"), nil
+}
+
+// recoverAndWait recovers a sandbox and answers it once it runs or has failed. A Kantel from before a recovery could wait
+// answers at once.
+func recoverAndWait(ctx context.Context, client *api.Client, id string, raw *json.RawMessage, longest time.Duration) (*api.Sandbox, error) {
+	sandbox, err := client.RecoverSandbox(ctx, id, api.RecoverSandboxBody{Wait: api.Ptr(true)}, api.Raw(raw))
+	if err != nil {
+		return nil, err
+	}
+	return onceStarted(ctx, client, sandbox, raw, longest)
+}
+
+// resumeAndWait resumes a sandbox and answers it once it runs or has failed: one another call was starting already is
+// answered as it is, still starting.
+func resumeAndWait(ctx context.Context, client *api.Client, id string, body api.ResumeSandboxBody, raw *json.RawMessage) (*api.Sandbox, error) {
+	sandbox, err := client.ResumeSandbox(ctx, id, body, api.Raw(raw))
+	if err != nil {
+		return nil, err
+	}
+	return onceStarted(ctx, client, sandbox, raw, stateWait)
+}
+
+// onceStarted reads a sandbox until it is no longer starting: still so after longest, it is an error.
+func onceStarted(ctx context.Context, client *api.Client, sandbox *api.Sandbox, raw *json.RawMessage, longest time.Duration) (*api.Sandbox, error) {
+	return onceNot(ctx, client, api.SandboxStateStarting, "it may yet run", sandbox, raw, longest)
+}
+
+// stopAndWait stops a sandbox and answers it once it is stopped or paused, or in error. One left in any other state
+// wasn't stopped, and is an error, but for one still stopping that its key can't follow.
+func stopAndWait(ctx context.Context, client *api.Client, id string, keepMemory *bool, raw *json.RawMessage, longest time.Duration) (*api.Sandbox, error) {
+	sandbox, err := client.StopSandbox(ctx, id, api.StopSandboxBody{KeepMemory: keepMemory, Wait: api.Ptr(true)}, api.Raw(raw))
+	if err != nil {
+		return nil, err
+	}
+	sandbox, err = onceNot(ctx, client, api.SandboxStateStopping, "it may yet stop", sandbox, raw, longest)
+	if err != nil {
+		return nil, err
+	}
+	switch sandbox.State {
+	case api.SandboxStateStopped, api.SandboxStatePaused, api.SandboxStateError, api.SandboxStateStopping:
+		return sandbox, nil
+	}
+	return nil, fmt.Errorf("sandbox %s is %s, not stopped", sandbox.ID, sandbox.State)
+}
+
+// onceNot reads a sandbox until it is no longer in passing: still so after longest, it is an error, saying what may yet be.
+// A key that may change sandboxes and not read them gets it as its own call was answered: that was done, or is under way.
+func onceNot(ctx context.Context, client *api.Client, passing api.SandboxState, yet string, sandbox *api.Sandbox, raw *json.RawMessage,
+	longest time.Duration) (*api.Sandbox, error) {
+	id := sandbox.ID
+	for deadline := time.Now().Add(longest); sandbox.State == passing; {
+		if !time.Now().Before(deadline) {
+			return nil, fmt.Errorf("sandbox %s is still %s after %s: %s", id, passing, longest, yet)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(statePoll):
+		}
+		var read json.RawMessage
+		now, err := client.GetSandbox(ctx, id, api.Raw(&read))
+		var refused *api.Error
+		if errors.As(err, &refused) && refused.Code == "forbidden" {
+			return sandbox, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		sandbox, *raw = now, read
+	}
+	return sandbox, nil
+}
