@@ -307,7 +307,9 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 			const written = new Set<string>();
 			try {
 				for (const [accountId, entries] of byAccount) {
-					if (await store.egressWrites.append(entries)) written.add(accountId);
+					// One that fails may have been written all the same.
+					written.add(accountId);
+					if (!(await store.egressWrites.append(entries))) written.delete(accountId);
 				}
 			} finally {
 				for (const { id, accountId } of own) {

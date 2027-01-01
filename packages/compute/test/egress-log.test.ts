@@ -746,7 +746,7 @@ it("takes a prune of deleted sandboxes' egress that closing kept from beginning 
 	await next.close();
 });
 
-it("trims logs for accounts whose egress landed even when a later account's write fails", async () => {
+it("trims the logs of a write that failed too, as it may have landed with its answer lost", async () => {
 	const base = createMemoryStore();
 	const trimmed: string[] = [];
 	let failAccount: string | undefined;
@@ -755,8 +755,9 @@ it("trims logs for accounts whose egress landed even when a later account's writ
 		egressWrites: {
 			...base.egressWrites,
 			async append(entries) {
+				const landed = await base.egressWrites.append(entries);
 				if (entries[0]?.accountId === failAccount) throw new Error("write failed");
-				return base.egressWrites.append(entries);
+				return landed;
 			},
 			async trim(sandboxId, maxEntries) {
 				trimmed.push(sandboxId);
@@ -783,5 +784,5 @@ it("trims logs for accounts whose egress landed even when a later account's writ
 		api.service.recordEgress(STUB_HOST_ID, [reported(sbxAnn.id, 1), reported(sbxBob.id, 2)]),
 	).rejects.toThrow("write failed");
 	await api.close();
-	expect(trimmed).toEqual([sbxAnn.id]);
+	expect(trimmed).toEqual([sbxAnn.id, sbxBob.id]);
 });
