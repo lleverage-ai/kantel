@@ -25,7 +25,14 @@ import { SNAPSHOT_ORPHAN_GRACE_MS } from "../src/disks/holdings-outcomes.ts";
 import type { HoldingsReport } from "../src/disks/holdings-report.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
-import { type ComputeStore, createMemoryStore, OPERATOR_POOLS, STICKY_PREFETCH_MS } from "../src/store.ts";
+import {
+	type ComputeStore,
+	createMemoryStore,
+	diskHolderId,
+	OPERATOR_POOLS,
+	STICKY_PREFETCH_MS,
+	type StoredDiskHolder,
+} from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 
 const opened: ComputeApi[] = [];
@@ -2051,6 +2058,209 @@ describe("disk holders", () => {
 			await direct.diskHolders.delete(holder("host_b", 5).id);
 			expect(await store.stickyDiskWrites.forget(VERSION.id, elsewhere)).toBe(true);
 			expect(await direct.stickyDiskVersions.get(VERSION.id)).toBeUndefined();
+		});
+	}
+
+	for (const kind of [nodeSqliteDatabase, pgliteDatabase]) {
+		it(`reconciles many holders in at most four statements and matches the memory store over random cases, in ${kind.name}`, {
+			timeout: kind.testTimeoutMs,
+		}, async () => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const batchSizes: number[] = [];
+			const sql = createSqlComputeStore({
+				dialect: database.driver.dialect,
+				query: (text, params) => database.driver.query(text, params),
+				batch: (statements) => {
+					batchSizes.push(statements.length);
+					return database.driver.batch(statements);
+				},
+				...(database.driver.batchQuery === undefined
+					? {}
+					: { batchQuery: (statements) => database.driver.batchQuery!(statements) }),
+			});
+			const memory = createMemoryStore();
+			const stores = [memory, sql] as const;
+
+			// Bounded statement counts across batch shapes.
+			for (let i = 0; i < 30; i += 1) {
+				const version = { ...VERSION, id: `sdv_b_${i}`, seq: i + 1 };
+				for (const store of stores) await store.stickyDiskVersions.put(version);
+			}
+			for (const store of stores) await store.diskHolderWrites.claim("host_bulk", 10);
+			const bulkHold: StoredDiskHolder[] = [
+				...Array.from(
+					{ length: 30 },
+					(_, i): StoredDiskHolder => ({
+						id: diskHolderId("sticky", DISK.id, `sdv_b_${i}`, "host_bulk"),
+						kind: "sticky",
+						objectId: DISK.id,
+						version: `sdv_b_${i}`,
+						hostId: "host_bulk",
+						state: "held",
+						since: 10,
+					}),
+				),
+				...Array.from(
+					{ length: 30 },
+					(_, i): StoredDiskHolder => ({
+						id: diskHolderId("rootfs", String(i).padStart(64, "a"), "1", "host_bulk"),
+						kind: "rootfs",
+						objectId: String(i).padStart(64, "a"),
+						version: "1",
+						hostId: "host_bulk",
+						state: "held",
+						since: 10,
+						mapDigest: DIGEST,
+						poolId: "pool_a",
+					}),
+				),
+			];
+			batchSizes.length = 0;
+			for (const store of stores)
+				await store.diskHolderWrites.reconcile("host_bulk", 10, { hold: bulkHold, release: [] });
+			// lockReport + touchAll + holdAll
+			expect(batchSizes).toEqual([3]);
+
+			// Empty reconcile does no batch.
+			batchSizes.length = 0;
+			for (const store of stores) await store.diskHolderWrites.reconcile("host_bulk", 10, { hold: [], release: [] });
+			expect(batchSizes).toEqual([]);
+
+			// Releases + sticky holds + non-sticky holds: 4 statements regardless of count.
+			for (const store of stores) await store.diskHolderWrites.claim("host_bulk", 20);
+			batchSizes.length = 0;
+			const updatedBulk = bulkHold.map((each) => ({ ...each, since: 20 }));
+			for (const store of stores) {
+				await store.diskHolderWrites.reconcile("host_bulk", 20, { hold: updatedBulk, release: bulkHold });
+			}
+			expect(batchSizes).toEqual([4]);
+
+			// Non-sticky holds alone skip touchAll (2 statements).
+			batchSizes.length = 0;
+			for (const store of stores) {
+				await store.diskHolderWrites.reconcile("host_bulk", 20, {
+					hold: [
+						{
+							id: diskHolderId("rootfs", OTHER_KEY, "1", "host_bulk"),
+							kind: "rootfs",
+							objectId: OTHER_KEY,
+							version: "1",
+							hostId: "host_bulk",
+							state: "held",
+							since: 20,
+							mapDigest: OTHER_DIGEST,
+						},
+					],
+					release: [],
+				});
+			}
+			expect(batchSizes).toEqual([2]);
+
+			// Holders with NUL and lone-surrogate text in their payload round-trip and release identically.
+			for (const [n, runtime] of ["fc\u0000v1", "fc\udc00v2"].entries()) {
+				const odd: StoredDiskHolder = {
+					id: diskHolderId("template", `tsn_odd_${n}`, "1", "host_bulk"),
+					kind: "template",
+					objectId: `tsn_odd_${n}`,
+					version: "1",
+					hostId: "host_bulk",
+					state: "held",
+					since: 20,
+					runtime,
+				};
+				for (const store of stores)
+					await store.diskHolderWrites.reconcile("host_bulk", 20, { hold: [odd], release: [] });
+				expect(await sql.diskHolders.get(odd.id)).toEqual(odd);
+				for (const store of stores)
+					await store.diskHolderWrites.reconcile("host_bulk", 20, { hold: [], release: [odd] });
+				expect(await sql.diskHolders.get(odd.id)).toBeUndefined();
+			}
+
+			// Randomized differential check against the memory specification.
+			let seed = 0x5eed1234;
+			const next = () => {
+				seed = (seed + 0x6d2b79f5) | 0;
+				let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+				t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+				return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+			};
+			const pick = <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)]!;
+			const hosts = ["host_r1", "host_r2", "host_r3"] as const;
+			const versions = ["sdv_r0", "sdv_r1", "sdv_r2", "sdv_r3", "sdv_r4", "sdv_missing"] as const;
+			const liveVersions = new Set<string>(versions.slice(0, 4));
+			for (const id of liveVersions) {
+				for (const store of stores) await store.stickyDiskVersions.put({ ...VERSION, id });
+			}
+			const latestAt = new Map<string, number>();
+			const sorted = <T extends { readonly id: string }>(items: readonly T[]) =>
+				[...items].sort((a, b) => a.id.localeCompare(b.id));
+
+			for (let step = 0; step < 40; step += 1) {
+				const hostId = pick(hosts);
+				const prevAt = latestAt.get(hostId) ?? 0;
+				// Mix monotonic, equal, and stale report timestamps.
+				const delta = next() < 0.7 ? Math.floor(next() * 5) + 1 : next() < 0.5 ? 0 : -1;
+				const at = Math.max(1, prevAt + delta);
+				const claimedMem = await memory.diskHolderWrites.claim(hostId, at);
+				const claimedSql = await sql.diskHolderWrites.claim(hostId, at);
+				expect(claimedSql).toBe(claimedMem);
+				if (claimedMem) latestAt.set(hostId, at);
+
+				// Occasionally add or remove a sticky version so sticky holds race missing versions.
+				if (step % 7 === 0) {
+					const vId = pick(versions.slice(0, 5));
+					if (liveVersions.has(vId)) {
+						liveVersions.delete(vId);
+						for (const store of stores) await store.stickyDiskVersions.delete(vId);
+					} else {
+						liveVersions.add(vId);
+						for (const store of stores) await store.stickyDiskVersions.put({ ...VERSION, id: vId });
+					}
+				}
+
+				const current = await memory.diskHolders.list({ hostId });
+				const release: StoredDiskHolder[] = [];
+				for (const existing of current) {
+					const roll = next();
+					if (roll < 0.35) {
+						release.push(existing);
+						if (next() < 0.2) release.push(existing); // duplicate release
+					} else if (roll < 0.5) {
+						// Stale data mismatch: must NOT be deleted.
+						release.push({ ...existing, since: existing.since + 999 });
+					}
+				}
+				const hold: StoredDiskHolder[] = [];
+				const count = Math.floor(next() * 7);
+				for (let k = 0; k < count; k += 1) {
+					const kindPick = pick(["sticky", "rootfs", "template", "snapshot"] as const);
+					const version = kindPick === "sticky" ? pick(versions) : kindPick === "snapshot" ? "disk" : "1";
+					const objectId = kindPick === "sticky" ? DISK.id : `${kindPick}_${Math.floor(next() * 4)}`;
+					const id = diskHolderId(kindPick, objectId, version, hostId);
+					const entry: StoredDiskHolder = {
+						id,
+						kind: kindPick,
+						objectId,
+						version,
+						hostId,
+						state: pick(["held", "fetching", "deleting"] as const),
+						since: at,
+						...(kindPick === "rootfs" ? { mapDigest: pick([DIGEST, OTHER_DIGEST]) } : {}),
+					};
+					hold.push(entry);
+					if (next() < 0.2) hold.push({ ...entry, since: at + 1 }); // duplicate ID in same hold list
+				}
+				// Reconcile using either the claimed timestamp or an older stale timestamp.
+				const useAt = next() < 0.8 ? (latestAt.get(hostId) ?? at) : Math.max(1, (latestAt.get(hostId) ?? at) - 1);
+				batchSizes.length = 0;
+				for (const store of stores) await store.diskHolderWrites.reconcile(hostId, useAt, { hold, release });
+				for (const size of batchSizes) expect(size).toBeLessThanOrEqual(4);
+
+				expect(sorted(await sql.diskHolders.list())).toEqual(sorted(await memory.diskHolders.list()));
+				expect(sorted(await sql.diskReports.list())).toEqual(sorted(await memory.diskReports.list()));
+			}
 		});
 	}
 
