@@ -1,11 +1,13 @@
-import { createElement } from "react";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HOUR, MINUTE } from "../primitives/format.ts";
-import type { Sandbox, UsageSeries } from "./compute-model.ts";
+import type { Sandbox, SandboxesSource, UsageSeries } from "./compute-model.ts";
 import { API_SERVER, SCRATCH } from "./fixtures.ts";
 import {
 	chartSegments,
+	historyRead,
 	latestOf,
 	measuredIn,
 	type ProcessesRead,
@@ -17,6 +19,7 @@ import {
 	shareAt,
 	ticksOf,
 	UsageSparkline,
+	usePolled,
 } from "./usage-metrics.tsx";
 import { stubUsage } from "./usage-stub.ts";
 
@@ -162,5 +165,78 @@ describe("a sandbox's metrics", () => {
 		expect(listed).toContain("Read the processes again");
 		// A failed read again keeps the last answer.
 		expect(html(running, true, { status: "error", error: new Error("gone"), value: rows, reload })).toContain(">yes<");
+	});
+});
+
+/** Something read as the dialog's parts are, `null` its last answer. */
+function Polls(props: {
+	load: (last: number | null | undefined) => Promise<number | null>;
+	pollMs: number | undefined;
+}) {
+	usePolled(props.load, "sbx", props.pollMs, (value) => value === null);
+	return null;
+}
+
+describe("what the open dialog asks for", () => {
+	const at = (...times: number[]) => series(times.map((time) => ({ at: time, cpu: 0.1, memUsedBytes: GB })));
+
+	it("reads an hour whole once, then what is newer, and a day whole each time", async () => {
+		const history = vi.fn(async () => at(1, 2));
+		const live = vi.fn(async () => at(3));
+		const source = { usageHistory: history, usageSeries: live } as unknown as SandboxesSource;
+		const hour = historyRead(source, API_SERVER, "1h");
+		const first = await hour?.(undefined);
+		expect((await hour?.(first))?.points.map((point) => point.at)).toEqual([1, 2, 3]);
+		expect(history).toHaveBeenCalledTimes(1);
+		expect(live).toHaveBeenCalledWith(API_SERVER.id, 2, API_SERVER.accountId);
+		await historyRead(source, API_SERVER, "24h")?.(first);
+		expect(history).toHaveBeenCalledTimes(2);
+		// Nothing read yet, or a source with no live read: whole again.
+		await hour?.(at());
+		await historyRead({ usageHistory: history } as unknown as SandboxesSource, API_SERVER, "1h")?.(first);
+		expect(history).toHaveBeenCalledTimes(4);
+		expect(live).toHaveBeenCalledTimes(1);
+	});
+
+	describe("again", () => {
+		const listens = { addEventListener: () => {}, removeEventListener: () => {} };
+		beforeEach(() => {
+			vi.useFakeTimers();
+			const document = { ...listens, nodeType: 9, activeElement: null };
+			vi.stubGlobal("window", { ...listens, document, HTMLIFrameElement: class {} });
+			vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+		});
+		afterEach(() => {
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		});
+		/** How many reads there are in a minute of a dialog's. */
+		const inAMinute = async (pollMs: number | undefined, answers: (number | null)[]) => {
+			const given: unknown[] = [];
+			const load = async (last: number | null | undefined) => {
+				given.push(last);
+				return answers[Math.min(given.length, answers.length) - 1] ?? null;
+			};
+			const { document } = window;
+			const root = createRoot({
+				...listens,
+				nodeType: 1,
+				tagName: "DIV",
+				ownerDocument: document,
+			} as unknown as Element);
+			await act(async () => root.render(createElement(Polls, { load, pollMs })));
+			await act(async () => vi.advanceTimersByTimeAsync(59_000));
+			await act(async () => root.unmount());
+			return given;
+		};
+
+		it("reads on, given the last answer, until one is the last", async () => {
+			expect(await inAMinute(10_000, [1, 2, 3])).toEqual([undefined, 1, 2, 3, 3, 3]);
+			expect(await inAMinute(10_000, [1, null])).toEqual([undefined, 1]);
+		});
+
+		it("reads once of a sandbox that has nothing more to come", async () => {
+			expect(await inAMinute(undefined, [1])).toEqual([undefined]);
+		});
 	});
 });
