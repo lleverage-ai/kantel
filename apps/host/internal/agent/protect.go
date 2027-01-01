@@ -708,15 +708,9 @@ func (h *Host) setEgress(t Tier, tier string, p proto.ResumeParams) (untold bool
 
 // trustStep has a running microVM's guest trust the certificates of the egress the sandbox has and no earlier ones of
 // Kantel's. That is confirmed only if the sandbox's egress still has them once the guest was checked to.
-//
-// trusted, where there is one, is called once its programs trust them, which is well before all of it is done.
-func (h *Host) trustStep(trusted func()) guestStep {
-	return guestStep{slow: true, work: func(t Tier, tier, sandboxID string) *guestWork {
-		return h.trusting(t, tier, sandboxID, trusted)
-	}}
-}
+func (h *Host) trustStep() guestStep { return guestStep{work: h.trusting, slow: true} }
 
-func (h *Host) trusting(t Tier, tier, sandboxID string, trusted func()) *guestWork {
+func (h *Host) trusting(t Tier, tier, sandboxID string) *guestWork {
 	inForce := func() string {
 		if r, ok := t.(egressReader); ok {
 			if e, err := r.EgressOf(sandboxID); err == nil && e != nil {
@@ -729,11 +723,14 @@ func (h *Host) trusting(t Tier, tier, sandboxID string, trusted func()) *guestWo
 	if h.guestTrusts(t, tier, sandboxID, want) {
 		return nil
 	}
-	do := func(ctx context.Context) error { return trustInGuest(ctx, t, sandboxID, want, trusted) }
+	work := &guestWork{}
+	work.do = func(ctx context.Context) error {
+		return trustInGuest(ctx, t, sandboxID, want, func() { h.nowTrusted(sandboxID, work) })
+	}
 	// The proxy intercepts by the certificates in force already, and the rest of an earlier change takes a guest seconds.
-	outdated := func() bool { return inForce() != want }
-	settle := func(err error) (bool, error) {
-		if outdated() {
+	work.outdated = func() bool { return inForce() != want }
+	work.settle = func(err error) (bool, error) {
+		if work.outdated() {
 			return true, nil
 		}
 		if err == nil {
@@ -745,7 +742,61 @@ func (h *Host) trusting(t Tier, tier, sandboxID string, trusted func()) *guestWo
 		}
 		return false, nil
 	}
-	return &guestWork{do: do, settle: settle, outdated: outdated}
+	return work
+}
+
+// trustWaits are the calls that wait for a guest's programs to trust the certificates in force, by sandbox.
+type trustWaits struct {
+	mu        sync.Mutex
+	bySandbox map[string][]chan struct{}
+}
+
+// nowTrusted answers them, whichever change work was begun for: its guest's programs trust its certificates. What it says
+// once it was cut off, or others are in force, answers none.
+func (h *Host) nowTrusted(sandboxID string, work *guestWork) {
+	defer h.lifecycle.lock(sandboxID)()
+	if work.ended || work.outdated() {
+		return
+	}
+	work.trusted = true
+	w := &h.trustWaits
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, wait := range w.bySandbox[sandboxID] {
+		close(wait)
+	}
+	delete(w.bySandbox, sandboxID)
+}
+
+// awaitTrust has wait closed once a guest's programs trust the certificates now in force: at once where they do already, by
+// work that is not done yet. The caller holds the sandbox's lifecycle lock.
+func (h *Host) awaitTrust(sandboxID string, wait chan struct{}) {
+	if under, ok := h.cuts.Load(sandboxID); ok {
+		if work := under.(*guestWork); work.trusted && !work.ended && !work.outdated() {
+			close(wait)
+			return
+		}
+	}
+	w := &h.trustWaits
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.bySandbox == nil {
+		w.bySandbox = map[string][]chan struct{}{}
+	}
+	w.bySandbox[sandboxID] = append(w.bySandbox[sandboxID], wait)
+}
+
+// stopAwaiting lets go of a wait that is over.
+func (h *Host) stopAwaiting(sandboxID string, wait chan struct{}) {
+	w := &h.trustWaits
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	left := slices.DeleteFunc(w.bySandbox[sandboxID], func(c chan struct{}) bool { return c == wait })
+	if len(left) == 0 {
+		delete(w.bySandbox, sandboxID)
+		return
+	}
+	w.bySandbox[sandboxID] = left
 }
 
 // --- one lifecycle change at a time per sandbox ---------------------------------------------------------------------

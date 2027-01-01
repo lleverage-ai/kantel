@@ -38,9 +38,17 @@ type guestWork struct {
 	// outdated, called with it held too, says whether what the guest is being told is no longer so, and not worth its while.
 	// nil is for what a guest takes at once.
 	outdated func() bool
-	// cut ends it.
-	cut  context.CancelFunc
-	slow bool
+	cut      context.CancelFunc
+	slow     bool
+	// ended is that it was cut off, and trusted that the guest's programs trust the certificates it is about (nowTrusted):
+	// both are read and set with the sandbox's lifecycle lock held.
+	ended, trusted bool
+}
+
+// end cuts it off. The caller holds the sandbox's lifecycle lock.
+func (w *guestWork) end() {
+	w.ended = true
+	w.cut()
 }
 
 // inGuest takes steps in a sandbox's guest, one sandbox's at a time, whichever calls they are for, and each whether or not
@@ -137,7 +145,7 @@ func (h *Host) beginInGuest(sandboxID string, step guestStep, tried string, cut 
 // is long over.
 func (h *Host) cutInGuest(sandboxID string) {
 	if work, ok := h.cuts.Load(sandboxID); ok {
-		work.(*guestWork).cut()
+		work.(*guestWork).end()
 	}
 }
 
@@ -146,7 +154,7 @@ func (h *Host) cutInGuest(sandboxID string) {
 func (h *Host) cutOutdated(sandboxID string) {
 	if work, ok := h.cuts.Load(sandboxID); ok {
 		if work := work.(*guestWork); work.outdated != nil && work.outdated() {
-			work.cut()
+			work.end()
 		}
 	}
 }
@@ -155,7 +163,7 @@ func (h *Host) cutOutdated(sandboxID string) {
 // once it has been told. The caller holds the sandbox's lifecycle lock.
 func (h *Host) cutSlow(sandboxID string) {
 	if work, ok := h.cuts.Load(sandboxID); ok && work.(*guestWork).slow {
-		work.(*guestWork).cut()
+		work.(*guestWork).end()
 	}
 }
 
@@ -294,7 +302,7 @@ func (h *Host) finishInGuest(sandboxID string, wait time.Duration) {
 func (h *Host) unfinished(sandboxID string) []guestStep {
 	var steps []guestStep
 	if h.cas != nil && h.cas.Unfinished(sandboxID) {
-		steps = append(steps, h.trustStep(nil))
+		steps = append(steps, h.trustStep())
 	}
 	if h.untold(sandboxID, toldEnv) != "" {
 		steps = append(steps, h.envStep())

@@ -722,6 +722,25 @@ func TestAnEnvAndAKeyGoBeforeCertificates(t *testing.T) {
 	}
 }
 
+// printing is what the latest command in a guest prints, in the base64 a command's output is sent in.
+func (f *slowGuest) printing() func(text string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	prints := f.prints
+	return func(text string) { prints(base64.StdEncoding.EncodeToString([]byte(text)), "") }
+}
+
+func unanswered(t *testing.T, when string, answers ...<-chan error) {
+	t.Helper()
+	for _, a := range answers {
+		select {
+		case err := <-a:
+			t.Fatalf("answered %s: %v", when, err)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
 // A change of certificates is answered once the guest's programs trust them, its trust store still to be built again. They
 // count as trusted only after that, and one that fails then is made again.
 func TestNewCertificatesAreAnsweredOnceProgramsTrustThem(t *testing.T) {
@@ -731,16 +750,9 @@ func TestNewCertificatesAreAnsweredOnceProgramsTrustThem(t *testing.T) {
 	tier.failExecs = 1
 	answer := send(proto.MethodEgress, rules(20, "a.example.com"))
 	certs := <-tier.asked
-	tier.mu.Lock()
-	raw := tier.prints
-	tier.mu.Unlock()
-	prints := func(text string) { raw(base64.StdEncoding.EncodeToString([]byte(text)), "") }
+	prints := tier.printing()
 	prints(guest.EgressCATrusted[:5])
-	select {
-	case err := <-answer:
-		t.Fatalf("answered before they were trusted: %v", err)
-	case <-time.After(20 * time.Millisecond):
-	}
+	unanswered(t, "before they were trusted", answer)
 	prints(guest.EgressCATrusted[5:] + "\n")
 	if err := soon(t, "the answer", func() error { return <-answer }); err != nil {
 		t.Fatal(err)
@@ -754,4 +766,54 @@ func TestNewCertificatesAreAnsweredOnceProgramsTrustThem(t *testing.T) {
 	}
 	tier.answer()
 	eventually(t, "the guest trusts them", func() bool { return h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) })
+}
+
+// Whichever change has the certificates in force installed answers every call that waits for them, one that comes after they
+// were trusted at once. One cut off, by later certificates or a stop, answers none, whatever it still prints.
+func TestEveryCallIsAnsweredByTheCertificatesInForce(t *testing.T) {
+	h, tier, send := slowHost(t)
+	first := send(proto.MethodEgress, rules(20, "a.example.com"))
+	<-tier.asked
+	earlier := tier.printing()
+	second := send(proto.MethodEgress, rules(30, "b.example.com"))
+	if given := soon(t, "the later certificates", func() string { return <-tier.asked }); given != certificates(tier, "sbx_1") {
+		t.Fatalf("given %q", given)
+	}
+	earlier(guest.EgressCATrusted)
+	unanswered(t, "by certificates no longer in force", first, second)
+	tier.printing()(guest.EgressCATrusted)
+	for _, a := range []<-chan error{first, second} {
+		if err := soon(t, "an answer", func() error { return <-a }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deny := rules(40, "b.example.com")
+	deny.Egress.Grants = []proto.Grant{{Action: "deny", Host: "evil.example", Rule: "deny evil.example"}}
+	if err := soon(t, "a rule that needs no others", func() error { return <-send(proto.MethodEgress, deny) }); err != nil {
+		t.Fatal(err)
+	}
+	if h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) {
+		t.Fatal("confirmed before the guest was done")
+	}
+
+	// Stopped, and then started with other certificates: what the one before the stop prints is nothing to the new call.
+	before := tier.printing()
+	if err := soon(t, "a stop", func() error { return <-send(proto.MethodStop, proto.StopParams{SandboxID: "sbx_1"}) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := soon(t, "a start", func() error { return <-send(proto.MethodResume, proto.ResumeParams{SandboxID: "sbx_1"}) }); err != nil {
+		t.Fatal(err)
+	}
+	third := send(proto.MethodEgress, rules(50, "b.example.com", "c.example.com"))
+	before(guest.EgressCATrusted)
+	unanswered(t, "by what was cut off", third)
+	tier.answer()
+	if err := soon(t, "the last answer", func() error { return <-third }); err != nil {
+		t.Fatal(err)
+	}
+	h.trustWaits.mu.Lock()
+	defer h.trustWaits.mu.Unlock()
+	if len(h.trustWaits.bySandbox) != 0 {
+		t.Fatalf("%d left waiting", len(h.trustWaits.bySandbox))
+	}
 }
