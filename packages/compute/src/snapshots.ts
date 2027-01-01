@@ -281,6 +281,36 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 	};
 
 	/**
+	 * `readyRef` for reading a snapshot's files: on the host it was taken on, else, with that away or gone, on another in
+	 * its pool that holds its disk. Refused as `requireSnapshotHostReachable` refuses where neither is there.
+	 */
+	async function refToRead(snapshot: StoredSnapshot): Promise<string> {
+		const ref = readyRef(snapshot);
+		const hostId = refHost(ref);
+		if (hostId === undefined || (await backend.hostConnected(hostId).catch(() => undefined)) === true) return ref;
+		const copy = await copyToRead(snapshot, hostId);
+		if (copy !== undefined) return copy;
+		await requireSnapshotHostReachable(ref);
+		return ref;
+	}
+
+	/** A snapshot's ref on a connected host of its pool, but `taken`, that holds its disk as a copy of its very ref. */
+	async function copyToRead({ ref, poolId }: StoredSnapshot, taken: string): Promise<string | undefined> {
+		if (ref === undefined) return undefined;
+		const disks = (await diskHolders.holdersOf("snapshot", refId(ref))).get("disk") ?? [];
+		const held = disks.filter((disk) => disk.ref === ref && disk.state === "held" && disk.hostId !== taken);
+		if (held.length === 0) return undefined;
+		const hosts = await store.hosts.list({}, { id: [taken, ...held.map(({ hostId }) => hostId)] });
+		const pool = poolId ?? hosts.find(({ id }) => id === taken)?.poolId;
+		for (const { id, state, poolId: inPool } of hosts) {
+			if (id === taken || pool === undefined || inPool !== pool) continue;
+			if (state !== "online" && state !== "draining") continue;
+			if ((await backend.hostConnected(id).catch(() => undefined)) === true) return `${id}/${refId(ref)}`;
+		}
+		return undefined;
+	}
+
+	/**
 	 * The pool a snapshot of `sandbox` at `ref` belongs to (`StoredSnapshot.poolId`): its host's, the host the ref names
 	 * (else, a backend's opaque ref, the sandbox's host), where Kantel knows it; else the sandbox's pool. Absent only for a
 	 * sandbox from before pools on a host with none.
@@ -645,9 +675,8 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 			const snapshot = await snapshotFor(principal, params.snapshotId, "snapshots:read");
 			const home = homeFor(snapshot.sandboxType);
 			const path = resolvePath(query.path ?? home, home);
-			const ref = readyRef(snapshot);
-			// Its files are on its host: refused at once while that's away (its record and history are still answered).
-			await requireSnapshotHostReachable(ref);
+			// Its files are on its hosts: refused at once while they're away (its record and history are still answered).
+			const ref = await refToRead(snapshot);
 			const { entries, nextCursor } = await filesPage(query, (page) => backend.listSnapshotFiles(ref, path, page));
 			return { path, items: entries.map(fileEntry), nextCursor };
 		},
@@ -655,8 +684,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		readSnapshotFile: async (principal, { params, query }) => {
 			const snapshot = await snapshotFor(principal, params.snapshotId, "snapshots:read");
 			const path = resolvePath(query.path, homeFor(snapshot.sandboxType));
-			const ref = readyRef(snapshot);
-			await requireSnapshotHostReachable(ref);
+			const ref = await refToRead(snapshot);
 			const bytes = await backend.readSnapshotFile(ref, path);
 			if (bytes.byteLength > MAX_FILE_BYTES) throw new KantelError("invalid", `${path} is larger than 1 MiB`);
 			const encoding = query.encoding ?? "utf8";
