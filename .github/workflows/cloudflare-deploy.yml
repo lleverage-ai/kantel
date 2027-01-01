@@ -281,8 +281,9 @@ jobs:
       # Only when its fingerprint changed: a new version resets every Durable Object and the connections they hold.
       # Wrangler uploads the Worker before it pushes the container images, and applies the container apps and routes
       # after. If registry.cloudflare.com times out on a push, the Worker is already up with this fingerprint and the
-      # containers are behind it, so the deploy runs again here, up to 3 attempts, 20s then 40s apart
-      # (scripts/retry-registry.ts); the registry keeps the layers it already has. Any other failure fails at once.
+      # containers are behind it, so the deploy runs again here, up to 6 attempts, 10s
+      # apart at first and twice as long each time after (scripts/retry-registry.ts). The registry keeps the layers it
+      # already has, so each attempt gets further. Any other failure fails at once.
       - name: wrangler deploy harbour
         if: steps.mode.outputs.mode == 'deploy' && steps.harbour.outputs.deploy == 'true'
         working-directory: apps/cloudflare
@@ -295,10 +296,10 @@ jobs:
           docker image ls --filter "reference=$PUSHED" --format '{{.Repository}}:{{.Tag}}' | sort > "$RUNNER_TEMP/images-before"
           message="fingerprint $FINGERPRINT"
           if [ -n "$SECRETS_FILE" ]; then
-            node scripts/retry-registry.ts --attempts 3 --delay 20 -- \
+            node scripts/retry-registry.ts --attempts 6 --delay 10 -- \
               pnpm exec wrangler deploy --config wrangler.deploy.json --message "$message" --secrets-file "$SECRETS_FILE"
           else
-            node scripts/retry-registry.ts --attempts 3 --delay 20 -- \
+            node scripts/retry-registry.ts --attempts 6 --delay 10 -- \
               pnpm exec wrangler deploy --config wrangler.deploy.json --message "$message"
           fi
           echo "**harbour:** new version, fingerprint $FINGERPRINT; its Durable Objects reset" >> "$GITHUB_STEP_SUMMARY"
