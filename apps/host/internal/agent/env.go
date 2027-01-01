@@ -71,7 +71,9 @@ func (h *Host) takeEnv(s envSetter, tier, sandboxID string, env map[string]strin
 			return false, err
 		}
 	}
-	return tier == microvm.Tier, s.SetEnv(sandboxID, env)
+	err = s.SetEnv(sandboxID, env)
+	h.cutSlow(sandboxID)
+	return tier == microvm.Tier, err
 }
 
 // envReader is a tier whose guests keep a file of their env (the microVM tier), and the env it keeps of each.
@@ -81,7 +83,9 @@ type envReader interface {
 
 // envStep rewrites a running microVM's env file with the env the sandbox has, so new shells, terminals, ssh sessions and
 // commands see it.
-func (h *Host) envStep(t Tier, _, sandboxID string) *guestWork {
+func (h *Host) envStep() guestStep { return guestStep{work: h.tellingEnv} }
+
+func (h *Host) tellingEnv(t Tier, _, sandboxID string) *guestWork {
 	r, ok := t.(envReader)
 	if !ok {
 		return nil

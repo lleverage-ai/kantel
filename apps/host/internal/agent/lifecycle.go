@@ -203,7 +203,7 @@ func (h *Host) startRunning(ctx context.Context, t Tier, name string, p proto.Re
 			return proto.SandboxInfo{}, nil, err
 		}
 		if untold {
-			left = append(left, h.trustStep)
+			left = append(left, h.trustStep())
 		}
 	}
 	if s, ok := t.(envSetter); ok && p.Env != nil {
@@ -212,7 +212,7 @@ func (h *Host) startRunning(ctx context.Context, t Tier, name string, p proto.Re
 			return proto.SandboxInfo{}, nil, err
 		}
 		if untold {
-			left = append(left, h.envStep)
+			left = append(left, h.envStep())
 		}
 	}
 	if _, signs := t.(signingSetter); signs && (p.ClearGitSigning || p.GitSigning != nil) {
@@ -225,7 +225,7 @@ func (h *Host) startRunning(ctx context.Context, t Tier, name string, p proto.Re
 			return proto.SandboxInfo{}, nil, err
 		}
 		if untold {
-			left = append(left, h.signingStep)
+			left = append(left, h.signingStep())
 		}
 	}
 	return info, left, nil
@@ -437,7 +437,7 @@ func (h *Host) change(ctx context.Context, sandboxID string, onEvent func(proto.
 
 // changeEgress is sandbox.egress.
 func (h *Host) changeEgress(ctx context.Context, p proto.ResumeParams, onEvent func(proto.Event)) (any, error) {
-	return h.change(ctx, p.SandboxID, onEvent, h.trustStep, func(t Tier, tier string) (bool, error) { return h.setEgress(t, tier, p) })
+	return h.change(ctx, p.SandboxID, onEvent, h.trustStep(), func(t Tier, tier string) (bool, error) { return h.setEgress(t, tier, p) })
 }
 
 // changeEnv is sandbox.env.
@@ -445,7 +445,7 @@ func (h *Host) changeEnv(ctx context.Context, p proto.EnvParams, onEvent func(pr
 	if p.SandboxID == "" {
 		return nil, invalid("sandbox.env needs sandboxId")
 	}
-	return h.change(ctx, p.SandboxID, onEvent, h.envStep, func(t Tier, tier string) (bool, error) { return h.setEnv(ctx, t, tier, p) })
+	return h.change(ctx, p.SandboxID, onEvent, h.envStep(), func(t Tier, tier string) (bool, error) { return h.setEnv(ctx, t, tier, p) })
 }
 
 // changeSecrets is sandbox.secrets.
@@ -466,7 +466,7 @@ func (h *Host) changeSigning(ctx context.Context, p proto.SigningParams, onEvent
 	if p.SandboxID == "" {
 		return nil, invalid("sandbox.signing needs sandboxId")
 	}
-	return h.change(ctx, p.SandboxID, onEvent, h.signingStep, func(t Tier, tier string) (bool, error) { return h.setSigning(t, tier, p) })
+	return h.change(ctx, p.SandboxID, onEvent, h.signingStep(), func(t Tier, tier string) (bool, error) { return h.setSigning(t, tier, p) })
 }
 
 // forgetSandbox lets go of what the host keeps of a sandbox it has deleted: what forgetHeld does, and its egress

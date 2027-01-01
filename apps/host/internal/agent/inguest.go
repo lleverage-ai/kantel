@@ -21,9 +21,14 @@ import (
 // guestWorkLimit is the longest one piece of it may take, past any limit the guest agent keeps to.
 const guestWorkLimit = 70 * time.Second
 
-// guestStep is one kind of it: what is to be done in a sandbox's guest to bring it to what the host has now, nil where
-// nothing is. It is called with the sandbox's lifecycle lock held.
-type guestStep func(t Tier, tier, sandboxID string) *guestWork
+// guestStep is one kind of it.
+type guestStep struct {
+	// work is what is to be done in a sandbox's guest to bring it to what the host has now, nil where nothing is. It is
+	// called with the sandbox's lifecycle lock held.
+	work func(t Tier, tier, sandboxID string) *guestWork
+	// slow is one that takes many seconds in a small guest. Those that aren't go before it, and cut it off to (cutSlow).
+	slow bool
+}
 
 type guestWork struct {
 	// do does it, without the sandbox's lifecycle lock.
@@ -34,7 +39,8 @@ type guestWork struct {
 	// nil is for what a guest takes at once.
 	outdated func() bool
 	// cut ends it.
-	cut context.CancelFunc
+	cut  context.CancelFunc
+	slow bool
 }
 
 // inGuest takes steps in a sandbox's guest, one sandbox's at a time, whichever calls they are for, and each whether or not
@@ -49,20 +55,45 @@ func (h *Host) inGuest(ctx context.Context, sandboxID string, steps ...guestStep
 	var failed error
 	for _, step := range steps {
 		for again := true; again; {
+			tried := ""
+			if step.slow {
+				tried = h.quickInGuest(ctx, sandboxID)
+			}
 			var err error
-			again, err = h.stepInGuest(context.WithoutCancel(ctx), sandboxID, step)
+			again, err = h.stepInGuest(context.WithoutCancel(ctx), sandboxID, step, tried)
 			failed = errors.Join(failed, err)
 		}
 	}
 	return failed
 }
 
-func (h *Host) stepInGuest(ctx context.Context, sandboxID string, step guestStep) (again bool, err error) {
+// quickInGuest tells a guest the quick things it is still to be told, ahead of a slow one, and answers what those were. One
+// that fails is not that one's failure: it is told again in its own time (telling).
+func (h *Host) quickInGuest(ctx context.Context, sandboxID string) (tried string) {
+	tried = h.quickUntold(sandboxID)
+	if tried == "" {
+		return ""
+	}
+	for _, step := range []guestStep{h.envStep(), h.signingStep()} {
+		for again := true; again; {
+			again, _ = h.stepInGuest(context.WithoutCancel(ctx), sandboxID, step, "")
+		}
+	}
+	return tried
+}
+
+// quickUntold names the changes quickInGuest tells a guest of, "" for none.
+func (h *Host) quickUntold(sandboxID string) string {
+	return h.untold(sandboxID, toldEnv) + h.untold(sandboxID, toldSigning)
+}
+
+// stepInGuest takes one step. A slow one is only begun where nothing quick is left but what was just tried, and failed.
+func (h *Host) stepInGuest(ctx context.Context, sandboxID string, step guestStep, tried string) (again bool, err error) {
 	ctx, cut := context.WithCancel(ctx)
 	defer cut()
-	work, err := h.beginInGuest(sandboxID, step, cut)
+	work, again, err := h.beginInGuest(sandboxID, step, tried, cut)
 	if work == nil || err != nil {
-		return false, err
+		return again, err
 	}
 	limited, done := context.WithTimeout(ctx, guestWorkLimit)
 	err = work.do(limited)
@@ -75,21 +106,26 @@ func (h *Host) stepInGuest(ctx context.Context, sandboxID string, step guestStep
 	return work.settle(err)
 }
 
-func (h *Host) beginInGuest(sandboxID string, step guestStep, cut context.CancelFunc) (*guestWork, error) {
+func (h *Host) beginInGuest(sandboxID string, step guestStep, tried string, cut context.CancelFunc) (_ *guestWork, again bool, err error) {
 	defer h.lifecycle.lock(sandboxID)()
 	t, tier, err := h.tierOfNamed(sandboxID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if info, err := t.Get(sandboxID); err != nil || info.State != proto.StateRunning {
-		return nil, nil
+		return nil, false, nil
 	}
-	work := step(t, tier, sandboxID)
+	if step.slow {
+		if left := h.quickUntold(sandboxID); left != "" && left != tried {
+			return nil, true, nil
+		}
+	}
+	work := step.work(t, tier, sandboxID)
 	if work != nil {
-		work.cut = cut
+		work.cut, work.slow = cut, step.slow
 		h.cuts.Store(sandboxID, work)
 	}
-	return work, nil
+	return work, false, nil
 }
 
 // cutInGuest ends what the host is doing in a sandbox's guest: its call, and so the command there. The caller holds the
@@ -112,6 +148,14 @@ func (h *Host) cutOutdated(sandboxID string) {
 		if work := work.(*guestWork); work.outdated != nil && work.outdated() {
 			work.cut()
 		}
+	}
+}
+
+// cutSlow is cutInGuest for something quick a guest is now to be told, where it is at work on something slow: that goes on
+// once it has been told. The caller holds the sandbox's lifecycle lock.
+func (h *Host) cutSlow(sandboxID string) {
+	if work, ok := h.cuts.Load(sandboxID); ok && work.(*guestWork).slow {
+		work.(*guestWork).cut()
 	}
 }
 
@@ -250,13 +294,13 @@ func (h *Host) finishInGuest(sandboxID string, wait time.Duration) {
 func (h *Host) unfinished(sandboxID string) []guestStep {
 	var steps []guestStep
 	if h.cas != nil && h.cas.Unfinished(sandboxID) {
-		steps = append(steps, h.trustStep)
+		steps = append(steps, h.trustStep())
 	}
 	if h.untold(sandboxID, toldEnv) != "" {
-		steps = append(steps, h.envStep)
+		steps = append(steps, h.envStep())
 	}
 	if h.untold(sandboxID, toldSigning) != "" {
-		steps = append(steps, h.signingStep)
+		steps = append(steps, h.signingStep())
 	}
 	return steps
 }
