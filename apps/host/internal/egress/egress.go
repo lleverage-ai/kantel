@@ -15,9 +15,9 @@
 // Protected variables (package protect) are swapped wherever the proxy can read the traffic: plain HTTP, the isolate
 // tier's proxy-form https, and the hosts it intercepts. A CONNECT to a host a protected variable is bound to, or one
 // a grant with methods or paths names, is answered by the proxy itself with a leaf minted by the sandbox's own CA
-// (CAStore); each request is checked against the grants, has its placeholders swapped, and goes on over a fresh,
-// verified TLS connection to the real host. Every other CONNECT stays a blind tunnel, and a placeholder inside one
-// is never seen, so is worthless there.
+// (CAStore); each request is checked against the grants, has its placeholders swapped, and goes on over a verified TLS
+// connection to the real host that only that sandbox's requests go over (way). Every other CONNECT stays a blind
+// tunnel, and a placeholder inside one is never seen, so is worthless there.
 package egress
 
 import (
@@ -179,8 +179,9 @@ type Proxy struct {
 	// made by publicDial, never one an ordinary sandbox's request made to an allowed private range.
 	publicTransport     *http.Transport
 	publicTransportOnce sync.Once
+	ways                ways
 	// The constants of those names (tests shorten them).
-	connectWait, headerWait, bodyWait, lookEvery time.Duration
+	connectWait, headerWait, bodyWait, lookEvery, wayWait time.Duration
 }
 
 // connectWait is how long an upstream proxy may take to answer a CONNECT, which asks of it only a connection.
@@ -193,7 +194,7 @@ const connectWait = time.Minute
 const headerWait = 30 * time.Minute
 
 func New(log *slog.Logger) *Proxy {
-	p := &Proxy{log: log, connectWait: connectWait, headerWait: headerWait, bodyWait: bodyWait, lookEvery: lookEvery}
+	p := &Proxy{log: log, connectWait: connectWait, headerWait: headerWait, bodyWait: bodyWait, lookEvery: lookEvery, wayWait: wayWait}
 	d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second, Control: p.control}
 	p.Dial = d.Dial
 	p.transport = &http.Transport{

@@ -14,7 +14,7 @@ import {
 	keepingCopies,
 	SNAPSHOT_COPIES,
 } from "./snapshot-copies.ts";
-import { refHost, refId } from "./snapshot-refs.ts";
+import { recordedHost, refHost, refId } from "./snapshot-refs.ts";
 import { fullSize } from "./snapshot-sizes.ts";
 import type { StoredAccount, StoredDiskHolder, StoredHost, StoredSnapshot } from "./store.ts";
 
@@ -126,12 +126,11 @@ export function createSnapshotCopyKeeping(
 	});
 
 	type Taken = Pick<StoredSnapshot, "ref" | "hostId" | "sandboxId">;
-	const namedHost = ({ hostId, ref }: Taken) => hostId ?? (ref === undefined ? undefined : refHost(ref));
 
 	/** Reads, together, the hosts of the sandboxes of those of `snapshots` that name no host. */
 	async function readSandboxHosts(snapshots: readonly Taken[], { sandboxHosts }: CopyPass): Promise<void> {
 		const missing = new Set(
-			snapshots.flatMap((snapshot) => (namedHost(snapshot) === undefined ? (snapshot.sandboxId ?? []) : [])),
+			snapshots.flatMap((snapshot) => (recordedHost(snapshot) === undefined ? (snapshot.sandboxId ?? []) : [])),
 		);
 		for (const id of missing) if (sandboxHosts.has(id)) missing.delete(id);
 		if (missing.size === 0) return;
@@ -141,7 +140,7 @@ export function createSnapshotCopyKeeping(
 
 	/** The host a snapshot was taken on, its sandbox's read already (`readSandboxHosts`) where it names none. */
 	const takenOn = (snapshot: Taken, { sandboxHosts }: CopyPass): string | undefined =>
-		namedHost(snapshot) ?? sandboxHosts.get(snapshot.sandboxId ?? "");
+		recordedHost(snapshot) ?? sandboxHosts.get(snapshot.sandboxId ?? "");
 
 	function poolOf(snapshot: Taken & Pick<StoredSnapshot, "poolId">, pass: CopyPass): string | undefined {
 		return snapshot.poolId ?? pass.hosts.get(takenOn(snapshot, pass) ?? "")?.poolId;

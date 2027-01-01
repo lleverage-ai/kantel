@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -87,8 +86,8 @@ func (p *Proxy) rootsFor(rules Rules) *x509.CertPool {
 	return pool
 }
 
-// interceptTransport makes the requests of one intercepted connection: over the upstream when the sandbox has one
-// (its identity on the CONNECT), verified against rootsFor, HTTP/1.1 only, and never decompressing, so what comes
+// interceptTransport makes the requests of one connection at a time to one host: over the upstream when the sandbox has
+// one (its identity on the CONNECT), verified against rootsFor, HTTP/1.1 only, and never decompressing, so what comes
 // back can be scrubbed as it is.
 func (p *Proxy) interceptTransport(rules Rules, attribution string) *http.Transport {
 	return &http.Transport{
@@ -99,18 +98,11 @@ func (p *Proxy) interceptTransport(rules Rules, attribution string) *http.Transp
 		TLSHandshakeTimeout:   15 * time.Second,
 		ResponseHeaderTimeout: p.headerWait,
 		DisableCompression:    true,
-		MaxIdleConnsPerHost:   4,
-		IdleConnTimeout:       30 * time.Second,
-		ForceAttemptHTTP2:     false,
+		MaxIdleConnsPerHost:   1,
+		// From its last answer, however long the sandbox keeps its own connection after that.
+		IdleConnTimeout:   p.wayWait,
+		ForceAttemptHTTP2: false,
 	}
-}
-
-// sameWayOut answers whether two rules make the same transport: everything interceptTransport reads of them, the
-// upstream, its CA, and what its CONNECT carries (the token, the extra headers, the sandbox, account and signing key).
-func sameWayOut(a, b Rules) bool {
-	return a.Upstream == b.Upstream && a.UpstreamCACert == b.UpstreamCACert && a.Token == b.Token &&
-		a.AttributionKey == b.AttributionKey && a.Account == b.Account && a.SandboxID == b.SandboxID &&
-		maps.Equal(a.Headers, b.Headers)
 }
 
 // intercept answers a CONNECT to an intercepted host itself: TLS with a leaf from the sandbox's CA, then each request
@@ -147,31 +139,38 @@ func (p *Proxy) intercept(conn net.Conn, reader *bufio.Reader, rules Rules, curr
 	_ = client.SetDeadline(time.Time{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	tr := p.interceptTransport(rules, attribution)
-	defer tr.CloseIdleConnections()
+	target := net.JoinHostPort(host, strconv.Itoa(port))
+	var out *way
 	br := bufio.NewReader(client)
 	for {
 		_ = client.SetReadDeadline(time.Now().Add(interceptIdle))
 		req, err := http.ReadRequest(br)
 		if err != nil {
+			if out != nil {
+				// Every request so far was answered in full.
+				p.ways.keep(out, p.wayWait)
+			}
 			return
 		}
 		_ = client.SetReadDeadline(time.Time{})
 		now, ok := current()
+		if out != nil && (!ok || !out.serves(now, attribution, target)) {
+			// The rules changed, and with them perhaps the way out or what it is told: no connection made by the old ones is
+			// used again.
+			out.close()
+			out = nil
+		}
 		if !ok {
 			r := rec
 			r.At, r.Method, r.Path, r.Inspected = time.Now(), req.Method, req.URL.EscapedPath(), true
 			_ = p.refuseRecord(client, r, refusal{status: http.StatusForbidden, code: CodeDenied, message: "this sandbox's egress rules have gone"})
 			return
 		}
-		if !sameWayOut(now, rules) {
-			// The way out changed, or what it is told: later requests take the new one, and no tunnel opened with the
-			// old credentials is used again.
-			tr.CloseIdleConnections()
-			tr = p.interceptTransport(now, attribution)
+		if out == nil {
+			out = p.wayFor(now, attribution, target)
 		}
-		rules = now
-		if !p.interceptOne(ctx, client, br, req.WithContext(ctx), tr, rules, attribution, host, port, rec) {
+		if !p.interceptOne(ctx, client, br, req.WithContext(ctx), out.tr, now, attribution, host, port, rec) {
+			out.close()
 			return
 		}
 	}

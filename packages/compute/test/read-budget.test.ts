@@ -144,6 +144,65 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		},
 	);
 
+	it.each([nodeSqliteDatabase, pgliteDatabase])(
+		"takes a place within an account's limit without reading the sandbox back, however many there are ($name)",
+		async (kind) => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const counter = countingDriver(database.driver);
+			const store = createSqlComputeStore(counter.driver);
+			const made = (id: string, state: StoredSandbox["state"] = "starting") =>
+				({
+					id,
+					accountId: "acc_1",
+					state,
+					labels: { note: "x".repeat(1_000) },
+					...(state === "starting" ? { booting: { heartbeatAt: 1 } } : {}),
+				}) as unknown as StoredSandbox;
+			const starting = (current: StoredSandbox) => made(current.id);
+			const spent = async (call: () => Promise<unknown>, answer: unknown) => {
+				counter.reset();
+				expect(await call()).toEqual(answer);
+				return counter.stats();
+			};
+			/** What each way of taking places costs, with `others` of the account's there and the limit at what they leave. */
+			const costs = async (round: string, others: number) => {
+				await store.sandboxes.put(made(`sbx_${round}_stopped`, "stopped"));
+				const insert = (ids: readonly string[], limit: number) => () =>
+					store.insertSandboxesWithinLimit(
+						ids.map((id) => made(`sbx_${round}_${id}`)),
+						"acc_1",
+						limit,
+					);
+				const start = (limit: number) => () => store.updateSandboxWithinLimit(`sbx_${round}_stopped`, starting, limit);
+				return {
+					create: await spent(insert(["a"], others + 1), true),
+					forks: await spent(insert(["b", "c", "d"], others + 4), true),
+					createRefused: await spent(insert(["e"], others + 4), false),
+					startRefused: await spent(start(others + 4), "full"),
+					start: await spent(start(others + 5), made(`sbx_${round}_stopped`)),
+				};
+			};
+			const few = await costs("few", 0);
+			for (let at = 0; at < 300; at++) await store.sandboxes.put(made(`sbx_${at}`, at < 50 ? "running" : "stopped"));
+			const many = await costs("many", 55);
+			const counts = (costs: typeof few) =>
+				Object.entries(costs).map(([call, { statements, rowsRead }]) => [call, statements, rowsRead]);
+			// On Postgres each has its turn on the account besides, whose lock answers a row.
+			const turn = kind === pgliteDatabase ? 1 : 0;
+			expect(counts(many)).toEqual(counts(few));
+			expect(counts(many)).toEqual([
+				["create", 1 + turn, 1 + turn],
+				["forks", kind === pgliteDatabase ? 2 : 3, kind === pgliteDatabase ? 4 : 1],
+				["createRefused", 1 + turn, turn],
+				// Read, refused, and read again: whether the limit refused it or another write came first.
+				["startRefused", 3 + turn, 2 + turn],
+				["start", 2 + turn, 2 + turn],
+			]);
+		},
+	);
+
 	it("sweeps saved snapshots' copies in a few statements however many there are, a page of them at a time", async () => {
 		const database = await nodeSqliteDatabase.open();
 		cleanups.push(() => database.close());
