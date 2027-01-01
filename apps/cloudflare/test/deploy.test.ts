@@ -260,13 +260,13 @@ describe("deploy config", () => {
 		);
 	});
 
-	it("seals stored secrets only once the var says so, and only with the key", () => {
+	it("seals stored secrets on the deployed stack, only with the key, and not where the var says nothing", () => {
 		const access = { KANTEL_ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com", KANTEL_ACCESS_AUD: "aud" };
 		const deployed = deployConfig(rawConfig, deployValues(configured, "deploy")).vars as Record<string, string>;
-		expect(gatewayConfig({ ...access, ...deployed }).sealStoredSecrets).toBeUndefined();
 		const key = { KANTEL_SECRETS_KEY: Buffer.alloc(32, 7).toString("base64") };
-		expect(gatewayConfig({ ...access, ...key, KANTEL_SEAL_STORED_SECRETS: "on" }).sealStoredSecrets).toBe("on");
-		expect(() => gatewayConfig({ ...access, KANTEL_SEAL_STORED_SECRETS: "on" })).toThrow("KANTEL_SECRETS_KEY");
+		expect(gatewayConfig({ ...access, ...deployed, ...key }).sealStoredSecrets).toBe("on");
+		expect(() => gatewayConfig({ ...access, ...deployed })).toThrow("KANTEL_SECRETS_KEY");
+		expect(gatewayConfig({ ...access, ...key }).sealStoredSecrets).toBeUndefined();
 		const other = { KANTEL_SECRETS_OTHER_KEYS: Buffer.alloc(32, 9).toString("base64") };
 		expect(gatewayConfig({ ...access, ...key }).otherSecretsKeys).toBeUndefined();
 		expect(gatewayConfig({ ...access, ...key, ...other }).otherSecretsKeys).toEqual([other.KANTEL_SECRETS_OTHER_KEYS]);
@@ -288,7 +288,8 @@ describe("deploy config", () => {
 	it("asks shared hosts to confine their VMs only once the var says so, read strictly", () => {
 		const access = { KANTEL_ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com", KANTEL_ACCESS_AUD: "aud" };
 		const deployed = deployConfig(rawConfig, deployValues(configured, "deploy")).vars as Record<string, string>;
-		expect(gatewayConfig({ ...access, ...deployed }).requireConfinedVms).toBeUndefined();
+		const key = { KANTEL_SECRETS_KEY: Buffer.alloc(32, 7).toString("base64") };
+		expect(gatewayConfig({ ...access, ...deployed, ...key }).requireConfinedVms).toBeUndefined();
 		expect(gatewayConfig({ ...access, KANTEL_REQUIRE_CONFINED_VMS: "on" }).requireConfinedVms).toBe(true);
 		expect(() => gatewayConfig({ ...access, KANTEL_REQUIRE_CONFINED_VMS: "yes" })).toThrow("CONFINED_VMS");
 	});

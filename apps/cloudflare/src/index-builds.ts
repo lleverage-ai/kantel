@@ -7,10 +7,10 @@ import { pendingIndexChanges } from "@kantel/compute/sql";
 import type { SqlDriver } from "@kantel/sql";
 
 /**
- * The largest store an index is built in. In one of 10 GB it takes over a minute, which is when the object is reset; in
- * a local one of 1.2 GB, half a second and 1.3 s at most.
+ * The largest store an index is built in. In one of 10 GB it takes over a minute, which is when the object is reset; with
+ * nearly 2 million records, 2.7 GB on a local disk read afresh each time, 2.7 s and 3.9 s at most.
  */
-export const BUILD_UP_TO_BYTES = 3 * 1024 ** 3;
+export const BUILD_UP_TO_BYTES = 4 * 1024 ** 3;
 /** A build that takes longer than this holds calls up too long: none is begun again in a store nearly as large. */
 export const SLOW_BUILD_MS = 10_000;
 /** How much smaller a store must be than one a build was slow in. */
