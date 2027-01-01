@@ -185,8 +185,8 @@
 		margin-left: 0;
 	}
 
-	/* In a value on a line of its own, its second line ("Since deleted") is a quiet line under it, not run on. */
-	.kt-table-cards .kt-compute-table > table > tbody > tr > td[data-phone~="line"]:not([data-phone~="last"]) > * + * {
+	/* In a labelled value on a line of its own, its second line ("Since deleted") is a quiet line under it, not run on. */
+	.kt-table-cards .kt-compute-table > table > tbody > tr > td[data-phone~="line"]:not([data-phone~="bare"]) > * + * {
 		display: block;
 		margin-left: 0;
 		font-size: var(--kt-text-xs);
