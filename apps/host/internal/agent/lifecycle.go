@@ -499,5 +499,4 @@ func (h *Host) forgetHeld(id string) {
 		_ = h.cas.Drop(id)
 	}
 	h.runs.forget(id)
-	h.fences.forget(id)
 }

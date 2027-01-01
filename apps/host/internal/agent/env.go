@@ -130,20 +130,11 @@ func writeGuestEnv(ctx context.Context, t Tier, sandboxID string, env map[string
 // set-up's write delivered after a newer set-up's write of the same path never lands over it. A fence is taken only
 // once its write is made, so a dropped write means a newer one of that path landed. The guest's write isn't cancelled
 // with the call (a cancelled call would leave it running unordered): it runs to its own end, up to fencedWriteTimeout,
-// with the path's lock held, so the next write of the path waits for it. One from before the sandbox was deleted here is
-// refused, should it be back by then (a move's return): it isn't said to be fenced, as nothing newer need have landed.
+// with the path's lock held, so the next write of the path waits for it.
 func (h *Host) fencedWrite(ctx context.Context, t Tier, p proto.FileParams, data []byte) (map[string]bool, error) {
-	s, f := h.fences.of(p.SandboxID, p.Path)
+	f := h.fences.of(p.SandboxID, p.Path)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	// Looked for again now it has a fence: one deleted before that has let go of its fences already.
-	if _, err := h.tierOf(p.SandboxID); err != nil {
-		h.fences.forget(p.SandboxID)
-		return nil, err
-	}
-	if h.fences.late(s, p) {
-		return nil, &proto.Error{Code: proto.ErrConflict, Message: fmt.Sprintf("sandbox %s has been deleted from this host since this write was asked for", p.SandboxID)}
-	}
 	if p.Fence < f.highest {
 		return map[string]bool{"ok": true, "fenced": true}, nil
 	}
@@ -153,7 +144,6 @@ func (h *Host) fencedWrite(ctx context.Context, t Tier, p proto.FileParams, data
 		return nil, err
 	}
 	f.highest = p.Fence
-	h.fences.took(s, p)
 	return map[string]bool{"ok": true}, nil
 }
 
@@ -161,89 +151,36 @@ func (h *Host) fencedWrite(ctx context.Context, t Tier, p proto.FileParams, data
 // is at most 1 MiB, so this is far past any healthy write.
 const fencedWriteTimeout = 2 * time.Minute
 
-// writeFences are the fences of the paths written with one, of the sandboxes here, and the highest of each sandbox lately
-// deleted, kept for as long as a write from before that can still be on its way (endedAdmissionsKept).
+// writeFences are the fences of the paths lately written with one, by sandbox and path.
 type writeFences struct {
-	mu        sync.Mutex
-	bySandbox map[string]*sandboxFences
-	deleted   map[string]deletedFence
-}
-
-// sandboxFences are one sandbox's, by path, and the highest of them all. deleted is once it has been.
-type sandboxFences struct {
-	byPath  map[string]*fence
-	highest int64
-	deleted bool
+	mu     sync.Mutex
+	byPath map[string]*fence
 }
 
 // fence is one sandbox path's highest set-up fence taken, and the lock its fenced writes are made under.
 type fence struct {
 	mu      sync.Mutex
 	highest int64
+	// asked is when a write last asked for it, under writeFences.mu.
+	asked time.Time
 }
 
-type deletedFence struct {
-	highest int64
-	at      time.Time
-}
-
-// of is a sandbox's fences, and its fence of a path.
-func (w *writeFences) of(sandboxID, path string) (*sandboxFences, *fence) {
+// of is the fence of a sandbox's path. One that no write has asked for in endedAdmissionsKept is let go of, its sandbox
+// here or not: no write is under way with it, nor is an older one still to come.
+func (w *writeFences) of(sandboxID, path string) *fence {
+	now := time.Now()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	s := w.bySandbox[sandboxID]
-	if s == nil {
-		s = &sandboxFences{byPath: map[string]*fence{}}
-		if w.bySandbox == nil {
-			w.bySandbox = map[string]*sandboxFences{}
-		}
-		w.bySandbox[sandboxID] = s
+	maps.DeleteFunc(w.byPath, func(_ string, f *fence) bool { return now.Sub(f.asked) > endedAdmissionsKept })
+	if w.byPath == nil {
+		w.byPath = map[string]*fence{}
 	}
-	f := s.byPath[path]
+	key := sandboxID + "\x00" + path
+	f := w.byPath[key]
 	if f == nil {
 		f = &fence{}
-		s.byPath[path] = f
+		w.byPath[key] = f
 	}
-	return s, f
-}
-
-// late is whether a write is from before its sandbox was deleted here: it waited with that one's fences, or carries none
-// past what that one had taken.
-func (w *writeFences) late(s *sandboxFences, p proto.FileParams) bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return s.deleted || p.Fence <= w.deleted[p.SandboxID].highest
-}
-
-// took records a write made.
-func (w *writeFences) took(s *sandboxFences, p proto.FileParams) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	s.highest = max(s.highest, p.Fence)
-	if s.deleted {
-		w.rememberLocked(p.SandboxID, s.highest)
-	}
-}
-
-// forget lets go of a deleted sandbox's fences, all but the highest. It waits for no write under way.
-func (w *writeFences) forget(sandboxID string) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	maps.DeleteFunc(w.deleted, func(_ string, d deletedFence) bool { return time.Since(d.at) > endedAdmissionsKept })
-	s := w.bySandbox[sandboxID]
-	if s == nil {
-		return
-	}
-	s.deleted = true
-	delete(w.bySandbox, sandboxID)
-	if s.highest > 0 {
-		w.rememberLocked(sandboxID, s.highest)
-	}
-}
-
-func (w *writeFences) rememberLocked(sandboxID string, highest int64) {
-	if w.deleted == nil {
-		w.deleted = map[string]deletedFence{}
-	}
-	w.deleted[sandboxID] = deletedFence{highest: max(highest, w.deleted[sandboxID].highest), at: time.Now()}
+	f.asked = now
+	return f
 }
