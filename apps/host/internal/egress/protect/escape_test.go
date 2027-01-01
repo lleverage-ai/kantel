@@ -4,11 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // awkwardValue has a character each echo might escape: JSON's quote, backslash and control characters (a newline,
@@ -301,4 +306,403 @@ func TestRelayScrubsEscapedEchoes(t *testing.T) {
 		checkFrame(t, recvFrame(t, h.atClient), wantFrame{opPing, "p " + phAwkward})
 		h.finish(t)
 	})
+}
+
+// referenceStep is the unoptimised scrubber algorithm (single-byte start gate, uncached scratch, general hex and
+// reference decoders) used to verify the optimised scrubber produces identical output and holdback over random inputs.
+func referenceStep(sc *scrubber, buf []byte, eof bool) ([]byte, int) {
+	type refState struct{ off, k int }
+	type refDecoder struct {
+		buf   []byte
+		eof   bool
+		short bool
+		memo  map[int]memoed
+	}
+	var units func(d *refDecoder, off, depth int) []unit
+	var hexReadFn func(d *refDecoder, off, n, depth int) []hexRead
+	hexReadFn = func(d *refDecoder, off, n, depth int) []hexRead {
+		reads := []hexRead{{0, off}}
+		for range n {
+			var next []hexRead
+			for _, r := range reads {
+				for _, u := range units(d, r.end, depth) {
+					c, ok := u.single()
+					if !ok {
+						continue
+					}
+					if v, ok := hexValue(c); ok && v < 16 {
+						next = append(next, hexRead{r.v<<4 | v, u.end})
+					}
+				}
+			}
+			if len(next) == 0 {
+				return nil
+			}
+			reads = next
+		}
+		slices.SortFunc(reads, func(a, b hexRead) int {
+			if a.end != b.end {
+				if a.end < b.end {
+					return -1
+				}
+				return 1
+			}
+			if a.v < b.v {
+				return -1
+			}
+			if a.v > b.v {
+				return 1
+			}
+			return 0
+		})
+		return slices.Compact(reads)
+	}
+	units = func(d *refDecoder, off, depth int) []unit {
+		if off >= len(d.buf) {
+			if !d.eof {
+				d.short = true
+			}
+			return nil
+		}
+		if depth == 0 || !escapeStart[d.buf[off]] {
+			return []unit{byteUnit(d.buf[off], off+1)}
+		}
+		key := off*(scrubDepth+1) + depth
+		if m, ok := d.memo[key]; ok {
+			d.short = d.short || m.short
+			return m.units
+		}
+		was := d.short
+		d.short = false
+		var dst []unit
+		for _, u := range units(d, off, depth-1) {
+			dst = append(dst, u)
+			c, ok := u.single()
+			if !ok {
+				continue
+			}
+			switch c {
+			case '+':
+				dst = append(dst, byteUnit(' ', u.end))
+			case '%':
+				for _, h := range hexReadFn(d, u.end, 2, depth-1) {
+					dst = append(dst, byteUnit(byte(h.v), h.end))
+				}
+			case '\\':
+				for _, bu := range units(d, u.end, depth-1) {
+					bc, ok := bu.single()
+					if !ok {
+						continue
+					}
+					if to := shortEscapes[bc]; to != 0 {
+						dst = append(dst, byteUnit(to, bu.end))
+						continue
+					}
+					switch bc {
+					case 'x':
+						for _, h := range hexReadFn(d, bu.end, 2, depth-1) {
+							dst = append(dst, byteUnit(byte(h.v), h.end))
+						}
+					case 'u':
+						for _, h := range hexReadFn(d, bu.end, 4, depth-1) {
+							r := rune(h.v)
+							if !utf16.IsSurrogate(r) {
+								dst = append(dst, runeUnit(r, h.end))
+								continue
+							}
+							for _, bs := range units(d, h.end, depth-1) {
+								if sc2, ok := bs.single(); !ok || sc2 != '\\' {
+									continue
+								}
+								for _, uu := range units(d, bs.end, depth-1) {
+									if sc2, ok := uu.single(); ok && sc2 == 'u' {
+										for _, lo := range hexReadFn(d, uu.end, 4, depth-1) {
+											if cp := utf16.DecodeRune(r, rune(lo.v)); cp != utf8.RuneError {
+												dst = append(dst, runeUnit(cp, lo.end))
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			case '&':
+				type partial struct {
+					text [8]byte
+					n    int
+					end  int
+				}
+				frontier := []partial{{end: u.end}}
+				for range 9 {
+					var next []partial
+					for _, p := range frontier {
+						for _, ru := range units(d, p.end, depth-1) {
+							rc, ok := ru.single()
+							if !ok {
+								continue
+							}
+							if rc == ';' {
+								if r, ok := referenceRune(string(p.text[:p.n])); ok {
+									dst = append(dst, runeUnit(r, ru.end))
+								}
+								continue
+							}
+							if (isAlnum(rc) || rc == '#') && p.n < len(p.text) {
+								q := p
+								q.text[q.n] = rc
+								q.n++
+								q.end = ru.end
+								next = append(next, q)
+							}
+						}
+					}
+					if len(next) == 0 {
+						break
+					}
+					frontier = next
+				}
+			}
+		}
+		if d.memo == nil {
+			d.memo = map[int]memoed{}
+		}
+		d.memo[key] = memoed{dst, d.short}
+		d.short = was || d.short
+		return dst
+	}
+	match := func(d *refDecoder, v []byte, s, depth int) int {
+		k := 0
+		for k < len(v) {
+			if s+k >= len(d.buf) {
+				if !d.eof {
+					d.short = true
+				}
+				return -1
+			}
+			c := d.buf[s+k]
+			if depth > 0 && escapeStart[c] {
+				break
+			}
+			if c != v[k] {
+				return -1
+			}
+			k++
+		}
+		if k == len(v) {
+			return s + k
+		}
+		best := -1
+		frontier := []refState{{s + k, k}}
+		seen := map[refState]struct{}{}
+	walks:
+		for len(frontier) > 0 {
+			st := frontier[len(frontier)-1]
+			frontier = frontier[:len(frontier)-1]
+			for st.k < len(v) {
+				if st.off >= len(d.buf) {
+					if !d.eof {
+						d.short = true
+					}
+					continue walks
+				}
+				c := d.buf[st.off]
+				if escapeStart[c] {
+					break
+				}
+				if c != v[st.k] {
+					continue walks
+				}
+				st.off++
+				st.k++
+			}
+			if st.k == len(v) {
+				best = max(best, st.off)
+				continue
+			}
+			if _, ok := seen[st]; ok {
+				continue
+			}
+			seen[st] = struct{}{}
+			for _, u := range units(d, st.off, depth) {
+				if bytes.HasPrefix(v[st.k:], u.b[:u.n]) {
+					frontier = append(frontier, refState{u.end, st.k + u.n})
+				}
+			}
+		}
+		return best
+	}
+
+	d := refDecoder{buf: buf, eof: eof}
+	var dst []byte
+	pos := 0
+	for s := 0; s < len(buf); s++ {
+		if !sc.starts[buf[s]] || (escapeStart[buf[s]] && !sc.mayBegin(buf, s)) {
+			continue
+		}
+		end, which := -1, -1
+		d.short = false
+		if len(d.memo) > 0 {
+			clear(d.memo)
+		}
+		candidates := sc.byFirst[buf[s]]
+		if escapeStart[buf[s]] {
+			candidates = sc.all
+		}
+		var tied []int
+		for _, i := range candidates {
+			e := match(&d, sc.values[i], s, scrubDepth)
+			switch {
+			case e < 0 || e < end:
+			case e > end:
+				end, which, tied = e, i, tied[:0]
+			default:
+				tied = append(tied, i)
+			}
+		}
+		if len(tied) > 0 {
+			tied = append([]int{which}, tied...)
+			for depth := 0; depth < scrubDepth; depth++ {
+				if i := slices.IndexFunc(tied, func(i int) bool { return match(&d, sc.values[i], s, depth) == end }); i >= 0 {
+					which = tied[i]
+					break
+				}
+			}
+		}
+		if d.short {
+			dst = append(dst, buf[pos:s]...)
+			return dst, s
+		}
+		if which < 0 {
+			continue
+		}
+		dst = append(dst, buf[pos:s]...)
+		dst = append(dst, sc.repl[which]...)
+		pos = end
+		s = end - 1
+	}
+	dst = append(dst, buf[pos:]...)
+	return dst, len(buf)
+}
+
+// TestScrubberMatchesReferenceOverRandomInputs checks the optimised scrubber produces bit-for-bit identical output and
+// streaming holdback to the unoptimised single-byte algorithm across thousands of random secret sets and inputs.
+func TestScrubberMatchesReferenceOverRandomInputs(t *testing.T) {
+	rng := rand.New(rand.NewPCG(20270101, 6))
+	// Alphabet dense with escape starts, hex digits, HTML reference syntax, spaces, quotes and UTF-8.
+	secretPool := []string{"a", "b", "c", "A", "0", " ", "%", "+", "\\", "&", ";", "#", "x", "u", "\"", "'", "<", ">", "\n", "ä", "😀"}
+	noisePool := []string{"a", "b", "c", "d", "e", "f", "0", "2", "5", " ", "%", "%20", "%25", "+", "\\", `\"`, `\\`, `\u00`, `\x`, "&", "&amp;", "&lt;", "&#34;", "&#x22;", ";", "#", "=", "x", "u", "ä", "😀"}
+
+	randSecret := func(minLen, maxLen int) string {
+		n := minLen + rng.IntN(maxLen-minLen+1)
+		var b strings.Builder
+		for range n {
+			b.WriteString(secretPool[rng.IntN(len(secretPool))])
+		}
+		return b.String()
+	}
+
+	escapeOnce := func(s string) string {
+		switch rng.IntN(5) {
+		case 0:
+			return s
+		case 1:
+			return url.QueryEscape(s)
+		case 2:
+			raw, _ := json.Marshal(s)
+			return string(raw[1 : len(raw)-1])
+		case 3:
+			// Percent-escape random bytes.
+			var b strings.Builder
+			for i := range len(s) {
+				if rng.IntN(2) == 0 {
+					fmt.Fprintf(&b, "%%%02X", s[i])
+				} else {
+					b.WriteByte(s[i])
+				}
+			}
+			return b.String()
+		default:
+			var b strings.Builder
+			for _, r := range s {
+				switch rng.IntN(3) {
+				case 0:
+					fmt.Fprintf(&b, "&#%d;", r)
+				case 1:
+					fmt.Fprintf(&b, "&#x%x;", r)
+				default:
+					b.WriteRune(r)
+				}
+			}
+			return b.String()
+		}
+	}
+
+	for trial := range 80 {
+		numSecrets := 1 + rng.IntN(25)
+		entries := make([]Entry, 0, numSecrets+2)
+		// Include edge-case secrets in early trials (1-byte, escape-starting, overlapping escaped forms).
+		if trial%4 == 0 {
+			entries = append(entries,
+				Entry{Placeholder: "kph_single_a", Value: "a"},
+				Entry{Placeholder: "kph_space", Value: "a b"},
+				Entry{Placeholder: "kph_plus", Value: "a+b"},
+			)
+		}
+		for i := range numSecrets {
+			minL := 2
+			if trial%5 == 0 && i == 0 {
+				minL = 1
+			}
+			entries = append(entries, Entry{
+				Placeholder: fmt.Sprintf("kph_%02d_%02d", trial, i),
+				Value:       randSecret(minL, 8),
+			})
+		}
+		sc := newScrubber(entries)
+		if sc == nil {
+			continue
+		}
+		for sample := range 40 {
+			var b strings.Builder
+			parts := 1 + rng.IntN(16)
+			for range parts {
+				switch rng.IntN(4) {
+				case 0, 1:
+					// Plain/escape noise.
+					for range 1 + rng.IntN(6) {
+						b.WriteString(noisePool[rng.IntN(len(noisePool))])
+					}
+				case 2:
+					// Whole secret, escaped 0..2 times.
+					v := entries[rng.IntN(len(entries))].Value
+					s := escapeOnce(v)
+					if rng.IntN(3) == 0 {
+						s = escapeOnce(s)
+					}
+					b.WriteString(s)
+				case 3:
+					// Truncated secret prefix (near-miss / streaming holdback stress).
+					v := entries[rng.IntN(len(entries))].Value
+					s := escapeOnce(v)
+					if len(s) > 1 {
+						s = s[:1+rng.IntN(len(s)-1)]
+					}
+					b.WriteString(s)
+				}
+			}
+			input := []byte(b.String())
+			for _, eof := range []bool{true, false} {
+				wantOut, wantUsed := referenceStep(sc, input, eof)
+				gotOut, gotUsed, err := sc.step(nil, input, eof)
+				if err != nil {
+					t.Fatalf("trial %d sample %d eof=%v: unexpected err %v", trial, sample, eof, err)
+				}
+				if gotUsed != wantUsed || !bytes.Equal(gotOut, wantOut) {
+					t.Fatalf("trial %d sample %d eof=%v input=%q:\n got  used=%d out=%q\n want used=%d out=%q",
+						trial, sample, eof, input, gotUsed, gotOut, wantUsed, wantOut)
+				}
+			}
+		}
+	}
 }
