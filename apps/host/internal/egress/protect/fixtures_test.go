@@ -38,3 +38,12 @@ func testStore() *Store {
 		return Table{Version: 1, Entries: testEntries()}, nil
 	})
 }
+
+// entriesOf are a sandbox's entries as s has them now.
+func entriesOf(s *Store, sandboxID string) ([]Entry, error) {
+	f, err := s.Snapshot(context.Background(), sandboxID)
+	if err != nil {
+		return nil, err
+	}
+	return f.Entries(), nil
+}

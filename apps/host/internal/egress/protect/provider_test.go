@@ -168,7 +168,7 @@ func TestStoreResolvesOnlyTheCallingSandboxsPlaceholders(t *testing.T) {
 		}
 	}
 	// Fixed, a request's view of one sandbox's entries, denies the other's too.
-	entries, err := s.Values(ctx, "sbx-fork")
+	entries, err := entriesOf(s, "sbx-fork")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestStoreValuesInterceptsAndForget(t *testing.T) {
 		entries[1].Bindings = append(entries[1].Bindings, Binding{Host: "*.Example.com."}, Binding{Host: "registry.npmjs.org"})
 		return Table{Version: 1, Entries: entries}, nil
 	})
-	entries, err := s.Values(context.Background(), "sbx-1")
+	entries, err := entriesOf(s, "sbx-1")
 	if err != nil || len(entries) != 2 {
 		t.Fatalf("Values: %d entries, %v", len(entries), err)
 	}
@@ -197,7 +197,7 @@ func TestStoreValuesInterceptsAndForget(t *testing.T) {
 		t.Fatalf("Intercepts = %v, want %v", hosts, want)
 	}
 	s.Forget("sbx-1")
-	if _, err := s.Values(context.Background(), "sbx-1"); err != nil {
+	if _, err := entriesOf(s, "sbx-1"); err != nil {
 		t.Fatal(err)
 	}
 	if n := calls.Load(); n != 2 {
