@@ -6,7 +6,7 @@ import type { SandboxBackend } from "../src/backend.ts";
 import type { ComputeApi } from "../src/http.ts";
 import { joinTokenSpender } from "../src/join-tokens.ts";
 import { SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
-import { type ComputeStore, createMemoryStore, fenceClosedAccounts } from "../src/store.ts";
+import { type ComputeStore, createMemoryStore, fenceClosedAccounts, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
 import { refOf, sizedBackend } from "./snapshot-fixture.ts";
@@ -845,6 +845,122 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 		await pass(60 * 60_000);
 		expect(order).toEqual(["revoked host_own", `deleted ${STUB_HOST_ID}/ks_one`]);
 		expect(await left()).toBeUndefined();
+	});
+
+	/**
+	 * Ann with a sandbox on each of `on`, stored as her account closes, the last of them first to be cleared, and two
+	 * hosts of her own. A host's calls fail while it is `away`; once it is revoked, what it had is written off.
+	 */
+	async function sandboxesLeftOn(on: readonly string[], ...out: readonly string[]) {
+		const store = await make();
+		const clock = { at: Date.UTC(2026, 0, 1) };
+		const stub = createStubBackend();
+		const away = new Set(out);
+		const revoked = new Set<string>();
+		const order: string[] = [];
+		let personal = "";
+		const backend: SandboxBackend = {
+			...stub,
+			capabilities: async () => {
+				const base = await stub.capabilities();
+				const [known] = base.hosts;
+				if (known === undefined || personal === "") return base;
+				const own = ["host_own", "host_near"].filter((id) => !revoked.has(id));
+				const hosts = own.map((id) => ({ ...known, id, connected: !away.has(id), accountId: personal }));
+				return { ...base, hosts: [...base.hosts, ...hosts] };
+			},
+			destroy: async (_sandboxId, { hostId = "" } = {}) => {
+				if (away.has(hostId) && !revoked.has(hostId)) throw new KantelError("unavailable", "The host isn't connected");
+				order.push(`${revoked.has(hostId) ? "written off" : "destroyed"} on ${hostId}`);
+			},
+			joinedHosts: whole({
+				update: async () => undefined,
+				revoke: async (hostId) => {
+					revoked.add(hostId);
+					order.push(`revoked ${hostId}`);
+				},
+			}),
+		};
+		const { api, ann } = setup(backend, { store, accountHosts: true, now: () => clock.at++ });
+		const late: StoredSandbox[] = [];
+		for (const hostId of on) {
+			const { id } = await ann.createSandbox({ type: "microvm", autoStopMinutes: null, wait: true });
+			await ann.takeSnapshot(id, {});
+			const stored = await store.sandboxes.get(id);
+			if (stored === undefined) throw new Error("no sandbox");
+			late.push({ ...stored, hostId });
+			await store.sandboxes.delete(id);
+		}
+		personal = (await ann.getCaller()).accountId;
+		const update = store.accounts.update.bind(store.accounts);
+		store.accounts.update = async (...args) => {
+			const written = await update(...args);
+			if (written?.closedAt !== undefined) for (const sandbox of late.splice(0)) await store.sandboxes.put(sandbox);
+			return written;
+		};
+		await ann.deleteCaller();
+		/** The deletion's next pass, `ms` from now. */
+		const pass = async (ms: number) => {
+			clock.at += ms;
+			await api.service.runDuties();
+			await api.service.idle();
+		};
+		const left = async () => (await store.sandboxes.list({ accountId: personal })).map(({ hostId }) => hostId);
+		const deletion = () => store.deletions.get("usr_ann");
+		return { store, personal, away, revoked, order, pass, left, deletion };
+	}
+
+	it("clears the rest of an account while its own host is away with a sandbox, and keeps that host's credential", async () => {
+		const { store, personal, away, order, pass, left, deletion } = await sandboxesLeftOn(
+			[STUB_HOST_ID, "host_near", "host_own"],
+			"host_own",
+		);
+		for (const ms of [0, 23 * 60 * 60_000]) {
+			await pass(ms);
+			expect(order).toEqual(["destroyed on host_near", `destroyed on ${STUB_HOST_ID}`]);
+			expect(await left()).toEqual(["host_own"]);
+			expect(await store.snapshots.list({ accountId: personal })).toEqual([]);
+			expect(await deletion()).toMatchObject({ stage: "running", lastError: expect.stringContaining("sandboxes") });
+		}
+		away.clear();
+		await pass(30 * 60_000);
+		expect(order.slice(2)).toEqual(["destroyed on host_own", "revoked host_own", "revoked host_near"]);
+		expect(await left()).toEqual([]);
+		await pass(60 * 60_000);
+		expect((await deletion())?.stage).toBe("done");
+	});
+
+	it("revokes an account's own host after a day though a sandbox is still there, and writes the sandbox off", async () => {
+		const { store, personal, order, pass, left, deletion } = await sandboxesLeftOn(
+			["host_near", "host_own"],
+			"host_own",
+		);
+		await pass(25 * 60 * 60_000);
+		// What is on the host that answers went first.
+		expect(order).toEqual(["destroyed on host_near", "revoked host_own", "revoked host_near"]);
+		await pass(60 * 60_000);
+		expect(order.slice(3)).toEqual(["written off on host_own"]);
+		expect(await left()).toEqual([]);
+		await pass(60 * 60_000);
+		expect((await deletion())?.stage).toBe("done");
+		expect(await store.accounts.get(personal)).toBeUndefined();
+	});
+
+	it("waits for a shared host that is away with a sandbox, however long, until it is back or revoked", async () => {
+		for (const ends of ["back", "revoked"] as const) {
+			const { away, revoked, order, pass, left, deletion } = await sandboxesLeftOn([STUB_HOST_ID], STUB_HOST_ID);
+			await pass(48 * 60 * 60_000);
+			expect(order).toEqual(["revoked host_own", "revoked host_near"]);
+			expect(await left()).toEqual([STUB_HOST_ID]);
+			expect(await deletion()).toMatchObject({ stage: "running", lastError: expect.stringContaining("sandboxes") });
+			if (ends === "back") away.clear();
+			else revoked.add(STUB_HOST_ID);
+			await pass(60 * 60_000);
+			expect(order.slice(2)).toEqual([`${ends === "back" ? "destroyed" : "written off"} on ${STUB_HOST_ID}`]);
+			await pass(60 * 60_000);
+			expect((await deletion())?.stage).toBe("done");
+			expect(await left()).toEqual([]);
+		}
 	});
 
 	it("joins no host with a token whose account has closed", async () => {

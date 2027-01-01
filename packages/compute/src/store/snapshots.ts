@@ -120,13 +120,13 @@ export interface SnapshotsStore {
 		change: (current: StoredSnapshot) => StoredSnapshot,
 	): Promise<StoredSnapshot | "named" | undefined>;
 	/**
-	 * Up to `limit` non-deleting snapshots matching `where`, newest first (`createdAt` descending, then `seq` descending,
-	 * as `newestFirst`), strictly past `after` when given. SQL stores walk an index on the narrowed key without
-	 * reading the rest of the account's snapshot history.
+	 * Up to `limit` snapshots matching `where`, newest first (`createdAt` descending, then `seq` descending, as
+	 * `newestFirst`), strictly past `after` when given; those being deleted only with `deleting`. SQL stores walk an
+	 * index on the narrowed key without reading the rest of the account's snapshot history.
 	 */
 	listSnapshotsPage(
 		where: { readonly accountId: string; readonly sandboxId?: string; readonly kind?: computeSchema.SnapshotKind },
-		options: { readonly limit: number; readonly after?: NewestCursor },
+		options: { readonly limit: number; readonly after?: NewestCursor; readonly deleting?: boolean },
 	): Promise<NewestPage<StoredSnapshot>>;
 	/**
 	 * Non-deleting saved snapshots with a `ref`, projecting only the fields `diskView` needs so a host list reads them
@@ -279,7 +279,7 @@ export function memorySnapshots(
 					record.accountId === where.accountId &&
 					(where.sandboxId === undefined || record.sandboxId === where.sandboxId) &&
 					(where.kind === undefined || record.kind === where.kind) &&
-					record.state !== "deleting",
+					(page.deleting === true || record.state !== "deleting"),
 				page,
 			),
 		async listSavedSnapshotsForDisk() {

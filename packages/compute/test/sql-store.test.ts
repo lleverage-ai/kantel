@@ -1057,6 +1057,14 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		expect(ids(byKind.items)).toEqual(["snap_2", "snap_0"]);
 		const bySbx = await store.listSnapshotsPage({ accountId: "acc_a", sandboxId: "sbx_2" }, { limit: 10 });
 		expect(ids(bySbx.items)).toEqual(["snap_3"]);
+		// Those being deleted too, for an account's deletion.
+		const leaving = await store.listSnapshotsPage({ accountId: "acc_a" }, { limit: 2, deleting: true });
+		expect(ids(leaving.items)).toEqual(["snap_4", "snap_3"]);
+		const ofSbx = await store.listSnapshotsPage(
+			{ accountId: "acc_a", sandboxId: "sbx_2" },
+			{ limit: 9, deleting: true },
+		);
+		expect(ids(ofSbx.items)).toEqual(["snap_4", "snap_3"]);
 
 		for (let i = 0; i < 4; i++) {
 			await store.deliveries.put({

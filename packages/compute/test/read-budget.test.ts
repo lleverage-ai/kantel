@@ -770,6 +770,49 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		expect(await sql.sandboxes.list({ accountId: box.accountId })).toEqual([]);
 	});
 
+	it.each([nodeSqliteDatabase, pgliteDatabase])(
+		"pages an account's and a sandbox's snapshots by their index as they are deleted, whatever others have ($name)",
+		async (kind) => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const paged: { readonly sql: string; readonly params: readonly SqlValue[] }[] = [];
+			const store = createSqlComputeStore({
+				...database.driver,
+				query(sql, params = []) {
+					if (/kind = 'snapshots' .*ORDER BY .*\sLIMIT \?$/s.test(sql)) paged.push({ sql, params });
+					return database.driver.query(sql, params);
+				},
+			});
+			const { ann, tom } = setup({ ...createStubBackend(), usageReports: undefined }, { store, now: () => NOW });
+			const box = await ann.createSandbox({ type: "microvm", wait: true });
+			const proto = (await store.snapshots.get((await ann.takeSnapshot(box.id, {})).id)) as StoredSnapshot;
+			await ann.deleteSandbox(box.id);
+			const { accountId: other } = await tom.getCaller();
+			const seed = (at: number, fields: Partial<StoredSnapshot>) =>
+				store.snapshots.put({ ...proto, id: `snap_${at}`, ref: `ref_${at}`, createdAt: NOW + (at % 50), ...fields });
+			// The sandbox's, some on their way out already; the account's own, of no sandbox there; and another account's.
+			for (let at = 0; at < 130; at++) await seed(at, at % 10 === 0 ? { state: "deleting" } : {});
+			for (let at = 130; at < 260; at++) await seed(at, { sandboxId: "sbx_gone" });
+			for (let at = 260; at < 700; at++) await seed(at, { accountId: other, sandboxId: "sbx_other" });
+			const postgres = database.driver.dialect === "postgres";
+			if (postgres) await database.driver.query("ANALYZE compute_api_records");
+
+			paged.splice(0);
+			await ann.deleteCaller();
+			expect(await store.snapshots.list({ accountId: box.accountId })).toEqual([]);
+			expect(await store.snapshots.list({ accountId: other })).toHaveLength(440);
+			// Two pages of the sandbox's, then two of the account's.
+			expect(paged).toHaveLength(4);
+			for (const [at, { sql, params }] of paged.entries()) {
+				const rows = await database.driver.query(`EXPLAIN ${postgres ? "" : "QUERY PLAN "}${sql}`, params);
+				const plan = rows.map((row) => String(row.detail ?? row["QUERY PLAN"])).join("\n");
+				expect(plan).toContain(`compute_api_records_snapshots_by_${at < 2 ? "sandbox" : "account"}_created`);
+				expect(plan).not.toMatch(/Seq Scan|TEMP B-TREE/);
+			}
+		},
+	);
+
 	it("deletes NUL-bearing rows directly in Postgres SQL, not one by one", {
 		timeout: pgliteDatabase.testTimeoutMs,
 	}, async () => {
