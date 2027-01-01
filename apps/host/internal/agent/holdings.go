@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"sync"
@@ -13,6 +14,9 @@ import (
 // HoldingsRefreshEvery is how often the host re-reads its holdings directories from disk even when no mutation was
 // recorded, and how often a connection with Welcome.HoldingsDelta sends a full holdings report as a safety resync.
 const HoldingsRefreshEvery = 5 * time.Minute
+
+// holdingsCheck is how often a host looks whether what it holds has changed since its last heartbeat (heartbeats).
+const holdingsCheck = time.Second
 
 const (
 	holdingsMaskSticky uint8 = 1 << iota
@@ -139,6 +143,38 @@ func (h *Host) readHoldings() ([]proto.StickyDiskHolding, map[string][]proto.Obj
 	cache.sticky = sticky
 	cache.holdings = holdings
 	return cloneStickyHoldings(sticky), cloneObjectHoldings(holdings)
+}
+
+// heartbeats calls beat every so often until ctx ends or it fails, and early, at most once a check, when what the host
+// holds has changed: a snapshot just saved or fetched here can be fetched, or started from, only once Kantel is told.
+func (h *Host) heartbeats(ctx context.Context, every, check time.Duration, beat func() error) error {
+	generation := func() uint64 { return 0 }
+	if tracker, ok := h.tiers[microvm.Tier].(holdingsTracker); ok {
+		generation = tracker.HoldingsGeneration
+	}
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	checks := time.NewTicker(check)
+	defer checks.Stop()
+	// None told yet: the hello may have been before the last change.
+	var told uint64
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		case <-checks.C:
+			if generation() == told {
+				continue
+			}
+			ticker.Reset(every)
+		}
+		// Read before the heartbeat is made, so a change that misses it brings another.
+		told = generation()
+		if err := beat(); err != nil {
+			return err
+		}
+	}
 }
 
 func cloneStickyHoldings(src []proto.StickyDiskHolding) []proto.StickyDiskHolding {

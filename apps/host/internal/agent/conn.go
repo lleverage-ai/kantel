@@ -378,18 +378,11 @@ func (h *Host) connectOnce(parent context.Context, update Updater, dialBy time.T
 		beat = 15
 	}
 	go func() {
-		ticker := time.NewTicker(time.Duration(beat) * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if err := s.send(ctx, proto.Message{Type: "heartbeat", Heartbeat: &proto.Heartbeat{Capacity: h.heartbeatCapacity(holdingsDelta)}}); err != nil {
-					cancel()
-					return
-				}
-			}
+		err := h.heartbeats(ctx, time.Duration(beat)*time.Second, holdingsCheck, func() error {
+			return s.send(ctx, proto.Message{Type: "heartbeat", Heartbeat: &proto.Heartbeat{Capacity: h.heartbeatCapacity(holdingsDelta)}})
+		})
+		if err != nil {
+			cancel()
 		}
 	}()
 	for {
