@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/microvm"
@@ -32,9 +33,22 @@ func (h *Host) listSnapshots(_ context.Context, p proto.SnapshotParams) (any, er
 	return map[string]any{"snapshots": out, "shared": shared}, nil
 }
 
+// toMake says of a call that makes a snapshot that it is under way (Host.makingSnapshots), until the func it answers is
+// called. Said on the link's reader, before the call's own goroutine starts, so a delete read after it always finds it.
+func (h *Host) toMake(m proto.Message) func() {
+	if m.Method != proto.MethodSnapshotSave && m.Method != proto.MethodSnapshotKeep {
+		return func() {}
+	}
+	var p proto.SnapshotParams
+	if json.Unmarshal(m.Params, &p) != nil {
+		// The call is refused for them.
+		return func() {}
+	}
+	return h.makingSnapshots.begin(p.SnapshotID, "")
+}
+
 // saveSnapshot is snapshot.save.
 func (h *Host) saveSnapshot(ctx context.Context, p proto.SnapshotParams) (any, error) {
-	defer h.makingSnapshots.begin(p.SnapshotID, "")()
 	t, err := h.tierOf(p.SandboxID)
 	if err != nil {
 		return nil, err
@@ -44,7 +58,6 @@ func (h *Host) saveSnapshot(ctx context.Context, p proto.SnapshotParams) (any, e
 
 // keepSnapshot is snapshot.keep.
 func (h *Host) keepSnapshot(ctx context.Context, p proto.SnapshotParams) (any, error) {
-	defer h.makingSnapshots.begin(p.SnapshotID, "")()
 	t, err := h.tierOfSnapshot(p.From)
 	if err != nil {
 		return nil, err

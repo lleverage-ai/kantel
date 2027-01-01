@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -86,6 +87,8 @@ type makingTier struct {
 	made       sync.Map
 }
 
+func (f *makingTier) Usage() (int64, int, int) { return 0, 0, 0 }
+
 func (f *makingTier) HasSnapshot(id string) bool {
 	_, ok := f.made.Load(id)
 	return ok || id == "snap_source"
@@ -113,45 +116,54 @@ func (f *makingTier) DeleteSnapshot(id string) error {
 	return nil
 }
 
-// A snapshot still being made can't be deleted: not_found would say that nothing of it will be here.
+// A snapshot still being made can't be deleted, asked as soon as it has been sent for: not_found would say that nothing of
+// it will be here.
 func TestASnapshotBeingMadeIsNotSaidToHaveGone(t *testing.T) {
 	tier := newLifecycleTier()
 	tier.running["sbx_running"] = true
 	h := newLifecycleHost(t, tier)
 	slow := &makingTier{Tier: h.tiers[h.order[0]], begun: make(chan struct{}), let: make(chan struct{})}
 	h.tiers[h.order[0]] = slow
-	code := func(err error) string {
-		var e *proto.Error
-		errors.As(err, &e)
-		if e == nil {
-			return ""
-		}
-		return e.Code
-	}
-	remove := func(id string) error {
-		return call(t, h, proto.MethodSnapshotDel, proto.SnapshotParams{SnapshotID: id})
-	}
-	for id, method := range map[string]string{"snap_saved": proto.MethodSnapshotSave, "snap_kept": proto.MethodSnapshotKeep} {
-		done := make(chan error, 1)
-		go func() {
-			done <- call(t, h, method, proto.SnapshotParams{SnapshotID: id, SandboxID: "sbx_running", From: "snap_source"})
-		}()
-		<-slow.begun
-		if err := remove(id); code(err) != proto.ErrConflict {
-			t.Errorf("%s, still being made: %v", id, err)
-		}
-		slow.let <- struct{}{}
-		if err := <-done; err != nil {
-			t.Fatal(err)
-		}
-		if err := remove(id); err != nil {
-			t.Errorf("%s, made: %v", id, err)
-		}
-		if err := remove(id); code(err) != proto.ErrNotFound {
-			t.Errorf("%s, deleted: %v", id, err)
-		}
-	}
+	l := next(t, runLinked(t, h))
 	if !slices.Contains(h.makeFacts().Features, proto.FeatureSnapshotMaking) {
 		t.Error("the host doesn't say so")
+	}
+	remove := func(id string) string {
+		l.send(proto.Message{ID: "delete", Method: proto.MethodSnapshotDel}, proto.SnapshotParams{SnapshotID: id})
+		answer := l.result()
+		if answer.ID != "delete" {
+			t.Fatalf("%s: answered %+v", id, answer)
+		}
+		if answer.Error == nil {
+			return ""
+		}
+		return answer.Error.Code
+	}
+	for n := range 40 {
+		id, ask := fmt.Sprintf("snap_%d", n), proto.Message{ID: "make", Method: proto.MethodSnapshotSave}
+		if n%2 == 1 {
+			ask.Method = proto.MethodSnapshotKeep
+		}
+		if n%4 > 1 {
+			ask.OperationID = "op_" + id
+		}
+		l.send(ask, proto.SnapshotParams{SnapshotID: id, SandboxID: "sbx_running", From: "snap_source"})
+		if code := remove(id); code != proto.ErrConflict {
+			t.Errorf("%s, just sent for: %q", id, code)
+		}
+		<-slow.begun
+		if code := remove(id); code != proto.ErrConflict {
+			t.Errorf("%s, still being made: %q", id, code)
+		}
+		slow.let <- struct{}{}
+		if made := l.result(); made.ID != "make" || made.Error != nil {
+			t.Fatalf("%s: answered %+v", id, made)
+		}
+		if code := remove(id); code != "" {
+			t.Errorf("%s, made: %q", id, code)
+		}
+		if code := remove(id); code != proto.ErrNotFound {
+			t.Errorf("%s, deleted: %q", id, code)
+		}
 	}
 }
