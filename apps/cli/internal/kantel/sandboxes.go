@@ -173,14 +173,20 @@ func sandboxes() cli.Section {
 				if err != nil {
 					return err
 				}
-				isPriced := pricedMeanwhile(c, client)
+				beside := extrasOf(c)
+				defer beside.drop()
+				isPriced, names := priced(beside, client), sandboxEnvironmentNames(beside, client, c.Arg(0))
 				var raw json.RawMessage
 				sandbox, err := client.GetSandbox(c.Ctx, c.Arg(0), api.Raw(&raw))
 				if err != nil {
 					return err
 				}
 				c.Emit(raw, sandbox, func() string {
-					return DescribeSandbox(c, *sandbox, sandboxEnvironmentNames(c, client, *sandbox), isPriced())
+					var named map[string]string
+					if len(environmentIDsOf(*sandbox)) > 0 {
+						named = names()
+					}
+					return DescribeSandbox(c, *sandbox, named, isPriced())
 				})
 				return nil
 			},
@@ -384,7 +390,9 @@ func sandboxes() cli.Section {
 				if err != nil {
 					return err
 				}
-				isPriced := pricedMeanwhile(c, client)
+				beside := extrasOf(c)
+				defer beside.drop()
+				isPriced := priced(beside, client)
 				var raw json.RawMessage
 				usage, err := client.GetSandboxUsage(c.Ctx, c.Arg(0), nil, api.Raw(&raw))
 				if err != nil {
