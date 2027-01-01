@@ -1,8 +1,10 @@
 // What sandboxes mount read-only: Lleverage's bundles and bucket sources.
 
 import { DAY, HOUR } from "../../primitives/format.ts";
-import type { BucketSource, Bundle } from "../compute-model.ts";
+import type { BucketSource, Bundle, MountSource, MountsSource } from "../compute-model.ts";
+import { inUseText } from "../mounts.ts";
 import { LLEVERAGE } from "./accounts.ts";
+import { type FixtureState, find } from "./state.ts";
 import { FIXTURE_NOW } from "./time.ts";
 
 /** The sample bundles' digests: the tars' SHA-256s. */
@@ -68,3 +70,59 @@ export const BUCKET_SOURCES: readonly BucketSource[] = [
 		createdAt: FIXTURE_NOW - 6 * DAY,
 	},
 ];
+
+export function createMountFixtures({ options, sandboxes, gate, moved }: FixtureState): MountsSource {
+	// Bundles by account and digest: a digest names a bundle only within its account.
+	const bundleKey = (accountId: string, digest: string) => `${accountId} ${digest}`;
+	const bundles = new Map<string, Bundle>(
+		(options.empty === true ? [] : BUNDLES).map((bundle) => [
+			bundleKey(bundle.accountId, bundle.digest),
+			moved(bundle, ["createdAt"]),
+		]),
+	);
+	const bucketSources = new Map<string, BucketSource>(
+		(options.empty === true ? [] : BUCKET_SOURCES).map((bucket) => [bucket.id, moved(bucket, ["createdAt"])]),
+	);
+	/** How many of the account's sandboxes mount what `uses` picks: what Kantel counts as `mountedBy`. */
+	const mountCount = (accountId: string, uses: (from: MountSource) => boolean): number =>
+		[...sandboxes.values()].filter(
+			(box) => box.accountId === accountId && (box.mounts ?? []).some((mount) => uses(mount.source)),
+		).length;
+	const bundleUses = (digest: string) => (from: MountSource) => from.kind === "bundle" && from.digest === digest;
+	const bucketUses = (id: string) => (from: MountSource) =>
+		(from.kind === "bucket" || from.kind === "manifest") && from.bucketSourceId === id;
+	/** Refuses a delete while a sandbox that still exists mounts it, as Kantel's API does with `conflict`. */
+	const requireUnmounted = (count: number) => {
+		const refusal = inUseText(count);
+		if (refusal !== undefined) throw Object.assign(new Error(`${refusal}.`), { code: "conflict" });
+	};
+	return {
+		bundles: (accountId) =>
+			gate(() =>
+				[...bundles.values()]
+					.filter((bundle) => bundle.accountId === accountId)
+					.map((bundle) => ({ ...bundle, mountedBy: mountCount(accountId, bundleUses(bundle.digest)) }))
+					.sort((a, b) => b.createdAt - a.createdAt),
+			),
+		removeBundle: (accountId, digest) =>
+			gate(() => {
+				const key = bundleKey(accountId, digest);
+				if (!bundles.has(key)) throw new Error(`No bundle ${digest}.`);
+				requireUnmounted(mountCount(accountId, bundleUses(digest)));
+				bundles.delete(key);
+			}),
+		bucketSources: (accountId) =>
+			gate(() =>
+				[...bucketSources.values()]
+					.filter((bucket) => bucket.accountId === accountId)
+					.map((bucket) => ({ ...bucket, mountedBy: mountCount(accountId, bucketUses(bucket.id)) }))
+					.sort((a, b) => a.createdAt - b.createdAt),
+			),
+		removeBucketSource: (id) =>
+			gate(() => {
+				const bucket = find(bucketSources, id, "bucket source");
+				requireUnmounted(mountCount(bucket.accountId, bucketUses(id)));
+				bucketSources.delete(id);
+			}),
+	};
+}

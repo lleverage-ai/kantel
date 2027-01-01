@@ -1,6 +1,7 @@
 // The hosted plans, and an account's bill.
 
-import type { Plan } from "../compute-model.ts";
+import type { BillingSource, BillingSummary, Plan } from "../compute-model.ts";
+import type { FixtureState } from "./state.ts";
 
 export const PLANS: readonly Plan[] = [
 	{
@@ -44,3 +45,30 @@ export const PLANS: readonly Plan[] = [
 		sizes: ["small", "medium", "large", "xlarge"],
 	},
 ];
+
+export function createBillingFixtures({ planOf, sandboxes, saved, gate, at }: FixtureState): BillingSource {
+	function summaryFor(accountId: string): BillingSummary {
+		const plan = PLANS.find((entry) => entry.id === planOf.get(accountId)) ?? (PLANS[1] as Plan);
+		const boxes = [...sandboxes.values()].filter((box) => box.accountId === accountId);
+		const used = boxes.reduce((sum, box) => sum + (box.costCents ?? 0), 0);
+		return {
+			accountId,
+			plan,
+			periodStart: at(Date.UTC(2026, 10, 1)),
+			periodEnd: at(Date.UTC(2026, 11, 1)),
+			usedCents: used,
+			running: boxes.filter((box) => box.state === "running").length,
+			savedSnapshots: [...saved.values()].filter((entry) => entry.accountId === accountId).length,
+			daily: [Math.round(used * 0.35), Math.round(used * 0.45), Math.round(used * 0.2)],
+		};
+	}
+	return {
+		plans: () => gate(() => PLANS),
+		summary: (accountId) => gate(() => summaryFor(accountId)),
+		changePlan: (accountId, planId) =>
+			gate(() => {
+				planOf.set(accountId, planId);
+				return summaryFor(accountId);
+			}),
+	};
+}

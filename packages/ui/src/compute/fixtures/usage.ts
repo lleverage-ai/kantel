@@ -1,8 +1,11 @@
 // A sandbox's use of its machine: the line in its row, its graphs' points, and its processes.
 
 import { DAY, HOUR, MINUTE } from "../../primitives/format.ts";
-import type { Sandbox, SandboxProcess, UsageRange } from "../compute-model.ts";
+import type { Sandbox, SandboxesSource, SandboxProcess, UsageRange, UsageSeries } from "../compute-model.ts";
 import { sandboxScreen } from "../compute-model.ts";
+import { stubUsage } from "../usage-stub.ts";
+import { sampleSpec } from "./machines.ts";
+import { type FixtureState, find } from "./state.ts";
 
 /** A day of CPU use, shaped by `seed`: a few busy stretches on a quiet line. */
 export function usageSeries(seed: number, busy = 0.5, points = 30): readonly number[] {
@@ -21,14 +24,14 @@ export function usageSeries(seed: number, busy = 0.5, points = 30): readonly num
 export const flat = (points = 30): readonly number[] => Array.from({ length: points }, () => 0);
 
 /** What a sandbox's history range spans, and the interval its points are at, as the API keeps them. */
-export const HISTORY: Readonly<Record<UsageRange, { readonly spanMs: number; readonly intervalMs: number }>> = {
+const HISTORY: Readonly<Record<UsageRange, { readonly spanMs: number; readonly intervalMs: number }>> = {
 	"1h": { spanMs: HOUR, intervalMs: 5_000 },
 	"24h": { spanMs: DAY, intervalMs: 5 * MINUTE },
 	"1w": { spanMs: 7 * DAY, intervalMs: HOUR },
 };
 
 /** A running sandbox's busiest processes, as `ps` would list them: a desktop's for one with a screen, else a server's. */
-export function sampleProcesses(box: Sandbox): readonly SandboxProcess[] {
+function sampleProcesses(box: Sandbox): readonly SandboxProcess[] {
 	const mb = 1024 ** 2;
 	// They move a little on each read, as a live list does.
 	const wobble = (base: number, at: number) =>
@@ -68,4 +71,52 @@ export function sampleProcesses(box: Sandbox): readonly SandboxProcess[] {
 			memoryBytes: Math.round(wobble(memory, at + 3) * mb),
 		}))
 		.sort((a, b) => b.cpuPercent - a.cpuPercent);
+}
+
+export function createUsageFixtures({
+	options,
+	sandboxes,
+	gate,
+}: FixtureState): Pick<SandboxesSource, "usageSeries" | "usageHistory" | "processes"> {
+	const allMetrics = (options.metrics ?? "all") === "all";
+	/** A sandbox's made-up readings between two times: none while it isn't running, its disk and IO where measured. */
+	const sandboxUsage = (id: string, since: number, to: number, intervalMs?: number, history = false): UsageSeries => {
+		const box = find(sandboxes, id, "sandbox");
+		const spec = sampleSpec(box);
+		const memLimitBytes = spec.memoryGb * 1024 ** 3;
+		const disk = allMetrics && box.kind === "microvm" ? { diskTotalBytes: spec.diskGb * 1024 ** 3 } : {};
+		// A stopped one has its history up to when it stopped; the live read has nothing for it.
+		if (box.state !== "running" && !history) return { intervalMs: 5_000, memLimitBytes, ...disk, points: [] };
+		const stopped = box.state === "running" ? to : Math.min(to, box.snapshot?.takenAt ?? box.createdAt);
+		return stubUsage(id, {
+			since: Math.max(since, box.createdAt),
+			now: stopped,
+			memLimitBytes,
+			...disk,
+			...(allMetrics && box.kind === "microvm" ? { io: true } : {}),
+			...(intervalMs === undefined ? {} : { intervalMs }),
+			...(box.kind === "isolate" ? { busy: 0.04 + (id.length % 5) / 50 } : {}),
+		});
+	};
+	return {
+		// Live on this browser's clock, whatever time the rest is at: the graphs move.
+		usageSeries: (id, since) => gate(() => sandboxUsage(id, since, Date.now())),
+		...(allMetrics
+			? {
+					// Every 5 seconds over the last hour, 5-minute means over a day, hourly over a week, as the API keeps them.
+					usageHistory: (id: string, range: UsageRange) =>
+						gate(() => {
+							// On this browser's clock, as the live read is.
+							const to = Date.now();
+							const { spanMs, intervalMs } = HISTORY[range];
+							return sandboxUsage(id, to - spanMs, to, intervalMs, true);
+						}),
+					processes: (id: string) =>
+						gate(() => {
+							const box = find(sandboxes, id, "sandbox");
+							return box.state === "running" ? sampleProcesses(box) : [];
+						}),
+				}
+			: {}),
+	};
 }

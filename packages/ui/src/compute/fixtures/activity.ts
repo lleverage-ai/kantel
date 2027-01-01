@@ -1,11 +1,21 @@
 // What went on in a sandbox: its events, its commands and what they printed.
 
 import { HOUR, MINUTE } from "../../primitives/format.ts";
-import type { CommandOutputSource, CommandStream, Sandbox, SandboxCommand, SandboxEvent } from "../compute-model.ts";
+import type {
+	CommandEnd,
+	CommandOutputSource,
+	CommandStream,
+	Sandbox,
+	SandboxCommand,
+	SandboxEvent,
+	SandboxesSource,
+} from "../compute-model.ts";
+import { API_SERVER } from "./sandbox-samples.ts";
+import { type FixtureState, find } from "./state.ts";
 import { FIXTURE_NOW } from "./time.ts";
 
 /** What happened to a sandbox, newest first. */
-export const EVENTS: readonly SandboxEvent[] = [
+const EVENTS: readonly SandboxEvent[] = [
 	{
 		id: "evt_2",
 		at: FIXTURE_NOW - 26 * MINUTE,
@@ -16,7 +26,7 @@ export const EVENTS: readonly SandboxEvent[] = [
 ];
 
 /** What a sandbox lost with its host has on top. */
-export const lostEvent = (box: Sandbox, now: number): SandboxEvent => ({
+const lostEvent = (box: Sandbox, now: number): SandboxEvent => ({
 	id: `evt_lost_${box.id}`,
 	at: now - MINUTE,
 	type: "sandbox.lost",
@@ -166,5 +176,50 @@ export function sampleCommandOutput(printed = 0): CommandOutputSource {
 			const stdout = part(commandId, "stdout", from.stdout, 1024 * 1024);
 			return { end: { state: "running" }, ...(stdout.bytes.length === 0 ? {} : { stdout }) };
 		},
+	};
+}
+
+export function createActivityFixtures({
+	sandboxes,
+	gate,
+	now,
+	moved,
+}: FixtureState): Pick<SandboxesSource, "events" | "history" | "commandOutput" | "stopCommand"> {
+	/** The sample commands stopped here, and how each ended. */
+	const stopped = new Map<string, CommandEnd>();
+	return {
+		events: (id) =>
+			gate(() => {
+				const box = find(sandboxes, id, "sandbox");
+				const items = box.id === API_SERVER.id ? EVENTS.map((event) => moved(event, ["at"])) : [];
+				return { items: box.state === "lost" ? [lostEvent(box, now()), ...items] : items };
+			}),
+		history: (id, newer) =>
+			gate(() => {
+				const box = find(sandboxes, id, "sandbox");
+				// Commands ran only in a sandbox that has been up: one starting for the first time has none yet.
+				if (box.state === "starting" && box.snapshot === undefined) return { items: [] };
+				const items = COMMANDS.map((command) => moved(command, ["startedAt"]))
+					// A stop ends what ran.
+					.map((command) =>
+						command.state === "running" && box.state !== "running"
+							? { ...command, state: "killed" as const, durationMs: MINUTE }
+							: { ...command, ...stopped.get(command.id) },
+					)
+					.filter(
+						({ id, startedAt }) =>
+							newer === undefined ||
+							((startedAt >= newer.since || newer.also.includes(id)) && newer.except?.includes(id) !== true),
+					);
+				return { items };
+			}),
+		commandOutput: sampleCommandOutput(),
+		// Only one that runs is ever stopped.
+		stopCommand: (_id, commandId) =>
+			gate(() => {
+				const end = stopped.get(commandId) ?? { state: "killed", exitCode: 137, durationMs: 2 * MINUTE };
+				stopped.set(commandId, end);
+				return end;
+			}),
 	};
 }
