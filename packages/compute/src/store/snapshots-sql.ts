@@ -71,13 +71,15 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 			AND COUNT(*) FILTER (WHERE (id || ':' || version) IN (${postgres ? "SELECT jsonb_array_elements_text(CAST(? AS jsonb))" : "SELECT value FROM json_each(?)"})) = ?
 		FROM compute_api_records WHERE ${savedOfAccount})`;
 	const undeletedStateList = UNDELETED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
-	const expiredAutomaticSql = `SELECT data FROM compute_api_records
+	const expiredAutomaticSql = `SELECT seq, data FROM compute_api_records
 		WHERE kind = 'snapshots'
 			AND ${textField(postgres, "kind")} = 'automatic'
 			AND ${textField(postgres, "state")} = 'ready'
 			AND ${snapshotExpires} IS NOT NULL
 			AND ${snapshotExpires} <= ?
-		ORDER BY ${postgres ? "seq" : "+seq"}`;
+			AND seq > ?
+		ORDER BY seq
+		LIMIT ?`;
 	// Those of the accounts asked for that name one of the snapshots asked for: whether each depends on it is `sandboxSnapshotDependencies`'s to say.
 	const undeleted = `kind = 'sandboxes' AND ${textField(postgres, "accountId")} ${inJson(postgres)} AND ${textField(postgres, "state")} IN (${undeletedStateList})`;
 	const named = (["latestSnapshotId", "pausedSnapshotId", "source.snapshotId", "upgrading.snapshotId"] as const)
@@ -308,8 +310,15 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 		},
 		countedSnapshotsOf: async (accountId) =>
 			(await counted(`${accountIs} AND ${snapshotNotDeleting}`, [accountId])).map(({ record }) => record),
-		async listExpiredAutomaticSnapshots(at) {
-			return (await driver.query(expiredAutomaticSql, [at])).map((row) => parse<StoredSnapshot>(row));
+		async listExpiredAutomaticSnapshots(at, page) {
+			const limit = Math.max(1, page?.limit ?? 200);
+			const after = page?.after ?? 0;
+			const rows = await driver.query(expiredAutomaticSql, [at, after, limit]);
+			const last = rows.at(-1);
+			return {
+				items: rows.map((row) => parse<StoredSnapshot>(row)),
+				...(rows.length === limit && last !== undefined ? { next: sqlNumber(last.seq) } : {}),
+			};
 		},
 		savedForName: async (accountId, name) => (await readSaved(accountId, name, "")).saved,
 		async admitSavedSnapshot({ id, accountId, name = "" }, admit) {

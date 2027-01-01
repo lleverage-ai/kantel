@@ -33,10 +33,14 @@
 import { type BackendHost, SNAPSHOT_KEEP_FEATURE } from "./backend.ts";
 import type { SnapshotBytes, SnapshotBytesOptions } from "./snapshot-bytes.ts";
 import type { StoredSnapshot } from "./store.ts";
+import { takePass } from "./take-pass.ts";
 import { randomId } from "./util.ts";
 
 /** How often the sweep looks for automatic snapshots past their `expiresAt` to delete (`expireSnapshots`). */
 export const SNAPSHOT_EXPIRY_EVERY_MS = 10 * 60_000;
+
+/** How many expired automatic snapshots one pass reads and settles at a time. */
+export const EXPIRED_SNAPSHOTS_PAGE = 200;
 
 /**
  * How long after it starts a process first expires snapshots (`snapshotExpiry`): longer than any create or fork an older
@@ -140,17 +144,21 @@ export function createSnapshotExpiry(
 		}
 	}
 
-	/** Marks what is past its `expiresAt` at `at` and may go (the model above), and answers what it marked. */
-	async function markExpired(at: number): Promise<readonly StoredSnapshot[]> {
-		const expired = await store.listExpiredAutomaticSnapshots(at);
-		if (expired.length === 0) return [];
+	/** Marks what may go of the page after `after` of what is past its `expiresAt` at `at`, and answers it and `next`, the page after. */
+	async function markExpired(
+		at: number,
+		after: number,
+	): Promise<{ readonly marked: readonly StoredSnapshot[]; readonly next: number | undefined }> {
+		const page = await store.listExpiredAutomaticSnapshots(at, { limit: EXPIRED_SNAPSHOTS_PAGE, after });
+		const next = page.next;
+		if (page.items.length === 0) return { marked: [], next };
 		const hosts = new Map((await backend.capabilities()).hosts.map((host) => [host.id, host]));
 		const candidates: StoredSnapshot[] = [];
-		for (const snapshot of expired) {
+		for (const snapshot of page.items) {
 			if (snapshot.ref === undefined || !(await keepsCopies(snapshot, hosts))) continue;
 			candidates.push(snapshot);
 		}
-		if (candidates.length === 0) return [];
+		if (candidates.length === 0) return { marked: [], next };
 		const candidateRefs = [...new Set(candidates.flatMap((snapshot) => (snapshot.ref ? [snapshot.ref] : [])))];
 		const named = await store.snapshotRefCounts(candidateRefs);
 		const marked: StoredSnapshot[] = [];
@@ -159,15 +167,15 @@ export function createSnapshotExpiry(
 			const written = await markExpiring(snapshot.id).catch(() => undefined);
 			if (written !== undefined) marked.push(written);
 		}
-		return marked;
+		return { marked, next };
 	}
 
 	/**
-	 * Expires automatic snapshots past their `expiresAt` (the model above), at most once each `SNAPSHOT_EXPIRY_EVERY_MS`,
-	 * in the background: first what is left `deleting` (settling ones, and marks past their lease, taken over), then the
-	 * expired, marked, each lot settled together (`settleMarked`). With expiry off, or before it may start, only the
-	 * settling ones are tried again. Either way, a save left `creating` past
-	 * `SAVE_ADMISSION_LEASE_MS` (its gateway died) is taken back first.
+	 * Expires automatic snapshots past their `expiresAt` (the model above), at most once each `SNAPSHOT_EXPIRY_EVERY_MS`
+	 * by all gateways (`takePass`), in the background: first what is left `deleting` (settling ones, and marks past their
+	 * lease, taken over), then the expired, a page at a time, each marked and settled together (`settleMarked`), past any
+	 * that can't go yet. With expiry off, or before it may start, only the settling ones are tried again. Either way, a
+	 * save left `creating` past `SAVE_ADMISSION_LEASE_MS` (its gateway died) is taken back first.
 	 */
 	function expireSnapshots(): void {
 		const expiring = options.snapshotExpiry === true && now() >= expiryStartsAt;
@@ -177,6 +185,9 @@ export function createSnapshotExpiry(
 		keepGoing(
 			(async () => {
 				const at = now();
+				// Two passes, so one before expiry may start never holds off the first that expires any.
+				const pass = expiring ? "snapshotExpiry" : "snapshotCleanup";
+				if (!(await takePass(store, pass, SNAPSHOT_EXPIRY_EVERY_MS, at))) return;
 				// A save left `creating` past its lease (its gateway died mid-admission): taken back, its bytes with it.
 				for (const creating of await store.snapshots.list({ state: "creating", kind: "saved" })) {
 					if (closed.aborted) return;
@@ -194,7 +205,11 @@ export function createSnapshotExpiry(
 				}
 				if (!expiring) return;
 				await settleMarked(taken);
-				await settleMarked(await markExpired(at));
+				for (let after: number | undefined = 0; after !== undefined && !closed.aborted; ) {
+					const { marked, next } = await markExpired(at, after);
+					await settleMarked(marked);
+					after = next;
+				}
 			})(),
 			"snapshot-expiry",
 		);

@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { SandboxBackend } from "../src/backend.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { RETIRE_LEASE_MS, SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
+import { EXPIRED_SNAPSHOTS_PAGE } from "../src/snapshot-expiry.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { BASE_URL, failure, opened, PEOPLE } from "./service-fixture.ts";
@@ -393,8 +394,8 @@ describe("snapshot expiry", () => {
 
 describe("snapshot expiry across gateways", () => {
 	/** Two gateways on one store, one backend and one clock, as replicas are; the backend records what it deletes. */
-	function replicas() {
-		const store = createMemoryStore();
+	function replicas(options: { store?: ReturnType<typeof createMemoryStore> } = {}) {
+		const store = options.store ?? createMemoryStore();
 		const stub = createStubBackend();
 		const released: string[] = [];
 		const backend: SandboxBackend = {
@@ -575,5 +576,65 @@ describe("snapshot expiry across gateways", () => {
 		expect(await store.snapshots.get(gone.id)).toBeUndefined();
 		expect(released.filter((ref) => ref === goneRef)).toHaveLength(1);
 		expect((await store.snapshots.get(kept.id))?.state).toBe("ready");
+	});
+
+	it("has one gateway go over all that is due, a page at a time, past those depended on, and over those again", async () => {
+		const base = createMemoryStore();
+		let listCalls = 0;
+		const wrapped = {
+			...base,
+			listExpiredAutomaticSnapshots: async (...args: Parameters<typeof base.listExpiredAutomaticSnapshots>) => {
+				listCalls += 1;
+				return base.listExpiredAutomaticSnapshots(...args);
+			},
+		};
+		const { store, clock, a, b, tom, sweep } = replicas({ store: wrapped });
+		const running = await tom.createSandbox({ autoStopMinutes: null, wait: true });
+		const proto = await store.sandboxes.get(running.id);
+		if (proto === undefined) throw new Error("no sandbox");
+		// First EXPIRED_SNAPSHOTS_PAGE + 10 expired snapshots are depended on; the next 15 are expirable.
+		const depended = EXPIRED_SNAPSHOTS_PAGE + 10;
+		const total = depended + 15;
+		for (let i = 0; i < total; i += 1) {
+			const snapId = `snap_page_${String(i).padStart(3, "0")}`;
+			await store.snapshots.put({
+				id: snapId,
+				accountId: proto.accountId,
+				sandboxId: i < depended ? `sbx_hold_${i}` : `sbx_old_${i}`,
+				sandboxType: "microvm",
+				kind: "automatic",
+				state: "ready",
+				memory: false,
+				sizeBytes: 1024,
+				createdAt: clock.at - AUTOMATIC_SNAPSHOT_TTL_MS - 1_000,
+				expiresAt: clock.at - 1_000,
+				ref: `${STUB_HOST_ID}/${snapId}`,
+				hostId: STUB_HOST_ID,
+			});
+			if (i < depended) {
+				await store.sandboxes.put({
+					...proto,
+					id: `sbx_hold_${i}`,
+					state: "stopped",
+					latestSnapshotId: snapId,
+				});
+			}
+		}
+
+		const held = async () =>
+			(await store.snapshots.list({ state: "ready" })).filter(({ id }) => id.startsWith("snap_page_")).length;
+		// Both sweep at once, and one goes over both pages.
+		clock.at += SNAPSHOT_EXPIRY_EVERY_MS;
+		listCalls = 0;
+		await Promise.all([sweep(a), sweep(b)]);
+		expect(listCalls).toBe(2);
+		expect(await held()).toBe(depended);
+
+		// One nothing depends on any more goes with the next pass, though it was passed over.
+		await store.sandboxes.update("sbx_hold_0", (latest) => ({ ...latest, state: "deleted" }));
+		clock.at += SNAPSHOT_EXPIRY_EVERY_MS;
+		await Promise.all([sweep(a), sweep(b)]);
+		expect(await store.snapshots.get("snap_page_000")).toBeUndefined();
+		expect(await held()).toBe(depended - 1);
 	});
 });
