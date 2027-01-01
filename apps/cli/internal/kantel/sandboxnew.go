@@ -116,16 +116,82 @@ func startWith(body *api.CreateSandboxBody, environments []string) {
 }
 
 func runNew(c *cli.Context) error {
-	var hosts []api.ExposePortBody
-	for _, h := range append(c.List("port"), c.List("host")...) {
-		body, err := hostedPort(h)
-		if err != nil {
-			return err
-		}
-		hosts = append(hosts, body)
+	n, err := newSandboxOf(c)
+	if err != nil {
+		return err
 	}
-	body := api.CreateSandboxBody{Name: StrPtr(c, "name"), Image: StrPtr(c, "image"), From: StrPtr(c, "from"), Host: StrPtr(c, "on"),
-		Pool: StrPtr(c, "pool")}
+	client, err := Client(c)
+	if err != nil {
+		return err
+	}
+	var raw json.RawMessage
+	sandbox, err := n.create(c, client, &raw)
+	if err != nil {
+		return err
+	}
+	return reportNew(c, sandbox, raw, exposeNew(c, client, sandbox, n.ports))
+}
+
+// newSandbox is what kantel new was asked for.
+type newSandbox struct {
+	body api.CreateSandboxBody
+	// auto: no type was asked for, and nothing else says which, so Kantel picks it as it places the sandbox: a microVM
+	// where a host it may go on offers one, or an isolate.
+	auto bool
+	// ports are given URLs once it runs.
+	ports []api.ExposePortBody
+}
+
+// newSandboxOf is what kantel new's flags ask for, or a usage error where one is wrong or two don't go together.
+func newSandboxOf(c *cli.Context) (*newSandbox, error) {
+	n := &newSandbox{body: api.CreateSandboxBody{Name: StrPtr(c, "name"), Image: StrPtr(c, "image"), From: StrPtr(c, "from"),
+		Host: StrPtr(c, "on"), Pool: StrPtr(c, "pool"), Wait: api.Ptr(!c.Bool("no-wait"))}}
+	for _, h := range append(c.List("port"), c.List("host")...) {
+		port, err := hostedPort(h)
+		if err != nil {
+			return nil, err
+		}
+		n.ports = append(n.ports, port)
+	}
+	body := &n.body
+	into := StrPtr(c, "auto-upgrade-from")
+	upgrades := c.Bool("auto-upgrade") || into != nil
+	if err := newMachine(c, body, upgrades); err != nil {
+		return nil, err
+	}
+	if len(n.ports) > 0 && c.Bool("no-wait") {
+		return nil, cli.Usage("--port needs the sandbox running")
+	}
+	if upgrades {
+		if body.Type != nil && *body.Type == api.NewSandboxTypeMicrovm {
+			return nil, cli.Usage("--auto-upgrade is an isolate's: a microVM is one already")
+		}
+		body.AutoUpgrade = api.Ptr(true)
+		body.AutoUpgradeFrom = into
+	}
+	if onLost, ok := c.Str("on-host-lost"); ok {
+		if onLost != "recreate" && onLost != "lost" {
+			return nil, cli.Usage(fmt.Sprintf("--on-host-lost takes recreate or lost, not %q", onLost))
+		}
+		body.OnHostLost = api.Ptr(api.SandboxOnHostLost(onLost))
+	}
+	if err := newSettings(c, body); err != nil {
+		return nil, err
+	}
+	// From a snapshot, its type is the snapshot's, which Kantel knows. A size or an image is a microVM's alone, so one is
+	// meant.
+	if body.Type == nil && body.From == nil && !upgrades {
+		n.auto = body.Resources == nil && body.Size == nil && body.Image == nil
+		body.Type = api.Ptr(api.NewSandboxTypeMicrovm)
+		if n.auto {
+			body.Type = api.Ptr(api.NewSandboxTypeAuto)
+		}
+	}
+	return n, nil
+}
+
+// newMachine puts the type and the size asked for in body.
+func newMachine(c *cli.Context, body *api.CreateSandboxBody, upgrades bool) error {
 	typ, hasType := c.Str("type")
 	if hasType {
 		if _, err := Choice(typ, "--type", "isolate", "microvm"); err != nil {
@@ -133,37 +199,23 @@ func runNew(c *cli.Context) error {
 		}
 		body.Type = api.Ptr(api.NewSandboxType(typ))
 	}
-	_, from := c.Str("from")
-	into := StrPtr(c, "auto-upgrade-from")
-	// An isolate was asked for by name, or with --auto-upgrade, which only an isolate does.
-	upgrades := c.Bool("auto-upgrade") || into != nil
-	isolate := typ == "isolate" || (upgrades && !from)
 	var err error
-	if body.Size, body.Resources, err = shapeOf(c); err != nil {
+	if body.Size, body.Resources, err = shapeOf(c); err != nil || body.Resources == nil {
 		return err
 	}
-	if isolate && body.Resources != nil {
-		if body.Resources.DiskGb != nil {
-			return cli.Usage("--disk is a microVM's: an isolate has no disk of its own")
-		}
-		return cli.Usage("--vcpus and --memory are a microVM's, not an isolate's")
+	// An isolate was asked for by name, or with --auto-upgrade, which only an isolate does.
+	if typ != "isolate" && (!upgrades || body.From != nil) {
+		return nil
 	}
-	if len(hosts) > 0 && c.Bool("no-wait") {
-		return cli.Usage("--port needs the sandbox running")
+	if body.Resources.DiskGb != nil {
+		return cli.Usage("--disk is a microVM's: an isolate has no disk of its own")
 	}
-	if upgrades {
-		if typ == "microvm" {
-			return cli.Usage("--auto-upgrade is an isolate's: a microVM is one already")
-		}
-		body.AutoUpgrade = api.Ptr(true)
-		body.AutoUpgradeFrom = into
-	}
-	if onLost, ok := c.Str("on-host-lost"); ok {
-		if onLost != "recreate" && onLost != "lost" {
-			return cli.Usage(fmt.Sprintf("--on-host-lost takes recreate or lost, not %q", onLost))
-		}
-		body.OnHostLost = api.Ptr(api.SandboxOnHostLost(onLost))
-	}
+	return cli.Usage("--vcpus and --memory are a microVM's, not an isolate's")
+}
+
+// newSettings puts in body what a sandbox of either type may be given: its environments and variables, when it stops, its
+// labels, and the account it is made in.
+func newSettings(c *cli.Context, body *api.CreateSandboxBody) error {
 	// A variable has an =; an environment's name or ID never does.
 	var vars, environments []string
 	for _, e := range c.List("env") {
@@ -173,7 +225,8 @@ func runNew(c *cli.Context) error {
 			environments = append(environments, e)
 		}
 	}
-	startWith(&body, environments)
+	startWith(body, environments)
+	var err error
 	if body.AutoStopMinutes, err = MinutesOrNever(c, "auto-stop"); err != nil {
 		return err
 	}
@@ -189,130 +242,140 @@ func runNew(c *cli.Context) error {
 	if body.HostLabels, err = Pairs(c.List("host-label"), "--host-label"); err != nil {
 		return err
 	}
-	body.Wait = api.Ptr(!c.Bool("no-wait"))
-	if body.Account, err = AccountPtr(c); err != nil {
-		return err
-	}
-	client, err := Client(c)
-	if err != nil {
-		return err
-	}
-	// From a snapshot, its type is the snapshot's, which Kantel knows. These are a microVM's alone, so one is meant. Else
-	// Kantel picks as it places it: a microVM where a host it may go on offers one, or an isolate.
-	auto := false
-	if !hasType && !from && !upgrades {
-		if body.Resources != nil || body.Size != nil || body.Image != nil {
-			body.Type = api.Ptr(api.NewSandboxTypeMicrovm)
-		} else {
-			auto = true
-			body.Type = api.Ptr(api.NewSandboxTypeAuto)
-		}
-	}
-	if body.Type != nil {
-		typ = string(*body.Type)
-	}
-	what := "a sandbox"
-	switch typ {
-	case "microvm":
-		what = "a microVM"
-	case "isolate":
-		what = "an isolate"
-	}
-	doing := "Creating " + what + "…"
-	if *body.Wait {
-		doing = "Starting " + what
-		if from {
-			doing += " from " + *body.From
-		}
-		doing += "…"
-	}
-	var raw json.RawMessage
+	body.Account, err = AccountPtr(c)
+	return err
+}
+
+// create makes the sandbox, asking a Kantel too old to pick its type what the hosts offer first.
+func (n *newSandbox) create(c *cli.Context, client *api.Client, raw *json.RawMessage) (*api.Sandbox, error) {
+	body, auto := n.body, n.auto
 	var sandbox *api.Sandbox
-	if err := c.Spin(doing, func() error {
-		sandbox, err = client.CreateSandbox(c.Ctx, body, api.Raw(&raw))
+	err := c.Spin(n.doing(), func() error {
+		var err error
+		sandbox, err = client.CreateSandbox(c.Ctx, body, api.Raw(raw))
 		if auto && refusesAuto(err) {
 			if body.Type, err = typeOffered(c, client, body); err != nil {
 				return err
 			}
 			auto = body.Type != nil
-			sandbox, err = client.CreateSandbox(c.Ctx, body, api.Raw(&raw))
+			sandbox, err = client.CreateSandbox(c.Ctx, body, api.Raw(raw))
 		}
 		return err
-	}); err != nil {
-		return err
+	})
+	if err != nil {
+		return nil, err
 	}
 	if auto && sandbox.Type == api.SandboxTypeIsolate {
 		c.Note("No host this sandbox may use offers microVMs now, so it is an isolate. --type microvm makes a microVM or fails.")
 	}
-	// The sandbox is there whatever becomes of its ports, so it is printed first, then the first failure and how to try
-	// each again. One in error has said so already.
-	var ports []api.ExposedPort
-	var portErr error
-	var again []string
-	if sandbox.State != api.SandboxStateError {
-		for _, h := range hosts {
-			var port *api.ExposedPort
-			err := error(cli.Fail(fmt.Sprintf("%s is still %s, so its ports have no URLs yet", sandbox.ID, sandbox.State)))
-			if sandbox.State == api.SandboxStateRunning {
-				port, err = client.ExposePort(c.Ctx, sandbox.ID, h)
-			}
-			if err == nil {
-				ports = append(ports, *port)
-				continue
-			}
-			if portErr == nil {
-				portErr = err
-			}
-			command := fmt.Sprintf("kantel port expose %s %d", sandbox.ID, h.Port)
-			if h.Public != nil {
-				command += " --public"
-			}
-			again = append(again, command)
-		}
+	return sandbox, nil
+}
+
+// doing is what the spinner says while the sandbox is made.
+func (n *newSandbox) doing() string {
+	what := "a sandbox"
+	switch Deref(n.body.Type) {
+	case "microvm":
+		what = "a microVM"
+	case "isolate":
+		what = "an isolate"
 	}
+	if !*n.body.Wait {
+		return "Creating " + what + "…"
+	}
+	if n.body.From != nil {
+		what += " from " + *n.body.From
+	}
+	return "Starting " + what + "…"
+}
+
+// newPorts is what became of a new sandbox's ports.
+type newPorts struct {
+	exposed []api.ExposedPort
+	// err is the first failure, and again the commands that try each that failed again.
+	err   error
+	again []string
+}
+
+// exposeNew gives each of a new sandbox's ports its URL. One in error has said so already, and its ports are left.
+func exposeNew(c *cli.Context, client *api.Client, sandbox *api.Sandbox, ports []api.ExposePortBody) newPorts {
+	var done newPorts
+	if sandbox.State == api.SandboxStateError {
+		return done
+	}
+	for _, p := range ports {
+		var port *api.ExposedPort
+		err := error(cli.Fail(fmt.Sprintf("%s is still %s, so its ports have no URLs yet", sandbox.ID, sandbox.State)))
+		if sandbox.State == api.SandboxStateRunning {
+			port, err = client.ExposePort(c.Ctx, sandbox.ID, p)
+		}
+		if err == nil {
+			done.exposed = append(done.exposed, *port)
+			continue
+		}
+		if done.err == nil {
+			done.err = err
+		}
+		command := fmt.Sprintf("kantel port expose %s %d", sandbox.ID, p.Port)
+		if p.Public != nil {
+			command += " --public"
+		}
+		done.again = append(done.again, command)
+	}
+	return done
+}
+
+// reportNew prints a new sandbox and its ports' URLs. The sandbox is there whatever became of its ports, so it is printed
+// first, then the first failure and how to try each again.
+func reportNew(c *cli.Context, sandbox *api.Sandbox, raw json.RawMessage, ports newPorts) error {
 	var value any = sandbox
-	if len(ports) > 0 {
+	if len(ports.exposed) > 0 {
 		// The sandbox with its ports' URLs beside it.
 		var merged map[string]any
 		_ = json.Unmarshal(raw, &merged)
-		merged["hostedPorts"] = ports
+		merged["hostedPorts"] = ports.exposed
 		value, raw = merged, nil
 	}
-	s := c.Style
-	c.Emit(raw, value, func() string {
-		if sandbox.State == api.SandboxStateError {
-			return fmt.Sprintf("Couldn't start %s (%s): %s%s, %s.\n", s.Paint(cli.Bold, sandbox.ID), sandbox.Name,
-				KindOf(*sandbox), diskOf(*sandbox), s.State(StateOf(*sandbox))) + whatNext(c, *sandbox)
-		}
-		tick := ""
-		if s.On {
-			tick = s.Paint(cli.Green, "✓") + " "
-		}
-		lines := []string{fmt.Sprintf("%sCreated %s (%s): %s%s, %s.", tick, s.Paint(cli.Bold, sandbox.ID), sandbox.Name,
-			KindOf(*sandbox), diskOf(*sandbox), s.State(StateOf(*sandbox)))}
-		if text := startupText(*sandbox); text != "" {
-			lines = append(lines, "  "+s.Paint(cli.Dim, "Started in:")+"     "+text)
-		}
-		for _, p := range ports {
-			label := fmt.Sprintf("Port %d:", p.Port)
-			lines = append(lines, "  "+s.Paint(cli.Dim, label)+strings.Repeat(" ", max(1, 16-len(label)))+p.URL)
-		}
-		lines = append(lines, "  "+s.Paint(cli.Dim, "Run a command:")+"  kantel exec "+sandbox.ID+" -- echo hello")
-		lines = append(lines, "  "+s.Paint(cli.Dim, "Open a shell:")+"   kantel ssh "+sandbox.ID)
-		if sandbox.Type == api.SandboxTypeIsolate {
-			lines = append(lines, "  "+s.Paint(cli.Dim, "Need more?")+"      An isolate has no Docker, git or package manager: kantel upgrade "+sandbox.ID+" makes it a microVM")
-		}
-		lines = append(lines, "  "+s.Paint(cli.Dim, "Stop it:")+"        kantel stop "+sandbox.ID)
-		return strings.Join(lines, "\n")
-	})
-	if portErr != nil {
-		return &cli.Hinted{Err: portErr, Hint: sandbox.ID + " is made, without a URL for every port. Try again with: " +
-			strings.Join(again, "; ")}
+	c.Emit(raw, value, func() string { return newText(c, *sandbox, ports.exposed) })
+	if ports.err != nil {
+		return &cli.Hinted{Err: ports.err, Hint: sandbox.ID + " is made, without a URL for every port. Try again with: " +
+			strings.Join(ports.again, "; ")}
 	}
 	if sandbox.State == api.SandboxStateError {
 		return cli.ExitCode(cli.ExitFailed)
 	}
 	return nil
+}
+
+// newText is a new sandbox as a person reads it: what it is, its ports' URLs, and the commands to go on with.
+func newText(c *cli.Context, sandbox api.Sandbox, ports []api.ExposedPort) string {
+	s := c.Style
+	what := fmt.Sprintf("%s (%s): %s%s, %s.", s.Paint(cli.Bold, sandbox.ID), sandbox.Name, KindOf(sandbox), diskOf(sandbox), s.State(StateOf(sandbox)))
+	if sandbox.State == api.SandboxStateError {
+		return "Couldn't start " + what + "\n" + whatNext(c, sandbox)
+	}
+	tick := ""
+	if s.On {
+		tick = s.Paint(cli.Green, "✓") + " "
+	}
+	lines := []string{tick + "Created " + what}
+	// Each line's text starts in the same column.
+	line := func(label, text string) {
+		lines = append(lines, "  "+s.Paint(cli.Dim, label)+strings.Repeat(" ", max(1, 16-len(label)))+text)
+	}
+	if text := startupText(sandbox); text != "" {
+		line("Started in:", text)
+	}
+	for _, p := range ports {
+		line(fmt.Sprintf("Port %d:", p.Port), p.URL)
+	}
+	line("Run a command:", "kantel exec "+sandbox.ID+" -- echo hello")
+	line("Open a shell:", "kantel ssh "+sandbox.ID)
+	if sandbox.Type == api.SandboxTypeIsolate {
+		line("Need more?", "An isolate has no Docker, git or package manager: kantel upgrade "+sandbox.ID+" makes it a microVM")
+	}
+	line("Stop it:", "kantel stop "+sandbox.ID)
+	return strings.Join(lines, "\n")
 }
 
 // refusesAuto is whether a create of type auto was refused by a Kantel from before it, which checks the body before
