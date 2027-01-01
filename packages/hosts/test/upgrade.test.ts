@@ -6,7 +6,7 @@
 import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
 import { type ComputeApi, createComputeApi, isUpgradeOutcomeUnknown, joinTokenSpender } from "@kantel/compute";
 import { KantelError } from "@kantel/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostBackend } from "../src/backend.ts";
 import { GUEST_FEATURES, HOST_FEATURES, type HostFacts, type HostMessage } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
@@ -2260,6 +2260,113 @@ describe("an upgrade to another host, its gateway slow or its store failing at a
 			}
 		},
 	);
+
+	it.each([
+		["done", false],
+		["rolled back", true],
+	])(
+		"gone at any step of one that would be %s, leaves nothing of it on either host once the sandbox is deleted",
+		{ timeout: 60_000 },
+		async (_name, fails) => {
+			const steps = await stepsOf(true, fails);
+			for (let at = 0; at < steps; at++) {
+				const { service, store, first, other, id, arm } = await copying(true);
+				if (fails) other.microvmExitCode = 1;
+				let release: () => void = () => undefined;
+				const reached = new Promise<void>((resolve) => {
+					arm(at, () => {
+						resolve();
+						return new Promise<void>((go) => {
+							release = go;
+						});
+					});
+				});
+				const late = service.sandboxes.upgrade(id, { operationId: "upg_1" }).catch(() => undefined);
+				await reached;
+				const left = async () => ({
+					at,
+					placed: (await store.getPlacement(id)) !== undefined,
+					on: [first, other].filter((host) => host.sandboxes.has(id)).map((host) => host.facts.tiers[0]),
+				});
+				await service.sandboxes.delete(id);
+				await vi.waitFor(async () => expect(await left()).toEqual({ at, placed: false, on: [] }));
+				// Nor does its gateway leave anything, where it was only slow.
+				release();
+				await late;
+				await vi.waitFor(async () => expect(await left()).toEqual({ at, placed: false, on: [] }));
+			}
+		},
+	);
+
+	it("isn't forgotten by a delete its target can't be told of yet, nor finished after it", async () => {
+		const { service, store, first, other, id, arm } = await copying(true);
+		let release: () => void = () => undefined;
+		const linking = new Promise<void>((resolve) => {
+			other.hold = (method, when) => {
+				if (method !== "sandbox.exec" || when !== "after") return undefined;
+				resolve();
+				return new Promise<void>((go) => {
+					release = go;
+				});
+			};
+		});
+		const late = service.sandboxes.upgrade(id, { operationId: "upg_1" }).catch((error: unknown) => error);
+		await linking;
+		const begun = (await store.getPlacement(id))?.upgrade;
+		other.refuseMethod = (method) =>
+			method === "sandbox.delete" ? { code: "unavailable", message: "busy" } : undefined;
+		await expect(service.sandboxes.delete(id)).rejects.toMatchObject({
+			code: "unavailable",
+			message: expect.stringContaining("try the delete again"),
+		});
+		expect((await store.getPlacement(id))?.upgrade).toEqual({ ...begun, rollingBack: true });
+		expect(first.sandboxes.has(id)).toBe(true);
+		arm(Number.POSITIVE_INFINITY, async () => undefined, false);
+		release();
+		expect(await late).toBeInstanceOf(KantelError);
+		expect(await store.getPlacement(id)).toMatchObject({ tier: "isolate", upgrade: { rollingBack: true } });
+		other.refuseMethod = undefined;
+		await service.sandboxes.delete(id);
+		expect(await store.getPlacement(id)).toBeUndefined();
+		expect([first.sandboxes.has(id), other.sandboxes.has(id)]).toEqual([false, false]);
+	});
+
+	it.each(["target", "source"] as const)("is rolled back where its %s has been revoked since", async (revoked) => {
+		const { service, store, first, other, id } = await copying(true);
+		// Its gateway gone with the microVM made, and its answer lost.
+		other.dropCreateAnswer = true;
+		void service.sandboxes.upgrade(id, { operationId: "upg_1" }).catch(() => undefined);
+		await vi.waitFor(() => expect(other.sandboxes.has(id)).toBe(true));
+		await service.revoke((revoked === "target" ? other : first).hostId);
+		expect(await service.sandboxes.settleUpgrade(id, "upg_1")).toMatchObject({ state: "failed" });
+		expect(await store.getPlacement(id)).toMatchObject({ tier: "isolate", hostId: first.hostId });
+		expect((await store.getPlacement(id))?.upgrade).toBeUndefined();
+		if (revoked === "target") expect(first.frozen.has(id)).toBe(false);
+		else expect(other.sandboxes.has(id)).toBe(false);
+	});
+
+	it("whose target is revoked as it copies, leaves the isolate running, and a delete of it waits for nothing", async () => {
+		const { root, api, store, first, other, id } = await copying(true);
+		const made = new Promise<void>((resolve) => {
+			other.hold = (method, when) => {
+				if (method !== "sandbox.create" || when !== "after") return undefined;
+				resolve();
+				return new Promise<void>(() => undefined);
+			};
+		});
+		const upgrading = failure(root.upgradeSandbox(id, {}));
+		await made;
+		await root.revokeHost(other.hostId);
+		await upgrading;
+		expect(await api.store.sandboxes.get(id)).toMatchObject({ type: "isolate", state: "running" });
+		expect(first.frozen.has(id)).toBe(false);
+		// One its gateway left there.
+		const upgrade = { operationId: "upg_gone", target: other.hostId, phase: "copy" as const };
+		await store.updatePlacement(id, (latest) => ({ ...latest, upgrade }));
+		await root.deleteSandbox(id);
+		expect(await store.getPlacement(id)).toBeUndefined();
+		expect(first.sandboxes.has(id)).toBe(false);
+	});
 
 	it("any host's call refused, is put back or done", { timeout: 60_000 }, async () => {
 		const methods = new Set<string>();
