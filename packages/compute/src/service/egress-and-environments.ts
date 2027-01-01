@@ -58,7 +58,7 @@ export function createEgressAndEnvironments(
 		egress,
 		policy,
 		once,
-		emit,
+		saying: events.saying,
 		provision,
 	});
 
