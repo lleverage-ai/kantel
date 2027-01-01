@@ -246,6 +246,7 @@ await kantel.completeFileParts("sbx_4kq9x2mt", { path: "workspace.tar.gz", uploa
 How it behaves:
 
 - **Nothing is at the path until the completion.** The parts are kept beside the file, in the same directory, so they count against the sandbox's disk; a disk that fills is `exhausted`. The completion checks the parts come to `size` bytes with that SHA-256, and only then moves the file into place in one step, replacing what was there. A directory at the path is `conflict`.
+- **A part may wait its turn.** The hosted service holds so much of each account's files at once, in parts and in one stream alike. A part past that waits, and after most of a minute it is refused with `429` `exhausted` and `details.retryAfterSeconds`: send it again then. A full disk is `exhausted` too, without `retryAfterSeconds`. A part whose sender sends nothing for a minute is ended.
 - **A check that fails discards the upload.** Wrong size or SHA-256 is `invalid`, with nothing at the path: send the file again under a new `upload` ID.
 - **Parts may come in any order, and several at once.** Sending a part again writes it again, so a part whose answer was lost can just be retried. A part after the upload was completed is `conflict`.
 - **Completing again is safe.** While the path still has that size and SHA-256, a second completion answers as the first, so a lost answer can be asked for again. An upload that isn't known (never started, discarded or aborted) is `conflict`.
