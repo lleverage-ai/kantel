@@ -2390,7 +2390,10 @@ describe("a sandbox with several environments", () => {
 		expect((await tom.getSandbox(sandbox.id)).environmentIds).toBeUndefined();
 	});
 
-	it("an environment deleted while it is attached is taken off again", async () => {
+	it.each([
+		["before the delete takes it off", false],
+		["after the delete took it off", true],
+	])("an environment deleted while it is attached is taken off again, %s", async (_, whole) => {
 		const store = createMemoryStore();
 		const { api, tom } = setup({ store });
 		await githubEnvironment(tom);
@@ -2403,7 +2406,7 @@ describe("a sandbox with several environments", () => {
 			const written = await update(...args);
 			if (armed && written !== undefined && (written.environmentIds ?? []).includes(npm.id)) {
 				armed = false;
-				await store.environments.delete(npm.id);
+				await (whole ? tom.deleteEnvironment(npm.id) : store.environments.delete(npm.id));
 			}
 			return written;
 		};

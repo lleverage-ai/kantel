@@ -171,13 +171,11 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 		};
 	}
 
-	/** The event of one attached or detached, written with the change: none where another call detached it first. */
+	/** The event of one attached or detached, written with the change. */
 	const changedBy = (how: { readonly attached: string } | { readonly detached: string }) =>
-		saying((written, was) =>
-			"detached" in how && !environmentIdsOf(was).includes(how.detached)
-				? []
-				: [{ type: "sandbox.environments_changed", data: { ...how, environmentIds: [...environmentIdsOf(written)] } }],
-		);
+		saying((written) => [
+			{ type: "sandbox.environments_changed", data: { ...how, environmentIds: [...environmentIdsOf(written)] } },
+		]);
 
 	/**
 	 * Gives a sandbox the environments `change` makes of its own, then works its env out again from them as they are now
@@ -300,6 +298,7 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 					: {}),
 				egressRevision: later(current.egressRevision),
 			});
+			// Said even where the delete took it off first, which says nothing: what was said last is then how it is.
 			changed = await patchSandbox(
 				sandbox.id,
 				settle,
