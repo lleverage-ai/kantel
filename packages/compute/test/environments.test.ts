@@ -2497,4 +2497,60 @@ describe("listing environments", () => {
 		expect(fullLists).toEqual([]);
 		expect(countReads).toEqual([first.accountId]);
 	});
+
+	it("defers egress trims while a sandbox is far below the cap, then trims once it crosses it", async () => {
+		vi.useFakeTimers();
+		try {
+			const store = createMemoryStore();
+			let trims = 0;
+			const watched: ComputeStore = {
+				...store,
+				egressWrites: {
+					...store.egressWrites,
+					trim: (sandboxId, maxEntries) => {
+						trims += 1;
+						return store.egressWrites.trim(sandboxId, maxEntries);
+					},
+				},
+			};
+			const { api, tom } = setup({ store: watched });
+			const sandbox = await tom.createSandbox({ wait: true });
+			const record = (at: number): ReportedEgress => ({
+				at,
+				sandboxId: sandbox.id,
+				method: "GET",
+				host: "api.example.test",
+				port: 443,
+				allowed: true,
+				swapped: [],
+				inspected: false,
+				bytesUp: 0,
+				bytesDown: 0,
+			});
+
+			// 50 rounds × 10 entries = 500 entries (below MAX_EGRESS_ENTRIES): only the first trim runs to learn headroom.
+			for (let round = 0; round < 50; round++) {
+				await api.service.recordEgress(
+					STUB_HOST_ID,
+					Array.from({ length: 10 }, (_, i) => record(round * 100 + i)),
+				);
+				await vi.advanceTimersByTimeAsync(EGRESS_TRIM_MS);
+				await api.service.idle();
+			}
+			expect(trims).toBe(1);
+			expect(await store.egress.list({ sandboxId: sandbox.id })).toHaveLength(500);
+
+			// Crossing MAX_EGRESS_ENTRIES resumes trimming promptly after EGRESS_TRIM_MS.
+			await api.service.recordEgress(
+				STUB_HOST_ID,
+				Array.from({ length: 505 }, (_, i) => record(10_000 + i)),
+			);
+			await vi.advanceTimersByTimeAsync(EGRESS_TRIM_MS);
+			await api.service.idle();
+			expect(trims).toBe(2);
+			expect(await store.egress.list({ sandboxId: sandbox.id })).toHaveLength(MAX_EGRESS_ENTRIES);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });

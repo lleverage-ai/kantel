@@ -1408,6 +1408,13 @@ for (const each of STORES) {
 					(q) => q.sql.includes("SELECT version, data") && q.params[0] === "deliveries",
 				);
 				expect(deliveryVersionReads).toHaveLength(0);
+				if (database.driver.dialect === "sqlite") {
+					// completeDelivery checks the RETURNING rows from batchQuery instead of issuing a trailing SELECT.
+					const deliverySelects = queries.filter(
+						(q) => q.sql.includes("SELECT data, version") && q.params[0] === "deliveries",
+					);
+					expect(deliverySelects).toHaveLength(hookCount);
+				}
 				for (let i = 0; i < hookCount; i++) {
 					expect((await store.deliveries.get(`dlv_batch_${i}`))?.state).toBe("delivered");
 				}

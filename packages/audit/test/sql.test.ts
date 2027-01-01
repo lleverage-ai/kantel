@@ -409,3 +409,43 @@ describe("startAuditRelay", () => {
 		expect(stopped).toBe(true);
 	});
 });
+
+describe("viewableProjects concurrency", () => {
+	it("checks project access concurrently in bounded batches and keeps only allowed projects", async () => {
+		const database = await nodeSqliteDatabase.open();
+		try {
+			await migrateAudit(database.driver);
+			let inFlight = 0;
+			let peak = 0;
+			const guard: ProjectAccess = {
+				async require() {
+					throw new Error("unused");
+				},
+				async allows(_ctx, check) {
+					inFlight += 1;
+					peak = Math.max(peak, inFlight);
+					await new Promise((resolve) => setTimeout(resolve, 10));
+					inFlight -= 1;
+					return check.projectId !== undefined && Number(check.projectId.slice("proj-".length)) % 2 === 0;
+				},
+				async resource() {
+					throw new Error("unused");
+				},
+				async allowsResource() {
+					return undefined;
+				},
+			};
+			const store = createSqlAuditStore({ driver: database.driver, access: guard });
+			await store.append(
+				SYSTEM,
+				Array.from({ length: 20 }, (_, i) => event(`e-${i}`, { projectId: `proj-${i}`, at: 1_000 + i })),
+			);
+			const page = await store.query(reader, {}, { limit: 100 });
+			expect(page.items.map((item) => item.projectId)).toEqual(Array.from({ length: 10 }, (_, i) => `proj-${i * 2}`));
+			expect(peak).toBeGreaterThan(1);
+			expect(peak).toBeLessThanOrEqual(16);
+		} finally {
+			await database.close();
+		}
+	});
+});

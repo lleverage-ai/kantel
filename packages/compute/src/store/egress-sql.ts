@@ -38,14 +38,19 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 				WHERE kind = 'egress' AND (compute_api_jsonb(data) ->> 'sandboxId') = ?
 				ORDER BY (compute_api_jsonb(data) ->> 'at')::double precision DESC, seq DESC
 				OFFSET ?
-			)`
+			)
+			RETURNING id`
 		: `DELETE FROM compute_api_records
 			WHERE kind = 'egress' AND id IN (
 				SELECT id FROM compute_api_records
 				WHERE kind = 'egress' AND json_extract(data, '$.sandboxId') = ?
 				ORDER BY json_extract(data, '$.at') DESC, seq DESC
 				LIMIT -1 OFFSET ?
-			)`;
+			)
+			RETURNING id`;
+	const countForSandboxSql = postgres
+		? "SELECT COUNT(*) AS count FROM compute_api_records WHERE kind = 'egress' AND (compute_api_jsonb(data) ->> 'sandboxId') = ?"
+		: "SELECT COUNT(*) AS count FROM compute_api_records WHERE kind = 'egress' AND json_extract(data, '$.sandboxId') = ?";
 	const deleteForSandboxSql = postgres
 		? "DELETE FROM compute_api_records WHERE kind = 'egress' AND (compute_api_jsonb(data) ->> 'sandboxId') = ?"
 		: "DELETE FROM compute_api_records WHERE kind = 'egress' AND json_extract(data, '$.sandboxId') = ?";
@@ -81,7 +86,11 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 			await driver.query(insertAllSql, [payload]);
 		},
 		async trim(sandboxId, maxEntries) {
-			await driver.query(trimSql, [sandboxId, Math.max(0, maxEntries)]);
+			const keep = Math.max(0, maxEntries);
+			const deleted = await driver.query(trimSql, [sandboxId, keep]);
+			if (deleted.length > 0 || keep === 0) return { removed: deleted.length, remaining: keep };
+			const [row] = await driver.query(countForSandboxSql, [sandboxId]);
+			return { removed: 0, remaining: Math.min(keep, row === undefined ? 0 : sqlNumber(row.count)) };
 		},
 		async deleteForSandbox(sandboxId) {
 			await driver.query(deleteForSandboxSql, [sandboxId]);

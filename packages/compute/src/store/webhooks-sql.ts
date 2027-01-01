@@ -106,14 +106,16 @@ export function sqlWebhooks(driver: SqlDriver): WebhooksStore {
 					AND EXISTS (
 						SELECT 1 FROM compute_api_records
 						WHERE kind = 'webhooks' AND id = ? AND version = ? AND data = ?
-					)`;
+					)
+				RETURNING id`;
 			const completeSqliteWebhook = `UPDATE compute_api_records
 				SET data = ?, version = version + 1
 				WHERE kind = 'webhooks' AND id = ? AND version = ? AND data = ?
 					AND EXISTS (
 						SELECT 1 FROM compute_api_records
 						WHERE kind = 'deliveries' AND id = ? AND version = ? AND data = ?
-					)`;
+					)
+				RETURNING id`;
 			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
 				const [[deliveryRow], [webhookRow]] = await Promise.all([
 					driver.query(SELECT_VERSIONED, [DELIVERIES, deliveryId]),
@@ -159,7 +161,7 @@ export function sqlWebhooks(driver: SqlDriver): WebhooksStore {
 					if (written.length > 0) return JSON.parse(nextDeliveryData) as StoredDelivery;
 					continue;
 				}
-				await driver.batch([
+				const sqliteStatements = [
 					{
 						sql: completeSqliteDelivery,
 						params: [
@@ -184,7 +186,15 @@ export function sqlWebhooks(driver: SqlDriver): WebhooksStore {
 							nextDeliveryData,
 						],
 					},
-				]);
+				];
+				if (driver.batchQuery !== undefined) {
+					const [writtenDelivery = [], writtenWebhook = []] = await driver.batchQuery(sqliteStatements);
+					if (writtenDelivery.length > 0 && writtenWebhook.length > 0) {
+						return JSON.parse(nextDeliveryData) as StoredDelivery;
+					}
+					continue;
+				}
+				await driver.batch(sqliteStatements);
 				const [after] = await driver.query(SELECT_VERSIONED, [DELIVERIES, deliveryId]);
 				if (
 					after !== undefined &&

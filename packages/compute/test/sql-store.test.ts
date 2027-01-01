@@ -1269,7 +1269,8 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 			makeEgress("sbx_live", 2, 300),
 			makeEgress("sbx_live", 3, 300),
 		]);
-		await store.egressWrites.trim("sbx_live", 2);
+		expect(await store.egressWrites.trim("sbx_live", 2)).toEqual({ removed: 1, remaining: 2 });
+		expect(await store.egressWrites.trim("sbx_live", 10)).toEqual({ removed: 0, remaining: 2 });
 		expect(ids(await store.egress.list({ sandboxId: "sbx_live" }))).toEqual(["egr_sbx_live_2", "egr_sbx_live_3"]);
 		await store.egressWrites.append([makeEgress("sbx_dead", 1, 100), makeEgress("sbx_dead", 2, 900)]);
 		await store.sandboxes.put({
