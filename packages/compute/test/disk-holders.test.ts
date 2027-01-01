@@ -1165,6 +1165,8 @@ describe("disk holders", () => {
 			fetch: true,
 			// Those serving it are all x86_64: a fetcher must be one too.
 			architectures: ["x86_64"],
+			// Counted on the host that is to, before it is asked.
+			claim: expect.any(Function),
 		});
 		// Its pool's online hosts only, any of which may fetch it: not host_c in pool B.
 		expect([...(spec?.eligibleHosts ?? [])].sort()).toEqual(["host_b", "host_g", STUB_HOST_ID]);
