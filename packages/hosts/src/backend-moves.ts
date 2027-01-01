@@ -102,12 +102,12 @@ export function createBackendMoves(options: BackendMovesOptions): BackendMoves {
 						? {
 								running: true,
 								onStopping: async (target: string) => {
-									await spec.onStopping?.(target);
+									const onStopped = await spec.onStopping?.(target);
 									await options.ports?.forget(sandboxId);
+									return onStopped;
 								},
 							}
 						: {}),
-					...(spec.onFinalCopy === undefined ? {} : { onFinalCopy: spec.onFinalCopy }),
 					...(spec.keepMemory === true ? { keepMemory: true } : {}),
 					...(spec.onPlanned === undefined ? {} : { onPlanned: spec.onPlanned }),
 					...(spec.gitSigning === undefined ? {} : { gitSigning: { ...spec.gitSigning } }),

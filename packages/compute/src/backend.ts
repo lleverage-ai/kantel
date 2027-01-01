@@ -220,11 +220,10 @@ export interface MoveSpec
 	readonly running?: boolean;
 	/**
 	 * Awaited, with its new host, before a running sandbox is stopped: rejects when it may not be (it changed
-	 * meanwhile), and the move is rolled back, the sandbox left running where it was.
+	 * meanwhile), and the move is rolled back, the sandbox left running where it was. What it answers is called once the
+	 * sandbox is stopped, as its final copy is made.
 	 */
-	readonly onStopping?: (hostId: string) => Promise<void>;
-	/** Told, with its new host, once a running sandbox is stopped and its final copy is being made. */
-	readonly onFinalCopy?: (hostId: string) => void;
+	readonly onStopping?: (hostId: string) => Promise<() => void>;
 	/**
 	 * Keep its memory where its new host's CPU and runtime match its own: a running sandbox is stopped keeping it, and
 	 * it carries on there. A host where it can be kept is chosen first; elsewhere it restarts.
