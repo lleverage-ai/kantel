@@ -153,3 +153,40 @@ describe.each(STORES)("an account that closes, $name", ({ open, timeout }) => {
 		expect((await store.webhooks.list()).map(({ id }) => id).toSorted()).toEqual(landed.flat().toSorted());
 	});
 });
+
+it.each(testDatabaseKinds())(
+	"a runner integration and its key land together or not at all, whenever the account closes, on $name",
+	async (kind) => {
+		const database = await kind.open();
+		closers.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		const store = createSqlComputeStore(database.driver);
+		// Each statement of the batch sees what is committed as it begins, as on Postgres: the close comes before the `at`th.
+		for (const at of [0, 1, 2]) {
+			const [accountId, id] = [`acc_${at}`, `ghr_${at}`];
+			await openAccounts(store, accountId);
+			const between = createSqlComputeStore({
+				...database.driver,
+				query: (...asked) => database.driver.query(...asked),
+				async batch(statements) {
+					for (const [n, { sql, params }] of statements.entries()) {
+						if (n === at) await close(store, accountId);
+						await database.driver.query(sql, params);
+					}
+					if (at === statements.length) await close(store, accountId);
+				},
+			});
+			const integration = { id, accountId } as Parameters<typeof store.connectGithubRunners>[0];
+			const key = { id: `key_${at}`, accountId } as Parameters<typeof store.connectGithubRunners>[1];
+			const said = await between.connectGithubRunners(integration, key).then(
+				() => "stored",
+				(error: unknown) => error,
+			);
+			const stored = [await store.githubRunners.get(id), await store.apiKeys.get(key.id)];
+			if (at === 0) expect(said).toMatchObject(REFUSED);
+			else expect(said).toBe("stored");
+			expect(stored).toEqual(at === 0 ? [undefined, undefined] : [integration, key]);
+		}
+	},
+	30_000,
+);

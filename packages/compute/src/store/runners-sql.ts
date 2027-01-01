@@ -1,8 +1,9 @@
 /** GitHub Actions runners' records in SQL (`runners.ts`). */
 import type { SqlDriver } from "@kantel/sql";
 import type { StoredGithubRunnerJob } from "../github-runners.ts";
+import { accountClosed } from "./closed-accounts.ts";
 import type { RunnersStore } from "./runners.ts";
-import { insertSql, parse, refuseClosed, sqlCollection } from "./sql.ts";
+import { insertSql, nextSeq, parse, SELECT_DATA, sqlCollection } from "./sql.ts";
 
 /** `RunnersStore` in SQL. */
 export function sqlRunners(driver: SqlDriver): RunnersStore {
@@ -38,11 +39,22 @@ export function sqlRunners(driver: SqlDriver): RunnersStore {
 	return {
 		githubRunners: sqlCollection(driver, "githubRunners"),
 		async connectGithubRunners(record, key) {
+			// The account is asked after once, by the integration's write; its key's goes by whether that landed. On Postgres
+			// each statement sees what is committed as it begins, so a close between the two would part them.
+			const written = insertSql(driver, "githubRunners", record, "replace");
+			const data = JSON.stringify(record);
 			await driver.batch([
-				insertSql(driver, "apiKeys", key, "replace", record.accountId),
-				insertSql(driver, "githubRunners", record, "replace"),
+				written,
+				{
+					sql: `INSERT INTO compute_api_records (kind, id, seq, version, data)
+						SELECT 'apiKeys', ?, ${nextSeq(postgres)}, 1, ?
+						WHERE EXISTS (SELECT 1 FROM compute_api_records r WHERE r.kind = 'githubRunners' AND r.id = ? AND r.data = ?)
+						ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1`,
+					params: [key.id, ...(postgres ? [] : ["apiKeys"]), JSON.stringify(key), record.id, data],
+				},
 			]);
-			await refuseClosed(driver, record.accountId);
+			const [row] = await driver.query(SELECT_DATA, ["githubRunners", record.id]);
+			if (row === undefined || String(row.data) !== data) throw accountClosed();
 		},
 		async disconnectGithubRunners(id, revoked) {
 			await driver.batch([
