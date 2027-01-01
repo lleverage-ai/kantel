@@ -22,7 +22,7 @@ It doesn't decide who may use which sandbox, which is `@kantel/compute`'s, only 
 | `store.ts`, `relay-store.ts` | The records, in SQL or in memory |
 | `http.ts` | The routes hosts call (registration, bundles) and the operator's for hosts |
 | `join-compute.ts` | What hosts ask of the compute service, joined the same way on both gateways |
-| `protocol.ts` | The protocol with `kantel-host`, in TypeScript |
+| `protocol.ts`, `protocol/` | The protocol with `kantel-host`, in TypeScript: a map of it, and a file for each subject |
 
 ## One call, from the API to the guest
 
