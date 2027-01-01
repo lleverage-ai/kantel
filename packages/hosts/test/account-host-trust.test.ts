@@ -250,6 +250,10 @@ describe("an account's own host", () => {
 		expect(placed.hostId).toBe(shared.hostId);
 		expect((await service.get(own.hostId)).tiers).toEqual([]);
 		expect((await service.revoke(own.hostId)).state).toBe("revoked");
+		// No host of the backend's any more, and said to be revoked, for what follows from that to be finished.
+		const after = await backend.capabilities();
+		expect(after.hosts.map((host) => host.id)).toEqual([shared.hostId]);
+		expect(after.revokedHosts).toEqual([own.hostId]);
 	});
 
 	it("boots a disk only on its own host, and only when the service named that host eligible", async () => {

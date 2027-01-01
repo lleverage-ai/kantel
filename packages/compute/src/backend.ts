@@ -383,6 +383,11 @@ export interface BackendCapabilities {
 	/** The image its microVMs are on, by name. Absent: not known, as hosts don't say which they were given. */
 	readonly defaultImage?: string;
 	readonly hosts: readonly BackendHost[];
+	/**
+	 * The hosts that were these and whose credential it has ended for good (`BackendJoinedHosts.revoke`), for a revocation
+	 * cut short after that to be finished. Absent: it doesn't say, or has none.
+	 */
+	readonly revokedHosts?: readonly string[];
 }
 
 /** A machine to make. */

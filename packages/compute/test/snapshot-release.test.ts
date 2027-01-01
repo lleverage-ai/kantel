@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
 import type { ComputeStore } from "../src/store.ts";
 import { STUB_HOST_ID } from "../src/stub-backend.ts";
-import { failure, setup } from "./service-fixture.ts";
+import { failure, going, setup } from "./service-fixture.ts";
 import { refOf, sizedBackend } from "./snapshot-fixture.ts";
 import { STORES, sqlTimeout } from "./stores-fixture.ts";
 
@@ -40,23 +40,6 @@ const WAYS = [
 	},
 ] as const;
 const CASES = WAYS.flatMap((way) => (["microvm", "isolate"] as const).map((type) => ({ ...way, type })));
-
-/** `store`, for a gateway that goes at its `left`th call from when it is armed: nothing it asks from then on lands. */
-function going(store: ComputeStore) {
-	const gateway = { left: Number.POSITIVE_INFINITY, gone: false };
-	const wrap = (value: unknown): unknown => {
-		if (typeof value === "function") {
-			return async (...args: unknown[]) => {
-				gateway.gone ||= gateway.left-- <= 0;
-				if (gateway.gone) throw new Error("the gateway went");
-				return value(...args);
-			};
-		}
-		if (typeof value !== "object" || value === null) return value;
-		return Object.fromEntries(Object.entries(value).map(([name, part]) => [name, wrap(part)]));
-	};
-	return { gateway, store: wrap(store) as ComputeStore };
-}
 
 describe.each(STORES)("a snapshot's bytes, stored $name", sqlTimeout, ({ make: makeStore }) => {
 	async function gateways(limits: { savedSnapshots?: number } = {}) {

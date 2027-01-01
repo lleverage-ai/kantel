@@ -1,10 +1,11 @@
 /** Hosts revoked while sandboxes run or are being made there. */
 import { KantelError } from "@kantel/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { SandboxBackend } from "../src/backend.ts";
 import { HOST_REVOKED_REASON } from "../src/host-admin.ts";
-import { createMemoryStore } from "../src/store.ts";
+import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
-import { failure, setup } from "./service-fixture.ts";
+import { failure, going, setup } from "./service-fixture.ts";
 import { policyUpdates, whole } from "./whole.ts";
 
 describe("hosts", () => {
@@ -269,5 +270,99 @@ describe("hosts", () => {
 		expect(listed.items.find((host) => host.id === STUB_HOST_ID)?.state).toBe("revoked");
 		// And the next capabilities refresh doesn't bring it back.
 		expect((await ops.listHosts()).items.find((host) => host.id === STUB_HOST_ID)?.state).toBe("revoked");
+	});
+});
+
+describe("a revocation whose gateway goes", () => {
+	/** Gateways over one store and one registry of hosts, which leaves the revoked out of its hosts, as a real one does. */
+	async function revocable() {
+		const store = createMemoryStore();
+		const clock = { now: Date.UTC(2027, 0, 1) };
+		const stub = createStubBackend();
+		const ended = new Set<string>();
+		const order: string[] = [];
+		const backend: SandboxBackend = {
+			...stub,
+			async capabilities() {
+				const known = await stub.capabilities();
+				return { ...known, hosts: known.hosts.filter((host) => !ended.has(host.id)), revokedHosts: [...ended] };
+			},
+			joinedHosts: whole({
+				update: async () => undefined,
+				revoke: async (hostId) => {
+					ended.add(hostId);
+					order.push("credential ended");
+				},
+			}),
+		};
+		const gateway = (on: ComputeStore = store, wakeAt: (at: number) => Promise<void> | void = () => undefined) =>
+			setup(backend, { store: on, now: () => clock.now, duties: { mode: "alarm", wakeAt } });
+		const stays = gateway();
+		const running = await stays.tom.createSandbox({ autoStopMinutes: null, wait: true });
+		const stopped = await stays.tom.createSandbox({ autoStopMinutes: null, wait: true });
+		await stays.tom.stopSandbox(stopped.id, { wait: true });
+		await stays.root.listHosts();
+		const duties = async () => {
+			clock.now += 60_000;
+			await stays.api.service.runDuties();
+			await stays.api.service.idle();
+		};
+		return { store, clock, ended, order, gateway, ids: [running.id, stopped.id], duties, ...stays };
+	}
+
+	it("is finished by another, whatever step it went at, once the host's credential has ended", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => undefined);
+		let cut = 0;
+		for (let calls = 0, went = true; went; calls++) {
+			const { store, ended, gateway, ids, duties, tom } = await revocable();
+			const dying = going(store);
+			const { root } = gateway(dying.store);
+			dying.gateway.left = calls;
+			await root.revokeHost(STUB_HOST_ID).catch(() => undefined);
+			went = dying.gateway.gone;
+			if (went && ended.size > 0) cut++;
+
+			await duties();
+			const host = await store.hosts.get(STUB_HOST_ID);
+			const at = `gone at call ${calls}`;
+			expect(host?.state === "revoked", at).toBe(ended.size > 0);
+			expect(host, at).not.toHaveProperty("strandOwed", true);
+			for (const id of ids) {
+				const sandbox = await store.sandboxes.get(id);
+				expect(sandbox?.reason === HOST_REVOKED_REASON, at).toBe(ended.size > 0);
+				const said = (await tom.listEvents({ sandboxId: id })).items.filter(({ type }) => type === "sandbox.error");
+				expect(said, at).toHaveLength(ended.size);
+			}
+		}
+		// Its record, each of its sandboxes and that it is done: one cut short before each.
+		expect(cut).toBeGreaterThan(4);
+	});
+
+	it("is finished by the sweep too, and then leaves nothing due", async () => {
+		const { store, ended, api, ids } = await revocable();
+		ended.add(STUB_HOST_ID);
+		await api.service.sweep();
+		await api.service.idle();
+		expect((await store.hosts.get(STUB_HOST_ID))?.state).toBe("revoked");
+		for (const id of ids) expect((await store.sandboxes.get(id))?.state).toBe("error");
+		expect(await api.service.runDuties()).toBeUndefined();
+	});
+
+	it("has asked for a wake to finish it, which its credential's end doesn't wait for", async () => {
+		const { clock, order, gateway, store } = await revocable();
+		let armed = () => {};
+		const wakes: number[] = [];
+		const { root } = gateway(store, (at) => {
+			wakes.push(at);
+			return new Promise((resolve) => {
+				armed = resolve;
+			});
+		});
+		const revoking = root.revokeHost(STUB_HOST_ID);
+		await expect.poll(() => order).toEqual(["credential ended"]);
+		expect(wakes).toContain(clock.now + 60_000);
+		expect((await store.hosts.get(STUB_HOST_ID))?.state).not.toBe("revoked");
+		armed();
+		expect(await revoking).not.toHaveProperty("strandOwed");
 	});
 });
