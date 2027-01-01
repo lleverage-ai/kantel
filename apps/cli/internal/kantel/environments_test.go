@@ -549,6 +549,13 @@ func TestSandboxGrantsAndEgress(t *testing.T) {
 		eq(t, "rm exit", removed.Code, 0)
 		eq(t, "rm calls", strings.Join(lines(removed.Calls), ", "), "GET /v1/sandboxes/sbx_test1, PUT /v1/sandboxes/sbx_test1/grants")
 		jsonEq(t, "rm body", last(removed).Body, `{"grants":[],"expected":[{"id":"grt_5","action":"allow","host":"*"}]}`)
+		put := r["PUT /v1/sandboxes/sbx_test1/grants"]
+		r["PUT /v1/sandboxes/sbx_test1/grants"] = func(c call) any { return with(put(c).(map[string]any), "pending", true) }
+		for _, args := range [][]string{{"grant", "sbx_test1", "deny", "api.github.com"}, {"grant", "rm", "sbx_test1", "grt_5"}} {
+			pending := run(t, args, opts{routes: r})
+			eq(t, "pending exit", pending.Code, 0)
+			contains(t, "pending", pending.Stdout, "Its host hasn't taken that yet")
+		}
 		badPath := run(t, []string{"grant", "sbx_test1", "deny", "api.github.com", "--path", "repos"}, opts{routes: r})
 		eq(t, "bad path", badPath.Code, 2)
 		eq(t, "bad path calls", len(badPath.Calls), 0)

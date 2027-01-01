@@ -1304,7 +1304,7 @@ func (c *Client) CreateEnvironment(ctx context.Context, body CreateEnvironmentBo
 	return &out, nil
 }
 
-// DeleteEnvironment DELETE /environments/{environmentId}: Delete an environment. Sandboxes made from it keep what they started with, but their protected variables stop resolving at once. A key needs `account:admin`.
+// DeleteEnvironment DELETE /environments/{environmentId}: Delete an environment. Sandboxes made from it keep what they started with, but their protected variables stop resolving within seconds. A key needs `account:admin`.
 func (c *Client) DeleteEnvironment(ctx context.Context, environmentID string, opts ...CallOption) error {
 	return c.Do(ctx, Call{Method: "DELETE", Path: fmt.Sprintf("/environments/%s", url.PathEscape(environmentID)), Query: nil}, opts...)
 }
@@ -1354,7 +1354,7 @@ func (c *Client) DeleteEnvironmentGitSigning(ctx context.Context, environmentID 
 	return &out, nil
 }
 
-// SetEnvironmentGitSigning PUT /environments/{environmentId}/git-signing: Set an environment's host-side Git signing key. Sets or rotates an OpenPGP or OpenSSH private key used to sign Git commits and annotated tags on the host. The private key and optional passphrase are sealed at rest, held in host memory only, and never exposed to sandboxes, snapshots or forks. Leave `privateKey` out to update `allowedEmails` while keeping the stored key. Needs the deployment's secrets key (`not_supported` without one). Running sandboxes made from it pick the change up at once. A key needs `account:admin`.
+// SetEnvironmentGitSigning PUT /environments/{environmentId}/git-signing: Set an environment's host-side Git signing key. Sets or rotates an OpenPGP or OpenSSH private key used to sign Git commits and annotated tags on the host. The private key and optional passphrase are sealed at rest, held in host memory only, and never exposed to sandboxes, snapshots or forks. Leave `privateKey` out to update `allowedEmails` while keeping the stored key. Needs the deployment's secrets key (`not_supported` without one). Running sandboxes made from it pick the change up within seconds. A key needs `account:admin`.
 func (c *Client) SetEnvironmentGitSigning(ctx context.Context, environmentID string, body SetEnvironmentGitSigningBody, opts ...CallOption) (*Environment, error) {
 	var out Environment
 	if err := c.Do(ctx, Call{Method: "PUT", Path: fmt.Sprintf("/environments/%s/git-signing", url.PathEscape(environmentID)), Query: nil, Body: body, Out: &out}, opts...); err != nil {
@@ -1363,7 +1363,7 @@ func (c *Client) SetEnvironmentGitSigning(ctx context.Context, environmentID str
 	return &out, nil
 }
 
-// PutEnvironmentGrants PUT /environments/{environmentId}/grants: Set an environment's egress grants. Replaces them. Running sandboxes made from it pick the change up at once. A key needs `account:admin`.
+// PutEnvironmentGrants PUT /environments/{environmentId}/grants: Set an environment's egress grants. Replaces them. Running sandboxes made from it pick the change up within seconds. A key needs `account:admin`.
 func (c *Client) PutEnvironmentGrants(ctx context.Context, environmentID string, body PutEgressGrantsBody, opts ...CallOption) (*Environment, error) {
 	var out Environment
 	if err := c.Do(ctx, Call{Method: "PUT", Path: fmt.Sprintf("/environments/%s/grants", url.PathEscape(environmentID)), Query: nil, Body: body, Out: &out}, opts...); err != nil {
@@ -1381,7 +1381,7 @@ func (c *Client) PutEnvironmentRepos(ctx context.Context, environmentID string, 
 	return &out, nil
 }
 
-// DeleteEnvironmentVariable DELETE /environments/{environmentId}/variables/{name}: Delete an environment variable. A protected variable stops resolving in the sandboxes made from the environment at once. A key needs `account:admin`.
+// DeleteEnvironmentVariable DELETE /environments/{environmentId}/variables/{name}: Delete an environment variable. A protected variable stops resolving in the sandboxes made from the environment within seconds. A key needs `account:admin`.
 func (c *Client) DeleteEnvironmentVariable(ctx context.Context, environmentID string, name string, opts ...CallOption) (*Environment, error) {
 	var out Environment
 	if err := c.Do(ctx, Call{Method: "DELETE", Path: fmt.Sprintf("/environments/%s/variables/%s", url.PathEscape(environmentID), url.PathEscape(name)), Query: nil, Out: &out}, opts...); err != nil {
@@ -1390,7 +1390,7 @@ func (c *Client) DeleteEnvironmentVariable(ctx context.Context, environmentID st
 	return &out, nil
 }
 
-// SetEnvironmentVariable PUT /environments/{environmentId}/variables/{name}: Set an environment variable. Adds or changes a variable. A protected one needs at least one binding, and its value is kept encrypted and never shown again; leave `value` out to change only its bindings. A new value for a protected variable is a rotation: sandboxes keep their placeholders, and their next request carries the new value. Running sandboxes made from it pick the change up at once. Kantel's own names (`KANTEL_*`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, in any case) are refused. Protected values need the deployment's secrets key (`not_supported` without one). A key needs `account:admin`.
+// SetEnvironmentVariable PUT /environments/{environmentId}/variables/{name}: Set an environment variable. Adds or changes a variable. A protected one needs at least one binding, and its value is kept encrypted and never shown again; leave `value` out to change only its bindings. A new value for a protected variable is a rotation: sandboxes keep their placeholders, and their next request carries the new value. Running sandboxes made from it pick the change up within seconds. Kantel's own names (`KANTEL_*`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, in any case) are refused. Protected values need the deployment's secrets key (`not_supported` without one). A key needs `account:admin`.
 func (c *Client) SetEnvironmentVariable(ctx context.Context, environmentID string, name string, body SetEnvironmentVariableBody, opts ...CallOption) (*Environment, error) {
 	var out Environment
 	if err := c.Do(ctx, Call{Method: "PUT", Path: fmt.Sprintf("/environments/%s/variables/%s", url.PathEscape(environmentID), url.PathEscape(name)), Query: nil, Body: body, Out: &out}, opts...); err != nil {
@@ -1846,7 +1846,7 @@ func (c *Client) ListSandboxEnvironments(ctx context.Context, sandboxID string, 
 	return &out, nil
 }
 
-// AttachSandboxEnvironment POST /sandboxes/{sandboxId}/environments: Attach an environment to a sandbox. Adds an environment to a sandbox that exists, last unless `position` says otherwise. Its variables are worked out again from all its environments as they are now, then its own env: new commands see them at once (and, on a host that supports it, services that read `/etc/kantel/env`). Its grants and protected variables apply at once. A running sandbox gets the environment's secret files and repositories now; a stopped one when it next runs. Running processes keep the environment they started with. Attaching one it has already moves it to `position`. At most 10. A key needs `exec`.
+// AttachSandboxEnvironment POST /sandboxes/{sandboxId}/environments: Attach an environment to a sandbox. Adds an environment to a sandbox that exists, last unless `position` says otherwise. Its variables are worked out again from all its environments as they are now, then its own env: new commands see them at once (and, on a host that supports it, services that read `/etc/kantel/env`). Its grants and protected variables apply by the time it answers, or soon after where its host is slow or away. A running sandbox gets the environment's secret files and repositories now; a stopped one when it next runs. Running processes keep the environment they started with. Attaching one it has already moves it to `position`. At most 10. A key needs `exec`.
 func (c *Client) AttachSandboxEnvironment(ctx context.Context, sandboxID string, body AttachSandboxEnvironmentBody, opts ...CallOption) (*SandboxEnvironments, error) {
 	var out SandboxEnvironments
 	if err := c.Do(ctx, Call{Method: "POST", Path: fmt.Sprintf("/sandboxes/%s/environments", url.PathEscape(sandboxID)), Query: nil, Body: body, Out: &out}, opts...); err != nil {
@@ -1855,7 +1855,7 @@ func (c *Client) AttachSandboxEnvironment(ctx context.Context, sandboxID string,
 	return &out, nil
 }
 
-// DetachSandboxEnvironment DELETE /sandboxes/{sandboxId}/environments/{environmentId}: Detach an environment from a sandbox. Takes an environment off a sandbox: its variables are worked out again without it, its protected variables stop resolving at once and its grants go. Secret files it wrote and repositories it cloned stay. A key needs `exec`.
+// DetachSandboxEnvironment DELETE /sandboxes/{sandboxId}/environments/{environmentId}: Detach an environment from a sandbox. Takes an environment off a sandbox: its variables are worked out again without it, its protected variables stop resolving and its grants go by the time it answers, or soon after where its host is slow or away. Secret files it wrote and repositories it cloned stay. A key needs `exec`.
 func (c *Client) DetachSandboxEnvironment(ctx context.Context, sandboxID string, environmentID string, opts ...CallOption) (*SandboxEnvironments, error) {
 	var out SandboxEnvironments
 	if err := c.Do(ctx, Call{Method: "DELETE", Path: fmt.Sprintf("/sandboxes/%s/environments/%s", url.PathEscape(sandboxID), url.PathEscape(environmentID)), Query: nil, Out: &out}, opts...); err != nil {
@@ -1955,7 +1955,7 @@ func (c *Client) ForkSandbox(ctx context.Context, sandboxID string, body ForkSan
 	return &out, nil
 }
 
-// PutSandboxGrants PUT /sandboxes/{sandboxId}/grants: Set a sandbox's egress grants. Replaces its own grants, on top of its environment's. A running sandbox picks them up at once. A key needs `account:admin`.
+// PutSandboxGrants PUT /sandboxes/{sandboxId}/grants: Set a sandbox's egress grants. Replaces its own grants, on top of its environment's. A running sandbox's next request goes by them: the answer waits for its host to have them. Where the host is slow or away it comes after about 2 seconds at most, with `pending`, and the host gets them once it can. A key needs `account:admin`.
 func (c *Client) PutSandboxGrants(ctx context.Context, sandboxID string, body PutEgressGrantsBody, opts ...CallOption) (*SandboxEgress, error) {
 	var out SandboxEgress
 	if err := c.Do(ctx, Call{Method: "PUT", Path: fmt.Sprintf("/sandboxes/%s/grants", url.PathEscape(sandboxID)), Query: nil, Body: body, Out: &out}, opts...); err != nil {

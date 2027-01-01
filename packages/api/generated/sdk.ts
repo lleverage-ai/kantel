@@ -953,7 +953,7 @@ export interface EmbedBrowserBody {
 	readonly minutes?: number;
 }
 
-/** What a sandbox starts with: variables, secret files, repositories, egress grants and an optional host-side Git signing key. A change reaches sandboxes made after it, except a protected variable's value, bindings, grants and the Git signing key, which reach running ones at once. */
+/** What a sandbox starts with: variables, secret files, repositories, egress grants and an optional host-side Git signing key. A change reaches sandboxes made after it, except a protected variable's value, bindings, grants and the Git signing key, which reach running ones within seconds. */
 export interface Environment {
 	/** The environment's ID, such as `env_4kq9x2mt`. */
 	readonly id: string;
@@ -2599,6 +2599,8 @@ export interface SandboxEgress {
 	readonly entries: readonly EgressEntry[];
 	/** For `GET /egress` with this `sandboxId`: its `follow`, for what arrives after this. */
 	readonly followCursor?: string;
+	/** True while it runs and its host hasn't said it has its latest rules, so it may go by earlier ones: they are sent until the host has them. Otherwise absent, as from a Kantel from before this. */
+	readonly pending?: boolean;
 }
 
 /** Its first environment. Deprecated: read `environments`. */
@@ -4423,16 +4425,16 @@ export interface KantelClient {
 	getEnvironment(environmentId: string, options?: CallOptions): Promise<Environment>;
 	/** Change an environment. Renames it or changes its description. A key needs `account:admin`. `PATCH /environments/{environmentId}` */
 	updateEnvironment(environmentId: string, body?: UpdateEnvironmentBody, options?: CallOptions): Promise<Environment>;
-	/** Delete an environment. Sandboxes made from it keep what they started with, but their protected variables stop resolving at once. A key needs `account:admin`. `DELETE /environments/{environmentId}` */
+	/** Delete an environment. Sandboxes made from it keep what they started with, but their protected variables stop resolving within seconds. A key needs `account:admin`. `DELETE /environments/{environmentId}` */
 	deleteEnvironment(environmentId: string, options?: CallOptions): Promise<void>;
-	/** Set an environment variable. Adds or changes a variable. A protected one needs at least one binding, and its value is kept encrypted and never shown again; leave `value` out to change only its bindings. A new value for a protected variable is a rotation: sandboxes keep their placeholders, and their next request carries the new value. Running sandboxes made from it pick the change up at once. Kantel's own names (`KANTEL_*`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, in any case) are refused. Protected values need the deployment's secrets key (`not_supported` without one). A key needs `account:admin`. `PUT /environments/{environmentId}/variables/{name}` */
+	/** Set an environment variable. Adds or changes a variable. A protected one needs at least one binding, and its value is kept encrypted and never shown again; leave `value` out to change only its bindings. A new value for a protected variable is a rotation: sandboxes keep their placeholders, and their next request carries the new value. Running sandboxes made from it pick the change up within seconds. Kantel's own names (`KANTEL_*`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, in any case) are refused. Protected values need the deployment's secrets key (`not_supported` without one). A key needs `account:admin`. `PUT /environments/{environmentId}/variables/{name}` */
 	setEnvironmentVariable(
 		environmentId: string,
 		name: string,
 		body?: SetEnvironmentVariableBody,
 		options?: CallOptions,
 	): Promise<Environment>;
-	/** Delete an environment variable. A protected variable stops resolving in the sandboxes made from the environment at once. A key needs `account:admin`. `DELETE /environments/{environmentId}/variables/{name}` */
+	/** Delete an environment variable. A protected variable stops resolving in the sandboxes made from the environment within seconds. A key needs `account:admin`. `DELETE /environments/{environmentId}/variables/{name}` */
 	deleteEnvironmentVariable(environmentId: string, name: string, options?: CallOptions): Promise<Environment>;
 	/** Set a secret file. Adds or replaces a file new sandboxes start with, written once they are running. Its contents are kept encrypted and never shown again; leave `content` out to change only its mode. Needs the deployment's secrets key (`not_supported` without one). A key needs `account:admin`. `PUT /environments/{environmentId}/files` */
 	setEnvironmentFile(environmentId: string, body: SetEnvironmentFileBody, options?: CallOptions): Promise<Environment>;
@@ -4448,9 +4450,9 @@ export interface KantelClient {
 		body: PutEnvironmentReposBody,
 		options?: CallOptions,
 	): Promise<Environment>;
-	/** Set an environment's egress grants. Replaces them. Running sandboxes made from it pick the change up at once. A key needs `account:admin`. `PUT /environments/{environmentId}/grants` */
+	/** Set an environment's egress grants. Replaces them. Running sandboxes made from it pick the change up within seconds. A key needs `account:admin`. `PUT /environments/{environmentId}/grants` */
 	putEnvironmentGrants(environmentId: string, body: PutEgressGrantsBody, options?: CallOptions): Promise<Environment>;
-	/** Set an environment's host-side Git signing key. Sets or rotates an OpenPGP or OpenSSH private key used to sign Git commits and annotated tags on the host. The private key and optional passphrase are sealed at rest, held in host memory only, and never exposed to sandboxes, snapshots or forks. Leave `privateKey` out to update `allowedEmails` while keeping the stored key. Needs the deployment's secrets key (`not_supported` without one). Running sandboxes made from it pick the change up at once. A key needs `account:admin`. `PUT /environments/{environmentId}/git-signing` */
+	/** Set an environment's host-side Git signing key. Sets or rotates an OpenPGP or OpenSSH private key used to sign Git commits and annotated tags on the host. The private key and optional passphrase are sealed at rest, held in host memory only, and never exposed to sandboxes, snapshots or forks. Leave `privateKey` out to update `allowedEmails` while keeping the stored key. Needs the deployment's secrets key (`not_supported` without one). Running sandboxes made from it pick the change up within seconds. A key needs `account:admin`. `PUT /environments/{environmentId}/git-signing` */
 	setEnvironmentGitSigning(
 		environmentId: string,
 		body?: SetEnvironmentGitSigningBody,
@@ -4462,17 +4464,17 @@ export interface KantelClient {
 	listEgress(query?: ListEgressQuery, options?: CallOptions): Promise<EgressLog>;
 	/** Get a sandbox's egress. Its environment, its protected variables (each placeholder's first 8 characters, never a value), its grants and the newest of its egress log: what its host's proxy let through or refused. A key needs `account:read`. `GET /sandboxes/{sandboxId}/egress` */
 	getSandboxEgress(sandboxId: string, query?: SandboxEgressQuery, options?: CallOptions): Promise<SandboxEgress>;
-	/** Set a sandbox's egress grants. Replaces its own grants, on top of its environment's. A running sandbox picks them up at once. A key needs `account:admin`. `PUT /sandboxes/{sandboxId}/grants` */
+	/** Set a sandbox's egress grants. Replaces its own grants, on top of its environment's. A running sandbox's next request goes by them: the answer waits for its host to have them. Where the host is slow or away it comes after about 2 seconds at most, with `pending`, and the host gets them once it can. A key needs `account:admin`. `PUT /sandboxes/{sandboxId}/grants` */
 	putSandboxGrants(sandboxId: string, body: PutEgressGrantsBody, options?: CallOptions): Promise<SandboxEgress>;
 	/** List a sandbox's environments. In order, each with what a later one (or the sandbox's own env) sets instead, and whether its secret files and repositories are still to be set up. A key needs `sandboxes:read`. `GET /sandboxes/{sandboxId}/environments` */
 	listSandboxEnvironments(sandboxId: string, options?: CallOptions): Promise<SandboxEnvironments>;
-	/** Attach an environment to a sandbox. Adds an environment to a sandbox that exists, last unless `position` says otherwise. Its variables are worked out again from all its environments as they are now, then its own env: new commands see them at once (and, on a host that supports it, services that read `/etc/kantel/env`). Its grants and protected variables apply at once. A running sandbox gets the environment's secret files and repositories now; a stopped one when it next runs. Running processes keep the environment they started with. Attaching one it has already moves it to `position`. At most 10. A key needs `exec`. `POST /sandboxes/{sandboxId}/environments` */
+	/** Attach an environment to a sandbox. Adds an environment to a sandbox that exists, last unless `position` says otherwise. Its variables are worked out again from all its environments as they are now, then its own env: new commands see them at once (and, on a host that supports it, services that read `/etc/kantel/env`). Its grants and protected variables apply by the time it answers, or soon after where its host is slow or away. A running sandbox gets the environment's secret files and repositories now; a stopped one when it next runs. Running processes keep the environment they started with. Attaching one it has already moves it to `position`. At most 10. A key needs `exec`. `POST /sandboxes/{sandboxId}/environments` */
 	attachSandboxEnvironment(
 		sandboxId: string,
 		body: AttachSandboxEnvironmentBody,
 		options?: CallOptions,
 	): Promise<SandboxEnvironments>;
-	/** Detach an environment from a sandbox. Takes an environment off a sandbox: its variables are worked out again without it, its protected variables stop resolving at once and its grants go. Secret files it wrote and repositories it cloned stay. A key needs `exec`. `DELETE /sandboxes/{sandboxId}/environments/{environmentId}` */
+	/** Detach an environment from a sandbox. Takes an environment off a sandbox: its variables are worked out again without it, its protected variables stop resolving and its grants go by the time it answers, or soon after where its host is slow or away. Secret files it wrote and repositories it cloned stay. A key needs `exec`. `DELETE /sandboxes/{sandboxId}/environments/{environmentId}` */
 	detachSandboxEnvironment(
 		sandboxId: string,
 		environmentId: string,

@@ -1208,7 +1208,7 @@ Grants apply on top of the account's proxy settings: the environment's, then the
 kantel grant sbx_123 deny api.github.com --method DELETE --path '/repos/**'
 ```
 
-A running sandbox picks it up within seconds. kantel egress &lt;sandbox&gt; shows its grants.
+A running sandbox has it once this answers, or is said to get it shortly where its host is slow or away. kantel egress &lt;sandbox&gt; shows its grants.
 
 | Flag | What it does |
 | --- | --- |

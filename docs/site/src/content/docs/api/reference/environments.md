@@ -89,7 +89,7 @@ Renames it or changes its description. A key needs `account:admin`.
 
 `DELETE /v1/environments/{environmentId}` (SDK method `deleteEnvironment`)
 
-Sandboxes made from it keep what they started with, but their protected variables stop resolving at once. A key needs `account:admin`.
+Sandboxes made from it keep what they started with, but their protected variables stop resolving within seconds. A key needs `account:admin`.
 
 **Path parameters**
 
@@ -107,7 +107,7 @@ Sandboxes made from it keep what they started with, but their protected variable
 
 `PUT /v1/environments/{environmentId}/variables/{name}` (SDK method `setEnvironmentVariable`)
 
-Adds or changes a variable. A protected one needs at least one binding, and its value is kept encrypted and never shown again; leave `value` out to change only its bindings. A new value for a protected variable is a rotation: sandboxes keep their placeholders, and their next request carries the new value. Running sandboxes made from it pick the change up at once. Kantel's own names (`KANTEL_*`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, in any case) are refused. Protected values need the deployment's secrets key (`not_supported` without one). A key needs `account:admin`.
+Adds or changes a variable. A protected one needs at least one binding, and its value is kept encrypted and never shown again; leave `value` out to change only its bindings. A new value for a protected variable is a rotation: sandboxes keep their placeholders, and their next request carries the new value. Running sandboxes made from it pick the change up within seconds. Kantel's own names (`KANTEL_*`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, in any case) are refused. Protected values need the deployment's secrets key (`not_supported` without one). A key needs `account:admin`.
 
 **Path parameters**
 
@@ -128,7 +128,7 @@ Adds or changes a variable. A protected one needs at least one binding, and its 
 
 `DELETE /v1/environments/{environmentId}/variables/{name}` (SDK method `deleteEnvironmentVariable`)
 
-A protected variable stops resolving in the sandboxes made from the environment at once. A key needs `account:admin`.
+A protected variable stops resolving in the sandboxes made from the environment within seconds. A key needs `account:admin`.
 
 **Path parameters**
 
@@ -211,7 +211,7 @@ Replaces them. New sandboxes clone each once they are running (`git clone --dept
 
 `PUT /v1/environments/{environmentId}/grants` (SDK method `putEnvironmentGrants`)
 
-Replaces them. Running sandboxes made from it pick the change up at once. A key needs `account:admin`.
+Replaces them. Running sandboxes made from it pick the change up within seconds. A key needs `account:admin`.
 
 **Path parameters**
 
@@ -231,7 +231,7 @@ Replaces them. Running sandboxes made from it pick the change up at once. A key 
 
 `PUT /v1/environments/{environmentId}/git-signing` (SDK method `setEnvironmentGitSigning`)
 
-Sets or rotates an OpenPGP or OpenSSH private key used to sign Git commits and annotated tags on the host. The private key and optional passphrase are sealed at rest, held in host memory only, and never exposed to sandboxes, snapshots or forks. Leave `privateKey` out to update `allowedEmails` while keeping the stored key. Needs the deployment's secrets key (`not_supported` without one). Running sandboxes made from it pick the change up at once. A key needs `account:admin`.
+Sets or rotates an OpenPGP or OpenSSH private key used to sign Git commits and annotated tags on the host. The private key and optional passphrase are sealed at rest, held in host memory only, and never exposed to sandboxes, snapshots or forks. Leave `privateKey` out to update `allowedEmails` while keeping the stored key. Needs the deployment's secrets key (`not_supported` without one). Running sandboxes made from it pick the change up within seconds. A key needs `account:admin`.
 
 **Path parameters**
 
@@ -318,7 +318,7 @@ Its environment, its protected variables (each placeholder's first 8 characters,
 
 `PUT /v1/sandboxes/{sandboxId}/grants` (SDK method `putSandboxGrants`)
 
-Replaces its own grants, on top of its environment's. A running sandbox picks them up at once. A key needs `account:admin`.
+Replaces its own grants, on top of its environment's. A running sandbox's next request goes by them: the answer waits for its host to have them. Where the host is slow or away it comes after about 2 seconds at most, with `pending`, and the host gets them once it can. A key needs `account:admin`.
 
 **Path parameters**
 
@@ -356,7 +356,7 @@ In order, each with what a later one (or the sandbox's own env) sets instead, an
 
 `POST /v1/sandboxes/{sandboxId}/environments` (SDK method `attachSandboxEnvironment`)
 
-Adds an environment to a sandbox that exists, last unless `position` says otherwise. Its variables are worked out again from all its environments as they are now, then its own env: new commands see them at once (and, on a host that supports it, services that read `/etc/kantel/env`). Its grants and protected variables apply at once. A running sandbox gets the environment's secret files and repositories now; a stopped one when it next runs. Running processes keep the environment they started with. Attaching one it has already moves it to `position`. At most 10. A key needs `exec`.
+Adds an environment to a sandbox that exists, last unless `position` says otherwise. Its variables are worked out again from all its environments as they are now, then its own env: new commands see them at once (and, on a host that supports it, services that read `/etc/kantel/env`). Its grants and protected variables apply by the time it answers, or soon after where its host is slow or away. A running sandbox gets the environment's secret files and repositories now; a stopped one when it next runs. Running processes keep the environment they started with. Attaching one it has already moves it to `position`. At most 10. A key needs `exec`.
 
 **Path parameters**
 
@@ -376,7 +376,7 @@ Adds an environment to a sandbox that exists, last unless `position` says otherw
 
 `DELETE /v1/sandboxes/{sandboxId}/environments/{environmentId}` (SDK method `detachSandboxEnvironment`)
 
-Takes an environment off a sandbox: its variables are worked out again without it, its protected variables stop resolving at once and its grants go. Secret files it wrote and repositories it cloned stay. A key needs `exec`.
+Takes an environment off a sandbox: its variables are worked out again without it, its protected variables stop resolving and its grants go by the time it answers, or soon after where its host is slow or away. Secret files it wrote and repositories it cloned stay. A key needs `exec`.
 
 **Path parameters**
 

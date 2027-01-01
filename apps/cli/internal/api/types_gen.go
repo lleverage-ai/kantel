@@ -1056,7 +1056,7 @@ const (
 	EmbedBrowserBodyModeReplay EmbedBrowserBodyMode = "replay"
 )
 
-// What a sandbox starts with: variables, secret files, repositories, egress grants and an optional host-side Git signing key. A change reaches sandboxes made after it, except a protected variable's value, bindings, grants and the Git signing key, which reach running ones at once.
+// What a sandbox starts with: variables, secret files, repositories, egress grants and an optional host-side Git signing key. A change reaches sandboxes made after it, except a protected variable's value, bindings, grants and the Git signing key, which reach running ones within seconds.
 type Environment struct {
 	AccountID string `json:"accountId"`
 	// Epoch milliseconds, UTC.
@@ -2752,7 +2752,9 @@ type SandboxEgress struct {
 	// For `GET /egress` with this `sandboxId`: its `follow`, for what arrives after this.
 	FollowCursor *string `json:"followCursor,omitempty"`
 	// Its own grants, on top of its environments'.
-	Grants             []EgressGrant              `json:"grants"`
+	Grants []EgressGrant `json:"grants"`
+	// True while it runs and its host hasn't said it has its latest rules, so it may go by earlier ones: they are sent until the host has them. Otherwise absent, as from a Kantel from before this.
+	Pending            *bool                      `json:"pending,omitempty"`
 	ProtectedVariables []SandboxProtectedVariable `json:"protectedVariables"`
 	SandboxID          string                     `json:"sandboxId"`
 	SandboxName        string                     `json:"sandboxName"`
