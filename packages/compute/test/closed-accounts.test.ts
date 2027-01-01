@@ -162,18 +162,22 @@ it.each(testDatabaseKinds())(
 		await migrateComputeStore(database.driver);
 		const store = createSqlComputeStore(database.driver);
 		// Each statement of the batch sees what is committed as it begins, as on Postgres: the close comes before the `at`th.
+		// As soon as they are committed, a broker's pass changes the integration.
 		for (const at of [0, 1, 2]) {
 			const [accountId, id] = [`acc_${at}`, `ghr_${at}`];
 			await openAccounts(store, accountId);
 			const between = createSqlComputeStore({
 				...database.driver,
 				query: (...asked) => database.driver.query(...asked),
-				async batch(statements) {
+				async batchQuery(statements) {
+					const answers = [];
 					for (const [n, { sql, params }] of statements.entries()) {
 						if (n === at) await close(store, accountId);
-						await database.driver.query(sql, params);
+						answers.push(await database.driver.query(sql, params));
 					}
 					if (at === statements.length) await close(store, accountId);
+					await store.githubRunners.update(id, (latest) => ({ ...latest, reconcileAt: 1 }));
+					return answers;
 				},
 			});
 			const integration = { id, accountId } as Parameters<typeof store.connectGithubRunners>[0];
@@ -185,7 +189,7 @@ it.each(testDatabaseKinds())(
 			const stored = [await store.githubRunners.get(id), await store.apiKeys.get(key.id)];
 			if (at === 0) expect(said).toMatchObject(REFUSED);
 			else expect(said).toBe("stored");
-			expect(stored).toEqual(at === 0 ? [undefined, undefined] : [integration, key]);
+			expect(stored).toEqual(at === 0 ? [undefined, undefined] : [{ ...integration, reconcileAt: 1 }, key]);
 		}
 	},
 	30_000,
