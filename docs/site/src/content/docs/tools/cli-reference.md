@@ -129,7 +129,7 @@ Give --env &lt;env&gt; more than once for several environments, in order (up to 
 
 --from with --size, or --vcpus and --memory, starts a snapshot of the disk alone (the default for kantel snapshot save) on that machine: kantel new --from monorepo-ci --vcpus 8 --memory 16. A snapshot that holds its sandbox's memory (saved with --memory) has that sandbox's machine, and Kantel refuses another. Without them, a sandbox from a snapshot is the machine the snapshot was taken of.
 
---idle-stop stops it once nobody has used it for that long, beside --auto-stop's lifetime: with --auto-stop never --idle-stop 30 it runs while people use it, and stops 30 minutes after they stop. Its disk is kept; kantel resume starts it again. A request to a hosted port of a stopped sandbox gets a page saying it is stopped and why: it doesn't wake it.
+--idle-stop stops it once nobody has used it for that long, beside --auto-stop's lifetime: with --auto-stop never --idle-stop 30m it runs while people use it, and stops 30 minutes after they stop. Its disk is kept; kantel resume starts it again. A request to a hosted port of a stopped sandbox gets a page saying it is stopped and why: it doesn't wake it.
 
 --on puts it on one host: one of the account's own hosts, or for a super-admin any host. It stays there, as every sandbox stays on the host it was placed on. Without it, Kantel picks the host.
 
@@ -142,9 +142,8 @@ Give --env &lt;env&gt; more than once for several environments, in order (up to 
 | `--memory <GB>` | A microVM's memory in GB, in place of --size; with --vcpus |
 | `--name <name>` | Default: a generated name |
 | `--from <snapshot>` | Start from a snapshot's ID or a saved one's name |
-| `--image <image>` | Only the one microVMs are on is taken (Kantel's: ubuntu-26.04); for your own tools, use --from or --template |
-| `--auto-stop <minutes\|never>` | Stop by itself this long after it starts (default 60) |
-| `--idle-stop <minutes\|never>` | Also stop once it goes this long unused: no command, SSH, desktop, browser or port traffic (default never) |
+| `--auto-stop <time\|never>` | Stop by itself this long after it starts, in minutes, or as 30m, 2h or 1d (default 60) |
+| `--idle-stop <time\|never>` | Also stop once it goes this long unused, in minutes, or as 30m, 2h or 1d: no command, SSH, desktop, browser or port traffic (default never) |
 | `--label <k=v>` | A label; repeat for more |
 | `-e, --env <K=V\|env>` | K=V: a variable every command sees (not a secret); or an environment to start from. Repeat it for more |
 | `--port <port[:public]>` | Give this port an HTTPS URL once it runs; repeat it |
@@ -161,7 +160,7 @@ Give --env &lt;env&gt; more than once for several environments, in order (up to 
 kantel new
 
 # A bigger one, with a name, that stops after 30 minutes unused
-kantel new --vcpus 8 --memory 16 --name ci --idle-stop 30
+kantel new --vcpus 8 --memory 16 --name ci --idle-stop 30m
 
 # An isolate, for commands that need no more than a shell, Node.js or Python
 kantel new --type isolate
@@ -366,7 +365,6 @@ Upgrade when a command says it needs a microVM, or before work an isolate can't 
 | `--vcpus <n>` | The microVM's vCPUs, in place of --size; with --memory |
 | `--memory <GB>` | The microVM's memory in GB, in place of --size; with --vcpus |
 | `--disk <GB>` | The microVM's disk in GB (default: its size's) |
-| `--image <image>` | Only the one microVMs are on is taken (Kantel's: ubuntu-26.04); for your own tools, use --from |
 | `--from <snapshot>` | Start the microVM from a microVM's snapshot, its ID or a saved one's name |
 | `--wait` | Answer once the microVM runs (the default) |
 | `--no-wait` | Answer at once rather than once it runs |
@@ -466,19 +464,19 @@ kantel delete web api worker --yes
 
 ### kantel extend
 
-Move a sandbox's auto-stop to this many minutes from now, or change its idle stop.
+Move a sandbox's auto-stop to this long from now, or change its idle stop.
 
 ```sh
-kantel extend <sandbox> [minutes] [flags]
+kantel extend <sandbox> [time] [flags]
 ```
 
 Also: `kantel sandbox extend`.
 
-kantel extend &lt;sandbox&gt; 120 moves its stop to two hours from now. kantel extend &lt;sandbox&gt; --idle-stop 30 stops it once it goes 30 minutes unused, counting from now; --idle-stop never turns that off. Both may be given.
+&lt;time&gt; is in minutes, or as 30m, 2h or 1d: kantel extend &lt;sandbox&gt; 2h moves its stop to two hours from now. kantel extend &lt;sandbox&gt; --idle-stop 30m stops it once it goes 30 minutes unused, counting from now; --idle-stop never turns that off. Both may be given.
 
 | Flag | What it does |
 | --- | --- |
-| `--idle-stop <minutes\|never>` | Also stop once it goes this long unused: no command, SSH, desktop, browser or port traffic |
+| `--idle-stop <time\|never>` | Also stop once it goes this long unused, in minutes, or as 30m, 2h or 1d: no command, SSH, desktop, browser or port traffic |
 
 ### kantel usage
 
@@ -785,7 +783,7 @@ Connects in this terminal, through the control plane's relay when the sandbox is
 | --- | --- |
 | `--print` | Print the ssh command that connects, rather than running it |
 | `--public-key <file>` | Let in this OpenSSH public key (default: a key pair Kantel makes, kept here) |
-| `--ttl <minutes>` | How long a connection can be started (default 10, at most 60) |
+| `--ttl <time>` | How long a connection can be started, in minutes, or as 30m, 2h or 1d (default 10, at most 60) |
 
 ```sh
 # A shell
@@ -814,7 +812,7 @@ The URL carries a short-lived token: treat it as a secret.
 | Flag | What it does |
 | --- | --- |
 | `--view-only` | Watch only: no keyboard or mouse |
-| `--ttl <minutes>` | How long the URL can be opened for (default 10, at most 60) |
+| `--ttl <time>` | How long the URL can be opened for, in minutes, or as 30m, 2h or 1d (default 10, at most 60) |
 | `--print` | Print the URL without opening it |
 
 ### kantel browser
@@ -830,7 +828,7 @@ Drive it with Playwright: chromium.connectOverCDP(&lt;cdp URL&gt;). Both URLs ca
 | Flag | What it does |
 | --- | --- |
 | `--view-only` | Watch only: no keyboard or mouse |
-| `--ttl <minutes>` | How long the URL can be opened for (default 10, at most 60) |
+| `--ttl <time>` | How long the URL can be opened for, in minutes, or as 30m, 2h or 1d (default 10, at most 60) |
 | `--print` | Print the URL without opening it |
 
 ## Snapshots
@@ -1607,7 +1605,7 @@ It prints a one-line command to run on the machine, as root. kantel-host install
 | --- | --- |
 | `--label <K=V>` | A label for the host; repeat it |
 | `--pool <pool>` | The pool it joins, an ID or name; default the account's default pool |
-| `--expires <minutes>` | How long the token lasts, 5 to 10080; default 60 |
+| `--expires <time>` | How long the token lasts, in minutes, or as 30m, 2h or 1d: 5m to 7d (default 60) |
 
 ### kantel hosts list
 

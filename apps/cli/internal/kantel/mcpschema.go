@@ -12,7 +12,9 @@ import (
 )
 
 type property struct {
-	name                 string
+	name string
+	// hidden leaves it out of tools/list, and still takes it, as a command's hidden flag.
+	hidden               bool
 	Type                 string   `json:"type"`
 	Description          string   `json:"description"`
 	Enum                 []string `json:"enum,omitempty"`
@@ -33,8 +35,11 @@ type properties []property
 func (ps properties) MarshalJSON() ([]byte, error) {
 	var b bytes.Buffer
 	b.WriteByte('{')
-	for i, p := range ps {
-		if i > 0 {
+	for _, p := range ps {
+		if p.hidden {
+			continue
+		}
+		if b.Len() > 1 {
 			b.WriteByte(',')
 		}
 		b.WriteString(jsonText(p.name))

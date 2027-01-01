@@ -211,17 +211,26 @@ func Pairs(values []string, what string) (map[string]string, error) {
 	return record, nil
 }
 
-// MinutesOrNever is a flag of minutes, or never (null); absent when it wasn't given.
-func MinutesOrNever(c *cli.Context, flag string) (api.Nullable[int64], error) {
+// Minutes is a flag's time in minutes, of at least min, nil when it wasn't given.
+func Minutes(c *cli.Context, flag string, min int64) (*int64, error) {
 	value, ok := c.Str(flag)
 	if !ok {
-		return api.Nullable[int64]{}, nil
+		return nil, nil
 	}
-	if value == "never" {
+	n, err := cli.Minutes(value, "--"+flag, min)
+	if err != nil {
+		return nil, err
+	}
+	return &n, nil
+}
+
+// MinutesOrNever is a flag of a time in minutes, or never (null); absent when it wasn't given.
+func MinutesOrNever(c *cli.Context, flag string) (api.Nullable[int64], error) {
+	if value, _ := c.Str(flag); value == "never" {
 		return api.Null[int64](), nil
 	}
-	n, err := WholeOf(value, "--"+flag, 1)
-	if err != nil {
+	n, err := Minutes(c, flag, 1)
+	if n == nil || err != nil {
 		return api.Nullable[int64]{}, err
 	}
 	return api.Of(*n), nil

@@ -471,6 +471,22 @@ func TestASandboxWhoseHostIsAwayIsSaidToBe(t *testing.T) {
 	}
 }
 
+// An agent told of a tool's argument before it was taken out still has its call taken, and the image is Kantel's to refuse.
+func TestMCPTakesAnImageItDoesNotList(t *testing.T) {
+	f := newMCPFixture(t, 5*time.Millisecond)
+	listed := jsonText(f.handle(t, request(1, "tools/list", nil), nil))
+	if strings.Contains(listed, `"image"`) {
+		t.Error("tools/list offers an image")
+	}
+	f.handle(t, toolCall(2, "sandbox_create", map[string]any{"type": "microvm", "image": "ubuntu-26.04"}), nil)
+	f.handle(t, toolCall(3, "sandbox_upgrade", map[string]any{"sandboxId": "sbx_mcp1", "image": "ubuntu-26.04"}), nil)
+	calls := f.fake.Calls()
+	eq(t, "calls", len(calls), 2)
+	for _, c := range calls {
+		eq(t, c.Path, c.Body["image"], any("ubuntu-26.04"))
+	}
+}
+
 func TestMCPRefusesBadArguments(t *testing.T) {
 	f := newMCPFixture(t, 5*time.Millisecond)
 	missing := resultOf(t, f.handle(t, toolCall(10, "sandbox_exec", map[string]any{}), nil))

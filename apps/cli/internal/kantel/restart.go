@@ -33,7 +33,7 @@ func imageText(s api.Sandbox) string {
 	}
 	text := image + " (base " + outdated
 	if canRestartOnLatest(s) {
-		text += ": kantel restart " + s.ID + " --latest"
+		text += ": kantel restart " + s.ID + " --latest --yes moves it on, ending its programs"
 	}
 	return text + ")"
 }
