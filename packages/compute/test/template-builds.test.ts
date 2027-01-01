@@ -12,7 +12,7 @@ import {
 	TEMPLATE_IMAGE_COPIES_FEATURE,
 	TEMPLATE_SYNC_FEATURE,
 	templateCacheKey,
-} from "../src/templates.ts";
+} from "../src/templates/templates.ts";
 import {
 	type BytesOnHosts,
 	D1,

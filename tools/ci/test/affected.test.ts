@@ -118,6 +118,6 @@ describe("this repository", () => {
 		expect(dirs("apps/host/guest/Dockerfile")).toContain("packages/hosts");
 		expect(dirs("images/browser/agent/reflex.mjs")).toContain("packages/browser");
 		expect(dirs("deploy/compose/compose.yaml")).toContain("apps/selfhosted");
-		expect(dirs("packages/compute/src/base-images.ts")).toContain("tools/base-images");
+		expect(dirs("packages/compute/src/templates/base-images.ts")).toContain("tools/base-images");
 	});
 });

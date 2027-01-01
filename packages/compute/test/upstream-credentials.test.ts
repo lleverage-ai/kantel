@@ -4,11 +4,11 @@ import type { SqlDriver } from "@kantel/sql";
 import { testDatabaseKinds } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import type { BackendEgress } from "../src/backend.ts";
+import { splitUpstream } from "../src/egress/upstream-credentials.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import type { SealMode } from "../src/stored-secrets.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
-import { splitUpstream } from "../src/upstream-credentials.ts";
 import { policyUpdates } from "./whole.ts";
 
 const KEY = Buffer.alloc(32, 7).toString("base64");

@@ -18,7 +18,7 @@ import {
 	MAX_SAMPLES,
 	ROLLUPS_WAITING_MAX,
 	spanMean,
-} from "../src/usage.ts";
+} from "../src/usage/usage.ts";
 import {
 	createUsageSeries,
 	MAX_RAW_POINTS,
@@ -27,7 +27,7 @@ import {
 	ROLLUP_MS,
 	ROLLUP_POINTS,
 	USAGE_INTERVAL_MS,
-} from "../src/usage-series.ts";
+} from "../src/usage/usage-series.ts";
 
 const BASE_URL = "http://compute.test/v1";
 const MIB = 1024 * 1024;

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { experimentalSwitch } from "../src/switches.ts";
 import {
 	BASE_IMAGE_INDEX_FAILURE_TTL_MS,
 	BASE_IMAGE_INDEX_TTL_MS,
@@ -8,8 +9,7 @@ import {
 	baseStatus,
 	DEFAULT_BASE_IMAGE_INDEX,
 	hostImageChannel,
-} from "../src/base-status.ts";
-import { experimentalSwitch } from "../src/switches.ts";
+} from "../src/templates/base-status.ts";
 import { digest, HOST_BEHIND, HOST_LATEST, HOST_OLDEST, HOST_REPOSITORY, INDEX, NOW } from "./base-index-fixture.ts";
 
 const LATEST = { version: HOST_LATEST, builtAt: "2026-11-04T00:00:00.000Z" };

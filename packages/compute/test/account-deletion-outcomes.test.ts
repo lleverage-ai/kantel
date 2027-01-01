@@ -12,7 +12,7 @@ import {
 	personGone,
 	retiredUser,
 	waitsForHosts,
-} from "../src/account-deletion-outcomes.ts";
+} from "../src/accounts/account-deletion-outcomes.ts";
 import { personalAccountIdOf } from "../src/auth.ts";
 import { NEVER } from "../src/due.ts";
 import type { StoredDeletion } from "../src/store.ts";

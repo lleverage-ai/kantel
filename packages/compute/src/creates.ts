@@ -4,7 +4,7 @@
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { isKantelError, KantelError, sandboxNameEnding } from "@kantel/contracts";
-import type { AccountFence } from "./account-fence.ts";
+import type { AccountFence } from "./accounts/account-fence.ts";
 import { actingAccount, encodeGrantee, type Principal, requireScope } from "./auth.ts";
 import type { SandboxBackend, SandboxTemplateBoot } from "./backend.ts";
 import type { Boots } from "./boots.ts";
@@ -17,21 +17,21 @@ import {
 	type ForkBody,
 	type ForkPlan,
 } from "./create-plan.ts";
-import type { Egress } from "./egress.ts";
-import { copyGrant, newPlaceholder } from "./environment-forms.ts";
-import { environmentFields, environmentIdsOf } from "./environment-resolution.ts";
-import { type EnvironmentSetup, pendingWithout, workFor } from "./environment-setup.ts";
+import type { StickyDisks } from "./disks/sticky-disks.ts";
+import type { Egress } from "./egress/egress.ts";
+import { copyGrant, newPlaceholder } from "./environments/environment-forms.ts";
+import { environmentFields, environmentIdsOf } from "./environments/environment-resolution.ts";
+import { type EnvironmentSetup, pendingWithout, workFor } from "./environments/environment-setup.ts";
 import type { Events } from "./events.ts";
 import type { GuestCalls } from "./guest-calls.ts";
+import { pooled } from "./hosts/pools.ts";
 import type { Idempotency } from "./idempotency.ts";
 import type { Makers } from "./makers.ts";
-import { backendMounts, pendingMounts } from "./mount-statuses.ts";
-import type { Mounts } from "./mounts-service.ts";
-import { pooled } from "./pools.ts";
+import { backendMounts, pendingMounts } from "./mounts/mount-statuses.ts";
+import type { Mounts } from "./mounts/mounts-service.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
-import type { SnapshotBytes } from "./snapshot-bytes.ts";
-import type { StickyDisks } from "./sticky-disks.ts";
+import type { SnapshotBytes } from "./snapshots/snapshot-bytes.ts";
 import type { ComputeStore, StoredHost, StoredSandbox, StoredSnapshot } from "./store.ts";
 import { inTurns, randomId, randomSlug, unique } from "./util.ts";
 import type { GatewayWork } from "./work.ts";

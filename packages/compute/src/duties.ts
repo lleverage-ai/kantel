@@ -2,10 +2,10 @@
  * Everything the control plane owes that is due (`ComputeService.runDuties`), each in a turn of its own (`due.ts`): the
  * sweep, and what it leaves to turns of their own. It needs each duty's part, and keeps nothing.
  */
-import type { AccountDeletion } from "./account-deletion.ts";
+import type { AccountDeletion } from "./accounts/account-deletion.ts";
 import { type Duty, runDuties, SWEEP_AGAIN_MS } from "./due.ts";
-import type { HostAdmin } from "./host-admin.ts";
-import type { LostHosts } from "./lost-hosts.ts";
+import type { HostAdmin } from "./hosts/host-admin.ts";
+import type { LostHosts } from "./hosts/lost-hosts.ts";
 import type { ComputeService } from "./service-types.ts";
 import type { StoredSecrets } from "./stored-secrets.ts";
 import type { Sweep } from "./sweep.ts";

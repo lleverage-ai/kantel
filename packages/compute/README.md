@@ -57,7 +57,7 @@ before it that it needs, so a part may use its own group's earlier parts and tho
 | `service/accounts-and-callers.ts` | Keys and device logins, accounts and their deletion, who is calling |
 | `service/timed-work.ts` | The sweep and the other duties |
 
-Each file's header says what it decides and what it leaves to others. A `*-outcomes.ts` or `*-plan.ts` only decides: it
+A subject of many files has a folder of its own; the rest are in `src/`. Each file's header says what it decides and what it leaves to others. A `*-outcomes.ts` or `*-plan.ts` only decides: it
 changes nothing, and the file beside it carries out what it says.
 
 | Subject | Decides | Serves the routes |
@@ -68,27 +68,27 @@ changes nothing, and the file beside it carries out what it says.
 | Moving to another host | `move-outcomes.ts` | `moves.ts` |
 | What becomes of exposed ports | `ports-kept.ts` | each step that ends them |
 | Upgrading an isolate | `upgrade-plan.ts` | `upgrades.ts` |
-| A lost host's sandboxes | `lost-hosts.ts`, `losses.ts`, `recreations.ts` | none |
+| A lost host's sandboxes | `hosts/lost-hosts.ts`, `losses.ts`, `recreations.ts` | none |
 | What is due, and what a gateway left part way | `due.ts`, `sweep.ts`, `claims.ts` | none |
 | A sandbox's record, who may reach it, what to do next | `sandbox-records.ts`, `store/sandbox-rules.ts`, `sandbox-access.ts`, `next-step.ts` | `sandbox-routes.ts` |
-| Commands | `command-runs.ts`, `command-ends.ts`, `command-kills.ts` | `command-routes.ts` |
+| Commands | `commands/command-runs.ts`, `commands/command-ends.ts`, `commands/command-kills.ts` | `commands/command-routes.ts` |
 | Files, processes, ports, SSH, desktop, browser | `guest-calls.ts` | `guest-calls.ts`, `file-urls.ts` |
-| Snapshots | `snapshot-outcomes.ts`, `snapshot-copies.ts`, `snapshot-expiry.ts` | `snapshots.ts` |
-| Egress and Git signing | `egress-resolution.ts`, `egress-enforcement.ts`, `egress-delivery.ts` | `egress-routes.ts`, `proxy-settings.ts` |
-| Environments | `environment-resolution.ts`, `environment-forms.ts`, `environment-setup.ts`, `waiting-clones.ts` | `environment-routes.ts`, `environment-contents.ts`, `environment-git-signing.ts`, `sandbox-environments.ts` |
-| Hosts | `host-eligibility.ts`, `host-access.ts`, `host-registry.ts` | `host-admin.ts`, `evacuations.ts` |
-| What hosts report and ask | `host-reports.ts`, `host-answers.ts` | none: over the host's link |
-| Pools | `placement-pools.ts`, `host-pool-moves.ts` | `pools.ts` |
-| Accounts, members, invites | `account-fence.ts` | `accounts.ts` |
-| Deleting a person or an organisation | `account-deletion.ts`, `account-deletion-outcomes.ts`, `person-deletion.ts`, `organisation-deletion.ts`, `account-clearing.ts`, `still-owned.ts` | none: begun by `accounts.ts` |
-| Leaving an organisation | `departures.ts`, `departure-outcomes.ts` | none: begun by `accounts.ts` |
+| Snapshots | `snapshots/snapshot-outcomes.ts`, `snapshots/snapshot-copies.ts`, `snapshots/snapshot-expiry.ts` | `snapshots/snapshots.ts` |
+| Egress and Git signing | `egress/egress-resolution.ts`, `egress/egress-enforcement.ts`, `egress/egress-delivery.ts` | `egress/egress-routes.ts`, `egress/proxy-settings.ts` |
+| Environments | `environments/environment-resolution.ts`, `environments/environment-forms.ts`, `environments/environment-setup.ts`, `environments/waiting-clones.ts` | `environments/environment-routes.ts`, `environments/environment-contents.ts`, `environments/environment-git-signing.ts`, `environments/sandbox-environments.ts` |
+| Hosts | `hosts/host-eligibility.ts`, `hosts/host-access.ts`, `hosts/host-registry.ts` | `hosts/host-admin.ts`, `hosts/evacuations.ts` |
+| What hosts report and ask | `hosts/host-reports.ts`, `hosts/host-answers.ts` | none: over the host's link |
+| Pools | `hosts/placement-pools.ts`, `hosts/host-pool-moves.ts` | `hosts/pools.ts` |
+| Accounts, members, invites | `accounts/account-fence.ts` | `accounts/accounts.ts` |
+| Deleting a person or an organisation | `accounts/account-deletion.ts`, `accounts/account-deletion-outcomes.ts`, `accounts/person-deletion.ts`, `accounts/organisation-deletion.ts`, `accounts/account-clearing.ts`, `accounts/still-owned.ts` | none: begun by `accounts/accounts.ts` |
+| Leaving an organisation | `accounts/departures.ts`, `accounts/departure-outcomes.ts` | none: begun by `accounts/accounts.ts` |
 | Who is calling, API keys, device login | `auth.ts` | `credentials.ts`, `caller.ts` |
 | Events, webhooks, telemetry | `webhooks.ts`, `telemetry.ts` | `events.ts` |
-| Usage and cost | `usage-ticks.ts`, `usage-arithmetic.ts` | `usage-readings.ts` |
-| Sticky disks, and which hosts hold what | `holdings-outcomes.ts`, `disk-locate.ts` | `sticky-disks.ts` |
-| Mounts | `mount-sources.ts`, `mount-statuses.ts` | `mounts-service.ts`, `bundle-records.ts`, `bucket-sources.ts`, `archives.ts` |
-| Templates and base images | `template-specs.ts`, `template-starts.ts`, `template-cache.ts`, `base-status.ts` | `template-routes.ts`, `image-patching.ts` |
-| GitHub runners | `runner-plan.ts`, `runner-room.ts`, `runner-life.ts` | `runner-integrations.ts`, `runner-webhooks.ts` |
+| Usage and cost | `usage/usage-ticks.ts`, `usage/usage-arithmetic.ts` | `usage/usage-readings.ts` |
+| Sticky disks, and which hosts hold what | `disks/holdings-outcomes.ts`, `disks/disk-locate.ts` | `disks/sticky-disks.ts` |
+| Mounts | `mounts/mount-sources.ts`, `mounts/mount-statuses.ts` | `mounts/mounts-service.ts`, `mounts/bundle-records.ts`, `mounts/bucket-sources.ts`, `archives.ts` |
+| Templates and base images | `templates/template-specs.ts`, `templates/template-starts.ts`, `templates/template-cache.ts`, `templates/base-status.ts` | `templates/template-routes.ts`, `templates/image-patching.ts` |
+| GitHub runners | `runners/runner-plan.ts`, `runners/runner-room.ts`, `runners/runner-life.ts` | `runners/runner-integrations.ts`, `runners/runner-webhooks.ts` |
 
 ## A local server
 

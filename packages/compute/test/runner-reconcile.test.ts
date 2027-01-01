@@ -1,7 +1,12 @@
 import { KantelError } from "@kantel/contracts";
 import { describe, expect, it } from "vitest";
-import type { FailedDelivery } from "../src/github-app.ts";
-import { IDLE_TICK_MS, JOB_CHECK_EVERY_MS, RECONCILE_EVERY_MS, STALE_QUEUED_CHECK_MS } from "../src/github-runners.ts";
+import type { FailedDelivery } from "../src/runners/github-app.ts";
+import {
+	IDLE_TICK_MS,
+	JOB_CHECK_EVERY_MS,
+	RECONCILE_EVERY_MS,
+	STALE_QUEUED_CHECK_MS,
+} from "../src/runners/github-runners.ts";
 import { setUp } from "./github-runners-fixture.ts";
 
 describe("GitHub runners' queue reconciled with GitHub's", () => {

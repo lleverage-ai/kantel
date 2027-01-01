@@ -4,14 +4,14 @@
  *
  * Needs the ground and the hosts. Before whatever changes a sandbox, as each change is said (`events.saying`).
  */
-import { createAccountFence } from "../account-fence.ts";
+import { createAccountFence } from "../accounts/account-fence.ts";
 import { createEvents } from "../events.ts";
 import { createFailures } from "../failures.ts";
 import { START_HOLD_MS } from "../not-running.ts";
 import { createSandboxAccess } from "../sandbox-access.ts";
 import { createSandboxViews } from "../sandbox-view.ts";
 import type { ComputeServiceOptions } from "../service-types.ts";
-import { createUsage } from "../usage.ts";
+import { createUsage } from "../usage/usage.ts";
 import type { Ground } from "./ground.ts";
 import type { HostsAndDisks } from "./hosts-and-disks.ts";
 

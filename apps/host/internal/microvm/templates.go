@@ -17,7 +17,7 @@ import (
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
-// A template (the control plane's, packages/compute/src/templates.ts) is an image sandboxes are made from. A build
+// A template (the control plane's, packages/compute/src/templates/templates.ts) is an image sandboxes are made from. A build
 // (template.build) takes the image's root filesystem (rootfs.go: the host's own image, or a base pulled by digest and
 // made into one; a pulled base's or a custom image's fetched from a host in the pool that holds it first, rootfssync.go),
 // boots it once with the vCPUs and memory asked, runs the template's setup as root, and snapshots it

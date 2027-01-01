@@ -23,7 +23,7 @@ import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
 import type { CommandOutputPart, CommandProgress, ExecResult, FileRange, SandboxBackend } from "./backend.ts";
 import { isCommandProgress } from "./backend.ts";
-import { outputUnkept, recordedSize, type SizedCommand } from "./command-output.ts";
+import { outputUnkept, recordedSize, type SizedCommand } from "./commands/command-output.ts";
 import type { StoredCommand, StoredSandbox } from "./store.ts";
 import { recordHeld } from "./timing.ts";
 import { bytesToBase64, notFound } from "./util.ts";

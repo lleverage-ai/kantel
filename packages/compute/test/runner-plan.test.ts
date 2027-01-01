@@ -1,13 +1,13 @@
 // Which runners a pass makes for its queue: each asked for of the plan alone, as a pass asks (`runner-passes.ts`).
 import { describe, expect, it } from "vitest";
-import { demandsOf, nextRunner, type Plan, waitsLeft } from "../src/runner-plan.ts";
+import { demandsOf, nextRunner, type Plan, waitsLeft } from "../src/runners/runner-plan.ts";
 import type {
 	RunnerPool,
 	StoredGithubRunnerJob,
 	StoredGithubRunnerMachine,
 	StoredGithubRunners,
-} from "../src/runner-records.ts";
-import { hostsKey, refused, type StoredWait } from "../src/runner-room.ts";
+} from "../src/runners/runner-records.ts";
+import { hostsKey, refused, type StoredWait } from "../src/runners/runner-room.ts";
 
 const T = 1_000_000;
 const kind = (label: string, vcpus: number, extra: Partial<RunnerPool> = {}): RunnerPool => ({

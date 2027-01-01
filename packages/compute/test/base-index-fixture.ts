@@ -1,5 +1,5 @@
 /** A base image index for the image patching tests: three host image versions and two container image versions. */
-import type { BaseImageIndex, ImageScan } from "../src/base-images.ts";
+import type { BaseImageIndex, ImageScan } from "../src/templates/base-images.ts";
 
 export const digest = (hex: string): string => `sha256:${hex.repeat(64)}`;
 

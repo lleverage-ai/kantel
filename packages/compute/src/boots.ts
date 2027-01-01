@@ -14,7 +14,6 @@ import {
 	type SandboxSpec,
 	type SandboxTemplateBoot,
 } from "./backend.ts";
-import { placedBase } from "./base-status.ts";
 import {
 	failedBootOutcome,
 	lacking,
@@ -27,25 +26,26 @@ import {
 	unpublishedMachine,
 } from "./boot-outcomes.ts";
 import type { SandboxClaims } from "./claims.ts";
-import type { Commands } from "./commands.ts";
-import type { Egress } from "./egress.ts";
-import { signingIn } from "./egress-resolution.ts";
-import { environmentIdsOf } from "./environment-resolution.ts";
-import type { EnvironmentSetup, Provisioning } from "./environment-setup.ts";
+import type { Commands } from "./commands/commands.ts";
+import type { StickyDisks } from "./disks/sticky-disks.ts";
+import type { Egress } from "./egress/egress.ts";
+import { signingIn } from "./egress/egress-resolution.ts";
+import { environmentIdsOf } from "./environments/environment-resolution.ts";
+import type { EnvironmentSetup, Provisioning } from "./environments/environment-setup.ts";
 import type { Events, Said } from "./events.ts";
 import type { Failures } from "./failures.ts";
-import { HOST_REVOKED_REASON } from "./host-admin.ts";
-import type { HostRegistry } from "./host-registry.ts";
-import { laterMountsAt, mountsAfter } from "./mount-statuses.ts";
-import { pooled } from "./pools.ts";
+import { HOST_REVOKED_REASON } from "./hosts/host-admin.ts";
+import type { HostRegistry } from "./hosts/host-registry.ts";
+import { pooled } from "./hosts/pools.ts";
+import { laterMountsAt, mountsAfter } from "./mounts/mount-statuses.ts";
 import { portsAfter } from "./ports-kept.ts";
 import { neverPlaced, type SandboxRecords } from "./sandbox-records.ts";
-import type { SnapshotBytes } from "./snapshot-bytes.ts";
-import { hostRef, refHost } from "./snapshot-refs.ts";
-import type { Snapshots } from "./snapshots.ts";
-import type { StickyDisks } from "./sticky-disks.ts";
+import type { SnapshotBytes } from "./snapshots/snapshot-bytes.ts";
+import { hostRef, refHost } from "./snapshots/snapshot-refs.ts";
+import type { Snapshots } from "./snapshots/snapshots.ts";
 import type { ComputeStore, StoredSandbox } from "./store.ts";
-import { templateBootImage } from "./templates.ts";
+import { placedBase } from "./templates/base-status.ts";
+import { templateBootImage } from "./templates/templates.ts";
 import type { GatewayWork } from "./work.ts";
 
 /** A sandbox whose making from another failed, with nothing left to make it from. */

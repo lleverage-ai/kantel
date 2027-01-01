@@ -9,7 +9,7 @@ import {
 	poolToMakeIn,
 	replacedBy,
 	sameTier,
-} from "../src/snapshot-outcomes.ts";
+} from "../src/snapshots/snapshot-outcomes.ts";
 import type { StoredSnapshot } from "../src/store.ts";
 
 /** What `call` answers, or the code and words it is refused with. */

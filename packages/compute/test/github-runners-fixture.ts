@@ -1,13 +1,13 @@
 import { KantelError } from "@kantel/contracts";
 import type { KeyPrincipal } from "../src/auth.ts";
-import type { FailedDelivery, QueuedJob } from "../src/github-app.ts";
+import type { FailedDelivery, QueuedJob } from "../src/runners/github-app.ts";
 import {
 	createGithubRunners,
 	type HostRoom,
 	type RunnerPool,
 	type RunnerSandboxes,
 	type StoredGithubRunners,
-} from "../src/github-runners.ts";
+} from "../src/runners/github-runners.ts";
 import { createEphemeralSealer } from "../src/secrets.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { openAccounts } from "./accounts-fixture.ts";

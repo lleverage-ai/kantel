@@ -3,15 +3,15 @@ import { placementError } from "@kantel/contracts";
 import { pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ExecResult, SandboxBackend } from "../src/backend.ts";
+import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import {
 	createGithubRunners,
 	IDLE_TICK_MS,
 	RUNNER_LABEL,
 	type RunnerPool,
 	type StoredGithubRunners,
-} from "../src/github-runners.ts";
-import { type ComputeApi, createComputeApi } from "../src/http.ts";
-import { HOST_REPORT_MS } from "../src/runner-room.ts";
+} from "../src/runners/github-runners.ts";
+import { HOST_REPORT_MS } from "../src/runners/runner-room.ts";
 import { createEphemeralSealer } from "../src/secrets.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";

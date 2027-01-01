@@ -24,7 +24,7 @@ import {
 	tokenPrincipal,
 	UnauthenticatedError,
 } from "./auth.ts";
-import type { HostRegistry } from "./host-registry.ts";
+import type { HostRegistry } from "./hosts/host-registry.ts";
 import { withSources } from "./next-step.ts";
 import { delay, sandboxNotRunning, sandboxUnresponsive } from "./not-running.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";

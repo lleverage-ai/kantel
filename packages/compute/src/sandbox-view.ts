@@ -4,14 +4,14 @@
  */
 import type { computeSchema } from "@kantel/api";
 import type { Principal } from "./auth.ts";
-import { copyGrant } from "./environment-forms.ts";
-import { environmentFields, environmentIdsOf } from "./environment-resolution.ts";
-import type { HostRegistry } from "./host-registry.ts";
-import type { ImagePatching } from "./image-patching.ts";
+import { copyGrant } from "./environments/environment-forms.ts";
+import { environmentFields, environmentIdsOf } from "./environments/environment-resolution.ts";
+import type { HostRegistry } from "./hosts/host-registry.ts";
+import { pooled } from "./hosts/pools.ts";
 import { nextStepOf, withSources } from "./next-step.ts";
-import { pooled } from "./pools.ts";
 import type { ComputeStore, ListedSandbox, StoredHost } from "./store.ts";
-import { type RateTable, round, runningMs, type Usage } from "./usage.ts";
+import type { ImagePatching } from "./templates/image-patching.ts";
+import { type RateTable, round, runningMs, type Usage } from "./usage/usage.ts";
 
 type Sandbox = computeSchema.Sandbox;
 type SandboxState = computeSchema.SandboxState;

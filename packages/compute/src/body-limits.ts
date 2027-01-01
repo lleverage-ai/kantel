@@ -3,7 +3,7 @@
  * a longer one before it reaches the API.
  */
 import { computeRoutes, pathPattern } from "@kantel/api";
-import { MAX_WEBHOOK_BYTES } from "./runner-webhooks.ts";
+import { MAX_WEBHOOK_BYTES } from "./runners/runner-webhooks.ts";
 
 /** The longest body a compute route reads: a 1 MiB file in base64, with room for the rest. */
 export const COMPUTE_BODY_LIMIT = 2 * 1024 * 1024;

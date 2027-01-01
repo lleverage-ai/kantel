@@ -3,8 +3,9 @@
  * deployment's settings say goes on alike, and each says what of the rest it gives, so an option the API gains can't be
  * missing from one of them unnoticed.
  */
-import { type BaseImages, baseImageIndexReader } from "./base-status.ts";
+
 import { type ComputeApi, type ComputeApiOptions, createComputeApi } from "./http.ts";
+import { type BaseImages, baseImageIndexReader } from "./templates/base-status.ts";
 import { createRequestTimingLogger } from "./timing.ts";
 
 /** What a deployment's own settings say of the compute API. */

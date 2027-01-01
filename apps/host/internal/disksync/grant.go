@@ -18,7 +18,7 @@ import (
 
 // Grant is the control plane's word that host To may fetch Version of an object from the hosts in From, until Exp
 // (milliseconds since the epoch). It is signed with the control plane's grant key whose ID is Kid (one of
-// Welcome.GrantKeys), as packages/compute/src/grants.ts makes it.
+// Welcome.GrantKeys), as packages/compute/src/disks/grants.ts makes it.
 type Grant struct {
 	Kind      string   `json:"kind"`
 	ObjectID  string   `json:"objectId"`

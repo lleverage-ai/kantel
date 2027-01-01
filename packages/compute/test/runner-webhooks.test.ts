@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LAST_WEBHOOK_EVERY_MS, RECONCILE_EVERY_MS } from "../src/github-runners.ts";
+import { LAST_WEBHOOK_EVERY_MS, RECONCILE_EVERY_MS } from "../src/runners/github-runners.ts";
 import { setUp } from "./github-runners-fixture.ts";
 
 describe("GitHub runners' webhooks", () => {

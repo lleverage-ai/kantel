@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { importAppKey } from "../src/github-app.ts";
+import { importAppKey } from "../src/runners/github-app.ts";
 import {
 	END_RETRY_FIRST_MS,
 	END_RETRY_MAX_MS,
@@ -13,9 +13,9 @@ import {
 	ORPHAN_SWEEP_EVERY_MS,
 	poolFor,
 	RUNNER_LABEL,
-} from "../src/github-runners.ts";
-import { PASS_TURN_MS } from "../src/runner-passes.ts";
-import { ROOM_PROBE_MS } from "../src/runner-room.ts";
+} from "../src/runners/github-runners.ts";
+import { PASS_TURN_MS } from "../src/runners/runner-passes.ts";
+import { ROOM_PROBE_MS } from "../src/runners/runner-room.ts";
 import { POOL, PRINCIPAL, setUp } from "./github-runners-fixture.ts";
 
 describe("GitHub runners", () => {

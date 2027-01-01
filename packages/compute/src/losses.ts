@@ -3,11 +3,11 @@
  * a host lost is `lost-hosts.ts`'s, and making its sandboxes again `recreations.ts`'s, which both need this. It needs the
  * store, commands' ends, snapshots' bytes and events, and keeps nothing.
  */
-import type { Commands } from "./commands.ts";
+import type { Commands } from "./commands/commands.ts";
 import type { Events } from "./events.ts";
-import { HOST_LOST_REASON } from "./lost-hosts.ts";
-import type { SnapshotBytes } from "./snapshot-bytes.ts";
-import { recordedHost } from "./snapshot-refs.ts";
+import { HOST_LOST_REASON } from "./hosts/lost-hosts.ts";
+import type { SnapshotBytes } from "./snapshots/snapshot-bytes.ts";
+import { recordedHost } from "./snapshots/snapshot-refs.ts";
 import type { ComputeStore, StoredSandbox } from "./store.ts";
 
 export interface LossesOptions {

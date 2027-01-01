@@ -3,7 +3,7 @@ import { d1Database, pgliteDatabase, testDatabaseKinds } from "@kantel/sql/testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SandboxBackend } from "../src/backend.ts";
 import { STOP_LEASE_MS } from "../src/due.ts";
-import { SAVE_ADMISSION_LEASE_MS, SAVE_TAKING_MS, SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
+import { SAVE_ADMISSION_LEASE_MS, SAVE_TAKING_MS, SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshots/snapshot-bytes.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";

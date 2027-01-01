@@ -2,8 +2,8 @@
 // and sign-in that can't be asked now 503, as a console forgets its session on a 401 alone.
 import { authenticationError, KantelError } from "@kantel/contracts";
 import { afterEach, describe, expect, it } from "vitest";
+import { type PersonSignInOptions, personSignedIn, SIGN_IN_UNAVAILABLE } from "../src/accounts/person.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
-import { type PersonSignInOptions, personSignedIn, SIGN_IN_UNAVAILABLE } from "../src/person.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 

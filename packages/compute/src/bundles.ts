@@ -12,7 +12,7 @@ import { copyFile, type FileHandle, link, mkdir, open, rename, rm, stat, unlink,
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { KantelError } from "@kantel/contracts";
-import type { BundleBlobStore, StagedBlob, StoredBlob } from "./mounts.ts";
+import type { BundleBlobStore, StagedBlob, StoredBlob } from "./mounts/mounts.ts";
 
 /** A digest a store takes: checked before it names any path, so `../` or a stray byte can't reach outside the store. */
 const DIGEST = /^sha256:[0-9a-f]{64}$/;

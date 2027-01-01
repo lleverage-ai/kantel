@@ -2,7 +2,7 @@ import { testDatabaseKinds } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ANY_TIME, NEVER } from "../src/due.ts";
 import { SEALED_COLLECTIONS } from "../src/resealing.ts";
-import type { StoredGithubRunners } from "../src/runner-records.ts";
+import type { StoredGithubRunners } from "../src/runners/runner-records.ts";
 import { createSealer, parseOtherKeys, type SealedPlace, type SealedValue, type Sealer } from "../src/secrets.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import type {

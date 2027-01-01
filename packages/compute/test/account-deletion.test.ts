@@ -5,7 +5,7 @@ import { personalAccountIdOf } from "../src/auth.ts";
 import type { SandboxBackend } from "../src/backend.ts";
 import type { ComputeApi } from "../src/http.ts";
 import { joinTokenSpender } from "../src/join-tokens.ts";
-import { SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
+import { SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshots/snapshot-bytes.ts";
 import { type ComputeStore, createMemoryStore, diskHolderId, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { landLate } from "./accounts-fixture.ts";

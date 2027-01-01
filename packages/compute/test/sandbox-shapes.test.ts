@@ -6,7 +6,7 @@ import { PLACEHOLDER_RATES } from "../src/service.ts";
 import { checkShape, microvmShapes, shapeFor } from "../src/shapes.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
-import { hourlyRate } from "../src/usage.ts";
+import { hourlyRate } from "../src/usage/usage.ts";
 import { failure, setup, unanswered } from "./service-fixture.ts";
 
 describe("sandboxes", () => {

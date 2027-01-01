@@ -1,7 +1,7 @@
 import { KantelError } from "@kantel/contracts";
 import { describe, expect, it, vi } from "vitest";
-import { IDLE_GRACE_MS, type RunnerPool } from "../src/github-runners.ts";
-import { HOST_REPORT_MS, ROOM_PROBE_MS } from "../src/runner-room.ts";
+import { IDLE_GRACE_MS, type RunnerPool } from "../src/runners/github-runners.ts";
+import { HOST_REPORT_MS, ROOM_PROBE_MS } from "../src/runners/runner-room.ts";
 import { POOL, PRINCIPAL, setUp } from "./github-runners-fixture.ts";
 
 describe("GitHub runners", () => {

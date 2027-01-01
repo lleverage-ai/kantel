@@ -8,7 +8,7 @@
  * gateway still sealing with an earlier key may seal one behind that look, so while there are other keys the records are
  * looked at again every hour, and it is the word of the gateway started last that counts.
  */
-import { fileAad, gitSigningAad, variableAad } from "./environment-forms.ts";
+import { fileAad, gitSigningAad, variableAad } from "./environments/environment-forms.ts";
 import {
 	OTHER_KEYS_SETTING,
 	SECRETS_KEY_SETTING,

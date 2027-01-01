@@ -2,7 +2,7 @@
 import type { KantelApiError } from "@kantel/api/sdk";
 import { testDatabaseKinds } from "@kantel/sql/testing";
 import { describe, expect, it } from "vitest";
-import { SAVE_TAKING_MS, SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
+import { SAVE_TAKING_MS, SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshots/snapshot-bytes.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import type { ComputeStore } from "../src/store.ts";
 import { failure, opened, setup } from "./service-fixture.ts";

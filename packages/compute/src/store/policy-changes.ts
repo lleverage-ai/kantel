@@ -9,7 +9,7 @@ import type { StoredProxy } from "./settings.ts";
 
 /**
  * A change to an account's proxy settings or to one of its environments, stored in the write that made it and deleted
- * once every sandbox it is for is marked with it (`../policy-changes.ts`). So one still there after a while is a change
+ * once every sandbox it is for is marked with it (`../egress/policy-changes.ts`). So one still there after a while is a change
  * whose gateway stopped, or failed, before it had marked them.
  */
 export interface StoredPolicyChange {

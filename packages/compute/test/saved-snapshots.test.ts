@@ -2,7 +2,7 @@
 import { KantelError } from "@kantel/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { type SandboxBackend, stopLeft, type TakenSnapshot } from "../src/backend.ts";
-import { attributeSnapshotBytes } from "../src/snapshot-bytes.ts";
+import { attributeSnapshotBytes } from "../src/snapshots/snapshot-bytes.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";

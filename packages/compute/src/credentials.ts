@@ -4,7 +4,7 @@
  */
 import { computeSchema, type PublicComputeRoutes, type RouteHandlers, type SignedInComputeRoutes } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
-import type { AccountFence } from "./account-fence.ts";
+import type { AccountFence } from "./accounts/account-fence.ts";
 import {
 	actingAccount,
 	keyPrincipal,
@@ -18,7 +18,7 @@ import {
 	requireSignIn,
 	roleIn,
 } from "./auth.ts";
-import type { HostRegistry } from "./host-registry.ts";
+import type { HostRegistry } from "./hosts/host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
 import type { Makers } from "./makers.ts";
 import type { ComputeStore, StoredApiKey, StoredDeviceLogin, StoredPersonalToken } from "./store.ts";

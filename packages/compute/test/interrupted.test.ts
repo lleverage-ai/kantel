@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import { DetachedWaitEnded, type ExecResult, type SandboxBackend } from "../src/backend.ts";
 import { UPGRADE_HEARTBEAT_MS } from "../src/claims.ts";
-import { RECONCILE_MS } from "../src/command-results.ts";
+import { RECONCILE_MS } from "../src/commands/command-results.ts";
 import { STOP_LEASE_MS, UPGRADE_STALE_MS } from "../src/due.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { type ComputeStore, createMemoryStore, type StoredSandbox } from "../src/store.ts";

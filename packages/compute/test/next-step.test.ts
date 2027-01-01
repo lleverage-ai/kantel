@@ -2,7 +2,7 @@
 import { KantelError } from "@kantel/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { SandboxBackend } from "../src/backend.ts";
-import { HOST_REVOKED_REASON } from "../src/host-admin.ts";
+import { HOST_REVOKED_REASON } from "../src/hosts/host-admin.ts";
 import { nextStepOf } from "../src/next-step.ts";
 import { sandboxNotRunning } from "../src/not-running.ts";
 import { createMemoryStore } from "../src/store.ts";

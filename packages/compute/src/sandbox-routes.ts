@@ -6,7 +6,7 @@ import { computeSchema, type RouteHandlers, type SignedInComputeRoutes } from "@
 import { KantelError } from "@kantel/contracts";
 import { actingAccount, type Principal, requireScope } from "./auth.ts";
 import type { SandboxBackend } from "./backend.ts";
-import type { HostRegistry } from "./host-registry.ts";
+import type { HostRegistry } from "./hosts/host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
 import type { Makers } from "./makers.ts";
 import { withSnapshots, withSources } from "./next-step.ts";
@@ -17,10 +17,10 @@ import { LISTED_STATES, type SandboxRecords } from "./sandbox-records.ts";
 import type { SandboxViews } from "./sandbox-view.ts";
 import type { ComputeService } from "./service-types.ts";
 import { microvmShapes } from "./shapes.ts";
-import type { Snapshots } from "./snapshots.ts";
+import type { Snapshots } from "./snapshots/snapshots.ts";
 import { type ComputeStore, type ListedSandbox, type StoredSandbox, UNLISTED_SANDBOX_FIELDS } from "./store.ts";
 import { UPGRADE_IN_POOL } from "./upgrade-plan.ts";
-import type { RateTable, Usage } from "./usage.ts";
+import type { RateTable, Usage } from "./usage/usage.ts";
 import { notFound, unique } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 

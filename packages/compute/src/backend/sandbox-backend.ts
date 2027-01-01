@@ -2,7 +2,7 @@
  * The backend itself: what every one does, then what one may.
  */
 
-import type { BackendUsageReport } from "../usage-series.ts";
+import type { BackendUsageReport } from "../usage/usage-series.ts";
 import type { BackendKeptCommands, ExecRequest, ExecResult } from "./commands.ts";
 import type { BackendDiskSync, BackendStickyHoldings, CommittedStickyDisk } from "./disks.ts";
 import type { BackendPolicyUpdates } from "./egress.ts";

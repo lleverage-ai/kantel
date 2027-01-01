@@ -8,7 +8,7 @@
  * rollups an older gateway writes into `StoredSandbox.samples` merge cleanly when read or updated by a newer one.
  */
 import type { StoredSample, StoredSampleSummary, StoredSandbox, StoredSandboxSamples } from "./store.ts";
-import { ROLLUP_MS, type Rollup, SPARKLINE_POINTS } from "./usage-series.ts";
+import { ROLLUP_MS, type Rollup, SPARKLINE_POINTS } from "./usage/usage-series.ts";
 
 const MIB = 1024 * 1024;
 const FALLBACK_INTERVAL_MS = 60_000;

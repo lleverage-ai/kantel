@@ -3,7 +3,7 @@
  * `disk-holders-sql.ts`.
  */
 import type { CpuFingerprint } from "../backend.ts";
-import type { DiskKind } from "../grants.ts";
+import type { DiskKind } from "../disks/grants.ts";
 import type { Collection } from "./collection.ts";
 import { type MemoryTable, memoryTable } from "./memory.ts";
 import type { StoredStickyDiskVersion } from "./sticky-disks.ts";

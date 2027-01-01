@@ -1,6 +1,6 @@
 // What a deletion's last pass counts as still there, a kind at a time: one missed here would outlive its account unseen.
 import { expect, it } from "vitest";
-import { stillOwned } from "../src/still-owned.ts";
+import { stillOwned } from "../src/accounts/still-owned.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { openAccounts } from "./accounts-fixture.ts";
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Sums up a Trivy report for the base image pipeline (.github/workflows/sandbox-image.yml), with the index's own
- * functions (packages/compute/src/base-images.ts), so the workflow and the gateway read a scan the same way.
+ * functions (packages/compute/src/templates/base-images.ts), so the workflow and the gateway read a scan the same way.
  *
  *   node tools/base-images/scan.ts <trivy.json> [--scanner "trivy 0.76.1"] [--title <heading>]
  *       prints the summary (an `ImageScan`) as JSON; with GITHUB_STEP_SUMMARY set, it also appends a Markdown section
@@ -16,7 +16,7 @@
  */
 import { appendFileSync, readFileSync } from "node:fs";
 import process from "node:process";
-import { type ImageScan, needsRebuild, summariseTrivy } from "../../packages/compute/src/base-images.ts";
+import { type ImageScan, needsRebuild, summariseTrivy } from "../../packages/compute/src/templates/base-images.ts";
 
 /** The exit code of `--needs-rebuild` when a rebuild is called for; the workflow branches on it. */
 export const NEEDS_REBUILD_EXIT = 3;

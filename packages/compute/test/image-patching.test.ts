@@ -3,12 +3,12 @@ import { KantelError } from "@kantel/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import { type BootOptions, bootDroppedMemory, type SandboxBackend } from "../src/backend.ts";
-import type { BaseImages } from "../src/base-status.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { CLAIM_LAPSED } from "../src/idempotency.ts";
-import { baseRoutes } from "../src/image-patching.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
+import type { BaseImages } from "../src/templates/base-status.ts";
+import { baseRoutes } from "../src/templates/image-patching.ts";
 import { HOST_BEHIND, HOST_LATEST, HOST_OLDEST, INDEX } from "./base-index-fixture.ts";
 import { forged } from "./forged.ts";
 

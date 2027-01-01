@@ -5,7 +5,7 @@
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
-import type { AccountFence } from "./account-fence.ts";
+import type { AccountFence } from "./accounts/account-fence.ts";
 import { encodeGrantee, type Principal } from "./auth.ts";
 import {
 	isUpgradeOutcomeUnknown,
@@ -15,24 +15,24 @@ import {
 } from "./backend.ts";
 import { BOOT_RECONCILE_ROUNDS, type Boots } from "./boots.ts";
 import type { SandboxClaim, SandboxClaims } from "./claims.ts";
-import type { Egress } from "./egress.ts";
-import { UNENFORCED } from "./egress-enforcement.ts";
-import { type EnvironmentSetup, workFor } from "./environment-setup.ts";
+import type { Egress } from "./egress/egress.ts";
+import { UNENFORCED } from "./egress/egress-enforcement.ts";
+import { type EnvironmentSetup, workFor } from "./environments/environment-setup.ts";
 import type { Events, Said } from "./events.ts";
 import type { GuestCalls } from "./guest-calls.ts";
-import type { HostRegistry } from "./host-registry.ts";
+import type { HostRegistry } from "./hosts/host-registry.ts";
+import { pooled } from "./hosts/pools.ts";
 import type { Idempotency } from "./idempotency.ts";
 import type { Makers } from "./makers.ts";
-import { pooled } from "./pools.ts";
 import { portsAfter } from "./ports-kept.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { SandboxViews } from "./sandbox-view.ts";
-import type { SnapshotBytes } from "./snapshot-bytes.ts";
-import type { Snapshots } from "./snapshots.ts";
+import type { SnapshotBytes } from "./snapshots/snapshot-bytes.ts";
+import type { Snapshots } from "./snapshots/snapshots.ts";
 import type { ComputeStore, StoredSandbox } from "./store.ts";
 import { createUpgradePlans, type UpgradePlan, upgradingRecord } from "./upgrade-plan.ts";
-import type { Usage } from "./usage.ts";
+import type { Usage } from "./usage/usage.ts";
 import { messageOf, randomId } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 

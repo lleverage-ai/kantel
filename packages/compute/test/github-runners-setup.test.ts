@@ -1,8 +1,8 @@
 import { createKantelClient, type KantelClient } from "@kantel/api/sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { liveKeyPrincipal } from "../src/auth.ts";
-import { MANIFEST_TTL_MS } from "../src/github-manifest.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
+import { MANIFEST_TTL_MS } from "../src/runners/github-manifest.ts";
 import type { Collection } from "../src/store/collection.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";

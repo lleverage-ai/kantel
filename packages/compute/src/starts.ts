@@ -5,19 +5,17 @@
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
-import type { AccountFence } from "./account-fence.ts";
+import type { AccountFence } from "./accounts/account-fence.ts";
 import type { Principal } from "./auth.ts";
 import type { BootOptions, SandboxBackend } from "./backend.ts";
-import { baseImageOf, HOST_BASE_IMAGE, hostImageChannel } from "./base-status.ts";
 import { type Boots, portsOf, sizingOf } from "./boots.ts";
 import type { SandboxClaim, SandboxClaims } from "./claims.ts";
-import type { Commands } from "./commands.ts";
-import type { Egress } from "./egress.ts";
-import type { EnvironmentSetup } from "./environment-setup.ts";
-import type { HostRegistry } from "./host-registry.ts";
+import type { Commands } from "./commands/commands.ts";
+import type { Egress } from "./egress/egress.ts";
+import type { EnvironmentSetup } from "./environments/environment-setup.ts";
+import type { HostRegistry } from "./hosts/host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
-import type { ImagePatching } from "./image-patching.ts";
-import { backendMounts, pendingMounts } from "./mount-statuses.ts";
+import { backendMounts, pendingMounts } from "./mounts/mount-statuses.ts";
 import { type Moves, movingConflict } from "./moves.ts";
 import { startDropsMemory } from "./not-running.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
@@ -25,6 +23,8 @@ import { pausedMemoryGone, type SandboxRecords } from "./sandbox-records.ts";
 import type { SandboxViews } from "./sandbox-view.ts";
 import type { Stops } from "./stops.ts";
 import type { StoredSandbox } from "./store.ts";
+import { baseImageOf, HOST_BASE_IMAGE, hostImageChannel } from "./templates/base-status.ts";
+import type { ImagePatching } from "./templates/image-patching.ts";
 import { messageOf } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 

@@ -1,6 +1,6 @@
 /** GitHub Actions runners' records in SQL (`runners.ts`). */
 import type { SqlDriver } from "@kantel/sql";
-import type { StoredGithubRunnerJob } from "../github-runners.ts";
+import type { StoredGithubRunnerJob } from "../runners/github-runners.ts";
 import { accountClosed } from "./closed-accounts.ts";
 import type { RunnersStore } from "./runners.ts";
 import { insertSql, nextSeq, parse, sqlCollection } from "./sql.ts";

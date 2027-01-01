@@ -2,7 +2,7 @@ import { KantelError } from "@kantel/contracts";
 import { describe, expect, it } from "vitest";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { STUB_HOST_ID } from "../src/stub-backend.ts";
-import { TEMPLATE_BUILD_LEASE_MS } from "../src/templates.ts";
+import { TEMPLATE_BUILD_LEASE_MS } from "../src/templates/templates.ts";
 import {
 	type BytesOnHosts,
 	D1,

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * The base image index's command line, for the pipeline in .github/workflows/sandbox-image.yml. Every change goes
- * through the index's own functions (packages/compute/src/base-images.ts), which the gateway reads it with. Each
+ * through the index's own functions (packages/compute/src/templates/base-images.ts), which the gateway reads it with. Each
  * command prints its result to stdout; the workflow signs and uploads it. An index file that doesn't exist is an empty
  * index (the first build), and `-` reads it from standard input.
  *
@@ -39,7 +39,7 @@ import {
 	recordBuild,
 	recordScan,
 	summariseTrivy,
-} from "../../packages/compute/src/base-images.ts";
+} from "../../packages/compute/src/templates/base-images.ts";
 
 /** Reads a file, or standard input for `-`; undefined when the file doesn't exist. */
 export type Read = (path: string) => string | undefined;

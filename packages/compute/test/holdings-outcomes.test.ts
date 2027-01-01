@@ -14,7 +14,7 @@ import {
 	stickyOutcome,
 	templateOutcome,
 	unreportedOutcome,
-} from "../src/holdings-outcomes.ts";
+} from "../src/disks/holdings-outcomes.ts";
 import type { StoredDiskHolder } from "../src/store.ts";
 
 const AT = 1_800_000_000_000;

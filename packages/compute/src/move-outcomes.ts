@@ -4,8 +4,8 @@
  */
 import { KantelError } from "@kantel/contracts";
 import { isUpgradeOutcomeUnknown, type MoveOutcome, type Placement } from "./backend.ts";
-import { HOST_REVOKED_REASON } from "./host-admin.ts";
-import { pendingMounts } from "./mount-statuses.ts";
+import { HOST_REVOKED_REASON } from "./hosts/host-admin.ts";
+import { pendingMounts } from "./mounts/mount-statuses.ts";
 import { restartedByMove } from "./move-notes.ts";
 import { portsAfter } from "./ports-kept.ts";
 import type { StoredSandbox } from "./store.ts";

@@ -6,14 +6,14 @@
  * Needs the ground, the hosts and disks, access and events, a sandbox's use and its life. Before the accounts, whose
  * deletion takes their hosts and runners along.
  */
-import { createEvacuations } from "../evacuations.ts";
-import { createHostAdmin } from "../host-admin.ts";
-import { createHostAnswers } from "../host-answers.ts";
-import { createHostReports } from "../host-reports.ts";
-import { createPoolHandlers } from "../pools.ts";
-import { createRunnerAdapter } from "../runner-adapter.ts";
-import { createRunnerIntegrations } from "../runner-integrations.ts";
-import { createRunnerPlacing } from "../runner-placing.ts";
+import { createEvacuations } from "../hosts/evacuations.ts";
+import { createHostAdmin } from "../hosts/host-admin.ts";
+import { createHostAnswers } from "../hosts/host-answers.ts";
+import { createHostReports } from "../hosts/host-reports.ts";
+import { createPoolHandlers } from "../hosts/pools.ts";
+import { createRunnerAdapter } from "../runners/runner-adapter.ts";
+import { createRunnerIntegrations } from "../runners/runner-integrations.ts";
+import { createRunnerPlacing } from "../runners/runner-placing.ts";
 import type { ComputeServiceOptions } from "../service-types.ts";
 import type { AccessAndEvents } from "./access-and-events.ts";
 import type { Ground } from "./ground.ts";

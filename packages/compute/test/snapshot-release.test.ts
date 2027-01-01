@@ -1,6 +1,6 @@
 /** The bytes of a snapshot deleted by hand or replaced: on record until they are deleted, whatever stops on the way. */
 import { describe, expect, it, vi } from "vitest";
-import { SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
+import { SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshots/snapshot-bytes.ts";
 import type { ComputeStore } from "../src/store.ts";
 import { STUB_HOST_ID } from "../src/stub-backend.ts";
 import { failure, going, setup } from "./service-fixture.ts";

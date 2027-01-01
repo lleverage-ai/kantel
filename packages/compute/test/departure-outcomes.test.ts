@@ -8,7 +8,7 @@ import {
 	stillOwes,
 	stopOwed,
 	stopToBegin,
-} from "../src/departure-outcomes.ts";
+} from "../src/accounts/departure-outcomes.ts";
 import type { StoredApiKey, StoredMember, StoredSandbox } from "../src/store.ts";
 
 type Fields = Partial<StoredSandbox>;

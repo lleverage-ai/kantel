@@ -1,6 +1,6 @@
 // The hosts a saved snapshot is on, and when its state is from, one row each.
 import { describe, expect, it } from "vitest";
-import { heldOn, viewOf } from "../src/snapshot-views.ts";
+import { heldOn, viewOf } from "../src/snapshots/snapshot-views.ts";
 import type { StoredDiskHolder, StoredSnapshot } from "../src/store.ts";
 
 type Holder = Pick<StoredDiskHolder, "hostId" | "version" | "state">;

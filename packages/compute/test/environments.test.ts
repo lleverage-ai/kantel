@@ -9,9 +9,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // The command line, against this service: its edits are checked end to end.
 import type { PersonIdentity } from "../src/auth.ts";
 import type { BackendEgress, ExecRequest, ExecResult, SandboxBackend, SandboxSpec } from "../src/backend.ts";
-import { EGRESS_TRIM_MS, MAX_EGRESS_ENTRIES, type ReportedEgress } from "../src/egress-reports.ts";
-import { repoCredential } from "../src/environment-forms.ts";
-import { SET_UP_WRITES_MS } from "../src/environment-setup.ts";
+import { EGRESS_TRIM_MS, MAX_EGRESS_ENTRIES, type ReportedEgress } from "../src/egress/egress-reports.ts";
+import { repoCredential } from "../src/environments/environment-forms.ts";
+import { SET_UP_WRITES_MS } from "../src/environments/environment-setup.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createEphemeralSealer, createSealer, parseSecretsKey, sealedAt } from "../src/secrets.ts";
 import { PROTECTED_VALUES_UNSUPPORTED } from "../src/service.ts";

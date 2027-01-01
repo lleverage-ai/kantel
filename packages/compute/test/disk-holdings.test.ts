@@ -1,12 +1,12 @@
 // What a host's report makes of the catalogue's record of its copies, kind by kind: what is recorded, let go, deleted
 // from the host, and when the same report is looked at again. A copy recorded wrongly is one of somebody's disks lost.
 import { describe, expect, it } from "vitest";
-import { createDiskFetches } from "../src/disk-fetches.ts";
-import { createDiskHoldings, HOLDINGS_RECONCILE_MS } from "../src/disk-holdings.ts";
-import { createDiskSnapshotRecords } from "../src/disk-snapshot-records.ts";
-import type { DiskKind } from "../src/grants.ts";
-import { COPY_DELETE_AGAIN_MS, SNAPSHOT_ORPHAN_GRACE_MS } from "../src/holdings-outcomes.ts";
-import type { HoldingsReport } from "../src/holdings-report.ts";
+import { createDiskFetches } from "../src/disks/disk-fetches.ts";
+import { createDiskHoldings, HOLDINGS_RECONCILE_MS } from "../src/disks/disk-holdings.ts";
+import { createDiskSnapshotRecords } from "../src/disks/disk-snapshot-records.ts";
+import type { DiskKind } from "../src/disks/grants.ts";
+import { COPY_DELETE_AGAIN_MS, SNAPSHOT_ORPHAN_GRACE_MS } from "../src/disks/holdings-outcomes.ts";
+import type { HoldingsReport } from "../src/disks/holdings-report.ts";
 import {
 	createMemoryStore,
 	diskHolderId,
