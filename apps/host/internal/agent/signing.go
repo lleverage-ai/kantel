@@ -267,30 +267,31 @@ func (b *signingBatcher) flush() {
 }
 
 // next is the next batch due on link, none when its records are empty, marked as sent there: before it is, as its ack may
-// come before the send returns.
+// come before the send returns. One sent again on link is the same batch, so the ack of any copy of it is its ack.
 func (b *signingBatcher) next(link *caller) (e proto.Event, dropped int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()
 	e = proto.Event{Kind: "signing", At: now.UnixMilli()}
-	for i := range b.buf {
+	due := slices.IndexFunc(b.buf, func(k keptSigning) bool { return k.link != link || now.Sub(k.at) >= signingResend })
+	if due < 0 {
+		return e, 0
+	}
+	batch, again := b.buf[due].batch, b.buf[due].link == link
+	if !again {
+		b.batches++
+		batch = b.batches
+	}
+	for i := due; i < len(b.buf) && len(e.Signing) < signingBatch; i++ {
 		k := &b.buf[i]
-		if k.link == link && now.Sub(k.at) < signingResend {
+		if again && k.batch != batch || !again && k.link == link {
 			continue
 		}
-		if len(e.Signing) == 0 {
-			b.batches++
-		}
-		k.batch, k.at, k.link = b.batches, now, link
+		k.batch, k.at, k.link = batch, now, link
 		e.Signing = append(e.Signing, k.SigningRecord)
-		if len(e.Signing) == signingBatch {
-			break
-		}
 	}
-	if len(e.Signing) > 0 {
-		dropped, b.dropped = b.dropped, 0
-		e.SigningBatch, e.SigningDropped = b.batches, dropped
-	}
+	dropped, b.dropped = b.dropped, 0
+	e.SigningBatch, e.SigningDropped = batch, dropped
 	return e, dropped
 }
 
@@ -306,8 +307,8 @@ func (b *signingBatcher) unsent(batch, dropped int64) {
 	b.dropped += dropped
 }
 
-// acked lets go of a batch's records: Kantel has stored them, or won't say. Those sent again since wait for the newer
-// batch's ack.
+// acked lets go of a batch's records: Kantel has stored them, or won't say. Those sent since on a newer connection wait for
+// that one's ack.
 func (b *signingBatcher) acked(batch int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

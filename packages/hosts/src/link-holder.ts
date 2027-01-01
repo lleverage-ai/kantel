@@ -53,6 +53,8 @@ import {
 export const UNSAID_BYTES = 8 * 1024 * 1024;
 /** Usage ticks kept that were said and not taken yet, an hour's: past it the oldest is the host's alone to say again. */
 const MAX_TICKS = 720;
+/** The most batches of signing decisions not settled yet: more than the host itself keeps (1,000 decisions, in hundreds). */
+const MAX_SIGNINGS = 100;
 /** A command's output on its way to the control plane; past it, the call fails as a dropped link's does. */
 const EVENTS_BYTES = 4 * 1024 * 1024;
 /** What a port or file may have on its way to the control plane. */
@@ -492,6 +494,9 @@ export function createLinkHolder(options: LinkHolderOptions): LinkHolder {
 			const link = current;
 			if (link === undefined) return undefined;
 			return new Promise<void>((stored) => {
+				// A seat that went, or is from before it settled them, never does: the host sends those again, and the oldest go.
+				const [oldest] = link.signings.keys();
+				if (oldest !== undefined && link.signings.size >= MAX_SIGNINGS) link.signings.delete(oldest);
 				link.signings.set(link.last + 1, stored);
 				say({ kind: "signing", records });
 			});

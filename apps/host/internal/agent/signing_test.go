@@ -496,6 +496,18 @@ func TestSigningBatchesAreKeptUntilAcknowledged(t *testing.T) {
 	if len(again) != 1 || !slices.Equal(ids(again[0]), []string{"run-1", "run-2"}) {
 		t.Fatalf("sent %+v with no ack, want the first two again", again)
 	}
+	// The ack of its first copy, slow to come, is the ack of this one, and of nothing made since.
+	late := newSigningWire(true)
+	slow := late.batcher()
+	slow.add(proto.SigningRecord{Allowed: true})
+	slow.flush()
+	slow.add(proto.SigningRecord{Allowed: true})
+	late.now = late.now.Add(signingResend)
+	slow.flush()
+	slow.acked(late.sent[0].SigningBatch)
+	if len(late.sent) != 3 || len(slow.buf) != 1 || slow.buf[0].ID != "run-2" {
+		t.Fatalf("kept %+v of %+v after a late ack", slow.buf, late.sent)
+	}
 	w.link = &caller{}
 	moved := flushed()
 	if len(moved) != 1 || !slices.Equal(ids(moved[0]), []string{"run-1", "run-2"}) {
