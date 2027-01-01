@@ -3,7 +3,7 @@
  * which hosts a sandbox made from a snapshot can start on.
  */
 import { type ErrorCode, isKantelError, KantelError } from "@kantel/contracts";
-import type { SnapshotCopies } from "./backend.ts";
+import type { SnapshotCopies, SnapshotCopyClaim } from "./backend.ts";
 import { diskSyncOf } from "./capabilities.ts";
 import type { SnapshotBytes, SnapshotBytesOptions } from "./snapshot-bytes.ts";
 import {
@@ -15,7 +15,7 @@ import {
 	SNAPSHOT_COPIES,
 } from "./snapshot-copies.ts";
 import { recordedHost, refHost, refId } from "./snapshot-refs.ts";
-import { fullSize } from "./snapshot-sizes.ts";
+import { fullSize, noRoomFor } from "./snapshot-sizes.ts";
 import { STICKY_REPORT_GRACE_MS } from "./sticky-disks.ts";
 import type { StoredAccount, StoredDiskHolder, StoredHost, StoredSnapshot } from "./store.ts";
 
@@ -147,8 +147,8 @@ export function createSnapshotCopyKeeping(
 		readonly sandboxHosts: Map<string, string | undefined>;
 	}
 
-	const newPass = async (): Promise<CopyPass> => ({
-		hosts: await copyHosts(),
+	const newPass = async (hosts?: CopyPass["hosts"]): Promise<CopyPass> => ({
+		hosts: hosts ?? (await copyHosts()),
 		accounts: new Map(),
 		usage: new Map(),
 		sandboxHosts: new Map(),
@@ -240,12 +240,11 @@ export function createSnapshotCopyKeeping(
 		return owner !== undefined && owner.closedAt === undefined && owner.snapshotCopies !== false;
 	}
 
-	/** A copy this gateway is to ask a host for, recorded as being fetched there. */
-	interface CopyClaim {
+	/** A copy a host is to be asked for, recorded as being fetched there, by a pass or for a create. */
+	interface CopyClaim extends Pick<RecordedFetch, "takeBack"> {
 		readonly snapshot: SavedSnapshot;
 		readonly hostId: string;
 		readonly at: number;
-		readonly fetch: RecordedFetch;
 	}
 
 	/**
@@ -258,7 +257,7 @@ export function createSnapshotCopyKeeping(
 		snapshot: SavedSnapshot,
 		holders: readonly StoredDiskHolder[],
 		pass: CopyPass,
-	): Promise<CopyClaim | undefined> {
+	): Promise<(CopyClaim & RecordedFetch) | undefined> {
 		const { accountId, ref } = snapshot;
 		// Nothing to copy from until its host has reported it.
 		const held = new Set(holders.flatMap((holder) => (holder.state === "held" ? holder.hostId : [])));
@@ -280,31 +279,47 @@ export function createSnapshotCopyKeeping(
 		if (fetch === undefined) return undefined;
 		const usage = pass.usage.get(accountId);
 		if (usage !== undefined) count(usage, hostId, ref, fullSize(snapshot));
-		return { snapshot, hostId, at, fetch };
+		return {
+			snapshot,
+			hostId,
+			at,
+			send: fetch.send,
+			async takeBack() {
+				const gone = await fetch.takeBack();
+				// Nor is the host passed over for it.
+				await store.snapshots.update(snapshot.id, (latest) =>
+					latest.copying?.at === at && latest.copying.hostId === hostId
+						? { ...latest, copying: snapshot.copying }
+						: undefined,
+				);
+				return gone;
+			},
+		};
 	}
 
 	/**
 	 * Takes back a claim whose host was never asked, and no more than the claim: what the host was asked for before, or
-	 * holds by now, is still counted there. Nor is the host passed over for it.
+	 * holds by now, is still counted there.
 	 */
-	async function withdraw({ snapshot, hostId, at, fetch }: CopyClaim, pass: CopyPass): Promise<void> {
-		const usage = pass.usage.get(snapshot.accountId);
-		if ((await fetch.takeBack()) && usage !== undefined) discount(usage, hostId, snapshot.ref);
-		await store.snapshots.update(snapshot.id, (latest) =>
-			latest.copying?.at === at && latest.copying.hostId === hostId
-				? { ...latest, copying: snapshot.copying }
-				: undefined,
-		);
+	async function withdraw({ snapshot, hostId, takeBack }: CopyClaim, pass: CopyPass): Promise<void> {
+		try {
+			const gone = await takeBack();
+			const usage = pass.usage.get(snapshot.accountId);
+			if (gone && usage !== undefined) discount(usage, hostId, snapshot.ref);
+		} catch (error) {
+			unlessExpected(error, snapshot.id, hostId);
+		}
 	}
 
 	/**
-	 * Those of `claims` within their accounts' allowances, the rest withdrawn. Another gateway may have claimed on the same
+	 * Those of `claims` their hosts may be asked for: within their accounts' allowances, and not so old once counted that
+	 * their hosts may have let them go (`CLAIM_MS`). The rest are withdrawn. Another gateway may have claimed on the same
 	 * host meanwhile, so each account is counted again, once for all of its claims, and only now that they are recorded: of
 	 * two gateways' claims, whichever is counted last finds the other, so no two are let through past an allowance. Both
 	 * may be withdrawn, for a later pass to make again.
 	 */
-	async function withinAllowances(claims: readonly CopyClaim[], pass: CopyPass): Promise<CopyClaim[]> {
-		const within: CopyClaim[] = [];
+	async function withinAllowances<Claim extends CopyClaim>(claims: readonly Claim[], pass: CopyPass): Promise<Claim[]> {
+		const within: Claim[] = [];
 		const counted = new Map<string, Usage>();
 		for (const claim of claims) {
 			const { snapshot, hostId } = claim;
@@ -314,13 +329,36 @@ export function createSnapshotCopyKeeping(
 				const usage = counted.get(accountId) ?? (await readUsage(accountId, pass));
 				counted.set(accountId, usage);
 				if (besides(usage, hostId, ref) + fullSize(snapshot) > limit) {
-					await withdraw(claim, pass).catch((error) => unlessExpected(error, snapshot.id, hostId));
+					await withdraw(claim, pass);
 					continue;
 				}
 			}
 			within.push(claim);
 		}
-		return within;
+		const done = now();
+		const late = within.filter(({ at }) => done - at >= CLAIM_MS);
+		await Promise.all(late.map((claim) => withdraw(claim, pass)));
+		return within.filter((claim) => !late.includes(claim));
+	}
+
+	/**
+	 * Claims a copy of a saved snapshot on a host for a create that is to have it fetched there: recorded and counted as a
+	 * pass's are, and `exhausted` where the account's allowance there has no room for it. A host with no limit has it
+	 * recorded too, so a delete reaches it at once.
+	 */
+	async function claimFor(snapshot: SavedSnapshot, hostId: string): Promise<SnapshotCopyClaim> {
+		const { accountId, ref } = snapshot;
+		const host = await store.hosts.get(hostId);
+		const pass = await newPass(new Map(host === undefined ? [] : [[hostId, host]]));
+		const at = now();
+		const takeBack = await diskHolders.recordSnapshotFetch(refId(ref), "disk", hostId, ref);
+		const claim: CopyClaim = { snapshot, hostId, at, takeBack };
+		if ((await withinAllowances([claim], pass)).length > 0) return { withdraw: () => withdraw(claim, pass) };
+		const limit = host?.savedSnapshotBytesLimit ?? Number.POSITIVE_INFINITY;
+		const kept = besides(pass.usage.get(accountId) ?? new Map(), hostId, ref);
+		throw kept + fullSize(snapshot) > limit
+			? noRoomFor(`the host ${hostId}`, limit, kept, fullSize(snapshot))
+			: new KantelError("unavailable", "Counting what the account has saved there took too long");
 	}
 
 	/**
@@ -343,23 +381,17 @@ export function createSnapshotCopyKeeping(
 				{ kind: "snapshot", version: "disk" },
 				{ objectId: some.map(({ ref }) => ref) },
 			);
-			const claims: CopyClaim[] = [];
+			const claims: (CopyClaim & RecordedFetch)[] = [];
 			for (const snapshot of some) {
 				const its = holders.filter((holder) => holder.ref === snapshot.ref);
 				const claim = await claimCopy(snapshot, its, pass).catch((error) => unlessExpected(error, snapshot.id));
 				if (claim !== undefined) claims.push(claim);
 			}
-			// All at once, so none waits on another's host while its own may let it go; one that has waited too long as they
-			// were counted is withdrawn. One that fails is asked of another host on a later pass: this one is passed over
-			// meanwhile.
+			// All at once, so none waits on another's host while its own may let it go. One that fails is asked of another host
+			// on a later pass: this one is passed over meanwhile.
 			const within = await withinAllowances(claims, pass);
-			const asked = now();
 			await Promise.all(
-				within.map((claim) =>
-					(asked - claim.at < CLAIM_MS ? claim.fetch.send() : withdraw(claim, pass)).catch((error) =>
-						unlessExpected(error, claim.snapshot.id, claim.hostId),
-					),
-				),
+				within.map((claim) => claim.send().catch((error) => unlessExpected(error, claim.snapshot.id, claim.hostId))),
 			);
 		}
 	}
@@ -454,7 +486,14 @@ export function createSnapshotCopyKeeping(
 		// Only a saved snapshot's ID alone: an older ref's host-local ID may name another snapshot on the host fetching it.
 		const fetch =
 			diskHolders.syncsSnapshots && poolId !== undefined && refHost(ref) === undefined && serving.length > 0;
-		return { holders, memory, fetch, ...(fetch && architectures.length > 0 ? { architectures } : {}) };
+		if (!fetch) return { holders, memory, fetch };
+		return {
+			holders,
+			memory,
+			fetch,
+			...(architectures.length > 0 ? { architectures } : {}),
+			claim: (hostId) => claimFor({ ...snapshot, ref }, hostId),
+		};
 	}
 
 	return { snapshotCopiesOf, keepCopiesOf, keepEverySnapshotsCopies, sendSnapshotFetch };

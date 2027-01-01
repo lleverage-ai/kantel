@@ -54,7 +54,7 @@ export function createDiskHolderRecords(options: DiskHolderRecordsOptions): Disk
 	return {
 		async recordSnapshotFetch(objectId, version, hostId, ref) {
 			const id = diskHolderId("snapshot", objectId, version, hostId);
-			const since = now();
+			let since = now();
 			let before: StoredDiskHolder | undefined;
 			const recorded = await replaceRecord<StoredDiskHolder>(
 				store.diskHolders,
@@ -62,6 +62,8 @@ export function createDiskHolderRecords(options: DiskHolderRecordsOptions): Disk
 				"The snapshot's copies",
 				(existing) => {
 					before = existing;
+					// Never as another's record of the same moment: taken back, each is told from the other by it.
+					since = Math.max(now(), (existing?.since ?? 0) + 1);
 					return existing?.state === "held"
 						? existing
 						: { id, kind: "snapshot", objectId, version, hostId, state: "fetching", since, ref };

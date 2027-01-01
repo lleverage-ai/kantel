@@ -468,6 +468,18 @@ export interface SnapshotCopies {
 	 * serves only hosts of its own). Absent: none said, any.
 	 */
 	readonly architectures?: readonly ("x86_64" | "aarch64")[];
+	/**
+	 * With `fetch`: counts the copy a host is to fetch and keep against the account's allowance there
+	 * (`Host.savedSnapshotBytesLimit`), before the host is asked. `exhausted` where there is no room for it: another host
+	 * is to fetch it. Absent: nothing limits them.
+	 */
+	readonly claim?: (hostId: string) => Promise<SnapshotCopyClaim>;
+}
+
+/** A copy counted on a host that is to be asked for it (`SnapshotCopies.claim`). */
+export interface SnapshotCopyClaim {
+	/** Counts it there no more: its host refused it. Never rejects. One that may be fetching it stays counted. */
+	withdraw(): Promise<void>;
 }
 
 /** What an upgrade makes (`SandboxBackend.upgrade`): a microVM create's spec, and what it starts from. */

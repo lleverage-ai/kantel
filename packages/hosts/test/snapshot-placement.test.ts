@@ -4,7 +4,7 @@
 // the create's startup saying how long that took. A saved snapshot's ref is its ID alone on a host that syncs them, and
 // `{hostId}/{snapshotId}` as before elsewhere and for refs from before, whose host is then its one holder.
 import type { SandboxBackend, SandboxSpec, SnapshotCopies } from "@kantel/compute";
-import { isKantelError, placementReasonOf } from "@kantel/contracts";
+import { isKantelError, KantelError, placementReasonOf } from "@kantel/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { createHostBackend } from "../src/backend.ts";
 import { HOST_FEATURES, type HostSandbox } from "../src/protocol.ts";
@@ -631,6 +631,55 @@ describe("a create from a saved snapshot", () => {
 			const placed = await backend.create(fetchedByAny(["host_b", "host_c"]));
 			expect(placed.hostId).toBe("host_b");
 			expect(c.calls).toEqual([]);
+		});
+
+		describe("each holding what an account keeps to an allowance", () => {
+			/** The snapshot's copies, each host in `full` with no room for one, and what was claimed and withdrawn. */
+			function counted(among: readonly string[], full: readonly string[]) {
+				const said: string[] = [];
+				const create = fetchedByAny(among);
+				if (create.snapshotCopies === undefined) throw new Error("it says nothing of its copies");
+				const claim = async (hostId: string) => {
+					if (full.includes(hostId)) throw new KantelError("exhausted", `No allowance on ${hostId}`);
+					said.push(`claimed ${hostId}`);
+					return {
+						withdraw: async () => {
+							said.push(`withdrew ${hostId}`);
+						},
+					};
+				};
+				return { said, create: { ...create, snapshotCopies: { ...create.snapshotCopies, claim } } };
+			}
+
+			it("passes over one with no room in it, without asking it", async () => {
+				const { backend, b, c } = await fetchers();
+				fetchesThen(c, (host) => reportsHolding(host));
+				const { said, create } = counted(["host_b", "host_c"], ["host_b"]);
+				expect((await backend.create(create)).hostId).toBe("host_c");
+				expect(b.calls).toEqual([]);
+				expect(said).toEqual(["claimed host_c"]);
+			});
+
+			it("fails saying so once none is left", async () => {
+				const { backend, b, c } = await fetchers();
+				const one = await backend.create(counted(["host_b"], ["host_b"]).create).catch((error: unknown) => error);
+				expect(one).toMatchObject({ code: "exhausted", message: "No allowance on host_b" });
+				const both = await backend
+					.create(counted(["host_b", "host_c"], ["host_b", "host_c"]).create)
+					.catch((error: unknown) => error);
+				expect(both).toMatchObject({ code: "exhausted" });
+				expect((both as Error).message).toContain("host_b: No allowance on host_b; host_c: No allowance on host_c");
+				expect([...b.calls, ...c.calls]).toEqual([]);
+			});
+
+			it("takes back what a host refused, and not what one may be fetching", async () => {
+				const { backend, b, c } = await fetchers({ snapshotFetchStallMs: 300, snapshotFetchTimeoutMs: 1_500 });
+				b.refuse = (method) => (method === "disk.fetch" ? { code: "unsupported", message: "no" } : undefined);
+				c.loses = (method) => method === "disk.fetch";
+				const { said, create } = counted(["host_b", "host_c"], []);
+				await expect(backend.create(create)).rejects.toMatchObject({ code: "unavailable" });
+				expect(said).toEqual(["claimed host_b", "withdrew host_b", "claimed host_c"]);
+			});
 		});
 
 		it("waits no longer for them all than for one, and says what became of each", async () => {

@@ -155,7 +155,7 @@ Copies are on by default. An account's admin turns them off with `snapshotCopies
 
 A deployment may cap how many saved snapshots an account keeps. Saving past the cap answers `429` with `exhausted`. Your account's usage shows the cap as `limits.savedSnapshots`; see [Accounts and organisations](/accounts/organisations/#usage-and-limits).
 
-A host's admin may also limit how many bytes of saved snapshots each account keeps on that host (`savedSnapshotBytesLimit` on the [host](/hosts/#what-takes-the-disk)). A save that would take the account past it answers `429` with `exhausted`, saying how much the account has saved there, and the bytes it took for the save are deleted again. Each saved snapshot counts at its full size, including the files it shares with other snapshots, so copies that share files count separately.
+A host's admin may also limit how many bytes of saved snapshots each account keeps on that host (`savedSnapshotBytesLimit` on the [host](/hosts/#what-takes-the-disk)). A save that would take the account past it answers `429` with `exhausted`, saying how much the account has saved there, and the bytes it took for the save are deleted again. Each saved snapshot counts at its full size, including the files it shares with other snapshots, so copies that share files count separately. A copy on another host counts there too, so a sandbox made from a saved snapshot isn't started on a host that would have to fetch it past the limit: another host is tried, and with none left the sandbox fails with `exhausted`.
 
 ## Delete a saved snapshot
 

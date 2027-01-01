@@ -2,7 +2,7 @@
 import { KantelError } from "@kantel/contracts";
 import type { SqlDriver, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase, pgliteDatabase, type TestDatabaseKind, testDatabaseKinds } from "@kantel/sql/testing";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendDiskSync } from "../src/backend.ts";
 import { createDiskFetches } from "../src/disk-fetches.ts";
 import { createDiskHolderRecords } from "../src/disk-holder-records.ts";
@@ -322,6 +322,90 @@ describe.each(STORES)("copies claimed by two gateways at once, stored $name", { 
 		for (const clock of [behind, ahead]) clock.at += EVERY_MS;
 		await Promise.all([one.keepEverySnapshotsCopies(EVERY_MS), two.keepEverySnapshotsCopies(EVERY_MS)]);
 		expect(pages).toBe(4);
+	});
+});
+
+describe.each(STORES)("a copy a create is to have fetched, stored $name", { timeout }, ({ make }) => {
+	/** host_a, where three snapshots of 3 GB were saved, and host_b, which lets the account keep 5 GB. */
+	async function saved() {
+		const store = await make();
+		await putAccount(store);
+		const hosts = [hostRecord("host_a"), hostRecord("host_b", 5 * GB)];
+		for (const host of hosts) await store.hosts.put(host);
+		const refs = [await save(store, 1), await save(store, 2), await save(store, 3)] as const;
+		const clock = { at: Date.UTC(2027, 0, 1) };
+		/** A gateway's claim of the snapshot saved at `at` on host_b, as a create makes it. */
+		const claim = async (at: number, over: ComputeStore = store) => {
+			const snapshot = await store.snapshots.get(`snap_${at}`);
+			if (snapshot === undefined) throw new Error("no such snapshot");
+			const copies = await gateway(over, hosts, clock).snapshotCopiesOf(snapshot, hosts, "pool_1");
+			if (copies.claim === undefined) throw new Error("the snapshot can't be fetched");
+			return copies.claim("host_b");
+		};
+		const recorded = async () => (await store.diskHolders.list({ hostId: "host_b" })).map(({ objectId }) => objectId);
+		return { store, hosts, refs, clock, claim, recorded };
+	}
+
+	it("counts there from before its host is asked, and is refused with no room for it", async () => {
+		const { store, hosts, refs, clock, claim, recorded } = await saved();
+		await claim(1);
+		expect(await recorded()).toEqual([refs[0]]);
+		await expect(claim(2)).rejects.toMatchObject({
+			code: "exhausted",
+			message: expect.stringContaining("may keep 5.0 GiB of saved snapshots on the host host_b, and has 3.0 GiB"),
+		});
+		// Nor does a pass find room beside it.
+		const fetches: string[] = [];
+		await gateway(store, hosts, clock, fetches).keepCopiesOf([refs[1], refs[2]]);
+		expect(fetches).toEqual([]);
+		// Another create of the same snapshot costs nothing more.
+		await claim(1);
+		expect(await recorded()).toEqual([refs[0]]);
+	});
+
+	it("makes room again once its host has refused it, and not for another create's still there", async () => {
+		const { refs, claim, recorded } = await saved();
+		await (await claim(1)).withdraw();
+		expect(await recorded()).toEqual([]);
+		// Two of the same snapshot, claimed at the same moment.
+		const [one] = [await claim(2), await claim(2)];
+		await one.withdraw();
+		expect(await recorded()).toEqual([refs[1]]);
+		await expect(claim(3)).rejects.toMatchObject({ code: "exhausted" });
+	});
+
+	it.each(["another create's", "a pass's"] as const)("never passes the allowance together with %s", async (other) => {
+		const { store, hosts, refs, clock, claim, recorded } = await saved();
+		const met = meeting(2);
+		const meetingStore: ComputeStore = {
+			...store,
+			diskHolders: {
+				...store.diskHolders,
+				insert: async (holder) => {
+					const inserted = await store.diskHolders.insert(holder);
+					await met();
+					return inserted;
+				},
+			},
+		};
+		const fetches: string[] = [];
+		const letThrough = (claimed: Promise<unknown>) =>
+			claimed.then(
+				() => 1,
+				() => 0,
+			);
+		const others =
+			other === "a pass's"
+				? gateway(meetingStore, hosts, clock, fetches)
+						.keepCopiesOf([refs[1]])
+						.then(() => fetches.length)
+				: letThrough(claim(2, meetingStore));
+		// The other has looked for room, and recorded its copy, before this one does either.
+		await vi.waitFor(() => expect(met.came()).toBe(1), { timeout: 10_000 });
+		const through = (await letThrough(claim(1, meetingStore))) + (await others);
+		expect(met.came()).toBe(2);
+		expect(through).toBeLessThanOrEqual(1);
+		expect(await recorded()).toHaveLength(through);
 	});
 });
 
