@@ -407,6 +407,8 @@ async fn read_body_into(
             read = next;
         }
     }
+    // V8 keeps the whole allocation, and only its length is charged: what growing left spare goes back.
+    out.shrink_to_fit();
     Ok(())
 }
 
@@ -1329,7 +1331,7 @@ mod tests {
             let mut bodies = Vec::new();
             for (i, resp) in [
                 "HTTP/1.1 307 Temporary Redirect\r\nlocation: /final\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
-                "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 5\r\nconnection: close\r\n\r\nhello",
+                "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n2\r\nhe\r\n3\r\nllo\r\n0\r\n\r\n",
             ]
             .into_iter()
             .enumerate()
@@ -1380,6 +1382,8 @@ mod tests {
         assert_eq!(meta["redirected"], true);
         assert_eq!(meta["url"], "http://example.test/final");
         assert_eq!(body, b"hello");
+        // V8 keeps the allocation, which is charged by its length.
+        assert_eq!(packed.capacity(), packed.len());
 
         let seen = server.await.unwrap();
         assert_eq!(
