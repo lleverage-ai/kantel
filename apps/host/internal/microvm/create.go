@@ -145,7 +145,9 @@ func (m *Manager) settleNew(ctx context.Context, s *sandbox, size proto.Size, re
 		go func() { reshaped <- m.reshape(ctx, machine, size, *reshape) }()
 	}
 	m.listenSigning(s)
-	steps, err := s.guest.SetIdentitySteps(ctx, m.identity(s, true))
+	ictx, cancel := context.WithTimeout(ctx, identityWait)
+	defer cancel()
+	steps, err := s.guest.SetIdentitySteps(ictx, m.identity(s, true))
 	for k, v := range steps {
 		t["identity."+k] = v
 	}
@@ -175,6 +177,8 @@ func (m *Manager) settleNew(ctx context.Context, s *sandbox, size proto.Size, re
 // status; the sandbox runs without it. pending says a bundle is still being built (finishBundles). Called with s.mu
 // held.
 func (m *Manager) mountNew(ctx context.Context, s *sandbox, p proto.CreateParams, t timings, since *time.Time) (pending bool) {
+	ctx, cancel := context.WithTimeout(ctx, m.bundleWait()+mountsWait)
+	defer cancel()
 	if len(bundleMounts(s)) > 0 || anyAttached(s.meta.BundleSlots) {
 		pending = m.attachBundles(ctx, s, m.bundleWait())
 		t.step("bundles", since)
