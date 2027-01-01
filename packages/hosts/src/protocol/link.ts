@@ -129,6 +129,12 @@ export interface HostError {
 	 * it said.
 	 */
 	readonly left?: "stopped" | "paused";
+	/**
+	 * Of a `not_found`: the host hasn't the snapshot asked for, or has lost its files, and not that a path isn't in it, so
+	 * another host's copy may have it. Absent, it is the path, or the host is from before it said, and says so in its
+	 * message alone.
+	 */
+	readonly noSnapshot?: boolean;
 }
 
 export interface HostHello {

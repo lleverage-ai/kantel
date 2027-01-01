@@ -96,7 +96,7 @@ func (h *Host) listSnapshotFiles(ctx context.Context, p proto.SnapshotParams) (a
 		return nil, err
 	}
 	entries, err := t.SnapshotFiles(ctx, p.SnapshotID, p.Path)
-	return pageOf(proto.FileList{Entries: entries}, p.FilePage), err
+	return pageOfSorted(entries, p.FilePage), err
 }
 
 // readSnapshotFile is snapshot.read.

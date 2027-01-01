@@ -74,7 +74,7 @@ class FakeHost {
 	/** An error `snapshot.keep` answers instead of keeping, such as a conflict on its ID. */
 	keepRefusal?: { code: string; message: string };
 	/** What it refuses `snapshot.tree` and `snapshot.read` with, `not_found`. */
-	snapshotRefusal?: string;
+	snapshotRefusal?: { readonly message: string; readonly noSnapshot?: boolean };
 	/** What `snapshot.list` answers, and whether it refuses instead. */
 	listing: { id: string; sizeBytes?: number }[] = [];
 	listRefusal = false;
@@ -125,8 +125,8 @@ class FakeHost {
 			answeredByHost(message.method, result);
 			this.receive(JSON.stringify({ type: "result", id: message.id, result }));
 		};
-		const fail = (code: string, text: string) =>
-			this.receive(JSON.stringify({ type: "result", id: message.id, error: { code, message: text } }));
+		const fail = (code: string, text: string, more: { readonly noSnapshot?: boolean } = {}) =>
+			this.receive(JSON.stringify({ type: "result", id: message.id, error: { code, message: text, ...more } }));
 		const sandbox = this.sandboxes.get(String(p.sandboxId));
 		const info = (s: { id: string; tier: string; size?: string; state: string }) => ({
 			id: s.id,
@@ -257,7 +257,7 @@ class FakeHost {
 			case "sandbox.files.list":
 			case "snapshot.tree": {
 				if (message.method === "snapshot.tree" && this.snapshotRefusal !== undefined)
-					return fail("not_found", this.snapshotRefusal);
+					return fail("not_found", this.snapshotRefusal.message, this.snapshotRefusal);
 				const files = sandbox?.files ?? this.snapshots.get(String(p.snapshotId)) ?? new Map<string, string>();
 				const entries = [...files.keys()].sort().map((path) => ({
 					name: path.slice(path.lastIndexOf("/") + 1),
@@ -281,7 +281,9 @@ class FakeHost {
 					? fail("unsupported", "this sandbox's guest agent is from before it could list its processes")
 					: answer(this.processes(p));
 			case "snapshot.read": {
-				if (this.snapshotRefusal !== undefined) return fail("not_found", this.snapshotRefusal);
+				if (this.snapshotRefusal !== undefined) {
+					return fail("not_found", this.snapshotRefusal.message, this.snapshotRefusal);
+				}
 				const data = this.snapshots.get(String(p.snapshotId))?.get(String(p.path));
 				if (data === undefined) return fail("not_found", "no such file");
 				const size = Buffer.byteLength(data);
@@ -1511,18 +1513,20 @@ describe("saving a stopped sandbox on a host", () => {
 
 	it("tells a host that hasn't the snapshot from a path that isn't in it", async () => {
 		const { hostId, host, backend } = await connected([]);
-		for (const [refusal, lacks] of [
+		for (const [message, lacks, noSnapshot] of [
+			["the snapshot isn't here, in words yet to come", true, true],
+			// From a host that doesn't say so but in its message.
 			["no snapshot snap_1 on this host", true],
 			["snapshot snap_1 has no files on this host", true],
 			["no file /home/user/none in snapshot snap_1", false],
 			["no file /no snapshot snap_1 on this host", false],
 			["no snapshot snap_2 on this host", false],
 		] as const) {
-			host.snapshotRefusal = refusal;
+			host.snapshotRefusal = { message, ...(noSnapshot === undefined ? {} : { noSnapshot }) };
 			const [ref, path] = [`${hostId}/snap_1`, "/home/user/none"];
 			for (const read of [() => backend.readSnapshotFile(ref, path, 10), () => backend.listSnapshotFiles(ref, path)]) {
 				const error = await read().catch((thrown: unknown) => thrown);
-				expect(error).toMatchObject({ code: "not_found", message: refusal });
+				expect(error).toMatchObject({ code: "not_found", message });
 				expect(isSnapshotNotHeld(error)).toBe(lacks);
 			}
 		}

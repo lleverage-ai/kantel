@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
@@ -19,7 +21,7 @@ func (f *wholeTier) ListFiles(context.Context, proto.FileParams) (proto.FileList
 }
 func (f *wholeTier) HasSnapshot(string) (bool, error) { return true, nil }
 func (f *wholeTier) SnapshotFiles(context.Context, string, string) ([]proto.FileEntry, error) {
-	return f.entries, nil
+	return slices.SortedFunc(slices.Values(f.entries), func(a, b proto.FileEntry) int { return strings.Compare(a.Name, b.Name) }), nil
 }
 
 // An older guest agent's names come through JSON, where bytes that aren't UTF-8 all read alike: no page ends between two
@@ -43,13 +45,13 @@ func TestAPageNeverEndsBetweenNamesThatReadAlike(t *testing.T) {
 func TestAWholeDirectoryIsCutToItsPage(t *testing.T) {
 	entries := []proto.FileEntry{{Name: "a\xff"}, {Name: "B"}, {Name: "c"}, {Name: "b"}}
 	h := streamHost(t, &wholeTier{newStreamTier(nil), entries})
-	for method, params := range map[string]string{
-		proto.MethodFileList:     `"sandboxId":"sbx_one","path":"/x"`,
-		proto.MethodSnapshotTree: `"snapshotId":"snap_one","path":"/x"`,
+	for method, c := range map[string]struct{ params, whole string }{
+		proto.MethodFileList:     {`"sandboxId":"sbx_one","path":"/x"`, "a\ufffd B c b "},
+		proto.MethodSnapshotTree: {`"snapshotId":"snap_one","path":"/x"`, "B a\ufffd b c "},
 	} {
 		call := func(page string) string {
 			t.Helper()
-			out, err := h.Call(context.Background(), method, json.RawMessage("{"+params+page+"}"), nil)
+			out, err := h.Call(context.Background(), method, json.RawMessage("{"+c.params+page+"}"), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -78,7 +80,7 @@ func TestAWholeDirectoryIsCutToItsPage(t *testing.T) {
 		if got := call(`,"limit":2,"after":"Yf8="`); got != "b c next=" {
 			t.Errorf("%s: the last page: %q", method, got)
 		}
-		if got := call(""); got != "a\ufffd B c b " {
+		if got := call(""); got != c.whole {
 			t.Errorf("%s: all of it: %q", method, got)
 		}
 	}

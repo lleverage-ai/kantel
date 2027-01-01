@@ -207,8 +207,9 @@ func TestASnapshotATierCantTellOfIsNotSaidToHaveGone(t *testing.T) {
 	}
 	methods := []string{proto.MethodSnapshotDel, proto.MethodSnapshotKeep, proto.MethodSnapshotTree, proto.MethodSnapshotRead}
 	for _, method := range methods {
-		if err := ask(method, "snap_none"); !proto.IsNotFound(err) {
-			t.Errorf("%s of one no tier has: %v", method, err)
+		var refused *proto.Error
+		if err := ask(method, "snap_none"); !errors.As(err, &refused) || refused.Code != proto.ErrNotFound || !refused.NoSnapshot {
+			t.Errorf("%s of one no tier has: %+v", method, err)
 		}
 	}
 	for name, tier := range map[string]*lookupTier{"microvm": vm, "isolate": iso} {

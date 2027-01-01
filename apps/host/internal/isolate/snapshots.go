@@ -27,7 +27,7 @@ func (m *Manager) readSnapshot(id string) (snapshotMeta, error) {
 	}
 	raw, err := os.ReadFile(filepath.Join(m.snapshotDir(id), "meta.json"))
 	if errors.Is(err, fs.ErrNotExist) {
-		return snapshotMeta{}, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no snapshot %s on this host", id)}
+		return snapshotMeta{}, proto.NoSnapshotError(id)
 	}
 	var out snapshotMeta
 	if err == nil {
@@ -45,7 +45,7 @@ func (m *Manager) readSnapshot(id string) (snapshotMeta, error) {
 func (m *Manager) snapshotFiles(id string) (Manifest, error) {
 	path := filepath.Join(m.snapshotDir(id), "manifest.json")
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
-		return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("snapshot %s has no files on this host", id)}
+		return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("snapshot %s has no files on this host", id), NoSnapshot: true}
 	}
 	man, err := readManifest(path)
 	if err != nil {

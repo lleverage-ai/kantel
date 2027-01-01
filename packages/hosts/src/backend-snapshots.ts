@@ -8,6 +8,7 @@ import { type BackendCalls, fromBase64 } from "./backend-calls.ts";
 import { fileList, type HostFileList } from "./backend-files.ts";
 import { DISK_COPY_TIMEOUT_MS } from "./checked-calls.ts";
 import { cpuFingerprint } from "./facts.ts";
+import { HostCallError } from "./host-call-error.ts";
 import { kantelErrorFromHost } from "./host-errors.ts";
 import {
 	HOST_FEATURES,
@@ -121,11 +122,15 @@ export type BackendSnapshots = Pick<
 
 /**
  * Whether a host's refusal is that it hasn't the snapshot, or has lost its files, and not that a path isn't in it: both are
- * `not_found`, told apart by the whole of what every host says.
+ * `not_found`. A host from before `HostError.noSnapshot`, or a replica from before it that relays the answer, tells them
+ * apart by the whole of the message alone.
  */
 const lacksSnapshot = (error: unknown, id: string): boolean =>
-	isKantelError(error, "not_found") &&
-	(error.message === `no snapshot ${id} on this host` || error.message === `snapshot ${id} has no files on this host`);
+	error instanceof HostCallError &&
+	error.code === "not_found" &&
+	(error.noSnapshot ||
+		error.message === `no snapshot ${id} on this host` ||
+		error.message === `snapshot ${id} has no files on this host`);
 
 /** How a host from before `maxBytes` refuses a microVM's file over its own 16 MiB. */
 const OVER_A_HOSTS_LIMIT = / is (\d+) bytes; read it from a running sandbox$/;
@@ -141,7 +146,7 @@ export function createBackendSnapshots({ hosts, calls, warn }: BackendSnapshotsO
 	): Promise<T> =>
 		hosts.hub.call<T>(hostId, method, params).catch((error: unknown) => {
 			const refused = kantelErrorFromHost(error);
-			throw isKantelError(refused) && lacksSnapshot(refused, params.snapshotId) ? snapshotNotHeld(refused) : refused;
+			throw isKantelError(refused) && lacksSnapshot(error, params.snapshotId) ? snapshotNotHeld(refused) : refused;
 		});
 
 	return {
