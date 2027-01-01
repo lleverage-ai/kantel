@@ -6,7 +6,7 @@
 import type { computeSchema } from "@kantel/api";
 import type { AccountFence } from "./account-fence.ts";
 import type { ReportedSigning, SandboxBackend } from "./backend.ts";
-import { egressBehind } from "./egress-delivery.ts";
+import { rulesPending } from "./egress-delivery.ts";
 import { egressPage, encodeArrivals } from "./egress-log.ts";
 import type { EgressResolver } from "./egress-resolution.ts";
 import { copyBinding, copyGrant } from "./environment-forms.ts";
@@ -50,49 +50,8 @@ const DELETED_EGRESS_RETENTION_MS = 24 * 3_600_000;
 const EGRESS_PRUNE_BATCH = 500;
 const EGRESS_PRUNE_BATCHES_PER_SWEEP = 4;
 const EGRESS_PRUNE_PAUSE_MS = 25;
-/** Setting IDs keeping egress cleanup state across restarts and unannounced Durable Object evictions. */
-const EGRESS_PRUNE_SETTING = "egressPrune";
-const EGRESS_TRIM_SETTING = "egressTrimOwed";
 /** How many of a placeholder's characters the API shows: `kph_` and 4 more, to tell it apart, never to use it. */
 export const PLACEHOLDER_PREFIX_CHARS = 8;
-
-interface PruneCursorState {
-	readonly afterSeq: number;
-	readonly completedAt: number;
-}
-
-function parsePruneState(raw: string | undefined): PruneCursorState {
-	if (raw === undefined || raw === "") return { afterSeq: 0, completedAt: Number.NEGATIVE_INFINITY };
-	try {
-		const parsed = JSON.parse(raw) as { afterSeq?: unknown; completedAt?: unknown };
-		const afterSeq =
-			typeof parsed.afterSeq === "number" && Number.isSafeInteger(parsed.afterSeq) && parsed.afterSeq > 0
-				? parsed.afterSeq
-				: 0;
-		const completedAt =
-			typeof parsed.completedAt === "number" && Number.isFinite(parsed.completedAt)
-				? parsed.completedAt
-				: Number.NEGATIVE_INFINITY;
-		return { afterSeq, completedAt };
-	} catch {
-		return { afterSeq: 0, completedAt: Number.NEGATIVE_INFINITY };
-	}
-}
-
-function parseTrimOwed(raw: string | undefined): Record<string, number> {
-	if (raw === undefined || raw === "") return {};
-	try {
-		const parsed = JSON.parse(raw) as unknown;
-		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
-		const out: Record<string, number> = {};
-		for (const [id, dueAt] of Object.entries(parsed)) {
-			if (typeof dueAt === "number" && Number.isFinite(dueAt)) out[id] = dueAt;
-		}
-		return out;
-	} catch {
-		return {};
-	}
-}
 
 const whole = (value: unknown): number =>
 	typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
@@ -160,115 +119,37 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 	const { accountOpen, accountsOpen } = options.fence;
 	const { environmentsOf, resolved } = options.resolver;
 
-	/** Cursor and last completed full-pass time for background pruning of deleted sandboxes' egress rows. */
-	let egressPruneLoaded = false;
-	let egressPruneSeq = 0;
+	/** When the last full pass over deleted sandboxes' egress rows ended, as far as this gateway knows (`pruneDeletedEgress`). */
 	let egressPrunedAt = Number.NEGATIVE_INFINITY;
 	let pruningEgress = false;
 
 	/** How many entries each sandbox's log was given here since it was last trimmed. */
 	const untrimmed = new Map<string, number>();
-	/** Sandboxes already recorded in `EGRESS_TRIM_SETTING` in the current trim cycle, so repeated reports don't rewrite it. */
-	const notedOwed = new Set<string>();
 	let trimming: ReturnType<typeof setTimeout> | undefined;
-
-	/** Updates a `settings` entry atomically without throwing on transient contention. */
-	async function updateSetting(
-		id: StoredSetting["id"],
-		change: (current: string | undefined) => string | undefined,
-	): Promise<void> {
-		for (let attempt = 0; attempt < 3; attempt += 1) {
-			const existing = await store.settings.get(id);
-			const nextValue = change(existing?.value);
-			if (nextValue === undefined) return;
-			const record: StoredSetting = { id, value: nextValue, updatedAt: now(), updatedBy: "gateway" };
-			if (existing === undefined) {
-				if (await store.settings.insert(record)) return;
-				continue;
-			}
-			const written = await store.settings.update(
-				id,
-				(latest) => {
-					const updated = change(latest.value);
-					return updated === undefined ? undefined : { ...record, value: updated };
-				},
-				existing,
-			);
-			if (written !== undefined) return;
-		}
-	}
-
-	/** Records deferred trim deadlines once per sandbox per cycle so unannounced DO evictions never forget owed trims. */
-	async function recordOwedTrims(sandboxIds: readonly string[], dueAt: number): Promise<void> {
-		if (sandboxIds.length === 0) return;
-		await updateSetting(EGRESS_TRIM_SETTING, (raw) => {
-			const owed = parseTrimOwed(raw);
-			let changed = false;
-			for (const id of sandboxIds) {
-				if (owed[id] === undefined) {
-					owed[id] = dueAt;
-					changed = true;
-				}
-			}
-			return changed ? JSON.stringify(owed) : undefined;
-		});
-		for (const id of sandboxIds) notedOwed.add(id);
-	}
-
-	/** Clears sandbox IDs whose trims have landed from `EGRESS_TRIM_SETTING` (zero writes when none were recorded). */
-	async function clearOwedTrims(sandboxIds: readonly string[]): Promise<void> {
-		if (sandboxIds.length === 0) return;
-		await updateSetting(EGRESS_TRIM_SETTING, (raw) => {
-			if (raw === undefined || raw === "") return undefined;
-			const owed = parseTrimOwed(raw);
-			let changed = false;
-			for (const id of sandboxIds) {
-				if (id in owed) {
-					delete owed[id];
-					changed = true;
-				}
-			}
-			if (!changed) return undefined;
-			return Object.keys(owed).length === 0 ? "" : JSON.stringify(owed);
-		});
-	}
-
 	/** Trims these logs, one after another. One that fails is tried again with the next. */
 	async function trimLogs(sandboxIds: readonly string[]): Promise<void> {
 		let failed: { readonly error: unknown } | undefined;
-		const succeeded: string[] = [];
 		for (const sandboxId of sandboxIds) {
 			untrimmed.delete(sandboxId);
 			try {
 				await store.egressWrites.trim(sandboxId, MAX_EGRESS_ENTRIES);
-				notedOwed.delete(sandboxId);
-				succeeded.push(sandboxId);
 			} catch (error) {
 				failed = { error };
 				if (!closed.aborted) grown(sandboxId, 0);
 			}
 		}
-		if (succeeded.length > 0) await clearOwedTrims(succeeded).catch(() => undefined);
 		if (failed !== undefined) throw failed.error;
 	}
-	/**
-	 * Marks a log as having `count` more entries: trims immediately once `EGRESS_TRIM_ENTRIES` accumulate (or while
-	 * closing), otherwise schedules the deferred trim timer and returns whether the sandbox needs persisting as owed.
-	 */
-	function grown(sandboxId: string, count: number): boolean {
+	/** Has a log trimmed, now that it has `count` more entries: at once if it was given many, or else in a while. */
+	function grown(sandboxId: string, count: number): void {
 		const total = (untrimmed.get(sandboxId) ?? 0) + count;
 		untrimmed.set(sandboxId, total);
-		if (closed.aborted || total >= EGRESS_TRIM_ENTRIES) {
-			keepGoing(trimLogs([sandboxId]), "egress-trim");
-			return false;
-		}
-		trimming ??= setTimeout(trimGrown, EGRESS_TRIM_MS);
-		return !notedOwed.has(sandboxId);
+		if (closed.aborted || total >= EGRESS_TRIM_ENTRIES) keepGoing(trimLogs([sandboxId]), "egress-trim");
+		else trimming ??= setTimeout(trimGrown, EGRESS_TRIM_MS);
 	}
 	function trimGrown(): void {
 		if (trimming !== undefined) clearTimeout(trimming);
 		trimming = undefined;
-		if (untrimmed.size === 0) return;
 		keepGoing(trimLogs([...untrimmed.keys()]), "egress-trim");
 	}
 	// What is owed is done before the gateway goes: `close` waits for it.
@@ -321,84 +202,50 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 			grants: (sandbox.grants ?? []).map(copyGrant),
 			entries: log.items.map(egressEntryView),
 			followCursor: encodeArrivals(arrivals),
-			...(sandbox.state === "running" && backend.policyUpdates !== undefined && egressBehind(sandbox)
-				? { pending: true }
-				: {}),
+			...(rulesPending(backend, sandbox) ? { pending: true } : {}),
 		};
 	}
 
 	/**
-	 * Flushes local and persisted overdue egress trims, and prunes egress entries belonging to deleted or missing
-	 * sandboxes once past `DELETED_EGRESS_RETENTION_MS`. Persists the pruning cursor in `store.settings` once per sweep
-	 * (not per row) so restarts and unannounced Durable Object evictions resume where the last pass stopped.
+	 * Goes on with the pass over every egress entry, a few batches by `seq`, from where any gateway left it: a pass takes
+	 * many sweeps, and a Durable Object may not last as long. Where two go on at once, the first to say how far it got is
+	 * the one followed.
+	 */
+	async function pruneDeletedEgress(): Promise<void> {
+		const last = await store.settings.get("egressPrune");
+		let after = Number(last?.value ?? 0);
+		if (!Number.isSafeInteger(after) || after < 0) after = 0;
+		if (after === 0 && last !== undefined && Math.abs(now() - last.updatedAt) < HOUR_MS) {
+			egressPrunedAt = last.updatedAt;
+			return;
+		}
+		const before = now() - DELETED_EGRESS_RETENTION_MS;
+		for (let step = 0; step < EGRESS_PRUNE_BATCHES_PER_SWEEP && !closed.aborted; step += 1) {
+			if (step > 0) await pauseUnlessClosed(EGRESS_PRUNE_PAUSE_MS);
+			const result = await store.egressWrites.pruneDeleted(after, before, EGRESS_PRUNE_BATCH);
+			after = result.done ? 0 : result.nextAfterSeq;
+			if (result.done) break;
+		}
+		const reached: StoredSetting = { id: "egressPrune", value: String(after), updatedAt: now(), updatedBy: "gateway" };
+		if (last === undefined) await store.settings.insert(reached);
+		else {
+			const unmoved = (latest: StoredSetting) => latest.value === last.value && latest.updatedAt === last.updatedAt;
+			await store.settings.update(reached.id, (latest) => (unmoved(latest) ? reached : undefined), last);
+		}
+		if (after === 0) egressPrunedAt = reached.updatedAt;
+	}
+
+	/**
+	 * Prunes egress entries belonging to deleted or missing sandboxes once past `DELETED_EGRESS_RETENTION_MS`, in bounded
+	 * batches so historical backlogs drain smoothly without blocking the DO event loop: a full pass, then none for an hour.
 	 */
 	function sweepDeletedEgress(): void {
-		// Flush any local deferred trims during the sweep so a Durable Object alarm settles them before going idle.
-		if (untrimmed.size > 0) trimGrown();
-		if (pruningEgress) return;
+		if (pruningEgress || Math.abs(now() - egressPrunedAt) < HOUR_MS) return;
 		pruningEgress = true;
 		keepGoing(
 			(async () => {
 				try {
-					const at = now();
-					// Trim any sandboxes whose deferred trim deadline elapsed across an unannounced eviction or crash.
-					const owedSetting = await store.settings.get(EGRESS_TRIM_SETTING);
-					if (owedSetting !== undefined && owedSetting.value !== "") {
-						const overdue = Object.entries(parseTrimOwed(owedSetting.value))
-							.filter(([, dueAt]) => dueAt <= at)
-							.map(([sandboxId]) => sandboxId);
-						if (overdue.length > 0 && !closed.aborted) {
-							await trimLogs(overdue).catch(() => undefined);
-						}
-					}
-
-					if (egressPruneLoaded && egressPruneSeq === 0 && at - egressPrunedAt < HOUR_MS) return;
-					const stored = parsePruneState((await store.settings.get(EGRESS_PRUNE_SETTING))?.value);
-					egressPruneLoaded = true;
-					egressPruneSeq = stored.afterSeq;
-					egressPrunedAt = stored.completedAt;
-					if (egressPruneSeq === 0 && at - egressPrunedAt < HOUR_MS) return;
-
-					const startedCompletedAt = stored.completedAt;
-					let cursor = stored.afterSeq;
-					let completedAt = stored.completedAt;
-					let progressed = false;
-					let finished = false;
-					const before = now() - DELETED_EGRESS_RETENTION_MS;
-					try {
-						for (let step = 0; step < EGRESS_PRUNE_BATCHES_PER_SWEEP && !closed.aborted; step += 1) {
-							const result = await store.egressWrites.pruneDeleted(cursor, before, EGRESS_PRUNE_BATCH);
-							progressed = true;
-							if (result.done) {
-								cursor = 0;
-								completedAt = now();
-								finished = true;
-								break;
-							}
-							cursor = result.nextAfterSeq;
-							if (step + 1 < EGRESS_PRUNE_BATCHES_PER_SWEEP) {
-								await pauseUnlessClosed(EGRESS_PRUNE_PAUSE_MS);
-							}
-						}
-					} finally {
-						if (progressed) {
-							egressPruneSeq = cursor;
-							egressPrunedAt = completedAt;
-							await updateSetting(EGRESS_PRUNE_SETTING, (raw) => {
-								const latest = parsePruneState(raw);
-								// Never overwrite a newer completed pass written by another replica.
-								if (latest.completedAt > startedCompletedAt) return undefined;
-								const nextState: PruneCursorState = finished
-									? { afterSeq: 0, completedAt: Math.max(latest.completedAt, completedAt) }
-									: { afterSeq: Math.max(latest.afterSeq, cursor), completedAt: latest.completedAt };
-								const serialised = JSON.stringify({
-									afterSeq: nextState.afterSeq,
-									...(Number.isFinite(nextState.completedAt) ? { completedAt: nextState.completedAt } : {}),
-								});
-								return raw === serialised ? undefined : serialised;
-							}).catch(() => undefined);
-						}
-					}
+					await pruneDeletedEgress();
 				} catch {
 					// Retried on the next sweep.
 				} finally {
@@ -442,27 +289,17 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 			} catch (error) {
 				failed = { error };
 			}
+			for (const { id, accountId } of own) {
+				if (byAccount.has(accountId)) grown(id, bySandbox.get(id)?.length ?? 0);
+			}
 			// Checked again once written (`accountOpen`): a report that lands as its account closes goes, and so does what one
 			// that failed partway wrote, its error kept.
-			const closingIds = new Set<string>();
 			try {
 				const still = await accountsOpen([...byAccount.keys()]);
 				const closing = own.filter(({ accountId }) => byAccount.has(accountId) && !still.has(accountId));
-				for (const { id } of closing) {
-					closingIds.add(id);
-					await store.egressWrites.deleteForSandbox(id);
-				}
+				for (const { id } of closing) await store.egressWrites.deleteForSandbox(id);
 			} catch (error) {
 				failed ??= { error };
-			}
-			const newlyOwed: string[] = [];
-			for (const { id, accountId } of own) {
-				if (byAccount.has(accountId) && !closingIds.has(id)) {
-					if (grown(id, bySandbox.get(id)?.length ?? 0)) newlyOwed.push(id);
-				}
-			}
-			if (newlyOwed.length > 0) {
-				await recordOwedTrims(newlyOwed, at + EGRESS_TRIM_MS).catch(() => undefined);
 			}
 			if (failed !== undefined) throw failed.error;
 		},

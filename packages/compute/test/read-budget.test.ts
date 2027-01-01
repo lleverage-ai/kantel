@@ -14,7 +14,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendDiskSync } from "../src/backend.ts";
 import { createMemoryBundleStore } from "../src/bundles.ts";
 import { createDiskHolderRecords } from "../src/disk-holder-records.ts";
-import { EGRESS_TRIM_MS, MAX_EGRESS_ENTRIES } from "../src/egress-reports.ts";
 import { IDLE_TICK_MS, ORPHAN_SWEEP_EVERY_MS, RUNNER_LABEL } from "../src/github-runners.ts";
 import { HOST_SEEN_PRECISION_MS } from "../src/host-records.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
@@ -2557,7 +2556,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 	);
 
 	it.each([nodeSqliteDatabase, pgliteDatabase])(
-		"persists egress prune cursor and owed trims across unannounced eviction without waking more often or writing per row ($name)",
+		"goes on with the prune of deleted sandboxes' egress where a gateway that ended left it, writing once a sweep ($name)",
 		async (kind) => {
 			const database = await kind.open();
 			cleanups.push(() => database.close());
@@ -2568,7 +2567,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 				dialect: inner.driver.dialect,
 				query(sql, params = []) {
 					if (/^(INSERT|UPDATE)\b/i.test(sql) && params.includes("settings")) {
-						settingWrites.push(String(params.find((p) => p === "egressTrimOwed" || p === "egressPrune") ?? ""));
+						settingWrites.push(String(params.find((p) => p === "egressPrune") ?? ""));
 					}
 					return inner.driver.query(sql, params);
 				},
@@ -2576,13 +2575,12 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 				...(inner.driver.batchQuery === undefined ? {} : { batchQuery: (stmts) => inner.driver.batchQuery!(stmts) }),
 			};
 			const store = createSqlComputeStore(traced);
-			let clock = NOW;
 			const wakes: number[] = [];
 			const makeApi = () =>
 				createComputeApi({
 					backend: { ...createStubBackend(), usageReports: undefined },
 					store,
-					now: () => clock,
+					now: () => NOW,
 					duties: {
 						mode: "alarm",
 						wakeAt: (at) => {
@@ -2661,39 +2659,6 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			await api3.service.sweep();
 			await api3.service.idle();
 			expect(inner.stats().rowsRead).toBeLessThan(20);
-
-			// 2. Owed trims: trim live down to MAX_EGRESS_ENTRIES, then deliver 20 more entries across 4 reports (< 500).
-			await store.egressWrites.trim(live.id, MAX_EGRESS_ENTRIES);
-			expect(await store.egress.list({ sandboxId: live.id })).toHaveLength(MAX_EGRESS_ENTRIES);
-			settingWrites.length = 0;
-			wakes.length = 0;
-			for (let batch = 0; batch < 4; batch += 1) {
-				await api2.service.recordEgress(
-					STUB_HOST_ID,
-					Array.from({ length: 5 }, (_, j) => ({
-						at: NOW + batch * 10 + j,
-						sandboxId: live.id,
-						method: "CONNECT",
-						host: "example.test",
-						port: 443,
-						allowed: true,
-						swapped: [],
-						inspected: false,
-						bytesUp: 0,
-						bytesDown: 0,
-					})),
-				);
-			}
-			// Recorded once for the whole cycle (not per row and not per batch), and no extra DO wake armed.
-			expect(settingWrites.filter((id) => id === "egressTrimOwed")).toHaveLength(1);
-			expect(wakes).toEqual([]);
-			expect(await store.egress.list({ sandboxId: live.id })).toHaveLength(MAX_EGRESS_ENTRIES + 20);
-
-			// Simulate unannounced DO eviction of api2 before EGRESS_TRIM_MS fires: api3 sweeps after EGRESS_TRIM_MS and trims it.
-			clock += EGRESS_TRIM_MS;
-			await api3.service.sweep();
-			await api3.service.idle();
-			expect(await store.egress.list({ sandboxId: live.id })).toHaveLength(MAX_EGRESS_ENTRIES);
 		},
 	);
 });
