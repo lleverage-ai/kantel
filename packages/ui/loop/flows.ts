@@ -109,6 +109,29 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "the first run ticks adding a host as it joins, and stays, CLI and all, until there is a sandbox",
+		story: "compute--console--first-run-joins",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			const current = page.locator("[aria-current=step]");
+			const cli = page.getByText(/kantel\.dev\/cli\.sh/);
+			const add = page.getByRole("button", { name: "New", exact: true });
+			await current.getByRole("heading", { name: "Step 1: Add a host" }).waitFor();
+			await page.getByText("Waiting for the host").waitFor();
+			is("New before there is a host", await add.count(), 0);
+			is("the CLI's commands", await cli.count(), 1);
+			await page.clock.runFor(10_000);
+			await current
+				.getByRole("heading", { name: "Step 2: Press New, or install the CLI and run kantel new" })
+				.waitFor();
+			await page.getByRole("heading", { name: "Step 1, done: Add a host" }).waitFor();
+			is("the CLI's commands once it joined", await cli.count(), 1);
+			await add.click();
+			await page.locator("[data-sandbox]").waitFor();
+			is("steps once there is a sandbox", await current.count(), 0);
+		},
+	},
+	{
 		name: "the sidebar's count and the Hosts page share one read, made again on the way in and when a host goes",
 		story: "compute--console--hosts",
 		run: async (page) => {
