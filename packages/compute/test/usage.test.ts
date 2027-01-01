@@ -19,6 +19,8 @@ import {
 	ROLLUPS_WAITING_MAX,
 	spanMean,
 } from "../src/usage/usage.ts";
+import { createUsageExport } from "../src/usage/usage-export.ts";
+import { createUsageFallback } from "../src/usage/usage-fallback.ts";
 import {
 	createUsageSeries,
 	MAX_RAW_POINTS,
@@ -2649,4 +2651,139 @@ describe("sampleUsage scoping", () => {
 			expect(stored?.samples.map((s) => s.at / ROLLUP_MS)).toEqual([998, 999, 1000]);
 		},
 	);
+});
+
+describe("legacy fallback export concurrency and deadline", () => {
+	it("bounds fallback reads per host across hosts and stops waiting past the pass deadline", async () => {
+		const store = createMemoryStore();
+		const now = () => Date.UTC(2026, 10, 13, 12, 0, 0);
+		for (let i = 0; i < 12; i += 1) {
+			await store.sandboxes.put({
+				id: `sbx_${i}`,
+				accountId: "acc_1",
+				type: "microvm",
+				state: "running",
+				hostId: i < 6 ? "host_a" : "host_b",
+				createdAt: now() - 60_000,
+				updatedAt: now() - 60_000,
+				startedAt: now() - 60_000,
+				runs: [{ from: now() - 60_000 }],
+			} as unknown as StoredSandbox);
+		}
+		const inFlightByHost = new Map<string, number>();
+		const maxByHost = new Map<string, number>();
+		let totalInFlight = 0;
+		let maxTotalInFlight = 0;
+		const sandboxSeries = createUsageSeries();
+		const fallback = createUsageFallback({
+			backend: {
+				capabilities: async () =>
+					({
+						hosts: [
+							{ id: "host_a", name: "a", connected: true, features: [] },
+							{ id: "host_b", name: "b", connected: true, features: [] },
+						],
+						microvm: true,
+						isolate: true,
+					}) as never,
+				usage: async (id) => {
+					const host = Number(id.slice(4)) < 6 ? "host_a" : "host_b";
+					const cur = (inFlightByHost.get(host) ?? 0) + 1;
+					inFlightByHost.set(host, cur);
+					maxByHost.set(host, Math.max(maxByHost.get(host) ?? 0, cur));
+					totalInFlight += 1;
+					maxTotalInFlight = Math.max(maxTotalInFlight, totalInFlight);
+					await new Promise((resolve) => setTimeout(resolve, 15));
+					totalInFlight -= 1;
+					inFlightByHost.set(host, (inFlightByHost.get(host) ?? 1) - 1);
+					return { cpu: 0.25, memoryBytes: 64 * MIB };
+				},
+			},
+			now,
+			sandboxSeries,
+			rollups: { queueRollups: async () => undefined },
+			ticks: { hostReports: () => false },
+		});
+		const exporter = createUsageExport({
+			store,
+			now,
+			work: { closed: new AbortController().signal, keepGoing: () => undefined },
+			sandboxSeries,
+			ticks: {
+				catchUpUsage: async () => false,
+				retryHeldUsage: async () => undefined,
+				settleUsage: async () => undefined,
+			},
+			fallback,
+		});
+		const samples = await exporter.sampleUsage();
+		expect(samples).toHaveLength(12);
+		expect(maxByHost.get("host_a")).toBeLessThanOrEqual(4);
+		expect(maxByHost.get("host_b")).toBeLessThanOrEqual(4);
+		expect(maxByHost.get("host_a")).toBeGreaterThan(1);
+		expect(maxTotalInFlight).toBeGreaterThan(4);
+
+		// A stalled legacy host does not stall export past fallbackDeadlineMs, and healthy hosts still export.
+		const store2 = createMemoryStore();
+		for (const [id, hostId] of [
+			["sbx_fast", "host_fast"],
+			["sbx_hung", "host_hung"],
+		] as const) {
+			await store2.sandboxes.put({
+				id,
+				accountId: "acc_1",
+				type: "microvm",
+				state: "running",
+				hostId,
+				createdAt: now() - 60_000,
+				updatedAt: now() - 60_000,
+				startedAt: now() - 60_000,
+				runs: [{ from: now() - 60_000 }],
+			} as unknown as StoredSandbox);
+		}
+		let releaseHung!: () => void;
+		const hungPromise = new Promise<UsageSample>((resolve) => {
+			releaseHung = () => resolve({ cpu: 0.9, memoryBytes: 128 * MIB });
+		});
+		const series2 = createUsageSeries();
+		const fallback2 = createUsageFallback({
+			backend: {
+				capabilities: async () =>
+					({
+						hosts: [
+							{ id: "host_fast", name: "fast", connected: true, features: [] },
+							{ id: "host_hung", name: "hung", connected: true, features: [] },
+						],
+						microvm: true,
+						isolate: true,
+					}) as never,
+				usage: async (id) => (id === "sbx_hung" ? hungPromise : { cpu: 0.3, memoryBytes: 32 * MIB }),
+			},
+			now,
+			sandboxSeries: series2,
+			rollups: { queueRollups: async () => undefined },
+			ticks: { hostReports: () => false },
+		});
+		const exporter2 = createUsageExport({
+			store: store2,
+			now,
+			work: { closed: new AbortController().signal, keepGoing: () => undefined },
+			sandboxSeries: series2,
+			ticks: {
+				catchUpUsage: async () => false,
+				retryHeldUsage: async () => undefined,
+				settleUsage: async () => undefined,
+			},
+			fallback: fallback2,
+			fallbackDeadlineMs: 40,
+		});
+		const started = Date.now();
+		const partial = await exporter2.sampleUsage();
+		expect(Date.now() - started).toBeLessThan(1_000);
+		expect(partial.map((s) => s.sandboxId)).toEqual(["sbx_fast"]);
+		// Even if the hung call settles after the deadline, it does not write into the series.
+		releaseHung();
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(series2.latest("sbx_hung")).toBeUndefined();
+	});
 });

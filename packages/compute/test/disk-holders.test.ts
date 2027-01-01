@@ -3,6 +3,7 @@
 import { createRequire } from "node:module";
 import { createKantelClient } from "@kantel/api/sdk";
 import { KantelError } from "@kantel/contracts";
+import type { SqlDriver } from "@kantel/sql";
 import { nodeSqliteDatabase, pgliteDatabase, type TestDatabaseKind, testDatabaseKinds } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -2769,4 +2770,56 @@ describe.each([
 			expect((await holder())?.asks).toHaveLength(write === "update" ? 3 : 1);
 		}
 	});
+});
+
+describe.each(testDatabaseKinds())("diskHolderWrites.claim ($name)", (kind) => {
+	it(
+		"inserts, advances, and rejects stale reports in one conditional upsert",
+		async () => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			let queries = 0;
+			const counting: SqlDriver = {
+				...database.driver,
+				async query(sql, params) {
+					queries += 1;
+					return database.driver.query(sql, params);
+				},
+			};
+			const store = createSqlComputeStore(counting);
+
+			queries = 0;
+			expect(await store.diskHolderWrites.claim("host_a", 100)).toBe(true);
+			expect(queries).toBe(1);
+
+			queries = 0;
+			expect(await store.diskHolderWrites.claim("host_a", 200)).toBe(true);
+			expect(queries).toBe(1);
+
+			queries = 0;
+			expect(await store.diskHolderWrites.claim("host_a", 200)).toBe(false);
+			expect(queries).toBe(1);
+
+			queries = 0;
+			expect(await store.diskHolderWrites.claim("host_a", 150)).toBe(false);
+			expect(queries).toBe(1);
+
+			// Stale reconcile against at=100 is fenced out because the row holds at=200.
+			const h1: StoredDiskHolder = {
+				id: diskHolderId("rootfs", KEY, "1", "host_a"),
+				kind: "rootfs",
+				objectId: KEY,
+				version: "1",
+				hostId: "host_a",
+				state: "held",
+				since: 100,
+			};
+			await store.diskHolderWrites.reconcile("host_a", 100, { hold: [h1], release: [] });
+			expect(await store.diskHolders.list({ hostId: "host_a" })).toEqual([]);
+			await store.diskHolderWrites.reconcile("host_a", 200, { hold: [{ ...h1, since: 200 }], release: [] });
+			expect(await store.diskHolders.list({ hostId: "host_a" })).toEqual([{ ...h1, since: 200 }]);
+		},
+		kind.testTimeoutMs,
+	);
 });

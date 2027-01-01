@@ -28,6 +28,47 @@ import { type HoldingsReport, reportFingerprint } from "./holdings-report.ts";
  * another gateway are caught up even while a host's own report stays equal.
  */
 export const HOLDINGS_RECONCILE_MS = 5 * 60_000;
+/** Maximum saved-snapshot catalogue lookups in flight at once while reconciling one report. */
+const SNAPSHOT_LOOKUP_CONCURRENCY = 8;
+
+/** Reads records by ID in one call: `get` for one ID, `list` with `anyOf` for several, nothing for none. */
+async function byId<T extends { readonly id: string }>(
+	collection: {
+		get(id: string): Promise<T | undefined>;
+		list(where?: undefined, anyOf?: { readonly id?: readonly string[] }): Promise<T[]>;
+	},
+	ids: readonly string[],
+): Promise<Map<string, T>> {
+	const unique = [...new Set(ids)];
+	if (unique.length === 0) return new Map();
+	if (unique.length === 1) {
+		const id = unique[0];
+		if (id === undefined) return new Map();
+		const one = await collection.get(id);
+		return one === undefined ? new Map() : new Map([[one.id, one]]);
+	}
+	const found = await collection.list(undefined, { id: unique });
+	return new Map(found.map((item) => [item.id, item]));
+}
+
+/** Runs `work` over `items` with at most `limit` in flight, answering results in input order. */
+async function mapLimited<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
+	if (items.length === 0) return [];
+	const out = new Array<R>(items.length);
+	let next = 0;
+	const workers = Math.min(Math.max(1, limit), items.length);
+	await Promise.all(
+		Array.from({ length: workers }, async () => {
+			while (next < items.length) {
+				const index = next++;
+				const item = items[index];
+				if (item === undefined) break;
+				out[index] = await work(item);
+			}
+		}),
+	);
+	return out;
+}
 
 /** A delete's error that says there was nothing to delete: a backend's `not_found`, or a host's. */
 export function goneAlready(error: unknown): boolean {
@@ -117,26 +158,37 @@ export function createDiskHoldings(options: DiskHoldingsOptions): DiskHoldings {
 		fetches: report.fetches?.filter((fetch) => synced(fetch.kind)),
 	});
 
-	/** Reads what the catalogue has of a saved snapshot `hostId` reports, each looked for once whatever its versions. */
-	function snapshotReader(hostId: string): (objectId: string) => Promise<SnapshotRead> {
-		const looked = new Map<
-			string,
-			{
-				readonly holders: readonly StoredDiskHolder[];
-				readonly found: Awaited<ReturnType<typeof savedSnapshot>>;
+	/** Reads what the catalogue has of `objectIds` on `hostId`: holders in one batch, records with bounded concurrency. */
+	async function readSnapshots(hostId: string, objectIds: readonly string[]): Promise<Map<string, SnapshotRead>> {
+		const unique = [...new Set(objectIds)];
+		if (unique.length === 0) return new Map();
+		const holdersByObject = new Map<string, StoredDiskHolder[]>();
+		if (unique.length === 1) {
+			const objectId = unique[0];
+			if (objectId !== undefined) {
+				holdersByObject.set(
+					objectId,
+					(await store.diskHolders.list({ objectId })).filter((each) => each.kind === "snapshot"),
+				);
 			}
-		>();
-		return async (objectId) => {
-			let its = looked.get(objectId);
-			if (its === undefined) {
-				const holders = (await store.diskHolders.list({ objectId })).filter((each) => each.kind === "snapshot");
-				// By a ref naming this host (it saved it) or another of its holders (this is a copy).
-				its = { holders, found: await savedSnapshot(objectId, holders, hostId, "being saved") };
-				looked.set(objectId, its);
+		} else {
+			for (const holder of await store.diskHolders.list({ kind: "snapshot" }, { objectId: unique })) {
+				let list = holdersByObject.get(holder.objectId);
+				if (list === undefined) {
+					list = [];
+					holdersByObject.set(holder.objectId, list);
+				}
+				list.push(holder);
 			}
-			if (its.found !== undefined) return its.found;
-			return (await anyRecord(objectId, its.holders, hostId)) ? "another record" : "no record";
-		};
+		}
+		const reads = await mapLimited(unique, SNAPSHOT_LOOKUP_CONCURRENCY, async (objectId): Promise<SnapshotRead> => {
+			const holders = holdersByObject.get(objectId) ?? [];
+			// By a ref naming this host (it saved it) or another of its holders (this is a copy).
+			const found = await savedSnapshot(objectId, holders, hostId, "being saved");
+			if (found !== undefined) return found;
+			return (await anyRecord(objectId, holders, hostId)) ? "another record" : "no record";
+		});
+		return new Map(unique.map((objectId, index) => [objectId, reads[index] ?? "no record"]));
 	}
 
 	/** What a report comes to, against the holders its host has (`current`). It only reads. */
@@ -165,30 +217,55 @@ export function createDiskHoldings(options: DiskHoldingsOptions): DiskHoldings {
 			fetches?.flatMap((fetch) => (fetch.kind === "snapshot" ? versionKey(fetch.objectId, fetch.version) : [])),
 		);
 
-		/** Sets one kind's holders against its copies in the report: what `outcomeOf` says of each, and the rest let go. */
+		/** Records one copy's resolved outcome into `changes`. */
+		function applyOutcome(
+			kind: DiskKind,
+			copy: ReportedCopy,
+			holder: StoredDiskHolder | undefined,
+			{ record, deleted, nowHeld, unsettled }: CopyOutcome,
+		): void {
+			if (record !== undefined) {
+				const { state, ...facts } = record;
+				if (holder !== undefined) changes.release.push(holder);
+				const id = diskHolderId(kind, copy.objectId, copy.version, hostId);
+				changes.hold.push({
+					id,
+					kind,
+					objectId: copy.objectId,
+					version: copy.version,
+					hostId,
+					state,
+					since: at,
+					...facts,
+				});
+			}
+			if (deleted) changes.orphans.add(copy.objectId);
+			if (nowHeld !== undefined) changes.nowHeld.add(nowHeld);
+			if (unsettled) changes.unsettled = true;
+		}
+
+		/** Sets one kind's holders against its copies in the report: what `resolve` decides for all of them, and the rest let go. */
 		async function reconcile<Copy extends ReportedCopy>(
 			kind: DiskKind,
 			copies: ReadonlyMap<string, Copy>,
-			outcomeOf: (copy: Copy, holder: StoredDiskHolder | undefined) => Promise<CopyOutcome>,
+			resolve: (
+				entries: readonly { readonly copy: Copy; readonly holder: StoredDiskHolder | undefined }[],
+			) => Promise<readonly CopyOutcome[]>,
 		): Promise<void> {
 			const mine = new Map(
 				current
 					.filter((holder) => holder.kind === kind)
 					.map((holder) => [versionKey(holder.objectId, holder.version), holder]),
 			);
-			for (const [key, copy] of copies) {
-				const { objectId, version } = copy;
-				const holder = mine.get(key);
-				const { record, deleted, nowHeld, unsettled } = await outcomeOf(copy, holder);
-				if (record !== undefined) {
-					const { state, ...facts } = record;
-					if (holder !== undefined) changes.release.push(holder);
-					const id = diskHolderId(kind, objectId, version, hostId);
-					changes.hold.push({ id, kind, objectId, version, hostId, state, since: at, ...facts });
-				}
-				if (deleted) changes.orphans.add(objectId);
-				if (nowHeld !== undefined) changes.nowHeld.add(nowHeld);
-				if (unsettled) changes.unsettled = true;
+			const entries = [...copies.values()].map((copy) => ({
+				copy,
+				holder: mine.get(versionKey(copy.objectId, copy.version)),
+			}));
+			const outcomes = entries.length === 0 ? [] : await resolve(entries);
+			for (let index = 0; index < entries.length; index++) {
+				const entry = entries[index];
+				const outcome = outcomes[index];
+				if (entry !== undefined && outcome !== undefined) applyOutcome(kind, entry.copy, entry.holder, outcome);
 			}
 			for (const [key, holder] of mine) {
 				if (copies.has(key)) continue;
@@ -201,30 +278,55 @@ export function createDiskHoldings(options: DiskHoldingsOptions): DiskHoldings {
 		}
 
 		if (sticky !== undefined) {
-			await reconcile("sticky", stickyCopies(sticky), async ({ objectId, version }, holder) => {
-				const outcome = stickyOutcome(holder);
-				if (typeof outcome !== "function") return outcome;
-				const found = await store.stickyDiskVersions.get(version);
-				const recorded = found?.diskId === objectId ? found : undefined;
-				return outcome({ recorded, host: recorded === undefined ? undefined : await reporter() });
+			await reconcile("sticky", stickyCopies(sticky), async (entries) => {
+				const initial = entries.map(({ holder }) => stickyOutcome(holder));
+				const needed = entries
+					.filter((_, index) => typeof initial[index] === "function")
+					.map(({ copy }) => copy.version);
+				const versions = await byId(store.stickyDiskVersions, needed);
+				const recorded = entries.map(({ copy }, index) => {
+					if (typeof initial[index] !== "function") return undefined;
+					const found = versions.get(copy.version);
+					return found?.diskId === copy.objectId ? found : undefined;
+				});
+				const host = recorded.some((each) => each !== undefined) ? await reporter() : undefined;
+				return initial.map((outcome, index) =>
+					typeof outcome === "function" ? outcome({ recorded: recorded[index], host }) : outcome,
+				);
 			});
 		}
 		if (rootfs !== undefined) {
-			await reconcile("rootfs", objectCopies("rootfs", rootfs), async (copy, holder) =>
-				rootfsOutcome(copy, holder, await reporter()),
-			);
+			await reconcile("rootfs", objectCopies("rootfs", rootfs), async (entries) => {
+				const host = await reporter();
+				return entries.map(({ copy, holder }) => rootfsOutcome(copy, holder, host));
+			});
 		}
 		if (template !== undefined) {
-			await reconcile("template", objectCopies("template", template), async (copy, holder) => {
-				const outcome = templateOutcome(copy, holder, await reporter());
-				return typeof outcome === "function" ? outcome(await store.templateSnapshots.get(copy.objectId)) : outcome;
+			await reconcile("template", objectCopies("template", template), async (entries) => {
+				const host = await reporter();
+				const initial = entries.map(({ copy, holder }) => templateOutcome(copy, holder, host));
+				const needed = entries
+					.filter((_, index) => typeof initial[index] === "function")
+					.map(({ copy }) => copy.objectId);
+				const found = await byId(store.templateSnapshots, needed);
+				return initial.map((outcome, index) =>
+					typeof outcome === "function" ? outcome(found.get(entries[index]?.copy.objectId ?? "")) : outcome,
+				);
 			});
 		}
 		if (snapshot !== undefined) {
-			const read = snapshotReader(hostId);
-			await reconcile("snapshot", objectCopies("snapshot", snapshot), async (copy, holder) => {
-				const outcome = snapshotOutcome(copy, holder, await reporter(), at);
-				return typeof outcome === "function" ? outcome(await read(copy.objectId)) : outcome;
+			await reconcile("snapshot", objectCopies("snapshot", snapshot), async (entries) => {
+				const host = await reporter();
+				const initial = entries.map(({ copy, holder }) => snapshotOutcome(copy, holder, host, at));
+				const needed = entries
+					.filter((_, index) => typeof initial[index] === "function")
+					.map(({ copy }) => copy.objectId);
+				const reads = await readSnapshots(hostId, needed);
+				return initial.map((outcome, index) =>
+					typeof outcome === "function"
+						? outcome(reads.get(entries[index]?.copy.objectId ?? "") ?? "no record")
+						: outcome,
+				);
 			});
 		}
 		if (fetches !== undefined) {

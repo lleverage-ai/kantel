@@ -1,7 +1,7 @@
 /** The disk store's holders in SQL (`store/disk-holders.ts`). */
 import type { SqlDriver } from "@kantel/sql";
 import type { DiskHoldersStore, DiskHolderWrites, StoredDiskReport } from "./disk-holders.ts";
-import { type Bound, inJson, sqlCollection } from "./sql.ts";
+import { type Bound, inJson, nextSeq, numberField, sqlCollection } from "./sql.ts";
 import { STICKY_DISK_VERSIONS } from "./sticky-disks-sql.ts";
 
 /** The kinds of a holder and of a host's newest report. */
@@ -21,7 +21,12 @@ const DISK_REPORTS = "diskReports";
  */
 function sqlDiskHolderWrites(driver: SqlDriver): DiskHolderWrites {
 	const postgres = driver.dialect === "postgres";
-	const reports = sqlCollection<StoredDiskReport>(driver, DISK_REPORTS);
+	const claimReport = `INSERT INTO compute_api_records (kind, id, seq, version, data)
+		VALUES ('${DISK_REPORTS}', ?, ${nextSeq(postgres, DISK_REPORTS)}, 1, ?)
+		ON CONFLICT (kind, id) DO UPDATE
+			SET data = excluded.data, version = compute_api_records.version + 1
+			WHERE ${numberField(postgres, "at", "compute_api_records.data")} < ?
+		RETURNING id`;
 	const newest = "EXISTS (SELECT 1 FROM compute_api_records r WHERE r.kind = ? AND r.id = ? AND r.data = ?)";
 	const lockReport = "UPDATE compute_api_records SET version = version + 1 WHERE kind = ? AND id = ? AND data = ?";
 	const releaseAll = postgres
@@ -65,9 +70,8 @@ function sqlDiskHolderWrites(driver: SqlDriver): DiskHolderWrites {
 			ON CONFLICT (kind, id) DO NOTHING`;
 	return {
 		async claim(hostId, at) {
-			const report: StoredDiskReport = { id: hostId, at };
-			if (await reports.insert(report)) return true;
-			return (await reports.update(hostId, (current) => (current.at < at ? report : undefined))) !== undefined;
+			const data = JSON.stringify({ id: hostId, at } satisfies StoredDiskReport);
+			return (await driver.query(claimReport, [hostId, data, at])).length > 0;
 		},
 		async reconcile(hostId, at, changes) {
 			if (changes.release.length === 0 && changes.hold.length === 0) return;

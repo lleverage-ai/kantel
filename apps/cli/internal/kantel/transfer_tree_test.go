@@ -905,3 +905,112 @@ func TestUploadTreeKeepsTryingSignedURLsAfterTransientPutFailure(t *testing.T) {
 	eq(t, "signed calls", signedCalls.Load(), int64(2))
 	eq(t, "streamed", streamed.Load(), int64(1))
 }
+
+// A tree of large files downloaded file by file remembers when signed URLs are unsupported, so later files skip the
+// download-url probe and go straight to ranged reads.
+func TestDownloadTreeSharesUnsupportedSignedURLProbeAcrossLargeFiles(t *testing.T) {
+	const fileCount = 14
+	content := bytes.Repeat([]byte("d"), maxFile+1024)
+	var items []map[string]any
+	for i := range fileCount {
+		name := fmt.Sprintf("f%02d.bin", i)
+		items = append(items, map[string]any{
+			"name": name, "path": "/work/" + name, "kind": "file", "size": len(content),
+		})
+	}
+	var signedCalls atomic.Int64
+	f := newFake(t, routes{
+		"GET /v1/sandboxes/sbx_1": func(call) any {
+			return sandbox(nil)
+		},
+		"GET /v1/sandboxes/sbx_1/files/list": func(call) any {
+			return map[string]any{"path": "/work", "items": items}
+		},
+		"POST /v1/sandboxes/sbx_1/files/download-url": func(call) any {
+			signedCalls.Add(1)
+			return kantelError(501, "not_supported", "no signed urls")
+		},
+		"GET /v1/sandboxes/sbx_1/files": func(c call) any {
+			offset, _ := strconv.Atoi(url.Values(c.Query).Get("offset"))
+			length, _ := strconv.Atoi(url.Values(c.Query).Get("length"))
+			end := min(offset+length, len(content))
+			return map[string]any{
+				"path":     url.Values(c.Query).Get("path"),
+				"size":     len(content),
+				"offset":   offset,
+				"encoding": "base64",
+				"content":  base64.StdEncoding.EncodeToString(content[offset:end]),
+			}
+		},
+	})
+	target := t.TempDir()
+	client := &api.Client{BaseURL: f.server.URL + "/v1", HTTP: f.server.Client(), RetryDelays: []time.Duration{}}
+	done, err := downloadTree(context.Background(), client, "sbx_1", "/work", target, nil, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "files", done.Files, fileCount)
+	if n := signedCalls.Load(); n < 1 || n > transferConcurrency {
+		t.Fatalf("signed URL probes = %d, want between 1 and %d (of %d files)", n, transferConcurrency, fileCount)
+	}
+	for i := range fileCount {
+		got, err := os.ReadFile(filepath.Join(target, fmt.Sprintf("f%02d.bin", i)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, content) {
+			t.Fatalf("f%02d.bin content mismatch: got %d bytes", i, len(got))
+		}
+	}
+}
+
+// A transient signed-URL GET failure on one file doesn't stop later files from streaming via signed URLs.
+func TestDownloadTreeKeepsTryingSignedURLsAfterTransientGetFailure(t *testing.T) {
+	content := bytes.Repeat([]byte("e"), maxFile+1024)
+	items := []map[string]any{
+		{"name": "first.bin", "path": "/work/first.bin", "kind": "file", "size": len(content)},
+		{"name": "second.bin", "path": "/work/second.bin", "kind": "file", "size": len(content)},
+	}
+	var signedCalls, streamed atomic.Int64
+	f := newFake(t, routes{
+		"GET /v1/sandboxes/sbx_1": func(call) any {
+			return sandbox(nil)
+		},
+		"GET /v1/sandboxes/sbx_1/files/list": func(call) any {
+			return map[string]any{"path": "/work", "items": items}
+		},
+		"POST /v1/sandboxes/sbx_1/files/download-url": func(c call) any {
+			signedCalls.Add(1)
+			p := c.Body["path"].(string)
+			return map[string]any{"url": "/v1/file-urls/" + filepath.Base(p), "path": p}
+		},
+		"GET /v1/file-urls/first.bin": func(call) any {
+			return reply{Status: 502, Text: "bad gateway"}
+		},
+		"GET /v1/file-urls/second.bin": func(call) any {
+			streamed.Add(1)
+			return reply{Status: 200, Text: string(content)}
+		},
+		"GET /v1/sandboxes/sbx_1/files": func(c call) any {
+			offset, _ := strconv.Atoi(url.Values(c.Query).Get("offset"))
+			length, _ := strconv.Atoi(url.Values(c.Query).Get("length"))
+			end := min(offset+length, len(content))
+			return map[string]any{
+				"path":     url.Values(c.Query).Get("path"),
+				"size":     len(content),
+				"offset":   offset,
+				"encoding": "base64",
+				"content":  base64.StdEncoding.EncodeToString(content[offset:end]),
+			}
+		},
+	})
+	target := t.TempDir()
+	client := &api.Client{BaseURL: f.server.URL + "/v1", HTTP: f.server.Client(), RetryDelays: []time.Duration{}}
+	done, err := downloadTree(context.Background(), client, "sbx_1", "/work", target, nil, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "files", done.Files, 2)
+	eq(t, "signed calls", signedCalls.Load(), int64(2))
+	eq(t, "streamed", streamed.Load(), int64(1))
+}

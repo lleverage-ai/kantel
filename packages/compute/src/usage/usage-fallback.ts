@@ -25,6 +25,30 @@ export interface UsageFallbackOptions {
 	readonly ticks: Pick<UsageTicks, "hostReports">;
 }
 
+/** Resolves with `promise`, or `undefined` once `signal` aborts, suppressing any late rejection after abort. */
+function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
+	if (signal === undefined) return promise;
+	if (signal.aborted) {
+		promise.catch(() => undefined);
+		return Promise.resolve(undefined);
+	}
+	return new Promise<T | undefined>((resolve, reject) => {
+		const onAbort = () => resolve(undefined);
+		signal.addEventListener("abort", onAbort, { once: true });
+		promise.then(
+			(value) => {
+				signal.removeEventListener("abort", onAbort);
+				resolve(value);
+			},
+			(error) => {
+				signal.removeEventListener("abort", onAbort);
+				if (signal.aborted) resolve(undefined);
+				else reject(error);
+			},
+		);
+	});
+}
+
 export interface UsageFallback {
 	/** The hosts the backend names, read once however many sandboxes ask. */
 	hostsOnce(): () => Promise<readonly BackendHost[] | undefined>;
@@ -33,6 +57,7 @@ export interface UsageFallback {
 		sandbox: FallbackSandbox,
 		minGapMs: number,
 		hosts?: () => Promise<readonly BackendHost[] | undefined>,
+		signal?: AbortSignal,
 	): Promise<boolean>;
 	/** Forgets when each sandbox not in `byId` was read. */
 	forgetReads(byId: ReadonlyMap<string, unknown>): void;
@@ -72,17 +97,19 @@ export function createUsageFallback(options: UsageFallbackOptions): UsageFallbac
 		sandbox: FallbackSandbox,
 		minGapMs: number,
 		hosts: () => Promise<readonly BackendHost[] | undefined> = hostsOnce(),
+		signal?: AbortSignal,
 	): Promise<boolean> {
-		if (sandbox.state !== "running" || hostReports(sandbox.hostId)) return false;
+		const aborted = () => signal?.aborted === true;
+		if (aborted() || sandbox.state !== "running" || hostReports(sandbox.hostId)) return false;
 		const at = now();
 		if (at - (fallbackReadAt.get(sandbox.id) ?? Number.NEGATIVE_INFINITY) < minGapMs) return false;
 		fallbackReadAt.set(sandbox.id, at);
-		const known = await hosts();
-		if (known === undefined) return false;
+		const known = await raceAbort(hosts(), signal);
+		if (known === undefined || aborted()) return false;
 		const host = known.find((each) => each.id === sandbox.hostId);
 		if (host?.features?.includes(USAGE_FEATURE) === true) return false;
-		const reading = await backend.usage(sandbox.id).catch(() => undefined);
-		if (reading === undefined) return false;
+		const reading = await raceAbort(backend.usage(sandbox.id), signal).catch(() => undefined);
+		if (reading === undefined || aborted()) return false;
 		const limit = sandbox.resources?.memoryMb === undefined ? {} : { memLimitBytes: sandbox.resources.memoryMb * MIB };
 		const closed = sandboxSeries.add(
 			sandbox.id,

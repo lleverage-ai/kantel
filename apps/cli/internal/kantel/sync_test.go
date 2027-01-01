@@ -845,3 +845,66 @@ func TestSyncNeedsAWorkingTreeAndNoOtherArguments(t *testing.T) {
 	extra := run(t, []string{"sync", "sbx_test1", "a", "b"}, space(base))
 	eq(t, "extra exit", extra.Code, 2)
 }
+
+func TestSyncProbesCheckoutAndSnapshotLabelConcurrently(t *testing.T) {
+	gitEnv(t)
+	base := t.TempDir()
+	local := filepath.Join(base, "repo")
+	co := filepath.Join(base, "checkout")
+	commit := cloned(t, base, local, co)
+	write(t, filepath.Join(local, "a.ts"), "2\n")
+
+	// Both probeCheckout and labelledBase wait at this rendezvous: running them in turn would time out.
+	probeArrived := make(chan struct{})
+	snapArrived := make(chan struct{})
+	firstCommand := true
+	sh := &shSandbox{labels: map[string]string{"git.base": commit}}
+	baseRoutes := sh.routes()
+	origCmd := baseRoutes["POST /v1/sandboxes/sbx_test1/commands"]
+	origSnap := baseRoutes["GET /v1/snapshots/snap_1"]
+	baseRoutes["POST /v1/sandboxes/sbx_test1/commands"] = func(c call) any {
+		if firstCommand {
+			firstCommand = false
+			close(probeArrived)
+			select {
+			case <-snapArrived:
+			case <-time.After(2 * time.Second):
+				t.Error("labelledBase did not start concurrently with probeCheckout")
+			}
+		}
+		return origCmd(c)
+	}
+	baseRoutes["GET /v1/snapshots/snap_1"] = func(c call) any {
+		close(snapArrived)
+		select {
+		case <-probeArrived:
+		case <-time.After(2 * time.Second):
+			t.Error("probeCheckout did not start concurrently with labelledBase")
+		}
+		return origSnap(c)
+	}
+	f := newFake(t, baseRoutes)
+	client := &api.Client{BaseURL: f.server.URL + "/v1", HTTP: f.server.Client(), RetryDelays: []time.Duration{}}
+	got, err := syncGit(context.Background(), client, "sbx_test1", syncOptions{Top: local, To: co, DefaultExcludes: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "base source", got.BaseSource, baseFromLabel)
+	eq(t, "a.ts", read(t, filepath.Join(co, "a.ts")), "2\n")
+
+	// When .kantel-base-sha is recorded in the checkout, a failing snapshot read does not break sync.
+	write(t, filepath.Join(co, ".kantel-base-sha"), commit+"\n")
+	write(t, filepath.Join(local, "a.ts"), "3\n")
+	failRoutes := sh.routes()
+	failRoutes["GET /v1/snapshots/snap_1"] = func(call) any {
+		return kantelError(500, "internal", "snapshot store unavailable")
+	}
+	f2 := newFake(t, failRoutes)
+	client2 := &api.Client{BaseURL: f2.server.URL + "/v1", HTTP: f2.server.Client(), RetryDelays: []time.Duration{}}
+	got2, err := syncGit(context.Background(), client2, "sbx_test1", syncOptions{Top: local, To: co, DefaultExcludes: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "base source with file", got2.BaseSource, baseFromFile)
+	eq(t, "a.ts after file base", read(t, filepath.Join(co, "a.ts")), "3\n")
+}
