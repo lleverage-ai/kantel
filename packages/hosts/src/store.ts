@@ -585,6 +585,14 @@ const SQL_IN_CHUNK = 80;
 /** How many times `updateHost` reads again after losing a write to another, before it gives up. */
 const UPDATE_ATTEMPTS = 8;
 
+type HostFlag = "draining" | "revoked";
+
+/** Whether `table`'s host is none of `flags`, by the record's own fields, read once. */
+export const hostIsntSql = (dialect: SqlDriver["dialect"], table: string, ...flags: HostFlag[]): string =>
+	dialect === "postgres"
+		? `(${table}.data::jsonb @@ '${flags.map((flag) => `$.${flag} == true`).join(" || ")}') IS NOT TRUE`
+		: flags.map((flag) => `json_extract(${table}.data, '$.${flag}') IS NOT 1`).join(" AND ");
+
 /** Records in SQL. Run `migrateHosts` first. */
 export function createSqlHostStore(driver: SqlDriver): HostStore {
 	const upsert = (table: string, key: string, columns: string[], values: SqlValue[]) => {
@@ -606,11 +614,7 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 				WHERE compute_placements.data = ?`,
 					params: [JSON.stringify(over)],
 				};
-	/** Whether `table`'s host is none of `flags`, by the record's own fields, read once. */
-	const hostIsnt = (table: string, ...flags: ("draining" | "revoked")[]) =>
-		driver.dialect === "postgres"
-			? `(${table}.data::jsonb @@ '${flags.map((flag) => `$.${flag} == true`).join(" || ")}') IS NOT TRUE`
-			: flags.map((flag) => `json_extract(${table}.data, '$.${flag}') IS NOT 1`).join(" AND ");
+	const hostIsnt = (table: string, ...flags: HostFlag[]) => hostIsntSql(driver.dialect, table, ...flags);
 	/**
 	 * A capped microVM's admission (`placeOnTakingHost` with `maxVcpus`): the placement is inserted only while its host
 	 * admits it and the vCPUs its live microVMs book (`bookedOn`, but its own ID's), with its own, are at most `maxVcpus`,
