@@ -33,6 +33,7 @@ import { createBackendHosts } from "./backend-hosts.ts";
 import { createBackendMoves } from "./backend-moves.ts";
 import { createBackendPlacements } from "./backend-placements.ts";
 import { createBackendSettings } from "./backend-settings.ts";
+import { createSnapshotFetches } from "./backend-snapshot-fetches.ts";
 import { createBackendSnapshots } from "./backend-snapshots.ts";
 import { createBackendTemplates } from "./backend-templates.ts";
 import type { PortRouter } from "./ports.ts";
@@ -50,10 +51,11 @@ export {
 	SUSPENDED_COMMAND,
 	SUSPENDED_COMMAND_LOST,
 } from "./backend-commands.ts";
-export { CREATE_LOST, SNAPSHOT_FETCH_TIMEOUT_MS } from "./backend-creates.ts";
+export { CREATE_LOST } from "./backend-creates.ts";
 export type { FileHeld, FileTransferLimits } from "./backend-files.ts";
 export { capabilitiesOf } from "./backend-placements.ts";
 export { hostEgress, hostMount } from "./backend-settings.ts";
+export { SNAPSHOT_FETCH_TIMEOUT_MS } from "./backend-snapshot-fetches.ts";
 export { BROWSER_STREAM_PORT, DESKTOP_PORT } from "./desktop.ts";
 export { fileStreamEnd } from "./file-reads.ts";
 
@@ -73,8 +75,10 @@ export interface HostBackendOptions {
 	readonly now?: () => number;
 	/** Where it warns of what it works around (a host too old for a call); default `console.warn`. */
 	readonly log?: (message: string) => void;
-	/** How long a create waits for a snapshot's fetch (default `SNAPSHOT_FETCH_TIMEOUT_MS`). */
+	/** How long a create waits for its snapshot to be fetched, in all (default `SNAPSHOT_FETCH_TIMEOUT_MS`). */
 	readonly snapshotFetchTimeoutMs?: number;
+	/** How long one host's fetch may stand still before another is asked too (default `SNAPSHOT_FETCH_STALL_MS`). */
+	readonly snapshotFetchStallMs?: number;
 	/** What bounds the files streamed through this deployment. */
 	readonly files?: FileTransferLimits;
 }
@@ -83,7 +87,7 @@ export interface HostBackendOptions {
 export type HostBackend = Required<Omit<SandboxBackend, "usageReports">>;
 
 export function createHostBackend(options: HostBackendOptions): HostBackend {
-	const { hosts, publicUrl, tickets, attributionKey, snapshotFetchTimeoutMs } = options;
+	const { hosts, publicUrl, tickets, attributionKey, snapshotFetchTimeoutMs, snapshotFetchStallMs } = options;
 	const now = options.now ?? Date.now;
 	const warn = options.log ?? ((message: string) => console.warn(message));
 	const ports = options.ports === undefined ? {} : { ports: options.ports };
@@ -92,11 +96,17 @@ export function createHostBackend(options: HostBackendOptions): HostBackend {
 	const settings = createBackendSettings({ ...(attributionKey === undefined ? {} : { attributionKey }), calls });
 	const placements = createBackendPlacements({ hosts, ...ports });
 
-	const { settleCreate, ...creates } = createBackendCreates({
+	const fetches = createSnapshotFetches({
 		hosts,
 		now,
 		warn,
-		...(snapshotFetchTimeoutMs === undefined ? {} : { snapshotFetchTimeoutMs }),
+		...(snapshotFetchTimeoutMs === undefined ? {} : { timeoutMs: snapshotFetchTimeoutMs }),
+		...(snapshotFetchStallMs === undefined ? {} : { stallMs: snapshotFetchStallMs }),
+	});
+	const { settleCreate, ...creates } = createBackendCreates({
+		hosts,
+		now,
+		fetches,
 		calls,
 		settings,
 		placements,
