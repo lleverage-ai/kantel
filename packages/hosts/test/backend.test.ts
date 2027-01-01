@@ -435,6 +435,11 @@ describe("the compute API on kantel-host hosts", () => {
 		const snapshotId = stopped.latestSnapshotId ?? "";
 		const file = await root.readSnapshotFile(snapshotId, { path: "/home/user/app.txt" });
 		expect(file.content).toBe("v1");
+		// One that isn't there is the host's own answer, not a failure of the gateway's.
+		await expect(root.readSnapshotFile(snapshotId, { path: "/home/user/none" })).rejects.toMatchObject({
+			code: "not_found",
+			status: 404,
+		});
 		const kept = (cursor?: string) =>
 			root.listSnapshotFiles(snapshotId, { limit: 2, ...(cursor === undefined ? {} : { cursor }) });
 		expect(await inPages(kept)).toEqual([["app.txt", "b.txt"], ["c.txt"]]);
