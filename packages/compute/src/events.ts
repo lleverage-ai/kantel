@@ -72,6 +72,12 @@ export interface Said {
 /** What of a sandbox an emitted event and its telemetry export need (`Events.emit`). */
 type EventSandbox = Pick<StoredSandbox, "id" | "name" | "state" | "type">;
 
+/** An event of those one write stores (`Events.emitEach`), under the ID it is always stored as. */
+export interface EmittedEvent extends Said {
+	readonly id: string;
+	readonly sandbox?: EventSandbox;
+}
+
 export interface Events {
 	readonly handlers: EventHandlers;
 	/**
@@ -84,13 +90,18 @@ export interface Events {
 	sayingOfSnapshot(
 		what: (written: StoredSnapshot, was: StoredSnapshot) => readonly Pick<Said, "type" | "data">[],
 	): Says<StoredSnapshot>;
-	/** Stores an event that no change of a sandbox's or snapshot's record says. */
+	/**
+	 * Stores an event that no change of a sandbox's or snapshot's record says. Given an `eventId`, for one that may be told
+	 * again, it is stored, queued for webhooks and exported the first time alone.
+	 */
 	emit(
 		type: EventType,
 		accountId: string,
 		fields: { sandbox?: EventSandbox; snapshotId?: string; data?: EventData },
 		eventId?: string,
 	): Promise<void>;
+	/** `emit`, of several events of one account in one write: each under an ID of its own, those stored already passed over. */
+	emitEach(accountId: string, events: readonly EmittedEvent[]): Promise<void>;
 }
 
 /**
@@ -191,9 +202,16 @@ export function createEvents(options: EventsOptions): Events {
 		/** Its ID, for an event that may be stored again (it stays as it first was, once); default a new one. */
 		eventId: string = randomId("evt"),
 	): Promise<void> {
-		const { sandbox, ...said } = fields;
-		const event = eventOf(eventId, accountId, { type, ...said }, sandbox);
-		await send(event, sandbox, await store.eventWrites.put(event));
+		await emitEach(accountId, [{ id: eventId, type, ...fields }]);
+	}
+
+	async function emitEach(accountId: string, said: readonly EmittedEvent[]): Promise<void> {
+		const events = said.map((one) => eventOf(one.id, accountId, one, one.sandbox));
+		const written = await store.eventWrites.put(events);
+		for (const [at, event] of events.entries()) {
+			const isNew = written[at];
+			if (isNew !== undefined) await send(event, said[at]?.sandbox, isNew.wanted);
+		}
 	}
 
 	async function webhookFor(principal: Principal, webhookId: string): Promise<StoredWebhook> {
@@ -447,5 +465,5 @@ export function createEvents(options: EventsOptions): Events {
 		},
 	};
 
-	return { handlers, saying, sayingOfSnapshot, emit };
+	return { handlers, saying, sayingOfSnapshot, emit, emitEach };
 }

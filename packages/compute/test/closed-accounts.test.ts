@@ -127,9 +127,9 @@ describe.each(STORES)("an account that closes, $name", ({ open, timeout }) => {
 		const store = await openAccounts(await open(), "acc_1");
 		await store.webhooks.put(hook);
 		await store.sandboxes.put({ id: "sbx_1", accountId: "acc_1", state: "starting" } as StoredSandbox);
-		await store.eventWrites.put(event("evt_1"));
+		await store.eventWrites.put([event("evt_1")]);
 		await close(store, "acc_1");
-		await store.eventWrites.put(event("evt_late"));
+		expect(await store.eventWrites.put([event("evt_late")])).toEqual([undefined]);
 		const run = (sandbox: StoredSandbox): StoredSandbox => ({ ...sandbox, state: "running" });
 		await store.sandboxes.update("sbx_1", run, undefined, {
 			events: () => [event("evt_said")],

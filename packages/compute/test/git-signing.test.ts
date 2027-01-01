@@ -583,14 +583,16 @@ describe("environment host-side Git signing", () => {
 
 	it("keeps one event of a decision however often its host reports it, and asks for those it couldn't store again", async () => {
 		const store = createMemoryStore();
-		let failing = "";
+		let failing = false;
+		const puts: number[] = [];
 		const { api, tom } = setup({
 			store: {
 				...store,
 				eventWrites: {
-					put: async (event) => {
-						if (failing !== "" && event.data.object === failing) throw new Error("store down");
-						return store.eventWrites.put(event);
+					put: async (events) => {
+						puts.push(events.length);
+						if (failing) throw new Error("store down");
+						return store.eventWrites.put(events);
 					},
 				},
 			},
@@ -601,17 +603,78 @@ describe("environment host-side Git signing", () => {
 		const batch = [record(1), record(2), record(3)];
 		const objects = async () =>
 			(await tom.listEvents({ sandboxId, type: "sandbox.git_signed" })).items.map(({ data }) => data.object).sort();
-		failing = "tree-2";
+		failing = true;
 		await expect(api.service.recordSigning(STUB_HOST_ID, batch)).rejects.toThrow("store down");
-		expect(await objects()).toEqual(["tree-1", "tree-3"]);
-		failing = "";
-		await api.service.recordSigning(STUB_HOST_ID, batch);
+		expect(await objects()).toEqual([]);
+		failing = false;
+		puts.length = 0;
+		// Reported twice in the one batch too, an account's are one write.
+		await api.service.recordSigning(STUB_HOST_ID, [...batch, record(1)]);
+		expect(puts).toEqual([3]);
 		await api.service.recordSigning(STUB_HOST_ID, batch);
 		expect(await objects()).toEqual(["tree-1", "tree-2", "tree-3"]);
 		// An older host's have no ID: each is an event of its own.
 		const { id: _, ...unnamed } = record(4);
 		await api.service.recordSigning(STUB_HOST_ID, [unnamed, unnamed]);
 		expect(await objects()).toEqual(["tree-1", "tree-2", "tree-3", "tree-4", "tree-4"]);
+	});
+
+	it("sends a decision's webhook and exports it once, however often its host reports it", async () => {
+		const { api, tom, sentWebhooks } = setup();
+		const { id: sandboxId } = await tom.createSandbox({ name: "once", wait: true });
+		await tom.createWebhook({ name: "once", url: "https://hooks.example.com/once", events: ["sandbox.git_signed"] });
+		await tom.putTelemetry({ endpoint: "https://otel.example.com", signals: ["logs"] });
+		await api.exporter.flush();
+		await api.dispatcher.drain();
+		sentWebhooks.length = 0;
+		const record = { id: "run-1", at: 1_760_000_000_000, sandboxId, allowed: true, object: "tree-once" };
+		for (let told = 0; told < 3; told++) {
+			await api.service.recordSigning(STUB_HOST_ID, [record]);
+			await api.dispatcher.drain();
+			await api.exporter.flush();
+		}
+		const bodies = sentWebhooks.filter((body) => body.includes("tree-once") || body.includes("sandbox.git_signed"));
+		expect(bodies.filter((body) => body.startsWith('{"id":"evt_'))).toHaveLength(1);
+		expect(bodies.filter((body) => body.includes("resourceLogs"))).toHaveLength(1);
+	});
+
+	it("takes what the last host of a sandbox signed once it is gone from there, and refuses and counts any other's", async () => {
+		const store = createMemoryStore();
+		const { api, tom } = setup({ store });
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		try {
+			const deleted = await tom.createSandbox({ name: "gone", wait: true });
+			await tom.deleteSandbox(deleted.id);
+			const lost = await tom.createSandbox({ name: "lost", wait: true });
+			await store.sandboxes.update(lost.id, (current) => ({ ...current, state: "lost" }));
+			const moved = await tom.createSandbox({ name: "moved", wait: true });
+			await store.sandboxes.update(moved.id, (current) => ({ ...current, hostId: "host_next" }));
+			const report = [deleted.id, lost.id, moved.id, "sbx_none"].map((sandboxId, n) => ({
+				id: `run-${n}`,
+				at: 1_760_000_000_000,
+				sandboxId,
+				allowed: true,
+			}));
+			const signed = async () =>
+				(await store.events.list()).filter(({ type }) => type === "sandbox.git_signed").map((event) => event.sandboxId);
+			// A host none of the records names, then the one they do: the moved one's is told from neither by them.
+			await api.service.recordSigning("host_other", report);
+			expect(await signed()).toEqual([]);
+			await api.service.recordSigning(STUB_HOST_ID, report);
+			expect((await signed()).sort()).toEqual([deleted.id, lost.id].sort());
+			expect(warn.mock.calls.map(([line]) => String(line))).toEqual([
+				expect.stringMatching(/host_other .*: 4 refused$/),
+				expect.stringMatching(new RegExp(`${STUB_HOST_ID} .*: 2 refused$`)),
+			]);
+			// Said again only as the count doubles.
+			warn.mockClear();
+			await api.service.recordSigning("host_other", report.slice(0, 3));
+			expect(warn).not.toHaveBeenCalled();
+			await api.service.recordSigning("host_other", report.slice(0, 1));
+			expect(warn).toHaveBeenCalledOnce();
+		} finally {
+			warn.mockRestore();
+		}
 	});
 
 	it("says when the host signed beside when it was heard of, unless that can't be so", async () => {
@@ -699,8 +762,9 @@ describe("environment host-side Git signing", () => {
 		const signingEvents = events.items.filter(
 			(event) => event.type === "sandbox.git_signed" || event.type === "sandbox.git_sign_refused",
 		);
-		expect(signingEvents).toHaveLength(20);
-		expect(signingEvents.some((event) => event.sandboxId === deleted.id)).toBe(false);
+		// The deleted one's too: its record still names the host it was on.
+		expect(signingEvents).toHaveLength(21);
+		expect(signingEvents.filter((event) => event.sandboxId === deleted.id)).toHaveLength(1);
 	});
 
 	it("refuses setting or attaching Git signing when a running microVM is on a host without git-signing", async () => {

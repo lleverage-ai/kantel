@@ -5,7 +5,7 @@
 import type { computeSchema } from "@kantel/api";
 import type { SandboxTemplateBoot } from "../backend.ts";
 import type { Collection } from "./collection.ts";
-import type { StoredEvent } from "./events.ts";
+import type { NewEvent, StoredEvent } from "./events.ts";
 import { type MemoryTable, recordsOf } from "./memory.ts";
 import type { RunPeriod, StoredPeak, StoredSample, StoredSampleSummary } from "./usage.ts";
 import type { StoredWebhook } from "./webhooks.ts";
@@ -514,7 +514,7 @@ export interface Says<Of = StoredSandbox> {
 	 * of the change that lands are stored.
 	 */
 	events(written: Of, was: Of): readonly StoredEvent[];
-	/** Told of each event once it has landed, with `wanted` as `EventWrites.put` answers it; the write waits for it. */
+	/** Told of each event once it has landed, with `wanted` as `NewEvent` has it; the write waits for it. */
 	stored(event: StoredEvent, of: Of, wanted: readonly StoredWebhook[] | undefined): Promise<void>;
 }
 
@@ -581,14 +581,14 @@ export interface SandboxesStore {
 export const memorySaid =
 	<Of extends { readonly id: string }>(
 		records: MemoryTable<Of>,
-		putEvent: (event: StoredEvent) => readonly StoredWebhook[],
+		putEvent: (event: StoredEvent) => NewEvent | undefined,
 	) =>
 	(changes: readonly { readonly next: Of; readonly was: Of }[], says: Says<Of> | undefined) => {
 		const said = structuredClone(
 			changes.flatMap(({ next, was }) => (says?.events(next, was) ?? []).map((event) => ({ event, of: next }))),
 		);
 		for (const { next } of structuredClone(changes)) records.set(next);
-		const landed = said.map((one) => ({ ...one, wanted: putEvent(one.event) }));
+		const landed = said.map((one) => ({ ...one, wanted: putEvent(one.event)?.wanted ?? [] }));
 		return async () => {
 			for (const { event, of, wanted } of landed) await says?.stored(event, of, wanted);
 		};
@@ -632,7 +632,7 @@ function deepFreeze<T>(value: T): T {
 /** `SandboxesStore` over a memory table; the events a change says are written with `putEvent`. */
 export function memorySandboxes(
 	sandboxes: MemoryTable<StoredSandbox>,
-	putEvent: (event: StoredEvent) => readonly StoredWebhook[],
+	putEvent: (event: StoredEvent) => NewEvent | undefined,
 ): SandboxesStore {
 	const writeSaid = memorySaid(sandboxes, putEvent);
 	return {

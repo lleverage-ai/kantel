@@ -177,7 +177,7 @@ export interface WebhookDispatcher {
 	 * Queues a delivery of `event` to each of its account's enabled webhooks that wants it, unless one is queued already,
 	 * then deletes the event's outbox record, and answers the deliveries it queued. With `written` as a promise (the
 	 * event's own write), it looks the webhooks up meanwhile but queues nothing until that write has resolved; with
-	 * `written` as the already-read webhooks returned by `EventWrites.put`, it skips the second webhook lookup.
+	 * `written` as the webhooks that write read (`NewEvent.wanted`), it skips the second webhook lookup.
 	 */
 	enqueue(event: computeSchema.Event, written?: Promise<unknown> | readonly StoredWebhook[]): Promise<StoredDelivery[]>;
 	/** Sends a signed `sandbox.created` event for a made-up sandbox to the webhook now, and answers the delivery. */

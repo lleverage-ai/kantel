@@ -28,7 +28,7 @@ export function createEgressAndEnvironments(
 	const { base, records, once, requireSealer, wakes } = groups.ground;
 	const { wake } = wakes;
 	const { access, fence, events } = groups.accessAndEvents;
-	const { emit } = events;
+	const { emit, emitEach } = events;
 	const { beginStop } = groups.sandboxUse.stops;
 
 	// Changes to what sandboxes' egress is made of, and that each reaches them (`policy-changes.ts`), and their egress and
@@ -39,7 +39,7 @@ export function createEgressAndEnvironments(
 		records,
 		wake,
 		egressFrom: (changing) =>
-			createEgress({ ...base, secrets, changing, requireSealer, records, fence, emit, beginStop, wake }),
+			createEgress({ ...base, secrets, changing, requireSealer, records, fence, emitEach, beginStop, wake }),
 	});
 	const { readProxy } = egress;
 
