@@ -57,8 +57,9 @@ before it that it needs, so a part may use its own group's earlier parts and tho
 | `service/accounts-and-callers.ts` | Keys and device logins, accounts and their deletion, who is calling |
 | `service/timed-work.ts` | The sweep and the other duties |
 
-A subject of many files has a folder of its own; the rest are in `src/`. Each file's header says what it decides and what it leaves to others. A `*-outcomes.ts` or `*-plan.ts` only decides: it
-changes nothing, and the file beside it carries out what it says.
+A subject of many files has a folder of its own; the rest are in `src/`. Each file's header says what it decides and
+what it leaves to others. A `*-outcomes.ts` or `*-plan.ts` only decides: it changes nothing, and the file beside it
+carries out what it says.
 
 | Subject | Decides | Serves the routes |
 | --- | --- | --- |
