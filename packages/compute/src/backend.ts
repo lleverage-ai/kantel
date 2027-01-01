@@ -154,23 +154,32 @@ export type CreateOutcome =
 	| { readonly state: "unplaced" }
 	| { readonly state: "pending" };
 
-/** What a backend's start, resume or recovery whose outcome isn't known was refused with (`startOutcomeUnknown`). */
-const unknownStarts = new WeakSet<KantelError>();
+/**
+ * What a backend's start, resume or recovery whose outcome isn't known was refused with (`startOutcomeUnknown`), and
+ * whether it is known all the same that its machine was booted from its disk.
+ */
+const unknownStarts = new WeakMap<KantelError, boolean>();
 
 /**
  * A start, resume or recovery whose outcome isn't known: its host was sent it and never answered (its connection
  * dropped, or the call timed out), so it may have booted the machine, and may have let go of the memory it was paused
  * with. Marks `error` and answers it. Neither booted nor failed: the caller keeps the sandbox `starting` until
- * `BackendSettling.start` says which, from what the host has.
+ * `BackendSettling.start` says which, from what the host has. One its host did answer, whose placement couldn't be read
+ * since, is settled so too: `bootedCold` is what that answer said of its memory, as `Placement.bootedCold`.
  */
-export function startOutcomeUnknown(error: KantelError): KantelError {
-	unknownStarts.add(error);
+export function startOutcomeUnknown(error: KantelError, bootedCold = false): KantelError {
+	unknownStarts.set(error, bootedCold);
 	return error;
 }
 
 /** Whether `error` is `startOutcomeUnknown`'s. */
 export function isStartOutcomeUnknown(error: unknown): boolean {
 	return error instanceof KantelError && unknownStarts.has(error);
+}
+
+/** Whether `error` is `startOutcomeUnknown`'s of a machine known to have been booted from its disk. */
+export function isStartedCold(error: unknown): boolean {
+	return error instanceof KantelError && unknownStarts.get(error) === true;
 }
 
 /**

@@ -372,8 +372,8 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 	}
 
 	/**
-	 * A create or fork its host was sent and never answered may have been made there, so it is settled from what the host
-	 * says (`settleCreate`), never failed on a guess.
+	 * A create or fork its host was sent and never answered, or whose answer couldn't be recorded, may have been made
+	 * there, so it is settled from what the host says (`settleCreate`), never failed on a guess.
 	 */
 	async function settledLater<T>(make: () => Promise<T>): Promise<T> {
 		try {
@@ -479,8 +479,8 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 				const mounts = mountsOf(target.mounts);
 				const microvmFork = sourceTier === "microvm" && target.type === "microvm";
 				const revised = target.egressRevision === undefined ? {} : { revision: target.egressRevision };
-				const { sandbox, hostId, ...known } = await settledLater(() =>
-					hosts.sandboxes.fork(source.sandboxId, {
+				const fork = async () => {
+					const { sandbox, hostId, ...known } = await hosts.sandboxes.fork(source.sandboxId, {
 						newId: target.sandboxId,
 						// Its source may be stopped by the time its host is asked, and have only an older snapshot there.
 						live: true,
@@ -501,9 +501,10 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 						...(mounts === undefined ? {} : { mounts }),
 						// Admitted on its source's host only while that host is in the fork's pool.
 						...(target.poolId === undefined ? {} : { poolId: target.poolId }),
-					}),
-				);
-				out.push(await placed(target.sandboxId, sandbox, hostId, known));
+					});
+					return placed(target.sandboxId, sandbox, hostId, known);
+				};
+				out.push(await settledLater(fork));
 			}
 			return out;
 		},

@@ -56,13 +56,29 @@ const failingPublish =
 		},
 	});
 
-/** The compute API over one host, on a clock the test moves on, with a running microVM on it. */
-async function setup(features?: readonly string[], stampsMachines = false) {
+/** `store`, each of whose calls `fails` is asked of: one it answers true for fails (a gateway losing its store). */
+function faulty<S extends object>(store: S, fails: () => boolean): S {
+	return new Proxy(store, {
+		get(target, name) {
+			const value = Reflect.get(target, name);
+			if (typeof value === "object" && value !== null) return faulty(value, fails);
+			if (typeof value !== "function") return value;
+			return (...args: unknown[]) =>
+				fails() ? Promise.reject(new Error("the store went")) : Reflect.apply(value, target, args);
+		},
+	});
+}
+
+/**
+ * The compute API over one host, on a clock the test moves on, with a running microVM on it. Calls to the hosts' store
+ * fail as `fails` says.
+ */
+async function setup(features?: readonly string[], stampsMachines = false, fails = () => false) {
 	let skew = 0;
 	const service = createHostsService({
 		// The hosts here stay away: calls wait for none (host-calls.test.ts has those that come back).
 		reconnectWaitMs: 0,
-		store: createMemoryHostStore(),
+		store: faulty(createMemoryHostStore(), fails),
 		publicUrl: "https://kantel.test",
 		log: () => undefined,
 	});
@@ -742,6 +758,24 @@ describe("a recovery its host answered", () => {
 	});
 });
 
+it("ends what a recovery's reset let go of where its host's features can't be read once it has failed", async () => {
+	let failing = false;
+	const { api, root, host, id, stored, keptCommand } = await setup(
+		[HOST_FEATURES.startMemoryDropped],
+		false,
+		() => failing,
+	);
+	await keptCommand("cmd_kept");
+	host.refuse = (called) => {
+		if (called !== "sandbox.start") return undefined;
+		failing = true;
+		return { code: "internal", message: "no room", memoryDropped: true };
+	};
+	await root.recoverSandbox(id, { wait: true });
+	expect(await stored()).toMatchObject({ state: "error", memoryDropped: { generation: 1 } });
+	expect((await api.store.commands.get("cmd_kept"))?.state).toBe("killed");
+});
+
 describe("a boot its host says failed", () => {
 	/** A paused sandbox with a command its memory kept, whose `method` its host refuses, its memory gone or not. */
 	async function refused(method: "sandbox.resume" | "sandbox.start", memoryDropped: boolean) {
@@ -793,5 +827,121 @@ describe("a boot its host says failed", () => {
 		expect((await stored()).state).toBe("running");
 		expect(host.processes.get(id)).toBe("booted");
 		expect((await api.store.commands.get("cmd_kept"))?.state).toBe("running");
+	});
+});
+
+describe("a boot its host answered, whose gateway then lost its store", () => {
+	const FEATURES = [
+		HOST_FEATURES.exitStamps,
+		HOST_FEATURES.guestHealth,
+		HOST_FEATURES.startMemoryDropped,
+		HOST_FEATURES.admissions,
+	];
+	type Set = Awaited<ReturnType<typeof setup>>;
+	/** How each boot is asked for, and what its answer leaves of the command its sandbox's memory ran. */
+	const BOOTS: {
+		readonly [name: string]: {
+			readonly before?: (set: Set) => Promise<unknown>;
+			readonly boot: (root: Set["root"], id: string) => Promise<unknown>;
+			readonly kept: "running" | "killed";
+		};
+	} = {
+		"a start from paused": {
+			before: ({ root, id }) => root.stopSandbox(id, { keepMemory: true, wait: true }),
+			boot: (root, id) => root.startSandbox(id),
+			kept: "killed",
+		},
+		"a resume": {
+			before: ({ root, id }) => root.stopSandbox(id, { keepMemory: true, wait: true }),
+			boot: (root, id) => root.resumeSandbox(id),
+			kept: "running",
+		},
+		"a resume that found its memory gone": {
+			before: async ({ root, host, id }) => {
+				await root.stopSandbox(id, { keepMemory: true, wait: true });
+				host.memories.delete(id);
+			},
+			boot: (root, id) => root.resumeSandbox(id),
+			kept: "killed",
+		},
+		"a recovery": { boot: (root, id) => root.recoverSandbox(id), kept: "killed" },
+		"a fork": { boot: (root, id) => root.forkSandbox(id, { count: 1 }), kept: "running" },
+		"a create": { boot: (root) => root.createSandbox({ type: "microvm" }), kept: "running" },
+	};
+
+	/**
+	 * `name`'s boot, every store call from its host's answer on counted, those `fails` picks (by their number, from 0)
+	 * failing until the boot has ended. Answers what it came to once the sweep has been past it, and how many there were.
+	 */
+	async function booted(name: string, fails: (call: number) => boolean, stamps: boolean) {
+		const { before, boot, kept } = BOOTS[name] as (typeof BOOTS)[string];
+		let calls: number | undefined;
+		const failing = () => calls !== undefined && fails(calls++);
+		const set = await setup(FEATURES, stamps, failing);
+		const { api, host, id, gateway, keptCommand } = set;
+		await keptCommand("cmd_kept");
+		await before?.(set);
+		const losing = gateway(faulty(api.store, failing));
+		const send = host.send.bind(host);
+		const sent = vi.spyOn(host, "send").mockImplementation((message) => {
+			if ((message as { result?: { state?: string } }).result?.state === "running") calls ??= 0;
+			send(message);
+		});
+		const answer = (await boot(losing.root, id)) as { id?: string; items?: { id: string }[] };
+		const bootedId = answer.items?.[0]?.id ?? (answer.id as string);
+		await losing.api.service.idle();
+		const counted = calls ?? 0;
+		calls = undefined;
+		sent.mockRestore();
+		const left = (await api.store.sandboxes.get(bootedId))?.state;
+		await set.sweepPastLeases();
+		const sandbox = await api.store.sandboxes.get(bootedId);
+		return {
+			counted,
+			left,
+			kept,
+			sandbox,
+			machine: host.sandboxes.get(bootedId),
+			command: (await api.store.commands.get("cmd_kept"))?.state,
+		};
+	}
+
+	describe.each(Object.keys(BOOTS))("%s", (name) => {
+		it.each([
+			{ failing: "one store call", stamps: true, from: (at: number) => (call: number) => call === at },
+			{ failing: "every store call from one on", stamps: true, from: (at: number) => (call: number) => call >= at },
+			// A host from before boots were stamped said what became of the memory only in its answer.
+			{
+				failing: "one store call, on an older host",
+				stamps: false,
+				from: (at: number) => (call: number) => call === at,
+			},
+		])("runs, what became of its memory known, whichever fails: $failing", async ({ stamps, from }) => {
+			const { counted } = await booted(name, () => false, stamps);
+			expect(counted).toBeGreaterThan(0);
+			const ends = await Promise.all(
+				Array.from({ length: counted }, async (_, at) => {
+					const { left, kept, sandbox, machine, command } = await booted(name, from(at), stamps);
+					return {
+						at,
+						left,
+						state: sandbox?.state,
+						stamped: sandbox?.machineAt === machine?.healthAt,
+						ran: command === kept ? "known" : command,
+						machine: machine?.state,
+					};
+				}),
+			);
+			for (const end of ends) {
+				expect(end).toEqual({
+					at: end.at,
+					left: expect.stringMatching(/^(running|starting)$/),
+					state: "running",
+					stamped: true,
+					ran: "known",
+					machine: "running",
+				});
+			}
+		});
 	});
 });

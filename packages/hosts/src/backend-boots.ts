@@ -102,11 +102,15 @@ export function createBackendBoots(options: BackendBootsOptions): BackendBoots {
 			});
 		} catch (error) {
 			// Any boot that failed after its host let go of the sandbox's memory, as a host with the feature says: its
-			// commands end with it. A host without the feature never says, and its failed boot kept the memory.
+			// commands end with it. A host without the feature never says, and its failed boot kept the memory. Where its
+			// features can't be read, it is taken at its word.
 			if (
 				isKantelError(error) &&
 				memoryDroppedOnHost(error) &&
-				(await featuresOf(hostId).catch((): readonly string[] => [])).includes(HOST_FEATURES.startMemoryDropped)
+				(await featuresOf(hostId).then(
+					(features) => features.includes(HOST_FEATURES.startMemoryDropped),
+					() => true,
+				))
 			) {
 				throw bootDroppedMemory(error);
 			}
@@ -115,12 +119,15 @@ export function createBackendBoots(options: BackendBootsOptions): BackendBoots {
 			if (isKantelError(error) && unanswered(error)) throw startOutcomeUnknown(error);
 			throw error;
 		}
+		// Its host had no memory of it left (it is kept in RAM, which a reboot empties), was to let it go, or never had any.
+		const bootedCold = sandbox.source === "boot";
 		const statuses = mounts.status(sandbox);
-		return {
-			...(await placed(sandboxId, sandbox, hostId, statuses === undefined ? {} : { mounts: statuses })),
-			// Its host had no memory of it left (it is kept in RAM, which a reboot empties), was to let it go, or never had any.
-			...(sandbox.source === "boot" ? { bootedCold: true } : {}),
-		};
+		try {
+			const placement = await placed(sandboxId, sandbox, hostId, statuses === undefined ? {} : { mounts: statuses });
+			return { ...placement, ...(bootedCold ? { bootedCold } : {}) };
+		} catch (error) {
+			throw isKantelError(error) && unanswered(error) ? startOutcomeUnknown(error, bootedCold) : error;
+		}
 	}
 
 	/**
