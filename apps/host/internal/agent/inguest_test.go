@@ -413,6 +413,27 @@ func TestWhatIsCutOffIsToldAgain(t *testing.T) {
 	}
 }
 
+// A guest that took its certificates is asked again, by the host itself, where that couldn't be recorded.
+func TestATrustThatCantBeRecordedIsMadeAgain(t *testing.T) {
+	defer func(d time.Duration) { trustAgain = d }(trustAgain)
+	trustAgain = 5 * time.Millisecond
+	h, tier, calls := slowHost(t)
+	answer := calls(proto.MethodEgress, rules(20, "a.example.com"))
+	<-tier.asked
+	inTheWay := h.cfg.Root + "/egress-ca/sbx_1.guest.tmp"
+	if err := os.Mkdir(inTheWay, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tier.answer()
+	if err := <-answer; err == nil {
+		t.Fatal("what couldn't be recorded was answered as done")
+	}
+	if err := os.Remove(inTheWay); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the guest is known to trust them", func() bool { return h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) })
+}
+
 // A change is said to be taken once its rules are in force and only the guest is left, and not where nothing is. A guest that
 // then fails is given its certificates again by the host itself, until it takes them, with nothing sent again.
 func TestAChangeIsSaidToBeTakenBeforeItsGuestAnswers(t *testing.T) {
