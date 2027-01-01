@@ -379,7 +379,7 @@ func reportNew(c *cli.Context, sandbox *api.Sandbox, ref string, raw json.RawMes
 // it ref.
 func newText(c *cli.Context, sandbox api.Sandbox, ref string, ports []api.ExposedPort) string {
 	s := c.Style
-	what := fmt.Sprintf("%s (%s): %s%s, %s.", s.Paint(cli.Bold, sandbox.ID), sandbox.Name, KindOf(sandbox), diskOf(sandbox), s.State(StateOf(sandbox)))
+	what := fmt.Sprintf("%s (%s): %s, %s.", s.Paint(cli.Bold, sandbox.ID), sandbox.Name, machineOf(sandbox), s.State(StateOf(sandbox)))
 	if sandbox.State == api.SandboxStateError {
 		return "Couldn't start " + what + "\n" + whatNext(c, sandbox)
 	}

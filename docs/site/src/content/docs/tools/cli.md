@@ -149,7 +149,7 @@ kantel new --type microvm --name fix-login-bug --label ticket=PROJ-12
 ```
 
 ```
-Created sbx_g2yy5jhyqr (fix-login-bug): microvm default, running.
+Created sbx_g2yy5jhyqr (fix-login-bug): microvm, 2 vCPU, 4 GB memory, 20 GB disk, running.
   Run a command:  kantel exec fix-login-bug -- echo hello
   Open a shell:   kantel ssh fix-login-bug
   Stop it:        kantel stop fix-login-bug

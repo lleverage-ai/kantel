@@ -67,9 +67,9 @@ func listCommand() *cli.Command {
 			c.Emit(raw, page, func() string {
 				if len(page.Items) == 0 {
 					if all {
-						return "No sandboxes."
+						return noSandboxes
 					}
-					return "No running sandboxes."
+					return noRunningSandboxes
 				}
 				// The next page's command keeps this one's filters: the cursor is an offset into the same filtered list.
 				command := []string{"kantel list"}
@@ -96,6 +96,12 @@ func listCommand() *cli.Command {
 		},
 	}
 }
+
+// What an empty list says: how to make a sandbox too.
+const (
+	noSandboxes        = "No sandboxes. To make one: kantel new"
+	noRunningSandboxes = "No running sandboxes. To make one: kantel new"
+)
 
 // onlyRunningShown is what a list without --all leaves out, where it can't say how many.
 const onlyRunningShown = "Stopped, paused and failed sandboxes aren't shown; --all shows them."
@@ -232,9 +238,9 @@ func listEveryAccount(c *cli.Context, client *api.Client, query *api.ListSandbox
 	c.Emit(nil, map[string]any{"items": found}, func() string {
 		if len(found) == 0 {
 			if query.All != nil {
-				return "No sandboxes."
+				return noSandboxes
 			}
-			return "No running sandboxes."
+			return noRunningSandboxes
 		}
 		var rows [][]string
 		for _, s := range found {

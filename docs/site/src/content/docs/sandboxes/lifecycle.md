@@ -248,7 +248,7 @@ curl -s -X PATCH "$KANTEL_URL/v1/sandboxes/sbx_4kq9x2mt" \
   -d '{"extendMinutes": 240}'
 ```
 
-Set `"autoStopMinutes": null` to turn auto-stop off, so it runs until you stop it. The same call renames a sandbox (`kantel rename <sandbox> <name>`), replaces its `labels` (send them all: the ones you leave out go) and changes its `visibility`.
+Set `"autoStopMinutes": null` to turn auto-stop off, so it runs until you stop it. With the CLI, these are `kantel extend <sandbox> 4h` and `kantel extend <sandbox> never`. The same call renames a sandbox (`kantel rename <sandbox> <name>`), replaces its `labels` (send them all: the ones you leave out go) and changes its `visibility`.
 
 `extendMinutes` and `autoStopMinutes` count from when the call arrives, so a retry a minute later moves the stop time a minute on. Send an `Idempotency-Key` to have a retry keep the first call's `stopsAt`.
 

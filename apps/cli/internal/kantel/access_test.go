@@ -68,11 +68,44 @@ func TestHelpHidesHostAndHostListMoved(t *testing.T) {
 	contains(t, "help", r.Stdout, "ssh <sandbox> [-- <command…>]")
 	r = run(t, []string{"host", "list"}, opts{})
 	eq(t, "moved exit", r.Code, 2)
-	contains(t, "moved", r.Stderr, "kantel-admin host list (your own hosts: kantel hosts list)")
-	r = run(t, []string{"host", "add"}, opts{})
-	eq(t, "add exit", r.Code, 2)
-	contains(t, "add", r.Stderr, "kantel hosts add")
-	eq(t, "calls", len(r.Calls), 0)
+	contains(t, "moved", r.Stderr, "use kantel hosts list (a deployment's operators: kantel-admin host)")
+	// Every command of hosts, by each of its words: none is run, nor taken for a sandbox to give a URL.
+	for _, command := range Program().Commands() {
+		word, ok := strings.CutPrefix(command.Name, "hosts ")
+		if !ok {
+			continue
+		}
+		r = run(t, []string{"host", word, "box-a", "--yes"}, opts{})
+		eq(t, word+" exit", r.Code, 2)
+		contains(t, word, r.Stderr, "use kantel hosts "+word+" ")
+		eq(t, word+" calls", len(r.Calls), 0)
+		contains(t, "help "+word, run(t, []string{"help", "host", word}, opts{}).Stdout, "use kantel hosts "+word+" ")
+	}
+	contains(t, "its other word", run(t, []string{"host", "delete", "box-a"}, opts{}).Stderr, "use kantel hosts rm ")
+	contains(t, "alone", run(t, []string{"host"}, opts{}).Stderr, "use kantel hosts, for your own machines")
+}
+
+// A group is found by its singular and its plural.
+func TestGroupsBySingularAndPlural(t *testing.T) {
+	program := Program()
+	for alias, group := range program.GroupAliases {
+		if help := run(t, []string{"help", alias}, opts{}); help.Code != 0 || help.Stdout != run(t, []string{"help", group}, opts{}).Stdout {
+			t.Errorf("help %s isn't help %s: %s%s", alias, group, help.Stdout, help.Stderr)
+		}
+	}
+	// host and agents are commands of their own, and telemetry has no other.
+	others := map[string]string{"sandbox": "sandboxes", "hosts": "", "agent": "", "telemetry": ""}
+	for _, g := range program.Groups {
+		other, known := others[g.Name]
+		if singular, plural := strings.CutSuffix(g.Name, "s"); !known && plural {
+			other = singular
+		} else if !known {
+			other = g.Name + "s"
+		}
+		if other != "" && program.GroupAliases[other] != g.Name {
+			t.Errorf("%s isn't found as %s", g.Name, other)
+		}
+	}
 }
 
 func TestDesktopOpensForAPersonOnly(t *testing.T) {

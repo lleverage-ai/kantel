@@ -133,16 +133,24 @@ func deleteCommand() *cli.Command {
 func extendCommand() *cli.Command {
 	return &cli.Command{
 		Name:    "extend",
-		Summary: "Move a sandbox's auto-stop to this long from now, or change its idle stop",
-		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "time", Optional: true}},
+		Summary: "Move a sandbox's auto-stop to this long from now, or turn it off; or change its idle stop",
+		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "time|never", Optional: true}},
 		Flags:   []cli.Flag{idleStop},
-		Details: "<time> is " + cli.TimeUnits + ": kantel extend <sandbox> 2h moves its stop to two hours from now.\n" +
+		Details: "A time is " + cli.TimeUnits + ": kantel extend <sandbox> 2h moves its auto-stop to two hours from now,\n" +
+			"for this run. kantel extend <sandbox> never turns its auto-stop off, for the runs after this one too.\n" +
 			"kantel extend <sandbox> --idle-stop 30m stops it once it goes 30 minutes unused, counting from now;\n" +
 			"--idle-stop never turns that off. Both may be given.",
+		Examples: []cli.Example{
+			{What: "Stop two hours from now", Line: "kantel extend sbx_4kq9x2mt 2h"},
+			{What: "Run until it is stopped, or has gone 30 minutes unused", Line: "kantel extend sbx_4kq9x2mt never --idle-stop 30m"},
+		},
 		Run: func(c *cli.Context) error {
 			body := api.UpdateSandboxBody{}
-			if m, ok := c.Optional(1); ok {
-				n, err := cli.Minutes(m, "<time>", 1)
+			m, given := c.Optional(1)
+			if m == "never" {
+				body.AutoStopMinutes = api.Null[int64]()
+			} else if given {
+				n, err := cli.Minutes(m, "the auto-stop", 1)
 				if err != nil {
 					return err
 				}
@@ -153,8 +161,8 @@ func extendCommand() *cli.Command {
 				return err
 			}
 			body.IdleStopMinutes = idle
-			if body.ExtendMinutes == nil && !idle.Set {
-				return cli.Usage("give the time to extend it by, or --idle-stop <time|never>")
+			if !given && !idle.Set {
+				return cli.Usage("give how long from now it is to auto-stop, or never; or --idle-stop <time|never>")
 			}
 			client, err := Client(c)
 			if err != nil {
@@ -166,10 +174,13 @@ func extendCommand() *cli.Command {
 				return err
 			}
 			c.Emit(raw, sandbox, func() string {
-				line := sandbox.ID + " " + string(sandbox.State)
+				autoStop := "never"
 				if sandbox.StopsAt != nil {
-					line = sandbox.ID + " stops " + cli.Until(*sandbox.StopsAt, now(c))
+					autoStop = "stops " + cli.Until(*sandbox.StopsAt, now(c))
+				} else if m, ok := sandbox.AutoStopMinutes.Get(); ok {
+					autoStop = "after " + cli.Duration(float64(m)*60)
 				}
+				line := sandbox.ID + " " + string(sandbox.State) + "\nauto-stop: " + autoStop
 				if idle.Set {
 					text := idleStopText(c, *sandbox)
 					if text == "" {

@@ -80,7 +80,8 @@ type Program struct {
 	GroupAliases map[string]string
 	// Deprecated are aliases kept for scripts, with what to use now, said on stderr each time.
 	Deprecated map[string]string
-	// Moved are commands that went elsewhere, with where.
+	// Moved are commands by words they no longer have, or never had, with what to use: one or two words. They come before
+	// any command or alias of the same words.
 	Moved map[string]string
 	// SubcommandAliases are other spellings of a subcommand's last word: `ls` for `list`, `rm` for `delete`.
 	SubcommandAliases map[string]string
@@ -315,6 +316,9 @@ func (p *Program) resolve(argv []string) resolution {
 		return out
 	}
 	typed := argv[words[0]]
+	if to, ok := p.Moved[typed]; ok && len(words) == 1 {
+		return resolution{kind: "moved", word: typed, moved: to}
+	}
 	first := typed
 	if a, ok := p.GroupAliases[typed]; ok {
 		first = a
@@ -395,6 +399,10 @@ func (p *Program) report(c *Context, err error, usage string) int {
 	return f.Exit
 }
 
+func (p *Program) movedText(r resolution) string {
+	return `there is no command "` + p.Name + " " + r.word + `": use ` + r.moved
+}
+
 func (p *Program) helpHint() string { return `"` + p.Name + ` help" lists the commands.` }
 
 func (p *Program) dispatch(c *Context, argv []string) (int, error) {
@@ -422,7 +430,7 @@ func (p *Program) dispatch(c *Context, argv []string) (int, error) {
 	r := p.resolve(argv)
 	switch r.kind {
 	case "moved":
-		return 0, Usage(r.word + " is for operators now: " + r.moved)
+		return 0, Usage(p.movedText(r))
 	case "unknown":
 		if r.word == "" {
 			return 0, UsageHint("give a command", p.helpHint())
