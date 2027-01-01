@@ -9,6 +9,7 @@ import { Disclosure, SegmentedControl, SelectField, TextField } from "../primiti
 import { Dialog } from "../primitives/dialog.tsx";
 import { type Loaded, useLoad } from "../primitives/load.ts";
 import { OrderedSelectField } from "../primitives/ordered-select.tsx";
+import { useOnScreenTimer } from "../primitives/page-shown.ts";
 import { doublings, SliderField } from "../primitives/slider.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import {
@@ -250,12 +251,7 @@ function useTemplatesRead(
 		};
 	}, [open, offered, generation]);
 	const wait = open && read.status === "ready" ? buildPollMs(read.value, pollMs) : undefined;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: each read schedules the next while a template builds.
-	useEffect(() => {
-		if (wait === undefined) return;
-		const timer = setTimeout(() => setGeneration((value) => value + 1), wait);
-		return () => clearTimeout(timer);
-	}, [wait, read]);
+	useOnScreenTimer(() => setGeneration((value) => value + 1), wait, read);
 	return read;
 }
 

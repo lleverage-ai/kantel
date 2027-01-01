@@ -16,6 +16,7 @@ import {
 import { Button, IconButton } from "../primitives/button.tsx";
 import { DAY, HOUR, MINUTE } from "../primitives/format.ts";
 import { ReconnectIcon } from "../primitives/lucide.tsx";
+import { afterOnScreen } from "../primitives/page-shown.ts";
 import { Notice } from "../primitives/surface.tsx";
 import { Tooltip } from "../primitives/tooltip.tsx";
 import type { Sandbox, SandboxesSource, SandboxProcess, UsagePoint, UsageRange, UsageSeries } from "./compute-model.ts";
@@ -391,16 +392,12 @@ export function usePolled<T>(
 		const read = latest.current;
 		if (read === undefined) return;
 		let live = true;
-		let timer: ReturnType<typeof setTimeout> | undefined;
+		let cancel: (() => void) | undefined;
 		const again = () => {
 			// At the same moments as the page's graphs, so that one request answers them all.
-			if (pollMs !== undefined) timer = setTimeout(tick, untilNextRead(pollMs));
+			if (pollMs !== undefined) cancel = afterOnScreen(Date.now() + untilNextRead(pollMs), tick);
 		};
 		const tick = () => {
-			if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-				timer = setTimeout(tick, pollMs ?? PROCESSES_POLL_MS);
-				return;
-			}
 			read(kept.current?.key === key ? kept.current.value : undefined).then(
 				(value) => {
 					if (!live) return;
@@ -419,10 +416,10 @@ export function usePolled<T>(
 				},
 			);
 		};
-		tick();
+		cancel = afterOnScreen(0, tick);
 		return () => {
 			live = false;
-			clearTimeout(timer);
+			cancel?.();
 		};
 	}, [key, pollMs, generation]);
 	return { ...state, reload: () => setGeneration((value) => value + 1) };

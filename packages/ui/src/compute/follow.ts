@@ -2,7 +2,7 @@
 // is read whole again when that fails or there is too much of it.
 
 import { type DependencyList, useEffect, useRef } from "react";
-import { usePageShown } from "../primitives/page-shown.ts";
+import { afterOnScreen, useOnScreenTimer } from "../primitives/page-shown.ts";
 
 /** How often Follow reads what is new, in milliseconds. */
 export const FOLLOW_MS = 5000;
@@ -14,15 +14,11 @@ const AGAIN_MS = 3000;
 
 /**
  * Reads what a page shows again, a while after each read ends, while `on`: it shows something unfinished that changes
- * with nothing to say so. Not while `reading`, which it would overtake, nor while the page is off screen.
+ * with nothing to say so. Not while `reading`, which it would overtake, nor while the page is off screen (it reads at
+ * once on return if one came due).
  */
 export function useReadAgain(on: boolean, reading: boolean, reload: () => void): void {
-	const shown = usePageShown();
-	useEffect(() => {
-		if (!on || reading || !shown) return;
-		const timer = setTimeout(reload, AGAIN_MS);
-		return () => clearTimeout(timer);
-	}, [on, reading, shown, reload]);
+	useOnScreenTimer(reload, on && !reading ? AGAIN_MS : undefined, reading);
 }
 
 /**
@@ -35,17 +31,16 @@ export function useFollow<T>(
 	{ read, take, again }: { read: () => Promise<T | undefined>; take: (newer: T) => void; again: () => void },
 	deps: DependencyList,
 ): void {
-	const shown = usePageShown();
 	const latest = useRef({ read, take, again });
 	latest.current = { read, take, again };
 	const readAt = useRef(Date.now());
 	// `deps` are the caller's, as for useEffect.
 	useEffect(() => {
-		if (!on || !shown) return;
+		if (!on) return;
 		let live = true;
-		let timer: ReturnType<typeof setTimeout> | undefined;
+		let cancel: (() => void) | undefined;
 		const next = () => {
-			timer = setTimeout(tick, Math.max(0, readAt.current + FOLLOW_MS - Date.now()));
+			cancel = afterOnScreen(readAt.current + FOLLOW_MS, () => void tick());
 		};
 		const tick = async () => {
 			readAt.current = Date.now();
@@ -59,7 +54,7 @@ export function useFollow<T>(
 		next();
 		return () => {
 			live = false;
-			clearTimeout(timer);
+			cancel?.();
 		};
-	}, [on, shown, ...deps]);
+	}, [on, ...deps]);
 }

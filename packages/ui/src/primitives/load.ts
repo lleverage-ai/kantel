@@ -2,6 +2,7 @@
 // few records from an API when they open (schedules, skills, memory); a feed that pages or polls has its own hook.
 
 import { type DependencyList, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useOnScreenTimer } from "./page-shown.ts";
 
 export type Loaded<T> =
 	| { readonly status: "loading" }
@@ -180,23 +181,7 @@ export function useLoad<T>(
 		setStale(reload, stale);
 		return () => setStale(reload, undefined);
 	}, [reload, stale]);
-	useEffect(() => {
-		if (stale === undefined || pending) return;
-		// Not behind another tab: it is tried as the page is looked at again.
-		let due = false;
-		const retry = () => {
-			if (due && document.visibilityState !== "hidden") reload();
-		};
-		const timer = setTimeout(() => {
-			due = true;
-			retry();
-		}, STALE_RETRY_MS);
-		document.addEventListener("visibilitychange", retry);
-		return () => {
-			clearTimeout(timer);
-			document.removeEventListener("visibilitychange", retry);
-		};
-	}, [stale, pending, reload]);
+	useOnScreenTimer(reload, stale !== undefined && !pending ? STALE_RETRY_MS : undefined, stale);
 	return { state, reload, pending };
 }
 

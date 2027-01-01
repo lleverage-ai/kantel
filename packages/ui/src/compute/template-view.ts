@@ -9,6 +9,7 @@
 // the reads that follow are on their way. New template's form is a smaller store of the same kind.
 
 import type { Loaded } from "../primitives/load.ts";
+import { afterOnScreen } from "../primitives/page-shown.ts";
 import type { Template, TemplateSnapshot, TemplatesSource, TemplateVersion } from "./compute-model.ts";
 import { type TemplateDraft, templateDraft, templateEditorChange, templateEditorInput } from "./template-draft.ts";
 import { buildPollMs, TEMPLATE_POLL_MS } from "./template-summary.ts";
@@ -51,7 +52,7 @@ export class TemplateView {
 	/** The newest read's number: an answer to an older one is dropped. */
 	#reading = 0;
 	#inFlight = false;
-	#timer: ReturnType<typeof setTimeout> | undefined;
+	#cancelTimer: (() => void) | undefined;
 	#live = false;
 	#editOnRead: boolean;
 	/** A read failed while the editor was open: it's made again when the editor closes. */
@@ -81,15 +82,15 @@ export class TemplateView {
 		this.#live = false;
 		this.#reading += 1;
 		this.#inFlight = false;
-		clearTimeout(this.#timer);
-		this.#timer = undefined;
+		this.#cancelTimer?.();
+		this.#cancelTimer = undefined;
 	}
 
 	/** Reads the three again now, keeping the last answer on screen meanwhile. */
 	readonly reload = (): void => {
 		if (!this.#live) return;
-		clearTimeout(this.#timer);
-		this.#timer = undefined;
+		this.#cancelTimer?.();
+		this.#cancelTimer = undefined;
 		this.#reading += 1;
 		const reading = this.#reading;
 		this.#inFlight = true;
@@ -152,8 +153,8 @@ export class TemplateView {
 	};
 
 	#open(template: Template): void {
-		clearTimeout(this.#timer);
-		this.#timer = undefined;
+		this.#cancelTimer?.();
+		this.#cancelTimer = undefined;
 		this.#missed = false;
 		this.#set({ ...this.#state, editing: { template, draft: templateDraft(template) } });
 	}
@@ -178,12 +179,12 @@ export class TemplateView {
 
 	/** Sets the next read's timer: while a build runs, no read is on its way and the editor is closed. */
 	#schedule(): void {
-		clearTimeout(this.#timer);
-		this.#timer = undefined;
+		this.#cancelTimer?.();
+		this.#cancelTimer = undefined;
 		const { read, editing } = this.#state;
 		if (!this.#live || this.#inFlight || editing !== undefined || read.status !== "ready") return;
 		const wait = buildPollMs([read.value.template], this.#options.pollMs, read.value.snapshots);
-		if (wait !== undefined) this.#timer = setTimeout(this.reload, wait);
+		if (wait !== undefined) this.#cancelTimer = afterOnScreen(Date.now() + wait, this.reload);
 	}
 
 	#set(state: TemplateViewState): void {

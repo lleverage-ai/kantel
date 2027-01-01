@@ -10,7 +10,7 @@ import { useNow } from "../primitives/clock.ts";
 import { Disclosure, TextField } from "../primitives/controls.tsx";
 import { useLoad } from "../primitives/load.ts";
 import { CommandBlock } from "../primitives/one-time-secret.tsx";
-import { usePageShown } from "../primitives/page-shown.ts";
+import { afterOnScreen, usePageShown } from "../primitives/page-shown.ts";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { StatusLabel } from "../primitives/status.tsx";
 import { Notice } from "../primitives/surface.tsx";
@@ -226,15 +226,11 @@ const NO_HOSTS: ReadonlySet<string> = new Set();
 function readUntil(read: () => Promise<boolean>, first: number): () => void {
 	let live = true;
 	let wait = POLL_MS;
-	let timer: ReturnType<typeof setTimeout>;
+	let cancel: (() => void) | undefined;
 	const again = (done: boolean) => {
-		if (live && !done) timer = setTimeout(tick, wait);
+		if (live && !done) cancel = afterOnScreen(Date.now() + wait, tick);
 	};
 	const tick = () => {
-		if (document.visibilityState === "hidden") {
-			document.addEventListener("visibilitychange", tick, { once: true });
-			return;
-		}
 		read().then(
 			(done) => {
 				wait = POLL_MS;
@@ -246,11 +242,10 @@ function readUntil(read: () => Promise<boolean>, first: number): () => void {
 			},
 		);
 	};
-	timer = setTimeout(tick, first);
+	cancel = afterOnScreen(Date.now() + first, tick);
 	return () => {
 		live = false;
-		clearTimeout(timer);
-		document.removeEventListener("visibilitychange", tick);
+		cancel?.();
 	};
 }
 

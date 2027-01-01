@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
-import type { UsageSeries } from "./compute-model.ts";
-import { gbText, lineOf, mergeSeries, ofGb, untilNextRead, usageText } from "./live-usage.ts";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { UsageRead, UsageSeries } from "./compute-model.ts";
+import { gbText, lineOf, mergeSeries, ofGb, untilNextRead, usageText, useLiveUsage } from "./live-usage.ts";
 import { linePoints, lineSegments } from "./parts.tsx";
 import { STUB_INTERVAL_MS, stubUsage } from "./usage-stub.ts";
 
@@ -144,5 +146,57 @@ describe("a graph's line", () => {
 		const [half, over] = linePoints([4, 12], { width: 10, height: 11, max: 8 });
 		expect(half?.[1]).toBeCloseTo(5.5);
 		expect(over?.[1]).toBe(1);
+	});
+});
+
+function LiveUsageProbe({ read }: { read: UsageRead }) {
+	useLiveUsage(read, "sbx_1", { pollMs: 5_000 });
+	return null;
+}
+
+describe("useLiveUsage", () => {
+	const listens = { addEventListener: () => {}, removeEventListener: () => {} };
+	const told = new Set<() => void>();
+	const page = {
+		...listens,
+		nodeType: 9,
+		activeElement: null,
+		visibilityState: "visible",
+		addEventListener: (type: string, changed: () => void) => type === "visibilitychange" && told.add(changed),
+		removeEventListener: (_: string, changed: () => void) => told.delete(changed),
+	};
+	const show = (visibilityState: string) =>
+		act(async () => {
+			page.visibilityState = visibilityState;
+			for (const changed of [...told]) changed();
+		});
+	beforeEach(() => {
+		page.visibilityState = "visible";
+		told.clear();
+		vi.useFakeTimers();
+		vi.stubGlobal("document", page);
+		vi.stubGlobal("window", { ...listens, document: page, HTMLIFrameElement: class {} });
+		vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	});
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		vi.useRealTimers();
+	});
+
+	it("pauses while hidden and reads at once on return when due", async () => {
+		const read = vi.fn<UsageRead>(async () => series([Date.now()]));
+		const root = createRoot({ ...listens, nodeType: 1, tagName: "DIV", ownerDocument: page } as unknown as Element);
+		await act(async () => root.render(createElement(LiveUsageProbe, { read })));
+		expect(read).toHaveBeenCalledTimes(1);
+
+		await show("hidden");
+		expect(vi.getTimerCount()).toBe(0);
+		await act(async () => vi.advanceTimersByTimeAsync(30_000));
+		expect(read).toHaveBeenCalledTimes(1);
+
+		await show("visible");
+		expect(read).toHaveBeenCalledTimes(2);
+		await act(async () => root.unmount());
+		expect(told.size).toBe(0);
 	});
 });

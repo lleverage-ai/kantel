@@ -1,5 +1,6 @@
 import type { ThemePreference } from "@kantel/contracts";
 import {
+	afterOnScreen,
 	Button,
 	ComputeConsole,
 	type ComputeSource,
@@ -271,20 +272,26 @@ export interface ConnectWithRetryOptions {
  * exponential backoff (`RETRY_DELAYS_MS`). Stops on `ready`, `refused`, `unauthenticated`, or cancellation.
  */
 export function connectWithRetry(options: ConnectWithRetryOptions): () => void {
-	const schedule = options.schedule ?? ((fn, ms) => setTimeout(fn, ms));
+	const customSchedule = options.schedule;
 	const cancelSchedule = options.cancelSchedule ?? ((id) => clearTimeout(id));
 	let live = true;
-	let timer: ReturnType<typeof setTimeout> | undefined;
+	let cancelPending: (() => void) | undefined;
 	let controller: AbortController | undefined;
 	let attempt = 0;
 
 	const scheduleNext = () => {
 		const delay = retryDelayMs(attempt);
 		attempt += 1;
-		timer = schedule(() => {
-			timer = undefined;
+		const fire = () => {
+			cancelPending = undefined;
 			if (live) run();
-		}, delay);
+		};
+		if (customSchedule !== undefined) {
+			const id = customSchedule(fire, delay);
+			cancelPending = () => cancelSchedule(id);
+		} else {
+			cancelPending = afterOnScreen(Date.now() + delay, fire);
+		}
 	};
 
 	const run = () => {
@@ -307,7 +314,8 @@ export function connectWithRetry(options: ConnectWithRetryOptions): () => void {
 	run();
 	return () => {
 		live = false;
-		if (timer !== undefined) cancelSchedule(timer);
+		cancelPending?.();
+		cancelPending = undefined;
 		controller?.abort();
 	};
 }

@@ -4,10 +4,10 @@
 // got), moved and where to, or was skipped or failed, and why. Kantel carries it on with the page closed, and through a
 // control plane restart; undraining the host stops it.
 
-import { useEffect } from "react";
 import { Button } from "../primitives/button.tsx";
 import { plural } from "../primitives/format.ts";
 import { useLoad, useReloadOn } from "../primitives/load.ts";
+import { useOnScreenTimer } from "../primitives/page-shown.ts";
 import { SideScroll } from "../primitives/side-scroll.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { StatusLabel } from "../primitives/status.tsx";
@@ -309,11 +309,7 @@ export function useHostEvacuation(source: HostsSource, host: Host, poll = true) 
 		[source, host.id, shown],
 	);
 	const running = state.status === "ready" && state.value?.state === "running";
-	useEffect(() => {
-		if (!poll || !running || pending) return;
-		const timer = setTimeout(reload, EVACUATION_POLL_MS);
-		return () => clearTimeout(timer);
-	}, [poll, running, pending, reload]);
+	useOnScreenTimer(reload, poll && running && !pending ? EVACUATION_POLL_MS : undefined, state);
 	useReloadOn(`${host.evacuation?.startedAt}:${host.evacuation?.state}`, reload);
 	return { shown, state, reload };
 }

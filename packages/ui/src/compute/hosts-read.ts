@@ -1,8 +1,8 @@
 // Reading the hosts and their pools for the Hosts page, with what the page changed shown until a read has it.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLoad } from "../primitives/load.ts";
-import { usePageShown } from "../primitives/page-shown.ts";
+import { useOnScreenTimer } from "../primitives/page-shown.ts";
 import type { HostsSource, Pool } from "./compute-model.ts";
 import type { HostsRead } from "./console-access.ts";
 
@@ -58,18 +58,8 @@ export function useHosts({ state, reload: reloadHosts, pending }: HostsRead, rel
 	// Never while a read is under way, so a slow one isn't dropped, nor while the page is off screen: it is read as it is
 	// shown again, where it would have been since.
 	const awaiting = hosts?.some((host) => host.updating !== undefined || host.evacuation?.state === "running") ?? false;
-	const shown = usePageShown();
-	const readAt = useRef(0);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `state` is that there was another read.
-	useEffect(() => {
-		readAt.current = Date.now();
-	}, [state]);
-	useEffect(() => {
-		if (!poll || !shown || pending || state.status !== "ready") return;
-		const due = readAt.current + (awaiting ? UPDATE_POLL_MS : REFRESH_MS);
-		const timer = setTimeout(reload, Math.max(0, due - Date.now()));
-		return () => clearTimeout(timer);
-	}, [awaiting, poll, shown, pending, reload, state]);
+	const wait = poll && !pending && state.status === "ready" ? (awaiting ? UPDATE_POLL_MS : REFRESH_MS) : undefined;
+	useOnScreenTimer(reload, wait, state);
 
 	return { hosts, failed: state.status === "error" ? state : undefined, reload, change };
 }

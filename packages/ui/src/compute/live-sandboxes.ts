@@ -5,6 +5,7 @@
 
 import { useEffect, useRef } from "react";
 import { gotNoAnswer, keepRead, lastRead } from "../primitives/load.ts";
+import { afterOnScreen } from "../primitives/page-shown.ts";
 import { FOLLOWED_POLL_MS, type Sandbox, type SandboxesSource } from "./compute-model.ts";
 
 /** How long a burst of changes (a bulk stop, starting then running) is gathered into one read. */
@@ -128,8 +129,8 @@ export interface TimedRead {
 
 /**
  * Reads the page again on a timer, once: `wait` from now, or, while the source's feed is alive and says what changes,
- * `FOLLOWED_POLL_MS` from the last read. A feed that dies meanwhile is noticed within `wait`. Answers a function that
- * stops.
+ * `FOLLOWED_POLL_MS` from the last read. A feed that dies meanwhile is noticed within `wait`. Pauses while the tab is
+ * hidden, and reads at once on return if one came due. Answers a function that stops.
  */
 export function readOnTimer(
 	source: Pick<SandboxesSource, "following">,
@@ -138,13 +139,17 @@ export function readOnTimer(
 	{ wait, readAt, answered }: TimedRead,
 ): () => void {
 	const due = () => answered || source.following?.(accountId) !== true || Date.now() >= readAt + FOLLOWED_POLL_MS;
-	const next = (): ReturnType<typeof setTimeout> =>
-		setTimeout(() => {
+	let active: (() => void) | undefined;
+	const schedule = (at: number) => {
+		active = undefined;
+		const stop = afterOnScreen(at, () => {
 			if (due()) reload();
-			else timer = next();
-		}, wait);
-	let timer = next();
-	return () => clearTimeout(timer);
+			else schedule(Date.now() + wait);
+		});
+		active ??= stop;
+	};
+	schedule(Math.max(Date.now(), readAt) + wait);
+	return () => active?.();
 }
 
 /** `readOnTimer` for a page, after each `read` of what it shows; never without a `wait`. */
@@ -252,14 +257,14 @@ export class ListKeeper {
 		void Promise.all(reads).then(() => {
 			this.#reading = false;
 			this.#next();
-			if (this.#waiting || this.#unanswered.size === 0) return;
+			if (this.#listing || this.#waiting || this.#unanswered.size === 0) return;
 			this.#waiting = true;
-			setTimeout(() => {
+			afterOnScreen(Date.now() + READ_AGAIN_MS, () => {
 				this.#waiting = false;
 				const again = new Map([...this.#unanswered].map((id) => [id, false]));
 				this.#unanswered.clear();
 				this.changed(again);
-			}, READ_AGAIN_MS);
+			});
 		});
 	}
 }

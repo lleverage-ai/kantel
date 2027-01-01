@@ -208,10 +208,26 @@ describe("what the open dialog asks for", () => {
 
 	describe("again", () => {
 		const listens = { addEventListener: () => {}, removeEventListener: () => {} };
+		const told = new Set<() => void>();
+		const page = {
+			...listens,
+			nodeType: 9,
+			activeElement: null,
+			visibilityState: "visible",
+			addEventListener: (type: string, changed: () => void) => type === "visibilitychange" && told.add(changed),
+			removeEventListener: (_: string, changed: () => void) => told.delete(changed),
+		};
+		const show = (visibilityState: string) =>
+			act(async () => {
+				page.visibilityState = visibilityState;
+				for (const changed of [...told]) changed();
+			});
 		beforeEach(() => {
+			page.visibilityState = "visible";
+			told.clear();
 			vi.useFakeTimers();
-			const document = { ...listens, nodeType: 9, activeElement: null };
-			vi.stubGlobal("window", { ...listens, document, HTMLIFrameElement: class {} });
+			vi.stubGlobal("document", page);
+			vi.stubGlobal("window", { ...listens, document: page, HTMLIFrameElement: class {} });
 			vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 		});
 		afterEach(() => {
@@ -225,12 +241,11 @@ describe("what the open dialog asks for", () => {
 				given.push(last);
 				return answers[Math.min(given.length, answers.length) - 1] ?? null;
 			};
-			const { document } = window;
 			const root = createRoot({
 				...listens,
 				nodeType: 1,
 				tagName: "DIV",
-				ownerDocument: document,
+				ownerDocument: page,
 			} as unknown as Element);
 			await act(async () => root.render(createElement(Polls, { load, pollMs })));
 			await act(async () => vi.advanceTimersByTimeAsync(59_000));
@@ -245,6 +260,28 @@ describe("what the open dialog asks for", () => {
 
 		it("reads once of a sandbox that has nothing more to come", async () => {
 			expect(await inAMinute(undefined, [1])).toEqual([undefined]);
+		});
+
+		it("stops its timer while the tab is hidden, and reads at once on return if one came due", async () => {
+			const load = vi.fn(async (last: number | null | undefined) => (last ?? 0) + 1);
+			const root = createRoot({
+				...listens,
+				nodeType: 1,
+				tagName: "DIV",
+				ownerDocument: page,
+			} as unknown as Element);
+			await act(async () => root.render(createElement(Polls, { load, pollMs: 60_000 })));
+			expect(load).toHaveBeenCalledTimes(1);
+
+			await show("hidden");
+			expect(vi.getTimerCount()).toBe(0);
+			await act(async () => vi.advanceTimersByTimeAsync(180_000));
+			expect(load).toHaveBeenCalledTimes(1);
+
+			await show("visible");
+			expect(load).toHaveBeenCalledTimes(2);
+			await act(async () => root.unmount());
+			expect(told.size).toBe(0);
 		});
 	});
 });

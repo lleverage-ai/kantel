@@ -176,6 +176,63 @@ describe("readOnTimer", () => {
 		vi.advanceTimersByTime(FOLLOWED_POLL_MS * 2);
 		expect(reload).not.toHaveBeenCalled();
 	});
+
+	it("pauses while the tab is hidden, and reads at once on return only when one came due", () => {
+		const told = new Set<() => void>();
+		const page = {
+			visibilityState: "visible",
+			addEventListener: (type: string, changed: () => void) => type === "visibilitychange" && told.add(changed),
+			removeEventListener: (_: string, changed: () => void) => told.delete(changed),
+		};
+		const show = (visibilityState: string) => {
+			page.visibilityState = visibilityState;
+			for (const changed of [...told]) changed();
+		};
+		vi.stubGlobal("document", page);
+		try {
+			// Followed: silent while hidden, no spurious read when returning early, immediate read once FOLLOWED_POLL_MS passed.
+			const reload = vi.fn();
+			let alive = true;
+			const stop = readOnTimer({ following: () => alive }, "acc_1", reload, {
+				wait: HOST_CHECK_POLL_MS,
+				readAt: Date.now(),
+				answered: false,
+			});
+			show("hidden");
+			expect(vi.getTimerCount()).toBe(0);
+			vi.advanceTimersByTime(HOST_CHECK_POLL_MS * 3);
+			expect(reload).not.toHaveBeenCalled();
+			show("visible");
+			expect(reload).not.toHaveBeenCalled();
+
+			// Hidden past FOLLOWED_POLL_MS: reads at once on return.
+			show("hidden");
+			vi.advanceTimersByTime(FOLLOWED_POLL_MS);
+			expect(reload).not.toHaveBeenCalled();
+			show("visible");
+			expect(reload).toHaveBeenCalledTimes(1);
+			stop();
+
+			// Feed dies while hidden: silent until return, then reads at once.
+			const reloadDead = vi.fn();
+			alive = true;
+			const stopDead = readOnTimer({ following: () => alive }, "acc_1", reloadDead, {
+				wait: HOST_CHECK_POLL_MS,
+				readAt: Date.now(),
+				answered: false,
+			});
+			show("hidden");
+			alive = false;
+			vi.advanceTimersByTime(HOST_CHECK_POLL_MS * 2);
+			expect(reloadDead).not.toHaveBeenCalled();
+			show("visible");
+			expect(reloadDead).toHaveBeenCalledTimes(1);
+			stopDead();
+			expect(told.size).toBe(0);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
 });
 
 describe("ListKeeper", () => {
