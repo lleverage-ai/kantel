@@ -64,6 +64,12 @@ describe("the OTLP payloads", () => {
 		]);
 		const record = resourceLogs?.scopeLogs[0]?.logRecords[0];
 		expect(record?.timeUnixNano).toBe("1700000000000000000");
+		// One its host reported later than it happened has both times.
+		const late = { ...event, data: { ...event.data, occurredAt: 1_690_000_000_000 } };
+		expect(otlpLogs("acc_1", [{ event: late }]).resourceLogs[0]?.scopeLogs[0]?.logRecords[0]).toMatchObject({
+			timeUnixNano: "1690000000000000000",
+			observedTimeUnixNano: "1700000000000000000",
+		});
 		expect(record?.severityText).toBe("INFO");
 		expect(record?.body).toEqual({ stringValue: "sandbox.running" });
 		expect(record?.attributes).toEqual(

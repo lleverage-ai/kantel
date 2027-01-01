@@ -44,6 +44,7 @@ export interface HostMessage {
 		| "heartbeat"
 		| "usage"
 		| "usage.ack"
+		| "signing.ack"
 		| "call"
 		| "result"
 		| "event"
@@ -73,7 +74,8 @@ export interface HostMessage {
 	/**
 	 * For `stream.ack`: the bytes of a file or port stream its receiver has taken so far, the sandbox's of a write or of
 	 * what a port is sent (host → Kantel), Kantel's reader's of a read or of what a port sends (Kantel → host). For `usage.ack` (Kantel → host): the `seq` of the newest
-	 * usage tick taken, which covers every earlier one of the run.
+	 * usage tick taken, which covers every earlier one of the run. For `signing.ack` (Kantel → host): the `signingBatch` of
+	 * the one batch whose decisions are all stored.
 	 */
 	readonly acked?: number;
 	/**
@@ -168,6 +170,13 @@ export interface HostWelcome {
 	 */
 	readonly usageAcks?: boolean;
 	/**
+	 * This Kantel acknowledges Git signing decisions: once a batch (`HostEvent.signingBatch`) is stored it answers
+	 * `{ "type": "signing.ack", "acked": signingBatch }`, until which the host keeps it, sending it again on its next
+	 * connection, or after a while on this one. A connection's first welcome decides it for the connection. Without it (an
+	 * older Kantel) a host is done with a batch once written.
+	 */
+	readonly signingAcks?: boolean;
+	/**
 	 * This Kantel carries forward omitted `stickyDisks`, `holdings` and `fetches` on heartbeats from the host's last
 	 * report on this connection, so a host may omit unchanged holdings between periodic resyncs.
 	 */
@@ -227,6 +236,10 @@ export interface HostEvent {
 	readonly egress?: readonly HostEgressRecord[];
 	/** For `signing`: a batch of host-side Git signing audit records. */
 	readonly signing?: readonly HostSigningRecord[];
+	/** For `signing`: the batch's number on a connection with `signingAcks`, which asks for a `signing.ack` of it. */
+	readonly signingBatch?: number;
+	/** For `signing`: how many decisions the host let go of since it last said, for want of room. */
+	readonly signingDropped?: number;
 	/** For `sandbox.mounts` (`HOST_EVENT_MOUNTS`): the sandbox, and its mounts' statuses now. */
 	readonly sandboxId?: string;
 	readonly mounts?: readonly HostMountStatus[];

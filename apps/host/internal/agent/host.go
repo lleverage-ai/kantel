@@ -113,6 +113,8 @@ type Host struct {
 	link *caller
 	// usageAcks says the link's welcome had UsageAcks: usage ticks wait for Kantel's usage.ack (usage.go).
 	usageAcks bool
+	// signingAcks says the link's welcome had SigningAcks: signing decisions wait for Kantel's signing.ack (signing.go).
+	signingAcks bool
 	// usage samples the host and its sandboxes while RunUsage runs (usage.go).
 	usage *usageSampler
 	// disk is what takes the space on the host's disk, measured now and then for the heartbeat (diskusage.go).
@@ -153,7 +155,7 @@ func New(cfg Config, version string, log *slog.Logger) (*Host, error) {
 	h.proxy.CAs = h.cas
 	h.egressLog = newEgressBatcher(h.sendEgress, h.connected)
 	h.proxy.OnRecord = h.egressLog.add
-	h.signingLog = newSigningBatcher(h.sendSigning, h.connected)
+	h.signingLog = newSigningBatcher(h.operations.run(), h.signingLink, h.sendSigning, h.log)
 	h.signing = signing.NewManager(signing.NewStore(h.fetchSigning))
 	h.signing.OnRecord = h.signingLog.add
 	dest, err := destinations(cfg)

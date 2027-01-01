@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
@@ -138,21 +139,43 @@ const (
 	signingBatch = 100
 	// signingInterval is the longest a record waits to be sent.
 	signingInterval = 2 * time.Second
-	// signingBuffer bounds what waits, for the next batch or for the host to be connected again: past it records are
-	// dropped, never waited for.
+	// signingBuffer bounds what is kept, for the next batch, for the host to be connected again or for Kantel to say it is
+	// stored: past it records are dropped, never waited for.
 	signingBuffer = 1000
+	// signingResend is how long a batch waits for its signing.ack before it is sent again on the same connection, Kantel
+	// having failed to store it. Longer than the answer takes through what holds a host's link for Kantel, which passes an
+	// ack on with the next heartbeat or so.
+	signingResend = 30 * time.Second
 )
 
+// keptSigning is a decision that Kantel hasn't said it has stored, and the batch it was last sent in, if any: that
+// batch's number, when it went, and the connection it went out on. On another, it goes again.
+type keptSigning struct {
+	proto.SigningRecord
+	batch int64
+	at    time.Time
+	link  *caller
+}
+
 // signingBatcher sends the host's signing decisions to Kantel in batches, as egressBatcher does the proxy's, but keeps
-// those made while disconnected to send after: what was signed then is what its owner can't have seen. add never blocks a
-// signature: records past the buffer are dropped and counted.
+// each until Kantel has stored it: what was signed while Kantel was away, or was lost with it, is what its owner can't
+// have seen. To a Kantel that doesn't acknowledge them (its welcome had no SigningAcks), one is done with once written. add
+// never blocks a signature: records past the buffer are dropped and counted.
 type signingBatcher struct {
-	send     func([]proto.SigningRecord) error
-	live     func() bool
+	// named and seq name each record (SigningRecord.ID): this run of the host, and the record's place in it.
+	named string
+	// link is the connection there is, nil without one, and whether Kantel acknowledges batches on it.
+	link     func() (link *caller, acks bool)
+	send     func(*caller, proto.Event) error
+	log      *slog.Logger
 	interval time.Duration
+	now      func() time.Time
 
 	mu      sync.Mutex
-	buf     []proto.SigningRecord
+	buf     []keptSigning
+	seq     int64
+	batches int64
+	// dropped are those let go of for want of room since it was last said.
 	dropped int64
 
 	kick chan struct{}
@@ -160,16 +183,24 @@ type signingBatcher struct {
 	once sync.Once
 }
 
-func newSigningBatcher(send func([]proto.SigningRecord) error, live func() bool) *signingBatcher {
-	return &signingBatcher{send: send, live: live, interval: signingInterval, kick: make(chan struct{}, 1), stop: make(chan struct{})}
+func newSigningBatcher(run string, link func() (*caller, bool), send func(*caller, proto.Event) error, log *slog.Logger) *signingBatcher {
+	return &signingBatcher{named: run, link: link, send: send, log: log, interval: signingInterval, now: time.Now, kick: make(chan struct{}, 1), stop: make(chan struct{})}
 }
 
 func (b *signingBatcher) add(r proto.SigningRecord) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.buf = append(b.buf, r)
+	b.seq++
+	r.ID = fmt.Sprintf("%s-%d", b.named, b.seq)
+	b.buf = append(b.buf, keptSigning{SigningRecord: r})
 	b.trim()
-	if len(b.buf) >= signingBatch {
+	unsent := 0
+	for _, k := range b.buf {
+		if k.batch == 0 {
+			unsent++
+		}
+	}
+	if unsent >= signingBatch {
 		select {
 		case b.kick <- struct{}{}:
 		default:
@@ -206,41 +237,97 @@ func (b *signingBatcher) run() {
 	}
 }
 
-// flush sends what waits, a batch at a time, once connected; a batch that can't be sent waits again, with the rest.
+// flush sends what is due on the connection there is, a batch at a time: what hasn't gone on it, and what has waited too
+// long there for its ack. A batch that can't be sent waits again, with the rest.
 func (b *signingBatcher) flush() {
-	for b.live == nil || b.live() {
-		b.mu.Lock()
-		n := min(len(b.buf), signingBatch)
-		if n == 0 {
-			b.mu.Unlock()
+	for {
+		link, acks := b.link()
+		if link == nil {
 			return
 		}
-		batch := slices.Clone(b.buf[:n])
-		b.buf = slices.Delete(b.buf, 0, n)
-		b.mu.Unlock()
-		if err := b.send(batch); err != nil {
-			b.mu.Lock()
-			b.buf = append(batch, b.buf...)
-			b.trim()
-			b.mu.Unlock()
+		e, dropped := b.next(link)
+		if len(e.Signing) == 0 {
 			return
+		}
+		batch := e.SigningBatch
+		if !acks {
+			e.SigningBatch = 0
+		}
+		if err := b.send(link, e); err != nil {
+			b.unsent(batch, dropped)
+			return
+		}
+		if dropped > 0 {
+			b.log.Warn("Git signing decisions dropped before the control plane had stored them", "dropped", dropped)
+		}
+		if !acks {
+			b.acked(batch)
 		}
 	}
+}
+
+// next is the next batch due on link, none when its records are empty, marked as sent there: before it is, as its ack may
+// come before the send returns.
+func (b *signingBatcher) next(link *caller) (e proto.Event, dropped int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.now()
+	e = proto.Event{Kind: "signing", At: now.UnixMilli()}
+	for i := range b.buf {
+		k := &b.buf[i]
+		if k.link == link && now.Sub(k.at) < signingResend {
+			continue
+		}
+		if len(e.Signing) == 0 {
+			b.batches++
+		}
+		k.batch, k.at, k.link = b.batches, now, link
+		e.Signing = append(e.Signing, k.SigningRecord)
+		if len(e.Signing) == signingBatch {
+			break
+		}
+	}
+	if len(e.Signing) > 0 {
+		dropped, b.dropped = b.dropped, 0
+		e.SigningBatch, e.SigningDropped = b.batches, dropped
+	}
+	return e, dropped
+}
+
+// unsent is a batch that couldn't be written, whose records, and count of those dropped, are still to be said.
+func (b *signingBatcher) unsent(batch, dropped int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i := range b.buf {
+		if b.buf[i].batch == batch {
+			b.buf[i].batch, b.buf[i].link = 0, nil
+		}
+	}
+	b.dropped += dropped
+}
+
+// acked lets go of a batch's records: Kantel has stored them, or won't say. Those sent again since wait for the newer
+// batch's ack.
+func (b *signingBatcher) acked(batch int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf = slices.DeleteFunc(b.buf, func(k keptSigning) bool { return batch > 0 && k.batch == batch })
 }
 
 func (b *signingBatcher) close() {
 	b.once.Do(func() { close(b.stop) })
 }
 
-// sendSigning sends one batch as a "signing" event over the current connection.
-func (h *Host) sendSigning(batch []proto.SigningRecord) error {
+// signingLink is the connection signing decisions go out on now, and whether Kantel acknowledges them there.
+func (h *Host) signingLink() (*caller, bool) {
 	h.mu.Lock()
-	c := h.link
-	h.mu.Unlock()
-	if c == nil {
-		return errDisconnected
-	}
+	defer h.mu.Unlock()
+	return h.link, h.signingAcks
+}
+
+// sendSigning sends one batch, a "signing" event, over link.
+func (h *Host) sendSigning(link *caller, e proto.Event) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return c.send(ctx, proto.Message{Type: "event", Event: &proto.Event{Kind: "signing", At: time.Now().UnixMilli(), Signing: batch}})
+	return link.send(ctx, proto.Message{Type: "event", Event: &e})
 }

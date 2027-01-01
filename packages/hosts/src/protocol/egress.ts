@@ -143,6 +143,11 @@ export interface HostSigningKey {
 
 /** One host-side Git signing decision, in a `signing` event. Never holds key material or commit bodies. */
 export interface HostSigningRecord {
+	/**
+	 * Names the decision, the same however often it is sent: one sent twice is kept once. Absent from a host from before
+	 * acknowledgements.
+	 */
+	readonly id?: string;
 	/** Milliseconds since the epoch. */
 	readonly at: number;
 	readonly sandboxId: string;

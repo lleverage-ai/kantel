@@ -581,6 +581,54 @@ describe("environment host-side Git signing", () => {
 		expect(webhookEvents).toContain("sandbox.git_sign_refused");
 	});
 
+	it("keeps one event of a decision however often its host reports it, and asks for those it couldn't store again", async () => {
+		const store = createMemoryStore();
+		let failing = "";
+		const { api, tom } = setup({
+			store: {
+				...store,
+				eventWrites: {
+					put: async (event) => {
+						if (failing !== "" && event.data.object === failing) throw new Error("store down");
+						return store.eventWrites.put(event);
+					},
+				},
+			},
+		});
+		const { id: sandboxId } = await tom.createSandbox({ name: "again", wait: true });
+		const at = Date.now();
+		const record = (n: number) => ({ id: `run-${n}`, at, sandboxId, allowed: true, object: `tree-${n}` });
+		const batch = [record(1), record(2), record(3)];
+		const objects = async () =>
+			(await tom.listEvents({ sandboxId, type: "sandbox.git_signed" })).items.map(({ data }) => data.object).sort();
+		failing = "tree-2";
+		await expect(api.service.recordSigning(STUB_HOST_ID, batch)).rejects.toThrow("store down");
+		expect(await objects()).toEqual(["tree-1", "tree-3"]);
+		failing = "";
+		await api.service.recordSigning(STUB_HOST_ID, batch);
+		await api.service.recordSigning(STUB_HOST_ID, batch);
+		expect(await objects()).toEqual(["tree-1", "tree-2", "tree-3"]);
+		// An older host's have no ID: each is an event of its own.
+		const { id: _, ...unnamed } = record(4);
+		await api.service.recordSigning(STUB_HOST_ID, [unnamed, unnamed]);
+		expect(await objects()).toEqual(["tree-1", "tree-2", "tree-3", "tree-4", "tree-4"]);
+	});
+
+	it("says when the host signed beside when it was heard of, unless that can't be so", async () => {
+		const now = 1_760_000_000_000;
+		const { api, tom } = setup({ now: () => now });
+		const { id: sandboxId } = await tom.createSandbox({ name: "late", wait: true });
+		const times = [now - 3_600_000, now + 30_000, now + 3_600_000, 0, 1.5, Number.NaN, "soon" as unknown as number];
+		await api.service.recordSigning(
+			STUB_HOST_ID,
+			times.map((at, n) => ({ id: `run-${n}`, at, sandboxId, allowed: true, object: `${n}` })),
+		);
+		const { items } = await tom.listEvents({ sandboxId, type: "sandbox.git_signed" });
+		const said = new Map(items.map(({ data }) => [data.object, data.occurredAt]));
+		expect(times.map((_, n) => said.get(`${n}`))).toEqual([times[0], times[1], ...Array(5).fill(undefined)]);
+		for (const { createdAt } of items) expect(createdAt).toBe(now);
+	});
+
 	it("batches sandbox and account look-ups in recordSigning without per-record reads", async () => {
 		const store = createMemoryStore();
 		const readBatches: string[][] = [];

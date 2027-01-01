@@ -7,12 +7,16 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/lleverage-ai/kantel/apps/host/internal/egress"
 	"github.com/lleverage-ai/kantel/apps/host/internal/isolate"
 	"github.com/lleverage-ai/kantel/apps/host/internal/microvm"
@@ -355,66 +359,41 @@ func TestForgetSigningDropsTheKey(t *testing.T) {
 }
 
 func TestSigningBatcher(t *testing.T) {
-	var mu sync.Mutex
-	var batches [][]proto.SigningRecord
-	fail, live := false, true
-	b := newSigningBatcher(func(batch []proto.SigningRecord) error {
-		mu.Lock()
-		defer mu.Unlock()
-		if fail {
-			return errors.New("connection gone")
-		}
-		batches = append(batches, batch)
-		return nil
-	}, func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return live
-	})
+	w := newSigningWire(false)
+	b := w.batcher()
 	for i := range 250 {
 		b.add(proto.SigningRecord{At: int64(i), SandboxID: "sbx_1", Allowed: i%2 == 0, Format: "gpg", ObjectType: "commit"})
 	}
 	b.flush()
-	mu.Lock()
-	if len(batches) != 3 || len(batches[0]) != signingBatch || len(batches[1]) != signingBatch || len(batches[2]) != 50 {
-		t.Fatalf("batches of %d", len(batches))
+	if len(w.sent) != 3 || len(w.sent[0].Signing) != signingBatch || len(w.sent[1].Signing) != signingBatch || len(w.sent[2].Signing) != 50 {
+		t.Fatalf("batches of %d", len(w.sent))
 	}
-	if r := batches[2][49]; r.At != 249 || r.Allowed || r.SandboxID != "sbx_1" {
+	if r := w.sent[2].Signing[49]; r.At != 249 || r.Allowed || r.SandboxID != "sbx_1" {
 		t.Fatalf("record %+v", r)
 	}
-	batches, live = nil, false
-	mu.Unlock()
+	if e := w.sent[0]; e.Kind != "signing" || e.SigningBatch != 0 || e.SigningDropped != 0 {
+		t.Fatalf("a Kantel that doesn't acknowledge them was asked to: %+v", e)
+	}
+	w.sent = nil
 	// What is made while disconnected, or can't be sent, goes once it can, in order.
-	sent := func() (at []int64) {
-		b.flush()
-		mu.Lock()
-		defer mu.Unlock()
-		for _, batch := range batches {
-			for _, r := range batch {
-				at = append(at, r.At)
-			}
-		}
-		return at
-	}
+	link := w.link
+	w.link = nil
 	b.add(proto.SigningRecord{At: 1})
-	if got := sent(); got != nil {
-		t.Fatalf("sent %v while disconnected", got)
+	if b.flush(); w.sent != nil {
+		t.Fatalf("sent %v while disconnected", w.sent)
 	}
-	mu.Lock()
-	live, fail = true, true
-	mu.Unlock()
+	w.link, w.fail = link, true
 	b.add(proto.SigningRecord{At: 2})
-	if got := sent(); got != nil {
-		t.Fatalf("sent %v over a connection that has gone", got)
+	if b.flush(); w.sent != nil {
+		t.Fatalf("sent %v over a connection that has gone", w.sent)
 	}
-	mu.Lock()
-	fail = false
-	mu.Unlock()
-	if got := sent(); !slices.Equal(got, []int64{1, 2}) || b.dropped != 0 {
-		t.Fatalf("sent %v once connected again, %d dropped", got, b.dropped)
+	w.fail = false
+	if b.flush(); !slices.Equal(w.ats(), []int64{1, 2}) || len(b.buf) != 0 {
+		t.Fatalf("sent %v once connected again, %d kept", w.ats(), len(b.buf))
 	}
 
-	// Past the buffer the newest go, refusals before what was signed.
+	// Past the buffer the newest go, refusals before what was signed, and how many is said once.
+	w.sent, w.link = nil, nil
 	for range signingBuffer - 1 {
 		b.add(proto.SigningRecord{})
 	}
@@ -422,19 +401,202 @@ func TestSigningBatcher(t *testing.T) {
 		b.add(proto.SigningRecord{Allowed: true})
 		b.add(proto.SigningRecord{})
 	}
-	b.mu.Lock()
 	signed := 0
 	for _, r := range b.buf {
 		if r.Allowed {
 			signed++
 		}
 	}
-	if len(b.buf) != signingBuffer || signed != 10 || b.dropped != 19 {
-		t.Fatalf("buffer %d with %d signed, dropped %d", len(b.buf), signed, b.dropped)
+	if len(b.buf) != signingBuffer || signed != 10 {
+		t.Fatalf("buffer %d with %d signed", len(b.buf), signed)
 	}
-	b.mu.Unlock()
+	w.link, w.fail = link, true
+	b.flush()
+	w.fail = false
+	b.flush()
+	if len(w.sent) != signingBuffer/signingBatch || w.sent[0].SigningDropped != 19 || w.sent[1].SigningDropped != 0 {
+		t.Fatalf("%d batches, the first saying %d dropped", len(w.sent), w.sent[0].SigningDropped)
+	}
 	b.close()
 	b.close()
+}
+
+// signingWire is the connection a signingBatcher sends on, and what went.
+type signingWire struct {
+	link *caller
+	acks bool
+	fail bool
+	now  time.Time
+	sent []proto.Event
+}
+
+func newSigningWire(acks bool) *signingWire {
+	return &signingWire{link: &caller{}, acks: acks, now: time.Unix(1_800_000_000, 0)}
+}
+
+func (w *signingWire) batcher() *signingBatcher {
+	b := newSigningBatcher("run", func() (*caller, bool) { return w.link, w.acks }, func(_ *caller, e proto.Event) error {
+		if w.fail {
+			return errors.New("connection gone")
+		}
+		w.sent = append(w.sent, e)
+		return nil
+	}, slog.New(slog.DiscardHandler))
+	b.now = func() time.Time { return w.now }
+	return b
+}
+
+// ats are the times of the records sent.
+func (w *signingWire) ats() (at []int64) {
+	for _, e := range w.sent {
+		for _, r := range e.Signing {
+			at = append(at, r.At)
+		}
+	}
+	return at
+}
+
+func ids(e proto.Event) (out []string) {
+	for _, r := range e.Signing {
+		out = append(out, r.ID)
+	}
+	return out
+}
+
+// A decision is kept until Kantel says its batch is stored: sent again on the next connection, or on this one when no word
+// comes, under the same ID, and then never again.
+func TestSigningBatchesAreKeptUntilAcknowledged(t *testing.T) {
+	w := newSigningWire(true)
+	b := w.batcher()
+	flushed := func() []proto.Event {
+		w.sent = nil
+		b.flush()
+		return w.sent
+	}
+	b.add(proto.SigningRecord{Allowed: true})
+	b.add(proto.SigningRecord{Allowed: true})
+	first := flushed()
+	if len(first) != 1 || first[0].SigningBatch == 0 || !slices.Equal(ids(first[0]), []string{"run-1", "run-2"}) {
+		t.Fatalf("sent %+v", first)
+	}
+	// One made since doesn't wait for that batch's ack, nor bring the batch again.
+	b.add(proto.SigningRecord{Allowed: true})
+	second := flushed()
+	if len(second) != 1 || !slices.Equal(ids(second[0]), []string{"run-3"}) {
+		t.Fatalf("sent %+v, want the third alone", second)
+	}
+	// Only the batch named is let go of: another may not have been stored.
+	b.acked(second[0].SigningBatch)
+	b.acked(0)
+	if got := flushed(); got != nil {
+		t.Fatalf("sent %+v again before its time", got)
+	}
+	w.now = w.now.Add(signingResend)
+	again := flushed()
+	if len(again) != 1 || !slices.Equal(ids(again[0]), []string{"run-1", "run-2"}) {
+		t.Fatalf("sent %+v with no ack, want the first two again", again)
+	}
+	w.link = &caller{}
+	moved := flushed()
+	if len(moved) != 1 || !slices.Equal(ids(moved[0]), []string{"run-1", "run-2"}) {
+		t.Fatalf("sent %+v on the next connection, want the first two again", moved)
+	}
+	b.acked(moved[0].SigningBatch)
+	w.link = &caller{}
+	if got := flushed(); got != nil || len(b.buf) != 0 {
+		t.Fatalf("sent %+v after its ack", got)
+	}
+
+	// The bound holds with all of it sent, for a Kantel that never says.
+	for range signingBuffer + 5 {
+		b.add(proto.SigningRecord{Allowed: true})
+		b.flush()
+	}
+	if len(b.buf) != signingBuffer || b.dropped != 5 {
+		t.Fatalf("%d kept, %d dropped", len(b.buf), b.dropped)
+	}
+}
+
+// Over the whole link: what a connection carried that Kantel never stored comes again on the next, and is let go of once
+// Kantel says it has it.
+func TestSigningDecisionsLostWithAConnectionComeAgainOnTheNext(t *testing.T) {
+	carried := make(chan proto.Event, 10)
+	var conns atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		if _, _, err := c.Read(r.Context()); err != nil { // the hello
+			return
+		}
+		write := func(m proto.Message) {
+			raw, _ := json.Marshal(m)
+			_ = c.Write(r.Context(), websocket.MessageText, raw)
+		}
+		write(proto.Message{Type: "welcome", Welcome: &proto.Welcome{HostID: "host_a", HeartbeatSeconds: 60, SigningAcks: true}})
+		first := conns.Add(1) == 1
+		for {
+			_, raw, err := c.Read(r.Context())
+			if err != nil {
+				return
+			}
+			var m proto.Message
+			if json.Unmarshal(raw, &m) != nil || m.Event == nil || m.Event.Kind != "signing" {
+				continue
+			}
+			carried <- *m.Event
+			if first {
+				return
+			}
+			write(proto.Message{Type: "signing.ack", Acked: m.Event.SigningBatch})
+		}
+	}))
+	t.Cleanup(srv.Close)
+	h := newLifecycleHost(t, newLifecycleTier())
+	h.tiers, h.order = map[string]Tier{}, nil
+	h.cfg.ControlPlane, h.cfg.Credential, h.cfg.HostID = srv.URL, "khc_test", "host_a"
+	h.version = "test"
+	h.signingLog = newSigningBatcher(h.operations.run(), h.signingLink, h.sendSigning, h.log)
+	h.signingLog.interval = 20 * time.Millisecond
+	go h.signingLog.run()
+	t.Cleanup(h.signingLog.close)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = h.Run(ctx, nil)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	h.signingLog.add(proto.SigningRecord{SandboxID: "sbx_1", Allowed: true})
+	next := func() proto.Event {
+		select {
+		case e := <-carried:
+			return e
+		case <-time.After(30 * time.Second):
+			t.Fatal("nothing was sent")
+			return proto.Event{}
+		}
+	}
+	lost, stored := next(), next()
+	if len(lost.Signing) != 1 || lost.Signing[0].ID == "" || !slices.Equal(ids(lost), ids(stored)) {
+		t.Fatalf("carried %+v, then %+v", lost, stored)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		h.signingLog.mu.Lock()
+		kept := len(h.signingLog.buf)
+		h.signingLog.mu.Unlock()
+		if kept == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("still kept after its ack")
+		}
+	}
 }
 
 // The event Kantel receives: kind "signing", the records under "signing", with nothing of a key.
