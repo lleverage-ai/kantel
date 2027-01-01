@@ -142,7 +142,7 @@ export const SCRATCH_EGRESS_LOG: readonly EgressEntry[] = [
 		decision: "denied",
 		// As the host records it: every refusal by the rules is `denied`, its reason saying which.
 		code: "denied",
-		reason: "example-tracker.io isn't on the proxy settings' allow list.",
+		reason: "example-tracker.io isn't on the account's allow list.",
 	}),
 	egressEntry("egr_s1", 5 * MINUTE, {
 		method: "CONNECT",

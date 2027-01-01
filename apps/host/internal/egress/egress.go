@@ -255,12 +255,15 @@ func (p *Proxy) record(rec Record) {
 type refusal struct {
 	status                        int
 	code, rule, variable, message string
+	// remedy follows message in the answer, where the account's own rules refused it: where to change them. The log has the
+	// message alone.
+	remedy string
 	// check is the answer to a proxy check, which carries its code in CheckHeader too.
 	check bool
 }
 
 func (f refusal) write(w io.Writer) error {
-	body := "kantel egress: " + sentence(f.message) + "\n"
+	body := "kantel egress: " + sentence(f.message+f.remedy) + "\n"
 	kind := "denied"
 	if f.status >= 500 {
 		kind = "error"
@@ -292,7 +295,7 @@ const maxReasonPhrase = 160
 // "Failed to fetch … 502  Bad Gateway (kantel egress: can't connect to …)"), so it alone tells the proxy's answer
 // from a destination's. Clients go by the code, never this text (RFC 9110, section 15).
 func (f refusal) reasonPhrase() string {
-	why := strings.TrimSuffix(sentence(f.message), ".")
+	why := strings.TrimSuffix(sentence(f.message+f.remedy), ".")
 	if len(why) > maxReasonPhrase {
 		why = strings.ToValidUTF8(why[:maxReasonPhrase], "") + "…"
 	}

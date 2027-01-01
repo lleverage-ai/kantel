@@ -17,7 +17,7 @@ Every command of `kantel` as `kantel help <command>` shows it. [Command line](/t
 - **Ports, SSH, desktop and browser:** [`port expose`](#kantel-port-expose), [`port list`](#kantel-port-list), [`port hide`](#kantel-port-hide), [`ssh`](#kantel-ssh), [`desktop`](#kantel-desktop), [`browser`](#kantel-browser)
 - **Snapshots:** [`snapshot list`](#kantel-snapshot-list), [`snapshot info`](#kantel-snapshot-info), [`snapshot take`](#kantel-snapshot-take), [`snapshot save`](#kantel-snapshot-save), [`snapshot files`](#kantel-snapshot-files), [`snapshot rm`](#kantel-snapshot-rm)
 - **Templates (experimental):** [`template list`](#kantel-template-list)
-- **Environments and egress:** [`env list`](#kantel-env-list), [`env create`](#kantel-env-create), [`env show`](#kantel-env-show), [`env delete`](#kantel-env-delete), [`env attach`](#kantel-env-attach), [`env detach`](#kantel-env-detach), [`env set`](#kantel-env-set), [`env unset`](#kantel-env-unset), [`env file`](#kantel-env-file), [`env file rm`](#kantel-env-file-rm), [`env signing`](#kantel-env-signing), [`env signing rm`](#kantel-env-signing-rm), [`env repo add`](#kantel-env-repo-add), [`env repo rm`](#kantel-env-repo-rm), [`env grant`](#kantel-env-grant), [`env grant rm`](#kantel-env-grant-rm), [`egress`](#kantel-egress), [`grant`](#kantel-grant), [`grant rm`](#kantel-grant-rm)
+- **Environments and egress:** [`env list`](#kantel-env-list), [`env create`](#kantel-env-create), [`env show`](#kantel-env-show), [`env delete`](#kantel-env-delete), [`env attach`](#kantel-env-attach), [`env detach`](#kantel-env-detach), [`env set`](#kantel-env-set), [`env unset`](#kantel-env-unset), [`env file`](#kantel-env-file), [`env file rm`](#kantel-env-file-rm), [`env signing`](#kantel-env-signing), [`env signing rm`](#kantel-env-signing-rm), [`env repo add`](#kantel-env-repo-add), [`env repo rm`](#kantel-env-repo-rm), [`env grant`](#kantel-env-grant), [`env grant rm`](#kantel-env-grant-rm), [`egress`](#kantel-egress), [`egress policy`](#kantel-egress-policy), [`egress policy allow`](#kantel-egress-policy-allow), [`egress policy deny`](#kantel-egress-policy-deny), [`grant`](#kantel-grant), [`grant rm`](#kantel-grant-rm)
 - **API keys and personal tokens:** [`key list`](#kantel-key-list), [`key create`](#kantel-key-create), [`key rotate`](#kantel-key-rotate), [`key revoke`](#kantel-key-revoke), [`token list`](#kantel-token-list), [`token create`](#kantel-token-create), [`token revoke`](#kantel-token-revoke)
 - **Accounts and organisations:** [`org list`](#kantel-org-list), [`org use`](#kantel-org-use), [`org show`](#kantel-org-show), [`org create`](#kantel-org-create), [`org join`](#kantel-org-join), [`org set`](#kantel-org-set), [`org usage`](#kantel-org-usage), [`org leave`](#kantel-org-leave), [`org delete`](#kantel-org-delete), [`member list`](#kantel-member-list), [`member role`](#kantel-member-role), [`member rm`](#kantel-member-rm), [`invite list`](#kantel-invite-list), [`invite create`](#kantel-invite-create), [`invite revoke`](#kantel-invite-revoke)
 - **Webhooks, events and telemetry:** [`webhook list`](#kantel-webhook-list), [`webhook create`](#kantel-webhook-create), [`webhook rm`](#kantel-webhook-rm), [`webhook test`](#kantel-webhook-test), [`events`](#kantel-events), [`telemetry get`](#kantel-telemetry-get), [`telemetry set`](#kantel-telemetry-set), [`telemetry rm`](#kantel-telemetry-rm)
@@ -1062,7 +1062,7 @@ Set a variable: plain, or protected so sandboxes get a placeholder and never the
 kantel env set <env> <NAME>[=<value>] [flags]
 ```
 
-A protected variable's value never enters a sandbox. Each sandbox gets a kph_… placeholder in its place, which the host's egress proxy swaps for the value only in requests to a --bind destination: &lt;host&gt;[/path-prefix][:METHOD,…], such as api.github.com or api.openai.com/v1/:POST,GET.
+A protected variable's value never enters a sandbox. Each sandbox gets a kph_… placeholder in its place, which the host's egress proxy swaps for the value only in requests to a --bind destination: &lt;domain&gt;[/path-prefix][:METHOD,…], such as api.github.com or api.openai.com/v1/:POST,GET.
 
 --value-stdin reads the value from stdin, which keeps it out of your shell history and the process list:
 
@@ -1076,7 +1076,7 @@ Setting a protected variable again with a new value rotates it: running sandboxe
 | --- | --- |
 | `--env <env>` | The environment, instead of the first argument |
 | `--protected` | Keep the value out of sandboxes: each gets a kph_… placeholder instead |
-| `--bind <host>[/path][:METHOD,…]` | Where a protected value may be sent; repeat it |
+| `--bind <domain>[/path][:METHOD,…]` | Where a protected value may be sent; repeat it |
 | `--value-stdin` | Read the value from stdin, which keeps it out of your shell history |
 | `--keep-value` | Change a protected variable's --bind without entering its value again |
 | `--plain` | Make a protected variable plain: sandboxes then get its value |
@@ -1185,13 +1185,13 @@ kantel env repo rm <env> <url> [flags]
 
 ### kantel env grant
 
-Allow or refuse requests to a host, by method and path, for every sandbox made from it.
+Allow or refuse requests to a domain, by method and path, for every sandbox made from it.
 
 ```sh
-kantel env grant <env> <allow|deny> <host> [flags]
+kantel env grant <env> <allow|deny> <domain> [flags]
 ```
 
-Grants apply on top of the account's proxy settings: the environment's, then the sandbox's own, and deny wins. A grant with --method or --path has the egress proxy open that host's HTTPS to read each request. Quote a pattern so your shell leaves its * alone:
+Grants apply on top of the account's policy (kantel egress policy): the environment's, then the sandbox's own, and deny wins. A grant with --method or --path has the egress proxy open that domain's HTTPS to read each request. Quote a pattern so your shell leaves its * alone:
 
 ```sh
 kantel env grant work deny api.github.com --method DELETE --path '/repos/**'
@@ -1218,22 +1218,78 @@ A sandbox's outbound requests: allowed or refused, and which protected variables
 kantel egress <sandbox> [flags]
 ```
 
-CODE/RULE is the X-Kantel-Proxy-Error code the sandbox saw, and the grant or setting that decided. Paths are kept without their query. An HTTPS tunnel the proxy doesn't open shows as one CONNECT, with no status: an HTTP error inside it (a 503, say) is the site's. The proxy's own failures show as upstream-failed.
+CODE/RULE is the X-Kantel-Proxy-Error code the sandbox saw, and the grant or setting that decided. Paths are kept without their query. An HTTPS tunnel the proxy doesn't open shows as one CONNECT, with no status: an HTTP error inside it (a 503, say) is the site's. The proxy's own failures show as upstream-failed. kantel egress policy shows what the account's sandboxes may reach.
 
 | Flag | What it does |
 | --- | --- |
 | `--denied` | Only the refused requests |
 | `--limit <n>` | At most this many, newest first (Kantel keeps 1000) |
 
-### kantel grant
+### kantel egress policy
 
-Allow or refuse one sandbox's requests to a host, by method and path.
+What every sandbox in the account may reach, and the domains it allows and denies.
 
 ```sh
-kantel grant <sandbox> <allow|deny> <host> [flags]
+kantel egress policy [flags]
 ```
 
-Grants apply on top of the account's proxy settings: the environment's, then the sandbox's own, and deny wins. A grant with --method or --path has the egress proxy open that host's HTTPS to read each request. Quote a pattern so your shell leaves its * alone:
+It is the console's Egress page: anything, only the allowed domains, or nothing. Deny wins. An environment's and a sandbox's own grants apply on top (kantel env show &lt;env&gt;, kantel egress &lt;sandbox&gt;). Choose between the three, or send requests on through a proxy of your own, on that page.
+
+```sh
+# What sandboxes may reach
+kantel egress policy
+
+# Let them all reach PyPI
+kantel egress policy allow pypi.org files.pythonhosted.org
+```
+
+### kantel egress policy allow
+
+Let every sandbox in the account reach a domain, or take it off the allowed ones.
+
+```sh
+kantel egress policy allow <domain…> [flags]
+```
+
+*.example.com is every subdomain, and not example.com itself. Running sandboxes have the change within seconds. For one environment's sandboxes or for one, or for some methods or paths: kantel env grant, kantel grant.
+
+| Flag | What it does |
+| --- | --- |
+| `--remove` | Take it off the list instead |
+
+```sh
+# Let them all reach GitHub
+kantel egress policy allow github.com '*.github.com'
+```
+
+### kantel egress policy deny
+
+Refuse every sandbox in the account a domain, or take it off the denied ones.
+
+```sh
+kantel egress policy deny <domain…> [flags]
+```
+
+*.example.com is every subdomain, and not example.com itself. Running sandboxes have the change within seconds. For one environment's sandboxes or for one, or for some methods or paths: kantel env grant, kantel grant.
+
+| Flag | What it does |
+| --- | --- |
+| `--remove` | Take it off the list instead |
+
+```sh
+# Refuse them all a domain, whatever else allows it
+kantel egress policy deny example.com
+```
+
+### kantel grant
+
+Allow or refuse one sandbox's requests to a domain, by method and path.
+
+```sh
+kantel grant <sandbox> <allow|deny> <domain> [flags]
+```
+
+Grants apply on top of the account's policy (kantel egress policy): the environment's, then the sandbox's own, and deny wins. A grant with --method or --path has the egress proxy open that domain's HTTPS to read each request. Quote a pattern so your shell leaves its * alone:
 
 ```sh
 kantel grant sbx_123 deny api.github.com --method DELETE --path '/repos/**'

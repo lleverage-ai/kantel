@@ -45,7 +45,7 @@ export function createProxyFixtures({ gate }: FixtureState): ProxySource {
 					);
 				}
 				const merged: ProxySettings = { ...current, ...rest };
-				// As with Kantel's API, nothing allowed is closed: closing empties the allow list, and Allowed hosts with
+				// As with Kantel's API, nothing allowed is closed: closing empties the allow list, and Allowed domains with
 				// none allowed reads back as closed.
 				const next: ProxySettings =
 					merged.policy === "closed"

@@ -59,7 +59,7 @@ export interface TemplateDraft {
 	readonly memory: string;
 	readonly variables: readonly TemplateVariableDraft[];
 	readonly setup: string;
-	/** Allowed hosts, comma separated: the template's allow-only grants with no methods or paths. */
+	/** Allowed domains, comma separated: the template's allow-only grants with no methods or paths. */
 	readonly hosts: string;
 }
 

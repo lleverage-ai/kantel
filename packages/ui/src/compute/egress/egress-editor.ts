@@ -130,7 +130,7 @@ export class EgressEditor {
 	}
 
 	/**
-	 * Chooses what sandboxes may reach. Allowed hosts needs a host for every sandbox: with none, Kantel's API reads it
+	 * Chooses what sandboxes may reach. Allowed domains needs a host for every sandbox: with none, Kantel's API reads it
 	 * back as Nothing, so `firstHost` is sent with it in one write, and nothing is open in between.
 	 */
 	choosePolicy(policy: EgressPolicy, firstHost?: string): Promise<ChangeResult> {
@@ -140,7 +140,7 @@ export class EgressEditor {
 		);
 	}
 
-	/** Adds a rule where it applies. One for every sandbox while sandboxes may reach nothing makes it Allowed hosts. */
+	/** Adds a rule where it applies. One for every sandbox while sandboxes may reach nothing makes it Allowed domains. */
 	addRule(rule: NewRule): Promise<ChangeResult> {
 		const { scope } = rule;
 		if (scope.kind === "account") {

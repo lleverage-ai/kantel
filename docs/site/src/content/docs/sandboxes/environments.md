@@ -20,7 +20,7 @@ An environment is a named set of things a sandbox gets. Make one for each kind o
 | Variables | Environment variables every command sees. A plain one holds its value. A [protected](#plain-and-protected-variables) one holds a placeholder, never the value |
 | Secret files | Files written into the sandbox once it runs, such as `~/.npmrc`. Kantel keeps their content encrypted and never shows it again, but the sandbox can read them |
 | Repositories | `https://` git repositories cloned into the sandbox once it runs, through the egress proxy |
-| Grants | Rules that allow or refuse requests by host, method and path, on top of the account's [proxy settings](/sandboxes/egress-proxy/#grants) |
+| Grants | Rules that allow or refuse requests by domain, method and path, on top of the account's [egress policy](/sandboxes/egress-proxy/#grants) |
 
 Changes apply to sandboxes made with the environment, or that it's attached to, after them. The exceptions are a protected variable's value and bindings, and grants, which running sandboxes pick up within seconds.
 
@@ -123,7 +123,7 @@ kph_7Qx2mR0cV9pLwE3nT8aZ4kYbJ6sHdF1gU5oNiC2q
 
 A program uses the placeholder as it would the token. When a request that carries it goes to a destination it is bound to, the host's egress proxy swaps it for the real value on the way out. A request that carries it anywhere else is refused.
 
-A binding is a host, and optionally a path prefix and methods. With `--bind`, that is `<host>[/path-prefix][:METHOD,METHOD]`:
+A binding is a domain, and optionally a path prefix and methods. With `--bind`, that is `<domain>[/path-prefix][:METHOD,METHOD]`:
 
 | `--bind` | The value may go to |
 | --- | --- |
@@ -153,13 +153,13 @@ It is never in the sandbox, its environment or its disk, a snapshot or a fork, t
 The proxy can swap a placeholder only in a request it can read. It reads:
 
 - plain HTTP requests;
-- HTTPS requests to a bound host, and to a host with a [grant](/sandboxes/egress-proxy/#grants) that names methods or paths.
+- HTTPS requests to a bound domain, and to one with a [grant](/sandboxes/egress-proxy/#grants) that names methods or paths.
 
-For those hosts the proxy ends TLS itself, with a certificate from a certificate authority of the sandbox's own. That authority can only sign for the bound hosts, its key never enters the sandbox, and its certificate is in the sandbox's system trust store. The proxy then opens its own TLS connection to the real host and checks that host's certificate against the usual public roots. It offers HTTP/1.1 only, and passes WebSocket upgrades through.
+For those domains the proxy ends TLS itself, with a certificate from a certificate authority of the sandbox's own. That authority can only sign for the bound domains, its key never enters the sandbox, and its certificate is in the sandbox's system trust store. The proxy then opens its own TLS connection to the real site and checks that site's certificate against the usual public roots. It offers HTTP/1.1 only, and passes WebSocket upgrades through.
 
-HTTPS to every other host is a tunnel the proxy passes on without reading, as it always has. A program that brings its own list of trusted certificates, rather than using the system's, has to be pointed at the system's to reach a bound host. Node, Bun and Python's `requests` already are: a microVM behind the proxy sets `NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE` to `/etc/ssl/certs/ca-certificates.crt`.
+HTTPS to every other domain is a tunnel the proxy passes on without reading, as it always has. A program that brings its own list of trusted certificates, rather than using the system's, has to be pointed at the system's to reach a bound domain. Node, Bun and Python's `requests` already are: a microVM behind the proxy sets `NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE` to `/etc/ssl/certs/ca-certificates.crt`.
 
-The proxy also turns a value back into its placeholder in what the host answers, so an API that echoes a request never hands the sandbox the value. It finds the value as it is and escaped up to two layers deep, as percent-escapes, JSON or HTML would write it. A value the API changes in some other way, such as base64 or a hash, gets through, so bind a value only to the hosts that should have it.
+The proxy also turns a value back into its placeholder in what the site answers, so an API that echoes a request never hands the sandbox the value. It finds the value as it is and escaped up to two layers deep, as percent-escapes, JSON or HTML would write it. A value the API changes in some other way, such as base64 or a hash, gets through, so bind a value only to the domains that should have it.
 
 ### Rotate a value
 
@@ -214,14 +214,14 @@ When the proxy refuses a request, or can't complete one, it answers the sandbox 
 | `placeholder-unbound` | The request carried a placeholder to a destination outside the variable's bindings. Nothing was sent |
 | `placeholder-unknown` | The request carried a placeholder that isn't this sandbox's, such as a fork's parent's. It is never swapped, and nothing was sent |
 | `secret-unavailable` | The host couldn't get the value from Kantel, such as while the control plane is unreachable. Nothing was sent |
-| `upstream-failed` | The proxy couldn't connect to the real host, or that host's certificate didn't check out |
+| `upstream-failed` | The proxy couldn't connect to the real site, or that site's certificate didn't check out |
 | `body-too-large` | The request's body was larger than the proxy reads to swap placeholders in |
 
 `denied`, `placeholder-unbound` and `placeholder-unknown` come with status 403, and `secret-unavailable` and `upstream-failed` with 502 or 503. A request refused before an HTTPS tunnel opens gets the same headers on its 403, though `curl` then shows only `CONNECT tunnel failed, response 403`. Every refusal is in the [egress log](#the-egress-log).
 
 ## Check a sandbox
 
-Inside a sandbox, `kantel-doctor` checks its egress: the proxy variables, the sandbox's certificate authority in the trust store, and, for each placeholder in its environment, that the proxy accepts it for a bound host.
+Inside a sandbox, `kantel-doctor` checks its egress: the proxy variables, the sandbox's certificate authority in the trust store, and, for each placeholder in its environment, that the proxy accepts it for a bound domain.
 
 ```sh
 kantel exec sbx_g2yy5jhyqr -- kantel-doctor
@@ -236,7 +236,7 @@ ok GH_TOKEN api.github.com: would be swapped
 
 It comes with the sandbox images from `host-images-20261105` on. An isolate sandbox has no `kantel-doctor`; `kantel egress <sandbox>` shows what its requests did.
 
-For each placeholder it sends a `HEAD` request to a bound host through the proxy, marked with an `X-Kantel-Proxy-Check` header. The proxy completes a real TLS handshake with that host, then answers the check itself, with `ok` or an error code, so the value goes nowhere.
+For each placeholder it sends a `HEAD` request to a bound domain through the proxy, marked with an `X-Kantel-Proxy-Check` header. The proxy completes a real TLS handshake with that domain, then answers the check itself, with `ok` or an error code, so the value goes nowhere.
 
 ## Which credentials suit protected mode
 
@@ -255,11 +255,11 @@ Not suitable:
 - **SSH keys.** SSH isn't HTTP, and a key signs rather than being sent.
 - **Anything the sandbox must read**, such as a key a program decrypts files with. The sandbox only ever sees the placeholder. Use a plain variable, ideally with a short-lived credential.
 
-A client that pins certificates refuses the proxy's certificate for a host it intercepts, so bind only the hosts that need the value. A pinned client needs a plain, short-lived value instead.
+A client that pins certificates refuses the proxy's certificate for a domain it intercepts, so bind only the domains that need the value. A pinned client needs a plain, short-lived value instead.
 
 Two limits are worth knowing:
 
-- **A placeholder in a tunnel the proxy doesn't read isn't seen.** If a program sends a placeholder over HTTPS to a host it isn't bound to, and no grant has the proxy read that host, the proxy can't see it, so it can't refuse it. It isn't swapped either, so what arrives there is worthless.
+- **A placeholder in a tunnel the proxy doesn't read isn't seen.** If a program sends a placeholder over HTTPS to a domain it isn't bound to, and no grant has the proxy read that domain, the proxy can't see it, so it can't refuse it. It isn't swapped either, so what arrives there is worthless.
 - **A bound API that hands the value back can leak it.** The proxy scrubs the value from responses, back to the placeholder, so an API that stores a value and echoes it as it was gives the sandbox only the placeholder. An API that can transform what it returns, such as one that stores a value and later serves it base64-encoded, can still hand the real value to the sandbox. Bind narrowly, with path prefixes and methods, to the endpoints that need the credential.
 
 ## The API and the console

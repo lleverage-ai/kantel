@@ -112,7 +112,7 @@ export function EgressRulesTable({ rules, narrow = false, scopeHref, onRemove, b
 							Rule
 						</th>
 						<th className={th} scope="col">
-							Host
+							Domain
 						</th>
 						<th className={th} scope="col">
 							Methods and paths
@@ -244,10 +244,10 @@ export interface AddRuleDialogProps {
 	readonly scopes: readonly RuleScope[];
 	/** What the dialog opens with, such as a denied request's host. */
 	readonly initial?: Partial<Pick<NewRule, "action" | "host" | "scope">>;
-	/** The account's policy allows nothing: a rule allowing a host for every sandbox makes it Allowed hosts. */
+	/** The account's policy allows nothing: a rule allowing a host for every sandbox makes it Allowed domains. */
 	readonly closed?: boolean;
 	/**
-	 * Allowed hosts was chosen with no host allowed for every sandbox: the dialog asks for the first, which is sent with
+	 * Allowed domains was chosen with no host allowed for every sandbox: the dialog asks for the first, which is sent with
 	 * the policy in one change. Only the host is asked for.
 	 */
 	readonly firstHost?: boolean;
@@ -302,7 +302,7 @@ export function AddRuleDialog({
 	};
 	const hostField = (
 		<TextField
-			label="Host"
+			label="Domain"
 			hint="*.example.com covers every subdomain."
 			value={host}
 			onChange={(event) => setHost(event.currentTarget.value)}
@@ -316,7 +316,7 @@ export function AddRuleDialog({
 		return (
 			<Dialog
 				open
-				title="Allow which host?"
+				title="Allow which domain?"
 				onClose={onClose}
 				onSubmit={submit}
 				actions={
@@ -330,8 +330,8 @@ export function AddRuleDialog({
 			>
 				<div className="flex w-(--kt-card-width) max-w-full flex-col gap-4 pt-2">
 					<p className="m-0 text-sm text-muted">
-						With Allowed hosts, sandboxes may reach the hosts allowed for every sandbox, and those an environment's or a
-						sandbox's own rule allows. Name the first: Kantel changes the policy and allows it together.
+						With Allowed domains, sandboxes may reach the domains allowed for every sandbox, and those an environment's
+						or a sandbox's own rule allows. Name the first: Kantel changes the policy and allows it together.
 					</p>
 					{hostField}
 				</div>
@@ -380,9 +380,9 @@ export function AddRuleDialog({
 					}))}
 					hint={
 						opens
-							? "Sandboxes may reach nothing now: this makes it Allowed hosts, with this host the first."
+							? "Sandboxes may reach nothing now: this makes it Allowed domains, with this domain the first."
 							: everySandbox
-								? "Every sandbox in the account. For whole hosts: to allow or deny some methods or paths only, apply it to an environment or a sandbox."
+								? "Every sandbox in the account. For whole domains: to allow or deny some methods or paths only, apply it to an environment or a sandbox."
 								: chosen.kind === "environment"
 									? "Every sandbox made from this environment, from its next request."
 									: "This sandbox only, from its next request."
@@ -393,7 +393,7 @@ export function AddRuleDialog({
 						<FormField
 							id="rule-methods"
 							label="Methods"
-							hint="None ticked: every method. Naming methods or paths makes the proxy look inside this host's HTTPS."
+							hint="None ticked: every method. Naming methods or paths makes the proxy look inside this domain's HTTPS."
 						>
 							<div className="flex flex-wrap gap-x-4 gap-y-2">
 								{HTTP_METHODS.map((method) => (

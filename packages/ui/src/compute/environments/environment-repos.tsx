@@ -34,7 +34,7 @@ export function ReposSection({
 				}
 			/>
 			<p className="m-0 text-sm text-muted">
-				Cloned into each sandbox. A private one needs a protected token bound to its host.
+				Cloned into each sandbox. A private one needs a protected token bound to its domain.
 			</p>
 			{env.repos.length === 0 ? null : (
 				<TableFrame>

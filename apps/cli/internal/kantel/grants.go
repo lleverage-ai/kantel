@@ -1,6 +1,6 @@
 package kantel
 
-// Which hosts a request may go to: a protected variable's bindings (--bind) and egress grants, read from what is typed, and
+// Which domains a request may go to: a protected variable's bindings (--bind) and egress grants, read from what is typed, and
 // as text.
 
 import (
@@ -40,28 +40,29 @@ func isHTTPMethod(word string) bool {
 	return false
 }
 
-// hostName is a host as Kantel takes it, in lower case: it refuses a URL, a port and anything that isn't a name.
+// hostName is a website's host as Kantel takes it, in lower case: it refuses a URL, a port and anything that isn't a name. People
+// read it as a domain, as a host is a machine that runs sandboxes.
 func hostName(text, what string) (string, error) {
 	if strings.Contains(text, "://") {
-		return "", cli.Usage(fmt.Sprintf(`give %s as a host, not a URL: drop the scheme from "%s"`, what, text))
+		return "", cli.Usage(fmt.Sprintf(`give %s as a domain, not a URL: drop the scheme from "%s"`, what, text))
 	}
 	host := strings.ToLower(text)
 	if strings.Contains(host, ":") {
 		return "", cli.Usage(fmt.Sprintf(`give %s with no port, not "%s"`, what, text))
 	}
 	if !hostPattern.MatchString(host) {
-		return "", cli.Usage(fmt.Sprintf(`"%s" isn't a host name, such as api.github.com or *.example.com`, text))
+		return "", cli.Usage(fmt.Sprintf(`"%s" isn't a domain, such as api.github.com or *.example.com`, text))
 	}
 	return host, nil
 }
 
-// parseBinding is one --bind: `<host>[/path-prefix][:METHOD,METHOD]`, such as `api.github.com`,
+// parseBinding is one --bind: `<domain>[/path-prefix][:METHOD,METHOD]`, such as `api.github.com`,
 // `api.github.com/repos/:GET` or `api.openai.com/v1/:POST,GET`. A path prefix of / is every path. A colon followed by
 // anything other than HTTP methods stays part of the path, as in /v1/models/m:generate.
 func parseBinding(text string) (api.DestinationBinding, error) {
 	trimmed := strings.TrimSpace(text)
 	if strings.Contains(trimmed, "://") {
-		return api.DestinationBinding{}, cli.Usage(`--bind takes a host, not a URL: drop the scheme from "` + text + `"`)
+		return api.DestinationBinding{}, cli.Usage(`--bind takes a domain, not a URL: drop the scheme from "` + text + `"`)
 	}
 	rest := trimmed
 	var methods []string
@@ -80,7 +81,7 @@ func parseBinding(text string) (api.DestinationBinding, error) {
 		}
 	}
 	hostPart, pathPart, hasPath := strings.Cut(rest, "/")
-	host, err := hostName(hostPart, "--bind's host")
+	host, err := hostName(hostPart, "--bind's domain")
 	if err != nil {
 		return api.DestinationBinding{}, err
 	}
@@ -154,14 +155,14 @@ func bindingsText(bindings []api.DestinationBinding) string {
 
 var methodWord = regexp.MustCompile(`^[A-Z]+$`)
 
-// parseGrant is a grant from the command line: `allow|deny <host>`, --method and --path.
+// parseGrant is a grant from the command line: `allow|deny <domain>`, --method and --path.
 func parseGrant(action, hostText string, methodTexts, pathTexts []string) (api.EgressGrantInput, error) {
 	if action != "allow" && action != "deny" {
 		return api.EgressGrantInput{}, cli.Usage(`a grant is allow or deny, not "` + action + `"`)
 	}
 	host := "*"
 	if hostText != "*" {
-		h, err := hostName(hostText, "the grant's host")
+		h, err := hostName(hostText, "the grant's domain")
 		if err != nil {
 			return api.EgressGrantInput{}, err
 		}
@@ -222,8 +223,9 @@ var grantFlags = []cli.Flag{
 	{Name: "path", Type: cli.String, Multiple: true, Value: "<pattern>", Description: "Only these paths: * is one segment, ** the rest; repeat it"},
 }
 
-const grantDetails = "Grants apply on top of the account's proxy settings: the environment's, then the sandbox's own, and deny wins.\n" +
-	"A grant with --method or --path has the egress proxy open that host's HTTPS to read each request.\n" +
+const grantDetails = "Grants apply on top of the account's policy (kantel egress policy): the environment's, then the sandbox's own,\n" +
+	"and deny wins.\n" +
+	"A grant with --method or --path has the egress proxy open that domain's HTTPS to read each request.\n" +
 	"Quote a pattern so your shell leaves its * alone:"
 
 // addedGrantID is where a new grant went: ` (id)` of the grant in after whose ID wasn't in before.

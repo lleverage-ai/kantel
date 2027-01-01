@@ -38,6 +38,9 @@ func environments() cli.Section {
 		envGrantCommand(),
 		envGrantRmCommand(),
 		egressCommand(),
+		egressPolicyCommand(),
+		egressListCommand("allow"),
+		egressListCommand("deny"),
 		grantCommand(),
 		grantRmCommand(),
 	}}
@@ -343,8 +346,8 @@ func envRepoRmCommand() *cli.Command {
 
 func envGrantCommand() *cli.Command {
 	return &cli.Command{
-		Name: "env grant", Summary: "Allow or refuse requests to a host, by method and path, for every sandbox made from it",
-		Args:    []cli.Arg{envArg, {Name: "allow|deny"}, {Name: "host"}},
+		Name: "env grant", Summary: "Allow or refuse requests to a domain, by method and path, for every sandbox made from it",
+		Args:    []cli.Arg{envArg, {Name: "allow|deny"}, {Name: "domain"}},
 		Flags:   grantFlags,
 		Details: grantDetails + "\n  kantel env grant work deny api.github.com --method DELETE --path '/repos/**'",
 		Run: func(c *cli.Context) error {
@@ -425,7 +428,8 @@ func egressCommand() *cli.Command {
 		},
 		Details: "CODE/RULE is the X-Kantel-Proxy-Error code the sandbox saw, and the grant or setting that decided.\n" +
 			"Paths are kept without their query. An HTTPS tunnel the proxy doesn't open shows as one CONNECT, with no\n" +
-			"status: an HTTP error inside it (a 503, say) is the site's. The proxy's own failures show as upstream-failed.",
+			"status: an HTTP error inside it (a 503, say) is the site's. The proxy's own failures show as upstream-failed.\n" +
+			"kantel egress policy shows what the account's sandboxes may reach.",
 		Run: func(c *cli.Context) error {
 			limit, err := Whole(c, "limit", 1)
 			if err != nil {
@@ -468,8 +472,8 @@ func egressCommand() *cli.Command {
 
 func grantCommand() *cli.Command {
 	return &cli.Command{
-		Name: "grant", Summary: "Allow or refuse one sandbox's requests to a host, by method and path",
-		Args:  []cli.Arg{{Name: "sandbox"}, {Name: "allow|deny"}, {Name: "host"}},
+		Name: "grant", Summary: "Allow or refuse one sandbox's requests to a domain, by method and path",
+		Args:  []cli.Arg{{Name: "sandbox"}, {Name: "allow|deny"}, {Name: "domain"}},
 		Flags: grantFlags,
 		Details: grantDetails + "\n  kantel grant sbx_123 deny api.github.com --method DELETE --path '/repos/**'\n" +
 			"A running sandbox has it once this answers, or is said to get it shortly where its host is slow or away.\n" +

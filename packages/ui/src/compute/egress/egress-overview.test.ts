@@ -114,8 +114,10 @@ describe("a denial's fixes", () => {
 
 	it("allows a host no rule allows, as the host records it", () => {
 		// apps/host/internal/egress: `Decide`'s reason, recorded with the code `denied`.
-		const miss = { ...base, code: "denied", reason: "not on the proxy settings' allow list" };
+		const miss = { ...base, code: "denied", reason: "not on the account's allow list" };
 		expect(denialFixes(miss, [])).toEqual([{ kind: "allow" }]);
+		// Its words before it named the account's policy, from an older host.
+		expect(denialFixes({ ...miss, reason: "not on the proxy settings' allow list" }, [])).toEqual([{ kind: "allow" }]);
 		// Sample data with no code.
 		expect(denialFixes({ ...base, reason: "webhook.site isn't on the proxy settings' allow list." }, [])).toEqual([
 			{ kind: "allow" },
@@ -129,6 +131,7 @@ describe("a denial's fixes", () => {
 			denialFixes({ ...denied, reason: "denied by a grant (deny webhook.site)", rule: "deny webhook.site" }, []),
 		).toEqual([]);
 		// The account's deny list: deny wins over an allow.
+		expect(denialFixes({ ...denied, reason: "denied by the account's deny list (webhook.site)" }, [])).toEqual([]);
 		expect(denialFixes({ ...denied, reason: "denied by the proxy settings (webhook.site)" }, [])).toEqual([]);
 		expect(denialFixes({ ...denied, reason: "this sandbox has no network" }, [])).toEqual([]);
 		expect(

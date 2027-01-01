@@ -171,21 +171,33 @@ func TestADestinationsErrorIsPassedOnAsItCame(t *testing.T) {
 	}
 }
 
-// A refusal of the proxy's settings is marked "denied" and says why in its status line too.
-func TestARefusalSaysWhyInItsStatusLine(t *testing.T) {
-	p, records := recordingProxy(t, Rules{SandboxID: "sbx_deny", Mode: "proxy", Deny: []string{"snapshot.ubuntu.com"}})
-	conn, r := dial(t, p)
-	io.WriteString(conn, "CONNECT snapshot.ubuntu.com:443 HTTP/1.1\r\nHost: snapshot.ubuntu.com:443\r\n\r\n")
-	res, err := http.ReadResponse(r, &http.Request{Method: http.MethodConnect})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Status != "403 Forbidden (kantel egress: denied by the proxy settings (snapshot.ubuntu.com))" ||
-		res.Header.Get(EgressHeader) != "denied" || res.Header.Get(ErrorHeader) != CodeDenied {
-		t.Errorf("%q %v", res.Status, res.Header)
-	}
-	if rec := records(1)[0]; rec.Allowed || rec.Code != CodeDenied || rec.Status != http.StatusForbidden {
-		t.Errorf("recorded %+v", rec)
+// A refusal by the account's own rules is marked "denied", and says why and where to change them in its status line too. The
+// log has the reason alone.
+func TestARefusalSaysWhyAndWhereToChangeItInItsStatusLine(t *testing.T) {
+	for why, c := range map[string]struct {
+		rules  Rules
+		remedy string
+	}{
+		"denied by the account's deny list (snapshot.ubuntu.com)": {Rules{Deny: []string{"snapshot.ubuntu.com"}},
+			": see the console's Egress page, or kantel egress policy"},
+		"not on the account's allow list": {Rules{DefaultDeny: true},
+			": allow it on the console's Egress page, or with kantel egress policy allow"},
+	} {
+		c.rules.SandboxID, c.rules.Mode = "sbx_deny", "proxy"
+		p, records := recordingProxy(t, c.rules)
+		conn, r := dial(t, p)
+		io.WriteString(conn, "CONNECT snapshot.ubuntu.com:443 HTTP/1.1\r\nHost: snapshot.ubuntu.com:443\r\n\r\n")
+		res, err := http.ReadResponse(r, &http.Request{Method: http.MethodConnect})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Status != "403 Forbidden (kantel egress: "+why+c.remedy+")" ||
+			res.Header.Get(EgressHeader) != "denied" || res.Header.Get(ErrorHeader) != CodeDenied {
+			t.Errorf("%q %v", res.Status, res.Header)
+		}
+		if rec := records(1)[0]; rec.Allowed || rec.Code != CodeDenied || rec.Status != http.StatusForbidden || rec.Reason != why {
+			t.Errorf("recorded %+v", rec)
+		}
 	}
 }
 
