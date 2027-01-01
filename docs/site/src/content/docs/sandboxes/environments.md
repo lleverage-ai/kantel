@@ -169,7 +169,7 @@ To rotate a credential, set the variable again with the new value:
 printf '%s' "$NEW_GH_TOKEN" | kantel env set work GH_TOKEN --value-stdin
 ```
 
-It stays protected, with the bindings it had. Running sandboxes keep their placeholder and send the new value from their next request, with nothing to restart. To change where a value may go without entering it again, use `--keep-value` with the new bindings:
+It stays protected, with the bindings it had. Running sandboxes keep their placeholder and send the new value from their next request, with nothing to restart. A host that has lost its connection to Kantel can't be told: it goes on with the values it has for at most an hour, then refuses requests that need them with `503` until it is connected again. To change where a value may go without entering it again, use `--keep-value` with the new bindings:
 
 ```sh
 kantel env set work GH_TOKEN --keep-value --bind api.github.com --bind github.com --bind uploads.github.com
