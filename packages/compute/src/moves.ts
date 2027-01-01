@@ -268,9 +268,7 @@ export function createMoves(options: MovesOptions): Moves {
 			(latest) => {
 				const egressRevision = later(latest.egressRevision);
 				const begun = moveBegun(latest, { operationId, at: now(), to: hostId, egressRevision });
-				return latest.state === "running"
-					? { ...latest, ...begun }
-					: withState(latest, "starting", { ...begun, egressRevision: later(latest.egressRevision) });
+				return latest.state === "running" ? { ...latest, ...begun } : withState(latest, "starting", begun);
 			},
 			(latest) =>
 				latest.type === "microvm" &&

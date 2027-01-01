@@ -358,6 +358,17 @@ describe("moving a stopped sandbox to another host", () => {
 		expect(left?.moving).toBeUndefined();
 	});
 
+	it("sends its target its egress once, however its clock moves as the move begins", async () => {
+		let at = Date.now();
+		const { root, api, join } = await setup({ now: () => at++ });
+		const a = await join();
+		const b = await join();
+		const sandbox = await stoppedOn(root, a, "disk");
+		await unpinned(api, sandbox.id);
+		expect(await root.moveSandbox(sandbox.id, {})).toMatchObject({ state: "running", hostId: b.hostId });
+		expect(b.calls.filter((call) => call.method === "sandbox.egress")).toEqual([]);
+	});
+
 	it("refuses what it can't move, leaving the sandbox as it was", async () => {
 		const { root, api, join } = await setup();
 		const a = await join();
