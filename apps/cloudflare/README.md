@@ -211,13 +211,14 @@ To roll back to a version without the setting, finish these steps first, or chan
 version then reads everything with its one key.
 
 Webhooks' signing secrets, and the header values of telemetry exports and proxies' upstreams, are sealed with the same
-key once the var `KANTEL_SEAL_STORED_SECRETS` is `on` (`wrangler.jsonc`), those stored already included. Every version
-since it was added reads both forms, and none before it reads the sealed one, so it is off until you turn it on:
+key while the var `KANTEL_SEAL_STORED_SECRETS` is `on`, as `wrangler.jsonc` has it, those stored already included. With it
+on, the stack doesn't start without the key: set the key before the first deploy, or the var to `off`. The stack object's
+alarm seals what is stored, 100 records a second, and the log says how many; any that couldn't be are tried again every
+hour. Every version since the var was added reads both forms, and none before it reads the sealed one:
 
-1. Deploy a version that has the var, with it empty. Keep it until you wouldn't roll back past it.
-2. Set the var to `on` and deploy. The stack object's alarm seals what is stored, 100 records a second, and the log says
-   how many; any that couldn't be are tried again every hour.
-3. To roll back past step 1's version later, first deploy with `undo` and wait for the log to say that none is sealed.
+- A deployment that has run an older version first deploys a newer one with the var `off`, until you wouldn't roll back
+  past it.
+- To roll back past that version later, first deploy with `undo` and wait for the log to say that none is sealed.
 
 ### Release checks
 
