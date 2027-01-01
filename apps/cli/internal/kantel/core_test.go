@@ -452,7 +452,7 @@ func TestCompletion(t *testing.T) {
 	got := complete(opts{routes: routes{"GET /v1/sandboxes": func(call) any {
 		return map[string]any{"items": []any{sandbox(nil)}}
 	}}}, "info", "")
-	eq(t, "sandbox IDs", got, "sbx_test1\tbrisk-otter (running)\n")
+	eq(t, "sandboxes", got, "brisk-otter\tsbx_test1 (running)\nsbx_test1\tbrisk-otter (running)\n")
 	for _, shell := range cli.Shells {
 		contains(t, shell, run(t, []string{"completion", shell}, opts{}).Stdout, "kantel __complete --")
 	}
