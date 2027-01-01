@@ -401,12 +401,21 @@ func (f *follower) hold() (*api.Command, error) {
 }
 
 // now shows what hold kept of a running command's output as text, and answers the command. A stream its look left out, none
-// of which was read, has nothing yet or its host couldn't be read: what its record has of it is shown then.
+// of which was read, has nothing yet or its host couldn't be read: it is read by range, which says why it can't be, and then
+// what its record has of it is shown.
 func (f *follower) now(answer *api.CommandFollow) (*api.Command, error) {
 	out, errs := f.out, f.errs
-	command, stdout, stderr := commandOf(answer.Command, "", ""), string(out.text), string(errs.text)
 	noOut, noErrs := answer.Stdout == nil && out.unread(), answer.Stderr == nil && errs.unread()
-	if noOut || noErrs {
+	if noOut {
+		out.more(f.c, f.client, f.sandboxID, f.commandID, f.c.IO.Stdout, false)
+	}
+	if noErrs {
+		// The same host, not asked again where it couldn't answer.
+		errs.record = errs.record || noOut && out.record
+		errs.more(f.c, f.client, f.sandboxID, f.commandID, f.c.IO.Stderr, false)
+	}
+	command, stdout, stderr := commandOf(answer.Command, "", ""), string(out.text), string(errs.text)
+	if noOut && out.record || noErrs && errs.record {
 		record, err := f.look()
 		// One that has ended since is read as any that has (poll).
 		if err != nil || record.State != api.CommandStateRunning {
@@ -414,10 +423,10 @@ func (f *follower) now(answer *api.CommandFollow) (*api.Command, error) {
 		}
 		command = record
 		if noOut {
-			out.record, stdout = true, record.Stdout
+			stdout = record.Stdout
 		}
 		if noErrs {
-			errs.record, stderr = true, record.Stderr
+			stderr = record.Stderr
 		}
 	}
 	f.showText(stdout, stderr)
@@ -882,14 +891,17 @@ func commandsAndFiles() cli.Section {
 				if err != nil {
 					return err
 				}
+				missing := false
 				if !c.Bool("recursive") {
 					// As the files API has it, app/.. is where it starts from, and .. what holds that.
 					named := path.Clean(p)
 					isDir := named == "." || path.Base(named) == ".."
 					if !isDir {
-						if isDir, err = remoteIsDirectory(c.Ctx, client, c.Arg(0), named); err != nil {
+						entry, err := remoteEntry(c.Ctx, client, c.Arg(0), named)
+						if err != nil {
 							return err
 						}
+						missing, isDir = entry.Kind == "", entry.Kind == api.FileEntryKindDirectory
 					}
 					if isDir {
 						return cli.Usage(p + " is a directory: add -r to delete it and everything in it")
@@ -898,7 +910,12 @@ func commandsAndFiles() cli.Section {
 				if err := client.DeleteFile(c.Ctx, c.Arg(0), &api.DeleteFileQuery{Path: &p}); err != nil {
 					return err
 				}
-				c.Emit(nil, map[string]string{"deleted": p}, func() string { return "Deleted " + p + "." })
+				c.Emit(nil, map[string]string{"deleted": p}, func() string {
+					if missing {
+						return "There was nothing at " + p + "."
+					}
+					return "Deleted " + p + "."
+				})
 				return nil
 			},
 		},
