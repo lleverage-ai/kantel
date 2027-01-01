@@ -66,13 +66,18 @@ export interface SnapshotsStore {
 	/**
 	 * Stores a new snapshot of a sandbox, and what `change` makes of the sandbox's record (its newest is now this one)
 	 * with it, both or neither: so no other gateway finds it there before the sandbox names it, and none deletes it in
-	 * between. Where `change` answers undefined, or the sandbox is gone, only the snapshot is stored. `change` may run more
-	 * than once. Answers the sandbox as written.
+	 * between. Where `change` answers undefined, only the snapshot is stored. `change` may run more than once. Answers the
+	 * sandbox as written.
+	 *
+	 * Only while the sandbox takes history (`takesHistory`), which a delete ends before it lists what there is to delete:
+	 * of the two, on any gateways, the delete finds the snapshot or this finds the delete. Then `late` is stored in its
+	 * place, and `"late"` answered.
 	 */
 	putSnapshotOf(
 		snapshot: StoredSnapshot & { readonly sandboxId: string },
 		change: (current: StoredSandbox) => StoredSandbox | undefined,
-	): Promise<StoredSandbox | undefined>;
+		late: StoredSnapshot,
+	): Promise<StoredSandbox | "late" | undefined>;
 	/**
 	 * Changes a sandbox's record to name a snapshot there already, only while that is `ready`: of this and
 	 * `changeUnnamed`, on any gateways, the second sees the first. Answers the sandbox as written, undefined where the
@@ -136,6 +141,13 @@ export interface SnapshotsStore {
 	snapshotRefCounts(refs: readonly string[]): Promise<Map<string, number>>;
 }
 
+/** The states in which a sandbox's history is ended: whoever moved it there deletes what it lists of it after. */
+export const HISTORY_ENDED = ["deleting", "deleted", "lost"] as const satisfies readonly StoredSandbox["state"][];
+
+/** Whether a sandbox, as stored now, takes another snapshot in its history. */
+export const takesHistory = (sandbox: Pick<StoredSandbox, "state"> | undefined): sandbox is StoredSandbox =>
+	sandbox !== undefined && !(HISTORY_ENDED as readonly string[]).includes(sandbox.state);
+
 /** The fields of a sandbox that say which snapshots it still depends on (`sandboxSnapshotDependencies`). */
 export const SNAPSHOT_DEPENDENT_FIELDS = [
 	"state",
@@ -193,9 +205,13 @@ export function memorySnapshots(
 			return uses;
 		},
 		// Read and written with no await between, as `admitSavedSnapshot`.
-		async putSnapshotOf(snapshot, change) {
+		async putSnapshotOf(snapshot, change, late) {
 			const current = sandboxes.records.get(snapshot.sandboxId);
-			const next = current === undefined ? undefined : change(structuredClone(current));
+			if (!takesHistory(current)) {
+				snapshots.set(late);
+				return "late";
+			}
+			const next = change(structuredClone(current));
 			snapshots.set(snapshot);
 			if (next !== undefined) sandboxes.set(next);
 			return structuredClone(next);

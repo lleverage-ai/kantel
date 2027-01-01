@@ -201,8 +201,29 @@ func (m *Manager) saveSnapshot(s *sandbox, snap *proto.SnapshotInfo, fromStop bo
 // disk is copied out of it), so a link is as good as a copy.
 //
 // The memory comes along only while p.From still has it all (pruneAuto drops it from all but the newest): the answer
-// says whether it did. Held against pruneAuto and a sandbox's delete (autoMu), so p.From isn't half removed meanwhile.
+// says whether it did.
 func (m *Manager) KeepSnapshot(_ context.Context, p proto.SnapshotParams) (proto.SnapshotInfo, error) {
+	answer, err := m.linkKept(p)
+	if err != nil {
+		return proto.SnapshotInfo{}, err
+	}
+	// What of it is its own, and what it shares (with its source, at least): the control plane counts the shared files
+	// for one of their holders, as it does from snapshot.list, so the size it records now is the one a refresh gives.
+	// Every snapshot on the host is measured for it, so without the locks linkKept held, as snapshot.list is.
+	held, unique, shared := m.measureSnapshots(m.snapshotsOf(""))
+	answer.SizeBytes = held[answer.ID]
+	answer.UniqueBytes = unique[answer.ID]
+	for _, group := range shared {
+		if slices.Contains(group.Snapshots, answer.ID) {
+			answer.Shared = append(answer.Shared, group)
+		}
+	}
+	return answer, nil
+}
+
+// linkKept is KeepSnapshot's links and record. Held against pruneAuto and a sandbox's delete (autoMu), so p.From isn't
+// half removed meanwhile.
+func (m *Manager) linkKept(p proto.SnapshotParams) (proto.SnapshotInfo, error) {
 	if !validID(p.SnapshotID) {
 		return proto.SnapshotInfo{}, &proto.Error{Code: proto.ErrInvalid, Message: "bad snapshot ID"}
 	}
@@ -279,18 +300,7 @@ func (m *Manager) KeepSnapshot(_ context.Context, p proto.SnapshotParams) (proto
 	m.noteHoldingsChanged()
 	// Its files' maps, those it didn't link from its source, in the background.
 	m.mapSnapshotLater(p.SnapshotID)
-	// What of it is its own, and what it shares (with its source, at least): the control plane counts the shared files
-	// for one of their holders, as it does from snapshot.list, so the size it records now is the one a refresh gives.
-	answer := kept.SnapshotInfo
-	held, unique, shared := m.measureSnapshots(m.snapshotsOf(""))
-	answer.SizeBytes = held[answer.ID]
-	answer.UniqueBytes = unique[answer.ID]
-	for _, group := range shared {
-		if slices.Contains(group.Snapshots, answer.ID) {
-			answer.Shared = append(answer.Shared, group)
-		}
-	}
-	return answer, nil
+	return kept.SnapshotInfo, nil
 }
 
 func (m *Manager) snapshotsOf(sandboxID string) []snapshotMeta {
