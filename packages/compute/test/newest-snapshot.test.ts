@@ -4,7 +4,7 @@ import { KantelError } from "@kantel/contracts";
 import { describe, expect, it } from "vitest";
 import { stopLeft, type TakenSnapshot } from "../src/backend.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
-import { setup } from "./service-fixture.ts";
+import { failure, setup } from "./service-fixture.ts";
 import { STORES, sqlTimeout } from "./stores-fixture.ts";
 
 /** The stub, each take answered only once the test lets it, in the order asked. */
@@ -76,8 +76,10 @@ describe.each(STORES)("a sandbox's newest snapshot, stored $name", sqlTimeout, (
 		const beforeDelete = tom.takeSnapshot(id, {});
 		await asked(2);
 		await tom.deleteSandbox(id);
+		const refused = failure(beforeDelete);
 		answers[1]?.();
-		await beforeDelete;
+		expect(await refused).toMatchObject({ code: "conflict" });
+		expect(await store.snapshots.list({ sandboxId: id })).toEqual([]);
 		expect((await store.sandboxes.get(id))?.state).toBe("deleted");
 		expect((await store.sandboxes.get(id))?.latestSnapshotId).toBeUndefined();
 	});
