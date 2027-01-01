@@ -326,7 +326,7 @@ These live in `RelayStore`. They are shared by every gateway and survive a resta
   Hiding the port or deleting the sandbox removes its rows. A stop, a move and a recovery keep them, and a boot removes those of ports
   the sandbox no longer lists. The token appears only in the answer to the expose call. The sandbox record keeps the URL without it.
 - **Grantee**: who the access was given to, as JSON: `{"kind":"key","keyId":…}` or
-  `{"kind":"person","userId":…,"session":…}` (`encodeGrantee` in `packages/compute/src/auth.ts`). The store doesn't
+  `{"kind":"person","userId":…,"session":…}` (`encodeGrantee` in `packages/compute/src/auth/grantees.ts`). The store doesn't
   parse it.
 
 ## 7. Revocation
