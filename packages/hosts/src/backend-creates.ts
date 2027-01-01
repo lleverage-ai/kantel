@@ -33,6 +33,8 @@ const CREATE_ENDED = "Its host's answer to its create was lost, and the sandbox 
 /** How long a create waits for what an earlier attempt left in its place to be deleted, by whichever gateway is at it. */
 const ENDING_WAIT_MS = 30_000;
 const ENDING_POLL_MS = 100;
+/** How often a create looks whether the snapshot it is made from, just saved, has been reported (`SnapshotCopies.due`). */
+const REPORT_POLL_MS = 1_000;
 
 /**
  * Whether a create from a snapshot restored its memory, as its host's timings say (kantel-host's create from a snapshot
@@ -211,7 +213,8 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 	 * room (`SandboxSpec.snapshotCopies`, else the host its ref names), those whose copy restores its memory first, each
 	 * group all at once (the registry picks the one with most room) and then each in turn, should the one it picked refuse
 	 * for want of room itself. With none, and the snapshot one that may be fetched, on another eligible host with room
-	 * that fetches it first (`SnapshotFetches.make`), which its startup reports as `fetchMs`. A copy without the snapshot's memory
+	 * that fetches it first (`SnapshotFetches.make`), which its startup reports as `fetchMs`: once its own host has
+	 * reported it, where it was only just saved (`onceReported`). A copy without the snapshot's memory
 	 * boots on its disk, which its startup says (`restoredMemory`).
 	 */
 	async function createFromSnapshot(
@@ -258,6 +261,10 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 				}
 			}
 		}
+		if (!copies.fetch && copies.due !== undefined) {
+			const reported = await onceReported(spec, copies, copies.due, input);
+			if (reported !== undefined) return createFromSnapshot({ ...spec, snapshotCopies: reported }, from, input);
+		}
 		// Only a saved snapshot's ID alone is fetched: an older ref's host-local ID may name another snapshot elsewhere.
 		const fetchers =
 			copies.fetch && from.hostId === undefined
@@ -282,6 +289,37 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 			choose: (hostIds) => hosts.sandboxes.choose(input(hostIds)),
 			make: (hostId) => made([hostId], now() - fetching),
 		});
+	}
+
+	/**
+	 * Where a create can start from a snapshot only just saved, once its host has reported it (`SnapshotCopies.due`), for
+	 * one its holders can't take now. Undefined, at once, where no other host could fetch it with room for the sandbox:
+	 * that is then what it is refused for.
+	 */
+	async function onceReported(
+		spec: SandboxSpec,
+		copies: SnapshotCopies,
+		due: NonNullable<SnapshotCopies["due"]>,
+		input: (hostIds: readonly string[]) => CreateSandboxInput,
+	): Promise<SnapshotCopies | undefined> {
+		const others = await fetchersAmong(spec.eligibleHosts, copies.holders, undefined);
+		if (others.length === 0) return undefined;
+		try {
+			await hosts.sandboxes.choose(input(others));
+		} catch (error) {
+			if (!isKantelError(error, "exhausted")) throw error;
+			return undefined;
+		}
+		for (let left = due.until - now(); left > 0; left = due.until - now()) {
+			await pause(Math.min(REPORT_POLL_MS, left), undefined);
+			const latest = await due.read();
+			if (latest.fetch) return latest;
+		}
+		throw placementError(
+			"unavailable",
+			"host_unavailable",
+			"The snapshot was only just saved, and isn't ready for another host to fetch yet: try again in a moment",
+		);
 	}
 
 	/**

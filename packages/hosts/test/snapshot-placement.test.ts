@@ -5,7 +5,7 @@
 // `{hostId}/{snapshotId}` as before elsewhere and for refs from before, whose host is then its one holder.
 import type { SandboxBackend, SandboxSpec, SnapshotCopies } from "@kantel/compute";
 import { isKantelError, KantelError, placementReasonOf } from "@kantel/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostBackend } from "../src/backend.ts";
 import { HOST_FEATURES, type HostSandbox } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
@@ -387,6 +387,56 @@ describe("a create from a saved snapshot", () => {
 			.catch((error: unknown) => error);
 		expect(isKantelError(old, "exhausted")).toBe(true);
 		expect(c.calls.filter((call) => call.method === "disk.fetch")).toHaveLength(1);
+	});
+
+	describe("only just saved, its host still to report it", () => {
+		const holders = [{ hostId: "host_a", memory: false }];
+		/** host_a, which saved it, full, and host_c, which could fetch it, with `free` memory. */
+		async function saved(free = 10_000) {
+			const { store, service, backend } = await setup();
+			const a = await addHost(store, service, "host_a", { freeMemoryMiB: 100 });
+			const c = await addHost(store, service, "host_c", { freeMemoryMiB: free });
+			fetchesThen(c, (host) => reportsHolding(host));
+			/** Made from it with the report expected within `ms`, and read as `later` says. */
+			const make = (ms: number, later: () => SnapshotCopies) => {
+				const due = { until: Date.now() + ms, read: async () => later() };
+				return backend.create(spec(["host_a", "host_c"], SNAPSHOT, { holders, memory: false, fetch: false, due }));
+			};
+			return { a, c, make };
+		}
+
+		it("is waited for, then fetched by another", async () => {
+			const { c, make } = await saved();
+			let reads = 0;
+			const placed = await make(30_000, () => ({ holders, memory: false, fetch: ++reads > 1 }));
+			expect(placed.hostId).toBe("host_c");
+			expect(reads).toBe(2);
+			expect(c.calls.map(({ method }) => method)).toEqual(["disk.fetch", "sandbox.create"]);
+		});
+
+		it("is waited for, then made on a host that has its copy by then", async () => {
+			const { c, make } = await saved();
+			const copied = [...holders, { hostId: "host_c", memory: false }];
+			const placed = await make(30_000, () => ({ holders: copied, memory: false, fetch: true }));
+			expect(placed.hostId).toBe("host_c");
+			expect(c.calls.map(({ method }) => method)).toEqual(["sandbox.create"]);
+		});
+
+		it("is said not to be ready where the report doesn't come in time", async () => {
+			const { make } = await saved();
+			const failed = await make(1_200, () => ({ holders, memory: false, fetch: false })).catch((error) => error);
+			expect(failed).toMatchObject({
+				code: "unavailable",
+				message: expect.stringContaining("isn't ready for another host to fetch yet"),
+			});
+		});
+
+		it("isn't waited for where no other host has room", async () => {
+			const { make } = await saved(100);
+			const read = vi.fn(() => ({ holders, memory: false, fetch: true }));
+			await expect(make(30_000, read)).rejects.toMatchObject({ code: "exhausted" });
+			expect(read).not.toHaveBeenCalled();
+		});
 	});
 
 	it("is fetched only by a host of an architecture a holder serves", async () => {

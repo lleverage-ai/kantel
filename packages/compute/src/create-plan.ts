@@ -373,7 +373,7 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 		const copies = from === undefined ? undefined : await snapshotCopiesOf(from, hosts, snapshotPool);
 		// From a snapshot that can't be fetched, a pin can only be a host that holds it: refused now, before anything is
 		// stored, rather than left as a sandbox that can never start.
-		if (hostPin !== undefined && copies !== undefined && !copies.fetch) {
+		if (hostPin !== undefined && copies !== undefined && !copies.fetch && copies.due === undefined) {
 			const holder = hosts.find((host) => host.id === copies.holders[0]?.hostId);
 			if (holder !== undefined && !copies.holders.some((each) => each.hostId === hostPin)) {
 				throw placementError(
