@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/egress"
 )
@@ -64,6 +65,7 @@ func newImage(t *testing.T, tool bool, bundle string) guestImage {
 cd ` + dir + `
 cat certs/all.crt > seen
 if [ -e broken ]; then rm broken; exit 1; fi
+if [ -e slow ]; then read -r _ < slow; fi
 cat system > certs/all.crt
 if [ -e local/kantel.crt ]; then cat local/kantel.crt >> certs/all.crt; fi
 if [ -e filling ]; then mv filling certs/all.crt.kantel; fi
@@ -101,8 +103,8 @@ func (s guestImage) boot(want string) error {
 	return err
 }
 
-// change has the host's script do it, as in a guest that runs.
-func (s guestImage) change(want string) error {
+// script is the host's for it, as in a guest that runs.
+func (s guestImage) script(want string) *exec.Cmd {
 	what := "install"
 	if want == "" {
 		what = "remove"
@@ -110,7 +112,12 @@ func (s guestImage) change(want string) error {
 	cmd := exec.Command("/bin/sh", "-c", EgressCAScript(), "sh", what, s.file, s.bundle, s.record)
 	cmd.Env = []string{"PATH=" + s.tools}
 	cmd.Stdin = strings.NewReader(want)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	return cmd
+}
+
+// change has the host's script do it.
+func (s guestImage) change(want string) error {
+	if out, err := s.script(want).CombinedOutput(); err != nil {
 		return fmt.Errorf("%w: %s", err, out)
 	}
 	return nil
@@ -347,6 +354,81 @@ func TestABundleThatIsALinkStaysOne(t *testing.T) {
 		}
 		if st, err := os.Lstat(s.bundle); err != nil || st.Mode()&os.ModeSymlink == 0 || !strings.Contains(s.read(at), ca) {
 			t.Errorf("by %s: %v, %v", who, st.Mode(), err)
+		}
+	}
+}
+
+// Certificates a later change replaced, whose script was killed with all it ran wherever it had got to, have the next
+// script's in the bundle at once, and nothing else of them is left once that one has ended: whoever else's is there stays.
+func TestAChangeEndedPartWayIsMadeGoodByTheNext(t *testing.T) {
+	other := certOf("b3RoZXI=")
+	s := newImage(t, true, certOf("c3lzdGVt")+other)
+	slow := filepath.Join(s.dir, "slow")
+	killed := func(want string, when func()) {
+		t.Helper()
+		cmd := s.script(want)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		when()
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = cmd.Wait()
+	}
+	whole := func(want string, gone ...string) {
+		t.Helper()
+		if err := s.change(want); err != nil {
+			t.Fatal(err)
+		}
+		got := s.read(s.bundle)
+		for _, cert := range []string{certOf("c3lzdGVt"), other, want} {
+			if n := strings.Count(got, strings.TrimSpace(cert)); n != 1 {
+				t.Fatalf("%d of\n%s in\n%s", n, cert, got)
+			}
+		}
+		for _, cert := range gone {
+			if strings.Contains(got, strings.TrimSpace(cert)) {
+				t.Fatalf("an earlier one is still trusted:\n%s", got)
+			}
+		}
+		if changed, err := s.set(want, func() error { return nil }); changed || err != nil {
+			t.Fatalf("left unfinished (%v), its record\n%s", err, s.read(s.record))
+		}
+	}
+
+	// Building the trust store again, which is what takes it its time.
+	first, second := kantelCA(t, "sbx_1"), kantelCA(t, "sbx_1")
+	if err := syscall.Mkfifo(slow, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	killed(first, func() {
+		for deadline := time.Now().Add(5 * time.Second); s.read(filepath.Join(s.dir, "seen")) == ""; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("it never got to the trust store")
+			}
+		}
+	})
+	if !strings.Contains(s.read(s.bundle), strings.TrimSpace(first)) {
+		t.Fatal("the first weren't trusted as the trust store was built")
+	}
+	if err := os.Remove(slow); err != nil {
+		t.Fatal(err)
+	}
+	whole(second, first)
+	if !strings.Contains(s.read(filepath.Join(s.dir, "seen")), strings.TrimSpace(second)) {
+		t.Fatal("the second weren't trusted until the trust store was built again")
+	}
+
+	// Anywhere: one after another, and then one to its end.
+	gone := []string{first, second}
+	for i := range 15 {
+		cert := kantelCA(t, "sbx_1")
+		killed(cert, func() { time.Sleep(time.Duration(i) * 700 * time.Microsecond) })
+		gone = append(gone, cert)
+		if i%5 == 4 {
+			last := kantelCA(t, "sbx_1")
+			whole(last, gone...)
+			gone = append(gone, last)
 		}
 	}
 }
