@@ -4,10 +4,14 @@ import { useEffect, useRef, useState } from "react";
 import { inputClass } from "../primitives/controls.tsx";
 import type { Sandbox } from "./compute-model.ts";
 import { typedName } from "./new-sandbox-form.ts";
+import { nameChanges } from "./one-change.ts";
 import { messageOf } from "./parts.tsx";
 import type { SandboxMenuCalls } from "./sandbox-actions.tsx";
 
-/** Its name as a field: Enter or leaving it renames, Escape doesn't. A refusal keeps the field and what was typed. */
+/**
+ * Its name as a field: Enter or leaving it renames, Escape doesn't. A refusal keeps the field and what was typed. Escape
+ * as its rename is on its way closes it alone: another one waits until that has answered (`nameChanges`).
+ */
 export function NameField({
 	sandbox,
 	calls: { source, onChange, asked, onNotice },
@@ -22,20 +26,29 @@ export function NameField({
 	const [draft, setDraft] = useState(sandbox.name);
 	const [busy, setBusy] = useState(false);
 	const input = useRef<HTMLInputElement>(null);
+	const open = useRef(true);
+	useEffect(() => {
+		open.current = true;
+		return () => {
+			open.current = false;
+		};
+	}, []);
 	useEffect(() => {
 		// After the menu that asked for it has given its button focus back.
 		requestAnimationFrame(() => input.current?.select());
 	}, []);
 	const save = async () => {
 		const name = draft.trim();
-		if (source.rename === undefined || busy) return;
+		const { rename } = source;
+		if (rename === undefined || busy) return;
 		if (name === "" || name === sandbox.name) return onEnd();
 		setBusy(true);
 		onNotice(undefined);
 		try {
 			const since = asked(sandbox.id);
-			onChange(await source.rename(sandbox.id, name), sandbox.id, since);
-			onEnd();
+			onChange(await nameChanges.run(sandbox.id, () => rename(sandbox.id, name)), sandbox.id, since);
+			// One closed meanwhile has no say over the one that may have been opened since.
+			if (open.current) onEnd();
 		} catch (caught) {
 			onNotice({ level: "error", text: messageOf(caught, `Kantel couldn't rename ${sandbox.name}. Try again.`) });
 			input.current?.focus();
