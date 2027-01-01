@@ -258,6 +258,31 @@ func TestARequestEndsWithItsSandboxsConnection(t *testing.T) {
 	})
 }
 
+// A sandbox that has said it will send no more still gets its answer: one slow to begin, and then a slow one.
+func TestASandboxThatHasClosedItsSideIsAnswered(t *testing.T) {
+	eachUploader(t, func(t *testing.T, u uploader) {
+		_, conn, r := u.open(t, func(w http.ResponseWriter, req *http.Request) {
+			_, _ = io.Copy(io.Discard, req.Body)
+			// Longer than lookEvery, and in all than bodyWait.
+			time.Sleep(testWait / 2)
+			for range 4 {
+				_, _ = io.WriteString(w, "part ")
+				w.(http.Flusher).Flush()
+				time.Sleep(testWait / 2)
+			}
+		})
+		_, _ = io.WriteString(conn, "1\r\na\r\n0\r\n\r\n")
+		closeWrite(conn)
+		res, err := http.ReadResponse(r, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body, err := io.ReadAll(res.Body); err != nil || string(body) != "part part part part " {
+			t.Fatalf("%q %v", body, err)
+		}
+	})
+}
+
 // A destination that goes while the sandbox is still sending ends the request, rather than wait for more of the body.
 func TestARequestEndsWithItsDestinationsConnection(t *testing.T) {
 	eachUploader(t, func(t *testing.T, u uploader) {
