@@ -5,7 +5,7 @@ import { createDiskFetches } from "../src/disk-fetches.ts";
 import { createDiskHoldings, HOLDINGS_RECONCILE_MS } from "../src/disk-holdings.ts";
 import { createDiskSnapshotRecords } from "../src/disk-snapshot-records.ts";
 import type { DiskKind } from "../src/grants.ts";
-import { SNAPSHOT_ORPHAN_GRACE_MS } from "../src/holdings-outcomes.ts";
+import { COPY_DELETE_AGAIN_MS, SNAPSHOT_ORPHAN_GRACE_MS } from "../src/holdings-outcomes.ts";
 import type { HoldingsReport } from "../src/holdings-report.ts";
 import {
 	createMemoryStore,
@@ -435,21 +435,29 @@ describe("a saved snapshot", () => {
 
 	describe("the catalogue has no record of", () => {
 		const marked = (since: number) => bare("snapshot", since, { state: "deleting" });
+		const owed = (since: number) => ({ ...marked(since), ref: "hs_1" });
+		const again = AT - COPY_DELETE_AGAIN_MS;
 		const due = AT - SNAPSHOT_ORPHAN_GRACE_MS;
 		it.each([
 			["a copy", { copy: true }, [], "deleted"],
 			["one the host saved", {}, [], "marked"],
-			["a copy it was fetching", { copy: true }, [holder("snapshot", AT - 1, { state: "fetching" })], "deleted"],
+			[
+				"a copy it was fetching",
+				{ copy: true },
+				[holder("snapshot", AT - 1, { state: "fetching", ref: "hs_1" })],
+				"deleted",
+			],
 			["one it held", {}, [holder("snapshot", due, { mapDigest: OTHER_DIGEST })], "marked"],
 			["one marked too lately", {}, [marked(due + 1)], "left"],
-			["a copy told to go too lately", { copy: true }, [marked(due + 1)], "left"],
+			["a copy told to go too lately", { copy: true }, [owed(again + 1)], "left"],
 			["one marked long enough", {}, [marked(due)], "deleted"],
-			["a copy told to go long enough", { copy: true }, [marked(due)], "deleted"],
+			["a copy told to go long enough", { copy: true }, [owed(again)], "deleted"],
 		] as const)("(%s) is deleted, marked for it, or left", async (_name, version, holders, becomes) => {
 			const report = reporting("snapshot", [version]);
 			const host = await world({ snapshot: null, holders });
 			const did = await host.report(AT, report);
-			expect(did.wrote).toEqual(becomes === "left" ? undefined : { hold: [marked(AT)], release: holders });
+			const held = "copy" in version ? owed(AT) : marked(AT);
+			expect(did.wrote).toEqual(becomes === "left" ? undefined : { hold: [held], release: holders });
 			expect(did.deleted).toEqual(becomes === "deleted" ? [`${HOST}/hs_1`] : []);
 			expect(did.nowHeld).toEqual([]);
 			await host.lookedAtAgain(AT, report, AT + 1);

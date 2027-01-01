@@ -6,7 +6,13 @@ import type { SandboxBackend } from "../src/backend.ts";
 import type { ComputeApi } from "../src/http.ts";
 import { joinTokenSpender } from "../src/join-tokens.ts";
 import { SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
-import { type ComputeStore, createMemoryStore, fenceClosedAccounts, type StoredSandbox } from "../src/store.ts";
+import {
+	type ComputeStore,
+	createMemoryStore,
+	diskHolderId,
+	fenceClosedAccounts,
+	type StoredSandbox,
+} from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
 import { refOf, sizedBackend } from "./snapshot-fixture.ts";
@@ -754,14 +760,14 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 	});
 
 	/**
-	 * Ann with a saved snapshot on `host` she has just deleted, which is away, and a host of her own. A host's calls fail
-	 * while it is away, and for good once it is revoked, as its credential is refused from then on.
+	 * Ann with a saved snapshot on `host` she has just deleted, which is away, and a host of her own; or, with `copyOn`,
+	 * that host has a copy of it, and is the one away. A host's calls fail while it is away, and for good once it is revoked, as its credential is refused from then on.
 	 */
-	async function snapshotLeftOn(host: "host_own" | typeof STUB_HOST_ID) {
+	async function snapshotLeftOn(host: "host_own" | typeof STUB_HOST_ID, copyOn?: "host_own") {
 		const store = await make();
 		const clock = { at: Date.UTC(2026, 0, 1) };
 		const stub = createStubBackend();
-		const away = new Set<string>([host]);
+		const away = new Set<string>([copyOn ?? host]);
 		const revoked = new Set<string>();
 		const disk = new Set(["host_own/ks_one", `${STUB_HOST_ID}/ks_one`]);
 		const order: string[] = [];
@@ -789,10 +795,19 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 				},
 			}),
 		};
-		const { api, ann } = setup(backend, { store, accountHosts: true, now: () => clock.at++ });
+		const { api, ann } = setup(backend, { store, accountHosts: true, stickyDisks: true, now: () => clock.at++ });
 		const sandbox = await ann.createSandbox({ type: "microvm", autoStopMinutes: null, wait: true });
 		const { id } = await ann.saveSnapshot({ name: "one", sandboxId: sandbox.id });
 		await store.snapshots.update(id, (current) => ({ ...current, ref: "ks_one", hostId: host }));
+		if (copyOn !== undefined) {
+			const copy = { kind: "snapshot", objectId: "ks_one", version: "disk", hostId: copyOn, ref: "ks_one" } as const;
+			await store.diskHolders.put({
+				id: diskHolderId("snapshot", "ks_one", "disk", copyOn),
+				...copy,
+				state: "held",
+				since: 0,
+			});
+		}
 		await ann.deleteSandbox(sandbox.id);
 		personal = sandbox.accountId;
 		await ann.deleteSnapshot(id);
@@ -834,6 +849,24 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 		expect(await left()).toBeUndefined();
 		expect((await store.deletions.get("usr_ann"))?.stage).toBe("done");
 	});
+
+	it.each(["comes back", "is gone a day"] as const)(
+		"waits for the account's own host that has a copy of a snapshot, its record gone, until it %s",
+		async (how) => {
+			const { store, away, order, pass, left } = await snapshotLeftOn(STUB_HOST_ID, "host_own");
+			expect(await left()).toBeUndefined();
+			await pass(60 * 60_000);
+			expect(order).toEqual([`deleted ${STUB_HOST_ID}/ks_one`]);
+			expect((await store.deletions.get("usr_ann"))?.lastError).toContain("Copies");
+			if (how === "comes back") away.clear();
+			// The sweep has the copy deleted, or the day is over; then the deletion's own passes.
+			for (const ms of how === "comes back" ? [60 * 60_000, 60 * 60_000] : [24 * 60 * 60_000]) await pass(ms);
+			const copy = how === "comes back" ? ["deleted host_own/ks_one"] : [];
+			expect(order).toEqual([`deleted ${STUB_HOST_ID}/ks_one`, ...copy, "revoked host_own"]);
+			await pass(60 * 60_000);
+			expect((await store.deletions.get("usr_ann"))?.stage).toBe("done");
+		},
+	);
 
 	it("waits for no shared host, whose snapshots stay on record past the account until they are deleted", async () => {
 		const { store, away, order, pass, left } = await snapshotLeftOn(STUB_HOST_ID);
