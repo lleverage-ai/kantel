@@ -37,7 +37,7 @@ export function createTimedWork(
 	const { usage } = groups.accessAndEvents;
 	const { stickyDisks, commands, stops } = groups.sandboxUse;
 	const { egress, policy, environmentSetup } = groups.egressAndEnvironments;
-	const { templates, boots, moves, upgrades, recreations, lostHosts } = groups.sandboxLife;
+	const { templates, stuckStarts, moves, upgrades, recreations, lostHosts } = groups.sandboxLife;
 	const { runners, hostAdmin, evacuations } = groups.fleet;
 	const { runnerPass } = runners;
 	const { accountDeletion } = groups.accountsAndCallers;
@@ -53,7 +53,7 @@ export function createTimedWork(
 		environmentSetup,
 		policy,
 		commands,
-		boots,
+		stuckStarts,
 		stops,
 		moves,
 		upgrades,

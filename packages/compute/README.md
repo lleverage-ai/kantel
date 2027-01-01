@@ -64,7 +64,7 @@ carries out what it says.
 | Subject | Decides | Serves the routes |
 | --- | --- | --- |
 | Making and forking a sandbox | `create-plan.ts`, `machine.ts`, `shapes.ts` | `creates.ts` |
-| Starting, resuming, recovering | `boots.ts`, `boot-outcomes.ts` | `starts.ts` |
+| Starting, resuming, recovering | `boots.ts`, `boot-sources.ts`, `boot-outcomes.ts`, `stuck-starts.ts` | `starts.ts` |
 | Stopping, pausing, deleting | `stops.ts`, `stop-outcomes.ts` | `stop-routes.ts` |
 | Moving to another host | `move-outcomes.ts` | `moves.ts` |
 | What becomes of exposed ports | `ports-kept.ts` | each step that ends them |

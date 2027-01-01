@@ -8,7 +8,7 @@ import type { computeSchema, DeepReadonly } from "@kantel/api";
 import { KantelError, placementError } from "@kantel/contracts";
 import type { Principal } from "./auth.ts";
 import type { BackendCapabilities, SandboxBackend } from "./backend.ts";
-import type { Boots } from "./boots.ts";
+import type { BootSources } from "./boot-sources.ts";
 import type { HostRegistry } from "./hosts/host-registry.ts";
 import { type AskedMachine, copiedOn, restoreAsked, type SandboxMachine } from "./machine.ts";
 import {
@@ -101,7 +101,7 @@ export interface UpgradePlansOptions {
 	>;
 	readonly snapshots: Pick<Snapshots, "poolOfSnapshot" | "requireMicrovmSnapshot" | "snapshotFrom">;
 	readonly snapshotBytes: Pick<SnapshotBytes, "holdsMemory">;
-	readonly boots: Pick<Boots, "latestRef">;
+	readonly bootSources: Pick<BootSources, "latestRef">;
 }
 
 export interface UpgradePlans {
@@ -113,7 +113,7 @@ export function createUpgradePlans(options: UpgradePlansOptions): UpgradePlans {
 	const { ensureHosts, keptPool, mayKnowHost, mayShare, poolOfSandbox, requireHosts } = options.hosts;
 	const { poolOfSnapshot, requireMicrovmSnapshot, snapshotFrom } = options.snapshots;
 	const { holdsMemory } = options.snapshotBytes;
-	const { latestRef } = options.boots;
+	const { latestRef } = options.bootSources;
 
 	/** The microVM's snapshot to start from, as a create from it takes one, with what is asked beside it. */
 	async function originOf(

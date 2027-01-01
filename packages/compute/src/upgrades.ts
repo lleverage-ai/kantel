@@ -13,6 +13,7 @@ import {
 	type UpgradedPlacement,
 	type UpgradeOutcome,
 } from "./backend.ts";
+import type { BootSources } from "./boot-sources.ts";
 import { BOOT_RECONCILE_ROUNDS, type Boots } from "./boots.ts";
 import type { SandboxClaim, SandboxClaims } from "./claims.ts";
 import type { Egress } from "./egress/egress.ts";
@@ -63,7 +64,8 @@ export interface UpgradesOptions {
 	readonly snapshots: Pick<Snapshots, "poolOfSnapshot" | "requireMicrovmSnapshot" | "snapshotFrom">;
 	readonly snapshotBytes: Pick<SnapshotBytes, "adopt" | "deletedMeanwhile" | "holdsMemory">;
 	readonly guestCalls: Pick<GuestCalls, "copyPorts">;
-	readonly boots: Pick<Boots, "boot" | "latestRef">;
+	readonly bootSources: Pick<BootSources, "latestRef">;
+	readonly boots: Pick<Boots, "boot">;
 	readonly environmentSetup: Pick<EnvironmentSetup, "provision">;
 	readonly makers: Pick<Makers, "actorOf">;
 	readonly usage: Pick<Usage, "rateOf">;

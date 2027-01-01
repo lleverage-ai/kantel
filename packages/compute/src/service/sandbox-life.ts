@@ -5,6 +5,7 @@
  * Needs every group before it: the ground, the hosts and disks, access and events, a sandbox's use, and egress and
  * environments. Before the runners, which make sandboxes and end them, and the sweep, which settles what was left.
  */
+import { createBootSources } from "../boot-sources.ts";
 import { createBoots } from "../boots.ts";
 import { createCreates } from "../creates.ts";
 import { checkVariableName, normaliseGrants } from "../environments/environment-forms.ts";
@@ -17,6 +18,7 @@ import type { ComputeServiceOptions } from "../service-types.ts";
 import { checkShape } from "../shapes.ts";
 import { createStartHandlers } from "../starts.ts";
 import { createStopRoutes } from "../stop-routes.ts";
+import { createStuckStarts } from "../stuck-starts.ts";
 import { createTemplateService } from "../templates/templates.ts";
 import { createUpgrades } from "../upgrades.ts";
 import type { AccessAndEvents } from "./access-and-events.ts";
@@ -70,18 +72,34 @@ export function createSandboxLife(
 		once,
 	});
 
-	// Boots (`boots.ts`).
-	const boots = createBoots({
-		...base,
-		records,
-		claims,
+	// What a start or recovery boots from, and where (`boot-sources.ts`).
+	const bootSources = createBootSources({
+		store,
+		backend,
 		hosts: hostRegistry,
-		commands,
-		egress,
-		environmentSetup,
 		snapshots,
 		snapshotBytes,
 		stickyDisks,
+	});
+
+	// Boots (`boots.ts`), and the settling of one whose gateway has gone quiet (`stuck-starts.ts`).
+	const boots = createBoots({
+		...base,
+		records,
+		commands,
+		egress,
+		environmentSetup,
+		stickyDisks,
+		failures,
+		saying,
+	});
+	const stuckStarts = createStuckStarts({
+		...base,
+		records,
+		claims,
+		commands,
+		environmentSetup,
+		boots,
 		failures,
 		saying,
 	});
@@ -114,6 +132,7 @@ export function createSandboxLife(
 		snapshots,
 		snapshotBytes,
 		guestCalls,
+		bootSources,
 		boots,
 		environmentSetup,
 		makers,
@@ -207,6 +226,7 @@ export function createSandboxLife(
 		egress,
 		environmentSetup,
 		imagePatching,
+		bootSources,
 		boots,
 		moves,
 		stops,
@@ -231,7 +251,7 @@ export function createSandboxLife(
 
 	return {
 		templates,
-		boots,
+		stuckStarts,
 		moves,
 		upgrades,
 		recreations,

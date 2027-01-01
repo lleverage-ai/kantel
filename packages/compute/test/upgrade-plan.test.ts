@@ -89,7 +89,7 @@ async function plans(
 			poolOfSnapshot: async () => undefined,
 		},
 		snapshotBytes: { holdsMemory: async (each) => each.memory === true },
-		boots: {
+		bootSources: {
 			latestRef: async () => {
 				read.push("latest");
 				return "ref_latest";
