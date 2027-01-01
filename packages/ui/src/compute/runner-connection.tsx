@@ -32,9 +32,6 @@ import {
 
 /** Why something waits, under its state: it wraps, so the columns after it stay in view. */
 const reason = "wrap-anywhere whitespace-normal sm:w-64";
-/** Its cell on a phone (table.css): a line of its own, with the reason on the next. */
-const reasonLine = { "data-phone": "line" } as const;
-
 /** A section's name with its actions. */
 function Heading({ children, actions }: { children: ReactNode; actions?: ReactNode }) {
 	return (
@@ -249,10 +246,10 @@ export function Connection({
 											{kind.vcpus} vCPU, {memoryText(kind.memoryMb)}, from {kind.template}
 										</span>
 									</td>
-									<td className={td}>
+									<td className={td} data-phone="pair">
 										{pools.find((pool) => pool.id === kind.poolId)?.name ?? <None className="text-faint" />}
 									</td>
-									<td className={td} {...(kind.waitingFor === undefined ? {} : reasonLine)}>
+									<td className={td} data-phone="line last">
 										{kind.waitingSince === undefined ? (
 											<span className="text-muted">None</span>
 										) : (
@@ -264,7 +261,7 @@ export function Connection({
 											<span className={`${cellSub} ${reason}`}>{kind.waitingFor}</span>
 										)}
 									</td>
-									<td className={td}>
+									<td className={td} data-phone="pair">
 										<span className="tabular-nums">{runnersText(kind)}</span>
 										<span className={cellSub}>At most {kind.maxRunners}</span>
 									</td>
@@ -428,12 +425,14 @@ function Jobs({
 										{job.repository}, on {job.kind ?? job.labels.join(", ")}
 									</span>
 								</td>
-								<td className={td} {...(state.why === undefined ? {} : reasonLine)}>
+								<td className={td} data-phone="line">
 									<StatusLabel status={state.status}>{state.text}</StatusLabel>
 									{state.why === undefined ? null : <span className={`${cellSub} ${reason}`}>{state.why}</span>}
 								</td>
-								<td className={`${td} text-muted tabular-nums`}>{state.when}</td>
-								<td className={td}>
+								<td className={`${td} text-muted tabular-nums`} data-phone="pair">
+									{state.when}
+								</td>
+								<td className={td} data-phone="pair">
 									{job.sandboxId === undefined ? (
 										<None className="text-faint" />
 									) : job.state === "completed" ? (

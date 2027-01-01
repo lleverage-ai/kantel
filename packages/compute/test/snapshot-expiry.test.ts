@@ -1,7 +1,7 @@
 /** Expiry of automatic snapshots, on one gateway and across several. */
 import { createKantelClient, type KantelApiError } from "@kantel/api/sdk";
 import { AUTOMATIC_SNAPSHOT_TTL_MS, KantelError } from "@kantel/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { SandboxBackend } from "../src/backend.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { RETIRE_LEASE_MS, SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
@@ -145,7 +145,7 @@ describe("snapshot expiry", () => {
 			// As what depends on it is read, the mark is put back and made again (another token).
 			snapshotDependents: async (...asked: Parameters<typeof base.snapshotDependents>) => {
 				const read = await base.snapshotDependents(...asked);
-				if (target !== undefined) {
+				if (target !== undefined && (await base.snapshots.get(target))?.state === "deleting") {
 					remarks += 1;
 					const token = `ret_again_${remarks}`;
 					await base.snapshots.update(target, (current) =>
@@ -347,7 +347,8 @@ describe("snapshot expiry", () => {
 				...base,
 				// Expiry's read of what depends on its marked snapshots: the fork lands just before or just after it.
 				snapshotDependents: async (...asked: Parameters<typeof base.snapshotDependents>) => {
-					const run = hook;
+					const marked = asked[0].some((each) => (each as { readonly state?: string }).state === "deleting");
+					const run = marked ? hook : undefined;
 					if (run !== undefined) hook = undefined;
 					if (run !== undefined && when === "before") await run();
 					const read = await base.snapshotDependents(...asked);
@@ -390,6 +391,100 @@ describe("snapshot expiry", () => {
 		await expire();
 		expect((await store.snapshots.get(old.id))?.state).toBe("ready");
 	});
+
+	it("never hides one a stopped sandbox starts from", async () => {
+		const base = createMemoryStore();
+		const marked: string[] = [];
+		const store = {
+			...base,
+			snapshots: {
+				...base.snapshots,
+				update: async (...[id, ...change]: Parameters<typeof base.snapshots.update>) => {
+					const written = await base.snapshots.update(id, ...change);
+					if (written?.state === "deleting") marked.push(id);
+					return written;
+				},
+			},
+		} as ReturnType<typeof createMemoryStore>;
+		const { tom, expire } = expiring({ store });
+		const stopped = await tom.createSandbox({ autoStopMinutes: null, wait: true });
+		const old = await tom.takeSnapshot(stopped.id, {});
+		await tom.stopSandbox(stopped.id, { wait: true });
+		await expire();
+		expect(new Set(marked)).toEqual(new Set([old.id]));
+		expect((await tom.resumeSandbox(stopped.id, { wait: true })).state).toBe("running");
+	});
+
+	it("puts back what is needed before it waits for any bytes, and one slow to go holds up no other", async () => {
+		const { backend, api, store, tom, clock, refOf } = expiring();
+		const stopped = await tom.createSandbox({ autoStopMinutes: null, wait: true });
+		await tom.stopSandbox(stopped.id, { wait: true });
+		const needed = (await tom.getSandbox(stopped.id)).latestSnapshotId ?? "";
+		const running = await tom.createSandbox({ autoStopMinutes: null, wait: true });
+		const [slow, next] = [await tom.takeSnapshot(running.id, {}), await tom.takeSnapshot(running.id, {})];
+		const slowRef = await refOf(slow.id);
+		// A gateway went: two deletes under way, and the mark of one that a sandbox has come to need.
+		const left = { by: "gateway-gone", token: "ret_gone", at: 0 };
+		for (const [id, settling] of [[slow.id, true] as const, [next.id, true] as const, [needed, false] as const]) {
+			await store.snapshots.update(id, (current) => ({
+				...current,
+				state: "deleting",
+				retiring: { ...left, ...(settling ? { settling } : {}) },
+			}));
+		}
+		let answer = () => {};
+		const answered = new Promise<void>((resolve) => {
+			answer = resolve;
+		});
+		const { deleteSnapshot } = backend;
+		const asked: string[] = [];
+		backend.deleteSnapshot = async (ref) => {
+			asked.push((await store.snapshots.get(needed))?.state ?? "gone");
+			if (ref === slowRef) await answered;
+			return deleteSnapshot(ref);
+		};
+		clock.at += SNAPSHOT_EXPIRY_EVERY_MS;
+		await api.service.sweep();
+		await expect.poll(() => store.snapshots.get(next.id)).toBeUndefined();
+		expect((await store.snapshots.get(slow.id))?.state).toBe("deleting");
+		expect(asked).toEqual(["ready", "ready"]);
+		answer();
+		await api.service.idle();
+		expect(await store.snapshots.get(slow.id)).toBeUndefined();
+	});
+
+	it.each([
+		{ fails: "once", times: 1, state: undefined, said: 0 },
+		{ fails: "however often", times: Number.POSITIVE_INFINITY, state: "ready", said: 1 },
+	])(
+		"when the read of what depends on those marked fails $fails, leaves none hidden",
+		async ({ times, state, said }) => {
+			const base = createMemoryStore();
+			let failures = 0;
+			const store = {
+				...base,
+				snapshotDependents: async (...asked: Parameters<typeof base.snapshotDependents>) => {
+					const marked = asked[0].some((each) => (each as { readonly state?: string }).state === "deleting");
+					if (marked && failures < times) {
+						failures++;
+						throw new KantelError("unavailable", "An injected failure");
+					}
+					return base.snapshotDependents(...asked);
+				},
+			} as ReturnType<typeof createMemoryStore>;
+			const { tom, expire } = expiring({ store });
+			const running = await tom.createSandbox({ autoStopMinutes: null, wait: true });
+			const old = await tom.takeSnapshot(running.id, {});
+			await tom.takeSnapshot(running.id, {});
+			const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+			await expire();
+			const lines = logged.mock.calls.map(([line]) => String(line));
+			logged.mockRestore();
+			expect(failures).toBeGreaterThan(0);
+			expect((await store.snapshots.get(old.id))?.state).toBe(state);
+			expect(lines.filter((line) => line.includes("what depends on expired snapshots"))).toHaveLength(said);
+		},
+	);
 });
 
 describe("snapshot expiry across gateways", () => {
