@@ -33,6 +33,7 @@ import {
 } from "./compute.ts";
 import type { GatewayVars } from "./config.ts";
 import { gatewayConfig } from "./config.ts";
+import { createBootTrimmer } from "./deleted-boots.ts";
 import { createGateway, type Gateway } from "./gateway.ts";
 import { createIndexBuilder } from "./index-builds.ts";
 import type { MailCounts, SendEmailBinding } from "./mail.ts";
@@ -97,6 +98,9 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 
 	/** Builds the compute store's missing indexes, one at a time (`index-builds.ts`). */
 	readonly #indexBuilder = createIndexBuilder(this.ctx.storage, this.#ownSql());
+
+	/** Trims the records of sandboxes deleted before a delete did so itself, once (`deleted-boots.ts`). */
+	readonly #bootTrimmer = createBootTrimmer(this.ctx.storage);
 
 	/** How the stack is built beyond its config and storage; the dev entry point adds a mock Access issuer. */
 	protected stackOptions(): Omit<StackOptions, "config" | "storage"> {
@@ -173,8 +177,8 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 
 	/**
 	 * Runs the compute sweep (stopping overdue sandboxes and draining webhooks), carries on account deletions whose pass
-	 * is due, runs the GitHub runner broker's pass, reports the storage and builds a missing index, then arms the alarm for whichever is next: they go on even across
-	 * eviction or when no request comes. (An alarm an older version armed, for a session's wake or a schedule, finds
+	 * is due, runs the GitHub runner broker's pass, trims deleted sandboxes' records, reports the storage and builds a
+	 * missing index, then arms the alarm for whichever is next: they go on even across eviction or when no request comes. (An alarm an older version armed, for a session's wake or a schedule, finds
 	 * nothing due and isn't armed again.)
 	 */
 	override async alarm(): Promise<void> {
@@ -189,8 +193,15 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 			console.error("kantel: the GitHub runner pass failed", error);
 			return Date.now() + 60_000;
 		});
+		const trimmer = this.#bootTrimmer;
+		const trimming = trimmer.trim();
+		if (trimming !== undefined) {
+			const ended = trimming.then(() => (trimmer.retryAt === undefined ? undefined : this.wakeAt(trimmer.retryAt)));
+			this.ctx.waitUntil(ended);
+		}
 		const reported = this.#storageReporter.report();
-		const next = [swept, deletion, runners, reported, await this.#indexBuilder.pass()].filter((at) => at !== undefined);
+		const built = await this.#indexBuilder.pass();
+		const next = [swept, deletion, runners, trimmer.retryAt, reported, built].filter((at) => at !== undefined);
 		await this.wakeAt(Math.min(...next));
 	}
 
