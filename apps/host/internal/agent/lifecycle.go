@@ -103,7 +103,7 @@ func (h *Host) stopSandbox(ctx context.Context, p proto.StopParams) (any, error)
 	return snap, err
 }
 
-// refuseEarlierRun refuses what (a stop or a delete) decided at revision before the sandbox last booted, its gateway held
+// refuseEarlierRun refuses what (a stop, a delete or a boot) decided at revision before the sandbox last booted, its gateway held
 // up since and another at it: that isn't the run it was to end. One that may have been, where the sandbox's floor can't be
 // read, is refused for a while too (afterUnreadFloor). No revision is an older control plane's, never refused.
 func (h *Host) refuseEarlierRun(t Tier, id string, revision int64, what string) error {
@@ -120,11 +120,25 @@ func (h *Host) refuseEarlierRun(t Tier, id string, revision int64, what string) 
 	return nil
 }
 
+// refuseLateBoot refuses a boot whose gateway gave up on it before it had its turn here, and whose sandbox has been
+// booted or changed since: it would boot one stopped since, or reset the machine that runs now. Every boot has a revision
+// of its own (refuseEarlierRun), so an older one than the host has taken is late. A recovery is late at the host's own
+// too: its gateway sends that revision's rules only once it has published the sandbox as it found it here.
+func (h *Host) refuseLateBoot(t Tier, p proto.ResumeParams) error {
+	if p.Reset {
+		return h.refuseEarlierRun(t, p.SandboxID, revisionOf(p)-1, "recovery")
+	}
+	return h.refuseEarlierRun(t, p.SandboxID, revisionOf(p), "start")
+}
+
 // bootSandbox is sandbox.start (coldBoot) and sandbox.resume.
 func (h *Host) bootSandbox(ctx context.Context, p proto.ResumeParams, coldBoot bool) (any, error) {
 	defer h.lifecycle.lock(p.SandboxID)()
 	t, name, err := h.tierOfNamed(p.SandboxID)
 	if err != nil {
+		return nil, err
+	}
+	if err := h.refuseLateBoot(t, p); err != nil {
 		return nil, err
 	}
 	// A rebase onto images this host hasn't taken is refused before anything changes (the tier checks again as it
@@ -179,21 +193,16 @@ func (h *Host) startRunning(ctx context.Context, t Tier, name string, p proto.Re
 	return info, nil
 }
 
-// bootEgress is p with the egress its boot takes on tier t (named name): p's, ordered and prepared; or none, which
+// bootEgress is p with the egress its boot takes on tier t (named name): p's, prepared; or none, which
 // keeps the one the sandbox has.
 func (h *Host) bootEgress(t Tier, name string, p proto.ResumeParams) (proto.ResumeParams, error) {
 	revision := revisionOf(p)
 	// A boot with a revision states the sandbox's egress, none being the host's default; one without an egress
 	// and without a revision keeps the egress it has, CA certificate included.
 	states := p.Egress != nil || revision > 0
-	if states {
-		ok, err := h.orderEgress(t, p.SandboxID, revision)
-		if err != nil {
-			return p, err
-		}
-		// Stale (read before an egress the host has taken since: a sandbox.egress while it was stopped, a clear):
-		// it boots with that one.
-		states = ok
+	// Never older than the egress the host has (refuseLateBoot).
+	if err := h.raiseFloor(p.SandboxID, revision); err != nil {
+		return p, err
 	}
 	p.Egress = withRevision(p.Egress, revision)
 	if !states {

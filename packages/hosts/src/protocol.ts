@@ -1860,6 +1860,11 @@ export const HostMethods = {
 	 * run it was for never ends the next. A host from before ignores it.
 	 */
 	stop: "sandbox.stop",
+	/**
+	 * `start` and `resume` carry the boot's own `revision`, later than any before it. A host that has taken a later one
+	 * refuses it (`conflict`), and a recovery (`reset`) once it has taken that one: its gateway gave up on it, and the
+	 * sandbox has been booted, changed or published since. A host from before boots or resets it all the same.
+	 */
 	resume: "sandbox.resume",
 	start: "sandbox.start",
 	/**

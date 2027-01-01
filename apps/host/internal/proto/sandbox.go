@@ -224,7 +224,10 @@ type ResumeParams struct {
 	Egress    *Egress `json:"egress,omitempty"`
 	// Revision orders the call's egress, as Egress.Revision does, null egress too: one older than the sandbox's is
 	// ignored. A call with a Revision states the sandbox's egress: on sandbox.start and sandbox.resume, no Egress
-	// with a Revision is the host's default (a clear), while no Egress without one keeps the egress it has.
+	// with a Revision is the host's default (a clear), while no Egress without one keeps the egress it has. Every boot has
+	// a Revision of its own, later than any before it, so a start, resume or recovery (Reset) with an older one than the
+	// host has taken, or a recovery with that one, is refused (ErrConflict), however late it comes: its gateway gave up on
+	// it, and the sandbox has moved on. Zero, from a control plane from before it, is never refused for that.
 	Revision int64 `json:"revision,omitempty"`
 	// Rebase, on sandbox.start (a cold boot), first moves the sandbox onto the host's current images: its own disk
 	// stays, its memory snapshot is dropped. sandbox.resume ignores it.
