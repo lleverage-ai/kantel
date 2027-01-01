@@ -64,6 +64,11 @@ export interface SnapshotBytes extends SnapshotCopyKeeping, SnapshotSizes, Pick<
 	 * from then on, and its record stays, settling, until its bytes are deleted (`releaseBytes`).
 	 */
 	deleteUnnamed(snapshot: StoredSnapshot): Promise<boolean>;
+	/**
+	 * Deletes a snapshot of an account that is being deleted, whatever names it, without waiting for its host: its record
+	 * stays, settling, until its bytes are deleted (`releaseBytes`), and keeps nothing its people wrote.
+	 */
+	deleteForGood(snapshotId: string): Promise<void>;
 	/** Deletes a settling snapshot's bytes, then its record. False: its host couldn't, and the sweep will try again. */
 	releaseBytes(snapshot: StoredSnapshot): Promise<boolean>;
 	releaseRef(bytes: Pick<StoredSnapshot, "ref" | "hostId">): Promise<void>;
@@ -108,6 +113,14 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 		if (settled === "named") return false;
 		if (settled !== undefined) await releaseBytes(settled);
 		return true;
+	}
+
+	async function deleteForGood(snapshotId: string): Promise<void> {
+		const settled = await store.snapshots.update(snapshotId, (latest) => {
+			const { name: _name, description: _description, labels: _labels, createdBy: _by, ...bytes } = settling(latest);
+			return bytes;
+		});
+		if (settled !== undefined) await releaseBytes(settled);
 	}
 
 	async function passMemoryOn(snapshot: StoredSnapshot): Promise<void> {
@@ -245,6 +258,7 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 		deletedMeanwhile,
 		forgetSnapshot,
 		deleteUnnamed,
+		deleteForGood,
 		releaseBytes,
 		releaseRef,
 	};
