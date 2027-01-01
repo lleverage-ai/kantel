@@ -195,9 +195,8 @@ func listNotes(policy *api.ProxySettings, action string, domains []string, remov
 	}
 	for _, domain := range domains {
 		for _, rule := range policy.Deny {
-			// As the host matches them: *.example.com is the names under example.com.
-			under, wildcard := strings.CutPrefix(strings.ToLower(strings.TrimSpace(rule)), "*")
-			if (wildcard && strings.HasSuffix(domain, under)) || (!wildcard && domain == under) {
+			other := strings.ToLower(strings.TrimSpace(rule))
+			if covers(other, domain) || covers(domain, other) {
 				denied = append(denied, rule)
 			}
 		}
@@ -207,4 +206,11 @@ func listNotes(policy *api.ProxySettings, action string, domains []string, remov
 			". kantel egress policy deny <domain> --remove takes one off that list.")
 	}
 	return notes
+}
+
+// covers is whether a list's rule takes in all of another, as the host matches them: *.example.com is the names under
+// example.com, at any depth, and not example.com.
+func covers(rule, other string) bool {
+	under, wildcard := strings.CutPrefix(rule, "*")
+	return rule == other || wildcard && strings.HasSuffix(other, under)
 }

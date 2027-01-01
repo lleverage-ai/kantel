@@ -85,6 +85,8 @@ func TestEgressPolicyListsSayWhatTheyCameTo(t *testing.T) {
 
 	r, _ = edit(map[string]any{"deny": []any{"*.example.com"}}, "allow", "api.example.com")
 	contains(t, "denied too", r.Stderr, "deny wins: *.example.com.")
+	r, _ = edit(map[string]any{"deny": []any{"api.example.com", "*.eu.example.com", "example.com", "example.org"}}, "allow", "*.example.com")
+	contains(t, "some of it denied", r.Stderr, "deny wins: api.example.com, *.eu.example.com. ")
 	r, _ = edit(map[string]any{"defaultAction": "allow"}, "allow", "api.example.com")
 	contains(t, "anything", r.Stderr, "They may reach anything as it is")
 

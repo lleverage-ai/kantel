@@ -159,7 +159,7 @@ For those domains the proxy ends TLS itself, with a certificate from a certifica
 
 HTTPS to every other domain is a tunnel the proxy passes on without reading, as it always has. A program that brings its own list of trusted certificates, rather than using the system's, has to be pointed at the system's to reach a bound domain. Node, Bun and Python's `requests` already are: a microVM behind the proxy sets `NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE` to `/etc/ssl/certs/ca-certificates.crt`.
 
-The proxy also turns a value back into its placeholder in what the host answers, so an API that echoes a request never hands the sandbox the value. It finds the value as it is and escaped up to two layers deep, as percent-escapes, JSON or HTML would write it. A value the API changes in some other way, such as base64 or a hash, gets through, so bind a value only to the hosts that should have it.
+The proxy also turns a value back into its placeholder in what the site answers, so an API that echoes a request never hands the sandbox the value. It finds the value as it is and escaped up to two layers deep, as percent-escapes, JSON or HTML would write it. A value the API changes in some other way, such as base64 or a hash, gets through, so bind a value only to the domains that should have it.
 
 ### Rotate a value
 
