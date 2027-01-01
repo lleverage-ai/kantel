@@ -120,7 +120,10 @@ export function liveSandboxes(api: Pick<KantelClient, "watchEvents">): LiveSandb
 	};
 
 	let hidden: ReturnType<typeof setTimeout> | undefined;
+	/** Whether the tab has been hidden past `HIDDEN_MS`, so a newly watched account waits until it is shown again. */
+	let rested = false;
 	const rest = () => {
+		rested = true;
 		for (const feed of feeds.values()) {
 			const { handle } = feed;
 			clearTimeout(feed.timer);
@@ -132,9 +135,10 @@ export function liveSandboxes(api: Pick<KantelClient, "watchEvents">): LiveSandb
 	const shownOrHidden = () => {
 		clearTimeout(hidden);
 		if (!pageShown()) {
-			hidden = setTimeout(rest, HIDDEN_MS);
+			if (!rested) hidden = setTimeout(rest, HIDDEN_MS);
 			return;
 		}
+		rested = false;
 		for (const [accountId, feed] of feeds) {
 			if (!feed.resting) continue;
 			feed.resting = false;
@@ -151,10 +155,10 @@ export function liveSandboxes(api: Pick<KantelClient, "watchEvents">): LiveSandb
 			}
 			let feed = feeds.get(accountId);
 			if (feed === undefined) {
-				feed = { since: Date.now(), watchers: new Set(), open: false, failures: 0, begun: false, resting: false };
+				feed = { since: Date.now(), watchers: new Set(), open: false, failures: 0, begun: false, resting: rested };
 				feeds.set(accountId, feed);
 				feed.watchers.add(changed);
-				open(accountId, feed);
+				if (!rested) open(accountId, feed);
 			} else feed.watchers.add(changed);
 			const held = feed;
 			let stopped = false;
@@ -170,6 +174,7 @@ export function liveSandboxes(api: Pick<KantelClient, "watchEvents">): LiveSandb
 				handle?.close();
 				if (feeds.size > 0) return;
 				clearTimeout(hidden);
+				rested = false;
 				unfollow?.();
 				unfollow = undefined;
 			};

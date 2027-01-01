@@ -263,5 +263,43 @@ describe("liveSandboxes", () => {
 			show("visible");
 			expect(opened).toHaveLength(2);
 		});
+
+		it("holds a newly watched account at rest while the tab is already rested, and opens it once shown", () => {
+			const { opened, live } = harness();
+			const seenA: (string | undefined)[] = [];
+			const seenB: (string | undefined)[] = [];
+			const stopA = live.watch("acc_1", (id) => seenA.push(id));
+			opened[0]?.handlers.onFrames([hello]);
+			show("hidden");
+			pass(HIDDEN_MS, opened[0]);
+			expect(opened[0]?.closed).toBe(true);
+
+			// Another account watched while the tab is already at rest opens no stream until the tab returns.
+			const stopB = live.watch("acc_2", (id) => seenB.push(id));
+			const stopC = live.watch("acc_3", () => {});
+			expect(opened).toHaveLength(1);
+			expect(live.following("acc_2")).toBe(false);
+			// One unwatched before the tab returns never opens a stream at all.
+			stopC();
+			vi.advanceTimersByTime(SURE_MS + 1);
+			expect(opened).toHaveLength(1);
+
+			show("visible");
+			expect(opened.map((stream) => stream.account)).toEqual(["acc_1", "acc_1", "acc_2"]);
+			opened[1]?.handlers.onFrames([hello]);
+			opened[2]?.handlers.onFrames([hello]);
+			expect(seenA).toEqual([undefined]);
+			expect(seenB).toEqual([undefined]);
+
+			// Once every watcher leaves while rested, a fresh watch after the tab comes back isn't stuck at rest.
+			show("hidden");
+			pass(HIDDEN_MS, opened[1]);
+			stopA();
+			stopB();
+			show("visible");
+			const stopD = live.watch("acc_4", () => {});
+			expect(opened.at(-1)?.account).toBe("acc_4");
+			stopD();
+		});
 	});
 });
