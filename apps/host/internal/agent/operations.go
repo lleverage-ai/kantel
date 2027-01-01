@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 
@@ -235,10 +236,16 @@ func replyOf(result any, err error) proto.Message {
 	return reply
 }
 
-// answer sends reply as m's result.
+// answer sends reply as m's result, or says it is too large to send.
 func (s *session) answer(ctx context.Context, m, reply proto.Message) {
 	reply.Type, reply.ID = "result", m.ID
-	if err := s.send(ctx, reply); err != nil {
+	err := s.send(ctx, reply)
+	if errors.Is(err, errMessageTooLarge) {
+		s.host.log.Warn("an answer was too large to send", "method", m.Method, "bytes", len(reply.Result))
+		refusal := &proto.Error{Code: proto.ErrInvalid, Message: "the answer is too large to send in one message"}
+		err = s.send(ctx, proto.Message{Type: reply.Type, ID: reply.ID, Error: refusal})
+	}
+	if err != nil {
 		s.host.log.Warn("couldn't answer a call", "method", m.Method, "error", err)
 	}
 }

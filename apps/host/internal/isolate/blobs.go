@@ -62,6 +62,29 @@ func (m *Manager) readBlob(account, sha string) ([]byte, error) {
 	return os.ReadFile(m.blobPath(account, sha))
 }
 
+// readBlobPart reads the part of a blob that part answers for its size, and answers the size too.
+func (m *Manager) readBlobPart(account, sha string, part func(size int64) (at, length int64)) ([]byte, int64, error) {
+	if !digest(sha) {
+		return nil, 0, errors.New("not a SHA-256 digest")
+	}
+	f, err := os.Open(m.blobPath(account, sha))
+	if err != nil {
+		return nil, 0, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, 0, err
+	}
+	at, length := part(info.Size())
+	data := make([]byte, length)
+	// A blob never changes, so there is as much as its size said.
+	if _, err := io.ReadFull(io.NewSectionReader(f, at, length), data); err != nil {
+		return nil, 0, err
+	}
+	return data, info.Size(), nil
+}
+
 // serveStore answers the isolate runtime's blob reads and writes, for the runtime's account only.
 func (m *Manager) serveStore(r *runtime, l net.Listener) {
 	mux := http.NewServeMux()

@@ -164,7 +164,8 @@ export interface SandboxBackend {
 	snapshotSizes(hostId: string): Promise<ReadonlyMap<string, number> | undefined>;
 	/** As `listFiles`, in a snapshot. */
 	listSnapshotFiles(ref: string, path: string, page?: FilesPage): Promise<BackendFileList>;
-	readSnapshotFile(ref: string, path: string): Promise<Uint8Array>;
+	/** A file of a snapshot and its size, without its bytes where it is larger than `maxBytes`. */
+	readSnapshotFile(ref: string, path: string, maxBytes: number): Promise<FileRead>;
 	deleteSnapshot(ref: string): Promise<void>;
 	/**
 	 * Gives a port its URL through the host's tunnel. Unless public, the URL carries a token, shown only in this answer.

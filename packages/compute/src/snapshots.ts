@@ -18,7 +18,7 @@ import { diskSyncOf } from "./capabilities.ts";
 import type { DiskHolders } from "./disk-holders.ts";
 import type { Events } from "./events.ts";
 import { filesPage } from "./file-pages.ts";
-import { decodeUtf8, type GuestCalls, MAX_FILE_BYTES } from "./guest-calls.ts";
+import { decodeUtf8, fileTooLarge, type GuestCalls, MAX_FILE_BYTES } from "./guest-calls.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
 import { recordedMachine, recordsMachine } from "./machine.ts";
@@ -685,14 +685,14 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 			const snapshot = await snapshotFor(principal, params.snapshotId, "snapshots:read");
 			const path = resolvePath(query.path, homeFor(snapshot.sandboxType));
 			const ref = await refToRead(snapshot);
-			const bytes = await backend.readSnapshotFile(ref, path);
-			if (bytes.byteLength > MAX_FILE_BYTES) throw new KantelError("invalid", `${path} is larger than 1 MiB`);
+			const { bytes, size } = await backend.readSnapshotFile(ref, path, MAX_FILE_BYTES);
+			if (size > MAX_FILE_BYTES) throw fileTooLarge(`${path} is larger than 1 MiB`);
 			const encoding = query.encoding ?? "utf8";
 			return {
 				path,
 				encoding,
 				content: encoding === "base64" ? bytesToBase64(bytes) : decodeUtf8(bytes, path),
-				size: bytes.byteLength,
+				size,
 			};
 		},
 

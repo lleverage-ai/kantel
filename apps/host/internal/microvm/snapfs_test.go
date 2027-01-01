@@ -327,7 +327,7 @@ func TestSnapshotListingAndReadingAgree(t *testing.T) {
 		if !listed[p] {
 			t.Errorf("%s isn't listed", p)
 		}
-		if got, err := m.SnapshotRead("snap1", p); err != nil || string(got) != content {
+		if got, _, err := m.SnapshotRead("snap1", p, 1<<20); err != nil || string(got) != content {
 			t.Errorf("%s reads %q (%v), want the %s's", p, got, err, content)
 		}
 	}
@@ -340,7 +340,7 @@ func TestSnapshotListingAndReadingAgree(t *testing.T) {
 		"/etc/gone", "/opaque/image", "/opaque/sub/image", "/opaque/sub/deep/image", "/removed/sub/image", "/replaced/sub/image",
 		"/linked/sub/image", "/nope/file",
 	} {
-		if got, err := m.SnapshotRead("snap1", p); codeOf(err) != proto.ErrNotFound {
+		if got, _, err := m.SnapshotRead("snap1", p, 1<<20); codeOf(err) != proto.ErrNotFound {
 			t.Errorf("%s reads %q (%v), want not_found", p, got, err)
 		}
 		if got, err := m.SnapshotFiles("snap1", filepath.Dir(p)); err == nil && slices.ContainsFunc(got, func(e proto.FileEntry) bool { return e.Path == p }) {
@@ -353,10 +353,16 @@ func TestSnapshotListingAndReadingAgree(t *testing.T) {
 		}
 	}
 	// A file reached through a link of the disk's, as before.
-	if got, err := m.SnapshotRead("snap1", "/linked/sub/disk"); err != nil || string(got) != "disk" {
+	if got, _, err := m.SnapshotRead("snap1", "/linked/sub/disk", 1<<20); err != nil || string(got) != "disk" {
 		t.Errorf("through a link: %q %v", got, err)
 	}
-	if _, err := m.SnapshotRead("snap1", "/etc"); codeOf(err) != proto.ErrInvalid {
+	// One larger than was asked for, in either layer, is its size alone.
+	for p, content := range want {
+		if got, size, err := m.SnapshotRead("snap1", p, int64(len(content))-1); err != nil || got != nil || size != int64(len(content)) {
+			t.Errorf("%s past the most asked for: %q, %d bytes (%v)", p, got, size, err)
+		}
+	}
+	if _, _, err := m.SnapshotRead("snap1", "/etc", 1<<20); codeOf(err) != proto.ErrInvalid {
 		t.Errorf("a directory read as a file: %v", err)
 	}
 }
@@ -369,7 +375,7 @@ func TestAnUnreadableSnapshotDiskIsAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := layeredSnapshot(t, "snap1", disk, image)
-	if got, err := m.SnapshotRead("snap1", "/etc/file"); err == nil || codeOf(err) == proto.ErrNotFound {
+	if got, _, err := m.SnapshotRead("snap1", "/etc/file", 1<<20); err == nil || codeOf(err) == proto.ErrNotFound {
 		t.Errorf("read %q, %v", got, err)
 	}
 	if got, err := m.SnapshotFiles("snap1", "/etc"); err == nil || codeOf(err) == proto.ErrNotFound {
@@ -452,7 +458,7 @@ func BenchmarkSnapshotDirectoryPage(b *testing.B) {
 func BenchmarkSnapshotRead(b *testing.B) {
 	m := layeredSnapshot(b, "snap1", ext4Image(b, map[string]string{"root/home/user/app/src/a.txt": "a"}), ext4Image(b, map[string]string{"home/user/x": ""}))
 	for range b.N {
-		if _, err := m.SnapshotRead("snap1", "/home/user/app/src/a.txt"); err != nil {
+		if _, _, err := m.SnapshotRead("snap1", "/home/user/app/src/a.txt", 1<<20); err != nil {
 			b.Fatal(err)
 		}
 	}

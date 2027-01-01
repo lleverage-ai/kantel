@@ -8,37 +8,38 @@ import (
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
-func (m *Manager) readFrom(account string, man Manifest, p string) ([]byte, uint32, error) {
+// readFrom reads the part of a file of man that part answers for the file's size: where it starts, and its length. The
+// size is its blob's, and no more of that is read than the part.
+func (m *Manager) readFrom(account string, man Manifest, p string, part func(size int64) (at, length int64)) (proto.FileRead, error) {
 	key, ok := relPath(p)
 	if !ok {
-		return nil, 0, badPath(p)
+		return proto.FileRead{}, badPath(p)
 	}
 	e, ok := man[key]
 	if !ok || e.Kind != "file" {
-		return nil, 0, &proto.Error{Code: proto.ErrNotFound, Message: "no file " + p}
+		return proto.FileRead{}, &proto.Error{Code: proto.ErrNotFound, Message: "no file " + p}
 	}
-	data, err := m.readBlob(account, e.SHA)
-	return data, e.Mode, err
-}
-
-func (m *Manager) ReadFile(_ context.Context, p proto.FileParams) (proto.FileRead, error) {
-	var data []byte
-	var mode uint32
-	err := m.withManifest(p.SandboxID, false, func(s *sandbox, man Manifest) error {
-		var err error
-		data, mode, err = m.readFrom(s.meta.Owner, man, p.Path)
-		return err
-	})
+	data, size, err := m.readBlobPart(account, e.SHA, part)
 	if err != nil {
 		return proto.FileRead{}, err
 	}
-	size := int64(len(data))
-	if p.Length > 0 {
-		// An isolate's files are blobs it keeps whole: the range is cut from one.
-		start := min(p.Offset, size)
-		data = data[start:min(start+p.Length, size)]
-	}
-	return proto.FileRead{Data: data, Mode: mode, Size: size}, nil
+	return proto.FileRead{Data: data, Mode: e.Mode, Size: size}, nil
+}
+
+func (m *Manager) ReadFile(_ context.Context, p proto.FileParams) (proto.FileRead, error) {
+	var read proto.FileRead
+	err := m.withManifest(p.SandboxID, false, func(s *sandbox, man Manifest) error {
+		var err error
+		read, err = m.readFrom(s.meta.Owner, man, p.Path, func(size int64) (int64, int64) {
+			if p.Length <= 0 {
+				return 0, size
+			}
+			at := min(max(p.Offset, 0), size)
+			return at, min(p.Length, size-at)
+		})
+		return err
+	})
+	return read, err
 }
 
 func (m *Manager) WriteFile(_ context.Context, p proto.FileParams, data []byte) error {

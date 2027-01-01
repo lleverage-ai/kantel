@@ -43,6 +43,8 @@ class FakeHost {
 	rangedReads = true;
 	/** Off: a kantel-host from before pages, which lists a whole folder whatever it is asked. */
 	pagedLists = true;
+	/** As a host from before `snapshot.read` was told the most wanted. */
+	ignoresMaxBytes = false;
 	/** The host images version it answers `host.images` with; absent, image patching is off on it. */
 	images?: string;
 	/** What its images' guest agent reports; absent, a host from before the guest agent said. */
@@ -273,7 +275,9 @@ class FakeHost {
 					: answer(this.processes(p));
 			case "snapshot.read": {
 				const data = this.snapshots.get(String(p.snapshotId))?.get(String(p.path));
-				return data === undefined ? fail("not_found", "no such file") : answer({ data: b64(data) });
+				if (data === undefined) return fail("not_found", "no such file");
+				const size = Buffer.byteLength(data);
+				return answer({ data: size > Number(p.maxBytes) && !this.ignoresMaxBytes ? "" : b64(data), size });
 			}
 			case "snapshot.delete":
 				this.snapshots.delete(String(p.snapshotId));
@@ -440,6 +444,18 @@ describe("the compute API on kantel-host hosts", () => {
 			code: "not_found",
 			status: 404,
 		});
+		// One over the API's 1 MiB is refused by its size, its bytes not sent; an older host sends them all the same.
+		const files =
+			host.snapshots.get(snapshotId.slice(snapshotId.lastIndexOf("/") + 1)) ?? [...host.snapshots.values()].at(-1);
+		files?.set("/home/user/big.bin", "x".repeat(1024 * 1024 + 1));
+		const tooLarge = { code: "invalid", reason: "file_too_large" };
+		const readBig = () => root.readSnapshotFile(snapshotId, { path: "/home/user/big.bin" });
+		await expect(readBig()).rejects.toMatchObject(tooLarge);
+		expect(host.params.at(-1)).toMatchObject({ method: "snapshot.read", params: { maxBytes: 1024 * 1024 } });
+		host.ignoresMaxBytes = true;
+		await expect(readBig()).rejects.toMatchObject(tooLarge);
+		host.ignoresMaxBytes = false;
+		files?.delete("/home/user/big.bin");
 		const kept = (cursor?: string) =>
 			root.listSnapshotFiles(snapshotId, { limit: 2, ...(cursor === undefined ? {} : { cursor }) });
 		expect(await inPages(kept)).toEqual([["app.txt", "b.txt"], ["c.txt"]]);

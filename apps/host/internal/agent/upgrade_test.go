@@ -951,7 +951,7 @@ func TestDeletingAnUpgradedIsolateKeepsItsSnapshots(t *testing.T) {
 		if _, err := iso.Get(id); err == nil {
 			t.Fatalf("keep %v: the isolate is still there", keep)
 		}
-		data, err := iso.SnapshotRead("snap_stopped", "/workspace/a.txt")
+		data, _, err := iso.SnapshotRead("snap_stopped", "/workspace/a.txt", 1<<20)
 		switch {
 		case keep && (err != nil || string(data) != "a\n"):
 			t.Fatalf("its snapshot after the upgrade's delete: %q %v", data, err)

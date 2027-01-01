@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/microvm"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
@@ -104,9 +105,17 @@ func (h *Host) readSnapshotFile(_ context.Context, p proto.SnapshotParams) (any,
 	if err != nil {
 		return nil, err
 	}
-	data, err := t.SnapshotRead(p.SnapshotID, p.Path)
+	most := int64(proto.SnapshotReadMaxBytes)
+	if p.MaxBytes > 0 {
+		most = min(most, p.MaxBytes)
+	}
+	data, size, err := t.SnapshotRead(p.SnapshotID, p.Path, most)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"data": base64.StdEncoding.EncodeToString(data), "size": len(data)}, nil
+	// Kantel says itself that a file is larger than it asked for.
+	if size > most && (p.MaxBytes == 0 || size <= p.MaxBytes) {
+		return nil, &proto.Error{Code: proto.ErrInvalid, Message: fmt.Sprintf("%s is %d bytes; read it from a running sandbox", p.Path, size)}
+	}
+	return map[string]any{"data": base64.StdEncoding.EncodeToString(data), "size": size}, nil
 }

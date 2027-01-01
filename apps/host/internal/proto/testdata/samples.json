@@ -701,7 +701,7 @@
 			"result": { "$fileList": {} }
 		},
 		"snapshot.read": {
-			"params": { "snapshotId": "snap_1", "path": "/home/user/a" },
+			"params": { "snapshotId": "snap_1", "path": "/home/user/a", "maxBytes": 1048576 },
 			"result": { "data": "cGFydA==", "size": 4 }
 		},
 		"port.open": {

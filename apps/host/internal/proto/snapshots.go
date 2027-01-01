@@ -64,6 +64,10 @@ type SharedBytes struct {
 	Bytes     int64    `json:"bytes"`
 }
 
+// SnapshotReadMaxBytes is the largest file of a snapshot a host reads (snapshot.read): it goes in one message, as base64,
+// well inside what one may hold (MaxMessageBytes).
+const SnapshotReadMaxBytes = 16 << 20
+
 // SnapshotParams is snapshot.save / snapshot.keep / snapshot.delete / snapshot.tree / snapshot.read.
 type SnapshotParams struct {
 	SandboxID  string `json:"sandboxId,omitempty"`
@@ -76,6 +80,9 @@ type SnapshotParams struct {
 	// where it was rather than booting, on the same machine size only. Without it a save keeps the disk alone. A host
 	// from before it kept memory on every save of a running sandbox.
 	Memory bool `json:"memory,omitempty"`
+	// MaxBytes (snapshot.read) is the largest file whose bytes are wanted: of a larger one the answer has the size alone.
+	// Absent from a Kantel from before it.
+	MaxBytes int64 `json:"maxBytes,omitempty"`
 	// FilePage is snapshot.tree's.
 	FilePage
 }
