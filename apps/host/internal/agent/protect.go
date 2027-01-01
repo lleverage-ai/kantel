@@ -287,10 +287,15 @@ func (h *Host) floorDir() string { return filepath.Join(h.cfg.Root, "egress-revi
 
 // floorFile is a sandbox's floor file, or "" for an ID that isn't a plain name (never one of Kantel's).
 func (h *Host) floorFile(sandboxID string) string {
-	if sandboxID == "" || h.cfg.Root == "" || strings.ContainsAny(sandboxID, `/\`) || strings.Contains(sandboxID, "..") {
+	if !h.plainID(sandboxID) {
 		return ""
 	}
 	return filepath.Join(h.floorDir(), sandboxID)
+}
+
+// plainID is whether an ID can name a file of the host's.
+func (h *Host) plainID(sandboxID string) bool {
+	return sandboxID != "" && h.cfg.Root != "" && !strings.ContainsAny(sandboxID, `/\`) && !strings.Contains(sandboxID, "..")
 }
 
 // loadFloor is a sandbox's floor as taken and as it is on disk (0 for none), read from there the first time. A file that
@@ -486,13 +491,13 @@ func (h *Host) forgetFloor(sandboxID string) {
 	if path := h.floorFile(sandboxID); path != "" {
 		_ = os.Remove(path)
 		// What a write that was cut short left.
-		_ = os.Remove(path + floorPartial)
+		_ = os.Remove(path + partialFile)
 	}
 	h.floors.forget(sandboxID)
 }
 
-// floorPartial ends the name of a floor's file as it is written (fsutil.WriteFileDurably).
-const floorPartial = ".tmp"
+// partialFile ends the name of a file as it is written (fsutil.WriteFileDurably).
+const partialFile = ".tmp"
 
 // floorSweepEvery is how often sweepFloors runs.
 const floorSweepEvery = time.Hour
@@ -519,7 +524,7 @@ func (h *Host) sweepFloors() {
 		h.logf("egress revision floors: %v", err)
 	}
 	for _, f := range files {
-		ids = append(ids, strings.TrimSuffix(f.Name(), floorPartial))
+		ids = append(ids, strings.TrimSuffix(f.Name(), partialFile))
 	}
 	slices.Sort(ids)
 	for _, id := range slices.Compact(ids) {
@@ -536,7 +541,7 @@ func (h *Host) sweepFloor(id string) {
 	}
 	last := h.floors.lastSet(id)
 	if path := h.floorFile(id); path != "" {
-		for _, p := range []string{path, path + floorPartial} {
+		for _, p := range []string{path, path + partialFile} {
 			st, err := os.Lstat(p)
 			if err == nil && st.ModTime().After(last) {
 				last = st.ModTime()
@@ -637,8 +642,8 @@ func (h *Host) guestTrusts(t Tier, tier, sandboxID, certPEM string) bool {
 // may leave earlier ones, and what is being changed in sourceID's guest is cut off. So a guest given any has that on record from before it was, whatever can be written later.
 func (h *Host) bootsTrusting(t Tier, tier, sourceID, sandboxID string, e *proto.Egress) error {
 	h.cutInGuest(sourceID)
-	if _, cut := h.cutOff.Load(sourceID); cut {
-		h.cutOff.Store(sandboxID, struct{}{})
+	if err := h.inheritUntold(sourceID, sandboxID); err != nil {
+		return err
 	}
 	given := h.cas != nil && tier == microvm.Tier && e != nil && e.CACert != ""
 	if !given && (sourceID == "" || h.guestTrusts(t, tier, sourceID, "")) {
@@ -707,7 +712,7 @@ func (h *Host) trustStep(t Tier, tier, sandboxID string) (func(context.Context) 
 			err = h.cas.Confirm(sandboxID, want)
 		}
 		if err != nil {
-			h.finishInGuest(sandboxID, trustAgain)
+			h.finishInGuest(sandboxID, tellAgain)
 			return false, fmt.Errorf("the egress changed, but which egress certificates the sandbox trusts couldn't be: %w", err)
 		}
 		return false, nil

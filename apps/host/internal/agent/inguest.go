@@ -2,9 +2,14 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
+	"github.com/lleverage-ai/kantel/apps/host/internal/fsutil"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
@@ -16,27 +21,28 @@ import (
 const guestWorkLimit = 70 * time.Second
 
 // guestStep is one kind of it: what to do in a sandbox's guest to bring it to what the host has now, nil where nothing is.
-// settle, where there is one, is told how that went, and whether the host has something else by now (again). Both are
-// called with the sandbox's lifecycle lock held, do without.
+// settle is told how that went, and says whether the host has something else by now (again). Both are called with the
+// sandbox's lifecycle lock held, do without.
 type guestStep func(t Tier, tier, sandboxID string) (do func(context.Context) error, settle func(error) (again bool, err error))
 
-// inGuest takes steps in a sandbox's guest, one sandbox's at a time, whichever calls they are for. Cut off, a step is
-// looked at again: for the guest that runs by then, if any. One that doesn't run needs nothing, as its boot sees to it. The
-// caller holds no lifecycle lock. It goes on though the call that asked ends, so the next never starts beside it.
+// inGuest takes steps in a sandbox's guest, one sandbox's at a time, whichever calls they are for, and each whether or not
+// another failed. Cut off, a step is looked at again: for the guest that runs by then, if any. One that doesn't run needs
+// nothing, as its boot sees to it. The caller holds no lifecycle lock. It goes on though the call that asked ends, so the
+// next never starts beside it.
 func (h *Host) inGuest(ctx context.Context, sandboxID string, steps ...guestStep) error {
 	if len(steps) == 0 {
 		return nil
 	}
 	defer h.guests.lock(sandboxID)()
+	var failed error
 	for _, step := range steps {
 		for again := true; again; {
 			var err error
-			if again, err = h.stepInGuest(context.WithoutCancel(ctx), sandboxID, step); err != nil {
-				return err
-			}
+			again, err = h.stepInGuest(context.WithoutCancel(ctx), sandboxID, step)
+			failed = errors.Join(failed, err)
 		}
 	}
-	return nil
+	return failed
 }
 
 func (h *Host) stepInGuest(ctx context.Context, sandboxID string, step guestStep) (again bool, err error) {
@@ -51,14 +57,8 @@ func (h *Host) stepInGuest(ctx context.Context, sandboxID string, step guestStep
 	done()
 	defer h.lifecycle.lock(sandboxID)()
 	h.cuts.Delete(sandboxID)
-	switch {
-	case ctx.Err() != nil:
+	if ctx.Err() != nil {
 		return true, nil
-	case err == nil:
-		h.cutOff.Delete(sandboxID)
-	}
-	if settle == nil {
-		return false, err
 	}
 	return settle(err)
 }
@@ -84,16 +84,104 @@ func (h *Host) beginInGuest(sandboxID string, step guestStep, cut context.Cancel
 //
 // That ends the host's wait, and not at once the guest's work, which a pause or a fork takes along in its memory. A guest
 // agent applies one change at a time, and a later one ends and waits for it (guest's configuration). One from before that
-// doesn't, so what was cut off is told again once the guest runs (finishInGuest), by when such work is long over.
+// doesn't, so what was cut off, which is still untold, is told again once the guest runs (finishInGuest), by when such work
+// is long over.
 func (h *Host) cutInGuest(sandboxID string) {
 	if cut, ok := h.cuts.Load(sandboxID); ok {
-		h.cutOff.Store(sandboxID, struct{}{})
 		cut.(context.CancelFunc)()
 	}
 }
 
-// trustAgain is how long after a guest failed to take its certificates it is given them again.
-var trustAgain = 30 * time.Second
+// What a guest is told of besides its certificates (whose own record is egress.CAStore's).
+const (
+	toldEnv     = "env"
+	toldSigning = "signing"
+)
+
+// untoldFile is there from before what of a sandbox changes until its guest has been told, so a restart of the host
+// remembers. It names the change and holds nothing of it, as an env or a key is never written for this. "" is for an ID
+// that is no sandbox's.
+func (h *Host) untoldFile(sandboxID, what string) string {
+	if !h.plainID(sandboxID) {
+		return ""
+	}
+	return filepath.Join(h.cfg.Root, "untold", sandboxID+"."+what)
+}
+
+// leaveUntold records that what of a sandbox is about to change. It and those below are called with the sandbox's
+// lifecycle lock held.
+func (h *Host) leaveUntold(sandboxID, what string) error {
+	path := h.untoldFile(sandboxID, what)
+	if path == "" {
+		return invalid("%q is no sandbox's ID", sandboxID)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return fsutil.WriteFileDurably(path, []byte(rand.Text()), 0o600)
+}
+
+// untold is the latest change of what that a sandbox's guest hasn't been told of, "" for none. One that can't be read is one.
+func (h *Host) untold(sandboxID, what string) string {
+	change, err := os.ReadFile(h.untoldFile(sandboxID, what))
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	if err != nil {
+		return "unread"
+	}
+	return string(change)
+}
+
+// inheritUntold leaves a fork's guest to be told what its source's is, whose work there its memory may have with it.
+func (h *Host) inheritUntold(sourceID, sandboxID string) error {
+	if sourceID == "" || sourceID == sandboxID {
+		return nil
+	}
+	for _, what := range []string{toldEnv, toldSigning} {
+		if h.untold(sourceID, what) != "" {
+			if err := h.leaveUntold(sandboxID, what); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// forgetUntold lets go of what a deleted sandbox's guest was still to be told.
+func (h *Host) forgetUntold(sandboxID string) {
+	for _, what := range []string{toldEnv, toldSigning} {
+		if path := h.untoldFile(sandboxID, what); path != "" {
+			_ = os.Remove(path)
+			// What a write that was cut short left.
+			_ = os.Remove(path + partialFile)
+		}
+	}
+}
+
+// telling is the step that tells a guest what has changed, by tell, where it hasn't been. It is told once it has the latest
+// change, and until then, the host itself asks it again for as long as that fails.
+func (h *Host) telling(what, sandboxID string, tell func(context.Context) error) (func(context.Context) error, func(error) (bool, error)) {
+	change := h.untold(sandboxID, what)
+	if change == "" {
+		return nil, nil
+	}
+	return tell, func(err error) (bool, error) {
+		if h.untold(sandboxID, what) != change {
+			return true, nil
+		}
+		if err == nil {
+			err = os.Remove(h.untoldFile(sandboxID, what))
+		}
+		if err != nil {
+			h.finishInGuest(sandboxID, tellAgain)
+		}
+		return false, err
+	}
+}
+
+// tellAgain is how long after a guest failed to take something it is given it again.
+var tellAgain = 30 * time.Second
 
 // guestTimers are the next time each sandbox's guest is looked at again (finishInGuest): one each.
 type guestTimers struct {
@@ -101,10 +189,9 @@ type guestTimers struct {
 	next map[string]*time.Timer
 }
 
-// finishInGuest tells a guest after wait, in its own time, what was cut off, came while it was stopped or failed: what it
-// trusts, which is known to be unfinished however long ago that was, and what else cutInGuest ended. The host alone knows
-// of what it trusts once it has said it took the change (proto.EventTaken), so it asks again for as long as that fails
-// (trustStep).
+// finishInGuest tells a guest after wait, in its own time, what was cut off, came while it was stopped or failed, however
+// long ago that was. The host alone knows of it once it has said it took the change (proto.EventTaken), so it asks again
+// for as long as that fails (trustStep, telling).
 func (h *Host) finishInGuest(sandboxID string, wait time.Duration) {
 	f := &h.finishing
 	f.mu.Lock()
@@ -142,8 +229,11 @@ func (h *Host) unfinished(sandboxID string) []guestStep {
 	if h.cas != nil && h.cas.Unfinished(sandboxID) {
 		steps = append(steps, h.trustStep)
 	}
-	if _, cut := h.cutOff.Load(sandboxID); cut {
-		steps = append(steps, envStep, signingStep)
+	if h.untold(sandboxID, toldEnv) != "" {
+		steps = append(steps, h.envStep)
+	}
+	if h.untold(sandboxID, toldSigning) != "" {
+		steps = append(steps, h.signingStep)
 	}
 	return steps
 }
