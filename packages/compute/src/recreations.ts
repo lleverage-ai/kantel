@@ -17,6 +17,7 @@ import type { Failures } from "./failures.ts";
 import type { HostRegistry } from "./hosts/host-registry.ts";
 import { HOST_LOST_REASON, NOT_RECREATED, notRecreated } from "./hosts/lost-hosts.ts";
 import { pooled } from "./hosts/pools.ts";
+import { ranOnBefore } from "./hosts/serving-host.ts";
 import type { Losses } from "./losses.ts";
 import { backendMounts, pendingMounts } from "./mounts/mount-statuses.ts";
 import { portsAfter } from "./ports-kept.ts";
@@ -179,6 +180,7 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 				return withState(rest, "starting", {
 					// Never placed: it is made as a create from the snapshot, and its settling is a create's (`settleLostCreate`).
 					hostId: undefined,
+					...ranOnBefore(rest, lostHost),
 					latestSnapshotId: undefined,
 					latestSnapshotAt: undefined,
 					pausedSnapshotId: undefined,

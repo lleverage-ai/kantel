@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -244,23 +247,162 @@ func TestTheSigningJournalIsReadOnceItCanBe(t *testing.T) {
 	}
 }
 
-// What a signature waits for its decision to be kept. Run with TMPDIR on the disk to measure.
+// left is what a run that began now would be left at path, as it is.
+func left(t *testing.T, path string) []string {
+	t.Helper()
+	_, kept, err := openSigningJournal(path, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, r := range kept {
+		out = append(out, fmt.Sprintf("%s %t", r.ID, r.Allowed))
+	}
+	return out
+}
+
+// A signature is answered once its decision is on the disk, however many are asked for at once, and its decision is sent
+// only then.
+func TestASignatureWaitsForItsDecisionToBeOnTheDisk(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "decisions")
+	w, b := journalled(t, "run", path, true)
+	var signers sync.WaitGroup
+	for i := range 40 {
+		signers.Go(func() {
+			object := fmt.Sprintf("object-%d", i)
+			if err := b.record(proto.SigningRecord{Allowed: true, Object: object}); err != nil {
+				t.Error(err)
+			}
+			if raw, err := os.ReadFile(path); err != nil || !bytes.Contains(raw, []byte(object+`"`)) {
+				t.Errorf("%s was answered before it was on the disk: %v", object, err)
+			}
+		})
+	}
+	signers.Wait()
+	b.flush()
+	b.acked(w.sent[0].SigningBatch)
+
+	// The disk is at another write.
+	w.sent = nil
+	b.journal.writing.Lock()
+	answered := make(chan error, 1)
+	go func() { answered <- b.record(proto.SigningRecord{Allowed: true}) }()
+	for kept := 0; kept == 0; time.Sleep(time.Millisecond) {
+		b.mu.Lock()
+		kept = len(b.buf)
+		b.mu.Unlock()
+	}
+	b.flush()
+	select {
+	case err := <-answered:
+		t.Errorf("answered before it was written: %v", err)
+	default:
+	}
+	if len(w.sent) != 0 {
+		t.Errorf("sent %+v before it was written", w.sent)
+	}
+	b.journal.writing.Unlock()
+	if err := <-answered; err != nil {
+		t.Fatal(err)
+	}
+	if b.flush(); len(w.sent) != 1 || !slices.Equal(ids(w.sent[0]), []string{"run-41"}) {
+		t.Errorf("sent %+v once it was", w.sent)
+	}
+}
+
+// Where its decision can't be kept, a signature is refused, and kept and sent as that refusal: with a disk that can't be
+// written or read, or as many signatures waiting for Kantel as there is room for. Signing goes on once it can be.
+func TestASignatureWhoseDecisionCantBeKeptIsRefused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "decisions")
+	w, b := journalled(t, "run", path, true)
+	signed := proto.SigningRecord{Allowed: true}
+	if err := b.record(signed); err != nil {
+		t.Fatal(err)
+	}
+	blocked(t, path, true)
+	if err := b.record(signed); !errors.Is(err, errSigningUnwritten) {
+		t.Fatalf("with a disk that can't be written: %v", err)
+	}
+	b.flush()
+	if got := w.sent[0].Signing; len(got) != 2 || !got[0].Allowed || got[1].Allowed || got[1].Reason != errSigningUnwritten.Error() {
+		t.Fatalf("sent %+v", got)
+	}
+	blocked(t, path, false)
+	if err := b.record(signed); err != nil {
+		t.Fatalf("with the disk back: %v", err)
+	}
+	if got, want := left(t, path), []string{"run-1 true", "run-2 false", "run-3 true"}; !slices.Equal(got, want) {
+		t.Fatalf("on disk %v, want %v", got, want)
+	}
+
+	for range signingBuffer - 2 {
+		b.add(signed)
+	}
+	if err := b.record(signed); !errors.Is(err, errSigningFull) {
+		t.Fatalf("with no room: %v", err)
+	}
+	if n := b.allowed(); n != signingBuffer {
+		t.Fatalf("%d signatures kept of %d", n, signingBuffer)
+	}
+	b.acked(w.sent[0].SigningBatch)
+	if err := b.record(signed); err != nil {
+		t.Fatalf("with room again: %v", err)
+	}
+
+	unread := filepath.Join(t.TempDir(), "decisions")
+	blocked(t, unread, true)
+	_, b = journalled(t, "next", unread, true)
+	if err := b.record(signed); !errors.Is(err, errSigningUnwritten) || b.allowed() != 0 {
+		t.Fatalf("with a journal that can't be read: %v", err)
+	}
+}
+
+// What a sandbox wrote is cut at a character's end.
+func TestASigningRecordsTextIsCutBetweenCharacters(t *testing.T) {
+	for text, want := range map[string]int{
+		strings.Repeat("x", signingText):                        signingText,
+		strings.Repeat("x", signingText+1):                      signingText,
+		strings.Repeat("x", signingText-1) + "é":                signingText - 1,
+		strings.Repeat("x", signingText-2) + "é!":               signingText,
+		strings.Repeat("x", signingText-3) + "🙂":                signingText - 3,
+		strings.Repeat("x", signingText-3) + "\x80\x80\x80\x80": signingText,
+	} {
+		if got := clipped(text); len(got) != want || !strings.HasPrefix(text, got) {
+			t.Errorf("…%q cut to %d bytes, want %d", text[signingText-4:], len(got), want)
+		}
+	}
+}
+
+// What a signature waits for its decision to be kept, asked for one at a time and 16 at once. Run with TMPDIR on the disk
+// to measure.
 func BenchmarkSigningDecisionKept(b *testing.B) {
-	for _, on := range []string{"memory", "disk"} {
-		b.Run(on, func(b *testing.B) {
-			w := newSigningWire(true)
-			batcher := w.batcher()
-			if on == "disk" {
-				w, batcher = journalled(b, "run", filepath.Join(b.TempDir(), "decisions"), true)
-			}
+	for _, signers := range []int{1, 16} {
+		b.Run(fmt.Sprintf("%d_at_once", signers), func(b *testing.B) {
+			w, batcher := journalled(b, "run", filepath.Join(b.TempDir(), "decisions"), true)
 			record := proto.SigningRecord{At: 1_800_000_000_000, SandboxID: "sbx_0123456789abcdef", Allowed: true, Format: "ssh", KeyID: "0123456789abcdef", Fingerprint: fmt.Sprintf("SHA256:%043d", 1), ObjectType: "commit", Committer: "someone@example.com", Object: strings.Repeat("a", 40)}
-			for i := 0; b.Loop(); i++ {
-				batcher.add(record)
-				if i%signingBatch == signingBatch-1 {
-					batcher.flush()
-					batcher.acked(w.sent[len(w.sent)-1].SigningBatch)
-				}
+			var sending sync.Mutex
+			var left atomic.Int64
+			left.Store(int64(b.N))
+			var all sync.WaitGroup
+			for range signers {
+				all.Go(func() {
+					for n := left.Add(-1); n >= 0; n = left.Add(-1) {
+						if err := batcher.record(record); err != nil {
+							b.Error(err)
+						}
+						if n%signingBatch == 0 {
+							sending.Lock()
+							w.sent = nil
+							batcher.flush()
+							for _, e := range w.sent {
+								batcher.acked(e.SigningBatch)
+							}
+							sending.Unlock()
+						}
+					}
+				})
 			}
+			all.Wait()
 		})
 	}
 }

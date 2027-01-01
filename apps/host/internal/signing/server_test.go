@@ -28,6 +28,8 @@ type signingHost struct {
 	client  *http.Client
 	mu      sync.Mutex
 	records []proto.SigningRecord
+	// unkept is what keeping a record fails with.
+	unkept error
 }
 
 func newSigningHost(t *testing.T, answer proto.SigningKey) *signingHost {
@@ -35,10 +37,11 @@ func newSigningHost(t *testing.T, answer proto.SigningKey) *signingHost {
 	kantel := &fakeKantel{}
 	kantel.set(answer, nil)
 	h := &signingHost{m: NewManager(NewStore(kantel.fetch)), kantel: kantel}
-	h.m.OnRecord = func(r proto.SigningRecord) {
+	h.m.OnRecord = func(r proto.SigningRecord) error {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.records = append(h.records, r)
+		return h.unkept
 	}
 	dir := t.TempDir()
 	if err := h.m.Listen("sbx_1", dir, "vsock.sock"); err != nil {
@@ -196,6 +199,24 @@ func TestSignRefusesWithoutAKey(t *testing.T) {
 	}
 	if h.count() != n {
 		t.Fatal("an unavailable key was recorded")
+	}
+}
+
+// A signature whose record can't be kept isn't given, and whoever asked for it is told why.
+func TestASignatureIsGivenOnlyOnceItsRecordIsKept(t *testing.T) {
+	k := newGPGKey(t, packet.PubKeyAlgoEdDSA, "", false)
+	h := newSigningHost(t, proto.SigningKey{Version: 1, Enabled: true, Format: FormatGPG, AllowedEmails: []string{testEmail}, PrivateKey: k.private})
+	h.unkept = errors.New("no room for its record")
+	status, got, raw := h.sign(t, FormatGPG, testCommit())
+	if status != http.StatusServiceUnavailable || got.Signature != "" || strings.Contains(raw, "SIGNATURE") || !strings.Contains(raw, "no room for its record") {
+		t.Fatalf("%d %s", status, raw)
+	}
+	if rec := h.last(); h.count() != 1 || !rec.Allowed {
+		t.Fatalf("%d records, the last %+v", h.count(), rec)
+	}
+	h.unkept = nil
+	if status, got, raw := h.sign(t, FormatGPG, testCommit()); status != http.StatusOK || got.Signature == "" {
+		t.Fatalf("once it is kept: %d %s", status, raw)
 	}
 }
 

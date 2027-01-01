@@ -2,7 +2,7 @@
 // none once it is lost, or its host fenced off it, until it is placed again.
 import { describe, expect, it } from "vitest";
 import type { BackendScheduler } from "../src/backend.ts";
-import { isServedBy } from "../src/hosts/serving-host.ts";
+import { isServedBy, ranOnBefore, SIGNED_AHEAD_MS, signedBefore } from "../src/hosts/serving-host.ts";
 import { createMemoryStore, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
@@ -163,5 +163,30 @@ describe("the host a sandbox is served by", () => {
 		// Starting on another host than the one it ran on before.
 		expect(await heard(OWN, { state: "starting" }, { placed: NEXT })).toMatchObject(late);
 		expect(await heard(NEXT, { state: "starting" }, { placed: NEXT })).toMatchObject(taken);
+	});
+});
+
+describe("the hosts a sandbox ran on before", () => {
+	it("are heard of until it moved off them, and one it was lost with of whenever", () => {
+		const sandbox = { ...ranOnBefore(ranOnBefore({}, "host_lost"), OWN, 1_000) };
+		expect(signedBefore(OWN, sandbox, 1_000 + SIGNED_AHEAD_MS)).toBe(true);
+		expect(signedBefore(OWN, sandbox, 1_001 + SIGNED_AHEAD_MS)).toBe(false);
+		expect(signedBefore("host_lost", sandbox, Number.MAX_SAFE_INTEGER)).toBe(true);
+		expect(signedBefore(NEXT, sandbox, 1)).toBe(false);
+		expect(signedBefore(OWN, {}, 1)).toBe(false);
+	});
+
+	it("are each kept once, as last left, the oldest let go", () => {
+		const left = ["a", "b", "c", "a", "d", "e"].reduce<Pick<StoredSandbox, "servedBefore">>(
+			(sandbox, hostId, at) => ranOnBefore(sandbox, hostId, at),
+			{},
+		);
+		expect(left.servedBefore).toEqual([
+			{ hostId: "e", until: 5 },
+			{ hostId: "d", until: 4 },
+			{ hostId: "a", until: 3 },
+			{ hostId: "c", until: 2 },
+		]);
+		expect(ranOnBefore(left, undefined, 6)).toEqual({});
 	});
 });

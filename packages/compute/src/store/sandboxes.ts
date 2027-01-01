@@ -253,6 +253,12 @@ export type StoredSandbox = Omit<
 		readonly heartbeatAt: number;
 	};
 	/**
+	 * The hosts it ran on before its own, the last first and a few at most (`ranOnBefore`): each is heard still of what it
+	 * signed then (`signedBefore`). `until`: when it had moved off, stopped there by then. Absent of one it was lost with,
+	 * where it may have run on until that host was back.
+	 */
+	readonly servedBefore?: readonly { readonly hostId: string; readonly until?: number }[];
+	/**
 	 * A loss begun and not yet settled (`ComputeServiceOptions.hostLostAfterMs`): the lost host, the create attempt placed
 	 * there (for one whose record names no host yet), the `sandbox.lost` event's ID and the state it was lost from, when,
 	 * and the host's `lastSeenAt` it was judged lost by (`seenAt`; absent, never seen), the only one its fence lands under
@@ -476,7 +482,7 @@ export type SandboxRuns = Pick<StoredSandbox, "id" | "type" | "state" | "runs" |
 
 /**
  * What of a sandbox its readings are answered from, and who may see them and which host is heard of it (`isServedBy`,
- * `isHeardOfSigning`) decided by (`ComputeStore.sandboxesRead`).
+ * `isHeardOfSigning`, `signedBefore`) decided by (`ComputeStore.sandboxesRead`).
  */
 export type ReadSandbox = Pick<
 	StoredSandbox,
@@ -493,10 +499,14 @@ export type ReadSandbox = Pick<
 	| "losing"
 	| "deleteOwed"
 	| "recreating"
+	| "servedBefore"
 >;
 
 /** What of a sandbox decides who may see it, and its name (`ComputeStore.sandboxesSeen`). */
-export type SeenSandbox = Omit<ReadSandbox, "resources" | "type" | "losing" | "deleteOwed" | "recreating">;
+export type SeenSandbox = Omit<
+	ReadSandbox,
+	"resources" | "type" | "losing" | "deleteOwed" | "recreating" | "servedBefore"
+>;
 
 /** What a host view's `allocated` counts need of each placed sandbox (`ComputeStore.listHostAllocatedSandboxes`). */
 export type HostAllocatedSandbox = Pick<StoredSandbox, "hostId" | "state" | "type" | "resources"> & {
@@ -626,6 +636,7 @@ const readSandboxOf = (sandbox: StoredSandbox): ReadSandbox => ({
 	...(sandbox.losing === undefined ? {} : { losing: structuredClone(sandbox.losing) }),
 	...(sandbox.deleteOwed === undefined ? {} : { deleteOwed: structuredClone(sandbox.deleteOwed) }),
 	...(sandbox.recreating === undefined ? {} : { recreating: structuredClone(sandbox.recreating) }),
+	...(sandbox.servedBefore === undefined ? {} : { servedBefore: structuredClone(sandbox.servedBefore) }),
 });
 
 /** Recursively freezes `value` so `sandboxes.update` tests fail loudly if a `change` callback mutates its argument. */

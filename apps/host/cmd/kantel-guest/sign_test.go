@@ -69,10 +69,11 @@ func startSigningHost(t *testing.T, key proto.SigningKey) *testSigningHost {
 	dir := shortDir(t, "ksock")
 	m := signing.NewManager(signing.NewStore(func(context.Context, string) (proto.SigningKey, error) { return key, nil }))
 	h := &testSigningHost{socket: signing.SocketPath(dir, "v.sock")}
-	m.OnRecord = func(r proto.SigningRecord) {
+	m.OnRecord = func(r proto.SigningRecord) error {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.records = append(h.records, r)
+		return nil
 	}
 	if err := m.Listen("sbx_1", dir, "v.sock"); err != nil {
 		t.Fatal(err)
