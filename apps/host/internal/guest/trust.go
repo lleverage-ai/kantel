@@ -44,7 +44,9 @@ var caNames = func() (out [3]string) {
 
 // splitBundle is a bundle's lines that aren't of Kantel's certificates, and those certificates.
 func splitBundle(bundle string) (others string, ours []string) {
-	var kept, block strings.Builder
+	var kept strings.Builder
+	kept.Grow(len(bundle))
+	var block []byte
 	marked := 0
 	inside := false
 	for line := range strings.Lines(bundle) {
@@ -56,22 +58,22 @@ func splitBundle(bundle string) (others string, ours []string) {
 		}
 		if text == pemBegin {
 			inside = true
-			block.Reset()
+			block = block[:0]
 		}
 		if !inside {
 			kept.WriteString(line)
 			continue
 		}
-		block.WriteString(line)
+		block = append(block, line...)
 		if text != pemEnd {
 			continue
 		}
 		inside = false
-		if marked > 0 || namedKantel(block.String()) {
-			ours = append(ours, strings.TrimSpace(block.String()))
+		if cert := string(block); marked > 0 || namedKantel(cert) {
+			ours = append(ours, strings.TrimSpace(cert))
 			marked = max(0, marked-1)
 		} else {
-			kept.WriteString(block.String())
+			kept.WriteString(cert)
 		}
 	}
 	return kept.String(), ours
@@ -79,7 +81,7 @@ func splitBundle(bundle string) (others string, ours []string) {
 
 // namedKantel is read from the base64, as a bundle has more than a hundred to look at on every resume.
 func namedKantel(cert string) bool {
-	body := strings.NewReplacer("\r", "", "\n", "").Replace(cert)
+	body := strings.ReplaceAll(cert, "\n", "")
 	return slices.ContainsFunc(caNames[:], func(name string) bool { return strings.Contains(body, name) })
 }
 
