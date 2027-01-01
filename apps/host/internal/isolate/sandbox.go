@@ -80,7 +80,8 @@ type sandbox struct {
 	busy      time.Duration
 	busySince time.Time
 	// man is the sandbox's parsed manifest, read once from manifest.json and replaced only after a durable write.
-	// Immutable once stored, so readers share it without copying and a failed write leaves it untouched. Under mu.
+	// Immutable once stored, so readers share it without copying and a failed write leaves it untouched. Nil while it is
+	// stopped (keep). Under mu.
 	man Manifest
 	// seen is what info last answered, or its start: what a List says of one an operation holds.
 	seen atomic.Pointer[proto.SandboxInfo]
@@ -210,17 +211,11 @@ func (m *Manager) Create(ctx context.Context, p proto.CreateParams) (proto.Sandb
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fail(err)
 	}
-	manifest := Manifest{}
-	if p.From != "" {
-		var err error
-		if manifest, err = m.snapshotManifest(p.From, p.Owner); err != nil {
-			return fail(err)
-		}
-	}
-	if err := writeJSONFile(filepath.Join(dir, "manifest.json"), manifest); err != nil {
+	manifest, err := m.firstManifest(dir, p)
+	if err != nil {
 		return fail(err)
 	}
-	s.man = manifest
+	s.keep(manifest)
 	source, err := m.load(ctx, s, t)
 	if err != nil {
 		return fail(err)
@@ -234,6 +229,19 @@ func (m *Manager) Create(ctx context.Context, p proto.CreateParams) (proto.Sandb
 	info.Timings, info.Source = t, source
 	m.emit(s)
 	return info, nil
+}
+
+// firstManifest writes a new sandbox's manifest in dir: its snapshot's (p.From), or one of no files.
+func (m *Manager) firstManifest(dir string, p proto.CreateParams) (Manifest, error) {
+	defer m.uses.begin()()
+	man := Manifest{}
+	if p.From != "" {
+		var err error
+		if man, err = m.snapshotManifest(p.From, p.Owner); err != nil {
+			return nil, err
+		}
+	}
+	return man, writeJSONFile(filepath.Join(dir, "manifest.json"), man)
 }
 
 // load makes sure the sandbox's isolate is loaded in its account's runtime.
@@ -292,6 +300,8 @@ func (m *Manager) Stop(ctx context.Context, p proto.StopParams) (_ proto.Snapsho
 	s.rulesBuilt = false
 	s.egressGen++
 	s.endCommands("stopped")
+	// Once its snapshot is taken.
+	defer func() { s.man = nil }()
 	if err := s.saveMeta(); err != nil {
 		return proto.SnapshotInfo{}, err
 	}
@@ -395,9 +405,16 @@ func (m *Manager) Delete(_ context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.endCommands("deleted")
+	// One that can't be read only leaves its files for a later collection.
+	man, _ := s.manifest()
+	var size int64
+	for _, e := range man {
+		size += e.Size
+	}
 	m.autoMu.Lock()
 	for _, snap := range m.snapshotsOf(id) {
 		if snap.Kind == "auto" {
+			size += snap.SizeBytes
 			_ = os.RemoveAll(m.snapshotDir(snap.ID))
 		}
 	}
@@ -410,6 +427,7 @@ func (m *Manager) Delete(_ context.Context, id string) error {
 	m.mu.Unlock()
 	s.meta.State = proto.StateDeleted
 	m.emit(s)
+	m.deleted(size)
 	return nil
 }
 
