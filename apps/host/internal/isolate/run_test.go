@@ -247,3 +247,80 @@ func TestExecSkipsUnchangedManifestWrite(t *testing.T) {
 		t.Fatalf("on-disk manifest holds %q, want %q", got, "a.txt b.txt")
 	}
 }
+
+// A failed durable manifest replacement drops the cached manifest so later reads reload what is actually on disk.
+func TestManifestCacheInvalidatedOnWriteError(t *testing.T) {
+	m, _ := upgradeManager(t, proto.StateRunning, map[string]string{"a.txt": "a"}, nil, nil)
+	s := m.sandboxes["iso_1"]
+	manPath := filepath.Join(s.dir, "manifest.json")
+
+	// Warm s.man through a normal read.
+	if _, err := m.ReadFile(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/a.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if s.man == nil {
+		t.Fatal("expected s.man to be populated after ReadFile")
+	}
+
+	// Replacing manifest.json with a directory makes os.Rename fail with EISDIR even when running as root.
+	replaceWithDir := func() {
+		t.Helper()
+		if err := os.Remove(manPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(manPath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restoreManifest := func(content string, name string) {
+		t.Helper()
+		if err := os.Remove(manPath); err != nil {
+			t.Fatal(err)
+		}
+		sha, err := m.putBlob("acct", []byte(content))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeJSONFile(manPath, Manifest{name: {Kind: "file", SHA: sha, Size: int64(len(content)), Mode: 0o644}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. withManifest (WriteFile) clears s.man on writeJSONFile error.
+	replaceWithDir()
+	if err := m.WriteFile(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/b.txt"}, []byte("b")); err == nil {
+		t.Fatal("expected WriteFile to fail when manifest.json is a directory")
+	}
+	if s.man != nil {
+		t.Fatal("expected s.man to be cleared after failed WriteFile manifest write")
+	}
+	restoreManifest("from-disk-1", "disk1.txt")
+	got, err := m.ReadFile(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/disk1.txt"})
+	if err != nil || string(got.Data) != "from-disk-1" {
+		t.Fatalf("ReadFile after WriteFile failure: %q %v", got.Data, err)
+	}
+
+	// 2. Exec clears s.man on writeJSONFile error.
+	sha, err := m.putBlob("acct", []byte("exec-out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.runtimes = map[string]*runtime{"acct": runtimeAt(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"exitCode": 0,
+			"manifest": Manifest{"exec.txt": {Kind: "file", SHA: sha, Size: 8, Mode: 0o644}},
+		})
+	}))}
+	replaceWithDir()
+	if _, err := m.Exec(context.Background(), proto.ExecParams{SandboxID: "iso_1", Command: "true"}, nil); err == nil {
+		t.Fatal("expected Exec to fail when manifest.json is a directory")
+	}
+	if s.man != nil {
+		t.Fatal("expected s.man to be cleared after failed Exec manifest write")
+	}
+	restoreManifest("from-disk-2", "disk2.txt")
+	got, err = m.ReadFile(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/disk2.txt"})
+	if err != nil || string(got.Data) != "from-disk-2" {
+		t.Fatalf("ReadFile after Exec failure: %q %v", got.Data, err)
+	}
+}

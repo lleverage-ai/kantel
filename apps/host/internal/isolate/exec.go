@@ -82,6 +82,9 @@ func (m *Manager) Exec(ctx context.Context, p proto.ExecParams, onOutput func(st
 	} else if err == nil && res.Manifest != nil && !maps.Equal(manifest, res.Manifest) {
 		if err = writeJSONFile(filepath.Join(s.dir, "manifest.json"), res.Manifest); err == nil {
 			s.man = res.Manifest
+		} else {
+			// writeJSONFile renames before syncing the directory, so on error the file on disk may already hold the new manifest.
+			s.man = nil
 		}
 	}
 	s.mu.Unlock()

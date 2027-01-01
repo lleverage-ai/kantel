@@ -90,6 +90,8 @@ func (m *Manager) withManifest(id string, write bool, fn func(s *sandbox, man Ma
 	}
 	if write {
 		if err := writeJSONFile(filepath.Join(s.dir, "manifest.json"), man); err != nil {
+			// writeJSONFile renames before syncing the directory, so on error the file on disk may already hold the new manifest.
+			s.man = nil
 			return err
 		}
 		s.man = man
