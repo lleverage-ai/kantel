@@ -350,7 +350,7 @@ describe.each(STORES)("one write, $name", ({ open, timeout }) => {
 				() => note("pch_4"),
 			),
 		).toBeUndefined();
-		expect(await store.proxies.delete("acc_none", note("pch_5"))).toBe(false);
+		expect(await store.proxies.delete("acc_none", () => note("pch_5"))).toBe(false);
 		expect(await store.proxies.get("acc_1")).toEqual(proxy());
 		expect(await noted()).toEqual(["pch_1"]);
 
@@ -382,13 +382,25 @@ describe.each(STORES)("one write, $name", ({ open, timeout }) => {
 					() => bad,
 				),
 			).rejects.toThrow();
-			await expect(store.proxies.delete("acc_1", bad)).rejects.toThrow();
+			await expect(store.proxies.delete("acc_1", () => bad)).rejects.toThrow();
 			await expect(store.proxies.insert(proxy({ id: "acc_2" }), bad)).rejects.toThrow();
 			expect(await store.proxies.list()).toEqual([before]);
 		}
-		expect(await store.proxies.delete("acc_1", note("pch_6"))).toBe(true);
+		expect(await store.proxies.delete("acc_1", (now) => note(`pch_${now.deny.length}_gone`))).toBe(true);
 		expect(await store.proxies.list()).toEqual([]);
-		expect((await noted()).at(-1)).toBe("pch_6");
+		expect((await noted()).at(-1)).toBe("pch_3_gone");
+		// A delete's is made of the record as it goes, though another write lands after it was read.
+		await store.proxies.insert(proxy());
+		let asked = 0;
+		const meanwhile: Promise<unknown>[] = [];
+		const gone = await store.proxies.delete("acc_1", (now) => {
+			if (asked++ === 0 && store.persistent) meanwhile.push(store.proxies.update("acc_1", off));
+			return note(`pch_gone_${now.enabled}`);
+		});
+		await Promise.all(meanwhile);
+		expect(gone).toBe(true);
+		expect(await store.proxies.list()).toEqual([]);
+		expect((await noted()).filter((id) => id.startsWith("pch_gone_"))).toHaveLength(1);
 	});
 
 	it("never leaves an organisation without an owner made as its person's deletion is recorded", timed, async () => {

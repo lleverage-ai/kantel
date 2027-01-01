@@ -59,7 +59,7 @@ func TestMCPForkSaysWhichCopiesCouldntStart(t *testing.T) {
 	never := mcpSandbox(map[string]any{"id": "sbx_c", "state": "error", "reason": "Never made", "nextStep": "delete"})
 	some := fork(made, failed, never)
 	contains(t, "made", some, "Made sbx_a.\n")
-	contains(t, "failed", some, "sbx_b couldn't start: error (insufficient_capacity): No room\n"+placementHints["insufficient_capacity"]+"\nTry again with sandbox_resume")
+	contains(t, "failed", some, "sbx_b couldn't start: error (insufficient_capacity): No room\n"+placementSteps[api.PlacementReasonInsufficientCapacity].agent+"\nTry again with sandbox_resume")
 	contains(t, "never made", some, "sbx_c couldn't start: error: Never made\nIt can't be started again: delete it with sandbox_delete.")
 	notContains(t, "none made", fork(failed), "Made")
 	notContains(t, "all made", fork(made), "couldn't")

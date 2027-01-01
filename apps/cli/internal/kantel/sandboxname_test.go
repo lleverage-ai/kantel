@@ -139,7 +139,7 @@ func TestSaysWhenANewSandboxCouldntStart(t *testing.T) {
 	eq(t, "exit", r.Code, 1)
 	said := regexp.MustCompile("\x1b\\[[0-9;]*m").ReplaceAllString(r.Stdout, "")
 	eq(t, "says", said, "Couldn't start sbx_test1 (brisk-otter): microvm, error (insufficient_capacity): No host has room for it.\n"+
-		"  Try again:  kantel resume sbx_test1\n  Delete:     kantel delete sbx_test1 --yes\n")
+		"  The hosts are full now: try again in a minute, or ask for less.\n  Try again:  kantel resume sbx_test1\n  Delete:     kantel delete sbx_test1 --yes\n")
 	r = run(t, []string{"new", "--json"}, opts{routes: notMade})
 	eq(t, "json exit", r.Code, 1)
 	contains(t, "json", r.Stdout, `"state": "error"`)
@@ -150,10 +150,19 @@ func TestSaysWhenANewSandboxCouldntStart(t *testing.T) {
 	r = run(t, []string{"fork", "sbx_test1", "--count", "3"}, opts{routes: forks})
 	eq(t, "fork exit", r.Code, 1)
 	contains(t, "every copy", r.Stdout, "sbx_a")
-	contains(t, "fork next", r.Stdout, "\n  Try again:  kantel resume sbx_b sbx_c\n  Delete:     kantel delete sbx_b sbx_c --yes\n")
+	contains(t, "fork next", r.Stdout, "\n\n  The hosts are full now: try again in a minute, or ask for less.\n  Try again:  kantel resume sbx_b sbx_c\n  Delete:     kantel delete sbx_b sbx_c --yes\n")
 	r = run(t, []string{"fork", "sbx_test1", "--json"}, opts{routes: forks})
 	eq(t, "fork json exit", r.Code, 1)
 	notContains(t, "fork json", r.Stdout, "Try again")
+}
+
+func TestRenames(t *testing.T) {
+	r := run(t, []string{"rename", "sbx_test1", "lab"}, opts{routes: routes{
+		"PATCH /v1/sandboxes/sbx_test1": func(c call) any { return sandbox(map[string]any{"name": c.Body["name"]}) },
+	}})
+	eq(t, "exit", r.Code, 0)
+	eq(t, "says", r.Stdout, "sbx_test1 is now called lab.\n")
+	eq(t, "body", string(r.Calls[0].Raw), `{"name":"lab"}`)
 }
 
 func TestSuggestsTheCommandAWordIsTriedFor(t *testing.T) {

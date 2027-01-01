@@ -124,6 +124,8 @@ export function createStops(options: StopsOptions): Stops {
 	async function dropSnapshots(snapshots: readonly StoredSnapshot[]): Promise<void> {
 		const ended = await inTurns(snapshots, SNAPSHOTS_AT_ONCE, async (snapshot) => {
 			const drop = async () => {
+				// Deleted already: its record goes with its bytes.
+				if (snapshot.retiring?.settling) return;
 				if (snapshot.kind === "automatic") {
 					await forgetSnapshot(snapshot);
 					await releaseRef(snapshot);

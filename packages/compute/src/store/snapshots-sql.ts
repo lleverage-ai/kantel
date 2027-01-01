@@ -85,7 +85,7 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 			SELECT ${fieldsObject(false, SNAPSHOT_DEPENDENT_FIELDS)} AS data FROM compute_api_records
 			WHERE ${undeleted} AND (${named})`;
 	const snapshots = sqlCollection<StoredSnapshot>(driver, "snapshots");
-	// `nameSnapshot` and `deleteUnnamed` each begin with this read, which on Postgres holds the snapshot's record, in
+	// `nameSnapshot` and `changeUnnamed` each begin with this read, which on Postgres holds the snapshot's record, in
 	// whatever state it is: so they take turns, and what follows it finds what the other wrote. SQLite has one writer at a
 	// time.
 	const heldSql = `SELECT ${textField(postgres, "state")} AS state FROM compute_api_records
@@ -144,21 +144,28 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 				`The sandbox ${sandboxId} kept changing as it was to name a snapshot; gave up after ${UPDATE_ATTEMPTS} tries`,
 			);
 		},
-		async deleteUnnamed({ id, sandboxId = "" }) {
+		async changeUnnamed(id, change) {
 			if (driver.batchQuery === undefined) throw new Error("The compute store needs a SQL driver with batchQuery");
-			const [there, deleted] = await driver.batchQuery([
-				{ sql: heldSql, params: [id] },
-				{
-					sql: `DELETE FROM compute_api_records WHERE kind = 'snapshots' AND id = ?
-						AND NOT EXISTS (
-							SELECT 1 FROM compute_api_records
-							WHERE kind = 'sandboxes' AND id = ? AND ${textField(postgres, "latestSnapshotId")} = ?
-						)
-						RETURNING id`,
-					params: [id, sandboxId, id],
-				},
-			]);
-			return (there?.length ?? 0) === 0 || (deleted?.length ?? 0) > 0;
+			const namedSql = `SELECT 1 AS named FROM compute_api_records
+				WHERE kind = 'sandboxes' AND id = ? AND ${textField(postgres, "latestSnapshotId")} = ?`;
+			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
+				const [row] = await driver.query(SELECT_VERSIONED, ["snapshots", id]);
+				if (row === undefined) return undefined;
+				const current = parse<StoredSnapshot>(row);
+				const naming = [current.sandboxId ?? "", id];
+				const data = JSON.stringify(change(current));
+				const [, written, namedBy] = await driver.batchQuery([
+					{ sql: heldSql, params: [id] },
+					{
+						sql: `${writeAsRead} AND NOT EXISTS (${namedSql}) RETURNING id`,
+						params: [data, id, sqlNumber(row.version), ...naming],
+					},
+					{ sql: namedSql, params: naming },
+				]);
+				if ((written?.length ?? 0) > 0) return JSON.parse(data) as StoredSnapshot;
+				if ((namedBy?.length ?? 0) > 0) return "named";
+			}
+			throw new Error(`The snapshot ${id} kept changing as it was changed; gave up after ${UPDATE_ATTEMPTS} tries`);
 		},
 		async snapshotUses(accountId, snapshotIds) {
 			const uses = new Map<string, number>();

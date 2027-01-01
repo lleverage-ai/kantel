@@ -115,13 +115,12 @@ export function createEnvironmentHandlers(
 			const environment = await environmentFor(principal, params.environmentId, "account:admin");
 			// Taken off its sandboxes, which are looked for once it is deleted: one it is attached to meanwhile is either found
 			// then or sees it gone after its own write.
-			const { id, accountId, secretsVersion } = environment;
-			const signingVersion = environment.signingVersion ?? environment.gitSigning?.version;
+			const { id, accountId } = environment;
 			await changing({ accountId, environmentId: id }, (owe) =>
-				store.environments.delete(
-					id,
-					owe({ secretsVersion, deleted: signingVersion === undefined ? {} : { signingVersion } }),
-				),
+				store.environments.delete(id, ({ secretsVersion, signingVersion: signed, gitSigning }) => {
+					const signingVersion = signed ?? gitSigning?.version;
+					return owe({ secretsVersion, deleted: signingVersion === undefined ? {} : { signingVersion } });
+				}),
 			);
 			return undefined;
 		},
