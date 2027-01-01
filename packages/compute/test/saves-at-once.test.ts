@@ -2,7 +2,7 @@
 import type { KantelApiError } from "@kantel/api/sdk";
 import { testDatabaseKinds } from "@kantel/sql/testing";
 import { describe, expect, it } from "vitest";
-import { SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
+import { SAVE_TAKING_MS, SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import type { ComputeStore } from "../src/store.ts";
 import { failure, opened, setup } from "./service-fixture.ts";
@@ -80,7 +80,7 @@ describe.each(STORES)("saves at once, stored $name", sqlTimeout, ({ make }) => {
 describe.each(STORES)("a replacement cut short, stored $name", sqlTimeout, ({ make }) => {
 	it("leaves one snapshot ready under the name, wherever its gateway went, and the sweep clears the other", async () => {
 		// The gateway goes at its nth write once the replacement is stored: nothing it writes from then on lands.
-		for (let writes = 0; writes < 4; writes++) {
+		for (let writes = 0; writes < 5; writes++) {
 			const base = await make();
 			const dying = { armed: false, left: writes };
 			const write = <Args extends readonly unknown[], Answer>(call: (...args: Args) => Promise<Answer>) => {
@@ -110,11 +110,11 @@ describe.each(STORES)("a replacement cut short, stored $name", sqlTimeout, ({ ma
 			const saved = await base.snapshots.list({ kind: "saved" });
 			const ready = saved.filter((snapshot) => snapshot.state === "ready");
 			expect(ready, `${writes} writes landed`).toHaveLength(1);
-			// Stored, then let through with the old one's end: only from there is it the new one's name.
-			expect(ready[0]?.id === old.id, `${writes} writes landed`).toBe(writes < 2);
+			// Stored, stored with its bytes, then let through with the old one's end: only from there is it the new one's name.
+			expect(ready[0]?.id === old.id, `${writes} writes landed`).toBe(writes < 3);
 
 			const { api, tom: after } = setup(backend, { store: base, now: () => clock.at });
-			clock.at += 3 * SNAPSHOT_EXPIRY_EVERY_MS;
+			clock.at += SAVE_TAKING_MS + 3 * SNAPSHOT_EXPIRY_EVERY_MS;
 			await api.service.sweep();
 			await api.service.idle();
 			expect((await base.snapshots.list({ kind: "saved" })).map(({ id }) => id)).toEqual([ready[0]?.id]);

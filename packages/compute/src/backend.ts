@@ -963,12 +963,20 @@ export interface BootOptions {
 	readonly rebaseTo?: string;
 }
 
-/** A snapshot the backend took: its opaque reference and how large it is. */
-export interface TakeSnapshotOptions {
+export interface KeepSnapshotOptions {
+	/**
+	 * Told what the new snapshot's bytes will be called, and on which host, before that host is asked for them: where it
+	 * rejects, the host isn't asked. So whoever asks for them has them on record whatever becomes of the answer.
+	 */
+	readonly reserve?: (bytes: Pick<TakenSnapshot, "ref" | "hostId">) => Promise<void>;
+}
+
+export interface TakeSnapshotOptions extends KeepSnapshotOptions {
 	/** Keep the sandbox's memory as well as its disk. Absent: the disk only. */
 	readonly memory?: boolean;
 }
 
+/** A snapshot the backend took: its opaque reference and how large it is. */
 export interface TakenSnapshot extends SnapshotMadeOn {
 	readonly ref: string;
 	/**
@@ -1634,9 +1642,9 @@ export interface SandboxBackend {
 	 * either ref leaves the other. `ref` stays as it was. The answer's `memory` is whether the new ref holds memory (an
 	 * older automatic snapshot may have lost its own); absent, as `ref` does. It throws `not_found` once `ref`'s bytes are
 	 * gone. Answering `undefined` (a host too old to keep a copy): the saved snapshot shares its source's ref, as before
-	 * there were copies, and goes when the host drops the source's bytes.
+	 * there were copies, and goes when the host drops the source's bytes; nothing is reserved for it.
 	 */
-	keepSnapshot(ref: string): Promise<TakenSnapshot | undefined>;
+	keepSnapshot(ref: string, options?: KeepSnapshotOptions): Promise<TakenSnapshot | undefined>;
 	/**
 	 * The full size of each snapshot on a host now (all its files, shared ones included), by ref: what the periodic
 	 * refresh reads (`snapshot.list`), asked for when a host's limit on saved bytes must count a save recorded before

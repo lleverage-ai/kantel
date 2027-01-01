@@ -18,6 +18,7 @@ import type { GatewayWork } from "./work.ts";
 export {
 	RETIRE_LEASE_MS,
 	SAVE_ADMISSION_LEASE_MS,
+	SAVE_TAKING_MS,
 	SNAPSHOT_EXPIRY_EVERY_MS,
 	SNAPSHOT_EXPIRY_START_DELAY_MS,
 } from "./snapshot-expiry.ts";
@@ -39,6 +40,8 @@ export interface SnapshotBytesOptions {
 
 /** What a save is let through on (`admitSave`). */
 export interface SaveTerms {
+	/** Its record as stored before its host was asked for its bytes, where it was. */
+	readonly reserved?: StoredSnapshot | undefined;
 	/** The saved snapshot it replaces, as last read, whose bytes don't count against it. */
 	readonly replacing: StoredSnapshot | undefined;
 	/** Refuses it, once stored, where its account takes nothing new (`AccountFence.holdSnapshot`). */
@@ -47,7 +50,10 @@ export interface SaveTerms {
 	readonly replaces: (saved: SavedForName) => readonly StoredSnapshot[];
 }
 
-export interface SnapshotBytes extends SnapshotCopyKeeping, SnapshotSizes, Pick<SnapshotExpiry, "expireSnapshots"> {
+export interface SnapshotBytes
+	extends SnapshotCopyKeeping,
+		SnapshotSizes,
+		Pick<SnapshotExpiry, "expireSnapshots" | "withdrawSave"> {
 	hostOfSnapshot(snapshot: StoredSnapshot): Promise<string | undefined>;
 	holdsMemory(snapshot: StoredSnapshot): Promise<boolean>;
 	/** Lets a stored save through or refuses it; answers the saved snapshots it replaced, still to be deleted. */
@@ -235,8 +241,8 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 
 	/**
 	 * Admits a save's record against its host's limit on saved snapshot bytes (`savedBytesOver`): stored first,
-	 * `creating`, so every other save counts it from then on, on any gateway; then the account's total read again with
-	 * it in, and the record made `ready` only when that fits. Of two saves at once, the one that reads second counts
+	 * `creating` with what its bytes take (over `reserved`, unless that has gone), so every other save counts it from then
+	 * on, on any gateway; then the account's total read again with it in, and the record made `ready` only when that fits. Of two saves at once, the one that reads second counts
 	 * both: both may be refused, never both let through. Refused, or failing on the way, the record is taken back
 	 * (`withdrawSave`) and the error thrown. One whose gateway died on the way is taken back by the sweep once it is
 	 * `SAVE_ADMISSION_LEASE_MS` old; `ready` is written only over `creating` (compare-and-set), so an admission the sweep
@@ -247,17 +253,32 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 	 */
 	async function admitSave(
 		snapshot: StoredSnapshot,
-		{ replacing, hold, replaces }: SaveTerms,
+		{ reserved, replacing, hold, replaces }: SaveTerms,
 	): Promise<readonly StoredSnapshot[]> {
-		await store.snapshots.put({ ...snapshot, state: "creating" });
+		const gone = () =>
+			new KantelError("conflict", "The snapshot was deleted, or given up on, while it was being saved");
+		const creating: StoredSnapshot = { ...snapshot, state: "creating" };
+		if (reserved === undefined) await store.snapshots.put(creating);
 		try {
-			await hold(snapshot);
+			const [stored] = await Promise.all([
+				reserved === undefined
+					? creating
+					: store.snapshots.update(
+							snapshot.id,
+							(latest) => (latest.state === "creating" ? creating : undefined),
+							reserved,
+						),
+				hold(snapshot),
+			]);
+			if (stored === undefined) {
+				// Whatever deleted it may have come before its bytes did.
+				await releaseRef(snapshot);
+				throw gone();
+			}
 			const over = await sizes.savedBytesOver(snapshot.accountId, await hostOfSnapshot(snapshot), replacing, snapshot);
 			if (over !== undefined) throw over;
 			const replaced = await store.admitSavedSnapshot(snapshot, (saved) => replaces(saved).map(settling));
-			if (replaced === undefined) {
-				throw new KantelError("conflict", "The snapshot was deleted, or given up on, while it was being saved");
-			}
+			if (replaced === undefined) throw gone();
 			return replaced;
 		} catch (error) {
 			await withdrawSave(snapshot.id).catch(() => undefined);
@@ -269,6 +290,7 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 		...copies,
 		...sizes,
 		expireSnapshots,
+		withdrawSave,
 		hostOfSnapshot,
 		holdsMemory,
 		admitSave,

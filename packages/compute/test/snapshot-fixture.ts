@@ -51,8 +51,8 @@ export function sizedBackend(options: { oldHost?: boolean } = {}) {
 	});
 	const backend: SandboxBackend = {
 		...stub,
-		keepSnapshot: async (ref) => {
-			const kept = await stub.keepSnapshot(ref);
+		keepSnapshot: async (ref, options) => {
+			const kept = await stub.keepSnapshot(ref, options);
 			return kept === undefined ? undefined : sized(kept);
 		},
 		takeSnapshot: async (sandboxId, taking) => {

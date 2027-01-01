@@ -107,6 +107,7 @@ export function createBackendSnapshots({ hosts, calls, warn }: BackendSnapshotsO
 		async takeSnapshot(sandboxId, options): Promise<TakenSnapshot> {
 			const { hostId } = await tierOf(sandboxId);
 			const id = savedIdOn(await featuresOf(hostId));
+			await options?.reserve?.({ ref: snapshotRef(hostId, id), hostId });
 			// As long as a fork: a live save writes the machine's memory and copies its whole disk. Given up on sooner, it
 			// went on and saved a snapshot no one knew the ID of. The disk only unless memory is asked for: a host from before
 			// `memory` keeps memory either way, and says so.
@@ -122,7 +123,7 @@ export function createBackendSnapshots({ hosts, calls, warn }: BackendSnapshotsO
 		// one of its own, which its pruning and the sandbox's delete leave. Asked of a host that says it keeps them; one from
 		// before it could (hosts are updated apart from the control plane) is answered `undefined`, so the save shares the
 		// automatic snapshot's ref as it did before, and the host may still prune it.
-		async keepSnapshot(ref): Promise<TakenSnapshot | undefined> {
+		async keepSnapshot(ref, options): Promise<TakenSnapshot | undefined> {
 			const { hostId, snapshotId: from } = onHostRef(ref);
 			const features = await featuresOf(hostId);
 			if (!features.includes(HOST_FEATURES.snapshotKeep)) {
@@ -132,6 +133,7 @@ export function createBackendSnapshots({ hosts, calls, warn }: BackendSnapshotsO
 				return undefined;
 			}
 			const params: HostSnapshotKeep = { snapshotId: savedIdOn(features), from };
+			await options?.reserve?.({ ref: snapshotRef(hostId, params.snapshotId), hostId });
 			// The host's errors as Kantel's (a pruned source is `not_found`, a host away `unavailable`), an unanswered call
 			// still marked as one: the host may have made the snapshot.
 			const snap = await hosts.hub
