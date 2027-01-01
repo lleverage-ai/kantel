@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/fsutil"
@@ -40,14 +41,15 @@ type guestWork struct {
 	outdated func() bool
 	cut      context.CancelFunc
 	slow     bool
-	// ended is that it was cut off, and trusted that the guest's programs trust the certificates it is about (nowTrusted):
-	// both are read and set with the sandbox's lifecycle lock held.
-	ended, trusted bool
+	// ended is that it was cut off, which forks that share the sandbox's lifecycle lock may each do.
+	ended atomic.Bool
+	// trusted is that the guest's programs trust the certificates it is about (nowTrusted), under that lock alone.
+	trusted bool
 }
 
 // end cuts it off. The caller holds the sandbox's lifecycle lock.
 func (w *guestWork) end() {
-	w.ended = true
+	w.ended.Store(true)
 	w.cut()
 }
 

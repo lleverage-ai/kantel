@@ -755,7 +755,7 @@ type trustWaits struct {
 // once it was cut off, as it is by a stop and where others come into force (cutOutdated), answers none.
 func (h *Host) nowTrusted(sandboxID string, work *guestWork) {
 	defer h.lifecycle.lock(sandboxID)()
-	if work.ended {
+	if work.ended.Load() {
 		return
 	}
 	work.trusted = true
@@ -772,7 +772,7 @@ func (h *Host) nowTrusted(sandboxID string, work *guestWork) {
 // work that is not done yet. The caller holds the sandbox's lifecycle lock.
 func (h *Host) awaitTrust(sandboxID string, wait chan struct{}) {
 	if under, ok := h.cuts.Load(sandboxID); ok {
-		if work := under.(*guestWork); work.trusted && !work.ended {
+		if work := under.(*guestWork); work.trusted && !work.ended.Load() {
 			close(wait)
 			return
 		}

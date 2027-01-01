@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -766,6 +767,25 @@ func TestNewCertificatesAreAnsweredOnceProgramsTrustThem(t *testing.T) {
 	}
 	tier.answer()
 	eventually(t, "the guest trusts them", func() bool { return h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) })
+}
+
+// Forks made at once share their source's lifecycle lock, and each cuts off what its guest is at.
+func TestForksMadeAtOnceCutOffTheSameWork(t *testing.T) {
+	h, tier, send := slowHost(t)
+	trusted := send(proto.MethodEgress, rules(20, "a.example.com"))
+	<-tier.asked
+	var forks sync.WaitGroup
+	for range 8 {
+		forks.Go(func() {
+			defer h.lifecycle.lockSharing("sbx_1", "sbx_"+rand.Text())()
+			h.cutInGuest("sbx_1")
+		})
+	}
+	forks.Wait()
+	tier.answer()
+	if err := soon(t, "the answer", func() error { return <-trusted }); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Whichever change has the certificates in force installed answers every call that waits for them, one that comes after they
