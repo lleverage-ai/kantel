@@ -377,6 +377,14 @@ async function sqlStore(
 			interrupt.next = false;
 			await database.driver.batch([...statements, { sql: "SELECT no_such_column FROM no_such_table" }]);
 		},
+		async batchQuery(statements) {
+			const before = interrupt.before;
+			interrupt.before = undefined;
+			await before?.();
+			if (!interrupt.next) return database.driver.batchQuery!(statements);
+			interrupt.next = false;
+			return database.driver.batchQuery!([...statements, { sql: "SELECT no_such_column FROM no_such_table" }]);
+		},
 	};
 	return createSqlComputeStore(driver);
 }
@@ -511,6 +519,90 @@ for (const each of STORES) {
 				});
 				expect((await store.stickyDisks.get("sdk_a"))?.poolId).toBeUndefined();
 				expect((await store.stickyDisks.get("sdk_b"))?.poolId).toBe("pool_b");
+			});
+
+			it("retries cleanly when a disk in the set gets the same pool or is tombstoned between the read and the write", async () => {
+				const store = await open();
+				await store.stickyDiskWrites.create(disk("sdk_a", "a"));
+				await store.stickyDiskWrites.create(disk("sdk_b", "b"));
+				interrupt.before = async () => {
+					expect(await store.stickyDiskWrites.pool(["sdk_b"], "pool_a")).toBeUndefined();
+				};
+				expect(await store.stickyDiskWrites.pool(["sdk_a", "sdk_b"], "pool_a")).toBeUndefined();
+				expect((await store.stickyDisks.get("sdk_a"))?.poolId).toBe("pool_a");
+				expect((await store.stickyDisks.get("sdk_b"))?.poolId).toBe("pool_a");
+
+				await store.stickyDiskWrites.create(disk("sdk_c", "c"));
+				await store.stickyDiskWrites.create(disk("sdk_d", "d"));
+				interrupt.before = async () => {
+					expect((await store.stickyDiskWrites.tombstone("sdk_d", 10))?.deletedAt).toBe(10);
+				};
+				expect(await store.stickyDiskWrites.pool(["sdk_c", "sdk_d"], "pool_a")).toBeUndefined();
+				expect((await store.stickyDisks.get("sdk_c"))?.poolId).toBe("pool_a");
+				expect((await store.stickyDisks.get("sdk_d"))?.poolId).toBeUndefined();
+			});
+
+			it("leaves the disk untouched on a duplicate version ID and leaves no claim on a duplicate disk ID", async () => {
+				const store = await open();
+				expect(await store.stickyDiskWrites.create(disk("sdk_a", "one"))).toBe(true);
+				expect(await store.stickyDiskWrites.create(disk("sdk_a", "two"))).toBe(false);
+				expect(await claimOf(store, "two")).toBeUndefined();
+
+				expect((await store.stickyDiskWrites.commit(version("sdv_1", "sdk_a"), 3))?.seq).toBe(1);
+				expect(await store.stickyDiskWrites.commit(version("sdv_1", "sdk_a"), 4)).toBeUndefined();
+				expect(await store.stickyDisks.get("sdk_a")).toMatchObject({ head: "sdv_1", commits: 1 });
+			});
+
+			it("uses one read and one batchQuery for pool regardless of disk count, and RETURNING without follow-up reads", async () => {
+				const database = await each.kind!.open();
+				cleanups.push(() => database.close());
+				await migrateComputeStore(database.driver);
+				let queries = 0;
+				let batches = 0;
+				let batchQueries = 0;
+				const counted: SqlDriver = {
+					dialect: database.driver.dialect,
+					query(text, params) {
+						queries++;
+						return database.driver.query(text, params);
+					},
+					batch(statements) {
+						batches++;
+						return database.driver.batch(statements);
+					},
+					batchQuery(statements) {
+						batchQueries++;
+						return database.driver.batchQuery!(statements);
+					},
+				};
+				const store = await openAccounts(createSqlComputeStore(counted), "acc_1");
+				const reset = () => {
+					queries = 0;
+					batches = 0;
+					batchQueries = 0;
+				};
+				reset();
+				expect(await store.stickyDiskWrites.create(disk("sdk_1", "d1"))).toBe(true);
+				expect({ queries, batches, batchQueries }).toEqual({ queries: 0, batches: 0, batchQueries: 1 });
+
+				reset();
+				expect((await store.stickyDiskWrites.commit(version("sdv_1", "sdk_1"), 3))?.seq).toBe(1);
+				expect({ queries, batches, batchQueries }).toEqual({ queries: 1, batches: 0, batchQueries: 1 });
+				expect((await store.stickyDiskWrites.commit(version("sdv_2", "sdk_1"), 4))?.seq).toBe(2);
+
+				reset();
+				expect(await store.stickyDiskWrites.forget("sdv_1")).toBe(true);
+				expect({ queries, batches, batchQueries }).toEqual({ queries: 2, batches: 0, batchQueries: 1 });
+
+				reset();
+				expect((await store.stickyDiskWrites.tombstone("sdk_1", 5))?.deletedAt).toBe(5);
+				expect({ queries, batches, batchQueries }).toEqual({ queries: 1, batches: 0, batchQueries: 1 });
+
+				const ids = Array.from({ length: 8 }, (_, index) => `sdk_p_${index}`);
+				for (const id of ids) expect(await store.stickyDiskWrites.create(disk(id, id))).toBe(true);
+				reset();
+				expect(await store.stickyDiskWrites.pool(ids, "pool_a")).toBeUndefined();
+				expect({ queries, batches, batchQueries }).toEqual({ queries: 1, batches: 0, batchQueries: 1 });
 			});
 
 			it("delete a disk whatever its description holds, and a repeated delete leaves a new disk's name", async () => {

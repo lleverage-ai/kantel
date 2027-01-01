@@ -2030,6 +2030,12 @@ describe("disk holders", () => {
 					await hook?.();
 					return database.driver.batch(statements);
 				},
+				async batchQuery(statements) {
+					const hook = between;
+					between = undefined;
+					await hook?.();
+					return database.driver.batchQuery!(statements);
+				},
 			});
 			await direct.stickyDiskVersions.put(VERSION);
 			await direct.stickyDisks.put(DISK);
