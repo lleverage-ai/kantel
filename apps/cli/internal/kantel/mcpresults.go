@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -331,6 +332,22 @@ func kantelErrorResult(e *api.Error) toolResult {
 		message += "\n" + hint
 	}
 	return errorResult(message)
+}
+
+// egressLead says what a sandbox's egress log comes to, and where it has a refusal, who may let it through.
+func egressLead(egress *api.SandboxEgress, denied bool) string {
+	refused := slices.ContainsFunc(egress.Entries, func(e api.EgressEntry) bool { return e.Decision == api.EgressEntryDecisionDenied })
+	switch {
+	case refused:
+		return "The user decides what a sandbox may reach: tell them which domain was refused and why, and that `kantel grant " +
+			"<sandbox> allow <domain>` lets this sandbox reach it, or `kantel egress policy allow <domain>` all of the account's. A " +
+			"deny rule wins over either."
+	case denied:
+		return "None of its requests was refused."
+	case len(egress.Entries) == 0:
+		return "It has made no requests yet."
+	}
+	return ""
 }
 
 func sandboxAnswer(raw json.RawMessage, s *api.Sandbox) toolResult {

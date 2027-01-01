@@ -1,6 +1,7 @@
 package kantel
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -59,18 +60,15 @@ func envListCommand() *cli.Command {
 			{What: "A sandbox's, in order", Line: "kantel env list sbx_4kq9x2mt"},
 		},
 		Run: func(c *cli.Context) error {
-			id, ok := c.Optional(0)
-			if flag, given := c.Str(sandboxWord); given {
-				if ok {
-					return cli.Usage("give the sandbox once: kantel env list <sandbox>")
-				}
-				id, ok = flag, true
+			_, asArg := c.Optional(0)
+			if _, asFlag := c.Str(sandboxWord); asArg && asFlag {
+				return cli.Usage("give the sandbox once: kantel env list <sandbox>")
 			}
 			client, err := Client(c)
 			if err != nil {
 				return err
 			}
-			if ok {
+			if id := cmp.Or(c.Arg(0), c.StrOr(sandboxWord, "")); id != "" {
 				var raw json.RawMessage
 				list, err := client.ListSandboxEnvironments(c.Ctx, id, api.Raw(&raw))
 				if err != nil {
@@ -423,8 +421,8 @@ func egressCommand() *cli.Command {
 		Name: "egress", Summary: "A sandbox's outbound requests: allowed or refused, and which protected variables were swapped in",
 		Args: []cli.Arg{{Name: "sandbox"}},
 		Flags: []cli.Flag{
-			{Name: "denied", Type: cli.Bool, Description: "Only the refused requests"},
-			{Name: "limit", Type: cli.String, Value: "<n>", Description: "At most this many, newest first (Kantel keeps 1000)"},
+			{Name: "denied", Type: cli.Bool, Description: "Only the refused requests, of all Kantel keeps"},
+			{Name: "limit", Type: cli.String, Value: "<n>", Description: "At most this many, newest first (default 100, or with --denied all; Kantel keeps 1000)"},
 		},
 		Details: "CODE/RULE is the X-Kantel-Proxy-Error code the sandbox saw, and the grant or setting that decided.\n" +
 			"Paths are kept without their query. An HTTPS tunnel the proxy doesn't open shows as one CONNECT, with no\n" +
@@ -439,35 +437,41 @@ func egressCommand() *cli.Command {
 			if err != nil {
 				return err
 			}
-			var query *api.GetSandboxEgressQuery
-			if limit != nil {
-				query = &api.GetSandboxEgressQuery{Limit: limit}
-			}
-			var raw json.RawMessage
-			egress, err := client.GetSandboxEgress(c.Ctx, c.Arg(0), query, api.Raw(&raw))
+			denied := c.Bool("denied")
+			egress, raw, err := readEgress(c.Ctx, client, c.Arg(0), denied, limit)
 			if err != nil {
 				return err
 			}
-			denied := c.Bool("denied")
-			entries := egress.Entries
-			if denied {
-				entries = nil
-				items, _ := arrayItems(memberOf(raw, "entries"))
-				kept := []json.RawMessage{}
-				for i, e := range egress.Entries {
-					if e.Decision == api.EgressEntryDecisionDenied {
-						entries = append(entries, e)
-						if i < len(items) {
-							kept = append(kept, items[i])
-						}
-					}
-				}
-				raw = withMember(raw, "entries", joinArray(kept))
-			}
-			emitWithoutProtectedValues(c, raw, egress, func() string { return describeEgress(c, *egress, entries, denied) })
+			emitWithoutProtectedValues(c, raw, egress, func() string { return describeEgress(c, *egress, denied) })
 			return nil
 		},
 	}
+}
+
+// egressKept is the most of a sandbox's egress log Kantel keeps, and answers at once.
+const egressKept = 1000
+
+// readEgress is a sandbox's egress with at most limit of its log's entries (default Kantel's), newest first: with denied,
+// only the refused ones, of all that Kantel keeps.
+func readEgress(ctx context.Context, client *api.Client, id string, denied bool, limit *int64) (*api.SandboxEgress, json.RawMessage, error) {
+	query := &api.GetSandboxEgressQuery{Limit: limit}
+	if denied {
+		query.Limit = intp(egressKept)
+	}
+	var raw json.RawMessage
+	egress, err := client.GetSandboxEgress(ctx, id, query, api.Raw(&raw))
+	if err != nil || !denied {
+		return egress, raw, err
+	}
+	items, _ := arrayItems(memberOf(raw, "entries"))
+	entries, kept := []api.EgressEntry{}, []json.RawMessage{}
+	for i, e := range egress.Entries {
+		if e.Decision == api.EgressEntryDecisionDenied && i < len(items) && (limit == nil || int64(len(kept)) < *limit) {
+			entries, kept = append(entries, e), append(kept, items[i])
+		}
+	}
+	egress.Entries = entries
+	return egress, withMember(raw, "entries", joinArray(kept)), nil
 }
 
 func grantCommand() *cli.Command {

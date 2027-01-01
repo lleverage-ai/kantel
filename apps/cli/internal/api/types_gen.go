@@ -2590,7 +2590,7 @@ type RunCommandBody struct {
 	Detached *bool             `json:"detached,omitempty"`
 	Env      map[string]string `json:"env,omitzero"`
 	Stdin    *string           `json:"stdin,omitempty"`
-	// Default 30 000; at most 600 000 (10 minutes). A detached command has no limit unless this gives one.
+	// Default 30 000; at most 600 000 (10 minutes), or 86 400 000 (24 hours) for a detached command in a microVM, which has no limit unless this gives one.
 	TimeoutMs *int64 `json:"timeoutMs,omitempty"`
 	// For a detached command: hold the answer up to this long for its end, so a short one's output comes with it. One still running then is answered `running`, to follow by its ID.
 	WaitMs *int64 `json:"waitMs,omitempty"`

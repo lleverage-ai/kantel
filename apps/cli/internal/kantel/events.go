@@ -203,15 +203,15 @@ func eventsCommand() *cli.Command {
 			cursorFlag,
 		},
 		Run: func(c *cli.Context) error {
+			typ, err := choiceOf(c, "type", EventTypes)
+			if err != nil {
+				return err
+			}
 			client, err := Client(c)
 			if err != nil {
 				return err
 			}
 			account, err := AccountPtr(c)
-			if err != nil {
-				return err
-			}
-			typ, err := choiceOf(c, "type", EventTypes)
 			if err != nil {
 				return err
 			}

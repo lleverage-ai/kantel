@@ -232,6 +232,35 @@ describe("sandboxes", () => {
 		expect(kills).toEqual([held.id]);
 	});
 
+	it("takes a limit of up to a day for a microVM's detached command, and 10 minutes for any other", async () => {
+		const stub = createStubBackend();
+		const limits: (number | undefined)[] = [];
+		const backend: SandboxBackend = {
+			...stub,
+			exec: (id, request) => {
+				limits.push(request.timeoutMs);
+				return stub.exec(id, request);
+			},
+		};
+		const { tom } = setup(backend);
+		const vm = await tom.createSandbox({ type: "microvm", wait: true });
+		const isolate = await tom.createSandbox({ type: "isolate", wait: true });
+		const day = 86_400_000;
+		await tom.runCommand(vm.id, { command: "echo long", detached: true, timeoutMs: day });
+		expect(limits).toEqual([day]);
+
+		const waited = await failure(tom.runCommand(vm.id, { command: "echo", timeoutMs: 600_001 }));
+		expect(waited).toMatchObject({ code: "invalid", message: expect.stringContaining("start a longer one detached") });
+		const shell = await failure(tom.runCommand(isolate.id, { command: "echo", detached: true, timeoutMs: 600_001 }));
+		expect(shell).toMatchObject({
+			code: "invalid",
+			message: expect.stringContaining("An isolate runs a command for at most"),
+		});
+		const over = await failure(tom.runCommand(vm.id, { command: "echo", detached: true, timeoutMs: day + 1 }));
+		expect(over.code).toBe("invalid");
+		expect(limits).toEqual([day]);
+	});
+
 	it("lists a running microVM's busiest processes from its backend, and says when they can't be listed", async () => {
 		const stub = createStubBackend();
 		const asked: { id: string; limit: number }[] = [];

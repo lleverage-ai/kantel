@@ -8,6 +8,11 @@ import { CreatedBy } from "./sandboxes.ts";
 /** The longest a start is held for its command's end (`waitMs`). */
 export const RUN_MAX_WAIT_MS = 5_000;
 
+/** The longest limit a command someone waits for may be given, and any of an isolate's (its runtime's `MAX_WALL`). */
+export const RUN_MAX_TIMEOUT_MS = 600_000;
+/** The longest a microVM's detached command may be given, which needs none at all. */
+export const RUN_MAX_DETACHED_TIMEOUT_MS = 86_400_000;
+
 export const RunCommandBody = Type.Object(
 	{
 		command: Type.String({
@@ -24,9 +29,10 @@ export const RunCommandBody = Type.Object(
 		timeoutMs: Type.Optional(
 			Type.Integer({
 				minimum: 1,
-				maximum: 600_000,
+				maximum: RUN_MAX_DETACHED_TIMEOUT_MS,
 				description:
-					"Default 30 000; at most 600 000 (10 minutes). A detached command has no limit unless this gives one.",
+					"Default 30 000; at most 600 000 (10 minutes), or 86 400 000 (24 hours) for a detached command in a microVM, " +
+					"which has no limit unless this gives one.",
 			}),
 		),
 		detached: Type.Optional(

@@ -2431,7 +2431,7 @@ export interface RunCommandBody {
 		readonly [key: string]: string;
 	};
 	readonly stdin?: string;
-	/** Default 30 000; at most 600 000 (10 minutes). A detached command has no limit unless this gives one. */
+	/** Default 30 000; at most 600 000 (10 minutes), or 86 400 000 (24 hours) for a detached command in a microVM, which has no limit unless this gives one. */
 	readonly timeoutMs?: number;
 	/** Start it and answer at once; it runs with no time limit unless `timeoutMs` gives one. Read it back by its ID. */
 	readonly detached?: boolean;

@@ -202,6 +202,7 @@ func TestTheCheatSheetPromisesNothingAboutTheKey(t *testing.T) {
 	for _, text := range []string{agentsBlock, skillMD} {
 		notContains(t, "promise", text, "can't delete")
 		notContains(t, "promise", text, "cannot delete")
+		contains(t, "a refusal", text, "X-Kantel-Egress: denied")
 	}
 }
 

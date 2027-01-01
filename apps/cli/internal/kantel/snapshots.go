@@ -130,9 +130,8 @@ func snapshots() cli.Section {
 				cursorFlag,
 			},
 			Run: func(c *cli.Context) error {
-				sandboxID, given := c.Optional(0)
-				flagged, flaggedGiven := c.Str("sandbox")
-				if given && flaggedGiven && sandboxID != flagged {
+				_, asArg := c.Optional(0)
+				if flag, asFlag := c.Str(sandboxWord); asArg && asFlag && c.Arg(0) != flag {
 					return cli.Usage("give the sandbox once: kantel snapshot list <sandbox>")
 				}
 				client, err := Client(c)
@@ -144,10 +143,10 @@ func snapshots() cli.Section {
 					return err
 				}
 				query := &api.ListSnapshotsQuery{Account: account, Cursor: StrPtr(c, "cursor")}
-				if given {
-					query.SandboxID = &sandboxID
-				} else if flaggedGiven {
-					query.SandboxID = &flagged
+				if asArg {
+					query.SandboxID = api.Ptr(c.Arg(0))
+				} else {
+					query.SandboxID = StrPtr(c, sandboxWord)
 				}
 				if c.Bool("saved") {
 					saved := api.SnapshotKindSaved
@@ -238,7 +237,7 @@ func snapshots() cli.Section {
 			},
 			Run: func(c *cli.Context) error {
 				body := api.SaveSnapshotBody{
-					SandboxID: c.Arg(0), Name: c.Arg(1), SnapshotID: StrPtr(c, "snapshot"),
+					Name: c.Arg(1), SnapshotID: StrPtr(c, "snapshot"),
 					Description: StrPtr(c, "description"), Replace: TruePtr(c, "replace"), Memory: TruePtr(c, "memory"),
 				}
 				if minMemory, ok := c.Str("min-memory"); ok {
@@ -258,6 +257,7 @@ func snapshots() cli.Section {
 				if err != nil {
 					return err
 				}
+				body.SandboxID = c.Arg(0)
 				var raw json.RawMessage
 				snapshot, err := client.SaveSnapshot(c.Ctx, body, api.Raw(&raw))
 				if err != nil {

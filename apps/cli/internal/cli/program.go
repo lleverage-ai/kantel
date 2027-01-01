@@ -97,8 +97,6 @@ type Program struct {
 	Hint func(*api.Error) string
 	// Complete answers the candidates for an argument, such as sandbox IDs, from Kantel; nil offers none.
 	Complete func(c *Context, arg Arg) []Candidate
-	// Prepare, when set, readies a command's arguments before it runs, such as a sandbox's name made its ID.
-	Prepare func(c *Context) error
 	// Instead are words people try that aren't commands, with the command to suggest: `shell` for `ssh`.
 	Instead map[string]string
 	// Before, when set, runs just before a command's Run, once its flags are parsed (c.Command, c.Parsed and c.JSON
@@ -137,7 +135,7 @@ type Context struct {
 	// JSON is --json: answers as JSON on stdout, a failure as JSON on stderr.
 	JSON bool
 	Args []string
-	// Typed is Args as they were typed, before Prepare.
+	// Typed is Args as they were typed, whatever the program makes of them (a sandbox's name its ID).
 	Typed  []string
 	Rest   []string
 	Parsed *Parsed
@@ -535,11 +533,6 @@ func (p *Program) execute(c *Context, cmd *Command, argv []string) (int, error) 
 		p.Before(c)
 	}
 	c.began = true
-	if p.Prepare != nil {
-		if err := p.Prepare(c); err != nil {
-			return 0, err
-		}
-	}
 	if err := cmd.Run(c); err != nil {
 		var exit ExitCode
 		if errors.As(err, &exit) {

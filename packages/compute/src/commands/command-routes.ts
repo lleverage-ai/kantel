@@ -115,6 +115,15 @@ export function createCommandHandlers(
 	return (upgradeIsolate: Upgrades["upgradeIsolate"]): CommandHandlers => ({
 		runCommand: async (principal, { params, body, idempotencyKey }, request) => {
 			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "exec");
+			const long = body.detached === true && sandbox.type !== "isolate";
+			if (!long && (body.timeoutMs ?? 0) > computeSchema.RUN_MAX_TIMEOUT_MS) {
+				throw new KantelError(
+					"invalid",
+					sandbox.type === "isolate"
+						? "An isolate runs a command for at most 10 minutes: give a timeoutMs of at most 600000, or upgrade it to a microVM"
+						: "timeoutMs is at most 600000 (10 minutes) for a command that is waited for: start a longer one detached",
+				);
+			}
 			let startedCommand: StoredCommand | undefined;
 			const started = await once(principal, "runCommand", { params, body, idempotencyKey }, async () => {
 				let rerun: StoredCommand | undefined;

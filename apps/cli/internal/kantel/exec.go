@@ -103,7 +103,7 @@ func execCommand() *cli.Command {
 			{Name: "cwd", Type: cli.String, Value: "<dir>", Description: "Run it here (default the sandbox user's home)"},
 			{Name: "env", Type: cli.String, Multiple: true, Value: "<K=V>", Description: "An environment variable; repeat it"},
 			{Name: "timeout", Type: cli.String, Value: "<time>",
-				Description: "Kill it after this long, " + cli.SecondUnits + ", at most 10m; default no limit (an isolate stops one after 30 s unless this says longer)"},
+				Description: "Kill it after this long, " + cli.SecondUnits + ", at most 24h; default no limit (an isolate stops one after 30 s unless this says longer, up to 10m)"},
 			{Name: "detach", Type: cli.Bool, Short: "d",
 				Description: "Start it and print its ID at once, with no time limit unless --timeout gives one"},
 			{Name: "attach", Type: cli.String, Value: "<command>", Description: "Follow a detached command's output to its end"},
@@ -133,30 +133,37 @@ func execCommand() *cli.Command {
 }
 
 func runExec(c *cli.Context) error {
-	sandboxID := c.Arg(0)
+	attach, attaches := c.Str("attach")
+	status, shows := c.Str("status")
+	kill, kills := c.Str("kill")
+	if !attaches && !shows && !kills {
+		return runGiven(c)
+	}
 	client, err := Client(c)
 	if err != nil {
 		return err
 	}
-	if attach, ok := c.Str("attach"); ok {
+	sandboxID := c.Arg(0)
+	if attaches {
 		return follow(c, client, sandboxID, attach, followOptions{})
 	}
-	if status, ok := c.Str("status"); ok {
-		var raw json.RawMessage
+	var raw json.RawMessage
+	if shows {
 		command, err := client.GetCommand(c.Ctx, sandboxID, status, api.Raw(&raw))
 		if err != nil {
 			return err
 		}
 		return showCommand(c, raw, command)
 	}
-	if kill, ok := c.Str("kill"); ok {
-		var raw json.RawMessage
-		command, err := client.KillCommand(c.Ctx, sandboxID, kill, api.Raw(&raw))
-		if err != nil {
-			return err
-		}
-		return killed(c, raw, command)
+	command, err := client.KillCommand(c.Ctx, sandboxID, kill, api.Raw(&raw))
+	if err != nil {
+		return err
 	}
+	return killed(c, raw, command)
+}
+
+// runGiven runs the command exec was given.
+func runGiven(c *cli.Context) error {
 	words := c.Args[1:]
 	if c.Parsed.HasRest {
 		words = c.Rest
@@ -176,6 +183,12 @@ func runExec(c *cli.Context) error {
 	if seconds != nil && *seconds > 0 {
 		body.TimeoutMs = api.Ptr(*seconds * 1000)
 	}
+	client, err := Client(c)
+	if err != nil {
+		return err
+	}
+	sandboxID := c.Arg(0)
+	// Read once the sandbox is known to be there: what is piped in may take long to come.
 	if c.Bool("stdin") {
 		// One byte over is enough to tell that it is too big.
 		input, err := io.ReadAll(io.LimitReader(c.IO.Stdin, maxBody+1))

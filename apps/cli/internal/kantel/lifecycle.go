@@ -21,7 +21,15 @@ func lifecycle(verb, summary string, flags []cli.Flag, examples []cli.Example,
 	call func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error)) *cli.Command {
 	return &cli.Command{
 		Name: verb, Summary: summary, Args: SandboxArgs, Flags: flags, Examples: examples,
-		Run: func(c *cli.Context) error { return eachSandbox(c, lifecycleDoing[verb], call) },
+		Run: func(c *cli.Context) error {
+			if _, err := waits(c); err != nil {
+				return err
+			}
+			if _, err := sizeOf(c); err != nil {
+				return err
+			}
+			return eachSandbox(c, lifecycleDoing[verb], call)
+		},
 	}
 }
 

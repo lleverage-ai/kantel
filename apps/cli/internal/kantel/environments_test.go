@@ -610,6 +610,8 @@ func TestSandboxGrantsAndEgress(t *testing.T) {
 		eq(t, "entries", len(shown.Entries), 1)
 		eq(t, "entry", shown.Entries[0].ID, "egr_2")
 		eq(t, "rest kept", shown.SandboxID, "sbx_test1")
+		// Looked for in all Kantel keeps, whatever --limit says of how many to show.
+		eq(t, "asked", strings.Join(run(t, []string{"egress", "sbx_test1", "--denied", "--limit", "1"}, opts{routes: r}).Calls[0].Query["limit"], ""), "1000")
 	})
 }
 

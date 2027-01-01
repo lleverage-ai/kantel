@@ -133,7 +133,6 @@ func logsCommand() *cli.Command {
 			{What: "An earlier one's", Line: "kantel logs sbx_4kq9x2mt cmd_9a8b7c"},
 		},
 		Run: func(c *cli.Context) error {
-			id := c.Arg(0)
 			o, err := outputOptions(c)
 			if err != nil {
 				return err
@@ -142,6 +141,7 @@ func logsCommand() *cli.Command {
 			if err != nil {
 				return err
 			}
+			id := c.Arg(0)
 			if command, ok := c.Optional(1); ok {
 				return follow(c, client, id, command, o)
 			}
@@ -169,11 +169,11 @@ func psCommand() *cli.Command {
 		Args:    SandboxArg,
 		Flags:   []cli.Flag{cursorFlag},
 		Run: func(c *cli.Context) error {
-			id := c.Arg(0)
 			client, err := Client(c)
 			if err != nil {
 				return err
 			}
+			id := c.Arg(0)
 			var raw json.RawMessage
 			query := &api.ListCommandsQuery{Cursor: StrPtr(c, "cursor")}
 			if !c.JSON {
@@ -243,11 +243,11 @@ func filesLsCommand() *cli.Command {
 		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "path", Optional: true}},
 		Flags:   []cli.Flag{cursorFlag},
 		Run: func(c *cli.Context) error {
-			id := c.Arg(0)
 			client, err := Client(c)
 			if err != nil {
 				return err
 			}
+			id := c.Arg(0)
 			query := &api.ListFilesQuery{Cursor: StrPtr(c, "cursor")}
 			if p, ok := c.Optional(1); ok {
 				query.Path = &p

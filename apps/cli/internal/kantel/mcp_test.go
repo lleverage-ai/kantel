@@ -282,7 +282,7 @@ func TestMCPListsItsTools(t *testing.T) {
 	}
 	want := []string{"sandbox_create", "sandbox_list", "sandbox_get", "sandbox_stop", "sandbox_resume", "sandbox_extend", "sandbox_rename", "sandbox_upgrade", "sandbox_fork",
 		"sandbox_delete", "sandbox_exec", "command_get", "command_list", "command_kill", "file_read", "file_write", "file_list",
-		"port_expose", "snapshot_save", "snapshot_list", "browser_open", "desktop_open"}
+		"port_expose", "sandbox_egress", "snapshot_save", "snapshot_list", "browser_open", "desktop_open"}
 	eq(t, "tools", strings.Join(names, " "), strings.Join(want, " "))
 	eq(t, "destructive", strings.Join(destructive, " "), "sandbox_delete file_write")
 	// Properties keep their order.
@@ -319,6 +319,57 @@ func TestMCPCreatesASandboxAndRunsACommand(t *testing.T) {
 	fromSnapshot := resultOf(t, f.handle(t, toolCall(8, "sandbox_create", map[string]any{"from": "base"}), nil))
 	eq(t, "from isError", fromSnapshot.isError, false)
 	eq(t, "from body", string(f.fake.Calls()[2].Raw), `{"from":"base","wait":true}`)
+}
+
+// A command waited for is held for at most 10 minutes; a detached one may be given a day.
+func TestMCPLimitsACommandItWaitsFor(t *testing.T) {
+	f := newMCPFixture(t, 5*time.Millisecond)
+	exec := func(more map[string]any) callResult {
+		args := map[string]any{"sandboxId": "sbx_mcp1", "command": "make", "timeoutMs": 7_200_000}
+		for k, v := range more {
+			args[k] = v
+		}
+		return resultOf(t, f.handle(t, toolCall(1, "sandbox_exec", args), nil))
+	}
+	waited := exec(nil)
+	eq(t, "waited isError", waited.isError, true)
+	contains(t, "waited", waited.text, "start a longer one with detached")
+	eq(t, "no calls", len(f.fake.Calls()), 0)
+	eq(t, "detached isError", exec(map[string]any{"detached": true}).isError, false)
+	eq(t, "detached", f.fake.Calls()[0].Body["timeoutMs"], any(float64(7_200_000)))
+	eq(t, "over a day", exec(map[string]any{"detached": true, "timeoutMs": 86_400_001}).isError, true)
+}
+
+func TestMCPSaysWhyARequestWasRefused(t *testing.T) {
+	entries := []any{}
+	r := routes{"GET /v1/sandboxes/sbx_mcp1/egress": func(call) any {
+		return map[string]any{"sandboxId": "sbx_mcp1", "sandboxName": "calm-heron", "accountId": "acc_1", "environments": []any{},
+			"protectedVariables": []any{}, "environmentGrants": []any{}, "grants": []any{}, "entries": entries}
+	}}
+	fake := newFake(t, r)
+	f := &mcpFixture{server: newMCPServer(&api.Client{BaseURL: fake.server.URL + "/v1", Token: "ksk_test"}, "", "", nil), fake: fake}
+	egress := func(args map[string]any) callResult {
+		args["sandboxId"] = "sbx_mcp1"
+		answer := resultOf(t, f.handle(t, toolCall(1, "sandbox_egress", args), nil))
+		eq(t, "isError", answer.isError, false)
+		return answer
+	}
+	contains(t, "none", egress(map[string]any{}).text, "It has made no requests yet.")
+	eq(t, "limit", fake.Calls()[0].Query["limit"][0], "50")
+
+	// The refused one is older than all a page would have.
+	for i := range 200 {
+		entries = append(entries, map[string]any{"id": "egr_" + strconv.Itoa(i), "at": 0, "method": "CONNECT", "host": "api.github.com",
+			"port": 443, "decision": "allowed", "swapped": []any{}, "inspected": false, "bytesUp": 0, "bytesDown": 0})
+	}
+	contains(t, "none refused", egress(map[string]any{"denied": true}).text, "None of its requests was refused.")
+	entries = append(entries, map[string]any{"id": "egr_no", "at": 0, "method": "CONNECT", "host": "pypi.org", "port": 443, "decision": "denied",
+		"code": "denied", "reason": "not on the account's allow list", "swapped": []any{}, "inspected": false, "bytesUp": 0, "bytesDown": 0})
+	refused := egress(map[string]any{"denied": true})
+	eq(t, "asked", fake.Calls()[2].Query["limit"][0], "1000")
+	eq(t, "only it", len(refused.record["entries"].([]any)), 1)
+	eq(t, "why", jsonAt(refused.record, "entries", 0, "reason"), any("not on the account's allow list"))
+	contains(t, "who may allow it", refused.text, "kantel grant <sandbox> allow <domain>")
 }
 
 // What sandbox_create labels, sandbox_list finds by it.

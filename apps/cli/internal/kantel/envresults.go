@@ -104,7 +104,7 @@ func destination(e api.EgressEntry) string {
 }
 
 // describeEgress is kantel egress: what the sandbox has, then its log as a table, newest first as Kantel answers it.
-func describeEgress(c *cli.Context, egress api.SandboxEgress, entries []api.EgressEntry, deniedOnly bool) string {
+func describeEgress(c *cli.Context, egress api.SandboxEgress, deniedOnly bool) string {
 	// Its environments in order; from an older Kantel, the one it was made from.
 	var ids []string
 	names := map[string]string{}
@@ -137,14 +137,14 @@ func describeEgress(c *cli.Context, egress api.SandboxEgress, entries []api.Egre
 		{"protected", strings.Join(protected, "; ")},
 		{"grants", strings.Join(grants, "; ")},
 	})
-	if len(entries) == 0 {
+	if len(egress.Entries) == 0 {
 		if deniedOnly {
 			return head + "\n\nNo refused requests."
 		}
 		return head + "\n\nNo requests yet."
 	}
 	var rows [][]string
-	for _, e := range entries {
+	for _, e := range egress.Entries {
 		decision := string(e.Decision)
 		if e.Status != nil {
 			decision += fmt.Sprintf(" %d", *e.Status)

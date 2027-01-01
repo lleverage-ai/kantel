@@ -206,7 +206,7 @@ kantel exec sbx_g2yy5jhyqr -- ls -la "my folder"
 | --- | --- |
 | `--cwd <dir>` | Run it in this directory instead of the sandbox user's home |
 | `--env K=V` | An environment variable for this command. Repeat it for more |
-| `--timeout <time>` | Kill it after this long, in seconds or as `90s` or `5m`, at most `10m`; it then exits `124`. Without it (or with `0`) a command has no limit on a microVM. An isolate stops one after 30 seconds unless this allows it longer |
+| `--timeout <time>` | Kill it after this long, in seconds or as `90s`, `5m` or `2h`, at most `24h`; it then exits `124`. Without it (or with `0`) a command has no limit on a microVM. An isolate stops one after 30 seconds unless this allows it longer, up to `10m` |
 | `-d`, `--detach` | Start it, print its ID and answer at once, with no time limit: for servers and long jobs |
 | `--stdin` | Send your terminal's input to the command: UTF-8 text only. Anything else is refused before the command starts; copy it in with `kantel scp` |
 

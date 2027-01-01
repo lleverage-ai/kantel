@@ -133,7 +133,7 @@ Every call sends `-H "authorization: Bearer $KANTEL_API_KEY"`, and calls with a 
       -d '{"command": "cd app && npm test", "timeoutMs": 300000}' | jq '{state, exitCode, stdout, stderr, truncated}'
 
 - Commands run with `bash -lc` in the user's home. Check `exitCode`; the HTTP status is 200 even when the command fails.
-- Default timeout 30 s, at most 600000 ms. `state: "timed_out"` means it was killed.
+- Default timeout 30 s, at most 600000 ms (86400000 for a microVM's detached command). `state: "timed_out"` means it was killed.
 - For servers and long jobs add `"detached": true`, keep the returned `id`, and read it with `GET /v1/sandboxes/<id>/commands/<commandId>`. Stop it with `DELETE` on the same path.
 - Output is capped at 1 MiB per stream: redirect big output to a file and read the file.
 
@@ -160,6 +160,8 @@ Fork a prepared sandbox: `POST /v1/sandboxes/<id>/fork` with `{"count": 3, "wait
 - This key can't delete sandboxes. Tell the user the IDs of sandboxes you made.
 
 ## Errors
+
+A 403 inside the sandbox with `X-Kantel-Egress: denied` (over HTTPS, `CONNECT tunnel failed, response 403`) is Kantel's egress proxy refusing the request, not the site: `GET /v1/sandboxes/<id>/egress` → `.entries[]` says why (`rule`, `reason`). Ask the user to allow the domain.
 
 Errors are `{"error": {"code": "...", "message": "..."}}`. `conflict`: the sandbox is in the wrong state, such as stopped (resume it). `exhausted`: a limit or full hosts; wait and retry. When a sandbox can't be placed, `error.details.reason` (or the sandbox's `placementReason`) says why: `insufficient_capacity` or `host_unavailable`, retry later; `no_host_for_type`, `no_host_offers_size` or `no_host_with_labels`, ask for another type, size or labels; `account_limit`, stop one first. `not_supported`: the sandbox's type can't do it; check `.capabilities`. `forbidden`: the key lacks the scope; tell the user.
 
