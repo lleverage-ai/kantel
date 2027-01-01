@@ -198,6 +198,6 @@ describe("what the hosted store removes past its time", () => {
 			),
 		);
 		expect(plans.filter((plan) => /SCAN (?!CONSTANT ROW)/.test(plan))).toEqual([]);
-		expect(plans[0]).toContain("compute_api_records_by_sandbox");
+		expect(plans[0]).toContain("compute_api_records_commands_by_sandbox_state");
 	});
 });
