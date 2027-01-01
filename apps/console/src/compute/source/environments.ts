@@ -125,6 +125,7 @@ export function sandboxEnvironmentsOf(answer: ApiSandboxEnvironments, context: C
 				repos: environment.shadowed.repos,
 			},
 			pending: environment.pending,
+			...(environment.pendingUntilStart === true ? { pendingUntilStart: true } : {}),
 		};
 	});
 	return { environments, ...(answer.rulesPending === true ? { rulesPending: true } : {}) };

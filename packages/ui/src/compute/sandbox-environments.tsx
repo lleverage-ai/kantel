@@ -1,6 +1,6 @@
 // A sandbox's environments, on its Overview: in order, each a link to the environment, with what it loses to a later
-// one (or to the sandbox's own env) said quietly under it, and Pending where its secret files and repositories come
-// when the sandbox next starts. Attach picks one of the account's environments and puts it last, so it wins; Detach
+// one (or to the sandbox's own env) said quietly under it, and whether its secret files and repositories are being set up
+// or come when the sandbox next starts. Attach picks one of the account's environments and puts it last, so it wins; Detach
 // asks first, since the environment's protected values stop resolving. Every call goes through the
 // `SandboxEnvironmentsSource` the host binds.
 
@@ -36,6 +36,12 @@ export function shadowedLines(shadowed: SandboxEnvironmentShadowed): { label: st
 		{ label: "Repositories cloned by a later one", items: shadowed.repos },
 	].filter((line) => line.items.length > 0);
 }
+
+/** Whether an environment's files and repositories are being set up now, rather than left for the sandbox's next start. */
+export const isSettingUp = (
+	state: SandboxState,
+	env: Pick<SandboxEnvironment, "pending" | "pendingUntilStart">,
+): boolean => state === "running" && env.pending && env.pendingUntilStart !== true;
 
 export interface SandboxEnvironmentsProps {
 	readonly source: SandboxEnvironmentsSource;
@@ -84,8 +90,8 @@ export function SandboxEnvironments({
 	};
 	const full = listed !== undefined && listed.length >= MAX_SANDBOX_ENVIRONMENTS;
 	// A running sandbox sets up what is pending in the background, and its host takes its rules, with nothing else about
-	// it changing.
-	const settingUp = state === "running" && (listed ?? []).some((env) => env.pending);
+	// it changing. What is left for its next start doesn't change until then, when its state does.
+	const settingUp = (listed ?? []).some((env) => isSettingUp(state, env));
 	useReadAgain(settingUp || shown?.rulesPending === true, { state: read, pending, reload });
 
 	return (
@@ -139,7 +145,7 @@ export function SandboxEnvironments({
 								env={env}
 								position={at + 1}
 								{...(environmentHref === undefined ? {} : { href: environmentHref(env.id) })}
-								running={state === "running"}
+								settingUp={isSettingUp(state, env)}
 								onDetach={() => setDetaching(env)}
 							/>
 						))}
@@ -187,14 +193,14 @@ function EnvironmentRow({
 	env,
 	position,
 	href,
-	running,
+	settingUp,
 	onDetach,
 }: {
 	env: SandboxEnvironment;
 	position: number;
 	href?: string;
-	/** Running: what is pending is being set up now, not on the next start. */
-	running: boolean;
+	/** What is pending is being set up now, not on the next start. */
+	settingUp: boolean;
 	onDetach: () => void;
 }) {
 	const lines = shadowedLines(env.shadowed);
@@ -221,13 +227,15 @@ function EnvironmentRow({
 							{env.name}
 						</a>
 					)}
-					{env.pending ? <Badge tone="approval">{running ? "Setting up" : "On next start"}</Badge> : null}
+					{env.pending ? <Badge tone="approval">{settingUp ? "Setting up" : "On next start"}</Badge> : null}
 				</div>
 				{env.pending ? (
 					<span className="text-muted">
-						{running
+						{settingUp
 							? "Its secret files and repositories are being written now."
-							: "Its secret files and repositories come when the sandbox next starts."}
+							: env.pendingUntilStart === true
+								? "Some of its secret files or repositories couldn't be set up. They come when the sandbox next starts."
+								: "Its secret files and repositories come when the sandbox next starts."}
 					</span>
 				) : null}
 				{lines.map((line) => (

@@ -300,8 +300,17 @@ export const SandboxEnvironment = Type.Object(
 		name: Type.String(),
 		shadowed: SandboxEnvironmentShadowed,
 		pending: Type.Boolean({
-			description: "Its secret files and repositories are set up when the sandbox next runs.",
+			description:
+				"Some of its secret files and repositories aren't set up yet: a running sandbox's are being set up, unless " +
+				"`pendingUntilStart`, and any other's are when it next runs.",
 		}),
+		pendingUntilStart: Type.Optional(
+			Type.Boolean({
+				description:
+					"True where the sandbox runs and what is `pending` is set up only the next time it starts, as it couldn't be " +
+					"now (a `sandbox.degraded` event says what failed). Otherwise absent, as from a Kantel from before this.",
+			}),
+		),
 	},
 	{ title: "SandboxEnvironment", description: "One of a sandbox's environments." },
 );

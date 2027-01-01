@@ -2129,7 +2129,8 @@ One of a sandbox's environments.
 | `id` | string | yes |  |
 | `name` | string | yes |  |
 | `shadowed` | [SandboxEnvironmentShadowed](/api/reference/types/#sandboxenvironmentshadowed) | yes |  |
-| `pending` | boolean | yes | Its secret files and repositories are set up when the sandbox next runs. |
+| `pending` | boolean | yes | Some of its secret files and repositories aren't set up yet: a running sandbox's are being set up, unless `pendingUntilStart`, and any other's are when it next runs. |
+| `pendingUntilStart` | boolean | no | True where the sandbox runs and what is `pending` is set up only the next time it starts, as it couldn't be now (a `sandbox.degraded` event says what failed). Otherwise absent, as from a Kantel from before this. |
 
 ### SandboxEnvironments
 

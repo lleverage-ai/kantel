@@ -22,8 +22,10 @@ export interface SandboxEnvironmentShadowed {
 /** One of a sandbox's environments, in its place in their order. */
 export interface SandboxEnvironment extends EnvironmentRef {
 	readonly shadowed: SandboxEnvironmentShadowed;
-	/** Its secret files and repositories are set up when the sandbox next starts (it was attached while stopped). */
+	/** Some of its secret files and repositories aren't set up: a running sandbox's are being, any other's are as it starts. */
 	readonly pending: boolean;
+	/** The sandbox runs, and what is pending couldn't be set up: it is when the sandbox next starts. Absent: not so, or Kantel can't say. */
+	readonly pendingUntilStart?: boolean;
 }
 
 /** A sandbox's environments, in order. */

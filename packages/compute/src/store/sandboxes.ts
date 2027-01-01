@@ -84,6 +84,11 @@ export interface ProvisionWork {
 		readonly repos: readonly computeSchema.EnvironmentRepo[];
 		readonly claim?: { readonly by: string; readonly until: number };
 	};
+	/**
+	 * The run (its `startedAt`) in which a set-up left it for the sandbox's next start, having failed at it for now or not
+	 * been allowed it. In any other run, or absent, one is at it or about to be.
+	 */
+	readonly leftIn?: number;
 }
 
 /**

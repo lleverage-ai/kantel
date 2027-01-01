@@ -9,7 +9,7 @@ import {
 	variableNameProblem,
 } from "./egress-rules.ts";
 import { API_SERVER, createComputeFixtures, DEV_STACK, LLEVERAGE, RENDER } from "./fixtures.ts";
-import { shadowedLines } from "./sandbox-environments.tsx";
+import { isSettingUp, shadowedLines } from "./sandbox-environments.tsx";
 
 describe("what a binding, a grant and a repository may be", () => {
 	it("takes a host alone, with a wildcard only for subdomains", () => {
@@ -159,6 +159,13 @@ describe("a sample sandbox's environments", () => {
 			"env_github",
 		);
 		expect(egress.environmentGrants.map((grant) => grant.id)).toContain("grt_gh_org");
+	});
+
+	it("are being set up only where it runs and nothing says they wait for its next start", () => {
+		expect(isSettingUp("running", { pending: true })).toBe(true);
+		expect(isSettingUp("running", { pending: true, pendingUntilStart: true })).toBe(false);
+		expect(isSettingUp("stopped", { pending: true })).toBe(false);
+		expect(isSettingUp("running", { pending: false })).toBe(false);
 	});
 
 	it("names them in a line", () => {

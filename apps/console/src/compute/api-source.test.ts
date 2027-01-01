@@ -2043,6 +2043,28 @@ describe("a sandbox's environments", () => {
 	});
 });
 
+describe("an environment's set-up left for the sandbox's next start", () => {
+	it("is said where Kantel says so", async () => {
+		const { api, fetchApi } = setup();
+		let left = true;
+		const source = await open(async (input, init) => {
+			const response = await fetchApi(input, init);
+			const { pathname } = new URL(input instanceof Request ? input.url : input, ORIGIN);
+			if (!left || !/\/sandboxes\/[^/]+\/environments$/.test(pathname)) return response;
+			const answer = (await response.json()) as { environments: object[] };
+			const environments = answer.environments.map((env) => ({ ...env, pending: true, pendingUntilStart: true }));
+			return Response.json({ ...answer, environments }, { status: response.status });
+		});
+		const accountId = await personalAccount(source);
+		const { id } = await source.sandboxes.create({ accountId, kind: "isolate" });
+		await api.service.idle();
+		const npm = await source.environments.create({ accountId, name: "npm" });
+		expect((await source.sandboxes.environments?.attach(id, npm.id))?.environments[0]?.pendingUntilStart).toBe(true);
+		left = false;
+		expect((await source.sandboxes.environments?.list(id))?.environments[0]).not.toHaveProperty("pendingUntilStart");
+	});
+});
+
 describe("a change to a sandbox's rules its host hasn't taken", () => {
 	it("is said where Kantel says so: its grants, and its environments", async () => {
 		const { api, fetchApi } = setup();

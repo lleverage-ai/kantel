@@ -113,6 +113,16 @@ export const SettingUp: Story = () => (
 	/>
 );
 
+/** Running, with one whose repository couldn't be cloned: it comes on the next start, and the section doesn't read again. */
+export const LeftForNextStart: Story = () => (
+	<Scenario
+		source={fixed([
+			{ id: "env_backend", name: "backend-dev", shadowed: shadowedNone, pending: false },
+			{ id: "env_npm", name: "npm", shadowed: shadowedNone, pending: true, pendingUntilStart: true },
+		])}
+	/>
+);
+
 /** Its host hasn't taken a change to its rules yet: said until a read finds it has. */
 export const HostBehind: Story = () => (
 	<Scenario
