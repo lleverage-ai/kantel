@@ -319,6 +319,9 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 			[sourceHostId, HostMethods.upgradeThaw, { sandboxId, operationId }],
 		] as const) {
 			if (!(await stillOurs())) return "superseded";
+			// A host an operator revoked never connects again: nothing of the upgrade is left there to undo.
+			const host = await store.getHost(hostId);
+			if (host === undefined || host.revoked) continue;
 			try {
 				await onHost(hostId, method, params);
 			} catch (error) {

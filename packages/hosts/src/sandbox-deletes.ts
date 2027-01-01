@@ -71,24 +71,57 @@ export function createSandboxDeletes({
 		}
 		const moving = placement.move;
 		if (moving !== undefined) {
-			const target = await store.getHost(moving.target);
 			// A running sandbox's first copy, staged there, too.
 			const versions =
 				moving.live === true ? [moving.operationId, moveLiveVersion(moving.operationId)] : [moving.operationId];
-			for (const version of target === undefined || target.revoked ? [] : versions) {
-				try {
-					await onHost(moving.target, HostMethods.sandboxImportCancel, { sandboxId, version });
-				} catch (error) {
-					if (!(isKantelError(error) && error.code === "not_found")) {
-						throw new KantelError(
-							"unavailable",
-							`The sandbox is being moved to host ${target?.name ?? moving.target}, which can't be told to drop its copy yet (${error instanceof Error ? error.message : String(error)}); try the delete again`,
-						);
-					}
+			const cancels = versions.map((version) => ({ sandboxId, version }));
+			await dropCopy(moving.target, "moved to", HostMethods.sandboxImportCancel, cancels);
+		}
+		return placement;
+	}
+
+	/**
+	 * Undoes an upgrade copying to another host as its sandbox is deleted, as `undoMove` does a move: fenced first, then
+	 * the microVM deleted there, by the copy's own name. One the isolate's own host does goes with the isolate.
+	 */
+	async function undoUpgrade(placed: PlacementRecord): Promise<PlacementRecord> {
+		const { sandboxId } = placed;
+		if (placed.upgrade?.phase !== "copy") return placed;
+		const fenced = await store.updatePlacement(sandboxId, (latest) =>
+			latest.upgrade?.phase !== "copy" || latest.upgrade.rollingBack === true
+				? undefined
+				: { ...latest, upgrade: { ...latest.upgrade, rollingBack: true } },
+		);
+		const placement = fenced ?? (await placementOf(sandboxId));
+		if (placement.upgrade?.phase === "copy") {
+			const { target, admission } = placement.upgrade;
+			const copy = { sandboxId, ...(admission === undefined ? {} : { admission }) };
+			await dropCopy(target, "made a microVM on", HostMethods.delete, [copy]);
+		}
+		return placement;
+	}
+
+	/** Has the host a sandbox was `being` copied to drop what it has of it. A revoked one never connects again. */
+	async function dropCopy(
+		targetId: string,
+		being: "moved to" | "made a microVM on",
+		method: string,
+		calls: readonly object[],
+	): Promise<void> {
+		const target = await store.getHost(targetId);
+		if (target === undefined || target.revoked) return;
+		for (const params of calls) {
+			try {
+				await onHost(targetId, method, params);
+			} catch (error) {
+				if (!(isKantelError(error) && error.code === "not_found")) {
+					throw new KantelError(
+						"unavailable",
+						`The sandbox is being ${being} host ${target.name}, which can't be told to drop its copy yet (${error instanceof Error ? error.message : String(error)}); try the delete again`,
+					);
 				}
 			}
 		}
-		return placement;
 	}
 
 	/**
@@ -164,7 +197,7 @@ export function createSandboxDeletes({
 			log(`[hosts] sandbox ${sandboxId} deleted: its host ${placed.hostId} was lost, and deletes it when it's back`);
 			return;
 		}
-		const placement = await undoMove(placed);
+		const placement = await undoUpgrade(await undoMove(placed));
 		const host = await store.getHost(placement.hostId);
 		if (host === undefined || host.revoked) {
 			// Its host was revoked (or removed) by an operator: it never connects again to say, so deleting the sandbox
