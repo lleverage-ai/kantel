@@ -2,8 +2,8 @@
 
 import type { ComputeSource } from "../compute-model.ts";
 import { DEFAULT_SANDBOX_SHAPES } from "../compute-model.ts";
-import { createRunnerFixtures } from "../runner-fixtures.ts";
-import { createTemplateFixtures } from "../template-fixtures.ts";
+import { createRunnerFixtures } from "../runners/runner-fixtures.ts";
+import { createTemplateFixtures } from "../templates/template-fixtures.ts";
 import { createAccountFixtures, EVALS, LLEVERAGE, PERSONAL } from "./accounts.ts";
 import { createBillingFixtures } from "./billing.ts";
 import { createDeviceFixtures } from "./devices.ts";

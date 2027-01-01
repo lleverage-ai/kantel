@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { GROUP_ROWS, groupRows, keepSame, ticksOf } from "./list-groups.ts";
-import { FIRST_ROWS, MORE_ROWS, visibleRowCount } from "./sandboxes-groups.ts";
+import { FIRST_ROWS, MORE_ROWS, visibleRowCount } from "./sandboxes/sandboxes-groups.ts";
 
 const row = (id: number) => ({ id: `r${id}` });
 const rowsTo = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, at) => row(from + at));

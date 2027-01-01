@@ -167,7 +167,7 @@ export function formatBudgetFailure(report: BundleReport): string {
 		"",
 		"What to do:",
 		"  1. Check for new static imports in apps/console/src/main.tsx, apps/console/src/compute/compute-app.tsx,",
-		"     packages/ui/src/compute/compute-console.tsx, or packages/ui/src/compute/sandboxes-page.tsx.",
+		"     packages/ui/src/compute/compute-console.tsx, or packages/ui/src/compute/sandboxes/sandboxes-page.tsx.",
 		"  2. Move secondary pages, dialogs, sample fixtures (@kantel/ui/compute/fixtures), sign-in (@kantel/ui/sign-in),",
 		"     or highlight.js behind dynamic import() (see packages/ui/src/compute/page-chunks.ts).",
 		"  3. If the growth is intentional and justified, update DEFAULT_BUDGETS in apps/console/scripts/bundle-budget.ts",

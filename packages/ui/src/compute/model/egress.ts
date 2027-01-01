@@ -1,6 +1,6 @@
 // Egress: the account's proxy settings, a sandbox's own, and what has gone out.
 
-import type { EgressLogFilters } from "../egress-filters.ts";
+import type { EgressLogFilters } from "../egress/egress-filters.ts";
 import type { DestinationBinding, EgressGrant, EnvironmentRef } from "./environments.ts";
 
 /** What sandboxes may reach: anything, the allowed hosts, or nothing. */

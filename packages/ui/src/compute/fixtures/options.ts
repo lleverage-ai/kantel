@@ -1,7 +1,7 @@
 // How a story, or the console's sample data, asks for the samples to be: what is there, what fails and what waits.
 
 import type { Host, HostingMode } from "../compute-model.ts";
-import type { RunnerScenario } from "../runner-fixtures.ts";
+import type { RunnerScenario } from "../runners/runner-fixtures.ts";
 
 export interface ComputeFixtureOptions {
 	readonly hosting?: HostingMode;

@@ -7,7 +7,7 @@ import { Button, buttonClass, buttonLabelClass } from "../primitives/button.tsx"
 import { keepingFocus } from "../primitives/focus.ts";
 import { usePageShown } from "../primitives/page-shown.ts";
 import { Notice } from "../primitives/surface.tsx";
-import type { SandboxNotice } from "./sandbox-actions.tsx";
+import type { SandboxNotice } from "./sandboxes/sandbox-actions.tsx";
 
 /** How long good news stays, from when it's last looked at: time to read a long one, or to have it read out. */
 export const NOTICE_STAYS_MS = 10_000;

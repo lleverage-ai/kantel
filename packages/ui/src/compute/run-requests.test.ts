@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { noteRunAsked, unlessAskedSince } from "./run-requests.ts";
-import { settledInTurns, stillToDo } from "./sandbox-selection.ts";
+import { settledInTurns, stillToDo } from "./sandboxes/sandbox-selection.ts";
 
 describe("a bulk stop still to reach a sandbox", () => {
 	it("leaves alone one paused meanwhile, answered or not, and stops the rest", async () => {

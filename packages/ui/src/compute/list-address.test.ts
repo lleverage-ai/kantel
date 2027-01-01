@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { LIST_PARAMS, listAddress } from "./compute-paths.ts";
-import { egressFiltersOf, setEgressFilters } from "./egress-filters.ts";
-import { filtersOf, labelValue, NO_FILTERS, type SandboxFilters, setFilters } from "./sandbox-filters.ts";
+import { egressFiltersOf, setEgressFilters } from "./egress/egress-filters.ts";
+import { filtersOf, labelValue, NO_FILTERS, type SandboxFilters, setFilters } from "./sandboxes/sandbox-filters.ts";
 
 const address = (filters: SandboxFilters, search = "") =>
 	listAddress("/sandboxes", search, "org_a", (params) => setFilters(params, filters));

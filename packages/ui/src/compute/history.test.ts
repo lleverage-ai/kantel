@@ -3,8 +3,8 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HistoryPage, SnapshotEntry } from "./compute-model.ts";
 import { type HistoryRead, joinHistory, useFolder } from "./history.tsx";
-import { historiesShown, sandboxTimeline } from "./sandbox-logs.tsx";
-import { sortEntries } from "./snapshot-files.tsx";
+import { historiesShown, sandboxTimeline } from "./sandboxes/sandbox-logs.tsx";
+import { sortEntries } from "./snapshots/snapshot-files.tsx";
 
 const page = (ids: string, more = true): HistoryPage<{ readonly id: string }> => ({
 	items: [...ids].map((id) => ({ id })),

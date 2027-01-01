@@ -10,7 +10,7 @@ import { Skeleton } from "../primitives/spinner.tsx";
 import { Badge } from "../primitives/status.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import type { PublicUrl, PublicUrlSource } from "./compute-model.ts";
-import { looksLikeOrigin } from "./host-join.tsx";
+import { looksLikeOrigin } from "./hosts/host-join.tsx";
 import { computePage, messageOf, SectionHeading } from "./parts.tsx";
 
 export interface InstallPageProps {

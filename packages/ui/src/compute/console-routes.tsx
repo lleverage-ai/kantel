@@ -28,10 +28,10 @@ import {
 } from "./compute-paths.ts";
 import type { ConsoleHosts } from "./console-access.ts";
 import type { ConsoleAccounts } from "./console-account.ts";
-import { egressFiltersOf, setEgressFilters } from "./egress-filters.ts";
+import { egressFiltersOf, setEgressFilters } from "./egress/egress-filters.ts";
 import type { ChunkModules, ComputeChunkKey } from "./page-chunks.ts";
-import type { GithubReturn } from "./runners.ts";
-import { filtersOf, setFilters } from "./sandbox-filters.ts";
+import type { GithubReturn } from "./runners/runners.ts";
+import { filtersOf, setFilters } from "./sandboxes/sandbox-filters.ts";
 
 /** What the console knows, for a page's route to pass on what its page needs. */
 export interface RouteProps {

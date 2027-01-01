@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { keepRead, lastRead, useLoad } from "../primitives/load.ts";
 import type { EgressLogEntry, EgressLogPage, EgressSource, ReadNewerEgress } from "./compute-model.ts";
-import { ALL_EGRESS, type EgressLogFilters, sameEgressFilters } from "./egress-filters.ts";
+import { ALL_EGRESS, type EgressLogFilters, sameEgressFilters } from "./egress/egress-filters.ts";
 import { FOLLOWED_MAX, useFollow } from "./follow.ts";
 
 /** How long after the last key a search is asked for. */

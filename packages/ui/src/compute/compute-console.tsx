@@ -12,7 +12,7 @@ import { ConsoleLoading, ConsoleUnavailable, PageBoundary, PageNotFound } from "
 import { MissedChanges, useMissedFor } from "./missed-changes.tsx";
 import { OutOfDate } from "./out-of-date.tsx";
 import { usePageFocus, usePageTitle } from "./page-announcement.ts";
-import type { GithubReturn } from "./runners.ts";
+import type { GithubReturn } from "./runners/runners.ts";
 import { usePreloadMainPages, useShownPage } from "./shown-page.ts";
 
 // The compute console: the shell around the compute plane's pages. On a wide screen, a sidebar with the account

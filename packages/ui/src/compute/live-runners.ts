@@ -1,7 +1,7 @@
 // When the Runners page reads again: soon after the account's live feed says a sandbox changed, as a runner's does when a
 // job gets one and when it ends, and seldom otherwise.
 
-import type { RunnersSource } from "./runners.ts";
+import type { RunnersSource } from "./runners/runners.ts";
 
 /** From one read to the next while something moves, or with no live feed to say so. */
 export const MOVING_READ_MS = 10_000;

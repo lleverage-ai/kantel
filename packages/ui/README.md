@@ -115,7 +115,7 @@ Each primitive's purpose, when not to use it, its states and its cost are in [do
 
 ## Where things are
 
-The compute console, in `src/compute/`. A `*-page.tsx` is a page, and each file's header says what it shows or decides
+The compute console, in `src/compute/`, a subject of many files in a folder of its own. A `*-page.tsx` is a page, and each file's header says what it shows or decides
 and what it leaves to others. Words, rules and sums are in `.ts` files, apart from React, with their tests beside them.
 
 | Subject | Shows it | Reads it, or has its rules and words |
@@ -124,22 +124,22 @@ and what it leaves to others. Words, rules and sums are in `.ts` files, apart fr
 | What the host gives it, and sample data | none | `compute-model.ts` (from `model/`), `fixtures.ts` (from `fixtures/`), `usage-stub.ts` |
 | Pieces every page shares: a table, which folds to cards on a phone, graphs, confirming | `parts.tsx`, `confirm-dialog.tsx`, `action-notice.tsx`, `missed-changes.tsx` | `one-change.ts`, `dialog-change.ts`, `run-requests.ts` |
 | Long lists and logs | `history.tsx` | `list-groups.ts`, `keep-place.ts`, `follow.ts` |
-| The Sandboxes page | `sandboxes-page.tsx`, `sandboxes-list.tsx`, `sandboxes-table.tsx`, `sandbox-toolbar.tsx`, `first-run.tsx` | `sandboxes-read.ts`, `live-sandboxes.ts`, `sandbox-filters.ts`, `sandboxes-groups.ts` |
-| A sandbox's row, and ticking several | `sandbox-row.tsx`, `sandbox-phone-row.tsx`, `sandbox-row-cells.tsx`, `sandboxes-selection.tsx` | `sandbox-columns.ts`, `sandbox-selection.ts` |
-| New sandbox | `new-sandbox.tsx`, `sandboxes-new.tsx` | `new-sandbox-form.ts`, `new-sandbox-view.ts` |
-| A sandbox's page | `sandbox-page.tsx`, `sandbox-header.tsx`, `sandbox-overview.tsx`, `sandbox-screen.tsx` | `sandbox-view.ts`, `stop-clock.ts` |
-| What can be done to a sandbox | `sandbox-actions.tsx`, `sandbox-controls.tsx`, `sandbox-move.tsx`, `sandbox-rename.tsx` | `sandbox-acting.ts`, `sandbox-fork.ts` |
-| Its ports, SSH, environments and mounts | `sandbox-ports.tsx`, `sandbox-ssh.tsx`, `sandbox-environments.tsx`, `sandbox-mounts.tsx` | `mounts.ts` |
-| Its logs and commands | `sandbox-logs.tsx`, `command-output-view.tsx` | `command-output.ts` |
+| The Sandboxes page | `sandboxes/sandboxes-page.tsx`, `sandboxes/sandboxes-list.tsx`, `sandboxes/sandboxes-table.tsx`, `sandboxes/sandbox-toolbar.tsx`, `first-run.tsx` | `sandboxes/sandboxes-read.ts`, `live-sandboxes.ts`, `sandboxes/sandbox-filters.ts`, `sandboxes/sandboxes-groups.ts` |
+| A sandbox's row, and ticking several | `sandboxes/sandbox-row.tsx`, `sandboxes/sandbox-phone-row.tsx`, `sandboxes/sandbox-row-cells.tsx`, `sandboxes/sandboxes-selection.tsx` | `sandboxes/sandbox-columns.ts`, `sandboxes/sandbox-selection.ts` |
+| New sandbox | `sandboxes/new-sandbox.tsx`, `sandboxes/sandboxes-new.tsx` | `sandboxes/new-sandbox-form.ts`, `sandboxes/new-sandbox-view.ts` |
+| A sandbox's page | `sandboxes/sandbox-page.tsx`, `sandboxes/sandbox-header.tsx`, `sandboxes/sandbox-overview.tsx`, `sandboxes/sandbox-screen.tsx` | `sandboxes/sandbox-view.ts`, `stop-clock.ts` |
+| What can be done to a sandbox | `sandboxes/sandbox-actions.tsx`, `sandboxes/sandbox-controls.tsx`, `sandboxes/sandbox-move.tsx`, `sandboxes/sandbox-rename.tsx` | `sandboxes/sandbox-acting.ts`, `sandboxes/sandbox-fork.ts` |
+| Its ports, SSH, environments and mounts | `sandboxes/sandbox-ports.tsx`, `sandboxes/sandbox-ssh.tsx`, `sandboxes/sandbox-environments.tsx`, `sandboxes/sandbox-mounts.tsx` | `mounts.ts` |
+| Its logs and commands | `sandboxes/sandbox-logs.tsx`, `command-output-view.tsx` | `command-output.ts` |
 | Usage and its graphs | `metrics-dialog.tsx`, `usage-metrics.tsx`, `usage-sparkline.tsx` | `live-usage.ts` |
-| Snapshots and their files | `snapshots-page.tsx`, `saved-snapshots.tsx`, `sandbox-history.tsx`, `snapshot-hosts.tsx`, `snapshot-files.tsx`, `sandbox-files.tsx` | `snapshot-delete.ts` |
-| Egress: the log, rules and grants | `account-egress-page.tsx`, `egress-page.tsx`, `egress-log.tsx`, `egress-rules-table.tsx`, `grants-section.tsx` | `egress-overview.ts`, `egress-editor.ts`, `egress-filters.ts`, `egress-rules.ts`, `use-egress-log.ts` |
-| Environments | `environments-page.tsx`, `environment-page.tsx`, `environment-variables.tsx`, `environment-files.tsx`, `environment-repos.tsx` | `egress-rules.ts` |
-| Hosts and pools | `hosts-page.tsx`, `hosts-list.tsx`, `host-row.tsx`, `host-pools.tsx`, `pool-picker.tsx`, `host-add.tsx`, `host-join.tsx` | `hosts-read.ts` |
-| An opened host | `host-usage.tsx`, `host-memory.tsx`, `host-disk.tsx`, `host-peers.tsx`, `host-evacuation.tsx` | `live-usage.ts` |
+| Snapshots and their files | `snapshots/snapshots-page.tsx`, `snapshots/saved-snapshots.tsx`, `sandboxes/sandbox-history.tsx`, `snapshots/snapshot-hosts.tsx`, `snapshots/snapshot-files.tsx`, `sandboxes/sandbox-files.tsx` | `snapshots/snapshot-delete.ts` |
+| Egress: the log, rules and grants | `account-egress-page.tsx`, `egress/egress-page.tsx`, `egress/egress-log.tsx`, `egress/egress-rules-table.tsx`, `grants-section.tsx` | `egress/egress-overview.ts`, `egress/egress-editor.ts`, `egress/egress-filters.ts`, `egress/egress-rules.ts`, `use-egress-log.ts` |
+| Environments | `environments/environments-page.tsx`, `environments/environment-page.tsx`, `environments/environment-variables.tsx`, `environments/environment-files.tsx`, `environments/environment-repos.tsx` | `egress/egress-rules.ts` |
+| Hosts and pools | `hosts/hosts-page.tsx`, `hosts/hosts-list.tsx`, `hosts/host-row.tsx`, `hosts/host-pools.tsx`, `hosts/pool-picker.tsx`, `hosts/host-add.tsx`, `hosts/host-join.tsx` | `hosts/hosts-read.ts` |
+| An opened host | `hosts/host-usage.tsx`, `hosts/host-memory.tsx`, `hosts/host-disk.tsx`, `hosts/host-peers.tsx`, `hosts/host-evacuation.tsx` | `live-usage.ts` |
 | Sticky disks and mounts | `sticky-disks-page.tsx`, `mounts-page.tsx` | `sticky-disks.ts`, `mounts.ts` |
-| Templates and base images | `templates-page.tsx`, `template-page.tsx`, `template-editor.tsx`, `images-page.tsx`, `base-outdated.tsx` | `template-view.ts`, `template-draft.ts`, `template-words.ts`, `template-summary.ts` |
-| GitHub runners | `runners-page.tsx`, `runner-connection.tsx`, `runner-dialogs.tsx` | `runners.ts`, `live-runners.ts` |
+| Templates and base images | `templates/templates-page.tsx`, `templates/template-page.tsx`, `templates/template-editor.tsx`, `templates/images-page.tsx`, `templates/base-outdated.tsx` | `templates/template-view.ts`, `templates/template-draft.ts`, `templates/template-words.ts`, `templates/template-summary.ts` |
+| GitHub runners | `runners/runners-page.tsx`, `runners/runner-connection.tsx`, `runners/runner-dialogs.tsx` | `runners/runners.ts`, `live-runners.ts` |
 | Settings, credentials and billing | `settings-nav.tsx`, `profile-page.tsx`, `organisation-page.tsx`, `api-keys-page.tsx`, `personal-tokens.tsx`, `billing-page.tsx` | none |
 | Webhooks and telemetry | `webhooks-page.tsx`, `telemetry-page.tsx` | none |
 | Signing a terminal in, and installing Kantel | `device-page.tsx`, `cli-setup.tsx`, `install-page.tsx` | none |
