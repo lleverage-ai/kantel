@@ -296,6 +296,29 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a rename closed while it is on its way holds back another, and leaves that one open",
+		story: "compute--sandboxes-page--some-refused",
+		run: async (page) => {
+			const rename = async (to: string) => {
+				await page.getByRole("button", { name: "Actions for dev-stack" }).press("Enter");
+				await page.getByRole("menuitem", { name: "Rename" }).press("Enter");
+				const field = page.getByLabel("New name for dev-stack");
+				await field.fill(to);
+				await field.press("Enter");
+				return field;
+			};
+			await (await rename("first")).press("Escape");
+			await rename("second");
+			await page.getByRole("alert").getByText("Its last name is still being saved.").waitFor();
+			// The first has answered, and the second's field is there still, with what was typed.
+			const field = page.getByLabel("New name for first");
+			await field.waitFor();
+			is("what was typed", await field.inputValue(), "second");
+			await field.press("Enter");
+			await page.getByRole("link", { name: "second", exact: true }).waitFor();
+		},
+	},
+	{
 		name: "a sandbox is renamed on its page from the keyboard, and ⋯ has focus again",
 		story: "compute--sandbox-page--overview",
 		run: async (page) => {
