@@ -310,7 +310,7 @@ export function createBoots(options: BootsOptions): Boots {
 		if (!neverPlaced(sandbox) || sandbox.source === undefined) return undefined;
 		const from = sandbox.source.snapshotId;
 		const source = from === undefined ? undefined : await store.snapshots.get(from);
-		if (source === undefined) throw new KantelError("conflict", NEVER_MADE);
+		if (source === undefined || source.retiring?.settling) throw new KantelError("conflict", NEVER_MADE);
 		return readyRef(source);
 	}
 

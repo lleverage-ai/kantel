@@ -591,7 +591,7 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 	async function forkedFrom(source: StoredSandbox, body: ForkBody): Promise<StoredSnapshot | undefined> {
 		if (body.snapshotId !== undefined) {
 			const named = await store.snapshots.get(body.snapshotId);
-			if (named === undefined || named.sandboxId !== source.id) throw notFound("snapshot of this sandbox");
+			if (named?.sandboxId !== source.id || named.retiring?.settling) throw notFound("snapshot of this sandbox");
 			return named;
 		}
 		if (source.state !== "running") {
