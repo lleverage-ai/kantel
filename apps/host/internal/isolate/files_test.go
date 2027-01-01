@@ -32,7 +32,7 @@ func TestAFileIsReadOnlyAsFarAsAsked(t *testing.T) {
 	if _, err := m.SaveSnapshot(context.Background(), proto.SnapshotParams{SandboxID: "iso_1", SnapshotID: "snap_1"}); err != nil {
 		t.Fatal(err)
 	}
-	if data, size, err := m.SnapshotRead("snap_1", "/workspace/a.txt", 10); err != nil || string(data) != "0123456789" || size != 10 {
+	if data, size, err := m.SnapshotRead(t.Context(), "snap_1", "/workspace/a.txt", 10); err != nil || string(data) != "0123456789" || size != 10 {
 		t.Errorf("a snapshot's: %q of %d (%v)", data, size, err)
 	}
 	snap, err := m.readSnapshot("snap_1")
@@ -46,7 +46,7 @@ func TestAFileIsReadOnlyAsFarAsAsked(t *testing.T) {
 	if err := os.Truncate(m.blobPath(snap.Owner, man["a.txt"].SHA), 1<<40); err != nil {
 		t.Skipf("no sparse file of 1 TiB here: %v", err)
 	}
-	if data, size, err := m.SnapshotRead("snap_1", "/workspace/a.txt", 10); err != nil || len(data) != 0 || size != 1<<40 {
+	if data, size, err := m.SnapshotRead(t.Context(), "snap_1", "/workspace/a.txt", 10); err != nil || len(data) != 0 || size != 1<<40 {
 		t.Errorf("a large one's: %d bytes of %d (%v)", len(data), size, err)
 	}
 }

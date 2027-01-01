@@ -215,7 +215,7 @@ func (m *Manager) HasSnapshot(id string) (bool, error) {
 }
 
 // SnapshotFiles lists a directory of a snapshot, for the console's file browser.
-func (m *Manager) SnapshotFiles(id, p string) ([]proto.FileEntry, error) {
+func (m *Manager) SnapshotFiles(_ context.Context, id, p string) ([]proto.FileEntry, error) {
 	if _, err := m.readSnapshot(id); err != nil {
 		return nil, err
 	}
@@ -230,7 +230,7 @@ func (m *Manager) SnapshotFiles(id, p string) ([]proto.FileEntry, error) {
 }
 
 // SnapshotRead reads a file of a snapshot, and answers the size alone of one larger than most.
-func (m *Manager) SnapshotRead(id, p string, most int64) ([]byte, int64, error) {
+func (m *Manager) SnapshotRead(_ context.Context, id, p string, most int64) ([]byte, int64, error) {
 	snap, err := m.readSnapshot(id)
 	if err != nil {
 		return nil, 0, err

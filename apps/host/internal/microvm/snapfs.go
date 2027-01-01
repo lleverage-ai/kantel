@@ -34,6 +34,13 @@ var (
 	snapfsMaxStderr int64 = 1 << 20
 )
 
+// snapfsMaxPath is the longest path looked up, Linux's own limit: each directory above it is looked up too, so what that
+// takes grows with the square of it.
+const snapfsMaxPath = 4096
+
+// snapfsMaxBatch is about the most bytes of paths that are looked up in one run of debugfs.
+const snapfsMaxBatch = 64 << 10
+
 var errOutputLimit = errors.New("output limit exceeded")
 
 type limitedBuffer struct {
@@ -549,7 +556,8 @@ func resolveUpper(ctx context.Context, disk, p string) (upper *dentry, lower boo
 			paths = append(paths, path.Join("/root", p[:i]))
 		}
 	}
-	if len(paths) > 1 && !strings.ContainsAny(p, "\r\n") {
+	// Of a path so deep that asking for all of it at once is much, one at a time: that ends at the first that isn't there.
+	if len(paths) > 1 && len(paths)*len(p) <= snapfsMaxBatch && !strings.ContainsAny(p, "\r\n") {
 		results, ok, err := debugfsStats(ctx, disk, paths)
 		if err != nil {
 			return nil, false, err
@@ -679,19 +687,21 @@ func (l *listings) forget(id string) {
 	l.kept = slices.DeleteFunc(l.kept, func(kept listing) bool { return kept.of.id == id })
 }
 
-// SnapshotFiles lists a directory of a snapshot as the sandbox saw it, by name. The caller doesn't change what it answers.
-func (m *Manager) SnapshotFiles(id, p string) ([]proto.FileEntry, error) {
-	return m.SnapshotFilesContext(context.Background(), id, p)
+func tooLongPath() error {
+	return &proto.Error{Code: proto.ErrInvalid, Message: fmt.Sprintf("the path is longer than %d bytes", snapfsMaxPath)}
 }
 
-// SnapshotFilesContext is SnapshotFiles under ctx, capped by snapfsTimeout.
-func (m *Manager) SnapshotFilesContext(ctx context.Context, id, p string) ([]proto.FileEntry, error) {
+// SnapshotFiles lists a directory of a snapshot as the sandbox saw it, by name. The caller doesn't change what it answers.
+func (m *Manager) SnapshotFiles(ctx context.Context, id, p string) ([]proto.FileEntry, error) {
 	disk, rootfs, err := m.snapshotLayers(id)
 	if err != nil {
 		return nil, err
 	}
 	if strings.ContainsRune(p, 0) {
 		return nil, &proto.Error{Code: proto.ErrNotFound, Message: "no directory " + p + " in snapshot " + id}
+	}
+	if len(p) > snapfsMaxPath {
+		return nil, tooLongPath()
 	}
 	p = path.Clean("/" + p)
 	of := listingOf{id: id, path: p, disk: stampOf(disk), lower: stampOf(rootfs)}
@@ -755,18 +765,16 @@ func listLayers(ctx context.Context, disk, rootfs, p string) ([]proto.FileEntry,
 }
 
 // SnapshotRead reads a file of a snapshot, and answers the size alone of one larger than most.
-func (m *Manager) SnapshotRead(id, p string, most int64) ([]byte, int64, error) {
-	return m.SnapshotReadContext(context.Background(), id, p, most)
-}
-
-// SnapshotReadContext is SnapshotRead under ctx, capped by snapfsTimeout.
-func (m *Manager) SnapshotReadContext(ctx context.Context, id, p string, most int64) ([]byte, int64, error) {
+func (m *Manager) SnapshotRead(ctx context.Context, id, p string, most int64) ([]byte, int64, error) {
 	disk, rootfs, err := m.snapshotLayers(id)
 	if err != nil {
 		return nil, 0, err
 	}
 	if strings.ContainsRune(p, 0) {
 		return nil, 0, &proto.Error{Code: proto.ErrNotFound, Message: "no file " + p + " in snapshot " + id}
+	}
+	if len(p) > snapfsMaxPath {
+		return nil, 0, tooLongPath()
 	}
 	ctx, cancel := withSnapfsTimeout(ctx)
 	defer cancel()

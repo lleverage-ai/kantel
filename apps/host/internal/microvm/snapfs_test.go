@@ -308,7 +308,7 @@ func TestSnapshotListingAndReadingAgree(t *testing.T) {
 	listed := map[string]bool{}
 	var walk func(dir string)
 	walk = func(dir string) {
-		entries, err := m.SnapshotFiles("snap1", dir)
+		entries, err := m.SnapshotFiles(context.Background(), "snap1", dir)
 		if err != nil {
 			t.Fatalf("%s: %v", dir, err)
 		}
@@ -327,7 +327,7 @@ func TestSnapshotListingAndReadingAgree(t *testing.T) {
 		if !listed[p] {
 			t.Errorf("%s isn't listed", p)
 		}
-		if got, _, err := m.SnapshotRead("snap1", p, 1<<20); err != nil || string(got) != content {
+		if got, _, err := m.SnapshotRead(context.Background(), "snap1", p, 1<<20); err != nil || string(got) != content {
 			t.Errorf("%s reads %q (%v), want the %s's", p, got, err, content)
 		}
 	}
@@ -340,29 +340,29 @@ func TestSnapshotListingAndReadingAgree(t *testing.T) {
 		"/etc/gone", "/opaque/image", "/opaque/sub/image", "/opaque/sub/deep/image", "/removed/sub/image", "/replaced/sub/image",
 		"/linked/sub/image", "/nope/file",
 	} {
-		if got, _, err := m.SnapshotRead("snap1", p, 1<<20); codeOf(err) != proto.ErrNotFound {
+		if got, _, err := m.SnapshotRead(context.Background(), "snap1", p, 1<<20); codeOf(err) != proto.ErrNotFound {
 			t.Errorf("%s reads %q (%v), want not_found", p, got, err)
 		}
-		if got, err := m.SnapshotFiles("snap1", filepath.Dir(p)); err == nil && slices.ContainsFunc(got, func(e proto.FileEntry) bool { return e.Path == p }) {
+		if got, err := m.SnapshotFiles(context.Background(), "snap1", filepath.Dir(p)); err == nil && slices.ContainsFunc(got, func(e proto.FileEntry) bool { return e.Path == p }) {
 			t.Errorf("%s is listed in its directory", p)
 		}
 	}
 	for _, dir := range []string{"/removed", "/removed/sub", "/replaced/sub", "/opaque/sub/deep", "/replaced", "/nope"} {
-		if got, err := m.SnapshotFiles("snap1", dir); codeOf(err) != proto.ErrNotFound {
+		if got, err := m.SnapshotFiles(context.Background(), "snap1", dir); codeOf(err) != proto.ErrNotFound {
 			t.Errorf("%s lists %v (%v), want not_found", dir, got, err)
 		}
 	}
 	// A file reached through a link of the disk's, as before.
-	if got, _, err := m.SnapshotRead("snap1", "/linked/sub/disk", 1<<20); err != nil || string(got) != "disk" {
+	if got, _, err := m.SnapshotRead(context.Background(), "snap1", "/linked/sub/disk", 1<<20); err != nil || string(got) != "disk" {
 		t.Errorf("through a link: %q %v", got, err)
 	}
 	// One larger than was asked for, in either layer, is its size alone.
 	for p, content := range want {
-		if got, size, err := m.SnapshotRead("snap1", p, int64(len(content))-1); err != nil || got != nil || size != int64(len(content)) {
+		if got, size, err := m.SnapshotRead(context.Background(), "snap1", p, int64(len(content))-1); err != nil || got != nil || size != int64(len(content)) {
 			t.Errorf("%s past the most asked for: %q, %d bytes (%v)", p, got, size, err)
 		}
 	}
-	if _, _, err := m.SnapshotRead("snap1", "/etc", 1<<20); codeOf(err) != proto.ErrInvalid {
+	if _, _, err := m.SnapshotRead(context.Background(), "snap1", "/etc", 1<<20); codeOf(err) != proto.ErrInvalid {
 		t.Errorf("a directory read as a file: %v", err)
 	}
 }
@@ -375,10 +375,10 @@ func TestAnUnreadableSnapshotDiskIsAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := layeredSnapshot(t, "snap1", disk, image)
-	if got, _, err := m.SnapshotRead("snap1", "/etc/file", 1<<20); err == nil || codeOf(err) == proto.ErrNotFound {
+	if got, _, err := m.SnapshotRead(context.Background(), "snap1", "/etc/file", 1<<20); err == nil || codeOf(err) == proto.ErrNotFound {
 		t.Errorf("read %q, %v", got, err)
 	}
-	if got, err := m.SnapshotFiles("snap1", "/etc"); err == nil || codeOf(err) == proto.ErrNotFound {
+	if got, err := m.SnapshotFiles(context.Background(), "snap1", "/etc"); err == nil || codeOf(err) == proto.ErrNotFound {
 		t.Errorf("listed %v, %v", got, err)
 	}
 }
@@ -387,17 +387,17 @@ func TestAnUnreadableSnapshotDiskIsAnError(t *testing.T) {
 func TestSnapshotListingsAreKept(t *testing.T) {
 	image := ext4Image(t, map[string]string{"etc/file": "image"})
 	m := layeredSnapshot(t, "snap1", ext4Image(t, map[string]string{"root/etc/new": "disk"}), image)
-	first, err := m.SnapshotFiles("snap1", "/etc")
+	first, err := m.SnapshotFiles(context.Background(), "snap1", "/etc")
 	if err != nil || len(first) != 2 {
 		t.Fatal(first, err)
 	}
-	if again, err := m.SnapshotFiles("snap1", "/etc/"); err != nil || &again[0] != &first[0] {
+	if again, err := m.SnapshotFiles(context.Background(), "snap1", "/etc/"); err != nil || &again[0] != &first[0] {
 		t.Fatalf("listed again: %v", err)
 	}
 	if err := os.Chtimes(image, time.Now(), time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if replaced, err := m.SnapshotFiles("snap1", "/etc"); err != nil || &replaced[0] == &first[0] {
+	if replaced, err := m.SnapshotFiles(context.Background(), "snap1", "/etc"); err != nil || &replaced[0] == &first[0] {
 		t.Fatalf("over another image, the listing kept is answered (%v)", err)
 	}
 	m.listings.forget("snap1")
@@ -464,24 +464,35 @@ func TestSnapshotOddPathsAndSpoofedSymlink(t *testing.T) {
 		"/dir/cr\rname/disk":     "cr-disk",
 		"/deep/a/b/c/from-image": "deep-img",
 	} {
-		got, _, err := m.SnapshotRead("snap1", p, 1<<20)
+		got, _, err := m.SnapshotRead(context.Background(), "snap1", p, 1<<20)
 		if err != nil || string(got) != want {
 			t.Errorf("%q: got %q (%v), want %q", p, got, err, want)
 		}
 	}
 	// A path with a newline that looks like a second command stays not_found and never runs another command.
-	if got, _, err := m.SnapshotRead("snap1", "/dir/x\"\nls /root\n\"/y", 1<<20); codeOf(err) != proto.ErrNotFound {
+	if got, _, err := m.SnapshotRead(context.Background(), "snap1", "/dir/x\"\nls /root\n\"/y", 1<<20); codeOf(err) != proto.ErrNotFound {
 		t.Errorf("newline injection path: got %q (%v), want not_found", got, err)
 	}
 	// A NUL byte can't name a file and is refused as not_found.
-	if _, _, err := m.SnapshotRead("snap1", "/dir/a\x00b", 1<<20); codeOf(err) != proto.ErrNotFound {
+	if _, _, err := m.SnapshotRead(context.Background(), "snap1", "/dir/a\x00b", 1<<20); codeOf(err) != proto.ErrNotFound {
 		t.Errorf("NUL path read: %v, want not_found", err)
 	}
-	if _, err := m.SnapshotFiles("snap1", "/dir/a\x00b"); codeOf(err) != proto.ErrNotFound {
+	if _, err := m.SnapshotFiles(context.Background(), "snap1", "/dir/a\x00b"); codeOf(err) != proto.ErrNotFound {
 		t.Errorf("NUL path list: %v, want not_found", err)
 	}
+	// Nor can more than Linux takes: what looking it up needs grows with the square of its length.
+	long := strings.Repeat("/a", 50_000)
+	if _, _, err := m.SnapshotRead(context.Background(), "snap1", long, 1<<20); codeOf(err) != proto.ErrInvalid {
+		t.Errorf("long path read: %v, want invalid", err)
+	}
+	if _, err := m.SnapshotFiles(context.Background(), "snap1", long); codeOf(err) != proto.ErrInvalid {
+		t.Errorf("long path list: %v, want invalid", err)
+	}
+	if _, _, err := m.SnapshotRead(context.Background(), "snap1", long[:snapfsMaxPath], 1<<20); codeOf(err) != proto.ErrNotFound {
+		t.Errorf("the longest path read: %v, want not_found", err)
+	}
 	// The symlink at /root/spoof hides /spoof/sub/hidden.txt in the image even though its target mimics debugfs's prompt.
-	if got, _, err := m.SnapshotRead("snap1", "/spoof/sub/hidden.txt", 1<<20); codeOf(err) != proto.ErrNotFound {
+	if got, _, err := m.SnapshotRead(context.Background(), "snap1", "/spoof/sub/hidden.txt", 1<<20); codeOf(err) != proto.ErrNotFound {
 		t.Errorf("spoofed symlink path: got %q (%v), want not_found", got, err)
 	}
 }
@@ -497,7 +508,7 @@ func TestSnapfsTimeoutsAndOutputBounds(t *testing.T) {
 		prev := snapfsMaxOutput
 		snapfsMaxOutput = 512
 		t.Cleanup(func() { snapfsMaxOutput = prev })
-		_, err := m.SnapshotFiles("snap1", "/many")
+		_, err := m.SnapshotFiles(context.Background(), "snap1", "/many")
 		if codeOf(err) != proto.ErrInvalid {
 			t.Fatalf("over output cap: got %v, want invalid", err)
 		}
@@ -527,7 +538,7 @@ func TestSnapfsTimeoutsAndOutputBounds(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
 		start := time.Now()
-		_, err := m.SnapshotFilesContext(ctx, "snap1", "/etc")
+		_, err := m.SnapshotFiles(ctx, "snap1", "/etc")
 		if codeOf(err) != proto.ErrTimeout {
 			t.Fatalf("debugfs timeout: got %v, want timeout", err)
 		}
@@ -590,7 +601,7 @@ func BenchmarkSnapshotDirectoryPage(b *testing.B) {
 				if page == "first" {
 					m.listings.forget("snap1")
 				}
-				if entries, err := m.SnapshotFiles("snap1", "/home/user/dir"); err != nil || len(entries) != 10_000 {
+				if entries, err := m.SnapshotFiles(context.Background(), "snap1", "/home/user/dir"); err != nil || len(entries) != 10_000 {
 					b.Fatal(len(entries), err)
 				}
 			}
@@ -604,7 +615,7 @@ func BenchmarkSnapshotRead(b *testing.B) {
 		m := layeredSnapshot(b, "snap1", ext4Image(b, map[string]string{"root/home/user/app/src/a.txt": "a"}), ext4Image(b, map[string]string{"home/user/x": ""}))
 		b.ResetTimer()
 		for range b.N {
-			if _, _, err := m.SnapshotRead("snap1", "/home/user/app/src/a.txt", 1<<20); err != nil {
+			if _, _, err := m.SnapshotRead(context.Background(), "snap1", "/home/user/app/src/a.txt", 1<<20); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -617,7 +628,7 @@ func BenchmarkSnapshotRead(b *testing.B) {
 		m := layeredSnapshot(b, "snap1", ext4Image(b, map[string]string{"root/home/user/app/src/other.txt": "disk"}), ext4Image(b, files))
 		b.ResetTimer()
 		for range b.N {
-			if got, _, err := m.SnapshotRead("snap1", "/home/user/app/src/f-02500.txt", 1<<20); err != nil || string(got) != "image" {
+			if got, _, err := m.SnapshotRead(context.Background(), "snap1", "/home/user/app/src/f-02500.txt", 1<<20); err != nil || string(got) != "image" {
 				b.Fatal(string(got), err)
 			}
 		}

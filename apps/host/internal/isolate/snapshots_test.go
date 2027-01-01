@@ -32,8 +32,8 @@ func TestASnapshotThatCantBeReadIsNotSaidToHaveGone(t *testing.T) {
 			return err
 		},
 		"create": func(id string) error { _, err := m.snapshotManifest(id, "acct"); return err },
-		"list":   func(id string) error { _, err := m.SnapshotFiles(id, "/workspace"); return err },
-		"read":   func(id string) error { _, _, err := m.SnapshotRead(id, "/workspace/a", 1); return err },
+		"list":   func(id string) error { _, err := m.SnapshotFiles(t.Context(), id, "/workspace"); return err },
+		"read":   func(id string) error { _, _, err := m.SnapshotRead(t.Context(), id, "/workspace/a", 1); return err },
 	}
 	for _, tc := range []struct {
 		name, file string

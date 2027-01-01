@@ -17,12 +17,6 @@ type SnapshotMeasurer interface {
 	MeasuredSnapshots(sandboxID string) ([]proto.SnapshotInfo, []proto.SharedBytes)
 }
 
-// snapshotFileReader is an optional Tier interface for snapshot file reads and listings that honour the call's context.
-type snapshotFileReader interface {
-	SnapshotFilesContext(ctx context.Context, id, path string) ([]proto.FileEntry, error)
-	SnapshotReadContext(ctx context.Context, id, path string, most int64) ([]byte, int64, error)
-}
-
 // listSnapshots is snapshot.list.
 func (h *Host) listSnapshots(_ context.Context, p proto.SnapshotParams) (any, error) {
 	var out []proto.SnapshotInfo
@@ -101,12 +95,7 @@ func (h *Host) listSnapshotFiles(ctx context.Context, p proto.SnapshotParams) (a
 	if err != nil {
 		return nil, err
 	}
-	var entries []proto.FileEntry
-	if r, ok := t.(snapshotFileReader); ok {
-		entries, err = r.SnapshotFilesContext(ctx, p.SnapshotID, p.Path)
-	} else {
-		entries, err = t.SnapshotFiles(p.SnapshotID, p.Path)
-	}
+	entries, err := t.SnapshotFiles(ctx, p.SnapshotID, p.Path)
 	return pageOf(proto.FileList{Entries: entries}, p.FilePage), err
 }
 
@@ -120,15 +109,7 @@ func (h *Host) readSnapshotFile(ctx context.Context, p proto.SnapshotParams) (an
 	if p.MaxBytes > 0 {
 		most = min(most, p.MaxBytes)
 	}
-	var (
-		data []byte
-		size int64
-	)
-	if r, ok := t.(snapshotFileReader); ok {
-		data, size, err = r.SnapshotReadContext(ctx, p.SnapshotID, p.Path, most)
-	} else {
-		data, size, err = t.SnapshotRead(p.SnapshotID, p.Path, most)
-	}
+	data, size, err := t.SnapshotRead(ctx, p.SnapshotID, p.Path, most)
 	if err != nil {
 		return nil, err
 	}

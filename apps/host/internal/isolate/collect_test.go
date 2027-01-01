@@ -96,7 +96,7 @@ func (c *collector) reads(id, path, want string) {
 
 func (c *collector) snapshotReads(id, path, want string) {
 	c.t.Helper()
-	if data, _, err := c.SnapshotRead(id, path, 1<<20); err != nil || string(data) != want {
+	if data, _, err := c.SnapshotRead(c.t.Context(), id, path, 1<<20); err != nil || string(data) != want {
 		c.t.Errorf("%s in snapshot %s reads %q %v, not %q", path, id, data, err, want)
 	}
 }

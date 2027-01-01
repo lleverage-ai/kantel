@@ -17,7 +17,7 @@ type largeTier struct {
 
 func (largeTier) HasSnapshot(string) (bool, error) { return true, nil }
 
-func (l largeTier) SnapshotRead(_, _ string, most int64) ([]byte, int64, error) {
+func (l largeTier) SnapshotRead(_ context.Context, _, _ string, most int64) ([]byte, int64, error) {
 	if l.size > most {
 		return nil, l.size, nil
 	}
@@ -73,36 +73,5 @@ func TestAnAnswerTooLargeToSendLeavesTheLinkUp(t *testing.T) {
 	var read struct{ Size int64 }
 	if m := l.result(); m.ID != "2" || m.Error != nil || json.Unmarshal(m.Result, &read) != nil || read.Size != 1 {
 		t.Fatalf("answered %+v", m)
-	}
-}
-
-type ctxSnapTier struct {
-	linkTier
-	gotFilesCtx context.Context
-	gotReadCtx  context.Context
-}
-
-func (*ctxSnapTier) HasSnapshot(string) (bool, error) { return true, nil }
-
-func (t *ctxSnapTier) SnapshotFilesContext(ctx context.Context, _, _ string) ([]proto.FileEntry, error) {
-	t.gotFilesCtx = ctx
-	return nil, ctx.Err()
-}
-
-func (t *ctxSnapTier) SnapshotReadContext(ctx context.Context, _, _ string, _ int64) ([]byte, int64, error) {
-	t.gotReadCtx = ctx
-	return nil, 0, ctx.Err()
-}
-
-func TestSnapshotFileCallsPassContext(t *testing.T) {
-	tier := &ctxSnapTier{linkTier: linkTier{newHeldTier()}}
-	h := &Host{tiers: map[string]Tier{"microvm": tier}, order: []string{"microvm"}}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := h.listSnapshotFiles(ctx, proto.SnapshotParams{SnapshotID: "snap_1", Path: "/"}); err != context.Canceled || tier.gotFilesCtx != ctx {
-		t.Fatalf("listSnapshotFiles: err=%v ctxMatched=%v", err, tier.gotFilesCtx == ctx)
-	}
-	if _, err := h.readSnapshotFile(ctx, proto.SnapshotParams{SnapshotID: "snap_1", Path: "/a"}); err != context.Canceled || tier.gotReadCtx != ctx {
-		t.Fatalf("readSnapshotFile: err=%v ctxMatched=%v", err, tier.gotReadCtx == ctx)
 	}
 }
