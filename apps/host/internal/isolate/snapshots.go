@@ -3,7 +3,9 @@ package isolate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,11 +26,32 @@ func (m *Manager) readSnapshot(id string) (snapshotMeta, error) {
 		return snapshotMeta{}, &proto.Error{Code: proto.ErrInvalid, Message: "bad snapshot ID"}
 	}
 	raw, err := os.ReadFile(filepath.Join(m.snapshotDir(id), "meta.json"))
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		return snapshotMeta{}, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no snapshot %s on this host", id)}
 	}
 	var out snapshotMeta
-	return out, json.Unmarshal(raw, &out)
+	if err == nil {
+		err = json.Unmarshal(raw, &out)
+	}
+	if err != nil {
+		// Never not_found, which Kantel takes as proof that its bytes are gone.
+		return snapshotMeta{}, fmt.Errorf("the record of snapshot %s can't be read: %w", id, err)
+	}
+	return out, nil
+}
+
+// snapshotFiles reads a snapshot's manifest. One that is gone has lost its files, which is an error, not an empty
+// workspace (as a sandbox's missing one is).
+func (m *Manager) snapshotFiles(id string) (Manifest, error) {
+	path := filepath.Join(m.snapshotDir(id), "manifest.json")
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("snapshot %s has no files on this host", id)}
+	}
+	man, err := readManifest(path)
+	if err != nil {
+		return nil, fmt.Errorf("the files of snapshot %s can't be read: %w", id, err)
+	}
+	return man, nil
 }
 
 // saveSnapshot copies a sandbox's manifest. Called with s.mu held.
@@ -113,12 +136,7 @@ func (m *Manager) KeepSnapshot(_ context.Context, p proto.SnapshotParams) (proto
 	if err != nil {
 		return proto.SnapshotInfo{}, err
 	}
-	// A snapshot without its manifest has lost its files: not an empty workspace (as a sandbox's missing one is).
-	manifest := filepath.Join(m.snapshotDir(p.From), "manifest.json")
-	if _, err := os.Stat(manifest); err != nil {
-		return proto.SnapshotInfo{}, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("snapshot %s has no files on this host", p.From)}
-	}
-	man, err := readManifest(manifest)
+	man, err := m.snapshotFiles(p.From)
 	if err != nil {
 		return proto.SnapshotInfo{}, err
 	}
@@ -144,7 +162,7 @@ func (m *Manager) KeepSnapshot(_ context.Context, p proto.SnapshotParams) (proto
 
 // snapshotManifest reads what a snapshot of owner's holds, for a sandbox made from it. Held against the snapshot's
 // removal (autoMu: a delete, or pruneAuto after its sandbox's next stop), so its record and its manifest are read as
-// one; and a snapshot whose manifest is gone has lost its files, which is an error, not an empty workspace.
+// one.
 func (m *Manager) snapshotManifest(id, owner string) (Manifest, error) {
 	m.autoMu.Lock()
 	defer m.autoMu.Unlock()
@@ -155,11 +173,7 @@ func (m *Manager) snapshotManifest(id, owner string) (Manifest, error) {
 	if snap.Owner != owner {
 		return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no snapshot %s for this account", id)}
 	}
-	path := filepath.Join(m.snapshotDir(id), "manifest.json")
-	if _, err := os.Stat(path); err != nil {
-		return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("snapshot %s has no files on this host", id)}
-	}
-	return readManifest(path)
+	return m.snapshotFiles(id)
 }
 
 func (m *Manager) DeleteSnapshot(id string) error {
@@ -171,10 +185,16 @@ func (m *Manager) DeleteSnapshot(id string) error {
 	return os.RemoveAll(m.snapshotDir(id))
 }
 
-// HasSnapshot says whether a snapshot is this tier's.
-func (m *Manager) HasSnapshot(id string) bool {
+// HasSnapshot says whether a snapshot is this tier's. An error says neither: its record is there and can't be read.
+func (m *Manager) HasSnapshot(id string) (bool, error) {
+	if !validID(id) {
+		return false, nil
+	}
 	_, err := m.readSnapshot(id)
-	return err == nil
+	if proto.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // SnapshotFiles lists a directory of a snapshot, for the console's file browser.
@@ -182,7 +202,7 @@ func (m *Manager) SnapshotFiles(id, p string) ([]proto.FileEntry, error) {
 	if _, err := m.readSnapshot(id); err != nil {
 		return nil, err
 	}
-	man, err := readManifest(filepath.Join(m.snapshotDir(id), "manifest.json"))
+	man, err := m.snapshotFiles(id)
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +218,7 @@ func (m *Manager) SnapshotRead(id, p string, most int64) ([]byte, int64, error) 
 	if err != nil {
 		return nil, 0, err
 	}
-	man, err := readManifest(filepath.Join(m.snapshotDir(id), "manifest.json"))
+	man, err := m.snapshotFiles(id)
 	if err != nil {
 		return nil, 0, err
 	}

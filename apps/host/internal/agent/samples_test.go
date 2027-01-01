@@ -33,7 +33,7 @@ func (sampledTier) ReadFile(context.Context, proto.FileParams) (proto.FileRead, 
 }
 
 func (sampledTier) WriteFile(context.Context, proto.FileParams, []byte) error { return nil }
-func (sampledTier) HasSnapshot(string) bool                                   { return true }
+func (sampledTier) HasSnapshot(string) (bool, error)                          { return true, nil }
 func (t sampledTier) MeasuredSnapshots(string) ([]proto.SnapshotInfo, []proto.SharedBytes) {
 	return t.listed.Snapshots, t.listed.Shared
 }
