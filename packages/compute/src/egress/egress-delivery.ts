@@ -10,7 +10,7 @@ import type { BackendGitSigning, SandboxBackend } from "../backend.ts";
 import { NEVER } from "../due.ts";
 import { nextSecretsVersion } from "../environments/environment-forms.ts";
 import { environmentIdsOf, signingVersionOf } from "../environments/environment-resolution.ts";
-import { WAITING_SWEPT_MS, waitingDue, withClaims } from "../environments/waiting-clones.ts";
+import { waitingDue, withClaims } from "../environments/waiting-clones.ts";
 import type { SandboxRecords } from "../sandbox-records.ts";
 import type { ComputeStore, StoredEnvironment, StoredSandbox } from "../store.ts";
 import { createLanes, randomId } from "../util.ts";
@@ -103,7 +103,7 @@ export interface EgressDeliveryOptions {
 	readonly backend: SandboxBackend;
 	readonly now: () => number;
 	readonly work: Pick<GatewayWork, "atMost" | "closed" | "keepGoing">;
-	readonly records: Pick<SandboxRecords, "later" | "patchSandbox">;
+	readonly records: Pick<SandboxRecords, "patchSandbox">;
 	/** Asks the deployment to wake at a time, for an update to be sent again. */
 	readonly wake: (at: number) => Promise<void>;
 	readonly resolver: Pick<EgressResolver, "egressFor" | "environmentsOf" | "resolved" | "signingStateToken">;
@@ -156,7 +156,7 @@ export interface EgressDelivery {
 export function createEgressDelivery(options: EgressDeliveryOptions): EgressDelivery {
 	const { store, backend, now, wake } = options;
 	const { atMost, closed, keepGoing } = options.work;
-	const { later, patchSandbox } = options.records;
+	const { patchSandbox } = options.records;
 	const { egressFor, environmentsOf, resolved, signingStateToken } = options.resolver;
 	const { enforceStop, unenforceable } = options.enforcement;
 
@@ -218,24 +218,10 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 	 * What its egress is made of is read after the sandbox, so the revision sent is never later than what was read with
 	 * it. A failure leaves `egressApplied` behind, for the sweep to send again, but one that says its machine is gone. (A
 	 * host that has it stopped takes it as it does a running one's.)
-	 *
-	 * One with clones that wait for it is numbered anew where it changed a while ago (its host was away): the sweep looks
-	 * for clones whose gateway went only for so long after a change (`WAITING_SWEPT_MS`). Only in the run it was read in:
-	 * a stop that has begun since goes by the revision it read, and its host refuses one older than it has.
 	 */
-	async function deliverEgress(read: StoredSandbox, taken: () => void = () => undefined): Promise<void> {
+	async function deliverEgress(sandbox: StoredSandbox, taken: () => void = () => undefined): Promise<void> {
 		const updates = backend.policyUpdates;
 		if (updates === undefined) return;
-		const old = (read.egressRevision ?? 0) < now() - WAITING_SWEPT_MS / 2;
-		const numbered =
-			old && clonesWait(read)
-				? await patchSandbox(read.id, (current) =>
-						current.state === read.state && current.startedAt === read.startedAt
-							? { ...current, egressRevision: later(current.egressRevision) }
-							: undefined,
-					)
-				: undefined;
-		const sandbox = numbered ?? read;
 		const by = randomId("psu");
 		const { egress } = await egressFor(sandbox.accountId, sandbox);
 		const env = envBehind(sandbox) ? giveEnv(sandbox) : Promise.resolve();

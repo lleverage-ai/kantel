@@ -6,7 +6,7 @@
 import type { Activity } from "./activity.ts";
 import type { SandboxBackend } from "./backend.ts";
 import { NEVER, type SandboxDue, SWEEP_AGAIN_MS, sandboxDue, soonestWake } from "./due.ts";
-import { waitingDue } from "./environments/waiting-clones.ts";
+import { takenUpDue } from "./environments/waiting-clones.ts";
 import type { ComputeServiceOptions } from "./service-types.ts";
 import { type StoredSandbox, type SweepSandboxSummary, sweepSummaryOf } from "./store.ts";
 import type { WatchedStore } from "./watched-store.ts";
@@ -43,7 +43,7 @@ export function createWakes(options: WakesOptions): Wakes {
 	 */
 	function wakeForSandbox(sandbox: StoredSandbox): void {
 		if (options.wakeAt === undefined) return;
-		const owed = [...Object.values(dueOf(sweepSummaryOf(sandbox))), waitingDue(sandbox)];
+		const owed = [...Object.values(dueOf(sweepSummaryOf(sandbox))), takenUpDue(sandbox)];
 		wakeLater(soonestWake(owed, SWEEP_AGAIN_MS, now()));
 	}
 

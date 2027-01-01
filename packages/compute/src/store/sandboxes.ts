@@ -89,6 +89,11 @@ export interface ProvisionWork {
 	 * been allowed it. In any other run, or absent, one is at it or about to be.
 	 */
 	readonly leftIn?: number;
+	/**
+	 * `files` and `paths` given to a running sandbox: when the gateway that gave them, which writes them at once, is taken
+	 * to have gone, and any other writes them. A write twice over does no harm, as each set-up has its fence.
+	 */
+	readonly lateAt?: number;
 }
 
 /**

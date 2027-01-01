@@ -16,7 +16,15 @@ import { clip, messageOf, randomId } from "../util.ts";
 import type { GatewayWork } from "../work.ts";
 import { clonePath, fileAad, gitCredentialArgs, repoCredential, shellWord } from "./environment-forms.ts";
 import { protectedWinners } from "./environment-resolution.ts";
-import { CLONE_CLAIM_MS, CLONE_TIMEOUT_MS, claimedRepos, isWaiting, waitingDue, withClaims } from "./waiting-clones.ts";
+import {
+	CLONE_CLAIM_MS,
+	CLONE_TIMEOUT_MS,
+	claimedRepos,
+	isWaiting,
+	takenUpDue,
+	waitingDue,
+	withClaims,
+} from "./waiting-clones.ts";
 
 type MemberRole = computeSchema.MemberRole;
 
@@ -79,11 +87,12 @@ export interface EnvironmentSetup {
 	 */
 	provision(sandboxId: string, authorised?: readonly AuthorisedRepos[]): Promise<void>;
 	/**
-	 * Makes, in the background, a running sandbox's clones that waited for rules its host has by now and that no gateway
-	 * is at, as the one that was has gone. One that fails stays pending, as its guest isn't known to trust those rules.
+	 * Takes up, in the background, a running sandbox's set-up that is due (`setUpDue`), as the gateway that was at it has
+	 * gone: its clones that waited for rules its host has by now, and its files. A clone that fails stays pending, as its
+	 * guest isn't known to trust those rules.
 	 */
-	setUpWaiting(sandboxId: string): void;
-	/** When a sandbox's clones whose rules its host has may be made by any gateway; `NEVER` with none. */
+	setUpWaiting(sandbox: StoredSandbox): void;
+	/** When a sandbox's set-up may be taken up by any gateway, its clones' rules being on its host; `NEVER` with none. */
 	setUpDue(sandbox: StoredSandbox): number;
 	/** What `provision` may do once a boot `principal` asked for runs. Undefined: nothing is pending. */
 	provisionedAgain(
@@ -333,6 +342,16 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 		);
 	whenHeld(cloneWaiting);
 
+	const setUpWaiting: EnvironmentSetup["setUpWaiting"] = (sandbox) => {
+		// With its clones go its files.
+		if (waitingDue(sandbox, heldRevision(sandbox)) <= now()) cloneWaiting(sandbox.id, { by: randomId("psu") });
+		else
+			keepGoing(
+				track([sandbox.id], () => provision(sandbox.id, undefined)),
+				"provision",
+			);
+	};
+
 	/**
 	 * What a boot's set-up may do once the sandbox runs, if it has any pending (`pendingProvision`): the environments whose
 	 * repositories it may clone, checked as a create checks it (only a caller that may run commands has repositories
@@ -387,8 +406,8 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 
 	return {
 		provision: (sandboxId, authorised) => provision(sandboxId, authorised),
-		setUpWaiting: (sandboxId) => cloneWaiting(sandboxId, { by: randomId("psu") }),
-		setUpDue: (sandbox) => waitingDue(sandbox, heldRevision(sandbox)),
+		setUpWaiting,
+		setUpDue: (sandbox) => takenUpDue(sandbox, heldRevision(sandbox)),
 		provisionedAgain,
 		requireSetupScope,
 	};

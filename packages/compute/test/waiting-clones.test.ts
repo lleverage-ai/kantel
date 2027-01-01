@@ -5,13 +5,14 @@ import { KantelError } from "@kantel/contracts";
 import { nodeSqliteDatabase, pgliteDatabase, type TestDatabaseKind } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExecResult, SandboxBackend } from "../src/backend.ts";
-import { CLONE_CLAIM_MS, CLONE_TIMEOUT_MS, WAITING_SWEPT_MS } from "../src/environments/waiting-clones.ts";
+import { CLONE_CLAIM_MS, CLONE_TIMEOUT_MS, FILES_LATE_MS } from "../src/environments/waiting-clones.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { policyUpdates } from "./whole.ts";
 
+const HOUR = 60 * 60_000;
 const AWAY = new KantelError("unavailable", "The host is away");
 const CLONED: ExecResult = { exitCode: 0, stdout: "", stderr: "", timedOut: false };
 const REFUSED: ExecResult = { ...CLONED, exitCode: 128, stderr: "fatal: Authentication failed" };
@@ -47,6 +48,7 @@ const unheard = <T>(answer: T): Promise<T> =>
 interface Host {
 	egress: (taken: () => void) => Promise<void>;
 	clone: (repo: string) => Promise<ExecResult>;
+	write: () => Promise<void>;
 }
 
 /** A running sandbox with no environment, one to attach, and gateways on one store. */
@@ -57,7 +59,12 @@ async function setup(open: () => Promise<ComputeStore>, repos = ["app"]) {
 	const clones: string[] = [];
 	const wakes: number[] = [];
 	const gateway = (given: Partial<Host> = {}) => {
-		const host: Host = { egress: async () => undefined, clone: async () => CLONED, ...given };
+		const host: Host = {
+			egress: async () => undefined,
+			clone: async () => CLONED,
+			write: async () => undefined,
+			...given,
+		};
 		const backend: SandboxBackend = {
 			...stub,
 			policyUpdates: policyUpdates({
@@ -68,6 +75,10 @@ async function setup(open: () => Promise<ComputeStore>, repos = ["app"]) {
 				if (repo === undefined) return stub.exec(id, request);
 				clones.push(repo);
 				return host.clone(repo);
+			},
+			writeFile: async (...args) => {
+				await host.write();
+				return stub.writeFile(...args);
 			},
 		};
 		const api: ComputeApi = createComputeApi({
@@ -177,7 +188,7 @@ describe.each(STORES)("a clone that waits for its sandbox's rules, %s", timeout,
 		first.host.egress = async () => Promise.reject(AWAY);
 		await attach();
 		await first.api.service.idle();
-		clock.at += 5 * WAITING_SWEPT_MS;
+		clock.at += 5 * HOUR;
 		const gone = unheard(undefined);
 		const second = gateway({
 			egress: (taken) => {
@@ -214,26 +225,6 @@ describe.each(STORES)("a clone that waits for its sandbox's rules, %s", timeout,
 		await first.tom.startSandbox(id, { wait: true });
 		await first.api.service.idle();
 		expect([asked.at(-1), await said()]).toEqual(["under way", "done"]);
-	});
-
-	it("numbers no rules anew for a sandbox whose stop has begun since they were read", async () => {
-		const { clock, store, first, attach, gateway, id, record } = await setup(open);
-		first.host.egress = async () => Promise.reject(AWAY);
-		await attach();
-		await first.api.service.idle();
-		clock.at += 5 * WAITING_SWEPT_MS;
-		const claimed = (await record())?.egressRevision;
-		const read = store.sandboxes.get.bind(store.sandboxes);
-		const between = vi.spyOn(store.sandboxes, "get").mockImplementationOnce(async (asked) => {
-			const before = await read(asked);
-			await store.sandboxes.update(id, (current) => ({ ...current, state: "stopping", stopClaimedAt: clock.at }));
-			return before;
-		});
-		const second = gateway();
-		await second.api.service.sweepHost(STUB_HOST_ID);
-		await second.api.service.idle();
-		expect(between).toHaveBeenCalledWith(id);
-		expect(await record()).toMatchObject({ state: "stopping", egressRevision: claimed });
 	});
 
 	it("is numbered past its sandbox's start, which a gateway whose clock is ahead gave it", async () => {
@@ -283,19 +274,81 @@ describe.each(STORES)("a clone that waits for its sandbox's rules, %s", timeout,
 		expect(clones).toEqual(["app"]);
 	});
 
-	it("is looked for only on sandboxes whose rules changed lately, since they started", async () => {
-		const { clock, store, first, attach, gateway, id } = await setup(open);
-		await first.tom.createSandbox({ type: "microvm", environment: "code", autoStopMinutes: null, wait: true });
+	it("is found however long no gateway was there to look", async () => {
+		const { clock, first, attach, gateway, clones, inForce } = await setup(open);
+		const gone = unheard(undefined);
+		first.host.egress = (taken) => {
+			taken();
+			return gone;
+		};
 		await attach();
-		await first.api.service.idle();
+		await vi.waitFor(async () => expect(await inForce()).toBe(true));
+		clock.at += 30 * HOUR;
+		await gateway().sweep();
+		expect(clones).toEqual(["app"]);
+	});
+
+	it("is looked for once on a sandbox with none, until its rules change, and at each sweep while there is one", async () => {
+		const { store, first, attach, gateway, id } = await setup(open);
+		await first.tom.createSandbox({ type: "microvm", environment: "code", autoStopMinutes: null, wait: true });
+		const other = gateway({ egress: async () => Promise.reject(AWAY) });
 		const list = vi.spyOn(store.sandboxes, "list");
 		const read = async () => {
 			list.mockClear();
-			await gateway().sweep();
+			await other.sweep();
 			return (await Promise.all(list.mock.results.map(({ value }) => value))).flat().map((sandbox) => sandbox.id);
 		};
-		expect(await read()).toEqual([id]);
-		clock.at += WAITING_SWEPT_MS;
 		expect(await read()).toEqual([]);
+		await attach();
+		await first.api.service.idle();
+		expect([await read(), await read()]).toEqual([[id], []]);
+		first.host.egress = async () => Promise.reject(AWAY);
+		await first.tom.detachSandboxEnvironment(id, (await first.tom.listEnvironments()).items[0]?.id ?? "");
+		await attach();
+		await first.api.service.idle();
+		expect([await read(), await read()]).toEqual([[id], [id]]);
+	});
+});
+
+describe.each(STORES)("files given to a running sandbox, %s", timeout, (_name, open) => {
+	/** Attached by a gateway that goes before it has written them. */
+	async function abandoned() {
+		const given = await setup(open, []);
+		const environmentId = (await given.first.tom.listEnvironments()).items[0]?.id ?? "";
+		await given.first.tom.setEnvironmentFile(environmentId, { path: ".npmrc", content: "registry=code\n" });
+		given.first.host.write = () => unheard(undefined);
+		await given.attach();
+		return given;
+	}
+
+	it("are written by another gateway once the one that gave them has had its time", async () => {
+		const { clock, gateway, said, wakes, first, id } = await abandoned();
+		const late = clock.at + FILES_LATE_MS;
+		expect(wakes).toContain(late);
+		const other = gateway();
+		expect(await other.sweep()).toBe(late);
+		expect(await said()).toBe("under way");
+		clock.at = late;
+		await other.sweep();
+		expect(await said()).toBe("done");
+		expect((await other.tom.readFile(id, { path: ".npmrc" })).content).toBe("registry=code\n");
+		first.host.write = async () => undefined;
+	});
+
+	it("are said to wait for the next start once another couldn't write them either, which no sweep tries again", async () => {
+		const { clock, gateway, said } = await abandoned();
+		const writes: string[] = [];
+		const other = gateway({
+			write: async () => {
+				writes.push("tried");
+				throw AWAY;
+			},
+		});
+		clock.at += FILES_LATE_MS;
+		await other.sweep();
+		expect(await said()).toBe("on next start");
+		clock.at += HOUR;
+		await other.sweep();
+		expect(writes).toEqual(["tried"]);
 	});
 });
