@@ -5,6 +5,7 @@
 import { KantelError } from "@kantel/contracts";
 import { isUpgradeOutcomeUnknown, type MoveOutcome, type Placement } from "./backend.ts";
 import { HOST_REVOKED_REASON } from "./hosts/host-admin.ts";
+import { ranOnBefore } from "./hosts/serving-host.ts";
 import { pendingMounts } from "./mounts/mount-statuses.ts";
 import { restartedByMove } from "./move-notes.ts";
 import { portsAfter } from "./ports-kept.ts";
@@ -86,10 +87,11 @@ export const startedAgain = (latest: StoredSandbox): Partial<StoredSandbox> => (
 /**
  * What changes on a moved sandbox as it is published on its new host: what became of its memory, as its move said
  * before it began, and its snapshots from before, which stay on its old host as its history. None is what a later start
- * or fork takes.
+ * or fork takes. That host, which its record names until now, is heard still of what it signed.
  */
 export const movedTo = (latest: StoredSandbox, at: number): Partial<StoredSandbox> => ({
 	...startedAgain(latest),
+	...ranOnBefore(latest, latest.hostId, at),
 	latestSnapshotId: undefined,
 	latestSnapshotAt: undefined,
 	pausedSnapshotId: undefined,

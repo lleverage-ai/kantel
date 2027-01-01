@@ -157,7 +157,7 @@ func New(cfg Config, version string, log *slog.Logger) (*Host, error) {
 	h.proxy.OnRecord = h.egressLog.add
 	h.signingLog = newSigningBatcher(h.operations.run(), h.signingLink, h.sendSigning, h.log)
 	h.signing = signing.NewManager(signing.NewStore(h.fetchSigning))
-	h.signing.OnRecord = h.signingLog.add
+	h.signing.OnRecord = h.signingLog.record
 	dest, err := destinations(cfg)
 	if err != nil {
 		return nil, err

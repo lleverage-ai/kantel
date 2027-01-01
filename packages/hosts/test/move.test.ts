@@ -211,6 +211,40 @@ describe("moving a stopped sandbox to another host", () => {
 		expect((await root.getSandbox(sandbox.id)).subdomain).toBe(moved.subdomain);
 	});
 
+	it("hears of what each host it ran on signed for it then, once, and of nothing after from any but its own", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		const clock = { at: 1_800_000_000_000 };
+		const { root, api, join } = await setup({ now: () => clock.at });
+		const [a, b, c, never] = [await join(), await join(), await join(), await join()];
+		const sandbox = await stoppedOn(root, a, "disk");
+		await unpinned(api, sandbox.id);
+		const onA = clock.at;
+		clock.at += 600_000;
+		const onB = clock.at;
+		await root.moveSandbox(sandbox.id, { hostId: b.hostId });
+		await root.stopSandbox(sandbox.id, { wait: true });
+		clock.at += 600_000;
+		await root.moveSandbox(sandbox.id, { hostId: c.hostId });
+		clock.at += 600_000;
+		const said = async (host: FakeHost, id: string, at: number) => {
+			await api.service.recordSigning(host.hostId, [{ id, at, sandboxId: sandbox.id, allowed: true, object: id }]);
+			const { items } = await root.listEvents({ sandboxId: sandbox.id, type: "sandbox.git_signed" });
+			return items.filter(({ data }) => data.object === id).length;
+		};
+		// Cut off as it moved, and back since: an ack lost, one is said twice.
+		expect(await said(a, "on a", onA)).toBe(1);
+		expect(await said(a, "on a", onA)).toBe(1);
+		expect(await said(b, "on b", onB)).toBe(1);
+		expect(await said(c, "on c", clock.at)).toBe(1);
+		// It left a as it began on b.
+		expect(await said(a, "after a", onB + 120_000)).toBe(0);
+		expect(await said(b, "after b", clock.at)).toBe(0);
+		expect(await said(a, "at no time", Number.NaN)).toBe(0);
+		expect(await said(never, "never there", onA)).toBe(0);
+		expect(warn).toHaveBeenCalled();
+		warn.mockRestore();
+	});
+
 	it("answers its target's disk.locate while it moves, and no other host's", async () => {
 		const { root, api, service, join } = await setup();
 		const a = await join();

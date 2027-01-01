@@ -434,6 +434,9 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 		expect(after?.hostId).toBe(b?.hostId);
 		expect(after?.cleanup).toBeUndefined();
 		expect((await root.getSandbox(sandbox.id)).state).toBe("running");
+		// What its copy on a signed while a was cut off, until just now, is heard of.
+		await api.service.recordSigning(a.hostId, [{ at: Date.now(), sandboxId: sandbox.id, allowed: true }]);
+		expect(await events("sandbox.git_signed")).toHaveLength(1);
 	});
 
 	it("carries out its pending environment set-up once its replacement runs", async () => {

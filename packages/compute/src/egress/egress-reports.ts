@@ -9,7 +9,7 @@ import type { ReportedSigning, SandboxBackend } from "../backend.ts";
 import { copyBinding, copyGrant } from "../environments/environment-forms.ts";
 import { protectedWinners } from "../environments/environment-resolution.ts";
 import type { EmittedEvent, Events } from "../events.ts";
-import { isHeardOfSigning, isServedBy } from "../hosts/serving-host.ts";
+import { isHeardOfSigning, isServedBy, SIGNED_AHEAD_MS, signedBefore } from "../hosts/serving-host.ts";
 import type { ComputeStore, ReadSandbox, StoredEgressEntry, StoredSandbox, StoredSetting } from "../store.ts";
 import { clip, DAY_MS, HOUR_MS, randomId, sha256Hex, unique } from "../util.ts";
 import type { GatewayWork } from "../work.ts";
@@ -49,9 +49,7 @@ const DELETED_EGRESS_RETENTION_MS = 24 * 3_600_000;
 const EGRESS_PRUNE_BATCH = 500;
 const EGRESS_PRUNE_BATCHES_PER_SWEEP = 4;
 const EGRESS_PRUNE_PAUSE_MS = 25;
-/** How far ahead of this gateway's clock a host's may be for when it says it signed to be taken. */
-const SIGNED_AHEAD_MS = 60_000;
-/** And how long ago: a host keeps what it signed until it is told of, so older is of a clock that isn't set. */
+/** How long ago a host may say it signed: it keeps what it did until it is told of, so older is of a clock that isn't set. */
 const SIGNED_AGO_MS = 365 * DAY_MS;
 /** How many of a placeholder's characters the API shows: `kph_` and 4 more, to tell it apart, never to use it. */
 export const PLACEHOLDER_PREFIX_CHARS = 8;
@@ -316,7 +314,7 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 		return sandboxes.filter((_, at) => served[at]);
 	}
 
-	/** How many signing decisions each host was refused here (`isHeardOfSigning`). */
+	/** How many signing decisions each host was refused here (`isHeardOfSigning`, `signedBefore`). */
 	const refusedOf = new Map<string, number>();
 	/** Says so as a host's count doubles, so a host can't fill the log with it. */
 	function refusedSignings(hostId: string, count: number): void {
@@ -375,16 +373,20 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 			if (valid.length === 0) return;
 			const sandboxes = await store.sandboxesRead(unique(valid.map((record) => record.sandboxId)));
 			const heard = await Promise.all(sandboxes.map((sandbox) => isHeardOfSigning(backend, hostId, sandbox)));
-			const own = new Map(sandboxes.filter((_, at) => heard[at]).map((sandbox) => [sandbox.id, sandbox]));
-			const refused = valid.filter((record) => !own.has(record.sandboxId)).length;
-			if (refused > 0) refusedSignings(hostId, refused);
-			if (own.size === 0) return;
-			const open = await accountsOpen(unique([...own.values()].map((sandbox) => sandbox.accountId)));
+			const own = new Map(sandboxes.map((sandbox, at) => [sandbox.id, { sandbox, heard: heard[at] === true }]));
+			const taken = valid.flatMap((record) => {
+				const its = own.get(record.sandboxId);
+				return its !== undefined && (its.heard || signedBefore(hostId, its.sandbox, record.at))
+					? [{ record, sandbox: its.sandbox }]
+					: [];
+			});
+			if (taken.length < valid.length) refusedSignings(hostId, valid.length - taken.length);
+			if (taken.length === 0) return;
+			const open = await accountsOpen(unique(taken.map(({ sandbox }) => sandbox.accountId)));
 			// Each account's events by their IDs: one reported twice in a batch is one.
 			const byAccount = new Map<string, Map<string, EmittedEvent>>();
-			for (const record of valid) {
-				const sandbox = own.get(record.sandboxId);
-				if (sandbox === undefined || !open.has(sandbox.accountId)) continue;
+			for (const { record, sandbox } of taken) {
+				if (!open.has(sandbox.accountId)) continue;
 				const said = byAccount.get(sandbox.accountId) ?? new Map<string, EmittedEvent>();
 				byAccount.set(sandbox.accountId, said);
 				const event = await signingEventFrom(hostId, record, sandbox, now());

@@ -24,8 +24,8 @@ type signingLine struct {
 
 // signingJournal is the decisions a signingBatcher keeps, on the host's disk, for the next run of kantel-host to send
 // those this one didn't see stored. Each change is a line at its end, written and synced straight after by a goroutine of
-// its own (keepJournal), so no signature waits for the disk: a run that ends before then loses what it was writing. It
-// holds what Kantel is sent of a decision, so nothing of a key.
+// its own (keepJournal), or by a signature that waits for its line to be there (signingBatcher.record), whichever comes
+// first. It holds what Kantel is sent of a decision, so nothing of a key.
 type signingJournal struct {
 	path string
 	log  *slog.Logger
@@ -47,7 +47,11 @@ type signingJournal struct {
 // openSigningJournal reads the journal at path, if there is one, and answers the decisions kept there, oldest first.
 func openSigningJournal(path string, log *slog.Logger) (*signingJournal, []proto.SigningRecord, error) {
 	raw, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) {
+		// Made here, its directory synced: a line added to it syncs the file alone.
+		err = fsutil.WriteFileDurably(path, nil, 0o600)
+	}
+	if err != nil {
 		return nil, nil, err
 	}
 	j := &signingJournal{path: path, log: log, changed: make(chan struct{}, 1)}
@@ -103,7 +107,7 @@ func (j *signingJournal) look() {
 func (b *signingBatcher) keepIn(path string) {
 	err := b.load(path)
 	if err != nil {
-		b.log.Warn("couldn't read the Git signing decisions kept on disk: kept in memory alone until they can be", "path", path, "error", err)
+		b.log.Warn("couldn't read the Git signing decisions kept on disk: no Git commit or tag is signed on this host until they can be", "path", path, "error", err)
 	}
 	go b.keepJournal(path, err == nil)
 }
@@ -150,7 +154,8 @@ func (b *signingBatcher) keepJournal(path string, loaded bool) {
 	}
 }
 
-// writeJournal has the file say what is kept: whether it does.
+// writeJournal has the file say what is kept: whether it does. One that waits for another's write finds its own lines
+// written with the next, which takes all there are by then.
 func (b *signingBatcher) writeJournal() bool {
 	b.mu.Lock()
 	j := b.journal
@@ -177,7 +182,7 @@ func (b *signingBatcher) writeJournal() bool {
 	b.mu.Unlock()
 	if err := j.write(raw, anew); err != nil {
 		if !j.failed {
-			j.log.Warn("couldn't keep Git signing decisions on disk: those the control plane hasn't stored are lost if kantel-host stops", "path", j.path, "error", err)
+			j.log.Warn("couldn't keep Git signing decisions on disk: no Git commit or tag is signed on this host until they can be", "path", j.path, "error", err)
 		}
 		j.failed = true
 		b.mu.Lock()

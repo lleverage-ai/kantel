@@ -623,11 +623,14 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 			});
 		}
 		expect(read).toHaveLength(asked.length);
-		// What says its host has lost it, as it is stored.
+		// What says its host has lost it, and which it ran on before, as it is stored.
 		const losing = { hostId: "host_a", eventId: "evt_1", previousState: "running" as const, at: 1 };
 		const deleteOwed = { at: 2, previousState: "lost" as const };
-		await store.sandboxes.put({ ...sRun, losing, deleteOwed });
-		expect(await store.sandboxesRead([sRun.id])).toEqual([expect.objectContaining({ losing, deleteOwed })]);
+		const servedBefore = [{ hostId: "host_b", until: 1 }, { hostId: "host_c" }];
+		await store.sandboxes.put({ ...sRun, losing, deleteOwed, servedBefore });
+		expect(await store.sandboxesRead([sRun.id])).toEqual([
+			expect.objectContaining({ losing, deleteOwed, servedBefore }),
+		]);
 		await store.sandboxes.put(sRun);
 
 		// environmentSandboxCounts: exact undeleted counts across environmentIds, legacy environmentId, and empty lists.

@@ -32,8 +32,9 @@ const (
 // decision to OnRecord.
 type Manager struct {
 	store *Store
-	// OnRecord receives every signing decision, allowed or refused. It mustn't block.
-	OnRecord func(proto.SigningRecord)
+	// OnRecord receives every signing decision, allowed or refused. An allowed one's signature is given only once it
+	// answers; an error refuses it instead, saying why to whoever asked, and OnRecord has kept it as that refusal.
+	OnRecord func(proto.SigningRecord) error
 	now      func() time.Time
 
 	mu        sync.Mutex
@@ -175,7 +176,7 @@ func (m *Manager) sign(w http.ResponseWriter, r *http.Request, sandboxID string)
 	rec := proto.SigningRecord{SandboxID: sandboxID, Format: req.Format}
 	refuse := func(status int, reason string) {
 		rec.Allowed, rec.Reason = false, reason
-		m.record(rec)
+		_ = m.record(rec)
 		writeError(w, status, errors.New(reason))
 	}
 	if !m.allow(sandboxID) {
@@ -221,23 +222,27 @@ func (m *Manager) sign(w http.ResponseWriter, r *http.Request, sandboxID string)
 	sig, err := key.Sign(payload, m.now())
 	if err != nil {
 		rec.Allowed, rec.Reason = false, "signing failed"
-		m.record(rec)
+		_ = m.record(rec)
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
 	rec.Allowed = true
-	m.record(rec)
+	if err := m.record(rec); err != nil {
+		writeError(w, http.StatusServiceUnavailable, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, guest.SignAnswer{
 		Signature: sig.Text, Format: key.Format, KeyID: key.KeyID, Fingerprint: sig.Fingerprint,
 		PKAlgo: sig.PKAlgo, HashAlgo: sig.HashAlgo, Timestamp: sig.Timestamp,
 	})
 }
 
-func (m *Manager) record(rec proto.SigningRecord) {
+func (m *Manager) record(rec proto.SigningRecord) error {
 	rec.At = m.now().UnixMilli()
-	if m.OnRecord != nil {
-		m.OnRecord(rec)
+	if m.OnRecord == nil {
+		return nil
 	}
+	return m.OnRecord(rec)
 }
 
 // allow takes one of a sandbox's signing tokens.

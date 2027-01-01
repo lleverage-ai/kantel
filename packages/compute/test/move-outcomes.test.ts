@@ -98,6 +98,7 @@ it("publishes a moved sandbox with what became of its memory, its snapshots left
 	const changes = movedTo(latest, 20);
 	expect(changes).toEqual({
 		moved: { at: 20, keptMemory: false, restartReason: "Their CPUs differ" },
+		servedBefore: [{ hostId: "source", until: 20 }],
 		stopFor: "left",
 	});
 	// Said to be gone, not left unsaid.
