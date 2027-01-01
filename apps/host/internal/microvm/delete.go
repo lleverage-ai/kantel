@@ -42,7 +42,8 @@ func (m *Manager) deleteSandbox(id string, keepSnapshots bool) error {
 		machine.Kill()
 	}
 	if s.guest != nil {
-		s.guest.Close()
+		// Another may be made with this ID, at the same path: nothing on its way to this one reaches it.
+		s.guest.End()
 	}
 	m.dropLink(s)
 	m.autoMu.Lock()

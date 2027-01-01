@@ -128,6 +128,10 @@ class Host {
 	readonly ended = new Map<string, unknown>();
 	/** The placements whose sandbox it was told to delete, where it keeps them: it makes nothing more for them. */
 	readonly gone = new Set<string>();
+	/** The upgrades it was told to thaw, which hold nothing again. */
+	readonly over = new Set<string>();
+	/** From before it refused what is for another placement's microVM. */
+	takesAnyPlacements = false;
 	/** What a call waits for before the host does it, or before its answer goes: undefined, nothing. */
 	hold?: (method: string, when: "before" | "after") => Promise<void> | undefined;
 	/** Commands under way in isolates. */
@@ -217,6 +221,12 @@ class Host {
 		const frozen = () => fail({ code: "conflict", message: `sandbox ${id} is being upgraded to a microVM` });
 		const keepsAdmissions = this.facts.features?.includes(HOST_FEATURES.admissions) === true;
 		const admission = keepsAdmissions && typeof p.admission === "string" ? p.admission : undefined;
+		const forAnother =
+			["sandbox.exec", "sandbox.files.write", "sandbox.files.extract"].includes(message.method ?? "") &&
+			!this.takesAnyPlacements &&
+			admission !== undefined &&
+			(sandbox?.admission ?? admission) !== admission;
+		if (forAnother) return fail({ code: "conflict", message: `sandbox ${id} was made for another placement` });
 		switch (message.method) {
 			case "sandbox.create": {
 				const required = Array.isArray(p.guestFeatures) ? p.guestFeatures : [];
@@ -296,6 +306,7 @@ class Host {
 				if (sandbox?.tier !== "isolate") return fail({ code: "not_found", message: "no such isolate" });
 				const holder = this.frozen.get(id);
 				if (holder !== undefined && holder !== String(p.operationId)) return frozen();
+				if (this.over.has(String(p.operationId))) return fail({ code: "conflict", message: "that upgrade is over" });
 				// What is under way ends first; nothing after it gets in.
 				void Promise.all(this.running).then(() => {
 					this.frozen.set(id, String(p.operationId));
@@ -304,6 +315,7 @@ class Host {
 				return;
 			}
 			case "sandbox.upgrade.thaw": {
+				this.over.add(String(p.operationId));
 				if (this.frozen.get(id) === String(p.operationId)) this.frozen.delete(id);
 				const held = this.holdThaw;
 				this.holdThaw = undefined;
@@ -1311,6 +1323,21 @@ describe("an upgrade asked of the hosts", () => {
 		}
 	});
 
+	it("isn't said to have failed until its own host, asked again, has undone it", async () => {
+		const { service, id, first, caught, kept } = await asked([inPlace()]);
+		// It couldn't save that it let the isolate go: a restart would hold it again.
+		first.refuseUpgrade = { code: "internal", message: "no space left" };
+		first.refuseMethod = (method) =>
+			method === "sandbox.upgrade.settle" ? { code: "internal", message: "no space left" } : undefined;
+		expect(isUpgradeOutcomeUnknown(await caught())).toBe(true);
+		const { operationId } = (await service.sandboxes.placement(id))?.upgrade ?? {};
+		if (operationId === undefined) throw new Error("no upgrade is left to settle");
+		await expect(service.sandboxes.settleUpgrade(id, operationId)).rejects.toThrow("no space left");
+		first.refuseMethod = undefined;
+		expect(await service.sandboxes.settleUpgrade(id, operationId)).toMatchObject({ state: "failed" });
+		await kept();
+	});
+
 	it("isn't asked of its own host where that is full, but of another; from a snapshot there, of none", async () => {
 		const full = async () => {
 			const made = await asked([inPlace("both", [HOST_FEATURES.isolateUpgradeFrom]), vmsOnly]);
@@ -2137,7 +2164,14 @@ describe("an upgrade to another host, its gateway slow or its store failing at a
 		const [first, other] = hosts;
 		if (first === undefined || other === undefined) throw new Error("no hosts");
 		const { id } = await made.root.createSandbox({ type: "isolate", wait: true });
-		first.sandboxes.get(id)?.files.set("a.txt", { kind: "file", data: enc("a\n") });
+		const isolateFiles = first.sandboxes.get(id)?.files;
+		isolateFiles?.set("a.txt", { kind: "file", data: enc("a\n") });
+		isolateFiles?.set("gone.txt", { kind: "file", data: enc("gone\n") });
+		/** The isolate's own work between two upgrades of it, so that what one of them copied is told from the other's. */
+		const workOn = () => {
+			isolateFiles?.set("a.txt", { kind: "file", data: enc("a since\n") });
+			isolateFiles?.delete("gone.txt");
+		};
 		const arm = (at: number, act: () => Promise<void>, calls = true) => {
 			steps = 0;
 			armed = { step: at, act };
@@ -2148,24 +2182,28 @@ describe("an upgrade to another host, its gateway slow or its store failing at a
 			armed = undefined;
 			return steps;
 		};
-		/** One whole sandbox, where its placement says, with its files: which it is. */
+		/** One whole sandbox, where its placement says, with its files and no others: which it is. */
 		const whole = async () => {
+			const files = [...(isolateFiles ?? [])].map(([name, entry]) => [name, text(entry.data)]);
 			const placement = await store.getPlacement(id);
 			expect(placement?.upgrade).toBeUndefined();
 			if (placement?.tier === "isolate") {
 				expect(placement.hostId).toBe(first.hostId);
-				expect(text(first.sandboxes.get(id)?.files.get("a.txt")?.data)).toBe("a\n");
+				expect(first.sandboxes.get(id)?.files).toBe(isolateFiles);
 				expect(first.frozen.has(id)).toBe(false);
 				expect(other.sandboxes.has(id)).toBe(false);
 				return "isolate";
 			}
 			expect(placement).toMatchObject({ tier: "microvm", hostId: other.hostId });
 			const there = other.sandboxes.get(id);
-			expect(text(there?.files.get("/home/user/workspace/a.txt")?.data)).toBe("a\n");
+			const top = "/home/user/workspace/";
+			expect([...(there?.files ?? [])].map(([name, entry]) => [name, text(entry.data)])).toEqual(
+				files.map(([name, data]) => [`${top}${name}`, data]),
+			);
 			if (admissions) expect(there?.admission).toBe(placement?.admission);
 			return "microvm";
 		};
-		return { ...made, store, time, first, other, id, arm, counted, whole };
+		return { ...made, store, time, first, other, id, arm, counted, whole, workOn };
 	}
 
 	/** How many steps an upgrade takes that nothing holds up: one that `fails` once its microVM is made is rolled back. */
@@ -2193,7 +2231,7 @@ describe("an upgrade to another host, its gateway slow or its store failing at a
 			expect(steps).toBeGreaterThan(20);
 			const came = new Set<string>();
 			for (let at = 0; at < steps; at++) {
-				const { service, time, other, id, arm, whole } = await copying(true);
+				const { service, time, other, id, arm, whole, workOn } = await copying(true);
 				if (fails) other.microvmExitCode = 1;
 				let release: () => void = () => undefined;
 				const reached = new Promise<void>((resolve) => {
@@ -2215,6 +2253,7 @@ describe("an upgrade to another host, its gateway slow or its store failing at a
 				came.add(settled.state);
 				if (again !== "no") other.microvmExitCode = again === "failed" ? 1 : 0;
 				if (again !== "no" && settled.state === "failed") {
+					workOn();
 					await service.sandboxes.upgrade(id, { operationId: "upg_2" }).catch((error: unknown) => {
 						if (again === "done") throw error;
 					});
@@ -2232,6 +2271,31 @@ describe("an upgrade to another host, its gateway slow or its store failing at a
 			expect([...came].sort()).toEqual(fails ? ["failed"] : ["done", "failed"]);
 		},
 	);
+
+	it("its extraction late on a host that takes what is for any placement, finds nothing in the next one's microVM", async () => {
+		const { service, time, other, id, whole, workOn } = await copying(true);
+		other.takesAnyPlacements = true;
+		let release: () => void = () => undefined;
+		const reached = new Promise<void>((resolve) => {
+			other.hold = (method, when) => {
+				if (method !== "sandbox.files.extract" || when !== "before") return undefined;
+				other.hold = undefined;
+				resolve();
+				return new Promise<void>((go) => {
+					release = go;
+				});
+			};
+		});
+		const late = service.sandboxes.upgrade(id, { operationId: "upg_1" }).catch(() => "failed");
+		await reached;
+		time.now += 10 * 60_000;
+		expect(await service.sandboxes.settleUpgrade(id, "upg_1")).toMatchObject({ state: "failed" });
+		workOn();
+		await service.sandboxes.upgrade(id, { operationId: "upg_2" });
+		release();
+		expect(await late).toBe("failed");
+		expect(await whole()).toBe("microvm");
+	});
 
 	it.each([
 		["that keep placements' names", true],

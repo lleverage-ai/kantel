@@ -18,7 +18,7 @@ import (
 // command carries on in the memory. Its call then fails suspended (proto.ErrSuspended), so Kantel follows it by its ID
 // (sandbox.exec.get) wherever the sandbox runs next.
 func (m *Manager) Exec(ctx context.Context, p proto.ExecParams, onOutput func(stdout, stderr string)) (proto.ExecResult, error) {
-	client, suspends, err := m.runningSince(p.SandboxID, p.MachineAt)
+	client, suspends, err := m.runningSince(p.SandboxID, p.MachineAt, p.Admission)
 	if err != nil {
 		return proto.ExecResult{}, err
 	}
@@ -82,7 +82,7 @@ func sanitizeUser(s string) string {
 // connection and the host's own restarts, and answers its pid. A guest agent from before is unsupported (the host then
 // runs the command itself).
 func (m *Manager) StartCommand(ctx context.Context, p proto.ExecParams) (int, error) {
-	client, _, err := m.runningSince(p.SandboxID, p.MachineAt)
+	client, _, err := m.runningSince(p.SandboxID, p.MachineAt, p.Admission)
 	if err != nil {
 		return 0, err
 	}

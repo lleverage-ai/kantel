@@ -35,7 +35,7 @@ func NewClient(udsPath string) *Client {
 	return c
 }
 
-var errEnded = errors.New("the sandbox was booted again from its disk")
+var errEnded = errors.New("the sandbox was deleted, or booted again from its disk")
 
 // dial connects to the agent, unless its guest has gone (End). Looked at once connected: a connection made before End is
 // to the guest the client was made for.
@@ -48,7 +48,7 @@ func (c *Client) dial(ctx context.Context) (net.Conn, error) {
 	return conn, err
 }
 
-// End has the client connect to nothing any more: its guest has gone, with its memory. Called before the next guest
+// End has the client connect to nothing any more: its guest has gone, with its memory. Called before any next guest
 // answers at the same path, so a call already on its way to the old one never reaches the new.
 func (c *Client) End() {
 	c.ended.Store(true)

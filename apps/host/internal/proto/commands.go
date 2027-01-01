@@ -38,6 +38,8 @@ type ExecParams struct {
 	// MachineAt is the run the command was admitted to: the HealthAt Kantel has of it. A microVM booted from its disk since
 	// (SandboxInfo.BootedAt) refuses the command (conflict): Kantel ends the commands of the memory that boot replaced.
 	MachineAt int64 `json:"machineAt,omitempty"`
+	// Admission is FileParams.Admission, for a command.
+	Admission string `json:"admission,omitempty"`
 	// Configures is a command of the host's own that changes the guest's configuration (guest.ExecRequest.Configures): never
 	// Kantel's to say.
 	Configures bool `json:"-"`

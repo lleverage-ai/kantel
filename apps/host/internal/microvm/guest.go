@@ -9,14 +9,20 @@ import (
 )
 
 func (m *Manager) running(id string) (*guest.Client, error) {
-	client, _, err := m.runningSince(id, 0)
+	return m.runningFor(id, "")
+}
+
+// runningFor is running for what Kantel does for one placement (admission; "": not said): one made for another, which
+// has the ID since, is refused. The client is that machine's alone (guest.Client.End), however late it is used.
+func (m *Manager) runningFor(id, admission string) (*guest.Client, error) {
+	client, _, err := m.runningSince(id, 0, admission)
 	return client, err
 }
 
 // runningSince is a running sandbox's guest, and how many of its stops kept its memory so far (sandbox.suspends).
 // machineAt is the run a command is for (proto.ExecParams.MachineAt; 0: not said): a sandbox booted from its disk since
-// has another memory, which the command must never run in.
-func (m *Manager) runningSince(id string, machineAt int64) (*guest.Client, int, error) {
+// has another memory, which the command must never run in. admission is runningFor's.
+func (m *Manager) runningSince(id string, machineAt int64, admission string) (*guest.Client, int, error) {
 	s, err := m.get(id)
 	if err != nil {
 		return nil, 0, err
@@ -28,6 +34,9 @@ func (m *Manager) runningSince(id string, machineAt int64) (*guest.Client, int, 
 	}
 	if machineAt != 0 && s.meta.BootedAt > machineAt {
 		return nil, 0, conflict("sandbox %s was started afresh from its disk before the command began", id)
+	}
+	if made := s.meta.Admission; admission != "" && made != "" && made != admission {
+		return nil, 0, conflict("sandbox %s was made for another placement since this was asked for", id)
 	}
 	return s.guest, s.suspends, nil
 }

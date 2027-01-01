@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -271,7 +274,7 @@ func TestACommandNeverRunsInAMemoryBootedSinceItWasAdmitted(t *testing.T) {
 	if err := run("cmd_first", before.HealthAt); err != nil || !asked("cmd_first") {
 		t.Fatalf("a command before the reset: %v", err)
 	}
-	picked, _, err := m.runningSince("sbx_1", before.HealthAt)
+	picked, _, err := m.runningSince("sbx_1", before.HealthAt, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,6 +318,67 @@ func TestACommandNeverRunsInAMemoryBootedSinceItWasAdmitted(t *testing.T) {
 	}
 	if err := run("cmd_unsaid", 0); err != nil || !asked("cmd_unsaid") {
 		t.Errorf("a command from a gateway that names no run: %v", err)
+	}
+}
+
+// What Kantel does for one placement (an upgrade's files going in) never reaches the microVM made since for another
+// under the same ID: neither a call that comes late, nor one that had its guest before the first was deleted.
+func TestWhatIsForOnePlacementNeverReachesAnothersMachine(t *testing.T) {
+	m, _ := standInHost(t, "", "")
+	ctx := context.Background()
+	var reached atomic.Int32
+	path := fakeGuest(t, func(w http.ResponseWriter, _ *http.Request) {
+		reached.Add(1)
+		_, _ = io.WriteString(w, "{}")
+	})
+	made := func(admission string) {
+		s := &sandbox{dir: t.TempDir(), meta: meta{ID: "sbx_1", Admission: admission, State: proto.StateRunning}, guest: guest.NewClient(path)}
+		m.mu.Lock()
+		m.sandboxes["sbx_1"] = s
+		m.mu.Unlock()
+	}
+	calls := map[string]func(admission string) error{
+		"write": func(admission string) error {
+			return m.WriteFile(ctx, proto.FileParams{SandboxID: "sbx_1", Path: "/tmp/a", Admission: admission}, []byte("a"))
+		},
+		"extract": func(admission string) error {
+			return m.ExtractArchive(ctx, proto.FileExtractParams{SandboxID: "sbx_1", Archive: "/tmp/a", Target: "/home/user", Admission: admission})
+		},
+		"exec": func(admission string) error {
+			_, err := m.Exec(ctx, proto.ExecParams{SandboxID: "sbx_1", Command: "true", Admission: admission}, nil)
+			return err
+		},
+	}
+	made("adm_1")
+	picked, err := m.runningFor("sbx_1", "adm_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Delete(ctx, "sbx_1"); err != nil {
+		t.Fatal(err)
+	}
+	made("adm_2")
+	if err := picked.WriteFile(ctx, "/tmp/a", []byte("a"), 0o600); err == nil {
+		t.Error("a write whose guest was picked before the delete went in")
+	}
+	for name, call := range calls {
+		var refused *proto.Error
+		if err := call("adm_1"); !errors.As(err, &refused) || refused.Code != proto.ErrConflict {
+			t.Errorf("%s for the first: %v", name, err)
+		}
+	}
+	if n := reached.Load(); n != 0 {
+		t.Fatalf("%d calls for the first reached the second", n)
+	}
+	for name, call := range calls {
+		if err := errors.Join(call("adm_2"), call("")); err != nil {
+			t.Errorf("%s for the second, and from a gateway that names none: %v", name, err)
+		}
+	}
+	// One made by a host from before placements had names takes what names one, as its delete does.
+	made("")
+	if err := calls["write"]("adm_2"); err != nil {
+		t.Errorf("a write to one made for no named placement: %v", err)
 	}
 }
 

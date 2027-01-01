@@ -29,6 +29,8 @@ export interface HostExecParams {
 	 * refuses it (`conflict`), as Kantel ends the commands of the memory that boot replaced. An older host ignores it.
 	 */
 	readonly machineAt?: number;
+	/** The placement it is for (`PlacementRecord.admission`), as `sandbox.files.write` takes it (`HostMethods.fileWrite`). */
+	readonly admission?: string;
 }
 
 /** What a command ended with: `sandbox.exec`'s answer, and an ended `HostExecStatus`'s `result`. */
