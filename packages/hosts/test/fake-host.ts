@@ -5,6 +5,7 @@ import {
 	decodeStreamFrame,
 	encodeStreamFrame,
 	FILE_STREAM_WINDOW_BYTES,
+	HOST_EVENT_TAKEN,
 	HOST_FEATURES,
 	type HostError,
 	type HostExecResult,
@@ -62,6 +63,8 @@ export class FakeHost {
 	readonly calls: { readonly method: string; readonly params: { readonly [key: string]: unknown } }[] = [];
 	/** For a test: a call of a method it answers a promise for is answered once that settles (a slow host). */
 	hold?: (method: string, params: { readonly [key: string]: unknown }) => Promise<void> | undefined;
+	/** For a test: a held call (`hold`) it answers true for is said to be taken before that, its guest alone to answer yet. */
+	saysTaken?: (method: string) => boolean;
 	/** For a test: a call of a method it answers true for never reaches it. */
 	loses?: (method: string) => boolean;
 	/** The placements it was told to delete the sandbox of (`HOST_FEATURES.admissions`): it makes nothing more for them. */
@@ -343,6 +346,9 @@ export class FakeHost {
 			const makes =
 				message.method === "sandbox.create" ? sandboxId : message.method === "sandbox.fork" ? newId : undefined;
 			if (makes !== undefined) this.making.add(makes);
+			if (this.saysTaken?.(message.method ?? "") === true) {
+				this.send({ type: "event", call: message.id, event: { kind: HOST_EVENT_TAKEN, at: Date.now() } });
+			}
 			void wait.then(() => {
 				if (makes !== undefined) this.making.delete(makes);
 				this.answerCall(message, reply);

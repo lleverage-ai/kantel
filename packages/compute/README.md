@@ -51,7 +51,7 @@ carries out what it says.
 | Making and forking a sandbox | `create-plan.ts`, `machine.ts`, `shapes.ts` | `creates.ts` |
 | Starting, resuming, recovering | `boots.ts`, `boot-outcomes.ts` | `starts.ts` |
 | Stopping, pausing, deleting | `stops.ts`, `stop-outcomes.ts` | `stop-routes.ts` |
-| Moving to another host | `moves.ts` | `moves.ts` |
+| Moving to another host | `move-outcomes.ts` | `moves.ts` |
 | Upgrading an isolate | `upgrade-plan.ts` | `upgrades.ts` |
 | A lost host's sandboxes | `lost-hosts.ts`, `losses.ts`, `recreations.ts` | none |
 | What is due, and what a gateway left part way | `due.ts`, `sweep.ts`, `claims.ts` | none |

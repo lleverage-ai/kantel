@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
@@ -91,22 +92,58 @@ func (h *Host) cutInGuest(sandboxID string) {
 	}
 }
 
-// finishInGuest tells a guest that runs now, in its own time, what was cut off or came while it was stopped: what it
-// trusts, which is known to be unfinished however long ago that was, and what else cutInGuest ended.
-func (h *Host) finishInGuest(sandboxID string) {
+// trustAgain is how long after a guest failed to take its certificates it is given them again.
+var trustAgain = 30 * time.Second
+
+// guestTimers are the next time each sandbox's guest is looked at again (finishInGuest): one each.
+type guestTimers struct {
+	mu   sync.Mutex
+	next map[string]*time.Timer
+}
+
+// finishInGuest tells a guest after wait, in its own time, what was cut off, came while it was stopped or failed: what it
+// trusts, which is known to be unfinished however long ago that was, and what else cutInGuest ended. The host alone knows
+// of what it trusts once it has said it took the change (proto.EventTaken), so it asks again for as long as that fails
+// (trustStep).
+func (h *Host) finishInGuest(sandboxID string, wait time.Duration) {
+	f := &h.finishing
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if due := f.next[sandboxID]; due != nil {
+		if wait > 0 {
+			return
+		}
+		due.Stop()
+	}
+	if len(h.unfinished(sandboxID)) == 0 {
+		delete(f.next, sandboxID)
+		return
+	}
+	if f.next == nil {
+		f.next = map[string]*time.Timer{}
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(wait, func() {
+		f.mu.Lock()
+		if f.next[sandboxID] == timer {
+			delete(f.next, sandboxID)
+		}
+		f.mu.Unlock()
+		if err := h.inGuest(context.Background(), sandboxID, h.unfinished(sandboxID)...); err != nil {
+			h.logf("sandbox %s: %v", sandboxID, err)
+		}
+	})
+	f.next[sandboxID] = timer
+}
+
+// unfinished is what a guest is still to be told.
+func (h *Host) unfinished(sandboxID string) []guestStep {
 	var steps []guestStep
 	if h.cas != nil && h.cas.Unfinished(sandboxID) {
 		steps = append(steps, h.trustStep)
 	}
-	if _, cut := h.cutOff.LoadAndDelete(sandboxID); cut {
+	if _, cut := h.cutOff.Load(sandboxID); cut {
 		steps = append(steps, envStep, signingStep)
 	}
-	if len(steps) == 0 {
-		return
-	}
-	go func() {
-		if err := h.inGuest(context.Background(), sandboxID, steps...); err != nil {
-			h.logf("sandbox %s: %v", sandboxID, err)
-		}
-	}()
+	return steps
 }

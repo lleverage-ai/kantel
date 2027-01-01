@@ -67,6 +67,8 @@ type Host struct {
 	cuts   sync.Map
 	// cutOff are the sandboxes whose guest may not have been told all of what cuts ended.
 	cutOff sync.Map
+	// finishing are the guests that are to be told something later (finishInGuest).
+	finishing guestTimers
 	// undropped are the sandboxes whose upstream credentials are off their egress but maybe not off its disk
 	// (dropCredentialsOf).
 	undropped sync.Map
@@ -200,7 +202,7 @@ func New(cfg Config, version string, log *slog.Logger) (*Host, error) {
 	}
 	if mv, ok := h.tiers[microvm.Tier]; ok {
 		for _, info := range mv.List() {
-			h.finishInGuest(info.ID)
+			h.finishInGuest(info.ID, 0)
 		}
 	}
 	go h.egressLog.run()
