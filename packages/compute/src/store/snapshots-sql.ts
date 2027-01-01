@@ -9,7 +9,6 @@ import {
 	type CountedSnapshot,
 	HISTORY_ENDED,
 	type SavedForName,
-	type SavedSnapshotDisk,
 	SNAPSHOT_DEPENDENT_FIELDS,
 	type SnapshotsStore,
 	type StoredSnapshot,
@@ -30,8 +29,6 @@ import {
 	UPDATE_VERSIONED,
 	withoutNulls,
 } from "./sql.ts";
-
-const SAVED_SNAPSHOT_DISK_FIELDS = ["ref", "hostId", "sandboxId", "sandboxType", "sizeBytes"] as const;
 
 /** `SnapshotsStore` in SQL. */
 export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
@@ -290,18 +287,18 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 					: {}),
 			};
 		},
-		async listSavedSnapshotsForDisk() {
-			const refField = textField(postgres, "ref");
-			const stateField = textField(postgres, "state");
-			const where = `kind = 'snapshots' AND ${textField(postgres, "kind")} = 'saved' AND ${stateField} IN ('creating', 'ready', 'failed') AND ${refField} IS NOT NULL`;
-			const sql = postgres
-				? `WITH matched AS MATERIALIZED (
-					SELECT compute_api_jsonb(data) AS doc FROM compute_api_records WHERE ${where}
-				)
-				SELECT ${fieldsObject(true, SAVED_SNAPSHOT_DISK_FIELDS)} AS data FROM matched`
-				: `SELECT ${fieldsObject(false, SAVED_SNAPSHOT_DISK_FIELDS)} AS data FROM compute_api_records WHERE ${where}`;
-			const rows = await driver.query(sql);
-			return rows.map((row) => withoutNulls(parse<SavedSnapshotDisk>(row)));
+		async savedRefs(refs) {
+			const ref = textField(postgres, "ref");
+			// Some refs are sought by theirs: no index has the `COALESCE`, or a planner may sooner read every saved snapshot.
+			const field = (name: string) =>
+				refs === undefined ? textField(postgres, name) : `COALESCE(${textField(postgres, name)}, '')`;
+			const rows = await driver.query(
+				`SELECT DISTINCT ${ref} AS ref FROM compute_api_records
+					WHERE kind = 'snapshots' AND ${field("kind")} = 'saved' AND ${field("state")} IN ('creating', 'ready', 'failed')
+						AND ${ref} ${refs === undefined ? "IS NOT NULL" : inJson(postgres)}`,
+				refs === undefined ? [] : [JSON.stringify([...new Set(refs)])],
+			);
+			return new Set(rows.map((row) => String(row.ref)));
 		},
 		async countedSnapshotsPage({ limit, after = 0 }) {
 			const page = await counted(`${isReady} AND seq > ? ORDER BY seq LIMIT ?`, [after, limit]);

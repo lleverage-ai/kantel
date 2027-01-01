@@ -586,7 +586,7 @@ const MAX_SPLIT_ENTRIES = 10_000;
 
 /**
  * A disk measure's snapshots by snapshot (`HostDiskUsage.snapshotOwnBytes`, `snapshotShared`): left out whole when any
- * of it isn't one, and the compute plane then splits by sizes alone.
+ * of it isn't one, and the compute plane then counts none of them as saved.
  */
 function snapshotSplit(value: Record<string, unknown>): Pick<HostDiskUsage, "snapshotOwnBytes" | "snapshotShared"> {
 	const bytes = (figure: unknown): figure is number =>
