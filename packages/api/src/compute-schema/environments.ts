@@ -317,8 +317,9 @@ export const SandboxEnvironments = Type.Object(
 		rulesPending: Type.Optional(
 			Type.Boolean({
 				description:
-					"True while its host hasn't said it has the grants and protected variables these give it, as `pending` of " +
-					"its egress. Otherwise absent, as from a Kantel from before this.",
+					"True while its machine runs, or may (in `error`), and its host hasn't said it has the grants, protected " +
+					"variables and Git signing key these give it, so it may go by earlier ones: they are sent until the host " +
+					"has them. Otherwise absent, as from a Kantel from before this.",
 			}),
 		),
 	},

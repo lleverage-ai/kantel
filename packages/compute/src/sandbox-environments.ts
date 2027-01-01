@@ -52,7 +52,13 @@ export interface SandboxEnvironmentsOptions {
 	readonly access: Pick<SandboxAccess, "sandboxFor">;
 	readonly egress: Pick<
 		Egress,
-		"environmentsOf" | "pushedEgress" | "pushSecrets" | "requireEnforcing" | "requireSigningCapable" | "resolved"
+		| "environmentsOf"
+		| "hasPendingSigning"
+		| "pushedEgress"
+		| "pushSecrets"
+		| "requireEnforcing"
+		| "requireSigningCapable"
+		| "resolved"
 	>;
 	readonly emit: Events["emit"];
 	/** Puts the files and repositories a running sandbox has just been given in place. */
@@ -82,8 +88,8 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 	const { keepGoing, track } = options.work;
 	const { later, patchSandbox } = options.records;
 	const { sandboxFor } = options.access;
-	const { environmentsOf, pushedEgress, pushSecrets, requireEnforcing, requireSigningCapable, resolved } =
-		options.egress;
+	const { environmentsOf, hasPendingSigning, resolved } = options.egress;
+	const { pushedEgress, pushSecrets, requireEnforcing, requireSigningCapable } = options.egress;
 	const { environmentIn } = options.environments;
 
 	/** The environments a create names, `environment` or `environments`, in order; each once. */
@@ -154,7 +160,7 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 							allowedEmails: [...resolution.gitSigning.item.allowedEmails],
 						},
 					}),
-			...(rulesPending(backend, sandbox) ? { rulesPending: true } : {}),
+			...(rulesPending(backend, sandbox, hasPendingSigning(sandbox, environments)) ? { rulesPending: true } : {}),
 		};
 	}
 

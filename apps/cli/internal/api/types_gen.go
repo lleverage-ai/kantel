@@ -2797,7 +2797,7 @@ type SandboxEnvironments struct {
 	// In order: where two set the same variable, file, repository path or Git signing key, the later one wins.
 	Environments []SandboxEnvironment `json:"environments"`
 	GitSigning   *SandboxGitSigning   `json:"gitSigning,omitempty"`
-	// True while its host hasn't said it has the grants and protected variables these give it, as `pending` of its egress. Otherwise absent, as from a Kantel from before this.
+	// True while its machine runs, or may (in `error`), and its host hasn't said it has the grants, protected variables and Git signing key these give it, so it may go by earlier ones: they are sent until the host has them. Otherwise absent, as from a Kantel from before this.
 	RulesPending *bool  `json:"rulesPending,omitempty"`
 	SandboxID    string `json:"sandboxId"`
 }

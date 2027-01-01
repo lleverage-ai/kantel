@@ -2140,7 +2140,7 @@ A sandbox's environments, and what each gives it.
 | `sandboxId` | string | yes |  |
 | `environments` | [SandboxEnvironment](/api/reference/types/#sandboxenvironment)[] | yes | In order: where two set the same variable, file, repository path or Git signing key, the later one wins. |
 | `gitSigning` | [SandboxGitSigning](/api/reference/types/#sandboxgitsigning) | no |  |
-| `rulesPending` | boolean | no | True while its host hasn't said it has the grants and protected variables these give it, as `pending` of its egress. Otherwise absent, as from a Kantel from before this. |
+| `rulesPending` | boolean | no | True while its machine runs, or may (in `error`), and its host hasn't said it has the grants, protected variables and Git signing key these give it, so it may go by earlier ones: they are sent until the host has them. Otherwise absent, as from a Kantel from before this. |
 
 ### SandboxEnvironmentShadowed
 

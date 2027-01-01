@@ -60,14 +60,20 @@ export const egressBehind = ({
 	egressRevision !== undefined && (egressApplied ?? Number.NEGATIVE_INFINITY) < egressRevision;
 
 const takesEgress = ({ state }: StoredSandbox): boolean => SENT_AT_ONCE[state]?.includes("egress") === true;
-/**
- * Whether a sandbox may be going by earlier rules than its latest, which its host is being sent: what the API answers as
- * `pending` with its egress and `rulesPending` with its environments.
- */
-export const rulesPending = (backend: Pick<SandboxBackend, "policyUpdates">, sandbox: StoredSandbox): boolean =>
-	backend.policyUpdates !== undefined && takesEgress(sandbox) && egressBehind(sandbox);
 const takesSigning = ({ state, type }: StoredSandbox): boolean =>
 	type === "microvm" && SENT_AT_ONCE[state]?.includes("signing") === true;
+/**
+ * Whether a sandbox may be going by earlier rules than its latest, which its host is being sent: what the API answers as
+ * `pending` with its egress and, with whether its signing is behind (`hasPendingSigning`), as `rulesPending` with its
+ * environments.
+ */
+export const rulesPending = (
+	backend: Pick<SandboxBackend, "policyUpdates">,
+	sandbox: StoredSandbox,
+	signingBehind = false,
+): boolean =>
+	backend.policyUpdates !== undefined &&
+	((takesEgress(sandbox) && egressBehind(sandbox)) || (takesSigning(sandbox) && signingBehind));
 
 /** A sandbox in `error` its host doesn't have: no machine of it is left to hold what it had, and its next boot reads it. */
 const goneFrom = (sandbox: Pick<StoredSandbox, "state">, error: unknown): boolean =>
@@ -336,9 +342,17 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 	};
 	const pushedEgress: EgressDelivery["pushedEgress"] = async (sandbox, how) => {
 		if (backend.policyUpdates === undefined) return sandbox;
-		const sent = Promise.all([egress.push(sandbox), how?.signing === true ? signing.push(sandbox) : undefined]);
-		const [taken] = (await atMost(sent, TAKEN_WITHIN_MS)) ?? [];
-		return taken === true ? { ...sandbox, egressApplied: sandbox.egressRevision } : sandbox;
+		const signs = how?.signing === true;
+		const [taken] = await Promise.all([
+			atMost(egress.push(sandbox), TAKEN_WITHIN_MS),
+			signs ? atMost(signing.push(sandbox), TAKEN_WITHIN_MS) : undefined,
+		]);
+		const held = taken === true ? { ...sandbox, egressApplied: sandbox.egressRevision } : sandbox;
+		// What its host has of its signing, and the floor that was sent with it, are only on the record.
+		const latest = signs ? await store.sandboxes.get(sandbox.id) : undefined;
+		if (latest === undefined) return held;
+		const { signingFloor, signingApplied, signingAppliedState } = latest;
+		return { ...held, signingFloor, signingApplied, signingAppliedState };
 	};
 
 	const pushSecrets = (sandboxes: readonly StoredSandbox[]) => {
