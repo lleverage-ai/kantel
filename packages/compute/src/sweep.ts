@@ -15,6 +15,7 @@ import { egressBehind } from "./egress-delivery.ts";
 import { environmentIdsOf, signingVersionOf } from "./environment-resolution.ts";
 import type { Evacuations } from "./evacuations.ts";
 import type { Expiry } from "./expiry.ts";
+import type { HostAdmin } from "./host-admin.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { LostHosts } from "./lost-hosts.ts";
 import type { Moves } from "./moves.ts";
@@ -77,6 +78,7 @@ export interface SweepOptions {
 	readonly upgrades: Pick<Upgrades, "settleStuckUpgrade">;
 	readonly recreations: Pick<Recreations, "retryStaleRecreate" | "settleLostCreate">;
 	readonly lostHosts: Pick<LostHosts, "markLostHosts">;
+	readonly hostAdmin: Pick<HostAdmin, "finishRevocations">;
 	readonly evacuations: Pick<Evacuations, "carryOnEvacuation" | "evacuating" | "settleEndedEvacuation">;
 	readonly snapshotBytes: Pick<SnapshotBytes, "expireSnapshots" | "keepEverySnapshotsCopies">;
 	readonly stickyDisks: Pick<StickyDisks, "sweepStickyDisks">;
@@ -132,6 +134,7 @@ export function createSweep(options: SweepOptions): Sweep {
 	const { settleStuckUpgrade } = options.upgrades;
 	const { retryStaleRecreate, settleLostCreate } = options.recreations;
 	const { markLostHosts } = options.lostHosts;
+	const { finishRevocations } = options.hostAdmin;
 	const { carryOnEvacuation, evacuating, settleEndedEvacuation } = options.evacuations;
 	const { expireSnapshots, keepEverySnapshotsCopies } = options.snapshotBytes;
 	const { sweepStickyDisks } = options.stickyDisks;
@@ -532,6 +535,8 @@ export function createSweep(options: SweepOptions): Sweep {
 				keepGoing(sweepStickyDisks(), "sticky-disks");
 				// Hosts away past the deadline: their sandboxes fenced and lost, in the background (one pass at a time).
 				if (!scanOnly) keepGoing(markLostHosts(at), "lost-hosts");
+				// As the duties have it in a turn of its own.
+				if (!scanOnly) keepGoing(finishRevocations(), "revocations");
 				if (at - copiesKeptAt >= SNAPSHOT_COPIES_EVERY_MS) {
 					copiesKeptAt = at;
 					keepGoing(keepEverySnapshotsCopies(SNAPSHOT_COPIES_EVERY_MS), "snapshot-copies");
