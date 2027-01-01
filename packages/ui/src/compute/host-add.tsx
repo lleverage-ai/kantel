@@ -142,7 +142,6 @@ function AddHostBody({
 				onJoined={onJoined}
 				poll={poll}
 				onBlocked={onBlocked}
-				after={poll && blocked ? <JoinWaiting /> : undefined}
 			/>
 			<Disclosure summary="Name and labels">
 				<div className="flex min-w-0 flex-col gap-3">

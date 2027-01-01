@@ -1,13 +1,13 @@
 // Adding a host (compute console): the one-time join command to run on the new machine, made as soon as it shows,
 // then a wait for the machine to join. Add host's dialog and the first run's first step share it. Where the address in
 // the command is the control plane's loopback (a default install's `http://127.0.0.1:58090`), no other machine could
-// follow it: a warning says so and, for a super-admin, takes the address hosts should use instead, then makes the
-// command again with it. It is made again too once its token has run out.
+// follow it: it is for this machine, and for another a super-admin gives the address hosts should use first, which the
+// command is then made again with. It is made again too once its token has run out.
 
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "../primitives/button.tsx";
 import { useNow } from "../primitives/clock.ts";
-import { Disclosure, TextField } from "../primitives/controls.tsx";
+import { SegmentedControl, TextField } from "../primitives/controls.tsx";
 import { useLoad } from "../primitives/load.ts";
 import { CommandBlock } from "../primitives/one-time-secret.tsx";
 import { afterOnScreen, usePageShown } from "../primitives/page-shown.ts";
@@ -44,12 +44,9 @@ export interface HostJoinCommandProps {
 	readonly onJoined?: (host: Host) => void;
 	/** Stops reading the hosts, for a story whose fixtures never change. */
 	readonly poll?: boolean;
-	/**
-	 * Under the command and what the machine needs, and folded with them while hosts can't reach the console: the wait
-	 * for the host, which only means something once the command can be run.
-	 */
+	/** Under the command and what the machine needs, where there is a command to run: the wait for the host. */
 	readonly after?: ReactNode;
-	/** Whether hosts can't reach the console, so the address is the step's first job: told once known, and as it changes. */
+	/** Whether there is no command for the machine chosen until hosts have an address: told once known, and as it changes. */
 	readonly onBlocked?: (blocked: boolean) => void;
 }
 
@@ -59,7 +56,8 @@ export function looksLikeOrigin(text: string): boolean {
 }
 
 /**
- * The join command, the loopback warning when it needs one, what the machine needs, and the wait for it. Makes a
+ * The join command, which machine it is for where its address is only this one's, what the machine needs, and the wait
+ * for it. Makes a
  * new command whenever `input` changes, the public URL is set, or the last one has run out while the page is on screen.
  */
 export function HostJoinCommand({
@@ -124,13 +122,14 @@ export function HostJoinCommand({
 	useEffect(() => {
 		if (ranOut && shown) setGeneration((value) => value + 1);
 	}, [ranOut, shown]);
-	// While other machines can't reach the console, the command works only on this machine: say so before it, with the
-	// field that fixes it, so the address is set before the command is copied.
+	// While other machines can't reach the console, the command works only on this machine: another needs the address first.
 	const unreachable = url?.loopback === true && source.publicUrl !== undefined;
+	const [machine, setMachine] = useState<"this" | "another">("this");
+	const blocked = unreachable && machine === "another";
 	const urlRead = publicUrl.state.status !== "loading";
 	useEffect(() => {
-		if (urlRead) onBlocked?.(unreachable);
-	}, [onBlocked, urlRead, unreachable]);
+		if (urlRead) onBlocked?.(blocked);
+	}, [onBlocked, urlRead, blocked]);
 	const command =
 		baseline.error !== undefined && baseline.known === undefined ? (
 			<Notice level="error">{baseline.error}</Notice>
@@ -170,32 +169,35 @@ export function HostJoinCommand({
 				.
 			</p>
 		) : null;
-	const warning = unreachable ? (
-		<LoopbackWarning
-			url={url}
-			onSave={async (next) => {
-				const saved = await (source.publicUrl as NonNullable<HostsSource["publicUrl"]>).set(next);
-				setShownUrl(saved);
-				setGeneration((value) => value + 1);
-			}}
-		/>
+	// Out of sight rather than gone while this machine is chosen: what was typed stays, and an address being saved is
+	// still the only one.
+	const address = unreachable ? (
+		<div hidden={!blocked}>
+			<LoopbackWarning
+				url={url}
+				onSave={async (next) => {
+					const saved = await (source.publicUrl as NonNullable<HostsSource["publicUrl"]>).set(next);
+					setShownUrl(saved);
+					setGeneration((value) => value + 1);
+				}}
+			/>
+		</div>
 	) : null;
 	return (
 		<div className="kt-host-join flex min-w-0 flex-col gap-3">
-			{/* Before the command, not instead of it: it runs as it is on this machine, and the field fixes it for others. */}
-			{warning}
-			{/* While other machines can't reach the console, the address is the one thing to do: the command, which works on
-			    this machine only, waits behind a fold rather than inviting a copy that fails on the host. */}
 			{unreachable ? (
-				<Disclosure summary="Run it on this machine instead">
-					<div className="flex min-w-0 flex-col gap-3">
-						{command}
-						{requirements}
-						{slow}
-						{after}
-					</div>
-				</Disclosure>
-			) : (
+				<SegmentedControl
+					label="Which machine to add"
+					options={[
+						{ value: "this", label: "This machine" },
+						{ value: "another", label: "Another machine" },
+					]}
+					value={machine}
+					onChange={setMachine}
+				/>
+			) : null}
+			{address}
+			{blocked ? null : (
 				<>
 					{command}
 					{requirements}

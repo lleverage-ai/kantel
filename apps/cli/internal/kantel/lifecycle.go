@@ -94,7 +94,8 @@ func resumeCommand() *cli.Command {
 }
 
 func recoverCommand() *cli.Command {
-	return lifecycle("recover", "Restart the machine of a sandbox that is stuck or in error", []cli.Flag{noWaitFlag}, nil,
+	return lifecycle("recover", "Restart a sandbox that isn't answering or that resume couldn't start: its files stay, its memory goes", []cli.Flag{noWaitFlag},
+		[]cli.Example{{What: "Restart one that stopped answering (one in error: try kantel resume first, which keeps its memory)", Line: "kantel recover sbx_4kq9x2mt"}},
 		func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
 			if c.Bool("no-wait") {
 				return client.RecoverSandbox(c.Ctx, id, api.RecoverSandboxBody{}, api.Raw(raw))

@@ -259,7 +259,7 @@ func eventsCommand() *cli.Command {
 				if typ != nil {
 					next += " --type " + ShellQuote(*typ)
 				}
-				return cli.Table(c.Style, []string{"TIME", "TYPE", "ON", "DETAIL"}, rows) + More(page.NextCursor, next)
+				return cli.Table(c.Style, []string{"TIME", "TYPE", "ON", "DETAIL"}, rows) + More(c, page.NextCursor, next)
 			})
 			return nil
 		},

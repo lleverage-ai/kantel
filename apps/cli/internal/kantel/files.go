@@ -202,7 +202,7 @@ func psCommand() *cli.Command {
 					rows = append(rows, []string{command.ID, c.Style.State(state), cli.Ago(command.StartedAt, now(c)), took, shortLine(command.Command)})
 				}
 				return cli.Table(c.Style, []string{"ID", "STATE", "STARTED", "TOOK", "COMMAND"}, rows) +
-					More(page.NextCursor, "kantel ps "+id)
+					More(c, page.NextCursor, "kantel ps "+id)
 			})
 			return nil
 		},
@@ -251,7 +251,7 @@ func filesLsCommand() *cli.Command {
 				return err
 			}
 			c.Emit(raw, list, func() string {
-				return fileTable(c, list) + More(list.NextCursor, "kantel files ls "+id+" "+list.Path)
+				return fileTable(c, list) + More(c, list.NextCursor, "kantel files ls "+id+" "+list.Path)
 			})
 			return nil
 		},
