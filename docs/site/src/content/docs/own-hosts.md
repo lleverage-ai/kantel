@@ -26,7 +26,7 @@ kantel hosts add my-laptop                  # into your personal account
 kantel hosts add build-box --account acc_…  # into an organisation
 ```
 
-It prints a one-line command with a one-use `kth_…` token that is valid for an hour (`--expires <minutes>` changes this). Run that command on the machine as root:
+It prints a one-line command with a one-use `kth_…` token that is valid for an hour (`--expires 1d` makes it a day). Run that command on the machine as root:
 
 ```sh
 curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --url https://app.kantel.dev --token kth_…

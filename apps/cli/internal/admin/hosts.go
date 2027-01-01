@@ -19,9 +19,8 @@ import (
 // The hosts: the Linux machines that run sandboxes.
 
 var (
-	hostIDArg  = []cli.Arg{{Name: "hostId"}}
-	joinToken  = regexp.MustCompile(`kth_\S+`)
-	wholeValue = regexp.MustCompile(`^\d+$`)
+	hostIDArg = []cli.Arg{{Name: "hostId"}}
+	joinToken = regexp.MustCompile(`kth_\S+`)
 )
 
 // redact is text with its join token hidden: token itself, and anything that looks like one.
@@ -217,7 +216,7 @@ func hosts(sys System) cli.Section {
 				{Name: "name", Type: cli.String, Value: "<name>", Description: "The host's name"},
 				{Name: "label", Type: cli.String, Multiple: true, Value: "<k=v>", Description: "A label; repeat for more"},
 				{Name: "pool", Type: cli.String, Value: "<pool>", Description: "The pool it joins, an ID or name; default the default pool"},
-				{Name: "expires-minutes", Type: cli.String, Value: "<n>", Description: "How long the token works (default 60)"},
+				{Name: "expires-minutes", Type: cli.String, Value: "<time>", Description: "How long the token works, " + cli.TimeUnits + " (default 60)"},
 				{Name: "ssh", Type: cli.String, Value: "<user@machine>", Description: "Run the join command on that machine now, over ssh"},
 			},
 			Details: "The machine needs Linux with /dev/kvm for microVMs, curl and root. It dials out to the control plane, so it\n" +
@@ -389,10 +388,10 @@ func hostAdd(c *cli.Context, sys System) error {
 	if len(labels) > 0 {
 		body.Labels = labels
 	}
-	if minutes, ok := c.Str("expires-minutes"); ok {
-		n, err := strconv.ParseInt(minutes, 10, 64)
-		if !wholeValue.MatchString(minutes) || err != nil {
-			return cli.Usage("--expires-minutes is a whole number")
+	if expires, ok := c.Str("expires-minutes"); ok {
+		n, err := cli.Minutes(expires, "--expires-minutes", 5)
+		if err != nil {
+			return err
 		}
 		body.ExpiresInMinutes = &n
 	}

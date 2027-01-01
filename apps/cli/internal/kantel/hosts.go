@@ -266,7 +266,7 @@ func ownHosts() cli.Section {
 			Flags: []cli.Flag{
 				{Name: "label", Type: cli.String, Multiple: true, Value: "<K=V>", Description: "A label for the host; repeat it"},
 				{Name: "pool", Type: cli.String, Value: "<pool>", Description: "The pool it joins, an ID or name; default the account's default pool"},
-				{Name: "expires", Type: cli.String, Value: "<minutes>", Description: "How long the token lasts, 5 to 10080; default 60"},
+				{Name: "expires", Type: cli.String, Value: "<time>", Description: "How long the token lasts, " + cli.TimeUnits + ": 5m to 7d (default 60)"},
 			},
 			Details: "It prints a one-line command to run on the machine, as root. kantel-host installs, dials out to\n" +
 				"Kantel and keeps that connection open: the machine needs no inbound port and may sit behind NAT.\n" +
@@ -278,7 +278,7 @@ func ownHosts() cli.Section {
 				if err != nil {
 					return err
 				}
-				expires, err := Whole(c, "expires", 5)
+				expires, err := Minutes(c, "expires", 5)
 				if err != nil {
 					return err
 				}

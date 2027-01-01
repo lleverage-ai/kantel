@@ -31,8 +31,8 @@ var (
 		Description: "The image microVMs are on; no other is taken"}
 	noWaitFlag = cli.Flag{Name: "no-wait", Type: cli.Bool, Description: "Answer at once rather than once it runs"}
 	cursorFlag = cli.Flag{Name: "cursor", Type: cli.String, Value: "<cursor>", Description: "The next page, from a list's More"}
-	idleStop   = cli.Flag{Name: "idle-stop", Type: cli.String, Value: "<minutes|never>",
-		Description: "Also stop once it goes this long unused: no command, SSH, desktop, browser or port traffic"}
+	idleStop   = cli.Flag{Name: "idle-stop", Type: cli.String, Value: "<time|never>",
+		Description: "Also stop once it goes this long unused, " + cli.TimeUnits + ": no command, SSH, desktop, browser or port traffic"}
 )
 
 // sizeOf is --size: one of the API's size names.
@@ -346,19 +346,20 @@ func sandboxes() cli.Section {
 		},
 		{
 			Name:    "extend",
-			Summary: "Move a sandbox's auto-stop to this many minutes from now, or change its idle stop",
-			Args:    []cli.Arg{{Name: "sandbox"}, {Name: "minutes", Optional: true}},
+			Summary: "Move a sandbox's auto-stop to this long from now, or change its idle stop",
+			Args:    []cli.Arg{{Name: "sandbox"}, {Name: "time", Optional: true}},
 			Flags:   []cli.Flag{idleStop},
-			Details: "kantel extend <sandbox> 120 moves its stop to two hours from now. kantel extend <sandbox> --idle-stop 30 stops it\n" +
-				"once it goes 30 minutes unused, counting from now; --idle-stop never turns that off. Both may be given.",
+			Details: "<time> is " + cli.TimeUnits + ": kantel extend <sandbox> 2h moves its stop to two hours from now.\n" +
+				"kantel extend <sandbox> --idle-stop 30m stops it once it goes 30 minutes unused, counting from now;\n" +
+				"--idle-stop never turns that off. Both may be given.",
 			Run: func(c *cli.Context) error {
 				body := api.UpdateSandboxBody{}
 				if m, ok := c.Optional(1); ok {
-					n, err := WholeOf(m, "minutes", 1)
+					n, err := cli.Minutes(m, "<time>", 1)
 					if err != nil {
 						return err
 					}
-					body.ExtendMinutes = n
+					body.ExtendMinutes = &n
 				}
 				idle, err := MinutesOrNever(c, "idle-stop")
 				if err != nil {
@@ -366,7 +367,7 @@ func sandboxes() cli.Section {
 				}
 				body.IdleStopMinutes = idle
 				if body.ExtendMinutes == nil && !idle.Set {
-					return cli.Usage("give the minutes to extend it by, or --idle-stop <minutes|never>")
+					return cli.Usage("give the time to extend it by, or --idle-stop <time|never>")
 				}
 				client, err := Client(c)
 				if err != nil {
@@ -469,7 +470,7 @@ func newCommand() *cli.Command {
 			{Name: "name", Type: cli.String, Value: "<name>", Description: "Default: a generated name"},
 			{Name: "from", Type: cli.String, Value: "<snapshot>", Description: "Start from a snapshot's ID or a saved one's name"},
 			imageFlag,
-			{Name: "auto-stop", Type: cli.String, Value: "<minutes|never>", Description: "Stop by itself this long after it starts (default 60)"},
+			{Name: "auto-stop", Type: cli.String, Value: "<time|never>", Description: "Stop by itself this long after it starts, " + cli.TimeUnits + " (default 60)"},
 			{Name: "idle-stop", Type: cli.String, Value: idleStop.Value, Description: idleStop.Description + " (default never)"},
 			{Name: "label", Type: cli.String, Multiple: true, Value: "<k=v>", Description: "A label; repeat for more"},
 			{Name: "env", Type: cli.String, Short: "e", Multiple: true, Value: "<K=V|env>",
@@ -516,14 +517,14 @@ func newCommand() *cli.Command {
 			"holds its sandbox's memory (saved with --memory) has that sandbox's machine, and Kantel refuses another.\n" +
 			"Without them, a sandbox from a snapshot is the machine the snapshot was taken of.\n\n" +
 			"--idle-stop stops it once nobody has used it for that long, beside --auto-stop's lifetime: with\n" +
-			"--auto-stop never --idle-stop 30 it runs while people use it, and stops 30 minutes after they stop. Its\n" +
+			"--auto-stop never --idle-stop 30m it runs while people use it, and stops 30 minutes after they stop. Its\n" +
 			"disk is kept; kantel resume starts it again. A request to a hosted port of a stopped sandbox gets a page\n" +
 			"saying it is stopped and why: it doesn't wake it.\n\n" +
 			"--on puts it on one host: one of the account's own hosts, or for a super-admin any host. It stays there,\n" +
 			"as every sandbox stays on the host it was placed on. Without it, Kantel picks the host.",
 		Examples: []cli.Example{
 			{What: "A microVM: a full Linux with root, Docker and SSH", Line: "kantel new"},
-			{What: "A bigger one, with a name, that stops after 30 minutes unused", Line: "kantel new --vcpus 8 --memory 16 --name ci --idle-stop 30"},
+			{What: "A bigger one, with a name, that stops after 30 minutes unused", Line: "kantel new --vcpus 8 --memory 16 --name ci --idle-stop 30m"},
 			{What: "An isolate, for commands that need no more than a shell, Node.js or Python", Line: "kantel new --type isolate"},
 			{What: "One from a saved snapshot, keeping only its ID for a script", Line: "id=$(kantel new --from monorepo-ci --json | jq -r .id)"},
 			{What: "One with two environments, where npm wins over backend", Line: "kantel new --env backend --env npm"},

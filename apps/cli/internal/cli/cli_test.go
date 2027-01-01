@@ -51,6 +51,22 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestMinutes(t *testing.T) {
+	for given, want := range map[string]int64{"5": 5, "30": 30, "30m": 30, "2h": 120, "1d": 1440, "30d": 43200} {
+		if got, err := Minutes(given, "--idle-stop", 5); err != nil || got != want {
+			t.Errorf("%s: %d, %v", given, got, err)
+		}
+	}
+	for _, given := range []string{"", "0", "4m", "-5", "1.5h", "30s", "1h30m", "2 h", "never", "99999999999999999999", "9223372036854775807d"} {
+		_, err := Minutes(given, "--idle-stop", 5)
+		var refused *Error
+		want := `--idle-stop must be a time of at least 5 min, in minutes, or as 30m, 2h or 1d, not "` + given + `"`
+		if !errors.As(err, &refused) || refused.Exit != ExitUsage || refused.Message != want {
+			t.Errorf("%q: %v", given, err)
+		}
+	}
+}
+
 func TestNearest(t *testing.T) {
 	words := []string{"new", "list", "info", "snapshot", "sizes", "stop", "start"}
 	for typed, want := range map[string]string{"nwe": "new", "lsit": "list", "snap": "snapshot", "stpo": "stop"} {

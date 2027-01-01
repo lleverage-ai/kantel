@@ -2,6 +2,8 @@ package kantel
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -131,6 +133,33 @@ func TestErrorsAndExitCodes(t *testing.T) {
 
 	r = run(t, []string{"snapshot", "lsit"}, opts{})
 	eq(t, "subcommand typo exit", r.Code, 2)
+}
+
+// Each command that takes a time reads it alike, and sends Kantel minutes: a bare number is minutes still.
+func TestTimesAreMinutesOrHaveAUnit(t *testing.T) {
+	r := routes{
+		"POST /v1/sandboxes":               func(call) any { return sandbox(nil) },
+		"PATCH /v1/sandboxes/sbx_test1":    func(call) any { return sandbox(nil) },
+		"POST /v1/sandboxes/sbx_test1/ssh": func(call) any { return kantelError(404, "not_found", "No") },
+	}
+	for line, want := range map[string]string{
+		"new --auto-stop 1d --idle-stop 30m":                 `{"autoStopMinutes":1440,"idleStopMinutes":30,"type":"auto","wait":true}`,
+		"new --auto-stop never --idle-stop 90":               `{"autoStopMinutes":null,"idleStopMinutes":90,"type":"auto","wait":true}`,
+		"extend sbx_test1 120":                               `{"extendMinutes":120}`,
+		"extend sbx_test1 2h --idle-stop never":              `{"extendMinutes":120,"idleStopMinutes":null}`,
+		"ssh sbx_test1 --public-key id.pub --ttl 1h --print": `{"publicKey":"ssh-ed25519 AAAA me","ttlMinutes":60}`,
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "id.pub"), []byte("ssh-ed25519 AAAA me\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := run(t, strings.Fields(line), opts{routes: r, configDir: dir})
+		if len(got.Calls) == 0 {
+			t.Errorf("%s: no call, %s", line, got.Stderr)
+			continue
+		}
+		jsonEq(t, line, got.Calls[0].Body, want)
+	}
 }
 
 func TestNewSendsWhatWasAsked(t *testing.T) {
