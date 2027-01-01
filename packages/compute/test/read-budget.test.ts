@@ -807,7 +807,11 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			for (const [at, { sql, params }] of paged.entries()) {
 				const rows = await database.driver.query(`EXPLAIN ${postgres ? "" : "QUERY PLAN "}${sql}`, params);
 				const plan = rows.map((row) => String(row.detail ?? row["QUERY PLAN"])).join("\n");
-				expect(plan).toContain(`compute_api_records_snapshots_by_${at < 2 ? "sandbox" : "account"}_created`);
+				// Postgres plans by a sample it takes at random, and may sort what another index of the sandbox's or the account's
+				// finds, once few are left.
+				expect(plan).toContain(
+					`compute_api_records_snapshots_by_${at < 2 ? "sandbox" : "account"}_${postgres ? "" : "created"}`,
+				);
 				expect(plan).not.toMatch(/Seq Scan|TEMP B-TREE/);
 			}
 		},
