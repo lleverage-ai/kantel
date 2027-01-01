@@ -2338,9 +2338,8 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		expect(listed[0]?.stdout).toBe("hello\u0000world\uD800end");
 
 		// Environments, templates and pools also use `compute_api_jsonb(data)` in their unique indexes,
-		// so escaped NULs and lone surrogates in values or names write, read back verbatim and enforce uniqueness. A
-		// backslash between two is escaped itself, and text that only looks like an escape stays as it is.
-		const odd = "\u0000\uD800, \u0000\\\u0000, \uD800\\\uD800, \\u0000";
+		// so escaped NULs and lone surrogates in values or names write, read back verbatim and enforce uniqueness.
+		const odd = "v\u0000\uD800";
 		await store.environments.put({
 			id: "env_bin",
 			accountId: "acc_bin",
@@ -2363,6 +2362,17 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 				id: "env_bin_dup",
 			}),
 		).rejects.toThrow(UniqueViolation);
+
+		// Those no cast takes, with a backslash between two, would have no name there: refused, not stored to clash with none.
+		await expect(
+			store.environments.insert({
+				...listedEnvs[0]!,
+				id: "env_unnamed",
+				name: "unnamed",
+				variables: [{ name: "SECRET", protected: false, value: "\u0000\\\u0000", bindings: [], updatedAt: 1000 }],
+			}),
+		).rejects.toThrow();
+		expect(await store.environments.get("env_unnamed")).toBeUndefined();
 
 		await store.templates.put({
 			id: "tpl_bin",

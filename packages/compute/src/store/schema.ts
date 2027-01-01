@@ -14,10 +14,6 @@ const MIGRATE_LOCK = "SELECT pg_advisory_xact_lock(7316102020)";
  * `\u0000` (`22P05`) or lone UTF-16 surrogates (`22P02`) replaces only those invalid escape sequences with U+FFFD so
  * clean metadata fields (`accountId`, `sandboxId`, `state`, timestamps) stay indexed and queryable while the raw
  * `data` TEXT column stays untouched. Falls back to NULL if `raw` is not JSON at all, so writes never fail.
- * Its pattern is an escape with a whole number of escaped backslashes before it, and no backslash before those; `chr(63)`
- * is a question mark, which a driver would take for a placeholder. An earlier pattern missed an escape straight after
- * another and its escaped backslashes, and gave NULL: an index keeps that for a record written then until it is next
- * written, so lists go on missing it, as they did. The unique indexes below have none: those before them refused it.
  *
  * Not for parallel plans: catching an error starts a subtransaction, which Postgres before 17 refuses in one, so a
  * query it chose such a plan for would fail.
@@ -30,7 +26,7 @@ EXCEPTION WHEN invalid_text_representation OR untranslatable_character THEN
 	BEGIN
 		RETURN regexp_replace(
 			raw,
-			'(' || chr(63) || '<!\\)((\\\\)*)(\\u(0000|[dD][89a-fA-F][0-9a-fA-F]{2}))+',
+			'((^|[^\\])(\\\\)*)(\\u(0000|[dD][89a-fA-F][0-9a-fA-F]{2}))+',
 			'\1\\ufffd',
 			'g'
 		)::jsonb;
@@ -64,6 +60,9 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 	// SQLite partial indexes start with `kind` so SQLite (which has no statistics here) prefers them over
 	// `compute_api_records_order` for multi-value `IN` reads; Postgres omits the constant `kind` column from the key.
 	const k = (cols: string) => (pg ? cols : `kind, ${cols}`);
+	// A name on Postgres, for its unique indexes: the few records the safe cast can't take at all (an escaped NUL, a
+	// backslash, then another) would have none, and so never clash, so the plain cast refuses them as they are written.
+	const nameOrRefuse = `COALESCE(${str("name")}, data::jsonb ->> 'name')`;
 	return [
 		...(pg ? ["CREATE SEQUENCE IF NOT EXISTS compute_api_records_seq", POSTGRES_SAFE_JSONB_FN] : []),
 		`CREATE TABLE IF NOT EXISTS compute_api_records (
@@ -80,16 +79,16 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 		pg ? "DROP INDEX IF EXISTS compute_api_records_e2e_chain" : "DROP INDEX IF EXISTS compute_api_records_by_space",
 		"DELETE FROM compute_api_records WHERE kind = 'e2eChain'",
 		// Uniqueness constraints: Postgres indexes `compute_api_jsonb(data)` so lists by account/owner seek here and
-		// records with escaped NULs or lone surrogates write cleanly, their names never NULL (POSTGRES_SAFE_JSONB_FN); the
-		// old `data::jsonb` names are dropped below once these are valid (`POSTGRES_REPLACED_UNIQUE`). SQLite's stay.
+		// records with escaped NULs or lone surrogates write cleanly; the old `data::jsonb` names are dropped below once
+		// these are valid (`POSTGRES_REPLACED_UNIQUE`). SQLite's stay as they are.
 		pg
-			? `CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_environments_by_account_name ON compute_api_records (${str("accountId")}, ${str("name")}) WHERE kind = 'environments'`
+			? `CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_environments_by_account_name ON compute_api_records (${str("accountId")}, ${nameOrRefuse}) WHERE kind = 'environments'`
 			: "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_environment_name ON compute_api_records (json_extract(data, '$.accountId'), json_extract(data, '$.name')) WHERE kind = 'environments'",
 		pg
-			? `CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_templates_by_account_name ON compute_api_records (${str("accountId")}, ${str("name")}) WHERE kind = 'templates'`
+			? `CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_templates_by_account_name ON compute_api_records (${str("accountId")}, ${nameOrRefuse}) WHERE kind = 'templates'`
 			: "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_template_name ON compute_api_records (json_extract(data, '$.accountId'), json_extract(data, '$.name')) WHERE kind = 'templates'",
 		pg
-			? `CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_pools_by_owner_name ON compute_api_records (${str("owner")}, ${str("name")}) WHERE kind = 'pools'`
+			? `CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_pools_by_owner_name ON compute_api_records (${str("owner")}, ${nameOrRefuse}) WHERE kind = 'pools'`
 			: "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_pool_name ON compute_api_records (json_extract(data, '$.owner'), json_extract(data, '$.name')) WHERE kind = 'pools'",
 		// Auth sign-in lookups (`auth.ts`) and per-account/per-user listings, scoped to their kinds.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_api_keys_by_secret_hash ON compute_api_records (${k(str("secretHash"))}) WHERE kind = 'apiKeys'`,

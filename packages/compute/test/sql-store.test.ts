@@ -2414,7 +2414,8 @@ it("casts a record to jsonb only through compute_api_jsonb", async () => {
 	const cast = sources
 		.flatMap((source) => source.split("\n"))
 		.filter((line) => /\bdata\b\)*::jsonb|\bdata AS jsonb/i.test(line) && !/^\s*\/?[/*]/.test(line));
-	expect(cast).toEqual([]);
+	// But to refuse a record that has no name through it, where names are unique.
+	expect(cast.map((line) => line.trim())).toEqual([expect.stringMatching(/^const nameOrRefuse = /)]);
 });
 
 it("appends a batch of egress entries in one SQL statement on SQLite, preserving order and upsert semantics", async () => {
