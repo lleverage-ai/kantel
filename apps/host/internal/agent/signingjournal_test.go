@@ -335,13 +335,13 @@ func TestASignatureWhoseDecisionCantBeKeptIsRefused(t *testing.T) {
 		t.Fatalf("on disk %v, want %v", got, want)
 	}
 
-	for range signingBuffer - 2 {
-		b.add(signed)
+	for i := range signingBuffer - 2 {
+		b.add(proto.SigningRecord{SandboxID: fmt.Sprintf("sbx_%d", i%8), Allowed: true})
 	}
 	if err := b.record(signed); !errors.Is(err, errSigningFull) {
 		t.Fatalf("with no room: %v", err)
 	}
-	if n := b.allowed(); n != signingBuffer {
+	if n, _ := b.allowed(""); n != signingBuffer {
 		t.Fatalf("%d signatures kept of %d", n, signingBuffer)
 	}
 	b.acked(w.sent[0].SigningBatch)
@@ -352,8 +352,47 @@ func TestASignatureWhoseDecisionCantBeKeptIsRefused(t *testing.T) {
 	unread := filepath.Join(t.TempDir(), "decisions")
 	blocked(t, unread, true)
 	_, b = journalled(t, "next", unread, true)
-	if err := b.record(signed); !errors.Is(err, errSigningUnwritten) || b.allowed() != 0 {
+	if err := b.record(signed); !errors.Is(err, errSigningUnwritten) || b.buf[0].Allowed {
 		t.Fatalf("with a journal that can't be read: %v", err)
+	}
+}
+
+// A sandbox that signs over and over while Kantel is away is refused past its share, and after the host starts again too:
+// the host's others sign on. It signs again once Kantel has stored some of its own.
+func TestOneSandboxDoesntUseUpTheRoomForSignatures(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "decisions")
+	_, b := journalled(t, "first", path, true)
+	sign := func(sandboxID string) error {
+		return b.record(proto.SigningRecord{SandboxID: sandboxID, Allowed: true})
+	}
+	for range signingShare - 1 {
+		b.add(proto.SigningRecord{SandboxID: "sbx_busy", Allowed: true})
+	}
+	if err := sign("sbx_busy"); err != nil {
+		t.Fatalf("within its share: %v", err)
+	}
+	if err := sign("sbx_busy"); !errors.Is(err, errSigningFull) {
+		t.Fatalf("past its share: %v", err)
+	}
+	if err := sign("sbx_other"); err != nil {
+		t.Fatalf("another, with room: %v", err)
+	}
+	b.close()
+
+	w, b := journalled(t, "second", path, true)
+	// Refused over and over, it takes nothing from the others either.
+	for range signingBuffer {
+		if err := sign("sbx_busy"); !errors.Is(err, errSigningFull) {
+			t.Fatalf("past its share, the host started again: %v", err)
+		}
+	}
+	if err := sign("sbx_other"); err != nil {
+		t.Fatalf("another, the host started again: %v", err)
+	}
+	b.flush()
+	b.acked(w.sent[0].SigningBatch)
+	if err := sign("sbx_busy"); err != nil {
+		t.Fatalf("with some of its own stored: %v", err)
 	}
 }
 
