@@ -174,9 +174,11 @@ kantel stop sbx_g2yy5jhyqr
 kantel resume sbx_g2yy5jhyqr
 ```
 
+When a sandbox isn't working, `kantel info` says what to type next, and so does a `start`, `resume` or `recover` that ends in error.
+
 Wherever a command takes a `<sandbox>`, give its ID or its name. An ID always wins. A name is looked up in the account you act in, stopped sandboxes included, and when several share it the command lists them and does nothing.
 
-`kantel list` shows your running sandboxes, and says on stderr how many it leaves out and in which state (`--all` for those too, `--mine` for only your own, not the ones others share in an organisation, and `--on <host>` for those on one host), `kantel info <sandbox>` one of them, `kantel fork <sandbox> --count 3` makes copies (and exits `1` if any couldn't start), and `kantel delete <sandbox> --yes` erases one for good. For a sandbox that isn't working, `info`, and a `start`, `resume` or `recover` that ends in error, say what to type next. `stop`, `start`, `resume`, `recover` and `delete` take several: `kantel stop web api worker`.
+`kantel list` shows your running sandboxes, and says on stderr how many it leaves out and in which state (`--all` for those too, `--mine` for only your own, not the ones others share in an organisation, and `--on <host>` for those on one host), `kantel info <sandbox>` one of them, `kantel fork <sandbox> --count 3` makes copies (and exits `1` if any couldn't start), and `kantel delete <sandbox> --yes` erases one for good. `stop`, `start`, `resume`, `recover` and `delete` take several: `kantel stop web api worker`.
 
 A command that erases something for good needs `--yes` (or `-y`): `delete`, `snapshot rm`, `env delete` and `org delete`, and so does `hosts rm`; `files rm` deletes a directory only with `-r`. Without it they change nothing, say what to run and exit `2`, at a terminal and in a script alike. `snapshot rm` and `env delete` didn't need it in earlier releases, so add it to scripts that use them; those releases refuse the flag as unknown.
 
