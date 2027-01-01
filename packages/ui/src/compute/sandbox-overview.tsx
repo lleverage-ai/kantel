@@ -19,7 +19,7 @@ import {
 	showsCpu,
 	sizeText,
 } from "./compute-model.ts";
-import { gbBytes, gbText, lineOf, seriesOf, USAGE_KEEP_MS, useLiveUsage } from "./live-usage.ts";
+import { gbBytes, lineOf, ofGb, seriesOf, USAGE_KEEP_MS, usageText, useLiveUsage } from "./live-usage.ts";
 import { SectionHeading, UsageGraph } from "./parts.tsx";
 import type { SandboxNotice } from "./sandbox-actions.tsx";
 import { SandboxEnvironments } from "./sandbox-environments.tsx";
@@ -293,9 +293,10 @@ function Usage({ source, sandbox }: { source: SandboxesSource; sandbox: Sandbox 
 	const memory = liveMemory.values;
 	// Its memory as its machine says, else what it was given; neither while it starts with no shape known.
 	const limit = series?.memLimitBytes ?? (spec === undefined ? undefined : gbBytes(spec.memoryGb));
-	const ofLimit = limit === undefined ? "" : ` of ${gbText(limit)}`;
 	const latestCpu = cpu.at(-1);
 	const latestMemory = memory.at(-1);
+	const memoryNow =
+		latestMemory === undefined ? undefined : limit === undefined ? usageText(latestMemory) : ofGb(latestMemory, limit);
 	const peak = Math.round(Math.max(0, ...cpu) * 100);
 	const span = series === undefined ? "lately" : "over the last 10 minutes";
 	const diskBytes = lineOf(series, (point) => point.diskUsedBytes, USAGE_KEEP_MS).values.at(-1);
@@ -337,7 +338,7 @@ function Usage({ source, sandbox }: { source: SandboxesSource; sandbox: Sandbox 
 				{live.status === "off" ? null : (
 					<UsageGraph
 						title="Memory"
-						{...(latestMemory === undefined ? {} : { value: `${gbText(latestMemory)}${ofLimit} GB` })}
+						{...(memoryNow === undefined ? {} : { value: memoryNow })}
 						values={memory}
 						max={limit ?? Math.max(1, ...memory)}
 						timed={liveMemory.timed}
@@ -345,9 +346,7 @@ function Usage({ source, sandbox }: { source: SandboxesSource; sandbox: Sandbox 
 						loading={loading}
 						ends={GRAPH_ENDS}
 						label={
-							latestMemory === undefined
-								? "No memory readings yet"
-								: `Memory over the last 10 minutes, ${gbText(latestMemory)}${ofLimit} GB now`
+							memoryNow === undefined ? "No memory readings yet" : `Memory over the last 10 minutes, ${memoryNow} now`
 						}
 					/>
 				)}

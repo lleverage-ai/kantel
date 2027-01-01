@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { UsageSeries } from "./compute-model.ts";
-import { gbText, lineOf, mergeSeries, untilNextRead } from "./live-usage.ts";
+import { gbText, lineOf, mergeSeries, ofGb, untilNextRead, usageText } from "./live-usage.ts";
 import { linePoints, lineSegments } from "./parts.tsx";
 import { STUB_INTERVAL_MS, stubUsage } from "./usage-stub.ts";
 
@@ -44,6 +44,15 @@ describe("live usage", () => {
 		expect(gbText(3.25 * 1024 ** 3)).toBe("3.3");
 		expect(gbText(141.2 * 1024 ** 3)).toBe("141");
 		expect(gbText(1_210 * 1024 ** 3)).toBe("1,210");
+	});
+
+	it("says memory in MB where there is under a GB of it", () => {
+		const mb = 1024 ** 2;
+		expect(ofGb(12 * mb, 256 * mb)).toBe("12 of 256 MB");
+		expect(ofGb(12 * mb, 2048 * mb)).toBe("0 of 2 GB");
+		expect(usageText(12 * mb, 256 * mb)).toBe("12 MB");
+		expect(usageText(512 * mb, 2048 * mb)).toBe("0.5 GB");
+		expect(usageText(512 * mb)).toBe("512 MB");
 	});
 });
 
