@@ -29,7 +29,7 @@ A command in a sandbox arrives as `sandbox.exec`:
 1. `internal/agent/conn.go` reads the frame and hands it to `Host.Call` (`calls.go`), which picks the handler.
 2. `execCommand` (`commands.go`) finds which tier has the sandbox and calls its `Exec`.
 3. For a microVM, `internal/microvm/commands.go` sends `POST /exec` to the guest agent over vsock, and `kantel-guest`
-   (`internal/guest/server.go`) runs it. For an isolate, `internal/isolate/exec.go` has the account's `kantel-isolate`
+   (`internal/guest/exec.go`) runs it. For an isolate, `internal/isolate/exec.go` has the account's `kantel-isolate`
    run it.
 4. The result goes back on the same WebSocket, with the call's ID.
 
