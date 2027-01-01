@@ -68,12 +68,6 @@ func (s *session) send(ctx context.Context, m proto.Message) error {
 	return s.ws.Write(wctx, websocket.MessageText, raw)
 }
 
-func (s *session) sendBinary(ctx context.Context, stream uint32, payload []byte) error {
-	frame := streamFrame(stream, len(payload))
-	copy(frame[streamFrameHead:], payload)
-	return s.sendFrame(ctx, frame)
-}
-
 // streamFrameHead is a binary frame's stream number, before its payload.
 const streamFrameHead = 4
 
@@ -580,7 +574,8 @@ func (s *session) openPort(ctx context.Context, raw json.RawMessage) (any, error
 	}
 	st := s.addStream(p.Stream, conn)
 	go func() {
-		buf := make([]byte, 32*1024)
+		frame := streamFrame(p.Stream, 32*1024)
+		buf := frame[streamFrameHead:]
 		var sent int64
 		for {
 			n, err := conn.Read(buf)
@@ -596,7 +591,7 @@ func (s *session) openPort(ctx context.Context, raw json.RawMessage) (any, error
 				if p.Acks && !st.roomFor(sent) {
 					break
 				}
-				if s.sendBinary(ctx, p.Stream, buf[:n]) != nil {
+				if s.sendFrame(ctx, frame[:streamFrameHead+n]) != nil {
 					break
 				}
 				sent += int64(n)

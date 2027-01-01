@@ -77,11 +77,9 @@ type sandbox struct {
 	// began (zero when none is), for the host's usage samples (usage.go). Under mu.
 	busy      time.Duration
 	busySince time.Time
-	// held is the manifest as the upgrade holding the sandbox still (heldBy, meta.Frozen) first read it, for that
-	// upgrade's reads: nothing changes it until a thaw, and a move to another host reads every file in its own call, so
-	// parsing a manifest of thousands of entries for each one made the move quadratic. Under mu; read only.
-	held   Manifest
-	heldBy string
+	// man is the sandbox's parsed manifest, read once from manifest.json and replaced only after a durable write.
+	// Immutable once stored, so readers share it without copying and a failed write leaves it untouched. Under mu.
+	man Manifest
 	// seen is what info last answered, or its start: what a List says of one an operation holds.
 	seen atomic.Pointer[proto.SandboxInfo]
 	// rules is the built egress.Rules for meta.Egress (reused across requests so the proxy keeps its ways);
@@ -220,6 +218,7 @@ func (m *Manager) Create(ctx context.Context, p proto.CreateParams) (proto.Sandb
 	if err := writeJSONFile(filepath.Join(dir, "manifest.json"), manifest); err != nil {
 		return fail(err)
 	}
+	s.man = manifest
 	source, err := m.load(ctx, s, t)
 	if err != nil {
 		return fail(err)

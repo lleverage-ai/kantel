@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -26,21 +27,17 @@ type Entry struct {
 // Manifest is a sandbox's files: path (relative to /workspace) → entry.
 type Manifest map[string]Entry
 
-// manifest is the sandbox's manifest, for a read (write false) or to change and write back. A read while it is frozen
-// is answered from held. Under mu.
-func (s *sandbox) manifest(write bool) (Manifest, error) {
-	if write || s.meta.Frozen == "" {
-		s.held, s.heldBy = nil, ""
-		return readManifest(filepath.Join(s.dir, "manifest.json"))
-	}
-	if s.held == nil || s.heldBy != s.meta.Frozen {
+// manifest is the sandbox's manifest, cached in memory once read. Callers must not mutate it; writers clone it and
+// replace s.man only once the new manifest is on disk. Under mu.
+func (s *sandbox) manifest() (Manifest, error) {
+	if s.man == nil {
 		man, err := readManifest(filepath.Join(s.dir, "manifest.json"))
 		if err != nil {
 			return nil, err
 		}
-		s.held, s.heldBy = man, s.meta.Frozen
+		s.man = man
 	}
-	return s.held, nil
+	return s.man, nil
 }
 
 func readManifest(path string) (Manifest, error) {
@@ -52,7 +49,13 @@ func readManifest(path string) (Manifest, error) {
 		return nil, err
 	}
 	var m Manifest
-	return m, json.Unmarshal(raw, &m)
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, err
+	}
+	if m == nil {
+		m = Manifest{}
+	}
+	return m, nil
 }
 
 func (m *Manager) withManifest(id string, write bool, fn func(s *sandbox, man Manifest) error) error {
@@ -75,15 +78,23 @@ func (m *Manager) withManifest(id string, write bool, fn func(s *sandbox, man Ma
 	if write && run.Err() != nil {
 		return conflict("%v", context.Cause(run))
 	}
-	man, err := s.manifest(write)
+	man, err := s.manifest()
 	if err != nil {
 		return err
+	}
+	if write {
+		man = maps.Clone(man)
 	}
 	if err := fn(s, man); err != nil {
 		return err
 	}
 	if write {
-		return writeJSONFile(filepath.Join(s.dir, "manifest.json"), man)
+		if err := writeJSONFile(filepath.Join(s.dir, "manifest.json"), man); err != nil {
+			// writeJSONFile renames before syncing the directory, so on error the file on disk may already hold the new manifest.
+			s.man = nil
+			return err
+		}
+		s.man = man
 	}
 	return nil
 }
