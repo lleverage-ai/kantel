@@ -13,7 +13,7 @@ export const CLONE_TIMEOUT_MS = 10 * 60_000;
  * begun under it goes on for, as that outlives its gateway.
  */
 export const CLONE_CLAIM_MS = CLONE_TIMEOUT_MS + 2 * 60_000;
-/** How long the gateway that gives a running sandbox files has to write them (`ProvisionWork.lateAt`). */
+/** How long a gateway has to write a running sandbox's files, from its start or from when it was given them. */
 export const FILES_LATE_MS = 2 * 60_000;
 
 type Waiting = Pick<StoredSandbox, "state" | "startedAt" | "pendingProvision">;
@@ -36,14 +36,14 @@ export const waitingDue = (sandbox: Waiting, revision = Number.POSITIVE_INFINITY
 
 /**
  * When a sandbox's set-up may be any gateway's to take up, the one at it having gone: its clones, of those that go with
- * rules up to `revision`, or its files. `NEVER` with none of either.
+ * rules up to `revision`, or its files, which whoever published its run was to write at once. `NEVER` with none of either.
  */
 export const takenUpDue = (sandbox: Waiting, revision?: number): number =>
 	(sandbox.pendingProvision ?? []).reduce(
-		(soonest, { lateAt, leftIn }) =>
-			sandbox.state !== "running" || lateAt === undefined || leftIn === sandbox.startedAt
+		(soonest, { kind, lateAt = 0, leftIn }) =>
+			sandbox.state !== "running" || kind === "repos" || leftIn === sandbox.startedAt
 				? soonest
-				: Math.min(soonest, lateAt),
+				: Math.min(soonest, Math.max(lateAt, (sandbox.startedAt ?? 0) + FILES_LATE_MS)),
 		waitingDue(sandbox, revision),
 	);
 
