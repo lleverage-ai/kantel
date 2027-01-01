@@ -32,6 +32,11 @@ export const CUSTOM_SHAPES_FEATURE = "custom-shapes";
  */
 export const SNAPSHOT_KEEP_FEATURE = "snapshot-keep";
 /**
+ * A host whose `not_found` for a snapshot it is to delete says that none is coming either
+ * (`HOST_FEATURES.snapshotMaking`): it refuses one it is still making.
+ */
+export const SNAPSHOT_MAKING_FEATURE = "snapshot-making";
+/**
  * A host that takes a sandbox's new env while it runs (`updateEnv`, `HOST_FEATURES.sandboxEnv`): it keeps it for the
  * sandbox's later boots and forks, and a running microVM's guest rewrites its env file. Without it the sandbox gets the
  * new env when it next boots.

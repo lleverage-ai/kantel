@@ -34,6 +34,7 @@ func (h *Host) listSnapshots(_ context.Context, p proto.SnapshotParams) (any, er
 
 // saveSnapshot is snapshot.save.
 func (h *Host) saveSnapshot(ctx context.Context, p proto.SnapshotParams) (any, error) {
+	defer h.makingSnapshots.begin(p.SnapshotID, "")()
 	t, err := h.tierOf(p.SandboxID)
 	if err != nil {
 		return nil, err
@@ -43,6 +44,7 @@ func (h *Host) saveSnapshot(ctx context.Context, p proto.SnapshotParams) (any, e
 
 // keepSnapshot is snapshot.keep.
 func (h *Host) keepSnapshot(ctx context.Context, p proto.SnapshotParams) (any, error) {
+	defer h.makingSnapshots.begin(p.SnapshotID, "")()
 	t, err := h.tierOfSnapshot(p.From)
 	if err != nil {
 		return nil, err
@@ -51,8 +53,12 @@ func (h *Host) keepSnapshot(ctx context.Context, p proto.SnapshotParams) (any, e
 }
 
 // deleteSnapshot is snapshot.delete. A copy this host has only begun to fetch from a peer is no tier's snapshot yet: the
-// microVM tier, which fetches them, deletes what there is of it, so not_found says that nothing of it is here.
+// microVM tier, which fetches them, deletes what there is of it, so not_found says that nothing of it is here. Nor will
+// be: one still being made is refused, asked before the tiers are, which have it once it is made (FeatureSnapshotMaking).
 func (h *Host) deleteSnapshot(_ context.Context, p proto.SnapshotParams) (any, error) {
+	if _, making := h.makingSnapshots.get(p.SnapshotID); making {
+		return nil, conflictf("snapshot %s is still being made", p.SnapshotID)
+	}
 	t, unknown := h.tierOfSnapshot(p.SnapshotID)
 	if unknown == nil {
 		return done(t.DeleteSnapshot(p.SnapshotID))

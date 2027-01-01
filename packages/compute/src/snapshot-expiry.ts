@@ -23,8 +23,9 @@
  * - `releaseBytes` deletes a settling record's bytes, unless another record has their ref, and then the record; a
  *   host that can't delete them leaves it settling, and the sweep tries again.
  * - A save's own record is stored before its host is asked for its bytes, `creating`, so they are on record whatever
- *   becomes of its gateway: its lease (`SAVE_ADMISSION_LEASE_MS`) begins once its host can no longer be at it
- *   (`SAVE_TAKING_MS`).
+ *   becomes of its gateway: its lease (`SAVE_ADMISSION_LEASE_MS`) begins once its gateway has stopped waiting for them
+ *   (`SAVE_TAKING_MS`). Taken back with no answer seen (`StoredSnapshot.taking`), it stays settling until its host has
+ *   deleted them, or says none is coming.
  * - `withdrawSave` moves a save's own record that its host's limit refused (`admitSave`) from `creating` straight to
  *   settling: nothing can depend on a snapshot that was never ready. The sweep retries these with expiry off too, and
  *   takes back a save left `creating` past `SAVE_ADMISSION_LEASE_MS` the same way. A saved snapshot that another replaces
@@ -69,9 +70,9 @@ export const RETIRE_LEASE_MS = 10 * 60_000;
 export const SAVE_ADMISSION_LEASE_MS = 10 * 60_000;
 
 /**
- * How long a save's host may be at its bytes: as long as the host is given for them (`DISK_COPY_TIMEOUT_MS`). Until then
- * a delete could come before them, and find nothing. The `createdAt` of a save with no bytes yet is this far ahead,
- * which a gateway of a version before such records goes by too.
+ * How long a save's gateway waits for its host's answer (`DISK_COPY_TIMEOUT_MS`), and so how long a save with no bytes yet
+ * is left to it: its `createdAt` is this far ahead, which a gateway of a version before such records goes by too. Its host
+ * may be at them for longer, so that none is coming is never told by this (`StoredSnapshot.taking`).
  */
 export const SAVE_TAKING_MS = 30 * 60_000;
 
@@ -291,11 +292,15 @@ export function createSnapshotExpiry(
 	 * again, so bytes taken for a refused save are never left on the host unrecorded.
 	 */
 	async function withdrawSave(snapshotId: string, expiredBy?: number): Promise<void> {
-		const withdrawn = await store.snapshots.update(snapshotId, (latest) =>
-			latest.state !== "creating" || (expiredBy !== undefined && latest.createdAt + SAVE_ADMISSION_LEASE_MS > expiredBy)
-				? undefined
-				: settling(latest),
-		);
+		const withdrawn = await store.snapshots.update(snapshotId, (latest) => {
+			if (latest.state !== "creating") return undefined;
+			if (expiredBy !== undefined) {
+				return latest.createdAt + SAVE_ADMISSION_LEASE_MS > expiredBy ? undefined : settling(latest);
+			}
+			// By the gateway its host has answered: it isn't at them any more.
+			const { taking: _, ...answered } = latest;
+			return settling(answered);
+		});
 		if (withdrawn !== undefined) await releaseBytes(withdrawn);
 	}
 

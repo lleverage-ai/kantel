@@ -72,6 +72,8 @@ type Host struct {
 	undropped sync.Map
 	// making are the sandboxes being made here, which no tier may have yet (making.go).
 	making making
+	// makingSnapshots are the snapshots a save or keep under way is to make, which no tier has yet.
+	makingSnapshots making
 	// ended are the placements whose sandbox was deleted (proto.DeleteParams.Admission): nothing more is made for them.
 	ended endedAdmissions
 	// runs are the commands with a control plane's ID running, and the detached ones the host ran (commands.go).

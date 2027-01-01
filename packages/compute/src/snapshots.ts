@@ -90,7 +90,7 @@ export interface SnapshotsOptions {
 	>;
 	readonly diskHolders: DiskHolders;
 	readonly snapshotBytes: SnapshotBytes;
-	readonly fence: Pick<AccountFence, "holdSnapshot">;
+	readonly fence: Pick<AccountFence, "accountClosed" | "holdSnapshot">;
 	readonly makers: Pick<Makers, "actorOf">;
 	readonly once: Idempotency["once"];
 	readonly emit: Events["emit"];
@@ -139,7 +139,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		sendSnapshotFetch,
 		withdrawSave,
 	} = options.snapshotBytes;
-	const { holdSnapshot } = options.fence;
+	const { accountClosed, holdSnapshot } = options.fence;
 	const { actorOf } = options.makers;
 	const { newView, oneView, pageView } = createSnapshotViews(options);
 
@@ -532,6 +532,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 						...own,
 						...at,
 						state: "creating",
+						taking: true,
 						memory: false,
 						createdAt: now() + SAVE_TAKING_MS,
 					};
@@ -573,7 +574,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 					if (reserved !== undefined && answered) await withdrawSave(own.id).catch(() => undefined);
 					throw error;
 				}
-				const replaced = await admitSave(snapshot, { reserved, replacing: existing, hold: holdSnapshot, replaces });
+				const replaced = await admitSave(snapshot, { reserved, replacing: existing, closed: accountClosed, replaces });
 				for (const gone of replaced) {
 					await releaseBytes(gone);
 					await emit("snapshot.deleted", gone.accountId, {

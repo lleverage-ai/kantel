@@ -1,6 +1,7 @@
 /** Snapshots, but templates' (`SnapshotsStore`), in memory here and in SQL in `snapshots-sql.ts`. */
 import type { computeSchema } from "@kantel/api";
 import type { SnapshotMadeOn } from "../backend.ts";
+import type { StoredAccount } from "./accounts.ts";
 import type { Collection, NewestCursor, NewestPage } from "./collection.ts";
 import type { StoredDiskHolder } from "./disk-holders.ts";
 import { type MemoryTable, newestPage, recordsOf } from "./memory.ts";
@@ -36,6 +37,11 @@ export type StoredSnapshot = Omit<computeSchema.Snapshot, "base" | "hosts" | "sa
 		readonly at: number;
 		readonly settling?: boolean;
 	};
+	/**
+	 * Its host was asked for its bytes, and hasn't been seen to answer: it may be making them still, whatever it says of
+	 * them now. So its record outlasts a `not_found` from a host that can't say otherwise (`SNAPSHOT_MAKING_FEATURE`).
+	 */
+	readonly taking?: true;
 	/**
 	 * A saved snapshot's last ask of a host to keep a copy of it (`snapshot-copies.ts`): the host told to fetch it, and
 	 * when. Written over the record as it was read, so of the gateways that find a copy missing at once, one asks.
@@ -146,14 +152,15 @@ export interface SnapshotsStore {
 	/**
 	 * Makes a save's record `ready`, and writes what `admit` answers of those saved under its name (those it replaces, as
 	 * they are to be), all or none, and only while they are still as `admit` was given them and no more are saved than it
-	 * was told: so of saves at once, on any gateway, each is decided on what the last came to. `admit` may throw to write
-	 * nothing, and may run more than once. Answers what `admit` did; undefined, with nothing written, once the save is no
-	 * longer `creating`.
+	 * was told: so of saves at once, on any gateway, each is decided on what the last came to. Nor once its account is
+	 * closing (`closed`): of this and a deletion that then looks for what is saved there, one sees the other. `admit` may
+	 * throw to write nothing, and may run more than once. Answers what `admit` did; undefined, with nothing written, once
+	 * the save is no longer `creating`.
 	 */
 	admitSavedSnapshot(
 		saving: Pick<StoredSnapshot, "id" | "accountId" | "name">,
 		admit: (saved: SavedForName) => readonly StoredSnapshot[],
-	): Promise<readonly StoredSnapshot[] | undefined>;
+	): Promise<readonly StoredSnapshot[] | "closed" | undefined>;
 	/**
 	 * Of `snapshots`, the IDs of those an undeleted sandbox of their accounts depends on: its `latestSnapshotId`, its
 	 * `pausedSnapshotId` while `paused` or `starting`, its `source.snapshotId` while never placed (`hostId` and
@@ -167,6 +174,10 @@ export interface SnapshotsStore {
 	 */
 	snapshotRefCounts(refs: readonly string[]): Promise<Map<string, number>>;
 }
+
+/** Whether an account takes a new saved snapshot: open, and its deletion not being decided. */
+const takesSaves = (account: StoredAccount | undefined): boolean =>
+	account !== undefined && account.closedAt === undefined && account.closingAt === undefined;
 
 /** The states in which a sandbox's history is ended: whoever moved it there deletes what it lists of it after. */
 export const HISTORY_ENDED = ["deleting", "deleted", "lost"] as const satisfies readonly StoredSandbox["state"][];
@@ -214,6 +225,7 @@ export function memorySnapshots(
 	snapshots: MemoryTable<StoredSnapshot>,
 	sandboxes: MemoryTable<StoredSandbox>,
 	diskHolders: MemoryTable<StoredDiskHolder>,
+	accounts: MemoryTable<StoredAccount>,
 ): SnapshotsStore {
 	const counted = (asked: (record: StoredSnapshot, seq: number) => boolean) =>
 		snapshots.entries().flatMap(({ record, seq }) => {
@@ -322,6 +334,7 @@ export function memorySnapshots(
 		async admitSavedSnapshot({ id, accountId }, admit) {
 			const saving = snapshots.records.get(id);
 			if (saving?.state !== "creating") return undefined;
+			if (!takesSaves(accounts.records.get(accountId))) return "closed";
 			const replaced = admit(savedForName(accountId, saving.name));
 			for (const record of [{ ...saving, state: "ready" as const }, ...replaced]) snapshots.set(record);
 			return replaced;
