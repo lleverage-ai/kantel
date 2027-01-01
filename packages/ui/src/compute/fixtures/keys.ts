@@ -1,8 +1,10 @@
 // API keys, and the viewer's own access tokens.
 
 import { DAY, HOUR, MINUTE } from "../../primitives/format.ts";
-import type { ApiKey, PersonalToken } from "../compute-model.ts";
-import { LLEVERAGE } from "./accounts.ts";
+import type { ApiKey, ApiKeysSource, ApiScope, PersonalToken, PersonalTokensSource } from "../compute-model.ts";
+import { LLEVERAGE, VIEWER } from "./accounts.ts";
+import { fakeSecret, nextId } from "./ids.ts";
+import { type FixtureState, find } from "./state.ts";
 import { FIXTURE_NOW } from "./time.ts";
 
 /** Tom's personal access tokens: his laptop's, signed in with kantel login, and a deploy script's in one account. */
@@ -98,3 +100,73 @@ export const KEYS: readonly ApiKey[] = [
 		revokedAt: FIXTURE_NOW - 30 * DAY,
 	},
 ];
+
+export function createPersonalTokenFixtures({ options, gate, now, moved }: FixtureState): PersonalTokensSource {
+	const personalTokens = new Map<string, PersonalToken>(
+		(options.empty === true ? [] : PERSONAL_TOKENS).map((token) => [
+			token.id,
+			moved(token, ["createdAt", "lastUsedAt", "expiresAt", "revokedAt"]),
+		]),
+	);
+	return {
+		list: () => gate(() => [...personalTokens.values()].sort((a, b) => b.createdAt - a.createdAt)),
+		create: (input) =>
+			gate(() => {
+				const secret = fakeSecret("kpt_");
+				const token: PersonalToken = {
+					id: nextId("pat"),
+					name: input.name,
+					prefix: secret.slice(0, 8),
+					...(input.scopes === undefined ? {} : { scopes: input.scopes }),
+					...(input.accounts === undefined ? {} : { accounts: input.accounts }),
+					createdAt: now(),
+					expiresAt: now() + input.expiresInDays * DAY,
+				};
+				personalTokens.set(token.id, token);
+				return { token, secret };
+			}),
+		revoke: (id) =>
+			gate(() => {
+				const revoked = { ...find(personalTokens, id, "personal token"), revokedAt: now() };
+				personalTokens.set(id, revoked);
+				return revoked;
+			}),
+	};
+}
+
+export function createKeyFixtures({ options, gate, now, moved }: FixtureState): ApiKeysSource {
+	const keys = new Map<string, ApiKey>(
+		(options.empty === true ? [] : KEYS).map((key) => [
+			key.id,
+			moved(key, ["createdAt", "lastUsedAt", "expiresAt", "revokedAt"]),
+		]),
+	);
+	return {
+		list: (accountId) =>
+			gate(() =>
+				[...keys.values()].filter((key) => key.accountId === accountId).sort((a, b) => b.createdAt - a.createdAt),
+			),
+		create: (input) =>
+			gate(() => {
+				const secret = fakeSecret("ksk_");
+				const key: ApiKey = {
+					id: nextId("key"),
+					name: input.name,
+					prefix: secret.slice(0, 8),
+					accountId: input.accountId,
+					scopes: [...input.scopes] as ApiScope[],
+					createdAt: now(),
+					createdBy: VIEWER.name,
+					...(input.expiresInDays === undefined ? {} : { expiresAt: now() + input.expiresInDays * DAY }),
+				};
+				keys.set(key.id, key);
+				return { key, secret };
+			}),
+		revoke: (id) =>
+			gate(() => {
+				const key = { ...find(keys, id, "key"), revokedAt: now() };
+				keys.set(id, key);
+				return key;
+			}),
+	};
+}

@@ -1,9 +1,12 @@
 // Lleverage's sticky disks, in two pools, in one never attached and in none.
 
 import { DAY, HOUR, MINUTE } from "../../primitives/format.ts";
-import type { StickyDisk, StickyDiskVersion } from "../compute-model.ts";
+import type { StickyDisk, StickyDisksSource, StickyDiskVersion } from "../compute-model.ts";
 import { LLEVERAGE } from "./accounts.ts";
 import { HOSTS } from "./hosts.ts";
+import { nextId } from "./ids.ts";
+import { readPools } from "./pools.ts";
+import { type FixtureState, find } from "./state.ts";
 import { FIXTURE_NOW } from "./time.ts";
 
 const GIB = 1024 ** 3;
@@ -82,3 +85,44 @@ export const STICKY_DISKS: readonly StickyDisk[] = [
 		createdAt: FIXTURE_NOW - 2 * DAY,
 	},
 ];
+
+export function createStickyDiskFixtures(state: FixtureState): StickyDisksSource {
+	const { options, pools, gate, now, moved } = state;
+	const stickyDisks = new Map<string, StickyDisk>(
+		(options.empty === true ? [] : STICKY_DISKS).map((disk) => [
+			disk.id,
+			{ ...moved(disk, ["createdAt"]), versions: disk.versions.map((version) => moved(version, ["createdAt"])) },
+		]),
+	);
+	return {
+		list: (accountId) => gate(() => [...stickyDisks.values()].filter((disk) => disk.accountId === accountId)),
+		// The account's pools, as the Hosts page has them: `fail` can't be read, `none` has none.
+		pools: () => gate(() => readPools(state)),
+		create: (input) =>
+			gate(() => {
+				if ([...stickyDisks.values()].some((disk) => disk.accountId === input.accountId && disk.name === input.name)) {
+					throw Object.assign(new Error(`The account has a sticky disk named ${input.name}`), {
+						code: "conflict",
+					});
+				}
+				if (input.poolId !== undefined) find(pools, input.poolId, "pool");
+				const disk: StickyDisk = {
+					id: nextId("sdk"),
+					accountId: input.accountId,
+					name: input.name,
+					...(input.description === undefined ? {} : { description: input.description }),
+					sizeGb: input.sizeGb,
+					versions: [],
+					...(input.poolId === undefined ? {} : { poolId: input.poolId }),
+					createdAt: now(),
+				};
+				stickyDisks.set(disk.id, disk);
+				return disk;
+			}),
+		remove: (id) =>
+			gate(() => {
+				find(stickyDisks, id, "sticky disk");
+				stickyDisks.delete(id);
+			}),
+	};
+}

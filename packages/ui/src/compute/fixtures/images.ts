@@ -5,6 +5,7 @@ import { DAY, HOUR, MINUTE } from "../../primitives/format.ts";
 import type {
 	BaseImage,
 	BaseImagesOverview,
+	BaseImagesSource,
 	BaseImageTemplate,
 	BaseImageVersion,
 	ImageBuildReason,
@@ -13,6 +14,7 @@ import type {
 	ImageSeverity,
 	SandboxBase,
 } from "../compute-model.ts";
+import type { FixtureClock, FixtureState } from "./state.ts";
 import { FIXTURE_NOW } from "./time.ts";
 
 /** The latest `sandbox` base image on the stable channel: a rebuild for a fixable vulnerability, three hours ago. */
@@ -36,6 +38,13 @@ export const onBase = (
 	...(behind === undefined ? {} : { behind }),
 	...(security ? { security: true } : {}),
 });
+
+/** A record with its base image's latest build time moved by `at`, as its other times are. */
+export const movedBase = <T extends { readonly base?: SandboxBase }>(record: T, at: FixtureClock["at"]): T => {
+	const latest = record.base?.latest;
+	if (record.base === undefined || latest === undefined) return record;
+	return { ...record, base: { ...record.base, latest: { ...latest, builtAt: at(latest.builtAt) } } };
+};
 
 /** A sample image digest: `sha256:` and 64 hex digits, the same for the same seed. Not a real image's. */
 export function sampleDigest(seed: string): string {
@@ -129,7 +138,7 @@ export const BROWSER_FINDINGS: readonly ImageFinding[] = [
  * fixable vulnerability, the browser image's scan finding a fixable Critical, the rest clean; one template rebuilding,
  * one pinned behind, one current.
  */
-export function sampleImages(at: (time: number) => number): BaseImagesOverview {
+function sampleImages(at: (time: number) => number): BaseImagesOverview {
 	const ago = (ms: number) => at(FIXTURE_NOW - ms);
 	const latest = (image: { readonly version: string; readonly builtAt: number }) => ({
 		version: image.version,
@@ -195,3 +204,16 @@ export function sampleImages(at: (time: number) => number): BaseImagesOverview {
 		generatedAt: ago(20 * MINUTE),
 	};
 }
+
+export const createImageFixtures = ({ options, gate, at }: FixtureState): BaseImagesSource => ({
+	overview: () =>
+		gate(() =>
+			options.empty === true
+				? {
+						images: [],
+						templates: [],
+						indexUrl: "https://github.com/lleverage-ai/kantel/releases/download/base-images/index.json",
+					}
+				: sampleImages(at),
+		),
+});

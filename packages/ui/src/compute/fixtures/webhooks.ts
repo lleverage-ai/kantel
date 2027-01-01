@@ -1,8 +1,10 @@
 // Lleverage's webhooks and what was sent to them, some of it refused.
 
 import { DAY, HOUR, MINUTE } from "../../primitives/format.ts";
-import type { Webhook, WebhookDelivery } from "../compute-model.ts";
+import type { Webhook, WebhookDelivery, WebhooksSource } from "../compute-model.ts";
 import { LLEVERAGE } from "./accounts.ts";
+import { fakeSecret, nextId } from "./ids.ts";
+import { type FixtureState, find } from "./state.ts";
 import { FIXTURE_NOW } from "./time.ts";
 
 const delivery = (
@@ -57,3 +59,64 @@ export const WEBHOOKS: readonly Webhook[] = [
 		lastDelivery: DELIVERIES.whk_ops?.[0] as WebhookDelivery,
 	},
 ];
+
+export function createWebhookFixtures({ options, gate, now, moved }: FixtureState): WebhooksSource {
+	const webhooks = new Map<string, Webhook>(
+		(options.empty === true ? [] : WEBHOOKS).map((hook) => [
+			hook.id,
+			{
+				...moved(hook, ["createdAt"]),
+				...(hook.lastDelivery === undefined ? {} : { lastDelivery: moved(hook.lastDelivery, ["at"]) }),
+			},
+		]),
+	);
+	const deliveries = new Map<string, WebhookDelivery[]>(
+		Object.entries(DELIVERIES).map(([id, list]) => [id, list.map((entry) => moved(entry, ["at"]))]),
+	);
+	return {
+		list: (accountId) => gate(() => [...webhooks.values()].filter((hook) => hook.accountId === accountId)),
+		create: (input) =>
+			gate(() => {
+				const secret = fakeSecret("whsec_");
+				const webhook: Webhook = {
+					id: nextId("whk"),
+					accountId: input.accountId,
+					url: input.url,
+					...(input.description === undefined || input.description === "" ? {} : { description: input.description }),
+					events: [...input.events],
+					enabled: true,
+					createdAt: now(),
+					secretPrefix: secret.slice(0, 10),
+				};
+				webhooks.set(webhook.id, webhook);
+				return { webhook, secret };
+			}),
+		update: (id, change) =>
+			gate(() => {
+				const webhook = { ...find(webhooks, id, "webhook"), ...change };
+				webhooks.set(id, webhook);
+				return webhook;
+			}),
+		remove: (id) =>
+			gate(() => {
+				webhooks.delete(id);
+			}),
+		deliveries: (id) => gate(() => ({ items: deliveries.get(id) ?? [] })),
+		test: (id) =>
+			gate(() => {
+				const hook = find(webhooks, id, "webhook");
+				const sent: WebhookDelivery = {
+					id: nextId("dlv"),
+					event: hook.events[0] ?? "sandbox.running",
+					at: now(),
+					status: 200,
+					durationMs: 143,
+					attempt: 1,
+					ok: true,
+				};
+				deliveries.set(id, [sent, ...(deliveries.get(id) ?? [])]);
+				webhooks.set(id, { ...hook, lastDelivery: sent });
+				return sent;
+			}),
+	};
+}

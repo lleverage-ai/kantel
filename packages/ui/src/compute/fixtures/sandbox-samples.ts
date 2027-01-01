@@ -3,9 +3,11 @@
 import { DAY, HOUR, MINUTE } from "../../primitives/format.ts";
 import type { Sandbox, SandboxCreator } from "../compute-model.ts";
 import { LLEVERAGE, PERSONAL, VIEWER } from "./accounts.ts";
-import { onBase, SANDBOX_IMAGE_LATEST } from "./images.ts";
+import { movedBase, onBase, SANDBOX_IMAGE_LATEST } from "./images.ts";
 import { ALPINE_IMAGE, DEBIAN_DOCKER_IMAGE, KANTEL_IMAGE, sampleResources } from "./machines.ts";
 import { ATTACHMENTS_DIGEST, ORG_FILES_ID, SKILLS_DIGEST } from "./mounts.ts";
+import type { ComputeFixtureOptions } from "./options.ts";
+import type { FixtureClock } from "./state.ts";
 import { FIXTURE_NOW } from "./time.ts";
 import { flat, usageSeries } from "./usage.ts";
 
@@ -327,3 +329,48 @@ export const SANDBOXES: readonly Sandbox[] = [
 	PERSONAL_BOX,
 	PERSONAL_OLD,
 ];
+
+/** The sandboxes a source starts with, as its options have them. */
+export function seedSandboxes(options: ComputeFixtureOptions, { at, moved }: FixtureClock): Map<string, Sandbox> {
+	const withCost = (box: Sandbox): Sandbox => {
+		if (options.hosting === "hosted") return box;
+		const { costCents: _, ...rest } = box;
+		return rest;
+	};
+	const withMounts = (box: Sandbox): Sandbox => {
+		if (options.noMounts !== true) return box;
+		const { mounts: _, ...rest } = box;
+		return rest;
+	};
+	return new Map<string, Sandbox>(
+		(options.empty === true || options.noHosts === true ? [] : SANDBOXES).map((box) => {
+			const copy = moved(box, ["createdAt", "stopsAt", "idleStopsAt"]);
+			const snapshot =
+				box.snapshot?.takenAt === undefined ? {} : { snapshot: { ...box.snapshot, takenAt: at(box.snapshot.takenAt) } };
+			const away =
+				box.hostId !== undefined && options.hostsAway?.includes(box.hostId) === true ? { hostUnreachable: true } : {};
+			const phase = options.moving?.[box.id];
+			const move: Partial<Sandbox> =
+				phase === undefined
+					? {}
+					: {
+							state: "moving",
+							move: {
+								phase,
+								hostId: "hst_hetzner_1",
+								hostName: "hetzner-fsn1-01",
+								keepMemory: false,
+								startedAt: at(FIXTURE_NOW - 3 * MINUTE),
+							},
+						};
+			const made = { ...copy, ...snapshot, ...away, ...move };
+			if (options.lost?.includes(box.id) === true) {
+				// As the console reads one: nothing of the machine that went with its host.
+				const { snapshot: _, stopsAt: __, base: ___, mounts: ____, image: _____, ...rest } = made;
+				const error = "Its host stayed disconnected past the deadline, and was counted as lost.";
+				return [box.id, withCost({ ...rest, state: "lost", error, usage: [] })];
+			}
+			return [box.id, withMounts(withCost(movedBase(made, at)))];
+		}),
+	);
+}

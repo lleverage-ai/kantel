@@ -2,11 +2,23 @@
 
 import { AUTOMATIC_SNAPSHOT_TTL_MS } from "@kantel/contracts";
 import { DAY, HOUR } from "../../primitives/format.ts";
-import type { Sandbox, SandboxSnapshot, SavedSnapshot, SnapshotHost } from "../compute-model.ts";
-import { LLEVERAGE, PERSONAL } from "./accounts.ts";
-import { BROWSER_IMAGE_LATEST, onBase, SANDBOX_IMAGE_LATEST } from "./images.ts";
+import type {
+	Sandbox,
+	SandboxKind,
+	SandboxSnapshot,
+	SavedSnapshot,
+	SnapshotHost,
+	SnapshotsSource,
+} from "../compute-model.ts";
+import { heldElsewhere, SNAPSHOT_FILE_MAX_BYTES } from "../compute-model.ts";
+import { LLEVERAGE, PERSONAL, VIEWER } from "./accounts.ts";
+import { sampleFolder, samplePart } from "./files.ts";
+import { nextId } from "./ids.ts";
+import { BROWSER_IMAGE_LATEST, movedBase, onBase, SANDBOX_IMAGE_LATEST } from "./images.ts";
 import { sampleSpec } from "./machines.ts";
+import type { ComputeFixtureOptions } from "./options.ts";
 import { API_SERVER, BROWSER_AGENT, DEV_STACK, PERSONAL_OLD, RENDER } from "./sandbox-samples.ts";
+import { type FixtureClock, type FixtureState, find } from "./state.ts";
 import { FIXTURE_NOW } from "./time.ts";
 
 export const SAVED: readonly SavedSnapshot[] = [
@@ -101,7 +113,7 @@ export const SAVED_HOSTS: Readonly<Record<string, readonly SnapshotHost[]>> = {
 };
 
 /** A sandbox's snapshot as the API takes one: on a stop or a pause, or when asked. */
-export const snapshotOf = (box: Sandbox, id: string, takenAt: number, reason: "stop" | "manual"): SandboxSnapshot => ({
+const snapshotOf = (box: Sandbox, id: string, takenAt: number, reason: "stop" | "manual"): SandboxSnapshot => ({
 	id,
 	sandboxId: box.id,
 	takenAt,
@@ -126,7 +138,7 @@ const EARLIER: Readonly<Record<string, readonly (readonly ["stop" | "manual", nu
 };
 
 /** Each sandbox's history, newest first: none for one that never stopped. api-server's newest was asked for. */
-export function historyFor(box: Sandbox): readonly SandboxSnapshot[] {
+function historyFor(box: Sandbox): readonly SandboxSnapshot[] {
 	const { snapshot } = box;
 	if (snapshot === undefined) return [];
 	const newest = snapshot.takenAt ?? box.createdAt;
@@ -136,4 +148,102 @@ export function historyFor(box: Sandbox): readonly SandboxSnapshot[] {
 			snapshotOf(box, `${snapshot.id}_${at + 1}`, newest - before, reason),
 		),
 	];
+}
+
+/** The saved snapshots a source starts with. */
+export const seedSaved = (options: ComputeFixtureOptions, { at, moved }: FixtureClock): Map<string, SavedSnapshot> =>
+	new Map((options.empty === true ? [] : SAVED).map((entry) => [entry.id, movedBase(moved(entry, ["createdAt"]), at)]));
+
+/** What each of the sandboxes a source starts with has taken. */
+export const seedHistory = (sandboxes: FixtureState["sandboxes"]): Map<string, SandboxSnapshot[]> =>
+	new Map([...sandboxes.values()].map((box) => [box.id, [...historyFor(box)]]));
+
+/** Its state now, as a stop or a pause takes it, first in its history and its newest. */
+export const snapshotNow = ({ history, now }: FixtureState, box: Sandbox): Pick<Sandbox, "snapshot"> => {
+	const snap = snapshotOf(box, nextId("snp"), now(), "stop");
+	history.set(box.id, [snap, ...(history.get(box.id) ?? [])]);
+	return { snapshot: { id: snap.id, takenAt: snap.takenAt } };
+};
+
+export function createSnapshotFixtures({ sandboxes, history, saved, gate, now, moved }: FixtureState): SnapshotsSource {
+	/** The kind of sandbox a snapshot is of: a saved one's own, or its sandbox's. */
+	const snapshotKind = (snapshotId: string): SandboxKind | undefined => {
+		const named = saved.get(snapshotId);
+		if (named !== undefined) return named.kind;
+		for (const box of sandboxes.values()) {
+			if (box.snapshot?.id === snapshotId || history.get(box.id)?.some((snap) => snap.id === snapshotId)) {
+				return box.kind;
+			}
+		}
+		return undefined;
+	};
+	return {
+		saved: (accountId) =>
+			gate(() =>
+				[...saved.values()].filter((entry) => entry.accountId === accountId).sort((a, b) => b.createdAt - a.createdAt),
+			),
+		history: (sandboxId) => gate(() => ({ items: [...(history.get(sandboxId) ?? [])] })),
+		save: (sandboxId, name, options) =>
+			gate(() => {
+				const box = find(sandboxes, sandboxId, "sandbox");
+				if ([...saved.values()].some((entry) => entry.accountId === box.accountId && entry.name === name)) {
+					throw new Error(`There's already a saved snapshot called ${name}.`);
+				}
+				const entry: SavedSnapshot = {
+					id: nextId("ssn"),
+					name,
+					accountId: box.accountId,
+					sandboxId: box.id,
+					sandboxName: box.name,
+					kind: box.kind,
+					createdAt: now(),
+					createdBy: VIEWER.name,
+					sizeBytes: Math.round(sampleSpec(box).diskGb * 1024 ** 3 * 0.1),
+					uses: 0,
+					...(options?.memory === true ? { memory: true } : {}),
+					// Saved on the base the sandbox is on now.
+					...(box.base === undefined ? {} : { base: box.base }),
+				};
+				saved.set(entry.id, entry);
+				return entry;
+			}),
+		removeSaved: (id) =>
+			gate(() => {
+				saved.delete(id);
+			}),
+		removeSnapshot: (id) =>
+			gate(() => {
+				for (const [sandboxId, list] of history) {
+					history.set(
+						sandboxId,
+						list.filter((snap) => snap.id !== id),
+					);
+				}
+			}),
+		list: (snapshotId, path) =>
+			gate(() => ({
+				items: sampleFolder(snapshotKind(snapshotId), path).map((entry) => moved(entry, ["modifiedAt"])),
+			})),
+		kindOf: (snapshotId) => gate(() => snapshotKind(snapshotId) ?? "microvm"),
+		survivor: ({ id, hostId }) =>
+			gate(() =>
+				[...saved.values()]
+					.filter((entry) => entry.sandboxId === id && heldElsewhere(SAVED_HOSTS[entry.id] ?? [], hostId))
+					.sort((a, b) => b.createdAt - a.createdAt)
+					.at(0),
+			),
+		// One saved here is on the sandbox's host alone until a copy is asked for.
+		hosts: (snapshotId) =>
+			gate(() => {
+				const entry = saved.get(snapshotId);
+				if (entry === undefined) throw new Error(`No saved snapshot ${snapshotId}.`);
+				return (
+					SAVED_HOSTS[snapshotId] ?? [
+						{ hostId: "hst_hetzner_1", hostName: "hetzner-fsn1-01", state: "held", memory: entry.memory === true },
+					]
+				);
+			}),
+		read: (_snapshotId, path, range) => gate(() => samplePart(path, range)),
+		maxFileBytes: SNAPSHOT_FILE_MAX_BYTES,
+	};
 }
