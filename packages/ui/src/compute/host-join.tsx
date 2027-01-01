@@ -49,7 +49,7 @@ export interface HostJoinCommandProps {
 	 * for the host, which only means something once the command can be run.
 	 */
 	readonly after?: ReactNode;
-	/** Whether hosts can't reach the console, so the address is the step's first job: told as it changes. */
+	/** Whether hosts can't reach the console, so the address is the step's first job: told once known, and as it changes. */
 	readonly onBlocked?: (blocked: boolean) => void;
 }
 
@@ -127,7 +127,10 @@ export function HostJoinCommand({
 	// While other machines can't reach the console, the command works only on this machine: say so before it, with the
 	// field that fixes it, so the address is set before the command is copied.
 	const unreachable = url?.loopback === true && source.publicUrl !== undefined;
-	useEffect(() => onBlocked?.(unreachable), [onBlocked, unreachable]);
+	const urlRead = publicUrl.state.status !== "loading";
+	useEffect(() => {
+		if (urlRead) onBlocked?.(unreachable);
+	}, [onBlocked, urlRead, unreachable]);
 	const command =
 		baseline.error !== undefined && baseline.known === undefined ? (
 			<Notice level="error">{baseline.error}</Notice>

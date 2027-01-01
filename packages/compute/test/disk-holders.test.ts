@@ -66,7 +66,7 @@ function setUp(
 		fetchDisk?: BackendDiskSync["fetch"];
 		/** With `fetchDisk`: its telling of hosts of new grant keys. */
 		grantKeysChanged?: BackendDiskSync["grantKeysChanged"];
-		/** Told of each snapshot's bytes deleted, by ref, before the stub deletes them. */
+		/** Told of each snapshot's bytes deleted, by ref, before the stub deletes them; it throws for a host that can't. */
 		deletedSnapshot?: (ref: string) => void;
 		/** Told of each create's spec; one from a snapshot is then made on an empty disk, the stub not holding its ref. */
 		created?: (spec: SandboxSpec) => void;
@@ -1097,7 +1097,120 @@ describe("disk holders", () => {
 		expect(deleted).toEqual([`${STUB_HOST_ID}/hs_left`]);
 	});
 
-	it("forgets a copy's holder once its snapshot's record is gone however it went, so its host's next report deletes it", async () => {
+	describe("a copy whose host couldn't delete it with its snapshot", () => {
+		const ID = "ssnap_0123456789abcdef0123456789abcdef";
+		const COPY = `snapshot:${ID}:disk:host_b`;
+		/** A saved snapshot on the stub's host with a copy on host_b, deleted while the hosts `out` are away. */
+		async function deletedWhileAway(...out: readonly string[]) {
+			const away = new Set(out);
+			const deleted: string[] = [];
+			const tom = setUp({
+				fetchDisk: async () => undefined,
+				deletedSnapshot: (ref) => {
+					if (away.has(ref.split("/")[0] ?? "")) throw new KantelError("unavailable", "The host isn't connected");
+					deleted.push(ref);
+				},
+			});
+			await tom.pool();
+			const snap = await tom.savedAlone(ID, true);
+			const report = (hostId: string, versions: readonly string[], fetches: readonly string[] = []) => {
+				tom.clock.now += 1;
+				return tom.api.service.recordHoldings(hostId, tom.clock.now, {
+					objects: {
+						snapshot: versions.map((version) => ({
+							objectId: ID,
+							versions: [{ version, mapDigest: DIGEST, copy: hostId !== STUB_HOST_ID }],
+						})),
+					},
+					fetches: fetches.map((version) => ({ kind: "snapshot", objectId: ID, version })),
+				});
+			};
+			await report(STUB_HOST_ID, ["disk"]);
+			await report("host_b", ["disk"]);
+			await tom.deleteSnapshot(snap.id);
+			const sweep = async () => {
+				tom.clock.now += 10 * 60_000;
+				await tom.api.service.sweep();
+				await tom.api.service.idle();
+			};
+			const copy = () => tom.api.store.diskHolders.get(COPY);
+			return { tom, snap, away, deleted, report, sweep, copy };
+		}
+
+		it("stays on record, its snapshot's gone, until a sweep finds its host back", async () => {
+			const { tom, snap, away, deleted, sweep, copy } = await deletedWhileAway("host_b");
+			expect(await tom.api.store.snapshots.get(snap.id)).toBeUndefined();
+			expect(deleted).toEqual([`${STUB_HOST_ID}/${ID}`]);
+			expect(await copy()).toMatchObject({ state: "deleting", ref: ID });
+			await sweep();
+			expect(await copy()).toMatchObject({ state: "deleting", ref: ID });
+			away.clear();
+			await sweep();
+			expect(deleted).toEqual([`${STUB_HOST_ID}/${ID}`, `host_b/${ID}`]);
+			expect(await copy()).toBeUndefined();
+		});
+
+		it("is deleted as its host reports it, and stays on record while that fetches it or reports it still", async () => {
+			const { tom, away, deleted, report, copy } = await deletedWhileAway("host_b");
+			tom.clock.now += 5 * 60_000;
+			await report("host_b", ["disk"]);
+			expect(await copy()).toMatchObject({ state: "deleting", ref: ID });
+			tom.clock.now += 5 * 60_000;
+			away.clear();
+			await report("host_b", [], ["disk"]);
+			expect(await copy()).toMatchObject({ state: "deleting", ref: ID });
+			await report("host_b", ["disk"]);
+			expect(deleted).toContain(`host_b/${ID}`);
+			tom.clock.now += 5 * 60_000;
+			await report("host_b", []);
+			expect(await copy()).toBeUndefined();
+		});
+
+		it("is forgotten once its host is revoked", async () => {
+			const { tom, sweep, copy } = await deletedWhileAway("host_b");
+			await tom.api.store.hosts.update("host_b", (current) => ({ ...current, state: "revoked" }));
+			await sweep();
+			expect(await copy()).toBeUndefined();
+		});
+
+		it("is never fetched again over what it owes, by a fetch decided before its snapshot went", async () => {
+			const { tom, snap, copy } = await deletedWhileAway("host_b");
+			await tom.api.store.snapshots.put(snap);
+			await tom.api.store.diskHolders.put({
+				id: `snapshot:${ID}:disk:${STUB_HOST_ID}`,
+				kind: "snapshot",
+				objectId: ID,
+				version: "disk",
+				hostId: STUB_HOST_ID,
+				state: "held",
+				since: tom.clock.now,
+				mapDigest: DIGEST,
+				ref: ID,
+			});
+			await expect(tom.fetchHostSnapshot("host_b", { snapshotId: snap.id })).rejects.toMatchObject({
+				code: "conflict",
+			});
+			expect(await copy()).toMatchObject({ state: "deleting" });
+			// Nor is it offered to another.
+			const disk = { kind: "snapshot", objectId: ID, version: "disk" };
+			expect((await tom.api.service.locateDisk("host_g", disk)).holders.map(({ hostId }) => hostId)).toEqual([
+				STUB_HOST_ID,
+			]);
+		});
+
+		it("doesn't wait for the host its snapshot was taken on, whose bytes keep the snapshot's record", async () => {
+			const { tom, snap, away, deleted, sweep, copy } = await deletedWhileAway(STUB_HOST_ID);
+			expect(deleted).toEqual([`host_b/${ID}`]);
+			expect(await copy()).toBeUndefined();
+			expect(await tom.api.store.snapshots.get(snap.id)).toMatchObject({ state: "deleting" });
+			away.clear();
+			await sweep();
+			expect(deleted).toEqual([`host_b/${ID}`, `${STUB_HOST_ID}/${ID}`]);
+			expect(await tom.api.store.snapshots.get(snap.id)).toBeUndefined();
+		});
+	});
+
+	it("has a copy deleted once its snapshot's record is gone however it went", async () => {
 		const deleted: string[] = [];
 		const tom = setUp({ deletedSnapshot: (ref) => deleted.push(ref) });
 		await tom.pool();
@@ -1115,9 +1228,6 @@ describe("disk holders", () => {
 		tom.clock.now += 10 * 60_000;
 		await tom.api.service.sweep();
 		await tom.api.service.idle();
-		await tom.api.service.recordHoldings("host_b", tom.clock.now + 1, {
-			objects: { snapshot: [{ objectId: "hs1", versions: [{ version: "disk", mapDigest: DIGEST, copy: true }] }] },
-		});
 		expect(deleted).toContain("host_b/hs1");
 	});
 

@@ -119,36 +119,36 @@ describe("a sample sandbox's environments", () => {
 		const source = createComputeFixtures();
 		const environments = source.sandboxes.environments;
 		if (environments === undefined) throw new Error("No sandbox environments.");
-		const [backend, github] = await environments.list(API_SERVER.id);
+		const [backend, github] = (await environments.list(API_SERVER.id)).environments;
 		expect(backend?.shadowed).toEqual({ variables: ["GH_TOKEN"], files: [], repos: ["~/kantel"] });
 		expect(github?.shadowed).toEqual({ variables: [], files: [], repos: [] });
 		expect(shadowedLines(backend?.shadowed ?? { variables: [], files: [], repos: [] })).toEqual([
 			{ label: "Variables set later", items: ["GH_TOKEN"] },
 			{ label: "Repositories cloned by a later one", items: ["~/kantel"] },
 		]);
-		expect((await environments.list(RENDER.id)).map((env) => env.pending)).toEqual([true]);
+		expect((await environments.list(RENDER.id)).environments.map((env) => env.pending)).toEqual([true]);
 	});
 
 	it("attach last (pending on a stopped one), move one attached again, and detach", async () => {
 		const source = createComputeFixtures();
 		const environments = source.sandboxes.environments;
 		if (environments === undefined) throw new Error("No sandbox environments.");
-		const attached = await environments.attach(RENDER.id, "env_evals");
+		const { environments: attached } = await environments.attach(RENDER.id, "env_evals");
 		expect(attached.map((env) => [env.name, env.pending])).toEqual([
 			["lleverage-github", true],
 			["evals", true],
 		]);
-		const moved = await environments.attach(RENDER.id, "env_evals", 0);
+		const { environments: moved } = await environments.attach(RENDER.id, "env_evals", 0);
 		expect(moved.map((env) => env.name)).toEqual(["evals", "lleverage-github"]);
 		expect((await source.sandboxes.get(RENDER.id)).environments?.map((env) => env.id)).toEqual([
 			"env_evals",
 			"env_github",
 		]);
-		const detached = await environments.detach(RENDER.id, "env_evals");
+		const { environments: detached } = await environments.detach(RENDER.id, "env_evals");
 		expect(detached.map((env) => env.name)).toEqual(["lleverage-github"]);
 		// Deleting an environment takes it off every sandbox.
 		await source.environments.remove("env_github");
-		expect(await environments.list(RENDER.id)).toEqual([]);
+		expect((await environments.list(RENDER.id)).environments).toEqual([]);
 		expect((await source.sandboxes.get(API_SERVER.id)).environments?.map((env) => env.name)).toEqual(["backend-dev"]);
 	});
 

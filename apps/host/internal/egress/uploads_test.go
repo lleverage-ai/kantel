@@ -451,8 +451,8 @@ func TestDroppingABodyWaitsForAReadUnderWay(t *testing.T) {
 	defer conn.Close()
 	defer other.Close()
 	body := &heldBody{first: make(chan struct{}), onward: make(chan struct{}), left: 100}
-	req := &http.Request{Body: body}
-	bodyEnded := takeUpload(req, conn, time.Second)
+	req := &http.Request{Body: body, ContentLength: -1}
+	upBody := takeUpload(req, conn, time.Second)
 	read := make(chan error, 1)
 	go func() {
 		_, err := io.Copy(io.Discard, req.Body)
@@ -460,7 +460,10 @@ func TestDroppingABodyWaitsForAReadUnderWay(t *testing.T) {
 	}()
 	<-body.first
 	all := make(chan bool, 1)
-	go func() { all <- bodyEnded() }()
+	go func() {
+		ended, _ := upBody.finish()
+		all <- ended
+	}()
 	time.Sleep(20 * time.Millisecond)
 	close(body.onward)
 	if !<-all {

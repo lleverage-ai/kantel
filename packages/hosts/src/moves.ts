@@ -60,11 +60,10 @@ export interface MoveSandboxInput {
 	readonly running?: boolean;
 	/**
 	 * Awaited, with the target, before a running sandbox is stopped for its final copy: rejects when it may not be
-	 * stopped (it changed meanwhile), and the move is rolled back with the sandbox running where it was.
+	 * stopped (it changed meanwhile), and the move is rolled back with the sandbox running where it was. What it answers
+	 * is called once the sandbox is stopped, as its final copy is made.
 	 */
-	readonly onStopping?: (hostId: string) => Promise<void>;
-	/** Told, with the target, once a running sandbox is stopped and its final copy is being made. */
-	readonly onFinalCopy?: (hostId: string) => void;
+	readonly onStopping?: (hostId: string) => Promise<(() => void) | undefined>;
 	/**
 	 * Keep its memory (`HOST_FEATURES.sandboxMoveMemory` on both hosts), where the target's CPU and runtime match: a
 	 * running sandbox is stopped keeping it, and a paused one's goes, so it carries on there. A target where it can be
@@ -270,14 +269,14 @@ export function createMoves(options: MovesOptions): Moves {
 			await moveOn(chosen, (move) => ({ ...move, phase: "stop" }));
 		}
 		if (reached === "copy" || reached === "stop") {
-			await input.onStopping?.(target.id);
+			const onStopped = await input.onStopping?.(target.id);
 			// Fenced on the source by its first copy there: once a rollback has deleted that, a stop sent late (this
 			// gateway stalled as another settled the move and started it again) is refused, never stopping it.
 			// Kept, its memory is what its final export copies; a rollback resumes it from that where it was.
 			const stop = { sandboxId, memory: intended.memory === true, export: liveVersion };
 			await copyCall(chosen, sourceHost.id, HostMethods.stop, async () => stop);
 			await moveOn(chosen, (move) => ({ ...move, phase: "final-copy" }));
-			input.onFinalCopy?.(target.id);
+			onStopped?.();
 		}
 	}
 

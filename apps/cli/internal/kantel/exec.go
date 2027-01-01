@@ -173,9 +173,14 @@ func runExec(c *cli.Context) error {
 		body.TimeoutMs = api.Ptr(*seconds * 1000)
 	}
 	if c.Bool("stdin") {
-		input, err := io.ReadAll(c.IO.Stdin)
+		// One byte over is enough to tell that it is too big.
+		input, err := io.ReadAll(io.LimitReader(c.IO.Stdin, maxBody+1))
 		if err != nil {
 			return err
+		}
+		if len(input) > maxBody {
+			return &cli.Error{Message: fmt.Sprintf("The body is larger than %d bytes", maxBody), Code: "invalid",
+				Hint: "Copy it in as a file with kantel scp, and have the command read that.", Exit: cli.ExitFailed}
 		}
 		// The API takes it as text, so any other byte would reach the command changed.
 		if !utf8.Valid(input) {

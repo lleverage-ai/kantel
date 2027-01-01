@@ -15,6 +15,7 @@ import { egressBehind } from "./egress-delivery.ts";
 import { environmentIdsOf, signingVersionOf } from "./environment-resolution.ts";
 import type { Evacuations } from "./evacuations.ts";
 import type { Expiry } from "./expiry.ts";
+import type { HostAdmin } from "./host-admin.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { LostHosts } from "./lost-hosts.ts";
 import type { Moves } from "./moves.ts";
@@ -77,6 +78,7 @@ export interface SweepOptions {
 	readonly upgrades: Pick<Upgrades, "settleStuckUpgrade">;
 	readonly recreations: Pick<Recreations, "retryStaleRecreate" | "settleLostCreate">;
 	readonly lostHosts: Pick<LostHosts, "markLostHosts">;
+	readonly hostAdmin: Pick<HostAdmin, "finishRevocations">;
 	readonly evacuations: Pick<Evacuations, "carryOnEvacuation" | "evacuating" | "settleEndedEvacuation">;
 	readonly snapshotBytes: Pick<SnapshotBytes, "expireSnapshots" | "keepEverySnapshotsCopies">;
 	readonly stickyDisks: Pick<StickyDisks, "sweepStickyDisks">;
@@ -132,6 +134,7 @@ export function createSweep(options: SweepOptions): Sweep {
 	const { settleStuckUpgrade } = options.upgrades;
 	const { retryStaleRecreate, settleLostCreate } = options.recreations;
 	const { markLostHosts } = options.lostHosts;
+	const { finishRevocations } = options.hostAdmin;
 	const { carryOnEvacuation, evacuating, settleEndedEvacuation } = options.evacuations;
 	const { expireSnapshots, keepEverySnapshotsCopies } = options.snapshotBytes;
 	const { sweepStickyDisks } = options.stickyDisks;
@@ -201,7 +204,7 @@ export function createSweep(options: SweepOptions): Sweep {
 				if (hasPendingSigning(sandbox, found)) pushSigning([sandbox]);
 			}
 			if (egressOwed(sandbox)) pushEgress([sandbox]);
-			if (sandbox.state === "running") await stopIfDue(sandbox, at);
+			await stopIfDue(sandbox, at);
 		}
 	}
 
@@ -414,11 +417,13 @@ export function createSweep(options: SweepOptions): Sweep {
 	}
 
 	/**
-	 * What a sandbox in `error` is owed. A running one's move whose sandbox exited meanwhile (its move left on it) and whose
-	 * gateway has gone quiet is settled as one starting is, its record left as the exit left it.
+	 * What a sandbox in `error` is owed, a stop last. A running one's move whose sandbox exited meanwhile (its move left on
+	 * it) and whose gateway has gone quiet is settled as one starting is, its record left as the exit left it. Answers the
+	 * stops it began.
 	 */
-	async function sweepErrored(scan: Scan): Promise<void> {
+	async function sweepErrored(scan: Scan): Promise<readonly StartedStop[]> {
 		const { at, byState, load } = scan;
+		const startedStops: StartedStop[] = [];
 		for (const summary of byState.error) {
 			const due = dueOf(summary);
 			if (due.settleMove <= at && !pending.has(summary.id) && !settling.has(summary.id)) {
@@ -437,7 +442,32 @@ export function createSweep(options: SweepOptions): Sweep {
 			}
 			await sendEgressIfBehind(scan, summary);
 			await reconcileSigningIfDue(scan, summary);
+			startedStops.push(...(await beginDueStop(scan, summary)));
 		}
+		return startedStops;
+	}
+
+	/**
+	 * Begins a sandbox's stop, where it is due and its host is connected. One in `error` on a revoked host is owed none
+	 * from here on: that host never connects again, and it would be looked at for ever.
+	 */
+	async function beginDueStop(scan: Scan, summary: SweepSandboxSummary): Promise<StartedStop[]> {
+		const { at, latestSummaries } = scan;
+		const { id, state, hostId } = summary;
+		if (dueOf(summary).stop > at || pending.has(id) || hostId === undefined) return [];
+		if (!(await scan.connected()).has(hostId)) {
+			if (state !== "error" || (await store.hosts.get(hostId))?.state !== "revoked") return [];
+			const settled = await patchSandbox(id, (current) =>
+				current.state === "error" && current.hostId === hostId ? { ...current, stopFor: undefined } : undefined,
+			);
+			if (settled !== undefined) latestSummaries.set(id, sweepSummaryOf(settled));
+			return [];
+		}
+		const full = await scan.load(id);
+		const began = full?.state === state ? await stopIfDue(full, at) : undefined;
+		if (began === undefined) return [];
+		latestSummaries.set(id, sweepSummaryOf(began.stopping));
+		return [{ id, work: began.work }];
 	}
 
 	/**
@@ -468,7 +498,7 @@ export function createSweep(options: SweepOptions): Sweep {
 	 * sweep, as on its host's reconnection, stops it. Answers the stops it began.
 	 */
 	async function sweepRunning(scan: Scan): Promise<readonly StartedStop[]> {
-		const { at, byState, latestSummaries, load } = scan;
+		const { at, byState, load } = scan;
 		const startedStops: StartedStop[] = [];
 		for (const summary of byState.running) {
 			const due = dueOf(summary);
@@ -488,17 +518,7 @@ export function createSweep(options: SweepOptions): Sweep {
 			// Due: past its time, owed a stop (`stopFor`) whatever its time says, or gone its idle stop's time unused. A use
 			// recorded before the stop moves it (`lastActiveAt`), or seen here and not yet stored, keeps it running:
 			// `stopIfDue` asks again as it moves it.
-			if (due.stop > at || pending.has(summary.id)) continue;
-			const connected = await scan.connected();
-			if (summary.hostId === undefined || !connected.has(summary.hostId)) continue;
-			const full = await load(summary.id);
-			if (full?.state === "running") {
-				const began = await stopIfDue(full, at);
-				if (began !== undefined) {
-					latestSummaries.set(summary.id, sweepSummaryOf(began.stopping));
-					startedStops.push({ id: summary.id, work: began.work });
-				}
-			}
+			startedStops.push(...(await beginDueStop(scan, summary)));
 		}
 		return startedStops;
 	}
@@ -532,6 +552,8 @@ export function createSweep(options: SweepOptions): Sweep {
 				keepGoing(sweepStickyDisks(), "sticky-disks");
 				// Hosts away past the deadline: their sandboxes fenced and lost, in the background (one pass at a time).
 				if (!scanOnly) keepGoing(markLostHosts(at), "lost-hosts");
+				// As the duties have it in a turn of its own.
+				if (!scanOnly) keepGoing(finishRevocations(), "revocations");
 				if (at - copiesKeptAt >= SNAPSHOT_COPIES_EVERY_MS) {
 					copiesKeptAt = at;
 					keepGoing(keepEverySnapshotsCopies(SNAPSHOT_COPIES_EVERY_MS), "snapshot-copies");
@@ -545,9 +567,9 @@ export function createSweep(options: SweepOptions): Sweep {
 				const scan = await readScan(at, settlements);
 				const handedBackStarting = await handBackStops(scan);
 				await settleStarting(scan, handedBackStarting);
-				await sweepErrored(scan);
+				const erroredStops = await sweepErrored(scan);
 				await takeOverDeletes(scan);
-				const stops = await sweepRunning(scan);
+				const stops = [...erroredStops, ...(await sweepRunning(scan))];
 				// Each template's cache, against the hosts' runtimes as they are now, in the background (one pass at a time).
 				keepGoing(templates.reconcileAll(), "templates");
 				expireSnapshots();

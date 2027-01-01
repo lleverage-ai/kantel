@@ -114,6 +114,10 @@ type sandbox struct {
 	killed    *fc.Machine
 	// reclaiming is a Reclaim under way (memory.go), which a stop or snapshot ends first.
 	reclaiming *reclaim
+	// resets counts the snapshots of its memory as it ran, each of which broke what its guest was being asked (unlocked).
+	resets int
+	// mounting is held by a refresh of its mounts, which holds mu only before and after its guest takes them.
+	mounting sync.Mutex
 	// suspends counts its stops that kept its memory (a pause, a move that keeps it), so a call to its guest that
 	// broke can tell whether one of them broke it (Exec): the guest's commands carry on in that memory.
 	suspends int

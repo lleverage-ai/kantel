@@ -9,6 +9,7 @@ import (
 	"net/http/httptrace"
 	"os"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -51,6 +52,8 @@ type attended struct {
 	// left says the far end closed that connection with the answer not begun.
 	left  bool
 	ended bool
+	// putIdle says the transport returned the upstream connection to its idle pool (request sent and response read in full).
+	putIdle atomic.Bool
 }
 
 // attend watches a request from client until end.
@@ -67,6 +70,11 @@ func (p *Proxy) attend(ctx context.Context, client net.Conn) *attended {
 func (a *attended) roundTrip(tr http.RoundTripper, req *http.Request) (*http.Response, error) {
 	res, err := tr.RoundTrip(req.WithContext(httptrace.WithClientTrace(a.ctx, &httptrace.ClientTrace{
 		GotConn: func(got httptrace.GotConnInfo) { a.sending(got.Conn) },
+		PutIdleConn: func(err error) {
+			if err == nil {
+				a.putIdle.Store(true)
+			}
+		},
 	})))
 	a.answered()
 	return res, a.why(err)
@@ -121,9 +129,14 @@ func (a *attended) end() {
 // a body of net/http's reads itself to the end: giving up on a request would wait for the sandbox to send the rest. A
 // transport may read on after its request was answered, so its reads and drop's never meet, and it has none after them.
 type upload struct {
-	mu      sync.Mutex
-	body    io.Reader
-	dropped bool
+	mu            sync.Mutex
+	body          io.Reader
+	conn          net.Conn
+	wait          time.Duration
+	contentLength int64
+	read          int64
+	eof           bool
+	dropped       bool
 }
 
 func (u *upload) Read(b []byte) (int, error) {
@@ -132,34 +145,52 @@ func (u *upload) Read(b []byte) (int, error) {
 	if u.dropped {
 		return 0, io.ErrUnexpectedEOF
 	}
-	return u.body.Read(b)
+	n, err := u.body.Read(b)
+	u.read += int64(n)
+	if err == io.EOF {
+		u.eof = true
+	}
+	return n, err
 }
 
 func (u *upload) Close() error { return nil }
 
-// drop reads what is left of the body, for nobody.
-func (u *upload) drop() error {
+// sent says whether the transport has already read the whole request body.
+func (u *upload) sent() bool {
+	if u == nil {
+		return true
+	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.dropped = true
-	_, err := io.Copy(io.Discard, u.body)
-	return err
+	return u.eof || (u.contentLength >= 0 && u.read == u.contentLength)
 }
 
-// takeUpload has req's body be an upload, before anything reads it, and answers the wait for its end once the request has
-// been answered in full: what is left is read and dropped, as closing on a sandbox that is still sending could lose it the
-// answer, and another request on the connection begins after it. False is one that didn't end within wait.
-func takeUpload(req *http.Request, conn net.Conn, wait time.Duration) (ended func() bool) {
+// finish reads what is left of the body, for nobody, within wait. ended says the body finished cleanly on the
+// sandbox's side; sent says the transport read all of it before finish ran (nothing was left to discard).
+func (u *upload) finish() (ended, sent bool) {
+	if u == nil {
+		return true, true
+	}
+	// A read of the transport's under way ends by it too.
+	_ = u.conn.SetReadDeadline(time.Now().Add(u.wait))
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	alreadySent := u.eof || (u.contentLength >= 0 && u.read == u.contentLength)
+	u.dropped = true
+	left, err := io.Copy(io.Discard, u.body)
+	return err == nil, err == nil && alreadySent && left == 0
+}
+
+// takeUpload has req's body be an upload, before anything reads it, so finish can wait for its end once the request has
+// been answered in full: what is left is read and dropped, as closing on a sandbox that is still sending could lose it
+// the answer, and another request on the connection begins after it.
+func takeUpload(req *http.Request, conn net.Conn, wait time.Duration) *upload {
 	if req.Body == nil || req.Body == http.NoBody {
-		return func() bool { return true }
+		return nil
 	}
-	u := &upload{body: req.Body}
+	u := &upload{body: req.Body, conn: conn, wait: wait, contentLength: req.ContentLength}
 	req.Body = u
-	return func() bool {
-		// A read of the transport's under way ends by it too.
-		_ = conn.SetReadDeadline(time.Now().Add(wait))
-		return u.drop() == nil
-	}
+	return u
 }
 
 // closeWrite says to conn's other end that nothing more comes, where conn can.

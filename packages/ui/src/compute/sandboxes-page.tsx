@@ -219,7 +219,7 @@ export function SandboxesPage(props: SandboxesPageProps) {
 			) : sandboxes === undefined ? (
 				<TableSkeleton rows={4} />
 			) : sandboxes.length === 0 ? (
-				<NoSandboxes {...props} />
+				<NoSandboxes {...props} onNew={canMake ? () => openNew() : undefined} />
 			) : (
 				<SandboxList
 					toolbar={(selection) => (
@@ -279,7 +279,10 @@ function NoSandboxes({
 	addHost,
 	ownHostHref,
 	now,
-}: Pick<SandboxesPageProps, "source" | "account" | "hosts" | "addHost" | "ownHostHref" | "now">) {
+	onNew,
+}: Pick<SandboxesPageProps, "source" | "account" | "hosts" | "addHost" | "ownHostHref" | "now"> & {
+	onNew: (() => void) | undefined;
+}) {
 	const waits = hosts === "none" && addHost === undefined;
 	const { mod, error, retry } = useChunk(waits ? undefined : "first-run");
 	if (waits) {
@@ -296,6 +299,7 @@ function NoSandboxes({
 	return (
 		<mod.FirstRun
 			addHost={addHost && { ...addHost, done: addHost.step === "done" }}
+			onNew={onNew}
 			ownHostHref={ownHostHref}
 			cliLogin={source.cliLogin}
 			now={now}

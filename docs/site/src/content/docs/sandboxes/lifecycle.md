@@ -263,7 +263,7 @@ curl -s -X PATCH "$KANTEL_URL/v1/sandboxes/sbx_4kq9x2mt" \
   -d '{"autoStopMinutes": null, "idleStopMinutes": 30}'
 ```
 
-With the CLI, that's `kantel new --auto-stop never --idle-stop 30`, or `kantel extend <id> --idle-stop 30` for one that's running. `--idle-stop never` (`null`) turns it off.
+With the CLI, that's `kantel new --auto-stop never --idle-stop 30m`, or `kantel extend <id> --idle-stop 30m` for one that's running. A time is in minutes, or as `30m`, `2h` or `1d`. `--idle-stop never` (`null`) turns it off.
 
 These count as use, and each one starts the idle time again:
 

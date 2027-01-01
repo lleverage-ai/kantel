@@ -57,6 +57,10 @@ const upgradeStaging = "/tmp/.kantel-upgrade.tar"
 // upgradeFreezeWait is how long an upgrade waits for an isolate's command or write under way to end.
 const upgradeFreezeWait = 2 * time.Minute
 
+// upgradeGuestWait is how long an upgrade waits for its new microVM's guest to say what it can do, and to link /workspace:
+// each an answer at once, but from a busy host. Past it the upgrade is undone.
+var upgradeGuestWait = time.Minute
+
 // upgradeLink makes /workspace a link to the upgraded files, as root: an empty directory there is replaced, anything
 // else is left and refused.
 const upgradeLink = `set -e
@@ -257,7 +261,9 @@ func (h *Host) upgrade(ctx context.Context, p proto.UpgradeParams) (proto.Sandbo
 	if err != nil {
 		return undo(fmt.Errorf("moving the isolate's files into the microVM: %w", err))
 	}
-	res, err := mv.Exec(ctx, proto.ExecParams{SandboxID: p.SandboxID, Argv: []string{"sh", "-c", upgradeLink}, User: "root", TimeoutMs: 30_000}, nil)
+	lctx, cancel := context.WithTimeout(ctx, upgradeGuestWait)
+	res, err := mv.Exec(lctx, proto.ExecParams{SandboxID: p.SandboxID, Argv: []string{"sh", "-c", upgradeLink}, User: "root", TimeoutMs: 30_000}, nil)
+	cancel()
 	if err == nil && res.ExitCode != 0 {
 		err = fmt.Errorf("exit %d: %s", res.ExitCode, res.Stderr)
 	}
@@ -409,6 +415,8 @@ func requireGuest(ctx context.Context, t Tier, p proto.CreateParams) error {
 	}
 	var have []string
 	if r, ok := t.(GuestReporter); ok {
+		ctx, cancel := context.WithTimeout(ctx, upgradeGuestWait)
+		defer cancel()
 		got, err := r.GuestFeatures(ctx, p.SandboxID)
 		if err != nil {
 			return fmt.Errorf("asking the microVM's guest agent what it can do: %w", err)

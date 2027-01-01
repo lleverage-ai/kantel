@@ -55,7 +55,9 @@ export function createBackendHosts({ hosts }: { readonly hosts: HostsService }):
 	return {
 		async capabilities(): Promise<BackendCapabilities> {
 			// What the hosts are, not what they hold: no placements are read.
-			const views = (await hosts.list({ allocations: false })).filter((host) => host.state !== "revoked");
+			const all = await hosts.list({ allocations: false });
+			const views = all.filter((host) => host.state !== "revoked");
+			const revokedHosts = all.filter((host) => host.state === "revoked").map((host) => host.id);
 			const types = new Set<SandboxTier>();
 			const sizes = new Map<string, BackendSize>();
 			const backendHosts: BackendHost[] = [];
@@ -117,7 +119,7 @@ export function createBackendHosts({ hosts }: { readonly hosts: HostsService }):
 					...(host.meshAddress === undefined ? {} : { meshAddress: host.meshAddress }),
 				});
 			}
-			return { types: [...types], sizes: [...sizes.values()], hosts: backendHosts };
+			return { types: [...types], sizes: [...sizes.values()], hosts: backendHosts, revokedHosts };
 		},
 		scheduler: {
 			fence: (hostId, sandboxIds, seenAt) => hosts.sandboxes.fence(hostId, sandboxIds, seenAt),

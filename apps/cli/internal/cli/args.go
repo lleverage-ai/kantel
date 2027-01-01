@@ -1,6 +1,10 @@
 package cli
 
 import (
+	"fmt"
+	"math"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -166,4 +170,21 @@ func Parse(argv []string, specs []Flag) (*Parsed, error) {
 		p.Args = append(p.Args, token)
 	}
 	return p, nil
+}
+
+// TimeUnits says in help how a time is given to a flag or argument that Minutes reads.
+const TimeUnits = "in minutes, or as 30m, 2h or 1d"
+
+var timeGiven = regexp.MustCompile(`^(\d+)([mhd]?)$`)
+
+// Minutes is a time a person gives, in whole minutes, of at least min: a bare number is minutes, and m, h and d are
+// minutes, hours and days. what is the flag or argument, for the refusal.
+func Minutes(value, what string, min int64) (int64, error) {
+	if given := timeGiven.FindStringSubmatch(value); given != nil {
+		each := map[string]int64{"": 1, "m": 1, "h": 60, "d": 24 * 60}[given[2]]
+		if n, err := strconv.ParseInt(given[1], 10, 64); err == nil && n <= math.MaxInt64/each && n*each >= min {
+			return n * each, nil
+		}
+	}
+	return 0, Usage(fmt.Sprintf(`%s must be a time of at least %d min, %s, not "%s"`, what, min, TimeUnits, value))
 }

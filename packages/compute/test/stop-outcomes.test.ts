@@ -49,10 +49,10 @@ describe("a stop that failed", () => {
 	const refused = new KantelError("conflict", "it has been started since");
 	const broken = new Error("the store is down");
 	const rows: readonly [StopFailed["asked"], Error, owed: string, asked: string][] = [
-		[false, broken, "running", "error"],
-		[false, refused, "running", "error"],
-		[true, away, "running", "error"],
-		[true, broken, "running", "error"],
+		[false, broken, "handed back", "error"],
+		[false, refused, "handed back", "error"],
+		[true, away, "handed back", "error"],
+		[true, broken, "handed back", "error"],
 		[true, refused, "error", "error"],
 	];
 
@@ -60,9 +60,8 @@ describe("a stop that failed", () => {
 		const left = (state: StopAsked["was"]["state"], isOwed: boolean) =>
 			failedStopOutcome({ was: from(state) }, { asked: wasAsked, error, owed: isOwed });
 		expect([left("running", true), left("running", false)]).toEqual([owed, asked]);
-		// One that wasn't running isn't said to be: it is left for the sweep as it is.
-		for (const state of ["paused", "error"] as const) {
-			expect([left(state, true), left(state, false)]).toEqual([owed === "running" ? "stopping" : owed, asked]);
-		}
+		expect([left("paused", true), left("paused", false)]).toEqual([owed === "handed back" ? "stopping" : owed, asked]);
+		// Nothing has become of one in `error`, whatever its host said.
+		expect([left("error", true), left("error", false)]).toEqual(["handed back", asked]);
 	});
 });

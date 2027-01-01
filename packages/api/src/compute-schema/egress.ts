@@ -259,8 +259,9 @@ export const SandboxEgress = Type.Object(
 		pending: Type.Optional(
 			Type.Boolean({
 				description:
-					"True while it runs and its host hasn't said it has its latest rules, so it may go by earlier ones: they " +
-					"are sent until the host has them. Otherwise absent, as from a Kantel from before this.",
+					"True while its machine runs, or may (in `error`), and its host hasn't said it has its latest rules, so it " +
+					"may go by earlier ones: they are sent until the host has them. Otherwise absent, as from a Kantel from " +
+					"before this.",
 			}),
 		),
 	},

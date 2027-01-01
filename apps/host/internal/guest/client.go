@@ -278,7 +278,11 @@ func (c *Client) Sync(ctx context.Context) error {
 func (c *Client) Exec(ctx context.Context, req ExecRequest) (ExecResult, error) {
 	req.Stream = false
 	var out ExecResult
-	_, err := c.do(ctx, http.MethodPost, "/exec", jsonBody(req), &out)
+	path := "/exec"
+	if req.Configures {
+		path += "?" + configuresQuery
+	}
+	_, err := c.do(ctx, http.MethodPost, path, jsonBody(req), &out)
 	return out, err
 }
 
