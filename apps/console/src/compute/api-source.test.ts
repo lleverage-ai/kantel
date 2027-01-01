@@ -1153,9 +1153,9 @@ describe("snapshots", () => {
 		const { api, fetchApi } = setup({
 			backend: {
 				...stub,
-				readSnapshotFile: async (ref, path) => {
+				readSnapshotFile: async (ref, path, maxBytes) => {
 					if (refusal.message !== "") throw new KantelError("invalid", refusal.message);
-					return stub.readSnapshotFile(ref, path);
+					return stub.readSnapshotFile(ref, path, maxBytes);
 				},
 			},
 		});
@@ -1169,9 +1169,6 @@ describe("snapshots", () => {
 		const [taken] = (await source.snapshots.history(sandbox.id)).items;
 		if (taken === undefined) throw new Error("No snapshot");
 		const read = () => source.snapshots.read(taken.id, "workspace/big.bin", { offset: 0, length: 1024 });
-		await expect(read()).rejects.toBeInstanceOf(FileTooLargeError);
-		// A host's own words, for one over what it reads at all.
-		refusal.message = "/workspace/big.bin is 20000000 bytes; read it from a running sandbox";
 		await expect(read()).rejects.toBeInstanceOf(FileTooLargeError);
 		refusal.message = "/workspace/link is not a file";
 		await expect(read()).rejects.toEqual(new FilesRefusedError("/workspace/link is not a file"));

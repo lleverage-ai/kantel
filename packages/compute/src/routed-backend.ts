@@ -297,7 +297,7 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		takeSnapshot: async (id, options) => (await on(id)).takeSnapshot(id, options),
 		keepSnapshot: (ref, options) => forRef(ref).keepSnapshot(ref, options),
 		listSnapshotFiles: (ref, path, page) => forRef(ref).listSnapshotFiles(ref, path, page),
-		readSnapshotFile: (ref, path) => forRef(ref).readSnapshotFile(ref, path),
+		readSnapshotFile: (ref, path, maxBytes) => forRef(ref).readSnapshotFile(ref, path, maxBytes),
 		deleteSnapshot: (ref) => forRef(ref).deleteSnapshot(ref),
 		exposePort: async (id, port, how) => (await on(id)).exposePort(id, port, how),
 		hidePort: async (id, port) => (await on(id)).hidePort(id, port),

@@ -192,16 +192,21 @@ func (m *Manager) SnapshotFiles(id, p string) ([]proto.FileEntry, error) {
 	return listManifest(man, p)
 }
 
-// SnapshotRead reads a file of a snapshot.
-func (m *Manager) SnapshotRead(id, p string) ([]byte, error) {
+// SnapshotRead reads a file of a snapshot, and answers the size alone of one larger than most.
+func (m *Manager) SnapshotRead(id, p string, most int64) ([]byte, int64, error) {
 	snap, err := m.readSnapshot(id)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	man, err := readManifest(filepath.Join(m.snapshotDir(id), "manifest.json"))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	data, _, err := m.readFrom(snap.Owner, man, p)
-	return data, err
+	read, err := m.readFrom(snap.Owner, man, p, func(size int64) (int64, int64) {
+		if size > most {
+			return 0, 0
+		}
+		return 0, size
+	})
+	return read.Data, read.Size, err
 }

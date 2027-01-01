@@ -139,7 +139,7 @@ func TestDisposeRemovesTheIsolateButKeepsItsSnapshots(t *testing.T) {
 	if list, err := m.SnapshotFiles("snap_stop", "/workspace"); err != nil || len(list) != 1 || list[0].Name != "a.txt" {
 		t.Fatalf("its files: %v %v", list, err)
 	}
-	if data, err := m.SnapshotRead("snap_stop", "/workspace/a.txt"); err != nil || string(data) != "a" {
+	if data, _, err := m.SnapshotRead("snap_stop", "/workspace/a.txt", 1<<20); err != nil || string(data) != "a" {
 		t.Fatalf("read %q %v", data, err)
 	}
 	if man, err := m.snapshotManifest("snap_stop", "acct"); err != nil || man["a.txt"].Kind != "file" {

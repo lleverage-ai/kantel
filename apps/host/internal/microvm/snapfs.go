@@ -479,22 +479,22 @@ func listLayers(disk, rootfs, p string) ([]proto.FileEntry, error) {
 	return out, nil
 }
 
-// SnapshotRead reads a file of a snapshot (up to 16 MiB).
-func (m *Manager) SnapshotRead(id, p string) ([]byte, error) {
+// SnapshotRead reads a file of a snapshot, and answers the size alone of one larger than most.
+func (m *Manager) SnapshotRead(id, p string, most int64) ([]byte, int64, error) {
 	disk, rootfs, err := m.snapshotLayers(id)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	p = path.Clean("/" + p)
 	at, inImage, err := resolveUpper(disk, p)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	read := func() ([]byte, error) { return debugfsDump(disk, *at) }
 	if at == nil && inImage {
 		entries, _, err := imageList(rootfs, path.Dir(p))
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if i := slices.IndexFunc(entries, func(e dentry) bool { return e.name == path.Base(p) }); i >= 0 {
 			at = &entries[i]
@@ -503,13 +503,14 @@ func (m *Manager) SnapshotRead(id, p string) ([]byte, error) {
 	}
 	switch {
 	case at == nil:
-		return nil, &proto.Error{Code: proto.ErrNotFound, Message: "no file " + p + " in snapshot " + id}
+		return nil, 0, &proto.Error{Code: proto.ErrNotFound, Message: "no file " + p + " in snapshot " + id}
 	case kind(at.mode) != "file":
-		return nil, &proto.Error{Code: proto.ErrInvalid, Message: p + " is not a file"}
-	case at.size > 16<<20:
-		return nil, &proto.Error{Code: proto.ErrInvalid, Message: fmt.Sprintf("%s is %d bytes; read it from a running sandbox", p, at.size)}
+		return nil, 0, &proto.Error{Code: proto.ErrInvalid, Message: p + " is not a file"}
+	case at.size > most:
+		return nil, at.size, nil
 	}
-	return read()
+	data, err := read()
+	return data, int64(len(data)), err
 }
 
 // ResetTemplates forgets every template snapshot, the sizes' and the shared ones (a benchmark's cold start).

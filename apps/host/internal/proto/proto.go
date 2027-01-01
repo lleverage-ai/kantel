@@ -17,6 +17,10 @@ import "encoding/json"
 // ProtocolVersion is bumped on any incompatible change; Kantel refuses a host whose version it doesn't speak.
 const ProtocolVersion = 1
 
+// MaxMessageBytes is the largest message either end takes: one past it ends the link. Kantel's side is
+// HOST_MAX_MESSAGE_BYTES in packages/hosts/src/protocol/link.ts.
+const MaxMessageBytes = 64 << 20
+
 // Message is any text frame. Type says which fields are set.
 type Message struct {
 	Type string `json:"type"`

@@ -34,7 +34,8 @@ type Tier interface {
 	DeleteSnapshot(id string) error
 	HasSnapshot(id string) bool
 	SnapshotFiles(id, path string) ([]proto.FileEntry, error)
-	SnapshotRead(id, path string) ([]byte, error)
+	// SnapshotRead answers a snapshot's file and its size, without its bytes where it is larger than most.
+	SnapshotRead(id, path string, most int64) ([]byte, int64, error)
 	ResetTemplates()
 	SetEgress(id string, e *proto.Egress) error
 	Usage() (memoryMiB int64, running int, stopped int)

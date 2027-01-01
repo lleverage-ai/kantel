@@ -56,6 +56,9 @@ function withoutPortToken(url: string): string {
 
 /** The largest file the files routes read or write. */
 export const MAX_FILE_BYTES = 1024 * 1024;
+
+/** The refusal of a file past `MAX_FILE_BYTES`, told from others by its `reason`. */
+export const fileTooLarge = (message: string) => new KantelError("invalid", message, { reason: "file_too_large" });
 /**
  * How long SSH, desktop and browser access can be opened for, unless the call says: a bearer URL that leaks is good for
  * minutes, as boat.dev's are. A connection opened in time stays open; the schema caps a request at an hour.
@@ -206,7 +209,7 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 			const length = ranged ? Math.min(query.length ?? MAX_FILE_BYTES, MAX_FILE_BYTES) : MAX_FILE_BYTES + 1;
 			const read = await backend.readFile(sandbox.id, path, { offset, length });
 			if (!ranged && read.size > MAX_FILE_BYTES) {
-				throw new KantelError("invalid", `${path} is larger than 1 MiB; read it in parts with offset and length`);
+				throw fileTooLarge(`${path} is larger than 1 MiB; read it in parts with offset and length`);
 			}
 			const encoding = query.encoding ?? "utf8";
 			return {

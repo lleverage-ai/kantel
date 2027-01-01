@@ -56,10 +56,16 @@ type session struct {
 	calls *caller
 }
 
+// errMessageTooLarge is a message's that no gateway takes: sending it would end the link, and all it carries.
+var errMessageTooLarge = errors.New("the message is larger than Kantel takes")
+
 func (s *session) send(ctx context.Context, m proto.Message) error {
 	raw, err := json.Marshal(m)
 	if err != nil {
 		return err
+	}
+	if len(raw) > proto.MaxMessageBytes {
+		return errMessageTooLarge
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -296,7 +302,7 @@ func (h *Host) connectOnce(parent context.Context, update Updater, dialBy time.T
 		}
 		return false, err
 	}
-	ws.SetReadLimit(64 << 20)
+	ws.SetReadLimit(proto.MaxMessageBytes)
 	s := &session{host: h, ws: ws, streams: map[uint32]*stream{}, cancel: cancel}
 	s.calls = newCaller(s.send)
 	defer func() {

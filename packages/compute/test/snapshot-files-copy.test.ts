@@ -26,7 +26,7 @@ async function saved() {
 		},
 		readSnapshotFile: async (ref) => {
 			asked.push(ref);
-			return new TextEncoder().encode("hi");
+			return { bytes: new TextEncoder().encode("hi"), size: 2 };
 		},
 	});
 	const { id: sandboxId } = await tom.createSandbox({ autoStopMinutes: null, wait: true });

@@ -37,7 +37,9 @@ func (sampledTier) HasSnapshot(string) bool                                   { 
 func (t sampledTier) MeasuredSnapshots(string) ([]proto.SnapshotInfo, []proto.SharedBytes) {
 	return t.listed.Snapshots, t.listed.Shared
 }
-func (sampledTier) SnapshotRead(string, string) ([]byte, error) { return []byte("part"), nil }
+func (sampledTier) SnapshotRead(string, string, int64) ([]byte, int64, error) {
+	return []byte("part"), 4, nil
+}
 
 // The answers with no type of their own that have a field the gateway reads, as the protocol's samples have them
 // (samples_test.go in internal/proto holds the rest to it): the same fields, each the same type of value, all the way in.
