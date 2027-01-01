@@ -179,7 +179,7 @@ export * from "./primitives/lucide.tsx";
 export { Menu, type MenuChoice, type MenuEntry, type MenuProps } from "./primitives/menu.tsx";
 export { CommandBlock, OneTimeSecret, type OneTimeSecretProps } from "./primitives/one-time-secret.tsx";
 export { OrderedSelectField, type OrderedSelectFieldProps } from "./primitives/ordered-select.tsx";
-export { afterOnScreen } from "./primitives/page-shown.ts";
+export { afterOnScreen, onPageShown, pageShown } from "./primitives/page-shown.ts";
 export { type PageTab, PageTabs, type PageTabsProps } from "./primitives/page-tabs.tsx";
 export { SideScroll, type SideScrollSurface } from "./primitives/side-scroll.tsx";
 export {

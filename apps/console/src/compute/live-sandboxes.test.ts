@@ -1,6 +1,6 @@
 import type { KantelClient, LiveFrame, StreamHandlers } from "@kantel/api/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { liveSandboxes, QUIET_MS, SURE_MS } from "./live-sandboxes.ts";
+import { HIDDEN_MS, liveSandboxes, QUIET_MS, SURE_MS } from "./live-sandboxes.ts";
 
 interface Opened {
 	readonly account: string | undefined;
@@ -193,5 +193,75 @@ describe("liveSandboxes", () => {
 		opened[0]?.handlers.onFrames([sandbox("sbx_old", "running")]);
 		opened[1]?.handlers.onFrames([sandbox("sbx_new", "running")]);
 		expect(seen).toEqual(["sbx_new"]);
+	});
+
+	describe("in a tab that is hidden", () => {
+		const told = new Set<() => void>();
+		const page = {
+			visibilityState: "visible",
+			addEventListener: (_: string, changed: () => void) => told.add(changed),
+			removeEventListener: (_: string, changed: () => void) => told.delete(changed),
+		};
+		const show = (visibilityState: "visible" | "hidden") => {
+			page.visibilityState = visibilityState;
+			for (const changed of [...told]) changed();
+		};
+		/** Time passing with the stream's keep-alives coming. */
+		const pass = (ms: number, stream: Opened | undefined) => {
+			for (let at = 0; at < ms; at += 25_000) {
+				stream?.handlers.onHeard?.();
+				vi.advanceTimersByTime(Math.min(25_000, ms - at));
+			}
+		};
+		beforeEach(() => {
+			page.visibilityState = "visible";
+			vi.stubGlobal("document", page);
+		});
+		afterEach(() => {
+			vi.unstubAllGlobals();
+			expect(told.size).toBe(0);
+		});
+
+		it("keeps its stream through a glance away, closes it after, and reads again once shown", () => {
+			const { opened, live } = harness();
+			const seen: (string | undefined)[] = [];
+			const stop = live.watch("acc_1", (id) => seen.push(id));
+			opened[0]?.handlers.onFrames([hello]);
+			show("hidden");
+			pass(HIDDEN_MS - 1, opened[0]);
+			show("visible");
+			pass(HIDDEN_MS, opened[0]);
+			expect(opened).toHaveLength(1);
+			expect(live.following("acc_1")).toBe(true);
+
+			show("hidden");
+			pass(HIDDEN_MS, opened[0]);
+			expect(opened[0]?.closed).toBe(true);
+			expect(live.following("acc_1")).toBe(false);
+			vi.advanceTimersByTime(3_600_000);
+			expect(opened).toHaveLength(1);
+			expect(seen).toEqual([]);
+
+			show("visible");
+			expect(opened).toHaveLength(2);
+			opened[1]?.handlers.onFrames([hello]);
+			expect(seen).toEqual([undefined]);
+			stop();
+		});
+
+		it("gives up opening one that fails, and has none left once nobody watches", () => {
+			const { opened, live } = harness();
+			const stop = live.watch("acc_1", () => {});
+			show("hidden");
+			opened[0]?.handlers.onClose?.({ code: 1006, reason: "down" });
+			vi.advanceTimersByTime(1_000);
+			pass(HIDDEN_MS - 1_000, opened[1]);
+			expect(opened.map((stream) => stream.closed)).toEqual([false, true]);
+			vi.advanceTimersByTime(3_600_000);
+			expect(opened).toHaveLength(2);
+			stop();
+			show("visible");
+			expect(opened).toHaveLength(2);
+		});
 	});
 });
