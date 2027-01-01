@@ -1,6 +1,6 @@
 // The egress log (compute console): what left sandboxes through their hosts' proxies, newest first. Filter to what was
-// denied or had a protected variable swapped in, to one sandbox, or by host or path. A denial opens in place to say
-// why in a sentence and offer the fixes: bind the protected variable whose placeholder it carried, in its
+// denied or had a protected variable swapped in, to one sandbox, or by host or path. A denial, or a request that failed,
+// opens in place to say why in a sentence; a denial offers the fixes: bind the protected variable whose placeholder it carried, in its
 // environment, or add a rule allowing the host. On a phone each request is two lines. The Egress page shows every
 // sandbox's; a sandbox's own page can show its own with `sandboxColumn` off. Values never appear: the log names a
 // protected variable, never what it holds. Of a long log it has a part: Show more reads further back, and Follow what is
@@ -111,7 +111,8 @@ export function EgressLog({
 	// One the address names that has nothing in the log stays chosen, so it can be cleared.
 	if (sandbox !== ALL_SANDBOXES && !sandboxes.some(([id]) => id === sandbox)) sandboxes.push([sandbox, sandbox]);
 	const shown = entries.filter((entry) => egressShown(entry, chosen));
-	const filtered = filter !== "all" || sandbox !== ALL_SANDBOXES || query.trim() !== "";
+	// One sandbox's own page is always of that one: no filter of anyone's.
+	const filtered = filter !== "all" || (sandboxColumn && sandbox !== ALL_SANDBOXES) || query.trim() !== "";
 	/** How many of what is read a filter would leave; none where Kantel, asked for another kind, left them out. */
 	const countOf = (show: EgressLogFilter): number | string | undefined => {
 		if (show === "all" || (part && filter !== "all" && filter !== show)) return undefined;
@@ -206,8 +207,9 @@ export function EgressLog({
 				))}
 			</ul>
 		) : (
-			// Nothing in a row but a denial takes focus, so the frame does: it scrolls sideways on a narrow window.
-			<TableFrame className="kt-focusable" role="region" tabIndex={0} aria-label="Egress log" fill>
+			// Nothing in a row but one that opens takes focus, so the frame does: it scrolls sideways on a narrow window. One
+			// sandbox's shares its page with what is under it, so there the page scrolls.
+			<TableFrame className="kt-focusable" role="region" tabIndex={0} aria-label="Egress log" fill={sandboxColumn}>
 				<table className={table}>
 					<thead>
 						<tr>
@@ -265,9 +267,9 @@ export function EgressLog({
 	);
 }
 
-/** Whether a request opens: a denial with something to say. */
+/** Whether a request opens: one that was denied or failed, with something to say of why. */
 const opens = (entry: LoggedEntry): boolean =>
-	entry.decision === "denied" && (entry.reason !== undefined || entry.rule !== undefined);
+	entry.reason !== undefined || (entry.decision === "denied" && entry.rule !== undefined);
 
 /** The wide log's longest path line before it's shortened in the middle, in characters. */
 const PATH_CHARS = 26;
@@ -317,7 +319,7 @@ function RequestText({ entry, wrap = false }: { entry: LoggedEntry; wrap?: boole
 	);
 }
 
-/** The request, as a button that opens the denial's reason when there is one. `wrap`: all of it, over lines (a phone). */
+/** The request, as a button that opens its reason when there is one. `wrap`: all of it, over lines (a phone). */
 function RequestCell({
 	entry,
 	open,
@@ -550,7 +552,7 @@ function Swapped({ names }: { names: readonly string[] }) {
 	return <span className={`${cellMono} text-fg`}>{names.join(", ")}</span>;
 }
 
-/** Why a denial was denied, the rule that did it, and its fixes. */
+/** Why a request was denied or failed, the rule that decided it, and a denial's fixes. */
 function Detail({ entry, fixes }: { entry: LoggedEntry; fixes: ReactNode }) {
 	return (
 		<div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2">

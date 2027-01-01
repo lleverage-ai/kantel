@@ -25,6 +25,8 @@ export function GrantsSection({
 	grants,
 	inherited,
 	inheritedFrom,
+	allowing,
+	onAllowed,
 	onSave,
 }: {
 	/** The heading's id, which labels the table. */
@@ -38,6 +40,9 @@ export function GrantsSection({
 	inherited?: readonly EgressGrant[];
 	/** Where `inherited` come from, for their rows: "backend-dev". */
 	inheritedFrom?: string;
+	/** Opens Add grant on this host, from a denied request; `onAllowed` is told when it closes. */
+	allowing?: string;
+	onAllowed?: () => void;
 	onSave: (grants: readonly EgressGrant[]) => Promise<void>;
 }) {
 	const [adding, setAdding] = useState(false);
@@ -143,18 +148,33 @@ export function GrantsSection({
 					</table>
 				</TableFrame>
 			)}
-			{adding ? (
-				<GrantDialog onClose={() => setAdding(false)} onAdd={(grant) => save([...grants, grant], "add")} />
+			{adding || allowing !== undefined ? (
+				<GrantDialog
+					{...(allowing === undefined ? {} : { initialHost: allowing })}
+					onClose={() => {
+						setAdding(false);
+						onAllowed?.();
+					}}
+					onAdd={(grant) => save([...grants, grant], "add")}
+				/>
 			) : null}
 		</section>
 	);
 }
 
 /** Add grant: allow or deny, a host, and optionally methods and paths. */
-function GrantDialog({ onClose, onAdd }: { onClose: () => void; onAdd: (grant: EgressGrant) => Promise<void> }) {
+function GrantDialog({
+	initialHost = "",
+	onClose,
+	onAdd,
+}: {
+	initialHost?: string;
+	onClose: () => void;
+	onAdd: (grant: EgressGrant) => Promise<void>;
+}) {
 	const methodsId = "grant-methods";
 	const [action, setAction] = useState<EgressGrant["action"]>("allow");
-	const [host, setHost] = useState("");
+	const [host, setHost] = useState(initialHost);
 	const [methods, setMethods] = useState<readonly HttpMethod[]>([]);
 	const [paths, setPaths] = useState("");
 	const [tried, setTried] = useState(false);

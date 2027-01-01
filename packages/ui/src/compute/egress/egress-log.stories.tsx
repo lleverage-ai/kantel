@@ -57,6 +57,25 @@ export const Default: Story = () => <EgressLog {...props} />;
 /** A placeholder sent to a host it isn't bound to, opened: why, and the way to bind it. */
 export const DenialOpen: Story = () => <EgressLog {...props} initialOpen={["egr_8", "egr_s2"]} />;
 
+/** A request that was allowed and then failed, opened: why. No rule is the fix, so none is offered. */
+export const FailedOpen: Story = () => (
+	<EgressLog
+		{...props}
+		entries={ENTRIES.slice(0, 3).map((entry, at) =>
+			at === 0
+				? {
+						...entry,
+						status: 502,
+						code: "upstream-failed",
+						swapped: [],
+						reason: "can't reach api.github.com: timed out",
+					}
+				: entry,
+		)}
+		initialOpen={ENTRIES.slice(0, 1).map((entry) => entry.id)}
+	/>
+);
+
 /** Only what was denied. */
 export const Denied: Story = () => <EgressLog {...props} initialFilter="denied" />;
 

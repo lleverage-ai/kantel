@@ -21,7 +21,7 @@ const NONE: readonly EgressLogEntry[] = [];
  * What has been logged since `page` was read, while `on`. Following stops with the page it began from: a page read again
  * starts afresh.
  */
-export function useNewerEgress(
+function useNewerEgress(
 	page: { readonly newer?: ReadNewerEgress } | undefined,
 	on: boolean,
 	again: () => void,

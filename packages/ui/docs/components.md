@@ -679,14 +679,15 @@ A page that isn't on screen asks for nothing. One page of each open stream is al
 
 ### EgressLog
 
-What sandboxes sent through their hosts' proxies (`src/compute/egress/egress-log.tsx`), on the account's Egress page: filtered
-to what was denied or swapped, one sandbox or a search, each denial opening to say why and offer its fixes. `useEgressLog`
+What sandboxes sent through their hosts' proxies (`src/compute/egress/egress-log.tsx`), on the account's Egress page and, for
+one sandbox with `sandboxColumn` off, on its Egress tab: filtered to what was denied or swapped, one sandbox or a search.
+What was denied or failed opens to say why, a denial with its fixes. `useEgressLog`
 (`src/compute/use-egress-log.ts`) reads it. Its filters are Kantel's to answer, unless the page read has the whole log.
 Counts are of what is read: `12+` where there may be more.
 
-**Don't use it for** the rules (`EgressRulesTable`), or a sandbox's Egress tab, whose log is a plain table with Follow.
+**Don't use it for** the rules (`EgressRulesTable`).
 
-**States:** the whole log, part of a longer one, one filter's, a denial open, nothing logged, nothing matching, nothing
+**States:** the whole log, part of a longer one, one filter's, a denial open, a failure open, nothing logged, nothing matching, nothing
 matching so far, on its way, one sandbox's and a phone. On the page: a failed read, and an older Kantel's log, with
 nothing to follow. All in the stories.
 

@@ -243,6 +243,8 @@ const SandboxEgressRoute: PageRoute<"sandbox-egress"> = (props) => (
 		sandboxesHref={computePath("sandboxes", props.base)}
 		environmentHref={(id) => computePath("environments", props.base, id)}
 		navigate={props.navigate}
+		narrow={props.narrow}
+		{...props.timing}
 	/>
 );
 

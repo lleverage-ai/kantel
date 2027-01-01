@@ -65,9 +65,11 @@ const sandboxEgressOf = (egress: ApiSandboxEgress): UiSandboxEgress => ({
 	environmentGrants: egress.environmentGrants.map(grantOf),
 	grants: egress.grants.map(grantOf),
 	...(egress.pending === true ? { pending: true } : {}),
-	// The API's newest 100 (its default), newest first; the page has no paging.
-	entries: egress.entries.map(egressEntryOf),
 });
+
+/** The log a sandbox's egress comes with: its newest 100. */
+const ownLogOf = ({ entries, sandboxId, sandboxName }: ApiSandboxEgress): UiEgressLogEntry[] =>
+	entries.map((entry) => ({ ...egressEntryOf(entry), sandboxId, sandboxName }));
 
 const egressLogEntryOf = (entry: ApiEgressLogEntry): UiEgressLogEntry => ({
 	...egressEntryOf(entry),
@@ -80,12 +82,7 @@ export function egressSource(context: Context): EgressSource {
 	const view = (egress: ApiSandboxEgress): UiSandboxEgress => {
 		for (const environment of egressEnvironmentsOf(egress))
 			context.environmentNames.set(environment.id, environment.name);
-		return {
-			...sandboxEgressOf(egress),
-			...(egress.followCursor === undefined
-				? {}
-				: { newer: newer({ sandboxId: egress.sandboxId }, egress.followCursor) }),
-		};
+		return sandboxEgressOf(egress);
 	};
 	/** What an egress log `asked` has had since `follow`. */
 	const newer =
@@ -118,15 +115,7 @@ export function egressSource(context: Context): EgressSource {
 			api.listSandboxes({ account: accountId, all: true, limit: LIST_PAGE, ...after(cursor) }),
 		);
 		const read = await Promise.allSettled(sandboxes.map(({ id }) => api.getSandboxEgress(id)));
-		const items = read.flatMap((result) =>
-			result.status === "rejected"
-				? []
-				: result.value.entries.map((entry) => ({
-						...egressEntryOf(entry),
-						sandboxId: result.value.sandboxId,
-						sandboxName: result.value.sandboxName,
-					})),
-		);
+		const items = read.flatMap((result) => (result.status === "rejected" ? [] : ownLogOf(result.value)));
 		return {
 			items: items.sort((a, b) => b.at - a.at),
 			whole: true,
@@ -134,7 +123,8 @@ export function egressSource(context: Context): EgressSource {
 		};
 	};
 	return {
-		get: async (sandboxId) => view(await api.getSandboxEgress(sandboxId)),
+		// Its log is `log`'s to read: the fewest entries this may be asked for.
+		get: async (sandboxId) => view(await api.getSandboxEgress(sandboxId, { limit: 1 })),
 		log: async (accountId, { show, sandbox, search }) => {
 			const asked = {
 				account: accountId,
@@ -150,7 +140,10 @@ export function egressSource(context: Context): EgressSource {
 			if (page !== undefined) return page;
 			// Not there: the route, or the sandbox an old address names.
 			const served = sandbox !== "" && (await logPage({ account: accountId }).catch(missing)) !== undefined;
-			return served ? { items: [] } : oneByOne(accountId);
+			if (served) return { items: [] };
+			if (sandbox === "") return oneByOne(accountId);
+			const own = await api.getSandboxEgress(sandbox).catch(missing);
+			return { items: own === undefined ? [] : ownLogOf(own) };
 		},
 		setGrants: async (sandboxId, grants, expected) =>
 			view(await api.putSandboxGrants(sandboxId, { grants: grants.map(grantInput), ...expectedOf(expected) })),

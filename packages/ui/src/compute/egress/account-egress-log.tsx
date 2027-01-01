@@ -9,11 +9,15 @@ import type { EgressLogFilters } from "./egress-filters.ts";
 import { EgressLog } from "./egress-log.tsx";
 import type { LoggedEntry, ProtectedVariableRow } from "./egress-overview.ts";
 
-/** The Log tab: read when it is shown, and again each time someone comes back to it. */
+/**
+ * The Log tab: read when it is shown, and again each time someone comes back to it. A sandbox's own Egress page has it
+ * too, over that sandbox's log: `filters` name it, and there's no sandbox column.
+ */
 export function AccountLog({
 	source,
 	accountId,
 	sandboxes,
+	sandboxColumn = true,
 	variables,
 	filters,
 	onFilters,
@@ -26,12 +30,14 @@ export function AccountLog({
 }: {
 	source: Pick<EgressSource, "log">;
 	accountId: string;
-	sandboxes: readonly Sandbox[] | undefined;
+	sandboxes: readonly Pick<Sandbox, "id" | "name" | "environments">[] | undefined;
+	sandboxColumn?: boolean;
 	variables: readonly ProtectedVariableRow[];
 	filters: EgressLogFilters;
 	onFilters: (filters: EgressLogFilters) => void;
 	follow: boolean;
-	onFollow: (follow: boolean) => void;
+	/** Absent: nothing new comes to follow. */
+	onFollow: ((follow: boolean) => void) | undefined;
 	now: number | undefined;
 	narrow: boolean;
 	environmentHref: ((environmentId: string) => string) | undefined;
@@ -80,17 +86,20 @@ export function AccountLog({
 				failed={log.failed}
 				pending={log.pending}
 				{...(log.more === undefined ? {} : { more: log.more })}
-				{...(log.followed ? { follow, onFollow } : {})}
+				{...(log.followed && onFollow !== undefined ? { follow, onFollow } : {})}
 				{...(sandboxes === undefined ? {} : { sandboxes })}
+				sandboxColumn={sandboxColumn}
 				variables={variables}
 				now={fixedNow ?? Date.now()}
 				narrow={narrow}
 				filters={filters}
 				onFilters={onFilters}
 				emptyText={
-					sandboxes?.length === 0
-						? "No sandboxes yet: their requests will show here."
-						: "Nothing has left a sandbox yet."
+					!sandboxColumn
+						? "Nothing has left this sandbox yet."
+						: sandboxes?.length === 0
+							? "No sandboxes yet: their requests will show here."
+							: "Nothing has left a sandbox yet."
 				}
 				{...(onAllow === undefined ? {} : { onAllow })}
 				{...(environmentHref === undefined ? {} : { environmentHref })}
