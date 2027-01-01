@@ -31,6 +31,12 @@ export interface HostSandboxUsageInfo {
 	readonly oomKills?: StoredSandbox["oomKills"];
 }
 
+/** Lightweight projection of a sandbox for OTLP usage export (`listUsageExportSandboxes`). */
+export type UsageExportSandbox = Pick<
+	StoredSandbox,
+	"id" | "accountId" | "state" | "type" | "hostId" | "resources" | "runs" | "startedAt"
+>;
+
 /** A period a sandbox ran: from a start or resume to a stop, pause, error or delete. */
 export interface RunPeriod {
 	readonly from: number;
@@ -129,7 +135,27 @@ export interface UsageStore {
 	 * parsing full sandbox records.
 	 */
 	listHostSandboxesForUsage(hostId: string): Promise<readonly HostSandboxUsageInfo[]>;
+	/**
+	 * Projects only the fields OTLP usage export needs (`UsageExportSandbox`), either for running sandboxes (optionally
+	 * scoped to `accountIds`) or for specific sandbox IDs, avoiding full sandbox payloads (`templateBoot`, `env`).
+	 */
+	listUsageExportSandboxes(
+		filter:
+			| { readonly state: "running"; readonly accountIds?: readonly string[] }
+			| { readonly ids: readonly string[] },
+	): Promise<UsageExportSandbox[]>;
 }
+
+const usageExportOf = (record: StoredSandbox): UsageExportSandbox => ({
+	id: record.id,
+	accountId: record.accountId,
+	state: record.state,
+	type: record.type,
+	...(record.hostId === undefined ? {} : { hostId: record.hostId }),
+	...(record.resources === undefined ? {} : { resources: structuredClone(record.resources) }),
+	runs: structuredClone(record.runs),
+	...(record.startedAt === undefined ? {} : { startedAt: record.startedAt }),
+});
 
 /** `UsageStore` over memory tables. */
 export function memoryUsage(
@@ -174,6 +200,22 @@ export function memoryUsage(
 					id: record.id,
 					...(record.oomKills === undefined ? {} : { oomKills: structuredClone(record.oomKills) }),
 				}));
+		},
+		async listUsageExportSandboxes(filter) {
+			if ("ids" in filter) {
+				return [...new Set(filter.ids)].flatMap((id) => {
+					const record = sandboxes.records.get(id);
+					return record === undefined ? [] : [usageExportOf(record)];
+				});
+			}
+			if (filter.accountIds !== undefined && filter.accountIds.length === 0) return [];
+			const accounts = filter.accountIds === undefined ? undefined : new Set(filter.accountIds);
+			return sandboxes
+				.entries()
+				.filter(
+					({ record }) => record.state === filter.state && (accounts === undefined || accounts.has(record.accountId)),
+				)
+				.map(({ record }) => usageExportOf(record));
 		},
 	};
 }

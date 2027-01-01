@@ -28,5 +28,13 @@ export function sqlEnvironments(driver: SqlDriver): EnvironmentsStore {
 			}
 			return read;
 		},
+		async existingEnvironmentIds(ids) {
+			const existing = new Set<string>();
+			for (const chunk of chunksOf([...new Set(ids)])) {
+				const sql = `SELECT id FROM compute_api_records WHERE kind = 'environments' AND id IN (${chunk.map(() => "?").join(", ")})`;
+				for (const row of await driver.query(sql, chunk)) existing.add(String(row.id));
+			}
+			return existing;
+		},
 	};
 }

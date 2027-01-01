@@ -2461,16 +2461,22 @@ describe("a sandbox with several environments", () => {
 	});
 
 	it("a create answers without an environment deleted as it was stored", async () => {
-		const store = createMemoryStore();
+		const inner = createMemoryStore();
+		let dropId: string | undefined;
+		const store: ComputeStore = {
+			...inner,
+			existingEnvironmentIds: async (ids) => {
+				if (dropId !== undefined && ids.includes(dropId) && (await inner.sandboxes.list()).length > 0) {
+					await inner.environments.delete(dropId);
+				}
+				return inner.existingEnvironmentIds(ids);
+			},
+		};
 		const { tom } = setup({ store });
 		await githubEnvironment(tom);
 		const npm = await npmEnvironment(tom);
 		// The delete lands just after the sandbox's insert, after it looked for the environment's sandboxes.
-		const get = store.environments.get.bind(store.environments);
-		store.environments.get = async (id) => {
-			if (id === npm.id && (await store.sandboxes.list()).length > 0) await store.environments.delete(id);
-			return get(id);
-		};
+		dropId = npm.id;
 		const made = await tom.createSandbox({ environments: ["backend", "npm"] });
 		expect(made.environmentIds).toEqual((await tom.getSandbox(made.id)).environmentIds);
 		expect(made.environmentIds).toHaveLength(1);

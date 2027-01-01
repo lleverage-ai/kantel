@@ -78,12 +78,17 @@ describe("sandboxes", () => {
 	it("takes an environment deleted as they were stored off every fork", async () => {
 		const memory = createMemoryStore();
 		let stored = async () => {};
+		const checked: (readonly string[])[] = [];
 		const store: ComputeStore = {
 			...memory,
 			insertSandboxesWithinLimit: async (...args) => {
 				const inserted = await memory.insertSandboxesWithinLimit(...args);
 				await stored();
 				return inserted;
+			},
+			existingEnvironmentIds: (ids) => {
+				checked.push([...ids]);
+				return memory.existingEnvironmentIds(ids);
 			},
 		};
 		const { tom } = setup(createStubBackend(), { store });
@@ -93,10 +98,12 @@ describe("sandboxes", () => {
 		stored = async () => {
 			await memory.environments.delete(gone.id);
 			looks.mockClear();
+			checked.length = 0;
 		};
 		const { items } = await tom.forkSandbox(id, { count: 3 });
 		expect(items).toHaveLength(3);
-		expect(looks.mock.calls.filter(([each]) => each === gone.id)).toHaveLength(1);
+		expect(checked).toEqual([[kept.id, gone.id]]);
+		expect(looks).not.toHaveBeenCalled();
 		for (const fork of items) expect((await memory.sandboxes.get(fork.id))?.environmentIds).toEqual([kept.id]);
 	});
 

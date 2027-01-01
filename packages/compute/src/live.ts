@@ -32,7 +32,7 @@
  * it does anyway, so what it shows of one is always what the API answers it.
  */
 import type { computeSchema } from "@kantel/api";
-import type { SandboxCollection, StoredSandbox } from "./store.ts";
+import type { SandboxCollection, SeenSandbox, StoredSandbox } from "./store.ts";
 
 type SandboxState = computeSchema.SandboxState;
 
@@ -50,7 +50,7 @@ export interface SandboxChange {
 export interface PublishedChange {
 	readonly change: SandboxChange;
 	/** The record as a change made here left it, or as it last was, for one deleted outright, which has no other. */
-	readonly last?: StoredSandbox;
+	readonly last?: SeenSandbox;
 }
 
 /** One watcher of an account, as the feed holds it. */
@@ -82,7 +82,7 @@ export interface LiveFeed {
 	 * Hands a change made here, with the record it left, to its account's watchers, here and (through the relay) on the
 	 * other gateways.
 	 */
-	publish(change: SandboxChange, sandbox: StoredSandbox): void;
+	publish(change: SandboxChange, sandbox: SeenSandbox): void;
 	/**
 	 * Adds a watcher of `accountId`'s changes, handing it those of the last `LIVE_RECENT_MS`, or, `resumed`, those since
 	 * `position` alone, where that is all it could have missed.

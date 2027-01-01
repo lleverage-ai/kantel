@@ -503,6 +503,11 @@ export type HostAllocatedSandbox = Pick<StoredSandbox, "hostId" | "state" | "typ
 	readonly hasDeleteOwed?: boolean;
 };
 
+/** What `reportHostConnection` needs of each undeleted sandbox on a host (`ComputeStore.listHostConnectionSandboxes`). */
+export type HostConnectionSandbox = SeenSandbox & {
+	readonly hasDeleteOwed?: boolean;
+};
+
 /** Where a page of `ComputeStore.sandboxRuns` ended: the last sandbox's last run's end, and its place in the store. */
 export interface SandboxRunsCursor {
 	readonly endedAt: number;
@@ -578,6 +583,11 @@ export interface SandboxesStore {
 	 * `hostView`'s `allocated` summary needs so large `env`/`templateBoot` payloads are never read.
 	 */
 	listHostAllocatedSandboxes(hostIds?: readonly string[]): Promise<HostAllocatedSandbox[]>;
+	/**
+	 * Undeleted sandboxes on `hostId`, projecting only `SeenSandbox` and whether an owed delete is recorded, so host
+	 * connect/disconnect bursts never load full sandbox payloads (`templateBoot`, `env`).
+	 */
+	listHostConnectionSandboxes(hostId: string): Promise<HostConnectionSandbox[]>;
 }
 
 /**
@@ -735,6 +745,24 @@ export function memorySandboxes(
 					state: record.state,
 					type: record.type,
 					...(record.resources === undefined ? {} : { resources: structuredClone(record.resources) }),
+					...(record.deleteOwed === undefined ? {} : { hasDeleteOwed: true }),
+				});
+			}
+			return found;
+		},
+		async listHostConnectionSandboxes(hostId) {
+			const found: HostConnectionSandbox[] = [];
+			for (const { record } of sandboxes.entries()) {
+				if (record.hostId !== hostId || record.state === "deleted") continue;
+				found.push({
+					id: record.id,
+					name: record.name,
+					accountId: record.accountId,
+					state: record.state,
+					...(record.hostId === undefined ? {} : { hostId: record.hostId }),
+					ownerUserId: record.ownerUserId,
+					visibility: record.visibility,
+					createdBy: structuredClone(record.createdBy),
 					...(record.deleteOwed === undefined ? {} : { hasDeleteOwed: true }),
 				});
 			}

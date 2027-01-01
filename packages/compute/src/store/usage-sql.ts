@@ -1,8 +1,36 @@
 /** What sandboxes use, in SQL (`store/usage.ts`). */
-import type { SqlDriver } from "@kantel/sql";
+import type { SqlDriver, SqlValue } from "@kantel/sql";
 import { PLACED_SANDBOX_STATES, type StoredSandbox } from "./sandboxes.ts";
-import { chunksOf, deleteSome, inJson, numberField, parse, SQL_IN_CHUNK, sqlCollection } from "./sql.ts";
-import type { HostSandboxUsageInfo, StoredSandboxSamples, StoredUsageClaim, UsageStore } from "./usage.ts";
+import {
+	chunksOf,
+	deleteSome,
+	fieldsObject,
+	inJson,
+	numberField,
+	parse,
+	SQL_IN_CHUNK,
+	sqlCollection,
+	textField,
+	withoutNulls,
+} from "./sql.ts";
+import type {
+	HostSandboxUsageInfo,
+	StoredSandboxSamples,
+	StoredUsageClaim,
+	UsageExportSandbox,
+	UsageStore,
+} from "./usage.ts";
+
+const USAGE_EXPORT_SANDBOX_FIELDS = [
+	"id",
+	"accountId",
+	"state",
+	"type",
+	"hostId",
+	"resources",
+	"runs",
+	"startedAt",
+] as const satisfies readonly (keyof UsageExportSandbox)[];
 
 /** `UsageStore` in SQL. */
 export function sqlUsage(driver: SqlDriver): UsageStore {
@@ -105,6 +133,53 @@ export function sqlUsage(driver: SqlDriver): UsageStore {
 				}
 				return { id: String(row.id), ...(oomKills === undefined ? {} : { oomKills }) };
 			});
+		},
+		async listUsageExportSandboxes(filter) {
+			const project = (where: string) =>
+				postgres
+					? `WITH matched AS MATERIALIZED (
+						SELECT compute_api_jsonb(data) AS doc FROM compute_api_records WHERE ${where}
+					)
+					SELECT ${fieldsObject(true, USAGE_EXPORT_SANDBOX_FIELDS)} AS data FROM matched`
+					: `SELECT ${fieldsObject(false, USAGE_EXPORT_SANDBOX_FIELDS)} AS data FROM compute_api_records WHERE ${where}`;
+			if ("ids" in filter) {
+				const distinct = [...new Set(filter.ids)];
+				if (distinct.length === 0) return [];
+				const useJson = distinct.length > SQL_IN_CHUNK;
+				const idClause = useJson
+					? inJson(postgres)
+					: distinct.length === 1
+						? "= ?"
+						: `IN (${distinct.map(() => "?").join(", ")})`;
+				const rows = await driver.query(
+					project(`kind = 'sandboxes' AND id ${idClause}`),
+					useJson ? [JSON.stringify(distinct)] : distinct,
+				);
+				return rows.map((row) => withoutNulls(parse<UsageExportSandbox>(row)));
+			}
+			const stateField = textField(postgres, "state");
+			const accountField = textField(postgres, "accountId");
+			let accountClause = "";
+			let params: SqlValue[] = [];
+			if (filter.accountIds !== undefined) {
+				const distinct = [...new Set(filter.accountIds)];
+				if (distinct.length === 0) return [];
+				if (distinct.length === 1) {
+					accountClause = ` AND ${accountField} = ?`;
+					params = distinct;
+				} else if (distinct.length <= SQL_IN_CHUNK) {
+					accountClause = ` AND ${accountField} IN (${distinct.map(() => "?").join(", ")})`;
+					params = distinct;
+				} else {
+					accountClause = ` AND ${accountField} ${inJson(postgres)}`;
+					params = [JSON.stringify(distinct)];
+				}
+			}
+			const rows = await driver.query(
+				project(`kind = 'sandboxes' AND ${stateField} = 'running'${accountClause}`),
+				params,
+			);
+			return rows.map((row) => withoutNulls(parse<UsageExportSandbox>(row)));
 		},
 	};
 }

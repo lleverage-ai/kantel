@@ -1578,12 +1578,9 @@ describe("numbered usage ticks sent again after a reconnect", () => {
 		let down = false;
 		const store: ComputeStore = {
 			...inner,
-			sandboxes: {
-				...inner.sandboxes,
-				list: async (where, anyOf) => {
-					if (down && anyOf?.id !== undefined) throw new Error("store down");
-					return inner.sandboxes.list(where, anyOf);
-				},
+			listUsageExportSandboxes: async (filter) => {
+				if (down && "ids" in filter) throw new Error("store down");
+				return inner.listUsageExportSandboxes(filter);
 			},
 		};
 		const { api, tom } = setup(hostless(() => clock).backend, () => clock, store);
@@ -2336,8 +2333,13 @@ describe("sampleUsage scoping", () => {
 		const { backend } = hostless(() => clock);
 		let sandboxLists = 0;
 		let sandboxGets = 0;
+		let usageExportLists = 0;
 		const watched: ComputeStore = {
 			...store,
+			listUsageExportSandboxes: (filter) => {
+				usageExportLists++;
+				return store.listUsageExportSandboxes(filter);
+			},
 			sandboxes: {
 				...store.sandboxes,
 				list: (where, anyOf) => {
@@ -2359,35 +2361,43 @@ describe("sampleUsage scoping", () => {
 
 		sandboxLists = 0;
 		sandboxGets = 0;
+		usageExportLists = 0;
 		// Ordinary tick before the 5-minute rollup closes: zero sandbox reads at all.
 		clock += USAGE_INTERVAL_MS;
 		expect(await api.service.sampleUsage(new Set())).toEqual([]);
 		expect(sandboxLists).toBe(0);
 		expect(sandboxGets).toBe(0);
+		expect(usageExportLists).toBe(0);
 
 		// Advance past the 5-minute span + grace so settle closes the partial mean (still zero sandbox list scans).
 		clock += ROLLUP_MS + 15_000;
 		const samples = await api.service.sampleUsage(new Set());
 		expect(samples).toEqual([]);
 		expect(sandboxLists).toBe(0);
+		expect(usageExportLists).toBe(0);
 		// Settling still ran and persisted the closed 5-minute mean.
 		const stored = await store.sandboxSamples.get(box.id);
 		expect(stored?.samples).toHaveLength(1);
 		expect(stored?.samples[0]).toMatchObject({ at: ROLLUP_MS * 1000 });
 	});
 
-	it("reads only the requested accounts' running sandboxes and skips other accounts' series", async () => {
+	it("reads only the requested accounts' running sandboxes via projected reads and skips other accounts' series", async () => {
 		let clock = ROLLUP_MS * 1000;
 		const store = createMemoryStore();
 		const { backend } = hostless(() => clock);
-		const listArgs: [unknown, unknown][] = [];
+		const usageFilters: Parameters<ComputeStore["listUsageExportSandboxes"]>[0][] = [];
+		let fullLists = 0;
 		const getIds: string[] = [];
 		const watched: ComputeStore = {
 			...store,
+			listUsageExportSandboxes: (filter) => {
+				usageFilters.push(filter);
+				return store.listUsageExportSandboxes(filter);
+			},
 			sandboxes: {
 				...store.sandboxes,
 				list: (where, anyOf) => {
-					listArgs.push([where, anyOf]);
+					fullLists++;
 					return store.sandboxes.list(where, anyOf);
 				},
 				get: (id) => {
@@ -2407,12 +2417,14 @@ describe("sampleUsage scoping", () => {
 			]),
 		);
 
-		listArgs.length = 0;
+		usageFilters.length = 0;
+		fullLists = 0;
 		getIds.length = 0;
 		const first = await api.service.sampleUsage(new Set([tomBox.accountId]));
 		expect(first.map((sample) => sample.sandboxId)).toEqual([tomBox.id]);
-		// Only tom's account was queried (never a global scan).
-		expect(listArgs).toEqual([[{ state: "running" }, { accountId: [tomBox.accountId] }]]);
+		// Only tom's account was queried via projected reads (never a full sandbox list or global scan).
+		expect(usageFilters).toEqual([{ state: "running", accountIds: [tomBox.accountId] }]);
+		expect(fullLists).toBe(0);
 
 		// On a subsequent tick, root's sandbox account is cached so store.sandboxes.get is not called for it.
 		clock += USAGE_INTERVAL_MS;
@@ -2424,17 +2436,20 @@ describe("sampleUsage scoping", () => {
 			]),
 		);
 		getIds.length = 0;
+		fullLists = 0;
 		const second = await api.service.sampleUsage(new Set([tomBox.accountId]));
 		expect(second.map((sample) => sample.sandboxId)).toEqual([tomBox.id]);
 		expect(getIds).not.toContain(rootBox.id);
+		expect(fullLists).toBe(0);
 	});
 
-	it("resolves uncached sandboxes and loads stopped exporting sandboxes in one batch each without reading non-exporting sandboxes whole", async () => {
+	it("resolves uncached sandboxes and loads stopped exporting sandboxes via projected reads without loading any sandbox whole", async () => {
 		const clock = ROLLUP_MS * 1000;
 		const store = createMemoryStore();
 		const { backend } = hostless(() => clock);
 		const readBatches: string[][] = [];
-		const idListBatches: string[][] = [];
+		const idExportBatches: string[][] = [];
+		let fullLists = 0;
 		const getIds: string[] = [];
 		const watched: ComputeStore = {
 			...store,
@@ -2442,10 +2457,14 @@ describe("sampleUsage scoping", () => {
 				readBatches.push([...ids]);
 				return store.sandboxesRead(ids);
 			},
+			listUsageExportSandboxes: (filter) => {
+				if ("ids" in filter) idExportBatches.push([...filter.ids]);
+				return store.listUsageExportSandboxes(filter);
+			},
 			sandboxes: {
 				...store.sandboxes,
 				list: (where, anyOf) => {
-					if (where === undefined && anyOf?.id !== undefined) idListBatches.push([...anyOf.id]);
+					fullLists++;
 					return store.sandboxes.list(where, anyOf);
 				},
 				get: (id) => {
@@ -2481,7 +2500,8 @@ describe("sampleUsage scoping", () => {
 		await Promise.all(tomStopped.map((box) => tom.stopSandbox(box.id, { wait: true })));
 
 		readBatches.length = 0;
-		idListBatches.length = 0;
+		idExportBatches.length = 0;
+		fullLists = 0;
 		getIds.length = 0;
 		const samples = await api.service.sampleUsage(new Set([tomRunning.accountId]));
 		expect(samples.map((sample) => sample.sandboxId).sort()).toEqual(
@@ -2490,9 +2510,10 @@ describe("sampleUsage scoping", () => {
 		// All uncached non-running sandboxes (tom's 3 stopped + root's 5) were resolved in one batched call.
 		expect(readBatches).toHaveLength(1);
 		expect(readBatches[0]?.sort()).toEqual([...tomStopped, ...otherBoxes].map((box) => box.id).sort());
-		// Only tom's 3 stopped sandboxes (which export) were loaded whole, in one batched list; none via per-sandbox get.
-		expect(idListBatches).toHaveLength(1);
-		expect(idListBatches[0]?.sort()).toEqual(tomStopped.map((box) => box.id).sort());
+		// Only tom's 3 stopped sandboxes (which export) were loaded via projected read; zero full sandbox reads.
+		expect(idExportBatches).toHaveLength(1);
+		expect(idExportBatches[0]?.sort()).toEqual(tomStopped.map((box) => box.id).sort());
+		expect(fullLists).toBe(0);
 		expect(getIds).toEqual([]);
 	});
 

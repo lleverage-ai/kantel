@@ -12,7 +12,7 @@ import type { Events } from "../events.ts";
 import type { LiveFeed } from "../live.ts";
 import { reportMountStatuses } from "../mounts/mount-statuses.ts";
 import { portsAfter } from "../ports-kept.ts";
-import { LISTED_STATES, type SandboxRecords } from "../sandbox-records.ts";
+import type { SandboxRecords } from "../sandbox-records.ts";
 import type { ComputeService } from "../service-types.ts";
 import type { SnapshotBytes } from "../snapshots/snapshot-bytes.ts";
 import type { Stops } from "../stops.ts";
@@ -121,7 +121,7 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 		}
 		// Never its deleted sandboxes, which it isn't told of anyway: every host connects again at once after the stack
 		// object restarts, and a runner pool's host has thousands.
-		for (const sandbox of await store.sandboxes.list({ hostId }, { state: LISTED_STATES })) {
+		for (const sandbox of await store.listHostConnectionSandboxes(hostId)) {
 			if (sandbox.state === "deleted") continue;
 			live.publish(
 				{
@@ -138,11 +138,14 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 			if (
 				connected &&
 				(sandbox.state === "error" || sandbox.state === "deleting") &&
-				sandbox.deleteOwed !== undefined &&
+				sandbox.hasDeleteOwed === true &&
 				!pending.has(sandbox.id)
 			) {
 				keepGoing(
-					finishOwedDelete(sandbox).catch(() => undefined),
+					store.sandboxes
+						.get(sandbox.id)
+						.then((full) => (full === undefined ? undefined : finishOwedDelete(full)))
+						.catch(() => undefined),
 					"owed-delete",
 				);
 			}
