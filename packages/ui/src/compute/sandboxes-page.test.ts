@@ -18,6 +18,7 @@ import {
 	sandboxStep,
 	showsCpu,
 	stoppedByText,
+	stopsInText,
 	type Template,
 } from "./compute-model.ts";
 import { API_SERVER, createComputeFixtures, FIXTURE_NOW, LLEVERAGE } from "./fixtures.ts";
@@ -61,7 +62,7 @@ import {
 import { whyNoFork, whyNoForkFrom } from "./sandbox-fork.ts";
 import { sandboxTimeline } from "./sandbox-logs.tsx";
 import type { SandboxTab } from "./sandbox-page.tsx";
-import { countdownText, shortId } from "./sandbox-row-cells.tsx";
+import { shortId } from "./sandbox-row-cells.tsx";
 import { Failure, failureOf } from "./sandbox-row-failure.tsx";
 import { filtersOffered } from "./sandbox-toolbar.tsx";
 import { sandboxViewShown } from "./sandbox-view.ts";
@@ -598,13 +599,16 @@ describe("the sandboxes list", () => {
 		]);
 	});
 
-	it("counts down to auto-stop in minutes, and in minutes and seconds for its last 10", () => {
+	it("counts down to auto-stop in minutes, and in seconds for its last", () => {
 		const running = { state: "running" as const };
-		expect(countdownText({ ...running, stopsAt: 52 * MINUTE }, 0)).toBe("52m");
-		expect(countdownText({ ...running, stopsAt: 4 * MINUTE + 7_000 }, 0)).toBe("4:07");
-		expect(countdownText({ ...running, stopsAt: 59_500 }, 0)).toBe("1:00");
-		expect(countdownText(running, 0)).toBe("Always on");
-		expect(countdownText({ state: "stopped", stopsAt: 5 * MINUTE }, 0)).toBe("–");
+		expect(stopsInText({ ...running, stopsAt: 52 * MINUTE }, 0)).toBe("52m");
+		expect(stopsInText({ ...running, stopsAt: 9 * MINUTE }, 0)).toBe("9m");
+		expect(stopsInText({ ...running, stopsAt: MINUTE + 1 }, 0)).toBe("2m");
+		expect(stopsInText({ ...running, stopsAt: MINUTE }, 0)).toBe("1m");
+		expect(stopsInText({ ...running, stopsAt: 44_001 }, 0)).toBe("45s");
+		expect(stopsInText({ ...running, stopsAt: 0 }, 0)).toBe("Now");
+		expect(stopsInText(running, 0)).toBe("Always on");
+		expect(stopsInText({ state: "stopped", stopsAt: 5 * MINUTE }, 0)).toBe("–");
 	});
 
 	it("lists a starting sandbox as the machine it asked for, never the sample small's 2 vCPU and 4 GB", () => {

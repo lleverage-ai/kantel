@@ -1,7 +1,6 @@
 // What a row of the sandboxes list says in its columns, each with the rest of it in a tooltip.
 
 import { useEffect, useState } from "react";
-import { useNow } from "../primitives/clock.ts";
 import { agoText, compactAge, HOUR, longTime, MINUTE } from "../primitives/format.ts";
 import { useOnScreen } from "../primitives/on-screen.ts";
 import { Tooltip } from "../primitives/tooltip.tsx";
@@ -19,6 +18,7 @@ import { isPlaceholder } from "./live-sandboxes.ts";
 import { seriesOf, useLiveUsage } from "./live-usage.ts";
 import { preloadMetrics } from "./metrics-dialog.tsx";
 import type { RowCalls } from "./sandbox-row-actions.tsx";
+import { useStopClock } from "./stop-clock.ts";
 import { ROW_USAGE_SPAN_MS, UsageSparkline } from "./usage-sparkline.tsx";
 
 /** Its size, and for an isolate that it is one: a microVM is the usual, so only an isolate says what it is. */
@@ -29,32 +29,11 @@ export function machineText(sandbox: Sandbox): string {
 		: sizeText(spec);
 }
 
-/**
- * The time left before auto-stop stops it: "4:07" under 10 minutes, ticking each second, "52m" or "6h 10m" above,
- * "Always on", "Now", or a dash when it isn't running.
- */
-export function countdownText(box: Pick<Sandbox, "state" | "stopsAt">, now: number): string {
-	const text = stopsInText(box, now);
-	if (box.stopsAt === undefined || !/^\d/.test(text)) return text;
-	const left = box.stopsAt - now;
-	if (left >= 10 * MINUTE) return text;
-	const seconds = Math.ceil(left / 1000);
-	return `${Math.floor(seconds / 60)}:${(seconds % 60).toString().padStart(2, "0")}`;
-}
-
-/**
- * The time left to its auto-stop, ticking each second in its last 10 minutes and each 30 seconds before. Its tooltip
- * has the time it stops at.
- */
+/** The time left to its auto-stop, coloured in its last 10 minutes. Its tooltip has the time it stops at. */
 export function Countdown({ sandbox, now: listNow, live }: { sandbox: Sandbox; now: number; live: boolean }) {
-	const left = sandbox.stopsAt === undefined ? undefined : sandbox.stopsAt - Date.now();
+	const now = useStopClock(sandbox, listNow, live);
+	const text = stopsInText(sandbox, now);
 	const running = sandbox.state === "running" || sandbox.state === "starting";
-	useNow(
-		left !== undefined && left < 10 * MINUTE ? 1000 : 30_000,
-		live && running && left !== undefined && left > -1000,
-	);
-	const now = live ? Date.now() : listNow;
-	const text = countdownText(sandbox, now);
 	const soon = sandbox.stopsAt !== undefined && running && sandbox.stopsAt - now < 10 * MINUTE;
 	const tone =
 		text === "–" ? "text-faint" : soon ? "text-status-waiting" : text === "Always on" ? "text-fg" : "text-muted";
