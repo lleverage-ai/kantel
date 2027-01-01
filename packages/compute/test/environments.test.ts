@@ -1271,11 +1271,17 @@ describe("a repository's clone", () => {
 		async function attaching(host: {
 			/** `change` has the sandbox's rules change, and not yet sent. */
 			clone: (change: () => Promise<unknown>) => ExecResult | Promise<ExecResult>;
-			egress: (taken: (() => void) | undefined) => Promise<void>;
+			/** `overtake` has the host given later rules first, which it then has. */
+			egress: (taken: (() => void) | undefined, overtake: () => Promise<unknown>) => Promise<void>;
 		}) {
 			const store = createMemoryStore();
 			const change = () =>
 				store.sandboxes.update(id, (current) => ({ ...current, egressRevision: (current.egressRevision ?? 0) + 1 }));
+			const overtake = () =>
+				store.sandboxes.update(id, (current) => {
+					const revision = (current.egressRevision ?? 0) + 1;
+					return { ...current, egressRevision: revision, egressApplied: revision };
+				});
 			const { backend, recorded } = recordingBackend((request) =>
 				request.command.includes(" clone ") ? host.clone(change) : undefined,
 			);
@@ -1283,7 +1289,7 @@ describe("a repository's clone", () => {
 				store,
 				backend: {
 					...backend,
-					policyUpdates: policyUpdates({ egress: (_id, _egress, _revision, taken) => host.egress(taken) }),
+					policyUpdates: policyUpdates({ egress: (_id, _egress, _revision, taken) => host.egress(taken, overtake) }),
 				},
 			});
 			const code = await tom.createEnvironment({ name: "code" });
@@ -1299,6 +1305,8 @@ describe("a repository's clone", () => {
 				...{ api, tom, id },
 				attach: () => tom.attachSandboxEnvironment(id, { environment: "code" }),
 				clones: () => recorded.execs.filter((request) => request.command.includes(" clone ")).length,
+				cloned: () => recorded.execs.flatMap(({ command }) => / clone .*--branch '(.+?)'/.exec(command)?.[1] ?? []),
+				code,
 				pending: async () => (await store.sandboxes.get(id))?.pendingProvision?.map(({ kind }) => kind) ?? [],
 				reasons: async () =>
 					(await tom.listEvents({ sandboxId: id })).items.flatMap(({ type, data }) =>
@@ -1343,6 +1351,24 @@ describe("a repository's clone", () => {
 			expect(clones()).toBe(1);
 		});
 
+		it("is the one it was last attached with, where it was detached and attached again as it waited", async () => {
+			const host = { clone: () => CLONED, egress: async () => Promise.reject(AWAY) as Promise<void> };
+			const { api, tom, id, code, attach, cloned, pending } = await attaching(host);
+			const onBranch = (ref: string) =>
+				tom.putEnvironmentRepos(code.id, { repos: [{ url: "https://github.com/acme/private", ref }] });
+			await onBranch("old");
+			await attach();
+			await tom.detachSandboxEnvironment(id, code.id);
+			await onBranch("new");
+			await attach();
+			await api.service.idle();
+			host.egress = async () => undefined;
+			await api.service.sweepHost(STUB_HOST_ID);
+			await api.service.idle();
+			expect(cloned()).toEqual(["new"]);
+			expect(await pending()).toEqual([]);
+		});
+
 		it("ends, saying why, where it fails with its rules in place", async () => {
 			const { api, attach, clones, pending, reasons } = await attaching({
 				clone: () => REFUSED,
@@ -1368,6 +1394,11 @@ describe("a repository's clone", () => {
 					await new Promise((resolve) => setTimeout(resolve, 20));
 					throw new KantelError("unavailable", "Its guest didn't answer");
 				},
+			},
+			{
+				what: "its host had later rules, whatever its guest trusted of them",
+				clone: async () => REFUSED,
+				egress: async (_taken: (() => void) | undefined, overtake: () => Promise<unknown>) => void (await overtake()),
 			},
 			{
 				what: "its rules changed again meanwhile",

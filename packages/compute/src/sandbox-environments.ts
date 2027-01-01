@@ -291,8 +291,9 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 			// Its repositories once its host has the rules it was just given, as a private one is cloned with a credential
 			// they carry: as this call read them, which the caller (who may run commands) authorised.
 			const { id, repos } = attached;
-			if (done.pendingProvision?.some((item) => item.kind === "repos" && item.environmentId === id)) {
-				onceHeld(done, (trusted) => setUp([{ id, repos }], trusted));
+			for (const item of done.pendingProvision ?? []) {
+				if (item.kind !== "repos" || item.environmentId !== id) continue;
+				onceHeld(done, (trusted) => setUp([{ id, repos, workId: item.id }], trusted));
 			}
 		}
 		const pushed = pushedEgress(done, { signing: signingTouched });

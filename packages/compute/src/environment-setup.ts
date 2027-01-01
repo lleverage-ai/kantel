@@ -23,7 +23,10 @@ export interface Provisioning {
 	readonly environments: readonly StoredEnvironment[];
 }
 /** An environment whose repositories a set-up may clone, as the call that asked for it read them. */
-export type AuthorisedRepos = Pick<StoredEnvironment, "id" | "repos">;
+export interface AuthorisedRepos extends Pick<StoredEnvironment, "id" | "repos"> {
+	/** The one item of pending work it is for, where it may come after that was taken off and the environment given again. */
+	readonly workId?: string;
+}
 /** How long a repository's clone may take when a sandbox starts. */
 const CLONE_TIMEOUT_MS = 10 * 60_000;
 /**
@@ -240,7 +243,8 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 			let finished = true;
 			if (item.kind === "repos") {
 				// Only for a set-up a caller who may run commands started; otherwise it waits for one.
-				if (item.environmentId === undefined || !asAuthorised.has(item.environmentId)) continue;
+				const may = item.environmentId === undefined ? undefined : asAuthorised.get(item.environmentId);
+				if (may === undefined || (may.workId ?? item.id) !== item.id) continue;
 				for (const winner of resolution.repos.values()) {
 					if (winner.environment.id === item.environmentId && !(await clone(winner))) finished = false;
 				}

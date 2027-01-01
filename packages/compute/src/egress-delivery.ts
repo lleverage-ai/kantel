@@ -179,13 +179,21 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 		waits.set(id, [...(waits.get(id) ?? []), { revision, then }]);
 	};
 
-	/** Calls what waited for the egress a sandbox's host has just taken. */
-	const held = ({ id, egressRevision = Number.NEGATIVE_INFINITY }: StoredSandbox, trusted: boolean): void => {
+	/** Calls what waited for the egress a sandbox's host has just answered that it has, its guest `trusting` it or not. */
+	const held = async ({ id, egressRevision: sent = 0 }: StoredSandbox, trusting: boolean): Promise<void> => {
 		const waiting = waits.get(id) ?? [];
-		const left = waiting.filter(({ revision }) => revision > egressRevision);
-		if (left.length === 0) waits.delete(id);
-		else waits.set(id, left);
-		for (const { revision, then } of waiting) if (revision <= egressRevision) then(trusted);
+		const due = waiting.filter(({ revision }) => revision <= sent);
+		if (due.length === 0) return;
+		if (due.length === waiting.length) waits.delete(id);
+		else
+			waits.set(
+				id,
+				waiting.filter(({ revision }) => revision > sent),
+			);
+		// A host that has a later one answers at once, whatever its guest trusts by then: it can only where that is stored.
+		const latest = trusting ? await store.sandboxes.get(id).catch(() => undefined) : undefined;
+		const trusted = latest !== undefined && (latest.egressRevision ?? 0) <= sent;
+		for (const { then } of due) then(trusted);
 	};
 
 	/** Records that a sandbox's backend took its egress at `revision`: `egressApplied` only moves on. */
@@ -239,12 +247,12 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 		await updates.egress(sandbox.id, egress, sandbox.egressRevision, early).catch(async (error: unknown) => {
 			if (goneFrom(sandbox, error)) return;
 			// Recorded, so it isn't sent again: this is the last heard of it.
-			if (await recorded) held(sandbox, false);
+			if (await recorded) await held(sandbox, false);
 			throw error;
 		});
 		await env;
 		if (!(await recorded)) await mark();
-		held(sandbox, true);
+		await held(sandbox, true);
 	}
 
 	/** A send a host failed at is tried again soon, by the sweep: until then its sandbox runs on what it had. */
