@@ -59,6 +59,11 @@ const DELETION_RETRY_MAX_MS = 15 * 60_000;
 const DEPARTURE_RETRY_MS = 60_000;
 /** Keeps a deletion's pass its gateway's as it goes on; throws once another gateway has taken it over. */
 type HoldDeletion = () => Promise<void>;
+/** The sandboxes a pass couldn't destroy: the hosts they are on, and why the first of them wasn't. */
+interface SandboxesLeft {
+	readonly hostIds: ReadonlySet<string | undefined>;
+	readonly why: string;
+}
 /** What an owner is told who deletes an organisation with something left that only its people may let go. */
 export const ORGANISATION_NOT_EMPTY = "Delete the organisation's sandboxes, saved snapshots and bundles first";
 /** How many of an account's records of a kind that grows without end (its events, say) its deletion reads at a time. */
@@ -139,14 +144,40 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 	}
 
 	/**
-	 * A sandbox of an account being deleted: its machine destroyed (a boot under way destroys what it makes once it finds
-	 * the record gone), then its snapshots, commands and record.
+	 * The sandboxes of an account being deleted: each one's machine destroyed (a boot under way destroys what it makes once
+	 * it finds the record gone), then the rest of it forgotten. One whose machine can't be destroyed now, its host away,
+	 * stops none of the others: its record stays, as all that says a machine is still there, until its host is back, or is
+	 * revoked, which writes it off. Answers the hosts those are on, and why the first couldn't be.
 	 */
-	async function forgetSandbox(sandbox: StoredSandbox): Promise<void> {
-		if (sandbox.state !== "deleted") {
-			await killCommandsOf(sandbox.id);
-			await backend.destroy(sandbox.id, sandbox.hostId === undefined ? undefined : { hostId: sandbox.hostId });
+	async function forgetSandboxes(accountId: string, hold: HoldDeletion): Promise<SandboxesLeft | undefined> {
+		const hostIds = new Set<string | undefined>();
+		let why: string | undefined;
+		for await (const page of pagesOf(store.sandboxes, { accountId }, { limit: DELETION_PAGE })) {
+			for (const sandbox of page) {
+				try {
+					if (sandbox.state !== "deleted") await destroyMachine(sandbox);
+				} catch (error) {
+					why ??= messageOf(error);
+					// Where its backend has it too: its record names no host until it runs, and the one it left while it moves.
+					for (const id of [sandbox.hostId, sandbox.moving?.to, await backend.scheduler?.placedOn(sandbox.id)])
+						hostIds.add(id);
+					await hold();
+					continue;
+				}
+				await forgetSandbox(sandbox);
+				await hold();
+			}
 		}
+		return why === undefined ? undefined : { hostIds, why };
+	}
+
+	async function destroyMachine(sandbox: StoredSandbox): Promise<void> {
+		await killCommandsOf(sandbox.id);
+		await backend.destroy(sandbox.id, sandbox.hostId === undefined ? undefined : { hostId: sandbox.hostId });
+	}
+
+	/** A sandbox whose machine has gone: its snapshots, commands and record. */
+	async function forgetSandbox(sandbox: StoredSandbox): Promise<void> {
 		await forgetSnapshots({ accountId: sandbox.accountId, sandboxId: sandbox.id });
 		while ((await store.deleteCommandsForSandbox(sandbox.id, 200)) === 200) {
 			// Bounded SQL batches without loading command stdout/stderr JSON into memory.
@@ -325,21 +356,16 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 		await closeAccount(accountId);
 		for (const token of await store.joinTokens.list({ accountId })) await store.joinTokens.delete(token.id);
 		// Sandboxes (their machines destroyed), saved snapshots, bundles (bytes and all).
-		for await (const page of pagesOf(store.sandboxes, { accountId }, { limit: DELETION_PAGE })) {
-			for (const sandbox of page) {
-				await forgetSandbox(sandbox);
-				await hold();
-			}
-		}
+		const sandboxesLeft = await forgetSandboxes(accountId, hold);
 		for (const url of await store.fileUrls.list({ accountId })) await store.fileUrls.delete(url.id);
 		await forgetSnapshots({ accountId }, hold);
 		for (const bundle of await store.bundles.list({ accountId })) {
 			if (mounts === undefined) throw new KantelError("unavailable", "Bundles can't be deleted while mounts are off");
 			await mounts.forgetBundle(bundle);
 		}
-		// Its snapshots, templates and sticky disks before its hosts: their bytes go only over their host's connection, which
-		// revoking the host ends for good. So the pass waits (fails, to be made again) while a host of the account's still
-		// has any, connected now or not, as one away may come back and finish; for `DELETION_HOST_WAIT_MS` from the
+		// Its sandboxes, snapshots, templates and sticky disks before its hosts: they go only over their host's connection,
+		// which revoking the host ends for good. So the pass waits (fails, to be made again) while a host of the account's
+		// still has any, connected now or not, as one away may come back and finish; for `DELETION_HOST_WAIT_MS` from the
 		// deletion's start, after which a host that hasn't is revoked all the same. What it had of them stays on its disk
 		// then, and counts as deleted here: the machine is its person's, theirs to wipe, and it never signs in again to be
 		// asked.
@@ -349,6 +375,9 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 		const own = (await ensureHosts()).filter((host) => host.accountId === accountId && host.state !== "revoked");
 		if (own.length > 0 && now() - startedAt < DELETION_HOST_WAIT_MS) {
 			const ownIds = new Set<string | undefined>(own.map((host) => host.id));
+			if (own.some((host) => sandboxesLeft?.hostIds.has(host.id))) {
+				throw new KantelError("unavailable", "The account's sandboxes are still being removed from its hosts");
+			}
 			const deleting = await store.snapshots.list({ accountId, state: "deleting" });
 			if (deleting.some((snapshot) => ownIds.has(recordedHost(snapshot)))) {
 				throw new KantelError("unavailable", "The account's snapshots are still being removed from its hosts");
@@ -380,6 +409,13 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 		await store.telemetry.delete(accountId);
 		await store.proxies.delete(accountId);
 		for (const pool of await store.pools.list({ owner: accountId })) await store.pools.delete(pool.id);
+		// On a host just revoked, which the next pass writes them off by, or on a shared one, which they wait for.
+		if (sandboxesLeft !== undefined) {
+			throw new KantelError(
+				"unavailable",
+				`Some of the account's sandboxes can't be deleted yet: ${sandboxesLeft.why}`,
+			);
+		}
 		if (job.clearedAt !== undefined) {
 			const left = await stillOwned(accountId);
 			if (left.length > 0) throw new KantelError("unavailable", `Still there: ${left.join(", ")}`);

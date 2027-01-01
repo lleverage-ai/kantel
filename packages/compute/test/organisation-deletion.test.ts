@@ -2,6 +2,7 @@
 // everything it had cleared, whichever gateway gets to it. Two gateways over one store and one backend stand in for
 // replicas, and for one that stops partway and the one that carries on.
 import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
+import { KantelError } from "@kantel/contracts";
 import { pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
@@ -65,12 +66,19 @@ describe.each(STORES)("deleting an organisation, stored in $name", sqlTimeout, (
 		const stub = createStubBackend();
 		const clock = { now: 1_800_000_000_000 };
 		const revoked: string[] = [];
+		/** The hosts that are away, where nothing can be destroyed until they are back or revoked. */
+		const away = new Set<string>();
 		let own: BackendHost | undefined;
 		const backend: SandboxBackend = {
 			...stub,
 			capabilities: async () => {
 				const base = await stub.capabilities();
 				return { ...base, hosts: own === undefined ? base.hosts : [...base.hosts, own] };
+			},
+			destroy: async (sandboxId, options) => {
+				const hostId = options?.hostId ?? "";
+				if (away.has(hostId) && !revoked.includes(hostId)) throw new KantelError("unavailable", "The host is away");
+				await stub.destroy(sandboxId, options);
 			},
 			joinedHosts: whole({
 				update: async () => undefined,
@@ -147,7 +155,7 @@ describe.each(STORES)("deleting an organisation, stored in $name", sqlTimeout, (
 		for (const kind of ["hosts", "joinTokens", "environments", "pools", "stickyDisks", "templates", "events"]) {
 			expect(kinds, kind).toContain(kind);
 		}
-		return { ...first, store, clock, revoked, gateway, account, key };
+		return { ...first, store, clock, revoked, away, gateway, account, key };
 	}
 	/** Runs duties, each once whatever the last left is due, until the deletion has ended. */
 	async function carryOn(store: ComputeStore, clock: { now: number }, apis: readonly ComputeApi[]) {
@@ -459,6 +467,40 @@ describe.each(STORES)("deleting an organisation, stored in $name", sqlTimeout, (
 			expect(await store.accounts.get(account)).not.toHaveProperty("closingAt");
 		},
 	);
+
+	it("ends though a sandbox stored as it closed is on a host of its own that never comes back", async () => {
+		const { store, clock, revoked, away, account, gateway } = await setup();
+		away.add("host_own");
+		const [deleted] = await store.sandboxes.list({ accountId: account });
+		if (deleted === undefined) throw new Error("no sandbox");
+		const late = ["sbx_near", "sbx_far"].map((id) => ({
+			...deleted,
+			id,
+			state: "running" as const,
+			hostId: id === "sbx_far" ? "host_own" : deleted.hostId,
+		}));
+		const { api, tom } = gateway({
+			accounts: {
+				...store.accounts,
+				update: async (...args) => {
+					const written = await store.accounts.update(...args);
+					if (written?.closedAt !== undefined) for (const each of late.splice(0)) await store.sandboxes.put(each);
+					return written;
+				},
+			},
+		});
+		await tom.deleteOrganisation(account);
+		const left = async () => (await store.sandboxes.list({ accountId: account })).map(({ id }) => id);
+		expect(await left()).toEqual(["sbx_far"]);
+		expect(revoked).toEqual([]);
+		expect(await store.organisationDeletions.list()).toMatchObject([
+			{ id: account, lastError: expect.stringContaining("sandboxes") },
+		]);
+		clock.now += 24 * 60 * 60_000;
+		await carryOn(store, clock, [api]);
+		expect(revoked).toEqual(["host_own"]);
+		await expectNothingLeft(store, account);
+	});
 
 	it("never reads its whole history of sandboxes at once", async () => {
 		const { store, account, gateway } = await setup();
