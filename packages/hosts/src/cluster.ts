@@ -638,6 +638,7 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 			return {
 				accept: (hostId, socket) => local.accept(hostId, socket),
 				connected: (hostId) => local.connected(hostId) || remote.has(hostId),
+				features: (hostId) => local.features(hostId),
 				connectedHosts: () => [...new Set([...local.connectedHosts(), ...remote.keys()])],
 				async call<T>(hostId: string, method: string, params: unknown, callOptions: CallOptions = {}) {
 					if (local.connected(hostId)) return local.call<T>(hostId, method, params, callOptions);

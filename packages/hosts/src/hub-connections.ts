@@ -84,6 +84,8 @@ export interface Connection {
 	/** What its streams may send (stream-window.ts), and those that do: told of each `stream.ack`, and once they are over. */
 	readonly window: LinkWindow;
 	readonly senders: Map<number, StreamSender>;
+	/** What its hello said its host can do. */
+	features: readonly string[];
 	/** Its host acks what a port has taken (`HOST_FEATURES.portAcks`). */
 	portAcks: boolean;
 	/** Its first welcome had `usageAcks`: usage ticks taken are acknowledged (`usage.ack`). */

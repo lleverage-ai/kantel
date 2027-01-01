@@ -3,17 +3,15 @@ import { storedCapacity, storedFacts } from "./facts.ts";
 import { HOST_FEATURES } from "./protocol.ts";
 import type { HostRecord } from "./store.ts";
 
+/** Whether a host reports a feature (`HOST_FEATURES`). */
+export const offers = (host: HostRecord, feature: string): boolean =>
+	storedFacts(host.facts)?.features?.includes(feature) === true;
+
 /** Whether a host reports enforcing egress grants and protected variables. */
-export const enforcesPolicy = (host: HostRecord): boolean =>
-	storedFacts(host.facts)?.features?.includes(HOST_FEATURES.egressPolicy) === true;
+export const enforcesPolicy = (host: HostRecord): boolean => offers(host, HOST_FEATURES.egressPolicy);
 
 /** Whether a host reports supporting host-side Git signing. */
-export const supportsGitSigning = (host: HostRecord): boolean =>
-	storedFacts(host.facts)?.features?.includes(HOST_FEATURES.gitSigning) === true;
-
-/** Whether a host fetches upstreams' credentials itself, rather than being sent them. */
-export const fetchesUpstream = (host: HostRecord): boolean =>
-	storedFacts(host.facts)?.features?.includes(HOST_FEATURES.upstreamFetch) === true;
+export const supportsGitSigning = (host: HostRecord): boolean => offers(host, HOST_FEATURES.gitSigning);
 
 /** Whether a host reports templates (`HOST_FEATURES.templates`): only such a host is sent a build or a template create. */
 export const runsTemplates = (host: HostRecord): boolean =>

@@ -110,6 +110,11 @@ export interface HostHub {
 	/** Whether the host has a welcomed connection now. */
 	connected(hostId: string): boolean;
 	connectedHosts(): string[];
+	/**
+	 * What the host said it can do (`HostFacts.features`) on the connection a call now would go over: nothing else is sent
+	 * in between, as long as nothing is waited for. Undefined where that isn't here.
+	 */
+	features(hostId: string): readonly string[] | undefined;
 	call<T = unknown>(hostId: string, method: string, params: unknown, options?: CallOptions): Promise<T>;
 	/** Connects a stream to a port of a sandbox on the host. */
 	openPort(hostId: string, sandboxId: string, port: number, sink: PortSink, opening?: OpenOptions): Promise<PortStream>;
@@ -129,8 +134,9 @@ export interface HostHub {
 	closeAll(code: number, reason: string): void;
 }
 
-const offers = (facts: HostHello["facts"], feature: string): boolean =>
-	Array.isArray(facts?.features) && facts.features.includes(feature);
+/** What a hello says its host can do. */
+export const featuresSaid = (hello: HostHello): readonly string[] =>
+	Array.isArray(hello.facts?.features) ? hello.facts.features : [];
 
 const DEFAULT_HELLO_TIMEOUT_MS = 30_000;
 
@@ -155,10 +161,15 @@ export function createHostHub(options: HostHubOptions): HostHub {
 			if (message.hostId !== "" && message.hostId !== connection.hostId) {
 				throw new Error("The hello names another host than the credential");
 			}
-			if (typeof message.run === "string" && message.run !== "" && offers(message.facts, HOST_FEATURES.operations)) {
+			connection.features = featuresSaid(message);
+			if (
+				typeof message.run === "string" &&
+				message.run !== "" &&
+				connection.features.includes(HOST_FEATURES.operations)
+			) {
 				connection.run = message.run;
 			}
-			connection.portAcks = offers(message.facts, HOST_FEATURES.portAcks);
+			connection.portAcks = connection.features.includes(HOST_FEATURES.portAcks);
 			const welcome = await options.onHello(connection.hostId, message);
 			if (connection.closed) return;
 			// The first welcome decides it for the connection, as it does on the host: a rewelcome forwarded by an older
@@ -199,6 +210,7 @@ export function createHostHub(options: HostHubOptions): HostHub {
 				streams: new Map(),
 				window: createLinkWindow(),
 				senders: new Map(),
+				features: [],
 				portAcks: false,
 				usageAcks: false,
 				usageAcked: 0,
@@ -332,6 +344,7 @@ export function createHostHub(options: HostHubOptions): HostHub {
 		},
 		connected,
 		connectedHosts,
+		features: (hostId) => (connected(hostId) ? connections.held.get(hostId)?.features : undefined),
 		call<T>(hostId: string, method: string, params: unknown, callOptions: CallOptions = {}) {
 			let connection: Connection;
 			try {
