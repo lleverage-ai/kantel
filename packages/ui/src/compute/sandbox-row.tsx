@@ -116,12 +116,7 @@ export const SandboxRow = memo(function SandboxRow({
 	const tone = ticked ? "bg-selected" : "hover:bg-hover";
 	const envNames = environmentNamesText(sandbox.environments);
 	const stoppedBy = stoppedByText(sandbox);
-	const state = (
-		<span className="relative z-1 inline-flex items-center gap-2">
-			<SandboxStateLabel sandbox={shown} />
-			<BaseOutdatedBadge base={sandbox.base} now={now} compact />
-		</span>
-	);
+	const state = <SandboxStateLabel sandbox={shown} />;
 	const line = (
 		// A link under the whole row opens the sandbox; the tick box, the name, the ID, the chart and the buttons sit above
 		// it, and so do the bits with tooltips.
@@ -156,7 +151,16 @@ export const SandboxRow = memo(function SandboxRow({
 				/>
 			</td>
 			<td className={`${cell} ${stateWidth} flex-none`}>
-				{stoppedBy === undefined ? state : <Tooltip content={stoppedBy}>{state}</Tooltip>}
+				<span className="relative z-1 inline-flex items-center gap-2">
+					{stoppedBy === undefined ? (
+						state
+					) : (
+						<Tooltip content={stoppedBy}>
+							<span className="inline-flex">{state}</span>
+						</Tooltip>
+					)}
+					<BaseOutdatedBadge base={sandbox.base} now={now} compact />
+				</span>
 			</td>
 			<td className={`${cell} ${column.machine}`} data-from="half">
 				<Tooltip content={`${sandboxMachineText(sandbox)}${envNames === undefined ? "" : `, using ${envNames}`}`}>
