@@ -39,6 +39,14 @@ export interface FollowedLog {
 	readonly sandboxId?: string;
 }
 
+/** What of an entry the store narrows `at` by, before sending full rows back. */
+export interface EgressEntryFilter {
+	readonly decision?: StoredEgressEntry["decision"] | undefined;
+	readonly swapped?: boolean | undefined;
+	/** A place always returned with the matches so a page that matched nothing still knows where the next begins. */
+	readonly keepSeq?: number | undefined;
+}
+
 /** Reads of the egress log, by the indexes it has: `egress-log.ts` makes one log of several sandboxes' with them. */
 export interface EgressReads {
 	/** The next `take` places in each sandbox's log, newest first, strictly past `after`; one list for each asked for. */
@@ -46,8 +54,8 @@ export interface EgressReads {
 		logs: readonly { readonly sandboxId: string; readonly after?: NewestCursor }[],
 		take: number,
 	): Promise<readonly (readonly NewestCursor[])[]>;
-	/** The entries at these places in the store, by place. One trimmed since is missing. */
-	at(seqs: readonly number[]): Promise<ReadonlyMap<number, StoredEgressEntry>>;
+	/** The entries at these places in the store, by place, narrowed by `filter` where given. One trimmed since is missing. */
+	at(seqs: readonly number[], filter?: EgressEntryFilter): Promise<ReadonlyMap<number, StoredEgressEntry>>;
 	/** The ID of the log's last entry to arrive, where a reader of what arrives from now on begins; `""` for none. */
 	arrivals(log: FollowedLog): Promise<string>;
 	/**
@@ -133,10 +141,18 @@ function memoryEgressReads(egress: MemoryTable<StoredEgressEntry>): EgressReads 
 					.sort((a, b) => b.at - a.at || b.seq - a.seq)
 					.slice(0, take),
 			),
-		async at(seqs) {
+		async at(seqs, filter) {
 			const wanted = new Set(seqs);
+			const narrowed = filter !== undefined && (filter.decision !== undefined || filter.swapped !== undefined);
 			return new Map(
-				egress.entries().flatMap(({ record, seq }) => (wanted.has(seq) ? [[seq, structuredClone(record)]] : [])),
+				egress.entries().flatMap(({ record, seq }) => {
+					if (!wanted.has(seq)) return [];
+					if (narrowed && seq !== filter.keepSeq) {
+						if (filter.decision !== undefined && record.decision !== filter.decision) return [];
+						if (filter.swapped !== undefined && record.swapped.length > 0 !== filter.swapped) return [];
+					}
+					return [[seq, structuredClone(record)]];
+				}),
 			);
 		},
 		arrivals: async ({ accountId, sandboxId }) => ofAccount(accountId).filter(isOf(sandboxId)).at(-1)?.id ?? "",

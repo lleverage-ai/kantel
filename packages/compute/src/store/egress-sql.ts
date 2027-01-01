@@ -1,5 +1,5 @@
 /** The egress log in SQL (`store/egress.ts`). */
-import { type SqlDriver, sqlNumber } from "@kantel/sql";
+import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
 import type { NewestCursor } from "./collection.ts";
 import type { EgressReads, EgressStore, EgressWrites, StoredEgressEntry } from "./egress.ts";
 import { ACCOUNT_OPEN, chunksOf, parse, sqlCollection, textField } from "./sql.ts";
@@ -182,8 +182,30 @@ function sqlEgressReads(driver: SqlDriver): EgressReads {
 			for (const places of found) places.sort((a, b) => b.at - a.at || b.seq - a.seq);
 			return found;
 		},
-		async at(seqs) {
-			const rows = seqs.length === 0 ? [] : await driver.query(atSql, [JSON.stringify(seqs)]);
+		async at(seqs, filter) {
+			if (seqs.length === 0) return new Map();
+			const clauses: string[] = [];
+			const params: SqlValue[] = [JSON.stringify(seqs)];
+			const data = postgres ? "entry.data" : "data";
+			if (filter?.decision !== undefined) {
+				clauses.push(`${textField(postgres, "decision", data)} = ?`);
+				params.push(filter.decision);
+			}
+			if (filter?.swapped !== undefined) {
+				const hasSwapped = postgres
+					? `(jsonb_typeof(compute_api_jsonb(${data}) -> 'swapped') = 'array' AND jsonb_array_length(compute_api_jsonb(${data}) -> 'swapped') > 0)`
+					: `COALESCE(json_array_length(${data}, '$.swapped'), 0) > 0`;
+				clauses.push(filter.swapped ? hasSwapped : `NOT (${hasSwapped})`);
+			}
+			let sql = atSql;
+			if (clauses.length > 0) {
+				const matched = clauses.join(" AND ");
+				const kept =
+					filter?.keepSeq === undefined ? matched : `((${matched}) OR ${postgres ? "entry.seq" : "seq"} = ?)`;
+				if (filter?.keepSeq !== undefined) params.push(filter.keepSeq);
+				sql = postgres ? `${atSql} WHERE ${kept}` : `${atSql} AND ${kept}`;
+			}
+			const rows = await driver.query(sql, params);
 			return new Map(rows.map((row) => [sqlNumber(row.seq), parse<StoredEgressEntry>(row)]));
 		},
 		async arrivals({ accountId, sandboxId }) {

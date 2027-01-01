@@ -104,11 +104,12 @@ export interface SandboxAccess {
 		scope: computeSchema.ApiKeyScope,
 		acting?: Acting,
 	): Promise<Map<string, ReadSandbox>>;
-	/** `readableOf` every sandbox an account has. */
+	/** `readableOf` every sandbox an account has. `acting`: that account when its role for the caller is already read. */
 	readableIn(
 		principal: Principal,
 		accountId: string,
 		scope: computeSchema.ApiKeyScope,
+		acting?: Acting,
 	): Promise<Map<string, SeenSandbox>>;
 	settledFor(principal: Principal, sandboxId: string): Promise<StoredSandbox>;
 	/** `settledFor` of a sandbox `sandboxFor` has just answered: read again only where something is, or was, under way on it. */
@@ -336,8 +337,12 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		acting?: Acting,
 	): Promise<Map<string, ReadSandbox>> => readable(principal, await store.sandboxesRead(sandboxIds), scope, acting);
 
-	const readableIn = async (principal: Principal, accountId: string, scope: computeSchema.ApiKeyScope) =>
-		readable(principal, await store.sandboxesSeen(accountId), scope);
+	const readableIn = async (
+		principal: Principal,
+		accountId: string,
+		scope: computeSchema.ApiKeyScope,
+		acting?: Acting,
+	) => readable(principal, await store.sandboxesSeen(accountId), scope, acting);
 
 	/** Those of `sandboxes` the caller may read with `scope`, by ID; never a deleted one. */
 	async function readable<T extends SeenSandbox>(
