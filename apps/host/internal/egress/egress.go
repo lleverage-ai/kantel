@@ -361,18 +361,15 @@ func (rec Record) problem() bool {
 
 func (p *Proxy) record(rec Record) {
 	p.served.Add(1)
-	if p.OnRecord != nil {
-		p.OnRecord(rec)
-	}
 	if rec.problem() {
 		// No path (or query, which Record never holds) at the default Info level.
 		p.log.Info("egress", "sandbox", rec.SandboxID, "method", rec.Method, "host", rec.Host, "port", rec.Port, "allowed", rec.Allowed, "reason", rec.Reason, "rule", rec.Rule, "code", rec.Code, "swapped", rec.Swapped, "status", rec.Status, "via", rec.Via, "attribution", rec.Attribution, "up", rec.BytesUp, "down", rec.BytesDown)
-		return
+	} else if p.log.Enabled(context.Background(), slog.LevelDebug) {
+		p.log.Debug("egress", "sandbox", rec.SandboxID, "method", rec.Method, "host", rec.Host, "port", rec.Port, "path", rec.Path, "allowed", rec.Allowed, "reason", rec.Reason, "rule", rec.Rule, "code", rec.Code, "swapped", rec.Swapped, "status", rec.Status, "via", rec.Via, "attribution", rec.Attribution, "up", rec.BytesUp, "down", rec.BytesDown)
 	}
-	if !p.log.Enabled(context.Background(), slog.LevelDebug) {
-		return
+	if p.OnRecord != nil {
+		p.OnRecord(rec)
 	}
-	p.log.Debug("egress", "sandbox", rec.SandboxID, "method", rec.Method, "host", rec.Host, "port", rec.Port, "path", rec.Path, "allowed", rec.Allowed, "reason", rec.Reason, "rule", rec.Rule, "code", rec.Code, "swapped", rec.Swapped, "status", rec.Status, "via", rec.Via, "attribution", rec.Attribution, "up", rec.BytesUp, "down", rec.BytesDown)
 }
 
 // refusal is an answer the proxy gives itself instead of passing a request on. Nothing in it is ever a value: the
