@@ -1,4 +1,4 @@
-/** The egress log in SQL (`egress.ts`). */
+/** The egress log in SQL (`store/egress.ts`). */
 import { type SqlDriver, sqlNumber } from "@kantel/sql";
 import type { NewestCursor } from "./collection.ts";
 import type { EgressReads, EgressStore, EgressWrites, StoredEgressEntry } from "./egress.ts";

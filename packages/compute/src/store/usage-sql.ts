@@ -1,4 +1,4 @@
-/** What sandboxes use, in SQL (`usage.ts`). */
+/** What sandboxes use, in SQL (`store/usage.ts`). */
 import type { SqlDriver } from "@kantel/sql";
 import { PLACED_SANDBOX_STATES, type StoredSandbox } from "./sandboxes.ts";
 import { chunksOf, deleteSome, inJson, numberField, parse, SQL_IN_CHUNK, sqlCollection } from "./sql.ts";

@@ -1,4 +1,4 @@
-/** Hosts, their join tokens, pools and evacuations in SQL (`hosts.ts`). */
+/** Hosts, their join tokens, pools and evacuations in SQL (`store/hosts.ts`). */
 import type { SqlDriver, SqlRow } from "@kantel/sql";
 import type { StoredAccount, StoredMember } from "./accounts.ts";
 import type { StoredDeletion } from "./deletions.ts";

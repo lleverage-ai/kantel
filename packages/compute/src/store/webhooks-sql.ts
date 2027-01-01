@@ -1,4 +1,4 @@
-/** Webhooks and their deliveries in SQL (`webhooks.ts`). */
+/** Webhooks and their deliveries in SQL (`store/webhooks.ts`). */
 import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
 import type { NewestCursor } from "./collection.ts";
 import {

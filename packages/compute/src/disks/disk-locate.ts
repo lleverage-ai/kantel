@@ -1,7 +1,7 @@
 /**
  * Answers a host that wants a version of an object (`disk.locate`): its block map's digest, the hosts in its own pool
- * that hold it, and a grant to fetch it from them, by each kind's own rules (`disk-holders.ts`). It only reads the store,
- * and signs with the grant key (`disk-grant-keys.ts`).
+ * that hold it, and a grant to fetch it from them, by each kind's own rules (`disks/disk-holders.ts`). It only reads
+ * the store, and signs with the grant key (`disk-grant-keys.ts`).
  */
 import { KantelError } from "@kantel/contracts";
 import { memoryRestoresOn } from "../backend.ts";

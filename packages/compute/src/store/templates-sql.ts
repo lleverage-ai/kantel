@@ -1,4 +1,4 @@
-/** Templates in SQL (`templates.ts`). */
+/** Templates in SQL (`store/templates.ts`). */
 import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
 import {
 	nextSeq,

@@ -1,4 +1,4 @@
-/** Snapshots in SQL (`snapshots.ts`). */
+/** Snapshots in SQL (`store/snapshots.ts`). */
 import { type SqlDriver, type SqlRow, type SqlValue, sqlNumber } from "@kantel/sql";
 import type { NewestCursor } from "./collection.ts";
 import { sqlSaying } from "./events-sql.ts";

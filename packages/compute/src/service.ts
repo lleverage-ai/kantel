@@ -18,17 +18,18 @@
  * after another. Every change is an event (`EVENT_TYPES`), stored, queued for the account's webhooks and exported as an
  * OpenTelemetry log record.
  *
- * Cost (`usage.ts`) uses a rate table per vCPU and per GB of memory an hour; the default, `PLACEHOLDER_RATES`, is a placeholder until
- * real pricing exists. CPU seconds are estimated from the usage readings taken while a sandbox runs.
+ * Cost (`usage/usage.ts`) uses a rate table per vCPU and per GB of memory an hour; the default, `PLACEHOLDER_RATES`, is
+ * a placeholder until real pricing exists. CPU seconds are estimated from the usage readings taken while a sandbox
+ * runs.
  *
- * An environment (`environments.ts`) is what a sandbox starts with: plain variables, protected ones, secret files, repositories and egress
- * grants. A protected variable's value is sealed (`secrets.ts`) and never answered: the sandbox gets a placeholder of
- * its own, and only the sandbox's host is given the value (`egress.ts`, over its link), for its egress proxy to
- * swap in on requests to the variable's bindings.
+ * An environment (`environments/environments.ts`) is what a sandbox starts with: plain variables, protected ones,
+ * secret files, repositories and egress grants. A protected variable's value is sealed (`secrets.ts`) and never
+ * answered: the sandbox gets a placeholder of its own, and only the sandbox's host is given the value
+ * (`egress/egress.ts`, over its link), for its egress proxy to swap in on requests to the variable's bindings.
  *
- * A template (experimental, `templates.ts`) is a versioned microVM profile whose snapshots are built in the background
- * and kept as a cache apart from the account's snapshots; a create naming one starts from its newest ready snapshot, or
- * boots fresh.
+ * A template (experimental, `templates/templates.ts`) is a versioned microVM profile whose snapshots are built in the
+ * background and kept as a cache apart from the account's snapshots; a create naming one starts from its newest ready
+ * snapshot, or boots fresh.
  */
 
 import type { PublicComputeRoutes, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";

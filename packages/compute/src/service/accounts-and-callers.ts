@@ -72,7 +72,7 @@ export function createAccountsAndCallers(
 		forgetGithubRunners: githubRunners.forgetAccount,
 	});
 
-	// Accounts, their members and invites (`accounts.ts`).
+	// Accounts, their members and invites (`accounts/accounts.ts`).
 	const accounts = createAccounts({
 		store,
 		now,

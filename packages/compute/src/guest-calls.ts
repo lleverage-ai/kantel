@@ -1,6 +1,6 @@
 /**
- * Calls into a running sandbox's machine, other than commands (`commands.ts`): its files, processes and exposed ports,
- * and access to its SSH, desktop and browser.
+ * Calls into a running sandbox's machine, other than commands (`commands/commands.ts`): its files, processes and
+ * exposed ports, and access to its SSH, desktop and browser.
  */
 import { computeSchema, type RouteHandlers, type SignedInComputeRoutes } from "@kantel/api";
 import { KantelError, mountCovering, mountsTouching } from "@kantel/contracts";

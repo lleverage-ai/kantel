@@ -616,7 +616,8 @@ export function createSweep(options: SweepOptions): Sweep {
 					keepGoing(keepEverySnapshotsCopies(SNAPSHOT_COPIES_EVERY_MS), "snapshot-copies");
 				}
 				const evacuations = await carryOnEvacuations(at);
-				// Changes to policies whose gateway went before their sandboxes were marked with them (`policy-changes.ts`).
+				// Changes to policies whose gateway went before their sandboxes were marked with them
+				// (`egress/policy-changes.ts`).
 				const policyDue = await carryOutLeft(at);
 				// The use this gateway held back goes in first, so the single sandbox read below sees it and never stops a
 				// sandbox that was just used.

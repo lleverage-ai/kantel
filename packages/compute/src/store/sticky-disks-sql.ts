@@ -1,4 +1,4 @@
-/** Sticky disks in SQL (`sticky-disks.ts`). */
+/** Sticky disks in SQL (`store/sticky-disks.ts`). */
 import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
 import type { StoredDiskHolder } from "./disk-holders.ts";
 import {

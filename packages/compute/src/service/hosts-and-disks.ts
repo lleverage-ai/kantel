@@ -41,7 +41,7 @@ export function createHostsAndDisks(
 	});
 	const { ensureHosts, hostMeshAddress } = hostRegistry;
 
-	// Which hosts hold which disk versions, and grants to fetch them from each other (`disk-holders.ts`).
+	// Which hosts hold which disk versions, and grants to fetch them from each other (`disks/disk-holders.ts`).
 	const diskHolders = createDiskHolders({
 		store,
 		now,

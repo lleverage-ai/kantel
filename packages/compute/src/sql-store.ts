@@ -14,8 +14,9 @@
  * the deployment's key. Nothing here logs a record. A new collection is a new kind in the same table, so it needs no
  * migration.
  *
- * The parts are in `store/`: each kind's statements in a module beside its memory store (`webhooks-sql.ts` by
- * `webhooks.ts`), what they share in `sql.ts`, and the table, its indexes and their migrations in `schema.ts`.
+ * The parts are in `store/`: each kind's statements in a module beside its memory store (`store/webhooks-sql.ts` by
+ * `store/webhooks.ts`), what they share in `store/sql.ts`, and the table, its indexes and their migrations in
+ * `store/schema.ts`.
  *
  * It is `persistent`: the service seals nothing without the deployment's own secrets key.
  */

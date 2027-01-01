@@ -1,4 +1,4 @@
-/** What sandboxes mount, and signed URLs of their files, in SQL (`mounts.ts`). */
+/** What sandboxes mount, and signed URLs of their files, in SQL (`store/mounts.ts`). */
 import type { SqlDriver } from "@kantel/sql";
 import type { MountsStore } from "./mounts.ts";
 import { deleteSome, numberField, sqlCollection } from "./sql.ts";

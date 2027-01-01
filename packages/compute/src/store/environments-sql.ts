@@ -1,4 +1,4 @@
-/** What is read of environments in SQL beyond their collection (`environments.ts`). */
+/** What is read of environments in SQL beyond their collection (`store/environments.ts`). */
 import { type SqlDriver, sqlNumber } from "@kantel/sql";
 import type { EnvironmentSigning, EnvironmentsStore } from "./environments.ts";
 import { chunksOf } from "./sql.ts";
