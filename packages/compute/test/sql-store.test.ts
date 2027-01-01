@@ -2413,6 +2413,7 @@ it("appends a batch of egress entries in one SQL statement on SQLite, preserving
 		},
 	};
 	const store = createSqlComputeStore(counted);
+	await openAccounts(store, "acc_1");
 	const entry = (id: string, at: number, bytesDown = 0): StoredEgressEntry => ({
 		id,
 		sandboxId: "sbx_1",

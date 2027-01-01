@@ -13,6 +13,7 @@ import { createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type ComputeStore, createMemoryStore, type StoredEgressEntry } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
+import { openAccounts } from "./accounts-fixture.ts";
 
 const PEOPLE: { readonly [token: string]: PersonIdentity } = {
 	"tom-token": { userId: "usr_tom", name: "Tom" },
@@ -121,7 +122,7 @@ async function codeOf(call: Promise<unknown>): Promise<string> {
 
 describe.each(STORES)("an account's egress log, $name", sqlTimeout, ({ make }) => {
 	it("pages through several logs as one, in order, whatever their lengths, ties and the page's size", async () => {
-		const store = await make();
+		const store = await openAccounts(await make(), "acc_a");
 		// One busy, one with a single old entry, one with none, and two whose entries fall at the busy one's times.
 		const logs = {
 			sbx_busy: Array.from({ length: 120 }, (_, n) => entry("sbx_busy", n, 1000 + n * 10)),
@@ -328,7 +329,7 @@ describe.each(STORES)("an account's egress log, $name", sqlTimeout, ({ make }) =
 	});
 
 	it("narrows by decision, what was swapped and a search, as pages of what matches", async () => {
-		const store = await make();
+		const store = await openAccounts(await make(), "acc_a");
 		const entries = Array.from({ length: 60 }, (_, n) =>
 			entry("sbx_1", n, n, {
 				...(n % 3 === 0 ? { decision: "denied" as const } : {}),
@@ -352,7 +353,7 @@ describe.each(STORES)("an account's egress log, $name", sqlTimeout, ({ make }) =
 	});
 
 	it("follows what arrived, late entries too, and says to start over when too much did", async () => {
-		const store = await make();
+		const store = await openAccounts(await make(), "acc_a", "acc_b");
 		const reads = store.egressReads;
 		await store.egressWrites.append([entry("sbx_1", 1, 1000)]);
 		const start = await reads.arrivals({ accountId: "acc_a" });
@@ -371,7 +372,7 @@ describe.each(STORES)("an account's egress log, $name", sqlTimeout, ({ make }) =
 	});
 
 	it("follows an account by its own entries, whatever another does", async () => {
-		const store = await make();
+		const store = await openAccounts(await make(), "acc_busy", "acc_quiet");
 		const reads = store.egressReads;
 		const append = (sandboxId: string, accountId: string, from: number, count: number) =>
 			store.egressWrites.append(
@@ -401,6 +402,7 @@ describe.each(STORES)("an account's egress log, $name", sqlTimeout, ({ make }) =
 describe.each(testDatabaseKinds())("following on $name", sqlTimeout, (kind) => {
 	it("passes no entry, however many batches are written at once as it reads", async () => {
 		const { store } = await sqlStore(kind);
+		await openAccounts(store, "acc_0", "acc_1", "acc_2");
 		const batches = Array.from({ length: 80 }, (_, batch) =>
 			Array.from({ length: 1 + (batch % 4) }, (_, n) =>
 				entry(`sbx_${batch % 9}`, `${batch}_${n}`, batch, { accountId: `acc_${batch % 3}` }),
@@ -521,6 +523,7 @@ describe.each(testDatabaseKinds())("following on $name", sqlTimeout, (kind) => {
 	it("writes entries while an index is being built, on Postgres", async () => {
 		const { store, driver } = await sqlStore(kind);
 		if (driver.dialect !== "postgres" || kind.testTimeoutMs !== undefined) return;
+		await openAccounts(store, "acc_a");
 		// As one gateway holds it for as long as a build takes (`migratePostgresIndexes`).
 		let built = false;
 		const building = driver
@@ -537,6 +540,7 @@ describe.each(testDatabaseKinds())("following on $name", sqlTimeout, (kind) => {
 	it("keeps an account's entries in order while a write waits, and another's not waiting, on Postgres", async () => {
 		const { store, driver } = await sqlStore(kind);
 		if (driver.dialect !== "postgres" || kind.testTimeoutMs !== undefined) return;
+		await openAccounts(store, "acc_a", "acc_b");
 		const { egressReads, egressWrites } = store;
 		const pause = () => new Promise((resolve) => setTimeout(resolve, 200));
 		await egressWrites.append([entry("sbx_1", "old", 1)]);
@@ -570,6 +574,7 @@ describe.each(testDatabaseKinds())("following on $name", sqlTimeout, (kind) => {
 
 	it("shows what arrives in the places of entries that are gone, or says to start over", async () => {
 		const { store } = await sqlStore(kind);
+		await openAccounts(store, "acc_a", "acc_b");
 		const reads = store.egressReads;
 		await store.egressWrites.append([entry("sbx_1", 1, 1)]);
 		const append = (sandboxId: string, id: number, accountId = "acc_a") =>
@@ -739,4 +744,44 @@ it("takes a prune of deleted sandboxes' egress that closing kept from beginning 
 	await next.service.idle();
 	expect(await base.settings.get("egressPrune")).toMatchObject({ value: "0" });
 	await next.close();
+});
+
+it("trims logs for accounts whose egress landed even when a later account's write fails", async () => {
+	const base = createMemoryStore();
+	const trimmed: string[] = [];
+	let failAccount: string | undefined;
+	const store: ComputeStore = {
+		...base,
+		egressWrites: {
+			...base.egressWrites,
+			async append(entries) {
+				if (entries[0]?.accountId === failAccount) throw new Error("write failed");
+				return base.egressWrites.append(entries);
+			},
+			async trim(sandboxId, maxEntries) {
+				trimmed.push(sandboxId);
+				return base.egressWrites.trim(sandboxId, maxEntries);
+			},
+		},
+	};
+	const api = createComputeApi({
+		store,
+		backend: createStubBackend(),
+		authenticatePerson: async (request) => PEOPLE[request.headers.get("authorization")?.slice(7) ?? ""],
+	});
+	const client = (token: string) =>
+		createKantelClient({
+			baseUrl: "http://compute.test/v1",
+			token,
+			fetch: (input, init) =>
+				api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
+		});
+	const sbxAnn = await client("ann-token").createSandbox({ name: "ann", wait: true });
+	const sbxBob = await client("bob-token").createSandbox({ name: "bob", wait: true });
+	failAccount = (await client("bob-token").getCaller()).accountId;
+	await expect(
+		api.service.recordEgress(STUB_HOST_ID, [reported(sbxAnn.id, 1), reported(sbxBob.id, 2)]),
+	).rejects.toThrow("write failed");
+	await api.close();
+	expect(trimmed).toEqual([sbxAnn.id]);
 });

@@ -13,24 +13,9 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 	// until it is upgraded.)
 	const takingTurns = "SELECT pg_advisory_xact_lock(731610202, hashtext(?))";
 	// One statement per batch on both dialects: Postgres uses the shared sequence, SQLite reads `MAX(seq)` once and
-	// numbers each entry by its array index so order is preserved without N statements or N MAX lookups.
+	// numbers each entry by its array index so order is preserved without N statements or N MAX lookups. Gated on
+	// `ACCOUNT_OPEN` so nothing lands once the account has closed.
 	const insertAllSql = postgres
-		? `INSERT INTO compute_api_records (kind, id, seq, version, data)
-			SELECT 'egress', entry.id, nextval('compute_api_records_seq'), 1, entry.data FROM (
-				SELECT made ->> 0 AS id, made ->> 1 AS data
-				FROM jsonb_array_elements(CAST(? AS jsonb)) WITH ORDINALITY AS each (made, nth) ORDER BY nth
-			) AS entry
-			ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1`
-		: `WITH base AS (
-				SELECT COALESCE(MAX(seq), 0) AS seq FROM compute_api_records WHERE kind = 'egress'
-			)
-			INSERT INTO compute_api_records (kind, id, seq, version, data)
-			SELECT 'egress', json_extract(each.value, '$[0]'), base.seq + each.key + 1, 1, json_extract(each.value, '$[1]')
-			FROM base, json_each(?) AS each
-			WHERE true
-			ORDER BY each.key
-			ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1`;
-	const insertAllOpenSql = postgres
 		? `INSERT INTO compute_api_records (kind, id, seq, version, data)
 			SELECT 'egress', entry.id, nextval('compute_api_records_seq'), 1, entry.data FROM (
 				SELECT made ->> 0 AS id, made ->> 1 AS data
@@ -88,34 +73,18 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 	return {
 		async append(entries) {
 			const [first] = entries;
-			if (first === undefined) return;
-			const payload = JSON.stringify(entries.map((entry) => [entry.id, JSON.stringify(entry)]));
-			if (postgres) {
-				await driver.batch([
-					{ sql: takingTurns, params: [first.accountId] },
-					{ sql: insertAllSql, params: [payload] },
-				]);
-				return;
-			}
-			await driver.query(insertAllSql, [payload]);
-		},
-		async appendIfOpen(entries) {
-			const [first] = entries;
 			if (first === undefined) return false;
 			const payload = JSON.stringify(entries.map((entry) => [entry.id, JSON.stringify(entry)]));
 			if (postgres) {
-				const statements = [
+				if (driver.batchQuery === undefined)
+					throw new Error("The compute store needs a Postgres driver with batchQuery");
+				const results = await driver.batchQuery([
 					{ sql: takingTurns, params: [first.accountId] },
-					{ sql: insertAllOpenSql, params: [payload, first.accountId] },
-				];
-				if (driver.batchQuery !== undefined) {
-					const results = await driver.batchQuery(statements);
-					return (results[1]?.length ?? 0) > 0;
-				}
-				await driver.batch(statements);
-				return true;
+					{ sql: insertAllSql, params: [payload, first.accountId] },
+				]);
+				return (results[1]?.length ?? 0) > 0;
 			}
-			const rows = await driver.query(insertAllOpenSql, [payload, first.accountId]);
+			const rows = await driver.query(insertAllSql, [payload, first.accountId]);
 			return rows.length > 0;
 		},
 		async trim(sandboxId, maxEntries) {

@@ -1011,27 +1011,11 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 		expect((await store.egress.list({ sandboxId: sandbox.id })).length).toBeLessThanOrEqual(1);
 	});
 
-	it("drops what an egress report wrote when its account closed as it wrote, failed or not", async () => {
+	it("drops what an egress report would write once its account closes, across concurrent batches", async () => {
 		const store = await make();
 		const { api, ann } = setup(undefined, { store });
 		const personal = (await ann.getCaller()).accountId;
 		const sandbox = await ann.createSandbox({ wait: true });
-		if (store.egressWrites.appendIfOpen === undefined) {
-			// In-memory store (no SQL ACCOUNT_OPEN gate): post-write recheck clears what landed before close, even on error.
-			const append = store.egressWrites.append.bind(store.egressWrites);
-			store.egressWrites.append = async (entries) => {
-				const first = entries[0];
-				if (first !== undefined) await append([first]);
-				await close(store, personal);
-				throw new Error("the database went away");
-			};
-			await expect(
-				api.service.recordEgress(STUB_HOST_ID, [report(sandbox.id, 1), report(sandbox.id, 2)]),
-			).rejects.toThrow("the database went away");
-			expect(await store.egress.list({ sandboxId: sandbox.id })).toEqual([]);
-			return;
-		}
-		// SQL store: appendIfOpen gates the insert by ACCOUNT_OPEN in one statement, so concurrent writes after close land nothing.
 		const batches = Array.from({ length: 12 }, (_, n) =>
 			api.service.recordEgress(STUB_HOST_ID, [report(sandbox.id, n + 1)]),
 		);

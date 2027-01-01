@@ -90,5 +90,13 @@ export function memoryHeld(store: ComputeStore, open: (accountId: string) => boo
 				return store.stickyDiskWrites.create(disk);
 			},
 		},
+		egressWrites: {
+			...store.egressWrites,
+			async append(entries) {
+				const [first] = entries;
+				if (first === undefined || !open(first.accountId)) return false;
+				return store.egressWrites.append(entries);
+			},
+		},
 	};
 }

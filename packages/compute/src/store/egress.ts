@@ -18,13 +18,11 @@ export type StoredEgressEntry = computeSchema.EgressEntry & {
  * sandboxes in bounded cursor batches.
  */
 export interface EgressWrites {
-	/** Adds these entries, all of one account, to their sandboxes' logs. */
-	append(entries: readonly StoredEgressEntry[]): Promise<void>;
 	/**
-	 * Adds these entries, all of one account, only while that account is open (`ACCOUNT_OPEN`), in one statement (with
-	 * Postgres's per-account turn lock). Answers whether any row landed.
+	 * Adds these entries, all of one account, to their sandboxes' logs only while that account is open. Answers whether
+	 * any row landed.
 	 */
-	appendIfOpen?(entries: readonly StoredEgressEntry[]): Promise<boolean>;
+	append(entries: readonly StoredEgressEntry[]): Promise<boolean>;
 	/** Leaves the sandbox's log its newest `maxEntries`. It reads that many places however few go, so not at every append. */
 	trim(sandboxId: string, maxEntries: number): Promise<void>;
 	deleteForSandbox(sandboxId: string): Promise<void>;
@@ -80,6 +78,7 @@ function memoryEgressWrites(
 	return {
 		async append(entries) {
 			for (const entry of entries) egress.set(entry);
+			return entries.length > 0;
 		},
 		async trim(sandboxId, maxEntries) {
 			const ordered = egress

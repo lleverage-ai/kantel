@@ -292,11 +292,7 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 				batch.push(record);
 				bySandbox.set(record.sandboxId, batch);
 			}
-			const { appendIfOpen } = store.egressWrites;
-			const own =
-				appendIfOpen === undefined
-					? await openOwnSandboxes(hostId, [...bySandbox.keys()])
-					: await ownSandboxes(hostId, [...bySandbox.keys()]);
+			const own = await ownSandboxes(hostId, [...bySandbox.keys()]);
 			if (own.length === 0) return;
 			const at = now();
 			const byAccount = new Map<string, StoredEgressEntry[]>();
@@ -307,39 +303,17 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 				if (added === undefined) byAccount.set(sandbox.accountId, entries);
 				else for (const entry of entries) added.push(entry);
 			}
-			if (appendIfOpen !== undefined) {
-				// On SQL stores, the insert itself checks `ACCOUNT_OPEN`, avoiding both pre- and post-write account queries.
-				const written = new Set<string>();
-				try {
-					for (const [accountId, entries] of byAccount) {
-						if (await appendIfOpen(entries)) written.add(accountId);
-					}
-				} finally {
-					for (const { id, accountId } of own) {
-						if (written.has(accountId)) grown(id, bySandbox.get(id)?.length ?? 0);
-					}
+			// `egressWrites.append` checks that the account is open inside the write itself, avoiding separate account reads.
+			const written = new Set<string>();
+			try {
+				for (const [accountId, entries] of byAccount) {
+					if (await store.egressWrites.append(entries)) written.add(accountId);
 				}
-				return;
+			} finally {
+				for (const { id, accountId } of own) {
+					if (written.has(accountId)) grown(id, bySandbox.get(id)?.length ?? 0);
+				}
 			}
-			let failed: { readonly error: unknown } | undefined;
-			try {
-				for (const entries of byAccount.values()) await store.egressWrites.append(entries);
-			} catch (error) {
-				failed = { error };
-			}
-			for (const { id, accountId } of own) {
-				if (byAccount.has(accountId)) grown(id, bySandbox.get(id)?.length ?? 0);
-			}
-			// Checked again once written (`accountOpen`): a report that lands as its account closes goes, and so does what one
-			// that failed partway wrote, its error kept.
-			try {
-				const still = await accountsOpen([...byAccount.keys()]);
-				const closing = own.filter(({ accountId }) => byAccount.has(accountId) && !still.has(accountId));
-				for (const { id } of closing) await store.egressWrites.deleteForSandbox(id);
-			} catch (error) {
-				failed ??= { error };
-			}
-			if (failed !== undefined) throw failed.error;
 		},
 
 		async recordSigning(hostId, records) {
