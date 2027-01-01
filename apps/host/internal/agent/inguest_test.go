@@ -327,7 +327,7 @@ func TestNoLifecycleChangeWaitsForTheGuest(t *testing.T) {
 func TestAHostThatRestartsFinishesWhatItWasDoingInAGuest(t *testing.T) {
 	for _, sentAgain := range []bool{false, true} {
 		h, tier, send := slowHost(t)
-		_ = send(proto.MethodEgress, rules(20, "a.example.com"))
+		first := send(proto.MethodEgress, rules(20, "a.example.com"))
 		<-tier.asked
 		next := newLifecycleHost(t, tier.lifecycleTier)
 		next.cfg, next.tiers, next.cas = h.cfg, h.tiers, egress.NewCAStore(h.cfg.Root+"/egress-ca")
@@ -344,6 +344,10 @@ func TestAHostThatRestartsFinishesWhatItWasDoingInAGuest(t *testing.T) {
 			next.finishInGuest("sbx_1", 0)
 		}
 		eventually(t, "the guest trusts what is in force", func() bool { return next.cas.Holds("sbx_1", certificates(tier, "sbx_1")) })
+		// The last run is at nothing by the time its directory goes.
+		if err := soon(t, "the last run's answer", func() error { return <-first }); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
