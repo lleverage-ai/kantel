@@ -22,8 +22,8 @@ disks on, and, for a super-admin, `/hosts`. `/device` is where
 `kantel login` sends a person to approve a device. The paths under `/compute/...` that earlier consoles used go to the
 same page here, so old bookmarks and an older CLI's device link still work.
 
-A new install has no hosts. Sandboxes and Hosts then say so and offer **Add a host**, which makes a one-time join
-token and shows the command to run on the machine (docs/site/src/content/docs/self-hosting/install.md).
+A new install has no hosts. Sandboxes then makes a one-time join token and shows the command to run on the machine, as
+**Add host** does on Hosts (docs/site/src/content/docs/self-hosting/install.md).
 
 `?source=recorded` or `?source=api` picks the source for the tab (the default is `api`, or `VITE_KANTEL_SOURCE`).
 
