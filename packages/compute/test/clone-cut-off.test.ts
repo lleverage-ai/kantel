@@ -1,6 +1,6 @@
 // A repository's clone that something which takes its sandbox's machine down waits for: cut off, and made at the next start.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { KantelError } from "@kantel/contracts";
@@ -59,22 +59,19 @@ describe("a clone under way", () => {
 	it.each([
 		["stop", {}, "stopped"],
 		["pause", { keepMemory: true }, "paused"],
-	] as const)(
-		"is cut off by a %s, and made when its sandbox next runs, with none made already",
-		async (_, how, state) => {
-			const { api, tom, clones, held, create, pending, degraded } = await cloning(["one", "two", "three"], ["two"]);
-			const id = await create();
-			await vi.waitFor(() => expect(clones).toEqual(["one", "two"]));
-			expect((await tom.stopSandbox(id, { ...how, wait: true })).state).toBe(state);
-			expect(await pending(id)).toEqual(["repos"]);
-			held.clear();
-			await tom.startSandbox(id, { wait: true });
-			await api.service.idle();
-			expect(clones).toEqual(["one", "two", "two", "three"]);
-			expect(await pending(id)).toEqual([]);
-			expect(await degraded(id)).toEqual([]);
-		},
-	);
+	] as const)("is cut off by a %s, and made when its sandbox next runs", async (_, how, state) => {
+		const { api, tom, clones, held, create, pending, degraded } = await cloning(["one", "two", "three"], ["two"]);
+		const id = await create();
+		await vi.waitFor(() => expect(clones).toEqual(["one", "two"]));
+		expect((await tom.stopSandbox(id, { ...how, wait: true })).state).toBe(state);
+		expect(await pending(id)).toEqual(["repos"]);
+		held.clear();
+		await tom.startSandbox(id, { wait: true });
+		await api.service.idle();
+		expect(clones).toEqual(["one", "two", "one", "two", "three"]);
+		expect(await pending(id)).toEqual([]);
+		expect(await degraded(id)).toEqual([]);
+	});
 
 	it("is cut off by a delete", async () => {
 		const { tom, clones, create } = await cloning(["one"], ["one"]);
@@ -130,19 +127,40 @@ describe("the command that clones", () => {
 		git("add", ".");
 		git("commit", "-q", "-m", "First");
 		const path = join(dir, "it's here");
-		const run = () =>
-			execFileSync("/bin/sh", ["-c", cloneCommand({ url: `file://${source}`, path }, { credential: [], attempt: 7 })], {
-				stdio: "pipe",
-			});
+		const run = (piece = "pw_ours") =>
+			execFileSync(
+				"/bin/sh",
+				["-c", cloneCommand({ url: `file://${source}`, path }, { credential: [], piece, attempt: 7 })],
+				{ stdio: "pipe" },
+			);
 		return { dir, path, run };
 	}
 
-	it("clears away what one cut off with its machine left, and leaves nothing beside its path", () => {
+	it("clears away what one of its piece cut off with its machine left, and nothing else beside its path", () => {
 		const { dir, path, run } = repository();
-		mkdirSync(join(`${path}.kantel-3`, ".git"), { recursive: true });
+		mkdirSync(join(`${path}.kantel-pw_ours-3`, ".git"), { recursive: true });
+		for (const other of ["backup", "pw_other-3"]) mkdirSync(`${path}.kantel-${other}`);
 		run();
 		expect(existsSync(join(path, "file"))).toBe(true);
-		expect(readdirSync(dir).sort()).toEqual(["it's here", "source"]);
+		expect(readdirSync(dir).sort()).toEqual([
+			"it's here",
+			"it's here.kantel-backup",
+			"it's here.kantel-pw_other-3",
+			"source",
+		]);
+	});
+
+	it("leaves its piece's own clone as it is, and makes it where the disk has none", () => {
+		const { path, run } = repository();
+		run();
+		writeFileSync(join(path, "file"), "edited\n");
+		run();
+		expect(readFileSync(join(path, "file"), "utf8")).toBe("edited\n");
+		expect(() => run("pw_later")).toThrow(/already exists and is not an empty directory/);
+		// As in a fork from a snapshot saved before it.
+		rmSync(path, { recursive: true });
+		run();
+		expect(readFileSync(join(path, "file"), "utf8")).toBe("here\n");
 	});
 
 	it("clones into an empty directory, and never over what is in one", () => {
@@ -153,7 +171,7 @@ describe("the command that clones", () => {
 		const full = repository();
 		mkdirSync(full.path);
 		writeFileSync(join(full.path, "mine"), "mine\n");
-		expect(full.run).toThrow(/already exists and is not an empty directory/);
+		expect(() => full.run()).toThrow(/already exists and is not an empty directory/);
 		expect(readdirSync(full.path)).toEqual(["mine"]);
 	});
 });

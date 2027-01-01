@@ -243,15 +243,13 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 			}
 			return holds(held.as);
 		};
-		/** Where each piece's repositories are that are cloned. */
-		const cloned = new Map(work.map(({ id, cloned: before = [] }) => [id, [...before]]));
 		/**
 		 * Clones a repository; false when its outcome is unknown, it lacked its rules or it was cut off, so its item stays
 		 * pending.
 		 */
 		const clone = async (
 			{ environment, item: repo }: { environment: StoredEnvironment; item: computeSchema.EnvironmentRepo },
-			into: string[],
+			piece: string,
 			cut: AbortSignal,
 		) => {
 			if (cut.aborted) return false;
@@ -261,6 +259,7 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 			const credential = repoCredential(credentials, repo, fenced.placeholders ?? {});
 			const command = cloneCommand(repo, {
 				credential: credential === undefined ? [] : gitCredentialArgs(credential),
+				piece,
 				attempt: fence,
 			});
 			try {
@@ -282,7 +281,6 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 					);
 					return !again;
 				}
-				into.push(path);
 				return true;
 			} catch (error) {
 				if (cut.aborted) return false;
@@ -302,14 +300,13 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 					continue;
 				}
 				for (const winner of resolution.repos.values()) {
-					const into = cloned.get(item.id) ?? [];
-					if (winner.environment.id !== item.environmentId || into.includes(clonePath(winner.item))) continue;
+					if (winner.environment.id !== item.environmentId) continue;
 					// Another set-up's by now, or nobody's: none of the rest of it is cloned here.
 					if (!(await holdsClaim(item))) {
 						finished = false;
 						break;
 					}
-					if (!(await givingWay(sandboxId, (cut) => clone(winner, into, cut)))) finished = false;
+					if (!(await givingWay(sandboxId, (cut) => clone(winner, item.id, cut)))) finished = false;
 				}
 			} else {
 				const targets =
@@ -336,16 +333,7 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 			const pending = (latest.pendingProvision ?? [])
 				.filter((item) => !done.includes(item.id))
 				// What failed for now no gateway takes up again in this run.
-				.map((item) => {
-					if (!leaves(item)) return item;
-					const into = cloned.get(item.id) ?? [];
-					return {
-						...item,
-						waits: undefined,
-						leftIn: fenced.startedAt,
-						...(into.length === 0 ? {} : { cloned: into }),
-					};
-				});
+				.map((item) => (leaves(item) ? { ...item, waits: undefined, leftIn: fenced.startedAt } : item));
 			return { ...latest, pendingProvision: pending.length === 0 ? undefined : pending };
 		});
 	}

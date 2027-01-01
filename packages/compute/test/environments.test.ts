@@ -511,9 +511,9 @@ describe("sandboxes made from an environment", () => {
 		const clones = recorded.execs.filter((request) => request.command.includes("git clone"));
 		expect(clones.map((request) => request.command)).toEqual([
 			expect.stringMatching(
-				/^into='\/home\/user\/app';.* git clone --depth 1 --branch 'main' -- 'https:\/\/github.com\/acme\/app' /,
+				/ into='\/home\/user\/app';.* git clone --depth 1 --branch 'main' -- 'https:\/\/github.com\/acme\/app' /,
 			),
-			expect.stringMatching(/^into='\/home\/user\/p';.* git clone --depth 1 -- 'https:\/\/github.com\/acme\/private' /),
+			expect.stringMatching(/ into='\/home\/user\/p';.* git clone --depth 1 -- 'https:\/\/github.com\/acme\/private' /),
 		]);
 		for (const request of clones) {
 			expect(request.env?.GIT_TERMINAL_PROMPT).toBe("0");

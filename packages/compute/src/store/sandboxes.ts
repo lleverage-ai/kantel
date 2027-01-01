@@ -73,8 +73,6 @@ export interface ProvisionWork {
 	readonly kind: "files" | "repos" | "paths";
 	readonly environmentId?: string;
 	readonly paths?: readonly string[];
-	/** `repos` left for the next start: where those it did clone are, which aren't cloned again. */
-	readonly cloned?: readonly string[];
 	/**
 	 * `repos` given to a running sandbox: cloned once its host has its rules as of `revision`, which a private one's
 	 * credential needs, by whichever gateway finds that first, and only in the run begun at `startedAt` (`waiting-clones.ts`).
