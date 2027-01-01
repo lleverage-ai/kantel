@@ -636,8 +636,8 @@ describe("environment host-side Git signing", () => {
 		expect(readBatches).toHaveLength(1);
 		expect(accountLists).toHaveLength(1);
 		expect(sandboxGets).toEqual([]);
-		// Only the closed-account write fence reads the account once per emitted event (not recordSigning's pre-check).
-		expect(accountGets).toHaveLength(20);
+		// Nor its account: whether that is open is asked by each event's write itself.
+		expect(accountGets).toEqual([]);
 		const events = await tom.listEvents({ limit: 50 });
 		const signingEvents = events.items.filter(
 			(event) => event.type === "sandbox.git_signed" || event.type === "sandbox.git_sign_refused",
