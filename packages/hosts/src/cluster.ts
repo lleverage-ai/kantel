@@ -24,7 +24,8 @@ import { HostCallError } from "./host-call-error.ts";
 import type { HostHub } from "./hub.ts";
 import { beforeSend, type CallOptions } from "./hub-calls.ts";
 import type { OpenOptions, PortSink, PortStream } from "./hub-streams.ts";
-import type { HostWelcome } from "./protocol.ts";
+import { HOST_CLOSE_REVOKED, type HostWelcome } from "./protocol.ts";
+import { hostIsntSql } from "./store.ts";
 
 export interface ReplicaRecord {
 	readonly id: string;
@@ -46,7 +47,8 @@ export interface HostOwner {
 /** Every replica there is a record of, seen lately or not, and every host held. */
 export interface ClusterState {
 	readonly replicas: readonly ReplicaRecord[];
-	readonly owners: readonly HostOwner[];
+	/** `revoked`: one the replica that asks holds, whose record says it is revoked. */
+	readonly owners: readonly (HostOwner & { readonly revoked?: true })[];
 }
 
 export interface ClusterStore {
@@ -161,29 +163,35 @@ const ownerOf = (row: Record<string, unknown>): HostOwner => ({
 	claimedAt: sqlNumber(row.claimed_at),
 });
 
-/** The cluster's state in SQL. Run `migrateRelay` (which makes these tables too) first. */
+/** The cluster's state in SQL. Run `migrateRelay` (which makes these tables too) and `migrateHosts` first. */
 export function createSqlClusterStore(driver: SqlDriver): ClusterStore {
 	const put = `INSERT INTO compute_gateway_replicas (id, url, public_key, started_at, heartbeat_at) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET url = excluded.url, public_key = excluded.public_key,
 			heartbeat_at = excluded.heartbeat_at`;
 	const state = `SELECT id, url, public_key, started_at, heartbeat_at,
-			NULL AS host_id, NULL AS replica_id, NULL AS epoch, NULL AS claimed_at FROM compute_gateway_replicas
-		UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, host_id, replica_id, epoch, claimed_at
+			NULL AS host_id, NULL AS replica_id, NULL AS epoch, NULL AS claimed_at, NULL AS revoked
+			FROM compute_gateway_replicas
+		UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, host_id, replica_id, epoch, claimed_at,
+			CASE WHEN replica_id = ? THEN (SELECT CASE WHEN ${hostIsntSql(driver.dialect, "host", "revoked")} THEN 0 ELSE 1 END
+				FROM compute_hosts host WHERE host.id = host_id) END
 			FROM compute_host_owners WHERE replica_id <> ?`;
 	return {
 		async putReplica(replica) {
 			const written = [replica.id, replica.url, replica.publicKey, replica.startedAt, replica.heartbeatAt];
 			let rows: Record<string, unknown>[];
 			if (driver.dialect === "postgres") {
-				rows = await driver.query(`WITH put AS (${put}) ${state}`, [...written, NOBODY]);
+				rows = await driver.query(`WITH put AS (${put}) ${state}`, [...written, replica.id, NOBODY]);
 			} else {
 				// SQLite writes nothing in a WITH.
 				await driver.query(put, written);
-				rows = await driver.query(state, [NOBODY]);
+				rows = await driver.query(state, [replica.id, NOBODY]);
 			}
 			// Postgres's read is of what was there before its own write.
 			const others = rows.filter((row) => row.id !== null && row.id !== replica.id).map(replicaOf);
-			return { replicas: [replica, ...others], owners: rows.filter((row) => row.host_id !== null).map(ownerOf) };
+			const owners = rows
+				.filter((row) => row.host_id !== null)
+				.map((row) => ({ ...ownerOf(row), ...(sqlNumber(row.revoked ?? 0) === 1 ? { revoked: true as const } : {}) }));
+			return { replicas: [replica, ...others], owners };
 		},
 		async getReplica(id) {
 			const [row] = await driver.query("SELECT * FROM compute_gateway_replicas WHERE id = ?", [id]);
@@ -425,7 +433,7 @@ export interface HostCluster {
 	start(): Promise<void>;
 	/** Forgets this replica and the hosts it held, so the others stop routing here. */
 	stop(): Promise<void>;
-	/** Refreshes now: the heartbeat, the hosts' owners, and stale connections closed. */
+	/** Refreshes now: the heartbeat, the hosts' owners, and stale or revoked hosts' connections closed. */
 	tick(): Promise<void>;
 	/** Whether another live replica was seen on the latest tick. */
 	hasPeers(): boolean;
@@ -554,6 +562,10 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 				claims.delete(hostId);
 				log(`[cluster] host ${hostId} is held by replica ${owner.replicaId} now; closing its connection here`);
 				local.disconnect(hostId, 4008, "A newer connection for the host took over");
+			} else if (owner.revoked === true) {
+				// Revoked on a replica whose word of it never came (`disconnect`).
+				log(`[cluster] host ${hostId} is revoked; closing its connection here`);
+				local.disconnect(hostId, HOST_CLOSE_REVOKED, "The host's credential was revoked");
 			}
 		}
 		// Replicas gone without saying so.
