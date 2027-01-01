@@ -445,8 +445,7 @@ describe("the compute API on kantel-host hosts", () => {
 			status: 404,
 		});
 		// One over the API's 1 MiB is refused by its size, its bytes not sent; an older host sends them all the same.
-		const files =
-			host.snapshots.get(snapshotId.slice(snapshotId.lastIndexOf("/") + 1)) ?? [...host.snapshots.values()].at(-1);
+		const files = [...host.snapshots.values()].at(-1);
 		files?.set("/home/user/big.bin", "x".repeat(1024 * 1024 + 1));
 		const tooLarge = { code: "invalid", reason: "file_too_large" };
 		const readBig = () => root.readSnapshotFile(snapshotId, { path: "/home/user/big.bin" });
