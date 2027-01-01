@@ -22,6 +22,7 @@ import {
 	CLONE_CLAIM_MS,
 	CLONE_TIMEOUT_MS,
 	claimedRepos,
+	FILES_LATE_MS,
 	isWaiting,
 	takenUpDue,
 	waitingDue,
@@ -162,7 +163,17 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 			if (latest.state !== "running" || (latest.pendingProvision?.length ?? 0) === 0) return undefined;
 			const taken = claimed(latest);
 			if (waited !== undefined && !taken.pendingProvision?.some((item) => mayClone(taken, item))) return undefined;
-			return { ...taken, provisionFence: (latest.provisionFence ?? 0) + 1 };
+			// Its files are this set-up's for as long as the clones among them may take.
+			const clones = (taken.pendingProvision ?? []).reduce(
+				(sum, item) => sum + (mayClone(taken, item)?.length ?? 0),
+				0,
+			);
+			const lateAt = now() + FILES_LATE_MS + clones * CLONE_TIMEOUT_MS;
+			return {
+				...taken,
+				provisionFence: (latest.provisionFence ?? 0) + 1,
+				pendingProvision: taken.pendingProvision?.map((item) => (item.kind === "repos" ? item : { ...item, lateAt })),
+			};
 		});
 		if (fenced === undefined) return;
 		const trusted = waited === undefined || (fenced.egressRevision ?? 0) <= (waited.trusts ?? Number.NEGATIVE_INFINITY);
@@ -197,8 +208,8 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 			environments.length > 1 ? `The environment ${environment.name}'s` : "The environment's";
 		const credentials = { variables: protectedWinners(fenced, resolution).map(({ winner }) => winner.item) };
 		/**
-		 * Writes a file; false when its outcome is unknown (it failed in flight) or it is a newer set-up's to write, so
-		 * its item stays pending.
+		 * Writes a file; false when it couldn't be decrypted (another key may yet), its outcome is unknown (it failed in
+		 * flight) or it is a newer set-up's to write, so it stays pending.
 		 */
 		const write = async ({
 			environment,
@@ -217,8 +228,10 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 			try {
 				bytes = await requireSealer().open(file.sealed, fileAad(environment.id, file.path));
 			} catch (error) {
-				await degraded(`${label(environment)} secret file ${file.path} wasn't written: ${messageOf(error)}`);
-				return true;
+				await degraded(
+					`${label(environment)} secret file ${file.path} wasn't written: ${messageOf(error)}. It is tried again the next time the sandbox starts`,
+				);
+				return false;
 			}
 			try {
 				if (await newerBegan()) return false;
@@ -301,6 +314,34 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 		};
 		const done: string[] = [];
 		const left: string[] = [];
+		/** The files each piece couldn't write: all that is left of it, so the next start writes over none of the others. */
+		const unwritten = new Map<string, string[]>();
+		let recorded = 0;
+		/** Takes what is done off the sandbox's record, and leaves what failed for now to its next start. */
+		const record = async () => {
+			if (recorded === done.length + left.length) return;
+			recorded = done.length + left.length;
+			await patchSandbox(sandboxId, (latest) => {
+				/** Whether a piece this didn't finish is the next start's: not one a newer set-up, or another's claim, is at. */
+				const leaves = (item: ProvisionWork) =>
+					left.includes(item.id) &&
+					(item.kind !== "repos"
+						? latest.provisionFence === fence
+						: waited === undefined
+							? !isWaiting(latest, item)
+							: item.waits?.claim?.by === waited.by);
+				const pending = (latest.pendingProvision ?? [])
+					.filter((item) => !done.includes(item.id))
+					// What failed for now no gateway takes up again in this run.
+					.map((item) => {
+						if (!leaves(item)) return item;
+						const paths = unwritten.get(item.id);
+						const rest = paths === undefined ? item : { ...item, kind: "paths" as const, paths };
+						return { ...rest, waits: undefined, leftIn: fenced.startedAt };
+					});
+				return { ...latest, pendingProvision: pending.length === 0 ? undefined : pending };
+			});
+		};
 		for (const item of work) {
 			let finished = true;
 			if (item.kind === "repos") {
@@ -310,6 +351,9 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 					if (authorised !== undefined && !isWaiting(fenced, item)) left.push(item.id);
 					continue;
 				}
+				// Before a clone, which may take long: should this gateway go meanwhile, the files it wrote, which may have been
+				// changed since, aren't written again.
+				await record();
 				for (const winner of resolution.repos.values()) {
 					if (winner.environment.id !== item.environmentId) continue;
 					// Another set-up's by now, or nobody's: none of the rest of it is cloned here.
@@ -327,26 +371,14 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 								const winner = resolution.files.get(path);
 								return winner === undefined ? [] : [winner];
 							});
-				for (const target of targets) if (!(await write(target))) finished = false;
+				const failed: string[] = [];
+				for (const target of targets) if (!(await write(target))) failed.push(target.item.path);
+				unwritten.set(item.id, failed);
+				finished = failed.length === 0;
 			}
 			(finished ? done : left).push(item.id);
 		}
-		if (done.length === 0 && left.length === 0) return;
-		await patchSandbox(sandboxId, (latest) => {
-			/** Whether a piece this didn't finish is the next start's: not one a newer set-up, or another's claim, is at. */
-			const leaves = (item: ProvisionWork) =>
-				left.includes(item.id) &&
-				(item.kind !== "repos"
-					? latest.provisionFence === fence
-					: waited === undefined
-						? !isWaiting(latest, item)
-						: item.waits?.claim?.by === waited.by);
-			const pending = (latest.pendingProvision ?? [])
-				.filter((item) => !done.includes(item.id))
-				// What failed for now no gateway takes up again in this run.
-				.map((item) => (leaves(item) ? { ...item, waits: undefined, leftIn: fenced.startedAt } : item));
-			return { ...latest, pendingProvision: pending.length === 0 ? undefined : pending };
-		});
+		await record();
 	}
 
 	const cloneWaiting: RulesHeld = (sandboxId, how) =>

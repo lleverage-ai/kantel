@@ -482,6 +482,8 @@ describe.each(STORES)("a change tried again for the sandboxes an earlier try lef
 			ids.push((await tom.createSandbox({ environment, wait: true, autoStopMinutes: null })).id);
 		}
 		await api.service.idle();
+		// Looks once at each of them for set-up a gateway left.
+		await api.service.sweep();
 		const [left = "", gone = ""] = ids;
 		await store.sandboxes.update(gone, (current) => ({ ...current, state }));
 		const before = await store.sandboxes.get(gone);

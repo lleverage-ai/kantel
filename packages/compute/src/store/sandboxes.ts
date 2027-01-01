@@ -90,8 +90,9 @@ export interface ProvisionWork {
 	 */
 	readonly leftIn?: number;
 	/**
-	 * `files` and `paths` given to a running sandbox: when the gateway that gave them, which writes them at once, is taken
-	 * to have gone, and any other writes them. A write twice over does no harm, as each set-up has its fence.
+	 * `files` and `paths` of a running sandbox: when the gateway at them is taken to have gone, and any other writes them,
+	 * where that is later than soon after its start (`takenUpDue`). Said as they are given to one that runs, and by each
+	 * set-up as it begins, for as long as its clones may take. A write twice over does no harm, as each has its fence.
 	 */
 	readonly lateAt?: number;
 }

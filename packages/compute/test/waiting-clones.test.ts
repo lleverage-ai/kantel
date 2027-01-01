@@ -58,7 +58,7 @@ async function setup(open: () => Promise<ComputeStore>, repos = ["app"]) {
 	const stub = createStubBackend({ now: () => clock.at });
 	const clones: string[] = [];
 	const wakes: number[] = [];
-	const gateway = (given: Partial<Host> = {}) => {
+	const gateway = (given: Partial<Host> = {}, key = 7) => {
 		const host: Host = {
 			egress: async () => undefined,
 			clone: async () => CLONED,
@@ -84,7 +84,7 @@ async function setup(open: () => Promise<ComputeStore>, repos = ["app"]) {
 		const api: ComputeApi = createComputeApi({
 			store,
 			backend,
-			secretsKey: Buffer.alloc(32, 7).toString("base64"),
+			secretsKey: Buffer.alloc(32, key).toString("base64"),
 			now: () => clock.at,
 			duties: { mode: "alarm", wakeAt: (at) => void wakes.push(at) },
 			authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", superAdmin: true }),
@@ -317,9 +317,10 @@ describe.each(STORES)("a clone that waits for its sandbox's rules, %s", timeout,
 		expect(clones).toEqual(["app"]);
 	});
 
-	it("is looked for once on a sandbox with none, until its rules change, and at each sweep while there is one", async () => {
+	it("is looked for once in a run with none, until its rules change, and at each sweep while there is one", async () => {
 		const { store, first, attach, gateway, id } = await setup(open);
-		await first.tom.createSandbox({ type: "microvm", environment: "code", autoStopMinutes: null, wait: true });
+		const box = { type: "microvm", environment: "code", autoStopMinutes: null, wait: true } as const;
+		const { id: made } = await first.tom.createSandbox(box);
 		const other = gateway({ egress: async () => Promise.reject(AWAY) });
 		const list = vi.spyOn(store.sandboxes, "list");
 		const read = async () => {
@@ -327,7 +328,7 @@ describe.each(STORES)("a clone that waits for its sandbox's rules, %s", timeout,
 			await other.sweep();
 			return (await Promise.all(list.mock.results.map(({ value }) => value))).flat().map((sandbox) => sandbox.id);
 		};
-		expect(await read()).toEqual([]);
+		expect([await read(), await read()]).toEqual([[made], []]);
 		await attach();
 		await first.api.service.idle();
 		expect([await read(), await read()]).toEqual([[id], []]);
@@ -400,5 +401,115 @@ describe.each(STORES)("files given to a running sandbox, %s", timeout, (_name, o
 		clock.at += HOUR;
 		await other.sweep();
 		expect(writes).toEqual(["tried"]);
+	});
+});
+
+describe.each(STORES)("files a sandbox starts with, %s", timeout, (_name, open) => {
+	const box = { type: "microvm", environment: "code", autoStopMinutes: null } as const;
+
+	/** An environment with `files`, and the calls of a gateway that goes as a sandbox's start is published, before its set-up. */
+	async function given(files: readonly string[], repos: string[] = []) {
+		const made = await setup(open, repos);
+		const environmentId = (await made.first.tom.listEnvironments()).items[0]?.id ?? "";
+		for (const path of files) {
+			await made.first.tom.setEnvironmentFile(environmentId, { path, content: `first ${path}` });
+		}
+		const { sandboxes } = made.store;
+		const startedAt = async (id: string) => (await sandboxes.get(id))?.startedAt ?? 0;
+		return {
+			...made,
+			startedAt,
+			async goneOnceRunning(start: () => Promise<{ id: string }>) {
+				const update = sandboxes.update.bind(sandboxes);
+				const spy = vi
+					.spyOn(sandboxes, "update")
+					.mockImplementation(async (id, ...rest) =>
+						(await sandboxes.get(id))?.state === "running" ? unheard(undefined) : update(id, ...rest),
+					);
+				const { id } = await start();
+				await vi.waitFor(async () => expect((await sandboxes.get(id))?.state).toBe("running"));
+				await vi.waitFor(() => expect(spy.mock.results.length).toBeGreaterThan(1));
+				await new Promise((resolve) => setTimeout(resolve, 20));
+				spy.mockRestore();
+				return id;
+			},
+			pieces: async (id: string) => (await sandboxes.get(id))?.pendingProvision ?? [],
+		};
+	}
+
+	it("are written by another gateway where its own went as soon as it ran, made or started again", async () => {
+		const { clock, first, gateway, goneOnceRunning, startedAt, wakes, pieces } = await given([".npmrc"]);
+		const made = await goneOnceRunning(() => first.tom.createSandbox(box));
+		const second = gateway();
+		const late = (await startedAt(made)) + FILES_LATE_MS;
+		expect(wakes).toContain(late);
+		expect(await second.sweep()).toBe(late);
+		clock.at = late;
+		await second.sweep();
+		expect((await second.tom.readFile(made, { path: ".npmrc" })).content).toBe("first .npmrc");
+		expect(await pieces(made)).toEqual([]);
+
+		// A run later, which the same gateway had found owed nothing before.
+		const { id } = await second.tom.createSandbox({ type: "microvm", autoStopMinutes: null, wait: true });
+		await second.sweep();
+		await second.tom.stopSandbox(id, { wait: true });
+		await second.tom.attachSandboxEnvironment(id, { environment: "code" });
+		await goneOnceRunning(() => gateway().tom.startSandbox(id));
+		await second.sweep();
+		clock.at = (await startedAt(id)) + FILES_LATE_MS;
+		await second.sweep();
+		expect((await second.tom.readFile(id, { path: ".npmrc" })).content).toBe("first .npmrc");
+	});
+
+	it("are left to a set-up that is at its repositories, for as long as those may take", async () => {
+		const { clock, first, gateway } = await given([".npmrc"], ["one", "two"]);
+		const writes: string[] = [];
+		const other = gateway({ write: async () => void writes.push("again") });
+		first.host.clone = async () => {
+			clock.at += CLONE_TIMEOUT_MS - 1;
+			await other.sweep();
+			return CLONED;
+		};
+		await first.tom.createSandbox({ ...box, wait: true });
+		await first.api.service.idle();
+		expect(writes).toEqual([]);
+	});
+
+	it("aren't written over what was made of them since, where their gateway goes as it clones", async () => {
+		const { clock, first, gateway, clones, pieces } = await given([".npmrc"], ["app"]);
+		first.host.clone = () => unheard(CLONED);
+		const { id } = await first.tom.createSandbox(box);
+		await vi.waitFor(() => expect(clones).toEqual(["app"]));
+		const other = gateway();
+		await other.tom.writeFile(id, { path: ".npmrc", content: "changed since" });
+		clock.at += HOUR;
+		await other.sweep();
+		expect((await other.tom.readFile(id, { path: ".npmrc" })).content).toBe("changed since");
+		expect((await pieces(id)).map(({ kind }) => kind)).toEqual(["repos"]);
+	});
+
+	it("are written at the next start where they couldn't be decrypted, and the others left as they are", async () => {
+		const { first, gateway, pieces } = await given([".npmrc"]);
+		// Its deployment's key was changed, and one of the two files saved since.
+		const changed = gateway({}, 8);
+		const environmentId = (await first.tom.listEnvironments()).items[0]?.id ?? "";
+		await changed.tom.setEnvironmentFile(environmentId, { path: ".later", content: "later" });
+		const { id } = await changed.tom.createSandbox({ ...box, wait: true });
+		await changed.api.service.idle();
+		const read = async (path: string) => (await first.tom.readFile(id, { path })).content;
+		expect(await read(".later")).toBe("later");
+		await expect(read(".npmrc")).rejects.toMatchObject({ code: "not_found" });
+		const { items } = await first.tom.listEvents({ sandboxId: id, type: "sandbox.degraded" });
+		expect(items.map(({ data }) => data.reason)).toEqual([
+			expect.stringMatching(/\.npmrc wasn't written: .*next time the sandbox starts$/),
+		]);
+		expect(await pieces(id)).toHaveLength(1);
+
+		await first.tom.writeFile(id, { path: ".later", content: "changed since" });
+		await first.tom.stopSandbox(id, { wait: true });
+		await first.tom.startSandbox(id, { wait: true });
+		await first.api.service.idle();
+		expect([await read(".npmrc"), await read(".later")]).toEqual(["first .npmrc", "changed since"]);
+		expect(await pieces(id)).toEqual([]);
 	});
 });
