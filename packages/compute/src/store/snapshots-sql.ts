@@ -194,7 +194,7 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 			}
 			return uses;
 		},
-		async listSnapshotsPage(where, { limit, after }) {
+		async listSnapshotsPage(where, { limit, after, deleting = false }) {
 			const take = Math.max(1, limit);
 			// Narrow by sandboxId alone when given so SQLite chooses the sandbox index rather than scanning the account.
 			const clauses: string[] = [];
@@ -209,7 +209,7 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 				clauses.push(accountIs);
 				params.push(where.accountId);
 			}
-			clauses.push(snapshotNotDeleting);
+			if (!deleting) clauses.push(snapshotNotDeleting);
 			if (after !== undefined) {
 				clauses.push(`${snapshotCreated} <= ? AND (${snapshotCreated} < ? OR seq < ?)`);
 				params.push(after.at, after.at, after.seq);
@@ -227,7 +227,7 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 					snapshot.accountId === where.accountId &&
 					(where.sandboxId === undefined || snapshot.sandboxId === where.sandboxId) &&
 					(where.kind === undefined || snapshot.kind === where.kind) &&
-					snapshot.state !== "deleting"
+					(deleting || snapshot.state !== "deleting")
 				) {
 					items.push(snapshot);
 				}

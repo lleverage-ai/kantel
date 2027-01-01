@@ -12,6 +12,7 @@ import { NEVER } from "./due.ts";
 import type { HostAdmin } from "./host-admin.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { Mounts } from "./mounts-service.ts";
+import { pagesOf } from "./paging.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import { recordedHost } from "./snapshot-refs.ts";
@@ -22,6 +23,7 @@ import {
 	type ComputeStore,
 	type DeletionJob,
 	type MemberWritten,
+	type NewestCursor,
 	type StoredDeletion,
 	type StoredDeparture,
 	type StoredMember,
@@ -117,24 +119,23 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 	const { forgetStickyDisks } = options.stickyDisks;
 
 	/**
-	 * Visits every record matching `where`, a page at a time where the store can, so a whole history is never in memory
-	 * at once. Older each time, whatever a page holds: what is stored newer meanwhile isn't visited.
+	 * Deletes an account's snapshots, or one of its sandboxes' (`deleteForGood`), a page at a time, so a whole history is
+	 * never in memory at once. Those being deleted too: one whose host is away still says what its people wrote. Older
+	 * each time, whatever a page holds, as one whose bytes can't go yet stays: what is stored newer meanwhile isn't visited.
 	 */
-	async function forEachPage<T extends { readonly id: string }>(
-		collection: Collection<T>,
-		where: Partial<T>,
-		visit: (record: T) => Promise<void>,
+	async function forgetSnapshots(
+		where: { readonly accountId: string; readonly sandboxId?: string },
+		hold: HoldDeletion = async () => undefined,
 	): Promise<void> {
-		let beforeSeq: number | undefined;
-		for (;;) {
-			const page = await collection.listNewest(where, {
-				limit: DELETION_PAGE,
-				...(beforeSeq === undefined ? {} : { beforeSeq }),
-			});
-			for (const record of page.items) await visit(record);
-			if (page.nextBeforeSeq === undefined) break;
-			beforeSeq = page.nextBeforeSeq;
-		}
+		let after: NewestCursor | undefined;
+		do {
+			const page = await store.listSnapshotsPage(where, { limit: DELETION_PAGE, after, deleting: true });
+			for (const { id } of page.items) {
+				await deleteForGood(id);
+				await hold();
+			}
+			after = page.next;
+		} while (after !== undefined);
 	}
 
 	/**
@@ -146,7 +147,7 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 			await killCommandsOf(sandbox.id);
 			await backend.destroy(sandbox.id, sandbox.hostId === undefined ? undefined : { hostId: sandbox.hostId });
 		}
-		await forEachPage(store.snapshots, { sandboxId: sandbox.id }, ({ id }) => deleteForGood(id));
+		await forgetSnapshots({ accountId: sandbox.accountId, sandboxId: sandbox.id });
 		while ((await store.deleteCommandsForSandbox(sandbox.id, 200)) === 200) {
 			// Bounded SQL batches without loading command stdout/stderr JSON into memory.
 		}
@@ -304,18 +305,6 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 		);
 	}
 
-	/** Does `forget` to each of an account's records of a kind (`forEachPage`), the deletion's pass kept its gateway's. */
-	const forgetEach = <T extends { readonly id: string; readonly accountId: string }>(
-		collection: Collection<T>,
-		accountId: string,
-		hold: HoldDeletion,
-		forget: (record: T) => Promise<unknown>,
-	): Promise<void> =>
-		forEachPage(collection, { accountId } as Partial<T>, async (record) => {
-			await forget(record);
-			await hold();
-		});
-
 	/** Deletes an account's records of a kind that grows without end, in bounded batches. */
 	async function forgetHistory(
 		kind: "deliveries" | "events" | "eventOutbox" | "egress" | "sandboxSamples",
@@ -336,9 +325,14 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 		await closeAccount(accountId);
 		for (const token of await store.joinTokens.list({ accountId })) await store.joinTokens.delete(token.id);
 		// Sandboxes (their machines destroyed), saved snapshots, bundles (bytes and all).
-		await forgetEach(store.sandboxes, accountId, hold, forgetSandbox);
+		for await (const page of pagesOf(store.sandboxes, { accountId }, { limit: DELETION_PAGE })) {
+			for (const sandbox of page) {
+				await forgetSandbox(sandbox);
+				await hold();
+			}
+		}
 		for (const url of await store.fileUrls.list({ accountId })) await store.fileUrls.delete(url.id);
-		await forgetEach(store.snapshots, accountId, hold, ({ id }) => deleteForGood(id));
+		await forgetSnapshots({ accountId }, hold);
 		for (const bundle of await store.bundles.list({ accountId })) {
 			if (mounts === undefined) throw new KantelError("unavailable", "Bundles can't be deleted while mounts are off");
 			await mounts.forgetBundle(bundle);
