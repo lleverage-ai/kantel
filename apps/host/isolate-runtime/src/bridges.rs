@@ -681,6 +681,7 @@ pub async fn egress_fetch(
         out.extend_from_slice(&(m.len() as u32).to_be_bytes());
         out.extend_from_slice(&m);
         read_body_into(resp.into_body(), &mut out, policy.max_body, charge, false).await?;
+        // V8 keeps this allocation and charges its length: `read_body_into` leaves it no larger than that.
         return Ok(out);
     }
     bail!("too many redirects")
