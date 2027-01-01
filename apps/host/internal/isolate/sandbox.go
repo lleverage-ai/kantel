@@ -405,8 +405,10 @@ func (m *Manager) Delete(_ context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.endCommands("deleted")
+	// One that can't be read only leaves its files for a later collection.
+	man, _ := s.manifest()
 	var size int64
-	for _, e := range s.man {
+	for _, e := range man {
 		size += e.Size
 	}
 	m.autoMu.Lock()

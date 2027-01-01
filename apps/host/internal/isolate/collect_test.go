@@ -386,16 +386,47 @@ func TestCollectionsBesideEverythingElse(t *testing.T) {
 	}
 }
 
+// A save that had its sandbox before a delete took it, and its turn only once what the sandbox named was collected, is
+// refused: the manifest in memory names files that have gone.
+func TestASaveThatWaitedForADeleteIsRefused(t *testing.T) {
+	c := newCollector(t)
+	c.create("iso_1", "")
+	c.run("iso_1", "write a.txt a")
+	s := c.sandboxes["iso_1"]
+	c.must(c.Delete(t.Context(), "iso_1"))
+	c.collectBlobs()
+	for _, again := range []bool{false, true} {
+		if again {
+			c.create("iso_1", "")
+		}
+		s.mu.Lock()
+		err := c.saveSnapshot(s, &proto.SnapshotInfo{ID: "snap_late", SandboxID: "iso_1"})
+		s.mu.Unlock()
+		if !proto.IsNotFound(err) {
+			t.Errorf("with another made under its ID %v: answered %v", again, err)
+		}
+	}
+	if has, err := c.HasSnapshot("snap_late"); has || err != nil {
+		t.Errorf("it left a snapshot: %v %v", has, err)
+	}
+}
+
 // A delete of a lot of files asks for a collection, and one of few doesn't.
 func TestALargeDeleteAsksForACollection(t *testing.T) {
 	for _, size := range []int64{largeDelete - 1, largeDelete} {
 		for name, remove := range map[string]func(c *collector) error{
-			"a sandbox":  func(c *collector) error { return c.Delete(t.Context(), "iso_1") },
+			"a sandbox": func(c *collector) error { return c.Delete(t.Context(), "iso_1") },
+			"a sandbox whose manifest isn't in memory": func(c *collector) error {
+				c.sandboxes["iso_1"].man = nil
+				return c.Delete(t.Context(), "iso_1")
+			},
 			"a snapshot": func(c *collector) error { return c.DeleteSnapshot("snap_a") },
 		} {
 			c := newCollector(t)
 			c.create("iso_1", "")
-			c.sandboxes["iso_1"].man = Manifest{"a": {Kind: "file", SHA: strings.Repeat("0", 64), Size: size}}
+			s, man := c.sandboxes["iso_1"], Manifest{"a": {Kind: "file", SHA: strings.Repeat("0", 64), Size: size}}
+			c.must(writeJSONFile(filepath.Join(s.dir, "manifest.json"), man))
+			s.man = man
 			c.save("iso_1", "snap_a")
 			c.must(remove(c))
 			if asked := len(c.largeDeletes) == 1; asked != (size == largeDelete) {

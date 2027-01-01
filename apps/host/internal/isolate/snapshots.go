@@ -59,6 +59,12 @@ func (m *Manager) saveSnapshot(s *sandbox, snap *proto.SnapshotInfo) error {
 	if !validID(snap.ID) {
 		return &proto.Error{Code: proto.ErrInvalid, Message: "bad snapshot ID"}
 	}
+	// A save that waited for its sandbox's delete: what its manifest in memory names may have been collected.
+	if now, err := m.get(s.meta.ID); err != nil {
+		return err
+	} else if now != s {
+		return &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("the sandbox %s was deleted", s.meta.ID)}
+	}
 	defer m.uses.begin()()
 	dir := m.snapshotDir(snap.ID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
