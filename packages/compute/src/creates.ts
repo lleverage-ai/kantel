@@ -234,8 +234,9 @@ export function createCreates(options: CreatesOptions): Creates {
 	 */
 	async function dropDeleted(sandboxes: readonly StoredSandbox[]): Promise<readonly StoredSandbox[]> {
 		const ids = unique(sandboxes.flatMap(environmentIdsOf));
-		const found = await Promise.all(ids.map((id) => store.environments.get(id)));
-		const missing = new Set(ids.filter((_, index) => found[index] === undefined));
+		if (ids.length === 0) return sandboxes;
+		const existing = await store.existingEnvironmentIds(ids);
+		const missing = new Set(ids.filter((id) => !existing.has(id)));
 		if (missing.size === 0) return sandboxes;
 		return inTurns(sandboxes, RECORDS_AT_ONCE, async (sandbox) => {
 			const updated = await patchSandbox(sandbox.id, (current) => {

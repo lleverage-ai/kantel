@@ -3,11 +3,14 @@
  * same series. It needs the backend, and keeps when each sandbox was last read.
  */
 import type { BackendHost, SandboxBackend } from "../backend.ts";
-import type { ReadSandbox } from "../store.ts";
+import type { StoredSandbox } from "../store.ts";
 import { FALLBACK_INTERVAL_MS, MIB } from "./usage-arithmetic.ts";
 import type { UsageRollups } from "./usage-rollups.ts";
 import type { UsageSeries } from "./usage-series.ts";
 import type { UsageTicks } from "./usage-ticks.ts";
+
+/** The fields of a sandbox `readUsage` needs for the command-based fallback. */
+type FallbackSandbox = Pick<StoredSandbox, "id" | "state" | "hostId" | "resources">;
 
 /** How often a read may run that command at most, per sandbox. */
 export const FALLBACK_READ_GAP_MS = 15_000;
@@ -27,7 +30,7 @@ export interface UsageFallback {
 	hostsOnce(): () => Promise<readonly BackendHost[] | undefined>;
 	/** Reads a sandbox whose host doesn't send its readings; answers whether that closed a 5-minute mean. */
 	readUsage(
-		sandbox: ReadSandbox,
+		sandbox: FallbackSandbox,
 		minGapMs: number,
 		hosts?: () => Promise<readonly BackendHost[] | undefined>,
 	): Promise<boolean>;
@@ -66,7 +69,7 @@ export function createUsageFallback(options: UsageFallbackOptions): UsageFallbac
 	 * closed a 5-minute mean, which is written in the sandbox's record.
 	 */
 	async function readUsage(
-		sandbox: ReadSandbox,
+		sandbox: FallbackSandbox,
 		minGapMs: number,
 		hosts: () => Promise<readonly BackendHost[] | undefined> = hostsOnce(),
 	): Promise<boolean> {

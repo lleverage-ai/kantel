@@ -231,8 +231,8 @@ describe("a create on a gateway with shared state", () => {
 		for (const name of ["one", "two"]) environments.push((await root.createEnvironment({ name })).id);
 		const { id } = await root.createSandbox({ type: "microvm", environments, wait: true });
 		for (const [count, took] of [
-			[1, 23],
-			[4, 53],
+			[1, 22],
+			[4, 52],
 		] as const) {
 			const counted = await spent(() => root.forkSandbox(id, { count, wait: true }));
 			expect(counted.took[0], counted.trace).toBe(took);

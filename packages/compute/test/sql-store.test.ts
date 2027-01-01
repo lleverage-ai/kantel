@@ -692,6 +692,94 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		expect(versions.get("env_sign_89")).toEqual({ id: "env_sign_89" });
 		expect(await store.environmentSigning([])).toEqual(new Map());
 
+		// existingEnvironmentIds: returns present IDs across >80 items, skipping missing ones and duplicates.
+		const existingEnvIds = await store.existingEnvironmentIds([
+			...signing.map(({ id }) => id),
+			"env_sign_gone",
+			"env_sign_0",
+		]);
+		expect(existingEnvIds.size).toBe(90);
+		expect(existingEnvIds.has("env_sign_0")).toBe(true);
+		expect(existingEnvIds.has("env_sign_89")).toBe(true);
+		expect(existingEnvIds.has("env_sign_gone")).toBe(false);
+		expect(await store.existingEnvironmentIds([])).toEqual(new Set());
+
+		// listHostConnectionSandboxes: undeleted sandboxes on one host only, projecting SeenSandbox + hasDeleteOwed.
+		const connRun = makeSandbox({
+			id: "sbx_conn_run",
+			accountId: "acc_conn",
+			hostId: "host_conn",
+			state: "running",
+			env: { BIG: "x".repeat(4_000) },
+		});
+		const connOwed = makeSandbox({
+			id: "sbx_conn_owed",
+			accountId: "acc_conn",
+			hostId: "host_conn",
+			state: "error",
+			deleteOwed: { at: 5, previousState: "running" },
+		});
+		const connDeleted = makeSandbox({
+			id: "sbx_conn_del",
+			accountId: "acc_conn",
+			hostId: "host_conn",
+			state: "deleted",
+		});
+		const connOther = makeSandbox({
+			id: "sbx_conn_other",
+			accountId: "acc_conn",
+			hostId: "host_other",
+			state: "running",
+		});
+		for (const sandbox of [connRun, connOwed, connDeleted, connOther]) await store.sandboxes.put(sandbox);
+		const onConn = (await store.listHostConnectionSandboxes("host_conn")).sort((a, b) => a.id.localeCompare(b.id));
+		expect(onConn).toEqual([
+			{
+				id: connOwed.id,
+				name: connOwed.name,
+				accountId: connOwed.accountId,
+				state: "error",
+				hostId: "host_conn",
+				ownerUserId: connOwed.ownerUserId,
+				visibility: connOwed.visibility,
+				createdBy: connOwed.createdBy,
+				hasDeleteOwed: true,
+			},
+			{
+				id: connRun.id,
+				name: connRun.name,
+				accountId: connRun.accountId,
+				state: "running",
+				hostId: "host_conn",
+				ownerUserId: connRun.ownerUserId,
+				visibility: connRun.visibility,
+				createdBy: connRun.createdBy,
+			},
+		]);
+
+		// listUsageExportSandboxes: projects running sandboxes (all or by account) and sandboxes by ID.
+		const exportedByAcc = (await store.listUsageExportSandboxes({ state: "running", accountIds: ["acc_conn"] })).sort(
+			(a, b) => a.id.localeCompare(b.id),
+		);
+		expect(exportedByAcc.map(({ id }) => id)).toEqual([connRun.id, connOther.id].sort());
+		expect(exportedByAcc[0]).toEqual({
+			id: connOther.id,
+			accountId: "acc_conn",
+			state: "running",
+			type: connOther.type,
+			hostId: "host_other",
+			runs: connOther.runs,
+		});
+		expect(await store.listUsageExportSandboxes({ state: "running", accountIds: [] })).toEqual([]);
+		const exportedByIds = (
+			await store.listUsageExportSandboxes({ ids: [connRun.id, connOwed.id, "sbx_missing"] })
+		).sort((a, b) => a.id.localeCompare(b.id));
+		expect(exportedByIds.map(({ id, state }) => [id, state])).toEqual([
+			[connOwed.id, "error"],
+			[connRun.id, "running"],
+		]);
+		expect(await store.listUsageExportSandboxes({ ids: [] })).toEqual([]);
+
 		// hasAny: matches memory, SQLite and Postgres across equality, exclude, absent and missing fields.
 		expect(await store.sandboxes.hasAny({ accountId: "acc_a" })).toBe(true);
 		expect(await store.sandboxes.hasAny({ accountId: "acc_missing" })).toBe(false);

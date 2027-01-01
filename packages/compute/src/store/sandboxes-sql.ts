@@ -8,6 +8,7 @@ import { type Landed, sqlSaying } from "./events-sql.ts";
 import {
 	HOST_ALLOCATED_SANDBOX_STATES,
 	type HostAllocatedSandbox,
+	type HostConnectionSandbox,
 	LOSS_RECOVERY_SANDBOX_STATES,
 	type ReadSandbox,
 	type SandboxCollection,
@@ -216,6 +217,19 @@ export function sqlSandboxes(driver: SqlDriver): SandboxesStore {
 				AND json_extract(data, '$.type') = 'microvm'
 				AND json_extract(data, '$.state') IN (${undeletedStateList})
 				AND COALESCE(json_extract(data, '$.capabilities.ports'), 0) = 0`;
+	const hostIs = `${textField(postgres, "hostId")} = ?`;
+	const listHostConnectionSandboxesSql = postgres
+		? `WITH matched AS MATERIALIZED (
+				SELECT compute_api_jsonb(data) AS doc FROM compute_api_records
+				WHERE kind = 'sandboxes' AND ${hostIs} AND ${stateIs} IN (${undeletedStateList})
+			)
+			SELECT ${fieldsObject(true, SEEN_SANDBOX_FIELDS)} AS data,
+				((doc -> 'deleteOwed') IS NOT NULL) AS has_delete_owed
+			FROM matched`
+		: `SELECT ${fieldsObject(false, SEEN_SANDBOX_FIELDS)} AS data,
+				(json_extract(data, '$.deleteOwed') IS NOT NULL) AS has_delete_owed
+			FROM compute_api_records
+			WHERE kind = 'sandboxes' AND ${hostIs} AND ${stateIs} IN (${undeletedStateList})`;
 	return {
 		sandboxes: sqlSandboxCollection(driver),
 		async sandboxRuns(accountId, since, { limit, after }) {
@@ -305,6 +319,16 @@ export function sqlSandboxes(driver: SqlDriver): SandboxesStore {
 			const found: HostAllocatedSandbox[] = [];
 			for (const row of rows) {
 				const parsed = withoutNulls(parse<Omit<HostAllocatedSandbox, "hasDeleteOwed">>(row));
+				const hasDeleteOwed = row.has_delete_owed === true || row.has_delete_owed === 1 || row.has_delete_owed === "1";
+				found.push(hasDeleteOwed ? { ...parsed, hasDeleteOwed: true } : parsed);
+			}
+			return found;
+		},
+		async listHostConnectionSandboxes(hostId) {
+			const rows = await driver.query(listHostConnectionSandboxesSql, [hostId]);
+			const found: HostConnectionSandbox[] = [];
+			for (const row of rows) {
+				const parsed = withoutNulls(parse<SeenSandbox>(row));
 				const hasDeleteOwed = row.has_delete_owed === true || row.has_delete_owed === 1 || row.has_delete_owed === "1";
 				found.push(hasDeleteOwed ? { ...parsed, hasDeleteOwed: true } : parsed);
 			}

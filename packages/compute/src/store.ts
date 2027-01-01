@@ -123,6 +123,7 @@ export { SWEEP_SANDBOX_STATES, type SweepSandboxSummary, sweepSummaryOf } from "
 export {
 	HOST_ALLOCATED_SANDBOX_STATES,
 	type HostAllocatedSandbox,
+	type HostConnectionSandbox,
 	type ListedSandbox,
 	LOSS_RECOVERY_SANDBOX_STATES,
 	neverPlaced,
@@ -173,6 +174,7 @@ export {
 	type StoredSampleSummary,
 	type StoredSandboxSamples,
 	type StoredUsageClaim,
+	type UsageExportSandbox,
 	usageClaimId,
 } from "./store/usage.ts";
 export { type DeliveryAttempt, type StoredDelivery, type StoredWebhook, webhookWants } from "./store/webhooks.ts";

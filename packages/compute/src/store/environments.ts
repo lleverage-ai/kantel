@@ -75,6 +75,8 @@ export interface EnvironmentsStore {
 	 * one there isn't is left out.
 	 */
 	environmentSigning(ids: readonly string[]): Promise<ReadonlyMap<string, EnvironmentSigning>>;
+	/** The IDs among `ids` whose environment record still exists, without reading their records' data. */
+	existingEnvironmentIds(ids: readonly string[]): Promise<ReadonlySet<string>>;
 }
 
 /** `EnvironmentsStore` over a memory collection. */
@@ -88,6 +90,11 @@ export function memoryEnvironments(environments: Pick<Collection<StoredEnvironme
 					return [environment.id, { id: environment.id, ...(signingVersion === undefined ? {} : { signingVersion }) }];
 				}),
 			);
+		},
+		async existingEnvironmentIds(ids) {
+			if (ids.length === 0) return new Set();
+			const read = await environments.list(undefined, { id: [...new Set(ids)] });
+			return new Set(read.map((environment) => environment.id));
 		},
 	};
 }

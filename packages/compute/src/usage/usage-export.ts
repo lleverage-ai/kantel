@@ -19,7 +19,10 @@ const CLAIM_SWEEP_PAUSE_MS = 50;
 const EXPORT_LOOKBACK_MS = 5 * 60_000;
 
 export interface UsageExportOptions {
-	readonly store: Pick<ComputeStore, "claimUsageTicks" | "pruneUsageClaims" | "sandboxes" | "sandboxesRead">;
+	readonly store: Pick<
+		ComputeStore,
+		"claimUsageTicks" | "listUsageExportSandboxes" | "pruneUsageClaims" | "sandboxesRead"
+	>;
 	readonly now: () => number;
 	readonly work: Pick<GatewayWork, "closed" | "keepGoing">;
 	readonly sandboxSeries: UsageSeries;
@@ -90,10 +93,9 @@ export function createUsageExport(options: UsageExportOptions): UsageExport {
 			// How far this takes each, kept only once the samples are handed over: cut short by the store failing, the next
 			// export takes them all again, and the claims made to them are still this process's.
 			const until = new Map<string, number>();
-			const running =
-				accountIds === undefined
-					? await store.sandboxes.list({ state: "running" })
-					: await store.sandboxes.list({ state: "running" }, { accountId: [...accountIds] });
+			const running = await store.listUsageExportSandboxes(
+				accountIds === undefined ? { state: "running" } : { state: "running", accountIds: [...accountIds] },
+			);
 			// The export's own timer is the fallback's pace: one read per flush for a host that doesn't send its own.
 			const hosts = hostsOnce();
 			for (const sandbox of running) {
@@ -149,7 +151,7 @@ export function createUsageExport(options: UsageExportOptions): UsageExport {
 				missingIds.push(id);
 			}
 			const missingById = new Map(
-				(missingIds.length === 0 ? [] : await store.sandboxes.list(undefined, { id: missingIds })).map((sandbox) => [
+				(missingIds.length === 0 ? [] : await store.listUsageExportSandboxes({ ids: missingIds })).map((sandbox) => [
 					sandbox.id,
 					sandbox,
 				]),

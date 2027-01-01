@@ -2874,4 +2874,116 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			expect(hasAnyStats.bytesRead).toBe(0);
 		},
 	);
+
+	it.each([nodeSqliteDatabase, pgliteDatabase])(
+		"projects sandboxes in sampleUsage and reportHostConnection and checks environment existence in one ID query ($name)",
+		async (kind) => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const counter = countingDriver(database.driver);
+			const store = createSqlComputeStore(counter.driver);
+			let clock = NOW;
+			const api = createComputeApi({
+				backend: { ...createStubBackend(), usageReports: undefined },
+				store,
+				now: () => clock,
+				authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", superAdmin: true }),
+			});
+			cleanups.push(() => api.close());
+			const client = createKantelClient({
+				baseUrl: "http://compute.test/v1",
+				token: "tok",
+				fetch: async (input, init) =>
+					(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+			});
+			const box = await client.createSandbox({ type: "microvm", wait: true });
+			const proto = (await store.sandboxes.get(box.id)) as StoredSandbox;
+			const bigEnv = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`V_${i}`, "x".repeat(300)]));
+			const bigTemplateBoot = {
+				baseImage: "kantel/sandbox",
+				setup: "y".repeat(8_192),
+				vcpus: 2,
+				memoryMb: 4096,
+			} as unknown as StoredSandbox["templateBoot"];
+			for (let i = 0; i < 20; i += 1) {
+				await store.sandboxes.put({
+					...proto,
+					id: `sbx_proj_${i}`,
+					state: i < 15 ? "running" : "stopped",
+					hostId: STUB_HOST_ID,
+					env: bigEnv,
+					templateBoot: bigTemplateBoot,
+				});
+			}
+
+			// 1. reportHostConnection reads only SeenSandbox + hasDeleteOwed (never the ~18 KiB env/templateBoot payloads).
+			counter.reset();
+			await api.service.reportHostConnection(STUB_HOST_ID, true);
+			const connStats = counter.stats();
+			expect(connStats.statements).toBe(1);
+			expect(connStats.rowsRead).toBe(21);
+			expect(connStats.bytesRead).toBeLessThan(8_000);
+
+			// 2. sampleUsage projects running and stopped exporting sandboxes without loading env/templateBoot.
+			clock += 5_000;
+			await api.service.recordUsage(STUB_HOST_ID, {
+				at: clock,
+				intervalMs: USAGE_INTERVAL_MS,
+				host: { cpu: 0.1, memUsedBytes: 1024, memTotalBytes: 4096, diskUsedBytes: 0, diskTotalBytes: 0 },
+				sandboxes: Array.from({ length: 20 }, (_, i) => ({
+					id: `sbx_proj_${i}`,
+					kind: "microvm" as const,
+					cpu: 0.2,
+					memUsedBytes: 128 * 1024 * 1024,
+					memLimitBytes: 4096 * 1024 * 1024,
+				})),
+			});
+			// Warm cache for the 5 stopped sandboxes, then record another tick to measure steady-state export.
+			await api.service.sampleUsage(new Set([box.accountId]));
+			clock += 5_000;
+			await api.service.recordUsage(STUB_HOST_ID, {
+				at: clock,
+				intervalMs: USAGE_INTERVAL_MS,
+				host: { cpu: 0.1, memUsedBytes: 1024, memTotalBytes: 4096, diskUsedBytes: 0, diskTotalBytes: 0 },
+				sandboxes: Array.from({ length: 20 }, (_, i) => ({
+					id: `sbx_proj_${i}`,
+					kind: "microvm" as const,
+					cpu: 0.2,
+					memUsedBytes: 128 * 1024 * 1024,
+					memLimitBytes: 4096 * 1024 * 1024,
+				})),
+			});
+			counter.reset();
+			const exported = await api.service.sampleUsage(new Set([box.accountId]));
+			expect(exported).toHaveLength(20);
+			const usageStats = counter.stats();
+			expect(usageStats.statements).toBe(2);
+			expect(usageStats.bytesRead).toBeLessThan(8_000);
+
+			// 3. existingEnvironmentIds checks N environments in 1 covering ID query with 0 payload bytes read.
+			const envIds: string[] = [];
+			for (let i = 0; i < 6; i += 1) {
+				const env = await client.createEnvironment({ name: `proj-env-${i}` });
+				envIds.push(env.id);
+				const stored = await store.environments.get(env.id);
+				if (stored !== undefined) {
+					await store.environments.put({
+						...stored,
+						variables: Array.from({ length: 10 }, (_, j) => ({
+							name: `K_${j}`,
+							protected: false,
+							value: "z".repeat(1_000),
+							bindings: [],
+							updatedAt: clock,
+						})),
+					});
+				}
+			}
+			counter.reset();
+			const existing = await store.existingEnvironmentIds([...envIds, "env_missing"]);
+			expect(existing.size).toBe(6);
+			expect(counter.stats()).toEqual({ statements: 1, rowsRead: 6, bytesRead: 0 });
+		},
+	);
 });
