@@ -2786,4 +2786,53 @@ describe("legacy fallback export concurrency and deadline", () => {
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		expect(series2.latest("sbx_hung")).toBeUndefined();
 	});
+
+	it("gets to every sandbox of a slow host in turn, a few at each pass", async () => {
+		const store = createMemoryStore();
+		let at = Date.UTC(2026, 10, 13, 12, 0, 0);
+		const now = () => at;
+		for (let i = 0; i < 10; i += 1) {
+			await store.sandboxes.put({
+				id: `sbx_${i}`,
+				accountId: "acc_1",
+				type: "microvm",
+				state: "running",
+				hostId: "host_a",
+				createdAt: at,
+				updatedAt: at,
+				startedAt: at,
+				runs: [{ from: at }],
+			} as unknown as StoredSandbox);
+		}
+		const asked: string[] = [];
+		const sandboxSeries = createUsageSeries();
+		const ticks = { hostReports: () => false, catchUpUsage: async () => {}, retryHeldUsage: async () => {} };
+		const { sampleUsage } = createUsageExport({
+			store,
+			now,
+			work: { closed: new AbortController().signal, keepGoing: () => {} } as never,
+			sandboxSeries,
+			ticks: { ...ticks, settleUsage: async () => {} } as never,
+			fallback: createUsageFallback({
+				backend: {
+					capabilities: async () => ({ hosts: [{ id: "host_a", name: "a", connected: true, features: [] }] }) as never,
+					usage: (id) => {
+						asked.push(id);
+						return new Promise(() => {});
+					},
+				},
+				now,
+				sandboxSeries,
+				rollups: { queueRollups: async () => {} } as never,
+				ticks,
+			}),
+			fallbackDeadlineMs: 10,
+		});
+		for (let pass = 0; pass < 3; pass += 1) {
+			await sampleUsage();
+			at += 60_000;
+		}
+		expect(asked).toHaveLength(12);
+		expect(new Set(asked).size).toBe(10);
+	});
 });

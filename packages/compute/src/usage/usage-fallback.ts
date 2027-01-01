@@ -59,6 +59,8 @@ export interface UsageFallback {
 		hosts?: () => Promise<readonly BackendHost[] | undefined>,
 		signal?: AbortSignal,
 	): Promise<boolean>;
+	/** When `readUsage` last set about reading a sandbox, answered or not. */
+	readAt(sandboxId: string): number | undefined;
 	/** Forgets when each sandbox not in `byId` was read. */
 	forgetReads(byId: ReadonlyMap<string, unknown>): void;
 }
@@ -123,6 +125,7 @@ export function createUsageFallback(options: UsageFallbackOptions): UsageFallbac
 	return {
 		hostsOnce,
 		readUsage,
+		readAt: (sandboxId) => fallbackReadAt.get(sandboxId),
 		forgetReads(byId) {
 			for (const id of fallbackReadAt.keys()) if (!byId.has(id)) fallbackReadAt.delete(id);
 		},

@@ -46,7 +46,7 @@ export function createUsageExport(options: UsageExportOptions): UsageExport {
 	const { store, now, sandboxSeries, fallbackDeadlineMs = FALLBACK_EXPORT_DEADLINE_MS } = options;
 	const { closed, keepGoing } = options.work;
 	const { catchUpUsage, retryHeldUsage, settleUsage } = options.ticks;
-	const { forgetReads, hostsOnce, readUsage } = options.fallback;
+	const { forgetReads, hostsOnce, readAt, readUsage } = options.fallback;
 
 	/** The newest point of each sandbox's series the metrics export has looked at (taking those not passed on). */
 	const exportedUntil = new Map<string, number>();
@@ -125,6 +125,8 @@ export function createUsageExport(options: UsageExportOptions): UsageExport {
 				try {
 					await Promise.all(
 						[...byHost.values()].map(async (group) => {
+							// Those left longest first, so what one pass had no time for is what the next begins with.
+							group.sort((a, b) => (readAt(a.id) ?? 0) - (readAt(b.id) ?? 0));
 							let next = 0;
 							const workers = Math.min(FALLBACK_CONCURRENCY_PER_HOST, group.length);
 							await Promise.all(
