@@ -35,6 +35,12 @@ export const mayUse = (hostId: string, eligible: readonly string[]) => {
 	}
 };
 
+/**
+ * How long a create waits before it looks again for what a host is to report, `waited` ms after it began to: a fifth of a
+ * second at first, as a small snapshot takes no longer, and a second from 8 seconds on.
+ */
+export const reportPollMs = (waited: number): number => Math.min(1_000, 200 + Math.max(0, waited) / 10);
+
 /** Waits `ms`, or until `signal` aborts. */
 export function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
 	return new Promise((resolve) => {

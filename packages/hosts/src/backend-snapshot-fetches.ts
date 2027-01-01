@@ -5,7 +5,7 @@
 import type { SnapshotCopies, SnapshotCopyClaim } from "@kantel/compute";
 import { isKantelError, KantelError, placementReasonOf } from "@kantel/contracts";
 import { failureReference } from "@kantel/contracts/failure-log";
-import { pause } from "./backend-calls.ts";
+import { pause, reportPollMs } from "./backend-calls.ts";
 import { kantelErrorFromHost, unanswered } from "./host-errors.ts";
 import { SNAPSHOT_VERSIONS } from "./protocol.ts";
 import type { HostsService } from "./service.ts";
@@ -25,8 +25,6 @@ export const SNAPSHOT_FETCH_TIMEOUT_MS = 15 * 60_000;
 export const SNAPSHOT_FETCH_STALL_MS = 2 * 60_000;
 /** How many hosts a create has fetch its snapshot at most: each keeps the copy it makes. */
 const SNAPSHOT_FETCH_HOSTS = 3;
-/** How often a create waiting for a snapshot's fetch reads whether a host has reported it. */
-const SNAPSHOT_FETCH_POLL_MS = 1_000;
 
 export interface SnapshotFetchesOptions {
 	readonly hosts: Pick<HostsService, "diskFetch" | "objectFetch">;
@@ -160,6 +158,7 @@ export function createSnapshotFetches(options: SnapshotFetchesOptions): Snapshot
 	async function make<T>(create: FetchingCreate<T>): Promise<T> {
 		const { snapshotId } = create;
 		const until = create.since + timeoutMs;
+		const began = now();
 		const asked = new Set<Fetching>();
 		const passedOver: Refusal[] = [];
 		/** What each was passed over for is logged under it, and the caller told it. */
@@ -235,8 +234,9 @@ export function createSnapshotFetches(options: SnapshotFetchesOptions): Snapshot
 					});
 				throw failure(passedOver, reference);
 			}
-			if (asking !== undefined) await Promise.race([asking, pause(SNAPSHOT_FETCH_POLL_MS, undefined)]);
-			else if (asked.size > 0) await pause(SNAPSHOT_FETCH_POLL_MS, undefined);
+			const wait = reportPollMs(now() - began);
+			if (asking !== undefined) await Promise.race([asking, pause(wait, undefined)]);
+			else if (asked.size > 0) await pause(wait, undefined);
 			else if (left.length === 0 || asks === 0) throw failure(passedOver, reference);
 		}
 	}

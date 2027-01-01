@@ -13,7 +13,7 @@ import {
 	type SnapshotCopies,
 } from "@kantel/compute";
 import { isKantelError, placementError } from "@kantel/contracts";
-import { type BackendCalls, mayUse, pause } from "./backend-calls.ts";
+import { type BackendCalls, mayUse, pause, reportPollMs } from "./backend-calls.ts";
 import type { BackendPlacements } from "./backend-placements.ts";
 import { type BackendSettings, mountsOf } from "./backend-settings.ts";
 import type { SnapshotFetches } from "./backend-snapshot-fetches.ts";
@@ -34,8 +34,6 @@ const CREATE_ENDED = "Its host's answer to its create was lost, and the sandbox 
 /** How long a create waits for what an earlier attempt left in its place to be deleted, by whichever gateway is at it. */
 const ENDING_WAIT_MS = 30_000;
 const ENDING_POLL_MS = 100;
-/** How often a create looks whether the snapshot it is made from, just saved, has been reported (`SnapshotCopies.due`). */
-const REPORT_POLL_MS = 1_000;
 
 /**
  * Whether a create from a snapshot restored its memory, as its host's timings say (kantel-host's create from a snapshot
@@ -315,8 +313,9 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 			if (!isKantelError(error, "exhausted")) throw error;
 			return undefined;
 		}
-		for (let left = due.until - now(); left > 0; left = due.until - now()) {
-			await pause(Math.min(REPORT_POLL_MS, left), undefined);
+		const began = now();
+		for (let left = due.until - began; left > 0; left = due.until - now()) {
+			await pause(Math.min(reportPollMs(now() - began), left), undefined);
 			const latest = await due.read();
 			if (latest.fetch) return latest;
 		}
