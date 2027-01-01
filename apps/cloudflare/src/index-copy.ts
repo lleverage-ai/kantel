@@ -134,14 +134,18 @@ export function createIndexCopier(
 			]),
 		);
 
-	/** Keeps the plain names of the store's indexes that `of` picks, on the table that is always empty, and those alone. */
-	function keepNames(of: (name: string) => boolean): void {
+	/**
+	 * Keeps the plain names of the copies the store has of its indexes, and of no others, on the table that is always
+	 * empty. One the copy was begun without, by another version, is still missing, and a later copy makes it.
+	 */
+	function keepNames(): void {
 		const names = statementsFor(NAMES, "");
-		const kept = [...names.indexes].filter(([name]) => of(name));
+		const there = indexes();
+		const copied = new Set([...there].filter(([, table]) => table === LIVE).map(([name]) => name.replace(/_\d+$/, "")));
+		const kept = [...names.indexes].filter(([name]) => copied.has(name) && !there.has(name));
 		if (kept.length > 0) for (const statement of [names.table, ...kept.map(([, text]) => text)]) run(statement);
-		// One the schema has no more, so that a version that drops it finds nothing left to do.
-		for (const [name, table] of indexes())
-			if (table === NAMES && name.startsWith(LIVE) && !names.indexes.has(name)) run(`DROP INDEX ${name}`);
+		for (const [name, table] of there)
+			if (table === NAMES && name.startsWith(LIVE) && !copied.has(name)) run(`DROP INDEX ${name}`);
 	}
 
 	/** The `rowid` a part after `after` ends at, or undefined if there are none: the sizes are read from rows' headers. */
@@ -190,8 +194,7 @@ export function createIndexCopier(
 		for (const name of Object.keys(TRIGGERS)) run(`DROP TRIGGER ${name}`);
 		run(`ALTER TABLE ${LIVE} RENAME TO ${OLD}`);
 		run(`ALTER TABLE ${NEXT} RENAME TO ${LIVE}`);
-		const there = indexes();
-		keepNames((name) => !there.has(name));
+		keepNames();
 	}
 
 	/** One part, in one transaction with its place: what to say of it, if anything, or why the copy can't go on. */
@@ -204,8 +207,9 @@ export function createIndexCopier(
 			// The part that reaches the newest row ends its stage too, or one that always has new rows would never end it.
 			const [newest] = run(`SELECT max(rowid) AS at FROM ${table}`);
 			const last = end === undefined || end === Number(newest?.at);
+			if (stage !== "empty" && sql.databaseSize > OBJECT_STORAGE_LIMIT * FULL)
+				return { wrong: "the object is nearly full" };
 			if (stage === "copy") {
-				if (sql.databaseSize > OBJECT_STORAGE_LIMIT * FULL) return { wrong: "the object is nearly full" };
 				// One written since the copy began is there already, as it is now.
 				if (end !== undefined)
 					run(
@@ -233,9 +237,8 @@ export function createIndexCopier(
 				to({ stage, after: end });
 				return {};
 			}
-			const there = indexes();
 			run(`DROP TABLE ${OLD}`);
-			keepNames((name) => there.get(name) === OLD);
+			keepNames();
 			kv.delete(STATE_KEY);
 			return { say: "emptied and dropped the compute store's old table" };
 		});

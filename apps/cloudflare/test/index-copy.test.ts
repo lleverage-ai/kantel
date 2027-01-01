@@ -261,6 +261,21 @@ describe("copying a large compute store to its new indexes", () => {
 		expect(tables(store)).toEqual(DONE);
 	});
 
+	it("doesn't take an index for built that the version which began the copy didn't have", async () => {
+		const store = await stores();
+		await alarm(store, { took: ONE_PART })();
+		// On the table in use, as a version in between may have built it, and on neither.
+		const [built, missing] = ["compute_api_records_order", LATER[0]];
+		store.db.exec(`DROP INDEX ${built}_2; DROP INDEX ${missing}_2`);
+		await finish(alarm(store, { onPart: store.writes }));
+		// A second copy made both.
+		expect(await missingComputeIndexes(store.driver)).toEqual([]);
+		const names = indexesOf(store).map(({ name }) => name);
+		expect(names).toEqual(expect.arrayContaining([`${built}_3`, `${missing}_3`]));
+		const [mine, theirs] = store.records();
+		expect(mine).toEqual(theirs);
+	});
+
 	/** A copy that was stopped: the store as it was, the rest cleared away, and none begun again. */
 	async function stopped(store: Store, why: RegExp, pass = alarm(store)) {
 		const indexes = indexesOf(store);
@@ -286,11 +301,15 @@ describe("copying a large compute store to its new indexes", () => {
 		expect(stage(store)).not.toBeUndefined();
 	});
 
-	it("is stopped when the object is nearly full", async () => {
+	it.each(["copy", "check"])("is stopped when the object is nearly full, at the %s", async (when) => {
 		const store = await stores();
-		await alarm(store, { took: ONE_PART })();
-		store.storage.sql.databaseSize = OBJECT_STORAGE_LIMIT * 0.95;
-		await stopped(store, /nearly full/);
+		const pass = alarm(store, {
+			onPart: async () => {
+				if (stage(store) === when) store.storage.sql.databaseSize = OBJECT_STORAGE_LIMIT * 0.95;
+			},
+		});
+		await pass();
+		await stopped(store, /nearly full/, pass);
 	});
 
 	it("is stopped when a record differs", async () => {
