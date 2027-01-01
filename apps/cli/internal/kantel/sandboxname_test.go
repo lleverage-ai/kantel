@@ -278,6 +278,32 @@ func TestLooksSeveralNamesUpSideBySide(t *testing.T) {
 	eq(t, "one call", len(r.Calls), 1)
 }
 
+func TestCompletesTheNamesThatNameOneSandbox(t *testing.T) {
+	var all []any
+	for i, name := range []string{"api", "web", "web", "web api", "$(id)", "-web", "sbx_web"} {
+		all = append(all, sandbox(map[string]any{"id": fmt.Sprintf("sbx_%d", i), "name": name}))
+	}
+	names := func(typed string, list func(call) any) string {
+		r := run(t, []string{"__complete", "--", "ssh", typed}, opts{routes: routes{"GET /v1/sandboxes": list}})
+		eq(t, "exit", r.Code, 0)
+		eq(t, "stderr", r.Stderr, "")
+		eq(t, "calls", len(r.Calls), 1)
+		var out []string
+		for _, line := range strings.Split(strings.TrimSpace(r.Stdout), "\n") {
+			value, _, _ := strings.Cut(line, "\t")
+			out = append(out, value)
+		}
+		return strings.Join(out, " ")
+	}
+	whole := func(call) any { return map[string]any{"items": all} }
+	eq(t, "every one", names("", whole), "api sbx_0 sbx_1 sbx_2 sbx_3 sbx_4 sbx_5 sbx_6")
+	eq(t, "by its start", names("a", whole), "api")
+	eq(t, "one that two share", names("w", whole), "")
+	eq(t, "where there are more", names("", func(call) any { return map[string]any{"items": all[:2], "nextCursor": "more"} }), "sbx_0 sbx_1")
+	eq(t, "refused", names("a", func(call) any { return kantelError(403, "forbidden", "No") }), "")
+	eq(t, "unavailable", names("a", func(call) any { return kantelError(503, "unavailable", "No") }), "")
+}
+
 func TestCompletesEverySandboxOfSeveral(t *testing.T) {
 	web := sandbox(map[string]any{"id": "sbx_web", "name": "web"})
 	r := run(t, []string{"__complete", "--", "stop", "sbx_a", "sbx_b", "sbx_w"}, opts{routes: named(nil, web)})
