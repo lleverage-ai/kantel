@@ -218,6 +218,13 @@ func (h *Host) upgrade(ctx context.Context, p proto.UpgradeParams) (proto.Sandbo
 		return failed(err)
 	}
 	p.Egress = e
+	if err := h.bootsTrusting(mv, microvm.Tier, "", p.SandboxID, e); err != nil {
+		if fresh {
+			_ = h.cas.Forget(p.SandboxID)
+		}
+		thaw()
+		return failed(err)
+	}
 	if (p.From != "" || p.Template != nil) && !slices.Contains(p.GuestFeatures, proto.GuestFeatureRealTarget) {
 		p.GuestFeatures = append(slices.Clone(p.GuestFeatures), proto.GuestFeatureRealTarget)
 	}

@@ -88,13 +88,15 @@ func (s trustStore) set(want string, rebuild func() error) (changed bool, err er
 			ours = append(ours, cert)
 		}
 	}
+	// What the bundle lacks that it had: as it will be, which isn't to say a program can read it yet.
+	restored := false
 	for _, cert := range certificates(others) {
 		if !strings.Contains(before, cert) && !slices.Contains(ours, cert) && !namedKantel(cert) {
-			before = withCertificates(before, []string{cert})
+			before, restored = withCertificates(before, []string{cert}), true
 		}
 	}
 	var mine, theirs []string
-	settled, rest := installed == want, before
+	settled, rest := installed == want && !restored, before
 	for _, cert := range certificates(want) {
 		there := strings.Contains(before, cert)
 		if there && !slices.Contains(ours, cert) && !namedKantel(cert) {

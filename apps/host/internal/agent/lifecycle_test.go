@@ -363,13 +363,15 @@ func TestTrustThatCantBeRecordedIsNotTaken(t *testing.T) {
 		t.Fatal(err)
 	}
 	clear := proto.ResumeParams{SandboxID: "sbx_1"}
-	for range 2 {
+	for range 3 {
 		if err := call(t, h, proto.MethodEgress, clear); err == nil || tier.execCount() != 0 {
 			t.Fatalf("%v, %d execs", err, tier.execCount())
 		}
 		if held, _ := tier.EgressOf("sbx_1"); held != nil {
 			t.Fatalf("its rules waited: %+v", held)
 		}
+		// A host restart doesn't forget it either: it was written down before its guest was given any.
+		h.cas = egress.NewCAStore(h.cfg.Root + "/egress-ca")
 	}
 	if err := os.Remove(full); err != nil {
 		t.Fatal(err)

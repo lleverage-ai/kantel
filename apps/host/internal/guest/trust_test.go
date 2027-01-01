@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/egress"
@@ -67,7 +68,11 @@ cat system > certs/all.crt
 if [ -e local/kantel.crt ]; then cat local/kantel.crt >> certs/all.crt; fi
 if [ -e filling ]; then mv filling certs/all.crt.kantel; fi
 `
-		if err := os.WriteFile(filepath.Join(s.tools, "update-ca-certificates"), []byte(script), 0o755); err != nil {
+		// No process is started as it is written: one that had it open for writing would keep it from being run.
+		syscall.ForkLock.RLock()
+		err := os.WriteFile(filepath.Join(s.tools, "update-ca-certificates"), []byte(script), 0o755)
+		syscall.ForkLock.RUnlock()
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -277,6 +282,9 @@ func TestABootDoesNothingOnlyWhereAllAgree(t *testing.T) {
 	// The upstream's, then the sandbox's own.
 	ca := certOf("dXBzdHJlYW0=") + own
 	record := recordOf(certificates(ca), nil)
+	// An upstream's that the user had, and what is recorded of it.
+	user := certOf("dXNlcg==")
+	shared, sharedRecord := user+own, recordOf(certificates(own), certificates(user))
 	for name, c := range map[string]struct {
 		want, file, bundle, record string
 		agree                      bool
@@ -291,6 +299,8 @@ func TestABootDoesNothingOnlyWhereAllAgree(t *testing.T) {
 		"a bundle replaced":                     {ca, ca, system, record, false},
 		"a bundle cut short":                    {ca, ca, system + ca[:len(ca)-9], record, false},
 		"no bundle":                             {ca, ca, "", record, false},
+		"one the user had too":                  {shared, shared, system + shared, sharedRecord, true},
+		"one the user had too, gone since":      {shared, shared, system + own, sharedRecord, false},
 		"none wanted, and none installed":       {"", "", system, "", true},
 		"none wanted, and some installed":       {"", ca, system + ca, record, false},
 		"none wanted, and one left unrecorded":  {"", "", system + earlier, "", false},
@@ -305,6 +315,11 @@ func TestABootDoesNothingOnlyWhereAllAgree(t *testing.T) {
 		}
 		if changed, err := s.set(c.want, func() error { return exec.ErrNotFound }); changed == c.agree || err != nil {
 			t.Errorf("%s: changed %v (%v)", name, changed, err)
+		}
+		for _, cert := range append(certificates(c.want), certificates(c.bundle)[:min(1, len(certificates(c.bundle)))]...) {
+			if !strings.Contains(s.read(s.bundle), cert) {
+				t.Errorf("%s: the bundle lacks\n%s", name, cert)
+			}
 		}
 		if changed, err := s.set(c.want, func() error { return exec.ErrNotFound }); changed || err != nil {
 			t.Errorf("%s: changed again (%v)", name, err)

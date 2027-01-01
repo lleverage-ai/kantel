@@ -52,6 +52,9 @@ func (h *Host) createSandbox(ctx context.Context, p proto.CreateParams) (_ any, 
 		return nil, err
 	}
 	p.Egress = e
+	if err := h.bootsTrusting(t, h.tierName(p.Tier), "", p.SandboxID, e); err != nil {
+		return nil, err
+	}
 	info, err := t.Create(ctx, p)
 	if err != nil {
 		return nil, err
@@ -210,8 +213,11 @@ func (h *Host) bootEgress(t Tier, name string, p proto.ResumeParams) (proto.Resu
 		return p, err
 	}
 	p.Egress = withRevision(p.Egress, revision)
-	if err := h.bootsTrusting(t, name, p.SandboxID, p.SandboxID); err != nil {
-		return p, err
+	if p.Egress == nil {
+		// Before the egress it had goes, which says what its guest was given where nothing else does.
+		if err := h.bootsTrusting(t, name, p.SandboxID, p.SandboxID, nil); err != nil {
+			return p, err
+		}
 	}
 	if !states {
 		p.Egress = nil
@@ -227,6 +233,9 @@ func (h *Host) bootEgress(t Tier, name string, p proto.ResumeParams) (proto.Resu
 		h.takeEgress(p.SandboxID, p.Egress)
 		e, _, err := h.prepareEgress(name, p.SandboxID, p.Egress)
 		if err != nil {
+			return p, err
+		}
+		if err := h.bootsTrusting(t, name, p.SandboxID, p.SandboxID, e); err != nil {
 			return p, err
 		}
 		p.Egress = e
@@ -310,7 +319,7 @@ func (h *Host) forkSandbox(ctx context.Context, p proto.ForkParams) (_ any, err 
 		return nil, err
 	}
 	p.Egress = e
-	if err := h.bootsTrusting(t, name, p.SandboxID, p.NewID); err != nil {
+	if err := h.bootsTrusting(t, name, p.SandboxID, p.NewID, e); err != nil {
 		return nil, err
 	}
 	info, err := t.Fork(ctx, p)

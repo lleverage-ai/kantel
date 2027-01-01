@@ -632,9 +632,11 @@ func (h *Host) guestTrusts(t Tier, tier, sandboxID, certPEM string) bool {
 }
 
 // bootsTrusting records, before the guest agent of sandboxID takes its identity, that what it trusts isn't known, where
-// the disk it boots, sourceID's, may have certificates of Kantel's: an image's agent may leave earlier ones.
-func (h *Host) bootsTrusting(t Tier, tier, sourceID, sandboxID string) error {
-	if h.guestTrusts(t, tier, sourceID, "") {
+// e, the egress it boots with, has certificates, or the disk it boots, sourceID's ("" for a new one), may: an image's agent
+// may leave earlier ones. So a guest given any has that on record from before it was, whatever can be written later.
+func (h *Host) bootsTrusting(t Tier, tier, sourceID, sandboxID string, e *proto.Egress) error {
+	given := h.cas != nil && tier == microvm.Tier && e != nil && e.CACert != ""
+	if !given && (sourceID == "" || h.guestTrusts(t, tier, sourceID, "")) {
 		return nil
 	}
 	return h.cas.Unconfirm(sandboxID)
