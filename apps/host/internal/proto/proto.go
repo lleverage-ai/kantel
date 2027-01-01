@@ -12,7 +12,10 @@
 // features that announce them in the file named for it.
 package proto
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+)
 
 // ProtocolVersion is bumped on any incompatible change; Kantel refuses a host whose version it doesn't speak.
 const ProtocolVersion = 1
@@ -110,6 +113,13 @@ const (
 )
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
+
+// IsNotFound says whether err is the host's answer that it hasn't what was asked for, which Kantel takes as proof: any
+// other failure leaves that open.
+func IsNotFound(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Code == ErrNotFound
+}
 
 // MemoryDroppedError is a failed start's error once the host has let go of the sandbox's memory: sent as an Error with
 // MemoryDropped.

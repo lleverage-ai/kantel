@@ -297,10 +297,16 @@ func (m *Manager) snapshotLayers(id string) (disk, lower string, err error) {
 	return filepath.Join(m.snapshotDir(id), fc.DiskFile), m.snapshotRootfs(snap), nil
 }
 
-// HasSnapshot says whether a snapshot is this tier's.
-func (m *Manager) HasSnapshot(id string) bool {
+// HasSnapshot says whether a snapshot is this tier's. An error says neither: its record is there and can't be read.
+func (m *Manager) HasSnapshot(id string) (bool, error) {
+	if !validID(id) {
+		return false, nil
+	}
 	_, err := m.readSnapshot(id)
-	return err == nil
+	if proto.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // resolveUpper looks a path up through a snapshot's layers, as overlayfs does: upper is what its disk has there (nil for

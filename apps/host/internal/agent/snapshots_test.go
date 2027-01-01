@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/lleverage-ai/kantel/apps/host/internal/isolate"
 	"github.com/lleverage-ai/kantel/apps/host/internal/microvm"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
@@ -89,9 +91,9 @@ type makingTier struct {
 
 func (f *makingTier) Usage() (int64, int, int) { return 0, 0, 0 }
 
-func (f *makingTier) HasSnapshot(id string) bool {
+func (f *makingTier) HasSnapshot(id string) (bool, error) {
 	_, ok := f.made.Load(id)
-	return ok || id == "snap_source"
+	return ok || id == "snap_source", nil
 }
 
 func (f *makingTier) make(id string) (proto.SnapshotInfo, error) {
@@ -165,5 +167,62 @@ func TestASnapshotBeingMadeIsNotSaidToHaveGone(t *testing.T) {
 		if code := remove(id); code != proto.ErrNotFound {
 			t.Errorf("%s, deleted: %q", id, code)
 		}
+	}
+}
+
+// lookupTier is a tier that has the snapshots in has, and can't tell of any other while untold is set.
+type lookupTier struct {
+	Tier
+	has    []string
+	untold error
+}
+
+func (f *lookupTier) HasSnapshot(id string) (bool, error) {
+	if slices.Contains(f.has, id) {
+		return true, nil
+	}
+	return false, f.untold
+}
+
+func (f *lookupTier) DeleteSnapshot(id string) error {
+	if has, err := f.HasSnapshot(id); err != nil {
+		return err
+	} else if !has {
+		return &proto.Error{Code: proto.ErrNotFound, Message: "no such snapshot"}
+	}
+	return nil
+}
+
+// not_found is every tier's answer: while one can't tell, a snapshot none of the others has is a failure, for Kantel to
+// ask again, and one another has is that tier's.
+func TestASnapshotATierCantTellOfIsNotSaidToHaveGone(t *testing.T) {
+	h := newLifecycleHost(t, newLifecycleTier())
+	vm, iso := &lookupTier{has: []string{"snap_vm"}}, &lookupTier{has: []string{"snap_iso"}}
+	h.tiers = map[string]Tier{microvm.Tier: vm, isolate.Tier: iso}
+	h.order = []string{microvm.Tier, isolate.Tier}
+	ask := func(method, id string) error {
+		raw, _ := json.Marshal(proto.SnapshotParams{SnapshotID: id, From: id})
+		_, err := h.Call(context.Background(), method, raw, nil)
+		return err
+	}
+	methods := []string{proto.MethodSnapshotDel, proto.MethodSnapshotKeep, proto.MethodSnapshotTree, proto.MethodSnapshotRead}
+	for _, method := range methods {
+		if err := ask(method, "snap_none"); !proto.IsNotFound(err) {
+			t.Errorf("%s of one no tier has: %v", method, err)
+		}
+	}
+	for name, tier := range map[string]*lookupTier{"microvm": vm, "isolate": iso} {
+		tier.untold = errors.New("input/output error")
+		for _, method := range methods {
+			if err := ask(method, "snap_none"); err == nil || proto.IsNotFound(err) {
+				t.Errorf("%s with the %s tier unable to tell: %v", method, name, err)
+			}
+		}
+		for _, id := range []string{"snap_vm", "snap_iso"} {
+			if err := ask(proto.MethodSnapshotDel, id); err != nil {
+				t.Errorf("delete of %s with the %s tier unable to tell: %v", id, name, err)
+			}
+		}
+		tier.untold = nil
 	}
 }

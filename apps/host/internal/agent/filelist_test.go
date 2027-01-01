@@ -17,7 +17,7 @@ type wholeTier struct {
 func (f *wholeTier) ListFiles(context.Context, proto.FileParams) (proto.FileList, error) {
 	return proto.FileList{Entries: f.entries}, nil
 }
-func (f *wholeTier) HasSnapshot(string) bool { return true }
+func (f *wholeTier) HasSnapshot(string) (bool, error) { return true, nil }
 func (f *wholeTier) SnapshotFiles(string, string) ([]proto.FileEntry, error) {
 	return f.entries, nil
 }

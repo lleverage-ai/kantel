@@ -32,7 +32,8 @@ type Tier interface {
 	// KeepSnapshot makes p.SnapshotID a saved snapshot of what p.From holds (snapshot.keep), leaving p.From as it was.
 	KeepSnapshot(ctx context.Context, p proto.SnapshotParams) (proto.SnapshotInfo, error)
 	DeleteSnapshot(id string) error
-	HasSnapshot(id string) bool
+	// HasSnapshot is whether a snapshot is the tier's; an error is one it couldn't tell of, never one it hasn't.
+	HasSnapshot(id string) (bool, error)
 	SnapshotFiles(id, path string) ([]proto.FileEntry, error)
 	// SnapshotRead answers a snapshot's file and its size, without its bytes where it is larger than most.
 	SnapshotRead(id, path string, most int64) ([]byte, int64, error)
@@ -89,11 +90,20 @@ func (h *Host) tierWith(id string) (Tier, string, error) {
 	return nil, "", &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no sandbox %s on this host", id)}
 }
 
+// tierOfSnapshot finds the tier holding a snapshot: not_found only where every tier says that it hasn't it.
 func (h *Host) tierOfSnapshot(id string) (Tier, error) {
+	var untold error
 	for _, name := range h.order {
-		if h.tiers[name].HasSnapshot(id) {
+		has, err := h.tiers[name].HasSnapshot(id)
+		if has {
 			return h.tiers[name], nil
 		}
+		if err != nil {
+			untold = err
+		}
+	}
+	if untold != nil {
+		return nil, untold
 	}
 	return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no snapshot %s on this host", id)}
 }
