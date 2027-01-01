@@ -6,6 +6,8 @@ export default defineConfig({
 	test: {
 		include: ["test/gateway/**/*.test.ts", "test/drill/**/*.test.ts"],
 		environment: "node",
+		// Holds every sandbox a test's store is given to the rules of what its record may say.
+		setupFiles: ["../../packages/compute/test/sandbox-checks.ts"],
 		testTimeout: 20_000,
 		// Hooks start whole gateways, each suite's first on a new PGlite: seconds each on a busy machine.
 		hookTimeout: 60_000,
