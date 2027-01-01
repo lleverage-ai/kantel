@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/egress"
 	"github.com/lleverage-ai/kantel/apps/host/internal/guest"
@@ -321,6 +322,21 @@ func TestFencedWritesNeverLandOverANewerSetUps(t *testing.T) {
 	write(0, "the user's own")
 	if got := tier.files["/home/user/.npmrc"]; got != "the user's own" {
 		t.Fatalf("the file is %q, want an unfenced write taken", got)
+	}
+}
+
+// A fence is kept while an older write may still come, its sandbox deleted or not, and no longer.
+func TestFencesAreLetGoOfOnceNoOlderWriteCanCome(t *testing.T) {
+	var fences writeFences
+	old, recent := fences.of("sbx_1", "/a"), fences.of("sbx_2", "/a")
+	recent.highest = 7
+	old.asked = time.Now().Add(-fencesKept - time.Second)
+	recent.asked = time.Now().Add(-fencesKept + time.Minute)
+	if fences.of("sbx_2", "/a") != recent {
+		t.Fatal("a fence an older write may still come for was let go of")
+	}
+	if len(fences.byPath) != 1 {
+		t.Fatalf("%d fences are kept, not the one in use", len(fences.byPath))
 	}
 }
 
