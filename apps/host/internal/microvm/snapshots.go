@@ -377,14 +377,18 @@ func (m *Manager) DeleteSnapshot(id string) error {
 	m.autoMu.Lock()
 	defer m.autoMu.Unlock()
 	if _, err := m.readSnapshot(id); err != nil {
-		if validID(id) && m.dropSnapshotFetch(id) {
-			return nil
+		if validID(id) {
+			if dropped, derr := m.dropSnapshotFetch(id); dropped {
+				return derr
+			}
 		}
 		return err
 	}
 	defer m.evictBundles()
-	// A fetch of its memory under way, if any, has nothing to go into.
-	m.dropSnapshotFetch(id)
+	// A fetch of its memory under way, if any, has nothing to go into. First, as what is left of it is found by its snapshot.
+	if _, err := m.dropSnapshotFetch(id); err != nil {
+		return err
+	}
 	err := os.RemoveAll(m.snapshotDir(id))
 	m.noteHoldingsChanged()
 	return err

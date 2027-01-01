@@ -3,7 +3,9 @@ package agent
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 
+	"github.com/lleverage-ai/kantel/apps/host/internal/microvm"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
@@ -48,13 +50,23 @@ func (h *Host) keepSnapshot(ctx context.Context, p proto.SnapshotParams) (any, e
 	return t.KeepSnapshot(ctx, p)
 }
 
-// deleteSnapshot is snapshot.delete.
+// deleteSnapshot is snapshot.delete. A copy this host has only begun to fetch from a peer is no tier's snapshot yet: the
+// microVM tier, which fetches them, deletes what there is of it, so not_found says that nothing of it is here.
 func (h *Host) deleteSnapshot(_ context.Context, p proto.SnapshotParams) (any, error) {
-	t, err := h.tierOfSnapshot(p.SnapshotID)
-	if err != nil {
-		return nil, err
+	t, unknown := h.tierOfSnapshot(p.SnapshotID)
+	if unknown == nil {
+		return done(t.DeleteSnapshot(p.SnapshotID))
 	}
-	return done(t.DeleteSnapshot(p.SnapshotID))
+	mv, ok := h.tiers[microvm.Tier]
+	if !ok {
+		return nil, unknown
+	}
+	err := mv.DeleteSnapshot(p.SnapshotID)
+	var refused *proto.Error
+	if errors.As(err, &refused) && (refused.Code == proto.ErrNotFound || refused.Code == proto.ErrInvalid) {
+		return nil, unknown
+	}
+	return done(err)
 }
 
 // listSnapshotFiles is snapshot.tree.
