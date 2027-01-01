@@ -131,7 +131,9 @@ func (m *Manager) startMachineOf(ctx context.Context, s *sandbox, size proto.Siz
 	m.attach(s, s.link.Slot)
 	m.listenSigning(s)
 	// A cold boot needs the sandbox's identity like a fresh one, but keeps its SSH host keys.
-	if err := s.guest.SetIdentity(ctx, m.identity(s, false)); err != nil {
+	ictx, cancel := context.WithTimeout(ctx, identityWait)
+	defer cancel()
+	if err := s.guest.SetIdentity(ictx, m.identity(s, false)); err != nil {
 		return "", fmt.Errorf("identity: %w", err)
 	}
 	t.step("identity", since)
@@ -229,6 +231,8 @@ func (m *Manager) startStopped(ctx context.Context, s *sandbox, size proto.Size,
 // again; cold-booted (a recovery too), it mounts them anew, from the same drives and files. pending says a bundle is
 // still being built (finishBundles). Called with s.mu held.
 func (m *Manager) mountAgain(ctx context.Context, s *sandbox, t timings, since *time.Time) (pending bool) {
+	ctx, cancel := context.WithTimeout(ctx, m.bundleWait()+mountsWait)
+	defer cancel()
 	if len(bundleMounts(s)) > 0 || anyAttached(s.meta.BundleSlots) {
 		pending = m.attachBundles(ctx, s, m.bundleWait())
 		t.step("bundles", since)

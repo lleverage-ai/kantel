@@ -66,10 +66,10 @@ func (c *configuration) take(ctx context.Context) (_ context.Context, wait func(
 	return ctx, wait, ended
 }
 
-// configures is a handler of a piece of the host's configuration, which takes its turn as its request comes.
-func (s *Server) configures(limit time.Duration, handle http.HandlerFunc) http.HandlerFunc {
+// takes is a handler of a piece of the host's configuration, which takes its turn as its request comes.
+func (c *configuration) takes(limit time.Duration, handle http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx, wait, ended := s.configuration.take(r.Context())
+		ctx, wait, ended := c.take(r.Context())
 		defer ended()
 		limited := ctx
 		if limit > 0 {

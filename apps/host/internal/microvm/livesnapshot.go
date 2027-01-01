@@ -36,11 +36,15 @@ func (m *Manager) liveSnapshot(ctx context.Context, s *sandbox, snap *proto.Snap
 	if err := os.MkdirAll(sdir, 0o700); err != nil {
 		return "", err
 	}
-	_ = s.guest.Sync(ctx)
+	// Bounded, as a stop's: what isn't written back yet is in the memory kept with it.
+	sctx, cancel := context.WithTimeout(ctx, stopSyncTimeout)
+	_ = s.guest.Sync(sctx)
+	cancel()
 	t.step("sync", &start)
 	// Firecracker resets the VM's vsock connections when it snapshots: a kept-alive one would answer the next call
 	// with EOF (seen after a live fork). Drop them so the next call dials afresh.
 	s.guest.Close()
+	s.resets++
 	begin()
 	resume, release, err := pausedForCopy(func() (func() error, error) { return m.pauseMachine(ctx, s) }, m.diskBarrier(s), reserve)
 	if err != nil {
@@ -175,8 +179,8 @@ const diskCopies = 4
 // liveDiskSnapshot snapshots a running sandbox's disk alone (no memory) and lets it carry on: what a save keeps unless
 // it asks for memory. Called with s.mu held.
 //
-// The copy is crash-consistent: what the disk would hold had the machine lost power at the pause. The guest flushes its
-// page cache first (sync), so that is everything written until then, and the VM is paused for the copy, so the guest
+// The copy is crash-consistent: what the disk would hold had the machine lost power at the pause. The guest flushed its
+// page cache before this (flush), so that is everything written until then, and the VM is paused for the copy, so the guest
 // asks for no more I/O. A request it queued just before the pause may still be served during the copy, though, and a
 // copy that saw part of it would be torn. So each copy is watched for writes (writeWatch, and the file's stamp beside
 // it), and one that saw any is made again: a copy no write overlapped is the disk at one instant. With reflinks
@@ -191,10 +195,6 @@ func (m *Manager) liveDiskSnapshot(ctx context.Context, s *sandbox, snap *proto.
 	sdir := m.snapshotDir(snap.ID)
 	if err := os.MkdirAll(sdir, 0o700); err != nil {
 		return err
-	}
-	if err := s.guest.Sync(ctx); err != nil {
-		os.RemoveAll(sdir)
-		return fmt.Errorf("the sandbox couldn't write its files back to its disk for the snapshot: %w", err)
 	}
 	resume, release, err := pausedForCopy(func() (func() error, error) { return m.pauseMachine(ctx, s) }, m.diskBarrier(s), reserve)
 	if err != nil {
@@ -226,15 +226,11 @@ func (m *Manager) liveDiskSnapshot(ctx context.Context, s *sandbox, snap *proto.
 // trimWait bounds the guest's trim before a save: past it the save goes ahead with whatever was trimmed by then.
 const trimWait = 20 * time.Second
 
-// trimDisk asks the guest to discard its disk's free blocks (fstrim) before a save, so that with discard on the drive
-// (Config.Discard) the bytes of files it deleted are holes in disk.ext4 and the snapshot copies none of them. Best
-// effort, within trimWait: a guest agent too old to trim, a disk booted without discard, or a slow or failed trim only
-// leaves the snapshot as big as it would have been. Called with s.mu held.
-func (m *Manager) trimDisk(ctx context.Context, s *sandbox) {
-	m.trimGuestDisk(ctx, s.meta.ID, s.guest)
-}
-
-// trimGuestDisk is trimDisk's call to the guest agent, and says whether it trimmed. The agent ships in the sandbox
+// trimGuestDisk asks a guest to discard its disk's free blocks (fstrim) before a save, so that with discard on the drive
+// (Config.Discard) the bytes of files it deleted are holes in disk.ext4 and the snapshot copies none of them. Best effort,
+// within trimWait: where it can't, the snapshot is only as big as it would have been. It says whether the guest trimmed.
+//
+// The agent ships in the sandbox
 // image (host-images), not with the host, so for a while a host talks to agents from before POST /disk/trim: their 404
 // answers at once and is no trim, quietly, as is a disk booted without discard (501). The guest's trim isn't stopped
 // when trimWait ends (the ioctl runs on), so the agent runs one at a time and answers 409 to another meanwhile: a
