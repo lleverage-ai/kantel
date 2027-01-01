@@ -494,18 +494,15 @@ func (p *Program) dispatch(c *Context, argv []string) (int, error) {
 func (p *Program) execute(c *Context, cmd *Command, argv []string) (int, error) {
 	c.Command = cmd
 	parsed, err := Parse(argv, append(append([]Flag{}, p.GlobalFlags...), cmd.Flags...))
+	c.Parsed = parsed
 	if err != nil {
-		// For PassesCode: what follows -- is known whatever is wrong before it.
-		if i := slices.Index(argv, "--"); i >= 0 {
-			c.Rest = argv[i+1:]
-		}
+		c.Rest = parsed.Rest
 		var mistake *Error
 		if cmd.Rest != "" && errors.As(err, &mistake) && strings.HasPrefix(mistake.Message, "unknown flag") {
 			mistake.Hint = "A flag of the " + strings.TrimSuffix(cmd.Rest, "…") + "'s own goes after --."
 		}
 		return 0, err
 	}
-	c.Parsed = parsed
 	if parsed.Bool("help") {
 		c.Out(p.commandHelp(cmd, c.Style))
 		return ExitOK, nil

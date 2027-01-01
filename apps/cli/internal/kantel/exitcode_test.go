@@ -47,6 +47,8 @@ func TestAFailureOfKantelsOwnIsntTakenForTheCommands(t *testing.T) {
 	for line, want := range map[string]int{
 		"exec sbx_test1 --tiemout 5 -- true": 125, "exec": 125, "attach sbx_test1": 125, "logs sbx_test1 --tail x": 125,
 		"ssh sbx_test1 --tll 5 -- true": 125, "ssh sbx_test1 --tll 5": 2, "ps": 2,
+		"exec sbx_test1 --status cmd_1 --tiemout 5": 2, "exec sbx_test1 --tiemout 5 --kill cmd_1": 2, "exec sbx_test1 --status": 2,
+		"exec sbx_test1 --tiemout 5 -- ls --status x": 125, "exec sbx_test1 --tail --status cmd_1": 2,
 	} {
 		eq(t, line, run(t, strings.Fields(line), opts{}).Code, want)
 	}

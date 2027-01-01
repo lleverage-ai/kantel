@@ -127,12 +127,8 @@ func execCommand() *cli.Command {
 			{What: "A dev server, left running; attach follows it", Line: "kantel exec sbx_4kq9x2mt -d -- npm run dev"},
 			{What: "Tests that may hang, killed after five minutes", Line: "kantel exec sbx_4kq9x2mt --timeout 5m -- npm test"},
 		},
-		PassesCode: func(c *cli.Context) bool {
-			_, status := c.Str("status")
-			_, kill := c.Str("kill")
-			return !status && !kill
-		},
-		Run: runExec,
+		PassesCode: func(c *cli.Context) bool { return !c.Parsed.Explicit["status"] && !c.Parsed.Explicit["kill"] },
+		Run:        runExec,
 	}
 }
 
