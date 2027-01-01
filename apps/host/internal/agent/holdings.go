@@ -16,7 +16,7 @@ import (
 const HoldingsRefreshEvery = 5 * time.Minute
 
 // holdingsCheck is how often a host looks whether what it holds has changed since its last heartbeat (heartbeats).
-const holdingsCheck = time.Second
+const holdingsCheck = 250 * time.Millisecond
 
 const (
 	holdingsMaskSticky uint8 = 1 << iota
