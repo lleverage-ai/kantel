@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// ScrubResponse turns every protected value in resp back into its placeholder, so a bound API that echoes a value
+// ScrubResponse turns every one of the entries' values in resp back into its placeholder, so a bound API that echoes a value
 // (a gist's body, a reflected header, an error quoting the request) never puts the real value into the sandbox. A
 // value is found as it was sent and escaped, by any encoder, up to two layers deep (percent-escapes, JSON's and
 // HTML's; see scrubber). It rewrites the header values now and the body (and trailers) as it is read, in constant
@@ -22,8 +22,8 @@ import (
 // (CodeUnreadableResponse) and resp is left as it came: the caller closes its body and answers 502 instead of passing
 // it on. LimitAcceptEncoding, on the request, makes that rare. Empty values are ignored, and with none to scrub resp
 // passes through unchanged.
-func ScrubResponse(resp *http.Response, entries []Entry) error {
-	sc := newScrubber(entries)
+func (f *Fixed) ScrubResponse(resp *http.Response) error {
+	sc := f.ix.scrubber()
 	if resp == nil || sc == nil {
 		return nil
 	}

@@ -57,21 +57,20 @@ func (p *Proxy) provider(rules Rules) protect.Provider {
 }
 
 // snapshot is one request's view of a protected sandbox's values: the provider its placeholders are swapped with
-// (its body too, however late that is read) and the entries its response is scrubbed of are the same ones, so a
+// (its body too, however late that is read) and the values its response is scrubbed of are the same ones, so a
 // rotation while it is under way can't leave a value it sent out of the scrubber's reach.
-func (p *Proxy) snapshot(ctx context.Context, rules Rules) (protect.Provider, []protect.Entry, error) {
+func (p *Proxy) snapshot(ctx context.Context, rules Rules) (protect.Provider, *protect.Fixed, error) {
 	if !rules.Protected {
 		return noSecrets{}, nil, nil
 	}
 	if p.Secrets == nil {
 		return nil, nil, protect.ErrUnavailable
 	}
-	entries, err := p.Secrets.Values(ctx, rules.SandboxID)
+	values, err := p.Secrets.Snapshot(ctx, rules.SandboxID)
 	if err != nil {
 		return nil, nil, err
 	}
-	fixed := protect.NewFixed(entries)
-	return fixed, fixed.Entries(), nil
+	return values, values, nil
 }
 
 // rootsFor is the pool the proxy verifies a real destination with, and an https:// upstream: RootCAs, or the system's
@@ -227,11 +226,11 @@ func (p *Proxy) interceptOne(ctx context.Context, client *tls.Conn, br *bufio.Re
 	}
 	bodyEnded := takeUpload(req, client, p.bodyWait)
 	dest := protect.Destination{Host: host, Port: port, Method: req.Method, Path: rec.Path}
-	var entries []protect.Entry
+	var values *protect.Fixed
 	if rules.Protected {
 		var provider protect.Provider
 		var err error
-		if provider, entries, err = p.snapshot(ctx, rules); err != nil {
+		if provider, values, err = p.snapshot(ctx, rules); err != nil {
 			return p.refuseRecord(client, rec, unavailableRefusal())
 		}
 		protect.LimitAcceptEncoding(req.Header)
@@ -248,7 +247,7 @@ func (p *Proxy) interceptOne(ctx context.Context, client *tls.Conn, br *bufio.Re
 	a := p.attend(ctx, client)
 	defer a.end()
 	if webSocket {
-		return p.webSocket(ctx, a, client, br, req, tr, rules, dest, entries, rec, &up)
+		return p.webSocket(ctx, a, client, br, req, tr, rules, dest, values, rec, &up)
 	}
 	resp, err := a.roundTrip(tr, req)
 	if err != nil {
@@ -256,9 +255,9 @@ func (p *Proxy) interceptOne(ctx context.Context, client *tls.Conn, br *bufio.Re
 		return p.refuseRecord(client, rec, upstreamRefusal(host, err))
 	}
 	defer resp.Body.Close()
-	if entries != nil {
+	if values != nil {
 		// A body protect can't read could carry a value back: refused, never passed on.
-		if err := protect.ScrubResponse(resp, entries); err != nil {
+		if err := values.ScrubResponse(resp); err != nil {
 			rec.BytesUp = up.Load()
 			return p.refuseRecord(client, rec, rewriteRefusal(err))
 		}
@@ -289,7 +288,7 @@ func (p *Proxy) interceptOne(ctx context.Context, client *tls.Conn, br *bufio.Re
 
 // webSocket sends a WebSocket handshake on and, once the server switches protocols, relays its messages through
 // protect.Relay: placeholders swapped on the way up, values scrubbed on the way down.
-func (p *Proxy) webSocket(ctx context.Context, a *attended, client *tls.Conn, br *bufio.Reader, req *http.Request, tr *http.Transport, rules Rules, dest protect.Destination, entries []protect.Entry, rec Record, up *atomic.Int64) bool {
+func (p *Proxy) webSocket(ctx context.Context, a *attended, client *tls.Conn, br *bufio.Reader, req *http.Request, tr *http.Transport, rules Rules, dest protect.Destination, values *protect.Fixed, rec Record, up *atomic.Int64) bool {
 	resp, err := a.roundTrip(tr, req)
 	if err != nil {
 		return p.refuseRecord(client, rec, upstreamRefusal(dest.Host, err))
@@ -299,8 +298,8 @@ func (p *Proxy) webSocket(ctx context.Context, a *attended, client *tls.Conn, br
 	if resp.StatusCode != http.StatusSwitchingProtocols || !ok {
 		// Not upgraded: an ordinary answer, scrubbed like any other, and the end of the connection.
 		defer resp.Body.Close()
-		if entries != nil {
-			if err := protect.ScrubResponse(resp, entries); err != nil {
+		if values != nil {
+			if err := values.ScrubResponse(resp); err != nil {
 				_ = p.refuseRecord(client, rec, rewriteRefusal(err))
 				return false
 			}
@@ -319,9 +318,9 @@ func (p *Proxy) webSocket(ctx context.Context, a *attended, client *tls.Conn, br
 	// Its relay sees either side go.
 	a.unwatch()
 	defer server.Close()
-	if entries != nil {
+	if values != nil {
 		// The headers only: the body is the connection itself, which Relay scrubs.
-		_ = protect.ScrubResponse(&http.Response{Header: resp.Header, Body: http.NoBody}, entries)
+		_ = values.ScrubResponse(&http.Response{Header: resp.Header, Body: http.NoBody})
 	}
 	var head strings.Builder
 	head.WriteString("HTTP/1.1 101 Switching Protocols\r\n")
@@ -330,9 +329,13 @@ func (p *Proxy) webSocket(ctx context.Context, a *attended, client *tls.Conn, br
 	if _, err := io.WriteString(client, head.String()); err != nil {
 		return false
 	}
+	var covered []protect.Entry
+	if values != nil {
+		covered = values.Entries()
+	}
 	var down atomic.Int64
 	side := &wsSide{r: br, w: client, c: client, up: up, down: &down}
-	err = protect.Relay(ctx, side, server, protect.ParseExtensions(resp.Header), rules.SandboxID, dest, p.provider(rules), entries)
+	err = protect.Relay(ctx, side, server, protect.ParseExtensions(resp.Header), rules.SandboxID, dest, p.provider(rules), covered)
 	rec.BytesUp, rec.BytesDown = up.Load(), down.Load()
 	rec.DurationMs = time.Since(rec.At).Milliseconds()
 	var ref *protect.Refusal
@@ -537,12 +540,12 @@ func (p *Proxy) servePlaceholders(w io.Writer, req *http.Request, rules Rules) {
 	}
 	out := Placeholders{Variables: []PlaceholderInfo{}}
 	if rules.Protected {
-		_, entries, err := p.snapshot(context.Background(), rules)
+		_, values, err := p.snapshot(context.Background(), rules)
 		if err != nil {
 			_ = refusal{status: http.StatusServiceUnavailable, code: protect.CodeUnavailable, message: "protected environment variables can't be fetched right now"}.write(w)
 			return
 		}
-		for _, e := range entries {
+		for _, e := range values.Entries() {
 			v := PlaceholderInfo{Name: e.Name, Prefix: e.Placeholder[:min(PlaceholderPrefixLen, len(e.Placeholder))], Hosts: []string{}, Bindings: []PlaceholderBinding{}}
 			for _, b := range e.Bindings {
 				h := normaliseHost(b.Host)

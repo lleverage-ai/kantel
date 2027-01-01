@@ -68,7 +68,7 @@ func newScrubber(entries []Entry) *scrubber {
 	return sc
 }
 
-// gates caches gateFor by a value's first character: a scrubber is made for every response.
+// gates caches gateFor by a value's first character: working it out takes far longer than the rest of a scrubber.
 var gates sync.Map
 
 // gateFor answers the first gateLen bytes of every spelling, scrubDepth layers deep, of v's first character.
