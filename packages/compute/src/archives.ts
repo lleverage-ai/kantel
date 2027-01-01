@@ -1,5 +1,6 @@
 /** Archives extracted into a sandbox (mounts). */
 import { KantelError, mountsTouching } from "@kantel/contracts";
+import { offered } from "./capabilities.ts";
 import type { MountHandlers, MountsDeps } from "./mounts-service.ts";
 import { gunzipIfGzipped, TarCheck } from "./tar.ts";
 import { homeFor, randomSlug, resolvePath } from "./util.ts";
@@ -25,9 +26,7 @@ export function createArchives(
 				);
 			}
 			if (request.body === null) throw new KantelError("invalid", "Send the archive as the request's body");
-			if (backend.extractArchive === undefined || backend.writeFileStream === undefined) {
-				throw new KantelError("not_supported", "This deployment's sandboxes can't extract archives");
-			}
+			const streams = offered(backend.fileStreams, "This deployment's sandboxes can't extract archives");
 			// The tar goes to a file in the sandbox as it is checked; it is extracted only once all of it has passed.
 			const check = new TarCheck({ maxBytes: maxArchiveBytes });
 			const checked = (await gunzipIfGzipped(request.body)).pipeThrough(
@@ -42,7 +41,7 @@ export function createArchives(
 			const cleanUp = () => backend.deleteFile(running.id, staged).catch(() => undefined);
 			let summary: ReturnType<TarCheck["end"]>;
 			try {
-				await backend.writeFileStream(running.id, staged, checked, undefined, request.signal);
+				await streams.write(running.id, staged, checked, undefined, request.signal);
 				summary = check.end();
 			} catch (error) {
 				await cleanUp();
@@ -51,7 +50,7 @@ export function createArchives(
 			// Not with the sandbox's tar: a command runs its shell's startup files and environment, which a caller with
 			// `files` alone could have written. The backend extracts it with its own code.
 			try {
-				await backend.extractArchive(running.id, staged, target);
+				await streams.extractArchive(running.id, staged, target);
 			} catch (error) {
 				await cleanUp();
 				if (error instanceof KantelError && error.code !== "invalid") throw error;

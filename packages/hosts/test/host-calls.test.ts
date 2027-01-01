@@ -302,7 +302,7 @@ describe("a file read as a stream when its host's link drops", () => {
 
 	it("is read again while none of it has been taken", async () => {
 		const { backend, host, id } = await reading();
-		const { body, size } = (await backend.readFileStream?.(id, "/a")) ?? {};
+		const { body, size } = await backend.fileStreams.read(id, "/a");
 		if (body === undefined) throw new Error("no stream");
 		host.drop();
 		await new Promise((resolve) => setTimeout(resolve, 5));
@@ -312,7 +312,7 @@ describe("a file read as a stream when its host's link drops", () => {
 
 	it("fails when it is another size by then, though all of it came at once", async () => {
 		const { backend, host, id } = await reading();
-		const { body } = (await backend.readFileStream?.(id, "/a")) ?? {};
+		const { body } = await backend.fileStreams.read(id, "/a");
 		if (body === undefined) throw new Error("no stream");
 		host.files.set("/a", new TextEncoder().encode("short"));
 		host.drop();
@@ -321,13 +321,13 @@ describe("a file read as a stream when its host's link drops", () => {
 
 	it("is held to its window as it is read again, and closed if its reader leaves meanwhile", async () => {
 		const { backend, host, id } = await reading();
-		const first = await backend.readFileStream?.(id, "/a");
+		const first = await backend.fileStreams.read(id, "/a");
 		host.ignoreWindow = true;
 		host.drop();
 		await expect(text(first?.body as ReadableStream<Uint8Array>)).rejects.toMatchObject({ code: "unavailable" });
 
 		host.ignoreWindow = false;
-		const second = await backend.readFileStream?.(id, "/a");
+		const second = await backend.fileStreams.read(id, "/a");
 		let open: () => void = () => undefined;
 		host.hold = (method) =>
 			method !== HostMethods.fileOpen
@@ -347,7 +347,7 @@ describe("a file read as a stream when its host's link drops", () => {
 
 	it("fails once some of it has, rather than join two reads that may differ", async () => {
 		const { backend, host, id } = await reading();
-		const { body } = (await backend.readFileStream?.(id, "/a")) ?? {};
+		const { body } = await backend.fileStreams.read(id, "/a");
 		if (body === undefined) throw new Error("no stream");
 		const reader = body.getReader();
 		await reader.read();

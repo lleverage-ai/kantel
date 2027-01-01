@@ -357,7 +357,7 @@ describe("createRoutedBackend's snapshots", () => {
 	});
 });
 
-describe("createRoutedBackend's optional file and mount methods", () => {
+describe("createRoutedBackend's file streams and mounts", () => {
 	const emptyStream = () =>
 		new ReadableStream<Uint8Array>({
 			start(controller) {
@@ -365,26 +365,30 @@ describe("createRoutedBackend's optional file and mount methods", () => {
 			},
 		});
 
-	it("forwards readFileStream, writeFileStream, extractArchive and refreshMounts to the holding backend", async () => {
+	it("go to the backend holding the sandbox, refused where it has none", async () => {
 		const calls: string[] = [];
 		const stub = createStubBackend();
 		const primary: SandboxBackend = {
 			...stub,
-			streamsFiles: async () => true,
-			readFileStream: async (id, path) => {
-				calls.push(`readFileStream ${id} ${path}`);
-				return { size: 0, body: emptyStream() };
-			},
-			fileStreamSize: async (id, path) => {
-				calls.push(`fileStreamSize ${id} ${path}`);
-				return 7;
-			},
-			writeFileStream: async (id, path, _body, mode, signal) => {
-				calls.push(`writeFileStream ${id} ${path} ${mode ?? ""}${signal?.aborted === true ? " given up" : ""}`.trim());
-				return { size: 3 };
-			},
-			extractArchive: async (id, archive, target) => {
-				calls.push(`extractArchive ${id} ${archive} ${target}`);
+			fileStreams: {
+				available: async () => true,
+				read: async (id, path) => {
+					calls.push(`readFileStream ${id} ${path}`);
+					return { size: 0, body: emptyStream() };
+				},
+				size: async (id, path) => {
+					calls.push(`fileStreamSize ${id} ${path}`);
+					return 7;
+				},
+				write: async (id, path, _body, mode, signal) => {
+					calls.push(
+						`writeFileStream ${id} ${path} ${mode ?? ""}${signal?.aborted === true ? " given up" : ""}`.trim(),
+					);
+					return { size: 3 };
+				},
+				extractArchive: async (id, archive, target) => {
+					calls.push(`extractArchive ${id} ${archive} ${target}`);
+				},
 			},
 			refreshMounts: async (id, path) => {
 				calls.push(`refreshMounts ${id} ${path ?? ""}`.trim());
@@ -398,13 +402,13 @@ describe("createRoutedBackend's optional file and mount methods", () => {
 			holdsSnapshot: () => false,
 		});
 
-		expect(await routed.streamsFiles?.("sbx_p1")).toBe(true);
-		expect(await routed.streamsFiles?.("sbx_f1")).toBe(false);
-		expect((await routed.readFileStream?.("sbx_p1", "/a"))?.size).toBe(0);
-		expect(await routed.fileStreamSize?.("sbx_p1", "/a")).toBe(7);
-		expect(await routed.writeFileStream?.("sbx_p1", "/a", emptyStream(), 0o644)).toEqual({ size: 3 });
-		await routed.writeFileStream?.("sbx_p1", "/b", emptyStream(), undefined, AbortSignal.abort());
-		await routed.extractArchive?.("sbx_p1", "/tmp/a.tar", "/out");
+		expect(await routed.fileStreams?.available("sbx_p1")).toBe(true);
+		expect(await routed.fileStreams?.available("sbx_f1")).toBe(false);
+		expect((await routed.fileStreams?.read("sbx_p1", "/a"))?.size).toBe(0);
+		expect(await routed.fileStreams?.size("sbx_p1", "/a")).toBe(7);
+		expect(await routed.fileStreams?.write("sbx_p1", "/a", emptyStream(), 0o644)).toEqual({ size: 3 });
+		await routed.fileStreams?.write("sbx_p1", "/b", emptyStream(), undefined, AbortSignal.abort());
+		await routed.fileStreams?.extractArchive("sbx_p1", "/tmp/a.tar", "/out");
 		expect(await routed.refreshMounts?.("sbx_p1", "/data")).toEqual([{ path: "/data", status: "ready", listedAt: 1 }]);
 		expect(calls).toEqual([
 			"readFileStream sbx_p1 /a",
@@ -415,7 +419,7 @@ describe("createRoutedBackend's optional file and mount methods", () => {
 			"refreshMounts sbx_p1 /data",
 		]);
 
-		// Routed to the fallback without those methods: refuses not_supported without reading writeFileStream's body.
+		// The fallback has neither: refused, with none of an upload's body read.
 		let readBody = false;
 		const body = new ReadableStream<Uint8Array>(
 			{
@@ -425,26 +429,24 @@ describe("createRoutedBackend's optional file and mount methods", () => {
 			},
 			{ highWaterMark: 0 },
 		);
-		await expect(routed.fileStreamSize?.("sbx_f1", "/a")).rejects.toMatchObject({ code: "not_supported" });
-		await expect(routed.readFileStream?.("sbx_f1", "/a")).rejects.toMatchObject({ code: "not_supported" });
-		await expect(routed.writeFileStream?.("sbx_f1", "/a", body)).rejects.toMatchObject({ code: "not_supported" });
+		await expect(routed.fileStreams?.size("sbx_f1", "/a")).rejects.toMatchObject({ code: "not_supported" });
+		await expect(routed.fileStreams?.read("sbx_f1", "/a")).rejects.toMatchObject({ code: "not_supported" });
+		await expect(routed.fileStreams?.write("sbx_f1", "/a", body)).rejects.toMatchObject({ code: "not_supported" });
 		expect(readBody).toBe(false);
 		expect(body.locked).toBe(false);
-		await expect(routed.extractArchive?.("sbx_f1", "/tmp/a.tar", "/out")).rejects.toMatchObject({
+		await expect(routed.fileStreams?.extractArchive("sbx_f1", "/tmp/a.tar", "/out")).rejects.toMatchObject({
 			code: "not_supported",
 		});
 		await expect(routed.refreshMounts?.("sbx_f1")).rejects.toMatchObject({ code: "not_supported" });
 
-		// Absent when neither backend implements them.
+		// Absent where neither backend has them.
 		const bare = createRoutedBackend({
 			primary: stub,
 			fallback: stub,
 			hostOf: async () => undefined,
 			holdsSnapshot: () => false,
 		});
-		expect(bare.readFileStream).toBeUndefined();
-		expect(bare.writeFileStream).toBeUndefined();
-		expect(bare.extractArchive).toBeUndefined();
+		expect(bare.fileStreams).toBeUndefined();
 		expect(bare.refreshMounts).toBeUndefined();
 	});
 });

@@ -90,17 +90,17 @@ describe("gateway replicas behind a load balancer", { timeout: 30_000 }, () => {
 				tickets: relay.tickets,
 			});
 			for (const [path, data] of files) {
-				expect(await backend.fileStreamSize?.("sbx-far", path)).toBe(data.byteLength);
-				const read = await backend.readFileStream?.("sbx-far", path);
+				expect(await backend.fileStreams.size("sbx-far", path)).toBe(data.byteLength);
+				const read = await backend.fileStreams.read("sbx-far", path);
 				expect(read?.size).toBe(data.byteLength);
 				expect(Buffer.compare(Buffer.from(await new Response(read?.body).arrayBuffer()), Buffer.from(data))).toBe(0);
 			}
-			expect(await refused(backend.fileStreamSize?.("sbx-far", "/none"))).toMatchObject({ code: "not_found" });
-			expect(await refused(backend.readFileStream?.("sbx-far", "/none"))).toMatchObject({ code: "not_found" });
+			expect(await refused(backend.fileStreams.size("sbx-far", "/none"))).toMatchObject({ code: "not_found" });
+			expect(await refused(backend.fileStreams.read("sbx-far", "/none"))).toMatchObject({ code: "not_found" });
 			// Written only by the replica holding its host: refused with nothing of the body read.
 			if (relay === b.relay) {
 				const body = new Response("x").body as ReadableStream<Uint8Array>;
-				expect(await refused(backend.writeFileStream?.("sbx-far", "/up", body))).toMatchObject({
+				expect(await refused(backend.fileStreams.write("sbx-far", "/up", body))).toMatchObject({
 					code: "not_supported",
 				});
 				expect(body.locked).toBe(false);
@@ -132,8 +132,8 @@ describe("gateway replicas behind a load balancer", { timeout: 30_000 }, () => {
 				tickets: relay.tickets,
 			});
 			const both = async (path: string) => {
-				const said = await backend.fileStreamSize?.("sbx-far", path).catch((error) => error.code);
-				const read = await backend.readFileStream?.("sbx-far", path).catch((error) => error.code);
+				const said = await backend.fileStreams.size("sbx-far", path).catch((error) => error.code);
+				const read = await backend.fileStreams.read("sbx-far", path).catch((error) => error.code);
 				return [said, typeof read === "string" ? read : read?.size];
 			};
 			expect(await both("/small")).toEqual([1024 * 1024, 1024 * 1024]);

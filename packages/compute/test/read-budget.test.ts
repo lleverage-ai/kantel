@@ -266,7 +266,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		const stub = createStubBackend();
 		const api: ComputeApi = createComputeApi({
 			// Its readings are taken on a timer, whose reads would count as whichever call they fell in.
-			backend: { ...stub, ...streaming(stub), usageReports: undefined },
+			backend: { ...stub, fileStreams: streaming(stub), usageReports: undefined },
 			store,
 			mounts: { bundles: createMemoryBundleStore() },
 			now: () => clock,

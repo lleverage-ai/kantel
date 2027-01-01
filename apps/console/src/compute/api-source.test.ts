@@ -1030,12 +1030,16 @@ describe("a running sandbox's downloads", () => {
 		const stub = createStubBackend();
 		const streams: SandboxBackend = {
 			...stub,
-			streamsFiles: async () => true,
-			readFileStream: async (sandboxId, path) => {
-				const { bytes, size } = await stub.readFile(sandboxId, path);
-				return { size, body: new Blob([bytes.slice()]).stream() };
+			fileStreams: {
+				available: async () => true,
+				read: async (sandboxId, path) => {
+					const { bytes, size } = await stub.readFile(sandboxId, path);
+					return { size, body: new Blob([bytes.slice()]).stream() };
+				},
+				size: async (sandboxId, path) => (await stub.readFile(sandboxId, path)).size,
+				write: async () => Promise.reject(new Error("nothing is uploaded here")),
+				extractArchive: async () => Promise.reject(new Error("nothing is extracted here")),
 			},
-			fileStreamSize: async (sandboxId, path) => (await stub.readFile(sandboxId, path)).size,
 		};
 		for (const [backend, body] of [
 			[streams, "Hello"],

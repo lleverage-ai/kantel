@@ -1404,6 +1404,66 @@ export interface BackendKeptCommands {
 	): Promise<CommandOutputPart>;
 }
 
+/** Files streamed in and out of sandboxes, whatever their size (signed file URLs, archives). */
+export interface BackendFileStreams {
+	/** Whether a sandbox's files can be streamed, as it is placed now. */
+	available(sandboxId: string): Promise<boolean>;
+	/** Streams a file out of a running sandbox. `not_supported` where the sandbox's host can't. */
+	read(sandboxId: string, path: string): Promise<FileStream>;
+	/** The size of a file `read` would stream now, opening no stream; rejects where that would. */
+	size(sandboxId: string, path: string): Promise<number>;
+	/**
+	 * Streams `body` into a file, making its directories, replacing what was there only once the whole body has arrived.
+	 * `not_supported`, with none of `body` read, where the sandbox's host can't. Once `signal` aborts it rejects
+	 * (`aborted`), whatever it was waiting for, and what was there stays. One that stops moving is ended the same
+	 * (`unavailable`).
+	 */
+	write(
+		sandboxId: string,
+		path: string,
+		body: ReadableStream<Uint8Array>,
+		mode?: number,
+		signal?: AbortSignal,
+	): Promise<{ readonly size: number }>;
+	/**
+	 * Extracts the tar at `archive` (written there by `write`, already checked: see `TarCheck`) into the directory
+	 * `target`, making it, then deletes the tar. The sandbox's own programs, shell and environment have no part in it, so a
+	 * caller with only `files` runs nothing in the sandbox (`PUT /sandboxes/{id}/files/archive`). `not_supported` where the
+	 * sandbox's host can't.
+	 */
+	extractArchive(sandboxId: string, archive: string, target: string): Promise<void>;
+}
+
+/** A large file written in parts, each sent again alone should it fail. `not_supported` where the host or image can't. */
+export interface BackendFileParts {
+	/**
+	 * Writes `body` at `offset` into the staged file of upload `upload` of `path`, making its directories; nothing is at
+	 * `path` until `complete`. Answers the bytes written.
+	 */
+	write(
+		sandboxId: string,
+		path: string,
+		upload: string,
+		offset: number,
+		body: ReadableStream<Uint8Array>,
+	): Promise<{ readonly size: number }>;
+	/**
+	 * Moves upload `upload`'s staged file over `path` once it is `size` bytes with SHA-256 `sha256` (hex), with `mode`
+	 * (default 0o644), owned by the sandbox's user. A failed check is `invalid` and discards the upload; one unknown is
+	 * `conflict`, unless `path` already has that size and SHA-256 (a repeat).
+	 */
+	complete(
+		sandboxId: string,
+		path: string,
+		upload: string,
+		size: number,
+		sha256: string,
+		mode?: number,
+	): Promise<BackendFileEntry>;
+	/** Discards upload `upload` of `path`; one unknown is fine. */
+	abort(sandboxId: string, path: string, upload: string): Promise<void>;
+}
+
 /**
  * What every backend does, then what one may: each of those whole, absent where the backend can't do it, so its callers
  * ask once.
@@ -1494,62 +1554,6 @@ export interface SandboxBackend {
 	 * be told (the host away).
 	 */
 	settleUpgrade(sandboxId: string, operationId: string): Promise<UpgradeOutcome>;
-	/**
-	 * Whether a sandbox's files can be streamed, as it is placed now (signed file URLs). Absent, none can: a backend with
-	 * `readFileStream` and `writeFileStream` has it.
-	 */
-	streamsFiles?(sandboxId: string): Promise<boolean>;
-	/** Streams a file out of a running sandbox, whatever its size. `not_supported` where the sandbox's host can't. */
-	readFileStream?(sandboxId: string, path: string): Promise<FileStream>;
-	/** The size of a file `readFileStream` would stream now, opening no stream; rejects where that would. */
-	fileStreamSize?(sandboxId: string, path: string): Promise<number>;
-	/**
-	 * Streams `body` into a file, making its directories, replacing what was there only once the whole body has arrived
-	 * (signed upload URLs, archives). `not_supported`, with none of `body` read, where the sandbox's host can't. Once
-	 * `signal` aborts it rejects (`aborted`), whatever it was waiting for, and what was there stays. One that stops
-	 * moving is ended the same (`unavailable`).
-	 */
-	writeFileStream?(
-		sandboxId: string,
-		path: string,
-		body: ReadableStream<Uint8Array>,
-		mode?: number,
-		signal?: AbortSignal,
-	): Promise<{ readonly size: number }>;
-	/**
-	 * Writes `body` at `offset` into the staged file of upload `upload` of `path` (a file written in parts), making its
-	 * directories; nothing is at `path` until `completeFileParts`. Answers the bytes written. Absent, or `not_supported`
-	 * (the sandbox's host or image can't), files aren't written in parts there.
-	 */
-	writeFilePart?(
-		sandboxId: string,
-		path: string,
-		upload: string,
-		offset: number,
-		body: ReadableStream<Uint8Array>,
-	): Promise<{ readonly size: number }>;
-	/**
-	 * Moves upload `upload`'s staged file over `path` once it is `size` bytes with SHA-256 `sha256` (hex), with `mode`
-	 * (default 0o644), owned by the sandbox's user. A failed check is `invalid` and discards the upload; one unknown is
-	 * `conflict`, unless `path` already has that size and SHA-256 (a repeat).
-	 */
-	completeFileParts?(
-		sandboxId: string,
-		path: string,
-		upload: string,
-		size: number,
-		sha256: string,
-		mode?: number,
-	): Promise<BackendFileEntry>;
-	/** Discards upload `upload` of `path`; one unknown is fine. */
-	abortFileParts?(sandboxId: string, path: string, upload: string): Promise<void>;
-	/**
-	 * Extracts the tar at `archive` (already checked: see `TarCheck`) into the directory `target`, making it, then
-	 * deletes the tar. The sandbox's own programs, shell and environment have no part in it, so a caller with only
-	 * `files` runs nothing in the sandbox (`PUT /sandboxes/{id}/files/archive`). Absent, or `not_supported`, archives
-	 * aren't extracted there.
-	 */
-	extractArchive?(sandboxId: string, archive: string, target: string): Promise<void>;
 	/** Runs a command line and answers when it ends, or at its timeout. */
 	exec(sandboxId: string, request: ExecRequest): Promise<ExecResult>;
 	/**
@@ -1683,6 +1687,10 @@ export interface SandboxBackend {
 	readonly policyUpdates?: BackendPolicyUpdates;
 	/** Absent: a command's result and output are what its `exec` answers, and no more. */
 	readonly keptCommands?: BackendKeptCommands;
+	/** Absent: files aren't streamed, nor archives extracted. */
+	readonly fileStreams?: BackendFileStreams;
+	/** Absent: files aren't written in parts. */
+	readonly fileParts?: BackendFileParts;
 	/**
 	 * A running sandbox's `limit` busiest processes. It throws `not_supported` where the sandbox can't list them (an
 	 * isolate, a host or guest agent too old). Absent: no sandbox of the backend's lists them.
