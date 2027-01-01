@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { heldElsewhere } from "../compute-model.ts";
 import { createComputeFixtures, EVALS, LLEVERAGE, SAVED_HOSTS, VIEWER } from "../fixtures.ts";
-import { OrganisationPage } from "../organisation-page.tsx";
+import { OrganisationPage } from "../organisation/organisation-page.tsx";
 import { ProfilePage } from "../profile-page.tsx";
 import { SnapshotHosts } from "./snapshot-hosts.tsx";
 

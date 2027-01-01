@@ -1,8 +1,8 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { SettingsView, settingsKey } from "./account-egress-page.tsx";
-import type { ProxySettings } from "./compute-model.ts";
+import type { ProxySettings } from "../compute-model.ts";
+import { SettingsView, settingsKey } from "./egress-settings.tsx";
 
 const proxy = (authSet: boolean): ProxySettings => ({
 	accountId: "org_test",

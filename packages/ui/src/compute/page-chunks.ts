@@ -11,12 +11,12 @@ export type ChunkModules = {
 	readonly snapshots: typeof import("./snapshots/snapshots-page.tsx");
 	readonly environments: typeof import("./environments/environments-page.tsx");
 	readonly templates: typeof import("./templates/templates-page.tsx");
-	readonly egress: typeof import("./account-egress-page.tsx");
+	readonly egress: typeof import("./egress/account-egress-page.tsx");
 	readonly "sandbox-egress": typeof import("./egress/egress-page.tsx");
 	readonly keys: typeof import("./api-keys-page.tsx");
 	readonly webhooks: typeof import("./webhooks-page.tsx");
 	readonly telemetry: typeof import("./telemetry-page.tsx");
-	readonly organisation: typeof import("./organisation-page.tsx");
+	readonly organisation: typeof import("./organisation/organisation-page.tsx");
 	readonly profile: typeof import("./profile-page.tsx");
 	readonly billing: typeof import("./billing-page.tsx");
 	readonly mounts: typeof import("./mounts-page.tsx");
@@ -40,12 +40,12 @@ const DEFAULT_LOADERS: ChunkLoaders = {
 	snapshots: () => import("./snapshots/snapshots-page.tsx"),
 	environments: () => import("./environments/environments-page.tsx"),
 	templates: () => import("./templates/templates-page.tsx"),
-	egress: () => import("./account-egress-page.tsx"),
+	egress: () => import("./egress/account-egress-page.tsx"),
 	"sandbox-egress": () => import("./egress/egress-page.tsx"),
 	keys: () => import("./api-keys-page.tsx"),
 	webhooks: () => import("./webhooks-page.tsx"),
 	telemetry: () => import("./telemetry-page.tsx"),
-	organisation: () => import("./organisation-page.tsx"),
+	organisation: () => import("./organisation/organisation-page.tsx"),
 	profile: () => import("./profile-page.tsx"),
 	billing: () => import("./billing-page.tsx"),
 	mounts: () => import("./mounts-page.tsx"),

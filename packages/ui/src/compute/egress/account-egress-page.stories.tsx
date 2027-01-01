@@ -1,8 +1,8 @@
 import { useState } from "react";
-import type { Story, StoryDefault } from "../workbench/ladle.ts";
+import type { Story, StoryDefault } from "../../workbench/ladle.ts";
+import type { ComputeAccount, ComputeSource } from "../compute-model.ts";
+import { type ComputeFixtureOptions, createComputeFixtures, FIXTURE_NOW, LLEVERAGE, PERSONAL } from "../fixtures.ts";
 import { AccountEgressPage, type EgressTab } from "./account-egress-page.tsx";
-import type { ComputeAccount, ComputeSource } from "./compute-model.ts";
-import { type ComputeFixtureOptions, createComputeFixtures, FIXTURE_NOW, LLEVERAGE, PERSONAL } from "./fixtures.ts";
 
 export default { title: "Compute/Egress (account)" } satisfies StoryDefault;
 
