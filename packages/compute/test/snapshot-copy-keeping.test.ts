@@ -1,6 +1,6 @@
 /** Saved snapshots' copies kept by several gateways over one store: what each reads, and what an account's allowance lets through. */
 import type { SqlDriver, SqlValue } from "@kantel/sql";
-import { nodeSqliteDatabase } from "@kantel/sql/testing";
+import { nodeSqliteDatabase, pgliteDatabase, type TestDatabaseKind, testDatabaseKinds } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import type { BackendDiskSync } from "../src/backend.ts";
 import { createDiskHolderRecords } from "../src/disk-holder-records.ts";
@@ -9,6 +9,7 @@ import { createSnapshotCopyKeeping } from "../src/snapshot-copy-keeping.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import {
 	type ComputeStore,
+	createMemoryStore,
 	diskHolderId,
 	type StoredAccount,
 	type StoredDiskHolder,
@@ -16,7 +17,6 @@ import {
 	type StoredSnapshot,
 } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
-import { STORES, sqlTimeout } from "./stores-fixture.ts";
 import { whole } from "./whole.ts";
 
 const GB = 1024 ** 3;
@@ -27,8 +27,8 @@ const closing: (() => Promise<void>)[] = [];
 afterEach(async () => {
 	for (const close of closing.splice(0)) await close();
 });
-async function sqlite(wrap: (driver: SqlDriver) => SqlDriver = (driver) => driver) {
-	const database = await nodeSqliteDatabase.open();
+async function opened(kind: TestDatabaseKind, wrap: (driver: SqlDriver) => SqlDriver = (driver) => driver) {
+	const database = await kind.open();
 	closing.push(() => database.close());
 	await migrateComputeStore(database.driver);
 	return { driver: database.driver, store: createSqlComputeStore(wrap(database.driver)) };
@@ -130,9 +130,13 @@ function meeting(count: number): () => Promise<void> {
 	};
 }
 
-const STORES_AND_SQLITE = [...STORES, { name: "in SQLite", make: async () => (await sqlite()).store }];
+const STORES: readonly { readonly name: string; readonly make: () => Promise<ComputeStore> }[] = [
+	{ name: "in memory", make: async () => createMemoryStore() },
+	...testDatabaseKinds().map((kind) => ({ name: `in ${kind.name}`, make: async () => (await opened(kind)).store })),
+];
+const timeout = pgliteDatabase.testTimeoutMs ?? 30_000;
 
-describe.each(STORES_AND_SQLITE)("copies claimed by two gateways at once, stored $name", sqlTimeout, ({ make }) => {
+describe.each(STORES)("copies claimed by two gateways at once, stored $name", { timeout }, ({ make }) => {
 	it.each([
 		["once both have picked the host", "snapshots"],
 		["once both are recorded there", "diskHolders"],
@@ -211,7 +215,7 @@ describe.each(STORES_AND_SQLITE)("copies claimed by two gateways at once, stored
 
 it("reads a page of saved snapshots at a time, no more of each than counting its copies needs", async () => {
 	const asked: { sql: string; params: readonly SqlValue[]; rows: number; bytes: number }[] = [];
-	const { driver, store } = await sqlite((inner) => ({
+	const { driver, store } = await opened(nodeSqliteDatabase, (inner) => ({
 		dialect: inner.dialect,
 		batch: (statements) => inner.batch(statements),
 		async query(sql, params = []) {
