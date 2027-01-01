@@ -393,13 +393,19 @@ describe("a start whose preparation fails", () => {
 	function preparing(what: "accounts" | "environments" = "environments") {
 		const memory = createMemoryStore();
 		const hook: { reading?: (starting: StoredSandbox) => Promise<void> } = {};
-		const { get } = memory[what];
-		const read = async (id: string) => {
-			const [starting] = await memory.sandboxes.list({ state: "starting" });
-			if (starting !== undefined) await hook.reading?.(starting);
-			return get(id);
-		};
-		const store = { ...memory, [what]: { ...memory[what], get: read } } as ComputeStore;
+		const first =
+			<A extends unknown[], T>(read: (...asked: A) => Promise<T>) =>
+			async (...asked: A) => {
+				const [starting] = await memory.sandboxes.list({ state: "starting" });
+				if (starting !== undefined) await hook.reading?.(starting);
+				return read(...asked);
+			};
+		// An account is read by itself, and a sandbox's environments in one list.
+		const { accounts, environments } = memory;
+		const store: ComputeStore =
+			what === "accounts"
+				? { ...memory, accounts: { ...accounts, get: first(accounts.get) } }
+				: { ...memory, environments: { ...environments, list: first(environments.list) } };
 		return { store, hook };
 	}
 	const make = async (tom: Tom) => {

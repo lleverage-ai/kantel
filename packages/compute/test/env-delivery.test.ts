@@ -218,3 +218,22 @@ it("records an egress its host said early that it has once, and again only where
 		expect(writes).toBe(1 + fails);
 	}
 });
+
+it("reads a sandbox's environments in one query each time a change needs them as they are then", async () => {
+	const { api, tom, store, sandbox, attach } = await setup();
+	for (const name of ["one", "two", "three"]) {
+		await tom.createEnvironment({ name });
+		await tom.attachSandboxEnvironment(sandbox.id, { environment: name });
+	}
+	await api.service.idle();
+	const get = vi.spyOn(store.environments, "get");
+	const list = vi.spyOn(store.environments, "list");
+	const lists = () => list.mock.calls.filter(([, anyOf]) => anyOf?.id !== undefined).length;
+	expect((await attach()).environments.map(({ name }) => name)).toEqual(["one", "two", "three", "work"]);
+	await api.service.idle();
+	// As it begins, once it is written, and as its rules are sent; its one read by itself is the one asked for.
+	expect([get.mock.calls.length, lists()]).toEqual([1, 3]);
+	list.mockClear();
+	expect((await tom.listSandboxEnvironments(sandbox.id)).environments).toHaveLength(4);
+	expect(lists()).toBe(1);
+});
