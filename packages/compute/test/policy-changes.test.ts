@@ -504,6 +504,36 @@ describe.each(STORES)("a change tried again for the sandboxes an earlier try lef
 	});
 });
 
+describe.each(STORES)("a change its host has no such sandbox for, %s", (_name, open) => {
+	it.each([
+		["deleted", 0],
+		["stopped", 0],
+		["running", 1],
+	] as const)("is reported only where it is still running: %s", async (state, reports) => {
+		const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		const store = await open();
+		let gone = false;
+		const { gateway } = gateways(store, {
+			policyUpdates: policyUpdates({
+				egress: async (sandboxId) => {
+					if (!gone) return;
+					await store.sandboxes.update(sandboxId, (current) => ({ ...current, state }));
+					throw new KantelError("not_found", "No such sandbox");
+				},
+			}),
+		});
+		const { api, tom } = gateway();
+		const sandbox = await tom.createSandbox({ wait: true, autoStopMinutes: null });
+		await api.service.idle();
+		gone = true;
+		await tom.putSandboxGrants(sandbox.id, { grants: [{ action: "deny", host: "evil.example" }] });
+		await api.service.idle();
+		const lines = said.mock.calls.map(([line]) => String(line));
+		said.mockRestore();
+		expect(lines.filter((line) => line.includes("egress-delivery"))).toHaveLength(reports);
+	});
+});
+
 describe.each(STORES)(
 	"a policy changed for a sandbox whose pause failed, its machine running on, %s",
 	(_name, open) => {

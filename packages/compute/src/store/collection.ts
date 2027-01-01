@@ -39,8 +39,8 @@ export interface Collection<T extends { readonly id: string }> {
 	 */
 	list(where?: Partial<T>, anyOf?: AnyOf<T>): Promise<T[]>;
 	/**
-	 * Whether any record matches `where` (and none of `options.exclude`, with every field in `options.absent`
-	 * undefined). SQL stores run `SELECT 1 ... LIMIT 1` without loading record payloads.
+	 * Whether any record matches `where` (and none of `options.exclude`, with no field in `options.absent`
+	 * set). SQL stores run `SELECT 1 ... LIMIT 1` without loading record payloads.
 	 */
 	hasAny(where?: Partial<T>, options?: HasAnyOptions<T>): Promise<boolean>;
 	/**
@@ -107,7 +107,7 @@ export type AnyOf<T> = { readonly [K in keyof T]?: readonly T[K][] };
 export interface HasAnyOptions<T> {
 	/** Exclude records whose field equals any of the listed values. */
 	readonly exclude?: AnyOf<T>;
-	/** Require each named field to be absent (`undefined`). */
+	/** Fields that aren't to be set: left out, or null. */
 	readonly absent?: readonly (keyof T & string)[];
 }
 
@@ -167,7 +167,7 @@ export function matchesAny<T>(record: T, where: Partial<T> | undefined, options?
 		if (values?.includes(fields[key])) return false;
 	}
 	for (const key of options?.absent ?? []) {
-		if (fields[key] !== undefined) return false;
+		if (fields[key] !== undefined && fields[key] !== null) return false;
 	}
 	return true;
 }
