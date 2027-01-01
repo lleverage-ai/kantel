@@ -273,8 +273,10 @@ fresh=$(only "$want" "$before")
 theirs=$(only "$want" "$fresh$nl$ours" named)
 mine=$(only "$want" "$theirs")
 
-note "$ours$nl$mine" "$before"
+note "$ours$nl$mine" "${recorded#*'@OTHERS@'}$nl$theirs"
 if [ -n "$fresh" ]; then printf '%s\n' "$before" "$fresh" | put "$bundle"; fi
+# The rest takes longer, and may drop some that aren't Kantel's.
+note "$ours$nl$mine" "$before"
 if [ -n "$want" ]; then printf %s "$want" | put "$file"; else rm -f "$file"; fi
 others=$(only "$before" "$ours" all)
 if [ -n "$before$mine" ]; then printf '%s\n' "$others" "$mine" | put "$bundle"; fi
