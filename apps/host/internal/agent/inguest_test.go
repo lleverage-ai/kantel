@@ -58,6 +58,13 @@ func (f *slowGuest) wait(ctx context.Context, what string) error {
 	}
 }
 
+// atOnce is the most a guest was at work on at once.
+func (f *slowGuest) atOnce() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.most
+}
+
 // answer has every guest answer at once, from now on.
 func (f *slowGuest) answer() { close(f.answers) }
 
@@ -217,8 +224,8 @@ func TestNewRulesWaitForNothingInTheGuest(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if !h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) || tier.most != 1 {
-				t.Fatalf("confirmed %v, with %d changes at once in the guest", h.cas.Holds("sbx_1", certificates(tier, "sbx_1")), tier.most)
+			if !h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) || tier.atOnce() != 1 {
+				t.Fatalf("confirmed %v, with %d changes at once in the guest", h.cas.Holds("sbx_1", certificates(tier, "sbx_1")), tier.atOnce())
 			}
 		})
 	}
@@ -268,8 +275,8 @@ func TestNoLifecycleChangeWaitsForTheGuest(t *testing.T) {
 					eventually(t, id+" trusts what is in force", func() bool { return h.cas.Holds(id, certificates(tier, id)) })
 				}
 			}
-			if tier.most > 2 || tier.most > 1 && !tier.Has("sbx_2") {
-				t.Fatalf("%d changes at once in a guest", tier.most)
+			if tier.atOnce() > 2 || tier.atOnce() > 1 && !tier.Has("sbx_2") {
+				t.Fatalf("%d changes at once in a guest", tier.atOnce())
 			}
 		})
 	}
@@ -364,8 +371,8 @@ func TestEnvAndSigningDontHoldUpTheSandbox(t *testing.T) {
 				last = string(raw)
 			}
 			tier.lifecycleTier.mu.Unlock()
-			if !strings.Contains(last, "kk") || tier.most != 1 {
-				t.Errorf("%s: the guest has %q, told %d at once", name, last, tier.most)
+			if !strings.Contains(last, "kk") || tier.atOnce() != 1 {
+				t.Errorf("%s: the guest has %q, told %d at once", name, last, tier.atOnce())
 			}
 		}
 	}
