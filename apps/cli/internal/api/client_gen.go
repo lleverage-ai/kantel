@@ -112,6 +112,8 @@ type FollowCommandQuery struct {
 	StdoutOffset *int64
 	// The same, for stderr.
 	StderrOffset *int64
+	// Wait for the command's end, however much it writes: its output from the offsets comes with that alone. A gateway from before it answers as soon as there is more output.
+	OutputAtEnd *bool
 	// Hold the answer at most this many milliseconds: default 20000, at most 25000. 0 answers with what there is now.
 	WaitMs *int64
 }
@@ -123,6 +125,7 @@ func (q *FollowCommandQuery) values() url.Values {
 	}
 	setQuery(v, "stdoutOffset", q.StdoutOffset)
 	setQuery(v, "stderrOffset", q.StderrOffset)
+	setQuery(v, "outputAtEnd", q.OutputAtEnd)
 	setQuery(v, "waitMs", q.WaitMs)
 	return v
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -354,5 +355,58 @@ func TestACreateThatCantBeRecordedLeavesNothing(t *testing.T) {
 	leavesNoLink(t, netm)
 	if len(m.List()) != 0 {
 		t.Errorf("left %+v", m.List())
+	}
+}
+
+// A start, resume or recovery gives the guest the env it carries, in place of the one the sandbox had: none where it is
+// empty. One that says nothing of it (an older control plane) leaves the sandbox its own. The host keeps it, across a
+// restart too.
+func TestABootGivesItsGuestTheEnvItCarries(t *testing.T) {
+	old := map[string]string{"REMOVED": "1", "CHANGED": "old"}
+	changed := map[string]string{"CHANGED": "new"}
+	for name, c := range map[string]struct{ sent, want map[string]string }{
+		"changed":  {changed, changed},
+		"emptied":  {map[string]string{}, nil},
+		"not said": {nil, old},
+	} {
+		for how, boot := range map[string]struct {
+			cold bool
+			p    proto.ResumeParams
+			runs bool
+		}{
+			"a resume":   {},
+			"a start":    {cold: true},
+			"a recovery": {cold: true, p: proto.ResumeParams{Reset: true}, runs: true},
+		} {
+			t.Run(name+" by "+how, func(t *testing.T) {
+				m, _ := standInHost(t, "", "")
+				s := pausedSandbox(t, m)
+				s.meta.Env = old
+				if boot.runs {
+					if _, err := m.Resume(t.Context(), proto.ResumeParams{SandboxID: "sbx_1"}, false); err != nil {
+						t.Fatal(err)
+					}
+				}
+				p := boot.p
+				p.SandboxID, p.Env = "sbx_1", c.sent
+				if _, err := m.Resume(t.Context(), p, boot.cold); err != nil {
+					t.Fatal(err)
+				}
+				raw, err := os.ReadFile(filepath.Join(s.vmDir(), standInIdentity))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var given guest.Identity
+				if err := json.Unmarshal(raw, &given); err != nil {
+					t.Fatal(err)
+				}
+				if !maps.Equal(given.Env, c.want) {
+					t.Errorf("its guest was given %v", given.Env)
+				}
+				if rec := recordIn(t, filepath.Join(s.dir, "meta.json")); !maps.Equal(rec.Env, c.want) {
+					t.Errorf("the host keeps %v", rec.Env)
+				}
+			})
+		}
 	}
 }

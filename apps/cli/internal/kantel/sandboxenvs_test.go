@@ -2,9 +2,10 @@ package kantel
 
 import (
 	"encoding/json"
-	"slices"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A sandbox's environments: kantel new --env more than once, kantel env attach, detach and list --sandbox, and the
@@ -159,14 +160,20 @@ func TestInfoAndEgressShowEveryEnvironment(t *testing.T) {
 	eq(t, "older exit", older.Code, 0)
 	matches(t, "older", older.Stdout, `environments\s+env_back1\n`)
 
-	// None: no line, and no call for names.
+	// None: no line, and no wait for the names asked for beside it.
+	from := time.Now()
 	none := run(t, []string{"info", "sbx_test1"}, opts{routes: routes{
 		"GET /v1/sandboxes/sbx_test1": func(call) any { return sandbox(nil) },
+		"GET /v1/sandboxes/sbx_test1/environments": func(call) any {
+			return http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+		},
 	}})
 	if strings.Contains(none.Stdout, "environments") {
 		t.Errorf("an environments line with none: %q", none.Stdout)
 	}
-	eq(t, "none calls", strings.Join(slices.Sorted(slices.Values(lines(none.Calls))), "\n"), "GET /v1/sandbox-shapes\nGET /v1/sandboxes/sbx_test1")
+	if took := time.Since(from); took >= extraWait {
+		t.Errorf("waited %v for names it has no use for", took)
+	}
 
 	// --json is Kantel's answer alone.
 	asJSON := run(t, []string{"info", "sbx_test1", "--json"}, opts{routes: routes{

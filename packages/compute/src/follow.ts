@@ -107,6 +107,8 @@ export interface FollowRequest {
 	/** The same check of the caller alone: it throws once they may not see them. */
 	readonly check: () => Promise<unknown>;
 	readonly offsets: FollowOffsets;
+	/** Only its end is waited for: more output is no reason to answer before that. */
+	readonly outputAtEnd?: boolean;
 	readonly waitMs: number;
 	/** The request's: the call is let go once its client has gone. */
 	readonly signal: AbortSignal;
@@ -517,7 +519,7 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 		life: Lifetime,
 	): Promise<Held> {
 		const { offsets } = request;
-		const wanted = STREAMS.some((stream) => offsets[stream] !== undefined);
+		const wanted = request.outputAtEnd !== true && STREAMS.some((stream) => offsets[stream] !== undefined);
 		const until = Date.now() + request.waitMs;
 		const nothing: Held = { followed: { command: first.command }, checked: true };
 		let { sandbox, command } = first;

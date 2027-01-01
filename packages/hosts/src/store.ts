@@ -6,7 +6,7 @@
  * token is spent by one conditional update, so two hosts racing with the same token can't both join.
  */
 import { KantelError } from "@kantel/contracts";
-import type { SqlDriver, SqlValue } from "@kantel/sql";
+import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
 import { isIndexStatement, migratePostgresIndexes } from "@kantel/sql/postgres-indexes";
 import type { HostCapacity, HostFacts, SandboxTier } from "./protocol.ts";
 import { hostReleasesSchema } from "./releases.ts";
@@ -616,7 +616,7 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 	 * admits it and the vCPUs its live microVMs book (`bookedOn`, but its own ID's), with its own, are at most `maxVcpus`,
 	 * or it has none booked. On Postgres the host's row is locked first, in the same transaction, so the insert's own read
 	 * (a new snapshot under read committed) sees every placement admitted before it there; SQLite (D1 too) has one writer
-	 * at a time. Whether it went in is read back: its row as written.
+	 * at a time. That it went in, and its host's pool, the write itself answers; why it didn't is read after.
 	 */
 	const placeWithinVcpus = async (
 		placement: PlacementRecord,
@@ -631,49 +631,51 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 		const vcpus = postgres ? `(${field("vcpus", "p")})::integer` : field("vcpus", "p");
 		const states = BOOKING_STATES.map(() => "?").join(", ");
 		const pooled = poolId === undefined ? "" : ` AND (${field("poolId", "h")} IS NULL OR ${field("poolId", "h")} = ?)`;
-		const data = JSON.stringify(placement);
 		const insert = {
 			sql: `WITH booked AS (
 					SELECT COALESCE(SUM(${vcpus}), 0) AS total
 					FROM compute_placements p
 					WHERE p.host_id = ? AND p.sandbox_id <> ? AND ${field("tier", "p")} = 'microvm' AND ${field("state", "p")} IN (${states})
+				), taking AS (
+					SELECT h.id, ${field("poolId", "h")} AS pool
+					FROM compute_hosts h, booked b
+					WHERE h.id = ? AND ${hostIsnt("h", "draining", "revoked")}${pooled}
+						AND (b.total = 0 OR b.total + ? <= ?)
 				)
 				INSERT INTO compute_placements (sandbox_id, host_id, created_at, data)
-				SELECT ?, ?, ?, ?
-				FROM compute_hosts h, booked b
-				WHERE h.id = ? AND ${hostIsnt("h", "draining", "revoked")}${pooled}
-					AND (b.total = 0 OR b.total + ? <= ?)
-				${replaces.sql}`,
+				SELECT ?, ?, ?, ? FROM taking WHERE true
+				${replaces.sql}
+				RETURNING sandbox_id, (SELECT pool FROM taking) AS pool`,
 			params: [
 				placement.hostId,
 				placement.sandboxId,
 				...BOOKING_STATES,
-				placement.sandboxId,
-				placement.hostId,
-				placement.createdAt,
-				data,
 				placement.hostId,
 				...(poolId === undefined ? [] : [poolId]),
 				placement.vcpus,
 				maxVcpus,
+				placement.sandboxId,
+				placement.hostId,
+				placement.createdAt,
+				JSON.stringify(placement),
 				...replaces.params,
 			] satisfies SqlValue[],
 		};
-		await driver.batch([
-			...(postgres
-				? [{ sql: "SELECT id FROM compute_hosts WHERE id = ? FOR UPDATE", params: [placement.hostId] }]
-				: []),
-			insert,
-		]);
+		const write = async (): Promise<readonly SqlRow[]> => {
+			if (!postgres) return driver.query(insert.sql, insert.params);
+			if (driver.batchQuery === undefined) throw new Error("The host store needs a Postgres driver with batchQuery");
+			const lock = { sql: "SELECT id FROM compute_hosts WHERE id = ? FOR UPDATE", params: [placement.hostId] };
+			const [, rows = []] = await driver.batchQuery([lock, insert]);
+			return rows;
+		};
+		const [written] = await write();
+		if (written !== undefined) return typeof written.pool === "string" ? { poolId: written.pool } : {};
 		const [[row], [hostRow]] = await Promise.all([
 			driver.query("SELECT data FROM compute_placements WHERE sandbox_id = ?", [placement.sandboxId]),
 			driver.query("SELECT data FROM compute_hosts WHERE id = ?", [placement.hostId]),
 		]);
-		const host = hostRow === undefined ? undefined : parse<HostRecord>(hostRow);
-		if (row !== undefined && String(row.data) === data)
-			return host?.poolId === undefined ? {} : { poolId: host.poolId };
 		if (row !== undefined && !sameRecord(parse<PlacementRecord>(row), over)) return "taken";
-		return admits(host, poolId) ? "vcpus" : undefined;
+		return admits(hostRow === undefined ? undefined : parse<HostRecord>(hostRow), poolId) ? "vcpus" : undefined;
 	};
 
 	return {

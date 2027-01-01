@@ -173,11 +173,15 @@ func (m *Manager) runningAlready(s *sandbox, p proto.ResumeParams, coldBoot bool
 	return m.info(s), nil
 }
 
-// takeBootParams takes the egress and the signing key a start or resume gives the sandbox, but a signing key older than
-// the one it has. They are written with its meta once it runs (unsaved until then). Called with s.mu held.
+// takeBootParams takes the egress, the env and the signing key a start or resume gives the sandbox, but a signing key
+// older than the one it has. They are written with its meta once it runs (unsaved until then). Called with s.mu held.
 func (s *sandbox) takeBootParams(p proto.ResumeParams) {
 	if p.Egress != nil {
 		s.meta.Egress = p.Egress
+		s.unsaved = true
+	}
+	if p.Env != nil {
+		s.takeEnv(p.Env)
 		s.unsaved = true
 	}
 	if p.ClearGitSigning || p.GitSigning != nil {

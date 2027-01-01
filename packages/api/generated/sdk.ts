@@ -1251,6 +1251,8 @@ export interface FollowCommandQuery {
 	readonly stdoutOffset?: number;
 	/** The same, for stderr. */
 	readonly stderrOffset?: number;
+	/** Wait for the command's end, however much it writes: its output from the offsets comes with that alone. A gateway from before it answers as soon as there is more output. */
+	readonly outputAtEnd?: boolean;
 	/** Hold the answer at most this many milliseconds: default 20000, at most 25000. 0 answers with what there is now. */
 	readonly waitMs?: number;
 }

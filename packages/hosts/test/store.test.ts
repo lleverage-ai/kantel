@@ -524,6 +524,10 @@ for (const kind of testDatabaseKinds()) {
 					for (const each of statements) seenSql.push(each.sql);
 					return database.driver.batch(statements);
 				},
+				async batchQuery(statements) {
+					for (const each of statements) seenSql.push(each.sql);
+					return (await database.driver.batchQuery?.(statements)) ?? [];
+				},
 			};
 			const store = createSqlHostStore(driver);
 			const h = host("host_put", 1);
@@ -549,6 +553,8 @@ for (const kind of testDatabaseKinds()) {
 			expect(await store.placeOnTakingHost(placement("c1", "host_cap", 1), undefined, 4)).toEqual({});
 			const insertSql = seenSql.find((sql) => sql.includes("INSERT INTO compute_placements")) ?? "";
 			expect(insertSql.match(/SUM\(/gi)?.length).toBe(1);
+			// Its write says it went in: nothing is read back. Postgres locks the host's row first, in the same request.
+			expect(seenSql).toHaveLength(driver.dialect === "postgres" ? 2 : 1);
 			expect(await store.placeOnTakingHost({ ...placement("c2", "host_cap", 2), vcpus: 4 }, undefined, 4)).toBe(
 				"vcpus",
 			);

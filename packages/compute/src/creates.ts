@@ -33,7 +33,7 @@ import type { SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import type { StickyDisks } from "./sticky-disks.ts";
 import type { ComputeStore, StoredHost, StoredSandbox, StoredSnapshot } from "./store.ts";
-import { inTurns, randomId, randomSlug } from "./util.ts";
+import { inTurns, randomId, randomSlug, unique } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
 type MemberRole = computeSchema.MemberRole;
@@ -228,25 +228,27 @@ export function createCreates(options: CreatesOptions): Creates {
 	}
 
 	/**
-	 * Takes environments deleted since a create or fork read them off the sandbox it has just stored: the delete looked
-	 * for its sandboxes before this one was there. Nothing was given its host yet, so only the record changes.
+	 * Takes environments deleted since a create or fork read them off the sandboxes it has just stored: the delete looked
+	 * for its sandboxes before these were there. Looked up once, after the last was stored, as a call's forks have the
+	 * same ones. Nothing was given its host yet, so only the records change.
 	 */
-	async function dropDeleted(sandbox: StoredSandbox): Promise<StoredSandbox> {
-		const ids = environmentIdsOf(sandbox);
-		if (ids.length === 0) return sandbox;
+	async function dropDeleted(sandboxes: readonly StoredSandbox[]): Promise<readonly StoredSandbox[]> {
+		const ids = unique(sandboxes.flatMap(environmentIdsOf));
 		const found = await Promise.all(ids.map((id) => store.environments.get(id)));
 		const missing = new Set(ids.filter((_, index) => found[index] === undefined));
-		if (missing.size === 0) return sandbox;
-		const updated = await patchSandbox(sandbox.id, (current) => {
-			let pending: Pick<StoredSandbox, "pendingProvision"> = current;
-			for (const id of missing) pending = pendingWithout(pending, id);
-			return {
-				...current,
-				...environmentFields(environmentIdsOf(current).filter((id) => !missing.has(id))),
-				pendingProvision: pending.pendingProvision,
-			};
+		if (missing.size === 0) return sandboxes;
+		return inTurns(sandboxes, RECORDS_AT_ONCE, async (sandbox) => {
+			const updated = await patchSandbox(sandbox.id, (current) => {
+				let pending: Pick<StoredSandbox, "pendingProvision"> = current;
+				for (const id of missing) pending = pendingWithout(pending, id);
+				return {
+					...current,
+					...environmentFields(environmentIdsOf(current).filter((id) => !missing.has(id))),
+					pendingProvision: pending.pendingProvision,
+				};
+			});
+			return updated ?? sandbox;
 		});
-		return updated ?? sandbox;
 	}
 
 	// Creates.
@@ -311,7 +313,7 @@ export function createCreates(options: CreatesOptions): Creates {
 			await forget().catch(() => undefined);
 			throw error;
 		};
-		const kept = await dropDeleted(sandbox).catch(refused);
+		const [kept = sandbox] = await dropDeleted([sandbox]).catch(refused);
 		// Its mounts' sources, still there now it is stored (so a delete from now on counts it): one deleted meanwhile
 		// refuses the create, which forgets the sandbox before anything else saw it.
 		if (kept.mounts !== undefined && mounts !== undefined) await mounts.holdSources(kept).catch(refused);
@@ -462,10 +464,10 @@ export function createCreates(options: CreatesOptions): Creates {
 		// Each fork holds its own reference to the source's mounts' sources: checked once they are all stored, as a
 		// create's are, so the source's delete (and the sources' deletes) can't leave one mounting what is gone.
 		const first = forks[0];
-		let kept: StoredSandbox[];
+		let kept: readonly StoredSandbox[];
 		try {
 			if (mounts !== undefined && first?.mounts !== undefined) await mounts.holdSources(first);
-			kept = await inTurns(forks, RECORDS_AT_ONCE, dropDeleted);
+			kept = await dropDeleted(forks);
 		} catch (error) {
 			await forget().catch(() => undefined);
 			throw error;
