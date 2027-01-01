@@ -84,8 +84,8 @@ async function database(kind: typeof nodeSqliteDatabase | typeof pgliteDatabase 
 	return { driver, reads };
 }
 
-async function joined(service: HostsService) {
-	const { token } = await service.createJoinToken({ name: "box" });
+async function joined(service: HostsService, labels: { [key: string]: string } = {}) {
+	const { token } = await service.createJoinToken({ name: "box", labels });
 	return (await service.register({ token, facts: facts() })).hostId;
 }
 
@@ -142,7 +142,8 @@ describe("a host revoked on a gateway that can't reach the one holding its link"
 			const { driver } = await database(kind);
 			const { holding, revoking } = await cutOff(driver);
 			const host = await connected(holding.service, await joined(holding.service));
-			const other = await connected(holding.service, await joined(holding.service));
+			// A label that reads like the flag doesn't make it revoked.
+			const other = await connected(holding.service, await joined(holding.service, { note: '"revoked":true' }));
 			expect((await answers(host)).answered).toEqual(everything);
 			await holding.node.tick();
 			expect(host.closedWith).toBeUndefined();

@@ -168,12 +168,14 @@ export function createSqlClusterStore(driver: SqlDriver): ClusterStore {
 	const put = `INSERT INTO compute_gateway_replicas (id, url, public_key, started_at, heartbeat_at) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET url = excluded.url, public_key = excluded.public_key,
 			heartbeat_at = excluded.heartbeat_at`;
+	// The text first: a record is parsed only where it says so somewhere, perhaps in a label.
+	const revoked = `host.data LIKE '%"revoked":true%' AND NOT (${hostIsntSql(driver.dialect, "host", "revoked")})`;
 	const state = `SELECT id, url, public_key, started_at, heartbeat_at,
 			NULL AS host_id, NULL AS replica_id, NULL AS epoch, NULL AS claimed_at, NULL AS revoked
 			FROM compute_gateway_replicas
 		UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, host_id, replica_id, epoch, claimed_at,
-			CASE WHEN replica_id = ? THEN (SELECT CASE WHEN ${hostIsntSql(driver.dialect, "host", "revoked")} THEN 0 ELSE 1 END
-				FROM compute_hosts host WHERE host.id = host_id) END
+			CASE WHEN replica_id = ?
+				THEN (SELECT CASE WHEN ${revoked} THEN 1 END FROM compute_hosts host WHERE host.id = host_id) END
 			FROM compute_host_owners WHERE replica_id <> ?`;
 	return {
 		async putReplica(replica) {
