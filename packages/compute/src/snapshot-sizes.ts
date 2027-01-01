@@ -58,7 +58,8 @@ export function attributeSnapshotBytes(
 }
 
 /** A save's full size, its shared files included, which a host's limit counts it at (`fullSizeBytes`). */
-export const fullSize = (record: StoredSnapshot): number => record.fullSizeBytes ?? record.sizeBytes ?? 0;
+export const fullSize = (record: Pick<StoredSnapshot, "fullSizeBytes" | "sizeBytes">): number =>
+	record.fullSizeBytes ?? record.sizeBytes ?? 0;
 
 export interface SnapshotSizes {
 	keptSize(kept: TakenSnapshot, replacing: StoredSnapshot | undefined): Promise<number>;

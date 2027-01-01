@@ -17,7 +17,7 @@
  * or when a host reports one the catalogue has no record of (`DiskHolders.recordHoldings`).
  */
 import { memoryRestoresOn, type SnapshotMadeOn } from "./backend.ts";
-import type { StoredDiskHolder, StoredSnapshot } from "./store.ts";
+import type { CountedHolder, StoredDiskHolder, StoredSnapshot } from "./store.ts";
 
 /** How many hosts of its pool keep each saved snapshot. */
 export const SNAPSHOT_COPIES = 2;
@@ -82,12 +82,12 @@ export type CopiedSnapshot = Pick<StoredSnapshot, "ref" | "accountId" | "memory"
  * less than `COPY_FETCH_MS`, on a host in `poolId` that isn't revoked and hasn't been away (unreachable, or draining and
  * disconnected) for `HOLDER_AWAY_MS`. One a host is to delete (`deleting`) keeps none.
  */
-export function keepingCopies(
-	holders: readonly StoredDiskHolder[],
+export function keepingCopies<Holder extends CountedHolder>(
+	holders: readonly Holder[],
 	hosts: ReadonlyMap<string, CopyHost>,
 	poolId: string,
 	at: number,
-): StoredDiskHolder[] {
+): Holder[] {
 	return holders.filter((holder) => {
 		if (holder.state === "deleting") return false;
 		if (holder.state === "fetching" && holder.since <= at - COPY_FETCH_MS) return false;

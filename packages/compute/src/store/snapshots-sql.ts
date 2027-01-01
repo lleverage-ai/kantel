@@ -3,6 +3,10 @@ import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
 import type { NewestCursor } from "./collection.ts";
 import { type StoredSandbox, UNDELETED_SANDBOX_STATES } from "./sandboxes.ts";
 import {
+	COUNTED_HOLDER_FIELDS,
+	COUNTED_SNAPSHOT_FIELDS,
+	type CountedHolder,
+	type CountedSnapshot,
 	type SavedForName,
 	type SavedSnapshotDisk,
 	SNAPSHOT_DEPENDENT_FIELDS,
@@ -84,6 +88,37 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 		: `WITH wanted(id) AS (SELECT value FROM json_each(?))
 			SELECT ${fieldsObject(false, SNAPSHOT_DEPENDENT_FIELDS)} AS data FROM compute_api_records
 			WHERE ${undeleted} AND (${named})`;
+	/** Saved snapshots `where` finds, each in one row with its disk's holders, found by its ID on its hosts (`refId`). */
+	async function counted(where: string, params: readonly SqlValue[]) {
+		const ref = postgres ? "(found.doc ->> 'ref')" : textField(false, "ref", "s.data");
+		const ofObject = `h.kind = 'diskHolders' AND ${textField(postgres, "objectId", "h.data")} =
+			substr(${ref}, ${postgres ? "strpos" : "instr"}(${ref}, '/') + 1)`;
+		const ofDisk = ["kind", "version", "ref"]
+			.map((name) => (postgres ? `(held.doc ->> '${name}')` : textField(false, name, "h.data")))
+			.map((column, at) => `${column} = ${["'snapshot'", "'disk'", ref][at]}`)
+			.join(" AND ");
+		const found = `FROM compute_api_records s WHERE s.kind = 'snapshots' AND ${snapshotByKind}
+			AND ${textField(postgres, "ref")} IS NOT NULL AND ${where}`;
+		const rows = await driver.query(
+			postgres
+				? `WITH found AS MATERIALIZED (SELECT seq, compute_api_jsonb(data) AS doc ${found})
+					SELECT seq, ${fieldsObject(true, COUNTED_SNAPSHOT_FIELDS)} AS data, (
+						SELECT json_agg(${fieldsObject(true, COUNTED_HOLDER_FIELDS)}::json)::text FROM (
+							SELECT compute_api_jsonb(h.data) AS doc FROM compute_api_records h WHERE ${ofObject} OFFSET 0
+						) AS held WHERE ${ofDisk}
+					) AS holders FROM found ORDER BY seq`
+				: `SELECT seq, ${fieldsObject(false, COUNTED_SNAPSHOT_FIELDS)} AS data, (
+						SELECT json_group_array(${fieldsObject(false, COUNTED_HOLDER_FIELDS)})
+						FROM compute_api_records h WHERE ${ofObject} AND ${ofDisk}
+					) AS holders ${found}`,
+			["saved", ...params],
+		);
+		return rows.map((row) => {
+			const holders = JSON.parse(String(row.holders ?? "[]")) as CountedHolder[];
+			const record: CountedSnapshot = { ...withoutNulls(parse<Omit<CountedSnapshot, "holders">>(row)), holders };
+			return { seq: sqlNumber(row.seq), record };
+		});
+	}
 	const snapshots = sqlCollection<StoredSnapshot>(driver, "snapshots");
 	// `nameSnapshot` and `changeUnnamed` each begin with this read, which on Postgres holds the snapshot's record, in
 	// whatever state it is: so they take turns, and what follows it finds what the other wrote. SQLite has one writer at a
@@ -253,6 +288,13 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 			const rows = await driver.query(sql);
 			return rows.map((row) => withoutNulls(parse<SavedSnapshotDisk>(row)));
 		},
+		async countedSnapshotsPage({ limit, after = 0 }) {
+			const page = await counted(`${isReady} AND seq > ? ORDER BY seq LIMIT ?`, [after, limit]);
+			const next = page.length === limit ? page.at(-1)?.seq : undefined;
+			return { items: page.map(({ record }) => record), ...(next === undefined ? {} : { next }) };
+		},
+		countedSnapshotsOf: async (accountId) =>
+			(await counted(`${accountIs} AND ${snapshotNotDeleting}`, [accountId])).map(({ record }) => record),
 		async listExpiredAutomaticSnapshots(at) {
 			return (await driver.query(expiredAutomaticSql, [at])).map((row) => parse<StoredSnapshot>(row));
 		},

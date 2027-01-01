@@ -39,7 +39,7 @@ import type { Usage } from "./usage.ts";
 import type { Wakes } from "./wakes.ts";
 import type { GatewayWork } from "./work.ts";
 
-/** How often the sweep counts every saved snapshot's copies, and asks for those missing (`keepEverySnapshotsCopies`). */
+/** How often one gateway's sweep counts every saved snapshot's copies, and asks for those missing (`keepEverySnapshotsCopies`). */
 export const SNAPSHOT_COPIES_EVERY_MS = 5 * 60_000;
 /** The `reason` of a stop for a sandbox's idle stop (`idleStopMinutes`), kept apart from its auto-stop's `auto-stop`. */
 export const IDLE_STOP_REASON = "idle-stop";
@@ -536,7 +536,7 @@ export function createSweep(options: SweepOptions): Sweep {
 				if (!scanOnly) keepGoing(markLostHosts(at), "lost-hosts");
 				if (at - copiesKeptAt >= SNAPSHOT_COPIES_EVERY_MS) {
 					copiesKeptAt = at;
-					keepGoing(keepEverySnapshotsCopies(), "snapshot-copies");
+					keepGoing(keepEverySnapshotsCopies(SNAPSHOT_COPIES_EVERY_MS), "snapshot-copies");
 				}
 				const evacuations = await carryOnEvacuations(at);
 				// Changes to policies whose gateway went before their sandboxes were marked with them (`policy-changes.ts`).
