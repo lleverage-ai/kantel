@@ -18,6 +18,7 @@ import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { bytesToBase64 } from "../src/util.ts";
 import { buildSshEd25519Key, concat } from "./signing-keys-fixture.ts";
+import { policyUpdates } from "./whole.ts";
 
 const BASE_URL = "http://compute.test/v1";
 
@@ -177,10 +178,12 @@ function setup(
 			recorded.specs.push(...targets);
 			return stub.fork(source, targets);
 		},
-		updateSigning: async (sandboxId, signing, version) => {
-			await options.onUpdateSigning?.(sandboxId, signing, version);
-			recorded.signing.push({ sandboxId, signing, version });
-		},
+		policyUpdates: policyUpdates({
+			signing: async (sandboxId, signing, version) => {
+				await options.onUpdateSigning?.(sandboxId, signing, version);
+				recorded.signing.push({ sandboxId, signing, version });
+			},
+		}),
 	};
 	const sentWebhooks: string[] = [];
 	const api = createComputeApi({

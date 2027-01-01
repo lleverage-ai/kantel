@@ -25,6 +25,7 @@ import { type ComputeStore, createMemoryStore, type StoredSandbox } from "../src
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { TarCheck, writeTar } from "../src/tar.ts";
 import { bytesToBase64 } from "../src/util.ts";
+import { policyUpdates } from "./whole.ts";
 
 const BASE_URL = "http://compute.test/v1";
 const PEOPLE: { readonly [token: string]: PersonIdentity } = {
@@ -102,7 +103,7 @@ function setup(options: Options = {}) {
 			options.stop?.(sandboxId);
 			return stub.stop(sandboxId, stopOptions);
 		},
-		...(options.updateEgress === undefined ? {} : { updateEgress: options.updateEgress }),
+		...(options.updateEgress === undefined ? {} : { policyUpdates: policyUpdates({ egress: options.updateEgress }) }),
 		...(options.kill === undefined
 			? {}
 			: {

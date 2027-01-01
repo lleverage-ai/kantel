@@ -453,10 +453,7 @@ export function createBoots(options: BootsOptions): Boots {
 
 	/** `lacking`, of a machine whose boot is to be published: none of what this backend can't send one that runs. */
 	const lackingOf = ({ has, published }: BootedMachine, sandbox: StoredSandbox) =>
-		lacking(published(sandbox), has, {
-			egress: backend.updateEgress !== undefined,
-			signing: backend.updateSigning !== undefined,
-		});
+		lacking(published(sandbox), has, backend.policyUpdates !== undefined);
 
 	/**
 	 * Boots a sandbox in `starting` with `run`, and records `running`, or `error` when the boot fails. Either is recorded

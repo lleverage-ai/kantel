@@ -286,7 +286,7 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 			const read = await store.sandboxes.get(sandboxId);
 			const upgrading = read?.upgrading;
 			if (read === undefined || upgrading === undefined || !ours(read)) return;
-			const reconciles = upgrading.from === "running" && backend.updateEgress !== undefined;
+			const reconciles = upgrading.from === "running" && backend.policyUpdates !== undefined;
 			// What the isolate's host has: the egress the upgrade read (the same as the isolate's before it), where its host
 			// had taken that; else none it can be said to have, so it is sent whatever changed.
 			let applied = upgrading.before.egressInSync === false ? undefined : upgrading.egressRevision;

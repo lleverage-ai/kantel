@@ -72,7 +72,7 @@ describe("the memory a booted sandbox's commands ran in", () => {
 });
 
 describe("what a booted machine lacks", () => {
-	const takes = both;
+	const takes = true;
 	const vm = { type: "microvm", egressRevision: 5, signingFloor: 5 } as const;
 	const has = { egressRevision: 5, signingVersion: 5 };
 
@@ -85,7 +85,7 @@ describe("what a booted machine lacks", () => {
 		["no signing its floor is below", { ...vm, signingFloor: 4 }, has, takes, nothing],
 		["no signing where none is asked for", { ...vm, signingFloor: undefined }, { egressRevision: 5 }, takes, nothing],
 		["no signing as an isolate", { ...vm, type: "isolate", signingFloor: 6 }, has, takes, nothing],
-		["nothing its backend can't send", { ...vm, egressRevision: 6, signingFloor: 6 }, has, nothing, nothing],
+		["nothing its backend can't send", { ...vm, egressRevision: 6, signingFloor: 6 }, has, false, nothing],
 	] as const)("is %s", (_name, sandbox, sent, can, lacks) => {
 		expect(lacking(sandbox, sent, can)).toEqual(lacks);
 	});

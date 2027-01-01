@@ -25,7 +25,7 @@ import {
 } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { bytesToBase64 } from "../src/util.ts";
-import { whole } from "./whole.ts";
+import { policyUpdates, whole } from "./whole.ts";
 
 const BASE_URL = "http://compute.test/v1";
 
@@ -93,13 +93,15 @@ function recordingBackend(
 			recorded.specs.push(...targets);
 			return stub.fork(source, targets);
 		},
-		updateEgress: async (sandboxId, egress, revision) => {
-			await egressHook?.(egress);
-			recorded.egress.push({ sandboxId, egress, ...(revision === undefined ? {} : { revision }) });
-		},
-		updateSecrets: async (sandboxId, version) => {
-			recorded.secrets.push({ sandboxId, version });
-		},
+		policyUpdates: policyUpdates({
+			egress: async (sandboxId, egress, revision) => {
+				await egressHook?.(egress);
+				recorded.egress.push({ sandboxId, egress, ...(revision === undefined ? {} : { revision }) });
+			},
+			secrets: async (sandboxId, version) => {
+				recorded.secrets.push({ sandboxId, version });
+			},
+		}),
 		writeFile: async (sandboxId, path, bytes, mode, options) => {
 			await writeHook?.(path, options?.fence);
 			return stub.writeFile(sandboxId, path, bytes, mode, options);

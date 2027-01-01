@@ -11,6 +11,7 @@ import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { bytesToBase64 } from "../src/util.ts";
 import { buildSshEd25519Key } from "./signing-keys-fixture.ts";
+import { policyUpdates } from "./whole.ts";
 
 const KEY = bytesToBase64(new Uint8Array(32).fill(7));
 const GITHUB = [{ host: "api.github.com" }];
@@ -66,10 +67,12 @@ function gateways(store: ComputeStore, over: Partial<SandboxBackend> = {}) {
 	const sent: { readonly sandboxId: string; readonly egress: BackendEgress | undefined }[] = [];
 	const backend: SandboxBackend = {
 		...createStubBackend({ now: () => clock.at }),
-		updateEgress: async (sandboxId, egress) => {
-			sent.push({ sandboxId, egress });
-		},
-		updateSecrets: async () => undefined,
+		policyUpdates: policyUpdates({
+			egress: async (sandboxId, egress) => {
+				sent.push({ sandboxId, egress });
+			},
+			secrets: async () => undefined,
+		}),
 		...over,
 	};
 	const gateway = (on: ComputeStore = store): { readonly api: ComputeApi; readonly tom: KantelClient } => {
@@ -333,12 +336,14 @@ describe("changes to many sandboxes, one of their hosts slow", () => {
 		};
 		const revisions = new Map<string, number | undefined>();
 		const { gateway } = gateways(store, {
-			updateEgress: async (id, _egress, revision) => {
-				await take(id, "egress");
-				revisions.set(id, revision);
-			},
-			updateSecrets: (id) => take(id, "secrets"),
-			updateSigning: (id) => take(id, "signing"),
+			policyUpdates: policyUpdates({
+				egress: async (id, _egress, revision) => {
+					await take(id, "egress");
+					revisions.set(id, revision);
+				},
+				secrets: (id) => take(id, "secrets"),
+				signing: (id) => take(id, "signing"),
+			}),
 		});
 		const { api, tom } = gateway();
 		const { id: environment } = await tom.createEnvironment({ name: "work" });
@@ -413,11 +418,13 @@ describe("a policy changed in an account with many sandboxes", () => {
 		});
 		let holding = false;
 		const { clock, gateway } = gateways(store, {
-			updateSecrets: async (id) => void secrets.push(id),
-			updateEgress: async (id) => {
-				sent.push(id);
-				if (holding) await answered;
-			},
+			policyUpdates: policyUpdates({
+				secrets: async (id) => void secrets.push(id),
+				egress: async (id) => {
+					sent.push(id);
+					if (holding) await answered;
+				},
+			}),
 		});
 		const { api, tom } = gateway();
 		const { id: environment } = await tom.createEnvironment({ name: "work" });
@@ -522,11 +529,13 @@ describe.each(STORES)(
 			const asked: string[] = [];
 			const over: Partial<SandboxBackend> = {
 				stop,
-				updateEgress: async (sandboxId, egress) => {
-					asked.push(sandboxId);
-					if (answer.with !== undefined) throw answer.with;
-					sent.push({ sandboxId, egress });
-				},
+				policyUpdates: policyUpdates({
+					egress: async (sandboxId, egress) => {
+						asked.push(sandboxId);
+						if (answer.with !== undefined) throw answer.with;
+						sent.push({ sandboxId, egress });
+					},
+				}),
 			};
 			const { clock, sent, gateway } = gateways(store, over);
 			const { api, tom } = gateway();

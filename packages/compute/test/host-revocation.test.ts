@@ -5,7 +5,7 @@ import { HOST_REVOKED_REASON } from "../src/host-admin.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
-import { whole } from "./whole.ts";
+import { policyUpdates, whole } from "./whole.ts";
 
 describe("hosts", () => {
 	it("says a revoked host's sandboxes can't be reached, and lets them be deleted", async () => {
@@ -131,13 +131,15 @@ describe("hosts", () => {
 					}
 					return { ...placement, hostId: options.endsOn };
 				},
-				async updateEgress(_sandboxId, _egress, revision) {
-					delivered.push(revision);
-					// The revocation's scan lands while this egress is on its way.
-					if (options.reconcile === true && delivered.length === 1) await revokeAll();
-					// Its host then refuses the egress, which would have it stopped.
-					if (options.refuse === true) throw new KantelError("not_supported", "This host can't enforce it");
-				},
+				policyUpdates: policyUpdates({
+					async egress(_sandboxId, _egress, revision) {
+						delivered.push(revision);
+						// The revocation's scan lands while this egress is on its way.
+						if (options.reconcile === true && delivered.length === 1) await revokeAll();
+						// Its host then refuses the egress, which would have it stopped.
+						if (options.refuse === true) throw new KantelError("not_supported", "This host can't enforce it");
+					},
+				}),
 			},
 			{ store },
 		);
@@ -176,10 +178,12 @@ describe("hosts", () => {
 		const { api, tom } = setup(
 			{
 				...createStubBackend(),
-				async updateEgress(_sandboxId, _egress, revision) {
-					if (failing) throw new KantelError("unavailable", "It didn't answer");
-					taken.push(revision);
-				},
+				policyUpdates: policyUpdates({
+					async egress(_sandboxId, _egress, revision) {
+						if (failing) throw new KantelError("unavailable", "It didn't answer");
+						taken.push(revision);
+					},
+				}),
 			},
 			{ store, now: () => clock, duties: { mode: "alarm", wakeAt: (at) => void wakes.push(at) } },
 		);

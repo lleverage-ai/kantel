@@ -263,7 +263,7 @@ describe("the host protocol's samples", () => {
 		expect(written).toMatchObject({ fenced: true });
 		host.answer = () => ({});
 		await backend.deleteFile("sbx_1", "/a");
-		await backend.updateSecrets?.("sbx_1", 1);
+		await backend.policyUpdates.secrets("sbx_1", 1);
 		await service.stickyDelete(hostId, "disk_1", "v1");
 
 		// FakeHost holds each to its sample; here, that each was sent.
