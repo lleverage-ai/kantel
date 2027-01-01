@@ -200,6 +200,14 @@ func TestNewRulesWaitForNothingInTheGuest(t *testing.T) {
 			if h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) || h.cas.Holds("sbx_1", given) {
 				t.Fatal("confirmed before the guest answered")
 			}
+			if certificates(tier, "sbx_1") != given {
+				// The first change's is done, and isn't what is in force by now: that is next, and nothing is confirmed.
+				tier.answers <- struct{}{}
+				soon(t, "what is in force", func() string { return <-tier.asked })
+				if h.cas.Holds("sbx_1", given) {
+					t.Fatal("confirmed for certificates no longer in force")
+				}
+			}
 			tier.answer()
 			for _, a := range answers {
 				if err := soon(t, "an answer", func() error { return <-a }); err != nil {
@@ -247,6 +255,7 @@ func TestNoLifecycleChangeWaitsForTheGuest(t *testing.T) {
 			if h.cas.Holds("sbx_1", given) || h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) {
 				t.Fatal("what was cut off is taken as done")
 			}
+			soon(t, "the work again", func() string { return <-tier.asked })
 			tier.answer()
 			if err := soon(t, "the first change", func() error { return <-first }); err != nil {
 				t.Fatal(err)
