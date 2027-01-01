@@ -162,7 +162,7 @@ A host's admin may also limit how many bytes of saved snapshots each account kee
 What counts depends on what is asked for:
 
 - **A save** counts only the snapshots the account saved on that host. The [copies](#two-copies) Kantel keeps there of snapshots saved on other hosts don't count, so a copy never keeps you from saving.
-- **A copy** counts both: the account's own saves there and the copies there. A host without room for both isn't given another copy. Nor is a sandbox made from a saved snapshot started on a host that would have to fetch it past the limit: another host is tried, and with none left the sandbox fails with `exhausted`.
+- **A copy** counts both: the account's own saves there and the copies there. A host without room for both isn't given another copy, by Kantel or by an admin who asks it to fetch one. Nor is a sandbox made from a saved snapshot started on a host that would have to fetch it past the limit: another host is tried, and with none left the sandbox fails with `exhausted`.
 
 So saves and copies together may come to more than the limit on one host, up to twice it, where the copies were there before the saves.
 

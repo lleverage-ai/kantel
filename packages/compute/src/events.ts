@@ -58,7 +58,7 @@ export interface EventsOptions {
 	readonly secrets: StoredSecrets;
 	readonly sealer?: Sealer;
 	readonly live: LiveFeed;
-	readonly access: Pick<SandboxAccess, "canSee" | "canSeeEach" | "watcherInAccount">;
+	readonly access: Pick<SandboxAccess, "canSeeEach" | "watcherInAccount">;
 	readonly once: Idempotency["once"];
 }
 
@@ -101,7 +101,7 @@ const OUT_OF_ORDER_MS = 60_000;
 
 export function createEvents(options: EventsOptions): Events {
 	const { store, now, dispatcher, exporter, outbound, secrets, sealer, live, once } = options;
-	const { canSee, canSeeEach, watcherInAccount } = options.access;
+	const { canSeeEach, watcherInAccount } = options.access;
 
 	/**
 	 * How `once` keeps an answer holding a webhook's signing secret: sealed, as any secret answer. Without a key it is kept
@@ -218,17 +218,10 @@ export function createEvents(options: EventsOptions): Events {
 			const resolveVisibility = async (sandboxIds: readonly string[]): Promise<void> => {
 				const unseen = unique(sandboxIds.filter((id) => !seen.has(id)));
 				if (unseen.length === 0) return;
-				const byId = new Map((await store.sandboxesRead(unseen)).map((sandbox) => [sandbox.id, sandbox]));
-				await Promise.all(
-					unseen.map(async (id) => {
-						const sandbox = byId.get(id);
-						const visible =
-							sandbox === undefined
-								? !limited && (role === "owner" || role === "admin")
-								: await canSee(principal, sandbox, role);
-						seen.set(id, visible);
-					}),
-				);
+				const read = await store.sandboxesRead(unseen);
+				const visible = await canSeeEach(principal, read, role);
+				for (const id of unseen) seen.set(id, !limited && (role === "owner" || role === "admin"));
+				for (const [at, { id }] of read.entries()) seen.set(id, visible[at] === true);
 			};
 			if (query.sandboxId !== undefined) {
 				await resolveVisibility([query.sandboxId]);
