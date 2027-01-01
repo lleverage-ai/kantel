@@ -1,13 +1,12 @@
 package guest
 
 import (
-	"bytes"
 	"encoding/base64"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -34,14 +33,14 @@ const (
 	pemEnd   = "-----END CERTIFICATE-----"
 )
 
-// caNameEncoded is what a certificate's base64 has where it has caName, by where that falls in it.
-func caNameEncoded() (out [3]string) {
+// caNames are what a certificate's base64 has where it has caName, by where that falls in it.
+var caNames = func() (out [3]string) {
 	for at := range out {
 		encoded := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x00", at) + caName))
 		out[at] = encoded[(8*at+5)/6 : 8*(at+len(caName))/6]
 	}
 	return out
-}
+}()
 
 // splitBundle is a bundle's lines that aren't of Kantel's certificates, and those certificates.
 func splitBundle(bundle string) (others string, ours []string) {
@@ -78,9 +77,10 @@ func splitBundle(bundle string) (others string, ours []string) {
 	return kept.String(), ours
 }
 
+// namedKantel is read from the base64, as a bundle has more than a hundred to look at on every resume.
 func namedKantel(cert string) bool {
-	b, _ := pem.Decode([]byte(cert))
-	return b != nil && bytes.Contains(b.Bytes, []byte(caName))
+	body := strings.NewReplacer("\r", "", "\n", "").Replace(cert)
+	return slices.ContainsFunc(caNames[:], func(name string) bool { return strings.Contains(body, name) })
 }
 
 func certificates(text string) (out []string) {
@@ -191,8 +191,7 @@ func writeBundle(bundle, text string) error {
 // new certificates first of all, as the proxy intercepts already and the rest takes a second or more. It uses no tool an
 // image may lack but mkdir, cat, mv and rm.
 func EgressCAScript() string {
-	names := caNameEncoded()
-	return strings.NewReplacer("@MARK@", caMark, "@A@", names[0], "@B@", names[1], "@C@", names[2]).Replace(egressCAScript)
+	return strings.NewReplacer("@MARK@", caMark, "@A@", caNames[0], "@B@", caNames[1], "@C@", caNames[2]).Replace(egressCAScript)
 }
 
 const egressCAScript = `set -ef
