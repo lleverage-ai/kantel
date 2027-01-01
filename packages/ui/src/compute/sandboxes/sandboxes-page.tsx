@@ -171,9 +171,11 @@ export function SandboxesPage(props: SandboxesPageProps) {
 		...(canMake ? { n: () => openNew() } : {}),
 	});
 
+	// Snapshot age is the only filter that reads the clock: don't filter the whole list again every 30 s without it.
+	const snapshotNow = filters.snapshot === "all" ? 0 : now;
 	const shown = useMemo(
-		() => (sandboxes === undefined ? undefined : sandboxesShown(sandboxes, filters, now)),
-		[sandboxes, filters, now],
+		() => (sandboxes === undefined ? undefined : sandboxesShown(sandboxes, filters, snapshotNow)),
+		[sandboxes, filters, snapshotNow],
 	);
 	// Who made each one tells apart only where others can make them too.
 	const saysCreator = sandboxes !== undefined && (account.kind === "organisation" || creatorCount(sandboxes) > 1);
@@ -225,6 +227,7 @@ export function SandboxesPage(props: SandboxesPageProps) {
 					toolbar={(selection) => (
 						<SandboxToolbar
 							sandboxes={sandboxes}
+							matched={shown}
 							filters={filters}
 							viewerId={viewerId}
 							{...placeNames}

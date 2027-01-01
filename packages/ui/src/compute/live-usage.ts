@@ -58,6 +58,17 @@ export type LiveUsage =
  * graph draws. The newest point sets the window, not this browser's clock, so a clock that's off doesn't empty it.
  */
 export function mergeSeries(current: UsageSeries | undefined, next: UsageSeries, keepMs: number): UsageSeries {
+	if (
+		current !== undefined &&
+		next.points.length === 0 &&
+		next.intervalMs === current.intervalMs &&
+		(next.memLimitBytes === undefined || next.memLimitBytes === current.memLimitBytes) &&
+		(next.diskTotalBytes === undefined || next.diskTotalBytes === current.diskTotalBytes)
+	) {
+		const newest = current.points.at(-1)?.at;
+		const oldest = current.points[0]?.at;
+		if (newest === undefined || oldest === undefined || oldest > newest - keepMs) return current;
+	}
 	const byAt = new Map<number, UsagePoint>();
 	for (const point of current?.points ?? []) byAt.set(point.at, point);
 	for (const point of next.points) byAt.set(point.at, point);
@@ -123,6 +134,7 @@ export function useLiveUsage(
 		let stopped = false;
 		let cancel: (() => void) | undefined;
 		let series = kept.current?.id === id ? kept.current.series : undefined;
+		let ready = series !== undefined;
 		setState(series === undefined ? { status: "loading" } : { status: "ready", series });
 
 		const tick = async () => {
@@ -132,11 +144,17 @@ export function useLiveUsage(
 			try {
 				const next = await current(id, since, accountId);
 				if (stopped) return;
-				series = mergeSeries(series, next, keepMs);
-				kept.current = { id, series };
-				setState({ status: "ready", series });
+				const merged = mergeSeries(series, next, keepMs);
+				const changed = merged !== series;
+				series = merged;
+				if (changed || kept.current?.id !== id) kept.current = { id, series };
+				if (!ready || changed) {
+					ready = true;
+					setState({ status: "ready", series });
+				}
 			} catch (error) {
 				if (stopped) return;
+				ready = false;
 				setState(series === undefined ? { status: "error", error } : { status: "error", error, series });
 			}
 			if (!stopped) cancel = afterOnScreen(Date.now() + untilNextRead(pollMs), () => void tick());
