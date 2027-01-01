@@ -205,12 +205,14 @@ func (s *session) operation(ctx context.Context, m proto.Message) {
 		return
 	}
 	if first {
+		made := h.toMake(m)
 		go func() {
 			if m.Method == proto.MethodTemplateBuild {
 				h.templateBuilds.Add(1)
 				defer h.templateBuilds.Add(-1)
 			}
 			result, err := h.Call(op.ctx, m.Method, m.Params, s.progress(ctx, m.ID))
+			made()
 			h.operations.end(op, replyOf(result, err))
 		}()
 	}

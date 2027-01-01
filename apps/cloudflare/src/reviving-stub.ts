@@ -137,9 +137,9 @@ export function revivingStub(stub: SandboxBackend, sandboxes: Collection<StoredS
 			refuseHostSnapshot(ref);
 			return stub.deleteSnapshot(ref);
 		},
-		keepSnapshot: async (ref) => {
+		keepSnapshot: async (ref, options) => {
 			refuseHostSnapshot(ref);
-			return stub.keepSnapshot(ref);
+			return stub.keepSnapshot(ref, options);
 		},
 		exec: (id, request) => onMachine(id, () => stub.exec(id, request)),
 		readFile: (id, path, range) => onMachine(id, () => stub.readFile(id, path, range)),

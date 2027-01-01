@@ -18,6 +18,7 @@ import {
 	memoryCollection,
 	type NewestCursor,
 	type SavedForName,
+	type StoredAccount,
 	type StoredCommand,
 	type StoredDelivery,
 	type StoredEgressEntry,
@@ -46,6 +47,21 @@ const item = (id: string, group = "a", done = false, count = 0): Item => ({ id, 
 const ACCOUNTS = ["acc_a", "acc_b", "acc_del"];
 
 const ids = (records: readonly { readonly id: string }[]) => records.map((record) => record.id);
+
+/** An open account, as a save is let through in. */
+const ACCOUNT_A = {
+	id: "acc_a",
+	kind: "personal",
+	name: "A",
+	defaultVisibility: "private",
+	createdAt: 1,
+} as const satisfies StoredAccount;
+
+/** What a save replaced, where it was let through. */
+const replacedBy = (admitted: readonly StoredSnapshot[] | "closed" | undefined): readonly string[] => {
+	if (admitted === undefined || admitted === "closed") throw new Error(`The save wasn't let through: ${admitted}`);
+	return ids(admitted);
+};
 
 /** Picks from lists, the same each run. */
 function randomFrom(seed: number) {
@@ -904,6 +920,7 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 
 	it("lets a save through with what it replaces, each decided on the last, or writes nothing", async () => {
 		const { store } = await open();
+		await store.accounts.put(ACCOUNT_A);
 		const put = (id: string, fields: Partial<StoredSnapshot> = {}) =>
 			store.snapshots.put({
 				id,
@@ -1593,6 +1610,7 @@ for (const kind of testDatabaseKinds()) {
 			});
 			const retire = ({ named }: SavedForName) =>
 				named.map((snapshot) => ({ ...snapshot, state: "deleting" as const }));
+			await store.accounts.put(ACCOUNT_A);
 			await store.snapshots.put(save("snap_a", "ready"));
 			await store.snapshots.put(save("snap_b", "creating"));
 			// Its size measured meanwhile.
@@ -1612,6 +1630,53 @@ for (const kind of testDatabaseKinds()) {
 			meanwhile.push(() => other.snapshots.update("snap_d", (current) => ({ ...current, state: "deleting" })));
 			expect(await store.admitSavedSnapshot({ id: "snap_d", accountId: "acc_a", name: "one" }, retire)).toBeUndefined();
 			expect((await store.snapshots.get("snap_c"))?.state).toBe("ready");
+		});
+
+		it("lets no save through once its account is closing, closed or gone, however late", async () => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const meanwhile: (() => Promise<unknown>)[] = [];
+			const held = createSqlComputeStore({
+				...database.driver,
+				async batchQuery(statements) {
+					await meanwhile.shift()?.();
+					return (await database.driver.batchQuery?.(statements)) ?? [];
+				},
+			});
+			for (const store of [held, createMemoryStore()]) {
+				const put = (id: string, state: StoredSnapshot["state"]) =>
+					store.snapshots.put({
+						id,
+						accountId: "acc_a",
+						sandboxType: "microvm",
+						kind: "saved",
+						name: "one",
+						state,
+						memory: false,
+						createdAt: 100,
+					});
+				const admit = () =>
+					store.admitSavedSnapshot({ id: "snap_new", accountId: "acc_a", name: "one" }, ({ named }) =>
+						named.map((snapshot) => ({ ...snapshot, state: "deleting" })),
+					);
+				await put("snap_old", "ready");
+				await put("snap_new", "creating");
+				for (const over of [{ closingAt: 5 }, { closedAt: 5 }]) {
+					await store.accounts.put({ ...ACCOUNT_A, ...(store === held ? {} : over) });
+					// In SQL, once the save has read what it is to replace.
+					if (store === held) meanwhile.push(() => store.accounts.put({ ...ACCOUNT_A, ...over }));
+					expect(await admit()).toBe("closed");
+				}
+				await store.accounts.delete("acc_a");
+				expect(await admit()).toBe("closed");
+				// What it was to replace stays.
+				expect((await store.snapshots.get("snap_old"))?.state).toBe("ready");
+				expect((await store.snapshots.get("snap_new"))?.state).toBe("creating");
+				// A name that looks like the field is none.
+				await store.accounts.put({ ...ACCOUNT_A, name: '"closingAt":1' });
+				expect(replacedBy(await admit())).toEqual(["snap_old"]);
+			}
 		});
 
 		it("decides a save again where the one it replaces has made way for another, or one more is saved", async () => {
@@ -1645,6 +1710,7 @@ for (const kind of testDatabaseKinds()) {
 				if (named.length === 0 && count >= 2) throw new Error("full");
 				return named.map((snapshot) => ({ ...snapshot, state: "deleting" as const }));
 			};
+			await other.accounts.put(ACCOUNT_A);
 			await put("snap_old", "one");
 			await put("snap_x", "x");
 			await put("snap_new", "one", "creating");
@@ -1667,7 +1733,7 @@ for (const kind of testDatabaseKinds()) {
 				await other.snapshots.delete("snap_x");
 				await put("snap_first", "one");
 			});
-			expect(ids((await store.admitSavedSnapshot(saving, twoAtMost)) ?? [])).toEqual(["snap_first"]);
+			expect(replacedBy(await store.admitSavedSnapshot(saving, twoAtMost))).toEqual(["snap_first"]);
 			expect(seen).toEqual([
 				{ named: [], count: 1 },
 				{ named: ["snap_first"], count: 1 },
@@ -1719,20 +1785,21 @@ for (const kind of testDatabaseKinds()) {
 			});
 			const retire = ({ named }: SavedForName) =>
 				named.map((snapshot) => ({ ...snapshot, state: "deleting" as const }));
+			await store.accounts.put(ACCOUNT_A);
 			// Its record marked by the other, or gone altogether.
 			for (const gone of [false, true]) {
 				const [old, first, second] = [`snap_old_${gone}`, `snap_first_${gone}`, `snap_second_${gone}`];
 				await store.snapshots.put(save(old, "ready"));
 				await store.snapshots.put(save(first, "creating"));
 				await store.snapshots.put(save(second, "creating"));
-				let others: readonly StoredSnapshot[] | undefined;
+				let others: readonly string[] = [];
 				after.push(async () => {
-					others = await other.admitSavedSnapshot({ id: second, accountId: "acc_a", name: "one" }, retire);
+					others = replacedBy(await other.admitSavedSnapshot({ id: second, accountId: "acc_a", name: "one" }, retire));
 					if (gone) await other.snapshots.delete(first);
 				});
 				const replaced = await store.admitSavedSnapshot({ id: first, accountId: "acc_a", name: "one" }, retire);
-				expect(ids(replaced ?? [])).toEqual([old]);
-				expect(ids(others ?? [])).toEqual([first]);
+				expect(replacedBy(replaced)).toEqual([old]);
+				expect(others).toEqual([first]);
 				expect(ids(await store.snapshots.list({ state: "ready" }))).toEqual([second]);
 				await store.snapshots.delete(second);
 			}
@@ -1928,6 +1995,7 @@ for (const kind of testDatabaseKinds()) {
 			});
 			const soon = (then: () => Promise<unknown>) => new Promise((resolve) => setTimeout(resolve, 100)).then(then);
 			const ready = async () => ids(await store.snapshots.list({ state: "ready" }));
+			await store.accounts.put(ACCOUNT_A);
 			// Two for a name nobody has: the second finds it taken.
 			await store.snapshots.put(save("snap_a", "creating"));
 			await store.snapshots.put(save("snap_b", "creating"));
@@ -1951,6 +2019,39 @@ for (const kind of testDatabaseKinds()) {
 			]);
 			expect(await ready()).toEqual(["snap_b"]);
 			expect(await store.snapshots.get("snap_a")).toMatchObject({ state: "deleting", sizeBytes: 7 });
+		});
+
+		it("lets a save through or has its account's deletion find it, where the two meet as they write", async () => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			// Held open a while on Postgres once the save is made ready, before that is committed.
+			const held = createSqlComputeStore({
+				...database.driver,
+				batchQuery(statements) {
+					if (database.driver.batchQuery === undefined) throw new Error("no batchQuery");
+					if (database.driver.dialect !== "postgres") return database.driver.batchQuery(statements);
+					const slowly = [...statements, { sql: "SELECT pg_sleep(0.3)" }];
+					return database.driver.batchQuery(slowly).then((answers) => answers.slice(0, -1));
+				},
+			});
+			const store = createSqlComputeStore(database.driver);
+			await store.accounts.put(ACCOUNT_A);
+			await store.snapshots.put({
+				id: "snap_a",
+				accountId: "acc_a",
+				sandboxType: "microvm",
+				kind: "saved",
+				name: "one",
+				state: "creating",
+				memory: false,
+				createdAt: 100,
+			});
+			const saving = held.admitSavedSnapshot({ id: "snap_a", accountId: "acc_a", name: "one" }, () => []);
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			await store.accounts.update("acc_a", (account) => ({ ...account, closingAt: 5 }));
+			const found = await store.snapshots.hasAny({ accountId: "acc_a", kind: "saved", state: "ready" });
+			expect(found).toBe((await saving) !== "closed");
 		});
 
 		it("propagates database errors instead of silently falling back to a full-kind scan", async () => {

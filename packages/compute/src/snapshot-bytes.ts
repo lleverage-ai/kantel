@@ -4,7 +4,7 @@
  * on them, by a delete or by expiry (`snapshot-expiry.ts`).
  */
 import { KantelError } from "@kantel/contracts";
-import type { SandboxBackend } from "./backend.ts";
+import { type SandboxBackend, SNAPSHOT_MAKING_FEATURE } from "./backend.ts";
 import type { DiskHolders } from "./disk-holders.ts";
 import { goneAlready } from "./disk-holdings.ts";
 import type { HostRegistry } from "./host-registry.ts";
@@ -18,6 +18,7 @@ import type { GatewayWork } from "./work.ts";
 export {
 	RETIRE_LEASE_MS,
 	SAVE_ADMISSION_LEASE_MS,
+	SAVE_TAKING_MS,
 	SNAPSHOT_EXPIRY_EVERY_MS,
 	SNAPSHOT_EXPIRY_START_DELAY_MS,
 } from "./snapshot-expiry.ts";
@@ -39,15 +40,20 @@ export interface SnapshotBytesOptions {
 
 /** What a save is let through on (`admitSave`). */
 export interface SaveTerms {
+	/** Its record as stored before its host was asked for its bytes, where it was. */
+	readonly reserved?: StoredSnapshot | undefined;
 	/** The saved snapshot it replaces, as last read, whose bytes don't count against it. */
 	readonly replacing: StoredSnapshot | undefined;
-	/** Refuses it, once stored, where its account takes nothing new (`AccountFence.holdSnapshot`). */
-	readonly hold: (snapshot: StoredSnapshot) => Promise<void>;
+	/** What it is refused with where its account takes nothing new (`AccountFence.accountClosed`). */
+	readonly closed: () => KantelError;
 	/** Those it replaces, of what its account has saved as it is let through; throws to refuse it. */
 	readonly replaces: (saved: SavedForName) => readonly StoredSnapshot[];
 }
 
-export interface SnapshotBytes extends SnapshotCopyKeeping, SnapshotSizes, Pick<SnapshotExpiry, "expireSnapshots"> {
+export interface SnapshotBytes
+	extends SnapshotCopyKeeping,
+		SnapshotSizes,
+		Pick<SnapshotExpiry, "expireSnapshots" | "withdrawSave"> {
 	hostOfSnapshot(snapshot: StoredSnapshot): Promise<string | undefined>;
 	holdsMemory(snapshot: StoredSnapshot): Promise<boolean>;
 	/** Lets a stored save through or refuses it; answers the saved snapshots it replaced, still to be deleted. */
@@ -155,19 +161,25 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 	 * Deletes a snapshot's bytes on the host they were taken on (its ref's, or `hostId` for a ref naming none), and the
 	 * copies other hosts fetched of it, or are fetching (`disk-holders.ts`, kind `snapshot`: the holders recorded as copies
 	 * of this ref, never of another ref that shares its host's ID). Bytes their host no longer has count as deleted, as do
-	 * those of a host that is revoked, which never answers again; any other failure on the host they were taken on is
+	 * those of a host that is revoked, which never answers again, but not those a host may be making yet (`taking`), where
+	 * it can't say that it isn't; any other failure on the host they were taken on is
 	 * thrown, once the copies have been seen to, for the snapshot's record to be kept and this tried again.
 	 *
 	 * A copy that can't be deleted now doesn't keep the snapshot's record: its holder stays, owing the deletion
 	 * (`deleteSnapshotCopies`). One recorded only just as this ran is deleted once the sweep finds it with no record, or
 	 * its host reports it (`DiskHolders.recordHoldings`).
 	 */
-	async function deleteSnapshotBytes(bytes: { readonly ref: string; readonly hostId?: string }): Promise<void> {
-		const { ref } = bytes;
+	async function deleteSnapshotBytes(
+		bytes: Pick<StoredSnapshot, "hostId" | "taking"> & { readonly ref: string },
+	): Promise<void> {
+		const { ref, taking } = bytes;
 		const named = hostRef(bytes) ?? ref;
 		const failed = await backend.deleteSnapshot(named).then(
 			() => undefined,
-			async (error: unknown) => (goneAlready(error) || (await hostState(named)) === "revoked" ? undefined : { error }),
+			async (error: unknown) => {
+				if (goneAlready(error) && (taking !== true || (await saysMaking(named)))) return undefined;
+				return (await hostState(named)) === "revoked" ? undefined : { error };
+			},
 		);
 		const hostId = refHost(named);
 		if (hostId !== undefined) {
@@ -182,6 +194,15 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 		if (failed !== undefined) throw failed.error;
 	}
 
+	/** Whether the host a ref names would say so of a snapshot it is still making, asked to delete it. */
+	const saysMaking = async (ref: string) => {
+		const hostId = refHost(ref);
+		const { hosts } = await backend.capabilities();
+		// A backend's own hosts that say nothing of features, or whose refs name none (the stub), have none coming.
+		const features = hosts.find((host) => host.id === hostId)?.features;
+		return hostId === undefined || features?.includes(SNAPSHOT_MAKING_FEATURE) === true;
+	};
+
 	const hostState = async (ref: string) => {
 		const hostId = refHost(ref);
 		return hostId === undefined ? undefined : (await store.hosts.get(hostId))?.state;
@@ -193,11 +214,11 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 	 * settling too has no need of them, so of two that go at once one always deletes them.
 	 */
 	async function releaseBytes(snapshot: StoredSnapshot): Promise<boolean> {
-		const { id, ref, hostId } = snapshot;
+		const { id, ref, hostId, taking } = snapshot;
 		try {
 			const others = ref === undefined ? [] : await store.snapshots.list({ ref });
 			if (ref !== undefined && others.every((other) => other.id === id || other.retiring?.settling === true)) {
-				await deleteSnapshotBytes({ ref, ...(hostId === undefined ? {} : { hostId }) });
+				await deleteSnapshotBytes({ ref, hostId, taking });
 			}
 			await passMemoryOn(snapshot);
 			await store.snapshots.deleteIf(id, (latest) => latest.state === "deleting");
@@ -235,8 +256,8 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 
 	/**
 	 * Admits a save's record against its host's limit on saved snapshot bytes (`savedBytesOver`): stored first,
-	 * `creating`, so every other save counts it from then on, on any gateway; then the account's total read again with
-	 * it in, and the record made `ready` only when that fits. Of two saves at once, the one that reads second counts
+	 * `creating` with what its bytes take (over `reserved`, unless that has gone), so every other save counts it from then
+	 * on, on any gateway; then the account's total read again with it in, and the record made `ready` only when that fits. Of two saves at once, the one that reads second counts
 	 * both: both may be refused, never both let through. Refused, or failing on the way, the record is taken back
 	 * (`withdrawSave`) and the error thrown. One whose gateway died on the way is taken back by the sweep once it is
 	 * `SAVE_ADMISSION_LEASE_MS` old; `ready` is written only over `creating` (compare-and-set), so an admission the sweep
@@ -247,17 +268,31 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 	 */
 	async function admitSave(
 		snapshot: StoredSnapshot,
-		{ replacing, hold, replaces }: SaveTerms,
+		{ reserved, replacing, closed, replaces }: SaveTerms,
 	): Promise<readonly StoredSnapshot[]> {
-		await store.snapshots.put({ ...snapshot, state: "creating" });
+		const gone = () =>
+			new KantelError("conflict", "The snapshot was deleted, or given up on, while it was being saved");
+		const creating: StoredSnapshot = { ...snapshot, state: "creating" };
+		if (reserved === undefined) await store.snapshots.put(creating);
 		try {
-			await hold(snapshot);
+			const stored =
+				reserved === undefined
+					? creating
+					: await store.snapshots.update(
+							snapshot.id,
+							(latest) => (latest.state === "creating" ? creating : undefined),
+							reserved,
+						);
+			if (stored === undefined) {
+				// Whatever deleted it may have come before its bytes did.
+				await releaseRef(snapshot);
+				throw gone();
+			}
 			const over = await sizes.savedBytesOver(snapshot.accountId, await hostOfSnapshot(snapshot), replacing, snapshot);
 			if (over !== undefined) throw over;
 			const replaced = await store.admitSavedSnapshot(snapshot, (saved) => replaces(saved).map(settling));
-			if (replaced === undefined) {
-				throw new KantelError("conflict", "The snapshot was deleted, or given up on, while it was being saved");
-			}
+			if (replaced === "closed") throw closed();
+			if (replaced === undefined) throw gone();
 			return replaced;
 		} catch (error) {
 			await withdrawSave(snapshot.id).catch(() => undefined);
@@ -269,6 +304,7 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 		...copies,
 		...sizes,
 		expireSnapshots,
+		withdrawSave,
 		hostOfSnapshot,
 		holdsMemory,
 		admitSave,

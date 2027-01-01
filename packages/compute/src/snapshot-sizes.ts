@@ -144,7 +144,7 @@ export function createSnapshotSizes(
 	async function withFullSizes(hostId: string, saved: readonly StoredSnapshot[]): Promise<readonly StoredSnapshot[]> {
 		const legacy: StoredSnapshot[] = [];
 		for (const record of saved) {
-			if (record.fullSizeBytes !== undefined || record.state === "deleting" || record.ref === undefined) continue;
+			if (record.fullSizeBytes !== undefined || record.state !== "ready" || record.ref === undefined) continue;
 			if ((await hostOfSnapshot(record)) === hostId) legacy.push(record);
 		}
 		if (legacy.length === 0) return saved;

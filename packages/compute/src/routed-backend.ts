@@ -295,7 +295,7 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 			offered((await on(id)).processes, "This sandbox's backend can't list its processes")(id, limit),
 		),
 		takeSnapshot: async (id, options) => (await on(id)).takeSnapshot(id, options),
-		keepSnapshot: (ref) => forRef(ref).keepSnapshot(ref),
+		keepSnapshot: (ref, options) => forRef(ref).keepSnapshot(ref, options),
 		listSnapshotFiles: (ref, path, page) => forRef(ref).listSnapshotFiles(ref, path, page),
 		readSnapshotFile: (ref, path) => forRef(ref).readSnapshotFile(ref, path),
 		deleteSnapshot: (ref) => forRef(ref).deleteSnapshot(ref),

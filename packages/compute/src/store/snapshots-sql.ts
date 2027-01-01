@@ -44,6 +44,9 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 		"UPDATE compute_api_records SET data = ?, version = version + 1 WHERE kind = 'snapshots' AND id = ? AND version = ?";
 	const isReady = `${textField(postgres, "state")} = 'ready'`;
 	const isNamed = `${isReady} AND ${textField(postgres, "name")} = ?`;
+	/** The account bound takes a new saved snapshot (`takesSaves` in memory): open, and its deletion not being decided. */
+	const takesSaves = `SELECT 1 AS yes FROM compute_api_records WHERE kind = 'accounts' AND id = ?
+		AND ${textField(postgres, "closedAt")} IS NULL AND ${textField(postgres, "closingAt")} IS NULL`;
 	const jsonRow = "(seq, version, data)";
 	/**
 	 * One row, however many an account has saved: how many are ready, and the records of a name and of one ID, whole. No
@@ -330,10 +333,16 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 				const data = JSON.stringify({ ...saving, state: "ready" } satisfies StoredSnapshot);
 				const writes = [id, ...replaced.map((record) => record.id)];
 				// On Postgres, saves of one account take turns, and what is to be written is held from here: so what the first
-				// write finds as read still is for the rest. SQLite has one writer at a time.
+				// write finds as read still is for the rest. So is its account's row: a deletion's `closingAt` waits for this to
+				// be committed, and then finds the save, or is committed already, and that write, whose own snapshot is taken
+				// after the lock, finds it. SQLite has one writer at a time.
 				const turn = postgres
 					? [
 							{ sql: "SELECT pg_advisory_xact_lock(731610203, hashtext(?))", params: [accountId] },
+							{
+								sql: "SELECT id FROM compute_api_records WHERE kind = 'accounts' AND id = ? FOR SHARE",
+								params: [accountId],
+							},
 							{
 								sql: `SELECT id FROM compute_api_records WHERE kind = 'snapshots' AND id IN (${writes.map(() => "?").join(", ")}) ORDER BY id FOR UPDATE`,
 								params: writes,
@@ -343,7 +352,7 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 				const answers = await driver.batchQuery([
 					...turn,
 					{
-						sql: `${writeAsRead} AND ${savedAsRead} RETURNING id`,
+						sql: `${writeAsRead} AND ${savedAsRead} AND EXISTS (${takesSaves}) RETURNING id`,
 						params: [
 							data,
 							id,
@@ -355,6 +364,7 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 							named.length,
 							accountId,
 							"saved",
+							accountId,
 						],
 					},
 					...replaced.map((record) => ({
@@ -364,6 +374,7 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 				]);
 				// By that write's own answer: read back, the save may have been replaced by another already.
 				if ((answers[turn.length]?.length ?? 0) > 0) return replaced;
+				if ((await driver.query(takesSaves, [accountId])).length === 0) return "closed";
 			}
 			throw new Error(
 				`The account's saved snapshots kept changing as one was saved; gave up after ${UPDATE_ATTEMPTS} tries`,

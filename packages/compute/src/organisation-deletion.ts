@@ -79,7 +79,7 @@ export function createOrganisationDeletion(options: OrganisationDeletionOptions)
 	async function holdsItsPeoples(accountId: string): Promise<boolean> {
 		return (
 			(await undeleted({ accountId })).length > 0 ||
-			(await store.snapshots.list({ accountId, kind: "saved" })).some(({ state }) => state !== "deleting") ||
+			(await store.snapshots.hasAny({ accountId, kind: "saved", state: "ready" })) ||
 			(await store.bundles.list({ accountId })).length > 0
 		);
 	}

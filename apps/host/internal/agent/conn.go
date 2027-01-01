@@ -413,7 +413,7 @@ func (s *session) text(ctx context.Context, m proto.Message, update Updater) {
 			s.operation(ctx, m)
 			return
 		}
-		go s.call(ctx, m, update)
+		go s.call(ctx, m, update, s.host.toMake(m))
 	case "result":
 		// The answer to one of the host's own calls (secrets.fetch).
 		s.calls.deliver(m)
@@ -516,7 +516,8 @@ func protoError(err error) *proto.Error {
 	return &proto.Error{Code: proto.ErrInternal, Message: err.Error()}
 }
 
-func (s *session) call(ctx context.Context, m proto.Message, update Updater) {
+// call does a call and answers it. made, from toMake, is called once what it makes is made, or won't be.
+func (s *session) call(ctx context.Context, m proto.Message, update Updater, made func()) {
 	if m.Method == proto.MethodTemplateBuild {
 		s.host.templateBuilds.Add(1)
 		defer s.host.templateBuilds.Add(-1)
@@ -558,6 +559,7 @@ func (s *session) call(ctx context.Context, m proto.Message, update Updater) {
 	default:
 		result, err = s.host.Call(callCtx, m.Method, m.Params, s.progress(ctx, m.ID))
 	}
+	made()
 	s.answer(ctx, m, replyOf(result, err))
 	if start != nil {
 		start()

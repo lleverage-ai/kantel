@@ -181,7 +181,7 @@ describe("hosts", () => {
 
 	it("takes back a save its gateway left being admitted, once its lease is past, freeing its bytes", async () => {
 		const memory = createMemoryStore();
-		// The gateway dies once the save is stored `creating`: nothing it writes after lands.
+		// The gateway dies once the save is stored `creating` with its bytes: nothing it writes after lands.
 		const died = { yes: false };
 		const store: ComputeStore = {
 			...memory,
@@ -190,11 +190,12 @@ describe("hosts", () => {
 				put: async (record) => {
 					if (died.yes) throw new Error("the gateway died");
 					await memory.snapshots.put(record);
-					if (record.state === "creating") died.yes = true;
 				},
 				update: async (id, change) => {
 					if (died.yes) throw new Error("the gateway died");
-					return memory.snapshots.update(id, change);
+					const written = await memory.snapshots.update(id, change);
+					if (written?.state === "creating") died.yes = true;
+					return written;
 				},
 			},
 			admitSavedSnapshot: async (saving, admit) => {
@@ -242,9 +243,10 @@ describe("hosts", () => {
 			...memory,
 			snapshots: {
 				...memory.snapshots,
-				put: async (record) => {
-					await memory.snapshots.put(record);
-					if (record.state === "creating") stored = true;
+				update: async (id, change) => {
+					const written = await memory.snapshots.update(id, change);
+					if (written?.state === "creating") stored = true;
+					return written;
 				},
 			},
 			hosts: {

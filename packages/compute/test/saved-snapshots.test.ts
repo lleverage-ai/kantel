@@ -102,7 +102,7 @@ describe("sandboxes", () => {
 		// The stopped sandbox's newest snapshot, kept: the save's ref is the kept one, not the stop's.
 		const stopped = await tom.saveSnapshot({ name: "stopped", sandboxId: vm.id });
 		expect(keep).toHaveBeenCalledTimes(1);
-		expect(keep).toHaveBeenLastCalledWith(firstRef);
+		expect(keep.mock.lastCall?.[0]).toBe(firstRef);
 		const stoppedRef = await refOf(stopped.id);
 		expect(stoppedRef).toBe((await keep.mock.results[0]?.value)?.ref);
 		expect(stoppedRef).not.toBe(firstRef);
@@ -115,7 +115,7 @@ describe("sandboxes", () => {
 		await tom.writeFile(vm.id, { path: "app.txt", content: "v2" });
 		await tom.stopSandbox(vm.id, { wait: true });
 		const history = await tom.saveSnapshot({ name: "history", sandboxId: vm.id, snapshotId: first.latestSnapshotId });
-		expect(keep).toHaveBeenLastCalledWith(firstRef);
+		expect(keep.mock.lastCall?.[0]).toBe(firstRef);
 		const historyRef = await refOf(history.id);
 		expect(new Set([firstRef, stoppedRef, historyRef]).size).toBe(3);
 
@@ -218,12 +218,7 @@ describe("sandboxes", () => {
 		await tom.saveSnapshot({ name: "with-memory", sandboxId: vm.id, memory: true });
 		await tom.takeSnapshot(vm.id, {});
 		await tom.takeSnapshot(vm.id, { memory: true });
-		expect(take.mock.calls.map(([, options]) => options)).toEqual([
-			{ memory: false },
-			{ memory: true },
-			{ memory: false },
-			{ memory: true },
-		]);
+		expect(take.mock.calls.map(([, options]) => options?.memory)).toEqual([false, true, false, true]);
 	});
 
 	it("keeps a pause's memory when it is saved, so a sandbox made from the save is its machine too", async () => {

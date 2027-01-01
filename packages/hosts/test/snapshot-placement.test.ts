@@ -3,7 +3,7 @@
 // with none, another eligible host that fetches saved snapshots, told to fetch it and waited for until it reports it,
 // the create's startup saying how long that took. A saved snapshot's ref is its ID alone on a host that syncs them, and
 // `{hostId}/{snapshotId}` as before elsewhere and for refs from before, whose host is then its one holder.
-import type { SandboxBackend, SandboxSpec, SnapshotCopies } from "@kantel/compute";
+import type { KeepSnapshotOptions, SandboxBackend, SandboxSpec, SnapshotCopies } from "@kantel/compute";
 import { isKantelError, KantelError, placementReasonOf } from "@kantel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostBackend } from "../src/backend.ts";
@@ -226,6 +226,39 @@ describe("snapshot refs", () => {
 		// A call to a snapshot's host names it there; its ID alone names none.
 		await expect(backend.listSnapshotFiles(taken.ref, "/")).rejects.toMatchObject({ code: "not_found" });
 	});
+});
+
+describe("what a save reserves", () => {
+	it.each([true, false])(
+		"is the ref its host is then asked for, and nothing is asked where it can't (sync: %s)",
+		async (sync) => {
+			const { store, service, backend } = await setup();
+			const host = await addHost(store, service, "host_a", { sync });
+			const { fromSnapshot: _from, ...fresh } = spec(["host_a"], SNAPSHOT);
+			await backend.create(fresh);
+			host.answer = (method) =>
+				method === "snapshot.save" || method === "snapshot.keep"
+					? { id: (host.calls.at(-1)?.params as { snapshotId?: string } | undefined)?.snapshotId, sizeBytes: 1 }
+					: undefined;
+			const asked = () => host.calls.filter(({ method }) => method.startsWith("snapshot.")).length;
+			for (const [at, ask] of [
+				(options: KeepSnapshotOptions) => backend.takeSnapshot("sbx_new", options),
+				(options: KeepSnapshotOptions) => backend.keepSnapshot("host_a/snap_0123456789abcdef", options),
+			].entries()) {
+				let reserved: unknown;
+				const taken = await ask({
+					reserve: async (bytes) => {
+						expect(asked()).toBe(at);
+						reserved = bytes;
+					},
+				});
+				expect(reserved).toEqual({ ref: taken?.ref, hostId: "host_a" });
+				const refused = ask({ reserve: () => Promise.reject(new Error("the store is away")) });
+				await expect(refused).rejects.toThrow("the store is away");
+				expect(asked()).toBe(at + 1);
+			}
+		},
+	);
 });
 
 describe("a create from a saved snapshot", () => {

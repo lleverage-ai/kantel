@@ -337,6 +337,7 @@
 						"exec-output",
 						"processes",
 						"snapshot-keep",
+						"snapshot-making",
 						"snapshot-sizes",
 						"guest-health",
 						"exit-stamps",

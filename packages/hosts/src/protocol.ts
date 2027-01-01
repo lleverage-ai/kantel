@@ -367,6 +367,11 @@ export const HOST_FEATURES = {
 	 */
 	snapshotKeep: "snapshot-keep",
 	/**
+	 * `snapshot.delete` of a snapshot a save or keep under way there is still to make is refused (`conflict`): so one
+	 * answered `not_found` isn't there, and nothing under way will make it. A host without it may have one coming.
+	 */
+	snapshotMaking: "snapshot-making",
+	/**
 	 * `snapshot.list` answers each snapshot as it is on the host's disk now, not as it was made: `sizeBytes` all its files
 	 * take (allocated blocks, no memory still in RAM), `uniqueBytes` what of that no other snapshot shares, and beside the
 	 * list, `shared` (`HostSharedBytes`): the files several hold, by set of holders. Kantel counts each group once, for the

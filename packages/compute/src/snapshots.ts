@@ -4,10 +4,10 @@
  * `snapshot-outcomes.ts`'s to say, and how the API answers them `snapshot-views.ts`'s.
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
-import { AUTOMATIC_SNAPSHOT_TTL_MS, KantelError, placementError } from "@kantel/contracts";
+import { AUTOMATIC_SNAPSHOT_TTL_MS, isKantelError, KantelError, placementError } from "@kantel/contracts";
 import type { AccountFence } from "./account-fence.ts";
 import { actingAccount, type Principal, requireScope, roleIn } from "./auth.ts";
-import { hostNotConnected, type SandboxBackend, type SnapshotMadeOn } from "./backend.ts";
+import { hostNotConnected, type KeepSnapshotOptions, type SandboxBackend, type SnapshotMadeOn } from "./backend.ts";
 import { diskSyncOf } from "./capabilities.ts";
 import type { DiskHolders } from "./disk-holders.ts";
 import type { Events } from "./events.ts";
@@ -21,7 +21,7 @@ import { collectPage, encodeNewestCursor, parseNewestCursor } from "./paging.ts"
 import { pooled } from "./pools.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
-import type { SnapshotBytes } from "./snapshot-bytes.ts";
+import { SAVE_TAKING_MS, type SnapshotBytes } from "./snapshot-bytes.ts";
 import {
 	becomesNewest,
 	leastMemory,
@@ -58,6 +58,9 @@ interface SavedBytes
 	readonly machine: ReturnType<typeof recordedMachine>;
 }
 
+/** Stores a save's record with its bytes' ref, before its host is asked for them (`KeepSnapshotOptions.reserve`). */
+type Reserve = NonNullable<KeepSnapshotOptions["reserve"]>;
+
 type SnapshotRoutes =
 	| "listSnapshots"
 	| "takeSnapshot"
@@ -87,7 +90,7 @@ export interface SnapshotsOptions {
 	>;
 	readonly diskHolders: DiskHolders;
 	readonly snapshotBytes: SnapshotBytes;
-	readonly fence: Pick<AccountFence, "holdSnapshot">;
+	readonly fence: Pick<AccountFence, "accountClosed" | "holdSnapshot">;
 	readonly makers: Pick<Makers, "actorOf">;
 	readonly once: Idempotency["once"];
 	readonly emit: Events["emit"];
@@ -134,8 +137,9 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		releaseRef,
 		savedBytesOver,
 		sendSnapshotFetch,
+		withdrawSave,
 	} = options.snapshotBytes;
-	const { holdSnapshot } = options.fence;
+	const { accountClosed, holdSnapshot } = options.fence;
 	const { actorOf } = options.makers;
 	const { newView, oneView, pageView } = createSnapshotViews(options);
 
@@ -307,10 +311,11 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		source: StoredSnapshot,
 		current: StoredSandbox,
 		replacing: StoredSnapshot | undefined,
+		reserve: Reserve,
 	): Promise<SavedBytes> {
 		const from = readyRef(source);
 		await requireSnapshotHostReachable(from);
-		const kept = await backend.keepSnapshot(from);
+		const kept = await backend.keepSnapshot(from, { reserve });
 		const same = {
 			// Its source's own time: unknown for one saved before this was kept.
 			takenAt: source.takenAt ?? (source.kind === "automatic" ? source.createdAt : undefined),
@@ -345,6 +350,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		current: StoredSandbox,
 		withMemory: boolean,
 		replacing: StoredSnapshot | undefined,
+		reserve: Reserve,
 	): Promise<SavedBytes> {
 		// Stopped with no snapshot of that (it couldn't be saved): its host has its disk, to save now.
 		const onDisk = current.hostId !== undefined && (current.state === "stopped" || current.state === "paused");
@@ -356,8 +362,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		// At the host's limit already: nothing is taken.
 		const full = await savedBytesOver(current.accountId, current.hostId, replacing);
 		if (full !== undefined) throw full;
-		const taken = await backend.takeSnapshot(current.id, { memory: withMemory });
-		await requireSameTier(current, taken);
+		const taken = await backend.takeSnapshot(current.id, { memory: withMemory, reserve });
 		return {
 			ref: taken.ref,
 			hostId: taken.hostId,
@@ -393,7 +398,9 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 				snapshot.accountId === account.id &&
 				(query.kind === undefined || snapshot.kind === query.kind) &&
 				(query.sandboxId === undefined || snapshot.sandboxId === query.sandboxId) &&
-				snapshot.state !== "deleting";
+				snapshot.state !== "deleting" &&
+				// One still being saved is no snapshot yet.
+				snapshot.state !== "creating";
 			const page = await collectPage({
 				size,
 				start: after,
@@ -505,15 +512,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 				// the sandbox is now.
 				const type = source?.sandboxType ?? current.type;
 				const minMemoryMb = leastMemory(body.minMemoryMb, type, existing);
-				const bytes =
-					source === undefined
-						? await takeForSave(current, body.memory === true, existing)
-						: await copyForSave(source, current, existing);
-				const { ref, hostId, sizeBytes, fullSizeBytes, base, memory, takenAt, made, machine } = bytes;
-				const savedAt = now();
-				// Stored and counted before it's let through, so saves at once can't pass the limit together; refused, its
-				// new bytes go again (a shared source's stay).
-				const snapshot: StoredSnapshot = {
+				const own = {
 					id: randomId("snap"),
 					accountId: current.accountId,
 					kind: "saved",
@@ -522,24 +521,60 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 					...(body.labels === undefined ? {} : { labels: body.labels }),
 					sandboxId: current.id,
 					sandboxType: type,
-					state: "ready",
 					trigger: "save",
-					memory,
-					...machine,
 					...(minMemoryMb === undefined ? {} : { minMemoryMb }),
-					sizeBytes,
-					...(fullSizeBytes === undefined ? {} : { fullSizeBytes }),
-					createdAt: savedAt,
-					...(source === undefined ? { takenAt: savedAt } : takenAt === undefined ? {} : { takenAt }),
 					createdBy: actorOf(principal),
-					ref,
-					...(hostId === undefined ? {} : { hostId }),
-					...(base === undefined ? {} : { base }),
-					...made,
-					// A copy's is its source's: the pool it was taken in.
-					...pooled(source?.poolId ?? (await poolOfTaken(current, ref))),
+				} satisfies Partial<StoredSnapshot>;
+				// On record before its host is asked for its bytes, so the sweep finds them should this gateway go.
+				let reserved: StoredSnapshot | undefined;
+				const reserve: Reserve = async (at) => {
+					const record: StoredSnapshot = {
+						...own,
+						...at,
+						state: "creating",
+						taking: true,
+						memory: false,
+						createdAt: now() + SAVE_TAKING_MS,
+					};
+					await store.snapshots.put(record);
+					reserved = record;
 				};
-				const replaced = await admitSave(snapshot, { replacing: existing, hold: holdSnapshot, replaces });
+				let bytes: SavedBytes | undefined;
+				let snapshot: StoredSnapshot;
+				try {
+					bytes =
+						source === undefined
+							? await takeForSave(current, body.memory === true, existing, reserve)
+							: await copyForSave(source, current, existing, reserve);
+					const { ref, hostId, sizeBytes, fullSizeBytes, base, memory, takenAt, made, machine } = bytes;
+					if (source === undefined)
+						await requireSameTier(current, { ref, ...(hostId === undefined ? {} : { hostId }) });
+					const savedAt = now();
+					// Stored and counted before it's let through, so saves at once can't pass the limit together; refused, its
+					// new bytes go again (a shared source's stay).
+					snapshot = {
+						...own,
+						state: "ready",
+						memory,
+						...machine,
+						sizeBytes,
+						...(fullSizeBytes === undefined ? {} : { fullSizeBytes }),
+						createdAt: savedAt,
+						...(source === undefined ? { takenAt: savedAt } : takenAt === undefined ? {} : { takenAt }),
+						ref,
+						...(hostId === undefined ? {} : { hostId }),
+						...(base === undefined ? {} : { base }),
+						...made,
+						// A copy's is its source's: the pool it was taken in.
+						...pooled(source?.poolId ?? (await poolOfTaken(current, ref))),
+					};
+				} catch (error) {
+					// Where its host may be making them still, its record stays for the sweep: a delete now could come first.
+					const answered = bytes !== undefined || (isKantelError(error) && error.code !== "unavailable");
+					if (reserved !== undefined && answered) await withdrawSave(own.id).catch(() => undefined);
+					throw error;
+				}
+				const replaced = await admitSave(snapshot, { reserved, replacing: existing, closed: accountClosed, replaces });
 				for (const gone of replaced) {
 					await releaseBytes(gone);
 					await emit("snapshot.deleted", gone.accountId, {

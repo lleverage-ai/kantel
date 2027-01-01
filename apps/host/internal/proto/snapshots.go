@@ -5,6 +5,10 @@ package proto
 // stopped sandbox's state, or a snapshot from its history, can be saved and outlast both.
 const FeatureSnapshotKeep = "snapshot-keep"
 
+// FeatureSnapshotMaking (HOST_FEATURES.snapshotMaking): snapshot.delete of a snapshot a save or keep under way here is
+// still to make is refused (ErrConflict). So one answered not_found isn't here, and nothing under way will make it.
+const FeatureSnapshotMaking = "snapshot-making"
+
 // FeatureSnapshotSizes (HOST_FEATURES.snapshotSizes): snapshot.list answers each snapshot as it is on the host's disk
 // now, not at the time it was made: SizeBytes all its files take (allocated blocks, no memory still spooled to RAM and
 // no bundle images), UniqueBytes what of that no other snapshot shares, and beside the list, shared: the bytes of files

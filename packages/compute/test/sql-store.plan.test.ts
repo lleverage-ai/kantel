@@ -2166,6 +2166,8 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 					createdAt: index,
 				});
 			}
+			const accounts = sqlCollection<Row>(database.driver, "accounts");
+			for (const index of Array(30).keys()) await accounts.put({ id: `acc_${index}` });
 			const postgres = database.driver.dialect === "postgres";
 			if (postgres) await database.driver.query("ANALYZE compute_api_records");
 			const ran: { sql: string; params?: readonly SqlValue[] }[] = [];

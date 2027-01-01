@@ -28,6 +28,7 @@ import {
 	type SandboxBackend,
 	type SandboxSpec,
 	SNAPSHOT_KEEP_FEATURE,
+	SNAPSHOT_MAKING_FEATURE,
 	type SshGrant,
 	type TakenSnapshot,
 	type TemplateBuildSpec,
@@ -317,6 +318,7 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 			"git-signing",
 			CUSTOM_SHAPES_FEATURE,
 			SNAPSHOT_KEEP_FEATURE,
+			SNAPSHOT_MAKING_FEATURE,
 			SANDBOX_ENV_FEATURE,
 			ISOLATE_UPGRADE_FEATURE,
 		],
@@ -395,8 +397,7 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 		if (tree === undefined) throw new KantelError("not_found", `The stub has no snapshot ${ref}`);
 		return tree;
 	};
-	const keep = (tree: Tree): TakenSnapshot => {
-		const ref = randomId("ref");
+	const keep = (tree: Tree, ref = randomId("ref")): TakenSnapshot => {
 		snapshots.set(ref, tree);
 		return { ref, sizeBytes: treeSize(tree) };
 	};
@@ -875,13 +876,17 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 			}
 		},
 
-		async takeSnapshot(sandboxId) {
-			return keep(await capture(running(sandboxId).fs));
+		async takeSnapshot(sandboxId, options) {
+			const ref = randomId("ref");
+			await options?.reserve?.({ ref });
+			return keep(await capture(running(sandboxId).fs), ref);
 		},
 
-		async keepSnapshot(ref) {
+		async keepSnapshot(from, options) {
+			const ref = randomId("ref");
+			await options?.reserve?.({ ref });
 			// A tree is never changed once taken: the new ref shares it, and each ref goes on its own.
-			return keep(snapshotTree(ref));
+			return keep(snapshotTree(from), ref);
 		},
 
 		// It measures none.
