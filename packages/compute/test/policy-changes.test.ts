@@ -497,7 +497,8 @@ describe.each(STORES)("a change tried again for the sandboxes an earlier try lef
 		await api.service.sweep();
 		await api.service.idle();
 		const read = (await Promise.all(list.mock.results.map(({ value }) => value))).flat();
-		expect(read.map(({ id }) => id).sort()).toEqual([left, gone].sort());
+		// The one marked is read again for clones that wait for its rules.
+		expect([...new Set(read.map(({ id }) => id))].sort()).toEqual([left, gone].sort());
 		expect(sent.map(({ sandboxId }) => sandboxId)).toEqual([left]);
 		expect(await store.sandboxes.get(gone)).toEqual(before);
 		expect(await store.policyChanges.list()).toEqual([]);

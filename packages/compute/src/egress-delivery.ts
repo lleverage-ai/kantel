@@ -7,13 +7,15 @@
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
 import type { BackendGitSigning, SandboxBackend } from "./backend.ts";
+import { NEVER } from "./due.ts";
 import { type EgressEnforcement, UNENFORCED, UNSUPPORTED_SIGNING } from "./egress-enforcement.ts";
 import type { EgressResolver } from "./egress-resolution.ts";
 import { nextSecretsVersion } from "./environment-forms.ts";
 import { environmentIdsOf, signingVersionOf } from "./environment-resolution.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { ComputeStore, StoredEnvironment, StoredSandbox } from "./store.ts";
-import { createLanes } from "./util.ts";
+import { createLanes, randomId } from "./util.ts";
+import { WAITING_SWEPT_MS, waitingDue, withClaims } from "./waiting-clones.ts";
 import type { GatewayWork } from "./work.ts";
 
 type SandboxState = computeSchema.SandboxState;
@@ -101,12 +103,15 @@ export interface EgressDeliveryOptions {
 	readonly backend: SandboxBackend;
 	readonly now: () => number;
 	readonly work: Pick<GatewayWork, "atMost" | "closed" | "keepGoing">;
-	readonly records: Pick<SandboxRecords, "patchSandbox">;
+	readonly records: Pick<SandboxRecords, "later" | "patchSandbox">;
 	/** Asks the deployment to wake at a time, for an update to be sent again. */
 	readonly wake: (at: number) => Promise<void>;
 	readonly resolver: Pick<EgressResolver, "egressFor" | "environmentsOf" | "resolved" | "signingStateToken">;
 	readonly enforcement: Pick<EgressEnforcement, "enforceStop" | "unenforceable">;
 }
+
+/** Makes the clones that waited for the rules a sandbox's host now has (`EgressDelivery.whenHeld`). */
+export type RulesHeld = (sandboxId: string, how: { readonly by: string; readonly trusts?: number }) => void;
 
 export interface EgressDelivery {
 	// Changes, sent to the hosts of those of the sandboxes whose machine may be running.
@@ -118,11 +123,11 @@ export interface EgressDelivery {
 	 */
 	pushedEgress(sandbox: StoredSandbox, how?: { readonly signing?: boolean }): Promise<StoredSandbox>;
 	/**
-	 * Calls `then` once a sandbox's host has its egress as it is on `sandbox`, or a later one: as this gateway sends it
-	 * now, or by the retry that gets through. Not `trusted` where its guest may not trust the certificates yet: its host
-	 * has the rules and sees to that. Kept in memory: a gateway that goes, or another that sends it, calls nothing.
+	 * Has `setUp` called whenever this gateway has given a sandbox's host the rules its clones wait for
+	 * (`waiting-clones.ts`), which are claimed as `by`. `trusts`: the revision its guest is heard to trust the
+	 * certificates of; none where it may not yet, as its host has the rules and sees to that.
 	 */
-	onceHeld(sandbox: StoredSandbox, then: (trusted: boolean) => void): void;
+	whenHeld(setUp: RulesHeld): void;
 	/** Has the hosts of those that run drop the protected values they hold, for the ones of each one's `secretsFloor`. */
 	pushSecrets(sandboxes: readonly StoredSandbox[]): void;
 	pushEnvironmentSigning(environment: Pick<StoredEnvironment, "id" | "accountId" | "signingVersion">): Promise<void>;
@@ -151,7 +156,7 @@ export interface EgressDelivery {
 export function createEgressDelivery(options: EgressDeliveryOptions): EgressDelivery {
 	const { store, backend, now, wake } = options;
 	const { atMost, closed, keepGoing } = options.work;
-	const { patchSandbox } = options.records;
+	const { later, patchSandbox } = options.records;
 	const { egressFor, environmentsOf, resolved, signingStateToken } = options.resolver;
 	const { enforceStop, unenforceable } = options.enforcement;
 
@@ -171,39 +176,26 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 	const toHostOf = <T>(sandbox: StoredSandbox, send: () => Promise<T>): Promise<T | undefined> =>
 		inLane(`host ${sandbox.hostId ?? ""}`, async () => (closed.aborted ? undefined : send()));
 
-	/** What waits for a sandbox's host to have its egress, by ID (`onceHeld`). */
-	const waits = new Map<string, { readonly revision: number; readonly then: (trusted: boolean) => void }[]>();
+	let setUp: RulesHeld = () => undefined;
 
-	const onceHeld: EgressDelivery["onceHeld"] = ({ id, egressRevision: revision }, then) => {
-		if (backend.policyUpdates === undefined || revision === undefined) return then(true);
-		waits.set(id, [...(waits.get(id) ?? []), { revision, then }]);
-	};
+	/** Whether a sandbox has clones that wait for its host to have its rules. */
+	const clonesWait = (sandbox: StoredSandbox): boolean => waitingDue(sandbox) !== NEVER;
 
-	/** Calls what waited for the egress a sandbox's host has just answered that it has, its guest `trusting` it or not. */
-	const held = async ({ id, egressRevision: sent = 0 }: StoredSandbox, trusting: boolean): Promise<void> => {
-		const waiting = waits.get(id) ?? [];
-		const due = waiting.filter(({ revision }) => revision <= sent);
-		if (due.length === 0) return;
-		if (due.length === waiting.length) waits.delete(id);
-		else
-			waits.set(
-				id,
-				waiting.filter(({ revision }) => revision > sent),
-			);
-		// A host that has a later one answers at once, whatever its guest trusts by then: it can only where that is stored.
-		const latest = trusting ? await store.sandboxes.get(id).catch(() => undefined) : undefined;
-		const trusted = latest !== undefined && (latest.egressRevision ?? 0) <= sent;
-		for (const { then } of due) then(trusted);
-	};
-
-	/** Records that a sandbox's backend took its egress at `revision`: `egressApplied` only moves on. */
-	const markApplied = (sandboxId: string, revision: number | undefined) =>
+	/**
+	 * Records that a sandbox's backend took its egress at `revision`: `egressApplied` only moves on. The clones that waited
+	 * for it are claimed as `by` in the same write, so no other gateway makes them before this one's guest answers.
+	 */
+	const markApplied = (sandboxId: string, revision: number | undefined, by: string) =>
 		revision === undefined
 			? Promise.resolve(undefined)
 			: patchSandbox(sandboxId, (current) =>
 					(current.egressApplied ?? Number.NEGATIVE_INFINITY) >= revision
 						? undefined
-						: { ...current, egressApplied: revision },
+						: {
+								...current,
+								...(clonesWait(current) ? withClaims(current, { by, at: now(), revision }) : {}),
+								egressApplied: revision,
+							},
 				);
 
 	/**
@@ -226,15 +218,25 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 	 * What its egress is made of is read after the sandbox, so the revision sent is never later than what was read with
 	 * it. A failure leaves `egressApplied` behind, for the sweep to send again, but one that says its machine is gone. (A
 	 * host that has it stopped takes it as it does a running one's.)
+	 *
+	 * One with clones that wait for it is numbered anew where it changed a while ago (its host was away): the sweep looks
+	 * for clones whose gateway went only for so long after a change (`WAITING_SWEPT_MS`).
 	 */
-	async function deliverEgress(sandbox: StoredSandbox, taken: () => void = () => undefined): Promise<void> {
+	async function deliverEgress(read: StoredSandbox, taken: () => void = () => undefined): Promise<void> {
 		const updates = backend.policyUpdates;
 		if (updates === undefined) return;
+		const old = (read.egressRevision ?? 0) < now() - WAITING_SWEPT_MS / 2;
+		const sandbox =
+			old && clonesWait(read)
+				? await patchSandbox(read.id, (current) => ({ ...current, egressRevision: later(current.egressRevision) }))
+				: read;
+		if (sandbox === undefined) return;
+		const by = randomId("psu");
 		const { egress } = await egressFor(sandbox.accountId, sandbox);
 		const env = envBehind(sandbox) ? giveEnv(sandbox) : Promise.resolve();
 		// Its failure is thrown below, after the egress's own.
 		env.catch(() => undefined);
-		const mark = () => markApplied(sandbox.id, sandbox.egressRevision);
+		const mark = () => markApplied(sandbox.id, sandbox.egressRevision, by);
 		// Whether it was recorded early: one that couldn't be then is once it is answered.
 		let recorded = Promise.resolve(false);
 		const early = () => {
@@ -247,12 +249,12 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 		await updates.egress(sandbox.id, egress, sandbox.egressRevision, early).catch(async (error: unknown) => {
 			if (goneFrom(sandbox, error)) return;
 			// Recorded, so it isn't sent again: this is the last heard of it.
-			if (await recorded) await held(sandbox, false);
+			if ((await recorded) && clonesWait(sandbox)) setUp(sandbox.id, { by });
 			throw error;
 		});
 		await env;
 		if (!(await recorded)) await mark();
-		await held(sandbox, true);
+		if (clonesWait(sandbox)) setUp(sandbox.id, { by, trusts: sandbox.egressRevision });
 	}
 
 	/** A send a host failed at is tried again soon, by the sweep: until then its sandbox runs on what it had. */
@@ -452,6 +454,7 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 		if (backend.policyUpdates === undefined) {
 			// Its env is all such a backend (the stub) takes while it runs.
 			if (takesEgress(sandbox) && envBehind(sandbox)) await giveEnv(sandbox).catch(() => undefined);
+			if (clonesWait(sandbox)) setUp(sandbox.id, { by: randomId("psu"), trusts: sandbox.egressRevision });
 			return sandbox;
 		}
 		const signs = how?.signing === true;
@@ -506,7 +509,9 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 		pushEgress,
 		pushSigning,
 		pushedEgress,
-		onceHeld,
+		whenHeld: (then) => {
+			setUp = then;
+		},
 		pushSecrets,
 		pushEnvironmentSigning,
 		markEach,

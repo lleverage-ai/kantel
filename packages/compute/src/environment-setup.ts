@@ -7,7 +7,7 @@ import type { computeSchema } from "@kantel/api";
 import { type Principal, requireScope } from "./auth.ts";
 import type { SandboxBackend } from "./backend.ts";
 import type { Egress } from "./egress.ts";
-import { rulesPending } from "./egress-delivery.ts";
+import { type RulesHeld, rulesPending } from "./egress-delivery.ts";
 import { clonePath, fileAad, gitCredentialArgs, repoCredential, shellWord } from "./environment-forms.ts";
 import { protectedWinners } from "./environment-resolution.ts";
 import type { Events } from "./events.ts";
@@ -15,6 +15,8 @@ import { neverPlaced, type SandboxRecords } from "./sandbox-records.ts";
 import type { Sealer } from "./secrets.ts";
 import type { ComputeStore, ProvisionWork, StoredEnvironment, StoredEnvironmentFile, StoredSandbox } from "./store.ts";
 import { clip, messageOf, randomId } from "./util.ts";
+import { CLONE_CLAIM_MS, CLONE_TIMEOUT_MS, claimedRepos, isWaiting, waitingDue, withClaims } from "./waiting-clones.ts";
+import type { GatewayWork } from "./work.ts";
 
 type MemberRole = computeSchema.MemberRole;
 
@@ -23,12 +25,7 @@ export interface Provisioning {
 	readonly environments: readonly StoredEnvironment[];
 }
 /** An environment whose repositories a set-up may clone, as the call that asked for it read them. */
-export interface AuthorisedRepos extends Pick<StoredEnvironment, "id" | "repos"> {
-	/** The one item of pending work it is for, where it may come after that was taken off and the environment given again. */
-	readonly workId?: string;
-}
-/** How long a repository's clone may take when a sandbox starts. */
-const CLONE_TIMEOUT_MS = 10 * 60_000;
+export type AuthorisedRepos = Pick<StoredEnvironment, "id" | "repos">;
 /**
  * How long after it began a set-up may still write a file, however long its clones take. The host forgets a path's fence
  * once no write has come for longer than this (`fencesKept` in apps/host/internal/agent/env.go).
@@ -64,21 +61,25 @@ export interface EnvironmentSetupOptions {
 	readonly backend: SandboxBackend;
 	readonly requireSealer: () => Sealer;
 	readonly records: Pick<SandboxRecords, "patchSandbox">;
-	readonly egress: Pick<Egress, "environmentsOf" | "resolved">;
+	readonly egress: Pick<Egress, "environmentsOf" | "resolved" | "whenHeld">;
+	readonly work: Pick<GatewayWork, "keepGoing" | "track">;
 	readonly emit: Events["emit"];
 	readonly now: () => number;
 }
 
 export interface EnvironmentSetup {
 	/**
-	 * Does what set-up a running sandbox has pending, cloning only `authorised`'s repositories. Not `trusted`: its guest may
-	 * not trust the certificates its rules need yet, so a clone that fails stays pending.
+	 * Does what set-up a running sandbox has pending, cloning only `authorised`'s repositories, and none that waits for its
+	 * host to have its rules (`waiting-clones.ts`).
 	 */
-	provision(
-		sandboxId: string,
-		authorised: readonly AuthorisedRepos[],
-		how?: { readonly trusted: boolean },
-	): Promise<void>;
+	provision(sandboxId: string, authorised: readonly AuthorisedRepos[]): Promise<void>;
+	/**
+	 * Makes, in the background, a running sandbox's clones that waited for rules its host has by now and that no gateway
+	 * is at, as the one that was has gone. One that fails stays pending, as its guest isn't known to trust those rules.
+	 */
+	setUpWaiting(sandboxId: string): void;
+	/** When a sandbox's clones whose rules its host has may be made by any gateway; `NEVER` with none. */
+	setUpDue(sandbox: StoredSandbox): number;
 	/** What `provision` may do once a boot `principal` asked for runs. Undefined: nothing is pending. */
 	provisionedAgain(
 		principal: Principal,
@@ -93,7 +94,12 @@ export interface EnvironmentSetup {
 export function createEnvironmentSetup(options: EnvironmentSetupOptions): EnvironmentSetup {
 	const { store, backend, requireSealer, emit, now } = options;
 	const { patchSandbox } = options.records;
-	const { environmentsOf, resolved } = options.egress;
+	const { keepGoing, track } = options.work;
+	const { environmentsOf, resolved, whenHeld } = options.egress;
+
+	/** The latest of a sandbox's rules that its host has: all of them, where its backend keeps none. */
+	const heldRevision = ({ egressApplied }: Pick<StoredSandbox, "egressApplied">): number =>
+		backend.policyUpdates === undefined ? Number.POSITIVE_INFINITY : (egressApplied ?? Number.NEGATIVE_INFINITY);
 
 	/**
 	 * Does a running sandbox's pending environment set-up (`pendingProvision`): writes the secret files each item names
@@ -111,32 +117,52 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 	 *
 	 * `authorised` is the environments whose repositories the call that started it may have cloned (its caller may run
 	 * commands, and a clone runs with the sandbox's env), as it read them: not any added since. A repositories item of
-	 * another environment waits for a set-up that may.
+	 * another environment waits for a set-up that may, and one that waits for its sandbox's rules for the set-up `waited`,
+	 * which claims it: of two gateways that find them in force, one clones it.
 	 *
 	 * A clone that fails is done with, as it may never succeed, but for one that may have failed for want of its sandbox's
-	 * rules: its guest not known to trust their certificates (`trusted`), or later ones still on their way to its host. That
-	 * waits for the next start, which boots it with them.
+	 * rules: its guest not known to trust their certificates (`waited.trusts`), or later ones still on their way to its
+	 * host. That waits for the next start, which boots it with them.
 	 */
 	async function provision(
 		sandboxId: string,
 		authorised: readonly AuthorisedRepos[],
-		{ trusted }: { readonly trusted: boolean } = { trusted: true },
+		waited?: Parameters<RulesHeld>[1],
 	): Promise<void> {
 		const began = now();
-		const fenced = await patchSandbox(sandboxId, (latest) =>
-			latest.state === "running" && (latest.pendingProvision?.length ?? 0) > 0
-				? { ...latest, provisionFence: (latest.provisionFence ?? 0) + 1 }
-				: undefined,
-		);
+		const claimed = (latest: StoredSandbox): StoredSandbox =>
+			waited === undefined
+				? latest
+				: { ...latest, ...withClaims(latest, { by: waited.by, at: now(), revision: heldRevision(latest) }) };
+		/** The repositories a piece of set-up may have cloned here; none of one that is another set-up's to do. */
+		const mayClone = (latest: StoredSandbox, item: ProvisionWork): AuthorisedRepos["repos"] | undefined => {
+			if (item.kind !== "repos") return undefined;
+			if (waited !== undefined) return claimedRepos(latest, item, waited.by);
+			if (isWaiting(latest, item)) return undefined;
+			return authorised.find(({ id }) => id === item.environmentId)?.repos;
+		};
+		const fenced = await patchSandbox(sandboxId, (latest) => {
+			if (latest.state !== "running" || (latest.pendingProvision?.length ?? 0) === 0) return undefined;
+			const taken = claimed(latest);
+			if (waited !== undefined && !taken.pendingProvision?.some((item) => mayClone(taken, item))) return undefined;
+			return { ...taken, provisionFence: (latest.provisionFence ?? 0) + 1 };
+		});
 		if (fenced === undefined) return;
+		const trusted = waited === undefined || (fenced.egressRevision ?? 0) <= (waited.trusts ?? Number.NEGATIVE_INFINITY);
 		const fence = fenced.provisionFence ?? 1;
 		const work = fenced.pendingProvision ?? [];
-		const asAuthorised = new Map(authorised.map((environment) => [environment.id, environment]));
+		const cloning = new Map(work.map((item) => [item.id, mayClone(fenced, item)]));
+		const asAuthorised = new Map(
+			work.flatMap(({ id, environmentId }) => {
+				const repos = cloning.get(id);
+				return repos === undefined ? [] : [[environmentId, repos]];
+			}),
+		);
 		const environments = await environmentsOf(fenced);
 		const resolution = resolved(
 			environments.map((latest) => {
-				const read = asAuthorised.get(latest.id);
-				return read === undefined ? latest : { ...latest, repos: read.repos };
+				const repos = asAuthorised.get(latest.id);
+				return repos === undefined ? latest : { ...latest, repos };
 			}),
 		);
 		let checked = began;
@@ -194,6 +220,18 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 			const latest = await store.sandboxes.get(sandboxId).catch(() => undefined);
 			return latest !== undefined && rulesPending(backend, latest);
 		};
+		let claimedAt = began;
+		/** Whether a clone begun now ends within this set-up's claim on those that waited, renewed where it has run a while. */
+		const holdsClaim = async (item: ProvisionWork): Promise<boolean> => {
+			if (waited === undefined || now() - claimedAt < CLONE_CLAIM_MS - CLONE_TIMEOUT_MS) return true;
+			const renewed = await patchSandbox(sandboxId, (latest) =>
+				latest.pendingProvision?.some(({ id, waits }) => id === item.id && waits?.claim?.by === waited.by)
+					? claimed(latest)
+					: undefined,
+			);
+			claimedAt = now();
+			return renewed !== undefined;
+		};
 		/** Clones a repository; false when its outcome is unknown or it lacked its rules, so its item stays pending. */
 		const clone = async ({
 			environment,
@@ -239,15 +277,17 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 			}
 		};
 		const done: string[] = [];
+		const left: string[] = [];
 		for (const item of work) {
 			let finished = true;
 			if (item.kind === "repos") {
 				// Only for a set-up a caller who may run commands started; otherwise it waits for one.
-				const may = item.environmentId === undefined ? undefined : asAuthorised.get(item.environmentId);
-				if (may === undefined || (may.workId ?? item.id) !== item.id) continue;
+				if (cloning.get(item.id) === undefined) continue;
 				for (const winner of resolution.repos.values()) {
-					if (winner.environment.id === item.environmentId && !(await clone(winner))) finished = false;
+					if (winner.environment.id !== item.environmentId) continue;
+					if (!(await holdsClaim(item)) || !(await clone(winner))) finished = false;
 				}
+				if (!finished) left.push(item.id);
 			} else {
 				const targets =
 					item.kind === "files"
@@ -260,12 +300,26 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 			}
 			if (finished) done.push(item.id);
 		}
-		if (done.length === 0) return;
+		if (done.length === 0 && (waited === undefined || left.length === 0)) return;
 		await patchSandbox(sandboxId, (latest) => {
-			const pending = (latest.pendingProvision ?? []).filter((item) => !done.includes(item.id));
+			const pending = (latest.pendingProvision ?? [])
+				.filter((item) => !done.includes(item.id))
+				// What failed for now is the next start's: no gateway takes it up again in this run.
+				.map((item) =>
+					waited !== undefined && left.includes(item.id) && item.waits?.claim?.by === waited.by
+						? { ...item, waits: undefined }
+						: item,
+				);
 			return { ...latest, pendingProvision: pending.length === 0 ? undefined : pending };
 		});
 	}
+
+	const cloneWaiting: RulesHeld = (sandboxId, how) =>
+		keepGoing(
+			track([sandboxId], () => provision(sandboxId, [], how)),
+			"provision",
+		);
+	whenHeld(cloneWaiting);
 
 	/**
 	 * What a boot's set-up may do once the sandbox runs, if it has any pending (`pendingProvision`): the environments whose
@@ -319,5 +373,11 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 		requireScope(principal, "exec", role);
 	}
 
-	return { provision, provisionedAgain, requireSetupScope };
+	return {
+		provision: (sandboxId, authorised) => provision(sandboxId, authorised),
+		setUpWaiting: (sandboxId) => cloneWaiting(sandboxId, { by: randomId("psu") }),
+		setUpDue: (sandbox) => waitingDue(sandbox, heldRevision(sandbox)),
+		provisionedAgain,
+		requireSetupScope,
+	};
 }

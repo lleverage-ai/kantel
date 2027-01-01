@@ -26,7 +26,6 @@ export function createEgressAndEnvironments(
 ) {
 	const { secrets } = options;
 	const { base, records, once, requireSealer, wakes } = groups.ground;
-	const { store, backend, now } = base;
 	const { wake } = wakes;
 	const { access, fence, events } = groups.accessAndEvents;
 	const { emit } = events;
@@ -45,7 +44,7 @@ export function createEgressAndEnvironments(
 	const { readProxy } = egress;
 
 	// Environments' set-up in a sandbox that runs (`environment-setup.ts`).
-	const environmentSetup = createEnvironmentSetup({ store, backend, requireSealer, records, egress, emit, now });
+	const environmentSetup = createEnvironmentSetup({ ...base, requireSealer, records, egress, emit });
 	const { provision } = environmentSetup;
 
 	// Environments (`environments.ts`).

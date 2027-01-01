@@ -36,7 +36,7 @@ export function createTimedWork(
 	const { hostRegistry, snapshotBytes } = groups.hostsAndDisks;
 	const { usage } = groups.accessAndEvents;
 	const { stickyDisks, commands, stops } = groups.sandboxUse;
-	const { egress, policy } = groups.egressAndEnvironments;
+	const { egress, policy, environmentSetup } = groups.egressAndEnvironments;
 	const { templates, boots, moves, upgrades, recreations, lostHosts } = groups.sandboxLife;
 	const { runners, hostAdmin, evacuations } = groups.fleet;
 	const { runnerPass } = runners;
@@ -50,6 +50,7 @@ export function createTimedWork(
 		wakes,
 		hosts: hostRegistry,
 		egress,
+		environmentSetup,
 		policy,
 		commands,
 		boots,
