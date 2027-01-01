@@ -32,10 +32,10 @@ jobs:
       # The stack runs in a Docker daemon of its own (see "Start this run's Docker daemon"), not the host's.
       DIND_NAME: harbour-ci-dind-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       # From npm rather than oven-sh/setup-bun, which needs `unzip`: the runner has no system packages to add it with.
@@ -105,7 +105,7 @@ jobs:
       # the per-Dockerfile ignore files (apps/selfhosted/Dockerfile.dockerignore) and copies the checkout's
       # node_modules into the image. The runner's user has no buildx plugin, so install it for the user (no sudo) and
       # build on this run's daemon's own BuildKit, as on GitHub's images.
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           version: v0.37.2
           driver: docker
