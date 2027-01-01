@@ -600,6 +600,14 @@ describe("a create from a saved snapshot", () => {
 			expect(creates(b)).toEqual([]);
 		});
 
+		it("asks another when one doesn't answer whether it will", async () => {
+			const { backend, b, c } = await fetchers({ snapshotFetchStallMs: 300 });
+			b.loses = (method) => method === "disk.fetch";
+			fetchesThen(c, (host) => reportsHolding(host));
+			const placed = await backend.create(fetchedByAny(["host_b", "host_c"]));
+			expect(placed.hostId).toBe("host_c");
+		});
+
 		it("asks another when one's fetch stands still, and starts on whichever has it first", async () => {
 			const { backend, b, c } = await fetchers({ snapshotFetchStallMs: 500 });
 			fetchesThen(b, (host) => {
