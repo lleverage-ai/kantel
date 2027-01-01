@@ -96,11 +96,15 @@ export interface SnapshotsStore {
 	 * Only while the sandbox takes history (`takesHistory`), which a delete ends before it lists what there is to delete:
 	 * of the two, on any gateways, the delete finds the snapshot or this finds the delete. Then `late` is stored in its
 	 * place, and `"late"` answered.
+	 *
+	 * `reserved`: written over the record stored before its bytes were asked for, and only while that is `creating`:
+	 * given up on meanwhile, it is as late.
 	 */
 	putSnapshotOf(
 		snapshot: StoredSnapshot & { readonly sandboxId: string },
 		change: (current: StoredSandbox) => StoredSandbox | undefined,
 		late: StoredSnapshot,
+		reserved?: boolean,
 	): Promise<StoredSandbox | "late" | undefined>;
 	/**
 	 * Changes a sandbox's record to name a snapshot there already, only while that is `ready`: of this and
@@ -261,9 +265,10 @@ export function memorySnapshots(
 			return uses;
 		},
 		// Read and written with no await between, as `admitSavedSnapshot`.
-		async putSnapshotOf(snapshot, change, late) {
+		async putSnapshotOf(snapshot, change, late, reserved = false) {
 			const current = sandboxes.records.get(snapshot.sandboxId);
-			if (!takesHistory(current)) {
+			const givenUp = reserved && snapshots.records.get(snapshot.id)?.state !== "creating";
+			if (!takesHistory(current) || givenUp) {
 				snapshots.set(late);
 				return "late";
 			}

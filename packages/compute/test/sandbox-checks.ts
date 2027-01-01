@@ -59,7 +59,8 @@ const checked = (store: ComputeStore): ComputeStore => ({
 	},
 	updateSandboxWithinLimit: (id, change, limit) =>
 		checking(change, (made) => store.updateSandboxWithinLimit(id, made, limit)),
-	putSnapshotOf: (snapshot, change, late) => checking(change, (made) => store.putSnapshotOf(snapshot, made, late)),
+	putSnapshotOf: (snapshot, change, ...rest) =>
+		checking(change, (made) => store.putSnapshotOf(snapshot, made, ...rest)),
 	nameSnapshot: (sandboxId, snapshotId, change) =>
 		checking(change, (made) => store.nameSnapshot(sandboxId, snapshotId, made)),
 });
