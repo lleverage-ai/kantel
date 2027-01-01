@@ -528,8 +528,9 @@ describe.each(STORES)("a change its host has no such sandbox for, %s", (_name, o
 		gone = true;
 		await tom.putSandboxGrants(sandbox.id, { grants: [{ action: "deny", host: "evil.example" }] });
 		await api.service.idle();
-		expect(said.mock.calls.filter(([line]) => String(line).includes("egress-delivery"))).toHaveLength(reports);
+		const lines = said.mock.calls.map(([line]) => String(line));
 		said.mockRestore();
+		expect(lines.filter((line) => line.includes("egress-delivery"))).toHaveLength(reports);
 	});
 });
 
