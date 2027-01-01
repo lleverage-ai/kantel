@@ -50,7 +50,7 @@ export interface EnvironmentsOptions {
 	readonly egress: Egress;
 	readonly policy: Pick<PolicyChanges, "changing">;
 	readonly once: Idempotency["once"];
-	readonly emit: Events["emit"];
+	readonly saying: Events["saying"];
 	/** Puts the files and repositories a running sandbox has just been given in place. */
 	readonly provision: EnvironmentSetup["provision"];
 }

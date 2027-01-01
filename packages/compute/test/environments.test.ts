@@ -4,7 +4,7 @@
 import type { computeSchema } from "@kantel/api";
 import { createKantelClient, KantelApiError, type KantelClient } from "@kantel/api/sdk";
 import { KantelError } from "@kantel/contracts";
-import { pgliteDatabase } from "@kantel/sql/testing";
+import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 // The command line, against this service: its edits are checked end to end.
 import type { PersonIdentity } from "../src/auth.ts";
@@ -2390,7 +2390,10 @@ describe("a sandbox with several environments", () => {
 		expect((await tom.getSandbox(sandbox.id)).environmentIds).toBeUndefined();
 	});
 
-	it("an environment deleted while it is attached is taken off again", async () => {
+	it.each([
+		["before the delete takes it off", false],
+		["after the delete took it off", true],
+	])("an environment deleted while it is attached is taken off again, %s", async (_, whole) => {
 		const store = createMemoryStore();
 		const { api, tom } = setup({ store });
 		await githubEnvironment(tom);
@@ -2403,7 +2406,7 @@ describe("a sandbox with several environments", () => {
 			const written = await update(...args);
 			if (armed && written !== undefined && (written.environmentIds ?? []).includes(npm.id)) {
 				armed = false;
-				await store.environments.delete(npm.id);
+				await (whole ? tom.deleteEnvironment(npm.id) : store.environments.delete(npm.id));
 			}
 			return written;
 		};
@@ -2412,6 +2415,49 @@ describe("a sandbox with several environments", () => {
 		expect((await tom.getSandbox(sandbox.id)).environmentIds).toEqual([sandbox.environmentId]);
 		const table = await api.service.protectedTable(STUB_HOST_ID, sandbox.id);
 		expect(table?.entries.map((entry) => entry.name)).toEqual(["GH_TOKEN"]);
+		// Each of the two changes has said itself, so what was said last is how it is.
+		const said = (await tom.listEvents({ sandboxId: sandbox.id, type: "sandbox.environments_changed" })).items;
+		expect(said.map(({ data }) => data)).toEqual([
+			expect.objectContaining({ detached: npm.id, environmentIds: [sandbox.environmentId] }),
+			expect.objectContaining({ attached: npm.id, environmentIds: [sandbox.environmentId, npm.id] }),
+		]);
+	});
+
+	it("an attach or detach and its event are stored together, or neither is", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		const { tom } = setup({ store: createSqlComputeStore(database.driver) });
+		const plain = await tom.createEnvironment({ name: "plain" });
+		const sandbox = await tom.createSandbox({ wait: true });
+		const now = async () => ({
+			ids: (await tom.getSandbox(sandbox.id)).environmentIds,
+			said: (await tom.listEvents({ sandboxId: sandbox.id, type: "sandbox.environments_changed" })).items.map(
+				({ data }) => data.attached ?? data.detached,
+			),
+		});
+		const refusing = async (refuse: boolean) =>
+			database.driver.batch([
+				{
+					sql: refuse
+						? `CREATE TRIGGER no_events BEFORE INSERT ON compute_api_records WHEN NEW.kind = 'events'
+							BEGIN SELECT RAISE(ABORT, 'no events now'); END`
+						: "DROP TRIGGER no_events",
+					params: [],
+				},
+			]);
+		await refusing(true);
+		await failure(tom.attachSandboxEnvironment(sandbox.id, { environment: "plain" }));
+		expect(await now()).toEqual({ ids: undefined, said: [] });
+		await refusing(false);
+		await tom.attachSandboxEnvironment(sandbox.id, { environment: "plain" });
+		expect(await now()).toEqual({ ids: [plain.id], said: [plain.id] });
+		await refusing(true);
+		await failure(tom.detachSandboxEnvironment(sandbox.id, plain.id));
+		expect(await now()).toEqual({ ids: [plain.id], said: [plain.id] });
+		await refusing(false);
+		await tom.detachSandboxEnvironment(sandbox.id, plain.id);
+		expect(await now()).toEqual({ ids: undefined, said: [plain.id, plain.id] });
 	});
 
 	it("a create answers without an environment deleted as it was stored", async () => {

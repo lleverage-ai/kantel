@@ -81,6 +81,7 @@ export interface SandboxRecords {
 		sandboxId: string,
 		change: (current: StoredSandbox) => StoredSandbox | undefined,
 		expected?: StoredSandbox,
+		says?: Says,
 	): Promise<StoredSandbox | undefined>;
 	withState(sandbox: StoredSandbox, state: SandboxState, extra?: Partial<StoredSandbox>): StoredSandbox;
 	/** What a record says once the memory its commands ran in is let go, `why` being what each killed so says. */
@@ -145,12 +146,16 @@ export function createSandboxRecords({ store, now, activeLimit }: SandboxRecords
 		return { lost: seen };
 	}
 
-	/** Changes a sandbox's fields other than its state with `update`, so it never writes over a newer state. */
+	/**
+	 * Changes a sandbox's fields other than its state with `update`, so it never writes over a newer state. What it `says`
+	 * is written with it, as a move's is.
+	 */
 	const patchSandbox = (
 		sandboxId: string,
 		change: (current: StoredSandbox) => StoredSandbox | undefined,
 		expected?: StoredSandbox,
-	) => store.sandboxes.update(sandboxId, change, expected);
+		says?: Says,
+	) => store.sandboxes.update(sandboxId, change, expected, says);
 
 	/** The sandbox in a new state, with its run periods, stop time and timestamps kept in step. */
 	function withState(sandbox: StoredSandbox, state: SandboxState, extra: Partial<StoredSandbox> = {}): StoredSandbox {

@@ -61,7 +61,7 @@ export interface SandboxEnvironmentsOptions {
 		| "requireSigningCapable"
 		| "resolved"
 	>;
-	readonly emit: Events["emit"];
+	readonly saying: Events["saying"];
 	/** Puts the files and repositories a running sandbox has just been given in place. */
 	readonly provision: EnvironmentSetup["provision"];
 	readonly environments: Pick<EnvironmentRecords, "environmentIn">;
@@ -85,7 +85,7 @@ export interface SandboxEnvironments {
 }
 
 export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): SandboxEnvironments {
-	const { store, backend, now, emit, provision } = options;
+	const { store, backend, now, saying, provision } = options;
 	const { keepGoing, track } = options.work;
 	const { later, patchSandbox } = options.records;
 	const { sandboxFor } = options.access;
@@ -172,6 +172,12 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 		};
 	}
 
+	/** The event of one attached or detached, written with the change. */
+	const changedBy = (how: { readonly attached: string } | { readonly detached: string }) =>
+		saying((written) => [
+			{ type: "sandbox.environments_changed", data: { ...how, environmentIds: [...environmentIdsOf(written)] } },
+		]);
+
 	/**
 	 * Gives a sandbox the environments `change` makes of its own, then works its env out again from them as they are now
 	 * (its own variables over them), and moves its egress and its protected values' version on. A running sandbox takes
@@ -226,7 +232,7 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 			if (enforced) await requireEnforcing([sandbox]);
 			if (attached.gitSigning !== undefined) await requireSigningCapable([sandbox]);
 		}
-		let changed = await patchSandbox(sandbox.id, (current) => {
+		const attachOrDetach = (current: StoredSandbox): StoredSandbox => {
 			if (!sameIds(environmentIdsOf(current), before)) {
 				throw new KantelError("conflict", "The sandbox's environments changed meanwhile; try again");
 			}
@@ -265,7 +271,9 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 				egressRevision: revision,
 				envRevision: revision,
 			};
-		});
+		};
+		const says = changedBy("attached" in how ? { attached: how.attached.id } : how);
+		let changed = await patchSandbox(sandbox.id, attachOrDetach, undefined, says);
 		if (changed === undefined) throw notFound("sandbox");
 		// Read again now that it is written, which the two below need; then passed along.
 		const written = await readAll();
@@ -277,7 +285,7 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 		const since = secretsVersionOf(written.had, attached?.secretsVersion) ?? 0;
 		if (gone || since >= (changed.secretsFloor ?? 0)) {
 			const floor = nextSecretsVersion(Math.max(since, changed.secretsFloor ?? 0), now());
-			changed = await patchSandbox(sandbox.id, (current) => ({
+			const settle = (current: StoredSandbox): StoredSandbox => ({
 				...current,
 				...(gone
 					? {
@@ -295,17 +303,17 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 						}
 					: {}),
 				egressRevision: later(current.egressRevision),
-			}));
+			});
+			// Said even where the delete took it off first, which says nothing: what was said last is then how it is.
+			changed = await patchSandbox(
+				sandbox.id,
+				settle,
+				undefined,
+				gone ? changedBy({ detached: attached.id }) : undefined,
+			);
 			if (changed === undefined) throw notFound("sandbox");
 		}
 		const done = changed;
-		await emit("sandbox.environments_changed", done.accountId, {
-			sandbox: done,
-			data: {
-				...("attached" in how ? { attached: how.attached.id } : { detached: how.detached }),
-				environmentIds: [...environmentIdsOf(done)],
-			},
-		}).catch(() => undefined);
 		pushSecrets([done]);
 		if (done.state === "running" && !gone && work.some(({ kind }) => kind !== "repos")) {
 			keepGoing(
