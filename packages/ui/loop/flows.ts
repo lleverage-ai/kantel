@@ -648,11 +648,12 @@ const FLOWS: readonly Flow[] = [
 			const first = await logTop(page, "cmd_6");
 			await page.clock.runFor(16_000);
 			await page.locator("[data-log=cmd_new_1]").waitFor();
-			// However many a slow machine has had time for, and in one read, as another may come at any time.
-			const newest = await page
-				.locator("[data-log]")
-				.first()
-				.evaluate((row) => ({ id: row.getAttribute("data-log"), top: row.getBoundingClientRect().top }));
+			// However many a slow machine has had time for, and found and measured at once (a locator does one, then the other),
+			// as another may come at any time and push it down.
+			const newest = await page.evaluate(() => {
+				const row = document.querySelector("[data-log]");
+				return { id: row?.getAttribute("data-log"), top: row?.getBoundingClientRect().top ?? 0 };
+			});
 			is("the newest is a new one", newest.id?.startsWith("cmd_new"), true);
 			still("and is where the last was", newest.top, first);
 			is(
