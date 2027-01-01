@@ -79,9 +79,10 @@ export function createAccountFence(options: AccountFenceOptions): AccountFence {
 	}
 
 	/**
-	 * An automatic snapshot, once stored (a save's admission asks itself, `admitSavedSnapshot`): deleted as its account's deletion does (`deleteForGood`) if that account has closed or gone
-	 * meanwhile, so a snapshot taken as the account was deleted never outlives it. Where that can't be read it
-	 * stands: it is good, may be in use already, and goes with its sandbox or its time.
+	 * An automatic snapshot, once stored (a save's own admission asks this, `admitSavedSnapshot`): deleted as its account's
+	 * deletion does (`deleteForGood`) if that account has closed or gone meanwhile, so a snapshot taken as the account was
+	 * deleted never outlives it. Where that can't be read it stands: it is good, may be in use already, and goes with its
+	 * sandbox or its time.
 	 */
 	async function holdSnapshot(snapshot: StoredSnapshot): Promise<void> {
 		// It is its sandbox's, which refuses a deletion still being decided.
