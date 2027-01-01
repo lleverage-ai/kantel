@@ -4,17 +4,10 @@
  * `snapshot-outcomes.ts`'s to say, and how the API answers them `snapshot-views.ts`'s.
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
-import { AUTOMATIC_SNAPSHOT_TTL_MS, isKantelError, KantelError, placementError } from "@kantel/contracts";
+import { AUTOMATIC_SNAPSHOT_TTL_MS, KantelError } from "@kantel/contracts";
 import type { AccountFence } from "../accounts/account-fence.ts";
 import { actingAccount, type Principal, requireScope, roleIn } from "../auth.ts";
-import {
-	hostNotConnected,
-	isSnapshotNotHeld,
-	type KeepSnapshotOptions,
-	type SandboxBackend,
-	type SnapshotMadeOn,
-	type TakenSnapshot,
-} from "../backend.ts";
+import type { SandboxBackend, TakenSnapshot } from "../backend.ts";
 import { diskSyncOf } from "../capabilities.ts";
 import type { DiskHolders } from "../disks/disk-holders.ts";
 import type { Events } from "../events.ts";
@@ -23,50 +16,30 @@ import { decodeUtf8, fileTooLarge, type GuestCalls, MAX_FILE_BYTES } from "../gu
 import type { HostRegistry } from "../hosts/host-registry.ts";
 import { pooled } from "../hosts/pools.ts";
 import type { Idempotency } from "../idempotency.ts";
-import { recordedMachine, recordsMachine } from "../machine.ts";
+import { recordedMachine } from "../machine.ts";
 import type { Makers } from "../makers.ts";
 import { collectPage, encodeNewestCursor, parseNewestCursor } from "../paging.ts";
 import type { SandboxAccess } from "../sandbox-access.ts";
 import type { SandboxRecords } from "../sandbox-records.ts";
-import type { ComputeStore, SavedForName, StoredHost, StoredSandbox, StoredSnapshot } from "../store.ts";
+import type { ComputeStore, SavedForName, StoredSandbox, StoredSnapshot } from "../store.ts";
 import type { ComputeLimits } from "../usage/usage.ts";
 import { bytesToBase64, homeFor, notFound, randomId, resolvePath, unique } from "../util.ts";
 import type { GatewayWork } from "../work.ts";
-import { SAVE_TAKING_MS, type SnapshotBytes } from "./snapshot-bytes.ts";
+import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import {
 	becomesNewest,
 	leastMemory,
 	maySpareNewest,
 	newestMovesBack,
 	olderThan,
-	poolToMakeIn,
 	replacedBy,
 	sameTier,
 } from "./snapshot-outcomes.ts";
-import { hostRef, refHost, refId } from "./snapshot-refs.ts";
+import { createSnapshotPools, type SnapshotPools } from "./snapshot-pools.ts";
+import { createSnapshotReading } from "./snapshot-reading.ts";
+import { readyRef, refId } from "./snapshot-refs.ts";
+import { createSnapshotTaking, madeOnOf, type SavedBytes } from "./snapshot-taking.ts";
 import { createSnapshotViews } from "./snapshot-views.ts";
-
-/** What a snapshot was made on (`SnapshotMadeOn`), copied for another record: none where it says none. */
-export function madeOnOf(made: SnapshotMadeOn): SnapshotMadeOn {
-	return {
-		...(made.cpu === undefined ? {} : { cpu: { ...made.cpu } }),
-		...(made.runtime === undefined ? {} : { runtime: made.runtime }),
-	};
-}
-
-/** What a saved snapshot's record says of its bytes. */
-interface SavedBytes
-	extends Pick<StoredSnapshot, "ref" | "hostId" | "sizeBytes" | "fullSizeBytes" | "base" | "takenAt"> {
-	readonly ref: string;
-	readonly memory: boolean;
-	/** What its memory was made on, where its host said. */
-	readonly made: SnapshotMadeOn;
-	/** The machine of the sandbox when they were taken: a copied snapshot's own, where it records one. */
-	readonly machine: ReturnType<typeof recordedMachine>;
-}
-
-/** Stores a snapshot's record with its bytes' ref, before its host is asked for them (`KeepSnapshotOptions.reserve`). */
-type Reserve = NonNullable<KeepSnapshotOptions["reserve"]>;
 
 type SnapshotRoutes =
 	| "listSnapshots"
@@ -106,7 +79,7 @@ export interface SnapshotsOptions {
 	readonly baseView: (base: string | undefined) => computeSchema.SandboxBase | undefined;
 }
 
-export interface Snapshots {
+export interface Snapshots extends SnapshotPools {
 	readonly handlers: SnapshotHandlers;
 	/** `role`: the caller's in that account, where it is already read. */
 	snapshotFrom(
@@ -119,12 +92,6 @@ export interface Snapshots {
 	checkAutoUpgradeFrom(principal: Principal, accountId: string, from: string): Promise<StoredSnapshot>;
 	/** A snapshot's ref, for a boot from it: refused unless it is ready. */
 	readyRef(snapshot: StoredSnapshot): string;
-	poolOfSnapshot(
-		snapshot: StoredSnapshot,
-		hosts: readonly StoredHost[],
-		kept?: { readonly id: string; readonly name: string; readonly instead: string },
-	): Promise<string | undefined>;
-	poolOfTaken(sandbox: StoredSandbox, ref: string | undefined): Promise<string | undefined>;
 }
 
 export function createSnapshots(options: SnapshotsOptions): Snapshots {
@@ -132,67 +99,15 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 	const { settledOn } = options.work;
 	const { mustGetSandbox, patchSandbox } = options.records;
 	const { canSee, canSeeEach, requireRunning, sandboxFor, settledFor } = options.access;
-	const { hostBack, hostFor, livePool, poolName, requireHostReachable } = options.hosts;
-	const {
-		admitSave,
-		deleteUnnamed,
-		holdsMemory,
-		hostOfSnapshot,
-		keptSize,
-		publishSnapshotOf,
-		releaseRef,
-		savedBytesOver,
-		sendSnapshotFetch,
-		withdrawSave,
-	} = options.snapshotBytes;
+	const { hostFor, requireHostReachable } = options.hosts;
+	const { admitSave, deleteUnnamed, publishSnapshotOf, releaseRef, sendSnapshotFetch } = options.snapshotBytes;
 	const { accountClosed, holdSnapshot } = options.fence;
 	const { actorOf } = options.makers;
 	const { newView, oneView, pageView } = createSnapshotViews(options);
-
-	/**
-	 * The pool a sandbox made or forked from `snapshot` goes in (`poolToMakeIn`), the host holding it found among `hosts`.
-	 * Refused, `host_unavailable`, where nothing is made from it there. `kept`: the pool it must go in, where there is one
-	 * (the pool a create named, or the one an upgrading isolate is in): `name`, as the caller knows it, and `instead`, what
-	 * to do where the snapshot's can't be told.
-	 */
-	async function poolOfSnapshot(
-		snapshot: StoredSnapshot,
-		hosts: readonly StoredHost[],
-		kept?: { readonly id: string; readonly name: string; readonly instead: string },
-	): Promise<string | undefined> {
-		const holderId = await hostOfSnapshot(snapshot);
-		const made = poolToMakeIn(
-			{
-				recorded: await livePool(snapshot.poolId),
-				holderPool: holderId === undefined ? undefined : hosts.find((host) => host.id === holderId)?.poolId,
-				namesHost: snapshot.ref !== undefined && refHost(snapshot.ref) !== undefined,
-			},
-			kept?.id,
-		);
-		if (!("refused" in made)) return made.pool;
-		const unavailable = (message: string) => placementError("unavailable", "host_unavailable", message);
-		if (made.refused === "its host moved") {
-			throw unavailable(
-				`The snapshot is in pool ${await poolName(made.pool)}, and the host holding it is in pool ${await poolName(made.holderPool)} now: nothing is made from it outside its pool`,
-			);
-		}
-		throw unavailable(
-			made.refused === "pool unknown"
-				? `The snapshot's pool can't be told, so it can't be made in ${kept?.name}: ${kept?.instead}`
-				: `The snapshot is in pool ${await poolName(made.pool)}, not ${kept?.name}: a sandbox made from it runs only in its pool`,
-		);
-	}
-
-	/**
-	 * `requireHostReachable` for what's on a snapshot's host (its files, a copy of its bytes): refused at once, without
-	 * naming the host, rather than failing in the host call. A ref no host backend names (the stub's) always passes.
-	 */
-	async function requireSnapshotHostReachable(ref: string): Promise<void> {
-		const hostId = refHost(ref);
-		if (hostId === undefined) return;
-		if ((await backend.hostConnected(hostId).catch(() => undefined)) !== false) return;
-		if (!(await hostBack(hostId))) throw hostNotConnected();
-	}
+	const { poolOfSnapshot, poolOfTaken } = createSnapshotPools(options);
+	const reading = createSnapshotReading(options);
+	const { readingFiles } = reading;
+	const { copyForSave, reservation, takeForSave } = createSnapshotTaking({ ...options, reading });
 
 	/**
 	 * Refuses bytes just taken of `read` (a running sandbox, as read before they were taken) when what they are of can't
@@ -272,71 +187,6 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		return snapshot;
 	}
 
-	/** A ready snapshot's ref naming its host (`hostRef`), for a call to that host. */
-	const readyRef = (snapshot: StoredSnapshot): string => {
-		const ref = hostRef(snapshot);
-		if (snapshot.state !== "ready" || ref === undefined) {
-			throw new KantelError("conflict", "The snapshot isn't ready");
-		}
-		return ref;
-	};
-
-	/**
-	 * Reads a snapshot's files with `read`, given its ref on the host it was taken on, else, with that away or gone, or
-	 * failing for want of the host or of the snapshot, on each other in its pool that holds its disk, until one answers. A
-	 * host's word on the path is the answer: every copy has the same files. Refused as `requireSnapshotHostReachable`
-	 * refuses where none is there, and as the first failed where all did.
-	 */
-	async function readingFiles<T>(snapshot: StoredSnapshot, read: (ref: string) => Promise<T>): Promise<T> {
-		const failures: unknown[] = [];
-		for await (const ref of refsToRead(snapshot)) {
-			try {
-				return await read(ref);
-			} catch (error) {
-				if (!isSnapshotNotHeld(error) && !isKantelError(error, "unavailable")) throw error;
-				failures.push(error);
-			}
-		}
-		if (failures.length > 0) throw failures[0];
-		const ref = readyRef(snapshot);
-		await requireSnapshotHostReachable(ref);
-		return read(ref);
-	}
-
-	/** The refs `readingFiles` tries, each found once the one before has failed. */
-	async function* refsToRead(snapshot: StoredSnapshot): AsyncGenerator<string> {
-		const ref = readyRef(snapshot);
-		const taken = refHost(ref);
-		if (taken === undefined || (await backend.hostConnected(taken).catch(() => undefined)) === true) yield ref;
-		if (taken !== undefined) yield* copiesToRead(snapshot, taken);
-	}
-
-	/** A snapshot's refs on the connected hosts of its pool, but `taken`, that hold its disk as a copy of its very ref. */
-	async function* copiesToRead({ ref, poolId }: StoredSnapshot, taken: string): AsyncGenerator<string> {
-		if (ref === undefined) return;
-		const disks = (await diskHolders.holdersOf("snapshot", refId(ref))).get("disk") ?? [];
-		const held = disks.filter((disk) => disk.ref === ref && disk.state === "held" && disk.hostId !== taken);
-		if (held.length === 0) return;
-		const hosts = await store.hosts.list({}, { id: [taken, ...held.map(({ hostId }) => hostId)] });
-		const pool = poolId ?? hosts.find(({ id }) => id === taken)?.poolId;
-		for (const { id, state, poolId: inPool } of hosts) {
-			if (id === taken || pool === undefined || inPool !== pool) continue;
-			if (state !== "online" && state !== "draining") continue;
-			if ((await backend.hostConnected(id).catch(() => undefined)) === true) yield `${id}/${refId(ref)}`;
-		}
-	}
-
-	/**
-	 * The pool a snapshot of `sandbox` at `ref` belongs to (`StoredSnapshot.poolId`): its host's, the host the ref names
-	 * (else, a backend's opaque ref, the sandbox's host), where Kantel knows it; else the sandbox's pool. Absent only for a
-	 * sandbox from before pools on a host with none.
-	 */
-	async function poolOfTaken(sandbox: StoredSandbox, ref: string | undefined): Promise<string | undefined> {
-		const hostId = (ref === undefined ? undefined : refHost(ref)) ?? sandbox.hostId;
-		const host = hostId === undefined ? undefined : await store.hosts.get(hostId);
-		return host?.poolId ?? sandbox.poolId;
-	}
-
 	/**
 	 * Moves a running sandbox's newest back from `from`, about to be deleted, to the first before it still there
 	 * (`olderThan`; another delete, or expiry, may be at one), else none. A pointer another write moved meanwhile is left
@@ -352,112 +202,6 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 			if ((await store.nameSnapshot(sandbox.id, to.id, back(to))) !== undefined) return;
 		}
 		await patchSandbox(sandbox.id, back());
-	}
-
-	/**
-	 * A new snapshot's record while it has no bytes yet: `reserve` stores it, `creating`, before its host is asked for
-	 * them, so the sweep finds them should this gateway go.
-	 */
-	function reservation(own: Omit<StoredSnapshot, "state" | "memory" | "createdAt">) {
-		let stored: StoredSnapshot | undefined;
-		const reserve: Reserve = async (at) => {
-			const record: StoredSnapshot = {
-				...own,
-				...at,
-				state: "creating",
-				taking: true,
-				memory: false,
-				createdAt: now() + SAVE_TAKING_MS,
-			};
-			await store.snapshots.put(record);
-			stored = record;
-		};
-		return {
-			reserve,
-			/** The record, where its backend had it stored. */
-			stored: () => stored,
-			/**
-			 * Takes it back, its bytes with it, once its host is known to have `answered`. Where it may be making them still, the
-			 * record stays for the sweep: a delete now could come first.
-			 */
-			async giveUp(error: unknown, answered: boolean): Promise<void> {
-				if (stored === undefined) return;
-				if (!answered && !(isKantelError(error) && error.code !== "unavailable")) return;
-				await withdrawSave(own.id).catch(() => undefined);
-			},
-		};
-	}
-
-	/**
-	 * A save's bytes from a snapshot there already: kept under a ref of the saved snapshot's own, or, by a host that
-	 * doesn't, its source's, shared.
-	 */
-	async function copyForSave(
-		source: StoredSnapshot,
-		current: StoredSandbox,
-		replacing: StoredSnapshot | undefined,
-		reserve: Reserve,
-	): Promise<SavedBytes> {
-		const from = readyRef(source);
-		await requireSnapshotHostReachable(from);
-		const kept = await backend.keepSnapshot(from, { reserve });
-		const same = {
-			// Its source's own time: unknown for one saved before this was kept.
-			takenAt: source.takenAt ?? (source.kind === "automatic" ? source.createdAt : undefined),
-			machine: recordsMachine(source)
-				? recordedMachine(source)
-				: source.sandboxType === current.type
-					? recordedMachine(current)
-					: {},
-		};
-		if (kept === undefined) {
-			// Sharing its source's bytes, it names them as its source does, and counts as it does.
-			const { ref = from, hostId, sizeBytes, fullSizeBytes, base } = source;
-			const memory = await holdsMemory(source);
-			return { ...same, ref, hostId, sizeBytes, fullSizeBytes, base, memory, made: madeOnOf(source) };
-		}
-		return {
-			...same,
-			ref: kept.ref,
-			hostId: kept.hostId,
-			// Its new bytes are recorded (`admitSave`) whatever happens here: a size not worked out is its whole size.
-			sizeBytes: await keptSize(kept, replacing).catch(() => kept.sizeBytes),
-			// All its files take, shared ones included: what the host's limit counts it at.
-			fullSizeBytes: kept.sizeBytes,
-			base: kept.base ?? source.base,
-			memory: kept.memory ?? (await holdsMemory(source)),
-			made: madeOnOf(kept.runtime === undefined ? source : kept),
-		};
-	}
-
-	/** A save's bytes from the sandbox as it is now: refused, `conflict`, where it has none to save. */
-	async function takeForSave(
-		current: StoredSandbox,
-		withMemory: boolean,
-		replacing: StoredSnapshot | undefined,
-		reserve: Reserve,
-	): Promise<SavedBytes> {
-		// Stopped with no snapshot of that (it couldn't be saved): its host has its disk, to save now.
-		const onDisk = current.hostId !== undefined && (current.state === "stopped" || current.state === "paused");
-		if (current.state !== "running" && !onDisk) {
-			throw new KantelError("conflict", "The sandbox has no state to save yet");
-		}
-		// Its host went while the save waited.
-		await requireHostReachable(current);
-		// At the host's limit already: nothing is taken.
-		const full = await savedBytesOver(current.accountId, current.hostId, replacing);
-		if (full !== undefined) throw full;
-		const taken = await backend.takeSnapshot(current.id, { memory: withMemory, reserve });
-		return {
-			ref: taken.ref,
-			hostId: taken.hostId,
-			sizeBytes: await keptSize(taken, replacing).catch(() => taken.sizeBytes),
-			fullSizeBytes: taken.sizeBytes,
-			base: taken.base,
-			memory: taken.memory === true,
-			made: madeOnOf(taken),
-			machine: recordedMachine(current),
-		};
 	}
 
 	/**

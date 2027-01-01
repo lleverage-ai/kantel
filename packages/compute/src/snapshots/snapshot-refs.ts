@@ -2,6 +2,7 @@
  * A snapshot's ref: what its bytes are called on its hosts. A host backend's names the host, `<hostId>/<id>`; a saved
  * snapshot's names none, as several hosts may hold it (`snapshot-copies.ts`), and its record says which took it.
  */
+import { KantelError } from "@kantel/contracts";
 import type { StoredSnapshot } from "../store.ts";
 
 /**
@@ -28,6 +29,15 @@ export function hostRef(snapshot: Pick<StoredSnapshot, "ref" | "hostId">): strin
 	if (ref === undefined || hostId === undefined || refHost(ref) !== undefined) return ref;
 	return `${hostId}/${ref}`;
 }
+
+/** A ready snapshot's ref naming its host (`hostRef`), for a call to that host. */
+export const readyRef = (snapshot: StoredSnapshot): string => {
+	const ref = hostRef(snapshot);
+	if (snapshot.state !== "ready" || ref === undefined) {
+		throw new KantelError("conflict", "The snapshot isn't ready");
+	}
+	return ref;
+};
 
 /**
  * The host a snapshot's bytes are on, as its record says: the one its ref names, else the one it was taken on. Never its

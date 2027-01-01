@@ -6,7 +6,7 @@
  * of a host by whoever runs it (its routes, its reports) is `fleet.ts`.
  */
 import { createDiskHolders } from "../disks/disk-holders.ts";
-import { STICKY_REPORT_GRACE_MS } from "../disks/sticky-disks.ts";
+import { STICKY_REPORT_GRACE_MS } from "../disks/sticky-disk-sweep.ts";
 import { createHostRegistry } from "../hosts/host-registry.ts";
 import { createPoolRecords } from "../hosts/pools.ts";
 import { neverPlaced } from "../sandbox-records.ts";

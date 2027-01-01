@@ -5,7 +5,7 @@
 import { type ErrorCode, isKantelError, KantelError } from "@kantel/contracts";
 import type { SnapshotCopies, SnapshotCopyClaim } from "../backend.ts";
 import { diskSyncOf } from "../capabilities.ts";
-import { STICKY_REPORT_GRACE_MS } from "../disks/sticky-disks.ts";
+import { STICKY_REPORT_GRACE_MS } from "../disks/sticky-disk-sweep.ts";
 import type { StoredAccount, StoredDiskHolder, StoredHost, StoredSnapshot } from "../store.ts";
 import { takePass } from "../take-pass.ts";
 import type { SnapshotBytes, SnapshotBytesOptions } from "./snapshot-bytes.ts";

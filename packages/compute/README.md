@@ -74,7 +74,7 @@ carries out what it says.
 | A sandbox's record, who may reach it, what to do next | `sandbox-records.ts`, `store/sandbox-rules.ts`, `sandbox-access.ts`, `next-step.ts` | `sandbox-routes.ts` |
 | Commands | `commands/command-runs.ts`, `commands/command-ends.ts`, `commands/command-kills.ts` | `commands/command-routes.ts` |
 | Files, processes, ports, SSH, desktop, browser | `guest-calls.ts` | `guest-calls.ts`, `file-urls.ts` |
-| Snapshots | `snapshots/snapshot-outcomes.ts`, `snapshots/snapshot-copies.ts`, `snapshots/snapshot-expiry.ts` | `snapshots/snapshots.ts` |
+| Snapshots | `snapshots/snapshot-outcomes.ts`, `snapshots/snapshot-pools.ts`, `snapshots/snapshot-copies.ts`, `snapshots/snapshot-expiry.ts` | `snapshots/snapshots.ts` |
 | Egress and Git signing | `egress/egress-resolution.ts`, `egress/egress-enforcement.ts`, `egress/egress-delivery.ts` | `egress/egress-routes.ts`, `egress/proxy-settings.ts` |
 | Environments | `environments/environment-resolution.ts`, `environments/environment-forms.ts`, `environments/environment-setup.ts`, `environments/waiting-clones.ts` | `environments/environment-routes.ts`, `environments/environment-contents.ts`, `environments/environment-git-signing.ts`, `environments/sandbox-environments.ts` |
 | Hosts | `hosts/host-eligibility.ts`, `hosts/host-access.ts`, `hosts/host-registry.ts` | `hosts/host-admin.ts`, `hosts/evacuations.ts` |
@@ -86,7 +86,7 @@ carries out what it says.
 | Who is calling, API keys, device login | `auth.ts` | `credentials.ts`, `caller.ts` |
 | Events, webhooks, telemetry | `webhooks.ts`, `telemetry.ts` | `events.ts` |
 | Usage and cost | `usage/usage-ticks.ts`, `usage/usage-arithmetic.ts` | `usage/usage-readings.ts` |
-| Sticky disks, and which hosts hold what | `disks/holdings-outcomes.ts`, `disks/disk-locate.ts` | `disks/sticky-disks.ts` |
+| Sticky disks, and which hosts hold what | `disks/holdings-outcomes.ts`, `disks/disk-locate.ts`, `disks/sticky-disk-pools.ts` | `disks/sticky-disks.ts` |
 | Mounts | `mounts/mount-sources.ts`, `mounts/mount-statuses.ts` | `mounts/mounts-service.ts`, `mounts/bundle-records.ts`, `mounts/bucket-sources.ts`, `archives.ts` |
 | Templates and base images | `templates/template-specs.ts`, `templates/template-starts.ts`, `templates/template-cache.ts`, `templates/base-status.ts` | `templates/template-routes.ts`, `templates/image-patching.ts` |
 | GitHub runners | `runners/runner-plan.ts`, `runners/runner-room.ts`, `runners/runner-life.ts` | `runners/runner-integrations.ts`, `runners/runner-webhooks.ts` |
