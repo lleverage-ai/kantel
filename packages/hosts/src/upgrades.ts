@@ -441,7 +441,8 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 		} catch (error) {
 			if (!mayMoveInstead(error, snapshot)) return askedSince(upgrading, own, error);
 			// The host had no room, and rolled back what it did: the isolate is as it was, placed as it was (as it is now,
-			// and only while this upgrade is on it: one settled meanwhile goes no further).
+			// and only while this upgrade is on it: one settled meanwhile goes no further). It says so only once that it let
+			// the isolate go is on its disk, and `unavailable` where that failed, which is settled above.
 			if (!(await clearUpgrade(sandboxId, operationId, { goesOn: true }).catch(unsure))) throw error;
 			log(`[hosts] host ${own.id} couldn't upgrade ${sandboxId} itself (${error.message}); moving it`);
 			return undefined;
