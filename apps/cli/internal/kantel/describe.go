@@ -286,7 +286,7 @@ func DescribeSandbox(c *cli.Context, s api.Sandbox, names map[string]string, pri
 		{"id", s.ID},
 		{"name", s.Name},
 		{"type", strings.Join(machine, ", ")},
-		{"image", Deref(s.Image)},
+		{"image", imageText(s)},
 		{"state", c.Style.State(StateOf(s))},
 		{"health", health},
 		{"host", host},

@@ -107,29 +107,41 @@ func lifecycle(verb, summary string, flags []cli.Flag, examples []cli.Example,
 	}
 }
 
-// recoverPoll is how often a recovery is asked after, where Kantel answered while the sandbox was still starting, and
-// recoverWait the longest it is.
+// startPoll is how often a start is asked after, where Kantel answered while the sandbox was still starting, and
+// startWait the longest it is.
 const (
-	recoverPoll = time.Second
-	recoverWait = 10 * time.Minute
+	startPoll = time.Second
+	startWait = 10 * time.Minute
 )
 
 // recoverAndWait recovers a sandbox and answers it once it runs or has failed. A Kantel from before a recovery could wait
-// answers at once, so the sandbox is read until it is no longer starting: still so after longest, it is an error.
+// answers at once.
 func recoverAndWait(ctx context.Context, client *api.Client, id string, raw *json.RawMessage, longest time.Duration) (*api.Sandbox, error) {
 	sandbox, err := client.RecoverSandbox(ctx, id, api.RecoverSandboxBody{Wait: api.Ptr(true)}, api.Raw(raw))
-	for deadline := time.Now().Add(longest); err == nil && sandbox.State == api.SandboxStateStarting; {
+	if err != nil {
+		return nil, err
+	}
+	return onceStarted(ctx, client, sandbox, raw, longest)
+}
+
+// onceStarted reads a sandbox until it is no longer starting: still so after longest, it is an error.
+func onceStarted(ctx context.Context, client *api.Client, sandbox *api.Sandbox, raw *json.RawMessage, longest time.Duration) (*api.Sandbox, error) {
+	id := sandbox.ID
+	for deadline := time.Now().Add(longest); sandbox.State == api.SandboxStateStarting; {
 		if !time.Now().Before(deadline) {
-			return nil, fmt.Errorf("sandbox %s is still starting after %s: its recovery may yet finish", id, longest)
+			return nil, fmt.Errorf("sandbox %s is still starting after %s: it may yet run", id, longest)
 		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(recoverPoll):
+		case <-time.After(startPoll):
 		}
-		sandbox, err = client.GetSandbox(ctx, id, api.Raw(raw))
+		var err error
+		if sandbox, err = client.GetSandbox(ctx, id, api.Raw(raw)); err != nil {
+			return nil, err
+		}
 	}
-	return sandbox, err
+	return sandbox, nil
 }
 
 func resumeBody(c *cli.Context) (api.ResumeSandboxBody, error) {
@@ -257,8 +269,9 @@ func sandboxes() cli.Section {
 				if c.Bool("no-wait") {
 					return client.RecoverSandbox(c.Ctx, id, api.RecoverSandboxBody{}, api.Raw(raw))
 				}
-				return recoverAndWait(c.Ctx, client, id, raw, recoverWait)
+				return recoverAndWait(c.Ctx, client, id, raw, startWait)
 			}),
+		restartCommand(),
 		upgradeCommand(),
 		moveCommand(),
 		{
