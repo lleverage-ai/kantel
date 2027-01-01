@@ -186,7 +186,7 @@ describe("a create on a gateway with shared state", () => {
 			for (const [call, took] of [
 				[() => caller.createSandbox({ from, resources: { diskGb: 40 }, wait: true }), [21, 16]],
 				[() => caller.forkSandbox(id, { wait: true }), [21 + more, 17 + more]],
-				[() => caller.forkSandbox(id, { count: 4, wait: true }), [55 + more, 18 + more]],
+				[() => caller.forkSandbox(id, { count: 4, wait: true }), [54 + more, 17 + more]],
 			] as const) {
 				const counted = await spent(call);
 				expect(counted.took, counted.trace).toEqual(took);
@@ -233,7 +233,7 @@ describe("a create on a gateway with shared state", () => {
 		const { id } = await root.createSandbox({ type: "microvm", environments, wait: true });
 		for (const [count, took] of [
 			[1, 27],
-			[4, 67],
+			[4, 66],
 		] as const) {
 			const counted = await spent(() => root.forkSandbox(id, { count, wait: true }));
 			expect(counted.took[0], counted.trace).toBe(took);
