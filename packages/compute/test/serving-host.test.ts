@@ -106,4 +106,58 @@ describe("the host a sandbox is served by", () => {
 		await api.service.idle();
 		expect((await store.sandboxes.get(id))?.state).toBe("deleted");
 	});
+
+	it("is the one heard of what a sandbox sent and signed, its placement asked of none that just runs", async () => {
+		const memory = createMemoryStore();
+		const recorded: { as?: Recorded } = {};
+		const store = {
+			...memory,
+			sandboxesRead: async (ids: readonly string[]) =>
+				(await memory.sandboxesRead(ids)).map((read) => ({ ...read, hostId: OWN, ...recorded.as })),
+		};
+		const stub = createStubBackend();
+		const asked: string[] = [];
+		const where: { placed?: string; fenced?: string } = {};
+		const scheduler = whole<BackendScheduler>({
+			placedOn: async () => {
+				asked.push("placed");
+				return where.placed;
+			},
+			fencedOn: async (sandboxId) => {
+				asked.push("fenced");
+				return where.fenced === undefined ? undefined : { sandboxId, hostId: where.fenced };
+			},
+		});
+		const { api, tom } = setup({ ...stub, scheduler }, { store });
+		const { id: sandboxId } = await tom.createSandbox({ type: "microvm", wait: true });
+		const heard = async (hostId: string, record: Recorded, on: typeof where = {}) => {
+			recorded.as = record;
+			Object.assign(where, { placed: undefined, fenced: undefined }, on);
+			const had = async () => ({
+				sent: (await store.egress.list({ sandboxId })).length,
+				signed: (await store.events.list({ sandboxId })).filter(({ type }) => type === "sandbox.git_signed").length,
+			});
+			const before = await had();
+			asked.length = 0;
+			const seen = { at: 1, sandboxId, allowed: true };
+			const request = { method: "GET", host: "api.test", port: 443, swapped: [], inspected: false };
+			await api.service.recordEgress(hostId, [{ ...seen, ...request, bytesUp: 1, bytesDown: 1 }]);
+			await api.service.recordSigning(hostId, [{ ...seen, format: "ssh" }]);
+			const after = await had();
+			return { sent: after.sent - before.sent, signed: after.signed - before.signed, asked: [...asked] };
+		};
+		const taken = { sent: 1, signed: 1 };
+		const dropped = { sent: 0, signed: 0 };
+		for (const state of ["running", "stopping", "stopped", "error"] as const) {
+			expect(await heard(OWN, { state }), state).toEqual({ ...taken, asked: [] });
+			expect(await heard(NEXT, { state }), state).toEqual({ ...dropped, asked: [] });
+		}
+		expect(await heard(OWN, { state: "lost" })).toMatchObject(dropped);
+		expect(await heard(OWN, { state: "error", ...deleteOwed("lost") })).toMatchObject(dropped);
+		expect(await heard(OWN, { state: "running", losing }, { fenced: OWN })).toMatchObject(dropped);
+		expect(await heard(OWN, { state: "running", losing })).toMatchObject(taken);
+		// Starting on another host than the one it ran on before.
+		expect(await heard(OWN, { state: "starting" }, { placed: NEXT })).toMatchObject(dropped);
+		expect(await heard(NEXT, { state: "starting" }, { placed: NEXT })).toMatchObject(taken);
+	});
 });
