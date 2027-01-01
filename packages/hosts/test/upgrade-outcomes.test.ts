@@ -7,7 +7,7 @@ import type { Candidate } from "../src/scheduler.ts";
 import type { HostRecord, PlacementRecord } from "../src/store.ts";
 import {
 	failedCopy,
-	failedHandover,
+	handedOver,
 	mayMoveInstead,
 	moveTarget,
 	ownHost,
@@ -154,15 +154,13 @@ describe("an upgrade that failed", () => {
 		},
 	);
 
-	const isolate = { tier: "isolate", hostId: "own", upgrade: { operationId: "upg_1" } };
 	it.each([
-		["the microVM's", { tier: "microvm", hostId: "target" }, "landed"],
-		["a microVM's elsewhere", { tier: "microvm", hostId: "other" }, "unknown"],
-		["the isolate's still", isolate, "never landed"],
-		["the isolate's, in a later upgrade", { ...isolate, upgrade: { operationId: "upg_2" } }, "unknown"],
-		["the isolate's, in no upgrade", { ...isolate, upgrade: undefined }, "unknown"],
-		["not to be read", undefined, "unknown"],
-	] as const)("to hand over, its placement read back as %s", (_name, read, came) => {
-		expect(failedHandover(read as PlacementRecord | undefined, "target", "upg_1")).toBe(came);
+		["the microVM's", { tier: "microvm", hostId: "target", admission: "adm_1" }, true],
+		["another upgrade's microVM there", { tier: "microvm", hostId: "target", admission: "adm_2" }, false],
+		["a microVM's elsewhere", { tier: "microvm", hostId: "other", admission: "adm_1" }, false],
+		["the isolate's still", { tier: "isolate", hostId: "own", upgrade: { operationId: "upg_1" } }, false],
+		["gone", undefined, false],
+	] as const)("to hand over, its placement read back as %s, was or wasn't all the same", (_name, read, landed) => {
+		expect(handedOver(read as PlacementRecord | undefined, "target", "adm_1")).toBe(landed);
 	});
 });

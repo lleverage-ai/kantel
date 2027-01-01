@@ -66,8 +66,16 @@ export interface PlacementRecords {
 		reported: { readonly state: string; readonly size?: unknown; readonly admission?: unknown },
 		host: HostRecord | undefined,
 	): Promise<boolean>;
-	/** Writes `placement` with what its host answered of it. */
-	settle(placement: PlacementRecord, sandbox: HostSandbox, host?: HostRecord): Promise<PlacementRecord>;
+	/**
+	 * Writes what a sandbox's placement `becomes`, with what its host answered of it, judged on the placement as it is in
+	 * that write: undefined where it becomes nothing, or there is none.
+	 */
+	settle(
+		sandboxId: string,
+		becomes: (latest: PlacementRecord) => PlacementRecord | undefined,
+		sandbox: HostSandbox,
+		host?: HostRecord,
+	): Promise<PlacementRecord | undefined>;
 }
 
 export function createPlacementRecords(options: PlacementRecordsOptions): PlacementRecords {
@@ -108,15 +116,12 @@ export function createPlacementRecords(options: PlacementRecordsOptions): Placem
 		return ours;
 	};
 
-	const settle = async (
-		placement: PlacementRecord,
-		sandbox: HostSandbox,
-		host?: HostRecord,
-	): Promise<PlacementRecord> => {
-		const settled = { ...asReported(placement, sandbox, host, clock.now()), updatedAt: clock.now() };
-		await store.putPlacement(settled);
-		return settled;
-	};
+	const settle: PlacementRecords["settle"] = (sandboxId, becomes, sandbox, host) =>
+		store.updatePlacement(sandboxId, (latest) => {
+			const placement = becomes(latest);
+			if (placement === undefined) return undefined;
+			return { ...asReported(placement, sandbox, host, clock.now()), updatedAt: clock.now() };
+		});
 
 	return { hostOf, placementOf, applyReport, settle };
 }
