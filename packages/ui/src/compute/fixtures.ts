@@ -237,6 +237,16 @@ const sampleCreator = (name: string): SandboxCreator =>
 			? { kind: "api_key", id: "key_ci_runner" }
 			: { kind: "user", id: `usr_${name.split(" ")[0]?.toLowerCase()}` };
 
+/** A sandbox's address, from what of its name a host name may have, as Kantel's is (there with a few letters after it). */
+function hostnameOf(name: string, account: string): string {
+	const label = name
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, "-")
+		.slice(0, 40)
+		.replace(/^-+|-+$/g, "");
+	return `${label === "" ? "sandbox" : label}.${account}.kantel.example.com`;
+}
+
 const sandbox = (
 	fields: Omit<Sandbox, "hostname" | "usage" | "createdBy"> &
 		Partial<Pick<Sandbox, "usage" | "createdBy">> & { readonly slug: string },
@@ -255,7 +265,7 @@ const sandbox = (
 			? {}
 			: { poolId: rest.hostId.startsWith("hst_hetzner") ? "pool_ci" : "pool_default" }),
 		...rest,
-		hostname: `${rest.name}.${slug}.kantel.example.com`,
+		hostname: hostnameOf(rest.name, slug),
 	};
 };
 
@@ -2860,7 +2870,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 					const box: Sandbox = {
 						id,
 						name,
-						hostname: `${name}.${slugOf(input.accountId)}.kantel.example.com`,
+						hostname: hostnameOf(name, slugOf(input.accountId)),
 						accountId: input.accountId,
 						kind,
 						size:
@@ -2966,7 +2976,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 						...from,
 						id: forkId,
 						name,
-						hostname: `${name}.${slugOf(from.accountId)}.kantel.example.com`,
+						hostname: hostnameOf(name, slugOf(from.accountId)),
 						state: "starting",
 						createdAt: now(),
 						createdBy: VIEWER.name,
