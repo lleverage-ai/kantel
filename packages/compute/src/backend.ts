@@ -236,13 +236,13 @@ export interface MoveSpec
 	readonly onPlanned?: (hostId: string, memory: MoveMemory) => Promise<void>;
 }
 
-/** What a running sandbox's move is told as it is about to stop it. */
-export interface MoveStopping {
-	/**
-	 * What it starts with on its new host, in place of `MoveSpec.env`: an environment attached or detached as its first
-	 * copy was made changed it, and nothing does from here until it runs there.
-	 */
-	readonly env: { readonly [name: string]: string };
+/**
+ * What a running sandbox's move is told as it is about to stop it: what it starts with on its new host, all of it in
+ * place of `MoveSpec`'s. Its env, egress and signing may each have changed as its first copy was made, and its old host
+ * been sent them: its final copy carries its egress, and its new host refuses a boot from before that.
+ */
+export interface MoveStopping
+	extends Pick<MoveSpec, "clearGitSigning" | "egress" | "egressRevision" | "env" | "gitSigning" | "signingVersion"> {
 	/** Called once it is stopped, as its final copy is made. */
 	readonly onStopped: () => void;
 }

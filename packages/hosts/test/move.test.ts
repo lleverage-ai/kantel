@@ -1627,10 +1627,31 @@ describe("moving a sandbox with its memory", () => {
 			expect(record?.env).toEqual(change === "an attach" ? { MODE: "had", MORE: "attached" } : {});
 			const booted = b.calls.filter((call) => call.method === "sandbox.start" || call.method === "sandbox.resume");
 			expect(booted.map((call) => [call.method, call.params.env])).toEqual([[boots, record?.env]]);
-			// Its egress, which the change moved on too, is the one its record has before it is said to run.
-			const sent = b.calls.findLast((call) => call.method === "sandbox.egress" || call.method === boots);
-			expect(sent?.params.revision).toBe(record?.egressRevision);
+			// Booted with its egress as the change left it, not with its move's and sent the rest after.
+			expect(booted[0]?.params.revision).toBe(record?.egressRevision);
+			expect(b.calls.filter((call) => call.method === "sandbox.egress")).toEqual([]);
 			expect(a.sandboxes.has(sandbox.id)).toBe(false);
+		});
+
+		it("starts it with the policy its old host was given meanwhile, which goes with its disk", async () => {
+			const { api, a, b, sandbox, copied, moving, root } = await copying("another gateway");
+			await root.putSandboxGrants(sandbox.id, { grants: [{ action: "deny", host: "example.com" }] });
+			const taken = await vi.waitFor(() => {
+				const update = a.calls.findLast((call) => call.method === "sandbox.egress" && call.params.egress !== null);
+				expect(update).toBeDefined();
+				return Number(update?.params.revision);
+			});
+			copied();
+			expect(await moving).toMatchObject({ state: "running", hostId: b.hostId, moved: { keptMemory: keepMemory } });
+			const booted = b.calls.filter((call) => call.method === "sandbox.start" || call.method === "sandbox.resume");
+			expect(booted.map((call) => call.method)).toEqual([boots]);
+			expect(booted[0]?.params.egress).toMatchObject({ grants: [{ action: "deny", host: "example.com" }] });
+			expect(Number(booted[0]?.params.revision)).toBeGreaterThanOrEqual(taken);
+			expect(await api.store.sandboxes.get(sandbox.id)).toMatchObject({
+				egressRevision: booted[0]?.params.revision,
+				egressApplied: booted[0]?.params.revision,
+			});
+			expect(b.calls.filter((call) => call.method === "sandbox.egress")).toEqual([]);
 		});
 
 		it.each([
@@ -1664,6 +1685,24 @@ describe("moving a sandbox with its memory", () => {
 			const booted = a.calls.findLast((call) => call.method === boots);
 			if (undone) expect(booted?.params.env).toEqual({ MODE: "had", MORE: "attached" });
 		});
+	});
+
+	it("never stops it for a host that can't enforce the policy it was given meanwhile", async () => {
+		const { root, api, join } = await setup();
+		const a = await join(MOVES_MEMORY, undefined, fingerprints());
+		const without = MOVES_MEMORY.filter((feature) => feature !== HOST_FEATURES.egressPolicy);
+		const b = await join(without, undefined, fingerprints());
+		const sandbox = await runningOn(root, api, a, "disk");
+		a.processes.set(sandbox.id, "a job");
+		const copied = holding(b, (method, params) => method === "sandbox.import" && params.stage === true);
+		const moving = failure(root.moveSandbox(sandbox.id, {}));
+		await vi.waitFor(() => expect(b.calls.some((call) => call.method === "sandbox.import")).toBe(true));
+		await root.putSandboxGrants(sandbox.id, { grants: [{ action: "deny", host: "example.com" }] });
+		copied();
+		expect((await moving).message).toContain("doesn't enforce egress grants");
+		expect(await root.getSandbox(sandbox.id)).toMatchObject({ state: "running", hostId: a.hostId });
+		expect(methodsOf(a, sandbox.id)).not.toContain("sandbox.stop");
+		expect(a.processes.get(sandbox.id)).toBe("a job");
 	});
 
 	it("keeps its commands running when its memory goes, and ends them when it restarts", async () => {
