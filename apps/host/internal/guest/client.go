@@ -278,18 +278,21 @@ func (c *Client) Sync(ctx context.Context) error {
 func (c *Client) Exec(ctx context.Context, req ExecRequest) (ExecResult, error) {
 	req.Stream = false
 	var out ExecResult
-	path := "/exec"
-	if req.Configures {
-		path += "?" + configuresQuery
-	}
-	_, err := c.do(ctx, http.MethodPost, path, jsonBody(req), &out)
+	_, err := c.do(ctx, http.MethodPost, execPath(req), jsonBody(req), &out)
 	return out, err
+}
+
+func execPath(req ExecRequest) string {
+	if req.Configures {
+		return "/exec?" + configuresQuery
+	}
+	return "/exec"
 }
 
 // ExecStream runs a command and calls onEvent for each line until its exit.
 func (c *Client) ExecStream(ctx context.Context, req ExecRequest, onEvent func(ExecEvent) error) error {
 	req.Stream = true
-	res, err := c.do(ctx, http.MethodPost, "/exec", jsonBody(req), nil)
+	res, err := c.do(ctx, http.MethodPost, execPath(req), jsonBody(req), nil)
 	if err != nil {
 		return err
 	}

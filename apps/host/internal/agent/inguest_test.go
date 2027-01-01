@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/egress"
+	"github.com/lleverage-ai/kantel/apps/host/internal/guest"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
@@ -32,6 +34,8 @@ type slowGuest struct {
 	// failEnv is how many writes of a guest's env file fail before they work, and envFile the last that did.
 	failEnv int
 	envFile string
+	// prints is where what the latest command prints goes.
+	prints func(stdout, stderr string)
 }
 
 func newSlowGuest() *slowGuest {
@@ -74,6 +78,9 @@ func (f *slowGuest) answer() { close(f.answers) }
 
 func (f *slowGuest) Exec(ctx context.Context, p proto.ExecParams, on func(string, string)) (proto.ExecResult, error) {
 	stdin, _ := base64.StdEncoding.DecodeString(p.Stdin)
+	f.mu.Lock()
+	f.prints = on
+	f.mu.Unlock()
 	if err := f.wait(ctx, string(stdin)); err != nil {
 		return proto.ExecResult{}, err
 	}
@@ -713,5 +720,130 @@ func TestAnEnvAndAKeyGoBeforeCertificates(t *testing.T) {
 				t.Fatalf("trusted %v, %d at once", h.cas.Holds("sbx_1", certificates(tier, "sbx_1")), tier.atOnce())
 			}
 		})
+	}
+}
+
+// printing is what the latest command in a guest prints, in the base64 a command's output is sent in.
+func (f *slowGuest) printing() func(text string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	prints := f.prints
+	return func(text string) { prints(base64.StdEncoding.EncodeToString([]byte(text)), "") }
+}
+
+func unanswered(t *testing.T, when string, answers ...<-chan error) {
+	t.Helper()
+	for _, a := range answers {
+		select {
+		case err := <-a:
+			t.Fatalf("answered %s: %v", when, err)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+// A change of certificates is answered once the guest's programs trust them, its trust store still to be built again. They
+// count as trusted only after that, and one that fails then is made again.
+func TestNewCertificatesAreAnsweredOnceProgramsTrustThem(t *testing.T) {
+	defer func(d time.Duration) { tellAgain = d }(tellAgain)
+	tellAgain = 5 * time.Millisecond
+	h, tier, send := slowHost(t)
+	tier.failExecs = 1
+	answer := send(proto.MethodEgress, rules(20, "a.example.com"))
+	certs := <-tier.asked
+	prints := tier.printing()
+	prints(guest.EgressCATrusted[:5])
+	unanswered(t, "before they were trusted", answer)
+	prints(guest.EgressCATrusted[5:] + "\n")
+	if err := soon(t, "the answer", func() error { return <-answer }); err != nil {
+		t.Fatal(err)
+	}
+	if h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) {
+		t.Fatal("confirmed before the guest was done")
+	}
+	tier.answers <- struct{}{}
+	if again := soon(t, "the certificates again", func() string { return <-tier.asked }); again != certs {
+		t.Fatalf("asked for %q", again)
+	}
+	tier.answer()
+	eventually(t, "the guest trusts them", func() bool { return h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) })
+}
+
+// Forks made at once share their source's lifecycle lock, and each cuts off what its guest is at.
+func TestForksMadeAtOnceCutOffTheSameWork(t *testing.T) {
+	h, tier, send := slowHost(t)
+	trusted := send(proto.MethodEgress, rules(20, "a.example.com"))
+	<-tier.asked
+	var forks sync.WaitGroup
+	for range 8 {
+		forks.Go(func() {
+			defer h.lifecycle.lockSharing("sbx_1", "sbx_"+rand.Text())()
+			h.cutInGuest("sbx_1")
+		})
+	}
+	forks.Wait()
+	tier.answer()
+	if err := soon(t, "the answer", func() error { return <-trusted }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Whichever change has the certificates in force installed answers every call that waits for them, one that comes after they
+// were trusted at once. One cut off, by later certificates or a stop, answers none, whatever it still prints.
+func TestEveryCallIsAnsweredByTheCertificatesInForce(t *testing.T) {
+	h, tier, send := slowHost(t)
+	first := send(proto.MethodEgress, rules(20, "a.example.com"))
+	<-tier.asked
+	earlier := tier.printing()
+	second := send(proto.MethodEgress, rules(30, "b.example.com"))
+	if given := soon(t, "the later certificates", func() string { return <-tier.asked }); given != certificates(tier, "sbx_1") {
+		t.Fatalf("given %q", given)
+	}
+	earlier(guest.EgressCATrusted)
+	unanswered(t, "by certificates no longer in force", first, second)
+	tier.printing()(guest.EgressCATrusted)
+	for _, a := range []<-chan error{first, second} {
+		if err := soon(t, "an answer", func() error { return <-a }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deny := rules(40, "b.example.com")
+	deny.Egress.Grants = []proto.Grant{{Action: "deny", Host: "evil.example", Rule: "deny evil.example"}}
+	if err := soon(t, "a rule that needs no others", func() error { return <-send(proto.MethodEgress, deny) }); err != nil {
+		t.Fatal(err)
+	}
+	if h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) {
+		t.Fatal("confirmed before the guest was done")
+	}
+
+	// Other certificates are trusted by none of that.
+	others := send(proto.MethodEgress, rules(45, "c.example.com"))
+	<-tier.asked
+	unanswered(t, "by the certificates they replaced", others)
+	tier.printing()(guest.EgressCATrusted)
+	if err := soon(t, "the others' answer", func() error { return <-others }); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stopped, and started again: what the one before the stop prints, or had, is nothing to a new call, though it is for the
+	// same certificates.
+	before := tier.printing()
+	if err := soon(t, "a stop", func() error { return <-send(proto.MethodStop, proto.StopParams{SandboxID: "sbx_1"}) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := soon(t, "a start", func() error { return <-send(proto.MethodResume, proto.ResumeParams{SandboxID: "sbx_1"}) }); err != nil {
+		t.Fatal(err)
+	}
+	third := send(proto.MethodEgress, rules(50, "c.example.com"))
+	before(guest.EgressCATrusted)
+	unanswered(t, "by what was cut off", third)
+	tier.answer()
+	if err := soon(t, "the last answer", func() error { return <-third }); err != nil {
+		t.Fatal(err)
+	}
+	h.trustWaits.mu.Lock()
+	defer h.trustWaits.mu.Unlock()
+	if len(h.trustWaits.bySandbox) != 0 {
+		t.Fatalf("%d left waiting", len(h.trustWaits.bySandbox))
 	}
 }

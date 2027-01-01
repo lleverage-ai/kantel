@@ -1,6 +1,7 @@
 package guest
 
 import (
+	"bufio"
 	"fmt"
 	"os"
 	"os/exec"
@@ -430,5 +431,43 @@ func TestAChangeEndedPartWayIsMadeGoodByTheNext(t *testing.T) {
 			whole(last, gone...)
 			gone = append(gone, last)
 		}
+	}
+}
+
+// The script says once programs trust the certificates, and no earlier ones, before it builds the trust store again.
+func TestTheScriptSaysOnceProgramsTrustTheCertificates(t *testing.T) {
+	first, second := kantelCA(t, "sbx_1"), kantelCA(t, "sbx_1")
+	s := newImage(t, true, certOf("c3lzdGVt"))
+	if err := s.change(first); err != nil {
+		t.Fatal(err)
+	}
+	slow := filepath.Join(s.dir, "slow")
+	if err := syscall.Mkfifo(slow, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{second, ""} {
+		cmd := s.script(want)
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		said, err := bufio.NewReader(out).ReadString('\n')
+		if err != nil || strings.TrimSpace(said) != EgressCATrusted {
+			t.Fatalf("said %q (%v)", said, err)
+		}
+		got := s.read(s.bundle)
+		if strings.Contains(got, strings.TrimSpace(first)) || !strings.Contains(got, strings.TrimSpace(want)) || s.read(s.file) != want {
+			t.Errorf("it isn't so, of\n%s in\n%s", want, got)
+		}
+		if err := os.WriteFile(slow, []byte("\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		first = second
 	}
 }

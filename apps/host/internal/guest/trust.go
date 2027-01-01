@@ -204,11 +204,15 @@ func replaceFile(path, text string) error {
 
 // EgressCAScript is trustStore.set for a guest that runs, whatever its image's guest agent: /bin/sh's, given what to do
 // ("install", with the certificates on its stdin, or "remove"), EgressCAFile, SystemCABundle and EgressCARecord. Programs
-// have new certificates first of all, as the proxy intercepts already and the rest takes a second or more. It uses no tool
-// an image may lack but mkdir, cat, mv and rm.
+// have new certificates first of all, as the proxy intercepts already and the rest takes a second or more: it prints
+// EgressCATrusted once they do. It uses no tool an image may lack but mkdir, cat, mv and rm.
 func EgressCAScript() string {
-	return strings.NewReplacer("@OTHERS@", othersToo, "@A@", caNames[0], "@B@", caNames[1], "@C@", caNames[2]).Replace(egressCAScript)
+	return strings.NewReplacer("@OTHERS@", othersToo, "@TRUSTED@", EgressCATrusted, "@A@", caNames[0], "@B@", caNames[1], "@C@", caNames[2]).Replace(egressCAScript)
 }
+
+// EgressCATrusted is what EgressCAScript prints once programs that read the bundle trust the certificates, and no others
+// of Kantel's.
+const EgressCATrusted = "kantel: trusted"
 
 const egressCAScript = `set -ef
 umask 022
@@ -282,6 +286,7 @@ note "$ours$nl$mine" "$before"
 if [ -n "$want" ]; then printf %s "$want" | put "$file"; else rm -f "$file"; fi
 others=$(only "$before" "$ours" all)
 if [ -n "$before$mine" ]; then printf '%s\n' "$others" "$mine" | put "$bundle"; fi
+echo '@TRUSTED@'
 if command -v update-ca-certificates >/dev/null; then
 	update-ca-certificates
 	built=$(text "$bundle")

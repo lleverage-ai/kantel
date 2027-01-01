@@ -435,9 +435,35 @@ func (h *Host) change(ctx context.Context, sandboxID string, onEvent func(proto.
 	return done(err)
 }
 
-// changeEgress is sandbox.egress.
+// changeEgress is sandbox.egress. It is answered once the guest's programs trust its certificates: what is left then, its
+// trust store built again, no request waits for, and the host sees to it (finishInGuest). Whose change has them installed
+// makes no difference.
 func (h *Host) changeEgress(ctx context.Context, p proto.ResumeParams, onEvent func(proto.Event)) (any, error) {
-	return h.change(ctx, p.SandboxID, onEvent, h.trustStep(), func(t Tier, tier string) (bool, error) { return h.setEgress(t, tier, p) })
+	trusted, all := make(chan struct{}), make(chan error, 1)
+	defer h.stopAwaiting(p.SandboxID, trusted)
+	go func() {
+		_, err := h.change(ctx, p.SandboxID, onEvent, h.trustStep(), func(t Tier, tier string) (bool, error) {
+			untold, err := h.setEgress(t, tier, p)
+			if err == nil && untold {
+				h.awaitTrust(p.SandboxID, trusted)
+			}
+			return untold, err
+		})
+		select {
+		case <-trusted:
+			if err != nil {
+				h.logf("sandbox %s: %v", p.SandboxID, err)
+			}
+		default:
+		}
+		all <- err
+	}()
+	select {
+	case <-trusted:
+		return done(nil)
+	case err := <-all:
+		return done(err)
+	}
 }
 
 // changeEnv is sandbox.env.

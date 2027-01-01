@@ -600,12 +600,14 @@ func (h *Host) inheritedEgress(t Tier, sourceID string) (*proto.Egress, error) {
 }
 
 // trustInGuest has a running guest trust certPEM and no other certificate of Kantel's, as the guest agent does at a boot;
-// "" is none.
-func trustInGuest(ctx context.Context, t Tier, sandboxID, certPEM string) error {
+// "" is none. trusted is called once its programs do, which is well before its whole trust store is built again.
+func trustInGuest(ctx context.Context, t Tier, sandboxID, certPEM string, trusted func()) error {
 	what := "install"
 	if certPEM == "" {
 		what = "remove"
 	}
+	// Only what it printed until it said so, and the end of what it complained of.
+	var printed, complained string
 	res, err := t.Exec(ctx, proto.ExecParams{
 		SandboxID:  sandboxID,
 		Argv:       []string{"/bin/sh", "-c", guest.EgressCAScript(), "sh", what, guest.EgressCAFile, guest.SystemCABundle, guest.EgressCARecord},
@@ -613,12 +615,26 @@ func trustInGuest(ctx context.Context, t Tier, sandboxID, certPEM string) error 
 		Stdin:      base64.StdEncoding.EncodeToString([]byte(certPEM)),
 		TimeoutMs:  60_000,
 		Configures: true,
-	}, nil)
+		Stream:     true,
+	}, func(stdout, stderr string) {
+		// Each piece is in base64, as a command's output is sent.
+		out, _ := base64.StdEncoding.DecodeString(stdout)
+		complaint, _ := base64.StdEncoding.DecodeString(stderr)
+		complained += string(complaint)
+		complained = complained[max(0, len(complained)-1000):]
+		if trusted == nil {
+			return
+		}
+		if printed += string(out); strings.Contains(printed, guest.EgressCATrusted) {
+			trusted()
+			trusted = nil
+		}
+	})
 	if err != nil {
 		return err
 	}
 	if res.ExitCode != 0 {
-		return fmt.Errorf("its guest exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+		return fmt.Errorf("its guest exited %d: %s", res.ExitCode, strings.TrimSpace(strings.ToValidUTF8(complained+res.Stderr, "")))
 	}
 	return nil
 }
@@ -707,11 +723,14 @@ func (h *Host) trusting(t Tier, tier, sandboxID string) *guestWork {
 	if h.guestTrusts(t, tier, sandboxID, want) {
 		return nil
 	}
-	do := func(ctx context.Context) error { return trustInGuest(ctx, t, sandboxID, want) }
+	work := &guestWork{}
+	work.do = func(ctx context.Context) error {
+		return trustInGuest(ctx, t, sandboxID, want, func() { h.nowTrusted(sandboxID, work) })
+	}
 	// The proxy intercepts by the certificates in force already, and the rest of an earlier change takes a guest seconds.
-	outdated := func() bool { return inForce() != want }
-	settle := func(err error) (bool, error) {
-		if outdated() {
+	work.outdated = func() bool { return inForce() != want }
+	work.settle = func(err error) (bool, error) {
+		if work.outdated() {
 			return true, nil
 		}
 		if err == nil {
@@ -723,7 +742,61 @@ func (h *Host) trusting(t Tier, tier, sandboxID string) *guestWork {
 		}
 		return false, nil
 	}
-	return &guestWork{do: do, settle: settle, outdated: outdated}
+	return work
+}
+
+// trustWaits are the calls that wait for a guest's programs to trust the certificates in force, by sandbox.
+type trustWaits struct {
+	mu        sync.Mutex
+	bySandbox map[string][]chan struct{}
+}
+
+// nowTrusted answers them, whichever change work was begun for: its guest's programs trust its certificates. What it says
+// once it was cut off, as it is by a stop and where others come into force (cutOutdated), answers none.
+func (h *Host) nowTrusted(sandboxID string, work *guestWork) {
+	defer h.lifecycle.lock(sandboxID)()
+	if work.ended.Load() {
+		return
+	}
+	work.trusted = true
+	w := &h.trustWaits
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, wait := range w.bySandbox[sandboxID] {
+		close(wait)
+	}
+	delete(w.bySandbox, sandboxID)
+}
+
+// awaitTrust has wait closed once a guest's programs trust the certificates now in force: at once where they do already, by
+// work that is not done yet. The caller holds the sandbox's lifecycle lock.
+func (h *Host) awaitTrust(sandboxID string, wait chan struct{}) {
+	if under, ok := h.cuts.Load(sandboxID); ok {
+		if work := under.(*guestWork); work.trusted && !work.ended.Load() {
+			close(wait)
+			return
+		}
+	}
+	w := &h.trustWaits
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.bySandbox == nil {
+		w.bySandbox = map[string][]chan struct{}{}
+	}
+	w.bySandbox[sandboxID] = append(w.bySandbox[sandboxID], wait)
+}
+
+// stopAwaiting lets go of a wait that is over.
+func (h *Host) stopAwaiting(sandboxID string, wait chan struct{}) {
+	w := &h.trustWaits
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	left := slices.DeleteFunc(w.bySandbox[sandboxID], func(c chan struct{}) bool { return c == wait })
+	if len(left) == 0 {
+		delete(w.bySandbox, sandboxID)
+		return
+	}
+	w.bySandbox[sandboxID] = left
 }
 
 // --- one lifecycle change at a time per sandbox ---------------------------------------------------------------------

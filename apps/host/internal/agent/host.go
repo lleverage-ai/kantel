@@ -65,6 +65,8 @@ type Host struct {
 	// what ends the one under way, by sandbox (inguest.go).
 	guests sandboxLocks
 	cuts   sync.Map
+	// trustWaits are the calls answered once a guest's programs trust the certificates in force.
+	trustWaits trustWaits
 	// finishing are the guests that are to be told something later (finishInGuest).
 	finishing guestTimers
 	// undropped are the sandboxes whose upstream credentials are off their egress but maybe not off its disk
