@@ -108,7 +108,25 @@ describe.each(STORES)("a sandbox's new newest snapshot, in $name", { timeout: 60
 	async function gateways() {
 		const base = await make();
 		const clock = { at: Date.UTC(2026, 0, 1) };
-		const backend = stopsAgain();
+		const stub = stopsAgain();
+		const bytes = { taken: new Set<string>(), deleted: new Set<string>() };
+		const backend: SandboxBackend = {
+			...stub,
+			async stop(...asked) {
+				const taken = await stub.stop(...asked);
+				bytes.taken.add(taken.ref);
+				return taken;
+			},
+			async takeSnapshot(...asked) {
+				const taken = await stub.takeSnapshot(...asked);
+				bytes.taken.add(taken.ref);
+				return taken;
+			},
+			async deleteSnapshot(ref) {
+				bytes.deleted.add(ref);
+				await stub.deleteSnapshot(ref);
+			},
+		};
 		const gateway = () => {
 			const calls = gapped(base);
 			return { calls, ...setup(backend, { store: calls.store, now: () => clock.at++ }) };
@@ -156,7 +174,7 @@ describe.each(STORES)("a sandbox's new newest snapshot, in $name", { timeout: 60
 			);
 			return Promise.race([went.promise, ended]);
 		};
-		return { base, clock, dying, first, second, running, deleteEach, whole };
+		return { base, bytes, clock, dying, first, second, running, deleteEach, whole };
 	}
 
 	it.each(WAYS)("is there still when a delete lands anywhere in a $way", async ({ way, publish }) => {
@@ -168,6 +186,28 @@ describe.each(STORES)("a sandbox's new newest snapshot, in $name", { timeout: 60
 			came = first.calls.disarm();
 			const sandbox = await whole(id, `with a delete at call ${gap}`);
 			if (way !== "manual snapshot") expect(sandbox?.latestSnapshotId, `at call ${gap}`).toBeDefined();
+		}
+	});
+
+	it.each(WAYS)("never outlives a sandbox deleted anywhere in a $way", async ({ publish }) => {
+		const { base, bytes, first, second, running } = await gateways();
+		for (let gap = 0, came = true; came; gap++) {
+			const id = await running();
+			let deleting: Promise<unknown> | undefined;
+			first.calls.arm(gap, async () => {
+				deleting = second.tom.deleteSandbox(id);
+				await deleting;
+			});
+			await publish(first.tom, id).catch(() => undefined);
+			came = first.calls.disarm();
+			await (deleting ?? second.tom.deleteSandbox(id));
+			await first.api.service.idle();
+			expect((await base.sandboxes.get(id))?.state, `deleted at call ${gap}`).toBe("deleted");
+			expect(await base.snapshots.list({ sandboxId: id }), `deleted at call ${gap}`).toEqual([]);
+			expect(
+				[...bytes.taken].filter((ref) => !bytes.deleted.has(ref)),
+				`deleted at call ${gap}`,
+			).toEqual([]);
 		}
 	});
 
