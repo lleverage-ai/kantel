@@ -13,8 +13,9 @@
 // phone over the rows once one is) to stop or delete several at once. Every call goes through the `SandboxesSource` the
 // host binds; stories bind it to fixtures.
 
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 import { buttonClass, buttonLabelClass } from "../primitives/button.tsx";
+import { useNow } from "../primitives/clock.ts";
 import { PlusIcon } from "../primitives/icons.tsx";
 import { useLoad } from "../primitives/load.ts";
 import { useShortcuts } from "../primitives/shortcuts.ts";
@@ -114,16 +115,6 @@ export interface SandboxesPageProps {
 	readonly firstRun?: ReactNode;
 }
 
-/** The time, moving on every 30 seconds rather than with every render, which would draw every row again. */
-function useSlowClock(fixed: number | undefined): number {
-	const [clock, setClock] = useState(() => Date.now());
-	useEffect(() => {
-		const timer = setInterval(() => setClock(Date.now()), 30_000);
-		return () => clearInterval(timer);
-	}, []);
-	return fixed ?? clock;
-}
-
 /** What the filters call the account's pools and hosts, by ID. */
 function usePlaceNames(source: SandboxesSource, accountId: string) {
 	// The account's pools, only to name them in the Pool filter: without them it goes by ID.
@@ -162,7 +153,9 @@ export function SandboxesPage(props: SandboxesPageProps) {
 	const filters = givenFilters ?? ownFilters;
 	const setFilters = onFilters ?? setOwnFilters;
 	const [notice, setNotice] = useState<SandboxNotice>();
-	const now = useSlowClock(fixedNow);
+	// Not the time of each render, which would draw every row again.
+	const clock = useNow(30_000, fixedNow === undefined);
+	const now = fixedNow ?? clock;
 	const read = useSandboxes(source, account.id, { pollMs, fixed: fixedNow !== undefined });
 	const { sandboxes, partial, change, asked, reload } = read;
 	// With no host to use, nothing could run a new sandbox: no New until there is one.
