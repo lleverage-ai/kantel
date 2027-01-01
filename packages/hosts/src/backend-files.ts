@@ -81,7 +81,7 @@ export interface BackendFilesOptions {
 }
 
 export type BackendFiles = Pick<
-	SandboxBackend,
+	Required<SandboxBackend>,
 	| "abortFileParts"
 	| "completeFileParts"
 	| "deleteFile"

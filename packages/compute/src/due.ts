@@ -81,12 +81,12 @@ function idleStopAt(
 	return last === 0 ? NEVER : last + idleStopMinutes * 60_000 + IDLE_STOP_GRACE_MS;
 }
 
-/** What `sandbox` is owed. `settles` is what its backend can say of a create and of a boot whose answer was lost. */
+/** What `sandbox` is owed. `settles`: its backend can say what became of a create or a boot whose answer was lost. */
 export function sandboxDue(
 	sandbox: SweepSandboxSummary,
 	context: {
 		readonly seenAt: number | undefined;
-		readonly settles: { readonly create: boolean; readonly start: boolean };
+		readonly settles: boolean;
 	},
 ): SandboxDue {
 	const settleMove = after(sandbox.movingHeartbeatAt, UPGRADE_STALE_MS);
@@ -115,12 +115,12 @@ export function sandboxDue(
 				const leased = sandbox.bootingHeartbeatAt !== undefined || sandbox.recreatingHeartbeatAt !== undefined;
 				return {
 					...NOTHING,
-					lease: context.settles.create && !leased ? ANY_TIME : NEVER,
-					settleCreate: context.settles.create ? ANY_TIME : NEVER,
+					lease: context.settles && !leased ? ANY_TIME : NEVER,
+					settleCreate: context.settles ? ANY_TIME : NEVER,
 					recreate: after(sandbox.recreatingHeartbeatAt, UPGRADE_STALE_MS),
 				};
 			}
-			if (!context.settles.start) return NOTHING;
+			if (!context.settles) return NOTHING;
 			return sandbox.bootingHeartbeatAt === undefined
 				? { ...NOTHING, lease: ANY_TIME }
 				: { ...NOTHING, settleStart: sandbox.bootingHeartbeatAt + UPGRADE_STALE_MS };

@@ -11,7 +11,7 @@ import { type StoredSandbox, type SweepSandboxSummary, sweepSummaryOf } from "./
 import type { WatchedStore } from "./watched-store.ts";
 
 export interface WakesOptions extends Pick<ComputeServiceOptions, "wakeAt"> {
-	readonly backend: Pick<SandboxBackend, "settleCreate" | "settleStart">;
+	readonly backend: Pick<SandboxBackend, "settling">;
 	readonly now: () => number;
 	readonly sandboxes: Pick<WatchedStore, "onWrite">;
 	readonly activity: Pick<Activity, "seenActivity">;
@@ -31,7 +31,7 @@ export function createWakes(options: WakesOptions): Wakes {
 	const dueOf = (summary: SweepSandboxSummary) =>
 		sandboxDue(summary, {
 			seenAt: seenActivity(summary.id),
-			settles: { create: backend.settleCreate !== undefined, start: backend.settleStart !== undefined },
+			settles: backend.settling !== undefined,
 		});
 
 	/**

@@ -20,8 +20,6 @@ import type { SweepSandboxSummary } from "../src/store.ts";
 const T = 1_000_000;
 const soonest = (due: SandboxDue) => Math.min(...Object.values(due));
 const PLACED = { hostId: "host_1" };
-const SETTLES = { create: true, start: true };
-
 const cases: readonly (readonly [string, Partial<SweepSandboxSummary>, Partial<SandboxDue>])[] = [
 	["running with nothing asked of it", { state: "running" }, {}],
 	["running to an auto-stop", { state: "running", stopsAt: T }, { stop: T }],
@@ -71,7 +69,7 @@ const cases: readonly (readonly [string, Partial<SweepSandboxSummary>, Partial<S
 describe("sandboxDue", () => {
 	it.each(cases)("%s", (_name, fields, expected) => {
 		const sandbox: SweepSandboxSummary = { id: "sbx_1", type: "microvm", state: "running", ...fields };
-		const due = sandboxDue(sandbox, { seenAt: undefined, settles: SETTLES });
+		const due = sandboxDue(sandbox, { seenAt: undefined, settles: true });
 		const owed = Object.fromEntries(Object.entries(due).filter(([, at]) => at !== NEVER));
 		expect(owed).toEqual(expected);
 		expect(soonest(due)).toBe(Math.min(NEVER, ...Object.values(expected)));
@@ -79,8 +77,8 @@ describe("sandboxDue", () => {
 
 	it("counts a use this gateway saw and hasn't stored, and leaves what its backend can't settle", () => {
 		const idle = { id: "sbx_1", type: "microvm", state: "running", startedAt: 1, idleStopMinutes: 1 } as const;
-		expect(sandboxDue(idle, { seenAt: T, settles: SETTLES }).stop).toBe(T + 60_000 + IDLE_STOP_GRACE_MS);
-		const none = { seenAt: undefined, settles: { create: false, start: false } };
+		expect(sandboxDue(idle, { seenAt: T, settles: true }).stop).toBe(T + 60_000 + IDLE_STOP_GRACE_MS);
+		const none = { seenAt: undefined, settles: false };
 		expect(soonest(sandboxDue({ id: "sbx_1", type: "microvm", state: "starting" }, none))).toBe(NEVER);
 		expect(soonest(sandboxDue({ id: "sbx_1", type: "microvm", state: "starting", ...PLACED }, none))).toBe(NEVER);
 	});

@@ -922,7 +922,7 @@ describe("a create whose gateway comes back to it as its host is asked", () => {
 		const slow = gateway({ ...hosts, create: paused }, api.store);
 		const { id } = await slow.root.createSandbox({ type: "microvm" });
 		await vi.waitFor(async () =>
-			expect(await hosts.settleCreate?.(id, 0, { lastAt: now(), gone: false })).toEqual({ state: "pending" }),
+			expect(await hosts.settling.create(id, 0, { lastAt: now(), gone: false })).toEqual({ state: "pending" }),
 		);
 		host.loses = undefined;
 		const get = holding("sandbox.get");

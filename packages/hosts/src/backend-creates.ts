@@ -4,6 +4,7 @@
  * how settings and placements are said, and keeps nothing.
  */
 import {
+	type BackendSettling,
 	type CreateOutcome,
 	createOutcomeUnknown,
 	type Placement,
@@ -68,7 +69,9 @@ export interface BackendCreatesOptions {
 	readonly placements: BackendPlacements;
 }
 
-export type BackendCreates = Pick<SandboxBackend, "create" | "fork" | "settleCreate">;
+export interface BackendCreates extends Pick<SandboxBackend, "create" | "fork"> {
+	readonly settleCreate: BackendSettling["create"];
+}
 
 export function createBackendCreates(options: BackendCreatesOptions): BackendCreates {
 	const { hosts, now, warn } = options;

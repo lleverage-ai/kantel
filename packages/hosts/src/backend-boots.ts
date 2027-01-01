@@ -4,6 +4,7 @@
  * the ports to end, and keeps nothing.
  */
 import {
+	type BackendSettling,
 	type BootOptions,
 	bootDroppedMemory,
 	type Placement,
@@ -48,10 +49,10 @@ export interface BackendBootsOptions {
 	readonly placements: BackendPlacements;
 }
 
-export type BackendBoots = Pick<
-	SandboxBackend,
-	"destroy" | "prepareRebase" | "recover" | "resume" | "settleStart" | "start" | "stop"
->;
+export interface BackendBoots
+	extends Pick<SandboxBackend, "destroy" | "prepareRebase" | "recover" | "resume" | "start" | "stop"> {
+	readonly settleStart: BackendSettling["start"];
+}
 
 export function createBackendBoots(options: BackendBootsOptions): BackendBoots {
 	const { hosts, now } = options;

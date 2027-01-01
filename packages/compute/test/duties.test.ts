@@ -4,6 +4,7 @@ import type { SandboxBackend } from "../src/backend.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { setup, unanswered } from "./service-fixture.ts";
+import { whole } from "./whole.ts";
 
 describe("duties and wakes", () => {
 	it("puts off an overdue stop its host fails, rather than waking the deployment for it at once", async () => {
@@ -83,7 +84,7 @@ describe("duties and wakes", () => {
 		const backend: SandboxBackend = {
 			...createStubBackend(),
 			create: () => gone.promise,
-			settleCreate: async () => ({ state: "pending" }),
+			settling: whole({ create: async () => ({ state: "pending" }) }),
 		};
 		const { api, tom } = setup(backend, {
 			now: () => clock,

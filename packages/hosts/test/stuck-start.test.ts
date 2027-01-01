@@ -15,7 +15,7 @@ import {
 	UPGRADE_STALE_MS,
 } from "@kantel/compute";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createHostBackend, START_ENDED } from "../src/backend.ts";
+import { createHostBackend, type HostBackend, START_ENDED } from "../src/backend.ts";
 import { HOST_FEATURES, type HostSandbox } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService, type HostsService } from "../src/service.ts";
@@ -73,7 +73,7 @@ async function setup(features?: readonly string[], stampsMachines = false) {
 		tickets: createTunnelTickets(createMemoryRelayStore()),
 	});
 	/** A gateway over `store` (another over the same store is this one restarted, with none of its calls in flight). */
-	const gateway = (store?: ComputeStore, wrap: (backend: SandboxBackend) => SandboxBackend = (backend) => backend) => {
+	const gateway = (store?: ComputeStore, wrap: (backend: HostBackend) => SandboxBackend = (backend) => backend) => {
 		const made = createComputeApi({
 			...(store === undefined ? {} : { store }),
 			backend: wrap(backend),
@@ -471,14 +471,17 @@ describe("a start whose gateway went quiet", () => {
 		// While the sweep asks the host, the original gateway's heartbeat moves the lease on: it is at it again.
 		const other = gateway(api.store, (backend) => ({
 			...backend,
-			settleStart: async (sandboxId: string) => {
-				const outcome = await (backend.settleStart?.(sandboxId) ?? Promise.resolve({ state: "pending" as const }));
-				await api.store.sandboxes.update(sandboxId, (current) =>
-					current.booting === undefined
-						? undefined
-						: { ...current, booting: { ...current.booting, heartbeatAt: current.booting.heartbeatAt + 1 } },
-				);
-				return outcome;
+			settling: {
+				...backend.settling,
+				start: async (sandboxId) => {
+					const outcome = await backend.settling.start(sandboxId);
+					await api.store.sandboxes.update(sandboxId, (current) =>
+						current.booting === undefined
+							? undefined
+							: { ...current, booting: { ...current.booting, heartbeatAt: current.booting.heartbeatAt + 1 } },
+					);
+					return outcome;
+				},
 			},
 		}));
 		await sweepPastLeases(other);

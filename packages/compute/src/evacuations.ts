@@ -6,6 +6,7 @@ import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kante
 import { KantelError, placementReasonOf } from "@kantel/contracts";
 import type { PersonPrincipal, Principal } from "./auth.ts";
 import type { SandboxBackend } from "./backend.ts";
+import { movesOf } from "./capabilities.ts";
 import { keepRenewed, leaseLapsed } from "./claims.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import { delay } from "./not-running.ts";
@@ -21,9 +22,6 @@ type MemberRole = computeSchema.MemberRole;
 export const MOVE_OUTCOME_UNKNOWN =
 	"The move's outcome can't be told yet: a host it used doesn't answer. The sandbox stays moving until Kantel " +
 	"settles the move with its hosts, and is then on its new host, running, or stopped where it was";
-
-/** What a move is refused with where no backend moves sandboxes. */
-export const MOVE_UNSUPPORTED = "This deployment's hosts don't move sandboxes between them";
 
 /** What an evacuation's move is refused with when its sandbox has left the host meanwhile: reconciled as moved. */
 export const MOVED_ELSEWHERE = "The sandbox has left the host being evacuated";
@@ -170,7 +168,7 @@ export function createEvacuations(options: EvacuationsOptions): Evacuations {
 		role?: MemberRole,
 	): Promise<computeSchema.HostEvacuation> {
 		if (host.state === "revoked") throw new KantelError("conflict", "The host is revoked");
-		if (backend.move === undefined) throw new KantelError("not_supported", MOVE_UNSUPPORTED);
+		movesOf(backend);
 		const running = await store.evacuations.get(host.id);
 		if (running?.state === "running") return evacuationView(principal, running, everyName, role);
 		if (!(await connectedHosts()).has(host.id)) {

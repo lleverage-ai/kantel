@@ -1,9 +1,10 @@
 /** Why a sandbox couldn't be placed. */
 import { describe, expect, it, vi } from "vitest";
-import type { BackendCapabilities, SandboxBackend } from "../src/backend.ts";
+import type { BackendCapabilities, BackendMoves, SandboxBackend } from "../src/backend.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
+import { whole } from "./whole.ts";
 
 describe("placement reasons", () => {
 	/** The stub, its hosts as `hosts` says (the stub's own one, as it reports it, by default). */
@@ -116,7 +117,7 @@ describe("placement reasons", () => {
 	});
 
 	it("strands nothing where shared hosts come to be asked to confine their VMs, and says which are left out", async () => {
-		const planMove = vi.fn<NonNullable<SandboxBackend["planMove"]>>(async () => []);
+		const planMove = vi.fn<BackendMoves["plan"]>(async () => []);
 		const backend: SandboxBackend = {
 			...placing((own) => ({
 				...own,
@@ -127,10 +128,7 @@ describe("placement reasons", () => {
 					{ ...stub, id: "host_confined", name: "confined", vmsConfined: true },
 				]),
 			})),
-			move: async () => {
-				throw new Error("nothing moves here");
-			},
-			planMove,
+			moves: whole({ plan: planMove }),
 		};
 		const store = createMemoryStore();
 		const before = setup(backend, { store });

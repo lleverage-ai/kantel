@@ -20,10 +20,7 @@ export interface BackendMovesOptions {
 	readonly placements: Pick<BackendPlacements, "placed">;
 }
 
-export type BackendMoves = Pick<
-	SandboxBackend,
-	"move" | "placedOn" | "planMove" | "settleMove" | "settleUpgrade" | "upgrade"
->;
+export type BackendMoves = Pick<Required<SandboxBackend>, "moves" | "placedOn" | "settleUpgrade" | "upgrade">;
 
 export function createBackendMoves(options: BackendMovesOptions): BackendMoves {
 	const { hosts } = options;
@@ -69,68 +66,70 @@ export function createBackendMoves(options: BackendMovesOptions): BackendMoves {
 			const { sandbox, hostId, path, files, bytes, ...known } = outcome.upgraded;
 			return { state: "done", placement: { ...(await placed(sandboxId, sandbox, hostId, known)), path, files, bytes } };
 		},
-		// Started on its new host as a boot starts it there: its egress, its revision, the mounts that host takes.
-		async move(sandboxId, spec, operationId): Promise<Placement> {
-			const { tier } = await tierOf(sandboxId);
-			if (tier !== "microvm") throw new KantelError("conflict", "Only a microVM moves to another host");
-			// Its ports' exposures end as it boots again, as at any boot: a running sandbox's once it is stopped, as it
-			// serves them until then.
-			if (spec.running !== true) await options.ports?.forget(sandboxId);
-			const revision = spec.egressRevision ?? spec.egress?.revision;
-			const wanted = mountsOf(spec.mounts);
-			const { sandbox, hostId, ...known } = await hosts.sandboxes.move(sandboxId, {
-				operationId,
-				owner: spec.accountId,
-				hostIds: spec.eligibleHosts,
-				...(spec.to === undefined ? {} : { to: spec.to }),
-				...(spec.poolId === undefined ? {} : { poolId: spec.poolId }),
-				...(spec.onStarting === undefined ? {} : { onStarting: spec.onStarting }),
-				...(spec.running === true
-					? {
-							running: true,
-							onStopping: async (target: string) => {
-								await spec.onStopping?.(target);
-								await options.ports?.forget(sandboxId);
+		moves: {
+			// Started on its new host as a boot starts it there: its egress, its revision, the mounts that host takes.
+			async move(sandboxId, spec, operationId): Promise<Placement> {
+				const { tier } = await tierOf(sandboxId);
+				if (tier !== "microvm") throw new KantelError("conflict", "Only a microVM moves to another host");
+				// Its ports' exposures end as it boots again, as at any boot: a running sandbox's once it is stopped, as it
+				// serves them until then.
+				if (spec.running !== true) await options.ports?.forget(sandboxId);
+				const revision = spec.egressRevision ?? spec.egress?.revision;
+				const wanted = mountsOf(spec.mounts);
+				const { sandbox, hostId, ...known } = await hosts.sandboxes.move(sandboxId, {
+					operationId,
+					owner: spec.accountId,
+					hostIds: spec.eligibleHosts,
+					...(spec.to === undefined ? {} : { to: spec.to }),
+					...(spec.poolId === undefined ? {} : { poolId: spec.poolId }),
+					...(spec.onStarting === undefined ? {} : { onStarting: spec.onStarting }),
+					...(spec.running === true
+						? {
+								running: true,
+								onStopping: async (target: string) => {
+									await spec.onStopping?.(target);
+									await options.ports?.forget(sandboxId);
+								},
+							}
+						: {}),
+					...(spec.onFinalCopy === undefined ? {} : { onFinalCopy: spec.onFinalCopy }),
+					...(spec.keepMemory === true ? { keepMemory: true } : {}),
+					...(spec.onPlanned === undefined ? {} : { onPlanned: spec.onPlanned }),
+					...(spec.gitSigning === undefined ? {} : { gitSigning: { ...spec.gitSigning } }),
+					start: (features) => {
+						const mounts = mountHandoff(wanted === undefined ? undefined : features, wanted);
+						return {
+							params: {
+								...egressOf(spec.egress),
+								...(spec.gitSigning === undefined ? {} : { gitSigning: { ...spec.gitSigning } }),
+								...(spec.clearGitSigning === true ? { clearGitSigning: true } : {}),
+								...(spec.signingVersion === undefined ? {} : { signingVersion: spec.signingVersion }),
+								...(revision === undefined ? {} : { revision }),
+								...(mounts.send.length === 0 ? {} : { mounts: mounts.send }),
 							},
-						}
-					: {}),
-				...(spec.onFinalCopy === undefined ? {} : { onFinalCopy: spec.onFinalCopy }),
-				...(spec.keepMemory === true ? { keepMemory: true } : {}),
-				...(spec.onPlanned === undefined ? {} : { onPlanned: spec.onPlanned }),
-				...(spec.gitSigning === undefined ? {} : { gitSigning: { ...spec.gitSigning } }),
-				start: (features) => {
-					const mounts = mountHandoff(wanted === undefined ? undefined : features, wanted);
-					return {
-						params: {
-							...egressOf(spec.egress),
-							...(spec.gitSigning === undefined ? {} : { gitSigning: { ...spec.gitSigning } }),
-							...(spec.clearGitSigning === true ? { clearGitSigning: true } : {}),
-							...(spec.signingVersion === undefined ? {} : { signingVersion: spec.signingVersion }),
-							...(revision === undefined ? {} : { revision }),
-							...(mounts.send.length === 0 ? {} : { mounts: mounts.send }),
-						},
-						mounts: (started) => mounts.status(started),
-					};
-				},
-			});
-			return placed(sandboxId, sandbox, hostId, known);
-		},
-		async planMove(sandboxId, spec) {
-			const { tier } = await tierOf(sandboxId);
-			if (tier !== "microvm") throw new KantelError("conflict", "Only a microVM moves to another host");
-			return hosts.sandboxes.planMove(sandboxId, {
-				owner: spec.accountId,
-				hostIds: spec.eligibleHosts,
-				...(spec.poolId === undefined ? {} : { poolId: spec.poolId }),
-				...(spec.running === true ? { running: true } : {}),
-				...(spec.gitSigning === undefined ? {} : { gitSigning: { ...spec.gitSigning } }),
-			});
-		},
-		async settleMove(sandboxId, operationId) {
-			const outcome = await hosts.sandboxes.settleMove(sandboxId, operationId);
-			if (outcome.state === "failed") return outcome;
-			const { sandbox, hostId, ...known } = outcome.moved;
-			return { state: "done", placement: await placed(sandboxId, sandbox, hostId, known) };
+							mounts: (started) => mounts.status(started),
+						};
+					},
+				});
+				return placed(sandboxId, sandbox, hostId, known);
+			},
+			async plan(sandboxId, spec) {
+				const { tier } = await tierOf(sandboxId);
+				if (tier !== "microvm") throw new KantelError("conflict", "Only a microVM moves to another host");
+				return hosts.sandboxes.planMove(sandboxId, {
+					owner: spec.accountId,
+					hostIds: spec.eligibleHosts,
+					...(spec.poolId === undefined ? {} : { poolId: spec.poolId }),
+					...(spec.running === true ? { running: true } : {}),
+					...(spec.gitSigning === undefined ? {} : { gitSigning: { ...spec.gitSigning } }),
+				});
+			},
+			async settle(sandboxId, operationId) {
+				const outcome = await hosts.sandboxes.settleMove(sandboxId, operationId);
+				if (outcome.state === "failed") return outcome;
+				const { sandbox, hostId, ...known } = outcome.moved;
+				return { state: "done", placement: await placed(sandboxId, sandbox, hostId, known) };
+			},
 		},
 		async placedOn(sandboxId) {
 			const placement = await hosts.sandboxes.placement(sandboxId);

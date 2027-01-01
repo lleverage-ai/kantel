@@ -676,7 +676,7 @@ export function createBoots(options: BootsOptions): Boots {
 	/**
 	 * Settles an ordinary boot that was left `starting` and whose lease has gone quiet (`booting.heartbeatAt`): its publish
 	 * failed, its host's answer was lost (`isStartOutcomeUnknown`), or its gateway went. The sweep calls this. It asks the
-	 * host what it has now (`SandboxBackend.settleStart`), and never acts on the host:
+	 * host what it has now (`BackendSettling.start`), and never acts on the host:
 	 *
 	 * | The host has the sandbox | The sandbox becomes |
 	 * | --- | --- |
@@ -694,8 +694,8 @@ export function createBoots(options: BootsOptions): Boots {
 	 * gateway coming back, or another gateway's settling.
 	 */
 	async function settleStuckStart(sandbox: StoredSandbox): Promise<void> {
-		const settleStart = backend.settleStart;
-		if (settleStart === undefined) return;
+		const { settling } = backend;
+		if (settling === undefined) return;
 		const claim = await claims.takeOver("booting", sandbox, unsettledStart);
 		if (claim === undefined) return;
 		// Each outcome is written only while the lease is the one this sweep holds.
@@ -703,7 +703,7 @@ export function createBoots(options: BootsOptions): Boots {
 		let settled = false;
 		try {
 			await track([sandbox.id], async () => {
-				const outcome = await settleStart.call(backend, sandbox.id);
+				const outcome = await settling.start(sandbox.id);
 				if (outcome.state === "pending") return;
 				settled = true;
 				claim.end();
