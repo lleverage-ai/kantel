@@ -244,6 +244,7 @@ export function SandboxesPage(props: SandboxesPageProps) {
 					fixedNow={fixedNow !== undefined}
 					narrow={narrow}
 					filtered={filtered(filters)}
+					filterKey={`${account.id}\0${filters.state}\0${filters.snapshot}\0${filters.type}\0${filters.creator ?? ""}\0${filters.pool ?? ""}\0${filters.host ?? ""}\0${filters.label ?? ""}\0${filters.search}`}
 					onClearFilters={() => setFilters(NO_FILTERS)}
 					onMetrics={setMetricsId}
 					initialTicked={initialTicked}

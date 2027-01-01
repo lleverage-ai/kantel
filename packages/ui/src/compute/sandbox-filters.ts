@@ -173,8 +173,13 @@ export function filterCounts<K extends (typeof FILTER_KEYS)[number]>(
 	key: K,
 	options: readonly { value: NonNullable<SandboxFilters[K]> }[],
 	now: number,
+	/** Pre-computed `sandboxesShown(sandboxes, filters, now)`, reused when this filter is already "all". */
+	matched?: readonly Sandbox[],
 ): ReadonlyMap<NonNullable<SandboxFilters[K]>, number> {
-	const left = sandboxesShown(sandboxes, { ...filters, [key]: "all" }, now);
+	const left =
+		matched !== undefined && (filters[key] ?? "all") === "all"
+			? matched
+			: sandboxesShown(sandboxes, { ...filters, [key]: "all" }, now);
 	const counts = new Map<unknown, number>([["all", left.length]]);
 	for (const box of left)
 		for (const option of optionsOf(box, key, now))

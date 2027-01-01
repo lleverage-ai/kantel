@@ -12,7 +12,7 @@ import type { EgressResolver } from "./egress-resolution.ts";
 import { copyBinding, copyGrant } from "./environment-forms.ts";
 import { protectedWinners } from "./environment-resolution.ts";
 import type { Events } from "./events.ts";
-import type { ComputeStore, StoredEgressEntry, StoredSandbox, StoredSetting } from "./store.ts";
+import type { ComputeStore, ReadSandbox, StoredEgressEntry, StoredSandbox, StoredSetting } from "./store.ts";
 import { clip, HOUR_MS, randomId, unique } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
@@ -98,7 +98,7 @@ export interface EgressReportsOptions {
 	readonly backend: Pick<SandboxBackend, "policyUpdates">;
 	readonly now: () => number;
 	readonly work: Pick<GatewayWork, "closed" | "keepGoing" | "pauseUnlessClosed">;
-	readonly fence: Pick<AccountFence, "accountOpen" | "accountsOpen">;
+	readonly fence: Pick<AccountFence, "accountsOpen">;
 	readonly emit: Events["emit"];
 	readonly resolver: Pick<EgressResolver, "environmentsOf" | "resolved">;
 }
@@ -116,7 +116,7 @@ export interface EgressReports {
 export function createEgressReports(options: EgressReportsOptions): EgressReports {
 	const { store, backend, now, emit } = options;
 	const { closed, keepGoing, pauseUnlessClosed } = options.work;
-	const { accountOpen, accountsOpen } = options.fence;
+	const { accountsOpen } = options.fence;
 	const { environmentsOf, resolved } = options.resolver;
 
 	/** When the last full pass over deleted sandboxes' egress rows ended, as far as this gateway knows (`pruneDeletedEgress`). */
@@ -258,6 +258,17 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 		);
 	}
 
+	/** Those of `sandboxIds` that belong to `hostId`, aren't deleted and are in an open account, in one batch. */
+	async function openOwnSandboxes(hostId: string, sandboxIds: readonly string[]): Promise<ReadSandbox[]> {
+		if (sandboxIds.length === 0) return [];
+		const sandboxes = await store.sandboxesRead(sandboxIds);
+		// A host reports only its own live sandboxes, in an open account; anything else is dropped.
+		const own = sandboxes.filter((sandbox) => sandbox.hostId === hostId && sandbox.state !== "deleted");
+		if (own.length === 0) return [];
+		const open = await accountsOpen(unique(own.map((sandbox) => sandbox.accountId)));
+		return own.filter((sandbox) => open.has(sandbox.accountId));
+	}
+
 	return {
 		sandboxEgressView,
 		egressEntryView,
@@ -271,14 +282,11 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 				batch.push(record);
 				bySandbox.set(record.sandboxId, batch);
 			}
-			const sandboxes = await store.sandboxesRead([...bySandbox.keys()]);
-			// A host reports only its own live sandboxes, in an open account; anything else is dropped.
-			const own = sandboxes.filter((sandbox) => sandbox.hostId === hostId && sandbox.state !== "deleted");
-			const open = await accountsOpen(unique(own.map((sandbox) => sandbox.accountId)));
+			const own = await openOwnSandboxes(hostId, [...bySandbox.keys()]);
+			if (own.length === 0) return;
 			const at = now();
 			const byAccount = new Map<string, StoredEgressEntry[]>();
 			for (const sandbox of own) {
-				if (!open.has(sandbox.accountId)) continue;
 				const batch = bySandbox.get(sandbox.id)?.slice(-MAX_EGRESS_ENTRIES) ?? [];
 				const entries = batch.map((record) => egressEntryFrom(record, sandbox, at));
 				const added = byAccount.get(sandbox.accountId);
@@ -308,11 +316,17 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 
 		async recordSigning(hostId, records) {
 			const batch = records.slice(-100);
-			for (const record of batch) {
-				if (typeof record?.sandboxId !== "string" || record.sandboxId === "") continue;
-				const sandbox = await store.sandboxes.get(record.sandboxId);
-				if (sandbox === undefined || sandbox.state === "deleted" || sandbox.hostId !== hostId) continue;
-				if (!(await accountOpen(sandbox.accountId))) continue;
+			const valid = batch.filter((record) => typeof record?.sandboxId === "string" && record.sandboxId !== "");
+			if (valid.length === 0) return;
+			const own = new Map(
+				(await openOwnSandboxes(hostId, unique(valid.map((record) => record.sandboxId)))).map((sandbox) => [
+					sandbox.id,
+					sandbox,
+				]),
+			);
+			for (const record of valid) {
+				const sandbox = own.get(record.sandboxId);
+				if (sandbox === undefined) continue;
 				const type: EventType = record.allowed ? "sandbox.git_signed" : "sandbox.git_sign_refused";
 				const format = record.format === "gpg" || record.format === "ssh" ? record.format : undefined;
 				const objectType =

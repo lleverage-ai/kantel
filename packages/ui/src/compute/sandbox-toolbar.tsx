@@ -27,6 +27,7 @@ import {
 	type SandboxFilters,
 	SNAPSHOT_FILTERS,
 	STATE_FILTERS,
+	sandboxesShown,
 	TYPE_FILTERS,
 } from "./sandbox-filters.ts";
 
@@ -70,6 +71,7 @@ export function filtersOffered(
 		readonly now: number;
 	},
 ): readonly Filter[] {
+	const matched = sandboxesShown(sandboxes, filters, now);
 	const filter = <K extends FilterKey>(
 		key: K,
 		name: string,
@@ -79,7 +81,7 @@ export function filtersOffered(
 		name,
 		value: filters[key] ?? "all",
 		options,
-		counts: filterCounts(sandboxes, filters, key, options, now),
+		counts: filterCounts(sandboxes, filters, key, options, now, matched),
 	});
 	const pools = poolFilters(sandboxes, poolNames, filters.pool ?? "all");
 	const hosts = hostFilters(sandboxes, filters.host ?? "all", hostNames);

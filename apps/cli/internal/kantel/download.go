@@ -501,45 +501,142 @@ type remoteName struct {
 	large bool
 }
 
-// remoteWalk is the files under p in the sandbox.
+// remoteWalk is the files under p in the sandbox, listing directories up to transferConcurrency at once.
 func remoteWalk(ctx context.Context, client *api.Client, sandboxID, p string) ([]remoteName, error) {
-	var found []remoteName
-	var visit func(dir, prefix string) error
-	visit = func(dir, prefix string) error {
+	walkCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	type dirTask struct{ dir, prefix string }
+	var (
+		mu        sync.Mutex
+		cond      = sync.NewCond(&mu)
+		queue     = []dirTask{{dir: p}}
+		seenPaths = map[string]struct{}{}
+		seenDirs  = map[string]struct{}{}
+		seenFiles = map[string]int{}
+		active    int
+		found     []remoteName
+		failure   error
+	)
+	if p != "" {
+		seenPaths[p] = struct{}{}
+	}
+	take := func() (dirTask, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		for {
+			if failure != nil {
+				return dirTask{}, false
+			}
+			if len(queue) > 0 {
+				t := queue[0]
+				queue[0] = dirTask{}
+				queue = queue[1:]
+				if len(queue) == 0 {
+					queue = queue[:0]
+				}
+				active++
+				return t, true
+			}
+			if active == 0 {
+				return dirTask{}, false
+			}
+			cond.Wait()
+		}
+	}
+	listOne := func(t dirTask) error {
 		var cursor *string
 		for {
-			page, err := client.ListFiles(ctx, sandboxID, &api.ListFilesQuery{Path: orHome(dir), Cursor: cursor, Limit: api.Ptr(int64(listPage))})
+			page, err := client.ListFiles(walkCtx, sandboxID, &api.ListFilesQuery{Path: orHome(t.dir), Cursor: cursor, Limit: api.Ptr(int64(listPage))})
 			if err != nil {
 				return err
 			}
+			var subdirs []dirTask
+			var pageFiles []remoteName
 			for _, entry := range page.Items {
 				// The names come from the sandbox, and become paths here: none may lead outside the directory.
 				if !safeName(entry.Name) {
 					quoted, _ := json.Marshal(entry.Name)
-					return cli.Fail(fmt.Sprintf("%s listed %s in %s, which isn't safe here", sandboxID, string(quoted), dir))
+					return cli.Fail(fmt.Sprintf("%s listed %s in %s, which isn't safe here", sandboxID, string(quoted), t.dir))
 				}
 				rel := entry.Name
-				if prefix != "" {
-					rel = prefix + "/" + entry.Name
+				if t.prefix != "" {
+					rel = t.prefix + "/" + entry.Name
 				}
 				switch entry.Kind {
 				case api.FileEntryKindDirectory:
-					if err := visit(entry.Path, rel); err != nil {
-						return err
-					}
+					subdirs = append(subdirs, dirTask{dir: entry.Path, prefix: rel})
 				case api.FileEntryKindFile:
-					found = append(found, remoteName{rel, entry.Size > maxFile})
+					pageFiles = append(pageFiles, remoteName{rel, entry.Size > maxFile})
 				}
 			}
+			if len(subdirs) > 0 || len(pageFiles) > 0 || page.Path != "" {
+				mu.Lock()
+				if page.Path != "" {
+					seenPaths[page.Path] = struct{}{}
+				}
+				if failure == nil {
+					added := false
+					for _, sub := range subdirs {
+						if _, dup := seenDirs[sub.prefix]; dup {
+							continue
+						}
+						if sub.dir != "" {
+							if _, dup := seenPaths[sub.dir]; dup {
+								continue
+							}
+							seenPaths[sub.dir] = struct{}{}
+						}
+						seenDirs[sub.prefix] = struct{}{}
+						queue = append(queue, sub)
+						added = true
+					}
+					for _, f := range pageFiles {
+						if idx, dup := seenFiles[f.name]; dup {
+							found[idx] = f
+						} else {
+							seenFiles[f.name] = len(found)
+							found = append(found, f)
+						}
+					}
+					if added {
+						cond.Broadcast()
+					}
+				}
+				mu.Unlock()
+			}
 			if page.NextCursor == nil {
-				break
+				return nil
 			}
 			cursor = page.NextCursor
 		}
-		return nil
 	}
-	if err := visit(p, ""); err != nil {
-		return nil, err
+
+	var wg sync.WaitGroup
+	for range transferConcurrency {
+		wg.Go(func() {
+			for {
+				t, ok := take()
+				if !ok {
+					return
+				}
+				err := listOne(t)
+				mu.Lock()
+				active--
+				if err != nil && failure == nil {
+					failure = err
+					cancel()
+					cond.Broadcast()
+				} else if active == 0 && len(queue) == 0 {
+					cond.Broadcast()
+				}
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	if failure != nil {
+		return nil, failure
 	}
 	sort.Slice(found, func(i, j int) bool { return found[i].name < found[j].name })
 	return found, nil

@@ -364,3 +364,80 @@ func TestUpstreamCredentialsAreFetched(t *testing.T) {
 		}
 	}
 }
+
+// Allowed requests go to Debug only, while refusals by the proxy itself and proxy errors stay at Info without logging
+// any request path or query at the default level.
+func TestRecordLoggingLevelsAndNoPathsAtDefaultLevel(t *testing.T) {
+	t.Run("default Info level", func(t *testing.T) {
+		env := newProtectedEnv(t, Grant{Action: "deny", Host: "api.example.com", Methods: []string{"DELETE"}, Paths: []string{"/secret/**"}})
+
+		// 1. Allowed request with path and query: nothing logged at Info.
+		res, _ := env.do(newRequest(t, http.MethodGet, "https://api.example.com/private/item?token="+ghPlaceholder, ""))
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("allowed request: %d", res.StatusCode)
+		}
+		env.recordsAtLeast(1)
+		if got := env.log.String(); got != "" {
+			t.Fatalf("allowed request logged at Info level: %q", got)
+		}
+
+		// 2. Refusal by grant on a path: logged at Info, without the path or query.
+		res, _ = env.do(newRequest(t, http.MethodDelete, "https://api.example.com/secret/project-42?token=abc", ""))
+		if res.StatusCode != http.StatusForbidden {
+			t.Fatalf("denied request: %d", res.StatusCode)
+		}
+		env.recordsAtLeast(2)
+
+		// 3. Refusal for unbound placeholder on a path: logged at Info, without the path or query.
+		req := newRequest(t, http.MethodGet, "https://other.example.com/private-path/99?k=v", "")
+		req.Header.Set("Authorization", "Bearer "+ghPlaceholder)
+		res, _ = env.do(req)
+		if res.StatusCode != http.StatusForbidden {
+			t.Fatalf("unbound placeholder: %d", res.StatusCode)
+		}
+		env.recordsAtLeast(3)
+
+		// 4. Proxy error (destination unreachable) on a path: logged at Info, without the path or query.
+		env.setRules(func(r *Rules) {
+			r.Protected = false
+			r.Grants = nil
+		})
+		res, _ = env.raw("GET http://unreachable.invalid/err-secret-path?q=1 HTTP/1.1\r\nHost: unreachable.invalid\r\n\r\n")
+		if res.StatusCode != http.StatusForbidden {
+			t.Fatalf("unreachable destination: %d", res.StatusCode)
+		}
+		env.recordsAtLeast(4)
+
+		logged := env.log.String()
+		if strings.Count(logged, "level=INFO msg=egress") != 3 {
+			t.Fatalf("expected 3 Info lines for refusals/errors, got:\n%s", logged)
+		}
+		for _, forbidden := range []string{"path=", "/private/item", "/secret/project-42", "/private-path/99", "/err-secret-path", "token=", "k=v", "q=1", "ghs_realValue_1"} {
+			if strings.Contains(logged, forbidden) {
+				t.Errorf("default Info log leaked %q:\n%s", forbidden, logged)
+			}
+		}
+	})
+
+	t.Run("Debug level logs allowed requests with path and no query or values", func(t *testing.T) {
+		env := newProtectedEnv(t)
+		env.proxy.log = slog.New(slog.NewTextHandler(env.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+		req := newRequest(t, http.MethodPost, "https://api.example.com/echo?token="+ghPlaceholder, "token="+ghPlaceholder)
+		req.Header.Set("Authorization", "Bearer "+ghPlaceholder)
+		res, _ := env.do(req)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("allowed request: %d", res.StatusCode)
+		}
+		env.recordsAtLeast(1)
+
+		logged := env.log.String()
+		if !strings.Contains(logged, "level=DEBUG msg=egress") || !strings.Contains(logged, "path=/echo") {
+			t.Fatalf("Debug log missing expected entry:\n%s", logged)
+		}
+		if strings.Contains(logged, "token=") {
+			t.Errorf("Debug log holds a query:\n%s", logged)
+		}
+		env.noValues("debug log", logged)
+	})
+}

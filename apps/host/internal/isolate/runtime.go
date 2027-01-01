@@ -222,11 +222,24 @@ func (m *Manager) serveEgress(r *runtime, l net.Listener) {
 			}
 			s.mu.Lock()
 			owner, state, eg := s.meta.Owner, s.meta.State, s.meta.Egress
-			s.mu.Unlock()
 			if state != proto.StateRunning || owner != r.owner() {
+				s.mu.Unlock()
 				return egress.Rules{}, false
 			}
-			return m.cfg.Rules(id, owner, eg), true
+			if s.rulesBuilt {
+				rules := s.rules
+				s.mu.Unlock()
+				return rules, true
+			}
+			gen := s.egressGen
+			s.mu.Unlock()
+			rules := m.cfg.Rules(id, owner, eg)
+			s.mu.Lock()
+			if s.egressGen == gen && s.meta.State == proto.StateRunning {
+				s.rules, s.rulesBuilt = rules, true
+			}
+			s.mu.Unlock()
+			return rules, true
 		})
 	}
 }

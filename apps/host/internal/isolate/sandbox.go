@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lleverage-ai/kantel/apps/host/internal/egress"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
@@ -83,6 +84,11 @@ type sandbox struct {
 	heldBy string
 	// seen is what info last answered, or its start: what a List says of one an operation holds.
 	seen atomic.Pointer[proto.SandboxInfo]
+	// rules is the built egress.Rules for meta.Egress (reused across requests so the proxy keeps its ways);
+	// egressGen increments whenever meta.Egress changes or the sandbox stops. Under mu.
+	rules      egress.Rules
+	rulesBuilt bool
+	egressGen  uint64
 }
 
 // currentRun is the sandbox's run, for a command or write given to it now.
@@ -269,6 +275,8 @@ func (m *Manager) Stop(ctx context.Context, p proto.StopParams) (_ proto.Snapsho
 		return proto.SnapshotInfo{}, conflict("sandbox %s is %s, not running", s.meta.ID, s.meta.State)
 	}
 	s.meta.State = proto.StateStopped
+	s.rulesBuilt = false
+	s.egressGen++
 	s.endCommands("stopped")
 	if err := s.saveMeta(); err != nil {
 		return proto.SnapshotInfo{}, err
@@ -294,6 +302,8 @@ func (m *Manager) Resume(ctx context.Context, p proto.ResumeParams, _ bool) (pro
 	// One that runs already (a recovery, which resets a microVM) takes them too.
 	if p.Egress != nil {
 		s.meta.Egress = p.Egress
+		s.rulesBuilt = false
+		s.egressGen++
 		s.unsaved = true
 	}
 	if p.Env != nil {
@@ -488,5 +498,7 @@ func (m *Manager) SetEgress(id string, e *proto.Egress) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.meta.Egress = e
+	s.rulesBuilt = false
+	s.egressGen++
 	return s.saveMeta()
 }

@@ -15,7 +15,7 @@ import {
 	type Placement,
 	type SandboxBackend,
 } from "./backend.ts";
-import { type Boots, sizingOf } from "./boots.ts";
+import { type Boots, portsOf, sizingOf } from "./boots.ts";
 import { movesOf } from "./capabilities.ts";
 import type { SandboxClaim, SandboxClaims } from "./claims.ts";
 import type { Commands } from "./commands.ts";
@@ -323,15 +323,16 @@ export function createMoves(options: MovesOptions): Moves {
 					...backendEgressOf(egress),
 					egressRevision: starting.egressRevision,
 					...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
+					...portsOf(starting),
 					...(keepMemory ? { keepMemory } : {}),
 					onPlanned: (hostId, memory) => recordPlanned(sandboxId, operationId, hostId, memory),
 					...(current.state === "running"
 						? {
 								running: true,
 								onStopping: async (hostId: string) => {
-									const { onStopped, ...stopping } = await stopForMove(sandboxId, operationId, hostId);
+									const stopping = await stopForMove(sandboxId, operationId, hostId);
 									egress = stopping.egress;
-									return { env: stopping.env, ...backendEgressOf(egress), onStopped };
+									return { ...stopping.boot, ...backendEgressOf(egress), onStopped: stopping.onStopped };
 								},
 							}
 						: {}),
@@ -369,15 +370,19 @@ export function createMoves(options: MovesOptions): Moves {
 	 * move still. Rejects otherwise (a stop, pause, exit or revocation landed first), and its backend rolls the move back,
 	 * never stopping it. Asked again for the same move once it is `starting`, it is done.
 	 *
-	 * Its env is the record's as of this write: an attach or a detach changes it while it runs, as its first copy is made,
-	 * and is refused while it is `starting`. Its egress and signing are as this write numbers them, or newer: they may
+	 * Its env and ports are the record's as of this write: an attach or a detach, or a port exposed or hidden, changes them
+	 * while it runs, as its first copy is made, and all but a hide are refused while it is `starting`. Its egress and signing are as this write numbers them, or newer: they may
 	 * change yet, and are sent before it is published.
 	 */
 	async function stopForMove(
 		sandboxId: string,
 		operationId: string,
 		to: string,
-	): Promise<Pick<MoveStopping, "env" | "onStopped"> & { readonly egress: SentEgress }> {
+	): Promise<{
+		readonly boot: Pick<MoveStopping, "env" | "ports">;
+		readonly egress: SentEgress;
+		readonly onStopped: () => void;
+	}> {
 		const stopping = await transition(
 			sandboxId,
 			["running", "starting"],
@@ -419,7 +424,7 @@ export function createMoves(options: MovesOptions): Moves {
 				keepGoing(killCommandsOf(sandboxId, { listed, note, reconcile: false }), "kill-commands");
 			}
 		};
-		return { env, egress, onStopped };
+		return { boot: { env, ...portsOf(stopping.moved) }, egress, onStopped };
 	}
 
 	/**
@@ -550,6 +555,7 @@ export function createMoves(options: MovesOptions): Moves {
 					eligibleHosts: [hostId],
 					...egress.spec(),
 					...(again.mounts === undefined ? {} : { mounts: backendMounts(again.mounts) }),
+					...portsOf(again),
 				});
 				// A kill made while it was stopped for the move reaches its command now.
 				if (resumes) await sendPendingKills(again, placement).catch(() => undefined);

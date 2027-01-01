@@ -3,7 +3,6 @@ package egress
 import (
 	"net"
 	"net/http"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,11 +41,21 @@ type way struct {
 }
 
 func (w *way) sameRules(rules Rules, values uint64) bool {
-	return w.values == values && reflect.DeepEqual(w.rules, rules)
+	if !w.rules.hasID() || !rules.hasID() {
+		return false
+	}
+	if rules.Protected && values == 0 {
+		return false
+	}
+	return w.values == values && w.rules.id == rules.id && w.rules.credsID == rules.credsID
+}
+
+func (w *way) servesSameRules(rules Rules, attribution, target string) bool {
+	return w.target == target && (rules.Upstream == "" || w.attribution == attribution)
 }
 
 func (w *way) serves(rules Rules, values uint64, attribution, target string) bool {
-	return w.target == target && (rules.Upstream == "" || w.attribution == attribution) && w.sameRules(rules, values)
+	return w.servesSameRules(rules, attribution, target) && w.sameRules(rules, values)
 }
 
 func (w *way) close() { w.tr.CloseIdleConnections() }
@@ -72,13 +81,16 @@ func (k *ways) take(rules Rules, values uint64, attribution, target string) *way
 	var found *way
 	var old []*way
 	k.mu.Lock()
-	for _, w := range slices.Backward(slices.Clone(k.of[rules.SandboxID])) {
-		if found == nil && w.serves(rules, values, attribution, target) {
-			k.remove(w)
-			found = w
-		} else if !w.sameRules(rules, values) {
-			k.remove(w)
+	id := rules.SandboxID
+	list := k.of[id]
+	for i := len(list) - 1; i >= 0; i-- {
+		w := list[i]
+		if !w.sameRules(rules, values) {
+			list = k.removeAt(id, list, i)
 			old = append(old, w)
+		} else if found == nil && w.servesSameRules(rules, attribution, target) {
+			list = k.removeAt(id, list, i)
+			found = w
 		}
 	}
 	k.mu.Unlock()
@@ -119,18 +131,28 @@ func (k *ways) add(w *way, wait time.Duration) bool {
 	return true
 }
 
+// removeAt drops list[i] from k.of[id]. The caller holds mu.
+func (k *ways) removeAt(id string, list []*way, i int) []*way {
+	list[i].expiry.Stop()
+	k.n--
+	list = slices.Delete(list, i, i+1)
+	if len(list) == 0 {
+		delete(k.of, id)
+		return nil
+	}
+	k.of[id] = list
+	return list
+}
+
 // remove is whether w was kept. The caller holds mu.
 func (k *ways) remove(w *way) bool {
 	id := w.rules.SandboxID
-	i := slices.Index(k.of[id], w)
+	list := k.of[id]
+	i := slices.Index(list, w)
 	if i < 0 {
 		return false
 	}
-	w.expiry.Stop()
-	k.n--
-	if k.of[id] = slices.Delete(k.of[id], i, i+1); len(k.of[id]) == 0 {
-		delete(k.of, id)
-	}
+	k.removeAt(id, list, i)
 	return true
 }
 

@@ -878,6 +878,161 @@ describe("occupying query plans", () => {
 	});
 });
 
+describe("placement summary and vCPU cap query plans", () => {
+	it("answers placementSummaries and placeWithinVcpus from covering partial indexes on SQLite", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateHosts(database.driver);
+		const rawStore = createSqlHostStore(database.driver);
+		await rawStore.insertHost(host("host_0", 1));
+		await rawStore.insertHost(host("host_1", 2));
+		const rows: PlacementRecord[] = [];
+		for (let i = 0; i < 600; i++) {
+			const hostId = i % 2 === 0 ? "host_0" : "host_1";
+			if (i < 10) rows.push({ ...placement(`live_${i}`, hostId, 1000 + i), vcpus: 2, state: "running" });
+			else if (i < 16)
+				rows.push({
+					...placement(`iso_${i}`, hostId, 1000 + i),
+					tier: "isolate",
+					vcpus: 0,
+					owner: `acc_${i % 3}`,
+					state: "running",
+				});
+			else
+				rows.push({ ...placement(`idle_${i}`, hostId, 1000 + i), vcpus: 4, state: i % 2 === 0 ? "stopped" : "paused" });
+		}
+		await database.driver.batch(
+			rows.map((record) => ({
+				sql: "INSERT INTO compute_placements (sandbox_id, host_id, created_at, data) VALUES (?, ?, ?, ?)",
+				params: [record.sandboxId, record.hostId, record.createdAt, JSON.stringify(record)],
+			})),
+		);
+
+		const captured: { sql: string; params: readonly SqlValue[] }[] = [];
+		const store = createSqlHostStore({
+			dialect: database.driver.dialect,
+			query(sql, params = []) {
+				if (sql.includes("compute_placements")) captured.push({ sql, params });
+				return database.driver.query(sql, params);
+			},
+			batch: (statements) => database.driver.batch(statements),
+		});
+
+		const summaries = await store.placementSummaries(["host_0", "host_1"]);
+		expect(summaries.get("host_0")).toEqual({ bookedVcpus: 10, owners: new Set(["acc_0", "acc_1", "acc_2"]) });
+		expect(summaries.get("host_1")).toEqual({ bookedVcpus: 10, owners: new Set(["acc_0", "acc_1", "acc_2"]) });
+		const summaryQuery = captured.find((q) => q.sql.includes("UNION ALL"));
+		expect(summaryQuery).toBeDefined();
+		const summaryPlan = (await database.driver.query(`EXPLAIN QUERY PLAN ${summaryQuery!.sql}`, summaryQuery!.params))
+			.map((row) => String(row.detail))
+			.join("\n");
+		expect(summaryPlan, summaryPlan).not.toMatch(/\bSCAN compute_placements\b/);
+		expect(summaryPlan, summaryPlan).not.toContain("compute_placements_host");
+		expect(summaryPlan, summaryPlan).toContain("COVERING INDEX compute_placements_live_microvms");
+		expect(summaryPlan, summaryPlan).toContain("COVERING INDEX compute_placements_isolate_owners");
+
+		captured.length = 0;
+		const placed = await store.placeOnTakingHost(
+			{ ...placement("sbx_cap", "host_0", 9000), vcpus: 2, state: "starting" },
+			undefined,
+			12,
+		);
+		expect(placed).toEqual({});
+		const placeQuery = captured.find((q) => q.sql.includes("WITH booked"));
+		expect(placeQuery).toBeDefined();
+		const placePlan = (await database.driver.query(`EXPLAIN QUERY PLAN ${placeQuery!.sql}`, placeQuery!.params))
+			.map((row) => String(row.detail))
+			.join("\n");
+		expect(placePlan, placePlan).not.toMatch(/\bSCAN compute_placements\b/);
+		expect(placePlan, placePlan).not.toContain("compute_placements_host");
+		expect(placePlan, placePlan).toContain("COVERING INDEX compute_placements_live_microvms");
+	});
+
+	it("answers placementSummaries and placeWithinVcpus from partial indexes on Postgres (PGlite) without scanning stopped placements", {
+		timeout: pgliteDatabase.testTimeoutMs,
+	}, async () => {
+		const database = await pgliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateHosts(database.driver);
+		const rawStore = createSqlHostStore(database.driver);
+		await rawStore.insertHost(host("host_0", 1));
+		await rawStore.insertHost(host("host_1", 2));
+		for (let start = 0; start < 1200; start += 200) {
+			const stmts = [];
+			for (let i = start; i < start + 200; i++) {
+				const hostId = i % 2 === 0 ? "host_0" : "host_1";
+				const record: PlacementRecord =
+					i < 10
+						? { ...placement(`live_${i}`, hostId, 1000 + i), vcpus: 2, state: "running" }
+						: i < 16
+							? {
+									...placement(`iso_${i}`, hostId, 1000 + i),
+									tier: "isolate",
+									vcpus: 0,
+									owner: `acc_${i % 3}`,
+									state: "running",
+								}
+							: {
+									...placement(`idle_${i}`, hostId, 1000 + i),
+									vcpus: 4,
+									state: i % 2 === 0 ? "stopped" : "paused",
+								};
+				stmts.push({
+					sql: "INSERT INTO compute_placements (sandbox_id, host_id, created_at, data) VALUES (?, ?, ?, ?)",
+					params: [record.sandboxId, record.hostId, record.createdAt, JSON.stringify(record)],
+				});
+			}
+			await database.driver.batch(stmts);
+		}
+		await database.driver.query("ANALYZE compute_placements");
+
+		const captured: { sql: string; params: readonly SqlValue[] }[] = [];
+		const store = createSqlHostStore({
+			dialect: database.driver.dialect,
+			query(sql, params = []) {
+				if (sql.includes("compute_placements")) captured.push({ sql, params });
+				return database.driver.query(sql, params);
+			},
+			batch: (statements) => database.driver.batch(statements),
+			batchQuery(statements) {
+				for (const s of statements) {
+					if (s.sql.includes("compute_placements")) captured.push({ sql: s.sql, params: s.params ?? [] });
+				}
+				return database.driver.batchQuery!(statements);
+			},
+		});
+
+		const summaries = await store.placementSummaries(["host_0", "host_1"]);
+		expect(summaries.get("host_0")).toEqual({ bookedVcpus: 10, owners: new Set(["acc_0", "acc_1", "acc_2"]) });
+		expect(summaries.get("host_1")).toEqual({ bookedVcpus: 10, owners: new Set(["acc_0", "acc_1", "acc_2"]) });
+		const summaryQuery = captured.find((q) => q.sql.includes("UNION ALL"));
+		expect(summaryQuery).toBeDefined();
+		const summaryPlan = (await database.driver.query(`EXPLAIN ${summaryQuery!.sql}`, summaryQuery!.params))
+			.map((row) => String(row["QUERY PLAN"] ?? Object.values(row)[0]))
+			.join("\n");
+		expect(summaryPlan, summaryPlan).not.toContain("Seq Scan on compute_placements");
+		expect(summaryPlan, summaryPlan).not.toContain("compute_placements_host");
+		expect(summaryPlan, summaryPlan).toContain("compute_placements_live_microvms");
+		expect(summaryPlan, summaryPlan).toContain("compute_placements_isolate_owners");
+
+		captured.length = 0;
+		const placed = await store.placeOnTakingHost(
+			{ ...placement("sbx_cap", "host_0", 9000), vcpus: 2, state: "starting" },
+			undefined,
+			12,
+		);
+		expect(placed).toEqual({});
+		const placeQuery = captured.find((q) => q.sql.includes("WITH booked"));
+		expect(placeQuery).toBeDefined();
+		const bookedPlan = (await database.driver.query(`EXPLAIN ${placeQuery!.sql}`, placeQuery!.params))
+			.map((row) => String(row["QUERY PLAN"] ?? Object.values(row)[0]))
+			.join("\n");
+		expect(bookedPlan, bookedPlan).not.toContain("Seq Scan on compute_placements");
+		expect(bookedPlan, bookedPlan).not.toContain("compute_placements_host");
+		expect(bookedPlan, bookedPlan).toContain("compute_placements_live_microvms");
+	});
+});
+
 // Two connections to a real Postgres (KANTEL_TEST_POSTGRES_URL): a create's placement and a drain of its host, at once.
 const postgresUrl = process.env.KANTEL_TEST_POSTGRES_URL;
 describe.skipIf(postgresUrl === undefined || postgresUrl === "")("Postgres, two connections", () => {

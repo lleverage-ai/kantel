@@ -50,7 +50,6 @@ describe("a move that begins", () => {
 	] as const)("keeps what puts a %s one back", (state, from, pausedSnapshotId) => {
 		const { stoppedAt, reason, mounts, mountsAt } = stopped;
 		expect(moveBegun(sandbox({ state, pausedSnapshotId, ...stopped }), { ...how, to: undefined })).toEqual({
-			ports: [],
 			mounts: toMake,
 			egressRevision: 6,
 			moving: moving({

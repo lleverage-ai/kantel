@@ -240,7 +240,7 @@ A refusal from your own upstream proxy reaches the sandbox as the upstream sent 
 
 The egress log records each of the proxy's own failures as the sandbox saw it: allowed, with its status and the `upstream-failed` code, and the reason, so `kantel egress <sandbox>` shows `allowed 502  upstream-failed: can't connect to example.com:443: timed out`. A tunnel's entry has no status, because the proxy never reads inside it.
 
-The host logs every decision, allowed or refused, in its journal (`journalctl -u kantel-host`):
+The host logs refusals and proxy errors in its journal (`journalctl -u kantel-host`), without request paths; pass `--debug` to `kantel-host` to log allowed requests too:
 
 ```text
 level=INFO msg=egress part=egress sandbox=sbx_4kq9x2mt method=CONNECT host=www.iana.org port=443 allowed=false reason="not on the proxy settings' allow list" via=direct attribution="" up=0 down=0

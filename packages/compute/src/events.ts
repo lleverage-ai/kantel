@@ -68,6 +68,9 @@ export interface Said {
 	readonly data?: EventData;
 }
 
+/** What of a sandbox an emitted event and its telemetry export need (`Events.emit`). */
+type EventSandbox = Pick<StoredSandbox, "id" | "name" | "state" | "type">;
+
 export interface Events {
 	readonly handlers: EventHandlers;
 	/**
@@ -80,7 +83,7 @@ export interface Events {
 	emit(
 		type: EventType,
 		accountId: string,
-		fields: { sandbox?: StoredSandbox; snapshotId?: string; data?: EventData },
+		fields: { sandbox?: EventSandbox; snapshotId?: string; data?: EventData },
 		eventId?: string,
 	): Promise<void>;
 }
@@ -125,7 +128,7 @@ export function createEvents(options: EventsOptions): Events {
 		id: string,
 		accountId: string,
 		{ type, data, snapshotId }: Said,
-		sandbox: StoredSandbox | undefined,
+		sandbox: EventSandbox | undefined,
 	): StoredEvent => ({
 		id,
 		type,
@@ -145,7 +148,7 @@ export function createEvents(options: EventsOptions): Events {
 	 */
 	async function send(
 		event: StoredEvent,
-		sandbox: StoredSandbox | undefined,
+		sandbox: EventSandbox | undefined,
 		wanted: readonly StoredWebhook[] | undefined,
 	): Promise<void> {
 		if (wanted === undefined || wanted.length > 0) {
@@ -171,7 +174,7 @@ export function createEvents(options: EventsOptions): Events {
 	async function emit(
 		type: EventType,
 		accountId: string,
-		fields: { sandbox?: StoredSandbox; snapshotId?: string; data?: EventData },
+		fields: { sandbox?: EventSandbox; snapshotId?: string; data?: EventData },
 		/** Its ID, for an event that may be stored again (it stays as it first was, once); default a new one. */
 		eventId: string = randomId("evt"),
 	): Promise<void> {
