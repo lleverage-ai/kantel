@@ -139,6 +139,7 @@ export function sqlSandboxes(driver: SqlDriver): SandboxesStore {
 	};
 	const undeletedRunsSql = undeletedSql(SANDBOX_RUNS_FIELDS);
 	const seenSandboxesSql = undeletedSql(SEEN_SANDBOX_FIELDS);
+	const usingSql = { template: undeletedSql(["template"]), mounts: undeletedSql(["mounts"]) };
 	// By the index's own order, so a page is a seek and a walk, with nothing sorted.
 	const deletedRunsSql = postgres
 		? `WITH matched AS MATERIALIZED (
@@ -209,6 +210,10 @@ export function sqlSandboxes(driver: SqlDriver): SandboxesStore {
 		},
 		async sandboxesSeen(accountId) {
 			return (await driver.query(seenSandboxesSql, [accountId])).map((row) => withoutNulls(parse<SeenSandbox>(row)));
+		},
+		async sandboxesUsing<K extends "template" | "mounts">(accountId: string, field: K) {
+			const rows = await driver.query(usingSql[field], [accountId]);
+			return rows.map((row) => withoutNulls(parse<Pick<StoredSandbox, K>>(row)));
 		},
 		async listMicrovmsMissingPorts() {
 			const rows = await driver.query(listMicrovmsMissingPortsSql);

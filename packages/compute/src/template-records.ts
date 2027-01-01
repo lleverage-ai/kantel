@@ -134,6 +134,12 @@ export const templateBootImage = ({
 /** Whether an entry has been thrown away: `discarded`, or `deleting` its bytes. */
 export const thrownAway = (entry: StoredTemplateSnapshot) => entry.state === "discarded" || entry.state === "deleting";
 
+/** The states of an entry that hasn't been (`thrownAway`): the rest stay as long as their template does, and grow with its rebuilds. */
+export const KEPT_ENTRY_STATES = ["queued", "building", "ready", "stale", "failed"] as const satisfies readonly Exclude<
+	StoredTemplateSnapshot["state"],
+	"discarded" | "deleting"
+>[];
+
 /** A template that is there to callers: not retired (`retiredAt`), its retirement finished or not. */
 export const live = (template: StoredTemplate | undefined): StoredTemplate | undefined =>
 	template?.retiredAt === undefined ? template : undefined;
