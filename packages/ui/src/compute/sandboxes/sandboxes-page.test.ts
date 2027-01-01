@@ -77,7 +77,6 @@ const box = (name: string, state: SandboxState): Sandbox => ({
 	hostname: "",
 	accountId: "org_test",
 	kind: "microvm",
-	size: "medium",
 	state,
 	createdAt: 0,
 	createdBy: "",
@@ -611,10 +610,9 @@ describe("the sandboxes list", () => {
 		expect(stopsInText({ state: "stopped", stopsAt: 5 * MINUTE }, 0)).toBe("–");
 	});
 
-	it("lists a starting sandbox as the machine it asked for, never the sample small's 2 vCPU and 4 GB", () => {
-		const { size: _, ...unnamed } = box("dev", "starting");
+	it("lists a starting sandbox as the machine it asked for, never a sample size", () => {
 		// A custom 4 vCPU, 16 GB microVM while it starts: no size names it, and its host hasn't said.
-		const custom: Sandbox = { ...unnamed, shape: { vcpus: 4, memoryGb: 16 } };
+		const custom: Sandbox = { ...box("dev", "starting"), shape: { vcpus: 4, memoryGb: 16 } };
 		expect(sandboxMachineText(custom)).toBe("MicroVM, 4 vCPU, 16 GB");
 		// A fork of it while it starts: its source's machine, recorded from the moment it was made.
 		const fork: Sandbox = {
@@ -626,9 +624,6 @@ describe("the sandboxes list", () => {
 		expect(sandboxMachineText(fork)).toBe("MicroVM, 4 vCPU, 16 GB");
 		// Nothing known yet (a named size its host hasn't placed): unknown, not a size's sample figures.
 		expect(sandboxMachineText(box("named", "starting"))).toBe("MicroVM, –");
-		for (const each of [custom, fork, box("named", "starting"), unnamed]) {
-			expect(sandboxMachineText(each)).not.toContain("2 vCPU, 4 GB");
-		}
 	});
 
 	it("says what went wrong under a failed or unresponsive row, and leaves a host that's away to its state", () => {

@@ -81,11 +81,11 @@ describe("what New sandbox shows and sends", () => {
 		expect(input).toEqual({
 			accountId: "org_test",
 			kind: "microvm",
-			shape: { vcpus: 4, memoryMb: 8192, diskGb: 60 },
+			shape: { vcpus: 4, memoryMb: 2048, diskGb: 20 },
 			autoStopMinutes: 60,
 		});
 		expect(optionsStop).toBe(false);
-		expect(optionsText).toBe("Stops after 1 hour, 60 GB disk");
+		expect(optionsText).toBe("Stops after 1 hour, 20 GB disk");
 	});
 
 	it("waits for what the hosts offer, and says nothing of microVMs or a disk until it's read", () => {
@@ -128,7 +128,7 @@ describe("what New sandbox shows and sends", () => {
 
 	it("asks for no disk where the hosts take none", () => {
 		const presets = view({}, { shapes: PRESETS_ONLY });
-		expect(presets.input?.shape).toEqual({ vcpus: 4, memoryMb: 8192 });
+		expect(presets.input?.shape).toEqual({ vcpus: 4, memoryMb: 2048 });
 		expect(presets.optionsText).toBe("Stops after 1 hour");
 	});
 
@@ -155,7 +155,7 @@ describe("New sandbox from a snapshot", () => {
 			"Saved snapshot warm",
 		]);
 		expect(disk.diskKept).toBe(true);
-		expect(disk.input).toMatchObject({ fromSnapshot: "ssn_disk", shape: { vcpus: 4, memoryMb: 8192 } });
+		expect(disk.input).toMatchObject({ fromSnapshot: "ssn_disk", shape: { vcpus: 4, memoryMb: 2048 } });
 		expect(disk.input?.shape).not.toHaveProperty("diskGb");
 		const isolate = view({ from: "ssn_isolate" });
 		expect(isolate).toMatchObject({ kind: "isolate", input: { kind: "isolate", fromSnapshot: "ssn_isolate" } });
@@ -242,7 +242,7 @@ describe("where New sandbox puts it", () => {
 		expect(view().pool?.value).toBe("pool_default");
 		expect(view({ pool: "pool_ci", host: "hst_ci" })).toMatchObject({
 			input: { poolId: "pool_ci", hostId: "hst_ci" },
-			optionsText: "Stops after 1 hour, 60 GB disk, in ci, on ci",
+			optionsText: "Stops after 1 hour, 20 GB disk, in ci, on ci",
 		});
 	});
 
@@ -263,13 +263,13 @@ describe("changing New sandbox's size", () => {
 
 	it("moves memory with the vCPUs, and changes nothing else for memory or a disk", () => {
 		expect(resized({}, { vcpus: 1 })).toMatchObject({
-			size: { vcpus: 1, memoryMb: 8192, diskGb: 60 },
+			size: { vcpus: 1, memoryMb: 2048, diskGb: 20 },
 			sizeChosen: true,
 		});
-		expect(resized({}, { vcpus: 16 }).size).toEqual({ vcpus: 16, memoryMb: 8192, diskGb: 60 });
+		expect(resized({}, { vcpus: 16 }).size).toEqual({ vcpus: 16, memoryMb: 8192, diskGb: 20 });
 		expect(resized({ size: { vcpus: 4, memoryMb: 32_768 } }, { vcpus: 2 }).size).toMatchObject({ memoryMb: 16_384 });
-		expect(resized({}, { memoryMb: 4096 }).size).toEqual({ vcpus: 4, memoryMb: 4096, diskGb: 60 });
-		expect(resized({}, { diskGb: 100 }).size).toEqual({ vcpus: 4, memoryMb: 8192, diskGb: 100 });
+		expect(resized({}, { memoryMb: 4096 }).size).toEqual({ vcpus: 4, memoryMb: 4096, diskGb: 20 });
+		expect(resized({}, { diskGb: 100 }).size).toEqual({ vcpus: 4, memoryMb: 2048, diskGb: 100 });
 	});
 
 	it("takes a preset whole, and starts from a template's own size", () => {

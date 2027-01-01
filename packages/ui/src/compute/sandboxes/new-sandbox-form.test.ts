@@ -116,10 +116,10 @@ describe("New sandbox's size", () => {
 	const spec = { vcpus: 2, memoryMb: 4096 };
 
 	it("is the one set where these hosts can make it, else their default", () => {
-		expect(size({})).toEqual({ shape: { vcpus: 4, memoryMb: 8192, diskGb: 60 }, own: false });
+		expect(size({})).toEqual({ shape: { vcpus: 4, memoryMb: 2048, diskGb: 20 }, own: false });
 		expect(size({ size: copied }).shape).toEqual(copied);
 		// These make only their presets: not 6 vCPUs, so their default, and no disk.
-		expect(size({ size: copied }, presetsOnly).shape).toEqual({ vcpus: 4, memoryMb: 8192 });
+		expect(size({ size: copied }, presetsOnly).shape).toEqual({ vcpus: 4, memoryMb: 2048 });
 		expect(size({ size: { vcpus: 8, memoryMb: 16_384, diskGb: 90 } }, presetsOnly).shape).toEqual({
 			vcpus: 8,
 			memoryMb: 16_384,
@@ -131,10 +131,10 @@ describe("New sandbox's size", () => {
 	it("is its template's own until one is chosen, or where the sandbox copied had a size of its own", () => {
 		expect(size({}, DEFAULT_SANDBOX_SHAPES, spec)).toEqual({ shape: spec, own: true });
 		// Copied from one that has the template's own machine, disk and all.
-		expect(size({ size: { ...spec, diskGb: 40 } }, DEFAULT_SANDBOX_SHAPES, spec).own).toBe(true);
+		expect(size({ size: { ...spec, diskGb: 50 } }, DEFAULT_SANDBOX_SHAPES, spec).own).toBe(true);
 		expect(size({ size: copied }, DEFAULT_SANDBOX_SHAPES, spec)).toEqual({ shape: copied, own: false });
 		// Chosen by hand, the same figures are asked for by name.
-		expect(size({ size: { ...spec, diskGb: 40 }, sizeChosen: true }, DEFAULT_SANDBOX_SHAPES, spec).own).toBe(false);
+		expect(size({ size: { ...spec, diskGb: 50 }, sizeChosen: true }, DEFAULT_SANDBOX_SHAPES, spec).own).toBe(false);
 	});
 
 	it("goes with a change of template, and comes back with the one it opened with, or none", () => {

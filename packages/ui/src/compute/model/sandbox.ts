@@ -5,7 +5,6 @@ import type { Status } from "../../tokens/tokens.ts";
 import type { EgressGrant, EnvironmentRef } from "./environments.ts";
 import type { SandboxBase } from "./images.ts";
 import type { SandboxMount } from "./mounts.ts";
-import type { SandboxSize } from "./sandbox-shapes.ts";
 
 /**
  * Where a sandbox runs. `isolate`: a V8 isolate (kantel-isolate) running a bash written in TypeScript over its /workspace, up in milliseconds. `microvm`: a
@@ -41,8 +40,6 @@ export interface Sandbox {
 	readonly hostname: string;
 	readonly accountId: string;
 	readonly kind: SandboxKind;
-	/** The size it was made as, by name. Absent: a shape no size names, or an isolate. Never what the page shows. */
-	readonly size?: SandboxSize;
 	/**
 	 * The vCPUs and memory it asked for (a fork, its source's), known from the moment it's made: the page shows this until
 	 * its host says what it got (`resources`).

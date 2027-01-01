@@ -1,7 +1,5 @@
 // Plans and usage (hosted), and money in words.
 
-import type { SandboxSize } from "./sandbox-shapes.ts";
-
 export interface Plan {
 	readonly id: string;
 	readonly name: string;
@@ -12,7 +10,8 @@ export interface Plan {
 	/** Sandbox time the price includes, in US cents at the sizes' rates. */
 	readonly includedCents: number;
 	readonly savedSnapshots: number;
-	readonly sizes: readonly SandboxSize[];
+	/** The machines it may make, by their presets' names. */
+	readonly sizes: readonly string[];
 }
 
 export interface BillingSummary {

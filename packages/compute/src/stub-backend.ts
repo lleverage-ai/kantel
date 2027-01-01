@@ -118,10 +118,11 @@ export function stubReading(sandboxId: string, at: number, baseBytes: number): {
 	return { cpu: Math.min(1, Math.max(0, cpu)), memUsedBytes: Math.round(memory) };
 }
 
+/** The sizes a host offers unless set otherwise (`DefaultSizes` in apps/host), and an xlarge, which one may be set to. */
 const SIZES: readonly BackendSize[] = [
 	{ name: "small", vcpus: 1, memoryMb: 1024, diskGb: 10 },
-	{ name: "default", vcpus: 2, memoryMb: 4096, diskGb: 20 },
-	{ name: "large", vcpus: 4, memoryMb: 8192, diskGb: 40 },
+	{ name: "default", vcpus: 4, memoryMb: 2048, diskGb: 20 },
+	{ name: "large", vcpus: 4, memoryMb: 8192, diskGb: 50 },
 	{ name: "xlarge", vcpus: 8, memoryMb: 16384, diskGb: 80 },
 ];
 

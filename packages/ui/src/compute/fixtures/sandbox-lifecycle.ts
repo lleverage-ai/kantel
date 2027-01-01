@@ -2,15 +2,8 @@
 // report it.
 
 import { HOUR, MINUTE } from "../../primitives/format.ts";
-import type {
-	CreateSandboxInput,
-	Sandbox,
-	SandboxesSource,
-	SandboxKind,
-	SandboxSize,
-	TemplatesSource,
-} from "../compute-model.ts";
-import { DEFAULT_SANDBOX_SHAPES, presetOf, startingSnapshot } from "../compute-model.ts";
+import type { CreateSandboxInput, Sandbox, SandboxesSource, SandboxKind, TemplatesSource } from "../compute-model.ts";
+import { startingSnapshot } from "../compute-model.ts";
 import { PERSONAL, slugOf, VIEWER } from "./accounts.ts";
 import { refsOf } from "./environments.ts";
 import { HOSTS } from "./hosts.ts";
@@ -76,14 +69,10 @@ export function createLifecycleFixtures(state: FixtureState, templates: Template
 					hostname: hostnameOf(name, slugOf(state, input.accountId)),
 					accountId: input.accountId,
 					kind,
-					size:
-						shape === undefined
-							? "medium"
-							: ((presetOf(DEFAULT_SANDBOX_SHAPES, shape)?.name ?? "medium") as SandboxSize),
 					...(shape === undefined
 						? kind === "isolate"
 							? {}
-							: { resources: sampleResources("medium") }
+							: { resources: sampleResources("default") }
 						: {
 								resources: {
 									vcpus: shape.vcpus,

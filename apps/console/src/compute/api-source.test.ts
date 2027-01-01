@@ -674,15 +674,14 @@ describe("sandboxes", () => {
 		await expect(failing.sandboxes.processes?.(made.id)).rejects.toThrow("The host isn't connected");
 	});
 
-	it("shows what the host gave a microVM, and names sizes without figures", async () => {
+	it("shows what the host gave a microVM", async () => {
 		const { api, fetchApi } = setup();
 		const source = await open(fetchApi);
 		const accountId = await personalAccount(source);
 		const made = await source.sandboxes.create({ accountId, kind: "microvm" });
 		await api.service.idle();
 		const [listed] = await source.sandboxes.list(accountId);
-		// The stub backend's "default" is 2 vCPU and 4 GB, not the sample catalogue's 4 and 8.
-		expect(listed).toMatchObject({ id: made.id, size: "medium", resources: { vcpus: 2, memoryGb: 4, diskGb: 20 } });
+		expect(listed).toMatchObject({ id: made.id, resources: { vcpus: 4, memoryGb: 2, diskGb: 20 } });
 	});
 
 	it("shows a custom-shape microVM and a fork as their shape while they start, never a sample size", async () => {
@@ -716,9 +715,8 @@ describe("sandboxes", () => {
 			const fork = await source.sandboxes.fork(running.id);
 			const listed = await source.sandboxes.list(accountId);
 			const starting = listed.find((box) => box.id === made.id);
-			// No size names 4 vCPU and 16 GB, and its host hasn't said: its shape, not the sample small's 2 vCPU and 4 GB.
+			// No size names 4 vCPU and 16 GB, and its host hasn't said: its shape, not a sample size.
 			expect(starting).toMatchObject({ state: "starting", shape: { vcpus: 4, memoryGb: 16 } });
-			expect(starting).not.toHaveProperty("size");
 			expect(starting).not.toHaveProperty("resources");
 			// A fork has its source's machine, disk and all, from the moment it's made.
 			const forked = listed.find((box) => box.id === fork.id);

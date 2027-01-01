@@ -186,10 +186,10 @@ A call a sandbox can't take, such as SSH into an isolate, answers `501` with `no
 
 ## Sizes
 
-A microVM has a size: `small`, `default`, `large` or `xlarge`. Each deployment decides what the sizes hold, and may offer fewer of them. A running microVM shows what it got in `resources`:
+A microVM has a size: `small`, `default`, `large` or `xlarge`. Each deployment decides what the sizes hold, and may offer fewer of them: [a host's own](/hosts/#where-sandboxes-go) has the first three, its `default` with 4 vCPUs, 2 GB of memory and a 20 GB disk. A running microVM shows what it got in `resources`:
 
 ```json
-{ "size": "default", "resources": { "vcpus": 2, "memoryMb": 4096, "diskGb": 20 } }
+{ "size": "default", "resources": { "vcpus": 4, "memoryMb": 2048, "diskGb": 20 } }
 ```
 
 To change a sandbox's size, stop it and resume it with another (`{"size": "large"}`), or fork it to a new size. An isolate has no size and no `resources`.

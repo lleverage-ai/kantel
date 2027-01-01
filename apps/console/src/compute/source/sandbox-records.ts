@@ -10,7 +10,6 @@ import type {
 	CommandStatus,
 	ExposedPort,
 	Sandbox,
-	SandboxSizeName,
 	SandboxState,
 } from "@kantel/api/sdk";
 import {
@@ -28,19 +27,11 @@ import { contentBytes } from "./files.ts";
 import { baseFieldOf } from "./images.ts";
 import { actorName, type Context, isCode, type UiSandbox } from "./shared.ts";
 
-type UiSandboxSize = UiSandbox["size"];
 type UiSandboxState = UiSandbox["state"];
 type UiSandboxMove = NonNullable<UiSandbox["move"]>;
 type UiCommand = Awaited<ReturnType<SandboxesSource["history"]>>["items"][number];
 type UiPort = Awaited<ReturnType<NonNullable<SandboxesSource["ports"]>>>[number];
 type UiSandboxMount = NonNullable<UiSandbox["mounts"]>[number];
-
-const UI_SIZES: Readonly<Record<SandboxSizeName, UiSandboxSize>> = {
-	small: "small",
-	default: "medium",
-	large: "large",
-	xlarge: "xlarge",
-};
 
 const UI_STATES: Readonly<Record<SandboxState, UiSandboxState>> = {
 	starting: "starting",
@@ -246,7 +237,6 @@ export function sandboxOf(sandbox: Sandbox, context: Context): UiSandbox {
 		accountId: sandbox.accountId,
 		kind: sandbox.type,
 		// Isolates and shapes no size names have none: nothing stands in, since the page shows only the figures below.
-		...(sandbox.size === undefined ? {} : { size: UI_SIZES[sandbox.size] }),
 		// What it asked for, so one that is starting (a custom shape, or a fork) shows that rather than nothing.
 		...(sandbox.shape === undefined
 			? {}

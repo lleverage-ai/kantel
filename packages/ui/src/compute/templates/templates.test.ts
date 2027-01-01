@@ -513,7 +513,7 @@ describe("the sample templates source", () => {
 		});
 		expect(made.template).toEqual({ id: "tpl_python", name: "python-data", version: 3, start: "snapshot" });
 		const own = await source.sandboxes.create({ accountId: LLEVERAGE.id, kind: "microvm", templateId: "tpl_python" });
-		expect(own.size).toBe("medium");
+		expect(own.resources).toMatchObject({ vcpus: 4, memoryGb: 8 });
 		expect(own.template?.start).toBe("snapshot");
 		// Another shape: no snapshot was built as it, so it boots fresh.
 		const other = await source.sandboxes.create({
