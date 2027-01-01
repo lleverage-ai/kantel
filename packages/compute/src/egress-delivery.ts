@@ -21,6 +21,13 @@ type SandboxState = computeSchema.SandboxState;
 /** How long after a host failed to take a sandbox's egress or Git signing it is sent again. */
 const PUSH_AGAIN_MS = 10_000;
 
+/**
+ * How long a call that changes one sandbox's egress waits for its host to have it. A host that is there takes
+ * milliseconds, or the time its guest takes to trust a new certificate; past this it is slow or away, and the caller is
+ * told so rather than kept.
+ */
+const TAKEN_WITHIN_MS = 2_000;
+
 /** How many sandboxes of an account are marked at once, and how many sends a host is given at once. */
 const AT_ONCE = 8;
 
@@ -45,6 +52,13 @@ export const MAY_RUN_STATES: ReadonlySet<SandboxState> = new Set(Object.keys(SEN
 export const liveIn = (store: Pick<ComputeStore, "sandboxes">, accountId: string): Promise<StoredSandbox[]> =>
 	store.sandboxes.list({ accountId }, { state: [...MAY_RUN_STATES] });
 
+/** Whether a sandbox's egress has changed since the last its host is known to have taken. */
+export const egressBehind = ({
+	egressRevision,
+	egressApplied,
+}: Pick<StoredSandbox, "egressRevision" | "egressApplied">): boolean =>
+	egressRevision !== undefined && (egressApplied ?? Number.NEGATIVE_INFINITY) < egressRevision;
+
 const takesEgress = ({ state }: StoredSandbox): boolean => SENT_AT_ONCE[state]?.includes("egress") === true;
 const takesSigning = ({ state, type }: StoredSandbox): boolean =>
 	type === "microvm" && SENT_AT_ONCE[state]?.includes("signing") === true;
@@ -57,7 +71,7 @@ export interface EgressDeliveryOptions {
 	readonly store: ComputeStore;
 	readonly backend: SandboxBackend;
 	readonly now: () => number;
-	readonly work: Pick<GatewayWork, "closed" | "keepGoing">;
+	readonly work: Pick<GatewayWork, "atMost" | "closed" | "keepGoing">;
 	readonly records: Pick<SandboxRecords, "later" | "patchSandbox" | "undeleted">;
 	/** Asks the deployment to wake at a time, for an update to be sent again. */
 	readonly wake: (at: number) => Promise<void>;
@@ -69,6 +83,11 @@ export interface EgressDelivery {
 	// Changes, sent to the hosts of those of the sandboxes whose machine may be running.
 	pushEgress(sandboxes: readonly StoredSandbox[]): void;
 	pushSigning(sandboxes: readonly StoredSandbox[]): void;
+	/**
+	 * `pushEgress` for the one sandbox a call changed (with `signing`, its Git signing too), waiting a while for its host
+	 * to have it (`TAKEN_WITHIN_MS`). Answers the sandbox with what its host has; what it hasn't is still on its way.
+	 */
+	pushedEgress(sandbox: StoredSandbox, how?: { readonly signing?: boolean }): Promise<StoredSandbox>;
 	/** Has the hosts of those that run drop the protected values they hold, for the ones of each one's `secretsFloor`. */
 	pushSecrets(sandboxes: readonly StoredSandbox[]): void;
 	pushEnvironmentSigning(environment: Pick<StoredEnvironment, "id" | "accountId" | "signingVersion">): Promise<void>;
@@ -99,7 +118,7 @@ export interface EgressDelivery {
 
 export function createEgressDelivery(options: EgressDeliveryOptions): EgressDelivery {
 	const { store, backend, now, wake } = options;
-	const { closed, keepGoing } = options.work;
+	const { atMost, closed, keepGoing } = options.work;
 	const { later, patchSandbox, undeleted } = options.records;
 	const { egressFor, environmentsOf, resolved, signingStateToken } = options.resolver;
 	const { enforceStop, unenforceable } = options.enforcement;
@@ -164,46 +183,50 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 	) {
 		/** How many sends of each sandbox's are waiting or under way, by ID: the sweep leaves those sandboxes be. */
 		const delivering = new Map<string, number>();
-		/** Those with a send that hasn't had its turn, which will send any change made until then too. */
-		const waiting = new Set<string>();
-		/** Answers the sandbox where its host can't take what it was sent. */
-		const send = async ({ id }: StoredSandbox): Promise<StoredSandbox | undefined> => {
+		/** The sends that haven't had their turn, which will send any change made until then too. */
+		const waiting = new Map<string, Promise<boolean>>();
+		/** Whether its host took it, or the sandbox where its host can't take what it was sent. */
+		const send = async ({ id }: StoredSandbox): Promise<StoredSandbox | boolean> => {
 			waiting.delete(id);
 			const current = await store.sandboxes.get(id);
-			if (current === undefined || !takes(current)) return undefined;
+			if (current === undefined || !takes(current)) return false;
 			try {
 				await deliver(current);
-				return undefined;
+				return true;
 			} catch (error) {
 				if (!unenforceable(error)) throw error;
 				return current;
 			}
 		};
-		const push = (sandboxes: readonly StoredSandbox[]) => {
-			for (const sandbox of sandboxes) {
-				if (!takes(sandbox) || waiting.has(sandbox.id)) continue;
-				waiting.add(sandbox.id);
-				delivering.set(sandbox.id, (delivering.get(sandbox.id) ?? 0) + 1);
-				const work = async () => {
-					const refused = await toHostOf(sandbox, () => send(sandbox));
-					// Its host can't enforce what its egress now holds (a grant written as it was placed on a host without the
-					// feature), or sign: it doesn't run on without it. Stopped, its disk kept; it starts again only where it is
-					// enforced. After its turn, as a stop saves that disk.
-					if (refused !== undefined && refused.state !== "stopping") {
-						await enforceStop(refused, { reason: unsupported, wait: true });
-					}
-				};
-				keepGoing(
-					work()
-						.catch(againSoon)
-						.finally(() => {
-							const left = (delivering.get(sandbox.id) ?? 1) - 1;
-							if (left > 0) delivering.set(sandbox.id, left);
-							else delivering.delete(sandbox.id);
-						}),
-					name,
-				);
-			}
+		/** Sends a sandbox's host what it is now, in the background: whether its host took that, never rejecting. */
+		const push = (sandbox: StoredSandbox): Promise<boolean> => {
+			const { id } = sandbox;
+			if (!takes(sandbox)) return Promise.resolve(false);
+			const due = waiting.get(id);
+			if (due !== undefined) return due;
+			delivering.set(id, (delivering.get(id) ?? 0) + 1);
+			const work = async () => {
+				const sent = await toHostOf(sandbox, () => send(sandbox));
+				if (sent === undefined || typeof sent === "boolean") return sent === true;
+				// Its host can't enforce what its egress now holds (a grant written as it was placed on a host without the
+				// feature), or sign: it doesn't run on without it. Stopped, its disk kept; it starts again only where it is
+				// enforced. After its turn, as a stop saves that disk.
+				if (sent.state !== "stopping") await enforceStop(sent, { reason: unsupported, wait: true });
+				return false;
+			};
+			// Begun once it is in `waiting`, which its turn, at once in a free lane, takes it out of.
+			const sending = Promise.resolve()
+				.then(work)
+				.catch(againSoon)
+				.finally(() => {
+					const left = (delivering.get(id) ?? 1) - 1;
+					if (left > 0) delivering.set(id, left);
+					else delivering.delete(id);
+				});
+			keepGoing(sending, name);
+			const taken = sending.catch(() => false);
+			waiting.set(id, taken);
+			return taken;
 		};
 		return { push, delivering };
 	}
@@ -300,10 +323,16 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 	const egress = sender("egress-delivery", takesEgress, deliverEgress, UNENFORCED);
 	const signing = sender("signing-delivery", takesSigning, deliverSigning, UNSUPPORTED_SIGNING);
 	const pushEgress = (sandboxes: readonly StoredSandbox[]) => {
-		if (backend.policyUpdates !== undefined) egress.push(sandboxes);
+		if (backend.policyUpdates !== undefined) for (const sandbox of sandboxes) void egress.push(sandbox);
 	};
 	const pushSigning = (sandboxes: readonly StoredSandbox[]) => {
-		if (backend.policyUpdates !== undefined) signing.push(sandboxes);
+		if (backend.policyUpdates !== undefined) for (const sandbox of sandboxes) void signing.push(sandbox);
+	};
+	const pushedEgress: EgressDelivery["pushedEgress"] = async (sandbox, how) => {
+		if (backend.policyUpdates === undefined) return sandbox;
+		const sent = Promise.all([egress.push(sandbox), how?.signing === true ? signing.push(sandbox) : undefined]);
+		const [taken] = (await atMost(sent, TAKEN_WITHIN_MS)) ?? [];
+		return taken === true ? { ...sandbox, egressApplied: sandbox.egressRevision } : sandbox;
 	};
 
 	const pushSecrets = (sandboxes: readonly StoredSandbox[]) => {
@@ -338,6 +367,7 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 	return {
 		pushEgress,
 		pushSigning,
+		pushedEgress,
 		pushSecrets,
 		pushEnvironmentSigning,
 		markEach,

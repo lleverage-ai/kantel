@@ -96,12 +96,12 @@ An attached environment goes last, so it wins over the others, unless `--positio
 When you attach one:
 
 - The sandbox's variables are worked out again from all of its environments as they are now, then its own. New commands see them at once, and so do services that read `/etc/kantel/env`, on hosts that support it. An SSH session or the desktop's terminal sees them once the sandbox restarts.
-- Its grants and protected variables apply at once.
+- Its grants and protected variables apply by the time the call answers, or soon after where the sandbox's host is slow or away.
 - A running sandbox gets its secret files and repositories now, in the background. A stopped one gets them when it next starts, and is shown as pending until then. Only its own files are written, and those whose winner the attach changed: files you've edited at other paths stay as they are.
 - Attaching one the sandbox has already moves it, and writes the files the move gives it. Its repositories aren't cloned again.
 - Running processes keep the variables they started with. Restart them to pick up the change.
 
-When you detach one, its variables go from new commands, its protected variables stop resolving at once, and its grants go. Secret files it wrote and repositories it cloned stay in the sandbox: remove them yourself if they shouldn't be there. Running processes keep the variables they started with, placeholders included, but a placeholder of the environment's no longer gets its value.
+When you detach one, its variables go from new commands, and its protected variables stop resolving and its grants go by the time the call answers, or soon after where the sandbox's host is slow or away. Secret files it wrote and repositories it cloned stay in the sandbox: remove them yourself if they shouldn't be there. Running processes keep the variables they started with, placeholders included, but a placeholder of the environment's no longer gets its value.
 
 Deleting an environment takes it off every sandbox that has it, as a detach does. Each attach and detach is a `sandbox.environments_changed` [event](/api/reference/events/).
 

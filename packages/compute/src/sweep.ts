@@ -11,6 +11,7 @@ import { DROPPED_SWEEP_MS } from "./command-kills.ts";
 import type { Commands } from "./commands.ts";
 import { evacuationDue, NEVER, SWEEP_AGAIN_MS, soonestWake } from "./due.ts";
 import type { Egress } from "./egress.ts";
+import { egressBehind } from "./egress-delivery.ts";
 import { environmentIdsOf, signingVersionOf } from "./environment-resolution.ts";
 import type { Evacuations } from "./evacuations.ts";
 import type { Expiry } from "./expiry.ts";
@@ -166,11 +167,8 @@ export function createSweep(options: SweepOptions): Sweep {
 	 * Whether a sandbox's egress is behind on its host, with none on its way from here: an update that didn't get through
 	 * (its host away, a call that failed), to be sent again as it is now where its machine may be running (`pushEgress`).
 	 */
-	const egressBehind = (sandbox: SweepSandboxSummary | StoredSandbox): boolean =>
-		backend.policyUpdates !== undefined &&
-		sandbox.egressRevision !== undefined &&
-		(sandbox.egressApplied ?? Number.NEGATIVE_INFINITY) < sandbox.egressRevision &&
-		!delivering.has(sandbox.id);
+	const egressOwed = (sandbox: SweepSandboxSummary | StoredSandbox): boolean =>
+		backend.policyUpdates !== undefined && egressBehind(sandbox) && !delivering.has(sandbox.id);
 
 	/** `ComputeService.sweepHost`. The rules are `sweep`'s own, which still does all of this for any host left out. */
 	async function sweepHost(hostId: string): Promise<void> {
@@ -202,7 +200,7 @@ export function createSweep(options: SweepOptions): Sweep {
 				const found = read.filter((environment): environment is StoredEnvironment => environment !== undefined);
 				if (hasPendingSigning(sandbox, found)) pushSigning([sandbox]);
 			}
-			if (egressBehind(sandbox)) pushEgress([sandbox]);
+			if (egressOwed(sandbox)) pushEgress([sandbox]);
 			if (sandbox.state === "running") await stopIfDue(sandbox, at);
 		}
 	}
@@ -276,11 +274,11 @@ export function createSweep(options: SweepOptions): Sweep {
 	}
 
 	async function sendEgressIfBehind(scan: Scan, summary: SweepSandboxSummary): Promise<void> {
-		if (!egressBehind(summary) || summary.hostId === undefined) return;
+		if (!egressOwed(summary) || summary.hostId === undefined) return;
 		if (!(await scan.connected()).has(summary.hostId)) return;
 		const full = await scan.load(summary.id);
 		// Asked again of the record as it is now: a delivery may have finished since the summary was read.
-		if (full !== undefined && egressBehind(full)) pushEgress([full]);
+		if (full !== undefined && egressOwed(full)) pushEgress([full]);
 	}
 
 	/**

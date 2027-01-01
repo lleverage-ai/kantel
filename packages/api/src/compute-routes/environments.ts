@@ -23,7 +23,7 @@ import { defineRoute } from "../route.ts";
 import { changeErrors, describe, readErrors, scope } from "./common.ts";
 import { getSandboxEgress, listEgress } from "./egress.ts";
 
-const RUNNING_AT_ONCE = "Running sandboxes made from it pick the change up at once.";
+const RUNNING_AT_ONCE = "Running sandboxes made from it pick the change up within seconds.";
 
 export const listEnvironments = defineRoute({
 	operationId: "listEnvironments",
@@ -85,7 +85,7 @@ export const deleteEnvironment = defineRoute({
 	tag: "environments",
 	summary: "Delete an environment",
 	description: describe(
-		"Sandboxes made from it keep what they started with, but their protected variables stop resolving at once.",
+		"Sandboxes made from it keep what they started with, but their protected variables stop resolving within seconds.",
 		scope("account:admin"),
 	),
 	params: EnvironmentPath,
@@ -121,7 +121,7 @@ export const deleteEnvironmentVariable = defineRoute({
 	tag: "environments",
 	summary: "Delete an environment variable",
 	description: describe(
-		"A protected variable stops resolving in the sandboxes made from the environment at once.",
+		"A protected variable stops resolving in the sandboxes made from the environment within seconds.",
 		scope("account:admin"),
 	),
 	params: EnvironmentVariablePath,
@@ -231,7 +231,9 @@ export const putSandboxGrants = defineRoute({
 	tag: "environments",
 	summary: "Set a sandbox's egress grants",
 	description: describe(
-		"Replaces its own grants, on top of its environment's. A running sandbox picks them up at once.",
+		"Replaces its own grants, on top of its environment's. A running sandbox's next request goes by them: the answer",
+		"waits for its host to have them. Where the host is slow or away it comes after about 2 seconds at most, with",
+		"`pending`, and the host gets them once it can.",
 		scope("account:admin"),
 	),
 	params: SandboxPath,
@@ -265,7 +267,8 @@ export const attachSandboxEnvironment = defineRoute({
 	description: describe(
 		"Adds an environment to a sandbox that exists, last unless `position` says otherwise. Its variables are worked out",
 		"again from all its environments as they are now, then its own env: new commands see them at once (and, on a host",
-		"that supports it, services that read `/etc/kantel/env`). Its grants and protected variables apply at once. A running sandbox gets the",
+		"that supports it, services that read `/etc/kantel/env`). Its grants and protected variables apply by the time it",
+		"answers, or soon after where its host is slow or away. A running sandbox gets the",
 		"environment's secret files and repositories now; a stopped one when it next runs. Running processes keep the",
 		"environment they started with. Attaching one it has already moves it to `position`. At most 10.",
 		scope("exec"),
@@ -284,7 +287,8 @@ export const detachSandboxEnvironment = defineRoute({
 	summary: "Detach an environment from a sandbox",
 	description: describe(
 		"Takes an environment off a sandbox: its variables are worked out again without it, its protected variables stop",
-		"resolving at once and its grants go. Secret files it wrote and repositories it cloned stay.",
+		"resolving and its grants go by the time it answers, or soon after where its host is slow or away. Secret files it",
+		"wrote and repositories it cloned stay.",
 		scope("exec"),
 	),
 	params: SandboxEnvironmentPath,

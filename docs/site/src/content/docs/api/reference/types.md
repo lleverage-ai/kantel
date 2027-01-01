@@ -840,7 +840,7 @@ One entry of an account's egress log, with the sandbox it came from.
 
 ### Environment
 
-What a sandbox starts with: variables, secret files, repositories, egress grants and an optional host-side Git signing key. A change reaches sandboxes made after it, except a protected variable's value, bindings, grants and the Git signing key, which reach running ones at once.
+What a sandbox starts with: variables, secret files, repositories, egress grants and an optional host-side Git signing key. A change reaches sandboxes made after it, except a protected variable's value, bindings, grants and the Git signing key, which reach running ones within seconds.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -2102,6 +2102,7 @@ A sandbox's egress: what it was made with, its own grants and its log.
 | `grants` | [EgressGrant](/api/reference/types/#egressgrant)[] | yes | Its own grants, on top of its environments'. |
 | `entries` | [EgressEntry](/api/reference/types/#egressentry)[] | yes | Newest first; Kantel keeps the newest 1000. |
 | `followCursor` | string | no | For `GET /egress` with this `sandboxId`: its `follow`, for what arrives after this. |
+| `pending` | boolean | no | True while it runs and its host hasn't said it has its latest rules, so it may go by earlier ones: they are sent until the host has them. Otherwise absent, as from a Kantel from before this. |
 
 ### SandboxEgressEnvironment
 

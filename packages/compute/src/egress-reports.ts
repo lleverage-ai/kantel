@@ -5,7 +5,8 @@
  */
 import type { computeSchema } from "@kantel/api";
 import type { AccountFence } from "./account-fence.ts";
-import type { ReportedSigning } from "./backend.ts";
+import type { ReportedSigning, SandboxBackend } from "./backend.ts";
+import { egressBehind } from "./egress-delivery.ts";
 import { egressPage, encodeArrivals } from "./egress-log.ts";
 import type { EgressResolver } from "./egress-resolution.ts";
 import { copyBinding, copyGrant } from "./environment-forms.ts";
@@ -94,6 +95,7 @@ function egressEntryFrom(
 
 export interface EgressReportsOptions {
 	readonly store: ComputeStore;
+	readonly backend: Pick<SandboxBackend, "policyUpdates">;
 	readonly now: () => number;
 	readonly work: Pick<GatewayWork, "closed" | "keepGoing" | "pauseUnlessClosed">;
 	readonly fence: Pick<AccountFence, "accountOpen" | "accountsOpen">;
@@ -112,7 +114,7 @@ export interface EgressReports {
 }
 
 export function createEgressReports(options: EgressReportsOptions): EgressReports {
-	const { store, now, emit } = options;
+	const { store, backend, now, emit } = options;
 	const { closed, keepGoing, pauseUnlessClosed } = options.work;
 	const { accountOpen, accountsOpen } = options.fence;
 	const { environmentsOf, resolved } = options.resolver;
@@ -201,6 +203,9 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 			grants: (sandbox.grants ?? []).map(copyGrant),
 			entries: log.items.map(egressEntryView),
 			followCursor: encodeArrivals(arrivals),
+			...(sandbox.state === "running" && backend.policyUpdates !== undefined && egressBehind(sandbox)
+				? { pending: true }
+				: {}),
 		};
 	}
 

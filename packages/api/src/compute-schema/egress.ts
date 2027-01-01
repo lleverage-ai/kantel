@@ -256,6 +256,13 @@ export const SandboxEgress = Type.Object(
 				description: "For `GET /egress` with this `sandboxId`: its `follow`, for what arrives after this.",
 			}),
 		),
+		pending: Type.Optional(
+			Type.Boolean({
+				description:
+					"True while it runs and its host hasn't said it has its latest rules, so it may go by earlier ones: they " +
+					"are sent until the host has them. Otherwise absent, as from a Kantel from before this.",
+			}),
+		),
 	},
 	{ title: "SandboxEgress", description: "A sandbox's egress: what it was made with, its own grants and its log." },
 );
