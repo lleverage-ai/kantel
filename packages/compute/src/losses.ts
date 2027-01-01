@@ -7,13 +7,13 @@ import type { Commands } from "./commands.ts";
 import type { Events } from "./events.ts";
 import { HOST_LOST_REASON } from "./lost-hosts.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
-import { hostRef, refHost } from "./snapshot-refs.ts";
+import { recordedHost } from "./snapshot-refs.ts";
 import type { ComputeStore, StoredSandbox } from "./store.ts";
 
 export interface LossesOptions {
 	readonly store: ComputeStore;
 	readonly commands: Pick<Commands, "killCommandsOf">;
-	readonly snapshotBytes: Pick<SnapshotBytes, "forgetSnapshot" | "releaseRef">;
+	readonly snapshotBytes: Pick<SnapshotBytes, "deleteForGood">;
 	readonly emit: Events["emit"];
 }
 
@@ -26,13 +26,13 @@ export interface Losses {
 export function createLosses(options: LossesOptions): Losses {
 	const { store, emit } = options;
 	const { killCommandsOf } = options.commands;
-	const { forgetSnapshot, releaseRef } = options.snapshotBytes;
+	const { deleteForGood } = options.snapshotBytes;
 
 	/**
 	 * Ends a sandbox's loss, the one path for all of it, as its record says it is still owed (`lostEvent`): its
 	 * `sandbox.lost` event stored under the ID the record keeps (a retry writes over it rather than add another), its
-	 * commands ended (its host can't be asked), and its automatic snapshots on the lost host forgotten, with the record's
-	 * pointers to them, as the host deletes their bytes with it (`sandbox.delete`). Only then is the marker cleared: a
+	 * commands ended (its host can't be asked), and its automatic snapshots on the lost host deleted, the record's pointers
+	 * to them first. Only then is the marker cleared: a
 	 * failure anywhere leaves it, for a later loss pass, the host's return (`reportSandboxLost`) or its delete to finish.
 	 * Each step may be done again.
 	 */
@@ -56,9 +56,10 @@ export function createLosses(options: LossesOptions): Losses {
 
 	/**
 	 * What a sandbox's loss (its `lostEvent`, `eventId`) ends, whether its loss stands or it is made again elsewhere: its
-	 * commands (its host can't be asked), and its automatic snapshots on the lost host, forgotten with the record's
-	 * pointers to them, as the host deletes their bytes with it (`sandbox.delete`). Each step may be done again. Answers
-	 * the rule for those pointers, for the write that clears its marker to keep too.
+	 * commands (its host can't be asked), and its automatic snapshots on the lost host, deleted once the record's pointers
+	 * to them are cleared. That host, should it come back, deletes the sandbox with the snapshots its stops took, but
+	 * keeps those taken by hand, so each stays on record until its bytes are deleted (`deleteForGood`). Each step may be
+	 * done again. Answers the rule for those pointers, for the write that clears its marker to keep too.
 	 *
 	 * Its commands are only the lost machine's: those of its memory as `sandbox` (the lost record) has it
 	 * (`memoryDropped.generation`) or before. A sandbox made again moves that generation on as it leaves `lost`
@@ -80,12 +81,10 @@ export function createLosses(options: LossesOptions): Losses {
 		// Only those on the lost host: one a move left on another keeps its record and its bytes; saved ones stay.
 		const doomed = (await store.snapshots.list({ sandboxId: sandbox.id })).filter(
 			(snapshot) =>
-				snapshot.kind === "automatic" &&
-				sandbox.hostId !== undefined &&
-				refHost(hostRef(snapshot) ?? "") === sandbox.hostId,
+				snapshot.kind === "automatic" && sandbox.hostId !== undefined && recordedHost(snapshot) === sandbox.hostId,
 		);
 		// One rule for the record's pointers, kept by every write here as the record is then: none names a snapshot doomed
-		// here, or one whose record is gone (a retry's, forgotten by the try it follows). They go before the records, and
+		// here, or one whose record is gone (a retry's, deleted by the try it follows). They go before the records, and
 		// once more with the marker, so no interruption or concurrent change between leaves one behind.
 		const doomedIds = new Set(doomed.map((snapshot) => snapshot.id));
 		const missing = new Set<string>();
@@ -101,8 +100,8 @@ export function createLosses(options: LossesOptions): Losses {
 				: withoutStale(current),
 		);
 		for (const snapshot of doomed) {
-			await forgetSnapshot(snapshot);
-			await releaseRef(snapshot);
+			// Deleted already: its record goes with its bytes.
+			if (!snapshot.retiring?.settling) await deleteForGood(snapshot.id);
 		}
 		const latest = await store.sandboxes.get(sandbox.id);
 		for (const id of [latest?.latestSnapshotId, latest?.pausedSnapshotId]) {

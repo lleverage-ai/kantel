@@ -230,6 +230,66 @@ describe.each(STORES)("one write, $name", ({ open, timeout }) => {
 		expect(await ids()).toEqual(["sbx_1", "sbx_2", "sbx_3"]);
 	});
 
+	it(
+		"lets creates, forks and starts at once take the places there are and no more, telling each truly",
+		timed,
+		async () => {
+			const store = await open();
+			const booting = { heartbeatAt: 1 };
+			const starting = (current: StoredSandbox): StoredSandbox => ({ ...current, state: "starting", booting });
+			const ids = Array.from({ length: 6 }, (_, at) => at);
+			for (const at of ids) await store.sandboxes.put(sandbox(`sbx_stopped_${at}`, { state: "stopped" }));
+			const limit = 7;
+			const told = await Promise.all(
+				ids.flatMap((at) => [
+					store
+						.insertSandboxesWithinLimit([sandbox(`sbx_made_${at}`, { booting })], "acc_1", limit)
+						.then((made) => (made ? [`sbx_made_${at}`] : [])),
+					store
+						.insertSandboxesWithinLimit(
+							[sandbox(`sbx_fork_${at}_a`, { booting }), sandbox(`sbx_fork_${at}_b`, { booting })],
+							"acc_1",
+							limit,
+						)
+						.then((made) => (made ? [`sbx_fork_${at}_a`, `sbx_fork_${at}_b`] : [])),
+					store
+						.updateSandboxWithinLimit(`sbx_stopped_${at}`, starting, limit)
+						.then((moved) => (moved === "full" || moved === undefined ? [] : [moved.id])),
+				]),
+			);
+			const holding = (await store.sandboxes.list({ state: "starting" })).map(({ id }) => id);
+			expect(told.flat().toSorted()).toEqual(holding.toSorted());
+			expect(holding.length).toBeLessThanOrEqual(limit);
+			// A pair can be refused the last place, which one takes.
+			expect(holding.length).toBeGreaterThanOrEqual(limit - 1);
+			expect(await store.countActiveSandboxes("acc_1")).toBe(holding.length);
+		},
+	);
+
+	it("starts a sandbox once of several starts at once, and redoes one another change came before", timed, async () => {
+		const store = await open();
+		await store.sandboxes.put(sandbox("sbx_1", { state: "stopped" }));
+		const start = (at: number) =>
+			store.updateSandboxWithinLimit(
+				"sbx_1",
+				(current) =>
+					current.state === "stopped" ? { ...current, state: "starting", booting: { heartbeatAt: at } } : undefined,
+				1,
+			);
+		const [renamed, ...started] = await Promise.all([
+			store.sandboxes.update("sbx_1", (current) => ({ ...current, name: "renamed" })),
+			...Array.from({ length: 6 }, (_, at) => start(at)),
+		]);
+		expect(renamed?.name).toBe("renamed");
+		const [won, ...others] = started.filter((answer) => answer !== undefined);
+		expect(others).toEqual([]);
+		expect(await store.sandboxes.get("sbx_1")).toMatchObject({
+			name: "renamed",
+			state: "starting",
+			booting: won === "full" ? undefined : won?.booting,
+		});
+	});
+
 	const organisation = (id: string, over: Partial<StoredAccount> = {}): StoredAccount => ({
 		id,
 		kind: "organisation",

@@ -111,8 +111,6 @@ export type StoredSandbox = Omit<
 	 * where it was, and its commands running.
 	 */
 	readonly memoryDropping?: string;
-	/** The write that last took it a place within its account's limit (`updateSandboxWithinLimit`), by its own ID. */
-	readonly placeId?: string;
 	/**
 	 * A boot under way (a create, fork, start, resume, recovery or restart on the latest base; it is `starting`): when its
 	 * gateway last said it was at it (`heartbeatAt`), so one gone quiet (its publish failed, its host's answer was lost,

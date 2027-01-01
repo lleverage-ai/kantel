@@ -19,6 +19,8 @@ const ROOT = { userId: "usr_root", name: "Root", superAdmin: true };
 const FEATURES = [HOST_FEATURES.egressPolicy, HOST_FEATURES.guestHealth, HOST_FEATURES.exitStamps];
 /** The deadline, short for the tests: what `KANTEL_HOST_LOST_AFTER_MINUTES` sets. */
 const LOST_AFTER_MS = 400;
+/** Past the sweep's next go at snapshots still to be deleted. */
+const SNAPSHOT_SWEEP_MS = 11 * 60_000;
 const closers: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
 	for (const close of closers.splice(0).reverse()) await close();
@@ -387,7 +389,7 @@ describe("what a loss covers", () => {
 		expect(service.hub.connected(hostId)).toBe(false);
 	});
 
-	it("forgets the automatic snapshots its host deletes with it, and keeps the rest", async () => {
+	it("deletes the automatic snapshots on its host, its pointers to them first, and keeps the rest", async () => {
 		const { api, hostId, host, sandbox, pass } = await setup();
 		const snapshot = (id: string, kind: "automatic" | "saved", ref: string) => ({
 			id,
@@ -416,12 +418,40 @@ describe("what a loss covers", () => {
 		expect(lost).toMatchObject({ state: "lost" });
 		expect(lost?.latestSnapshotId).toBeUndefined();
 		expect(lost?.lostEvent).toBeUndefined();
-		expect(await api.store.snapshots.get("snap_here")).toBeUndefined();
+		expect(await api.store.snapshots.get("snap_here")).toMatchObject({ state: "deleting" });
 		expect(await api.store.snapshots.get("snap_elsewhere")).toMatchObject({ state: "ready" });
 		expect(await api.store.snapshots.get("snap_saved")).toMatchObject({ state: "ready" });
 	});
 
-	it("clears a pointer a retry finds to a snapshot an interrupted try already forgot", async () => {
+	it.each(["microvm", "isolate"] as const)(
+		"deletes a snapshot taken by hand of its %s once its host is back, which keeps one",
+		async (type) => {
+			const { api, root, service, hostId, host, pass } = await setup();
+			const sandbox = await root.createSandbox({ type, wait: true });
+			const { id } = await root.takeSnapshot(sandbox.id);
+			expect(host.snapshots.map((each) => each.sandboxId)).toEqual([sandbox.id]);
+			host.connection.closed(1006, "gone");
+			await pass(LOST_AFTER_MS + 1_000);
+			expect((await root.getSandbox(sandbox.id)).state).toBe("lost");
+			expect((await root.listSnapshots({ sandboxId: sandbox.id })).items).toEqual([]);
+			await root.deleteSandbox(sandbox.id);
+			// Its bytes are still there, and so is what says so.
+			await pass(SNAPSHOT_SWEEP_MS);
+			expect(await api.store.snapshots.get(id)).toMatchObject({ state: "deleting" });
+
+			const back = new FakeHost(service, hostId, FEATURES);
+			back.snapshots = host.snapshots;
+			back.connect([...host.sandboxes.values()]);
+			await vi.waitFor(() => expect(service.hub.connected(hostId)).toBe(true));
+			expect(back.sandboxes.has(sandbox.id)).toBe(false);
+			expect(back.snapshots).toHaveLength(1);
+			await pass(SNAPSHOT_SWEEP_MS);
+			expect(back.snapshots).toEqual([]);
+			expect(await api.store.snapshots.get(id)).toBeUndefined();
+		},
+	);
+
+	it("clears a pointer a retry finds to a snapshot an interrupted try already deleted", async () => {
 		const { api, service, hostId, host, sandbox, pass } = await setup();
 		host.connection.closed(1006, "gone");
 		await fence(service, hostId, [sandbox.id]);
@@ -442,7 +472,7 @@ describe("what a loss covers", () => {
 		expect(finished?.pausedSnapshotId).toBeUndefined();
 	});
 
-	it("clears a pointer moved meanwhile to another snapshot it forgets", async () => {
+	it("clears a pointer moved meanwhile to another snapshot it deletes", async () => {
 		const { api, hostId, host, sandbox, pass } = await setup();
 		for (const id of ["snap_a", "snap_b"]) {
 			await api.store.snapshots.put({
@@ -464,10 +494,10 @@ describe("what a loss covers", () => {
 			latestSnapshotId: "snap_a",
 			latestSnapshotAt: Date.now(),
 		}));
-		// As the first is forgotten, another gateway points the record at the second (as a snapshot's delete adopts an
+		// As the first is deleted, another gateway points the record at the second (as a snapshot's delete adopts an
 		// older one), after the pointers were first cleared.
-		const remove = api.store.snapshots.delete.bind(api.store.snapshots);
-		const spy = vi.spyOn(api.store.snapshots, "delete").mockImplementation(async (id) => {
+		const update = api.store.snapshots.update.bind(api.store.snapshots);
+		const spy = vi.spyOn(api.store.snapshots, "update").mockImplementation(async (id, ...rest) => {
 			if (id === "snap_a") {
 				await api.store.sandboxes.update(sandbox.id, (current) => ({
 					...current,
@@ -475,7 +505,7 @@ describe("what a loss covers", () => {
 					latestSnapshotAt: Date.now(),
 				}));
 			}
-			return remove(id);
+			return update(id, ...rest);
 		});
 		host.connection.closed(1006, "gone");
 		await pass(LOST_AFTER_MS + 1_000);
@@ -484,10 +514,10 @@ describe("what a loss covers", () => {
 		expect(finished).toMatchObject({ state: "lost" });
 		expect(finished?.lostEvent).toBeUndefined();
 		expect(finished?.latestSnapshotId).toBeUndefined();
-		expect(await api.store.snapshots.get("snap_b")).toBeUndefined();
+		expect(await api.store.snapshots.get("snap_b")).toMatchObject({ state: "deleting" });
 	});
 
-	it("never leaves a pointer to a forgotten snapshot when forgetting it is interrupted", async () => {
+	it("never leaves a pointer to a deleted snapshot when deleting it is interrupted", async () => {
 		const { api, hostId, host, sandbox, pass } = await setup();
 		await api.store.snapshots.put({
 			id: "snap_here",
@@ -508,8 +538,8 @@ describe("what a loss covers", () => {
 			latestSnapshotAt: Date.now(),
 			pausedSnapshotId: "snap_here",
 		}));
-		// The snapshots store fails once, as the record is deleted.
-		const spy = vi.spyOn(api.store.snapshots, "delete").mockRejectedValueOnce(new Error("store unavailable"));
+		// The snapshots store fails once, as the snapshot is deleted.
+		const spy = vi.spyOn(api.store.snapshots, "update").mockRejectedValueOnce(new Error("store unavailable"));
 		host.connection.closed(1006, "gone");
 		await pass(LOST_AFTER_MS + 1_000);
 		const interrupted = await api.store.sandboxes.get(sandbox.id);
@@ -519,7 +549,7 @@ describe("what a loss covers", () => {
 		expect(interrupted?.pausedSnapshotId).toBeUndefined();
 		await pass(LOST_AFTER_MS + 1_000);
 		spy.mockRestore();
-		expect(await api.store.snapshots.get("snap_here")).toBeUndefined();
+		expect(await api.store.snapshots.get("snap_here")).toMatchObject({ state: "deleting" });
 		const finished = await api.store.sandboxes.get(sandbox.id);
 		expect(finished?.lostEvent).toBeUndefined();
 		expect(finished?.latestSnapshotId).toBeUndefined();

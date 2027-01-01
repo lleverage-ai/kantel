@@ -1,8 +1,26 @@
-/** What hosts ask of the compute plane, and tell it, passed on as it comes. */
+/**
+ * What hosts ask of the compute plane, and tell it, passed on as it comes: an answer only to a host that isn't revoked
+ * (`unlessRevoked`).
+ */
 import { mayAttribute } from "./checked-calls.ts";
 import type { LinkedCompute } from "./compute-link.ts";
 import type { HostHubOptions } from "./hub.ts";
-import type { HostStore } from "./store.ts";
+import type { HostRecord, HostStore } from "./store.ts";
+
+/**
+ * `answer`, for the host that asked for it, and its record: undefined once that says it is revoked. Read for each answer
+ * and after it is made, as the gateway that revoked the host may not have reached this one, which holds its link.
+ */
+export async function unlessRevoked<T>(
+	store: Pick<HostStore, "getHost">,
+	hostId: string,
+	answer: Promise<T | undefined>,
+): Promise<{ readonly answer: T; readonly host: HostRecord } | undefined> {
+	const made = await answer;
+	if (made === undefined) return undefined;
+	const host = await store.getHost(hostId);
+	return host === undefined || host.revoked ? undefined : { answer: made, host };
+}
 
 export function createComputeRelays({
 	store,
@@ -19,19 +37,19 @@ export function createComputeRelays({
 	return {
 		async secrets(hostId, sandboxId, asked) {
 			if (compute.link === undefined) throw new Error("The compute plane isn't linked yet");
-			const secrets = await compute.link.secrets(hostId, sandboxId, asked);
-			if (secrets?.upstream === undefined) return secrets;
-			const { attributionKey, ...upstream } = secrets.upstream;
-			if (attributionKey === undefined || mayAttribute(await store.getHost(hostId))) return secrets;
+			const given = await unlessRevoked(store, hostId, compute.link.secrets(hostId, sandboxId, asked));
+			const secrets = given?.answer;
+			if (secrets?.upstream === undefined || mayAttribute(given?.host)) return secrets;
+			const { attributionKey: _, ...upstream } = secrets.upstream;
 			return { ...secrets, upstream };
 		},
 		async env(hostId, sandboxId) {
 			if (compute.link?.env === undefined) throw new Error("The compute plane isn't linked yet");
-			return compute.link.env(hostId, sandboxId);
+			return (await unlessRevoked(store, hostId, compute.link.env(hostId, sandboxId)))?.answer;
 		},
 		async signing(hostId, sandboxId) {
 			if (compute.link?.signing === undefined) throw new Error("The compute plane isn't linked yet");
-			return compute.link.signing(hostId, sandboxId);
+			return (await unlessRevoked(store, hostId, compute.link.signing(hostId, sandboxId)))?.answer;
 		},
 		onEgress(hostId, records) {
 			if (compute.link !== undefined) report(compute.link.recordEgress(hostId, records));
@@ -41,7 +59,7 @@ export function createComputeRelays({
 		},
 		async bucketSource(hostId, sandboxId, bucketSourceId) {
 			if (compute.link?.bucketSource === undefined) throw new Error("The compute plane keeps no bucket sources here");
-			return compute.link.bucketSource(hostId, sandboxId, bucketSourceId);
+			return (await unlessRevoked(store, hostId, compute.link.bucketSource(hostId, sandboxId, bucketSourceId)))?.answer;
 		},
 		onMounts(hostId, sandboxId, mounts, mountsAt) {
 			const link = compute.link;
