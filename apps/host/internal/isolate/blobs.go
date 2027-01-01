@@ -37,6 +37,8 @@ func (m *Manager) putBlob(account string, data []byte) (string, error) {
 	sum := sha256.Sum256(data)
 	sha := hex.EncodeToString(sum[:])
 	p := m.blobPath(account, sha)
+	// Before it is looked for, so a collection leaves it or has deleted it already (collect.go).
+	m.uses.put(sha)
 	// One of another size isn't all there: a crash before its bytes were written, by a host that didn't sync them.
 	if info, err := os.Stat(p); err == nil && info.Size() == int64(len(data)) {
 		return sha, nil

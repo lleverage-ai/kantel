@@ -24,6 +24,7 @@ func (m *Manager) Exec(ctx context.Context, p proto.ExecParams, onOutput func(st
 	run := s.currentRun()
 	s.exec.Lock()
 	defer s.exec.Unlock()
+	defer m.uses.begin()()
 	s.mu.Lock()
 	state, owner, frozen, memoryMiB := s.meta.State, s.meta.Owner, s.meta.Frozen, s.meta.memoryLimit()
 	env := map[string]string{}
@@ -86,7 +87,7 @@ func (m *Manager) Exec(ctx context.Context, p proto.ExecParams, onOutput func(st
 		err = ended
 	} else if err == nil && res.Manifest != nil && !maps.Equal(manifest, res.Manifest) {
 		if err = writeJSONFile(filepath.Join(s.dir, "manifest.json"), res.Manifest); err == nil {
-			s.man = res.Manifest
+			s.keep(res.Manifest)
 		} else {
 			// writeJSONFile renames before syncing the directory, so on error the file on disk may already hold the new manifest.
 			s.man = nil
