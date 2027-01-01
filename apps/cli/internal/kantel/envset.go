@@ -117,13 +117,13 @@ func runEnvSet(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	// Asked for a protected value: refused here, on a deployment that keeps none, before anything is written.
+	find := func() (*api.Environment, error) { return loadEnvironment(c, client, ref, nil) }
+	var environment *api.Environment
 	if asked || keep || len(bindings) > 0 {
-		if err := requireProtectedValues(c, client); err != nil {
-			return err
-		}
+		environment, err = onceProtected(c, client, find)
+	} else {
+		environment, err = find()
 	}
-	environment, err := loadEnvironment(c, client, ref, nil)
 	if err != nil {
 		return err
 	}
@@ -229,7 +229,8 @@ func envFileCommand() *cli.Command {
 				return err
 			}
 			// Before the content is read: a deployment that keeps no secret files would refuse it anyway.
-			if err := requireProtectedValues(c, client); err != nil {
+			id, err := onceProtected(c, client, func() (string, error) { return environmentIDOf(c, client, c.Arg(0)) })
+			if err != nil {
 				return err
 			}
 			var content []byte
@@ -241,10 +242,6 @@ func envFileCommand() *cli.Command {
 					return err
 				}
 			} else if content, err = readStdin(c); err != nil {
-				return err
-			}
-			id, err := environmentIDOf(c, client, c.Arg(0))
-			if err != nil {
 				return err
 			}
 			encoded := base64.StdEncoding.EncodeToString(content)
@@ -335,7 +332,8 @@ func envSigningCommand() *cli.Command {
 			if err != nil {
 				return err
 			}
-			if err := requireProtectedValues(c, client); err != nil {
+			id, err := onceProtected(c, client, func() (string, error) { return environmentIDOf(c, client, c.Arg(0)) })
+			if err != nil {
 				return err
 			}
 			body := api.SetEnvironmentGitSigningBody{
@@ -374,10 +372,6 @@ func envSigningCommand() *cli.Command {
 				}
 				passText := strings.TrimRight(string(rawPass), "\r\n")
 				body.Passphrase = &passText
-			}
-			id, err := environmentIDOf(c, client, c.Arg(0))
-			if err != nil {
-				return err
 			}
 			var raw json.RawMessage
 			updated, err := client.SetEnvironmentGitSigning(c.Ctx, id, body, api.Raw(&raw))

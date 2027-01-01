@@ -125,6 +125,8 @@ type opts struct {
 	routes routes
 	env    cli.Env
 	stdin  string
+	// stdinFrom is stdin in place of it, for one that isn't a text.
+	stdinFrom io.Reader
 	// stdout and stderr are where its output goes, in place of the result's.
 	stdout, stderr io.Writer
 	tty            bool
@@ -168,11 +170,15 @@ func run(t *testing.T, argv []string, o opts) result {
 	if o.stderr != nil {
 		errs = o.stderr
 	}
+	var in io.Reader = strings.NewReader(o.stdin)
+	if o.stdinFrom != nil {
+		in = o.stdinFrom
+	}
 	var opened []string
 	var slept []time.Duration
 	var sleptMu sync.Mutex
 	code := cli.Run(Program(), argv, &cli.IO{
-		Stdout: out, Stderr: errs, Stdin: strings.NewReader(o.stdin),
+		Stdout: out, Stderr: errs, Stdin: in,
 		StdoutTTY: o.tty, StderrTTY: o.tty, StdinTTY: o.stdinTTY, Env: env, Home: home, ConfigDir: dir, Cwd: cwd,
 		HTTP: f.server.Client(), Now: time.Now,
 		Sleep: func(_ context.Context, d time.Duration) error {

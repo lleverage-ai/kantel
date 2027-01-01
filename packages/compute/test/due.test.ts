@@ -59,6 +59,18 @@ const cases: readonly (readonly [string, Partial<SweepSandboxSummary>, Partial<S
 	["stopping", { state: "stopping", stopClaimedAt: T }, { remakeStop: T + STOP_LEASE_MS }],
 	["stopping with no claim", { state: "stopping" }, { lease: ANY_TIME }],
 	["in error", { state: "error" }, {}],
+	["in error and owed a stop", { ...PLACED, state: "error", stopFor: "unenforced" }, { stop: ANY_TIME }],
+	[
+		"in error and owed a stop its host refused lately",
+		{ ...PLACED, state: "error", stopFor: "unenforced", stopClaimedAt: T },
+		{ stop: T + STOP_LEASE_MS },
+	],
+	["in error and owed a stop, never on a host", { state: "error", stopFor: "unenforced" }, {}],
+	[
+		"in error and owed a delete before its stop",
+		{ ...PLACED, state: "error", stopFor: "unenforced", deleteOwedAt: T },
+		{ delete: ANY_TIME },
+	],
 	["in error as it moved", { state: "error", movingHeartbeatAt: T }, { settleMove: T + UPGRADE_STALE_MS }],
 	["in error and owed a delete", { state: "error", deleteOwedAt: T }, { delete: ANY_TIME }],
 	["owed a delete its loss settles", { state: "error", deleteOwedAt: T, hasLosing: true }, {}],

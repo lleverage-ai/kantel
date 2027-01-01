@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -73,6 +75,13 @@ func lines(calls []call) []string {
 	for _, c := range calls {
 		out = append(out, c.Method+" "+c.Path)
 	}
+	return out
+}
+
+// sorted are the calls made, some of them at once and so in any order.
+func sorted(calls []call) []string {
+	out := lines(calls)
+	slices.Sort(out)
 	return out
 }
 
@@ -187,7 +196,7 @@ func TestEnvSet(t *testing.T) {
 		r := run(t, []string{"env", "set", "work", "OPENAI_API_KEY=" + secret, "--protected",
 			"--bind", "api.openai.com/v1/:POST,GET", "--bind", "api.openai.com/v2/:GET,POST"}, opts{routes: setRoutes(leaky)})
 		eq(t, "exit", r.Code, 0)
-		eq(t, "calls", strings.Join(lines(r.Calls), ", "), "GET /v1/whoami, GET /v1/environments, GET /v1/environments/env_work1, PUT /v1/environments/env_work1/variables/OPENAI_API_KEY")
+		eq(t, "calls", strings.Join(sorted(r.Calls), ", "), "GET /v1/environments, GET /v1/whoami, PUT /v1/environments/env_work1/variables/OPENAI_API_KEY")
 		jsonEq(t, "body", last(r).Body, `{"protected":true,"value":"`+secret+`","bindings":[{"host":"api.openai.com","pathPrefixes":["/v1/","/v2/"],"methods":["POST","GET"]}]}`)
 		contains(t, "out", r.Stdout, "Set OPENAI_API_KEY in work: protected, sent only to api.openai.com/v1/:POST,GET")
 		noSecret(t, "set", r)
@@ -197,7 +206,7 @@ func TestEnvSet(t *testing.T) {
 		r := run(t, []string{"env", "set", "env_work1", "OPENAI_API_KEY=" + secret, "--protected", "--bind", "api.openai.com", "--json"},
 			opts{routes: setRoutes(leaky)})
 		eq(t, "exit", r.Code, 0)
-		eq(t, "calls", strings.Join(lines(r.Calls), ", "), "GET /v1/whoami, GET /v1/environments/env_work1, PUT /v1/environments/env_work1/variables/OPENAI_API_KEY")
+		eq(t, "calls", strings.Join(sorted(r.Calls), ", "), "GET /v1/environments/env_work1, GET /v1/whoami, PUT /v1/environments/env_work1/variables/OPENAI_API_KEY")
 		noSecret(t, "--json", r)
 		var shown map[string]any
 		if err := json.Unmarshal([]byte(r.Stdout), &shown); err != nil {
@@ -228,7 +237,7 @@ func TestEnvSet(t *testing.T) {
 	t.Run("rotates a protected variable: it stays protected, on the bindings it has", func(t *testing.T) {
 		r := run(t, []string{"env", "set", "work", "GH_TOKEN", "--value-stdin"}, opts{routes: setRoutes(leaky), stdin: secret})
 		eq(t, "exit", r.Code, 0)
-		jsonEq(t, "body", r.Calls[2].Body, `{"protected":true,"value":"`+secret+`"}`)
+		jsonEq(t, "body", last(r).Body, `{"protected":true,"value":"`+secret+`"}`)
 		contains(t, "verb", r.Stdout, "Rotated GH_TOKEN in work")
 		contains(t, "placeholder", r.Stdout, "same placeholder")
 		noSecret(t, "rotate", r)
@@ -243,7 +252,7 @@ func TestEnvSet(t *testing.T) {
 		}
 		r := run(t, []string{"env", "set", "work", "GH_TOKEN", "--value-stdin"}, opts{routes: setRoutes(func(call) any { return answer }), stdin: secret})
 		eq(t, "exit", r.Code, 0)
-		jsonEq(t, "body", r.Calls[2].Body, `{"protected":true,"value":"`+secret+`"}`)
+		jsonEq(t, "body", last(r).Body, `{"protected":true,"value":"`+secret+`"}`)
 		contains(t, "out", r.Stdout, "Rotated GH_TOKEN in work: protected, sent only to api.github.com/repos/acme/:GET")
 		noSecret(t, "rotate", r)
 	})
@@ -269,11 +278,13 @@ func TestEnvSet(t *testing.T) {
 			refused := run(t, argv, opts{routes: r})
 			eq(t, "exit", refused.Code, 1)
 			contains(t, "err", refused.Stderr, "this deployment doesn't support protected variables or secret files")
-			eq(t, "calls", strings.Join(lines(refused.Calls), ", "), "GET /v1/whoami")
+			eq(t, "calls", strings.Join(sorted(refused.Calls), ", "), "GET /v1/environments, GET /v1/whoami")
 		}
-		file := run(t, []string{"env", "file", "work", "/etc/key"}, opts{routes: r, stdin: secret})
+		unread := &endless{}
+		file := run(t, []string{"env", "file", "work", "/etc/key"}, opts{routes: r, stdinFrom: unread})
+		eq(t, "the secret read", unread.read, 0)
 		eq(t, "file exit", file.Code, 1)
-		eq(t, "file calls", strings.Join(lines(file.Calls), ", "), "GET /v1/whoami")
+		eq(t, "file calls", strings.Join(sorted(file.Calls), ", "), "GET /v1/environments, GET /v1/whoami")
 
 		// Plain variables need no check, and making an environment says up front that protected values can't go in it.
 		plain := run(t, []string{"env", "set", "work", "NODE_ENV=test"}, opts{routes: r})
@@ -284,6 +295,8 @@ func TestEnvSet(t *testing.T) {
 		created := run(t, []string{"env", "create", "new"}, opts{routes: r})
 		eq(t, "create exit", created.Code, 0)
 		contains(t, "note", created.Stdout, "Note: this deployment doesn't support protected variables or secret files")
+		asJSON := run(t, []string{"env", "create", "new", "--json"}, opts{routes: r})
+		eq(t, "JSON, which has no note, asks for none", strings.Join(lines(asJSON.Calls), ", "), "POST /v1/environments")
 		offered := run(t, []string{"env", "create", "new"}, opts{routes: envRoutes(routes{"POST /v1/environments": r["POST /v1/environments"]})})
 		if strings.Contains(offered.Stdout, "Note:") {
 			t.Errorf("a note where protected values are kept: %q", offered.Stdout)
@@ -301,9 +314,9 @@ func TestEnvSet(t *testing.T) {
 	t.Run("sets a plain variable, and --plain makes a protected one plain", func(t *testing.T) {
 		plain := run(t, []string{"env", "set", "work", "NODE_ENV=test"}, opts{routes: setRoutes(leaky)})
 		eq(t, "exit", plain.Code, 0)
-		jsonEq(t, "body", plain.Calls[2].Body, `{"value":"test"}`)
+		jsonEq(t, "body", last(plain).Body, `{"value":"test"}`)
 		unprotected := run(t, []string{"env", "set", "work", "GH_TOKEN=public", "--plain"}, opts{routes: setRoutes(leaky)})
-		jsonEq(t, "plain body", unprotected.Calls[2].Body, `{"protected":false,"value":"public"}`)
+		jsonEq(t, "plain body", last(unprotected).Body, `{"protected":false,"value":"public"}`)
 	})
 
 	t.Run("refuses a muddled command line before calling Kantel, without echoing the value", func(t *testing.T) {
@@ -661,8 +674,8 @@ func TestEnvGitSigning(t *testing.T) {
 		contains(t, "rm out", removed.Stdout, "Removed Git signing key from work.")
 
 		showRoutes := envRoutes(routes{
-			"GET /v1/environments/env_work1": func(call) any {
-				return signedEnv("gpg", []string{"jeff@lleverage.ai"})
+			"GET /v1/environments": func(call) any {
+				return map[string]any{"items": []any{signedEnv("gpg", []string{"jeff@lleverage.ai"})}}
 			},
 		})
 		shown := run(t, []string{"env", "show", "work"}, opts{routes: showRoutes})
@@ -683,4 +696,66 @@ func TestEnvDeleteNeedsYes(t *testing.T) {
 	}
 	eq(t, "by name", run(t, []string{"env", "delete", "work", "--yes"}, opts{routes: r}).Stdout, "Deleted env_work1 (work).\n")
 	eq(t, "by ID", run(t, []string{"env", "rm", "env_work1", "-y", "--json"}, opts{routes: r}).Stdout, "{\n  \"deleted\": \"env_work1\"\n}\n")
+}
+
+// An environment named is read in the one list its name is found in, as whole as it is read by its ID.
+func TestEnvironmentsNamedAreReadOnce(t *testing.T) {
+	answer := func(call) any { return with(workEnvironment(), "newer", "than this kantel") }
+	r := envRoutes(routes{
+		"GET /v1/environments": func(c call) any {
+			return map[string]any{"items": []any{with(workEnvironment(), "id", "env_other", "name", "other"), answer(c)}}
+		},
+		"GET /v1/environments/env_work1":        answer,
+		"PUT /v1/environments/env_work1/repos":  answer,
+		"PUT /v1/environments/env_work1/grants": answer,
+	})
+	named, byID := run(t, []string{"env", "show", "work", "--json"}, opts{routes: r}), run(t, []string{"env", "show", "env_work1", "--json"}, opts{routes: r})
+	eq(t, "by name", strings.Join(lines(named.Calls), ", "), "GET /v1/environments")
+	eq(t, "by ID", strings.Join(lines(byID.Calls), ", "), "GET /v1/environments/env_work1")
+	eq(t, "the same JSON", named.Stdout, byID.Stdout)
+	contains(t, "what this kantel doesn't know of", named.Stdout, "than this kantel")
+	for _, argv := range [][]string{
+		{"env", "repo", "add", "work", "https://github.com/acme/more"},
+		{"env", "grant", "work", "allow", "example.com"},
+	} {
+		got := run(t, argv, opts{routes: r})
+		eq(t, strings.Join(argv, " ")+": exit "+got.Stderr, got.Code, 0)
+		eq(t, strings.Join(argv, " "), len(got.Calls), 2)
+	}
+	missing := run(t, []string{"env", "show", "nope"}, opts{routes: r})
+	contains(t, "no such name", missing.Stderr, `there is no environment called "nope": kantel env list shows them`)
+}
+
+// Whether the deployment keeps protected values is asked beside what the command does anyway, never before it.
+func TestProtectedValuesAreAskedAboutAtTheSameTime(t *testing.T) {
+	for line, beside := range map[string]string{
+		"env set work TOKEN=x --protected --bind api.github.com": "GET /v1/environments",
+		"env file work /etc/key":                                 "GET /v1/environments",
+		"env create new":                                         "POST /v1/environments",
+	} {
+		r := envRoutes(routes{
+			"POST /v1/environments":                          func(call) any { return with(workEnvironment(), "id", "env_new1", "name", "new") },
+			"PUT /v1/environments/env_work1/variables/TOKEN": func(call) any { return workEnvironment() },
+			"PUT /v1/environments/env_work1/files":           func(call) any { return workEnvironment() },
+		})
+		// Each answers once the other has been asked.
+		var met sync.WaitGroup
+		met.Add(2)
+		for _, route := range []string{"GET /v1/whoami", beside} {
+			answer := r[route]
+			r[route] = func(c call) any {
+				met.Done()
+				both := make(chan struct{})
+				go func() { met.Wait(); close(both) }()
+				select {
+				case <-both:
+				case <-time.After(5 * time.Second):
+					t.Errorf("%s: %s was asked alone", line, route)
+				}
+				return answer(c)
+			}
+		}
+		got := run(t, strings.Fields(line), opts{routes: r, stdin: "x"})
+		eq(t, line+": exit "+got.Stderr, got.Code, 0)
+	}
 }

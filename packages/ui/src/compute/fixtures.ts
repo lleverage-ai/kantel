@@ -56,7 +56,7 @@ import type {
 	SandboxCommand,
 	SandboxCreator,
 	SandboxEgress,
-	SandboxEnvironment,
+	SandboxEnvironmentList,
 	SandboxEvent,
 	SandboxImage,
 	SandboxKind,
@@ -2552,22 +2552,24 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 	const repoPaths = (env: Environment) => env.repos.map(repoPath);
 	// The environments whose files and repositories a stopped sandbox gets when it next starts.
 	const pendingEnvironments = new Map<string, Set<string>>(empty ? [] : [[RENDER.id, new Set(["env_github"])]]);
-	const sandboxEnvironmentsOf = (sandboxId: string): readonly SandboxEnvironment[] => {
+	const sandboxEnvironmentsOf = (sandboxId: string): SandboxEnvironmentList => {
 		const envs = environmentsOf(find(sandboxes, sandboxId, "sandbox"));
 		const lost = (env: Environment, keys: (env: Environment) => readonly string[]) => {
 			const won = winners(envs, keys);
 			return keys(env).filter((key) => won.get(key)?.id !== env.id);
 		};
-		return envs.map((env) => ({
-			id: env.id,
-			name: env.name,
-			shadowed: {
-				variables: lost(env, variableNames),
-				files: lost(env, filePaths),
-				repos: lost(env, repoPaths),
-			},
-			pending: pendingEnvironments.get(sandboxId)?.has(env.id) === true,
-		}));
+		return {
+			environments: envs.map((env) => ({
+				id: env.id,
+				name: env.name,
+				shadowed: {
+					variables: lost(env, variableNames),
+					files: lost(env, filePaths),
+					repos: lost(env, repoPaths),
+				},
+				pending: pendingEnvironments.get(sandboxId)?.has(env.id) === true,
+			})),
+		};
 	};
 	const egressOf = (sandboxId: string): SandboxEgress => {
 		const box = find(sandboxes, sandboxId, "sandbox");

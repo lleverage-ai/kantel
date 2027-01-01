@@ -26,17 +26,24 @@ export interface SandboxEnvironment extends EnvironmentRef {
 	readonly pending: boolean;
 }
 
+/** A sandbox's environments, in order. */
+export interface SandboxEnvironmentList {
+	readonly environments: readonly SandboxEnvironment[];
+	/** Its host hasn't taken the grants and protected variables they give it yet. Absent: it has, or Kantel can't say. */
+	readonly rulesPending?: boolean;
+}
+
 /**
  * A sandbox's environments. An attach puts one last (so it wins) unless `position` says otherwise; attaching one it
- * has moves it. Its variables reach new commands at once, its grants and protected values apply at once, and a running
- * sandbox gets its files and repositories now, a stopped one when it next starts. A detach takes its variables and
- * grants away and stops its protected values resolving at once; files written and repositories cloned stay. Running
+ * has moves it. Its variables reach new commands at once, its grants and protected values apply once its host has them,
+ * and a running sandbox gets its files and repositories now, a stopped one when it next starts. A detach takes its
+ * variables and grants away and stops its protected values resolving, as soon; files written and repositories cloned stay. Running
  * processes keep the env they started with either way.
  */
 export interface SandboxEnvironmentsSource {
-	list(sandboxId: string): Promise<readonly SandboxEnvironment[]>;
-	attach(sandboxId: string, environmentId: string, position?: number): Promise<readonly SandboxEnvironment[]>;
-	detach(sandboxId: string, environmentId: string): Promise<readonly SandboxEnvironment[]>;
+	list(sandboxId: string): Promise<SandboxEnvironmentList>;
+	attach(sandboxId: string, environmentId: string, position?: number): Promise<SandboxEnvironmentList>;
+	detach(sandboxId: string, environmentId: string): Promise<SandboxEnvironmentList>;
 }
 
 /** The HTTP methods a binding or a grant can name. */

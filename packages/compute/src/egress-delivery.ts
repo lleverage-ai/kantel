@@ -65,6 +65,19 @@ export const egressBehind = ({
 const takesEgress = ({ state }: StoredSandbox): boolean => SENT_AT_ONCE[state]?.includes("egress") === true;
 const takesSigning = ({ state, type }: StoredSandbox): boolean =>
 	type === "microvm" && SENT_AT_ONCE[state]?.includes("signing") === true;
+/**
+ * Whether a sandbox may be going by earlier rules than its latest, which its host is being sent: what the API answers as
+ * `pending` with its egress and, with whether its signing is behind (`hasPendingSigning`), as `rulesPending` with its
+ * environments. Not one with no host, as a create that couldn't be placed leaves it: its next boot reads them.
+ */
+export const rulesPending = (
+	backend: Pick<SandboxBackend, "policyUpdates">,
+	sandbox: StoredSandbox,
+	signingBehind = false,
+): boolean =>
+	backend.policyUpdates !== undefined &&
+	sandbox.hostId !== undefined &&
+	((takesEgress(sandbox) && egressBehind(sandbox)) || (takesSigning(sandbox) && signingBehind));
 
 /** A sandbox in `error` its host doesn't have: no machine of it is left to hold what it had, and its next boot reads it. */
 const goneFrom = (sandbox: Pick<StoredSandbox, "state">, error: unknown): boolean =>
@@ -373,11 +386,17 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 	};
 	const pushedEgress: EgressDelivery["pushedEgress"] = async (sandbox, how) => {
 		if (backend.policyUpdates === undefined) return sandbox;
+		const signs = how?.signing === true;
 		const sent = egress.push(sandbox);
-		const signed = how?.signing === true ? signing.push(sandbox).answered : undefined;
+		const signed = signs ? signing.push(sandbox).answered : undefined;
 		// For its guest too, as a request to a host newly intercepted fails until that trusts the certificate.
 		await atMost(Promise.all([sent.answered, signed]), TAKEN_WITHIN_MS);
-		return sent.had ? { ...sandbox, egressApplied: sandbox.egressRevision } : sandbox;
+		const held = sent.had ? { ...sandbox, egressApplied: sandbox.egressRevision } : sandbox;
+		// What its host has of its signing, and the floor that was sent with it, are only on the record.
+		const latest = signs ? await store.sandboxes.get(sandbox.id) : undefined;
+		if (latest === undefined) return held;
+		const { signingFloor, signingApplied, signingAppliedState } = latest;
+		return { ...held, signingFloor, signingApplied, signingAppliedState };
 	};
 
 	const pushSecrets = (sandboxes: readonly StoredSandbox[]) => {

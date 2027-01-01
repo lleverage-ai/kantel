@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -89,7 +90,10 @@ type Store struct {
 // ErrStale is a fetch that answered a table older than the version the control plane has advertised.
 var ErrStale = errors.New("protect: the fetched table is older than the advertised version")
 
+var nextTableID atomic.Uint64
+
 type indexed struct {
+	id    uint64
 	table Table
 	// byPlaceholder indexes table.Entries.
 	byPlaceholder map[string]int
@@ -144,6 +148,14 @@ func (f *Fixed) Resolve(_ context.Context, placeholder, _ string, dest Destinati
 // Entries answers the entries.
 func (f *Fixed) Entries() []Entry {
 	return slices.Clone(f.ix.table.Entries)
+}
+
+// ID identifies this snapshot of a sandbox's values: a later fetch after a rotation or invalidation gets a new one.
+func (f *Fixed) ID() uint64 {
+	if f == nil || f.ix == nil {
+		return 0
+	}
+	return f.ix.id
 }
 
 func (t *indexed) resolve(placeholder string, dest Destination) (Resolution, error) {
@@ -309,7 +321,7 @@ func (s *Store) run(ctx context.Context, sandboxID string, c *fetchCall) {
 
 func index(t Table) *indexed {
 	entries := slices.Clone(t.Entries)
-	ix := &indexed{table: Table{Version: t.Version, Entries: entries, Upstream: t.Upstream}, byPlaceholder: make(map[string]int, len(entries)),
+	ix := &indexed{id: nextTableID.Add(1), table: Table{Version: t.Version, Entries: entries, Upstream: t.Upstream}, byPlaceholder: make(map[string]int, len(entries)),
 		scrubber: sync.OnceValue(func() *scrubber { return newScrubber(entries) })}
 	for i, e := range entries {
 		if _, dup := ix.byPlaceholder[e.Placeholder]; !dup {

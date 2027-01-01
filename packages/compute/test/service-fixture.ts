@@ -4,6 +4,7 @@ import { afterEach } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import type { SandboxBackend } from "../src/backend.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
+import type { ComputeStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 
 export const BASE_URL = "http://compute.test/v1";
@@ -84,4 +85,21 @@ export async function failure(call: Promise<unknown>): Promise<KantelApiError> {
 		throw error;
 	}
 	throw new Error("Expected the call to fail");
+}
+
+/** `store`, for a gateway that goes at its `left`th call from when it is armed: nothing it asks from then on lands. */
+export function going(store: ComputeStore) {
+	const gateway = { left: Number.POSITIVE_INFINITY, gone: false };
+	const wrap = (value: unknown): unknown => {
+		if (typeof value === "function") {
+			return async (...args: unknown[]) => {
+				gateway.gone ||= gateway.left-- <= 0;
+				if (gateway.gone) throw new Error("the gateway went");
+				return value(...args);
+			};
+		}
+		if (typeof value !== "object" || value === null) return value;
+		return Object.fromEntries(Object.entries(value).map(([name, part]) => [name, wrap(part)]));
+	};
+	return { gateway, store: wrap(store) as ComputeStore };
 }

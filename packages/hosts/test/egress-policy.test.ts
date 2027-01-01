@@ -255,7 +255,9 @@ describe("a change to what a running sandbox may reach", () => {
 			await soon();
 			expect(changing.answered).toBe(false);
 			held.pop()?.();
-			expect(await changing.call).not.toHaveProperty("pending");
+			const answer = await changing.call;
+			expect(answer).not.toHaveProperty("pending");
+			expect(answer).not.toHaveProperty("rulesPending");
 			const stored = await api.store.sandboxes.get(id);
 			expect(stored?.egressApplied).toBe(stored?.egressRevision);
 		}
@@ -272,6 +274,36 @@ describe("a change to what a running sandbox may reach", () => {
 		expect(Date.now() - from).toBeLessThan(4_000);
 		expect(await root.getSandboxEgress(id)).toMatchObject({ pending: true });
 		held.pop()?.();
+		await api.service.idle();
+		expect(await root.getSandboxEgress(id)).not.toHaveProperty("pending");
+	});
+
+	it("says so of an environment attached and detached too, apart from its files and repositories", async () => {
+		const { api, root, host } = await setup([HOST_FEATURES.egressPolicy]);
+		const environment = await protectedEnvironment(root);
+		const { id } = await root.createSandbox({ type: "microvm", wait: true });
+		const held = holding(host);
+		const attached = await root.attachSandboxEnvironment(id, { environment: environment.id });
+		expect(attached).toMatchObject({ environments: [{ id: environment.id, pending: false }], rulesPending: true });
+		expect(await root.listSandboxEnvironments(id)).toMatchObject({ rulesPending: true });
+		for (const letGo of held.splice(0)) letGo();
+		await api.service.idle();
+		expect(await root.listSandboxEnvironments(id)).not.toHaveProperty("rulesPending");
+		expect(await root.detachSandboxEnvironment(id, environment.id)).toMatchObject({
+			environments: [],
+			rulesPending: true,
+		});
+	});
+
+	it("is said of no sandbox that never had a host", async () => {
+		const { api, root } = await setup();
+		const environment = await protectedEnvironment(root);
+		const { id, state } = await root.createSandbox({ environment: environment.id, wait: true });
+		expect(state).toBe("error");
+		// Before any change to it, which would have it sent, and found to have no host.
+		expect(await root.getSandboxEgress(id)).not.toHaveProperty("pending");
+		expect(await root.listSandboxEnvironments(id)).not.toHaveProperty("rulesPending");
+		expect(await root.detachSandboxEnvironment(id, environment.id)).not.toHaveProperty("rulesPending");
 		await api.service.idle();
 		expect(await root.getSandboxEgress(id)).not.toHaveProperty("pending");
 	});

@@ -1846,7 +1846,7 @@ func (c *Client) ListSandboxEnvironments(ctx context.Context, sandboxID string, 
 	return &out, nil
 }
 
-// AttachSandboxEnvironment POST /sandboxes/{sandboxId}/environments: Attach an environment to a sandbox. Adds an environment to a sandbox that exists, last unless `position` says otherwise. Its variables are worked out again from all its environments as they are now, then its own env: new commands see them at once (and, on a host that supports it, services that read `/etc/kantel/env`). Its grants and protected variables apply by the time it answers, or soon after where its host is slow or away. A running sandbox gets the environment's secret files and repositories now; a stopped one when it next runs. Running processes keep the environment they started with. Attaching one it has already moves it to `position`. At most 10. A key needs `exec`.
+// AttachSandboxEnvironment POST /sandboxes/{sandboxId}/environments: Attach an environment to a sandbox. Adds an environment to a sandbox that exists, last unless `position` says otherwise. Its variables are worked out again from all its environments as they are now, then its own env: new commands see them at once (and, on a host that supports it, services that read `/etc/kantel/env`). Its grants and protected variables apply by the time it answers, or soon after where its host is slow or away, with `rulesPending`. A running sandbox gets the environment's secret files and repositories now; a stopped one when it next runs. Running processes keep the environment they started with. Attaching one it has already moves it to `position`. At most 10. A key needs `exec`.
 func (c *Client) AttachSandboxEnvironment(ctx context.Context, sandboxID string, body AttachSandboxEnvironmentBody, opts ...CallOption) (*SandboxEnvironments, error) {
 	var out SandboxEnvironments
 	if err := c.Do(ctx, Call{Method: "POST", Path: fmt.Sprintf("/sandboxes/%s/environments", url.PathEscape(sandboxID)), Query: nil, Body: body, Out: &out}, opts...); err != nil {
@@ -1855,7 +1855,7 @@ func (c *Client) AttachSandboxEnvironment(ctx context.Context, sandboxID string,
 	return &out, nil
 }
 
-// DetachSandboxEnvironment DELETE /sandboxes/{sandboxId}/environments/{environmentId}: Detach an environment from a sandbox. Takes an environment off a sandbox: its variables are worked out again without it, its protected variables stop resolving and its grants go by the time it answers, or soon after where its host is slow or away. Secret files it wrote and repositories it cloned stay. A key needs `exec`.
+// DetachSandboxEnvironment DELETE /sandboxes/{sandboxId}/environments/{environmentId}: Detach an environment from a sandbox. Takes an environment off a sandbox: its variables are worked out again without it, its protected variables stop resolving and its grants go by the time it answers, or soon after where its host is slow or away, with `rulesPending`. Secret files it wrote and repositories it cloned stay. A key needs `exec`.
 func (c *Client) DetachSandboxEnvironment(ctx context.Context, sandboxID string, environmentID string, opts ...CallOption) (*SandboxEnvironments, error) {
 	var out SandboxEnvironments
 	if err := c.Do(ctx, Call{Method: "DELETE", Path: fmt.Sprintf("/sandboxes/%s/environments/%s", url.PathEscape(sandboxID), url.PathEscape(environmentID)), Query: nil, Out: &out}, opts...); err != nil {

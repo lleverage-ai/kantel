@@ -9,6 +9,22 @@ export const FOLLOW_MS = 5000;
 /** Follow starts again from the newest page once it has added this many, so a tab left open doesn't grow for ever. */
 export const FOLLOWED_MAX = 200;
 
+/** How long after a read of something unfinished ends it is read again. */
+const AGAIN_MS = 3000;
+
+/**
+ * Reads what a page shows again, a while after each read ends, while `on`: it shows something unfinished that changes
+ * with nothing to say so. Not while `reading`, which it would overtake, nor while the page is off screen.
+ */
+export function useReadAgain(on: boolean, reading: boolean, reload: () => void): void {
+	const shown = usePageShown();
+	useEffect(() => {
+		if (!on || reading || !shown) return;
+		const timer = setTimeout(reload, AGAIN_MS);
+		return () => clearTimeout(timer);
+	}, [on, reading, shown, reload]);
+}
+
 /**
  * Reads what is new while `on` and the page is on screen: `FOLLOW_MS` after each read began, the first of them the log's
  * own as it opened, and at once where that is past. `take` has each answer; `again` is called in its place when there

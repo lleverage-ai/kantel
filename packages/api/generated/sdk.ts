@@ -2599,7 +2599,7 @@ export interface SandboxEgress {
 	readonly entries: readonly EgressEntry[];
 	/** For `GET /egress` with this `sandboxId`: its `follow`, for what arrives after this. */
 	readonly followCursor?: string;
-	/** True while it runs and its host hasn't said it has its latest rules, so it may go by earlier ones: they are sent until the host has them. Otherwise absent, as from a Kantel from before this. */
+	/** True while its machine runs, or may (in `error`), and its host hasn't said it has its latest rules, so it may go by earlier ones: they are sent until the host has them. Otherwise absent, as from a Kantel from before this. */
 	readonly pending?: boolean;
 }
 
@@ -2636,6 +2636,8 @@ export interface SandboxEnvironments {
 	readonly environments: readonly SandboxEnvironment[];
 	/** The host-side Git signing key active on a sandbox. */
 	readonly gitSigning?: SandboxGitSigning;
+	/** True while its machine runs, or may (in `error`), and its host hasn't said it has the grants, protected variables and Git signing key these give it, so it may go by earlier ones: they are sent until the host has them. Otherwise absent, as from a Kantel from before this. */
+	readonly rulesPending?: boolean;
 }
 
 /** What of an environment a sandbox doesn't take from it. */
@@ -4468,13 +4470,13 @@ export interface KantelClient {
 	putSandboxGrants(sandboxId: string, body: PutEgressGrantsBody, options?: CallOptions): Promise<SandboxEgress>;
 	/** List a sandbox's environments. In order, each with what a later one (or the sandbox's own env) sets instead, and whether its secret files and repositories are still to be set up. A key needs `sandboxes:read`. `GET /sandboxes/{sandboxId}/environments` */
 	listSandboxEnvironments(sandboxId: string, options?: CallOptions): Promise<SandboxEnvironments>;
-	/** Attach an environment to a sandbox. Adds an environment to a sandbox that exists, last unless `position` says otherwise. Its variables are worked out again from all its environments as they are now, then its own env: new commands see them at once (and, on a host that supports it, services that read `/etc/kantel/env`). Its grants and protected variables apply by the time it answers, or soon after where its host is slow or away. A running sandbox gets the environment's secret files and repositories now; a stopped one when it next runs. Running processes keep the environment they started with. Attaching one it has already moves it to `position`. At most 10. A key needs `exec`. `POST /sandboxes/{sandboxId}/environments` */
+	/** Attach an environment to a sandbox. Adds an environment to a sandbox that exists, last unless `position` says otherwise. Its variables are worked out again from all its environments as they are now, then its own env: new commands see them at once (and, on a host that supports it, services that read `/etc/kantel/env`). Its grants and protected variables apply by the time it answers, or soon after where its host is slow or away, with `rulesPending`. A running sandbox gets the environment's secret files and repositories now; a stopped one when it next runs. Running processes keep the environment they started with. Attaching one it has already moves it to `position`. At most 10. A key needs `exec`. `POST /sandboxes/{sandboxId}/environments` */
 	attachSandboxEnvironment(
 		sandboxId: string,
 		body: AttachSandboxEnvironmentBody,
 		options?: CallOptions,
 	): Promise<SandboxEnvironments>;
-	/** Detach an environment from a sandbox. Takes an environment off a sandbox: its variables are worked out again without it, its protected variables stop resolving and its grants go by the time it answers, or soon after where its host is slow or away. Secret files it wrote and repositories it cloned stay. A key needs `exec`. `DELETE /sandboxes/{sandboxId}/environments/{environmentId}` */
+	/** Detach an environment from a sandbox. Takes an environment off a sandbox: its variables are worked out again without it, its protected variables stop resolving and its grants go by the time it answers, or soon after where its host is slow or away, with `rulesPending`. Secret files it wrote and repositories it cloned stay. A key needs `exec`. `DELETE /sandboxes/{sandboxId}/environments/{environmentId}` */
 	detachSandboxEnvironment(
 		sandboxId: string,
 		environmentId: string,

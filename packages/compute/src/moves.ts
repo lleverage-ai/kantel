@@ -1,38 +1,48 @@
 /**
- * Moving a sandbox to another host in its pool: its dry run, the move itself, what puts the sandbox back where it was, and
- * the settling of a move whose gateway has gone quiet. The backend copies it and starts it there
- * (`BackendMoves.move`); what its record says meanwhile (`moving`) is written here.
+ * Moving a sandbox to another host in its pool: its dry run, the move itself (planned, begun, sent and committed), what
+ * puts the sandbox back where it was, and the settling of a move whose gateway has gone quiet. The backend copies it and
+ * starts it there (`BackendMoves.move`); what its record says meanwhile (`moving`) is written here, as
+ * `move-outcomes.ts` decides.
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { KantelError, placementError } from "@kantel/contracts";
 import type { AccountFence } from "./account-fence.ts";
 import type { Principal } from "./auth.ts";
-import { isUpgradeOutcomeUnknown, type MoveOutcome, type Placement, type SandboxBackend } from "./backend.ts";
+import {
+	isUpgradeOutcomeUnknown,
+	type MoveMemory,
+	type MoveStopping,
+	type Placement,
+	type SandboxBackend,
+} from "./backend.ts";
 import { type Boots, sizingOf } from "./boots.ts";
 import { movesOf } from "./capabilities.ts";
-import type { SandboxClaims } from "./claims.ts";
-import type { CommandHead } from "./command-output.ts";
+import type { SandboxClaim, SandboxClaims } from "./claims.ts";
 import type { Commands } from "./commands.ts";
 import type { Egress } from "./egress.ts";
-import type { EnvironmentSetup, Provisioning } from "./environment-setup.ts";
-import { MOVE_OUTCOME_UNKNOWN, MOVED_ELSEWHERE } from "./evacuations.ts";
-import { HOST_REVOKED_REASON } from "./host-admin.ts";
+import type { EnvironmentSetup } from "./environment-setup.ts";
+import { MOVED_ELSEWHERE } from "./evacuations.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
-import { backendMounts, pendingMounts } from "./mount-statuses.ts";
-import { restartedByMove } from "./move-notes.ts";
+import { backendMounts } from "./mount-statuses.ts";
+import {
+	failedMoveOutcome,
+	hostRevoked,
+	machineLeft,
+	moveBegun,
+	movedMemory,
+	movedTo,
+	startedAgain,
+	undoneMove,
+} from "./move-outcomes.ts";
 import { pooled } from "./pools.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { ComputeStore, StoredSandbox } from "./store.ts";
-import { messageOf, randomId } from "./util.ts";
+import { randomId } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
 type MemberRole = computeSchema.MemberRole;
-
-/** The stop a move owed its sandbox (`moving.stopAfter`), as its `stopFor` once it runs again; none kept otherwise. */
-const owedStop = (sandbox: StoredSandbox): Pick<StoredSandbox, "stopFor"> =>
-	sandbox.moving?.stopAfter === undefined || sandbox.stopFor !== undefined ? {} : { stopFor: sandbox.moving.stopAfter };
 
 export const movingConflict = () =>
 	new KantelError("conflict", "The sandbox is moving to another host; try again once the move ends");
@@ -84,6 +94,30 @@ export interface MovesOptions {
 	readonly sandboxView: (sandbox: StoredSandbox, principal: Principal) => Promise<computeSchema.Sandbox>;
 }
 
+/** A move nothing refuses: its sandbox as it was read, the hosts it may go to, and what was asked. */
+interface PlannedMove extends Pick<computeSchema.MoveSandboxBody, "hostId"> {
+	readonly current: StoredSandbox;
+	readonly hosts: readonly string[];
+	readonly keepMemory: boolean;
+	/** An evacuation's: only off this host. */
+	readonly from: string | undefined;
+}
+
+/** A move begun: its operation, the record as that left it, and this gateway's claim on it. */
+interface BegunMove {
+	readonly operationId: string;
+	readonly starting: StoredSandbox;
+	readonly claim: SandboxClaim;
+}
+
+/** Who asked for a move. */
+interface Mover {
+	readonly principal: Principal;
+	readonly role: MemberRole;
+}
+
+type SentEgress = Awaited<ReturnType<Egress["egressFor"]>>;
+
 export interface Moves {
 	readonly handlers: Pick<RouteHandlers<SignedInComputeRoutes, Principal>, "moveSandbox" | "planSandboxMove">;
 	/** `POST /sandboxes/{id}/move`. `from`: an evacuation's move, only off that host. */
@@ -92,7 +126,6 @@ export interface Moves {
 		role: MemberRole,
 		sandboxId: string,
 		body: computeSchema.MoveSandboxBody,
-		settled?: boolean,
 		from?: string,
 	): Promise<StoredSandbox>;
 	/** `GET /sandboxes/{id}/move`: the hosts it may move to, and what a move to each does with its memory. */
@@ -177,281 +210,287 @@ export function createMoves(options: MovesOptions): Moves {
 	}
 
 	/**
-	 * `POST /sandboxes/{id}/move`: a microVM moved to another host in its pool, with its ID, settings and URLs, and
-	 * started there on its disk.
-	 *
-	 * The record goes `starting` with its move (`moving`: an operation ID its backend does at most once, and what the
-	 * record was), so its commands and file calls wait for it as for a start, every other lifecycle call queues behind it
-	 * (`track`), and a gateway that dies meanwhile leaves it for the sweep to settle (`settleStuckMove`). Its backend
-	 * copies it, starts it on the new host and only then places it there (`BackendMoves.move`); it is published as a
-	 * boot's is (`commitMove`, through `boot`), its egress reconciled first. A failure the backend is sure of puts the
-	 * record back exactly as it was, stopped (or paused) where it was. An outcome the backend can't tell is settled with
-	 * it at once where it can say, else left for the sweep. A paused or running sandbox keeps its memory unless
-	 * `keepMemory` is `false`, where its new host's CPU and runtime match its own (its backend chooses one that does
-	 * first): its backend says which as it chooses the host (`onPlanned`), before anything is copied, and the record's
-	 * move says so (`keepMemory`, and `restartReason` where it restarts), its `moved` once it runs there. Answers once it
-	 * runs on its new host, or with `wait: false` as soon as it is moving.
-	 *
-	 * A running sandbox moves with a restart (docs/design/disk-store.md, "Moving a sandbox to another host"): it stays
-	 * `running` with its move while its first copy is made, so its commands and files work on, and goes `starting` only
-	 * as its backend stops it for its final copy (`onStopping`, conditional on its being running with this move still:
-	 * a stop, pause, exit or revocation that landed first ends the move, rolled back, and the record stays as that left
-	 * it). Rolled back before it is stopped, it runs on where it was; after, it is started there again (`restoreMove`).
+	 * The sandbox as it is to be moved. One whose last move has gone quiet (its gateway gone), left on it in any state, has
+	 * that settled first, once.
 	 */
-	async function moveToHost(
+	async function readToMove(principal: Principal, sandboxId: string, settled = false): Promise<StoredSandbox> {
+		const current = await settledFor(principal, sandboxId);
+		movesOf(backend);
+		if (!claims.stale("moving", current)) return current;
+		if (settled) {
+			throw new KantelError(
+				"unavailable",
+				"The sandbox's last move can't be settled yet (a host it used doesn't answer); try the move again once it has been",
+			);
+		}
+		await settleStuckMove(current).catch(() => undefined);
+		return readToMove(principal, sandboxId, true);
+	}
+
+	/** What a move of `current` comes to, with every refusal before anything of it is written or sent. */
+	async function planMove(
 		principal: Principal,
 		role: MemberRole,
-		sandboxId: string,
-		body: computeSchema.MoveSandboxBody,
-		settled = false,
-		from?: string,
-	): Promise<StoredSandbox> {
-		const current = await settledFor(principal, sandboxId);
-		const moves = movesOf(backend);
-		if (current.type !== "microvm") throw new KantelError("not_supported", "Only a microVM moves to another host");
-		if (claims.stale("moving", current)) {
-			// A move gone quiet (its gateway gone), left on it in any state: settled first, once.
-			if (settled) {
-				throw new KantelError(
-					"unavailable",
-					"The sandbox's last move can't be settled yet (a host it used doesn't answer); try the move again once it has been",
-				);
-			}
-			await settleStuckMove(current).catch(() => undefined);
-			return moveToHost(principal, role, sandboxId, body, true, from);
+		current: StoredSandbox,
+		{ hostId, keepMemory }: computeSchema.MoveSandboxBody,
+		from: string | undefined,
+	): Promise<PlannedMove> {
+		// One moved elsewhere meanwhile (another call) is left there.
+		if (from !== undefined && current.type === "microvm" && current.hostId !== from) {
+			throw new KantelError("conflict", MOVED_ELSEWHERE);
 		}
-		// An evacuation's move, only off the host it evacuates: one moved elsewhere meanwhile (another call) is left there.
-		if (from !== undefined && current.hostId !== from) throw new KantelError("conflict", MOVED_ELSEWHERE);
 		requireMovable(current);
-		const running = current.state === "running";
-		// Its memory too, unless asked not to: a running or paused one's, where its new host matches its own.
-		const keepMemory = body.keepMemory !== false && current.state !== "stopped";
 		const hosts = await moveHostsOf(principal, current);
-		if (body.hostId !== undefined && !hosts.includes(body.hostId)) {
+		if (hostId !== undefined && !hosts.includes(hostId)) {
 			throw placementError(
 				"unavailable",
 				"host_unavailable",
 				"The host asked for isn't one this sandbox may use: an online host in its pool, within its host labels and pin, that takes new microVMs",
 			);
 		}
-		if (body.hostId !== undefined && body.hostId === current.hostId) {
+		if (hostId !== undefined && hostId === current.hostId) {
 			throw new KantelError("invalid", "The sandbox is on that host already");
 		}
 		requireSetupScope(principal, role, current);
 		await provisionedAgain(principal, role, current);
+		return { current, hosts, hostId, keepMemory: keepMemory !== false && current.state !== "stopped", from };
+	}
+
+	/**
+	 * Begins a planned move, only while its sandbox is as it was read: its record with the move on it (`moveBegun`), and
+	 * this gateway's claim. Where its account has gone meanwhile, or can't be read, the sandbox is put back, nothing sent.
+	 */
+	async function beginMove(principal: Principal, { current, hostId, from }: PlannedMove): Promise<BegunMove> {
 		const operationId = randomId("mov");
-		const began = running
-			? // Running on while its first copy is made: only its move, and the egress revision its start on the new host
-				// sends (an update read before it is older, and loses).
-				await transition(
-					current.id,
-					"running",
-					(latest) => {
-						const egressRevision = later(latest.egressRevision);
-						return {
-							...latest,
-							egressRevision,
-							moving: {
-								operationId,
-								at: now(),
-								heartbeatAt: now(),
-								phase: "copying",
-								from: "running",
-								...(body.hostId === undefined ? {} : { to: body.hostId }),
-								before: {},
-								egressRevision,
-								...(latest.signingFloor === undefined ? {} : { signingVersion: latest.signingFloor }),
-								// A stop it owes already (its stop's `stopFor`, which the move's own stop clears): owed still once it ends.
-								...(latest.stopFor === undefined ? {} : { stopAfter: latest.stopFor }),
-							},
-						};
-					},
-					(latest) =>
-						latest.type === "microvm" &&
-						latest.lifecycle === current.lifecycle &&
-						latest.moving === undefined &&
-						latest.upgrading === undefined &&
-						(from === undefined || latest.hostId === from),
-				)
-			: await transition(
-					current.id,
-					current.state,
-					(latest) =>
-						withState(latest, "starting", {
-							ports: [],
-							pausedSnapshotId: undefined,
-							...(latest.mounts === undefined ? {} : { mounts: pendingMounts(latest.mounts), mountsAt: undefined }),
-							// Its egress is read afresh for its start on the new host: an update read before is older, and loses.
-							egressRevision: later(latest.egressRevision),
-							moving: {
-								operationId,
-								at: now(),
-								heartbeatAt: now(),
-								phase: "copying",
-								from: latest.state === "paused" ? "paused" : "stopped",
-								...(body.hostId === undefined ? {} : { to: body.hostId }),
-								before: {
-									...(latest.stoppedAt === undefined ? {} : { stoppedAt: latest.stoppedAt }),
-									...(latest.reason === undefined ? {} : { reason: latest.reason }),
-									...(latest.pausedSnapshotId === undefined ? {} : { pausedSnapshotId: latest.pausedSnapshotId }),
-									...(latest.mounts === undefined ? {} : { mounts: latest.mounts }),
-									...(latest.mountsAt === undefined ? {} : { mountsAt: latest.mountsAt }),
-								},
-								egressRevision: later(latest.egressRevision),
-								...(latest.signingFloor === undefined ? {} : { signingVersion: latest.signingFloor }),
-							},
-						}),
-					(latest) =>
-						latest.type === "microvm" &&
-						latest.lifecycle === current.lifecycle &&
-						(from === undefined || latest.hostId === from),
-				);
+		const began = await transition(
+			current.id,
+			current.state,
+			(latest) => {
+				const egressRevision = later(latest.egressRevision);
+				const begun = moveBegun(latest, { operationId, at: now(), to: hostId, egressRevision });
+				return latest.state === "running" ? { ...latest, ...begun } : withState(latest, "starting", begun);
+			},
+			(latest) =>
+				latest.type === "microvm" &&
+				latest.lifecycle === current.lifecycle &&
+				latest.moving === undefined &&
+				latest.upgrading === undefined &&
+				(from === undefined || latest.hostId === from),
+		);
 		if (!("moved" in began))
 			throw new KantelError("conflict", `The sandbox is ${began.lost.state}; try the move again`);
 		const starting = began.moved;
 		// Kept from now, its wait for its turn included: a record gone quiet is a gateway gone, settled by the sweep.
 		const claim = claims.keep("moving", starting);
-		let provisioning: Provisioning | undefined;
 		try {
 			// An evacuation's is the deployment's, whoever's account the sandbox is in.
-			if (from === undefined) {
-				await holdAccount(principal, starting.accountId, () => restoreMove(sandboxId, operationId));
-			}
-			provisioning = await provisionedAgain(principal, role, starting, true);
+			if (from === undefined) await holdAccount(principal, starting.accountId);
+			return { operationId, starting, claim };
 		} catch (error) {
+			await restoreMove(current.id, operationId).catch(() => undefined);
 			claim.end();
 			throw error;
 		}
-		const work = track([current.id], async (): Promise<StoredSandbox> => {
-			try {
-				let egress: Awaited<ReturnType<typeof egressFor>>;
-				try {
-					egress = await egressFor(starting.accountId, starting);
-				} catch (error) {
-					await restoreMove(sandboxId, operationId);
-					throw error;
-				}
-				let placement: Placement;
-				// Whether its memory goes too, as its backend chose with the host (`onPlanned`), and why not.
-				let keptMemory = false;
-				let restartReason: string | undefined;
-				// A running one's commands as its stop for a restart found them (`onStopping`), which that stop ends.
-				let stoppedWith: readonly CommandHead[] | undefined;
-				try {
-					placement = await moves.move(
-						current.id,
-						{
-							accountId: current.accountId,
-							env: starting.env,
-							eligibleHosts: hosts.filter((hostId) => hostId !== current.hostId),
-							...(body.hostId === undefined ? {} : { to: body.hostId }),
-							...pooled(current.poolId),
-							...backendEgressOf(egress),
-							egressRevision: starting.egressRevision,
-							...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
-							...(running
-								? {
-										running: true,
-										onStopping: async (hostId) => {
-											await stopForMove(sandboxId, operationId, hostId);
-											// To restart it: its commands brought up to date while its machine still runs, so one that ended
-											// keeps its end, and the rest, listed now it is `starting` (none starts until it runs on its new
-											// machine), end with its stop (`onFinalCopy`).
-											if (!keptMemory) {
-												stoppedWith = await store
-													.unendedCommands(sandboxId)
-													.then((listed) => reconciledCommands(listed))
-													.catch(() => []);
-											}
-										},
-									}
-								: {}),
-							onFinalCopy: (hostId) => {
-								patchSandbox(sandboxId, (latest) =>
-									latest.moving?.operationId === operationId
-										? { ...latest, moving: { ...latest.moving, phase: "final-copy", to: hostId } }
-										: undefined,
-								).catch(() => undefined);
-								// Its processes ended with its stop, its commands with them; kept in its memory, they carry on. Those its
-								// stop found, not asked of its backend again (brought up to date before its stop): the move may place it
-								// on its new machine meanwhile, and a command started there is never one of them.
-								if (!keptMemory && stoppedWith !== undefined) {
-									keepGoing(
-										killCommandsOf(sandboxId, {
-											listed: stoppedWith,
-											note: restartedByMove(restartReason),
-											reconcile: false,
-										}),
-										"kill-commands",
-									);
-								}
-							},
-							onStarting: (hostId) => {
-								patchSandbox(sandboxId, (latest) =>
-									latest.moving?.operationId === operationId
-										? { ...latest, moving: { ...latest.moving, phase: "starting", to: hostId } }
-										: undefined,
-								).catch(() => undefined);
-							},
-							...(keepMemory ? { keepMemory: true } : {}),
-							// Said before anything is copied: where it goes, and whether its memory goes too, or why it restarts.
-							// Must land: the record says so, and its commands are kept or ended by it. Its backend gives the move up,
-							// nothing sent, if it doesn't.
-							onPlanned: async (hostId, memory) => {
-								const written = await patchSandbox(sandboxId, (latest) =>
-									latest.moving?.operationId === operationId
-										? {
-												...latest,
-												moving: {
-													...latest.moving,
-													to: hostId,
-													keepMemory: memory.kept,
-													...(memory.reason === undefined ? {} : { restartReason: memory.reason }),
-												},
-											}
-										: undefined,
-								);
-								if (written === undefined) throw new KantelError("conflict", "The sandbox changed as its move began");
-								keptMemory = memory.kept;
-								restartReason = memory.reason;
-							},
-						},
-						operationId,
-					);
-				} catch (error) {
-					if (!isUpgradeOutcomeUnknown(error)) {
-						await restoreMove(sandboxId, operationId);
-						throw error;
-					}
-					// Sent, and not answered: asked what became of it, never guessed. One that can't be told yet stays moving, for
-					// the sweep to settle once its hosts answer.
-					let outcome: MoveOutcome;
-					try {
-						outcome = await moves.settle(sandboxId, operationId);
-					} catch {
-						throw new KantelError("unavailable", MOVE_OUTCOME_UNKNOWN);
-					}
-					if (outcome.state !== "done") {
-						await restoreMove(sandboxId, operationId);
-						throw new KantelError("unavailable", `The move didn't happen: ${outcome.reason ?? messageOf(error)}`);
-					}
-					placement = outcome.placement;
-				}
-				const committed = await commitMove(
-					sandboxId,
-					operationId,
-					placement,
-					egress.signingVersion,
-					egress.signingState,
-				);
-				if (committed?.state === "running" && provisioning !== undefined) {
-					await provision(committed.id, provisioning.environments).catch(() => undefined);
-				}
-				return committed ?? (await mustGetSandbox(sandboxId));
-			} finally {
-				claim.end();
+	}
+
+	/** Changes what a record says of move `operationId`, while it is the move it has. */
+	const patchMove = (sandboxId: string, operationId: string, change: Partial<StoredSandbox["moving"]>) =>
+		patchSandbox(sandboxId, (latest) =>
+			latest.moving?.operationId === operationId ? { ...latest, moving: { ...latest.moving, ...change } } : undefined,
+		);
+
+	/**
+	 * Has the backend copy the sandbox and start it on its new host, with the egress its record says now. One that fails
+	 * is put back, asked after or left for the sweep as `failedMoveOutcome` says.
+	 */
+	async function sendMove(
+		{ current, hosts, hostId: to, keepMemory }: PlannedMove,
+		{ operationId, starting }: BegunMove,
+	): Promise<{ readonly placement: Placement; readonly egress: SentEgress | undefined }> {
+		const sandboxId = current.id;
+		const moves = movesOf(backend);
+		let egress: SentEgress | undefined;
+		try {
+			egress = await egressFor(starting.accountId, starting);
+			const placement = await moves.move(
+				sandboxId,
+				{
+					accountId: current.accountId,
+					env: starting.env,
+					eligibleHosts: hosts.filter((hostId) => hostId !== current.hostId),
+					...(to === undefined ? {} : { to }),
+					...pooled(current.poolId),
+					...backendEgressOf(egress),
+					egressRevision: starting.egressRevision,
+					...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
+					...(keepMemory ? { keepMemory } : {}),
+					onPlanned: (hostId, memory) => recordPlanned(sandboxId, operationId, hostId, memory),
+					...(current.state === "running"
+						? { running: true, onStopping: (hostId: string) => stopForMove(sandboxId, operationId, hostId) }
+						: {}),
+					onStarting: (hostId) => {
+						patchMove(sandboxId, operationId, { phase: "starting", to: hostId }).catch(() => undefined);
+					},
+				},
+				operationId,
+			);
+			return { placement, egress };
+		} catch (error) {
+			const settled = isUpgradeOutcomeUnknown(error)
+				? await moves.settle(sandboxId, operationId).catch(() => undefined)
+				: undefined;
+			const outcome = failedMoveOutcome(error, settled);
+			if ("placement" in outcome) return { placement: outcome.placement, egress };
+			if (outcome.undone) await restoreMove(sandboxId, operationId);
+			throw outcome.told;
+		}
+	}
+
+	/**
+	 * Records where a move goes and whether its memory goes too, or why it restarts, before anything is copied. It must
+	 * land, as its commands are kept or ended by it: its backend gives the move up, nothing sent, where this rejects.
+	 */
+	async function recordPlanned(sandboxId: string, operationId: string, to: string, memory: MoveMemory): Promise<void> {
+		const { kept: keepMemory, reason: restartReason } = memory;
+		const written = await patchMove(sandboxId, operationId, { to, keepMemory, restartReason });
+		if (written === undefined) throw new KantelError("conflict", "The sandbox changed as its move began");
+	}
+
+	/**
+	 * A running sandbox's move `operationId` as its backend stops it for its final copy: `starting` from here, as a boot
+	 * is (its commands and files wait, its mounts to be made again on its new host), only while it is running with this
+	 * move still. Rejects otherwise (a stop, pause, exit or revocation landed first), and its backend rolls the move back,
+	 * never stopping it. Asked again for the same move once it is `starting`, it is done.
+	 *
+	 * Its env is the record's as of this write: an attach or a detach changes it while it runs, as its first copy is made,
+	 * and is refused while it is `starting`. Its egress and signing may change yet, and are sent before it is published.
+	 */
+	async function stopForMove(sandboxId: string, operationId: string, to: string): Promise<MoveStopping> {
+		const stopping = await transition(
+			sandboxId,
+			["running", "starting"],
+			(latest) =>
+				latest.state === "starting" || latest.moving === undefined
+					? latest
+					: withState(latest, "starting", {
+							...machineLeft(latest),
+							moving: { ...latest.moving, phase: "stopping", to },
+						}),
+			(latest) =>
+				latest.moving?.operationId === operationId &&
+				latest.moving.from === "running" &&
+				// `starting` only as this move's own stop left it (its phase on from copying), never another's start.
+				(latest.state === "running" || latest.moving.phase !== "copying") &&
+				// Its source revoked meanwhile: not stopped for a move that can only roll back there.
+				!hostRevoked(latest),
+		);
+		if (!("moved" in stopping)) {
+			throw new KantelError("conflict", `The sandbox is ${stopping.lost.state} now, so its move was stopped`);
+		}
+		const { env, moving } = stopping.moved;
+		const note = moving === undefined ? undefined : movedMemory(moving).killedSaying;
+		// To restart it: its commands brought up to date while its machine still runs, so one that ended keeps its end. The
+		// rest end with its stop. None starts until it runs on its new machine, so none of those is ever among them, and
+		// its backend, which may have placed it there by then, isn't asked of them again.
+		const listed =
+			note === undefined
+				? []
+				: await store
+						.unendedCommands(sandboxId)
+						.then((unended) => reconciledCommands(unended))
+						.catch(() => []);
+		const onStopped = () => {
+			patchMove(sandboxId, operationId, { phase: "final-copy", to }).catch(() => undefined);
+			if (note !== undefined) {
+				keepGoing(killCommandsOf(sandboxId, { listed, note, reconcile: false }), "kill-commands");
 			}
+		};
+		return { env, onStopped };
+	}
+
+	/**
+	 * Publishes move `operationId`'s sandbox, running on its new host, as a boot publishes one (`boot`): its egress
+	 * reconciled before it runs, a delete meanwhile destroying it. `egress` is what it was sent; absent (the sweep), what
+	 * its move says. `by` is who asked; absent (the sweep), its set-up clones nothing.
+	 *
+	 * Restarted there, the memory its commands ran in is let go in that same write (`memoryDropped`), so a command another
+	 * gateway starts there is of the new generation. Those of the old one are killed straight after (`boot`), and by any
+	 * later read or sweep. Kept, a kill made while it was stopped for the move (or paused before it) reaches its command,
+	 * which runs on its new machine already, before it is published, whatever happens to its publishing.
+	 */
+	async function commitMove(
+		sandboxId: string,
+		operationId: string,
+		placement: Placement,
+		egress?: SentEgress,
+		by?: Mover,
+	): Promise<StoredSandbox | undefined> {
+		const latest = await store.sandboxes.get(sandboxId);
+		const moving = latest?.moving;
+		if (latest === undefined || moving?.operationId !== operationId) return latest;
+		const { kept, killedSaying } = movedMemory(moving);
+		if (kept) await sendPendingKills(latest, placement).catch(() => undefined);
+		const committed = await boot(latest, async () => placement, {
+			sent: {
+				egressRevision: moving.egressRevision,
+				signingVersion: egress?.signingVersion ?? moving.signingVersion,
+				signingState: egress?.signingState,
+			},
+			publishing: (latest) => ({
+				...movedTo(latest, now()),
+				...(killedSaying === undefined ? {} : droppedMemory(latest, killedSaying)),
+			}),
 		});
+		await setUp(committed, by);
+		return committed;
+	}
+
+	/**
+	 * Sets up what a sandbox running again is owed of its environments, as its record has it now: one attached as it moved
+	 * may not have been set up before its move stopped it. Their repositories are cloned only where `by` may.
+	 */
+	async function setUp(sandbox: StoredSandbox | undefined, by?: Mover): Promise<void> {
+		if (sandbox?.state !== "running" || (sandbox.pendingProvision?.length ?? 0) === 0) return;
+		try {
+			const may = by && (await provisionedAgain(by.principal, by.role, sandbox, true));
+			await provision(sandbox.id, may?.environments ?? []);
+		} catch {
+			// Owed still, for its next start.
+		}
+	}
+
+	/**
+	 * `POST /sandboxes/{id}/move`: a microVM moved to another host in its pool, with its ID, settings and URLs, and
+	 * started there on its disk. A paused or running one keeps its memory unless `keepMemory` is `false`, where its new
+	 * host's CPU and runtime match its own (its backend chooses one that does first).
+	 *
+	 * The record has its move (`moving`: an operation ID its backend does at most once, and what the record was), so every
+	 * other lifecycle call queues behind it (`track`), and a gateway that dies meanwhile leaves it for the sweep to settle
+	 * (`settleStuckMove`). A stopped or paused one is `starting` from the first, so its commands and file calls wait as for
+	 * a start. A running one (docs/design/disk-store.md, "Moving a sandbox to another host") works on while its first copy
+	 * is made, and is `starting` only as its backend stops it for its final copy (`stopForMove`).
+	 *
+	 * It is placed on its new host only once it runs there, and then published (`commitMove`). A move that didn't happen
+	 * leaves it where it was, as it was (`restoreMove`). Answers once it runs on its new host, or with `wait: false` as
+	 * soon as it is moving.
+	 */
+	async function moveToHost(
+		principal: Principal,
+		role: MemberRole,
+		sandboxId: string,
+		body: computeSchema.MoveSandboxBody,
+		from?: string,
+	): Promise<StoredSandbox> {
+		const current = await readToMove(principal, sandboxId);
+		const plan = await planMove(principal, role, current, body, from);
+		const begun = await beginMove(principal, plan);
+		const { operationId, starting, claim } = begun;
+		const moving = async (): Promise<StoredSandbox> => {
+			const { placement, egress } = await sendMove(plan, begun);
+			const committed = await commitMove(sandboxId, operationId, placement, egress, { principal, role });
+			return committed ?? (await mustGetSandbox(sandboxId));
+		};
+		const work = track([sandboxId], () => claim.over(moving));
 		if (body.wait === false) {
 			keepGoing(work, "move");
 			return starting;
@@ -460,127 +499,34 @@ export function createMoves(options: MovesOptions): Moves {
 	}
 
 	/**
-	 * A running sandbox's move `operationId` as its backend stops it for its final copy: `starting` from here, as a boot
-	 * is (its commands and files wait, its ports' exposures end, its mounts to be made again on its new host), only while
-	 * it is running with this move still. Rejects otherwise (a stop, pause, exit or revocation landed first), and its
-	 * backend rolls the move back, never stopping it. Asked again for the same move once it is `starting`, it is done.
-	 */
-	async function stopForMove(sandboxId: string, operationId: string, hostId: string): Promise<void> {
-		const stopping = await transition(
-			sandboxId,
-			["running", "starting"],
-			(latest) =>
-				latest.state === "starting" || latest.moving === undefined
-					? latest
-					: withState(latest, "starting", {
-							ports: [],
-							...(latest.mounts === undefined ? {} : { mounts: pendingMounts(latest.mounts), mountsAt: undefined }),
-							moving: { ...latest.moving, phase: "stopping", to: hostId },
-						}),
-			(latest) =>
-				latest.moving?.operationId === operationId &&
-				latest.moving.from === "running" &&
-				// `starting` only as this move's own stop left it (its phase on from copying), never another's start.
-				(latest.state === "running" || latest.moving.phase !== "copying") &&
-				// Its source revoked meanwhile: not stopped for a move that can only roll back there.
-				!(latest.hostId !== undefined && latest.strandedOn?.includes(latest.hostId) === true),
-		);
-		if (!("moved" in stopping)) {
-			throw new KantelError("conflict", `The sandbox is ${stopping.lost.state} now, so its move was stopped`);
-		}
-	}
-
-	/**
-	 * Puts a moving record back as it was before move `operationId` (stopped or paused, with its stop's time, reason and
-	 * mounts), once its backend has said it didn't happen: it never left its host. Nothing happens to one no longer
-	 * moving by that operation. A running sandbox's is as its move left it: running still where it was never stopped
-	 * for it (or as a stop, pause or exit meanwhile left it), else started there again (`startAfterMove`).
+	 * Leaves the sandbox of move `operationId`, which its backend has said didn't happen, as `undoneMove` says: as it was,
+	 * or started again where it was stopped for the move. Nothing happens to one no longer moving by that operation.
 	 */
 	async function restoreMove(sandboxId: string, operationId: string): Promise<void> {
-		const read = await store.sandboxes.get(sandboxId);
-		if (read?.moving?.operationId !== operationId) return;
-		if (read.moving.from === "running") {
-			if (read.state === "starting") return startAfterMove(sandboxId, operationId);
-			// Its move cleared off it, as it is: a record moved to `starting` since is the stop's for this move, and started.
-			// Running still on a source revoked while it moved (`strandOn` kept it for this): `error`, as a revocation leaves it.
-			const cleared = await patchSandbox(sandboxId, (latest) => {
-				if (latest.moving?.operationId !== operationId || latest.state === "starting") return undefined;
-				const { moving: _done, ...rest } = latest;
-				return latest.state === "running" &&
-					latest.hostId !== undefined &&
-					latest.strandedOn?.includes(latest.hostId) === true
-					? withState(rest, "error", { reason: HOST_REVOKED_REASON, ports: [] })
-					: latest.state === "running"
-						? { ...rest, ...owedStop(latest) }
-						: rest;
-			}).catch(() => undefined);
-			if (cleared === undefined && (await store.sandboxes.get(sandboxId))?.moving?.operationId === operationId) {
-				return startAfterMove(sandboxId, operationId);
-			}
-			return;
-		}
-		await transition(
-			sandboxId,
-			"starting",
-			(latest) => {
-				const moving = latest.moving;
-				if (moving === undefined) return latest;
-				const { before } = moving;
-				// Back on a source revoked while it moved: that is its state, as a revocation would have left it.
-				if (latest.hostId !== undefined && latest.strandedOn?.includes(latest.hostId) === true) {
-					return {
-						...withState(latest, "error", { reason: HOST_REVOKED_REASON, ports: [] }),
-						mounts: before.mounts,
-						mountsAt: before.mountsAt,
-						moving: undefined,
-					};
-				}
-				return {
-					...latest,
-					state: moving.from,
-					lifecycle: (latest.lifecycle ?? 0) + 1,
-					stoppedAt: before.stoppedAt,
-					reason: before.reason,
-					pausedSnapshotId: before.pausedSnapshotId,
-					mounts: before.mounts,
-					mountsAt: before.mountsAt,
-					moving: undefined,
-					// The host it was going to, if that was revoked: nothing to it now.
-					strandedOn: undefined,
-				};
-			},
-			(latest) => latest.moving?.operationId === operationId,
-		).catch(() => undefined);
+		const ours = (sandbox: StoredSandbox | undefined) => sandbox?.moving?.operationId === operationId;
+		if (!ours(await store.sandboxes.get(sandboxId))) return;
+		const left = await patchSandbox(sandboxId, (latest) => {
+			const undone = ours(latest) ? undoneMove(latest) : undefined;
+			if (undone === undefined) return undefined;
+			if (undone.is === "revoked") return withState(latest, "error", undone.changes);
+			// Its egress is read afresh for its start: an update read before is older, and loses.
+			const egress = undone.is === "to start" ? { egressRevision: later(latest.egressRevision) } : {};
+			return { ...latest, ...undone.changes, ...egress };
+		}).catch(() => undefined);
+		if (left?.state === "starting") await startAgain(left, operationId);
 	}
 
 	/**
-	 * Starts a running sandbox again where it was, once its move `operationId` was rolled back after it was stopped for
-	 * it: still `starting`, its egress read afresh, it boots as a start boots it there (`boot`), and is `error` if that
-	 * fails. Its move stays on it until that boot is published (cleared with it), so a gateway gone meanwhile leaves it
-	 * for the sweep, whose settling finds the move undone and starts it again here. Back on a source revoked meanwhile,
-	 * it is `error`, as a revocation leaves it.
+	 * Starts a running sandbox again where it was, its move `operationId` undone after it was stopped for it: as a start
+	 * boots it there (`boot`), and `error` if that fails. Its move stays on it until that boot is published (cleared with
+	 * it), so a gateway gone meanwhile leaves it for the sweep, whose settling finds the move undone and starts it here.
 	 */
-	async function startAfterMove(sandboxId: string, operationId: string): Promise<void> {
-		const cleared = await transition(
-			sandboxId,
-			"starting",
-			(latest) => {
-				if (latest.hostId !== undefined && latest.strandedOn?.includes(latest.hostId) === true) {
-					const { moving: _done, ...rest } = latest;
-					return withState(rest, "error", { reason: HOST_REVOKED_REASON, ports: [] });
-				}
-				return { ...latest, egressRevision: later(latest.egressRevision) };
-			},
-			(latest) => latest.moving?.operationId === operationId,
-		).catch(() => undefined);
-		if (cleared === undefined || !("moved" in cleared) || cleared.moved.state !== "starting") return;
-		const again = cleared.moved;
-		const hostId = again.hostId;
-		// Stopped keeping its memory for a move that kept it (its record says so before anything is sent: `onPlanned`
-		// must land): resumed from that memory, its programs carrying on. Otherwise started on its disk.
-		const resumes = again.moving?.keepMemory === true;
+	async function startAgain(again: StoredSandbox, operationId: string): Promise<void> {
+		const { id: sandboxId, hostId, moving } = again;
+		// Stopped keeping its memory, for a move that kept it: resumed from that, its programs carrying on.
+		const resumes = moving !== undefined && movedMemory(moving).kept;
 		const egress = await bootEgressFor(again.accountId, again);
-		await boot(
+		const started = await boot(
 			again,
 			async () => {
 				if (hostId === undefined) throw new KantelError("unavailable", "The sandbox has no host to start on again");
@@ -591,70 +537,19 @@ export function createMoves(options: MovesOptions): Moves {
 					...egress.spec(),
 					...(again.mounts === undefined ? {} : { mounts: backendMounts(again.mounts) }),
 				});
-				// Resumed from its memory: a kill made while it was stopped for the move reaches its command now.
+				// A kill made while it was stopped for the move reaches its command now.
 				if (resumes) await sendPendingKills(again, placement).catch(() => undefined);
 				return placement;
 			},
-			{
-				sent: { egressRevision: again.egressRevision, ...egress.signing },
-				publishing: (latest) => ({ moving: undefined, ...owedStop(latest) }),
-			},
+			{ sent: { egressRevision: again.egressRevision, ...egress.signing }, publishing: startedAgain },
 		).catch(() => undefined);
+		await setUp(started);
 		// A boot that failed leaves it `error` with its move, which is undone: cleared, as the error leaves it.
 		await patchSandbox(sandboxId, (latest) =>
 			latest.moving?.operationId === operationId && latest.state === "error"
 				? { ...latest, moving: undefined }
 				: undefined,
 		).catch(() => undefined);
-	}
-
-	/**
-	 * Publishes move `operationId`'s sandbox, running on its new host, as a boot publishes one (`boot`): its egress
-	 * reconciled before it runs, a delete meanwhile destroying it. Its snapshots from before stay on its old host, its
-	 * history: none is what a later start or fork there takes, so its newest snapshot is let go.
-	 */
-	async function commitMove(
-		sandboxId: string,
-		operationId: string,
-		placement: Placement,
-		signingVersion?: number,
-		signingState?: string,
-	): Promise<StoredSandbox | undefined> {
-		const latest = await store.sandboxes.get(sandboxId);
-		const moving = latest?.moving;
-		if (latest === undefined || moving?.operationId !== operationId) return latest;
-		// Restarted there: the memory its commands ran in (a paused one's, a running one's its move stopped) is let go as
-		// it is published on its new host, in that write (`memoryDropped`): a command another gateway starts there once it
-		// runs is of the new generation, and the commands of the old one are killed, saying why, straight after (`boot`),
-		// and by any later read or sweep. Whichever gateway commits the move (its own, or the sweep's for one whose gateway went)
-		// does it, and nothing is put back.
-		const drops = moving.from !== "stopped" && moving.keepMemory !== true;
-		// Its memory kept: a kill made while it was stopped for the move (or paused before it) reaches its command, which
-		// runs on its new machine already, before it is published (whatever happens to its publishing).
-		if (moving.from !== "stopped" && moving.keepMemory === true)
-			await sendPendingKills(latest, placement).catch(() => undefined);
-		const committed = await boot(latest, async () => placement, {
-			sent: {
-				egressRevision: moving.egressRevision,
-				signingVersion: signingVersion ?? moving.signingVersion,
-				signingState,
-			},
-			publishing: (latest) => ({
-				moving: undefined,
-				latestSnapshotId: undefined,
-				latestSnapshotAt: undefined,
-				pausedSnapshotId: undefined,
-				// What became of its memory, as its move said before it began.
-				moved: {
-					at: now(),
-					keptMemory: latest.moving?.keepMemory === true,
-					restartReason: latest.moving?.restartReason,
-				},
-				...(drops ? droppedMemory(latest, restartedByMove(moving.restartReason)) : {}),
-				...owedStop(latest),
-			}),
-		});
-		return committed;
 	}
 
 	/**

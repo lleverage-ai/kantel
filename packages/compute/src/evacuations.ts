@@ -9,6 +9,7 @@ import type { SandboxBackend } from "./backend.ts";
 import { movesOf } from "./capabilities.ts";
 import { keepRenewed, leaseLapsed } from "./claims.ts";
 import type { HostRegistry } from "./host-registry.ts";
+import { MOVE_OUTCOME_UNKNOWN } from "./move-outcomes.ts";
 import { delay } from "./not-running.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import { LISTED_STATES } from "./sandbox-records.ts";
@@ -17,11 +18,6 @@ import { messageOf, randomId, randomSlug } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
 type MemberRole = computeSchema.MemberRole;
-
-/** What a move whose outcome can't be told yet answers. */
-export const MOVE_OUTCOME_UNKNOWN =
-	"The move's outcome can't be told yet: a host it used doesn't answer. The sandbox stays moving until Kantel " +
-	"settles the move with its hosts, and is then on its new host, running, or stopped where it was";
 
 /** What an evacuation's move is refused with when its sandbox has left the host meanwhile: reconciled as moved. */
 export const MOVED_ELSEWHERE = "The sandbox has left the host being evacuated";
@@ -76,7 +72,6 @@ export interface EvacuationsOptions {
 		role: MemberRole,
 		sandboxId: string,
 		body: computeSchema.MoveSandboxBody,
-		settled?: boolean,
 		from?: string,
 	) => Promise<StoredSandbox>;
 	/** Asks the deployment to wake at a time, for a gateway to carry it on should this one go. */
@@ -424,7 +419,7 @@ export function createEvacuations(options: EvacuationsOptions): Evacuations {
 			item.sandboxId === sandboxId && item.state === "moving" && item.claim === claim;
 		let ended: (item: StoredEvacuationSandbox) => Partial<StoredEvacuationSandbox> | undefined;
 		try {
-			const moved = await moveToHost(evacuator, "admin", sandboxId, {}, false, hostId);
+			const moved = await moveToHost(evacuator, "admin", sandboxId, {}, hostId);
 			const outcome: Partial<StoredEvacuationSandbox> =
 				moved.hostId !== undefined && moved.hostId !== hostId
 					? {

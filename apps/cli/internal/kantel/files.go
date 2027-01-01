@@ -259,13 +259,17 @@ func commandsAndFiles() cli.Section {
 			Run: func(c *cli.Context) error {
 				local := c.Arg(1)
 				p := resolvePath(c.IO.Cwd, local)
-				var content []byte
-				var err error
-				if local == "-" {
-					content, err = io.ReadAll(c.IO.Stdin)
-				} else {
-					content, err = os.ReadFile(p)
+				source := c.IO.Stdin
+				if local != "-" {
+					f, err := os.Open(p)
+					if err != nil {
+						return err
+					}
+					defer f.Close()
+					source = f
 				}
+				// One byte over is enough to tell that it is too big.
+				content, err := io.ReadAll(io.LimitReader(source, maxFile+1))
 				if err != nil {
 					return err
 				}

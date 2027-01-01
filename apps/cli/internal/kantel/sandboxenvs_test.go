@@ -59,6 +59,14 @@ func TestEnvAttach(t *testing.T) {
 	matches(t, "pending", last.Stdout, `(?m)^1\s+env_npm1\s+npm\s+yes$`)
 	contains(t, "pending note", last.Stdout, "Pending: its secret files and repos are set up when the sandbox next runs.")
 
+	notContains(t, "host has it", last.Stdout, "Its host hasn't taken that yet")
+
+	behind := run(t, []string{"env", "attach", "sbx_test1", "npm"}, opts{routes: routes{
+		"POST /v1/sandboxes/sbx_test1/environments": func(call) any { return with(answer, "rulesPending", true) },
+	}})
+	contains(t, "host behind", behind.Stdout,
+		"Attached npm (env_npm1) to sbx_test1. Its host hasn't taken that yet; Kantel keeps sending it.\n")
+
 	first := run(t, []string{"env", "attach", "sbx_test1", "env_back1", "--position", "0", "--json"}, opts{routes: r})
 	eq(t, "first exit", first.Code, 0)
 	jsonEq(t, "first body", first.Calls[0].Body, `{"environment":"env_back1","position":0}`)
@@ -112,8 +120,9 @@ func TestEnvDetach(t *testing.T) {
 	eq(t, "missing calls", len(missing.Calls), 1)
 
 	empty := run(t, []string{"env", "detach", "sbx_test1", "env_npm1"}, opts{routes: routes{
-		"DELETE /v1/sandboxes/sbx_test1/environments/env_npm1": func(call) any { return sandboxEnvironments() },
+		"DELETE /v1/sandboxes/sbx_test1/environments/env_npm1": func(call) any { return with(sandboxEnvironments(), "rulesPending", true) },
 	}})
+	contains(t, "host behind", empty.Stdout, " from sbx_test1. Its host hasn't taken that yet; Kantel keeps sending it.\n")
 	contains(t, "none left", empty.Stdout, "sbx_test1 has no environments. Attach one: kantel env attach sbx_test1 <env>")
 }
 

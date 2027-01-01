@@ -1,7 +1,7 @@
 // A sandbox's environments, on its Overview: in order, each a link to the environment, with what it loses to a later
 // one (or to the sandbox's own env) said quietly under it, and Pending where its secret files and repositories come
 // when the sandbox next starts. Attach picks one of the account's environments and puts it last, so it wins; Detach
-// asks first, since the environment's protected values stop resolving at once. Every call goes through the
+// asks first, since the environment's protected values stop resolving. Every call goes through the
 // `SandboxEnvironmentsSource` the host binds.
 
 import { useEffect, useState } from "react";
@@ -17,13 +17,15 @@ import {
 	type Environment,
 	MAX_SANDBOX_ENVIRONMENTS,
 	type SandboxEnvironment,
+	type SandboxEnvironmentList,
 	type SandboxEnvironmentShadowed,
 	type SandboxEnvironmentsSource,
 	type SandboxState,
 } from "./compute-model.ts";
 import { ConfirmDialog } from "./confirm-dialog.tsx";
 import { useDialogChange } from "./dialog-change.ts";
-import { messageOf, SectionHeading } from "./parts.tsx";
+import { useReadAgain } from "./follow.ts";
+import { messageOf, RulesPending, SectionHeading } from "./parts.tsx";
 import type { SandboxNotice } from "./sandbox-actions.tsx";
 
 /** What of an environment a later one takes over, a line for each kind it loses any of. */
@@ -53,9 +55,6 @@ export interface SandboxEnvironmentsProps {
 	readonly attachOpen?: boolean;
 }
 
-/** How often a running sandbox's environments are read again while one is still being set up. */
-const PENDING_POLL_MS = 3000;
-
 export function SandboxEnvironments({
 	source,
 	sandboxId,
@@ -70,27 +69,24 @@ export function SandboxEnvironments({
 	const { state: read, reload, pending: reading } = useLoad(() => source.list(sandboxId), [source, sandboxId]);
 	useReloadOn(refreshKey, reload);
 	// What an attach or a detach answered, ahead of the next read.
-	const [answered, setAnswered] = useState<readonly SandboxEnvironment[]>();
+	const [answered, setAnswered] = useState<SandboxEnvironmentList>();
 	// Each read replaces what a change answered.
 	useEffect(() => {
 		if (read.status === "ready") setAnswered(undefined);
 	}, [read]);
 	const [attaching, setAttaching] = useState(attachOpen);
 	const [detaching, setDetaching] = useState<SandboxEnvironment>();
-	const listed = answered ?? (read.status === "ready" ? read.value : undefined);
-	const changed = (next: readonly SandboxEnvironment[]) => {
+	const shown = answered ?? (read.status === "ready" ? read.value : undefined);
+	const listed = shown?.environments;
+	const changed = (next: SandboxEnvironmentList) => {
 		setAnswered(next);
 		onChanged?.();
 	};
 	const full = listed !== undefined && listed.length >= MAX_SANDBOX_ENVIRONMENTS;
-	// A running sandbox sets up what is pending in the background, with nothing else about it changing: read again a
-	// few seconds after each read finishes, until nothing is. Never while one is on its way, which it would overtake.
+	// A running sandbox sets up what is pending in the background, and its host takes its rules, with nothing else about
+	// it changing.
 	const settingUp = state === "running" && (listed ?? []).some((env) => env.pending);
-	useEffect(() => {
-		if (!settingUp || reading) return;
-		const timer = setTimeout(reload, PENDING_POLL_MS);
-		return () => clearTimeout(timer);
-	}, [settingUp, reading, reload]);
+	useReadAgain(settingUp || shown?.rulesPending === true, reading, reload);
 
 	return (
 		<section className="flex min-w-0 flex-col gap-2" aria-labelledby="sandbox-environments">
@@ -113,6 +109,7 @@ export function SandboxEnvironments({
 					)
 				}
 			/>
+			{shown?.rulesPending === true ? <RulesPending /> : null}
 			{listed === undefined && read.status === "error" ? (
 				<Notice
 					level="error"
@@ -159,7 +156,7 @@ export function SandboxEnvironments({
 					onAttach={async (environmentId) => {
 						const next = await source.attach(sandboxId, environmentId);
 						changed(next);
-						const name = next.find((env) => env.id === environmentId)?.name ?? "The environment";
+						const name = next.environments.find((env) => env.id === environmentId)?.name ?? "The environment";
 						onNotice({
 							level: "info",
 							text:
@@ -321,8 +318,8 @@ function AttachDialog({
 						]}
 						hint={
 							attached.length === 0
-								? "Its variables reach new commands at once, and its grants and protected variables apply at once."
-								: "It goes last, so it wins where it sets what another does. Its variables reach new commands at once, and its grants and protected variables apply at once."
+								? "New commands get its variables. Its grants and protected variables apply once the host has them."
+								: "It goes last, so it wins where it sets what another does. New commands get its variables. Its grants and protected variables apply once the host has them."
 						}
 					/>
 				)}
@@ -359,7 +356,7 @@ function DetachDialog({
 		>
 			<p>
 				<strong>{env.name}</strong>'s variables go from new commands, its grants go, and its protected variables stop
-				resolving at once, so requests that use them fail.
+				resolving, so requests that use them fail.
 			</p>
 			<p>Files it wrote and repositories it cloned stay. Running processes keep the env they started with.</p>
 		</ConfirmDialog>

@@ -23,6 +23,9 @@ import type { StoredDiskHolder, StoredHost } from "./store.ts";
  */
 export const SNAPSHOT_ORPHAN_GRACE_MS = 2 * 60 * 60_000;
 
+/** How long after a host was last told to delete a copy its reports have it told again. */
+export const COPY_DELETE_AGAIN_MS = 5 * 60_000;
+
 /** A version of an object a host reports holding: all a sticky disk's says, as its version's record has its digest. */
 export type ReportedCopy = Pick<StoredDiskHolder, "objectId" | "version">;
 
@@ -179,13 +182,20 @@ export function snapshotOutcome(
  * A copy of a snapshot the catalogue has no record of at all, by any ref it could be found by: deleted from the host, at
  * once for a copy, after `SNAPSHOT_ORPHAN_GRACE_MS` for one the host saved, as its save may be under way (its record has
  * its ref once the save is answered). Its holder, `deleting`, keeps when it was found so, and when the host was last
- * told, so it is told again a grace later while it reports it.
+ * told, so it is told again while it reports it. A ref on it says its deletion is owed, for the sweep to see to as well:
+ * a copy's, or what the catalogue had a record of.
  */
-function orphanOutcome({ copy }: ReportedObject, holder: Holder, at: number): CopyOutcome {
-	const found = holder?.state === "deleting" ? holder.since : undefined;
-	const due = found === undefined ? copy === true : found <= at - SNAPSHOT_ORPHAN_GRACE_MS;
-	if (found !== undefined && !due) return { unsettled: true };
-	return { record: { state: "deleting" }, ...(due ? { deleted: true } : {}), unsettled: true };
+function orphanOutcome({ copy, objectId }: ReportedObject, holder: Holder, at: number): CopyOutcome {
+	const marked = holder?.state === "deleting" ? holder : undefined;
+	const ref = marked?.ref ?? (copy === true ? (holder?.ref ?? objectId) : undefined);
+	const again = ref === undefined ? SNAPSHOT_ORPHAN_GRACE_MS : COPY_DELETE_AGAIN_MS;
+	const due = marked === undefined ? copy === true : marked.since <= at - again;
+	if (marked !== undefined && !due) return { unsettled: true };
+	return {
+		record: { state: "deleting", ...(ref === undefined ? {} : { ref }) },
+		...(due ? { deleted: true } : {}),
+		unsettled: true,
+	};
 }
 
 /**

@@ -150,6 +150,7 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 				types: [...new Set([...first.types, ...second.types])],
 				sizes: [...sizes.values()],
 				hosts: [...first.hosts, ...second.hosts],
+				revokedHosts: [...(first.revokedHosts ?? []), ...(second.revokedHosts ?? [])],
 			};
 		},
 		async create(spec): Promise<Placement> {

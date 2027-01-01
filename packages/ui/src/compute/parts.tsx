@@ -610,6 +610,13 @@ export function SectionHeading({ title, actions, id }: { title: ReactNode; actio
 	);
 }
 
+/** Under what gives a sandbox its rules, while its host hasn't taken the latest of them: in the CLI's words. */
+export const RulesPending = () => (
+	<p className="m-0 text-sm text-muted" role="status">
+		Its host hasn't taken that yet; Kantel keeps sending it.
+	</p>
+);
+
 /** What Stop's tooltip says, where it isn't in a menu. */
 export const STOP_ENDS = "Its programs end. Its files are kept.";
 

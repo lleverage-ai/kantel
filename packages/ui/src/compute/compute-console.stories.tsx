@@ -179,6 +179,9 @@ const withHost =
 	};
 /** The first run once there is a host: its step ticked, and making a sandbox the one to do. */
 export const FirstRunHostAdded: Story = () => <Scenario options={PUBLIC} change={withHost("already")} />;
+/** The same on a phone. */
+export const MobileFirstRunHostAdded: Story = () => <Scenario options={PUBLIC} change={withHost("already")} narrow />;
+MobileFirstRunHostAdded.meta = { width: 390 };
 /** The same as it happens: the host joins a few seconds after its command shows. Press New to end the first run. */
 export const FirstRunJoins: Story = () => <Scenario options={PUBLIC} change={withHost("later")} />;
 /** The first run of someone who may use the deployment's hosts and add none: making a sandbox alone, with no steps. */

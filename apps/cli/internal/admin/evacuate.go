@@ -61,8 +61,8 @@ func evacuationCommands() []*cli.Command {
 			Flags:   []cli.Flag{{Name: "wait", Type: cli.Bool, Description: "Follow it until it ends"}},
 			Details: "Moves each running, stopped and paused sandbox, two at a time, as kantel move does by default: keeping its\n" +
 				"memory where the hosts match, restarting it otherwise. Those that can't move are skipped, with the reason.\n" +
-				"It carries on in Kantel without this command; host evacuation <hostId> shows how far it has got, and\n" +
-				"host drain <hostId> --off stops it.",
+				"It carries on in Kantel without this command; kantel-admin host evacuation <hostId> shows how far it\n" +
+				"has got, and kantel-admin host drain <hostId> --off stops it.",
 			Examples: []cli.Example{
 				{What: "Empty a host before retiring it", Line: "kantel-admin host evacuate host_6t5r4e --wait"},
 			},

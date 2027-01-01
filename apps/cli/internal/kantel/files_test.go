@@ -627,6 +627,35 @@ func TestFilesPutRefusesOverOneMiBAndSendsBinaryAsBase64(t *testing.T) {
 	eq(t, "stdin body", string(stdin.Calls[0].Raw), `{"content":"from stdin","encoding":"utf8","path":"x"}`)
 }
 
+// endless is a stdin that never ends, and how much of it was read.
+type endless struct{ read int }
+
+func (e *endless) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	e.read += len(p)
+	return len(p), nil
+}
+
+// Stdin too big to send is refused at the first byte over, before anything is sent, in the words Kantel would use.
+func TestStdinIsReadNoFurtherThanCanBeSent(t *testing.T) {
+	for line, want := range map[string]struct {
+		read int
+		says string
+	}{
+		"files put sbx_test1 - x":       {maxFile + 1, "kantel: stdin is over 1 MiB, the most files put sends."},
+		"exec sbx_test1 --stdin -- cat": {maxBody + 1, "kantel: The body is larger than 2097152 bytes"},
+	} {
+		in := &endless{}
+		got := run(t, strings.Fields(line), opts{stdinFrom: in})
+		eq(t, line+": exit", got.Code, 1)
+		eq(t, line+": read", in.read, want.read)
+		eq(t, line+": calls", len(got.Calls), 0)
+		contains(t, line, got.Stderr, want.says)
+	}
+}
+
 func TestExecRefusesStdinThatIsNotText(t *testing.T) {
 	r := run(t, []string{"exec", "sbx_test1", "--stdin", "--", "tar", "x"}, opts{stdin: "a\xff\x00b"})
 	eq(t, "exit", r.Code, 2)

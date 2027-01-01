@@ -28,6 +28,11 @@ import { type ComputeStore, diskHolderId, type StoredDiskHolder, type StoredHost
  */
 export const HOLDINGS_RECONCILE_MS = 5 * 60_000;
 
+/** A delete's error that says there was nothing to delete: a backend's `not_found`, or a host's. */
+export function goneAlready(error: unknown): boolean {
+	return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "not_found";
+}
+
 export interface DiskHoldingsOptions {
 	readonly store: Pick<ComputeStore, "diskHolders" | "diskHolderWrites" | "stickyDiskVersions" | "templateSnapshots">;
 	/** Sticky disks are on: their versions are synced. */
@@ -155,6 +160,10 @@ export function createDiskHoldings(options: DiskHoldingsOptions): DiskHoldings {
 			return reading;
 		};
 
+		const fetched = new Set(
+			fetches?.flatMap((fetch) => (fetch.kind === "snapshot" ? versionKey(fetch.objectId, fetch.version) : [])),
+		);
+
 		/** Sets one kind's holders against its copies in the report: what `outcomeOf` says of each, and the rest let go. */
 		async function reconcile<Copy extends ReportedCopy>(
 			kind: DiskKind,
@@ -182,6 +191,8 @@ export function createDiskHoldings(options: DiskHoldingsOptions): DiskHoldings {
 			}
 			for (const [key, holder] of mine) {
 				if (copies.has(key)) continue;
+				// A copy it is to delete that it fetches still: its parts are there to delete.
+				if (holder.state === "deleting" && fetched.has(key)) continue;
 				const outcome = unreportedOutcome(holder, at, reportGraceMs);
 				if (outcome === "let go") changes.release.push(holder);
 				else if (outcome !== "left") changes.dueAt = Math.min(changes.dueAt, outcome.dueAt);

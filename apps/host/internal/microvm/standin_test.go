@@ -30,6 +30,9 @@ const standInIdentity = "identity"
 // standInAsked is where the stand-in guest writes the commands it is asked to run, in its VM's directory.
 const standInAsked = "asked"
 
+// standInSilent is a file in the stand-in's VM's directory naming the one path its guest never answers, asked from then on.
+const standInSilent = "silent"
+
 func init() {
 	runs, ok := os.LookupEnv(standInRuns)
 	if !ok {
@@ -51,6 +54,11 @@ func init() {
 			}
 			go func() {
 				panic(http.Serve(vsockListener{guest}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if silent, _ := os.ReadFile(standInSilent); string(silent) == r.URL.Path {
+						_, _ = io.Copy(io.Discard, r.Body)
+						<-r.Context().Done()
+						return
+					}
 					if r.URL.Path == "/exec" || r.URL.Path == "/commands" {
 						body, _ := io.ReadAll(r.Body)
 						log, _ := os.OpenFile(standInAsked, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)

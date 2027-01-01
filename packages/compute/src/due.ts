@@ -36,7 +36,7 @@ export const IDLE_STOP_GRACE_MS = 2 * ACTIVITY_WRITE_MS;
 
 /** When each thing a sandbox may be owed falls due. */
 export interface SandboxDue {
-	/** A running one's stop: one it is owed (`stopFor`), its auto-stop, or its idle stop. */
+	/** A running one's stop: one it is owed (`stopFor`), its auto-stop, or its idle stop. One in `error`'s that it is owed. */
 	readonly stop: number;
 	/** A stop whose gateway went before carrying it out, or before it was begun (`starting`): it is made again. */
 	readonly remakeStop: number;
@@ -129,8 +129,24 @@ export function sandboxDue(
 				? { ...NOTHING, lease: ANY_TIME }
 				: { ...NOTHING, remakeStop: sandbox.stopClaimedAt + STOP_LEASE_MS };
 		case "error":
-			// A running one's move whose sandbox exited meanwhile is settled as one starting is.
-			return { ...NOTHING, settleMove, delete: deletes ? ANY_TIME : NEVER };
+			return {
+				...NOTHING,
+				// A running one's move whose sandbox exited meanwhile is settled as one starting is.
+				settleMove,
+				// Its machine may still run. Tried once a claim's time: its host may refuse it, and leave it as it is, for long.
+				stop:
+					sandbox.stopFor === undefined ||
+					sandbox.hostId === undefined ||
+					sandbox.deleteOwedAt !== undefined ||
+					sandbox.upgradingHeartbeatAt !== undefined ||
+					sandbox.hasLosing === true ||
+					moving
+						? NEVER
+						: sandbox.stopClaimedAt === undefined
+							? ANY_TIME
+							: sandbox.stopClaimedAt + STOP_LEASE_MS,
+				delete: deletes ? ANY_TIME : NEVER,
+			};
 		case "deleting":
 			return {
 				...NOTHING,

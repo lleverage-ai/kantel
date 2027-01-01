@@ -33,6 +33,8 @@ export type StoredHost = Omit<computeSchema.Host, "diskUsage"> & {
 	readonly overdueAt?: number;
 	/** When its sandboxes were all counted as lost with it (`markLostHosts`). Of no account once it has been seen since. */
 	readonly lostMarkedAt?: number;
+	/** On a revoked host: its sandboxes are still to be marked as out of reach (`HostAdmin.finishRevocations`). */
+	readonly strandOwed?: true;
 };
 
 export interface StoredJoinToken {
