@@ -15,7 +15,7 @@ import type {
 	SandboxEgress,
 } from "../compute-model.ts";
 import type { EgressOverview, EgressRule, RuleScope } from "./egress-overview.ts";
-import { ATTEMPTS, changeGrants, type GrantsChange, isConflict } from "./grants-write.ts";
+import { ATTEMPTS, changeGrants, type GrantsChange, isConflict, withoutGrant } from "./grants-write.ts";
 
 export type EgressSettingsSources = Pick<ComputeSource, "proxy" | "environments" | "sandboxes" | "egress">;
 
@@ -156,7 +156,8 @@ export class EgressEditor {
 					: { deny: proxy.deny.filter((host) => host !== rule.host) },
 			);
 		}
-		return this.#replaceGrants(rule.key, scope, (grants) => grants.filter((grant) => grant.id !== rule.grant?.id));
+		const { grant } = rule;
+		return this.#replaceGrants(rule.key, scope, grant === undefined ? (grants) => grants : withoutGrant(grant));
 	}
 
 	/**
@@ -201,7 +202,7 @@ export class EgressEditor {
 					changeGrants(
 						this.#current.environments?.find((env) => env.id === scope.id)?.grants ?? [],
 						next,
-						() => source.environments.get(scope.id),
+						async () => this.#newest(await source.environments.get(scope.id), withEnvironment),
 						(grants, expected) => source.environments.setGrants(scope.id, grants, expected),
 					),
 				withEnvironment,
@@ -213,11 +214,19 @@ export class EgressEditor {
 				changeGrants(
 					this.#current.sandboxes?.find((box) => box.id === scope.id)?.grants ?? [],
 					next,
-					() => source.egress.get(scope.id),
+					async () => this.#newest(await source.egress.get(scope.id), withSandbox),
 					(grants, expected) => source.egress.setGrants(scope.id, grants, expected),
 				),
 			withSandbox,
 		);
+	}
+
+	/** Shows what was read again for a change, which may then not be made. */
+	#newest<T>(read: T, apply: Apply<T>): T {
+		const [id, next] = apply(this.#current, read);
+		this.#written.set(id, ++this.#writes);
+		this.#publish(next);
+		return read;
 	}
 
 	async #run<T>(what: string, write: () => Promise<T>, apply: Apply<T>): Promise<ChangeResult> {

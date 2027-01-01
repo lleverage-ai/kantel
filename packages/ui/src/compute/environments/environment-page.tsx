@@ -223,7 +223,11 @@ export function EnvironmentPage({
 						changeGrants(
 							env.grants,
 							next,
-							() => source.get(env.id),
+							async () => {
+								const newest = await source.get(env.id);
+								setSaved(newest);
+								return newest;
+							},
 							(grants, expected) => source.setGrants(env.id, grants, expected),
 						),
 						"Saved the grants.",

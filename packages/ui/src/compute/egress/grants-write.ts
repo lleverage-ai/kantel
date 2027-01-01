@@ -11,6 +11,27 @@ export const isConflict = (error: unknown): boolean =>
 /** What a change makes of a list of grants. */
 export type GrantsChange = (grants: readonly EgressGrant[]) => readonly EgressGrant[];
 
+const same = (a: EgressGrant, b: EgressGrant): boolean =>
+	a.action === b.action &&
+	a.host === b.host &&
+	[...a.methods].sort().join() === [...b.methods].sort().join() &&
+	JSON.stringify(a.paths) === JSON.stringify(b.paths);
+
+/**
+ * Takes `grant` out, as it was shown to whoever removes it. One edited since keeps its ID: it is left, and said to have
+ * changed, as they haven't seen what it is now.
+ */
+export const withoutGrant =
+	(grant: EgressGrant): GrantsChange =>
+	(grants) => {
+		const now = grants.find(({ id }) => id === grant.id);
+		if (now !== undefined && !same(now, grant))
+			throw new Error(
+				`The rule for ${grant.host} was changed since you opened this. Look at it again before you remove it.`,
+			);
+		return grants.filter(({ id }) => id !== grant.id);
+	};
+
 /**
  * Writes what `next` makes of `grants`, the grants as read, sent with those as `expected`. On `conflict` someone changed
  * them since: `next` is made again on a fresh read of them, up to ATTEMPTS.

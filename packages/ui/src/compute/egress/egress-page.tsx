@@ -272,7 +272,11 @@ export function EgressPage({
 						await changeGrants(
 							egress.grants,
 							next,
-							() => source.get(egress.sandboxId),
+							async () => {
+								const newest = await source.get(egress.sandboxId);
+								setSaved(newest);
+								return newest;
+							},
 							(grants, expected) => source.setGrants(egress.sandboxId, grants, expected),
 						),
 					)
