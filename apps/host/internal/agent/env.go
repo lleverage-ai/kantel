@@ -80,10 +80,10 @@ type envReader interface {
 
 // envStep rewrites a running microVM's env file with the env the sandbox has, so new shells, terminals, ssh sessions and
 // commands see it.
-func (h *Host) envStep(t Tier, _, sandboxID string) (func(context.Context) error, func(error) (bool, error)) {
+func (h *Host) envStep(t Tier, _, sandboxID string) *guestWork {
 	r, ok := t.(envReader)
 	if !ok {
-		return nil, nil
+		return nil
 	}
 	env, err := r.EnvOf(sandboxID)
 	return h.telling(toldEnv, sandboxID, func(ctx context.Context) error {

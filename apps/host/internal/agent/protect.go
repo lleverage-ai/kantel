@@ -684,13 +684,15 @@ func (h *Host) setEgress(t Tier, tier string, p proto.ResumeParams) (untold bool
 	if untold {
 		unsaved = h.cas.Unfinish(p.SandboxID)
 	}
+	err = t.SetEgress(p.SandboxID, e)
+	h.cutOutdated(p.SandboxID)
 	// The rules hold whether or not that could be written; the guest's trust waits for it.
-	return untold, errors.Join(t.SetEgress(p.SandboxID, e), unsaved)
+	return untold, errors.Join(err, unsaved)
 }
 
 // trustStep has a running microVM's guest trust the certificates of the egress the sandbox has and no earlier ones of
 // Kantel's. That is confirmed only if the sandbox's egress still has them once the guest was checked to.
-func (h *Host) trustStep(t Tier, tier, sandboxID string) (func(context.Context) error, func(error) (bool, error)) {
+func (h *Host) trustStep(t Tier, tier, sandboxID string) *guestWork {
 	inForce := func() string {
 		if r, ok := t.(egressReader); ok {
 			if e, err := r.EgressOf(sandboxID); err == nil && e != nil {
@@ -701,11 +703,13 @@ func (h *Host) trustStep(t Tier, tier, sandboxID string) (func(context.Context) 
 	}
 	want := inForce()
 	if h.guestTrusts(t, tier, sandboxID, want) {
-		return nil, nil
+		return nil
 	}
 	do := func(ctx context.Context) error { return trustInGuest(ctx, t, sandboxID, want) }
-	return do, func(err error) (bool, error) {
-		if inForce() != want {
+	// The proxy intercepts by the certificates in force already, and the rest of an earlier change takes a guest seconds.
+	outdated := func() bool { return inForce() != want }
+	settle := func(err error) (bool, error) {
+		if outdated() {
 			return true, nil
 		}
 		if err == nil {
@@ -717,6 +721,7 @@ func (h *Host) trustStep(t Tier, tier, sandboxID string) (func(context.Context) 
 		}
 		return false, nil
 	}
+	return &guestWork{do: do, settle: settle, outdated: outdated}
 }
 
 // --- one lifecycle change at a time per sandbox ---------------------------------------------------------------------

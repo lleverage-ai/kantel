@@ -15,15 +15,27 @@ import (
 
 // What the host does in a running guest after a change (the egress certificates it trusts, its env file, its Git
 // configuration) takes as long as that guest does, so nothing else waits for it: it is done without the sandbox's
-// lifecycle lock, once the change is in force on the host. A stop, a boot, a fork of it or a delete cuts it off.
+// lifecycle lock, once the change is in force on the host. A stop, a boot, a fork of it or a delete cuts it off, as does a
+// change that leaves it telling what is no longer in force.
 
 // guestWorkLimit is the longest one piece of it may take, past any limit the guest agent keeps to.
 const guestWorkLimit = 70 * time.Second
 
-// guestStep is one kind of it: what to do in a sandbox's guest to bring it to what the host has now, nil where nothing is.
-// settle is told how that went, and says whether the host has something else by now (again). Both are called with the
-// sandbox's lifecycle lock held, do without.
-type guestStep func(t Tier, tier, sandboxID string) (do func(context.Context) error, settle func(error) (again bool, err error))
+// guestStep is one kind of it: what is to be done in a sandbox's guest to bring it to what the host has now, nil where
+// nothing is. It is called with the sandbox's lifecycle lock held.
+type guestStep func(t Tier, tier, sandboxID string) *guestWork
+
+type guestWork struct {
+	// do does it, without the sandbox's lifecycle lock.
+	do func(context.Context) error
+	// settle, called with that lock held, is told how it went, and says whether the host has something else by now (again).
+	settle func(error) (again bool, err error)
+	// outdated, called with it held too, says whether what the guest is being told is no longer so, and not worth its while.
+	// nil is for what a guest takes at once.
+	outdated func() bool
+	// cut ends it.
+	cut context.CancelFunc
+}
 
 // inGuest takes steps in a sandbox's guest, one sandbox's at a time, whichever calls they are for, and each whether or not
 // another failed. Cut off, a step is looked at again: for the guest that runs by then, if any. One that doesn't run needs
@@ -48,35 +60,36 @@ func (h *Host) inGuest(ctx context.Context, sandboxID string, steps ...guestStep
 func (h *Host) stepInGuest(ctx context.Context, sandboxID string, step guestStep) (again bool, err error) {
 	ctx, cut := context.WithCancel(ctx)
 	defer cut()
-	do, settle, err := h.beginInGuest(sandboxID, step, cut)
-	if do == nil || err != nil {
+	work, err := h.beginInGuest(sandboxID, step, cut)
+	if work == nil || err != nil {
 		return false, err
 	}
 	limited, done := context.WithTimeout(ctx, guestWorkLimit)
-	err = do(limited)
+	err = work.do(limited)
 	done()
 	defer h.lifecycle.lock(sandboxID)()
 	h.cuts.Delete(sandboxID)
 	if ctx.Err() != nil {
 		return true, nil
 	}
-	return settle(err)
+	return work.settle(err)
 }
 
-func (h *Host) beginInGuest(sandboxID string, step guestStep, cut context.CancelFunc) (func(context.Context) error, func(error) (bool, error), error) {
+func (h *Host) beginInGuest(sandboxID string, step guestStep, cut context.CancelFunc) (*guestWork, error) {
 	defer h.lifecycle.lock(sandboxID)()
 	t, tier, err := h.tierOfNamed(sandboxID)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if info, err := t.Get(sandboxID); err != nil || info.State != proto.StateRunning {
-		return nil, nil, nil
+		return nil, nil
 	}
-	do, settle := step(t, tier, sandboxID)
-	if do != nil {
-		h.cuts.Store(sandboxID, cut)
+	work := step(t, tier, sandboxID)
+	if work != nil {
+		work.cut = cut
+		h.cuts.Store(sandboxID, work)
 	}
-	return do, settle, nil
+	return work, nil
 }
 
 // cutInGuest ends what the host is doing in a sandbox's guest: its call, and so the command there. The caller holds the
@@ -87,8 +100,18 @@ func (h *Host) beginInGuest(sandboxID string, step guestStep, cut context.Cancel
 // doesn't, so what was cut off, which is still untold, is told again once the guest runs (finishInGuest), by when such work
 // is long over.
 func (h *Host) cutInGuest(sandboxID string) {
-	if cut, ok := h.cuts.Load(sandboxID); ok {
-		cut.(context.CancelFunc)()
+	if work, ok := h.cuts.Load(sandboxID); ok {
+		work.(*guestWork).cut()
+	}
+}
+
+// cutOutdated is cutInGuest for a change just made, where the guest is at work on what that replaced: it is given what is in
+// force now at once. The caller holds the sandbox's lifecycle lock.
+func (h *Host) cutOutdated(sandboxID string) {
+	if work, ok := h.cuts.Load(sandboxID); ok {
+		if work := work.(*guestWork); work.outdated != nil && work.outdated() {
+			work.cut()
+		}
 	}
 }
 
@@ -161,12 +184,12 @@ func (h *Host) forgetUntold(sandboxID string) {
 
 // telling is the step that tells a guest what has changed, by tell, where it hasn't been. It is told once it has the latest
 // change, and until then, the host itself asks it again for as long as that fails.
-func (h *Host) telling(what, sandboxID string, tell func(context.Context) error) (func(context.Context) error, func(error) (bool, error)) {
+func (h *Host) telling(what, sandboxID string, tell func(context.Context) error) *guestWork {
 	change := h.untold(sandboxID, what)
 	if change == "" {
-		return nil, nil
+		return nil
 	}
-	return tell, func(err error) (bool, error) {
+	return &guestWork{do: tell, settle: func(err error) (bool, error) {
 		if h.untold(sandboxID, what) != change {
 			return true, nil
 		}
@@ -177,7 +200,7 @@ func (h *Host) telling(what, sandboxID string, tell func(context.Context) error)
 			h.finishInGuest(sandboxID, tellAgain)
 		}
 		return false, err
-	}
+	}}
 }
 
 // tellAgain is how long after a guest failed to take something it is given it again.

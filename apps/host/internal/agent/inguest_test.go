@@ -237,9 +237,9 @@ func TestNewRulesWaitForNothingInTheGuest(t *testing.T) {
 				t.Fatal("confirmed before the guest answered")
 			}
 			if certificates(tier, "sbx_1") != given {
-				// The first change's is done, and isn't what is in force by now: that is next, and nothing is confirmed.
-				tier.answers <- struct{}{}
-				soon(t, "what is in force", func() string { return <-tier.asked })
+				// The guest is given what is in force at once, whatever it was still at, and nothing is confirmed.
+				for soon(t, "what is in force", func() string { return <-tier.asked }) != certificates(tier, "sbx_1") {
+				}
 				if h.cas.Holds("sbx_1", given) {
 					t.Fatal("confirmed for certificates no longer in force")
 				}
@@ -615,5 +615,57 @@ func TestAnEarlierChangeToldLeavesALaterOneToTell(t *testing.T) {
 	}
 	if h.untold("sbx_1", toldEnv) != "" || !strings.Contains(tier.toldEnv(), "two") {
 		t.Fatalf("the guest has %q", tier.toldEnv())
+	}
+}
+
+// A guest at work on earlier certificates is given later ones at once, however often they change, and ends with the last,
+// which both the earlier change's caller and the later's are answered by. A change that brings none ends nothing, nor does
+// any change what the guest is told of something else.
+func TestLaterCertificatesDontWaitForEarlierOnes(t *testing.T) {
+	h, tier, send := slowHost(t)
+	answers := []<-chan error{send(proto.MethodEgress, rules(20, "a.example.com"))}
+	<-tier.asked
+	for i := range int64(5) {
+		answers = append(answers, send(proto.MethodEgress, rules(30+i, string('b'+rune(i))+".example.com")))
+		given := soon(t, "the later certificates", func() string { return <-tier.asked })
+		if given != certificates(tier, "sbx_1") || tier.atOnce() != 1 {
+			t.Fatalf("given other certificates than those in force, by %d at once", tier.atOnce())
+		}
+	}
+	deny := rules(50, "f.example.com")
+	deny.Egress.Grants = []proto.Grant{{Action: "deny", Host: "evil.example", Rule: "deny evil.example"}}
+	answers = append(answers, send(proto.MethodEgress, deny))
+	eventually(t, "the rule in force", func() bool { e, _ := tier.EgressOf("sbx_1"); return e.Revision == 50 })
+	select {
+	case <-tier.asked:
+		t.Fatal("the guest was asked again for the certificates it was at")
+	case <-time.After(50 * time.Millisecond):
+	}
+	tier.answer()
+	for _, a := range answers {
+		if err := soon(t, "an answer", func() error { return <-a }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) || tier.execCount() != 1 {
+		t.Fatalf("confirmed: %v, after %d that ran to their end", h.cas.Holds("sbx_1", certificates(tier, "sbx_1")), tier.execCount())
+	}
+
+	h, tier, send = slowHost(t)
+	h.envFetch = func(context.Context, string) (map[string]string, error) { return map[string]string{"A": "new"}, nil }
+	env := send(proto.MethodEnv, proto.EnvParams{SandboxID: "sbx_1"})
+	<-tier.asked
+	changed := send(proto.MethodEgress, rules(20, "a.example.com"))
+	eventually(t, "the certificates in force", func() bool { return certificates(tier, "sbx_1") != "" })
+	select {
+	case <-tier.asked:
+		t.Fatal("new certificates ended the writing of an env")
+	case <-time.After(50 * time.Millisecond):
+	}
+	tier.answer()
+	for _, a := range []<-chan error{env, changed} {
+		if err := soon(t, "an answer", func() error { return <-a }); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
