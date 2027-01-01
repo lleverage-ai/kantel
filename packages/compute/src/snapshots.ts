@@ -265,10 +265,10 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 	): Promise<StoredSnapshot> {
 		const snapshot = await store.snapshots.get(snapshotId);
 		// One being deleted is gone to every read.
-		if (snapshot === undefined || snapshot.state === "deleting" || !(await canSeeSnapshot(principal, snapshot))) {
-			throw notFound("snapshot");
-		}
-		requireScope(principal, scope, (await roleIn(store, principal, snapshot.accountId)) ?? "member");
+		if (snapshot === undefined || snapshot.state === "deleting") throw notFound("snapshot");
+		const role = await roleIn(store, principal, snapshot.accountId);
+		if (role === undefined || !(await canSeeSnapshot(principal, snapshot, role))) throw notFound("snapshot");
+		requireScope(principal, scope, role);
 		return snapshot;
 	}
 
@@ -709,7 +709,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 			if (!held.some((holder) => holder.ref === ref && holder.state === "held" && holder.hostId !== host.id)) {
 				throw new KantelError("conflict", "No other host in the host's pool holds that snapshot where it can fetch it");
 			}
-			await sendSnapshotFetch(host.id, ref);
+			await sendSnapshotFetch(host.id, { ...snapshot, ref });
 			return undefined;
 		},
 	};

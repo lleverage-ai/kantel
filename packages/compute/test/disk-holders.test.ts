@@ -1450,6 +1450,47 @@ describe("disk holders", () => {
 		expect((await tom.getSnapshot(two.id)).hosts?.map((host) => host.hostId)).toEqual([STUB_HOST_ID, "host_g"]);
 	});
 
+	it("has a host fetch one for an admin only within the account's allowance there, and says why not", async () => {
+		const fetches: string[] = [];
+		const tom = setUp({ fetchDisk: async (hostId, { objectId }) => void fetches.push(`${hostId} ${objectId}`) });
+		await tom.pool();
+		const GB = 1024 ** 3;
+		const [first, second] = ["ssnap_0123456789abcdef0123456789abcdef", "ssnap_fedcba9876543210fedcba9876543210"];
+		const ids: string[] = [];
+		for (const ref of [first, second]) {
+			const { id } = await tom.savedAlone(ref);
+			await tom.api.store.snapshots.update(id, (current) => ({ ...current, fullSizeBytes: 3 * GB }));
+			ids.push(id);
+		}
+		// No copies but those asked for.
+		await tom.updateAccount((await tom.api.store.snapshots.get(ids[0] ?? ""))?.accountId ?? "", {
+			snapshotCopies: false,
+		});
+		tom.clock.now += 1;
+		await tom.api.service.recordHoldings(STUB_HOST_ID, tom.clock.now, {
+			objects: {
+				snapshot: [first, second].map((objectId) => ({ objectId, versions: [{ version: "disk", mapDigest: DIGEST }] })),
+			},
+		});
+		await tom.api.service.idle();
+		// Room for one copy of 3 GB, not two.
+		await tom.api.store.hosts.update("host_b", (host) => ({ ...host, savedSnapshotBytesLimit: 5 * GB }));
+		await tom.fetchHostSnapshot("host_b", { snapshotId: ids[0] ?? "" });
+		// Asked again, it costs nothing more.
+		await tom.fetchHostSnapshot("host_b", { snapshotId: ids[0] ?? "" });
+		await expect(tom.fetchHostSnapshot("host_b", { snapshotId: ids[1] ?? "" })).rejects.toMatchObject({
+			code: "exhausted",
+			message: expect.stringContaining(
+				"may keep 5.0 GiB of saved snapshots on this host, and has 3.0 GiB; this one is 3.0 GiB",
+			),
+		});
+		expect(fetches).toEqual([`host_b ${first}`, `host_b ${first}`]);
+		// What was refused is counted there no more.
+		expect(await tom.api.store.diskHolders.get(`snapshot:${second}:disk:host_b`)).toBeUndefined();
+		await tom.fetchHostSnapshot("host_g", { snapshotId: ids[1] ?? "" });
+		expect(fetches.at(-1)).toBe(`host_g ${second}`);
+	});
+
 	it("asks a host again for a copy whose fetch ran too long without charging the account's allowance for it twice, in SQLite", {
 		timeout: nodeSqliteDatabase.testTimeoutMs,
 	}, async () => {

@@ -48,7 +48,7 @@ const EXPECTED: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
 	"not_found",
 ]);
 
-type SavedSnapshot = StoredSnapshot & { readonly ref: string };
+export type SavedSnapshot = StoredSnapshot & { readonly ref: string };
 
 export interface SnapshotCopyKeeping {
 	snapshotCopiesOf(
@@ -58,7 +58,11 @@ export interface SnapshotCopyKeeping {
 	): Promise<SnapshotCopies>;
 	keepCopiesOf(refs: readonly string[]): Promise<void>;
 	keepEverySnapshotsCopies(everyMs?: number): Promise<void>;
-	sendSnapshotFetch(hostId: string, ref: string): Promise<void>;
+	/**
+	 * Has a host fetch a saved snapshot's disk, as an admin asks. It is counted there as a pass's copies are: `exhausted`
+	 * where the account's allowance has no room for it.
+	 */
+	sendSnapshotFetch(hostId: string, snapshot: SavedSnapshot): Promise<void>;
 }
 
 export function createSnapshotCopyKeeping(
@@ -101,8 +105,6 @@ export function createSnapshotCopyKeeping(
 		const takeBack = await diskHolders.recordSnapshotFetch(objectId, "disk", hostId, ref);
 		return { takeBack, send: () => sync.fetch(hostId, { ...request, ...location }) };
 	}
-
-	const sendSnapshotFetch = async (hostId: string, ref: string) => (await recordFetch(hostId, ref)).send();
 
 	/**
 	 * Every host as saved snapshots' copies are counted and placed (`CopyHost`): its record's state, pool, owner and
@@ -356,18 +358,36 @@ export function createSnapshotCopyKeeping(
 	 * recorded too, so a delete reaches it at once.
 	 */
 	async function claimFor(snapshot: SavedSnapshot, hostId: string): Promise<SnapshotCopyClaim> {
-		const { accountId, ref } = snapshot;
-		const host = await store.hosts.get(hostId);
-		const pass = await newPass(new Map(host === undefined ? [] : [[hostId, host]]));
+		const pass = await passOf(hostId);
 		const at = now();
-		const takeBack = await diskHolders.recordSnapshotFetch(refId(ref), "disk", hostId, ref);
-		const claim: CopyClaim = { snapshot, hostId, at, takeBack };
+		const takeBack = await diskHolders.recordSnapshotFetch(refId(snapshot.ref), "disk", hostId, snapshot.ref);
+		return admitted({ snapshot, hostId, at, takeBack }, pass, "a host that could fetch this one");
+	}
+
+	/** A pass over one host alone. */
+	async function passOf(hostId: string): Promise<CopyPass> {
+		const host = await store.hosts.get(hostId);
+		return newPass(new Map(host === undefined ? [] : [[hostId, host]]));
+	}
+
+	/** One claim let through (`withinAllowances`), or withdrawn and refused, saying why of the host as `on` has it. */
+	async function admitted(claim: CopyClaim, pass: CopyPass, on: string): Promise<SnapshotCopyClaim> {
 		if ((await withinAllowances([claim], pass)).length > 0) return { withdraw: () => withdraw(claim, pass) };
-		const limit = host?.savedSnapshotBytesLimit ?? Number.POSITIVE_INFINITY;
-		const kept = besides(pass.usage.get(accountId) ?? new Map(), hostId, ref);
+		const { snapshot, hostId } = claim;
+		const limit = pass.hosts.get(hostId)?.savedSnapshotBytesLimit ?? Number.POSITIVE_INFINITY;
+		const kept = besides(pass.usage.get(snapshot.accountId) ?? new Map(), hostId, snapshot.ref);
 		throw kept + fullSize(snapshot) > limit
-			? noRoomFor("a host that could fetch this one", limit, kept, fullSize(snapshot))
+			? noRoomFor(on, limit, kept, fullSize(snapshot))
 			: new KantelError("unavailable", "Counting what the account has saved there took too long");
+	}
+
+	async function sendSnapshotFetch(hostId: string, snapshot: SavedSnapshot): Promise<void> {
+		const pass = await passOf(hostId);
+		const at = now();
+		// Found first, which refuses a host that may not hold it: only then is what its account has saved told.
+		const { send, takeBack } = await recordFetch(hostId, snapshot.ref);
+		await admitted({ snapshot, hostId, at, takeBack }, pass, "this host");
+		await send();
 	}
 
 	/**
