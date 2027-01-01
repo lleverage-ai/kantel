@@ -4,9 +4,8 @@ import { type KeyboardEvent, memo, type ReactNode } from "react";
 import { Button } from "../primitives/button.tsx";
 import { numberText } from "../primitives/format.ts";
 import { SideScroll } from "../primitives/side-scroll.tsx";
-import { Tooltip } from "../primitives/tooltip.tsx";
 import type { HostingMode } from "./compute-model.ts";
-import { tableFrame } from "./parts.tsx";
+import { HeadHint, tableFrame } from "./parts.tsx";
 import { column, head, type Widths } from "./sandbox-columns.ts";
 import { SandboxRow } from "./sandbox-row.tsx";
 import { type RowsProps, skipped } from "./sandboxes-groups.ts";
@@ -27,20 +26,6 @@ const TableRows = memo(function TableRows({
 		</tbody>
 	);
 });
-
-/** A column's heading that says what it means in a tooltip: a Tab stop, underlined, so a keyboard reaches it too. */
-function HeadHint({ label, children }: { label: string; children: ReactNode }) {
-	return (
-		<Tooltip content={children}>
-			<button
-				type="button"
-				className="kt-focusable cursor-help border-0 bg-transparent p-0 text-inherit underline decoration-border-strong decoration-dotted underline-offset-4 label-caps hover:text-fg"
-			>
-				{label}
-			</button>
-		</Tooltip>
-	);
-}
 
 /**
  * Up and Down move between rows, to the same column's control in the next or the last one, so a list is walked without

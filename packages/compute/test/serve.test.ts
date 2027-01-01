@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { get } from "node:http";
+import { describe, expect, it, vi } from "vitest";
 import { startComputeServer } from "../src/serve.ts";
 
 describe("the dev server", () => {
@@ -28,6 +29,27 @@ describe("the dev server", () => {
 			expect(elsewhere.status).toBe(404);
 			await elsewhere.body?.cancel();
 		} finally {
+			await server.close();
+		}
+	});
+
+	it("logs a failure it can't answer, under the reference its caller is told", async () => {
+		const server = await startComputeServer({ port: 0 });
+		const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		try {
+			// Not a path a URL can be made of.
+			const body = await new Promise<string>((resolve, reject) => {
+				get({ host: "127.0.0.1", port: new URL(server.url).port, path: "//" }, async (response) => {
+					let text = "";
+					for await (const part of response) text += String(part);
+					resolve(`${response.statusCode} ${text}`);
+				}).on("error", reject);
+			});
+			const reference = /^500 .*The server failed \((err_\w+)\)/.exec(body)?.[1];
+			expect(reference).toBeDefined();
+			expect(logged.mock.calls.flat().join("\n")).toContain(reference);
+		} finally {
+			logged.mockRestore();
 			await server.close();
 		}
 	});

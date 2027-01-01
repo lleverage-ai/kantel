@@ -3,7 +3,13 @@
  * last read, how far behind it a recorded base is, the bases hosts report, and the admin's list. It needs the store and
  * the deployment's index (`base-status.ts`), and keeps the last index read, as the views answer synchronously.
  */
-import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
+import {
+	computeRoutes,
+	type computeSchema,
+	type RouteDefinition,
+	type RouteHandlers,
+	type SignedInComputeRoutes,
+} from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
 import { type Principal, requireScope } from "./auth.ts";
 import type { BaseImageIndex, BaseImageVersion } from "./base-images.ts";
@@ -15,24 +21,25 @@ import { messageOf } from "./util.ts";
 
 /** How many of each base image's versions the admin list answers, newest first. */
 export const BASE_IMAGE_VERSIONS_LISTED = 10;
-/** The routes whose answers carry a sandbox's or snapshot's `base`, which read the base image index first. */
-const BASE_ROUTES = [
-	"listSandboxes",
-	"createSandbox",
-	"getSandbox",
-	"updateSandbox",
-	"startSandbox",
-	"stopSandbox",
-	"resumeSandbox",
-	"forkSandbox",
-	"recoverSandbox",
-	"restartSandboxOnLatest",
-	"deleteSandbox",
-	"listSnapshots",
-	"takeSnapshot",
-	"saveSnapshot",
-	"getSnapshot",
-] as const satisfies readonly (keyof SignedInComputeRoutes)[];
+/** Whether `schema`, or anything in it, is the schema titled `title`. */
+const includesSchema = (schema: unknown, title: string): boolean =>
+	typeof schema === "object" &&
+	schema !== null &&
+	((schema as { readonly title?: unknown }).title === title ||
+		Object.values(schema).some((part) => includesSchema(part, title)));
+/** `SandboxBase`'s title in the API's schemas (`compute-schema/base-images.ts`). */
+const BASE_SCHEMA = "SandboxBase";
+/**
+ * The routes whose answers carry a sandbox's or snapshot's `base`, by their schemas, which read the base image index
+ * first. `listBaseImages` reads it itself, to say why it couldn't.
+ */
+export const baseRoutes = (): readonly string[] =>
+	Object.values<RouteDefinition>(computeRoutes)
+		.filter(({ answer, otherAnswers = [] }) =>
+			[answer, ...otherAnswers].some(({ schema }) => includesSchema(schema, BASE_SCHEMA)),
+		)
+		.map(({ operationId }) => operationId)
+		.filter((route) => route !== "listBaseImages");
 /** A base a host may report: a host images version (such as host-images-20261104.812) or an image digest. */
 const REPORTED_BASE = /^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,127}|sha256:[0-9a-f]{64})$/;
 
@@ -53,7 +60,7 @@ export interface ImagePatching extends Pick<ComputeService, "recordBases"> {
 	lastIndex(): BaseImageIndex | undefined;
 	requireImagePatching(): BaseImages;
 	baseView(base: string | undefined): computeSchema.SandboxBase | undefined;
-	/** Has the routes that answer a `base` read the index first (`BASE_ROUTES`). */
+	/** Has the routes that answer a `base` read the index first (`baseRoutes`). */
 	readFirst(handlers: Handlers): void;
 }
 
@@ -61,7 +68,7 @@ export function createImagePatching(options: ImagePatchingOptions): ImagePatchin
 	const { store, now } = options;
 	/**
 	 * The base image index as last read (image patching on), for the views, which answer synchronously: the routes that
-	 * answer sandboxes or snapshots read it first (`BASE_ROUTES`). One that fails to read keeps the last one read.
+	 * answer sandboxes or snapshots read it first (`baseRoutes`). One that fails to read keeps the last one read.
 	 */
 	let baseIndex: BaseImageIndex | undefined;
 	const refreshBase = async (): Promise<void> => {
@@ -147,7 +154,7 @@ export function createImagePatching(options: ImagePatchingOptions): ImagePatchin
 	function readFirst(handlers: Handlers): void {
 		if (options.baseImages !== undefined) {
 			const wrapped = handlers as unknown as { [route: string]: (...args: never[]) => Promise<unknown> };
-			for (const route of BASE_ROUTES) {
+			for (const route of baseRoutes()) {
 				const handler = wrapped[route];
 				if (handler === undefined) continue;
 				wrapped[route] = async (...args) => {
