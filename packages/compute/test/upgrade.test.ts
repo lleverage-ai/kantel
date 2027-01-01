@@ -213,12 +213,12 @@ describe("upgrading an isolate to a microVM", () => {
 		expect(upgrades).toHaveLength(1);
 	});
 
-	it("makes the size, shape and image asked for", async () => {
+	it("makes the size and shape asked for", async () => {
 		const { tom, upgrades } = setup();
 		const sandbox = await tom.createSandbox({ wait: true });
-		const large = await tom.upgradeSandbox(sandbox.id, { size: "large", image: "ubuntu-24.04" });
-		expect(large).toMatchObject({ size: "large", image: "ubuntu-24.04", resources: { vcpus: 4, memoryMb: 8192 } });
-		expect(upgrades[0]?.spec).toMatchObject({ size: "large", image: "ubuntu-24.04" });
+		const large = await tom.upgradeSandbox(sandbox.id, { size: "large", image: "ubuntu-26.04" });
+		expect(large).toMatchObject({ size: "large", image: "ubuntu-26.04", resources: { vcpus: 4, memoryMb: 8192 } });
+		expect(upgrades[0]?.spec).toMatchObject({ size: "large", image: "ubuntu-26.04" });
 
 		const other = await tom.createSandbox({ wait: true });
 		const shaped = await tom.upgradeSandbox(other.id, { resources: { vcpus: 3, memoryMb: 6144 } });

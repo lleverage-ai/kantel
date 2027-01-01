@@ -380,6 +380,7 @@ export interface BackendIsolateRuntime {
 export interface BackendCapabilities {
 	readonly types: readonly computeSchema.SandboxType[];
 	readonly sizes: readonly BackendSize[];
+	/** The image its microVMs are on, by name. Absent: not known, as hosts don't say which they were given. */
 	readonly defaultImage?: string;
 	readonly hosts: readonly BackendHost[];
 }

@@ -218,7 +218,7 @@ var mcpTools = []mcpTool{
 		}, shapeProps(" From a snapshot, its disk grown to this."), properties{
 			str("name", "Default: a generated name."),
 			str("from", "Start from this snapshot: its ID, or a saved snapshot's name."),
-			str("image", "A microVM's base image; default the deployment's."),
+			str("image", "Leave out: only the image microVMs are on is taken (Kantel's: ubuntu-26.04). For your own tools, use from."),
 			integer("autoStopMinutes", "Stop by itself this many minutes after starting; default 60.", intp(1), nil),
 			integer("idleStopMinutes", "Also stop by itself once it has gone this many minutes without use: no command, SSH, desktop, browser or "+
 				"hosted-port traffic. Default: no idle stop.", intp(1), nil),
@@ -434,7 +434,7 @@ var mcpTools = []mcpTool{
 			sandboxIDProp,
 			enum("size", "The microVM's size; default the deployment's.", Sizes),
 		}, shapeProps(" Not with from, which keeps its snapshot's disk."), properties{
-			str("image", "The microVM's base image; default the deployment's."),
+			str("image", "Leave out: only the image microVMs are on is taken (Kantel's: ubuntu-26.04). For your own tools, use from."),
 			str("from", "Start the microVM from this snapshot of a microVM (its ID, or a saved snapshot's name), such as one with "+
 				"the project cloned and installed; the isolate's files are laid over its /home/user/workspace."),
 		}), "sandboxId"),

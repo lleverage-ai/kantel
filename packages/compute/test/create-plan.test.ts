@@ -76,15 +76,19 @@ async function plans(
 		fetch = false,
 		accountHosts,
 		sharedHosts,
+		defaultImage = "ubuntu-26.04",
 	}: {
 		readonly requireConfinedVms?: boolean;
 		readonly fetch?: boolean;
 		readonly accountHosts?: boolean;
 		readonly sharedHosts?: () => Promise<boolean>;
+		/** `null`: a backend that doesn't say, as hosts don't. */
+		readonly defaultImage?: string | null;
 	} = {},
 ) {
 	const store = createMemoryStore();
-	const base = await createStubBackend().capabilities();
+	const { defaultImage: _stubs, ...given } = await createStubBackend().capabilities();
+	const base = { ...given, ...(defaultImage === null ? {} : { defaultImage }) };
 	const [stub] = base.hosts;
 	if (stub === undefined) throw new Error("the stub has no host");
 	const all = hosts.map((host) => ({ ...stub, name: host.id ?? stub.id, ...host }));
@@ -184,6 +188,8 @@ async function refusal(planning: Promise<unknown>): Promise<string> {
 	return "planned";
 }
 
+const NO_IMAGE = /^invalid: There is no image by that name. Leave image out .*\(from\).*\(template\)/;
+
 describe("a create's plan", () => {
 	const refused: readonly [what: string, body: CreateBody, as: RegExp][] = [
 		["a snapshot there isn't", { from: "snap_gone" }, /^not_found/],
@@ -208,6 +214,10 @@ describe("a create's plan", () => {
 			/^invalid: Give resources or a size, not both/,
 		],
 		["a disk smaller than its snapshot's", { from: "snap_vm", resources: { diskGb: 10 } }, /^invalid/],
+		["an image there isn't", { type: "microvm", image: "registry.example/none:1" }, NO_IMAGE],
+		["an image there isn't, of type auto", { type: "auto", image: "registry.example/none:1" }, NO_IMAGE],
+		["an isolate's image there isn't", { type: "isolate", image: "registry.example/none:1" }, NO_IMAGE],
+		["an image beside a snapshot", { from: "snap_vm", image: "registry.example/none:1" }, NO_IMAGE],
 		["labels no host has", { type: "microvm", hostLabels: { site: "moon" } }, /^unavailable: no_host_with_labels/],
 		[
 			"an isolate's vCPUs",
@@ -361,6 +371,24 @@ describe("a create's plan", () => {
 		expect(vm).toMatchObject({ machine: { size: "large" }, eligibleHosts: ["host_full"], image: "ubuntu-26.04" });
 		expect((await create({ from: "snap_vm" })).type).toBe("microvm");
 		expect((await store.sandboxes.list()).map((sandbox) => sandbox.id)).toEqual(["sbx_source"]);
+	});
+});
+
+describe("the image a create names", () => {
+	const body = { type: "microvm", image: "ubuntu-26.04" } as const;
+
+	it("is taken where it is the one its microVMs are on, and said", async () => {
+		expect((await (await plans()).create(body)).image).toBe("ubuntu-26.04");
+		const other = await plans(undefined, {}, { defaultImage: "debian-13" });
+		expect((await other.create({ type: "microvm", image: "debian-13" })).image).toBe("debian-13");
+		expect(await refusal(other.create(body))).toMatch(/^invalid: There is no image by/);
+	});
+
+	it("is taken as Kantel's own where no host says which it has, and isn't said", async () => {
+		const unsaid = await plans(undefined, {}, { defaultImage: null });
+		expect((await unsaid.create(body)).image).toBeUndefined();
+		expect((await unsaid.create({ type: "microvm" })).image).toBeUndefined();
+		expect(await refusal(unsaid.create({ type: "microvm", image: "debian" }))).toMatch(/^invalid: There is no image/);
 	});
 });
 

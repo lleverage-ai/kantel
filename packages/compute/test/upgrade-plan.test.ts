@@ -123,6 +123,7 @@ describe("an upgrade's plan", () => {
 		["a size and a shape", { size: "large", resources: { vcpus: 2 } }, /^invalid: Give resources or a size, not both$/],
 		["a snapshot's disk changed", { from: "disk", resources: { diskGb: 80 } }, /^invalid: .*leave out diskGb$/],
 		["a size no host names", { size: "huge" as "large" }, /^not_supported: no_host_offers_size: This deployment/],
+		["an image there isn't", { image: "debian" }, /^invalid: There is no image by that name. Leave image out/],
 		["resources of nothing", { resources: {} }, /^invalid: resources need memoryMb/],
 		["a disk of no whole GB", { resources: { diskGb: 1.5 } }, /^invalid: A microVM's disk is/],
 		["a disk no host gives", { resources: { diskGb: 2000 } }, /^not_supported: no_host_offers_size: .*2000 GB disk/],
@@ -186,12 +187,12 @@ describe("an upgrade's plan", () => {
 		expect(planned).toMatchObject({ eligibleHosts: ["host_full"], image: "ubuntu-26.04" });
 	});
 
-	it("names its snapshot on the host that holds it, and the image asked for", async () => {
+	it("names its snapshot on the host that holds it", async () => {
 		const { plan } = await plans();
-		expect(await plan({ from: "disk", image: "debian" })).toMatchObject({
+		expect(await plan({ from: "disk", image: "ubuntu-26.04" })).toMatchObject({
 			from: { id: "disk" },
 			intoSnapshot: "host_full/disk",
-			image: "debian",
+			image: "ubuntu-26.04",
 		});
 		expect((await plan({ from: "copied" })).intoSnapshot).toBe("host_full/copied");
 		expect(await plan()).toMatchObject({ from: undefined, intoSnapshot: undefined });

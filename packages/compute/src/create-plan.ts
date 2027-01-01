@@ -38,6 +38,7 @@ import {
 	checkDisk,
 	diskAskedAlone,
 	refuseSizeAndShape,
+	requireImage,
 	requireMachine,
 	requireSizeOffered,
 	shapeFor,
@@ -544,6 +545,7 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 		// A type no host there is runs is refused before the rest of what it asks for is checked.
 		if (!capabilities.types.includes(type)) eligibleHosts();
 		if (type === "isolate" && body.size !== undefined) throw new KantelError("invalid", "Isolates have no size");
+		requireImage(body.image, capabilities.defaultImage);
 		let autoUpgradeFrom: StoredSnapshot | undefined;
 		if (body.autoUpgradeFrom !== undefined) {
 			if (type !== "isolate")
@@ -583,7 +585,7 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 			poolId,
 			machine,
 			isolateShape,
-			image: type === "microvm" ? (start?.image ?? body.image ?? capabilities.defaultImage) : undefined,
+			image: type === "microvm" ? (start?.image ?? capabilities.defaultImage) : undefined,
 			start,
 			eligibleHosts: start?.eligibleHosts ?? placeOn,
 			snapshotCopies,

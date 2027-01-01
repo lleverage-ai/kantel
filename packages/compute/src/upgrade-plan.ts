@@ -11,7 +11,14 @@ import type { BackendCapabilities, SandboxBackend } from "./backend.ts";
 import type { Boots } from "./boots.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import { type AskedMachine, copiedOn, restoreAsked, type SandboxMachine } from "./machine.ts";
-import { diskAskedAlone, refuseSizeAndShape, requireMachine, requireSizeOffered, shapeFor } from "./shapes.ts";
+import {
+	diskAskedAlone,
+	refuseSizeAndShape,
+	requireImage,
+	requireMachine,
+	requireSizeOffered,
+	shapeFor,
+} from "./shapes.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import { hostRef, refHost } from "./snapshot-refs.ts";
 import type { Snapshots } from "./snapshots.ts";
@@ -205,6 +212,7 @@ export function createUpgradePlans(options: UpgradePlansOptions): UpgradePlans {
 			throw placementError("unavailable", "no_host_for_type", "No host runs microvm sandboxes");
 		}
 		requireSizeOffered(body, from, capabilities.sizes);
+		requireImage(body.image, capabilities.defaultImage);
 		const intoSnapshot = from === undefined ? undefined : hostRef(from);
 		const holder = intoSnapshot === undefined ? undefined : refHost(intoSnapshot);
 		const eligibleHosts = await hostsOf(principal, isolate, from, holder, known);
@@ -212,7 +220,7 @@ export function createUpgradePlans(options: UpgradePlansOptions): UpgradePlans {
 		return {
 			isolate,
 			machine,
-			image: body.image ?? capabilities.defaultImage,
+			image: capabilities.defaultImage,
 			eligibleHosts,
 			from,
 			intoSnapshot,
