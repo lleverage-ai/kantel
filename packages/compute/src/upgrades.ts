@@ -154,7 +154,7 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 	 * isolate back; an outcome it can't tell is asked after (`settleSent`).
 	 */
 	async function sendUpgrade(
-		{ isolate, upgrade, machine, image, eligibleHosts, intoSnapshot, fromSnapshot }: UpgradePlan,
+		{ isolate, machine, image, eligibleHosts, intoSnapshot, fromSnapshot }: UpgradePlan,
 		{ operationId, starting }: Begun,
 	): Promise<{ readonly placement: UpgradedPlacement; readonly egress: SentEgress }> {
 		let egress: SentEgress;
@@ -165,7 +165,7 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 			throw error;
 		}
 		try {
-			const placement = await upgrade(
+			const placement = await backend.upgrade(
 				isolate.id,
 				{
 					sandboxId: isolate.id,
@@ -200,15 +200,15 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 	 * host answers.
 	 */
 	async function settleSent(sandboxId: string, operationId: string, unanswered: unknown): Promise<UpgradedPlacement> {
-		let outcome: UpgradeOutcome | undefined;
+		let outcome: UpgradeOutcome;
 		try {
-			outcome = await backend.settleUpgrade?.(sandboxId, operationId);
+			outcome = await backend.settleUpgrade(sandboxId, operationId);
 		} catch {
 			throw new KantelError("unavailable", UPGRADE_OUTCOME_UNKNOWN);
 		}
-		if (outcome?.state === "done") return outcome.placement;
+		if (outcome.state === "done") return outcome.placement;
 		await restoreUpgrade(sandboxId, operationId);
-		throw new KantelError("unavailable", `The upgrade didn't happen: ${outcome?.reason ?? messageOf(unanswered)}`);
+		throw new KantelError("unavailable", `The upgrade didn't happen: ${outcome.reason ?? messageOf(unanswered)}`);
 	}
 
 	/**
@@ -446,10 +446,7 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 		if (claim === undefined) return;
 		try {
 			await track([sandbox.id], async () => {
-				const outcome: UpgradeOutcome =
-					backend.settleUpgrade === undefined
-						? { state: "failed" }
-						: await backend.settleUpgrade(sandbox.id, operationId);
+				const outcome = await backend.settleUpgrade(sandbox.id, operationId);
 				if (outcome.state === "done") await commitUpgrade(sandbox.id, operationId, outcome.placement);
 				else await restoreUpgrade(sandbox.id, operationId);
 			});

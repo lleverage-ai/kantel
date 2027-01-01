@@ -1,6 +1,11 @@
 /** What the snapshot tests share: a stub backend whose snapshots have sizes, and saves as older gateways left them. */
 import { KantelError } from "@kantel/contracts";
-import type { SandboxBackend, SharedSnapshotBytes, TakenSnapshot } from "../src/backend.ts";
+import {
+	type SandboxBackend,
+	type SharedSnapshotBytes,
+	SNAPSHOT_KEEP_FEATURE,
+	type TakenSnapshot,
+} from "../src/backend.ts";
 import type { ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 
@@ -11,6 +16,17 @@ export async function refOf(store: ComputeStore, snapshotId: string): Promise<st
 	return ref;
 }
 
+/** `stub` with its host as one from before `snapshot.keep`: a save shares its source's bytes. */
+export const withoutKeep = (stub: SandboxBackend): SandboxBackend => ({
+	...stub,
+	keepSnapshot: async () => undefined,
+	capabilities: async () => {
+		const known = await stub.capabilities();
+		const older = (features: readonly string[] = []) => features.filter((each) => each !== SNAPSHOT_KEEP_FEATURE);
+		return { ...known, hosts: known.hosts.map((host) => ({ ...host, features: older(host.features) })) };
+	},
+});
+
 /**
  * The stub, its keeps and live saves `next.bytes` big (and with `next.unique`, that much their own and the files
  * `next.shared` names shared), recording the refs it deletes and counting live saves. `oldHost`: no `snapshot.keep`,
@@ -18,7 +34,7 @@ export async function refOf(store: ComputeStore, snapshotId: string): Promise<st
  * waits for it.
  */
 export function sizedBackend(options: { oldHost?: boolean } = {}) {
-	const stub = createStubBackend();
+	const stub = options.oldHost === true ? withoutKeep(createStubBackend()) : createStubBackend();
 	const next: { bytes: number; unique?: number; shared: (ref: string) => SharedSnapshotBytes[] } = {
 		bytes: 0,
 		shared: () => [],
@@ -33,12 +49,12 @@ export function sizedBackend(options: { oldHost?: boolean } = {}) {
 		sizeBytes: next.bytes,
 		...(next.unique === undefined ? {} : { uniqueBytes: next.unique, shared: next.shared(taken.ref) }),
 	});
-	const { keepSnapshot, ...withoutKeep } = stub;
 	const backend: SandboxBackend = {
-		...withoutKeep,
-		...(options.oldHost === true || keepSnapshot === undefined
-			? {}
-			: { keepSnapshot: async (ref: string) => sized((await keepSnapshot(ref)) ?? { ref, sizeBytes: 0 }) }),
+		...stub,
+		keepSnapshot: async (ref) => {
+			const kept = await stub.keepSnapshot(ref);
+			return kept === undefined ? undefined : sized(kept);
+		},
 		takeSnapshot: async (sandboxId, taking) => {
 			takes.count += 1;
 			const taken = sized(await stub.takeSnapshot(sandboxId, taking));

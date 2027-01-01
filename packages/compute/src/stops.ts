@@ -212,7 +212,7 @@ export function createStops(options: StopsOptions): Stops {
 		if (owed === undefined || pending.has(sandbox.id) || !owedDeleteEligible(sandbox)) return;
 		// One whose gateway went while at it is tried whatever its host: `error` if that is away, which a loss can settle. A
 		// lost one is deleted without its host, whose fence holds it (`destroyClaimed`).
-		if (sandbox.state === "error" && owed.previousState !== "lost" && backend.hostConnected !== undefined) {
+		if (sandbox.state === "error" && owed.previousState !== "lost") {
 			// Where its record names no host, its create's answer never seen, the one it was placed on.
 			const hostId = sandbox.hostId ?? (await backend.placedOn?.(sandbox.id).catch(() => undefined));
 			if (hostId !== undefined && !(await backend.hostConnected(hostId).catch(() => false))) {

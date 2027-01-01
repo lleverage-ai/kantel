@@ -58,7 +58,7 @@ export interface TemplateFleet {
 export function createTemplateFleet(options: TemplateFleetOptions): TemplateFleet {
 	const { backend } = options;
 
-	const runtimes = async (): Promise<TemplateRuntime[]> => (await backend.templateRuntimes?.()) ?? [];
+	const runtimes = (): Promise<TemplateRuntime[]> => backend.templateRuntimes();
 
 	/** What the cache is built for: each host's runtime, the hosts, and the sizes offered. */
 	const fleet = async (): Promise<Fleet> => {

@@ -3,7 +3,7 @@
 import { KantelError, placementReasonOf } from "@kantel/contracts";
 import { describe, expect, it } from "vitest";
 import type { Principal } from "../src/auth.ts";
-import type { BackendHost, SandboxBackend } from "../src/backend.ts";
+import type { BackendHost } from "../src/backend.ts";
 import { createHostRegistry } from "../src/host-registry.ts";
 import { createPoolRecords } from "../src/pools.ts";
 import { createMemoryStore, type StoredSandbox, type StoredSnapshot } from "../src/store.ts";
@@ -50,7 +50,6 @@ const SNAPSHOTS = [
 async function plans(
 	hosts: readonly Partial<BackendHost>[] = [{ id: "host_full" }, { id: "host_isolates", tiers: ["isolate"] }],
 	isolate: Partial<StoredSandbox> = {},
-	upgrades = true,
 ) {
 	const store = createMemoryStore();
 	const stub = createStubBackend();
@@ -59,13 +58,11 @@ async function plans(
 	if (its === undefined) throw new Error("the stub has no host");
 	const all = hosts.map((host) => ({ ...its, name: host.id ?? its.id, ...host }));
 	const types = [...new Set(all.flatMap((host) => host.tiers))];
-	const { upgrade: _upgrade, ...rest } = stub;
-	const upgrade: NonNullable<SandboxBackend["upgrade"]> = async () => {
-		throw new Error("a plan sends nothing");
-	};
 	const backend = {
-		...rest,
-		...(upgrades ? { upgrade } : {}),
+		...stub,
+		upgrade: async () => {
+			throw new Error("a plan sends nothing");
+		},
 		capabilities: async () => ({ ...base, types, hosts: all }),
 	};
 	const now = () => 1;
@@ -146,14 +143,13 @@ describe("an upgrade's plan", () => {
 		expect(await refusal((await plans()).plan(body))).toMatch(as);
 	});
 
-	it("refuses an isolate neither running nor stopped, and a deployment that can't, before anything else", async () => {
+	it("refuses an isolate neither running nor stopped, before anything else", async () => {
 		const wrong = { from: "gone" };
 		for (const state of ["starting", "stopping", "error"] as const) {
-			expect(await refusal((await plans(undefined, { state }, false)).plan(wrong))).toMatch(
+			expect(await refusal((await plans(undefined, { state })).plan(wrong))).toMatch(
 				new RegExp(`^conflict: The sandbox is ${state}`),
 			);
 		}
-		expect(await refusal((await plans(undefined, {}, false)).plan(wrong))).toMatch(/^not_supported: .*don't upgrade/);
 	});
 
 	it("refuses where no host runs microVMs, or none has its labels", async () => {

@@ -1241,15 +1241,14 @@ export interface SandboxBackend {
 	capabilities(): Promise<BackendCapabilities>;
 	/**
 	 * Whether one of its hosts is connected now (a sandbox's `hostReachable`); undefined for a host it doesn't have. Asked
-	 * for the sandboxes of every answer, so a connected host is answered without a read. Absent: every host it has always
-	 * is (the stub).
+	 * for the sandboxes of every answer, so a connected host is answered without a read.
 	 */
-	hostConnected?(hostId: string): Promise<boolean | undefined>;
+	hostConnected(hostId: string): Promise<boolean | undefined>;
 	/**
 	 * Whether one of its hosts is connected, waiting a few seconds for one whose connection has just dropped: hosts are
-	 * back in moments, and a call that needs one waits rather than fail. Absent: `hostConnected` is the answer.
+	 * back in moments, and a call that needs one waits rather than fail.
 	 */
-	hostReached?(hostId: string): Promise<boolean>;
+	hostReached(hostId: string): Promise<boolean>;
 	/**
 	 * Fences a lost host's sandboxes (`ComputeServiceOptions.hostLostAfterMs`): each of `sandboxIds` it has placed on
 	 * `hostId` is kept there as lost, and the host deletes it when it connects again, before it is used. Resolves once that
@@ -1303,11 +1302,11 @@ export interface SandboxBackend {
 	/**
 	 * Image patching: whether a `start` with `rebase` (and `rebaseTo`) can land now, checked before a running sandbox is
 	 * stopped for it. Rejects when it can't: the machine its disk is on isn't among `eligibleHosts`, doesn't patch
-	 * images (`not_supported`), or isn't on `rebaseTo` yet (`unavailable`). Absent where a backend has no versioned
-	 * images (a rebase there is a plain start). Answers whether the machine is running there, where its host says: a
-	 * sandbox recorded as `error` may still be, and is stopped before the rebase's cold boot.
+	 * images (`not_supported`), or isn't on `rebaseTo` yet (`unavailable`); never where a backend has no versioned images
+	 * (a rebase there is a plain start). Answers whether the machine is running there, where its host says: a sandbox
+	 * recorded as `error` may still be, and is stopped before the rebase's cold boot.
 	 */
-	prepareRebase?(
+	prepareRebase(
 		sandboxId: string,
 		options: { readonly eligibleHosts: readonly string[]; readonly rebaseTo?: string },
 	): Promise<{ readonly running?: boolean } | undefined>;
@@ -1349,18 +1348,18 @@ export interface SandboxBackend {
 	 * and the files are moved to it, up to `UPGRADE_MOVE_LIMITS`, the isolate held still meanwhile
 	 * (`ISOLATE_FREEZE_FEATURE`). Rejects, with the isolate as it was, when the microVM can't be made or the files can't
 	 * be moved; `upgradeOutcomeUnknown` when that isn't known (`settleUpgrade` says). Sent again with the same
-	 * `operationId`, it answers the first's outcome. Absent: isolates aren't upgraded here (`not_supported`). From a
-	 * snapshot (`spec.intoSnapshot`) the microVM goes on the snapshot's host, as a create from it does: its own host
-	 * when that holds it, else that host with the files moved there.
+	 * `operationId`, it answers the first's outcome. From a snapshot (`spec.intoSnapshot`) the microVM goes on the
+	 * snapshot's host, as a create from it does: its own host when that holds it, else that host with the files moved
+	 * there.
 	 */
-	upgrade?(sandboxId: string, spec: UpgradeSpec, operationId: string): Promise<UpgradedPlacement>;
+	upgrade(sandboxId: string, spec: UpgradeSpec, operationId: string): Promise<UpgradedPlacement>;
 	/**
 	 * The outcome of upgrade `operationId` (`upgrade`'s third argument), for one whose answer was lost: once one under
 	 * way has ended, done with its microVM, or failed, rolled back (any microVM made for it deleted, the isolate as it
 	 * was) so that it can't land later. Each upgrade is done at most once by its ID. Rejects `unavailable` while it can't
-	 * be told (the host away). Absent with `upgrade` absent.
+	 * be told (the host away).
 	 */
-	settleUpgrade?(sandboxId: string, operationId: string): Promise<UpgradeOutcome>;
+	settleUpgrade(sandboxId: string, operationId: string): Promise<UpgradeOutcome>;
 	/**
 	 * Moves a microVM to another host in its pool (`POST /sandboxes/{id}/move`), with its ID, disk and sticky disks'
 	 * copies, and starts it there as `spec` boots it, cold, on its disk: answers its placement there, running. A running
@@ -1451,9 +1450,9 @@ export interface SandboxBackend {
 	exec(sandboxId: string, request: ExecRequest): Promise<ExecResult>;
 	/**
 	 * Kills a running command by its `ExecRequest.commandId`, and what it started. It throws `not_supported` where the
-	 * sandbox can't stop a command (a host too old). Absent, a command is stopped only by its `signal`.
+	 * sandbox can't stop a command (a host too old).
 	 */
-	killCommand?(sandboxId: string, commandId: string): Promise<void>;
+	killCommand(sandboxId: string, commandId: string): Promise<void>;
 	/**
 	 * A detached command's result once it has ended; while it runs, its output so far (`CommandProgress`) where the
 	 * backend keeps it, else `undefined`; `not_found` once the backend no longer knows it. Absent, or `not_supported`, a
@@ -1529,18 +1528,17 @@ export interface SandboxBackend {
 	 * backend does with automatic snapshots (a host prunes them, and removes them with their sandbox), and deleting
 	 * either ref leaves the other. `ref` stays as it was. The answer's `memory` is whether the new ref holds memory (an
 	 * older automatic snapshot may have lost its own); absent, as `ref` does. It throws `not_found` once `ref`'s bytes are
-	 * gone. Absent, or answering `undefined` (a routed backend whose `ref` is on a backend without it, or a host too old
-	 * to keep a copy): the saved snapshot shares its source's ref, as before there were copies, and on such a host goes
-	 * when the host drops the source's bytes.
+	 * gone. Answering `undefined` (a host too old to keep a copy): the saved snapshot shares its source's ref, as before
+	 * there were copies, and goes when the host drops the source's bytes.
 	 */
-	keepSnapshot?(ref: string): Promise<TakenSnapshot | undefined>;
+	keepSnapshot(ref: string): Promise<TakenSnapshot | undefined>;
 	/**
 	 * The full size of each snapshot on a host now (all its files, shared ones included), by ref: what the periodic
 	 * refresh reads (`snapshot.list`), asked for when a host's limit on saved bytes must count a save recorded before
 	 * full sizes were (`savedBytesOver`). `undefined` when the host doesn't measure its snapshots, whose recorded sizes
-	 * then count no file for one holder only. Throws when the host can't answer. Absent: the same as `undefined`.
+	 * then count no file for one holder only. Throws when the host can't answer.
 	 */
-	snapshotSizes?(hostId: string): Promise<ReadonlyMap<string, number> | undefined>;
+	snapshotSizes(hostId: string): Promise<ReadonlyMap<string, number> | undefined>;
 	/** As `listFiles`, in a snapshot. */
 	listSnapshotFiles(ref: string, path: string, page?: FilesPage): Promise<BackendFileList>;
 	readSnapshotFile(ref: string, path: string): Promise<Uint8Array>;
@@ -1602,52 +1600,44 @@ export interface SandboxBackend {
 	updateSecrets?(sandboxId: string, version: number): Promise<void>;
 	/**
 	 * The sandbox's env changed (an environment attached or detached): the host keeps the new one, and a running
-	 * microVM's guest rewrites its env file so new shells see it. Absent, the sandbox gets it when it next boots.
+	 * microVM's guest rewrites its env file so new shells see it. A host too old for it does nothing: the sandbox gets it
+	 * when it next boots.
 	 */
-	updateEnv?(sandboxId: string, env: { readonly [name: string]: string }): Promise<void>;
+	updateEnv(sandboxId: string, env: { readonly [name: string]: string }): Promise<void>;
 	/**
 	 * The sandbox's host-side Git signing key changed (set, rotated, updated, detached or removed): the host drops its
 	 * cached private key, enforces the version floor and updates a running microVM's signing config.
 	 */
 	updateSigning?(sandboxId: string, signing: BackendGitSigning | null, version: number): Promise<void>;
-	/**
-	 * The runtime of each host that can build and boot template snapshots, one entry a host. Absent (with `buildTemplate`
-	 * and `deleteTemplateSnapshot`), the backend has no templates, and their routes answer `not_supported`.
-	 */
-	templateRuntimes?(): Promise<TemplateRuntime[]>;
+	/** The runtime of each host that can build and boot template snapshots, one entry a host. */
+	templateRuntimes(): Promise<TemplateRuntime[]>;
 	/**
 	 * Builds a template snapshot on `spec.hostId`; rejects with why when the build or its setup fails, and `exhausted`
 	 * when the host has no room for the build now (it is tried again later).
 	 */
-	buildTemplate?(spec: TemplateBuildSpec): Promise<BuiltTemplate>;
+	buildTemplate(spec: TemplateBuildSpec): Promise<BuiltTemplate>;
 	/**
 	 * Deletes a template snapshot's bytes from its host, resolving once they are gone, or were never there. Never a user
 	 * snapshot's (`deleteSnapshot`).
 	 */
-	deleteTemplateSnapshot?(bytes: TemplateSnapshotBytes): Promise<void>;
+	deleteTemplateSnapshot(bytes: TemplateSnapshotBytes): Promise<void>;
 	/** The super-admin revoked a host: refuse its credential and drop its connection. Absent, nothing to do. */
 	revokeHost?(hostId: string): Promise<void>;
-	/**
-	 * Makes a running sandbox's copy of a sticky disk the disk's `version`, on its host (`sticky.commit`). Absent: the
-	 * backend has no sticky disks.
-	 */
-	commitStickyDisk?(sandboxId: string, diskId: string, version: string): Promise<CommittedStickyDisk>;
+	/** Makes a running sandbox's copy of a sticky disk the disk's `version`, on its host (`sticky.commit`). */
+	commitStickyDisk(sandboxId: string, diskId: string, version: string): Promise<CommittedStickyDisk>;
 	/**
 	 * Deletes a sticky disk's versions from every connected host that runs sticky disks; idempotent. Answers the hosts
 	 * that may hold some still: those away, and those the delete failed on. One revoked is never asked nor named.
 	 */
-	deleteStickyDisk?(diskId: string): Promise<readonly string[]>;
+	deleteStickyDisk(diskId: string): Promise<readonly string[]>;
 	/**
 	 * Has a host fetch a version of a disk store object from the hosts that hold it (`disk.fetch`), with where it is and a
 	 * grant naming the host; resolves once the fetch has started. `not_supported` for a host that doesn't fetch from its
 	 * peers. Absent: the backend's hosts don't sync.
 	 */
 	fetchDisk?(hostId: string, fetch: BackendDiskFetch): Promise<void>;
-	/**
-	 * What each connected host last reported holding of sticky disks. Absent: the backend doesn't say, and the catalogue
-	 * keeps every version.
-	 */
-	stickyHoldings?(): Promise<readonly BackendStickyHoldings[]>;
+	/** What each connected host last reported holding of sticky disks. The catalogue keeps every version of one not here. */
+	stickyHoldings(): Promise<readonly BackendStickyHoldings[]>;
 	/**
 	 * Asks a connected host to update its host agent to `latestVersion`, answering once it has the new one in place,
 	 * with the version it's moving to. Absent: hosts aren't updated from the control plane (the stub).

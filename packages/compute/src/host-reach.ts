@@ -32,7 +32,6 @@ export function createHostReach(options: { readonly backend: SandboxBackend }): 
 	): Promise<Pick<Sandbox, "hostReachable">> {
 		const id = sandbox.hostId;
 		if (id === undefined) return {};
-		if (backend.hostConnected === undefined) return { hostReachable: true };
 		let read = reach.get(id);
 		if (read === undefined) {
 			// One that can't be read says nothing: it's left as reachable rather than failing the answer.
@@ -43,8 +42,7 @@ export function createHostReach(options: { readonly backend: SandboxBackend }): 
 	}
 
 	/** Whether a host is connected now, or is back within moments of its connection dropping (`hostReached`). */
-	const hostBack = async (hostId: string): Promise<boolean> =>
-		(await backend.hostReached?.(hostId).catch(() => undefined)) ?? false;
+	const hostBack = (hostId: string): Promise<boolean> => backend.hostReached(hostId).catch(() => false);
 
 	/**
 	 * Whether a call that needs the sandbox's machine can reach it: refused while its host isn't connected, once a host

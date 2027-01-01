@@ -106,7 +106,7 @@ function recordingBackend(
 		updateEnv: async (sandboxId, env) => {
 			await envHook?.(env);
 			recorded.envs.push({ sandboxId, env: { ...env } });
-			await stub.updateEnv?.(sandboxId, env);
+			await stub.updateEnv(sandboxId, env);
 		},
 	};
 	return { backend, recorded };

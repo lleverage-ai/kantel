@@ -365,6 +365,7 @@ describe("a delete whose gateway goes", () => {
 		const first = gateway({ destroy: slow.destroy });
 		const second = gateway({
 			hostConnected: async () => false,
+			hostReached: async () => false,
 			destroy: async () => {
 				throw new KantelError("unavailable", "Host is not connected");
 			},

@@ -1062,7 +1062,7 @@ describe("the compute API on kantel-host hosts", () => {
 				},
 			}),
 		);
-		const reported = async () => (await backend.stickyHoldings?.())?.find((report) => report.hostId === hostId);
+		const reported = async () => (await backend.stickyHoldings())?.find((report) => report.hostId === hostId);
 		while ((await reported())?.disks === undefined) await new Promise((resolve) => setTimeout(resolve, 1));
 		expect((await reported())?.disks).toEqual([
 			{
@@ -1199,13 +1199,13 @@ describe("a restart on the latest base, checked with the host first", () => {
 		const sandbox = await root.createSandbox({ type: "microvm", wait: true });
 		const sent = () => host.params.filter((call) => call.method === "sandbox.env").map((call) => call.params);
 
-		await backend.updateEnv?.(sandbox.id, { GH_TOKEN: "kph_attached", "WITH SPACE": 'a "b"\n' });
-		await backend.updateEnv?.(sandbox.id, {});
+		await backend.updateEnv(sandbox.id, { GH_TOKEN: "kph_attached", "WITH SPACE": 'a "b"\n' });
+		await backend.updateEnv(sandbox.id, {});
 		expect(sent()).toEqual([
 			{ sandboxId: sandbox.id, env: { GH_TOKEN: "kph_attached", "WITH SPACE": 'a "b"\n' } },
 			{ sandboxId: sandbox.id, env: {} },
 		]);
-		await expect(backend.updateEnv?.("sbx_nope", { A: "1" })).rejects.toMatchObject({ code: "not_found" });
+		await expect(backend.updateEnv("sbx_nope", { A: "1" })).rejects.toMatchObject({ code: "not_found" });
 	});
 
 	it("sends no env to a host from before sandbox.env: the sandbox has it from its next boot", async () => {
@@ -1216,7 +1216,7 @@ describe("a restart on the latest base, checked with the host first", () => {
 		await host.online();
 		while (!service.hub.connected(hostId)) await new Promise((resolve) => setTimeout(resolve, 1));
 		const sandbox = await root.createSandbox({ type: "microvm", wait: true });
-		await backend.updateEnv?.(sandbox.id, { A: "1" });
+		await backend.updateEnv(sandbox.id, { A: "1" });
 		expect(host.calls).not.toContain("sandbox.env");
 	});
 
@@ -1242,7 +1242,7 @@ describe("a restart on the latest base, checked with the host first", () => {
 		await host.online();
 		const sandbox = await root.createSandbox({ type: "microvm", wait: true });
 		const prepare = (rebaseTo?: string, eligibleHosts: readonly string[] = [hostId]) =>
-			backend.prepareRebase?.(sandbox.id, { eligibleHosts, ...(rebaseTo === undefined ? {} : { rebaseTo }) });
+			backend.prepareRebase(sandbox.id, { eligibleHosts, ...(rebaseTo === undefined ? {} : { rebaseTo }) });
 
 		// Image patching off on the host.
 		await expect(prepare("host-images-20261104.2")).rejects.toMatchObject({ code: "not_supported" });
@@ -1394,7 +1394,7 @@ describe("saving a stopped sandbox on a host", () => {
 	it("reads each snapshot's full size from a host that measures them, for a limit on saved bytes", async () => {
 		const { hostId, host, backend } = await connected(["snapshot-keep", "snapshot-sizes"]);
 		host.listing = [{ id: "snap_1", sizeBytes: 61 }, { id: "snap_2", sizeBytes: 5 }, { id: "snap_3" }];
-		expect(await backend.snapshotSizes?.(hostId)).toEqual(
+		expect(await backend.snapshotSizes(hostId)).toEqual(
 			new Map([
 				[`${hostId}/snap_1`, 61],
 				[`${hostId}/snap_2`, 5],
@@ -1403,13 +1403,13 @@ describe("saving a stopped sandbox on a host", () => {
 		expect(host.params.filter((call) => call.method === "snapshot.list").at(-1)?.params).toEqual({ sandboxId: "" });
 		// A host that can't answer: an error, not a guess.
 		host.listRefusal = true;
-		await expect(backend.snapshotSizes?.(hostId)).rejects.toMatchObject({ code: "unavailable" });
+		await expect(backend.snapshotSizes(hostId)).rejects.toMatchObject({ code: "unavailable" });
 	});
 
 	it("says nothing of snapshots' full sizes for a host that doesn't measure them, and doesn't ask it", async () => {
 		const { hostId, host, backend } = await connected(["snapshot-keep"]);
 		const asked = host.calls.filter((method) => method === "snapshot.list").length;
-		expect(await backend.snapshotSizes?.(hostId)).toBeUndefined();
+		expect(await backend.snapshotSizes(hostId)).toBeUndefined();
 		expect(host.calls.filter((method) => method === "snapshot.list")).toHaveLength(asked);
 	});
 

@@ -131,13 +131,13 @@ describe("sticky disks", () => {
 		const tom = setUp(true, (backend) => ({
 			...backend,
 			async commitStickyDisk(sandboxId, diskId, version) {
-				const committed = await (backend.commitStickyDisk?.(sandboxId, diskId, version) ?? Promise.reject(new Error()));
+				const committed = await (backend.commitStickyDisk(sandboxId, diskId, version) ?? Promise.reject(new Error()));
 				await during?.();
 				return committed;
 			},
 			async deleteStickyDisk(diskId) {
 				deleted.push(diskId);
-				return (await backend.deleteStickyDisk?.(diskId)) ?? [];
+				return (await backend.deleteStickyDisk(diskId)) ?? [];
 			},
 		}));
 		const disk = await tom.createStickyDisk({ name: "cache", sizeGb: 10 });
@@ -198,7 +198,7 @@ describe("sticky disks", () => {
 			...backend,
 			stickyHoldings: async () => reports,
 			async commitStickyDisk(sandboxId, diskId, version) {
-				const committed = await (backend.commitStickyDisk?.(sandboxId, diskId, version) ?? Promise.reject(new Error()));
+				const committed = await (backend.commitStickyDisk(sandboxId, diskId, version) ?? Promise.reject(new Error()));
 				return digest === undefined ? committed : { ...committed, mapDigest: digest };
 			},
 		}));
@@ -292,7 +292,7 @@ describe("sticky disks", () => {
 			async deleteStickyDisk(diskId) {
 				if (!host.online) return ["host_away"];
 				host.deleted.push(diskId);
-				return (await backend.deleteStickyDisk?.(diskId)) ?? [];
+				return (await backend.deleteStickyDisk(diskId)) ?? [];
 			},
 		}));
 		const disk = await tom.createStickyDisk({ name: "cache", sizeGb: 10 });

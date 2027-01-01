@@ -212,7 +212,7 @@ describe("a command on a gateway with shared state", () => {
 					.commandOutput?.(sandbox.id, started.id, "stdout", { offset: 0, length: 64 })
 					// FakeHost answers unsupported for exec.output, after `callForCommand` has dispatched to the host.
 					.catch(() => undefined),
-			() => backend.killCommand?.(sandbox.id, started.id),
+			() => backend.killCommand(sandbox.id, started.id),
 		]) {
 			sql.reset();
 			await call();

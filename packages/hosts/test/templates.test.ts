@@ -155,7 +155,7 @@ describe("host backend templates", () => {
 			joinedAt: 1,
 			facts: { ...facts(), ...RUNTIME },
 		});
-		expect(await backend.templateRuntimes?.()).toEqual([
+		expect(await backend.templateRuntimes()).toEqual([
 			{ hostId: "host_new", kernel: RUNTIME.guestKernel, firecracker: RUNTIME.firecracker },
 			{ hostId: "host_old", kernel: "unknown", firecracker: "unknown" },
 		]);
@@ -165,7 +165,7 @@ describe("host backend templates", () => {
 		const { store, service, backend } = await setup();
 		await addHost(store, service, "host_a");
 		const other = await addHost(store, service, "host_b");
-		const built = await backend.buildTemplate?.(buildSpec("host_b"));
+		const built = await backend.buildTemplate(buildSpec("host_b"));
 		expect(built).toEqual({ ref: "host_b/tsn_1", hostId: "host_b", imageDigest: "sha256:feed", sizeBytes: 42 });
 		const call = other.calls.find((each) => each.method === "template.build");
 		// The base image's name and digest, which the host pulls from its operator's registry: nothing it builds.
@@ -195,14 +195,14 @@ describe("host backend templates", () => {
 			egress: { mode: "proxy", grants: [{ action: "allow", host: "api.github.com", paths: ["/repos/**"] }] },
 		});
 		// The default channel with no digest published yet: the image's name alone, for the host's own sandbox image.
-		await backend.buildTemplate?.({ ...buildSpec("host_b"), baseDigest: "" });
+		await backend.buildTemplate({ ...buildSpec("host_b"), baseDigest: "" });
 		const second = other.calls.filter((each) => each.method === "template.build")[1]?.params;
 		expect(second).toMatchObject({ baseImage: "kantel/sandbox" });
 		expect(second !== undefined && "baseDigest" in second).toBe(false);
-		await backend.deleteTemplateSnapshot?.({ snapshotId: "tsn_1", hostId: "host_b", ref: "host_b/tsn_1" });
+		await backend.deleteTemplateSnapshot({ snapshotId: "tsn_1", hostId: "host_b", ref: "host_b/tsn_1" });
 		expect(other.calls.at(-1)).toEqual({ method: "template.delete", params: { snapshotId: "tsn_1" } });
 		// A build whose answer never came has no ref: its bytes, if it made them, are deleted by its ID on its host.
-		await backend.deleteTemplateSnapshot?.({ snapshotId: "tsn_2", hostId: "host_b" });
+		await backend.deleteTemplateSnapshot({ snapshotId: "tsn_2", hostId: "host_b" });
 		expect(other.calls.at(-1)).toEqual({ method: "template.delete", params: { snapshotId: "tsn_2" } });
 	});
 
@@ -212,9 +212,9 @@ describe("host backend templates", () => {
 		const cpu = { vendor: "AuthenticAMD", family: 25, model: 97, featuresHash: "sha256:0123456789abcdef" };
 		const runtime = "firecracker=v1.17.0;kernel=6.1.102+0123456789ab;image=host-images-20261103;sticky=4";
 		host.madeOn = { cpu, runtime };
-		expect(await backend.buildTemplate?.(buildSpec("host_a"))).toMatchObject({ cpu, runtime });
+		expect(await backend.buildTemplate(buildSpec("host_a"))).toMatchObject({ cpu, runtime });
 		host.madeOn = { cpu: { ...cpu, model: "97" }, runtime: "" };
-		const odd = await backend.buildTemplate?.(buildSpec("host_a"));
+		const odd = await backend.buildTemplate(buildSpec("host_a"));
 		expect(odd).not.toHaveProperty("cpu");
 		expect(odd).not.toHaveProperty("runtime");
 		expect(unlikeSamples()).toEqual(["template.build result.cpu.model"]);
@@ -223,19 +223,19 @@ describe("host backend templates", () => {
 	it("builds on an account's own host only for that account, and gives it no attribution key", async () => {
 		const { store, service, backend } = await setup();
 		const own = await addHost(store, service, "host_own", { accountId: "acc_a" });
-		await expect(backend.buildTemplate?.(buildSpec("host_own", "acc_b"))).rejects.toSatisfy((error) =>
+		await expect(backend.buildTemplate(buildSpec("host_own", "acc_b"))).rejects.toSatisfy((error) =>
 			isKantelError(error, "unavailable"),
 		);
 		expect(own.calls.some((each) => each.method === "template.build")).toBe(false);
-		await backend.buildTemplate?.(buildSpec("host_own", "acc_a"));
+		await backend.buildTemplate(buildSpec("host_own", "acc_a"));
 		const params = own.calls.find((each) => each.method === "template.build")?.params as { egress?: object };
 		expect(params.egress).not.toHaveProperty("attributionKey");
-		await expect(backend.buildTemplate?.(buildSpec("host_nowhere"))).rejects.toSatisfy((error) =>
+		await expect(backend.buildTemplate(buildSpec("host_nowhere"))).rejects.toSatisfy((error) =>
 			isKantelError(error, "not_found"),
 		);
 		// A host from before egress grants (and templates) is sent no build.
 		await addHost(store, service, "host_old", { old: true });
-		await expect(backend.buildTemplate?.(buildSpec("host_old"))).rejects.toSatisfy((error) =>
+		await expect(backend.buildTemplate(buildSpec("host_old"))).rejects.toSatisfy((error) =>
 			isKantelError(error, "not_supported"),
 		);
 	});
@@ -733,12 +733,12 @@ describe("templates' custom images", () => {
 		const { store, service, backend } = await setup();
 		const plain = await addHost(store, service, "host_plain", { freeMemoryMiB: 30_000 });
 		const builder = await addHost(store, service, "host_builder", { images: true });
-		expect(await backend.templateRuntimes?.()).toEqual([
+		expect(await backend.templateRuntimes()).toEqual([
 			{ hostId: "host_plain", kernel: RUNTIME.guestKernel, firecracker: RUNTIME.firecracker },
 			{ hostId: "host_builder", kernel: RUNTIME.guestKernel, firecracker: RUNTIME.firecracker, customImages: true },
 		]);
 		// A host without the builder would drop `image` and build the base: it is sent nothing.
-		await expect(backend.buildTemplate?.({ ...buildSpec("host_plain"), image })).rejects.toSatisfy((error) =>
+		await expect(backend.buildTemplate({ ...buildSpec("host_plain"), image })).rejects.toSatisfy((error) =>
 			isKantelError(error, "not_supported"),
 		);
 		expect(plain.calls.some((call) => call.method === "template.build")).toBe(false);
@@ -752,7 +752,7 @@ describe("templates' custom images", () => {
 						sizeBytes: 7,
 					}
 				: undefined;
-		const built = await backend.buildTemplate?.({ ...buildSpec("host_builder"), image });
+		const built = await backend.buildTemplate({ ...buildSpec("host_builder"), image });
 		expect(built).toEqual({
 			ref: "host_builder/tsn_1",
 			hostId: "host_builder",
@@ -787,7 +787,7 @@ describe("templates' custom images", () => {
 		const copier = await addHost(store, service, "host_copier", { images: true, imageCopies: true });
 		const copy = { rootfsKey: "f".repeat(64), imageDigest: `sha256:${"c".repeat(64)}` };
 		// A host from before copies would drop `copy`, and might build or pull another image: it is sent nothing.
-		await expect(backend.buildTemplate?.({ ...buildSpec("host_older"), image, copy })).rejects.toSatisfy((error) =>
+		await expect(backend.buildTemplate({ ...buildSpec("host_older"), image, copy })).rejects.toSatisfy((error) =>
 			isKantelError(error, "not_supported"),
 		);
 		expect(older.calls.some((call) => call.method === "template.build")).toBe(false);
@@ -795,7 +795,7 @@ describe("templates' custom images", () => {
 			method === "template.build"
 				? { ref: "tsn_1", imageDigest: copy.imageDigest, rootfsKey: copy.rootfsKey, source: "dockerfile", sizeBytes: 7 }
 				: undefined;
-		expect(await backend.buildTemplate?.({ ...buildSpec("host_copier"), image, copy })).toMatchObject(copy);
+		expect(await backend.buildTemplate({ ...buildSpec("host_copier"), image, copy })).toMatchObject(copy);
 		expect(copier.calls.find((call) => call.method === "template.build")?.params).toMatchObject({ image, copy });
 	});
 });
@@ -806,7 +806,7 @@ describe("hosts from before templates", () => {
 		// The older host (which would drop `template` and boot the default image) has the most room: placement's first pick.
 		const older = await addHost(store, service, "host_older", { templates: false, freeMemoryMiB: 30_000 });
 		const newer = await addHost(store, service, "host_newer");
-		expect((await backend.templateRuntimes?.())?.map((runtime) => runtime.hostId)).toEqual(["host_newer"]);
+		expect((await backend.templateRuntimes())?.map((runtime) => runtime.hostId)).toEqual(["host_newer"]);
 		for (const sandboxId of ["sbx_tpl_1", "sbx_tpl_2", "sbx_tpl_3"]) {
 			expect((await service.sandboxes.create({ tier: "microvm", sandboxId, template: TEMPLATE })).hostId).toBe(
 				"host_newer",
@@ -821,7 +821,7 @@ describe("hosts from before templates", () => {
 		).rejects.toSatisfy(
 			(error) => isKantelError(error, "not_supported") && error.details?.reason === "no_host_for_template",
 		);
-		await expect(backend.buildTemplate?.(buildSpec("host_older"))).rejects.toSatisfy((error) =>
+		await expect(backend.buildTemplate(buildSpec("host_older"))).rejects.toSatisfy((error) =>
 			isKantelError(error, "not_supported"),
 		);
 		expect(older.calls.map((call) => call.method)).toEqual(["sandbox.create"]);
@@ -838,12 +838,12 @@ describe("a template build its host can't take now", () => {
 				(error: unknown) => (isKantelError(error) ? `${error.code} ${String(error.details?.reason)}` : String(error)),
 			);
 		await addHost(store, service, "host_draining", { draining: true });
-		expect(await reasonOf(backend.buildTemplate?.(buildSpec("host_draining")))).toBe("unavailable host_unavailable");
+		expect(await reasonOf(backend.buildTemplate(buildSpec("host_draining")))).toBe("unavailable host_unavailable");
 		await addHost(store, service, "host_small", { freeMemoryMiB: 100 });
-		expect(await reasonOf(backend.buildTemplate?.(buildSpec("host_small")))).toBe("exhausted insufficient_capacity");
+		expect(await reasonOf(backend.buildTemplate(buildSpec("host_small")))).toBe("exhausted insufficient_capacity");
 		await addHost(store, service, "host_gone");
 		service.hub.disconnect("host_gone", 1001, "gone");
-		expect(await reasonOf(backend.buildTemplate?.(buildSpec("host_gone")))).toBe("unavailable host_unavailable");
+		expect(await reasonOf(backend.buildTemplate(buildSpec("host_gone")))).toBe("unavailable host_unavailable");
 	});
 });
 
@@ -886,7 +886,7 @@ describe("a template build's room on its host", () => {
 						finish = resolve;
 					})
 				: undefined;
-		const first = backend.buildTemplate?.(buildSpec("host_a"));
+		const first = backend.buildTemplate(buildSpec("host_a"));
 		await tick();
 		// The host is told the disk the hold counts.
 		expect(host.calls.find((call) => call.method === "template.build")?.params).toMatchObject({
@@ -895,7 +895,7 @@ describe("a template build's room on its host", () => {
 			diskGiB: 20,
 		});
 		// Another build (another runtime's, say) and a create both wait for room.
-		await expect(backend.buildTemplate?.({ ...buildSpec("host_a"), snapshotId: "tsn_2" })).rejects.toSatisfy((error) =>
+		await expect(backend.buildTemplate({ ...buildSpec("host_a"), snapshotId: "tsn_2" })).rejects.toSatisfy((error) =>
 			isKantelError(error, "exhausted"),
 		);
 		await expect(service.sandboxes.create({ tier: "microvm" })).rejects.toSatisfy((error) =>
@@ -938,7 +938,7 @@ describe("a template build's room on its host", () => {
 						finish = resolve;
 					})
 				: undefined;
-		const first = backend.buildTemplate?.(buildSpec("host_a"));
+		const first = backend.buildTemplate(buildSpec("host_a"));
 		await tick();
 		await expect(service.sandboxes.create({ tier: "microvm" })).rejects.toSatisfy((error) =>
 			isKantelError(error, "exhausted"),
@@ -954,13 +954,13 @@ describe("a template build's room on its host", () => {
 		const host = await addHost(store, service, "host_a", { freeMemoryMiB: 3000 });
 		host.refuse = (method) =>
 			method === "template.build" ? { code: "failed", message: "The setup exited with 1" } : undefined;
-		await expect(backend.buildTemplate?.(buildSpec("host_a"))).rejects.toSatisfy((error) =>
+		await expect(backend.buildTemplate(buildSpec("host_a"))).rejects.toSatisfy((error) =>
 			isKantelError(error, "unavailable"),
 		);
 		host.refuse = undefined;
-		await expect(backend.buildTemplate?.(buildSpec("host_a"))).resolves.toMatchObject({ ref: "host_a/tsn_1" });
+		await expect(backend.buildTemplate(buildSpec("host_a"))).resolves.toMatchObject({ ref: "host_a/tsn_1" });
 		await expect(
-			backend.buildTemplate?.({ ...buildSpec("host_a"), shape: { vcpus: 2, memoryMb: 262_144 } }),
+			backend.buildTemplate({ ...buildSpec("host_a"), shape: { vcpus: 2, memoryMb: 262_144 } }),
 		).rejects.toSatisfy((error) => isKantelError(error, "not_supported"));
 		expect(host.calls.filter((call) => call.method === "template.build")).toHaveLength(2);
 		// Neither build holds anything now.
@@ -968,7 +968,7 @@ describe("a template build's room on its host", () => {
 		// A host making only its named sizes builds none of another shape.
 		const named = await addHost(store, service, "host_named", { custom: false });
 		await expect(
-			backend.buildTemplate?.({ ...buildSpec("host_named"), shape: { vcpus: 1, memoryMb: 1024 } }),
+			backend.buildTemplate({ ...buildSpec("host_named"), shape: { vcpus: 1, memoryMb: 1024 } }),
 		).rejects.toSatisfy((error) => isKantelError(error, "not_supported"));
 		expect(named.calls.some((call) => call.method === "template.build")).toBe(false);
 	});
@@ -981,12 +981,12 @@ describe("a template build's room on its host", () => {
 			method === "template.build"
 				? { code: "capacity", message: "this host hasn't 2048 MiB free to build the template now" }
 				: undefined;
-		await expect(backend.buildTemplate?.(buildSpec("host_a"))).rejects.toSatisfy((error) =>
+		await expect(backend.buildTemplate(buildSpec("host_a"))).rejects.toSatisfy((error) =>
 			isKantelError(error, "exhausted"),
 		);
 		// Nothing is left held here: the next try goes to the host again, and is built when it has room.
 		host.refuse = undefined;
-		await expect(backend.buildTemplate?.(buildSpec("host_a"))).resolves.toMatchObject({ ref: "host_a/tsn_1" });
+		await expect(backend.buildTemplate(buildSpec("host_a"))).resolves.toMatchObject({ ref: "host_a/tsn_1" });
 		expect(host.calls.filter((call) => call.method === "template.build")).toHaveLength(2);
 	});
 });

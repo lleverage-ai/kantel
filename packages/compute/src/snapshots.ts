@@ -256,7 +256,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 	 */
 	async function requireSnapshotHostReachable(ref: string): Promise<void> {
 		const hostId = refHost(ref);
-		if (hostId === undefined || backend.hostConnected === undefined) return;
+		if (hostId === undefined) return;
 		if ((await backend.hostConnected(hostId).catch(() => undefined)) !== false) return;
 		if (!(await hostBack(hostId))) throw hostNotConnected();
 	}
@@ -646,7 +646,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 				if (source !== undefined) {
 					const from = readyRef(source);
 					await requireSnapshotHostReachable(from);
-					const kept = await backend.keepSnapshot?.(from);
+					const kept = await backend.keepSnapshot(from);
 					// Sharing its source's bytes, it names them as its source does.
 					ref = kept?.ref ?? source.ref ?? from;
 					takenOn = kept === undefined ? source.hostId : kept.hostId;

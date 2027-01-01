@@ -143,7 +143,7 @@ export function createTemplateBuilds(options: TemplateBuildsOptions): TemplateBu
 			);
 			if (started === undefined) return;
 			try {
-				const built = await (backend.buildTemplate as NonNullable<SandboxBackend["buildTemplate"]>)(
+				const built = await backend.buildTemplate(
 					await buildSpecOf(template, entry, base, shape, custom, runtime.hostId, entry.keyHash),
 				);
 				// A custom image's key covers the digest its build made (or resolved), which its host must name, and a pinned
@@ -294,7 +294,7 @@ export function createTemplateBuilds(options: TemplateBuildsOptions): TemplateBu
 				(async () => {
 					try {
 						// Under the hash it was claimed and built under, which its bytes on its first host record.
-						const built = await (backend.buildTemplate as NonNullable<SandboxBackend["buildTemplate"]>)({
+						const built = await backend.buildTemplate({
 							...(await buildSpecOf(template, entry, base, shape, custom, hostId, claimHashOf(entry))),
 							...(copy === undefined ? {} : { copy }),
 						});
@@ -302,7 +302,7 @@ export function createTemplateBuilds(options: TemplateBuildsOptions): TemplateBu
 						// A copy that says it is over another image (a host that didn't keep to `copy`) is deleted: no create may
 						// start from it as the entry.
 						if (copy !== undefined && (built.imageDigest !== copy.imageDigest || built.rootfsKey !== copy.rootfsKey)) {
-							await backend.deleteTemplateSnapshot?.({ snapshotId: entry.id, hostId, ref: built.ref });
+							await backend.deleteTemplateSnapshot({ snapshotId: entry.id, hostId, ref: built.ref });
 						}
 					} catch (error) {
 						copyAgain.set(

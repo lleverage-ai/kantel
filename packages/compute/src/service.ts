@@ -758,7 +758,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		features: {
 			accountHosts: options.accountHosts === true,
 			mounts: mounts !== undefined,
-			stickyDisks: options.stickyDisks === true && backend.commitStickyDisk !== undefined,
+			stickyDisks: options.stickyDisks === true,
 			templates: templates.enabled,
 			images: options.baseImages !== undefined,
 			githubRunners: runnerSettings !== undefined,

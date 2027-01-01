@@ -256,6 +256,7 @@ describe("owed deletes", () => {
 		const backend: SandboxBackend = {
 			...base,
 			hostConnected: async () => hostUp,
+			hostReached: async () => hostUp,
 			destroy: async (sandboxId, opts) => {
 				destroyCalls++;
 				if (!hostUp) throw new KantelError("unavailable", "Host is not connected");
@@ -298,7 +299,6 @@ describe("owed deletes", () => {
 		let destroyCalls = 0;
 		const backend: SandboxBackend = {
 			...base,
-			hostConnected: async () => true,
 			destroy: async (sandboxId, opts) => {
 				destroyCalls++;
 				await base.destroy(sandboxId, opts);

@@ -354,7 +354,7 @@ describe("gitSigning placement and live updates", () => {
 		expect(isoHost.fake.calls.filter((call) => call.method === "sandbox.signing")).toHaveLength(0);
 
 		// Upgrading the isolate to a microVM forwards gitSigning and lands on the signing-capable microVM host.
-		const upgraded = await backend.upgrade?.(
+		const upgraded = await backend.upgrade(
 			"sbx_iso_1",
 			{
 				sandboxId: "sbx_iso_1",

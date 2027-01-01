@@ -291,10 +291,8 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 	 * env back. A failure is an event; its next boot has the env anyway.
 	 */
 	async function deliverEnv(sandbox: StoredSandbox): Promise<void> {
-		const updateEnv = backend.updateEnv?.bind(backend);
-		if (updateEnv === undefined) return;
 		try {
-			await updateEnv(sandbox.id, sandbox.env);
+			await backend.updateEnv(sandbox.id, sandbox.env);
 		} catch (error) {
 			await emit("sandbox.degraded", sandbox.accountId, {
 				sandbox,

@@ -28,7 +28,7 @@ function stopsAgain(): SandboxBackend {
 	const stub = createStubBackend();
 	const disks = new Map<string, string>();
 	const copy = async (ref: string) => {
-		const kept = await stub.keepSnapshot?.(ref);
+		const kept = await stub.keepSnapshot(ref);
 		if (kept === undefined) throw new Error("the stub keeps copies");
 		return kept;
 	};
