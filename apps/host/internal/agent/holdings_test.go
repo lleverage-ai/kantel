@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -197,4 +198,54 @@ func newTestHost(t *testing.T, tier Tier) *Host {
 		order: []string{microvm.Tier},
 	}
 	return h
+}
+
+// What a host has come to hold is told within a check, not at the next heartbeat, and nothing more is sent for it.
+func TestAChangeOfHoldingsIsToldEarly(t *testing.T) {
+	tier := &trackedHoldingsTier{}
+	tier.gen.Store(3)
+	h := newTestHost(t, tier)
+	ctx, stop := context.WithCancel(t.Context())
+	const check = 20 * time.Millisecond
+	beats, ended := make(chan uint64, 100), make(chan error, 1)
+	go func() {
+		ended <- h.heartbeats(ctx, time.Hour, check, func() error {
+			beats <- tier.gen.Load()
+			return nil
+		})
+	}()
+	told := func(want uint64) {
+		t.Helper()
+		select {
+		case gen := <-beats:
+			if gen != want {
+				t.Fatalf("told of %d, not %d", gen, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("never told of %d", want)
+		}
+	}
+	// Once connected, whatever changed since the hello was made.
+	told(3)
+	for gen := uint64(4); gen < 7; gen++ {
+		tier.gen.Store(gen)
+		told(gen)
+	}
+	time.Sleep(5 * check)
+	if n := len(beats); n != 0 {
+		t.Fatalf("%d heartbeats with nothing changed", n)
+	}
+	stop()
+	if err := <-ended; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A heartbeat that can't be sent ends them, for the connection to be made again.
+func TestHeartbeatsEndWithTheirConnection(t *testing.T) {
+	h := newTestHost(t, &trackedHoldingsTier{})
+	gone := errors.New("gone")
+	if err := h.heartbeats(t.Context(), time.Millisecond, time.Hour, func() error { return gone }); !errors.Is(err, gone) {
+		t.Fatal(err)
+	}
 }
