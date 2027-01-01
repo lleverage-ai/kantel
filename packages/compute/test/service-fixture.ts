@@ -51,6 +51,8 @@ export function setup(
 		| "githubRunners"
 		| "stickyDisks"
 		| "requireConfinedVms"
+		| "snapshotExpiry"
+		| "snapshotExpiryDelayMs"
 	> = {},
 ) {
 	const api = createComputeApi({

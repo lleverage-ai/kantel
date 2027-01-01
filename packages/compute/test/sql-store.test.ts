@@ -632,14 +632,14 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 	it("finds what a sandbox depends on as the memory store does, in every state and with every reference", async () => {
 		const { store } = await open();
 		const memory = createMemoryStore();
-		const asked: string[] = [];
+		const asked: { readonly id: string; readonly accountId: string }[] = [];
 		const states = [...UNDELETED_SANDBOX_STATES, "deleted"] as const;
 		for (const [at, state] of states.entries()) {
 			// Which of its host and its references it has, by the bits of `has`, each snapshot its own.
 			for (let has = 0; has < 32; has++) {
 				const named = (bit: number, kind: string) => {
 					if ((has & bit) === 0) return undefined;
-					asked.push(`snap_${kind}_${at}_${has}`);
+					asked.push({ id: `snap_${kind}_${at}_${has}`, accountId: `acc_${has % 3}` });
 					return `snap_${kind}_${at}_${has}`;
 				};
 				const [latest, paused, source, upgrading] = [
@@ -667,8 +667,14 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		expect(expected.size).toBeLessThan(asked.length);
 		expect([...(await store.snapshotDependents(asked))].sort()).toEqual([...expected].sort());
 		// Only of those asked for.
-		const [some] = expected;
-		expect(await store.snapshotDependents([some ?? "", "snap_none"])).toEqual(new Set([some]));
+		const some = asked.find(({ id }) => expected.has(id));
+		if (some === undefined) throw new Error("nothing is depended on");
+		const none = { id: "snap_none", accountId: "acc_0" };
+		for (const each of [store, memory]) {
+			expect(await each.snapshotDependents([some, none])).toEqual(new Set([some.id]));
+			// By the sandboxes of their own accounts alone.
+			expect(await each.snapshotDependents([{ ...some, accountId: "acc_other" }])).toEqual(new Set());
+		}
 	});
 
 	it("finds expired automatic snapshots and undeleted sandbox dependents alike in every store", async () => {
@@ -794,21 +800,23 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 
 		expect(await store.snapshotDependents([])).toEqual(new Set());
 		const extra = Array.from({ length: 120 }, (_, i) => `s_unused_${i}`);
-		const deps = await store.snapshotDependents([
-			"s_latest",
-			"s_deleting",
-			"s_paused",
-			"s_starting",
-			"s_stopped_paused",
-			"s_source_new",
-			"s_source_placed",
-			"s_both_a",
-			"s_both_b",
-			"s_deleted",
-			"s_deleted_p",
-			"s_deleted_s",
-			...extra,
-		]);
+		const deps = await store.snapshotDependents(
+			[
+				"s_latest",
+				"s_deleting",
+				"s_paused",
+				"s_starting",
+				"s_stopped_paused",
+				"s_source_new",
+				"s_source_placed",
+				"s_both_a",
+				"s_both_b",
+				"s_deleted",
+				"s_deleted_p",
+				"s_deleted_s",
+				...extra,
+			].map((id) => ({ id, accountId: id.startsWith("s_both") ? "acc_b" : "acc_a" })),
+		);
 		expect([...deps].sort()).toEqual([
 			"s_both_a",
 			"s_both_b",

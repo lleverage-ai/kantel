@@ -141,9 +141,9 @@ describe("snapshot expiry", () => {
 		let remarks = 0;
 		const store = {
 			...base,
-			// Every read of what depends on it, the mark is put back and made again (another token) while it reads.
-			snapshotDependents: async (snapshotIds: readonly string[]) => {
-				const read = await base.snapshotDependents(snapshotIds);
+			// As what depends on it is read, the mark is put back and made again (another token).
+			snapshotDependents: async (...asked: Parameters<typeof base.snapshotDependents>) => {
+				const read = await base.snapshotDependents(...asked);
 				if (target !== undefined) {
 					remarks += 1;
 					const token = `ret_again_${remarks}`;
@@ -162,7 +162,7 @@ describe("snapshot expiry", () => {
 		target = old.id;
 		await expire();
 		target = undefined;
-		expect(remarks).toBeGreaterThan(1);
+		expect(remarks).toBe(1);
 		expect(released).not.toContain(ref);
 		expect((await base.snapshots.get(old.id))?.retiring?.settling).not.toBe(true);
 	});
@@ -345,11 +345,11 @@ describe("snapshot expiry", () => {
 			const store = {
 				...base,
 				// Expiry's read of what depends on its marked snapshots: the fork lands just before or just after it.
-				snapshotDependents: async (snapshotIds: readonly string[]) => {
+				snapshotDependents: async (...asked: Parameters<typeof base.snapshotDependents>) => {
 					const run = hook;
 					if (run !== undefined) hook = undefined;
 					if (run !== undefined && when === "before") await run();
-					const read = await base.snapshotDependents(snapshotIds);
+					const read = await base.snapshotDependents(...asked);
 					if (run !== undefined && when === "after") await run();
 					return read;
 				},

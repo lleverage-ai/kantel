@@ -17,7 +17,7 @@ import { createDiskHolderRecords } from "../src/disk-holder-records.ts";
 import { IDLE_TICK_MS, ORPHAN_SWEEP_EVERY_MS, RUNNER_LABEL } from "../src/github-runners.ts";
 import { HOST_SEEN_PRECISION_MS } from "../src/host-records.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
-import { SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
+import { RETIRE_LEASE_MS, SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import {
 	createMemoryStore,
@@ -2378,6 +2378,73 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		await expect(tom.runCommand(id, { command: "true" })).rejects.toMatchObject({ code: "forbidden" });
 		expect(await store.commands.list({ sandboxId: id })).toHaveLength(before);
 	});
+
+	it.each([nodeSqliteDatabase, pgliteDatabase])(
+		"reads what depends on expiring snapshots once for those newly marked and once for those taken over, in their accounts alone ($name)",
+		async (kind) => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const reads: { readonly sql: string; readonly params: readonly SqlValue[] }[] = [];
+			const store = createSqlComputeStore({
+				...database.driver,
+				query(sql, params = []) {
+					if (/wanted\b.*kind = 'sandboxes'/s.test(sql)) reads.push({ sql, params });
+					return database.driver.query(sql, params);
+				},
+			});
+			const clock = { at: NOW };
+			const { api, tom } = setup(
+				{ ...createStubBackend(), usageReports: undefined },
+				{ store, now: () => clock.at, snapshotExpiry: true, snapshotExpiryDelayMs: 0 },
+			);
+			const box = await tom.createSandbox({ autoStopMinutes: null, wait: true });
+			const snapshot = (await store.snapshots.get((await tom.takeSnapshot(box.id, {})).id)) as StoredSnapshot;
+			const sandbox = (await store.sandboxes.get(box.id)) as StoredSandbox;
+			for (let at = 0; at < 40; at++) {
+				const accountId = `acc_${at % 4}`;
+				const fields = { ...snapshot, accountId, sandboxId: `sbx_old_${at}`, expiresAt: NOW - 1 };
+				await store.snapshots.put({ ...fields, id: `snap_due_${at}`, ref: `${STUB_HOST_ID}/due_${at}` });
+				// Marked by a gateway that then died.
+				await store.snapshots.put({
+					...fields,
+					id: `snap_left_${at}`,
+					ref: `${STUB_HOST_ID}/left_${at}`,
+					state: "deleting",
+					retiring: { by: "gateway-gone", token: `ret_${at}`, at: NOW - RETIRE_LEASE_MS },
+				});
+			}
+			for (let at = 0; at < 300; at++) {
+				await store.sandboxes.put({ ...sandbox, id: `sbx_${at}`, accountId: `acc_${at % 60}`, state: "stopped" });
+			}
+			for (const [id, latestSnapshotId] of [
+				["sbx_1", "snap_due_1"],
+				["sbx_2", "snap_left_2"],
+			] as const) {
+				await store.sandboxes.update(id, (current) => ({ ...current, latestSnapshotId }));
+			}
+			const postgres = database.driver.dialect === "postgres";
+			if (postgres) await database.driver.query("ANALYZE compute_api_records");
+
+			reads.splice(0);
+			clock.at += SNAPSHOT_EXPIRY_EVERY_MS;
+			await api.service.sweep();
+			await api.service.idle();
+			const left = (await store.snapshots.list()).filter(({ id }) => id !== snapshot.id);
+			expect(left.map(({ id, state }) => `${id} ${state}`).sort()).toEqual(["snap_due_1 ready", "snap_left_2 ready"]);
+			expect(reads).toHaveLength(2);
+			for (const { sql, params } of reads) {
+				expect(params).toHaveLength(2);
+				const rows = await database.driver.query(`EXPLAIN ${postgres ? "" : "QUERY PLAN "}${sql}`, params);
+				const plan = rows.map((row) => String(row.detail ?? row["QUERY PLAN"])).join("\n");
+				expect(plan).toMatch(
+					postgres
+						? /by_account_state.*\n.*Index Cond: .*'accountId'.*'state'/
+						: /by_account_state \(kind=\? AND <expr>=\? AND <expr>=\?\)/,
+				);
+			}
+		},
+	);
 
 	it.each([nodeSqliteDatabase, pgliteDatabase])(
 		"counts > 500 expired snapshot candidate refs in one grouped SQL query without reading unrelated snapshots ($name)",

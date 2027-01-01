@@ -159,11 +159,12 @@ export interface SnapshotsStore {
 		admit: (saved: SavedForName) => readonly StoredSnapshot[],
 	): Promise<readonly StoredSnapshot[] | undefined>;
 	/**
-	 * Of `snapshotIds`, those an undeleted sandbox depends on: its `latestSnapshotId`, its `pausedSnapshotId` while
-	 * `paused` or `starting`, its `source.snapshotId` while never placed (`hostId` and `latestSnapshotId` both absent),
-	 * or its `upgrading.snapshotId`. Only a `deleted` sandbox depends on nothing.
+	 * Of `snapshots`, the IDs of those an undeleted sandbox of their accounts depends on: its `latestSnapshotId`, its
+	 * `pausedSnapshotId` while `paused` or `starting`, its `source.snapshotId` while never placed (`hostId` and
+	 * `latestSnapshotId` both absent), or its `upgrading.snapshotId`. Only a `deleted` sandbox depends on nothing. Read
+	 * afresh, in one statement; SQL stores read no other account's sandboxes.
 	 */
-	snapshotDependents(snapshotIds: readonly string[]): Promise<Set<string>>;
+	snapshotDependents(snapshots: readonly Pick<StoredSnapshot, "id" | "accountId">[]): Promise<Set<string>>;
 	/**
 	 * Counts how many snapshot records name each of `refs`, regardless of state or account, so expiry never deletes
 	 * bytes another record still references and never falls back to scanning every snapshot in the store.
@@ -326,10 +327,14 @@ export function memorySnapshots(
 			for (const record of [{ ...saving, state: "ready" as const }, ...replaced]) snapshots.set(record);
 			return replaced;
 		},
-		async snapshotDependents(snapshotIds) {
-			const wanted = new Set(snapshotIds);
+		async snapshotDependents(asked) {
+			const wanted = new Set(asked.map(({ id }) => id));
+			const accounts = new Set(asked.map(({ accountId }) => accountId));
 			return new Set(
-				[...sandboxes.records.values()].flatMap(sandboxSnapshotDependencies).filter((id) => wanted.has(id)),
+				[...sandboxes.records.values()]
+					.filter(({ accountId }) => accounts.has(accountId))
+					.flatMap(sandboxSnapshotDependencies)
+					.filter((id) => wanted.has(id)),
 			);
 		},
 		async snapshotRefCounts(refs) {
