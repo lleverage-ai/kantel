@@ -113,7 +113,7 @@ func newProtectedEnv(t testing.TB, grants ...Grant) *protectedEnv {
 		}}, nil
 	})
 
-	rules := Rules{SandboxID: testSandbox, Mode: "proxy", Protected: true, Intercept: []string{"api.example.com", "other.example.com"}, Grants: grants}
+	rules := Rules{SandboxID: testSandbox, Mode: "proxy", Protected: true, Intercept: []string{"api.example.com", "other.example.com"}, Grants: grants}.Stamped()
 	env.rules = rules
 	p := New(slog.New(slog.NewTextHandler(env.log, nil)))
 	p.Resolve = func(a netip.Addr) (Rules, bool) {

@@ -86,6 +86,29 @@ type Rules struct {
 	// template's build microVM has it, so nothing it builds or pulls can reach the host's networks whatever the
 	// host allows its sandboxes.
 	PublicOnly bool
+	// id identifies these rules as built or changed (Stamped); zero is missing and fails closed in way.sameRules.
+	id uint64
+	// credsID identifies the fetched upstream credentials (UpstreamCredentials); zero is missing and fails closed.
+	credsID uint64
+}
+
+var nextRulesID atomic.Uint64
+
+// Stamped gives r a fresh identity for connection reuse (way.sameRules): call it whenever a sandbox's rules are built
+// or changed. Rules without an identity fail closed and never reuse a kept connection.
+func (r Rules) Stamped() Rules {
+	r.id = nextRulesID.Add(1)
+	return r
+}
+
+func (r Rules) hasID() bool {
+	if r.id == 0 {
+		return false
+	}
+	if r.UpstreamCredentials && r.credsID == 0 {
+		return false
+	}
+	return true
 }
 
 // Record is one decision, for the host's log and the control plane's events. It never holds a value or a query.
@@ -229,9 +252,10 @@ func (p *Proxy) withCredentials(resolve Resolver) Resolver {
 			return r, ok
 		}
 		r.noCredentials = true
+		r.credsID = 0
 		if p.Secrets != nil {
 			if up, err := p.Secrets.Upstream(context.Background(), r.SandboxID, r.Upstream); err == nil {
-				r.Headers, r.AttributionKey, r.noCredentials = up.Headers, up.AttributionKey, false
+				r.Headers, r.AttributionKey, r.noCredentials, r.credsID = up.Headers, up.AttributionKey, false, up.ID()
 			}
 		}
 		return r, true
@@ -329,12 +353,26 @@ func Decide(r Rules, host string) (bool, string) {
 	return false, "not on the proxy settings' allow list"
 }
 
+// problem says whether rec is a refusal by the proxy itself or a proxy error: those stay at Info (without the request
+// path), while ordinary allowed requests go to Debug only, as operators read a sandbox's egress through the API.
+func (rec Record) problem() bool {
+	return !rec.Allowed || rec.Code != "" || (rec.Reason != "" && rec.Reason != "proxy check")
+}
+
 func (p *Proxy) record(rec Record) {
 	p.served.Add(1)
 	if p.OnRecord != nil {
 		p.OnRecord(rec)
 	}
-	p.log.Info("egress", "sandbox", rec.SandboxID, "method", rec.Method, "host", rec.Host, "port", rec.Port, "path", rec.Path, "allowed", rec.Allowed, "reason", rec.Reason, "rule", rec.Rule, "code", rec.Code, "swapped", rec.Swapped, "status", rec.Status, "via", rec.Via, "attribution", rec.Attribution, "up", rec.BytesUp, "down", rec.BytesDown)
+	if rec.problem() {
+		// No path (or query, which Record never holds) at the default Info level.
+		p.log.Info("egress", "sandbox", rec.SandboxID, "method", rec.Method, "host", rec.Host, "port", rec.Port, "allowed", rec.Allowed, "reason", rec.Reason, "rule", rec.Rule, "code", rec.Code, "swapped", rec.Swapped, "status", rec.Status, "via", rec.Via, "attribution", rec.Attribution, "up", rec.BytesUp, "down", rec.BytesDown)
+		return
+	}
+	if !p.log.Enabled(context.Background(), slog.LevelDebug) {
+		return
+	}
+	p.log.Debug("egress", "sandbox", rec.SandboxID, "method", rec.Method, "host", rec.Host, "port", rec.Port, "path", rec.Path, "allowed", rec.Allowed, "reason", rec.Reason, "rule", rec.Rule, "code", rec.Code, "swapped", rec.Swapped, "status", rec.Status, "via", rec.Via, "attribution", rec.Attribution, "up", rec.BytesUp, "down", rec.BytesDown)
 }
 
 // refusal is an answer the proxy gives itself instead of passing a request on. Nothing in it is ever a value: the

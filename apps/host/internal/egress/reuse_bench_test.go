@@ -2,10 +2,15 @@ package egress
 
 import (
 	"encoding/pem"
+	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/egress/protect"
 )
 
 // farAway is a relay to addr with latency there and back (half each way), as a real destination's network has.
@@ -158,5 +163,122 @@ func BenchmarkRootsFor(b *testing.B) {
 		if env.proxy.rootsFor(rules) == nil {
 			b.Fatal("no root pool")
 		}
+	}
+}
+
+func benchRules(n int, protected bool) (Rules, uint64) {
+	allow := make([]string, n)
+	deny := make([]string, n)
+	grants := make([]Grant, n)
+	for i := range n {
+		allow[i] = fmt.Sprintf("allow-%d.example.com", i)
+		deny[i] = fmt.Sprintf("deny-%d.example.com", i)
+		grants[i] = Grant{
+			Action:  "allow",
+			Host:    fmt.Sprintf("api-%d.example.com", i),
+			Methods: []string{"GET", "POST"},
+			Paths:   []string{"/v1/**"},
+			Rule:    fmt.Sprintf("allow GET,POST api-%d.example.com /v1/**", i),
+		}
+	}
+	var intercept []string
+	var values uint64
+	if protected {
+		intercept = make([]string, n)
+		entries := make([]protect.Entry, n)
+		for i := range n {
+			host := fmt.Sprintf("api-%d.example.com", i)
+			intercept[i] = host
+			entries[i] = protect.Entry{
+				Placeholder: fmt.Sprintf("kph_%040d", i),
+				Name:        fmt.Sprintf("SECRET_%d", i),
+				Value:       fmt.Sprintf("val_%d", i),
+				Bindings:    []protect.Binding{{Host: host}},
+			}
+		}
+		values = protect.NewFixed(entries).ID()
+	}
+	r := Rules{
+		SandboxID:      "sbx_bench",
+		Account:        "acc_bench",
+		Mode:           "proxy",
+		Upstream:       "http://upstream.example.com:3128",
+		Token:          "tok_bench",
+		AttributionKey: "key_bench",
+		Headers:        map[string]string{"X-Key": "1", "X-Org": "acme"},
+		Allow:          allow,
+		Deny:           deny,
+		DefaultDeny:    true,
+		Protected:      protected,
+		Intercept:      intercept,
+		Grants:         grants,
+	}.Stamped()
+	return r, values
+}
+
+// BenchmarkWayRuleCheck measures what a request pays to verify its rules match its connection's (two serves checks on
+// an intercepted connection, and ways.take scanning four kept ways for a proxy-form request).
+func BenchmarkWayRuleCheck(b *testing.B) {
+	for _, n := range []int{5, 100} {
+		for _, protected := range []bool{false, true} {
+			prot := "off"
+			if protected {
+				prot = "on"
+			}
+			rules, values := benchRules(n, protected)
+			next := rules
+			target := wayTarget("https", "api-0.example.com", 443)
+			w := &way{rules: rules, values: values, attribution: "call-1", target: target, tr: &http.Transport{}}
+
+			b.Run(fmt.Sprintf("intercepted/rules=%d/protected=%s", n, prot), func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					if !w.serves(next, values, "call-1", target) || !w.serves(next, values, "call-1", target) {
+						b.Fatal("expected match")
+					}
+				}
+			})
+
+			b.Run(fmt.Sprintf("take/rules=%d/protected=%s", n, prot), func(b *testing.B) {
+				var k ways
+				for i := range 4 {
+					k.keep(&way{
+						rules:       rules,
+						values:      values,
+						attribution: "call-1",
+						target:      wayTarget("https", fmt.Sprintf("kept-%d.example.com", i), 443),
+						tr:          &http.Transport{},
+					}, time.Hour)
+				}
+				b.Cleanup(k.closeAll)
+				miss := wayTarget("https", "new.example.com", 443)
+				b.ReportAllocs()
+				for b.Loop() {
+					if k.take(next, values, "call-1", miss) != nil {
+						b.Fatal("unexpected hit")
+					}
+				}
+			})
+		}
+	}
+}
+
+// BenchmarkRecordAllowedAtInfo measures the logging cost of Proxy.record for an ordinary allowed request at the default
+// Info log level.
+func BenchmarkRecordAllowedAtInfo(b *testing.B) {
+	p := New(slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	rec := Record{
+		SandboxID: "sbx_bench",
+		Method:    http.MethodGet,
+		Host:      "api.example.com",
+		Port:      443,
+		Path:      "/v1/items",
+		Allowed:   true,
+		Status:    http.StatusOK,
+		Via:       "direct",
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		p.record(rec)
 	}
 }
