@@ -1830,13 +1830,13 @@ kantel version [flags]
 
 ### kantel completion
 
-The script that completes kantel's commands, flags and sandbox IDs in bash, zsh or fish.
+The script that completes kantel's commands, flags and sandboxes in bash, zsh or fish.
 
 ```sh
 kantel completion <shell> [flags]
 ```
 
-Prints the script that completes kantel's commands, flags and sandbox IDs in your shell. Load it:
+Prints the script that completes kantel's commands, flags and sandboxes in your shell. Load it:
 
 ```sh
 bash: echo 'source <(kantel completion bash)' >> ~/.bashrc
