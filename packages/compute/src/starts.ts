@@ -8,6 +8,7 @@ import { KantelError } from "@kantel/contracts";
 import type { AccountFence } from "./accounts/account-fence.ts";
 import type { Principal } from "./auth.ts";
 import type { BootOptions, SandboxBackend } from "./backend.ts";
+import type { BootSources } from "./boot-sources.ts";
 import { type Boots, portsOf, sizingOf } from "./boots.ts";
 import type { SandboxClaim, SandboxClaims } from "./claims.ts";
 import type { Commands } from "./commands/commands.ts";
@@ -45,7 +46,8 @@ export interface StartsOptions {
 	readonly egress: Pick<Egress, "backendEgressOf" | "egressFor" | "sentSigningOf">;
 	readonly environmentSetup: Pick<EnvironmentSetup, "provisionedAgain" | "requireSetupScope">;
 	readonly imagePatching: Pick<ImagePatching, "lastIndex" | "refreshBase" | "requireImagePatching">;
-	readonly boots: Pick<Boots, "bootAgain" | "bootLease" | "bootProvisioned" | "hostsToBoot" | "latestRef">;
+	readonly bootSources: BootSources;
+	readonly boots: Pick<Boots, "bootLease" | "bootProvisioned">;
 	readonly moves: Pick<Moves, "settleStuckMove">;
 	readonly stops: Pick<Stops, "beginStop">;
 	readonly once: Idempotency["once"];
@@ -92,7 +94,8 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 	const { backendEgressOf, egressFor, sentSigningOf } = options.egress;
 	const { provisionedAgain, requireSetupScope } = options.environmentSetup;
 	const { lastIndex, refreshBase, requireImagePatching } = options.imagePatching;
-	const { bootAgain, bootLease, bootProvisioned, hostsToBoot, latestRef } = options.boots;
+	const { bootAgain, hostsToBoot, latestRef } = options.bootSources;
+	const { bootLease, bootProvisioned } = options.boots;
 	const { settleStuckMove } = options.moves;
 	const { beginStop } = options.stops;
 

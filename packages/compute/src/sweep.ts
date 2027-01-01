@@ -6,7 +6,6 @@
  */
 import type { Activity } from "./activity.ts";
 import type { SandboxBackend } from "./backend.ts";
-import type { Boots } from "./boots.ts";
 import { DROPPED_SWEEP_MS } from "./commands/command-kills.ts";
 import type { Commands } from "./commands/commands.ts";
 import type { StickyDisks } from "./disks/sticky-disks.ts";
@@ -38,6 +37,7 @@ import {
 	type SweepSandboxSummary,
 	sweepSummaryOf,
 } from "./store.ts";
+import type { StuckStarts } from "./stuck-starts.ts";
 import type { TemplateService } from "./templates/templates.ts";
 import type { Upgrades } from "./upgrades.ts";
 import type { Usage } from "./usage/usage.ts";
@@ -76,7 +76,7 @@ export interface SweepOptions {
 	readonly environmentSetup: Pick<EnvironmentSetup, "setUpDue" | "setUpWaiting">;
 	readonly policy: Pick<PolicyChanges, "carryOutLeft">;
 	readonly commands: Pick<Commands, "killDroppedOf">;
-	readonly boots: Pick<Boots, "leaseStart" | "settleStuckStart">;
+	readonly stuckStarts: StuckStarts;
 	readonly stops: Pick<Stops, "beginStop" | "finishOwedDelete">;
 	readonly moves: Pick<Moves, "settleStuckMove">;
 	readonly upgrades: Pick<Upgrades, "settleStuckUpgrade">;
@@ -134,7 +134,7 @@ export function createSweep(options: SweepOptions): Sweep {
 	const { setUpDue, setUpWaiting } = options.environmentSetup;
 	const { carryOutLeft } = options.policy;
 	const { killDroppedOf } = options.commands;
-	const { leaseStart, settleStuckStart } = options.boots;
+	const { leaseStart, settleStuckStart } = options.stuckStarts;
 	const { beginStop, finishOwedDelete } = options.stops;
 	const { settleStuckMove } = options.moves;
 	const { settleStuckUpgrade } = options.upgrades;

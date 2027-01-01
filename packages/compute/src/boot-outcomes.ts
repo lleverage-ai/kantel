@@ -30,6 +30,12 @@ const RESUMED_COLD =
 /** What the commands of a sandbox that wasn't paused say once it was booted again from its disk (a recovery, say). */
 const BOOTED_COLD = "kantel: killed: the sandbox was started afresh from its disk, without its processes\n";
 
+/** What the commands that ran in a sandbox's memory say once a boot that didn't run, for `why`, lost that memory. */
+export const lostMemorySaying = (why: string, { booting, pausedSnapshotId }: StoredSandbox): string =>
+	`kantel: killed: ${why}, and its host let go of ${
+		booting?.paused !== undefined || pausedSnapshotId !== undefined ? "the memory it was paused with" : "its memory"
+	}, and its processes with it\n`;
+
 /**
  * What the commands that ran in a sandbox's memory are killed saying, where the boot now published let that memory go.
  * None: its memory came back or was never touched, or it had none, as one stopped hasn't.

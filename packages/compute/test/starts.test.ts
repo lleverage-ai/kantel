@@ -1,7 +1,7 @@
 import { KantelError } from "@kantel/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { SandboxBackend, SandboxSpec } from "../src/backend.ts";
-import { NEVER_MADE } from "../src/boots.ts";
+import { NEVER_MADE } from "../src/boot-sources.ts";
 import { PLACEHOLDER_RATES } from "../src/service.ts";
 import { type ComputeStore, createMemoryStore, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
