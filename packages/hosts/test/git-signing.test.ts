@@ -143,6 +143,30 @@ describe("the hub's signing.fetch and signing events", () => {
 		expect(onSigning).toHaveBeenCalledWith("host_a", records);
 		expect(onEvent).not.toHaveBeenCalled();
 	});
+
+	it("keeps what a host sends as its welcome arrives until the host is welcomed, in order and once", async () => {
+		const onSigning = vi.fn();
+		let fenced: () => void = () => undefined;
+		const onFence = () => new Promise<void>((resolve) => (fenced = resolve));
+		const host = connect(hubWith({ onSigning, onFence }), "host_a");
+		await host.welcomed();
+		const decided = (at: number) => [{ at, sandboxId: "sbx_mine", allowed: true }];
+		const say = (at: number) => host.send({ type: "event", event: { kind: "signing", at, signing: decided(at) } });
+		say(1);
+		say(2);
+		expect(onSigning).not.toHaveBeenCalled();
+		fenced();
+		await vi.waitFor(() => expect(onSigning).toHaveBeenCalledTimes(2));
+		say(3);
+		expect(onSigning.mock.calls).toEqual([1, 2, 3].map((at) => ["host_a", decided(at)]));
+
+		// One refused, or gone before, leaves nothing behind it, however much it sent.
+		const more = connect(hubWith({ onSigning, onFence }), "host_b");
+		await more.welcomed();
+		for (let at = 0; at < 50; at++) more.send({ type: "event", event: { kind: "signing", at, signing: decided(at) } });
+		fenced();
+		await vi.waitFor(() => expect(onSigning).toHaveBeenCalledTimes(3 + 20));
+	});
 });
 
 describe("gitSigning placement and live updates", () => {
