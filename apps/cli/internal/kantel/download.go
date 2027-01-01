@@ -154,10 +154,11 @@ func signedRequest(ctx context.Context, client *api.Client, method, signed strin
 // signedClient makes signedRequest's calls: with no redirect followed, which would send the URL, a secret, on as its
 // referrer.
 func signedClient(client *api.Client) *http.Client {
-	var plain http.Client
-	if client.HTTP != nil {
-		plain = *client.HTTP
+	base := client.HTTP
+	if base == nil {
+		base = api.DefaultHTTP
 	}
+	plain := *base
 	plain.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &plain
 }

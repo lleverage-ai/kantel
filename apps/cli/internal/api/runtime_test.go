@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -187,6 +188,83 @@ func TestRedirectToAnotherOriginIsRefused(t *testing.T) {
 	if leaked.Load() {
 		t.Error("the bearer went to another origin")
 	}
+}
+
+// Concurrent calls reuse the default transport's per-host idle pool instead of redialing above 2 connections.
+func TestDefaultHTTPClientReusesConcurrentConnections(t *testing.T) {
+	const workers = 6
+	const waves = 5
+	var dials atomic.Int64
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(5 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			dials.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+
+	c := &Client{BaseURL: srv.URL + "/v1"}
+	ctx := context.Background()
+	for range waves {
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				if err := c.Do(ctx, Call{Method: "GET", Path: "/whoami"}); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+		wg.Wait()
+	}
+	if got := dials.Load(); got > workers {
+		t.Fatalf("opened %d connections for %d concurrent workers across %d waves, want at most %d", got, workers, waves, workers)
+	}
+}
+
+func BenchmarkConcurrentCallsReusePool(b *testing.B) {
+	const workers = 6
+	const waves = 10
+	var dials atomic.Int64
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(500 * time.Microsecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			dials.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+
+	c := &Client{BaseURL: srv.URL + "/v1"}
+	ctx := context.Background()
+	b.ResetTimer()
+	for range b.N {
+		for range waves {
+			var wg sync.WaitGroup
+			wg.Add(workers)
+			for range workers {
+				go func() {
+					defer wg.Done()
+					if err := c.Do(ctx, Call{Method: "GET", Path: "/whoami"}); err != nil {
+						b.Error(err)
+					}
+				}()
+			}
+			wg.Wait()
+		}
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(dials.Load())/float64(b.N), "dials/op")
 }
 
 var _ net.Conn
