@@ -223,7 +223,7 @@ export const AnswerOvertaken: Story = () => {
  */
 export const BaseOutdated: Story = () => <Scenario />;
 
-/** A stopped one on an outdated base, with no security fixes waiting: amber. */
+/** A stopped one on an outdated base, with no security fixes waiting. */
 export const BaseOutdatedStopped: Story = () => <Scenario sandboxId="sbx_2q8w5e1rz4" />;
 
 /** Logs: commands and what happened to it, newest first, the failed build open. */
