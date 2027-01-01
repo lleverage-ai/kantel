@@ -25,6 +25,10 @@ var Sizes = []string{"small", "default", "large", "xlarge"}
 var (
 	sizeFlag = cli.Flag{Name: "size", Type: cli.String, Value: "<size>", Choices: Sizes,
 		Description: "A microVM's named size, such as small, default or large (kantel sizes lists the hosts')"}
+	// imageFlag chooses nothing, as only the image microVMs are on is taken: hidden, and still parsed for the scripts that
+	// name it.
+	imageFlag = cli.Flag{Name: "image", Type: cli.String, Value: "<image>", Hidden: true,
+		Description: "The image microVMs are on; no other is taken"}
 	noWaitFlag = cli.Flag{Name: "no-wait", Type: cli.Bool, Description: "Answer at once rather than once it runs"}
 	cursorFlag = cli.Flag{Name: "cursor", Type: cli.String, Value: "<cursor>", Description: "The next page, from a list's More"}
 	idleStop   = cli.Flag{Name: "idle-stop", Type: cli.String, Value: "<minutes|never>",
@@ -464,7 +468,7 @@ func newCommand() *cli.Command {
 			{Name: "memory", Type: cli.String, Value: "<GB>", Description: "A microVM's memory in GB, in place of --size; with --vcpus"},
 			{Name: "name", Type: cli.String, Value: "<name>", Description: "Default: a generated name"},
 			{Name: "from", Type: cli.String, Value: "<snapshot>", Description: "Start from a snapshot's ID or a saved one's name"},
-			{Name: "image", Type: cli.String, Value: "<image>", Description: "Only the one microVMs are on is taken (Kantel's: ubuntu-26.04); for your own tools, use --from or --template"},
+			imageFlag,
 			{Name: "auto-stop", Type: cli.String, Value: "<minutes|never>", Description: "Stop by itself this long after it starts (default 60)"},
 			{Name: "idle-stop", Type: cli.String, Value: idleStop.Value, Description: idleStop.Description + " (default never)"},
 			{Name: "label", Type: cli.String, Multiple: true, Value: "<k=v>", Description: "A label; repeat for more"},
@@ -1137,7 +1141,7 @@ func upgradeCommand() *cli.Command {
 			{Name: "vcpus", Type: cli.String, Value: "<n>", Description: "The microVM's vCPUs, in place of --size; with --memory"},
 			{Name: "memory", Type: cli.String, Value: "<GB>", Description: "The microVM's memory in GB, in place of --size; with --vcpus"},
 			{Name: "disk", Type: cli.String, Value: "<GB>", Description: "The microVM's disk in GB (default: its size's)"},
-			{Name: "image", Type: cli.String, Value: "<image>", Description: "Only the one microVMs are on is taken (Kantel's: ubuntu-26.04); for your own tools, use --from"},
+			imageFlag,
 			{Name: "from", Type: cli.String, Value: "<snapshot>", Description: "Start the microVM from a microVM's snapshot, its ID or a saved one's name"},
 			{Name: "wait", Type: cli.Bool, Description: "Answer once the microVM runs (the default)"},
 			noWaitFlag,

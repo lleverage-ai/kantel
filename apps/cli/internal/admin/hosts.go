@@ -283,8 +283,8 @@ func hosts(sys System) cli.Section {
 			Name:    "host move",
 			Summary: "Move a drained host with no sandboxes to another pool",
 			Args:    []cli.Arg{{Name: "hostId"}, {Name: "pool"}},
-			Details: "Drain it first (host drain <hostId>) and let its sandboxes go; it stays draining in its new pool (an ID or\n" +
-				"name) until host drain <hostId> --off.",
+			Details: "Drain it first (kantel-admin host drain <hostId>) and let its sandboxes go; it stays draining in\n" +
+				"its new pool (an ID or name) until kantel-admin host drain <hostId> --off.",
 			Run: func(c *cli.Context) error {
 				pool := c.Arg(1)
 				return hostCall(c, func(client *api.Client, raw *json.RawMessage) (*api.Host, error) {
