@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/egress"
 	"github.com/lleverage-ai/kantel/apps/host/internal/isolate"
@@ -258,7 +259,7 @@ func TestSandboxSigningRejectsStaleNotificationsAndAllowsRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	fetchesBeforeReconnecting := len(*calls)
-	h.recheckSecrets()
+	h.recheckSecrets(time.Now().Add(time.Hour))
 	if store.MinVersion("sbx_1") != 6 {
 		t.Fatalf("reconnecting lost floor: %d", store.MinVersion("sbx_1"))
 	}

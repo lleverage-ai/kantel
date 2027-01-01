@@ -482,7 +482,7 @@ func TestRecheckReconcilesRevocationsAndKeepsFloor(t *testing.T) {
 	current.Version = 11
 	current.AllowedEmails = []string{"extra@lleverage.ai"}
 	mu.Unlock()
-	store.Recheck()
+	store.Recheck(time.Now().Add(time.Hour))
 	if _, err := sign(commit); err == nil {
 		t.Fatal("removed email still signed after reconnecting")
 	}
@@ -495,7 +495,7 @@ func TestRecheckReconcilesRevocationsAndKeepsFloor(t *testing.T) {
 	current.AllowedEmails = []string{testEmail}
 	current.PrivateKey = k2.private
 	mu.Unlock()
-	store.Recheck()
+	store.Recheck(time.Now().Add(time.Hour))
 	sig2, err := sign(commit)
 	if err != nil {
 		t.Fatalf("rotated sign failed: %v", err)
@@ -506,7 +506,7 @@ func TestRecheckReconcilesRevocationsAndKeepsFloor(t *testing.T) {
 	mu.Lock()
 	current = proto.SigningKey{Version: 13, Enabled: false}
 	mu.Unlock()
-	store.Recheck()
+	store.Recheck(time.Now().Add(time.Hour))
 	if _, err := sign(commit); err == nil {
 		t.Fatal("deleted key still signed after reconnecting")
 	}
@@ -524,7 +524,7 @@ func TestRecheckReconcilesRevocationsAndKeepsFloor(t *testing.T) {
 		PrivateKey:    k2.private,
 	}
 	mu.Unlock()
-	store.Recheck()
+	store.Recheck(time.Now().Add(time.Hour))
 	if _, err := sign(commit); err == nil {
 		t.Fatal("stale version below floor was accepted after Recheck")
 	}

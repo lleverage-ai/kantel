@@ -133,10 +133,17 @@ func (h *Host) kantelCall(ctx context.Context, method string, params any) (json.
 // fetchSecrets is the protect.Store's fetch: secrets.fetch to Kantel.
 func (h *Host) fetchSecrets(ctx context.Context, sandboxID string) (protect.Table, error) {
 	t, err := fetchTable(ctx, h.kantelCall, proto.SecretsFetch{SandboxID: sandboxID, Upstream: h.cfg.ProxyDataPath})
-	if errors.Is(err, errDisconnected) {
+	if unsaid(err) {
 		err = protect.ErrUnreached
 	}
 	return t, err
+}
+
+// unsaid is whether a call to Kantel that failed says nothing of what it asked for: it couldn't be sent, had no answer, or
+// was answered only that Kantel can't say now, as it is until it is done welcoming the host. Any other error is its answer.
+func unsaid(err error) bool {
+	var perr *proto.Error
+	return errors.As(err, &perr) && (perr.Code == proto.ErrUnavailable || perr.Code == proto.ErrTimeout)
 }
 
 // secretsLease is how long after it last heard from Kantel the host uses the protected values and signing keys it has
@@ -145,16 +152,21 @@ func (h *Host) fetchSecrets(ctx context.Context, sandboxID string) (protect.Tabl
 // something revoked is used for.
 const secretsLease = time.Hour
 
-// heard is anything that comes from Kantel: what the host has fetched may be used for another secretsLease, and is dropped
-// after that. On a link that is up but says nothing for so long, it is only fetched again.
-func (h *Host) heard() {
+// heard is word from Kantel: what the host has fetched may be used for another secretsLease, and is dropped after that. On
+// a link that is up but says nothing for so long, it is only fetched again. It answers when the lease until now ends.
+func (h *Host) heard() (ends time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.secretsEnd != nil {
-		h.secretsEnd.Reset(secretsLease)
-		return
+	now := time.Now()
+	if ends = h.secretsEnd; ends.IsZero() {
+		ends = now
 	}
-	h.secretsEnd = time.AfterFunc(secretsLease, func() {
+	h.secretsEnd = now.Add(secretsLease)
+	if h.secretsEnding != nil {
+		h.secretsEnding.Reset(secretsLease)
+		return ends
+	}
+	h.secretsEnding = time.AfterFunc(secretsLease, func() {
 		if h.secrets != nil {
 			h.secrets.DropAll()
 		}
@@ -162,16 +174,24 @@ func (h *Host) heard() {
 			h.signing.Store().DropAll()
 		}
 	})
+	return ends
 }
 
-// recheckSecrets has the protected values and signing keys the host holds fetched again as they are next used, once it is
-// connected again.
-func (h *Host) recheckSecrets() {
+// fromKantel is whether a message is Kantel's own word. Its calls and errors may be from what holds the host's link for it
+// (packages/hosts/src/link-holder.ts), which goes on while Kantel is away.
+func fromKantel(m proto.Message) bool {
+	return m.Type == "welcome" || m.Type == "usage.ack" || (m.Type == "result" && m.Error == nil)
+}
+
+// recheckSecrets has the protected values and signing keys the host holds fetched again as they are next used, as a welcome
+// follows a time in which it may have missed a change of them. Until they can be, they are used to the end of the lease
+// they had.
+func (h *Host) recheckSecrets(ends time.Time) {
 	if h.secrets != nil {
-		h.secrets.Recheck()
+		h.secrets.Recheck(ends)
 	}
 	if h.signing != nil {
-		h.signing.Store().Recheck()
+		h.signing.Store().Recheck(ends)
 	}
 }
 

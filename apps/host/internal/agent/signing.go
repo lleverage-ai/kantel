@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -55,7 +54,7 @@ func (h *Host) fetchSigning(ctx context.Context, sandboxID string) (proto.Signin
 		call = h.callKantel
 	}
 	raw, err := call(ctx, proto.MethodSigningFetch, proto.SandboxRef{SandboxID: sandboxID})
-	if errors.Is(err, errDisconnected) {
+	if unsaid(err) {
 		return proto.SigningKey{}, signing.ErrUnreached
 	}
 	if err != nil {

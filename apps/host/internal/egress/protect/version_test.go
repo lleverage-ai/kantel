@@ -190,7 +190,7 @@ func TestRecheckedValuesAreFetchedAgain(t *testing.T) {
 	f.set(4, "v4", "a.example.com")
 	fails = ErrUnreached
 	want("with no connection", "v3")
-	s.Recheck()
+	s.Recheck(time.Now().Add(time.Hour))
 	want("the connection gone again", "v3")
 	fails = errors.New("no such sandbox")
 	if got, err := resolve(); !errors.Is(err, ErrUnavailable) {
