@@ -18,9 +18,18 @@ import (
 	"path/filepath"
 )
 
-// BootArgs is the kernel command line for a boot through the initramfs: as the image path's, with the initramfs's
-// /init as PID 1 instead of the image's kantel-init.
-const BootArgs = "console=ttyS0 reboot=k panic=1 pci=off rdinit=/init quiet loglevel=3 systemd.show_status=false"
+// Every boot's kernel arguments. The serial console has nobody at its other end, and without the three systemd.tty ones
+// a recent systemd (259, in our image) asks it for its size and its type and waits a third of a second for each answer;
+// cryptomgr.notests leaves out the kernel's tests of its own ciphers, an eighth of a second in every boot.
+const bootArgs = "console=ttyS0 reboot=k panic=1 pci=off quiet loglevel=3 systemd.show_status=false" +
+	" systemd.tty.term.console=dumb systemd.tty.rows.console=24 systemd.tty.columns.console=80 cryptomgr.notests"
+
+const (
+	// ImageBootArgs is the kernel command line for a boot by the image's own kantel-init.
+	ImageBootArgs = bootArgs + " root=/dev/vda ro init=/usr/sbin/kantel-init"
+	// BootArgs is the kernel command line for a boot through the initramfs, whose /init is PID 1 in kantel-init's place.
+	BootArgs = bootArgs + " rdinit=/init"
+)
 
 // cpio "newc" headers (the format the kernel unpacks an initramfs from).
 type entry struct {

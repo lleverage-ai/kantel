@@ -40,3 +40,16 @@ func TestBootTurnsOnTheGuestsPressureFigures(t *testing.T) {
 		t.Errorf("fingerprint %q", fp)
 	}
 }
+
+// No boot waits for a serial console nobody is at to say its size and type, or tests the kernel's ciphers, whichever init
+// it goes by: together most of a second of every start of a stopped sandbox.
+func TestBootAsksTheConsoleNothing(t *testing.T) {
+	for _, m := range []*Manager{{}, {cfg: Config{Initrd: "/var/lib/kantel-host/initramfs.cpio"}}} {
+		args := strings.Fields(m.bootConfig(shape{}, "vmlinux", "", "", 3, 0, 0).BootArgs)
+		for _, want := range []string{"systemd.tty.term.console=dumb", "systemd.tty.rows.console=24", "systemd.tty.columns.console=80", "cryptomgr.notests"} {
+			if !slices.Contains(args, want) {
+				t.Errorf("initrd %q: no %s in %q", m.cfg.Initrd, want, args)
+			}
+		}
+	}
+}
