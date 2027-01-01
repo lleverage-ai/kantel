@@ -1,6 +1,7 @@
 // Egress grants as a section of a page: an environment's, or one sandbox's own (with its environment's shown above
 // them, read-only). Each rule allows or denies a host, optionally for some methods and paths only, with no one asked.
-// Add grant opens a dialog; Remove takes one out. Every change saves the whole list through `onSave`.
+// Add grant opens a dialog; Remove takes one out. Every change saves the whole list through `onSave`,
+// made from the newest one.
 
 import { useState } from "react";
 import { Button, IconButton } from "../primitives/button.tsx";
@@ -13,6 +14,7 @@ import { Badge } from "../primitives/status.tsx";
 import { type EgressGrant, HTTP_METHODS, type HttpMethod } from "./compute-model.ts";
 import { useDialogChange } from "./dialog-change.ts";
 import { hostProblem, pathProblem, splitList } from "./egress/egress-rules.ts";
+import type { GrantsChange } from "./egress/grants-write.ts";
 import { cellMono, cellSub, messageOf, RulesPending, SectionHeading, TableFrame, table, td, th } from "./parts.tsx";
 
 let newGrants = 0;
@@ -43,15 +45,15 @@ export function GrantsSection({
 	/** Opens Add grant on this host, from a denied request; `onAllowed` is told when it closes. */
 	allowing?: string;
 	onAllowed?: () => void;
-	onSave: (grants: readonly EgressGrant[]) => Promise<void>;
+	/** Saves what `next` makes of the grants: of a fresh read of them, where someone has changed them since (`changeGrants`). */
+	onSave: (next: GrantsChange) => Promise<void>;
 }) {
 	const [adding, setAdding] = useState(false);
 	const [failure, setFailure] = useState<string>();
 	const [busy, setBusy] = useState<string>();
-	// Every change replaces the whole list from the `grants` it was made against, so one waits for the last: two at once
-	// would each write a list missing the other's change.
+	// Every change replaces the whole list, so one waits for the last.
 	const saving = busy !== undefined;
-	const save = async (next: readonly EgressGrant[], what: string) => {
+	const save = async (next: GrantsChange, what: string) => {
 		if (saving) throw new Error("Kantel is still saving the last change.");
 		setFailure(undefined);
 		setBusy(what);
@@ -132,11 +134,9 @@ export function GrantsSection({
 												busy={busy === grant.id}
 												disabled={saving}
 												onClick={() =>
-													void save(
-														grants.filter((entry) => entry.id !== grant.id),
-														grant.id,
-													).catch((caught: unknown) =>
-														setFailure(messageOf(caught, "Kantel couldn't save the grants. Try again.")),
+													void save((newest) => newest.filter((entry) => entry.id !== grant.id), grant.id).catch(
+														(caught: unknown) =>
+															setFailure(messageOf(caught, "Kantel couldn't save the grants. Try again.")),
 													)
 												}
 											/>
@@ -155,7 +155,7 @@ export function GrantsSection({
 						setAdding(false);
 						onAllowed?.();
 					}}
-					onAdd={(grant) => save([...grants, grant], "add")}
+					onAdd={(grant) => save((newest) => [...newest, grant], "add")}
 				/>
 			) : null}
 		</section>
