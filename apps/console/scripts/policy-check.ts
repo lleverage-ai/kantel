@@ -14,6 +14,7 @@ import { Readable } from "node:stream";
 import type { ReadableStream } from "node:stream/web";
 import { parseArgs } from "node:util";
 import { createComputeApi } from "@kantel/compute";
+import { createMemoryBundleStore } from "@kantel/compute/bundles";
 import { createStubBackend } from "@kantel/compute/stub";
 import type { UnauthenticatedResponse } from "@kantel/contracts";
 import { CONSOLE_PAGE_HEADERS } from "@kantel/contracts/console-page";
@@ -28,27 +29,39 @@ const { values } = parseArgs({
 	},
 });
 
-/** Every page: a record, so that a new one missing here is a type error. */
-const PAGES: Readonly<Record<ComputePage, true>> = {
-	sandboxes: true,
-	snapshots: true,
-	environments: true,
-	templates: true,
-	egress: true,
-	keys: true,
-	webhooks: true,
-	telemetry: true,
-	organisation: true,
-	profile: true,
-	billing: true,
-	hosts: true,
-	mounts: true,
-	disks: true,
-	runners: true,
-	install: true,
-	images: true,
-	device: true,
+/**
+ * Every page, by the heading it opens under: what fails has another, and so has Sandboxes, which opens for a page not
+ * offered. A record, so that a new one missing here is a type error.
+ */
+const PAGES: Readonly<Record<ComputePage, string>> = {
+	sandboxes: "Sandboxes",
+	snapshots: "Snapshots",
+	environments: "Environments",
+	templates: "Templates",
+	egress: "Egress",
+	keys: "API keys",
+	webhooks: "Webhooks",
+	telemetry: "OpenTelemetry",
+	organisation: "Organisation",
+	profile: "Profile",
+	billing: "Plan and billing",
+	hosts: "Hosts",
+	mounts: "Mounts",
+	disks: "Disks",
+	runners: "Runners",
+	install: "Install",
+	images: "Images",
+	device: "Sign in a device",
 };
+
+/** What each source doesn't have, which opens Sandboxes instead: the other has it. */
+const NOT_ON: { readonly api: readonly ComputePage[]; readonly sample: readonly ComputePage[] } = {
+	api: ["billing"],
+	sample: ["templates", "runners"],
+};
+
+/** The page's own heading, or a settings page's under that of the settings; a badge may follow its words. */
+const headed = (heading: string): string => `main >> role=heading[name=/^${heading}/]`;
 
 /** What a page opens on, what has to show before it counts as opened, and what else to do there. */
 interface Visit {
@@ -97,6 +110,8 @@ async function serveConsole(build: string, screen: string) {
 		templates: true,
 		stickyDisks: true,
 		githubRunners: {},
+		mounts: { bundles: createMemoryBundleStore() },
+		baseImages: { indexUrl: "https://images.kantel.test/index.json", index: async () => undefined },
 		fetch: async () => new Response(null, { status: 204 }),
 	});
 	const answer = async (request: Request): Promise<Response> => {
@@ -224,17 +239,16 @@ try {
 	const sandbox = await makeSandbox(served.origin);
 	const visits: Visit[] = [
 		{ name: "Sign in", path: "/", shows: 'input[type="email"]', signedOut: true },
-		...["", "?hosting=hosted"].flatMap((query) =>
-			Object.keys(PAGES).map((page) => ({
-				name: `${page}${query === "" ? "" : ", on the sample data"}`,
-				path: `/${page}${query}`,
-				shows: "main h1",
-			})),
-		),
+		...(Object.entries(PAGES) as [ComputePage, string][]).flatMap(([page, heading]) => [
+			...(NOT_ON.api.includes(page) ? [] : [{ name: page, path: `/${page}`, shows: headed(heading) }]),
+			...(NOT_ON.sample.includes(page)
+				? []
+				: [{ name: `${page}, on the sample data`, path: `/${page}?hosting=hosted`, shows: headed(heading) }]),
+		]),
 		...["overview", "logs", "egress", "snapshots", "files"].map((view) => ({
 			name: `a sandbox's ${view}`,
 			path: `/sandboxes/${sandbox}/${view}`,
-			shows: "main h1",
+			shows: headed("policy"),
 		})),
 		{
 			name: "a file, on the sample data",
@@ -244,7 +258,7 @@ try {
 		{
 			name: "a sandbox's metrics, on the sample data",
 			path: "/sandboxes?hosting=hosted",
-			shows: "main h1",
+			shows: headed(PAGES.sandboxes),
 			act: async (page) => {
 				await page
 					.getByRole("button", { name: /^Metrics of/ })
@@ -278,7 +292,7 @@ try {
 		{
 			name: "",
 			path: "/",
-			shows: "main h1",
+			shows: headed(PAGES.sandboxes),
 			act: (page) =>
 				page.evaluate(() => {
 					document.body.append(Object.assign(document.createElement("script"), { textContent: "0" }));
