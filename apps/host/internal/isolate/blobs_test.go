@@ -3,7 +3,10 @@ package isolate
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net"
 	"net/http"
@@ -11,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
@@ -90,8 +94,8 @@ func TestPutBlobLeavesAWholeBlobOrNone(t *testing.T) {
 	if _, err := m.putBlob("acct", []byte("whole")); err == nil {
 		t.Fatal("put a blob where a directory is")
 	}
-	if entries, _ := os.ReadDir(filepath.Dir(path)); len(entries) != 1 {
-		t.Fatalf("a failed write left %v", entries)
+	if entries, _ := os.ReadDir(filepath.Dir(path)); len(entries) != 1 || len(unfinished(t, m)) > 0 {
+		t.Fatalf("a failed write left %v and %v", entries, unfinished(t, m))
 	}
 }
 
@@ -99,38 +103,163 @@ type zeros struct{}
 
 func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }
 
-// The store refuses a file larger than it keeps, and keeps none of it.
-func TestTheStoreRefusesABlobTooLargeForIt(t *testing.T) {
-	m := &Manager{cfg: Config{Root: t.TempDir()}}
-	account := "acct"
+// storeOf serves the account's store on a socket, and answers a client of it.
+func storeOf(t *testing.T, m *Manager, account string) *http.Client {
+	t.Helper()
 	r := &runtime{}
 	r.account.Store(&account)
 	l, err := m.listen(r, "unix", filepath.Join(t.TempDir(), "store.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	t.Cleanup(func() { l.Close() })
 	go m.serveStore(r, l)
-	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	return &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, "unix", l.Addr().String())
 	}}}
-	put := func(body io.Reader) int {
-		req, _ := http.NewRequest(http.MethodPut, "http://store/blobs", body)
-		res, err := client.Do(req)
+}
+
+func putTo(t *testing.T, client *http.Client, body io.Reader) int {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPut, "http://store/blobs", body)
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	return res.StatusCode
+}
+
+// unfinished is what making holds.
+func unfinished(t *testing.T, m *Manager) []os.DirEntry {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(m.cfg.Root, makingDir))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return entries
+}
+
+// The store refuses a file larger than it keeps, and keeps none of it.
+func TestTheStoreRefusesABlobTooLargeForIt(t *testing.T) {
+	m := &Manager{cfg: Config{Root: t.TempDir()}}
+	client := storeOf(t, m, "acct")
+	if code := putTo(t, client, io.LimitReader(zeros{}, maxBlob+1)); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("a blob over the limit: %d", code)
+	}
+	if _, err := os.Stat(filepath.Join(m.cfg.Root, "accounts")); !os.IsNotExist(err) || len(unfinished(t, m)) > 0 {
+		t.Fatalf("it kept something: %v, %v", err, unfinished(t, m))
+	}
+	if code := putTo(t, client, strings.NewReader("small")); code != http.StatusOK {
+		t.Fatalf("a small blob: %d", code)
+	}
+}
+
+// A file whose sender goes before its end leaves nothing, and one that has gone, or isn't a file, isn't found.
+func TestTheStoreKeepsNoPartOfABlob(t *testing.T) {
+	m := &Manager{cfg: Config{Root: t.TempDir()}}
+	client := storeOf(t, m, "acct")
+	body, rest := io.Pipe()
+	req, _ := http.NewRequest(http.MethodPut, "http://store/blobs", body)
+	sent := make(chan error, 1)
+	go func() {
+		_, err := client.Do(req)
+		sent <- err
+	}()
+	_, _ = rest.Write([]byte("the first of it"))
+	eventually(t, "the file is begun", func() bool { return len(unfinished(t, m)) == 1 })
+	rest.CloseWithError(errors.New("its sender went"))
+	if soon(t, "the put", sent) == nil {
+		t.Error("a put cut short was answered")
+	}
+	eventually(t, "what there was of it goes", func() bool { return len(unfinished(t, m)) == 0 })
+	if _, err := os.Stat(filepath.Join(m.cfg.Root, "accounts")); !os.IsNotExist(err) {
+		t.Errorf("it kept something: %v", err)
+	}
+
+	sha := strings.Repeat("0", 64)
+	for _, there := range []bool{false, true} {
+		if there {
+			if err := os.MkdirAll(m.blobPath("acct", sha), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		res, err := client.Get("http://store/blobs/" + sha)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer res.Body.Close()
-		return res.StatusCode
+		res.Body.Close()
+		if res.StatusCode != http.StatusNotFound {
+			t.Errorf("with a directory in its place %v: %d", there, res.StatusCode)
+		}
 	}
-	if code := put(io.LimitReader(zeros{}, maxBlob+1)); code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("a blob over the limit: %d", code)
+}
+
+func eventually(t *testing.T, what string, is func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); !is(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%s: not after 5 s", what)
+		}
 	}
-	if _, err := os.Stat(filepath.Join(m.cfg.Root, "accounts")); !os.IsNotExist(err) {
-		t.Fatalf("it kept something: %v", err)
+}
+
+// A runtime has so many files read and written at once. The next waits for its turn, and gets one from a put that ends
+// or whose sender goes.
+func TestTheStoreTakesSoManyBlobsAtOnce(t *testing.T) {
+	m := &Manager{cfg: Config{Root: t.TempDir()}}
+	sha, err := m.putBlob("acct", []byte("there"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if code := put(strings.NewReader("small")); code != http.StatusOK {
-		t.Fatalf("a small blob: %d", code)
+	client := storeOf(t, m, "acct")
+	bodies := make([]*io.PipeWriter, storeTurns)
+	ended := make(chan error, storeTurns)
+	for i := range bodies {
+		var body *io.PipeReader
+		body, bodies[i] = io.Pipe()
+		req, _ := http.NewRequest(http.MethodPut, "http://store/blobs", body)
+		go func() {
+			res, err := client.Do(req)
+			if err == nil {
+				res.Body.Close()
+			}
+			ended <- err
+		}()
+	}
+	eventually(t, "every turn is taken", func() bool { return len(unfinished(t, m)) == storeTurns })
+	get := func() <-chan string {
+		got := make(chan string, 1)
+		go func() {
+			res, err := client.Get("http://store/blobs/" + sha)
+			if err != nil {
+				got <- err.Error()
+				return
+			}
+			defer res.Body.Close()
+			data, err := io.ReadAll(res.Body)
+			got <- fmt.Sprint(string(data), res.ContentLength, err)
+		}()
+		return got
+	}
+	read := get()
+	select {
+	case got := <-read:
+		t.Fatalf("one more was answered at once: %s", got)
+	case <-time.After(100 * time.Millisecond):
+	}
+	bodies[0].CloseWithError(errors.New("its sender went"))
+	if got := soon(t, "the read, once a sender has gone", read); got != "there5 <nil>" {
+		t.Errorf("read %q", got)
+	}
+	for _, body := range bodies[1:] {
+		body.Close()
+	}
+	for range bodies {
+		soon(t, "the puts", ended)
+	}
+	if got := soon(t, "a read after them", get()); got != "there5 <nil>" {
+		t.Errorf("read %q", got)
 	}
 }

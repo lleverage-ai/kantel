@@ -1,16 +1,17 @@
 package isolate
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -31,30 +32,55 @@ func accountDir(account string) string {
 // maxBlob is the largest file the store takes; the runtime refuses a larger one itself (bridges.rs's MAX_BLOB).
 const maxBlob = 256 << 20
 
+// storeTurns is how many blobs are read and written at once for one runtime, whose isolates may ask for any number.
+const storeTurns = 16
+
+// storeTimeout is how long one may take, its wait for a turn included, so one that stalls gives its turn up.
+const storeTimeout = 5 * time.Minute
+
 // putBlob keeps data as a blob of the account's. It may not be on the disk yet: whoever writes a manifest that names it
 // syncs it first (syncBlobs).
 func (m *Manager) putBlob(account string, data []byte) (string, error) {
-	sum := sha256.Sum256(data)
-	sha := hex.EncodeToString(sum[:])
+	return m.putBlobFrom(account, bytes.NewReader(data))
+}
+
+// putBlobFrom is putBlob of all that body has, none of it held in memory: what names a blob is known only once it has
+// been read, so it is written to a file in making, then moved to its place. A body that breaks off leaves nothing.
+func (m *Manager) putBlobFrom(account string, body io.Reader) (string, error) {
+	making, err := m.making()
+	if err != nil {
+		return "", err
+	}
+	tmp, err := os.CreateTemp(making, "blob-")
+	if err != nil {
+		return "", err
+	}
+	moved := false
+	defer func() {
+		if !moved {
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+	sum := sha256.New()
+	size, err := io.Copy(io.MultiWriter(tmp, sum), body)
+	if err := errors.Join(err, tmp.Close()); err != nil {
+		return "", err
+	}
+	sha := hex.EncodeToString(sum.Sum(nil))
 	p := m.blobPath(account, sha)
 	// Before it is looked for, so a collection leaves it or has deleted it already (collect.go).
 	m.uses.put(sha)
 	// One of another size isn't all there: a crash before its bytes were written, by a host that didn't sync them.
-	if info, err := os.Stat(p); err == nil && info.Size() == int64(len(data)) {
+	if info, err := os.Stat(p); err == nil && info.Size() == size {
 		return sha, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return "", err
 	}
-	tmp := fmt.Sprintf("%s.%d.tmp", p, time.Now().UnixNano())
-	err := os.WriteFile(tmp, data, 0o600)
-	if err == nil {
-		err = os.Rename(tmp, p)
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
+	if err := os.Rename(tmp.Name(), p); err != nil {
 		return "", err
 	}
+	moved = true
 	return sha, nil
 }
 
@@ -91,19 +117,22 @@ func (m *Manager) syncBlobs(account string, shas []string) error {
 		dirs[filepath.Dir(p)] = true
 	}
 	for dir := range dirs {
-		if err := withFile(dir, (*os.File).Sync); err != nil {
+		if err := syncDir(dir); err != nil {
 			return err
 		}
 	}
 	// The directories those may have been made in: blobs, the account's, and accounts.
 	blobs := filepath.Dir(filepath.Dir(paths[0]))
 	for _, dir := range []string{blobs, filepath.Dir(blobs), filepath.Dir(filepath.Dir(blobs))} {
-		if err := withFile(dir, (*os.File).Sync); err != nil {
+		if err := syncDir(dir); err != nil {
 			return err
 		}
 	}
 	return nil
 }
+
+// syncDir has what was made in, or moved to, a directory on the disk.
+func syncDir(path string) error { return withFile(path, (*os.File).Sync) }
 
 func withFile(path string, fn func(*os.File) error) error {
 	f, err := os.Open(path)
@@ -156,44 +185,63 @@ func (m *Manager) readBlobPart(account, sha string, part func(size int64) (at, l
 	return data, info.Size(), nil
 }
 
-// serveStore answers the isolate runtime's blob reads and writes, for the runtime's account only.
+// sendBlob answers a request with a blob, read as it is sent.
+func (m *Manager) sendBlob(w http.ResponseWriter, account, sha string) {
+	if !digest(sha) {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	f, err := os.Open(m.blobPath(account, sha))
+	if err != nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	// So one that can't all be read is an answer cut short, not a shorter file.
+	w.Header().Set("content-length", strconv.FormatInt(info.Size(), 10))
+	_, _ = io.Copy(w, f)
+}
+
+// serveStore answers the isolate runtime's blob reads and writes, for the runtime's account only, storeTurns at once.
 func (m *Manager) serveStore(r *runtime, l net.Listener) {
+	turns := make(chan struct{}, storeTurns)
+	inTurn := func(serve func(w http.ResponseWriter, req *http.Request, account string)) http.HandlerFunc {
+		return func(w http.ResponseWriter, req *http.Request) {
+			account := r.owner()
+			if account == "" {
+				http.Error(w, "no account", http.StatusForbidden)
+				return
+			}
+			select {
+			case turns <- struct{}{}:
+			case <-req.Context().Done():
+				return
+			}
+			defer func() { <-turns }()
+			serve(w, req, account)
+		}
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /blobs/{sha}", func(w http.ResponseWriter, req *http.Request) {
-		account := r.owner()
-		if account == "" {
-			http.Error(w, "no account", http.StatusForbidden)
-			return
-		}
-		data, err := m.readBlob(account, req.PathValue("sha"))
+	mux.HandleFunc("GET /blobs/{sha}", inTurn(func(w http.ResponseWriter, req *http.Request, account string) {
+		m.sendBlob(w, account, req.PathValue("sha"))
+	}))
+	mux.HandleFunc("PUT /blobs", inTurn(func(w http.ResponseWriter, req *http.Request, account string) {
+		sha, err := m.putBlobFrom(account, http.MaxBytesReader(w, req.Body, maxBlob))
 		if err != nil {
-			http.Error(w, "not found", http.StatusNotFound)
-			return
-		}
-		_, _ = w.Write(data)
-	})
-	mux.HandleFunc("PUT /blobs", func(w http.ResponseWriter, req *http.Request) {
-		account := r.owner()
-		if account == "" {
-			http.Error(w, "no account", http.StatusForbidden)
-			return
-		}
-		data, err := io.ReadAll(http.MaxBytesReader(w, req.Body, maxBlob))
-		if err != nil {
-			code := http.StatusBadRequest
+			code := http.StatusInternalServerError
 			if large := (*http.MaxBytesError)(nil); errors.As(err, &large) {
 				code = http.StatusRequestEntityTooLarge
 			}
 			http.Error(w, err.Error(), code)
 			return
 		}
-		sha, err := m.putBlob(account, data)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
 		w.Header().Set("content-type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"sha": sha})
-	})
-	_ = (&http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}).Serve(l)
+	}))
+	_ = (&http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: storeTimeout, WriteTimeout: storeTimeout}).Serve(l)
 }

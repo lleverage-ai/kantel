@@ -111,6 +111,38 @@ func TestAStopEndsTheCommandsOfItsRun(t *testing.T) {
 	}
 }
 
+// A file's bytes are put before its write has its turn, with the sandbox free for others: one that stops and starts
+// meanwhile doesn't get the file.
+func TestAWritePutsItsBytesWithoutHoldingTheSandbox(t *testing.T) {
+	m, _, _ := commandsManager(t)
+	s := m.sandboxes["iso_1"]
+	// Held, so that the write gets no further than its first put.
+	m.uses.mu.Lock()
+	written := make(chan error, 1)
+	go func() {
+		written <- m.WriteFile(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "b.txt"}, []byte("b"))
+	}()
+	eventually(t, "the write is under way", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.run != nil
+	})
+	// No snapshot, as its save would wait for the put too.
+	_, stopErr := m.Stop(context.Background(), proto.StopParams{SandboxID: "iso_1"})
+	_, startErr := m.Resume(context.Background(), proto.ResumeParams{SandboxID: "iso_1"}, false)
+	m.uses.mu.Unlock()
+	if err := errors.Join(stopErr, startErr); err != nil {
+		t.Fatal(err)
+	}
+	var refused *proto.Error
+	if err := soon(t, "the write", written); !errors.As(err, &refused) || refused.Code != proto.ErrConflict {
+		t.Errorf("the write ended %v", err)
+	}
+	if got := filesOf(t, m, "sandboxes/iso_1"); got != "a.txt" {
+		t.Errorf("the sandbox holds %q", got)
+	}
+}
+
 // An answer that comes as its sandbox stops, before the command has kept its files, is dropped with them.
 func TestAnAnswerAfterItsRunEndedIsDropped(t *testing.T) {
 	m, begun, finish := commandsManager(t)

@@ -73,40 +73,47 @@ func (m *Manager) withManifest(id string, write bool, fn func(s *sandbox, man Ma
 	if err != nil {
 		return err
 	}
-	var run context.Context
 	if write {
-		run = s.currentRun()
-		// Not between a command's read of the manifest and its write.
-		s.exec.Lock()
-		defer s.exec.Unlock()
-		defer m.uses.begin()()
+		return m.changeManifest(s, s.currentRun(), fn)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if write && s.meta.Frozen != "" {
-		return beingUpgraded(id)
+	man, err := s.manifest()
+	if err != nil {
+		return err
 	}
-	if write && run.Err() != nil {
+	return fn(s, man)
+}
+
+// changeManifest has fn change the sandbox's manifest, in its turn among the sandbox's commands, unless run, which the
+// change was asked for in, has ended by then.
+func (m *Manager) changeManifest(s *sandbox, run context.Context, fn func(s *sandbox, man Manifest) error) error {
+	// Not between a command's read of the manifest and its write.
+	s.exec.Lock()
+	defer s.exec.Unlock()
+	defer m.uses.begin()()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.meta.Frozen != "" {
+		return beingUpgraded(s.meta.ID)
+	}
+	if run.Err() != nil {
 		return conflict("%v", context.Cause(run))
 	}
 	man, err := s.manifest()
 	if err != nil {
 		return err
 	}
-	if write {
-		man = maps.Clone(man)
-	}
+	man = maps.Clone(man)
 	if err := fn(s, man); err != nil {
 		return err
 	}
-	if write {
-		if err := writeJSONFile(filepath.Join(s.dir, "manifest.json"), man); err != nil {
-			// writeJSONFile renames before syncing the directory, so on error the file on disk may already hold the new manifest.
-			s.man = nil
-			return err
-		}
-		s.keep(man)
+	if err := writeJSONFile(filepath.Join(s.dir, "manifest.json"), man); err != nil {
+		// writeJSONFile renames before syncing the directory, so on error the file on disk may already hold the new manifest.
+		s.man = nil
+		return err
 	}
+	s.keep(man)
 	return nil
 }
 

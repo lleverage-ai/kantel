@@ -43,18 +43,25 @@ func (m *Manager) ReadFile(_ context.Context, p proto.FileParams) (proto.FileRea
 }
 
 func (m *Manager) WriteFile(_ context.Context, p proto.FileParams, data []byte) error {
-	return m.withManifest(p.SandboxID, true, func(s *sandbox, man Manifest) error {
-		key, ok := relPath(p.Path)
-		if !ok || key == "" {
-			return badPath(p.Path)
-		}
-		sha, err := m.putBlob(s.meta.Owner, data)
-		if err == nil {
-			err = m.syncBlobs(s.meta.Owner, []string{sha})
-		}
-		if err != nil {
-			return err
-		}
+	s, err := m.get(p.SandboxID)
+	if err != nil {
+		return err
+	}
+	key, ok := relPath(p.Path)
+	if !ok || key == "" {
+		return badPath(p.Path)
+	}
+	run := s.currentRun()
+	// On the disk before its turn comes, as whoever only looks at the sandbox waits while it is held.
+	defer m.uses.begin()()
+	sha, err := m.putBlob(s.meta.Owner, data)
+	if err == nil {
+		err = m.syncBlobs(s.meta.Owner, []string{sha})
+	}
+	if err != nil {
+		return err
+	}
+	return m.changeManifest(s, run, func(_ *sandbox, man Manifest) error {
 		mode := p.Mode
 		if mode == 0 {
 			mode = 0o644

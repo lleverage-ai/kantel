@@ -20,7 +20,9 @@ package isolate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -148,10 +150,13 @@ func New(cfg Config) (*Manager, error) {
 			return nil, err
 		}
 	}
-	entries, _ := os.ReadDir(filepath.Join(root, "runtimes"))
-	for _, e := range entries {
-		_ = os.RemoveAll(filepath.Join(root, "runtimes", e.Name()))
+	for _, dir := range []string{"runtimes", makingDir} {
+		entries, _ := os.ReadDir(filepath.Join(root, dir))
+		for _, e := range entries {
+			_ = os.RemoveAll(filepath.Join(root, dir, e.Name()))
+		}
 	}
+	removeUnrecorded(root, cfg.Log)
 	if cfg.Runtime == "native" {
 		if err := prepareNative(&cfg); err != nil {
 			return nil, err
@@ -178,6 +183,35 @@ func New(cfg Config) (*Manager, error) {
 	go m.reap()
 	go m.collect()
 	return m, nil
+}
+
+// makingDir is the directory of the tier's root for blobs and snapshots that aren't whole yet, moved to their places once
+// they are. What a start finds there, an earlier run left unfinished.
+const makingDir = "making"
+
+func (m *Manager) making() (string, error) {
+	dir := filepath.Join(m.cfg.Root, makingDir)
+	return dir, os.MkdirAll(dir, 0o700)
+}
+
+// removeUnrecorded deletes the sandboxes and snapshots with no record, before any is made: an earlier run ended as it
+// made one, before its record, the last of it written, or as it deleted one. None was ever answered, or is said to be
+// here, so nothing else would delete it, and a collection would keep the files it names for every account.
+func removeUnrecorded(root string, log *slog.Logger) {
+	for _, kind := range []string{"sandboxes", "snapshots"} {
+		entries, _ := os.ReadDir(filepath.Join(root, kind))
+		for _, e := range entries {
+			dir := filepath.Join(root, kind, e.Name())
+			if _, err := os.Lstat(filepath.Join(dir, "meta.json")); !errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err := os.RemoveAll(dir); err != nil {
+				log.Warn("what an earlier run left unfinished isn't deleted", "tier", Tier, "path", dir, "error", err)
+				continue
+			}
+			log.Info("deleted what an earlier run left unfinished", "tier", Tier, "path", dir)
+		}
+	}
 }
 
 func notFound(id string) error {

@@ -2,6 +2,7 @@ package isolate
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -63,5 +64,97 @@ func TestASnapshotThatCantBeReadIsNotSaidToHaveGone(t *testing.T) {
 	}
 	if hasSnapshot(t, m, "snap_none") || hasSnapshot(t, m, "../snap") {
 		t.Error("it has a snapshot that isn't there")
+	}
+}
+
+// A snapshot is there whole or not at all: one whose record can't be written, or that can't be moved to its place, leaves
+// nothing of it, whether it is a save or a keep. One saved again under its ID is replaced.
+func TestASnapshotIsMadeWholeOrNotAtAll(t *testing.T) {
+	m, _ := upgradeManager(t, proto.StateRunning, map[string]string{"a.txt": "a"}, nil, nil)
+	save := func(id string) error {
+		_, err := m.SaveSnapshot(t.Context(), proto.SnapshotParams{SandboxID: "iso_1", SnapshotID: id})
+		return err
+	}
+	keep := func(id string) error {
+		_, err := m.KeepSnapshot(t.Context(), proto.SnapshotParams{From: "snap_auto", SnapshotID: id})
+		return err
+	}
+	snapshots, aside := filepath.Join(m.cfg.Root, "snapshots"), filepath.Join(m.cfg.Root, "aside")
+	for name, make := range map[string]func(id string) error{"save": save, "keep": keep} {
+		// Nowhere to be made.
+		making := filepath.Join(m.cfg.Root, makingDir)
+		if err := os.Rename(making, aside); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(making, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := make("snap_" + name); err == nil || hasSnapshot(t, m, "snap_"+name) {
+			t.Errorf("a %s that couldn't be written: %v", name, err)
+		}
+		if err := errors.Join(os.Remove(making), os.Rename(aside, making)); err != nil {
+			t.Fatal(err)
+		}
+		if err := make("snap_" + name); err != nil || !hasSnapshot(t, m, "snap_"+name) {
+			t.Errorf("a %s: %v", name, err)
+		}
+		if left := unfinished(t, m); len(left) > 0 {
+			t.Errorf("a %s left %v", name, left)
+		}
+	}
+	// No place to be moved to.
+	if err := os.Rename(snapshots, aside); err != nil {
+		t.Fatal(err)
+	}
+	if err := save("snap_late"); err == nil || len(unfinished(t, m)) > 0 {
+		t.Errorf("a save with nowhere to go: %v, leaving %v", err, unfinished(t, m))
+	}
+	if err := os.Rename(aside, snapshots); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.WriteFile(t.Context(), proto.FileParams{SandboxID: "iso_1", Path: "b.txt"}, []byte("b")); err != nil {
+		t.Fatal(err)
+	}
+	if err := save("snap_save"); err != nil || filesOf(t, m, "snapshots/snap_save") != "a.txt b.txt" {
+		t.Errorf("saved again: %v, with %s", err, filesOf(t, m, "snapshots/snap_save"))
+	}
+}
+
+// What a host left as it ended while making or deleting a sandbox or a snapshot, files with no record, goes as the next
+// one starts, so a collection deletes those files: and with it what was still being made. Whatever has a record stays,
+// one that can't be read too.
+func TestAStartClearsWhatAnEarlierRunLeftUnfinished(t *testing.T) {
+	c := newCollector(t)
+	c.create("iso_1", "")
+	c.run("iso_1", "write a.txt a")
+	c.save("iso_1", "snap_whole")
+	c.run("iso_1", "write a.txt unnamed")
+	c.save("iso_1", "snap_cut")
+	c.save("iso_1", "snap_unreadable")
+	c.create("iso_cut", "snap_cut")
+	c.run("iso_1", "rm a.txt")
+	in := func(path ...string) string { return filepath.Join(append([]string{c.cfg.Root}, path...)...) }
+	c.must(os.Remove(in("snapshots", "snap_cut", "meta.json")))
+	c.must(os.Remove(in("sandboxes", "iso_cut", "meta.json")))
+	c.must(os.WriteFile(in("snapshots", "snap_unreadable", "meta.json"), []byte("{"), 0o600))
+	c.must(os.MkdirAll(in(makingDir, "snapshot-1"), 0o700))
+	c.must(os.WriteFile(in(makingDir, "blob-1"), nil, 0o600))
+
+	m := nativeManager(t, Config{Root: c.cfg.Root, Binary: os.Args[0], Assets: t.TempDir()})
+	for path, stays := range map[string]bool{
+		"snapshots/snap_whole": true, "snapshots/snap_unreadable": true, "snapshots/snap_cut": false,
+		"sandboxes/iso_1": true, "sandboxes/iso_cut": false,
+	} {
+		if _, err := os.Stat(in(path)); (err == nil) != stays {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+	if left := unfinished(t, m); len(left) > 0 {
+		t.Errorf("still being made: %v", left)
+	}
+	c.must(os.RemoveAll(in("snapshots", "snap_unreadable")))
+	m.collectBlobs()
+	if got := c.blobs("acct"); got != 1 {
+		t.Errorf("%d files are kept, not the whole snapshot's one", got)
 	}
 }
