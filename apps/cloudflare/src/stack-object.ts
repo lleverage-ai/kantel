@@ -37,6 +37,7 @@ import { createGateway, type Gateway } from "./gateway.ts";
 import { hostCredential, tunnelTicket } from "./host-grants.ts";
 import type { HostObjects, HostWay, StillOpen } from "./host-ways.ts";
 import { createIndexBuilder } from "./index-builds.ts";
+import { createIndexCopier } from "./index-copy.ts";
 import type { MailCounts, SendEmailBinding } from "./mail.ts";
 import type { SocketRefusal } from "./relays.ts";
 import { type PlacementVars, type RequestHead, STACK_HEALTH_PATH } from "./route.ts";
@@ -57,6 +58,8 @@ export interface Env extends GatewayVars, PlacementVars {
 	/** The `send_email` binding sign-in codes and invites go through, limited to KANTEL_SIGN_IN_FROM. */
 	readonly SIGN_IN_MAIL?: SendEmailBinding;
 	readonly VERSION?: WorkerVersionMetadata;
+	/** `off` stops a large store's copy to its new indexes (`src/index-copy.ts`), and begins none. */
+	readonly KANTEL_INDEX_COPY?: string;
 }
 
 /** The key the bootstrap record is kept under in this object's storage. */
@@ -101,8 +104,15 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 	/** Logs how full this object's storage is, once a day (`storage-report.ts`). */
 	readonly #storageReporter = createStorageReporter(this.ctx.storage, (work) => this.ctx.waitUntil(work));
 
-	/** Builds the compute store's missing indexes, one at a time (`index-builds.ts`). */
-	readonly #indexBuilder = createIndexBuilder(this.ctx.storage, this.#ownSql());
+	/** Builds the compute store's missing indexes: one at a time (`index-builds.ts`), or in a copy of it (`index-copy.ts`). */
+	readonly #indexBuilder = createIndexBuilder(
+		this.ctx.storage,
+		this.#ownSql(),
+		createIndexCopier(this.ctx.storage, {
+			background: (work) => this.ctx.waitUntil(work),
+			off: this.env.KANTEL_INDEX_COPY === "off",
+		}),
+	);
 
 	/** Trims the records of sandboxes deleted before a delete did so itself, once (`deleted-boots.ts`). */
 	readonly #bootTrimmer = createBootTrimmer(this.ctx.storage);
