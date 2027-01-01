@@ -66,10 +66,6 @@ func (m *Manager) saveSnapshot(s *sandbox, snap *proto.SnapshotInfo) error {
 		return &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("the sandbox %s was deleted", s.meta.ID)}
 	}
 	defer m.uses.begin()()
-	dir := m.snapshotDir(snap.ID)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
 	man, err := s.manifest()
 	if err != nil {
 		return err
@@ -78,10 +74,44 @@ func (m *Manager) saveSnapshot(s *sandbox, snap *proto.SnapshotInfo) error {
 	for _, e := range man {
 		snap.SizeBytes += e.Size
 	}
-	if err := writeJSONFile(filepath.Join(dir, "manifest.json"), man); err != nil {
+	return m.publishSnapshot(man, snapshotMeta{SnapshotInfo: *snap, Owner: s.meta.Owner})
+}
+
+// publishSnapshot writes a snapshot, whole or not at all: in making, then moved to its place. One cut short where it is
+// kept would have files and no record, so nothing would delete it, and a collection would keep its files for every
+// account. One that is there already, which a call made again writes again, is whole: its files are replaced in place.
+func (m *Manager) publishSnapshot(man Manifest, snap snapshotMeta) error {
+	write := func(dir string) error {
+		if err := writeJSONFile(filepath.Join(dir, "manifest.json"), man); err != nil {
+			return err
+		}
+		return writeJSONFile(filepath.Join(dir, "meta.json"), snap)
+	}
+	dir := m.snapshotDir(snap.ID)
+	if _, err := os.Lstat(dir); err == nil {
+		return write(dir)
+	}
+	making, err := m.making()
+	if err != nil {
 		return err
 	}
-	return writeJSONFile(filepath.Join(dir, "meta.json"), snapshotMeta{SnapshotInfo: *snap, Owner: s.meta.Owner})
+	made, err := os.MkdirTemp(making, "snapshot-")
+	if err != nil {
+		return err
+	}
+	// Once it is in its place, there is none to remove.
+	defer os.RemoveAll(made)
+	if err := write(made); err != nil {
+		return err
+	}
+	if err := os.Rename(made, dir); err != nil {
+		return err
+	}
+	if err := syncDir(filepath.Dir(dir)); err != nil {
+		_ = os.RemoveAll(dir)
+		return err
+	}
+	return nil
 }
 
 func (m *Manager) snapshotsOf(sandboxID string) []snapshotMeta {
@@ -150,21 +180,12 @@ func (m *Manager) KeepSnapshot(_ context.Context, p proto.SnapshotParams) (proto
 		return proto.SnapshotInfo{}, err
 	}
 	m.uses.copied(man)
-	dir := m.snapshotDir(p.SnapshotID)
-	if _, err := os.Lstat(dir); err == nil {
+	if _, err := os.Lstat(m.snapshotDir(p.SnapshotID)); err == nil {
 		return proto.SnapshotInfo{}, &proto.Error{Code: proto.ErrConflict, Message: fmt.Sprintf("snapshot %s already exists on this host", p.SnapshotID)}
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return proto.SnapshotInfo{}, err
 	}
 	// Its own save time, and its source's state's time (TakenAt).
 	snap := proto.SnapshotInfo{ID: p.SnapshotID, SandboxID: src.SandboxID, Kind: "saved", Name: p.Name, CreatedAt: time.Now().UnixMilli(), TakenAt: src.TakenAtOrCreated(), SizeBytes: src.SizeBytes, Base: src.Base, Tier: Tier}
-	if err := writeJSONFile(filepath.Join(dir, "manifest.json"), man); err != nil {
-		os.RemoveAll(dir)
-		return proto.SnapshotInfo{}, err
-	}
-	if err := writeJSONFile(filepath.Join(dir, "meta.json"), snapshotMeta{SnapshotInfo: snap, Owner: src.Owner}); err != nil {
-		os.RemoveAll(dir)
+	if err := m.publishSnapshot(man, snapshotMeta{SnapshotInfo: snap, Owner: src.Owner}); err != nil {
 		return proto.SnapshotInfo{}, err
 	}
 	return snap, nil

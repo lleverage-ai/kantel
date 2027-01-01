@@ -36,7 +36,8 @@ const (
 	collectSoon = 10 * time.Minute
 	// largeDelete is the files' bytes a delete takes for a collection to follow it soon.
 	largeDelete = 1 << 30
-	// strayAge is how old a blob's temporary file is once no write is still at it.
+	// strayAge is how old a blob's temporary file, which a host from before makingDir wrote beside it, is once no write is
+	// still at it.
 	strayAge = time.Hour
 )
 
@@ -191,7 +192,7 @@ func (m *Manager) collectBlobs() {
 const unknownAccount = ""
 
 // manifestsByAccount are the paths of every sandbox's and snapshot's manifest, by their account's directory. One whose
-// record isn't there or can't be read, such as one a host ended while making, is unknownAccount's.
+// record isn't there or can't be read, such as a sandbox's that is being made, is unknownAccount's.
 func (m *Manager) manifestsByAccount() (map[string][]string, error) {
 	out := map[string][]string{}
 	for _, kind := range []string{"sandboxes", "snapshots"} {

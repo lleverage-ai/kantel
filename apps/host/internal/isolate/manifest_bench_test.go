@@ -128,3 +128,55 @@ func BenchmarkExecWritesFiles(b *testing.B) {
 type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// BenchmarkStore is a file of 64 MiB, and one of 2 KB, put in the store and read from it: what of it the host holds in
+// memory is its bytes allocated.
+func BenchmarkStore(b *testing.B) {
+	for _, size := range []int{2 << 10, 64 << 20} {
+		m, account := benchManager(b, 1), "acct"
+		r := &runtime{}
+		r.account.Store(&account)
+		l, err := m.listen(r, "unix", filepath.Join(b.TempDir(), "s"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Cleanup(func() { l.Close() })
+		go m.serveStore(r, l)
+		client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", l.Addr().String())
+		}}}
+		body, put := bytes.Repeat([]byte("x"), size), 0
+		b.Run(fmt.Sprintf("put_%d", size), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				put++
+				copy(body, fmt.Sprintf("%020d", put))
+				req, _ := http.NewRequestWithContext(b.Context(), http.MethodPut, "http://store/blobs", bytes.NewReader(body))
+				res, err := client.Do(req)
+				if err != nil || res.StatusCode != http.StatusOK {
+					b.Fatal(res, err)
+				}
+				_, _ = io.Copy(io.Discard, res.Body)
+				res.Body.Close()
+			}
+		})
+		sha, err := m.putBlob(account, body)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Run(fmt.Sprintf("get_%d", size), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				res, err := client.Get("http://store/blobs/" + sha)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if n, err := io.Copy(io.Discard, res.Body); err != nil || n != int64(size) {
+					b.Fatal(n, err)
+				}
+				res.Body.Close()
+			}
+		})
+	}
+}
