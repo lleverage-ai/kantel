@@ -1,6 +1,24 @@
 /**
  * Snapshots: taken and kept, where one can start, and what its memory was made on.
  */
+import type { KantelError } from "@kantel/contracts";
+
+/** What reads of a snapshot its host doesn't have were refused with (`snapshotNotHeld`). */
+const notHeld = new WeakSet<object>();
+
+/**
+ * A read of a snapshot's files refused because its host has no such snapshot, rather than no such path in it: another
+ * host's copy may still have them. Marks `error` and answers it.
+ */
+export function snapshotNotHeld(error: KantelError): KantelError {
+	notHeld.add(error);
+	return error;
+}
+
+/** Whether `error` is `snapshotNotHeld`'s. */
+export function isSnapshotNotHeld(error: unknown): boolean {
+	return typeof error === "object" && error !== null && notHeld.has(error);
+}
 
 export interface TakeSnapshotOptions extends KeepSnapshotOptions {
 	/** Keep the sandbox's memory as well as its disk. Absent: the disk only. */

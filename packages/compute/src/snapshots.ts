@@ -9,6 +9,7 @@ import type { AccountFence } from "./account-fence.ts";
 import { actingAccount, type Principal, requireScope, roleIn } from "./auth.ts";
 import {
 	hostNotConnected,
+	isSnapshotNotHeld,
 	type KeepSnapshotOptions,
 	type SandboxBackend,
 	type SnapshotMadeOn,
@@ -281,33 +282,48 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 	};
 
 	/**
-	 * `readyRef` for reading a snapshot's files: on the host it was taken on, else, with that away or gone, on another in
-	 * its pool that holds its disk. Refused as `requireSnapshotHostReachable` refuses where neither is there.
+	 * Reads a snapshot's files with `read`, given its ref on the host it was taken on, else, with that away or gone, or
+	 * failing for want of the host or of the snapshot, on each other in its pool that holds its disk, until one answers. A
+	 * host's word on the path is the answer: every copy has the same files. Refused as `requireSnapshotHostReachable`
+	 * refuses where none is there, and as the first failed where all did.
 	 */
-	async function refToRead(snapshot: StoredSnapshot): Promise<string> {
+	async function readingFiles<T>(snapshot: StoredSnapshot, read: (ref: string) => Promise<T>): Promise<T> {
+		const failures: unknown[] = [];
+		for await (const ref of refsToRead(snapshot)) {
+			try {
+				return await read(ref);
+			} catch (error) {
+				if (!isSnapshotNotHeld(error) && !isKantelError(error, "unavailable")) throw error;
+				failures.push(error);
+			}
+		}
+		if (failures.length > 0) throw failures[0];
 		const ref = readyRef(snapshot);
-		const hostId = refHost(ref);
-		if (hostId === undefined || (await backend.hostConnected(hostId).catch(() => undefined)) === true) return ref;
-		const copy = await copyToRead(snapshot, hostId);
-		if (copy !== undefined) return copy;
 		await requireSnapshotHostReachable(ref);
-		return ref;
+		return read(ref);
 	}
 
-	/** A snapshot's ref on a connected host of its pool, but `taken`, that holds its disk as a copy of its very ref. */
-	async function copyToRead({ ref, poolId }: StoredSnapshot, taken: string): Promise<string | undefined> {
-		if (ref === undefined) return undefined;
+	/** The refs `readingFiles` tries, each found once the one before has failed. */
+	async function* refsToRead(snapshot: StoredSnapshot): AsyncGenerator<string> {
+		const ref = readyRef(snapshot);
+		const taken = refHost(ref);
+		if (taken === undefined || (await backend.hostConnected(taken).catch(() => undefined)) === true) yield ref;
+		if (taken !== undefined) yield* copiesToRead(snapshot, taken);
+	}
+
+	/** A snapshot's refs on the connected hosts of its pool, but `taken`, that hold its disk as a copy of its very ref. */
+	async function* copiesToRead({ ref, poolId }: StoredSnapshot, taken: string): AsyncGenerator<string> {
+		if (ref === undefined) return;
 		const disks = (await diskHolders.holdersOf("snapshot", refId(ref))).get("disk") ?? [];
 		const held = disks.filter((disk) => disk.ref === ref && disk.state === "held" && disk.hostId !== taken);
-		if (held.length === 0) return undefined;
+		if (held.length === 0) return;
 		const hosts = await store.hosts.list({}, { id: [taken, ...held.map(({ hostId }) => hostId)] });
 		const pool = poolId ?? hosts.find(({ id }) => id === taken)?.poolId;
 		for (const { id, state, poolId: inPool } of hosts) {
 			if (id === taken || pool === undefined || inPool !== pool) continue;
 			if (state !== "online" && state !== "draining") continue;
-			if ((await backend.hostConnected(id).catch(() => undefined)) === true) return `${id}/${refId(ref)}`;
+			if ((await backend.hostConnected(id).catch(() => undefined)) === true) yield `${id}/${refId(ref)}`;
 		}
-		return undefined;
 	}
 
 	/**
@@ -676,16 +692,18 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 			const home = homeFor(snapshot.sandboxType);
 			const path = resolvePath(query.path ?? home, home);
 			// Its files are on its hosts: refused at once while they're away (its record and history are still answered).
-			const ref = await refToRead(snapshot);
-			const { entries, nextCursor } = await filesPage(query, (page) => backend.listSnapshotFiles(ref, path, page));
+			const { entries, nextCursor } = await readingFiles(snapshot, (ref) =>
+				filesPage(query, (page) => backend.listSnapshotFiles(ref, path, page)),
+			);
 			return { path, items: entries.map(fileEntry), nextCursor };
 		},
 
 		readSnapshotFile: async (principal, { params, query }) => {
 			const snapshot = await snapshotFor(principal, params.snapshotId, "snapshots:read");
 			const path = resolvePath(query.path, homeFor(snapshot.sandboxType));
-			const ref = await refToRead(snapshot);
-			const { bytes, size } = await backend.readSnapshotFile(ref, path, MAX_FILE_BYTES);
+			const { bytes, size } = await readingFiles(snapshot, (ref) =>
+				backend.readSnapshotFile(ref, path, MAX_FILE_BYTES),
+			);
 			if (size > MAX_FILE_BYTES) throw fileTooLarge(`${path} is larger than 1 MiB`);
 			const encoding = query.encoding ?? "utf8";
 			return {

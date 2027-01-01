@@ -2,7 +2,7 @@
  * Snapshots on hosts: their refs, what a host says of one it took, and taking, keeping, measuring, reading and deleting
  * them. It needs the hosts service and calls to the sandbox's host, and keeps nothing.
  */
-import type { SandboxBackend, SnapshotMadeOn, TakenSnapshot } from "@kantel/compute";
+import { type SandboxBackend, type SnapshotMadeOn, snapshotNotHeld, type TakenSnapshot } from "@kantel/compute";
 import { isKantelError, KantelError } from "@kantel/contracts";
 import { type BackendCalls, fromBase64 } from "./backend-calls.ts";
 import { fileList, type HostFileList } from "./backend-files.ts";
@@ -106,6 +106,14 @@ export type BackendSnapshots = Pick<
 	"deleteSnapshot" | "keepSnapshot" | "listSnapshotFiles" | "readSnapshotFile" | "snapshotSizes" | "takeSnapshot"
 >;
 
+/**
+ * Whether a host's refusal is that it hasn't the snapshot, or has lost its files, and not that a path isn't in it: both are
+ * `not_found`, told apart by the whole of what every host says.
+ */
+const lacksSnapshot = (error: unknown, id: string): boolean =>
+	isKantelError(error, "not_found") &&
+	(error.message === `no snapshot ${id} on this host` || error.message === `snapshot ${id} has no files on this host`);
+
 /** How a host from before `maxBytes` refuses a microVM's file over its own 16 MiB. */
 const OVER_A_HOSTS_LIMIT = / is (\d+) bytes; read it from a running sandbox$/;
 
@@ -113,9 +121,14 @@ export function createBackendSnapshots({ hosts, calls, warn }: BackendSnapshotsO
 	const { call, featuresOf, tierOf } = calls;
 
 	/** A call of a snapshot's host, whose refusal is the caller's answer: a path that isn't there, or is no file. */
-	const ask = <T>(hostId: string, method: string, params: object): Promise<T> =>
+	const ask = <T>(
+		hostId: string,
+		method: string,
+		params: { readonly snapshotId: string; readonly path: string },
+	): Promise<T> =>
 		hosts.hub.call<T>(hostId, method, params).catch((error: unknown) => {
-			throw kantelErrorFromHost(error);
+			const refused = kantelErrorFromHost(error);
+			throw isKantelError(refused) && lacksSnapshot(refused, params.snapshotId) ? snapshotNotHeld(refused) : refused;
 		});
 
 	return {
