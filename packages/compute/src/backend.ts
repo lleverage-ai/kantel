@@ -204,8 +204,7 @@ export type StartOutcome =
  * A move of a microVM to another host (`BackendMoves.move`): a boot's options on its new host (its egress, revision,
  * mounts, the hosts it may go to), its account, the host asked for, and whether it runs.
  */
-export interface MoveSpec
-	extends Omit<BootOptions, "fromSnapshot" | "rebase" | "rebaseTo" | "size" | "shape" | "ports"> {
+export interface MoveSpec extends Omit<BootOptions, "fromSnapshot" | "rebase" | "rebaseTo" | "size" | "shape"> {
 	readonly accountId: string;
 	/** The one host asked for (`POST /sandboxes/{id}/move`'s `hostId`), among `eligibleHosts`. */
 	readonly to?: string;
@@ -238,11 +237,14 @@ export interface MoveSpec
 
 /**
  * What a running sandbox's move is told as it is about to stop it: what it starts with on its new host, all of it in
- * place of `MoveSpec`'s. Its env, egress and signing may each have changed as its first copy was made, and its old host
- * been sent them: its final copy carries its egress, and its new host refuses a boot from before that.
+ * place of `MoveSpec`'s. Its env, egress, signing and ports may each have changed as its first copy was made, and its old
+ * host been sent them: its final copy carries its egress, and its new host refuses a boot from before that.
  */
 export interface MoveStopping
-	extends Pick<MoveSpec, "clearGitSigning" | "egress" | "egressRevision" | "env" | "gitSigning" | "signingVersion"> {
+	extends Pick<
+		MoveSpec,
+		"clearGitSigning" | "egress" | "egressRevision" | "env" | "gitSigning" | "ports" | "signingVersion"
+	> {
 	/** Called once it is stopped, as its final copy is made. */
 	readonly onStopped: () => void;
 }

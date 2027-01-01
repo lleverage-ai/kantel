@@ -228,6 +228,31 @@ describe("the ports of a sandbox whose move", () => {
 		expect(await ask()).toEqual(answeredBy(b.hostId));
 	});
 
+	it("ended with its machine stay ended, whatever serves them on its new host", async () => {
+		const { a, b, exposed, api, root, relay } = await setup();
+		const { id, ask } = await exposed("running");
+		// Its exit ends them on its record alone: what the relay has is let go of as it next boots.
+		await api.service.reportExit(a.hostId, id, "The VM exited");
+		await root.stopSandbox(id, { wait: true });
+		expect((await root.listPorts(id)).items).toEqual([]);
+		expect(await relay.exposuresOf(id)).toHaveLength(2);
+		expect(await root.moveSandbox(id, {})).toMatchObject({ state: "running", hostId: b.hostId });
+		expect((await ask()).map(({ status }) => status)).toEqual([404, 404]);
+		expect(await relay.exposuresOf(id)).toEqual([]);
+	});
+
+	it.each(["stopped", "running"] as const)("are those its record lists and no others: %s", async (from) => {
+		const { b, exposed, api, root, relay } = await setup();
+		const { id, ask } = await exposed(from);
+		await api.store.sandboxes.update(id, (latest) => ({
+			...latest,
+			ports: latest.ports.filter(({ port }) => port === 8080),
+		}));
+		await root.moveSandbox(id, {});
+		expect(await ask()).toEqual([expect.objectContaining({ status: 404 }), { status: 200, text: b.hostId }]);
+		expect((await relay.exposuresOf(id)).map(({ port }) => port)).toEqual([8080]);
+	});
+
 	it("is under way stay hidden where another gateway hides one", async () => {
 		const { b, exposed, gateway, api, root, relay } = await setup();
 		const { id, ask } = await exposed("stopped");
