@@ -168,10 +168,11 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 			// The caller's copy first: one statement, written only if the stored JSON is still exactly that copy's (every
 			// write stores `JSON.stringify` of the record, so an unchanged record compares equal).
 			if (expected !== undefined && expected.id === id) {
-				const next = change(JSON.parse(JSON.stringify(expected)) as T);
+				const was = JSON.stringify(expected);
+				const next = change(JSON.parse(was) as T);
 				if (next !== undefined) {
 					const data = JSON.stringify(next);
-					const written = await write(UPDATE_IF_SAME, [data, kind, id, JSON.stringify(expected)]);
+					const written = await write(UPDATE_IF_SAME, [data, kind, id, was]);
 					if (written.length > 0) return JSON.parse(data) as T;
 				}
 			}

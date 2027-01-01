@@ -515,6 +515,11 @@ export interface SandboxesStore {
 	 */
 	sandboxesUsing<K extends "template" | "mounts">(accountId: string, field: K): Promise<Pick<StoredSandbox, K>[]>;
 	/**
+	 * How many undeleted sandboxes of `accountId` have each environment (from `environmentIds`, or `environmentId` on
+	 * older records), in one read. SQL stores count them in the database without loading sandbox records.
+	 */
+	environmentSandboxCounts(accountId: string): Promise<Map<string, number>>;
+	/**
 	 * IDs of undeleted microVMs whose `capabilities.ports` is not yet true, answered from a sparse partial index
 	 * (zero rows in steady state) so cold-start `grantPorts` never loads full sandbox records.
 	 */
@@ -628,6 +633,15 @@ export function memorySandboxes(
 			recordsOf(sandboxes)
 				.filter((sandbox) => sandbox.accountId === accountId && sandbox.state !== "deleted")
 				.map((sandbox) => structuredClone({ [field]: sandbox[field] }) as Pick<StoredSandbox, typeof field>),
+		async environmentSandboxCounts(accountId) {
+			const counts = new Map<string, number>();
+			for (const { record } of sandboxes.entries()) {
+				if (record.accountId !== accountId || record.state === "deleted") continue;
+				const ids = record.environmentIds ?? (record.environmentId === undefined ? [] : [record.environmentId]);
+				for (const id of new Set(ids)) counts.set(id, (counts.get(id) ?? 0) + 1);
+			}
+			return counts;
+		},
 		async listMicrovmsMissingPorts() {
 			const missing: string[] = [];
 			for (const { record } of sandboxes.entries()) {
