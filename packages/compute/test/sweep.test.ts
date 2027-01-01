@@ -5,8 +5,9 @@ import type { SandboxBackend } from "../src/backend.ts";
 import { ACTIVITY_WRITE_MS, IDLE_STOP_GRACE_MS } from "../src/due.ts";
 import { createComputeApi } from "../src/http.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
-import { createStubBackend } from "../src/stub-backend.ts";
+import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { BASE_URL, failure, opened, PEOPLE, setup } from "./service-fixture.ts";
+import { policyUpdates } from "./whole.ts";
 
 describe("the sweep", () => {
 	it("extends a running sandbox's stop time and stops it once that passes", async () => {
@@ -586,5 +587,79 @@ describe("idle stop", () => {
 		const stopped = await tom.getSandbox(sandbox.id);
 		expect(stopped.state).toBe("stopped");
 		expect(stopped.reason).toBe("auto-stop");
+	});
+
+	it("batches environment reads for signing checks and sandbox reads for quick stops", async () => {
+		const baseStore = createMemoryStore();
+		let envGets = 0;
+		let envLists = 0;
+		let sandboxListsById = 0;
+		const store: ComputeStore = {
+			...baseStore,
+			environments: {
+				...baseStore.environments,
+				get: (id) => {
+					envGets += 1;
+					return baseStore.environments.get(id);
+				},
+				list: (where, anyOf) => {
+					envLists += 1;
+					return baseStore.environments.list(where, anyOf);
+				},
+			},
+			sandboxes: {
+				...baseStore.sandboxes,
+				list: (where, anyOf) => {
+					if (where === undefined && anyOf?.id !== undefined) sandboxListsById += 1;
+					return baseStore.sandboxes.list(where, anyOf);
+				},
+			},
+		};
+		let clock = Date.UTC(2026, 0, 1);
+		const stub = createStubBackend();
+		const backend: SandboxBackend = {
+			...stub,
+			policyUpdates: policyUpdates({}),
+		};
+		const api = createComputeApi({
+			store,
+			backend,
+			authenticatePerson: async (request) =>
+				request.headers.get("authorization") === "Bearer tom-token" ? PEOPLE["tom-token"] : undefined,
+			now: () => clock,
+		});
+		opened.push(api);
+		const tom = createKantelClient({
+			baseUrl: BASE_URL,
+			token: "tom-token",
+			fetch: (input, init) =>
+				api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
+		});
+		for (let i = 0; i < 6; i++) {
+			const env = await tom.createEnvironment({ name: `sweep-env-${i}` });
+			await tom.createSandbox({ type: "microvm", environment: env.id, autoStopMinutes: 1, wait: true });
+		}
+		await api.service.idle();
+
+		envGets = 0;
+		envLists = 0;
+		await api.service.sweep({ scanOnly: true });
+		expect(envGets).toBe(0);
+		expect(envLists).toBe(1);
+
+		envGets = 0;
+		envLists = 0;
+		await api.service.sweepHost(STUB_HOST_ID);
+		expect(envGets).toBe(0);
+		expect(envLists).toBe(1);
+
+		clock += 2 * 60_000;
+		envGets = 0;
+		envLists = 0;
+		sandboxListsById = 0;
+		await api.service.sweep({ scanOnly: true });
+		expect(envGets).toBe(0);
+		expect(envLists).toBe(1);
+		expect(sandboxListsById).toBe(1);
 	});
 });

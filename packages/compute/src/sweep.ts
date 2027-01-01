@@ -178,16 +178,13 @@ export function createSweep(options: SweepOptions): Sweep {
 		if ((await backend.hostConnected(hostId).catch(() => undefined)) === false) return;
 		await flushActivity();
 		const at = now();
-		const environments = new Map<string, Promise<StoredEnvironment | undefined>>();
-		const environmentOf = (id: string) => {
-			const read = environments.get(id) ?? store.environments.get(id);
-			environments.set(id, read);
-			return read;
-		};
-		for (const sandbox of await store.sandboxes.list(
-			{ hostId },
-			{ state: ["starting", "running", "stopping", "error"] },
-		)) {
+		const sandboxes = await store.sandboxes.list({ hostId }, { state: ["starting", "running", "stopping", "error"] });
+		const signs = (sandbox: StoredSandbox) =>
+			backend.policyUpdates !== undefined && sandbox.type === "microvm" && !deliveringSigning.has(sandbox.id);
+		const environments = await environmentsById(
+			sandboxes.filter((sandbox) => !pending.has(sandbox.id) && sandbox.state !== "starting" && signs(sandbox)),
+		);
+		for (const sandbox of sandboxes) {
 			if (pending.has(sandbox.id)) continue;
 			if (sandbox.state === "starting") {
 				if (dueOf(sweepSummaryOf(sandbox)).settleStart <= at) {
@@ -198,9 +195,8 @@ export function createSweep(options: SweepOptions): Sweep {
 				}
 				continue;
 			}
-			if (backend.policyUpdates !== undefined && sandbox.type === "microvm" && !deliveringSigning.has(sandbox.id)) {
-				const read = await Promise.all(environmentIdsOf(sandbox).map(environmentOf));
-				const found = read.filter((environment): environment is StoredEnvironment => environment !== undefined);
+			if (signs(sandbox)) {
+				const found = environmentIdsOf(sandbox).flatMap((id) => environments.get(id) ?? []);
 				if (hasPendingSigning(sandbox, found)) pushSigning([sandbox]);
 			}
 			if (egressOwed(sandbox)) pushEgress([sandbox]);
@@ -219,6 +215,15 @@ export function createSweep(options: SweepOptions): Sweep {
 			);
 		}
 		return evacuations;
+	}
+
+	/** The environments of these sandboxes, by ID, in one read. */
+	async function environmentsById(
+		sandboxes: readonly Pick<StoredSandbox, "environmentId" | "environmentIds">[],
+	): Promise<ReadonlyMap<string, StoredEnvironment>> {
+		const ids = [...new Set(sandboxes.flatMap(environmentIdsOf))];
+		const read = ids.length === 0 ? [] : await store.environments.list(undefined, { id: ids });
+		return new Map(read.map((environment) => [environment.id, environment]));
 	}
 
 	/**
@@ -243,23 +248,18 @@ export function createSweep(options: SweepOptions): Sweep {
 		};
 		let hosts: Promise<Set<string>> | undefined;
 		const connected = () => (hosts ??= connectedHosts());
-		const envCache = new Map<string, Promise<StoredEnvironment | undefined>>();
-		const environmentsOf = async (
-			sandbox: Pick<StoredSandbox, "environmentId" | "environmentIds">,
-		): Promise<StoredEnvironment[]> => {
+		// Every live microVM's, read at once as the first is asked for: what a signing key is looked for in.
+		let environments: Promise<ReadonlyMap<string, StoredEnvironment>> | undefined;
+		const environmentsOf: Scan["environmentsOf"] = async (sandbox) => {
 			const ids = environmentIdsOf(sandbox);
 			if (ids.length === 0) return [];
-			const found = await Promise.all(
-				ids.map((id) => {
-					let read = envCache.get(id);
-					if (read === undefined) {
-						read = store.environments.get(id);
-						envCache.set(id, read);
-					}
-					return read;
-				}),
+			environments ??= environmentsById(
+				[byState.starting, byState.stopping, byState.error, byState.running]
+					.flat()
+					.filter(({ type }) => type === "microvm"),
 			);
-			return found.filter((environment): environment is StoredEnvironment => environment !== undefined);
+			const read = await environments;
+			return ids.flatMap((id) => read.get(id) ?? []);
 		};
 		return { at, byState, latestSummaries, loaded, load, connected, environmentsOf, settlements };
 	}
@@ -533,8 +533,14 @@ export function createSweep(options: SweepOptions): Sweep {
 			Promise.all(stops.map((entry) => entry.work.catch(() => undefined))),
 			new Promise<void>((resolve) => setTimeout(resolve, 0)),
 		]);
+		const byId = new Map(
+			(await store.sandboxes.list(undefined, { id: stops.map((entry) => entry.id) })).map((sandbox) => [
+				sandbox.id,
+				sandbox,
+			]),
+		);
 		for (const entry of stops) {
-			const current = await store.sandboxes.get(entry.id);
+			const current = byId.get(entry.id);
 			if (current !== undefined && current.state in byState) {
 				latestSummaries.set(entry.id, sweepSummaryOf(current));
 			} else {
