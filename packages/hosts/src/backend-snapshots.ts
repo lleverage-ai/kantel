@@ -2,7 +2,7 @@
  * Snapshots on hosts: their refs, what a host says of one it took, and taking, keeping, measuring, reading and deleting
  * them. It needs the hosts service and calls to the sandbox's host, and keeps nothing.
  */
-import type { SandboxBackend, SnapshotMadeOn, TakenSnapshot } from "@kantel/compute";
+import { type SandboxBackend, type SnapshotMadeOn, snapshotNotHeld, type TakenSnapshot } from "@kantel/compute";
 import { isKantelError, KantelError } from "@kantel/contracts";
 import { type BackendCalls, fromBase64 } from "./backend-calls.ts";
 import { fileList, type HostFileList } from "./backend-files.ts";
@@ -68,6 +68,19 @@ export const takenOn = (hostId: string, snap: HostSnapshot): TakenSnapshot => ({
 		: {}),
 });
 
+/**
+ * Refuses a host's answer that names another snapshot than the one it was asked to make, whose size, base and memory would
+ * be recorded as the new one's. `unavailable`, as what became of the one asked for isn't known: its reserved record stays,
+ * for the sweep to delete what the host made of it.
+ */
+function requireAsked(snap: HostSnapshot, id: string): void {
+	if (snap.id === id) return;
+	throw new KantelError(
+		"unavailable",
+		"The snapshot's host answered with another snapshot than the one it was asked for",
+	);
+}
+
 export const snapshotId = () =>
 	`snap_${[...crypto.getRandomValues(new Uint8Array(8))].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 
@@ -106,6 +119,14 @@ export type BackendSnapshots = Pick<
 	"deleteSnapshot" | "keepSnapshot" | "listSnapshotFiles" | "readSnapshotFile" | "snapshotSizes" | "takeSnapshot"
 >;
 
+/**
+ * Whether a host's refusal is that it hasn't the snapshot, or has lost its files, and not that a path isn't in it: both are
+ * `not_found`, told apart by the whole of what every host says.
+ */
+const lacksSnapshot = (error: unknown, id: string): boolean =>
+	isKantelError(error, "not_found") &&
+	(error.message === `no snapshot ${id} on this host` || error.message === `snapshot ${id} has no files on this host`);
+
 /** How a host from before `maxBytes` refuses a microVM's file over its own 16 MiB. */
 const OVER_A_HOSTS_LIMIT = / is (\d+) bytes; read it from a running sandbox$/;
 
@@ -113,9 +134,14 @@ export function createBackendSnapshots({ hosts, calls, warn }: BackendSnapshotsO
 	const { call, featuresOf, tierOf } = calls;
 
 	/** A call of a snapshot's host, whose refusal is the caller's answer: a path that isn't there, or is no file. */
-	const ask = <T>(hostId: string, method: string, params: object): Promise<T> =>
+	const ask = <T>(
+		hostId: string,
+		method: string,
+		params: { readonly snapshotId: string; readonly path: string },
+	): Promise<T> =>
 		hosts.hub.call<T>(hostId, method, params).catch((error: unknown) => {
-			throw kantelErrorFromHost(error);
+			const refused = kantelErrorFromHost(error);
+			throw isKantelError(refused) && lacksSnapshot(refused, params.snapshotId) ? snapshotNotHeld(refused) : refused;
 		});
 
 	return {
@@ -132,6 +158,7 @@ export function createBackendSnapshots({ hosts, calls, warn }: BackendSnapshotsO
 				{ snapshotId: id, ...(options?.memory === true ? { memory: true } : {}) },
 				{ timeoutMs: DISK_COPY_TIMEOUT_MS, hostId },
 			);
+			requireAsked(snap, id);
 			return takenOn(hostId, snap);
 		},
 		// A saved snapshot of a stopped sandbox, or of a history entry: the host links the automatic snapshot's files into
@@ -156,6 +183,7 @@ export function createBackendSnapshots({ hosts, calls, warn }: BackendSnapshotsO
 				.catch((error: unknown) => {
 					throw kantelErrorFromHost(error);
 				});
+			requireAsked(snap, params.snapshotId);
 			// The host's own word on memory: an older automatic snapshot may have lost its own to pruning.
 			return { ...takenOn(hostId, snap), memory: snap.memory === true };
 		},

@@ -5,8 +5,10 @@
 // is dropped. A `hello` tells the watchers to read again, but for two: the first stream's first, as the watchers read as
 // they began, at the same moment, and what changed between the two follows it, unless it was long in coming (`SURE_MS`);
 // and one that goes on from where the last stream ended (`resumed`), which the gateway ends every 10 minutes and which is opened again at once.
+// A tab long hidden has none: each costs the gateway for as long as it is open, and each change a read nobody sees.
 
 import type { KantelClient, LiveFrame, StreamHandle } from "@kantel/api/sdk";
+import { onPageShown, pageShown } from "@kantel/ui";
 
 /** What a watcher is told: a sandbox's ID (and whether it was deleted), or none for "read everything again". */
 export type SandboxChanged = (sandboxId?: string, deleted?: boolean) => void;
@@ -32,6 +34,9 @@ export const QUIET_MS = 60_000;
  */
 export const SURE_MS = 3_000;
 
+/** How long a tab is hidden before its streams are closed: past the glance at another tab that reading again would slow. */
+export const HIDDEN_MS = 5 * 60_000;
+
 interface Feed {
 	/** When its first watcher came, and read. */
 	readonly since: number;
@@ -47,6 +52,8 @@ interface Feed {
 	failures: number;
 	/** It has had a `hello`, or a stream of it closed without one: the next says something may have been missed. */
 	begun: boolean;
+	/** Its stream is closed until the tab is shown. */
+	resting: boolean;
 }
 
 export function liveSandboxes(api: Pick<KantelClient, "watchEvents">): LiveSandboxes {
@@ -112,11 +119,39 @@ export function liveSandboxes(api: Pick<KantelClient, "watchEvents">): LiveSandb
 		heard();
 	};
 
+	let hidden: ReturnType<typeof setTimeout> | undefined;
+	const rest = () => {
+		for (const feed of feeds.values()) {
+			const { handle } = feed;
+			clearTimeout(feed.timer);
+			// As after any stream that ended without saying where: the next one's `hello` has the watchers read again.
+			Object.assign(feed, { resting: true, open: false, begun: true, handle: undefined, position: undefined });
+			handle?.close();
+		}
+	};
+	const shownOrHidden = () => {
+		clearTimeout(hidden);
+		if (!pageShown()) {
+			hidden = setTimeout(rest, HIDDEN_MS);
+			return;
+		}
+		for (const [accountId, feed] of feeds) {
+			if (!feed.resting) continue;
+			feed.resting = false;
+			open(accountId, feed);
+		}
+	};
+	let unfollow: (() => void) | undefined;
+
 	return {
 		watch(accountId, changed) {
+			if (unfollow === undefined) {
+				unfollow = onPageShown(shownOrHidden);
+				shownOrHidden();
+			}
 			let feed = feeds.get(accountId);
 			if (feed === undefined) {
-				feed = { since: Date.now(), watchers: new Set(), open: false, failures: 0, begun: false };
+				feed = { since: Date.now(), watchers: new Set(), open: false, failures: 0, begun: false, resting: false };
 				feeds.set(accountId, feed);
 				feed.watchers.add(changed);
 				open(accountId, feed);
@@ -133,6 +168,10 @@ export function liveSandboxes(api: Pick<KantelClient, "watchEvents">): LiveSandb
 				const handle = held.handle;
 				held.handle = undefined;
 				handle?.close();
+				if (feeds.size > 0) return;
+				clearTimeout(hidden);
+				unfollow?.();
+				unfollow = undefined;
 			};
 		},
 		following: (accountId) => feeds.get(accountId)?.open === true,

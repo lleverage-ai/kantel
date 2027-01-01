@@ -138,6 +138,22 @@ export function createUsageExport(options: UsageExportOptions): UsageExport {
 					}
 				}
 			}
+			// Load any remaining exporting sandboxes (such as ones stopped since their tick) in one batched primary-key read.
+			const missingIds: string[] = [];
+			for (const { id } of pending) {
+				if (byId.has(id)) continue;
+				if (accountIds !== undefined) {
+					const accountId = sandboxAccount.get(id);
+					if (accountId === undefined || !accountIds.has(accountId)) continue;
+				}
+				missingIds.push(id);
+			}
+			const missingById = new Map(
+				(missingIds.length === 0 ? [] : await store.sandboxes.list(undefined, { id: missingIds })).map((sandbox) => [
+					sandbox.id,
+					sandbox,
+				]),
+			);
 			const ready: {
 				readonly sandbox: (typeof running)[number];
 				readonly lastAt: number;
@@ -152,7 +168,7 @@ export function createUsageExport(options: UsageExportOptions): UsageExport {
 						continue;
 					}
 				}
-				const sandbox = byId.get(id) ?? (await store.sandboxes.get(id));
+				const sandbox = byId.get(id) ?? missingById.get(id);
 				if (sandbox === undefined) {
 					until.set(id, lastAt);
 					continue;
