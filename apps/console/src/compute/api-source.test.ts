@@ -1919,9 +1919,11 @@ describe("egress", () => {
 	async function logged(older = false) {
 		const { api, fetchApi } = setup();
 		const asked: string[] = [];
+		const urls: URL[] = [];
 		const source = await open((input, init) => {
 			const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, ORIGIN);
 			asked.push(url.pathname);
+			urls.push(url);
 			return older && url.pathname === "/v1/egress" ? Promise.resolve(notFound()) : fetchApi(input, init);
 		});
 		const accountId = await personalAccount(source);
@@ -1946,7 +1948,8 @@ describe("egress", () => {
 			]);
 		for (const [index, box] of boxes.entries()) await log(box.id, index + 1, index !== 1);
 		asked.length = 0;
-		return { source, accountId, boxes, log, asked };
+		urls.length = 0;
+		return { source, accountId, boxes, log, asked, urls };
 	}
 	const ALL = { show: "all", sandbox: "", search: "" } as const;
 
@@ -1969,10 +1972,10 @@ describe("egress", () => {
 		const denied = await source.egress.log(accountId, { ...ALL, show: "denied" });
 		expect(denied.items.map((entry) => entry.at)).toEqual([2]);
 		expect(denied.whole).toBeUndefined();
-		// A sandbox's own page reads and follows its own. Never `whole`: another filter is Kantel's to answer.
+		// A sandbox's complete unfiltered log is `whole` for that sandbox so show/search filters need no extra GET.
 		const own = await source.egress.log(accountId, { ...ALL, sandbox: boxes[2]?.id ?? "" });
 		expect(own.items.map((entry) => entry.at)).toEqual([3]);
-		expect(own.whole).toBeUndefined();
+		expect(own.whole).toBe(true);
 		await log(boxes[0]?.id, 10);
 		await log(boxes[2]?.id, 11);
 		expect((await own.newer?.())?.items.map((entry) => entry.at)).toEqual([11]);
@@ -1992,16 +1995,69 @@ describe("egress", () => {
 		older.asked.length = 0;
 		const own = await older.source.egress.log(older.accountId, { ...ALL, sandbox: box?.id ?? "" });
 		expect(own.items.map((entry) => [entry.at, entry.sandboxName])).toEqual([[1, "a"]]);
-		expect(own.whole).toBeUndefined();
+		expect(own.whole).toBe(true);
 		expect(older.asked.filter((path) => path.startsWith("/v1/sandboxes"))).toEqual([`/v1/sandboxes/${box?.id}/egress`]);
 		expect((await older.source.egress.log(older.accountId, { ...ALL, sandbox: "sbx_gone" })).items).toEqual([]);
 		// Nor is it in another account's.
 		const other = await older.source.accounts.createOrganisation({ name: "Other", slug: "other" });
 		expect((await older.source.egress.log(other.id, { ...ALL, sandbox: box?.id ?? "" })).items).toEqual([]);
 
-		const { source, accountId, asked } = await logged();
+		const { source, accountId, asked, urls } = await logged();
 		expect((await source.egress.log(accountId, { ...ALL, sandbox: "sbx_gone" })).items).toEqual([]);
 		expect(asked).toEqual(["/v1/egress", "/v1/egress"]);
+		// The route-support probe asks for a single entry, not a full 100-entry page.
+		expect(urls[1]?.searchParams.get("limit")).toBe("1");
+	});
+
+	it("bounds concurrency and merged entry count when falling back to per-sandbox reads on an older gateway", async () => {
+		const { api, fetchApi } = setup();
+		let inFlight = 0;
+		let maxInFlight = 0;
+		const source = await open(async (input, init) => {
+			const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, ORIGIN);
+			if (url.pathname === "/v1/egress") return notFound();
+			if (/^\/v1\/sandboxes\/[^/]+\/egress$/.test(url.pathname)) {
+				inFlight += 1;
+				maxInFlight = Math.max(maxInFlight, inFlight);
+				await new Promise((resolve) => setTimeout(resolve, 10));
+				try {
+					return await fetchApi(input, init);
+				} finally {
+					inFlight -= 1;
+				}
+			}
+			return fetchApi(input, init);
+		});
+		const accountId = await personalAccount(source);
+		const boxes = await Promise.all(
+			Array.from({ length: 15 }, (_, index) =>
+				source.sandboxes.create({ accountId, kind: "isolate", name: `s${index}` }),
+			),
+		);
+		await api.service.idle();
+		for (const [index, box] of boxes.entries()) {
+			await api.service.recordEgress(
+				STUB_HOST_ID,
+				Array.from({ length: 100 }, (_, n) => ({
+					at: index * 1000 + n + 1,
+					sandboxId: box.id,
+					method: "GET",
+					host: "api.example.com",
+					port: 443,
+					allowed: true,
+					swapped: [],
+					inspected: false,
+					bytesUp: 0,
+					bytesDown: 0,
+				})),
+			);
+		}
+		const page = await source.egress.log(accountId, ALL);
+		expect(maxInFlight).toBeLessThanOrEqual(6);
+		expect(page.items).toHaveLength(1000);
+		expect(page.items[0]?.at).toBe(14 * 1000 + 100);
+		expect(page.items.every((entry, idx) => idx === 0 || (page.items[idx - 1]?.at ?? 0) >= entry.at)).toBe(true);
+		expect(page.whole).toBe(true);
 	});
 });
 

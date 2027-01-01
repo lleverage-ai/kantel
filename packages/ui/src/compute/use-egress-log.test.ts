@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vitest";
-import type { EgressLogEntry } from "./compute-model.ts";
-import { ALL_EGRESS, egressShown, sameEgressFilters } from "./egress/egress-filters.ts";
-import { joinedLog } from "./use-egress-log.ts";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { EgressLogEntry, EgressLogPage, EgressSource, ReadNewerEgress } from "./compute-model.ts";
+import { ALL_EGRESS, type EgressLogFilters, egressShown, sameEgressFilters } from "./egress/egress-filters.ts";
+import { type EgressLogRead, joinedLog, useEgressLog } from "./use-egress-log.ts";
 
 const entry = (id: string, at: number, over: Partial<EgressLogEntry> = {}): EgressLogEntry => ({
 	id,
@@ -45,5 +47,217 @@ describe("the log's filters", () => {
 		// The scheme's own port isn't written.
 		expect(egressShown(entry("y", 1), { ...ALL_EGRESS, search: "443" })).toBe(false);
 		expect(sameEgressFilters(ALL_EGRESS, { ...ALL_EGRESS, search: "  " })).toBe(true);
+	});
+});
+
+function LogProbe({
+	source,
+	accountId,
+	filters,
+	following,
+	onRender,
+}: {
+	source: Pick<EgressSource, "log">;
+	accountId: string;
+	filters: EgressLogFilters;
+	following: boolean;
+	onRender: (read: EgressLogRead) => void;
+}) {
+	onRender(useEgressLog(source, accountId, filters, following));
+	return null;
+}
+
+describe("useEgressLog", () => {
+	const listens = { addEventListener: () => {}, removeEventListener: () => {} };
+	const page = { ...listens, nodeType: 9, activeElement: null, visibilityState: "visible" };
+	const mount = () =>
+		createRoot({ ...listens, nodeType: 1, tagName: "DIV", ownerDocument: page } as unknown as Element);
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.stubGlobal("document", page);
+		vi.stubGlobal("window", { ...listens, document: page, HTMLIFrameElement: class {} });
+		vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	});
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		vi.useRealTimers();
+	});
+
+	it("avoids extra renders on empty Follow polls while advancing the follow cursor", async () => {
+		let polls = 0;
+		let renders = 0;
+		let latest: EgressLogRead | undefined;
+		const seenCursors: number[] = [];
+		const makeNewer =
+			(cursor: number): ReadNewerEgress =>
+			async () => {
+				seenCursors.push(cursor);
+				polls += 1;
+				return {
+					items: polls === 4 ? [entry("arrived", 99)] : [],
+					newer: makeNewer(cursor + 1),
+				};
+			};
+		const source: Pick<EgressSource, "log"> = {
+			log: async () => ({ items: [entry("initial", 10)], newer: makeNewer(0), whole: true }),
+		};
+		const root = mount();
+		await act(async () =>
+			root.render(
+				createElement(LogProbe, {
+					source,
+					accountId: "acc_1",
+					filters: ALL_EGRESS,
+					following: true,
+					onRender: (read) => {
+						renders += 1;
+						latest = read;
+					},
+				}),
+			),
+		);
+		const afterInitial = renders;
+		// Three empty 5-second Follow polls advance the cursor without re-rendering.
+		for (let i = 0; i < 3; i += 1) {
+			await act(async () => vi.advanceTimersByTimeAsync(5_000));
+		}
+		expect(seenCursors).toEqual([0, 1, 2]);
+		expect(renders).toBe(afterInitial);
+
+		// The fourth poll brings a new entry and renders once.
+		await act(async () => vi.advanceTimersByTimeAsync(5_000));
+		expect(seenCursors).toEqual([0, 1, 2, 3]);
+		expect(renders).toBe(afterInitial + 1);
+		expect(latest?.entries?.map(({ id }) => id)).toEqual(["arrived", "initial"]);
+		await act(async () => root.unmount());
+	});
+
+	it("filters a sandbox's whole log locally without refetching, but fetches when switching sandbox", async () => {
+		const log = vi.fn<EgressSource["log"]>(async (_accountId, filters) => ({
+			items:
+				filters.sandbox === ""
+					? [entry("a", 20, { sandboxId: "sbx_1" }), entry("b", 10, { sandboxId: "sbx_2" })]
+					: [entry(`${filters.sandbox}_1`, 20, { sandboxId: filters.sandbox })],
+			whole: true,
+		}));
+		const source: Pick<EgressSource, "log"> = { log };
+		let latest: EgressLogRead | undefined;
+		const root = mount();
+		const renderWith = (filters: EgressLogFilters) =>
+			act(async () =>
+				root.render(
+					createElement(LogProbe, {
+						source,
+						accountId: "acc_1",
+						filters,
+						following: false,
+						onRender: (read) => {
+							latest = read;
+						},
+					}),
+				),
+			);
+
+		await renderWith({ show: "all", sandbox: "sbx_1", search: "" });
+		expect(log).toHaveBeenCalledTimes(1);
+		expect(latest?.whole).toBe(true);
+
+		// Changing show or search within the same sandbox does not re-fetch.
+		await renderWith({ show: "denied", sandbox: "sbx_1", search: "github" });
+		await act(async () => vi.advanceTimersByTimeAsync(500));
+		expect(log).toHaveBeenCalledTimes(1);
+		expect(latest?.whole).toBe(true);
+
+		// Switching to another sandbox or all sandboxes must fetch.
+		await renderWith({ show: "all", sandbox: "sbx_2", search: "" });
+		await act(async () => vi.advanceTimersByTimeAsync(50));
+		expect(log).toHaveBeenCalledTimes(2);
+		expect(latest?.entries?.map(({ sandboxId }) => sandboxId)).toEqual(["sbx_2"]);
+
+		await renderWith(ALL_EGRESS);
+		await act(async () => vi.advanceTimersByTimeAsync(50));
+		expect(log).toHaveBeenCalledTimes(3);
+		expect(latest?.entries?.map(({ id }) => id)).toEqual(["a", "b"]);
+
+		// Once the whole account's log is loaded, narrowing to one sandbox needs no fetch.
+		await renderWith({ show: "all", sandbox: "sbx_1", search: "" });
+		await act(async () => vi.advanceTimersByTimeAsync(50));
+		expect(log).toHaveBeenCalledTimes(3);
+
+		await act(async () => root.unmount());
+	});
+
+	it("scopes the cached last read by sandbox so logs do not bleed across sandboxes or account view", async () => {
+		let resolveNext: ((page: EgressLogPage) => void) | undefined;
+		let call = 0;
+		const source: Pick<EgressSource, "log"> = {
+			log: (_accountId, filters) => {
+				call += 1;
+				if (call === 1) {
+					return Promise.resolve({
+						items: [entry("sbx1_entry", 10, { sandboxId: filters.sandbox })],
+						whole: true,
+					});
+				}
+				return new Promise((resolve) => {
+					resolveNext = resolve;
+				});
+			},
+		};
+		// Visit sbx_1 first so its log is cached.
+		const root1 = mount();
+		await act(async () =>
+			root1.render(
+				createElement(LogProbe, {
+					source,
+					accountId: "acc_1",
+					filters: { show: "all", sandbox: "sbx_1", search: "" },
+					following: false,
+					onRender: () => {},
+				}),
+			),
+		);
+		await act(async () => root1.unmount());
+
+		// Opening sbx_2 while its fetch is still pending must not show sbx_1's cached entries.
+		let sbx2Initial: EgressLogRead | undefined;
+		const root2 = mount();
+		await act(async () =>
+			root2.render(
+				createElement(LogProbe, {
+					source,
+					accountId: "acc_1",
+					filters: { show: "all", sandbox: "sbx_2", search: "" },
+					following: false,
+					onRender: (read) => {
+						sbx2Initial ??= read;
+					},
+				}),
+			),
+		);
+		expect(sbx2Initial?.entries).toBeUndefined();
+		await act(async () => resolveNext?.({ items: [entry("sbx2_entry", 20, { sandboxId: "sbx_2" })], whole: true }));
+		await act(async () => root2.unmount());
+
+		// Opening the account log while pending must also not show sbx_1's or sbx_2's cached entries.
+		let accountInitial: EgressLogRead | undefined;
+		const root3 = mount();
+		await act(async () =>
+			root3.render(
+				createElement(LogProbe, {
+					source,
+					accountId: "acc_1",
+					filters: ALL_EGRESS,
+					following: false,
+					onRender: (read) => {
+						accountInitial ??= read;
+					},
+				}),
+			),
+		);
+		expect(accountInitial?.entries).toBeUndefined();
+		await act(async () => resolveNext?.({ items: [], whole: true }));
+		await act(async () => root3.unmount());
 	});
 });

@@ -1,7 +1,7 @@
 // An egress log as a page reads it: its newest part, the next each time someone asks for more, and while followed what
 // has been logged since.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { keepRead, lastRead, useLoad } from "../primitives/load.ts";
 import type { EgressLogEntry, EgressLogPage, EgressSource, ReadNewerEgress } from "./compute-model.ts";
 import { ALL_EGRESS, type EgressLogFilters, sameEgressFilters } from "./egress/egress-filters.ts";
@@ -29,18 +29,21 @@ function useNewerEgress(
 	const [since, setSince] = useState<{
 		readonly of: unknown;
 		readonly items: readonly EgressLogEntry[];
-		readonly newer: ReadNewerEgress;
 	}>();
+	// Kept in a ref so an empty Follow poll advances its cursor without redrawing the log.
+	const next = useRef<{ readonly of: unknown; readonly read: ReadNewerEgress }>(undefined);
 	const known = since !== undefined && since.of === page ? since : undefined;
-	const newer = known?.newer ?? page?.newer;
+	const reader = next.current !== undefined && next.current.of === page ? next.current.read : page?.newer;
 	useFollow(
-		on && newer !== undefined,
+		on && reader !== undefined,
 		{
-			read: async () => newer?.(),
+			read: async () => (next.current !== undefined && next.current.of === page ? next.current.read : page?.newer)?.(),
 			take: (read) => {
-				const items = read.items.length === 0 ? (known?.items ?? NONE) : joinedLog(read.items, known?.items ?? NONE);
+				next.current = { of: page, read: read.newer };
+				if (read.items.length === 0) return;
+				const items = joinedLog(read.items, known?.items ?? NONE);
 				if (items.length > FOLLOWED_MAX) again();
-				else setSince({ of: page, items, newer: read.newer });
+				else setSince({ of: page, items });
 			},
 			again,
 		},
@@ -80,7 +83,7 @@ export function useEgressLog(
 	const { show, sandbox, search } = filters;
 	const wanted = useMemo((): EgressLogFilters => ({ show, sandbox, search }), [show, sandbox, search]);
 	const [asked, setAsked] = useState(wanted);
-	const lastKey = `egress log ${accountId}`;
+	const lastKey = asked.sandbox === "" ? `egress log ${accountId}` : `egress log ${accountId} ${asked.sandbox}`;
 	const { state, reload, pending } = useLoad(() => source.log(accountId, asked), [source, accountId, asked], {
 		last: lastRead<EgressLogPage>(source, lastKey),
 	});
@@ -88,7 +91,9 @@ export function useEgressLog(
 	const [older, setOlder] = useState<{ readonly of: unknown; readonly page: EgressLogPage }>();
 	const [reading, setReading] = useState(false);
 	const [failed, setFailed] = useState<{ readonly of: unknown; readonly error: unknown }>();
-	const changing = !sameEgressFilters(asked, wanted) && page?.whole !== true;
+	// A sandbox's whole log covers show/search filters on that sandbox alone; switching sandbox still asks Kantel.
+	const whole = page?.whole === true && (asked.sandbox === "" || asked.sandbox === wanted.sandbox);
+	const changing = !sameEgressFilters(asked, wanted) && !whole;
 	const typing = search !== asked.search;
 	useEffect(() => {
 		if (!changing) return;
@@ -103,13 +108,13 @@ export function useEgressLog(
 		() => (page === undefined ? undefined : joinedLog(newer, page.items, past?.items ?? NONE)),
 		[page, newer, past],
 	);
-	// What everyone who comes back sees first: only of the log unfiltered, or its gaps would show as the log's.
+	// What everyone who comes back sees first: only of this scope's log unfiltered, or its gaps would show as the log's.
 	useEffect(() => {
 		if (
 			page !== undefined &&
 			read !== undefined &&
 			!pending &&
-			(page.whole === true || sameEgressFilters(asked, ALL_EGRESS))
+			(page.whole === true || sameEgressFilters(asked, { ...ALL_EGRESS, sandbox: asked.sandbox }))
 		)
 			keepRead(source, lastKey, { ...page, items: read });
 	}, [source, lastKey, page, read, pending, asked]);
@@ -131,7 +136,7 @@ export function useEgressLog(
 	const settled = !pending && !changing;
 	return {
 		...(read === undefined ? {} : { entries: read }),
-		whole: page?.whole === true,
+		whole,
 		pending: !settled,
 		...(state.status === "error" ? { error: state.error } : {}),
 		reload,
