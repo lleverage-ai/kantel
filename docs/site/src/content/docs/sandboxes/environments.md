@@ -97,7 +97,7 @@ When you attach one:
 
 - The sandbox's variables are worked out again from all of its environments as they are now, then its own. New commands see them at once, and so do services that read `/etc/kantel/env`, on hosts that support it. An SSH session or the desktop's terminal sees them once the sandbox restarts.
 - Its grants and protected variables apply by the time the call answers, or soon after where the sandbox's host is slow or away. The answer then has `rulesPending: true`, and so does the sandbox's list of environments until the host has them.
-- A running sandbox gets its secret files and repositories now, in the background. A stopped one gets them when it next starts, and is shown as pending until then. Only its own files are written, and those whose winner the attach changed: files you've edited at other paths stay as they are.
+- A running sandbox gets its secret files and repositories now, in the background. A stopped one gets them when it next starts, and is shown as pending until then, as is what a running one couldn't be given for now (`pendingUntilStart`). Only its own files are written, and those whose winner the attach changed: files you've edited at other paths stay as they are.
 - Attaching one the sandbox has already moves it, and writes the files the move gives it. Its repositories aren't cloned again.
 - Running processes keep the variables they started with. Restart them to pick up the change.
 
@@ -276,7 +276,7 @@ Environments belong to the account, as the [proxy settings](/sandboxes/egress-pr
 | `PUT /v1/environments/{environmentId}/grants` | Replace its grants |
 | `GET /v1/sandboxes/{sandboxId}/egress` | A sandbox's egress log, its protected variables (names and the first 8 characters of their placeholders) and its grants |
 | `PUT /v1/sandboxes/{sandboxId}/grants` | Replace a sandbox's own grants |
-| `GET /v1/sandboxes/{sandboxId}/environments` | A sandbox's environments, in order, each with what a later one sets instead (`shadowed`) and whether its files and repositories are still to come (`pending`) |
+| `GET /v1/sandboxes/{sandboxId}/environments` | A sandbox's environments, in order, each with what a later one sets instead (`shadowed`) and whether its files and repositories are still to come (`pending`), and only when the sandbox next starts (`pendingUntilStart`) |
 | `POST /v1/sandboxes/{sandboxId}/environments` | Attach one: `{"environment": "ci", "position": 0}`. Without `position`, it goes last |
 | `DELETE /v1/sandboxes/{sandboxId}/environments/{environmentId}` | Detach one |
 

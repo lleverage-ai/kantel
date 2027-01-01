@@ -150,8 +150,9 @@ export function Overview({
 				source={source.environments}
 				sandboxId={sandbox.id}
 				state={sandbox.state}
-				// Read again when it starts or stops (a start sets up what was pending) and when they change elsewhere.
-				refreshKey={`${sandbox.state} ${(sandbox.environments ?? []).map((env) => env.id).join(" ")}`}
+				// Read again when it starts or stops (a start sets up what was pending), seen or missed, and when they change
+				// elsewhere.
+				refreshKey={`${sandbox.state} ${sandbox.startedAt} ${(sandbox.environments ?? []).map((env) => env.id).join(" ")}`}
 				onChanged={onChanged}
 				onNotice={onNotice}
 				{...(environments === undefined ? {} : { available: environments })}

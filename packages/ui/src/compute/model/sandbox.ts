@@ -64,6 +64,8 @@ export interface Sandbox {
 	 * made them. Absent where the source doesn't say.
 	 */
 	readonly creator?: SandboxCreator;
+	/** When it last began to run: another where it has been stopped and started since, whether or not that was seen. */
+	readonly startedAt?: number;
 	/** When auto-stop stops it; absent when it's always on or not running. */
 	readonly stopsAt?: number;
 	/**

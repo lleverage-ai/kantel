@@ -2627,8 +2627,10 @@ export interface SandboxEnvironment {
 	readonly name: string;
 	/** What of an environment a sandbox doesn't take from it. */
 	readonly shadowed: SandboxEnvironmentShadowed;
-	/** Its secret files and repositories are set up when the sandbox next runs. */
+	/** Some of its secret files and repositories aren't set up yet: a running sandbox's are being set up, unless `pendingUntilStart`, and any other's are when it next runs. */
 	readonly pending: boolean;
+	/** True where the sandbox runs and what is `pending` is set up only the next time it starts, as it couldn't be now (a `sandbox.degraded` event says what failed). Otherwise absent, as from a Kantel from before this. */
+	readonly pendingUntilStart?: boolean;
 }
 
 /** A sandbox's environments, and what each gives it. */

@@ -37,6 +37,10 @@ export const SET_UP_WRITES_MS = 24 * 60 * 60_000;
  */
 const NEWER_SET_UP_CHECK_MS = 1_000;
 
+/** Whether a running sandbox's piece of set-up waits for its next start, as nothing does it before. */
+export const leftForNextStart = ({ state, startedAt }: StoredSandbox, { leftIn }: ProvisionWork): boolean =>
+	state === "running" && leftIn !== undefined && leftIn === startedAt;
+
 /** `pendingProvision` without an environment's own set-up (its files and repositories). */
 export const pendingWithout = (
 	sandbox: Pick<StoredSandbox, "pendingProvision">,
@@ -70,9 +74,10 @@ export interface EnvironmentSetupOptions {
 export interface EnvironmentSetup {
 	/**
 	 * Does what set-up a running sandbox has pending, cloning only `authorised`'s repositories, and none that waits for its
-	 * host to have its rules (`waiting-clones.ts`).
+	 * host to have its rules (`waiting-clones.ts`). What it doesn't do is the next start's. Without `authorised`, its files
+	 * alone: its repositories are left to whoever is at them.
 	 */
-	provision(sandboxId: string, authorised: readonly AuthorisedRepos[]): Promise<void>;
+	provision(sandboxId: string, authorised?: readonly AuthorisedRepos[]): Promise<void>;
 	/**
 	 * Makes, in the background, a running sandbox's clones that waited for rules its host has by now and that no gateway
 	 * is at, as the one that was has gone. One that fails stays pending, as its guest isn't known to trust those rules.
@@ -126,7 +131,7 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 	 */
 	async function provision(
 		sandboxId: string,
-		authorised: readonly AuthorisedRepos[],
+		authorised: readonly AuthorisedRepos[] | undefined,
 		waited?: Parameters<RulesHeld>[1],
 	): Promise<void> {
 		const began = now();
@@ -139,7 +144,7 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 			if (item.kind !== "repos") return undefined;
 			if (waited !== undefined) return claimedRepos(latest, item, waited.by);
 			if (isWaiting(latest, item)) return undefined;
-			return authorised.find(({ id }) => id === item.environmentId)?.repos;
+			return authorised?.find(({ id }) => id === item.environmentId)?.repos;
 		};
 		const fenced = await patchSandbox(sandboxId, (latest) => {
 			if (latest.state !== "running" || (latest.pendingProvision?.length ?? 0) === 0) return undefined;
@@ -282,12 +287,15 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 			let finished = true;
 			if (item.kind === "repos") {
 				// Only for a set-up a caller who may run commands started; otherwise it waits for one.
-				if (cloning.get(item.id) === undefined) continue;
+				if (cloning.get(item.id) === undefined) {
+					// Not by a set-up of files alone, or of what waited: whoever is at the rest may be yet.
+					if (authorised !== undefined && !isWaiting(fenced, item)) left.push(item.id);
+					continue;
+				}
 				for (const winner of resolution.repos.values()) {
 					if (winner.environment.id !== item.environmentId) continue;
 					if (!(await holdsClaim(item)) || !(await clone(winner))) finished = false;
 				}
-				if (!finished) left.push(item.id);
 			} else {
 				const targets =
 					item.kind === "files"
@@ -298,25 +306,29 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 							});
 				for (const target of targets) if (!(await write(target))) finished = false;
 			}
-			if (finished) done.push(item.id);
+			(finished ? done : left).push(item.id);
 		}
-		if (done.length === 0 && (waited === undefined || left.length === 0)) return;
+		if (done.length === 0 && left.length === 0) return;
 		await patchSandbox(sandboxId, (latest) => {
+			/** Whether a piece this didn't finish is the next start's: not one a newer set-up, or another's claim, is at. */
+			const leaves = (item: ProvisionWork) =>
+				left.includes(item.id) &&
+				(item.kind !== "repos"
+					? latest.provisionFence === fence
+					: waited === undefined
+						? !isWaiting(latest, item)
+						: item.waits?.claim?.by === waited.by);
 			const pending = (latest.pendingProvision ?? [])
 				.filter((item) => !done.includes(item.id))
-				// What failed for now is the next start's: no gateway takes it up again in this run.
-				.map((item) =>
-					waited !== undefined && left.includes(item.id) && item.waits?.claim?.by === waited.by
-						? { ...item, waits: undefined }
-						: item,
-				);
+				// What failed for now no gateway takes up again in this run.
+				.map((item) => (leaves(item) ? { ...item, waits: undefined, leftIn: fenced.startedAt } : item));
 			return { ...latest, pendingProvision: pending.length === 0 ? undefined : pending };
 		});
 	}
 
 	const cloneWaiting: RulesHeld = (sandboxId, how) =>
 		keepGoing(
-			track([sandboxId], () => provision(sandboxId, [], how)),
+			track([sandboxId], () => provision(sandboxId, undefined, how)),
 			"provision",
 		);
 	whenHeld(cloneWaiting);

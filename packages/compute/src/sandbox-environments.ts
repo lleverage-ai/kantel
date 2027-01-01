@@ -22,7 +22,7 @@ import {
 	shadowedOf,
 	signingVersionOf,
 } from "./environment-resolution.ts";
-import { type EnvironmentSetup, pendingWithout, workFor } from "./environment-setup.ts";
+import { type EnvironmentSetup, leftForNextStart, pendingWithout, workFor } from "./environment-setup.ts";
 import type { Events } from "./events.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
@@ -136,13 +136,17 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 		const resolution = resolved(environments);
 		const { own } = envLayersOf(sandbox);
 		// Pending: its own files or repositories, or a path a move gave it whose file isn't written yet.
-		const pending = new Set(
-			(sandbox.pendingProvision ?? []).flatMap((work) =>
-				work.kind === "paths"
-					? (work.paths ?? []).map((path) => resolution.files.get(path)?.environment.id)
-					: [work.environmentId],
-			),
-		);
+		const pendingOf = (pieces: readonly ProvisionWork[]) =>
+			new Set(
+				pieces.flatMap((work) =>
+					work.kind === "paths"
+						? (work.paths ?? []).map((path) => resolution.files.get(path)?.environment.id)
+						: [work.environmentId],
+				),
+			);
+		const work = sandbox.pendingProvision ?? [];
+		const pending = pendingOf(work);
+		const underWay = pendingOf(work.filter((item) => !leftForNextStart(sandbox, item)));
 		return {
 			sandboxId: sandbox.id,
 			environments: environments.map((environment) => ({
@@ -150,6 +154,7 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 				name: environment.name,
 				shadowed: shadowedOf(environment, resolution, own, clonePath),
 				pending: pending.has(environment.id),
+				...(pending.has(environment.id) && !underWay.has(environment.id) ? { pendingUntilStart: true } : {}),
 			})),
 			...(resolution.gitSigning === undefined
 				? {}
@@ -298,7 +303,7 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 		pushSecrets([done]);
 		if (done.state === "running" && !gone && work.some(({ kind }) => kind !== "repos")) {
 			keepGoing(
-				track([done.id], () => provision(done.id, [])),
+				track([done.id], () => provision(done.id)),
 				"provision",
 			);
 		}

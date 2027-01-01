@@ -103,6 +103,11 @@ async function setup(open: () => Promise<ComputeStore>, repos = ["app"]) {
 	return {
 		...{ store, clock, clones, wakes, gateway, first, id, record },
 		attach: () => first.tom.attachSandboxEnvironment(id, { environment: "code" }),
+		/** What the sandbox's page is told of the environment's set-up. */
+		said: async () => {
+			const env = (await first.tom.listSandboxEnvironments(id)).environments.find(({ name }) => name === "code");
+			return env?.pending !== true ? "done" : env.pendingUntilStart === true ? "on next start" : "under way";
+		},
 		pending: async () => (await record())?.pendingProvision?.map(({ kind }) => kind) ?? [],
 		inForce: async () => {
 			const sandbox = await record();
@@ -185,6 +190,30 @@ describe.each(STORES)("a clone that waits for its sandbox's rules, %s", timeout,
 		clock.at += CLONE_CLAIM_MS;
 		await gateway().sweep();
 		expect(clones).toEqual(["app"]);
+	});
+
+	it("is said to wait for the next start once it failed for want of them, and is under way again then", async () => {
+		const { first, attach, said, id } = await setup(open);
+		first.host.egress = async (taken) => {
+			taken();
+			// Its guest fails only once what its host took is recorded.
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			throw AWAY;
+		};
+		const asked: string[] = [];
+		first.host.clone = async () => {
+			asked.push(await said());
+			return REFUSED;
+		};
+		await attach();
+		await first.api.service.idle();
+		expect([...asked, await said()]).toEqual(["under way", "on next start"]);
+		await first.tom.stopSandbox(id, { wait: true });
+		expect(await said()).toBe("under way");
+		first.host.egress = async () => undefined;
+		await first.tom.startSandbox(id, { wait: true });
+		await first.api.service.idle();
+		expect([asked.at(-1), await said()]).toEqual(["under way", "done"]);
 	});
 
 	it("numbers no rules anew for a sandbox whose stop has begun since they were read", async () => {

@@ -267,6 +267,7 @@ export function sandboxOf(sandbox: Sandbox, context: Context): UiSandbox {
 		createdAt: sandbox.createdAt,
 		createdBy: actorName(sandbox.createdBy),
 		creator: { kind: sandbox.createdBy.kind, id: sandbox.createdBy.id },
+		...(sandbox.startedAt === undefined ? {} : { startedAt: sandbox.startedAt }),
 		...(sandbox.stopsAt === undefined ? {} : { stopsAt: sandbox.stopsAt }),
 		autoStopMinutes: sandbox.autoStopMinutes,
 		...(sandbox.idleStopMinutes === undefined || sandbox.idleStopMinutes === null

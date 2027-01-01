@@ -2777,9 +2777,11 @@ type SandboxEgressEnvironmentRef struct {
 type SandboxEnvironment struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
-	// Its secret files and repositories are set up when the sandbox next runs.
-	Pending  bool                       `json:"pending"`
-	Shadowed SandboxEnvironmentShadowed `json:"shadowed"`
+	// Some of its secret files and repositories aren't set up yet: a running sandbox's are being set up, unless `pendingUntilStart`, and any other's are when it next runs.
+	Pending bool `json:"pending"`
+	// True where the sandbox runs and what is `pending` is set up only the next time it starts, as it couldn't be now (a `sandbox.degraded` event says what failed). Otherwise absent, as from a Kantel from before this.
+	PendingUntilStart *bool                      `json:"pendingUntilStart,omitempty"`
+	Shadowed          SandboxEnvironmentShadowed `json:"shadowed"`
 }
 
 // What of an environment a sandbox doesn't take from it.
