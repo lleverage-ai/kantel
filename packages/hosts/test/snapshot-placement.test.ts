@@ -623,14 +623,17 @@ describe("a create from a saved snapshot", () => {
 		it("starts on one that has it while another is still being asked", async () => {
 			const { backend, b, c } = await fetchers({ snapshotFetchStallMs: 4_000 });
 			fetchesThen(b, (host) => reportsFetch(host, "running", undefined, 1));
-			const asked = Promise.withResolvers<number>();
+			let asked: (at: number) => void = () => undefined;
+			const askedAt = new Promise<number>((resolve) => {
+				asked = resolve;
+			});
 			c.loses = (method) => {
-				if (method === "disk.fetch") asked.resolve(Date.now());
+				if (method === "disk.fetch") asked(Date.now());
 				return method === "disk.fetch";
 			};
 			const placing = backend.create(fetchedByAny(["host_b", "host_c"]));
 			// host_b stands still, so host_c is asked, which doesn't answer for as long again.
-			const at = await asked.promise;
+			const at = await askedAt;
 			reportsHolding(b);
 			expect((await placing).hostId).toBe("host_b");
 			expect(Date.now() - at).toBeLessThan(3_000);
