@@ -1,7 +1,7 @@
 /** Forks: their machine, their ports and their boots. */
 import { describe, expect, it, vi } from "vitest";
 import type { SandboxBackend } from "../src/backend.ts";
-import { createMemoryStore } from "../src/store.ts";
+import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
 
@@ -43,6 +43,31 @@ describe("sandboxes", () => {
 		expect((await tom.forkSandbox(id, { wait: true })).items[0]?.source).toMatchObject({
 			snapshotId: source?.latestSnapshotId,
 		});
+	});
+
+	it("takes an environment deleted as they were stored off every fork", async () => {
+		const memory = createMemoryStore();
+		let stored = async () => {};
+		const store: ComputeStore = {
+			...memory,
+			insertSandboxesWithinLimit: async (...args) => {
+				const inserted = await memory.insertSandboxesWithinLimit(...args);
+				await stored();
+				return inserted;
+			},
+		};
+		const { tom } = setup(createStubBackend(), { store });
+		const [kept, gone] = [await tom.createEnvironment({ name: "kept" }), await tom.createEnvironment({ name: "gone" })];
+		const { id } = await tom.createSandbox({ type: "microvm", environments: [kept.id, gone.id], wait: true });
+		const looks = vi.spyOn(memory.environments, "get");
+		stored = async () => {
+			await memory.environments.delete(gone.id);
+			looks.mockClear();
+		};
+		const { items } = await tom.forkSandbox(id, { count: 3 });
+		expect(items).toHaveLength(3);
+		expect(looks.mock.calls.filter(([each]) => each === gone.id)).toHaveLength(1);
+		for (const fork of items) expect((await memory.sandboxes.get(fork.id))?.environmentIds).toEqual([kept.id]);
 	});
 
 	it("gives a fork its source's machine from the moment it is made, a custom shape too, not only once it runs", async () => {
