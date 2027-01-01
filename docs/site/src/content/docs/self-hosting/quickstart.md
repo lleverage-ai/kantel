@@ -105,7 +105,7 @@ kantel new --type microvm --name first
 ```
 
 ```text
-Created sbx_4kq9x2mt (first): microvm default, running.
+Created sbx_4kq9x2mt (first): microvm, 4 vCPU, 2 GB memory, 20 GB disk, running.
   Run a command:  kantel exec first -- echo hello
   Open a shell:   kantel ssh first
   Stop it:        kantel stop first

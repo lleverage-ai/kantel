@@ -480,19 +480,27 @@ kantel delete web api worker --yes
 
 ### kantel extend
 
-Move a sandbox's auto-stop to this long from now, or change its idle stop.
+Move a sandbox's auto-stop to this long from now, or turn it off; or change its idle stop.
 
 ```sh
-kantel extend <sandbox> [time] [flags]
+kantel extend <sandbox> [time|never] [flags]
 ```
 
 Also: `kantel sandbox extend`.
 
-&lt;time&gt; is in minutes, or as 30m, 2h or 1d: kantel extend &lt;sandbox&gt; 2h moves its stop to two hours from now. kantel extend &lt;sandbox&gt; --idle-stop 30m stops it once it goes 30 minutes unused, counting from now; --idle-stop never turns that off. Both may be given.
+A time is in minutes, or as 30m, 2h or 1d: kantel extend &lt;sandbox&gt; 2h moves its auto-stop to two hours from now, for this run. kantel extend &lt;sandbox&gt; never turns its auto-stop off, for the runs after this one too. kantel extend &lt;sandbox&gt; --idle-stop 30m stops it once it goes 30 minutes unused, counting from now; --idle-stop never turns that off. Both may be given.
 
 | Flag | What it does |
 | --- | --- |
 | `--idle-stop <time\|never>` | Also stop once it goes this long unused, in minutes, or as 30m, 2h or 1d: no command, SSH, desktop, browser or port traffic |
+
+```sh
+# Stop two hours from now
+kantel extend sbx_4kq9x2mt 2h
+
+# Run until it is stopped, or has gone 30 minutes unused
+kantel extend sbx_4kq9x2mt never --idle-stop 30m
+```
 
 ### kantel usage
 

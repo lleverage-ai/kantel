@@ -60,8 +60,8 @@ func TestListSaysWhatItLeavesOut(t *testing.T) {
 		stderr      string
 		calls       int
 	}{
-		"none running":       {[]string{"list"}, page(), page(stopped), "No running sandboxes.\n", "1 not shown: 1 stopped; --all shows them.\n", 2},
-		"none at all":        {[]string{"list"}, page(), page(), "No running sandboxes.\n", "", 2},
+		"none running":       {[]string{"list"}, page(), page(stopped), "No running sandboxes. To make one: kantel new\n", "1 not shown: 1 stopped; --all shows them.\n", 2},
+		"none at all":        {[]string{"list"}, page(), page(), "No running sandboxes. To make one: kantel new\n", "", 2},
 		"more than a page":   {[]string{"list"}, page(running), longer, "", "At least 2 not shown: 1 in error, 1 stopped; --all shows them.\n", 2},
 		"it can't be asked":  {[]string{"list"}, page(running), kantelError(503, "unavailable", "Busy"), "", rule, 2},
 		"a later page":       {[]string{"list", "--cursor", "next"}, page(running), nil, "", rule, 1},
@@ -147,6 +147,8 @@ func TestTimesAreMinutesOrHaveAUnit(t *testing.T) {
 		"new --auto-stop never --idle-stop 90":               `{"autoStopMinutes":null,"idleStopMinutes":90,"type":"auto","wait":true}`,
 		"extend sbx_test1 120":                               `{"extendMinutes":120}`,
 		"extend sbx_test1 2h --idle-stop never":              `{"extendMinutes":120,"idleStopMinutes":null}`,
+		"extend sbx_test1 never":                             `{"autoStopMinutes":null}`,
+		"extend sbx_test1 never --idle-stop 30m":             `{"autoStopMinutes":null,"idleStopMinutes":30}`,
 		"ssh sbx_test1 --public-key id.pub --ttl 1h --print": `{"publicKey":"ssh-ed25519 AAAA me","ttlMinutes":60}`,
 	} {
 		dir := t.TempDir()
@@ -160,6 +162,20 @@ func TestTimesAreMinutesOrHaveAUnit(t *testing.T) {
 		}
 		jsonEq(t, line, got.Calls[0].Body, want)
 	}
+}
+
+func TestExtendSaysTheAutoStop(t *testing.T) {
+	said := func(answer map[string]any, argv ...string) result {
+		return run(t, append([]string{"extend", "sbx_test1"}, argv...),
+			opts{routes: routes{"PATCH /v1/sandboxes/sbx_test1": func(call) any { return sandbox(answer) }}})
+	}
+	in2h := time.Now().Add(2*time.Hour + 10*time.Second).UnixMilli()
+	eq(t, "moved", said(map[string]any{"stopsAt": in2h}, "2h").Stdout, "sbx_test1 running\nauto-stop: stops in 2h\n")
+	eq(t, "off", said(map[string]any{"autoStopMinutes": nil}, "never").Stdout, "sbx_test1 running\nauto-stop: never\n")
+	eq(t, "not running", said(map[string]any{"state": "stopped"}, "--idle-stop", "never").Stdout, "sbx_test1 stopped\nauto-stop: after 1h\nidle stop: never\n")
+	bare := said(nil)
+	eq(t, "nothing asked", bare.Code, 2)
+	eq(t, "no call", len(bare.Calls), 0)
 }
 
 func TestNewSendsWhatWasAsked(t *testing.T) {

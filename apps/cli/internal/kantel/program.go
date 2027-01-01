@@ -22,6 +22,9 @@ var GlobalFlags = []cli.Flag{
 	{Name: "help", Type: cli.Bool, Short: "h", Description: "Show a command's help"},
 }
 
+// operatorsHosts follows a hosts command for those who meant a deployment's hosts.
+const operatorsHosts = "(a deployment's operators: kantel-admin host)"
+
 // Program is the kantel command line.
 func Program() *cli.Program {
 	p := &cli.Program{
@@ -51,7 +54,11 @@ func Program() *cli.Program {
 			{Name: "agent", Summary: "Set up coding agents to use Kantel"},
 		},
 		SandboxGroup: "sandbox",
-		GroupAliases: map[string]string{"sb": "sandbox"},
+		GroupAliases: map[string]string{
+			"sb": "sandbox", "sandboxes": "sandbox", "file": "files", "ports": "port", "snapshots": "snapshot", "templates": "template",
+			"envs": "env", "environment": "env", "environments": "env", "keys": "key", "tokens": "token", "orgs": "org",
+			"members": "member", "invites": "invite", "webhooks": "webhook", "runner": "runners", "pool": "pools",
+		},
 		Aliases: map[string]string{
 			"ls": "list", "rm": "delete", "create": "new", "get": "info",
 			"sandbox create": "new", "sandbox new": "new", "sandbox list": "list", "sandbox ls": "list",
@@ -65,10 +72,10 @@ func Program() *cli.Program {
 		Deprecated: map[string]string{
 			"put": "kantel files put <sandbox> <local> <remote> (a file of up to 1 MiB), or kantel scp <local> <sandbox>:<remote> for bigger files and directories",
 		},
+		// host is port expose's alias, and so can't be one of hosts: its commands are added below.
 		Moved: map[string]string{
-			"host add":        "kantel hosts add",
-			"host list":       "kantel-admin host list (your own hosts: kantel hosts list)",
-			"host join-token": "kantel-admin host add (a host of your own: kantel hosts add)",
+			"host":            "kantel hosts, for your own machines, or kantel port expose <sandbox> <port> for a port's URL",
+			"host join-token": "kantel hosts add " + operatorsHosts,
 		},
 		SubcommandAliases: map[string]string{"ls": "list", "list": "ls", "rm": "delete", "delete": "rm"},
 		ExitCodes: map[int]string{
@@ -106,6 +113,14 @@ func Program() *cli.Program {
 			cli.CompletionCommand(p, "kantel's commands, flags and sandboxes"),
 			updateCommand(),
 		}},
+	}
+	for _, command := range p.Commands() {
+		if word, ok := strings.CutPrefix(command.Name, "hosts "); ok {
+			p.Moved["host "+word] = "kantel " + command.Name + " " + operatorsHosts
+			if other, ok := p.SubcommandAliases[word]; ok {
+				p.Moved["host "+other] = p.Moved["host "+word]
+			}
+		}
 	}
 	p.Footer = []string{
 		"<sandbox> is a sandbox's ID, or its name where only one in the account has it.",

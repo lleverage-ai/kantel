@@ -22,8 +22,8 @@ func TestSaysWhatToDoForEveryPlacementReason(t *testing.T) {
 		reason := found[1]
 		t.Run(reason, func(t *testing.T) {
 			step := placementSteps[api.PlacementReason(reason)]
-			if step.person == "" || step.agent == "" {
-				t.Fatalf("no step for a person (%q) or an agent (%q)", step.person, step.agent)
+			if step.why == "" || step.person == "" || step.agent == "" {
+				t.Fatalf("no words for it (%q), or no step for a person (%q) or an agent (%q)", step.why, step.person, step.agent)
 			}
 			refused := routes{"POST /v1/sandboxes": func(call) any {
 				return reply{Status: 503, Body: map[string]any{"error": map[string]any{"code": "unavailable", "message": "No",

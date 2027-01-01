@@ -13,20 +13,26 @@ import (
 
 // How sandboxes read, for a person.
 
-// KindOf is a sandbox's type and size: `microvm small`, or `isolate`.
+// KindOf is a sandbox's type and machine, as the console has it: `microvm, 4 vCPU, 8 GB`, or `isolate`. One whose machine
+// isn't known has the size it was asked for by name, where it was.
 func KindOf(s api.Sandbox) string {
-	if s.Type == api.SandboxTypeMicrovm && s.Size != nil {
-		return "microvm " + string(*s.Size)
+	switch {
+	case s.Type != api.SandboxTypeMicrovm:
+		return string(s.Type)
+	case s.Resources != nil && s.Resources.VCPUs > 0:
+		return fmt.Sprintf("%s, %d vCPU, %s", s.Type, s.Resources.VCPUs, memoryText(s.Resources.MemoryMb))
+	case s.Size != nil && *s.Size != "default":
+		return string(s.Type) + ", " + string(*s.Size)
 	}
 	return string(s.Type)
 }
 
-// diskOf is a microVM's disk, for a line about it: ", 60 GB disk"; nothing until it is placed.
-func diskOf(s api.Sandbox) string {
-	if s.Type == api.SandboxTypeMicrovm && s.Resources != nil && s.Resources.DiskGb > 0 {
-		return fmt.Sprintf(", %d GB disk", s.Resources.DiskGb)
+// machineOf is KindOf with a microVM's disk too, for a line about one sandbox: `microvm, 4 vCPU, 8 GB memory, 60 GB disk`.
+func machineOf(s api.Sandbox) string {
+	if r := s.Resources; s.Type == api.SandboxTypeMicrovm && r != nil && r.VCPUs > 0 {
+		return string(s.Type) + ", " + machineText(r.VCPUs, r.MemoryMb, r.DiskGb)
 	}
-	return ""
+	return KindOf(s)
 }
 
 // hostUnreachable is whether a sandbox's state is only its last known one: it may have a machine up, and its host isn't
@@ -42,7 +48,7 @@ func hostUnreachable(s api.Sandbox) bool {
 	return false
 }
 
-// StateOf is a sandbox's state with why: `error (insufficient_capacity): out of memory`, `running (host unreachable)`.
+// StateOf is a sandbox's state with why: `error (the hosts are full): out of memory`, `running (host unreachable)`.
 func StateOf(s api.Sandbox) string {
 	state := string(s.State)
 	if hostUnreachable(s) {
@@ -52,7 +58,7 @@ func StateOf(s api.Sandbox) string {
 		state += " (" + string(s.Move.Phase) + ")"
 	}
 	if s.PlacementReason != nil {
-		state += " (" + string(*s.PlacementReason) + ")"
+		state += " (" + placementText(*s.PlacementReason) + ")"
 	}
 	if s.Reason != nil {
 		state += ": " + *s.Reason
@@ -253,7 +259,8 @@ func costText(cost api.Cost, priced bool) string {
 // they are known, and priced whether its cost is shown.
 func DescribeSandbox(c *cli.Context, s api.Sandbox, names map[string]string, priced bool) string {
 	machine := []string{string(s.Type)}
-	if s.Size != nil {
+	// The default size isn't a name to know it by, unless nothing else says what machine it is.
+	if s.Size != nil && (*s.Size != "default" || s.Resources == nil) {
 		machine = append(machine, string(*s.Size))
 	}
 	if r := s.Resources; r != nil {

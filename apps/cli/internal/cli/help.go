@@ -379,7 +379,7 @@ func HelpCommand(p *Program) *Command {
 			case r.kind == "group" && r.unknown == "":
 				c.Out(p.groupHelp(r.group, c.Style))
 			case r.kind == "moved" && !c.JSON:
-				c.Out(r.word + " is for operators now: " + r.moved)
+				c.Out(p.movedText(r))
 			default:
 				return UsageHint(`there is no command "`+strings.Join(c.Args, " ")+`"`, p.helpHint())
 			}

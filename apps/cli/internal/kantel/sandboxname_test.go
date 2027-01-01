@@ -111,6 +111,12 @@ func TestListsTheSandboxesOfASharedNameAndDoesNothing(t *testing.T) {
 	if strings.Contains(strings.Join(lines(r.Calls), "\n"), "DELETE") {
 		t.Errorf("deleted one: %s", strings.Join(lines(r.Calls), "\n"))
 	}
+	// Two are enough to know: the pages after them aren't read.
+	r = run(t, []string{"stop", "web"}, opts{routes: routes{"GET /v1/sandboxes": func(call) any {
+		return map[string]any{"items": []any{a, b}, "nextCursor": "next"}
+	}}})
+	contains(t, "more", r.Stderr, `At least 2 sandboxes are called "web"`)
+	eq(t, "reads", len(r.Calls), 1)
 	r = run(t, []string{"stop", "wbe"}, opts{routes: named(nil, a, b)})
 	eq(t, "exit", r.Code, 1)
 	contains(t, "none", r.Stderr, `there is no sandbox called "wbe"`)
@@ -129,6 +135,14 @@ func TestNewSaysWhatItMadeAndWhatToTypeNext(t *testing.T) {
 	contains(t, "more", isolate, "An isolate has no Docker, git or package manager: kantel upgrade sbx_test1 makes it a microVM")
 	contains(t, "isolate's shell", isolate, "kantel ssh sbx_test1")
 	contains(t, "shell", made("microvm"), "kantel ssh sbx_test1")
+
+	machine := routes{"POST /v1/sandboxes": func(call) any {
+		return sandbox(map[string]any{"type": "microvm", "size": "default", "resources": map[string]any{"vcpus": 4, "memoryMb": 8192, "diskGb": 60}})
+	}, "GET /v1/sandboxes": func(call) any {
+		return map[string]any{"items": []any{sandbox(map[string]any{"type": "microvm", "size": "default", "resources": map[string]any{"vcpus": 4, "memoryMb": 8192, "diskGb": 60}})}}
+	}}
+	contains(t, "its machine", run(t, []string{"new"}, opts{routes: machine}).Stdout, "(brisk-otter): microvm, 4 vCPU, 8 GB memory, 60 GB disk, running.")
+	contains(t, "listed", run(t, []string{"list"}, opts{routes: machine}).Stdout, "brisk-otter  microvm, 4 vCPU, 8 GB  running")
 }
 
 // One that couldn't start isn't said to be made and ready: only what helps is offered. JSON is Kantel's answer as before.
@@ -141,7 +155,7 @@ func TestSaysWhenANewSandboxCouldntStart(t *testing.T) {
 	r := run(t, []string{"new"}, opts{routes: notMade, tty: true})
 	eq(t, "exit", r.Code, 1)
 	said := regexp.MustCompile("\x1b\\[[0-9;]*m").ReplaceAllString(r.Stdout, "")
-	eq(t, "says", said, "Couldn't start sbx_test1 (brisk-otter): microvm, error (insufficient_capacity): No host has room for it.\n"+
+	eq(t, "says", said, "Couldn't start sbx_test1 (brisk-otter): microvm, error (the hosts are full): No host has room for it.\n"+
 		"  The hosts are full now: try again in a minute, or ask for less.\n  Try again:  kantel resume sbx_test1\n  Delete:     kantel delete sbx_test1 --yes\n")
 	r = run(t, []string{"new", "--json"}, opts{routes: notMade})
 	eq(t, "json exit", r.Code, 1)
@@ -290,12 +304,16 @@ func TestNewOffersCommandsByName(t *testing.T) {
 		want   string
 		asked  int
 		taken  bool
+		// more is that the answer isn't all there are.
+		more bool
 	}{
 		"a name":                   {args: []string{"--name", "first"}, name: "first", want: "first", asked: 1},
 		"one to quote":             {args: []string{"--name", "my box"}, name: "my box", want: "'my box'", asked: 1},
 		"listed itself already":    {args: []string{"--name", "first"}, name: "first", others: []any{sandbox(map[string]any{"name": "first"})}, want: "first", asked: 1},
 		"one another has":          {args: []string{"--name", "first"}, name: "first", others: []any{sandbox(map[string]any{"id": "sbx_2", "name": "first"})}, want: byID, asked: 1, taken: true},
 		"others an old list adds":  {args: []string{"--name", "first"}, name: "first", others: []any{sandbox(map[string]any{"id": "sbx_2"})}, want: "first", asked: 1},
+		"an old list's first few":  {args: []string{"--name", "first"}, name: "first", others: []any{sandbox(map[string]any{"id": "sbx_2"})}, more: true, want: byID, asked: 1},
+		"many others have":         {args: []string{"--name", "first"}, name: "first", others: []any{sandbox(map[string]any{"name": "first"}), sandbox(map[string]any{"id": "sbx_2", "name": "first"})}, more: true, want: byID, asked: 1, taken: true},
 		"a key that can't list":    {args: []string{"--name", "first"}, name: "first", list: func(call) any { return kantelError(403, "forbidden", "No") }, want: byID, asked: 1},
 		"none given":               {name: "brisk-otter", want: byID},
 		"one like a flag":          {args: []string{"--name=-first"}, name: "-first", want: byID},
@@ -306,7 +324,14 @@ func TestNewOffersCommandsByName(t *testing.T) {
 		t.Run(what, func(t *testing.T) {
 			list := c.list
 			if list == nil {
-				list = func(call) any { return map[string]any{"items": append([]any{}, c.others...)} }
+				list = func(asked call) any {
+					eq(t, "asked for", strings.Join(asked.Query["limit"], ","), "2")
+					answer := map[string]any{"items": append([]any{}, c.others...)}
+					if c.more {
+						answer["nextCursor"] = "next"
+					}
+					return answer
+				}
 			}
 			rs := routes{
 				"GET /v1/sandboxes":                  list,
