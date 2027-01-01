@@ -9092,7 +9092,7 @@
 			"post": {
 				"operationId": "attachSandboxEnvironment",
 				"summary": "Attach an environment to a sandbox",
-				"description": "Adds an environment to a sandbox that exists, last unless `position` says otherwise. Its variables are worked out again from all its environments as they are now, then its own env: new commands see them at once (and, on a host that supports it, services that read `/etc/kantel/env`). Its grants and protected variables apply by the time it answers, or soon after where its host is slow or away. A running sandbox gets the environment's secret files and repositories now; a stopped one when it next runs. Running processes keep the environment they started with. Attaching one it has already moves it to `position`. At most 10. A key needs `exec`.",
+				"description": "Adds an environment to a sandbox that exists, last unless `position` says otherwise. Its variables are worked out again from all its environments as they are now, then its own env: new commands see them at once (and, on a host that supports it, services that read `/etc/kantel/env`). Its grants and protected variables apply by the time it answers, or soon after where its host is slow or away, with `rulesPending`. A running sandbox gets the environment's secret files and repositories now; a stopped one when it next runs. Running processes keep the environment they started with. Attaching one it has already moves it to `position`. At most 10. A key needs `exec`.",
 				"tags": ["environments"],
 				"parameters": [
 					{
@@ -9183,7 +9183,7 @@
 			"delete": {
 				"operationId": "detachSandboxEnvironment",
 				"summary": "Detach an environment from a sandbox",
-				"description": "Takes an environment off a sandbox: its variables are worked out again without it, its protected variables stop resolving and its grants go by the time it answers, or soon after where its host is slow or away. Secret files it wrote and repositories it cloned stay. A key needs `exec`.",
+				"description": "Takes an environment off a sandbox: its variables are worked out again without it, its protected variables stop resolving and its grants go by the time it answers, or soon after where its host is slow or away, with `rulesPending`. Secret files it wrote and repositories it cloned stay. A key needs `exec`.",
 				"tags": ["environments"],
 				"parameters": [
 					{
@@ -22951,7 +22951,7 @@
 					},
 					"pending": {
 						"type": "boolean",
-						"description": "True while it runs and its host hasn't said it has its latest rules, so it may go by earlier ones: they are sent until the host has them. Otherwise absent, as from a Kantel from before this."
+						"description": "True while its machine runs, or may (in `error`), and its host hasn't said it has its latest rules, so it may go by earlier ones: they are sent until the host has them. Otherwise absent, as from a Kantel from before this."
 					}
 				},
 				"title": "SandboxEgress",
@@ -23021,6 +23021,10 @@
 					},
 					"gitSigning": {
 						"$ref": "#/components/schemas/SandboxGitSigning"
+					},
+					"rulesPending": {
+						"type": "boolean",
+						"description": "True while its host hasn't said it has the grants and protected variables these give it, as `pending` of its egress. Otherwise absent, as from a Kantel from before this."
 					}
 				},
 				"title": "SandboxEnvironments",

@@ -2102,7 +2102,7 @@ A sandbox's egress: what it was made with, its own grants and its log.
 | `grants` | [EgressGrant](/api/reference/types/#egressgrant)[] | yes | Its own grants, on top of its environments'. |
 | `entries` | [EgressEntry](/api/reference/types/#egressentry)[] | yes | Newest first; Kantel keeps the newest 1000. |
 | `followCursor` | string | no | For `GET /egress` with this `sandboxId`: its `follow`, for what arrives after this. |
-| `pending` | boolean | no | True while it runs and its host hasn't said it has its latest rules, so it may go by earlier ones: they are sent until the host has them. Otherwise absent, as from a Kantel from before this. |
+| `pending` | boolean | no | True while its machine runs, or may (in `error`), and its host hasn't said it has its latest rules, so it may go by earlier ones: they are sent until the host has them. Otherwise absent, as from a Kantel from before this. |
 
 ### SandboxEgressEnvironment
 
@@ -2140,6 +2140,7 @@ A sandbox's environments, and what each gives it.
 | `sandboxId` | string | yes |  |
 | `environments` | [SandboxEnvironment](/api/reference/types/#sandboxenvironment)[] | yes | In order: where two set the same variable, file, repository path or Git signing key, the later one wins. |
 | `gitSigning` | [SandboxGitSigning](/api/reference/types/#sandboxgitsigning) | no |  |
+| `rulesPending` | boolean | no | True while its host hasn't said it has the grants and protected variables these give it, as `pending` of its egress. Otherwise absent, as from a Kantel from before this. |
 
 ### SandboxEnvironmentShadowed
 

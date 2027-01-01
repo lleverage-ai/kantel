@@ -6,7 +6,7 @@
 import type { computeSchema } from "@kantel/api";
 import type { AccountFence } from "./account-fence.ts";
 import type { ReportedSigning, SandboxBackend } from "./backend.ts";
-import { egressBehind } from "./egress-delivery.ts";
+import { rulesPending } from "./egress-delivery.ts";
 import { egressPage, encodeArrivals } from "./egress-log.ts";
 import type { EgressResolver } from "./egress-resolution.ts";
 import { copyBinding, copyGrant } from "./environment-forms.ts";
@@ -203,9 +203,7 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 			grants: (sandbox.grants ?? []).map(copyGrant),
 			entries: log.items.map(egressEntryView),
 			followCursor: encodeArrivals(arrivals),
-			...(sandbox.state === "running" && backend.policyUpdates !== undefined && egressBehind(sandbox)
-				? { pending: true }
-				: {}),
+			...(rulesPending(backend, sandbox) ? { pending: true } : {}),
 		};
 	}
 

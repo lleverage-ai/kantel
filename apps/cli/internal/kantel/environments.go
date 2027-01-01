@@ -432,7 +432,7 @@ func environments() cli.Section {
 				}
 				id := addedGrantID(sandbox.Grants, updated.Grants)
 				c.Emit(raw, updated, func() string {
-					return fmt.Sprintf(`Added "%s"%s to %s.`, grantInputText(grant), id, sandbox.ID) + updated.pendingText()
+					return fmt.Sprintf(`Added "%s"%s to %s.`, grantInputText(grant), id, sandbox.ID) + hostPendingText(updated.Pending)
 				})
 				return nil
 			},
@@ -463,7 +463,9 @@ func environments() cli.Section {
 				if err != nil {
 					return err
 				}
-				c.Emit(raw, updated, func() string { return "Removed " + c.Arg(1) + " from " + sandbox.ID + "." + updated.pendingText() })
+				c.Emit(raw, updated, func() string {
+					return "Removed " + c.Arg(1) + " from " + sandbox.ID + "." + hostPendingText(updated.Pending)
+				})
 				return nil
 			},
 		},
@@ -476,8 +478,9 @@ type grantsAnswer struct {
 	Pending bool              `json:"pending"`
 }
 
-func (a grantsAnswer) pendingText() string {
-	if !a.Pending {
+// hostPendingText follows what a command says it did to a sandbox's rules, while its host hasn't them yet.
+func hostPendingText(pending bool) string {
+	if !pending {
 		return ""
 	}
 	return " Its host hasn't taken that yet; Kantel keeps sending it."

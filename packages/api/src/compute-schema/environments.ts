@@ -314,6 +314,13 @@ export const SandboxEnvironments = Type.Object(
 				"In order: where two set the same variable, file, repository path or Git signing key, the later one wins.",
 		}),
 		gitSigning: Type.Optional(SandboxGitSigning),
+		rulesPending: Type.Optional(
+			Type.Boolean({
+				description:
+					"True while its host hasn't said it has the grants and protected variables these give it, as `pending` of " +
+					"its egress. Otherwise absent, as from a Kantel from before this.",
+			}),
+		),
 	},
 	{ title: "SandboxEnvironments", description: "A sandbox's environments, and what each gives it." },
 );

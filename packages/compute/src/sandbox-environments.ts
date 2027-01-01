@@ -7,6 +7,7 @@ import { KantelError } from "@kantel/contracts";
 import { type Principal, requireScope } from "./auth.ts";
 import type { SandboxBackend } from "./backend.ts";
 import type { Egress } from "./egress.ts";
+import { rulesPending } from "./egress-delivery.ts";
 import { clonePath, newPlaceholder, nextSecretsVersion } from "./environment-forms.ts";
 import type { EnvironmentRecords } from "./environment-records.ts";
 import {
@@ -153,6 +154,7 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 							allowedEmails: [...resolution.gitSigning.item.allowedEmails],
 						},
 					}),
+			...(rulesPending(backend, sandbox) ? { rulesPending: true } : {}),
 		};
 	}
 
@@ -281,8 +283,7 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 				);
 			}
 		}
-		await pushed;
-		return sandboxEnvironmentsView(done);
+		return sandboxEnvironmentsView(await pushed);
 	}
 
 	/**

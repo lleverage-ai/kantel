@@ -60,6 +60,12 @@ export const egressBehind = ({
 	egressRevision !== undefined && (egressApplied ?? Number.NEGATIVE_INFINITY) < egressRevision;
 
 const takesEgress = ({ state }: StoredSandbox): boolean => SENT_AT_ONCE[state]?.includes("egress") === true;
+/**
+ * Whether a sandbox may be going by earlier rules than its latest, which its host is being sent: what the API answers as
+ * `pending` with its egress and `rulesPending` with its environments.
+ */
+export const rulesPending = (backend: Pick<SandboxBackend, "policyUpdates">, sandbox: StoredSandbox): boolean =>
+	backend.policyUpdates !== undefined && takesEgress(sandbox) && egressBehind(sandbox);
 const takesSigning = ({ state, type }: StoredSandbox): boolean =>
 	type === "microvm" && SENT_AT_ONCE[state]?.includes("signing") === true;
 

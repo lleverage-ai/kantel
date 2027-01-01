@@ -729,12 +729,15 @@ A sandbox's environments (`src/compute/sandbox-environments.tsx`), on its Overvi
 link to the environment. Under each, quietly, what it loses to a later one (or to the sandbox's own env): variables,
 secret files and repositories set by a later one instead. "On next start" marks one attached while the sandbox was
 stopped, whose files and repositories come when it next starts. Attach picks one of the account's environments and
-puts it last, so it wins; Detach asks first, since the environment's protected variables stop resolving at once.
+puts it last, so it wins; Detach asks first, since the environment's protected variables stop resolving.
+While the sandbox's host hasn't taken a change to its rules, a line says so (`RulesPending`, as above the grants on its
+Egress tab) and goes by itself.
 Without the source's `environments` the section isn't shown; without the account's list there's no Attach.
 
 **Don't use it for** editing an environment (its own page) or a sandbox's egress grants (its Egress tab).
 
-**States:** several, shadowed, pending, one, none, loading, error, attaching, an attach refused, nothing left to
+**States:** several, shadowed, pending, its host behind, one, none, loading, error, attaching, an attach refused, nothing left to
 attach, long content and a phone; all in its stories.
 
-**Cost:** one read when the page opens, and again when the sandbox starts or stops or its environments change.
+**Cost:** one read when the page opens, again when the sandbox starts or stops or its environments change, and every
+few seconds while one is being set up or its host is behind.
