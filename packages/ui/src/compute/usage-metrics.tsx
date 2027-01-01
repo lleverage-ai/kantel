@@ -19,7 +19,7 @@ import { ReconnectIcon } from "../primitives/lucide.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import { Tooltip } from "../primitives/tooltip.tsx";
 import type { Sandbox, SandboxesSource, SandboxProcess, UsagePoint, UsageRange, UsageSeries } from "./compute-model.ts";
-import { gbText, mergeSeries, untilNextRead } from "./live-usage.ts";
+import { mergeSeries, untilNextRead, usageText } from "./live-usage.ts";
 import {
 	ChartShape,
 	chartPart,
@@ -483,7 +483,7 @@ function Stats({
 			? undefined
 			: [
 					detailOf("memory", memory.point, series),
-					memoryPeak === undefined ? undefined : `peak ${gbText(memoryPeak)} GB`,
+					memoryPeak === undefined ? undefined : `peak ${usageText(memoryPeak, series.memLimitBytes)}`,
 				]
 					.filter((part) => part !== undefined)
 					.join(", ");

@@ -5,7 +5,7 @@ import { useMemo } from "react";
 import { MINUTE } from "../primitives/format.ts";
 import { Tooltip } from "../primitives/tooltip.tsx";
 import type { UsagePoint, UsageSeries } from "./compute-model.ts";
-import { gbText, lineOf } from "./live-usage.ts";
+import { lineOf, ofGb } from "./live-usage.ts";
 import { lineSegments } from "./parts.tsx";
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -107,12 +107,6 @@ export function peakOf(key: MetricKey, series: UsageSeries | undefined): number 
 	}
 	return peak;
 }
-
-/** "2.0 of 7.8 GB": memory or disk in use of what there is; in MB where there's under a GB (an isolate's memory). */
-export const ofGb = (used: number, total: number): string =>
-	total < 1024 ** 3
-		? `${Math.round(used / 1024 ** 2)} of ${Math.round(total / 1024 ** 2)} MB`
-		: `${gbText(used)} of ${gbText(total)} GB`;
 
 /** The most memory in use in a series, in bytes: of a mean, its interval's highest where it says it. */
 export function peakMemoryOf(series: UsageSeries | undefined): number | undefined {

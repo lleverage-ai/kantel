@@ -174,5 +174,13 @@ export function gbText(bytes: number): string {
 	return gb < 10 ? (Math.round(gb * 10) / 10).toString() : Math.round(gb).toLocaleString("en-GB");
 }
 
+/** "3.2 GB", or in MB where `total` (itself, when not known) is under a GB (an isolate's memory). */
+export const usageText = (bytes: number, total = bytes): string =>
+	total < GB ? `${Math.round(bytes / 1024 ** 2)} MB` : `${gbText(bytes)} GB`;
+
+/** "2.0 of 7.8 GB", "12 of 256 MB": memory or disk in use of what there is, in `usageText`'s unit for that. */
+export const ofGb = (used: number, total: number): string =>
+	total < GB ? `${Math.round(used / 1024 ** 2)} of ${usageText(total)}` : `${gbText(used)} of ${usageText(total)}`;
+
 /** GB as bytes, for a limit the source didn't send. */
 export const gbBytes = (gb: number): number => gb * GB;
