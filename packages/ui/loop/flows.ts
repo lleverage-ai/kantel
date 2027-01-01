@@ -155,12 +155,14 @@ const FLOWS: readonly Flow[] = [
 			await page.getByText("Waiting for the host").waitFor();
 			is("New before there is a host", await add.count(), 0);
 			is("the CLI's commands", await cli.count(), 1);
+			const choose = current.getByRole("button", { name: "New sandbox" });
+			is("New sandbox before there is a host", await choose.count(), 0);
 			await page.clock.runFor(10_000);
-			await current
-				.getByRole("heading", { name: "Step 2: Press New, or install the CLI and run kantel new" })
-				.waitFor();
+			await current.getByRole("heading", { name: "Step 2: Create one" }).waitFor();
 			await page.getByRole("heading", { name: "Step 1, done: Add a host" }).waitFor();
 			is("the CLI's commands once it joined", await cli.count(), 1);
+			await choose.click();
+			await page.getByRole("dialog", { name: "New sandbox" }).getByRole("button", { name: "Cancel" }).click();
 			await add.click();
 			await page.locator("[data-sandbox]").waitFor();
 			is("steps once there is a sandbox", await current.count(), 0);
