@@ -1,4 +1,5 @@
 /** Forks: their machine, their ports and their boots. */
+import { SANDBOX_NAME_MAX_LENGTH, sandboxNameProblem } from "@kantel/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { SandboxBackend } from "../src/backend.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
@@ -15,6 +16,17 @@ describe("sandboxes", () => {
 		expect((await tom.listSandboxes({ all: true })).items).toHaveLength(before);
 		const [fork] = (await tom.forkSandbox(vm.id, { size: "large", wait: true })).items;
 		expect(fork?.size).toBe("large");
+	});
+
+	it("names forks within what a name may be, whatever their source or the name given is", async () => {
+		const { tom } = setup();
+		const longest = "é".repeat(SANDBOX_NAME_MAX_LENGTH);
+		const { id } = await tom.createSandbox({ type: "microvm", name: longest, wait: true });
+		const [fork] = (await tom.forkSandbox(id, { wait: true })).items;
+		expect(fork?.name).toMatch(/^é{53}-fork-[0-9a-z]{4}$/);
+		expect(sandboxNameProblem(fork?.name ?? "")).toBeUndefined();
+		const named = (await tom.forkSandbox(id, { name: longest, count: 2, wait: true })).items.map(({ name }) => name);
+		expect(named).toEqual([`${"é".repeat(61)}-1`, `${"é".repeat(61)}-2`]);
 	});
 
 	it("starts, forks and saves one whose record names an image a create no longer takes", async () => {
