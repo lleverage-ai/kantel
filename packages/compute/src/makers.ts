@@ -4,7 +4,8 @@
 import type { computeSchema } from "@kantel/api";
 import type { Principal } from "./auth.ts";
 import { isPlaceholderName, personName } from "./names.ts";
-import type { ComputeStore } from "./store.ts";
+import type { ComputeStore, StoredUser } from "./store.ts";
+import { unique } from "./util.ts";
 
 type Sandbox = computeSchema.Sandbox;
 
@@ -22,33 +23,30 @@ export function createMakers({ store }: { readonly store: ComputeStore }): Maker
 			? { kind: "api_key", id: principal.keyId, name: principal.keyName }
 			: { kind: "user", id: principal.userId, name: personName(principal) };
 
+	const nameOf = ({ id, name, email }: StoredUser) => personName({ userId: id, name, email });
+
 	/** What a person is called now, by user ID: undefined for someone the store doesn't know. */
 	async function nameOfUser(userId: string): Promise<string | undefined> {
 		const user = await store.users.get(userId);
-		return user === undefined ? undefined : personName({ userId: user.id, name: user.name, email: user.email });
+		return user === undefined ? undefined : nameOf(user);
 	}
 
 	/**
 	 * `items` with each person who made one named as they are now when their record names them by a user ID: gateways
-	 * named everyone that way once, and what they made then still says so. Each person is looked up once.
+	 * named everyone that way once, and what they made then still says so. They are looked up together.
 	 */
 	async function withMakersNamed<T extends { readonly createdBy: Sandbox["createdBy"] }>(
 		items: readonly T[],
 	): Promise<T[]> {
-		const names = new Map<string, Promise<string | undefined>>();
-		return Promise.all(
-			items.map(async (item) => {
-				const maker = item.createdBy;
-				if (maker.kind !== "user" || !isPlaceholderName(maker.name, maker.id)) return item;
-				let name = names.get(maker.id);
-				if (name === undefined) {
-					name = nameOfUser(maker.id);
-					names.set(maker.id, name);
-				}
-				const named = await name;
-				return named === undefined || named === maker.name ? item : { ...item, createdBy: { ...maker, name: named } };
-			}),
-		);
+		const unnamed = ({ createdBy }: T) =>
+			createdBy.kind === "user" && isPlaceholderName(createdBy.name, createdBy.id) ? [createdBy.id] : [];
+		const ids = unique(items.flatMap(unnamed));
+		if (ids.length === 0) return [...items];
+		const names = new Map((await store.users.list(undefined, { id: ids })).map((user) => [user.id, nameOf(user)]));
+		return items.map((item) => {
+			const name = unnamed(item).map((id) => names.get(id))[0];
+			return name === undefined ? item : { ...item, createdBy: { ...item.createdBy, name } };
+		});
 	}
 
 	const withMakerNamed = async <T extends { readonly createdBy: Sandbox["createdBy"] }>(item: T): Promise<T> =>

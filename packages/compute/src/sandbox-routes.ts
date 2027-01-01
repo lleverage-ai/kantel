@@ -9,7 +9,7 @@ import type { SandboxBackend } from "./backend.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
 import type { Makers } from "./makers.ts";
-import { withSources } from "./next-step.ts";
+import { withSnapshots, withSources } from "./next-step.ts";
 import { portNotRunningText } from "./not-running.ts";
 import { collectPage, encodeSeqCursor, parseSeqCursor } from "./paging.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
@@ -18,16 +18,10 @@ import type { SandboxViews } from "./sandbox-view.ts";
 import type { ComputeService } from "./service-types.ts";
 import { microvmShapes } from "./shapes.ts";
 import type { Snapshots } from "./snapshots.ts";
-import {
-	type ComputeStore,
-	type ListedSandbox,
-	type StoredHost,
-	type StoredSandbox,
-	UNLISTED_SANDBOX_FIELDS,
-} from "./store.ts";
+import { type ComputeStore, type ListedSandbox, type StoredSandbox, UNLISTED_SANDBOX_FIELDS } from "./store.ts";
 import { UPGRADE_IN_POOL } from "./upgrade-plan.ts";
 import type { RateTable, Usage } from "./usage.ts";
-import { notFound } from "./util.ts";
+import { notFound, unique } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
 type Sandbox = computeSchema.Sandbox;
@@ -47,10 +41,10 @@ export interface SandboxRoutesOptions {
 	readonly access: Pick<SandboxAccess, "canSeeEach" | "sandboxFor" | "settledFor">;
 	readonly hosts: Pick<
 		HostRegistry,
-		"ensureHosts" | "hostsAskedFor" | "keptPool" | "mayShare" | "pinnableHost" | "poolOfSandbox"
+		"ensureHosts" | "hostReachableOf" | "hostsAskedFor" | "keptPool" | "mayShare" | "pinnableHost" | "poolOfSandbox"
 	>;
 	readonly makers: Pick<Makers, "withMakerNamed" | "withMakersNamed">;
-	readonly snapshots: Pick<Snapshots, "checkAutoUpgradeFrom" | "poolOfSnapshot" | "withSnapshotTimes">;
+	readonly snapshots: Pick<Snapshots, "checkAutoUpgradeFrom" | "poolOfSnapshot">;
 	readonly usage: Pick<Usage, "catchUpUsage">;
 	readonly views: SandboxViews;
 	readonly once: Idempotency["once"];
@@ -69,9 +63,10 @@ export function createSandboxRoutes(options: SandboxRoutesOptions): SandboxRoute
 	const { keepGoing } = options.work;
 	const { patchSandbox } = options.records;
 	const { canSeeEach, sandboxFor, settledFor } = options.access;
-	const { ensureHosts, hostsAskedFor, keptPool, mayShare, pinnableHost, poolOfSandbox } = options.hosts;
+	const { ensureHosts, hostReachableOf, hostsAskedFor, keptPool, mayShare, pinnableHost, poolOfSandbox } =
+		options.hosts;
 	const { withMakerNamed, withMakersNamed } = options.makers;
-	const { checkAutoUpgradeFrom, poolOfSnapshot, withSnapshotTimes } = options.snapshots;
+	const { checkAutoUpgradeFrom, poolOfSnapshot } = options.snapshots;
 	const { catchUpUsage } = options.usage;
 	const { publicState, sandboxView } = options.views;
 
@@ -81,8 +76,11 @@ export function createSandboxRoutes(options: SandboxRoutesOptions): SandboxRoute
 		if (backend.usageReports !== undefined && sandbox.state === "running" && (await catchUpUsage())) {
 			sandbox = (await store.sandboxes.get(sandbox.id)) ?? sandbox;
 		}
-		const [view] = await withSnapshotTimes([await withMakerNamed(await sandboxView(sandbox, principal))]);
-		return view as Sandbox;
+		const [view, { createdBy }] = await Promise.all([
+			withSnapshots(store.snapshots, [sandbox]).then(([told = sandbox]) => sandboxView(told, principal)),
+			withMakerNamed(sandbox),
+		]);
+		return { ...view, createdBy };
 	}
 
 	const handlers: SandboxRoutes["handlers"] = {
@@ -93,8 +91,6 @@ export function createSandboxRoutes(options: SandboxRoutesOptions): SandboxRoute
 				store.seqOf("sandboxes", id, { accountId: account.id }),
 			);
 			const active: readonly SandboxState[] = ["starting", "running", "stopping"];
-			const hosts = new Map<string, Promise<StoredHost | undefined>>();
-			const reach = new Map<string, Promise<boolean | undefined>>();
 			const onHost =
 				query.host === undefined
 					? undefined
@@ -156,15 +152,21 @@ export function createSandboxRoutes(options: SandboxRoutesOptions): SandboxRoute
 			if (backend.usageReports !== undefined && page.items.some((sandbox) => sandbox.state === "running")) {
 				keepGoing(catchUpUsage(), "usage-catch-up");
 			}
-			const listed = await withSources(store.snapshots, page.items);
-			return {
-				items: await withSnapshotTimes(
-					await withMakersNamed(
-						await Promise.all(listed.map((sandbox) => sandboxView(sandbox, principal, hosts, reach))),
-					),
-				),
-				nextCursor: page.nextCursor,
-			};
+			// What their records name, now they are known to be the caller's to see: each kind in one read, side by side.
+			const reach = new Map<string, Promise<boolean | undefined>>();
+			const hostIds = unique(page.items.flatMap(({ hostId }) => hostId ?? []));
+			const [told, makers, records] = await Promise.all([
+				withSnapshots(store.snapshots, page.items),
+				withMakersNamed(page.items),
+				store.hosts.list(undefined, { id: hostIds }),
+				Promise.all(page.items.map((sandbox) => hostReachableOf(sandbox, reach))),
+			]);
+			const byId = new Map(records.map((host) => [host.id, host]));
+			const hosts = new Map(hostIds.map((id) => [id, Promise.resolve(byId.get(id))]));
+			const items = told.map((sandbox, at) =>
+				sandboxView({ ...sandbox, createdBy: makers[at]?.createdBy ?? sandbox.createdBy }, principal, hosts, reach),
+			);
+			return { items: await Promise.all(items), nextCursor: page.nextCursor };
 		},
 
 		getSandboxShapes: async (principal, { query }) => {

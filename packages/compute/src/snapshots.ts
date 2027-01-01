@@ -39,8 +39,6 @@ import type { ComputeLimits } from "./usage.ts";
 import { bytesToBase64, homeFor, notFound, randomId, resolvePath, unique } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
-type Sandbox = computeSchema.Sandbox;
-
 /** What a snapshot was made on (`SnapshotMadeOn`), copied for another record: none where it says none. */
 export function madeOnOf(made: SnapshotMadeOn): SnapshotMadeOn {
 	return {
@@ -117,7 +115,6 @@ export interface Snapshots {
 		kept?: { readonly id: string; readonly name: string; readonly instead: string },
 	): Promise<string | undefined>;
 	poolOfTaken(sandbox: StoredSandbox, ref: string | undefined): Promise<string | undefined>;
-	withSnapshotTimes(items: readonly Sandbox[]): Promise<Sandbox[]>;
 }
 
 export function createSnapshots(options: SnapshotsOptions): Snapshots {
@@ -185,20 +182,6 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		if (hostId === undefined) return;
 		if ((await backend.hostConnected(hostId).catch(() => undefined)) !== false) return;
 		if (!(await hostBack(hostId))) throw hostNotConnected();
-	}
-
-	/**
-	 * Sandboxes with when their latest snapshot was taken, for those whose record has the snapshot but not when (kept
-	 * before records had it): from the snapshot's own record, if it is still there.
-	 */
-	async function withSnapshotTimes(items: readonly Sandbox[]): Promise<Sandbox[]> {
-		return Promise.all(
-			items.map(async (item) => {
-				if (item.latestSnapshotId === undefined || item.latestSnapshotAt !== undefined) return item;
-				const snapshot = await store.snapshots.get(item.latestSnapshotId);
-				return snapshot === undefined ? item : { ...item, latestSnapshotAt: snapshot.createdAt };
-			}),
-		);
 	}
 
 	/**
@@ -659,6 +642,5 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		readyRef,
 		poolOfSnapshot,
 		poolOfTaken,
-		withSnapshotTimes,
 	};
 }

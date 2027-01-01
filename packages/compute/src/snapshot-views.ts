@@ -8,8 +8,7 @@ import type { HostRegistry } from "./host-registry.ts";
 import { recordedMachine } from "./machine.ts";
 import { pooled } from "./pools.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
-import type { SnapshotBytes } from "./snapshot-bytes.ts";
-import { refHost, refId } from "./snapshot-refs.ts";
+import { recordedHost, refHost, refId } from "./snapshot-refs.ts";
 import type { ComputeStore, StoredDiskHolder, StoredSnapshot } from "./store.ts";
 import { unique } from "./util.ts";
 
@@ -90,7 +89,6 @@ export interface SnapshotViewsOptions {
 	readonly store: ComputeStore;
 	readonly access: Pick<SandboxAccess, "readableOf">;
 	readonly hosts: Pick<HostRegistry, "mayKnowHost">;
-	readonly snapshotBytes: Pick<SnapshotBytes, "holdsMemory" | "hostOfSnapshot">;
 	/** How far behind a recorded base is, where image patching knows it. */
 	readonly baseView: (base: string | undefined) => computeSchema.SandboxBase | undefined;
 }
@@ -113,33 +111,34 @@ export function createSnapshotViews(options: SnapshotViewsOptions): SnapshotView
 	const { store, baseView } = options;
 	const { readableOf } = options.access;
 	const { mayKnowHost } = options.hosts;
-	const { holdsMemory, hostOfSnapshot } = options.snapshotBytes;
 
 	/**
 	 * The hosts each saved snapshot is on (`Snapshot.hosts`, `heldOn`), by its ID. A revoked host holds nothing. Each is
 	 * named only to a caller who may be told of it (`mayKnowHost`). None for an automatic snapshot, or one not yet ready.
-	 * The holders and the hosts are each read once for them all.
+	 * The holders and the hosts are each read once for them all, beside `withMemory`'s read of the same snapshots.
 	 */
 	async function snapshotHostsView(
 		principal: Principal,
 		snapshots: readonly StoredSnapshot[],
+		reading: Promise<readonly StoredSnapshot[]>,
 	): Promise<Map<string, computeSchema.SnapshotHost[]>> {
-		const saved = snapshots.flatMap((snapshot) =>
-			snapshot.kind === "saved" && snapshot.ref !== undefined ? [{ ...snapshot, ref: snapshot.ref }] : [],
-		);
+		const saved = snapshots.filter(({ kind, ref }) => kind === "saved" && ref !== undefined);
 		if (saved.length === 0) return new Map();
-		const [holders, origins] = await Promise.all([
-			store.diskHolders.list({}, { objectId: unique(saved.map(({ ref }) => refId(ref))) }),
-			Promise.all(saved.map(hostOfSnapshot)),
-		]);
-		const placed = saved.map((snapshot, at) => ({
-			snapshot,
-			entries: heldOn(
-				snapshot,
-				origins[at],
-				holders.filter((holder) => holder.kind === "snapshot" && holder.ref === snapshot.ref),
+		const [holders, sandboxHosts, told] = await Promise.all([
+			store.diskHolders.list(
+				{},
+				{ objectId: unique(saved.flatMap(({ ref }) => (ref === undefined ? [] : [refId(ref)]))) },
 			),
-		}));
+			sandboxHostsOf(saved),
+			reading,
+		]);
+		const placed = told.flatMap((snapshot) => {
+			const { kind, ref, sandboxId = "" } = snapshot;
+			if (kind !== "saved" || ref === undefined) return [];
+			const origin = recordedHost(snapshot) ?? sandboxHosts.get(sandboxId);
+			const on = holders.filter((holder) => holder.kind === "snapshot" && holder.ref === ref);
+			return [{ snapshot, entries: heldOn({ ...snapshot, ref }, origin, on) }];
+		});
 		const hostIds = unique(placed.flatMap(({ entries }) => entries.map(({ hostId }) => hostId)));
 		const hosts = new Map(
 			hostIds.length === 0 ? [] : (await store.hosts.list(undefined, { id: hostIds })).map((host) => [host.id, host]),
@@ -157,6 +156,15 @@ export function createSnapshotViews(options: SnapshotViewsOptions): SnapshotView
 		);
 	}
 
+	/** The host each of these's sandbox is on, for those whose record names none (`hostOfSnapshot`), by the sandbox's ID. */
+	async function sandboxHostsOf(
+		snapshots: readonly StoredSnapshot[],
+	): Promise<ReadonlyMap<string, string | undefined>> {
+		const unsaid = snapshots.filter((snapshot) => recordedHost(snapshot) === undefined);
+		const ids = unique(unsaid.flatMap(({ sandboxId }) => sandboxId ?? []));
+		return new Map(ids.length === 0 ? [] : (await store.sandboxesRead(ids)).map(({ id, hostId }) => [id, hostId]));
+	}
+
 	/** Those of a page that hold memory: by their own say, or that of another snapshot of the same bytes (`holdsMemory`). */
 	async function withMemory(page: readonly StoredSnapshot[]): Promise<readonly StoredSnapshot[]> {
 		const unsaid = unique(page.flatMap(({ memory, ref }) => (!memory && ref ? [ref] : [])));
@@ -172,25 +180,32 @@ export function createSnapshotViews(options: SnapshotViewsOptions): SnapshotView
 		newView: (snapshot) => viewOf(snapshot, 0, baseView(snapshot.base)),
 
 		async oneView(principal, read) {
-			const uses = (await store.snapshotUses(read.accountId, [read.id])).get(read.id) ?? 0;
-			const snapshot = { ...read, memory: await holdsMemory(read) };
-			const hosts = (await snapshotHostsView(principal, [snapshot])).get(snapshot.id);
-			return { ...viewOf(snapshot, uses, baseView(snapshot.base)), ...(hosts === undefined ? {} : { hosts }) };
+			const reading = withMemory([read]);
+			const [uses, [snapshot = read], hostsOf] = await Promise.all([
+				store.snapshotUses(read.accountId, [read.id]),
+				reading,
+				snapshotHostsView(principal, [read], reading),
+			]);
+			const hosts = hostsOf.get(read.id);
+			return {
+				...viewOf(snapshot, uses.get(read.id) ?? 0, baseView(snapshot.base)),
+				...(hosts === undefined ? {} : { hosts }),
+			};
 		},
 
 		async pageView(principal, acting, page, withHosts) {
 			if (page.length === 0) return [];
-			const uses = await store.snapshotUses(
-				acting.account.id,
-				page.map(({ id }) => id),
-			);
-			const told = await withMemory(page);
 			// A saved snapshot is listed whoever may see its sandbox, whose name only those who may read it are told.
 			const savedOf = ({ kind, sandboxId }: StoredSnapshot) => (kind === "saved" ? sandboxId : undefined);
 			const sources = unique(page.flatMap((snapshot) => savedOf(snapshot) ?? []));
-			const readable =
-				sources.length === 0 ? undefined : await readableOf(principal, sources, "sandboxes:read", acting);
-			const hostsOf = withHosts ? await snapshotHostsView(principal, told) : undefined;
+			const ids = page.map(({ id }) => id);
+			const reading = withMemory(page);
+			const [uses, told, readable, hostsOf] = await Promise.all([
+				store.snapshotUses(acting.account.id, ids),
+				reading,
+				sources.length === 0 ? undefined : readableOf(principal, sources, "sandboxes:read", acting),
+				withHosts ? snapshotHostsView(principal, page, reading) : undefined,
+			]);
 			return told.map((snapshot) => {
 				const source = savedOf(snapshot);
 				const hosts = hostsOf?.get(snapshot.id);

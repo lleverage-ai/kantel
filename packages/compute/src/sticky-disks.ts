@@ -67,6 +67,9 @@ interface HostHoldings {
 	readonly digests: ReadonlyMap<string, string>;
 }
 
+/** How many disks' copies a sweep reads at a time. */
+const COPIES_OF_AT_ONCE = 80;
+
 export interface StickyDisksOptions {
 	readonly store: ComputeStore;
 	readonly backend: SandboxBackend;
@@ -412,10 +415,14 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 		const elsewhere = (version: StoredStickyDiskVersion) => (holder: StoredDiskHolder) =>
 			holder.hostId !== version.hostId && holder.state === "held" && !revoked.has(holder.hostId);
 		const copies = new Map<string, StoredDiskHolder[]>();
-		const objectId = [...new Set(missing.map((version) => version.diskId))];
-		for (const holder of await store.diskHolders.list({ kind: "sticky" }, { objectId })) {
-			const key = versionKey(holder.objectId, holder.version);
-			copies.set(key, [...(copies.get(key) ?? []), holder]);
+		const diskIds = [...new Set(missing.map((version) => version.diskId))];
+		// Some at a time: each may have many copies.
+		for (let from = 0; from < diskIds.length; from += COPIES_OF_AT_ONCE) {
+			const objectId = diskIds.slice(from, from + COPIES_OF_AT_ONCE);
+			for (const holder of await store.diskHolders.list({ kind: "sticky" }, { objectId })) {
+				const key = versionKey(holder.objectId, holder.version);
+				copies.set(key, [...(copies.get(key) ?? []), holder]);
+			}
 		}
 		const dropped: StoredStickyDiskVersion[] = [];
 		for (const version of missing) {
