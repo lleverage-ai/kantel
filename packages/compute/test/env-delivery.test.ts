@@ -130,8 +130,10 @@ describe("a sandbox's env that changed", () => {
 		expect(await settled()).toBe(false);
 		host.env = async () => undefined;
 		host.egress = async () => undefined;
+		envs.length = 0;
 		await sweep(gateway().api);
-		expect(envs.at(-1)).not.toHaveProperty("LEVEL");
+		expect(envs).toHaveLength(1);
+		expect(envs[0]).not.toHaveProperty("LEVEL");
 		expect(await settled()).toBe(true);
 		ended.done();
 	});
