@@ -6,7 +6,14 @@ import { KantelError } from "@kantel/contracts";
 import type { SnapshotCopies } from "./backend.ts";
 import { diskSyncOf } from "./capabilities.ts";
 import type { SnapshotBytes, SnapshotBytesOptions } from "./snapshot-bytes.ts";
-import { COPY_RETRY_MS, type CopyHost, copyTarget, keepingCopies, SNAPSHOT_COPIES } from "./snapshot-copies.ts";
+import {
+	COPY_RETRY_MS,
+	type CopyHost,
+	copyTarget,
+	couldTakeCopy,
+	keepingCopies,
+	SNAPSHOT_COPIES,
+} from "./snapshot-copies.ts";
 import { refHost, refId } from "./snapshot-refs.ts";
 import { fullSize } from "./snapshot-sizes.ts";
 import type { StoredAccount, StoredDiskHolder, StoredHost, StoredSnapshot } from "./store.ts";
@@ -43,8 +50,8 @@ export function createSnapshotCopyKeeping(
 	}
 
 	/**
-	 * Has `hostId` fetch a saved snapshot's disk (`ref`) from the hosts in its pool that hold it, as its own `disk.locate`
-	 * would find them; its memory follows where it restores there. The host is recorded fetching it first, so a delete of
+	 * Readies `hostId` to fetch a saved snapshot's disk (`ref`) from the hosts in its pool that hold it, as its own
+	 * `disk.locate` would find them; its memory follows where it restores there. The host is recorded fetching it first, so a delete of
 	 * the snapshot meanwhile reaches it at once, as one before its first report of the copy does; kept when the call fails,
 	 * as the host may have started it anyway. A fast path only: whatever it misses, the host's report of a copy of a
 	 * snapshot the catalogue no longer has gets it deleted (`DiskHolders.recordHoldings`), and the host asks before it
@@ -188,6 +195,13 @@ export function createSnapshotCopyKeeping(
 		return hosts;
 	}
 
+	/** Whether an account's saved snapshots are to have copies (`StoredAccount.snapshotCopies`). */
+	async function wantsCopies(accountId: string, { accounts }: CopyPass): Promise<boolean> {
+		if (!accounts.has(accountId)) accounts.set(accountId, await store.accounts.get(accountId));
+		const owner = accounts.get(accountId);
+		return owner !== undefined && owner.closedAt === undefined && owner.snapshotCopies !== false;
+	}
+
 	/** A copy this gateway is to ask a host for, recorded as being fetched there. */
 	interface CopyClaim {
 		readonly snapshot: SavedSnapshot;
@@ -198,7 +212,7 @@ export function createSnapshotCopyKeeping(
 
 	/**
 	 * Claims another copy of a saved snapshot with fewer than `SNAPSHOT_COPIES` (`snapshot-copies.ts`) for the host
-	 * `copyTarget` picks, in an account with `snapshotCopies` on. One ask for each snapshot every `COPY_RETRY_MS`, of every
+	 * `copyTarget` picks, in an account that wants them. One ask for each snapshot every `COPY_RETRY_MS`, of every
 	 * gateway, unless the last was answered (its host holds the copy): written over its record as it was read
 	 * (`StoredSnapshot.copying`), which the next pick passes that host over by while it hasn't it.
 	 */
@@ -214,9 +228,7 @@ export function createSnapshotCopyKeeping(
 		const at = now();
 		if (held.size === 0 || poolId === undefined) return undefined;
 		if (keepingCopies(holders, pass.hosts, poolId, at).length >= SNAPSHOT_COPIES) return undefined;
-		if (!pass.accounts.has(accountId)) pass.accounts.set(accountId, await store.accounts.get(accountId));
-		const owner = pass.accounts.get(accountId);
-		if (owner === undefined || owner.closedAt !== undefined || owner.snapshotCopies === false) return undefined;
+		if (!(await wantsCopies(accountId, pass))) return undefined;
 		const hostId = copyTarget(snapshot, holders, await withAllowances(snapshot, pass), poolId, at);
 		if (hostId === undefined) return undefined;
 		const claimed = await store.snapshots.update(snapshot.id, (latest) =>
@@ -317,7 +329,8 @@ export function createSnapshotCopyKeeping(
 	}
 
 	/**
-	 * Keeps every saved snapshot's copies, a page of them at a time, reading in full only those short of one: run by the
+	 * Keeps every saved snapshot's copies, a page of them at a time, reading in full only those short of one that some host
+	 * could take (in a pool of one host, all are short and none is read): run by the
 	 * sweep, where no gateway has begun a pass within `everyMs`, and at once (without it) on a host's revocation, so a copy
 	 * lost with a host revoked or away is made again from the one left.
 	 */
@@ -334,17 +347,16 @@ export function createSnapshotCopyKeeping(
 			after = page.next;
 			await readSandboxHosts(page.items, pass);
 			const at = now();
-			const short = page.items.filter((snapshot) => {
+			const short: string[] = [];
+			for (const snapshot of page.items) {
+				const { id, holders } = snapshot;
 				const poolId = poolOf(snapshot, pass);
-				return (
-					poolId !== undefined &&
-					snapshot.holders.some((holder) => holder.state === "held") &&
-					keepingCopies(snapshot.holders, pass.hosts, poolId, at).length < SNAPSHOT_COPIES
-				);
-			});
-			if (short.length > 0) {
-				await keepCopies(await store.snapshots.list(undefined, { id: short.map(({ id }) => id) }), pass);
+				if (poolId === undefined || !holders.some((holder) => holder.state === "held")) continue;
+				if (keepingCopies(holders, pass.hosts, poolId, at).length >= SNAPSHOT_COPIES) continue;
+				if (![...pass.hosts.values()].some((host) => couldTakeCopy(host, snapshot, holders, poolId, at))) continue;
+				if (await wantsCopies(snapshot.accountId, pass)) short.push(id);
 			}
+			if (short.length > 0) await keepCopies(await store.snapshots.list(undefined, { id: short }), pass);
 		} while (after !== undefined && !closed.aborted);
 	}
 

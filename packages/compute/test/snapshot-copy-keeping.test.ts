@@ -115,8 +115,8 @@ async function save(store: ComputeStore, at: number, copies: readonly string[] =
 	}
 	return ref;
 }
-const putAccount = (store: ComputeStore) =>
-	store.accounts.put({ id: "acc_1", kind: "personal", name: "Tom", createdAt: 1 } as StoredAccount);
+const putAccount = (store: ComputeStore, more: Partial<StoredAccount> = {}) =>
+	store.accounts.put({ id: "acc_1", kind: "personal", name: "Tom", createdAt: 1, ...more } as StoredAccount);
 
 /** Holds the first `count` who come until all have. */
 function meeting(count: number): () => Promise<void> {
@@ -245,6 +245,21 @@ it("reads a page of saved snapshots at a time, no more of each than counting its
 		expect(plan).toContain("USING INDEX compute_api_records_disk_holders_by_object");
 		expect(plan).not.toMatch(/SCAN|TEMP B-TREE/);
 	}
+
+	// Nor are any read in full where there is nowhere for a copy, or their account wants none.
+	const clock = { at: 10 };
+	asked.length = 0;
+	await gateway(store, [hostRecord("host_a")], clock).keepEverySnapshotsCopies();
+	expect(asked).toHaveLength(3);
+	await putAccount(store, { snapshotCopies: false });
+	asked.length = 0;
+	await gateway(
+		store,
+		["host_a", "host_c"].map((id) => hostRecord(id)),
+		clock,
+	).keepEverySnapshotsCopies();
+	expect(asked).toHaveLength(4);
+	await putAccount(store);
 
 	// Ten short of a copy are read in full, and no others; the account's are counted before they are claimed and after.
 	for (let at = 1_000; at < 1_010; at++) await save(store, at);

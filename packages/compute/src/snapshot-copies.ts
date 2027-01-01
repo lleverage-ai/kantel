@@ -99,6 +99,40 @@ export function keepingCopies<Holder extends CountedHolder>(
 	});
 }
 
+/** Whether a host of `poolId` is there to serve a copy or take one. */
+const live = (host: CopyHost | undefined, poolId: string): host is CopyHost =>
+	host !== undefined &&
+	(host.state === "online" || host.state === "draining") &&
+	host.connected !== false &&
+	host.poolId === poolId &&
+	host.meshAddress !== undefined;
+
+/**
+ * Whether `host` could take a copy of `snapshot` (in `poolId`) at `at`, given its disk's holders, by all `copyTarget`
+ * asks of it but its architecture, when it was last asked and the account's allowance.
+ */
+export function couldTakeCopy(
+	host: CopyHost,
+	snapshot: Pick<CopiedSnapshot, "accountId" | "sizeBytes" | "fullSizeBytes">,
+	holders: readonly CountedHolder[],
+	poolId: string,
+	at: number,
+): boolean {
+	const bytes = snapshot.fullSizeBytes ?? snapshot.sizeBytes ?? 0;
+	// A host whose fetch has gone on past `COPY_FETCH_MS` (failed, its partial kept, or a host that doesn't report its
+	// fetches) may be asked again: asked, its holder starts again.
+	const holding = ({ hostId, state, since }: CountedHolder) =>
+		hostId === host.id && (state !== "fetching" || since > at - COPY_FETCH_MS);
+	return (
+		live(host, poolId) &&
+		host.state === "online" &&
+		!holders.some(holding) &&
+		(host.accountId === undefined || host.accountId === snapshot.accountId) &&
+		(host.features === undefined || SNAPSHOT_COPY_FEATURES.every((feature) => host.features?.includes(feature))) &&
+		(host.freeDiskGb === undefined || host.freeDiskGb * 1024 ** 3 >= bytes + SNAPSHOT_FETCH_HEADROOM_BYTES)
+	);
+}
+
 /**
  * The host to keep another copy of `snapshot` (in `poolId`) on, at `at`, given its disk's holders; undefined when it
  * has `SNAPSHOT_COPIES` already, no holder serves it (held, with a map digest, on a connected host of the pool with a
@@ -117,25 +151,12 @@ export function copyTarget(
 	at: number,
 ): string | undefined {
 	if (keepingCopies(holders, hosts, poolId, at).length >= SNAPSHOT_COPIES) return undefined;
-	const live = (host: CopyHost | undefined): host is CopyHost =>
-		host !== undefined &&
-		(host.state === "online" || host.state === "draining") &&
-		host.connected !== false &&
-		host.poolId === poolId &&
-		host.meshAddress !== undefined;
 	const serving = holders
 		.filter((holder) => holder.state === "held" && holder.mapDigest !== undefined)
 		.map((holder) => hosts.get(holder.hostId))
-		.filter(live);
+		.filter((host) => live(host, poolId));
 	if (serving.length === 0) return undefined;
 	const architectures = new Set(serving.map((host) => host.arch));
-	// A host whose fetch has gone on past `COPY_FETCH_MS` (failed, its partial kept, or a host that doesn't report its
-	// fetches) may be asked again: asked, its holder starts again.
-	const holding = new Set(
-		holders
-			.filter((holder) => holder.state !== "fetching" || holder.since > at - COPY_FETCH_MS)
-			.map((holder) => holder.hostId),
-	);
 	const passedOver =
 		snapshot.copying !== undefined && snapshot.copying.at > at - COPY_PASSED_OVER_MS
 			? snapshot.copying.hostId
@@ -143,14 +164,9 @@ export function copyTarget(
 	const bytes = snapshot.fullSizeBytes ?? snapshot.sizeBytes ?? 0;
 	const candidates = [...hosts.values()].filter(
 		(host) =>
-			live(host) &&
-			host.state === "online" &&
-			!holding.has(host.id) &&
+			couldTakeCopy(host, snapshot, holders, poolId, at) &&
 			host.id !== passedOver &&
 			architectures.has(host.arch) &&
-			(host.accountId === undefined || host.accountId === snapshot.accountId) &&
-			(host.features === undefined || SNAPSHOT_COPY_FEATURES.every((feature) => host.features?.includes(feature))) &&
-			(host.freeDiskGb === undefined || host.freeDiskGb * 1024 ** 3 >= bytes + SNAPSHOT_FETCH_HEADROOM_BYTES) &&
 			(host.savedBytesLeft === undefined || host.savedBytesLeft >= bytes),
 	);
 	const rank = (host: CopyHost): readonly number[] => [
