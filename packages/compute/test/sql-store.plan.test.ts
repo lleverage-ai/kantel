@@ -496,7 +496,7 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 		expect(await plan()).toEqual(["SEARCH compute_api_records USING INDEX compute_api_records_order (kind=?)"]);
 	});
 
-	it("chunks a 500-ref snapshot lookup below 100 bound params and seeks snapshots_by_ref on every chunk", async () => {
+	it("looks 500 refs' snapshots up in one statement, seeking each through snapshots_by_ref", async () => {
 		const database = await nodeSqliteDatabase.open();
 		cleanups.push(() => database.close());
 		await migrateComputeStore(database.driver);
@@ -520,9 +520,8 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 		selects.splice(0);
 		const found = await snapshots.list(undefined, { ref: refs });
 		expect(found.map((row) => row.id)).toEqual(Array.from({ length: 10 }, (_, k) => `snap_${k * 50}`));
-		expect(selects.length).toBeGreaterThan(1);
+		expect(selects).toHaveLength(1);
 		for (const query of selects) {
-			expect(query.params.length).toBeLessThanOrEqual(80);
 			const steps = (await database.driver.query(`EXPLAIN QUERY PLAN ${query.sql}`, query.params)).map((row) =>
 				String(row.detail),
 			);

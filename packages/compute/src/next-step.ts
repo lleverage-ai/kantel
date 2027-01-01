@@ -13,9 +13,15 @@
 import type { computeSchema } from "@kantel/api";
 import { HOST_REVOKED_REASON } from "./host-admin.ts";
 import { type ComputeStore, neverPlaced, type StoredSandbox } from "./store.ts";
+import { unique } from "./util.ts";
 
 type Said = Pick<StoredSandbox, "state"> &
-	Partial<Pick<StoredSandbox, "deleteOwed" | "health" | "hostId" | "latestSnapshotId" | "reason" | "source">> & {
+	Partial<
+		Pick<
+			StoredSandbox,
+			"deleteOwed" | "health" | "hostId" | "latestSnapshotAt" | "latestSnapshotId" | "reason" | "source"
+		>
+	> & {
 		/** Whether the snapshot it was to be made from has gone (`withSources`). */
 		readonly sourceGone?: boolean;
 	};
@@ -24,23 +30,45 @@ type Said = Pick<StoredSandbox, "state"> &
  * The sandboxes, each whose next step turns on it told whether the snapshot it was to be made from has gone: one in
  * `error` that was never placed. One read for them all, and none where there is no such sandbox or each is told already.
  */
-export async function withSources<T extends Said>(
-	snapshots: Pick<ComputeStore["snapshots"], "list">,
+export const withSources = <T extends Said>(snapshots: SnapshotList, sandboxes: readonly T[]): Promise<readonly T[]> =>
+	toldBy(snapshots, sandboxes, sourceOf);
+
+/**
+ * `withSources`, and in the same read, when its newest snapshot was taken for each whose record has the snapshot but not
+ * when (kept before records had it), if that is still there.
+ */
+export const withSnapshots = <T extends Said>(
+	snapshots: SnapshotList,
 	sandboxes: readonly T[],
+): Promise<readonly T[]> => toldBy(snapshots, sandboxes, (sandbox) => sourceOf(sandbox) ?? untimedOf(sandbox));
+
+type SnapshotList = Pick<ComputeStore["snapshots"], "list">;
+
+const sourceOf = (sandbox: Said): string | undefined =>
+	sandbox.state === "error" && sandbox.sourceGone === undefined && neverPlaced(sandbox)
+		? sandbox.source?.snapshotId
+		: undefined;
+
+/** Never one `sourceOf` names a snapshot for, which has no newest. */
+const untimedOf = (sandbox: Said): string | undefined =>
+	sandbox.latestSnapshotAt === undefined ? sandbox.latestSnapshotId : undefined;
+
+/** The sandboxes, each told what the record of the one snapshot `named` names for it says: one read for them all. */
+async function toldBy<T extends Said>(
+	snapshots: SnapshotList,
+	sandboxes: readonly T[],
+	named: (sandbox: T) => string | undefined,
 ): Promise<readonly T[]> {
-	const sourceOf = (sandbox: T) =>
-		sandbox.state === "error" && sandbox.sourceGone === undefined && neverPlaced(sandbox)
-			? sandbox.source?.snapshotId
-			: undefined;
-	const ids = [...new Set(sandboxes.flatMap((sandbox) => sourceOf(sandbox) ?? []))];
+	const ids = unique(sandboxes.flatMap((sandbox) => named(sandbox) ?? []));
 	if (ids.length === 0) return sandboxes;
-	// One marked by expiry may be put back, as this sandbox depends on it; one settling never is.
-	const there = new Set(
-		(await snapshots.list(undefined, { id: ids })).flatMap(({ id, retiring }) => (retiring?.settling ? [] : [id])),
-	);
+	const there = new Map((await snapshots.list(undefined, { id: ids })).map((snapshot) => [snapshot.id, snapshot]));
 	return sandboxes.map((sandbox) => {
-		const from = sourceOf(sandbox);
-		return from === undefined ? sandbox : { ...sandbox, sourceGone: !there.has(from) };
+		const id = named(sandbox);
+		if (id === undefined) return sandbox;
+		const snapshot = there.get(id);
+		if (id === sandbox.latestSnapshotId) return { ...sandbox, latestSnapshotAt: snapshot?.createdAt };
+		// One marked by expiry may be put back, as this sandbox depends on it; one settling never is.
+		return { ...sandbox, sourceGone: snapshot === undefined || snapshot.retiring?.settling === true };
 	});
 }
 

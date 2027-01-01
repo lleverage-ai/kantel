@@ -67,6 +67,11 @@ export const textField = (postgres: boolean, name: string, data = "data"): strin
 /** A field of a record, as a number, in SQL. */
 export const numberField = (postgres: boolean, name: string): string =>
 	postgres ? `(compute_api_jsonb(data) ->> '${name}')::double precision` : `json_extract(data, '$.${name}')`;
+/** Is one of the values of a JSON array, bound as one parameter: so one statement, however many they are. */
+export const inJson = (postgres: boolean): string =>
+	postgres
+		? "= ANY (ARRAY(SELECT jsonb_array_elements_text(CAST(? AS jsonb))))"
+		: "IN (SELECT value FROM json_each(?))";
 /** A new record's place in its kind, in SQL. On SQLite its kind is `kind`, or bound where the statement doesn't say it. */
 export const nextSeq = (postgres: boolean, kind?: string): string =>
 	postgres
@@ -221,26 +226,15 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 				if (postgres && values.some(hasUncastableJsonChar)) continue;
 				anyOfFields.push({ column, values: [...new Set(values)] });
 			}
-			// The longest list is asked for in parts, so that no statement binds more than SQLite takes.
-			const [longest, ...rest] = anyOfFields.sort((a, b) => b.values.length - a.values.length);
-			const bound = whereParams.length + rest.reduce((sum, { values }) => sum + values.length, 0);
-			const parts = longest === undefined ? [[]] : chunksOf(longest.values, SQL_IN_CHUNK - bound);
-			const found = new Map<string, { readonly seq: number; readonly record: T }>();
-			for (const part of parts) {
-				const lists = longest === undefined ? [] : [{ ...longest, values: part }, ...rest];
-				const clauses = lists.map(({ column, values }) => `${column} IN (${values.map(() => "?").join(", ")})`);
-				const rows = await select(
-					[...whereClauses, ...clauses],
-					[...whereParams, ...lists.flatMap((list) => list.values)],
-				);
-				for (const row of rows) {
-					const record = parse<T>(row);
-					if (matches(record, where, anyOf)) found.set(record.id, { seq: sqlNumber(row.seq), record });
-				}
-			}
-			const inOrder = [...found.values()];
-			if (parts.length > 1) inOrder.sort((a, b) => a.seq - b.seq);
-			return inOrder.map(({ record }) => record);
+			// Lists too long for a statement to bind each value, as SQLite takes only so many, are bound as JSON, one each.
+			const bound = whereParams.length + anyOfFields.reduce((sum, { values }) => sum + values.length, 0);
+			const long = bound > SQL_IN_CHUNK;
+			const clauses = anyOfFields.map(
+				({ column, values }) => `${column} ${long ? inJson(postgres) : `IN (${values.map(() => "?").join(", ")})`}`,
+			);
+			const listed = anyOfFields.flatMap(({ values }) => (long ? [JSON.stringify(values)] : values));
+			const rows = await select([...whereClauses, ...clauses], [...whereParams, ...listed]);
+			return rows.map((row) => parse<T>(row)).filter((record) => matches(record, where, anyOf));
 		},
 		async listNewest(where, options) {
 			const limit = Math.max(1, options.limit);

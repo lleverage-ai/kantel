@@ -355,15 +355,19 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 				),
 			),
 		);
-		const hasLeft = await whoLeft(
-			found.filter((sandbox) => {
-				const role = roles.get(sandbox.accountId);
-				return role !== undefined && sees(principal, sandbox, role) === "left";
+		const [hasLeft, hosts] = await Promise.all([
+			whoLeft(
+				found.filter((sandbox) => {
+					const role = roles.get(sandbox.accountId);
+					return role !== undefined && sees(principal, sandbox, role) === "left";
+				}),
+			),
+			// And their hosts, for someone kept off the shared ones.
+			mayShare(principal).then(async (may) => {
+				const hostIds = may ? [] : unique(found.flatMap(({ hostId }) => hostId ?? []));
+				return new Map((await store.hosts.list({}, { id: hostIds })).map((host) => [host.id, host]));
 			}),
-		);
-		// And their hosts, for someone kept off the shared ones.
-		const hostIds = (await mayShare(principal)) ? [] : found.flatMap(({ hostId }) => hostId ?? []);
-		const hosts = new Map((await store.hosts.list({}, { id: unique(hostIds) })).map((host) => [host.id, host]));
+		]);
 		const allowed = new Map<string, T>();
 		await Promise.all(
 			found.map(async (sandbox) => {

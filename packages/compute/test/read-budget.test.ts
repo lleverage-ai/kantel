@@ -2288,7 +2288,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			const statements = ({ sweep, list, clean }: typeof few) => [sweep.length, list.length, clean.length];
 			// Each kind's pages, and for every 80 disks with a version its host let go of, a read of its copies.
 			expect(statements(few)).toEqual([5, 4, 3]);
-			expect(statements(many)).toEqual([18, 4, 4]);
+			expect(statements(many)).toEqual([17, 4, 3]);
 			const most = (of: keyof typeof few) => Math.max(...many[of].map(({ rows }) => rows));
 			expect(most("sweep")).toBeLessThanOrEqual(500);
 			expect(most("clean")).toBeLessThanOrEqual(500);
