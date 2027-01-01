@@ -12,7 +12,7 @@ sidebar:
 Every command of `kantel` as `kantel help <command>` shows it. [Command line](/tools/cli/) explains signing in and how the commands fit together. `kantel help --json` prints the same as JSON, for a script or a coding agent, and needs no sign-in.
 
 - **Signing in:** [`login`](#kantel-login), [`logout`](#kantel-logout), [`whoami`](#kantel-whoami)
-- **Sandboxes:** [`new`](#kantel-new), [`sizes`](#kantel-sizes), [`list`](#kantel-list), [`info`](#kantel-info), [`start`](#kantel-start), [`stop`](#kantel-stop), [`resume`](#kantel-resume), [`recover`](#kantel-recover), [`upgrade`](#kantel-upgrade), [`move`](#kantel-move), [`fork`](#kantel-fork), [`delete`](#kantel-delete), [`extend`](#kantel-extend), [`usage`](#kantel-usage)
+- **Sandboxes:** [`new`](#kantel-new), [`sizes`](#kantel-sizes), [`list`](#kantel-list), [`info`](#kantel-info), [`rename`](#kantel-rename), [`start`](#kantel-start), [`stop`](#kantel-stop), [`resume`](#kantel-resume), [`recover`](#kantel-recover), [`upgrade`](#kantel-upgrade), [`move`](#kantel-move), [`fork`](#kantel-fork), [`delete`](#kantel-delete), [`extend`](#kantel-extend), [`usage`](#kantel-usage)
 - **Commands and files:** [`exec`](#kantel-exec), [`attach`](#kantel-attach), [`logs`](#kantel-logs), [`ps`](#kantel-ps), [`kill`](#kantel-kill), [`files ls`](#kantel-files-ls), [`files cat`](#kantel-files-cat), [`files put`](#kantel-files-put), [`files get`](#kantel-files-get), [`files rm`](#kantel-files-rm), [`scp`](#kantel-scp), [`push`](#kantel-push), [`sync`](#kantel-sync)
 - **Ports, SSH, desktop and browser:** [`port expose`](#kantel-port-expose), [`port list`](#kantel-port-list), [`port hide`](#kantel-port-hide), [`ssh`](#kantel-ssh), [`desktop`](#kantel-desktop), [`browser`](#kantel-browser)
 - **Snapshots:** [`snapshot list`](#kantel-snapshot-list), [`snapshot info`](#kantel-snapshot-info), [`snapshot take`](#kantel-snapshot-take), [`snapshot save`](#kantel-snapshot-save), [`snapshot files`](#kantel-snapshot-files), [`snapshot rm`](#kantel-snapshot-rm)
@@ -226,6 +226,21 @@ kantel info <sandbox> [flags]
 ```
 
 Also: `kantel get`, `kantel sandbox get`, `kantel sandbox info`.
+
+### kantel rename
+
+Give a sandbox another name.
+
+```sh
+kantel rename <sandbox> <name> [flags]
+```
+
+Also: `kantel sandbox rename`.
+
+```sh
+# Call it lab, which then names it in any command
+kantel rename sbx_4kq9x2mt lab
+```
 
 ### kantel start
 
@@ -497,7 +512,14 @@ Follow a detached command's output until it ends, and exit with its code.
 kantel attach <sandbox> <command> [flags]
 ```
 
-Ctrl-C stops following; the command carries on. Its output from the start is printed first.
+Ctrl-C stops following; the command carries on. Its output from the start, or its last lines with --tail, is printed first.
+
+--no-follow exits with the code of a command that has ended, and 0 for one still running, which it says on stderr. For a script, --no-follow --json has its state and exitCode.
+
+| Flag | What it does |
+| --- | --- |
+| `--no-follow` | Print what there is now and stop |
+| `--tail <n>` | Start from the last n lines of its stdout, and of its stderr (at most 1 MiB of each) |
 
 ### kantel logs
 
@@ -509,9 +531,19 @@ kantel logs <sandbox> [command] [flags]
 
 kantel ps lists a sandbox's commands. As kantel attach does, it prints the output from the start and exits with the command's code; Ctrl-C stops following, and the command carries on.
 
+--no-follow exits with the code of a command that has ended, and 0 for one still running, which it says on stderr. For a script, --no-follow --json has its state and exitCode.
+
+| Flag | What it does |
+| --- | --- |
+| `--no-follow` | Print what there is now and stop |
+| `--tail <n>` | Start from the last n lines of its stdout, and of its stderr (at most 1 MiB of each) |
+
 ```sh
 # What the newest command has written, and what it writes next
 kantel logs sbx_4kq9x2mt
+
+# Its last 50 lines, without waiting for more
+kantel logs sbx_4kq9x2mt --tail 50 --no-follow
 
 # An earlier one's
 kantel logs sbx_4kq9x2mt cmd_9a8b7c

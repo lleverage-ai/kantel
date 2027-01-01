@@ -200,6 +200,41 @@ func TestSandboxEnvRewritesARunningMicroVMsEnvFile(t *testing.T) {
 	}
 }
 
+// Resume is a start of a sandbox that runs already, in which a tier changes nothing.
+func (f *envTier) Resume(_ context.Context, p proto.ResumeParams, _ bool) (proto.SandboxInfo, error) {
+	return f.Get(p.SandboxID)
+}
+
+// A start of a microVM that runs already has its guest's env file hold the env it carries, as sandbox.env does: one whose
+// live change never arrived has it from then on. One that says nothing of it leaves the file as it is.
+func TestAStartOfARunningMicroVMTakesItsEnv(t *testing.T) {
+	tier := newEnvTier(t, microvm.Tier)
+	tier.state["sbx_1"] = proto.StateRunning
+	h := newEnvHost(t, tier)
+	start := func(env map[string]string) error {
+		return call(t, h, proto.MethodStart, proto.ResumeParams{SandboxID: "sbx_1", Env: env})
+	}
+	env := map[string]string{"GH_TOKEN": "kph_attached"}
+	for _, sent := range []map[string]string{env, nil} {
+		if err := start(sent); err != nil {
+			t.Fatal(err)
+		}
+		if got := readEnvFile(t, tier.guestFile()); !maps.Equal(got, env) || !maps.Equal(tier.env["sbx_1"], env) {
+			t.Fatalf("sent %v, the guest's file holds %v and the host keeps %v", sent, got, tier.env["sbx_1"])
+		}
+	}
+	if err := start(map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(tier.guestFile()); !os.IsNotExist(err) || len(tier.env["sbx_1"]) != 0 {
+		t.Fatalf("an empty env left the file (%v), and the host keeps %v", err, tier.env["sbx_1"])
+	}
+	tier.failRun = true
+	if err := start(env); err == nil {
+		t.Fatal("a file that couldn't be written wasn't said")
+	}
+}
+
 // A stopped microVM, and an isolate (whose commands read the host's record), have only the host's record changed:
 // the stopped one's guest gets the env with its identity when it boots.
 func TestSandboxEnvOfAStoppedMicroVMOrAnIsolateChangesOnlyTheRecord(t *testing.T) {

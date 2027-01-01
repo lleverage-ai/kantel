@@ -17,17 +17,19 @@ import (
 
 // bodyWait is how long the far end may take none of a request that is being sent to it. A server may be slow to begin on
 // a body (it queues it, say), so it is several times the minute common servers allow. One that takes any of it, however
-// slowly, has as long again.
+// slowly, has as long again. So has a sandbox that has closed its side of the connection, to take any of its answer.
 const bodyWait = 5 * time.Minute
 
 // lookEvery is how often a request under way is looked at (attended.look).
 const lookEvery = 5 * time.Second
 
 // attended is a request the proxy passes on, whose ctx ends as nobody is left at one of its ends: its sandbox's
-// connection has closed, or, until its answer begins, the far end has taken none of what waits to be sent to it for
+// connection has gone, or, until its answer begins, the far end has taken none of what waits to be sent to it for
 // Proxy.bodyWait. Both are asked of the kernel now and then, beside the bytes: a write waiting for the far end sees
 // neither, nor does it say when only part of it has gone. How long the sandbox takes over a body, or either end over
-// what comes after the answer has begun, has no limit.
+// what comes after the answer has begun, has no limit, but for a sandbox that has closed its side: it may be waiting for
+// its answer, as a client that says it has sent all it will, or have gone, and only that it takes some tells the two
+// apart. It has Proxy.bodyWait too.
 type attended struct {
 	ctx    context.Context
 	cancel context.CancelCauseFunc
@@ -42,6 +44,10 @@ type attended struct {
 	server net.Conn
 	acked  uint64
 	moved  time.Time
+	// taken is how much of its answer a sandbox that has closed its side had taken when that last changed, or it closed it,
+	// at takenAt: zero while its side is open.
+	taken   uint64
+	takenAt time.Time
 	// left says the far end closed that connection with the answer not begun.
 	left  bool
 	ended bool
@@ -169,9 +175,19 @@ func (a *attended) look() {
 	if a.ended {
 		return
 	}
-	if closed(a.client) {
+	if stopped, gone := ending(a.client); gone {
 		a.cancel(context.Canceled)
 		return
+	} else if stopped {
+		// What can't be asked (not a TCP connection) says itself when it has gone.
+		if taken, _, ok := sent(a.client); !ok || a.takenAt.IsZero() || taken != a.taken {
+			a.taken, a.takenAt = taken, time.Now()
+		} else if time.Since(a.takenAt) >= a.wait {
+			a.cancel(context.Canceled)
+			// A write of its answer may be waiting for it.
+			_ = a.client.SetWriteDeadline(time.Unix(1, 0))
+			return
+		}
 	}
 	if a.server != nil && closed(a.server) {
 		// Its transport may be waiting for more of the body from the sandbox, for nobody: that ends, and it sees to the rest.
@@ -211,6 +227,13 @@ func control(conn net.Conn, ask func(fd int)) error {
 // closed is whether conn is closed, or its other end has closed it or stopped sending, though what that sent before may be
 // unread.
 func closed(conn net.Conn) bool {
+	stopped, gone := ending(conn)
+	return stopped || gone
+}
+
+// ending is whether conn's other end has stopped sending, and may still read, and whether the connection has gone: it is
+// closed here, or broken, or closed both ways.
+func ending(conn net.Conn) (stopped, gone bool) {
 	var events int16
 	err := control(conn, func(fd int) {
 		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLRDHUP}}
@@ -218,7 +241,7 @@ func closed(conn net.Conn) bool {
 			events = fds[0].Revents
 		}
 	})
-	return errors.Is(err, net.ErrClosed) || events&(unix.POLLRDHUP|unix.POLLHUP|unix.POLLERR) != 0
+	return events&unix.POLLRDHUP != 0, errors.Is(err, net.ErrClosed) || events&(unix.POLLHUP|unix.POLLERR) != 0
 }
 
 // sent is how many bytes conn's other end has acknowledged, and whether any wait for it to; ok is false where that

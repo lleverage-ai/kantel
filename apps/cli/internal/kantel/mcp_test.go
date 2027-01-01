@@ -280,7 +280,7 @@ func TestMCPListsItsTools(t *testing.T) {
 			destructive = append(destructive, jsonAt(tool, "name").(string))
 		}
 	}
-	want := []string{"sandbox_create", "sandbox_list", "sandbox_get", "sandbox_stop", "sandbox_resume", "sandbox_extend", "sandbox_upgrade", "sandbox_fork",
+	want := []string{"sandbox_create", "sandbox_list", "sandbox_get", "sandbox_stop", "sandbox_resume", "sandbox_extend", "sandbox_rename", "sandbox_upgrade", "sandbox_fork",
 		"sandbox_delete", "sandbox_exec", "command_get", "command_list", "command_kill", "file_read", "file_write", "file_list",
 		"port_expose", "snapshot_save", "snapshot_list", "browser_open", "desktop_open"}
 	eq(t, "tools", strings.Join(names, " "), strings.Join(want, " "))
@@ -663,17 +663,23 @@ func TestMCPCommandGetWaitsWithACallKantelHolds(t *testing.T) {
 	rs := mcpRoutes(polls)
 	var waits []string
 	rs["GET /v1/sandboxes/sbx_mcp1/commands/cmd_long/follow"] = func(c call) any {
-		waits = append(waits, url.Values(c.Query).Encode())
-		return map[string]any{"command": command(map[string]any{"id": "cmd_long"})}
+		q := url.Values(c.Query)
+		waits = append(waits, q.Encode())
+		answer := map[string]any{"command": command(map[string]any{"id": "cmd_long"})}
+		if q.Get("outputAtEnd") == "true" {
+			answer["stdout"] = keptOutput("built\n", "", true)(c)
+			answer["stderr"] = keptOutput("", "", true)(c)
+		}
+		return answer
 	}
 	f := newFake(t, rs)
 	s := newMCPServer(&api.Client{BaseURL: f.server.URL + "/v1", Token: "ksk_test"}, "", "", nil)
 	done := resultOf(t, (&mcpFixture{server: s, fake: f, polls: polls}).handle(t,
 		toolCall(37, "command_get", map[string]any{"sandboxId": "sbx_mcp1", "commandId": "cmd_long", "waitMs": 60000}), nil))
-	contains(t, "text", done.text, "exited with code")
-	// No offsets: output is no reason to answer.
-	eq(t, "waits", strings.Join(waits, " "), "waitMs=20000")
-	eq(t, "calls", len(f.Calls()), 2)
+	eq(t, "text", done.text, "The command cmd_long exited with code 0.\nstdout:\nbuilt\n")
+	// The call that waited for its end has its output too: output alone is no reason to answer sooner.
+	eq(t, "waits", strings.Join(waits, " "), "outputAtEnd=true&stderrOffset=0&stdoutOffset=0&waitMs=20000")
+	eq(t, "calls", len(f.Calls()), 1)
 
 	// Asked for a part of its output, the wait and that part are all it takes.
 	rs["GET /v1/sandboxes/sbx_mcp1/commands/cmd_long/output"] = keptOutput("built\n", "", true)
@@ -684,6 +690,38 @@ func TestMCPCommandGetWaitsWithACallKantelHolds(t *testing.T) {
 	contains(t, "part", part.text, "ilt\n")
 	eq(t, "part calls", strings.Join(f.Lines(), " "), "GET /v1/sandboxes/sbx_mcp1/commands/cmd_long/follow "+
 		"GET /v1/sandboxes/sbx_mcp1/commands/cmd_long/output")
+}
+
+// Where the answer that says it ended doesn't have all its record would, the record is read.
+func TestMCPCommandGetReadsTheRecordWhereItMust(t *testing.T) {
+	ended := map[string]any{"id": "cmd_long"}
+	long := strings.Repeat("a", 1<<20)
+	for name, c := range map[string]struct {
+		answers []any
+		text    string
+		calls   int
+	}{
+		"its output can't be read now": {[]any{map[string]any{"command": command(ended)}}, "built", 2},
+		"killed": {[]any{map[string]any{"command": command(map[string]any{"id": "cmd_long", "state": "killed"}),
+			"stdout": keptOutput("x", "", true)(call{}), "stderr": keptOutput("", "", true)(call{})}}, "built", 2},
+		// A gateway from before outputAtEnd answers at once with what there is.
+		"an older gateway": {[]any{
+			map[string]any{"command": command(map[string]any{"id": "cmd_long", "state": "running", "exitCode": nil}), "stdout": keptOutput("x", "", false)(call{})},
+			map[string]any{"command": command(ended)}}, "built", 3},
+		"cut at a MiB": {[]any{map[string]any{"command": command(ended),
+			"stdout": keptOutput(long+"more", "", true)(call{}), "stderr": keptOutput("", "", true)(call{})}}, "It wrote more than the 1 MiB", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rs := mcpRoutes(&atomic.Int64{})
+			rs["GET /v1/sandboxes/sbx_mcp1/commands/cmd_long/follow"] = views(c.answers...)
+			f := newFake(t, rs)
+			s := newMCPServer(&api.Client{BaseURL: f.server.URL + "/v1", Token: "ksk_test"}, "", "", nil)
+			done := resultOf(t, (&mcpFixture{server: s, fake: f}).handle(t,
+				toolCall(37, "command_get", map[string]any{"sandboxId": "sbx_mcp1", "commandId": "cmd_long", "waitMs": 60000}), nil))
+			contains(t, "text", done.text, c.text)
+			eq(t, "calls", len(f.Calls()), c.calls)
+		})
+	}
 }
 
 func TestMCPCommandStillRunning(t *testing.T) {
@@ -990,6 +1028,42 @@ func TestMCPExtendsAndRecovers(t *testing.T) {
 	contains(t, "recovered", recovered.text, "Sandbox sbx_mcp1 is error: No room")
 	eq(t, "recover body", string(f.Calls()[1].Raw), `{"wait":true}`)
 	eq(t, "recover call", f.Lines()[1], "POST /v1/sandboxes/sbx_mcp1/recover")
+}
+
+// The machine asked for is the one the CLI's --vcpus, --memory and --disk ask for, on a create and an upgrade alike.
+func TestMCPTakesAMachinesShape(t *testing.T) {
+	rs := mcpRoutes(&atomic.Int64{})
+	rs["POST /v1/sandboxes/sbx_mcp1/upgrade"] = func(call) any { return mcpSandbox(nil) }
+	rs["PATCH /v1/sandboxes/sbx_mcp1"] = func(call) any { return mcpSandbox(map[string]any{"name": "lab"}) }
+	f := newFake(t, rs)
+	fixture := &mcpFixture{server: newMCPServer(&api.Client{BaseURL: f.server.URL + "/v1", Token: "ksk_test"}, "", "", nil), fake: f}
+	said := func(tool string, args map[string]any) string {
+		return resultOf(t, fixture.handle(t, toolCall(1, tool, args), nil)).text
+	}
+	said("sandbox_create", map[string]any{"type": "microvm", "vcpus": 8, "memoryGb": 16, "diskGb": 60})
+	said("sandbox_create", map[string]any{"type": "microvm", "size": "large", "diskGb": 60})
+	said("sandbox_upgrade", map[string]any{"sandboxId": "sbx_mcp1", "vcpus": 1, "memoryGb": 0.5})
+	contains(t, "renamed", said("sandbox_rename", map[string]any{"sandboxId": "sbx_mcp1", "name": "lab"}), "Sandbox sbx_mcp1 is now called lab.")
+	var bodies []string
+	for _, c := range f.Calls() {
+		bodies = append(bodies, string(c.Raw))
+	}
+	eq(t, "bodies", strings.Join(bodies, "\n"), `{"resources":{"diskGb":60,"memoryMb":16384,"vcpus":8},"type":"microvm","wait":true}
+{"resources":{"diskGb":60},"size":"large","type":"microvm","wait":true}
+{"resources":{"memoryMb":512,"vcpus":1},"wait":true}
+{"name":"lab"}`)
+
+	for want, args := range map[string]map[string]any{
+		"give vcpus and memoryGb together":           {"vcpus": 8},
+		"give size, or vcpus and memoryGb, not both": {"vcpus": 8, "memoryGb": 16, "size": "large"},
+		"memoryGb must be a number":                  {"vcpus": 8, "memoryGb": "16"},
+		"memoryGb must be more than 0":               {"vcpus": 8, "memoryGb": 0},
+		"vcpus must be a whole number":               {"vcpus": 1.5, "memoryGb": 16},
+	} {
+		args["type"] = "microvm"
+		contains(t, "refused", said("sandbox_create", args), want)
+	}
+	eq(t, "nothing sent", len(f.Calls()), 4)
 }
 
 func TestMCPCreatesWithEnvironments(t *testing.T) {

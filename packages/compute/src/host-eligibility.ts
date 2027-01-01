@@ -4,7 +4,7 @@
  */
 import type { computeSchema } from "@kantel/api";
 import { type PlacementReason, placementError } from "@kantel/contracts";
-import type { Principal } from "./auth.ts";
+import { type Principal, requireScope } from "./auth.ts";
 import type { HostAccess } from "./host-access.ts";
 import type { HostRefresh } from "./host-refresh.ts";
 import type { PlacementPools } from "./placement-pools.ts";
@@ -12,6 +12,22 @@ import { type PoolChoice, pooled } from "./pools.ts";
 import type { StoredHost } from "./store.ts";
 
 type SandboxType = computeSchema.SandboxType;
+
+/** Who asks for a new sandbox, for a refusal to say what they can do about it: with their role in its account. */
+export interface HostsAsker {
+	readonly principal: Principal;
+	readonly role: computeSchema.MemberRole;
+}
+
+/** Whether `requireScope` lets them. */
+function may({ principal, role }: HostsAsker, scope: computeSchema.ApiKeyScope): boolean {
+	try {
+		requireScope(principal, scope, role);
+		return true;
+	} catch {
+		return false;
+	}
+}
 
 /** Why a host that `refusesNewVms` takes no microVM, after what names it. */
 const UNCONFINED =
@@ -28,6 +44,8 @@ export interface HostEligibilityOptions {
 	readonly sharedHosts?: (userId: string) => Promise<boolean>;
 	/** `KANTEL_REQUIRE_CONFINED_VMS` (`ComputeServiceOptions.requireConfinedVms`): see `refusesNewVms`. */
 	readonly requireConfinedVms?: boolean;
+	/** `KANTEL_ACCOUNT_HOSTS`: an account may have hosts of its own. */
+	readonly accountHosts?: boolean;
 	readonly ensureHosts: HostRefresh["ensureHosts"];
 	readonly pinnableHost: HostAccess["pinnableHost"];
 	readonly placementPool: PlacementPools["placementPool"];
@@ -55,6 +73,10 @@ export interface HostsWanted {
 	readonly shared: boolean;
 	/** The pools it may go in (`PoolChoice`), before its labels choose among their hosts; absent, any. */
 	readonly pool?: PoolChoice;
+	/** What a refusal calls it, where nobody asked for its type: "a sandbox". Absent, by its type. */
+	readonly called?: string;
+	/** Who asks for a new one. Absent, a refusal says only what the account could do. */
+	readonly asker?: HostsAsker;
 }
 
 export interface HostEligibility {
@@ -104,7 +126,8 @@ export function createHostEligibility(options: HostEligibilityOptions): HostElig
 		hosts: readonly StoredHost[],
 		{ pin, ...wanted }: HostsWanted & { readonly pin?: string },
 	): string[] {
-		const { type, affine, shared, pool } = wanted;
+		const { type, affine, shared, pool, called } = wanted;
+		const what = called ?? `${article(type)} ${type} sandbox`;
 		if (pin !== undefined) {
 			const pinned = hosts.find((host) => host.id === pin);
 			const eligible = pinned === undefined ? [] : requireHostsOrNone([pinned], wanted);
@@ -115,12 +138,12 @@ export function createHostEligibility(options: HostEligibilityOptions): HostElig
 				throw placementError(
 					"unavailable",
 					"host_unavailable",
-					`The host ${pinned?.name ?? pin} can't run ${article(type)} ${type} sandbox now: it is offline, draining, doesn't run ${type} sandboxes or lacks the host labels asked for`,
+					`The host ${pinned?.name ?? pin} can't run ${what} now: it is offline, draining, doesn't run ${called === undefined ? `${type} sandboxes` : "its type"} or lacks the host labels asked for`,
 				);
 			}
 			return eligible;
 		}
-		const { up, typed, qualifying, eligible } = narrowed(hosts, wanted);
+		const { inReach, up, typed, qualifying, eligible } = narrowed(hosts, wanted);
 		if (eligible.length > 0) return eligible;
 		if (qualifying.length > 0) {
 			throw placementError(
@@ -139,16 +162,35 @@ export function createHostEligibility(options: HostEligibilityOptions): HostElig
 					: typed.length === 0
 						? "no_host_for_type"
 						: "no_host_with_labels";
-		const what = `${article(type)} ${type} sandbox${reason === "no_host_with_labels" ? " with those host labels" : ""}`;
-		throw placementError(
-			"unavailable",
-			reason,
-			pool?.name !== undefined
-				? `No host in pool ${pool.name} can run ${what} now`
-				: shared
-					? `No host can run ${what} now`
-					: `No host of this account's own can run ${what} now. Add one with kantel hosts add, or under Hosts in the console`,
-		);
+		const where =
+			pool?.name !== undefined ? `No host in pool ${pool.name}` : shared ? "No host" : "No host of this account's own";
+		const labelled = reason === "no_host_with_labels" ? " with those host labels" : "";
+		// Another host is no help to one bound to where its disk is.
+		const step = affine === false ? stepFor(wanted, reason === "no_host" ? inReach : []) : "";
+		throw placementError("unavailable", reason, `${where} can run ${what}${labelled} now${step}`);
+	}
+
+	/**
+	 * What whoever asks can do for there to be a host: add one to the deployment, for its admin, or to the account, for
+	 * someone who runs it, or else ask one of them to. `away`: hosts that would be looked at were they up, which are named
+	 * as something to bring back only to someone who may know of them (`mayKnowHost`).
+	 */
+	function stepFor({ accountId, shared, pool, asker }: HostsWanted, away: readonly StoredHost[]): string {
+		// A pool it named is the account's or the deployment's. Naming none, a host of either would do.
+		const own = options.accountHosts === true && (pool?.name === undefined || pool.own !== undefined);
+		const common = shared && (pool?.name === undefined || pool.shared !== undefined);
+		if (asker === undefined)
+			return shared ? "" : ". An admin of the account can add one with kantel hosts add, or under Hosts in the console";
+		if (!own && !common) return "";
+		const operator = common && may(asker, "hosts:admin");
+		const back = away.some((host) => host.state !== "revoked" && (operator || host.accountId === accountId));
+		if (!operator && !(own && may(asker, "account:admin"))) {
+			const whom = own ? "the account" : "this deployment";
+			return `. Ask an admin of ${whom} to ${back ? "bring one back online, or add one" : "add one"}`;
+		}
+		const into = pool?.name === undefined ? "" : ` --pool ${pool.name}`;
+		const command = `${operator ? "kantel-admin host add" : "kantel hosts add"}${into}`;
+		return `. ${back ? "Bring one back online, or add one" : "Add one"} with ${command}, or under Hosts in the console`;
 	}
 
 	/** `requireHosts` without a pin or a refusal: the eligible hosts, if any. */
@@ -157,13 +199,13 @@ export function createHostEligibility(options: HostEligibilityOptions): HostElig
 
 	/** The hosts it may use, narrowed a check at a time, so a refusal says which check left none: its pool first. */
 	function narrowed(hosts: readonly StoredHost[], { accountId, type, labels, affine, shared, pool }: HostsWanted) {
-		const up = hosts
+		const inReach = hosts
 			.filter((host) => host.accountId === accountId || (shared && host.accountId === undefined))
 			.filter(
 				(host) =>
 					pool === undefined || (host.accountId === undefined ? host.poolId === pool.shared : host.poolId === pool.own),
-			)
-			.filter((host) => host.state === "online" || (affine !== false && host.state === "draining"));
+			);
+		const up = inReach.filter((host) => host.state === "online" || (affine !== false && host.state === "draining"));
 		const typed = up.filter((host) => host.tiers.includes(type));
 		const qualifying = typed.filter((host) =>
 			Object.entries(labels).every(([key, value]) => host.labels[key] === value),
@@ -174,7 +216,7 @@ export function createHostEligibility(options: HostEligibilityOptions): HostElig
 			(host) => host.accountId === undefined && (type !== "microvm" || holds(host) || !refusesNewVms(host)),
 		);
 		const eligible = (affine !== false ? [...own, ...common] : own.length > 0 ? own : common).map((host) => host.id);
-		return { up, typed, qualifying, eligible };
+		return { inReach, up, typed, qualifying, eligible };
 	}
 
 	/**

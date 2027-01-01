@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -35,25 +36,34 @@ type toolAnnotations struct {
 	OpenWorldHint   *bool  `json:"openWorldHint,omitempty"`
 }
 
-// waitForEnd waits until a command ends or deadline, with calls Kantel holds. It returns false at once where Kantel can't
-// (a gateway from before followCommand), for the caller to ask on a timer.
-func waitForEnd(ctx context.Context, client *api.Client, sandbox, command string, deadline time.Time) (bool, error) {
+// waitForEnd waits until a command ends or deadline, with calls Kantel holds. With output, it answers the command with its
+// output where the answer that says it ended has all its record would, else nil. It returns false at once where Kantel
+// can't hold a call (a gateway from before followCommand), for the caller to ask on a timer.
+func waitForEnd(ctx context.Context, client *api.Client, sandbox, command string, deadline time.Time, output bool) (*api.Command, bool, error) {
 	for {
 		from := time.Now()
 		left := deadline.Sub(from).Milliseconds()
 		if left <= 0 {
-			return true, nil
+			return nil, true, nil
 		}
-		followed, err := client.FollowCommand(ctx, sandbox, command,
-			&api.FollowCommandQuery{WaitMs: api.Ptr(min(left, followHold.Milliseconds()))})
+		query := &api.FollowCommandQuery{WaitMs: api.Ptr(min(left, followHold.Milliseconds()))}
+		if output {
+			query.StdoutOffset, query.StderrOffset, query.OutputAtEnd = intp(0), intp(0), api.Ptr(true)
+		}
+		followed, err := client.FollowCommand(ctx, sandbox, command, query)
 		if err != nil {
 			if cantHold(err) {
-				return false, nil
+				return nil, false, nil
 			}
-			return false, err
+			return nil, false, err
 		}
 		if followed.Command.State != api.CommandStateRunning {
-			return true, nil
+			return endedWith(followed), true, nil
+		}
+		// A gateway from before outputAtEnd answers with output so far: its end alone is waited for from then on.
+		if followed.Stdout != nil || followed.Stderr != nil {
+			output = false
+			continue
 		}
 		// Answered early while it runs (a gateway closing): not asked again at once.
 		if time.Since(from) < followPoll {
@@ -61,11 +71,33 @@ func waitForEnd(ctx context.Context, client *api.Client, sandbox, command string
 			select {
 			case <-ctx.Done():
 				timer.Stop()
-				return false, ctx.Err()
+				return nil, false, ctx.Err()
 			case <-timer.C:
 			}
 		}
 	}
+}
+
+// endedWith is an ended command with the output that came with its end, or nil where its record has to be read: some of
+// its output couldn't be, or it was killed, and a kill that failed says in its record what to do.
+func endedWith(followed *api.CommandFollow) *api.Command {
+	stdout, stderr := followed.Stdout, followed.Stderr
+	if followed.Command.State == api.CommandStateKilled || stdout == nil || stderr == nil || !stdout.Ended || !stderr.Ended {
+		return nil
+	}
+	truncated := false
+	var texts []string
+	for _, part := range []*api.CommandOutput{stdout, stderr} {
+		data, err := base64.StdEncoding.DecodeString(part.Content)
+		if err != nil {
+			return nil
+		}
+		truncated = truncated || part.Truncated || int64(len(data)) < part.Size
+		texts = append(texts, strings.ToValidUTF8(string(data), "\uFFFD"))
+	}
+	command := commandOf(followed.Command, texts[0], texts[1])
+	command.Truncated = truncated
+	return command
 }
 
 type toolContext struct {
@@ -104,6 +136,39 @@ var (
 	limitProp     = integer("limit", "At most this many; default 50.", intp(1), intp(500))
 	cursorProp    = str("cursor", "A previous answer's nextCursor, for the page after it.")
 )
+
+// shapeProps are the machine to make beside size, as the CLI's --vcpus, --memory and --disk; diskNote ends what diskGb says.
+func shapeProps(diskNote string) []property {
+	return []property{
+		integer("vcpus", "A microVM's vCPUs, in place of size; with memoryGb.", intp(1), nil),
+		number("memoryGb", "A microVM's memory in GB, such as 16, in place of size; with vcpus."),
+		integer("diskGb", "A microVM's disk in GB, whatever its size; default its size's."+diskNote, intp(1), nil),
+	}
+}
+
+// shape is the size and resources asked for (shapeProps), each nil where it isn't.
+func (a toolArgs) shape() (*api.SandboxSizeName, *api.SandboxShapeInput, error) {
+	var size *api.SandboxSizeName
+	if v := a.optChoice("size", Sizes); v != nil {
+		size = api.Ptr(api.SandboxSizeName(*v))
+	}
+	vcpus, memory, disk := a.optInt("vcpus"), a.optNumber("memoryGb"), a.optInt("diskGb")
+	switch {
+	case (vcpus == nil) != (memory == nil):
+		return nil, nil, &argumentError{"give vcpus and memoryGb together"}
+	case size != nil && vcpus != nil:
+		return nil, nil, &argumentError{"give size, or vcpus and memoryGb, not both"}
+	case memory != nil && *memory <= 0:
+		return nil, nil, &argumentError{"memoryGb must be more than 0"}
+	case vcpus == nil && disk == nil:
+		return size, nil, nil
+	}
+	resources := &api.SandboxShapeInput{VCPUs: vcpus, DiskGb: disk}
+	if memory != nil {
+		resources.MemoryMb = api.Ptr(mbOf(*memory))
+	}
+	return size, resources, nil
+}
 
 // readOutput answers length bytes of a command's stream from offset.
 func readOutput(ctx context.Context, client *api.Client, sandbox, id string, stream api.CommandStream, offset, length int64) (toolResult, error) {
@@ -147,9 +212,10 @@ var mcpTools = []mcpTool{
 		Name: "sandbox_create",
 		Description: "Create a sandbox and wait until it runs; answers it, with its id. " + choosingAType +
 			" Stop it with sandbox_stop when you are done.",
-		Schema: schema(properties{
+		Schema: schema(slices.Concat(properties{
 			enum("type", "isolate or microvm. Needed unless from names a snapshot, whose type it takes.", sandboxTypes),
 			enum("size", "A microVM's size; default the deployment's.", Sizes),
+		}, shapeProps(" From a snapshot, its disk grown to this."), properties{
 			str("name", "Default: a generated name."),
 			str("from", "Start from this snapshot: its ID, or a saved snapshot's name."),
 			str("image", "A microVM's base image; default the deployment's."),
@@ -165,7 +231,7 @@ var mcpTools = []mcpTool{
 				"runs the command again there, once, answering that run. Use it when a task may turn out to need more than a shell."),
 			str("autoUpgradeFrom", "With autoUpgrade: the microVM's snapshot it upgrades into (its ID, or a saved snapshot's name), such "+
 				"as one with the project cloned and installed."),
-		}),
+		})),
 		Annotations: toolAnnotations{Title: "Create a sandbox", ReadOnlyHint: boolp(false), DestructiveHint: boolp(false), IdempotentHint: boolp(false)},
 		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {
 			body := api.CreateSandboxBody{
@@ -182,8 +248,9 @@ var mcpTools = []mcpTool{
 			if v != nil {
 				body.Type = api.Ptr(api.NewSandboxType(*v))
 			}
-			if v := a.optChoice("size", Sizes); v != nil {
-				body.Size = api.Ptr(api.SandboxSizeName(*v))
+			var err error
+			if body.Size, body.Resources, err = a.shape(); err != nil {
+				return toolResult{}, err
 			}
 			if n := a.optInt("autoStopMinutes"); n != nil {
 				body.AutoStopMinutes = api.Of(*n)
@@ -323,18 +390,41 @@ var mcpTools = []mcpTool{
 		},
 	},
 	{
+		Name:        "sandbox_rename",
+		Description: "Give a sandbox another name; its id stays.",
+		Schema:      schema(properties{sandboxIDProp, str("name", "Its new name.")}, "sandboxId", "name"),
+		Annotations: toolAnnotations{Title: "Rename a sandbox", ReadOnlyHint: boolp(false), DestructiveHint: boolp(false), IdempotentHint: boolp(true)},
+		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {
+			id, err := a.text("sandboxId")
+			if err != nil {
+				return toolResult{}, err
+			}
+			name, err := a.text("name")
+			if err != nil {
+				return toolResult{}, err
+			}
+			var raw json.RawMessage
+			s, err := t.client.UpdateSandbox(ctx, id, api.UpdateSandboxBody{Name: &name}, api.Raw(&raw))
+			if err != nil {
+				return toolResult{}, err
+			}
+			return jsonResult(raw, fmt.Sprintf("Sandbox %s is now called %s.", s.ID, s.Name)), nil
+		},
+	},
+	{
 		Name: "sandbox_upgrade",
 		Description: "Turn an isolate into a microVM and wait until it runs: the same id, name, labels, env, environments, grants " +
 			"and protected variables, and its /workspace files in /home/user/workspace, with /workspace a link there, so " +
 			"its paths still work. Use it when an isolate's command needs a microVM (git, a package manager, npm or pip " +
 			"packages, a build, Docker), then run the command again; a stopped isolate comes back running. If the microVM can't be made, the isolate is left as it was.",
-		Schema: schema(properties{
+		Schema: schema(slices.Concat(properties{
 			sandboxIDProp,
 			enum("size", "The microVM's size; default the deployment's.", Sizes),
+		}, shapeProps(" Not with from, which keeps its snapshot's disk."), properties{
 			str("image", "The microVM's base image; default the deployment's."),
 			str("from", "Start the microVM from this snapshot of a microVM (its ID, or a saved snapshot's name), such as one with "+
 				"the project cloned and installed; the isolate's files are laid over its /home/user/workspace."),
-		}, "sandboxId"),
+		}), "sandboxId"),
 		Annotations: toolAnnotations{Title: "Upgrade an isolate to a microVM", ReadOnlyHint: boolp(false), DestructiveHint: boolp(false), IdempotentHint: boolp(true)},
 		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {
 			id, err := a.text("sandboxId")
@@ -342,8 +432,8 @@ var mcpTools = []mcpTool{
 				return toolResult{}, err
 			}
 			body := api.UpgradeSandboxBody{Image: a.optText("image"), From: a.optText("from"), Wait: api.Ptr(true)}
-			if v := a.optChoice("size", Sizes); v != nil {
-				body.Size = api.Ptr(api.SandboxSizeName(*v))
+			if body.Size, body.Resources, err = a.shape(); err != nil {
+				return toolResult{}, err
 			}
 			var raw json.RawMessage
 			s, err := t.client.UpgradeSandbox(ctx, id, body, api.Raw(&raw))
@@ -496,14 +586,16 @@ var mcpTools = []mcpTool{
 				return read()
 			}
 			deadline := time.Now().Add(time.Duration(wait) * time.Millisecond)
-			waited, err := waitForEnd(ctx, t.client, sandbox, id, deadline)
+			ended, waited, err := waitForEnd(ctx, t.client, sandbox, id, deadline, !reads)
 			if err != nil {
 				return toolResult{}, err
 			}
 			if waited && reads {
 				return read()
 			}
-			// A held wait answers none of the output.
+			if ended != nil {
+				return commandResult(*ended), nil
+			}
 			cmd, err := t.client.GetCommand(ctx, sandbox, id)
 			if err != nil {
 				return toolResult{}, err

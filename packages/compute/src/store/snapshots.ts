@@ -26,7 +26,7 @@ export type StoredSnapshot = Omit<computeSchema.Snapshot, "base" | "hosts" | "sa
 	 */
 	readonly fullSizeBytes?: number;
 	/**
-	 * While expiry deletes it (`deleting`): the process whose mark it is, the mark's token, since when; `settling` once its
+	 * While it is being deleted (`deleting`): the process whose mark it is, the mark's token, since when; `settling` once its
 	 * bytes are being deleted, after which it is never put back.
 	 */
 	readonly retiring?: {
@@ -75,7 +75,7 @@ export interface SnapshotsStore {
 	): Promise<StoredSandbox | undefined>;
 	/**
 	 * Changes a sandbox's record to name a snapshot there already, only while that is `ready`: of this and
-	 * `deleteUnnamed`, on any gateways, the second sees the first. Answers the sandbox as written, undefined where the
+	 * `changeUnnamed`, on any gateways, the second sees the first. Answers the sandbox as written, undefined where the
 	 * snapshot has gone or is being deleted, or `change` answers undefined. `change` may run more than once.
 	 */
 	nameSnapshot(
@@ -83,8 +83,14 @@ export interface SnapshotsStore {
 		snapshotId: string,
 		change: (current: StoredSandbox) => StoredSandbox | undefined,
 	): Promise<StoredSandbox | undefined>;
-	/** Deletes a snapshot's record unless its sandbox names it as its newest. Answers whether it has gone. */
-	deleteUnnamed(snapshot: Pick<StoredSnapshot, "id" | "sandboxId">): Promise<boolean>;
+	/**
+	 * Changes a snapshot's record unless its sandbox names it as its newest, which is then answered (`named`). Answers it
+	 * as written, undefined where it has gone. `change` may run more than once.
+	 */
+	changeUnnamed(
+		snapshotId: string,
+		change: (current: StoredSnapshot) => StoredSnapshot,
+	): Promise<StoredSnapshot | "named" | undefined>;
 	/**
 	 * Up to `limit` non-deleting snapshots matching `where`, newest first (`createdAt` descending, then `seq` descending,
 	 * as `newestFirst`), strictly past `after` when given. SQL stores walk an index on the narrowed key without
@@ -198,10 +204,10 @@ export function memorySnapshots(
 			if (snapshots.records.get(snapshotId)?.state !== "ready") return undefined;
 			return sandboxes.collection.update(sandboxId, change);
 		},
-		async deleteUnnamed({ id, sandboxId }) {
-			if (sandboxId !== undefined && sandboxes.records.get(sandboxId)?.latestSnapshotId === id) return false;
-			snapshots.remove(id);
-			return true;
+		async changeUnnamed(id, change) {
+			const sandboxId = snapshots.records.get(id)?.sandboxId;
+			if (sandboxId !== undefined && sandboxes.records.get(sandboxId)?.latestSnapshotId === id) return "named";
+			return snapshots.collection.update(id, change);
 		},
 		listSnapshotsPage: async (where, page) =>
 			newestPage(

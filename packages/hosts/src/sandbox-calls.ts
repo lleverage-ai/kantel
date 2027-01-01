@@ -50,7 +50,9 @@ export function createSandboxCalls({
 				{ size, tier }: { readonly size?: unknown; readonly tier?: unknown } = {},
 			) => {
 				const placed = placement ?? (await placementOf(sandboxId));
-				await applyReport(placed, tier ?? placed.tier, { state, size }, await store.getHost(placed.hostId));
+				// Its host is read, as it is after the call, only for a size other than the one placed: the host's own sizes name it.
+				const host = size === undefined || size === placed.size ? undefined : await store.getHost(placed.hostId);
+				await applyReport(placed, tier ?? placed.tier, { state, size }, host);
 			};
 			// What a host says is the answer whether or not its placement could be written too: the host's event writes it as
 			// well, or its next hello.

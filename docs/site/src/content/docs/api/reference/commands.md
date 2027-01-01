@@ -150,6 +150,7 @@ A command's state and what is new of its output, in one answer that is held unti
 | --- | --- | --- | --- |
 | `stdoutOffset` | integer | no | Answer with stdout from this byte, as soon as there is more of it. Absent, stdout isn't answered. (minimum 0) |
 | `stderrOffset` | integer | no | The same, for stderr. (minimum 0) |
+| `outputAtEnd` | boolean | no | Wait for the command's end, however much it writes: its output from the offsets comes with that alone. A gateway from before it answers as soon as there is more output. |
 | `waitMs` | integer | no | Hold the answer at most this many milliseconds: default 20000, at most 25000. 0 answers with what there is now. (minimum 0, maximum 25000) |
 
 **Answers**

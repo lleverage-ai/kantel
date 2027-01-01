@@ -3,7 +3,7 @@ import { type SqlDriver, sqlNumber } from "@kantel/sql";
 import type { PolicyChangesStore, PolicyCollection, StoredPolicyChange } from "./policy-changes.ts";
 import {
 	type Bound,
-	DELETE_ONE,
+	DELETE_VERSIONED,
 	insertNewSql,
 	nextSeq,
 	parse,
@@ -93,8 +93,16 @@ export function sqlPolicyChanges(driver: SqlDriver): PolicyChangesStore {
 			},
 			async delete(id, owes) {
 				if (owes === undefined) return collection.delete(id);
-				const params = [kind, id];
-				return together({ sql: DELETE_ONE, params }, { sql: `EXISTS (${there})`, params }, owes);
+				for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
+					const [row] = await driver.query(SELECT_VERSIONED, [kind, id]);
+					if (row === undefined) return false;
+					const params = [kind, id, sqlNumber(row.version), String(row.data)];
+					const when = { sql: `EXISTS (${there} AND version = ? AND data = ?)`, params };
+					if (await together({ sql: DELETE_VERSIONED, params }, when, owes(parse<T>(row)))) return true;
+				}
+				throw new Error(
+					`The ${kind} record kept changing while it was deleted; gave up after ${UPDATE_ATTEMPTS} tries`,
+				);
 			},
 		};
 	}

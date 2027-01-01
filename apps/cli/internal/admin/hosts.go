@@ -351,7 +351,7 @@ func hosts(sys System) cli.Section {
 			Run: func(c *cli.Context) error {
 				id := c.Arg(0)
 				if !c.Bool("yes") {
-					return cli.Usage("to revoke " + id + ", run: kantel-admin host revoke " + id + " --yes")
+					return cli.Usage("to revoke " + id + ", run: " + cli.CommandFor("kantel-admin host revoke", []string{id}, "--yes"))
 				}
 				return hostCall(c, func(client *api.Client, raw *json.RawMessage) (*api.Host, error) {
 					return client.RevokeHost(c.Ctx, id, api.Raw(raw))

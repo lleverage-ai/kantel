@@ -10,6 +10,63 @@ import { failure, setup } from "./service-fixture.ts";
 import { keptCommands } from "./whole.ts";
 
 describe("stops", () => {
+	it("deletes a sandbox's automatic snapshots a few at a time, and the bytes some share once the last has gone", async () => {
+		const stub = createStubBackend();
+		const store = createMemoryStore();
+		const dropped: string[] = [];
+		let [inFlight, most] = [0, 0];
+		const backend: SandboxBackend = {
+			...stub,
+			deleteSnapshot: async (ref) => {
+				dropped.push(ref);
+				most = Math.max(most, ++inFlight);
+				await new Promise((resolve) => setTimeout(resolve, 5));
+				inFlight--;
+			},
+		};
+		const { tom } = setup(backend, { store });
+		const { id } = await tom.createSandbox({ type: "microvm", wait: true });
+		await tom.takeSnapshot(id);
+		const [taken] = await store.snapshots.list({ sandboxId: id });
+		if (taken === undefined) throw new Error("no snapshot");
+		// Two of each ref: a pause's memory, and a snapshot from before saves kept the flag.
+		for (let at = 0; at < 20; at++) {
+			const ref = `${STUB_HOST_ID}/snap_${Math.floor(at / 2)}`;
+			await store.snapshots.put({ ...taken, id: `snp_${at}`, kind: "automatic", ref, memory: at % 2 === 0 });
+		}
+		await store.snapshots.put({
+			...taken,
+			id: "snp_saved",
+			kind: "saved",
+			ref: `${STUB_HOST_ID}/snap_0`,
+			memory: false,
+		});
+
+		// One whose record can't be deleted now fails the delete, which is owed still, the others seen to.
+		const remove = store.snapshots.delete.bind(store.snapshots);
+		const failing = vi.spyOn(store.snapshots, "delete").mockImplementation(async (snapshotId) => {
+			if (snapshotId === "snp_2") throw new Error("the store is away");
+			return remove(snapshotId);
+		});
+		await failure(tom.deleteSandbox(id));
+		expect((await store.sandboxes.get(id))?.deleteOwed).toBeDefined();
+		const left = (await store.snapshots.list()).map((snapshot) => snapshot.id);
+		expect(left.filter((each) => /^snp_\d+$/.test(each))).toEqual(["snp_2"]);
+		expect(dropped).not.toContain(`${STUB_HOST_ID}/snap_1`);
+
+		failing.mockRestore();
+		await tom.deleteSandbox(id);
+		expect((await store.sandboxes.get(id))?.state).toBe("deleted");
+		expect(new Set(dropped.filter((ref) => ref.includes("snap_")))).toEqual(
+			new Set(Array.from({ length: 9 }, (_, at) => `${STUB_HOST_ID}/snap_${at + 1}`)),
+		);
+		expect(most).toBe(4);
+		// The saved one stands alone, and says of its bytes what the pause did.
+		const saved = await store.snapshots.get("snp_saved");
+		expect(saved).toMatchObject({ memory: true });
+		expect(saved?.sandboxId).toBeUndefined();
+	});
+
 	it("stops with a history snapshot and resumes with its files", async () => {
 		const { tom } = setup();
 		const sandbox = await tom.createSandbox({ wait: true });

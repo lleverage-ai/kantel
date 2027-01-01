@@ -78,6 +78,10 @@ func integer(name, description string, min, max *int64) property {
 	return property{name: name, Type: "integer", Description: description, Minimum: min, Maximum: max}
 }
 
+func number(name, description string) property {
+	return property{name: name, Type: "number", Description: description}
+}
+
 func boolean(name, description string) property {
 	return property{name: name, Type: "boolean", Description: description}
 }
@@ -128,6 +132,18 @@ func (a toolArgs) optInt(name string) *int64 {
 	}
 	i := int64(f)
 	return &i
+}
+
+func (a toolArgs) optNumber(name string) *float64 {
+	n, ok := a[name].(json.Number)
+	if !ok {
+		return nil
+	}
+	f, err := n.Float64()
+	if err != nil {
+		return nil
+	}
+	return &f
 }
 
 func (a toolArgs) optBool(name string) *bool {
@@ -209,6 +225,14 @@ func check(name string, p *property, value any) string {
 		}
 		if p.Maximum != nil && f > float64(*p.Maximum) {
 			return fmt.Sprintf("%s must be at most %d", name, *p.Maximum)
+		}
+	case "number":
+		n, ok := value.(json.Number)
+		if !ok {
+			return name + " must be a number"
+		}
+		if f, err := n.Float64(); err != nil || math.IsInf(f, 0) {
+			return name + " must be a number"
 		}
 	case "boolean":
 		if _, ok := value.(bool); !ok {

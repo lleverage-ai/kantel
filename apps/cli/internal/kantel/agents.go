@@ -185,9 +185,10 @@ const cheatSheet = "- Create one: `id=$(kantel new --type microvm --json | jq -r
 	"- Run a command: `kantel exec \"$id\" -- npm test`. Its output and exit code are the command's. It has no\n" +
 	"  time limit unless `--timeout <seconds>` gives one (an isolate: 30 s, or up to 600 with `--timeout`).\n" +
 	"- A job you don't wait for: `kantel exec \"$id\" --detach -- npm run build` prints the command's ID; then\n" +
-	"  `kantel attach \"$id\" <command>` follows its output, and `kantel kill \"$id\" <command>` stops it and what it\n" +
-	"  started. It has no time limit; a host whose kantel-host predates exec-control still ends it after about 2 minutes\n" +
-	"  on a microVM and can't kill it (`pkill -f` does).\n" +
+	"  `kantel attach \"$id\" <command>` follows its output to its end, and with `--tail 50 --no-follow` prints its\n" +
+	"  last lines and stops. `kantel kill \"$id\" <command>` ends it and what it started. It has no time limit; a host\n" +
+	"  whose kantel-host predates exec-control still ends it after about 2 minutes on a microVM and can't kill it\n" +
+	"  (`pkill -f` does).\n" +
 	"- Copy files: `kantel push \"$id\" .` (git-tracked files, to /home/user/<dir>); into a sandbox that already has\n" +
 	"  a clone of the repository (one from a snapshot), `kantel sync \"$id\" --git` sends only a patch; or\n" +
 	"  `kantel scp ./file \"$id\":/home/user/` and `kantel scp \"$id\":/home/user/out.zip .` (`-r` for a directory).\n" +
@@ -223,6 +224,7 @@ const skillMD = "---\n" +
 	"- SSH (microVMs): `kantel ssh \"$id\"` connects; `-- <command>` runs one there and `--print` prints the ssh command\n" +
 	"  instead. Prefer `exec` for commands.\n" +
 	"- Keep it running longer: `kantel extend \"$id\" 120` (minutes from now).\n" +
+	"- Give one another name: `kantel rename \"$id\" <name>`.\n" +
 	"- Every command and flag: `kantel help --all`, `kantel help <command>`.\n"
 
 // Where the skill goes, relative to a project (or the home, with --global).

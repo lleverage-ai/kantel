@@ -1714,22 +1714,26 @@ for (const kind of testDatabaseKinds()) {
 					createdAt: 100,
 				});
 			const name = (id: string) => store.nameSnapshot("sbx_1", id, (current) => ({ ...current, latestSnapshotId: id }));
-			const remove = (id: string) => store.deleteUnnamed({ id, sandboxId: "sbx_1" });
+			const remove = async (id: string) => {
+				const settled = await store.changeUnnamed(id, (current) => ({ ...current, state: "deleting" }));
+				return typeof settled === "string" ? settled : settled?.state;
+			};
 			const soon = <T>(then: () => Promise<T>) => new Promise((resolve) => setTimeout(resolve, 100)).then(then);
 			await store.sandboxes.put({ id: "sbx_1", accountId: "acc_a", state: "running" } as unknown as StoredSandbox);
 
 			await put("snap_1");
 			const [named, kept] = await Promise.all([name("snap_1"), soon(() => remove("snap_1"))]);
-			expect([named?.latestSnapshotId, kept]).toEqual(["snap_1", false]);
-			expect(await store.snapshots.get("snap_1")).toBeDefined();
+			expect([named?.latestSnapshotId, kept]).toEqual(["snap_1", "named"]);
+			expect((await store.snapshots.get("snap_1"))?.state).toBe("ready");
 
 			await put("snap_2");
 			const [gone, unnamed] = await Promise.all([remove("snap_2"), soon(() => name("snap_2"))]);
-			expect([gone, unnamed]).toEqual([true, undefined]);
+			expect([gone, unnamed]).toEqual(["deleting", undefined]);
 			expect(await store.sandboxes.get("sbx_1")).toMatchObject({ latestSnapshotId: "snap_1" });
 
 			// One already gone, and one expiry is deleting.
-			expect(await remove("snap_2")).toBe(true);
+			await store.snapshots.delete("snap_2");
+			expect(await remove("snap_2")).toBeUndefined();
 			await put("snap_3", "deleting");
 			expect(await name("snap_3")).toBeUndefined();
 			// One expiry was at as it was looked at, and puts back before the write, isn't held, so it isn't named either.

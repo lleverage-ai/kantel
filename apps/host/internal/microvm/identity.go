@@ -86,9 +86,14 @@ func (m *Manager) SetEnv(id string, env map[string]string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.takeEnv(env)
+	return m.writeMeta(s)
+}
+
+// takeEnv has the sandbox keep env in place of the one it has, once its meta is written. Called with s.mu held.
+func (s *sandbox) takeEnv(env map[string]string) {
 	s.meta.Env = nil
 	if len(env) > 0 {
 		s.meta.Env = maps.Clone(env)
 	}
-	return m.writeMeta(s)
 }

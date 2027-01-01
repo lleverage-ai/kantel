@@ -1,9 +1,11 @@
 package kantel
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
 	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
@@ -182,21 +184,61 @@ func environmentsText(ids []string, names map[string]string) string {
 	return strings.Join(out, ", ")
 }
 
-// priced is whether the deployment has set prices of its own. Costs are worked out from placeholder rates where it hasn't,
-// so no text shows them then, nor where it can't be told.
-func priced(c *cli.Context, client *api.Client) bool {
-	shapes, err := client.GetSandboxShapes(c.Ctx, nil)
-	return err == nil && shapes.Rates != nil
+// extraWait is how long a command that has what it shows waits for what it can do without (extras).
+const extraWait = time.Second
+
+// extras are what a command's text is better with but can do without, asked for while it asks for what it shows: once
+// each, with no retries, and waited for extraWait at most once that has come. Nothing is asked for JSON, which shows
+// Kantel's answer as it is.
+type extras struct {
+	// ctx is the calls'; drop ends them, as the command does.
+	ctx  context.Context
+	drop context.CancelFunc
+	json bool
+	late <-chan time.Time
 }
 
-// pricedMeanwhile asks priced while the command asks for what it shows, and answers it once called. Nothing is asked for
-// JSON, which shows Kantel's answer as it is.
-func pricedMeanwhile(c *cli.Context, client *api.Client) func() bool {
-	answer := make(chan bool, 1)
-	if !c.JSON {
-		go func() { answer <- priced(c, client) }()
+func extrasOf(c *cli.Context) *extras {
+	ctx, drop := context.WithCancel(c.Ctx)
+	return &extras{ctx: ctx, drop: drop, json: c.JSON}
+}
+
+// extra asks for one of them, and answers it once called, or nothing where it failed or hasn't come in time.
+func extra[T any](e *extras, ask func(ctx context.Context) (T, error)) func() T {
+	var none T
+	if e.json {
+		return func() T { return none }
 	}
-	return func() bool { return <-answer }
+	answer := make(chan T, 1)
+	go func() {
+		got, err := ask(e.ctx)
+		if err != nil {
+			got = none
+		}
+		answer <- got
+	}()
+	return func() T {
+		// One wait for them all, from when the first is wanted.
+		if e.late == nil {
+			e.late = time.After(extraWait)
+		}
+		select {
+		case got := <-answer:
+			return got
+		case <-e.late:
+			e.drop()
+			return <-answer
+		}
+	}
+}
+
+// priced is whether the deployment has set prices of its own. Costs are worked out from placeholder rates where it hasn't,
+// so no text shows them then, nor where it can't be told.
+func priced(e *extras, client *api.Client) func() bool {
+	return extra(e, func(ctx context.Context) (bool, error) {
+		shapes, err := client.GetSandboxShapes(ctx, nil, api.NoRetry())
+		return err == nil && shapes.Rates != nil, err
+	})
 }
 
 // costText is a cost so far, or "" where the deployment has set no prices.

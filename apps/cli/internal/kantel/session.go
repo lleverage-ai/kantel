@@ -136,8 +136,8 @@ func Hint(e *api.Error) string {
 	if e.Code == "unauthenticated" {
 		return "Sign in with: kantel login (or set KANTEL_API_KEY)"
 	}
-	if e.Reason == "no_host_offers_size" {
-		return "kantel sizes lists the sizes and shapes the hosts offer."
+	if step, ok := placementSteps[api.PlacementReason(e.Reason)]; ok {
+		return step.person
 	}
 	if e.Code == "conflict" {
 		code, _ := e.Details["code"].(string)
@@ -243,31 +243,16 @@ func TruePtr(c *cli.Context, flag string) *bool {
 	return nil
 }
 
-var plainWord = regexp.MustCompile(`^[\w@%+=:,./-]+$`)
-
 // ShellQuote is one word for a POSIX shell, quoted only when it needs to be.
-func ShellQuote(word string) string {
-	if plainWord.MatchString(word) {
-		return word
-	}
-	return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
+func ShellQuote(word string) string { return cli.ShellQuote(word) }
+
+func commandFor(command string, refs []string, flags ...string) string {
+	return cli.CommandFor(command, refs, flags...)
 }
 
-// commandFor is the command to give someone that does command to each of refs, as they were typed: each stays the one
-// argument it was, whatever is in its name, one that starts with a dash too.
-func commandFor(command string, refs []string, flags ...string) string {
-	quoted := make([]string, len(refs))
-	dash := false
-	for i, ref := range refs {
-		quoted[i] = ShellQuote(ref)
-		dash = dash || strings.HasPrefix(ref, "-")
-	}
-	words := append([]string{command}, quoted...)
-	if dash {
-		words = append(append([]string{command}, flags...), "--")
-		return strings.Join(append(words, quoted...), " ")
-	}
-	return strings.Join(append(words, flags...), " ")
+// attachTo is the command that follows one of a sandbox's commands.
+func attachTo(sandboxID, commandID string) string {
+	return commandFor("kantel attach", []string{sandboxID, commandID})
 }
 
 // CommandLine is what exec runs: one word as a shell command line, as it is; several as a command and its arguments.
@@ -282,12 +267,12 @@ func CommandLine(words []string) string {
 	return strings.Join(quoted, " ")
 }
 
-// More is the line that fetches a list's next page, or nothing.
+// More is the line that fetches a list's next page, or nothing. What needs quoting in command is the caller's to quote.
 func More(cursor *string, command string) string {
 	if cursor == nil {
 		return ""
 	}
-	return "\n\nMore: " + command + " --cursor " + *cursor
+	return "\n\nMore: " + command + " --cursor " + ShellQuote(*cursor)
 }
 
 // Deref is *p, or "".

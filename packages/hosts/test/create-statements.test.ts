@@ -129,7 +129,7 @@ async function gateway() {
 		const trace = sql.statements.map((statement, index) => `${index + 1}. ${statement.slice(0, 140)}`).join("\n");
 		return { took: [sql.statements.length, sql.rounds], trace };
 	};
-	return { sql, agent, ann, service, hostId, spent };
+	return { sql, root, agent, ann, service, hostId, spent };
 }
 
 describe("a create on a gateway with shared state", () => {
@@ -205,5 +205,38 @@ describe("a create on a gateway with shared state", () => {
 		// Which is read only for what is allocated on it.
 		expect((await service.get(hostId)).allocated.sandboxes).toBe(1);
 		expect((await service.get(hostId, { allocations: false })).allocated.sandboxes).toBe(0);
+	});
+
+	// Before, a cap cost a create two statements and a round more: its placement and its host, read back once written.
+	it("places a create under its pool's vCPU cap in as much as one without", async () => {
+		const { agent, service, spent } = await gateway();
+		let capped = false;
+		service.useCompute({
+			secrets: async () => undefined,
+			recordEgress: async () => undefined,
+			poolPlacements: async (poolIds) => new Map(poolIds.map((id) => [id, capped ? { vcpusPerCpu: 2 } : {}])),
+		});
+		const create = () => agent.createSandbox({ type: "microvm", wait: true });
+		await create();
+		const plain = await spent(create);
+		capped = true;
+		const within = await spent(create);
+		expect(within.trace).toContain("WITH booked AS");
+		expect(within.took, within.trace).toEqual(plain.took);
+	});
+
+	// Before, each fork looked them up for itself: 73 statements for four forks of a sandbox with two environments.
+	it("looks up its source's environments once for all of a call's forks", async () => {
+		const { root, spent } = await gateway();
+		const environments: string[] = [];
+		for (const name of ["one", "two"]) environments.push((await root.createEnvironment({ name })).id);
+		const { id } = await root.createSandbox({ type: "microvm", environments, wait: true });
+		for (const [count, took] of [
+			[1, 27],
+			[4, 67],
+		] as const) {
+			const counted = await spent(() => root.forkSandbox(id, { count, wait: true }));
+			expect(counted.took[0], counted.trace).toBe(took);
+		}
 	});
 });

@@ -1,6 +1,7 @@
 package kantel
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -71,21 +72,20 @@ func shadowedText(s api.SandboxEnvironmentShadowed) string {
 	return strings.Join(parts, "; ")
 }
 
-// sandboxEnvironmentNames is a sandbox's environments' names by ID, for kantel info: nil when it has none or Kantel
-// doesn't answer them, and info then shows their IDs alone.
-func sandboxEnvironmentNames(c *cli.Context, client *api.Client, s api.Sandbox) map[string]string {
-	if len(environmentIDsOf(s)) == 0 {
-		return nil
-	}
-	list, err := client.ListSandboxEnvironments(c.Ctx, s.ID)
-	if err != nil {
-		return nil
-	}
-	names := map[string]string{}
-	for _, e := range list.Environments {
-		names[e.ID] = e.Name
-	}
-	return names
+// sandboxEnvironmentNames is a sandbox's environments' names by ID, for kantel info: nil when Kantel doesn't answer them,
+// and info then shows their IDs alone.
+func sandboxEnvironmentNames(e *extras, client *api.Client, sandboxID string) func() map[string]string {
+	return extra(e, func(ctx context.Context) (map[string]string, error) {
+		list, err := client.ListSandboxEnvironments(ctx, sandboxID, api.NoRetry())
+		if err != nil {
+			return nil, err
+		}
+		names := map[string]string{}
+		for _, e := range list.Environments {
+			names[e.ID] = e.Name
+		}
+		return names, nil
+	})
 }
 
 // sandboxEnvironmentNamed is the environment ref (an ID or name) among the sandbox's, as `npm (env_2)`; ref itself

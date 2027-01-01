@@ -1,5 +1,6 @@
 // What a create or a fork comes to before anything is stored: what is refused, in what order, and which type `auto` is.
 // The hosts are read and chosen by the real registry; what a create is made from is given to it.
+import type { computeSchema } from "@kantel/api";
 import { KantelError, placementReasonOf } from "@kantel/contracts";
 import { describe, expect, it } from "vitest";
 import type { Principal } from "../src/auth.ts";
@@ -17,6 +18,8 @@ import {
 } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { notFound } from "../src/util.ts";
+
+type MemberRole = computeSchema.MemberRole;
 
 const NOW = Date.UTC(2026, 0, 1);
 const TOM: Principal = {
@@ -68,7 +71,17 @@ const TEMPLATES = [
 async function plans(
 	hosts: readonly Partial<BackendHost>[] = [{ id: "host_full" }, { id: "host_isolates", tiers: ["isolate"] }],
 	source: Partial<StoredSandbox> = {},
-	{ requireConfinedVms, fetch = false }: { readonly requireConfinedVms?: boolean; readonly fetch?: boolean } = {},
+	{
+		requireConfinedVms,
+		fetch = false,
+		accountHosts,
+		sharedHosts,
+	}: {
+		readonly requireConfinedVms?: boolean;
+		readonly fetch?: boolean;
+		readonly accountHosts?: boolean;
+		readonly sharedHosts?: () => Promise<boolean>;
+	} = {},
 ) {
 	const store = createMemoryStore();
 	const base = await createStubBackend().capabilities();
@@ -87,6 +100,8 @@ async function plans(
 		pools,
 		templates: { markDirty: () => {} },
 		...(requireConfinedVms === undefined ? {} : { requireConfinedVms }),
+		...(accountHosts === undefined ? {} : { accountHosts }),
+		...(sharedHosts === undefined ? {} : { sharedHosts }),
 	});
 	for (const account of [ORG, PERSONAL]) await store.accounts.put(account);
 	for (const each of SNAPSHOTS) await store.snapshots.put(each);
@@ -151,8 +166,8 @@ async function plans(
 	});
 	return {
 		store,
-		create: (body: CreateBody, account = ORG, principal: Principal = TOM) =>
-			made.planCreate(principal, { account, role: "member" }, body),
+		create: (body: CreateBody, account = ORG, principal: Principal = TOM, role: MemberRole = "member") =>
+			made.planCreate(principal, { account, role }, body),
 		fork: async (body: Parameters<typeof made.planFork>[2]) =>
 			made.planFork(TOM, (await store.sandboxes.get("sbx_source")) as StoredSandbox, body),
 	};
@@ -256,14 +271,63 @@ describe("a create's plan", () => {
 		expect(await refusal(create({ type: "microvm", resources: odd }))).toMatch(/^not_supported: no_host_offers_size/);
 	});
 
-	it("refuses a type none of the hosts runs, saying why", async () => {
-		const { create } = await plans([{ id: "host_isolates", tiers: ["isolate"] }]);
-		expect(await refusal(create({ type: "microvm" }))).toBe(
-			"unavailable: no_host_for_type: No host runs microvm sandboxes",
-		);
-		expect(await refusal((await plans([{ id: "host_away", connected: false }])).create({}))).toMatch(
-			/^unavailable: no_host: /,
-		);
+	describe("where no host can take it", () => {
+		const isolates = { id: "host_isolates", tiers: ["isolate" as const] };
+		const away = { id: "host_away", connected: false };
+		const OWN = "or under Hosts in the console";
+		/** Someone kept off the shared hosts, in an account that may have hosts of its own. */
+		const ownOnly = { accountHosts: true, sharedHosts: async () => false };
+
+		it("says a type is missing only where that type was asked for", async () => {
+			const none = await plans([]);
+			for (const body of [{ type: "auto" }, { type: "auto", env: { A: "1" } }, {}] as const) {
+				const said = await refusal(none.create(body));
+				expect(said).toMatch(/^unavailable: no_host: No host can run a sandbox/);
+				expect(said).not.toMatch(/isolate|microvm/);
+			}
+			const { create } = await plans([isolates]);
+			expect(await refusal(create({ type: "microvm" }))).toMatch(
+				/^unavailable: no_host_for_type: No host can run a microvm sandbox now\./,
+			);
+			expect(await refusal(none.create({ from: "snap_vm" }))).toBe(
+				"unavailable: host_unavailable: No host can run a sandbox from that snapshot now",
+			);
+		});
+
+		it("tells who may add a host to the deployment how, and anyone else whom to ask", async () => {
+			const { create } = await plans([]);
+			expect(await refusal(create({ type: "auto" }, ORG, ROOT))).toBe(
+				`unavailable: no_host: No host can run a sandbox now. Add one with kantel-admin host add, ${OWN}`,
+			);
+			// Running the account is no way to add a host where accounts have none of their own.
+			expect(await refusal(create({ type: "auto" }, ORG, TOM, "owner"))).toBe(
+				"unavailable: no_host: No host can run a sandbox now. Ask an admin of this deployment to add one",
+			);
+		});
+
+		it("tells who runs an account how to add a host of its own, and a member or a key without the scope whom to ask", async () => {
+			const { create } = await plans([], {}, ownOnly);
+			const said = (then: string) =>
+				`unavailable: no_host: No host of this account's own can run a sandbox now. ${then}`;
+			const body = { type: "auto" } as const;
+			expect(await refusal(create(body, ORG, TOM, "admin"))).toBe(said(`Add one with kantel hosts add, ${OWN}`));
+			expect(await refusal(create(body))).toBe(said("Ask an admin of the account to add one"));
+			expect(await refusal(create(body, ORG, KEY, "owner"))).toBe(said("Ask an admin of the account to add one"));
+		});
+
+		it("says to bring back a host that is away, to those who may know there is one", async () => {
+			const shared = await plans([away]);
+			expect(await refusal(shared.create({ type: "microvm" }, ORG, ROOT))).toMatch(
+				/^unavailable: no_host: .* now\. Bring one back online, or add one with kantel-admin host add/,
+			);
+			expect(await refusal(shared.create({ type: "microvm" }))).toMatch(
+				/^unavailable: no_host: .* now\. Ask an admin of this deployment to add one$/,
+			);
+			const { create } = await plans([{ ...away, accountId: ORG.id }], {}, ownOnly);
+			expect(await refusal(create({ type: "microvm" }))).toMatch(
+				/^unavailable: no_host: .* now\. Ask an admin of the account to bring one back online, or add one$/,
+			);
+		});
 	});
 
 	it("says the first thing wrong, in the order the checks have always had", async () => {

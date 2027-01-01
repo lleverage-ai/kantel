@@ -23,7 +23,7 @@ const POLICY_GRACE_MS = 30_000;
 
 /** What a change is to: an environment, or with none the account's proxy settings. */
 type Changed = Pick<StoredPolicyChange, "accountId" | "environmentId">;
-type Owe = (what?: Pick<StoredPolicyChange, "secretsVersion" | "deleted">) => StoredPolicyChange;
+type Owe = (what?: Pick<StoredPolicyChange, "secretsVersion" | "shadowing" | "deleted">) => StoredPolicyChange;
 
 export interface PolicyChangesOptions {
 	readonly store: ComputeStore;
@@ -55,6 +55,8 @@ export function createPolicyChanges(options: PolicyChangesOptions): PolicyChange
 	/** Whether a change is for a sandbox: a deleted environment is taken off every one, and the rest matter to a live one. */
 	const isFor = (change: StoredPolicyChange, sandbox: StoredSandbox): boolean =>
 		(change.environmentId === undefined || environmentIdsOf(sandbox).includes(change.environmentId)) &&
+		(change.shadowing === undefined ||
+			(environmentIdsOf(sandbox).length > 1 && Object.hasOwn(sandbox.placeholders ?? {}, change.shadowing))) &&
 		(change.deleted === undefined ? MAY_RUN_STATES.has(sandbox.state) : sandbox.state !== "deleted");
 
 	/**

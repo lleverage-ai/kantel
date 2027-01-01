@@ -326,6 +326,7 @@ export function createCommandHandlers(
 				read: following.read,
 				check: following.check,
 				offsets: { stdout: query.stdoutOffset, stderr: query.stderrOffset },
+				outputAtEnd: query.outputAtEnd === true,
 				waitMs: query.waitMs ?? computeSchema.FOLLOW_DEFAULT_WAIT_MS,
 				signal: request.signal,
 			});

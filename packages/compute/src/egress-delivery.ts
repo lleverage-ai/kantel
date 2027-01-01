@@ -89,7 +89,6 @@ export interface EgressDelivery {
 		account?: readonly StoredSandbox[],
 	): Promise<StoredSandbox[]>;
 	liveFrom(environment: Pick<StoredEnvironment, "id" | "accountId">): Promise<StoredSandbox[]>;
-	shadowsProtected(environment: Pick<StoredEnvironment, "id" | "accountId">, name: string): Promise<boolean>;
 
 	markSigningApplied(
 		sandboxId: string,
@@ -225,15 +224,6 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 	const liveFrom = async (environment: Pick<StoredEnvironment, "id" | "accountId">) =>
 		sandboxesWith(environment, await liveIn(store, environment.accountId));
 
-	/**
-	 * Whether a variable of this name in an environment decides which protected value a running sandbox's placeholder
-	 * stands for: one with other environments has a placeholder of the name, so the variable shadows (or shadowed) one.
-	 */
-	const shadowsProtected = async (environment: Pick<StoredEnvironment, "id" | "accountId">, name: string) =>
-		(await liveFrom(environment)).some(
-			(sandbox) => environmentIdsOf(sandbox).length > 1 && Object.hasOwn(sandbox.placeholders ?? {}, name),
-		);
-
 	/** Records that a sandbox's backend took its signing config at `version` / `state`: `signingApplied` only moves on. */
 	const markSigningApplied = (sandboxId: string, version: number | undefined, state: string | undefined) =>
 		version === undefined
@@ -357,7 +347,6 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 		deliveringSigning: signing.delivering,
 		sandboxesWith,
 		liveFrom,
-		shadowsProtected,
 		markSigningApplied,
 	};
 }

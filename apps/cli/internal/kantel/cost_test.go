@@ -1,6 +1,7 @@
 package kantel
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -72,5 +73,59 @@ func TestAsksForPricesBesideWhatItShows(t *testing.T) {
 			"GET /v1/sandboxes/sbx_test1/usage": beside(map[string]any{"totals": map[string]any{"cost": map[string]any{"currency": "EUR"}}}),
 		}})
 		eq(t, argv[0], r.Code, 0)
+	}
+}
+
+// Neither waits long for what it can do without, or asks for it twice, and it is dropped as the rest fails.
+func TestNeverWaitsOnWhatItCanDoWithout(t *testing.T) {
+	gone := make(chan struct{}, 8)
+	never := func(call) any {
+		return http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+			gone <- struct{}{}
+		})
+	}
+	busy := func(call) any { return reply{Status: 503, Text: "<html>busy</html>"} }
+	made := sandbox(map[string]any{"environmentIds": []any{"env_1"}})
+	cost := map[string]any{"currency": "EUR", "total": 1.5}
+	for why, without := range map[string]func(call) any{"slow": never, "failing": busy} {
+		for _, argv := range [][]string{{"info", "sbx_test1"}, {"usage", "sbx_test1"}} {
+			from := time.Now()
+			r := run(t, argv, opts{routes: routes{
+				"GET /v1/sandbox-shapes":                   without,
+				"GET /v1/sandboxes/sbx_test1/environments": without,
+				"GET /v1/sandboxes/sbx_test1":              func(call) any { return made },
+				"GET /v1/sandboxes/sbx_test1/usage":        func(call) any { return map[string]any{"totals": map[string]any{"cost": cost}} },
+			}})
+			eq(t, why+" "+argv[0], r.Code, 0)
+			if argv[0] == "info" {
+				contains(t, "its environment by ID", r.Stdout, "env_1")
+			}
+			if took := time.Since(from); took > 2*extraWait {
+				t.Errorf("%s %s took %v", why, argv[0], took)
+			}
+			eq(t, "waits to ask again", len(r.Slept), 0)
+			want := map[string]int{"info": 3, "usage": 2}[argv[0]]
+			eq(t, why+" "+argv[0]+" calls", len(r.Calls), want)
+		}
+	}
+	for len(gone) > 0 {
+		<-gone
+	}
+	r := run(t, []string{"info", "sbx_gone"}, opts{routes: routes{
+		"GET /v1/sandbox-shapes":                  never,
+		"GET /v1/sandboxes/sbx_gone/environments": never,
+		"GET /v1/sandboxes/sbx_gone": func(call) any {
+			time.Sleep(50 * time.Millisecond)
+			return kantelError(404, "not_found", "No such sandbox")
+		},
+	}})
+	eq(t, "gone", r.Code, 1)
+	for range 2 {
+		select {
+		case <-gone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("still asking after the command failed")
+		}
 	}
 }

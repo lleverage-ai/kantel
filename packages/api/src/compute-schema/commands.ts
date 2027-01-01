@@ -261,6 +261,13 @@ export const FollowCommandQuery = Type.Object(
 			}),
 		),
 		stderrOffset: Type.Optional(Type.Integer({ minimum: 0, description: "The same, for stderr." })),
+		outputAtEnd: Type.Optional(
+			Type.Boolean({
+				description:
+					"Wait for the command's end, however much it writes: its output from the offsets comes with that alone. A " +
+					"gateway from before it answers as soon as there is more output.",
+			}),
+		),
 		waitMs: Type.Optional(
 			Type.Integer({
 				minimum: 0,

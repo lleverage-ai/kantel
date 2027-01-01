@@ -38,7 +38,7 @@ export interface CheckedCallsOptions {
 	readonly hub: Pick<ReliableHub, "call">;
 }
 
-/** Calls `method` on a host. `known` is the host's record, where the caller has just read it. */
+/** Calls `method` on a host. `known` is the host's record, where the caller has read it. */
 export type OnHost = <T>(
 	hostId: string,
 	method: string,
@@ -72,20 +72,23 @@ export async function sendFetched<T>(
 	const egress = (params as { egress?: HostEgress | null } | null | undefined)?.egress;
 	if (egress?.attributionKey === undefined && egress?.headers === undefined) return send(params);
 	if (method === HostMethods.templateBuild) return send(params);
-	const host = await beforeSend(store.getHost(hostId), callOptions?.signal);
+	const host = callOptions?.host ?? (await beforeSend(store.getHost(hostId), callOptions?.signal));
 	if (host === undefined || !fetchesUpstream(host)) return send(params);
 	const { attributionKey, headers, ...rules } = egress;
 	const some = rules.upstream !== undefined && (attributionKey !== undefined || Object.keys(headers ?? {}).length > 0);
 	return send({ ...(params as object), egress: { ...rules, ...(some ? { upstreamCredentials: true } : {}) } });
 }
 
+/** The record of the host a call is for. */
+type ReadHost = () => Promise<HostRecord | undefined>;
+
 export function createCheckedCalls(options: CheckedCallsOptions): OnHost {
 	const { store, hub } = options;
 
 	/** `params` without the deployment's attribution key, for a host that may not have it. */
-	const withoutKey = async (hostId: string, params: object, known?: HostRecord): Promise<object> => {
+	const withoutKey = async (params: object, read: ReadHost): Promise<object> => {
 		const egress = (params as { egress?: HostEgress | null }).egress;
-		if (egress?.attributionKey === undefined || mayAttribute(known ?? (await store.getHost(hostId)))) return params;
+		if (egress?.attributionKey === undefined || mayAttribute(await read())) return params;
 		const { attributionKey: _, ...rest } = egress;
 		return { ...params, egress: rest };
 	};
@@ -94,9 +97,9 @@ export function createCheckedCalls(options: CheckedCallsOptions): OnHost {
 	 * Refuses an egress with grants or protected variables for a host that doesn't report enforcing them: a host that
 	 * predates them would drop the fields and answer as if it had applied them.
 	 */
-	const requireEnforced = async (hostId: string, params: object, known?: HostRecord, boot = false): Promise<void> => {
+	const requireEnforced = async (hostId: string, params: object, read: ReadHost, boot: boolean): Promise<void> => {
 		if (!needsEgressPolicy((params as { egress?: HostEgress | null }).egress)) return;
-		const host = known ?? (await store.getHost(hostId));
+		const host = await read();
 		if (host !== undefined && enforcesPolicy(host)) return;
 		const message = `The host ${host?.name ?? hostId} doesn't enforce egress grants or protected variables; upgrade its kantel-host`;
 		throw boot
@@ -104,13 +107,13 @@ export function createCheckedCalls(options: CheckedCallsOptions): OnHost {
 			: new KantelError("not_supported", message);
 	};
 
-	const requireGitSigning = async (hostId: string, params: object, known?: HostRecord, boot = false): Promise<void> => {
+	const requireGitSigning = async (hostId: string, params: object, read: ReadHost, boot: boolean): Promise<void> => {
 		const hasSigning =
 			(params as { gitSigning?: HostGitSigning }).gitSigning !== undefined ||
 			((params as { signing?: HostGitSigning | null }).signing !== undefined &&
 				(params as { signing?: HostGitSigning | null }).signing !== null);
 		if (!hasSigning) return;
-		const host = known ?? (await store.getHost(hostId));
+		const host = await read();
 		if (host !== undefined && supportsGitSigning(host)) return;
 		const message = `The host ${host?.name ?? hostId} doesn't support host-side Git signing; upgrade its kantel-host`;
 		throw boot
@@ -127,10 +130,21 @@ export function createCheckedCalls(options: CheckedCallsOptions): OnHost {
 	): Promise<T> => {
 		// A boot puts a sandbox on a host: when that host can't take it, the error says why, as a placement's does.
 		const boot = BOOTS.has(method);
-		await requireEnforced(hostId, params, known, boot);
-		await requireGitSigning(hostId, params, known, boot);
+		// Read once for every check, and only for one that needs it: nothing is waited for between them.
+		let reading: Promise<HostRecord | undefined> | undefined;
+		const read: ReadHost = async () => {
+			if (known !== undefined) return known;
+			reading ??= store.getHost(hostId);
+			return reading;
+		};
+		await requireEnforced(hostId, params, read, boot);
+		await requireGitSigning(hostId, params, read, boot);
 		try {
-			return await hub.call<T>(hostId, method, await withoutKey(hostId, params, known), callOptions);
+			const sent = await withoutKey(params, read);
+			// Its send goes by the same read. Not by `known`, which its caller read before placing by it, and perhaps before
+			// waiting for the host.
+			const host = await reading;
+			return await hub.call<T>(hostId, method, sent, host === undefined ? callOptions : { ...callOptions, host });
 		} catch (error) {
 			const converted = kantelErrorFromHost(error);
 			// Only a boot that never reached its host is a placement refused (`host_unavailable`): one sent whose host went

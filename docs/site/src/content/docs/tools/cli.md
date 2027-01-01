@@ -211,6 +211,7 @@ A detached command keeps running after `kantel` answers. Follow it, see what is 
 cmd=$(kantel exec sbx_g2yy5jhyqr -d -- 'cd app && npm run dev')
 kantel logs sbx_g2yy5jhyqr              # the newest command's output so far, then more as it comes; Ctrl-C stops following
 kantel logs sbx_g2yy5jhyqr "$cmd"       # one command's, as kantel attach does
+kantel logs sbx_g2yy5jhyqr --tail 50 --no-follow   # its last 50 lines, without waiting for more
 kantel ps sbx_g2yy5jhyqr                # the sandbox's commands, newest first
 kantel kill sbx_g2yy5jhyqr "$cmd"
 ```
@@ -219,7 +220,12 @@ kantel kill sbx_g2yy5jhyqr "$cmd"
 
 A kill can't arrive while the sandbox's host is out of reach, or while the sandbox is paused. `kantel kill` then says the command may still be running, and `kantel ps` shows it: kill it again once the host is back. On a paused sandbox, the kill goes as it resumes.
 
-`logs` and `attach` exit with the command's exit code once it ends. They print all Kantel keeps of the output: up to 64 MiB of each stream from a microVM, and the first 1 MiB from an isolate or a microVM whose host runs an older kantel-host ([what is kept, and where](/sandboxes/commands-and-files/#read-output-past-1-mib)). `kantel` says when some was cut: send a job's output to a file and copy the file out when it writes more than that.
+`logs` and `attach` exit with the command's exit code once it ends. Both take two flags:
+
+- `--no-follow` prints what there is now and stops. It exits with the code of a command that has ended, and `0` for one still running, which it says on stderr. A script that needs to tell them apart reads `state` and `exitCode` from `--no-follow --json`.
+- `--tail <n>` starts from the last `n` lines of the command's stdout, and of its stderr, and follows on from there. It looks at no more than the last 1 MiB of each, and reads only as much of it as those lines need. `--tail 0` starts with what comes next.
+
+They print all Kantel keeps of the output: up to 64 MiB of each stream from a microVM, and the first 1 MiB from an isolate or a microVM whose host runs an older kantel-host ([what is kept, and where](/sandboxes/commands-and-files/#read-output-past-1-mib)). `kantel` says when some was cut: send a job's output to a file and copy the file out when it writes more than that.
 
 `kantel exec` starts every command by its ID and follows it, so a command keeps running when its sandbox's host reconnects to Kantel or Kantel's gateway restarts, and `exec` and `attach` carry on following it, its output still coming as it is written. If `kantel` can't reach Kantel for two minutes, its own connection reset included, it stops following and exits `1` with the command's ID, which may still be running: `kantel attach <sandbox> <command>` picks it up again, from its output so far. If the start itself gets no answer, `kantel` can't know the ID and says so: `kantel ps <sandbox>` lists the command if it started. A host on a kantel-host from before this ends its commands when it reconnects, and says so in the command's stderr.
 
@@ -349,7 +355,7 @@ When Kantel can't be reached, or a proxy in front of it fails (a 502, 503 or 504
 | --- | --- |
 | Signing in | `login [--key-stdin] [--no-browser] [--wait] [--account-key]`, `logout`, `whoami`, `token list`, `token create [--preset] [--scope]… [--only <account>]…`, `token revoke` |
 | [Accounts and organisations](/accounts/organisations/) | `org list`, `org use <account>`, `org show`, `org create [--visibility] [--use]`, `org join`, `org set`, `org usage [--days]`, `org leave --yes`, `org delete --yes`, `member list`, `member role`, `member rm`, `invite list`, `invite create [--email] [--role]`, `invite revoke` |
-| [Sandboxes](/sandboxes/lifecycle/) | `new [--size S \| --vcpus N --memory GB]`, `sizes`, `list [--all] [--mine] [--every-account]`, `info`, `start`, `stop [--pause]`, `resume`, `recover`, `fork [--count N]`, `delete --yes`, `extend <sandbox> <minutes>`, `usage` |
+| [Sandboxes](/sandboxes/lifecycle/) | `new [--size S \| --vcpus N --memory GB]`, `sizes`, `list [--all] [--mine] [--every-account]`, `info`, `start`, `stop [--pause]`, `resume`, `recover`, `fork [--count N]`, `delete --yes`, `extend <sandbox> <minutes>`, `rename <sandbox> <name>`, `usage` |
 | [Commands](/sandboxes/commands-and-files/) | `exec [-d] [--timeout <s>]`, `attach`, `ps`, `kill` |
 | [Files](/sandboxes/commands-and-files/) | `scp [-r]`, `push`, `sync --git`, `files ls`, `files cat`, `files put`, `files get`, `files rm` |
 | [GitHub Actions runners](/sandboxes/github-runners/) | `runners list`, `runners show [github]`: the queue, the runners and why jobs wait |

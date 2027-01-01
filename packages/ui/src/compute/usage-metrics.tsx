@@ -19,7 +19,7 @@ import { ReconnectIcon } from "../primitives/lucide.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import { Tooltip } from "../primitives/tooltip.tsx";
 import type { Sandbox, SandboxesSource, SandboxProcess, UsagePoint, UsageRange, UsageSeries } from "./compute-model.ts";
-import { gbText } from "./live-usage.ts";
+import { gbText, mergeSeries, untilNextRead } from "./live-usage.ts";
 import {
 	ChartShape,
 	chartPart,
@@ -367,16 +367,21 @@ type Read<T> =
 	| { readonly status: "error"; readonly error: unknown; readonly value?: T }
 	| { readonly status: "ready"; readonly value: T };
 
-/** `load` now and every `pollMs` while mounted and the tab is shown; a failed read keeps the last answer. */
-function usePolled<T>(
-	load: (() => Promise<T>) | undefined,
+/**
+ * `load` now and every `pollMs` while mounted and the tab is shown (undefined: not again), given the last answer, which a
+ * failed read keeps. One that `isLast` is the last asked for.
+ */
+export function usePolled<T>(
+	load: ((last: T | undefined) => Promise<T>) | undefined,
 	key: string,
-	pollMs: number,
+	pollMs: number | undefined,
+	isLast: (value: T) => boolean = () => false,
 ): Read<T> & { reload: () => void } {
 	const [state, setState] = useState<Read<T>>({ status: "loading" });
 	const [generation, setGeneration] = useState(0);
 	const latest = useRef(load);
 	latest.current = load;
+	const kept = useRef<{ readonly key: string; readonly value: T }>(undefined);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `key` is what's read, `generation` a read again.
 	useEffect(() => {
 		setState({ status: "loading" });
@@ -387,16 +392,21 @@ function usePolled<T>(
 		if (read === undefined) return;
 		let live = true;
 		let timer: ReturnType<typeof setTimeout> | undefined;
+		const again = () => {
+			// At the same moments as the page's graphs, so that one request answers them all.
+			if (pollMs !== undefined) timer = setTimeout(tick, untilNextRead(pollMs));
+		};
 		const tick = () => {
 			if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-				timer = setTimeout(tick, pollMs);
+				timer = setTimeout(tick, pollMs ?? PROCESSES_POLL_MS);
 				return;
 			}
-			read().then(
+			read(kept.current?.key === key ? kept.current.value : undefined).then(
 				(value) => {
 					if (!live) return;
+					kept.current = { key, value };
 					setState({ status: "ready", value });
-					timer = setTimeout(tick, pollMs);
+					if (!isLast(value)) again();
 				},
 				(error: unknown) => {
 					if (!live) return;
@@ -405,7 +415,7 @@ function usePolled<T>(
 							? { status: "error", error }
 							: { status: "error", error, value: current.value },
 					);
-					timer = setTimeout(tick, pollMs);
+					again();
 				},
 			);
 		};
@@ -418,17 +428,28 @@ function usePolled<T>(
 	return { ...state, reload: () => setGeneration((value) => value + 1) };
 }
 
-/** A sandbox's history over a range, from its source: its own history read, else what the live read has. */
-const historyRead = (source: SandboxesSource, id: string, range: UsageRange) => {
-	if (source.usageHistory !== undefined) {
-		const read = source.usageHistory;
-		return () => read(id, range);
-	}
-	if (source.usageSeries !== undefined) {
-		const read = source.usageSeries;
-		return () => read(id, Date.now() - RANGES[range].spanMs);
-	}
-	return undefined;
+/**
+ * A sandbox's history over a range, from its source: its own history read, else what the live read has. An hour's points
+ * are the live read's own, so once it has been read only what is newer is.
+ */
+export const historyRead = (source: SandboxesSource, { id, accountId }: Sandbox, range: UsageRange) => {
+	const { usageHistory: history, usageSeries: live } = source;
+	const { spanMs } = RANGES[range];
+	const whole =
+		history !== undefined
+			? () => history(id, range)
+			: live !== undefined
+				? () => live(id, Date.now() - spanMs, accountId)
+				: undefined;
+	if (whole === undefined) return undefined;
+	return async (last?: UsageSeries): Promise<UsageSeries> => {
+		const newest = range === "1h" ? last?.points.at(-1)?.at : undefined;
+		if (live === undefined || newest === undefined) return whole();
+		const merged = mergeSeries(last, await live(id, newest, accountId), spanMs);
+		// The hour goes on where no reading has come since (its host is away): what has left it goes.
+		const from = Date.now() - spanMs;
+		return { ...merged, points: merged.points.filter((point) => point.at > from) };
+	};
 };
 
 /** What the four say now, from the newest readings. */
@@ -612,6 +633,7 @@ function Processes({ sandbox, source }: { sandbox: Sandbox; source: SandboxesSou
 		running && list !== undefined ? async () => (await list(sandbox.id)) ?? null : undefined,
 		`${sandbox.id}/${running}`,
 		PROCESSES_POLL_MS,
+		(value) => value === null,
 	);
 	return <ProcessesSection sandbox={sandbox} listed={list !== undefined} read={read} />;
 }
@@ -696,8 +718,13 @@ export function MetricsBody({
 	source: SandboxesSource;
 	range: UsageRange;
 }) {
-	const load = historyRead(source, sandbox.id, range);
-	const read = usePolled(load, `${sandbox.id}/${range}`, historyPollMs(range));
+	const load = historyRead(source, sandbox, range);
+	// One that isn't running has no more to come.
+	const read = usePolled(
+		load,
+		`${sandbox.id}/${range}`,
+		sandbox.state === "running" ? historyPollMs(range) : undefined,
+	);
 	const [hidden, setHidden] = useState<ReadonlySet<MetricKey>>(new Set());
 	const series = read.status === "loading" ? undefined : read.value;
 	const to = Math.max(Date.now(), series?.points.at(-1)?.at ?? 0);

@@ -268,7 +268,7 @@ func snapshots() cli.Section {
 					name = *snapshot.Name
 				}
 				c.Emit(raw, snapshot, func() string {
-					return fmt.Sprintf("Saved %s (%s).\n  Start from it:  kantel new --from %s", name, snapshot.ID, name)
+					return fmt.Sprintf("Saved %s (%s).\n  Start from it:  kantel new --from %s", name, snapshot.ID, ShellQuote(name))
 				})
 				return nil
 			},
@@ -292,7 +292,7 @@ func snapshots() cli.Section {
 				if err != nil {
 					return err
 				}
-				next := More(list.NextCursor, "kantel snapshot files "+snapshotID+" "+list.Path)
+				next := More(list.NextCursor, commandFor("kantel snapshot files", []string{snapshotID, list.Path}))
 				c.Emit(raw, list, func() string { return fileTable(c, list) + next })
 				return nil
 			},
