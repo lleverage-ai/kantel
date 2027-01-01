@@ -58,13 +58,14 @@ export function createPersonDeletion(options: PersonDeletionOptions): PersonDele
 			if (token.revokedAt === undefined) await store.personalTokens.put({ ...token, revokedAt: now() });
 		}
 
-		for (const accountId of personal) await clearAccount(accountId, job, hold);
 		// They leave each organisation as anyone does: their private sandboxes stay, stopped. What that leaves to do is
-		// written down with it, as later passes no longer find their membership.
+		// written down with it, as later passes no longer find their membership. Before their own accounts, which may wait
+		// for a host that is away: nobody else is to wait for it too.
 		const principal = principalOf(job);
 		for (const member of memberships) {
 			if (!personal.has(member.accountId)) await depart(member, principal);
 		}
+		for (const accountId of personal) await clearAccount(accountId, job, hold);
 		// And the answers kept for their retries (`once`), theirs, their keys' and their tokens': some hold what they made.
 		await forgetAnswers(store, [
 			`user:${userId}:`,
