@@ -66,16 +66,18 @@ func fields(s Styler, rows []Field, plainKeys bool) string {
 	return strings.Join(out, "\n")
 }
 
+// span is a time in its largest unit, rounded first: a second short of an hour is 1h, not 60m.
 func span(seconds float64) string {
+	s, m, h := math.Round(seconds), math.Round(seconds/60), math.Round(seconds/3600)
 	switch {
-	case seconds < 60:
-		return fmt.Sprintf("%ds", int(math.Max(0, math.Round(seconds))))
-	case seconds < 3600:
-		return fmt.Sprintf("%dm", int(math.Round(seconds/60)))
-	case seconds < 86400:
-		return fmt.Sprintf("%dh", int(math.Round(seconds/3600)))
+	case s < 60:
+		return fmt.Sprintf("%.0fs", math.Max(0, s))
+	case m < 60:
+		return fmt.Sprintf("%.0fm", m)
+	case h < 24:
+		return fmt.Sprintf("%.0fh", h)
 	}
-	return fmt.Sprintf("%dd", int(math.Round(seconds/86400)))
+	return fmt.Sprintf("%.0fd", math.Round(seconds/86400))
 }
 
 // Ago is how long ago an epoch-millisecond time was, such as `5m ago`.
@@ -96,18 +98,25 @@ func Until(at int64, now time.Time) string {
 	return "in " + span(seconds)
 }
 
-// Duration is seconds as `1h 5m`.
+// Duration is seconds as `1h 5m`, or `1h` on the hour: a time is written as a flag takes one.
 func Duration(seconds float64) string {
 	whole := int(math.Round(seconds))
-	h, m := whole/3600, (whole%3600)/60
+	h, m, s := whole/3600, (whole%3600)/60, whole%60
 	switch {
-	case h > 0:
+	case h > 0 && m > 0:
 		return fmt.Sprintf("%dh %dm", h, m)
+	case h > 0:
+		return fmt.Sprintf("%dh", h)
+	case m > 0 && s > 0:
+		return fmt.Sprintf("%dm %ds", m, s)
 	case m > 0:
-		return fmt.Sprintf("%dm %ds", m, whole%60)
+		return fmt.Sprintf("%dm", m)
 	}
-	return fmt.Sprintf("%ds", whole)
+	return fmt.Sprintf("%ds", s)
 }
+
+// Tenths is a short time to a tenth of a second, such as `21.4s`.
+func Tenths(seconds float64) string { return fmt.Sprintf("%.1fs", seconds) }
 
 // Bytes is a size such as `1.5 MiB`.
 func Bytes(size float64) string {

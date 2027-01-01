@@ -211,7 +211,7 @@ func runExec(c *cli.Context) error {
 	if result.State == api.CommandStateTimedOut {
 		after := ""
 		if seconds != nil {
-			after = fmt.Sprintf(" after %d s", *seconds)
+			after = " after " + cli.Duration(float64(*seconds))
 		}
 		c.Note("kantel: the command timed out" + after + " and was killed")
 	}

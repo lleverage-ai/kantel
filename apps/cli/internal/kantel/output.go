@@ -130,7 +130,7 @@ func (t *outputTail) more(c *cli.Context, client *api.Client, sandboxID, command
 			}
 			why := transient(err)
 			if deadline {
-				why = fmt.Sprintf("Kantel didn't answer within %d s", int(followLook.Seconds()))
+				why = "Kantel didn't answer within " + cli.Duration(followLook.Seconds())
 			}
 			if why != "" && !final && !t.once {
 				// Asked again at the next look.
