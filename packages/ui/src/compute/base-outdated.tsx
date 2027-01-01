@@ -1,6 +1,6 @@
-// A sandbox's or a saved snapshot's base image when a newer one is out: a small badge, amber, or red when the newer
-// one has security fixes, with the versions and how far behind it is in its tooltip. The Sandboxes list, a sandbox's
-// page and the Snapshots page show the same one. Kantel never patches a running sandbox; it moves to the latest base
+// A sandbox's or a saved snapshot's base image when a newer one is out: a small amber badge, as all that
+// works but is out of date has, with whether security fixes wait, the versions and how far behind it is in its tooltip.
+// The Sandboxes list, a sandbox's page and the Snapshots page show the same one. Kantel never patches a running sandbox; it moves to the latest base
 // when it restarts on it, and a snapshot only by saving a new one.
 
 import { agoText, plural } from "../primitives/format.ts";
@@ -18,7 +18,7 @@ export function behindText(behind: { readonly days: number; readonly versions: n
 	return parts.length === 0 ? "under a day behind" : `${parts.join(", ")} behind`;
 }
 
-/** What it says for itself, and to a screen reader: what its colour does. */
+/** What it says for itself, and to a screen reader: its colour is the same with security fixes waiting. */
 export const baseOutdatedLabel = (base: SandboxBase): string =>
 	base.security === true ? "Base outdated, with security fixes waiting" : "Base outdated";
 
@@ -45,8 +45,7 @@ export function baseOutdatedTitle(
 }
 
 /**
- * "Base outdated", amber, or red when the newer base has security fixes, as its name says too, with the versions in its
- * tooltip. Nothing for a base that's current, or none. Not inside a link (`TipMark`).
+ * "Base outdated", with whether security fixes wait and the versions in its tooltip. Nothing for a base that's current, or none. Not inside a link (`TipMark`).
  */
 export function BaseOutdatedBadge({
 	base,
@@ -63,14 +62,13 @@ export function BaseOutdatedBadge({
 	compact?: boolean;
 }) {
 	if (base?.outdated !== true) return null;
-	const security = base.security === true;
 	return (
 		<TipMark
 			label={baseOutdatedLabel(base)}
 			content={baseOutdatedTitle(base, subject, now)}
-			className={`kt-base-outdated ${compact ? (security ? "text-status-error" : "text-status-approval") : ""}`}
+			className={`kt-base-outdated ${compact ? "text-status-approval" : ""}`}
 		>
-			{compact ? <AlertIcon size="sm" /> : <Badge tone={security ? "error" : "approval"}>Base outdated</Badge>}
+			{compact ? <AlertIcon size="sm" /> : <Badge tone="approval">Base outdated</Badge>}
 		</TipMark>
 	);
 }

@@ -69,6 +69,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequestTimingLogger, secretsKeyMissing } from "@kantel/compute";
 import { systemContext } from "@kantel/contracts";
+import { failureKind, failurePlace } from "@kantel/contracts/failure-log";
 import { createAuthenticator } from "@kantel/identity/authenticator";
 import { oauthClientsFromEnv } from "@kantel/identity/oauth";
 import { kantelSessionProvider } from "@kantel/identity/otp";
@@ -326,6 +327,11 @@ export async function serveGateway(cfg = gatewayConfig()) {
 	};
 	process.on("SIGTERM", shutdown);
 	process.on("SIGINT", shutdown);
+	// A failure nothing waited for would end the process, and every host's link and request with it. It is a bug to fix
+	// where it is, and logged for that. One as the gateway starts, before this, still ends it.
+	process.on("unhandledRejection", (error) => {
+		console.error(`[gateway] a failure nothing waited for (${failureKind(error)})${failurePlace(error)}`);
+	});
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

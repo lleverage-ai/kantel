@@ -59,6 +59,12 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 			]);
 			const byId = new Map(records.map((record) => [record.id, record]));
 			const writes: Promise<void>[] = [];
+			// Waited for together at the end, other reads awaited meanwhile: one that fails before that is no failure nobody
+			// handles, which ends a gateway's process.
+			const write = (written: Promise<void>): void => {
+				written.catch(() => undefined);
+				writes.push(written);
+			};
 			let templateInputsChanged = false;
 			hostMemory.clear();
 			poolsRead = allPools;
@@ -168,7 +174,7 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 					byId.set(host.id, next);
 					if (hostChanged(known, next)) {
 						if (hostTemplateChanged(known, next)) templateInputsChanged = true;
-						writes.push(store.hosts.update(host.id, refresh, known).then(kept));
+						write(store.hosts.update(host.id, refresh, known).then(kept));
 					}
 					continue;
 				}
@@ -197,7 +203,7 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 				};
 				byId.set(host.id, joined);
 				// Another gateway saw it first: refresh what that one wrote.
-				writes.push(
+				write(
 					store.hosts
 						.insert(joined)
 						.then(async (inserted) => (inserted ? undefined : kept(await store.hosts.update(host.id, refresh)))),
@@ -215,7 +221,7 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 				if (poolId !== undefined && poolId !== record.poolId) {
 					templateInputsChanged = true;
 					byId.set(record.id, { ...(byId.get(record.id) ?? record), poolId });
-					writes.push(
+					write(
 						store.hosts
 							.update(
 								record.id,
@@ -228,7 +234,7 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 				if (advertised.has(record.id) || record.state !== "online") continue;
 				templateInputsChanged = true;
 				byId.set(record.id, { ...(byId.get(record.id) ?? record), state: "unreachable" });
-				writes.push(
+				write(
 					store.hosts
 						.update(
 							record.id,
