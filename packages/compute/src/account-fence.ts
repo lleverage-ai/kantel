@@ -6,7 +6,14 @@ import { KantelError } from "@kantel/contracts";
 import { type Acting, ownerRemains, type Principal, roleNow } from "./auth.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
-import type { ComputeStore, StoredAccount, StoredApiKey, StoredSandbox, StoredSnapshot } from "./store.ts";
+import {
+	accountClosed,
+	type ComputeStore,
+	type StoredAccount,
+	type StoredApiKey,
+	type StoredSandbox,
+	type StoredSnapshot,
+} from "./store.ts";
 
 export interface AccountFenceOptions {
 	readonly store: ComputeStore;
@@ -56,8 +63,6 @@ export function createAccountFence(options: AccountFenceOptions): AccountFence {
 		const account = await reading;
 		return account !== undefined && account.closedAt === undefined && account.closingAt === undefined;
 	}
-
-	const accountClosed = (): KantelError => new KantelError("conflict", "This account is being deleted");
 
 	/** What a key made by a call in `acting`'s account keeps of the membership it is made under; none in a personal one. */
 	const boundTo = ({ account, membership }: Acting): Pick<StoredApiKey, "membership"> =>

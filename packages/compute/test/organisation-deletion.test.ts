@@ -11,6 +11,7 @@ import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type Collection, type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
+import { landLate } from "./accounts-fixture.ts";
 import { whole } from "./whole.ts";
 
 const PEOPLE: { readonly [token: string]: PersonIdentity } = {
@@ -268,14 +269,16 @@ describe.each(STORES)("deleting an organisation, stored in $name", sqlTimeout, (
 	it("clears in its last pass what writes already under way stored after its first, and isn't done until it has", async () => {
 		const { store, clock, account, tom, gateway } = await setup();
 		await tom.deleteOrganisation(account);
-		await store.invites.put({
-			id: "inv_late",
-			accountId: account,
-			role: "owner",
-			codeHash: "late",
-			expiresAt: clock.now + 1e9,
-			createdAt: clock.now,
-		});
+		await landLate(store, account, () =>
+			store.invites.put({
+				id: "inv_late",
+				accountId: account,
+				role: "owner",
+				codeHash: "late",
+				expiresAt: clock.now + 1e9,
+				createdAt: clock.now,
+			}),
+		);
 		await store.members.put({
 			id: `${account}:usr_ann`,
 			accountId: account,
@@ -283,14 +286,16 @@ describe.each(STORES)("deleting an organisation, stored in $name", sqlTimeout, (
 			role: "owner",
 			joinedAt: clock.now,
 		});
-		await store.bucketSources.put({
-			id: "src_late",
-			accountId: account,
-			name: "late",
-			provider: "s3",
-			bucket: "late",
-			createdAt: clock.now,
-		});
+		await landLate(store, account, () =>
+			store.bucketSources.put({
+				id: "src_late",
+				accountId: account,
+				name: "late",
+				provider: "s3",
+				bucket: "late",
+				createdAt: clock.now,
+			}),
+		);
 		// A gateway whose deletes of it come to nothing says so rather than calling it done.
 		const failing = gateway({ bucketSources: { ...store.bucketSources, delete: async () => true } });
 		clock.now += 15 * 60_000;
@@ -306,11 +311,11 @@ describe.each(STORES)("deleting an organisation, stored in $name", sqlTimeout, (
 		const { store, clock, account, tom, api, gateway } = await setup();
 		const late = (id: string) => ({ id, accountId: account, samples: [{ at: clock.now, cpu: 0.1, memoryMb: 1 }] });
 		await tom.deleteOrganisation(account);
-		// By this version, however late: taken out again as it lands.
+		// Once the account has closed, nothing lands.
 		await expect(api.store.sandboxSamples.insert(late("sbx_late"))).rejects.toThrow("being deleted");
 		expect(await store.sandboxSamples.get("sbx_late")).toBeUndefined();
-		// By a gateway that stopped before it could: cleared by the last pass, which isn't done until they are.
-		await store.sandboxSamples.put(late("sbx_stray"));
+		// Those of a write that began before: cleared by the last pass, which isn't done until they are.
+		await landLate(store, account, () => store.sandboxSamples.put(late("sbx_stray")));
 		const failing = gateway({ deleteAccountHistory: async () => 0 });
 		clock.now += 15 * 60_000;
 		await failing.api.service.runDuties();

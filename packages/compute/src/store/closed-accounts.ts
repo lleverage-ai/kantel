@@ -1,167 +1,93 @@
 /**
- * The store as the service has it: what an account keeps beside its sandboxes is refused once the account has closed.
+ * What an account keeps beside its sandboxes, which it is given no new record of once it has closed. The write itself
+ * asks: in memory here, and in SQL by one condition on the account's row (`ACCOUNT_OPEN`).
+ *
+ * So nothing lands after its deletion's last pass, whatever becomes of the gateway that sent it. SQLite (a Durable
+ * Object's, and D1) has one writer at a time, so a write comes before the close, and the deletion finds it, or after, and
+ * is refused. On Postgres one may have begun just before the close is committed and land just after: nothing waits for a
+ * lock on the account's row, which every event would take, as the deletion's last pass, ten minutes after its first
+ * (`DELETION_LAST_PASS_MS`), finds what those statements left.
+ *
+ * Only a new record is held: a change is made only to one that is there, which the deletion finds as it is.
  */
 import { KantelError } from "@kantel/contracts";
 import type { ComputeStore } from "../store.ts";
-import type { StoredEvent } from "./events.ts";
+import type { StoredAccount } from "./accounts.ts";
+import type { Collection } from "./collection.ts";
 import { OPERATOR_POOLS } from "./hosts.ts";
-import type { PolicyCollection } from "./policy-changes.ts";
-import type { Says } from "./sandboxes.ts";
-import { stickyDiskNameId } from "./sticky-disks.ts";
-
-/** Refused: the account a write is for has closed (its person deleted their account) or gone. */
-export const ACCOUNT_CLOSED_MESSAGE = "This account is being deleted";
+import type { MemoryTable } from "./memory.ts";
 
 /**
- * The store, with the records an account keeps beside its sandboxes (environments, bucket sources, webhooks and their
- * deliveries, telemetry, proxy settings, join tokens, pools, events and their outbox, GitHub runner integrations and their jobs, new sticky disks, sandboxes' samples) fenced against its deletion: a write is checked once it
- * has landed, and one that landed in an account that has closed or gone is taken out again and refused. So a write
- * already under way when the account closed, however late it lands, never leaves a record behind, and an update never
- * brings a deleted record back (`update` writes only a record that is there). Sandboxes, snapshots and commands have
- * fences of their own, which know their lifecycles. Events, written on every sandbox's change, are checked behind the
- * write, so the caller waits no longer; one that landed in a closed account is still taken out again.
+ * The kinds held so, and the field that has each one's account. Sandboxes, snapshots and commands have fences of their
+ * own, which know their lifecycles; an event and its outbox record are held where they are written (`EventWrites`).
  */
-export function fenceClosedAccounts(store: ComputeStore): ComputeStore {
-	const open = async (accountId: string) => {
-		const account = await store.accounts.get(accountId);
+const HELD = {
+	environments: "accountId",
+	bucketSources: "accountId",
+	webhooks: "accountId",
+	deliveries: "accountId",
+	joinTokens: "accountId",
+	invites: "accountId",
+	fileUrls: "accountId",
+	sandboxSamples: "accountId",
+	githubRunners: "accountId",
+	githubRunnerJobs: "accountId",
+	githubRunnerMachines: "accountId",
+	pools: "owner",
+	telemetry: "id",
+	proxies: "id",
+} as const satisfies { readonly [kind in keyof ComputeStore]?: string };
+
+/** The account that must be open for a new record of this kind; none for the deployment's own, or a kind not held. */
+export function accountHolding(kind: string, record: object): string | undefined {
+	const field = (HELD as { readonly [kind: string]: string | undefined })[kind];
+	const account = field === undefined ? undefined : (record as { readonly [field: string]: unknown })[field];
+	return typeof account === "string" && account !== OPERATOR_POOLS ? account : undefined;
+}
+
+/** What a write is refused with whose account has closed (its person deleted their account) or gone. */
+export const accountClosed = (): KantelError => new KantelError("conflict", "This account is being deleted");
+
+/** Whether an account, by its ID, is open, in memory. */
+export const memoryOpen =
+	(accounts: MemoryTable<StoredAccount>) =>
+	(accountId: string): boolean => {
+		const account = accounts.records.get(accountId);
 		return account !== undefined && account.closedAt === undefined;
 	};
-	function fenced<T extends { readonly id: string }>(
-		collection: PolicyCollection<T>,
-		accountOf: (record: T) => string | undefined,
-		/**
-		 * Check the account after the write without making the caller wait for it: no round trip added, for writes on a hot
-		 * path. A record that landed in a closed account is still taken out again, a moment later.
-		 */
-		behind = false,
-		/**
-		 * Fence changes to records that exist, not only new ones. Off for records whose own cleanup must outlive the
-		 * account's closing (GitHub runners: their leases and ending runners), which a closed account's writes can't add to.
-		 */
-		updates = true,
-	): PolicyCollection<T> {
-		const refuse = async (record: T): Promise<never> => {
-			await collection.delete(record.id).catch(() => false);
-			throw new KantelError("conflict", ACCOUNT_CLOSED_MESSAGE);
-		};
-		const check = async (record: T | undefined): Promise<void> => {
-			const accountId = record === undefined ? undefined : accountOf(record);
-			if (record === undefined || accountId === undefined || (await open(accountId))) return;
-			await refuse(record);
-		};
-		return {
-			get: (id) => collection.get(id),
-			list: (where, anyOf) => collection.list(where, anyOf),
-			listNewest: (where, options) => collection.listNewest(where, options),
-			hasAny: (where, options) => collection.hasAny(where, options),
-			delete: (id, owes) => collection.delete(id, owes),
-			deleteIf: (id, should) => collection.deleteIf(id, should),
-			async put(record) {
-				await collection.put(record);
-				if (behind) {
-					check(record).catch(() => undefined);
-					return;
-				}
-				await check(record);
-			},
-			async insert(record, owes) {
-				const inserted = await collection.insert(record, owes);
-				if (inserted) await check(record);
-				return inserted;
-			},
-			async update(id, change, expected, owes) {
-				const updated = await collection.update(id, change, expected, owes);
-				if (updates) await check(updated);
-				return updated;
-			},
-		};
-	}
-	// An event that landed in a closed account is taken out again, its outbox record first. Behind the write: one is
-	// written on every sandbox's change, so a read more, but no round trip more for the caller.
-	const holdEvent = (event: StoredEvent): void => {
-		open(event.accountId)
-			.then(async (yes) => {
-				if (yes) return;
-				await store.eventOutbox.delete(event.id);
-				await store.events.delete(event.id);
-			})
-			.catch(() => undefined);
+
+/** The memory store with its new records held: asked and written in one turn, so no close comes between. */
+export function memoryHeld(store: ComputeStore, open: (accountId: string) => boolean): ComputeStore {
+	const hold = (accountId: string | undefined) => {
+		if (accountId !== undefined && !open(accountId)) throw accountClosed();
 	};
-	const heldSays = (says: Says | undefined): Says | undefined =>
-		says && {
-			events: (written, was) => says.events(written, was),
-			stored(event, sandbox, wanted) {
-				holdEvent(event);
-				return says.stored(event, sandbox, wanted);
+	const held = Object.keys(HELD).map((kind) => {
+		const collection = store[kind as keyof typeof HELD] as Collection<{ readonly id: string }>;
+		const { put, insert }: typeof collection = collection;
+		const writes: Pick<typeof collection, "put" | "insert"> = {
+			async put(record) {
+				hold(accountHolding(kind, record));
+				return put(record);
+			},
+			async insert(record, ...owes) {
+				hold(accountHolding(kind, record));
+				return insert(record, ...owes);
 			},
 		};
-	const byAccount = <T extends { readonly accountId?: string }>(record: T) => record.accountId;
-	const isAccount = <T extends { readonly id: string }>(record: T) => record.id;
+		return [kind, { ...collection, ...writes }];
+	});
 	return {
 		...store,
-		environments: fenced(store.environments, byAccount),
-		bucketSources: fenced(store.bucketSources, byAccount),
-		webhooks: fenced(store.webhooks, byAccount),
-		deliveries: fenced(store.deliveries, byAccount),
-		completeDelivery: async (deliveryId, webhookId, apply) => {
-			const updated = await store.completeDelivery(deliveryId, webhookId, apply);
-			if (updated !== undefined && !(await open(updated.accountId))) {
-				await store.deliveries.delete(updated.id).catch(() => false);
-				await store.webhooks.delete(webhookId).catch(() => false);
-				throw new KantelError("conflict", ACCOUNT_CLOSED_MESSAGE);
-			}
-			return updated;
+		...Object.fromEntries(held),
+		async connectGithubRunners(record, key) {
+			hold(record.accountId);
+			return store.connectGithubRunners(record, key);
 		},
-		joinTokens: fenced(store.joinTokens, byAccount),
-		pools: fenced(store.pools, (pool) => (pool.owner === OPERATOR_POOLS ? undefined : pool.owner)),
-		// Written on every sandbox's change, so checked behind the write: one read more, no round trip more for the caller.
-		events: fenced(store.events, byAccount, true),
-		eventOutbox: fenced(store.eventOutbox, byAccount),
-		eventWrites: {
-			async put(event) {
-				const wanted = await store.eventWrites.put(event);
-				holdEvent(event);
-				return wanted;
-			},
-		},
-		sandboxes: {
-			get: (id) => store.sandboxes.get(id),
-			list: (where, anyOf) => store.sandboxes.list(where, anyOf),
-			listNewest: (where, options) => store.sandboxes.listNewest(where, options),
-			hasAny: (where, options) => store.sandboxes.hasAny(where, options),
-			put: (record) => store.sandboxes.put(record),
-			insert: (record) => store.sandboxes.insert(record),
-			update: (id, change, expected, says) => store.sandboxes.update(id, change, expected, heldSays(says)),
-			delete: (id) => store.sandboxes.delete(id),
-			deleteIf: (id, should) => store.sandboxes.deleteIf(id, should),
-		},
-		sandboxSamples: fenced(store.sandboxSamples, byAccount),
-		// Keyed by their account.
-		telemetry: fenced(store.telemetry, isAccount),
-		proxies: fenced(store.proxies, isAccount),
-		// New ones only: their cleanup (leases, ending runners) runs on while their account closes, and consumes them. One
-		// stored with its key (`connectGithubRunners`) is held as the key is (`holdKey`).
-		githubRunners: fenced(store.githubRunners, byAccount, false, false),
-		githubRunnerJobs: fenced(store.githubRunnerJobs, byAccount, true),
-		githubRunnerMachines: fenced(store.githubRunnerMachines, byAccount, false, false),
-		stickyDisks: fenced(store.stickyDisks, byAccount),
-		stickyDiskVersions: fenced(store.stickyDiskVersions, byAccount),
-		stickyDiskNames: fenced(store.stickyDiskNames, byAccount),
-		// A new disk only. Tombstones aren't fenced: an account's teardown writes them after it has closed, and they
-		// outlive it, so hosts that were away still have the disk's versions deleted (`STICKY_TOMBSTONE_MS`). A commit
-		// needs a live disk, and the teardown tombstones every disk before it reads their versions.
 		stickyDiskWrites: {
 			...store.stickyDiskWrites,
 			async create(disk) {
-				const created = await store.stickyDiskWrites.create(disk);
-				if (created && !(await open(disk.accountId))) {
-					await store.stickyDiskNames
-						.deleteIf(stickyDiskNameId(disk.accountId, disk.name), (claim) => claim.diskId === disk.id)
-						.catch(() => false);
-					await store.stickyDisks.delete(disk.id).catch(() => false);
-					throw new KantelError("conflict", ACCOUNT_CLOSED_MESSAGE);
-				}
-				return created;
+				hold(disk.accountId);
+				return store.stickyDiskWrites.create(disk);
 			},
 		},
 	};

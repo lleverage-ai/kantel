@@ -5,7 +5,7 @@ import { nodeSqliteDatabase } from "@kantel/sql/testing";
 import { describe, expect, it, vi } from "vitest";
 import { createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
-import { createMemoryStore, type StoredTelemetry } from "../src/store.ts";
+import { type ComputeStore, createMemoryStore, type StoredTelemetry } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import {
 	createTelemetryExporter,
@@ -15,6 +15,13 @@ import {
 	otlpMetrics,
 	type TelemetryUsageSample,
 } from "../src/telemetry.ts";
+import { openAccounts } from "./accounts-fixture.ts";
+
+/** Stores an account's export settings, its account open. */
+async function takeExport(store: ComputeStore, telemetry: StoredTelemetry): Promise<void> {
+	await openAccounts(store, telemetry.id);
+	await store.telemetry.put(telemetry);
+}
 
 const event: computeSchema.Event = {
 	id: "evt_1",
@@ -104,7 +111,7 @@ describe("the OTLP payloads", () => {
 describe("the exporter", () => {
 	it("sends each account's events to its endpoint with its headers, and records the export", async () => {
 		const store = createMemoryStore();
-		await store.telemetry.put({
+		await takeExport(store, {
 			id: "acc_1",
 			accountId: "acc_1",
 			endpoint: "https://otel.example/",
@@ -170,7 +177,7 @@ describe("the exporter", () => {
 		expect(calls).toEqual([[]]);
 
 		// One that takes only logs.
-		await store.telemetry.put({
+		await takeExport(store, {
 			id: "acc_logs",
 			accountId: "acc_logs",
 			endpoint: "https://otel.example",
@@ -182,7 +189,7 @@ describe("the exporter", () => {
 		await exporter.flush();
 		expect(calls).toEqual([[], []]);
 
-		await store.telemetry.put({
+		await takeExport(store, {
 			id: "acc_metrics",
 			accountId: "acc_metrics",
 			endpoint: "https://otel.example",
@@ -213,7 +220,7 @@ describe("the exporter", () => {
 					: { batchQuery: (statements) => database.driver.batchQuery!(statements) }),
 			};
 			const store = createSqlComputeStore(driver);
-			await store.telemetry.put({
+			await takeExport(store, {
 				id: "acc_logs",
 				accountId: "acc_logs",
 				endpoint: "https://logs.example",
@@ -222,7 +229,7 @@ describe("the exporter", () => {
 				signals: ["logs"],
 				updatedAt: 0,
 			});
-			await store.telemetry.put({
+			await takeExport(store, {
 				id: "acc_metrics",
 				accountId: "acc_metrics",
 				endpoint: "https://metrics.example",
@@ -290,7 +297,7 @@ describe("the exporter", () => {
 
 			// One another gateway made in the store they share counts at the next flush, for what came before it too.
 			api.exporter.record({ event: { ...event, id: "evt_remote", accountId: "acc_remote" } });
-			await store.telemetry.put({
+			await takeExport(store, {
 				id: "acc_remote",
 				accountId: "acc_remote",
 				endpoint: "https://remote.example",
@@ -310,7 +317,7 @@ describe("the exporter", () => {
 		const store = createMemoryStore();
 		const busyCount = Math.ceil(MAX_QUEUED_TOTAL / MAX_QUEUED_PER_ACCOUNT) + 1;
 		for (let i = 0; i < busyCount; i++) {
-			await store.telemetry.put({
+			await takeExport(store, {
 				id: `acc_busy_${i}`,
 				accountId: `acc_busy_${i}`,
 				endpoint: `https://busy-${i}.example`,
@@ -320,7 +327,7 @@ describe("the exporter", () => {
 				updatedAt: 0,
 			});
 		}
-		await store.telemetry.put({
+		await takeExport(store, {
 			id: "acc_quiet",
 			accountId: "acc_quiet",
 			endpoint: "https://quiet.example",
@@ -399,7 +406,7 @@ describe("the exporter", () => {
 			["acc_slow", "https://slow.example"],
 			["acc_fast", "https://fast.example"],
 		] as const) {
-			await store.telemetry.put({
+			await takeExport(store, {
 				id,
 				accountId: id,
 				endpoint,
@@ -444,7 +451,7 @@ describe("the exporter", () => {
 
 	it("sends again what a busy collector, or none, didn't take, and not what it refused", async () => {
 		const store = createMemoryStore();
-		await store.telemetry.put({
+		await takeExport(store, {
 			id: "acc_1",
 			accountId: "acc_1",
 			endpoint: "https://collector.example",
@@ -510,7 +517,7 @@ describe("the exporter", () => {
 		for (const id of ids) {
 			const endpoint = `https://${id.replace("_", "-")}.example`;
 			const common = { headerNames: [], headers: {}, signals: ["logs" as const], updatedAt: 0 };
-			await store.telemetry.put({ ...common, id, accountId: id, endpoint });
+			await takeExport(store, { ...common, id, accountId: id, endpoint });
 		}
 		/** Each account's events, by when it was sent them. */
 		let sent = new Map<string, string[]>();
@@ -574,7 +581,7 @@ describe("the exporter", () => {
 	it("sends all of a busy account's readings, some at a time, and again from where a collector stopped taking them", async () => {
 		const store = createMemoryStore();
 		const taking = { id: "acc_1", accountId: "acc_1", headerNames: [], headers: {}, updatedAt: 0 };
-		await store.telemetry.put({ ...taking, endpoint: "https://collector.example", signals: ["metrics"] });
+		await takeExport(store, { ...taking, endpoint: "https://collector.example", signals: ["metrics"] });
 		let fresh = 0;
 		const answers: number[] = [];
 		const sizes: number[] = [];
@@ -616,7 +623,7 @@ describe("the exporter", () => {
 		const store = createMemoryStore();
 		const busy = ["acc_1", "acc_2", "acc_3", "acc_4", "acc_5", "acc_6"];
 		for (const accountId of [...busy, "acc_quiet"]) {
-			await store.telemetry.put({
+			await takeExport(store, {
 				id: accountId,
 				accountId,
 				endpoint: `https://${accountId.replace("_", "-")}.example`,
@@ -681,7 +688,7 @@ describe("the exporter", () => {
 	it("sends an account's readings once, in order and one request at a time to a collector slower than the interval, and others' meanwhile", async () => {
 		const store = createMemoryStore();
 		for (const accountId of ["acc_slow", "acc_fast"]) {
-			await store.telemetry.put({
+			await takeExport(store, {
 				id: accountId,
 				accountId,
 				endpoint: `https://${accountId.replace("_", "-")}.example`,
@@ -766,7 +773,7 @@ describe("the exporter", () => {
 		const store = createMemoryStore();
 		const others = Array.from({ length: MAX_QUEUED_TOTAL / MAX_QUEUED_PER_ACCOUNT - 1 }, (_, i) => `acc_${i}`);
 		for (const accountId of ["acc_down", "acc_new", ...others]) {
-			await store.telemetry.put({
+			await takeExport(store, {
 				id: accountId,
 				accountId,
 				endpoint: `https://${accountId.replace("_", "-")}.example`,
@@ -819,7 +826,7 @@ describe("the exporter", () => {
 			},
 		});
 		const flushedWith = async (change: () => Promise<unknown>) => {
-			await store.telemetry.put({ ...taking, endpoint: "https://old.example", signals: ["logs"] });
+			await takeExport(store, { ...taking, endpoint: "https://old.example", signals: ["logs"] });
 			exporter.record({ event: { ...event, accountId: "acc_1" } });
 			meanwhile = change;
 			sent.length = 0;
@@ -829,12 +836,10 @@ describe("the exporter", () => {
 		expect(await flushedWith(async () => undefined)).toEqual(["https://old.example/v1/logs"]);
 		expect(await flushedWith(() => store.telemetry.delete("acc_1"))).toEqual([]);
 		expect(
-			await flushedWith(() => store.telemetry.put({ ...taking, endpoint: "https://new.example", signals: ["logs"] })),
+			await flushedWith(() => takeExport(store, { ...taking, endpoint: "https://new.example", signals: ["logs"] })),
 		).toEqual(["https://new.example/v1/logs"]);
 		expect(
-			await flushedWith(() =>
-				store.telemetry.put({ ...taking, endpoint: "https://new.example", signals: ["metrics"] }),
-			),
+			await flushedWith(() => takeExport(store, { ...taking, endpoint: "https://new.example", signals: ["metrics"] })),
 		).toEqual([]);
 	});
 
@@ -844,7 +849,7 @@ describe("the exporter", () => {
 			["acc_bad", "https://bad.example"],
 			["acc_good", "https://good.example"],
 		] as const) {
-			await base.telemetry.put({
+			await takeExport(base, {
 				id,
 				accountId: id,
 				endpoint,
@@ -895,7 +900,7 @@ describe("the exporter", () => {
 				},
 			};
 			const store = createSqlComputeStore(driver);
-			await store.telemetry.put({
+			await takeExport(store, {
 				id: "acc_1",
 				accountId: "acc_1",
 				endpoint: "https://otel.example",

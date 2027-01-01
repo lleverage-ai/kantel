@@ -140,11 +140,10 @@ describe("a create on a gateway with shared state", () => {
 	// both). This account has no
 	// webhook, so nothing clears a record afterwards. Two rounds are account deletion's fences (#757): the key's person,
 	// account and membership, read with the key, and the account and whoever asked's membership of it, once the sandbox is
-	// stored (`holdAccount`). Each event's account is checked behind its write (`fenceClosedAccounts`), counted here though
-	// the create doesn't wait for it. One statement and one round are placement's read of every candidate host's
+	// stored (`holdAccount`). One statement and one round are placement's read of every candidate host's
 	// placements, for the vCPUs booked there: one read for all of them however many hosts, after the hosts' own read, which
 	// names them.
-	it("answers a wait: true create in 17 statements and 13 rounds", async () => {
+	it("answers a wait: true create in 15 statements and 11 rounds", async () => {
 		const { sql, agent } = await gateway();
 		// The first call with the key, and the first create, write what later ones needn't (the key's first use, the
 		// host's record in the compute API).
@@ -158,8 +157,8 @@ describe("a create on a gateway with shared state", () => {
 		// The trace, when the budget is broken.
 		const trace = statements.map((statement, index) => `${index + 1}. ${statement.slice(0, 140)}`).join("\n");
 		// The hosts' pools are read beside their records (`ensureHosts`), in the same round.
-		expect(statements.length, trace).toBeLessThanOrEqual(17);
-		expect(rounds, trace).toBeLessThanOrEqual(13);
+		expect(statements.length, trace).toBeLessThanOrEqual(15);
+		expect(rounds, trace).toBeLessThanOrEqual(11);
 		// That it stands and its event, then that it runs and that event: each pair in one write.
 		const says = statements.filter((statement) => statement.includes("SELECT 'events'"));
 		expect(says, trace).toHaveLength(2);
@@ -184,9 +183,9 @@ describe("a create on a gateway with shared state", () => {
 			const { id } = await caller.createSandbox({ type: "microvm", wait: true });
 			const { id: from } = await caller.saveSnapshot({ sandboxId: id, name: "saved" });
 			for (const [call, took] of [
-				[() => caller.createSandbox({ from, resources: { diskGb: 40 }, wait: true }), [21, 16]],
-				[() => caller.forkSandbox(id, { wait: true }), [21 + more, 17 + more]],
-				[() => caller.forkSandbox(id, { count: 4, wait: true }), [54 + more, 17 + more]],
+				[() => caller.createSandbox({ from, resources: { diskGb: 40 }, wait: true }), [19, 14]],
+				[() => caller.forkSandbox(id, { wait: true }), [19 + more, 15 + more]],
+				[() => caller.forkSandbox(id, { count: 4, wait: true }), [46 + more, 15 + more]],
 			] as const) {
 				const counted = await spent(call);
 				expect(counted.took, counted.trace).toEqual(took);
@@ -232,8 +231,8 @@ describe("a create on a gateway with shared state", () => {
 		for (const name of ["one", "two"]) environments.push((await root.createEnvironment({ name })).id);
 		const { id } = await root.createSandbox({ type: "microvm", environments, wait: true });
 		for (const [count, took] of [
-			[1, 27],
-			[4, 66],
+			[1, 25],
+			[4, 58],
 		] as const) {
 			const counted = await spent(() => root.forkSandbox(id, { count, wait: true }));
 			expect(counted.took[0], counted.trace).toBe(took);

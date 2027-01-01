@@ -21,13 +21,7 @@ import { SNAPSHOT_ORPHAN_GRACE_MS } from "../src/holdings-outcomes.ts";
 import type { HoldingsReport } from "../src/holdings-report.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
-import {
-	type ComputeStore,
-	createMemoryStore,
-	fenceClosedAccounts,
-	OPERATOR_POOLS,
-	STICKY_PREFETCH_MS,
-} from "../src/store.ts";
+import { type ComputeStore, createMemoryStore, OPERATOR_POOLS, STICKY_PREFETCH_MS } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 
 const opened: ComputeApi[] = [];
@@ -1760,11 +1754,10 @@ describe("disk holders", () => {
 		["SQLite", nodeSqliteDatabase],
 		["Postgres", pgliteDatabase],
 	] as const) {
-		it(`notes a sandbox's start on a disk without the account fence taking the disk or its tombstone out, in ${name}`, {
+		it(`notes a sandbox's start on a disk whose account has closed, leaving the disk or its tombstone as it is, in ${name}`, {
 			timeout: kind?.testTimeoutMs,
 		}, async () => {
 			const store = kind === undefined ? createMemoryStore() : await sqlStore(kind);
-			const fenced = fenceClosedAccounts(store);
 			await store.accounts.put({
 				id: "acc_1",
 				kind: "personal",
@@ -1773,12 +1766,12 @@ describe("disk holders", () => {
 				createdAt: 0,
 			});
 			const day = 24 * 3_600_000;
-			await fenced.stickyDiskWrites.create({ ...DISK, ranOn: { host_old: 10 * day - STICKY_PREFETCH_MS } });
+			await store.stickyDiskWrites.create({ ...DISK, ranOn: { host_old: 10 * day - STICKY_PREFETCH_MS } });
 			// Noted once an hour per host; an entry past 7 days goes as one is written; a commit meanwhile is kept.
-			await fenced.stickyDiskWrites.noteRun(DISK.id, "host_a", 10 * day);
-			await fenced.stickyDiskWrites.noteRun(DISK.id, "host_a", 10 * day + 30 * 60_000);
-			await fenced.stickyDiskWrites.commit({ ...VERSION, id: "sdv_2", diskId: DISK.id }, 10 * day);
-			await fenced.stickyDiskWrites.noteRun(DISK.id, "host_b", 10 * day + 1);
+			await store.stickyDiskWrites.noteRun(DISK.id, "host_a", 10 * day);
+			await store.stickyDiskWrites.noteRun(DISK.id, "host_a", 10 * day + 30 * 60_000);
+			await store.stickyDiskWrites.commit({ ...VERSION, id: "sdv_2", diskId: DISK.id }, 10 * day);
+			await store.stickyDiskWrites.noteRun(DISK.id, "host_b", 10 * day + 1);
 			expect(await store.stickyDisks.get(DISK.id)).toMatchObject({
 				head: "sdv_2",
 				ranOn: { host_a: 10 * day, host_b: 10 * day + 1 },
@@ -1787,10 +1780,10 @@ describe("disk holders", () => {
 			// The account closes: a note landing then leaves the live disk there for the teardown to tombstone, and leaves its
 			// tombstone alone after, unchanged.
 			await store.accounts.update("acc_1", (account) => ({ ...account, closedAt: 11 * day }));
-			await fenced.stickyDiskWrites.noteRun(DISK.id, "host_c", 11 * day);
+			await store.stickyDiskWrites.noteRun(DISK.id, "host_c", 11 * day);
 			expect((await store.stickyDisks.get(DISK.id))?.ranOn?.host_c).toBe(11 * day);
-			const tombstone = await fenced.stickyDiskWrites.tombstone(DISK.id, 11 * day);
-			await fenced.stickyDiskWrites.noteRun(DISK.id, "host_d", 12 * day);
+			const tombstone = await store.stickyDiskWrites.tombstone(DISK.id, 11 * day);
+			await store.stickyDiskWrites.noteRun(DISK.id, "host_d", 12 * day);
 			expect(await store.stickyDisks.get(DISK.id)).toEqual(tombstone);
 		});
 	}

@@ -19,6 +19,7 @@
  */
 
 import type { StoredAccount, StoredInvite, StoredMember } from "./store/accounts.ts";
+import { memoryHeld, memoryOpen } from "./store/closed-accounts.ts";
 import type { Collection, CursorsStore } from "./store/collection.ts";
 import { type CommandsStore, memoryCommands, type StoredCommand } from "./store/commands.ts";
 import type { StoredDeletion, StoredDeparture, StoredOrganisationDeletion } from "./store/deletions.ts";
@@ -53,7 +54,7 @@ import { memoryUsage, type StoredSandboxSamples, type UsageStore } from "./store
 import { memoryWebhooks, type StoredDelivery, type StoredWebhook, type WebhooksStore } from "./store/webhooks.ts";
 
 export { PERSONAL_ACCOUNT_PREFIX, type StoredAccount, type StoredInvite, type StoredMember } from "./store/accounts.ts";
-export { ACCOUNT_CLOSED_MESSAGE, fenceClosedAccounts } from "./store/closed-accounts.ts";
+export { accountClosed } from "./store/closed-accounts.ts";
 export {
 	type AnyOf,
 	type Collection,
@@ -235,9 +236,10 @@ export function createMemoryStore(): ComputeStore {
 	const egress = memoryTable<StoredEgressEntry>();
 	const sandboxSamples = memoryTable<StoredSandboxSamples>();
 	const policyChanges = memoryTable<StoredPolicyChange>();
-	const putEvent = memoryPutEvent(events, eventOutbox, webhooks);
+	const open = memoryOpen(accounts);
+	const putEvent = memoryPutEvent(events, eventOutbox, webhooks, open);
 	const people = memoryPeople(users, accounts, members, invites, deletions);
-	return {
+	const store: ComputeStore = {
 		...people,
 		...memoryKeys(apiKeys, accounts, members, deletions, people.loadPerson),
 		...memoryHosts(accounts, members, deletions, joinTokens),
@@ -281,4 +283,5 @@ export function createMemoryStore(): ComputeStore {
 		departures: departures.collection,
 		organisationDeletions: memoryCollection(),
 	};
+	return memoryHeld(store, open);
 }

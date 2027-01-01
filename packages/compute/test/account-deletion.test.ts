@@ -6,14 +6,9 @@ import type { SandboxBackend } from "../src/backend.ts";
 import type { ComputeApi } from "../src/http.ts";
 import { joinTokenSpender } from "../src/join-tokens.ts";
 import { SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
-import {
-	type ComputeStore,
-	createMemoryStore,
-	diskHolderId,
-	fenceClosedAccounts,
-	type StoredSandbox,
-} from "../src/store.ts";
+import { type ComputeStore, createMemoryStore, diskHolderId, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
+import { landLate } from "./accounts-fixture.ts";
 import { failure, setup } from "./service-fixture.ts";
 import { refOf, sizedBackend } from "./snapshot-fixture.ts";
 import { STORES, sqlTimeout } from "./stores-fixture.ts";
@@ -227,9 +222,9 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 		const personal = (await ann.getCaller()).accountId;
 		await ann.deleteCaller();
 		expect(await store.accounts.get(personal)).toBeUndefined();
-		// A request authorised before the close lands its write after the first pass.
+		// A write that began before the close lands after the first pass.
 		const webhook = { id: "whk_late", accountId: personal } as Parameters<typeof store.webhooks.put>[0];
-		await store.webhooks.put(webhook);
+		await landLate(store, personal, () => store.webhooks.put(webhook));
 		await finishDeletions(api, store);
 		expect(await store.webhooks.list({ accountId: personal })).toEqual([]);
 	});
@@ -242,26 +237,6 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 		await close(store, personal);
 		expect((await failure(ann.runCommand(sandbox.id, { command: "echo hi" }))).code).toBe("conflict");
 		expect(await store.commands.list({ sandboxId: sandbox.id })).toEqual([]);
-	});
-
-	it("takes out again, and refuses, a settings record written into an account that has closed or gone", async () => {
-		const store = await make();
-		const fenced = fenceClosedAccounts(store);
-		const account = {
-			id: "acc_x",
-			kind: "personal" as const,
-			name: "X",
-			defaultVisibility: "private" as const,
-			createdAt: 0,
-		};
-		await store.accounts.put(account);
-		const webhook = (id: string) => ({ id, accountId: account.id }) as Parameters<typeof store.webhooks.put>[0];
-		await fenced.webhooks.put(webhook("whk_open"));
-		await close(store, account.id);
-		await expect(fenced.webhooks.put(webhook("whk_late"))).rejects.toThrow("being deleted");
-		await store.accounts.delete(account.id);
-		await expect(fenced.webhooks.insert(webhook("whk_gone"))).rejects.toThrow("being deleted");
-		expect((await store.webhooks.list({ accountId: account.id })).map((each) => each.id)).toEqual(["whk_open"]);
 	});
 
 	it("forgets a snapshot taken as its account closed", async () => {
@@ -327,86 +302,6 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 			"deleting",
 			"deleting",
 		]);
-	});
-
-	it("takes out an event whose write was under way as its account closed and went", async () => {
-		const store = await make();
-		const fenced = fenceClosedAccounts(store);
-		const account = {
-			id: "acc_e",
-			kind: "personal" as const,
-			name: "E",
-			defaultVisibility: "private" as const,
-			createdAt: 0,
-		};
-		await store.accounts.put(account);
-		// The event's write is held until the account has closed and its deletion has gone.
-		let release = () => {};
-		const held = new Promise<void>((resolve) => {
-			release = resolve;
-		});
-		const put = store.events.put.bind(store.events);
-		store.events.put = async (event) => {
-			await held;
-			return put(event);
-		};
-		const event = { id: "evt_late", accountId: account.id } as Parameters<typeof store.events.put>[0];
-		const writing = fenced.events.put(event);
-		await close(store, account.id);
-		await store.accounts.delete(account.id);
-		release();
-		await writing;
-		await vi.waitFor(async () => expect(await store.events.list({ accountId: account.id })).toEqual([]));
-	});
-
-	it("takes out an event and its outbox record whose write was under way as its account closed and went", async () => {
-		const store = await make();
-		const fenced = fenceClosedAccounts(store);
-		const account = {
-			id: "acc_o",
-			kind: "personal" as const,
-			name: "O",
-			defaultVisibility: "private" as const,
-			createdAt: 0,
-		};
-		await store.accounts.put(account);
-		// A webhook that wants the event, so its outbox record is written with it.
-		await store.webhooks.put({
-			id: "whk_o",
-			accountId: account.id,
-			name: "hook",
-			url: "https://hooks.example/in",
-			events: ["sandbox.running"],
-			enabled: true,
-			createdAt: 0,
-			secret: "whsec_AAAA",
-			consecutiveFailures: 0,
-		});
-		let release = () => {};
-		const held = new Promise<void>((resolve) => {
-			release = resolve;
-		});
-		const put = store.eventWrites.put.bind(store.eventWrites);
-		store.eventWrites.put = async (event) => {
-			await held;
-			return put(event);
-		};
-		const event = {
-			id: "evt_late",
-			type: "sandbox.running",
-			accountId: account.id,
-			createdAt: 0,
-			data: {},
-		} as Parameters<typeof store.eventWrites.put>[0];
-		const writing = fenced.eventWrites.put(event);
-		await close(store, account.id);
-		await store.accounts.delete(account.id);
-		release();
-		await writing;
-		await vi.waitFor(async () => {
-			expect(await store.events.list({ accountId: account.id })).toEqual([]);
-			expect(await store.eventOutbox.list({ accountId: account.id })).toEqual([]);
-		});
 	});
 
 	it("keeps its last pass for when it is due, and asks the deployment to wake for it", async () => {

@@ -54,7 +54,8 @@ export interface EventWrites {
 	 * wants it then (`webhookWants`): an event no webhook wants has no delivery to queue, and costs no record. Answers
 	 * the enabled webhooks subscribed to the event when the write already read them (or `[]` when none wants it), or
 	 * `undefined` when the caller should look them up. Storing an event again under its ID adds no delivery: deliveries'
-	 * IDs come from the event's and the webhook's.
+	 * IDs come from the event's and the webhook's. In an account that has closed or gone it writes nothing, and says
+	 * nothing of it: an event is said of a change that stands.
 	 */
 	put(event: StoredEvent): Promise<readonly StoredWebhook[] | undefined>;
 }
@@ -72,8 +73,14 @@ export interface EventsStore {
 
 /** `EventWrites.put` over memory tables: the event and its outbox record in one turn, so nothing reads one without the other. */
 export const memoryPutEvent =
-	(events: MemoryTable<StoredEvent>, outbox: MemoryTable<StoredEventOutbox>, webhooks: MemoryTable<StoredWebhook>) =>
+	(
+		events: MemoryTable<StoredEvent>,
+		outbox: MemoryTable<StoredEventOutbox>,
+		webhooks: MemoryTable<StoredWebhook>,
+		open: (accountId: string) => boolean,
+	) =>
 	(event: StoredEvent): readonly StoredWebhook[] => {
+		if (!open(event.accountId)) return [];
 		// As it first was, when stored again.
 		if (!events.records.has(event.id)) events.set(event);
 		const wanted = [...webhooks.records.values()]

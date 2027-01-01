@@ -67,7 +67,7 @@ export function createOrganisationDeletion(options: OrganisationDeletionOptions)
 		);
 		// Asked once nothing more is made (`takesNew`), so of this and something being made, one sees the other: what was
 		// kept before is found here, and what is stored after is undone by its maker. Nothing is closed yet, as that is for
-		// good: what is written in a closed account is taken out (`fenceClosedAccounts`), what was there before included.
+		// good: a closed account is given no new record (`closed-accounts.ts`), and what it refuses isn't written again.
 		const refused = await holdsItsPeoples(accountId);
 		await hold();
 		if (!refused) return closeAccount(accountId);

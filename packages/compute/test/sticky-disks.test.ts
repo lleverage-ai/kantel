@@ -15,6 +15,7 @@ import {
 	stickyDiskNameId,
 } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
+import { openAccounts } from "./accounts-fixture.ts";
 
 const opened: ComputeApi[] = [];
 const cleanups: (() => Promise<void>)[] = [];
@@ -389,8 +390,8 @@ const STORES: readonly { readonly name: string; readonly kind?: TestDatabaseKind
 for (const each of STORES) {
 	const timeout = each.kind?.testTimeoutMs === undefined ? {} : { timeout: each.kind.testTimeoutMs };
 	const interrupt: { next: boolean; before?: () => Promise<void> } = { next: false };
-	const open = (): Promise<ComputeStore> =>
-		each.kind === undefined ? Promise.resolve(createMemoryStore()) : sqlStore(each.kind, interrupt);
+	const open = async (): Promise<ComputeStore> =>
+		openAccounts(each.kind === undefined ? createMemoryStore() : await sqlStore(each.kind, interrupt), "acc_1");
 	const claimOf = async (store: ComputeStore, name = "cache") =>
 		(await store.stickyDiskNames.get(stickyDiskNameId("acc_1", name)))?.diskId;
 

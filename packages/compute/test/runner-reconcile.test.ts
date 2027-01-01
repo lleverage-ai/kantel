@@ -302,7 +302,7 @@ describe("GitHub runners' queue reconciled with GitHub's", () => {
 			await store.githubRunnerJobs.put({
 				id: `ghr_one:${i}`,
 				integrationId: "ghr_one",
-				accountId: "acc_1",
+				accountId: "acc_org",
 				jobId: i,
 				runId: 900,
 				repository: "octo-org/app",
@@ -320,7 +320,7 @@ describe("GitHub runners' queue reconciled with GitHub's", () => {
 		await store.githubRunnerJobs.put({
 			id: "ghr_one:200",
 			integrationId: "ghr_one",
-			accountId: "acc_1",
+			accountId: "acc_org",
 			jobId: 200,
 			runId: 901,
 			repository: "octo-org/other",

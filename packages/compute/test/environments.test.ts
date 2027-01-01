@@ -25,6 +25,7 @@ import {
 } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { bytesToBase64 } from "../src/util.ts";
+import { openAccounts } from "./accounts-fixture.ts";
 import { policyUpdates, whole } from "./whole.ts";
 
 const BASE_URL = "http://compute.test/v1";
@@ -1831,7 +1832,7 @@ describe("a name write that is held up", () => {
 	}
 
 	it("is refused by the SQL store itself, whoever writes", sqlTimeout, async () => {
-		const store = await sqlStore();
+		const store = await openAccounts(await sqlStore(), "acc_1", "acc_2");
 		const at = Date.now();
 		const record = (id: string, accountId: string, name: string): StoredEnvironment => ({
 			id,

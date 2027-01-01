@@ -10,6 +10,7 @@ import {
 } from "../src/github-runners.ts";
 import { createEphemeralSealer } from "../src/secrets.ts";
 import { createMemoryStore } from "../src/store.ts";
+import { openAccounts } from "./accounts-fixture.ts";
 
 /** A GitHub App's private key, as GitHub gives it (PEM). */
 export async function testPem(): Promise<string> {
@@ -239,7 +240,7 @@ export async function setUp(
 		owner?: string;
 	} = {},
 ) {
-	const store = createMemoryStore();
+	const store = await openAccounts(createMemoryStore(), "acc_org");
 	const sealer = createEphemeralSealer();
 	const clock = { now: 1_000_000 };
 	const room = { value: options.room ?? 10 };

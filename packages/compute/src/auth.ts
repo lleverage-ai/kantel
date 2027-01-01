@@ -659,7 +659,7 @@ export async function authenticate(request: Request, options: AuthenticateOption
 	try {
 		ensured = await ensurePersonLoaded(store, identity, now, loaded.user);
 	} catch (error) {
-		// Refused by the store's fence (`fenceClosedAccounts`): their deletion was recorded as this ran.
+		// Refused by the store (`accountClosed`): their deletion was recorded as this ran.
 		if ((await store.deletions.get(identity.userId)) !== undefined) {
 			throw new UnauthenticatedError("This account is being deleted");
 		}

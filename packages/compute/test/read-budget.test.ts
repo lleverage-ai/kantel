@@ -39,6 +39,7 @@ import { createTemplateCleanup } from "../src/template-cleanup.ts";
 import { TEMPLATE_RECONCILE_SAFETY_MS } from "../src/templates.ts";
 import { ROLLUP_MS, USAGE_INTERVAL_MS } from "../src/usage-series.ts";
 import { createWebhookDispatcher, newWebhookSecret } from "../src/webhooks.ts";
+import { openAccounts } from "./accounts-fixture.ts";
 import { fakeGithub, testPem } from "./github-runners-fixture.ts";
 import { setup } from "./service-fixture.ts";
 import { sizedBackend } from "./snapshot-fixture.ts";
@@ -834,6 +835,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			},
 			batch: (statements) => database.driver.batch(statements),
 		});
+		await openAccounts(store, "acc_a", "acc_b");
 
 		// 1. Commands containing an escaped NUL delete directly in SQL via compute_api_jsonb.
 		await store.commands.put({
@@ -1233,6 +1235,48 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		await api.service.sweep();
 		await api.service.idle();
 		expect(statements).toBeGreaterThan(8);
+	});
+
+	it("keeps 64 sandboxes' means, new and then added to, in a write for each record and no read of their account", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		const counter = countingDriver(database.driver);
+		const store = createSqlComputeStore(counter.driver);
+		const clock = { now: Math.ceil(NOW / ROLLUP_MS) * ROLLUP_MS };
+		const { api, tom } = setup({ ...createStubBackend(), usageReports: undefined }, { store, now: () => clock.now });
+		const first = await tom.createSandbox({ type: "microvm", wait: true });
+		const made = (await store.sandboxes.get(first.id)) as StoredSandbox;
+		const ids = Array.from({ length: 64 }, (_, at) => `sbx_${at}`);
+		for (const id of ids) await store.sandboxes.put({ ...made, id, name: id, subdomain: id });
+		let seq = 0;
+		const tick = async () => {
+			await api.service.recordUsage(STUB_HOST_ID, {
+				at: clock.now,
+				intervalMs: USAGE_INTERVAL_MS,
+				run: "run_1",
+				seq: ++seq,
+				host: { cpu: 0.2, memUsedBytes: 2e9, memTotalBytes: 8e9, diskUsedBytes: 1e9, diskTotalBytes: 8e9 },
+				sandboxes: ids.map((id) => ({
+					id,
+					kind: "microvm" as const,
+					cpu: 0.2,
+					memUsedBytes: 256 * 1024 * 1024,
+					memLimitBytes: 512 * 1024 * 1024,
+				})),
+			});
+			await api.service.idle();
+		};
+		await tick();
+		for (const revision of [1, 2]) {
+			clock.now += ROLLUP_MS;
+			counter.reset();
+			await tick();
+			const { statements } = counter.stats();
+			expect((await store.sandboxSamples.list()).map((each) => each.revision)).toEqual(ids.map(() => revision));
+			// The batch read and the host's, then each sandbox's means and its own record.
+			expect(statements).toBe(2 + 64 * 2);
+		}
 	});
 
 	it("cuts repeated reads in key sign-in, snapshot lists, watchers and webhook emit across SQLite and Postgres", {

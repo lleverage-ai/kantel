@@ -2,6 +2,7 @@
 import { expect, it } from "vitest";
 import { stillOwned } from "../src/still-owned.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
+import { openAccounts } from "./accounts-fixture.ts";
 
 const ACCOUNT = "acc_1";
 type Kind = {
@@ -10,7 +11,7 @@ type Kind = {
 
 /** What is left of `kind` in an account, as the last pass says it, of one record with these fields. */
 async function left(kind: Kind, fields: object = { accountId: ACCOUNT }): Promise<string[]> {
-	const store = createMemoryStore();
+	const store = await openAccounts(createMemoryStore(), ACCOUNT, "acc_2", "other");
 	await (store[kind] as { put(record: object): Promise<void> }).put({ id: "one", ...fields });
 	return stillOwned(store, ACCOUNT);
 }

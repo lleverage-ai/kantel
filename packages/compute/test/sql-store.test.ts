@@ -27,6 +27,7 @@ import {
 	UNDELETED_SANDBOX_STATES,
 } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
+import { openAccounts } from "./accounts-fixture.ts";
 
 interface Item {
 	readonly id: string;
@@ -40,6 +41,9 @@ interface Item {
 type Mutable = { id: string; group: string; done: boolean; count: number; tags: string[] };
 
 const item = (id: string, group = "a", done = false, count = 0): Item => ({ id, group, done, count, tags: [] });
+
+/** The accounts the tests store records of, each open. */
+const ACCOUNTS = ["acc_a", "acc_b", "acc_del"];
 
 const ids = (records: readonly { readonly id: string }[]) => records.map((record) => record.id);
 
@@ -190,7 +194,7 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 
 	it("answers the soonest due deliveries, some webhooks left out, as the memory store does", async () => {
 		const { store } = await open();
-		const memory = createMemoryStore();
+		const memory = await openAccounts(createMemoryStore(), "acc_a");
 		const random = randomFrom(27);
 		const webhooks = Array.from({ length: 6 }, (_, at) => `whk_${at}`);
 		for (let at = 0; at < 200; at++) {
@@ -406,7 +410,7 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		const { store } = await open();
 		await store.users.put({ id: "x", name: "X", superAdmin: false, personalAccountId: "acc_x", createdAt: 1 });
 		expect(await store.accounts.get("x")).toBeUndefined();
-		expect(await store.accounts.list()).toEqual([]);
+		expect(ids(await store.accounts.list()).sort()).toEqual(ACCOUNTS);
 		expect(await store.accounts.delete("x")).toBe(false);
 		expect(ids(await store.users.list())).toEqual(["x"]);
 	});
@@ -1523,7 +1527,10 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 }
 
 describe("memory", () => {
-	behaves(async () => ({ store: createMemoryStore(), items: memoryCollection<Item>() }), false);
+	behaves(
+		async () => ({ store: await openAccounts(createMemoryStore(), ...ACCOUNTS), items: memoryCollection<Item>() }),
+		false,
+	);
 });
 
 for (const kind of testDatabaseKinds()) {
@@ -1549,7 +1556,7 @@ for (const kind of testDatabaseKinds()) {
 				},
 			};
 			return {
-				store: createSqlComputeStore(database.driver),
+				store: await openAccounts(createSqlComputeStore(database.driver), ...ACCOUNTS),
 				items: sqlCollection<Item>(driver, "items"),
 				migrate: () => migrateComputeStore(database.driver),
 				afterVersionedRead: (then) => {

@@ -7,7 +7,7 @@ import {
 	type StoredEvent,
 	type StoredEventOutbox,
 } from "./events.ts";
-import { type Bound, outboxDueSql, parse, sqlCollection } from "./sql.ts";
+import { ACCOUNT_OPEN, type Bound, outboxDueSql, parse, sqlCollection } from "./sql.ts";
 import { type StoredWebhook, webhookWants } from "./webhooks.ts";
 
 /** The kinds of an event and of its outbox record. */
@@ -26,7 +26,8 @@ export interface Landed {
  * outbox record is written only where an enabled webhook of the event's account is subscribed to its type
  * (`webhookWants`), sought via `compute_api_records_webhooks_by_account` so accounts with no enabled webhooks never scan
  * other accounts' webhooks. Stored again (`emit`'s `eventId`), an event stays as it first was, so its time and its place
- * in the list agree. The events of one write are all of one account.
+ * in the list agree. The events of one write are all of one account, and none is written once it has closed
+ * (`ACCOUNT_OPEN`): what they say lands all the same.
  */
 export function sqlSaying(driver: SqlDriver) {
 	/**
@@ -36,7 +37,9 @@ export function sqlSaying(driver: SqlDriver) {
 	const inOne = ({ sql, params }: Bound, events: readonly StoredEvent[]): Bound => ({
 		sql: `WITH landed AS (${sql}),
 			said (id, data, outbox, type) AS (
-				VALUES ${events.map(() => "(CAST(? AS text), CAST(? AS text), CAST(? AS text), CAST(? AS text))").join(", ")}
+				SELECT * FROM (
+					VALUES ${events.map(() => "(CAST(? AS text), CAST(? AS text), CAST(? AS text), CAST(? AS text))").join(", ")}
+				) AS each WHERE ${ACCOUNT_OPEN}
 			),
 			event AS (
 				INSERT INTO compute_api_records (kind, id, seq, version, data)
@@ -62,6 +65,7 @@ export function sqlSaying(driver: SqlDriver) {
 			...params,
 			...events.flatMap((event) => [event.id, JSON.stringify(event), JSON.stringify(eventOutboxOf(event)), event.type]),
 			events[0]?.accountId ?? "",
+			events[0]?.accountId ?? "",
 		],
 	});
 	/** SQLite: each event's two statements, for a batch, made only while `when` holds. The second answers a row if one wants it. */
@@ -69,9 +73,9 @@ export function sqlSaying(driver: SqlDriver) {
 		{
 			sql: `INSERT INTO compute_api_records (kind, id, seq, version, data)
 				SELECT '${EVENTS}', ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = '${EVENTS}'), 1, ?
-				WHERE ${when.sql}
+				WHERE ${when.sql} AND ${ACCOUNT_OPEN}
 				ON CONFLICT (kind, id) DO NOTHING`,
-			params: [event.id, JSON.stringify(event), ...when.params],
+			params: [event.id, JSON.stringify(event), ...when.params, event.accountId],
 		},
 		{
 			sql: `INSERT INTO compute_api_records (kind, id, seq, version, data)
@@ -82,10 +86,17 @@ export function sqlSaying(driver: SqlDriver) {
 						AND json_extract(data, '$.accountId') = ?
 						AND json_extract(data, '$.enabled') = 1
 						AND EXISTS (SELECT 1 FROM json_each(data, '$.events') WHERE value = ?)
-				)
+				) AND ${ACCOUNT_OPEN}
 				ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1
 				RETURNING id`,
-			params: [event.id, JSON.stringify(eventOutboxOf(event)), ...when.params, event.accountId, event.type],
+			params: [
+				event.id,
+				JSON.stringify(eventOutboxOf(event)),
+				...when.params,
+				event.accountId,
+				event.type,
+				event.accountId,
+			],
 		},
 	];
 	return {
