@@ -7,6 +7,7 @@ import { type HostingMode, type Sandbox, showsHostUnreachable } from "./compute-
 import type { Widths } from "./sandbox-columns.ts";
 import { SandboxPhoneRow } from "./sandbox-phone-row.tsx";
 import type { RowCalls } from "./sandbox-row-actions.tsx";
+import { selectedText } from "./sandbox-selection.ts";
 import { type RowsProps, skipped, useRowGroups } from "./sandboxes-groups.ts";
 import { SelectionBar, useBulkActions, useSelection } from "./sandboxes-selection.tsx";
 import { SandboxesTable } from "./sandboxes-table.tsx";
@@ -40,6 +41,7 @@ export function SandboxList({
 	now,
 	fixedNow,
 	narrow,
+	partial,
 	filtered: narrowed,
 	filterKey,
 	onClearFilters,
@@ -55,6 +57,8 @@ export function SandboxList({
 	/** The time is fixed (a story): countdowns don't tick. */
 	fixedNow: boolean;
 	narrow: boolean;
+	/** More of the list is still being read. */
+	partial: boolean;
 	/** Something narrows the list, so an empty one says so and offers to clear it. */
 	filtered: boolean;
 	/** Identifies the active search and filters, so changing them resets how many rows are mounted. */
@@ -80,13 +84,16 @@ export function SandboxList({
 		},
 		filterKey,
 	);
+	const words = selected.length === 0 ? "" : selectedText(selected.length, selection.selectable, partial);
 	const filterRow = (
 		<>
 			<span className="kt-sr-only" aria-live="polite">
-				{selected.length === 0 ? "" : `${numberText(selected.length)} selected`}
+				{words}
 			</span>
 			{toolbar(
-				selected.length === 0 ? undefined : <SelectionBar narrow={narrow} selection={selection} actions={actions} />,
+				selected.length === 0 ? undefined : (
+					<SelectionBar narrow={narrow} words={words} selection={selection} actions={actions} />
+				),
 			)}
 		</>
 	);

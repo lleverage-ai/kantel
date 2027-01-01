@@ -615,9 +615,23 @@ func (a *awaited) in(piece string) bool {
 	return strings.Contains(seen, a.text)
 }
 
+// trustSetter is a tier whose guests' own agents set what they trust (the microVM tier). One whose agent can't yet is
+// unsupported, with nothing done.
+type trustSetter interface {
+	SetTrust(ctx context.Context, id, certPEM string, trusted func()) error
+}
+
+var _ trustSetter = (*microvm.Manager)(nil)
+
 // trustInGuest has a running guest trust certPEM and no other certificate of Kantel's, as the guest agent does at a boot;
-// "" is none. trusted is called once its programs do, which is well before its whole trust store is built again.
+// "" is none. trusted is called once its programs do, which is well before its whole trust store is built again. The guest's
+// agent does it, or a script in a guest whose agent is from before that.
 func trustInGuest(ctx context.Context, t Tier, sandboxID, certPEM string, trusted func()) error {
+	if s, ok := t.(trustSetter); ok {
+		if err := s.SetTrust(ctx, sandboxID, certPEM, trusted); !isUnsupported(err) {
+			return err
+		}
+	}
 	what := "install"
 	if certPEM == "" {
 		what = "remove"

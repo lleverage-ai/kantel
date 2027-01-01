@@ -9,6 +9,7 @@ import { SideScroll } from "../primitives/side-scroll.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { StatusLabel } from "../primitives/status.tsx";
 import { Notice } from "../primitives/surface.tsx";
+import { Tooltip } from "../primitives/tooltip.tsx";
 import {
 	HOST_UNREACHABLE_LABEL,
 	HOST_UNREACHABLE_STATUS,
@@ -42,6 +43,20 @@ export const tableFrame =
 export const table = "w-full border-collapse text-left text-md";
 /** A header cell: a muted label in small capitals, on one line. */
 export const th = "h-control-md px-3 py-0 label-caps whitespace-nowrap text-muted border-b border-border";
+
+/** A column's heading that says what it means in a tooltip: a Tab stop, underlined, so a keyboard reaches it too. */
+export function HeadHint({ label, children }: { label: string; children: ReactNode }) {
+	return (
+		<Tooltip content={children}>
+			<button
+				type="button"
+				className="kt-focusable cursor-help border-0 bg-transparent p-0 text-inherit underline decoration-border-strong decoration-dotted underline-offset-4 label-caps hover:text-fg"
+			>
+				{label}
+			</button>
+		</Tooltip>
+	);
+}
 /** A body cell: a hairline under every row (the frame drops the last). */
 export const td = "px-3 py-2.5 align-middle whitespace-nowrap border-b border-border";
 /**

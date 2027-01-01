@@ -86,6 +86,7 @@ export interface SnapshotBytes
 
 export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotBytes {
 	const { store, backend, diskHolders } = options;
+	const { keepGoing } = options.work;
 
 	/**
 	 * The host a snapshot's bytes are on: its record's (`recordedHost`), else, for one that says none, its sandbox's while
@@ -293,11 +294,21 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 			const replaced = await store.admitSavedSnapshot(snapshot, (saved) => replaces(saved).map(settling));
 			if (replaced === "closed") throw closed();
 			if (replaced === undefined) throw gone();
+			keepGoing(copiesOnceReady(snapshot), "snapshot-copies", `snapshot ${snapshot.id}`);
 			return replaced;
 		} catch (error) {
 			await withdrawSave(snapshot.id).catch(() => undefined);
 			throw error;
 		}
+	}
+
+	/**
+	 * Keeps the copies of a saved snapshot just made ready, where its host reported it before that: there were none to keep
+	 * then, and it won't say so again until something changes there. One it reports from now on has them kept as it does.
+	 */
+	async function copiesOnceReady({ ref }: StoredSnapshot): Promise<void> {
+		if (ref === undefined || refHost(ref) !== undefined || !diskHolders.syncsSnapshots) return;
+		if ((await diskHolders.holdersOf("snapshot", refId(ref))).has("disk")) await copies.keepCopiesOf([ref]);
 	}
 
 	return {

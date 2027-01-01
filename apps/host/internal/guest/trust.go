@@ -1,18 +1,25 @@
 package guest
 
 import (
+	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // A guest trusts the egress certificates in force (Identity.CACert) and no earlier ones of Kantel's. They are in the file
 // update-ca-certificates reads and in the bundle programs read, where whatever else is there stays. The guest agent sees
-// to it at each boot (trustStore.set), the host in a running guest (EgressCAScript): both by the same steps.
+// to it (trustStore.set), at each boot and as the host asks it to while the guest runs (POST /trust). In a guest whose
+// agent is from before that, the host does by a script (EgressCAScript), which takes the same steps.
 //
 // Which certificates in the bundle are Kantel's is kept in a record of their own. It has them before any is put in, and
 // keeps those on their way out until they are, so whatever step fails, the next try knows which to take out.
@@ -71,6 +78,7 @@ type trustStore struct{ file, bundle, record string }
 // where all three files agree already: the whole trust store takes about a second to build. rebuild is
 // update-ca-certificates, which also keeps the links some programs look certificates up by. It writes the bundle from the
 // certificates it knows, so what else was in the bundle is put back after it. An image without one has only the bundle.
+// Programs trust want, and no others of Kantel's, from when rebuild is called.
 func (s trustStore) set(want string, rebuild func() error) (changed bool, err error) {
 	var texts [3]string
 	for i, path := range []string{s.record, s.file, s.bundle} {
@@ -202,7 +210,79 @@ func replaceFile(path, text string) error {
 	return err
 }
 
-// EgressCAScript is trustStore.set for a guest that runs, whatever its image's guest agent: /bin/sh's, given what to do
+// TrustRequest is POST /trust's body: the certificates a running guest is to trust (PEM), in place of any earlier ones of
+// Kantel's. Empty is none.
+type TrustRequest struct {
+	CACert string `json:"caCert"`
+}
+
+// TrustEvent is one line of POST /trust's answer: Trusted once programs that read the bundle trust the certificates, and
+// no others of Kantel's, and then, as the rest of the trust store takes a second or more to build, Done or Error.
+type TrustEvent struct {
+	Trusted bool   `json:"trusted,omitempty"`
+	Done    bool   `json:"done,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+// trustLimit is the longest a guest's update-ca-certificates may take while it runs.
+const trustLimit = time.Minute
+
+// setTrust is POST /trust. The host closing the request, or its next change, ends the slow part, and leaves the change
+// unfinished for the next to make good.
+func (s *Server) setTrust(w http.ResponseWriter, r *http.Request) {
+	var req TrustRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		fail(w, 400, err)
+		return
+	}
+	// The rest of the body read, so the server notices the host closing the request.
+	_, _ = io.Copy(io.Discard, r.Body)
+	w.Header().Set("content-type", "application/x-ndjson")
+	say := func(event TrustEvent) {
+		_ = json.NewEncoder(w).Encode(event)
+		_ = http.NewResponseController(w).Flush()
+	}
+	_, err := s.trust.set(req.CACert, func() error {
+		say(TrustEvent{Trusted: true})
+		return s.rebuildTrust(r.Context())
+	})
+	if err != nil {
+		say(TrustEvent{Error: err.Error()})
+		return
+	}
+	say(TrustEvent{Done: true})
+}
+
+// rebuildTrust runs update-ca-certificates as the host's commands run, so it ends with ctx, and all it started with it.
+func (s *Server) rebuildTrust(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, trustLimit)
+	defer cancel()
+	cmd, err := s.buildCommand(ctx, &ExecRequest{Argv: []string{s.trustTool}, Cwd: "/", User: "root"})
+	if err != nil {
+		return err
+	}
+	var said lastSaid
+	cmd.Stdout, cmd.Stderr = &said, &said
+	if err := cmd.Run(); errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("%s took longer than %s: %s", s.trustTool, trustLimit, said.text())
+	} else if err != nil {
+		return fmt.Errorf("%s: %w: %s", s.trustTool, err, said.text())
+	}
+	return nil
+}
+
+// lastSaid keeps the end of what a command prints, where it says what went wrong.
+type lastSaid []byte
+
+func (l *lastSaid) Write(p []byte) (int, error) {
+	*l = append(*l, p...)
+	*l = slices.Delete(*l, 0, max(0, len(*l)-1000))
+	return len(p), nil
+}
+
+func (l *lastSaid) text() string { return strings.TrimSpace(strings.ToValidUTF8(string(*l), "")) }
+
+// EgressCAScript is trustStore.set for a guest whose agent has no POST /trust: /bin/sh's, given what to do
 // ("install", with the certificates on its stdin, or "remove"), EgressCAFile, SystemCABundle and EgressCARecord. Programs
 // have new certificates first of all, as the proxy intercepts already and the rest takes a second or more: it prints
 // EgressCATrusted once they do. It uses no tool an image may lack but mkdir, cat, mv and rm.
@@ -262,6 +342,18 @@ only() {
 	done
 }
 
+# Whether any certificate of $1 may be named as Kantel's: read from all of it at once, as only takes a line at a time.
+named() {
+	case $(
+		set -- $1
+		IFS=
+		printf %s "$*"
+	) in
+	*'@A@'* | *'@B@'* | *'@C@'*) ;;
+	*) return 1 ;;
+	esac
+}
+
 note() {
 	if [ -n "$1$2" ]; then printf '%s\n' "$1" '@OTHERS@' "$2" | put "$record"; else rm -f "$record"; fi
 }
@@ -284,8 +376,16 @@ if [ -n "$fresh" ]; then printf '%s\n' "$before" "$fresh" | put "$bundle"; fi
 # The rest takes longer, and may drop some that aren't Kantel's.
 note "$ours$nl$mine" "$before"
 if [ -n "$want" ]; then printf %s "$want" | put "$file"; else rm -f "$file"; fi
-others=$(only "$before" "$ours" all)
-if [ -n "$before$mine" ]; then printf '%s\n' "$others" "$mine" | put "$bundle"; fi
+# A bundle with nothing of Kantel's in it, and nothing lost, is as it should be already.
+others=$before
+case $ours$lost in
+*-----BEGIN*) others= ;;
+*) if named "$before"; then others=; fi ;;
+esac
+if [ -z "$others" ]; then
+	others=$(only "$before" "$ours" all)
+	if [ -n "$before$mine" ]; then printf '%s\n' "$others" "$mine" | put "$bundle"; fi
+fi
 echo '@TRUSTED@'
 if command -v update-ca-certificates >/dev/null; then
 	update-ca-certificates

@@ -67,6 +67,10 @@ type Server struct {
 	mounting configuration
 	identify func(*Identity) error
 	sign     func(*GitSigningConfig) error
+	// trust is where the guest keeps what it trusts, and trustTool builds the rest of that from it: a test's, or, left empty,
+	// the guest's (Handler).
+	trust     trustStore
+	trustTool string
 
 	mu       sync.Mutex
 	identity *Identity
@@ -89,6 +93,9 @@ func (s *Server) Handler() http.Handler {
 	s.onDemand()
 	// A sticky disk an earlier run of the agent left frozen: its lease ended with that run.
 	thawLeftoverFreezes()
+	if s.trust == (trustStore{}) {
+		s.trust, s.trustTool = trustStore{EgressCAFile, SystemCABundle, EgressCARecord}, "update-ca-certificates"
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
 	mux.HandleFunc("GET /capabilities", s.capabilities)
@@ -126,6 +133,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /sticky/thaw", s.thawSticky)
 	mux.HandleFunc("POST /sticky/trim", s.trimSticky)
 	mux.HandleFunc("POST /signing", s.configuration.takes(0, s.setSigning))
+	mux.HandleFunc("POST /trust", s.configuration.takes(0, s.setTrust))
 	return mux
 }
 
@@ -356,8 +364,7 @@ func (s *Server) applyIdentity(id *Identity, steps map[string]float64) error {
 		_ = os.Remove("/etc/kantel/proxy.env")
 	}
 	writeAptProxy(aptProxyFile, len(id.ProxyEnv) > 0)
-	store := trustStore{EgressCAFile, SystemCABundle, EgressCARecord}
-	changed, err := store.set(id.CACert, func() error { return run("update-ca-certificates") })
+	changed, err := s.trust.set(id.CACert, func() error { return run(s.trustTool) })
 	if err != nil {
 		log.Printf("egress certificate: %v", err)
 	}

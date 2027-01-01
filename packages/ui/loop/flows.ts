@@ -290,17 +290,41 @@ const FLOWS: readonly Flow[] = [
 			await page.getByText("60 selected").first().waitFor({ state: "attached" });
 		},
 	},
+	...[720, 480].map(
+		(height): Flow => ({
+			name: `a long list mounts its next rows as it is scrolled, and not before, in a window ${height}px high`,
+			story: "compute--sandboxes-page--hundreds",
+			page: { viewport: { width: 1280, height } },
+			run: async (page) => {
+				const rows = page.locator("tr[data-sandbox]");
+				await rows.nth(99).waitFor({ state: "attached" });
+				// Under a short window the page scrolls and not the table, which then holds its own end at once.
+				await page.waitForTimeout(500);
+				is("the rows at first", await rows.count(), 100);
+				await rows.first().hover();
+				const until = Date.now() + 10_000;
+				while ((await rows.count()) < 250 && Date.now() < until) {
+					await page.mouse.wheel(0, 4_000);
+					await page.waitForTimeout(50);
+				}
+				is("the rows", await rows.count(), 250);
+			},
+		}),
+	),
 	{
 		name: "stopping several names the one refused, and leaves only it ticked",
 		story: "compute--sandboxes-page--some-refused",
 		before: (page) => page.clock.install(),
 		run: async (page) => {
 			await held(page, async () => {
-				await page.getByRole("button", { name: "Stop", exact: true }).click();
+				await page.getByRole("button", { name: "Stop 3", exact: true }).click();
 				await page.getByRole("button", { name: /^Stopping, \d of 3$/ }).waitFor();
 			});
 			await page.getByRole("alert").getByText("Kantel couldn't stop api-server: Its host is busy.").waitFor();
-			await page.getByText("1 selected").first().waitFor({ state: "attached" });
+			await page
+				.getByText(/^1 of \d+ selected$/)
+				.first()
+				.waitFor({ state: "attached" });
 			is("api-server is ticked", await page.getByLabel("Select api-server").isChecked(), true);
 			is("focus is kept", (await focused(page)).startsWith("body"), false);
 			await page.getByLabel("Select all sandboxes").check();

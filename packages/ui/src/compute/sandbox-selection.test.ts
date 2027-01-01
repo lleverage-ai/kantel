@@ -4,9 +4,18 @@ import {
 	failuresText,
 	keepShown,
 	retryTargets,
+	selectedText,
 	settledInTurns,
 	stillToDo,
 } from "./sandbox-selection.ts";
+
+describe("what a selection covers", () => {
+	it("is said of the whole list, which may have more rows than are on screen, and may still be coming", () => {
+		expect(selectedText(3, 2_400, false)).toBe("3 of 2,400 selected");
+		expect(selectedText(2_400, 2_400, false)).toBe("All 2,400 selected");
+		expect(selectedText(200, 200, true)).toBe("200 selected, more loading");
+	});
+});
 
 describe("a slow bulk-stop answer", () => {
 	it("applies when nothing changed the sandbox after it was asked", () => {

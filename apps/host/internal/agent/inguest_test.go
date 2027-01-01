@@ -770,6 +770,65 @@ func TestNewCertificatesAreAnsweredOnceProgramsTrustThem(t *testing.T) {
 	eventually(t, "the guest trusts them", func() bool { return h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) })
 }
 
+// trustingGuest is a slowGuest whose guest's own agent sets what it trusts, or is from before it could (older).
+type trustingGuest struct {
+	*slowGuest
+	older  bool
+	fails  error
+	trusts chan func()
+}
+
+func (f *trustingGuest) SetTrust(ctx context.Context, _, certPEM string, trusted func()) error {
+	if f.older {
+		return &proto.Error{Code: proto.ErrUnsupported, Message: "older"}
+	}
+	f.trusts <- trusted
+	if err := f.wait(ctx, certPEM); err != nil {
+		return err
+	}
+	return f.fails
+}
+
+// A guest's own agent sets what it trusts where it can, and a failure of its is no reason to run the script. The script is for
+// a guest whose agent is from before that.
+func TestAGuestsOwnAgentSetsWhatItTrusts(t *testing.T) {
+	for _, older := range []bool{false, true} {
+		h, slow, send := slowHost(t)
+		tier := &trustingGuest{slowGuest: slow, older: older, trusts: make(chan func(), 1)}
+		for name := range h.tiers {
+			h.tiers[name] = tier
+		}
+		answer := send(proto.MethodEgress, rules(20, "a.example.com"))
+		if given := <-tier.asked; given != certificates(slow, "sbx_1") {
+			t.Fatalf("older %v: given %q", older, given)
+		}
+		unanswered(t, "before they were trusted", answer)
+		if older {
+			tier.printing()(guest.EgressCATrusted)
+		} else {
+			(<-tier.trusts)()
+		}
+		if err := soon(t, "the answer", func() error { return <-answer }); err != nil {
+			t.Fatal(err)
+		}
+		if h.cas.Holds("sbx_1", certificates(slow, "sbx_1")) {
+			t.Fatal("confirmed before the guest was done")
+		}
+		tier.answer()
+		eventually(t, "the guest trusts them", func() bool { return h.cas.Holds("sbx_1", certificates(slow, "sbx_1")) })
+		if ran := tier.execCount(); ran > 0 != older {
+			t.Errorf("older %v: ran %d scripts", older, ran)
+		}
+	}
+
+	slow := newSlowGuest()
+	slow.answer()
+	broken := &trustingGuest{slowGuest: slow, fails: errors.New("no space left"), trusts: make(chan func(), 1)}
+	if err := trustInGuest(context.Background(), broken, "sbx_1", "", func() {}); err == nil || slow.execCount() != 0 {
+		t.Errorf("a failure of its agent's: %v, and %d scripts", err, slow.execCount())
+	}
+}
+
 // Forks made at once share their source's lifecycle lock, and each cuts off what its guest is at.
 func TestForksMadeAtOnceCutOffTheSameWork(t *testing.T) {
 	h, tier, send := slowHost(t)

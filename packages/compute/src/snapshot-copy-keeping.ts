@@ -451,7 +451,7 @@ export function createSnapshotCopyKeeping(
 	 * disk (the catalogue's `snapshot` holders of its ref), each with whether its copy restores the snapshot's memory (the
 	 * host it was taken on, or a copy whose memory came too, which a host fetches only where it restores it). It may be
 	 * fetched by another host where snapshots are synced, its pool can be told (a copy is offered only in it), and a
-	 * holder online in it has reported its disk: soon, for one just saved (`due`).
+	 * holder online in it has reported its disk: soon, for one just saved (`due`), and never for an automatic one.
 	 */
 	async function snapshotCopiesOf(
 		snapshot: StoredSnapshot,
@@ -487,6 +487,7 @@ export function createSnapshotCopyKeeping(
 			const until = snapshot.createdAt + SAVE_REPORTED_MS;
 			// Nobody has reported it yet, and its own host is there to.
 			const due =
+				snapshot.kind === "saved" &&
 				diskHolders.syncsSnapshots &&
 				poolId !== undefined &&
 				refHost(ref) === undefined &&
