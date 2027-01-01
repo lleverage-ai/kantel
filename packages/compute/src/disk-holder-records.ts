@@ -8,10 +8,35 @@ import { type DiskHoldings, type DiskHoldingsOptions, goneAlready } from "./disk
 import { versionKey } from "./disk-objects.ts";
 import type { DiskKind } from "./grants.ts";
 import { pagesOf } from "./paging.ts";
-import { type ComputeStore, diskHolderId, replaceRecord, type StoredDiskHolder, type StoredHost } from "./store.ts";
+import {
+	type ComputeStore,
+	type DiskAsk,
+	diskHolderId,
+	replaceRecord,
+	type StoredDiskHolder,
+	type StoredHost,
+} from "./store.ts";
+import { randomId } from "./util.ts";
 
 /** How many holders the sweep reads at a time, and the most snapshots it then asks after in one statement. */
 const HOLDERS_PAGE = 500;
+
+/** How many asks for one copy its holder keeps apart. */
+const ASKS_KEPT = 20;
+
+/** Stands for asks not known apart: those a holder doesn't say, and those before the latest it keeps. None takes it back. */
+const EARLIER = "earlier";
+
+const asksOf = (holder: StoredDiskHolder): readonly DiskAsk[] =>
+	holder.state === "fetching" ? (holder.asks ?? [{ id: EARLIER, at: holder.since }]) : [];
+
+/** A holder as it is with these asks, of which there is one at least. */
+function askedBy({ asks: _, ...holder }: StoredDiskHolder, asks: readonly DiskAsk[]): StoredDiskHolder {
+	const before = asks.slice(0, -ASKS_KEPT).at(-1);
+	const kept = [...(before === undefined ? [] : [{ id: EARLIER, at: before.at }]), ...asks.slice(-ASKS_KEPT)];
+	const told = kept.some(({ id }) => id !== EARLIER);
+	return { ...holder, since: kept.at(-1)?.at ?? holder.since, ...(told ? { asks: kept } : {}) };
+}
 
 export interface DiskHolderRecordsOptions {
 	readonly store: Pick<ComputeStore, "diskHolders" | "snapshotRefCounts" | "stickyDiskVersions">;
@@ -34,9 +59,9 @@ export interface DiskHolderRecords {
 	 * reports it (`recordHoldings`). Nothing when it holds it already. `conflict` where it owes that copy's deletion: the
 	 * snapshot has gone since the fetch was decided.
 	 *
-	 * Answers how to take that back, should the host not be told after all: what this wrote alone, and only while nothing
-	 * was written over it (a report may have said the host holds it by then). A fetch recorded there before is so again, as
-	 * the host may still be making it. That answers whether no holder is left there.
+	 * Answers how to take that back, should the host not be told after all: this ask alone, and only while it is still to
+	 * be fetched (a report may have said the host holds it by then). Any other made before or since stays, as the host may
+	 * be fetching it for that, until it is taken back too. That answers whether no holder is left there.
 	 */
 	recordSnapshotFetch(objectId: string, version: string, hostId: string, ref: string): Promise<() => Promise<boolean>>;
 	/** The holders of an object's versions, by version. */
@@ -91,30 +116,45 @@ export function createDiskHolderRecords(options: DiskHolderRecordsOptions): Disk
 
 		async recordSnapshotFetch(objectId, version, hostId, ref) {
 			const id = diskHolderId("snapshot", objectId, version, hostId);
-			const since = now();
-			let before: StoredDiskHolder | undefined;
+			const ask: DiskAsk = { id: randomId("ask"), at: now() };
 			const recorded = await replaceRecord<StoredDiskHolder>(
 				store.diskHolders,
 				id,
 				"The snapshot's copies",
 				(existing) => {
-					before = existing;
 					if (existing?.state === "deleting" && existing.ref !== undefined) {
 						throw new KantelError("conflict", "The snapshot was deleted while it was being used");
 					}
-					return existing?.state === "held"
-						? existing
-						: { id, kind: "snapshot", objectId, version, hostId, state: "fetching", since, ref };
+					if (existing?.state === "held") return existing;
+					const asked = {
+						id,
+						kind: "snapshot",
+						objectId,
+						version,
+						hostId,
+						state: "fetching",
+						since: ask.at,
+						ref,
+					} as const;
+					return askedBy(asked, [...(existing === undefined ? [] : asksOf(existing)), ask]);
 				},
 			);
 			if (recorded.state === "held") return async () => false;
 			forgetHost(hostId);
-			const asWritten = (latest: StoredDiskHolder) => latest.state === "fetching" && latest.since === since;
+			const others = (latest: StoredDiskHolder) => asksOf(latest).filter(({ id }) => id !== ask.id);
+			const standing = (latest: StoredDiskHolder) => asksOf(latest).some(({ id }) => id === ask.id);
 			return async () => {
-				if (before === undefined) await store.diskHolders.deleteIf(id, asWritten);
-				else await store.diskHolders.update(id, (latest) => (asWritten(latest) ? before : undefined));
+				// Whether it is the only ask may change between the two, so until one of them has taken it out.
+				let left: StoredDiskHolder | undefined;
+				do {
+					await store.diskHolders.deleteIf(id, (latest) => standing(latest) && others(latest).length === 0);
+					await store.diskHolders.update(id, (latest) =>
+						standing(latest) && others(latest).length > 0 ? askedBy(latest, others(latest)) : undefined,
+					);
+					left = await store.diskHolders.get(id);
+				} while (left !== undefined && standing(left));
 				forgetHost(hostId);
-				return (await store.diskHolders.get(id)) === undefined;
+				return left === undefined;
 			};
 		},
 		async recordCommit(kind, objectId, version, hostId) {

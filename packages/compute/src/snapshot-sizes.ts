@@ -57,6 +57,15 @@ export function attributeSnapshotBytes(
 	return sizes;
 }
 
+/** What an account whose saved snapshots on a host leave no room for more is told: `own` is the one refused. */
+export const noRoomFor = (on: string, limit: number, total: number, own: number): KantelError =>
+	new KantelError(
+		"exhausted",
+		`The account may keep ${bytesText(limit)} of saved snapshots on ${on}, and has ${bytesText(total)}` +
+			(own > 0 ? `; this one is ${bytesText(own)}` : "") +
+			". Delete saved snapshots you no longer need, and try again.",
+	);
+
 /** A save's full size, its shared files included, which a host's limit counts it at (`fullSizeBytes`). */
 export const fullSize = (record: Pick<StoredSnapshot, "fullSizeBytes" | "sizeBytes">): number =>
 	record.fullSizeBytes ?? record.sizeBytes ?? 0;
@@ -194,12 +203,7 @@ export function createSnapshotSizes(
 		for (const size of held.values()) total += size;
 		const own = adding?.ref === undefined || held.has(adding.ref) ? 0 : fullSize(adding);
 		if (adding === undefined ? total < limit : total + own <= limit) return undefined;
-		return new KantelError(
-			"exhausted",
-			`The account may keep ${bytesText(limit)} of saved snapshots on this host, and has ${bytesText(total)}` +
-				(own > 0 ? `; this one is ${bytesText(own)}` : "") +
-				". Delete saved snapshots you no longer need, and try again.",
-		);
+		return noRoomFor("this host", limit, total, own);
 	}
 
 	async function recordSnapshotSizes(

@@ -70,6 +70,7 @@ export {
 export type { CommandsPage, CommandsPageOptions, StoredCommand } from "./store/commands.ts";
 export type { DeletionJob, StoredDeletion, StoredDeparture, StoredOrganisationDeletion } from "./store/deletions.ts";
 export {
+	type DiskAsk,
 	type DiskHolderWrites,
 	diskHolderId,
 	type StoredDiskHolder,

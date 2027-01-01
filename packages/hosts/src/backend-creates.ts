@@ -279,6 +279,7 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 			snapshotId: from.snapshotId,
 			among: fetchers,
 			since,
+			...(copies.claim === undefined ? {} : { claim: copies.claim }),
 			choose: (hostIds) => hosts.sandboxes.choose(input(hostIds)),
 			make: (hostId) => made([hostId], now() - fetching),
 		});

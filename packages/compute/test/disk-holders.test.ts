@@ -14,6 +14,7 @@ import type {
 	SandboxSpec,
 } from "../src/backend.ts";
 import { GRANT_KEY_OVERLAP_MS, GRANT_KEY_PUBLISH_MS, GRANT_KEY_REPLACE_AFTER_MS } from "../src/disk-grant-keys.ts";
+import { createDiskHolderRecords } from "../src/disk-holder-records.ts";
 import { HOLDINGS_RECONCILE_MS } from "../src/disk-holdings.ts";
 import { createGrantKey, GRANT_TTL_MS, verifyGrant } from "../src/grants.ts";
 import { SNAPSHOT_ORPHAN_GRACE_MS } from "../src/holdings-outcomes.ts";
@@ -1275,6 +1276,8 @@ describe("disk holders", () => {
 			fetch: true,
 			// Those serving it are all x86_64: a fetcher must be one too.
 			architectures: ["x86_64"],
+			// Counted on the host that is to, before it is asked.
+			claim: expect.any(Function),
 		});
 		// Its pool's online hosts only, any of which may fetch it: not host_c in pool B.
 		expect([...(spec?.eligibleHosts ?? [])].sort()).toEqual(["host_b", "host_g", STUB_HOST_ID]);
@@ -2411,5 +2414,101 @@ describe("unchanged holdings report deduplication", () => {
 
 		// Ensure the snapshot exists so the test didn't trip over unrelated state.
 		expect(snap.id).toBeTruthy();
+	});
+});
+
+describe.each([
+	["memory", async () => createMemoryStore()],
+	...testDatabaseKinds().map((kind) => [kind.name, () => sqlStore(kind)] as const),
+] as const)("asks for a copy, each taken back alone (%s)", (_, open) => {
+	async function asking() {
+		const store = await open();
+		const records = createDiskHolderRecords({
+			store,
+			now: () => 1_000,
+			hosts: async () => [],
+			reportGraceMs: 60_000,
+			forgetHost: () => undefined,
+		});
+		const ask = () => records.recordSnapshotFetch("snap_1", "disk", "host_b", "snap_1");
+		const holder = async () => (await store.diskHolders.list({ objectId: "snap_1" }))[0];
+		return { store, ask, holder };
+	}
+
+	it.each([
+		["the first first", [0, 1, 2]],
+		["the last first", [2, 1, 0]],
+		["the middle one first", [1, 2, 0]],
+		["all at once", undefined],
+	] as const)("leaves nothing once every one is: %s", async (_, order) => {
+		const { ask, holder } = await asking();
+		const asks = [await ask(), await ask(), await ask()];
+		if (order === undefined) await Promise.all(asks.map((takeBack) => takeBack()));
+		else {
+			for (const [n, at] of order.entries()) {
+				expect(await asks[at]?.()).toBe(n === 2);
+				if (n < 2) expect(await holder()).toMatchObject({ state: "fetching", ref: "snap_1" });
+			}
+		}
+		expect(await holder()).toBeUndefined();
+	});
+
+	it("leaves one the host was told of, and a copy it holds", async () => {
+		const { store, ask, holder } = await asking();
+		await ask();
+		const before = await holder();
+		const [second, third] = [await ask(), await ask()];
+		expect(await third()).toBe(false);
+		expect(await second()).toBe(false);
+		expect(await holder()).toEqual(before);
+		const fourth = await ask();
+		await store.diskHolders.update(before?.id ?? "", (latest) => ({ ...latest, state: "held" }));
+		expect(await fourth()).toBe(false);
+		expect(await holder()).toMatchObject({ state: "held" });
+	});
+
+	it("leaves one its record doesn't say who asked for", async () => {
+		const { store, ask, holder } = await asking();
+		const id = "snapshot:snap_1:disk:host_b";
+		const reported = { id, kind: "snapshot", objectId: "snap_1", version: "disk", hostId: "host_b" } as const;
+		await store.diskHolders.put({ ...reported, state: "fetching", since: 500 });
+		expect(await (await ask())()).toBe(false);
+		expect(await holder()).toMatchObject({ state: "fetching", since: 500 });
+	});
+
+	it("leaves one of more asks than it keeps apart", async () => {
+		const { ask, holder } = await asking();
+		await ask();
+		const later = [];
+		for (let i = 0; i < 30; i += 1) later.push(await ask());
+		expect((await holder())?.asks).toHaveLength(21);
+		for (const takeBack of later) await takeBack();
+		expect(await holder()).toMatchObject({ state: "fetching" });
+	});
+
+	it("leaves one asked for as another is taken back", async () => {
+		const { store, ask, holder } = await asking();
+		const { diskHolders } = store;
+		for (const write of ["deleteIf", "update"] as const) {
+			if (write === "update") await ask();
+			const takeBack = await ask();
+			let again: Promise<unknown> | undefined;
+			const real = diskHolders[write].bind(diskHolders) as (...args: readonly unknown[]) => Promise<unknown>;
+			// The moment it has been taken out, at the same time by the clock, another asks for it.
+			Object.assign(diskHolders, {
+				[write]: async (...args: readonly unknown[]) => {
+					const did = await real(...args);
+					if (did !== false && did !== undefined && again === undefined) {
+						again = ask();
+						await again;
+					}
+					return did;
+				},
+			});
+			await takeBack();
+			Object.assign(diskHolders, { [write]: real });
+			expect(again).toBeDefined();
+			expect((await holder())?.asks).toHaveLength(write === "update" ? 3 : 1);
+		}
 	});
 });
