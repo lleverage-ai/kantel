@@ -59,12 +59,17 @@ func (l *lockedBuffer) String() string {
 // protectedEnv is a proxy for one protected sandbox, intercepting api.example.com and other.example.com, whose real
 // destination is one httptest TLS server with its own CA.
 type protectedEnv struct {
-	t      *testing.T
+	t      testing.TB
 	proxy  *Proxy
 	store  *protect.Store
 	roots  *x509.CertPool // the sandbox's: trusts its egress CA
 	client *http.Client
 	log    *lockedBuffer
+	// destination is the real destination's address, and destinationCA signed its certificates.
+	destination   string
+	destinationCA *x509.Certificate
+	// closeIdle has the destination close the connections it has that are idle.
+	closeIdle func()
 
 	mu      sync.Mutex
 	rules   Rules
@@ -77,7 +82,7 @@ type protectedEnv struct {
 	upload http.HandlerFunc
 }
 
-func newProtectedEnv(t *testing.T, grants ...Grant) *protectedEnv {
+func newProtectedEnv(t testing.TB, grants ...Grant) *protectedEnv {
 	t.Helper()
 	env := &protectedEnv{t: t, ghValue: "ghs_realValue_1", log: &lockedBuffer{}}
 
@@ -85,10 +90,16 @@ func newProtectedEnv(t *testing.T, grants ...Grant) *protectedEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
+	env.destinationCA = upCA.Certificate()
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(env.serve))
 	srv.TLS = &tls.Config{GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) { return upCA.Leaf(h.ServerName) }}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
+	env.destination = srv.Listener.Addr().String()
+	env.closeIdle = func() {
+		srv.Config.SetKeepAlivesEnabled(false)
+		srv.Config.SetKeepAlivesEnabled(true)
+	}
 	upRoots := x509.NewCertPool()
 	upRoots.AddCert(upCA.Certificate())
 
