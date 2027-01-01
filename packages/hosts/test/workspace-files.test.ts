@@ -13,7 +13,11 @@ import { createWorkspaceFiles } from "../src/workspace-files.ts";
 
 const LIMITS = { files: 20_000, bytes: 256 * 1024 * 1024 };
 
-type Entry = { readonly kind: "dir" } | { readonly kind: "file"; readonly data: Buffer } | { readonly target: string };
+/** `listed`: the size its host lists a file at, where that isn't what it has. */
+type Entry =
+	| { readonly kind: "dir" }
+	| { readonly kind: "file"; readonly data: Buffer; readonly listed?: number }
+	| { readonly target: string };
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -44,7 +48,7 @@ function hosts(workspace: ReadonlyMap<string, Entry>, place = true) {
 				.map(([name, entry]) => ({
 					path: `/workspace/${name}`,
 					type: "target" in entry ? "symlink" : entry.kind,
-					size: "data" in entry ? entry.data.length : 0,
+					size: "data" in entry ? (entry.listed ?? entry.data.length) : 0,
 					mode: 0o640,
 					...("target" in entry ? { target: entry.target } : {}),
 				}));
@@ -179,6 +183,17 @@ describe("an isolate's files on their way to another host", () => {
 			expect(sorted(extracted())).toEqual(sorted(workspace));
 		},
 	);
+
+	it.each([
+		[0, 5],
+		[5, 0],
+		[5, 6],
+		[6, 5],
+	])("aren't moved where one listed at %i bytes has %i", async (listed, size) => {
+		const { move, extracted } = hosts(new Map([["a", { kind: "file", data: bytes(size), listed }]]));
+		await expect(move()).rejects.toThrow("/workspace/a changed as it was moved");
+		expect(extracted().size).toBe(0);
+	});
 
 	it("are there when there are none", async () => {
 		const { move, extracted } = hosts(new Map());

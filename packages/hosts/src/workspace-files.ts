@@ -202,6 +202,8 @@ function tarPieces(listing: readonly WorkspaceEntry[], at: number): TarPiece[] {
 		piece.length += head;
 		if (entry.kind !== "file") continue;
 		const { path, size } = entry;
+		// One listed as empty fills nothing, and is read all the same: that it is empty is checked as any size is.
+		if (size === 0) piece.parts.push({ at: piece.length, path, size, offset: 0, length: 0 });
 		for (let offset = 0; offset < tarFileBytes(size); ) {
 			const room = roomFor(tarFileBytes(size) - offset, false);
 			const length = Math.min(room, size - offset);
@@ -326,7 +328,8 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions): WorkspaceF
 						return;
 					}
 					const { path, size, offset, length } = part;
-					const params = { sandboxId, path, offset, length };
+					// A length of 0 would ask for the whole file.
+					const params = { sandboxId, path, offset, length: Math.max(length, 1) };
 					const read = await onHost<{ data: string; fileSize?: number }>(fromHost, HostMethods.fileRead, params);
 					const bytes = base64ToBytes(read.data);
 					if (bytes.length !== length || (read.fileSize ?? size) !== size) {
