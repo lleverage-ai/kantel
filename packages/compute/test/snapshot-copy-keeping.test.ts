@@ -132,15 +132,17 @@ const putAccount = (store: ComputeStore, more: Partial<StoredAccount> = {}) =>
 	store.accounts.put({ id: "acc_1", kind: "personal", name: "Tom", createdAt: 1, ...more } as StoredAccount);
 
 /** Holds the first `count` who come until all have. */
-function meeting(count: number): () => Promise<void> {
+function meeting(count: number): (() => Promise<void>) & { came(): number } {
 	let open = () => {};
 	const all = new Promise<void>((resolve) => {
 		open = resolve;
 	});
-	return () => {
-		if (--count <= 0) open();
+	let came = 0;
+	const meet = () => {
+		if (++came >= count) open();
 		return all;
 	};
+	return Object.assign(meet, { came: () => came });
 }
 
 const STORES: readonly { readonly name: string; readonly make: () => Promise<ComputeStore> }[] = [
@@ -178,13 +180,15 @@ describe.each(STORES)("copies claimed by two gateways at once, stored $name", { 
 						...store,
 						diskHolders: {
 							...store.diskHolders,
-							put: async (holder) => {
-								await store.diskHolders.put(holder);
+							insert: async (holder) => {
+								const inserted = await store.diskHolders.insert(holder);
 								await met();
+								return inserted;
 							},
 						},
 					};
 		await Promise.all(refs.map((ref) => gateway(meetingStore, hosts, clock, fetches).keepCopiesOf([ref])));
+		expect(met.came()).toBeGreaterThanOrEqual(2);
 		expect(fetches.length).toBeLessThanOrEqual(1);
 		// What isn't asked for isn't counted, nor is its host passed over: a later pass asks for as many as there is room for.
 		const recorded = async () =>
