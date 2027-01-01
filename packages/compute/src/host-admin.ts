@@ -18,7 +18,7 @@ import type { Idempotency } from "./idempotency.ts";
 import { type PoolRecords, poolOwnerOf } from "./pools.ts";
 import { LISTED_STATES, type SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
-import { refHost } from "./snapshot-refs.ts";
+import { recordedHost } from "./snapshot-refs.ts";
 import {
 	type ComputeStore,
 	OPERATOR_POOLS,
@@ -195,7 +195,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 		if (snapshots.length === 0) return { savedRefsByHost, microvmSavedByHost };
 		const unresolvedSandboxIds: string[] = [];
 		for (const snapshot of snapshots) {
-			if (snapshot.hostId === undefined && refHost(snapshot.ref) === undefined && snapshot.sandboxId !== undefined) {
+			if (recordedHost(snapshot) === undefined && snapshot.sandboxId !== undefined) {
 				unresolvedSandboxIds.push(snapshot.sandboxId);
 			}
 		}
@@ -205,9 +205,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 				: new Map((await store.sandboxesRead(unresolvedSandboxIds)).map((sandbox) => [sandbox.id, sandbox.hostId]));
 		for (const snapshot of snapshots) {
 			const hostId =
-				snapshot.hostId ??
-				refHost(snapshot.ref) ??
-				(snapshot.sandboxId === undefined ? undefined : sandboxHost?.get(snapshot.sandboxId));
+				recordedHost(snapshot) ?? (snapshot.sandboxId === undefined ? undefined : sandboxHost?.get(snapshot.sandboxId));
 			if (hostId === undefined) continue;
 			let refs = savedRefsByHost.get(hostId);
 			if (refs === undefined) {
