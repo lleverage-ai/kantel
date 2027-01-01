@@ -10,6 +10,7 @@
 		"dev:recorded": "VITE_KANTEL_SOURCE=recorded vite",
 		"build": "tsc --noEmit -p tsconfig.json && vite build && node scripts/bundle-budget.ts",
 		"budget": "node scripts/bundle-budget.ts",
+		"policy": "node scripts/policy-check.ts",
 		"preview": "vite preview",
 		"typecheck": "tsc --noEmit -p tsconfig.json",
 		"test": "vitest run"

@@ -43,6 +43,15 @@ jobs:
           corepack enable
           pnpm install --frozen-lockfile
 
+      # The built console under its own content policy, which neither its tests nor `pnpm dev` run with
+      # (apps/console/scripts/policy-check.ts). Report-only for now: it warns, and fails nothing. Under a minute.
+      - name: Console under its content policy (report only)
+        run: |
+          CHROMIUM=$(command -v chromium || command -v chromium-browser)
+          export CHROMIUM
+          { pnpm --filter @kantel/console exec vite build && node apps/console/scripts/policy-check.ts; } ||
+            echo "::warning title=Console under its content policy::The built console doesn't open cleanly under its content policy. See the log of this step."
+
       - name: Build the workbench
         run: pnpm --filter @kantel/ui build:workbench
 
