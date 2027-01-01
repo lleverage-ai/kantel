@@ -34,7 +34,7 @@ export function hostExitReason(reported: string | undefined): string {
 
 export interface HostReportsOptions {
 	readonly store: ComputeStore;
-	readonly backend: Pick<SandboxBackend, "fenceHost">;
+	readonly backend: Pick<SandboxBackend, "scheduler">;
 	readonly now: () => number;
 	readonly live: Pick<LiveFeed, "publish">;
 	readonly work: Pick<GatewayWork, "closed" | "keepGoing" | "pending" | "track">;
@@ -113,7 +113,7 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 		templates.markDirty();
 		diskHolders.forgetHost(hostId);
 		// Should it not come back.
-		if (!connected && !closed.aborted && backend.fenceHost !== undefined) {
+		if (!connected && !closed.aborted && backend.scheduler !== undefined) {
 			wake(now() + hostLostAfter).catch((error: unknown) =>
 				console.error("kantel: could not schedule lost-host wake", error),
 			);

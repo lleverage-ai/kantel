@@ -9,6 +9,7 @@ import { type ComputeStore, createMemoryStore, fenceClosedAccounts } from "../sr
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
 import { STORES, sqlTimeout } from "./stores-fixture.ts";
+import { whole } from "./whole.ts";
 
 /** Carries every account deletion on to its end, as duties do once each pass is due. */
 async function finishDeletions(api: ComputeApi, store: ComputeStore): Promise<void> {
@@ -582,7 +583,10 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 				if (away) throw new KantelError("unavailable", "The host isn't connected");
 				order.push(`deleted ${snapshotId}`);
 			},
-			revokeHost: async (hostId) => void order.push(`revoked ${hostId}`),
+			joinedHosts: whole({
+				update: async () => undefined,
+				revoke: async (hostId) => void order.push(`revoked ${hostId}`),
+			}),
 		};
 		// Templates off on this deployment: nothing but the deletion tries the bytes again.
 		const { api, ann } = setup(backend, { store, accountHosts: true });
@@ -623,7 +627,10 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 			deleteTemplateSnapshot: async () => {
 				throw new KantelError("unavailable", "The host isn't connected");
 			},
-			revokeHost: async (hostId) => void revoked.push(hostId),
+			joinedHosts: whole({
+				update: async () => undefined,
+				revoke: async (hostId) => void revoked.push(hostId),
+			}),
 		};
 		const { api, ann } = setup(backend, { store, accountHosts: true });
 		personal = (await ann.getCaller()).accountId;
@@ -667,7 +674,10 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 				order.push(`deleted ${diskId}`);
 				return ["host_other"];
 			},
-			revokeHost: async (hostId) => void order.push(`revoked ${hostId}`),
+			joinedHosts: whole({
+				update: async () => undefined,
+				revoke: async (hostId) => void order.push(`revoked ${hostId}`),
+			}),
 		};
 		const { api, ann } = setup(backend, { store, accountHosts: true, stickyDisks: true });
 		personal = (await ann.getCaller()).accountId;

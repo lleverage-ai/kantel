@@ -8,6 +8,7 @@ import { KantelError, placementError } from "@kantel/contracts";
 import { MOUNT_SYSTEM_PATHS } from "@kantel/contracts/mounts";
 import { actingAccount, type Principal, requireScope } from "./auth.ts";
 import type { BackendStickyDisk, BackendStickyDiskStatus, SandboxBackend } from "./backend.ts";
+import { diskSyncOf } from "./capabilities.ts";
 import type { DiskHolders } from "./disk-holders.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
@@ -406,8 +407,8 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 	 * that doesn't sync is left out, and nothing waits for the fetches, which progress in the hosts' reports.
 	 */
 	async function prefetchStickyHead(diskId: string, versionId: string): Promise<void> {
-		const fetchDisk = backend.fetchDisk;
-		if (fetchDisk === undefined) return;
+		const { diskSync } = backend;
+		if (diskSync === undefined) return;
 		const disk = await store.stickyDisks.get(diskId);
 		if (disk === undefined || disk.deletedAt !== undefined || disk.head !== versionId || disk.poolId === undefined)
 			return;
@@ -432,7 +433,7 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 				// One host's refusal (it doesn't sync, it went away, nothing it can reach holds the head) is no other's.
 				try {
 					const location = await diskHolders.locate(hostId, request);
-					if (location.holders.length > 0) await fetchDisk(hostId, { ...request, ...location });
+					if (location.holders.length > 0) await diskSync.fetch(hostId, { ...request, ...location });
 				} catch {
 					// Its next sandbox starts on the version it has, and fetches the head then.
 				}
@@ -620,9 +621,7 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 		fetchHostStickyDisk: async (principal, { params, body }) => {
 			const host = await hostFor(principal, params.hostId);
 			if (host.state === "revoked") throw new KantelError("conflict", "The host is revoked");
-			if (backend.fetchDisk === undefined) {
-				throw new KantelError("not_supported", "This deployment's hosts don't fetch disks from each other");
-			}
+			const sync = diskSyncOf(backend);
 			const disk = await store.stickyDisks.get(body.stickyDiskId);
 			if (disk === undefined || disk.deletedAt !== undefined) throw notFound("sticky disk");
 			// Where it is, for this host: its pool's holders and a grant naming it, as its own disk.locate would get.
@@ -631,7 +630,7 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 			if (location.holders.length === 0) {
 				throw new KantelError("conflict", "No other host in the host's pool holds that version where it can fetch it");
 			}
-			await backend.fetchDisk(host.id, { ...request, ...location });
+			await sync.fetch(host.id, { ...request, ...location });
 			return undefined;
 		},
 	};

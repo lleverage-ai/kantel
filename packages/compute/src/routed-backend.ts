@@ -134,34 +134,10 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		// Only the primary's hosts come and go; it has no word on the fallback's, which are always there.
 		hostConnected: (hostId) => primary.hostConnected(hostId),
 		hostReached: (hostId) => primary.hostReached(hostId),
-		// Each backend fences what it placed there; one whose hosts are never lost has none.
-		...(primary.fenceHost === undefined && fallback.fenceHost === undefined
-			? {}
-			: {
-					async fenceHost(hostId: string, sandboxIds: readonly string[], seenAt: number | undefined) {
-						return [
-							...((await primary.fenceHost?.(hostId, sandboxIds, seenAt)) ?? []),
-							...((await fallback.fenceHost?.(hostId, sandboxIds, seenAt)) ?? []),
-						];
-					},
-				}),
-		...(primary.hostSandboxes === undefined && fallback.hostSandboxes === undefined
-			? {}
-			: {
-					async hostSandboxes(hostId: string) {
-						return [
-							...((await primary.hostSandboxes?.(hostId)) ?? []),
-							...((await fallback.hostSandboxes?.(hostId)) ?? []),
-						];
-					},
-				}),
-		...(primary.fencedOn === undefined && fallback.fencedOn === undefined
-			? {}
-			: {
-					async fencedOn(sandboxId: string) {
-						return (await primary.fencedOn?.(sandboxId)) ?? fallback.fencedOn?.(sandboxId);
-					},
-				}),
+		// Hosts join the primary alone: it schedules on them, and is told of them.
+		scheduler: primary.scheduler,
+		joinedHosts: primary.joinedHosts,
+		diskSync: primary.diskSync,
 		async capabilities(): Promise<BackendCapabilities> {
 			const [first, second] = await Promise.all([primary.capabilities(), fallback.capabilities()]);
 			const sizes = new Map<string, BackendSize>();
@@ -400,14 +376,6 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 						return [...first, ...second].sort((a, b) => a.at - b.at);
 					},
 				}),
-		...(primary.placedOn === undefined && fallback.placedOn === undefined
-			? {}
-			: {
-					// Where the backend holding it placed it, even while it boots there.
-					async placedOn(id: string) {
-						return ((await options.hostOf(id)) === undefined ? fallback : primary).placedOn?.(id);
-					},
-				}),
 		async updateEgress(id, egress, revision) {
 			await (await on(id)).updateEgress?.(id, egress, revision);
 		},
@@ -432,9 +400,6 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 						await (await on(id)).updateSigning?.(id, signing, version);
 					},
 				}),
-		async revokeHost(hostId) {
-			await primary.revokeHost?.(hostId);
-		},
 		async templateRuntimes() {
 			return (await Promise.all([primary.templateRuntimes(), fallback.templateRuntimes()])).flat();
 		},
@@ -452,29 +417,6 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		async stickyHoldings() {
 			return (await Promise.all([primary.stickyHoldings(), fallback.stickyHoldings()])).flat();
 		},
-		async updateHost(hostId, change) {
-			await primary.updateHost?.(hostId, change);
-		},
-		// Pools' hosts are the primary's, as hosts are.
-		async updatePool(poolId, change) {
-			await primary.updatePool?.(poolId, change);
-		},
-		// The grant keys are for the primary's hosts, which sync with each other.
-		async grantKeysChanged() {
-			await primary.grantKeysChanged?.();
-		},
-		...(primary.hostHolds === undefined && fallback.hostHolds === undefined
-			? {}
-			: {
-					async hostHolds(hostId: string) {
-						const [first, second] = await Promise.all([primary.hostHolds?.(hostId), fallback.hostHolds?.(hostId)]);
-						return first === true || second === true;
-					},
-				}),
-		// Hosts are the primary's (as for a revoke): the routed backend updates them only where the primary does.
-		...(primary.updateHostAgent === undefined ? {} : { updateHostAgent: primary.updateHostAgent.bind(primary) }),
-		...(primary.checkHostUpdates === undefined ? {} : { checkHostUpdates: primary.checkHostUpdates.bind(primary) }),
-		...(primary.fetchDisk === undefined ? {} : { fetchDisk: primary.fetchDisk.bind(primary) }),
 		snapshotSizes: async (hostId) => (await forHost(hostId)).snapshotSizes(hostId),
 	} satisfies SandboxBackend;
 	return routed satisfies Whole<typeof routed>;

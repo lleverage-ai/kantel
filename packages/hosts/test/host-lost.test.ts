@@ -270,7 +270,7 @@ describe("a host away past the deadline", () => {
 		await pass(LOST_AFTER_MS / 4);
 		expect(await given()).toBe(true);
 		// Its loss begun, and its fence not landed: it may be back in time yet.
-		const spy = vi.spyOn(backend, "fenceHost").mockRejectedValue(new Error("store unavailable"));
+		const spy = vi.spyOn(backend.scheduler, "fence").mockRejectedValue(new Error("store unavailable"));
 		await pass(LOST_AFTER_MS + 1_000);
 		spy.mockRestore();
 		expect((await api.store.sandboxes.get(sandbox.id))?.losing?.hostId).toBe(hostId);
@@ -617,10 +617,10 @@ describe("what a loss covers", () => {
 		const { api, backend, service, host, sandbox, pass } = await setup();
 		host.connection.closed(1006, "gone");
 		// A delete (on another gateway) goes `deleting` after the pass read the sandbox, before it writes its intent.
-		const placed = backend.hostSandboxes?.bind(backend);
-		const spy = vi.spyOn(backend, "hostSandboxes").mockImplementation(async (hostId) => {
+		const placed = backend.scheduler.sandboxesOn;
+		const spy = vi.spyOn(backend.scheduler, "sandboxesOn").mockImplementation(async (hostId) => {
 			await api.store.sandboxes.update(sandbox.id, (current) => ({ ...current, state: "deleting" }));
-			return (await placed?.(hostId)) ?? [];
+			return placed(hostId);
 		});
 		await pass(LOST_AFTER_MS + 1_000);
 		expect(spy).toHaveBeenCalled();
@@ -638,7 +638,9 @@ describe("what a loss covers", () => {
 	it("drops its intent and loses nothing when the fence is refused, its host back", async () => {
 		const { api, backend, root, service, host, sandbox, pass } = await setup();
 		host.connection.closed(1006, "gone");
-		const spy = vi.spyOn(backend, "fenceHost").mockRejectedValue(new KantelError("conflict", "The host is connected"));
+		const spy = vi
+			.spyOn(backend.scheduler, "fence")
+			.mockRejectedValue(new KantelError("conflict", "The host is connected"));
 		await pass(LOST_AFTER_MS + 1_000);
 		spy.mockRestore();
 		const after = await api.store.sandboxes.get(sandbox.id);
@@ -653,7 +655,7 @@ describe("what a loss covers", () => {
 	it("keeps its intent through a fence that fails, and a later pass loses it under that intent", async () => {
 		const { api, backend, service, host, sandbox, pass } = await setup();
 		host.connection.closed(1006, "gone");
-		const spy = vi.spyOn(backend, "fenceHost").mockRejectedValue(new Error("store unavailable"));
+		const spy = vi.spyOn(backend.scheduler, "fence").mockRejectedValue(new Error("store unavailable"));
 		await pass(LOST_AFTER_MS + 1_000);
 		spy.mockRestore();
 		const intended = await api.store.sandboxes.get(sandbox.id);

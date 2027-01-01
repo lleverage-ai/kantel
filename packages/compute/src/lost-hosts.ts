@@ -142,13 +142,13 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 
 	/**
 	 * Counts each host away past the deadline (`hostLostAfterMs`) as lost (`loseHost`): its sandboxes are fenced on it, so
-	 * it deletes them when it connects again, before it is used (`SandboxBackend.fenceHost`), and move to `lost`, with a
+	 * it deletes them when it connects again, before it is used (`BackendScheduler.fence`), and move to `lost`, with a
 	 * `sandbox.lost` event each. When that is, is `lostDue`'s to say. Every gateway sweeps, and each sandbox's loss has one
 	 * owner, its record (`losing`, then `lostEvent`), so one event is stored for each. Every loss begun and not finished is
 	 * settled here too (`settleLoss`), every `LOSS_RECOVERY_MS`, whatever became of its host since. One pass at a time.
 	 */
 	async function markLostHosts(at: number, { forced = false } = {}): Promise<number> {
-		if (backend.fenceHost === undefined) return NEVER;
+		if (backend.scheduler === undefined) return NEVER;
 		if (markingLost) return ANY_TIME;
 		const interval = Math.min(HOST_LOST_CHECK_MS, hostLostAfter);
 		if (!forced && at - lostCheckedAt < interval) return lostCheckedAt + interval;
@@ -226,7 +226,7 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 	 * Whether a sandbox goes to `lost` with a lost host: one in a state it may be lost from (`LOSABLE`, so not one being
 	 * deleted) and not moving, that its record places on that host; or, with `attempt`, one whose record places it on no
 	 * host yet and is still at that attempt (`lifecycle`): a create or fork admitted there whose answer was never seen
-	 * (`SandboxBackend.hostSandboxes`), and never a later attempt of it.
+	 * (`BackendScheduler.sandboxesOn`), and never a later attempt of it.
 	 */
 	const losableOn = (hostId: string, sandbox: StoredSandbox, attempt?: number) =>
 		LOSABLE.includes(sandbox.state) &&
@@ -265,7 +265,7 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 			else if (sandbox.moving !== undefined || sandbox.upgrading !== undefined || sandbox.state === "deleting")
 				deferred = true;
 		}
-		for (const placed of (await backend.hostSandboxes?.(hostId)) ?? []) {
+		for (const placed of (await backend.scheduler?.sandboxesOn(hostId)) ?? []) {
 			if (candidates.has(placed.sandboxId)) continue;
 			const sandbox = await store.sandboxes.get(placed.sandboxId);
 			if (sandbox === undefined || sandbox.hostId !== undefined) continue;
@@ -288,8 +288,8 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 		if (intended.length === 0) return ok;
 		const ours = intended.filter((sandbox) => sandbox.losing?.seenAt === seenAt);
 		if (ours.length > 0) {
-			await backend
-				.fenceHost?.(
+			await backend.scheduler
+				?.fence(
 					hostId,
 					ours.map((sandbox) => sandbox.id),
 					seenAt,
@@ -357,7 +357,7 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 	 * `lost` nor made again: it stays owed its delete, as one lost, which waits for no host (`finishOwedDelete`).
 	 *
 	 * Where nothing fences it (its host seen since the intent's `seenAt`, so the fence is refused, or its placement no longer there), the intent is dropped and nothing is lost. The
-	 * refusal is final: the fence lands only in a write that finds the host unseen since then (`SandboxBackend.fenceHost`),
+	 * refusal is final: the fence lands only in a write that finds the host unseen since then (`BackendScheduler.fence`),
 	 * and one fenced already is answered, so no fence for this intent, another caller's under way included, lands after. A move or an upgrade under
 	 * way keeps it, fenced and intended, until settled. Any other failure leaves the intent for a later try.
 	 */
@@ -367,11 +367,11 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 		const holds = (fence: HostSandboxRef | undefined) =>
 			fence?.sandboxId === sandbox.id &&
 			(fence.attempt === undefined || intent.attempt === undefined || fence.attempt === intent.attempt);
-		const fencedThere = await backend.fencedOn?.(sandbox.id);
+		const fencedThere = await backend.scheduler?.fencedOn(sandbox.id);
 		let fenced = fencedThere?.hostId === intent.hostId && holds(fencedThere);
 		if (!fenced) {
 			try {
-				fenced = ((await backend.fenceHost?.(intent.hostId, [sandbox.id], intent.seenAt)) ?? []).some(holds);
+				fenced = ((await backend.scheduler?.fence(intent.hostId, [sandbox.id], intent.seenAt)) ?? []).some(holds);
 			} catch (error) {
 				// Refused, as its host was seen since: back, so not lost.
 				if (!(error instanceof KantelError && error.code === "conflict")) throw error;

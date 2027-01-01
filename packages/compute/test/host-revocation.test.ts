@@ -5,6 +5,7 @@ import { HOST_REVOKED_REASON } from "../src/host-admin.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
+import { whole } from "./whole.ts";
 
 describe("hosts", () => {
 	it("says a revoked host's sandboxes can't be reached, and lets them be deleted", async () => {
@@ -27,7 +28,7 @@ describe("hosts", () => {
 		const { tom, root } = setup({
 			...stub,
 			// Where it is placed while it boots, as a host backend records it before asking the host.
-			placedOn: async () => STUB_HOST_ID,
+			scheduler: whole({ placedOn: async () => STUB_HOST_ID }),
 			// The host makes it, and before its record names the host, the host is revoked and its sandboxes scanned.
 			async create(spec) {
 				const placement = await stub.create(spec);
@@ -76,7 +77,7 @@ describe("hosts", () => {
 		const { tom, root } = setup({
 			...stub,
 			// Its placement read as the revoked host (as a template restore's, before it booted fresh elsewhere).
-			placedOn: async () => STUB_HOST_ID,
+			scheduler: whole({ placedOn: async () => STUB_HOST_ID }),
 			async create(spec) {
 				const placement = await stub.create(spec);
 				await revokeMeanwhile?.();
@@ -116,7 +117,7 @@ describe("hosts", () => {
 						? known
 						: { ...known, hosts: [...known.hosts, { ...only, id: options.alsoRevoke, name: options.alsoRevoke }] };
 				},
-				placedOn: async () => placedNow,
+				scheduler: whole({ placedOn: async () => placedNow }),
 				async create(spec) {
 					const placement = await stub.create(spec);
 					if (options.reconcile === true) {
@@ -216,10 +217,12 @@ describe("hosts", () => {
 			{
 				...stub,
 				// Read as the revoked host; then, before the scan writes, the sandbox moves on (a recovery, say).
-				async placedOn(sandboxId) {
-					await moveOn?.(sandboxId);
-					return STUB_HOST_ID;
-				},
+				scheduler: whole({
+					async placedOn(sandboxId) {
+						await moveOn?.(sandboxId);
+						return STUB_HOST_ID;
+					},
+				}),
 				async create(spec) {
 					const placement = await stub.create(spec);
 					await revokeMeanwhile?.();
@@ -246,12 +249,14 @@ describe("hosts", () => {
 			...stub,
 			// Between the drain reading the host and writing it, another call revokes it. (The registry is also told the
 			// host's pool, which is no drain.)
-			async updateHost(hostId, change) {
-				const revoke = change.draining === undefined ? undefined : revokeMeanwhile;
-				if (revoke !== undefined) revokeMeanwhile = undefined;
-				await revoke?.();
-				return stub.updateHost?.(hostId, change);
-			},
+			joinedHosts: whole({
+				revoke: async () => undefined,
+				async update(_hostId, change) {
+					const revoke = change.draining === undefined ? undefined : revokeMeanwhile;
+					if (revoke !== undefined) revokeMeanwhile = undefined;
+					await revoke?.();
+				},
+			}),
 		});
 		const ops = client((await root.createApiKey({ name: "ops", scopes: ["hosts:admin"] })).secret);
 		revokeMeanwhile = () => ops.revokeHost(STUB_HOST_ID);

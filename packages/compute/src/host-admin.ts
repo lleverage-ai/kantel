@@ -7,6 +7,7 @@ import { KantelError } from "@kantel/contracts";
 import type { AccountFence } from "./account-fence.ts";
 import { actingAccount, type Principal, requireScope } from "./auth.ts";
 import type { BackendDiskUsage, SandboxBackend } from "./backend.ts";
+import { offered } from "./capabilities.ts";
 import { GRANT_KEY_UNAVAILABLE, type GrantKeyring } from "./disk-grant-keys.ts";
 import type { DiskHolders } from "./disk-holders.ts";
 import { evacuationProgress } from "./evacuations.ts";
@@ -450,7 +451,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 			if (ordered === undefined) throw new KantelError("conflict", "The host is revoked");
 			epoch = ordered.drainEpoch;
 		}
-		await backend.updateHost?.(host.id, {
+		await backend.joinedHosts?.update(host.id, {
 			...(body.name === undefined ? {} : { name: body.name }),
 			...(body.labels === undefined ? {} : { labels: { ...body.labels } }),
 			...(body.draining === undefined ? {} : { draining: body.draining, drainEpoch: epoch }),
@@ -492,19 +493,17 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 	 */
 	async function updateHostAgentOf(host: StoredHost): Promise<computeSchema.Host> {
 		if (host.state === "revoked") throw new KantelError("conflict", "The host is revoked");
-		if (backend.updateHostAgent === undefined) {
-			throw new KantelError("not_supported", "This deployment's hosts aren't updated from the control plane");
-		}
+		const joined = offered(backend.joinedHosts, "This deployment's hosts aren't updated from the control plane");
 		// From before it is asked, so a failure the host says after is this one's, however long the answer took.
 		const requestedAt = now();
-		const { version } = await backend.updateHostAgent(host.id);
+		const { version } = await joined.updateAgent(host.id);
 		const updating = { version, requestedAt };
 		const updated = await store.hosts.update(host.id, (current) => ({ ...current, updating }));
 		return changedView(host, updated ?? { ...host, updating });
 	}
 
 	async function revokeStoredHost(host: StoredHost): Promise<computeSchema.Host> {
-		if (backend.revokeHost !== undefined) await backend.revokeHost(host.id);
+		if (backend.joinedHosts !== undefined) await backend.joinedHosts.revoke(host.id);
 		else if (!(await backend.capabilities()).hosts.some((known) => known.id === host.id)) {
 			// Its credential is with a backend that isn't running here now (account hosts, switched off): marked revoked,
 			// it would still sign in once that backend is back.
@@ -532,14 +531,15 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 	 */
 	async function strandOn(hostId: string): Promise<void> {
 		const unattributed =
-			backend.placedOn === undefined
+			backend.scheduler === undefined
 				? []
 				: (await store.sandboxes.list({ state: "starting" })).filter(
 						(sandbox) => sandbox.hostId === undefined || sandbox.moving !== undefined,
 					);
 		const placedHere: StoredSandbox[] = [];
 		for (const sandbox of unattributed) {
-			if (sandbox.moving?.to === hostId || (await backend.placedOn?.(sandbox.id)) === hostId) placedHere.push(sandbox);
+			if (sandbox.moving?.to === hostId || (await backend.scheduler?.placedOn(sandbox.id)) === hostId)
+				placedHere.push(sandbox);
 		}
 		for (const sandbox of [...(await store.sandboxes.list({ hostId }, { state: LISTED_STATES })), ...placedHere]) {
 			// From whatever it is when written, not as listed: a boot or stop that lands in between is still caught.
@@ -628,10 +628,8 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 
 		checkHostUpdates: async (principal) => {
 			requireScope(principal, "hosts:admin");
-			if (backend.checkHostUpdates === undefined) {
-				throw new KantelError("not_supported", "This deployment doesn't read Kantel's latest kantel-host release");
-			}
-			const found = await backend.checkHostUpdates();
+			const joined = offered(backend.joinedHosts, "This deployment doesn't read Kantel's latest kantel-host release");
+			const found = await joined.checkUpdates();
 			return {
 				checked: found.checked,
 				...(found.latestVersion === undefined ? {} : { latestVersion: found.latestVersion }),

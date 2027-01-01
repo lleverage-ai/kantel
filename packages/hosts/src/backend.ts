@@ -103,18 +103,24 @@ export function createHostBackend(options: HostBackendOptions): HostBackend {
 	});
 	const { settleStart, ...boots } = createBackendBoots({ hosts, now, ...ports, calls, settings, placements });
 
+	const { scheduler, diskSync, ...known } = createBackendHosts({ hosts });
+	const { placedOn, ...moves } = createBackendMoves({ hosts, ...ports, calls, settings, placements });
+	const { fetchDisk, ...disks } = createBackendDisks({ hosts, calls, warn });
+
 	return {
-		...createBackendHosts({ hosts }),
+		...known,
+		scheduler: { ...scheduler, placedOn },
+		diskSync: { ...diskSync, fetch: fetchDisk },
 		...creates,
 		...boots,
 		settling: { create: settleCreate, start: settleStart },
-		...createBackendMoves({ hosts, ...ports, calls, settings, placements }),
+		...moves,
 		...settings.methods,
 		...createBackendCommands({ calls }),
 		...createBackendFiles({ hosts, now, calls, ...(options.files === undefined ? {} : { limits: options.files }) }),
 		...createBackendAccess({ hosts, now, publicUrl, tickets, ...ports, calls }),
 		...createBackendSnapshots({ hosts, calls, warn }),
 		...createBackendTemplates({ hosts, settings }),
-		...createBackendDisks({ hosts, calls, warn }),
+		...disks,
 	};
 }

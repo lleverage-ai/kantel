@@ -213,7 +213,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		reportGraceMs: STICKY_REPORT_GRACE_MS,
 		// Connected hosts are told at once; the hosts service's check on their heartbeats makes good a telling missed.
 		keysChanged: () => {
-			if (backend.grantKeysChanged !== undefined) keepGoing(backend.grantKeysChanged(), "grant-keys");
+			if (backend.diskSync !== undefined) keepGoing(backend.diskSync.grantKeysChanged(), "grant-keys");
 		},
 		// A copy of a saved snapshot the catalogue no longer has, whatever became of its record: deleted from its host.
 		deleteSnapshotCopy: (hostId, objectId) => backend.deleteSnapshot(`${hostId}/${objectId}`),
@@ -686,7 +686,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		pools,
 		hosts: ensureHosts,
 		syncChanged: async (poolId, sync) => {
-			await backend.updatePool?.(poolId, { sync });
+			await backend.diskSync?.poolChanged(poolId, { sync });
 		},
 		requireAccountHosts,
 		once,

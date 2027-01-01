@@ -423,7 +423,7 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 			// Word on this attempt only: its placement, admitted for it, never another attempt's (a previous one, lost or
 			// ended). One that names none is a first attempt's, by a gateway from before forks said theirs.
 			if (placement === undefined || (placement.attempt ?? 0) !== attempt) return { state: "unplaced" };
-			// Lost with its host (`fenceHost`): the loss settles it, never a retry or a fail here.
+			// Lost with its host (`BackendScheduler.fence`): the loss settles it, never a retry or a fail here.
 			if (placement.fenced !== undefined) return { state: "pending" };
 			const reportedAt = placement.updatedAt;
 			// Its host hasn't said, or said it had none (`lost`) before its gateway was last at it, which says nothing of what

@@ -7,6 +7,7 @@ import { AUTOMATIC_SNAPSHOT_TTL_MS, KantelError, placementError } from "@kantel/
 import type { AccountFence } from "./account-fence.ts";
 import { actingAccount, type Principal, requireScope, roleIn } from "./auth.ts";
 import { hostNotConnected, type SandboxBackend, type SnapshotMadeOn } from "./backend.ts";
+import { diskSyncOf } from "./capabilities.ts";
 import type { DiskHolders } from "./disk-holders.ts";
 import type { Events } from "./events.ts";
 import { filesPage } from "./file-pages.ts";
@@ -796,9 +797,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		fetchHostSnapshot: async (principal, { params, body }) => {
 			const host = await hostFor(principal, params.hostId);
 			if (host.state === "revoked") throw new KantelError("conflict", "The host is revoked");
-			if (backend.fetchDisk === undefined) {
-				throw new KantelError("not_supported", "This deployment's hosts don't fetch disks from each other");
-			}
+			diskSyncOf(backend);
 			const snapshot = await store.snapshots.get(body.snapshotId);
 			const ref = snapshot?.ref;
 			const objectId = ref === undefined ? undefined : refId(ref);

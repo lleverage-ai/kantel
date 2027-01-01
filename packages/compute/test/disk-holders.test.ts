@@ -7,6 +7,7 @@ import { nodeSqliteDatabase, pgliteDatabase, type TestDatabaseKind, testDatabase
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
 	BackendDiskFetch,
+	BackendDiskSync,
 	BackendHost,
 	BackendStickyHoldings,
 	SandboxBackend,
@@ -61,10 +62,10 @@ function setUp(
 		facts?: { readonly [hostId: string]: Partial<BackendHost> };
 		/** What hosts last reported holding, for the sweep (`SandboxBackend.stickyHoldings`). */
 		holdings?: () => BackendStickyHoldings[];
-		/** The backend's `disk.fetch` (`SandboxBackend.fetchDisk`); absent, it has none. */
-		fetchDisk?: SandboxBackend["fetchDisk"];
-		/** The backend's telling of hosts of new grant keys (`SandboxBackend.grantKeysChanged`). */
-		grantKeysChanged?: SandboxBackend["grantKeysChanged"];
+		/** The backend's `disk.fetch` (`BackendDiskSync.fetch`); absent, its hosts don't sync. */
+		fetchDisk?: BackendDiskSync["fetch"];
+		/** With `fetchDisk`: its telling of hosts of new grant keys. */
+		grantKeysChanged?: BackendDiskSync["grantKeysChanged"];
 		/** Told of each snapshot's bytes deleted, by ref, before the stub deletes them. */
 		deletedSnapshot?: (ref: string) => void;
 		/** Told of each create's spec; one from a snapshot is then made on an empty disk, the stub not holding its ref. */
@@ -83,8 +84,15 @@ function setUp(
 	const wrap = (backend: SandboxBackend): SandboxBackend => ({
 		...backend,
 		...(holdings === undefined ? {} : { stickyHoldings: async () => holdings() }),
-		...(options.fetchDisk === undefined ? {} : { fetchDisk: options.fetchDisk }),
-		...(options.grantKeysChanged === undefined ? {} : { grantKeysChanged: options.grantKeysChanged }),
+		...(options.fetchDisk === undefined
+			? {}
+			: {
+					diskSync: {
+						fetch: options.fetchDisk,
+						grantKeysChanged: options.grantKeysChanged ?? (async () => undefined),
+						poolChanged: async () => undefined,
+					},
+				}),
 		async deleteSnapshot(ref) {
 			options.deletedSnapshot?.(ref);
 			await backend.deleteSnapshot(ref);
@@ -1932,6 +1940,7 @@ describe("disk holders", () => {
 		const tom = setUp({
 			store,
 			secretsKey: SECRETS_KEY,
+			fetchDisk: async () => undefined,
 			grantKeysChanged: async () => {
 				told++;
 			},

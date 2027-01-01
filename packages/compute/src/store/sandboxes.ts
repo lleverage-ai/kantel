@@ -229,7 +229,7 @@ export type StoredSandbox = Omit<
 	 * A loss begun and not yet settled (`ComputeServiceOptions.hostLostAfterMs`): the lost host, the create attempt placed
 	 * there (for one whose record names no host yet), the `sandbox.lost` event's ID and the state it was lost from, when,
 	 * and the host's `lastSeenAt` it was judged lost by (`seenAt`; absent, never seen), the only one its fence lands under
-	 * (`SandboxBackend.fenceHost`): once its host is seen again, it is refused for good. Written before its placement is
+	 * (`BackendScheduler.fence`): once its host is seen again, it is refused for good. Written before its placement is
 	 * fenced, from a state it may be lost from, and only where no other intent is, so every fence has one: it is settled
 	 * (moved to `lost` under it, or dropped where nothing fenced it) by whatever finds it first, a loss pass, its host's
 	 * return or its delete, and a delete never goes `deleting` over one.
@@ -387,7 +387,7 @@ export type StoredSandbox = Omit<
 	/**
 	 * A move to another host under way (it is `starting`, or `running` while a running sandbox's first copy is made; the
 	 * API answers it `moving`): its operation ID, which its backend does at most once and can settle
-	 * (`SandboxBackend.settleMove`), when it began and when its gateway last said it was at it (`heartbeatAt`: one gone
+	 * (`BackendMoves.settle`), when it began and when its gateway last said it was at it (`heartbeatAt`: one gone
 	 * quiet is settled by the sweep), how far it got (`phase`), the host asked for, what it was before (`from`, `before`:
 	 * what a rollback puts back; a running sandbox stopped for its move is started again), and the egress revision its
 	 * start sends.

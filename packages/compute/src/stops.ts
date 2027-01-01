@@ -214,7 +214,7 @@ export function createStops(options: StopsOptions): Stops {
 		// lost one is deleted without its host, whose fence holds it (`destroyClaimed`).
 		if (sandbox.state === "error" && owed.previousState !== "lost") {
 			// Where its record names no host, its create's answer never seen, the one it was placed on.
-			const hostId = sandbox.hostId ?? (await backend.placedOn?.(sandbox.id).catch(() => undefined));
+			const hostId = sandbox.hostId ?? (await backend.scheduler?.placedOn(sandbox.id).catch(() => undefined));
 			if (hostId !== undefined && !(await backend.hostConnected(hostId).catch(() => false))) {
 				// A revoked one never comes back, and its placements are written off without it.
 				const host = await store.hosts.get(hostId).catch(() => undefined);

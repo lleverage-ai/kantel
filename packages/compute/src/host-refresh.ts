@@ -278,11 +278,12 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 	 * gateway, not on every read.
 	 */
 	function tellPool(hostId: string, poolId: string, kept: boolean): void {
-		const updateHost = backend.updateHost?.bind(backend);
-		if (updateHost === undefined || telling.has(hostId) || (!kept && toldUnkept.get(hostId) === poolId)) return;
+		const joined = backend.joinedHosts;
+		if (joined === undefined || telling.has(hostId) || (!kept && toldUnkept.get(hostId) === poolId)) return;
 		telling.add(hostId);
 		keepGoing(
-			updateHost(hostId, { poolId })
+			joined
+				.update(hostId, { poolId })
 				.then(() => {
 					if (!kept) toldUnkept.set(hostId, poolId);
 				})
