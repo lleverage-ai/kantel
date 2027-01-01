@@ -82,6 +82,8 @@ export function createBackendBoots(options: BackendBootsOptions): BackendBoots {
 		try {
 			sandbox = await call<HostSandbox>(sandboxId, method, {
 				...egressOf(how.egress),
+				// The whole of it, an empty one too: what changed while it was stopped, or never reached its running machine.
+				env: how.env,
 				...(tier !== "microvm"
 					? {}
 					: {

@@ -61,6 +61,11 @@ func (h *Host) setEnv(ctx context.Context, t Tier, tier string, p proto.EnvParam
 		return err
 	}
 	p.Env = env
+	return h.applyEnv(ctx, t, s, tier, p)
+}
+
+// applyEnv is setEnv with the env as p has it: a start's of a sandbox that runs already, too, which it carries.
+func (h *Host) applyEnv(ctx context.Context, t Tier, s envSetter, tier string, p proto.EnvParams) error {
 	if err := s.SetEnv(p.SandboxID, p.Env); err != nil {
 		return err
 	}

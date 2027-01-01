@@ -180,6 +180,8 @@ describe("moving a stopped sandbox to another host", () => {
 		const b = await join();
 		const sandbox = await stoppedOn(root, a, "files and sticky drives");
 		await unpinned(api, sandbox.id);
+		// Changed since its source last booted it, which the copy of it says nothing of.
+		await api.store.sandboxes.update(sandbox.id, (current) => ({ ...current, env: { MODE: "since it stopped" } }));
 		const moved = await root.moveSandbox(sandbox.id, {});
 		expect(moved).toMatchObject({ id: sandbox.id, state: "running", hostId: b.hostId });
 		expect(moved.move).toBeUndefined();
@@ -190,6 +192,7 @@ describe("moving a stopped sandbox to another host", () => {
 		// Its source's copy goes with its snapshots kept: they stay there, its history.
 		expect(a.calls.find((call) => call.method === "sandbox.delete")?.params).toMatchObject({ keepSnapshots: true });
 		expect(methodsOf(b, sandbox.id)).toEqual(["sandbox.import", "sandbox.start"]);
+		expect(b.calls.find((call) => call.method === "sandbox.start")?.params.env).toEqual({ MODE: "since it stopped" });
 		// The import named its source as the holder, at its mesh address, with a grant for this host from it.
 		const imported = b.calls.find((call) => call.method === "sandbox.import")?.params as {
 			version: string;

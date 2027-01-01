@@ -307,6 +307,10 @@ func (m *Manager) Resume(ctx context.Context, p proto.ResumeParams, _ bool) (pro
 		s.meta.Egress = p.Egress
 		s.unsaved = true
 	}
+	if p.Env != nil {
+		s.takeEnv(p.Env)
+		s.unsaved = true
+	}
 	source, err := m.load(ctx, s, t)
 	if err != nil {
 		return proto.SandboxInfo{}, err
@@ -462,11 +466,16 @@ func (m *Manager) SetEnv(id string, env map[string]string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.takeEnv(env)
+	return s.saveMeta()
+}
+
+// takeEnv has the isolate keep env in place of the one it has, once its meta is saved. Called with s.mu held.
+func (s *sandbox) takeEnv(env map[string]string) {
 	s.meta.Env = nil
 	if len(env) > 0 {
 		s.meta.Env = maps.Clone(env)
 	}
-	return s.saveMeta()
 }
 
 // SetEgress replaces a sandbox's egress; the runtime's next request for it sees it.

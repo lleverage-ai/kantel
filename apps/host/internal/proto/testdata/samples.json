@@ -252,6 +252,7 @@
 			"rebase": true,
 			"rebaseTo": "images-1",
 			"reset": true,
+			"env": { "*": "value" },
 			"gitSigning": { "$gitSigning": {} },
 			"clearGitSigning": true,
 			"signingVersion": 1,

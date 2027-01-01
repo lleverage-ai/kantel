@@ -13,7 +13,7 @@ const FeatureStartMemoryDropped = "start-memory-dropped"
 // FeatureSandboxEnv (HOST_FEATURES.sandboxEnv): the host takes sandbox.env (EnvParams), a sandbox's whole env replaced
 // where the host keeps it (what a later start, resume or fork on it boots with), and a running microVM's env file
 // (/etc/kantel/env, which its shells and commands read) rewritten at once. Without it a sandbox gets a new env only
-// with its next boot.
+// with its next boot (ResumeParams.Env).
 const FeatureSandboxEnv = "sandbox-env"
 
 // FeatureGuestHealth (HOST_FEATURES.guestHealth): the host watches each running microVM's guest agent and reports one
@@ -237,6 +237,10 @@ type ResumeParams struct {
 	// would, its disk kept, its memory lost) and booted cold from its disk, rather than answered as running. Without it,
 	// a host with FeatureGuestHealth does the same for a running sandbox whose guest agent doesn't answer.
 	Reset bool `json:"reset,omitempty"`
+	// Env is the sandbox's whole environment from this boot on, as sandbox.env's is (an empty one is none), so one that
+	// changed while it was stopped, or whose sandbox.env never came, has it. Absent (an older control plane), it keeps the
+	// one it has: an empty one is said (omitzero), never left out.
+	Env map[string]string `json:"env,omitzero"`
 	// GitSigning replaces the sandbox's Git signing key (FeatureGitSigning); ClearGitSigning removes it. Neither keeps
 	// the one it has. SigningVersion orders the change against concurrent sandbox.signing notifications.
 	GitSigning      *GitSigning `json:"gitSigning,omitempty"`

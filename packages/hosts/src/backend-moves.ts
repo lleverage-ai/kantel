@@ -103,6 +103,7 @@ export function createBackendMoves(options: BackendMovesOptions): BackendMoves {
 						return {
 							params: {
 								...egressOf(spec.egress),
+								env: spec.env,
 								...(spec.gitSigning === undefined ? {} : { gitSigning: { ...spec.gitSigning } }),
 								...(spec.clearGitSigning === true ? { clearGitSigning: true } : {}),
 								...(spec.signingVersion === undefined ? {} : { signingVersion: spec.signingVersion }),
