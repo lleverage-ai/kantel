@@ -16,13 +16,8 @@ import type { SqlDriver } from "@kantel/sql";
 import { pgliteDatabase } from "@kantel/sql/testing";
 import WebSocket from "ws";
 import { createGatewayCluster, type GatewayCluster } from "../../src/gateway/cluster.ts";
-import {
-	type ComputeHostsConfig,
-	type GatewayHostsBackend,
-	gatewayHosts,
-	gatewayRelay,
-	withHostUpgrades,
-} from "../../src/gateway/compute.ts";
+import { type GatewayHostsBackend, gatewayHosts, gatewayRelay, withHostUpgrades } from "../../src/gateway/compute.ts";
+import type { ComputeHostsConfig } from "../../src/gateway/compute-config.ts";
 import { type Listening, listen } from "../../src/gateway/node-http.ts";
 
 export type Cleanup = () => Promise<void> | void;

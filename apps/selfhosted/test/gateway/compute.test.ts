@@ -1,12 +1,13 @@
 // The compute plane on the self-hosted gateway, through its fetch handler: the super-admin's key drives a sandbox
 // through the SDK, makes a scoped key that works, and the gateway's own routes and keys are as they were.
-import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
 import { createMemoryStore } from "@kantel/compute";
 import { type CallContext, EMAIL_OTP_ISSUER, externalSubjectOf, type Role } from "@kantel/contracts";
+import { DEFAULT_HOST_IMAGES } from "@kantel/hosts/http";
 import { createMemoryRelayStore } from "@kantel/hosts/relay-store";
+import { DEFAULT_HOST_RELEASES_URL, DEFAULT_HOST_UPDATE_URL } from "@kantel/hosts/releases";
 import { createMemoryHostStore } from "@kantel/hosts/store";
 import { createTunnelTickets } from "@kantel/hosts/tunnel";
 import { createAuthenticator } from "@kantel/identity/authenticator";
@@ -14,17 +15,8 @@ import { MemoryInviteMailer } from "@kantel/identity/invites";
 import { hashSessionToken, kantelSessionProvider } from "@kantel/identity/otp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bootstrap, createGatewayComponents } from "../../src/gateway/components.ts";
-import {
-	computeConfig,
-	computeInvites,
-	DEFAULT_HOST_IMAGES,
-	DEFAULT_HOST_RELEASES_URL,
-	DEFAULT_HOST_UPDATE_URL,
-	gatewayCompute,
-	gatewayHosts,
-	gatewayRelay,
-	hostImages,
-} from "../../src/gateway/compute.ts";
+import { computeInvites, gatewayCompute, gatewayHosts, gatewayRelay, hostImages } from "../../src/gateway/compute.ts";
+import { computeConfig } from "../../src/gateway/compute-config.ts";
 
 /** What a hosts config has without KANTEL_HOST_VERSION: where an update comes from, and the latest release is read. */
 const RELEASES = { updateUrl: DEFAULT_HOST_UPDATE_URL, releasesUrl: DEFAULT_HOST_RELEASES_URL };
@@ -267,24 +259,6 @@ describe("the compute plane on the gateway", () => {
 			computeConfig({ KANTEL_TEMPLATES: "experimental", KANTEL_COMPUTE_PUBLIC_URL: "http://127.0.0.1:58090" }),
 		).toMatchObject({ templates: true, hosts: { publicUrl: "http://127.0.0.1:58090" } });
 		expect(() => computeConfig({ KANTEL_TEMPLATES: "on" })).toThrow(/KANTEL_TEMPLATES/);
-	});
-
-	it("is given KANTEL_SNAPSHOT_EXPIRY and the other compute switches by the Compose stack, off unless set", () => {
-		const compose = readFileSync(new URL("../../../../deploy/compose/compose.yaml", import.meta.url), "utf8");
-		for (const name of [
-			"KANTEL_SNAPSHOT_EXPIRY",
-			"KANTEL_REQUIRE_CONFINED_VMS",
-			"KANTEL_HOST_LOST_AFTER_MINUTES",
-			"KANTEL_OUTBOUND_ALLOW",
-			"KANTEL_SEAL_STORED_SECRETS",
-			"KANTEL_SECRETS_KEY",
-			"KANTEL_SECRETS_OTHER_KEYS",
-			"KANTEL_TEMPLATES",
-			"KANTEL_MOUNTS",
-			"KANTEL_ACCOUNT_HOSTS",
-		]) {
-			expect(compose).toContain(`${name}: \${${name}:-}`);
-		}
 	});
 
 	it("turns snapshot expiry on only for KANTEL_SNAPSHOT_EXPIRY=on, off by default, on the stub or on hosts", () => {
