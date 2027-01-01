@@ -8,8 +8,11 @@ import { versionKey } from "./disk-objects.ts";
 import type { DiskKind } from "./grants.ts";
 import { type ComputeStore, diskHolderId, type StoredDiskHolder, type StoredHost } from "./store.ts";
 
+/** How many holders the sweep reads at a time, and the most snapshots it then asks after in one statement. */
+const HOLDERS_PAGE = 500;
+
 export interface DiskHolderRecordsOptions {
-	readonly store: Pick<ComputeStore, "diskHolders" | "snapshots" | "stickyDiskVersions">;
+	readonly store: Pick<ComputeStore, "diskHolders" | "snapshotRefCounts" | "stickyDiskVersions">;
 	readonly now: () => number;
 	/** Every host the compute plane knows, revoked ones too, with its state and pool. */
 	readonly hosts: () => Promise<readonly StoredHost[]>;
@@ -91,35 +94,39 @@ export function createDiskHolderRecords(options: DiskHolderRecordsOptions): Disk
 		},
 
 		async sweep(at) {
-			const holders = (await store.diskHolders.list()).filter((holder) => holder.since <= at - options.reportGraceMs);
-			if (holders.length === 0) return;
-			const revoked = new Set(
-				(await options.hosts()).filter((host) => host.state === "revoked").map((host) => host.id),
-			);
-			const versions = holders.some((holder) => holder.kind === "sticky")
-				? new Set((await store.stickyDiskVersions.list()).map((version) => versionKey(version.diskId, version.id)))
-				: new Set<string>();
-			// A saved snapshot's holder must still have its record (by its ref): forgotten, the host's next report finds the
-			// copy unknown and has it deleted. However its record went, its copies go.
-			const refs = new Map<string, boolean>();
-			const hasRecord = async (ref: string | undefined) => {
-				if (ref === undefined) return false;
-				let has = refs.get(ref);
-				if (has === undefined) {
-					has = (await store.snapshots.list({ ref })).length > 0;
-					refs.set(ref, has);
+			let revoked: ReadonlySet<string> | undefined;
+			let versions: ReadonlySet<string> | undefined;
+			let beforeSeq: number | undefined;
+			do {
+				const page = await store.diskHolders.listNewest(undefined, {
+					limit: HOLDERS_PAGE,
+					...(beforeSeq === undefined ? {} : { beforeSeq }),
+				});
+				beforeSeq = page.nextBeforeSeq;
+				const holders = page.items.filter((holder) => holder.since <= at - options.reportGraceMs);
+				if (holders.length === 0) continue;
+				revoked ??= new Set((await options.hosts()).filter((host) => host.state === "revoked").map((host) => host.id));
+				if (versions === undefined && holders.some((holder) => holder.kind === "sticky")) {
+					const all = await store.stickyDiskVersions.list();
+					versions = new Set(all.map((version) => versionKey(version.diskId, version.id)));
 				}
-				return has;
-			};
-			for (const holder of holders) {
-				// A sticky holder's version must still be in the catalogue; a root filesystem or template snapshot has no
-				// record here to check.
-				let recorded = holder.kind !== "sticky" || versions.has(versionKey(holder.objectId, holder.version));
-				if (holder.kind === "snapshot" && holder.state !== "deleting") recorded = await hasRecord(holder.ref);
-				if (recorded && !revoked.has(holder.hostId)) continue;
-				await store.diskHolders.delete(holder.id);
-				forgetHost(holder.hostId);
-			}
+				// A saved snapshot's holder must still have its record (by its ref): forgotten, the host's next report finds the
+				// copy unknown and has it deleted. However its record went, its copies go.
+				const copied = holders.flatMap((holder) =>
+					holder.kind === "snapshot" && holder.state !== "deleting" ? (holder.ref ?? []) : [],
+				);
+				const records = await store.snapshotRefCounts(copied);
+				for (const holder of holders) {
+					// A sticky holder's version must still be in the catalogue; a root filesystem or template snapshot has no
+					// record here to check.
+					let recorded =
+						holder.kind !== "sticky" || versions?.has(versionKey(holder.objectId, holder.version)) === true;
+					if (holder.kind === "snapshot" && holder.state !== "deleting") recorded = records.has(holder.ref ?? "");
+					if (recorded && !revoked.has(holder.hostId)) continue;
+					await store.diskHolders.delete(holder.id);
+					forgetHost(holder.hostId);
+				}
+			} while (beforeSeq !== undefined);
 		},
 	};
 }
