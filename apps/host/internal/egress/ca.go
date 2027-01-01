@@ -228,13 +228,14 @@ type CAStore struct {
 
 	mu  sync.Mutex
 	cas map[string]*CA
-	// installed is, for each sandbox, the fingerprint of the CA its running guest was last confirmed to trust.
-	installed map[string]string
+	// held is, for each sandbox, the fingerprint of the certificates its guest was last confirmed to trust, or unconfirmed;
+	// "" where it was given none.
+	held map[string]string
 }
 
 // NewCAStore keeps CAs under dir.
 func NewCAStore(dir string) *CAStore {
-	return &CAStore{dir: dir, cas: map[string]*CA{}, installed: map[string]string{}}
+	return &CAStore{dir: dir, cas: map[string]*CA{}, held: map[string]string{}}
 }
 
 // Fingerprint is the SHA-256 of the CA's certificate, in hex.
@@ -243,43 +244,79 @@ func (c *CA) Fingerprint() string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Installed says whether the sandbox's guest has been confirmed to trust its current CA. A CA made since (a new
-// intercept set) isn't, so an install that failed is tried again rather than taken as done.
-func (s *CAStore) Installed(sandboxID string) bool {
-	if !safeID(sandboxID) {
-		return false
+// unconfirmed is what a guest holds that was given certificates of Kantel's, or may have been, and not checked since.
+const unconfirmed = "unconfirmed"
+
+// heldFile is where what a sandbox's guest holds is kept: beside its CA, not with it, as the guest trusts that until it is
+// taken out, whether or not the host still has it.
+func (s *CAStore) heldFile(sandboxID string) string { return filepath.Join(s.dir, sandboxID+".guest") }
+
+// fingerprintOf is the SHA-256 of the certificates a guest is to trust, in hex; "" for none.
+func fingerprintOf(certPEM string) string {
+	if certPEM == "" {
+		return ""
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ca, err := s.getLocked(sandboxID)
-	if err != nil {
-		return false
-	}
-	have, ok := s.installed[sandboxID]
-	if !ok && s.dir != "" {
-		raw, _ := os.ReadFile(filepath.Join(s.dir, sandboxID, "installed"))
-		have = strings.TrimSpace(string(raw))
-		s.installed[sandboxID] = have
-	}
-	return have != "" && have == ca.Fingerprint()
+	sum := sha256.Sum256([]byte(certPEM))
+	return hex.EncodeToString(sum[:])
 }
 
-// MarkInstalled records that the sandbox's guest now trusts ca, kept beside the CA so a host restart remembers.
-func (s *CAStore) MarkInstalled(sandboxID string, ca *CA) error {
-	if !safeID(sandboxID) || ca == nil {
+func (s *CAStore) heldLocked(sandboxID string) string {
+	if held, ok := s.held[sandboxID]; ok || s.dir == "" {
+		return held
+	}
+	raw, err := os.ReadFile(s.heldFile(sandboxID))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return unconfirmed
+	}
+	held := strings.TrimSpace(string(raw))
+	s.held[sandboxID] = held
+	return held
+}
+
+// Holds says whether the sandbox's guest was last confirmed to trust exactly certPEM ("" for none of Kantel's), and
+// nothing may have changed that since. One that was never given any, as far as the host knows, holds none.
+func (s *CAStore) Holds(sandboxID, certPEM string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !safeID(sandboxID) || s.heldLocked(sandboxID) == fingerprintOf(certPEM)
+}
+
+// Confirm records that the sandbox's guest was checked to trust exactly certPEM. A host restart remembers.
+func (s *CAStore) Confirm(sandboxID, certPEM string) error {
+	return s.setHeld(sandboxID, fingerprintOf(certPEM))
+}
+
+// Unconfirm records, before something that may change what the sandbox's guest trusts, that it isn't known.
+func (s *CAStore) Unconfirm(sandboxID string) error {
+	return s.setHeld(sandboxID, unconfirmed)
+}
+
+// setHeld answers once it is on disk. One that can't be written is an error, and isn't known until one is.
+func (s *CAStore) setHeld(sandboxID, held string) error {
+	if !safeID(sandboxID) {
 		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if have, err := s.getLocked(sandboxID); err != nil || have.Fingerprint() != ca.Fingerprint() {
-		// Replaced meanwhile: the guest trusts one the proxy no longer uses.
-		return nil
+	if s.dir != "" && (held == unconfirmed || held != s.heldLocked(sandboxID)) {
+		err := os.MkdirAll(s.dir, 0o700)
+		if err == nil && held == "" {
+			err = os.Remove(s.heldFile(sandboxID))
+		} else if err == nil {
+			err = writeFile0600(s.heldFile(sandboxID), []byte(held+"\n"))
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			s.held[sandboxID] = unconfirmed
+			return err
+		}
 	}
-	s.installed[sandboxID] = ca.Fingerprint()
-	if s.dir == "" {
-		return nil
-	}
-	return writeFile0600(filepath.Join(s.dir, sandboxID, "installed"), []byte(ca.Fingerprint()+"\n"))
+	s.held[sandboxID] = held
+	return nil
+}
+
+// Drop forgets all there is of a sandbox that has gone: its CA, and what its guest held.
+func (s *CAStore) Drop(sandboxID string) error {
+	return errors.Join(s.Forget(sandboxID), s.Confirm(sandboxID, ""))
 }
 
 // ErrNoCA is a sandbox with no CA: nothing it does is intercepted.
@@ -330,7 +367,7 @@ func (s *CAStore) Ensure(sandboxID string, hosts []string) (ca *CA, fresh bool, 
 	return ca, true, nil
 }
 
-// Forget drops a sandbox's CA, key and all.
+// Forget drops a sandbox's CA, key and all. What its guest holds is kept: it trusts that until it is taken out.
 func (s *CAStore) Forget(sandboxID string) error {
 	if !safeID(sandboxID) {
 		return nil
@@ -338,7 +375,6 @@ func (s *CAStore) Forget(sandboxID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.cas, sandboxID)
-	delete(s.installed, sandboxID)
 	if s.dir == "" {
 		return nil
 	}

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -240,15 +241,174 @@ func TestFailedCAInstallIsRetried(t *testing.T) {
 	if tier.execCount() != 2 || !strings.Contains(string(stdin), ca.CertPEM()) {
 		t.Fatalf("%d installs; the last %q", tier.execCount(), stdin)
 	}
-	if !h.cas.Installed("sbx_1") {
+	if held, _ := tier.EgressOf("sbx_1"); !h.cas.Holds("sbx_1", held.CACert) {
 		t.Fatal("a confirmed install wasn't recorded")
 	}
 	if err := call(t, h, proto.MethodEgress, update); err != nil || tier.execCount() != 2 {
 		t.Fatalf("an unchanged update installed again: %v, %d installs", err, tier.execCount())
 	}
 	// The record survives a host restart (a new CAStore over the same directory).
-	if !egress.NewCAStore(h.cfg.Root + "/egress-ca").Installed("sbx_1") {
+	if held, _ := tier.EgressOf("sbx_1"); !egress.NewCAStore(h.cfg.Root+"/egress-ca").Holds("sbx_1", held.CACert) {
 		t.Fatal("the install record didn't survive a restart")
+	}
+}
+
+// A running guest's egress certificates are taken out of it once nothing is intercepted, tried again until that is done,
+// whether the host's rules go or only what they intercept; and a sandbox that never had any is asked nothing.
+func TestAGuestsCertificatesGoWithInterception(t *testing.T) {
+	removals := func(tier *lifecycleTier) (n int) {
+		tier.mu.Lock()
+		defer tier.mu.Unlock()
+		for _, e := range tier.execs {
+			if slices.Contains(e.Argv, "remove") && e.Stdin == "" {
+				n++
+			}
+		}
+		return n
+	}
+	for name, ended := range map[string]*proto.Egress{"no egress": nil, "one that intercepts nothing": {Mode: "proxy"}} {
+		tier := newLifecycleTier()
+		h := newLifecycleHost(t, tier)
+		update := proto.ResumeParams{SandboxID: "sbx_1", Egress: ended}
+		// Nobody has checked what it trusts since its create gave it some.
+		if err := call(t, h, proto.MethodCreate, proto.CreateParams{SandboxID: "sbx_1", Egress: protectedEgress(1, "api.github.com")}); err != nil {
+			t.Fatal(err)
+		}
+		tier.failExecs = 1
+		if err := call(t, h, proto.MethodEgress, update); err == nil {
+			t.Fatalf("%s: a failed removal was reported as done", name)
+		}
+		// The host restarts before it is asked again.
+		h.cas = egress.NewCAStore(h.cfg.Root + "/egress-ca")
+		for range 2 {
+			if err := call(t, h, proto.MethodEgress, update); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		if n := removals(tier); n != 2 || tier.execCount() != 2 {
+			t.Errorf("%s: %d removals of %d, want the failed one and one more", name, n, tier.execCount())
+		}
+
+		if err := call(t, h, proto.MethodCreate, proto.CreateParams{SandboxID: "sbx_plain"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := call(t, h, proto.MethodEgress, proto.ResumeParams{SandboxID: "sbx_plain", Egress: ended}); err != nil || tier.execCount() != 2 {
+			t.Errorf("%s: a sandbox that never had any: %v, %d execs", name, err, tier.execCount())
+		}
+	}
+}
+
+// Once a change that failed, or a boot, may have left a guest with other certificates, going back to those it was last
+// confirmed to trust is checked again, after a host restart too; asked for once more, nothing is done.
+func TestAConfirmedTrustEndsWithWhatMayChangeIt(t *testing.T) {
+	with := func(upstream string) *proto.Egress {
+		e := protectedEgress(1, "api.github.com")
+		e.CACert = "-----BEGIN CERTIFICATE-----\n" + upstream + "\n-----END CERTIFICATE-----\n"
+		return e
+	}
+	for name, between := range map[string]func(*testing.T, *Host, *lifecycleTier){
+		"a change that failed": func(t *testing.T, h *Host, tier *lifecycleTier) {
+			tier.mu.Lock()
+			tier.failExecs = 1
+			tier.mu.Unlock()
+			if err := call(t, h, proto.MethodEgress, proto.ResumeParams{SandboxID: "sbx_1", Egress: with("b")}); err == nil {
+				t.Fatal("a failed change was reported as done")
+			}
+		},
+		"a boot with others": func(t *testing.T, h *Host, _ *lifecycleTier) {
+			if err := call(t, h, proto.MethodStop, proto.StopParams{SandboxID: "sbx_1"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := call(t, h, proto.MethodStart, proto.ResumeParams{SandboxID: "sbx_1", Egress: with("b")}); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		for _, restarted := range []bool{false, true} {
+			tier := newLifecycleTier()
+			h := newLifecycleHost(t, tier)
+			back := proto.ResumeParams{SandboxID: "sbx_1", Egress: with("a")}
+			if err := call(t, h, proto.MethodCreate, proto.CreateParams{SandboxID: "sbx_1", Egress: with("a")}); err != nil {
+				t.Fatal(err)
+			}
+			if err := call(t, h, proto.MethodEgress, back); err != nil || tier.execCount() != 1 {
+				t.Fatalf("%s: confirming it: %v, %d execs", name, err, tier.execCount())
+			}
+			between(t, h, tier)
+			if restarted {
+				h.cas = egress.NewCAStore(h.cfg.Root + "/egress-ca")
+			}
+			before := tier.execCount()
+			for range 2 {
+				if err := call(t, h, proto.MethodEgress, back); err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+			}
+			if n := tier.execCount() - before; n != 1 {
+				t.Errorf("%s, restarted %v: going back took %d execs, want 1", name, restarted, n)
+			}
+		}
+	}
+}
+
+// What a guest trusts isn't taken as known where that can't be written down: the rules hold, and its certificates wait.
+func TestTrustThatCantBeRecordedIsNotTaken(t *testing.T) {
+	tier := newLifecycleTier()
+	h := newLifecycleHost(t, tier)
+	if err := call(t, h, proto.MethodCreate, proto.CreateParams{SandboxID: "sbx_1", Egress: protectedEgress(1, "api.github.com")}); err != nil {
+		t.Fatal(err)
+	}
+	full := h.cfg.Root + "/egress-ca/sbx_1.guest.tmp"
+	if err := os.Mkdir(full, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	clear := proto.ResumeParams{SandboxID: "sbx_1"}
+	for range 3 {
+		if err := call(t, h, proto.MethodEgress, clear); err == nil || tier.execCount() != 0 {
+			t.Fatalf("%v, %d execs", err, tier.execCount())
+		}
+		if held, _ := tier.EgressOf("sbx_1"); held != nil {
+			t.Fatalf("its rules waited: %+v", held)
+		}
+		// A host restart doesn't forget it either: it was written down before its guest was given any.
+		h.cas = egress.NewCAStore(h.cfg.Root + "/egress-ca")
+	}
+	if err := os.Remove(full); err != nil {
+		t.Fatal(err)
+	}
+	if err := call(t, h, proto.MethodEgress, clear); err != nil || tier.execCount() != 1 || !h.cas.Holds("sbx_1", "") {
+		t.Fatalf("%v, %d execs", err, tier.execCount())
+	}
+}
+
+// What a guest was given is known of a fork too, whose disk has its source's, and after interception ended while it was
+// stopped; and nothing is kept of a sandbox that has gone.
+func TestWhatAGuestWasGivenIsKnown(t *testing.T) {
+	tier := newLifecycleTier()
+	h := newLifecycleHost(t, tier)
+	for _, step := range []struct {
+		method string
+		params any
+	}{
+		{proto.MethodCreate, proto.CreateParams{SandboxID: "sbx_1", Egress: protectedEgress(1, "api.github.com")}},
+		{proto.MethodFork, proto.ForkParams{SandboxID: "sbx_1", NewID: "sbx_2", Egress: &proto.Egress{Mode: "proxy"}}},
+		{proto.MethodStop, proto.StopParams{SandboxID: "sbx_1"}},
+		{proto.MethodStart, proto.ResumeParams{SandboxID: "sbx_1", Revision: 20}},
+	} {
+		if err := call(t, h, step.method, step.params); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"sbx_1", "sbx_2"} {
+		if h.cas.Holds(id, "") {
+			t.Errorf("%s is taken to trust none of Kantel's", id)
+		}
+		if err := call(t, h, proto.MethodDelete, proto.SandboxRef{SandboxID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if left, err := os.ReadDir(h.cfg.Root + "/egress-ca"); err != nil || len(left) != 0 {
+		t.Errorf("left of sandboxes that have gone: %v (%v)", left, err)
 	}
 }
 
@@ -591,10 +751,11 @@ func TestAStartOfARunningSandboxTakesItsEgress(t *testing.T) {
 				t.Fatalf("%s, attempt %d: %v", method, attempt+1, err)
 			}
 			now, err := h.cas.Get("sbx_1")
-			if err != nil || !now.Covers(host) || h.cas.Installed("sbx_1") != want {
-				t.Fatalf("%s, attempt %d: its CA: %v, installed %v", method, attempt+1, err, h.cas.Installed("sbx_1"))
+			held, _ := tier.EgressOf("sbx_1")
+			if err != nil || !now.Covers(host) || h.cas.Holds("sbx_1", held.CACert) != want {
+				t.Fatalf("%s, attempt %d: its CA: %v, installed: %v", method, attempt+1, err, !want)
 			}
-			if held, _ := tier.EgressOf("sbx_1"); held == nil || held.Revision != newer.Revision || !strings.Contains(held.CACert, now.CertPEM()) {
+			if held == nil || held.Revision != newer.Revision || !strings.Contains(held.CACert, now.CertPEM()) {
 				t.Fatalf("%s, attempt %d: its egress: %+v", method, attempt+1, held)
 			}
 		}

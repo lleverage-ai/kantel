@@ -247,7 +247,7 @@ func writeHostKey(path, comment string) error {
 func run(name string, args ...string) error {
 	out, err := exec.Command(name, args...).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("%s %s: %v: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -338,13 +338,12 @@ func (s *Server) applyIdentity(id *Identity, steps map[string]float64) error {
 		_ = os.Remove("/etc/kantel/proxy.env")
 	}
 	writeAptProxy(aptProxyFile, len(id.ProxyEnv) > 0)
-	if id.CACert != "" && !caTrusted(egressCAFile, systemCABundle, id.CACert) {
-		_ = os.MkdirAll(filepath.Dir(egressCAFile), 0o755)
-		_ = os.WriteFile(egressCAFile, []byte(id.CACert), 0o644)
-		if err := run("update-ca-certificates"); err != nil && s.Injected {
-			// An image without ca-certificates' tool (busybox): the bundle programs read, with the CA added once.
-			trustCA(id.CACert)
-		}
+	store := trustStore{EgressCAFile, SystemCABundle, EgressCARecord}
+	changed, err := store.set(id.CACert, func() error { return run("update-ca-certificates") })
+	if err != nil {
+		log.Printf("egress certificate: %v", err)
+	}
+	if changed {
 		step("ca")
 	}
 	if id.Fresh {
@@ -462,43 +461,6 @@ func writeEnv(path string, env map[string]string) {
 	}
 	_ = os.WriteFile(path, []byte(EnvFileContent(env)), 0o644)
 }
-
-// caTrusted says whether pemCert is installed already, so a resume needn't rebuild the whole trust store, about a second:
-// file, what update-ca-certificates reads, is exactly it, and bundle, what programs read, has it whole. That tool writes
-// the bundle last, so one without the certificate (a build cut short, a package's or a user's own) is built again.
-func caTrusted(file, bundle, pemCert string) bool {
-	installed, err := os.ReadFile(file)
-	if err != nil || string(installed) != pemCert {
-		return false
-	}
-	trusted, err := os.ReadFile(bundle)
-	return err == nil && strings.Contains("\n"+string(trusted), "\n"+strings.TrimSpace(pemCert)+"\n")
-}
-
-// trustCA adds a PEM certificate to the system bundle, where there's no update-ca-certificates to do it.
-func trustCA(pemCert string) {
-	const bundle = systemCABundle
-	raw, _ := os.ReadFile(bundle)
-	if strings.Contains(string(raw), strings.TrimSpace(pemCert)) {
-		return
-	}
-	_ = os.MkdirAll(filepath.Dir(bundle), 0o755)
-	f, err := os.OpenFile(bundle, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	if len(raw) > 0 && !strings.HasSuffix(string(raw), "\n") {
-		_, _ = f.WriteString("\n")
-	}
-	_, _ = f.WriteString(strings.TrimSpace(pemCert) + "\n")
-}
-
-// systemCABundle is where Debian, Ubuntu and Alpine keep the trust store programs read.
-const systemCABundle = "/etc/ssl/certs/ca-certificates.crt"
-
-// egressCAFile is where the egress proxy's certificate is installed, for update-ca-certificates to read.
-const egressCAFile = "/usr/local/share/ca-certificates/kantel-egress.crt"
 
 // owner is who a file written for name ("" or "user": the login account; "root") belongs to: Kantel's image's user
 // (1000), or in an injected image the account LoginUser resolves name to, as commands and SSH run as.
