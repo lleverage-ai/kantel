@@ -66,7 +66,6 @@ function Scenario({
 	personal = false,
 	creating = false,
 	narrow = false,
-	noHosts = false,
 	usage = "live",
 	filters,
 	metricsOf,
@@ -112,7 +111,6 @@ function Scenario({
 	personal?: boolean;
 	creating?: boolean;
 	narrow?: boolean;
-	noHosts?: boolean;
 	/** `live`: the sample's made-up CPU every 5 seconds. `loading`: it never answers. `none`: no live source. */
 	usage?: "live" | "loading" | "none";
 	/** What New sandbox's hosts offer, in place of the sample's. `unsaid`: the source can't say, so the defaults stand. */
@@ -173,7 +171,6 @@ function Scenario({
 			{...(like === undefined ? {} : { like })}
 			{...(from === undefined ? {} : { from })}
 			{...(templates === undefined ? {} : { templates: (id: string) => templates.list(id) })}
-			{...(noHosts ? { hosts: "none", addHostHref: "#add-host" } : {})}
 		/>
 	);
 }
@@ -471,9 +468,6 @@ CreateMobile.meta = { width: 390 };
 
 /** No sandboxes yet. */
 export const Empty: Story = () => <Scenario options={{ empty: true }} />;
-
-/** No host anywhere yet: no New, and the way to add one. */
-export const NoHosts: Story = () => <Scenario options={{ empty: true }} noHosts />;
 
 /** The list while it loads. */
 export const Loading: Story = () => <Scenario options={{ hang: true }} />;
