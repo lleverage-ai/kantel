@@ -10,6 +10,7 @@ import {
 	moveBegun,
 	movedMemory,
 	movedTo,
+	stoppedForMove,
 	undoneMove,
 } from "../src/move-outcomes.ts";
 import type { StoredSandbox } from "../src/store.ts";
@@ -59,6 +60,16 @@ describe("a move that begins", () => {
 				signingVersion: 2,
 			}),
 		});
+	});
+});
+
+it("starts one its move stops from what it has as it is stopped, not as its move began", () => {
+	const latest = sandbox({ state: "running", mounts: made, egressRevision: 8, signingFloor: 3 });
+	const began = moving({ egressRevision: 6, signingVersion: 2, stopAfter: "left" });
+	expect(stoppedForMove(latest, began, { to: "target", egressRevision: 9 })).toMatchObject({
+		egressRevision: 9,
+		mounts: toMake,
+		moving: { ...began, phase: "stopping", to: "target", egressRevision: 9, signingVersion: 3 },
 	});
 });
 

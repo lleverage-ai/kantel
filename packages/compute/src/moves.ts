@@ -28,11 +28,11 @@ import { backendMounts } from "./mount-statuses.ts";
 import {
 	failedMoveOutcome,
 	hostRevoked,
-	machineLeft,
 	moveBegun,
 	movedMemory,
 	movedTo,
 	startedAgain,
+	stoppedForMove,
 	undoneMove,
 } from "./move-outcomes.ts";
 import { pooled } from "./pools.ts";
@@ -326,7 +326,14 @@ export function createMoves(options: MovesOptions): Moves {
 					...(keepMemory ? { keepMemory } : {}),
 					onPlanned: (hostId, memory) => recordPlanned(sandboxId, operationId, hostId, memory),
 					...(current.state === "running"
-						? { running: true, onStopping: (hostId: string) => stopForMove(sandboxId, operationId, hostId) }
+						? {
+								running: true,
+								onStopping: async (hostId: string) => {
+									const { onStopped, ...stopping } = await stopForMove(sandboxId, operationId, hostId);
+									egress = stopping.egress;
+									return { env: stopping.env, ...backendEgressOf(egress), onStopped };
+								},
+							}
 						: {}),
 					onStarting: (hostId) => {
 						patchMove(sandboxId, operationId, { phase: "starting", to: hostId }).catch(() => undefined);
@@ -363,19 +370,25 @@ export function createMoves(options: MovesOptions): Moves {
 	 * never stopping it. Asked again for the same move once it is `starting`, it is done.
 	 *
 	 * Its env is the record's as of this write: an attach or a detach changes it while it runs, as its first copy is made,
-	 * and is refused while it is `starting`. Its egress and signing may change yet, and are sent before it is published.
+	 * and is refused while it is `starting`. Its egress and signing are as this write numbers them, or newer: they may
+	 * change yet, and are sent before it is published.
 	 */
-	async function stopForMove(sandboxId: string, operationId: string, to: string): Promise<MoveStopping> {
+	async function stopForMove(
+		sandboxId: string,
+		operationId: string,
+		to: string,
+	): Promise<Pick<MoveStopping, "env" | "onStopped"> & { readonly egress: SentEgress }> {
 		const stopping = await transition(
 			sandboxId,
 			["running", "starting"],
 			(latest) =>
 				latest.state === "starting" || latest.moving === undefined
 					? latest
-					: withState(latest, "starting", {
-							...machineLeft(latest),
-							moving: { ...latest.moving, phase: "stopping", to },
-						}),
+					: withState(
+							latest,
+							"starting",
+							stoppedForMove(latest, latest.moving, { to, egressRevision: later(latest.egressRevision) }),
+						),
 			(latest) =>
 				latest.moving?.operationId === operationId &&
 				latest.moving.from === "running" &&
@@ -387,7 +400,8 @@ export function createMoves(options: MovesOptions): Moves {
 		if (!("moved" in stopping)) {
 			throw new KantelError("conflict", `The sandbox is ${stopping.lost.state} now, so its move was stopped`);
 		}
-		const { env, moving } = stopping.moved;
+		const { accountId, env, moving } = stopping.moved;
+		const egress = await egressFor(accountId, stopping.moved);
 		const note = moving === undefined ? undefined : movedMemory(moving).killedSaying;
 		// To restart it: its commands brought up to date while its machine still runs, so one that ended keeps its end. The
 		// rest end with its stop. None starts until it runs on its new machine, so none of those is ever among them, and
@@ -405,7 +419,7 @@ export function createMoves(options: MovesOptions): Moves {
 				keepGoing(killCommandsOf(sandboxId, { listed, note, reconcile: false }), "kill-commands");
 			}
 		};
-		return { env, onStopped };
+		return { env, egress, onStopped };
 	}
 
 	/**

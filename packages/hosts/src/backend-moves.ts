@@ -4,6 +4,7 @@
  */
 import {
 	type BackendScheduler,
+	type MoveStopping,
 	type Placement,
 	type SandboxBackend,
 	type UpgradedPlacement,
@@ -89,9 +90,9 @@ export function createBackendMoves(options: BackendMovesOptions): BackendMoves {
 				// Its ports' exposures end as it boots again, as at any boot: a running sandbox's once it is stopped, as it
 				// serves them until then.
 				if (spec.running !== true) await options.ports?.forget(sandboxId);
-				const revision = spec.egressRevision ?? spec.egress?.revision;
 				const wanted = mountsOf(spec.mounts);
-				let { env } = spec;
+				// What it boots with there: a running one's as its stop said, whatever changed as its first copy was made.
+				let boot: Omit<MoveStopping, "onStopped"> = spec;
 				const { sandbox, hostId, ...known } = await hosts.sandboxes.move(sandboxId, {
 					operationId,
 					owner: spec.accountId,
@@ -104,7 +105,7 @@ export function createBackendMoves(options: BackendMovesOptions): BackendMoves {
 								running: true,
 								onStopping: async (target: string) => {
 									const stopping = await spec.onStopping?.(target);
-									env = stopping?.env ?? env;
+									boot = stopping ?? boot;
 									await options.ports?.forget(sandboxId);
 									return stopping?.onStopped;
 								},
@@ -115,13 +116,15 @@ export function createBackendMoves(options: BackendMovesOptions): BackendMoves {
 					...(spec.gitSigning === undefined ? {} : { gitSigning: { ...spec.gitSigning } }),
 					start: (features) => {
 						const mounts = mountHandoff(wanted === undefined ? undefined : features, wanted);
+						const { egress, env, gitSigning, clearGitSigning, signingVersion } = boot;
+						const revision = boot.egressRevision ?? egress?.revision;
 						return {
 							params: {
-								...egressOf(spec.egress),
+								...egressOf(egress),
 								env,
-								...(spec.gitSigning === undefined ? {} : { gitSigning: { ...spec.gitSigning } }),
-								...(spec.clearGitSigning === true ? { clearGitSigning: true } : {}),
-								...(spec.signingVersion === undefined ? {} : { signingVersion: spec.signingVersion }),
+								...(gitSigning === undefined ? {} : { gitSigning: { ...gitSigning } }),
+								...(clearGitSigning === true ? { clearGitSigning: true } : {}),
+								...(signingVersion === undefined ? {} : { signingVersion }),
 								...(revision === undefined ? {} : { revision }),
 								...(mounts.send.length === 0 ? {} : { mounts: mounts.send }),
 							},

@@ -115,6 +115,12 @@ export class FakeHost {
 	answer?: (method: string) => unknown;
 	/** Facts it reports beyond the usual: its Firecracker and guest kernel, say. */
 	moreFacts: Partial<HostFacts> = {};
+	/** The latest revision of each sandbox's egress this host has taken, none (a clear) included: kept here alone. */
+	readonly floors = new Map<string, number>();
+	/** The revision of the egress each sandbox has, where it has one: kept with the sandbox, so a move takes it. */
+	readonly egresses = new Map<string, number>();
+	/** The revisions exported with a move (`sandbox.export`), by `<sandboxId>/<version>`. */
+	readonly exportedEgresses = new Map<string, number>();
 	/** What is on each sandbox's disk and sticky drives here, by sandbox, which a move takes with it. */
 	readonly disks = new Map<string, string>();
 	/** The sandboxes' exports for a move (`sandbox.export`), by `<sandboxId>/<version>`: what was on their disks. */
@@ -376,6 +382,21 @@ export class FakeHost {
 		this.send({ type: "stream.close", stream, reason: `ok ${read.data.byteLength}` });
 	}
 
+	/** Whether what was decided at `revision` is older than the egress the sandbox has here, as kantel-host orders it. */
+	private outrun(sandboxId: string, revision: number | undefined): boolean {
+		return (
+			revision !== undefined && Math.max(this.floors.get(sandboxId) ?? 0, this.egresses.get(sandboxId) ?? 0) > revision
+		);
+	}
+
+	/** Takes the egress a call states for a sandbox, none included; one that states neither keeps what it has. */
+	private takeEgress(sandboxId: string, egress: unknown, revision: number | undefined) {
+		if (revision === undefined) return;
+		this.floors.set(sandboxId, revision);
+		if (egress === undefined || egress === null) this.egresses.delete(sandboxId);
+		else this.egresses.set(sandboxId, revision);
+	}
+
 	private answerCall(message: HostMessage, reply: (answer: object) => void) {
 		this.done.push(message.method ?? "");
 		const params = message.params as {
@@ -406,7 +427,16 @@ export class FakeHost {
 		if (refused !== undefined) return reply({ error: refused });
 		const answered = this.answer?.(message.method ?? "");
 		if (answered !== undefined) return answer(answered);
-		const { admission } = (message.params ?? {}) as { admission?: string };
+		const { admission, egress, reset, ...stated } = (message.params ?? {}) as {
+			admission?: string;
+			egress?: { revision?: number } | null;
+			revision?: number;
+			reset?: boolean;
+		};
+		const revision = stated.revision ?? egress?.revision;
+		// A stop, a delete or a boot decided before the egress it has is of an earlier run, as is a recovery at that very one.
+		const late = this.outrun(params.sandboxId, reset === true && revision !== undefined ? revision - 1 : revision);
+		const refuseLate = () => fail("conflict", `sandbox ${params.sandboxId} has been started or changed since`);
 		switch (message.method) {
 			case "sandbox.create":
 			case "sandbox.fork": {
@@ -432,11 +462,13 @@ export class FakeHost {
 					...(this.stampsMachines ? { healthAt: Date.now() } : {}),
 				};
 				this.sandboxes.set(id, sandbox);
+				this.takeEgress(id, egress, revision);
 				return answer(withMounts(sandbox));
 			}
 			case "sandbox.stop": {
 				const sandbox = this.sandboxes.get(params.sandboxId);
 				if (sandbox === undefined) return fail("not_found", "no such sandbox");
+				if (late) return refuseLate();
 				const cold = this.stopsCold && (message.params as { memory?: boolean }).memory !== false;
 				const keeps = (message.params as { memory?: boolean }).memory !== false && !cold;
 				// Its commands' calls break with its machine: kept in its memory they carry on, else they end with it.
@@ -473,6 +505,8 @@ export class FakeHost {
 			case "sandbox.resume": {
 				const sandbox = this.sandboxes.get(params.sandboxId);
 				if (sandbox === undefined) return fail("not_found", "no such sandbox");
+				if (late) return refuseLate();
+				this.takeEgress(sandbox.id, egress, revision);
 				// How its machine came back, as kantel-host says: from its memory, or booted. One that runs already says neither.
 				let source: string | undefined;
 				let stamps: Pick<HostSandbox, "healthAt" | "bootedAt"> = {};
@@ -592,6 +626,7 @@ export class FakeHost {
 				return answer({ killed: running });
 			}
 			case "sandbox.delete":
+				if (late && this.sandboxes.has(params.sandboxId)) return refuseLate();
 				if (
 					typeof (message.params as { exported?: unknown }).exported === "string" &&
 					this.exportedBy.get(params.sandboxId) !== (message.params as { exported: string }).exported
@@ -609,6 +644,8 @@ export class FakeHost {
 				// One it has none of (`deletesMissing` off): `not_found`, as kantel-host answers.
 				if (!this.deletesMissing && !this.sandboxes.has(params.sandboxId)) return fail("not_found", "no such sandbox");
 				this.exportedBy.delete(params.sandboxId);
+				this.floors.delete(params.sandboxId);
+				this.egresses.delete(params.sandboxId);
 				this.sandboxes.delete(params.sandboxId);
 				this.disks.delete(params.sandboxId);
 				this.memories.delete(params.sandboxId);
@@ -634,6 +671,8 @@ export class FakeHost {
 				this.exports.set(`${params.sandboxId}/${version}`, this.disks.get(params.sandboxId) ?? "");
 				if (memory === true && kept !== undefined) this.memoryExports.set(`${params.sandboxId}/${version}`, kept);
 				this.exportedBy.set(params.sandboxId, version);
+				const egressHad = this.egresses.get(params.sandboxId);
+				if (egressHad !== undefined) this.exportedEgresses.set(`${params.sandboxId}/${version}`, egressHad);
 				return answer({
 					mapDigest: `sha256:${"a".repeat(64)}`,
 					allocatedBytes: 4096,
@@ -688,6 +727,8 @@ export class FakeHost {
 				};
 				this.sandboxes.set(params.sandboxId, sandbox);
 				this.disks.set(params.sandboxId, disk);
+				const egressThere = from?.exportedEgresses.get(key);
+				if (egressThere !== undefined) this.egresses.set(params.sandboxId, egressThere);
 				if (memoryOf !== undefined) this.memories.set(params.sandboxId, memoryOf);
 				return answer(sandbox);
 			}
@@ -695,13 +736,17 @@ export class FakeHost {
 				const { version } = message.params as { version: string };
 				this.cancelled.add(`${params.sandboxId}/${version}`);
 				this.staged.delete(`${params.sandboxId}/${version}`);
+				this.egresses.delete(params.sandboxId);
 				this.sandboxes.delete(params.sandboxId);
 				this.disks.delete(params.sandboxId);
 				this.memories.delete(params.sandboxId);
 				return answer({});
 			}
-			case "port.open":
 			case "sandbox.egress":
+				// One older than what it has is answered, and changes nothing.
+				if (!late) this.takeEgress(params.sandboxId, egress, revision);
+				return answer({ ok: true });
+			case "port.open":
 			case "sandbox.env":
 			case "sandbox.upgrade.freeze":
 			case "sandbox.upgrade.thaw":
