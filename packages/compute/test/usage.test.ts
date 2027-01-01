@@ -615,16 +615,28 @@ describe("a host's usage ticks, when things happen in between", () => {
 		}
 	});
 
-	it("keep the newest summaries behind writes that hang, never touching cost, and write them all as it closes", async () => {
+	it("keep the newest summaries behind writes that hang, never touching cost, and write each sandbox's together as it closes", async () => {
 		let clock = T0;
 		const base = createMemoryStore();
 		let release: () => void = () => undefined;
 		const gate = new Promise<void>((resolve) => {
 			release = resolve;
 		});
+		let writes = 0;
+		const counted =
+			<A extends unknown[], R>(write: (...args: A) => R) =>
+			(...args: A) => {
+				writes += 1;
+				return write(...args);
+			};
 		const { api, tom } = setup(hostless(() => clock).backend, () => clock, {
 			...base,
-			sandboxSamples: { ...base.sandboxSamples, get: (id) => gate.then(() => base.sandboxSamples.get(id)) },
+			sandboxSamples: {
+				...base.sandboxSamples,
+				get: (id) => gate.then(() => base.sandboxSamples.get(id)),
+				insert: counted(base.sandboxSamples.insert),
+				update: counted(base.sandboxSamples.update),
+			},
 		});
 		const boxes = await Promise.all(Array.from({ length: 250 }, () => tom.createSandbox({ wait: true })));
 		expect(api.service.waitingSummaries()).toEqual({ count: 0 });
@@ -653,6 +665,8 @@ describe("a host's usage ticks, when things happen in between", () => {
 		release();
 		await api.close();
 		expect(api.service.waitingSummaries()).toEqual({ count: 0 });
+		// One in the pass that hung, then one for all a sandbox had waiting.
+		expect(writes).toBe(2 * boxes.length);
 		const newest = Array.from({ length: closed - given - 1 }, (_, n) => given + 1 + n);
 		for (const [index, { id }] of boxes.entries())
 			expect((await base.sandboxSamples.get(id))?.samples.map(({ at }) => (at - T0) / ROLLUP_MS)).toEqual(
