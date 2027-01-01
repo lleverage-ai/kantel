@@ -58,13 +58,14 @@ export const upstreamKey = (proxy: StoredProxy | undefined): string =>
 export interface ProxyReaderOptions {
 	readonly store: Pick<ComputeStore, "proxies">;
 	readonly secrets: Pick<StoredSecrets, "upstream">;
-	readonly policy: Pick<PolicyChanges, "changing">;
+	/** Writes a record without its URL's credentials, as a change its running sandboxes are sent. */
+	readonly changing: PolicyChanges["changing"];
 }
 
 /** Reads an account's proxy settings to use them: their URL never holds credentials. */
 export type ReadProxy = (accountId: string) => Promise<StoredProxy | undefined>;
 
-export function createProxyReader({ store, secrets, policy }: ProxyReaderOptions): ReadProxy {
+export function createProxyReader({ store, secrets, changing }: ProxyReaderOptions): ReadProxy {
 	const read: ReadProxy = async (accountId) => {
 		const stored = await store.proxies.get(accountId);
 		if (stored?.upstream === undefined) return stored;
@@ -75,7 +76,7 @@ export function createProxyReader({ store, secrets, policy }: ProxyReaderOptions
 			stored.id,
 			withCredentials(await secrets.upstream.open(stored), credentials),
 		);
-		const written = await policy.changing({ accountId }, (owe) =>
+		const written = await changing({ accountId }, (owe) =>
 			store.proxies.update(
 				stored.id,
 				(current) => (upstreamKey(current) === upstreamKey(stored) ? kept({ ...current, upstream }) : undefined),

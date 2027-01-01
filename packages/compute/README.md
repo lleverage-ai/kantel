@@ -42,9 +42,23 @@ gateway always serves it, and its console runs on it.
 
 ## Where things are
 
-`src/service.ts` makes each part, gives them each other and joins their routes. Each file's header says what it decides
-and what it leaves to others. A `*-outcomes.ts` or `*-plan.ts` only decides: it changes nothing, and the file beside it
-carries out what it says.
+`src/service.ts` makes the parts a group at a time, in this order, and joins their routes. A group is given the ones
+before it that it needs, so a part may use its own group's earlier parts and those of the groups its file takes:
+
+| Group | Makes |
+| --- | --- |
+| `service/ground.ts` | The store as all have it, sandboxes' records and claims, background work, wakes, idempotency, base images, and what the options come to |
+| `service/hosts-and-disks.ts` | Pools' records, the host registry, which hosts hold which disks, snapshots' bytes |
+| `service/access-and-events.ts` | Who may reach a sandbox, the fence of an account being deleted, events, failures, usage, a sandbox's view |
+| `service/sandbox-use.ts` | Sticky disks, file URLs, mounts, guest calls, commands, snapshots, and stops |
+| `service/egress-and-environments.ts` | Egress and Git signing, changes of policy, environments and their set-up |
+| `service/sandbox-life.ts` | Templates, boots, moves, upgrades, losses and recreations, creates, and the routes that list, start and stop |
+| `service/fleet.ts` | GitHub runners, and hosts as they are run: their routes, pools' routes, evacuations, what hosts report and ask |
+| `service/accounts-and-callers.ts` | Keys and device logins, accounts and their deletion, who is calling |
+| `service/timed-work.ts` | The sweep and the other duties |
+
+Each file's header says what it decides and what it leaves to others. A `*-outcomes.ts` or `*-plan.ts` only decides: it
+changes nothing, and the file beside it carries out what it says.
 
 | Subject | Decides | Serves the routes |
 | --- | --- | --- |

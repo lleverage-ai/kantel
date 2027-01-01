@@ -8,8 +8,8 @@
  * is marked in the write that changes them; a Git signing key is told by comparing what a host has (`hasPendingSigning`).
  */
 import { NEVER } from "./due.ts";
-import { type EgressDelivery, liveIn, MAY_RUN_STATES } from "./egress-delivery.ts";
-import type { EgressResolver } from "./egress-resolution.ts";
+import type { Egress } from "./egress.ts";
+import { liveIn, MAY_RUN_STATES } from "./egress-delivery.ts";
 import { nextSecretsVersion } from "./environment-forms.ts";
 import { environmentFields, environmentIdsOf, secretsVersionOf, signingVersionOf } from "./environment-resolution.ts";
 import { pendingWithout } from "./environment-setup.ts";
@@ -30,8 +30,11 @@ export interface PolicyChangesOptions {
 	readonly now: () => number;
 	readonly work: Pick<GatewayWork, "keepGoing">;
 	readonly records: Pick<SandboxRecords, "later" | "patchSandbox" | "undeleted">;
-	readonly egress: Pick<EgressResolver, "environmentsOf"> &
-		Pick<EgressDelivery, "markEach" | "pushEgress" | "pushSecrets" | "pushSigning">;
+	/**
+	 * Makes the egress that changes are sent with. It is given `changing`, as reading proxy settings of an older form
+	 * changes them (`upstream-credentials.ts`). Called once, at the start, and calls `changing` only later, as it is used.
+	 */
+	readonly egressFrom: (changing: PolicyChanges["changing"]) => Egress;
 	/** Asks the deployment to wake at a time, for the sweep to carry out a change left behind. */
 	readonly wake: (at: number) => Promise<void>;
 }
@@ -46,11 +49,16 @@ export interface PolicyChanges {
 	carryOutLeft(at: number): Promise<number>;
 }
 
-export function createPolicyChanges(options: PolicyChangesOptions): PolicyChanges {
+/** Changes of policy, and the egress they are sent with: each needs the other, so they are made together. */
+export function createPolicyChanges(options: PolicyChangesOptions): {
+	readonly policy: PolicyChanges;
+	readonly egress: Egress;
+} {
 	const { store, now, wake } = options;
 	const { keepGoing } = options.work;
 	const { later, patchSandbox, undeleted } = options.records;
-	const { environmentsOf, markEach, pushEgress, pushSecrets, pushSigning } = options.egress;
+	const egress = options.egressFrom(changing);
+	const { environmentsOf, markEach, pushEgress, pushSecrets, pushSigning } = egress;
 
 	/** Whether a change is for a sandbox: a deleted environment is taken off every one, and the rest matter to a live one. */
 	const isFor = (change: StoredPolicyChange, sandbox: StoredSandbox): boolean =>
@@ -129,20 +137,22 @@ export function createPolicyChanges(options: PolicyChangesOptions): PolicyChange
 		await store.policyChanges.delete(change.id);
 	}
 
-	return {
-		async changing(what, write) {
-			const createdAt = now();
-			const id = randomId("pch");
-			// Before the write: nothing else would wake a deployment that sleeps for a change left behind.
-			await wake(createdAt + POLICY_GRACE_MS);
-			let owed: StoredPolicyChange | undefined;
-			const written = await write((more) => {
-				owed = { id, ...what, createdAt, ...more };
-				return owed;
-			});
-			if (owed !== undefined) await carryOut(owed);
-			return written;
-		},
+	async function changing<T>(what: Changed, write: (owe: Owe) => Promise<T>): Promise<T> {
+		const createdAt = now();
+		const id = randomId("pch");
+		// Before the write: nothing else would wake a deployment that sleeps for a change left behind.
+		await wake(createdAt + POLICY_GRACE_MS);
+		let owed: StoredPolicyChange | undefined;
+		const written = await write((more) => {
+			owed = { id, ...what, createdAt, ...more };
+			return owed;
+		});
+		if (owed !== undefined) await carryOut(owed);
+		return written;
+	}
+
+	const policy: PolicyChanges = {
+		changing,
 
 		async carryOutLeft(at) {
 			let next = NEVER;
@@ -159,4 +169,5 @@ export function createPolicyChanges(options: PolicyChangesOptions): PolicyChange
 			return next;
 		},
 	};
+	return { policy, egress };
 }
