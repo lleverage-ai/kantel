@@ -11,7 +11,7 @@ import type {
 	SandboxBackend,
 } from "@kantel/compute";
 import { KantelError } from "@kantel/contracts";
-import { type BackendCalls, fromBase64, toBase64 } from "./backend-calls.ts";
+import { type BackendCallOptions, type BackendCalls, fromBase64, toBase64 } from "./backend-calls.ts";
 import { fileStreamEnd, openFileRead } from "./file-reads.ts";
 import { FILE_IDLE_MS, type FileWatch, moving, watched } from "./file-watch.ts";
 import { CLOSED_BY_CLIENT } from "./hub-streams.ts";
@@ -119,15 +119,17 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 	}
 
 	/** With what a ranged read says it is of (`revision`), from a host and guest agent that do. */
-	const readFile = async (
+	const readRange = async (
 		sandboxId: string,
 		path: string,
 		range?: FileRange,
+		options?: BackendCallOptions,
 	): Promise<FileRead & { readonly revision?: string }> => {
 		const answer = await call<{ data: string; fileSize?: number; revision?: string }>(
 			sandboxId,
 			"sandbox.files.read",
 			range === undefined ? { path } : { path, offset: range.offset, length: range.length },
+			options,
 		);
 		// A kantel-host from before ranged reads answers the whole file, without its fileSize.
 		if (answer.fileSize === undefined) {
@@ -170,11 +172,13 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 
 	/**
 	 * The file in ranged reads, the next few asked for as its reader takes one: a call each, which any host and replica
-	 * carries.
+	 * carries. Those nobody is to read any more, the reader gone or one of them failed, aren't waited for.
 	 */
-	async function readInParts(sandboxId: string, path: string): Promise<FileStream> {
+	async function readInParts(sandboxId: string, path: string, hostId: string): Promise<FileStream> {
+		let ahead = new AbortController();
 		const part = async (offset: number) => {
-			const { bytes, size, revision } = await readFile(sandboxId, path, { offset, length: READ_PART_BYTES });
+			const range = { offset, length: READ_PART_BYTES };
+			const { bytes, size, revision } = await readRange(sandboxId, path, range, { hostId, signal: ahead.signal });
 			return { bytes, size, revision };
 		};
 		// Read before it is answered, so a file that can't be is refused, not cut short.
@@ -184,6 +188,10 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 		const parts = [Promise.resolve(first)];
 		let at = 0;
 		let asked = READ_PART_BYTES;
+		const drop = () => {
+			parts.length = 0;
+			ahead.abort();
+		};
 		const body = new ReadableStream<Uint8Array>(
 			{
 				async pull(controller) {
@@ -194,19 +202,25 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 						reading.catch(() => undefined);
 						parts.push(reading);
 					}
-					const read = await (parts.shift() ?? part(at));
+					const read = await (parts.shift() ?? part(at)).catch((error: unknown) => {
+						drop();
+						throw error;
+					});
 					const { bytes } = read;
 					if (read.size !== size || read.revision !== revision || bytes.byteLength === 0) {
+						drop();
 						throw new KantelError("conflict", "The file changed while it was read");
 					}
 					at += bytes.byteLength;
 					// Less than was asked for: the rest is read from there, a part at a time.
 					if (at < size && at % READ_PART_BYTES !== 0) {
-						parts.length = 0;
+						drop();
+						ahead = new AbortController();
 						asked = size;
 					}
 					controller.enqueue(bytes);
 				},
+				cancel: drop,
 			},
 			{ highWaterMark: 0 },
 		);
@@ -298,7 +312,7 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 	}
 
 	return {
-		readFile,
+		readFile: (sandboxId, path, range) => readRange(sandboxId, path, range),
 		async writeFile(sandboxId, path, content, mode, options) {
 			// Past the host's message limit the host would drop its whole link, every sandbox's calls and streams on it.
 			if (content.length > HOST_WRITE_FILE_MAX_BYTES) {
@@ -330,7 +344,8 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 					const hostId = await requireStreamingHost(sandboxId);
 					const file = await openFileRead(hosts.sandboxes, sandboxId, path, hostId).catch((error: unknown) => {
 						// Its host's link is another replica's, which relays calls and no file streams.
-						if (error instanceof KantelError && error.code === "not_supported") return readInParts(sandboxId, path);
+						if (error instanceof KantelError && error.code === "not_supported")
+							return readInParts(sandboxId, path, hostId);
 						throw error;
 					});
 					const watch = watched(idleMs);
@@ -349,7 +364,7 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 				try {
 					const hostId = await requireStreamingHost(sandboxId);
 					// A byte of it: a host takes a length of 0 for the whole file.
-					const read = await readFile(sandboxId, path, { offset: 0, length: 1 });
+					const read = await readRange(sandboxId, path, { offset: 0, length: 1 }, { hostId });
 					if (!hosts.sandboxes.streamsHere(hostId)) requireTellable(read);
 					return read.size;
 				} finally {

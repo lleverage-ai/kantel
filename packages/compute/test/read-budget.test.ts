@@ -558,7 +558,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		expect(devStats.rowsRead, `startDeviceLogin stats: ${JSON.stringify(devStats)}`).toBeLessThanOrEqual(110);
 		expect(devStats.bytesRead, `startDeviceLogin stats: ${JSON.stringify(devStats)}`).toBeLessThan(8 * 1024);
 
-		// 5. Mint signed file URL + background sweep: prunes a bounded batch (<= 100) in SQL.
+		// 5. Mint a signed file URL: expired ones are the sweep's to remove.
 		counter.reset();
 		const download = await client.createDownloadUrl(liveBox.id, { path: "/tmp/a.txt" });
 		let prev = -1;
@@ -567,8 +567,8 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			await new Promise((resolve) => setTimeout(resolve, 20));
 		}
 		const fileStats = counter.stats();
-		expect(fileStats.statements, `createDownloadUrl stats: ${JSON.stringify(fileStats)}`).toBeLessThanOrEqual(20);
-		expect(fileStats.rowsRead, `createDownloadUrl stats: ${JSON.stringify(fileStats)}`).toBeLessThanOrEqual(120);
+		expect(fileStats.statements, `createDownloadUrl stats: ${JSON.stringify(fileStats)}`).toBeLessThanOrEqual(10);
+		expect(fileStats.rowsRead, `createDownloadUrl stats: ${JSON.stringify(fileStats)}`).toBeLessThanOrEqual(10);
 		expect(fileStats.bytesRead, `createDownloadUrl stats: ${JSON.stringify(fileStats)}`).toBeLessThan(32 * 1024);
 
 		// Used, with nothing to wait for: the URL, its maker, and the sandbox once.

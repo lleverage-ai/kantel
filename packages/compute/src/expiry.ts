@@ -1,7 +1,7 @@
 /**
  * What is removed once nothing can read it (`ExpiryWrites`): idempotency keys past any client's retries, finished webhook
- * deliveries past what the API shows, and deleted sandboxes' commands with their output. Without it the store would keep
- * them for ever.
+ * deliveries past what the API shows, expired signed file URLs, and deleted sandboxes' commands with their output.
+ * Without it the store would keep them for ever.
  */
 import { IDEMPOTENCY_TTL_MS } from "./idempotency.ts";
 import type { ComputeStore } from "./store.ts";
@@ -11,6 +11,8 @@ import type { GatewayWork } from "./work.ts";
 
 /** How long a deleted sandbox's commands are kept, from its last run's end. */
 const DELETED_COMMANDS_KEPT_MS = 24 * HOUR_MS;
+/** How many expired file URLs are removed at a time. */
+const FILE_URLS_BATCH = 100;
 /** Between two batches, for the calls waiting meanwhile. */
 const PAUSE_MS = 50;
 
@@ -23,12 +25,13 @@ export interface Expiry {
 }
 
 export function createExpiry(options: {
-	readonly store: Pick<ComputeStore, "expiry">;
+	readonly store: Pick<ComputeStore, "expiry" | "pruneExpiredFileUrls">;
 	readonly now: () => number;
 	readonly work: Pick<GatewayWork, "closed" | "keepGoing" | "pauseUnlessClosed">;
 }): Expiry {
 	const { now } = options;
-	const { expiry } = options.store;
+	const { store } = options;
+	const { expiry } = store;
 	const { closed, keepGoing, pauseUnlessClosed } = options.work;
 	let sweptAt = Number.NEGATIVE_INFINITY;
 	let sweeping = false;
@@ -54,6 +57,14 @@ export function createExpiry(options: {
 			() => untilDone(0, (at) => expiry.pruneOldest("deliveries", at, now() - DELIVERY_RETENTION_MS)),
 		],
 		["expired join tokens", () => untilDone(0, (at) => expiry.pruneExpiredJoinTokens(at, now()))],
+		[
+			"expired file URLs",
+			() =>
+				untilDone(now(), async (before) => {
+					const removed = await store.pruneExpiredFileUrls(before, FILE_URLS_BATCH);
+					return { removed, ...(removed < FILE_URLS_BATCH ? {} : { next: before }) };
+				}),
+		],
 		[
 			"commands of deleted sandboxes",
 			() => untilDone("", (at) => expiry.pruneCommandsOfDeleted(at, now() - DELETED_COMMANDS_KEPT_MS)),

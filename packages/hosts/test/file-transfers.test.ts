@@ -3,7 +3,7 @@
 import { KantelError } from "@kantel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostBackend } from "../src/backend.ts";
-import type { BackendCalls } from "../src/backend-calls.ts";
+import type { BackendCallOptions, BackendCalls } from "../src/backend-calls.ts";
 import { createBackendFiles } from "../src/backend-files.ts";
 import { FILE_STREAM_WINDOW_BYTES, HOST_FEATURES, HostMethods } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
@@ -279,6 +279,63 @@ it("a download in parts reads a few ahead of its reader and no more, in order ho
 		const read = await new Response((await fileStreams.read("sbx", "/f")).body).arrayBuffer();
 		expect(Buffer.compare(Buffer.from(read), Buffer.from(file))).toBe(0);
 	}
+});
+
+it("a download in parts looks its host up once, and drops what it asked for ahead once its reader goes or a part fails", async () => {
+	const MIB = 1024 * 1024;
+	let placed = 0;
+	let revision = "one";
+	const ahead = new Map<number, AbortSignal | undefined>();
+	const { fileStreams } = createBackendFiles({
+		hosts: {
+			sandboxes: {
+				openFile: () => Promise.reject(new KantelError("not_supported", "Another replica holds it")),
+				streamsHere: () => false,
+			},
+		} as unknown as HostsService,
+		now: Date.now,
+		calls: {
+			tierOf: async () => {
+				placed += 1;
+				return { tier: "microvm", hostId: "host_1" };
+			},
+			featuresOf: async () => [HOST_FEATURES.fileStreams],
+			call: (
+				_id: string,
+				_method: string,
+				{ offset, length }: { offset: number; length: number },
+				options?: BackendCallOptions,
+			) => {
+				// A call told no host looks it up.
+				if (options?.hostId !== "host_1") placed += 1;
+				if (offset >= 2 * MIB) {
+					ahead.set(offset, options?.signal);
+					return new Promise(() => undefined);
+				}
+				const data = Buffer.alloc(length).toString("base64");
+				return Promise.resolve({ data, fileSize: 8 * MIB, revision: offset === 0 ? "one" : revision });
+			},
+		} as unknown as BackendCalls,
+	});
+	await fileStreams.size("sbx", "/f");
+	expect(placed).toBe(1);
+
+	const left = (await fileStreams.read("sbx", "/f")).body.getReader();
+	await left.read();
+	expect(placed).toBe(2);
+	expect([...ahead].map(([offset, signal]) => [offset, signal?.aborted])).toEqual([[2 * MIB, false]]);
+	await left.cancel();
+	expect(ahead.get(2 * MIB)?.aborted).toBe(true);
+
+	ahead.clear();
+	revision = "two";
+	const changed = (await fileStreams.read("sbx", "/f")).body.getReader();
+	await expect(
+		(async () => {
+			while (!(await changed.read()).done);
+		})(),
+	).rejects.toMatchObject({ code: "conflict" });
+	expect([...ahead.values()].map((signal) => signal?.aborted)).toEqual([true, true]);
 });
 
 it("an upload is ended though the object holding its host's link has stopped answering", async () => {
