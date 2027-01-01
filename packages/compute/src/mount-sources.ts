@@ -13,13 +13,10 @@ import { randomSlug } from "./util.ts";
  */
 const DELETE_CLAIM_MS = 60_000;
 
-const mounts = (
-	sandbox: Pick<StoredSandbox, "mounts">,
+export const mountsOfSource = (
+	sandbox: Pick<StoredSandbox, "mounts"> & { readonly state?: StoredSandbox["state"] },
 	matches: (source: computeSchema.MountSource) => boolean,
-): boolean => (sandbox.mounts ?? []).some((mount) => matches(mount.source));
-
-export const mountsOfSource = (sandbox: StoredSandbox, matches: (source: computeSchema.MountSource) => boolean) =>
-	sandbox.state !== "deleted" && mounts(sandbox, matches);
+) => sandbox.state !== "deleted" && (sandbox.mounts ?? []).some((mount) => matches(mount.source));
 
 export type MountSources = ReturnType<typeof createMountSources>;
 
@@ -31,7 +28,7 @@ export function createMountSources({ store, now }: { readonly store: ComputeStor
 		listed?: readonly Pick<StoredSandbox, "mounts">[],
 	) {
 		const sandboxes = listed ?? (await store.sandboxesUsing(accountId, "mounts"));
-		return sandboxes.filter((sandbox) => mounts(sandbox, matches)).length;
+		return sandboxes.filter((sandbox) => mountsOfSource(sandbox, matches)).length;
 	}
 
 	const claimed = (record: { readonly deleting?: DeleteClaim }) =>

@@ -150,7 +150,8 @@ function setup(options: SetupOptions = {}) {
 	const baseUrl = `http://compute.test${options.basePath ?? "/v1"}`;
 	const api = createComputeApi({
 		backend,
-		store,
+		// Looked up as it is called, so a test can hold a delete's count (`once`).
+		store: { ...store, sandboxesUsing: (accountId, field) => store.sandboxesUsing(accountId, field) },
 		secretsKey: KEY,
 		...(options.basePath === undefined ? {} : { basePath: options.basePath }),
 		...(options.now === undefined ? {} : { now: options.now }),

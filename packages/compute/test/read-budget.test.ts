@@ -34,6 +34,7 @@ import {
 	type StoredSnapshot,
 } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
+import { createTemplateCleanup } from "../src/template-cleanup.ts";
 import { TEMPLATE_RECONCILE_SAFETY_MS } from "../src/templates.ts";
 import { ROLLUP_MS, USAGE_INTERVAL_MS } from "../src/usage-series.ts";
 import { createWebhookDispatcher, newWebhookSecret } from "../src/webhooks.ts";
@@ -2016,6 +2017,187 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			);
 			expect(hostVersionReads).toHaveLength(0);
 			expect(hostUpdates).toHaveLength(1);
+		},
+	);
+
+	it.each([nodeSqliteDatabase, pgliteDatabase])(
+		"sweeps sticky disks, lists templates and cleans up after them reading each kind once, a page at a time ($name)",
+		async (kind) => {
+			const digest = (of: string) => `sha256:${of.repeat(64)}`;
+			/** What each costs with `size` sticky disks, a quarter as many templates, and as many sandboxes and snapshots. */
+			const costs = async (size: number) => {
+				const database = await kind.open();
+				cleanups.push(() => database.close());
+				await migrateComputeStore(database.driver);
+				const asked: { sql: string; params: readonly SqlValue[]; rows: number; bytes: number }[] = [];
+				const store = createSqlComputeStore({
+					...countingDriver(database.driver).driver,
+					async query(sql, params = []) {
+						const rows = await database.driver.query(sql, params);
+						const bytes = rows.reduce((sum, { data }) => sum + (typeof data === "string" ? data.length : 0), 0);
+						asked.push({ sql, params, rows: rows.length, bytes });
+						return rows as never;
+					},
+				});
+				let clock = NOW;
+				const disks = Array.from({ length: size }, (_, at) => ({
+					diskId: `sdk_${at}`,
+					versions: [`sdv_${at}_1`, `sdv_${at}_2`],
+				}));
+				const stub = createStubBackend();
+				const stickyHoldings = async () => [{ hostId: "host_a", reportedAt: clock, disks }];
+				const api = createComputeApi({
+					backend: { ...stub, usageReports: undefined, stickyHoldings },
+					store,
+					stickyDisks: true,
+					templates: true,
+					now: () => clock,
+					authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom" }),
+				});
+				cleanups.push(() => api.close());
+				const client = createKantelClient({
+					baseUrl: "http://compute.test/v1",
+					token: "tok",
+					fetch: async (input, init) =>
+						(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+				});
+				const box = (await store.sandboxes.get((await client.createSandbox({ wait: true })).id)) as StoredSandbox;
+				const { accountId } = box;
+				const templates = size / 4;
+				let seq = 1_000_000;
+				const records: [kind: string, record: { readonly id: string }][] = [];
+				const add = (of: string, record: { readonly id: string; readonly [field: string]: unknown }) =>
+					records.push([of, record]);
+				const hold = (holding: string, objectId: string, version: string, hostId: string, more = {}) =>
+					add("diskHolders", {
+						id: `${holding}:${objectId}:${version}:${hostId}`,
+						kind: holding,
+						objectId,
+						version,
+						hostId,
+						state: "held",
+						since: 1,
+						...more,
+					});
+				for (let at = 0; at < size; at++) {
+					// One in ten deleted, its delete stopped before its first version went.
+					const gone = at % 10 === 9;
+					const disk = { id: `sdk_${at}`, accountId: `acc_${at % 7}`, name: `disk-${at}`, head: `sdv_${at}_2` };
+					add("stickyDisks", { ...disk, ...(gone ? { deletedAt: NOW - 1 } : {}) });
+					// Each one's first its own host has let go of, and another still holds.
+					for (const version of gone ? [0] : [0, 1, 2]) {
+						const id = `sdv_${at}_${version}`;
+						add("stickyDiskVersions", { id, diskId: disk.id, hostId: "host_a", mapDigest: digest("a"), createdAt: 1 });
+						for (const hostId of ["host_a", "host_b"]) hold("sticky", disk.id, id, hostId);
+					}
+					const ref = `host_a/ssnap_${at}`;
+					hold("snapshot", `ssnap_${at}`, "disk", "host_a", { ref });
+					add("snapshots", { id: `snap_${at}`, accountId, kind: "saved", name: ref, state: "ready", ref });
+					add("sandboxes", {
+						...box,
+						id: `sbx_${at}`,
+						state: "stopped",
+						env: { NOTE: "x".repeat(2_000) },
+						template: { id: `tpl_${at % templates}`, version: 1 },
+					});
+				}
+				const postgres = kind === pgliteDatabase;
+				const seed = async () => {
+					for (let from = 0; from < records.length; from += 200) {
+						await database.driver.batch(
+							records.slice(from, from + 200).map(([of, record]) => ({
+								sql: "INSERT INTO compute_api_records (kind, id, seq, version, data) VALUES (?, ?, ?, 1, ?)",
+								params: [of, record.id, ++seq, JSON.stringify(record)],
+							})),
+						);
+					}
+					records.length = 0;
+					if (postgres) await database.driver.query("ANALYZE compute_api_records");
+				};
+				await seed();
+				/** The reads of `kinds` alone: a sweep does more than the disks'. */
+				const spent = async (kinds: readonly string[], call: () => Promise<unknown>) => {
+					asked.length = 0;
+					await call();
+					const reads = asked.filter(
+						({ sql, params }) =>
+							/^(SELECT|WITH)/.test(sql) &&
+							kinds.some(
+								(each) => sql.includes(`kind = '${each}'`) || (sql.includes("kind = ?") && params[0] === each),
+							),
+					);
+					// So few rows Postgres would read whole: what is asked is whether an index can answer.
+					if (postgres) await database.driver.query("SET enable_seqscan = off");
+					for (const { sql, params } of reads) {
+						const explain = postgres ? "EXPLAIN" : "EXPLAIN QUERY PLAN";
+						const plan = JSON.stringify(await database.driver.query(`${explain} ${sql}`, params));
+						expect(plan).not.toMatch(/SCAN compute_api_records|Seq Scan on compute_api_records/);
+					}
+					if (postgres) await database.driver.query("SET enable_seqscan = on");
+					return reads;
+				};
+				clock += 11 * 60_000;
+				const sweep = await spent(["stickyDisks", "stickyDiskVersions", "diskHolders"], async () => {
+					await api.service.sweep();
+					await api.service.idle();
+				});
+				const live = size - size / 10;
+				// A delete's leftovers gone with their holders, and nothing another host still holds.
+				expect(await store.stickyDiskVersions.list()).toHaveLength(live * 3);
+				expect(await store.diskHolders.list({ kind: "sticky" })).toHaveLength(live * 6);
+				// Added now, as the sweep would reconcile each.
+				for (let at = 0; at < templates; at++) {
+					const spec = { base: { image: "kantel/sandbox", digest: digest("b") } };
+					add("templates", {
+						id: `tpl_${at}`,
+						accountId,
+						name: `template-${at}`,
+						version: 1,
+						spec,
+						createdBy: box.createdBy,
+					});
+					for (let build = 0; build < 6; build++) {
+						const state = build === 0 ? "ready" : "discarded";
+						add("templateSnapshots", {
+							id: `tsn_${at}_${build}`,
+							templateId: `tpl_${at}`,
+							accountId,
+							state,
+							startedAt: 1,
+						});
+					}
+					for (const hostId of ["host_a", "host_b"]) {
+						hold("template", `tsn_${at}_0`, "1", hostId, { cpu: { flags: "f".repeat(1_000) } });
+					}
+				}
+				const history = ["c", "b"].map((of) => ({ digest: digest(of), publishedAt: 1 }));
+				const base = { image: "kantel/sandbox", channel: "stable", digest: digest("c") };
+				add("templateBases", { id: "kantel/sandbox:stable", ...base, publishedAt: 1, history });
+				await seed();
+				let listed: Awaited<ReturnType<typeof client.listTemplates>>["items"] = [];
+				const list = await spent(["templates", "templateSnapshots", "templateBases", "sandboxes"], async () => {
+					listed = (await client.listTemplates()).items;
+				});
+				expect(listed).toHaveLength(templates);
+				for (const template of listed) {
+					expect(template).toMatchObject({ sandboxCount: 4, build: { state: "ready", behind: { releases: 1 } } });
+				}
+				const cleanup = createTemplateCleanup({ store, backend: stub, now: () => clock });
+				const clean = await spent(["templateSnapshots", "diskHolders"], async () => {
+					expect(await cleanup.retryDeletions()).toBe(false);
+				});
+				return { sweep, list, clean };
+			};
+			const [few, many] = [await costs(20), await costs(400)];
+			const statements = ({ sweep, list, clean }: typeof few) => [sweep.length, list.length, clean.length];
+			// Each kind's pages, and for every 80 disks with a version its host let go of, a read of its copies.
+			expect(statements(few)).toEqual([5, 4, 3]);
+			expect(statements(many)).toEqual([18, 4, 4]);
+			const most = (of: keyof typeof few) => Math.max(...many[of].map(({ rows }) => rows));
+			expect(most("sweep")).toBeLessThanOrEqual(500);
+			expect(most("clean")).toBeLessThanOrEqual(500);
+			// Of the 400 sandboxes it counts, and the entries thrown away, next to nothing.
+			expect(many.list.reduce((sum, { bytes }) => sum + bytes, 0)).toBeLessThan(150_000);
 		},
 	);
 
