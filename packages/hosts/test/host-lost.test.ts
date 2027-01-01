@@ -534,7 +534,7 @@ describe("what a loss covers", () => {
 			from: "running" as const,
 			before: { runs: [] },
 		};
-		await api.store.sandboxes.update(sandbox.id, (current) => ({ ...current, upgrading }));
+		await api.store.sandboxes.update(sandbox.id, (current) => ({ ...current, state: "starting", upgrading }));
 		await hostStore.updatePlacement(sandbox.id, (latest) => ({
 			...latest,
 			upgrade: { operationId: "op_upgrade", target: "hst_target", phase: "host" as const },
@@ -548,7 +548,7 @@ describe("what a loss covers", () => {
 		// Once settled, the next pass loses it.
 		await api.store.sandboxes.update(sandbox.id, (current) => {
 			const { upgrading: _, ...rest } = current;
-			return rest;
+			return { ...rest, state: "running" };
 		});
 		await hostStore.updatePlacement(sandbox.id, (latest) => {
 			const { upgrade: _, ...rest } = latest;
@@ -619,7 +619,11 @@ describe("what a loss covers", () => {
 		// A delete (on another gateway) goes `deleting` after the pass read the sandbox, before it writes its intent.
 		const placed = backend.scheduler.sandboxesOn;
 		const spy = vi.spyOn(backend.scheduler, "sandboxesOn").mockImplementation(async (hostId) => {
-			await api.store.sandboxes.update(sandbox.id, (current) => ({ ...current, state: "deleting" }));
+			await api.store.sandboxes.update(sandbox.id, (current) => ({
+				...current,
+				state: "deleting",
+				deleteOwed: { at: 1, previousState: "running", claimedAt: 1 },
+			}));
 			return placed(hostId);
 		});
 		await pass(LOST_AFTER_MS + 1_000);
@@ -880,6 +884,7 @@ describe("what a loss covers", () => {
 		await fence(service, hostId, [sandbox.id]);
 		await api.store.sandboxes.update(sandbox.id, (current) => ({
 			...current,
+			state: "starting",
 			upgrading: {
 				operationId: "op_upgrade",
 				at: Date.now(),
@@ -892,14 +897,14 @@ describe("what a loss covers", () => {
 		// Connected, and the sandbox kept, fenced: not deleted on a loss not recorded.
 		expect(back.sandboxes.has(sandbox.id)).toBe(true);
 		expect((await service.sandboxes.placement(sandbox.id))?.fenced).toBeTypeOf("number");
-		expect((await api.store.sandboxes.get(sandbox.id))?.state).toBe("running");
+		expect((await api.store.sandboxes.get(sandbox.id))?.state).toBe("starting");
 		const lostEvents = async () =>
 			(await api.store.events.list({ accountId: sandbox.accountId })).filter((event) => event.type === "sandbox.lost");
 		expect(await lostEvents()).toHaveLength(0);
 		// The upgrade settled (rolled back): the next heartbeat loses it, then deletes it.
 		await api.store.sandboxes.update(sandbox.id, (current) => {
 			const { upgrading: _, ...rest } = current;
-			return rest;
+			return { ...rest, state: "running" };
 		});
 		back.send({
 			type: "heartbeat",

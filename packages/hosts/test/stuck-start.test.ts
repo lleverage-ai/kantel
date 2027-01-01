@@ -15,6 +15,7 @@ import {
 	UPGRADE_STALE_MS,
 } from "@kantel/compute";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { forged } from "../../compute/test/forged.ts";
 import { createHostBackend, type HostBackend, START_ENDED } from "../src/backend.ts";
 import { HOST_FEATURES, type HostSandbox } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
@@ -439,7 +440,7 @@ describe("a start whose gateway went quiet", () => {
 		const { api, root, host, id, sweepPastLeases, stored } = await setup();
 		await root.stopSandbox(id, { wait: true });
 		// As an older gateway left it: starting, with no lease, its host never asked.
-		await api.store.sandboxes.update(id, (current) => ({
+		await forged(api.store, id, (current) => ({
 			...current,
 			state: "starting",
 			lifecycle: (current.lifecycle ?? 0) + 1,
@@ -465,7 +466,7 @@ describe("a start whose gateway went quiet", () => {
 		host.connection.closed(1006, "gone");
 		await api.service.idle();
 		// As an older gateway would have left it: no lease, nothing saying it was paused.
-		await api.store.sandboxes.update(id, (current) => ({ ...current, booting: undefined }));
+		await forged(api.store, id, (current) => ({ ...current, booting: undefined }));
 		await reconnect([as(id, "stopped", { memory: false })]);
 		await api.service.sweep();
 		await sweepPastLeases();

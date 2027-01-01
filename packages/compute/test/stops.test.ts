@@ -6,6 +6,7 @@ import type { SandboxBackend, TakenSnapshot } from "../src/backend.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
+import { forged } from "./forged.ts";
 import { failure, setup } from "./service-fixture.ts";
 import { keptCommands } from "./whole.ts";
 
@@ -131,7 +132,7 @@ describe("stops", () => {
 		const store = createMemoryStore();
 		const { api, tom } = setup(undefined, { now: () => clock, store });
 		const box = await tom.createSandbox({ autoStopMinutes: null, wait: true });
-		await store.sandboxes.update(box.id, (current) => ({ ...current, state: "stopping" }));
+		await forged(store, box.id, (current) => ({ ...current, state: "stopping" }));
 		expect(await api.service.runDuties()).toBe(clock + 5 * 60_000);
 		clock += 5 * 60_000;
 		await api.service.runDuties();

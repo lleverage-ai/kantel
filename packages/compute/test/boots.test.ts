@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { bootDroppedMemory, type SandboxBackend, startOutcomeUnknown } from "../src/backend.ts";
 import { createMemoryStore, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
+import { forged } from "./forged.ts";
 import { setup } from "./service-fixture.ts";
 import { policyUpdates } from "./whole.ts";
 
@@ -30,7 +31,7 @@ describe("a start that failed", () => {
 	async function started(meanwhile: Partial<StoredSandbox>, error: KantelError) {
 		const { api, tom, store } = gateway(() => ({
 			start: async (id) => {
-				await store.sandboxes.update(id, (current) => ({ ...current, ...meanwhile }));
+				await forged(store, id, (current) => ({ ...current, ...meanwhile }));
 				throw error;
 			},
 		}));
@@ -64,7 +65,11 @@ describe("a boot whose sandbox moved on as it was made", () => {
 		const { api, tom, store, destroyed } = gateway((stub) => ({
 			create: async (spec) => {
 				const placed = await stub.create(spec);
-				await store.sandboxes.update(spec.sandboxId, (current) => ({ ...current, state: "error" }));
+				await store.sandboxes.update(spec.sandboxId, (current) => ({
+					...current,
+					state: "error",
+					booting: undefined,
+				}));
 				return placed;
 			},
 		}));

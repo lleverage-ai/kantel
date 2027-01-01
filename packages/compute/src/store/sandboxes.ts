@@ -75,7 +75,10 @@ export interface ProvisionWork {
 	readonly paths?: readonly string[];
 }
 
-/** A sandbox: its wire shape (but its cost and usage, worked out when answered) and what the service keeps besides. */
+/**
+ * A sandbox: its wire shape (but its cost and usage, worked out when answered) and what the service keeps besides. Which
+ * of its marks of lifecycle work may be there together, and in which state, is `sandbox-rules.ts`'s to say.
+ */
 export type StoredSandbox = Omit<
 	computeSchema.Sandbox,
 	"cost" | "usage" | "grants" | "base" | "hostReachable" | "move"

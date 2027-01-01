@@ -8,6 +8,7 @@ import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { CLAIM_LAPSED } from "../src/idempotency.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { HOST_BEHIND, HOST_LATEST, HOST_OLDEST, INDEX } from "./base-index-fixture.ts";
+import { forged } from "./forged.ts";
 
 const BASE_URL = "http://compute.test/v1";
 
@@ -352,7 +353,7 @@ describe("image patching on", () => {
 		const { api, tom, starts } = setup(indexed);
 		const sandbox = await tom.createSandbox({ wait: true });
 		for (const state of ["starting", "stopping", "deleting"] as const) {
-			await api.store.sandboxes.update(sandbox.id, (current) => ({ ...current, state }));
+			await forged(api.store, sandbox.id, (current) => ({ ...current, state }));
 			await expect(tom.restartSandboxOnLatest(sandbox.id)).rejects.toMatchObject({ code: "conflict" });
 		}
 		expect(starts).toHaveLength(0);
@@ -696,7 +697,7 @@ describe("image patching on", () => {
 	it("refuses a sandbox being deleted", async () => {
 		const { api, tom } = setup(indexed);
 		const sandbox = await tom.createSandbox({ wait: true });
-		await api.store.sandboxes.update(sandbox.id, (current) => ({ ...current, state: "deleting" }));
+		await forged(api.store, sandbox.id, (current) => ({ ...current, state: "deleting" }));
 		expect((await failure(tom.restartSandboxOnLatest(sandbox.id))).code).toBe("conflict");
 	});
 
