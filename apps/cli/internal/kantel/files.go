@@ -75,325 +75,361 @@ var commandArgs = []cli.Arg{{Name: "sandbox"}, {Name: "command"}}
 func commandsAndFiles() cli.Section {
 	return cli.Section{Title: "Commands and files", Commands: []*cli.Command{
 		execCommand(),
-		{
-			Name:    "attach",
-			Summary: "Follow a detached command's output until it ends, and exit with its code",
-			Args:    commandArgs,
-			Flags:   outputFlags,
-			Details: "Ctrl-C stops following; the command carries on. Its output from the start, or its last lines with --tail, is\n" +
-				"printed first.\n\n" + outputFlagsDetails,
-			Run: func(c *cli.Context) error {
-				o, err := outputOptions(c)
-				if err != nil {
-					return err
-				}
-				client, err := Client(c)
-				if err != nil {
-					return err
-				}
-				return follow(c, client, c.Arg(0), c.Arg(1), o)
-			},
-		},
-		{
-			Name:    "logs",
-			Summary: "A command's output, the newest one's by default, following it while it runs",
-			Args:    []cli.Arg{{Name: "sandbox"}, {Name: "command", Optional: true}},
-			Flags:   outputFlags,
-			Details: "kantel ps lists a sandbox's commands. As kantel attach does, it prints the output from the start and exits with the\n" +
-				"command's code; Ctrl-C stops following, and the command carries on.\n\n" + outputFlagsDetails,
-			Examples: []cli.Example{
-				{What: "What the newest command has written, and what it writes next", Line: "kantel logs sbx_4kq9x2mt"},
-				{What: "Its last 50 lines, without waiting for more", Line: "kantel logs sbx_4kq9x2mt --tail 50 --no-follow"},
-				{What: "An earlier one's", Line: "kantel logs sbx_4kq9x2mt cmd_9a8b7c"},
-			},
-			Run: func(c *cli.Context) error {
-				id := c.Arg(0)
-				o, err := outputOptions(c)
-				if err != nil {
-					return err
-				}
-				client, err := Client(c)
-				if err != nil {
-					return err
-				}
-				if command, ok := c.Optional(1); ok {
-					return follow(c, client, id, command, o)
-				}
-				page, err := client.ListCommands(c.Ctx, id, &api.ListCommandsQuery{Limit: intp(1), OutputBytes: intp(0)})
-				if err != nil {
-					return err
-				}
-				if len(page.Items) == 0 {
-					return &cli.Error{Message: id + " has run no commands yet", Code: "not_found",
-						Hint: "Run one with: kantel exec " + id + " -- <command>", Exit: cli.ExitFailed}
-				}
-				newest := page.Items[0]
-				if !c.JSON {
-					c.Note("kantel: " + newest.ID + ": " + shortLine(newest.Command))
-				}
-				return follow(c, client, id, newest.ID, o)
-			},
-		},
-		{
-			Name:    "ps",
-			Summary: "A sandbox's commands, newest first, running ones included",
-			Args:    SandboxArg,
-			Flags:   []cli.Flag{cursorFlag},
-			Run: func(c *cli.Context) error {
-				id := c.Arg(0)
-				client, err := Client(c)
-				if err != nil {
-					return err
-				}
-				var raw json.RawMessage
-				query := &api.ListCommandsQuery{Cursor: StrPtr(c, "cursor")}
-				if !c.JSON {
-					// The table has none of their output.
-					query.OutputBytes = intp(0)
-				}
-				page, err := client.ListCommands(c.Ctx, id, query, api.Raw(&raw))
-				if err != nil {
-					return err
-				}
-				if c.JSON && slices.ContainsFunc(page.Items, func(command api.Command) bool {
-					return command.OutputCut != nil && *command.OutputCut
-				}) {
-					c.Note("kantel: where outputCut is true, stdout and stderr are only their ends; kantel attach " + id + " <command> prints them whole")
-				}
-				c.Emit(raw, page, func() string {
-					if len(page.Items) == 0 {
-						return "No commands yet."
-					}
-					var rows [][]string
-					for _, command := range page.Items {
-						state := string(command.State)
-						if command.ExitCode != nil {
-							state = fmt.Sprintf("%s %d", command.State, *command.ExitCode)
-						}
-						if mayBeRunning(&command) {
-							state += " (may still be running)"
-						}
-						took := ""
-						if command.DurationMs != nil {
-							took = cli.Duration(float64(*command.DurationMs) / 1000)
-						}
-						rows = append(rows, []string{command.ID, c.Style.State(state), cli.Ago(command.StartedAt, now(c)), took, shortLine(command.Command)})
-					}
-					return cli.Table(c.Style, []string{"ID", "STATE", "STARTED", "TOOK", "COMMAND"}, rows) +
-						More(page.NextCursor, "kantel ps "+id)
-				})
-				return nil
-			},
-		},
-		{
-			Name:    "kill",
-			Summary: "Stop a running command, and everything it started",
-			Args:    commandArgs,
-			Run: func(c *cli.Context) error {
-				client, err := Client(c)
-				if err != nil {
-					return err
-				}
-				var raw json.RawMessage
-				command, err := client.KillCommand(c.Ctx, c.Arg(0), c.Arg(1), api.Raw(&raw))
-				if err != nil {
-					return err
-				}
-				return killed(c, raw, command)
-			},
-		},
-		{
-			Name:    "files ls",
-			Summary: "List a directory in a sandbox",
-			Args:    []cli.Arg{{Name: "sandbox"}, {Name: "path", Optional: true}},
-			Flags:   []cli.Flag{cursorFlag},
-			Run: func(c *cli.Context) error {
-				id := c.Arg(0)
-				client, err := Client(c)
-				if err != nil {
-					return err
-				}
-				query := &api.ListFilesQuery{Cursor: StrPtr(c, "cursor")}
-				if p, ok := c.Optional(1); ok {
-					query.Path = &p
-				}
-				var raw json.RawMessage
-				list, err := client.ListFiles(c.Ctx, id, query, api.Raw(&raw))
-				if err != nil {
-					return err
-				}
-				c.Emit(raw, list, func() string {
-					return fileTable(c, list) + More(list.NextCursor, "kantel files ls "+id+" "+list.Path)
-				})
-				return nil
-			},
-		},
-		{
-			Name:    "files cat",
-			Summary: "Print a file from a sandbox",
-			Args:    []cli.Arg{{Name: "sandbox"}, {Name: "path"}},
-			Run: func(c *cli.Context) error {
-				client, err := Client(c)
-				if err != nil {
-					return err
-				}
-				if c.JSON {
-					p := c.Arg(1)
-					var raw json.RawMessage
-					file, err := client.ReadFile(c.Ctx, c.Arg(0), &api.ReadFileQuery{Path: &p}, api.Raw(&raw))
-					if err != nil {
-						return err
-					}
-					c.Out(cli.IndentJSON(raw, file))
-					return nil
-				}
-				return copyRemote(c.Ctx, client, c.Arg(0), c.Arg(1), c.IO.Stdout)
-			},
-		},
-		{
-			Name:    "files put",
-			Summary: "Copy a local file (up to 1 MiB) into a sandbox",
-			Args:    []cli.Arg{{Name: "sandbox"}, {Name: "local"}, {Name: "remote"}},
-			Details: "A local path of - reads stdin. A binary file is sent as base64; an executable keeps its mode. kantel scp\n" +
-				"copies a bigger file.",
-			Run: func(c *cli.Context) error {
-				local := c.Arg(1)
-				p := resolvePath(c.IO.Cwd, local)
-				source := c.IO.Stdin
-				if local != "-" {
-					f, err := os.Open(p)
-					if err != nil {
-						return err
-					}
-					defer f.Close()
-					source = f
-				}
-				// One byte over is enough to tell that it is too big.
-				content, err := io.ReadAll(io.LimitReader(source, maxFile+1))
-				if err != nil {
-					return err
-				}
-				if len(content) > maxFile {
-					what, from := local, ShellQuote(local)
-					if local == "-" {
-						what, from = "stdin", "<file>"
-					}
-					return cli.Fail(what + " is over 1 MiB, the most files put sends. For a file of any size: kantel scp " + from + " " +
-						ShellQuote(c.Arg(0)+":"+c.Arg(2)))
-				}
-				mode := ""
-				if local != "-" {
-					if mode, err = executableMode(p); err != nil {
-						return err
-					}
-				}
-				client, err := Client(c)
-				if err != nil {
-					return err
-				}
-				var raw json.RawMessage
-				entry, err := client.WriteFile(c.Ctx, c.Arg(0), writeBody(c.Arg(2), content, mode), api.Raw(&raw))
-				if err != nil {
-					return err
-				}
-				c.Emit(raw, entry, func() string {
-					return "Wrote " + entry.Path + " (" + cli.Bytes(float64(entry.Size)) + ")."
-				})
-				return nil
-			},
-		},
-		{
-			Name:    "files get",
-			Summary: "Copy a file out of a sandbox",
-			Args:    []cli.Arg{{Name: "sandbox"}, {Name: "remote"}, {Name: "local", Optional: true}},
-			Details: "The local path defaults to the file's name here; - writes it to stdout.",
-			Examples: []cli.Example{
-				{What: "Print a file", Line: "kantel files get sbx_4kq9x2mt /home/user/app/out.log -"},
-				{What: "Copy one here", Line: "kantel files get sbx_4kq9x2mt /home/user/app/report.json"},
-			},
-			Run: interruptible(func(c *cli.Context) error {
-				remote := c.Arg(1)
-				local, hasLocal := c.Optional(2)
-				client, err := Client(c)
-				if err != nil {
-					return err
-				}
-				if local == "-" {
-					return copyRemote(c.Ctx, client, c.Arg(0), remote, c.IO.Stdout)
-				}
-				filePath, target, size, err := downloadToFile(c.Ctx, client, c.Arg(0), remote, false, func(filePath string) (string, error) {
-					name := filePath
-					if name == "" {
-						name = remote
-					}
-					name = baseName(name)
-					if !hasLocal && name == "" {
-						return "", cli.Usage("give a local path to write it to")
-					}
-					into := local
-					if !hasLocal {
-						into = name
-					}
-					target := resolvePath(c.IO.Cwd, into)
-					if isDirectory(target) {
-						target = filepath.Join(target, name)
-					}
-					return target, nil
-				}, throughLinks)
-				if err != nil {
-					return err
-				}
-				written := struct {
-					Path   string `json:"path"`
-					Remote string `json:"remote"`
-					Size   int64  `json:"size"`
-				}{target, filePath, size}
-				c.Emit(nil, written, func() string {
-					return "Wrote " + target + " (" + cli.Bytes(float64(size)) + ")."
-				})
-				return nil
-			}),
-		},
-		{
-			Name:    "files rm",
-			Summary: "Delete a file, or with -r a directory and everything in it",
-			Args:    []cli.Arg{{Name: "sandbox"}, {Name: "path"}},
-			Flags:   []cli.Flag{{Name: "recursive", Type: cli.Bool, Short: "r", Description: "Delete a directory and everything in it"}},
-			Run: func(c *cli.Context) error {
-				p := c.Arg(1)
-				client, err := Client(c)
-				if err != nil {
-					return err
-				}
-				if !c.Bool("recursive") {
-					// As the files API has it, app/.. is where it starts from, and .. what holds that.
-					named := path.Clean(p)
-					isDir := named == "." || path.Base(named) == ".."
-					missing := false
-					if !isDir {
-						entry, err := remoteEntry(c.Ctx, client, c.Arg(0), named)
-						if err != nil {
-							return err
-						}
-						missing, isDir = entry.Kind == "", entry.Kind == api.FileEntryKindDirectory
-					}
-					if isDir {
-						return cli.Usage(p + " is a directory: add -r to delete it and everything in it")
-					}
-					if missing {
-						c.Emit(nil, map[string]any{"deleted": nil}, func() string { return "There was nothing at " + p + "." })
-						return nil
-					}
-				}
-				if err := client.DeleteFile(c.Ctx, c.Arg(0), &api.DeleteFileQuery{Path: &p}); err != nil {
-					return err
-				}
-				c.Emit(nil, map[string]string{"deleted": p}, func() string { return "Deleted " + p + "." })
-				return nil
-			},
-		},
+		attachCommand(),
+		logsCommand(),
+		psCommand(),
+		killCommand(),
+		filesLsCommand(),
+		filesCatCommand(),
+		filesPutCommand(),
+		filesGetCommand(),
+		filesRmCommand(),
 		scpCommand(),
 		pushCommand(),
 		syncCommand(),
 	}}
+}
+
+func attachCommand() *cli.Command {
+	return &cli.Command{
+		Name:    "attach",
+		Summary: "Follow a detached command's output until it ends, and exit with its code",
+		Args:    commandArgs,
+		Flags:   outputFlags,
+		Details: "Ctrl-C stops following; the command carries on. Its output from the start, or its last lines with --tail, is\n" +
+			"printed first.\n\n" + outputFlagsDetails,
+		Run: func(c *cli.Context) error {
+			o, err := outputOptions(c)
+			if err != nil {
+				return err
+			}
+			client, err := Client(c)
+			if err != nil {
+				return err
+			}
+			return follow(c, client, c.Arg(0), c.Arg(1), o)
+		},
+	}
+}
+
+func logsCommand() *cli.Command {
+	return &cli.Command{
+		Name:    "logs",
+		Summary: "A command's output, the newest one's by default, following it while it runs",
+		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "command", Optional: true}},
+		Flags:   outputFlags,
+		Details: "kantel ps lists a sandbox's commands. As kantel attach does, it prints the output from the start and exits with the\n" +
+			"command's code; Ctrl-C stops following, and the command carries on.\n\n" + outputFlagsDetails,
+		Examples: []cli.Example{
+			{What: "What the newest command has written, and what it writes next", Line: "kantel logs sbx_4kq9x2mt"},
+			{What: "Its last 50 lines, without waiting for more", Line: "kantel logs sbx_4kq9x2mt --tail 50 --no-follow"},
+			{What: "An earlier one's", Line: "kantel logs sbx_4kq9x2mt cmd_9a8b7c"},
+		},
+		Run: func(c *cli.Context) error {
+			id := c.Arg(0)
+			o, err := outputOptions(c)
+			if err != nil {
+				return err
+			}
+			client, err := Client(c)
+			if err != nil {
+				return err
+			}
+			if command, ok := c.Optional(1); ok {
+				return follow(c, client, id, command, o)
+			}
+			page, err := client.ListCommands(c.Ctx, id, &api.ListCommandsQuery{Limit: intp(1), OutputBytes: intp(0)})
+			if err != nil {
+				return err
+			}
+			if len(page.Items) == 0 {
+				return &cli.Error{Message: id + " has run no commands yet", Code: "not_found",
+					Hint: "Run one with: kantel exec " + id + " -- <command>", Exit: cli.ExitFailed}
+			}
+			newest := page.Items[0]
+			if !c.JSON {
+				c.Note("kantel: " + newest.ID + ": " + shortLine(newest.Command))
+			}
+			return follow(c, client, id, newest.ID, o)
+		},
+	}
+}
+
+func psCommand() *cli.Command {
+	return &cli.Command{
+		Name:    "ps",
+		Summary: "A sandbox's commands, newest first, running ones included",
+		Args:    SandboxArg,
+		Flags:   []cli.Flag{cursorFlag},
+		Run: func(c *cli.Context) error {
+			id := c.Arg(0)
+			client, err := Client(c)
+			if err != nil {
+				return err
+			}
+			var raw json.RawMessage
+			query := &api.ListCommandsQuery{Cursor: StrPtr(c, "cursor")}
+			if !c.JSON {
+				// The table has none of their output.
+				query.OutputBytes = intp(0)
+			}
+			page, err := client.ListCommands(c.Ctx, id, query, api.Raw(&raw))
+			if err != nil {
+				return err
+			}
+			if c.JSON && slices.ContainsFunc(page.Items, func(command api.Command) bool {
+				return command.OutputCut != nil && *command.OutputCut
+			}) {
+				c.Note("kantel: where outputCut is true, stdout and stderr are only their ends; kantel attach " + id + " <command> prints them whole")
+			}
+			c.Emit(raw, page, func() string {
+				if len(page.Items) == 0 {
+					return "No commands yet."
+				}
+				var rows [][]string
+				for _, command := range page.Items {
+					state := string(command.State)
+					if command.ExitCode != nil {
+						state = fmt.Sprintf("%s %d", command.State, *command.ExitCode)
+					}
+					if mayBeRunning(&command) {
+						state += " (may still be running)"
+					}
+					took := ""
+					if command.DurationMs != nil {
+						took = cli.Duration(float64(*command.DurationMs) / 1000)
+					}
+					rows = append(rows, []string{command.ID, c.Style.State(state), cli.Ago(command.StartedAt, now(c)), took, shortLine(command.Command)})
+				}
+				return cli.Table(c.Style, []string{"ID", "STATE", "STARTED", "TOOK", "COMMAND"}, rows) +
+					More(page.NextCursor, "kantel ps "+id)
+			})
+			return nil
+		},
+	}
+}
+
+func killCommand() *cli.Command {
+	return &cli.Command{
+		Name:    "kill",
+		Summary: "Stop a running command, and everything it started",
+		Args:    commandArgs,
+		Run: func(c *cli.Context) error {
+			client, err := Client(c)
+			if err != nil {
+				return err
+			}
+			var raw json.RawMessage
+			command, err := client.KillCommand(c.Ctx, c.Arg(0), c.Arg(1), api.Raw(&raw))
+			if err != nil {
+				return err
+			}
+			return killed(c, raw, command)
+		},
+	}
+}
+
+func filesLsCommand() *cli.Command {
+	return &cli.Command{
+		Name:    "files ls",
+		Summary: "List a directory in a sandbox",
+		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "path", Optional: true}},
+		Flags:   []cli.Flag{cursorFlag},
+		Run: func(c *cli.Context) error {
+			id := c.Arg(0)
+			client, err := Client(c)
+			if err != nil {
+				return err
+			}
+			query := &api.ListFilesQuery{Cursor: StrPtr(c, "cursor")}
+			if p, ok := c.Optional(1); ok {
+				query.Path = &p
+			}
+			var raw json.RawMessage
+			list, err := client.ListFiles(c.Ctx, id, query, api.Raw(&raw))
+			if err != nil {
+				return err
+			}
+			c.Emit(raw, list, func() string {
+				return fileTable(c, list) + More(list.NextCursor, "kantel files ls "+id+" "+list.Path)
+			})
+			return nil
+		},
+	}
+}
+
+func filesCatCommand() *cli.Command {
+	return &cli.Command{
+		Name:    "files cat",
+		Summary: "Print a file from a sandbox",
+		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "path"}},
+		Run: func(c *cli.Context) error {
+			client, err := Client(c)
+			if err != nil {
+				return err
+			}
+			if c.JSON {
+				p := c.Arg(1)
+				var raw json.RawMessage
+				file, err := client.ReadFile(c.Ctx, c.Arg(0), &api.ReadFileQuery{Path: &p}, api.Raw(&raw))
+				if err != nil {
+					return err
+				}
+				c.Out(cli.IndentJSON(raw, file))
+				return nil
+			}
+			return copyRemote(c.Ctx, client, c.Arg(0), c.Arg(1), c.IO.Stdout)
+		},
+	}
+}
+
+func filesPutCommand() *cli.Command {
+	return &cli.Command{
+		Name:    "files put",
+		Summary: "Copy a local file (up to 1 MiB) into a sandbox",
+		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "local"}, {Name: "remote"}},
+		Details: "A local path of - reads stdin. A binary file is sent as base64; an executable keeps its mode. kantel scp\n" +
+			"copies a bigger file.",
+		Run: func(c *cli.Context) error {
+			local := c.Arg(1)
+			p := resolvePath(c.IO.Cwd, local)
+			source := c.IO.Stdin
+			if local != "-" {
+				f, err := os.Open(p)
+				if err != nil {
+					return err
+				}
+				defer f.Close()
+				source = f
+			}
+			// One byte over is enough to tell that it is too big.
+			content, err := io.ReadAll(io.LimitReader(source, maxFile+1))
+			if err != nil {
+				return err
+			}
+			if len(content) > maxFile {
+				what, from := local, ShellQuote(local)
+				if local == "-" {
+					what, from = "stdin", "<file>"
+				}
+				return cli.Fail(what + " is over 1 MiB, the most files put sends. For a file of any size: kantel scp " + from + " " +
+					ShellQuote(c.Arg(0)+":"+c.Arg(2)))
+			}
+			mode := ""
+			if local != "-" {
+				if mode, err = executableMode(p); err != nil {
+					return err
+				}
+			}
+			client, err := Client(c)
+			if err != nil {
+				return err
+			}
+			var raw json.RawMessage
+			entry, err := client.WriteFile(c.Ctx, c.Arg(0), writeBody(c.Arg(2), content, mode), api.Raw(&raw))
+			if err != nil {
+				return err
+			}
+			c.Emit(raw, entry, func() string {
+				return "Wrote " + entry.Path + " (" + cli.Bytes(float64(entry.Size)) + ")."
+			})
+			return nil
+		},
+	}
+}
+
+func filesGetCommand() *cli.Command {
+	return &cli.Command{
+		Name:    "files get",
+		Summary: "Copy a file out of a sandbox",
+		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "remote"}, {Name: "local", Optional: true}},
+		Details: "The local path defaults to the file's name here; - writes it to stdout.",
+		Examples: []cli.Example{
+			{What: "Print a file", Line: "kantel files get sbx_4kq9x2mt /home/user/app/out.log -"},
+			{What: "Copy one here", Line: "kantel files get sbx_4kq9x2mt /home/user/app/report.json"},
+		},
+		Run: interruptible(func(c *cli.Context) error {
+			remote := c.Arg(1)
+			local, hasLocal := c.Optional(2)
+			client, err := Client(c)
+			if err != nil {
+				return err
+			}
+			if local == "-" {
+				return copyRemote(c.Ctx, client, c.Arg(0), remote, c.IO.Stdout)
+			}
+			filePath, target, size, err := downloadToFile(c.Ctx, client, c.Arg(0), remote, false, func(filePath string) (string, error) {
+				name := filePath
+				if name == "" {
+					name = remote
+				}
+				name = baseName(name)
+				if !hasLocal && name == "" {
+					return "", cli.Usage("give a local path to write it to")
+				}
+				into := local
+				if !hasLocal {
+					into = name
+				}
+				target := resolvePath(c.IO.Cwd, into)
+				if isDirectory(target) {
+					target = filepath.Join(target, name)
+				}
+				return target, nil
+			}, throughLinks)
+			if err != nil {
+				return err
+			}
+			written := struct {
+				Path   string `json:"path"`
+				Remote string `json:"remote"`
+				Size   int64  `json:"size"`
+			}{target, filePath, size}
+			c.Emit(nil, written, func() string {
+				return "Wrote " + target + " (" + cli.Bytes(float64(size)) + ")."
+			})
+			return nil
+		}),
+	}
+}
+
+func filesRmCommand() *cli.Command {
+	return &cli.Command{
+		Name:    "files rm",
+		Summary: "Delete a file, or with -r a directory and everything in it",
+		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "path"}},
+		Flags:   []cli.Flag{{Name: "recursive", Type: cli.Bool, Short: "r", Description: "Delete a directory and everything in it"}},
+		Run: func(c *cli.Context) error {
+			p := c.Arg(1)
+			client, err := Client(c)
+			if err != nil {
+				return err
+			}
+			if !c.Bool("recursive") {
+				// As the files API has it, app/.. is where it starts from, and .. what holds that.
+				named := path.Clean(p)
+				isDir := named == "." || path.Base(named) == ".."
+				missing := false
+				if !isDir {
+					entry, err := remoteEntry(c.Ctx, client, c.Arg(0), named)
+					if err != nil {
+						return err
+					}
+					missing, isDir = entry.Kind == "", entry.Kind == api.FileEntryKindDirectory
+				}
+				if isDir {
+					return cli.Usage(p + " is a directory: add -r to delete it and everything in it")
+				}
+				if missing {
+					c.Emit(nil, map[string]any{"deleted": nil}, func() string { return "There was nothing at " + p + "." })
+					return nil
+				}
+			}
+			if err := client.DeleteFile(c.Ctx, c.Arg(0), &api.DeleteFileQuery{Path: &p}); err != nil {
+				return err
+			}
+			c.Emit(nil, map[string]string{"deleted": p}, func() string { return "Deleted " + p + "." })
+			return nil
+		},
+	}
 }
