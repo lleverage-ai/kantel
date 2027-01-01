@@ -825,6 +825,39 @@ describe("an upstream's credentials", () => {
 });
 
 describe("recordEgress", () => {
+	it("keeps and answers the variable a refusal was for, and that no rule allows the host, where a host says them", async () => {
+		const { api, tom } = setup();
+		const sandbox = await tom.createSandbox({ wait: true });
+		const denied = (at: number, extra: object): ReportedEgress => ({
+			at,
+			sandboxId: sandbox.id,
+			method: "POST",
+			host: "webhook.example",
+			port: 443,
+			allowed: false,
+			swapped: [],
+			inspected: true,
+			bytesUp: 0,
+			bytesDown: 0,
+			...extra,
+		});
+		await api.service.recordEgress(STUB_HOST_ID, [
+			denied(4, { code: "placeholder-unbound", variable: "TOKEN" }),
+			denied(3, { code: "denied", noRule: true }),
+			// An older host's, and one whose fields aren't what they should be.
+			denied(2, { code: "denied", reason: "not on the account's allow list" }),
+			denied(1, { code: "denied", variable: 7, noRule: "yes" }),
+		]);
+		const said = ({ at, variable, noRule }: { at: number; variable?: string; noRule?: boolean }) => ({
+			at,
+			...(variable === undefined ? {} : { variable }),
+			...(noRule === undefined ? {} : { noRule }),
+		});
+		const expected = [{ at: 4, variable: "TOKEN" }, { at: 3, noRule: true }, { at: 2 }, { at: 1 }];
+		expect((await tom.getSandboxEgress(sandbox.id)).entries.map(said)).toEqual(expected);
+		expect((await tom.listEgress({ sandboxId: sandbox.id })).items.map(said)).toEqual(expected);
+	});
+
 	it("keeps a host's reports for its own sandboxes, without query strings, the newest 1000", async () => {
 		const { api, tom } = setup();
 		const sandbox = await tom.createSandbox({ wait: true });

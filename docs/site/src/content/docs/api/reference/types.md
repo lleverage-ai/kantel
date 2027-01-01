@@ -776,6 +776,8 @@ One request or connection a sandbox made through its host's egress proxy. Never 
 | `reason` | string | no | Why it was denied, or what failed, in words. |
 | `rule` | string | no | The rule that decided it, such as `deny DELETE api.github.com /repos/*`. |
 | `code` | string | no | A refusal's `X-Kantel-Proxy-Error` code, such as `placeholder-unbound`. |
+| `variable` | string | no | The protected variable whose placeholder was refused, by name. An older host names it in `reason` alone. |
+| `noRule` | boolean | no | True where it was denied only because no rule allows its host, so one that does would let it through. An older host says so in `reason` alone. |
 | `swapped` | string[] | yes | The protected variables whose values the proxy put in, by name. |
 | `inspected` | boolean | yes | Whether the proxy looked inside the HTTPS. |
 | `status` | integer | no | The answer's status, when the proxy saw one. |
@@ -830,6 +832,8 @@ One entry of an account's egress log, with the sandbox it came from.
 | `reason` | string | no | Why it was denied, or what failed, in words. |
 | `rule` | string | no | The rule that decided it, such as `deny DELETE api.github.com /repos/*`. |
 | `code` | string | no | A refusal's `X-Kantel-Proxy-Error` code, such as `placeholder-unbound`. |
+| `variable` | string | no | The protected variable whose placeholder was refused, by name. An older host names it in `reason` alone. |
+| `noRule` | boolean | no | True where it was denied only because no rule allows its host, so one that does would let it through. An older host says so in `reason` alone. |
 | `swapped` | string[] | yes | The protected variables whose values the proxy put in, by name. |
 | `inspected` | boolean | yes | Whether the proxy looked inside the HTTPS. |
 | `status` | integer | no | The answer's status, when the proxy saw one. |

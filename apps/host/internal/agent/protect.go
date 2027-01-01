@@ -1064,8 +1064,8 @@ func toEgressRecord(r egress.Record) proto.EgressRecord {
 	}
 	return proto.EgressRecord{
 		At: r.At.UnixMilli(), SandboxID: r.SandboxID, Method: r.Method, Host: r.Host, Port: r.Port, Path: r.Path,
-		Allowed: r.Allowed, Reason: r.Reason, Rule: r.Rule, Code: r.Code, Swapped: swapped, Inspected: r.Inspected,
-		Status: r.Status, BytesUp: r.BytesUp, BytesDown: r.BytesDown,
+		Allowed: r.Allowed, Reason: r.Reason, Rule: r.Rule, Code: r.Code, Variable: r.Variable, NoRule: r.NoRule,
+		Swapped: swapped, Inspected: r.Inspected, Status: r.Status, BytesUp: r.BytesUp, BytesDown: r.BytesDown,
 	}
 }
 

@@ -36,6 +36,8 @@ const egressEntryOf = (entry: ApiEgressEntry): UiEgressEntry => {
 		...(reason === undefined ? {} : { reason }),
 		...(entry.rule === undefined ? {} : { rule: entry.rule }),
 		...(entry.code === undefined ? {} : { code: entry.code }),
+		...(entry.variable === undefined ? {} : { variable: entry.variable }),
+		...(entry.noRule === undefined ? {} : { noRule: entry.noRule }),
 		swapped: entry.swapped,
 		inspected: entry.inspected,
 		...(entry.status === undefined ? {} : { status: entry.status }),

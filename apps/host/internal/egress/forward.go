@@ -100,6 +100,7 @@ func (p *Proxy) finish(rec Record, up, down int64, err error) {
 			// log says the failure was the proxy's, and why, rather than an allowed request with no status.
 			rec.Allowed = answered.f.code == CodeUpstream
 			rec.Code, rec.Reason, rec.Status = answered.f.code, answered.f.message, answered.f.status
+			rec.Variable = answered.f.variable
 		case errors.As(err, &upstream) && upstream.status != 0:
 			// The account's upstream proxy refused the tunnel; its answer went back as it was.
 			rec.Code, rec.Status = CodeUpstream, upstream.status
@@ -108,7 +109,7 @@ func (p *Proxy) finish(rec Record, up, down int64, err error) {
 			// refusal sent (unless the destination's answer had begun, whose status it keeps).
 			f := rewriteRefusal(ref)
 			rec.Allowed = f.code == CodeUpstream
-			rec.Code, rec.Reason = f.code, f.message
+			rec.Code, rec.Reason, rec.Variable = f.code, f.message, f.variable
 			if rec.Status == 0 {
 				rec.Status = f.status
 			}

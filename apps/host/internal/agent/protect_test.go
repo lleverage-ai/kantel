@@ -199,7 +199,7 @@ func TestEgressBatcher(t *testing.T) {
 	})
 	at := time.UnixMilli(1_700_000_000_123)
 	for i := range 250 {
-		b.add(egress.Record{At: at, SandboxID: "sbx_1", Method: "GET", Host: "api.github.com", Port: 443, Path: fmt.Sprintf("/%d", i), Allowed: true, Inspected: true, Status: 200})
+		b.add(egress.Record{At: at, SandboxID: "sbx_1", Method: "GET", Host: "api.github.com", Port: 443, Path: fmt.Sprintf("/%d", i), Allowed: true, Inspected: true, Status: 200, Variable: "GH_TOKEN", NoRule: true})
 	}
 	b.flush()
 	mu.Lock()
@@ -207,7 +207,7 @@ func TestEgressBatcher(t *testing.T) {
 		t.Fatalf("batches of %d", len(batches))
 	}
 	r := batches[0][0]
-	if r.At != at.UnixMilli() || r.Path != "/0" || r.Swapped == nil || !r.Inspected {
+	if r.At != at.UnixMilli() || r.Path != "/0" || r.Swapped == nil || !r.Inspected || r.Variable != "GH_TOKEN" || !r.NoRule {
 		t.Fatalf("record %+v", r)
 	}
 	live = false

@@ -136,6 +136,8 @@ type verdict struct {
 	reason, rule string
 	// remedy is refusal's.
 	remedy string
+	// noRule is Record's.
+	noRule bool
 	// unready is a request the rules allow that can't go on as they say yet (Rules.noCredentials).
 	unready bool
 }
@@ -147,7 +149,7 @@ func (v verdict) refusal() refusal {
 		status = http.StatusServiceUnavailable
 	}
 	f := refusalFor(status, v.reason)
-	f.rule, f.remedy = v.rule, v.remedy
+	f.rule, f.remedy, f.noRule = v.rule, v.remedy, v.noRule
 	return f
 }
 
@@ -210,7 +212,7 @@ func (r Rules) judge(host, method, rawPath string, scope int) verdict {
 	if listed || !r.DefaultDeny {
 		return verdict{allowed: true}
 	}
-	return verdict{reason: notAllowed, remedy: ": allow it on the console's Egress page, or with kantel egress policy allow"}
+	return verdict{reason: notAllowed, noRule: true, remedy: ": allow it on the console's Egress page, or with kantel egress policy allow"}
 }
 
 // InterceptHosts are the host patterns the proxy terminates TLS for: the protected variables' bound hosts and the

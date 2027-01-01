@@ -483,6 +483,8 @@
 						"reason": "a rule",
 						"rule": "rule_1",
 						"code": "denied",
+						"variable": "API_KEY",
+						"noRule": true,
 						"swapped": ["API_KEY"],
 						"inspected": true,
 						"status": 200,

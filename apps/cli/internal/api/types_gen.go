@@ -935,6 +935,8 @@ type EgressEntry struct {
 	Inspected bool `json:"inspected"`
 	// `CONNECT` for a tunnel the proxy didn't look inside.
 	Method string `json:"method"`
+	// True where it was denied only because no rule allows its host, so one that does would let it through. An older host says so in `reason` alone.
+	NoRule *bool `json:"noRule,omitempty"`
 	// The path, when the proxy saw it (plain HTTP or inspected HTTPS); never the query.
 	Path *string `json:"path,omitempty"`
 	Port int64   `json:"port"`
@@ -946,6 +948,8 @@ type EgressEntry struct {
 	Status *int64 `json:"status,omitempty"`
 	// The protected variables whose values the proxy put in, by name.
 	Swapped []string `json:"swapped"`
+	// The protected variable whose placeholder was refused, by name. An older host names it in `reason` alone.
+	Variable *string `json:"variable,omitempty"`
 }
 
 type EgressEntryDecision string
@@ -1019,6 +1023,8 @@ type EgressLogEntry struct {
 	Inspected bool `json:"inspected"`
 	// `CONNECT` for a tunnel the proxy didn't look inside.
 	Method string `json:"method"`
+	// True where it was denied only because no rule allows its host, so one that does would let it through. An older host says so in `reason` alone.
+	NoRule *bool `json:"noRule,omitempty"`
 	// The path, when the proxy saw it (plain HTTP or inspected HTTPS); never the query.
 	Path *string `json:"path,omitempty"`
 	Port int64   `json:"port"`
@@ -1032,6 +1038,8 @@ type EgressLogEntry struct {
 	Status *int64 `json:"status,omitempty"`
 	// The protected variables whose values the proxy put in, by name.
 	Swapped []string `json:"swapped"`
+	// The protected variable whose placeholder was refused, by name. An older host names it in `reason` alone.
+	Variable *string `json:"variable,omitempty"`
 }
 
 type EgressLogEntryDecision string

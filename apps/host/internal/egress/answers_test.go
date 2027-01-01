@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/egress/protect"
 )
 
 // recordingProxy is startProxy with every record kept.
@@ -178,6 +180,7 @@ func TestARefusalSaysWhyAndWhereToChangeItInItsStatusLine(t *testing.T) {
 		rules  Rules
 		remedy string
 	}{
+		// Denied by a rule, so another wouldn't let it through (Record.NoRule).
 		"denied by the account's deny list (snapshot.ubuntu.com)": {Rules{Deny: []string{"snapshot.ubuntu.com"}},
 			": see the console's Egress page, or kantel egress policy"},
 		"not on the account's allow list": {Rules{DefaultDeny: true},
@@ -195,7 +198,21 @@ func TestARefusalSaysWhyAndWhereToChangeItInItsStatusLine(t *testing.T) {
 			res.Header.Get(EgressHeader) != "denied" || res.Header.Get(ErrorHeader) != CodeDenied {
 			t.Errorf("%q %v", res.Status, res.Header)
 		}
-		if rec := records(1)[0]; rec.Allowed || rec.Code != CodeDenied || rec.Status != http.StatusForbidden || rec.Reason != why {
+		if rec := records(1)[0]; rec.Allowed || rec.Code != CodeDenied || rec.Status != http.StatusForbidden || rec.Reason != why || rec.NoRule != c.rules.DefaultDeny {
+			t.Errorf("recorded %+v", rec)
+		}
+	}
+}
+
+// A placeholder found in a body already being sent on is recorded with its variable, whether or not the sandbox could
+// still be answered.
+func TestARefusalWhileForwardingNamesItsVariable(t *testing.T) {
+	p, records := recordingProxy(t, Rules{SandboxID: "sbx_late"})
+	ref := &protect.Refusal{Code: protect.CodeUnbound, Variable: "GH_TOKEN", Message: "GH_TOKEN may not be sent to example.com"}
+	p.finish(Record{Allowed: true}, 1, 0, ref)
+	p.finish(Record{Allowed: true}, 1, 0, answerWith(io.Discard, rewriteRefusal(ref), ref))
+	for _, rec := range records(2) {
+		if rec.Allowed || rec.Code != protect.CodeUnbound || rec.Variable != "GH_TOKEN" {
 			t.Errorf("recorded %+v", rec)
 		}
 	}

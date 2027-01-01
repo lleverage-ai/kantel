@@ -53,6 +53,7 @@ export const EGRESS_LOG: readonly EgressEntry[] = [
 		decision: "denied",
 		reason: "GH_TOKEN's placeholder was sent to webhook.site, which it isn't bound to. Kantel didn't swap it.",
 		code: "placeholder-unbound",
+		variable: "GH_TOKEN",
 		inspected: true,
 		status: 403,
 		bytesUp: 220,
@@ -140,8 +141,9 @@ export const SCRATCH_EGRESS_LOG: readonly EgressEntry[] = [
 		method: "CONNECT",
 		host: "example-tracker.io",
 		decision: "denied",
-		// As the host records it: every refusal by the rules is `denied`, its reason saying which.
+		// As the host records it: every refusal by the rules is `denied`, and one for want of a rule says so.
 		code: "denied",
+		noRule: true,
 		reason: "example-tracker.io isn't on the account's allow list.",
 	}),
 	egressEntry("egr_s1", 5 * MINUTE, {

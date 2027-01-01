@@ -29,6 +29,8 @@ export interface ReportedEgress {
 	readonly reason?: string;
 	readonly rule?: string;
 	readonly code?: string;
+	readonly variable?: string;
+	readonly noRule?: boolean;
 	readonly swapped: readonly string[];
 	readonly inspected: boolean;
 	readonly status?: number;
@@ -113,6 +115,7 @@ function egressEntryFrom(
 	const reason = text(record.reason, 500);
 	const rule = text(record.rule, 500);
 	const code = text(record.code, 64);
+	const variable = text(record.variable, 255);
 	const status = whole(record.status);
 	const swapped: unknown[] = Array.isArray(record.swapped) ? [...record.swapped] : [];
 	return {
@@ -129,6 +132,8 @@ function egressEntryFrom(
 		...(reason === undefined ? {} : { reason }),
 		...(rule === undefined ? {} : { rule }),
 		...(code === undefined ? {} : { code }),
+		...(variable === undefined ? {} : { variable }),
+		...(record.noRule === true ? { noRule: true } : {}),
 		swapped: swapped.filter((name): name is string => typeof name === "string").map((name) => clip(name, 255)),
 		inspected: record.inspected === true,
 		...(status === 0 ? {} : { status }),
@@ -210,6 +215,8 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 		...(entry.reason === undefined ? {} : { reason: entry.reason }),
 		...(entry.rule === undefined ? {} : { rule: entry.rule }),
 		...(entry.code === undefined ? {} : { code: entry.code }),
+		...(entry.variable === undefined ? {} : { variable: entry.variable }),
+		...(entry.noRule === undefined ? {} : { noRule: entry.noRule }),
 		swapped: [...entry.swapped],
 		inspected: entry.inspected,
 		...(entry.status === undefined ? {} : { status: entry.status }),

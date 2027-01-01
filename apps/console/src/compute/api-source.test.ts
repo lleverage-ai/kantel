@@ -1830,6 +1830,8 @@ describe("egress", () => {
 				path: "/upload",
 				allowed: false,
 				code: "placeholder-unbound",
+				variable: "GH_TOKEN",
+				noRule: true,
 				swapped: [],
 				inspected: true,
 				bytesUp: 0,
@@ -1865,6 +1867,8 @@ describe("egress", () => {
 				// The refusal's code stands in for a reason.
 				reason: "placeholder-unbound",
 				code: "placeholder-unbound",
+				variable: "GH_TOKEN",
+				noRule: true,
 				swapped: [],
 				inspected: true,
 				bytesUp: 0,
