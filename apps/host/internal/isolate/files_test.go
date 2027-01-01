@@ -2,7 +2,9 @@ package isolate
 
 import (
 	"context"
+	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
@@ -49,4 +51,29 @@ func TestAFileIsReadOnlyAsFarAsAsked(t *testing.T) {
 	if data, size, err := m.SnapshotRead(t.Context(), "snap_1", "/workspace/a.txt", 10); err != nil || len(data) != 0 || size != 1<<40 {
 		t.Errorf("a large one's: %d bytes of %d (%v)", len(data), size, err)
 	}
+}
+
+// A snapshot that has gone, or its files, is told from a path that isn't in it.
+func TestAMissingSnapshotIsToldFromAMissingPath(t *testing.T) {
+	m, _ := upgradeManager(t, proto.StateRunning, map[string]string{"a.txt": "a"}, nil, nil)
+	if _, err := m.SaveSnapshot(t.Context(), proto.SnapshotParams{SandboxID: "iso_1", SnapshotID: "snap_1"}); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(what, id string, gone bool) {
+		t.Helper()
+		_, listed := m.SnapshotFiles(t.Context(), id, "/workspace/none")
+		_, _, read := m.SnapshotRead(t.Context(), id, "/workspace/none", 1)
+		for _, err := range []error{listed, read} {
+			var refusal *proto.Error
+			if !errors.As(err, &refusal) || refusal.Code != proto.ErrNotFound || refusal.NoSnapshot != gone {
+				t.Errorf("%s: %+v", what, err)
+			}
+		}
+	}
+	refused("a path", "snap_1", false)
+	refused("a snapshot", "snap_none", true)
+	if err := os.Remove(filepath.Join(m.snapshotDir("snap_1"), "manifest.json")); err != nil {
+		t.Fatal(err)
+	}
+	refused("a snapshot's files", "snap_1", true)
 }

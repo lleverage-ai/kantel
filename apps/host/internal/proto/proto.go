@@ -15,6 +15,7 @@ package proto
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 )
 
 // ProtocolVersion is bumped on any incompatible change; Kantel refuses a host whose version it doesn't speak.
@@ -105,6 +106,9 @@ type Error struct {
 	// whose snapshot couldn't be saved: Kantel records what it left rather than guess. Absent, the machine may run, or the
 	// host is from before it said.
 	Left string `json:"left,omitempty"`
+	// NoSnapshot says of a not_found that the host hasn't the snapshot asked for, or has lost its files, and not that a path
+	// isn't in it: another host's copy may have it. Absent, it is the path, or the host is from before it said.
+	NoSnapshot bool `json:"noSnapshot,omitempty"`
 }
 
 // What a failed sandbox.stop left (Error.Left): the sandbox stopped, or stopped with its memory kept, to resume.
@@ -114,6 +118,12 @@ const (
 )
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
+
+// NoSnapshotError is the answer of a host that hasn't the snapshot id. A control plane from before Error.NoSnapshot knows
+// it by these words.
+func NoSnapshotError(id string) *Error {
+	return &Error{Code: ErrNotFound, Message: fmt.Sprintf("no snapshot %s on this host", id), NoSnapshot: true}
+}
 
 // IsNotFound says whether err is the host's answer that it hasn't what was asked for, which Kantel takes as proof: any
 // other failure leaves that open.

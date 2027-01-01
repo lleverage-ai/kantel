@@ -34,6 +34,8 @@ type Tier interface {
 	DeleteSnapshot(id string) error
 	// HasSnapshot is whether a snapshot is the tier's; an error is one it couldn't tell of, never one it hasn't.
 	HasSnapshot(id string) (bool, error)
+	// SnapshotFiles answers a snapshot's whole directory in the order of its names' bytes. It may keep what it answers,
+	// which isn't to be changed.
 	SnapshotFiles(ctx context.Context, id, path string) ([]proto.FileEntry, error)
 	// SnapshotRead answers a snapshot's file and its size, without its bytes where it is larger than most.
 	SnapshotRead(ctx context.Context, id, path string, most int64) ([]byte, int64, error)
@@ -105,5 +107,5 @@ func (h *Host) tierOfSnapshot(id string) (Tier, error) {
 	if untold != nil {
 		return nil, untold
 	}
-	return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no snapshot %s on this host", id)}
+	return nil, proto.NoSnapshotError(id)
 }

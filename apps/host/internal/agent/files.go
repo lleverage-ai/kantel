@@ -90,7 +90,14 @@ func pageOf(list proto.FileList, page proto.FilePage) proto.FileList {
 	if list.Paged || page.Limit <= 0 {
 		return list
 	}
-	entries := slices.SortedFunc(slices.Values(list.Entries), func(a, b proto.FileEntry) int { return strings.Compare(a.Name, b.Name) })
+	return pageOfSorted(slices.SortedFunc(slices.Values(list.Entries), func(a, b proto.FileEntry) int { return strings.Compare(a.Name, b.Name) }), page)
+}
+
+// pageOfSorted is pageOf of a whole directory that is in the order of its names already, which is left as it is.
+func pageOfSorted(entries []proto.FileEntry, page proto.FilePage) proto.FileList {
+	if page.Limit <= 0 {
+		return proto.FileList{Entries: entries}
+	}
 	from := sort.Search(len(entries), func(i int) bool { return entries[i].Name > string(page.After) })
 	entries = entries[from:]
 	end := min(page.Limit, len(entries))

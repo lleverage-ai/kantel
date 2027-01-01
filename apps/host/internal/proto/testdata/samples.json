@@ -452,7 +452,13 @@
 			"type": "result",
 			"id": "1",
 			"result": {},
-			"error": { "code": "internal", "message": "it failed", "memoryDropped": true, "left": "paused" }
+			"error": {
+				"code": "internal",
+				"message": "it failed",
+				"memoryDropped": true,
+				"left": "paused",
+				"noSnapshot": true
+			}
 		},
 		"event": {
 			"type": "event",

@@ -33,7 +33,7 @@ export function linkError(error: unknown): LinkError {
 	if (!(error instanceof HostCallError)) {
 		return { code: "internal", message: error instanceof Error ? error.message : String(error), unanswered: true };
 	}
-	const { code, message, unanswered, disconnected, memoryDropped, left, run } = error;
+	const { code, message, unanswered, disconnected, memoryDropped, left, noSnapshot, run } = error;
 	return {
 		code,
 		message,
@@ -41,6 +41,7 @@ export function linkError(error: unknown): LinkError {
 		...(disconnected ? { disconnected } : {}),
 		...(memoryDropped ? { memoryDropped } : {}),
 		...(left === undefined ? {} : { left }),
+		...(noSnapshot ? { noSnapshot } : {}),
 		...(run === undefined ? {} : { run }),
 	};
 }

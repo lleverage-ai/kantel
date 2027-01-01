@@ -65,6 +65,11 @@ describe("a relayed call's failure", () => {
 		}
 	});
 
+	it("carries the host's word that it hasn't the snapshot", async () => {
+		const lacks = { error: { code: "not_found", message: "no snapshot snap_1 on this host", noSnapshot: true } };
+		expect((await failureOf(answering(`${JSON.stringify(lacks)}\n`))).noSnapshot).toBe(true);
+	});
+
 	it("is unanswered when the peer's answer never comes", async () => {
 		expect((await failureOf(answering(""))).unanswered).toBe(true);
 		expect((await failureOf(answering("", 502))).unanswered).toBe(true);

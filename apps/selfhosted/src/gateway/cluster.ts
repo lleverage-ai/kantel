@@ -182,6 +182,7 @@ export function createPeerTransport(options: {
 							disconnected?: boolean;
 							memoryDropped?: boolean;
 							left?: "stopped" | "paused";
+							noSnapshot?: boolean;
 							run?: string;
 						};
 					};
@@ -475,6 +476,8 @@ export async function createGatewayCluster(options: {
 													...(error.memoryDropped ? { memoryDropped: true } : {}),
 													// What a failed stop left, for the sandbox to be recorded as it is.
 													...(error.left === undefined ? {} : { left: error.left }),
+													// Whether the host hasn't the snapshot, for its files to be read from another's copy.
+													...(error.noSnapshot ? { noSnapshot: true } : {}),
 													// The run of the host an operation was sent to, for the caller to ask it again.
 													...(error.run === undefined ? {} : { run: error.run }),
 												}
