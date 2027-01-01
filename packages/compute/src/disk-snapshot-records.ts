@@ -11,12 +11,14 @@ export interface DiskSnapshotRecords {
 	 * holders were recorded with, else a ref naming one of them. With the host it was taken on (its ref's, or its record's
 	 * for a ref naming none), whose pool it is in when it records none (taken before pools). Undefined when the catalogue
 	 * has none ready. An older host's snapshot ID is its own choice, so two refs may share one: each copy is held as the
-	 * ref it was recorded with.
+	 * ref it was recorded with. `beingSaved` has one still being let through found too: its host may say it holds it, and
+	 * nothing more of it, before its record is ready.
 	 */
 	savedSnapshot(
 		objectId: string,
 		holders: readonly StoredDiskHolder[],
 		hostId: string,
+		beingSaved?: "being saved",
 	): Promise<{ readonly record: StoredSnapshot; readonly hostId?: string; readonly ref: string } | undefined>;
 	/**
 	 * Whether the catalogue has any record, of any kind or state, of a host's snapshot ID, by the refs `savedSnapshot`
@@ -35,12 +37,14 @@ export function createDiskSnapshotRecords(options: {
 		objectId: string,
 		holders: readonly StoredDiskHolder[],
 		hostId: string,
+		beingSaved?: "being saved",
 	): Promise<{ readonly record: StoredSnapshot; readonly hostId?: string; readonly ref: string } | undefined> {
+		const states = beingSaved === undefined ? ["ready"] : ["ready", "creating"];
 		for (const ref of recordRefs(objectId, holders, hostId)) {
 			const [refHost, refId] = ref.includes("/") ? ref.split("/") : [undefined, ref];
 			if (refId !== objectId) continue;
 			for (const record of await store.snapshots.list({ ref })) {
-				if (record.kind === "saved" && record.state === "ready") {
+				if (record.kind === "saved" && states.includes(record.state)) {
 					const taken = refHost ?? record.hostId;
 					return { record, ...(taken === undefined ? {} : { hostId: taken }), ref };
 				}

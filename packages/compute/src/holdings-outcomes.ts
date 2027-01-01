@@ -154,10 +154,17 @@ export function templateOutcome(
 	return (entry) => (entry === undefined || mayHold(host, entry.accountId) ? { record } : LEFT);
 }
 
-/** The catalogue's record of a saved snapshot, with the ref it was found by; else whether it has any other of its ID. */
+/**
+ * The catalogue's record of a saved snapshot, ready or still being let through, with the ref it was found by; else
+ * whether it has any other of its ID.
+ */
 export type SnapshotRead = { readonly record: OfAccount; readonly ref: string } | "another record" | "no record";
 
-/** A version of a saved snapshot: held only where the catalogue has it, of an account whose data the host may have. */
+/**
+ * A version of a saved snapshot: held only where the catalogue has it, of an account whose data the host may have. One
+ * still being let through is held too, as its host won't say so again until something changes there; nothing is made or
+ * fetched from it before its record is ready, and its holder goes with its bytes should it be refused.
+ */
 export function snapshotOutcome(
 	copy: ReportedObject,
 	holder: Holder,
