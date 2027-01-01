@@ -304,7 +304,7 @@ func archiveFits(ctx context.Context, client *api.Client, sandboxID, target stri
 // streams by itself as fast, without a copy on the sandbox's disk. packed is false, with nothing copied, where there is no
 // archive to be had: an isolate; or, which note is told, a key without exec, no GNU tar, a file only root may read, or one
 // that takes too long to make.
-func downloadTreeArchive(ctx context.Context, client *api.Client, sandboxID, p, target string, onFile, note func(string)) (done copied, larger []remoteName, packed bool, err error) {
+func downloadTreeArchive(ctx context.Context, client *api.Client, sandboxID, p, target string, onFile, note func(string), probes *downloadProbes) (done copied, larger []remoteName, packed bool, err error) {
 	// Asked first, as a command it can't run would turn an isolate made with autoUpgrade into a microVM.
 	sandbox, err := client.GetSandbox(ctx, sandboxID)
 	if err != nil || sandbox.Type != api.SandboxTypeMicrovm {
@@ -363,7 +363,7 @@ func downloadTreeArchive(ctx context.Context, client *api.Client, sandboxID, p, 
 		return copied{}, larger, true, nil
 	}
 	archived, _ := strconv.ParseInt(size, 10, 64)
-	r, err := openRemote(ctx, client, sandboxID, archive, archived > maxFile)
+	r, err := openRemoteWith(ctx, client, sandboxID, archive, archived > maxFile, probes)
 	if err != nil {
 		return copied{}, nil, true, err
 	}

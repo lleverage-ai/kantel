@@ -19,12 +19,19 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
 	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
 )
 
 var largerThan = regexp.MustCompile(`larger than`)
+
+// downloadProbes remembers fast download paths this sandbox or gateway doesn't offer, shared across a tree's files so
+// later large files skip probes that already came back unsupported.
+type downloadProbes struct {
+	noSignedURL atomic.Bool
+}
 
 // remoteFile is a file in a sandbox, up to the first 1 MiB of it already read.
 type remoteFile struct {
@@ -38,12 +45,17 @@ type remoteFile struct {
 	size int64
 	// unread: nothing of it has been read, nor its size.
 	unread bool
+	probes *downloadProbes
 }
 
 // openRemote reads the start of the file at p in the sandbox: all of it, for most. Of one known to be large (over 1 MiB)
 // it reads nothing, as its stream brings all of it.
 func openRemote(ctx context.Context, client *api.Client, sandboxID, p string, large bool) (*remoteFile, error) {
-	r := &remoteFile{client: client, sandboxID: sandboxID, path: p, unread: large}
+	return openRemoteWith(ctx, client, sandboxID, p, large, nil)
+}
+
+func openRemoteWith(ctx context.Context, client *api.Client, sandboxID, p string, large bool, probes *downloadProbes) (*remoteFile, error) {
+	r := &remoteFile{client: client, sandboxID: sandboxID, path: p, unread: large, probes: probes}
 	if large {
 		return r, nil
 	}
@@ -77,7 +89,7 @@ func openRemote(ctx context.Context, client *api.Client, sandboxID, p string, la
 // part way) comes in ranged reads from where it stopped.
 func (r *remoteFile) copyTo(ctx context.Context, dst io.Writer) (int64, error) {
 	var written int64
-	if r.unread || int64(len(r.head)) < r.size {
+	if (r.unread || int64(len(r.head)) < r.size) && (r.probes == nil || !r.probes.noSignedURL.Load()) {
 		var whole bool
 		var err error
 		if written, whole, err = r.copyBySignedURL(ctx, dst); whole || err != nil {
@@ -85,7 +97,7 @@ func (r *remoteFile) copyTo(ctx context.Context, dst io.Writer) (int64, error) {
 		}
 	}
 	if r.unread && written == 0 {
-		read, err := openRemote(ctx, r.client, r.sandboxID, r.path, false)
+		read, err := openRemoteWith(ctx, r.client, r.sandboxID, r.path, false, r.probes)
 		if err != nil {
 			return 0, err
 		}
@@ -113,6 +125,10 @@ func (r *remoteFile) copyTo(ctx context.Context, dst io.Writer) (int64, error) {
 func (r *remoteFile) copyBySignedURL(ctx context.Context, dst io.Writer) (int64, bool, error) {
 	signed, err := r.client.CreateDownloadURL(ctx, r.sandboxID, api.FileURLBody{Path: r.path})
 	if err != nil {
+		var apiErr *api.Error
+		if r.probes != nil && errors.As(err, &apiErr) && (apiErr.Code == "not_supported" || apiErr.Status == 404 || apiErr.Status == 405) {
+			r.probes.noSignedURL.Store(true)
+		}
 		return 0, false, nil
 	}
 	req, err := signedRequest(ctx, r.client, http.MethodGet, signed.URL, nil)
@@ -286,7 +302,11 @@ func copyRemote(ctx context.Context, client *api.Client, sandboxID, p string, ds
 // local one and its size. The local file is written only once all of it has arrived, and stays whose it was. Where a path
 // here lands, or that it may not, is for lands to say.
 func downloadToFile(ctx context.Context, client *api.Client, sandboxID, p string, large bool, targetFor func(remote string) (string, error), lands landing) (string, string, int64, error) {
-	r, err := openRemote(ctx, client, sandboxID, p, large)
+	return downloadToFileWith(ctx, client, sandboxID, p, large, targetFor, lands, nil)
+}
+
+func downloadToFileWith(ctx context.Context, client *api.Client, sandboxID, p string, large bool, targetFor func(remote string) (string, error), lands landing, probes *downloadProbes) (string, string, int64, error) {
+	r, err := openRemoteWith(ctx, client, sandboxID, p, large, probes)
 	if err != nil {
 		return "", "", 0, err
 	}
@@ -582,7 +602,8 @@ func remoteWalk(ctx context.Context, client *api.Client, sandboxID, p string) ([
 // the others one at a time, and all of them one at a time from an isolate, or a microVM that can't pack them, which note is
 // told.
 func downloadTree(ctx context.Context, client *api.Client, sandboxID, p, target string, onFile, note func(string)) (copied, error) {
-	done, files, packed, err := downloadTreeArchive(ctx, client, sandboxID, p, target, onFile, note)
+	var probes downloadProbes
+	done, files, packed, err := downloadTreeArchive(ctx, client, sandboxID, p, target, onFile, note, &probes)
 	if err == nil && !packed {
 		files, err = remoteWalk(ctx, client, sandboxID, p)
 	}
@@ -593,9 +614,9 @@ func downloadTree(ctx context.Context, client *api.Client, sandboxID, p, target 
 	lands := under(target)
 	err = eachLimited(files, transferConcurrency, func(file remoteName) error {
 		local := filepath.Join(append([]string{target}, strings.Split(file.name, "/")...)...)
-		_, _, size, err := downloadToFile(ctx, client, sandboxID, remoteJoin(p, file.name), file.large, func(string) (string, error) {
+		_, _, size, err := downloadToFileWith(ctx, client, sandboxID, remoteJoin(p, file.name), file.large, func(string) (string, error) {
 			return local, lands.makeFolders(local)
-		}, lands)
+		}, lands, &probes)
 		if err != nil {
 			return err
 		}

@@ -579,14 +579,40 @@ func syncGit(ctx context.Context, client *api.Client, sandboxID string, o syncOp
 	if sandbox != nil && sandbox.Type != api.SandboxTypeMicrovm {
 		return nil, cli.Fail(sandboxID + " is an isolate: sync needs a microVM, with git")
 	}
-	co, err := probeCheckout(ctx, client, sandboxID, o.To)
+	// Probe the checkout and fetch the source snapshot's label concurrently so a snapshot-based sync doesn't wait a
+	// second round-trip after the remote command.
+	probeCtx, cancelProbe := context.WithCancel(ctx)
+	defer cancelProbe()
+	var (
+		label    *baseLabelled
+		labelErr error
+		labelCh  chan struct{}
+	)
+	if o.Base == "" && sandbox != nil && sandbox.Source != nil && sandbox.Source.SnapshotID != nil {
+		labelCh = make(chan struct{})
+		go func() {
+			defer close(labelCh)
+			label, labelErr = labelledBase(probeCtx, client, sandbox)
+		}()
+	}
+	co, err := probeCheckout(probeCtx, client, sandboxID, o.To)
 	if err != nil {
+		cancelProbe()
+		if labelCh != nil {
+			<-labelCh
+		}
 		return nil, err
 	}
-	var label *baseLabelled
-	if o.Base == "" && co.Recorded == "" {
-		if label, err = labelledBase(ctx, client, sandbox); err != nil {
-			return nil, err
+	if labelCh != nil {
+		if co.Recorded != "" {
+			cancelProbe()
+			<-labelCh
+			label = nil
+		} else {
+			<-labelCh
+			if labelErr != nil {
+				return nil, labelErr
+			}
 		}
 	}
 	chosen, err := chooseBase(o.Base, co, label, sandboxID)

@@ -17,6 +17,10 @@ const CLAIM_SWEEP_BATCH = 50;
 const CLAIM_SWEEP_PAUSE_MS = 50;
 /** How far back the metrics export reaches for a sandbox it hasn't exported before. */
 const EXPORT_LOOKBACK_MS = 5 * 60_000;
+/** Legacy-host fallback reads run at once per host during one metrics export pass. */
+const FALLBACK_CONCURRENCY_PER_HOST = 4;
+/** Maximum wall time one export pass spends waiting on legacy-host fallback reads. */
+export const FALLBACK_EXPORT_DEADLINE_MS = 10_000;
 
 export interface UsageExportOptions {
 	readonly store: Pick<
@@ -28,6 +32,8 @@ export interface UsageExportOptions {
 	readonly sandboxSeries: UsageSeries;
 	readonly ticks: Pick<UsageTicks, "catchUpUsage" | "retryHeldUsage" | "settleUsage">;
 	readonly fallback: UsageFallback;
+	/** Cap on wall time spent on legacy fallback reads per `sampleUsage` call (default `FALLBACK_EXPORT_DEADLINE_MS`). */
+	readonly fallbackDeadlineMs?: number;
 }
 
 export interface UsageExport {
@@ -37,10 +43,10 @@ export interface UsageExport {
 }
 
 export function createUsageExport(options: UsageExportOptions): UsageExport {
-	const { store, now, sandboxSeries } = options;
+	const { store, now, sandboxSeries, fallbackDeadlineMs = FALLBACK_EXPORT_DEADLINE_MS } = options;
 	const { closed, keepGoing } = options.work;
 	const { catchUpUsage, retryHeldUsage, settleUsage } = options.ticks;
-	const { forgetReads, hostsOnce, readUsage } = options.fallback;
+	const { forgetReads, hostsOnce, readAt, readUsage } = options.fallback;
 
 	/** The newest point of each sandbox's series the metrics export has looked at (taking those not passed on). */
 	const exportedUntil = new Map<string, number>();
@@ -96,11 +102,48 @@ export function createUsageExport(options: UsageExportOptions): UsageExport {
 			const running = await store.listUsageExportSandboxes(
 				accountIds === undefined ? { state: "running" } : { state: "running", accountIds: [...accountIds] },
 			);
-			// The export's own timer is the fallback's pace: one read per flush for a host that doesn't send its own.
+			// The export's own timer is the fallback's pace: one read per flush for a host that doesn't send its own,
+			// bounded per host and capped by a pass deadline so a slow legacy host doesn't stall modern exports.
 			const hosts = hostsOnce();
+			const byHost = new Map<string, (typeof running)[number][]>();
 			for (const sandbox of running) {
 				sandboxAccount.set(sandbox.id, sandbox.accountId);
-				await readUsage(sandbox, 0, hosts);
+				const key = sandbox.hostId ?? "";
+				let group = byHost.get(key);
+				if (group === undefined) {
+					group = [];
+					byHost.set(key, group);
+				}
+				group.push(sandbox);
+			}
+			if (byHost.size > 0) {
+				const controller = new AbortController();
+				const onClose = () => controller.abort();
+				if (closed.aborted) controller.abort();
+				else closed.addEventListener("abort", onClose, { once: true });
+				const timer = setTimeout(() => controller.abort(), fallbackDeadlineMs);
+				try {
+					await Promise.all(
+						[...byHost.values()].map(async (group) => {
+							// Those left longest first, so what one pass had no time for is what the next begins with.
+							group.sort((a, b) => (readAt(a.id) ?? 0) - (readAt(b.id) ?? 0));
+							let next = 0;
+							const workers = Math.min(FALLBACK_CONCURRENCY_PER_HOST, group.length);
+							await Promise.all(
+								Array.from({ length: workers }, async () => {
+									while (next < group.length && !controller.signal.aborted) {
+										const sandbox = group[next++];
+										if (sandbox === undefined) break;
+										await readUsage(sandbox, 0, hosts, controller.signal);
+									}
+								}),
+							);
+						}),
+					);
+				} finally {
+					clearTimeout(timer);
+					closed.removeEventListener("abort", onClose);
+				}
 			}
 			const byId = new Map(running.map((sandbox) => [sandbox.id, sandbox]));
 			const pending: {

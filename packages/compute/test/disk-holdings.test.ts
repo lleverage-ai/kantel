@@ -488,3 +488,119 @@ describe("a saved snapshot", () => {
 		});
 	});
 });
+
+describe("multi-copy reports", () => {
+	it("batches sticky, template and snapshot holder reads and bounds snapshot lookup concurrency", async () => {
+		const store = createMemoryStore();
+		const stickies: { diskId: string; versions: { version: string }[] }[] = [];
+		const templates: { objectId: string; versions: { version: string; mapDigest: string }[] }[] = [];
+		const snapshots: { objectId: string; versions: { version: string; mapDigest: string }[] }[] = [];
+		for (let i = 0; i < 15; i += 1) {
+			const version = `sdv_${i}`;
+			const diskId = `sdk_${i}`;
+			await store.stickyDiskVersions.put({ id: version, diskId, accountId: "acc_1" } as StoredStickyDiskVersion);
+			stickies.push({ diskId, versions: [{ version }] });
+
+			const templateId = `tsn_${String(i).padStart(24, "0")}`;
+			await store.templateSnapshots.put({ id: templateId, accountId: "acc_1" } as StoredTemplateSnapshot);
+			templates.push({ objectId: templateId, versions: [{ version: "1", mapDigest: DIGEST }] });
+		}
+		for (let i = 0; i < 12; i += 1) {
+			const snapId = `hs_${i}`;
+			await store.snapshots.put({
+				id: `snap_${i}`,
+				kind: "saved",
+				state: "ready",
+				accountId: "acc_1",
+				ref: `${HOST}/${snapId}`,
+			} as StoredSnapshot);
+			snapshots.push({ objectId: snapId, versions: [{ version: "disk", mapDigest: DIGEST }] });
+		}
+		let stickyListCalls = 0;
+		let stickyGetCalls = 0;
+		let templateListCalls = 0;
+		let templateGetCalls = 0;
+		let holderListCalls = 0;
+		let snapshotInFlight = 0;
+		let snapshotMaxInFlight = 0;
+		const wrapped = {
+			diskHolders: {
+				...store.diskHolders,
+				list: async (...args: Parameters<typeof store.diskHolders.list>) => {
+					holderListCalls += 1;
+					return store.diskHolders.list(...args);
+				},
+			},
+			diskHolderWrites: store.diskHolderWrites,
+			stickyDiskVersions: {
+				...store.stickyDiskVersions,
+				get: async (...args: Parameters<typeof store.stickyDiskVersions.get>) => {
+					stickyGetCalls += 1;
+					return store.stickyDiskVersions.get(...args);
+				},
+				list: async (...args: Parameters<typeof store.stickyDiskVersions.list>) => {
+					stickyListCalls += 1;
+					return store.stickyDiskVersions.list(...args);
+				},
+			},
+			templateSnapshots: {
+				...store.templateSnapshots,
+				get: async (...args: Parameters<typeof store.templateSnapshots.get>) => {
+					templateGetCalls += 1;
+					return store.templateSnapshots.get(...args);
+				},
+				list: async (...args: Parameters<typeof store.templateSnapshots.list>) => {
+					templateListCalls += 1;
+					return store.templateSnapshots.list(...args);
+				},
+			},
+			snapshots: {
+				...store.snapshots,
+				list: async (...args: Parameters<typeof store.snapshots.list>) => {
+					snapshotInFlight += 1;
+					snapshotMaxInFlight = Math.max(snapshotMaxInFlight, snapshotInFlight);
+					await new Promise((resolve) => setTimeout(resolve, 10));
+					snapshotInFlight -= 1;
+					return store.snapshots.list(...args);
+				},
+			},
+		};
+		const synced = (_kind: string): _kind is DiskKind => true;
+		const snapshotRecords = createDiskSnapshotRecords({ store: wrapped });
+		const { fetching } = createDiskFetches({
+			store: wrapped,
+			reportGraceMs: GRACE,
+			synced,
+			savedSnapshot: snapshotRecords.savedSnapshot,
+		});
+		const { recordHoldings } = createDiskHoldings({
+			store: wrapped,
+			stickyDisks: true,
+			templates: true,
+			snapshots: true,
+			synced,
+			snapshotRecords,
+			fetching,
+			reportGraceMs: GRACE,
+			hosts: async () => [{ id: HOST, state: "online", poolId: "pool_a" } as StoredHost],
+		});
+		const nowHeld: string[] = [];
+		const changed = await recordHoldings(
+			HOST,
+			AT,
+			{ stickyDisks: stickies, objects: { template: templates, snapshot: snapshots } },
+			(ref) => nowHeld.push(ref),
+		);
+		expect(changed).toBe(true);
+		expect(stickyGetCalls).toBe(0);
+		expect(stickyListCalls).toBe(1);
+		expect(templateGetCalls).toBe(0);
+		expect(templateListCalls).toBe(1);
+		// One list for the host's current holders + one batched list for all 12 snapshots' holders.
+		expect(holderListCalls).toBe(2);
+		expect(snapshotMaxInFlight).toBeGreaterThan(1);
+		expect(snapshotMaxInFlight).toBeLessThanOrEqual(8);
+		expect(nowHeld).toHaveLength(12);
+		expect(await store.diskHolders.list({ hostId: HOST })).toHaveLength(15 + 15 + 12);
+	});
+});
