@@ -1965,8 +1965,12 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		await expectIndexed("loadRollupBatch", captured[0]!, "compute_api_records_pkey");
 
 		captured.splice(0);
-		await tracedStore.listSavedSnapshotsForDisk();
-		await expectIndexed("listSavedSnapshotsForDisk", captured[0]!, "compute_api_records_snapshots_by_kind_state");
+		await tracedStore.savedRefs();
+		await expectIndexed("savedRefs", captured[0]!, "compute_api_records_snapshots_by_kind_state");
+
+		captured.splice(0);
+		await tracedStore.savedRefs(["host_1/snap_1", "ssnap_2"]);
+		await expectIndexed("savedRefs of some", captured[0]!, "compute_api_records_snapshots_by_ref");
 
 		captured.splice(0);
 		await tracedStore.listExpiredAutomaticSnapshots(500);

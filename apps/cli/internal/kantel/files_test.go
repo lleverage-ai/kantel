@@ -638,20 +638,28 @@ func (e *endless) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Stdin too big to send is refused at the first byte over, before anything is sent, in the words Kantel would use.
+// Stdin too big to send is refused at the first byte over, before anything is changed.
 func TestStdinIsReadNoFurtherThanCanBeSent(t *testing.T) {
+	over := "kantel: stdin is over 1 MiB, more than Kantel takes"
 	for line, want := range map[string]struct {
 		read int
 		says string
 	}{
-		"files put sbx_test1 - x":       {maxFile + 1, "kantel: stdin is over 1 MiB, the most files put sends."},
-		"exec sbx_test1 --stdin -- cat": {maxBody + 1, "kantel: The body is larger than 2097152 bytes"},
+		"files put sbx_test1 - x":                             {maxFile + 1, "kantel: stdin is over 1 MiB, the most files put sends."},
+		"exec sbx_test1 --stdin -- cat":                       {maxBody + 1, "kantel: The body is larger than 2097152 bytes"},
+		"login --key-stdin":                                   {maxFile + 1, over},
+		"env set env_work1 TOKEN --value-stdin":               {maxFile + 1, over},
+		"env file env_work1 /etc/key":                         {maxFile + 1, over},
+		"env signing env_work1 --allow-email dev@example.com": {maxFile + 1, over},
+		"env signing env_work1 --keep-key --passphrase-stdin": {maxFile + 1, over},
 	} {
 		in := &endless{}
-		got := run(t, strings.Fields(line), opts{stdinFrom: in})
+		got := run(t, strings.Fields(line), opts{routes: envRoutes(nil), stdinFrom: in})
 		eq(t, line+": exit", got.Code, 1)
 		eq(t, line+": read", in.read, want.read)
-		eq(t, line+": calls", len(got.Calls), 0)
+		for _, call := range got.Calls {
+			eq(t, line+": only asks", call.Method, "GET")
+		}
 		contains(t, line, got.Stderr, want.says)
 	}
 }

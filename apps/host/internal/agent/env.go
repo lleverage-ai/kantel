@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/guest"
+	"github.com/lleverage-ai/kantel/apps/host/internal/microvm"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
@@ -47,19 +48,29 @@ func (h *Host) currentEnv(ctx context.Context, p proto.EnvParams) (map[string]st
 	return env, err
 }
 
-// setEnv is sandbox.env's change on the host: the sandbox's whole env replaced where its tier keeps it. A running microVM's
-// guest is told after (envStep); a stopped sandbox gets it with its identity when it next boots, and an isolate reads it
-// from there with each command. The caller holds the sandbox's lifecycle lock.
-func (h *Host) setEnv(ctx context.Context, t Tier, tier string, p proto.EnvParams) error {
+// setEnv is sandbox.env's change on the host: the sandbox's env as Kantel has it now, taken (takeEnv).
+func (h *Host) setEnv(ctx context.Context, t Tier, tier string, p proto.EnvParams) (untold bool, err error) {
 	s, ok := t.(envSetter)
 	if !ok {
-		return &proto.Error{Code: proto.ErrUnsupported, Message: fmt.Sprintf("%s sandboxes don't change their env", tier)}
+		return false, &proto.Error{Code: proto.ErrUnsupported, Message: fmt.Sprintf("%s sandboxes don't change their env", tier)}
 	}
 	env, err := h.currentEnv(ctx, p)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return s.SetEnv(p.SandboxID, env)
+	return h.takeEnv(s, tier, p.SandboxID, env)
+}
+
+// takeEnv replaces a sandbox's whole env where its tier keeps it. A running microVM's guest is then to be told (untold,
+// envStep); a stopped sandbox gets it with its identity when it next boots, and an isolate reads it from there with each
+// command. The caller holds the sandbox's lifecycle lock.
+func (h *Host) takeEnv(s envSetter, tier, sandboxID string, env map[string]string) (untold bool, err error) {
+	if tier == microvm.Tier {
+		if err := h.leaveUntold(sandboxID, toldEnv); err != nil {
+			return false, err
+		}
+	}
+	return tier == microvm.Tier, s.SetEnv(sandboxID, env)
 }
 
 // envReader is a tier whose guests keep a file of their env (the microVM tier), and the env it keeps of each.
@@ -69,21 +80,21 @@ type envReader interface {
 
 // envStep rewrites a running microVM's env file with the env the sandbox has, so new shells, terminals, ssh sessions and
 // commands see it.
-func envStep(t Tier, _, sandboxID string) (func(context.Context) error, func(error) (bool, error)) {
+func (h *Host) envStep(t Tier, _, sandboxID string) *guestWork {
 	r, ok := t.(envReader)
 	if !ok {
-		return nil, nil
+		return nil
 	}
 	env, err := r.EnvOf(sandboxID)
-	return func(ctx context.Context) error {
+	return h.telling(toldEnv, sandboxID, func(ctx context.Context) error {
 		if err == nil {
 			err = writeGuestEnv(ctx, t, sandboxID, env)
 		}
 		if err != nil {
-			return fmt.Errorf("the sandbox's env changed, but its running machine's %s couldn't be rewritten (it is on its next boot): %w", guest.EnvFile, err)
+			return fmt.Errorf("the sandbox's env changed, but its running machine's %s couldn't be rewritten (it is tried again): %w", guest.EnvFile, err)
 		}
 		return nil
-	}, nil
+	})
 }
 
 // Scripts that rewrite a running guest's env file, as the guest agent's writeEnv does at boot. The content comes on
