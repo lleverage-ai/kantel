@@ -3,7 +3,7 @@
  * each only as much as it may need, and looks through a bounded number of entries however few of them it wants.
  */
 import { KantelError } from "@kantel/contracts";
-import type { EgressReads, NewestCursor, StoredEgressEntry } from "../store.ts";
+import type { EgressEntryFilter, EgressReads, NewestCursor, StoredEgressEntry } from "../store.ts";
 
 /** The most entries one page looks through for those it wants, or one read of what arrived. */
 export const EGRESS_LOOKED_THROUGH = 1000;
@@ -13,42 +13,69 @@ interface Place extends NewestCursor {
 	readonly sandboxId: string;
 }
 
+/** One sandbox's progress across a page's escalations: its own cursor, unread places already fetched, and exhaustion. */
+interface SandboxCursor {
+	readonly sandboxId: string;
+	after: NewestCursor | undefined;
+	buffered: Place[];
+	done: boolean;
+}
+
 const newestFirst = (a: NewestCursor, b: NewestCursor): number => b.at - a.at || b.seq - a.seq;
 
 /**
- * The next `take` places of these logs as one, past `after`. A little of each is read first, then more, four times as
- * much each time, only of those read no further than what is newest so far: so about `take` and one for each log, not
- * `take` of each.
+ * The next `take` places across `cursors` as one, newest first. Places fetched past the current window stay buffered on
+ * each cursor for a later escalation, and exhausted cursors are never probed again.
  */
 async function nextPlaces(
 	reads: EgressReads,
-	sandboxIds: readonly string[],
+	cursors: readonly SandboxCursor[],
 	take: number,
-	after: NewestCursor | undefined,
 ): Promise<readonly Place[]> {
-	let open = sandboxIds.map((sandboxId) => ({ sandboxId, after }));
-	let newest: Place[] = [];
+	const pool = (): Place[] => cursors.flatMap((cursor) => cursor.buffered).sort(newestFirst);
+	const oldestOf = (list: readonly Place[]) => (list.length < take ? undefined : list[take - 1]);
+	let candidates = pool();
+	let oldest = oldestOf(candidates);
+	const needMore = () =>
+		cursors.filter(
+			(cursor) =>
+				!cursor.done && (oldest === undefined || cursor.after === undefined || newestFirst(cursor.after, oldest) < 0),
+		);
+	let open = needMore();
 	let step = Math.ceil(take / Math.max(1, open.length));
 	while (open.length > 0) {
-		const found = await reads.places(open, step);
-		const read = open.flatMap(({ sandboxId }, index) =>
-			(found[index] ?? []).map(({ at, seq }) => ({ at, seq, sandboxId })),
+		const found = await reads.places(
+			open.map(({ sandboxId, after }) => ({ sandboxId, ...(after === undefined ? {} : { after }) })),
+			step,
 		);
-		newest = [...newest, ...read].sort(newestFirst).slice(0, take);
-		const oldest = newest.length < take ? undefined : newest.at(-1);
-		open = open.flatMap(({ sandboxId }, index) => {
-			const last = found[index]?.length === step ? found[index].at(-1) : undefined;
-			const mayHaveMore = last !== undefined && (oldest === undefined || newestFirst(last, oldest) < 0);
-			return mayHaveMore ? [{ sandboxId, after: last }] : [];
-		});
+		for (let index = 0; index < open.length; index++) {
+			const cursor = open[index]!;
+			const places = found[index] ?? [];
+			for (const { at, seq } of places) cursor.buffered.push({ at, seq, sandboxId: cursor.sandboxId });
+			const last = places.at(-1);
+			if (last !== undefined) cursor.after = last;
+			if (places.length < step) cursor.done = true;
+		}
+		candidates = pool();
+		oldest = oldestOf(candidates);
+		open = needMore();
 		step = Math.min(take, step * 4);
 	}
-	return newest;
+	const taken = candidates.slice(0, take);
+	const cutoff = taken.at(-1);
+	if (cutoff === undefined) return taken;
+	for (const cursor of cursors) {
+		if (cursor.buffered.length === 0) continue;
+		const keepFrom = cursor.buffered.findIndex((place) => newestFirst(place, cutoff) > 0);
+		cursor.buffered = keepFrom === -1 ? [] : cursor.buffered.slice(keepFrom);
+	}
+	return taken;
 }
 
 /**
  * A page of these sandboxes' logs as one: up to `size` entries `wanted` has, and, if any may follow, the last entry
- * looked through, which the next begins after.
+ * looked through, which the next begins after. `filter`, where given, narrows rows in the store before they are sent
+ * back while still keeping the last looked-through place for the cursor.
  */
 export async function egressPage(
 	reads: EgressReads,
@@ -57,21 +84,37 @@ export async function egressPage(
 		size,
 		after,
 		wanted = () => true,
-	}: { size: number; after?: NewestCursor | undefined; wanted?: (entry: StoredEgressEntry) => boolean },
+		filter,
+	}: {
+		size: number;
+		after?: NewestCursor | undefined;
+		wanted?: (entry: StoredEgressEntry) => boolean;
+		filter?: Pick<EgressEntryFilter, "decision" | "swapped"> | undefined;
+	},
 ): Promise<{ readonly items: StoredEgressEntry[]; readonly next?: StoredEgressEntry }> {
 	const items: StoredEgressEntry[] = [];
-	let cursor = after;
+	const cursors: SandboxCursor[] = sandboxIds.map((sandboxId) => ({
+		sandboxId,
+		after,
+		buffered: [],
+		done: false,
+	}));
+	const hasSqlFilter = filter !== undefined && (filter.decision !== undefined || filter.swapped !== undefined);
 	let last: StoredEgressEntry | undefined;
 	// One more than the page, which says whether more follow. A page still short has a filter that matches little.
 	let take = size + 1;
 	for (let left = Math.max(EGRESS_LOOKED_THROUGH, take); left > 0; take *= 4) {
 		const asked = Math.min(take, left);
-		const places = await nextPlaces(reads, sandboxIds, asked, cursor);
-		const entries = await reads.at(places.map(({ seq }) => seq));
-		for (const { at, seq, sandboxId } of places) {
+		const places = await nextPlaces(reads, cursors, asked);
+		if (places.length === 0) return { items };
+		const keepSeq = places.at(-1)?.seq;
+		const entries = await reads.at(
+			places.map(({ seq }) => seq),
+			hasSqlFilter ? { ...filter, ...(keepSeq === undefined ? {} : { keepSeq }) } : undefined,
+		);
+		for (const { seq, sandboxId } of places) {
 			const entry = entries.get(seq);
-			cursor = { at, seq };
-			// Gone since its place was read, and that place perhaps given to another sandbox's.
+			// Filtered out in the store, or gone since its place was read and perhaps given to another sandbox's.
 			if (entry?.sandboxId !== sandboxId) continue;
 			if (wanted(entry)) {
 				if (items.length === size) return { items, ...(last === undefined ? {} : { next: last }) };

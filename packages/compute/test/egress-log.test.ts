@@ -340,13 +340,30 @@ describe.each(STORES)("an account's egress log, $name", sqlTimeout, ({ make }) =
 		await store.sandboxes.put({ id: "sbx_1", accountId: "acc_a", state: "running" } as never);
 		await store.egressWrites.append(entries);
 		const { egressWanted } = await import("../src/egress/egress-log.ts");
-		const ids = async (query: Parameters<typeof egressWanted>[0]) =>
-			(await egressPage(store.egressReads, ["sbx_1"], { size: 100, wanted: egressWanted(query) })).items.map(
-				({ at }) => at,
-			);
+		const ids = async (query: Parameters<typeof egressWanted>[0], size = 100) => {
+			const filter =
+				query.decision !== undefined || query.swapped !== undefined
+					? { decision: query.decision, swapped: query.swapped }
+					: undefined;
+			const found: number[] = [];
+			let after: Awaited<ReturnType<typeof placeOf>>;
+			do {
+				const page = await egressPage(store.egressReads, ["sbx_1"], {
+					size,
+					after,
+					wanted: egressWanted(query),
+					filter,
+				});
+				found.push(...page.items.map(({ at }) => at));
+				after = await placeOf(store, page.next);
+			} while (after !== undefined);
+			return found;
+		};
 		const newest = (keep: (n: number) => boolean) => entries.flatMap((_, n) => (keep(n) ? [n] : [])).reverse();
 		expect(await ids({ decision: "denied" })).toEqual(newest((n) => n % 3 === 0));
+		expect(await ids({ decision: "denied" }, 5)).toEqual(newest((n) => n % 3 === 0));
 		expect(await ids({ swapped: true, decision: "allowed" })).toEqual(newest((n) => n % 4 === 0 && n % 3 !== 0));
+		expect(await ids({ swapped: false, decision: "denied" }, 4)).toEqual(newest((n) => n % 4 !== 0 && n % 3 === 0));
 		expect(await ids({ search: " EXAMPLE.com:8443/p " })).toEqual(newest((n) => n % 5 === 0));
 		// The scheme's own port isn't written.
 		expect(await ids({ search: "npmjs.org/p/1" })).toEqual(newest((n) => /^1/.test(String(n)) && n % 5 !== 0));
@@ -622,17 +639,18 @@ describe.each([nodeSqliteDatabase, pgliteDatabase])("what a page of the log read
 			);
 		}
 		if (driver.dialect === "postgres") await driver.query("ANALYZE compute_api_records");
-		const counted = { places: 0, entries: 0, reads: 0 };
+		const counted = { places: 0, entries: 0, reads: 0, probes: 0 };
 		const reads: ComputeStore["egressReads"] = {
 			...store.egressReads,
 			places: async (logs, take) => {
 				const found = await store.egressReads.places(logs, take);
 				counted.reads += 1;
+				counted.probes += logs.length;
 				counted.places += found.reduce((sum, each) => sum + each.length, 0);
 				return found;
 			},
-			at: async (seqs) => {
-				const found = await store.egressReads.at(seqs);
+			at: async (seqs, filter) => {
+				const found = await store.egressReads.at(seqs, filter);
 				counted.entries += found.size;
 				return found;
 			},
@@ -646,16 +664,58 @@ describe.each([nodeSqliteDatabase, pgliteDatabase])("what a page of the log read
 			const page = await egressPage(reads, ids, { size: 100 });
 			expect(page.items).toHaveLength(100);
 			const plain = { ...counted };
-			Object.assign(counted, { places: 0, entries: 0, reads: 0 });
+			Object.assign(counted, { places: 0, entries: 0, reads: 0, probes: 0 });
 			const none = await egressPage(reads, ids, { size: 100, wanted: () => false });
 			expect(none.items).toEqual([]);
 			expect(none.next).toBeDefined();
 			expect(plain.entries).toBe(101);
 			expect(plain.places).toBeLessThanOrEqual(SANDBOXES + 101 * 5);
 			expect(counted.entries).toBe(EGRESS_LOOKED_THROUGH);
-			expect(counted.places).toBeLessThanOrEqual(3 * SANDBOXES + EGRESS_LOOKED_THROUGH * 5);
-			expect(counted.reads).toBeLessThanOrEqual(12);
+			expect(counted.places).toBeLessThanOrEqual(SANDBOXES + EGRESS_LOOKED_THROUGH * 2);
+			expect(counted.reads).toBeLessThanOrEqual(6);
 		}
+	});
+
+	it("skips exhausted sandboxes across escalations and narrows decision/swapped in SQL", async () => {
+		const { ids, reads, counted, asked, driver, store } = await filled(100);
+		// Keep only the first 10 sandboxes populated; the other 50 have no entries at all.
+		const sparseIds = [...ids.slice(0, 10), ...Array.from({ length: 50 }, (_, n) => `sbx_empty_${n}`)];
+		const { egressWanted } = await import("../src/egress/egress-log.ts");
+		// Place one denied, swapped match past the first 1,000 entries so page 2 finds it via the SQL-kept cursor.
+		const deep = entry("sbx_0", "deep", 1, { decision: "denied", swapped: ["GH_TOKEN"] });
+		await driver.query("INSERT INTO compute_api_records (kind, id, seq, version, data) VALUES ('egress', ?, ?, 1, ?)", [
+			deep.id,
+			SANDBOXES * 100 + 1,
+			JSON.stringify(deep),
+		]);
+		asked.length = 0;
+		const filter = { decision: "denied" as const, swapped: true };
+		const first = await egressPage(reads, sparseIds, { size: 100, wanted: egressWanted(filter), filter });
+		expect(first.items).toEqual([]);
+		expect(first.next).toBeDefined();
+		// Each empty sandbox is probed once, never again in later escalations.
+		expect(counted.probes).toBeLessThanOrEqual(sparseIds.length + 50);
+		// Only the one cursor row per escalation comes back from SQL (3 escalations: 101, 404, 495), not 1,000 full rows.
+		expect(counted.entries).toBe(3);
+		// The filtered `at` query still seeks by `compute_api_records_order`, with no table scan or sort.
+		const atStatements = asked.filter(({ sql }) => sql.includes("decision"));
+		expect(atStatements.length).toBeGreaterThan(0);
+		for (const { sql, params } of atStatements) {
+			const rows = await driver.query(
+				driver.dialect === "postgres" ? `EXPLAIN (ANALYZE, FORMAT TEXT) ${sql}` : `EXPLAIN QUERY PLAN ${sql}`,
+				params,
+			);
+			const plan = rows.map((row) => String(row.detail ?? row["QUERY PLAN"])).join("\n");
+			expect(plan).toContain("compute_api_records_order");
+			expect(plan).not.toContain("Seq Scan on compute_api_records");
+			expect(plan).not.toContain("SCAN compute_api_records\n");
+			expect(plan).not.toContain("TEMP B-TREE");
+		}
+		// Continuing from page 1's cursor finds the deep match on page 2.
+		const after = await placeOf(store, first.next);
+		const second = await egressPage(reads, sparseIds, { size: 100, after, wanted: egressWanted(filter), filter });
+		expect(second.items.map(({ id }) => id)).toEqual([deep.id]);
+		expect(second.next).toBeUndefined();
 	});
 
 	it("goes by the indexes there are: each log's places, the entries at them, and what arrived", async () => {
@@ -785,4 +845,52 @@ it("trims the logs of a write that failed too, as it may have landed with its an
 	).rejects.toThrow("write failed");
 	await api.close();
 	expect(trimmed).toEqual([sbxAnn.id, sbxBob.id]);
+});
+
+it("reads arrivals and readable sandboxes concurrently on account GET /egress without re-reading caller standing", async () => {
+	const { store, asked } = await sqlStore(nodeSqliteDatabase);
+	let releaseArrivals: (() => void) | undefined;
+	const arrivalsWaiting = new Promise<void>((resolve) => {
+		releaseArrivals = resolve;
+	});
+	let seenSandboxesWhileArrivalsPending = false;
+	let arrivalsPending = false;
+	const wrapped: ComputeStore = {
+		...store,
+		egressReads: {
+			...store.egressReads,
+			async arrivals(log) {
+				arrivalsPending = true;
+				await arrivalsWaiting;
+				arrivalsPending = false;
+				return store.egressReads.arrivals(log);
+			},
+		},
+		async sandboxesSeen(accountId) {
+			if (arrivalsPending) seenSandboxesWhileArrivalsPending = true;
+			releaseArrivals?.();
+			return store.sandboxesSeen(accountId);
+		},
+	};
+	const api = createComputeApi({
+		store: wrapped,
+		backend: createStubBackend(),
+		authenticatePerson: async () => PEOPLE["tom-token"],
+		fetch: async () => new Response(null, { status: 204 }),
+	});
+	closers.push(() => api.close());
+	const tom = createKantelClient({
+		baseUrl: "http://compute.test/v1",
+		token: "tom-token",
+		fetch: async (input, init) => (await api.fetch(new Request(input, init))) ?? new Response(null, { status: 404 }),
+	});
+	const org = await tom.createOrganisation({ name: "ParallelOrg" });
+	await tom.createSandbox({ account: org.id, name: "one", wait: true });
+	await api.service.idle();
+	asked.length = 0;
+	await tom.listEgress({ account: org.id });
+	expect(seenSandboxesWhileArrivalsPending).toBe(true);
+	// Caller's own standing is checked once by `actingAccount`, not repeated inside `readableIn`.
+	const memberReads = asked.filter(({ params }) => params.includes(`${org.id}:usr_tom`));
+	expect(memberReads).toHaveLength(1);
 });

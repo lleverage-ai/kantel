@@ -2,7 +2,7 @@
  * The routes on sandboxes' egress: an account's log of what they reached, one sandbox's egress, and its own grants.
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
-import { actingAccount, type Principal, requireScope } from "../auth.ts";
+import { type Acting, actingAccount, type Principal, requireScope } from "../auth.ts";
 import { grantsKey, normaliseGrants, requireUnchanged } from "../environments/environment-forms.ts";
 import { encodeNewestCursor, parseNewestCursor } from "../paging.ts";
 import type { SandboxAccess } from "../sandbox-access.ts";
@@ -39,10 +39,11 @@ export function createEgressHandlers(
 			if (one !== undefined && query.account !== undefined && one.accountId !== query.account)
 				throw notFound("sandbox");
 			let accountId = one?.accountId;
+			let acting: Acting | undefined;
 			if (accountId === undefined) {
-				const { account, role } = await actingAccount(store, principal, query.account);
-				requireScope(principal, "account:read", role);
-				accountId = account.id;
+				acting = await actingAccount(store, principal, query.account);
+				requireScope(principal, "account:read", acting.role);
+				accountId = acting.account.id;
 			}
 			const followed = { accountId, ...(one === undefined ? {} : { sandboxId: one.id }) };
 			const wanted = egressWanted(query);
@@ -60,20 +61,27 @@ export function createEgressHandlers(
 				if (arrived === undefined) return { items: [] };
 				const entries = arrived.entries.filter(wanted);
 				const readable =
-					one === undefined
-						? await readableOf(principal, unique(entries.map((entry) => entry.sandboxId)), "account:read")
-						: new Map([[one.id, one]]);
+					one !== undefined
+						? new Map([[one.id, one]])
+						: entries.length === 0
+							? new Map()
+							: await readableOf(principal, unique(entries.map((entry) => entry.sandboxId)), "account:read", acting);
 				const items = entries.filter((entry) => readable.has(entry.sandboxId)).sort((a, b) => b.at - a.at);
 				return { items: answer(items, readable), followCursor: encodeArrivals(arrived.last) };
 			}
-			const { size, after } = await parseNewestCursor(query.limit, query.cursor, (id) =>
-				store.seqOf("egress", id, { accountId }),
-			);
 			// Before the page is read, so what arrives meanwhile is in it or in what follows.
-			const arrivals = query.cursor === undefined ? await store.egressReads.arrivals(followed) : undefined;
-			const readable =
-				one === undefined ? await readableIn(principal, accountId, "account:read") : new Map([[one.id, one]]);
-			const page = await egressPage(store.egressReads, [...readable.keys()], { size, after, wanted });
+			const [{ size, after }, arrivals, readable] = await Promise.all([
+				parseNewestCursor(query.limit, query.cursor, (id) => store.seqOf("egress", id, { accountId })),
+				query.cursor === undefined ? store.egressReads.arrivals(followed) : Promise.resolve(undefined),
+				one === undefined
+					? readableIn(principal, accountId, "account:read", acting)
+					: Promise.resolve(new Map([[one.id, one]])),
+			]);
+			const filter =
+				query.decision !== undefined || query.swapped !== undefined
+					? { decision: query.decision, swapped: query.swapped }
+					: undefined;
+			const page = await egressPage(store.egressReads, [...readable.keys()], { size, after, wanted, filter });
 			return {
 				items: answer(page.items, readable),
 				...(page.next === undefined ? {} : { nextCursor: encodeNewestCursor(page.next) }),
