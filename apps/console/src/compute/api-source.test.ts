@@ -2060,6 +2060,21 @@ describe("an environment's set-up left for the sandbox's next start", () => {
 		left = false;
 		expect((await source.sandboxes.environments?.list(id))?.environments[0]).not.toHaveProperty("pendingUntilStart");
 	});
+
+	it("is asked about again after a restart nobody saw: the sandbox's start is another", async () => {
+		const { api, fetchApi } = setup();
+		const source = await open(fetchApi);
+		const { id } = await source.sandboxes.create({ accountId: await personalAccount(source), kind: "isolate" });
+		await api.service.idle();
+		const before = (await source.sandboxes.get(id)).startedAt ?? 0;
+		await new Promise((resolve) => setTimeout(resolve, 2));
+		await source.sandboxes.stop(id);
+		await api.service.idle();
+		await source.sandboxes.resume(id);
+		await api.service.idle();
+		expect(await source.sandboxes.get(id)).toMatchObject({ state: "running" });
+		expect((await source.sandboxes.get(id)).startedAt).toBeGreaterThan(before);
+	});
 });
 
 describe("a change to a sandbox's rules its host hasn't taken", () => {
