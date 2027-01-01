@@ -330,7 +330,7 @@ kantel restart <sandbox…> [flags]
 
 Also: `kantel sandbox restart`.
 
-A running sandbox's base image is never changed under it: kantel info says when it is outdated, and this moves it on. It saves the sandbox's disk, stops it and boots it on that disk with the latest base image. Its files stay; its running programs end, its memory is lost, a paused one's too, and its exposed ports end: expose them again. It is refused, and the sandbox left as it was, where its host doesn't have the latest base image yet.
+A running sandbox's base image is never changed under it: kantel info says when it is outdated, and this moves it on. It saves the sandbox's disk, stops it and boots it on that disk with the latest base image. Its files and exposed ports stay; its running programs end, and its memory is lost, a paused one's too. It is refused, and the sandbox left as it was, where its host doesn't have the latest base image yet.
 
 kantel stop and then kantel start restarts one on the base image it has.
 

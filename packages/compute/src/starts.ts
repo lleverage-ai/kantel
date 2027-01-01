@@ -156,14 +156,14 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 	/**
 	 * What a boot needs once its sandbox is `starting` (moved there from `was`), and its lease, kept fresh from here to the
 	 * boot's end. Where any of it fails the sandbox is put back as it was, here alone: no boot is coming to end its start.
-	 * One whose boot ends its ports (`endsPorts`) keeps them until all of it is ready, so one exposed or hidden meanwhile
-	 * stays so; one another call has moved by then is that call's, and isn't booted.
+	 * One that may have run until now (`checksAgain`) is read again once all of it is ready: a port whose exposing or hiding
+	 * was under way is as that left it, and one another call has moved by then is that call's, and isn't booted.
 	 */
 	async function prepareBoot(
 		principal: Principal,
 		role: MemberRole,
 		{ was, moved: starting }: { readonly was: StoredSandbox; readonly moved: StoredSandbox },
-		{ endsPorts = false } = {},
+		{ checksAgain = false } = {},
 	) {
 		let claim: SandboxClaim | undefined;
 		try {
@@ -179,22 +179,13 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 				egress: backendEgressOf(resolved),
 				sent: { egressRevision: starting.egressRevision, ...sentSigningOf(resolved) },
 			};
-			if (!endsPorts) return { starting, ...prepared };
-			// Those it has by now, one exposed meanwhile included; with none, nothing is written.
-			const ours = (latest: StoredSandbox) => latest.state === "starting" && latest.lifecycle === starting.lifecycle;
-			const ended = await transition(
-				starting.id,
-				"starting",
-				(latest) => ({ ...latest, ports: [] }),
-				(latest) => ours(latest) && latest.ports.length > 0,
-				undefined,
-				starting,
-			);
-			if ("lost" in ended && !ours(ended.lost)) {
-				throw new KantelError("conflict", `The sandbox is ${ended.lost.state}`);
+			if (!checksAgain) return { starting, ...prepared };
+			const { state, lifecycle, ports } = await mustGetSandbox(starting.id);
+			if (state !== "starting" || lifecycle !== starting.lifecycle) {
+				throw new KantelError("conflict", `The sandbox is ${state}`);
 			}
 			// Otherwise as this call moved it: its egress revision is the one `egress` was read for.
-			return { starting: { ...starting, ports: [] }, ...prepared };
+			return { starting: { ...starting, ports }, ...prepared };
 		} catch (error) {
 			claim?.end();
 			await putBack(was, starting).catch(() => undefined);
@@ -211,7 +202,7 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 		{ via, rebase }: Pick<BootAsked, "via" | "rebase">,
 	): Promise<Launched> {
 		const { starting, claim, provisioning, egress, sent } = await prepareBoot(principal, role, claimed, {
-			endsPorts: via === "recover" || rebase !== undefined,
+			checksAgain: via === "recover" || rebase !== undefined,
 		});
 		const bootOptions: BootOptions = {
 			fromSnapshot,
@@ -220,7 +211,7 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 			eligibleHosts: hosts,
 			...egress,
 			...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
-			// The ports it kept through its stop come back as they were. One in `error` has none (its exit cleared them).
+			// Any it has come back as they were.
 			...portsOf(starting),
 			...(rebase === undefined ? {} : { rebase: true, ...rebase }),
 		};

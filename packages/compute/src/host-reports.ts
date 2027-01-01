@@ -12,6 +12,7 @@ import type { Events } from "./events.ts";
 import type { LiveFeed } from "./live.ts";
 import type { LostHosts } from "./lost-hosts.ts";
 import { reportMountStatuses } from "./mount-statuses.ts";
+import { portsAfter } from "./ports-kept.ts";
 import { LISTED_STATES, type SandboxRecords } from "./sandbox-records.ts";
 import type { ComputeService } from "./service-types.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
@@ -169,7 +170,7 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 		const result = await transition(
 			sandboxId,
 			"running",
-			(current) => withState(current, "error", { reason, ports: [] }),
+			(current) => withState(current, "error", { reason, ...portsAfter("exit") }),
 			// Its host's, and this run's machine: both stamps are that host's clock, and a machine's stamps only move on, so
 			// one before the run's machine started is an earlier machine's (a delayed event, or one from before a reconnect).
 			// A run whose machine was stamped is on a host that stamps every exit, so a report without one is stale too;

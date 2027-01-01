@@ -24,6 +24,7 @@ import type { HostRegistry } from "./host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
 import type { Makers } from "./makers.ts";
 import { pooled } from "./pools.ts";
+import { portsAfter } from "./ports-kept.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { SandboxViews } from "./sandbox-view.ts";
@@ -375,7 +376,7 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 			// The isolate's snapshots stay theirs, an isolate's: the microVM's own come with its first stop.
 			latestSnapshotId: undefined,
 			latestSnapshotAt: undefined,
-			ports: [],
+			...portsAfter("upgrade"),
 			// Its environments' files and repositories, where a microVM keeps them, once it runs.
 			...(work.length > 0 ? { pendingProvision: work } : {}),
 		});

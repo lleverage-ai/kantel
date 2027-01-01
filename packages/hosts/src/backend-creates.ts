@@ -21,6 +21,7 @@ import { onHostRef, parseRef } from "./backend-snapshots.ts";
 import { hostTemplateBoot } from "./backend-templates.ts";
 import { refusedTaken, unanswered } from "./host-errors.ts";
 import type { CreateSandboxInput } from "./placing.ts";
+import type { PortRouter } from "./ports.ts";
 import { HOST_FEATURES, HOST_UNASKED_MS, type HostSandbox } from "./protocol.ts";
 import type { HostsService } from "./service.ts";
 
@@ -56,6 +57,7 @@ export interface BackendCreatesOptions {
 	readonly calls: Pick<BackendCalls, "featuresOf" | "tierOf">;
 	readonly settings: Pick<BackendSettings, "egressOf">;
 	readonly placements: BackendPlacements;
+	readonly ports?: PortRouter;
 }
 
 export interface BackendCreates extends Pick<SandboxBackend, "create" | "fork"> {
@@ -346,6 +348,8 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 
 	return {
 		async create(spec) {
+			// Made again after its host was lost, it lists none of the ports it had: their exposures end before it can run.
+			if (spec.replacesLost !== undefined) await options.ports?.forget(spec.sandboxId);
 			return settledLater(async () => {
 				try {
 					return await createOne(spec);

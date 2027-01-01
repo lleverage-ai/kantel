@@ -352,7 +352,7 @@ var mcpTools = []mcpTool{
 		Schema: schema(properties{
 			sandboxIDProp,
 			boolean("recover", "Restart its machine, for one that is running or in error: its disk is kept and its programs end."),
-			boolean("latestBase", "Restart it on the latest base image: its disk is kept, but its programs and exposed ports end and its "+
+			boolean("latestBase", "Restart it on the latest base image: its disk is kept, but its programs end and its "+
 				"memory is lost. Ask the user first if it is running something of theirs."),
 		}, "sandboxId"),
 		Annotations: toolAnnotations{Title: "Resume a sandbox", ReadOnlyHint: boolp(false), DestructiveHint: boolp(false), IdempotentHint: boolp(false)},

@@ -110,6 +110,7 @@ export function createHostBackend(options: HostBackendOptions): HostBackend {
 		calls,
 		settings,
 		placements,
+		...ports,
 	});
 	const { settleStart, ...boots } = createBackendBoots({ hosts, now, ...ports, calls, settings, placements });
 

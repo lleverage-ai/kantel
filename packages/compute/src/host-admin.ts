@@ -17,6 +17,7 @@ import { isUpdating } from "./host-records.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
 import { type PoolRecords, poolOwnerOf } from "./pools.ts";
+import { portsAfter } from "./ports-kept.ts";
 import { LISTED_STATES, type SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import { recordedHost } from "./snapshot-refs.ts";
@@ -593,7 +594,11 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 					return { ...current, strandedOn: [...(current.strandedOn ?? []), hostId] };
 				}
 				if (current.hostId === hostId && STRANDABLE.includes(current.state)) {
-					return withState(current, "error", { reason: HOST_REVOKED_REASON, ports: [], createdOwed: undefined });
+					return withState(current, "error", {
+						reason: HOST_REVOKED_REASON,
+						...portsAfter("host revoked"),
+						createdOwed: undefined,
+					});
 				}
 				if (current.hostId === undefined && current.state === "starting") {
 					if (current.strandedOn?.includes(hostId) === true) return undefined;

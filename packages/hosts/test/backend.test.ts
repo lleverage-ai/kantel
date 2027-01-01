@@ -618,15 +618,14 @@ describe("the compute API on kantel-host hosts", () => {
 		const isolate = await root.createSandbox({ type: "isolate", wait: true });
 		expect(isolate.capabilities.ports).toBe(false);
 
-		// Recovering clears the recorded ports, and their URLs end with them.
+		// Recovered, it has the ports it had, at the same URL and token.
 		const recovered = await root.createSandbox({ type: "microvm", wait: true });
-		const before = await root.exposePort(recovered.id, { port: 5173, public: true });
-		expect((await ports?.fetch(new Request(before.url)))?.status).not.toBe(404);
-		await root.recoverSandbox(recovered.id);
-		await expect.poll(async () => (await root.getSandbox(recovered.id)).state).toBe("running");
-		expect((await root.listPorts(recovered.id)).items).toEqual([]);
-		expect(await relay.exposuresOf(recovered.id)).toEqual([]);
-		expect((await ports?.fetch(new Request(before.url)))?.status).toBe(404);
+		const before = await root.exposePort(recovered.id, { port: 5173 });
+		const had = [(await root.listPorts(recovered.id)).items, await relay.exposuresOf(recovered.id)];
+		await root.recoverSandbox(recovered.id, { wait: true });
+		expect((await root.getSandbox(recovered.id)).state).toBe("running");
+		expect([(await root.listPorts(recovered.id)).items, await relay.exposuresOf(recovered.id)]).toEqual(had);
+		expect((await ports?.fetch(new Request(before.url)))?.status).toBe(303);
 
 		// A stopped sandbox's port says so, and how it is resumed: the request doesn't wake it.
 		await root.stopSandbox(sandbox.id, { wait: true });

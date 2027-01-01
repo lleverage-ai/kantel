@@ -70,14 +70,13 @@ func restartCommand() *cli.Command {
 		},
 		Details: "A running sandbox's base image is never changed under it: kantel info says when it is outdated, and this\n" +
 			"moves it on. It saves the sandbox's disk, stops it and boots it on that disk with the latest base image. Its\n" +
-			"files stay; its running programs end, its memory is lost, a paused one's too, and its exposed ports end:\n" +
-			"expose them again. It is refused, and the sandbox left as it was, where its host doesn't have the latest\n" +
-			"base image yet.\n\n" +
+			"files and exposed ports stay; its running programs end, and its memory is lost, a paused one's too. It is\n" +
+			"refused, and the sandbox left as it was, where its host doesn't have the latest base image yet.\n\n" +
 			"kantel stop and then kantel start restarts one on the base image it has.",
 		Examples: []cli.Example{{What: "Move a sandbox to the latest base image", Line: "kantel restart sbx_4kq9x2mt --latest --yes"}},
 		Run: func(c *cli.Context) error {
 			if !c.Bool("latest") || !c.Bool("yes") {
-				return cli.Usage("a restart on the latest base image ends a sandbox's running programs and its exposed ports, and loses " +
+				return cli.Usage("a restart on the latest base image ends a sandbox's running programs and loses " +
 					"its memory; the files on its disk stay. To do it, run: " + commandFor("kantel restart", c.Typed, "--latest", "--yes") +
 					" (kantel stop and then kantel start keeps the base image it has)")
 			}

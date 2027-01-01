@@ -619,6 +619,11 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 		}
 	};
 
+	/** The ports its record still lists stay exposed through a boot, as a host's do; any other ends. */
+	const keepListed = ({ ports }: Pick<Machine, "ports">, options: BootOptions) => {
+		for (const port of ports.keys()) if (options.ports?.includes(port) !== true) ports.delete(port);
+	};
+
 	const reboot = async (sandboxId: string, options: BootOptions, keepMemory: boolean): Promise<Placement> => {
 		const machine = machineOf(sandboxId);
 		placeable(options.eligibleHosts, machine.type);
@@ -627,8 +632,7 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 		if (machine.type === "microvm") machine.shape = options.shape;
 		machine.size = options.size ?? machine.size;
 		machine.env = { ...options.env };
-		// The ports its record still lists stay exposed through the boot, as a host's do; any other ends.
-		for (const port of machine.ports.keys()) if (!(options.ports ?? []).includes(port)) machine.ports.delete(port);
+		keepListed(machine, options);
 		if (keepMemory && machine.state === "paused" && machine.fs !== undefined) await boot(machine, machine.fs);
 		else await boot(machine, await fromSnapshot(options.fromSnapshot));
 		return placement(machine);
@@ -704,7 +708,7 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 			const machine = machineOf(sandboxId);
 			placeable(options.eligibleHosts, machine.type);
 			machine.env = { ...options.env };
-			machine.ports.clear();
+			keepListed(machine, options);
 			await boot(machine, machine.fs ?? (await fromSnapshot(options.fromSnapshot)));
 			return placement(machine);
 		},
