@@ -1,6 +1,8 @@
 package isolate
 
 import (
+	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -42,5 +44,44 @@ func TestSharedDoesNotWaitOnAHeldSandbox(t *testing.T) {
 	}
 	if len(got[0].Held) != 1 || got[0].Held[0] != "iso_b" {
 		t.Fatalf("held: %+v", got[0].Held)
+	}
+}
+
+// What the host counts of its isolates is read while they stop, without waiting for one an operation holds.
+func TestUsageCountsSandboxesAsTheyStop(t *testing.T) {
+	const count = 50
+	m := &Manager{sandboxes: map[string]*sandbox{}}
+	for i := range count {
+		s := &sandbox{dir: t.TempDir(), meta: meta{ID: fmt.Sprintf("iso_%d", i), State: proto.StateRunning}}
+		m.info(s)
+		m.sandboxes[s.meta.ID] = s
+	}
+	held := m.sandboxes["iso_0"]
+	held.mu.Lock()
+	defer held.mu.Unlock()
+	failed := make(chan error, 1)
+	go func() {
+		defer close(failed)
+		for i := 1; i < count; i++ {
+			if _, err := m.Stop(context.Background(), proto.StopParams{SandboxID: fmt.Sprintf("iso_%d", i)}); err != nil {
+				failed <- err
+				return
+			}
+		}
+	}()
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		_, running, stopped := m.Usage()
+		if running+stopped != count {
+			t.Fatalf("%d running and %d stopped, of %d", running, stopped, count)
+		}
+		if running == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d still counted as running (%v)", running, <-failed)
+		}
+	}
+	if err := <-failed; err != nil {
+		t.Fatal(err)
 	}
 }
