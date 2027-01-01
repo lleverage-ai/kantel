@@ -125,7 +125,7 @@ The settings are in the user's own `~/.docker/config.json`. `docker login` keeps
 
 ## Set the proxy settings
 
-Each account has one set of settings. Read them with `GET /v1/proxy`, which needs `account:read`, and replace them with `PUT /v1/proxy`, which needs `account:admin`. The console's **Egress proxy** page edits the same settings. The examples use `KANTEL_URL` and `KANTEL_API_KEY` as set in [Create and manage sandboxes](/sandboxes/lifecycle/#before-you-start).
+Each account has one set of settings. Read them with `GET /v1/proxy`, which needs `account:read`, and replace them with `PUT /v1/proxy`, which needs `account:admin`. The console's **Egress** page edits the same settings, under **Rules** and **Settings**. The examples use `KANTEL_URL` and `KANTEL_API_KEY` as set in [Create and manage sandboxes](/sandboxes/lifecycle/#before-you-start).
 
 Refuse one site and allow the rest:
 
@@ -160,7 +160,7 @@ Running sandboxes pick up a change within seconds. A stopped one picks it up whe
 
 A `PUT` replaces the settings: a field you leave out goes back to its default, and an `upstream` you leave out is removed. To keep part of the settings, read them first and send them back. There is no `DELETE`. To turn the settings off, send `{"enabled": false}`.
 
-The console's choices map onto these fields. **Open** is `defaultAction: allow`. **Allow list** is `defaultAction: deny` with an allow list, and **Closed** is `defaultAction: deny` with an empty one. Its options to inspect HTTPS, add headers for a host and log requests aren't in the API yet, and the console says so if you try them.
+The console's choices for what sandboxes may reach map onto these fields. **Anything** is `defaultAction: allow`. **Allowed hosts** is `defaultAction: deny` with an allow list, and **Nothing** is `defaultAction: deny` with an empty one.
 
 ### Rules
 
