@@ -26,7 +26,7 @@ kantel-admin status
 
 `install` downloads [kantel.dev/install.sh](https://kantel.dev/install.sh) and runs it, passing on `--email`, `--ref`, `--repo`, `--tarball` and `--no-open`, and anything after `--`. `upgrade` runs it with `--upgrade`, which keeps your settings and data. `KANTEL_INSTALLER_URL` runs another copy of the installer, such as a path in a checkout.
 
-`status` says whether the console answers, how many of the stack's services are running, and whether sandboxes run on your hosts or the built-in stand-in. It exits 1 when the console doesn't answer.
+`status` says whether the console answers, how many of the stack's services are running, and whether sandboxes run on your hosts or the built-in stand-in, and whether `KANTEL_SEAL_STORED_SECRETS` has [stored secrets encrypted](/self-hosting/install/#your-own-settings). It exits 1 when the console doesn't answer.
 
 Both find the install in `~/.kantel`; `--home` or `KANTEL_HOME` says otherwise.
 

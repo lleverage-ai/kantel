@@ -402,8 +402,13 @@ func status(c *cli.Context, sys System) error {
 		Compute        string  `json:"compute"`
 		ComputeBackend string  `json:"computeBackend"`
 		PublicURL      *string `json:"publicUrl,omitempty"`
+		// KANTEL_SEAL_STORED_SECRETS as the settings have it: on, off or undo.
+		SealStoredSecrets string `json:"sealStoredSecrets"`
 	}{Home: kantelHome(c), Settings: path, URL: url, Healthy: healthy, Services: services{running, total},
-		Compute: "on", ComputeBackend: backend}
+		Compute: "on", ComputeBackend: backend, SealStoredSecrets: "off"}
+	if seal, _ := settings.Get("KANTEL_SEAL_STORED_SECRETS"); strings.TrimSpace(seal) != "" {
+		value.SealStoredSecrets = strings.ToLower(strings.TrimSpace(seal))
+	}
 	if public, ok := settings.Get("KANTEL_PUBLIC_URL"); ok {
 		value.PublicURL = &public
 	}
@@ -420,12 +425,21 @@ func status(c *cli.Context, sys System) error {
 		if value.PublicURL != nil {
 			public = *value.PublicURL
 		}
+		// Said as a setting: the gateway's log has how many it has encrypted, and any it couldn't.
+		stored := "webhooks' signing secrets and exports' header values are readable in the database: see KANTEL_SEAL_STORED_SECRETS in https://kantel.dev/docs/self-hosting/install/"
+		switch value.SealStoredSecrets {
+		case "on":
+			stored = "set to be encrypted in the database"
+		case "undo":
+			stored = "set to be decrypted in the database, for a downgrade"
+		}
 		return cli.Fields(c.Style, []cli.Field{
 			{"home", value.Home},
 			{"console", url + " (" + answering + ")"},
 			{"services", fmt.Sprintf("%d of %d running", running, total)},
 			{"backend", described},
 			{"public URL", public},
+			{"secrets", stored},
 		})
 	})
 	if !healthy {
