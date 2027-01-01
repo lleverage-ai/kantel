@@ -1037,7 +1037,8 @@ const FLOWS: readonly Flow[] = [
 			await page.getByRole("menuitem", { name: "Stop", exact: true }).click();
 			await running.getByText("Stopping").waitFor();
 			await running.getByRole("button", { name: "Actions for api-server" }).click();
-			is("Stop again", await page.getByRole("menuitem", { name: "Stop", exact: true }).isDisabled(), true);
+			// Named with why it can't be pressed.
+			is("Stop again", await page.getByRole("menuitem", { name: /^Stop\s*Stopping$/ }).isDisabled(), true);
 			is("notices", await page.getByText("Asked twice").count(), 0);
 		},
 	},
