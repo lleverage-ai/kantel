@@ -35,16 +35,7 @@ import {
 	poolSent,
 	requestedTemplate,
 } from "./new-sandbox-form.ts";
-import {
-	AUTO_STOP_CHOICES,
-	autoStopChoices,
-	canRestartOnLatest,
-	IDLE_STOP_CHOICES,
-	type StopInMenu,
-	stopChoices,
-	useSandboxMenu,
-	whyNoSave,
-} from "./sandbox-actions.tsx";
+import { canRestartOnLatest, type StopInMenu, useSandboxMenu, whyNoSave } from "./sandbox-actions.tsx";
 import { filesShown } from "./sandbox-files.tsx";
 import {
 	creatorFilters,
@@ -66,6 +57,7 @@ import { sandboxTimeline } from "./sandbox-logs.tsx";
 import type { SandboxTab } from "./sandbox-page.tsx";
 import { shortId } from "./sandbox-row-cells.tsx";
 import { Failure, failureOf } from "./sandbox-row-failure.tsx";
+import { AUTO_STOP_CHOICES, autoStopChoices, IDLE_STOP_CHOICES, stopChoices } from "./sandbox-stops.tsx";
 import { filtersOffered } from "./sandbox-toolbar.tsx";
 import { sandboxViewShown } from "./sandbox-view.ts";
 import { quickSandbox } from "./sandboxes-new.tsx";

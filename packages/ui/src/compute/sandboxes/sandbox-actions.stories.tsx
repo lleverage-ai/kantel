@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { Story, StoryDefault } from "../../workbench/ladle.ts";
 import type { Sandbox, SaveSnapshotOptions } from "../compute-model.ts";
 import { API_SERVER, RENDER, SCRATCH } from "../fixtures.ts";
-import { SaveSnapshotDialog } from "./sandbox-actions.tsx";
+import { SaveSnapshotDialog } from "./sandbox-dialogs.tsx";
 
 export default { title: "Compute/Save snapshot" } satisfies StoryDefault;
 

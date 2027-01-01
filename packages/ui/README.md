@@ -128,7 +128,7 @@ and what it leaves to others. Words, rules and sums are in `.ts` files, apart fr
 | A sandbox's row, and ticking several | `sandboxes/sandbox-row.tsx`, `sandboxes/sandbox-phone-row.tsx`, `sandboxes/sandbox-row-cells.tsx`, `sandboxes/sandboxes-selection.tsx` | `sandboxes/sandbox-columns.ts`, `sandboxes/sandbox-selection.ts` |
 | New sandbox | `sandboxes/new-sandbox.tsx`, `sandboxes/sandboxes-new.tsx` | `sandboxes/new-sandbox-form.ts`, `sandboxes/new-sandbox-view.ts` |
 | A sandbox's page | `sandboxes/sandbox-page.tsx`, `sandboxes/sandbox-header.tsx`, `sandboxes/sandbox-overview.tsx`, `sandboxes/sandbox-screen.tsx` | `sandboxes/sandbox-view.ts`, `stop-clock.ts` |
-| What can be done to a sandbox | `sandboxes/sandbox-actions.tsx`, `sandboxes/sandbox-controls.tsx`, `sandboxes/sandbox-move.tsx`, `sandboxes/sandbox-rename.tsx` | `sandboxes/sandbox-acting.ts`, `sandboxes/sandbox-fork.ts` |
+| What can be done to a sandbox | `sandboxes/sandbox-actions.tsx`, `sandboxes/sandbox-dialogs.tsx`, `sandboxes/sandbox-stops.tsx`, `sandboxes/sandbox-controls.tsx`, `sandboxes/sandbox-move.tsx`, `sandboxes/sandbox-rename.tsx` | `sandboxes/sandbox-acting.ts`, `sandboxes/sandbox-fork.ts` |
 | Its ports, SSH, environments and mounts | `sandboxes/sandbox-ports.tsx`, `sandboxes/sandbox-ssh.tsx`, `sandboxes/sandbox-environments.tsx`, `sandboxes/sandbox-mounts.tsx` | `mounts.ts` |
 | Its logs and commands | `sandboxes/sandbox-logs.tsx`, `command-output-view.tsx` | `command-output.ts` |
 | Usage and its graphs | `metrics-dialog.tsx`, `usage-metrics.tsx`, `usage-sparkline.tsx` | `live-usage.ts` |
