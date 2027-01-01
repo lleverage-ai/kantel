@@ -13,6 +13,7 @@ import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendDiskSync } from "../src/backend.ts";
 import { createMemoryBundleStore } from "../src/bundles.ts";
+import { createDiskHolderRecords } from "../src/disk-holder-records.ts";
 import { IDLE_TICK_MS, ORPHAN_SWEEP_EVERY_MS, RUNNER_LABEL } from "../src/github-runners.ts";
 import { HOST_SEEN_PRECISION_MS } from "../src/host-records.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
@@ -20,9 +21,11 @@ import { SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import {
 	createMemoryStore,
+	diskHolderId,
 	type StoredCommand,
 	type StoredDelivery,
 	type StoredDeviceLogin,
+	type StoredDiskHolder,
 	type StoredEgressEntry,
 	type StoredEvent,
 	type StoredFileUrl,
@@ -140,6 +143,61 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			expect(lost.map(({ nextStep }) => nextStep)).toEqual(Array(30).fill("delete"));
 		},
 	);
+
+	it("sweeps saved snapshots' copies in a few statements however many there are, a page of them at a time", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		const asked: { sql: string; params: readonly SqlValue[]; rows: number }[] = [];
+		const store = createSqlComputeStore({
+			...countingDriver(database.driver).driver,
+			async query(sql, params = []) {
+				const rows = await database.driver.query(sql, params);
+				asked.push({ sql, params, rows: rows.length });
+				return rows as never;
+			},
+		});
+		const box = await setup(undefined, { store }).tom.createSandbox({ autoStopMinutes: null, wait: true });
+		const proto = { sandboxId: box.id, accountId: box.accountId, kind: "saved", state: "ready" } as const;
+		const put = async (at: number, recorded: boolean) => {
+			const ref = `ref_${at}`;
+			if (recorded) await store.snapshots.put({ ...proto, id: `snap_${at}`, ref } as StoredSnapshot);
+			for (const hostId of ["host_a", "host_b"]) {
+				const id = diskHolderId("snapshot", ref, "disk", hostId);
+				const holder = { id, kind: "snapshot", objectId: ref, version: "disk", hostId, state: "held", since: 1, ref };
+				await store.diskHolders.put(holder as StoredDiskHolder);
+			}
+		};
+		const records = createDiskHolderRecords({
+			store,
+			now: () => 10,
+			hosts: async () => [],
+			reportGraceMs: 1,
+			forgetHost: () => undefined,
+		});
+		const swept = async () => {
+			asked.length = 0;
+			await records.sweep(10);
+			return asked.length;
+		};
+		for (let at = 0; at < 30; at++) await put(at, true);
+		expect(await swept()).toBeLessThanOrEqual(3);
+		for (let at = 30; at < 1_000; at++) await put(at, true);
+		expect(await swept()).toBeLessThanOrEqual(12);
+		expect(Math.max(...asked.map(({ rows }) => rows))).toBeLessThanOrEqual(500);
+		expect(await store.diskHolders.list()).toHaveLength(2_000);
+		for (const { sql, params } of asked) {
+			const plan = (await database.driver.query(`EXPLAIN QUERY PLAN ${sql}`, params)).map(({ detail }) => `${detail}`);
+			expect(plan.join("; ")).toMatch(/USING (COVERING )?INDEX compute_api_records_(order|snapshots_by_ref)/);
+			expect(plan.join("; ")).not.toContain("SCAN compute_api_records");
+		}
+
+		// Of a page with both, only those whose snapshot has no record go.
+		for (let at = 1_000; at < 1_010; at++) await put(at, at % 2 === 0);
+		await swept();
+		const left = new Set((await store.diskHolders.list()).map(({ ref }) => ref));
+		expect([left.size, left.has("ref_1000"), left.has("ref_1001")]).toEqual([1_005, true, false]);
+	});
 
 	it.each([nodeSqliteDatabase, pgliteDatabase])(
 		"lists every sandbox, those with a label, a person's accounts and saved snapshots with their hosts in as many reads however many there are ($name)",
