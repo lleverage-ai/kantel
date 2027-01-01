@@ -1,6 +1,6 @@
 /**
  * A sandbox made a microVM, or moved to another host, by the hosts service: what each is asked with, and its placement
- * once done. It needs that service, how settings and placements are said, and the ports a move ends, and keeps nothing.
+ * once done. It needs that service, and how settings and placements are said, and keeps nothing.
  */
 import {
 	type BackendScheduler,
@@ -17,12 +17,10 @@ import { type BackendSettings, mountsOf } from "./backend-settings.ts";
 import { onHostRef } from "./backend-snapshots.ts";
 import { unanswered } from "./host-errors.ts";
 import { mountHandoff } from "./mount-handoff.ts";
-import type { PortRouter } from "./ports.ts";
 import type { HostsService } from "./service.ts";
 
 export interface BackendMovesOptions {
 	readonly hosts: Pick<HostsService, "sandboxes">;
-	readonly ports?: PortRouter;
 	readonly calls: Pick<BackendCalls, "tierOf">;
 	readonly settings: Pick<BackendSettings, "egressOf">;
 	readonly placements: Pick<BackendPlacements, "placed">;
@@ -87,9 +85,6 @@ export function createBackendMoves(options: BackendMovesOptions): BackendMoves {
 			async move(sandboxId, spec, operationId): Promise<Placement> {
 				const { tier } = await tierOf(sandboxId);
 				if (tier !== "microvm") throw new KantelError("conflict", "Only a microVM moves to another host");
-				// Its ports' exposures end as it boots again, as at any boot: a running sandbox's once it is stopped, as it
-				// serves them until then.
-				if (spec.running !== true) await options.ports?.forget(sandboxId);
 				const wanted = mountsOf(spec.mounts);
 				// What it boots with there: a running one's as its stop said, whatever changed as its first copy was made.
 				let boot: Omit<MoveStopping, "onStopped"> = spec;
@@ -106,7 +101,6 @@ export function createBackendMoves(options: BackendMovesOptions): BackendMoves {
 								onStopping: async (target: string) => {
 									const stopping = await spec.onStopping?.(target);
 									boot = stopping ?? boot;
-									await options.ports?.forget(sandboxId);
 									return stopping?.onStopped;
 								},
 							}

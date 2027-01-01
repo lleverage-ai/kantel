@@ -112,7 +112,7 @@ describe("an exposed port's name", () => {
 
 	it("tells a request to a stopped sandbox's port that it is stopped and why, after the gate, without waking it", async () => {
 		const first = "This port's sandbox, web (sbx_1), is stopped: it went 30 minutes without use (its idle stop).";
-		const page = `${first} Its disk is kept. Whoever runs it can resume it (kantel resume sbx_1, Resume on its page in the Kantel console, or POST /v1/sandboxes/sbx_1/resume), then expose this port again.`;
+		const page = `${first} Its disk is kept. Whoever runs it can resume it (kantel resume sbx_1, Resume on its page in the Kantel console, or POST /v1/sandboxes/sbx_1/resume). This URL works again once it runs and its server is up.`;
 		let stopped = false;
 		const asked: string[] = [];
 		const { router } = setup(undefined, {

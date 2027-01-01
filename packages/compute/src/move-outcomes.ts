@@ -17,11 +17,13 @@ export const MOVE_OUTCOME_UNKNOWN =
 	"The move's outcome can't be told yet: a host it used doesn't answer. The sandbox stays moving until Kantel " +
 	"settles the move with its hosts, and is then on its new host, running, or stopped where it was";
 
-/** What a sandbox's machine, on its way to another host, no longer has: its ports' exposures, and its mounts as made. */
-export const machineLeft = ({ mounts }: Pick<StoredSandbox, "mounts">): Partial<StoredSandbox> => ({
-	ports: [],
-	...(mounts === undefined ? {} : { mounts: pendingMounts(mounts), mountsAt: undefined }),
-});
+/**
+ * What a sandbox's machine, on its way to another host, no longer has: its mounts as made. Its ports stay listed, as
+ * through a stop, and their exposures with them: a request goes to the host it is placed on, which is its new one only
+ * once it runs there.
+ */
+const machineLeft = ({ mounts }: Pick<StoredSandbox, "mounts">): Partial<StoredSandbox> =>
+	mounts === undefined ? {} : { mounts: pendingMounts(mounts), mountsAt: undefined };
 
 /**
  * What changes on a sandbox as its move begins. A running one runs on while its first copy is made, so only its move is

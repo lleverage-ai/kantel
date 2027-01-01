@@ -114,7 +114,7 @@ export function createHostBackend(options: HostBackendOptions): HostBackend {
 	const { settleStart, ...boots } = createBackendBoots({ hosts, now, ...ports, calls, settings, placements });
 
 	const { scheduler, diskSync, ...known } = createBackendHosts({ hosts });
-	const { placedOn, ...moves } = createBackendMoves({ hosts, ...ports, calls, settings, placements });
+	const { placedOn, ...moves } = createBackendMoves({ hosts, calls, settings, placements });
 	const { fetchDisk, ...disks } = createBackendDisks({ hosts, calls, warn });
 
 	return {

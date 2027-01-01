@@ -157,6 +157,10 @@ export const sizingOf = (sandbox: StoredSandbox): Pick<BootOptions, "size" | "sh
 	...(sandbox.shape === undefined ? {} : { shape: sandbox.shape }),
 });
 
+/** The ports a boot keeps exposed as they were: those its sandbox's record lists. */
+export const portsOf = ({ ports }: Pick<StoredSandbox, "ports">): Pick<BootOptions, "ports"> =>
+	ports.length === 0 ? {} : { ports: ports.map(({ port }) => port) };
+
 /** What the commands that ran in a sandbox's memory say once a boot that didn't run, for `why`, lost that memory. */
 const lostMemorySaying = (why: string, { booting, pausedSnapshotId }: StoredSandbox): string =>
 	`kantel: killed: ${why}, and its host let go of ${

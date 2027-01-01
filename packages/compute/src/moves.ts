@@ -15,7 +15,7 @@ import {
 	type Placement,
 	type SandboxBackend,
 } from "./backend.ts";
-import { type Boots, sizingOf } from "./boots.ts";
+import { type Boots, portsOf, sizingOf } from "./boots.ts";
 import { movesOf } from "./capabilities.ts";
 import type { SandboxClaim, SandboxClaims } from "./claims.ts";
 import type { Commands } from "./commands.ts";
@@ -550,6 +550,7 @@ export function createMoves(options: MovesOptions): Moves {
 					eligibleHosts: [hostId],
 					...egress.spec(),
 					...(again.mounts === undefined ? {} : { mounts: backendMounts(again.mounts) }),
+					...portsOf(again),
 				});
 				// A kill made while it was stopped for the move reaches its command now.
 				if (resumes) await sendPendingKills(again, placement).catch(() => undefined);
