@@ -475,6 +475,19 @@ describe.each(STORES)("files a sandbox starts with, %s", timeout, (_name, open) 
 		expect(writes).toEqual([]);
 	});
 
+	it("aren't written over what was made of them since, where their gateway goes as it clones", async () => {
+		const { clock, first, gateway, clones, pieces } = await given([".npmrc"], ["app"]);
+		first.host.clone = () => unheard(CLONED);
+		const { id } = await first.tom.createSandbox(box);
+		await vi.waitFor(() => expect(clones).toEqual(["app"]));
+		const other = gateway();
+		await other.tom.writeFile(id, { path: ".npmrc", content: "changed since" });
+		clock.at += HOUR;
+		await other.sweep();
+		expect((await other.tom.readFile(id, { path: ".npmrc" })).content).toBe("changed since");
+		expect((await pieces(id)).map(({ kind }) => kind)).toEqual(["repos"]);
+	});
+
 	it("are written at the next start where they couldn't be decrypted, and the others left as they are", async () => {
 		const { first, gateway, pieces } = await given([".npmrc"]);
 		// Its deployment's key was changed, and one of the two files saved since.

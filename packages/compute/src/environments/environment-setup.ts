@@ -314,6 +314,32 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 		const left: string[] = [];
 		/** The files each piece couldn't write: all that is left of it, so the next start writes over none of the others. */
 		const unwritten = new Map<string, string[]>();
+		let recorded = 0;
+		/** Takes what is done off the sandbox's record, and leaves what failed for now to its next start. */
+		const record = async () => {
+			if (recorded === done.length + left.length) return;
+			recorded = done.length + left.length;
+			await patchSandbox(sandboxId, (latest) => {
+				/** Whether a piece this didn't finish is the next start's: not one a newer set-up, or another's claim, is at. */
+				const leaves = (item: ProvisionWork) =>
+					left.includes(item.id) &&
+					(item.kind !== "repos"
+						? latest.provisionFence === fence
+						: waited === undefined
+							? !isWaiting(latest, item)
+							: item.waits?.claim?.by === waited.by);
+				const pending = (latest.pendingProvision ?? [])
+					.filter((item) => !done.includes(item.id))
+					// What failed for now no gateway takes up again in this run.
+					.map((item) => {
+						if (!leaves(item)) return item;
+						const paths = unwritten.get(item.id);
+						const rest = paths === undefined ? item : { ...item, kind: "paths" as const, paths };
+						return { ...rest, waits: undefined, leftIn: fenced.startedAt };
+					});
+				return { ...latest, pendingProvision: pending.length === 0 ? undefined : pending };
+			});
+		};
 		for (const item of work) {
 			let finished = true;
 			if (item.kind === "repos") {
@@ -323,6 +349,9 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 					if (authorised !== undefined && !isWaiting(fenced, item)) left.push(item.id);
 					continue;
 				}
+				// Before a clone, which may take long: should this gateway go meanwhile, the files it wrote, which may have been
+				// changed since, aren't written again.
+				await record();
 				for (const winner of resolution.repos.values()) {
 					if (winner.environment.id !== item.environmentId) continue;
 					// Another set-up's by now, or nobody's: none of the rest of it is cloned here.
@@ -347,27 +376,7 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 			}
 			(finished ? done : left).push(item.id);
 		}
-		if (done.length === 0 && left.length === 0) return;
-		await patchSandbox(sandboxId, (latest) => {
-			/** Whether a piece this didn't finish is the next start's: not one a newer set-up, or another's claim, is at. */
-			const leaves = (item: ProvisionWork) =>
-				left.includes(item.id) &&
-				(item.kind !== "repos"
-					? latest.provisionFence === fence
-					: waited === undefined
-						? !isWaiting(latest, item)
-						: item.waits?.claim?.by === waited.by);
-			const pending = (latest.pendingProvision ?? [])
-				.filter((item) => !done.includes(item.id))
-				// What failed for now no gateway takes up again in this run.
-				.map((item) => {
-					if (!leaves(item)) return item;
-					const paths = unwritten.get(item.id);
-					const rest = paths === undefined ? item : { ...item, kind: "paths" as const, paths };
-					return { ...rest, waits: undefined, leftIn: fenced.startedAt };
-				});
-			return { ...latest, pendingProvision: pending.length === 0 ? undefined : pending };
-		});
+		await record();
 	}
 
 	const cloneWaiting: RulesHeld = (sandboxId, how) =>
