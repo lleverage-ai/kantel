@@ -106,8 +106,9 @@ kantel new --type microvm --name first
 
 ```text
 Created sbx_4kq9x2mt (first): microvm default, running.
-  Run a command:  kantel exec sbx_4kq9x2mt -- echo hello
-  Stop it:        kantel stop sbx_4kq9x2mt
+  Run a command:  kantel exec first -- echo hello
+  Open a shell:   kantel ssh first
+  Stop it:        kantel stop first
 ```
 
 Run commands in it, open a shell, and look at its desktop:

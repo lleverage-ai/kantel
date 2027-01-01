@@ -27,6 +27,8 @@ func newCommand() *cli.Command {
 			{Name: "memory", Type: cli.String, Value: "<GB>", Description: "A microVM's memory in GB, in place of --size; with --vcpus"},
 			{Name: "name", Type: cli.String, Value: "<name>", Description: "Default: a generated name"},
 			{Name: "from", Type: cli.String, Value: "<snapshot>", Description: "Start from a snapshot's ID or a saved one's name"},
+			{Name: "template", Type: cli.String, Value: "<template>", Description: "Make a microVM from a template, its name or ID (experimental; kantel template list shows them). " +
+				"Not with --from, --type isolate, --auto-upgrade or --auto-upgrade-from"},
 			imageFlag,
 			{Name: "auto-stop", Type: cli.String, Value: "<time|never>", Description: "Stop by itself this long after it starts, " + cli.TimeUnits + " (default 60)"},
 			{Name: "idle-stop", Type: cli.String, Value: idleStop.Value, Description: idleStop.Description + " (default never)"},
@@ -74,6 +76,10 @@ func newCommand() *cli.Command {
 			"snapshot save) on that machine: kantel new --from monorepo-ci --vcpus 8 --memory 16. A snapshot that\n" +
 			"holds its sandbox's memory (saved with --memory) has that sandbox's machine, and Kantel refuses another.\n" +
 			"Without them, a sandbox from a snapshot is the machine the snapshot was taken of.\n\n" +
+			"--template makes a microVM from one of the account's templates: its image, vCPUs and memory, variables,\n" +
+			"setup and egress grants. --size, or --vcpus and --memory, gives it another machine; its --env variables and\n" +
+			"environments win over the template's variables. It can't go with --from, as a sandbox is made from a\n" +
+			"snapshot or a template, nor with what is an isolate's: --type isolate, --auto-upgrade, --auto-upgrade-from.\n\n" +
 			"--idle-stop stops it once nobody has used it for that long, beside --auto-stop's lifetime: with\n" +
 			"--auto-stop never --idle-stop 30m it runs while people use it, and stops 30 minutes after they stop. Its\n" +
 			"disk is kept; kantel resume starts it again. A request to a hosted port of a stopped sandbox gets a page\n" +
@@ -85,6 +91,7 @@ func newCommand() *cli.Command {
 			{What: "A bigger one, with a name, that stops after 30 minutes unused", Line: "kantel new --vcpus 8 --memory 16 --name ci --idle-stop 30m"},
 			{What: "An isolate, for commands that need no more than a shell, Node.js or Python", Line: "kantel new --type isolate"},
 			{What: "One from a saved snapshot, keeping only its ID for a script", Line: "id=$(kantel new --from monorepo-ci --json | jq -r .id)"},
+			{What: "One from a template, where the deployment has them on", Line: "kantel new --template web-dev"},
 			{What: "One with two environments, where npm wins over backend", Line: "kantel new --env backend --env npm"},
 		},
 		Run: runNew,
@@ -124,12 +131,16 @@ func runNew(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
+	beside := extrasOf(c)
+	defer beside.drop()
+	called := hintsName(c, beside, client, n.body.Account, n.body.Name)
 	var raw json.RawMessage
 	sandbox, err := n.create(c, client, &raw)
 	if err != nil {
 		return err
 	}
-	return reportNew(c, sandbox, raw, exposeNew(c, client, sandbox, n.ports))
+	ref := called(*sandbox)
+	return reportNew(c, sandbox, ref, raw, exposeNew(c, client, sandbox, ref, n.ports))
 }
 
 // newSandbox is what kantel new was asked for.
@@ -145,7 +156,7 @@ type newSandbox struct {
 // newSandboxOf is what kantel new's flags ask for, or a usage error where one is wrong or two don't go together.
 func newSandboxOf(c *cli.Context) (*newSandbox, error) {
 	n := &newSandbox{body: api.CreateSandboxBody{Name: StrPtr(c, "name"), Image: StrPtr(c, "image"), From: StrPtr(c, "from"),
-		Host: StrPtr(c, "on"), Pool: StrPtr(c, "pool"), Wait: api.Ptr(!c.Bool("no-wait"))}}
+		Template: StrPtr(c, "template"), Host: StrPtr(c, "on"), Pool: StrPtr(c, "pool"), Wait: api.Ptr(!c.Bool("no-wait"))}}
 	for _, h := range append(c.List("port"), c.List("host")...) {
 		port, err := hostedPort(h)
 		if err != nil {
@@ -198,6 +209,20 @@ func newMachine(c *cli.Context, body *api.CreateSandboxBody, upgrades bool) erro
 			return err
 		}
 		body.Type = api.Ptr(api.NewSandboxType(typ))
+	}
+	if body.Template != nil {
+		// As Kantel refuses them, before it is asked.
+		switch {
+		case body.From != nil:
+			return cli.Usage("give --template or --from, not both")
+		case body.Image != nil:
+			return cli.Usage("a template names its own image: leave out --image")
+		case typ == "isolate":
+			return cli.Usage("--template makes a microVM, not an isolate")
+		case upgrades:
+			return cli.Usage("--auto-upgrade is an isolate's: --template makes a microVM")
+		}
+		body.Type = api.Ptr(api.NewSandboxTypeMicrovm)
 	}
 	var err error
 	if body.Size, body.Resources, err = shapeOf(c); err != nil || body.Resources == nil {
@@ -285,6 +310,8 @@ func (n *newSandbox) doing() string {
 	}
 	if n.body.From != nil {
 		what += " from " + *n.body.From
+	} else if n.body.Template != nil {
+		what += " from template " + *n.body.Template
 	}
 	return "Starting " + what + "…"
 }
@@ -297,8 +324,9 @@ type newPorts struct {
 	again []string
 }
 
-// exposeNew gives each of a new sandbox's ports its URL. One in error has said so already, and its ports are left.
-func exposeNew(c *cli.Context, client *api.Client, sandbox *api.Sandbox, ports []api.ExposePortBody) newPorts {
+// exposeNew gives each of a new sandbox's ports its URL; ref is what to call the sandbox in a command. One in error has
+// said so already, and its ports are left.
+func exposeNew(c *cli.Context, client *api.Client, sandbox *api.Sandbox, ref string, ports []api.ExposePortBody) newPorts {
 	var done newPorts
 	if sandbox.State == api.SandboxStateError {
 		return done
@@ -316,7 +344,7 @@ func exposeNew(c *cli.Context, client *api.Client, sandbox *api.Sandbox, ports [
 		if done.err == nil {
 			done.err = err
 		}
-		command := fmt.Sprintf("kantel port expose %s %d", sandbox.ID, p.Port)
+		command := fmt.Sprintf("kantel port expose %s %d", ref, p.Port)
 		if p.Public != nil {
 			command += " --public"
 		}
@@ -325,9 +353,9 @@ func exposeNew(c *cli.Context, client *api.Client, sandbox *api.Sandbox, ports [
 	return done
 }
 
-// reportNew prints a new sandbox and its ports' URLs. The sandbox is there whatever became of its ports, so it is printed
-// first, then the first failure and how to try each again.
-func reportNew(c *cli.Context, sandbox *api.Sandbox, raw json.RawMessage, ports newPorts) error {
+// reportNew prints a new sandbox, called ref in the commands to go on with, and its ports' URLs. The sandbox is there
+// whatever became of its ports, so it is printed first, then the first failure and how to try each again.
+func reportNew(c *cli.Context, sandbox *api.Sandbox, ref string, raw json.RawMessage, ports newPorts) error {
 	var value any = sandbox
 	if len(ports.exposed) > 0 {
 		// The sandbox with its ports' URLs beside it.
@@ -336,7 +364,7 @@ func reportNew(c *cli.Context, sandbox *api.Sandbox, raw json.RawMessage, ports 
 		merged["hostedPorts"] = ports.exposed
 		value, raw = merged, nil
 	}
-	c.Emit(raw, value, func() string { return newText(c, *sandbox, ports.exposed) })
+	c.Emit(raw, value, func() string { return newText(c, *sandbox, ref, ports.exposed) })
 	if ports.err != nil {
 		return &cli.Hinted{Err: ports.err, Hint: sandbox.ID + " is made, without a URL for every port. Try again with: " +
 			strings.Join(ports.again, "; ")}
@@ -347,8 +375,9 @@ func reportNew(c *cli.Context, sandbox *api.Sandbox, raw json.RawMessage, ports 
 	return nil
 }
 
-// newText is a new sandbox as a person reads it: what it is, its ports' URLs, and the commands to go on with.
-func newText(c *cli.Context, sandbox api.Sandbox, ports []api.ExposedPort) string {
+// newText is a new sandbox as a person reads it: what it is, its ports' URLs, and the commands to go on with, which call
+// it ref.
+func newText(c *cli.Context, sandbox api.Sandbox, ref string, ports []api.ExposedPort) string {
 	s := c.Style
 	what := fmt.Sprintf("%s (%s): %s%s, %s.", s.Paint(cli.Bold, sandbox.ID), sandbox.Name, KindOf(sandbox), diskOf(sandbox), s.State(StateOf(sandbox)))
 	if sandbox.State == api.SandboxStateError {
@@ -369,12 +398,12 @@ func newText(c *cli.Context, sandbox api.Sandbox, ports []api.ExposedPort) strin
 	for _, p := range ports {
 		line(fmt.Sprintf("Port %d:", p.Port), p.URL)
 	}
-	line("Run a command:", "kantel exec "+sandbox.ID+" -- echo hello")
-	line("Open a shell:", "kantel ssh "+sandbox.ID)
+	line("Run a command:", "kantel exec "+ref+" -- echo hello")
+	line("Open a shell:", "kantel ssh "+ref)
 	if sandbox.Type == api.SandboxTypeIsolate {
-		line("Need more?", "An isolate has no Docker, git or package manager: kantel upgrade "+sandbox.ID+" makes it a microVM")
+		line("Need more?", "An isolate has no Docker, git or package manager: kantel upgrade "+ref+" makes it a microVM")
 	}
-	line("Stop it:", "kantel stop "+sandbox.ID)
+	line("Stop it:", "kantel stop "+ref)
 	return strings.Join(lines, "\n")
 }
 

@@ -150,12 +150,12 @@ kantel new --type microvm --name fix-login-bug --label ticket=PROJ-12
 
 ```
 Created sbx_g2yy5jhyqr (fix-login-bug): microvm default, running.
-  Run a command:  kantel exec sbx_g2yy5jhyqr -- echo hello
-  Open a shell:   kantel ssh sbx_g2yy5jhyqr
-  Stop it:        kantel stop sbx_g2yy5jhyqr
+  Run a command:  kantel exec fix-login-bug -- echo hello
+  Open a shell:   kantel ssh fix-login-bug
+  Stop it:        kantel stop fix-login-bug
 ```
 
-It waits until the sandbox runs; add `--no-wait` to answer at once. If it can't start, such as when the hosts are full, `kantel new` says why and exits `1`; the sandbox is kept, in error, and `kantel resume <sandbox>` tries again. Without `--type`, you get a microVM where a host you may use offers one, or an isolate where none does, and it says so; `--type isolate` asks for an isolate. See [Isolates and microVMs](/sandboxes/types/). `kantel upgrade <sandbox>` turns an isolate into a microVM with the same ID and files when the work needs one, and `kantel new --auto-upgrade` makes an isolate that does it by itself when a command needs it; `--from` and `--auto-upgrade-from` [upgrade it into a snapshot](/sandboxes/types/#upgrade-into-a-snapshot). `--from <snapshot>` starts it from a [saved snapshot](/snapshots/saved/), `--env K=V` sets a variable every command sees, `--env <env>` starts it from an [environment](#environments-and-protected-variables), and `--port 3000` gives a port a URL as soon as it runs.
+It waits until the sandbox runs; add `--no-wait` to answer at once. If it can't start, such as when the hosts are full, `kantel new` says why and exits `1`; the sandbox is kept, in error, and `kantel resume <sandbox>` tries again. Without `--type`, you get a microVM where a host you may use offers one, or an isolate where none does, and it says so; `--type isolate` asks for an isolate. See [Isolates and microVMs](/sandboxes/types/). `kantel upgrade <sandbox>` turns an isolate into a microVM with the same ID and files when the work needs one, and `kantel new --auto-upgrade` makes an isolate that does it by itself when a command needs it; `--from` and `--auto-upgrade-from` [upgrade it into a snapshot](/sandboxes/types/#upgrade-into-a-snapshot). `--from <snapshot>` starts it from a [saved snapshot](/snapshots/saved/), `--template <template>` makes a microVM from a [template](/concepts/#templates) where the deployment has them on (`kantel template list` shows the account's), `--env K=V` sets a variable every command sees, `--env <env>` starts it from an [environment](#environments-and-protected-variables), and `--port 3000` gives a port a URL as soon as it runs.
 
 A microVM's machine is a named size (`--size large`) or a shape of its own (`--vcpus 8 --memory 16`, in GB). Which sizes there are, and what each holds, is up to the hosts: `kantel sizes` lists them, with the most `--vcpus` and `--memory` may ask for. On app.kantel.dev the sizes are `small`, `default` and `large` (4 vCPU, 8 GB); a large monorepo's type-check needs about 16 GB, so ask for that shape. From a snapshot, a sandbox is the machine the snapshot was taken of, unless you give `--size` or `--vcpus` and `--memory`: a snapshot of the disk alone (what `kantel snapshot save` keeps unless you add `--memory`) starts at any of them, as in `kantel new --from monorepo-ci --vcpus 8 --memory 16`. A snapshot that holds its sandbox's memory has that sandbox's machine, and Kantel refuses another before it makes anything.
 
@@ -204,7 +204,7 @@ kantel exec sbx_g2yy5jhyqr -- ls -la "my folder"
 | --- | --- |
 | `--cwd <dir>` | Run it in this directory instead of the sandbox user's home |
 | `--env K=V` | An environment variable for this command. Repeat it for more |
-| `--timeout <seconds>` | Kill it after this long, at most 600; it then exits `124`. Without it (or with `0`) a command has no limit on a microVM. An isolate stops one after 30 seconds unless this allows it longer |
+| `--timeout <time>` | Kill it after this long, in seconds or as `90s` or `5m`, at most `10m`; it then exits `124`. Without it (or with `0`) a command has no limit on a microVM. An isolate stops one after 30 seconds unless this allows it longer |
 | `-d`, `--detach` | Start it, print its ID and answer at once, with no time limit: for servers and long jobs |
 | `--stdin` | Send your terminal's input to the command: UTF-8 text only. Anything else is refused before the command starts; copy it in with `kantel scp` |
 
@@ -362,12 +362,13 @@ When Kantel can't be reached, or a proxy in front of it fails (a 502, 503 or 504
 | --- | --- |
 | Signing in | `login [--key-stdin] [--no-browser] [--wait] [--account-key]`, `logout`, `whoami`, `token list`, `token create [--preset] [--scope]… [--only <account>]…`, `token revoke` |
 | [Accounts and organisations](/accounts/organisations/) | `org list`, `org use <account>`, `org show`, `org create [--visibility] [--use]`, `org join`, `org set`, `org usage [--days]`, `org leave --yes`, `org delete --yes`, `member list`, `member role`, `member rm`, `invite list`, `invite create [--email] [--role]`, `invite revoke` |
-| [Sandboxes](/sandboxes/lifecycle/) | `new [--size S \| --vcpus N --memory GB]`, `sizes`, `list [--all] [--mine] [--every-account]`, `info`, `start`, `stop [--pause] [--no-wait]`, `resume`, `recover`, `restart --latest --yes`, `fork [--count N]`, `delete --yes`, `extend <sandbox> <minutes>`, `rename <sandbox> <name>`, `usage` |
-| [Commands](/sandboxes/commands-and-files/) | `exec [-d] [--timeout <s>]`, `attach`, `ps`, `kill` |
+| [Sandboxes](/sandboxes/lifecycle/) | `new [--size S \| --vcpus N --memory GB] [--from <snapshot> \| --template <template>]`, `sizes`, `list [--all] [--mine] [--every-account]`, `info`, `start`, `stop [--pause] [--no-wait]`, `resume`, `recover`, `restart --latest --yes`, `fork [--count N]`, `delete --yes`, `extend <sandbox> <minutes>`, `rename <sandbox> <name>`, `usage` |
+| [Commands](/sandboxes/commands-and-files/) | `exec [-d] [--timeout <time>]`, `attach`, `ps`, `kill` |
 | [Files](/sandboxes/commands-and-files/) | `scp [-r]`, `push`, `sync --git`, `files ls`, `files cat`, `files put`, `files get`, `files rm` |
 | [GitHub Actions runners](/sandboxes/github-runners/) | `runners list`, `runners show [github]`: the queue, the runners and why jobs wait |
 | [Ports](/sandboxes/public-ports/), [SSH](/sandboxes/ssh/), [desktop and browser](/sandboxes/desktop-and-browser/) | `host <sandbox> <port>`, `port list`, `port hide`, `ssh`, `desktop`, `browser` |
 | [Snapshots](/snapshots/history/) | `snapshot list`, `info <id or name>`, `take`, `save <sandboxId> <name> [--label k=v]…`, `files`, `rm <id or name> --yes` |
+| [Templates](/concepts/#templates) (experimental) | `template list`: what `kantel new --template` makes microVMs from |
 | [Environments](/sandboxes/environments/) and [egress](/sandboxes/egress-proxy/) | `env list`, `env create`, `env show`, `env delete --yes`, `env set [--protected] [--bind …] [--value-stdin] [--keep-value]`, `env unset`, `env file`, `env file rm`, `env repo add`, `env repo rm`, `env grant`, `env grant rm`, `egress [--denied]`, `grant`, `grant rm` |
 | [API keys](/accounts/api-keys/) | `key list`, `key create`, `key rotate`, `key revoke` |
 | [Webhooks](/monitoring/webhooks/), events and [OpenTelemetry](/monitoring/opentelemetry/) | `webhook list`, `webhook create`, `webhook rm`, `webhook test`, `events`, `telemetry get`, `telemetry set`, `telemetry rm` |

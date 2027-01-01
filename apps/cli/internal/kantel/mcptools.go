@@ -216,11 +216,13 @@ var mcpTools = []mcpTool{
 		Description: "Create a sandbox and wait until it runs; answers it, with its id. " + choosingAType +
 			" Stop it with sandbox_stop when you are done.",
 		Schema: schema(slices.Concat(properties{
-			enum("type", "isolate or microvm. Needed unless from names a snapshot, whose type it takes.", sandboxTypes),
+			enum("type", "isolate or microvm. Needed unless from names a snapshot, whose type it takes, or template a template, which makes a microvm.", sandboxTypes),
 			enum("size", "A microVM's size; default the deployment's.", Sizes),
 		}, shapeProps(" From a snapshot, its disk grown to this."), properties{
 			str("name", "Default: a generated name."),
 			str("from", "Start from this snapshot: its ID, or a saved snapshot's name."),
+			str("template", "Make a microvm from this template of the account's, a name or ID the user gives you: its image, size, variables, "+
+				"setup and grants. Not with from, type isolate or autoUpgrade."),
 			retiredImage,
 			integer("autoStopMinutes", "Stop by itself this many minutes after starting; default 60.", intp(1), nil),
 			integer("idleStopMinutes", "Also stop by itself once it has gone this many minutes without use: no command, SSH, desktop, browser or "+
@@ -238,13 +240,13 @@ var mcpTools = []mcpTool{
 		Annotations: toolAnnotations{Title: "Create a sandbox", ReadOnlyHint: boolp(false), DestructiveHint: boolp(false), IdempotentHint: boolp(false)},
 		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {
 			body := api.CreateSandboxBody{
-				Account: accountPtr(t.account), Name: a.optText("name"), From: a.optText("from"), Image: a.optText("image"),
+				Account: accountPtr(t.account), Name: a.optText("name"), From: a.optText("from"), Template: a.optText("template"), Image: a.optText("image"),
 				Labels: a.optStrings("labels"), Env: a.optStrings("env"), Host: a.optText("host"), Wait: api.Ptr(true),
 			}
 			// The API makes an isolate when no type is given, which an agent that left it out rarely wants: it has to
-			// choose. A null from is no snapshot either.
+			// choose. A null from is no snapshot either, and a template makes a microVM.
 			v := a.optChoice("type", sandboxTypes)
-			if v == nil && body.From == nil {
+			if v == nil && body.From == nil && body.Template == nil {
 				return toolResult{}, &argumentError{"type is required: microvm for anything touching code, a runtime or a server; " +
 					"isolate only for HTTP calls and text or JSON work."}
 			}

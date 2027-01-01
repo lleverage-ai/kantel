@@ -134,7 +134,19 @@ func TestExecExitsZeroOr124(t *testing.T) {
 		return command(map[string]any{"state": "timed_out", "exitCode": nil})
 	}}})
 	eq(t, "plain exit", plain.Code, 124)
-	contains(t, "plain stderr", plain.Stderr, "timed out and was killed: an isolate, or a host with an old kantel-host, has a limit of its own. kantel exec --timeout <seconds>")
+	contains(t, "plain stderr", plain.Stderr, "timed out and was killed: an isolate, or a host with an old kantel-host, has a limit of its own. kantel exec --timeout <time> allows it longer, up to 10m")
+}
+
+func TestExecTakesItsTimeoutInAnyUnit(t *testing.T) {
+	for given, want := range map[string]any{"300": 300000.0, "90s": 90000.0, "5m": 300000.0, "10m": 600000.0, "0": nil, "0m": nil} {
+		r := run(t, []string{"exec", "sbx_test1", "--timeout", given, "--", "true"}, opts{routes: routes{commands: func(call) any { return command(nil) }}})
+		eq(t, given+" exit", r.Code, 0)
+		eq(t, given, r.Calls[0].Body["timeoutMs"], want)
+	}
+	r := run(t, []string{"exec", "sbx_test1", "--timeout", "soon", "--", "true"}, opts{})
+	eq(t, "refused", r.Code, 2)
+	contains(t, "why", r.Stderr, `--timeout must be a time, in seconds, or as 90s or 5m, not "soon"`)
+	eq(t, "calls", len(r.Calls), 0)
 }
 
 func TestExecJSONKeepsItsExitCode(t *testing.T) {

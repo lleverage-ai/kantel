@@ -67,6 +67,38 @@ func TestMinutes(t *testing.T) {
 	}
 }
 
+// A bare number is in the flag's own unit, and a time with a unit must come to a whole number of it.
+func TestTimesInOtherUnits(t *testing.T) {
+	type reader = func(value, what string, min int64) (int64, error)
+	for name, c := range map[string]struct {
+		read  reader
+		min   int64
+		given map[string]int64
+		bad   []string
+		says  string
+	}{
+		"seconds": {Seconds, 0, map[string]int64{"0": 0, "300": 300, "90s": 90, "5m": 300, "10m": 600, "1h": 3600},
+			[]string{"", "5 m", "1.5m", "-1", "5M", "9223372036854775807m"}, "--x must be a time, in seconds, or as 90s or 5m, not "},
+		"hours": {Hours, 1, map[string]int64{"168": 168, "12h": 12, "7d": 168, "120m": 2},
+			[]string{"0", "90m", "3600s", "never"}, "--x must be a time of at least 1 h, in whole hours, or as 12h or 7d, not "},
+		"days": {Days, 1, map[string]int64{"30": 30, "30d": 30, "48h": 2},
+			[]string{"0", "0d", "36h", "86400s"}, "--x must be a time of at least 1 d, in whole days, or as 48h or 30d, not "},
+	} {
+		for given, want := range c.given {
+			if got, err := c.read(given, "--x", c.min); err != nil || got != want {
+				t.Errorf("%s %s: %d, %v", name, given, got, err)
+			}
+		}
+		for _, given := range c.bad {
+			_, err := c.read(given, "--x", c.min)
+			var refused *Error
+			if !errors.As(err, &refused) || refused.Exit != ExitUsage || refused.Message != c.says+`"`+given+`"` {
+				t.Errorf("%s %q: %v", name, given, err)
+			}
+		}
+	}
+}
+
 func TestNearest(t *testing.T) {
 	words := []string{"new", "list", "info", "snapshot", "sizes", "stop", "start"}
 	for typed, want := range map[string]string{"nwe": "new", "lsit": "list", "snap": "snapshot", "stpo": "stop"} {

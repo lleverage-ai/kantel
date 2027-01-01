@@ -55,9 +55,9 @@ kantel new --name first
 
 ```text
 Created sbx_4kq9x2mt (first): microvm default, 20 GB disk, running.
-  Run a command:  kantel exec sbx_4kq9x2mt -- echo hello
-  Open a shell:   kantel ssh sbx_4kq9x2mt
-  Stop it:        kantel stop sbx_4kq9x2mt
+  Run a command:  kantel exec first -- echo hello
+  Open a shell:   kantel ssh first
+  Stop it:        kantel stop first
 ```
 
 This is a microVM, a full Linux machine, because your host can run one. `--type isolate` asks for an [isolate](/sandboxes/types/) instead, which starts in milliseconds and does less. You can also press **New** on the console's **Sandboxes** page. Run commands in it, open a shell, and look at its desktop:

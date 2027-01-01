@@ -1097,6 +1097,13 @@ func TestMCPCreatesWithEnvironments(t *testing.T) {
 	eq(t, "calls", len(f.fake.Calls()), 2)
 }
 
+// A template makes a microVM, so no type need be said.
+func TestMCPCreatesFromATemplate(t *testing.T) {
+	f := newMCPFixture(t, 5*time.Millisecond)
+	f.handle(t, toolCall(1, "sandbox_create", map[string]any{"template": "web-dev"}), nil)
+	eq(t, "body", string(f.fake.Calls()[0].Raw), `{"template":"web-dev","wait":true}`)
+}
+
 func TestMCPReadsACommandsOutputFromAnOffset(t *testing.T) {
 	const kept = "0123456789é"
 	size := int64(len(kept))
