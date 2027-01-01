@@ -14,7 +14,7 @@ import { Badge } from "../primitives/status.tsx";
 import { type EgressGrant, HTTP_METHODS, type HttpMethod } from "./compute-model.ts";
 import { useDialogChange } from "./dialog-change.ts";
 import { hostProblem, pathProblem, splitList } from "./egress/egress-rules.ts";
-import type { GrantsChange } from "./egress/grants-write.ts";
+import { type GrantsChange, withoutGrant } from "./egress/grants-write.ts";
 import { cellMono, cellSub, messageOf, RulesPending, SectionHeading, TableFrame, table, td, th } from "./parts.tsx";
 
 let newGrants = 0;
@@ -134,9 +134,8 @@ export function GrantsSection({
 												busy={busy === grant.id}
 												disabled={saving}
 												onClick={() =>
-													void save((newest) => newest.filter((entry) => entry.id !== grant.id), grant.id).catch(
-														(caught: unknown) =>
-															setFailure(messageOf(caught, "Kantel couldn't save the grants. Try again.")),
+													void save(withoutGrant(grant), grant.id).catch((caught: unknown) =>
+														setFailure(messageOf(caught, "Kantel couldn't save the grants. Try again.")),
 													)
 												}
 											/>
