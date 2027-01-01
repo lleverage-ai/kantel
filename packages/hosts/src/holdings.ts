@@ -21,13 +21,22 @@ import type { HostStore } from "./store.ts";
  * What a host's last capacity report says of a version of a disk store object: when Kantel received the report (absent
  * with none), whether the host holds the version, and its fetch there as listed, `queued`, `running` or `failed` with
  * its error. Without `fetch`, the report lists no fetch of it, or says nothing of fetches (a host that doesn't fetch, or
- * from before it said).
+ * from before it said). `gone`: the host is revoked, or there is none such, so nothing comes of its fetch.
  */
 export interface HostObjectFetch {
 	readonly at?: number;
 	readonly held: boolean;
+	readonly gone?: true;
 	readonly fetch?: HostFetchProgress;
 }
+
+/**
+ * How old a report may be for a host connected here to be answered for by it, without a read of the store: two of its
+ * heartbeats, so one whose link has gone quiet, or who is at another gateway by now, is read.
+ */
+const SAID_HERE_MS = 30_000;
+/** How long what was read of a host is answered to every other create that asks: just under their poll. */
+const READ_SHARED_MS = 900;
 
 /** A connected host's last capacity report's sticky disk holdings (`HostCapacity.stickyDisks`). */
 export interface HostStickyReport {
@@ -59,19 +68,23 @@ export interface Holdings {
 	 */
 	diskFetch(hostId: string, params: HostDiskFetchParams, call?: Pick<HostCallOptions, "timeoutMs">): Promise<number>;
 	/**
-	 * What a host's last capacity report, as kept, says of a version of a disk store object (`HostObjectFetch`): whether
+	 * What a host's last capacity report says of a version of a disk store object (`HostObjectFetch`): whether
 	 * it holds it (`HostCapacity.holdings`), as a fetch it was told of has arrived once it does, and how its fetch goes
-	 * (`HostCapacity.fetches`).
+	 * (`HostCapacity.fetches`). Of a host connected here it asks nothing of the store; of any other, one read a second at
+	 * most, however many creates wait on it.
 	 */
 	objectFetch(hostId: string, kind: HostObjectKind, objectId: string, version: string): Promise<HostObjectFetch>;
 	/** What a hello says it holds, for the heartbeats after it that leave out what hasn't changed. */
-	onHello(hostId: string, capacity: HostCapacity): void;
-	withCarriedHoldings(hostId: string, capacity: HostCapacity): HostCapacity;
+	onHello(hostId: string, capacity: HostCapacity, at: number): void;
+	withCarriedHoldings(hostId: string, capacity: HostCapacity, at: number): HostCapacity;
 	recordHoldings(hostId: string, at: number, capacity: HostCapacity): void;
 	onDisconnected(hostId: string): void;
 }
 
 type SaidHoldings = Pick<HostCapacity, "stickyDisks" | "holdings" | "fetches">;
+
+/** What a host said it holds, and when Kantel received that: absent for one that hasn't said. */
+type SaidAt = SaidHoldings & { readonly at?: number };
 
 /** What a report says a host holds, and for what it leaves out as unchanged, what the one `before` it said. */
 export function holdingsOf(capacity: HostCapacity, before?: SaidHoldings): SaidHoldings {
@@ -96,11 +109,27 @@ export function createHoldings(options: HoldingsOptions): Holdings {
 	 */
 	const holdingsRecorded = new Map<string, Promise<void>>();
 	/** Last reported holdings per connected host, carried forward on heartbeats that omit unchanged holdings. */
-	const lastHoldings = new Map<string, SaidHoldings>();
-	const withCarriedHoldings = (hostId: string, capacity: HostCapacity): HostCapacity => {
+	const lastHoldings = new Map<string, SaidHoldings & { readonly at: number }>();
+	const withCarriedHoldings = (hostId: string, capacity: HostCapacity, at: number): HostCapacity => {
 		const carried = { ...capacity, ...holdingsOf(capacity, lastHoldings.get(hostId)) };
-		lastHoldings.set(hostId, holdingsOf(carried));
+		lastHoldings.set(hostId, { ...holdingsOf(carried), at });
 		return carried;
+	};
+
+	/** What the store has of hosts not connected here, each read shared for `READ_SHARED_MS`. */
+	const reads = new Map<string, Promise<SaidAt | "gone">>();
+	const readHoldings = (hostId: string): Promise<SaidAt | "gone"> => {
+		const shared = reads.get(hostId);
+		if (shared !== undefined) return shared;
+		const reading = store.getHost(hostId).then((host) => {
+			if (host === undefined || host.revoked) return "gone";
+			const capacity = storedCapacity(host.capacity);
+			if (capacity === undefined) return {};
+			return { ...holdingsOf(capacity), ...(host.capacityAt === undefined ? {} : { at: host.capacityAt }) };
+		});
+		reads.set(hostId, reading);
+		setTimeout(() => reads.delete(hostId), READ_SHARED_MS);
+		return reading;
 	};
 	const recordHoldings = (hostId: string, at: number, capacity: HostCapacity) => {
 		const link = compute.link;
@@ -126,8 +155,8 @@ export function createHoldings(options: HoldingsOptions): Holdings {
 	};
 
 	return {
-		onHello(hostId, capacity) {
-			lastHoldings.set(hostId, holdingsOf(capacity));
+		onHello(hostId, capacity, at) {
+			lastHoldings.set(hostId, { ...holdingsOf(capacity), at });
 		},
 		withCarriedHoldings,
 		recordHoldings,
@@ -139,17 +168,18 @@ export function createHoldings(options: HoldingsOptions): Holdings {
 			await onHost(hostId, HostMethods.stickyDelete, { diskId, ...(version === undefined ? {} : { version }) });
 		},
 		async objectFetch(hostId, kind, objectId, version) {
-			const host = await store.getHost(hostId);
-			const capacity = storedCapacity(host?.capacity);
+			const here = lastHoldings.get(hostId);
+			const said = here !== undefined && clock.now() - here.at < SAID_HERE_MS ? here : await readHoldings(hostId);
+			if (said === "gone") return { held: false, gone: true };
 			const held =
-				capacity?.holdings?.[kind]?.some(
+				said.holdings?.[kind]?.some(
 					(each) => each.objectId === objectId && each.versions.some((stored) => stored.version === version),
 				) === true;
-			const fetch = capacity?.fetches?.find(
+			const fetch = said.fetches?.find(
 				(each) => each.kind === kind && each.objectId === objectId && each.version === version,
 			);
 			return {
-				...(capacity === undefined || host?.capacityAt === undefined ? {} : { at: host.capacityAt }),
+				...(said.at === undefined ? {} : { at: said.at }),
 				held,
 				...(fetch === undefined ? {} : { fetch }),
 			};

@@ -360,7 +360,7 @@ export function createSnapshotCopyKeeping(
 		const limit = host?.savedSnapshotBytesLimit ?? Number.POSITIVE_INFINITY;
 		const kept = besides(pass.usage.get(accountId) ?? new Map(), hostId, ref);
 		throw kept + fullSize(snapshot) > limit
-			? noRoomFor(`the host ${hostId}`, limit, kept, fullSize(snapshot))
+			? noRoomFor("a host that could fetch this one", limit, kept, fullSize(snapshot))
 			: new KantelError("unavailable", "Counting what the account has saved there took too long");
 	}
 
