@@ -5,6 +5,7 @@
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import type { AccountFence } from "./accounts/account-fence.ts";
 import { encodeGrantee, type Principal } from "./auth.ts";
 import {
@@ -340,8 +341,9 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 			await store.sandboxes.update(sandboxId, (latest) =>
 				latest.state === "error" && ours(latest) ? { ...latest, upgrading: undefined } : undefined,
 			);
-		} catch {
+		} catch (error) {
 			// Deleted meanwhile, or its store away: an upgrade still on the record is the sweep's to settle.
+			loggedAs("undoing an upgrade", sandboxId)(error);
 		}
 	}
 
@@ -426,13 +428,15 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 		}
 		// Its isolate's exposed ports, on the microVM, where a caller who may open them asked.
 		if (by !== undefined && latest.ports.length > 0 && mayUse(by.principal, "access", by.role)) {
-			await copyPorts(committed, latest.ports, encodeGrantee(by.principal)).catch(() => undefined);
+			await copyPorts(committed, latest.ports, encodeGrantee(by.principal)).catch(
+				loggedAs("copying ports", committed.id),
+			);
 		}
 		if (committed.pendingProvision !== undefined) {
 			const authorised = environments.filter(
 				(environment) => environment.repos.length === 0 || (by !== undefined && mayUse(by.principal, "exec", by.role)),
 			);
-			await provision(committed.id, authorised).catch(() => undefined);
+			await provision(committed.id, authorised);
 		}
 		return (await store.sandboxes.get(sandboxId)) ?? committed;
 	}

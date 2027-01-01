@@ -5,7 +5,9 @@
  * are batched per account and sent on `flush` (a timer's, or a test's), to the endpoint, headers and signals the account
  * set (`PutTelemetryBody`); the outcome is kept as the export's `lastExport`.
  */
+
 import type { computeSchema } from "@kantel/api";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import { createOutbound, type Outbound } from "./outbound.ts";
 import type { ComputeStore, StoredTelemetry } from "./store.ts";
 import { createStoredSecrets, type StoredSecrets } from "./stored-secrets.ts";
@@ -428,7 +430,8 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 			const waiting = [...unsent.take(accountId), ...(readings.get(accountId) ?? [])];
 			readings.delete(accountId);
 			sent = (await send(accountId, "metrics", waiting, otlpMetrics, unsent.putBack)) ?? sent;
-		} catch {
+		} catch (error) {
+			loggedAs("a telemetry export", accountId)(error);
 			// One that can't be sent, or whose account closed meanwhile, holds up no other.
 		} finally {
 			if (sent !== undefined) {
@@ -466,7 +469,7 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 		start(intervalMs = 60_000) {
 			if (timer !== undefined) return;
 			timer = setInterval(() => {
-				exporter.flush().catch(() => undefined);
+				exporter.flush().catch(loggedAs("the telemetry export"));
 			}, intervalMs);
 			(timer as { unref?: () => void }).unref?.();
 		},

@@ -4,6 +4,7 @@
  * each host, so one that says nothing new asks nothing of the store.
  */
 
+import { loggedAs } from "@kantel/contracts/failure-log";
 import { type ComputeStore, diskHolderId, type StoredDiskHolder, type StoredHost } from "../store.ts";
 import type { DiskFetches } from "./disk-fetches.ts";
 import { versionKey } from "./disk-objects.ts";
@@ -250,7 +251,10 @@ export function createDiskHoldings(options: DiskHoldingsOptions): DiskHoldings {
 			const { hold, release, orphans, nowHeld, unsettled, dueAt } = await changesOf(hostId, at, parts, current);
 			const changed = hold.length > 0 || release.length > 0;
 			if (changed) await store.diskHolderWrites.reconcile(hostId, at, { hold, release });
-			for (const objectId of orphans) await options.deleteSnapshotCopy?.(hostId, objectId).catch(() => undefined);
+			for (const objectId of orphans)
+				await options
+					.deleteSnapshotCopy?.(hostId, objectId)
+					.catch(loggedAs("deleting a spare snapshot copy", objectId));
 			for (const ref of nowHeld) snapshotHeld(ref);
 			if (unsettled) lastApplied.delete(hostId);
 			else lastApplied.set(hostId, { fingerprint, retryAt: Math.min(at + HOLDINGS_RECONCILE_MS, dueAt) });

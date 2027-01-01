@@ -2,6 +2,7 @@
  * Welcomes and mesh peers sent again to connected hosts, each read afresh and sent in turn, so an older one never lands
  * after a newer one.
  */
+import { loggedAs } from "@kantel/contracts/failure-log";
 import type { HostHub } from "./hub.ts";
 import { type Connection, type HubConnections, send } from "./hub-connections.ts";
 import type { HostMeshPeer, HostWelcome } from "./protocol.ts";
@@ -38,7 +39,8 @@ export function createHubWelcomes(options: HubWelcomesOptions, { held }: Pick<Hu
 			try {
 				const welcome = await read(connection.hostId);
 				send(connection, { type: "welcome", welcome });
-			} catch {
+			} catch (error) {
+				loggedAs("sending a host its settings again", connection.hostId)(error);
 				// A host revoked meanwhile is disconnected by its revoke.
 			}
 		});
@@ -56,7 +58,8 @@ export function createHubWelcomes(options: HubWelcomesOptions, { held }: Pick<Hu
 			try {
 				const peers = await read(connection.hostId);
 				if (peers !== undefined) send(connection, { type: "mesh.peers", peers });
-			} catch {
+			} catch (error) {
+				loggedAs("sending a host its settings again", connection.hostId)(error);
 				// A host revoked meanwhile is disconnected by its revoke.
 			}
 		});

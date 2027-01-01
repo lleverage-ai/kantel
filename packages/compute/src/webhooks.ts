@@ -16,6 +16,7 @@
  */
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import { NEVER, wakeFor } from "./due.ts";
 import { createOutbound, type Outbound, type OutboundResult } from "./outbound.ts";
 import {
@@ -348,7 +349,7 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 		timer = setTimeout(
 			() => {
 				timerAt = NEVER;
-				dispatcher.drain().catch(() => undefined);
+				dispatcher.drain().catch(loggedAs("the webhooks' drain"));
 			},
 			Math.max(0, at - now()),
 		);
@@ -392,8 +393,9 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 				// Cleared even when nothing was queued (no webhook wants it now, or its event has gone with its account), but only
 				// as this claim left it: one stored again since is its own gateway's to clear.
 				await store.eventOutbox.deleteIf(record.id, (current) => current.claimedUntil === claimed.claimedUntil);
-			} catch {
+			} catch (error) {
 				// Left for a later drain, once its claim has lapsed.
+				loggedAs("queueing webhooks", record.id)(error);
 			}
 		}
 		return { acted: true };
@@ -423,8 +425,9 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 			if (claimed === undefined) return undefined;
 			const done = await attempt(claimed, false, webhook);
 			return done.state === "pending" ? (done.nextAttemptAt ?? 0) : NEVER;
-		} catch {
+		} catch (error) {
 			// Left for a later drain once its claim lapses.
+			loggedAs("a webhook delivery", delivery.id)(error);
 			return undefined;
 		}
 	}
@@ -588,7 +591,7 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 			if (deliveries.length > 0) await store.eventOutbox.delete(event.id);
 			if (started && made.length > 0) {
 				// One under way may have read what is due before these were there: they are the next's.
-				if (activeDrain === undefined) dispatcher.drain().catch(() => undefined);
+				if (activeDrain === undefined) dispatcher.drain().catch(loggedAs("the webhooks' drain"));
 				else wakeAt(now() + DRAIN_AGAIN_MS);
 			}
 			return made;
@@ -646,7 +649,7 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 
 		start() {
 			started = true;
-			dispatcher.drain().catch(() => undefined);
+			dispatcher.drain().catch(loggedAs("the webhooks' drain"));
 		},
 
 		stop() {

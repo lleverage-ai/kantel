@@ -133,10 +133,7 @@ export function createSweep(options: SweepOptions): Sweep {
 			if (pending.has(sandbox.id)) continue;
 			if (sandbox.state === "starting") {
 				if (dueOf(sweepSummaryOf(sandbox)).settleStart <= at) {
-					keepGoing(
-						settleStuckStart(sandbox).catch(() => undefined),
-						"settle-start",
-					);
+					keepGoing(settleStuckStart(sandbox), "settle-start", sandbox.id);
 				}
 				continue;
 			}

@@ -4,6 +4,7 @@
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { isKantelError, KantelError, sandboxNameEnding } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import type { AccountFence } from "./accounts/account-fence.ts";
 import { actingAccount, encodeGrantee, type Principal, requireScope } from "./auth.ts";
 import type { SandboxBackend, SandboxTemplateBoot } from "./backend.ts";
@@ -365,7 +366,7 @@ export function createCreates(options: CreatesOptions): Creates {
 			// Queued with the boot, so a call after the create (an exec, a stop) finds the files and repositories there.
 			if (booted?.state === "running" && plan.environments.length > 0) {
 				// As read when the call was authorised, not as they may be now.
-				await provision(booted.id, plan.environments).catch(() => undefined);
+				await provision(booted.id, plan.environments);
 			}
 			return booted;
 		});
@@ -551,12 +552,14 @@ export function createCreates(options: CreatesOptions): Creates {
 			// An environment attached to its source while stopped: its files and repositories, which the copied disk
 			// never had.
 			if ((booted.pendingProvision?.length ?? 0) > 0) {
-				const provisioning = await provisionedAgain(principal, role, booted, true).catch(() => undefined);
-				if (provisioning !== undefined) await provision(booted.id, provisioning.environments).catch(() => undefined);
+				const provisioning = await provisionedAgain(principal, role, booted, true).catch(
+					loggedAs("environment set-up", booted.id),
+				);
+				if (provisioning !== undefined) await provision(booted.id, provisioning.environments);
 			}
 			// Best effort, as each port is: a failure here (its records' store down, say) leaves this fork running without
 			// them.
-			if (fork.capabilities.ports) await copyPorts(booted, ports, grantee).catch(() => undefined);
+			if (fork.capabilities.ports) await copyPorts(booted, ports, grantee).catch(loggedAs("copying ports", booted.id));
 		};
 		const leased = forks.map((fork) => ({ fork, lease: claims.keep("booting", fork) }));
 		return track([source.id, ...forks.map((fork) => fork.id)], async () => {

@@ -6,6 +6,7 @@
  */
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import { type BootOptions, isStartedCold, type Placement, type SandboxBackend } from "./backend.ts";
 import {
 	failedBootOutcome,
@@ -265,7 +266,7 @@ export function createBoots(options: BootsOptions): Boots {
 	): Promise<StoredSandbox | undefined> {
 		const booted = await boot(began, run, { sent, written: began });
 		if (booted?.state === "running" && provisioning !== undefined)
-			await provision(booted.id, provisioning.environments).catch(() => undefined);
+			await provision(booted.id, provisioning.environments);
 		return booted;
 	}
 
@@ -323,7 +324,7 @@ export function createBoots(options: BootsOptions): Boots {
 			const becomes = unpublishedMachine(began, result.lost);
 			if (becomes !== "left") {
 				const only = becomes === "attempt destroyed" ? { attempt: began.lifecycle ?? 0 } : undefined;
-				await backend.destroy(began.id, only).catch(() => undefined);
+				await backend.destroy(began.id, only).catch(loggedAs("destroying an unpublished machine", began.id));
 			}
 			return undefined;
 		}
@@ -345,7 +346,7 @@ export function createBoots(options: BootsOptions): Boots {
 			}
 			const memoryDropping = memoryLetGo(current, { bootedCold: true });
 			return memoryDropping === undefined ? undefined : { ...current, memoryDropping };
-		}).catch(() => undefined);
+		}).catch(loggedAs("keeping that memory went", began.id));
 
 	/** Leaves the sandbox of a boot that failed as `failedBootOutcome` says, and answers it where that is in `error`. */
 	async function bootFailed(began: StoredSandbox, error: unknown): Promise<StoredSandbox | undefined> {

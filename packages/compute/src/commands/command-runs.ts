@@ -1,6 +1,7 @@
 /** One run of a command in a running sandbox, from its record to its end. */
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import type { AccountFence } from "../accounts/account-fence.ts";
 import type { Activity } from "../activity.ts";
 import type { Principal } from "../auth.ts";
@@ -189,7 +190,7 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 			if (latestSandbox === undefined) throw notFound("sandbox");
 			running = await requireRunning(principal, latestSandbox, current);
 		} catch (error) {
-			await store.commands.delete(command.id).catch(() => undefined);
+			await store.commands.delete(command.id).catch(loggedAs("forgetting a command never run", command.id));
 			throw error;
 		}
 		const generation = running.memoryDropped?.generation ?? 0;

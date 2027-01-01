@@ -11,6 +11,7 @@ import {
 	type SignedInComputeRoutes,
 } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import { type Principal, requireScope } from "../auth.ts";
 import type { ComputeService } from "../service-types.ts";
 import { reportsOwn, takenHere } from "../snapshots/snapshot-refs.ts";
@@ -73,7 +74,7 @@ export function createImagePatching(options: ImagePatchingOptions): ImagePatchin
 	let baseIndex: BaseImageIndex | undefined;
 	const refreshBase = async (): Promise<void> => {
 		if (options.baseImages === undefined) return;
-		baseIndex = (await options.baseImages.index().catch(() => undefined)) ?? baseIndex;
+		baseIndex = (await options.baseImages.index().catch(loggedAs("reading the base image index"))) ?? baseIndex;
 	};
 	const requireImagePatching = (): BaseImages => {
 		if (options.baseImages === undefined) {

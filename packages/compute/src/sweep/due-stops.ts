@@ -2,6 +2,7 @@
  * Stops that are due, begun by a sweep: those past their time or idle, and those a gateway went before making, handed back
  * to be made again. Making one is `stops.ts`'s; nothing is kept here.
  */
+import { loggedAs } from "@kantel/contracts/failure-log";
 import { NEVER } from "../due.ts";
 import type { SandboxRecords } from "../sandbox-records.ts";
 import type { Stops } from "../stops.ts";
@@ -63,7 +64,9 @@ export function createDueStops(options: DueStopsOptions): DueStops {
 		const timeUp = sandbox.stopsAt !== undefined && sandbox.stopsAt <= at;
 		const reason = sandbox.stopFor ?? (timeUp ? AUTO_STOP_REASON : IDLE_STOP_REASON);
 		const keepMemory = sandbox.stopAsked?.keepMemory === true;
-		const began = await beginStop(sandbox, { keepMemory, reason, still: due, handBack: true }).catch(() => undefined);
+		const began = await beginStop(sandbox, { keepMemory, reason, still: due, handBack: true }).catch(
+			loggedAs("a due stop", sandbox.id),
+		);
 		if (began !== undefined) keepGoing(began.work, "auto-stop");
 		return began;
 	}
@@ -88,7 +91,7 @@ export function createDueStops(options: DueStopsOptions): DueStops {
 							current.state === "stopping" && current.stopClaimedAt === undefined
 								? { ...current, stopClaimedAt: at }
 								: undefined,
-						).catch(() => undefined);
+						).catch(loggedAs("leasing a stop", summary.id));
 						if (leased !== undefined) latestSummaries.set(summary.id, sweepSummaryOf(leased));
 					}
 					await reconcileSigningIfDue(scan, summary);
@@ -114,7 +117,7 @@ export function createDueStops(options: DueStopsOptions): DueStops {
 						reason: current.health === "unresponsive" ? current.reason : undefined,
 					}),
 					marker,
-				).catch(() => undefined);
+				).catch(loggedAs("handing back a stop", summary.id));
 				if (handedBack !== undefined && "moved" in handedBack) {
 					if (state === "starting") handedBackStarting.add(summary.id);
 					const movedSummary = sweepSummaryOf(handedBack.moved);

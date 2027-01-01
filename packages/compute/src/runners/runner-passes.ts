@@ -4,6 +4,7 @@
  * It needs the records, the lease and each part it drives, and keeps what only the passes on this gateway know: which
  * run, each integration as last read, and what was refused meanwhile.
  */
+import { loggedAs } from "@kantel/contracts/failure-log";
 import type { KeyPrincipal } from "../auth.ts";
 import { leaseLapsed } from "../claims.ts";
 import { bounded } from "../due.ts";
@@ -32,6 +33,10 @@ export const ENDED_JOB_TTL_MS = 3 * 24 * 3_600_000;
 /** How often expired ended jobs are pruned per integration, and how many each pass deletes at most. */
 const JOB_PRUNE_EVERY_MS = 5 * 60_000;
 const JOB_PRUNE_BATCH = 500;
+const pruneFailed = (error: unknown): number => {
+	loggedAs("pruning a runner queue's jobs")(error);
+	return 0;
+};
 /** How many integrations' passes a tick runs at a time. */
 const PASSES_AT_ONCE = 4;
 /**
@@ -166,7 +171,7 @@ export function createRunnerPasses(options: RunnerPassesOptions): RunnerPasses {
 				if (t - (prunedJobsAt.get(current.id) ?? Number.NEGATIVE_INFINITY) >= JOB_PRUNE_EVERY_MS) {
 					const removed = await store
 						.pruneGithubRunnerJobs(current.id, t - ENDED_JOB_TTL_MS, JOB_PRUNE_BATCH)
-						.catch(() => 0);
+						.catch(pruneFailed);
 					if (removed < JOB_PRUNE_BATCH) prunedJobsAt.set(current.id, t);
 				}
 				const orphaned = await hasOrphan(current, t);
@@ -250,7 +255,7 @@ export function createRunnerPasses(options: RunnerPassesOptions): RunnerPasses {
 		}
 		if (t - (prunedJobsAt.get(record.id) ?? Number.NEGATIVE_INFINITY) >= JOB_PRUNE_EVERY_MS) {
 			const cutoff = t - ENDED_JOB_TTL_MS;
-			const removed = await store.pruneGithubRunnerJobs(record.id, cutoff, JOB_PRUNE_BATCH).catch(() => 0);
+			const removed = await store.pruneGithubRunnerJobs(record.id, cutoff, JOB_PRUNE_BATCH).catch(pruneFailed);
 			if (removed < JOB_PRUNE_BATCH) prunedJobsAt.set(record.id, t);
 		}
 		activeJobs.sort((a, b) => a.queuedAt - b.queuedAt || a.jobId - b.jobId);

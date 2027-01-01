@@ -3,6 +3,7 @@
  * keeps the moves and upgrades this gateway is settling now, so that a later scan leaves them to it.
  */
 
+import { loggedAs } from "@kantel/contracts/failure-log";
 import type { Moves } from "../moves.ts";
 import type { Recreations } from "../recreations.ts";
 import type { SandboxRecords } from "../sandbox-records.ts";
@@ -80,7 +81,7 @@ export function createSettling(options: SettlingOptions): Settling {
 			if (due.lease <= at) {
 				const full = await load(summary.id);
 				if (full !== undefined) {
-					const leased = await leaseStart(full, at).catch(() => undefined);
+					const leased = await leaseStart(full, at).catch(loggedAs("leasing a start", full.id));
 					if (leased !== undefined) latestSummaries.set(summary.id, sweepSummaryOf(leased));
 				}
 			}
@@ -112,7 +113,7 @@ export function createSettling(options: SettlingOptions): Settling {
 					current.state === "deleting" && current.deleteOwed === undefined
 						? { ...current, deleteOwed: { at, previousState: "deleting", claimedAt: at } }
 						: undefined,
-				).catch(() => undefined);
+				).catch(loggedAs("leasing a delete", summary.id));
 			}
 			if (due.delete > at) continue;
 			const full = await load(summary.id);

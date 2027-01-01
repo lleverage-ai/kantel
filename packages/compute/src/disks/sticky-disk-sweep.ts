@@ -2,6 +2,7 @@
  * The pass that forgets what is no longer kept of sticky disks: deleted ones' versions, on hosts that come back too, and
  * the versions of live ones that their hosts no longer hold. It gives a version its block map's digest where it had none.
  */
+import { loggedAs } from "@kantel/contracts/failure-log";
 import type { SandboxBackend } from "../backend.ts";
 import type { HostRegistry } from "../hosts/host-registry.ts";
 import { pagesOf } from "../paging.ts";
@@ -105,7 +106,7 @@ export function createStickyDiskSweep(options: StickyDiskSweepOptions): StickyDi
 		}
 		await diskHolders.sweep(t, recorded);
 		for (const [diskId, deletedAt] of deleted) {
-			await backend.deleteStickyDisk(diskId).catch(() => undefined);
+			await backend.deleteStickyDisk(diskId).catch(loggedAs("deleting a sticky disk's versions", diskId));
 			if (t - deletedAt > STICKY_TOMBSTONE_MS) await store.stickyDisks.delete(diskId);
 		}
 	}

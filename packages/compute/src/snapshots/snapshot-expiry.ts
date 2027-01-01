@@ -35,6 +35,7 @@
  *
  * A settling record is for its bytes alone: to every caller, and for its name and its place, the snapshot has gone.
  */
+import { loggedAs } from "@kantel/contracts/failure-log";
 import { type BackendHost, SNAPSHOT_KEEP_FEATURE } from "../backend.ts";
 import type { NewestCursor, StoredSnapshot } from "../store.ts";
 import { takePass } from "../take-pass.ts";
@@ -225,7 +226,7 @@ export function createSnapshotExpiry(
 		const marked: StoredSnapshot[] = [];
 		for (const snapshot of alone) {
 			if (needed?.has(snapshot.id) !== false) continue;
-			const written = await markExpiring(snapshot).catch(() => undefined);
+			const written = await markExpiring(snapshot).catch(loggedAs("expiring a snapshot", snapshot.id));
 			if (written !== undefined) marked.push(written);
 		}
 		return { marked, next };
@@ -265,11 +266,11 @@ export function createSnapshotExpiry(
 				const creating = await store.snapshots.list({ state: "creating" });
 				const left = creating.filter(({ createdAt }) => createdAt + SAVE_ADMISSION_LEASE_MS <= at);
 				await inTurns(left, RELEASES_AT_ONCE, async ({ id }) => {
-					if (!closed.aborted) await withdrawSave(id, at).catch(() => undefined);
+					if (!closed.aborted) await withdrawSave(id, at).catch(loggedAs("withdrawing a save", id));
 				});
 				const settling = deleting.filter(({ retiring }) => retiring?.settling === true);
 				await inTurns(settling, RELEASES_AT_ONCE, async (snapshot) => {
-					if (!closed.aborted) await releaseSettling(snapshot).catch(() => undefined);
+					if (!closed.aborted) await releaseSettling(snapshot).catch(loggedAs("releasing a snapshot", snapshot.id));
 				});
 				if (!expiring) return;
 				let after: NewestCursor | undefined;

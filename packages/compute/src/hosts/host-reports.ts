@@ -142,11 +142,9 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 				!pending.has(sandbox.id)
 			) {
 				keepGoing(
-					store.sandboxes
-						.get(sandbox.id)
-						.then((full) => (full === undefined ? undefined : finishOwedDelete(full)))
-						.catch(() => undefined),
+					store.sandboxes.get(sandbox.id).then((full) => (full === undefined ? undefined : finishOwedDelete(full))),
 					"owed-delete",
+					sandbox.id,
 				);
 			}
 		}

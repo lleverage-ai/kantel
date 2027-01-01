@@ -4,6 +4,7 @@
  */
 import type { computeSchema } from "@kantel/api";
 import { placementReasonOf } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import type { Events } from "./events.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { StoredSandbox } from "./store.ts";
@@ -61,7 +62,7 @@ export function createFailures(options: FailuresOptions): Failures {
 					data: { previousState: from, reason, ...(placementReason === undefined ? {} : { placementReason }) },
 				},
 			]),
-		).catch(() => undefined);
+		).catch(loggedAs("recording a sandbox's error", sandboxId));
 		return result !== undefined && "moved" in result ? result.moved : undefined;
 	}
 

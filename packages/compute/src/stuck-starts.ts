@@ -123,14 +123,14 @@ export function createStuckStarts(options: StuckStartsOptions): StuckStarts {
 				if (read === undefined || !held(read)) return;
 				if (outcome.state === "running") {
 					// Resumed: a kill made while it was paused reaches the command its memory kept, as its boot would have sent it.
-					await sendPendingKills(read, outcome.placement).catch(() => undefined);
+					await sendPendingKills(read, outcome.placement);
 					// What egress its boot sent isn't known: its boot sends what it has now before it runs.
 					const booted = await boot(read, async () => outcome.placement, {
 						sent: { egressRevision: undefined },
 						still: held,
 					});
 					// Its environments' files now it runs; their repositories wait for a start by someone who may clone them.
-					if (booted?.state === "running") await provision(booted.id, []).catch(() => undefined);
+					if (booted?.state === "running") await provision(booted.id, []);
 					return;
 				}
 				const { reason } = outcome;
