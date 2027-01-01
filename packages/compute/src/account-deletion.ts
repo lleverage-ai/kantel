@@ -441,39 +441,36 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 	 * snapshot (`expireSnapshots`) or template snapshot (`reconcileAll`) whose bytes are still being deleted.
 	 */
 	async function stillOwned(accountId: string): Promise<string[]> {
-		const owned = async <T extends { readonly id: string; readonly accountId?: string }>(
+		const owned = <T extends { readonly id: string; readonly accountId?: string }>(
 			collection: Collection<T>,
-			counts: (record: T) => boolean = () => true,
-		) => (await collection.list({ accountId } as Partial<T>)).some(counts);
+			options?: Parameters<Collection<T>["hasAny"]>[1],
+		) => collection.hasAny({ accountId } as Partial<T>, options);
 		const kinds: Record<string, Promise<boolean>> = {
 			sandboxes: owned(store.sandboxes),
-			snapshots: owned(store.snapshots, (snapshot) => snapshot.state !== "deleting"),
+			snapshots: owned(store.snapshots, { exclude: { state: ["deleting"] } }),
 			bundles: owned(store.bundles),
-			hosts: owned(store.hosts, (host) => host.state !== "revoked"),
+			hosts: owned(store.hosts, { exclude: { state: ["revoked"] } }),
 			"join tokens": owned(store.joinTokens),
 			"bucket sources": owned(store.bucketSources),
 			"file URLs": owned(store.fileUrls),
 			invites: owned(store.invites),
 			webhooks: owned(store.webhooks),
 			deliveries: owned(store.deliveries),
-			"API keys": owned(store.apiKeys, (key) => key.revokedAt === undefined),
+			"API keys": owned(store.apiKeys, { absent: ["revokedAt"] }),
 			environments: owned(store.environments),
 			templates: owned(store.templates),
-			"template snapshots": owned(
-				store.templateSnapshots,
-				(entry) => entry.state !== "deleting" && entry.state !== "discarded",
-			),
+			"template snapshots": owned(store.templateSnapshots, { exclude: { state: ["deleting", "discarded"] } }),
 			"GitHub runners": owned(store.githubRunners),
 			"runner jobs": owned(store.githubRunnerJobs),
 			runners: owned(store.githubRunnerMachines),
-			"sticky disks": owned(store.stickyDisks, (disk) => disk.deletedAt === undefined),
+			"sticky disks": owned(store.stickyDisks, { absent: ["deletedAt"] }),
 			events: owned(store.events),
 			"events to deliver": owned(store.eventOutbox),
 			egress: owned(store.egress),
 			"sandbox samples": owned(store.sandboxSamples),
-			telemetry: store.telemetry.get(accountId).then((found) => found !== undefined),
-			"proxy settings": store.proxies.get(accountId).then((found) => found !== undefined),
-			pools: store.pools.list({ owner: accountId }).then((found) => found.length > 0),
+			telemetry: store.telemetry.hasAny({ id: accountId }),
+			"proxy settings": store.proxies.hasAny({ id: accountId }),
+			pools: store.pools.hasAny({ owner: accountId }),
 		};
 		const answers = await Promise.all(Object.values(kinds));
 		return Object.keys(kinds).filter((_kind, at) => answers[at] === true);

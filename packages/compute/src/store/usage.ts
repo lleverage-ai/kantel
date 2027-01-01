@@ -112,6 +112,14 @@ export interface UsageStore {
 	/** Each sandbox's full kept metric samples (`StoredSandboxSamples`), keyed by sandbox ID. */
 	readonly sandboxSamples: Collection<StoredSandboxSamples>;
 	/**
+	 * Both records a 5-minute rollup flush needs for each sandbox in a batch (`sandboxes` and `sandboxSamples`), read
+	 * together in one statement while writes stay conditional on the records as read.
+	 */
+	loadRollupBatch(ids: readonly string[]): Promise<{
+		readonly sandboxes: ReadonlyMap<string, StoredSandbox>;
+		readonly samples: ReadonlyMap<string, StoredSandboxSamples>;
+	}>;
+	/**
 	 * Projects `(id, oomKills)` for every sandbox placed on `hostId` in `PLACED_SANDBOX_STATES`, without reading or
 	 * parsing full sandbox records.
 	 */
@@ -128,6 +136,17 @@ export function memoryUsage(
 		usageClaims: usageClaims.collection,
 		pruneUsageClaims: async (before, limit) => removeSome(usageClaims, limit, (claim) => claim.keepUntil < before),
 		sandboxSamples: sandboxSamples.collection,
+		async loadRollupBatch(ids) {
+			const foundSandboxes = new Map<string, StoredSandbox>();
+			const foundSamples = new Map<string, StoredSandboxSamples>();
+			for (const id of new Set(ids)) {
+				const sandbox = sandboxes.records.get(id);
+				if (sandbox !== undefined) foundSandboxes.set(id, structuredClone(sandbox));
+				const sample = sandboxSamples.records.get(id);
+				if (sample !== undefined) foundSamples.set(id, structuredClone(sample));
+			}
+			return { sandboxes: foundSandboxes, samples: foundSamples };
+		},
 		async listHostSandboxesForUsage(hostId) {
 			const placed = new Set<string>(PLACED_SANDBOX_STATES);
 			return sandboxes

@@ -39,6 +39,11 @@ export interface Collection<T extends { readonly id: string }> {
 	 */
 	list(where?: Partial<T>, anyOf?: AnyOf<T>): Promise<T[]>;
 	/**
+	 * Whether any record matches `where` (and none of `options.exclude`, with every field in `options.absent`
+	 * undefined). SQL stores run `SELECT 1 ... LIMIT 1` without loading record payloads.
+	 */
+	hasAny(where?: Partial<T>, options?: HasAnyOptions<T>): Promise<boolean>;
+	/**
 	 * At most `limit` matching records, newest first (`seq` descending), starting strictly older than `beforeSeq` when
 	 * given, so callers can stream or page large kinds without reading every row into memory.
 	 *
@@ -98,6 +103,14 @@ export function hasLabels(record: object, labels: Labels | undefined): boolean {
 /** For a list, the values a field may have: a record with any one of them. An empty list matches nothing. */
 export type AnyOf<T> = { readonly [K in keyof T]?: readonly T[K][] };
 
+/** Additional filters for `Collection.hasAny`. */
+export interface HasAnyOptions<T> {
+	/** Exclude records whose field equals any of the listed values. */
+	readonly exclude?: AnyOf<T>;
+	/** Require each named field to be absent (`undefined`). */
+	readonly absent?: readonly (keyof T & string)[];
+}
+
 /** A write the store refused because it would give a second record a key another holds (an environment's or template's name). */
 export class UniqueViolation extends Error {
 	constructor(kind: string) {
@@ -144,4 +157,17 @@ export function matches<T>(record: T, where: Partial<T> | undefined, anyOf?: Any
 			([key, values]) => values === undefined || (values as readonly unknown[]).includes(fields[key]),
 		)
 	);
+}
+
+/** Whether `record` passes `where` and `options` (`Collection.hasAny`). */
+export function matchesAny<T>(record: T, where: Partial<T> | undefined, options?: HasAnyOptions<T>): boolean {
+	if (!matches(record, where)) return false;
+	const fields = record as { readonly [key: string]: unknown };
+	for (const [key, values] of Object.entries(options?.exclude ?? {}) as [string, readonly unknown[] | undefined][]) {
+		if (values?.includes(fields[key])) return false;
+	}
+	for (const key of options?.absent ?? []) {
+		if (fields[key] !== undefined) return false;
+	}
+	return true;
 }
