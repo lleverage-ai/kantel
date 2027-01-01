@@ -446,9 +446,9 @@ describe("a copy that isn't made", () => {
 	});
 
 	it.each([
-		["claimed", "snapshots", "update", "snapshot snap_1 ("],
-		["recorded", "diskHolders", "insert", "snapshot snap_1 on host host_b ("],
-	] as const)("is reported where it can't be %s in the store", async (_, records, write, about) => {
+		["claimed", "snapshots", "update"],
+		["recorded", "diskHolders", "insert"],
+	] as const)("is reported where it can't be %s in the store", async (_, records, write) => {
 		const fails = async () => {
 			throw new Error("the store is away");
 		};
@@ -456,7 +456,9 @@ describe("a copy that isn't made", () => {
 			async () => {},
 			(store) => ({ ...store, [records]: { ...store[records], [write]: fails } }),
 		);
-		expect(lines).toEqual([expect.stringContaining(`"snapshot-copy" failed for ${about}Error)`)]);
+		expect(lines).toEqual([
+			expect.stringContaining('"snapshot-copy" failed for snapshot snap_1 on host host_b (Error)'),
+		]);
 	});
 });
 

@@ -268,14 +268,16 @@ export function createSnapshotCopyKeeping(
 		if (!(await wantsCopies(accountId, pass))) return undefined;
 		const hostId = copyTarget(snapshot, holders, await withAllowances(snapshot, pass), poolId, at);
 		if (hostId === undefined) return undefined;
-		const claimed = await store.snapshots.update(snapshot.id, (latest) =>
-			latest.state !== "ready" ||
-			(latest.copying !== undefined && latest.copying.at > at - COPY_RETRY_MS && !held.has(latest.copying.hostId))
-				? undefined
-				: { ...latest, copying: { hostId, at } },
-		);
-		if (claimed === undefined) return undefined;
-		const fetch = await recordFetch(hostId, ref).catch((error: unknown) => unlessExpected(error, snapshot.id, hostId));
+		const record = async () => {
+			const claimed = await store.snapshots.update(snapshot.id, (latest) =>
+				latest.state !== "ready" ||
+				(latest.copying !== undefined && latest.copying.at > at - COPY_RETRY_MS && !held.has(latest.copying.hostId))
+					? undefined
+					: { ...latest, copying: { hostId, at } },
+			);
+			return claimed === undefined ? undefined : await recordFetch(hostId, ref);
+		};
+		const fetch = await record().catch((error: unknown) => unlessExpected(error, snapshot.id, hostId));
 		if (fetch === undefined) return undefined;
 		const usage = pass.usage.get(accountId);
 		if (usage !== undefined) count(usage, hostId, ref, fullSize(snapshot));

@@ -59,7 +59,7 @@ export interface SnapshotFetches {
 	 * (`HostCapacity.holdings`, each heartbeat) with room for it. Its memory follows on its own where the host restores
 	 * it; a create before then boots on the disk.
 	 *
-	 * One host is asked at a time. Another is once that one has no room for the copy in the account's allowance
+	 * One host is asked at a time, those asked before it watched meanwhile. Another is once that one has no room for the copy in the account's allowance
 	 * (`FetchingCreate.claim`), can't be asked, reports its fetch failed, has no room by the
 	 * time it has the disk, or hasn't got further for `stallMs`; one that only stalled (or never answered, and may have
 	 * started) is watched still, and serves the create if it gets there first. All of it ends `timeoutMs` after the create
@@ -182,12 +182,16 @@ export function createSnapshotFetches(options: SnapshotFetchesOptions): Snapshot
 			asks--;
 		};
 
+		/** The one being asked now, which the rest are watched beside. It stays, rejected, where that fails the create. */
+		let asking: Promise<void> | undefined;
+		const startAsking = () => {
+			asking = askNext().then(() => {
+				asking = undefined;
+			});
+			asking.catch(() => undefined);
+		};
+
 		for (;;) {
-			const moving = [...asked].some((fetching) => now() - fetching.movedAt < stallMs);
-			if (!moving && left.length > 0 && asks > 0 && now() < until) {
-				await askNext();
-				continue;
-			}
 			for (const fetching of asked) {
 				const { hostId } = fetching;
 				const state = await look(fetching, snapshotId);
@@ -204,13 +208,19 @@ export function createSnapshotFetches(options: SnapshotFetchesOptions): Snapshot
 					passOver(hostId, { why: error.message, error });
 				}
 			}
+			// By what they have just said: one that got further keeps its turn.
+			const moving = [...asked].some((fetching) => now() - fetching.movedAt < stallMs);
+			if (asking === undefined && !moving && left.length > 0 && asks > 0 && now() < until) startAsking();
 			if (now() >= until) {
+				// It was asked with what time was left.
+				await asking;
 				const minutes = Math.round(timeoutMs / 60_000);
 				for (const { hostId } of asked)
 					passOver(hostId, { why: `it didn't have it within ${minutes} minutes, and may yet` });
 				throw failure(passedOver);
 			}
-			if (asked.size > 0) await pause(SNAPSHOT_FETCH_POLL_MS, undefined);
+			if (asking !== undefined) await Promise.race([asking, pause(SNAPSHOT_FETCH_POLL_MS, undefined)]);
+			else if (asked.size > 0) await pause(SNAPSHOT_FETCH_POLL_MS, undefined);
 			else if (left.length === 0 || asks === 0) throw failure(passedOver);
 		}
 	}
