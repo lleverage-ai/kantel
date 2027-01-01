@@ -1,10 +1,11 @@
 // What to do first about a sandbox that isn't working, for each way one comes to be so.
 import { KantelError } from "@kantel/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { SandboxBackend } from "../src/backend.ts";
 import { HOST_REVOKED_REASON } from "../src/host-admin.ts";
 import { nextStepOf } from "../src/next-step.ts";
 import { sandboxNotRunning } from "../src/not-running.ts";
+import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
 
@@ -30,6 +31,11 @@ describe("a sandbox's next step", () => {
 			"resume",
 		],
 		["one on a revoked host is deleted", { state: "error", hostId: "h1", reason: HOST_REVOKED_REASON }, "delete"],
+		[
+			"one whose delete isn't finished is deleted",
+			{ state: "error", hostId: "h1", deleteOwed: { at: 1, previousState: "running" } },
+			"delete",
+		],
 		["one whose agent doesn't answer is recovered", { state: "running", health: "unresponsive" }, "recover"],
 		["a lost one is deleted", { state: "lost" }, "delete"],
 		["one that runs has none", { state: "running", health: "ok" }, undefined],
@@ -61,6 +67,51 @@ describe("a sandbox's next step", () => {
 		failing = true;
 		const [copy] = (await tom.forkSandbox(failed.id, { wait: true })).items;
 		expect(copy).toMatchObject({ state: "error", nextStep: "delete" });
+	});
+
+	it("is a delete for one whose delete failed once its machine had gone, which that finishes", async () => {
+		const store = createMemoryStore();
+		const destroyed: string[] = [];
+		const stub = createStubBackend();
+		const { tom } = setup(
+			{
+				...stub,
+				destroy: async (sandboxId, options) => {
+					destroyed.push(sandboxId);
+					await stub.destroy(sandboxId, options);
+				},
+			},
+			{ store },
+		);
+		const { id } = await tom.createSandbox({ type: "microvm", wait: true });
+		await tom.takeSnapshot(id, {});
+		const failing = vi.spyOn(store.snapshots, "update").mockRejectedValue(new Error("the store is away"));
+		await failure(tom.deleteSandbox(id));
+		failing.mockRestore();
+		expect(destroyed).toEqual([id]);
+
+		expect(await tom.getSandbox(id)).toMatchObject({ state: "error", nextStep: "delete" });
+		expect((await tom.listSandboxes({ all: true })).items.map((item) => item.nextStep)).toEqual(["delete"]);
+		expect(await failure(tom.runCommand(id, { command: "true" }))).toMatchObject({ details: { nextStep: "delete" } });
+		await tom.deleteSandbox(id);
+		expect((await store.sandboxes.get(id))?.state).toBe("deleted");
+	});
+
+	it("stays a resume for one whose host refused to delete it, its machine still there", async () => {
+		const stub = createStubBackend();
+		let refusing = true;
+		const { tom } = setup({
+			...stub,
+			destroy: async (...asked) => {
+				if (refusing) throw new KantelError("conflict", "The host is busy with it");
+				await stub.destroy(...asked);
+			},
+		});
+		const { id } = await tom.createSandbox({ type: "microvm", wait: true });
+		await failure(tom.deleteSandbox(id));
+		refusing = false;
+		expect(await tom.getSandbox(id)).toMatchObject({ state: "error", nextStep: "resume" });
+		expect((await tom.resumeSandbox(id, { wait: true })).state).toBe("running");
 	});
 
 	it("is a delete for one never made whose snapshot was replaced since, in every answer of it", async () => {
