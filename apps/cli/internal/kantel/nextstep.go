@@ -1,6 +1,12 @@
 package kantel
 
-import "github.com/lleverage-ai/kantel/apps/cli/internal/api"
+import (
+	"slices"
+	"strings"
+
+	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
+	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
+)
 
 // nextStep is what Kantel says to do first about a sandbox that isn't working, or "" where nothing is wrong with it. A
 // Kantel from before it said is answered for by the sandbox's state.
@@ -18,14 +24,94 @@ func nextStep(s api.Sandbox) api.SandboxNextStep {
 	return ""
 }
 
-// agentStep is a sandbox's next step as the MCP server's tools take it, or "" with none to take.
-func agentStep(s api.Sandbox) string {
-	step := nextStep(s)
-	// Only a delete needs nothing of its host.
-	if s.HostReachable != nil && !*s.HostReachable && step != api.SandboxNextStepDelete {
+// waitsForHost is whether a sandbox's next step can't be taken yet, its host not connected. Only a delete needs nothing
+// of its host.
+func waitsForHost(s api.Sandbox) bool {
+	return s.HostReachable != nil && !*s.HostReachable && nextStep(s) != api.SandboxNextStepDelete
+}
+
+// whatNext is what to do about those of sandboxes that aren't working, and what to type, or "" where there is nothing
+// to do. One that has run before may hold memory a resume can't bring back, so a recovery comes after it; one that
+// never has holds nothing yet, so it may as well go.
+func whatNext(c *cli.Context, sandboxes ...api.Sandbox) string {
+	var steps, resumed, restarted, recovered, deleted []string
+	say := func(step string) {
+		if !slices.Contains(steps, step) {
+			steps = append(steps, step)
+		}
+	}
+	for _, s := range sandboxes {
+		step := nextStep(s)
+		if step == "" && !hostUnreachable(s) {
+			continue
+		}
+		placement := ""
+		if s.PlacementReason != nil {
+			placement = placementSteps[*s.PlacementReason].person
+		}
+		switch {
+		case placement != "":
+			say(placement)
+		case waitsForHost(s):
+			say("Its host isn't connected: try again once it is.")
+		}
+		if waitsForHost(s) {
+			continue
+		}
+		switch step {
+		case api.SandboxNextStepRecover:
+			say(s.ID + " isn't answering: a recovery restarts it on its disk, ending its programs.")
+			recovered = append(recovered, s.ID)
+		case api.SandboxNextStepDelete:
+			say(s.ID + " can't be started again.")
+			deleted = append(deleted, s.ID)
+		default:
+			resumed = append(resumed, s.ID)
+			if s.Usage.RunningSeconds > 0 {
+				restarted = append(restarted, s.ID)
+			} else {
+				deleted = append(deleted, s.ID)
+			}
+		}
+	}
+	var commands [][2]string
+	offer := func(label, command string, ids []string, flags ...string) {
+		if len(ids) > 0 {
+			commands = append(commands, [2]string{label + ":", commandFor(command, ids, flags...)})
+		}
+	}
+	offer("Try again", "kantel resume", resumed)
+	offer("If that fails", "kantel recover", restarted)
+	offer("Recover", "kantel recover", recovered)
+	offer("Delete", "kantel delete", deleted, "--yes")
+	lines := steps
+	width := 0
+	for _, command := range commands {
+		width = max(width, len(command[0]))
+	}
+	for _, command := range commands {
+		lines = append(lines, c.Style.Paint(cli.Dim, command[0])+strings.Repeat(" ", width-len(command[0])+2)+command[1])
+	}
+	if len(lines) == 0 {
 		return ""
 	}
-	return agentSteps[step]
+	return "  " + strings.Join(lines, "\n  ")
+}
+
+// thenNext is what became of a sandbox, with what to do next under it where it isn't working.
+func thenNext(c *cli.Context, text string, s api.Sandbox) string {
+	if next := whatNext(c, s); next != "" {
+		return text + "\n" + next
+	}
+	return text
+}
+
+// agentStep is a sandbox's next step as the MCP server's tools take it, or "" with none to take.
+func agentStep(s api.Sandbox) string {
+	if waitsForHost(s) {
+		return ""
+	}
+	return agentSteps[nextStep(s)]
 }
 
 // refusalStep is the next step in a refusal of a sandbox that isn't running, by its code from a Kantel that names none.

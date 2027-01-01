@@ -115,7 +115,7 @@ kantel new [flags]
 
 Also: `kantel create`, `kantel sandbox create`, `kantel sandbox new`.
 
-It makes a microVM where a host you may use offers one, or an isolate where none does, and says so. From a snapshot it makes what the snapshot is of. A microVM is a whole Linux machine, which starts in seconds. An isolate starts in milliseconds and runs shell commands, Node.js and Python; it has no SSH, Docker, git or package manager: ask for one with --type isolate. kantel upgrade turns an isolate into a microVM.
+It makes a microVM where a host you may use offers one, or an isolate where none does, and says so. From a snapshot it makes what the snapshot is of. A microVM is a whole Linux machine, which starts in seconds. An isolate starts in milliseconds and runs shell commands, Node.js and Python; it has no Docker, git or package manager: ask for one with --type isolate. kantel ssh opens a shell in either, and kantel upgrade turns an isolate into a microVM.
 
 --auto-upgrade makes an isolate, which upgrades itself to a microVM (as kantel upgrade does) when a command needs something an isolate doesn't have (a program such as tar, a package manager, Docker), and runs that command again there, once. Without it the command says it needs a microVM, and the isolate stays one. --auto-upgrade-from names a microVM's snapshot to upgrade into (kantel upgrade --from does the same by hand), such as one with a project cloned and installed: a saved name is read again at the upgrade, so saving the snapshot again under it gives the newest.
 
