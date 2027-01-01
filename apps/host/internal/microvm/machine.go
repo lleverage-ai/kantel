@@ -15,8 +15,6 @@ import (
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
-const bootArgs = "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/usr/sbin/kantel-init quiet loglevel=3 systemd.show_status=false"
-
 // balloonStatsSeconds is how often a VM's balloon has its guest's memory figures from the guest's driver, for the usage
 // samples (every 5 s by default): so a reading is at most this old.
 const balloonStatsSeconds = 1
@@ -39,7 +37,7 @@ const psiBootArg = " psi=1"
 // (a shared template).
 func (m *Manager) bootConfig(sh shape, kernel, tap, mac string, cid uint32, drives, sticky int) fc.BootConfig {
 	cfg := fc.BootConfig{
-		VCPUs: sh.VCPUs, MemoryMiB: sh.MemoryMiB, Kernel: kernel, BootArgs: bootArgs, TapDevice: tap, MAC: mac, GuestCID: cid,
+		VCPUs: sh.VCPUs, MemoryMiB: sh.MemoryMiB, Kernel: kernel, BootArgs: guestinit.ImageBootArgs, TapDevice: tap, MAC: mac, GuestCID: cid,
 		HotplugMiB: sh.HotplugMiB, BalloonStatsSeconds: balloonStatsSeconds, Drives: append(bundleDrives(drives), stickyDrives(sticky, m.cfg.Discard)...),
 		Discard: m.cfg.Discard, FreePageReporting: m.cfg.FreePageReporting,
 	}

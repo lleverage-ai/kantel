@@ -14,10 +14,9 @@ import (
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/fc"
 	"github.com/lleverage-ai/kantel/apps/host/internal/guest"
+	"github.com/lleverage-ai/kantel/apps/host/internal/guestinit"
 	"github.com/lleverage-ai/kantel/apps/host/internal/vsock"
 )
-
-const bootArgs = "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/usr/sbin/kantel-init quiet loglevel=3 systemd.show_status=false"
 
 // templateDir returns the isolate VM's template snapshot, making one (buildTemplate) if there is none for these images.
 func (m *Manager) templateDir(ctx context.Context) (string, error) {
@@ -61,7 +60,7 @@ func (m *Manager) buildTemplate(ctx context.Context, dir, fingerprint string) er
 		return err
 	}
 	defer machine.Kill()
-	if err := machine.Boot(ctx, fc.BootConfig{VCPUs: m.cfg.VCPUs, MemoryMiB: m.cfg.MemoryMiB, Kernel: m.cfg.Kernel, BootArgs: bootArgs, GuestCID: 3}); err != nil {
+	if err := machine.Boot(ctx, fc.BootConfig{VCPUs: m.cfg.VCPUs, MemoryMiB: m.cfg.MemoryMiB, Kernel: m.cfg.Kernel, BootArgs: guestinit.ImageBootArgs, GuestCID: 3}); err != nil {
 		return err
 	}
 	client := guest.NewClient(filepath.Join(vm, fc.VsockSocket))
