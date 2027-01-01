@@ -273,7 +273,7 @@ func TestWebhooksEventsAndTelemetry(t *testing.T) {
 	eq(t, "events exit", events.Code, 0)
 	eq(t, "type", strings.Join(last(events).Query["type"], ""), "sandbox.stopped")
 	matches(t, "event", events.Stdout, `2026-11-03 14:05 UTC\s+sandbox\.stopped\s+sbx_1\s+brisk-otter, running to stopped, idle`)
-	contains(t, "more", events.Stdout, "\n\nMore: kantel events --cursor c2")
+	contains(t, "more", events.Stdout, "\n\nMore: kantel events --type sandbox.stopped --cursor c2")
 
 	none := run(t, []string{"telemetry", "get"}, opts{routes: r})
 	eq(t, "none exit", none.Code, 0)

@@ -1,6 +1,7 @@
 package kantel
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -49,6 +50,10 @@ type outputTail struct {
 	// cut and limit: Kantel kept only the first limit bytes of the stream, or some of it may be missing.
 	cut   bool
 	limit int64
+	// tail, where it isn't nil, is how many of its last lines are shown of what its record has as it is first shown.
+	tail *int64
+	// once: what there is now is shown, without waiting for more.
+	once bool
 	// away is shared by a command's streams: set once one has said the sandbox isn't running, so the other doesn't.
 	away *bool
 }
@@ -56,7 +61,14 @@ type outputTail struct {
 // fromRecord writes what the command's own record of the stream has past what is shown, up to end, where the stream
 // is shown from its record.
 func (t *outputTail) fromRecord(w io.Writer, record string, end int) {
-	if !t.record || end <= t.shown {
+	if !t.record {
+		return
+	}
+	if t.tail != nil {
+		t.shown, _ = lastLines([]byte(record[:end]), *t.tail)
+		t.tail = nil
+	}
+	if end <= t.shown {
 		return
 	}
 	fmt.Fprint(w, record[t.shown:end])
@@ -136,16 +148,98 @@ func (t *outputTail) more(c *cli.Context, client *api.Client, sandboxID, command
 		if !fresh || int64(t.shown) >= part.Size {
 			// Caught up after the command's end, with its sandbox's output not yet ended: asked again for a while, then said.
 			if final && !t.ended && part.Offset == offset && int64(t.shown) >= part.Size {
-				if drains < followDrains && sleep(c, followDrainPause) == nil {
+				if !t.once && drains < followDrains && sleep(c, followDrainPause) == nil {
 					drains++
 					continue
 				}
 				t.stopped = true
-				c.Note("kantel: more of its " + string(t.stream) + " may still come: kantel attach " + sandboxID + " " + commandID)
+				c.Note("kantel: more of its " + string(t.stream) + " may still come: " + attachTo(sandboxID, commandID))
 			}
 			return
 		}
 	}
+}
+
+// A stream's last lines are looked for in its last tailFirst bytes, or tailLine for each line if that is more, then in
+// more of it each time, up to tailMost, the most one call reads: longer lines than that are cut short.
+const (
+	tailFirst = 16 << 10
+	tailLine  = 128
+	tailMost  = 1 << 20
+)
+
+// lastLines is where the last n lines of data start, its last line ending with a newline or not, and whether it holds
+// that many.
+func lastLines(data []byte, n int64) (start int, held bool) {
+	end := len(data)
+	if n == 0 {
+		return end, true
+	}
+	if end > 0 && data[end-1] == '\n' {
+		end--
+	}
+	for ; n > 0; n-- {
+		if end = bytes.LastIndexByte(data[:end], '\n'); end < 0 {
+			return 0, false
+		}
+	}
+	return end + 1, true
+}
+
+// last shows the stream's last lines, n of them, for the rest to be followed from there. Where it can't be read by range,
+// its record is shown from there instead (fromRecord).
+func (f *follower) last(t *outputTail, w io.Writer, n int64) error {
+	length := min(max(tailFirst, min(n, tailMost)*tailLine), tailMost)
+	for ; ; length = min(length*8, tailMost) {
+		part, data, err := f.end(t.stream, length)
+		if err != nil {
+			var refused *api.Error
+			if !errors.As(err, &refused) || f.c.Ctx.Err() != nil {
+				return err
+			}
+			t.tail = &n
+			t.failed(f.c, f.sandboxID, f.commandID, err)
+			return nil
+		}
+		start, held := lastLines(data, n)
+		if !held && part.Offset > 0 {
+			if length < tailMost {
+				continue
+			}
+			// Its first line there is the end of one, left out unless it is all there is.
+			if first := bytes.IndexByte(data, '\n') + 1; first < len(data) {
+				start = first
+			}
+		}
+		part.Offset += int64(start)
+		t.read, t.shown, t.ranged = int(part.Offset), int(part.Offset), true
+		t.takeBytes(w, part, data[start:])
+		return nil
+	}
+}
+
+// end reads the last length bytes of a stream.
+func (f *follower) end(stream api.CommandStream, length int64) (*api.CommandOutput, []byte, error) {
+	query := &api.ReadCommandOutputQuery{Stream: &stream, Encoding: api.Ptr(api.FileEncodingBase64), Length: &length, Last: &length}
+	var part *api.CommandOutput
+	read := func() error {
+		return f.ask(func(ctx context.Context, _ bool) (err error) {
+			part, err = f.client.ReadCommandOutput(ctx, f.sandboxID, f.commandID, query, api.OwnWait())
+			return err
+		}, nil)
+	}
+	if err := read(); err != nil {
+		return nil, nil, err
+	}
+	// A gateway from before last answers with the stream's start.
+	if part.Offset == 0 && part.Size > length {
+		query.Last, query.Offset = nil, api.Ptr(part.Size-length)
+		if err := read(); err != nil {
+			return nil, nil, err
+		}
+	}
+	data, err := base64.StdEncoding.DecodeString(part.Content)
+	return part, data, err
 }
 
 // failed is a read by range that can't go on: before any of the stream was read by range, it is shown from the
@@ -162,8 +256,8 @@ func (t *outputTail) failed(c *cli.Context, sandboxID, commandID string, err err
 	switch {
 	case isAPI && apiErr.Code == "conflict":
 		if t.away == nil || !*t.away {
-			c.Note("kantel: the rest of its output is kept in the sandbox, which isn't running: resume it, then kantel attach " +
-				sandboxID + " " + commandID)
+			c.Note("kantel: the rest of its output is kept in the sandbox, which isn't running: resume it, then " +
+				attachTo(sandboxID, commandID))
 		}
 		if t.away != nil {
 			*t.away = true
