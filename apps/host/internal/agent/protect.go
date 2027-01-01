@@ -596,11 +596,23 @@ func (h *Host) inheritedEgress(t Tier, sourceID string) (*proto.Egress, error) {
 	return &out, nil
 }
 
+// caBundle is the trust store a guest's programs read.
+const caBundle = "/etc/ssl/certs/ca-certificates.crt"
+
+// installCAScript installs the certificate on its stdin at file, and has what programs read, bundle, hold it at once:
+// update-ca-certificates takes a second or more to build that again, and the proxy intercepts already. An image without
+// that tool (busybox) has only the bundle.
+func installCAScript(file, bundle string) string {
+	return "set -e; mkdir -p " + filepath.Dir(file) + " " + filepath.Dir(bundle) + "; cat > " + file + "; " +
+		"{ echo; cat " + file + "; echo; } >> " + bundle + "; " +
+		"if command -v update-ca-certificates >/dev/null; then update-ca-certificates; fi"
+}
+
 // installCA puts a new CA into a running guest's trust store, as the guest agent does with an identity's CACert.
 func installCA(ctx context.Context, t Tier, sandboxID, certPEM string) error {
 	res, err := t.Exec(ctx, proto.ExecParams{
 		SandboxID: sandboxID,
-		Argv:      []string{"/bin/sh", "-c", "cat > " + caFile + " && update-ca-certificates"},
+		Argv:      []string{"/bin/sh", "-c", installCAScript(caFile, caBundle)},
 		User:      "root",
 		Stdin:     base64.StdEncoding.EncodeToString([]byte(certPEM)),
 		TimeoutMs: 60_000,
@@ -609,7 +621,7 @@ func installCA(ctx context.Context, t Tier, sandboxID, certPEM string) error {
 		return err
 	}
 	if res.ExitCode != 0 {
-		return fmt.Errorf("update-ca-certificates exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+		return fmt.Errorf("installing it exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
 	}
 	return nil
 }
