@@ -41,6 +41,17 @@ describe("live usage", () => {
 		expect(mergeSeries(undefined, series([]), 60_000).points).toEqual([]);
 	});
 
+	it("keeps the same series object when a poll brings no new points and changes nothing else", () => {
+		const current = series([5_000, 10_000], { memLimitBytes: 8, diskTotalBytes: 9 });
+		expect(mergeSeries(current, series([]), 60_000)).toBe(current);
+		expect(mergeSeries(current, series([], { memLimitBytes: 8, diskTotalBytes: 9 }), 60_000)).toBe(current);
+		// A changed limit, interval, new point or shorter window still makes a new series.
+		expect(mergeSeries(current, series([], { memLimitBytes: 16 }), 60_000)).not.toBe(current);
+		expect(mergeSeries(current, series([], { intervalMs: 15_000 }), 60_000)).not.toBe(current);
+		expect(mergeSeries(current, series([15_000]), 60_000)).not.toBe(current);
+		expect(mergeSeries(current, series([]), 4_000).points.map((point) => point.at)).toEqual([10_000]);
+	});
+
 	it("says GB with a decimal under 10 and none above", () => {
 		expect(gbText(0.4 * 1024 ** 3)).toBe("0.4");
 		expect(gbText(3.25 * 1024 ** 3)).toBe("3.3");
@@ -149,8 +160,15 @@ describe("a graph's line", () => {
 	});
 });
 
-function LiveUsageProbe({ read }: { read: UsageRead }) {
-	useLiveUsage(read, "sbx_1", { pollMs: 5_000 });
+function LiveUsageProbe({
+	read,
+	onRender,
+}: {
+	read: UsageRead;
+	onRender?: (state: ReturnType<typeof useLiveUsage>) => void;
+}) {
+	const state = useLiveUsage(read, "sbx_1", { pollMs: 5_000 });
+	onRender?.(state);
 	return null;
 }
 
@@ -198,5 +216,44 @@ describe("useLiveUsage", () => {
 		expect(read).toHaveBeenCalledTimes(2);
 		await act(async () => root.unmount());
 		expect(told.size).toBe(0);
+	});
+
+	it("doesn't render again on a poll with no new points, and still clears an error on one", async () => {
+		let renders = 0;
+		let last: ReturnType<typeof useLiveUsage> | undefined;
+		const onRender = (state: ReturnType<typeof useLiveUsage>) => {
+			renders += 1;
+			last = state;
+		};
+		let answer: () => Promise<UsageSeries> = async () => series([10_000]);
+		const read = vi.fn<UsageRead>(() => answer());
+		const root = createRoot({ ...listens, nodeType: 1, tagName: "DIV", ownerDocument: page } as unknown as Element);
+		await act(async () => root.render(createElement(LiveUsageProbe, { read, onRender })));
+		expect(last?.status).toBe("ready");
+		const afterFirst = renders;
+
+		// Repeated empty polls change nothing: no extra renders.
+		answer = async () => series([]);
+		for (let poll = 0; poll < 4; poll += 1) {
+			await act(async () => vi.advanceTimersByTimeAsync(5_000));
+		}
+		expect(read).toHaveBeenCalledTimes(5);
+		expect(renders).toBe(afterFirst);
+
+		// A new point renders once.
+		answer = async () => series([15_000]);
+		await act(async () => vi.advanceTimersByTimeAsync(5_000));
+		expect(renders).toBe(afterFirst + 1);
+		expect(last?.status === "ready" && last.series.points.map((point) => point.at)).toEqual([10_000, 15_000]);
+
+		// A failed read surfaces the error, and an empty recovery poll returns to ready.
+		answer = async () => Promise.reject(new Error("down"));
+		await act(async () => vi.advanceTimersByTimeAsync(5_000));
+		expect(last?.status).toBe("error");
+		answer = async () => series([]);
+		await act(async () => vi.advanceTimersByTimeAsync(5_000));
+		expect(last?.status).toBe("ready");
+
+		await act(async () => root.unmount());
 	});
 });

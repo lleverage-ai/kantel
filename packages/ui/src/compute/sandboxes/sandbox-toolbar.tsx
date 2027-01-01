@@ -27,20 +27,20 @@ import {
 	type SandboxFilters,
 	SNAPSHOT_FILTERS,
 	STATE_FILTERS,
-	sandboxesShown,
 	TYPE_FILTERS,
 } from "./sandbox-filters.ts";
 
 type FilterKey = "state" | "snapshot" | "type" | "creator" | "pool" | "host" | "label";
 
-/** One filter as the toolbar shows it: its options, how many sandboxes each would leave, and the one chosen. */
+/** One filter as the toolbar shows it: its options and the one chosen; counts are worked out only while its menu is open. */
 interface Filter {
 	readonly key: FilterKey;
 	readonly name: string;
 	readonly value: string;
 	readonly options: readonly { readonly value: string; readonly label: string; readonly short?: string }[];
-	readonly counts: ReadonlyMap<string, number>;
 }
+
+type CountsOf = (filter: Filter) => ReadonlyMap<string, number>;
 
 /** Whether it narrows the list: its first option is "any". */
 const narrows = (filter: Filter): boolean => filter.value !== filter.options[0]?.value;
@@ -63,15 +63,13 @@ export function filtersOffered(
 		viewerId,
 		poolNames,
 		hostNames,
-		now,
 	}: {
 		readonly viewerId: string | undefined;
 		readonly poolNames: ReadonlyMap<string, string>;
 		readonly hostNames: ReadonlyMap<string, string>;
-		readonly now: number;
+		readonly now?: number;
 	},
 ): readonly Filter[] {
-	const matched = sandboxesShown(sandboxes, filters, now);
 	const filter = <K extends FilterKey>(
 		key: K,
 		name: string,
@@ -81,7 +79,6 @@ export function filtersOffered(
 		name,
 		value: filters[key] ?? "all",
 		options,
-		counts: filterCounts(sandboxes, filters, key, options, now, matched),
 	});
 	const pools = poolFilters(sandboxes, poolNames, filters.pool ?? "all");
 	const hosts = hostFilters(sandboxes, filters.host ?? "all", hostNames);
@@ -99,8 +96,18 @@ export function filtersOffered(
 }
 
 /** A filter's dropdown: "State: Running", with each option's count, the current one ticked. */
-function FilterMenu({ filter, onChange }: { filter: Filter; onChange: (value: string) => void }) {
+function FilterMenu({
+	filter,
+	countsOf,
+	onChange,
+}: {
+	filter: Filter;
+	countsOf: CountsOf;
+	onChange: (value: string) => void;
+}) {
+	const [open, setOpen] = useState(false);
 	const on = narrows(filter);
+	const counts = open ? countsOf(filter) : undefined;
 	return (
 		<Menu
 			label={`Filter by ${filter.name.toLowerCase()}`}
@@ -115,14 +122,19 @@ function FilterMenu({ filter, onChange }: { filter: Filter; onChange: (value: st
 				</>
 			}
 			size="sm"
-			entries={filter.options.map((option) => ({
-				kind: "item",
-				id: option.value,
-				label: option.label,
-				detail: String(filter.counts.get(option.value) ?? 0),
-				checked: option.value === filter.value,
-				onSelect: () => onChange(option.value),
-			}))}
+			onOpenChange={setOpen}
+			entries={
+				counts === undefined
+					? []
+					: filter.options.map((option) => ({
+							kind: "item",
+							id: option.value,
+							label: option.label,
+							detail: String(counts.get(option.value) ?? 0),
+							checked: option.value === filter.value,
+							onSelect: () => onChange(option.value),
+						}))
+			}
 		/>
 	);
 }
@@ -130,11 +142,14 @@ function FilterMenu({ filter, onChange }: { filter: Filter; onChange: (value: st
 /** The filters behind one button, each with its options to the side. */
 function MoreFilters({
 	filters,
+	countsOf,
 	onChange,
 }: {
 	filters: readonly Filter[];
+	countsOf: CountsOf;
 	onChange: (key: FilterKey, value: string) => void;
 }) {
+	const [open, setOpen] = useState(false);
 	return (
 		<Menu
 			label="More filters"
@@ -146,18 +161,26 @@ function MoreFilters({
 				</>
 			}
 			size="sm"
-			entries={filters.map((filter) => ({
-				kind: "choices",
-				id: filter.key,
-				label: filter.name,
-				value: filter.value,
-				choices: filter.options.map((option) => ({
-					value: option.value,
-					label: option.label,
-					detail: String(filter.counts.get(option.value) ?? 0),
-				})),
-				onChoose: (value) => onChange(filter.key, value),
-			}))}
+			onOpenChange={setOpen}
+			entries={
+				!open
+					? []
+					: filters.map((filter) => {
+							const counts = countsOf(filter);
+							return {
+								kind: "choices",
+								id: filter.key,
+								label: filter.name,
+								value: filter.value,
+								choices: filter.options.map((option) => ({
+									value: option.value,
+									label: option.label,
+									detail: String(counts.get(option.value) ?? 0),
+								})),
+								onChoose: (value) => onChange(filter.key, value),
+							};
+						})
+			}
 		/>
 	);
 }
@@ -166,6 +189,7 @@ function MoreFilters({
 function FilterDialog({
 	open,
 	filters,
+	countsOf,
 	left,
 	onChange,
 	onClear,
@@ -173,6 +197,7 @@ function FilterDialog({
 }: {
 	open: boolean;
 	filters: readonly Filter[];
+	countsOf: CountsOf;
 	/** How many sandboxes the filters and the search leave. */
 	left: number;
 	onChange: (key: FilterKey, value: string) => void;
@@ -196,20 +221,25 @@ function FilterDialog({
 				</>
 			}
 		>
-			<div className="flex flex-col gap-4 py-1">
-				{filters.map((filter) => (
-					<SelectField
-						key={filter.key}
-						label={filter.name}
-						value={filter.value}
-						options={filter.options.map((option) => ({
-							value: option.value,
-							label: `${option.label} (${filter.counts.get(option.value) ?? 0})`,
-						}))}
-						onChange={(event) => onChange(filter.key, event.currentTarget.value)}
-					/>
-				))}
-			</div>
+			{open ? (
+				<div className="flex flex-col gap-4 py-1">
+					{filters.map((filter) => {
+						const counts = countsOf(filter);
+						return (
+							<SelectField
+								key={filter.key}
+								label={filter.name}
+								value={filter.value}
+								options={filter.options.map((option) => ({
+									value: option.value,
+									label: `${option.label} (${counts.get(option.value) ?? 0})`,
+								}))}
+								onChange={(event) => onChange(filter.key, event.currentTarget.value)}
+							/>
+						);
+					})}
+				</div>
+			) : null}
 		</Dialog>
 	);
 }
@@ -227,6 +257,7 @@ function Swap({ over, className = "", children }: { over: ReactNode; className?:
 
 export function SandboxToolbar({
 	sandboxes,
+	matched,
 	filters,
 	viewerId,
 	poolNames,
@@ -240,6 +271,8 @@ export function SandboxToolbar({
 	onChange,
 }: {
 	sandboxes: readonly Sandbox[];
+	/** Pre-computed `sandboxesShown(sandboxes, filters, now)`, reused when an open menu counts an unset filter. */
+	matched?: readonly Sandbox[];
 	filters: SandboxFilters;
 	viewerId: string | undefined;
 	/** Each pool's name, by ID. */
@@ -260,11 +293,19 @@ export function SandboxToolbar({
 }) {
 	const [choosing, setChoosing] = useState(false);
 	const shortcutsOn = useShortcutsOn();
+	const { state, snapshot, type, creator, pool, host, label } = filters;
+	// Which filters to offer and their options don't depend on the search or the clock, so typing and 30 s ticks skip them.
 	const offered = useMemo(() => {
 		for (const box of sandboxes)
 			if (box.hostId !== undefined && box.hostName !== undefined) hostNames.set(box.hostId, box.hostName);
-		return filtersOffered(sandboxes, filters, { viewerId, poolNames, hostNames, now });
-	}, [sandboxes, filters, viewerId, poolNames, hostNames, now]);
+		return filtersOffered(
+			sandboxes,
+			{ state, snapshot, type, creator, pool, host, label, search: "" },
+			{ viewerId, poolNames, hostNames },
+		);
+	}, [sandboxes, state, snapshot, type, creator, pool, host, label, viewerId, poolNames, hostNames]);
+	const countsOf: CountsOf = (filter) =>
+		filterCounts<FilterKey>(sandboxes, filters, filter.key, filter.options, now, matched);
 	const active = offered.filter(narrows);
 	const set = (key: FilterKey, value: string) => onChange({ ...filters, [key]: value });
 	const clear = () => onChange({ ...NO_FILTERS, search: filters.search });
@@ -324,6 +365,7 @@ export function SandboxToolbar({
 				<FilterDialog
 					open={choosing}
 					filters={offered}
+					countsOf={countsOf}
 					left={left}
 					onChange={set}
 					onClear={clear}
@@ -346,11 +388,21 @@ export function SandboxToolbar({
 			<Swap over={selection}>
 				<div className="flex min-w-0 flex-wrap items-center gap-2">
 					{front.map((filter) => (
-						<FilterMenu key={filter.key} filter={filter} onChange={(value) => set(filter.key, value)} />
+						<FilterMenu
+							key={filter.key}
+							filter={filter}
+							countsOf={countsOf}
+							onChange={(value) => set(filter.key, value)}
+						/>
 					))}
-					{rest.length === 0 ? null : <MoreFilters filters={rest} onChange={set} />}
+					{rest.length === 0 ? null : <MoreFilters filters={rest} countsOf={countsOf} onChange={set} />}
 					{rest.filter(narrows).map((filter) => (
-						<FilterMenu key={filter.key} filter={filter} onChange={(value) => set(filter.key, value)} />
+						<FilterMenu
+							key={filter.key}
+							filter={filter}
+							countsOf={countsOf}
+							onChange={(value) => set(filter.key, value)}
+						/>
 					))}
 					{filtered({ ...filters, search: "" }) ? (
 						<Button size="sm" variant="ghost" onClick={() => keepingFocus(clear)}>
