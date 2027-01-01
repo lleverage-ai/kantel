@@ -512,7 +512,14 @@ Follow a detached command's output until it ends, and exit with its code.
 kantel attach <sandbox> <command> [flags]
 ```
 
-Ctrl-C stops following; the command carries on. Its output from the start is printed first.
+Ctrl-C stops following; the command carries on. Its output from the start, or its last lines with --tail, is printed first.
+
+--no-follow exits with the code of a command that has ended, and 0 for one still running, which it says on stderr. For a script, --no-follow --json has its state and exitCode.
+
+| Flag | What it does |
+| --- | --- |
+| `--no-follow` | Print what there is now and stop |
+| `--tail <n>` | Start from the last n lines of its stdout, and of its stderr (at most 1 MiB of each) |
 
 ### kantel logs
 
@@ -524,9 +531,19 @@ kantel logs <sandbox> [command] [flags]
 
 kantel ps lists a sandbox's commands. As kantel attach does, it prints the output from the start and exits with the command's code; Ctrl-C stops following, and the command carries on.
 
+--no-follow exits with the code of a command that has ended, and 0 for one still running, which it says on stderr. For a script, --no-follow --json has its state and exitCode.
+
+| Flag | What it does |
+| --- | --- |
+| `--no-follow` | Print what there is now and stop |
+| `--tail <n>` | Start from the last n lines of its stdout, and of its stderr (at most 1 MiB of each) |
+
 ```sh
 # What the newest command has written, and what it writes next
 kantel logs sbx_4kq9x2mt
+
+# Its last 50 lines, without waiting for more
+kantel logs sbx_4kq9x2mt --tail 50 --no-follow
 
 # An earlier one's
 kantel logs sbx_4kq9x2mt cmd_9a8b7c

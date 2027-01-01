@@ -227,7 +227,15 @@ func events() cli.Section {
 						}
 						rows = append(rows, []string{cli.Timestamp(e.CreatedAt), string(e.Type), on, strings.Join(detail, ", ")})
 					}
-					return cli.Table(c.Style, []string{"TIME", "TYPE", "ON", "DETAIL"}, rows) + More(page.NextCursor, "kantel events")
+					// The next page's command keeps this one's filters.
+					next := "kantel events"
+					if query.SandboxID != nil {
+						next += " --sandbox " + ShellQuote(*query.SandboxID)
+					}
+					if typ != nil {
+						next += " --type " + ShellQuote(*typ)
+					}
+					return cli.Table(c.Style, []string{"TIME", "TYPE", "ON", "DETAIL"}, rows) + More(page.NextCursor, next)
 				})
 				return nil
 			},

@@ -1,6 +1,7 @@
 package kantel
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -163,6 +164,10 @@ type followOptions struct {
 	quietNeedsMicrovm bool
 	// onEnd is given the command it came to, once it ends.
 	onEnd func(*api.Command)
+	// tail, where it isn't nil, is how many of its last lines each stream is shown from.
+	tail *int64
+	// once: what there is now is shown, and a command still running is left.
+	once bool
 }
 
 // follow follows a command by its ID: prints what it writes as it comes, until it ends, and answers its exit code.
@@ -175,25 +180,39 @@ type followOptions struct {
 func follow(c *cli.Context, client *api.Client, sandboxID, commandID string, o followOptions) error {
 	away := false
 	f := &follower{c: c, client: client, sandboxID: sandboxID, commandID: commandID, o: o, raw: o.raw,
-		out:  &outputTail{stream: api.CommandStreamStdout, away: &away},
-		errs: &outputTail{stream: api.CommandStreamStderr, away: &away}}
+		out:  &outputTail{stream: api.CommandStreamStdout, away: &away, once: o.once},
+		errs: &outputTail{stream: api.CommandStreamStderr, away: &away, once: o.once}}
 	// Its output is read by range (output.go), all Kantel keeps of it; a pseudo-shell's (marker) as text, or from its
 	// record, which holds back its trailer.
 	if o.marker != "" || wholeRecord(o.first) {
 		f.out.record, f.errs.record = true, true
 	}
+	if o.tail != nil {
+		if err := f.last(f.out, c.IO.Stdout, *o.tail); err != nil {
+			return err
+		}
+		if err := f.last(f.errs, c.IO.Stderr, *o.tail); err != nil {
+			return err
+		}
+	}
 	command := o.first
-	if command == nil || command.State == api.CommandStateRunning {
+	// In JSON, a look is all there is to show of what is there now.
+	if (command == nil || command.State == api.CommandStateRunning) && !(o.once && c.JSON) {
 		held, err := f.hold()
 		if err != nil {
 			return err
 		}
-		if held != nil {
-			command = held
-		} else if command == nil {
-			if command, err = f.look(); err != nil {
-				return err
-			}
+		if o.once && held != nil && held.State == api.CommandStateRunning {
+			// All there is now.
+			f.printEnd(held)
+			return nil
+		}
+		command = cmp.Or(held, command)
+	}
+	if command == nil {
+		var err error
+		if command, err = f.look(); err != nil {
+			return err
 		}
 	}
 	command, err := f.poll(command)
@@ -290,7 +309,7 @@ func (f *follower) ask(once func(ctx context.Context, retry bool) error, final f
 		}
 		left := followRetry - elapsed()
 		if left <= 0 || asked > left {
-			return cli.Fail(why + "; " + f.commandID + " may still be running: kantel attach " + f.sandboxID + " " + f.commandID)
+			return cli.Fail(why + "; " + f.commandID + " may still be running: " + attachTo(f.sandboxID, f.commandID))
 		}
 		pause := max(min(backoff, left), api.Spread(asked))
 		if err := sleep(c, pause); err != nil {
@@ -315,7 +334,8 @@ func (f *follower) look() (*api.Command, error) {
 	return command, err
 }
 
-// hold follows it with looks Kantel holds, to its end; nil where Kantel can't hold them.
+// hold follows it with looks Kantel holds, to its end, or with once to what there is now; nil where Kantel can't hold
+// them.
 func (f *follower) hold() (*api.Command, error) {
 	c, out, errs := f.c, f.out, f.errs
 	// Looks held long that were cut off after a while with no answer, as by a proxy that allows a request less.
@@ -326,7 +346,9 @@ func (f *follower) hold() (*api.Command, error) {
 		err := f.ask(func(ctx context.Context, retry bool) error {
 			from = time.Now()
 			wait := followHold
-			if retry || cutOff > 1 {
+			if f.o.once {
+				wait = 0
+			} else if retry || cutOff > 1 {
 				wait = followShortHold
 			}
 			query := &api.FollowCommandQuery{WaitMs: api.Ptr(wait.Milliseconds())}
@@ -353,6 +375,9 @@ func (f *follower) hold() (*api.Command, error) {
 			f.showText(string(out.text), string(errs.text))
 		}
 		if answer.Command.State == api.CommandStateRunning {
+			if f.o.once && caughtUp(answer.Stdout, out) && caughtUp(answer.Stderr, errs) {
+				return f.now(answer)
+			}
 			// Answered early with nothing new (a gateway closing): not asked again at once.
 			if !more && time.Since(from) < followPoll {
 				if err := sleep(c, followPoll); err != nil {
@@ -375,7 +400,37 @@ func (f *follower) hold() (*api.Command, error) {
 	}
 }
 
-// poll follows it from command, its record as last read, with looks Kantel doesn't hold, to its end.
+// now shows what hold kept of a running command's output as text, and answers the command. A stream its look left out, none
+// of which was read, has nothing yet or its host couldn't be read: what its record has of it is shown then.
+func (f *follower) now(answer *api.CommandFollow) (*api.Command, error) {
+	out, errs := f.out, f.errs
+	command, stdout, stderr := commandOf(answer.Command, "", ""), string(out.text), string(errs.text)
+	noOut, noErrs := answer.Stdout == nil && out.unread(), answer.Stderr == nil && errs.unread()
+	if noOut || noErrs {
+		record, err := f.look()
+		// One that has ended since is read as any that has (poll).
+		if err != nil || record.State != api.CommandStateRunning {
+			return record, err
+		}
+		command = record
+		if noOut {
+			out.record, stdout = true, record.Stdout
+		}
+		if noErrs {
+			errs.record, stderr = true, record.Stderr
+		}
+	}
+	f.showText(stdout, stderr)
+	return command, nil
+}
+
+// caughtUp is whether a look's part of a stream, or none as it had nothing new, is all there was of it.
+func caughtUp(part *api.CommandOutput, t *outputTail) bool {
+	return part == nil || int64(t.read) >= part.Size
+}
+
+// poll follows it from command, its record as last read, with looks Kantel doesn't hold, to its end, or with once to what
+// there is now.
 func (f *follower) poll(command *api.Command) (*api.Command, error) {
 	c, out, errs := f.c, f.out, f.errs
 	// Soon after its start, so a short command's end comes quickly, then less and less often.
@@ -388,7 +443,7 @@ func (f *follower) poll(command *api.Command) (*api.Command, error) {
 			errs.more(c, f.client, f.sandboxID, command.ID, c.IO.Stderr, ended)
 			f.showText(command.Stdout, command.Stderr)
 		}
-		if ended {
+		if ended || f.o.once {
 			return command, nil
 		}
 		if out.shown+errs.shown > shown {
@@ -424,6 +479,10 @@ func (f *follower) printEnd(command *api.Command) {
 	}
 	if note := cutNote(command, f.out, f.errs); note != "" {
 		c.Note(note)
+	}
+	if command.State == api.CommandStateRunning {
+		c.Note("kantel: " + command.ID + " is still running: " + attachTo(f.sandboxID, f.commandID) + " follows it")
+		return
 	}
 	if command.State == api.CommandStateTimedOut {
 		after := ""
@@ -515,6 +574,23 @@ func shortLine(line string) string {
 	return line
 }
 
+// outputFlags are how much of a command's output logs and attach print.
+var outputFlags = []cli.Flag{
+	{Name: "no-follow", Type: cli.Bool, Description: "Print what there is now and stop"},
+	{Name: "tail", Type: cli.String, Value: "<n>", Description: "Start from the last n lines of its stdout, and of its stderr (at most 1 MiB of each)"},
+}
+
+const outputFlagsDetails = "--no-follow exits with the code of a command that has ended, and 0 for one still running, which it says on\n" +
+	"stderr. For a script, --no-follow --json has its state and exitCode."
+
+func outputOptions(c *cli.Context) (followOptions, error) {
+	tail, err := Whole(c, "tail", 0)
+	if err == nil && tail != nil && c.JSON {
+		err = cli.Usage("--json prints the command's whole record: leave out --tail")
+	}
+	return followOptions{tail: tail, once: c.Bool("no-follow")}, err
+}
+
 var commandArgs = []cli.Arg{{Name: "sandbox"}, {Name: "command"}}
 
 func commandsAndFiles() cli.Section {
@@ -524,33 +600,45 @@ func commandsAndFiles() cli.Section {
 			Name:    "attach",
 			Summary: "Follow a detached command's output until it ends, and exit with its code",
 			Args:    commandArgs,
-			Details: "Ctrl-C stops following; the command carries on. Its output from the start is printed first.",
+			Flags:   outputFlags,
+			Details: "Ctrl-C stops following; the command carries on. Its output from the start, or its last lines with --tail, is\n" +
+				"printed first.\n\n" + outputFlagsDetails,
 			Run: func(c *cli.Context) error {
+				o, err := outputOptions(c)
+				if err != nil {
+					return err
+				}
 				client, err := Client(c)
 				if err != nil {
 					return err
 				}
-				return follow(c, client, c.Arg(0), c.Arg(1), followOptions{})
+				return follow(c, client, c.Arg(0), c.Arg(1), o)
 			},
 		},
 		{
 			Name:    "logs",
 			Summary: "A command's output, the newest one's by default, following it while it runs",
 			Args:    []cli.Arg{{Name: "sandbox"}, {Name: "command", Optional: true}},
+			Flags:   outputFlags,
 			Details: "kantel ps lists a sandbox's commands. As kantel attach does, it prints the output from the start and exits with the\n" +
-				"command's code; Ctrl-C stops following, and the command carries on.",
+				"command's code; Ctrl-C stops following, and the command carries on.\n\n" + outputFlagsDetails,
 			Examples: []cli.Example{
 				{What: "What the newest command has written, and what it writes next", Line: "kantel logs sbx_4kq9x2mt"},
+				{What: "Its last 50 lines, without waiting for more", Line: "kantel logs sbx_4kq9x2mt --tail 50 --no-follow"},
 				{What: "An earlier one's", Line: "kantel logs sbx_4kq9x2mt cmd_9a8b7c"},
 			},
 			Run: func(c *cli.Context) error {
 				id := c.Arg(0)
+				o, err := outputOptions(c)
+				if err != nil {
+					return err
+				}
 				client, err := Client(c)
 				if err != nil {
 					return err
 				}
 				if command, ok := c.Optional(1); ok {
-					return follow(c, client, id, command, followOptions{})
+					return follow(c, client, id, command, o)
 				}
 				page, err := client.ListCommands(c.Ctx, id, &api.ListCommandsQuery{Limit: intp(1), OutputBytes: intp(0)})
 				if err != nil {
@@ -564,7 +652,7 @@ func commandsAndFiles() cli.Section {
 				if !c.JSON {
 					c.Note("kantel: " + newest.ID + ": " + shortLine(newest.Command))
 				}
-				return follow(c, client, id, newest.ID, followOptions{})
+				return follow(c, client, id, newest.ID, o)
 			},
 		},
 		{
