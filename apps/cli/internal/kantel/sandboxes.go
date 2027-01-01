@@ -153,7 +153,7 @@ func onceStarted(ctx context.Context, client *api.Client, sandbox *api.Sandbox, 
 }
 
 // stopAndWait stops a sandbox and answers it once it is stopped or paused, or in error. One left in any other state
-// wasn't stopped, and is an error.
+// wasn't stopped, and is an error, but for one still stopping that its key can't follow.
 func stopAndWait(ctx context.Context, client *api.Client, id string, keepMemory *bool, raw *json.RawMessage, longest time.Duration) (*api.Sandbox, error) {
 	sandbox, err := client.StopSandbox(ctx, id, api.StopSandboxBody{KeepMemory: keepMemory, Wait: api.Ptr(true)}, api.Raw(raw))
 	if err != nil {
@@ -164,13 +164,14 @@ func stopAndWait(ctx context.Context, client *api.Client, id string, keepMemory 
 		return nil, err
 	}
 	switch sandbox.State {
-	case api.SandboxStateStopped, api.SandboxStatePaused, api.SandboxStateError:
+	case api.SandboxStateStopped, api.SandboxStatePaused, api.SandboxStateError, api.SandboxStateStopping:
 		return sandbox, nil
 	}
 	return nil, fmt.Errorf("sandbox %s is %s, not stopped", sandbox.ID, sandbox.State)
 }
 
 // onceNot reads a sandbox until it is no longer in passing: still so after longest, it is an error, saying what may yet be.
+// A key that may change sandboxes and not read them gets it as its own call was answered: that was done, or is under way.
 func onceNot(ctx context.Context, client *api.Client, passing api.SandboxState, yet string, sandbox *api.Sandbox, raw *json.RawMessage,
 	longest time.Duration) (*api.Sandbox, error) {
 	id := sandbox.ID
@@ -183,10 +184,16 @@ func onceNot(ctx context.Context, client *api.Client, passing api.SandboxState, 
 			return nil, ctx.Err()
 		case <-time.After(statePoll):
 		}
-		var err error
-		if sandbox, err = client.GetSandbox(ctx, id, api.Raw(raw)); err != nil {
+		var read json.RawMessage
+		now, err := client.GetSandbox(ctx, id, api.Raw(&read))
+		var refused *api.Error
+		if errors.As(err, &refused) && refused.Code == "forbidden" {
+			return sandbox, nil
+		}
+		if err != nil {
 			return nil, err
 		}
+		sandbox, *raw = now, read
 	}
 	return sandbox, nil
 }

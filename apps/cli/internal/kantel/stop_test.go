@@ -49,6 +49,24 @@ func TestStopWaitsUntilItHasStopped(t *testing.T) {
 	eq(t, "nothing asked", len(r.Calls), 0)
 }
 
+// A key with sandboxes:write alone may make each change, and can't read how it goes on.
+func TestAKeyThatCantReadGetsWhatItsCallWasAnswered(t *testing.T) {
+	for verb, state := range map[string]string{"stop": "stopping", "start": "starting", "resume": "starting", "recover": "starting"} {
+		t.Run(verb, func(t *testing.T) {
+			t.Parallel()
+			at := routes{
+				"POST /v1/sandboxes/sbx_test1/" + verb: func(call) any { return sandbox(map[string]any{"state": state}) },
+				"GET /v1/sandboxes/sbx_test1":          func(call) any { return kantelError(403, "forbidden", "This key can't read sandboxes") },
+			}
+			r := run(t, []string{verb, "sbx_test1"}, opts{routes: at})
+			eq(t, "exit", r.Code, 0)
+			eq(t, "says", r.Stdout, "sbx_test1 (brisk-otter) "+state+"\n")
+			r = run(t, []string{verb, "sbx_test1", "--json"}, opts{routes: at})
+			contains(t, "json", r.Stdout, `"state": "`+state+`"`)
+		})
+	}
+}
+
 func TestAStopNotDoneWithinItsWaitIsNoSuccess(t *testing.T) {
 	stopping := func(call) any { return sandbox(map[string]any{"state": "stopping"}) }
 	f := newFake(t, routes{"POST /v1/sandboxes/sbx_test1/stop": stopping, "GET /v1/sandboxes/sbx_test1": stopping})
