@@ -53,10 +53,10 @@ export function createWatchedStore(options: WatchedStoreOptions): WatchedStore {
 			const updated = await watched({ ...options.store.sandboxes, update }).update(sandboxId, change);
 			return full ? "full" : updated;
 		},
-		async putSnapshotOf(snapshot, change, late) {
+		async putSnapshotOf(snapshot, change, late, reserved) {
 			let wasLate = false;
 			const update = async (_id: string, by: typeof change) => {
-				const answer = await options.store.putSnapshotOf(snapshot, by, late);
+				const answer = await options.store.putSnapshotOf(snapshot, by, late, reserved);
 				wasLate = answer === "late";
 				return answer === "late" ? undefined : answer;
 			};

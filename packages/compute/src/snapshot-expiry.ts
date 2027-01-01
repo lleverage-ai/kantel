@@ -22,10 +22,10 @@
  *   an older one is named only while that is ready, in one write (`nameSnapshot`), so it needs no rolling back.
  * - `releaseBytes` deletes a settling record's bytes, unless another record has their ref, and then the record; a
  *   host that can't delete them leaves it settling, and the sweep tries again.
- * - A save's own record is stored before its host is asked for its bytes, `creating`, so they are on record whatever
- *   becomes of its gateway: its lease (`SAVE_ADMISSION_LEASE_MS`) begins once its gateway has stopped waiting for them
- *   (`SAVE_TAKING_MS`). Taken back with no answer seen (`StoredSnapshot.taking`), it stays settling until its host has
- *   deleted them, or says none is coming.
+ * - A save's own record, and that of a snapshot taken by hand, is stored before its host is asked for its bytes,
+ *   `creating`, so they are on record whatever becomes of its gateway: its lease (`SAVE_ADMISSION_LEASE_MS`) begins once
+ *   its gateway has stopped waiting for them (`SAVE_TAKING_MS`). Taken back with no answer seen
+ *   (`StoredSnapshot.taking`), it stays settling until its host has deleted them, or says none is coming.
  * - `withdrawSave` moves a save's own record that its host's limit refused (`admitSave`) from `creating` straight to
  *   settling: nothing can depend on a snapshot that was never ready. The sweep retries these with expiry off too, and
  *   takes back a save left `creating` past `SAVE_ADMISSION_LEASE_MS` the same way. A saved snapshot that another replaces
@@ -77,7 +77,10 @@ export const SAVE_ADMISSION_LEASE_MS = 10 * 60_000;
 export const SAVE_TAKING_MS = 30 * 60_000;
 
 export interface SnapshotExpiry {
-	/** Takes back a save that wasn't admitted, or, given a time, one left `creating` past its lease by then. */
+	/**
+	 * Takes back a save that wasn't admitted, or a snapshot taken by hand that came to nothing; given a time, one left
+	 * `creating` past its lease by then.
+	 */
 	withdrawSave(snapshotId: string, expiredBy?: number): Promise<void>;
 	/** A snapshot as it is marked settling: never put back, its bytes and record this process's to delete, or the sweep's. */
 	settling(snapshot: StoredSnapshot): StoredSnapshot;
@@ -233,7 +236,7 @@ export function createSnapshotExpiry(
 	 * by all gateways (`takePass`), in the background: first what is left `deleting` (marks past their lease, taken over,
 	 * then settling ones), then the expired, a page at a time, each marked and settled together (`settleMarked`), past any
 	 * that can't go yet. With expiry off, or before it may start, only the settling ones are tried again. Either way, a
-	 * save left `creating` past `SAVE_ADMISSION_LEASE_MS` (its gateway died) is taken back.
+	 * snapshot left `creating` past `SAVE_ADMISSION_LEASE_MS` (its gateway died) is taken back.
 	 */
 	function expireSnapshots(): void {
 		const expiring = options.snapshotExpiry === true && now() >= expiryStartsAt;
@@ -258,8 +261,8 @@ export function createSnapshotExpiry(
 					}
 					await settleMarked(taken);
 				}
-				// A save left `creating` past its lease (its gateway died mid-admission): taken back, its bytes with it.
-				const creating = await store.snapshots.list({ state: "creating", kind: "saved" });
+				// One left `creating` past its lease (its gateway died as it was taken or let through): taken back, its bytes too.
+				const creating = await store.snapshots.list({ state: "creating" });
 				const left = creating.filter(({ createdAt }) => createdAt + SAVE_ADMISSION_LEASE_MS <= at);
 				await inTurns(left, RELEASES_AT_ONCE, async ({ id }) => {
 					if (!closed.aborted) await withdrawSave(id, at).catch(() => undefined);

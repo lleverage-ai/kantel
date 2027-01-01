@@ -3,6 +3,7 @@ import { d1Database, pgliteDatabase, testDatabaseKinds } from "@kantel/sql/testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SandboxBackend } from "../src/backend.ts";
 import { STOP_LEASE_MS } from "../src/due.ts";
+import { SAVE_ADMISSION_LEASE_MS, SAVE_TAKING_MS, SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
@@ -242,15 +243,16 @@ describe.each(STORES)("a sandbox's new newest snapshot, in $name", { timeout: 60
 		},
 	);
 
-	it.each(WAYS)("can be deleted or is named, wherever the gateway of a $way went", async ({ publish }) => {
-		const { base, clock, dying, second, running, deleteEach, whole } = await gateways();
+	it.each(WAYS)("can be deleted or is named, wherever the gateway of a $way went", async ({ way, publish }) => {
+		const { base, bytes, clock, dying, second, running, deleteEach, whole } = await gateways();
 		for (let gap = 0, came = true; came; gap++) {
 			const id = await running();
 			came = await dying(gap, (tom) => publish(tom, id));
 			await deleteEach(id);
 			await whole(id, `with its gateway gone at call ${gap}`);
 
-			clock.at += STOP_LEASE_MS;
+			// Past the lease of a stop, and of a snapshot its host may have been at still.
+			clock.at += STOP_LEASE_MS + SAVE_TAKING_MS + SAVE_ADMISSION_LEASE_MS + SNAPSHOT_EXPIRY_EVERY_MS;
 			for (let sweep = 0; sweep < 2; sweep++) {
 				await second.api.service.sweep();
 				await second.api.service.idle();
@@ -261,6 +263,9 @@ describe.each(STORES)("a sandbox's new newest snapshot, in $name", { timeout: 60
 			const left = (await base.snapshots.list({ sandboxId: id })).map((snapshot) => snapshot.id);
 			const kept = sandbox?.state === "running" ? [] : [sandbox?.latestSnapshotId].filter((one) => one !== undefined);
 			expect(left, `at call ${gap}`).toEqual(kept);
+			if (way !== "manual snapshot") continue;
+			const unrecorded = [...bytes.taken].filter((ref) => !bytes.deleted.has(ref));
+			expect(unrecorded, `at call ${gap}`).toEqual([]);
 		}
 	});
 

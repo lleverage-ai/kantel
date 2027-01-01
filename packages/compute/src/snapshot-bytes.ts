@@ -60,11 +60,13 @@ export interface SnapshotBytes
 	admitSave(snapshot: StoredSnapshot, terms: SaveTerms): Promise<readonly StoredSnapshot[]>;
 	/**
 	 * Stores a snapshot just taken of a sandbox, and what `change` makes of the sandbox with it (`putSnapshotOf`).
-	 * `conflict`, its bytes deleted as `deleteForGood` has them, where the sandbox was deleted or lost as it was taken.
+	 * `conflict`, its bytes deleted as `deleteForGood` has them, where the sandbox was deleted or lost as it was taken, or
+	 * the record `reserved` for it before its bytes were asked for was given up on.
 	 */
 	publishSnapshotOf(
 		snapshot: StoredSnapshot & { readonly sandboxId: string },
 		change?: (current: StoredSandbox) => StoredSandbox | undefined,
+		reserved?: boolean,
 	): Promise<void>;
 	adopt(snapshotId: string, depend: () => Promise<void>, undo: () => Promise<void>): Promise<boolean>;
 	deletedMeanwhile(): KantelError;
@@ -131,11 +133,15 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 	async function publishSnapshotOf(
 		snapshot: StoredSnapshot & { readonly sandboxId: string },
 		change: (current: StoredSandbox) => StoredSandbox | undefined = () => undefined,
+		reserved = false,
 	): Promise<void> {
 		const late = forItsBytes(snapshot);
-		if ((await store.putSnapshotOf(snapshot, change, late)) !== "late") return;
+		if ((await store.putSnapshotOf(snapshot, change, late, reserved)) !== "late") return;
 		await releaseBytes(late);
-		throw new KantelError("conflict", "The sandbox was deleted or lost while its snapshot was taken");
+		throw new KantelError(
+			"conflict",
+			"The sandbox was deleted or lost, or the snapshot given up on, while it was taken",
+		);
 	}
 
 	/**
