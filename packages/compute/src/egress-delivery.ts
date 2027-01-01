@@ -220,17 +220,22 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 	 * host that has it stopped takes it as it does a running one's.)
 	 *
 	 * One with clones that wait for it is numbered anew where it changed a while ago (its host was away): the sweep looks
-	 * for clones whose gateway went only for so long after a change (`WAITING_SWEPT_MS`).
+	 * for clones whose gateway went only for so long after a change (`WAITING_SWEPT_MS`). Only in the run it was read in:
+	 * a stop that has begun since goes by the revision it read, and its host refuses one older than it has.
 	 */
 	async function deliverEgress(read: StoredSandbox, taken: () => void = () => undefined): Promise<void> {
 		const updates = backend.policyUpdates;
 		if (updates === undefined) return;
 		const old = (read.egressRevision ?? 0) < now() - WAITING_SWEPT_MS / 2;
-		const sandbox =
+		const numbered =
 			old && clonesWait(read)
-				? await patchSandbox(read.id, (current) => ({ ...current, egressRevision: later(current.egressRevision) }))
-				: read;
-		if (sandbox === undefined) return;
+				? await patchSandbox(read.id, (current) =>
+						current.state === read.state && current.startedAt === read.startedAt
+							? { ...current, egressRevision: later(current.egressRevision) }
+							: undefined,
+					)
+				: undefined;
+		const sandbox = numbered ?? read;
 		const by = randomId("psu");
 		const { egress } = await egressFor(sandbox.accountId, sandbox);
 		const env = envBehind(sandbox) ? giveEnv(sandbox) : Promise.resolve();

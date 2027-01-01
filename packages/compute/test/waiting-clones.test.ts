@@ -187,6 +187,34 @@ describe.each(STORES)("a clone that waits for its sandbox's rules, %s", timeout,
 		expect(clones).toEqual(["app"]);
 	});
 
+	it("numbers no rules anew for a sandbox whose stop has begun since they were read", async () => {
+		const { clock, store, first, attach, gateway, id, record } = await setup(open);
+		first.host.egress = async () => Promise.reject(AWAY);
+		await attach();
+		await first.api.service.idle();
+		clock.at += 5 * WAITING_SWEPT_MS;
+		const claimed = (await record())?.egressRevision;
+		const read = store.sandboxes.get.bind(store.sandboxes);
+		const between = vi.spyOn(store.sandboxes, "get").mockImplementationOnce(async (asked) => {
+			const before = await read(asked);
+			await store.sandboxes.update(id, (current) => ({ ...current, state: "stopping", stopClaimedAt: clock.at }));
+			return before;
+		});
+		const second = gateway();
+		await second.api.service.sweepHost(STUB_HOST_ID);
+		await second.api.service.idle();
+		expect(between).toHaveBeenCalledWith(id);
+		expect(await record()).toMatchObject({ state: "stopping", egressRevision: claimed });
+	});
+
+	it("is numbered past its sandbox's start by a gateway whose clock is behind", async () => {
+		const { clock, attach, record } = await setup(open);
+		clock.at -= 10_000;
+		await attach();
+		const { egressRevision = 0, startedAt = 0 } = (await record()) ?? {};
+		expect(egressRevision).toBeGreaterThan(startedAt);
+	});
+
 	it("keeps its claim for as long as several take", async () => {
 		const { clock, first, attach, gateway, clones, pending } = await setup(open, ["one", "two", "three"]);
 		const other = gateway();
