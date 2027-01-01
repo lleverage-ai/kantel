@@ -17,6 +17,21 @@ import type { WorkspaceVersion } from "./workspace.ts";
 /** How long an automatic snapshot, one in a sandbox's own history, is kept: 7 days. */
 export const AUTOMATIC_SNAPSHOT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
+/**
+ * A compute sandbox's name: any text of up to this many characters, as the API's schema counts them (an emoji is one).
+ * Nothing else is asked of it: its address's host name (`subdomain`) is made from what of it a host name may have.
+ */
+export const SANDBOX_NAME_MAX_LENGTH = 63;
+
+const characters = new Intl.Segmenter("en", { granularity: "grapheme" });
+
+/** Why the API would refuse `name` for a sandbox, or undefined when it takes it. */
+export function sandboxNameProblem(name: string): string | undefined {
+	return [...characters.segment(name)].length > SANDBOX_NAME_MAX_LENGTH
+		? `A name is up to ${SANDBOX_NAME_MAX_LENGTH} characters.`
+		: undefined;
+}
+
 export type SandboxTier = "isolate" | "container";
 
 export interface SandboxPolicy {

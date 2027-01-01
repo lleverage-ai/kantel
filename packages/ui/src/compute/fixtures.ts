@@ -5,7 +5,7 @@
 // `createComputeFixtures` serves it all from memory as a `ComputeSource`, so stories and the console's sample data can
 // create, stop, resume, fork and delete. Nothing leaves the page.
 
-import { AUTOMATIC_SNAPSHOT_TTL_MS } from "@kantel/contracts";
+import { AUTOMATIC_SNAPSHOT_TTL_MS, sandboxNameProblem } from "@kantel/contracts";
 import { DAY, HOUR, MINUTE } from "../primitives/format.ts";
 import type {
 	ApiKey,
@@ -237,6 +237,16 @@ const sampleCreator = (name: string): SandboxCreator =>
 			? { kind: "api_key", id: "key_ci_runner" }
 			: { kind: "user", id: `usr_${name.split(" ")[0]?.toLowerCase()}` };
 
+/** A sandbox's address, from what of its name a host name may have, as Kantel's is (there with a few letters after it). */
+function hostnameOf(name: string, account: string): string {
+	const label = name
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, "-")
+		.slice(0, 40)
+		.replace(/^-+|-+$/g, "");
+	return `${label === "" ? "sandbox" : label}.${account}.kantel.example.com`;
+}
+
 const sandbox = (
 	fields: Omit<Sandbox, "hostname" | "usage" | "createdBy"> &
 		Partial<Pick<Sandbox, "usage" | "createdBy">> & { readonly slug: string },
@@ -255,7 +265,7 @@ const sandbox = (
 			? {}
 			: { poolId: rest.hostId.startsWith("hst_hetzner") ? "pool_ci" : "pool_default" }),
 		...rest,
-		hostname: `${rest.name}.${slug}.kantel.example.com`,
+		hostname: hostnameOf(rest.name, slug),
 	};
 };
 
@@ -2862,7 +2872,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 					const box: Sandbox = {
 						id,
 						name,
-						hostname: `${name}.${slugOf(input.accountId)}.kantel.example.com`,
+						hostname: hostnameOf(name, slugOf(input.accountId)),
 						accountId: input.accountId,
 						kind,
 						size:
@@ -2968,7 +2978,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 						...from,
 						id: forkId,
 						name,
-						hostname: `${name}.${slugOf(from.accountId)}.kantel.example.com`,
+						hostname: hostnameOf(name, slugOf(from.accountId)),
 						state: "starting",
 						createdAt: now(),
 						createdBy: VIEWER.name,
@@ -3187,16 +3197,8 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 			rename: (id, name) =>
 				gate(() => {
 					const box = find(sandboxes, id, "sandbox");
-					if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name))
-						throw new Error(
-							"A name is lowercase letters, digits and dashes, and starts and ends with a letter or digit.",
-						);
-					if (
-						[...sandboxes.values()].some(
-							(other) => other.id !== id && other.accountId === box.accountId && other.name === name,
-						)
-					)
-						throw new Error(`This account already has a sandbox called ${name}.`);
+					const problem = sandboxNameProblem(name);
+					if (problem !== undefined) throw new Error(problem);
 					// As the API's: the name only, its address stays.
 					return put({ ...box, name });
 				}),

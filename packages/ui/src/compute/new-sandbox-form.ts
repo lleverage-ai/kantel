@@ -286,7 +286,7 @@ export function newSandboxInput(form: NewSandboxAsk): CreateSandboxInput {
 	const shape = diskGb === undefined || form.kind === "isolate" || from !== undefined ? withoutDisk : form.shape;
 	return {
 		accountId: form.accountId,
-		...(form.name === "" ? {} : { name: form.name }),
+		...(form.name.trim() === "" ? {} : { name: form.name.trim() }),
 		kind: form.kind,
 		...((template !== undefined && !form.shapeChosen) || keepsMachine ? {} : { shape }),
 		...(from === undefined ? {} : { fromSnapshot: from }),
@@ -357,6 +357,3 @@ export function hostProblem(hosts: readonly HostChoice[], kind: SandboxKind, pic
 	if (!host.kinds.includes(kind)) return `${host.name} doesn't run ${kind}s.`;
 	return undefined;
 }
-
-/** A name as it's typed: "My box" is "my-box", which Kantel takes, rather than an error to correct. */
-export const typedName = (text: string): string => text.toLowerCase().replaceAll(" ", "-");

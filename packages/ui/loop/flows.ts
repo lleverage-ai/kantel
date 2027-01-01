@@ -223,11 +223,11 @@ const FLOWS: readonly Flow[] = [
 			await page.keyboard.type("My box");
 			await page.keyboard.press("Enter");
 			await made.waitFor({ state: "hidden" });
-			await page.getByRole("link", { name: "my-box", exact: true }).waitFor();
+			await page.getByRole("link", { name: "My box", exact: true }).waitFor();
 			await page.keyboard.press("/");
 			await page.keyboard.type("er");
 			await page.keyboard.press("Enter");
-			is("focus, with several found", await focused(page), "a my-box");
+			is("focus, with several found", await focused(page), "a My box");
 			await page.keyboard.press("/");
 			await page.keyboard.press("ControlOrMeta+A");
 			await page.keyboard.type("api");
@@ -353,6 +353,20 @@ const FLOWS: readonly Flow[] = [
 			await page.getByRole("alert").getByText("Its host is busy.").waitFor();
 			is("focus", await focused(page), "input New name for api-server");
 			is("what was typed", await field.inputValue(), "api");
+		},
+	},
+	{
+		name: "a rename longer than Kantel takes is refused where it is typed, and one with capitals and spaces is taken",
+		story: "compute--sandbox-page--renaming",
+		run: async (page) => {
+			const field = page.getByLabel("New name for api-server");
+			await field.fill("a".repeat(64));
+			await field.press("Enter");
+			await page.getByRole("alert").getByText("A name is up to 63 characters.").waitFor();
+			is("focus", await focused(page), "input New name for api-server");
+			await field.fill("API box 2");
+			await field.press("Enter");
+			await page.getByRole("heading", { name: "API box 2", exact: true }).waitFor();
 		},
 	},
 	{
