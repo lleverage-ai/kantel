@@ -16,8 +16,11 @@ import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import { madeOnOf, type Snapshots } from "./snapshots.ts";
 import { failedStopOutcome, type StopAsked, type StopDone, type StopFailed, stopOutcome } from "./stop-outcomes.ts";
 import type { ComputeStore, StoredSandbox, StoredSnapshot } from "./store.ts";
-import { randomId } from "./util.ts";
+import { inTurns, randomId } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
+
+/** How many of a deleted sandbox's snapshots are deleted at once. */
+const SNAPSHOTS_AT_ONCE = 4;
 
 export interface StopsOptions {
 	readonly store: ComputeStore;
@@ -113,6 +116,27 @@ export function createStops(options: StopsOptions): Stops {
 	const noLongerDeleting = () =>
 		new KantelError("conflict", "The sandbox wasn't deleted: another call changed it meanwhile");
 
+	/**
+	 * Deletes a deleted sandbox's automatic snapshots, a few at a time, and has those saved of it stand alone. Each one's
+	 * record goes before its bytes are looked for, so of several with the same bytes the last lets them go. All are seen
+	 * to before one that failed fails the delete: none is still under way when it is tried again.
+	 */
+	async function dropSnapshots(snapshots: readonly StoredSnapshot[]): Promise<void> {
+		const ended = await inTurns(snapshots, SNAPSHOTS_AT_ONCE, async (snapshot) => {
+			const drop = async () => {
+				if (snapshot.kind === "automatic") {
+					await forgetSnapshot(snapshot);
+					await releaseRef(snapshot);
+				} else {
+					// As it is now: forgetting an automatic one may have just passed its memory flag on to it.
+					await store.snapshots.update(snapshot.id, (latest) => ({ ...latest, sandboxId: undefined }));
+				}
+			};
+			return Promise.allSettled([drop()]);
+		});
+		for (const [end] of ended) if (end.status === "rejected") throw end.reason;
+	}
+
 	/** `completeDelete`'s work, once it is its turn. */
 	async function destroyClaimed(
 		current: StoredSandbox,
@@ -151,15 +175,7 @@ export function createStops(options: StopsOptions): Stops {
 				...(was === "paused" ? { note: pausedMemoryGone("deleted") } : {}),
 				reconcile: false,
 			});
-			for (const snapshot of await store.snapshots.list({ sandboxId: current.id })) {
-				if (snapshot.kind === "automatic") {
-					await forgetSnapshot(snapshot);
-					await releaseRef(snapshot);
-				} else {
-					// As it is now: forgetting an automatic one may have just passed its memory flag on to it.
-					await store.snapshots.update(snapshot.id, (latest) => ({ ...latest, sandboxId: undefined }));
-				}
-			}
+			await dropSnapshots(await store.snapshots.list({ sandboxId: current.id }));
 			const deleted = await transition(
 				current.id,
 				"deleting",

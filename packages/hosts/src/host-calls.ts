@@ -329,9 +329,9 @@ export function createReliableHub(
 		hostId: string,
 		method: string,
 		params: unknown,
-		{ onAskAgain, once, ...callOptions }: HostCallOptions = {},
+		{ onAskAgain, once, host, ...callOptions }: HostCallOptions = {},
 	): Promise<T> => {
-		if (waitMs <= 0 || once === true) return hub.call<T>(hostId, method, params, callOptions);
+		if (waitMs <= 0 || once === true) return hub.call<T>(hostId, method, params, { ...callOptions, host });
 		const replay = replayOf(method);
 		const operationId = replay === "operation" ? `op_${crypto.randomUUID()}` : undefined;
 		const named = (params ?? {}) as Params;
@@ -344,6 +344,8 @@ export function createReliableHub(
 		/** The first send that went unanswered: what the call fails with if nothing better is learnt of it. */
 		let lost: HostCallError | undefined;
 		let run: string | undefined;
+		/** Until something is waited for: a host that comes back may say something else of itself. */
+		let read = hub.connected(hostId) ? host : undefined;
 		try {
 			if (!hub.connected(hostId)) {
 				// Not back: the hub says why, not connected or aborted.
@@ -363,6 +365,7 @@ export function createReliableHub(
 							...callOptions,
 							signal,
 							timeoutMs: left,
+							...(read === undefined ? {} : { host: read }),
 							...(operationId === undefined ? {} : { operationId }),
 							...(run === undefined ? {} : { run }),
 						}),
@@ -401,6 +404,7 @@ export function createReliableHub(
 						if (!may || unanswered >= MAX_UNANSWERED || signal.aborted) throw lost;
 					}
 					if (!(await again(error.unanswered))) throw lost ?? error;
+					read = undefined;
 				}
 			}
 		} finally {
