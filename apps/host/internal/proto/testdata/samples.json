@@ -619,12 +619,20 @@
 				"archive": "/tmp/a.tar",
 				"target": "/home/user",
 				"realTarget": true,
-				"admission": "adm_1"
+				"admission": "adm_1",
+				"linkWorkspace": true
 			},
-			"result": { "ok": true }
+			"result": { "ok": true, "linked": true }
 		},
 		"sandbox.files.part": {
-			"params": { "sandboxId": "sbx_1", "path": "/home/user/a", "upload": "upload-1", "offset": 1, "data": "cGFydA==" },
+			"params": {
+				"sandboxId": "sbx_1",
+				"path": "/home/user/a",
+				"upload": "upload-1",
+				"offset": 1,
+				"data": "cGFydA==",
+				"admission": "adm_1"
+			},
 			"result": { "size": 4 }
 		},
 		"sandbox.files.complete": {
@@ -634,12 +642,13 @@
 				"upload": "upload-1",
 				"size": 5,
 				"sha256": "abababababababababababababababababababababababababababababababab",
-				"mode": 420
+				"mode": 420,
+				"admission": "adm_1"
 			},
 			"result": { "size": 5, "mode": "644" }
 		},
 		"sandbox.files.abort": {
-			"params": { "sandboxId": "sbx_1", "path": "/home/user/a", "upload": "upload-1" },
+			"params": { "sandboxId": "sbx_1", "path": "/home/user/a", "upload": "upload-1", "admission": "adm_1" },
 			"result": {}
 		},
 		"sandbox.processes": {

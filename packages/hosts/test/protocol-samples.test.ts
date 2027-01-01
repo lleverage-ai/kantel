@@ -120,7 +120,7 @@ interface Calls extends Record<HostMethod, Untyped> {
 	"sandbox.files.extract": Untyped;
 	"sandbox.files.part": Params<Omit<HostFilePart, "size" | "sha256" | "mode">>;
 	"sandbox.files.complete": Params<Omit<HostFilePart, "offset" | "data">>;
-	"sandbox.files.abort": Params<Pick<HostFilePart, "sandboxId" | "path" | "upload">>;
+	"sandbox.files.abort": Params<Pick<HostFilePart, "sandboxId" | "path" | "upload" | "admission">>;
 	"sandbox.processes": Call<OfSandbox & HostProcessesParams, HostProcessList>;
 	"sandbox.secrets": Untyped;
 	"sandbox.env": Params<HostEnvParams>;

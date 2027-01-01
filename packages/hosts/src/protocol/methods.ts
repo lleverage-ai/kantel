@@ -130,12 +130,13 @@ export const HostMethods = {
 	 */
 	upgradeSettle: "sandbox.upgrade.settle",
 	/**
-	 * `{ sandboxId, archive, target, realTarget?, admission? }` (`HOST_FEATURES.filesExtract`): the tar at `archive`
-	 * extracted into the directory `target` by the host's own code, as the sandbox's root, files owned by its user,
-	 * then deleted. Answered `{}`. With `realTarget`, a link at `target` or above it is refused rather than followed,
-	 * by guest agents that report `GUEST_FEATURES.extractRealTarget`: an older one, or an older host, ignores it, so
-	 * whoever needs it requires that feature first (a create's `guestFeatures`, on a host with
-	 * `HOST_FEATURES.guestFeatures`).
+	 * `{ sandboxId, archive, target, realTarget?, admission?, linkWorkspace? }` (`HOST_FEATURES.filesExtract`): the tar
+	 * at `archive` extracted into the directory `target` by the host's own code, as the sandbox's root, files owned by
+	 * its user, then deleted. Answered `{ ok, linked? }`. With `realTarget`, a link at `target` or above it is refused
+	 * rather than followed, by guest agents that report `GUEST_FEATURES.extractRealTarget`: an older one, or an older
+	 * host, ignores it, so whoever needs it requires that feature first (a create's `guestFeatures`, on a host with
+	 * `HOST_FEATURES.guestFeatures`). With `linkWorkspace`, the guest agent then makes `/workspace` a link to `target`,
+	 * and `linked` says it did: an older one, or an older host, ignores it, and answers without.
 	 */
 	fileExtract: "sandbox.files.extract",
 	/** Kantel to host, `HostFilePart` with `offset` and `data` (base64, at most `FILE_PART_CALL_MAX_BYTES`): answered `{ size }`. */

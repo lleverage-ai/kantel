@@ -60,7 +60,7 @@ func (h *Host) extractArchive(ctx context.Context, p proto.FileExtractParams) (a
 	if err != nil {
 		return nil, err
 	}
-	return done(extractor.ExtractArchive(ctx, p))
+	return extractor.ExtractArchive(ctx, p)
 }
 
 // deleteFile is sandbox.files.delete.

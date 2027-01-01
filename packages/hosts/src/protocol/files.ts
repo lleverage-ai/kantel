@@ -59,6 +59,8 @@ export interface HostFilePart {
 	readonly size?: number;
 	readonly sha256?: string;
 	readonly mode?: number;
+	/** The placement it is for, as `sandbox.files.write` takes it (`HostMethods.fileWrite`). */
+	readonly admission?: string;
 }
 
 /**

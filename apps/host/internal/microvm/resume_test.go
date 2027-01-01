@@ -342,7 +342,16 @@ func TestWhatIsForOnePlacementNeverReachesAnothersMachine(t *testing.T) {
 			return m.WriteFile(ctx, proto.FileParams{SandboxID: "sbx_1", Path: "/tmp/a", Admission: admission}, []byte("a"))
 		},
 		"extract": func(admission string) error {
-			return m.ExtractArchive(ctx, proto.FileExtractParams{SandboxID: "sbx_1", Archive: "/tmp/a", Target: "/home/user", Admission: admission})
+			_, err := m.ExtractArchive(ctx, proto.FileExtractParams{SandboxID: "sbx_1", Archive: "/tmp/a", Target: "/home/user", Admission: admission})
+			return err
+		},
+		"part": func(admission string) error {
+			_, err := m.WriteFilePart(ctx, proto.FilePartParams{SandboxID: "sbx_1", Path: "/tmp/a", Upload: "upload-1", Admission: admission}, []byte("a"))
+			return err
+		},
+		"complete": func(admission string) error {
+			_, _, err := m.CompleteFileParts(ctx, proto.FilePartParams{SandboxID: "sbx_1", Path: "/tmp/a", Upload: "upload-1", Admission: admission})
+			return err
 		},
 		"exec": func(admission string) error {
 			_, err := m.Exec(ctx, proto.ExecParams{SandboxID: "sbx_1", Command: "true", Admission: admission}, nil)

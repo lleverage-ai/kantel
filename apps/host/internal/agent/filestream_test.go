@@ -544,12 +544,12 @@ type extractTier struct {
 	asked chan proto.FileExtractParams
 }
 
-func (f extractTier) ExtractArchive(_ context.Context, p proto.FileExtractParams) error {
+func (f extractTier) ExtractArchive(_ context.Context, p proto.FileExtractParams) (proto.FileExtracted, error) {
 	f.asked <- p
 	if p.Target == "/home/user/refused" {
-		return &proto.Error{Code: proto.ErrInvalid, Message: "a link points out"}
+		return proto.FileExtracted{}, &proto.Error{Code: proto.ErrInvalid, Message: "a link points out"}
 	}
-	return nil
+	return proto.FileExtracted{OK: true, Linked: p.LinkWorkspace}, nil
 }
 
 // sandbox.files.extract reaches a tier that extracts archives, and is unsupported on one that doesn't; the host

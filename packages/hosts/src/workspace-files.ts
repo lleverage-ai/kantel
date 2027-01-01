@@ -2,11 +2,15 @@
  * An isolate's `/workspace` copied into a microVM on another host, by way of the control plane: listed, read, and
  * extracted there as one tar, its links made to point at the same files.
  */
+// biome-ignore lint/correctness/noNodejsModules: node:crypto hashes a tar as it goes, which Web Crypto can't; Node, Bun and Cloudflare Workers with nodejs_compat have it.
+import { createHash } from "node:crypto";
 import { TAR_END_BYTES, tarFileBytes, tarHead, UPGRADE_WORKSPACE } from "@kantel/compute";
-import { base64ToBytes, bytesToBase64, KantelError } from "@kantel/contracts";
+import { base64ToBytes, bytesToBase64, isKantelError, KantelError } from "@kantel/contracts";
 import type { FileTransferLimits } from "./backend-files.ts";
 import { DISK_COPY_TIMEOUT_MS, type OnHost } from "./checked-calls.ts";
-import { FILE_PART_CALL_MAX_BYTES, type HostExecResult, HostMethods } from "./protocol.ts";
+import { shortId } from "./ids.ts";
+import { isObject } from "./is-object.ts";
+import { FILE_PART_CALL_MAX_BYTES, type HostExecResult, type HostFilePart, HostMethods } from "./protocol.ts";
 
 /**
  * Where an upgrade's tar is put in the microVM before its host extracts it (and deletes it): a place of each copy's own,
@@ -20,6 +24,10 @@ const UPGRADE_PIECES = 2;
 const UPGRADE_READS = 8;
 /** How many of an isolate's directories are listed at once. */
 const UPGRADE_LISTS = 8;
+/** The longest name, in bytes, an upgrade moves, and the longest target of a link: what Linux takes of a path. */
+const LISTED_NAME_MAX = 4096;
+/** The most bytes of names and targets one moves: each is held here, and goes in the tar, beside what the files hold. */
+const LISTED_NAMES_MAX_BYTES = 16 * 1024 * 1024;
 
 /** An entry of an isolate's `/workspace` as an upgrade to another host lists it, before its files are read. */
 export type WorkspaceEntry =
@@ -147,14 +155,32 @@ const exportLink = (listed: ReadonlyMap<string, ListedKind>, name: string, targe
 	return up + resolved;
 };
 
-/** A file of a sandbox, as `sandbox.files.list` answers it. */
-interface ListedFile {
-	readonly path: string;
-	readonly type: string;
-	readonly size: number;
-	readonly mode?: number;
-	readonly target?: string;
-}
+const utf8 = new TextEncoder();
+
+/**
+ * An entry of an isolate's directory `dir`, as its host listed it: nothing of it is planned by until it is known to be
+ * one. Refused is one that isn't right there in `dir`, of a kind an isolate has, and a file with a size there can be:
+ * left out, its files would be missing from a microVM said to have them all.
+ */
+const listedEntry = (dir: string, entry: unknown): WorkspaceEntry => {
+	const refuse = (): never => {
+		throw new KantelError("unavailable", `The isolate's host listed something in ${dir} that can't be moved`);
+	};
+	if (!isObject(entry)) return refuse();
+	const { path, type, size, mode, target } = entry as { readonly [field: string]: unknown };
+	const short = (text: unknown): text is string =>
+		typeof text === "string" && !text.includes("\0") && utf8.encode(text).length <= LISTED_NAME_MAX;
+	if (!short(path) || !path.startsWith(`${dir}/`)) return refuse();
+	const own = path.slice(dir.length + 1);
+	if (own === "" || own === "." || own === ".." || own.includes("/")) return refuse();
+	const name = path.slice("/workspace/".length);
+	if (type === "dir" || type === "directory") return { kind: "directory", name };
+	if (type === "symlink") return short(target) ? { kind: "symlink", name, target } : refuse();
+	const whole = (count: unknown): count is number => Number.isSafeInteger(count) && (count as number) >= 0;
+	// A host says no mode of a file that has none of its own.
+	if (type !== "file" || !whole(size) || !whole(mode ?? 0)) return refuse();
+	return { kind: "file", name, path, size, mode: whole(mode) ? mode : 0 };
+};
 
 export interface WorkspaceFilesOptions {
 	readonly onHost: OnHost;
@@ -228,17 +254,39 @@ function tarPieces(listing: readonly WorkspaceEntry[], at: number): TarPiece[] {
 export interface MoveTo {
 	readonly hostId: string;
 	readonly admission?: string | undefined;
+	/** Whether the host takes files in parts (`HOST_FEATURES.fileParts`). */
+	readonly parts: boolean;
+}
+
+/** What a copy moved, and whether `/workspace` is a link to it already: an older host or guest agent leaves that. */
+export interface MovedFiles {
+	readonly files: number;
+	readonly bytes: number;
+	readonly linked: boolean;
+}
+
+/** What a call that changes the microVM says it is for. */
+interface Made {
+	readonly sandboxId: string;
+	readonly admission?: string;
+}
+
+/** How a tar is written into the microVM, a piece at a time, and put together there. */
+interface Stage {
+	write(
+		data: Uint8Array,
+		piece: { readonly index: number; readonly offset: number; readonly signal: AbortSignal },
+	): Promise<void>;
+	/** Each piece once it is written, the first of the tar first. */
+	inOrder?(data: Uint8Array): void;
+	/** Once every piece is written. */
+	whole(): Promise<void>;
 }
 
 export interface WorkspaceFiles {
 	listWorkspace(sandboxId: string, fromHost: string): Promise<WorkspaceEntry[]>;
 	/** Copies what `listWorkspace` answered from the isolate's host into the microVM at `to`: how much that was. */
-	moveFiles(
-		sandboxId: string,
-		listing: readonly WorkspaceEntry[],
-		fromHost: string,
-		to: MoveTo,
-	): Promise<{ readonly files: number; readonly bytes: number }>;
+	moveFiles(sandboxId: string, listing: readonly WorkspaceEntry[], fromHost: string, to: MoveTo): Promise<MovedFiles>;
 }
 
 export function createWorkspaceFiles(options: WorkspaceFilesOptions): WorkspaceFiles {
@@ -256,28 +304,32 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions): WorkspaceF
 	 */
 	const listWorkspace = async (sandboxId: string, fromHost: string): Promise<WorkspaceEntry[]> => {
 		const entries: WorkspaceEntry[] = [];
+		const names = new Set<string>();
 		let listedBytes = 0;
+		let nameBytes = 0;
 		const queue = ["/workspace"];
 		while (queue.length > 0) {
 			const answers = await Promise.all(
-				queue
-					.splice(0, UPGRADE_LISTS)
-					.map((path) => onHost<{ entries: ListedFile[] | null }>(fromHost, HostMethods.fileList, { sandboxId, path })),
+				queue.splice(0, UPGRADE_LISTS).map(async (dir) => {
+					const params = { sandboxId, path: dir };
+					const { entries } = await onHost<{ entries: unknown }>(fromHost, HostMethods.fileList, params);
+					return { dir, listed: Array.isArray(entries) || entries === null ? (entries ?? []) : [undefined] };
+				}),
 			);
-			for (const entry of answers.flatMap((answer) => answer.entries ?? [])) {
-				if (!entry.path.startsWith("/workspace/")) continue;
-				const name = entry.path.slice("/workspace/".length);
-				if (name === "" || name.split("/").includes("..")) continue;
-				if (entries.length >= moveLimits.files) throw tooMuchToMove("too many files");
-				if (entry.type === "dir" || entry.type === "directory") {
-					entries.push({ kind: "directory", name });
-					queue.push(entry.path);
-				} else if (entry.type === "symlink") {
-					entries.push({ kind: "symlink", name, target: entry.target ?? "" });
-				} else {
-					listedBytes += entry.size;
+			for (const { dir, listed } of answers) {
+				for (const each of listed) {
+					if (entries.length >= moveLimits.files) throw tooMuchToMove("too many files");
+					const entry = listedEntry(dir, each);
+					if (names.has(entry.name)) {
+						throw new KantelError("unavailable", `The isolate's host listed /workspace/${entry.name} twice`);
+					}
+					names.add(entry.name);
+					nameBytes += utf8.encode(entry.name + (entry.kind === "symlink" ? entry.target : "")).length;
+					if (nameBytes > LISTED_NAMES_MAX_BYTES) throw tooMuchToMove("too many long names");
+					if (entry.kind === "directory") queue.push(`/workspace/${entry.name}`);
+					if (entry.kind === "file") listedBytes += entry.size;
 					if (listedBytes > moveLimits.bytes) throw tooMuchToMove("too many bytes");
-					entries.push({ kind: "file", name, path: entry.path, size: entry.size, mode: entry.mode ?? 0 });
+					entries.push(entry);
 				}
 			}
 		}
@@ -299,30 +351,112 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions): WorkspaceF
 	 * upgrade its own host can't make), while the isolate is held still (`sandbox.upgrade.freeze`), so what is read is
 	 * one version, each file as it was listed: as one tar, made here and written into the microVM a piece at a time
 	 * (`UPGRADE_PIECES` at once, each in its `place`), so that is all of it that is held here, whatever its size. The
-	 * pieces are joined there and extracted at `UPGRADE_WORKSPACE` by the microVM's host with its own code, as an archive
-	 * upload is. Once one call fails the others aren't waited for: what a host still does of them is to a microVM its
-	 * rollback deletes.
+	 * microVM's guest agent puts it together, extracts it at `UPGRADE_WORKSPACE` and links `/workspace` to that with its
+	 * own code, as it does an archive upload: nothing of the snapshot it may come from is run.
 	 */
 	const moveFiles = async (
 		sandboxId: string,
 		listing: readonly WorkspaceEntry[],
 		fromHost: string,
-		{ hostId: toHost, admission }: MoveTo,
-	): Promise<{ readonly files: number; readonly bytes: number }> => {
-		const made = { sandboxId, ...(admission === undefined ? {} : { admission }) };
-		const staging = stagingOf(admission);
+		to: MoveTo,
+	): Promise<MovedFiles> => {
 		const at = Date.now();
 		const pieces = tarPieces(listing, at);
-		const names = pieces.map((_, index) =>
-			pieces.length === 1 ? staging : `${staging}.${String(index).padStart(6, "0")}`,
+		const made = { sandboxId, ...(to.admission === undefined ? {} : { admission: to.admission }) };
+		const staging = stagingOf(to.admission);
+		const copy = async (stage: Stage) => {
+			await sendPieces(sandboxId, pieces, at, fromHost, stage);
+			await stage.whole();
+		};
+		const inParts = () => copy(partsStage(to.hostId, made, staging));
+		const inFiles = () => copy(filesStage(to.hostId, made, staging, pieces.length));
+		if (to.parts) {
+			// An older image's guest agent takes none, though its host does, and refuses the first.
+			await inParts().catch((error: unknown) => {
+				if (!isKantelError(error, "not_supported")) throw error;
+				return inFiles();
+			});
+		} else await inFiles();
+		const extracted = await onHost<{ readonly linked?: boolean } | null>(
+			to.hostId,
+			HostMethods.fileExtract,
+			// Only into a real directory, refusing a link at or above it: the guest agent's own check, the one place the rule
+			// is kept. A microVM from a snapshot was made only with an agent that reports it (`GUEST_FEATURES`); one of the
+			// host's own image, with nothing of the account's in it yet, may have an older agent, which ignores it.
+			{ ...made, archive: staging, target: UPGRADE_WORKSPACE, realTarget: true, linkWorkspace: true },
+			{ timeoutMs: DISK_COPY_TIMEOUT_MS },
 		);
+		const bytes = listing.reduce((sum, entry) => sum + (entry.kind === "file" ? entry.size : 0), 0);
+		return { files: listing.length, bytes, linked: extracted?.linked === true };
+	};
+
+	/** The tar as one file in parts: put together where it is written, and checked by its SHA-256. */
+	const partsStage = (hostId: string, made: Made, path: string): Stage => {
+		const upload = shortId("upl");
+		const hash = createHash("sha256");
+		let size = 0;
+		return {
+			write: async (data, { offset, signal }) => {
+				const part: HostFilePart = { ...made, path, upload, offset, data: bytesToBase64(data) };
+				await onHost(hostId, HostMethods.filePart, part, { signal });
+			},
+			inOrder: (data) => {
+				hash.update(data);
+				size += data.length;
+			},
+			whole: async () => {
+				const all: HostFilePart = { ...made, path, upload, size, sha256: hash.digest("hex"), mode: 0o600 };
+				await onHost(hostId, HostMethods.fileComplete, all, { timeoutMs: DISK_COPY_TIMEOUT_MS });
+			},
+		};
+	};
+
+	/** As an older host or guest agent takes it: a file each piece, put together by the sandbox's own shell. */
+	const filesStage = (hostId: string, made: Made, path: string, count: number): Stage => {
+		const names = Array.from({ length: count }, (_, index) =>
+			count === 1 ? path : `${path}.${String(index).padStart(6, "0")}`,
+		);
+		return {
+			write: async (data, { index, signal }) => {
+				const file = { ...made, path: names[index], data: bytesToBase64(data), mode: 0o600 };
+				await onHost(hostId, HostMethods.fileWrite, file, { signal });
+			},
+			whole: async () => {
+				if (count === 1) return;
+				const joined = await onHost<HostExecResult>(hostId, HostMethods.exec, {
+					...made,
+					argv: ["sh", "-c", `cat ${names.join(" ")} > ${path} && rm -f ${names.join(" ")}`],
+					user: "root",
+					timeoutMs: 120_000,
+				});
+				if (joined.exitCode === 0) return;
+				throw new KantelError(
+					"unavailable",
+					`The isolate's files couldn't be put together in the microVM: ${joined.stderr.trim()}`,
+				);
+			},
+		};
+	};
+
+	/**
+	 * Fills each of `pieces` from the isolate's host and writes it to `stage`. Once one call fails the others aren't
+	 * waited for: what a host still does of them is to a microVM its rollback deletes.
+	 */
+	const sendPieces = async (
+		sandboxId: string,
+		pieces: readonly TarPiece[],
+		at: number,
+		fromHost: string,
+		stage: Stage,
+	): Promise<void> => {
 		const over = new AbortController();
+		const { signal } = over;
 		/** Does `work` on each of `items`, `most` at once, until one fails: rejects with that once none is under way. */
 		const eachOf = async <T>(items: readonly T[], most: number, work: (item: T, index: number) => Promise<void>) => {
 			let next = 0;
 			const worker = async () => {
 				while (next < items.length) {
-					over.signal.throwIfAborted();
+					signal.throwIfAborted();
 					const index = next++;
 					await work(items[index] as T, index);
 				}
@@ -332,11 +466,24 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions): WorkspaceF
 					worker().catch((error: unknown) => over.abort(error)),
 				),
 			);
-			over.signal.throwIfAborted();
+			signal.throwIfAborted();
 		};
-		const write = async (piece: TarPiece, index: number) => {
-			const leave = await place(sandboxId, "part", over.signal);
+		const offsets: number[] = [];
+		pieces.reduce((offset, piece, index) => {
+			offsets[index] = offset;
+			return offset + piece.length;
+		}, 0);
+		/** Settles once every piece begun before the next has been through `stage.inOrder`. */
+		let before = Promise.resolve();
+		await eachOf(pieces, UPGRADE_PIECES, async (piece, index) => {
+			const earlier = before;
+			let done: () => void = () => undefined;
+			before = new Promise((resolve) => {
+				done = resolve;
+			});
+			let leave: () => void = () => undefined;
 			try {
+				leave = await place(sandboxId, "part", signal);
 				const data = new Uint8Array(piece.length);
 				await eachOf(piece.parts, UPGRADE_READS, async (part) => {
 					if ("entry" in part) {
@@ -347,7 +494,7 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions): WorkspaceF
 					// A length of 0 would ask for the whole file.
 					const params = { sandboxId, path, offset, length: Math.max(length, 1) };
 					const read = await onHost<{ data: string; fileSize?: number }>(fromHost, HostMethods.fileRead, params, {
-						signal: over.signal,
+						signal,
 					});
 					const bytes = base64ToBytes(read.data);
 					if (bytes.length !== length || (read.fileSize ?? size) !== size) {
@@ -355,42 +502,15 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions): WorkspaceF
 					}
 					data.set(bytes, part.at);
 				});
-				await onHost(
-					toHost,
-					HostMethods.fileWrite,
-					{ ...made, path: names[index], data: bytesToBase64(data), mode: 0o600 },
-					{ signal: over.signal },
-				);
+				await stage.write(data, { index, offset: offsets[index] ?? 0, signal });
+				// Held, in its place, until those before it have been: no more than `UPGRADE_PIECES` ever are.
+				await earlier;
+				stage.inOrder?.(data);
 			} finally {
+				done();
 				leave();
 			}
-		};
-		await eachOf(pieces, UPGRADE_PIECES, write);
-		if (names.length > 1) {
-			const joined = await onHost<HostExecResult>(toHost, HostMethods.exec, {
-				...made,
-				argv: ["sh", "-c", `cat ${names.join(" ")} > ${staging} && rm -f ${names.join(" ")}`],
-				user: "root",
-				timeoutMs: 120_000,
-			});
-			if (joined.exitCode !== 0) {
-				throw new KantelError(
-					"unavailable",
-					`The isolate's files couldn't be put together in the microVM: ${joined.stderr.trim()}`,
-				);
-			}
-		}
-		await onHost(
-			toHost,
-			HostMethods.fileExtract,
-			// Only into a real directory, refusing a link at or above it: the guest agent's own check, the one place the rule
-			// is kept. A microVM from a snapshot was made only with an agent that reports it (`GUEST_FEATURES`); one of the
-			// host's own image, with nothing of the account's in it yet, may have an older agent, which ignores it.
-			{ ...made, archive: staging, target: UPGRADE_WORKSPACE, realTarget: true },
-			{ timeoutMs: DISK_COPY_TIMEOUT_MS },
-		);
-		const bytes = listing.reduce((sum, entry) => sum + (entry.kind === "file" ? entry.size : 0), 0);
-		return { files: listing.length, bytes };
+		});
 	};
 
 	return { listWorkspace, moveFiles };

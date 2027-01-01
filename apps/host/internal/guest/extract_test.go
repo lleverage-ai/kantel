@@ -477,16 +477,20 @@ func TestExtractTarIntoRealDirRefusesATargetMovedAsItGoes(t *testing.T) {
 // The agent's route extracts a staged tar into its target and deletes the tar; a refused one is a 400 that says why,
 // and its tar goes too.
 func TestExtractArchiveRoute(t *testing.T) {
-	client := clientFor(t, (&Server{}).Handler())
+	workspace := filepath.Join(t.TempDir(), "workspace")
+	client := clientFor(t, (&Server{Workspace: workspace}).Handler())
 	ctx := context.Background()
 	target := filepath.Join(t.TempDir(), "out")
 	archive := writeTar(t, entry{name: "hi.txt", kind: tar.TypeReg, body: "hi"})
 	// The route chowns to the sandbox's user, which a test that isn't root can't; ExtractTar is tested above, so here
 	// only refusals and the tar's removal are checked unless running as root.
-	err := client.ExtractArchive(ctx, archive, target, false)
+	done, err := client.ExtractArchive(ctx, proto.FileExtractParams{Archive: archive, Target: target, LinkWorkspace: true})
 	if os.Geteuid() == 0 {
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || !done.Linked {
+			t.Fatalf("%+v %v", done, err)
+		}
+		if to, _ := os.Readlink(workspace); to != target {
+			t.Fatalf("the workspace links to %q", to)
 		}
 		if b, _ := os.ReadFile(filepath.Join(target, "hi.txt")); string(b) != "hi" {
 			t.Fatalf("extracted %q", b)
@@ -496,14 +500,14 @@ func TestExtractArchiveRoute(t *testing.T) {
 		t.Fatalf("the tar was left: %v", err)
 	}
 	bad := writeTar(t, entry{name: "/etc/x", kind: tar.TypeReg, body: "x"})
-	err = client.ExtractArchive(ctx, bad, target, false)
+	_, err = client.ExtractArchive(ctx, proto.FileExtractParams{Archive: bad, Target: target})
 	if !IsRefused(err) || !strings.Contains(RefusalMessage(err), "absolute name") {
 		t.Fatalf("a bad archive: %v", err)
 	}
 	if _, err := os.Stat(bad); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the refused tar was left: %v", err)
 	}
-	if err := client.ExtractArchive(ctx, archive, "", false); !IsRefused(err) {
+	if _, err := client.ExtractArchive(ctx, proto.FileExtractParams{Archive: archive}); !IsRefused(err) {
 		t.Fatalf("no target: %v", err)
 	}
 	// Asked for a real target, a link there is a 400 that says so.
@@ -512,13 +516,54 @@ func TestExtractArchiveRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	ok := writeTar(t, entry{name: "hi.txt", kind: tar.TypeReg, body: "hi"})
-	if err := client.ExtractArchive(ctx, ok, linked, true); !IsRefused(err) || !strings.Contains(RefusalMessage(err), "is a symbolic link") {
+	if _, err := client.ExtractArchive(ctx, proto.FileExtractParams{Archive: ok, Target: linked, RealTarget: true}); !IsRefused(err) || !strings.Contains(RefusalMessage(err), "is a symbolic link") {
 		t.Fatalf("a linked target: %v", err)
 	}
 	// An agent from before the route answers 404 or 405.
 	older := clientFor(t, http.NewServeMux())
-	if err := older.ExtractArchive(ctx, archive, target, false); !IsUnknownRoute(err) {
+	if _, err := older.ExtractArchive(ctx, proto.FileExtractParams{Archive: archive, Target: target}); !IsUnknownRoute(err) {
 		t.Fatalf("an older agent: %v", err)
+	}
+}
+
+// An upgrade's /workspace is a link to its files, whatever link or empty directory was there; a directory with files in
+// it, or a file, is left as it is and refused, saying why.
+func TestTheWorkspaceIsLinkedOnlyWhereNothingIsLost(t *testing.T) {
+	const target = "/home/user/workspace"
+	dir := t.TempDir()
+	at := filepath.Join(dir, "workspace")
+	for name, lay := range map[string]func() error{
+		"nothing":            func() error { return nil },
+		"an empty directory": func() error { return os.Mkdir(at, 0o755) },
+		"the same link":      func() error { return os.Symlink(target, at) },
+		"another link":       func() error { return os.Symlink(dir, at) },
+	} {
+		if err := errors.Join(lay(), linkWorkspace(at, target)); err != nil {
+			t.Errorf("over %s: %v", name, err)
+		}
+		if to, err := os.Readlink(at); err != nil || to != target {
+			t.Errorf("over %s: a link to %q (%v)", name, to, err)
+		}
+		if err := os.Remove(at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept := filepath.Join(at, "kept")
+	var refused *errArchive
+	if err := errors.Join(os.Mkdir(at, 0o755), os.WriteFile(kept, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if err := linkWorkspace(at, target); !errors.As(err, &refused) || !strings.Contains(err.Error(), "has files in it") {
+		t.Errorf("over a directory with a file: %v", err)
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Errorf("its file: %v", err)
+	}
+	if err := errors.Join(os.RemoveAll(at), os.WriteFile(at, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if err := linkWorkspace(at, target); !errors.As(err, &refused) {
+		t.Errorf("over a file: %v", err)
 	}
 }
 

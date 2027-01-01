@@ -113,6 +113,8 @@ type FilePartParams struct {
 	Size      int64  `json:"size,omitempty"`
 	SHA256    string `json:"sha256,omitempty"`
 	Mode      uint32 `json:"mode,omitempty"`
+	// Admission is FileParams.Admission.
+	Admission string `json:"admission,omitempty"`
 }
 
 // FilePartMaxBytes is the most one sandbox.files.part carries, decoded: its message stays well inside what a gateway
@@ -123,13 +125,23 @@ const FilePartMaxBytes = 2 << 20
 // into the directory Target (absolute, made if missing), its entries owned by the sandbox's user, then deleted. With
 // RealTarget, a link at Target or above it is refused rather than followed (an upgrade's), by guest agents that report
 // GuestFeatureRealTarget: an older one ignores it, so whoever needs it requires that feature first (GuestFeatures).
-// Admission is FileParams.Admission.
+// Admission is FileParams.Admission. With LinkWorkspace, /workspace is then made a link to Target (an upgrade's), by guest
+// agents that do: the answer says whether it was (FileExtracted).
 type FileExtractParams struct {
 	SandboxID  string `json:"sandboxId"`
 	Archive    string `json:"archive"`
 	Target     string `json:"target"`
 	RealTarget bool   `json:"realTarget,omitempty"`
 	Admission  string `json:"admission,omitempty"`
+
+	LinkWorkspace bool `json:"linkWorkspace,omitempty"`
+}
+
+// FileExtracted is sandbox.files.extract's answer, and the guest agent's. Linked says /workspace is a link to the target
+// now: absent where it wasn't asked for, and from a host or guest agent from before LinkWorkspace, which ignored it.
+type FileExtracted struct {
+	OK     bool `json:"ok"`
+	Linked bool `json:"linked,omitempty"`
 }
 
 // FileOpenParams' ops.
