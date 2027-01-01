@@ -18,6 +18,7 @@ import { recordedHost, refHost, refId } from "./snapshot-refs.ts";
 import { fullSize } from "./snapshot-sizes.ts";
 import { STICKY_REPORT_GRACE_MS } from "./sticky-disks.ts";
 import type { StoredAccount, StoredDiskHolder, StoredHost, StoredSnapshot } from "./store.ts";
+import { takePass } from "./take-pass.ts";
 
 /** How many saved snapshots a pass reads at a time. */
 const SNAPSHOTS_PAGE = 500;
@@ -372,18 +373,6 @@ export function createSnapshotCopyKeeping(
 		await keepCopies(await store.snapshots.list(undefined, { ref: refs }), await newPass());
 	}
 
-	/** Whether this gateway is to make the pass now due every `everyMs`: the first to say so, by any gateway's last. */
-	async function takePass(everyMs: number): Promise<boolean> {
-		const at = now();
-		const turn = { id: "snapshotCopies", value: "", updatedAt: at, updatedBy: "gateway" } as const;
-		const last = await store.settings.get(turn.id);
-		if (last === undefined) return store.settings.insert(turn);
-		// Either way, so a gateway whose clock was ahead holds none off for longer.
-		const due = ({ updatedAt }: { readonly updatedAt: number }) => Math.abs(at - updatedAt) >= everyMs;
-		if (!due(last)) return false;
-		return (await store.settings.update(turn.id, (latest) => (due(latest) ? turn : undefined), last)) !== undefined;
-	}
-
 	/**
 	 * Keeps every saved snapshot's copies, a page of them at a time, reading in full only those short of one that some host
 	 * could take (in a pool of one host, all are short and none is read): run by the
@@ -392,7 +381,7 @@ export function createSnapshotCopyKeeping(
 	 */
 	async function keepEverySnapshotsCopies(everyMs?: number): Promise<void> {
 		if (!keepsCopies()) return;
-		if (everyMs !== undefined && !(await takePass(everyMs))) return;
+		if (everyMs !== undefined && !(await takePass(store, "snapshotCopies", everyMs, now()))) return;
 		const pass = await newPass();
 		let after: number | undefined;
 		do {

@@ -12,7 +12,7 @@ import type { EgressResolver } from "./egress-resolution.ts";
 import { copyBinding, copyGrant } from "./environment-forms.ts";
 import { protectedWinners } from "./environment-resolution.ts";
 import type { Events } from "./events.ts";
-import type { ComputeStore, StoredEgressEntry, StoredSandbox } from "./store.ts";
+import type { ComputeStore, StoredEgressEntry, StoredSandbox, StoredSetting } from "./store.ts";
 import { clip, HOUR_MS, randomId, unique } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
@@ -119,8 +119,7 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 	const { accountOpen, accountsOpen } = options.fence;
 	const { environmentsOf, resolved } = options.resolver;
 
-	/** Cursor and last completed full-pass time for background pruning of deleted sandboxes' egress rows. */
-	let egressPruneSeq = 0;
+	/** When the last full pass over deleted sandboxes' egress rows ended, as far as this gateway knows (`pruneDeletedEgress`). */
 	let egressPrunedAt = Number.NEGATIVE_INFINITY;
 	let pruningEgress = false;
 
@@ -208,29 +207,47 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 	}
 
 	/**
-	 * Prunes egress entries belonging to deleted or missing sandboxes once past `DELETED_EGRESS_RETENTION_MS`, walking
-	 * by `seq` in bounded batches so historical backlogs drain smoothly without blocking the DO event loop.
+	 * Goes on with the pass over every egress entry, a few batches by `seq`, from where any gateway left it: a pass takes
+	 * many sweeps, and a Durable Object may not last as long. Where two go on at once, the first to say how far it got is
+	 * the one followed.
+	 */
+	async function pruneDeletedEgress(): Promise<void> {
+		const last = await store.settings.get("egressPrune");
+		let after = Number(last?.value ?? 0);
+		if (!Number.isSafeInteger(after) || after < 0) after = 0;
+		if (after === 0 && last !== undefined && Math.abs(now() - last.updatedAt) < HOUR_MS) {
+			egressPrunedAt = last.updatedAt;
+			return;
+		}
+		const before = now() - DELETED_EGRESS_RETENTION_MS;
+		// Closed by now, it has gone over nothing, which isn't a pass that ended.
+		if (closed.aborted) return;
+		for (let step = 0; step < EGRESS_PRUNE_BATCHES_PER_SWEEP && !closed.aborted; step += 1) {
+			if (step > 0) await pauseUnlessClosed(EGRESS_PRUNE_PAUSE_MS);
+			const result = await store.egressWrites.pruneDeleted(after, before, EGRESS_PRUNE_BATCH);
+			after = result.done ? 0 : result.nextAfterSeq;
+			if (result.done) break;
+		}
+		const reached: StoredSetting = { id: "egressPrune", value: String(after), updatedAt: now(), updatedBy: "gateway" };
+		if (last === undefined) await store.settings.insert(reached);
+		else {
+			const unmoved = (latest: StoredSetting) => latest.value === last.value && latest.updatedAt === last.updatedAt;
+			await store.settings.update(reached.id, (latest) => (unmoved(latest) ? reached : undefined), last);
+		}
+		if (after === 0) egressPrunedAt = reached.updatedAt;
+	}
+
+	/**
+	 * Prunes egress entries belonging to deleted or missing sandboxes once past `DELETED_EGRESS_RETENTION_MS`, in bounded
+	 * batches so historical backlogs drain smoothly without blocking the DO event loop: a full pass, then none for an hour.
 	 */
 	function sweepDeletedEgress(): void {
-		if (pruningEgress) return;
-		if (egressPruneSeq === 0 && now() - egressPrunedAt < HOUR_MS) return;
+		if (pruningEgress || Math.abs(now() - egressPrunedAt) < HOUR_MS) return;
 		pruningEgress = true;
 		keepGoing(
 			(async () => {
 				try {
-					const before = now() - DELETED_EGRESS_RETENTION_MS;
-					for (let step = 0; step < EGRESS_PRUNE_BATCHES_PER_SWEEP && !closed.aborted; step += 1) {
-						const result = await store.egressWrites.pruneDeleted(egressPruneSeq, before, EGRESS_PRUNE_BATCH);
-						if (result.done) {
-							egressPruneSeq = 0;
-							egressPrunedAt = now();
-							return;
-						}
-						egressPruneSeq = result.nextAfterSeq;
-						if (step + 1 < EGRESS_PRUNE_BATCHES_PER_SWEEP) {
-							await pauseUnlessClosed(EGRESS_PRUNE_PAUSE_MS);
-						}
-					}
+					await pruneDeletedEgress();
 				} catch {
 					// Retried on the next sweep.
 				} finally {
