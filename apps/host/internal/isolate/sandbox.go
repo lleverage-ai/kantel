@@ -33,6 +33,8 @@ type meta struct {
 	// (Freeze): its commands and file writes are refused until the upgrade commits (Dispose) or rolls back (Thaw).
 	// Kept on disk, so a host restart in the middle doesn't let a write in that the microVM would never get.
 	Frozen string `json:"frozen,omitempty"`
+	// SetUpFences are the fences taken of its environment set-ups' files (TakeSetUpFence). Never changed in place.
+	SetUpFences proto.SetUpFences `json:"setUpFences,omitempty"`
 }
 
 // An isolate's memory: what a sandbox gets when it asks for none, and the range it may ask for.
@@ -490,6 +492,29 @@ func (m *Manager) SetEnv(id string, env map[string]string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.takeEnv(env)
+	return s.saveMeta()
+}
+
+// SetUpFence is the fence kept of a sandbox's path, zero for none.
+func (m *Manager) SetUpFence(id, path string) proto.SetUpFence {
+	s, err := m.get(id)
+	if err != nil {
+		return proto.SetUpFence{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.meta.SetUpFences[path]
+}
+
+// TakeSetUpFence keeps taken as the fence of a sandbox's path in meta.json, and lets go of those taken before since.
+func (m *Manager) TakeSetUpFence(id, path string, taken proto.SetUpFence, since int64) error {
+	s, err := m.get(id)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.meta.SetUpFences = s.meta.SetUpFences.With(path, taken, since)
 	return s.saveMeta()
 }
 

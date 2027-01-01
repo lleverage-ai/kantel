@@ -10,6 +10,7 @@ import (
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/guest"
 	"github.com/lleverage-ai/kantel/apps/host/internal/network"
+	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
 // identity is what a sandbox is told after a restore.
@@ -99,6 +100,29 @@ func (m *Manager) EnvOf(id string) (map[string]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return maps.Clone(s.meta.Env), nil
+}
+
+// SetUpFence is the fence kept of a sandbox's path, zero for none.
+func (m *Manager) SetUpFence(id, path string) proto.SetUpFence {
+	s, err := m.get(id)
+	if err != nil {
+		return proto.SetUpFence{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.meta.SetUpFences[path]
+}
+
+// TakeSetUpFence keeps taken as the fence of a sandbox's path in meta.json, and lets go of those taken before since.
+func (m *Manager) TakeSetUpFence(id, path string, taken proto.SetUpFence, since int64) error {
+	s, err := m.get(id)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.meta.SetUpFences = s.meta.SetUpFences.With(path, taken, since)
+	return m.writeMeta(s)
 }
 
 // takeEnv has the sandbox keep env in place of the one it has, once its meta is written. Called with s.mu held.

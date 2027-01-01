@@ -31,6 +31,27 @@ type FileParams struct {
 	FilePage
 }
 
+// SetUpFences are the fences a sandbox's host has taken of its set-ups' writes (FileParams.Fence), by path, as its tier
+// keeps them in the sandbox's record: an agent that restarts has them, and a move takes them to the sandbox's next host.
+type SetUpFences map[string]SetUpFence
+
+// SetUpFence is the highest fence taken of a path, and when it was (Unix milliseconds).
+type SetUpFence struct {
+	Fence int64 `json:"fence"`
+	At    int64 `json:"at"`
+}
+
+// With is a copy of f with taken as path's, and without those taken before since.
+func (f SetUpFences) With(path string, taken SetUpFence, since int64) SetUpFences {
+	out := SetUpFences{path: taken}
+	for p, kept := range f {
+		if p != path && kept.At >= since {
+			out[p] = kept
+		}
+	}
+	return out
+}
+
 // FileRead is what a read of a file found: its bytes, or the range of them asked for, with the whole file's mode and
 // size. Kantel gets it as data (base64), mode, size (of data), fileSize and revision.
 type FileRead struct {

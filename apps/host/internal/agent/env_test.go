@@ -38,6 +38,19 @@ type envTier struct {
 	root    string
 	failRun bool
 	files   map[string]string
+	fences  proto.SetUpFences
+	// full has its record fail to be saved.
+	full bool
+}
+
+func (f *envTier) SetUpFence(_, path string) proto.SetUpFence { return f.fences[path] }
+
+func (f *envTier) TakeSetUpFence(_, path string, taken proto.SetUpFence, since int64) error {
+	if f.full {
+		return errors.New("no space left on device")
+	}
+	f.fences = f.fences.With(path, taken, since)
+	return nil
 }
 
 func newEnvTier(t *testing.T, name string) *envTier {
@@ -323,6 +336,63 @@ func TestFencedWritesNeverLandOverANewerSetUps(t *testing.T) {
 	write(0, "the user's own")
 	if got := tier.files["/home/user/.npmrc"]; got != "the user's own" {
 		t.Fatalf("the file is %q, want an unfenced write taken", got)
+	}
+}
+
+// An agent that has restarted, or a sandbox's new host, still drops an older set-up's write, by the fences kept with the
+// sandbox. One taken longer ago than any older write can still come after holds back nothing, and goes.
+func TestKeptFencesOutlastTheAgent(t *testing.T) {
+	tier := newEnvTier(t, microvm.Tier)
+	tier.state["sbx_1"] = proto.StateRunning
+	write := func(h *Host, path string, fence int64, content string) {
+		t.Helper()
+		data := base64.StdEncoding.EncodeToString([]byte(content))
+		if err := call(t, h, proto.MethodFileWrite, proto.FileParams{SandboxID: "sbx_1", Path: path, Data: data, Fence: fence}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := newEnvHost(t, tier)
+	write(h, "/a", 5, "newer")
+	write(h, "/b", 5, "newer")
+
+	restarted := newEnvHost(t, tier)
+	write(restarted, "/a", 4, "older")
+	if got := tier.files["/a"]; got != "newer" {
+		t.Fatalf("after a restart the file is %q, want the newer set-up's", got)
+	}
+	long := tier.fences["/b"]
+	long.At = time.Now().Add(-fencesKept - time.Minute).UnixMilli()
+	tier.fences["/b"] = long
+	write(restarted, "/a", 6, "newest")
+	if _, ok := tier.fences["/b"]; ok || tier.fences["/a"].Fence != 6 {
+		t.Fatalf("the fences kept are %v, want /a's alone", tier.fences)
+	}
+	tier.fences["/b"] = long
+	write(newEnvHost(t, tier), "/b", 1, "a set-up since")
+	if got := tier.files["/b"]; got != "a set-up since" {
+		t.Fatalf("the file is %q: a fence from too long ago held back a write", got)
+	}
+}
+
+// A write whose fence can't be kept fails, so its set-up is done again, and holds back older ones meanwhile.
+func TestAFenceThatCannotBeKeptFailsItsWrite(t *testing.T) {
+	tier := newEnvTier(t, microvm.Tier)
+	tier.state["sbx_1"] = proto.StateRunning
+	h := newEnvHost(t, tier)
+	write := func(fence int64, content string) error {
+		data := base64.StdEncoding.EncodeToString([]byte(content))
+		return call(t, h, proto.MethodFileWrite, proto.FileParams{SandboxID: "sbx_1", Path: "/a", Data: data, Fence: fence})
+	}
+	tier.full = true
+	if err := write(5, "newer"); !errors.Is(err, errFenceUnsaved) {
+		t.Fatalf("answered %v", err)
+	}
+	if err := write(4, "older"); err != nil || tier.files["/a"] != "newer" {
+		t.Fatalf("the file is %q (%v), want the newer set-up's", tier.files["/a"], err)
+	}
+	tier.full = false
+	if err := write(5, "again"); err != nil || tier.fences["/a"].Fence != 5 {
+		t.Fatalf("the fences kept are %v (%v)", tier.fences, err)
 	}
 }
 
