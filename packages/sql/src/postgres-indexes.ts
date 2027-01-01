@@ -41,7 +41,9 @@ export interface MigratePostgresIndexesOptions {
  * Runs those of `statements` (`CREATE INDEX IF NOT EXISTS …` and `DROP INDEX IF EXISTS …`, on `tables`) that are still
  * owed, creates before drops and each `CONCURRENTLY`, so the tables take writes throughout. An index a build left
  * unfinished (invalid) is dropped and built again. If a `CREATE UNIQUE INDEX` fails with a unique violation (`23505`),
- * its invalid leftover is dropped and any old index it replaces is kept so duplicates don't stop the gateway.
+ * its invalid leftover is dropped; if `options.replaces` names an existing valid unique index that still protects the
+ * table, that old index is kept and a warning is logged, and otherwise the error is rethrown so the gateway never
+ * starts without uniqueness.
  *
  * Gateways starting together take turns, by a lock the connection holds, so `driver` must keep to one connection and
  * not be inside a transaction. The turn is asked for again and again rather than waited for: a waiting statement holds
@@ -70,10 +72,16 @@ export async function migratePostgresIndexes(
 		});
 	}
 	const replaces = options?.replaces;
+	const replacedBy = new Map<string, string[]>();
+	for (const [oldName, replacementName] of Object.entries(replaces ?? {})) {
+		const list = replacedBy.get(replacementName) ?? [];
+		list.push(oldName);
+		replacedBy.set(replacementName, list);
+	}
 
-	const readValid = async (): Promise<Map<string, boolean>> => {
-		const rows = await driver.query<{ name: string; valid: boolean }>(
-			`SELECT c.relname AS name, i.indisvalid AS valid
+	const readIndexes = async (): Promise<Map<string, { readonly valid: boolean; readonly unique: boolean }>> => {
+		const rows = await driver.query<{ name: string; valid: boolean; unique: boolean }>(
+			`SELECT c.relname AS name, i.indisvalid AS valid, i.indisunique AS unique
 			FROM pg_index i
 			JOIN pg_class c ON c.oid = i.indexrelid
 			JOIN pg_class t ON t.oid = i.indrelid
@@ -81,18 +89,18 @@ export async function migratePostgresIndexes(
 			WHERE t.relname IN (${tables.map(() => "?").join(", ")}) AND n.nspname = current_schema()`,
 			tables,
 		);
-		return new Map(rows.map((row) => [row.name, row.valid === true]));
+		return new Map(rows.map((row) => [row.name, { valid: row.valid === true, unique: row.unique === true }]));
 	};
 
-	const hasWork = (valid: ReadonlyMap<string, boolean>): boolean =>
-		creates.some(({ name }) => valid.get(name) !== true) ||
+	const hasWork = (existing: ReadonlyMap<string, { readonly valid: boolean; readonly unique: boolean }>): boolean =>
+		creates.some(({ name }) => existing.get(name)?.valid !== true) ||
 		drops.some(({ name }) => {
-			if (!valid.has(name)) return false;
+			if (!existing.has(name)) return false;
 			const replacement = replaces?.[name];
-			return replacement === undefined || valid.get(replacement) === true;
+			return replacement === undefined || existing.get(replacement)?.valid === true;
 		});
 
-	if (!hasWork(await readValid())) return;
+	if (!hasWork(await readIndexes())) return;
 	const locked = async (call: string) =>
 		(await driver.query<{ ok: boolean }>(`SELECT ${call}(${BUILD_LOCK}) AS ok`))[0]?.ok === true;
 	while (!(await locked("pg_try_advisory_lock"))) await pause(TURN_WAIT_MS);
@@ -100,21 +108,26 @@ export async function migratePostgresIndexes(
 		const failedUnique = new Set<string>();
 		for (let tried = 0; ; tried++) {
 			try {
-				const before = await readValid();
+				const before = await readIndexes();
 				let built = false;
 				for (const { name, sql, unique } of creates) {
-					if (before.get(name) === true || failedUnique.has(name)) continue;
+					if (before.get(name)?.valid === true || failedUnique.has(name)) continue;
 					if (before.has(name)) await driver.query(`DROP INDEX CONCURRENTLY IF EXISTS ${name}`);
 					try {
 						await driver.query(sql);
 						built = true;
 					} catch (error) {
 						if (unique && isUniqueViolation(error)) {
-							// A failed CONCURRENTLY build leaves an invalid index behind; remove it and keep any old one.
+							// A failed CONCURRENTLY build leaves an invalid index behind; remove it before keeping or failing.
 							await driver.query(`DROP INDEX CONCURRENTLY IF EXISTS ${name}`);
+							const kept = replacedBy.get(name)?.find((oldName) => {
+								const existing = before.get(oldName);
+								return existing?.valid === true && existing.unique;
+							});
+							if (kept === undefined) throw error;
 							failedUnique.add(name);
 							console.warn(
-								`kantel: could not build unique index ${name} because existing rows collide; keeping any previous index`,
+								`kantel: could not build unique index ${name} because existing rows collide; keeping previous unique index ${kept}`,
 							);
 							continue;
 						}
@@ -122,11 +135,11 @@ export async function migratePostgresIndexes(
 					}
 				}
 				if (drops.length > 0) {
-					const after = built ? await readValid() : before;
+					const after = built ? await readIndexes() : before;
 					for (const { name } of drops) {
 						if (!after.has(name)) continue;
 						const replacement = replaces?.[name];
-						if (replacement !== undefined && after.get(replacement) !== true) continue;
+						if (replacement !== undefined && after.get(replacement)?.valid !== true) continue;
 						await driver.query(`DROP INDEX CONCURRENTLY IF EXISTS ${name}`);
 					}
 				}
