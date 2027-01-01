@@ -55,6 +55,9 @@ FROM ${NODE_IMAGE}
 # The agent baseline (README.md lists each with what it's for). Grouped: shell and core tools; fetching and archives;
 # search and text; Python; building native code; documents and images. Left out on purpose, for size: LibreOffice,
 # ffmpeg, a TeX distribution, browsers (sessions have their own), Go, Rust and Java toolchains.
+#
+# Each group is a layer of its own. As one they were close to 1 GB unpacked, which registry.cloudflare.com can take
+# longer to commit than the 30 s Docker waits, so a deploy's push fails (images/browser/Dockerfile is split the same way).
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends \
 		bash bc ca-certificates coreutils diffutils file findutils gawk grep less libdbus-1-3 patch procps sed tree \
@@ -62,11 +65,20 @@ RUN apt-get update \
 		curl git git-lfs openssh-client rsync wget \
 		bzip2 unzip xz-utils zip zstd \
 		fd-find jq ripgrep sqlite3 \
-		python3 python3-dev python3-pip python3-venv \
-		python3-pandas python3-openpyxl python3-xlrd python3-pypdf python3-docx \
-		build-essential pkg-config \
-		imagemagick pandoc poppler-utils qpdf \
 	&& ln -s /usr/bin/fdfind /usr/local/bin/fd \
+	&& rm -rf /var/lib/apt/lists/*
+RUN apt-get update \
+	&& apt-get install -y --no-install-recommends \
+		build-essential pkg-config \
+		python3 python3-dev python3-pip python3-venv \
+	&& rm -rf /var/lib/apt/lists/*
+RUN apt-get update \
+	&& apt-get install -y --no-install-recommends \
+		python3-pandas python3-openpyxl python3-xlrd python3-pypdf python3-docx \
+	&& rm -rf /var/lib/apt/lists/*
+RUN apt-get update \
+	&& apt-get install -y --no-install-recommends \
+		imagemagick pandoc poppler-utils qpdf \
 	&& rm -rf /var/lib/apt/lists/*
 # Security updates: the base image is pinned by digest, so its own packages only get Debian's fixes here. The daily
 # build (.github/workflows/sandbox-image.yml) passes today's date, which re-runs this layer even with a warm cache.
