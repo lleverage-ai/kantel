@@ -12,7 +12,7 @@ sidebar:
 Every command of `kantel` as `kantel help <command>` shows it. [Command line](/tools/cli/) explains signing in and how the commands fit together. `kantel help --json` prints the same as JSON, for a script or a coding agent, and needs no sign-in.
 
 - **Signing in:** [`login`](#kantel-login), [`logout`](#kantel-logout), [`whoami`](#kantel-whoami)
-- **Sandboxes:** [`new`](#kantel-new), [`sizes`](#kantel-sizes), [`list`](#kantel-list), [`info`](#kantel-info), [`start`](#kantel-start), [`stop`](#kantel-stop), [`resume`](#kantel-resume), [`recover`](#kantel-recover), [`upgrade`](#kantel-upgrade), [`move`](#kantel-move), [`fork`](#kantel-fork), [`delete`](#kantel-delete), [`extend`](#kantel-extend), [`usage`](#kantel-usage)
+- **Sandboxes:** [`new`](#kantel-new), [`sizes`](#kantel-sizes), [`list`](#kantel-list), [`info`](#kantel-info), [`rename`](#kantel-rename), [`start`](#kantel-start), [`stop`](#kantel-stop), [`resume`](#kantel-resume), [`recover`](#kantel-recover), [`upgrade`](#kantel-upgrade), [`move`](#kantel-move), [`fork`](#kantel-fork), [`delete`](#kantel-delete), [`extend`](#kantel-extend), [`usage`](#kantel-usage)
 - **Commands and files:** [`exec`](#kantel-exec), [`attach`](#kantel-attach), [`logs`](#kantel-logs), [`ps`](#kantel-ps), [`kill`](#kantel-kill), [`files ls`](#kantel-files-ls), [`files cat`](#kantel-files-cat), [`files put`](#kantel-files-put), [`files get`](#kantel-files-get), [`files rm`](#kantel-files-rm), [`scp`](#kantel-scp), [`push`](#kantel-push), [`sync`](#kantel-sync)
 - **Ports, SSH, desktop and browser:** [`port expose`](#kantel-port-expose), [`port list`](#kantel-port-list), [`port hide`](#kantel-port-hide), [`ssh`](#kantel-ssh), [`desktop`](#kantel-desktop), [`browser`](#kantel-browser)
 - **Snapshots:** [`snapshot list`](#kantel-snapshot-list), [`snapshot info`](#kantel-snapshot-info), [`snapshot take`](#kantel-snapshot-take), [`snapshot save`](#kantel-snapshot-save), [`snapshot files`](#kantel-snapshot-files), [`snapshot rm`](#kantel-snapshot-rm)
@@ -226,6 +226,21 @@ kantel info <sandbox> [flags]
 ```
 
 Also: `kantel get`, `kantel sandbox get`, `kantel sandbox info`.
+
+### kantel rename
+
+Give a sandbox another name.
+
+```sh
+kantel rename <sandbox> <name> [flags]
+```
+
+Also: `kantel sandbox rename`.
+
+```sh
+# Call it lab, which then names it in any command
+kantel rename sbx_4kq9x2mt lab
+```
 
 ### kantel start
 

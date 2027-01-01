@@ -60,7 +60,7 @@ func shapeOf(c *cli.Context) (*api.SandboxSizeName, *api.SandboxShapeInput, erro
 		if !memoryGB.MatchString(memory) || err != nil || gb <= 0 {
 			return nil, nil, cli.Usage(`--memory is in GB, such as 16 or 0.5, not "` + memory + `"`)
 		}
-		memoryMb = api.Ptr(int64(gb*1024 + 0.5))
+		memoryMb = api.Ptr(mbOf(gb))
 	}
 	if (vcpus == nil) != (memoryMb == nil) {
 		return nil, nil, cli.Usage("give --vcpus and --memory together")
@@ -78,6 +78,9 @@ func shapeOf(c *cli.Context) (*api.SandboxSizeName, *api.SandboxShapeInput, erro
 	}
 	return size, &api.SandboxShapeInput{VCPUs: vcpus, MemoryMb: memoryMb, DiskGb: disk}, nil
 }
+
+// mbOf is GB in MB, to the nearest one.
+func mbOf(gb float64) int64 { return int64(gb*1024 + 0.5) }
 
 // hostedPort is --port's port[:public].
 func hostedPort(value string) (api.ExposePortBody, error) {
@@ -179,6 +182,23 @@ func sandboxes() cli.Section {
 				c.Emit(raw, sandbox, func() string {
 					return DescribeSandbox(c, *sandbox, sandboxEnvironmentNames(c, client, *sandbox), isPriced())
 				})
+				return nil
+			},
+		},
+		{
+			Name: "rename", Summary: "Give a sandbox another name", Args: []cli.Arg{{Name: sandboxWord}, {Name: "name"}},
+			Examples: []cli.Example{{What: "Call it lab, which then names it in any command", Line: "kantel rename sbx_4kq9x2mt lab"}},
+			Run: func(c *cli.Context) error {
+				client, err := Client(c)
+				if err != nil {
+					return err
+				}
+				var raw json.RawMessage
+				sandbox, err := client.UpdateSandbox(c.Ctx, c.Arg(0), api.UpdateSandboxBody{Name: api.Ptr(c.Arg(1))}, api.Raw(&raw))
+				if err != nil {
+					return err
+				}
+				c.Emit(raw, sandbox, func() string { return sandbox.ID + " is now called " + sandbox.Name + "." })
 				return nil
 			},
 		},
