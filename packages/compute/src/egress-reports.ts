@@ -12,6 +12,7 @@ import type { EgressResolver } from "./egress-resolution.ts";
 import { copyBinding, copyGrant } from "./environment-forms.ts";
 import { protectedWinners } from "./environment-resolution.ts";
 import type { Events } from "./events.ts";
+import { isServedBy } from "./serving-host.ts";
 import type { ComputeStore, ReadSandbox, StoredEgressEntry, StoredSandbox, StoredSetting } from "./store.ts";
 import { clip, HOUR_MS, randomId, unique } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
@@ -95,7 +96,7 @@ function egressEntryFrom(
 
 export interface EgressReportsOptions {
 	readonly store: ComputeStore;
-	readonly backend: Pick<SandboxBackend, "policyUpdates">;
+	readonly backend: Pick<SandboxBackend, "policyUpdates" | "scheduler">;
 	readonly now: () => number;
 	readonly work: Pick<GatewayWork, "closed" | "keepGoing" | "pauseUnlessClosed">;
 	readonly fence: Pick<AccountFence, "accountsOpen">;
@@ -286,12 +287,16 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 		);
 	}
 
-	/** Those of `sandboxIds` that belong to `hostId`, aren't deleted and are in an open account, in one batch. */
+	/**
+	 * Those of `sandboxIds` that `hostId` serves, in an open account, in one batch. Where a sandbox is placed is asked only
+	 * of one that is starting or being lost (`isServedBy`).
+	 */
 	async function openOwnSandboxes(hostId: string, sandboxIds: readonly string[]): Promise<ReadSandbox[]> {
 		if (sandboxIds.length === 0) return [];
 		const sandboxes = await store.sandboxesRead(sandboxIds);
-		// A host reports only its own live sandboxes, in an open account; anything else is dropped.
-		const own = sandboxes.filter((sandbox) => sandbox.hostId === hostId && sandbox.state !== "deleted");
+		// A host reports only the sandboxes it serves, in an open account; anything else is dropped.
+		const served = await Promise.all(sandboxes.map((sandbox) => isServedBy(backend, hostId, sandbox)));
+		const own = sandboxes.filter((_, at) => served[at]);
 		if (own.length === 0) return [];
 		const open = await accountsOpen(unique(own.map((sandbox) => sandbox.accountId)));
 		return own.filter((sandbox) => open.has(sandbox.accountId));

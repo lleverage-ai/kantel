@@ -101,7 +101,7 @@ export interface EgressDeliveryOptions {
 	readonly backend: SandboxBackend;
 	readonly now: () => number;
 	readonly work: Pick<GatewayWork, "atMost" | "closed" | "keepGoing">;
-	readonly records: Pick<SandboxRecords, "later" | "patchSandbox">;
+	readonly records: Pick<SandboxRecords, "patchSandbox">;
 	/** Asks the deployment to wake at a time, for an update to be sent again. */
 	readonly wake: (at: number) => Promise<void>;
 	readonly resolver: Pick<EgressResolver, "egressFor" | "environmentsOf" | "resolved" | "signingStateToken">;
@@ -145,7 +145,7 @@ export interface EgressDelivery {
 export function createEgressDelivery(options: EgressDeliveryOptions): EgressDelivery {
 	const { store, backend, now, wake } = options;
 	const { atMost, closed, keepGoing } = options.work;
-	const { later, patchSandbox } = options.records;
+	const { patchSandbox } = options.records;
 	const { egressFor, environmentsOf, resolved, signingStateToken } = options.resolver;
 	const { enforceStop, unenforceable } = options.enforcement;
 
@@ -445,17 +445,23 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 		}
 	};
 
-	/** Moves every potentially live or booting sandbox of `environment` past its previous signing version and pushes to hosts. */
+	/**
+	 * Moves every potentially live or booting microVM of `environment` past its previous signing version and pushes to hosts,
+	 * an isolate being made one included. Its egress is as it was: hosts order a signing key by its own version, and a boot
+	 * tells by `signingFloor` that its machine lacks one.
+	 */
 	async function pushEnvironmentSigning(
 		environment: Pick<StoredEnvironment, "id" | "accountId" | "signingVersion">,
 	): Promise<void> {
-		const bumped = await markEach(await liveFrom(environment), async (sandbox) => {
+		const signers = (await liveFrom(environment)).filter(
+			({ type, upgrading }) => type === "microvm" || upgrading !== undefined,
+		);
+		const bumped = await markEach(signers, async (sandbox) => {
 			const currentVersion = signingVersionOf(await environmentsOf(sandbox), sandbox.signingFloor) ?? 0;
 			const floor = nextSecretsVersion(Math.max(currentVersion, environment.signingVersion ?? 0), now());
 			return patchSandbox(sandbox.id, (current) => ({
 				...current,
 				signingFloor: Math.max(floor, current.signingFloor ?? 0),
-				egressRevision: later(current.egressRevision),
 			}));
 		});
 		pushSigning(bumped);

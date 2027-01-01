@@ -314,6 +314,7 @@ export type StoredSandbox = Omit<
 	/**
 	 * The fence of its newest set-up, moved on (in the store) by each one as it starts: its file writes carry it, and its
 	 * host drops a write with a lower one than it has taken, so an older set-up's write never lands over a newer one's.
+	 * A set-up that finds a higher one here than its own leaves its files to that one.
 	 */
 	readonly provisionFence?: number;
 	readonly hostLabels: { readonly [key: string]: string };
@@ -452,14 +453,28 @@ export type ListedSandbox = Omit<StoredSandbox, (typeof UNLISTED_SANDBOX_FIELDS)
 /** What a sandbox's running time and its cost are worked out from. */
 export type SandboxRuns = Pick<StoredSandbox, "id" | "type" | "state" | "runs" | "resources" | "shape" | "size">;
 
-/** What of a sandbox its readings are answered from, and who may see them decided by (`ComputeStore.sandboxesRead`). */
+/**
+ * What of a sandbox its readings are answered from, and who may see them and which host is heard of it (`isServedBy`)
+ * decided by (`ComputeStore.sandboxesRead`).
+ */
 export type ReadSandbox = Pick<
 	StoredSandbox,
-	"id" | "name" | "accountId" | "state" | "type" | "hostId" | "ownerUserId" | "visibility" | "createdBy" | "resources"
+	| "id"
+	| "name"
+	| "accountId"
+	| "state"
+	| "type"
+	| "hostId"
+	| "ownerUserId"
+	| "visibility"
+	| "createdBy"
+	| "resources"
+	| "losing"
+	| "deleteOwed"
 >;
 
 /** What of a sandbox decides who may see it, and its name (`ComputeStore.sandboxesSeen`). */
-export type SeenSandbox = Omit<ReadSandbox, "resources" | "type">;
+export type SeenSandbox = Omit<ReadSandbox, "resources" | "type" | "losing" | "deleteOwed">;
 
 /** What a host view's `allocated` counts need of each placed sandbox (`ComputeStore.listHostAllocatedSandboxes`). */
 export type HostAllocatedSandbox = Pick<StoredSandbox, "hostId" | "state" | "type" | "resources"> & {
@@ -583,6 +598,8 @@ const readSandboxOf = (sandbox: StoredSandbox): ReadSandbox => ({
 	visibility: sandbox.visibility,
 	createdBy: structuredClone(sandbox.createdBy),
 	...(sandbox.resources === undefined ? {} : { resources: structuredClone(sandbox.resources) }),
+	...(sandbox.losing === undefined ? {} : { losing: structuredClone(sandbox.losing) }),
+	...(sandbox.deleteOwed === undefined ? {} : { deleteOwed: structuredClone(sandbox.deleteOwed) }),
 });
 
 /** Recursively freezes `value` so `sandboxes.update` tests fail loudly if a `change` callback mutates its argument. */

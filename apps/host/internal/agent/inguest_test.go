@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -769,6 +770,65 @@ func TestNewCertificatesAreAnsweredOnceProgramsTrustThem(t *testing.T) {
 	eventually(t, "the guest trusts them", func() bool { return h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) })
 }
 
+// trustingGuest is a slowGuest whose guest's own agent sets what it trusts, or is from before it could (older).
+type trustingGuest struct {
+	*slowGuest
+	older  bool
+	fails  error
+	trusts chan func()
+}
+
+func (f *trustingGuest) SetTrust(ctx context.Context, _, certPEM string, trusted func()) error {
+	if f.older {
+		return &proto.Error{Code: proto.ErrUnsupported, Message: "older"}
+	}
+	f.trusts <- trusted
+	if err := f.wait(ctx, certPEM); err != nil {
+		return err
+	}
+	return f.fails
+}
+
+// A guest's own agent sets what it trusts where it can, and a failure of its is no reason to run the script. The script is for
+// a guest whose agent is from before that.
+func TestAGuestsOwnAgentSetsWhatItTrusts(t *testing.T) {
+	for _, older := range []bool{false, true} {
+		h, slow, send := slowHost(t)
+		tier := &trustingGuest{slowGuest: slow, older: older, trusts: make(chan func(), 1)}
+		for name := range h.tiers {
+			h.tiers[name] = tier
+		}
+		answer := send(proto.MethodEgress, rules(20, "a.example.com"))
+		if given := <-tier.asked; given != certificates(slow, "sbx_1") {
+			t.Fatalf("older %v: given %q", older, given)
+		}
+		unanswered(t, "before they were trusted", answer)
+		if older {
+			tier.printing()(guest.EgressCATrusted)
+		} else {
+			(<-tier.trusts)()
+		}
+		if err := soon(t, "the answer", func() error { return <-answer }); err != nil {
+			t.Fatal(err)
+		}
+		if h.cas.Holds("sbx_1", certificates(slow, "sbx_1")) {
+			t.Fatal("confirmed before the guest was done")
+		}
+		tier.answer()
+		eventually(t, "the guest trusts them", func() bool { return h.cas.Holds("sbx_1", certificates(slow, "sbx_1")) })
+		if ran := tier.execCount(); ran > 0 != older {
+			t.Errorf("older %v: ran %d scripts", older, ran)
+		}
+	}
+
+	slow := newSlowGuest()
+	slow.answer()
+	broken := &trustingGuest{slowGuest: slow, fails: errors.New("no space left"), trusts: make(chan func(), 1)}
+	if err := trustInGuest(context.Background(), broken, "sbx_1", "", func() {}); err == nil || slow.execCount() != 0 {
+		t.Errorf("a failure of its agent's: %v, and %d scripts", err, slow.execCount())
+	}
+}
+
 // Forks made at once share their source's lifecycle lock, and each cuts off what its guest is at.
 func TestForksMadeAtOnceCutOffTheSameWork(t *testing.T) {
 	h, tier, send := slowHost(t)
@@ -845,5 +905,127 @@ func TestEveryCallIsAnsweredByTheCertificatesInForce(t *testing.T) {
 	defer h.trustWaits.mu.Unlock()
 	if len(h.trustWaits.bySandbox) != 0 {
 		t.Fatalf("%d left waiting", len(h.trustWaits.bySandbox))
+	}
+}
+
+// A call that is dropped is over at once, and the change it asked for is finished in the guest all the same.
+func TestADroppedCallLeavesItsCertificatesToBeTrusted(t *testing.T) {
+	h, tier, _ := slowHost(t)
+	ctx, drop := context.WithCancel(context.Background())
+	raw, _ := json.Marshal(rules(20, "a.example.com"))
+	answer := make(chan error, 1)
+	go func() {
+		_, err := h.Call(ctx, proto.MethodEgress, raw, nil)
+		answer <- err
+	}()
+	<-tier.asked
+	drop()
+	if err := soon(t, "a dropped call", func() error { return <-answer }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("answered %v", err)
+	}
+	tier.answer()
+	eventually(t, "the guest trusts them", func() bool { return h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) })
+	eventually(t, "nothing waits for them", func() bool {
+		h.trustWaits.mu.Lock()
+		defer h.trustWaits.mu.Unlock()
+		return len(h.trustWaits.bySandbox) == 0
+	})
+	if tier.atOnce() != 1 || tier.execCount() != 1 {
+		t.Fatalf("asked %d times, %d at once", tier.execCount(), tier.atOnce())
+	}
+}
+
+// Nothing is said of a call once it is answered, though its change is answered by certificates its guest trusts already.
+func TestNothingIsSaidOfAChangeAfterItsAnswer(t *testing.T) {
+	h, tier, send := slowHost(t)
+	first := send(proto.MethodEgress, rules(20, "a.example.com"))
+	<-tier.asked
+	tier.printing()(guest.EgressCATrusted)
+	if err := soon(t, "the first answer", func() error { return <-first }); err != nil {
+		t.Fatal(err)
+	}
+	var late atomic.Int64
+	for i := range int64(200) {
+		raw, _ := json.Marshal(rules(30+i, "a.example.com"))
+		var answered atomic.Bool
+		if _, err := h.Call(context.Background(), proto.MethodEgress, raw, func(proto.Event) {
+			if answered.Load() {
+				late.Add(1)
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		answered.Store(true)
+	}
+	tier.answer()
+	// Whatever is left of them ends with the guest's turn.
+	h.guests.lock("sbx_1")()
+	eventually(t, "the guest trusts them", func() bool { return h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) })
+	if n := late.Load(); n != 0 {
+		t.Fatalf("%d said after their answers", n)
+	}
+}
+
+// talker is a tier whose guest says what says does, and is done once that returns.
+type talker struct {
+	Tier
+	says func(ctx context.Context, out, complaint func(string))
+}
+
+func (f talker) Exec(ctx context.Context, _ proto.ExecParams, on func(string, string)) (proto.ExecResult, error) {
+	encoded := func(text string) string { return base64.StdEncoding.EncodeToString([]byte(text)) }
+	f.says(ctx, func(text string) { on(encoded(text), "") }, func(text string) { on("", encoded(text)) })
+	return proto.ExecResult{}, ctx.Err()
+}
+
+// A guest that says much, a little at a time, is heard to say its programs trust the certificates, once, and only the end
+// of what it said is kept to hear that by.
+func TestAGuestThatSaysMuchIsHeardToTrust(t *testing.T) {
+	half := len(guest.EgressCATrusted) / 2
+	said, trusted := 0, 0
+	tier := talker{says: func(_ context.Context, out, _ func(string)) {
+		for range 10_000 {
+			out("Adding a certificate\n")
+		}
+		out("more\n" + guest.EgressCATrusted[:half])
+		said = trusted
+		out(guest.EgressCATrusted[half:] + "\nmore\n")
+		out(guest.EgressCATrusted)
+	}}
+	if err := trustInGuest(context.Background(), tier, "sbx_1", "certificates", func() { trusted++ }); err != nil {
+		t.Fatal(err)
+	}
+	if said != 0 || trusted != 1 {
+		t.Fatalf("heard %d times by the marker's first half, and %d in all", said, trusted)
+	}
+	looked := awaited{text: guest.EgressCATrusted}
+	for range 100 {
+		if looked.in("kantel: kantel: kantel: trust") || len(looked.start) >= len(looked.text) {
+			t.Fatalf("kept %q", looked.start)
+		}
+	}
+	if !looked.in("ed") {
+		t.Fatal("missed it across two pieces")
+	}
+}
+
+// A guest that never stops saying things is cut off, whichever way it says them.
+func TestAGuestThatNeverStopsTalkingIsCutOff(t *testing.T) {
+	for name, complains := range map[string]bool{"printing": false, "complaining": true} {
+		t.Run(name, func(t *testing.T) {
+			sent, piece := 0, strings.Repeat("x", 1000)
+			err := trustInGuest(context.Background(), talker{says: func(ctx context.Context, out, complaint func(string)) {
+				for ctx.Err() == nil && sent < 10*trustSaysAtMost {
+					if sent += len(piece); complains {
+						complaint(piece)
+					} else {
+						out(piece)
+					}
+				}
+			}}, "sbx_1", "certificates", func() { t.Error("taken to trust them") })
+			if !errors.Is(err, errSaysTooMuch) || sent > trustSaysAtMost+len(piece) {
+				t.Fatalf("after %d bytes: %v", sent, err)
+			}
+		})
 	}
 }

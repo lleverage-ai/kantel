@@ -569,7 +569,7 @@ func DefaultIO() *IO {
 		Stdout: os.Stdout, Stderr: os.Stderr, Stdin: os.Stdin,
 		StdoutTTY: isTerminal(os.Stdout), StderrTTY: isTerminal(os.Stderr), StdinTTY: isTerminal(os.Stdin),
 		Env: env, Home: home, ConfigDir: ConfigDir(env, home), Cwd: cwd,
-		HTTP: http.DefaultClient, Now: time.Now, OpenURL: openInBrowser, Self: self,
+		HTTP: api.DefaultHTTP, Now: time.Now, OpenURL: openInBrowser, Self: self,
 	}
 }
 

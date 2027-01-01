@@ -7,7 +7,13 @@ import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kante
 import { AUTOMATIC_SNAPSHOT_TTL_MS, isKantelError, KantelError, placementError } from "@kantel/contracts";
 import type { AccountFence } from "./account-fence.ts";
 import { actingAccount, type Principal, requireScope, roleIn } from "./auth.ts";
-import { hostNotConnected, type KeepSnapshotOptions, type SandboxBackend, type SnapshotMadeOn } from "./backend.ts";
+import {
+	hostNotConnected,
+	type KeepSnapshotOptions,
+	type SandboxBackend,
+	type SnapshotMadeOn,
+	type TakenSnapshot,
+} from "./backend.ts";
 import { diskSyncOf } from "./capabilities.ts";
 import type { DiskHolders } from "./disk-holders.ts";
 import type { Events } from "./events.ts";
@@ -58,7 +64,7 @@ interface SavedBytes
 	readonly machine: ReturnType<typeof recordedMachine>;
 }
 
-/** Stores a save's record with its bytes' ref, before its host is asked for them (`KeepSnapshotOptions.reserve`). */
+/** Stores a snapshot's record with its bytes' ref, before its host is asked for them (`KeepSnapshotOptions.reserve`). */
 type Reserve = NonNullable<KeepSnapshotOptions["reserve"]>;
 
 type SnapshotRoutes =
@@ -304,6 +310,40 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 	}
 
 	/**
+	 * A new snapshot's record while it has no bytes yet: `reserve` stores it, `creating`, before its host is asked for
+	 * them, so the sweep finds them should this gateway go.
+	 */
+	function reservation(own: Omit<StoredSnapshot, "state" | "memory" | "createdAt">) {
+		let stored: StoredSnapshot | undefined;
+		const reserve: Reserve = async (at) => {
+			const record: StoredSnapshot = {
+				...own,
+				...at,
+				state: "creating",
+				taking: true,
+				memory: false,
+				createdAt: now() + SAVE_TAKING_MS,
+			};
+			await store.snapshots.put(record);
+			stored = record;
+		};
+		return {
+			reserve,
+			/** The record, where its backend had it stored. */
+			stored: () => stored,
+			/**
+			 * Takes it back, its bytes with it, once its host is known to have `answered`. Where it may be making them still, the
+			 * record stays for the sweep: a delete now could come first.
+			 */
+			async giveUp(error: unknown, answered: boolean): Promise<void> {
+				if (stored === undefined) return;
+				if (!answered && !(isKantelError(error) && error.code !== "unavailable")) return;
+				await withdrawSave(own.id).catch(() => undefined);
+			},
+		};
+	}
+
+	/**
 	 * A save's bytes from a snapshot there already: kept under a ref of the saved snapshot's own, or, by a host that
 	 * doesn't, its source's, shared.
 	 */
@@ -399,7 +439,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 				(query.kind === undefined || snapshot.kind === query.kind) &&
 				(query.sandboxId === undefined || snapshot.sandboxId === query.sandboxId) &&
 				snapshot.state !== "deleting" &&
-				// One still being saved is no snapshot yet.
+				// One still being taken or saved is no snapshot yet.
 				snapshot.state !== "creating";
 			const page = await collectPage({
 				size,
@@ -441,9 +481,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 				const current = await requireRunning(principal, sandbox);
 				// When it was asked for, not answered: a stop's meanwhile is newer, however late this one's answer comes.
 				const at = now();
-				const taken = await backend.takeSnapshot(current.id, { memory: body.memory === true });
-				await requireSameTier(current, taken);
-				const snapshot = {
+				const own = {
 					id: randomId("snap"),
 					accountId: current.accountId,
 					kind: "automatic",
@@ -451,28 +489,45 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 					...(body.labels === undefined ? {} : { labels: body.labels }),
 					sandboxId: current.id,
 					sandboxType: current.type,
-					state: "ready",
 					trigger: "manual",
-					memory: taken.memory === true,
-					...recordedMachine(current),
-					sizeBytes: taken.sizeBytes,
-					createdAt: at,
-					takenAt: at,
 					createdBy: actorOf(principal),
-					expiresAt: at + AUTOMATIC_SNAPSHOT_TTL_MS,
-					ref: taken.ref,
-					...(taken.hostId === undefined ? {} : { hostId: taken.hostId }),
-					...(taken.base === undefined ? {} : { base: taken.base }),
-					...madeOnOf(taken),
-					...pooled(await poolOfTaken(current, taken.ref)),
-				} satisfies StoredSnapshot;
-				// Named as it is stored: of a sandbox that runs, one found that its record doesn't name never will be, so a
-				// delete on any gateway goes by that record alone (`deleteSnapshot`).
-				await publishSnapshotOf(snapshot, (latest) =>
-					becomesNewest(snapshot, current, latest)
-						? { ...latest, latestSnapshotId: snapshot.id, latestSnapshotAt: snapshot.createdAt }
-						: undefined,
-				);
+				} satisfies Partial<StoredSnapshot>;
+				const { reserve, stored, giveUp } = reservation(own);
+				let taken: TakenSnapshot | undefined;
+				let snapshot: StoredSnapshot;
+				try {
+					taken = await backend.takeSnapshot(current.id, { memory: body.memory === true, reserve });
+					await requireSameTier(current, taken);
+					const ready = {
+						...own,
+						state: "ready",
+						memory: taken.memory === true,
+						...recordedMachine(current),
+						sizeBytes: taken.sizeBytes,
+						createdAt: at,
+						takenAt: at,
+						expiresAt: at + AUTOMATIC_SNAPSHOT_TTL_MS,
+						ref: taken.ref,
+						...(taken.hostId === undefined ? {} : { hostId: taken.hostId }),
+						...(taken.base === undefined ? {} : { base: taken.base }),
+						...madeOnOf(taken),
+						...pooled(await poolOfTaken(current, taken.ref)),
+					} satisfies StoredSnapshot;
+					snapshot = ready;
+					// Named as it is stored: of a sandbox that runs, one found that its record doesn't name never will be, so a
+					// delete on any gateway goes by that record alone (`deleteSnapshot`).
+					await publishSnapshotOf(
+						ready,
+						(latest) =>
+							becomesNewest(ready, current, latest)
+								? { ...latest, latestSnapshotId: ready.id, latestSnapshotAt: ready.createdAt }
+								: undefined,
+						stored() !== undefined,
+					);
+				} catch (error) {
+					await giveUp(error, taken !== undefined);
+					throw error;
+				}
 				await holdSnapshot(snapshot).catch(async (error: unknown) => {
 					await patchSandbox(current.id, (latest) =>
 						latest.latestSnapshotId === snapshot.id
@@ -525,20 +580,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 					...(minMemoryMb === undefined ? {} : { minMemoryMb }),
 					createdBy: actorOf(principal),
 				} satisfies Partial<StoredSnapshot>;
-				// On record before its host is asked for its bytes, so the sweep finds them should this gateway go.
-				let reserved: StoredSnapshot | undefined;
-				const reserve: Reserve = async (at) => {
-					const record: StoredSnapshot = {
-						...own,
-						...at,
-						state: "creating",
-						taking: true,
-						memory: false,
-						createdAt: now() + SAVE_TAKING_MS,
-					};
-					await store.snapshots.put(record);
-					reserved = record;
-				};
+				const { reserve, stored, giveUp } = reservation(own);
 				let bytes: SavedBytes | undefined;
 				let snapshot: StoredSnapshot;
 				try {
@@ -569,12 +611,15 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 						...pooled(source?.poolId ?? (await poolOfTaken(current, ref))),
 					};
 				} catch (error) {
-					// Where its host may be making them still, its record stays for the sweep: a delete now could come first.
-					const answered = bytes !== undefined || (isKantelError(error) && error.code !== "unavailable");
-					if (reserved !== undefined && answered) await withdrawSave(own.id).catch(() => undefined);
+					await giveUp(error, bytes !== undefined);
 					throw error;
 				}
-				const replaced = await admitSave(snapshot, { reserved, replacing: existing, closed: accountClosed, replaces });
+				const replaced = await admitSave(snapshot, {
+					reserved: stored(),
+					replacing: existing,
+					closed: accountClosed,
+					replaces,
+				});
 				for (const gone of replaced) {
 					await releaseBytes(gone);
 					await emit("snapshot.deleted", gone.accountId, {

@@ -410,7 +410,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const policy = createPolicyChanges({ ...base, records, egress, wake });
 
 	// Environments' set-up in a sandbox that runs (`environment-setup.ts`).
-	const environmentSetup = createEnvironmentSetup({ backend, requireSealer, records, egress, emit, now });
+	const environmentSetup = createEnvironmentSetup({ store, backend, requireSealer, records, egress, emit, now });
 	const { provision } = environmentSetup;
 
 	// Environments (`environments.ts`).

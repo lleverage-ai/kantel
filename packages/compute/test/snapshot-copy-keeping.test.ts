@@ -551,6 +551,7 @@ describe("where a sandbox can start from a snapshot its host hasn't reported", (
 	it.each([
 		["saved longer ago", { createdAt: at - SAVE_REPORTED_MS }, undefined],
 		["under a ref that names its host, never fetched", { ref: "host_a/snap_1" }, undefined],
+		["in a sandbox's history, which no host copies", { kind: "automatic" }, undefined],
 		[
 			"by a host that is away",
 			{},

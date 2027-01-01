@@ -301,7 +301,7 @@ func (m *Manager) reap() {
 		busy := map[string]bool{}
 		m.mu.Lock()
 		for _, s := range m.sandboxes {
-			if s.meta.State == proto.StateRunning {
+			if s.stateNow() == proto.StateRunning {
 				busy[s.meta.Owner] = true
 			}
 		}

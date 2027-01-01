@@ -130,7 +130,7 @@ export function createDiskHoldings(options: DiskHoldingsOptions): DiskHoldings {
 			if (its === undefined) {
 				const holders = (await store.diskHolders.list({ objectId })).filter((each) => each.kind === "snapshot");
 				// By a ref naming this host (it saved it) or another of its holders (this is a copy).
-				its = { holders, found: await savedSnapshot(objectId, holders, hostId) };
+				its = { holders, found: await savedSnapshot(objectId, holders, hostId, "being saved") };
 				looked.set(objectId, its);
 			}
 			if (its.found !== undefined) return its.found;

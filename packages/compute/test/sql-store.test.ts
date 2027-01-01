@@ -622,6 +622,12 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 			});
 		}
 		expect(read).toHaveLength(asked.length);
+		// What says its host has lost it, as it is stored.
+		const losing = { hostId: "host_a", eventId: "evt_1", previousState: "running" as const, at: 1 };
+		const deleteOwed = { at: 2, previousState: "lost" as const };
+		await store.sandboxes.put({ ...sRun, losing, deleteOwed });
+		expect(await store.sandboxesRead([sRun.id])).toEqual([expect.objectContaining({ losing, deleteOwed })]);
+		await store.sandboxes.put(sRun);
 
 		// environmentSandboxCounts: exact undeleted counts across environmentIds, legacy environmentId, and empty lists.
 		const envBoxes = [
@@ -1905,6 +1911,65 @@ for (const kind of testDatabaseKinds()) {
 				}
 				// Its record gone with its account.
 				expect(await publish(`sbx_${way}_gone`, way)).toBe("late");
+			}
+		});
+
+		it("names a snapshot over its reservation or gives that up, never both, where the two meet", async () => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			// Each held open a while on Postgres, once it holds the snapshot's record.
+			const store = createSqlComputeStore({
+				...database.driver,
+				batchQuery(statements) {
+					if (database.driver.batchQuery === undefined) throw new Error("no batchQuery");
+					if (database.driver.dialect !== "postgres") return database.driver.batchQuery(statements);
+					return database.driver
+						.batchQuery(statements.toSpliced(1, 0, { sql: "SELECT pg_sleep(0.3)" }))
+						.then((answers) => answers.toSpliced(1, 1));
+				},
+			});
+			const record = (id: string, state: StoredSnapshot["state"]) => ({
+				id,
+				accountId: "acc_a",
+				sandboxId: "sbx_1",
+				sandboxType: "microvm" as const,
+				kind: "automatic" as const,
+				state,
+				memory: false,
+				createdAt: 100,
+			});
+			const publish = (id: string, named = true) =>
+				store.putSnapshotOf(
+					record(id, "ready"),
+					(current) => (named ? { ...current, latestSnapshotId: id } : undefined),
+					record(id, "deleting"),
+					true,
+				);
+			const giveUp = (id: string) =>
+				store.snapshots.update(id, (latest) =>
+					latest.state === "creating" ? { ...latest, state: "deleting" } : undefined,
+				);
+			const soon = <T>(then: () => Promise<T>) => new Promise((resolve) => setTimeout(resolve, 100)).then(then);
+			const state = async (id: string) => (await store.snapshots.get(id))?.state;
+			const newest = async () => (await store.sandboxes.get("sbx_1"))?.latestSnapshotId;
+			await store.sandboxes.put({ id: "sbx_1", accountId: "acc_a", state: "running" } as unknown as StoredSandbox);
+
+			await store.snapshots.put(record("snap_1", "creating"));
+			const [published, given] = await Promise.all([publish("snap_1"), soon(() => giveUp("snap_1"))]);
+			expect([published, given]).toEqual([expect.objectContaining({ latestSnapshotId: "snap_1" }), undefined]);
+			expect([await state("snap_1"), await newest()]).toEqual(["ready", "snap_1"]);
+
+			for (const named of [true, false]) {
+				const [gone, missing] = [`snap_gone_${named}`, `snap_missing_${named}`];
+				await store.snapshots.put(record(gone, "creating"));
+				await giveUp(gone);
+				expect(await publish(gone, named)).toBe("late");
+				expect(await publish(missing, named)).toBe("late");
+				expect([await state(gone), await state(missing), await newest()]).toEqual(["deleting", "deleting", "snap_1"]);
+				await store.snapshots.put(record(`snap_kept_${named}`, "creating"));
+				await publish(`snap_kept_${named}`, false);
+				expect(await state(`snap_kept_${named}`)).toBe("ready");
 			}
 		});
 

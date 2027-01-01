@@ -1,4 +1,7 @@
-/** Which host may be given what is one sandbox's: its protected values, its signing key, its env and its mounts' sources. */
+/**
+ * Which host may be given what is one sandbox's (its protected values, its signing key, its env and its mounts' sources),
+ * and is heard of what it did (`egress-reports.ts`).
+ */
 import type { SandboxBackend } from "./backend.ts";
 import type { StoredSandbox } from "./store.ts";
 
