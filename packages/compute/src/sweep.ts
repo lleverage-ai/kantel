@@ -12,6 +12,7 @@ import type { Commands } from "./commands.ts";
 import { evacuationDue, NEVER, SWEEP_AGAIN_MS, soonestWake } from "./due.ts";
 import type { Egress } from "./egress.ts";
 import { egressBehind } from "./egress-delivery.ts";
+import { signingIn } from "./egress-resolution.ts";
 import { environmentIdsOf, signingVersionOf } from "./environment-resolution.ts";
 import type { Evacuations } from "./evacuations.ts";
 import type { Expiry } from "./expiry.ts";
@@ -28,7 +29,7 @@ import type { StickyDisks } from "./sticky-disks.ts";
 import type { Stops } from "./stops.ts";
 import {
 	type ComputeStore,
-	type StoredEnvironment,
+	type EnvironmentSigning,
 	type StoredEvacuation,
 	type StoredSandbox,
 	type SWEEP_SANDBOX_STATES,
@@ -57,7 +58,7 @@ export interface SweepOptions {
 	readonly work: Pick<GatewayWork, "closed" | "keepGoing" | "pending">;
 	readonly records: Pick<SandboxRecords, "patchSandbox" | "transition">;
 	readonly activity: Pick<Activity, "flushActivity">;
-	readonly wakes: Pick<Wakes, "dueOf">;
+	readonly wakes: Pick<Wakes, "dueOf" | "wakeLater">;
 	readonly hosts: Pick<HostRegistry, "connectedHosts">;
 	readonly egress: Pick<
 		Egress,
@@ -103,9 +104,10 @@ interface Scan {
 	readonly load: (id: string) => Promise<StoredSandbox | undefined>;
 	/** The hosts connected now, asked once, where a pass first needs them. */
 	readonly connected: () => Promise<Set<string>>;
-	readonly environmentsOf: (
+	/** A sandbox's environments' signing versions; undefined where they couldn't be read, for a later sweep to. */
+	readonly signingOf: (
 		sandbox: Pick<StoredSandbox, "environmentId" | "environmentIds">,
-	) => Promise<StoredEnvironment[]>;
+	) => Promise<EnvironmentSigning[] | undefined>;
 	/** The settlements it started, which a sweep that isn't `scanOnly` waits for. */
 	readonly settlements: Promise<unknown>[];
 }
@@ -121,7 +123,7 @@ export function createSweep(options: SweepOptions): Sweep {
 	const { closed, keepGoing, pending } = options.work;
 	const { patchSandbox, transition } = options.records;
 	const { flushActivity } = options.activity;
-	const { dueOf } = options.wakes;
+	const { dueOf, wakeLater } = options.wakes;
 	const { connectedHosts } = options.hosts;
 	const { delivering, deliveringSigning, hasPendingSigning, markSigningApplied, pushEgress, pushSigning } =
 		options.egress;
@@ -181,7 +183,7 @@ export function createSweep(options: SweepOptions): Sweep {
 		const sandboxes = await store.sandboxes.list({ hostId }, { state: ["starting", "running", "stopping", "error"] });
 		const signs = (sandbox: StoredSandbox) =>
 			backend.policyUpdates !== undefined && sandbox.type === "microvm" && !deliveringSigning.has(sandbox.id);
-		const environments = await environmentsById(
+		const signing = await signingById(
 			sandboxes.filter((sandbox) => !pending.has(sandbox.id) && sandbox.state !== "starting" && signs(sandbox)),
 		);
 		for (const sandbox of sandboxes) {
@@ -195,9 +197,8 @@ export function createSweep(options: SweepOptions): Sweep {
 				}
 				continue;
 			}
-			if (signs(sandbox)) {
-				const found = environmentIdsOf(sandbox).flatMap((id) => environments.get(id) ?? []);
-				if (hasPendingSigning(sandbox, found)) pushSigning([sandbox]);
+			if (signing !== undefined && signs(sandbox) && hasPendingSigning(sandbox, signingIn(signing, sandbox))) {
+				pushSigning([sandbox]);
 			}
 			if (egressOwed(sandbox)) pushEgress([sandbox]);
 			await stopIfDue(sandbox, at);
@@ -217,13 +218,19 @@ export function createSweep(options: SweepOptions): Sweep {
 		return evacuations;
 	}
 
-	/** The environments of these sandboxes, by ID, in one read. */
-	async function environmentsById(
+	/**
+	 * The signing versions of these sandboxes' environments, by ID. Nothing else a sweep does waits on them, so a failure
+	 * to read them is logged and answered as undefined, and a sweep is asked for to read them again.
+	 */
+	async function signingById(
 		sandboxes: readonly Pick<StoredSandbox, "environmentId" | "environmentIds">[],
-	): Promise<ReadonlyMap<string, StoredEnvironment>> {
-		const ids = [...new Set(sandboxes.flatMap(environmentIdsOf))];
-		const read = ids.length === 0 ? [] : await store.environments.list(undefined, { id: ids });
-		return new Map(read.map((environment) => [environment.id, environment]));
+	): Promise<ReadonlyMap<string, EnvironmentSigning> | undefined> {
+		const reading = store.environmentSigning([...new Set(sandboxes.flatMap(environmentIdsOf))]);
+		keepGoing(reading, "signing-versions");
+		return reading.catch(() => {
+			wakeLater(now() + SWEEP_AGAIN_MS);
+			return undefined;
+		});
 	}
 
 	/**
@@ -249,19 +256,18 @@ export function createSweep(options: SweepOptions): Sweep {
 		let hosts: Promise<Set<string>> | undefined;
 		const connected = () => (hosts ??= connectedHosts());
 		// Every live microVM's, read at once as the first is asked for: what a signing key is looked for in.
-		let environments: Promise<ReadonlyMap<string, StoredEnvironment>> | undefined;
-		const environmentsOf: Scan["environmentsOf"] = async (sandbox) => {
-			const ids = environmentIdsOf(sandbox);
-			if (ids.length === 0) return [];
-			environments ??= environmentsById(
+		let signing: ReturnType<typeof signingById> | undefined;
+		const signingOf: Scan["signingOf"] = async (sandbox) => {
+			if (environmentIdsOf(sandbox).length === 0) return [];
+			signing ??= signingById(
 				[byState.starting, byState.stopping, byState.error, byState.running]
 					.flat()
 					.filter(({ type }) => type === "microvm"),
 			);
-			const read = await environments;
-			return ids.flatMap((id) => read.get(id) ?? []);
+			const read = await signing;
+			return read && signingIn(read, sandbox);
 		};
-		return { at, byState, latestSummaries, loaded, load, connected, environmentsOf, settlements };
+		return { at, byState, latestSummaries, loaded, load, connected, signingOf, settlements };
 	}
 
 	/** Settles a sandbox's stuck move or upgrade in the background, started outside the scan so a slow host never stalls it. */
@@ -300,8 +306,8 @@ export function createSweep(options: SweepOptions): Sweep {
 		) {
 			return;
 		}
-		const environments = await scan.environmentsOf(summary);
-		if (!hasPendingSigning(summary, environments)) return;
+		const environments = await scan.signingOf(summary);
+		if (environments === undefined || !hasPendingSigning(summary, environments)) return;
 		const hostId = summary.hostId ?? (await backend.scheduler?.placedOn(summary.id).catch(() => undefined));
 		if (hostId === undefined) {
 			if (summary.state === "error") {

@@ -282,7 +282,7 @@ describe("a start on a gateway with shared state", () => {
 		// Before: 24, 17 of 24, 25 and 16 of 23; with two environments 32, 23 of 32, 33 and 22 of 31.
 		for (const [environments, expected] of [
 			[[], { waited: [19, 19], started: [13, 18], resumed: [20, 20], recovered: [15, 19] }],
-			[[one.id, two.id], { waited: [23, 23], started: [15, 22], resumed: [24, 24], recovered: [17, 23] }],
+			[[one.id, two.id], { waited: [22, 22], started: [15, 21], resumed: [23, 23], recovered: [17, 22] }],
 		] as const) {
 			const { id } = await root.createSandbox({
 				type: "microvm",

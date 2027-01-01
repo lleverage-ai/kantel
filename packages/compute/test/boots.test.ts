@@ -1,7 +1,7 @@
 // What a boot leaves where its host's answer, or its sandbox, isn't what the boot began with: the ways one can end that
 // the tests of creates, starts, moves, upgrades and lost hosts don't come to.
 import { KantelError } from "@kantel/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { bootDroppedMemory, type SandboxBackend, startOutcomeUnknown } from "../src/backend.ts";
 import { createMemoryStore, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
@@ -139,5 +139,37 @@ describe("a boot whose rounds of sending what changed are spent", () => {
 			state: "stopped",
 			reason: "Its egress couldn't be applied to it while it started",
 		});
+	});
+});
+
+describe("a boot whose environments' signing versions can't be read as it is published", () => {
+	it("runs, and its host is sent its Git signing as it is now", async () => {
+		const store = createMemoryStore();
+		const signed: string[] = [];
+		const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		const { api, tom } = gateway(
+			(stub) => ({
+				create: async (spec) => {
+					// Committed to the environment, and not yet marked on its sandboxes, as this one is made.
+					await store.environments.update(environment.id, (current) => ({ ...current, signingVersion: 7 }));
+					return stub.create(spec);
+				},
+				policyUpdates: policyUpdates({ signing: async (id) => void signed.push(id) }),
+			}),
+			{
+				...store,
+				environmentSigning: async () => {
+					throw new Error("the store didn't answer");
+				},
+			},
+		);
+		const environment = await tom.createEnvironment({ name: "work" });
+		const { id, state } = await tom.createSandbox({ type: "microvm", environment: environment.id, wait: true });
+		await api.service.idle();
+		expect(state).toBe("running");
+		expect(signed).toEqual([id]);
+		expect((await store.sandboxes.get(id))?.signingAppliedState).toContain(`${environment.id}=7`);
+		expect(logged.mock.calls.flat().join("\n")).toContain('background work "signing-versions" failed');
+		logged.mockRestore();
 	});
 });

@@ -23,6 +23,7 @@ import type { SqlDriver } from "@kantel/sql";
 import { sqlCommands } from "./store/commands-sql.ts";
 import { sqlDiskHolders } from "./store/disk-holders-sql.ts";
 import { sqlEgress } from "./store/egress-sql.ts";
+import { sqlEnvironments } from "./store/environments-sql.ts";
 import { sqlEvents } from "./store/events-sql.ts";
 import { sqlExpiry } from "./store/expiry-sql.ts";
 import { sqlHosts } from "./store/hosts-sql.ts";
@@ -65,6 +66,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		...sqlCommands(driver),
 		...sqlSnapshots(driver),
 		...sqlEgress(driver),
+		...sqlEnvironments(driver),
 		...sqlTemplates(driver),
 		...sqlStickyDisks(driver),
 		...sqlDiskHolders(driver),

@@ -14,7 +14,13 @@ import {
 	secretsVersionOf,
 	signingVersionOf,
 } from "./environment-resolution.ts";
-import type { ComputeStore, StoredEnvironment, StoredSandbox } from "./store.ts";
+import {
+	type ComputeStore,
+	type EnvironmentSigning,
+	environmentSigningVersion,
+	type StoredEnvironment,
+	type StoredSandbox,
+} from "./store.ts";
 import type { StoredSecrets } from "./stored-secrets.ts";
 import type { ReadProxy } from "./upstream-credentials.ts";
 import { unique } from "./util.ts";
@@ -59,6 +65,12 @@ type EgressResolution = {
 	signingState?: string;
 };
 
+/** The signing versions of a sandbox's environments, in its order, of those `read`; one deleted meanwhile is left out. */
+export const signingIn = (
+	read: ReadonlyMap<string, EnvironmentSigning>,
+	sandbox: Pick<StoredSandbox, "environmentIds" | "environmentId">,
+): EnvironmentSigning[] => environmentIdsOf(sandbox).flatMap((id) => read.get(id) ?? []);
+
 export interface EgressResolverOptions {
 	readonly store: ComputeStore;
 	readonly now: () => number;
@@ -85,9 +97,9 @@ export interface EgressResolver {
 	}>;
 	hasPendingSigning(
 		sandbox: Pick<StoredSandbox, "signingFloor" | "signingApplied" | "signingAppliedState">,
-		environments: readonly StoredEnvironment[],
+		environments: readonly EnvironmentSigning[],
 	): boolean;
-	signingStateToken(environments: readonly StoredEnvironment[], floor: number | undefined): string;
+	signingStateToken(environments: readonly EnvironmentSigning[], floor: number | undefined): string;
 }
 
 export function createEgressResolver(options: EgressResolverOptions): EgressResolver {
@@ -109,10 +121,10 @@ export function createEgressResolver(options: EgressResolverOptions): EgressReso
 	 * Canonical token for the committed signing inputs of a sandbox: the ordered (id, signingVersion) pairs of its
 	 * attached environments that have (or had) a signing key, plus its own `signingFloor`. Empty string when none apply.
 	 */
-	const signingStateToken = (environments: readonly StoredEnvironment[], floor: number | undefined): string => {
+	const signingStateToken = (environments: readonly EnvironmentSigning[], floor: number | undefined): string => {
 		const parts: string[] = [];
 		for (const environment of environments) {
-			const version = environment.signingVersion ?? environment.gitSigning?.version;
+			const version = environmentSigningVersion(environment);
 			if (version !== undefined) parts.push(`${environment.id}=${version}`);
 		}
 		if (floor !== undefined) parts.push(`floor=${floor}`);
@@ -121,7 +133,7 @@ export function createEgressResolver(options: EgressResolverOptions): EgressReso
 
 	const hasPendingSigning = (
 		sandbox: Pick<StoredSandbox, "signingFloor" | "signingApplied" | "signingAppliedState">,
-		environments: readonly StoredEnvironment[],
+		environments: readonly EnvironmentSigning[],
 	): boolean => {
 		const state = signingStateToken(environments, sandbox.signingFloor);
 		const appliedState = sandbox.signingAppliedState ?? "";
