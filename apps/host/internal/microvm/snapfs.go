@@ -2,17 +2,21 @@ package microvm
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/fc"
@@ -33,20 +37,42 @@ type dentry struct {
 	inode string
 }
 
+// debugfs runs one command of debugfs on an ext4 image. found is false where the path it names isn't there, or is under
+// something that isn't a directory. debugfs exits 0 whatever happens, so any other complaint is the error: an image or a
+// directory it couldn't read, or not whole.
+func debugfs(image, command string) (out string, found bool, err error) {
+	cmd := exec.Command("debugfs", "-R", command, image)
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return "", false, fmt.Errorf("debugfs: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	// Its name and version come first.
+	_, complaint, _ := strings.Cut(stderr.String(), "\n")
+	complaint = strings.TrimSpace(complaint)
+	switch {
+	case complaint == "":
+		return stdout.String(), true, nil
+	case strings.HasSuffix(complaint, "File not found by ext2_lookup"), strings.HasSuffix(complaint, "Ext2 inode is not a directory"):
+		return "", false, nil
+	}
+	return "", false, fmt.Errorf("debugfs: %s", complaint)
+}
+
 // debugfsList lists a directory of an ext4 image (`ls -p`: /inode/mode/uid/gid/name/size/).
-func debugfsList(image, dir string) ([]dentry, bool) {
-	out, err := exec.Command("debugfs", "-R", "ls -p "+quoteDebugfs(dir), image).Output()
-	if err != nil {
-		return nil, false
+func debugfsList(image, dir string) ([]dentry, bool, error) {
+	out, found, err := debugfs(image, "ls -p "+quoteDebugfs(dir))
+	if err != nil || !found {
+		return nil, false, err
 	}
 	var entries []dentry
-	found := false
-	for _, line := range strings.Split(string(out), "\n") {
+	for _, line := range strings.Split(out, "\n") {
 		if !strings.HasPrefix(line, "/") {
 			continue
 		}
-		found = true
-		fields := strings.Split(strings.Trim(line, "/"), "/")
+		// A directory's size is empty.
+		fields := strings.Split(line[1:], "/")
 		if len(fields) < 6 {
 			continue
 		}
@@ -58,7 +84,34 @@ func debugfsList(image, dir string) ([]dentry, bool) {
 		size, _ := strconv.ParseInt(fields[5], 10, 64)
 		entries = append(entries, dentry{name: name, mode: uint32(mode), size: size, inode: fields[0]})
 	}
-	return entries, found
+	return entries, true, nil
+}
+
+// What `stat` says of an inode: its number, type and permissions, its size, and whether it is an opaque directory
+// (trusted.overlay.opaque), which hides the image's under it. A value debugfs prints is on its attribute's own line.
+var (
+	statInode  = regexp.MustCompile(`^Inode: (\d+)\s+Type: (.+?)\s+Mode:\s+([0-7]+)`)
+	statSize   = regexp.MustCompile(`(?m)^User:.*\sSize: (\d+)$`)
+	statOpaque = regexp.MustCompile(`(?m)^\s+trusted\.overlay\.opaque \(`)
+)
+
+// statTypes are the types debugfs's stat names, as mode bits; any other is none of a file, directory, link or whiteout.
+var statTypes = map[string]uint32{"regular": 0o100000, "directory": 0o040000, "symlink": 0o120000, "character special": 0o020000}
+
+// debugfsStat is what is at a path of an ext4 image, and whether it is an opaque directory.
+func debugfsStat(image, p string) (e dentry, opaque, found bool, err error) {
+	out, found, err := debugfs(image, "stat "+quoteDebugfs(p))
+	if err != nil || !found {
+		return dentry{}, false, false, err
+	}
+	inode, size := statInode.FindStringSubmatch(out), statSize.FindStringSubmatch(out)
+	if inode == nil || size == nil {
+		return dentry{}, false, false, fmt.Errorf("debugfs: stat %s answered something else", p)
+	}
+	mode, _ := strconv.ParseUint(inode[3], 8, 32)
+	e = dentry{name: path.Base(p), mode: statTypes[inode[2]] | uint32(mode), inode: inode[1]}
+	e.size, _ = strconv.ParseInt(size[1], 10, 64)
+	return e, statOpaque.MatchString(out), true, nil
 }
 
 // imageFormat is an image file's file system, by its magic: "ext4" (any ext), "squashfs", "erofs" or "".
@@ -87,8 +140,7 @@ func imageFormat(image string) string {
 func imageList(rootfs, dir string) (entries []dentry, found bool, err error) {
 	switch format := imageFormat(rootfs); format {
 	case "ext4":
-		entries, found = debugfsList(rootfs, dir)
-		return entries, found, nil
+		return debugfsList(rootfs, dir)
 	case "squashfs":
 		return unsquashfsList(rootfs, dir)
 	default:
@@ -209,14 +261,15 @@ func debugfsDump(image string, e dentry) ([]byte, error) {
 	}
 	tmp.Close()
 	defer os.Remove(tmp.Name())
-	if out, err := exec.Command("debugfs", "-R", "dump -p <"+e.inode+"> "+quoteDebugfs(tmp.Name()), image).CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("debugfs dump: %v: %s", err, out)
+	if _, found, err := debugfs(image, "dump <"+e.inode+"> "+quoteDebugfs(tmp.Name())); err != nil || !found {
+		return nil, fmt.Errorf("reading %s: %w", e.name, cmp.Or(err, fs.ErrNotExist))
 	}
 	return os.ReadFile(tmp.Name())
 }
 
+// quoteDebugfs is p as one argument of a debugfs command, in which a quote is written twice.
 func quoteDebugfs(p string) string {
-	return `"` + strings.ReplaceAll(p, `"`, `\"`) + `"`
+	return `"` + strings.ReplaceAll(p, `"`, `""`) + `"`
 }
 
 func kind(mode uint32) string {
@@ -250,53 +303,177 @@ func (m *Manager) HasSnapshot(id string) bool {
 	return err == nil
 }
 
-// SnapshotFiles lists a directory of a snapshot as the sandbox saw it.
+// resolveUpper looks a path up through a snapshot's layers, as overlayfs does: upper is what its disk has there (nil for
+// nothing), and lower is whether the image under it may be looked in for it too. It may not where the path itself, or
+// anything on the way there, is deleted, opaque or not a directory on the disk. An error is a disk that couldn't be read,
+// never a path that isn't there.
+func resolveUpper(disk, p string) (upper *dentry, lower bool, err error) {
+	e, opaque, found, err := debugfsStat(disk, path.Join("/root", p))
+	if err != nil {
+		return nil, false, err
+	}
+	if found {
+		if whiteout(e) {
+			return nil, false, nil
+		}
+		upper = &e
+		// What is on the way to a file the disk has changes nothing, so most reads ask no more.
+		if opaque || kind(e.mode) != "dir" {
+			return upper, false, nil
+		}
+	}
+	for i := 1; i < len(p); i++ {
+		if p[i] != '/' {
+			continue
+		}
+		e, opaque, found, err := debugfsStat(disk, path.Join("/root", p[:i]))
+		if err != nil {
+			return nil, false, err
+		}
+		if !found {
+			// Nor is anything under it.
+			break
+		}
+		if opaque || kind(e.mode) != "dir" {
+			return upper, false, nil
+		}
+	}
+	return upper, true, nil
+}
+
+// The listings of snapshots' directories kept, so the pages of a directory after its first don't list it again: the last
+// few, of this many entries between them (some 20 MB at the most).
+const (
+	maxListings       = 8
+	maxListingEntries = 100_000
+)
+
+// listings are the directories of snapshots lately listed, the last asked for last. A snapshot never changes, so they
+// hold until it is deleted.
+type listings struct {
+	mu   sync.Mutex
+	kept []listing
+}
+
+type listing struct {
+	of      listingOf
+	entries []proto.FileEntry
+}
+
+// listingOf is a directory of a snapshot, over the files it was read from: the host's image, which an older snapshot
+// doesn't name its version of, may be replaced.
+type listingOf struct {
+	id, path    string
+	disk, lower fileStamp
+}
+
+type fileStamp struct {
+	path           string
+	size, modified int64
+}
+
+func stampOf(file string) fileStamp {
+	stamp := fileStamp{path: file}
+	if st, err := os.Stat(file); err == nil {
+		stamp.size, stamp.modified = st.Size(), st.ModTime().UnixNano()
+	}
+	return stamp
+}
+
+// get is a listing kept, which isn't to be changed.
+func (l *listings) get(of listingOf) ([]proto.FileEntry, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i, kept := range l.kept {
+		if kept.of == of {
+			l.kept = append(slices.Delete(l.kept, i, i+1), kept)
+			return kept.entries, true
+		}
+	}
+	return nil, false
+}
+
+func (l *listings) keep(of listingOf, entries []proto.FileEntry) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.kept = append(slices.DeleteFunc(l.kept, func(kept listing) bool { return kept.of == of }), listing{of, entries})
+	total := 0
+	for _, kept := range l.kept {
+		total += len(kept.entries)
+	}
+	for len(l.kept) > maxListings || total > maxListingEntries {
+		total -= len(l.kept[0].entries)
+		l.kept = slices.Delete(l.kept, 0, 1)
+	}
+}
+
+// forget drops what is kept of a snapshot that is deleted.
+func (l *listings) forget(id string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.kept = slices.DeleteFunc(l.kept, func(kept listing) bool { return kept.of.id == id })
+}
+
+// SnapshotFiles lists a directory of a snapshot as the sandbox saw it, by name. The caller doesn't change what it answers.
 func (m *Manager) SnapshotFiles(id, p string) ([]proto.FileEntry, error) {
 	disk, rootfs, err := m.snapshotLayers(id)
 	if err != nil {
 		return nil, err
 	}
 	p = path.Clean("/" + p)
-	merged := map[string]proto.FileEntry{}
-	hidden := map[string]bool{}
-	upper, upperFound := debugfsList(disk, path.Join("/root", p))
-	for _, e := range upper {
-		if whiteout(e) {
-			hidden[e.name] = true
-			continue
-		}
-		merged[e.name] = proto.FileEntry{Name: e.name, Path: path.Join(p, e.name), Type: kind(e.mode), Size: e.size, Mode: e.mode & 0o7777}
+	of := listingOf{id: id, path: p, disk: stampOf(disk), lower: stampOf(rootfs)}
+	if entries, ok := m.listings.get(of); ok {
+		return entries, nil
 	}
-	opaque := false
-	if upperFound {
-		// An opaque directory (trusted.overlay.opaque=y) hides the image's entries; debugfs shows its xattrs.
-		if out, err := exec.Command("debugfs", "-R", "ea_list "+quoteDebugfs(path.Join("/root", p)), disk).Output(); err == nil && bytes.Contains(out, []byte("overlay.opaque")) {
-			opaque = true
-		}
+	entries, err := listLayers(disk, rootfs, p)
+	if err != nil {
+		return nil, err
 	}
-	lowerFound := false
-	if !opaque {
-		var lower []dentry
-		lower, lowerFound, err = imageList(rootfs, p)
-		if err != nil {
-			return nil, err
-		}
-		for _, e := range lower {
-			if hidden[e.name] {
-				continue
-			}
-			if _, ok := merged[e.name]; ok {
-				continue
-			}
-			merged[e.name] = proto.FileEntry{Name: e.name, Path: path.Join(p, e.name), Type: kind(e.mode), Size: e.size, Mode: e.mode & 0o7777}
-		}
-	}
-	if !upperFound && !lowerFound {
+	if entries == nil {
 		return nil, &proto.Error{Code: proto.ErrNotFound, Message: "no directory " + p + " in snapshot " + id}
 	}
-	out := make([]proto.FileEntry, 0, len(merged))
-	for _, e := range merged {
-		out = append(out, e)
+	m.listings.keep(of, entries)
+	return entries, nil
+}
+
+// listLayers lists a directory through a snapshot's layers, nil where there is none.
+func listLayers(disk, rootfs, p string) ([]proto.FileEntry, error) {
+	at, inImage, err := resolveUpper(disk, p)
+	if err != nil {
+		return nil, err
+	}
+	var upper, lower []dentry
+	found := at != nil && kind(at.mode) == "dir"
+	if found {
+		if upper, _, err = debugfsList(disk, path.Join("/root", p)); err != nil {
+			return nil, err
+		}
+	}
+	if inImage {
+		var there bool
+		if lower, there, err = imageList(rootfs, p); err != nil {
+			return nil, err
+		}
+		found = found || there
+	}
+	if !found {
+		return nil, nil
+	}
+	out := make([]proto.FileEntry, 0, len(upper)+len(lower))
+	seen := make(map[string]bool, len(upper))
+	add := func(e dentry) {
+		out = append(out, proto.FileEntry{Name: e.name, Path: path.Join(p, e.name), Type: kind(e.mode), Size: e.size, Mode: e.mode & 0o7777})
+	}
+	for _, e := range upper {
+		seen[e.name] = true
+		if !whiteout(e) {
+			add(e)
+		}
+	}
+	for _, e := range lower {
+		if !seen[e.name] {
+			add(e)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
@@ -309,34 +486,30 @@ func (m *Manager) SnapshotRead(id, p string) ([]byte, error) {
 		return nil, err
 	}
 	p = path.Clean("/" + p)
-	parent, name := path.Dir(p), path.Base(p)
-	for _, upper := range []bool{true, false} {
-		var entries []dentry
-		if upper {
-			entries, _ = debugfsList(disk, path.Join("/root", parent))
-		} else if entries, _, err = imageList(rootfs, parent); err != nil {
+	at, inImage, err := resolveUpper(disk, p)
+	if err != nil {
+		return nil, err
+	}
+	read := func() ([]byte, error) { return debugfsDump(disk, *at) }
+	if at == nil && inImage {
+		entries, _, err := imageList(rootfs, path.Dir(p))
+		if err != nil {
 			return nil, err
 		}
-		for _, e := range entries {
-			if e.name != name {
-				continue
-			}
-			if whiteout(e) {
-				return nil, &proto.Error{Code: proto.ErrNotFound, Message: "no file " + p}
-			}
-			if kind(e.mode) != "file" {
-				return nil, &proto.Error{Code: proto.ErrInvalid, Message: p + " is not a file"}
-			}
-			if e.size > 16<<20 {
-				return nil, &proto.Error{Code: proto.ErrInvalid, Message: fmt.Sprintf("%s is %d bytes; read it from a running sandbox", p, e.size)}
-			}
-			if upper {
-				return debugfsDump(disk, e)
-			}
-			return imageRead(rootfs, p, e)
+		if i := slices.IndexFunc(entries, func(e dentry) bool { return e.name == path.Base(p) }); i >= 0 {
+			at = &entries[i]
+			read = func() ([]byte, error) { return imageRead(rootfs, p, *at) }
 		}
 	}
-	return nil, &proto.Error{Code: proto.ErrNotFound, Message: "no file " + p + " in snapshot " + id}
+	switch {
+	case at == nil:
+		return nil, &proto.Error{Code: proto.ErrNotFound, Message: "no file " + p + " in snapshot " + id}
+	case kind(at.mode) != "file":
+		return nil, &proto.Error{Code: proto.ErrInvalid, Message: p + " is not a file"}
+	case at.size > 16<<20:
+		return nil, &proto.Error{Code: proto.ErrInvalid, Message: fmt.Sprintf("%s is %d bytes; read it from a running sandbox", p, at.size)}
+	}
+	return read()
 }
 
 // ResetTemplates forgets every template snapshot, the sizes' and the shared ones (a benchmark's cold start).

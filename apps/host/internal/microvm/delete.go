@@ -49,6 +49,7 @@ func (m *Manager) deleteSandbox(id string, keepSnapshots bool) error {
 	for _, snap := range m.snapshotsOf(id) {
 		if snap.Kind == "auto" && !keepSnapshots {
 			_ = os.RemoveAll(m.snapshotDir(snap.ID))
+			m.listings.forget(snap.ID)
 		}
 	}
 	m.autoMu.Unlock()
