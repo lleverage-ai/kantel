@@ -421,7 +421,7 @@ func TestInterceptRefusesTheParentsPlaceholderInAFork(t *testing.T) {
 		if res.StatusCode != http.StatusForbidden || res.Header.Get(ErrorHeader) != protect.CodeUnknown {
 			t.Fatalf("the parent's placeholder in the fork's %s: %d %s %q: %s", where, res.StatusCode, ErrorHeader, res.Header.Get(ErrorHeader), body)
 		}
-		if !strings.Contains(body, ghPlaceholder[:8]+"… isn't one of this sandbox's placeholders") || strings.Contains(body, ghPlaceholder) {
+		if !strings.Contains(body, ghPlaceholder[:8]+"… isn't one of this sandbox's placeholders") || !strings.Contains(body, "may have been removed") || strings.Contains(body, ghPlaceholder) {
 			t.Errorf("body %q: want the reason, naming the placeholder by its start only", body)
 		}
 		if _, n := env.lastSeen(); n != 0 {
