@@ -2,7 +2,7 @@
 import { type SqlDriver, sqlNumber } from "@kantel/sql";
 import type { NewestCursor } from "./collection.ts";
 import type { EgressReads, EgressStore, EgressWrites, StoredEgressEntry } from "./egress.ts";
-import { chunksOf, parse, sqlCollection, textField } from "./sql.ts";
+import { ACCOUNT_OPEN, chunksOf, parse, sqlCollection, textField } from "./sql.ts";
 
 /** Batched egress log inserts, SQL-side per-sandbox trimming, and bounded cursor pruning for deleted sandboxes. */
 function sqlEgressWrites(driver: SqlDriver): EgressWrites {
@@ -30,6 +30,25 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 			WHERE true
 			ORDER BY each.key
 			ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1`;
+	const insertAllOpenSql = postgres
+		? `INSERT INTO compute_api_records (kind, id, seq, version, data)
+			SELECT 'egress', entry.id, nextval('compute_api_records_seq'), 1, entry.data FROM (
+				SELECT made ->> 0 AS id, made ->> 1 AS data
+				FROM jsonb_array_elements(CAST(? AS jsonb)) WITH ORDINALITY AS each (made, nth) ORDER BY nth
+			) AS entry
+			WHERE ${ACCOUNT_OPEN}
+			ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1
+			RETURNING id`
+		: `WITH base AS (
+				SELECT COALESCE(MAX(seq), 0) AS seq FROM compute_api_records WHERE kind = 'egress'
+			)
+			INSERT INTO compute_api_records (kind, id, seq, version, data)
+			SELECT 'egress', json_extract(each.value, '$[0]'), base.seq + each.key + 1, 1, json_extract(each.value, '$[1]')
+			FROM base, json_each(?) AS each
+			WHERE ${ACCOUNT_OPEN}
+			ORDER BY each.key
+			ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1
+			RETURNING id`;
 	// Retain the newest `maxEntries` by event time (`at DESC`), with later arrival (`seq DESC`) breaking ties — matching `egressLog`.
 	const trimSql = postgres
 		? `DELETE FROM compute_api_records
@@ -79,6 +98,25 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 				return;
 			}
 			await driver.query(insertAllSql, [payload]);
+		},
+		async appendIfOpen(entries) {
+			const [first] = entries;
+			if (first === undefined) return false;
+			const payload = JSON.stringify(entries.map((entry) => [entry.id, JSON.stringify(entry)]));
+			if (postgres) {
+				const statements = [
+					{ sql: takingTurns, params: [first.accountId] },
+					{ sql: insertAllOpenSql, params: [payload, first.accountId] },
+				];
+				if (driver.batchQuery !== undefined) {
+					const results = await driver.batchQuery(statements);
+					return (results[1]?.length ?? 0) > 0;
+				}
+				await driver.batch(statements);
+				return true;
+			}
+			const rows = await driver.query(insertAllOpenSql, [payload, first.accountId]);
+			return rows.length > 0;
 		},
 		async trim(sandboxId, maxEntries) {
 			await driver.query(trimSql, [sandboxId, Math.max(0, maxEntries)]);

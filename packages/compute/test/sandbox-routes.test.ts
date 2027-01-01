@@ -148,6 +148,36 @@ describe("reading a sandbox", () => {
 	});
 });
 
+describe("updating a sandbox", () => {
+	it("skips reading the account unless visibility is set to organisation", async () => {
+		const store = createMemoryStore();
+		let accountGets = 0;
+		const watched: ComputeStore = {
+			...store,
+			accounts: {
+				...store.accounts,
+				get: (id) => {
+					accountGets += 1;
+					return store.accounts.get(id);
+				},
+			},
+		};
+		const { tom } = setup(undefined, { store: watched });
+		const sandbox = await tom.createSandbox({ name: "box", wait: true });
+
+		accountGets = 0;
+		await tom.updateSandbox(sandbox.id, { labels: { env: "prod" }, name: "renamed" });
+		// Only auth/access may read the account; updateSandbox itself does not add a second read.
+		const withoutOrgVisibility = accountGets;
+
+		accountGets = 0;
+		await expect(tom.updateSandbox(sandbox.id, { visibility: "organisation" })).rejects.toMatchObject({
+			code: "invalid",
+		});
+		expect(accountGets).toBe(withoutOrgVisibility + 1);
+	});
+});
+
 describe("sandbox shapes", () => {
 	it("says what shapes may be asked for: an isolate's memory and, on a host that makes them, any microVM", async () => {
 		const { tom } = setup();

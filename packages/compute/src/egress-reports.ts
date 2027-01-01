@@ -260,15 +260,20 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 	}
 
 	/**
-	 * Those of `sandboxIds` that `hostId` serves, in an open account, in one batch. Where a sandbox is placed is asked only
-	 * of one that is starting or being lost (`isServedBy`).
+	 * Those of `sandboxIds` that `hostId` serves, in one batch. Where a sandbox is placed is asked only of one that is
+	 * starting or being lost (`isServedBy`).
 	 */
-	async function openOwnSandboxes(hostId: string, sandboxIds: readonly string[]): Promise<ReadSandbox[]> {
+	async function ownSandboxes(hostId: string, sandboxIds: readonly string[]): Promise<ReadSandbox[]> {
 		if (sandboxIds.length === 0) return [];
 		const sandboxes = await store.sandboxesRead(sandboxIds);
-		// A host reports only the sandboxes it serves, in an open account; anything else is dropped.
+		// A host reports only the sandboxes it serves; anything else is dropped.
 		const served = await Promise.all(sandboxes.map((sandbox) => isServedBy(backend, hostId, sandbox)));
-		const own = sandboxes.filter((_, at) => served[at]);
+		return sandboxes.filter((_, at) => served[at]);
+	}
+
+	/** Those of `sandboxIds` that `hostId` serves, in an open account, in one batch. */
+	async function openOwnSandboxes(hostId: string, sandboxIds: readonly string[]): Promise<ReadSandbox[]> {
+		const own = await ownSandboxes(hostId, sandboxIds);
 		if (own.length === 0) return [];
 		const open = await accountsOpen(unique(own.map((sandbox) => sandbox.accountId)));
 		return own.filter((sandbox) => open.has(sandbox.accountId));
@@ -287,7 +292,11 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 				batch.push(record);
 				bySandbox.set(record.sandboxId, batch);
 			}
-			const own = await openOwnSandboxes(hostId, [...bySandbox.keys()]);
+			const { appendIfOpen } = store.egressWrites;
+			const own =
+				appendIfOpen === undefined
+					? await openOwnSandboxes(hostId, [...bySandbox.keys()])
+					: await ownSandboxes(hostId, [...bySandbox.keys()]);
 			if (own.length === 0) return;
 			const at = now();
 			const byAccount = new Map<string, StoredEgressEntry[]>();
@@ -297,6 +306,20 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 				const added = byAccount.get(sandbox.accountId);
 				if (added === undefined) byAccount.set(sandbox.accountId, entries);
 				else for (const entry of entries) added.push(entry);
+			}
+			if (appendIfOpen !== undefined) {
+				// On SQL stores, the insert itself checks `ACCOUNT_OPEN`, avoiding both pre- and post-write account queries.
+				const written = new Set<string>();
+				try {
+					for (const [accountId, entries] of byAccount) {
+						if (await appendIfOpen(entries)) written.add(accountId);
+					}
+				} finally {
+					for (const { id, accountId } of own) {
+						if (written.has(accountId)) grown(id, bySandbox.get(id)?.length ?? 0);
+					}
+				}
+				return;
 			}
 			let failed: { readonly error: unknown } | undefined;
 			try {

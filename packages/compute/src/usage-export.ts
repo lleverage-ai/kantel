@@ -19,7 +19,7 @@ const CLAIM_SWEEP_PAUSE_MS = 50;
 const EXPORT_LOOKBACK_MS = 5 * 60_000;
 
 export interface UsageExportOptions {
-	readonly store: Pick<ComputeStore, "pruneUsageClaims" | "sandboxes" | "sandboxesRead" | "usageClaims">;
+	readonly store: Pick<ComputeStore, "claimUsageTicks" | "pruneUsageClaims" | "sandboxes" | "sandboxesRead">;
 	readonly now: () => number;
 	readonly work: Pick<GatewayWork, "closed" | "keepGoing">;
 	readonly sandboxSeries: UsageSeries;
@@ -46,26 +46,6 @@ export function createUsageExport(options: UsageExportOptions): UsageExport {
 	/** This process, as the owner of the usage ticks it claims to export (`StoredUsageClaim.owner`). */
 	const usageOwner = crypto.randomUUID();
 	let claimsSweptAt = Number.NEGATIVE_INFINITY;
-
-	/**
-	 * Claims a numbered tick from its host for this process to export (`StoredUsageClaim`), and answers whether the claim
-	 * is its own: made now, or by this process before (a claim written whose answer was lost, tried again). A claim of
-	 * another's means that replica took the tick and exports it.
-	 */
-	async function claimUsageTick(tick: {
-		readonly id: string;
-		readonly hostId: string;
-		readonly keepUntil: number;
-	}): Promise<boolean> {
-		const claim: StoredUsageClaim = { id: tick.id, hostId: tick.hostId, owner: usageOwner, keepUntil: tick.keepUntil };
-		for (let attempt = 0; attempt < 2; attempt += 1) {
-			if (await store.usageClaims.insert(claim)) return true;
-			const current = await store.usageClaims.get(tick.id);
-			// None any more (removed between the two, long past): claim it afresh.
-			if (current !== undefined) return current.owner === usageOwner;
-		}
-		return false;
-	}
 
 	/**
 	 * Removes the claims to ticks no host can send again, at most once an hour (`settleTaken`): in the background, so no
@@ -121,8 +101,6 @@ export function createUsageExport(options: UsageExportOptions): UsageExport {
 				await readUsage(sandbox, 0, hosts);
 			}
 			const byId = new Map(running.map((sandbox) => [sandbox.id, sandbox]));
-			// Cache tick claim outcomes across sandboxes sharing the same host tick in this export pass.
-			const claimedInPass = new Map<string, boolean>();
 			const pending: {
 				readonly id: string;
 				readonly lastAt: number;
@@ -160,6 +138,12 @@ export function createUsageExport(options: UsageExportOptions): UsageExport {
 					}
 				}
 			}
+			const ready: {
+				readonly sandbox: (typeof running)[number];
+				readonly lastAt: number;
+				readonly taken: ReturnType<UsageSeries["read"]>["points"];
+			}[] = [];
+			const claimsToMake = new Map<string, StoredUsageClaim>();
 			for (const { id, lastAt, taken } of pending) {
 				if (accountIds !== undefined && !byId.has(id)) {
 					const accountId = sandboxAccount.get(id);
@@ -178,18 +162,33 @@ export function createUsageExport(options: UsageExportOptions): UsageExport {
 					until.set(id, lastAt);
 					continue;
 				}
+				ready.push({ sandbox, lastAt, taken });
+				for (const point of taken) {
+					if (point.claim !== undefined && !claimsToMake.has(point.claim.id)) {
+						claimsToMake.set(point.claim.id, {
+							id: point.claim.id,
+							hostId: point.claim.hostId,
+							owner: usageOwner,
+							keepUntil: point.claim.keepUntil,
+						});
+					}
+				}
+			}
+			// Claim every numbered tick for this export pass in one batched write rather than one insert per tick.
+			const ownedClaims =
+				claimsToMake.size === 0
+					? new Set<string>()
+					: await store.claimUsageTicks([...claimsToMake.values()]).catch(() => undefined);
+			for (const { sandbox, lastAt, taken } of ready) {
 				let upTo = lastAt;
 				for (const point of taken) {
 					if (point.claim !== undefined) {
 						// Not known whose it is, as the store failed: it and what follows are left for the next export.
-						const mine =
-							claimedInPass.get(point.claim.id) ?? (await claimUsageTick(point.claim).catch(() => undefined));
-						if (mine === undefined) {
+						if (ownedClaims === undefined) {
 							upTo = point.at - 1;
 							break;
 						}
-						claimedInPass.set(point.claim.id, mine);
-						if (!mine) continue;
+						if (!ownedClaims.has(point.claim.id)) continue;
 					}
 					samples.push({
 						accountId: sandbox.accountId,
@@ -202,10 +201,10 @@ export function createUsageExport(options: UsageExportOptions): UsageExport {
 						startedAt: sandbox.startedAt,
 					});
 				}
-				until.set(id, upTo);
+				until.set(sandbox.id, upTo);
 			}
 			await settleUsage();
-			if (claimedInPass.size > 0) sweepUsageClaims();
+			if (ownedClaims !== undefined && claimsToMake.size > 0) sweepUsageClaims();
 			for (const [id, at] of until) exportedUntil.set(id, at);
 			// A cursor lasts as long as its series' points, so a sandbox resumed within the hour doesn't send them again.
 			const kept = new Set(sandboxSeries.keys());

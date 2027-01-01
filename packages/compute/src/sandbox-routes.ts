@@ -209,9 +209,11 @@ export function createSandboxRoutes(options: SandboxRoutesOptions): SandboxRoute
 			// `extendMinutes` and `autoStopMinutes` count from now: a retry with the key keeps the first call's stop time.
 			return once(principal, "updateSandbox", { params, body, idempotencyKey }, async () => {
 				const current = await settledFor(principal, sandbox.id);
-				const account = await store.accounts.get(current.accountId);
-				if (body.visibility === "organisation" && account?.kind === "personal") {
-					throw new KantelError("invalid", "A personal account's sandboxes are always private");
+				if (body.visibility === "organisation") {
+					const account = await store.accounts.get(current.accountId);
+					if (account?.kind === "personal") {
+						throw new KantelError("invalid", "A personal account's sandboxes are always private");
+					}
 				}
 				if (typeof body.autoUpgradeFrom === "string") {
 					if (current.type !== "isolate") {

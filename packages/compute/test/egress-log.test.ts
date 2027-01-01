@@ -462,6 +462,8 @@ describe.each(testDatabaseKinds())("following on $name", sqlTimeout, (kind) => {
 		};
 		const one = await report(made.slice(0, 1));
 		expect(await report(made)).toBe(one);
+		// Open-account check is folded into the insert statement itself rather than querying `accounts` separately.
+		expect(asked.filter(({ sql }) => sql.includes("kind = 'accounts'") && !sql.includes("INSERT INTO"))).toEqual([]);
 		expect((await client.listEgress()).items).toHaveLength(7);
 	});
 
