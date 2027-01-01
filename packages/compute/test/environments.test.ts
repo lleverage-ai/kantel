@@ -1262,6 +1262,137 @@ describe("a repository's clone", () => {
 		]);
 	});
 
+	describe("of an environment attached as the sandbox runs", () => {
+		const CLONED: ExecResult = { exitCode: 0, stdout: "", stderr: "", timedOut: false };
+		const REFUSED: ExecResult = { ...CLONED, exitCode: 128, stderr: "fatal: Authentication failed" };
+		const AWAY = new KantelError("unavailable", "Its host is away");
+
+		/** A running sandbox and an environment of a file and a private repository, whose host answers as `host` says. */
+		async function attaching(host: {
+			/** `change` has the sandbox's rules change, and not yet sent. */
+			clone: (change: () => Promise<unknown>) => ExecResult | Promise<ExecResult>;
+			egress: (taken: (() => void) | undefined) => Promise<void>;
+		}) {
+			const store = createMemoryStore();
+			const change = () =>
+				store.sandboxes.update(id, (current) => ({ ...current, egressRevision: (current.egressRevision ?? 0) + 1 }));
+			const { backend, recorded } = recordingBackend((request) =>
+				request.command.includes(" clone ") ? host.clone(change) : undefined,
+			);
+			const { api, tom } = setup({
+				store,
+				backend: {
+					...backend,
+					policyUpdates: policyUpdates({ egress: (_id, _egress, _revision, taken) => host.egress(taken) }),
+				},
+			});
+			const code = await tom.createEnvironment({ name: "code" });
+			await tom.setEnvironmentVariable(code.id, "GIT_TOKEN", {
+				protected: true,
+				value: SECRET,
+				bindings: [{ host: "github.com", pathPrefixes: ["/acme/"], methods: ["GET", "POST"] }],
+			});
+			await tom.setEnvironmentFile(code.id, { path: ".npmrc", content: "registry=code\n" });
+			await tom.putEnvironmentRepos(code.id, { repos: [{ url: "https://github.com/acme/private" }] });
+			const { id } = await tom.createSandbox({ type: "microvm", autoStopMinutes: null, wait: true });
+			return {
+				...{ api, tom, id },
+				attach: () => tom.attachSandboxEnvironment(id, { environment: "code" }),
+				clones: () => recorded.execs.filter((request) => request.command.includes(" clone ")).length,
+				pending: async () => (await store.sandboxes.get(id))?.pendingProvision?.map(({ kind }) => kind) ?? [],
+				reasons: async () =>
+					(await tom.listEvents({ sandboxId: id })).items.flatMap(({ type, data }) =>
+						type === "sandbox.degraded" ? [(data as { reason?: string }).reason] : [],
+					),
+			};
+		}
+
+		it("waits until its host and guest have the new rules, and its files don't", async () => {
+			let answer = () => {};
+			const { api, tom, id, attach, clones, pending } = await attaching({
+				clone: () => CLONED,
+				egress: () => new Promise((resolve) => (answer = resolve)),
+			});
+			const attached = attach();
+			await vi.waitFor(async () => expect(await pending()).toEqual(["repos"]));
+			expect((await tom.readFile(id, { path: ".npmrc" })).content).toBe("registry=code\n");
+			expect(clones()).toBe(0);
+			answer();
+			await attached;
+			await api.service.idle();
+			expect(clones()).toBe(1);
+			expect(await pending()).toEqual([]);
+		});
+
+		it("waits for the retry that delivers them where its host is away", async () => {
+			const host = { clone: () => CLONED, egress: async () => Promise.reject(AWAY) as Promise<void> };
+			const { api, attach, clones, pending, reasons } = await attaching(host);
+			await attach();
+			await api.service.idle();
+			expect(clones()).toBe(0);
+			expect(await pending()).toEqual(["repos"]);
+			host.egress = async () => undefined;
+			await api.service.sweepHost(STUB_HOST_ID);
+			await api.service.idle();
+			expect(clones()).toBe(1);
+			expect(await pending()).toEqual([]);
+			expect(await reasons()).toEqual([]);
+			// Once: a later change of its rules clones nothing again.
+			await attach();
+			await api.service.idle();
+			expect(clones()).toBe(1);
+		});
+
+		it("ends, saying why, where it fails with its rules in place", async () => {
+			const { api, attach, clones, pending, reasons } = await attaching({
+				clone: () => REFUSED,
+				egress: async () => undefined,
+			});
+			await attach();
+			await api.service.idle();
+			expect(clones()).toBe(1);
+			expect(await pending()).toEqual([]);
+			expect(await reasons()).toEqual([
+				"The environment's repository https://github.com/acme/private wasn't cloned into /home/user/private: fatal: Authentication failed",
+			]);
+		});
+
+		let changed = false;
+		it.each([
+			{
+				what: "its guest wasn't heard to trust the certificates",
+				clone: async () => REFUSED,
+				egress: async (taken: (() => void) | undefined) => {
+					taken?.();
+					// Its guest fails only once what its host took is recorded.
+					await new Promise((resolve) => setTimeout(resolve, 20));
+					throw new KantelError("unavailable", "Its guest didn't answer");
+				},
+			},
+			{
+				what: "its rules changed again meanwhile",
+				clone: async (change: () => Promise<unknown>) => {
+					if (!changed) await change();
+					changed = true;
+					return REFUSED;
+				},
+				egress: async () => undefined,
+			},
+		])("is made again at the next start where it fails as $what, and then ends", async ({ clone, egress }) => {
+			const { api, tom, id, attach, clones, pending, reasons } = await attaching({ clone, egress });
+			await attach();
+			await api.service.idle();
+			expect(clones()).toBe(1);
+			expect(await pending()).toEqual(["repos"]);
+			expect((await reasons())[0]).toContain("It is cloned the next time the sandbox starts");
+			await tom.stopSandbox(id, { wait: true });
+			await tom.startSandbox(id, { wait: true });
+			await api.service.idle();
+			expect(clones()).toBe(2);
+			expect(await pending()).toEqual([]);
+		});
+	});
+
 	it("gives Git the placeholder of the protected variable bound to the repository, through a helper Git runs", async () => {
 		const { tom, recorded } = setup({ exec: () => ({ exitCode: 0, stdout: "", stderr: "", timedOut: false }) });
 		const environment = await tom.createEnvironment({ name: "git" });

@@ -7,6 +7,7 @@ import type { computeSchema } from "@kantel/api";
 import { type Principal, requireScope } from "./auth.ts";
 import type { SandboxBackend } from "./backend.ts";
 import type { Egress } from "./egress.ts";
+import { rulesPending } from "./egress-delivery.ts";
 import { clonePath, fileAad, gitCredentialArgs, repoCredential, shellWord } from "./environment-forms.ts";
 import { protectedWinners } from "./environment-resolution.ts";
 import type { Events } from "./events.ts";
@@ -21,6 +22,8 @@ type MemberRole = computeSchema.MemberRole;
 export interface Provisioning {
 	readonly environments: readonly StoredEnvironment[];
 }
+/** An environment whose repositories a set-up may clone, as the call that asked for it read them. */
+export type AuthorisedRepos = Pick<StoredEnvironment, "id" | "repos">;
 /** How long a repository's clone may take when a sandbox starts. */
 const CLONE_TIMEOUT_MS = 10 * 60_000;
 /**
@@ -64,8 +67,15 @@ export interface EnvironmentSetupOptions {
 }
 
 export interface EnvironmentSetup {
-	/** Does what set-up a running sandbox has pending, cloning only `authorised`'s repositories. */
-	provision(sandboxId: string, authorised: readonly StoredEnvironment[]): Promise<void>;
+	/**
+	 * Does what set-up a running sandbox has pending, cloning only `authorised`'s repositories. Not `trusted`: its guest may
+	 * not trust the certificates its rules need yet, so a clone that fails stays pending.
+	 */
+	provision(
+		sandboxId: string,
+		authorised: readonly AuthorisedRepos[],
+		how?: { readonly trusted: boolean },
+	): Promise<void>;
 	/** What `provision` may do once a boot `principal` asked for runs. Undefined: nothing is pending. */
 	provisionedAgain(
 		principal: Principal,
@@ -99,8 +109,16 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 	 * `authorised` is the environments whose repositories the call that started it may have cloned (its caller may run
 	 * commands, and a clone runs with the sandbox's env), as it read them: not any added since. A repositories item of
 	 * another environment waits for a set-up that may.
+	 *
+	 * A clone that fails is done with, as it may never succeed, but for one that may have failed for want of its sandbox's
+	 * rules: its guest not known to trust their certificates (`trusted`), or later ones still on their way to its host. That
+	 * waits for the next start, which boots it with them.
 	 */
-	async function provision(sandboxId: string, authorised: readonly StoredEnvironment[]): Promise<void> {
+	async function provision(
+		sandboxId: string,
+		authorised: readonly AuthorisedRepos[],
+		{ trusted }: { readonly trusted: boolean } = { trusted: true },
+	): Promise<void> {
 		const began = now();
 		const fenced = await patchSandbox(sandboxId, (latest) =>
 			latest.state === "running" && (latest.pendingProvision?.length ?? 0) > 0
@@ -167,7 +185,13 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 				return false;
 			}
 		};
-		/** Clones a repository; false when its outcome is unknown, so its item stays pending. */
+		/** Whether the sandbox may be going by other rules than its own, which a clone may have failed for. */
+		const lacksRules = async () => {
+			if (!trusted) return true;
+			const latest = await store.sandboxes.get(sandboxId).catch(() => undefined);
+			return latest !== undefined && rulesPending(backend, latest);
+		};
+		/** Clones a repository; false when its outcome is unknown or it lacked its rules, so its item stays pending. */
 		const clone = async ({
 			environment,
 			item: repo,
@@ -199,7 +223,11 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 					const why = result.timedOut
 						? "it took too long"
 						: clip(result.stderr.trim(), 500) || `exit ${result.exitCode}`;
-					await degraded(`${label(environment)} repository ${repo.url} wasn't cloned into ${path}: ${why}`);
+					const again = !result.timedOut && (await lacksRules());
+					await degraded(
+						`${label(environment)} repository ${repo.url} wasn't cloned into ${path}: ${why}${again ? ". It is cloned the next time the sandbox starts" : ""}`,
+					);
+					return !again;
 				}
 				return true;
 			} catch (error) {

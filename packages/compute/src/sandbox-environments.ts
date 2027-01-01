@@ -22,7 +22,7 @@ import {
 	shadowedOf,
 	signingVersionOf,
 } from "./environment-resolution.ts";
-import { pendingWithout, workFor } from "./environment-setup.ts";
+import { type AuthorisedRepos, type EnvironmentSetup, pendingWithout, workFor } from "./environment-setup.ts";
 import type { Events } from "./events.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
@@ -54,6 +54,7 @@ export interface SandboxEnvironmentsOptions {
 		Egress,
 		| "environmentsOf"
 		| "hasPendingSigning"
+		| "onceHeld"
 		| "pushedEgress"
 		| "pushSecrets"
 		| "requireEnforcing"
@@ -62,7 +63,7 @@ export interface SandboxEnvironmentsOptions {
 	>;
 	readonly emit: Events["emit"];
 	/** Puts the files and repositories a running sandbox has just been given in place. */
-	readonly provision: (sandboxId: string, authorised: readonly StoredEnvironment[]) => Promise<void>;
+	readonly provision: EnvironmentSetup["provision"];
 	readonly environments: Pick<EnvironmentRecords, "environmentIn">;
 }
 
@@ -88,7 +89,7 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 	const { keepGoing, track } = options.work;
 	const { later, patchSandbox } = options.records;
 	const { sandboxFor } = options.access;
-	const { environmentsOf, hasPendingSigning, resolved } = options.egress;
+	const { environmentsOf, hasPendingSigning, onceHeld, resolved } = options.egress;
 	const { pushedEgress, pushSecrets, requireEnforcing, requireSigningCapable } = options.egress;
 	const { environmentIn } = options.environments;
 
@@ -280,14 +281,21 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 			},
 		}).catch(() => undefined);
 		pushSecrets([done]);
-		const pushed = pushedEgress(done, { signing: signingTouched });
-		if (done.state === "running" && !gone && work.length > 0) {
-			// Its repositories as this call read them, which the caller (who may run commands) authorised.
-			keepGoing(
-				track([done.id], () => provision(done.id, attached === undefined ? [] : [attached])),
-				"provision",
-			);
+		if (attached !== undefined && done.state === "running" && !gone && work.length > 0) {
+			const setUp = (authorised: readonly AuthorisedRepos[], trusted = true) =>
+				keepGoing(
+					track([done.id], () => provision(done.id, authorised, { trusted })),
+					"provision",
+				);
+			if (work.some(({ kind }) => kind !== "repos")) setUp([]);
+			// Its repositories once its host has the rules it was just given, as a private one is cloned with a credential
+			// they carry: as this call read them, which the caller (who may run commands) authorised.
+			const { id, repos } = attached;
+			if (done.pendingProvision?.some((item) => item.kind === "repos" && item.environmentId === id)) {
+				onceHeld(done, (trusted) => setUp([{ id, repos }], trusted));
+			}
 		}
+		const pushed = pushedEgress(done, { signing: signingTouched });
 		return sandboxEnvironmentsView(await pushed);
 	}
 
