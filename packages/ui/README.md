@@ -104,17 +104,42 @@ main (`.github/workflows/browser-gates.yml`). The token and copy lint is `script
 | `ClockTime` | A moment in a timeline, by the clock ("16:38") | Ages that should read "4m" (use `RelativeTime`) |
 | Icons | 16px line icons in currentColor | Decoration |
 
-The compute console (`ComputeConsole` and its pages: sandboxes, snapshots, keys, the egress proxy, webhooks,
-OpenTelemetry, the organisation, billing, hosts, sticky disks, GitHub runners, base images and the device page) is in `src/compute/`. A sandbox or
-saved snapshot on an outdated base image shows `BaseOutdatedBadge` (`src/compute/base-outdated.tsx`) wherever it's
-listed. An opened host shows its memory with `HostMemoryUsage` (`src/compute/host-memory.tsx`), what takes its disk with
-`HostDiskUsage` (`src/compute/host-disk.tsx`), its mesh peers with `HostPeers` (`src/compute/host-peers.tsx`), and its
-sandboxes moving off it with `HostEvacuationPanel` (`src/compute/host-evacuation.tsx`). The
-Hosts page groups hosts by pool and manages pools with `src/compute/host-pools.tsx`, whose `PoolPicker` New sandbox uses
-too. It calls a `ComputeSource`
-the host binds; `@kantel/ui/compute/fixtures` serves stories and the console's recorded mode.
+The compute console (`ComputeConsole` and its pages) is in `src/compute/`; [Where things are](#where-things-are) says
+which file has what. It calls a `ComputeSource` the host binds; `@kantel/ui/compute/fixtures` serves stories and the
+console's recorded mode.
 `SignInScreen` and `SignedInAs` are in `src/identity/`; they take the identity client's calls.
 The two themes (the colour tokens, the dark and light palettes, the switch, and how to change a palette) are in
 [docs/theming.md](docs/theming.md).
 
 Each primitive's purpose, when not to use it, its states and its cost are in [docs/components.md](docs/components.md).
+
+## Where things are
+
+The compute console, in `src/compute/`. A `*-page.tsx` is a page, and each file's header says what it shows or decides
+and what it leaves to others. Words, rules and sums are in `.ts` files, apart from React, with their tests beside them.
+
+| Subject | Shows it | Reads it, or has its rules and words |
+| --- | --- | --- |
+| The console: which page, whose account, navigation | `compute-console.tsx`, `console-routes.tsx`, `console-nav.tsx`, `console-states.tsx`, `page-top.tsx` | `compute-paths.ts`, `console-account.ts`, `console-access.ts`, `page-chunks.ts`, `shown-page.ts` |
+| What the host gives it, and sample data | none | `compute-model.ts` (from `model/`), `fixtures.ts`, `usage-stub.ts` |
+| Pieces every page shares: a table, which folds to cards on a phone, graphs, confirming | `parts.tsx`, `confirm-dialog.tsx`, `action-notice.tsx`, `missed-changes.tsx` | `one-change.ts`, `dialog-change.ts`, `run-requests.ts` |
+| Long lists and logs | `history.tsx` | `list-groups.ts`, `keep-place.ts`, `follow.ts` |
+| The Sandboxes page | `sandboxes-page.tsx`, `sandboxes-list.tsx`, `sandboxes-table.tsx`, `sandbox-toolbar.tsx`, `first-run.tsx` | `sandboxes-read.ts`, `live-sandboxes.ts`, `sandbox-filters.ts`, `sandboxes-groups.ts` |
+| A sandbox's row, and ticking several | `sandbox-row.tsx`, `sandbox-phone-row.tsx`, `sandbox-row-cells.tsx`, `sandboxes-selection.tsx` | `sandbox-columns.ts`, `sandbox-selection.ts` |
+| New sandbox | `new-sandbox.tsx`, `sandboxes-new.tsx` | `new-sandbox-form.ts`, `new-sandbox-view.ts` |
+| A sandbox's page | `sandbox-page.tsx`, `sandbox-header.tsx`, `sandbox-overview.tsx`, `sandbox-screen.tsx` | `sandbox-view.ts`, `stop-clock.ts` |
+| What can be done to a sandbox | `sandbox-actions.tsx`, `sandbox-controls.tsx`, `sandbox-move.tsx`, `sandbox-rename.tsx` | `sandbox-acting.ts`, `sandbox-fork.ts` |
+| Its ports, SSH, environments and mounts | `sandbox-ports.tsx`, `sandbox-ssh.tsx`, `sandbox-environments.tsx`, `sandbox-mounts.tsx` | `mounts.ts` |
+| Its logs and commands | `sandbox-logs.tsx`, `command-output-view.tsx` | `command-output.ts` |
+| Usage and its graphs | `metrics-dialog.tsx`, `usage-metrics.tsx`, `usage-sparkline.tsx` | `live-usage.ts` |
+| Snapshots and their files | `snapshots-page.tsx`, `saved-snapshots.tsx`, `sandbox-history.tsx`, `snapshot-hosts.tsx`, `snapshot-files.tsx`, `sandbox-files.tsx` | `snapshot-delete.ts` |
+| Egress: the log, rules and grants | `account-egress-page.tsx`, `egress-page.tsx`, `egress-log.tsx`, `egress-rules-table.tsx`, `grants-section.tsx` | `egress-overview.ts`, `egress-editor.ts`, `egress-filters.ts`, `egress-rules.ts`, `use-egress-log.ts` |
+| Environments | `environments-page.tsx`, `environment-page.tsx`, `environment-variables.tsx`, `environment-files.tsx`, `environment-repos.tsx` | `egress-rules.ts` |
+| Hosts and pools | `hosts-page.tsx`, `hosts-list.tsx`, `host-row.tsx`, `host-pools.tsx`, `pool-picker.tsx`, `host-add.tsx`, `host-join.tsx` | `hosts-read.ts` |
+| An opened host | `host-usage.tsx`, `host-memory.tsx`, `host-disk.tsx`, `host-peers.tsx`, `host-evacuation.tsx` | `live-usage.ts` |
+| Sticky disks and mounts | `sticky-disks-page.tsx`, `mounts-page.tsx` | `sticky-disks.ts`, `mounts.ts` |
+| Templates and base images | `templates-page.tsx`, `template-page.tsx`, `template-editor.tsx`, `images-page.tsx`, `base-outdated.tsx` | `template-view.ts`, `template-draft.ts`, `template-words.ts`, `template-summary.ts` |
+| GitHub runners | `runners-page.tsx`, `runner-connection.tsx`, `runner-dialogs.tsx` | `runners.ts`, `live-runners.ts` |
+| Settings, credentials and billing | `settings-nav.tsx`, `profile-page.tsx`, `organisation-page.tsx`, `api-keys-page.tsx`, `personal-tokens.tsx`, `billing-page.tsx` | none |
+| Webhooks and telemetry | `webhooks-page.tsx`, `telemetry-page.tsx` | none |
+| Signing a terminal in, and installing Kantel | `device-page.tsx`, `cli-setup.tsx`, `install-page.tsx` | none |
