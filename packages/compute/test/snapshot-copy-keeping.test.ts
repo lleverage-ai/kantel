@@ -1,4 +1,5 @@
 /** Saved snapshots' copies kept by several gateways over one store: what each reads, and what an account's allowance lets through. */
+import { KantelError } from "@kantel/contracts";
 import type { SqlDriver, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase, pgliteDatabase, type TestDatabaseKind, testDatabaseKinds } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
@@ -20,6 +21,7 @@ import {
 	type StoredSnapshot,
 } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
+import { createGatewayWork, type GatewayWork } from "../src/work.ts";
 import { whole } from "./whole.ts";
 
 const GB = 1024 ** 3;
@@ -56,6 +58,7 @@ function gateway(
 	clock: { at: number },
 	fetches: string[] = [],
 	answered: () => Promise<void> = async () => {},
+	work: Pick<GatewayWork, "closed" | "keepGoing"> = createGatewayWork(),
 ) {
 	const stub = createStubBackend();
 	return createSnapshotCopyKeeping({
@@ -77,7 +80,7 @@ function gateway(
 			}),
 		},
 		now: () => clock.at,
-		work: { closed: new AbortController().signal, keepGoing: () => undefined },
+		work,
 		hosts: {
 			ensureHosts: async () => [...hosts],
 			hostMeshAddress: new Map(hosts.map(({ id }, at) => [id, `fd00::${at + 1}`])),
@@ -319,6 +322,57 @@ describe.each(STORES)("copies claimed by two gateways at once, stored $name", { 
 		for (const clock of [behind, ahead]) clock.at += EVERY_MS;
 		await Promise.all([one.keepEverySnapshotsCopies(EVERY_MS), two.keepEverySnapshotsCopies(EVERY_MS)]);
 		expect(pages).toBe(4);
+	});
+});
+
+describe("a copy that isn't made", () => {
+	/** What is logged by a gateway whose `store` and hosts' answers are as given, asked to keep two snapshots' copies. */
+	async function logged(
+		answered: () => Promise<void>,
+		wrap: (store: ComputeStore) => ComputeStore = (store) => store,
+	): Promise<string[]> {
+		const store = createMemoryStore();
+		await putAccount(store);
+		const lines: string[] = [];
+		const work = createGatewayWork({ onError: (line) => lines.push(line) });
+		const hosts = [hostRecord("host_a"), hostRecord("host_b")];
+		const refs = [await save(store, 1), await save(store, 2)];
+		await gateway(wrap(store), hosts, { at: Date.UTC(2027, 0, 1) }, [], answered, work).keepCopiesOf(refs);
+		await work.idle();
+		return lines;
+	}
+
+	it.each(["unavailable", "exhausted", "conflict"] as const)(
+		"is no one's to look into where its host answers %s",
+		async (code) => {
+			const refuses = async () => {
+				throw new KantelError(code, "Not now");
+			};
+			expect(await logged(refuses)).toEqual([]);
+		},
+	);
+
+	it("is reported with its snapshot and host where nothing expected it", async () => {
+		const lines = await logged(async () => {
+			throw new TypeError("a bug");
+		});
+		expect(lines).toEqual([
+			expect.stringContaining('background work "snapshot-copy" failed for snapshot snap_1 on host host_b (TypeError)'),
+		]);
+	});
+
+	it.each([
+		["claimed", "snapshots", "update", "snapshot snap_1 ("],
+		["recorded", "diskHolders", "insert", "snapshot snap_1 on host host_b ("],
+	] as const)("is reported where it can't be %s in the store", async (_, records, write, about) => {
+		const fails = async () => {
+			throw new Error("the store is away");
+		};
+		const lines = await logged(
+			async () => {},
+			(store) => ({ ...store, [records]: { ...store[records], [write]: fails } }),
+		);
+		expect(lines).toEqual([expect.stringContaining(`"snapshot-copy" failed for ${about}Error)`)]);
 	});
 });
 
