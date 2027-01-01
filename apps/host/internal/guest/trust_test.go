@@ -554,6 +554,13 @@ func TestAGuestThatFailsToBuildItsTrustStoreSaysWhy(t *testing.T) {
 			t.Errorf("%s: %v, trusted %d times", name, err, said)
 		}
 	}
+	wordy := func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(strings.Repeat("no ", maxRefusal)))
+	}
+	if err := clientFor(t, http.HandlerFunc(wordy)).SetTrust(context.Background(), "", nil); err == nil || len(RefusalMessage(err)) > maxRefusal {
+		t.Errorf("a refusal without end: %d bytes of it kept", len(RefusalMessage(err)))
+	}
 	if err := clientFor(t, http.NewServeMux()).SetTrust(context.Background(), "", func() { t.Error("trusted") }); !IsUnknownRoute(err) {
 		t.Errorf("an agent from before it: %v", err)
 	}

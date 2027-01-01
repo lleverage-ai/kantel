@@ -103,14 +103,17 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader, ou
 	return res, nil
 }
 
-// refusal is the agent's answer of 300 or more as an apiError, with its JSON error or else its text. It closes the
-// body.
+// maxRefusal is the most that is read of a refusal: a guest's own words, which may be anything.
+const maxRefusal = 64 << 10
+
+// refusal is the agent's answer of 300 or more as an apiError, with its JSON error or else its text, cut short at
+// maxRefusal. It closes the body.
 func refusal(res *http.Response) error {
 	defer res.Body.Close()
 	var e struct {
 		Error string `json:"error"`
 	}
-	raw, _ := io.ReadAll(res.Body)
+	raw, _ := io.ReadAll(io.LimitReader(res.Body, maxRefusal))
 	_ = json.Unmarshal(raw, &e)
 	if e.Error == "" {
 		e.Error = strings.TrimSpace(string(raw))
