@@ -112,7 +112,7 @@ var calls = map[string]call{
 	MethodSigning:             {SigningParams{}, untyped},
 	MethodSigningFetch:        {SandboxRef{}, SigningKey{}},
 	MethodFileOpen:            {FileOpenParams{}, untyped},
-	MethodFileExtract:         {FileExtractParams{}, untyped},
+	MethodFileExtract:         {FileExtractParams{}, FileExtracted{}},
 	MethodFilePart:            {FilePartParams{}, untyped},
 	MethodFileComplete:        {FilePartParams{}, untyped},
 	MethodFileAbort:           {FilePartParams{}, untyped},

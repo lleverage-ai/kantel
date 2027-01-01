@@ -32,8 +32,14 @@ const bytes = (size: number, seed = 1) => {
 };
 
 /** An isolate's host with `workspace`, and a microVM's that keeps what is written, joins it and extracts it. */
-function hosts(workspace: ReadonlyMap<string, Entry>, place = true) {
+function hosts(
+	workspace: ReadonlyMap<string, Entry>,
+	{ place = true, parts = true, olderAgent = false }: { place?: boolean; parts?: boolean; olderAgent?: boolean } = {},
+) {
 	const written = new Map<string, Buffer>();
+	const methods = new Set<string>();
+	/** What lists a directory, where it isn't the workspace's own. */
+	let listing: ((dir: string) => unknown) | undefined;
 	const at = mkdtempSync(join(tmpdir(), "kantel-copy-"));
 	dirs.push(at);
 	const under = { lists: 0, calls: 0, places: 0 };
@@ -43,6 +49,8 @@ function hosts(workspace: ReadonlyMap<string, Entry>, place = true) {
 	const answer = (method: string, p: { [key: string]: unknown }): unknown => {
 		const path = String(p.path);
 		if (method === "sandbox.files.list") {
+			const other = listing?.(path);
+			if (other !== undefined) return { entries: other };
 			const dir = path === "/workspace" ? "" : `${path.slice("/workspace/".length)}/`;
 			const entries = [...workspace]
 				.filter(([name]) => name.startsWith(dir) && !name.slice(dir.length).includes("/"))
@@ -68,6 +76,26 @@ function hosts(workspace: ReadonlyMap<string, Entry>, place = true) {
 			written.set(path, data);
 			return {};
 		}
+		if (method === "sandbox.files.part") {
+			if (olderAgent) throw new KantelError("not_supported", "this sandbox's image predates writing files in parts");
+			const data = Buffer.from(String(p.data), "base64");
+			most.written = Math.max(most.written, data.length);
+			const key = `${path} ${p.upload}`;
+			const whole = Buffer.alloc(Math.max(written.get(key)?.length ?? 0, Number(p.offset) + data.length));
+			written.get(key)?.copy(whole);
+			data.copy(whole, Number(p.offset));
+			written.set(key, whole);
+			return { size: data.length };
+		}
+		if (method === "sandbox.files.complete") {
+			const whole = written.get(`${path} ${p.upload}`) ?? Buffer.alloc(0);
+			expect({ size: p.size, sha256: p.sha256 }).toEqual({
+				size: whole.length,
+				sha256: createHash("sha256").update(whole).digest("hex"),
+			});
+			written.set(path, whole);
+			return { size: whole.length, mode: "600" };
+		}
 		if (method === "sandbox.exec") {
 			const [, from = "", to = ""] = /^cat (.*) > (\S+) && rm -f /.exec((p.argv as string[])[2] ?? "") ?? [];
 			written.set(to, Buffer.concat(from.split(" ").map((name) => written.get(name) ?? Buffer.alloc(0))));
@@ -76,7 +104,7 @@ function hosts(workspace: ReadonlyMap<string, Entry>, place = true) {
 		writeFileSync(`${at}.tar`, written.get(String(p.archive)) ?? "");
 		dirs.push(`${at}.tar`);
 		execFileSync("tar", ["-xf", `${at}.tar`, "-C", at]);
-		return {};
+		return { ok: true, ...(olderAgent ? {} : { linked: p.linkWorkspace }) };
 	};
 	const onHost = (async (
 		_hostId: string,
@@ -85,6 +113,7 @@ function hosts(workspace: ReadonlyMap<string, Entry>, place = true) {
 		{ signal }: { readonly signal?: AbortSignal } = {},
 	) => {
 		const lists = method === "sandbox.files.list";
+		methods.add(method);
 		under.calls++;
 		if (lists) most.lists = Math.max(most.lists, ++under.lists);
 		try {
@@ -114,7 +143,8 @@ function hosts(workspace: ReadonlyMap<string, Entry>, place = true) {
 				}
 			: {}),
 	});
-	const move = async () => files.moveFiles("sbx", await files.listWorkspace("sbx", "from"), "from", { hostId: "to" });
+	const move = async () =>
+		files.moveFiles("sbx", await files.listWorkspace("sbx", "from"), "from", { hostId: "to", parts });
 	/** What was extracted, as the workspace was. */
 	const extracted = () => {
 		const found = new Map<string, Entry>();
@@ -136,6 +166,10 @@ function hosts(workspace: ReadonlyMap<string, Entry>, place = true) {
 	return {
 		files,
 		move,
+		methods,
+		listsInstead: (lists: (dir: string) => unknown) => {
+			listing = lists;
+		},
 		extracted,
 		under,
 		most,
@@ -158,30 +192,38 @@ const sorted = (workspace: ReadonlyMap<string, Entry>) =>
 		.sort(([a], [b]) => (String(a) < String(b) ? -1 : 1));
 
 describe("an isolate's files on their way to another host", () => {
-	it("are the same there, however they fall across the pieces, which are all that is held here", async () => {
-		const long = `${"d".repeat(120)}/${"f".repeat(120)}`;
-		const edge = FILE_PART_CALL_MAX_BYTES;
-		const workspace = new Map<string, Entry>([
-			["empty", { kind: "file", data: Buffer.alloc(0) }],
-			["src", { kind: "dir" }],
-			["src/link", { target: "../empty" }],
-			["d".repeat(120), { kind: "dir" }],
-			[long, { kind: "file", data: bytes(700) }],
-			["big", { kind: "file", data: bytes(3 * edge + 5, 7) }],
-			...Array.from({ length: 900 }, (_, index): [string, Entry] => [
-				`src/f${index}`,
-				{ kind: "file", data: bytes(index * 7, index) },
-			]),
-		]);
-		const { move, extracted, most, under } = hosts(workspace);
-		const size = [...workspace.values()].reduce((sum, entry) => sum + ("data" in entry ? entry.data.length : 0), 0);
-		expect(await move()).toEqual({ files: workspace.size, bytes: size });
-		expect(sorted(extracted())).toEqual(sorted(workspace));
-		expect(most.read).toBeLessThanOrEqual(edge);
-		expect(most.written).toBeLessThanOrEqual(edge);
-		expect(most.places).toBe(2);
-		expect(under).toEqual({ lists: 0, calls: 0, places: 0 });
-	});
+	it.each([
+		["in parts of one file, never by the sandbox's shell", {}],
+		["in files of their own, its host older", { parts: false }],
+		["in files of their own, its guest agent older", { olderAgent: true }],
+	])(
+		"are the same there, however they fall across the pieces, which are all that is held here: %s",
+		async (_, older) => {
+			const long = `${"d".repeat(120)}/${"f".repeat(120)}`;
+			const edge = FILE_PART_CALL_MAX_BYTES;
+			const workspace = new Map<string, Entry>([
+				["empty", { kind: "file", data: Buffer.alloc(0) }],
+				["src", { kind: "dir" }],
+				["src/link", { target: "../empty" }],
+				["d".repeat(120), { kind: "dir" }],
+				[long, { kind: "file", data: bytes(700) }],
+				["big", { kind: "file", data: bytes(3 * edge + 5, 7) }],
+				...Array.from({ length: 900 }, (_, index): [string, Entry] => [
+					`src/f${index}`,
+					{ kind: "file", data: bytes(index * 7, index) },
+				]),
+			]);
+			const { move, extracted, most, under, methods } = hosts(workspace, older);
+			const size = [...workspace.values()].reduce((sum, entry) => sum + ("data" in entry ? entry.data.length : 0), 0);
+			expect(await move()).toEqual({ files: workspace.size, bytes: size, linked: !("olderAgent" in older) });
+			expect(methods.has("sandbox.exec")).toBe(Object.keys(older).length > 0);
+			expect(sorted(extracted())).toEqual(sorted(workspace));
+			expect(most.read).toBeLessThanOrEqual(edge);
+			expect(most.written).toBeLessThanOrEqual(edge);
+			expect(most.places).toBe(2);
+			expect(under).toEqual({ lists: 0, calls: 0, places: 0 });
+		},
+	);
 
 	it.each([-1537, -1536, -1025, -1024, -1023, -513, -512, -511, 0, 1])(
 		"are the same there where the tar's first piece ends by a file of a piece's size %i",
@@ -190,7 +232,7 @@ describe("an isolate's files on their way to another host", () => {
 				["a", { kind: "file", data: bytes(FILE_PART_CALL_MAX_BYTES + more) }],
 				["b", { kind: "file", data: bytes(513) }],
 			]);
-			const { move, extracted } = hosts(workspace, false);
+			const { move, extracted } = hosts(workspace, { place: false });
 			await move();
 			expect(sorted(extracted())).toEqual(sorted(workspace));
 		},
@@ -209,26 +251,29 @@ describe("an isolate's files on their way to another host", () => {
 
 	it("are there when there are none", async () => {
 		const { move, extracted } = hosts(new Map());
-		expect(await move()).toEqual({ files: 0, bytes: 0 });
+		expect(await move()).toEqual({ files: 0, bytes: 0, linked: true });
 		expect(extracted().size).toBe(0);
 	});
 
-	it.each(["sandbox.files.read", "sandbox.files.write", "sandbox.exec", "sandbox.files.extract"])(
-		"stop at the first %s that fails, with nothing under way or held after",
-		async (method) => {
-			const { move, refuseWhen, under } = hosts(
-				new Map(Array.from({ length: 8 }, (_, index) => [`f${index}`, { kind: "file", data: bytes(1 << 20) }])),
-			);
-			let calls = 0;
-			refuseWhen(
-				(each) => each === method && ++calls === (method.endsWith("read") || method.endsWith("write") ? 3 : 1),
-			);
-			await expect(move()).rejects.toThrow(`${method} refused`);
-			expect(under).toEqual({ lists: 0, calls: 0, places: 0 });
-		},
-	);
+	it.each([
+		["sandbox.files.read", true],
+		["sandbox.files.part", true],
+		["sandbox.files.complete", true],
+		["sandbox.files.write", false],
+		["sandbox.exec", false],
+		["sandbox.files.extract", true],
+	])("stop at the first %s that fails, with nothing under way or held after", async (method, parts) => {
+		const { move, refuseWhen, under } = hosts(
+			new Map(Array.from({ length: 8 }, (_, index) => [`f${index}`, { kind: "file", data: bytes(1 << 20) }])),
+			{ parts },
+		);
+		let calls = 0;
+		refuseWhen((each) => each === method && ++calls === (/(read|write|part)$/.test(method) ? 3 : 1));
+		await expect(move()).rejects.toThrow(`${method} refused`);
+		expect(under).toEqual({ lists: 0, calls: 0, places: 0 });
+	});
 
-	it.each(["sandbox.files.read", "sandbox.files.write"])(
+	it.each(["sandbox.files.read", "sandbox.files.part"])(
 		"don't wait for a %s a host never answers once another has failed",
 		async (method) => {
 			const { move, refuseWhen, hangWhen, under } = hosts(
@@ -241,6 +286,52 @@ describe("an isolate's files on their way to another host", () => {
 			expect(under).toEqual({ lists: 0, calls: 0, places: 0 });
 		},
 	);
+
+	it.each<[string, unknown]>([
+		["no size", { size: undefined }],
+		["a size below none", { size: -1 }],
+		["a size that isn't whole", { size: 1.5 }],
+		["a size past any", { size: 2 ** 53 }],
+		["a size that isn't a number", { size: "1" }],
+		["a mode that isn't one", { mode: -1 }],
+		["a kind an isolate has none of", { type: "fifo" }],
+		["a path outside the workspace", { path: "/etc/passwd" }],
+		["a path above its directory", { path: "/workspace/.." }],
+		["the directory itself", { path: "/workspace/" }],
+		["a path in another directory", { path: "/workspace/other/a" }],
+		["a path that isn't text", { path: 1 }],
+		["a path with an end in it", { path: "/workspace/a\0b" }],
+		["a path past any", { path: `/workspace/${"a".repeat(4096)}` }],
+		["a link to nothing said", { type: "symlink" }],
+		["a link past any", { type: "symlink", target: "a".repeat(4097) }],
+	])("are refused, none left out, where one is listed with %s", async (_, wrong) => {
+		const { files, listsInstead } = hosts(new Map());
+		const good = { path: "/workspace/good", type: "file", size: 1, mode: 0o644 };
+		listsInstead(() => [good, { ...good, path: "/workspace/a", ...(wrong as object) }]);
+		await expect(files.listWorkspace("sbx", "from")).rejects.toThrow("can't be moved");
+	});
+
+	it("are refused where a listing isn't one, or has one twice, and are none where it has none", async () => {
+		const { files, listsInstead } = hosts(new Map());
+		const a = { path: "/workspace/a", type: "file", size: 1 };
+		for (const listed of ["a", 1, {}, [null], ["a"]]) {
+			listsInstead(() => listed);
+			await expect(files.listWorkspace("sbx", "from")).rejects.toThrow("can't be moved");
+		}
+		listsInstead(() => [a, { ...a, type: "dir" }]);
+		await expect(files.listWorkspace("sbx", "from")).rejects.toThrow("listed /workspace/a twice");
+		listsInstead(() => null);
+		expect(await files.listWorkspace("sbx", "from")).toEqual([]);
+	});
+
+	it("are refused where their names alone are too much to hold", async () => {
+		const { files, listsInstead } = hosts(new Map());
+		const long = "n".repeat(4000);
+		listsInstead(() =>
+			Array.from({ length: 4300 }, (_, index) => ({ path: `/workspace/${index}${long}`, type: "dir", size: 0 })),
+		);
+		await expect(files.listWorkspace("sbx", "from")).rejects.toThrow("too many long names");
+	});
 
 	it("are listed a few directories at once, each after the one it is in", async () => {
 		const workspace = new Map<string, Entry>();

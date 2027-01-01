@@ -23,7 +23,7 @@ import (
 // commands and writes refused, any under way waited for), the microVM is made as sandbox.create makes one, with the
 // isolate's sandbox ID; the isolate's files go from the host's blob store into the microVM as a tar streamed to its
 // guest agent, which extracts it at proto.UpgradeWorkspace with its own code (as sandbox.files.extract does);
-// /workspace becomes a link to it; and only then does the isolate go. Nothing passes through Kantel. Until the end the
+// /workspace becomes a link to it, which that agent makes too; and only then does the isolate go. Nothing passes through Kantel. Until the end the
 // isolate is as it was, and the host sends no event for the ID, so Kantel never sees a half-made microVM or a deleted
 // isolate; a failure deletes what was made, thaws the isolate and answers why.
 //
@@ -62,8 +62,8 @@ const upgradeFreezeWait = 2 * time.Minute
 // each an answer at once, but from a busy host. Past it the upgrade is undone.
 var upgradeGuestWait = time.Minute
 
-// upgradeLink makes /workspace a link to the upgraded files, as root: an empty directory there is replaced, anything
-// else is left and refused.
+// upgradeLink makes /workspace a link to the upgraded files, as root, where the microVM's guest agent is from before it
+// did (proto.FileExtractParams.LinkWorkspace): an empty directory there is replaced, one with files is left and refused.
 const upgradeLink = `set -e
 if [ -d /workspace ] && [ ! -L /workspace ]; then rmdir /workspace; fi
 ln -sfn ` + proto.UpgradeWorkspace + ` /workspace`
@@ -288,19 +288,21 @@ func (h *Host) upgrade(ctx context.Context, p proto.UpgradeParams) (proto.Sandbo
 	if err := requireGuest(ctx, mv, p.CreateParams); err != nil {
 		return undo(err)
 	}
-	moved, err := h.moveFiles(ctx, source, streamer, extractor, p.SandboxID)
+	moved, linked, err := h.moveFiles(ctx, source, streamer, extractor, p.SandboxID)
 	if err != nil {
 		return undo(fmt.Errorf("moving the isolate's files into the microVM: %w", err))
 	}
-	lctx, cancel := context.WithTimeout(ctx, upgradeGuestWait)
-	res, err := mv.Exec(lctx, proto.ExecParams{SandboxID: p.SandboxID, Argv: []string{"sh", "-c", upgradeLink}, User: "root", TimeoutMs: 30_000}, nil)
-	cancel()
-	if err == nil && res.ExitCode != 0 {
-		err = fmt.Errorf("exit %d: %s", res.ExitCode, res.Stderr)
-	}
-	if err != nil {
-		// A snapshot whose /workspace is a directory with files in it, say: those are left alone, so no link is made.
-		return undo(fmt.Errorf("linking /workspace to %s: %w", proto.UpgradeWorkspace, err))
+	if !linked {
+		lctx, cancel := context.WithTimeout(ctx, upgradeGuestWait)
+		res, err := mv.Exec(lctx, proto.ExecParams{SandboxID: p.SandboxID, Argv: []string{"sh", "-c", upgradeLink}, User: "root", TimeoutMs: 30_000}, nil)
+		cancel()
+		if err == nil && res.ExitCode != 0 {
+			err = fmt.Errorf("exit %d: %s", res.ExitCode, res.Stderr)
+		}
+		if err != nil {
+			// A snapshot whose /workspace is a directory with files in it, say: those are left alone, so no link is made.
+			return undo(fmt.Errorf("linking /workspace to %s: %w", proto.UpgradeWorkspace, err))
+		}
 	}
 	// Kept before the isolate goes and before it is answered: from here the upgrade is done, whatever becomes of the
 	// answer.
@@ -415,8 +417,9 @@ func thawOver(source upgradeSource, p proto.UpgradeRef) error {
 
 func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 
-// moveFiles streams the isolate's tar into the microVM and has its guest agent extract it at UpgradeWorkspace.
-func (h *Host) moveFiles(ctx context.Context, source upgradeSource, streamer FileStreamer, extractor ArchiveExtractor, id string) (proto.Moved, error) {
+// moveFiles streams the isolate's tar into the microVM and has its guest agent extract it at UpgradeWorkspace and link
+// /workspace to that; linked says it did, which an older agent doesn't.
+func (h *Host) moveFiles(ctx context.Context, source upgradeSource, streamer FileStreamer, extractor ArchiveExtractor, id string) (_ proto.Moved, linked bool, _ error) {
 	pr, pw := io.Pipe()
 	var moved proto.Moved
 	exported := make(chan error, 1)
@@ -431,15 +434,13 @@ func (h *Host) moveFiles(ctx context.Context, source upgradeSource, streamer Fil
 	_ = pr.CloseWithError(errors.New("the write ended"))
 	eerr := <-exported
 	if eerr != nil {
-		return moved, eerr
+		return moved, false, eerr
 	}
 	if werr != nil {
-		return moved, werr
+		return moved, false, werr
 	}
-	if err := extractor.ExtractArchive(ctx, proto.FileExtractParams{SandboxID: id, Archive: upgradeStaging, Target: proto.UpgradeWorkspace, RealTarget: true}); err != nil {
-		return moved, err
-	}
-	return moved, nil
+	done, err := extractor.ExtractArchive(ctx, proto.FileExtractParams{SandboxID: id, Archive: upgradeStaging, Target: proto.UpgradeWorkspace, RealTarget: true, LinkWorkspace: true})
+	return moved, done.Linked, err
 }
 
 // GuestReporter is a tier whose sandboxes run Kantel's guest agent, which says what it can do (the microVM tier).

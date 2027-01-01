@@ -32,7 +32,7 @@ type FileStreamer interface {
 // shell or environment: a caller that may only use files runs nothing in the sandbox. A tier without it answers the
 // call as unsupported.
 type ArchiveExtractor interface {
-	ExtractArchive(ctx context.Context, p proto.FileExtractParams) error
+	ExtractArchive(ctx context.Context, p proto.FileExtractParams) (proto.FileExtracted, error)
 }
 
 // archiveExtractor is the tier holding a sandbox, as an ArchiveExtractor.

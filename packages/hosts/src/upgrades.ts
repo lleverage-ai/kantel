@@ -51,7 +51,10 @@ export interface UpgradedSandbox extends SandboxPlacement {
 	readonly bytes: number;
 }
 
-/** Makes `/workspace` a link to the upgraded files, as root: an empty directory there is replaced. */
+/**
+ * Makes `/workspace` a link to the upgraded files, as root, where the microVM's guest agent is from before it did: an
+ * empty directory there is replaced.
+ */
 const UPGRADE_LINK = `set -e\nif [ -d /workspace ] && [ ! -L /workspace ]; then rmdir /workspace; fi\nln -sfn ${UPGRADE_WORKSPACE} /workspace`;
 /**
  * How many upgrades that didn't happen a placement remembers (`upgradesOver`): far more than can fail while the gateway
@@ -565,7 +568,10 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 			target,
 		);
 		const admission = nameOf(intent, source);
-		const moved = await moveFiles(sandboxId, listing, source.hostId, { hostId: target.id, admission });
+		const parts = target.facts?.features?.includes(HOST_FEATURES.fileParts) === true;
+		const to = { hostId: target.id, admission, parts };
+		const { linked: done, ...moved } = await moveFiles(sandboxId, listing, source.hostId, to);
+		if (done) return { sandbox, moved };
 		const linked = await onHost<HostExecResult>(target.id, HostMethods.exec, {
 			sandboxId,
 			...named(admission),

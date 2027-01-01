@@ -55,21 +55,19 @@ func (m *Manager) WriteFileStream(ctx context.Context, p proto.FileParams, r io.
 // ExtractArchive has a running sandbox's guest agent extract the tar at p.Archive into p.Target with its own code
 // (sandbox.files.extract), never the sandbox's tar or shell. An archive it refuses is invalid; a guest image from
 // before it, unsupported.
-func (m *Manager) ExtractArchive(ctx context.Context, p proto.FileExtractParams) error {
+func (m *Manager) ExtractArchive(ctx context.Context, p proto.FileExtractParams) (proto.FileExtracted, error) {
 	client, err := m.runningFor(p.SandboxID, p.Admission)
 	if err != nil {
-		return err
+		return proto.FileExtracted{}, err
 	}
-	err = client.ExtractArchive(ctx, p.Archive, p.Target, p.RealTarget)
+	done, err := client.ExtractArchive(ctx, p)
 	switch {
-	case err == nil:
-		return nil
 	case guest.IsRefused(err):
-		return &proto.Error{Code: proto.ErrInvalid, Message: guest.RefusalMessage(err)}
+		return done, &proto.Error{Code: proto.ErrInvalid, Message: guest.RefusalMessage(err)}
 	case guest.IsUnknownRoute(err):
-		return &proto.Error{Code: proto.ErrUnsupported, Message: "this sandbox's image predates archive extraction; make it from a newer image"}
+		return done, &proto.Error{Code: proto.ErrUnsupported, Message: "this sandbox's image predates archive extraction; make it from a newer image"}
 	}
-	return err
+	return done, err
 }
 
 // filePartError is a guest agent's refusal of an upload in parts as the host's error.
@@ -91,7 +89,7 @@ func filePartError(err error) error {
 
 // WriteFilePart writes data at p.Offset into the staged file of upload p.Upload of p.Path (sandbox.files.part).
 func (m *Manager) WriteFilePart(ctx context.Context, p proto.FilePartParams, data []byte) (int64, error) {
-	client, err := m.running(p.SandboxID)
+	client, err := m.runningFor(p.SandboxID, p.Admission)
 	if err != nil {
 		return 0, err
 	}
@@ -101,7 +99,7 @@ func (m *Manager) WriteFilePart(ctx context.Context, p proto.FilePartParams, dat
 
 // CompleteFileParts moves upload p.Upload over p.Path once its size and SHA-256 are p's (sandbox.files.complete).
 func (m *Manager) CompleteFileParts(ctx context.Context, p proto.FilePartParams) (int64, uint32, error) {
-	client, err := m.running(p.SandboxID)
+	client, err := m.runningFor(p.SandboxID, p.Admission)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -111,7 +109,7 @@ func (m *Manager) CompleteFileParts(ctx context.Context, p proto.FilePartParams)
 
 // AbortFileParts discards upload p.Upload of p.Path (sandbox.files.abort).
 func (m *Manager) AbortFileParts(ctx context.Context, p proto.FilePartParams) error {
-	client, err := m.running(p.SandboxID)
+	client, err := m.runningFor(p.SandboxID, p.Admission)
 	if err != nil {
 		return err
 	}

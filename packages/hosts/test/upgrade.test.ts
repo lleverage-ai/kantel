@@ -132,6 +132,8 @@ class Host {
 	readonly over = new Set<string>();
 	/** From before it refused what is for another placement's microVM. */
 	takesAnyPlacements = false;
+	/** Its microVMs' guest agent links /workspace as it extracts an upgrade's files; one from before it doesn't. */
+	linksWorkspace = false;
 	/** What a call waits for before the host does it, or before its answer goes: undefined, nothing. */
 	hold?: (method: string, when: "before" | "after") => Promise<void> | undefined;
 	/** Commands under way in isolates. */
@@ -222,7 +224,7 @@ class Host {
 		const keepsAdmissions = this.facts.features?.includes(HOST_FEATURES.admissions) === true;
 		const admission = keepsAdmissions && typeof p.admission === "string" ? p.admission : undefined;
 		const forAnother =
-			["sandbox.exec", "sandbox.files.write", "sandbox.files.extract"].includes(message.method ?? "") &&
+			/^sandbox\.(exec|files\.(write|part|complete|extract))$/.test(message.method ?? "") &&
 			!this.takesAnyPlacements &&
 			admission !== undefined &&
 			(sandbox?.admission ?? admission) !== admission;
@@ -380,6 +382,25 @@ class Host {
 				if (sandbox?.tier === "isolate" && this.frozen.has(id)) return frozen();
 				sandbox?.files.set(key, { kind: "file", data: unb64(String(p.data)), mode: Number(p.mode ?? 0o644) });
 				return answer({ ok: true });
+			case "sandbox.files.part":
+			case "sandbox.files.complete": {
+				if (sandbox === undefined) return fail({ code: "not_found", message: "no such sandbox" });
+				const staged = `${path} ${p.upload}`;
+				const held = sandbox.files.get(staged)?.data ?? new Uint8Array();
+				if (message.method === "sandbox.files.complete") {
+					sandbox.files.delete(staged);
+					if (held.length !== p.size) return fail({ code: "invalid", message: `${held.length} bytes, not ${p.size}` });
+					sandbox.files.set(path, { kind: "file", data: held });
+					return answer({ size: held.length, mode: "600" });
+				}
+				const part = unb64(String(p.data));
+				const offset = Number(p.offset);
+				const data = new Uint8Array(Math.max(held.length, offset + part.length));
+				data.set(held);
+				data.set(part, offset);
+				sandbox.files.set(staged, { kind: "file", data });
+				return answer({ size: part.length });
+			}
 			case "sandbox.files.read": {
 				const listed = sandbox?.files.get(key)?.data;
 				const data =
@@ -463,7 +484,9 @@ class Host {
 								: { kind: "file", data: entry.data, mode: entry.mode },
 					);
 				}
-				return answer({ ok: true });
+				if (p.linkWorkspace !== true || !this.linksWorkspace) return answer({ ok: true });
+				if (this.microvmExitCode !== 0) return fail({ code: "invalid", message: "/workspace has files in it" });
+				return answer({ ok: true, linked: true });
 			}
 			case "sandbox.egress":
 			case "sandbox.env":
@@ -2152,7 +2175,8 @@ describe("an upgrade to another host, its gateway slow or its store failing at a
 		const time = { now: 1_000_000 };
 		const more = admissions ? [HOST_FEATURES.admissions] : [];
 		const isolates = [HOST_FEATURES.egressPolicy, HOST_FEATURES.isolateFreeze, ...more];
-		const vms = [HOST_FEATURES.egressPolicy, HOST_FEATURES.filesExtract, ...more];
+		const parts = admissions ? [HOST_FEATURES.fileParts] : [];
+		const vms = [HOST_FEATURES.egressPolicy, HOST_FEATURES.filesExtract, ...parts, ...more];
 		const made = await setup(
 			[
 				{ name: "isolates", facts: factsOf(["isolate"], isolates) },
@@ -2164,6 +2188,7 @@ describe("an upgrade to another host, its gateway slow or its store failing at a
 		const [first, other] = hosts;
 		if (first === undefined || other === undefined) throw new Error("no hosts");
 		const { id } = await made.root.createSandbox({ type: "isolate", wait: true });
+		other.linksWorkspace = admissions;
 		const isolateFiles = first.sandboxes.get(id)?.files;
 		isolateFiles?.set("a.txt", { kind: "file", data: enc("a\n") });
 		isolateFiles?.set("gone.txt", { kind: "file", data: enc("gone\n") });
@@ -2365,9 +2390,9 @@ describe("an upgrade to another host, its gateway slow or its store failing at a
 	it("isn't forgotten by a delete its target can't be told of yet, nor finished after it", async () => {
 		const { service, store, first, other, id, arm } = await copying(true);
 		let release: () => void = () => undefined;
-		const linking = new Promise<void>((resolve) => {
+		const extracting = new Promise<void>((resolve) => {
 			other.hold = (method, when) => {
-				if (method !== "sandbox.exec" || when !== "after") return undefined;
+				if (method !== "sandbox.files.extract" || when !== "after") return undefined;
 				resolve();
 				return new Promise<void>((go) => {
 					release = go;
@@ -2375,7 +2400,7 @@ describe("an upgrade to another host, its gateway slow or its store failing at a
 			};
 		});
 		const late = service.sandboxes.upgrade(id, { operationId: "upg_1" }).catch((error: unknown) => error);
-		await linking;
+		await extracting;
 		const begun = (await store.getPlacement(id))?.upgrade;
 		other.refuseMethod = (method) =>
 			method === "sandbox.delete" ? { code: "unavailable", message: "busy" } : undefined;

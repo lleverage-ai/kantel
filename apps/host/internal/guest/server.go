@@ -26,6 +26,8 @@ type Server struct {
 	// UploadsDir is where uploads in parts are recorded (UploadsStateDir), so a later run of the agent removes their
 	// staged files (RestoreUploads); "" records none.
 	UploadsDir string
+	// Workspace is where extractArchive makes its link; "" is /workspace.
+	Workspace string
 	// OutputDir is where commands run with an ID keep their whole output (OutputDir, output.go); empty keeps none.
 	OutputDir string
 

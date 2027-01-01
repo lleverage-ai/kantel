@@ -9,7 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
 // Archive extraction (POST /files/extract): a tar already in the sandbox, which Kantel checked as it arrived, written
@@ -55,7 +58,46 @@ func (s *Server) extractArchive(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err)
 		return
 	}
-	writeJSON(w, 200, map[string]bool{"ok": true})
+	linked := r.URL.Query().Get("linkWorkspace") == "1"
+	if linked {
+		if err := linkWorkspace(s.workspace(), target); errors.As(err, &refused) {
+			fail(w, 400, err)
+			return
+		} else if err != nil {
+			fail(w, 500, err)
+			return
+		}
+	}
+	writeJSON(w, 200, proto.FileExtracted{OK: true, Linked: linked})
+}
+
+// workspace is where an isolate has its files, which its upgrade makes a link to where a microVM has them.
+func (s *Server) workspace() string {
+	if s.Workspace != "" {
+		return s.Workspace
+	}
+	return "/workspace"
+}
+
+// linkWorkspace makes at a link to target: a link or an empty directory there is replaced, anything else is left and
+// refused, as it has files that aren't the upgrade's.
+func linkWorkspace(at, target string) error {
+	info, err := os.Lstat(at)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return os.Symlink(target, at)
+	case err != nil:
+		return err
+	case info.Mode()&os.ModeSymlink != 0:
+	case !info.IsDir():
+		return archiveRefusal("%s is a file, so it can't be a link to %s", at, target)
+	}
+	if err := os.Remove(at); errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
+		return archiveRefusal("%s has files in it, so it can't be a link to %s", at, target)
+	} else if err != nil {
+		return err
+	}
+	return os.Symlink(target, at)
 }
 
 // ExtractTar writes the tar at archive out under target, making it (and any directory an entry needs) owned by

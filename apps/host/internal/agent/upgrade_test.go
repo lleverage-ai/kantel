@@ -136,7 +136,10 @@ type upgradeMicrovmTier struct {
 	// snapshotLinks are a snapshot's links by path under the guest's root, each pointing relative to where it is.
 	snapshotLinks map[string]map[string]string
 	created       []proto.CreateParams
-	// olderAgent is a guest agent from before RealTarget: it reports no features, and extracts ignoring RealTarget;
+	// linked: its guest agent made /workspace a link.
+	linked bool
+	// olderAgent is a guest agent from before RealTarget: it reports no features, and extracts ignoring RealTarget and
+	// LinkWorkspace;
 	// linkOnExtract are links (by path under the guest's root, pointing relative to where they are) put there as the
 	// extraction starts, as what runs in a snapshot restored with its memory might.
 	olderAgent    bool
@@ -230,7 +233,18 @@ func (f *upgradeMicrovmTier) WriteFileStream(_ context.Context, p proto.FilePara
 	return int64(len(data)), os.WriteFile(path, data, 0o600)
 }
 
-func (f *upgradeMicrovmTier) ExtractArchive(_ context.Context, p proto.FileExtractParams) error {
+func (f *upgradeMicrovmTier) ExtractArchive(_ context.Context, p proto.FileExtractParams) (proto.FileExtracted, error) {
+	if err := f.extract(p); err != nil || f.olderAgent {
+		return proto.FileExtracted{OK: err == nil}, err
+	}
+	if f.failLink {
+		return proto.FileExtracted{}, &proto.Error{Code: proto.ErrInvalid, Message: "/workspace has files in it"}
+	}
+	f.linked = p.LinkWorkspace
+	return proto.FileExtracted{OK: true, Linked: p.LinkWorkspace}, nil
+}
+
+func (f *upgradeMicrovmTier) extract(p proto.FileExtractParams) error {
 	f.written++
 	archive := filepath.Join(f.root, p.Archive)
 	defer os.Remove(archive)
@@ -331,9 +345,8 @@ func TestUpgradeMovesTheIsolatesFilesIntoTheMicrovm(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(mv.root, upgradeStaging)); !os.IsNotExist(err) {
 		t.Fatalf("the staged tar is still there: %v", err)
 	}
-	execs := mv.execs
-	if len(execs) != 1 || execs[0].User != "root" || !strings.Contains(strings.Join(execs[0].Argv, " "), "ln -sfn /home/user/workspace /workspace") {
-		t.Fatalf("ran %+v", execs)
+	if !mv.linked || len(mv.execs) != 0 {
+		t.Fatalf("/workspace linked by the guest agent: %v; ran %+v", mv.linked, mv.execs)
 	}
 	if len(iso.disposed) != 1 || iso.disposed[0] != "sbx_up" {
 		t.Fatalf("disposed %v", iso.disposed)
@@ -519,7 +532,7 @@ func TestAnUpgradeDoneWithNoMicrovmLeavesTheIsolate(t *testing.T) {
 // When the files can't be moved, or /workspace can't be linked, the microVM made goes and the isolate stays as it
 // was, with nothing said to Kantel.
 func TestAFailedUpgradeLeavesTheIsolate(t *testing.T) {
-	for _, fail := range []string{"create", "tar", "link", "no answer"} {
+	for _, fail := range []string{"create", "tar", "link", "older link", "older no answer"} {
 		t.Run(fail, func(t *testing.T) {
 			h, iso, mv, events := newUpgradeHost(t)
 			switch fail {
@@ -529,8 +542,10 @@ func TestAFailedUpgradeLeavesTheIsolate(t *testing.T) {
 				iso.failTar = errors.New("blob gone")
 			case "link":
 				mv.failLink = true
-			case "no answer":
-				mv.silent = true
+			case "older link":
+				mv.olderAgent, mv.failLink = true, true
+			case "older no answer":
+				mv.olderAgent, mv.silent = true, true
 				defer func(d time.Duration) { upgradeGuestWait = d }(upgradeGuestWait)
 				upgradeGuestWait = 20 * time.Millisecond
 			}
@@ -811,6 +826,10 @@ func TestUpgradeWithoutASnapshotTakesAnOlderGuestAgent(t *testing.T) {
 	}
 	if len(mv.created) != 1 || len(mv.created[0].GuestFeatures) != 0 || len(iso.disposed) != 1 {
 		t.Fatalf("created %+v, disposed %v", mv.created, iso.disposed)
+	}
+	// Its agent doesn't link /workspace: a command does, as root.
+	if execs := mv.execs; len(execs) != 1 || execs[0].User != "root" || !strings.Contains(strings.Join(execs[0].Argv, " "), "ln -sfn /home/user/workspace /workspace") {
+		t.Fatalf("ran %+v", execs)
 	}
 	if got, err := os.ReadFile(filepath.Join(mv.root, "home", "user", "workspace", "notes.md")); err != nil || string(got) != "# notes\n" {
 		t.Fatalf("notes.md: %q %v", got, err)

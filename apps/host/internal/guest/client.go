@@ -503,21 +503,22 @@ func (c *Client) WriteFileStream(ctx context.Context, path string, r io.Reader, 
 	return out.Size, nil
 }
 
-// ExtractArchive has the agent extract the tar at archive into the directory target with its own code (ExtractTar),
-// then delete the tar; with realTarget, into a target with no link at or above it (ExtractTarIntoRealDir), which only
-// an agent reporting proto.GuestFeatureRealTarget in its Health does: an older one ignores it. An archive it won't extract is the agent's 400 (IsRefused); an agent from before it,
-// 404 or 405 (IsUnknownRoute).
-func (c *Client) ExtractArchive(ctx context.Context, archive, target string, realTarget bool) error {
-	q := url.Values{"archive": {archive}, "target": {target}}
-	if realTarget {
+// ExtractArchive has the agent extract the tar at p.Archive into the directory p.Target with its own code (ExtractTar),
+// then delete the tar; with RealTarget, into a target with no link at or above it (ExtractTarIntoRealDir), which only
+// an agent reporting proto.GuestFeatureRealTarget in its Health does: an older one ignores it, as it does LinkWorkspace,
+// which its answer then doesn't say. An archive it won't extract is the agent's 400 (IsRefused); an agent from before
+// it, 404 or 405 (IsUnknownRoute).
+func (c *Client) ExtractArchive(ctx context.Context, p proto.FileExtractParams) (proto.FileExtracted, error) {
+	q := url.Values{"archive": {p.Archive}, "target": {p.Target}}
+	if p.RealTarget {
 		q.Set("realTarget", "1")
 	}
-	res, err := c.do(ctx, http.MethodPost, "/files/extract?"+q.Encode(), nil, nil)
-	if err != nil {
-		return err
+	if p.LinkWorkspace {
+		q.Set("linkWorkspace", "1")
 	}
-	res.Body.Close()
-	return nil
+	var done proto.FileExtracted
+	_, err := c.do(ctx, http.MethodPost, "/files/extract?"+q.Encode(), nil, &done)
+	return done, err
 }
 
 // IsRefused reports a 400 from the agent: what it was asked can't be done as asked.
