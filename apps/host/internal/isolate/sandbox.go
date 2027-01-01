@@ -291,6 +291,15 @@ func (m *Manager) Resume(ctx context.Context, p proto.ResumeParams, _ bool) (pro
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// One that runs already (a recovery, which resets a microVM) takes them too.
+	if p.Egress != nil {
+		s.meta.Egress = p.Egress
+		s.unsaved = true
+	}
+	if p.Env != nil {
+		s.takeEnv(p.Env)
+		s.unsaved = true
+	}
 	if s.meta.State == proto.StateRunning {
 		// Running already (a retry, say). What it holds is on disk before it says so: an earlier boot that couldn't
 		// write it failed, and a restart mustn't bring back the egress before it.
@@ -303,14 +312,6 @@ func (m *Manager) Resume(ctx context.Context, p proto.ResumeParams, _ bool) (pro
 	}
 	t := timings{}
 	began := time.Now()
-	if p.Egress != nil {
-		s.meta.Egress = p.Egress
-		s.unsaved = true
-	}
-	if p.Env != nil {
-		s.takeEnv(p.Env)
-		s.unsaved = true
-	}
 	source, err := m.load(ctx, s, t)
 	if err != nil {
 		return proto.SandboxInfo{}, err
