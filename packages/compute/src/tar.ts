@@ -439,10 +439,10 @@ export async function gunzipIfGzipped(body: ReadableStream<Uint8Array>): Promise
 	return whole.pipeThrough(new DecompressionStream("gzip") as unknown as ReadableWritablePair<Uint8Array, Uint8Array>);
 }
 
-/** One entry for `writeTar`: a directory, a file with its bytes, or a symbolic link, named relative to the tar's top. */
+/** One entry for `tarHead`: a directory, a file of `size` bytes, or a symbolic link, named relative to the tar's top. */
 export type TarEntry =
 	| { readonly kind: "directory"; readonly name: string; readonly mode?: number }
-	| { readonly kind: "file"; readonly name: string; readonly mode?: number; readonly bytes: Uint8Array }
+	| { readonly kind: "file"; readonly name: string; readonly mode?: number; readonly size: number }
 	| { readonly kind: "symlink"; readonly name: string; readonly target: string };
 
 const encoder = new TextEncoder();
@@ -481,44 +481,34 @@ function paxRecord(key: string, value: string): string {
 	return `${length}${body}`;
 }
 
-/**
- * A tar (pax) of `entries`, in their order (a directory before what is in it), as `TarCheck` and kantel-host's guest
- * agent read them: a name or link target past ustar's 100 bytes goes in a pax header. Held whole: for archives of a
- * bounded size (`UPGRADE_MOVE_LIMITS`).
- */
-export function writeTar(entries: readonly TarEntry[], at: number = Date.now()): Uint8Array {
-	const blocks: Uint8Array[] = [];
-	for (const entry of entries) {
-		const name = entry.kind === "directory" && !entry.name.endsWith("/") ? `${entry.name}/` : entry.name;
-		const link = entry.kind === "symlink" ? entry.target : "";
-		const records =
-			(encoder.encode(name).length > 100 ? paxRecord("path", name) : "") +
-			(encoder.encode(link).length > 100 ? paxRecord("linkpath", link) : "");
-		if (records !== "") {
-			const pax = encoder.encode(records);
-			blocks.push(headerBlock("PaxHeader", "x", 0o644, pax.length, "", at), pad(pax));
-		}
-		if (entry.kind === "file") {
-			blocks.push(headerBlock(name, "0", entry.mode ?? 0o644, entry.bytes.length, "", at), pad(entry.bytes));
-		} else if (entry.kind === "directory") {
-			blocks.push(headerBlock(name, "5", entry.mode ?? 0o755, 0, "", at));
-		} else {
-			blocks.push(headerBlock(name, "2", 0o777, 0, link, at));
-		}
-	}
-	blocks.push(new Uint8Array(BLOCK * 2));
-	const out = new Uint8Array(blocks.reduce((sum, block) => sum + block.length, 0));
-	let offset = 0;
-	for (const block of blocks) {
-		out.set(block, offset);
-		offset += block.length;
-	}
-	return out;
-}
+/** What ends a tar: two blocks of zeros. */
+export const TAR_END_BYTES = BLOCK * 2;
 
-/** `bytes` padded with zeros to a whole number of blocks. */
-function pad(bytes: Uint8Array): Uint8Array {
-	const padded = new Uint8Array(Math.ceil(bytes.length / BLOCK) * BLOCK);
-	padded.set(bytes);
-	return padded;
+/** The bytes a file of `size` takes in a tar after its head: its own, then zeros to a whole block. */
+export const tarFileBytes = (size: number): number => Math.ceil(size / BLOCK) * BLOCK;
+
+/**
+ * What comes before an entry's bytes in a tar (pax), as `TarCheck` and kantel-host's guest agent read them: a name or
+ * link target past ustar's 100 bytes goes in a pax header. A tar is each entry's head and bytes (`tarFileBytes`), a
+ * directory before what is in it, then `TAR_END_BYTES` of zeros.
+ */
+export function tarHead(entry: TarEntry, at: number): Uint8Array {
+	const name = entry.kind === "directory" && !entry.name.endsWith("/") ? `${entry.name}/` : entry.name;
+	const link = entry.kind === "symlink" ? entry.target : "";
+	const records =
+		(encoder.encode(name).length > 100 ? paxRecord("path", name) : "") +
+		(encoder.encode(link).length > 100 ? paxRecord("linkpath", link) : "");
+	const header =
+		entry.kind === "file"
+			? headerBlock(name, "0", entry.mode ?? 0o644, entry.size, "", at)
+			: entry.kind === "directory"
+				? headerBlock(name, "5", entry.mode ?? 0o755, 0, "", at)
+				: headerBlock(name, "2", 0o777, 0, link, at);
+	if (records === "") return header;
+	const pax = encoder.encode(records);
+	const head = new Uint8Array(BLOCK + tarFileBytes(pax.length) + BLOCK);
+	head.set(headerBlock("PaxHeader", "x", 0o644, pax.length, "", at));
+	head.set(pax, BLOCK);
+	head.set(header, head.length - BLOCK);
+	return head;
 }

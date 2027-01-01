@@ -6,6 +6,7 @@
  * package doesn't decide who may use which sandbox, only where it runs and how it is reached.
  */
 import { type Clock, KantelError, systemClock } from "@kantel/contracts";
+import type { FileTransferLimits } from "./backend-files.ts";
 import { fitted } from "./call-needs.ts";
 import { createCheckedCalls } from "./checked-calls.ts";
 import type { HostCluster } from "./cluster.ts";
@@ -79,6 +80,8 @@ export interface HostsServiceOptions {
 	readonly moveReconnectWaitMs?: number;
 	/** What an upgrade moves between hosts at most (default `UPGRADE_MOVE_LIMITS`). */
 	readonly upgradeMoveLimits?: { readonly files: number; readonly bytes: number };
+	/** Room for what an upgrade moves, shared with the other files that pass through (`FileTransferLimits.place`). */
+	readonly filePlace?: FileTransferLimits["place"];
 	readonly log?: (message: string) => void;
 	/** Called when a host RPC settles, with its duration in ms and method name, for per-request host wait attribution. */
 	readonly onHostCall?: (durationMs: number, method: string) => void;
@@ -475,6 +478,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		settleLeaseMs,
 		upgradeTimeoutMs: options.upgradeTimeoutMs,
 		upgradeMoveLimits: options.upgradeMoveLimits,
+		filePlace: options.filePlace,
 		clock,
 		log,
 	});

@@ -124,12 +124,15 @@ export async function accountHostsSide(
 				});
 	const inObject = (hostId: string) => config.hostObjects === "all" || config.hostObjects?.has(hostId) === true;
 	let heldHosts: HeldHosts | undefined;
+	// One budget for every file on its way through here, an upgrade's between hosts among them.
+	const filePlace = filePlaces(accountOf);
 	const service = createHostsService({
 		store: hostStore,
 		publicUrl: config.publicUrl,
 		clock: { now },
 		...(releases === undefined ? {} : { releases }),
 		onHostCall: recordHostWait,
+		filePlace,
 		...(config.startedAt === undefined ? {} : { startedAt: config.startedAt }),
 		...(config.hostObjects === undefined
 			? {}
@@ -171,7 +174,7 @@ export async function accountHostsSide(
 		tickets,
 		ports,
 		now,
-		files: { place: filePlaces(accountOf) },
+		files: { place: filePlace },
 	});
 	// A desktop's page and Selkies' files (`openDesktop`'s URL), for a live desktop ticket whose holder still has access.
 	const desktops = createDesktopRoutes({

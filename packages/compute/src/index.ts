@@ -73,7 +73,7 @@ export * from "./store.ts";
 export { parseSealMode, SEAL_STORED_SETTING, type SealMode } from "./stored-secrets.ts";
 export * from "./stub-backend.ts";
 export { experimentalSwitch } from "./switches.ts";
-export { type TarEntry, writeTar } from "./tar.ts";
+export { TAR_END_BYTES, tarFileBytes, tarHead } from "./tar.ts";
 export * from "./telemetry.ts";
 export * from "./templates/base-images.ts";
 export * from "./templates/base-status.ts";

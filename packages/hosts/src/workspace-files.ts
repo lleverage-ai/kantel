@@ -2,20 +2,20 @@
  * An isolate's `/workspace` copied into a microVM on another host, by way of the control plane: listed, read, and
  * extracted there as one tar, its links made to point at the same files.
  */
-import { type TarEntry, UPGRADE_WORKSPACE, writeTar } from "@kantel/compute";
-import { KantelError } from "@kantel/contracts";
+import { TAR_END_BYTES, tarFileBytes, tarHead, UPGRADE_WORKSPACE } from "@kantel/compute";
+import { base64ToBytes, bytesToBase64, KantelError } from "@kantel/contracts";
+import type { FileTransferLimits } from "./backend-files.ts";
 import { DISK_COPY_TIMEOUT_MS, type OnHost } from "./checked-calls.ts";
-import { type HostExecResult, HostMethods } from "./protocol.ts";
+import { FILE_PART_CALL_MAX_BYTES, type HostExecResult, HostMethods } from "./protocol.ts";
 
 /** Where an upgrade's tar is put in the microVM before its host extracts it (and deletes it). */
 const UPGRADE_STAGING = "/tmp/.kantel-upgrade.tar";
-/** How much of a file one read from an isolate's host takes, as Kantel moves its files to another host. */
-const UPGRADE_READ_BYTES = 8 * 1024 * 1024;
-/** The most of the tar one write carries to the microVM's host: a bigger one goes in parts, joined there. */
-const UPGRADE_WRITE_BYTES = 24 * 1024 * 1024;
-
-/** How many of an isolate's files are read at once as Kantel moves them to another host. */
-const UPGRADE_READS = 16;
+/** How many pieces of the tar are on their way at once, each at most a file part's call (`FILE_PART_CALL_MAX_BYTES`). */
+const UPGRADE_PIECES = 2;
+/** How many of an isolate's files are read at once for one piece. */
+const UPGRADE_READS = 8;
+/** How many of an isolate's directories are listed at once. */
+const UPGRADE_LISTS = 8;
 
 /** An entry of an isolate's `/workspace` as an upgrade to another host lists it, before its files are read. */
 export type WorkspaceEntry =
@@ -152,25 +152,67 @@ interface ListedFile {
 	readonly target?: string;
 }
 
-function base64Of(bytes: Uint8Array): string {
-	let binary = "";
-	for (let at = 0; at < bytes.length; at += 0x8000) {
-		binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-	}
-	return btoa(binary);
-}
-
-function bytesOf(base64: string): Uint8Array {
-	const binary = atob(base64);
-	const out = new Uint8Array(binary.length);
-	for (let index = 0; index < binary.length; index++) out[index] = binary.charCodeAt(index);
-	return out;
-}
-
 export interface WorkspaceFilesOptions {
 	readonly onHost: OnHost;
 	/** What is moved at most. */
 	readonly moveLimits: { readonly files: number; readonly bytes: number };
+	/** Takes room for a piece of them on its way here, as a file part's call does (`FileTransferLimits.place`). */
+	readonly place?: FileTransferLimits["place"];
+}
+
+/** An entry as its tar has it: a file's permissions, or 0644 where none were listed. */
+const modeOf = (entry: WorkspaceEntry): WorkspaceEntry =>
+	entry.kind === "file" ? { ...entry, mode: entry.mode & 0o777 || 0o644 } : entry;
+
+/** What a piece of an upgrade's tar holds, `at` its offset: an entry's head, or a file's bytes from `offset`. */
+type TarPart =
+	| { readonly at: number; readonly entry: WorkspaceEntry }
+	| {
+			readonly at: number;
+			readonly path: string;
+			readonly size: number;
+			readonly offset: number;
+			readonly length: number;
+	  };
+
+interface TarPiece {
+	readonly parts: TarPart[];
+	length: number;
+}
+
+/**
+ * The tar of a listing, as pieces of at most `FILE_PART_CALL_MAX_BYTES` that are made one by one, in any order: where
+ * everything goes follows from the listing alone, as the isolate is held still. A piece's bytes that no part fills are
+ * the tar's zeros.
+ */
+function tarPieces(listing: readonly WorkspaceEntry[], at: number): TarPiece[] {
+	let piece: TarPiece = { parts: [], length: 0 };
+	const pieces = [piece];
+	/** Room in the last piece for up to `length` bytes, `whole` only where they all go in one: how many there are. */
+	const roomFor = (length: number, whole: boolean): number => {
+		const left = FILE_PART_CALL_MAX_BYTES - piece.length;
+		if (left > 0 && (!whole || left >= length)) return Math.min(left, length);
+		piece = { parts: [], length: 0 };
+		pieces.push(piece);
+		return Math.min(FILE_PART_CALL_MAX_BYTES, length);
+	};
+	for (const entry of listing) {
+		const head = roomFor(tarHead(entry, at).length, true);
+		piece.parts.push({ at: piece.length, entry });
+		piece.length += head;
+		if (entry.kind !== "file") continue;
+		const { path, size } = entry;
+		for (let offset = 0; offset < tarFileBytes(size); ) {
+			const room = roomFor(tarFileBytes(size) - offset, false);
+			const length = Math.min(room, size - offset);
+			if (length > 0) piece.parts.push({ at: piece.length, path, size, offset, length });
+			piece.length += room;
+			offset += room;
+		}
+	}
+	roomFor(TAR_END_BYTES, true);
+	piece.length += TAR_END_BYTES;
+	return pieces;
 }
 
 export interface WorkspaceFiles {
@@ -185,7 +227,7 @@ export interface WorkspaceFiles {
 }
 
 export function createWorkspaceFiles(options: WorkspaceFilesOptions): WorkspaceFiles {
-	const { onHost, moveLimits } = options;
+	const { onHost, moveLimits, place = async () => () => undefined } = options;
 
 	const tooMuchToMove = (what: string) =>
 		new KantelError(
@@ -195,18 +237,19 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions): WorkspaceF
 
 	/**
 	 * An isolate's `/workspace` as an upgrade to another host moves it, listed while it is held still (each directory in
-	 * one call): refused here, before a microVM is made or a file read, when its listing is past `UPGRADE_MOVE_LIMITS`.
+	 * one call, `UPGRADE_LISTS` at once, kept in the order they were found): refused here, before a microVM is made or a file read, when its listing is past `UPGRADE_MOVE_LIMITS`.
 	 */
 	const listWorkspace = async (sandboxId: string, fromHost: string): Promise<WorkspaceEntry[]> => {
 		const entries: WorkspaceEntry[] = [];
 		let listedBytes = 0;
 		const queue = ["/workspace"];
-		for (let dir = queue.shift(); dir !== undefined; dir = queue.shift()) {
-			const { entries: listed } = await onHost<{ entries: ListedFile[] | null }>(fromHost, HostMethods.fileList, {
-				sandboxId,
-				path: dir,
-			});
-			for (const entry of listed ?? []) {
+		while (queue.length > 0) {
+			const answers = await Promise.all(
+				queue
+					.splice(0, UPGRADE_LISTS)
+					.map((path) => onHost<{ entries: ListedFile[] | null }>(fromHost, HostMethods.fileList, { sandboxId, path })),
+			);
+			for (const entry of answers.flatMap((answer) => answer.entries ?? [])) {
 				if (!entry.path.startsWith("/workspace/")) continue;
 				const name = entry.path.slice("/workspace/".length);
 				if (name === "" || name.split("/").includes("..")) continue;
@@ -239,9 +282,10 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions): WorkspaceF
 	/**
 	 * Moves an isolate's `/workspace` (`listWorkspace`) from its host to a new microVM of the same ID on another (an
 	 * upgrade its own host can't make), while the isolate is held still (`sandbox.upgrade.freeze`), so what is read is
-	 * one version: each file read a part at a time, `UPGRADE_READS` at once, all of it as one tar held here (at most
-	 * `UPGRADE_MOVE_LIMITS`, counted again as read), written into the microVM, in parts where it is big, and extracted at
-	 * `UPGRADE_WORKSPACE` by the microVM's host with its own code, as an archive upload is.
+	 * one version, each file as it was listed: as one tar, made here and written into the microVM a piece at a time
+	 * (`UPGRADE_PIECES` at once, each in its `place`), so that is all of it that is held here, whatever its size. The
+	 * pieces are joined there and extracted at `UPGRADE_WORKSPACE` by the microVM's host with its own code, as an archive
+	 * upload is. Nothing of it is under way once this fails.
 	 */
 	const moveFiles = async (
 		sandboxId: string,
@@ -249,76 +293,59 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions): WorkspaceF
 		fromHost: string,
 		toHost: string,
 	): Promise<{ readonly files: number; readonly bytes: number }> => {
-		const entries: TarEntry[] = new Array(listing.length);
-		let bytes = 0;
-		const readFile = async (entry: Extract<WorkspaceEntry, { kind: "file" }>): Promise<Uint8Array> => {
-			const parts: Uint8Array[] = [];
-			let size = entry.size;
-			for (let offset = 0; offset === 0 || offset < size; ) {
-				const read = await onHost<{ data: string; fileSize?: number }>(fromHost, HostMethods.fileRead, {
-					sandboxId,
-					path: entry.path,
-					offset,
-					length: UPGRADE_READ_BYTES,
-				});
-				const part = bytesOf(read.data);
-				// Counted as read, not as listed: what is copied is what the limit holds to.
-				bytes += part.length;
-				if (bytes > moveLimits.bytes) throw tooMuchToMove("too many bytes");
-				parts.push(part);
-				size = read.fileSize ?? part.length;
-				offset += part.length;
-				if (part.length === 0) break;
-			}
-			const whole = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
-			let at = 0;
-			for (const part of parts) {
-				whole.set(part, at);
-				at += part.length;
-			}
-			return whole;
-		};
-		// Each read is a round trip to the isolate's host: a few at once, in the listing's order, the first failure
-		// ending them all.
-		let next = 0;
-		let failed = false;
-		const reader = async () => {
-			while (!failed && next < listing.length) {
-				const index = next++;
-				const entry = listing[index];
-				if (entry === undefined) continue;
-				try {
-					entries[index] =
-						entry.kind === "file"
-							? { kind: "file", name: entry.name, mode: entry.mode & 0o777 || 0o644, bytes: await readFile(entry) }
-							: entry;
-				} catch (error) {
-					failed = true;
-					throw error;
+		const at = Date.now();
+		const pieces = tarPieces(listing, at);
+		const names = pieces.map((_, index) =>
+			pieces.length === 1 ? UPGRADE_STAGING : `${UPGRADE_STAGING}.${String(index).padStart(6, "0")}`,
+		);
+		const over = new AbortController();
+		/** Does `work` on each of `items`, `most` at once, until one fails: rejects with that once none is under way. */
+		const eachOf = async <T>(items: readonly T[], most: number, work: (item: T, index: number) => Promise<void>) => {
+			let next = 0;
+			const worker = async () => {
+				while (next < items.length) {
+					over.signal.throwIfAborted();
+					const index = next++;
+					await work(items[index] as T, index);
 				}
-			}
+			};
+			await Promise.all(
+				Array.from({ length: Math.min(most, items.length) }, () =>
+					worker().catch((error: unknown) => over.abort(error)),
+				),
+			);
+			over.signal.throwIfAborted();
 		};
-		await Promise.all(Array.from({ length: Math.min(UPGRADE_READS, Math.max(listing.length, 1)) }, reader));
-		const tar = writeTar(entries);
-		if (tar.length <= UPGRADE_WRITE_BYTES) {
-			await onHost(toHost, HostMethods.fileWrite, {
-				sandboxId,
-				path: UPGRADE_STAGING,
-				data: base64Of(tar),
-				mode: 0o600,
-			});
-		} else {
-			const names: string[] = [];
-			for (let at = 0; at < tar.length; at += UPGRADE_WRITE_BYTES) {
-				const name = `${UPGRADE_STAGING}.${String(names.length).padStart(6, "0")}`;
+		const write = async (piece: TarPiece, index: number) => {
+			const leave = await place(sandboxId, "part", over.signal);
+			try {
+				const data = new Uint8Array(piece.length);
+				await eachOf(piece.parts, UPGRADE_READS, async (part) => {
+					if ("entry" in part) {
+						data.set(tarHead(modeOf(part.entry), at), part.at);
+						return;
+					}
+					const { path, size, offset, length } = part;
+					const params = { sandboxId, path, offset, length };
+					const read = await onHost<{ data: string; fileSize?: number }>(fromHost, HostMethods.fileRead, params);
+					const bytes = base64ToBytes(read.data);
+					if (bytes.length !== length || (read.fileSize ?? size) !== size) {
+						throw new KantelError("unavailable", `The isolate's file ${path} changed as it was moved`);
+					}
+					data.set(bytes, part.at);
+				});
 				await onHost(toHost, HostMethods.fileWrite, {
 					sandboxId,
-					path: name,
-					data: base64Of(tar.subarray(at, at + UPGRADE_WRITE_BYTES)),
+					path: names[index],
+					data: bytesToBase64(data),
 					mode: 0o600,
 				});
-				names.push(name);
+			} finally {
+				leave();
 			}
+		};
+		await eachOf(pieces, UPGRADE_PIECES, write);
+		if (names.length > 1) {
 			const joined = await onHost<HostExecResult>(toHost, HostMethods.exec, {
 				sandboxId,
 				argv: ["sh", "-c", `cat ${names.join(" ")} > ${UPGRADE_STAGING} && rm -f ${names.join(" ")}`],
@@ -341,7 +368,8 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions): WorkspaceF
 			{ sandboxId, archive: UPGRADE_STAGING, target: UPGRADE_WORKSPACE, realTarget: true },
 			{ timeoutMs: DISK_COPY_TIMEOUT_MS },
 		);
-		return { files: entries.length, bytes };
+		const bytes = listing.reduce((sum, entry) => sum + (entry.kind === "file" ? entry.size : 0), 0);
+		return { files: listing.length, bytes };
 	};
 
 	return { listWorkspace, moveFiles };

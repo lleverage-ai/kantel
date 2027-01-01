@@ -320,6 +320,14 @@ class Host {
 					}
 					return answer(result);
 				}
+				// An upgrade's tar, written in pieces.
+				const join = /^cat (.+) > (\S+) && rm -f /.exec(String((p.argv as string[] | undefined)?.[2]));
+				if (sandbox !== undefined && join !== null) {
+					const names = (join[1] ?? "").split(" ");
+					const pieces = names.map((name) => sandbox.files.get(name)?.data ?? new Uint8Array());
+					for (const name of names) sandbox.files.delete(name);
+					sandbox.files.set(join[2] ?? "", { kind: "file", data: new Uint8Array(Buffer.concat(pieces)) });
+				}
 				return answer({ exitCode: this.microvmExitCode, stdout: "", stderr: "", durationMs: 1 });
 			}
 			case "sandbox.exec.get": {
@@ -582,9 +590,9 @@ describe("upgrading an isolate on kantel-host hosts", () => {
 		const reads = isolates.calls.filter(
 			(call) => call.method === "sandbox.files.read" && call.params.path === "/workspace/big.bin",
 		);
-		expect(reads.length).toBe(2);
+		expect(reads.length).toBe(5);
 		// /workspace linked as root, the staged tar gone, the isolate deleted from its host, the placement moved.
-		const link = vms.calls.find((call) => call.method === "sandbox.exec")?.params;
+		const link = vms.calls.findLast((call) => call.method === "sandbox.exec")?.params;
 		expect(link).toMatchObject({ user: "root" });
 		expect(JSON.stringify(link?.argv)).toContain("ln -sfn /home/user/workspace /workspace");
 		expect([...(files?.keys() ?? [])].some((name) => name.startsWith("/tmp/"))).toBe(false);
@@ -602,7 +610,7 @@ describe("upgrading an isolate on kantel-host hosts", () => {
 		expect(event?.data).toMatchObject({ path: "control-plane", files: 17, bytes: 6 + 10 + 5 + big.length });
 		// Its commands go to the microVM now.
 		await root.runCommand(sandbox.id, { command: "ls" });
-		expect(vms.calls.filter((call) => call.method === "sandbox.exec")).toHaveLength(2);
+		expect(vms.calls.filter((call) => call.method === "sandbox.exec")).toHaveLength(3);
 	});
 
 	it("sends its host the sandbox's egress, signing key and custom shape", async () => {
@@ -1014,7 +1022,7 @@ describe("an upgrade whose answer is lost, or whose isolate is busy", () => {
 		expect((await root.updateHost(isolates.hostId, { pool: "elsewhere" })).state).toBe("draining");
 	});
 
-	it("counts the bytes it moves as it reads them, not as they were listed", async () => {
+	it("refuses a file that isn't as it was listed, putting the isolate back", async () => {
 		const { root, hosts } = await setup(
 			[
 				{ name: "isolates", facts: factsOf(["isolate"], [HOST_FEATURES.egressPolicy, HOST_FEATURES.isolateFreeze]) },
@@ -1026,10 +1034,10 @@ describe("an upgrade whose answer is lost, or whose isolate is busy", () => {
 		if (isolates === undefined || vms === undefined) throw new Error("no hosts");
 		const sandbox = await root.createSandbox({ type: "isolate", wait: true });
 		isolates.sandboxes.get(sandbox.id)?.files.set("log.txt", { kind: "file", data: enc("small") });
-		// Listed at 5 bytes; read at 5005.
+		// Listed at 5 bytes; of 5005 as it is read.
 		isolates.growing = { name: "log.txt", extra: 5000 };
 		const refused = await failure(root.upgradeSandbox(sandbox.id, {}));
-		expect(refused.message).toContain("too many bytes");
+		expect(refused.message).toContain("log.txt changed as it was moved");
 		expect(vms.sandboxes.has(sandbox.id)).toBe(false);
 		expect((await root.getSandbox(sandbox.id)).type).toBe("isolate");
 	});
