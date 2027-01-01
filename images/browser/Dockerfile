@@ -26,7 +26,7 @@
 # apt-get below still installs Debian's current packages whenever the image is
 # rebuilt.
 
-FROM node:22-bookworm-slim@sha256:de170b39439eb0e5a3444ad7d60b015614a381e10fecae2e30ec9e735122f38d
+FROM node:22-bookworm-slim@sha256:de170b39439eb0e5a3444ad7d60b015614a381e10fecae2e30ec9e735122f38d AS headless-shell
 
 # Keep this on Debian's chromium build when Debian has it, so a context saved
 # by one engine opens in the other (Chrome won't open a profile from a newer
@@ -42,6 +42,14 @@ FROM node:22-bookworm-slim@sha256:de170b39439eb0e5a3444ad7d60b015614a381e10fecae
 # least this new.
 ARG HEADLESS_SHELL_VERSION=158.0.8127.88
 ARG HEADLESS_SHELL_SHA256=63401333cc587645bfaeea7f0c90958b327d249251e23954a47f30112ca23d5b
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl unzip \
+ && curl -fsSLo /tmp/hs.zip "https://storage.googleapis.com/chrome-for-testing-public/${HEADLESS_SHELL_VERSION}/linux64/chrome-headless-shell-linux64.zip" \
+ && echo "${HEADLESS_SHELL_SHA256}  /tmp/hs.zip" | sha256sum -c - \
+ && unzip -q /tmp/hs.zip -d /opt
+
+FROM node:22-bookworm-slim@sha256:de170b39439eb0e5a3444ad7d60b015614a381e10fecae2e30ec9e735122f38d
+
 # LLE-17270: Chrome before 156.0.8078.73 has 4 critical bugs a page can reach
 # (CVE-2026-118306, -118331, -118344, -118348), and before 156.0.8078.79 a
 # GarbageCollection bug that escapes the sandbox (CVE-2026-119263). Both
@@ -50,6 +58,11 @@ ARG HEADLESS_SHELL_SHA256=63401333cc587645bfaeea7f0c90958b327d249251e23954a47f30
 # bookworm-security publishes that build or later.
 ARG CHROMIUM_MIN_VERSION=156.0.8078.79
 
+# The fonts, the headless shell, Chromium's libraries and Chromium each get a
+# layer of their own. As one they were 510 MB compressed, which
+# registry.cloudflare.com took longer to commit than the 30 s Docker waits, so
+# the deploy's push failed. Keep each layer well under that.
+
 # Fonts: Liberation for the metric-compatible Latin faces, Noto core for the
 # other scripts (Arabic, Hebrew, Devanagari, Thai, Greek, ...; ~43 MB), Noto
 # CJK and Noto Color Emoji. Without a font for a script, screenshots show
@@ -57,15 +70,21 @@ ARG CHROMIUM_MIN_VERSION=156.0.8078.79
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      chromium \
       fonts-noto-core \
       fonts-liberation fonts-noto-color-emoji fonts-noto-cjk \
-      ca-certificates curl tar gzip zip unzip dumb-init \
+      ca-certificates tar gzip zip unzip dumb-init \
+ && rm -rf /var/lib/apt/lists/* /usr/share/doc /usr/share/man
+
+COPY --from=headless-shell /opt/chrome-headless-shell-linux64 /opt/chrome-headless-shell-linux64
+
+# Chromium's largest libraries, which it would install itself, ahead of it.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libgl1-mesa-dri libgtk-3-0 \
+ && rm -rf /var/lib/apt/lists/* /usr/share/doc /usr/share/man
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends chromium \
  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' chromium)" ge "${CHROMIUM_MIN_VERSION}" \
- && curl -fsSLo /tmp/hs.zip "https://storage.googleapis.com/chrome-for-testing-public/${HEADLESS_SHELL_VERSION}/linux64/chrome-headless-shell-linux64.zip" \
- && echo "${HEADLESS_SHELL_SHA256}  /tmp/hs.zip" | sha256sum -c - \
- && unzip -q /tmp/hs.zip -d /opt && rm /tmp/hs.zip \
- && apt-get purge -y curl && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/* /usr/share/doc /usr/share/man
 
 # Security updates: the base image is pinned by digest, so its own packages
