@@ -1855,8 +1855,11 @@ describe("egress", () => {
 				environmentId: environment.id,
 			},
 		]);
-		expect(egress.entries).toEqual([
+		const log = await source.egress.log(accountId, { show: "all", sandbox: sandbox.id, search: "" });
+		const from = { sandboxId: sandbox.id, sandboxName: sandbox.name };
+		expect(log.items).toEqual([
 			{
+				...from,
 				id: expect.any(String),
 				at: 2000,
 				method: "POST",
@@ -1875,6 +1878,7 @@ describe("egress", () => {
 				bytesDown: 0,
 			},
 			{
+				...from,
 				id: expect.any(String),
 				at: 1000,
 				method: "GET",
@@ -1889,7 +1893,7 @@ describe("egress", () => {
 				bytesDown: 900,
 			},
 		]);
-		expect(JSON.stringify(egress)).not.toContain("ghp_CONSOLESECRET123");
+		expect(JSON.stringify([egress, log])).not.toContain("ghp_CONSOLESECRET123");
 
 		const granted = await source.egress.setGrants(sandbox.id, [
 			{ id: "grt_new_1", action: "deny", host: "api.github.com", methods: ["DELETE"], paths: [] },
@@ -1965,8 +1969,10 @@ describe("egress", () => {
 		const denied = await source.egress.log(accountId, { ...ALL, show: "denied" });
 		expect(denied.items.map((entry) => entry.at)).toEqual([2]);
 		expect(denied.whole).toBeUndefined();
-		// A sandbox's own page follows its own.
-		const own = await source.egress.get(boxes[2]?.id ?? "");
+		// A sandbox's own page reads and follows its own. Never `whole`: another filter is Kantel's to answer.
+		const own = await source.egress.log(accountId, { ...ALL, sandbox: boxes[2]?.id ?? "" });
+		expect(own.items.map((entry) => entry.at)).toEqual([3]);
+		expect(own.whole).toBeUndefined();
 		await log(boxes[0]?.id, 10);
 		await log(boxes[2]?.id, 11);
 		expect((await own.newer?.())?.items.map((entry) => entry.at)).toEqual([11]);
@@ -1980,6 +1986,18 @@ describe("egress", () => {
 		expect(page).toMatchObject({ whole: true, unread: [] });
 		expect(page.newer).toBeUndefined();
 		expect(older.asked.filter((path) => path.endsWith("/egress"))).toHaveLength(4);
+
+		// One sandbox's page needs no other's log.
+		const [box] = older.boxes;
+		older.asked.length = 0;
+		const own = await older.source.egress.log(older.accountId, { ...ALL, sandbox: box?.id ?? "" });
+		expect(own.items.map((entry) => [entry.at, entry.sandboxName])).toEqual([[1, "a"]]);
+		expect(own.whole).toBeUndefined();
+		expect(older.asked.filter((path) => path.startsWith("/v1/sandboxes"))).toEqual([`/v1/sandboxes/${box?.id}/egress`]);
+		expect((await older.source.egress.log(older.accountId, { ...ALL, sandbox: "sbx_gone" })).items).toEqual([]);
+		// Nor is it in another account's.
+		const other = await older.source.accounts.createOrganisation({ name: "Other", slug: "other" });
+		expect((await older.source.egress.log(other.id, { ...ALL, sandbox: box?.id ?? "" })).items).toEqual([]);
 
 		const { source, accountId, asked } = await logged();
 		expect((await source.egress.log(accountId, { ...ALL, sandbox: "sbx_gone" })).items).toEqual([]);

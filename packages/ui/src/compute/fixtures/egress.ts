@@ -220,8 +220,6 @@ export function createEgressFixtures(state: FixtureState): EgressSource {
 			}),
 			environmentGrants: envs.flatMap((env) => env.grants),
 			grants: sandboxGrants.get(box.id) ?? [],
-			entries: egressEntriesOf(box),
-			...(options.egress === "older-kantel" ? {} : { newer: newerEgress(box.id) }),
 		};
 	};
 	const egressEntriesOf = (box: Sandbox): readonly EgressEntry[] =>
@@ -246,14 +244,21 @@ export function createEgressFixtures(state: FixtureState): EgressSource {
 		return read;
 	};
 	const egressLogOf = (accountId: string, filters: EgressLogFilters): EgressLogPage => {
-		const boxes = [...sandboxes.values()].filter((box) => box.accountId === accountId);
+		const { sandbox } = filters;
+		const boxes = [...sandboxes.values()].filter(
+			(box) => box.accountId === accountId && (sandbox === "" || box.id === sandbox),
+		);
 		const all = boxes
 			.flatMap((box) => egressEntriesOf(box).map((entry) => ({ ...entry, sandboxId: box.id, sandboxName: box.name })))
 			.sort((a, b) => b.at - a.at);
 		if (options.egress === "older-kantel") {
+			if (sandbox !== "") return { items: all };
 			return { items: all.filter((entry) => entry.sandboxId !== SCRATCH.id), whole: true, unread: [SCRATCH.name] };
 		}
-		if (options.egress !== "long") return { items: all, whole: true, newer: newerEgress() };
+		if (options.egress !== "long") {
+			if (sandbox === "") return { items: all, whole: true, newer: newerEgress() };
+			return { items: all.filter((entry) => egressShown(entry, filters)), newer: newerEgress(sandbox) };
+		}
 		// The same requests over and over, further back each time, eight to a page.
 		const pageFrom = (from: number): EgressLogPage => {
 			const items = Array.from({ length: 8 }, (_, n) => from + n).flatMap((n) => {
@@ -263,7 +268,7 @@ export function createEgressFixtures(state: FixtureState): EgressSource {
 			return {
 				items: items.filter((entry) => egressShown(entry, filters)),
 				...(from < 40 && all.length > 0 ? { more: () => gate(() => pageFrom(from + 8)) } : {}),
-				...(from === 0 ? { newer: newerEgress() } : {}),
+				...(from === 0 ? { newer: newerEgress(sandbox === "" ? undefined : sandbox) } : {}),
 			};
 		};
 		return pageFrom(0);

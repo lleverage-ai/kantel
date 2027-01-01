@@ -346,7 +346,10 @@ export function SandboxPage(props: SandboxPageProps) {
 					sandboxId={sandbox.id}
 					running={sandbox.state === "running"}
 					sandboxesHref={sandboxesHref}
-					{...(accountId === undefined ? {} : { accountId })}
+					accountId={sandbox.accountId}
+					narrow={narrow}
+					{...(environmentHref === undefined ? {} : { environmentHref })}
+					{...(fixedNow === undefined ? {} : { now: fixedNow })}
 					embedded
 				/>
 			) : view === "snapshots" ? (

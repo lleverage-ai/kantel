@@ -1034,6 +1034,47 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a sandbox's Egress tab offers its own grant for a host no rule allows",
+		story: "compute--egress-page--no-environment",
+		run: async (page) => {
+			await page.getByRole("button", { name: /example-tracker\.io/ }).click();
+			await page.getByRole("button", { name: "Allow example-tracker.io" }).click();
+			const dialog = page.getByRole("dialog", { name: "Add grant" });
+			is("the domain", await dialog.getByRole("textbox", { name: "Domain" }).inputValue(), "example-tracker.io");
+			await dialog.getByRole("button", { name: "Add grant" }).click();
+			await dialog.waitFor({ state: "detached" });
+			await page.getByRole("button", { name: "Remove the grant for example-tracker.io" }).waitFor();
+		},
+	},
+	{
+		name: "a sandbox's Egress tab keeps its log as it was when its variables and grants arrive",
+		story: "compute--egress-page--log-first",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			const denial = page.getByRole("button", { name: /webhook\.site/ });
+			await denial.click();
+			is("read with the rest on its way", await page.getByRole("heading", { name: "Grants" }).count(), 0);
+			// As long as the story keeps them back.
+			await page.clock.fastForward(10_000);
+			await page.getByRole("heading", { name: "Grants" }).waitFor();
+			is("still open", await denial.getAttribute("aria-expanded"), "true");
+		},
+	},
+	{
+		name: "a sandbox's Egress tab reads past its first page, and has Kantel answer a filter",
+		story: "compute--egress-page--long",
+		run: async (page) => {
+			const rows = page.locator("[data-egress]");
+			await rows.first().waitFor();
+			const first = await rows.count();
+			await page.getByRole("button", { name: "Show more" }).click();
+			await page.waitForFunction((had) => document.querySelectorAll("[data-egress]").length > had, first);
+			await page.getByRole("searchbox", { name: "Search the log" }).fill("no-such-host");
+			await page.getByText("Nothing matches so far.").waitFor();
+			is("rows left", await rows.count(), 0);
+		},
+	},
+	{
 		name: "Logs shows the history it has when the other can't be read",
 		story: "compute--sandbox-logs--events-unread",
 		run: async (page) => {

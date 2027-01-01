@@ -102,7 +102,7 @@ export interface SandboxProtectedVariable {
 	readonly environmentId?: string;
 }
 
-/** A sandbox's egress: what it was made with, its own grants and its log. */
+/** A sandbox's egress: what it was made with, and its own grants. Its log is `EgressSource.log`'s. */
 export interface SandboxEgress {
 	readonly sandboxId: string;
 	readonly sandboxName: string;
@@ -117,10 +117,6 @@ export interface SandboxEgress {
 	readonly grants: readonly EgressGrant[];
 	/** Its host hasn't taken its latest rules yet. Absent: it has, or Kantel can't say. */
 	readonly pending?: boolean;
-	/** Newest first. */
-	readonly entries: readonly EgressEntry[];
-	/** Reads what has been logged since, for Follow. Absent where Kantel can't say (an older one). */
-	readonly newer?: ReadNewerEgress;
 }
 
 /** An entry of an egress log that may be several sandboxes', with the one it came from. */
@@ -141,7 +137,7 @@ export type ReadNewerEgress = () => Promise<
 export interface EgressLogPage {
 	readonly items: readonly EgressLogEntry[];
 	readonly more?: () => Promise<EgressLogPage>;
-	/** As a sandbox's. */
+	/** Reads what has been logged since, for Follow. Absent where Kantel can't say (an older one). */
 	readonly newer?: ReadNewerEgress;
 	/** It is all there is, whatever was asked for: another filter needs no other read. */
 	readonly whole?: true;
