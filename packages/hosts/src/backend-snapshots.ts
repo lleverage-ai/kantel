@@ -68,6 +68,19 @@ export const takenOn = (hostId: string, snap: HostSnapshot): TakenSnapshot => ({
 		: {}),
 });
 
+/**
+ * Refuses a host's answer that names another snapshot than the one it was asked to make, whose size, base and memory would
+ * be recorded as the new one's. `unavailable`, as what became of the one asked for isn't known: its reserved record stays,
+ * for the sweep to delete what the host made of it.
+ */
+function requireAsked(snap: HostSnapshot, id: string): void {
+	if (snap.id === id) return;
+	throw new KantelError(
+		"unavailable",
+		"The snapshot's host answered with another snapshot than the one it was asked for",
+	);
+}
+
 export const snapshotId = () =>
 	`snap_${[...crypto.getRandomValues(new Uint8Array(8))].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 
@@ -132,6 +145,7 @@ export function createBackendSnapshots({ hosts, calls, warn }: BackendSnapshotsO
 				{ snapshotId: id, ...(options?.memory === true ? { memory: true } : {}) },
 				{ timeoutMs: DISK_COPY_TIMEOUT_MS, hostId },
 			);
+			requireAsked(snap, id);
 			return takenOn(hostId, snap);
 		},
 		// A saved snapshot of a stopped sandbox, or of a history entry: the host links the automatic snapshot's files into
@@ -156,6 +170,7 @@ export function createBackendSnapshots({ hosts, calls, warn }: BackendSnapshotsO
 				.catch((error: unknown) => {
 					throw kantelErrorFromHost(error);
 				});
+			requireAsked(snap, params.snapshotId);
 			// The host's own word on memory: an older automatic snapshot may have lost its own to pruning.
 			return { ...takenOn(hostId, snap), memory: snap.memory === true };
 		},

@@ -69,6 +69,8 @@ class FakeHost {
 	processes?: (params: { [key: string]: unknown }) => unknown;
 	/** What its snapshots' answers say they were made on (`cpu`, `runtime`); absent, a host from before it said. */
 	madeOn?: { readonly [key: string]: unknown };
+	/** The snapshot its `snapshot.save` and `snapshot.keep` say they made, whichever they were asked for. */
+	saysMade?: string;
 	/** An error `snapshot.keep` answers instead of keeping, such as a conflict on its ID. */
 	keepRefusal?: { code: string; message: string };
 	/** What `snapshot.list` answers, and whether it refuses instead. */
@@ -188,7 +190,7 @@ class FakeHost {
 				this.snapshots.set(String(p.snapshotId), new Map(sandbox.files));
 				if (message.method === "sandbox.stop") sandbox.state = "stopped";
 				return answer({
-					id: p.snapshotId,
+					id: (message.method === "snapshot.save" ? this.saysMade : undefined) ?? p.snapshotId,
 					sandboxId: sandbox.id,
 					kind: "auto",
 					sizeBytes: 42,
@@ -291,7 +293,7 @@ class FakeHost {
 				if (from === undefined) return fail("not_found", `no snapshot ${String(p.from)} on this host`);
 				this.snapshots.set(String(p.snapshotId), new Map(from));
 				// As a host whose source has lost its memory to pruning answers.
-				return answer({ id: p.snapshotId, kind: "saved", sizeBytes: 40, memory: false, base: "v2" });
+				return answer({ id: this.saysMade ?? p.snapshotId, kind: "saved", sizeBytes: 40, memory: false, base: "v2" });
 			}
 			case "snapshot.list":
 				return this.listRefusal
@@ -1449,7 +1451,7 @@ describe("a restart on the latest base that fails on its host", () => {
 
 describe("saving a stopped sandbox on a host", () => {
 	async function connected(features: readonly string[]) {
-		const { service, root, backend } = setup();
+		const { service, api, root, backend } = setup();
 		const told = { ...facts, features: [...features] };
 		const token = await root.createHostJoinToken({ name: "box-1" });
 		const { hostId } = await service.register({ token: token.token, facts: told });
@@ -1461,8 +1463,31 @@ describe("saving a stopped sandbox on a host", () => {
 		await root.writeFile(sandbox.id, { path: "/home/user/app.txt", content: "v1" });
 		const stopped = await root.stopSandbox(sandbox.id, { wait: true });
 		const stopSnapshot = String(host.params.find((call) => call.method === "sandbox.stop")?.params.snapshotId);
-		return { service, hostId, root, host, backend, sandbox, stopped, stopSnapshot };
+		return { service, hostId, api, root, host, backend, sandbox, stopped, stopSnapshot };
 	}
+
+	it.each([
+		{ it: "kept", method: "snapshot.keep" },
+		{ it: "taken", method: "snapshot.save" },
+	])(
+		"refuses one $it that its host names as another, leaving what was asked for to be cleaned up",
+		async ({ method }) => {
+			const { hostId, api, root, host, sandbox, stopSnapshot } = await connected(["snapshot-keep"]);
+			if (method === "snapshot.save") await root.startSandbox(sandbox.id, { wait: true });
+			host.saysMade = stopSnapshot;
+			const refused = await failure(root.saveSnapshot({ name: "kept", sandboxId: sandbox.id }));
+			expect([refused.status, refused.code]).toEqual([503, "unavailable"]);
+			const asked = host.params.findLast((call) => call.method === method)?.params.snapshotId;
+			const [left, ...others] = (await api.store.snapshots.list({ sandboxId: sandbox.id })).filter(
+				({ kind }) => kind === "saved",
+			);
+			expect(others).toEqual([]);
+			expect(left).toMatchObject({ state: "creating", taking: true, ref: `${hostId}/${String(asked)}` });
+			// Nothing is deleted yet: not the one it named, nor the one asked for, which it may be making still.
+			expect(host.calls).not.toContain("snapshot.delete");
+			expect((await root.listSnapshots({ kind: "saved" })).items).toEqual([]);
+		},
+	);
 
 	it("reads each snapshot's full size from a host that measures them, for a limit on saved bytes", async () => {
 		const { hostId, host, backend } = await connected(["snapshot-keep", "snapshot-sizes"]);
