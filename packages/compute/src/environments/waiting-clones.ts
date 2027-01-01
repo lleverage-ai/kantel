@@ -13,12 +13,8 @@ export const CLONE_TIMEOUT_MS = 10 * 60_000;
  * begun under it goes on for, as that outlives its gateway.
  */
 export const CLONE_CLAIM_MS = CLONE_TIMEOUT_MS + 2 * 60_000;
-/**
- * How long after a running sandbox's rules changed the sweep looks on its record for clones whose gateway went: only
- * lately, as what it reads of every sandbox doesn't say. Rules sent later than half of it are numbered anew first
- * (`deliverEgress`), so it looks long enough after them too.
- */
-export const WAITING_SWEPT_MS = 60 * 60_000;
+/** How long the gateway that gives a running sandbox files has to write them (`ProvisionWork.lateAt`). */
+export const FILES_LATE_MS = 2 * 60_000;
 
 type Waiting = Pick<StoredSandbox, "state" | "startedAt" | "pendingProvision">;
 type Waits = NonNullable<ProvisionWork["waits"]>;
@@ -37,6 +33,19 @@ export const waitingDue = (sandbox: Waiting, revision = Number.POSITIVE_INFINITY
 		if (waits === undefined || waits.revision > revision) return soonest;
 		return Math.min(soonest, waits.claim?.until ?? ANY_TIME);
 	}, NEVER);
+
+/**
+ * When a sandbox's set-up may be any gateway's to take up, the one at it having gone: its clones, of those that go with
+ * rules up to `revision`, or its files. `NEVER` with none of either.
+ */
+export const takenUpDue = (sandbox: Waiting, revision?: number): number =>
+	(sandbox.pendingProvision ?? []).reduce(
+		(soonest, { lateAt, leftIn }) =>
+			sandbox.state !== "running" || lateAt === undefined || leftIn === sandbox.startedAt
+				? soonest
+				: Math.min(soonest, lateAt),
+		waitingDue(sandbox, revision),
+	);
 
 /** The repositories a waiting piece may have cloned by the set-up `by`, which has claimed it. */
 export const claimedRepos = (sandbox: Waiting, work: ProvisionWork, by: string): Waits["repos"] | undefined => {

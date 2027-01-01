@@ -30,6 +30,7 @@ import {
 	signingVersionOf,
 } from "./environment-resolution.ts";
 import { type EnvironmentSetup, leftForNextStart, pendingWithout, workFor } from "./environment-setup.ts";
+import { FILES_LATE_MS } from "./waiting-clones.ts";
 
 /** Whether two lists of IDs are the same, in the same order. */
 const sameIds = (a: readonly string[], b: readonly string[]) =>
@@ -235,7 +236,7 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 			// Pending until a set-up has done it, running or not: if a stop gets there first, its next start does it.
 			const kept =
 				"detached" in how ? pendingWithout(current, how.detached).pendingProvision : current.pendingProvision;
-			// Past its start too, by whichever gateway's clock: the sweep looks for clones that wait by that.
+			// Past its start too, by whichever gateway's clock: the sweep looks for set-up to take up by that.
 			const revision = later(Math.max(current.egressRevision ?? 0, current.startedAt ?? 0));
 			// Its repositories once its host has the rules it is given here, as a private one is cloned with a credential they
 			// carry: those this call read, which the caller (who may run commands) authorised, by any gateway.
@@ -243,7 +244,12 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 				attached === undefined || current.state !== "running"
 					? {}
 					: { waits: { revision, startedAt: current.startedAt, repos: attached.repos } };
-			const pending = [...(kept ?? []), ...work.map((item) => (item.kind === "repos" ? { ...item, ...waits } : item))];
+			// Its files are written at once, by this gateway unless it goes first.
+			const late = current.state === "running" ? { lateAt: now() + FILES_LATE_MS } : {};
+			const pending = [
+				...(kept ?? []),
+				...work.map((item) => ({ ...item, ...(item.kind === "repos" ? waits : late) })),
+			];
 			return {
 				...current,
 				...environmentFields(environments.map((environment) => environment.id)),

@@ -17,7 +17,7 @@ import { signingIn } from "./egress/egress-resolution.ts";
 import type { PolicyChanges } from "./egress/policy-changes.ts";
 import { environmentIdsOf, signingVersionOf } from "./environments/environment-resolution.ts";
 import type { EnvironmentSetup } from "./environments/environment-setup.ts";
-import { WAITING_SWEPT_MS } from "./environments/waiting-clones.ts";
+import { takenUpDue } from "./environments/waiting-clones.ts";
 import type { Expiry } from "./expiry.ts";
 import type { Evacuations } from "./hosts/evacuations.ts";
 import type { HostAdmin } from "./hosts/host-admin.ts";
@@ -151,6 +151,8 @@ export function createSweep(options: SweepOptions): Sweep {
 	let copiesKeptAt = Number.NEGATIVE_INFINITY;
 	/** The sweep scan currently running on this service, so overlapping ticks coalesce rather than piling up. */
 	let sweeping: Promise<number> | undefined;
+	/** The rules (`egressRevision`) each running sandbox last had no set-up to take up with (`sweepSetUp`). */
+	let setUpBy: ReadonlyMap<string, number> = new Map();
 	/** Sandboxes whose stuck move or upgrade settlement is currently in flight on this service. */
 	const settling = new Set<string>();
 	/** The evacuations a sweep looks at: running, or ended with sandboxes perhaps still moving. */
@@ -205,7 +207,7 @@ export function createSweep(options: SweepOptions): Sweep {
 				pushSigning([sandbox]);
 			}
 			if (egressOwed(sandbox)) pushEgress([sandbox]);
-			if (setUpDue(sandbox) <= at) setUpWaiting(sandbox.id);
+			if (setUpDue(sandbox) <= at) setUpWaiting(sandbox);
 			await stopIfDue(sandbox, at);
 		}
 	}
@@ -535,22 +537,28 @@ export function createSweep(options: SweepOptions): Sweep {
 	}
 
 	/**
-	 * Takes up the clones that waited for a running sandbox's rules and whose gateway went once its host had them, and
-	 * answers when those a gateway is at may be. What a scan reads doesn't say which sandboxes have any, so it reads the
-	 * few that may, in one query: those with environments whose rules changed since they started, and lately.
+	 * Takes up running sandboxes' set-up whose gateway went, clones and files (`takenUpDue`), and answers when what a
+	 * gateway is at may be. What a scan reads doesn't say which have any, so it reads those that may, in one query: with
+	 * environments, whose rules changed since they started, as giving one changes them. One with none is read again only
+	 * once its rules have changed since (`setUpBy`), and one with some at each sweep.
 	 */
-	async function sweepWaitingClones({ at, latestSummaries }: Scan): Promise<readonly number[]> {
-		const may = [...latestSummaries.values()].filter(
-			({ id, state, egressRevision = 0, startedAt = 0, ...sandbox }) =>
-				state === "running" &&
-				egressRevision > startedAt &&
-				egressRevision > at - WAITING_SWEPT_MS &&
-				environmentIdsOf(sandbox).length > 0 &&
-				!pending.has(id),
-		);
-		if (may.length === 0) return [];
-		const read = await store.sandboxes.list(undefined, { id: may.map(({ id }) => id) });
-		for (const sandbox of read) if (setUpDue(sandbox) <= at) setUpWaiting(sandbox.id);
+	async function sweepSetUp({ at, latestSummaries }: Scan): Promise<readonly number[]> {
+		const without = new Map<string, number>();
+		const may: string[] = [];
+		for (const { id, state, egressRevision = 0, startedAt = 0, ...sandbox } of latestSummaries.values()) {
+			if (state !== "running" || egressRevision <= startedAt || environmentIdsOf(sandbox).length === 0) continue;
+			if (setUpBy.get(id) === egressRevision) without.set(id, egressRevision);
+			else if (!pending.has(id)) may.push(id);
+		}
+		const read = may.length === 0 ? [] : await store.sandboxes.list(undefined, { id: may });
+		for (const sandbox of read) {
+			if (setUpDue(sandbox) <= at) setUpWaiting(sandbox);
+			// Only one that runs still says it has none: a stop or an upgrade begun since may be undone, and its run go on.
+			else if (sandbox.state === "running" && takenUpDue(sandbox) === NEVER) {
+				without.set(sandbox.id, sandbox.egressRevision ?? 0);
+			}
+		}
+		setUpBy = without;
 		return read.map(setUpDue);
 	}
 
@@ -614,9 +622,9 @@ export function createSweep(options: SweepOptions): Sweep {
 				sweepExpired();
 				sweepUsageClaims();
 				await noteQuickStops(scan, stops);
-				const clonesDue = await sweepWaitingClones(scan);
+				const setUpsDue = await sweepSetUp(scan);
 				const owed = [...scan.latestSummaries.values()].flatMap((summary) => Object.values(dueOf(summary)));
-				owed.push(...clonesDue);
+				owed.push(...setUpsDue);
 				return soonestWake([...owed, ...evacuations.map(evacuationDue), policyDue], SWEEP_AGAIN_MS, now());
 			};
 			if (sweeping !== undefined) return sweeping;
