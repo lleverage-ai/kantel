@@ -295,6 +295,7 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 	}
 	own?.bind(
 		(grantee, sandboxId) => api.service.stillAllowed(grantee, sandboxId),
+		(...asked) => api.service.portListed(...asked),
 		(sandboxId) => api.service.portNotRunning(sandboxId),
 	);
 	// Events are sent as they are queued, and retries on the alarm (or duty timer): nothing polls for them.

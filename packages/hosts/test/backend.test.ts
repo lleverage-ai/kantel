@@ -343,6 +343,7 @@ function setup(options: { ports?: boolean; baseImages?: Parameters<typeof create
 					domain: "kantel-ports.test",
 					openPort: (sandboxId, port, sink) => service.sandboxes.openPort(sandboxId, port, sink),
 					store: relay,
+					listed: async (...asked) => (await compute?.service.portListed(...asked)) ?? false,
 					notRunning: async (sandboxId) => compute?.service.portNotRunning(sandboxId),
 				})
 			: undefined;
@@ -693,6 +694,43 @@ describe("the compute API on kantel-host hosts", () => {
 		expect((await root.listPorts(sandbox.id)).items.map((entry) => entry.port)).toEqual([8080]);
 		expect((await relay.exposuresOf(sandbox.id)).map((entry) => entry.port)).toEqual([8080]);
 		expect((await ports?.fetch(new Request(again.url)))?.status).toBe(404);
+	});
+
+	it("serves a port only as its sandbox lists it, whichever of an exposure's two writes was made", async () => {
+		const { api, service, root, ports, relay } = setup({ ports: true });
+		const token = await root.createHostJoinToken({});
+		await new FakeHost(service, (await service.register({ token: token.token, facts })).hostId).online();
+		const { id, subdomain } = await root.createSandbox({ type: "microvm", wait: true });
+		const private3000 = await root.exposePort(id, { port: 3000 });
+		const name = (port: number) => `${port}-${subdomain}.kantel-ports.test`;
+		const visit = async (url: string) => (await ports?.fetch(new Request(url, { method: "POST" })))?.status;
+		const upgrade = async (port: number) => {
+			const answer = await ports?.upgrade(name(port), "/", undefined, {});
+			return answer?.ok === false ? answer.status : answer?.ok;
+		};
+
+		// The relay has both as public, and the sandbox's record could be told of neither.
+		const unwritable = vi.spyOn(api.store.sandboxes, "update").mockRejectedValue(new Error("the store is away"));
+		await failure(root.exposePort(id, { port: 8080, public: true }));
+		await failure(root.exposePort(id, { port: 3000, public: true }));
+		unwritable.mockRestore();
+		expect((await relay.exposuresOf(id)).map(({ port, tokenHash }) => [port, tokenHash])).toEqual([
+			[3000, undefined],
+			[8080, undefined],
+		]);
+		expect((await root.listPorts(id)).items.map((entry) => [entry.port, entry.public])).toEqual([[3000, false]]);
+		for (const port of [3000, 8080]) {
+			expect([await visit(`https://${name(port)}/`), await upgrade(port)]).toEqual([404, 404]);
+		}
+		expect(await visit(private3000.url)).toBe(404);
+
+		// Asked again, each is listed and served; 502, as nothing listens on the fake host's.
+		for (const port of [3000, 8080]) {
+			const { url } = await root.exposePort(id, { port, public: true });
+			expect([await visit(url), await upgrade(port)]).toEqual([502, true]);
+			await root.hidePort(id, String(port));
+			expect([await visit(url), await upgrade(port)]).toEqual([404, 404]);
+		}
 	});
 
 	it("runs node and python in an isolate where its host's runtime says so, and says memory is enforced where every host's is", async () => {

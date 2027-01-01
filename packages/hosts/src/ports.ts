@@ -32,6 +32,10 @@
  * Exposures are kept in the relay store (`relay-store.ts`), so they outlast a gateway restart and every replica answers
  * every port's name. The store keeps the SHA-256 of a token, never the token: the URL with it is shown once, when the
  * port is exposed.
+ *
+ * Which ports a sandbox has is its record's to say, in the compute API's store: an exposure here is written apart from
+ * it, so either write may be made without the other. A port is served only while that record lists it, and without a
+ * token only where it is listed as public (`PortRouterOptions.listed`).
  */
 import { KantelError } from "@kantel/contracts";
 import { consoleCookieName, setConsoleCookie } from "@kantel/identity/cookies";
@@ -76,6 +80,11 @@ export interface PortRouterOptions {
 	 * every request and upgrade; absent, everyone may.
 	 */
 	stillAllowed?(grantee: string | undefined, sandboxId: string): Promise<boolean>;
+	/**
+	 * Whether the sandbox's record lists the port, and as public where `isPublic` (`ComputeService.portListed`). Asked on
+	 * every request and upgrade with a good token; absent, every exposure is taken to be listed.
+	 */
+	listed?(sandboxId: string, port: number, isPublic: boolean): Promise<boolean>;
 	/**
 	 * What a request is told when the sandbox isn't running (`ComputeService.portNotRunning`): stopped, by its idle stop
 	 * or otherwise, and how it is resumed. Undefined while it runs. Asked only once the gate let the request in: for a
@@ -216,6 +225,8 @@ function referrerOrigin(value: string | null): string | undefined {
 	}
 }
 
+const NOT_EXPOSED = "No sandbox port is exposed here.";
+
 const text = (status: number, body: string, headers: Record<string, string> = {}) =>
 	new Response(`${body}\n`, {
 		status,
@@ -303,6 +314,9 @@ export function createPortRouter(options: PortRouterOptions): PortRouter {
 		return undefined;
 	}
 
+	const isListed = async ({ sandboxId, port, tokenHash }: ExposureRecord): Promise<boolean> =>
+		(await options.listed?.(sandboxId, port, tokenHash === undefined)) ?? true;
+
 	/**
 	 * Whether `source` (an `Origin`, or a `Referer`'s origin) is this port's own name or another port of the same
 	 * sandbox. `null`, another scheme, another sandbox's port and any other site are not.
@@ -352,7 +366,7 @@ export function createPortRouter(options: PortRouterOptions): PortRouter {
 		const url = new URL(request.url);
 		const exposure = await lookup(url.hostname);
 		if (exposure === undefined) return undefined;
-		if (exposure === null) return text(404, "No sandbox port is exposed here.");
+		if (exposure === null) return text(404, NOT_EXPOSED);
 		const query = url.searchParams.get(PORT_TOKEN_PARAM);
 		const cookie = request.headers.get("cookie");
 		// A cookie another sandbox's page (or another site) sent along counts as no cookie: the same 401.
@@ -364,8 +378,15 @@ export function createPortRouter(options: PortRouterOptions): PortRouter {
 		if (token === undefined) {
 			return text(401, "This port needs its token: open the URL Kantel gave you, with its _token.");
 		}
-		if (options.stillAllowed !== undefined && !(await options.stillAllowed(exposure.grantee, exposure.sandboxId))) {
-			return text(403, "Whoever exposed this port no longer has access to its sandbox.");
+		const [allowed, listed] = await Promise.all([
+			options.stillAllowed?.(exposure.grantee, exposure.sandboxId) ?? true,
+			isListed(exposure),
+		]);
+		if (!allowed) return text(403, "Whoever exposed this port no longer has access to its sandbox.");
+		if (!listed) {
+			// Its ports may have ended with its machine: then the page says what became of that.
+			const stopped = await options.notRunning?.(exposure.sandboxId).catch(() => undefined);
+			return stopped === undefined ? text(404, NOT_EXPOSED) : text(PORT_NOT_RUNNING_STATUS, stopped);
 		}
 		if (
 			query !== null &&
@@ -438,7 +459,8 @@ export function createPortRouter(options: PortRouterOptions): PortRouter {
 			const hostname = host.replace(/:\d+$/, "");
 			const exposure = await lookup(hostname);
 			if (exposure === undefined) return undefined;
-			if (exposure === null) return { ok: false, status: 404, reason: "No sandbox port is exposed here" };
+			const notExposed = { ok: false, status: 404, reason: "No sandbox port is exposed here" } as const;
+			if (exposure === null) return notExposed;
 			const url = new URL(path, "http://port");
 			const query = url.searchParams.get(PORT_TOKEN_PARAM);
 			// A browser sends Origin with every upgrade: the cookie counts only from this name or the same sandbox's ports.
@@ -459,6 +481,7 @@ export function createPortRouter(options: PortRouterOptions): PortRouter {
 				const first = stopped.split(/(?<=\.)\s/)[0] ?? stopped;
 				return { ok: false, status: PORT_NOT_RUNNING_STATUS, reason: closeReason(first) };
 			}
+			if (!(await isListed(exposure))) return notExposed;
 			return {
 				ok: true,
 				sandboxId: exposure.sandboxId,

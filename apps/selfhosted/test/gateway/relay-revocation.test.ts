@@ -98,7 +98,10 @@ async function cluster() {
 			fetch: async () => new Response(null, { status: 204 }),
 		});
 		cleanups.push(() => api.close());
-		hosts.bind((grantee, sandboxId) => api.service.stillAllowed(grantee, sandboxId));
+		hosts.bind(
+			(grantee, sandboxId) => api.service.stillAllowed(grantee, sandboxId),
+			async () => true,
+		);
 		hosts.access.start();
 		cleanups.push(() => hosts.access.stop());
 		const upgrades = withHostUpgrades(hosts, undefined);

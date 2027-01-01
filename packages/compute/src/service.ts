@@ -145,6 +145,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 		noteActivity: activity.noteActivity,
 
+		portListed: sandboxRoutes.portListed,
 		portNotRunning: sandboxRoutes.portNotRunning,
 		githubWebhook: runnerIntegrations.githubWebhook,
 

@@ -205,6 +205,11 @@ export interface ComputeService {
 	 */
 	portNotRunning(sandboxId: string): Promise<string | undefined>;
 	/**
+	 * Whether a sandbox's record lists `port`, and as public where `isPublic`: a relay serves no other, whatever it has
+	 * kept of one, so what `listPorts` answers is all that can be reached.
+	 */
+	portListed(sandboxId: string, port: number, isPublic: boolean): Promise<boolean>;
+	/**
 	 * Makes `digest` a template base channel's current one (the image patching pipeline's call, as the super-admin's
 	 * `POST /v1/template-bases` is), and rebuilds the templates following it in the background. `not_supported` while
 	 * templates are off.

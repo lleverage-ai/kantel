@@ -50,7 +50,7 @@ export interface SandboxRoutesOptions {
 	readonly once: Idempotency["once"];
 }
 
-export interface SandboxRoutes extends Pick<ComputeService, "portNotRunning"> {
+export interface SandboxRoutes extends Pick<ComputeService, "portListed" | "portNotRunning"> {
 	readonly handlers: Pick<
 		RouteHandlers<SignedInComputeRoutes, Principal>,
 		"getSandbox" | "getSandboxShapes" | "listSandboxes" | "updateSandbox"
@@ -265,6 +265,11 @@ export function createSandboxRoutes(options: SandboxRoutesOptions): SandboxRoute
 	return {
 		handlers,
 		getSandbox,
+
+		async portListed(sandboxId, port, isPublic) {
+			const sandbox = await store.sandboxes.get(sandboxId);
+			return sandbox?.ports.some((entry) => entry.port === port && (entry.public || !isPublic)) === true;
+		},
 
 		async portNotRunning(sandboxId) {
 			const sandbox = await store.sandboxes.get(sandboxId);

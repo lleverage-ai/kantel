@@ -46,6 +46,7 @@ async function setup() {
 		domain: "kantel-ports.test",
 		openPort: (...opening) => service.sandboxes.openPort(...opening),
 		store: relay,
+		listed: async (...asked) => (await api?.service.portListed(...asked)) ?? false,
 		notRunning: async (sandboxId) => api?.service.portNotRunning(sandboxId),
 	});
 	const backend = createHostBackend({

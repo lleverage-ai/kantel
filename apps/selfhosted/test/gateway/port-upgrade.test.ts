@@ -48,7 +48,10 @@ async function gateway() {
 		service,
 		createMemoryRelayStore(),
 	);
-	hosts.bind(async () => true);
+	hosts.bind(
+		async () => true,
+		async () => true,
+	);
 	const ports = hosts.ports;
 	if (ports === undefined) throw new Error("no ports");
 	const upgrades = withHostUpgrades(hosts, undefined);

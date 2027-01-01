@@ -78,7 +78,7 @@ import {
 import { closeQuietly, type PortSink, type PortStream } from "@kantel/hosts/hub";
 import { joinCompute } from "@kantel/hosts/join-compute";
 import { openPortWebSocket } from "@kantel/hosts/port-websocket";
-import { createPortRouter, type PortRouter } from "@kantel/hosts/ports";
+import { createPortRouter, type PortRouter, type PortRouterOptions } from "@kantel/hosts/ports";
 import { preOpenBuffer } from "@kantel/hosts/pre-open-buffer";
 import { FILE_STREAM_ACK_BYTES, HOST_CLOSE_REVOKED, HOST_MAX_MESSAGE_BYTES } from "@kantel/hosts/protocol";
 import {
@@ -184,11 +184,12 @@ export interface GatewayHostsBackend {
 	/** This gateway among its replicas, with a database: it serves their calls for hosts connected here. */
 	readonly cluster?: GatewayCluster;
 	/**
-	 * Points the access check at the compute API, once there is one, and with `notRunning` what a request to a stopped
-	 * sandbox's port is told (`ComputeService.portNotRunning`).
+	 * Points the access check at the compute API, once there is one, with which ports a sandbox lists
+	 * (`ComputeService.portListed`) and what a request to a stopped sandbox's port is told (`portNotRunning`).
 	 */
 	bind(
 		stillAllowed: (grantee: string | undefined, sandboxId: string) => Promise<boolean>,
+		listed: NonNullable<PortRouterOptions["listed"]>,
 		notRunning?: (sandboxId: string) => Promise<string | undefined>,
 	): void;
 }
@@ -209,6 +210,7 @@ export function gatewayRelay(
 	options: { readonly intervalMs?: number; readonly now?: () => number; readonly cluster?: GatewayCluster } = {},
 ): GatewayHostsBackend {
 	let check: ((grantee: string | undefined, sandboxId: string) => Promise<boolean>) | undefined;
+	let listing: PortRouterOptions["listed"];
 	let stopped: ((sandboxId: string) => Promise<string | undefined>) | undefined;
 	const access = createRelayAccess({
 		// Nothing is let through before the compute API can answer.
@@ -226,6 +228,7 @@ export function gatewayRelay(
 					openPort: (sandboxId, port, sink) => service.sandboxes.openPort(sandboxId, port, sink),
 					store,
 					stillAllowed: (grantee, sandboxId) => access.allowed(grantee, sandboxId),
+					listed: async (...asked) => (await listing?.(...asked)) ?? false,
 					notRunning: (sandboxId) => stopped?.(sandboxId) ?? Promise.resolve(undefined),
 					...(options.now === undefined ? {} : { now: options.now }),
 				});
@@ -236,8 +239,9 @@ export function gatewayRelay(
 		...(ports === undefined ? {} : { ports }),
 		...(options.cluster === undefined ? {} : { cluster: options.cluster }),
 		access,
-		bind(stillAllowed, notRunning) {
+		bind(stillAllowed, listed, notRunning) {
 			check = stillAllowed;
+			listing = listed;
 			stopped = notRunning;
 		},
 	};
@@ -403,6 +407,7 @@ export async function gatewayCompute(options: GatewayComputeOptions): Promise<Ga
 	if (hosts !== undefined) {
 		hosts.bind(
 			(grantee, sandboxId) => api.service.stillAllowed(grantee, sandboxId),
+			(...asked) => api.service.portListed(...asked),
 			(sandboxId) => api.service.portNotRunning(sandboxId),
 		);
 		hosts.access.start();

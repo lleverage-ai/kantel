@@ -45,7 +45,10 @@ async function gateway(store: RelayStore = relay, pours = 0, open?: () => Promis
 		},
 	} as unknown as HostsService;
 	const hosts = gatewayRelay({ publicUrl: "http://gateway.test" }, service, store);
-	hosts.bind(async () => true);
+	hosts.bind(
+		async () => true,
+		async () => true,
+	);
 	const upgrades = withHostUpgrades(hosts, undefined);
 	const server = createServer((_, response) => response.writeHead(404).end());
 	server.on("upgrade", (incoming, socket, head) => upgrades?.(incoming, socket, head));
