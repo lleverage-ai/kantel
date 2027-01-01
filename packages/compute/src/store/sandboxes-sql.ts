@@ -72,7 +72,10 @@ function sqlSandboxCollection(driver: SqlDriver): SandboxCollection {
 		change: (current: StoredSandbox) => StoredSandbox | undefined,
 		says: Says,
 	): Promise<{ readonly written: StoredSandbox | undefined } | undefined> {
-		const next = change(JSON.parse(was) as StoredSandbox);
+		// Callers must not mutate `before` (enforced by frozen records in `memorySandboxes`), so one parse suffices for
+		// both `change` and `says.events`.
+		const before = JSON.parse(was) as StoredSandbox;
+		const next = change(before);
 		if (next === undefined) return { written: undefined };
 		const data = JSON.stringify(next);
 		const written = JSON.parse(data) as StoredSandbox;
@@ -80,7 +83,7 @@ function sqlSandboxCollection(driver: SqlDriver): SandboxCollection {
 			version === undefined
 				? { sql: UPDATE_IF_SAME, params: [data, kind, id, was] }
 				: { sql: UPDATE_VERSIONED, params: [data, kind, id, version, was] };
-		const events = says.events(written, JSON.parse(was) as StoredSandbox);
+		const events = says.events(written, before);
 		if (events.length === 0) {
 			return (await driver.query(update.sql, update.params)).length > 0 ? { written } : undefined;
 		}

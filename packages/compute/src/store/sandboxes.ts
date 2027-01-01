@@ -579,6 +579,14 @@ const readSandboxOf = (sandbox: StoredSandbox): ReadSandbox => ({
 	...(sandbox.resources === undefined ? {} : { resources: structuredClone(sandbox.resources) }),
 });
 
+/** Recursively freezes `value` so `sandboxes.update` tests fail loudly if a `change` callback mutates its argument. */
+function deepFreeze<T>(value: T): T {
+	if (value === null || typeof value !== "object") return value;
+	Object.freeze(value);
+	for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
+	return value;
+}
+
 /** `SandboxesStore` over a memory table; the events a change says are written with `putEvent`. */
 export function memorySandboxes(
 	sandboxes: MemoryTable<StoredSandbox>,
@@ -590,7 +598,7 @@ export function memorySandboxes(
 			...sandboxes.collection,
 			async update(id, change, _expected, says) {
 				const was = sandboxes.records.get(id);
-				const next = was === undefined ? undefined : change(structuredClone(was));
+				const next = was === undefined ? undefined : change(deepFreeze(structuredClone(was)));
 				if (was === undefined || next === undefined) return undefined;
 				await writeSaid([{ next, was: structuredClone(was) }], says)();
 				return structuredClone(next);
