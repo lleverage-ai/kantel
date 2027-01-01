@@ -31,10 +31,10 @@ It finds the coding agents on this computer (Claude Code, Codex, pi and Cursor) 
 For the skill and the block alone, without MCP:
 
 ```sh
-kantel init
+kantel agent setup --no-mcp
 ```
 
-It adds Kantel's block to `AGENTS.md` and `CLAUDE.md` and installs a `kantel` skill in `.agents/skills/` (Codex and pi) and `.claude/skills/` (Claude Code). The agent then makes sandboxes, runs commands, pushes your code and follows servers with the same `kantel` commands you use. `kantel init --global` puts the skill under your home for every project instead. The steps below do each part by hand.
+It adds Kantel's block to `AGENTS.md` or `CLAUDE.md` and installs a `kantel` skill in `.agents/skills/` (Codex and pi) or `.claude/skills/` (Claude Code). The agent then makes sandboxes, runs commands, pushes your code and follows servers with the same `kantel` commands you use. With `--global` the skill goes under your home, for every project, instead. `kantel agent show` prints the MCP setup to copy, and the steps below do each part by hand.
 
 ## 1. Give the agent a key
 
@@ -85,7 +85,7 @@ The agent then has tools such as `sandbox_create`, `sandbox_exec` and `file_writ
 
 ### pi and the kantel command
 
-pi doesn't take MCP servers. It runs the `kantel` command through its shell instead: install the command, start pi with `KANTEL_URL` and `KANTEL_API_KEY` set as in step 1, and run `kantel init` in your repository, which adds the `kantel` skill and a block in `AGENTS.md` that tells pi how to make a sandbox, run commands in it, move files and stop it with the command. Or add the `curl` skill below.
+pi doesn't take MCP servers. It runs the `kantel` command through its shell instead: install the command, start pi with `KANTEL_URL` and `KANTEL_API_KEY` set as in step 1, and run `kantel agent setup --for pi` in your repository, which adds the `kantel` skill and a block in `AGENTS.md` that tells pi how to make a sandbox, run commands in it, move files and stop it with the command. Or add the `curl` skill below.
 
 ## 3. Or add the skill
 

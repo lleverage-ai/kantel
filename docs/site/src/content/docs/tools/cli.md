@@ -11,7 +11,7 @@ sidebar:
 The `kantel` command calls Kantel's compute API, which every control plane serves. Its commands and their output may still change.
 :::
 
-`kantel` does from a terminal what the [API](/api/reference/) does over HTTP: make a sandbox, run commands in it, copy files in and out, give its ports URLs, open its SSH, desktop and browser, take snapshots, and manage keys, webhooks and organisations. Every command can print Kantel's JSON answer instead of a table, for scripts and agents. The same program is Kantel's [MCP server](/tools/mcp-server/), and `kantel init` teaches a project's [coding agents](/coding-agents/) to use it.
+`kantel` does from a terminal what the [API](/api/reference/) does over HTTP: make a sandbox, run commands in it, copy files in and out, give its ports URLs, open its SSH, desktop and browser, take snapshots, and manage keys, webhooks and organisations. Every command can print Kantel's JSON answer instead of a table, for scripts and agents. The same program is Kantel's [MCP server](/tools/mcp-server/), and `kantel agent setup` teaches a project's [coding agents](/coding-agents/) to use it.
 
 Running a self-hosted install, and its hosts, is a separate command for operators: [`kantel-admin`](/self-hosting/admin-cli/).
 
@@ -178,11 +178,13 @@ kantel resume sbx_g2yy5jhyqr
 
 When a sandbox isn't working, `kantel info` says what to type next, and so does a `start`, `resume` or `recover` that ends in error.
 
-Wherever a command takes a `<sandbox>`, give its ID or its name. An ID always wins. A name is looked up in the account you act in, stopped sandboxes included, and when several share it the command lists them and does nothing.
+Wherever a command takes a `<sandbox>`, give its ID or its name. An ID always wins. A name is looked up in the account you act in, stopped sandboxes included, and when several share it the command lists them and does nothing. `kantel new --name` says so when it takes a name another sandbox has; `kantel rename <sandbox> <name>` gives one of them another.
 
 `kantel list` shows your running sandboxes, and says on stderr how many it leaves out and in which state (`--all` for those too, `--mine` for only your own, not the ones others share in an organisation, and `--on <host>` for those on one host), `kantel info <sandbox>` one of them, `kantel fork <sandbox> --count 3` makes copies (and exits `1` if any couldn't start), and `kantel delete <sandbox> --yes` erases one for good. `stop`, `start`, `resume`, `recover`, `restart` and `delete` take several: `kantel stop web api worker`.
 
-A running sandbox's base image is never changed under it. Where the deployment tracks base images (experimental), `kantel info` says when a sandbox's is outdated and whether security fixes wait, and `kantel restart <sandbox> --latest --yes` restarts it on the latest. Its disk and [exposed ports](/sandboxes/public-ports/) are kept; its running programs end and its memory is lost, so without `--yes` the command says so and does nothing.
+`kantel restart <sandbox>` stops a sandbox and starts it again: its files and [exposed ports](/sandboxes/public-ports/) stay, its running programs end. A paused one is refused, since a restart would lose its memory.
+
+A restart keeps the base image the sandbox has, as a running sandbox's is never changed under it. Where the deployment tracks base images (experimental), `kantel info` says when a sandbox's is outdated and whether security fixes wait, and `kantel restart <sandbox> --latest --yes` restarts it on the latest. Its disk and exposed ports are kept; its running programs end and its memory is lost, a paused one's too, so without `--yes` the command says so and does nothing.
 
 A command that erases something for good needs `--yes` (or `-y`): `delete`, `snapshot rm`, `env delete` and `org delete`, and so does `hosts rm`; `files rm` deletes a directory only with `-r`. Without it they change nothing, say what to run and exit `2`, at a terminal and in a script alike. `snapshot rm` and `env delete` didn't need it in earlier releases, so add it to scripts that use them; those releases refuse the flag as unknown.
 
@@ -261,15 +263,15 @@ Push also leaves credentials behind, at any depth, and names each one it skips o
 
 ### Syncing a git checkout
 
-When the sandbox already has a clone of your repository, such as one made from a [saved snapshot](/snapshots/saved/) with its dependencies installed and its build caches warm, `kantel sync <sandbox> --git` sends only the difference. Push sends every file, which takes minutes on a monorepo of 20,000 ([#726](https://github.com/lleverage-ai/kantel/issues/726)); sync sends one patch against the commit the clone started from:
+When the sandbox already has a clone of your repository, such as one made from a [saved snapshot](/snapshots/saved/) with its dependencies installed and its build caches warm, `kantel sync <sandbox>` sends only the difference. Push sends every file, which takes minutes on a monorepo of 20,000 ([#726](https://github.com/lleverage-ai/kantel/issues/726)); sync sends one patch against the commit the clone started from:
 
 ```sh
-kantel sync sbx_g2yy5jhyqr --git                                # this repository, to /home/user/<its name>
-kantel sync sbx_g2yy5jhyqr ~/src/app --git --to /srv/app       # another repository, to another clone
+kantel sync sbx_g2yy5jhyqr                            # this repository, to /home/user/<its name>
+kantel sync sbx_g2yy5jhyqr ~/src/app --to /srv/app    # another repository, to another clone
 ```
 
 ```
-Synced /home/user/lleverage in sbx_g2yy5jhyqr (467 files changed: a 2.5 MiB patch, 812 KiB sent) on 9540593c20 (.kantel-base-sha) in 2.4 s. Both trees are 24ec943e03.
+Synced /home/user/lleverage in sbx_g2yy5jhyqr (467 files changed: a 2.5 MiB patch, 812 KiB sent) on 9540593c20 (.kantel-base-sha) in 2.4s. Both trees are 24ec943e03.
 ```
 
 The commit it diffs against, the base, is the first of:
@@ -329,16 +331,16 @@ An environment is named by its name or its `env_…` ID.
 In a project, run:
 
 ```sh
-kantel init
+kantel agent setup
 ```
 
-It writes Kantel's block into `AGENTS.md` (read by Codex, pi and Cursor) and `CLAUDE.md` (Claude Code), replacing an older one and leaving the rest of each file alone, and installs a `kantel` skill in `.agents/skills/kantel/` (Codex and pi) and `.claude/skills/kantel/` (Claude Code). They tell the agent when to use a sandbox and how, with the commands on this page. `--for claude` (or `codex`, `pi`) limits it to those agents, and `--global` installs the skill under your home for every project, without the `.md` files. Nothing it writes holds a key: the agent uses your sign-in, or a key of its own in `KANTEL_API_KEY`:
+For each coding agent it finds on this computer, it writes Kantel's block into `AGENTS.md` (read by Codex, pi and Cursor) or `CLAUDE.md` (Claude Code), replacing an older one and leaving the rest of each file alone, installs a `kantel` skill in `.agents/skills/kantel/` (Codex and pi) or `.claude/skills/kantel/` (Claude Code), and registers Kantel's [MCP server](/tools/mcp-server/) where the agent takes one. They tell the agent when to use a sandbox and how, with the commands on this page. `--for claude` (or `codex`, `cursor`, `pi`) names the agents, `--no-mcp` leaves the MCP server out, `--global` sets up every project, without the `.md` files, and `--dry-run` only shows what it would do. Nothing it writes holds a key: the agent uses your sign-in, or a key of its own in `KANTEL_API_KEY`:
 
 ```sh
 kantel key create coding-agent --preset agent --expires-days 30
 ```
 
-For agents that take MCP servers, `kantel agents` prints the setup for Claude Code, Codex and Cursor. See [Use from your coding agent](/coding-agents/).
+To do it by hand, `kantel agent show` prints each agent's setup. See [Use from your coding agent](/coding-agents/).
 
 ## Output for scripts
 
@@ -362,18 +364,18 @@ When Kantel can't be reached, or a proxy in front of it fails (a 502, 503 or 504
 | --- | --- |
 | Signing in | `login [--key-stdin] [--no-browser] [--wait] [--account-key]`, `logout`, `whoami`, `token list`, `token create [--preset] [--scope]… [--only <account>]…`, `token revoke` |
 | [Accounts and organisations](/accounts/organisations/) | `org list`, `org use <account>`, `org show`, `org create [--visibility] [--use]`, `org join`, `org set`, `org usage [--days]`, `org leave --yes`, `org delete --yes`, `member list`, `member role`, `member rm`, `invite list`, `invite create [--email] [--role]`, `invite revoke` |
-| [Sandboxes](/sandboxes/lifecycle/) | `new [--size S \| --vcpus N --memory GB] [--from <snapshot> \| --template <template>]`, `sizes`, `list [--all] [--mine] [--every-account]`, `info`, `start`, `stop [--pause] [--no-wait]`, `resume`, `recover`, `restart --latest --yes`, `fork [--count N]`, `delete --yes`, `extend <sandbox> <minutes>`, `rename <sandbox> <name>`, `usage` |
+| [Sandboxes](/sandboxes/lifecycle/) | `new [--size S \| --vcpus N --memory GB] [--from <snapshot> \| --template <template>]`, `sizes`, `list [--all] [--mine] [--every-account]`, `info`, `start`, `stop [--pause] [--no-wait]`, `resume`, `recover`, `restart [--latest --yes]`, `fork [--count N]`, `delete --yes`, `extend <sandbox> <minutes>`, `rename <sandbox> <name>`, `usage` |
 | [Commands](/sandboxes/commands-and-files/) | `exec [-d] [--timeout <time>]`, `attach`, `ps`, `kill` |
-| [Files](/sandboxes/commands-and-files/) | `scp [-r]`, `push`, `sync --git`, `files ls`, `files cat`, `files put`, `files get`, `files rm` |
+| [Files](/sandboxes/commands-and-files/) | `scp [-r]`, `push`, `sync`, `files ls`, `files cat`, `files put`, `files get`, `files rm` |
 | [GitHub Actions runners](/sandboxes/github-runners/) | `runners list`, `runners show [github]`: the queue, the runners and why jobs wait |
 | [Ports](/sandboxes/public-ports/), [SSH](/sandboxes/ssh/), [desktop and browser](/sandboxes/desktop-and-browser/) | `host <sandbox> <port>`, `port list`, `port hide`, `ssh`, `desktop`, `browser` |
 | [Snapshots](/snapshots/history/) | `snapshot list`, `info <id or name>`, `take`, `save <sandboxId> <name> [--label k=v]…`, `files`, `rm <id or name> --yes` |
 | [Templates](/concepts/#templates) (experimental) | `template list`: what `kantel new --template` makes microVMs from |
-| [Environments](/sandboxes/environments/) and [egress](/sandboxes/egress-proxy/) | `env list`, `env create`, `env show`, `env delete --yes`, `env set [--protected] [--bind …] [--value-stdin] [--keep-value]`, `env unset`, `env file`, `env file rm`, `env repo add`, `env repo rm`, `env grant`, `env grant rm`, `egress [--denied]`, `grant`, `grant rm` |
+| [Environments](/sandboxes/environments/) and [egress](/sandboxes/egress-proxy/) | `env list [sandbox]`, `env create`, `env show`, `env delete --yes`, `env set [--protected] [--bind …] [--value-stdin] [--keep-value]`, `env unset`, `env file`, `env file rm`, `env repo add`, `env repo rm`, `env grant`, `env grant rm`, `egress [--denied]`, `grant`, `grant rm` |
 | [API keys](/accounts/api-keys/) | `key list`, `key create`, `key rotate`, `key revoke` |
 | [Webhooks](/monitoring/webhooks/), events and [OpenTelemetry](/monitoring/opentelemetry/) | `webhook list`, `webhook create`, `webhook rm`, `webhook test`, `events`, `telemetry get`, `telemetry set`, `telemetry rm` |
 | [Your own hosts](/own-hosts/) (experimental): machines of your own | `hosts add [name]`, `hosts list`, `hosts info`, `hosts drain [--off]`, `hosts rm` |
-| [Coding agents](/coding-agents/) | `init`, `mcp`, `agents` |
+| [Coding agents](/coding-agents/) | `agent setup`, `agent show`, `mcp` |
 | This command | `update [--check] [--version V] [--force]`, `version`, `help`, `completion` |
 
 `kantel key create agent --preset agent` makes a key for a coding agent and prints its secret once. The other presets are `ci`, `read-only` and `admin`; `--scope` picks scopes one by one, `--sandbox` limits the key to one sandbox and `--expires-days` sets when it stops working.

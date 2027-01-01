@@ -73,7 +73,7 @@ func TestAStopNotDoneWithinItsWaitIsNoSuccess(t *testing.T) {
 	client := &api.Client{BaseURL: f.server.URL + "/v1", Token: "ksk_test"}
 	var raw json.RawMessage
 	s, err := stopAndWait(t.Context(), client, "sbx_test1", nil, &raw, time.Millisecond)
-	if s != nil || err == nil || !strings.Contains(err.Error(), "still stopping after 1ms") {
+	if s != nil || err == nil || !strings.Contains(err.Error(), "still stopping after 0s") {
 		t.Fatalf("answered %+v, %v", s, err)
 	}
 }

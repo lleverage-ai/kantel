@@ -111,11 +111,11 @@ Each new sandbox records where it came from in `source.snapshotId`. A snapshot k
 
 ### Bring your branch into one
 
-A sandbox made from a snapshot with a clone of your repository in it, its dependencies installed, only needs the difference from the clone's base commit. `kantel sync --git` sends just that, as one patch, rather than every file as `kantel push` does, which on a large monorepo takes minutes ([#726](https://github.com/lleverage-ai/kantel/issues/726)):
+A sandbox made from a snapshot with a clone of your repository in it, its dependencies installed, only needs the difference from the clone's base commit. `kantel sync` sends just that, as one patch, rather than every file as `kantel push` does, which on a large monorepo takes minutes ([#726](https://github.com/lleverage-ai/kantel/issues/726)):
 
 ```sh
 id=$(kantel new --type microvm --from app-warm --json | jq -r .id)
-kantel sync "$id" --git --to /home/user/app
+kantel sync "$id" --to /home/user/app
 kantel exec "$id" -- 'cd app && pnpm test'
 ```
 

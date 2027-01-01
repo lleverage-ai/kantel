@@ -8,7 +8,7 @@ import (
 	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
 )
 
-// How far behind its base image a sandbox is, and kantel restart --latest, which moves it on.
+// How far behind its base image a sandbox is, and kantel restart, which with --latest moves it on.
 
 // outdatedText is what is said of a base image a newer one is out for, or "" of one that is current or not known.
 func outdatedText(b *api.SandboxBase) string {
@@ -60,25 +60,63 @@ func restartAndWait(ctx context.Context, client *api.Client, id string, raw *jso
 	return onceStarted(ctx, client, sandbox, raw, stateWait)
 }
 
+// stopThenStart restarts a sandbox on the base image it has: stops it, and boots it on its disk. A paused one is refused, as
+// a start refuses it, for the memory it would lose; one that isn't running is only started.
+func stopThenStart(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
+	sandbox, err := client.GetSandbox(c.Ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	stopped := false
+	switch sandbox.State {
+	case api.SandboxStatePaused:
+		return nil, &cli.Hinted{Err: cli.Fail("sandbox " + id + " is paused, and a restart would lose the memory it was paused with"),
+			Hint: pausedHint(id)}
+	case api.SandboxStateRunning:
+		if sandbox, err = stopAndWait(c.Ctx, client, id, nil, raw, stateWait); err != nil || sandbox.State == api.SandboxStateError {
+			return sandbox, err
+		}
+		stopped = true
+	}
+	wait := !c.Bool("no-wait")
+	sandbox, err = client.StartSandbox(c.Ctx, id, api.StartSandboxBody{Wait: &wait, DropMemory: api.Ptr(false)}, api.Raw(raw))
+	if err != nil && stopped {
+		return nil, &cli.Hinted{Err: err, Hint: "It is stopped now. Start it with: kantel start " + id}
+	}
+	if err != nil || !wait {
+		return sandbox, err
+	}
+	return onceStarted(c.Ctx, client, sandbox, raw, stateWait)
+}
+
 func restartCommand() *cli.Command {
 	return &cli.Command{
-		Name: "restart", Summary: "Restart sandboxes on the latest base image (needs --latest and --yes)", Args: SandboxArgs,
+		Name: "restart", Summary: "Stop sandboxes and start them again, on the base image they have or the latest", Args: SandboxArgs,
 		Flags: []cli.Flag{
-			{Name: "latest", Type: cli.Bool, Description: "On the latest base image, with its security fixes"},
-			{Name: "yes", Type: cli.Bool, Short: "y", Description: "Yes, restart it: its programs end and its memory is lost"},
+			{Name: "latest", Type: cli.Bool, Description: "On the latest base image, with its security fixes (needs --yes)"},
+			{Name: "yes", Type: cli.Bool, Short: "y", Description: "Yes, move it to the latest base image: its programs end and its memory is lost"},
 			noWaitFlag,
 		},
-		Details: "A running sandbox's base image is never changed under it: kantel info says when it is outdated, and this\n" +
-			"moves it on. It saves the sandbox's disk, stops it and boots it on that disk with the latest base image. Its\n" +
-			"files and exposed ports stay; its running programs end, and its memory is lost, a paused one's too. It is\n" +
-			"refused, and the sandbox left as it was, where its host doesn't have the latest base image yet.\n\n" +
-			"kantel stop and then kantel start restarts one on the base image it has.",
-		Examples: []cli.Example{{What: "Move a sandbox to the latest base image", Line: "kantel restart sbx_4kq9x2mt --latest --yes"}},
+		Details: "It stops a sandbox and boots it again on its disk: its files and exposed ports stay, and its running\n" +
+			"programs end. A stopped one is started. A paused one is refused, as it would lose its memory: kantel resume\n" +
+			"carries it on. One that isn't answering is for kantel recover.\n\n" +
+			"A running sandbox's base image is never changed under it: kantel info says when it is outdated, and\n" +
+			"--latest --yes moves it on. It saves the sandbox's disk, stops it and boots it on that disk with the latest\n" +
+			"base image. Its files and exposed ports stay; its running programs end, and its memory is lost, a paused\n" +
+			"one's too. It is refused, and the sandbox left as it was, where its host doesn't have the latest base image\n" +
+			"yet.",
+		Examples: []cli.Example{
+			{What: "Restart a sandbox", Line: "kantel restart sbx_4kq9x2mt"},
+			{What: "Move a sandbox to the latest base image", Line: "kantel restart sbx_4kq9x2mt --latest --yes"},
+		},
 		Run: func(c *cli.Context) error {
-			if !c.Bool("latest") || !c.Bool("yes") {
+			if !c.Bool("latest") {
+				return eachSandbox(c, "Restarting", stopThenStart)
+			}
+			if !c.Bool("yes") {
 				return cli.Usage("a restart on the latest base image ends a sandbox's running programs and loses " +
-					"its memory; the files on its disk stay. To do it, run: " + commandFor("kantel restart", c.Typed, "--latest", "--yes") +
-					" (kantel stop and then kantel start keeps the base image it has)")
+					"its memory, a paused one's too; the files on its disk stay. To do it, run: " + commandFor("kantel restart", c.Typed, "--latest", "--yes") +
+					" (" + commandFor("kantel restart", c.Typed) + " keeps the base image it has)")
 			}
 			return eachSandbox(c, "Restarting", func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
 				if c.Bool("no-wait") {

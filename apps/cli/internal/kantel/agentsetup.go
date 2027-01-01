@@ -1,10 +1,10 @@
 package kantel
 
 // `kantel agent setup`: one command that sets up the coding agents on this computer to use Kantel. For each agent it
-// installs the kantel skill and Kantel's block in AGENTS.md or CLAUDE.md, as kantel init does, and registers Kantel's
-// MCP server: through the agent's own CLI where it has one (claude mcp add, codex mcp add), or in its mcp.json
-// (Cursor). It plans first, so --dry-run shows every file and command and changes nothing, and a second run finds
-// nothing to change. Nothing it writes holds a key: the MCP server uses kantel's own sign-in.
+// installs the kantel skill and Kantel's block in AGENTS.md or CLAUDE.md, and registers Kantel's MCP server: through the
+// agent's own CLI where it has one (claude mcp add, codex mcp add), or in its mcp.json (Cursor). It plans first, so
+// --dry-run shows every file and command and changes nothing, and a second run finds nothing to change. Nothing it writes
+// holds a key: the MCP server uses kantel's own sign-in.
 
 import (
 	"bufio"
@@ -664,9 +664,9 @@ func agentSetupCommand() *cli.Command {
 			"  Cursor       AGENTS.md block, .cursor/mcp.json (or ~/.cursor/mcp.json), its other servers kept\n" +
 			"  pi           AGENTS.md block, .agents/skills/kantel (pi has no MCP: it runs kantel)\n\n" +
 			"It sets up this project unless --global, which installs the skill under your home and registers the\n" +
-			"MCP server for every project, skipping the .md files, as kantel init --global does. Anything outside\n" +
-			"this project needs --yes, or a yes when it asks at a terminal. Run again, it changes nothing that is\n" +
-			"already set up, and says so.\n\n" +
+			"MCP server for every project, skipping the .md files. Anything outside this project needs --yes, or\n" +
+			"a yes when it asks at a terminal. Run again, it changes nothing that is already set up, and says so.\n" +
+			"kantel agent show prints the setup instead, to do by hand.\n\n" +
 			"Nothing it writes holds a key. The MCP server uses kantel's own sign-in (kantel login), and gets\n" +
 			"KANTEL_URL only when Kantel isn't at " + cli.DefaultURL + ". To give an agent a scoped key of\n" +
 			"its own instead: " + agentKeyCommand + ", and set KANTEL_API_KEY where it runs.",

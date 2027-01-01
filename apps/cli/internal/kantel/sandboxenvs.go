@@ -10,7 +10,7 @@ import (
 	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
 )
 
-// A sandbox's environments, in the "Environments and egress" section: kantel env list --sandbox, and attaching or
+// A sandbox's environments, in the "Environments and egress" section: kantel env list <sandbox>, and attaching or
 // detaching one on a sandbox that exists.
 
 const sandboxEnvironmentsDetails = "A sandbox's environments are in order: where two set the same variable, secret file or repo path,\n" +
@@ -19,7 +19,7 @@ const sandboxEnvironmentsDetails = "A sandbox's environments are in order: where
 	"its secret files and repos are set up when the sandbox next runs, and POSITION is what kantel env attach\n" +
 	"--position takes."
 
-// sandboxEnvironmentTable is kantel env list --sandbox, and what attach and detach answer: the sandbox's environments
+// sandboxEnvironmentTable is kantel env list <sandbox>, and what attach and detach answer: the sandbox's environments
 // in order.
 func sandboxEnvironmentTable(c *cli.Context, list api.SandboxEnvironments) string {
 	if len(list.Environments) == 0 {
@@ -178,7 +178,7 @@ func envDetachCommand() *cli.Command {
 					}
 				}
 				if id == "" {
-					return cli.Fail(fmt.Sprintf(`%s has no environment called "%s": kantel env ls --sandbox %s shows its environments`,
+					return cli.Fail(fmt.Sprintf(`%s has no environment called "%s": kantel env list %s shows its environments`,
 						sandbox, ref, sandbox))
 				}
 			}
