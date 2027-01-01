@@ -49,10 +49,11 @@ export function createSnapshotCopyKeeping(
 	const { closed } = options.work;
 	const { ensureHosts, hostMeshAddress } = options.hosts;
 
-	/** A fetch a host is recorded as making (its holder, where this wrote it), and is still to be told of. */
+	/** A fetch a host is recorded as making, and is still to be told of: it is told (`send`), or the record taken back. */
 	interface RecordedFetch {
-		readonly holderId: string | undefined;
 		send(): Promise<void>;
+		/** Answers whether nothing is recorded there then: a fetch it had been asked for before is, or a copy it holds. */
+		takeBack(): Promise<boolean>;
 	}
 
 	/**
@@ -71,8 +72,8 @@ export function createSnapshotCopyKeeping(
 		if (location.holders.length === 0) {
 			throw new KantelError("conflict", "No other host in the host's pool holds that snapshot where it can fetch it");
 		}
-		const holderId = await diskHolders.recordSnapshotFetch(objectId, "disk", hostId, ref);
-		return { holderId, send: () => sync.fetch(hostId, { ...request, ...location }) };
+		const takeBack = await diskHolders.recordSnapshotFetch(objectId, "disk", hostId, ref);
+		return { takeBack, send: () => sync.fetch(hostId, { ...request, ...location }) };
 	}
 
 	const sendSnapshotFetch = async (hostId: string, ref: string) => (await recordFetch(hostId, ref)).send();
@@ -249,10 +250,12 @@ export function createSnapshotCopyKeeping(
 		return { snapshot, hostId, at, fetch };
 	}
 
-	/** Takes back a claim whose host was never asked: it isn't counted there, nor is the host passed over. */
+	/**
+	 * Takes back a claim whose host was never asked, and no more than the claim: what the host was asked for before, or
+	 * holds by now, is still counted there. Nor is the host passed over for it.
+	 */
 	async function withdraw({ snapshot, hostId, at, fetch }: CopyClaim, pass: CopyPass): Promise<void> {
-		pass.usage.get(snapshot.accountId)?.get(hostId)?.delete(snapshot.ref);
-		if (fetch.holderId !== undefined) await store.diskHolders.delete(fetch.holderId);
+		if (await fetch.takeBack()) pass.usage.get(snapshot.accountId)?.get(hostId)?.delete(snapshot.ref);
 		await store.snapshots.update(snapshot.id, (latest) =>
 			latest.copying?.at === at && latest.copying.hostId === hostId
 				? { ...latest, copying: snapshot.copying }

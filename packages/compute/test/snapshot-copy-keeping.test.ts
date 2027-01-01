@@ -246,6 +246,48 @@ describe.each(STORES)("copies claimed by two gateways at once, stored $name", { 
 		expect((await store.snapshots.get("snap_1"))?.copying).toBeUndefined();
 	});
 
+	it.each([
+		["fetching it since it was asked before", "fetching"],
+		["holding it by then", "held"],
+	] as const)("leave a host as it was where they come too late to be asked for: %s", async (_, state) => {
+		const store = await make();
+		await putAccount(store);
+		const clock = { at: Date.UTC(2027, 0, 1) };
+		const hosts = [hostRecord("host_a"), hostRecord("host_b", 5 * GB)];
+		const [slow, other] = [await save(store, 1), await save(store, 2)];
+		// Asked four hours ago, long enough to be asked again.
+		const copying = { hostId: "host_b", at: clock.at - 4 * 3_600_000 };
+		await store.snapshots.update("snap_1", (snapshot) => ({ ...snapshot, copying }));
+		const id = diskHolderId("snapshot", slow, "disk", "host_b");
+		const asked: StoredDiskHolder = {
+			...{ id, kind: "snapshot", objectId: slow, version: "disk", hostId: "host_b", ref: slow },
+			...{ state: "fetching", since: copying.at },
+		};
+		await store.diskHolders.put(asked);
+		const held: StoredDiskHolder = { ...asked, state: "held", since: clock.at, mapDigest: DIGEST };
+		const fetches: string[] = [];
+		let counts = 0;
+		const slowly: ComputeStore = {
+			...store,
+			async countedSnapshotsOf(accountId) {
+				const counted = await store.countedSnapshotsOf(accountId);
+				if (++counts === 2) {
+					expect(await store.diskHolders.get(id)).toMatchObject({ state: "fetching", since: clock.at });
+					clock.at += STICKY_REPORT_GRACE_MS / 2;
+					if (state === "held") await store.diskHolders.put(held);
+				}
+				return counted;
+			},
+		};
+		await gateway(slowly, hosts, clock, fetches).keepCopiesOf([slow, other]);
+		expect(counts).toBe(2);
+		expect(await store.diskHolders.get(id)).toEqual(state === "held" ? held : asked);
+		expect((await store.snapshots.get("snap_1"))?.copying).toEqual(copying);
+		// Still counted there, so there is no room for the other.
+		await gateway(store, hosts, clock, fetches).keepCopiesOf([other]);
+		expect(fetches).toEqual([]);
+	});
+
 	it("are looked for by one gateway each time a pass is due, and by any at once when asked to", async () => {
 		const store = await make();
 		await putAccount(store);

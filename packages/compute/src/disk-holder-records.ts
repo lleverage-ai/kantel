@@ -7,7 +7,7 @@ import type { DiskHoldings } from "./disk-holdings.ts";
 import { versionKey } from "./disk-objects.ts";
 import type { DiskKind } from "./grants.ts";
 import { pagesOf } from "./paging.ts";
-import { type ComputeStore, diskHolderId, type StoredDiskHolder, type StoredHost } from "./store.ts";
+import { type ComputeStore, diskHolderId, replaceRecord, type StoredDiskHolder, type StoredHost } from "./store.ts";
 
 /** How many holders the sweep reads at a time, and the most snapshots it then asks after in one statement. */
 const HOLDERS_PAGE = 500;
@@ -29,9 +29,13 @@ export interface DiskHolderRecords {
 	 * `hostId` is to be told to fetch a saved snapshot's version, a copy of `ref`: it is `fetching` there until its
 	 * reports say it holds it, or the snapshot is deleted, so deleting the snapshot reaches it at once. A fast path only:
 	 * nothing depends on it, as a copy of a snapshot the catalogue has no record of is deleted from whichever host
-	 * reports it (`recordHoldings`). Nothing when it holds it already. Answers the holder's ID when it wrote one.
+	 * reports it (`recordHoldings`). Nothing when it holds it already.
+	 *
+	 * Answers how to take that back, should the host not be told after all: what this wrote alone, and only while nothing
+	 * was written over it (a report may have said the host holds it by then). A fetch recorded there before is so again, as
+	 * the host may still be making it. That answers whether no holder is left there.
 	 */
-	recordSnapshotFetch(objectId: string, version: string, hostId: string, ref: string): Promise<string | undefined>;
+	recordSnapshotFetch(objectId: string, version: string, hostId: string, ref: string): Promise<() => Promise<boolean>>;
 	/** The holders of an object's versions, by version. */
 	holdersOf(kind: DiskKind, objectId: string): Promise<Map<string, StoredDiskHolder[]>>;
 	/** Forgets every holder of an object, or of one of its versions. */
@@ -50,19 +54,28 @@ export function createDiskHolderRecords(options: DiskHolderRecordsOptions): Disk
 	return {
 		async recordSnapshotFetch(objectId, version, hostId, ref) {
 			const id = diskHolderId("snapshot", objectId, version, hostId);
-			if ((await store.diskHolders.get(id))?.state === "held") return undefined;
-			await store.diskHolders.put({
+			const since = now();
+			let before: StoredDiskHolder | undefined;
+			const recorded = await replaceRecord<StoredDiskHolder>(
+				store.diskHolders,
 				id,
-				kind: "snapshot",
-				objectId,
-				version,
-				hostId,
-				state: "fetching",
-				since: now(),
-				ref,
-			});
+				"The snapshot's copies",
+				(existing) => {
+					before = existing;
+					return existing?.state === "held"
+						? existing
+						: { id, kind: "snapshot", objectId, version, hostId, state: "fetching", since, ref };
+				},
+			);
+			if (recorded.state === "held") return async () => false;
 			forgetHost(hostId);
-			return id;
+			const asWritten = (latest: StoredDiskHolder) => latest.state === "fetching" && latest.since === since;
+			return async () => {
+				if (before === undefined) await store.diskHolders.deleteIf(id, asWritten);
+				else await store.diskHolders.update(id, (latest) => (asWritten(latest) ? before : undefined));
+				forgetHost(hostId);
+				return (await store.diskHolders.get(id)) === undefined;
+			};
 		},
 		async recordCommit(kind, objectId, version, hostId) {
 			const holder: StoredDiskHolder = {
