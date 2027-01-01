@@ -178,8 +178,12 @@ func (h *Host) upgrade(ctx context.Context, p proto.UpgradeParams) (proto.Sandbo
 		return h.recorded(p.SandboxID, rec, source, mv)
 	}
 	// Only a microVM's snapshot: an isolate's (its own, perhaps) is no machine to start.
-	if p.From != "" && !mv.HasSnapshot(p.From) {
-		return proto.SandboxInfo{}, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no microVM snapshot %s on this host", p.From)}
+	if p.From != "" {
+		if has, err := mv.HasSnapshot(p.From); err != nil {
+			return proto.SandboxInfo{}, err
+		} else if !has {
+			return proto.SandboxInfo{}, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no microVM snapshot %s on this host", p.From)}
+		}
 	}
 	_, name, err := h.tierOfNamed(p.SandboxID)
 	if err != nil {

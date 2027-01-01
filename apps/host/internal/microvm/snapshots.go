@@ -3,7 +3,9 @@ package microvm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -78,11 +80,18 @@ func (m *Manager) readSnapshot(id string) (snapshotMeta, error) {
 		return snapshotMeta{}, &proto.Error{Code: proto.ErrInvalid, Message: "bad snapshot ID"}
 	}
 	raw, err := os.ReadFile(filepath.Join(m.snapshotDir(id), "meta.json"))
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		return snapshotMeta{}, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no snapshot %s on this host", id)}
 	}
 	var out snapshotMeta
-	return out, json.Unmarshal(raw, &out)
+	if err == nil {
+		err = json.Unmarshal(raw, &out)
+	}
+	if err != nil {
+		// Never not_found, which Kantel takes as proof that its bytes are gone.
+		return snapshotMeta{}, fmt.Errorf("the record of snapshot %s can't be read: %w", id, err)
+	}
+	return out, nil
 }
 
 // SaveSnapshot keeps a sandbox's current state under a name, until it is deleted: live for a running sandbox, from its
@@ -381,7 +390,7 @@ func (m *Manager) DeleteSnapshot(id string) error {
 	m.autoMu.Lock()
 	defer m.autoMu.Unlock()
 	if _, err := m.readSnapshot(id); err != nil {
-		if validID(id) {
+		if proto.IsNotFound(err) {
 			if dropped, derr := m.dropSnapshotFetch(id); dropped {
 				return derr
 			}
