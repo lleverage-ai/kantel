@@ -156,6 +156,15 @@ func TestSaysWhenANewSandboxCouldntStart(t *testing.T) {
 	notContains(t, "fork json", r.Stdout, "Try again")
 }
 
+func TestRenames(t *testing.T) {
+	r := run(t, []string{"rename", "sbx_test1", "lab"}, opts{routes: routes{
+		"PATCH /v1/sandboxes/sbx_test1": func(c call) any { return sandbox(map[string]any{"name": c.Body["name"]}) },
+	}})
+	eq(t, "exit", r.Code, 0)
+	eq(t, "says", r.Stdout, "sbx_test1 is now called lab.\n")
+	eq(t, "body", string(r.Calls[0].Raw), `{"name":"lab"}`)
+}
+
 func TestSuggestsTheCommandAWordIsTriedFor(t *testing.T) {
 	r := run(t, []string{"shell", "sbx_1"}, opts{})
 	eq(t, "exit", r.Code, 2)

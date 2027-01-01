@@ -280,7 +280,7 @@ func TestMCPListsItsTools(t *testing.T) {
 			destructive = append(destructive, jsonAt(tool, "name").(string))
 		}
 	}
-	want := []string{"sandbox_create", "sandbox_list", "sandbox_get", "sandbox_stop", "sandbox_resume", "sandbox_extend", "sandbox_upgrade", "sandbox_fork",
+	want := []string{"sandbox_create", "sandbox_list", "sandbox_get", "sandbox_stop", "sandbox_resume", "sandbox_extend", "sandbox_rename", "sandbox_upgrade", "sandbox_fork",
 		"sandbox_delete", "sandbox_exec", "command_get", "command_list", "command_kill", "file_read", "file_write", "file_list",
 		"port_expose", "snapshot_save", "snapshot_list", "browser_open", "desktop_open"}
 	eq(t, "tools", strings.Join(names, " "), strings.Join(want, " "))
@@ -990,6 +990,42 @@ func TestMCPExtendsAndRecovers(t *testing.T) {
 	contains(t, "recovered", recovered.text, "Sandbox sbx_mcp1 is error: No room")
 	eq(t, "recover body", string(f.Calls()[1].Raw), `{"wait":true}`)
 	eq(t, "recover call", f.Lines()[1], "POST /v1/sandboxes/sbx_mcp1/recover")
+}
+
+// The machine asked for is the one the CLI's --vcpus, --memory and --disk ask for, on a create and an upgrade alike.
+func TestMCPTakesAMachinesShape(t *testing.T) {
+	rs := mcpRoutes(&atomic.Int64{})
+	rs["POST /v1/sandboxes/sbx_mcp1/upgrade"] = func(call) any { return mcpSandbox(nil) }
+	rs["PATCH /v1/sandboxes/sbx_mcp1"] = func(call) any { return mcpSandbox(map[string]any{"name": "lab"}) }
+	f := newFake(t, rs)
+	fixture := &mcpFixture{server: newMCPServer(&api.Client{BaseURL: f.server.URL + "/v1", Token: "ksk_test"}, "", "", nil), fake: f}
+	said := func(tool string, args map[string]any) string {
+		return resultOf(t, fixture.handle(t, toolCall(1, tool, args), nil)).text
+	}
+	said("sandbox_create", map[string]any{"type": "microvm", "vcpus": 8, "memoryGb": 16, "diskGb": 60})
+	said("sandbox_create", map[string]any{"type": "microvm", "size": "large", "diskGb": 60})
+	said("sandbox_upgrade", map[string]any{"sandboxId": "sbx_mcp1", "vcpus": 1, "memoryGb": 0.5})
+	contains(t, "renamed", said("sandbox_rename", map[string]any{"sandboxId": "sbx_mcp1", "name": "lab"}), "Sandbox sbx_mcp1 is now called lab.")
+	var bodies []string
+	for _, c := range f.Calls() {
+		bodies = append(bodies, string(c.Raw))
+	}
+	eq(t, "bodies", strings.Join(bodies, "\n"), `{"resources":{"diskGb":60,"memoryMb":16384,"vcpus":8},"type":"microvm","wait":true}
+{"resources":{"diskGb":60},"size":"large","type":"microvm","wait":true}
+{"resources":{"memoryMb":512,"vcpus":1},"wait":true}
+{"name":"lab"}`)
+
+	for want, args := range map[string]map[string]any{
+		"give vcpus and memoryGb together":           {"vcpus": 8},
+		"give size, or vcpus and memoryGb, not both": {"vcpus": 8, "memoryGb": 16, "size": "large"},
+		"memoryGb must be a number":                  {"vcpus": 8, "memoryGb": "16"},
+		"memoryGb must be more than 0":               {"vcpus": 8, "memoryGb": 0},
+		"vcpus must be a whole number":               {"vcpus": 1.5, "memoryGb": 16},
+	} {
+		args["type"] = "microvm"
+		contains(t, "refused", said("sandbox_create", args), want)
+	}
+	eq(t, "nothing sent", len(f.Calls()), 4)
 }
 
 func TestMCPCreatesWithEnvironments(t *testing.T) {
