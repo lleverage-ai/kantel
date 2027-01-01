@@ -258,28 +258,60 @@ func TestARequestEndsWithItsSandboxsConnection(t *testing.T) {
 	})
 }
 
+// stopSending closes the client's side of the connection conn is made over.
+func stopSending(conn net.Conn) {
+	for {
+		over, ok := conn.(interface{ NetConn() net.Conn })
+		if !ok {
+			closeWrite(conn)
+			return
+		}
+		conn = over.NetConn()
+	}
+}
+
 // A sandbox that has said it will send no more still gets its answer: one slow to begin, and then a slow one.
 func TestASandboxThatHasClosedItsSideIsAnswered(t *testing.T) {
 	eachUploader(t, func(t *testing.T, u uploader) {
 		_, conn, r := u.open(t, func(w http.ResponseWriter, req *http.Request) {
 			_, _ = io.Copy(io.Discard, req.Body)
 			// Longer than lookEvery, and in all than bodyWait.
-			time.Sleep(testWait / 2)
-			for range 4 {
+			for range 6 {
+				time.Sleep(testWait / 4)
 				_, _ = io.WriteString(w, "part ")
 				w.(http.Flusher).Flush()
-				time.Sleep(testWait / 2)
 			}
 		})
 		_, _ = io.WriteString(conn, "1\r\na\r\n0\r\n\r\n")
-		closeWrite(conn)
+		stopSending(conn)
 		res, err := http.ReadResponse(r, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if body, err := io.ReadAll(res.Body); err != nil || string(body) != "part part part part " {
+		if body, err := io.ReadAll(res.Body); err != nil || string(body) != strings.Repeat("part ", 6) {
 			t.Fatalf("%q %v", body, err)
 		}
+	})
+}
+
+// One that has, and takes none of its answer, looks as one that has gone does: its request ends, though a write of the
+// answer waits for it.
+func TestASandboxThatHasClosedItsSideAndTakesNothingIsGivenUpOn(t *testing.T) {
+	eachUploader(t, func(t *testing.T, u uploader) {
+		gone := make(chan error, 1)
+		env, conn, _ := u.open(t, func(w http.ResponseWriter, req *http.Request) {
+			_, _ = io.Copy(io.Discard, req.Body)
+			for req.Context().Err() == nil {
+				if _, err := io.WriteString(w, strings.Repeat("x", 64<<10)); err != nil {
+					break
+				}
+			}
+			gone <- nil
+		})
+		_, _ = io.WriteString(conn, "1\r\na\r\n0\r\n\r\n")
+		stopSending(conn)
+		_ = ended(t, "the request", gone)
+		env.recordsAtLeast(1)
 	})
 }
 

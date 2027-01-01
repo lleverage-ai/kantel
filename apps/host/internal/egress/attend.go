@@ -184,6 +184,8 @@ func (a *attended) look() {
 			a.taken, a.takenAt = taken, time.Now()
 		} else if time.Since(a.takenAt) >= a.wait {
 			a.cancel(context.Canceled)
+			// A write of its answer may be waiting for it.
+			_ = a.client.SetWriteDeadline(time.Unix(1, 0))
 			return
 		}
 	}
