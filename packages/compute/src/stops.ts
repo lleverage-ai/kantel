@@ -14,7 +14,14 @@ import { pooled } from "./pools.ts";
 import { pausedMemoryGone, type SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import { madeOnOf, type Snapshots } from "./snapshots.ts";
-import { failedStopOutcome, type StopAsked, type StopDone, type StopFailed, stopOutcome } from "./stop-outcomes.ts";
+import {
+	failedStopOutcome,
+	nothingToStop,
+	type StopAsked,
+	type StopDone,
+	type StopFailed,
+	stopOutcome,
+} from "./stop-outcomes.ts";
 import type { ComputeStore, StoredSandbox, StoredSnapshot } from "./store.ts";
 import { inTurns, randomId } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
@@ -48,7 +55,7 @@ export interface StopOptions {
 	readonly actor?: Principal;
 	/** Only while this holds is it moved to `stopping`. */
 	readonly still?: (current: StoredSandbox) => boolean;
-	/** The sweep's kind: one its host didn't answer is left running, for a later sweep, not in `error`. */
+	/** The sweep's kind: one its host didn't answer is left as it was, for a later sweep. */
 	readonly handBack?: boolean;
 }
 
@@ -446,23 +453,28 @@ export function createStops(options: StopsOptions): Stops {
 		const outcomeOn = (current: StoredSandbox | undefined) =>
 			failedStopOutcome({ was }, { ...failed, owed: handBack || current?.stopFor !== undefined });
 		const outcome = outcomeOn(await store.sandboxes.get(stopping.id).catch(() => undefined));
+		const settled = nothingToStop(failed) ? { stopFor: undefined } : {};
 		if (outcome === "error") {
 			// Of the record as this is written, too: one that came to be owed only just now, or that couldn't be read above,
 			// keeps its claim instead, for the sweep.
-			await fail(stopping.id, failed.error, "stopping", (current) => ours(current) && outcomeOn(current) === "error");
+			const still = (current: StoredSandbox) => ours(current) && outcomeOn(current) === "error";
+			await fail(stopping.id, failed.error, "stopping", still, () => settled);
 			return false;
 		}
-		if (outcome === "running") {
+		if (outcome === "handed back") {
+			const errored = was.state === "error";
 			await transition(
 				stopping.id,
 				"stopping",
 				(current) => ({
 					...current,
-					state: "running",
+					...settled,
+					state: errored ? "error" : "running",
 					runs: was.runs,
 					stopsAt: was.stopsAt,
+					...(errored ? { placementReason: was.placementReason, stopAsked: undefined } : {}),
 					// The same machine: its guest agent's health (and why) as the stop found it.
-					reason: current.health === "unresponsive" ? current.reason : undefined,
+					reason: errored ? was.reason : current.health === "unresponsive" ? current.reason : undefined,
 				}),
 				ours,
 			);

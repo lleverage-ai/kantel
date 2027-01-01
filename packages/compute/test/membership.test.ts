@@ -722,6 +722,108 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 		},
 	);
 
+	describe("one whose machine runs on in error, its pause having failed", () => {
+		/** Ann's private microVM, in `error` by a pause its host couldn't make, and what its host does with stops since. */
+		async function failedPause() {
+			const made = await setup();
+			const { store, backend, clock, gateway, org, ann } = made;
+			const sandbox = await ann.createSandbox({
+				account: org.id,
+				visibility: "private",
+				type: "microvm",
+				autoStopMinutes: null,
+				wait: true,
+			});
+			const host = { stops: 0, connected: true, answer: undefined as KantelError | undefined };
+			const gone = gateway(
+				{},
+				{
+					hostConnected: async () => host.connected,
+					capabilities: async () => {
+						const known = await backend.capabilities();
+						return { ...known, hosts: known.hosts.map((each) => ({ ...each, connected: host.connected })) };
+					},
+					stop: async (...asked) => {
+						host.stops++;
+						if (host.answer !== undefined) throw host.answer;
+						return backend.stop(...asked);
+					},
+				},
+			);
+			host.answer = new KantelError("unavailable", "Its memory couldn't be written");
+			await gone.ann.stopSandbox(sandbox.id, { keepMemory: true });
+			await gone.api.service.idle();
+			const stored = async () => (await store.sandboxes.get(sandbox.id)) ?? expect.fail("no sandbox");
+			expect((await stored()).state).toBe("error");
+			host.stops = 0;
+			const later = () => sweepLater(clock, gone.api);
+			return { ...made, ...gone, host, id: sandbox.id, stored, later };
+		}
+		const away = () => new KantelError("unavailable", "The host is away");
+
+		it("is stopped as its person leaves, its disk kept", async () => {
+			const { store, org, tom, api, host, stored } = await failedPause();
+			host.answer = undefined;
+			await tom.removeMember(org.id, "usr_ann");
+			await api.service.idle();
+			const { state, reason, latestSnapshotId } = await stored();
+			expect({ state, reason }).toEqual({ state: "stopped", reason: "Its person left the organisation" });
+			expect((await store.snapshots.get(latestSnapshotId ?? ""))?.state).toBe("ready");
+			expect(await store.departures.list()).toEqual([]);
+		});
+
+		it("is owed the stop while its host is away or refuses it, and says no more of it than it did", async () => {
+			const { org, tom, api, host, id, stored, later } = await failedPause();
+			const { reason } = await stored();
+			Object.assign(host, { connected: false, answer: away() });
+			await tom.removeMember(org.id, "usr_ann");
+			await api.service.idle();
+			expect(await stored()).toMatchObject({ state: "error", reason });
+			for (let sweep = 0; sweep < 3; sweep++) await later();
+			expect(host.stops).toBe(1);
+			Object.assign(host, { connected: true, answer: new KantelError("conflict", "It is starting") });
+			await later();
+			expect(host.stops).toBe(2);
+			// Not at every sweep.
+			await api.service.sweep();
+			await api.service.idle();
+			expect(host.stops).toBe(2);
+			expect(await stored()).toMatchObject({ state: "error", reason });
+			host.answer = undefined;
+			await later();
+			expect((await stored()).state).toBe("stopped");
+			const said = (await tom.listEvents({ account: org.id, sandboxId: id })).items.map((event) => event.type);
+			expect(said.filter((type) => type === "sandbox.error")).toHaveLength(1);
+		});
+
+		it.each(["has none of it", "is revoked"] as const)("is owed nothing once its host %s", async (how) => {
+			const { store, org, tom, api, host, stored, later } = await failedPause();
+			Object.assign(host, { connected: false, answer: away() });
+			await tom.removeMember(org.id, "usr_ann");
+			await api.service.idle();
+			expect((await stored()).stopFor).toBeDefined();
+			if (how === "is revoked") {
+				await store.hosts.update((await stored()).hostId ?? "", (current) => ({ ...current, state: "revoked" }));
+			} else Object.assign(host, { connected: true, answer: new KantelError("not_found", "No such sandbox") });
+			await later();
+			expect(await stored()).toMatchObject({ state: "error" });
+			expect((await stored()).stopFor).toBeUndefined();
+		});
+
+		it("is left running once its person is back and has started it", async () => {
+			const { org, tom, ann, api, join, host, id, stored, later } = await failedPause();
+			Object.assign(host, { connected: false, answer: away() });
+			await tom.removeMember(org.id, "usr_ann");
+			await api.service.idle();
+			Object.assign(host, { connected: true, answer: undefined, stops: 0 });
+			await join();
+			await ann.startSandbox(id, { wait: true });
+			for (let sweep = 0; sweep < 3; sweep++) await later();
+			expect((await stored()).state).toBe("running");
+			expect(host.stops).toBe(0);
+		});
+	});
+
 	it("stops one its person was stopping as they left, though the store fails with its host away", async () => {
 		const { store, clock, gateway, org, api, tom, ann } = await setup();
 		const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
@@ -898,13 +1000,14 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 				upgrade: () => racing.ann.upgradeSandbox(theirs.id, {}),
 				move: () => racing.ann.moveSandbox(theirs.id, {}),
 			};
-			expect((await failure(calls[how]())).code).toBe("forbidden");
+			// One in `error` was tried to be stopped as they left, its machine perhaps running: its recovery finds it changed.
+			expect((await failure(calls[how]())).code).toBe(how === "recovery" ? "conflict" : "forbidden");
 			await racing.api.service.idle();
 			await sweepLater(clock, api);
 			expect(gone).toBe(true);
 			expect(booted).toBe(0);
 			const after = await store.sandboxes.get(theirs.id);
-			const { lifecycle: _was, egressRevision: _revision, ...kept } = before ?? {};
+			const { lifecycle: _was, egressRevision: _revision, stopClaimedAt: _claimed, ...kept } = before ?? {};
 			expect(after).toMatchObject(kept);
 			expect(after?.booting).toBeUndefined();
 		},
