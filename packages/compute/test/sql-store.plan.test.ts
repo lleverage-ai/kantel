@@ -105,7 +105,7 @@ const READS: readonly Read[] = [
 		kind: "sandboxes",
 		where: { accountId: "acc_a" },
 		anyOf: { state: LISTED },
-		index: "compute_api_records_by_account_state",
+		index: "compute_api_records_sandboxes_by_account_state",
 		fields: 2,
 	},
 	{
@@ -113,21 +113,21 @@ const READS: readonly Read[] = [
 		kind: "sandboxes",
 		where: { accountId: "acc_a", ownerUserId: "usr_1" },
 		anyOf: { state: LISTED },
-		index: "compute_api_records_by_account_state",
+		index: "compute_api_records_sandboxes_by_account_state",
 		fields: 2,
 	},
 	{
 		name: "an API key by its secret's hash (every call signed in with one)",
 		kind: "apiKeys",
 		where: { secretHash: "hash_7" },
-		index: "compute_api_records_by_secret_hash",
+		index: "compute_api_records_api_keys_by_secret_hash",
 		fields: 1,
 	},
 	{
 		name: "a personal token by its secret's hash (every call signed in with one)",
 		kind: "personalTokens",
 		where: { secretHash: "pat_7" },
-		index: "compute_api_records_by_secret_hash",
+		index: "compute_api_records_personal_tokens_by_secret_hash",
 		fields: 1,
 	},
 	{
@@ -232,14 +232,14 @@ const READS: readonly Read[] = [
 		name: "a sandbox's snapshots",
 		kind: "snapshots",
 		where: { sandboxId: "sbx_3" },
-		index: "compute_api_records_by_sandbox",
+		index: "compute_api_records_snapshots_by_sandbox_kind_state",
 		fields: 1,
 	},
 	{
 		name: "an account's snapshots by kind (listSnapshots)",
 		kind: "snapshots",
 		where: { accountId: "acc_a", kind: "saved" },
-		index: "compute_api_records_snapshots_by_account_kind",
+		index: "compute_api_records_snapshots_by_account_kind_created",
 		fields: 2,
 	},
 	{
@@ -260,14 +260,14 @@ const READS: readonly Read[] = [
 		name: "a sandbox's commands",
 		kind: "commands",
 		where: { sandboxId: "sbx_3" },
-		index: "compute_api_records_by_sandbox",
+		index: "compute_api_records_commands_by_sandbox_state",
 		fields: 1,
 	},
 	{
 		name: "a host's disk holders (each capacity report)",
 		kind: "diskHolders",
 		where: { hostId: "host_2" },
-		index: "compute_api_records_by_host",
+		index: "compute_api_records_disk_holders_by_host",
 		fields: 1,
 	},
 ];
@@ -445,7 +445,7 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 		await store.sandboxRuns?.("acc_a", 1_000, { limit: 10 });
 		expect(reads).toHaveLength(2);
 		for (const [index, seek] of [
-			"compute_api_records_by_account_state (kind=? AND <expr>=? AND <expr>=?)",
+			"compute_api_records_sandboxes_by_account_state (kind=? AND <expr>=? AND <expr>=?)",
 			"compute_api_records_sandboxes_deleted_by_last_run (kind=? AND <expr>=? AND <expr>>?)",
 		].entries()) {
 			const read = reads[index];
