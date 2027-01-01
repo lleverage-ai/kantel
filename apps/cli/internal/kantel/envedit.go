@@ -3,6 +3,7 @@ package kantel
 // Finding an environment, and editing its lists.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,32 +23,50 @@ func environmentIDOf(c *cli.Context, client *api.Client, ref string) (string, er
 	if strings.HasPrefix(ref, "env_") {
 		return ref, nil
 	}
-	account, err := AccountPtr(c)
+	environment, err := environmentNamed(c, client, ref, nil)
 	if err != nil {
 		return "", err
 	}
-	list, err := client.ListEnvironments(c.Ctx, &api.ListEnvironmentsQuery{Account: account})
-	if err != nil {
-		return "", err
-	}
-	for _, e := range list.Items {
-		if e.Name == ref {
-			return e.ID, nil
-		}
-	}
-	return "", cli.Fail(`there is no environment called "` + ref + `": kantel env list shows them`)
+	return environment.ID, nil
 }
 
+// loadEnvironment is the environment ref is the ID or the name of, in one call: the list a name is found in has each
+// whole. raw, where it isn't nil, is set to it as Kantel answered it.
 func loadEnvironment(c *cli.Context, client *api.Client, ref string, raw *json.RawMessage) (*api.Environment, error) {
-	id, err := environmentIDOf(c, client, ref)
-	if err != nil {
-		return nil, err
+	if !strings.HasPrefix(ref, "env_") {
+		return environmentNamed(c, client, ref, raw)
 	}
 	var opts []api.CallOption
 	if raw != nil {
 		opts = append(opts, api.Raw(raw))
 	}
-	return client.GetEnvironment(c.Ctx, id, opts...)
+	return client.GetEnvironment(c.Ctx, ref, opts...)
+}
+
+func environmentNamed(c *cli.Context, client *api.Client, name string, raw *json.RawMessage) (*api.Environment, error) {
+	account, err := AccountPtr(c)
+	if err != nil {
+		return nil, err
+	}
+	var answer json.RawMessage
+	list, err := client.ListEnvironments(c.Ctx, &api.ListEnvironmentsQuery{Account: account}, api.Raw(&answer))
+	if err != nil {
+		return nil, err
+	}
+	for i := range list.Items {
+		if list.Items[i].Name != name {
+			continue
+		}
+		if raw != nil {
+			var each struct{ Items []json.RawMessage }
+			if err := json.Unmarshal(answer, &each); err != nil {
+				return nil, err
+			}
+			*raw = each.Items[i]
+		}
+		return &list.Items[i], nil
+	}
+	return nil, cli.Fail(`there is no environment called "` + name + `": kantel env list shows them`)
 }
 
 // readStdin is everything on stdin.
@@ -206,18 +225,22 @@ const NoProtectedValues = "this deployment doesn't support protected variables o
 
 // protectedValuesOffered is whether the deployment keeps protected variables and secret files, as GET /v1/whoami says:
 // false only when it says so. An older deployment that doesn't say, or a failed read, is nil, and the write is tried.
-func protectedValuesOffered(c *cli.Context, client *api.Client) *bool {
-	caller, err := client.GetCaller(c.Ctx)
+func protectedValuesOffered(ctx context.Context, client *api.Client, opts ...api.CallOption) *bool {
+	caller, err := client.GetCaller(ctx, opts...)
 	if err != nil {
 		return nil
 	}
 	return caller.ProtectedValues
 }
 
-// requireProtectedValues refuses, before anything is written, a protected value the deployment would refuse.
-func requireProtectedValues(c *cli.Context, client *api.Client) error {
-	if offered := protectedValuesOffered(c, client); offered != nil && !*offered {
-		return cli.Fail(NoProtectedValues)
+// onceProtected is what find finds, or a refusal where the deployment keeps no protected values, whatever find says:
+// both are asked at once, before a secret is read or sent.
+func onceProtected[T any](c *cli.Context, client *api.Client, find func() (T, error)) (T, error) {
+	offered := make(chan *bool, 1)
+	go func() { offered <- protectedValuesOffered(c.Ctx, client) }()
+	found, err := find()
+	if keeps := <-offered; keeps != nil && !*keeps {
+		return found, cli.Fail(NoProtectedValues)
 	}
-	return nil
+	return found, err
 }
