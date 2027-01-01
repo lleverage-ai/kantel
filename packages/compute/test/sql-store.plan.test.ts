@@ -2338,12 +2338,14 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		expect(listed[0]?.stdout).toBe("hello\u0000world\uD800end");
 
 		// Environments, templates and pools also use `compute_api_jsonb(data)` in their unique indexes,
-		// so escaped NULs and lone surrogates in values or names write, read back verbatim and enforce uniqueness.
+		// so escaped NULs and lone surrogates in values or names write, read back verbatim and enforce uniqueness. A
+		// backslash between two is escaped itself, and text that only looks like an escape stays as it is.
+		const odd = "\u0000\uD800, \u0000\\\u0000, \uD800\\\uD800, \\u0000";
 		await store.environments.put({
 			id: "env_bin",
 			accountId: "acc_bin",
 			name: "env-\u0000-\uD800",
-			variables: [{ name: "SECRET", protected: false, value: "v\u0000\uD800", bindings: [], updatedAt: 1000 }],
+			variables: [{ name: "SECRET", protected: false, value: odd, bindings: [], updatedAt: 1000 }],
 			files: [],
 			repos: [],
 			grants: [],
@@ -2354,7 +2356,7 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		const listedEnvs = await store.environments.list({ accountId: "acc_bin", name: "env-\u0000-\uD800" });
 		expect(listedEnvs.map((e) => e.id)).toEqual(["env_bin"]);
 		expect(listedEnvs[0]?.name).toBe("env-\u0000-\uD800");
-		expect(listedEnvs[0]?.variables[0]?.value).toBe("v\u0000\uD800");
+		expect(listedEnvs[0]?.variables[0]?.value).toBe(odd);
 		await expect(
 			store.environments.insert({
 				...listedEnvs[0]!,
@@ -2366,19 +2368,19 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 			id: "tpl_bin",
 			accountId: "acc_bin",
 			name: "tpl-\u0000-\uD800",
-			description: "desc\u0000\uD800",
+			description: odd,
 			version: 1,
 			cacheEpoch: 1,
 			ownerUserId: "usr_bin",
 			createdBy: { kind: "user", id: "usr_bin", name: "Bin" },
-			spec: { env: { K: "v\u0000\uD800" } },
+			spec: { env: { K: odd } },
 			createdAt: 1000,
 			updatedAt: 1000,
 		});
 		const listedTemplates = await store.templates.list({ accountId: "acc_bin", name: "tpl-\u0000-\uD800" });
 		expect(listedTemplates.map((t) => t.id)).toEqual(["tpl_bin"]);
 		expect(listedTemplates[0]?.name).toBe("tpl-\u0000-\uD800");
-		expect(listedTemplates[0]?.description).toBe("desc\u0000\uD800");
+		expect(listedTemplates[0]?.description).toBe(odd);
 		await expect(
 			store.templates.insert({
 				...listedTemplates[0]!,

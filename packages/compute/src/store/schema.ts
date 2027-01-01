@@ -14,6 +14,8 @@ const MIGRATE_LOCK = "SELECT pg_advisory_xact_lock(7316102020)";
  * `\u0000` (`22P05`) or lone UTF-16 surrogates (`22P02`) replaces only those invalid escape sequences with U+FFFD so
  * clean metadata fields (`accountId`, `sandboxId`, `state`, timestamps) stay indexed and queryable while the raw
  * `data` TEXT column stays untouched. Falls back to NULL if `raw` is not JSON at all, so writes never fail.
+ * Its pattern is an escape with a whole number of escaped backslashes before it, and no backslash before those; `chr(63)`
+ * is a question mark, which a driver would take for a placeholder.
  *
  * Not for parallel plans: catching an error starts a subtransaction, which Postgres before 17 refuses in one, so a
  * query it chose such a plan for would fail.
@@ -26,7 +28,7 @@ EXCEPTION WHEN invalid_text_representation OR untranslatable_character THEN
 	BEGIN
 		RETURN regexp_replace(
 			raw,
-			'((^|[^\\])(\\\\)*)(\\u(0000|[dD][89a-fA-F][0-9a-fA-F]{2}))+',
+			'(' || chr(63) || '<!\\)((\\\\)*)(\\u(0000|[dD][89a-fA-F][0-9a-fA-F]{2}))+',
 			'\1\\ufffd',
 			'g'
 		)::jsonb;
