@@ -47,6 +47,8 @@ type Host struct {
 	welcomeWithin time.Duration
 	// secrets holds sandboxes' protected values, in memory only, fetched from Kantel (secrets.fetch) on first use.
 	secrets *protect.Store
+	// secretsEnd drops those, and the signing keys, once the host hasn't heard from Kantel for secretsLease (heard).
+	secretsEnd *time.Timer
 	// fences are each sandbox path's environment set-up fence (fencedWrite).
 	fences writeFences
 	// envFetch replaces env.fetch to Kantel (tests); nil asks Kantel.

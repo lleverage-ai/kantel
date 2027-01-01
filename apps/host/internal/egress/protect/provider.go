@@ -34,6 +34,9 @@ var (
 	// ErrUnavailable is a placeholder whose value can't be fetched now: the request is refused rather than sent
 	// with the placeholder, so the caller sees why.
 	ErrUnavailable = errors.New("protect: protected values are unavailable")
+	// ErrUnreached is a fetch that couldn't ask the control plane, as the host has no connection to it: it says nothing of
+	// the values, so those held are still used, for as long as the host holds them without one (Store.DropAll).
+	ErrUnreached = errors.New("this host has lost its connection to Kantel, and has none it may still use")
 )
 
 // UnboundError is a known placeholder sent to a destination outside its bindings.
@@ -80,7 +83,7 @@ func (u Upstream) ID() uint64 { return u.id }
 const fetchTimeout = 15 * time.Second
 
 // Store is the host's per-sandbox cache of protected values. It holds them in memory only, fetches a sandbox's on
-// first use, and refetches after Invalidate or when Require advertises a newer version.
+// first use, and refetches after Invalidate or Recheck, or when Require advertises a newer version.
 type Store struct {
 	fetch func(ctx context.Context, sandboxID string) (Table, error)
 
@@ -105,6 +108,8 @@ type indexed struct {
 	// scrubber is table.Entries', made when first asked for. It holds their values, so it is kept here alone: it goes as
 	// the table does.
 	scrubber func() *scrubber
+	// recheck says the table is to be fetched again before it is next used (Recheck). Store.mu guards it.
+	recheck bool
 }
 
 // fetchCall is one fetch that every concurrent caller for a sandbox waits on.
@@ -266,6 +271,26 @@ func (s *Store) Require(sandboxID string, version int64) {
 	delete(s.inflight, sandboxID)
 }
 
+// Recheck has every sandbox's values fetched again before they are next used: the host is connected again, and may have
+// missed a change of them. What is held is kept for a fetch that finds the connection gone again (ErrUnreached).
+func (s *Store) Recheck() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, t := range s.tables {
+		t.recheck = true
+	}
+	// A fetch under way may have been answered over the connection before.
+	clear(s.inflight)
+}
+
+// DropAll drops every sandbox's values, but not the versions they must be.
+func (s *Store) DropAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clear(s.tables)
+	clear(s.inflight)
+}
+
 // Forget drops everything held for a sandbox that has gone.
 func (s *Store) Forget(sandboxID string) {
 	s.mu.Lock()
@@ -279,7 +304,7 @@ func (s *Store) load(ctx context.Context, sandboxID string) (*indexed, error) {
 	if s.tables == nil {
 		s.tables, s.inflight = map[string]*indexed{}, map[string]*fetchCall{}
 	}
-	if t, ok := s.tables[sandboxID]; ok {
+	if t, ok := s.tables[sandboxID]; ok && !t.recheck {
 		s.mu.Unlock()
 		return t, nil
 	}
@@ -310,7 +335,9 @@ func (s *Store) run(ctx context.Context, sandboxID string, c *fetchCall) {
 	if err == nil && t.Version < s.minVersion[sandboxID] {
 		err = ErrStale
 	}
-	if err != nil {
+	if held := s.tables[sandboxID]; held != nil && errors.Is(err, ErrUnreached) {
+		c.result = held
+	} else if err != nil {
 		// Never cached: the next caller tries again.
 		c.err = fmt.Errorf("%w: %w", ErrUnavailable, err)
 	} else {
@@ -320,6 +347,9 @@ func (s *Store) run(ctx context.Context, sandboxID string, c *fetchCall) {
 		delete(s.inflight, sandboxID)
 		if err == nil {
 			s.tables[sandboxID] = c.result
+		} else if c.err != nil {
+			// The control plane was asked and gave none, so those held until now go too.
+			delete(s.tables, sandboxID)
 		}
 	}
 	s.mu.Unlock()

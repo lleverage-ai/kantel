@@ -224,7 +224,7 @@ func (p *Proxy) interceptOne(ctx context.Context, client *tls.Conn, br *bufio.Re
 		var provider protect.Provider
 		var err error
 		if provider, values, err = p.snapshot(ctx, rules); err != nil {
-			return p.refuseRecord(client, rec, unavailableRefusal())
+			return p.refuseRecord(client, rec, unavailableRefusal(err))
 		}
 		protect.LimitAcceptEncoding(req.Header)
 		swapped, err := protect.RewriteRequest(ctx, req, rules.SandboxID, dest, provider)
@@ -411,7 +411,7 @@ func (p *Proxy) answerCheck(ctx context.Context, w io.Writer, rules Rules, attri
 		p.refuseRecord(w, rec, refusal{status: http.StatusForbidden, code: protect.CodeUnbound, check: true, message: "that isn't one of this sandbox's placeholders, so it is never swapped"})
 		return
 	default:
-		p.refuseRecord(w, rec, refusal{status: http.StatusServiceUnavailable, code: protect.CodeUnavailable, check: true, message: "protected environment variables can't be fetched right now"})
+		p.refuseRecord(w, rec, refusal{status: http.StatusServiceUnavailable, code: protect.CodeUnavailable, check: true, message: unfetched(err)})
 		return
 	}
 	rec.Status = http.StatusNoContent
@@ -550,7 +550,7 @@ func (p *Proxy) servePlaceholders(w io.Writer, req *http.Request, rules Rules) {
 	if rules.Protected {
 		_, values, err := p.snapshot(context.Background(), rules)
 		if err != nil {
-			_ = refusal{status: http.StatusServiceUnavailable, code: protect.CodeUnavailable, message: "protected environment variables can't be fetched right now"}.write(w)
+			_ = refusal{status: http.StatusServiceUnavailable, code: protect.CodeUnavailable, message: unfetched(err)}.write(w)
 			return
 		}
 		for _, e := range values.Entries() {

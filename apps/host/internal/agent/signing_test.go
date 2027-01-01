@@ -133,7 +133,7 @@ func TestSigningFetchAsksKantel(t *testing.T) {
 		t.Fatalf("a bad answer: %v", err)
 	}
 	h.callKantel = func(context.Context, string, any) (json.RawMessage, error) { return nil, errDisconnected }
-	if _, err := h.fetchSigning(context.Background(), "sbx_1"); !errors.Is(err, errDisconnected) {
+	if _, err := h.fetchSigning(context.Background(), "sbx_1"); !errors.Is(err, signing.ErrUnreached) {
 		t.Fatal(err)
 	}
 }
@@ -250,20 +250,20 @@ func TestSandboxSigningRejectsStaleNotificationsAndAllowsRetries(t *testing.T) {
 		t.Fatalf("stale enable after clear restored key: %+v", got)
 	}
 
-	// Reconnecting (applyWelcome) drops cached keys while keeping the monotonic version floor.
+	// Reconnecting has the key fetched again while keeping the monotonic version floor.
 	mu.Lock()
 	fetchVersion = 6
 	mu.Unlock()
 	if _, err := store.Get(context.Background(), "sbx_1"); err != nil {
 		t.Fatal(err)
 	}
-	fetchesBeforeWelcome := len(*calls)
-	h.applyWelcome(context.Background(), &proto.Welcome{HostID: "host_1"}, nil)
+	fetchesBeforeReconnecting := len(*calls)
+	h.recheckSecrets()
 	if store.MinVersion("sbx_1") != 6 {
-		t.Fatalf("welcome lost floor: %d", store.MinVersion("sbx_1"))
+		t.Fatalf("reconnecting lost floor: %d", store.MinVersion("sbx_1"))
 	}
-	if _, err := store.Get(context.Background(), "sbx_1"); err != nil || len(*calls) != fetchesBeforeWelcome+1 {
-		t.Fatalf("welcome didn't drop cached signing key: err=%v calls=%d (before %d)", err, len(*calls), fetchesBeforeWelcome)
+	if _, err := store.Get(context.Background(), "sbx_1"); err != nil || len(*calls) != fetchesBeforeReconnecting+1 {
+		t.Fatalf("reconnecting didn't fetch the signing key again: err=%v calls=%d (before %d)", err, len(*calls), fetchesBeforeReconnecting)
 	}
 }
 
@@ -381,29 +381,55 @@ func TestSigningBatcher(t *testing.T) {
 	if r := batches[2][49]; r.At != 249 || r.Allowed || r.SandboxID != "sbx_1" {
 		t.Fatalf("record %+v", r)
 	}
-	live = false
+	batches, live = nil, false
 	mu.Unlock()
-	b.add(proto.SigningRecord{})
-	b.flush()
-	mu.Lock()
-	if len(batches) != 3 || b.dropped != 1 {
-		t.Fatalf("a record made while disconnected was kept: %d batches, %d dropped", len(batches), b.dropped)
+	// What is made while disconnected, or can't be sent, goes once it can, in order.
+	sent := func() (at []int64) {
+		b.flush()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, batch := range batches {
+			for _, r := range batch {
+				at = append(at, r.At)
+			}
+		}
+		return at
 	}
+	b.add(proto.SigningRecord{At: 1})
+	if got := sent(); got != nil {
+		t.Fatalf("sent %v while disconnected", got)
+	}
+	mu.Lock()
 	live, fail = true, true
 	mu.Unlock()
-	b.add(proto.SigningRecord{})
-	b.flush()
-	b.mu.Lock()
-	if len(b.buf) != 0 || b.dropped != 2 {
-		t.Fatalf("a batch that couldn't be sent: %d left, %d dropped", len(b.buf), b.dropped)
+	b.add(proto.SigningRecord{At: 2})
+	if got := sent(); got != nil {
+		t.Fatalf("sent %v over a connection that has gone", got)
 	}
-	b.mu.Unlock()
-	for range signingBuffer + 10 {
+	mu.Lock()
+	fail = false
+	mu.Unlock()
+	if got := sent(); !slices.Equal(got, []int64{1, 2}) || b.dropped != 0 {
+		t.Fatalf("sent %v once connected again, %d dropped", got, b.dropped)
+	}
+
+	// Past the buffer the newest go, refusals before what was signed.
+	for range signingBuffer - 1 {
+		b.add(proto.SigningRecord{})
+	}
+	for range 10 {
+		b.add(proto.SigningRecord{Allowed: true})
 		b.add(proto.SigningRecord{})
 	}
 	b.mu.Lock()
-	if len(b.buf) != signingBuffer || b.dropped != 12 {
-		t.Fatalf("buffer %d, dropped %d", len(b.buf), b.dropped)
+	signed := 0
+	for _, r := range b.buf {
+		if r.Allowed {
+			signed++
+		}
+	}
+	if len(b.buf) != signingBuffer || signed != 10 || b.dropped != 19 {
+		t.Fatalf("buffer %d with %d signed, dropped %d", len(b.buf), signed, b.dropped)
 	}
 	b.mu.Unlock()
 	b.close()

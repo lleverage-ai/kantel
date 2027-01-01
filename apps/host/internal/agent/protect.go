@@ -132,7 +132,47 @@ func (h *Host) kantelCall(ctx context.Context, method string, params any) (json.
 
 // fetchSecrets is the protect.Store's fetch: secrets.fetch to Kantel.
 func (h *Host) fetchSecrets(ctx context.Context, sandboxID string) (protect.Table, error) {
-	return fetchTable(ctx, h.kantelCall, proto.SecretsFetch{SandboxID: sandboxID, Upstream: h.cfg.ProxyDataPath})
+	t, err := fetchTable(ctx, h.kantelCall, proto.SecretsFetch{SandboxID: sandboxID, Upstream: h.cfg.ProxyDataPath})
+	if errors.Is(err, errDisconnected) {
+		err = protect.ErrUnreached
+	}
+	return t, err
+}
+
+// secretsLease is how long after it last heard from Kantel the host uses the protected values and signing keys it has
+// fetched: what was revoked meanwhile can't be told to it. Every deploy drops the link for seconds and an outage may for
+// minutes, which the work under way in sandboxes shouldn't stop for, so it is well over both; an hour is the most that
+// something revoked is used for.
+const secretsLease = time.Hour
+
+// heard is anything that comes from Kantel: what the host has fetched may be used for another secretsLease, and is dropped
+// after that. On a link that is up but says nothing for so long, it is only fetched again.
+func (h *Host) heard() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.secretsEnd != nil {
+		h.secretsEnd.Reset(secretsLease)
+		return
+	}
+	h.secretsEnd = time.AfterFunc(secretsLease, func() {
+		if h.secrets != nil {
+			h.secrets.DropAll()
+		}
+		if h.signing != nil {
+			h.signing.Store().DropAll()
+		}
+	})
+}
+
+// recheckSecrets has the protected values and signing keys the host holds fetched again as they are next used, once it is
+// connected again.
+func (h *Host) recheckSecrets() {
+	if h.secrets != nil {
+		h.secrets.Recheck()
+	}
+	if h.signing != nil {
+		h.signing.Store().Recheck()
+	}
 }
 
 // fetchTable asks Kantel for a sandbox's protected variables, and its upstream's credentials. Its errors never quote the answer, which holds values.

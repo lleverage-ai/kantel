@@ -15,6 +15,9 @@ var (
 	ErrUnavailable = errors.New("signing: the sandbox's signing key is unavailable")
 	// ErrStale is a fetch that answered a key older than the version Kantel has advertised.
 	ErrStale = errors.New("signing: the fetched signing key is older than the advertised version")
+	// ErrUnreached is a fetch that couldn't ask Kantel, as the host has no connection to it: it says nothing of the key, so
+	// one that is held is still used, for as long as the host holds it without one (Store.DropAll).
+	ErrUnreached = errors.New("this host has lost its connection to Kantel, and has no key it may still use")
 )
 
 // fetchTimeout bounds a fetch that callers share: it runs on after the caller that started it gives up, so the others
@@ -22,8 +25,8 @@ var (
 const fetchTimeout = 15 * time.Second
 
 // Store is the host's per-sandbox cache of signing keys, in memory only: a sandbox's is fetched on first use, and again
-// after Invalidate or when Require advertises a newer version. A key is parsed and unlocked once, as it is fetched;
-// what was fetched is dropped then, and the parsed key with Invalidate, Forget or the next fetch.
+// after Invalidate or Recheck, or when Require advertises a newer version. A key is parsed and unlocked once, as it is
+// fetched; what was fetched is dropped then, and the parsed key with Invalidate, DropAll, Forget or the next fetch.
 type Store struct {
 	fetch func(ctx context.Context, sandboxID string) (proto.SigningKey, error)
 	now   func() time.Time
@@ -41,6 +44,8 @@ type cachedKey struct {
 	enabled bool
 	// key is nil when not enabled.
 	key *Key
+	// recheck says the state is to be fetched again before it is next used (Recheck). Store.mu guards it.
+	recheck bool
 }
 
 // fetchCall is one fetch that every concurrent caller for a sandbox waits on.
@@ -90,10 +95,20 @@ func (s *Store) Invalidate(sandboxID string) {
 	delete(s.inflight, sandboxID)
 }
 
-// InvalidateAll drops every cached key and marks every in-flight fetch uncacheable while preserving each sandbox's
-// monotonic version floor. Called when the host reconnects to Kantel so a policy change missed while disconnected
-// can't linger in memory.
-func (s *Store) InvalidateAll() {
+// Recheck has every sandbox's key fetched again before it is next used: the host is connected to Kantel again, and may
+// have missed a change of it. What is held is kept for a fetch that finds the connection gone again (ErrUnreached).
+func (s *Store) Recheck() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range s.entries {
+		e.recheck = true
+	}
+	// A fetch under way may have been answered over the connection before.
+	clear(s.inflight)
+}
+
+// DropAll drops every cached key and marks every in-flight fetch uncacheable, keeping each sandbox's version floor.
+func (s *Store) DropAll() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	clear(s.entries)
@@ -112,7 +127,7 @@ func (s *Store) Forget(sandboxID string) {
 // Get answers a sandbox's signing state, fetching it if it isn't cached; concurrent callers share one fetch.
 func (s *Store) Get(ctx context.Context, sandboxID string) (*cachedKey, error) {
 	s.mu.Lock()
-	if e, ok := s.entries[sandboxID]; ok {
+	if e, ok := s.entries[sandboxID]; ok && !e.recheck {
 		s.mu.Unlock()
 		return e, nil
 	}
@@ -148,7 +163,9 @@ func (s *Store) run(ctx context.Context, sandboxID string, c *fetchCall) {
 	if err == nil && entry.version < s.minVersion[sandboxID] {
 		err = ErrStale
 	}
-	if err != nil {
+	if held := s.entries[sandboxID]; held != nil && errors.Is(err, ErrUnreached) {
+		c.result = held
+	} else if err != nil {
 		// Never cached: the next caller tries again.
 		c.err = fmt.Errorf("%w: %w", ErrUnavailable, err)
 	} else {
@@ -158,6 +175,9 @@ func (s *Store) run(ctx context.Context, sandboxID string, c *fetchCall) {
 		delete(s.inflight, sandboxID)
 		if err == nil {
 			s.entries[sandboxID] = entry
+		} else if c.err != nil {
+			// Kantel was asked and gave none, so what was held until now goes too.
+			delete(s.entries, sandboxID)
 		}
 	}
 	s.mu.Unlock()

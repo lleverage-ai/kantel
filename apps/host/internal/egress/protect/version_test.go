@@ -164,3 +164,52 @@ func TestAScrubberIsItsTables(t *testing.T) {
 		})
 	}
 }
+
+// Once the host is connected again its values are fetched again, as a change may have been missed. Those held are used only
+// where the connection has gone once more: not where the control plane answers that it has none, and not once dropped.
+func TestRecheckedValuesAreFetchedAgain(t *testing.T) {
+	f := &versionedFetch{version: 3, value: "v3", host: "a.example.com"}
+	var fails error
+	s := NewStore(func(ctx context.Context, sandboxID string) (Table, error) {
+		if fails != nil {
+			return Table{}, fails
+		}
+		return f.fetch(ctx, sandboxID)
+	})
+	resolve := func() (string, error) {
+		r, err := s.Resolve(context.Background(), versionPlaceholder, "sbx", Destination{Host: "a.example.com", Port: 443, Method: "GET", Path: "/"})
+		return r.Value, err
+	}
+	want := func(when, value string) {
+		t.Helper()
+		if got, err := resolve(); err != nil || got != value {
+			t.Fatalf("%s: %q %v, not %q", when, got, err, value)
+		}
+	}
+	want("first", "v3")
+	f.set(4, "v4", "a.example.com")
+	fails = ErrUnreached
+	want("with no connection", "v3")
+	s.Recheck()
+	want("the connection gone again", "v3")
+	fails = errors.New("no such sandbox")
+	if got, err := resolve(); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("refused by the control plane: %q %v", got, err)
+	}
+	fails = ErrUnreached
+	if got, err := resolve(); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("no connection, but refused before it went: %q %v", got, err)
+	}
+	fails = nil
+	want("connected", "v4")
+	want("and held since", "v4")
+	if f.calls != 2 {
+		t.Fatalf("%d fetches answered, not 2", f.calls)
+	}
+
+	fails = ErrUnreached
+	s.DropAll()
+	if got, err := resolve(); !errors.Is(err, ErrUnavailable) || !errors.Is(err, ErrUnreached) {
+		t.Fatalf("once dropped: %q %v", got, err)
+	}
+}

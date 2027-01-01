@@ -348,6 +348,7 @@ func (h *Host) connectOnce(parent context.Context, update Updater, dialBy time.T
 		return false, errors.New("the control plane didn't welcome the host")
 	}
 	welcomed = true
+	h.heard()
 	h.log.Info("connected to the control plane", "url", h.cfg.ControlPlane, "host", welcome.Welcome.HostID)
 	h.applyWelcome(ctx, welcome.Welcome, update)
 	h.mu.Lock()
@@ -361,6 +362,7 @@ func (h *Host) connectOnce(parent context.Context, update Updater, dialBy time.T
 	h.usageAcks = welcome.Welcome.UsageAcks
 	holdingsDelta.enabled = welcome.Welcome.HoldingsDelta
 	h.mu.Unlock()
+	h.recheckSecrets()
 	if welcome.Welcome.UpstreamFetch {
 		go h.dropCredentials()
 	}
@@ -393,6 +395,7 @@ func (h *Host) connectOnce(parent context.Context, update Updater, dialBy time.T
 			}
 			return welcomed, err
 		}
+		h.heard()
 		if kind == websocket.MessageBinary {
 			s.binary(raw)
 			continue
@@ -442,9 +445,6 @@ func (s *session) text(ctx context.Context, m proto.Message, update Updater) {
 // applyWelcome takes what a welcome says, on the link's reader: all of it is in place before the next message, but for
 // what takes a while, the network's changes (meshChanges) and updates, which go on behind it.
 func (h *Host) applyWelcome(ctx context.Context, w *proto.Welcome, update Updater) {
-	if h.signing != nil {
-		h.signing.Store().InvalidateAll()
-	}
 	h.followImages(ctx, w.Images)
 	h.keepIdentity(w)
 	if h.mesh != nil {
