@@ -12,15 +12,16 @@ import {
 	type SandboxSpec,
 	type SnapshotCopies,
 } from "@kantel/compute";
-import { isKantelError, KantelError, placementError } from "@kantel/contracts";
+import { isKantelError, placementError } from "@kantel/contracts";
 import { type BackendCalls, mayUse, pause } from "./backend-calls.ts";
 import type { BackendPlacements } from "./backend-placements.ts";
 import { type BackendSettings, mountsOf } from "./backend-settings.ts";
+import type { SnapshotFetches } from "./backend-snapshot-fetches.ts";
 import { onHostRef, parseRef } from "./backend-snapshots.ts";
 import { hostTemplateBoot } from "./backend-templates.ts";
-import { kantelErrorFromHost, refusedTaken, unanswered } from "./host-errors.ts";
+import { refusedTaken, unanswered } from "./host-errors.ts";
 import type { CreateSandboxInput } from "./placing.ts";
-import { HOST_FEATURES, HOST_UNASKED_MS, type HostSandbox, SNAPSHOT_VERSIONS } from "./protocol.ts";
+import { HOST_FEATURES, HOST_UNASKED_MS, type HostSandbox } from "./protocol.ts";
 import type { HostsService } from "./service.ts";
 
 /** What a create whose answer was lost is failed with once its host is known not to have it (`settleCreate`). */
@@ -29,16 +30,6 @@ export const CREATE_LOST = "Its host's answer to its create was lost, and the ho
 /** What a create whose answer was lost is failed with when its host made it and it ended since (`settleCreate`). */
 const CREATE_ENDED = "Its host's answer to its create was lost, and the sandbox the host made has ended since";
 
-/**
- * How long a create waits for the host it chose to fetch the snapshot it starts from: its disk's blocks over the pool's
- * mesh, and the root image it is over first where the host lacks it (a host images release, a template's root
- * filesystem from a peer).
- */
-export const SNAPSHOT_FETCH_TIMEOUT_MS = 15 * 60_000;
-/** How many hosts a create fetches its snapshot on at most, each one that had no room once it had it passed over. */
-const SNAPSHOT_FETCH_TRIES = 3;
-/** How often a create waiting for a snapshot's fetch reads whether its host has reported it. */
-const SNAPSHOT_FETCH_POLL_MS = 1_000;
 /** How long a create waits for what an earlier attempt left in its place to be deleted, by whichever gateway is at it. */
 const ENDING_WAIT_MS = 30_000;
 const ENDING_POLL_MS = 100;
@@ -59,11 +50,9 @@ const inTurn = (hostIds: readonly string[]): (readonly string[])[] =>
 	hostIds.length > 1 ? [hostIds, ...hostIds.map((hostId) => [hostId])] : [hostIds];
 
 export interface BackendCreatesOptions {
-	readonly hosts: Pick<HostsService, "diskFetch" | "list" | "objectFetch" | "sandboxes">;
+	readonly hosts: Pick<HostsService, "list" | "sandboxes">;
 	readonly now: () => number;
-	readonly warn: (message: string) => void;
-	/** How long a create waits for a snapshot's fetch (default `SNAPSHOT_FETCH_TIMEOUT_MS`). */
-	readonly snapshotFetchTimeoutMs?: number;
+	readonly fetches: SnapshotFetches;
 	readonly calls: Pick<BackendCalls, "featuresOf" | "tierOf">;
 	readonly settings: Pick<BackendSettings, "egressOf">;
 	readonly placements: BackendPlacements;
@@ -74,7 +63,7 @@ export interface BackendCreates extends Pick<SandboxBackend, "create" | "fork"> 
 }
 
 export function createBackendCreates(options: BackendCreatesOptions): BackendCreates {
-	const { hosts, now, warn } = options;
+	const { hosts, now, fetches } = options;
 	const { featuresOf, tierOf } = options.calls;
 	const { egressOf } = options.settings;
 	const { placed, reportedRunning } = options.placements;
@@ -222,7 +211,7 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 	 * room (`SandboxSpec.snapshotCopies`, else the host its ref names), those whose copy restores its memory first, each
 	 * group all at once (the registry picks the one with most room) and then each in turn, should the one it picked refuse
 	 * for want of room itself. With none, and the snapshot one that may be fetched, on another eligible host with room
-	 * that fetches it first (`fetchSnapshot`), which its startup reports as `fetchMs`. A copy without the snapshot's memory
+	 * that fetches it first (`SnapshotFetches.make`), which its startup reports as `fetchMs`. A copy without the snapshot's memory
 	 * boots on its disk, which its startup says (`restoredMemory`).
 	 */
 	async function createFromSnapshot(
@@ -230,6 +219,7 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 		from: { readonly hostId?: string; readonly snapshotId: string },
 		input: (hostIds: readonly string[]) => CreateSandboxInput,
 	): Promise<Placement> {
+		const since = now();
 		const copies: SnapshotCopies | undefined =
 			spec.snapshotCopies ??
 			(from.hostId === undefined
@@ -284,32 +274,14 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 					: `None of the hosts its disk is on (${named}) can take it now`,
 			);
 		}
-		// The one the registry would place it on now, which fetches it; placed there once it has it. One whose fetch fails,
-		// or that has no room by then (another create took it while it fetched), is passed over for the next, up to
-		// `SNAPSHOT_FETCH_TRIES`; the last one's fetch failing fails the create with its host's error.
-		const started = now();
-		let left = fetchers;
-		for (let tries = 1; ; tries++) {
-			const hostId = await hosts.sandboxes.choose(input(left));
-			left = left.filter((each) => each !== hostId);
-			const last = tries >= SNAPSHOT_FETCH_TRIES || left.length === 0;
-			const failed = await fetchSnapshot(hostId, from.snapshotId);
-			if (failed !== undefined) {
-				if (last) {
-					throw new KantelError(
-						"unavailable",
-						`The host ${hostId} couldn't fetch the snapshot's disk (${failed}): try again, or start it on a host that holds it`,
-					);
-				}
-				warn(`hosts: ${hostId} couldn't fetch snapshot ${from.snapshotId} (${failed}); fetching it on another host`);
-				continue;
-			}
-			try {
-				return await made([hostId], now() - started);
-			} catch (error) {
-				if (!isKantelError(error, "exhausted") || last) throw error;
-			}
-		}
+		const fetching = now();
+		return fetches.make({
+			snapshotId: from.snapshotId,
+			among: fetchers,
+			since,
+			choose: (hostIds) => hosts.sandboxes.choose(input(hostIds)),
+			make: (hostId) => made([hostId], now() - fetching),
+		});
 	}
 
 	/**
@@ -335,40 +307,6 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 				.map((host) => host.id),
 		);
 		return others.filter((hostId) => fetching.has(hostId));
-	}
-
-	/**
-	 * Has `hostId` fetch a saved snapshot's disk from the hosts in its pool that hold it (`disk.fetch`, which the host
-	 * answers once it has started, asking `disk.locate` where it is), and waits until the host reports holding it
-	 * (`HostCapacity.holdings`, each heartbeat), for `SNAPSHOT_FETCH_TIMEOUT_MS` at most. Answers the host's error instead
-	 * once a report received after the host answered lists the fetch as `failed` (`HostCapacity.fetches`): one received
-	 * before, however late it was kept, is of an earlier fetch, which this one goes on from. A host that doesn't report
-	 * its fetches is waited for until the timeout. Its memory follows on its own where the host restores it; a create
-	 * before then boots on the disk.
-	 */
-	async function fetchSnapshot(hostId: string, snapshotId: string): Promise<string | undefined> {
-		const version = SNAPSHOT_VERSIONS.disk;
-		const answered = await hosts
-			.diskFetch(hostId, { kind: "snapshot", objectId: snapshotId, version })
-			.catch((error: unknown) => {
-				throw kantelErrorFromHost(error);
-			});
-		const timeout = options.snapshotFetchTimeoutMs ?? SNAPSHOT_FETCH_TIMEOUT_MS;
-		const until = now() + timeout;
-		for (;;) {
-			const state = await hosts.objectFetch(hostId, "snapshot", snapshotId, version);
-			if (state.held) return undefined;
-			if (state.fetch?.state === "failed" && state.at !== undefined && state.at > answered) {
-				return state.fetch.error ?? "its fetch failed";
-			}
-			if (now() >= until) {
-				throw new KantelError(
-					"unavailable",
-					`The host ${hostId} didn't fetch the snapshot's disk within ${Math.round(timeout / 60_000)} minutes: try again, or start it on a host that holds it`,
-				);
-			}
-			await pause(SNAPSHOT_FETCH_POLL_MS, undefined);
-		}
 	}
 
 	/**
