@@ -3,9 +3,9 @@
  * accounts and the deployment's settings, and keeps nothing.
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
-import type { Accounts } from "./accounts.ts";
+import type { Accounts } from "./accounts/accounts.ts";
 import { defaultAccountOf, type Principal } from "./auth.ts";
-import type { HostRegistry } from "./host-registry.ts";
+import type { HostRegistry } from "./hosts/host-registry.ts";
 import { personName } from "./names.ts";
 import type { ComputeServiceOptions } from "./service-types.ts";
 import type { ComputeStore } from "./store.ts";

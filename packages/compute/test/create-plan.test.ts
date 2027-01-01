@@ -6,9 +6,9 @@ import { describe, expect, it } from "vitest";
 import type { Principal } from "../src/auth.ts";
 import type { BackendHost } from "../src/backend.ts";
 import { type CreateBody, createCreatePlans } from "../src/create-plan.ts";
-import { resolveEnvironments } from "../src/environment-resolution.ts";
-import { createHostRegistry } from "../src/host-registry.ts";
-import { createPoolRecords } from "../src/pools.ts";
+import { resolveEnvironments } from "../src/environments/environment-resolution.ts";
+import { createHostRegistry } from "../src/hosts/host-registry.ts";
+import { createPoolRecords } from "../src/hosts/pools.ts";
 import {
 	createMemoryStore,
 	type StoredAccount,

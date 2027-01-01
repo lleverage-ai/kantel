@@ -1,20 +1,20 @@
 import { AUTOMATIC_SNAPSHOT_TTL_MS, KantelError } from "@kantel/contracts";
-import type { AccountFence } from "./account-fence.ts";
+import type { AccountFence } from "./accounts/account-fence.ts";
 import type { Principal } from "./auth.ts";
 import { leftByStop, type SandboxBackend, type TakenSnapshot } from "./backend.ts";
 import type { SandboxClaims } from "./claims.ts";
-import type { CommandHead } from "./command-output.ts";
-import type { Commands } from "./commands.ts";
+import type { CommandHead } from "./commands/command-output.ts";
+import type { Commands } from "./commands/commands.ts";
 import type { Events } from "./events.ts";
 import type { Failures } from "./failures.ts";
+import { pooled } from "./hosts/pools.ts";
 import { recordedMachine } from "./machine.ts";
 import type { Makers } from "./makers.ts";
 import { movingConflict } from "./moves.ts";
-import { pooled } from "./pools.ts";
 import { portsAfter } from "./ports-kept.ts";
 import { pausedMemoryGone, type SandboxRecords } from "./sandbox-records.ts";
-import type { SnapshotBytes } from "./snapshot-bytes.ts";
-import { madeOnOf, type Snapshots } from "./snapshots.ts";
+import type { SnapshotBytes } from "./snapshots/snapshot-bytes.ts";
+import { madeOnOf, type Snapshots } from "./snapshots/snapshots.ts";
 import {
 	failedStopOutcome,
 	nothingToStop,

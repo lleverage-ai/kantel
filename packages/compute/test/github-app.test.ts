@@ -1,6 +1,6 @@
 import { isKantelError } from "@kantel/contracts";
 import { describe, expect, it } from "vitest";
-import { createGithubApp } from "../src/github-app.ts";
+import { createGithubApp } from "../src/runners/github-app.ts";
 
 /** A GitHub App's private key, as GitHub gives it (PEM). */
 async function testPem(): Promise<string> {

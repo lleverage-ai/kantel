@@ -2,7 +2,11 @@
  * GitHub Actions runners' records (`RunnersStore`; what they are is in `github-runners.ts`), in memory here and in
  * SQL in `runners-sql.ts`.
  */
-import type { StoredGithubRunnerJob, StoredGithubRunnerMachine, StoredGithubRunners } from "../github-runners.ts";
+import type {
+	StoredGithubRunnerJob,
+	StoredGithubRunnerMachine,
+	StoredGithubRunners,
+} from "../runners/github-runners.ts";
 import type { Collection } from "./collection.ts";
 import type { StoredApiKey } from "./keys.ts";
 import { type MemoryTable, memoryCollection, memoryTable } from "./memory.ts";

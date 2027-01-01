@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createDirBundleStore, createMemoryBundleStore } from "../src/bundles.ts";
-import type { BundleBlobStore } from "../src/mounts.ts";
+import type { BundleBlobStore } from "../src/mounts/mounts.ts";
 
 const dirs: string[] = [];
 afterEach(async () => {

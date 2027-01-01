@@ -5,7 +5,7 @@ import { NEVER_MADE } from "../src/boots.ts";
 import { PLACEHOLDER_RATES } from "../src/service.ts";
 import { type ComputeStore, createMemoryStore, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
-import { hourlyRate } from "../src/usage.ts";
+import { hourlyRate } from "../src/usage/usage.ts";
 import { failure, setup } from "./service-fixture.ts";
 
 describe("starts, resumes and recoveries", () => {

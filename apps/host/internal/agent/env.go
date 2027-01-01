@@ -186,7 +186,7 @@ var errFenceUnsaved = &proto.Error{Code: proto.ErrUnavailable, Message: "the fil
 const fencedWriteTimeout = 2 * time.Minute
 
 // fencesKept is how long a fence is kept after a write last asked for it. Kantel sends no write of a set-up that began
-// over a day ago (SET_UP_WRITES_MS in packages/compute/src/environment-setup.ts), and one sent before then has come
+// over a day ago (SET_UP_WRITES_MS in packages/compute/src/environments/environment-setup.ts), and one sent before then has come
 // within endedAdmissionsKept, or never will.
 const fencesKept = 24*time.Hour + endedAdmissionsKept
 

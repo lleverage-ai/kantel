@@ -7,8 +7,8 @@ import type { SqlDriver, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase, pgliteDatabase, type TestDatabaseKind, testDatabaseKinds } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
-import { EGRESS_LOOKED_THROUGH, egressPage, encodeArrivals } from "../src/egress-log.ts";
-import type { ReportedEgress } from "../src/egress-reports.ts";
+import { EGRESS_LOOKED_THROUGH, egressPage, encodeArrivals } from "../src/egress/egress-log.ts";
+import type { ReportedEgress } from "../src/egress/egress-reports.ts";
 import { createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type ComputeStore, createMemoryStore, type StoredEgressEntry } from "../src/store.ts";
@@ -339,7 +339,7 @@ describe.each(STORES)("an account's egress log, $name", sqlTimeout, ({ make }) =
 		);
 		await store.sandboxes.put({ id: "sbx_1", accountId: "acc_a", state: "running" } as never);
 		await store.egressWrites.append(entries);
-		const { egressWanted } = await import("../src/egress-log.ts");
+		const { egressWanted } = await import("../src/egress/egress-log.ts");
 		const ids = async (query: Parameters<typeof egressWanted>[0]) =>
 			(await egressPage(store.egressReads, ["sbx_1"], { size: 100, wanted: egressWanted(query) })).items.map(
 				({ at }) => at,

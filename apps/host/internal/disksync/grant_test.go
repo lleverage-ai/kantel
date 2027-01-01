@@ -13,7 +13,7 @@ import (
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
-// A grant packages/compute/src/grants.ts signed (createGrantKey, then sign), valid until 2100: the two sides agree on
+// A grant packages/compute/src/disks/grants.ts signed (createGrantKey, then sign), valid until 2100: the two sides agree on
 // the format. The first is from before key IDs; the second names its key (kid), whose ID is tsKidKeyID.
 const (
 	tsGrantKey = "RrotbgwdlqnxvSgIpNfhGW-LLzGCmq5mnidVBA8S79k"

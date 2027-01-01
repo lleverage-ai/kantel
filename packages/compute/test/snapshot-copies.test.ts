@@ -9,7 +9,7 @@ import {
 	copyTarget,
 	HOLDER_AWAY_MS,
 	keepingCopies,
-} from "../src/snapshot-copies.ts";
+} from "../src/snapshots/snapshot-copies.ts";
 import type { StoredDiskHolder } from "../src/store.ts";
 
 const AT = Date.UTC(2026, 10, 14);

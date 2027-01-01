@@ -1,0 +1,214 @@
+/**
+ * What a host tells the service of itself and its sandboxes over its link: that it connected or went, that a guest stopped
+ * answering or a VM ended, its mounts' statuses and what its disks hold. Each is checked against the sandbox's record, so
+ * only its own host is heard. It needs the records and whoever acts on such news, and keeps nothing.
+ */
+import { KantelError } from "@kantel/contracts";
+import type { SandboxBackend } from "../backend.ts";
+import { unresponsiveReason } from "../boots.ts";
+import type { Commands } from "../commands/commands.ts";
+import type { DiskHolders } from "../disks/disk-holders.ts";
+import type { Events } from "../events.ts";
+import type { LiveFeed } from "../live.ts";
+import { reportMountStatuses } from "../mounts/mount-statuses.ts";
+import { portsAfter } from "../ports-kept.ts";
+import { LISTED_STATES, type SandboxRecords } from "../sandbox-records.ts";
+import type { ComputeService } from "../service-types.ts";
+import type { SnapshotBytes } from "../snapshots/snapshot-bytes.ts";
+import type { Stops } from "../stops.ts";
+import type { ComputeStore, StoredSandbox } from "../store.ts";
+import type { TemplateChanges } from "../templates/template-changes.ts";
+import type { Wakes } from "../wakes.ts";
+import type { GatewayWork } from "../work.ts";
+import type { LostHosts } from "./lost-hosts.ts";
+
+/**
+ * Why a running sandbox whose host ended its VM (`ComputeService.reportExit`) is in `error`: the host's words (its memory
+ * guard stopped it, the kernel killed it at the host's memory limit, it crashed, the host restarted), and what to do. Its
+ * disk is kept on its host, so a start boots it from there.
+ */
+export function hostExitReason(reported: string | undefined): string {
+	const said = reported?.trim().replace(/\.$/, "").slice(0, 1000) ?? "";
+	const why = said === "" ? "Its host stopped its VM" : `${said.charAt(0).toUpperCase()}${said.slice(1)}`;
+	return `${why}. Start it again to boot it from its disk, which is kept`;
+}
+
+export interface HostReportsOptions {
+	readonly store: ComputeStore;
+	readonly backend: Pick<SandboxBackend, "scheduler">;
+	readonly now: () => number;
+	readonly live: Pick<LiveFeed, "publish">;
+	readonly work: Pick<GatewayWork, "closed" | "keepGoing" | "pending" | "track">;
+	readonly records: Pick<SandboxRecords, "transition" | "withState">;
+	readonly wakes: Pick<Wakes, "wake">;
+	readonly commands: Pick<Commands, "killCommandsOf">;
+	readonly stops: Pick<Stops, "finishOwedDelete">;
+	readonly lostHosts: Pick<LostHosts, "hostLostAfter">;
+	readonly diskHolders: Pick<DiskHolders, "forgetHost" | "recordHoldings">;
+	readonly snapshotBytes: Pick<SnapshotBytes, "keepCopiesOf">;
+	readonly templates: Pick<TemplateChanges, "markDirty">;
+	readonly saying: Events["saying"];
+	/** Tells the GitHub runner broker that a host takes sandboxes again. */
+	readonly tellRunnersOfHost: (hostId: string) => Promise<void>;
+}
+
+export type HostReports = Pick<
+	ComputeService,
+	"recordHoldings" | "reportExit" | "reportHealth" | "reportHostConnection" | "reportMounts"
+>;
+
+export function createHostReports(options: HostReportsOptions): HostReports {
+	const { store, backend, now, live, diskHolders, templates, saying, tellRunnersOfHost } = options;
+	const { closed, keepGoing, pending, track } = options.work;
+	const { transition, withState } = options.records;
+	const { wake } = options.wakes;
+	const { killCommandsOf } = options.commands;
+	const { finishOwedDelete } = options.stops;
+	const { hostLostAfter } = options.lostHosts;
+	const { keepCopiesOf } = options.snapshotBytes;
+
+	/**
+	 * `ComputeService.reportHealth`: a running sandbox whose guest agent its host says doesn't answer stays `running`
+	 * (its machine is up: its egress, auto-stop, idle stop and allocation go on as for any running sandbox) with `health`
+	 * `unresponsive` and the host's reason, and its commands and files are refused at once (`sandbox_unresponsive`)
+	 * rather than left to hang. Recover it (a reset that keeps its disk), or stop and start it; its agent answering
+	 * again makes it `ok`. Reports are ordered by `healthAt`, the host's clock when it set them: one no later than the
+	 * last taken is dropped, so a delayed report never undoes a newer one.
+	 */
+	async function reportHealth(
+		hostId: string,
+		sandboxId: string,
+		health: string | undefined,
+		reason: string | undefined,
+		healthAt?: number,
+	): Promise<void> {
+		const unresponsive = health === "unresponsive";
+		const at = typeof healthAt === "number" && Number.isSafeInteger(healthAt) && healthAt > 0 ? healthAt : undefined;
+		const heard = (current: StoredSandbox): StoredSandbox | undefined => {
+			if (current.hostId !== hostId || current.state !== "running") return undefined;
+			// Ordered: one no later than the last taken is older. An unstamped one (a host that doesn't stamp them) never
+			// replaces a stamped one.
+			if (current.healthAt !== undefined && (at === undefined || at <= current.healthAt)) return undefined;
+			const stamped = at === undefined ? {} : { healthAt: at };
+			if (unresponsive) {
+				const why = unresponsiveReason(reason);
+				if (current.health === "unresponsive" && current.reason === why)
+					return at === undefined ? undefined : { ...current, ...stamped };
+				return { ...current, ...stamped, health: "unresponsive", reason: why };
+			}
+			if (current.health !== "unresponsive") return at === undefined ? undefined : { ...current, ...stamped };
+			return { ...current, ...stamped, health: "ok", reason: undefined };
+		};
+		const says = saying((written, was) =>
+			(written.health === "unresponsive") === (was.health === "unresponsive")
+				? []
+				: written.health === "unresponsive"
+					? [{ type: "sandbox.degraded", data: { reason: written.reason } }]
+					: [{ type: "sandbox.recovered", data: { reason: "Its guest agent answers again" } }],
+		);
+		await store.sandboxes.update(sandboxId, heard, undefined, says);
+	}
+
+	/** `ComputeService.reportHostConnection`: its sandboxes, published as they are, for a console to read again. */
+	async function reportHostConnection(hostId: string, connected: boolean): Promise<void> {
+		templates.markDirty();
+		diskHolders.forgetHost(hostId);
+		// Should it not come back.
+		if (!connected && !closed.aborted && backend.scheduler !== undefined) {
+			wake(now() + hostLostAfter).catch((error: unknown) =>
+				console.error("kantel: could not schedule lost-host wake", error),
+			);
+		}
+		// Never its deleted sandboxes, which it isn't told of anyway: every host connects again at once after the stack
+		// object restarts, and a runner pool's host has thousands.
+		for (const sandbox of await store.sandboxes.list({ hostId }, { state: LISTED_STATES })) {
+			if (sandbox.state === "deleted") continue;
+			live.publish(
+				{
+					sandboxId: sandbox.id,
+					accountId: sandbox.accountId,
+					state: sandbox.state,
+					previousState: sandbox.state,
+					at: now(),
+				},
+				sandbox,
+			);
+			// A delete that couldn't reach this host while it was away (or was interrupted mid-retry) is finished once the host
+			// reconnects (#967).
+			if (
+				connected &&
+				(sandbox.state === "error" || sandbox.state === "deleting") &&
+				sandbox.deleteOwed !== undefined &&
+				!pending.has(sandbox.id)
+			) {
+				keepGoing(
+					finishOwedDelete(sandbox).catch(() => undefined),
+					"owed-delete",
+				);
+			}
+		}
+		if (connected) await tellRunnersOfHost(hostId);
+	}
+
+	/**
+	 * `ComputeService.reportExit`: a running sandbox whose host ended its VM is in `error`, saying why, rather than left
+	 * `running` until something else touches it. Its run ends (`withState`), its ports go (an exposure ends with its next
+	 * boot), and the commands Kantel had running on that machine are ended. Its disk is kept on its host, so a start
+	 * boots it from there; a stop or delete works from `error` too.
+	 */
+	async function reportExit(
+		hostId: string,
+		sandboxId: string,
+		error: string | undefined,
+		healthAt?: number,
+	): Promise<void> {
+		const at = typeof healthAt === "number" && Number.isSafeInteger(healthAt) && healthAt > 0 ? healthAt : undefined;
+		const reason = hostExitReason(error);
+		// The machine's commands, read while it is still `running`: once it is `error` a start may boot another, whose
+		// commands are its own.
+		const commands = await store.unendedCommands(sandboxId);
+		const result = await transition(
+			sandboxId,
+			"running",
+			(current) => withState(current, "error", { reason, ...portsAfter("exit") }),
+			// Its host's, and this run's machine: both stamps are that host's clock, and a machine's stamps only move on, so
+			// one before the run's machine started is an earlier machine's (a delayed event, or one from before a reconnect).
+			// A run whose machine was stamped is on a host that stamps every exit, so a report without one is stale too;
+			// only a run booted by a host that names no machine (one from before it did) takes an unstamped report.
+			(current) =>
+				current.hostId === hostId && (current.machineAt === undefined || (at !== undefined && at >= current.machineAt)),
+			saying(() => [{ type: "sandbox.error", data: { previousState: "running", reason } }]),
+		).catch((cause: unknown) => {
+			if (cause instanceof KantelError && cause.code === "not_found") return undefined;
+			throw cause;
+		});
+		if (result === undefined || !("moved" in result)) return;
+		// In the background: each is asked of its host first, which may take a while, and the report (a host's hello) needn't
+		// wait for that.
+		keepGoing(
+			track([sandboxId], () => killCommandsOf(sandboxId, { listed: commands })),
+			"kill-commands",
+		);
+	}
+
+	return {
+		reportHealth,
+		reportExit,
+		reportHostConnection,
+
+		async reportMounts(hostId, sandboxId, statuses, mountsAt) {
+			// Kept even with mounts off now: a sandbox made while they were on still has them.
+			await reportMountStatuses(store, hostId, sandboxId, statuses, mountsAt);
+		},
+
+		recordHoldings: async (hostId, at, report) => {
+			// A save its host has mapped, or a copy one has fetched: its copies are counted now, so a second is asked for at once.
+			const held: string[] = [];
+			const changed = await diskHolders.recordHoldings(hostId, at, report, (ref) => held.push(ref));
+			if (held.length > 0) keepGoing(keepCopiesOf(held), "snapshot-copies");
+			if (changed && (report.objects?.template !== undefined || report.objects?.rootfs !== undefined)) {
+				templates.markDirty();
+			}
+		},
+	};
+}

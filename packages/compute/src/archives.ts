@@ -1,7 +1,7 @@
 /** Archives extracted into a sandbox (mounts). */
 import { KantelError, mountsTouching } from "@kantel/contracts";
 import { offered } from "./capabilities.ts";
-import type { MountHandlers, MountsDeps } from "./mounts-service.ts";
+import type { MountHandlers, MountsDeps } from "./mounts/mounts-service.ts";
 import { gunzipIfGzipped, TarCheck } from "./tar.ts";
 import { homeFor, randomSlug, resolvePath } from "./util.ts";
 

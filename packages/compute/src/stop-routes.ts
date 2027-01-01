@@ -6,8 +6,8 @@ import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kante
 import { KantelError } from "@kantel/contracts";
 import type { Principal } from "./auth.ts";
 import type { SandboxClaims } from "./claims.ts";
+import type { LostHosts } from "./hosts/lost-hosts.ts";
 import type { Idempotency } from "./idempotency.ts";
-import type { LostHosts } from "./lost-hosts.ts";
 import type { Makers } from "./makers.ts";
 import type { Moves } from "./moves.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";

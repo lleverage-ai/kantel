@@ -11,7 +11,7 @@
  * finishes that delete itself once it can, unless the sandbox is started first.
  */
 import type { computeSchema } from "@kantel/api";
-import { HOST_REVOKED_REASON } from "./host-admin.ts";
+import { HOST_REVOKED_REASON } from "./hosts/host-admin.ts";
 import { type ComputeStore, neverPlaced, type StoredSandbox } from "./store.ts";
 import { unique } from "./util.ts";
 

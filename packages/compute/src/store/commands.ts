@@ -1,6 +1,6 @@
 /** Commands and their output (`CommandsStore`), in memory here and in SQL in `commands-sql.ts`. */
 import type { computeSchema } from "@kantel/api";
-import { type ListedCommand, listed, type SizedCommand } from "../command-output.ts";
+import { type ListedCommand, listed, type SizedCommand } from "../commands/command-output.ts";
 import type { Collection, NewestCursor } from "./collection.ts";
 import { type MemoryTable, removeSome } from "./memory.ts";
 

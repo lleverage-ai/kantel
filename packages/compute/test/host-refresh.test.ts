@@ -1,6 +1,6 @@
 // Hosts' records brought up to date, and a store that fails part way through it.
 import { expect, it } from "vitest";
-import { createHostRefresh } from "../src/host-refresh.ts";
+import { createHostRefresh } from "../src/hosts/host-refresh.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 

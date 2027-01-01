@@ -9,7 +9,7 @@ import { KantelError, placementError } from "@kantel/contracts";
 import type { Principal } from "./auth.ts";
 import type { BackendCapabilities, SandboxBackend } from "./backend.ts";
 import type { Boots } from "./boots.ts";
-import type { HostRegistry } from "./host-registry.ts";
+import type { HostRegistry } from "./hosts/host-registry.ts";
 import { type AskedMachine, copiedOn, restoreAsked, type SandboxMachine } from "./machine.ts";
 import {
 	diskAskedAlone,
@@ -19,9 +19,9 @@ import {
 	requireSizeOffered,
 	shapeFor,
 } from "./shapes.ts";
-import type { SnapshotBytes } from "./snapshot-bytes.ts";
-import { hostRef, refHost } from "./snapshot-refs.ts";
-import type { Snapshots } from "./snapshots.ts";
+import type { SnapshotBytes } from "./snapshots/snapshot-bytes.ts";
+import { hostRef, refHost } from "./snapshots/snapshot-refs.ts";
+import type { Snapshots } from "./snapshots/snapshots.ts";
 import type { StoredSandbox, StoredSnapshot } from "./store.ts";
 
 /** What an upgrade into a snapshot whose pool can't be told is told to do instead (`poolOfSnapshot`). */

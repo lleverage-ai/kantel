@@ -3,7 +3,7 @@ import type { KantelApiError } from "@kantel/api/sdk";
 import { KantelError } from "@kantel/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { type SandboxBackend, SNAPSHOT_MAKING_FEATURE, type TakenSnapshot } from "../src/backend.ts";
-import { SAVE_ADMISSION_LEASE_MS, SAVE_TAKING_MS, SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
+import { SAVE_ADMISSION_LEASE_MS, SAVE_TAKING_MS, SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshots/snapshot-bytes.ts";
 import type { ComputeStore } from "../src/store.ts";
 import { STUB_HOST_ID } from "../src/stub-backend.ts";
 import { failure, going, setup } from "./service-fixture.ts";

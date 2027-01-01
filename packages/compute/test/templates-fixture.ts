@@ -13,10 +13,10 @@ import {
 	type SandboxSpec,
 	type TemplateBuildSpec,
 } from "../src/backend.ts";
-import type { BaseImages } from "../src/base-status.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import type { ComputeStore, StoredTemplate, StoredTemplateVersion } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
+import type { BaseImages } from "../src/templates/base-status.ts";
 
 export const BASE_URL = "http://compute.test/v1";
 

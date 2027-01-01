@@ -7,9 +7,9 @@
  */
 import { createBoots } from "../boots.ts";
 import { createCreates } from "../creates.ts";
-import { checkVariableName, normaliseGrants } from "../environment-forms.ts";
+import { checkVariableName, normaliseGrants } from "../environments/environment-forms.ts";
+import { createLostHosts } from "../hosts/lost-hosts.ts";
 import { createLosses } from "../losses.ts";
-import { createLostHosts } from "../lost-hosts.ts";
 import { createMoves } from "../moves.ts";
 import { createRecreations } from "../recreations.ts";
 import { createSandboxRoutes } from "../sandbox-routes.ts";
@@ -17,7 +17,7 @@ import type { ComputeServiceOptions } from "../service-types.ts";
 import { checkShape } from "../shapes.ts";
 import { createStartHandlers } from "../starts.ts";
 import { createStopRoutes } from "../stop-routes.ts";
-import { createTemplateService } from "../templates.ts";
+import { createTemplateService } from "../templates/templates.ts";
 import { createUpgrades } from "../upgrades.ts";
 import type { AccessAndEvents } from "./access-and-events.ts";
 import type { EgressAndEnvironments } from "./egress-and-environments.ts";

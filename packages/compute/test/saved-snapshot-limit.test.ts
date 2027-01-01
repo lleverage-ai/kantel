@@ -1,7 +1,7 @@
 /** A host's limit on what an account keeps in saved snapshots there. */
 import type { KantelApiError } from "@kantel/api/sdk";
 import { describe, expect, it } from "vitest";
-import { SAVE_ADMISSION_LEASE_MS, SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
+import { SAVE_ADMISSION_LEASE_MS, SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshots/snapshot-bytes.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { STUB_HOST_ID } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";

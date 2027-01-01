@@ -5,14 +5,14 @@
  * Needs the ground. Before everything that asks where a sandbox is or may go, which is all but the ground. What is asked
  * of a host by whoever runs it (its routes, its reports) is `fleet.ts`.
  */
-import { createDiskHolders } from "../disk-holders.ts";
-import { createHostRegistry } from "../host-registry.ts";
-import { createPoolRecords } from "../pools.ts";
+import { createDiskHolders } from "../disks/disk-holders.ts";
+import { STICKY_REPORT_GRACE_MS } from "../disks/sticky-disks.ts";
+import { createHostRegistry } from "../hosts/host-registry.ts";
+import { createPoolRecords } from "../hosts/pools.ts";
 import { neverPlaced } from "../sandbox-records.ts";
 import type { ComputeServiceOptions } from "../service-types.ts";
-import { createSnapshotBytes } from "../snapshot-bytes.ts";
-import { STICKY_REPORT_GRACE_MS } from "../sticky-disks.ts";
-import { createTemplateChanges } from "../template-changes.ts";
+import { createSnapshotBytes } from "../snapshots/snapshot-bytes.ts";
+import { createTemplateChanges } from "../templates/template-changes.ts";
 import type { Ground } from "./ground.ts";
 
 export type HostsAndDisks = ReturnType<typeof createHostsAndDisks>;

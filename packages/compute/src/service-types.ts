@@ -3,7 +3,7 @@
  * `service.ts` makes the one from the other, out of the modules that each do a part.
  */
 import type { computeSchema, PublicComputeRoutes, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
-import type { InviteMailing } from "./accounts.ts";
+import type { InviteMailing } from "./accounts/accounts.ts";
 import type { Principal } from "./auth.ts";
 import type {
 	BackendMountStatus,
@@ -12,23 +12,23 @@ import type {
 	SandboxBackend,
 	SharedSnapshotBytes,
 } from "./backend.ts";
-import type { BaseImages, BaseReports } from "./base-status.ts";
-import type { GrantKeyView } from "./disk-grant-keys.ts";
-import type { DiskLocateRequest, DiskLocation } from "./disk-locate.ts";
-import type { ReportedEgress } from "./egress-reports.ts";
-import type { ProtectedTable } from "./egress-values.ts";
-import type { HoldingsReport } from "./holdings-report.ts";
+import type { GrantKeyView } from "./disks/disk-grant-keys.ts";
+import type { DiskLocateRequest, DiskLocation } from "./disks/disk-locate.ts";
+import type { HoldingsReport } from "./disks/holdings-report.ts";
+import type { ReportedEgress } from "./egress/egress-reports.ts";
+import type { ProtectedTable } from "./egress/egress-values.ts";
 import type { LiveRelay } from "./live.ts";
-import type { MountsOptions, ResolvedBucketSource, StoredBlob } from "./mounts.ts";
+import type { MountsOptions, ResolvedBucketSource, StoredBlob } from "./mounts/mounts.ts";
 import type { Outbound } from "./outbound.ts";
-import type { GithubRunnersSettings } from "./runner-integrations.ts";
+import type { GithubRunnersSettings } from "./runners/runner-integrations.ts";
 import type { Sealer } from "./secrets.ts";
-import type { SnapshotSizeReport } from "./snapshot-bytes.ts";
+import type { SnapshotSizeReport } from "./snapshots/snapshot-bytes.ts";
 import type { ComputeStore } from "./store.ts";
 import type { StoredSecrets } from "./stored-secrets.ts";
 import type { TelemetryExporter, TelemetryUsageSample } from "./telemetry.ts";
-import type { ComputeLimits, RateTable, WaitingSummaries } from "./usage.ts";
-import type { ReportedUsage } from "./usage-series.ts";
+import type { BaseImages, BaseReports } from "./templates/base-status.ts";
+import type { ComputeLimits, RateTable, WaitingSummaries } from "./usage/usage.ts";
+import type { ReportedUsage } from "./usage/usage-series.ts";
 import type { WebhookDispatcher } from "./webhooks.ts";
 
 export interface ComputeServiceOptions {

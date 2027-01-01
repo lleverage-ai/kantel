@@ -2,8 +2,8 @@
 import type { computeSchema } from "@kantel/api";
 import { describe, expect, it, vi } from "vitest";
 import type { BackendDiskUsage, SandboxBackend } from "../src/backend.ts";
-import { isLoopbackUrl, publicOrigin } from "../src/host-admin.ts";
-import { HOST_SEEN_PRECISION_MS } from "../src/host-records.ts";
+import { isLoopbackUrl, publicOrigin } from "../src/hosts/host-admin.ts";
+import { HOST_SEEN_PRECISION_MS } from "../src/hosts/host-records.ts";
 import { createMemoryStore, type StoredSnapshot } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";

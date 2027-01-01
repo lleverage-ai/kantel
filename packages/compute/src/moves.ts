@@ -6,7 +6,7 @@
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { KantelError, placementError } from "@kantel/contracts";
-import type { AccountFence } from "./account-fence.ts";
+import type { AccountFence } from "./accounts/account-fence.ts";
 import type { Principal } from "./auth.ts";
 import {
 	isUpgradeOutcomeUnknown,
@@ -18,13 +18,14 @@ import {
 import { type Boots, portsOf, sizingOf } from "./boots.ts";
 import { movesOf } from "./capabilities.ts";
 import type { SandboxClaim, SandboxClaims } from "./claims.ts";
-import type { Commands } from "./commands.ts";
-import type { Egress } from "./egress.ts";
-import type { EnvironmentSetup } from "./environment-setup.ts";
-import { MOVED_ELSEWHERE } from "./evacuations.ts";
-import type { HostRegistry } from "./host-registry.ts";
+import type { Commands } from "./commands/commands.ts";
+import type { Egress } from "./egress/egress.ts";
+import type { EnvironmentSetup } from "./environments/environment-setup.ts";
+import { MOVED_ELSEWHERE } from "./hosts/evacuations.ts";
+import type { HostRegistry } from "./hosts/host-registry.ts";
+import { pooled } from "./hosts/pools.ts";
 import type { Idempotency } from "./idempotency.ts";
-import { backendMounts } from "./mount-statuses.ts";
+import { backendMounts } from "./mounts/mount-statuses.ts";
 import {
 	failedMoveOutcome,
 	hostRevoked,
@@ -35,7 +36,6 @@ import {
 	stoppedForMove,
 	undoneMove,
 } from "./move-outcomes.ts";
-import { pooled } from "./pools.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { ComputeStore, StoredSandbox } from "./store.ts";

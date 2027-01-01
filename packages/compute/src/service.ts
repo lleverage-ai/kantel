@@ -33,7 +33,7 @@
 
 import type { PublicComputeRoutes, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import type { Principal } from "./auth.ts";
-import { NO_MOUNTS } from "./mounts-service.ts";
+import { NO_MOUNTS } from "./mounts/mounts-service.ts";
 import { createAccessAndEvents } from "./service/access-and-events.ts";
 import { createAccountsAndCallers } from "./service/accounts-and-callers.ts";
 import { createEgressAndEnvironments } from "./service/egress-and-environments.ts";
@@ -45,12 +45,12 @@ import { createSandboxUse } from "./service/sandbox-use.ts";
 import { createTimedWork } from "./service/timed-work.ts";
 import type { ComputeService, ComputeServiceOptions } from "./service-types.ts";
 
-export { hostExitReason } from "./host-reports.ts";
-export { BASE_IMAGE_VERSIONS_LISTED } from "./image-patching.ts";
+export { hostExitReason } from "./hosts/host-reports.ts";
 export { PLACEHOLDER_RATES, PROTECTED_VALUES_UNSUPPORTED } from "./service/ground.ts";
 export { BUCKET_CREDENTIALS_UNSUPPORTED } from "./service/sandbox-use.ts";
 export type { ComputeService, ComputeServiceOptions } from "./service-types.ts";
 export { AUTO_STOP_REASON, IDLE_STOP_REASON, SNAPSHOT_COPIES_EVERY_MS } from "./sweep.ts";
+export { BASE_IMAGE_VERSIONS_LISTED } from "./templates/image-patching.ts";
 
 /**
  * What a gateway logs at start for its operator when it has a persistent store and no secrets key: what is refused,

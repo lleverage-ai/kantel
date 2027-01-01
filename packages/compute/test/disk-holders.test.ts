@@ -13,12 +13,16 @@ import type {
 	SandboxBackend,
 	SandboxSpec,
 } from "../src/backend.ts";
-import { GRANT_KEY_OVERLAP_MS, GRANT_KEY_PUBLISH_MS, GRANT_KEY_REPLACE_AFTER_MS } from "../src/disk-grant-keys.ts";
-import { createDiskHolderRecords } from "../src/disk-holder-records.ts";
-import { HOLDINGS_RECONCILE_MS } from "../src/disk-holdings.ts";
-import { createGrantKey, GRANT_TTL_MS, verifyGrant } from "../src/grants.ts";
-import { SNAPSHOT_ORPHAN_GRACE_MS } from "../src/holdings-outcomes.ts";
-import type { HoldingsReport } from "../src/holdings-report.ts";
+import {
+	GRANT_KEY_OVERLAP_MS,
+	GRANT_KEY_PUBLISH_MS,
+	GRANT_KEY_REPLACE_AFTER_MS,
+} from "../src/disks/disk-grant-keys.ts";
+import { createDiskHolderRecords } from "../src/disks/disk-holder-records.ts";
+import { HOLDINGS_RECONCILE_MS } from "../src/disks/disk-holdings.ts";
+import { createGrantKey, GRANT_TTL_MS, verifyGrant } from "../src/disks/grants.ts";
+import { SNAPSHOT_ORPHAN_GRACE_MS } from "../src/disks/holdings-outcomes.ts";
+import type { HoldingsReport } from "../src/disks/holdings-report.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type ComputeStore, createMemoryStore, OPERATOR_POOLS, STICKY_PREFETCH_MS } from "../src/store.ts";

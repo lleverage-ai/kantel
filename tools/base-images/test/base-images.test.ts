@@ -11,7 +11,7 @@ import {
 	recordBuild,
 	recordScan,
 	summariseTrivy,
-} from "../../../packages/compute/src/base-images.ts";
+} from "../../../packages/compute/src/templates/base-images.ts";
 import {
 	indexCommand,
 	indexMarkdown,

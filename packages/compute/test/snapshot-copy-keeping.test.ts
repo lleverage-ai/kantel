@@ -4,13 +4,13 @@ import type { SqlDriver, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase, pgliteDatabase, type TestDatabaseKind, testDatabaseKinds } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendDiskSync } from "../src/backend.ts";
-import { createDiskFetches } from "../src/disk-fetches.ts";
-import { createDiskHolderRecords } from "../src/disk-holder-records.ts";
-import type { DiskHolders } from "../src/disk-holders.ts";
-import type { DiskKind } from "../src/grants.ts";
-import { createSnapshotCopyKeeping, SAVE_REPORTED_MS } from "../src/snapshot-copy-keeping.ts";
+import { createDiskFetches } from "../src/disks/disk-fetches.ts";
+import { createDiskHolderRecords } from "../src/disks/disk-holder-records.ts";
+import type { DiskHolders } from "../src/disks/disk-holders.ts";
+import type { DiskKind } from "../src/disks/grants.ts";
+import { STICKY_REPORT_GRACE_MS } from "../src/disks/sticky-disks.ts";
+import { createSnapshotCopyKeeping, SAVE_REPORTED_MS } from "../src/snapshots/snapshot-copy-keeping.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
-import { STICKY_REPORT_GRACE_MS } from "../src/sticky-disks.ts";
 import {
 	type ComputeStore,
 	createMemoryStore,

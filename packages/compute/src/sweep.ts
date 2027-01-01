@@ -7,26 +7,27 @@
 import type { Activity } from "./activity.ts";
 import type { SandboxBackend } from "./backend.ts";
 import type { Boots } from "./boots.ts";
-import { DROPPED_SWEEP_MS } from "./command-kills.ts";
-import type { Commands } from "./commands.ts";
+import { DROPPED_SWEEP_MS } from "./commands/command-kills.ts";
+import type { Commands } from "./commands/commands.ts";
+import type { StickyDisks } from "./disks/sticky-disks.ts";
 import { evacuationDue, NEVER, SWEEP_AGAIN_MS, soonestWake } from "./due.ts";
-import type { Egress } from "./egress.ts";
-import { egressBehind } from "./egress-delivery.ts";
-import { signingIn } from "./egress-resolution.ts";
-import { environmentIdsOf, signingVersionOf } from "./environment-resolution.ts";
-import type { EnvironmentSetup } from "./environment-setup.ts";
-import type { Evacuations } from "./evacuations.ts";
+import type { Egress } from "./egress/egress.ts";
+import { egressBehind } from "./egress/egress-delivery.ts";
+import { signingIn } from "./egress/egress-resolution.ts";
+import type { PolicyChanges } from "./egress/policy-changes.ts";
+import { environmentIdsOf, signingVersionOf } from "./environments/environment-resolution.ts";
+import type { EnvironmentSetup } from "./environments/environment-setup.ts";
+import { WAITING_SWEPT_MS } from "./environments/waiting-clones.ts";
 import type { Expiry } from "./expiry.ts";
-import type { HostAdmin } from "./host-admin.ts";
-import type { HostRegistry } from "./host-registry.ts";
-import type { LostHosts } from "./lost-hosts.ts";
+import type { Evacuations } from "./hosts/evacuations.ts";
+import type { HostAdmin } from "./hosts/host-admin.ts";
+import type { HostRegistry } from "./hosts/host-registry.ts";
+import type { LostHosts } from "./hosts/lost-hosts.ts";
 import type { Moves } from "./moves.ts";
-import type { PolicyChanges } from "./policy-changes.ts";
 import type { Recreations } from "./recreations.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { ComputeService } from "./service-types.ts";
-import type { SnapshotBytes } from "./snapshot-bytes.ts";
-import type { StickyDisks } from "./sticky-disks.ts";
+import type { SnapshotBytes } from "./snapshots/snapshot-bytes.ts";
 import type { Stops } from "./stops.ts";
 import {
 	type ComputeStore,
@@ -37,10 +38,9 @@ import {
 	type SweepSandboxSummary,
 	sweepSummaryOf,
 } from "./store.ts";
-import type { TemplateService } from "./templates.ts";
+import type { TemplateService } from "./templates/templates.ts";
 import type { Upgrades } from "./upgrades.ts";
-import type { Usage } from "./usage.ts";
-import { WAITING_SWEPT_MS } from "./waiting-clones.ts";
+import type { Usage } from "./usage/usage.ts";
 import type { Wakes } from "./wakes.ts";
 import type { GatewayWork } from "./work.ts";
 

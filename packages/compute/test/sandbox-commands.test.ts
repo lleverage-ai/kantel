@@ -3,7 +3,7 @@ import { createKantelClient } from "@kantel/api/sdk";
 import { KantelError } from "@kantel/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { DetachedWaitEnded, type ExecRequest, type ExecResult, type SandboxBackend } from "../src/backend.ts";
-import { mayBeRunning } from "../src/command-views.ts";
+import { mayBeRunning } from "../src/commands/command-views.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createMemoryStore, type StoredCommand } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";

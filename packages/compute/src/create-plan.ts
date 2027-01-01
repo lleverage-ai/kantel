@@ -14,12 +14,13 @@ import {
 	type SandboxBackend,
 	type SandboxSpec,
 } from "./backend.ts";
-import type { Egress } from "./egress.ts";
-import { newPlaceholder, normaliseGrants, refuseReserved } from "./environment-forms.ts";
-import { composeEnv } from "./environment-resolution.ts";
-import type { Environments } from "./environments.ts";
-import type { HostsAsker } from "./host-eligibility.ts";
-import type { HostRegistry } from "./host-registry.ts";
+import type { StickyDisks } from "./disks/sticky-disks.ts";
+import type { Egress } from "./egress/egress.ts";
+import { newPlaceholder, normaliseGrants, refuseReserved } from "./environments/environment-forms.ts";
+import { composeEnv } from "./environments/environment-resolution.ts";
+import type { Environments } from "./environments/environments.ts";
+import type { HostsAsker } from "./hosts/host-eligibility.ts";
+import type { HostRegistry } from "./hosts/host-registry.ts";
 import {
 	type AskedMachine,
 	copiedOn,
@@ -32,7 +33,7 @@ import {
 	type SandboxMachine,
 	sandboxMachine,
 } from "./machine.ts";
-import type { Mounts } from "./mounts-service.ts";
+import type { Mounts } from "./mounts/mounts-service.ts";
 import { movingConflict } from "./moves.ts";
 import {
 	checkDisk,
@@ -44,9 +45,8 @@ import {
 	shapeFor,
 	withoutDisk,
 } from "./shapes.ts";
-import type { SnapshotBytes } from "./snapshot-bytes.ts";
-import type { Snapshots } from "./snapshots.ts";
-import type { StickyDisks } from "./sticky-disks.ts";
+import type { SnapshotBytes } from "./snapshots/snapshot-bytes.ts";
+import type { Snapshots } from "./snapshots/snapshots.ts";
 import type {
 	ComputeStore,
 	StoredAccount,
@@ -56,7 +56,7 @@ import type {
 	StoredSnapshot,
 	StoredTemplate,
 } from "./store.ts";
-import { DEFAULT_TEMPLATE_RESOURCES, type TemplateService } from "./templates.ts";
+import { DEFAULT_TEMPLATE_RESOURCES, type TemplateService } from "./templates/templates.ts";
 import { UPGRADE_IN_POOL } from "./upgrade-plan.ts";
 import { notFound } from "./util.ts";
 

@@ -40,7 +40,7 @@ import {
 } from "./backend.ts";
 import { needsMicrovmOf } from "./needs-microvm.ts";
 import { KANTEL_IMAGE } from "./shapes.ts";
-import { type BackendUsageReport, RAW_WINDOW_MS, USAGE_INTERVAL_MS } from "./usage-series.ts";
+import { type BackendUsageReport, RAW_WINDOW_MS, USAGE_INTERVAL_MS } from "./usage/usage-series.ts";
 import { baseName, HOME, homeFor, randomId, randomSecret, sha256Hex, sliceRange } from "./util.ts";
 
 /** The stub's one host. */

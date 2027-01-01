@@ -13,12 +13,12 @@ import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendDiskSync } from "../src/backend.ts";
 import { createMemoryBundleStore } from "../src/bundles.ts";
-import { createDiskHolderRecords } from "../src/disk-holder-records.ts";
-import { IDLE_TICK_MS, ORPHAN_SWEEP_EVERY_MS, RUNNER_LABEL } from "../src/github-runners.ts";
-import { HOST_SEEN_PRECISION_MS } from "../src/host-records.ts";
+import { createDiskHolderRecords } from "../src/disks/disk-holder-records.ts";
+import { HOST_SEEN_PRECISION_MS } from "../src/hosts/host-records.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
-import { RETIRE_LEASE_MS, SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
-import { EXPIRED_SNAPSHOTS_PAGE } from "../src/snapshot-expiry.ts";
+import { IDLE_TICK_MS, ORPHAN_SWEEP_EVERY_MS, RUNNER_LABEL } from "../src/runners/github-runners.ts";
+import { RETIRE_LEASE_MS, SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshots/snapshot-bytes.ts";
+import { EXPIRED_SNAPSHOTS_PAGE } from "../src/snapshots/snapshot-expiry.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import {
 	createMemoryStore,
@@ -35,9 +35,9 @@ import {
 	type StoredSnapshot,
 } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
-import { createTemplateCleanup } from "../src/template-cleanup.ts";
-import { TEMPLATE_RECONCILE_SAFETY_MS } from "../src/templates.ts";
-import { ROLLUP_MS, USAGE_INTERVAL_MS } from "../src/usage-series.ts";
+import { createTemplateCleanup } from "../src/templates/template-cleanup.ts";
+import { TEMPLATE_RECONCILE_SAFETY_MS } from "../src/templates/templates.ts";
+import { ROLLUP_MS, USAGE_INTERVAL_MS } from "../src/usage/usage-series.ts";
 import { createWebhookDispatcher, newWebhookSecret } from "../src/webhooks.ts";
 import { openAccounts } from "./accounts-fixture.ts";
 import { fakeGithub, testPem } from "./github-runners-fixture.ts";

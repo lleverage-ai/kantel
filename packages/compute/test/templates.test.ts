@@ -17,7 +17,7 @@ import {
 	UniqueViolation,
 } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
-import { templateCacheKey } from "../src/templates.ts";
+import { templateCacheKey } from "../src/templates/templates.ts";
 import { INDEX } from "./base-index-fixture.ts";
 import {
 	cleanups,

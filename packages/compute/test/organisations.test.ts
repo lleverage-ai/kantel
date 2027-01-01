@@ -2,7 +2,7 @@
 import { createKantelClient } from "@kantel/api/sdk";
 import { KantelError } from "@kantel/contracts";
 import { describe, expect, it, vi } from "vitest";
-import { type InviteMail, inviteForSomeoneElse, inviteLink } from "../src/accounts.ts";
+import { type InviteMail, inviteForSomeoneElse, inviteLink } from "../src/accounts/accounts.ts";
 import type { SandboxBackend } from "../src/backend.ts";
 import { SHARED_KEY_REFUSED } from "../src/credentials.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";

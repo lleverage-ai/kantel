@@ -1,7 +1,7 @@
 # tools/base-images
 
 The command line of Kantel's base image pipeline (`.github/workflows/sandbox-image.yml`): two small scripts over the
-index's shared module, `packages/compute/src/base-images.ts`, so CI writes the index with the same functions the
+index's shared module, `packages/compute/src/templates/base-images.ts`, so CI writes the index with the same functions the
 gateway reads it with. They run with Node 24's type stripping (`node tools/base-images/<script>.ts`) and import nothing
 beyond Node's own modules and that module.
 

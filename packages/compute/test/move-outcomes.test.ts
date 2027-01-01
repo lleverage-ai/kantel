@@ -3,7 +3,7 @@
 import { KantelError } from "@kantel/contracts";
 import { describe, expect, it } from "vitest";
 import { type Placement, upgradeOutcomeUnknown } from "../src/backend.ts";
-import { HOST_REVOKED_REASON } from "../src/host-admin.ts";
+import { HOST_REVOKED_REASON } from "../src/hosts/host-admin.ts";
 import {
 	failedMoveOutcome,
 	MOVE_OUTCOME_UNKNOWN,

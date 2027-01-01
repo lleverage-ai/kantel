@@ -8,7 +8,7 @@ import type { SandboxBackend } from "../src/backend.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
-import { USAGE_INTERVAL_MS } from "../src/usage-series.ts";
+import { USAGE_INTERVAL_MS } from "../src/usage/usage-series.ts";
 
 const MIB = 1024 * 1024;
 const PEOPLE: { readonly [token: string]: PersonIdentity } = {

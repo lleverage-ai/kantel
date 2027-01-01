@@ -4,7 +4,7 @@ import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ExecResult } from "../src/backend.ts";
-import { MAX_OUTPUT_CHARS, MAX_STORED_BYTES, storedPrefix, withinCaps } from "../src/command-output.ts";
+import { MAX_OUTPUT_CHARS, MAX_STORED_BYTES, storedPrefix, withinCaps } from "../src/commands/command-output.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";

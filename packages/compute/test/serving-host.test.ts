@@ -2,7 +2,7 @@
 // none once it is lost, or its host fenced off it, until it is placed again.
 import { describe, expect, it } from "vitest";
 import type { BackendScheduler } from "../src/backend.ts";
-import { isServedBy } from "../src/serving-host.ts";
+import { isServedBy } from "../src/hosts/serving-host.ts";
 import { createMemoryStore, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";

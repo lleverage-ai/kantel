@@ -8,7 +8,7 @@ import {
 	type ListedCommand,
 	outputEnd,
 	type SizedCommand,
-} from "../command-output.ts";
+} from "../commands/command-output.ts";
 import type { NewestCursor } from "./collection.ts";
 import type { CommandsStore, StoredCommand } from "./commands.ts";
 import { chunksOf, deleteSome, numberField, parse, sqlCollection, textField } from "./sql.ts";

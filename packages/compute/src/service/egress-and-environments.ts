@@ -5,10 +5,10 @@
  * Needs the ground, access and events, and the stops (a sandbox whose host can't enforce its egress is stopped). Before
  * the rest of a sandbox's life, as every boot takes its egress and its environments along.
  */
-import { createEgress } from "../egress.ts";
-import { createEnvironmentSetup } from "../environment-setup.ts";
-import { createEnvironments } from "../environments.ts";
-import { createPolicyChanges } from "../policy-changes.ts";
+import { createEgress } from "../egress/egress.ts";
+import { createPolicyChanges } from "../egress/policy-changes.ts";
+import { createEnvironmentSetup } from "../environments/environment-setup.ts";
+import { createEnvironments } from "../environments/environments.ts";
 import type { ComputeServiceOptions } from "../service-types.ts";
 import type { AccessAndEvents } from "./access-and-events.ts";
 import type { Ground } from "./ground.ts";

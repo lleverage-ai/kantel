@@ -1,7 +1,15 @@
 // When the runner broker asks placement for room again, once it has refused some.
 import { expect, it } from "vitest";
-import type { RunnerPool } from "../src/github-runners.ts";
-import { HOST_REPORT_MS, ROOM_PROBE_MS, refused, type StoredWait, signed, spent, turnOf } from "../src/runner-room.ts";
+import type { RunnerPool } from "../src/runners/github-runners.ts";
+import {
+	HOST_REPORT_MS,
+	ROOM_PROBE_MS,
+	refused,
+	type StoredWait,
+	signed,
+	spent,
+	turnOf,
+} from "../src/runners/runner-room.ts";
 
 const kind = (label: string, vcpus: number): RunnerPool => ({
 	label,

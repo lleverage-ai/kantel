@@ -12,7 +12,7 @@ import type { SandboxBackend, SandboxSpec } from "../src/backend.ts";
 import { createMemoryBundleStore } from "../src/bundles.ts";
 import { boundFileUrlId } from "../src/file-urls.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
-import type { BundleBlobStore } from "../src/mounts.ts";
+import type { BundleBlobStore } from "../src/mounts/mounts.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";

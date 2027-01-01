@@ -40,4 +40,4 @@ export * from "./backend/sandbox-backend.ts";
 export * from "./backend/snapshots.ts";
 export * from "./backend/templates.ts";
 export * from "./backend/upgrades.ts";
-export type { BackendUsageReport } from "./usage-series.ts";
+export type { BackendUsageReport } from "./usage/usage-series.ts";

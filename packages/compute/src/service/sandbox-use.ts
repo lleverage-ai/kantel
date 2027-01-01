@@ -6,13 +6,13 @@
  * can't enforce it, and before the rest of a sandbox's life (`sandbox-life.ts`), which starts from snapshots and disks.
  */
 import { KantelError } from "@kantel/contracts";
-import { createCommands } from "../commands.ts";
+import { createCommands } from "../commands/commands.ts";
+import { createStickyDisks } from "../disks/sticky-disks.ts";
 import { createFileUrls } from "../file-urls.ts";
 import { createGuestCalls } from "../guest-calls.ts";
-import { createMounts } from "../mounts-service.ts";
+import { createMounts } from "../mounts/mounts-service.ts";
 import type { ComputeServiceOptions } from "../service-types.ts";
-import { createSnapshots } from "../snapshots.ts";
-import { createStickyDisks } from "../sticky-disks.ts";
+import { createSnapshots } from "../snapshots/snapshots.ts";
 import { createStops } from "../stops.ts";
 import type { AccessAndEvents } from "./access-and-events.ts";
 import type { Ground } from "./ground.ts";

@@ -51,4 +51,4 @@ A host keeps each version as a file cloned from the version before it, so a vers
 
 On a host whose filesystem can't clone files (XFS and btrfs can; ext4 can't), copying a disk means copying all of it: when a sandbox gets its copy, when it's made from a snapshot, and when it commits. Each full copy needs room for the disk's data and must leave 10 GiB of the host's disk free, or it fails for want of room; a sandbox's disk that couldn't be copied shows as `failed`, with why. A sandbox's snapshots need room for its sticky disks as well as its own disk.
 
-<!-- Sources: docs/design/disk-store.md, packages/compute/src/sticky-disks.ts (stickyDisksFor, commitStickyDisk), packages/hosts/src/protocol.ts (HOST_FEATURES.stickyDisks), apps/host/internal/microvm (sticky disks) -->
+<!-- Sources: docs/design/disk-store.md, packages/compute/src/disks/sticky-disks.ts (stickyDisksFor, commitStickyDisk), packages/hosts/src/protocol.ts (HOST_FEATURES.stickyDisks), apps/host/internal/microvm (sticky disks) -->

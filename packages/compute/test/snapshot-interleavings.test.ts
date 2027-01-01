@@ -4,7 +4,7 @@ import { KantelError } from "@kantel/contracts";
 import { describe, expect, it } from "vitest";
 import type { SandboxBackend } from "../src/backend.ts";
 import { createComputeApi } from "../src/http.ts";
-import { RETIRE_LEASE_MS, SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
+import { RETIRE_LEASE_MS, SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshots/snapshot-bytes.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { BASE_URL, opened, PEOPLE } from "./service-fixture.ts";

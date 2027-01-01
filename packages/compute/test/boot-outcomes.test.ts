@@ -12,7 +12,7 @@ import {
 	unpublishedMachine,
 } from "../src/boot-outcomes.ts";
 import { runningOn } from "../src/boots.ts";
-import { UNENFORCED, UNSUPPORTED_SIGNING } from "../src/egress-enforcement.ts";
+import { UNENFORCED, UNSUPPORTED_SIGNING } from "../src/egress/egress-enforcement.ts";
 import type { StoredSandbox } from "../src/store.ts";
 
 const failure = () => new KantelError("unavailable", "its host didn't answer");

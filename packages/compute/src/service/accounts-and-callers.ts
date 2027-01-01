@@ -5,8 +5,8 @@
  * Needs every group before it but egress and environments: deleting an account ends its sandboxes, and clears its
  * snapshots, disks, templates, hosts and runners. Before the timed work, which carries a deletion on.
  */
-import { createAccountDeletion } from "../account-deletion.ts";
-import { createAccounts } from "../accounts.ts";
+import { createAccountDeletion } from "../accounts/account-deletion.ts";
+import { createAccounts } from "../accounts/accounts.ts";
 import { createCaller } from "../caller.ts";
 import { createCredentials } from "../credentials.ts";
 import type { ComputeServiceOptions } from "../service-types.ts";

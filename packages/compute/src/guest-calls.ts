@@ -8,7 +8,7 @@ import { encodeGrantee, type Principal } from "./auth.ts";
 import type { BackendFileEntry, SandboxBackend } from "./backend.ts";
 import { offered } from "./capabilities.ts";
 import { filesPage } from "./file-pages.ts";
-import type { HostRegistry } from "./host-registry.ts";
+import type { HostRegistry } from "./hosts/host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
 import { withSources } from "./next-step.ts";
 import { sandboxNotRunning } from "./not-running.ts";

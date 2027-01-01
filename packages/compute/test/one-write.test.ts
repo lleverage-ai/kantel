@@ -7,9 +7,9 @@ import type { SqlDriver } from "@kantel/sql";
 import { testDatabaseKinds } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { STOP_LEASE_MS } from "../src/due.ts";
-import type { StoredGithubRunners } from "../src/github-runners.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { joinTokenSpender } from "../src/join-tokens.ts";
+import type { StoredGithubRunners } from "../src/runners/github-runners.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import {
 	type ComputeStore,

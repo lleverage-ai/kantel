@@ -36,7 +36,7 @@ export interface StoredSetting {
 	 * and claimed (`insert`), so every gateway over one database signs with the same key. `value` is its public key, and
 	 * `sealed` its private key, sealed with the deployment's secrets key. A rotation writes `next` in one conditional
 	 * write (`update`); once `next.from` has passed it is the key that signs and the one before it is retired, whether or
-	 * not a later write has moved them into `value` and `retired` yet (`../disk-holders.ts`).
+	 * not a later write has moved them into `value` and `retired` yet (`../disks/disk-holders.ts`).
 	 */
 	readonly id:
 		| "publicUrl"

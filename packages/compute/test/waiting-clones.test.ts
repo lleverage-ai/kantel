@@ -5,11 +5,11 @@ import { KantelError } from "@kantel/contracts";
 import { nodeSqliteDatabase, pgliteDatabase, type TestDatabaseKind } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExecResult, SandboxBackend } from "../src/backend.ts";
+import { CLONE_CLAIM_MS, CLONE_TIMEOUT_MS, WAITING_SWEPT_MS } from "../src/environments/waiting-clones.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
-import { CLONE_CLAIM_MS, CLONE_TIMEOUT_MS, WAITING_SWEPT_MS } from "../src/waiting-clones.ts";
 import { policyUpdates } from "./whole.ts";
 
 const AWAY = new KantelError("unavailable", "The host is away");

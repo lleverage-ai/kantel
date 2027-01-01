@@ -3,7 +3,7 @@
  * carry out, and for `test/boot-outcomes.test.ts` to go through one by one.
  */
 import { isBootDroppedMemory, isCreateOutcomeUnknown, isStartOutcomeUnknown, type Placement } from "./backend.ts";
-import { UNENFORCED, UNSUPPORTED_SIGNING } from "./egress-enforcement.ts";
+import { UNENFORCED, UNSUPPORTED_SIGNING } from "./egress/egress-enforcement.ts";
 import { neverPlaced } from "./sandbox-records.ts";
 import type { StoredSandbox } from "./store.ts";
 

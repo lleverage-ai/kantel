@@ -6,9 +6,9 @@
 import type { Activity } from "./activity.ts";
 import type { SandboxBackend } from "./backend.ts";
 import { NEVER, type SandboxDue, SWEEP_AGAIN_MS, sandboxDue, soonestWake } from "./due.ts";
+import { waitingDue } from "./environments/waiting-clones.ts";
 import type { ComputeServiceOptions } from "./service-types.ts";
 import { type StoredSandbox, type SweepSandboxSummary, sweepSummaryOf } from "./store.ts";
-import { waitingDue } from "./waiting-clones.ts";
 import type { WatchedStore } from "./watched-store.ts";
 
 export interface WakesOptions extends Pick<ComputeServiceOptions, "wakeAt"> {
