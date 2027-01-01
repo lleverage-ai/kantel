@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -294,20 +295,14 @@ func sandboxes() cli.Section {
 				if err != nil {
 					return err
 				}
-				var failed []api.Sandbox
-				for _, s := range forked.Items {
-					if s.State == api.SandboxStateError {
-						failed = append(failed, s)
-					}
-				}
 				c.Emit(raw, forked, func() string {
 					table := SandboxTable(c, forked.Items)
-					if len(failed) == 0 {
-						return table
+					if next := whatNext(c, forked.Items...); next != "" {
+						return table + "\n\n" + next
 					}
-					return table + "\n\n" + whatNext(c, failed...)
+					return table
 				})
-				if len(failed) > 0 {
+				if slices.ContainsFunc(forked.Items, func(s api.Sandbox) bool { return s.State == api.SandboxStateError }) {
 					return cli.ExitCode(cli.ExitFailed)
 				}
 				return nil
@@ -1068,13 +1063,13 @@ func moveCommand() *cli.Command {
 			if err != nil {
 				return err
 			}
-			c.Emit(raw, sandbox, func() string {
+			said := func() string {
 				if sandbox.State != api.SandboxStateRunning {
 					out := sandbox.ID + " " + c.Style.State(StateOf(*sandbox))
 					if m := sandbox.Move; m != nil && m.RestartReason != nil {
 						out += "\n  It restarts there: " + *m.RestartReason + "."
 					}
-					return thenNext(c, out, *sandbox)
+					return out
 				}
 				out := "Moved " + sandbox.ID + " (" + sandbox.Name + ") to " + hostOf(*sandbox) + ", " + c.Style.State(StateOf(*sandbox)) + ".\n"
 				if m := sandbox.Moved; m != nil && m.KeptMemory {
@@ -1085,7 +1080,8 @@ func moveCommand() *cli.Command {
 					out += "\n  Its memory couldn't move: " + *m.RestartReason + "."
 				}
 				return out
-			})
+			}
+			c.Emit(raw, sandbox, func() string { return thenNext(c, said(), *sandbox) })
 			if sandbox.State == api.SandboxStateError {
 				return cli.ExitCode(cli.ExitFailed)
 			}
@@ -1175,12 +1171,13 @@ func upgradeCommand() *cli.Command {
 				return err
 			}
 			c.Emit(raw, sandbox, func() string {
-				if sandbox.State != api.SandboxStateRunning {
-					return thenNext(c, sandbox.ID+" "+c.Style.State(StateOf(*sandbox)), *sandbox)
+				said := sandbox.ID + " " + c.Style.State(StateOf(*sandbox))
+				if sandbox.State == api.SandboxStateRunning {
+					said = "Upgraded " + sandbox.ID + " (" + sandbox.Name + ") to a microVM, " + c.Style.State(StateOf(*sandbox)) + ".\n" +
+						"  Its files:      /home/user/workspace (/workspace links there)\n" +
+						"  Run a command:  kantel exec " + sandbox.ID + " -- ls /workspace"
 				}
-				return "Upgraded " + sandbox.ID + " (" + sandbox.Name + ") to a microVM, " + c.Style.State(StateOf(*sandbox)) + ".\n" +
-					"  Its files:      /home/user/workspace (/workspace links there)\n" +
-					"  Run a command:  kantel exec " + sandbox.ID + " -- ls /workspace"
+				return thenNext(c, said, *sandbox)
 			})
 			if sandbox.State == api.SandboxStateError {
 				return cli.ExitCode(cli.ExitFailed)

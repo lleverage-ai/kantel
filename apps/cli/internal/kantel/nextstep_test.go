@@ -114,13 +114,14 @@ func TestSaysWhatToTypeNextForASandboxThatIsntWorking(t *testing.T) {
 		fields map[string]any
 		want   string
 	}{
-		"in error":         {map[string]any{"state": "error"}, resume},
-		"never ran":        {map[string]any{"state": "error", "usage": map[string]any{"runningSeconds": 0}}, "  Try again:  kantel resume sbx_test1\n  Delete:     kantel delete sbx_test1 --yes\n"},
-		"no room":          {map[string]any{"state": "error", "placementReason": "insufficient_capacity"}, "  " + placementSteps[api.PlacementReasonInsufficientCapacity].person + "\n" + resume},
-		"only deleted":     {map[string]any{"state": "error", "nextStep": "delete"}, "  sbx_test1 can't be started again.\n  Delete:  kantel delete sbx_test1 --yes\n"},
-		"lost":             {map[string]any{"state": "lost", "hostReachable": false}, "  sbx_test1 can't be started again.\n  Delete:  kantel delete sbx_test1 --yes\n"},
-		"not answering":    {map[string]any{"health": "unresponsive"}, "  sbx_test1 isn't answering: a recovery restarts it on its disk, ending its programs.\n  Recover:  kantel recover sbx_test1\n"},
-		"its host is away": {map[string]any{"state": "error", "hostReachable": false}, "  Its host isn't connected: try again once it is.\n"},
+		"in error":                        {map[string]any{"state": "error"}, resume},
+		"never ran":                       {map[string]any{"state": "error", "usage": map[string]any{"runningSeconds": 0}}, "  Try again:  kantel resume sbx_test1\n  Delete:     kantel delete sbx_test1 --yes\n"},
+		"no room":                         {map[string]any{"state": "error", "placementReason": "insufficient_capacity"}, "  " + placementSteps[api.PlacementReasonInsufficientCapacity].person + "\n" + resume},
+		"only deleted":                    {map[string]any{"state": "error", "nextStep": "delete"}, "  sbx_test1 can't be started again.\n  Delete:  kantel delete sbx_test1 --yes\n"},
+		"lost":                            {map[string]any{"state": "lost", "hostReachable": false}, "  sbx_test1 can't be started again.\n  Delete:  kantel delete sbx_test1 --yes\n"},
+		"not answering":                   {map[string]any{"health": "unresponsive"}, "  sbx_test1 isn't answering: a recovery restarts it on its disk, ending its programs.\n  Recover:  kantel recover sbx_test1\n"},
+		"its host is away":                {map[string]any{"state": "error", "hostReachable": false}, "  Its host isn't connected: try again once it is.\n"},
+		"running, as far as Kantel knows": {map[string]any{"hostReachable": false}, "  Its host isn't connected: try again once it is.\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -129,9 +130,6 @@ func TestSaysWhatToTypeNextForASandboxThatIsntWorking(t *testing.T) {
 				method, path := "POST", "/"+verb
 				if verb == "info" {
 					method, path = "GET", ""
-				}
-				if (verb == "upgrade" || verb == "move") && name == "not answering" {
-					continue // Running, it is said to be upgraded or moved.
 				}
 				r := run(t, []string{verb, "sbx_test1"}, opts{routes: routes{method + " /v1/sandboxes/sbx_test1" + path: answer}})
 				if !strings.HasSuffix(r.Stdout, "\n"+c.want) {
@@ -149,6 +147,16 @@ func TestSaysWhatToTypeNextForASandboxThatIsntWorking(t *testing.T) {
 	notContains(t, "one that works", run(t, []string{"info", "sbx_test1"}, opts{routes: routes{"GET /v1/sandboxes/sbx_test1": func(call) any {
 		return sandbox(nil)
 	}}}).Stdout, "kantel ")
+}
+
+func TestForksAreToldWhatToTypeNextForThoseThatArentWorking(t *testing.T) {
+	r := run(t, []string{"fork", "sbx_test1", "--count", "3"}, opts{routes: routes{"POST /v1/sandboxes/sbx_test1/fork": func(call) any {
+		return map[string]any{"items": []any{
+			sandbox(map[string]any{"id": "sbx_a"}), sandbox(map[string]any{"id": "sbx_b", "health": "unresponsive"}), sandbox(map[string]any{"id": "sbx_c"}),
+		}}
+	}}})
+	eq(t, "exit", r.Code, 0)
+	contains(t, "says", r.Stdout, "\n  Recover:  kantel recover sbx_b\n")
 }
 
 func TestSeveralThatFailedAreToldOnceWhatToTypeNext(t *testing.T) {

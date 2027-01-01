@@ -42,7 +42,7 @@ func whatNext(c *cli.Context, sandboxes ...api.Sandbox) string {
 	}
 	for _, s := range sandboxes {
 		step := nextStep(s)
-		if step == "" {
+		if step == "" && !hostUnreachable(s) {
 			continue
 		}
 		placement := ""
