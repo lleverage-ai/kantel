@@ -275,8 +275,8 @@ func DescribeSandbox(c *cli.Context, s api.Sandbox, names map[string]string, pri
 		host = *s.HostName + " (" + *s.HostID + ")"
 	}
 	health := ""
-	if s.Health != nil && *s.Health == api.SandboxHealthDegraded {
-		health = c.Style.State("degraded")
+	if h := s.Health; h != nil && (*h == api.SandboxHealthDegraded || *h == api.SandboxHealthUnresponsive) {
+		health = c.Style.State(string(*h))
 	}
 	cost := costText(s.Cost, priced)
 	if cost != "" {

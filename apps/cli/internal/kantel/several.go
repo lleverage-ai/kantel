@@ -67,13 +67,14 @@ func eachSandbox(c *cli.Context, doing string,
 		if o.err != nil {
 			return o.err
 		}
-		c.Emit(o.raw, o.sandbox, func() string { return line(o.sandbox) })
+		c.Emit(o.raw, o.sandbox, func() string { return thenNext(c, line(o.sandbox), *o.sandbox) })
 		if o.sandbox.State == api.SandboxStateError {
 			return cli.ExitCode(cli.ExitFailed)
 		}
 		return nil
 	}
 	failed := false
+	var answered []api.Sandbox
 	done := struct {
 		Items []json.RawMessage `json:"items"`
 	}{Items: []json.RawMessage{}}
@@ -86,6 +87,7 @@ func eachSandbox(c *cli.Context, doing string,
 			continue
 		}
 		failed = failed || o.sandbox.State == api.SandboxStateError
+		answered = append(answered, *o.sandbox)
 		if c.JSON {
 			done.Items = append(done.Items, o.raw)
 		} else {
@@ -94,6 +96,8 @@ func eachSandbox(c *cli.Context, doing string,
 	}
 	if c.JSON {
 		c.Out(cli.IndentJSON(nil, done))
+	} else if next := whatNext(c, answered...); next != "" {
+		c.Out(next)
 	}
 	if failed {
 		return cli.ExitCode(cli.ExitFailed)
