@@ -334,6 +334,8 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 			}
 		}
 		const reports = heads.size === 0 ? new Map<string, HostHoldings>() : await hostHoldings();
+		const hosts = reports.size === 0 ? [] : await ensureHosts();
+		const revoked = new Set(hosts.filter((host) => host.state === "revoked").map((host) => host.id));
 		const recorded = new Set<string>();
 		for await (const versions of pagesOf(store.stickyDiskVersions, undefined, { limit: STICKY_SWEEP_PAGE })) {
 			for (const version of versions) {
@@ -342,7 +344,7 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 			}
 			const live = versions.filter((version) => heads.has(version.diskId));
 			for (const version of live) await takeDigest(version, reports.get(version.hostId));
-			for (const version of await droppedVersions(live, heads, reports)) {
+			for (const version of await droppedVersions(live, heads, reports, revoked)) {
 				recorded.delete(versionKey(version.diskId, version.id));
 			}
 		}
@@ -397,6 +399,7 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 		versions: readonly StoredStickyDiskVersion[],
 		heads: ReadonlyMap<string, string | undefined>,
 		reports: ReadonlyMap<string, HostHoldings>,
+		revoked: ReadonlySet<string>,
 	): Promise<readonly StoredStickyDiskVersion[]> {
 		const missing = versions.filter((version) => {
 			const report = reports.get(version.hostId);
@@ -405,7 +408,6 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 			return !report.held.has(versionKey(version.diskId, version.id));
 		});
 		if (missing.length === 0) return [];
-		const revoked = new Set((await ensureHosts()).filter((host) => host.state === "revoked").map((host) => host.id));
 		// A copy elsewhere keeps it: one held, not one being fetched (which needs a copy held to finish) or deleted.
 		const elsewhere = (version: StoredStickyDiskVersion) => (holder: StoredDiskHolder) =>
 			holder.hostId !== version.hostId && holder.state === "held" && !revoked.has(holder.hostId);
