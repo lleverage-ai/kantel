@@ -448,7 +448,7 @@ impl Engine {
         io: tokio::runtime::Handle,
         debug: bool,
     ) -> Result<&'static Engine> {
-        let store = Arc::new(Store::new(cfg.store.clone()));
+        let store = Arc::new(Store::with_runtime(cfg.store.clone(), io.clone()));
         for (i, kind) in embedding.kinds.iter().enumerate() {
             if kind.name.is_empty() || RESERVED_KINDS.contains(&kind.name) {
                 bail!("an embedder's isolate kind can't be named {:?}", kind.name);
