@@ -78,7 +78,7 @@ export function createCommandResults(options: CommandResultsOptions): CommandRes
 		// Its memory let go by a boot since it started: killed, saying why, never asked for.
 		const gone = progress === undefined ? await endedWithMemory(command, sandbox).catch(() => command) : undefined;
 		if (gone !== undefined) return gone;
-		if (backend.commandResult === undefined) return command;
+		if (backend.keptCommands === undefined) return command;
 		const followed = runningCommands.has(command.id);
 		if (how.endOnly === true && (followed || (await stillRuns(command, signal)))) return command;
 		// A foreground one a gateway here waits for is ended by that wait, and only its output so far is recorded; one none
@@ -90,7 +90,7 @@ export function createCommandResults(options: CommandResultsOptions): CommandRes
 		let lost = false;
 		let own = false;
 		try {
-			result = await backend.commandResult(command.sandboxId, command.id, { signal });
+			result = await backend.keptCommands.result(command.sandboxId, command.id, { signal });
 			own = how.beforeStop?.() === true;
 		} catch (error) {
 			// Not just started (a start the backend hasn't recorded yet reads as unknown too).
@@ -141,10 +141,10 @@ export function createCommandResults(options: CommandResultsOptions): CommandRes
 	 * has ended, or keeps no output to say so with: its result says then.
 	 */
 	async function stillRuns({ sandboxId, id }: CommandHead, signal?: AbortSignal): Promise<boolean> {
-		if (backend.commandOutput === undefined) return false;
+		if (backend.keptCommands === undefined) return false;
 		const none = { offset: Number.MAX_SAFE_INTEGER, length: 1 };
 		try {
-			return !(await backend.commandOutput(sandboxId, id, "stdout", none, signal)).ended;
+			return !(await backend.keptCommands.output(sandboxId, id, "stdout", none, signal)).ended;
 		} catch (error) {
 			return !outputUnkept(error);
 		}
@@ -160,7 +160,7 @@ export function createCommandResults(options: CommandResultsOptions): CommandRes
 		progress?: (progress: CommandProgress) => boolean,
 		signal?: AbortSignal,
 	): Promise<C | StoredCommand> {
-		const result = await backend.commandResult?.(command.sandboxId, command.id, { signal }).catch(() => undefined);
+		const result = await backend.keptCommands?.result(command.sandboxId, command.id, { signal }).catch(() => undefined);
 		if (result === undefined || !isCommandProgress(result)) return command;
 		if (progress?.(result) === false) return command;
 		return (await recordProgress(command.id, result)) ?? command;

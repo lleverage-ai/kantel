@@ -6,13 +6,14 @@ import { KantelError } from "@kantel/contracts";
 import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase } from "@kantel/sql/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DetachedWaitEnded, type ExecResult, type SandboxBackend } from "../src/backend.ts";
+import { type BackendKeptCommands, DetachedWaitEnded, type ExecResult, type SandboxBackend } from "../src/backend.ts";
 import { FOLLOWS_PER_SANDBOX } from "../src/follow.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import type { RequestTiming } from "../src/timing.ts";
+import { keptCommands } from "./whole.ts";
 
 const BASE_URL = "https://kantel.test/v1";
 const TOM = { userId: "usr_tom", name: "Tom", email: "tom@example.test" };
@@ -27,8 +28,8 @@ interface Process {
 }
 
 /**
- * A host's commands: each held `commandResult` answers at its command's end, as every host deployed does, and with `tells`
- * says meanwhile how much output there is, as a current one does.
+ * A host's commands: each held `keptCommands.result` answers at its command's end, as every host deployed does, and with
+ * `tells` says meanwhile how much output there is, as a current one does.
  */
 function machine(how: { readonly ranges?: boolean; readonly tells?: boolean } = {}) {
 	const processes = new Map<string, Process>();
@@ -80,61 +81,57 @@ function machine(how: { readonly ranges?: boolean; readonly tells?: boolean } = 
 			}
 			return process.ended;
 		},
-		async commandResult(_id, commandId, held) {
-			// The wait the followers share outlives their calls, however they end.
-			if (stalled.now && held?.waitMs !== undefined) return new Promise(() => undefined);
-			await reach(held?.signal);
-			const process = get(commandId);
-			if (held?.waitMs === undefined) looks.status++;
-			else {
-				looks.held++;
-				if (brief.now) {
-					if (brief.says) held.onOutput?.({ stdout: process.stdout.length, stderr: 0 });
-					return status(process);
+		keptCommands: keptCommands({
+			async result(_id, commandId, held) {
+				// The wait the followers share outlives their calls, however they end.
+				if (stalled.now && held?.waitMs !== undefined) return new Promise(() => undefined);
+				await reach(held?.signal);
+				const process = get(commandId);
+				if (held?.waitMs === undefined) looks.status++;
+				else {
+					looks.held++;
+					if (brief.now) {
+						if (brief.says) held.onOutput?.({ stdout: process.stdout.length, stderr: 0 });
+						return status(process);
+					}
+					const say = () =>
+						held.onOutput?.({
+							stdout: new TextEncoder().encode(process.stdout).byteLength,
+							stderr: new TextEncoder().encode(process.stderr).byteLength,
+						});
+					if (held.onOutput !== undefined) claims.set(commandId, held.onOutput);
+					if (how.tells === true && process.ended === undefined) {
+						say();
+						process.told.add(say);
+					}
+					if (process.ended === undefined) await ended(process, held.waitMs, held.signal);
+					process.told.delete(say);
 				}
-				const say = () =>
-					held.onOutput?.({
-						stdout: new TextEncoder().encode(process.stdout).byteLength,
-						stderr: new TextEncoder().encode(process.stderr).byteLength,
-					});
-				if (held.onOutput !== undefined) claims.set(commandId, held.onOutput);
-				if (how.tells === true && process.ended === undefined) {
-					say();
-					process.told.add(say);
-				}
-				if (process.ended === undefined) await ended(process, held.waitMs, held.signal);
-				process.told.delete(say);
-			}
-			return status(process);
-		},
+				return status(process);
+			},
+			...(how.ranges === true
+				? {
+						async output(_id, commandId, stream, range, signal) {
+							await reach(signal);
+							const process = get(commandId);
+							looks.ranges.push({ stream, offset: range.offset });
+							const kept = new TextEncoder().encode(process[stream]);
+							const offset = Math.min(range.offset, kept.byteLength);
+							return {
+								bytes: kept.subarray(offset, offset + range.length),
+								offset,
+								size: kept.byteLength,
+								ended: process.ended !== undefined,
+								truncated: false,
+								limit: 64 * 1024 * 1024,
+							};
+						},
+					}
+				: {}),
+		}),
 		async killCommand(_id, commandId) {
 			end(commandId, { exitCode: 137 });
 		},
-		...(how.ranges === true
-			? {
-					async commandOutput(
-						_id: string,
-						commandId: string,
-						stream: "stdout" | "stderr",
-						range: { offset: number; length: number },
-						signal?: AbortSignal,
-					) {
-						await reach(signal);
-						const process = get(commandId);
-						looks.ranges.push({ stream, offset: range.offset });
-						const kept = new TextEncoder().encode(process[stream]);
-						const offset = Math.min(range.offset, kept.byteLength);
-						return {
-							bytes: kept.subarray(offset, offset + range.length),
-							offset,
-							size: kept.byteLength,
-							ended: process.ended !== undefined,
-							truncated: false,
-							limit: 64 * 1024 * 1024,
-						};
-					},
-				}
-			: {}),
 	};
 	function end(id: string, how: { readonly exitCode?: number } = {}) {
 		const process = get(id);
@@ -863,14 +860,14 @@ describe("reading a running command's output, and a list of them", () => {
 		for (let more = 0; more < 29; more++) await client.runCommand(sandbox.id, { command: "./serve", detached: true });
 		await vi.advanceTimersByTimeAsync(0);
 		host.write(id, "here\n");
-		const { commandResult } = host.backend;
+		const kept = host.backend.keptCommands;
 		let [now, most] = [0, 0];
-		host.backend.commandResult = async (...args) => {
+		const result: BackendKeptCommands["result"] = async (...args) => {
 			most = Math.max(most, ++now);
 			await new Promise((resolve) => setTimeout(resolve, 10));
-			return commandResult!(...args).finally(() => now--);
+			return kept!.result(...args).finally(() => now--);
 		};
-		const second = gateway(host.backend, store).client;
+		const second = gateway({ ...host.backend, keptCommands: keptCommands({ ...kept, result }) }, store).client;
 		const read = vi.spyOn(store.sandboxes, "get");
 		const listing = second.listCommands(sandbox.id, {});
 		await vi.advanceTimersByTimeAsync(1_000);

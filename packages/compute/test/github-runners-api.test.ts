@@ -236,7 +236,7 @@ describe("GitHub runners through the API", () => {
 	});
 
 	it("keeps an idle runner while its command runs, and ends it once that has ended", async () => {
-		const { commandResult: _asked, ...stub } = createStubBackend();
+		const stub = createStubBackend();
 		let end: (result: ExecResult) => void = () => {};
 		const backend: SandboxBackend = {
 			...stub,

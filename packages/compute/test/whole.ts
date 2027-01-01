@@ -1,4 +1,5 @@
-import type { BackendPolicyUpdates } from "../src/backend.ts";
+import { KantelError } from "@kantel/contracts";
+import type { BackendKeptCommands, BackendPolicyUpdates } from "../src/backend.ts";
 
 /**
  * A whole capability of a backend (`SandboxBackend.moves`, say) of which a test gives only what it is about: anything
@@ -19,5 +20,14 @@ export const policyUpdates = (given: Partial<BackendPolicyUpdates>): BackendPoli
 	egress: async () => undefined,
 	secrets: async () => undefined,
 	signing: async () => undefined,
+	...given,
+});
+
+/** A backend's `keptCommands` as a test gives them: it has no more to say of a command, nor any of its output kept. */
+export const keptCommands = (given: Partial<BackendKeptCommands>): BackendKeptCommands => ({
+	result: async () => undefined,
+	output: async () => {
+		throw new KantelError("not_supported", "This sandbox's host keeps no command output");
+	},
 	...given,
 });

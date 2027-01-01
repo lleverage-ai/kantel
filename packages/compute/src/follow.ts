@@ -3,14 +3,15 @@
  * is new of its output once there is something to say, so following a quiet command costs a few calls a minute.
  *
  * - **Its end** wakes a held call at once: this gateway's own record of it (`wake`), or, for a command another gateway
- *   started or this one started before a restart, one `commandResult` held by its host, shared by all its followers here
+ *   started or this one started before a restart, one `keptCommands.result` held by its host, shared by its followers here
  *   and kept between their calls. A record another gateway wrote (a kill, a stop) is seen within `RECHECK_MS`.
  * - **Its output** wakes it too where its host says how much there is on that shared wait (`onOutput`: sizes, never the
  *   output): its host is looked at then, and otherwise hardly at all. A host that says nothing is looked at while a call
  *   is held, about once a second while output comes and less and less often to once in `LOOK_MAX_MS` while none does. The
  *   pace is the command's (`Watch`), not the call's: a client that calls again at once, or many of them, don't quicken it.
- * - **A look** is one `commandResult` while the output is small (both streams, and the end, in one call), and past
- *   `SMALL_OUTPUT` a `commandOutput` of each stream from the follower's own offset, so output already sent isn't read again.
+ * - **A look** is one `keptCommands.result` while the output is small (both streams, and the end, in one call), and past
+ *   `SMALL_OUTPUT` a `keptCommands.output` of each stream from the follower's own offset, so none already sent is read
+ *   again.
  * - **Who is told:** whatever came of the wait is its caller's only if they may still see it, read after it came
  *   (`Held.checked`). A call with nothing new says no more than it could as it began, and reads nothing for it. A
  *   check reads the command without its output, which is read whole once, as it ends.
@@ -295,10 +296,10 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 		await Promise.all(
 			STREAMS.map(async (stream) => {
 				const offset = offsets[stream];
-				if (offset === undefined || backend.commandOutput === undefined) return;
+				if (offset === undefined) return;
 				try {
 					const range = { offset, length: MAX_PART };
-					parts[stream] = await backend.commandOutput(command.sandboxId, command.id, stream, range, signal);
+					parts[stream] = await backend.keptCommands?.output(command.sandboxId, command.id, stream, range, signal);
 				} catch (error) {
 					if (outputUnkept(error)) throw error;
 				}
@@ -317,7 +318,7 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 		offsets: FollowOffsets,
 		signal: AbortSignal,
 	): Promise<Parts | undefined> {
-		if (backend.commandOutput === undefined || watch.unranged) return undefined;
+		if (backend.keptCommands === undefined || watch.unranged) return undefined;
 		let parts: Parts;
 		try {
 			parts = await byRange(command, offsets, signal);
@@ -409,7 +410,7 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 	const keptBySandbox = (sandbox: StoredSandbox, command: StoredCommand): boolean =>
 		!((command.state === "exited" || command.state === "timed_out") && exact(command)) &&
 		sandbox.type !== "isolate" &&
-		backend.commandOutput !== undefined;
+		backend.keptCommands !== undefined;
 
 	/**
 	 * An ended command's streams from their offsets: from its record, else from its sandbox while it runs
@@ -452,7 +453,8 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 	 * this gateway waits for the end already, only for a follower that wants output, from a host that says.
 	 */
 	function awaitEnd(command: SizedCommand, watch: Watch, wanted: boolean): void {
-		if (watch.ending || backend.commandResult === undefined) return;
+		const { keptCommands } = backend;
+		if (watch.ending || keptCommands === undefined) return;
 		if (options.awaited(command.id) && (!wanted || watch.mute)) return;
 		if (Date.now() < watch.endAgainAt) return;
 		watch.ending = true;
@@ -481,8 +483,8 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 			watch.ended = true;
 			for (const wake of [...watch.wakes]) wake();
 		};
-		backend
-			.commandResult(command.sandboxId, command.id, { waitMs: END_WAIT_MS, signal: closed, onOutput })
+		keptCommands
+			.result(command.sandboxId, command.id, { waitMs: END_WAIT_MS, signal: closed, onOutput })
 			.then(told, (error: unknown) => {
 				watch.ending = false;
 				watch.told = undefined;

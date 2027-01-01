@@ -174,7 +174,7 @@ describe("a command on a gateway with shared state", () => {
 		host.keepsCommands = true;
 		const started = await agent.runCommand(sandbox.id, { command: "sleep 10", detached: true, waitMs: 50 });
 		sql.reset();
-		await backend.commandResult?.(sandbox.id, started.id);
+		await backend.keptCommands?.result(sandbox.id, started.id);
 		expect(placementReads()).toHaveLength(1);
 	});
 
@@ -185,10 +185,10 @@ describe("a command on a gateway with shared state", () => {
 		const left = await join("left");
 		left.host.keepsCommands = true;
 		// Asked of the host it left, which doesn't know it: not taken as lost, but to be asked for again.
-		await expect(own.commandResult?.(sandbox.id, started.id, { hostId: left.hostId })).rejects.toMatchObject({
+		await expect(own.keptCommands.result(sandbox.id, started.id, { hostId: left.hostId })).rejects.toMatchObject({
 			code: "unavailable",
 		});
-		expect(await own.commandResult?.(sandbox.id, started.id)).toMatchObject({ running: true });
+		expect(await own.keptCommands.result(sandbox.id, started.id)).toMatchObject({ running: true });
 	});
 
 	// 15 statements in 12 rounds before seeding initial follow state and passing hostId through `callForCommand`.
@@ -204,12 +204,12 @@ describe("a command on a gateway with shared state", () => {
 		expect(statements.length, trace).toBeLessThanOrEqual(10);
 		expect(rounds, trace).toBeLessThanOrEqual(9);
 
-		// `commandResult`, `commandOutput`, and `killCommand` each look up placement once (was 3 times).
+		// A command's result, its output and its kill each look up placement once (was 3 times).
 		for (const call of [
-			() => backend.commandResult?.(sandbox.id, started.id),
+			() => backend.keptCommands?.result(sandbox.id, started.id),
 			() =>
-				backend
-					.commandOutput?.(sandbox.id, started.id, "stdout", { offset: 0, length: 64 })
+				backend.keptCommands
+					?.output(sandbox.id, started.id, "stdout", { offset: 0, length: 64 })
 					// FakeHost answers unsupported for exec.output, after `callForCommand` has dispatched to the host.
 					.catch(() => undefined),
 			() => backend.killCommand(sandbox.id, started.id),

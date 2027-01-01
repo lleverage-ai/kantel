@@ -272,7 +272,7 @@ export function createCommandHandlers(
 			// Its sandbox may keep it all (a microVM's guest agent, on its disk), read while it runs, as files are: from there
 			// whenever it can, so one reader's offsets stay the sandbox's bytes. Undefined where it keeps none (an older
 			// kantel-host or guest agent), or none of this command (it ran on one).
-			const read = sandbox.type === "isolate" ? undefined : backend.commandOutput?.bind(backend);
+			const read = sandbox.type === "isolate" ? undefined : backend.keptCommands?.output;
 			const kept = async (): Promise<CommandOutputPart | undefined> => {
 				if (read === undefined) return undefined;
 				await requireRunning(principal, sandbox);

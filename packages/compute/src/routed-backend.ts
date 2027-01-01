@@ -246,20 +246,20 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 			return backend.exec(id, { ...request, hostId });
 		},
 		killCommand: async (id, commandId) => (await on(id)).killCommand(id, commandId),
-		async commandResult(id, commandId, how) {
-			const { backend, hostId } = await held(id);
-			if (backend.commandResult === undefined) {
-				throw new KantelError("not_supported", "This sandbox's backend keeps no command results");
-			}
-			return backend.commandResult(id, commandId, { ...how, hostId });
-		},
-		async commandOutput(id, commandId, stream, range, signal) {
-			const backend = await on(id);
-			if (backend.commandOutput === undefined) {
-				throw new KantelError("not_supported", "This sandbox's backend keeps no command output past its result");
-			}
-			return backend.commandOutput(id, commandId, stream, range, signal);
-		},
+		keptCommands: either("keptCommands", {
+			async result(id, commandId, how) {
+				const { backend, hostId } = await held(id);
+				const kept = offered(backend.keptCommands, "This sandbox's backend keeps no command results");
+				return kept.result(id, commandId, { ...how, hostId });
+			},
+			async output(id, ...of) {
+				const { keptCommands } = await on(id);
+				return offered(keptCommands, "This sandbox's backend keeps no command output past its result").output(
+					id,
+					...of,
+				);
+			},
+		}),
 		readFile: async (id, path, range) => (await on(id)).readFile(id, path, range),
 		writeFile: async (id, path, content, mode, options) => (await on(id)).writeFile(id, path, content, mode, options),
 		deleteFile: async (id, path) => (await on(id)).deleteFile(id, path),
@@ -315,17 +315,6 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 						return backend.extractArchive(id, archive, target);
 					},
 				}),
-		...(primary.refreshMounts === undefined && fallback.refreshMounts === undefined
-			? {}
-			: {
-					async refreshMounts(id: string, path?: string) {
-						const backend = await on(id);
-						if (backend.refreshMounts === undefined) {
-							throw new KantelError("not_supported", "This sandbox's backend can't refresh its mounts");
-						}
-						return backend.refreshMounts(id, path);
-					},
-				}),
 		async writeFilePart(id, path, upload, offset, body) {
 			const backend = await on(id);
 			if (backend.writeFilePart === undefined) {
@@ -347,13 +336,12 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 			}
 			return backend.abortFileParts(id, path, upload);
 		},
-		async processes(id, limit) {
-			const backend = await on(id);
-			if (backend.processes === undefined) {
-				throw new KantelError("not_supported", "This sandbox's backend can't list its processes");
-			}
-			return backend.processes(id, limit);
-		},
+		refreshMounts: either("refreshMounts", async (id, path) =>
+			offered((await on(id)).refreshMounts, "This sandbox's backend can't refresh its mounts")(id, path),
+		),
+		processes: either("processes", async (id, limit) =>
+			offered((await on(id)).processes, "This sandbox's backend can't list its processes")(id, limit),
+		),
 		takeSnapshot: async (id, options) => (await on(id)).takeSnapshot(id, options),
 		keepSnapshot: (ref) => forRef(ref).keepSnapshot(ref),
 		listSnapshotFiles: (ref, path, page) => forRef(ref).listSnapshotFiles(ref, path, page),
@@ -365,17 +353,10 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		openDesktop: async (id, how) => (await on(id)).openDesktop(id, how),
 		openBrowser: async (id, how) => (await on(id)).openBrowser(id, how),
 		usage: async (id) => (await on(id)).usage(id),
-		...(primary.usageReports === undefined && fallback.usageReports === undefined
-			? {}
-			: {
-					async usageReports(since: number, until: number) {
-						const [first, second] = await Promise.all([
-							primary.usageReports?.(since, until) ?? [],
-							fallback.usageReports?.(since, until) ?? [],
-						]);
-						return [...first, ...second].sort((a, b) => a.at - b.at);
-					},
-				}),
+		usageReports: either("usageReports", async (since, until) => {
+			const reports = await Promise.all([primary, fallback].map((each) => each.usageReports?.(since, until) ?? []));
+			return reports.flat().sort((a, b) => a.at - b.at);
+		}),
 		updateEnv: async (id, env) => (await on(id)).updateEnv(id, env),
 		// On the backend holding it; one without them gives the sandbox its new policy at its next boot.
 		policyUpdates: either("policyUpdates", {

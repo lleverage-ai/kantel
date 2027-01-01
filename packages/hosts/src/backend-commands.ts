@@ -96,7 +96,7 @@ function execResult(result: HostExecResult): ExecResult {
 
 export type BackendCommands = Pick<
 	Required<SandboxBackend>,
-	"commandOutput" | "commandResult" | "exec" | "killCommand" | "processes" | "usage"
+	"exec" | "keptCommands" | "killCommand" | "processes" | "usage"
 >;
 
 export function createBackendCommands({ calls }: { readonly calls: BackendCalls }): BackendCommands {
@@ -320,66 +320,68 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 			if (!controls) throw new KantelError("not_supported", OLD_HOST_KILL);
 			await callForCommand<{ killed: boolean }>(sandboxId, HostMethods.execKill, { commandId }, { hostId });
 		},
-		async commandResult(sandboxId, commandId, how) {
-			const { hostId, controls } = await commandHost(sandboxId, how?.hostId);
-			if (!controls) {
-				throw new KantelError("not_supported", "This sandbox's host keeps no command results");
-			}
-			const waitMs = how?.waitMs;
-			const onOutput = how?.onOutput;
-			const status = await callForCommand<HostExecStatus>(
-				sandboxId,
-				HostMethods.execGet,
-				{ commandId, ...(waitMs === undefined ? {} : { waitMs }), ...(onOutput === undefined ? {} : { tell: true }) },
-				{
-					signal: how?.signal,
-					timeoutMs: waitMs === undefined ? undefined : waitMs + 15_000,
-					onEvent:
-						onOutput === undefined
-							? undefined
-							: ({ kind, stdoutBytes: stdout = 0, stderrBytes: stderr = 0 }) => {
-									if (kind !== HOST_EVENT_EXEC_MORE || !Number.isSafeInteger(stdout) || !Number.isSafeInteger(stderr))
-										return;
-									onOutput({ stdout, stderr });
-								},
-					hostId,
-				},
-			);
-			if (status.state === "exited" && status.result !== undefined) return execResult(status.result);
-			// A host that reports a running command's output so far (`HostExecStatus.stdout`): what attach shows.
-			if (status.stdout === undefined && status.stderr === undefined) return undefined;
-			return {
-				running: true,
-				stdout: status.stdout ?? "",
-				stderr: status.stderr ?? "",
-				...(status.truncated === true ? { truncated: true } : {}),
-			} satisfies CommandProgress;
-		},
-		async commandOutput(sandboxId, commandId, stream, range, signal) {
-			const { hostId } = await tierOf(sandboxId);
-			if (!(await featuresOf(hostId)).includes(HOST_FEATURES.execOutput)) {
-				throw new KantelError("not_supported", "This sandbox's host keeps no command output past its result");
-			}
-			const answer = await callForCommand<HostExecOutput>(
-				sandboxId,
-				HostMethods.execOutput,
-				{ commandId, stream, offset: range.offset, length: Math.min(range.length, HOST_EXEC_OUTPUT_MAX_READ) },
-				{ signal, hostId },
-			);
-			// Decode only if a caller reads `.bytes` (e.g. UTF-8); `encoding=base64` and `follow` pass `answer.data` through.
-			let decoded: Uint8Array | undefined;
-			return {
-				get bytes() {
-					if (decoded === undefined) decoded = fromBase64(answer.data);
-					return decoded;
-				},
-				base64: answer.data,
-				offset: answer.offset,
-				size: answer.size,
-				ended: answer.ended === true,
-				truncated: answer.truncated === true,
-				limit: answer.limit,
-			};
+		keptCommands: {
+			async result(sandboxId, commandId, how) {
+				const { hostId, controls } = await commandHost(sandboxId, how?.hostId);
+				if (!controls) {
+					throw new KantelError("not_supported", "This sandbox's host keeps no command results");
+				}
+				const waitMs = how?.waitMs;
+				const onOutput = how?.onOutput;
+				const status = await callForCommand<HostExecStatus>(
+					sandboxId,
+					HostMethods.execGet,
+					{ commandId, ...(waitMs === undefined ? {} : { waitMs }), ...(onOutput === undefined ? {} : { tell: true }) },
+					{
+						signal: how?.signal,
+						timeoutMs: waitMs === undefined ? undefined : waitMs + 15_000,
+						onEvent:
+							onOutput === undefined
+								? undefined
+								: ({ kind, stdoutBytes: stdout = 0, stderrBytes: stderr = 0 }) => {
+										if (kind !== HOST_EVENT_EXEC_MORE || !Number.isSafeInteger(stdout) || !Number.isSafeInteger(stderr))
+											return;
+										onOutput({ stdout, stderr });
+									},
+						hostId,
+					},
+				);
+				if (status.state === "exited" && status.result !== undefined) return execResult(status.result);
+				// A host that reports a running command's output so far (`HostExecStatus.stdout`): what attach shows.
+				if (status.stdout === undefined && status.stderr === undefined) return undefined;
+				return {
+					running: true,
+					stdout: status.stdout ?? "",
+					stderr: status.stderr ?? "",
+					...(status.truncated === true ? { truncated: true } : {}),
+				} satisfies CommandProgress;
+			},
+			async output(sandboxId, commandId, stream, range, signal) {
+				const { hostId } = await tierOf(sandboxId);
+				if (!(await featuresOf(hostId)).includes(HOST_FEATURES.execOutput)) {
+					throw new KantelError("not_supported", "This sandbox's host keeps no command output past its result");
+				}
+				const answer = await callForCommand<HostExecOutput>(
+					sandboxId,
+					HostMethods.execOutput,
+					{ commandId, stream, offset: range.offset, length: Math.min(range.length, HOST_EXEC_OUTPUT_MAX_READ) },
+					{ signal, hostId },
+				);
+				// Decode only if a caller reads `.bytes` (e.g. UTF-8); `encoding=base64` and `follow` pass `answer.data` through.
+				let decoded: Uint8Array | undefined;
+				return {
+					get bytes() {
+						if (decoded === undefined) decoded = fromBase64(answer.data);
+						return decoded;
+					},
+					base64: answer.data,
+					offset: answer.offset,
+					size: answer.size,
+					ended: answer.ended === true,
+					truncated: answer.truncated === true,
+					limit: answer.limit,
+				};
+			},
 		},
 		// Asked of a host that says it lists them; one from before it could isn't asked. An isolate's, and a sandbox's
 		// whose guest agent is older, are the host's `unsupported`, so `not_supported` here too.

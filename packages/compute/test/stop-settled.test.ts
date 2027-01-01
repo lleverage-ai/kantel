@@ -33,7 +33,6 @@ async function stoppingUnderCommands() {
 	});
 	const backend: SandboxBackend = {
 		...stub,
-		commandResult: undefined,
 		exec: () => new Promise((_resolve, reject) => void calls.push(reject)),
 		stop: async (...args) => {
 			for (const fail of calls) fail(new KantelError("unavailable", "The connection went"));

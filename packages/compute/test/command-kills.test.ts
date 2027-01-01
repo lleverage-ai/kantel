@@ -5,6 +5,7 @@ import { DetachedWaitEnded, type SandboxBackend } from "../src/backend.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { opened, setup } from "./service-fixture.ts";
+import { keptCommands } from "./whole.ts";
 
 /** A backend whose commands run until they are killed. */
 const running = (): SandboxBackend => ({
@@ -127,12 +128,14 @@ describe("a stopping sandbox's commands", () => {
 			{
 				...backend,
 				// A host that doesn't answer: only its caller's signal ends the wait.
-				commandResult: (_id, _command, how) =>
-					over(
-						new Promise((_resolve, reject) =>
-							how?.signal?.addEventListener("abort", () => reject(new KantelError("unavailable", "aborted"))),
+				keptCommands: keptCommands({
+					result: (_id, _command, how) =>
+						over(
+							new Promise((_resolve, reject) =>
+								how?.signal?.addEventListener("abort", () => reject(new KantelError("unavailable", "aborted"))),
+							),
 						),
-					),
+				}),
 			},
 			{ store },
 		);

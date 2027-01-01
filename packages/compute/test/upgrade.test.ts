@@ -25,7 +25,7 @@ import { type ComputeStore, createMemoryStore, type StoredSandbox } from "../src
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { TarCheck, writeTar } from "../src/tar.ts";
 import { bytesToBase64 } from "../src/util.ts";
-import { policyUpdates } from "./whole.ts";
+import { keptCommands, policyUpdates } from "./whole.ts";
 
 const BASE_URL = "http://compute.test/v1";
 const PEOPLE: { readonly [token: string]: PersonIdentity } = {
@@ -114,7 +114,7 @@ function setup(options: Options = {}) {
 				}),
 		...(options.results === undefined
 			? {}
-			: { commandResult: async (_sandboxId: string, commandId: string) => options.results?.get(commandId) }),
+			: { keptCommands: keptCommands({ result: async (_sandboxId, commandId) => options.results?.get(commandId) }) }),
 	};
 	const api = createComputeApi({
 		backend,
