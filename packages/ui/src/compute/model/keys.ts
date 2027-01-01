@@ -78,7 +78,7 @@ export const SCOPE_PRESETS: readonly {
 export interface ApiKey {
 	readonly id: string;
 	readonly name: string;
-	/** The first characters of the secret, to tell keys apart: `kt_live_4f8a`. */
+	/** The first characters of the secret, to tell keys apart: `ksk_4f8a`. */
 	readonly prefix: string;
 	readonly accountId: string;
 	readonly scopes: readonly ApiScope[];

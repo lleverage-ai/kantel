@@ -48,7 +48,7 @@ export const KEYS: readonly ApiKey[] = [
 	{
 		id: "key_ci",
 		name: "GitHub Actions",
-		prefix: "kt_live_4f8a",
+		prefix: "ksk_4f8a",
 		accountId: LLEVERAGE.id,
 		scopes: [
 			"sandboxes:read",
@@ -69,7 +69,7 @@ export const KEYS: readonly ApiKey[] = [
 	{
 		id: "key_claude",
 		name: "Claude Code on Tom's laptop",
-		prefix: "kt_live_91c2",
+		prefix: "ksk_91c2",
 		accountId: LLEVERAGE.id,
 		scopes: ["sandboxes:read", "sandboxes:write", "exec", "files", "access", "snapshots:read"],
 		createdAt: FIXTURE_NOW - 3 * DAY,
@@ -79,7 +79,7 @@ export const KEYS: readonly ApiKey[] = [
 	{
 		id: "key_grafana",
 		name: "Usage dashboard",
-		prefix: "kt_live_0b7d",
+		prefix: "ksk_0b7d",
 		accountId: LLEVERAGE.id,
 		scopes: ["sandboxes:read", "snapshots:read", "account:read"],
 		createdAt: FIXTURE_NOW - 60 * DAY,
@@ -89,7 +89,7 @@ export const KEYS: readonly ApiKey[] = [
 	{
 		id: "key_old",
 		name: "Old deploy key",
-		prefix: "kt_live_77e0",
+		prefix: "ksk_77e0",
 		accountId: LLEVERAGE.id,
 		scopes: ["sandboxes:write"],
 		createdAt: FIXTURE_NOW - 120 * DAY,

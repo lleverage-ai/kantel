@@ -1316,11 +1316,11 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 				),
 			create: (input) =>
 				gate(() => {
-					const secret = fakeSecret("kt_live_");
+					const secret = fakeSecret("ksk_");
 					const key: ApiKey = {
 						id: nextId("key"),
 						name: input.name,
-						prefix: secret.slice(0, 12),
+						prefix: secret.slice(0, 8),
 						accountId: input.accountId,
 						scopes: [...input.scopes] as ApiScope[],
 						createdAt: now(),
