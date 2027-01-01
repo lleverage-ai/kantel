@@ -539,7 +539,7 @@ describe("a start whose preparation fails", () => {
 		expect(await tom.recoverSandbox(id, { wait: true })).toMatchObject({ state: "error", reason: "the host is full" });
 	});
 
-	it("ends a recovered sandbox's ports once its boot is ready to go", async () => {
+	it("keeps a recovered sandbox's ports", async () => {
 		const { store } = preparing();
 		const { api, tom } = setup(createStubBackend(), { store });
 		const { id } = await make(tom);
@@ -548,12 +548,14 @@ describe("a start whose preparation fails", () => {
 		await api.service.idle();
 		const now = await store.sandboxes.get(id);
 		expect(now?.state).toBe("running");
-		expect(now?.ports).toEqual([]);
+		expect(now?.ports.map(({ port }) => port)).toEqual([3000]);
 	});
 
-	it("ends a port that lands as a recovery of one with none is prepared", async () => {
+	it("boots one with a port that lands as its recovery is prepared", async () => {
 		const { store, hook } = preparing();
-		const { api, tom } = setup(createStubBackend(), { store });
+		const backend = createStubBackend();
+		const recover = vi.spyOn(backend, "recover");
+		const { api, tom } = setup(backend, { store });
 		const { id } = await make(tom);
 		await tom.exposePort(id, { port: 3000 });
 		const ports = (await store.sandboxes.get(id))?.ports ?? [];
@@ -565,7 +567,8 @@ describe("a start whose preparation fails", () => {
 		};
 		await tom.recoverSandbox(id);
 		await api.service.idle();
-		expect(await store.sandboxes.get(id)).toMatchObject({ state: "running", ports: [] });
+		expect(await store.sandboxes.get(id)).toMatchObject({ state: "running", ports });
+		expect(recover).toHaveBeenCalledWith(id, expect.objectContaining({ ports: [3000] }));
 	});
 
 	it("leaves one deleted meanwhile deleted", async () => {

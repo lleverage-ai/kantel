@@ -8,6 +8,7 @@ import type { BackendHost, HostSandboxRef, SandboxBackend } from "./backend.ts";
 import { ANY_TIME, NEVER, SWEEP_AGAIN_MS, soonestWake } from "./due.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { Losses } from "./losses.ts";
+import { portsAfter } from "./ports-kept.ts";
 import type { Recreations } from "./recreations.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { ComputeStore, StoredHost, StoredSandbox } from "./store.ts";
@@ -391,7 +392,7 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 				return withState(rest, owed === undefined ? "lost" : "error", {
 					...(owed === undefined ? {} : { deleteOwed: { ...owed, previousState: "lost" as const } }),
 					reason: HOST_LOST_REASON,
-					ports: [],
+					...portsAfter("host lost"),
 					hostId: intent.hostId,
 					lostEvent: {
 						eventId: intent.eventId,

@@ -263,14 +263,12 @@ export function createBackendBoots(options: BackendBootsOptions): BackendBoots {
 			return images.state === undefined ? {} : { running: images.state === "running" };
 		},
 		resume: (sandboxId, how) => boot(sandboxId, "sandbox.resume", how),
-		// Recovering clears the sandbox's recorded ports (the compute API), so their exposures end with them, as with every
-		// boot (`boot`).
 		recover: (sandboxId, how) => boot(sandboxId, "sandbox.start", how, true),
 		async stop(sandboxId, { keepMemory, waitForHost, egressRevision }): Promise<TakenSnapshot> {
 			const { tier, hostId } = await tierOf(sandboxId);
 			if (keepMemory && tier !== "microvm") throw new KantelError("not_supported", "An isolate can't pause");
 			// A stopped sandbox's ports stay exposed while it is stopped, so a request to one is told so and why (its idle
-			// stop, say) rather than that nothing is there; nothing reaches a stopped machine. They end when it boots again.
+			// stop, say) rather than that nothing is there; nothing reaches a stopped machine.
 			// As long as a disk copy: a stop's automatic snapshot copies the whole disk. Given up on at 120 s, the stop
 			// failed here while the host went on and stopped it.
 			const send = () =>

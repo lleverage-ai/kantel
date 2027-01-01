@@ -7,6 +7,7 @@ import { isUpgradeOutcomeUnknown, type MoveOutcome, type Placement } from "./bac
 import { HOST_REVOKED_REASON } from "./host-admin.ts";
 import { pendingMounts } from "./mount-statuses.ts";
 import { restartedByMove } from "./move-notes.ts";
+import { portsAfter } from "./ports-kept.ts";
 import type { StoredSandbox } from "./store.ts";
 import { messageOf } from "./util.ts";
 
@@ -124,7 +125,10 @@ export function undoneMove(
 	if (!live && state !== "starting") return undefined;
 	const mounts = live ? {} : { mounts: before.mounts, mountsAt: before.mountsAt };
 	if ((state === "starting" || state === "running") && hostRevoked(latest)) {
-		return { is: "revoked", changes: { reason: HOST_REVOKED_REASON, ports: [], ...mounts, moving: undefined } };
+		return {
+			is: "revoked",
+			changes: { reason: HOST_REVOKED_REASON, ...portsAfter("host revoked"), ...mounts, moving: undefined },
+		};
 	}
 	if (live && state === "starting") return { is: "to start", changes: {} };
 	if (live) return { is: "put back", changes: state === "running" ? startedAgain(latest) : { moving: undefined } };

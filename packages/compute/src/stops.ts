@@ -11,6 +11,7 @@ import { recordedMachine } from "./machine.ts";
 import type { Makers } from "./makers.ts";
 import { movingConflict } from "./moves.ts";
 import { pooled } from "./pools.ts";
+import { portsAfter } from "./ports-kept.ts";
 import { pausedMemoryGone, type SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import { madeOnOf, type Snapshots } from "./snapshots.ts";
@@ -189,7 +190,7 @@ export function createStops(options: StopsOptions): Stops {
 				"deleting",
 				(latest) =>
 					withState(latest, "deleted", {
-						ports: [],
+						...portsAfter("delete"),
 						latestSnapshotId: undefined,
 						latestSnapshotAt: undefined,
 						pausedSnapshotId: undefined,

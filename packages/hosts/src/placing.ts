@@ -96,7 +96,11 @@ export interface CreateSandboxInput {
 	 * `fenced`), done when it connects again, before it is used. Refused (`conflict`) when the placement is anything
 	 * else, or owes another host a removal already. A create that fails puts the fenced placement back as it was.
 	 */
-	readonly replacesLost?: { readonly hostId: string };
+	readonly replacesLost?: {
+		readonly hostId: string;
+		/** Awaited once this create is admitted in the lost copy's place, which no other then is, before its host is asked. */
+		readonly onAdmitted?: () => Promise<void>;
+	};
 }
 
 export interface SandboxPlacement {
@@ -485,6 +489,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 			const release = reserve(chosen.host.id, chosen.size.memoryMiB, chosen.size.diskGiB);
 			const mounts = mountHandoff(chosen.host.facts?.features, input.mounts);
 			try {
+				await replacing?.onAdmitted?.();
 				const sandbox = await onHost<HostSandbox>(
 					chosen.host.id,
 					HostMethods.create,

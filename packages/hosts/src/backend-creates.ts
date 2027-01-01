@@ -21,6 +21,7 @@ import { onHostRef, parseRef } from "./backend-snapshots.ts";
 import { hostTemplateBoot } from "./backend-templates.ts";
 import { refusedTaken, unanswered } from "./host-errors.ts";
 import type { CreateSandboxInput } from "./placing.ts";
+import type { PortRouter } from "./ports.ts";
 import { HOST_FEATURES, HOST_UNASKED_MS, type HostSandbox } from "./protocol.ts";
 import type { HostsService } from "./service.ts";
 
@@ -56,6 +57,7 @@ export interface BackendCreatesOptions {
 	readonly calls: Pick<BackendCalls, "featuresOf" | "tierOf">;
 	readonly settings: Pick<BackendSettings, "egressOf">;
 	readonly placements: BackendPlacements;
+	readonly ports?: PortRouter;
 }
 
 export interface BackendCreates extends Pick<SandboxBackend, "create" | "fork"> {
@@ -75,7 +77,7 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 	 * fuller than another eligible host (`bootsFreshInstead`), the template boots fresh on another eligible host instead
 	 * (`bootedFresh`).
 	 */
-	async function createOne(spec: SandboxSpec): Promise<Placement> {
+	async function createOne(spec: SandboxSpec, onAdmitted?: () => Promise<void>): Promise<Placement> {
 		const from = spec.fromSnapshot === undefined ? undefined : parseRef(spec.fromSnapshot);
 		const templateFrom = spec.template?.snapshot === undefined ? undefined : onHostRef(spec.template.snapshot);
 		const hostSnapshotIds =
@@ -153,7 +155,10 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 				...(spec.replacesLost === undefined
 					? {}
 					: {
-							replacesLost: { hostId: spec.replacesLost.hostId },
+							replacesLost: {
+								hostId: spec.replacesLost.hostId,
+								...(onAdmitted === undefined ? {} : { onAdmitted }),
+							},
 							...(spec.egressRevision === undefined ? {} : { revision: spec.egressRevision }),
 						}),
 			};
@@ -345,9 +350,13 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 
 	return {
 		async create(spec) {
+			// Made again after its host was lost, it lists none of the ports it had: their exposures end before it can run.
+			// Read before it is admitted in the lost copy's place, they are all from before the loss, and only they end: a
+			// create held up until another has made it again is refused, and whatever that one has exposed since stays.
+			const onAdmitted = spec.replacesLost === undefined ? undefined : await options.ports?.endingThese(spec.sandboxId);
 			return settledLater(async () => {
 				try {
-					return await createOne(spec);
+					return await createOne(spec, onAdmitted);
 				} catch (error) {
 					// Never for one made again after its host was lost, whose tries are all the same attempt.
 					if (!refusedTaken(error) || spec.replacesLost !== undefined) throw error;

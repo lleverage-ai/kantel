@@ -181,6 +181,18 @@ describe("image patching on", () => {
 		});
 	});
 
+	it.each(["running", "stopped"] as const)("restarts a %s one on latest with its ports", async (from) => {
+		const { api, tom, starts } = setup(indexed);
+		const { id } = await tom.createSandbox({ type: "microvm", wait: true });
+		await tom.exposePort(id, { port: 3000 });
+		if (from === "stopped") await tom.stopSandbox(id, { wait: true });
+		const { ports } = (await api.store.sandboxes.get(id)) ?? {};
+		await tom.restartSandboxOnLatest(id);
+		await api.service.idle();
+		expect(await api.store.sandboxes.get(id)).toMatchObject({ state: "running", ports });
+		expect(starts.at(-1)).toMatchObject({ rebase: true, ports: [3000] });
+	});
+
 	it("restarts on latest once for one Idempotency-Key", async () => {
 		const { api, tom } = setup(indexed);
 		const sandbox = await tom.createSandbox({ wait: true });

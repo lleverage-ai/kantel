@@ -304,7 +304,7 @@ A sandbox that isn't working says what to do first in its `nextStep`:
 | `recover` | It is running, but its agent doesn't answer (`health` is `unresponsive`) | Restarts its machine on its disk as it is. Anything in memory is lost |
 | `delete` | It is `lost`, its host was revoked, it is a copy that was never made, or its delete failed partway | Nothing can start it again, or its delete is finished |
 
-If a sandbox in `error` can't be resumed, such as one whose saved memory won't load, recover it: it starts from its disk, without its memory.
+If a sandbox in `error` can't be resumed, such as one whose saved memory won't load, recover it: it starts from its disk, without its memory. Any [exposed ports](/sandboxes/public-ports/#when-the-sandbox-stops) it still lists stay as they were.
 
 ```sh
 curl -s -X POST "$KANTEL_URL/v1/sandboxes/sbx_4kq9x2mt/recover" \

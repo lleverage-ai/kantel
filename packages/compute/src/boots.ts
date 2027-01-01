@@ -37,6 +37,7 @@ import { HOST_REVOKED_REASON } from "./host-admin.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import { laterMountsAt, mountsAfter } from "./mount-statuses.ts";
 import { pooled } from "./pools.ts";
+import { portsAfter } from "./ports-kept.ts";
 import { neverPlaced, type SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import { hostRef, refHost } from "./snapshot-refs.ts";
@@ -584,7 +585,7 @@ export function createBoots(options: BootsOptions): Boots {
 				}
 				return withState(sandbox, "error", {
 					reason: HOST_REVOKED_REASON,
-					ports: [],
+					...portsAfter("host revoked"),
 					// A move's record names the host it left until now. One never placed stays so, for a start to make it again.
 					...(stored.hostId === undefined ? {} : { hostId: placement.hostId }),
 				});

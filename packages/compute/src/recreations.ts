@@ -19,6 +19,7 @@ import type { Losses } from "./losses.ts";
 import { HOST_LOST_REASON, NOT_RECREATED, notRecreated } from "./lost-hosts.ts";
 import { backendMounts, pendingMounts } from "./mount-statuses.ts";
 import { pooled } from "./pools.ts";
+import { portsAfter } from "./ports-kept.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import type { StickyDisks } from "./sticky-disks.ts";
@@ -181,7 +182,7 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 					latestSnapshotAt: undefined,
 					pausedSnapshotId: undefined,
 					reason: undefined,
-					ports: [],
+					...portsAfter("made again elsewhere"),
 					...(rest.mounts === undefined ? {} : { mounts: pendingMounts(rest.mounts), mountsAt: undefined }),
 					// Its egress read afresh for the boot, as a start's is.
 					egressRevision: later(rest.egressRevision),
@@ -330,7 +331,7 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 				if (marker === undefined) return current;
 				return withState(rest, "lost", {
 					reason,
-					ports: [],
+					...portsAfter("host lost"),
 					hostId: marker.hostId,
 					lostEvent: { eventId: marker.eventId, previousState: marker.previousState, reason },
 				});
@@ -456,7 +457,7 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 				(current) =>
 					withState(current, "error", {
 						reason,
-						ports: [],
+						...portsAfter("made again elsewhere"),
 						hostId: placement.hostId,
 						...pooled(placement.poolId),
 						resources: placement.resources ?? current.resources,

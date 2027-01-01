@@ -24,6 +24,7 @@ import {
 import { KantelError } from "@kantel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostBackend, type HostBackend } from "../src/backend.ts";
+import { createPortRouter } from "../src/ports.ts";
 import { HOST_FEATURES } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService } from "../src/service.ts";
@@ -77,10 +78,16 @@ async function setup(
 		log: () => undefined,
 		clock: { now: clock },
 	});
+	const relay = createMemoryRelayStore();
 	const hostBackend = createHostBackend({
 		hosts: service,
 		publicUrl: "https://kantel.test",
-		tickets: createTunnelTickets(createMemoryRelayStore()),
+		tickets: createTunnelTickets(relay),
+		ports: createPortRouter({
+			domain: "kantel-ports.test",
+			openPort: (...opening) => service.sandboxes.openPort(...opening),
+			store: relay,
+		}),
 	});
 	const backend = options.wrap?.(hostBackend) ?? hostBackend;
 	const gateway = (store?: ReturnType<typeof createComputeApi>["store"]) =>
@@ -196,6 +203,7 @@ async function setup(
 		join,
 		lostAfterMs,
 		hostStore,
+		relay,
 	};
 }
 
@@ -367,10 +375,17 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 	}
 
 	it("is made again on another host in its pool from its newest saved snapshot, under its ID", async () => {
-		const { api, root, service, a, b, sandbox, pass, save, reconnectA, events } = await setup({
+		const { api, root, service, a, b, sandbox, pass, save, reconnectA, events, relay } = await setup({
 			onHostLost: "recreate",
 		});
 		expect(sandbox).toMatchObject({ onHostLost: "recreate" });
+		await root.exposePort(sandbox.id, { port: 3000 });
+		let left: unknown;
+		if (b !== undefined) {
+			b.host.hold = async (method) => {
+				if (method === "sandbox.create") left = await relay.exposuresOf(sandbox.id);
+			};
+		}
 		expect((await service.sandboxes.placement(sandbox.id))?.hostId).toBe(a.hostId);
 		const older = await save("older");
 		const newest = await save("newest");
@@ -382,6 +397,10 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 		await vi.waitFor(async () => expect((await root.getSandbox(sandbox.id)).state).toBe("running"));
 		const recreated = await root.getSandbox(sandbox.id);
 		expect(recreated).toMatchObject({ id: sandbox.id, state: "running", onHostLost: "recreate" });
+		// With none of the ports it had, on its record or the relay, from before its host was asked to make it.
+		expect(left).toEqual([]);
+		expect((await root.listPorts(sandbox.id)).items).toEqual([]);
+		expect(await relay.exposuresOf(sandbox.id)).toEqual([]);
 		// On host b, from the newest saved snapshot.
 		const placement = await service.sandboxes.placement(sandbox.id);
 		expect(placement).toMatchObject({ hostId: b?.hostId, cleanup: { hostId: a.hostId, fenced: true } });
@@ -498,6 +517,54 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 		await fresh.service.sweep();
 		await fresh.service.idle();
 		await vi.waitFor(async () => expect((await api.store.sandboxes.get(sandbox.id))?.state).toBe("stopped"));
+	});
+
+	it("keeps the ports exposed on it since where its first gateway comes back late to make it", async () => {
+		let comeBack: () => void = () => undefined;
+		const away = new Promise<void>((resolve) => {
+			comeBack = resolve;
+		});
+		let late: Promise<unknown> | undefined;
+		const { api, root, b, sandbox, save, a, secondGateway, advance, relay } = await setup({
+			onHostLost: "recreate",
+			wrap: (backend) => ({
+				...backend,
+				create: (spec) => {
+					if (spec.replacesLost === undefined || late !== undefined) return backend.create(spec);
+					const made = away.then(() => backend.create(spec));
+					late = made.catch((error: unknown) => error);
+					return made;
+				},
+			}),
+		});
+		await root.exposePort(sandbox.id, { port: 3000 });
+		await save("kept");
+		a.host.connection.closed(1006, "gone");
+		advance(LOST_AFTER_MS + 1_000);
+		await api.service.sweep();
+		await vi.waitFor(() => expect(late).toBeDefined());
+		// Its gateway stalls there: another makes it again, and its owner exposes the same port and another on it.
+		const other = secondGateway();
+		advance(UPGRADE_STALE_MS + 1_000);
+		await other.service.sweep();
+		await vi.waitFor(async () => expect((await api.store.sandboxes.get(sandbox.id))?.state).toBe("running"));
+		expect(await relay.exposuresOf(sandbox.id)).toEqual([]);
+		const owner = createKantelClient({
+			baseUrl: "https://kantel.test/v1",
+			token: "root",
+			fetch: async (input, init) =>
+				(await other.fetch(new Request(input, init))) ?? new Response(null, { status: 404 }),
+		});
+		await owner.exposePort(sandbox.id, { port: 3000 });
+		await owner.exposePort(sandbox.id, { port: 8080, public: true });
+		const exposures = await relay.exposuresOf(sandbox.id);
+		expect(exposures).toHaveLength(2);
+		comeBack();
+		expect(await late).toMatchObject({ code: "conflict" });
+		await api.service.idle();
+		expect(await relay.exposuresOf(sandbox.id)).toEqual(exposures);
+		expect((await owner.listPorts(sandbox.id)).items).toHaveLength(2);
+		expect(b?.host.calls.filter((call) => call.method === "sandbox.create")).toHaveLength(1);
 	});
 
 	it("is made again by the sweep where its gateway went before its create was sent", async () => {
