@@ -1,7 +1,8 @@
-// The Sandboxes list's rows in groups (list-groups.ts), so a list of thousands draws and lays out only what it must: the
-// rows in view first and the rest as the browser has time, and a group again only when something of its rows changes.
+// The Sandboxes list's rows in groups (list-groups.ts), so a list of thousands draws and lays out only what it must:
+// the first rows in view at once, more as the list is scrolled towards its end, and a group again only when something
+// of its rows changes.
 
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Sandbox } from "./compute-model.ts";
 import { groupRows, type RowGroup, ticksOf } from "./list-groups.ts";
 import type { RowCalls } from "./sandbox-row-actions.tsx";
@@ -9,9 +10,14 @@ import { failureOf } from "./sandbox-row-failure.tsx";
 
 const NO_TICKS: ReadonlySet<string> = new Set();
 
-/** How many rows a list makes at once, more than a window has, and how many more each time after. */
-const FIRST_ROWS = 100;
-const MORE_ROWS = 250;
+/** How many rows a list mounts at first (several screens), how many each scroll step adds, and the small tail absorbed. */
+export const FIRST_ROWS = 100;
+export const MORE_ROWS = 150;
+const MORE_SLACK = 20;
+
+/** How many of `total` rows are mounted when `made` have been asked for: a tiny tail comes with the rest. */
+export const visibleRowCount = (total: number, made: number): number =>
+	total - made <= MORE_SLACK ? total : Math.min(total, made);
 
 const ALL_NEAR = { has: () => true };
 
@@ -78,9 +84,37 @@ export const skipped = ({ key, rows }: RowGroup<Sandbox>, row: number, failure: 
 	};
 };
 
+/** How far before the end of the mounted rows scrolling asks for more, so scrolling feels continuous. */
+const SCROLL_AHEAD = "800px 0px";
+
 /**
- * What each group of `sandboxes` has, with what they all do (`every`), and the ref for what holds them. A group's are as
- * they were until something of its own rows changes, for `memo`. `live`: the time moves, as it doesn't in a story.
+ * Calls `onNear` whenever the element the returned ref is on comes within `SCROLL_AHEAD` of its scroll container's
+ * (or the window's) bottom, while `active` is true.
+ */
+function useScrollMore(active: boolean, onNear: () => void): (node: HTMLElement | null) => void {
+	const [node, setNode] = useState<HTMLElement | null>(null);
+	const latest = useRef(onNear);
+	latest.current = onNear;
+	useEffect(() => {
+		if (!active || node === null || typeof IntersectionObserver === "undefined") return;
+		const root = node.closest(".kt-side-scroll");
+		const observer = new IntersectionObserver(
+			(entries) => {
+				if (entries.some((entry) => entry.isIntersecting)) latest.current();
+			},
+			{ root, rootMargin: SCROLL_AHEAD },
+		);
+		observer.observe(node);
+		return () => observer.disconnect();
+	}, [active, node]);
+	return setNode;
+}
+
+/**
+ * What each group of `sandboxes` has, with what they all do (`every`), the ref for what holds them, and the controls
+ * for mounting further rows as someone scrolls. A group's are as they were until something of its own rows changes,
+ * for `memo`. `live`: the time moves, as it doesn't in a story. `resetKey`: changing it (a new search or filter)
+ * returns to `FIRST_ROWS` immediately so clearing a search never mounts thousands of rows in one frame.
  */
 export function useRowGroups(
 	sandboxes: readonly Sandbox[],
@@ -88,21 +122,36 @@ export function useRowGroups(
 	now: number,
 	live: boolean,
 	every: Pick<RowsProps, "calls" | "onTick" | "creatorOf">,
-): readonly [readonly RowsProps[], ReturnType<typeof useNearGroups>[2]] {
-	// The rows in view are made at once, and the rest of a long list a step at a time, as the browser has time.
-	const [made, setMade] = useState(FIRST_ROWS);
-	const wanted = Math.max(sandboxes.length, FIRST_ROWS);
-	useEffect(() => {
-		if (made !== wanted) startTransition(() => setMade(Math.min(made + MORE_ROWS, wanted)));
-	}, [made, wanted]);
+	resetKey: string,
+): {
+	readonly groups: readonly RowsProps[];
+	readonly watchGroups: ReturnType<typeof useNearGroups>[2];
+	readonly shownCount: number;
+	readonly hasMore: boolean;
+	readonly showMore: () => void;
+	readonly sentinelRef: (node: HTMLElement | null) => void;
+} {
+	const [step, setStep] = useState({ key: resetKey, made: FIRST_ROWS });
+	const made = step.key === resetKey ? step.made : FIRST_ROWS;
+	if (step.key !== resetKey) setStep({ key: resetKey, made: FIRST_ROWS });
+
+	const shownCount = visibleRowCount(sandboxes.length, made);
+	const hasMore = shownCount < sandboxes.length;
+	const showMore = useCallback(() => {
+		setStep((current) => ({
+			key: resetKey,
+			made: (current.key === resetKey ? current.made : FIRST_ROWS) + MORE_ROWS,
+		}));
+	}, [resetKey]);
+	const sentinelRef = useScrollMore(hasMore, showMore);
+
 	const groupOf = useRef(new Map<string, number>()).current;
 	const lastGroups = useRef<readonly RowGroup<Sandbox>[]>([]);
 	const groups = useMemo(() => {
-		// The last few come with the rest, so one made at the top never takes one off the end for a moment.
-		const rows = sandboxes.length - made > MORE_ROWS ? sandboxes.slice(0, made) : sandboxes;
+		const rows = shownCount < sandboxes.length ? sandboxes.slice(0, shownCount) : sandboxes;
 		lastGroups.current = groupRows(rows, groupOf, lastGroups.current);
 		return lastGroups.current;
-	}, [sandboxes, made, groupOf]);
+	}, [sandboxes, shownCount, groupOf]);
 	const [near, seen, watchGroups] = useNearGroups();
 	const lastTicks = useRef<ReadonlyMap<number, ReadonlySet<string>>>(new Map());
 	const ticks = useMemo(() => {
@@ -123,5 +172,5 @@ export function useRowGroups(
 			ticked: ticks.get(group.key) ?? NO_TICKS,
 		};
 	});
-	return [rows, watchGroups];
+	return { groups: rows, watchGroups, shownCount, hasMore, showMore, sentinelRef };
 }

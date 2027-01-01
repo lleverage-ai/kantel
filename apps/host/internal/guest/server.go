@@ -709,14 +709,24 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, err)
 			return
 		}
+		var logFile *os.File
 		logPath := fmt.Sprintf("/tmp/kantel-detached-%d.log", time.Now().UnixNano())
 		if f, err := os.Create(logPath); err == nil {
+			logFile = f
 			cmd.Stdout, cmd.Stderr = f, f
 			uid, gid := s.owner(req.User)
 			_ = os.Chown(logPath, uid, gid)
 		}
 		cmd.Cancel = nil
-		if err := cmd.Start(); err != nil {
+		err = cmd.Start()
+		// Start duplicates logFile into the child's stdout and stderr; close the agent's copy on both success and failure.
+		if logFile != nil {
+			_ = logFile.Close()
+		}
+		if err != nil {
+			if logFile != nil {
+				_ = os.Remove(logPath)
+			}
 			fail(w, 500, err)
 			return
 		}

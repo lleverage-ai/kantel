@@ -5,10 +5,10 @@
 import { type Clock, KantelError } from "@kantel/contracts";
 import type { HostSandbox } from "./protocol.ts";
 import { hostSizeNamed } from "./scheduler.ts";
-import type { HostRecord, HostStore, PlacementRecord } from "./store.ts";
+import { BOOKING_STATES, type HostRecord, type HostStore, type PlacementRecord } from "./store.ts";
 
 /** States that hold the sandbox's vCPUs and memory on its host; a stopped one holds only its disk. */
-export const LIVE = new Set(["starting", "running", "stopping"]);
+export const LIVE = new Set(BOOKING_STATES);
 
 /**
  * A placement as its host reports it, however the report comes (a create's or fork's answer, an event, a hello, a

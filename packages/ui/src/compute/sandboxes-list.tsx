@@ -41,6 +41,7 @@ export function SandboxList({
 	fixedNow,
 	narrow,
 	filtered: narrowed,
+	filterKey,
 	onClearFilters,
 	creatorOf,
 	initialTicked = [],
@@ -56,6 +57,8 @@ export function SandboxList({
 	narrow: boolean;
 	/** Something narrows the list, so an empty one says so and offers to clear it. */
 	filtered: boolean;
+	/** Identifies the active search and filters, so changing them resets how many rows are mounted. */
+	filterKey: string;
 	onClearFilters: () => void;
 	/** Who made a sandbox, as its row says it under when; undefined, rows don't say. */
 	creatorOf: ((box: Sandbox) => string) | undefined;
@@ -65,11 +68,18 @@ export function SandboxList({
 	const selection = useSelection(sandboxes, initialTicked);
 	const { selected, ticked, tick } = selection;
 	const actions = useBulkActions(selection, rowCalls);
-	const [groups, watchGroups] = useRowGroups(sandboxes, ticked, now, !fixedNow, {
-		calls,
-		onTick: tick,
-		creatorOf,
-	});
+	const { groups, watchGroups, shownCount, hasMore, showMore, sentinelRef } = useRowGroups(
+		sandboxes,
+		ticked,
+		now,
+		!fixedNow,
+		{
+			calls,
+			onTick: tick,
+			creatorOf,
+		},
+		filterKey,
+	);
 	const filterRow = (
 		<>
 			<span className="kt-sr-only" aria-live="polite">
@@ -99,6 +109,14 @@ export function SandboxList({
 		state: sandboxes.some(showsHostUnreachable) ? "w-42" : "w-30",
 		created: creatorOf === undefined ? "w-22" : "w-43",
 	};
+	const more = hasMore
+		? {
+				shown: shownCount,
+				total: sandboxes.length,
+				onShowMore: showMore,
+				sentinelRef,
+			}
+		: undefined;
 	return (
 		<>
 			{filterRow}
@@ -110,6 +128,19 @@ export function SandboxList({
 						{groups.map((rows) => (
 							<PhoneRows key={rows.group.key} {...rows} />
 						))}
+						{more === undefined ? null : (
+							<div
+								ref={more.sentinelRef}
+								className="flex items-center justify-between gap-3 border-t border-border py-2 text-sm text-muted tabular-nums"
+							>
+								<span>
+									Showing {numberText(more.shown)} of {numberText(more.total)}
+								</span>
+								<Button size="sm" variant="ghost" onClick={more.onShowMore}>
+									Show more
+								</Button>
+							</div>
+						)}
 					</div>
 				) : (
 					<SandboxesTable
@@ -118,6 +149,7 @@ export function SandboxList({
 						widths={widths}
 						hosting={hosting}
 						selection={selection}
+						{...(more === undefined ? {} : { more })}
 					/>
 				)}
 				{actions.dialog}
