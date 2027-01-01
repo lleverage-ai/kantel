@@ -67,6 +67,11 @@ export const textField = (postgres: boolean, name: string, data = "data"): strin
 /** A field of a record, as a number, in SQL. */
 export const numberField = (postgres: boolean, name: string): string =>
 	postgres ? `(compute_api_jsonb(data) ->> '${name}')::double precision` : `json_extract(data, '$.${name}')`;
+/** Is one of the values of a JSON array, bound as one parameter: so one statement, however many they are. */
+export const inJson = (postgres: boolean): string =>
+	postgres
+		? "= ANY (ARRAY(SELECT jsonb_array_elements_text(CAST(? AS jsonb))))"
+		: "IN (SELECT value FROM json_each(?))";
 /** A new record's place in its kind, in SQL. On SQLite its kind is `kind`, or bound where the statement doesn't say it. */
 export const nextSeq = (postgres: boolean, kind?: string): string =>
 	postgres

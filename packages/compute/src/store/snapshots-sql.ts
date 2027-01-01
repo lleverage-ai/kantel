@@ -14,6 +14,7 @@ import {
 } from "./snapshots.ts";
 import {
 	fieldsObject,
+	inJson,
 	nextSeq,
 	numberField,
 	parse,
@@ -65,10 +66,6 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 			AND COUNT(*) FILTER (WHERE ${isNamed}) = ?
 			AND COUNT(*) FILTER (WHERE (id || ':' || version) IN (${postgres ? "SELECT jsonb_array_elements_text(CAST(? AS jsonb))" : "SELECT value FROM json_each(?)"})) = ?
 		FROM compute_api_records WHERE ${savedOfAccount})`;
-	/** One of the values of a JSON array bound as one parameter, so one statement whatever their number. */
-	const inJson = postgres
-		? "= ANY (ARRAY(SELECT jsonb_array_elements_text(CAST(? AS jsonb))))"
-		: "IN (SELECT value FROM json_each(?))";
 	const undeletedStateList = UNDELETED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
 	const expiredAutomaticSql = `SELECT data FROM compute_api_records
 		WHERE kind = 'snapshots'
@@ -78,7 +75,7 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 			AND ${snapshotExpires} <= ?
 		ORDER BY ${postgres ? "seq" : "+seq"}`;
 	// Those of the accounts asked for that name one of the snapshots asked for: whether each depends on it is `sandboxSnapshotDependencies`'s to say.
-	const undeleted = `kind = 'sandboxes' AND ${textField(postgres, "accountId")} ${inJson} AND ${textField(postgres, "state")} IN (${undeletedStateList})`;
+	const undeleted = `kind = 'sandboxes' AND ${textField(postgres, "accountId")} ${inJson(postgres)} AND ${textField(postgres, "state")} IN (${undeletedStateList})`;
 	const named = (["latestSnapshotId", "pausedSnapshotId", "source.snapshotId", "upgrading.snapshotId"] as const)
 		.map((path) => (postgres ? `(doc #>> '{${path.replace(".", ",")}}')` : `json_extract(data, '$.${path}')`))
 		.map((id) => `${id} IN (SELECT id FROM wanted)`)
@@ -197,7 +194,7 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 			const rows = await driver.query(
 				`SELECT source, upgraded, COUNT(*) AS uses FROM (
 					SELECT ${source} AS source, NULL AS upgraded FROM compute_api_records
-						WHERE ${snapshotted} AND ${upgraded} IS NULL AND ${source} ${inJson}
+						WHERE ${snapshotted} AND ${upgraded} IS NULL AND ${source} ${inJson(postgres)}
 					UNION ALL
 					SELECT ${source}, ${upgraded} FROM compute_api_records WHERE ${snapshotted} AND ${upgraded} > ''
 				) AS named GROUP BY source, upgraded`,
@@ -345,7 +342,7 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 			const refField = textField(postgres, "ref");
 			const rows = await driver.query(
 				`SELECT ${refField} AS ref, COUNT(*) AS count FROM compute_api_records
-					WHERE kind = 'snapshots' AND ${refField} ${inJson}
+					WHERE kind = 'snapshots' AND ${refField} ${inJson(postgres)}
 					GROUP BY ${refField}`,
 				[JSON.stringify([...wanted])],
 			);
