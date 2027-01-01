@@ -6,6 +6,7 @@ import { bootDroppedMemory, type SandboxBackend, startOutcomeUnknown } from "../
 import { createMemoryStore, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { setup } from "./service-fixture.ts";
+import { policyUpdates } from "./whole.ts";
 
 const away = () => new KantelError("unavailable", "its host didn't answer");
 
@@ -81,12 +82,14 @@ describe("a boot whose rounds of sending what changed are spent", () => {
 				await store.sandboxes.update(spec.sandboxId, (current) => ({ ...current, signingFloor: 1_900_000_000_000 }));
 				return stub.create(spec);
 			},
-			updateSigning: async (id) => {
-				await store.sandboxes.update(id, (current) => ({
-					...current,
-					signingFloor: (current.signingFloor ?? 0) + 1,
-				}));
-			},
+			policyUpdates: policyUpdates({
+				signing: async (id) => {
+					await store.sandboxes.update(id, (current) => ({
+						...current,
+						signingFloor: (current.signingFloor ?? 0) + 1,
+					}));
+				},
+			}),
 		}));
 		const { id } = await tom.createSandbox({ type: "microvm" });
 		await api.service.idle();
@@ -116,9 +119,11 @@ describe("a boot whose rounds of sending what changed are spent", () => {
 					await update(spec.sandboxId, moveOn);
 					return stub.create(spec);
 				},
-				updateEgress: async (id) => {
-					await update(id, moveOn);
-				},
+				policyUpdates: policyUpdates({
+					egress: async (id) => {
+						await update(id, moveOn);
+					},
+				}),
 			}),
 			store,
 		);

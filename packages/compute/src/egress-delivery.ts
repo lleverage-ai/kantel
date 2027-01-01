@@ -138,10 +138,10 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 	 * host that has it stopped takes it as it does a running one's.)
 	 */
 	async function deliverEgress(sandbox: StoredSandbox): Promise<void> {
-		const update = backend.updateEgress?.bind(backend);
-		if (update === undefined) return;
+		const updates = backend.policyUpdates;
+		if (updates === undefined) return;
 		const { egress } = await egressFor(sandbox.accountId, sandbox);
-		await update(sandbox.id, egress, sandbox.egressRevision).catch((error: unknown) => {
+		await updates.egress(sandbox.id, egress, sandbox.egressRevision).catch((error: unknown) => {
 			if (!goneFrom(sandbox, error)) throw error;
 		});
 		await markApplied(sandbox.id, sandbox.egressRevision);
@@ -253,8 +253,8 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 	 */
 	async function deliverSigning(sandbox: StoredSandbox): Promise<{ version: number; state: string } | undefined> {
 		if (sandbox.type !== "microvm") return undefined;
-		const update = backend.updateSigning?.bind(backend);
-		if (update === undefined) return undefined;
+		const updates = backend.policyUpdates;
+		if (updates === undefined) return undefined;
 		let current = sandbox;
 		let environments = await environmentsOf(current);
 		let resolution = resolved(environments);
@@ -299,7 +299,7 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 						version,
 					};
 		try {
-			await update(current.id, signing, version);
+			await updates.signing(current.id, signing, version);
 		} catch (error) {
 			if (!goneFrom(current, error)) throw error;
 		}
@@ -310,20 +310,20 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 	const egress = sender("egress-delivery", takesEgress, deliverEgress, UNENFORCED);
 	const signing = sender("signing-delivery", takesSigning, deliverSigning, UNSUPPORTED_SIGNING);
 	const pushEgress = (sandboxes: readonly StoredSandbox[]) => {
-		if (backend.updateEgress !== undefined) egress.push(sandboxes);
+		if (backend.policyUpdates !== undefined) egress.push(sandboxes);
 	};
 	const pushSigning = (sandboxes: readonly StoredSandbox[]) => {
-		if (backend.updateSigning !== undefined) signing.push(sandboxes);
+		if (backend.policyUpdates !== undefined) signing.push(sandboxes);
 	};
 
 	const pushSecrets = (sandboxes: readonly StoredSandbox[]) => {
-		const update = backend.updateSecrets?.bind(backend);
-		if (update === undefined) return;
+		const updates = backend.policyUpdates;
+		if (updates === undefined) return;
 		for (const sandbox of sandboxes) {
 			const { id, secretsFloor, state } = sandbox;
 			if (state !== "running" || secretsFloor === undefined) continue;
 			keepGoing(
-				toHostOf(sandbox, () => update(id, secretsFloor)),
+				toHostOf(sandbox, () => updates.secrets(id, secretsFloor)),
 				"secrets-delivery",
 			);
 		}

@@ -287,7 +287,7 @@ export type StoredSandbox = Omit<
 	 */
 	readonly signingFloor?: number;
 	/**
-	 * The latest Git signing version its backend has taken (at its boot, or acknowledging `updateSigning`). Behind
+	 * The latest Git signing version its backend has taken (at its boot, or acknowledging `BackendPolicyUpdates.signing`). Behind
 	 * `signingFloor`, a signing update or revocation didn't get through (its host away, say), and the sweep sends the
 	 * signing configuration as it is now.
 	 */

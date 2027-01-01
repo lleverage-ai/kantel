@@ -7,6 +7,7 @@ import { type BackendEgress, bootDroppedMemory, type SandboxBackend, stopLeft } 
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { setup } from "./service-fixture.ts";
+import { policyUpdates } from "./whole.ts";
 
 const full = () => new KantelError("unavailable", "no space left on device");
 
@@ -144,12 +145,14 @@ async function after(outcome: Outcome) {
 		},
 		start: (id, options) => stepped(() => stub.start(id, options), "up", outcome.done),
 		resume: (id, options) => stepped(() => stub.resume(id, options), "up", outcome.done),
-		updateEgress: async (_id, sent) => {
-			egress.push(sent);
-		},
-		updateSigning: async (_id, _signing, version) => {
-			signing.push(version);
-		},
+		policyUpdates: policyUpdates({
+			egress: async (_id, sent) => {
+				egress.push(sent);
+			},
+			signing: async (_id, _signing, version) => {
+				signing.push(version);
+			},
+		}),
 		commandResult: async () => {
 			if (machine === "up") return { running: true, stdout: "", stderr: "" };
 			throw new KantelError("unavailable", "The sandbox isn't running");

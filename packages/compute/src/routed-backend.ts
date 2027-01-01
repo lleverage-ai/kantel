@@ -376,30 +376,13 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 						return [...first, ...second].sort((a, b) => a.at - b.at);
 					},
 				}),
-		async updateEgress(id, egress, revision) {
-			await (await on(id)).updateEgress?.(id, egress, revision);
-		},
 		updateEnv: async (id, env) => (await on(id)).updateEnv(id, env),
-		// On the backend holding it, which drops what it holds of its protected values; one without it holds none.
-		...(primary.updateSecrets === undefined && fallback.updateSecrets === undefined
-			? {}
-			: {
-					async updateSecrets(id: string, version: number) {
-						await (await on(id)).updateSecrets?.(id, version);
-					},
-				}),
-		// On the backend holding it, which updates or clears the sandbox's host-side Git signing config.
-		...(primary.updateSigning === undefined && fallback.updateSigning === undefined
-			? {}
-			: {
-					async updateSigning(
-						id: string,
-						signing: Parameters<NonNullable<SandboxBackend["updateSigning"]>>[1],
-						version: number,
-					) {
-						await (await on(id)).updateSigning?.(id, signing, version);
-					},
-				}),
+		// On the backend holding it; one without them gives the sandbox its new policy at its next boot.
+		policyUpdates: either("policyUpdates", {
+			egress: async (id, egress, revision) => (await on(id)).policyUpdates?.egress(id, egress, revision),
+			secrets: async (id, version) => (await on(id)).policyUpdates?.secrets(id, version),
+			signing: async (id, signing, version) => (await on(id)).policyUpdates?.signing(id, signing, version),
+		}),
 		async templateRuntimes() {
 			return (await Promise.all([primary.templateRuntimes(), fallback.templateRuntimes()])).flat();
 		},

@@ -167,7 +167,7 @@ export function createSweep(options: SweepOptions): Sweep {
 	 * (its host away, a call that failed), to be sent again as it is now where its machine may be running (`pushEgress`).
 	 */
 	const egressBehind = (sandbox: SweepSandboxSummary | StoredSandbox): boolean =>
-		backend.updateEgress !== undefined &&
+		backend.policyUpdates !== undefined &&
 		sandbox.egressRevision !== undefined &&
 		(sandbox.egressApplied ?? Number.NEGATIVE_INFINITY) < sandbox.egressRevision &&
 		!delivering.has(sandbox.id);
@@ -197,7 +197,7 @@ export function createSweep(options: SweepOptions): Sweep {
 				}
 				continue;
 			}
-			if (backend.updateSigning !== undefined && sandbox.type === "microvm" && !deliveringSigning.has(sandbox.id)) {
+			if (backend.policyUpdates !== undefined && sandbox.type === "microvm" && !deliveringSigning.has(sandbox.id)) {
 				const read = await Promise.all(environmentIdsOf(sandbox).map(environmentOf));
 				const found = read.filter((environment): environment is StoredEnvironment => environment !== undefined);
 				if (hasPendingSigning(sandbox, found)) pushSigning([sandbox]);
@@ -289,7 +289,7 @@ export function createSweep(options: SweepOptions): Sweep {
 	 * `sandbox.signingFloor`.
 	 */
 	async function reconcileSigningIfDue(scan: Scan, summary: SweepSandboxSummary): Promise<void> {
-		if (backend.updateSigning === undefined || summary.type !== "microvm" || deliveringSigning.has(summary.id)) {
+		if (backend.policyUpdates === undefined || summary.type !== "microvm" || deliveringSigning.has(summary.id)) {
 			return;
 		}
 		if (

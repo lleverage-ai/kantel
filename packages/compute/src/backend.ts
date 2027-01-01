@@ -733,7 +733,7 @@ export interface BuiltTemplate extends SnapshotMadeOn {
 
 /**
  * Where a sandbox's outbound traffic may go, from its account's proxy settings and its environment's and its own grants,
- * as the backend applies them when it boots the machine (create, start, resume, fork), and on `updateEgress`.
+ * as the backend applies them when it boots the machine (create, start, resume, fork), and on `BackendPolicyUpdates.egress`.
  */
 export interface BackendEgress {
 	readonly defaultAction: "allow" | "deny";
@@ -1354,6 +1354,22 @@ export interface BackendDiskSync {
 	grantKeysChanged(): Promise<void>;
 }
 
+/** What a running sandbox may reach and sign with, changed while it runs. */
+export interface BackendPolicyUpdates {
+	/** The account's proxy settings, or the sandbox's grants, changed: apply them (undefined when there are none now). */
+	egress(sandboxId: string, egress: BackendEgress | undefined, revision?: number): Promise<void>;
+	/**
+	 * The sandbox's protected values changed (a rotation, a binding edit, a variable added or removed): the host drops
+	 * what it holds of them, and fetches them again on the sandbox's next request.
+	 */
+	secrets(sandboxId: string, version: number): Promise<void>;
+	/**
+	 * The sandbox's host-side Git signing key changed (set, rotated, updated, detached or removed): the host drops its
+	 * cached private key, enforces the version floor and updates a running microVM's signing config.
+	 */
+	signing(sandboxId: string, signing: BackendGitSigning | null, version: number): Promise<void>;
+}
+
 /**
  * What every backend does, then what one may: each of those a whole object, absent where the backend can't do it, so its
  * callers ask once.
@@ -1643,26 +1659,11 @@ export interface SandboxBackend {
 	 */
 	usageReports?(since: number, until: number): Promise<BackendUsageReport[]>;
 	/**
-	 * The account's proxy settings changed: apply them to this running sandbox (undefined when they were turned off).
-	 * Absent, sandboxes get them when they next boot.
-	 */
-	updateEgress?(sandboxId: string, egress: BackendEgress | undefined, revision?: number): Promise<void>;
-	/**
-	 * The sandbox's protected values changed (a rotation, a binding edit, a variable added or removed): the host drops
-	 * what it holds of them, and fetches them again on the sandbox's next request. Absent, nothing holds them.
-	 */
-	updateSecrets?(sandboxId: string, version: number): Promise<void>;
-	/**
 	 * The sandbox's env changed (an environment attached or detached): the host keeps the new one, and a running
 	 * microVM's guest rewrites its env file so new shells see it. A host too old for it does nothing: the sandbox gets it
 	 * when it next boots.
 	 */
 	updateEnv(sandboxId: string, env: { readonly [name: string]: string }): Promise<void>;
-	/**
-	 * The sandbox's host-side Git signing key changed (set, rotated, updated, detached or removed): the host drops its
-	 * cached private key, enforces the version floor and updates a running microVM's signing config.
-	 */
-	updateSigning?(sandboxId: string, signing: BackendGitSigning | null, version: number): Promise<void>;
 	/** The runtime of each host that can build and boot template snapshots, one entry a host. */
 	templateRuntimes(): Promise<TemplateRuntime[]>;
 	/**
@@ -1694,4 +1695,6 @@ export interface SandboxBackend {
 	readonly joinedHosts?: BackendJoinedHosts;
 	/** Absent: hosts don't sync. */
 	readonly diskSync?: BackendDiskSync;
+	/** Absent: a sandbox has what it was booted with until it next boots, and nothing holds its protected values. */
+	readonly policyUpdates?: BackendPolicyUpdates;
 }

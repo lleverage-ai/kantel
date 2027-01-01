@@ -76,10 +76,10 @@ describe("a host that fetches upstreams' credentials", () => {
 		const plain = { ...EGRESS, upstream: { url: "https://proxy.test", headers: {} }, attribution: false };
 		for (const { backend, shared } of [newer, older]) {
 			await backend.create(spec("sbx_1", "acc_b", [shared.hostId]));
-			await backend.updateEgress?.("sbx_1", EGRESS).catch(() => undefined);
-			await backend.updateEgress?.("sbx_1", plain).catch(() => undefined);
+			await backend.policyUpdates.egress("sbx_1", EGRESS).catch(() => undefined);
+			await backend.policyUpdates.egress("sbx_1", plain).catch(() => undefined);
 			await backend
-				.buildTemplate?.({
+				.buildTemplate({
 					hostId: shared.hostId,
 					templateId: "tpl_1",
 					version: 1,
@@ -155,7 +155,7 @@ describe("an account's own host", () => {
 			await backend.start(id, how).catch(() => undefined);
 			await backend.resume(id, how).catch(() => undefined);
 			await backend.recover(id, how).catch(() => undefined);
-			await backend.updateEgress?.(id, EGRESS).catch(() => undefined);
+			await backend.policyUpdates.egress(id, EGRESS).catch(() => undefined);
 		}
 		await backend.fork({ sandboxId: "sbx_own" }, [spec("sbx_own_fork", "acc_a", [own.hostId])]);
 		await backend.fork({ sandboxId: "sbx_shared" }, [spec("sbx_shared_fork", "acc_b", [shared.hostId])]);

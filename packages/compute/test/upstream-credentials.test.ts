@@ -9,6 +9,7 @@ import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts"
 import type { SealMode } from "../src/stored-secrets.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { splitUpstream } from "../src/upstream-credentials.ts";
+import { policyUpdates } from "./whole.ts";
 
 const KEY = Buffer.alloc(32, 7).toString("base64");
 const PASSWORD = "hush-42";
@@ -41,7 +42,9 @@ async function setup(mode: SealMode = "off") {
 				created.push(spec.egress);
 				return stub.create(spec, ...rest);
 			},
-			updateEgress: async (_id, egress) => void updated.push(egress),
+			policyUpdates: policyUpdates({
+				egress: async (_id, egress) => void updated.push(egress),
+			}),
 		},
 		secretsKey: KEY,
 		sealStoredSecrets: mode,

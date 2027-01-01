@@ -81,19 +81,19 @@ export interface Lacking {
 }
 
 /**
- * What a booted machine that has `has` lacks, of what its backend `takes` while it runs. `sandbox` is as it is to be
+ * What a booted machine that has `has` lacks, where its backend `takes` it while it runs. `sandbox` is as it is to be
  * published: an upgrade's is the microVM it becomes, and only a microVM signs.
  */
 export function lacking(
 	sandbox: Pick<StoredSandbox, "type" | "egressRevision" | "signingFloor">,
 	has: SentConfig,
-	takes: Lacking,
+	takes: boolean,
 ): Lacking {
 	const { type, egressRevision, signingFloor } = sandbox;
 	return {
-		egress: takes.egress && egressRevision !== has.egressRevision,
+		egress: takes && egressRevision !== has.egressRevision,
 		signing:
-			takes.signing &&
+			takes &&
 			type === "microvm" &&
 			signingFloor !== undefined &&
 			(has.signingVersion ?? Number.NEGATIVE_INFINITY) < signingFloor,

@@ -103,10 +103,7 @@ export interface BackendSettingsOptions {
 export interface BackendSettings {
 	/** A call's `egress` for the host, absent for none. */
 	egressOf(egress: BackendEgress | undefined): { egress?: HostEgress };
-	readonly methods: Pick<
-		Required<SandboxBackend>,
-		"refreshMounts" | "updateEgress" | "updateEnv" | "updateSecrets" | "updateSigning"
-	>;
+	readonly methods: Pick<Required<SandboxBackend>, "policyUpdates" | "refreshMounts" | "updateEnv">;
 }
 
 export function createBackendSettings(options: BackendSettingsOptions): BackendSettings {
@@ -120,16 +117,32 @@ export function createBackendSettings(options: BackendSettingsOptions): BackendS
 	return {
 		egressOf,
 		methods: {
-			async updateEgress(sandboxId, egress, revision) {
-				await call(sandboxId, "sandbox.egress", {
-					egress: hostEgress(egress, options.attributionKey) ?? null,
-					// A null egress is ordered too: the host ignores one older than the egress it has.
-					...(revision === undefined ? {} : { revision }),
-				});
-			},
-			async updateSecrets(sandboxId, version) {
-				// The host drops its copy; its next request that needs one fetches the new values.
-				await call(sandboxId, HostMethods.secrets, { sandboxId, version });
+			policyUpdates: {
+				async egress(sandboxId, egress, revision) {
+					await call(sandboxId, "sandbox.egress", {
+						egress: hostEgress(egress, options.attributionKey) ?? null,
+						// A null egress is ordered too: the host ignores one older than the egress it has.
+						...(revision === undefined ? {} : { revision }),
+					});
+				},
+				async secrets(sandboxId, version) {
+					// The host drops its copy; its next request that needs one fetches the new values.
+					await call(sandboxId, HostMethods.secrets, { sandboxId, version });
+				},
+				async signing(sandboxId, signing: BackendGitSigning | null, version: number) {
+					const { hostId, tier } = await tierOf(sandboxId);
+					if (tier !== "microvm") return;
+					if (!(await featuresOf(hostId)).includes(HOST_FEATURES.gitSigning)) {
+						if (signing === null) return;
+						throw new KantelError(
+							"not_supported",
+							"This sandbox's host doesn't support host-side Git signing; upgrade its kantel-host first",
+						);
+					}
+					const hostSigning: HostGitSigning | null = signing === null ? null : { ...signing };
+					const params: HostSigningParams = { sandboxId, signing: hostSigning, version };
+					await call(sandboxId, HostMethods.signing, params, { hostId });
+				},
 			},
 			async updateEnv(sandboxId, env) {
 				// A host from before it could has the sandbox take its new env with its next boot, which sends it.
@@ -137,20 +150,6 @@ export function createBackendSettings(options: BackendSettingsOptions): BackendS
 				if (!(await featuresOf(hostId)).includes(HOST_FEATURES.sandboxEnv)) return;
 				const params: HostEnvParams = { sandboxId, env: { ...env } };
 				await call(sandboxId, HostMethods.env, params, { hostId });
-			},
-			async updateSigning(sandboxId, signing: BackendGitSigning | null, version: number) {
-				const { hostId, tier } = await tierOf(sandboxId);
-				if (tier !== "microvm") return;
-				if (!(await featuresOf(hostId)).includes(HOST_FEATURES.gitSigning)) {
-					if (signing === null) return;
-					throw new KantelError(
-						"not_supported",
-						"This sandbox's host doesn't support host-side Git signing; upgrade its kantel-host first",
-					);
-				}
-				const hostSigning: HostGitSigning | null = signing === null ? null : { ...signing };
-				const params: HostSigningParams = { sandboxId, signing: hostSigning, version };
-				await call(sandboxId, HostMethods.signing, params, { hostId });
 			},
 			// Asked only of a host that promises a refresh is current when it answers (`mountsSync`): one with bucket mounts
 			// from before it would answer with whatever listing it had from the last few seconds.

@@ -208,8 +208,8 @@ describe("gitSigning placement and live updates", () => {
 		expect(old.fake.calls.filter((call) => call.method === "sandbox.create")).toHaveLength(0);
 		expect(modern.fake.calls.find((call) => call.method === "sandbox.create")?.params.gitSigning).toEqual(SIGNING_META);
 
-		// Live updateSigning calls `sandbox.signing` on the modern host.
-		await backend.updateSigning?.("sbx_signed", { ...SIGNING_META, version: 99 }, 99);
+		// A live update calls `sandbox.signing` on the modern host.
+		await backend.policyUpdates.signing("sbx_signed", { ...SIGNING_META, version: 99 }, 99);
 		const signingCall = modern.fake.calls.find((call) => call.method === "sandbox.signing");
 		expect(signingCall?.params).toEqual({
 			sandboxId: "sbx_signed",
@@ -231,7 +231,7 @@ describe("gitSigning placement and live updates", () => {
 			}),
 		).rejects.toThrow(/supports host-side Git signing/i);
 
-		// A microVM placed on the old host without signing refuses a non-null updateSigning, while clears stay no-ops.
+		// A microVM placed on the old host without signing refuses a non-null update, while clears stay no-ops.
 		await backend.create({
 			sandboxId: "sbx_old_vm",
 			accountId: "acc_1",
@@ -241,10 +241,10 @@ describe("gitSigning placement and live updates", () => {
 			env: {},
 			eligibleHosts: [old.hostId],
 		});
-		await expect(backend.updateSigning?.("sbx_old_vm", SIGNING_META, 100)).rejects.toThrow(
+		await expect(backend.policyUpdates.signing("sbx_old_vm", SIGNING_META, 100)).rejects.toThrow(
 			/doesn't support host-side Git signing/i,
 		);
-		await expect(backend.updateSigning?.("sbx_old_vm", null, 101)).resolves.toBeUndefined();
+		await expect(backend.policyUpdates.signing("sbx_old_vm", null, 101)).resolves.toBeUndefined();
 	});
 
 	it("omits microVM signing from isolate create, start and live fork while enforcing it on upgrade", async () => {
@@ -349,8 +349,8 @@ describe("gitSigning placement and live updates", () => {
 		expect(forkCall?.params.clearGitSigning).toBeUndefined();
 		expect(forkCall?.params.signingVersion).toBeUndefined();
 
-		// updateSigning for an isolate is a harmless no-op.
-		await expect(backend.updateSigning?.("sbx_iso_1", SIGNING_META, 99)).resolves.toBeUndefined();
+		// An update for an isolate is a harmless no-op.
+		await expect(backend.policyUpdates.signing("sbx_iso_1", SIGNING_META, 99)).resolves.toBeUndefined();
 		expect(isoHost.fake.calls.filter((call) => call.method === "sandbox.signing")).toHaveLength(0);
 
 		// Upgrading the isolate to a microVM forwards gitSigning and lands on the signing-capable microVM host.
