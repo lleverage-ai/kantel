@@ -3,7 +3,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
 import type { SqlDriver } from "@kantel/sql";
-import { pgliteDatabase, testDatabaseKinds } from "@kantel/sql/testing";
+import { nodeSqliteDatabase, pgliteDatabase, testDatabaseKinds } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import type { SandboxBackend } from "../src/backend.ts";
@@ -20,6 +20,7 @@ import {
 	type SavedForName,
 	type StoredCommand,
 	type StoredDelivery,
+	type StoredEgressEntry,
 	type StoredSandbox,
 	type StoredSnapshot,
 	sweepSummaryOf,
@@ -2220,4 +2221,151 @@ it("casts a record to jsonb only through compute_api_jsonb, but for the three un
 		"compute_api_records_template_name",
 		"compute_api_records_pool_name",
 	]);
+});
+
+it("appends a batch of egress entries in one SQL statement on SQLite, preserving order and upsert semantics", async () => {
+	const database = await nodeSqliteDatabase.open();
+	cleanups.push(() => database.close());
+	await migrateComputeStore(database.driver);
+	let statements = 0;
+	const counted: SqlDriver = {
+		dialect: database.driver.dialect,
+		query(sql, params = []) {
+			statements += 1;
+			return database.driver.query(sql, params);
+		},
+		batch(list) {
+			statements += list.length;
+			return database.driver.batch(list);
+		},
+	};
+	const store = createSqlComputeStore(counted);
+	const entry = (id: string, at: number, bytesDown = 0): StoredEgressEntry => ({
+		id,
+		sandboxId: "sbx_1",
+		accountId: "acc_1",
+		at,
+		method: "GET",
+		host: "api.example.com",
+		port: 443,
+		decision: "allowed",
+		swapped: [],
+		inspected: true,
+		bytesUp: 0,
+		bytesDown,
+	});
+	statements = 0;
+	const firstBatch = Array.from({ length: 25 }, (_, i) => entry(`egr_${i}`, 1_000 + i, i));
+	await store.egressWrites.append(firstBatch);
+	expect(statements).toBe(1);
+
+	const rows = await database.driver.query<{ id: string; seq: number; version: number }>(
+		"SELECT id, seq, version FROM compute_api_records WHERE kind = 'egress' ORDER BY seq ASC",
+	);
+	expect(rows.map((r) => r.id)).toEqual(firstBatch.map((e) => e.id));
+	expect(rows.map((r) => Number(r.seq))).toEqual(Array.from({ length: 25 }, (_, i) => i + 1));
+
+	// Second batch with a conflict updates data and bumps version without changing the conflicting row's seq,
+	// while assigning strictly greater seqs to new entries in one statement.
+	statements = 0;
+	await store.egressWrites.append([entry("egr_5", 1_005, 999), entry("egr_25", 2_000, 25), entry("egr_26", 2_001, 26)]);
+	expect(statements).toBe(1);
+	const updated = await database.driver.query<{ id: string; seq: number; version: number; data: string }>(
+		"SELECT id, seq, version, data FROM compute_api_records WHERE kind = 'egress' AND id IN ('egr_5', 'egr_25', 'egr_26') ORDER BY seq ASC",
+	);
+	expect(updated.map((r) => ({ id: r.id, seq: Number(r.seq), version: Number(r.version) }))).toEqual([
+		{ id: "egr_5", seq: 6, version: 2 },
+		{ id: "egr_25", seq: 27, version: 1 },
+		{ id: "egr_26", seq: 28, version: 1 },
+	]);
+	expect((JSON.parse(updated[0]!.data) as StoredEgressEntry).bytesDown).toBe(999);
+});
+
+it("freezes the record passed to sandboxes.update in memory and parses was once in SQL", async () => {
+	const memory = createMemoryStore();
+	const sample: StoredSandbox = {
+		id: "sbx_freeze",
+		accountId: "acc_1",
+		ownerUserId: "usr_1",
+		name: "freeze",
+		type: "isolate",
+		state: "starting",
+		visibility: "private",
+		subdomain: "freeze",
+		labels: { env: "test" },
+		env: { FOO: "bar" },
+		hostLabels: {},
+		capabilities: {
+			exec: true,
+			files: true,
+			javascript: true,
+			python: true,
+			ports: true,
+			ssh: false,
+			desktop: false,
+			browser: false,
+			docker: false,
+			kvm: false,
+			pause: false,
+		},
+		createdBy: { kind: "user", id: "usr_1", name: "Tom" },
+		createdAt: 100,
+		runs: [{ from: 100 }],
+		samples: [],
+		ports: [],
+		autoStopMinutes: 60,
+		idleStopMinutes: null,
+	};
+	await memory.sandboxes.put(sample);
+	await expect(
+		memory.sandboxes.update("sbx_freeze", (current) => {
+			(current as { state: string }).state = "running";
+			return current;
+		}),
+	).rejects.toThrow(TypeError);
+	await expect(
+		memory.sandboxes.update("sbx_freeze", (current) => {
+			(current.runs as { from: number }[]).push({ from: 200 });
+			return current;
+		}),
+	).rejects.toThrow(TypeError);
+
+	const database = await nodeSqliteDatabase.open();
+	cleanups.push(() => database.close());
+	await migrateComputeStore(database.driver);
+	const sqlStore = createSqlComputeStore(database.driver);
+	await sqlStore.sandboxes.put(sample);
+
+	let seenBefore: StoredSandbox | undefined;
+	const origParse = JSON.parse;
+	let parseCount = 0;
+	JSON.parse = (...args) => {
+		parseCount += 1;
+		return origParse(...args);
+	};
+	try {
+		await sqlStore.sandboxes.update("sbx_freeze", (current) => ({ ...current, state: "running" }), undefined, {
+			events(written, was) {
+				seenBefore = was;
+				return written.state === was.state
+					? []
+					: [
+							{
+								id: "evt_freeze_1",
+								type: "sandbox.running",
+								accountId: written.accountId,
+								createdAt: 200,
+								sandboxId: written.id,
+								data: { previousState: was.state, state: written.state },
+							},
+						];
+			},
+			stored: async () => undefined,
+		});
+	} finally {
+		JSON.parse = origParse;
+	}
+	// One parse for `was` (shared by `change` and `says.events`) and one for `written`.
+	expect(parseCount).toBe(2);
+	expect(seenBefore?.state).toBe("starting");
 });
