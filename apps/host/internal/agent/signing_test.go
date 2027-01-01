@@ -576,9 +576,7 @@ func TestSigningDecisionsLostWithAConnectionComeAgainOnTheNext(t *testing.T) {
 	// An earlier run of the host went before Kantel had stored this one.
 	earlier := newSigningWire(true).batcher()
 	earlier.named = "earlier"
-	if err := earlier.keepIn(filepath.Join(h.cfg.Root, "signing-decisions.jsonl")); err != nil {
-		t.Fatal(err)
-	}
+	earlier.keepIn(filepath.Join(h.cfg.Root, "signing-decisions.jsonl"))
 	earlier.add(proto.SigningRecord{SandboxID: "sbx_0", Allowed: true})
 	earlier.close()
 	go h.signingLog.run()

@@ -151,10 +151,7 @@ func (h *Host) Run(ctx context.Context, update Updater) error {
 		return errors.New("not registered: run `kantel-host join`")
 	}
 	if h.signingLog != nil {
-		path := filepath.Join(h.cfg.Root, "signing-decisions.jsonl")
-		if err := h.signingLog.keepIn(path); err != nil {
-			h.log.Warn("Git signing decisions the control plane hasn't stored are kept in memory alone", "path", path, "error", err)
-		}
+		h.signingLog.keepIn(filepath.Join(h.cfg.Root, "signing-decisions.jsonl"))
 	}
 	// Usage samples go out on whichever connection is up, and wait (a bounded few) while none is.
 	runCtx, stop := context.WithCancel(ctx)

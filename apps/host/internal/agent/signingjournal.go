@@ -40,21 +40,17 @@ type signingJournal struct {
 
 	// writing is held over the file, by whoever writes it.
 	writing sync.Mutex
-	f       *os.File
 	// failed says the last write did, which is said once.
 	failed bool
 }
 
-// openSigningJournal opens the journal at path, and answers the decisions kept there, oldest first.
+// openSigningJournal reads the journal at path, if there is one, and answers the decisions kept there, oldest first.
 func openSigningJournal(path string, log *slog.Logger) (*signingJournal, []proto.SigningRecord, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, nil, err
 	}
 	j := &signingJournal{path: path, log: log, changed: make(chan struct{}, 1)}
-	if j.f, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600); err != nil {
-		return nil, nil, err
-	}
 	var kept []proto.SigningRecord
 	gone := map[string]bool{}
 	for line := range bytes.Lines(raw) {
@@ -104,7 +100,16 @@ func (j *signingJournal) look() {
 
 // keepIn has what is kept be in the file at path too, from now on, and takes on what an earlier run left there. Only the
 // run that serves the host's sandboxes does, and once: a second one would write over it.
-func (b *signingBatcher) keepIn(path string) error {
+func (b *signingBatcher) keepIn(path string) {
+	err := b.load(path)
+	if err != nil {
+		b.log.Warn("couldn't read the Git signing decisions kept on disk: kept in memory alone until they can be", "path", path, "error", err)
+	}
+	go b.keepJournal(path, err == nil)
+}
+
+// load takes on what the file at path has, before what was made since, and has it kept there from now on.
+func (b *signingBatcher) load(path string) error {
 	journal, left, err := openSigningJournal(path, b.log)
 	if err != nil {
 		return err
@@ -121,17 +126,20 @@ func (b *signingBatcher) keepIn(path string) error {
 	if gone := b.trim(); len(made)+len(gone) > 0 {
 		journal.torn = true
 	}
-	journal.look()
-	go b.keepJournal()
 	return nil
 }
 
-// keepJournal writes the journal as it changes, and where it couldn't be written, again a while after.
-func (b *signingBatcher) keepJournal() {
+// keepJournal writes the journal as it changes. Where it couldn't be read (loaded), or written, that is tried again a
+// while after.
+func (b *signingBatcher) keepJournal(path string, loaded bool) {
 	for {
-		changed, again := b.journal.changed, (<-chan time.Time)(nil)
-		if !b.writeJournal() {
-			changed, again = nil, time.After(b.interval)
+		var changed <-chan struct{}
+		var again <-chan time.Time
+		loaded = loaded || b.load(path) == nil
+		if loaded && b.writeJournal() {
+			changed = b.journal.changed
+		} else {
+			again = time.After(b.interval)
 		}
 		select {
 		case <-b.stop:
@@ -181,26 +189,20 @@ func (b *signingBatcher) writeJournal() bool {
 	return true
 }
 
-// write adds raw to the file, or has the file be raw.
+// write adds raw to the file, or has the file be raw. By its path each time, never a descriptor kept: a write anew that
+// fails may have put another file there already.
 func (j *signingJournal) write(raw []byte, anew bool) error {
-	switch {
-	case anew && len(raw) == 0:
-		// Not synced: what comes back of it is only sent again.
-		return j.f.Truncate(0)
-	case anew:
-		if err := fsutil.WriteFileDurably(j.path, raw, 0o600); err != nil {
-			return err
-		}
-		f, err := os.OpenFile(j.path, os.O_WRONLY|os.O_APPEND, 0o600)
-		if err != nil {
-			return err
-		}
-		_ = j.f.Close()
-		j.f = f
-		return nil
+	if anew && len(raw) > 0 {
+		return fsutil.WriteFileDurably(j.path, raw, 0o600)
 	}
-	if _, err := j.f.Write(raw); err != nil {
+	if anew {
+		// Not synced: what comes back of it is only sent again.
+		return os.WriteFile(j.path, nil, 0o600)
+	}
+	f, err := os.OpenFile(j.path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
 		return err
 	}
-	return j.f.Sync()
+	_, err = f.Write(raw)
+	return errors.Join(err, f.Sync(), f.Close())
 }

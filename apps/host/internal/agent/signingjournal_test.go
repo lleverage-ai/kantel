@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,9 +21,7 @@ func journalled(t testing.TB, run, path string, acks bool) (*signingWire, *signi
 	w := newSigningWire(acks)
 	b := w.batcher()
 	b.named = run
-	if err := b.keepIn(path); err != nil {
-		t.Fatal(err)
-	}
+	b.keepIn(path)
 	t.Cleanup(b.close)
 	return w, b
 }
@@ -159,26 +158,89 @@ func TestTheSigningJournalMendsItself(t *testing.T) {
 		}
 	}
 
+	// Nothing can be written there for a while; what was to be is once it can.
 	_, b := journalled(t, "last", path, true)
-	b.writeJournal()
-	b.journal.writing.Lock()
-	_ = b.journal.f.Close()
-	b.journal.writing.Unlock()
+	onDisk(t, b, path)
+	blocked(t, path, true)
 	b.add(proto.SigningRecord{})
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
-		b.journal.writing.Lock()
-		failed := b.journal.failed
-		b.journal.writing.Unlock()
-		if failed {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("a journal that can't be written wasn't noticed")
-		}
+	if b.writeJournal() {
+		t.Fatal("a journal that couldn't be written was taken for written")
 	}
+	blocked(t, path, false)
 	b.add(proto.SigningRecord{})
 	if got := onDisk(t, b, path); len(got) != 5 || !slices.Equal(got, keptIDs(b)) {
 		t.Fatalf("on disk %v, kept %v", got, keptIDs(b))
+	}
+}
+
+// blocked puts a directory in the journal's place, which can be neither read nor written, or takes it away.
+func blocked(t *testing.T, path string, on bool) {
+	t.Helper()
+	err := os.RemoveAll(path)
+	if on {
+		err = errors.Join(err, os.MkdirAll(filepath.Join(path, "in the way"), 0o700))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Another file at the journal's path, as a write anew leaves that fails once it has put its own there, is the one written
+// from then on, with nothing kept as with something.
+func TestTheSigningJournalIsTheFileAtItsPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "decisions")
+	w, b := journalled(t, "run", path, true)
+	b.add(proto.SigningRecord{})
+	before := onDisk(t, b, path)
+	raw, _ := os.ReadFile(path)
+	if err := errors.Join(os.WriteFile(path+".new", raw, 0o600), os.Rename(path+".new", path)); err != nil || len(before) != 1 {
+		t.Fatal(before, err)
+	}
+	b.flush()
+	b.acked(w.sent[0].SigningBatch)
+	if got := onDisk(t, b, path); got != nil {
+		t.Fatalf("%v on disk with all of it stored", got)
+	}
+	b.add(proto.SigningRecord{})
+	if got := onDisk(t, b, path); !slices.Equal(got, []string{"run-2"}) {
+		t.Fatalf("%v on disk", got)
+	}
+}
+
+// A journal that can't be read as the host starts is taken on once it can be, before what was made meanwhile.
+func TestTheSigningJournalIsReadOnceItCanBe(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "decisions")
+	_, earlier := journalled(t, "earlier", path, true)
+	earlier.add(proto.SigningRecord{})
+	onDisk(t, earlier, path)
+	earlier.close()
+	raw, _ := os.ReadFile(path)
+	// A link to itself can't be read, and a file is put over it in one step, so no try finds nothing there.
+	if err := errors.Join(os.Remove(path), os.Symlink(path, path)); err != nil {
+		t.Fatal(err)
+	}
+	b := newSigningWire(true).batcher()
+	b.interval = 5 * time.Millisecond
+	t.Cleanup(b.close)
+	b.keepIn(path)
+	b.add(proto.SigningRecord{})
+	if err := errors.Join(os.WriteFile(path+".new", raw, 0o600), os.Rename(path+".new", path)); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"earlier-1", "run-1"}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		b.mu.Lock()
+		got := keptIDs(b)
+		b.mu.Unlock()
+		if slices.Equal(got, want) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("kept %v", got)
+		}
+	}
+	if got := onDisk(t, b, path); !slices.Equal(got, want) {
+		t.Fatalf("on disk %v", got)
 	}
 }
 
