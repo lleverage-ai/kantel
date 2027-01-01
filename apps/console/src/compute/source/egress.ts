@@ -23,8 +23,6 @@ import { after, allPages, type Context, LIST_PAGE } from "./shared.ts";
 const EGRESS_PAGE = 100;
 /** How many sandboxes' logs are read at once from a gateway without `/v1/egress`. */
 const LEGACY_AT_ONCE = 6;
-/** The most entries kept when merging sandboxes' logs from an older gateway. */
-const LEGACY_MAX_ITEMS = 1000;
 
 const egressEntryOf = (entry: ApiEgressEntry): UiEgressEntry => {
 	// A refusal's `X-Kantel-Proxy-Error` code says why when the proxy gave no reason in words.
@@ -120,22 +118,20 @@ export function egressSource(context: Context): EgressSource {
 		};
 	};
 	/**
-	 * A gateway from before the account's log has each sandbox's: read a few at a time and merged into the newest
-	 * `LEGACY_MAX_ITEMS`, so many sandboxes neither flood the gateway nor buffer unbounded rows.
+	 * A gateway from before the account's log has each sandbox's, its newest 100: all of them, read a few at a time, and
+	 * all kept, as every filter is answered from them.
 	 */
 	const oneByOne = async (accountId: string): Promise<EgressLogPage> => {
 		const sandboxes = await allPages((cursor) =>
 			api.listSandboxes({ account: accountId, all: true, limit: LIST_PAGE, ...after(cursor) }),
 		);
-		let items: UiEgressLogEntry[] = [];
+		const items: UiEgressLogEntry[] = [];
 		const unread: (string | undefined)[] = Array.from({ length: sandboxes.length });
 		const left = sandboxes.entries();
 		const turn = async () => {
 			for (const [index, sandbox] of left) {
 				try {
-					const own = ownLogOf(await api.getSandboxEgress(sandbox.id));
-					if (own.length === 0) continue;
-					items = [...items, ...own].sort((a, b) => b.at - a.at).slice(0, LEGACY_MAX_ITEMS);
+					items.push(...ownLogOf(await api.getSandboxEgress(sandbox.id)));
 				} catch {
 					unread[index] = sandbox.name;
 				}
@@ -143,7 +139,7 @@ export function egressSource(context: Context): EgressSource {
 		};
 		await Promise.all(Array.from({ length: Math.min(LEGACY_AT_ONCE, sandboxes.length) }, turn));
 		return {
-			items,
+			items: items.sort((a, b) => b.at - a.at),
 			whole: true,
 			unread: unread.filter((name): name is string => name !== undefined),
 		};

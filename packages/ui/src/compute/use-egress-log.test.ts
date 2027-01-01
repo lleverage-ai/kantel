@@ -188,6 +188,40 @@ describe("useEgressLog", () => {
 		await act(async () => root.unmount());
 	});
 
+	it("keeps what it read of one log, or under one filter, as that alone while another is asked for", async () => {
+		const answers: ((page: EgressLogPage) => void)[] = [];
+		const source: Pick<EgressSource, "log"> = { log: () => new Promise((resolve) => answers.push(resolve)) };
+		const shown = (filters: EgressLogFilters, onRender: (read: EgressLogRead) => void = () => {}) =>
+			createElement(LogProbe, { source, accountId: "acc_1", filters, following: false, onRender });
+		const sandbox = (id: string, show: EgressLogFilters["show"] = "all") => ({ show, sandbox: id, search: "" });
+		const root = mount();
+		/** What someone who comes to a log then sees first. */
+		const first = async (filters: EgressLogFilters) => {
+			let read: EgressLogRead | undefined;
+			const visit = mount();
+			await act(async () => visit.render(shown(filters, (now) => (read ??= now))));
+			await act(async () => visit.unmount());
+			return read?.entries?.map(({ id }) => id);
+		};
+		await act(async () => root.render(shown(sandbox("sbx_1"))));
+		await act(async () => answers[0]?.({ items: [entry("one", 10)] }));
+		// Another sandbox, on the same page, whose answer is still to come.
+		await act(async () => root.render(shown(sandbox("sbx_2"))));
+		await act(async () => vi.advanceTimersByTime(1));
+		expect(await first(sandbox("sbx_2"))).toBeUndefined();
+		expect(await first(sandbox("sbx_1"))).toEqual(["one"]);
+		// Its denials alone, then all of it again: the denials aren't taken for all there is.
+		await act(async () => root.render(shown(sandbox("sbx_3", "denied"))));
+		await act(async () => vi.advanceTimersByTime(1));
+		await act(async () =>
+			answers.at(-1)?.({ items: [entry("denied", 10, { sandboxId: "sbx_3", decision: "denied" })] }),
+		);
+		await act(async () => root.render(shown(sandbox("sbx_3"))));
+		await act(async () => vi.advanceTimersByTime(1));
+		expect(await first(sandbox("sbx_3"))).toBeUndefined();
+		await act(async () => root.unmount());
+	});
+
 	it("scopes the cached last read by sandbox so logs do not bleed across sandboxes or account view", async () => {
 		let resolveNext: ((page: EgressLogPage) => void) | undefined;
 		let call = 0;

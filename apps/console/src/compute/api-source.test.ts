@@ -2054,7 +2054,7 @@ describe("egress", () => {
 		}
 		const page = await source.egress.log(accountId, ALL);
 		expect(maxInFlight).toBeLessThanOrEqual(6);
-		expect(page.items).toHaveLength(1000);
+		expect(page.items).toHaveLength(1500);
 		expect(page.items[0]?.at).toBe(14 * 1000 + 100);
 		expect(page.items.every((entry, idx) => idx === 0 || (page.items[idx - 1]?.at ?? 0) >= entry.at)).toBe(true);
 		expect(page.whole).toBe(true);

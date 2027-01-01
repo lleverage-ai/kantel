@@ -84,10 +84,24 @@ export function useEgressLog(
 	const wanted = useMemo((): EgressLogFilters => ({ show, sandbox, search }), [show, sandbox, search]);
 	const [asked, setAsked] = useState(wanted);
 	const lastKey = asked.sandbox === "" ? `egress log ${accountId}` : `egress log ${accountId} ${asked.sandbox}`;
-	const { state, reload, pending } = useLoad(() => source.log(accountId, asked), [source, accountId, asked], {
-		last: lastRead<EgressLogPage>(source, lastKey),
-	});
-	const page = state.status === "ready" ? state.value : undefined;
+	// Which log each page read is of, and whether nothing was asked of it: as another is asked for, the last one's page is
+	// still there for a render.
+	const reads = useRef(new WeakMap<EgressLogPage, { readonly key: string; readonly all: boolean }>());
+	const last = lastRead<EgressLogPage>(source, lastKey);
+	if (last !== undefined) reads.current.set(last, { key: lastKey, all: true });
+	const all = sameEgressFilters(asked, { ...ALL_EGRESS, sandbox: asked.sandbox });
+	const { state, reload, pending } = useLoad(
+		async () => {
+			const page = await source.log(accountId, asked);
+			reads.current.set(page, { key: lastKey, all });
+			return page;
+		},
+		[source, accountId, asked],
+		{ last },
+	);
+	const its = state.status === "ready" ? reads.current.get(state.value) : undefined;
+	const page = state.status === "ready" && its?.key === lastKey ? state.value : undefined;
+	const keep = its?.all === true;
 	const [older, setOlder] = useState<{ readonly of: unknown; readonly page: EgressLogPage }>();
 	const [reading, setReading] = useState(false);
 	const [failed, setFailed] = useState<{ readonly of: unknown; readonly error: unknown }>();
@@ -110,14 +124,9 @@ export function useEgressLog(
 	);
 	// What everyone who comes back sees first: only of this scope's log unfiltered, or its gaps would show as the log's.
 	useEffect(() => {
-		if (
-			page !== undefined &&
-			read !== undefined &&
-			!pending &&
-			(page.whole === true || sameEgressFilters(asked, { ...ALL_EGRESS, sandbox: asked.sandbox }))
-		)
+		if (page !== undefined && read !== undefined && !pending && keep)
 			keepRead(source, lastKey, { ...page, items: read });
-	}, [source, lastKey, page, read, pending, asked]);
+	}, [source, lastKey, page, read, pending, keep]);
 
 	const next = (past ?? page)?.more;
 	const more = useCallback(async () => {
@@ -133,7 +142,7 @@ export function useEgressLog(
 			setReading(false);
 		}
 	}, [next, page, past]);
-	const settled = !pending && !changing;
+	const settled = !pending && !changing && (state.status !== "ready" || page !== undefined);
 	return {
 		...(read === undefined ? {} : { entries: read }),
 		whole,
