@@ -59,10 +59,10 @@ export type DeployVariable = (typeof DEPLOY_VARIABLES)[number];
 
 /**
  * Worker secrets set by hand (`wrangler secret put`), never by the deploy: KANTEL_RELEASE_CHECK_TOKEN, which the release
- * workflow sends to `POST /v1/hosts/releases/check` (src/config.ts; tools/release/README.md). Like the vault's, never a
- * var.
+ * workflow sends to `POST /v1/hosts/releases/check` (src/config.ts; tools/release/README.md), and KANTEL_INDEX_COPY, a
+ * switch that has to work without a deploy (src/index-copy.ts). Like the vault's, never a var.
  */
-export const WORKER_SECRETS = ["KANTEL_RELEASE_CHECK_TOKEN"] as const;
+export const WORKER_SECRETS = ["KANTEL_RELEASE_CHECK_TOKEN", "KANTEL_INDEX_COPY"] as const;
 
 /**
  * Experimental features' switches: `experimental` turns one on, unset or `off` leaves it off. Each is passed to the
