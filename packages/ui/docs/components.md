@@ -428,7 +428,8 @@ of the day: "16:38", "Yesterday at 16:38", "26/10 16:38", with the full date as 
 timeline (a tool call's start), where an age would keep changing.
 
 **Cost:** `RelativeTime` and `Elapsed` read one shared clock (`useNow`): one interval per period for the whole page,
-stopped when nothing listens. `RelativeTime` stops ticking once a time is a day old. `ClockTime` never ticks.
+stopped when nothing listens or the tab is hidden, and right at once when it is shown again. `RelativeTime` stops
+ticking once a time is a day old. `ClockTime` never ticks.
 
 ### Icons
 

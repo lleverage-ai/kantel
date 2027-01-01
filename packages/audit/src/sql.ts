@@ -47,6 +47,8 @@ const DEFAULT_PAGE_LIMIT = 100;
 const MAX_PAGE_LIMIT = 500;
 /** D1 binds at most 100 parameters a statement; an event row takes 15. */
 const ROWS_PER_INSERT: Readonly<Record<SqlDialect, number>> = { postgres: 200, sqlite: 6 };
+/** How many of the oldest rows retention goes over at a time, so no delete holds the table, or a batch in memory, for long. */
+const RETENTION_STEP = 500;
 /** The advisory lock key every Postgres append takes, so rows commit in `seq` order. */
 const APPEND_LOCK = "SELECT pg_advisory_xact_lock(7316102018)";
 /** The advisory lock a Postgres migration takes, so gateways starting at once don't race to create the tables. */
@@ -424,14 +426,39 @@ export function createSqlAuditStore(options: SqlAuditStoreOptions): AuditStore {
 
 		async applyRetention(ctx: SystemContext): Promise<number> {
 			await requireSystem(ctx, "audit.applyRetention", { audit: self, clock });
-			const removed = await driver.query(
-				`DELETE FROM audit_events WHERE at < ? - COALESCE(
-					(SELECT retention_ms FROM audit_retention WHERE audit_retention.organisation_id = audit_events.organisation_id),
-					?
-				) RETURNING seq`,
-				[clock.now(), defaultRetentionMs],
+			const now = clock.now();
+			// Nothing younger than the shortest retention goes, so that bounds what is read, through the index on `at`.
+			const [own] = await driver.query<{ shortest: unknown }>(
+				"SELECT MIN(retention_ms) AS shortest FROM audit_retention",
 			);
-			return removed.length;
+			const ownShortest = own?.shortest ?? null;
+			const shortest = Math.min(
+				ownShortest === null ? Number.POSITIVE_INFINITY : sqlNumber(ownShortest),
+				defaultRetentionMs ?? Number.POSITIVE_INFINITY,
+			);
+			if (shortest === Number.POSITIVE_INFINITY) return 0;
+			let removed = 0;
+			// Oldest first, each step from where the last ended: past the rows their organisations keep longer.
+			let from: readonly [at: number, seq: number] = [-Number.MAX_VALUE, 0];
+			for (;;) {
+				const [end] = await driver.query<{ at: unknown; seq: unknown }>(
+					`SELECT at, seq FROM (
+						SELECT at, seq FROM audit_events WHERE at < ? AND (at, seq) > (?, ?) ORDER BY at, seq LIMIT ?
+					) AS step ORDER BY at DESC, seq DESC LIMIT 1`,
+					[now - shortest, ...from, RETENTION_STEP],
+				);
+				if (end === undefined) return removed;
+				const to = [sqlNumber(end.at), sqlNumber(end.seq)] as const;
+				const gone = await driver.query(
+					`DELETE FROM audit_events WHERE (at, seq) > (?, ?) AND (at, seq) <= (?, ?) AND at < ? - COALESCE(
+						(SELECT retention_ms FROM audit_retention WHERE audit_retention.organisation_id = audit_events.organisation_id),
+						?
+					) RETURNING seq`,
+					[...from, ...to, now, defaultRetentionMs],
+				);
+				removed += gone.length;
+				from = to;
+			}
 		},
 	};
 }
@@ -479,8 +506,10 @@ export function createSqlAuditOutbox(options: SqlAuditOutboxOptions): AuditOutbo
 				RELAY_CONTEXT,
 				rows.map((row) => JSON.parse(String(row.event)) as AuditEventInput),
 			);
-			await driver.batch(
-				rows.map((row) => ({ sql: "DELETE FROM audit_outbox WHERE position = ?", params: [sqlNumber(row.position)] })),
+			// Those it read and no others: on Postgres one of an earlier position may commit meanwhile.
+			await driver.query(
+				`DELETE FROM audit_outbox WHERE position IN (${rows.map(() => "?").join(", ")})`,
+				rows.map((row) => sqlNumber(row.position)),
 			);
 			sent += rows.length;
 		}

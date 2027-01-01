@@ -30,8 +30,10 @@ export interface TemplateBases {
 	resolveBase(spec: TemplateSpec): Promise<ResolvedBase>;
 	/** Refuses (`invalid`) a base the deployment hasn't published. */
 	checkBase(base: computeSchema.TemplateBase): Promise<void>;
-	/** How far a pinned base is behind its channel. */
-	behindOf(spec: TemplateSpec): Promise<computeSchema.TemplateBehind | undefined>;
+	/** The published channels of the images these specs pin a digest of, for `behindOf`: one read, or none to pin one. */
+	channelsOf(specs: readonly TemplateSpec[]): Promise<readonly StoredTemplateBase[]>;
+	/** How far a pinned base is behind its channel, among `channels` (`channelsOf`). */
+	behindOf(spec: TemplateSpec, channels: readonly StoredTemplateBase[]): computeSchema.TemplateBehind | undefined;
 }
 
 export function createTemplateBases({ store }: { readonly store: Pick<ComputeStore, "templateBases"> }): TemplateBases {
@@ -64,15 +66,25 @@ export function createTemplateBases({ store }: { readonly store: Pick<ComputeSto
 		);
 	}
 
+	async function channelsOf(specs: readonly TemplateSpec[]): Promise<readonly StoredTemplateBase[]> {
+		const pinned = new Set(specs.flatMap(({ base }) => (base !== undefined && "digest" in base ? [base.image] : [])));
+		return pinned.size === 0 ? [] : store.templateBases.list(undefined, { image: [...pinned] });
+	}
+
 	/** How far a pinned base is behind its channel: the first channel of its image (`stable` first) that published it. */
-	async function behindOf(spec: TemplateSpec): Promise<computeSchema.TemplateBehind | undefined> {
+	function behindOf(
+		spec: TemplateSpec,
+		channels: readonly StoredTemplateBase[],
+	): computeSchema.TemplateBehind | undefined {
 		const base = spec.base;
 		if (base === undefined || !("digest" in base)) return undefined;
-		const channels = (await store.templateBases.list({ image: base.image })).sort(
-			(a, b) =>
-				Number(b.channel === DEFAULT_TEMPLATE_BASE.channel) - Number(a.channel === DEFAULT_TEMPLATE_BASE.channel),
-		);
-		for (const channel of channels) {
+		const ofImage = channels
+			.filter((channel) => channel.image === base.image)
+			.sort(
+				(a, b) =>
+					Number(b.channel === DEFAULT_TEMPLATE_BASE.channel) - Number(a.channel === DEFAULT_TEMPLATE_BASE.channel),
+			);
+		for (const channel of ofImage) {
 			const index = channel.history.findIndex((release) => release.digest === base.digest);
 			if (index < 0) continue;
 			const next = channel.history[index - 1];
@@ -82,5 +94,5 @@ export function createTemplateBases({ store }: { readonly store: Pick<ComputeSto
 		return undefined;
 	}
 
-	return { resolveBase, checkBase, behindOf };
+	return { resolveBase, checkBase, channelsOf, behindOf };
 }

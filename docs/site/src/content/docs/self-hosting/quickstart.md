@@ -75,7 +75,7 @@ The `kvm`, `root`, `ip`, `iptables`, `mkfs.ext4`, `cp` and `tun` lines must say 
 
 ## 5. Join the host
 
-Make a join token, with **Add a host** on the console's **Hosts** page or with:
+Make a join token. The console's **Sandboxes** page has one until the first host joins, under **Run it on this machine instead**. Or run:
 
 ```sh
 kantel-admin host add --name host-1

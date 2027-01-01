@@ -111,8 +111,6 @@ export type StoredSandbox = Omit<
 	 * where it was, and its commands running.
 	 */
 	readonly memoryDropping?: string;
-	/** The write that last took it a place within its account's limit (`updateSandboxWithinLimit`), by its own ID. */
-	readonly placeId?: string;
 	/**
 	 * A boot under way (a create, fork, start, resume, recovery or restart on the latest base; it is `starting`): when its
 	 * gateway last said it was at it (`heartbeatAt`), so one gone quiet (its publish failed, its host's answer was lost,
@@ -512,6 +510,11 @@ export interface SandboxesStore {
 	/** An account's sandboxes but deleted ones, in no order. SQL stores read only `SeenSandbox`'s fields. */
 	sandboxesSeen(accountId: string): Promise<SeenSandbox[]>;
 	/**
+	 * What each of an account's sandboxes but deleted ones has of `field`, for counting what uses a template or a mount's
+	 * source, in no order. SQL stores read that field alone: a sandbox's record is many times as large.
+	 */
+	sandboxesUsing<K extends "template" | "mounts">(accountId: string, field: K): Promise<Pick<StoredSandbox, K>[]>;
+	/**
 	 * IDs of undeleted microVMs whose `capabilities.ports` is not yet true, answered from a sparse partial index
 	 * (zero rows in steady state) so cold-start `grantPorts` never loads full sandbox records.
 	 */
@@ -621,6 +624,10 @@ export function memorySandboxes(
 			recordsOf(sandboxes)
 				.filter((sandbox) => sandbox.accountId === accountId && sandbox.state !== "deleted")
 				.map((sandbox) => structuredClone(sandbox)),
+		sandboxesUsing: async (accountId, field) =>
+			recordsOf(sandboxes)
+				.filter((sandbox) => sandbox.accountId === accountId && sandbox.state !== "deleted")
+				.map((sandbox) => structuredClone({ [field]: sandbox[field] }) as Pick<StoredSandbox, typeof field>),
 		async listMicrovmsMissingPorts() {
 			const missing: string[] = [];
 			for (const { record } of sandboxes.entries()) {

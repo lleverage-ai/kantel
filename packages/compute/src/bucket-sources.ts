@@ -7,7 +7,7 @@ import type { ResolvedBucketSource } from "./mounts.ts";
 import type { MountHandlers, MountsDeps } from "./mounts-service.ts";
 import { sealedAt } from "./secrets.ts";
 import { isServedBy } from "./serving-host.ts";
-import { type StoredBucketSource, type StoredSandbox, UNDELETED_SANDBOX_STATES } from "./store.ts";
+import type { StoredBucketSource, StoredSandbox } from "./store.ts";
 import { randomId } from "./util.ts";
 
 const credentialsAad = (id: string) => sealedAt("bucketSources", id, "credentials");
@@ -51,7 +51,7 @@ export function createBucketSources(
 
 	const bucketView = async (
 		source: StoredBucketSource,
-		listed?: readonly StoredSandbox[],
+		listed?: readonly Pick<StoredSandbox, "mounts">[],
 	): Promise<computeSchema.BucketSource> => ({
 		id: source.id,
 		accountId: source.accountId,
@@ -120,10 +120,7 @@ export function createBucketSources(
 			const { account, role } = await actingAccount(store, principal, query.account);
 			requireScope(principal, "account:read", role);
 			const sources = await store.bucketSources.list({ accountId: account.id });
-			const sandboxes =
-				sources.length === 0
-					? []
-					: await store.sandboxes.list({ accountId: account.id }, { state: UNDELETED_SANDBOX_STATES });
+			const sandboxes = sources.length === 0 ? [] : await store.sandboxesUsing(account.id, "mounts");
 			return { items: await Promise.all(sources.map((source) => bucketView(source, sandboxes))) };
 		},
 

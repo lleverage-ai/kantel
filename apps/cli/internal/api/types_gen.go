@@ -492,7 +492,7 @@ type Command struct {
 	Truncated  bool                `json:"truncated"`
 }
 
-// A command's state, with each stream asked for by its offset, in base64. While it runs, a stream is there only when there is more of it. Once it has ended, a stream that isn't there can't be read now: `readCommandOutput` says why.
+// A command's state, with each stream asked for by its offset, in base64. While it runs, a stream is there only when there is more of it, or with `waitMs=0` whenever it could be read. Once it has ended, a stream that isn't there can't be read now: `readCommandOutput` says why.
 type CommandFollow struct {
 	Command CommandStatus  `json:"command"`
 	Stderr  *CommandOutput `json:"stderr,omitempty"`

@@ -66,7 +66,6 @@ function Scenario({
 	personal = false,
 	creating = false,
 	narrow = false,
-	noHosts = false,
 	usage = "live",
 	filters,
 	metricsOf,
@@ -82,7 +81,10 @@ function Scenario({
 	paged = false,
 	refuses,
 	refusesOne = false,
+	live = false,
 }: {
+	/** The time moves, from when the story opened. */
+	live?: boolean;
 	/** Every stop, delete and rename of api-server is refused, and each takes a moment. */
 	refusesOne?: boolean;
 	/** Why every create is refused. */
@@ -112,13 +114,12 @@ function Scenario({
 	personal?: boolean;
 	creating?: boolean;
 	narrow?: boolean;
-	noHosts?: boolean;
 	/** `live`: the sample's made-up CPU every 5 seconds. `loading`: it never answers. `none`: no live source. */
 	usage?: "live" | "loading" | "none";
 	/** What New sandbox's hosts offer, in place of the sample's. `unsaid`: the source can't say, so the defaults stand. */
 	shapes?: SandboxShapes | "unsaid";
 }) {
-	const [source] = useState(() => createComputeFixtures({ hosting, ...options }));
+	const [source] = useState(() => createComputeFixtures({ hosting, ...(live ? { now: Date.now() } : {}), ...options }));
 	const { templates } = source;
 	const [sandboxes] = useState(() => {
 		const listed =
@@ -162,7 +163,7 @@ function Scenario({
 			account={personal ? PERSONAL : LLEVERAGE}
 			viewerId={VIEWER.id}
 			hosting={hosting}
-			now={FIXTURE_NOW}
+			{...(live ? {} : { now: FIXTURE_NOW })}
 			sandboxHref={(id, view) => `#sandbox/${id}${view === undefined || view === "overview" ? "" : `/${view}`}`}
 			creating={creating}
 			narrow={narrow}
@@ -173,7 +174,6 @@ function Scenario({
 			{...(like === undefined ? {} : { like })}
 			{...(from === undefined ? {} : { from })}
 			{...(templates === undefined ? {} : { templates: (id: string) => templates.list(id) })}
-			{...(noHosts ? { hosts: "none", addHostHref: "#add-host" } : {})}
 		/>
 	);
 }
@@ -472,9 +472,6 @@ CreateMobile.meta = { width: 390 };
 /** No sandboxes yet. */
 export const Empty: Story = () => <Scenario options={{ empty: true }} />;
 
-/** No host anywhere yet: no New, and the way to add one. */
-export const NoHosts: Story = () => <Scenario options={{ empty: true }} noHosts />;
-
 /** The list while it loads. */
 export const Loading: Story = () => <Scenario options={{ hang: true }} />;
 
@@ -496,6 +493,30 @@ export const Lost: Story = () => <Scenario options={{ lost: ["sbx_7f3k2m9qa1"] }
 /** The same on a phone. */
 export const LostMobile: Story = () => <Scenario options={{ lost: ["sbx_7f3k2m9qa1"] }} narrow />;
 LostMobile.meta = { width: 390 };
+
+/** Seconds from the story's opening to each of these sandboxes' auto-stop. */
+const STOP_IN: Readonly<Record<string, number>> = {
+	sbx_7f3k2m9qa1: 540,
+	sbx_4d8n1x7pe2: 140,
+	sbx_9a2b6c4dq3: 50,
+	sbx_7c4x1n8ka2: 0,
+};
+
+const stoppingSoon = () => {
+	const opened = Date.now();
+	return (sandboxes: readonly Sandbox[]): readonly Sandbox[] =>
+		sandboxes.map((box) => {
+			const seconds = STOP_IN[box.id];
+			return seconds === undefined ? box : { ...box, stopsAt: opened + seconds * 1000 };
+		});
+};
+
+/** Auto-stops coming up, as the time moves: coloured under 10 minutes, and counted in seconds in the last. */
+export const StoppingSoon: Story = () => <Scenario live change={stoppingSoon()} />;
+
+/** The same on a phone. */
+export const StoppingSoonMobile: Story = () => <Scenario live narrow change={stoppingSoon()} />;
+StoppingSoonMobile.meta = { width: 390 };
 
 /** One moving to another host: Moving in its row while it does. */
 export const Moving: Story = () => <Scenario options={{ moving: { sbx_2q8w5e1rz4: "copying" } }} />;

@@ -141,7 +141,7 @@ const markReads = (source: ComputeSource): ComputeSource => {
 export const Hosts: Story = () => <Scenario page="hosts" change={markReads} />;
 /** Admin's Install: the public URL, a default install's loopback until one is set here. */
 export const Install: Story = () => <Scenario page="install" />;
-/** A new install's first run: no host yet, so Sandboxes leads with adding one, its address loopback. */
+/** A new install's first run: no host yet, so adding one is the step to do, its address loopback. */
 export const FirstRun: Story = () => <Scenario options={{ noHosts: true }} />;
 /** The first run where the deployment already has an address hosts can reach. */
 export const FirstRunReachable: Story = () => (
@@ -151,6 +151,38 @@ export const FirstRunReachable: Story = () => (
 export const MobileFirstRun: Story = () => <Scenario options={{ noHosts: true }} narrow />;
 MobileFirstRun.meta = { width: 390 };
 const PUBLIC = { noHosts: true, publicUrl: "https://kantel.example.com" };
+/** The deployment's one host, there from the start, or joining a while after its command shows. */
+const withHost =
+	(when: "already" | "later") =>
+	(source: ComputeSource): ComputeSource => {
+		const { hosts } = source;
+		if (hosts === undefined) return source;
+		let token: string | undefined;
+		let reads = 0;
+		const joined = async () => {
+			const [host] = (await createComputeFixtures().hosts?.list()) ?? [];
+			return host === undefined ? [] : [{ ...host, ...(token === undefined ? {} : { joinTokenId: token }) }];
+		};
+		return {
+			...source,
+			hosts: {
+				...hosts,
+				join: async (input) => {
+					const join = await hosts.join(input);
+					token = join.id;
+					return join;
+				},
+				// Once the wait has read none twice.
+				list: async () => (when === "already" || (token !== undefined && ++reads > 2) ? joined() : []),
+			},
+		};
+	};
+/** The first run once there is a host: its step ticked, and making a sandbox the one to do. */
+export const FirstRunHostAdded: Story = () => <Scenario options={PUBLIC} change={withHost("already")} />;
+/** The same as it happens: the host joins a few seconds after its command shows. Press New to end the first run. */
+export const FirstRunJoins: Story = () => <Scenario options={PUBLIC} change={withHost("later")} />;
+/** The first run of someone who may use the deployment's hosts and add none: making a sandbox alone, with no steps. */
+export const FirstRunSharedHosts: Story = () => <Scenario options={{ empty: true, notSuperAdmin: true }} />;
 /** The first run of someone kept off the deployment's shared hosts, whose account has none of its own: no New. */
 export const FirstRunOwnHost: Story = () => <Scenario hosting="hosted" options={PUBLIC} change={ownHostsOnly()} />;
 /** The same on a phone. */

@@ -150,7 +150,8 @@ function setup(options: SetupOptions = {}) {
 	const baseUrl = `http://compute.test${options.basePath ?? "/v1"}`;
 	const api = createComputeApi({
 		backend,
-		store,
+		// Looked up as it is called, so a test can hold a delete's count (`once`).
+		store: { ...store, sandboxesUsing: (accountId, field) => store.sandboxesUsing(accountId, field) },
 		secretsKey: KEY,
 		...(options.basePath === undefined ? {} : { basePath: options.basePath }),
 		...(options.now === undefined ? {} : { now: options.now }),
@@ -1399,7 +1400,7 @@ describe.each(STORES)("sources and the sandboxes mounting them, stored $name", s
 			const claim = new Promise<void>((resolve) => {
 				claimed = resolve;
 			});
-			once(store.sandboxes, "list", async () => {
+			once(store, "sandboxesUsing", async () => {
 				claimed();
 				await counting;
 			});
@@ -1601,7 +1602,7 @@ describe.each(STORES)("sources and the sandboxes mounting them, stored $name", s
 		const claim = new Promise<void>((resolve) => {
 			claimed = resolve;
 		});
-		once(store.sandboxes, "list", async () => {
+		once(store, "sandboxesUsing", async () => {
 			claimed();
 			await counting;
 		});

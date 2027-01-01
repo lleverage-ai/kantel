@@ -15,9 +15,9 @@
 // Protected variables (package protect) are swapped wherever the proxy can read the traffic: plain HTTP, the isolate
 // tier's proxy-form https, and the hosts it intercepts. A CONNECT to a host a protected variable is bound to, or one
 // a grant with methods or paths names, is answered by the proxy itself with a leaf minted by the sandbox's own CA
-// (CAStore); each request is checked against the grants, has its placeholders swapped, and goes on over a fresh,
-// verified TLS connection to the real host. Every other CONNECT stays a blind tunnel, and a placeholder inside one
-// is never seen, so is worthless there.
+// (CAStore); each request is checked against the grants, has its placeholders swapped, and goes on over a verified TLS
+// connection to the real host that only that sandbox's requests go over (way). Every other CONNECT stays a blind
+// tunnel, and a placeholder inside one is never seen, so is worthless there.
 package egress
 
 import (
@@ -119,8 +119,8 @@ type Record struct {
 // Secrets is what the proxy needs of the host's store of protected values (protect.Store).
 type Secrets interface {
 	protect.Provider
-	// Values answers a sandbox's entries, to scrub what comes back.
-	Values(ctx context.Context, sandboxID string) ([]protect.Entry, error)
+	// Snapshot answers a sandbox's entries for one request, and to scrub what comes back.
+	Snapshot(ctx context.Context, sandboxID string) (*protect.Fixed, error)
 	// Upstream answers the credentials of a sandbox's upstream proxy at url.
 	Upstream(ctx context.Context, sandboxID, url string) (protect.Upstream, error)
 }
@@ -179,8 +179,9 @@ type Proxy struct {
 	// made by publicDial, never one an ordinary sandbox's request made to an allowed private range.
 	publicTransport     *http.Transport
 	publicTransportOnce sync.Once
+	ways                ways
 	// The constants of those names (tests shorten them).
-	connectWait, headerWait, bodyWait, lookEvery time.Duration
+	connectWait, headerWait, bodyWait, lookEvery, wayWait time.Duration
 }
 
 // connectWait is how long an upstream proxy may take to answer a CONNECT, which asks of it only a connection.
@@ -193,7 +194,7 @@ const connectWait = time.Minute
 const headerWait = 30 * time.Minute
 
 func New(log *slog.Logger) *Proxy {
-	p := &Proxy{log: log, connectWait: connectWait, headerWait: headerWait, bodyWait: bodyWait, lookEvery: lookEvery}
+	p := &Proxy{log: log, connectWait: connectWait, headerWait: headerWait, bodyWait: bodyWait, lookEvery: lookEvery, wayWait: wayWait}
 	d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second, Control: p.control}
 	p.Dial = d.Dial
 	p.transport = &http.Transport{
@@ -791,14 +792,14 @@ func (p *Proxy) proxyForm(conn net.Conn, req *http.Request, rules Rules, attribu
 		p.answerCheck(ctx, conn, rules, attribution, host, port, req, ph, req.URL.Scheme == "https", rec)
 		return
 	}
-	var entries []protect.Entry
+	var values *protect.Fixed
 	if rules.Protected {
 		provider, snap, err := p.snapshot(ctx, rules)
 		if err != nil {
 			p.refuseRecord(conn, rec, unavailableRefusal())
 			return
 		}
-		entries = snap
+		values = snap
 		protect.LimitAcceptEncoding(req.Header)
 		swapped, err := protect.RewriteRequest(ctx, req, rules.SandboxID, secureDestination(req, host, port, rec.Path), provider)
 		if err != nil {
@@ -808,7 +809,7 @@ func (p *Proxy) proxyForm(conn net.Conn, req *http.Request, rules Rules, attribu
 		rec.Swapped = swapped
 	}
 	status := 0
-	up, down, err := p.forward(conn, nil, req, rules, attribution, host, port, entries, &status)
+	up, down, err := p.forward(conn, nil, req, rules, attribution, host, port, values, &status)
 	rec.Status = status
 	p.finish(rec, up, down, err)
 }
@@ -859,8 +860,8 @@ func (p *Proxy) finish(rec Record, up, down int64, err error) {
 }
 
 // forward passes a request on: a CONNECT as a tunnel, a proxy-form request through the upstream or directly. A
-// response is scrubbed of entries' values; status, when given, gets its status.
-func (p *Proxy) forward(conn net.Conn, reader *bufio.Reader, req *http.Request, rules Rules, attribution, host string, port int, entries []protect.Entry, status *int) (int64, int64, error) {
+// response is scrubbed of values; status, when given, gets its status.
+func (p *Proxy) forward(conn net.Conn, reader *bufio.Reader, req *http.Request, rules Rules, attribution, host string, port int, values *protect.Fixed, status *int) (int64, int64, error) {
 	req.Header.Del("Proxy-Authorization")
 	req.Header.Del("Proxy-Connection")
 	for _, name := range []string{"Kantel-Sandbox", "Kantel-Account", "Kantel-Attribution", "Kantel-Signature"} {
@@ -872,7 +873,7 @@ func (p *Proxy) forward(conn net.Conn, reader *bufio.Reader, req *http.Request, 
 		// tunnel, in TLS the proxy verifies with the real host, never in clear text to the upstream.
 		tr := p.interceptTransport(rules, attribution)
 		defer tr.CloseIdleConnections()
-		return p.roundTrip(conn, req, tr, entries, status)
+		return p.roundTrip(conn, req, tr, values, status)
 	}
 	if rules.Upstream != "" && req.Method == http.MethodConnect {
 		// CONNECT through the upstream, carrying the sandbox's identity on the CONNECT itself; then the bytes
@@ -906,10 +907,10 @@ func (p *Proxy) forward(conn net.Conn, reader *bufio.Reader, req *http.Request, 
 		// another host) past the rules.
 		req.RequestURI = ""
 		req.Close = true
-		return p.exchange(conn, req, upstream, entries, status)
+		return p.exchange(conn, req, upstream, values, status)
 	}
 	if req.Method != http.MethodConnect {
-		return p.direct(conn, req, rules, entries, status)
+		return p.direct(conn, req, rules, values, status)
 	}
 	upstream, err := p.dialFor(rules)("tcp", target)
 	if errors.Is(err, ErrDestination) {
@@ -927,13 +928,13 @@ func (p *Proxy) forward(conn net.Conn, reader *bufio.Reader, req *http.Request, 
 
 // direct makes one proxy-form request itself (http or https) and writes the answer back, without Kantel's headers
 // (they're for an upstream).
-func (p *Proxy) direct(conn net.Conn, req *http.Request, rules Rules, entries []protect.Entry, status *int) (int64, int64, error) {
-	return p.roundTrip(conn, req, p.directTransportFor(rules), entries, status)
+func (p *Proxy) direct(conn net.Conn, req *http.Request, rules Rules, values *protect.Fixed, status *int) (int64, int64, error) {
+	return p.roundTrip(conn, req, p.directTransportFor(rules), values, status)
 }
 
 // exchange sends req to upstream as to a proxy, and writes the scrubbed answer back. The answer is read as the request is
 // sent, as it may begin before the body has ended.
-func (p *Proxy) exchange(conn net.Conn, req *http.Request, upstream net.Conn, entries []protect.Entry, status *int) (int64, int64, error) {
+func (p *Proxy) exchange(conn net.Conn, req *http.Request, upstream net.Conn, values *protect.Fixed, status *int) (int64, int64, error) {
 	bodyEnded := takeUpload(req, conn, p.bodyWait)
 	a := p.attend(req.Context(), conn)
 	defer a.end()
@@ -982,9 +983,9 @@ func (p *Proxy) exchange(conn net.Conn, req *http.Request, upstream net.Conn, en
 		return sentUp, 0, answerWith(conn, refusalFor(http.StatusBadGateway, "the upstream proxy didn't answer: "+safeError(err)), err)
 	}
 	defer res.Body.Close()
-	if entries != nil {
+	if values != nil {
 		// A body protect can't read could carry a value back: refused, never passed on.
-		if err := protect.ScrubResponse(res, entries); err != nil {
+		if err := values.ScrubResponse(res); err != nil {
 			_ = rewriteRefusal(err).write(conn)
 			return failed(0, err)
 		}
@@ -1049,7 +1050,7 @@ func (w *answerWait) begun() {
 }
 
 // roundTrip makes one proxy-form request with tr and writes the scrubbed answer back.
-func (p *Proxy) roundTrip(conn net.Conn, req *http.Request, tr http.RoundTripper, entries []protect.Entry, status *int) (int64, int64, error) {
+func (p *Proxy) roundTrip(conn net.Conn, req *http.Request, tr http.RoundTripper, values *protect.Fixed, status *int) (int64, int64, error) {
 	req.RequestURI = ""
 	req.Close = true
 	bodyEnded := takeUpload(req, conn, p.bodyWait)
@@ -1064,8 +1065,8 @@ func (p *Proxy) roundTrip(conn net.Conn, req *http.Request, tr http.RoundTripper
 		return up, 0, answerWith(conn, upstreamRefusal(req.URL.Host, err), err)
 	}
 	defer res.Body.Close()
-	if entries != nil {
-		if err := protect.ScrubResponse(res, entries); err != nil {
+	if values != nil {
+		if err := values.ScrubResponse(res); err != nil {
 			_ = rewriteRefusal(err).write(conn)
 			return up, 0, err
 		}

@@ -29,6 +29,13 @@ export function hostRef(snapshot: Pick<StoredSnapshot, "ref" | "hostId">): strin
 	return `${hostId}/${ref}`;
 }
 
+/**
+ * The host a snapshot's bytes are on, as its record says: the one its ref names, else the one it was taken on. Never its
+ * sandbox's where either is there, as that may have moved since.
+ */
+export const recordedHost = ({ ref, hostId }: Pick<StoredSnapshot, "ref" | "hostId">): string | undefined =>
+	(ref === undefined ? undefined : refHost(ref)) ?? hostId;
+
 /** Whether a ref `hostId` reports its snapshots by is one of its own: `<hostId>/<id>`, or one naming no host. */
 export const reportsOwn = (hostId: string, ref: string): boolean =>
 	ref.startsWith(`${hostId}/`) || refHost(ref) === undefined;
@@ -41,5 +48,4 @@ export const takenHere = (
 	hostId: string,
 	snapshot: StoredSnapshot,
 ): snapshot is StoredSnapshot & { readonly ref: string } =>
-	snapshot.ref !== undefined &&
-	(refHost(snapshot.ref) === undefined ? snapshot.hostId === hostId : refHost(snapshot.ref) === hostId);
+	snapshot.ref !== undefined && recordedHost(snapshot) === hostId;

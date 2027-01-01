@@ -8,7 +8,7 @@ import {
 	type ProjectAccess,
 	systemContext,
 } from "@kantel/contracts";
-import { sql } from "@kantel/sql";
+import { type SqlDriver, type SqlValue, sql } from "@kantel/sql";
 import { postgresClientDriver } from "@kantel/sql/postgres";
 import { nodeSqliteDatabase, openPglite, pgliteDatabase, testDatabaseKinds } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -33,6 +33,20 @@ function event(id: string, extra: Partial<AuditEventInput> = {}): AuditEventInpu
 
 async function ids(store: ReturnType<typeof createSqlAuditStore>): Promise<string[]> {
 	return (await store.query(reader, {}, { limit: 500 })).items.map((row) => row.id);
+}
+
+/** A driver that notes each statement run on its own, and how many rows it answered. */
+function recording(inner: SqlDriver) {
+	const asked: { sql: string; params: readonly SqlValue[]; rows: number }[] = [];
+	const driver: SqlDriver = {
+		...inner,
+		async query(text, params = []) {
+			const rows = await inner.query(text, params);
+			asked.push({ sql: text, params, rows: rows.length });
+			return rows as never;
+		},
+	};
+	return { driver, asked };
 }
 
 for (const kind of testDatabaseKinds()) {
@@ -93,6 +107,91 @@ for (const kind of testDatabaseKinds()) {
 				expect(stored).toHaveLength(151);
 				expect(new Set(stored).size).toBe(151);
 				expect(stored.filter((id) => id === "decision-1")).toHaveLength(1);
+			} finally {
+				await database.close();
+			}
+		});
+
+		it("deletes a drained batch in one statement, and only the rows it drained", async () => {
+			const database = await kind.open();
+			try {
+				await migrateAudit(database.driver);
+				const { driver, asked } = recording(database.driver);
+				const outbox = createSqlAuditOutbox({ driver });
+				await outbox.append(
+					SYSTEM,
+					Array.from({ length: 250 }, (_, index) => event(`evt-${index}`)),
+				);
+				const taken: string[] = [];
+				let late: AuditEventInput | undefined = event("late");
+				asked.length = 0;
+				await outbox.drain(SYSTEM, {
+					async append(_ctx, events) {
+						taken.push(...events.map(({ id }) => id));
+						// Another producer's commits now, from before those being drained.
+						if (late !== undefined) {
+							await database.driver.query(
+								"INSERT INTO audit_outbox (position, organisation_id, id, event) VALUES (0, ?, ?, ?)",
+								[late.organisationId, late.id, JSON.stringify(late)],
+							);
+						}
+						late = undefined;
+					},
+				});
+				expect(taken).toHaveLength(251);
+				expect(taken.filter((id) => id === "late")).toHaveLength(1);
+				expect(await outbox.pending(SYSTEM)).toBe(0);
+				const deletes = asked.filter(({ sql: text }) => text.startsWith("DELETE"));
+				expect(deletes.map(({ params }) => params.length)).toEqual([100, 100, 51]);
+			} finally {
+				await database.close();
+			}
+		});
+
+		it("removes what is past retention a bounded step at a time, through the index on time", async () => {
+			const database = await kind.open();
+			try {
+				await migrateAudit(database.driver);
+				const { driver, asked } = recording(database.driver);
+				const now = 1_000_000;
+				const store = createSqlAuditStore({ driver, clock: { now: () => now }, retentionMs: 50_000 });
+				const caller = (organisationId: string): CallContext => ({ ...reader, organisationId });
+				await store.setRetention(caller("org_long"), 900_000);
+				await store.setRetention(caller("org_short"), 10_000);
+				const rows = (organisationId: string, count: number, at: (index: number) => number) =>
+					Array.from({ length: count }, (_, index) =>
+						event(`${at(index)}-${index}`, { organisationId, at: at(index) }),
+					);
+				await store.append(SYSTEM, [
+					// More than a step of one time, and among them some kept longer, all older than what goes after them.
+					...rows("org_long", 300, () => 200_000),
+					...rows("org_default", 700, () => 200_000),
+					...rows("org_default", 300, (index) => 900_000 + index),
+					...rows("org_default", 1, () => now - 50_000),
+					...rows("org_short", 200, (index) => 980_000 + index),
+					...rows("org_default", 200, (index) => 980_000 + index),
+					...rows("org_short", 300, (index) => 995_000 + index),
+				]);
+				asked.length = 0;
+				expect(await store.applyRetention(SYSTEM)).toBe(700 + 300 + 200);
+				expect(Math.max(...asked.map((each) => each.rows))).toBeLessThanOrEqual(500);
+				// The shortest retention, 1,701 rows older than it in four steps, and none after them.
+				expect(asked).toHaveLength(1 + 4 * 2 + 1);
+				const left = async (organisationId: string) =>
+					(await store.query(caller(organisationId), {}, { limit: 500 })).items.length;
+				expect([await left("org_long"), await left("org_default"), await left("org_short")]).toEqual([300, 201, 300]);
+				asked.length = 0;
+				expect(await store.applyRetention(SYSTEM)).toBe(0);
+				// The plan of Postgres for so few rows is to read them all: what is asked is whether the index can answer.
+				if (driver.dialect === "postgres") await database.driver.query("SET enable_seqscan = off");
+				for (const { sql: text, params } of asked.slice(1, 3)) {
+					const plan = await database.driver.query(
+						`${driver.dialect === "postgres" ? "EXPLAIN" : "EXPLAIN QUERY PLAN"} ${text}`,
+						params,
+					);
+					expect(JSON.stringify(plan)).toContain("audit_events_by_time");
+				}
+				if (driver.dialect === "postgres") await database.driver.query("SET enable_seqscan = on");
 			} finally {
 				await database.close();
 			}

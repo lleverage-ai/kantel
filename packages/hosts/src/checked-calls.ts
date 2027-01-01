@@ -3,12 +3,12 @@
  * operator's own hosts may have, and failing with Kantel's errors.
  */
 import { KantelError, placementError } from "@kantel/contracts";
+import { type CallNeed, needsOf, refusalOf } from "./call-needs.ts";
 import { HostCallError } from "./host-call-error.ts";
 import type { HostCallOptions, ReliableHub } from "./host-calls.ts";
 import { kantelErrorFromHost } from "./host-errors.ts";
-import { beforeSend, type CallOptions } from "./hub-calls.ts";
-import { type HostEgress, type HostGitSigning, HostMethods, needsEgressPolicy } from "./protocol.ts";
-import { enforcesPolicy, fetchesUpstream, supportsGitSigning } from "./reported-host.ts";
+import { type HostEgress, HostMethods } from "./protocol.ts";
+import { offers } from "./reported-host.ts";
 import type { HostRecord, HostStore } from "./store.ts";
 
 /**
@@ -54,33 +54,14 @@ export type OnHost = <T>(
 export const mayAttribute = (host: HostRecord | undefined): boolean =>
 	host !== undefined && host.accountId === undefined;
 
-/**
- * Sends a call's `params` as the gateway holding its host's link has them: a host that fetches its egress's upstream
- * credentials (its headers, the attribution key) is told only that there are some. It asks for them over that link, so
- * the gateway that would be asked decides: one from before this, which couldn't answer, passes on the credentials
- * another gave it. A template's build is given them: that is no sandbox to fetch for, and the host keeps none of a
- * build's egress.
- */
-export async function sendFetched<T>(
-	store: Pick<HostStore, "getHost">,
-	hostId: string,
-	method: string,
-	params: unknown,
-	callOptions: CallOptions | undefined,
-	send: (params: unknown) => Promise<T>,
-): Promise<T> {
-	const egress = (params as { egress?: HostEgress | null } | null | undefined)?.egress;
-	if (egress?.attributionKey === undefined && egress?.headers === undefined) return send(params);
-	if (method === HostMethods.templateBuild) return send(params);
-	const host = callOptions?.host ?? (await beforeSend(store.getHost(hostId), callOptions?.signal));
-	if (host === undefined || !fetchesUpstream(host)) return send(params);
-	const { attributionKey, headers, ...rules } = egress;
-	const some = rules.upstream !== undefined && (attributionKey !== undefined || Object.keys(headers ?? {}).length > 0);
-	return send({ ...(params as object), egress: { ...rules, ...(some ? { upstreamCredentials: true } : {}) } });
-}
-
 /** The record of the host a call is for. */
 type ReadHost = () => Promise<HostRecord | undefined>;
+
+/** A call's refusal for what its host doesn't do: a boot's says why it isn't placed there, as a placement's does. */
+const refused = (method: string, { reason }: CallNeed, message: string): KantelError =>
+	BOOTS.has(method) && reason !== undefined
+		? placementError("not_supported", reason, message)
+		: new KantelError("not_supported", message);
 
 export function createCheckedCalls(options: CheckedCallsOptions): OnHost {
 	const { store, hub } = options;
@@ -94,31 +75,16 @@ export function createCheckedCalls(options: CheckedCallsOptions): OnHost {
 	};
 
 	/**
-	 * Refuses an egress with grants or protected variables for a host that doesn't report enforcing them: a host that
-	 * predates them would drop the fields and answer as if it had applied them.
+	 * Refuses a call a host couldn't do before anything waits for it, of what its caller didn't choose it by. What it is
+	 * sent is decided as it goes (`fitted`), but by the gateway holding its link, which may be from before that.
 	 */
-	const requireEnforced = async (hostId: string, params: object, read: ReadHost, boot: boolean): Promise<void> => {
-		if (!needsEgressPolicy((params as { egress?: HostEgress | null }).egress)) return;
-		const host = await read();
-		if (host !== undefined && enforcesPolicy(host)) return;
-		const message = `The host ${host?.name ?? hostId} doesn't enforce egress grants or protected variables; upgrade its kantel-host`;
-		throw boot
-			? placementError("not_supported", "no_host_enforces_egress", message)
-			: new KantelError("not_supported", message);
-	};
-
-	const requireGitSigning = async (hostId: string, params: object, read: ReadHost, boot: boolean): Promise<void> => {
-		const hasSigning =
-			(params as { gitSigning?: HostGitSigning }).gitSigning !== undefined ||
-			((params as { signing?: HostGitSigning | null }).signing !== undefined &&
-				(params as { signing?: HostGitSigning | null }).signing !== null);
-		if (!hasSigning) return;
-		const host = await read();
-		if (host !== undefined && supportsGitSigning(host)) return;
-		const message = `The host ${host?.name ?? hostId} doesn't support host-side Git signing; upgrade its kantel-host`;
-		throw boot
-			? placementError("not_supported", "no_host_for_type", message)
-			: new KantelError("not_supported", message);
+	const requireDone = async (hostId: string, method: string, params: object, read: ReadHost): Promise<void> => {
+		for (const need of needsOf(method, params)) {
+			if (need.reason === undefined) continue;
+			const host = await read();
+			if (host !== undefined && offers(host, need.feature)) continue;
+			throw refused(method, need, refusalOf(host?.name ?? hostId, need));
+		}
 	};
 
 	const onHost = async <T>(
@@ -128,8 +94,6 @@ export function createCheckedCalls(options: CheckedCallsOptions): OnHost {
 		callOptions?: HostCallOptions,
 		known?: HostRecord,
 	): Promise<T> => {
-		// A boot puts a sandbox on a host: when that host can't take it, the error says why, as a placement's does.
-		const boot = BOOTS.has(method);
 		// Read once for every check, and only for one that needs it: nothing is waited for between them.
 		let reading: Promise<HostRecord | undefined> | undefined;
 		const read: ReadHost = async () => {
@@ -137,20 +101,21 @@ export function createCheckedCalls(options: CheckedCallsOptions): OnHost {
 			reading ??= store.getHost(hostId);
 			return reading;
 		};
-		await requireEnforced(hostId, params, read, boot);
-		await requireGitSigning(hostId, params, read, boot);
+		await requireDone(hostId, method, params, read);
 		try {
-			const sent = await withoutKey(params, read);
-			// Its send goes by the same read. Not by `known`, which its caller read before placing by it, and perhaps before
-			// waiting for the host.
-			const host = await reading;
-			return await hub.call<T>(hostId, method, sent, host === undefined ? callOptions : { ...callOptions, host });
+			return await hub.call<T>(hostId, method, await withoutKey(params, read), callOptions);
 		} catch (error) {
+			const unmet = needsOf(method, params).find(
+				(need) => error instanceof HostCallError && error.message === refusalOf(hostId, need),
+			);
+			if (unmet !== undefined && error instanceof HostCallError && !error.unanswered) {
+				throw refused(method, unmet, error.message);
+			}
 			const converted = kantelErrorFromHost(error);
 			// Only a boot that never reached its host is a placement refused (`host_unavailable`): one sent whose host went
 			// while it waited may have been done there, which isn't known, so it isn't said to have failed (`unplace`).
 			if (
-				boot &&
+				BOOTS.has(method) &&
 				error instanceof HostCallError &&
 				error.disconnected &&
 				!error.unanswered &&

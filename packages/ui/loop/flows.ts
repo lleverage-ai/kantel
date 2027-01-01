@@ -4,7 +4,7 @@
 // only a browser can tell; a function's answers belong in a unit test.
 
 import { stat } from "node:fs/promises";
-import type { Browser, BrowserContextOptions, Page } from "playwright-core";
+import type { Browser, BrowserContextOptions, Locator, Page } from "playwright-core";
 
 type Flow = {
 	name: string;
@@ -77,7 +77,42 @@ const show = (page: Page, state: "visible" | "hidden") =>
 		document.dispatchEvent(new Event("visibilitychange"));
 	}, state);
 
+/** A sandbox 140 seconds from its auto-stop, `said` somewhere, counts down by minutes and then each second. */
+const countsDown = (
+	where: string,
+	story: string,
+	said: (page: Page) => Locator,
+	page?: BrowserContextOptions,
+): Flow => ({
+	name: `an auto-stop counts down in seconds in its last minute ${where}`,
+	story,
+	...(page === undefined ? {} : { page }),
+	before: (page) => page.clock.install(),
+	run: async (page) => {
+		const time = async () => (await said(page).textContent())?.replace(/^Stops in /, "");
+		await said(page).waitFor();
+		is("at first", await time(), "3m");
+		await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 95_000);
+		await said(page).filter({ hasText: /\ds$/ }).waitFor();
+		const left = Number.parseInt((await time()) ?? "", 10);
+		await page.clock.runFor(1_000);
+		await settles("a second later", time, `${left - 1}s`);
+		await page.clock.runFor(left * 1_000);
+		await settles("once due", time, where === "on its page" ? "Stopping now" : "Now");
+	},
+});
+
 const FLOWS: readonly Flow[] = [
+	countsDown("in the table", "compute--sandboxes-page--stopping-soon", (page) =>
+		page.locator("tr[data-sandbox]", { hasText: "dev-stack" }).locator("td").nth(5),
+	),
+	countsDown(
+		"on a phone",
+		"compute--sandboxes-page--stopping-soon-mobile",
+		(page) => page.locator("li[data-sandbox]", { hasText: "dev-stack" }).locator("span:has(> .kt-sr-only)"),
+		phone,
+	),
+	countsDown("on its page", "compute--sandbox-page--stopping-soon", (page) => page.getByText(/^Stop(s in |ping now)/)),
 	{
 		name: "a read that got no answer isn't tried again behind another tab, and is as soon as the page is back",
 		story: "compute--console--out-of-date",
@@ -106,6 +141,29 @@ const FLOWS: readonly Flow[] = [
 			await page.getByRole("link", { name: "api-server", exact: true }).click();
 			await until(page, "the title is the sandbox's name", () => document.title === "api-server – Kantel");
 			is("focus", await focused(page), "main api-server");
+		},
+	},
+	{
+		name: "the first run ticks adding a host as it joins, and stays, CLI and all, until there is a sandbox",
+		story: "compute--console--first-run-joins",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			const current = page.locator("[aria-current=step]");
+			const cli = page.getByText(/kantel\.dev\/cli\.sh/);
+			const add = page.getByRole("button", { name: "New", exact: true });
+			await current.getByRole("heading", { name: "Step 1: Add a host" }).waitFor();
+			await page.getByText("Waiting for the host").waitFor();
+			is("New before there is a host", await add.count(), 0);
+			is("the CLI's commands", await cli.count(), 1);
+			await page.clock.runFor(10_000);
+			await current
+				.getByRole("heading", { name: "Step 2: Press New, or install the CLI and run kantel new" })
+				.waitFor();
+			await page.getByRole("heading", { name: "Step 1, done: Add a host" }).waitFor();
+			is("the CLI's commands once it joined", await cli.count(), 1);
+			await add.click();
+			await page.locator("[data-sandbox]").waitFor();
+			is("steps once there is a sandbox", await current.count(), 0);
 		},
 	},
 	{
@@ -469,14 +527,14 @@ const FLOWS: readonly Flow[] = [
 		run: async (page) => {
 			const add = page.getByRole("button", { name: "Add host", exact: true });
 			const dialog = page.getByRole("dialog", { name: "Add host" });
-			await dialog.getByText(/expires in/).waitFor();
-			const first = await dialog.getByText(/expires in/).textContent();
+			// Its first second says 1h.
+			const fresh = dialog.getByText(/expires in 59m/);
+			await fresh.waitFor();
 			await page.keyboard.press("Escape");
 			await dialog.waitFor({ state: "hidden" });
 			await page.clock.fastForward(2 * 3_600_000);
 			await add.click();
-			await dialog.getByText(/expires in/).waitFor();
-			is("the time left", await dialog.getByText(/expires in/).textContent(), first);
+			await fresh.waitFor();
 		},
 	},
 	{

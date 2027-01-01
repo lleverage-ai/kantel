@@ -9,7 +9,8 @@
  * `invalid` rather than answering the wrong page; legacy numeric offset cursors are still read.
  */
 import { KantelError } from "@kantel/contracts";
-import type { NewestCursor } from "./store.ts";
+import type { Without } from "./store/collection.ts";
+import type { Collection, NewestCursor } from "./store.ts";
 import { DEFAULT_PAGE, MAX_PAGE } from "./util.ts";
 
 /** Largest store batch a single paging step asks for: one full max-size page plus its lookahead item. */
@@ -85,6 +86,23 @@ export async function parseNewestCursor(
 	}
 	if (/^\d+$/.test(decoded)) return { size, offset: safeNonNegativeInt(decoded) };
 	throw new KantelError("invalid", INVALID_CURSOR);
+}
+
+/**
+ * Every record of a kind matching `where`, newest first, at most `limit` at a time, so a whole kind is never in memory at
+ * once. What is stored meanwhile isn't among them.
+ */
+export async function* pagesOf<T extends { readonly id: string }, K extends keyof T & string = never>(
+	collection: Pick<Collection<T>, "listNewest">,
+	where: Partial<T> | undefined,
+	options: { readonly limit: number; readonly without?: readonly K[] },
+): AsyncGenerator<readonly Without<T, K>[]> {
+	let beforeSeq: number | undefined;
+	do {
+		const page = await collection.listNewest(where, { ...options, ...(beforeSeq === undefined ? {} : { beforeSeq }) });
+		yield page.items;
+		beforeSeq = page.nextBeforeSeq;
+	} while (beforeSeq !== undefined);
 }
 
 /** One batch from a newest-first store reader, and where the next batch starts. */

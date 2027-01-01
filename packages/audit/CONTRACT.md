@@ -188,7 +188,9 @@ Postgres.
   once may both send a batch, and the store keeps one row.
 - `@kantel/audit/relay` has `startAuditRelay({ outbox, sink, intervalMs?, maxBackoffMs?, onError? })`, which drains
   on a timer and doubles its wait while the sink fails. On Cloudflare, call `outbox.drain` from a Durable Object alarm
-  or a cron trigger instead. `applyRetention` is the deployment's to schedule.
+  or a cron trigger instead. `applyRetention` is the deployment's to schedule: it goes over the rows older than the
+  shortest retention, oldest first and 500 at a time, each step a write of its own, so one cut short has removed the
+  oldest and the next goes on from there.
 
 ## Notes
 

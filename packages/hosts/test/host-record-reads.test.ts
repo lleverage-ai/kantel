@@ -77,7 +77,7 @@ describe("a call to a host", () => {
 		] as const) {
 			counts[method] = await counted(() => service.sandboxes.call("sbx-a", method, params));
 		}
-		// Placed by the hosts as listed, and read once more as it is sent: its placement was written in between.
+		// Placed by the hosts as listed, and sent by what its host said on the link it goes over.
 		counts.create = await counted(() =>
 			service.sandboxes.create({ tier: "microvm", sandboxId: "sbx-b", egress: EGRESS, gitSigning: SIGNING }),
 		);
@@ -90,7 +90,7 @@ describe("a call to a host", () => {
 			"sandbox.egress": 1,
 			"sandbox.get": 0,
 			"sandbox.stop": 0,
-			create: 1,
+			create: 0,
 			fork: 1,
 		});
 	});

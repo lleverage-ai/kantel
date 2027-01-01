@@ -65,7 +65,7 @@ export function SandboxList({
 	const selection = useSelection(sandboxes, initialTicked);
 	const { selected, ticked, tick } = selection;
 	const actions = useBulkActions(selection, rowCalls);
-	const [groups, watchGroups] = useRowGroups(sandboxes, ticked, now, {
+	const [groups, watchGroups] = useRowGroups(sandboxes, ticked, now, !fixedNow, {
 		calls,
 		onTick: tick,
 		creatorOf,
@@ -117,7 +117,6 @@ export function SandboxList({
 						watchGroups={watchGroups}
 						widths={widths}
 						hosting={hosting}
-						fixedNow={fixedNow}
 						selection={selection}
 					/>
 				)}

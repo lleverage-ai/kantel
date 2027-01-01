@@ -329,9 +329,9 @@ export function createReliableHub(
 		hostId: string,
 		method: string,
 		params: unknown,
-		{ onAskAgain, once, host, ...callOptions }: HostCallOptions = {},
+		{ onAskAgain, once, ...callOptions }: HostCallOptions = {},
 	): Promise<T> => {
-		if (waitMs <= 0 || once === true) return hub.call<T>(hostId, method, params, { ...callOptions, host });
+		if (waitMs <= 0 || once === true) return hub.call<T>(hostId, method, params, callOptions);
 		const replay = replayOf(method);
 		const operationId = replay === "operation" ? `op_${crypto.randomUUID()}` : undefined;
 		const named = (params ?? {}) as Params;
@@ -344,8 +344,6 @@ export function createReliableHub(
 		/** The first send that went unanswered: what the call fails with if nothing better is learnt of it. */
 		let lost: HostCallError | undefined;
 		let run: string | undefined;
-		/** Until something is waited for: a host that comes back may say something else of itself. */
-		let read = hub.connected(hostId) ? host : undefined;
 		try {
 			if (!hub.connected(hostId)) {
 				// Not back: the hub says why, not connected or aborted.
@@ -365,7 +363,6 @@ export function createReliableHub(
 							...callOptions,
 							signal,
 							timeoutMs: left,
-							...(read === undefined ? {} : { host: read }),
 							...(operationId === undefined ? {} : { operationId }),
 							...(run === undefined ? {} : { run }),
 						}),
@@ -375,6 +372,8 @@ export function createReliableHub(
 					if (lost !== undefined && !error.disconnected) {
 						// The host can't say what came of it, or the wait ended before it was asked: unknown, as it was.
 						if (error.code === UNKNOWN_OPERATION || (signal.aborted && !error.unanswered)) throw lost;
+						// A host back as a version that can't do it says nothing of the one that was sent it.
+						if (error.code === "unsupported") throw lost;
 						// A replica that took no part in it (one from before operations) refuses before it reaches the host.
 						if (error.code === "unavailable" && run !== undefined && !error.unanswered) throw lost;
 						if (method === HostMethods.snapshotDelete && error.code === "not_found") return {} as T;
@@ -404,7 +403,6 @@ export function createReliableHub(
 						if (!may || unanswered >= MAX_UNANSWERED || signal.aborted) throw lost;
 					}
 					if (!(await again(error.unanswered))) throw lost ?? error;
-					read = undefined;
 				}
 			}
 		} finally {

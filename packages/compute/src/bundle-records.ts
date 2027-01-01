@@ -6,7 +6,7 @@ import { type MountSources, mountsOfSource } from "./mount-sources.ts";
 import { DEFAULT_MAX_BUNDLE_BYTES, type StagedBlob, type StoredBlob } from "./mounts.ts";
 import type { MountHandlers, MountsDeps } from "./mounts-service.ts";
 import { isServedBy } from "./serving-host.ts";
-import { type StoredBundle, type StoredSandbox, UNDELETED_SANDBOX_STATES } from "./store.ts";
+import type { StoredBundle, StoredSandbox } from "./store.ts";
 import { randomId } from "./util.ts";
 
 /**
@@ -74,7 +74,7 @@ export function createBundles(
 
 	const bundleView = async (
 		bundle: StoredBundle,
-		listed?: readonly StoredSandbox[],
+		listed?: readonly Pick<StoredSandbox, "mounts">[],
 	): Promise<computeSchema.Bundle> => ({
 		digest: bundle.digest,
 		accountId: bundle.accountId,
@@ -174,10 +174,7 @@ export function createBundles(
 			requireScope(principal, "sandboxes:read", role);
 			const bundles = await store.bundles.list({ accountId: account.id });
 			bundles.sort((a, b) => b.createdAt - a.createdAt);
-			const sandboxes =
-				bundles.length === 0
-					? []
-					: await store.sandboxes.list({ accountId: account.id }, { state: UNDELETED_SANDBOX_STATES });
+			const sandboxes = bundles.length === 0 ? [] : await store.sandboxesUsing(account.id, "mounts");
 			return { items: await Promise.all(bundles.map((bundle) => bundleView(bundle, sandboxes))) };
 		},
 

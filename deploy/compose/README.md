@@ -23,10 +23,10 @@ docker compose -f deploy/compose/compose.yaml down -v   # stop and delete all st
 | `mailpit` | Where sign-in codes go; its web UI and API read them | 127.0.0.1:58025 (`KANTEL_MAILPIT_PORT`), SMTP on 58125 (`KANTEL_SMTP_PORT`) |
 
 Sandboxes don't run in this stack: they run on hosts, Linux machines running the Kantel host agent (`kantel-host`),
-which you add from the console's **Hosts** page (**Add a host**) or with `kantel-admin host join`. A host dials out to
+which you add in the console (**Add host** under **Admin**, **Hosts**) or with `kantel-admin host add`. A host dials out to
 the gateway, so it needs no open port. Hosts on this machine join at `http://127.0.0.1:58090`; hosts elsewhere need
 `KANTEL_PUBLIC_URL`, the address they reach the gateway at (see [Hosts](../../docs/site/src/content/docs/hosts.md)).
-Until a host joins, the console says so and offers **Add a host**.
+Until a host joins, the console's **Sandboxes** page shows how to add one.
 
 ## The gateway
 

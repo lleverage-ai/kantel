@@ -322,8 +322,8 @@ func (f *follower) hold() (*api.Command, error) {
 }
 
 // now shows what hold kept of a running command's output as text, and answers the command. A stream its look left out, none
-// of which was read, has nothing yet or its host couldn't be read: it is read by range, which says why it can't be, and then
-// what its record has of it is shown.
+// of which was read, couldn't be read from its host, or has nothing yet, which a gateway from before it said so leaves out
+// too: it is read by range, which says why it can't be, and then what its record has of it is shown.
 func (f *follower) now(answer *api.CommandFollow) (*api.Command, error) {
 	out, errs := f.out, f.errs
 	noOut, noErrs := answer.Stdout == nil && out.unread(), answer.Stderr == nil && errs.unread()

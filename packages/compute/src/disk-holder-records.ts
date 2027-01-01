@@ -6,6 +6,7 @@
 import type { DiskHoldings } from "./disk-holdings.ts";
 import { versionKey } from "./disk-objects.ts";
 import type { DiskKind } from "./grants.ts";
+import { pagesOf } from "./paging.ts";
 import { type ComputeStore, diskHolderId, type StoredDiskHolder, type StoredHost } from "./store.ts";
 
 /** How many holders the sweep reads at a time, and the most snapshots it then asks after in one statement. */
@@ -37,9 +38,10 @@ export interface DiskHolderRecords {
 	forget(kind: DiskKind, objectId: string, version?: string): Promise<void>;
 	/**
 	 * Forgets holders of sticky versions the catalogue no longer has (a forgotten version, a deleted disk's) and holders,
-	 * of any kind, on revoked hosts, each older than `reportGraceMs` at `at`.
+	 * of any kind, on revoked hosts, each older than `reportGraceMs` at `at`. `versions` are the sticky versions there are
+	 * (`versionKey`), from a caller that has read them since `at`.
 	 */
-	sweep(at: number): Promise<void>;
+	sweep(at: number, versions?: ReadonlySet<string>): Promise<void>;
 }
 
 export function createDiskHolderRecords(options: DiskHolderRecordsOptions): DiskHolderRecords {
@@ -93,22 +95,19 @@ export function createDiskHolderRecords(options: DiskHolderRecordsOptions): Disk
 			}
 		},
 
-		async sweep(at) {
+		async sweep(at, known) {
 			let revoked: ReadonlySet<string> | undefined;
-			let versions: ReadonlySet<string> | undefined;
-			let beforeSeq: number | undefined;
-			do {
-				const page = await store.diskHolders.listNewest(undefined, {
-					limit: HOLDERS_PAGE,
-					...(beforeSeq === undefined ? {} : { beforeSeq }),
-				});
-				beforeSeq = page.nextBeforeSeq;
-				const holders = page.items.filter((holder) => holder.since <= at - options.reportGraceMs);
+			let versions = known;
+			for await (const page of pagesOf(store.diskHolders, undefined, { limit: HOLDERS_PAGE })) {
+				const holders = page.filter((holder) => holder.since <= at - options.reportGraceMs);
 				if (holders.length === 0) continue;
 				revoked ??= new Set((await options.hosts()).filter((host) => host.state === "revoked").map((host) => host.id));
 				if (versions === undefined && holders.some((holder) => holder.kind === "sticky")) {
-					const all = await store.stickyDiskVersions.list();
-					versions = new Set(all.map((version) => versionKey(version.diskId, version.id)));
+					const recorded = new Set<string>();
+					for await (const some of pagesOf(store.stickyDiskVersions, undefined, { limit: HOLDERS_PAGE })) {
+						for (const { diskId, id } of some) recorded.add(versionKey(diskId, id));
+					}
+					versions = recorded;
 				}
 				// A saved snapshot's holder must still have its record (by its ref): forgotten, the host's next report finds the
 				// copy unknown and has it deleted. However its record went, its copies go.
@@ -126,7 +125,7 @@ export function createDiskHolderRecords(options: DiskHolderRecordsOptions): Disk
 					await store.diskHolders.delete(holder.id);
 					forgetHost(holder.hostId);
 				}
-			} while (beforeSeq !== undefined);
+			}
 		},
 	};
 }

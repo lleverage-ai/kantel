@@ -19,10 +19,11 @@ import {
 	type PeerTransport,
 	signPeerRequest,
 } from "../src/cluster.ts";
+import { createHostHub, type HostHubOptions } from "../src/hub.ts";
 import { HOST_CLOSE_REVOKED, HOST_FEATURES, type HostSandbox } from "../src/protocol.ts";
 import { migrateRelay } from "../src/relay-store.ts";
 import { createHostsService, type HostsService } from "../src/service.ts";
-import { createMemoryHostStore, type HostRecord, type HostStore } from "../src/store.ts";
+import { createMemoryHostStore, type HostStore, migrateHosts } from "../src/store.ts";
 import { FakeHost, facts } from "./fake-host.ts";
 
 const opened: { close(): void }[] = [];
@@ -68,7 +69,7 @@ function cluster(options: { now?: () => number; store?: ClusterStore } = {}) {
 		},
 		disconnect: async (to, hostId, code, reason) => peer(to.id).disconnect(hostId, code, reason),
 	};
-	const replica = async (id: string, registry = hosts, offsetMs = 0) => {
+	const replica = async (id: string, registry = hosts, offsetMs = 0, hub = createHostHub) => {
 		const node = createHostCluster({
 			store,
 			transport,
@@ -86,6 +87,7 @@ function cluster(options: { now?: () => number; store?: ClusterStore } = {}) {
 			publicUrl: "https://kantel.example.com",
 			clock: { now: () => now() + offsetMs },
 			cluster: node,
+			hub,
 			log: () => undefined,
 		});
 		opened.push(service);
@@ -158,16 +160,12 @@ describe("gateway replicas", () => {
 			const { hosts, replica, join } = cluster();
 			// One from before hosts fetched them knows of no host that does: it sends what it is given as it is, and says
 			// nothing of it when asked.
-			const asBefore = <T extends HostRecord | undefined>(host: T): T =>
-				host?.facts === undefined ? host : { ...host, facts: { ...host.facts, features: [] } };
-			const older: HostStore = {
-				...hosts,
-				getHost: async (hostId) => asBefore(await hosts.getHost(hostId)),
-				listHosts: async () => (await hosts.listHosts()).map(asBefore),
+			const hubs = {
+				older: (hooks: HostHubOptions) => ({ ...createHostHub(hooks), features: () => [] }),
+				newer: createHostHub,
 			};
-			const registry = { older, newer: hosts };
-			const holder = await replica("rep_holder", registry[holding]);
-			const asker = await replica("rep_asker", registry[asking]);
+			const holder = await replica("rep_holder", hosts, 0, hubs[holding]);
+			const asker = await replica("rep_asker", hosts, 0, hubs[asking]);
 			const hostId = await join(holder.service);
 			const host = new FakeHost(holder.service, hostId, [HOST_FEATURES.upstreamFetch]);
 			host.connect();
@@ -342,6 +340,7 @@ describe("gateway replicas", () => {
 		async (since) => {
 			const database = await pgliteDatabase.open();
 			opened.push({ close: () => void database.close() });
+			await migrateHosts(database.driver);
 			await migrateRelay(database.driver);
 			const { hosts, store, replica, join } = cluster({ store: createSqlClusterStore(database.driver) });
 			const reads: (() => void)[] = [];
@@ -588,6 +587,7 @@ describe("gateway replicas", () => {
 	}, async () => {
 		const database = await pgliteDatabase.open();
 		opened.push({ close: () => void database.close() });
+		await migrateHosts(database.driver);
 		await migrateRelay(database.driver);
 		await migrateRelay(database.driver);
 		const store = createSqlClusterStore(database.driver);
@@ -928,6 +928,7 @@ describe("idle cluster statement budget", () => {
 		async ({ kind, each }) => {
 			const database = await kind.open();
 			opened.push({ close: () => void database.close() });
+			await migrateHosts(database.driver);
 			await migrateRelay(database.driver);
 
 			let statements = 0;

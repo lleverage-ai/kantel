@@ -27,7 +27,7 @@ import {
 	type StreamSaid,
 } from "./held-link.ts";
 import { HostCallError } from "./host-call-error.ts";
-import { createHostHub, type HostHub, type HostHubOptions } from "./hub.ts";
+import { createHostHub, featuresSaid, type HostHub, type HostHubOptions } from "./hub.ts";
 import type { CallOptions } from "./hub-calls.ts";
 import { HOST_DISCONNECTED } from "./hub-connections.ts";
 import type { FileStreamHandle, OpenOptions, PortSink } from "./hub-streams.ts";
@@ -61,6 +61,8 @@ interface Held {
 	readonly link: HeldLink;
 	/** The run of the host it is of, from a host that keeps operations. */
 	readonly run?: string;
+	/** What its hello said its host can do. */
+	readonly features: readonly string[];
 	welcomed: boolean;
 	over?: Over;
 	/** Settles as the seat ends. */
@@ -92,11 +94,13 @@ export function createHeldHosts(hooks: HostHubOptions): HeldHosts {
 		});
 		let heardAt = now();
 		let silence: ReturnType<typeof setTimeout> | undefined;
-		const operations = Array.isArray(hello.facts?.features) && hello.facts.features.includes(HOST_FEATURES.operations);
+		const features = featuresSaid(hello);
+		const operations = features.includes(HOST_FEATURES.operations);
 		const held: Held = {
 			hostId,
 			link,
 			...(operations && typeof hello.run === "string" && hello.run !== "" ? { run: hello.run } : {}),
+			features,
 			welcomed: false,
 			ended,
 			atEnd: new Set(),
@@ -458,6 +462,7 @@ export function createHeldHosts(hooks: HostHubOptions): HeldHosts {
 				...local.connectedHosts(),
 				...[...seats.values()].filter((held) => held.welcomed).map((held) => held.hostId),
 			],
+			features: (hostId) => welcomedSeat(hostId)?.features ?? local.features(hostId),
 			call(hostId, method, params, options) {
 				const held = welcomedSeat(hostId);
 				if (held === undefined) return local.call(hostId, method, params, options);

@@ -291,6 +291,7 @@ export function SandboxPage(props: SandboxPageProps) {
 					) : undefined
 				}
 				now={now}
+				live={fixedNow === undefined}
 				environmentHref={environmentHref}
 				templateHref={templateHref}
 			>
