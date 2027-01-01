@@ -233,35 +233,34 @@ func (h *Host) upgrade(ctx context.Context, p proto.UpgradeParams) (proto.Sandbo
 	began := time.Now()
 	release := h.holdEvents(p.SandboxID)
 	defer release()
-	thaw := func() {
-		// Not over: one this host has no room for goes on to another, which holds the isolate for it again. Kantel settles
-		// any other, which has a thaw that couldn't be saved done again (settleUpgrade).
+	// letGo is failed once the isolate is thawed. Not over: an upgrade this host has no room for goes on to another, which
+	// holds the isolate for it again. Any other Kantel settles, which has a thaw that couldn't be saved done again
+	// (settleUpgrade): so that is why such a one failed, whatever else was, and it goes on nowhere.
+	letGo := func(cause error) (proto.SandboxInfo, error) {
 		if err := source.Thaw(p.SandboxID, p.OperationID, false); err != nil {
 			h.log.Warn("upgrade: the isolate couldn't be thawed", "sandbox", p.SandboxID, "err", err)
+			cause = &proto.Error{Code: proto.ErrUnavailable, Message: fmt.Sprintf("%v; and that the isolate runs again couldn't be saved: %v", cause, err)}
 		}
+		return failed(cause)
 	}
 	if err := source.Freeze(p.SandboxID, p.OperationID, upgradeFreezeWait); err != nil {
-		thaw()
-		return failed(err)
+		return letGo(err)
 	}
 	if err := h.orderNew(mv, p.SandboxID, createRevisionOf(p.CreateParams)); err != nil {
-		thaw()
-		return failed(err)
+		return letGo(err)
 	}
 	h.takeEgress(p.SandboxID, p.Egress)
 	h.requireSigning(p.SandboxID, p.GitSigning)
 	e, fresh, err := h.prepareEgress(microvm.Tier, p.SandboxID, p.Egress)
 	if err != nil {
-		thaw()
-		return failed(err)
+		return letGo(err)
 	}
 	p.Egress = e
 	if err := h.bootsTrusting(mv, microvm.Tier, "", p.SandboxID, e); err != nil {
 		if fresh {
 			_ = h.cas.Forget(p.SandboxID)
 		}
-		thaw()
-		return failed(err)
+		return letGo(err)
 	}
 	if (p.From != "" || p.Template != nil) && !slices.Contains(p.GuestFeatures, proto.GuestFeatureRealTarget) {
 		p.GuestFeatures = append(slices.Clone(p.GuestFeatures), proto.GuestFeatureRealTarget)
@@ -271,8 +270,7 @@ func (h *Host) upgrade(ctx context.Context, p proto.UpgradeParams) (proto.Sandbo
 		if fresh {
 			_ = h.cas.Forget(p.SandboxID)
 		}
-		thaw()
-		return failed(err)
+		return letGo(err)
 	}
 	made := time.Now()
 	undo := func(cause error) (proto.SandboxInfo, error) {
@@ -285,8 +283,7 @@ func (h *Host) upgrade(ctx context.Context, p proto.UpgradeParams) (proto.Sandbo
 		if fresh {
 			_ = h.cas.Forget(p.SandboxID)
 		}
-		thaw()
-		return failed(cause)
+		return letGo(cause)
 	}
 	if err := requireGuest(ctx, mv, p.CreateParams); err != nil {
 		return undo(err)

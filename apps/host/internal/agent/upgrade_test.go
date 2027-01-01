@@ -411,10 +411,11 @@ func TestSettlingAnUpgradeTheHostNeverDidFailsIt(t *testing.T) {
 // again, for an upgrade nothing would thaw it of. From there its freeze sent late is refused.
 func TestAFailedUpgradeIsSettledOnceItsThawIsSaved(t *testing.T) {
 	h, iso, mv, _ := newUpgradeHost(t)
-	mv.failLink = true
+	// No room here would have Kantel try another host, and settle nothing: not while the thaw is unsaved.
+	mv.failCreate = true
 	iso.failThaw = errors.New("no space left on device")
-	if _, err := upgradeCall(t, h, proto.CreateParams{SandboxID: "sbx_up"}); err == nil {
-		t.Fatal("the upgrade succeeded")
+	if _, err := upgradeCall(t, h, proto.CreateParams{SandboxID: "sbx_up"}); codeOf(err) != proto.ErrUnavailable || !strings.Contains(err.Error(), "no room for the microVM") {
+		t.Fatalf("answered %v", err)
 	}
 	ref := proto.UpgradeRef{SandboxID: "sbx_up", OperationID: "upg_1"}
 	if err := call(t, h, proto.MethodUpgradeSettle, ref); err == nil {
