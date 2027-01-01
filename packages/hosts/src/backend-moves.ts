@@ -91,6 +91,7 @@ export function createBackendMoves(options: BackendMovesOptions): BackendMoves {
 				if (spec.running !== true) await options.ports?.forget(sandboxId);
 				const revision = spec.egressRevision ?? spec.egress?.revision;
 				const wanted = mountsOf(spec.mounts);
+				let { env } = spec;
 				const { sandbox, hostId, ...known } = await hosts.sandboxes.move(sandboxId, {
 					operationId,
 					owner: spec.accountId,
@@ -102,12 +103,13 @@ export function createBackendMoves(options: BackendMovesOptions): BackendMoves {
 						? {
 								running: true,
 								onStopping: async (target: string) => {
-									await spec.onStopping?.(target);
+									const stopping = await spec.onStopping?.(target);
+									env = stopping?.env ?? env;
 									await options.ports?.forget(sandboxId);
+									return stopping?.onStopped;
 								},
 							}
 						: {}),
-					...(spec.onFinalCopy === undefined ? {} : { onFinalCopy: spec.onFinalCopy }),
 					...(spec.keepMemory === true ? { keepMemory: true } : {}),
 					...(spec.onPlanned === undefined ? {} : { onPlanned: spec.onPlanned }),
 					...(spec.gitSigning === undefined ? {} : { gitSigning: { ...spec.gitSigning } }),
@@ -116,7 +118,7 @@ export function createBackendMoves(options: BackendMovesOptions): BackendMoves {
 						return {
 							params: {
 								...egressOf(spec.egress),
-								env: spec.env,
+								env,
 								...(spec.gitSigning === undefined ? {} : { gitSigning: { ...spec.gitSigning } }),
 								...(spec.clearGitSigning === true ? { clearGitSigning: true } : {}),
 								...(spec.signingVersion === undefined ? {} : { signingVersion: spec.signingVersion }),
