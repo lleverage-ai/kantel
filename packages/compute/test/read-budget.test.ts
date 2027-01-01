@@ -2429,7 +2429,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 	});
 
 	it.each([nodeSqliteDatabase, pgliteDatabase])(
-		"reads what depends on expiring snapshots once for those newly marked and once for those taken over, in their accounts alone ($name)",
+		"reads what depends on expiring snapshots once for those taken over, and once before and once after the rest are marked, in their accounts alone ($name)",
 		async (kind) => {
 			const database = await kind.open();
 			cleanups.push(() => database.close());
@@ -2481,7 +2481,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			await api.service.idle();
 			const left = (await store.snapshots.list()).filter(({ id }) => id !== snapshot.id);
 			expect(left.map(({ id, state }) => `${id} ${state}`).sort()).toEqual(["snap_due_1 ready", "snap_left_2 ready"]);
-			expect(reads).toHaveLength(2);
+			expect(reads).toHaveLength(3);
 			for (const { sql, params } of reads) {
 				expect(params).toHaveLength(2);
 				const rows = await database.driver.query(`EXPLAIN ${postgres ? "" : "QUERY PLAN "}${sql}`, params);

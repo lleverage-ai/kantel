@@ -260,307 +260,363 @@ func poolCommand(c *cli.Context, call func(client *api.Client, id string, raw *j
 // ownHosts is the "Your own hosts (experimental)" section.
 func ownHosts() cli.Section {
 	return cli.Section{Title: "Your own hosts (experimental)", Commands: []*cli.Command{
-		{
-			Name: "hosts add", Summary: "Add a Linux machine of your own: only your account's sandboxes will run on it",
-			Args: []cli.Arg{{Name: "name", Optional: true}},
-			Flags: []cli.Flag{
-				{Name: "label", Type: cli.String, Multiple: true, Value: "<K=V>", Description: "A label for the host; repeat it"},
-				{Name: "pool", Type: cli.String, Value: "<pool>", Description: "The pool it joins, an ID or name; default the account's default pool"},
-				{Name: "expires", Type: cli.String, Value: "<time>", Description: "How long the token lasts, " + cli.TimeUnits + ": 5m to 7d (default 60)"},
-			},
-			Details: "It prints a one-line command to run on the machine, as root. kantel-host installs, dials out to\n" +
-				"Kantel and keeps that connection open: the machine needs no inbound port and may sit behind NAT.\n" +
-				"The host joins the account you act in (your personal account, or --account <org>); from then on that\n" +
-				"account's new sandboxes go on its own hosts, and no other account's ever do. The deployment must\n" +
-				"have account hosts turned on (KANTEL_ACCOUNT_HOSTS=experimental).",
-			Run: func(c *cli.Context) error {
-				labels, err := Pairs(c.List("label"), "--label")
-				if err != nil {
-					return err
-				}
-				expires, err := Minutes(c, "expires", 5)
-				if err != nil {
-					return err
-				}
-				client, err := Client(c)
-				if err != nil {
-					return err
-				}
-				account, err := AccountPtr(c)
-				if err != nil {
-					return err
-				}
-				var name, pool *string
-				if n, ok := c.Optional(0); ok {
-					name = &n
-				}
-				if p, ok := c.Str("pool"); ok {
-					id, err := poolID(c, client, p)
-					if err != nil {
-						return err
-					}
-					pool = &id
-				}
-				var raw json.RawMessage
-				token, err := client.CreateAccountJoinToken(c.Ctx, api.CreateAccountJoinTokenBody{
-					Account: account, Name: name, Labels: labels, Pool: pool, ExpiresInMinutes: expires,
-				}, api.Raw(&raw))
-				if err != nil {
-					return err
-				}
-				c.Emit(raw, token, func() string {
-					return strings.Join([]string{
-						"Run this on the machine, as root, before " + cli.Timestamp(token.ExpiresAt) + ":",
-						"",
-						"  " + token.Command,
-						"",
-						"It joins account " + token.AccountID + "; the token works once. Then: kantel hosts list",
-					}, "\n")
-				})
-				return nil
-			},
-		},
-		{
-			Name: "hosts list", Summary: "The hosts added to your account",
-			Run: func(c *cli.Context) error {
-				client, err := Client(c)
-				if err != nil {
-					return err
-				}
-				account, err := AccountPtr(c)
-				if err != nil {
-					return err
-				}
-				var raw json.RawMessage
-				hosts, err := client.ListAccountHosts(c.Ctx, &api.ListAccountHostsQuery{Account: account}, api.Raw(&raw))
-				if err != nil {
-					return err
-				}
-				c.Emit(raw, hosts, func() string {
-					if len(hosts.Items) == 0 {
-						return "No hosts of your own. Add one with: kantel hosts add"
-					}
-					var rows [][]string
-					for _, h := range hosts.Items {
-						tiers := make([]string, len(h.Tiers))
-						for i, t := range h.Tiers {
-							tiers[i] = string(t)
-						}
-						seen := ""
-						if h.LastSeenAt != nil {
-							seen = cli.Ago(*h.LastSeenAt, now(c))
-						}
-						state := string(h.State)
-						if h.State == api.HostStateDraining && h.DrainedAt != nil {
-							state = fmt.Sprintf("%s (%s)", h.State, cli.Ago(*h.DrainedAt, now(c)))
-						}
-						rows = append(rows, []string{h.ID, h.Name, c.Style.State(state), strings.Join(tiers, ","),
-							fmt.Sprint(h.Allocated.Sandboxes), seen})
-					}
-					return cli.Table(c.Style, []string{"ID", "NAME", "STATE", "TIERS", "SANDBOXES", "LAST SEEN"}, rows)
-				})
-				return nil
-			},
-		},
-		{
-			Name: "hosts info", Summary: "One of your hosts", Args: hostArg,
-			Run: func(c *cli.Context) error {
-				return hostCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Host, error) {
-					return client.GetAccountHost(c.Ctx, id, api.Raw(raw))
-				}, func(h api.Host) string { return describeHost(c, h) })
-			},
-		},
-		{
-			Name: "hosts drain", Summary: "Stop placing new sandboxes on one of your hosts (--off to take them again)", Args: hostArg,
-			Flags: []cli.Flag{{Name: "off", Type: cli.Bool, Description: "Take new sandboxes again"}},
-			Run: func(c *cli.Context) error {
-				return hostCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Host, error) {
-					return client.UpdateAccountHost(c.Ctx, id, api.UpdateHostBody{Draining: api.Ptr(!c.Bool("off"))}, api.Raw(raw))
-				}, func(h api.Host) string { return fmt.Sprintf("%s (%s) is %s.", h.ID, h.Name, h.State) })
-			},
-		},
-		{
-			Name: "hosts move", Summary: "Move one of your hosts to another of your pools: a drained host with no sandboxes",
-			Args: []cli.Arg{{Name: "host"}, {Name: "pool"}},
-			Details: "Drain it first (kantel hosts drain <host>) and let its sandboxes go; it stays draining in its new\n" +
-				"pool until you take it out of the drain with kantel hosts drain <host> --off.",
-			Run: func(c *cli.Context) error {
-				return hostCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Host, error) {
-					pool, err := poolID(c, client, c.Arg(1))
-					if err != nil {
-						return nil, err
-					}
-					return client.UpdateAccountHost(c.Ctx, id, api.UpdateHostBody{Pool: &pool}, api.Raw(raw))
-				}, func(h api.Host) string {
-					return fmt.Sprintf("%s (%s) is in %s; it is %s.", h.ID, h.Name, Deref(h.PoolID), h.State)
-				})
-			},
-		},
-		{
-			Name: "hosts rm", Summary: "Remove one of your hosts: revoke its credential and close its connection (needs --yes)", Args: hostArg,
-			Flags: []cli.Flag{{Name: "yes", Type: cli.Bool, Short: "y", Description: "Yes, remove it: it can't join again"}},
-			Details: "Its sandboxes keep their disks on the machine but can't be reached. To take kantel-host off the\n" +
-				"machine too, run on it: sudo kantel-host uninstall",
-			Run: func(c *cli.Context) error {
-				if !c.Bool("yes") {
-					return cli.Usage(fmt.Sprintf("removing a host revokes its credential, and its sandboxes can't be reached. "+
-						"To remove it, run: %s (or %s stops new sandboxes going there)",
-						commandFor("kantel hosts rm", c.Args, "--yes"), commandFor("kantel hosts drain", c.Args)))
-				}
-				return hostCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Host, error) {
-					return client.RemoveAccountHost(c.Ctx, id, api.Raw(raw))
-				}, func(h api.Host) string { return fmt.Sprintf("Removed %s (%s); it is %s.", h.ID, h.Name, h.State) })
-			},
-		},
-		{
-			Name: "pools list", Summary: "Your account's pools: sets of its hosts, each host in one",
-			Details: "A sandbox goes on a host of a pool, and a host joins the default pool unless its token names another.",
-			Run: func(c *cli.Context) error {
-				client, err := Client(c)
-				if err != nil {
-					return err
-				}
-				account, err := AccountPtr(c)
-				if err != nil {
-					return err
-				}
-				var raw json.RawMessage
-				pools, err := client.ListAccountPools(c.Ctx, &api.ListAccountPoolsQuery{Account: account}, api.Raw(&raw))
-				if err != nil {
-					return err
-				}
-				c.Emit(raw, pools, func() string { return poolTable(c, pools.Items) })
-				return nil
-			},
-		},
-		{
-			Name: "pools add", Summary: "Make an empty pool in your account", Args: []cli.Arg{{Name: "name"}},
-			Details: "Put hosts in it with kantel hosts add --pool <name>, or kantel hosts move <host> <name>.",
-			Run: func(c *cli.Context) error {
-				client, err := Client(c)
-				if err != nil {
-					return err
-				}
-				account, err := AccountPtr(c)
-				if err != nil {
-					return err
-				}
-				var raw json.RawMessage
-				pool, err := client.CreateAccountPool(c.Ctx, api.CreateAccountPoolBody{Account: account, Name: c.Arg(0)}, api.Raw(&raw))
-				if err != nil {
-					return err
-				}
-				c.Emit(raw, pool, func() string { return fmt.Sprintf("Made pool %s (%s).", pool.Name, pool.ID) })
-				return nil
-			},
-		},
-		{
-			Name: "pools rename", Summary: "Rename one of your pools", Args: []cli.Arg{{Name: "pool"}, {Name: "name"}},
-			Run: func(c *cli.Context) error {
-				name := c.Arg(1)
-				return poolCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Pool, error) {
-					return client.UpdateAccountPool(c.Ctx, id, api.UpdatePoolBody{Name: &name}, api.Raw(raw))
-				}, func(p api.Pool) string { return fmt.Sprintf("%s is now %s.", p.ID, p.Name) })
-			},
-		},
-		{
-			Name: "pools default", Summary: "Make one of your pools the default: where hosts join and sandboxes go, naming none",
-			Args: []cli.Arg{{Name: "pool"}},
-			Run: func(c *cli.Context) error {
-				return poolCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Pool, error) {
-					return client.UpdateAccountPool(c.Ctx, id, api.UpdatePoolBody{Default: api.Ptr(true)}, api.Raw(raw))
-				}, func(p api.Pool) string { return fmt.Sprintf("%s (%s) is the default pool.", p.Name, p.ID) })
-			},
-		},
-		{
-			Name: "pools sync", Summary: "Turn one of your pools' sync on or off: its hosts that can join the pool's mesh",
-			Args:    []cli.Arg{{Name: "pool"}, {Name: "on|off"}},
-			Details: "The mesh is a WireGuard network between a pool's hosts alone. Off by default; turned off, its hosts leave it.",
-			Run: func(c *cli.Context) error {
-				var sync bool
-				switch c.Arg(1) {
-				case "on":
-					sync = true
-				case "off":
-				default:
-					return cli.Usage("sync is on or off, not " + c.Arg(1))
-				}
-				return poolCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Pool, error) {
-					return client.UpdateAccountPool(c.Ctx, id, api.UpdatePoolBody{Sync: &sync}, api.Raw(raw))
-				}, func(p api.Pool) string {
-					if p.Sync {
-						return fmt.Sprintf("%s (%s) syncs: its hosts join its mesh.", p.Name, p.ID)
-					}
-					return fmt.Sprintf("%s (%s) doesn't sync.", p.Name, p.ID)
-				})
-			},
-		},
-		{
-			Name: "pools placement", Summary: "Choose how one of your pools places sandboxes: warm (the default) or balanced",
-			Args: []cli.Arg{{Name: "pool"}, {Name: "warm|balanced"}},
-			Details: "warm prefers a host that already holds what a create needs (its sticky disks' newest versions, its " +
-				"template's snapshot) until it is half full and a quarter fuller than the emptiest. balanced spreads sandboxes " +
-				"evenly over the pool's hosts: such a host wins only over hosts as full as it. Choose balanced for work whose " +
-				"time is set by the CPUs it shares more than by a warm cache.",
-			Run: func(c *cli.Context) error {
-				mode := api.UpdatePoolBodyPlacement(c.Arg(1))
-				if mode != "warm" && mode != "balanced" {
-					return cli.Usage("placement is warm or balanced, not " + c.Arg(1))
-				}
-				return poolCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Pool, error) {
-					return client.UpdateAccountPool(c.Ctx, id, api.UpdatePoolBody{Placement: &mode}, api.Raw(raw))
-				}, func(p api.Pool) string {
-					if p.Placement == "balanced" {
-						return fmt.Sprintf("%s (%s) balances its sandboxes evenly over its hosts.", p.Name, p.ID)
-					}
-					return fmt.Sprintf("%s (%s) prefers hosts that already hold what a sandbox needs.", p.Name, p.ID)
-				})
-			},
-		},
-		{
-			Name: "pools vcpus", Summary: "Cap the vCPUs each host in one of your pools may book for each of its CPUs, or remove the cap",
-			Args: []cli.Arg{{Name: "pool"}, {Name: "vcpus-per-cpu|off"}},
-			Details: "A microVM that would take a host past the cap goes on another host of the pool, or waits for room, as one " +
-				"that doesn't fit its memory does: a GitHub runner's job waits for it. A host with no microVM booked always " +
-				"takes one. 1 books no more vCPUs than a host has threads; from 0.25 to 16. Off by default: vCPUs then only " +
-				"decide which host is emptiest.",
-			Run: func(c *cli.Context) error {
-				limit := api.Null[float64]()
-				if c.Arg(1) != "off" {
-					v, err := strconv.ParseFloat(c.Arg(1), 64)
-					if err != nil || !(v >= 0.25 && v <= 16) {
-						return cli.Usage("vcpus-per-cpu is a number from 0.25 to 16, or off, not " + c.Arg(1))
-					}
-					limit = api.Of(v)
-				}
-				return poolCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Pool, error) {
-					return client.UpdateAccountPool(c.Ctx, id, api.UpdatePoolBody{VCPUsPerCPU: limit}, api.Raw(raw))
-				}, func(p api.Pool) string {
-					if p.VCPUsPerCPU == nil {
-						return fmt.Sprintf("%s (%s) has no vCPU cap.", p.Name, p.ID)
-					}
-					return fmt.Sprintf("%s (%s) books at most %s vCPUs for each CPU of a host.", p.Name, p.ID,
-						strconv.FormatFloat(*p.VCPUsPerCPU, 'f', -1, 64))
-				})
-			},
-		},
-		{
-			Name: "pools rm", Summary: "Delete one of your pools: an empty one that isn't the default", Args: []cli.Arg{{Name: "pool"}},
-			Run: func(c *cli.Context) error {
-				client, err := Client(c)
-				if err != nil {
-					return err
-				}
-				id, err := poolID(c, client, c.Arg(0))
-				if err != nil {
-					return err
-				}
-				if err := client.DeleteAccountPool(c.Ctx, id); err != nil {
-					return err
-				}
-				c.Emit(nil, map[string]string{"deleted": id}, func() string { return "Deleted pool " + c.Arg(0) + "." })
-				return nil
-			},
-		},
+		hostsAddCommand(),
+		hostsListCommand(),
+		hostsInfoCommand(),
+		hostsDrainCommand(),
+		hostsMoveCommand(),
+		hostsRmCommand(),
+		poolsListCommand(),
+		poolsAddCommand(),
+		poolsRenameCommand(),
+		poolsDefaultCommand(),
+		poolsSyncCommand(),
+		poolsPlacementCommand(),
+		poolsVcpusCommand(),
+		poolsRmCommand(),
 	}}
+}
+
+func hostsAddCommand() *cli.Command {
+	return &cli.Command{
+		Name: "hosts add", Summary: "Add a Linux machine of your own: only your account's sandboxes will run on it",
+		Args: []cli.Arg{{Name: "name", Optional: true}},
+		Flags: []cli.Flag{
+			{Name: "label", Type: cli.String, Multiple: true, Value: "<K=V>", Description: "A label for the host; repeat it"},
+			{Name: "pool", Type: cli.String, Value: "<pool>", Description: "The pool it joins, an ID or name; default the account's default pool"},
+			{Name: "expires", Type: cli.String, Value: "<time>", Description: "How long the token lasts, " + cli.TimeUnits + ": 5m to 7d (default 60)"},
+		},
+		Details: "It prints a one-line command to run on the machine, as root. kantel-host installs, dials out to\n" +
+			"Kantel and keeps that connection open: the machine needs no inbound port and may sit behind NAT.\n" +
+			"The host joins the account you act in (your personal account, or --account <org>); from then on that\n" +
+			"account's new sandboxes go on its own hosts, and no other account's ever do. The deployment must\n" +
+			"have account hosts turned on (KANTEL_ACCOUNT_HOSTS=experimental).",
+		Run: func(c *cli.Context) error {
+			labels, err := Pairs(c.List("label"), "--label")
+			if err != nil {
+				return err
+			}
+			expires, err := Minutes(c, "expires", 5)
+			if err != nil {
+				return err
+			}
+			client, err := Client(c)
+			if err != nil {
+				return err
+			}
+			account, err := AccountPtr(c)
+			if err != nil {
+				return err
+			}
+			var name, pool *string
+			if n, ok := c.Optional(0); ok {
+				name = &n
+			}
+			if p, ok := c.Str("pool"); ok {
+				id, err := poolID(c, client, p)
+				if err != nil {
+					return err
+				}
+				pool = &id
+			}
+			var raw json.RawMessage
+			token, err := client.CreateAccountJoinToken(c.Ctx, api.CreateAccountJoinTokenBody{
+				Account: account, Name: name, Labels: labels, Pool: pool, ExpiresInMinutes: expires,
+			}, api.Raw(&raw))
+			if err != nil {
+				return err
+			}
+			c.Emit(raw, token, func() string {
+				return strings.Join([]string{
+					"Run this on the machine, as root, before " + cli.Timestamp(token.ExpiresAt) + ":",
+					"",
+					"  " + token.Command,
+					"",
+					"It joins account " + token.AccountID + "; the token works once. Then: kantel hosts list",
+				}, "\n")
+			})
+			return nil
+		},
+	}
+}
+
+func hostsListCommand() *cli.Command {
+	return &cli.Command{
+		Name: "hosts list", Summary: "The hosts added to your account",
+		Run: func(c *cli.Context) error {
+			client, err := Client(c)
+			if err != nil {
+				return err
+			}
+			account, err := AccountPtr(c)
+			if err != nil {
+				return err
+			}
+			var raw json.RawMessage
+			hosts, err := client.ListAccountHosts(c.Ctx, &api.ListAccountHostsQuery{Account: account}, api.Raw(&raw))
+			if err != nil {
+				return err
+			}
+			c.Emit(raw, hosts, func() string {
+				if len(hosts.Items) == 0 {
+					return "No hosts of your own. Add one with: kantel hosts add"
+				}
+				var rows [][]string
+				for _, h := range hosts.Items {
+					tiers := make([]string, len(h.Tiers))
+					for i, t := range h.Tiers {
+						tiers[i] = string(t)
+					}
+					seen := ""
+					if h.LastSeenAt != nil {
+						seen = cli.Ago(*h.LastSeenAt, now(c))
+					}
+					state := string(h.State)
+					if h.State == api.HostStateDraining && h.DrainedAt != nil {
+						state = fmt.Sprintf("%s (%s)", h.State, cli.Ago(*h.DrainedAt, now(c)))
+					}
+					rows = append(rows, []string{h.ID, h.Name, c.Style.State(state), strings.Join(tiers, ","),
+						fmt.Sprint(h.Allocated.Sandboxes), seen})
+				}
+				return cli.Table(c.Style, []string{"ID", "NAME", "STATE", "TIERS", "SANDBOXES", "LAST SEEN"}, rows)
+			})
+			return nil
+		},
+	}
+}
+
+func hostsInfoCommand() *cli.Command {
+	return &cli.Command{
+		Name: "hosts info", Summary: "One of your hosts", Args: hostArg,
+		Run: func(c *cli.Context) error {
+			return hostCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Host, error) {
+				return client.GetAccountHost(c.Ctx, id, api.Raw(raw))
+			}, func(h api.Host) string { return describeHost(c, h) })
+		},
+	}
+}
+
+func hostsDrainCommand() *cli.Command {
+	return &cli.Command{
+		Name: "hosts drain", Summary: "Stop placing new sandboxes on one of your hosts (--off to take them again)", Args: hostArg,
+		Flags: []cli.Flag{{Name: "off", Type: cli.Bool, Description: "Take new sandboxes again"}},
+		Run: func(c *cli.Context) error {
+			return hostCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Host, error) {
+				return client.UpdateAccountHost(c.Ctx, id, api.UpdateHostBody{Draining: api.Ptr(!c.Bool("off"))}, api.Raw(raw))
+			}, func(h api.Host) string { return fmt.Sprintf("%s (%s) is %s.", h.ID, h.Name, h.State) })
+		},
+	}
+}
+
+func hostsMoveCommand() *cli.Command {
+	return &cli.Command{
+		Name: "hosts move", Summary: "Move one of your hosts to another of your pools: a drained host with no sandboxes",
+		Args: []cli.Arg{{Name: "host"}, {Name: "pool"}},
+		Details: "Drain it first (kantel hosts drain <host>) and let its sandboxes go; it stays draining in its new\n" +
+			"pool until you take it out of the drain with kantel hosts drain <host> --off.",
+		Run: func(c *cli.Context) error {
+			return hostCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Host, error) {
+				pool, err := poolID(c, client, c.Arg(1))
+				if err != nil {
+					return nil, err
+				}
+				return client.UpdateAccountHost(c.Ctx, id, api.UpdateHostBody{Pool: &pool}, api.Raw(raw))
+			}, func(h api.Host) string {
+				return fmt.Sprintf("%s (%s) is in %s; it is %s.", h.ID, h.Name, Deref(h.PoolID), h.State)
+			})
+		},
+	}
+}
+
+func hostsRmCommand() *cli.Command {
+	return &cli.Command{
+		Name: "hosts rm", Summary: "Remove one of your hosts: revoke its credential and close its connection (needs --yes)", Args: hostArg,
+		Flags: []cli.Flag{{Name: "yes", Type: cli.Bool, Short: "y", Description: "Yes, remove it: it can't join again"}},
+		Details: "Its sandboxes keep their disks on the machine but can't be reached. To take kantel-host off the\n" +
+			"machine too, run on it: sudo kantel-host uninstall",
+		Run: func(c *cli.Context) error {
+			if !c.Bool("yes") {
+				return cli.Usage(fmt.Sprintf("removing a host revokes its credential, and its sandboxes can't be reached. "+
+					"To remove it, run: %s (or %s stops new sandboxes going there)",
+					commandFor("kantel hosts rm", c.Args, "--yes"), commandFor("kantel hosts drain", c.Args)))
+			}
+			return hostCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Host, error) {
+				return client.RemoveAccountHost(c.Ctx, id, api.Raw(raw))
+			}, func(h api.Host) string { return fmt.Sprintf("Removed %s (%s); it is %s.", h.ID, h.Name, h.State) })
+		},
+	}
+}
+
+func poolsListCommand() *cli.Command {
+	return &cli.Command{
+		Name: "pools list", Summary: "Your account's pools: sets of its hosts, each host in one",
+		Details: "A sandbox goes on a host of a pool, and a host joins the default pool unless its token names another.",
+		Run: func(c *cli.Context) error {
+			client, err := Client(c)
+			if err != nil {
+				return err
+			}
+			account, err := AccountPtr(c)
+			if err != nil {
+				return err
+			}
+			var raw json.RawMessage
+			pools, err := client.ListAccountPools(c.Ctx, &api.ListAccountPoolsQuery{Account: account}, api.Raw(&raw))
+			if err != nil {
+				return err
+			}
+			c.Emit(raw, pools, func() string { return poolTable(c, pools.Items) })
+			return nil
+		},
+	}
+}
+
+func poolsAddCommand() *cli.Command {
+	return &cli.Command{
+		Name: "pools add", Summary: "Make an empty pool in your account", Args: []cli.Arg{{Name: "name"}},
+		Details: "Put hosts in it with kantel hosts add --pool <name>, or kantel hosts move <host> <name>.",
+		Run: func(c *cli.Context) error {
+			client, err := Client(c)
+			if err != nil {
+				return err
+			}
+			account, err := AccountPtr(c)
+			if err != nil {
+				return err
+			}
+			var raw json.RawMessage
+			pool, err := client.CreateAccountPool(c.Ctx, api.CreateAccountPoolBody{Account: account, Name: c.Arg(0)}, api.Raw(&raw))
+			if err != nil {
+				return err
+			}
+			c.Emit(raw, pool, func() string { return fmt.Sprintf("Made pool %s (%s).", pool.Name, pool.ID) })
+			return nil
+		},
+	}
+}
+
+func poolsRenameCommand() *cli.Command {
+	return &cli.Command{
+		Name: "pools rename", Summary: "Rename one of your pools", Args: []cli.Arg{{Name: "pool"}, {Name: "name"}},
+		Run: func(c *cli.Context) error {
+			name := c.Arg(1)
+			return poolCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Pool, error) {
+				return client.UpdateAccountPool(c.Ctx, id, api.UpdatePoolBody{Name: &name}, api.Raw(raw))
+			}, func(p api.Pool) string { return fmt.Sprintf("%s is now %s.", p.ID, p.Name) })
+		},
+	}
+}
+
+func poolsDefaultCommand() *cli.Command {
+	return &cli.Command{
+		Name: "pools default", Summary: "Make one of your pools the default: where hosts join and sandboxes go, naming none",
+		Args: []cli.Arg{{Name: "pool"}},
+		Run: func(c *cli.Context) error {
+			return poolCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Pool, error) {
+				return client.UpdateAccountPool(c.Ctx, id, api.UpdatePoolBody{Default: api.Ptr(true)}, api.Raw(raw))
+			}, func(p api.Pool) string { return fmt.Sprintf("%s (%s) is the default pool.", p.Name, p.ID) })
+		},
+	}
+}
+
+func poolsSyncCommand() *cli.Command {
+	return &cli.Command{
+		Name: "pools sync", Summary: "Turn one of your pools' sync on or off: its hosts that can join the pool's mesh",
+		Args:    []cli.Arg{{Name: "pool"}, {Name: "on|off"}},
+		Details: "The mesh is a WireGuard network between a pool's hosts alone. Off by default; turned off, its hosts leave it.",
+		Run: func(c *cli.Context) error {
+			var sync bool
+			switch c.Arg(1) {
+			case "on":
+				sync = true
+			case "off":
+			default:
+				return cli.Usage("sync is on or off, not " + c.Arg(1))
+			}
+			return poolCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Pool, error) {
+				return client.UpdateAccountPool(c.Ctx, id, api.UpdatePoolBody{Sync: &sync}, api.Raw(raw))
+			}, func(p api.Pool) string {
+				if p.Sync {
+					return fmt.Sprintf("%s (%s) syncs: its hosts join its mesh.", p.Name, p.ID)
+				}
+				return fmt.Sprintf("%s (%s) doesn't sync.", p.Name, p.ID)
+			})
+		},
+	}
+}
+
+func poolsPlacementCommand() *cli.Command {
+	return &cli.Command{
+		Name: "pools placement", Summary: "Choose how one of your pools places sandboxes: warm (the default) or balanced",
+		Args: []cli.Arg{{Name: "pool"}, {Name: "warm|balanced"}},
+		Details: "warm prefers a host that already holds what a create needs (its sticky disks' newest versions, its " +
+			"template's snapshot) until it is half full and a quarter fuller than the emptiest. balanced spreads sandboxes " +
+			"evenly over the pool's hosts: such a host wins only over hosts as full as it. Choose balanced for work whose " +
+			"time is set by the CPUs it shares more than by a warm cache.",
+		Run: func(c *cli.Context) error {
+			mode := api.UpdatePoolBodyPlacement(c.Arg(1))
+			if mode != "warm" && mode != "balanced" {
+				return cli.Usage("placement is warm or balanced, not " + c.Arg(1))
+			}
+			return poolCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Pool, error) {
+				return client.UpdateAccountPool(c.Ctx, id, api.UpdatePoolBody{Placement: &mode}, api.Raw(raw))
+			}, func(p api.Pool) string {
+				if p.Placement == "balanced" {
+					return fmt.Sprintf("%s (%s) balances its sandboxes evenly over its hosts.", p.Name, p.ID)
+				}
+				return fmt.Sprintf("%s (%s) prefers hosts that already hold what a sandbox needs.", p.Name, p.ID)
+			})
+		},
+	}
+}
+
+func poolsVcpusCommand() *cli.Command {
+	return &cli.Command{
+		Name: "pools vcpus", Summary: "Cap the vCPUs each host in one of your pools may book for each of its CPUs, or remove the cap",
+		Args: []cli.Arg{{Name: "pool"}, {Name: "vcpus-per-cpu|off"}},
+		Details: "A microVM that would take a host past the cap goes on another host of the pool, or waits for room, as one " +
+			"that doesn't fit its memory does: a GitHub runner's job waits for it. A host with no microVM booked always " +
+			"takes one. 1 books no more vCPUs than a host has threads; from 0.25 to 16. Off by default: vCPUs then only " +
+			"decide which host is emptiest.",
+		Run: func(c *cli.Context) error {
+			limit := api.Null[float64]()
+			if c.Arg(1) != "off" {
+				v, err := strconv.ParseFloat(c.Arg(1), 64)
+				if err != nil || !(v >= 0.25 && v <= 16) {
+					return cli.Usage("vcpus-per-cpu is a number from 0.25 to 16, or off, not " + c.Arg(1))
+				}
+				limit = api.Of(v)
+			}
+			return poolCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Pool, error) {
+				return client.UpdateAccountPool(c.Ctx, id, api.UpdatePoolBody{VCPUsPerCPU: limit}, api.Raw(raw))
+			}, func(p api.Pool) string {
+				if p.VCPUsPerCPU == nil {
+					return fmt.Sprintf("%s (%s) has no vCPU cap.", p.Name, p.ID)
+				}
+				return fmt.Sprintf("%s (%s) books at most %s vCPUs for each CPU of a host.", p.Name, p.ID,
+					strconv.FormatFloat(*p.VCPUsPerCPU, 'f', -1, 64))
+			})
+		},
+	}
+}
+
+func poolsRmCommand() *cli.Command {
+	return &cli.Command{
+		Name: "pools rm", Summary: "Delete one of your pools: an empty one that isn't the default", Args: []cli.Arg{{Name: "pool"}},
+		Run: func(c *cli.Context) error {
+			client, err := Client(c)
+			if err != nil {
+				return err
+			}
+			id, err := poolID(c, client, c.Arg(0))
+			if err != nil {
+				return err
+			}
+			if err := client.DeleteAccountPool(c.Ctx, id); err != nil {
+				return err
+			}
+			c.Emit(nil, map[string]string{"deleted": id}, func() string { return "Deleted pool " + c.Arg(0) + "." })
+			return nil
+		},
+	}
 }

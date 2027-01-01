@@ -194,7 +194,7 @@ const READS: readonly Read[] = [
 		fields: 1,
 	},
 	{
-		name: "running account deletions (carryOnDeletions, nextDeletionDue)",
+		name: "running account deletions (carryOnDeletions)",
 		kind: "deletions",
 		where: { stage: "running" },
 		index: "compute_api_records_deletions_by_stage",

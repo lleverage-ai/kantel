@@ -58,7 +58,7 @@ function gateway(
 	clock: { at: number },
 	fetches: string[] = [],
 	answered: () => Promise<void> = async () => {},
-	work: Pick<GatewayWork, "closed" | "keepGoing"> = createGatewayWork(),
+	work: Pick<GatewayWork, "closed" | "keepGoing" | "pauseUnlessClosed"> = createGatewayWork(),
 ) {
 	const stub = createStubBackend();
 	return createSnapshotCopyKeeping({
