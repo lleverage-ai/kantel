@@ -14,6 +14,7 @@ import {
 	type StoredMember,
 } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
+import { landLate } from "./accounts-fixture.ts";
 
 const closers: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -228,7 +229,7 @@ describe.each(STORES)("an organisation's owners, $name", ({ open, timeout }) => 
 			defaultVisibility: "private" as const,
 			createdAt: 1,
 		};
-		await store.invites.insert(invite);
+		await landLate(store, "acc_1", () => store.invites.insert(invite));
 		// A name Postgres can't cast to `jsonb` as it is.
 		await store.users.insert({ ...user("a"), name: "A\u0000" });
 		await store.users.insert(user("b"));
