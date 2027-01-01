@@ -83,6 +83,26 @@ func closedSoon(t *testing.T, c *countedConn) {
 	}
 }
 
+// What counts is how long the connection to the host has had nothing on it, not when the sandbox ended its own: one a
+// server is about to close isn't used for a request that can't be sent twice.
+func TestAnIdleConnectionIsClosedThoughItsSandboxsIsOpen(t *testing.T) {
+	env := newProtectedEnv(t)
+	env.proxy.wayWait = 200 * time.Millisecond
+	made := env.countConns()
+	ic := env.openIntercepted("api.example.com")
+	defer ic.c.Close()
+	for want := 1; want <= 2; want++ {
+		if res, _ := ic.send("GET /echo HTTP/1.1\r\nHost: api.example.com\r\n\r\n"); res.StatusCode != http.StatusOK {
+			t.Fatal(res.Status)
+		}
+		conns := made()
+		if len(conns) != want {
+			t.Fatalf("%d connections made, want %d", len(conns), want)
+		}
+		closedSoon(t, conns[want-1])
+	}
+}
+
 // A sandbox's connections to an intercepted host, one after another, go by one connection to it; two at a time by one
 // each, and another host's by its own.
 func TestASandboxsNextConnectionGoesByTheLastOnes(t *testing.T) {

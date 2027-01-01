@@ -100,8 +100,9 @@ func (p *Proxy) interceptTransport(rules Rules, attribution string) *http.Transp
 		ResponseHeaderTimeout: p.headerWait,
 		DisableCompression:    true,
 		MaxIdleConnsPerHost:   1,
-		IdleConnTimeout:       30 * time.Second,
-		ForceAttemptHTTP2:     false,
+		// From its last answer, however long the sandbox keeps its own connection after that.
+		IdleConnTimeout:   p.wayWait,
+		ForceAttemptHTTP2: false,
 	}
 }
 

@@ -9,9 +9,9 @@ import (
 )
 
 const (
-	// wayWait is how long a way is kept for its sandbox's next connection. It is less than the 5 seconds after which the
-	// quickest of common servers (Node, Apache) close an idle connection: a request that can't be sent twice, met by that
-	// close, would fail where one on a new connection wouldn't.
+	// wayWait is how long a connection to an intercepted host is kept with nothing on it, and a way for its sandbox's next
+	// connection. It is less than the 5 seconds after which the quickest of common servers (Node, Apache) close an idle
+	// connection: a request that can't be sent twice, met by that close, would fail where one on a new connection wouldn't.
 	wayWait = 4 * time.Second
 	// waysOfOne and waysOfAll bound how many are kept of one sandbox, and of all. Each holds one idle connection at most.
 	waysOfOne = 16
