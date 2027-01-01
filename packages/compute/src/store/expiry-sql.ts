@@ -6,6 +6,8 @@ import { lastRunEnd, textField } from "./sql.ts";
 /** How many records one batch of `ExpiryWrites` looks at, and about how many bytes of them it removes at most. */
 const EXPIRY_BATCH = 25;
 const EXPIRY_BATCH_BYTES = 4 * 1024 * 1024;
+/** How many sandboxes with commands one look for deleted ones takes: below the 100 values Cloudflare lets a statement bind. */
+const SANDBOXES_LOOKED_AT = 50;
 
 /** `ExpiryWrites`. Each batch is stored before it answers (`flush`), so batches never pile up unwritten in an object. */
 function sqlExpiryWrites(driver: SqlDriver): ExpiryWrites {
@@ -29,17 +31,33 @@ function sqlExpiryWrites(driver: SqlDriver): ExpiryWrites {
 	const expiredJoinTokensSql = `SELECT seq, id, octet_length(data) AS bytes,
 			CASE WHEN ${text("usedAt")} IS NULL AND ${text("hostId")} IS NULL AND ${expiresAt} <= ? THEN 1 ELSE 0 END AS expired
 		FROM compute_api_records WHERE kind = 'joinTokens' AND seq > ? ORDER BY seq LIMIT ${EXPIRY_BATCH}`;
-	// Read from an index alone (`compute_api_records_commands_by_sandbox_started`), not from the commands, which hold
-	// their output.
-	const nextSandboxSql = `SELECT ${text("sandboxId")} AS id FROM compute_api_records
-		WHERE kind = 'commands' AND ${text("sandboxId")} > ? ORDER BY ${text("sandboxId")} LIMIT 1`;
-	const goneSql = `SELECT 1 AS gone WHERE NOT EXISTS (
-			SELECT 1 FROM compute_api_records WHERE kind = 'sandboxes' AND id = ?
+	/** Whether no sandbox `id` is there that isn't deleted, or last ran at or after `?`: its commands can't be read. */
+	const goneSql = (id: string) => `NOT EXISTS (
+			SELECT 1 FROM compute_api_records AS kept WHERE kept.kind = 'sandboxes' AND kept.id = ${id}
 				AND (${text("state")} <> 'deleted' OR COALESCE(${lastRunEnd(postgres)}, ${createdAt}) >= ?)
 		)`;
-	// In that index's own order, so a batch reads no more than it takes, however many are left.
-	const commandsSql = `SELECT id, octet_length(data) AS bytes FROM compute_api_records
-		WHERE kind = 'commands' AND ${text("sandboxId")} = ? ORDER BY ${startedAt} DESC, seq DESC LIMIT ${EXPIRY_BATCH}`;
+	// A seek for each sandbox in an index of commands by sandbox (`compute_api_records_commands_by_sandbox_*`): neither its
+	// commands, which hold their output, nor the index's entries for them all are read through.
+	const sandboxAfter = (id: string) => `(SELECT ${text("sandboxId")} FROM compute_api_records
+		WHERE kind = 'commands' AND ${text("sandboxId")} > ${id} ORDER BY ${text("sandboxId")} LIMIT 1)`;
+	const sandboxesSql = `WITH RECURSIVE sandbox(id, n) AS (
+			SELECT ${sandboxAfter("?")}, 1
+			UNION ALL
+			SELECT ${sandboxAfter("sandbox.id")}, n + 1 FROM sandbox WHERE id IS NOT NULL AND n < ${SANDBOXES_LOOKED_AT}
+		)
+		SELECT id, CASE WHEN ${goneSql("sandbox.id")} THEN 1 ELSE 0 END AS gone FROM sandbox WHERE id IS NOT NULL ORDER BY n`;
+	// One sandbox after another, each by that index, so a batch reads no more than it takes, however many are left.
+	const commandsSql = (sandboxes: number) => {
+		const gone = `(VALUES ${Array.from({ length: sandboxes }, () => "(?)").join(", ")})`;
+		return postgres
+			? `SELECT command.id, command.bytes FROM ${gone} AS gone(id) CROSS JOIN LATERAL (
+					SELECT id, octet_length(data) AS bytes FROM compute_api_records
+					WHERE kind = 'commands' AND ${text("sandboxId")} = gone.id ORDER BY ${startedAt} DESC, seq DESC LIMIT ${EXPIRY_BATCH}
+				) AS command LIMIT ${EXPIRY_BATCH}`
+			: `WITH gone(id) AS ${gone}
+				SELECT command.id, octet_length(command.data) AS bytes FROM gone CROSS JOIN compute_api_records AS command
+				WHERE command.kind = 'commands' AND ${textField(postgres, "sandboxId", "command.data")} = gone.id LIMIT ${EXPIRY_BATCH}`;
+	};
 
 	/** `rows` up to `EXPIRY_BATCH_BYTES`, one at least. */
 	const fitting = (rows: readonly SqlRow[]): readonly SqlRow[] => {
@@ -93,21 +111,22 @@ function sqlExpiryWrites(driver: SqlDriver): ExpiryWrites {
 			return { removed, ...(last !== undefined && more ? { next: sqlNumber(last.seq) } : {}) };
 		},
 		async pruneCommandsOfDeleted(afterSandboxId, before) {
-			const [found] = await driver.query(nextSandboxSql, [afterSandboxId]);
-			if (found === undefined) return { removed: 0 };
-			const sandboxId = String(found.id);
-			const gone = (await driver.query(goneSql, [sandboxId, before])).length > 0;
-			if (!gone) return { removed: 0, next: sandboxId };
-			const rows = await driver.query(commandsSql, [sandboxId]);
+			const looked = await driver.query(sandboxesSql, [afterSandboxId, before]);
+			const last = looked.at(-1);
+			const next = last === undefined || looked.length < SANDBOXES_LOOKED_AT ? {} : { next: String(last.id) };
+			const gone = looked.filter((row) => sqlNumber(row.gone) === 1).map((row) => String(row.id));
+			if (gone.length === 0) return { removed: 0, ...next };
+			const rows = await driver.query(commandsSql(gone.length), gone);
 			const batch = fitting(rows);
-			await remove(
+			const removed = await remove(
 				"commands",
 				batch.map((row) => String(row.id)),
-				"1 = 1",
+				goneSql(textField(postgres, "sandboxId", "compute_api_records.data")),
+				[before],
 			);
-			// The same sandbox again while it has more.
+			// The same sandboxes again while they have more: those done with have none left to be found by.
 			const more = rows.length === EXPIRY_BATCH || batch.length < rows.length;
-			return { removed: batch.length, next: more ? afterSandboxId : sandboxId };
+			return { removed, ...(more ? { next: afterSandboxId } : next) };
 		},
 	};
 }

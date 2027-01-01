@@ -550,16 +550,18 @@ describe("the compute records in the stack object's SQLite", () => {
 		// First boot runs migrations and seeds a legacy microVM on an account host lacking `capabilities.ports`.
 		const first = await createStackCompute({ ...auth, sql: baseDriver });
 		const hostStore = createSqlHostStore(baseDriver);
-		await hostStore.insertHost({
-			id: "hst_legacy",
-			name: "legacy",
-			credentialHash: "hash",
-			revoked: false,
-			draining: false,
-			joinedAt: 1,
-			labels: {},
-			accountId: "acc_1",
-		});
+		for (const id of ["hst_legacy", ...Array.from({ length: 11 }, (_, at) => `hst_${at}`)]) {
+			await hostStore.insertHost({
+				id,
+				name: id,
+				credentialHash: `hash_${id}`,
+				revoked: false,
+				draining: false,
+				joinedAt: 1,
+				labels: {},
+				accountId: "acc_1",
+			});
+		}
 		await hostStore.putPlacement({
 			sandboxId: "sbx_legacy",
 			hostId: "hst_legacy",
@@ -609,12 +611,15 @@ describe("the compute records in the stack object's SQLite", () => {
 		});
 		await first.close();
 
-		// Cold start over the same SQLite DB: count `listMicrovmsMissingPorts` statements.
+		// Cold start over the same SQLite DB: count `listMicrovmsMissingPorts` statements, and those for its 12 hosts'
+		// placements (before, one for each).
 		const missingPortsQueries: string[] = [];
+		const placementQueries: string[] = [];
 		const watchedDriver = {
 			dialect: baseDriver.dialect,
 			async query<Row extends Record<string, unknown>>(sql: string, params?: readonly SqlValue[]): Promise<Row[]> {
 				if (sql.includes("capabilities.ports")) missingPortsQueries.push(sql);
+				if (/FROM compute_placements WHERE host_id/.test(sql)) placementQueries.push(sql);
 				return baseDriver.query<Row>(sql, params);
 			},
 			batch: baseDriver.batch.bind(baseDriver),
@@ -625,6 +630,7 @@ describe("the compute records in the stack object's SQLite", () => {
 				missingPortsQueries.length,
 				`listMicrovmsMissingPorts queries on cold start: ${missingPortsQueries.length}`,
 			).toBe(1);
+			expect(placementQueries).toHaveLength(1);
 			expect((await second.api.store.sandboxes.get("sbx_legacy"))?.capabilities.ports).toBe(true);
 		} finally {
 			await second.close();

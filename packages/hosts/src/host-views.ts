@@ -23,7 +23,7 @@ import {
 	plainVersion,
 	type ReleaseCheck,
 } from "./releases.ts";
-import type { HostRecord, HostStore } from "./store.ts";
+import type { HostRecord, HostStore, PlacementRecord } from "./store.ts";
 
 /** A host as the operator sees it (the API contract's `Host`). */
 export interface HostView {
@@ -108,6 +108,8 @@ export interface HostViewsOptions {
 export interface HostViews {
 	/** A host as the operator sees it, without reading its placements when `allocations` is false. */
 	view(host: HostRecord, allocations?: boolean): Promise<HostView>;
+	/** Each of `hosts` as `view` has it, their placements read in one statement. */
+	viewAll(hosts: readonly HostRecord[], allocations: boolean): Promise<HostView[]>;
 	/**
 	 * Asks a connected host to update its kantel-host to `latestVersion`: it fetches the binary, checks it against the
 	 * release's SHA256SUMS and restarts into it, its sandboxes running on. Answers once the binary is in place, with the
@@ -140,8 +142,7 @@ export function createHostViews(options: HostViewsOptions): HostViews {
 				? undefined
 				: { version: latest, pinned: false };
 
-	const view = async (host: HostRecord, allocations = true): Promise<HostView> => {
-		const placements = allocations ? await store.placementsOn(host.id) : [];
+	const viewWith = (host: HostRecord, placements: readonly PlacementRecord[]): HostView => {
 		const live = placements.filter((placement) => LIVE.has(placement.state));
 		const facts = storedFacts(host.facts);
 		const reported = storedCapacity(host.capacity);
@@ -217,7 +218,11 @@ export function createHostViews(options: HostViewsOptions): HostViews {
 	};
 
 	return {
-		view,
+		view: async (host, allocations = true) => viewWith(host, allocations ? await store.placementsOn(host.id) : []),
+		async viewAll(hosts, allocations) {
+			const placed = allocations ? await store.placementsOnHosts(hosts.map((host) => host.id)) : undefined;
+			return hosts.map((host) => viewWith(host, placed?.get(host.id) ?? []));
+		},
 		async updateAgent(hostId) {
 			const host = await hostOf(hostId);
 			if (host.revoked) throw new KantelError("conflict", "The host is revoked");
