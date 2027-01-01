@@ -23,7 +23,7 @@ import { createHostHub, type HostHubOptions } from "../src/hub.ts";
 import { HOST_CLOSE_REVOKED, HOST_FEATURES, type HostSandbox } from "../src/protocol.ts";
 import { migrateRelay } from "../src/relay-store.ts";
 import { createHostsService, type HostsService } from "../src/service.ts";
-import { createMemoryHostStore, type HostRecord, type HostStore, migrateHosts } from "../src/store.ts";
+import { createMemoryHostStore, type HostStore, migrateHosts } from "../src/store.ts";
 import { FakeHost, facts } from "./fake-host.ts";
 
 const opened: { close(): void }[] = [];
