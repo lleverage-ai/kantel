@@ -300,7 +300,10 @@ const FLOWS: readonly Flow[] = [
 				await page.getByRole("button", { name: /^Stopping, \d of 3$/ }).waitFor();
 			});
 			await page.getByRole("alert").getByText("Kantel couldn't stop api-server: Its host is busy.").waitFor();
-			await page.getByText(/^1 of \d+ selected$/).first().waitFor({ state: "attached" });
+			await page
+				.getByText(/^1 of \d+ selected$/)
+				.first()
+				.waitFor({ state: "attached" });
 			is("api-server is ticked", await page.getByLabel("Select api-server").isChecked(), true);
 			is("focus is kept", (await focused(page)).startsWith("body"), false);
 			await page.getByLabel("Select all sandboxes").check();
