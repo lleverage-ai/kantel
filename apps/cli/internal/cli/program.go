@@ -51,7 +51,9 @@ type Command struct {
 	Rest         string
 	RestOptional bool
 	Examples     []Example
-	Run          func(*Context) error
+	// PassesCode is whether, as it was typed, it exits with the code of a command it runs or follows; nil never does.
+	PassesCode func(*Context) bool
+	Run        func(*Context) error
 }
 
 // Section is a heading in the help and the commands under it.
@@ -395,6 +397,9 @@ func (p *Program) report(c *Context, err error, usage string) int {
 		return int(exit)
 	}
 	f := FailureOf(err, p.Hint)
+	if c.Command != nil && c.Command.PassesCode != nil && c.Command.PassesCode(c) {
+		f.Exit = ExitOwn
+	}
 	fmt.Fprint(c.IO.Stderr, FailureText(p.Name, f, c.JSON, usage, c.ErrStyle))
 	return f.Exit
 }
@@ -487,15 +492,17 @@ func (p *Program) dispatch(c *Context, argv []string) (int, error) {
 }
 
 func (p *Program) execute(c *Context, cmd *Command, argv []string) (int, error) {
+	c.Command = cmd
 	parsed, err := Parse(argv, append(append([]Flag{}, p.GlobalFlags...), cmd.Flags...))
+	c.Parsed = parsed
 	if err != nil {
+		c.Rest = parsed.Rest
 		var mistake *Error
 		if cmd.Rest != "" && errors.As(err, &mistake) && strings.HasPrefix(mistake.Message, "unknown flag") {
 			mistake.Hint = "A flag of the " + strings.TrimSuffix(cmd.Rest, "…") + "'s own goes after --."
 		}
 		return 0, err
 	}
-	c.Command, c.Parsed = cmd, parsed
 	if parsed.Bool("help") {
 		c.Out(p.commandHelp(cmd, c.Style))
 		return ExitOK, nil

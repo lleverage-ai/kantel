@@ -65,7 +65,7 @@ On your own hosts there is no SSH gateway to dial. The answer then has `proxyUrl
 
 `kantel ssh` does this for you. It asks for access, saves the private key Kantel made in `~/.config/kantel/ssh/<sandbox ID>`, and runs `ssh` with `kantel ssh-proxy` as its `ProxyCommand`. Each run makes a new key pair, unless you give your own with `--public-key ~/.ssh/id_ed25519.pub`. It keeps the sandbox's host key in `~/.config/kantel/ssh/known_hosts`, learnt on the first connection.
 
-After `--`, a command runs instead of a shell, as with `ssh host command`: one word is a shell command line (`kantel ssh sbx_4kq9x2mt -- 'make && make test'`) and several are a command and its arguments, and `kantel` exits with the command's exit code. With `--print`, `kantel ssh sbx_4kq9x2mt` prints the command instead of running it, such as:
+After `--`, a command runs instead of a shell, as with `ssh host command`: one word is a shell command line (`kantel ssh sbx_4kq9x2mt -- 'make && make test'`) and several are a command and its arguments, and `kantel` exits with the command's exit code, or [`125` when `kantel` itself failed](/tools/cli/#exit-codes). With `--print`, `kantel ssh sbx_4kq9x2mt` prints the command instead of running it, such as:
 
 ```text
 ssh -i ~/.config/kantel/ssh/sbx_4kq9x2mt -o IdentitiesOnly=yes -o 'ProxyCommand=kantel ssh-proxy --url wss://kantel.example/v1/hosts/tunnel/…' -o HostKeyAlias=sbx_4kq9x2mt -o UserKnownHostsFile=~/.config/kantel/ssh/known_hosts -o StrictHostKeyChecking=accept-new user@sbx_4kq9x2mt

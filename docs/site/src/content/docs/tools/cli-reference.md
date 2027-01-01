@@ -44,6 +44,7 @@ Every command of `kantel` as `kantel help <command>` shows it. [Command line](/t
 | 1 | it failed: the error's code says why |
 | 2 | it was used wrongly, and did nothing |
 | 4 | it needs a credential that works: kantel login, or KANTEL_API_KEY |
+| 125 | exec, attach, logs or ssh -- &lt;command&gt; failed itself, in any of the ways above: otherwise they exit with the command's own code (124 when it timed out) |
 
 With --json a failure is the last line on stderr, as JSON: {"error": {"code", "message", "hint"?, "exitCode", …}}.
 
@@ -524,7 +525,7 @@ Run a command in a sandbox, with its output and exit code.
 kantel exec <sandbox> [flags] -- <command…>
 ```
 
-One word is a shell command line: kantel exec &lt;sandbox&gt; 'make &amp;&amp; make test'. Several are a command and its arguments, quoted for the shell; put them after -- when they have flags of their own: kantel exec &lt;sandbox&gt; -- ls -la. Its stdout and stderr come out on ours, and kantel exits with its exit code (124 when it timed out). Its output comes as it is written, and kantel follows it on through a reconnect; if it can't reach Kantel for two minutes it prints the command's ID and how to attach. Ctrl+C ends the command in the sandbox too, as does closing the terminal. If kantel can't say so (this computer sleeps or loses its connection), the command runs on until it ends or its sandbox stops: kantel ps &lt;sandbox&gt; lists it, and kantel kill ends it. A server or a job to leave running: --detach, then kantel attach &lt;sandbox&gt; &lt;command&gt;.
+One word is a shell command line: kantel exec &lt;sandbox&gt; 'make &amp;&amp; make test'. Several are a command and its arguments, quoted for the shell; put them after -- when they have flags of their own: kantel exec &lt;sandbox&gt; -- ls -la. Its stdout and stderr come out on ours, and kantel exits with its exit code (124 when it timed out), or 125 for a failure of kantel's own: a stopped sandbox, an unknown name, no connection. Its output comes as it is written, and kantel follows it on through a reconnect; if it can't reach Kantel for two minutes it prints the command's ID and how to attach. Ctrl+C ends the command in the sandbox too, as does closing the terminal. If kantel can't say so (this computer sleeps or loses its connection), the command runs on until it ends or its sandbox stops: kantel ps &lt;sandbox&gt; lists it, and kantel kill ends it. A server or a job to leave running: --detach, then kantel attach &lt;sandbox&gt; &lt;command&gt;.
 
 | Flag | What it does |
 | --- | --- |
@@ -559,7 +560,7 @@ Follow a detached command's output until it ends, and exit with its code.
 kantel attach <sandbox> <command> [flags]
 ```
 
-Ctrl-C stops following; the command carries on. Its output from the start, or its last lines with --tail, is printed first.
+Ctrl-C stops following; the command carries on. Its output from the start, or its last lines with --tail, is printed first. It exits 125 for a failure of kantel's own, such as an unknown command or no connection.
 
 --no-follow exits with the code of a command that has ended, and 0 for one still running, which it says on stderr. For a script, --no-follow --json has its state and exitCode.
 
@@ -576,7 +577,7 @@ A command's output, the newest one's by default, following it while it runs.
 kantel logs <sandbox> [command] [flags]
 ```
 
-kantel ps lists a sandbox's commands. As kantel attach does, it prints the output from the start and exits with the command's code; Ctrl-C stops following, and the command carries on.
+kantel ps lists a sandbox's commands. As kantel attach does, it prints the output from the start and exits with the command's code, or 125 for a failure of kantel's own; Ctrl-C stops following, and the command carries on.
 
 --no-follow exits with the code of a command that has ended, and 0 for one still running, which it says on stderr. For a script, --no-follow --json has its state and exitCode.
 
@@ -800,7 +801,7 @@ A shell in a sandbox: SSH into a microVM, a pseudo-shell in an isolate; or run o
 kantel ssh <sandbox> [-- <command…>] [flags]
 ```
 
-Connects in this terminal, through the control plane's relay when the sandbox is on its own hosts. After --, a command runs there instead of a shell, and kantel exits with its exit code: kantel ssh &lt;sandbox&gt; -- uname -a. --print (or --json) prints the ssh command with its key and options, for scp, rsync or an ssh config entry. An isolate has no SSH: there it is a pseudo-shell over the commands API, each line one command, keeping the directory and exported variables. When a command needs a microVM it is run again there (autoUpgrade), or you're asked whether to upgrade, and then it switches to SSH on the microVM. Lines piped in run in order.
+Connects in this terminal, through the control plane's relay when the sandbox is on its own hosts. After --, a command runs there instead of a shell, and kantel exits with its exit code: kantel ssh &lt;sandbox&gt; -- uname -a. It exits 125 for a failure of kantel's own, and 255, as ssh does, when ssh can't connect or loses its connection. --print (or --json) prints the ssh command with its key and options, for scp, rsync or an ssh config entry. An isolate has no SSH: there it is a pseudo-shell over the commands API, each line one command, keeping the directory and exported variables. When a command needs a microVM it is run again there (autoUpgrade), or you're asked whether to upgrade, and then it switches to SSH on the microVM. Lines piped in run in order.
 
 | Flag | What it does |
 | --- | --- |

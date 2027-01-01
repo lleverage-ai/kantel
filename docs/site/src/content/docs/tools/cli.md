@@ -236,9 +236,29 @@ A kill can't arrive while the sandbox's host is out of reach, or while the sandb
 
 They print all Kantel keeps of the output: up to 64 MiB of each stream from a microVM, and the first 1 MiB from an isolate or a microVM whose host runs an older kantel-host ([what is kept, and where](/sandboxes/commands-and-files/#read-output-past-1-mib)). `kantel` says when some was cut: send a job's output to a file and copy the file out when it writes more than that.
 
-`kantel exec` starts every command by its ID and follows it, so a command keeps running when its sandbox's host reconnects to Kantel or Kantel's gateway restarts, and `exec` and `attach` carry on following it, its output still coming as it is written. If `kantel` can't reach Kantel for two minutes, its own connection reset included, it stops following and exits `1` with the command's ID, which may still be running: `kantel attach <sandbox> <command>` picks it up again, from its output so far. If the start itself gets no answer, `kantel` can't know the ID and says so: `kantel ps <sandbox>` lists the command if it started. A host on a kantel-host from before this ends its commands when it reconnects, and says so in the command's stderr.
+`kantel exec` starts every command by its ID and follows it, so a command keeps running when its sandbox's host reconnects to Kantel or Kantel's gateway restarts, and `exec` and `attach` carry on following it, its output still coming as it is written. If `kantel` can't reach Kantel for two minutes, its own connection reset included, it stops following and exits `125` with the command's ID, which may still be running: `kantel attach <sandbox> <command>` picks it up again, from its output so far. If the start itself gets no answer, `kantel` can't know the ID and says so: `kantel ps <sandbox>` lists the command if it started. A host on a kantel-host from before this ends its commands when it reconnects, and says so in the command's stderr.
 
-When Kantel itself refuses, `kantel` prints `kantel: <code>: <message>`, such as `kantel: conflict: …` for a stopped sandbox, and exits `1`. A command line `kantel` can't make sense of exits `2`.
+When Kantel itself refuses, `kantel` prints `kantel: <code>: <message>`, such as `kantel: conflict: …` for a stopped sandbox.
+
+### Exit codes
+
+Most commands exit `0` when they worked, `1` when they failed, `2` when `kantel` can't make sense of the command line, and `4` when it needs a credential that works.
+
+`exec`, `attach`, `logs` and `ssh -- <command>` exit with the code of the command in the sandbox instead. When `kantel` itself fails, they exit `125`, whichever of those it was: a stopped sandbox, a name it doesn't know, a key that doesn't work, a mistyped flag or no connection. So a script can tell that its tests never ran from tests that failed:
+
+```sh
+kantel exec sbx_g2yy5jhyqr -- npm test
+case $? in
+  0) echo "passed" ;;
+  125) echo "kantel couldn't run them" ;;
+  *) echo "failed" ;;
+esac
+```
+
+- A command may exit `125` itself, as `docker run` does. `kantel`'s own failures are on stderr, starting `kantel:`, or as `{"error": …}` with `--json`.
+- `exec --status` and `exec --kill` don't pass a command's code on, so they exit as other commands do.
+- In a microVM, `ssh -- <command>` is your computer's `ssh`, which exits `255` when it can't connect or loses its connection. `exec` is the better one for a script.
+- Releases before this exited `1`, `2` or `4` for their own failures here too. A script that looks for those from these four commands needs `125`.
 
 ## Copying files
 
@@ -355,7 +375,7 @@ kantel stop "$id"
 
 In fish, use `set id (kantel new --type microvm --json | jq -r .id)`.
 
-When Kantel can't be reached, or a proxy in front of it fails (a 502, 503 or 504 that isn't Kantel's own answer), `kantel` sends a call again that is safe to send twice: any read, such as `info`, `list` or a poll, and a create, fork or command, which carry an `Idempotency-Key` so Kantel does them once. It waits 0.5, 1, 2 and 4 seconds between the five tries, then exits `1` saying why. Other changes, such as `stop`, `delete` or a file's write, are sent once, since the first may have happened.
+When Kantel can't be reached, or a proxy in front of it fails (a 502, 503 or 504 that isn't Kantel's own answer), `kantel` sends a call again that is safe to send twice: any read, such as `info`, `list` or a poll, and a create, fork or command, which carry an `Idempotency-Key` so Kantel does them once. It waits 0.5, 1, 2 and 4 seconds between the five tries, then [fails](#exit-codes) saying why. Other changes, such as `stop`, `delete` or a file's write, are sent once, since the first may have happened.
 
 ## Commands
 

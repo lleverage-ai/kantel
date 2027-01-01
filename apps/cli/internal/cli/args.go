@@ -75,9 +75,16 @@ func findFlag(specs []Flag, name string) *Flag {
 
 // Parse reads argv against specs: `--flag value`, `--flag=value`, repeats, booleans (`--flag`, `--flag=false`,
 // `--no-flag`), one-letter aliases, and `--`, after which everything is left as it is. An unknown flag or a missing
-// value is a usage error.
+// value is a usage error: the first is answered, with what the rest of argv says, as what a mistake exits with can turn on
+// the flags around it (Command.PassesCode).
 func Parse(argv []string, specs []Flag) (*Parsed, error) {
 	p := &Parsed{strings: map[string][]string{}, bools: map[string]bool{}, Explicit: map[string]bool{}}
+	var mistake error
+	wrong := func(err error) {
+		if mistake == nil {
+			mistake = err
+		}
+	}
 	set := func(f *Flag, value string) {
 		p.Explicit[f.Name] = true
 		if f.Multiple {
@@ -118,7 +125,8 @@ func Parse(argv []string, specs []Flag) (*Parsed, error) {
 				if hint := DidYouMean(Nearest("--"+name, names, 3)); hint != "" {
 					msg += "." + hint
 				}
-				return nil, Usage(msg)
+				wrong(Usage(msg))
+				continue
 			}
 			if f.Type == Bool {
 				switch {
@@ -127,7 +135,7 @@ func Parse(argv []string, specs []Flag) (*Parsed, error) {
 				case inline == "false":
 					p.bools[f.Name] = false
 				default:
-					return nil, Usage("--" + name + ` takes no value (or true or false), not "` + inline + `"`)
+					wrong(Usage("--" + name + ` takes no value (or true or false), not "` + inline + `"`))
 				}
 				p.Explicit[f.Name] = true
 				continue
@@ -138,7 +146,9 @@ func Parse(argv []string, specs []Flag) (*Parsed, error) {
 			}
 			v, err := valueAfter(i, "--"+name)
 			if err != nil {
-				return nil, err
+				wrong(err)
+				p.Explicit[f.Name] = true
+				continue
 			}
 			set(f, v)
 			i++
@@ -152,7 +162,8 @@ func Parse(argv []string, specs []Flag) (*Parsed, error) {
 				}
 			}
 			if f == nil {
-				return nil, Usage("unknown flag " + token)
+				wrong(Usage("unknown flag " + token))
+				continue
 			}
 			if f.Type == Bool {
 				p.bools[f.Name] = true
@@ -161,7 +172,9 @@ func Parse(argv []string, specs []Flag) (*Parsed, error) {
 			}
 			v, err := valueAfter(i, token)
 			if err != nil {
-				return nil, err
+				wrong(err)
+				p.Explicit[f.Name] = true
+				continue
 			}
 			set(f, v)
 			i++
@@ -169,7 +182,7 @@ func Parse(argv []string, specs []Flag) (*Parsed, error) {
 		}
 		p.Args = append(p.Args, token)
 	}
-	return p, nil
+	return p, mistake
 }
 
 // How a time is given, for help, by the unit a bare number is in: TimeUnits to a flag or argument that Minutes reads,

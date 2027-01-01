@@ -144,7 +144,7 @@ func TestExecTakesItsTimeoutInAnyUnit(t *testing.T) {
 		eq(t, given, r.Calls[0].Body["timeoutMs"], want)
 	}
 	r := run(t, []string{"exec", "sbx_test1", "--timeout", "soon", "--", "true"}, opts{})
-	eq(t, "refused", r.Code, 2)
+	eq(t, "refused", r.Code, 125)
 	contains(t, "why", r.Stderr, `--timeout must be a time, in seconds, or as 90s or 5m, not "soon"`)
 	eq(t, "calls", len(r.Calls), 0)
 }
@@ -174,7 +174,7 @@ func TestReadsOnFromAStartWhoseRecordIsntAllOfIt(t *testing.T) {
 
 func TestExecNeedsACommandWhichMayComeWithoutDashes(t *testing.T) {
 	none := run(t, []string{"exec", "sbx_test1"}, opts{})
-	eq(t, "exit", none.Code, 2)
+	eq(t, "exit", none.Code, 125)
 	contains(t, "stderr", none.Stderr, "give the command")
 	eq(t, "calls", len(none.Calls), 0)
 	r := run(t, []string{"exec", "sbx_test1", "make && make test"}, opts{routes: routes{commands: func(call) any { return command(nil) }}})
@@ -334,7 +334,7 @@ func TestFollowsOnWhenABusyKantelSays(t *testing.T) {
 	long := run(t, []string{"attach", "sbx_test1", "cmd_1"}, opts{routes: routes{
 		commandOne: func(call) any { return busy("3600") },
 	}})
-	eq(t, "exit", long.Code, 1)
+	eq(t, "exit", long.Code, 125)
 	eq(t, "waits", len(long.Slept), 0)
 	contains(t, "stderr", long.Stderr, "cmd_1 may still be running: kantel attach sbx_test1 cmd_1")
 }
@@ -343,7 +343,7 @@ func TestGivesUpFollowingAfterTwoMinutes(t *testing.T) {
 	r := run(t, []string{"attach", "sbx_test1", "cmd_1"}, opts{routes: routes{
 		commandOne: func(call) any { return kantelError(503, "unavailable", "The gateway is down") },
 	}})
-	eq(t, "exit", r.Code, 1)
+	eq(t, "exit", r.Code, 125)
 	contains(t, "stderr", r.Stderr, "Kantel can't answer for now (The gateway is down); cmd_1 may still be running: kantel attach sbx_test1 cmd_1")
 	// Asked again for two minutes of waits, then no more: the last wait is cut to what is left.
 	eq(t, "waited", sum(r.Slept), 120*time.Second)
@@ -379,7 +379,7 @@ func TestGivesAPlainExecsIDWhenItsConnectionResets(t *testing.T) {
 		commands:   func(call) any { return running(nil) },
 		commandOne: views(running(map[string]any{"stdout": "Progress: 10%\n"}), drop),
 	}})
-	eq(t, "exit", r.Code, 1)
+	eq(t, "exit", r.Code, 125)
 	eq(t, "stdout", r.Stdout, "Progress: 10%\n")
 	contains(t, "stderr", r.Stderr, "; trying again")
 	contains(t, "stderr", r.Stderr, "cmd_1 may still be running: kantel attach sbx_test1 cmd_1")
@@ -388,13 +388,13 @@ func TestGivesAPlainExecsIDWhenItsConnectionResets(t *testing.T) {
 		commands:   func(call) any { return running(nil) },
 		commandOne: func(call) any { return drop() },
 	}})
-	eq(t, "json exit", j.Code, 1)
+	eq(t, "json exit", j.Code, 125)
 	contains(t, "json stderr", j.Stderr, "cmd_1 may still be running: kantel attach sbx_test1 cmd_1")
 }
 
 func TestSaysHowToFindACommandWhoseStartWentUnanswered(t *testing.T) {
 	r := run(t, []string{"exec", "sbx_test1", "--", "pnpm install"}, opts{routes: routes{commands: func(call) any { return drop() }}})
-	eq(t, "exit", r.Code, 1)
+	eq(t, "exit", r.Code, 125)
 	// Sent five times under one key (Go's transport may send a keyed request once more on a reused connection),
 	// then given up on.
 	if len(r.Calls) < 5 {
@@ -464,7 +464,7 @@ func TestDoesntAskAgainAfterAnAnswerThatWontChange(t *testing.T) {
 	r := run(t, []string{"attach", "sbx_test1", "cmd_9"}, opts{routes: routes{
 		"GET /v1/sandboxes/sbx_test1/commands/cmd_9": func(call) any { return kantelError(404, "not_found", "No such command") },
 	}})
-	eq(t, "exit", r.Code, 1)
+	eq(t, "exit", r.Code, 125)
 	// Followed, which an older gateway answers the same way, then asked for by itself, which says it is unknown.
 	eq(t, "calls", len(r.Calls), 2)
 	contains(t, "stderr", r.Stderr, "No such command")
@@ -667,7 +667,11 @@ func TestStdinIsReadNoFurtherThanCanBeSent(t *testing.T) {
 	} {
 		in := &endless{}
 		got := run(t, strings.Fields(line), opts{routes: envRoutes(nil), stdinFrom: in})
-		eq(t, line+": exit", got.Code, 1)
+		exit := 1
+		if strings.HasPrefix(line, "exec ") {
+			exit = 125
+		}
+		eq(t, line+": exit", got.Code, exit)
 		eq(t, line+": read", in.read, want.read)
 		for _, call := range got.Calls {
 			eq(t, line+": only asks", call.Method, "GET")
@@ -678,7 +682,7 @@ func TestStdinIsReadNoFurtherThanCanBeSent(t *testing.T) {
 
 func TestExecRefusesStdinThatIsNotText(t *testing.T) {
 	r := run(t, []string{"exec", "sbx_test1", "--stdin", "--", "tar", "x"}, opts{stdin: "a\xff\x00b"})
-	eq(t, "exit", r.Code, 2)
+	eq(t, "exit", r.Code, 125)
 	contains(t, "says", r.Stderr, "isn't UTF-8 text")
 	contains(t, "names", r.Stderr, "kantel scp")
 	eq(t, "nothing ran", len(r.Calls), 0)
