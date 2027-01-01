@@ -1953,6 +1953,18 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		);
 
 		captured.splice(0);
+		await tracedStore.listHostAllocatedSandboxes(Array.from({ length: 100 }, (_, i) => `host_${i}`));
+		await expectIndexed(
+			"listHostAllocatedSandboxes (>80 hosts via inJson)",
+			captured[0]!,
+			"compute_api_records_sandboxes_by_host_state",
+		);
+
+		captured.splice(0);
+		await tracedStore.loadRollupBatch(["sbx_1", "sbx_2"]);
+		await expectIndexed("loadRollupBatch", captured[0]!, "compute_api_records_pkey");
+
+		captured.splice(0);
 		await tracedStore.listSavedSnapshotsForDisk();
 		await expectIndexed("listSavedSnapshotsForDisk", captured[0]!, "compute_api_records_snapshots_by_kind_state");
 
@@ -2085,6 +2097,16 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 				expect(await explain(captured[0]!)).toContain(
 					"USING INDEX compute_api_records_sandboxes_by_account_state (kind=? AND <expr>=? AND <expr>=?)",
 				);
+
+				captured.splice(0);
+				await tracedStore.listHostAllocatedSandboxes(Array.from({ length: 100 }, (_, i) => `host_${i}`));
+				expect(await explain(captured[0]!)).toContain(
+					"USING INDEX compute_api_records_sandboxes_by_host_state (kind=? AND <expr>=? AND <expr>=?)",
+				);
+
+				captured.splice(0);
+				await tracedStore.loadRollupBatch(["sbx_0", "sbx_1"]);
+				expect(await explain(captured[0]!)).toContain("USING INDEX sqlite_autoindex_compute_api_records_1");
 			} else {
 				expect((await store.listSandboxesForLossRecovery()).map((row) => row.id)).toEqual(["sbx_2", "sbx_12"]);
 			}

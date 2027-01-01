@@ -53,6 +53,7 @@ export function fenceClosedAccounts(store: ComputeStore): ComputeStore {
 			get: (id) => collection.get(id),
 			list: (where, anyOf) => collection.list(where, anyOf),
 			listNewest: (where, options) => collection.listNewest(where, options),
+			hasAny: (where, options) => collection.hasAny(where, options),
 			delete: (id, owes) => collection.delete(id, owes),
 			deleteIf: (id, should) => collection.deleteIf(id, should),
 			async put(record) {
@@ -127,6 +128,7 @@ export function fenceClosedAccounts(store: ComputeStore): ComputeStore {
 			get: (id) => store.sandboxes.get(id),
 			list: (where, anyOf) => store.sandboxes.list(where, anyOf),
 			listNewest: (where, options) => store.sandboxes.listNewest(where, options),
+			hasAny: (where, options) => store.sandboxes.hasAny(where, options),
 			put: (record) => store.sandboxes.put(record),
 			insert: (record) => store.sandboxes.insert(record),
 			update: (id, change, expected, says) => store.sandboxes.update(id, change, expected, heldSays(says)),

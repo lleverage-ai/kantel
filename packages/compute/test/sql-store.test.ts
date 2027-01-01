@@ -602,6 +602,28 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		}
 		expect(read).toHaveLength(asked.length);
 
+		// hasAny: matches memory, SQLite and Postgres across equality, exclude, absent and missing fields.
+		expect(await store.sandboxes.hasAny({ accountId: "acc_a" })).toBe(true);
+		expect(await store.sandboxes.hasAny({ accountId: "acc_missing" })).toBe(false);
+		expect(
+			await store.sandboxes.hasAny({ accountId: "acc_a" }, { exclude: { state: ["running", "error", "deleted"] } }),
+		).toBe(false);
+		expect(await store.sandboxes.hasAny({ accountId: "acc_a" }, { exclude: { state: ["deleted"] } })).toBe(true);
+		expect(await store.sandboxes.hasAny({ id: sRun.id }, { absent: ["losing"] })).toBe(true);
+		expect(await store.sandboxes.hasAny({ id: sErr.id }, { absent: ["losing"] })).toBe(false);
+
+		// loadRollupBatch: loads both sandboxes and sandboxSamples together, skipping unknown IDs.
+		await store.sandboxSamples.put({
+			id: sRun.id,
+			accountId: sRun.accountId,
+			samples: [{ at: 1_000, cpu: 0.5, memoryMb: 128, readings: 12 }],
+			revision: 1,
+		});
+		const rollupBatch = await store.loadRollupBatch([sRun.id, sErr.id, "sbx_absent", sRun.id]);
+		expect([...rollupBatch.sandboxes.keys()].sort()).toEqual([sErr.id, sRun.id].sort());
+		expect([...rollupBatch.samples.keys()]).toEqual([sRun.id]);
+		expect(rollupBatch.samples.get(sRun.id)?.revision).toBe(1);
+
 		// listHostSandboxesForUsage: returns oomKills where present, and ignores the literal string inside other fields.
 		const sOom = makeSandbox({
 			id: "sbx_oom",

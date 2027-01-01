@@ -633,8 +633,7 @@ describe("a host's usage ticks, when things happen in between", () => {
 			...base,
 			sandboxSamples: {
 				...base.sandboxSamples,
-				get: (id) => gate.then(() => base.sandboxSamples.get(id)),
-				insert: counted(base.sandboxSamples.insert),
+				insert: counted((record) => gate.then(() => base.sandboxSamples.insert(record))),
 				update: counted(base.sandboxSamples.update),
 			},
 		});
@@ -686,9 +685,9 @@ describe("a host's usage ticks, when things happen in between", () => {
 			...base,
 			sandboxSamples: {
 				...base.sandboxSamples,
-				get: async (id) => {
-					if (id === stalled) await gate;
-					return base.sandboxSamples.get(id);
+				insert: async (record) => {
+					if (record.id === stalled) await gate;
+					return base.sandboxSamples.insert(record);
 				},
 			},
 		};
@@ -713,12 +712,9 @@ describe("a host's usage ticks, when things happen in between", () => {
 		let more: (() => Promise<void>) | undefined;
 		const { api, tom } = setup(hostless(() => clock).backend, () => clock, {
 			...base,
-			sandboxSamples: {
-				...base.sandboxSamples,
-				get: async (id) => {
-					await more?.();
-					return base.sandboxSamples.get(id);
-				},
+			loadRollupBatch: async (ids) => {
+				await more?.();
+				return base.loadRollupBatch(ids);
 			},
 		});
 		const { id } = await tom.createSandbox({ wait: true });
@@ -2427,12 +2423,12 @@ describe("sampleUsage scoping", () => {
 			...base,
 			sandboxSamples: {
 				...base.sandboxSamples,
-				get: async (id) => {
+				insert: async (record) => {
 					inFlight++;
 					peakInFlight = Math.max(peakInFlight, inFlight);
 					await new Promise((resolve) => setTimeout(resolve, 10));
 					try {
-						return await base.sandboxSamples.get(id);
+						return await base.sandboxSamples.insert(record);
 					} finally {
 						inFlight--;
 					}
@@ -2452,7 +2448,7 @@ describe("sampleUsage scoping", () => {
 		}));
 		await api.service.recordUsage(STUB_HOST_ID, tick(clock, readings));
 
-		// Five-minute boundary: ack finishes without waiting for rollup writes; rollups run concurrently with expected.
+		// Five-minute boundary: ack finishes without waiting for rollup writes; batch prefetch reads once, writes run concurrently with expected.
 		clock += ROLLUP_MS;
 		queries.length = 0;
 		await api.service.recordUsage(STUB_HOST_ID, tick(clock, readings));
@@ -2460,14 +2456,72 @@ describe("sampleUsage scoping", () => {
 
 		expect(peakInFlight).toBeGreaterThan(1);
 		expect(peakInFlight).toBeLessThanOrEqual(8);
-		// Each sandbox should be read once from `sandboxes` (not twice: patchSandbox passes `expected`).
-		const sandboxSelects = queries.filter(
+		// One batched PK query fetches both sandboxes and sandboxSamples for the entire batch (no per-sandbox SELECTs).
+		const batchReads = queries.filter(
+			(q) => q.sql.includes("SELECT kind, id, data") && q.sql.includes("sandboxSamples"),
+		);
+		const singleSandboxSelects = queries.filter(
 			(q) => q.sql.includes("SELECT") && q.sql.includes("compute_api_records") && q.params[0] === "sandboxes",
 		);
-		expect(sandboxSelects).toHaveLength(boxes.length);
+		expect(batchReads).toHaveLength(1);
+		expect(singleSandboxSelects).toHaveLength(0);
 		for (const box of boxes) {
 			expect((await base.sandboxSamples.get(box.id))?.samples).toHaveLength(1);
 			expect((await base.sandboxes.get(box.id))?.sampleSummary?.recent).toHaveLength(1);
 		}
 	});
+
+	it.each([nodeSqliteDatabase, pgliteDatabase])(
+		"keeps a concurrent gateway's sample when sandboxSamples changes after loadRollupBatch ($name)",
+		async (kind) => {
+			const database = await kind.open();
+			databases.push(database);
+			await migrateComputeStore(database.driver);
+			const base = createSqlComputeStore(database.driver);
+			let clock = ROLLUP_MS * 1000;
+			let injected = false;
+			let targetId = "";
+			const watched: ComputeStore = {
+				...base,
+				loadRollupBatch: async (ids) => {
+					const loaded = await base.loadRollupBatch(ids);
+					if (!injected && targetId !== "" && ids.includes(targetId)) {
+						injected = true;
+						// Another gateway writes an earlier 5-minute rollup right after this gateway prefetched the batch.
+						await base.sandboxSamples.update(targetId, (current) => ({
+							...current,
+							samples: [...current.samples, { at: ROLLUP_MS * 999, cpu: 0.9, memoryMb: 300, readings: 60 }],
+							revision: (current.revision ?? 0) + 1,
+						}));
+					}
+					return loaded;
+				},
+			};
+			const { backend } = hostless(() => clock);
+			const { api, tom } = setup(backend, () => clock, watched);
+			const box = await tom.createSandbox({ wait: true });
+			targetId = box.id;
+			await base.sandboxSamples.put({
+				id: box.id,
+				accountId: box.accountId,
+				samples: [{ at: ROLLUP_MS * 998, cpu: 0.1, memoryMb: 64, readings: 60 }],
+				revision: 1,
+			});
+			const reading = {
+				id: box.id,
+				kind: "microvm" as const,
+				cpu: 0.5,
+				memUsedBytes: 128 * MIB,
+				memLimitBytes: 512 * MIB,
+			};
+			await api.service.recordUsage(STUB_HOST_ID, tick(clock, [reading]));
+			clock += ROLLUP_MS;
+			await api.service.recordUsage(STUB_HOST_ID, tick(clock, [reading]));
+			await api.service.idle();
+
+			expect(injected).toBe(true);
+			const stored = await base.sandboxSamples.get(box.id);
+			expect(stored?.samples.map((s) => s.at / ROLLUP_MS)).toEqual([998, 999, 1000]);
+		},
+	);
 });

@@ -4,6 +4,7 @@ import {
 	type CursorsStore,
 	hasLabels,
 	matches,
+	matchesAny,
 	type NewestCursor,
 	type NewestPage,
 	type PagedKind,
@@ -89,6 +90,12 @@ export function memoryTable<T extends { readonly id: string }>(unique?: (record:
 			return entries()
 				.filter(({ record }) => matches(record, where, anyOf))
 				.map(({ record }) => structuredClone(record));
+		},
+		async hasAny(where, options) {
+			for (const record of records.values()) {
+				if (matchesAny(record, where, options)) return true;
+			}
+			return false;
 		},
 		async listNewest(where, options) {
 			const limit = Math.max(1, options.limit);

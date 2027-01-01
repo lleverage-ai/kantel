@@ -2554,4 +2554,80 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			expect(await store.snapshots.get("snap_unrelated_0")).toBeDefined();
 		},
 	);
+
+	it.each([nodeSqliteDatabase, pgliteDatabase])(
+		"filters >80 hosts in SQL for listHostAllocatedSandboxes and checks hasAny without loading record payloads ($name)",
+		async (kind) => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const counter = countingDriver(database.driver);
+			const store = createSqlComputeStore(counter.driver);
+			const api = createComputeApi({
+				backend: { ...createStubBackend(), usageReports: undefined },
+				store,
+				now: () => NOW,
+				authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", superAdmin: false }),
+			});
+			cleanups.push(() => api.close());
+			const client = createKantelClient({
+				baseUrl: "http://compute.test/v1",
+				token: "tok",
+				fetch: async (input, init) =>
+					(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+			});
+			const box = await client.createSandbox({ autoStopMinutes: null, wait: true });
+			const proto = (await store.sandboxes.get(box.id)) as StoredSandbox;
+
+			// 100 requested hosts hold 15 allocated sandboxes; 150 other hosts hold 250 allocated sandboxes.
+			const wantedHosts = Array.from({ length: 100 }, (_, i) => `host_req_${i}`);
+			for (let i = 0; i < 15; i += 1) {
+				await store.sandboxes.put({ ...proto, id: `sbx_req_${i}`, hostId: wantedHosts[i], state: "running" });
+			}
+			for (let i = 0; i < 250; i += 1) {
+				await store.sandboxes.put({ ...proto, id: `sbx_oth_${i}`, hostId: `host_oth_${i % 150}`, state: "running" });
+			}
+
+			counter.reset();
+			const allocated = await store.listHostAllocatedSandboxes(wantedHosts);
+			const allocStats = counter.stats();
+			expect(allocated).toHaveLength(15);
+			expect(allocStats.statements).toBe(1);
+			expect(allocStats.rowsRead).toBe(15);
+
+			// hasAny reads at most 1 row and 0 bytes of JSON payload even when many large records exist.
+			for (let i = 0; i < 30; i += 1) {
+				await store.sandboxes.put({
+					...proto,
+					id: `sbx_big_${i}`,
+					accountId: "acc_has_any",
+					state: "deleted",
+					env: { BIG: "z".repeat(4_000) },
+				});
+			}
+			await store.apiKeys.put({
+				id: "key_revoked",
+				accountId: "acc_has_any",
+				ownerUserId: "usr_tom",
+				name: "revoked",
+				prefix: "ksk_rev",
+				secretHash: "hash_rev",
+				scopes: ["sandboxes:read"],
+				createdBy: { kind: "user", id: "usr_tom", name: "Tom" },
+				createdAt: NOW,
+				revokedAt: NOW,
+			});
+
+			counter.reset();
+			expect(await store.sandboxes.hasAny({ accountId: "acc_has_any" })).toBe(true);
+			expect(await store.apiKeys.hasAny({ accountId: "acc_has_any" }, { absent: ["revokedAt"] })).toBe(false);
+			expect(await store.sandboxes.hasAny({ accountId: "acc_has_any" }, { exclude: { state: ["deleted"] } })).toBe(
+				false,
+			);
+			const hasAnyStats = counter.stats();
+			expect(hasAnyStats.statements).toBe(3);
+			expect(hasAnyStats.rowsRead).toBe(1);
+			expect(hasAnyStats.bytesRead).toBe(0);
+		},
+	);
 });

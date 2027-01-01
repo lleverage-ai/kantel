@@ -5,7 +5,7 @@
  */
 import type { SandboxRecords } from "./sandbox-records.ts";
 import { applyRollupToSamples, mergeSampleLists } from "./sandbox-samples.ts";
-import type { ComputeStore, StoredSample, StoredSandboxSamples } from "./store.ts";
+import type { ComputeStore, StoredSample, StoredSandbox, StoredSandboxSamples } from "./store.ts";
 import { keptSamples, peakWith, withSummaryOf } from "./usage-arithmetic.ts";
 import type { Rollup } from "./usage-series.ts";
 import { inTurns } from "./util.ts";
@@ -28,7 +28,7 @@ export interface WaitingSummaries {
 }
 
 export interface UsageRollupsOptions {
-	readonly store: Pick<ComputeStore, "sandboxes" | "sandboxSamples">;
+	readonly store: Pick<ComputeStore, "sandboxes" | "sandboxSamples" | "loadRollupBatch">;
 	readonly records: Pick<SandboxRecords, "patchSandbox">;
 }
 
@@ -60,13 +60,14 @@ export function createUsageRollups(options: UsageRollupsOptions): UsageRollups {
 	 * have joined part way through. Of two for the same 5 minutes (the host moved replica within them, and each kept what it
 	 * had), the one of more readings.
 	 */
-	async function keepRollups(sandboxId: string, closed: readonly ClosedRollup[]): Promise<void> {
+	async function keepRollups(
+		sandboxId: string,
+		closed: readonly ClosedRollup[],
+		prefetched: { readonly sandbox: StoredSandbox | undefined; readonly samples: StoredSandboxSamples | undefined },
+	): Promise<void> {
 		const rollups = closed.flatMap(({ rollup }) => (rollup.local ? [rollup] : []));
 		if (rollups.length === 0) return;
-		const [sandbox, firstSamples] = await Promise.all([
-			store.sandboxes.get(sandboxId),
-			store.sandboxSamples.get(sandboxId),
-		]);
+		const { sandbox, samples: firstSamples } = prefetched;
 		if (sandbox === undefined) return;
 		let written: StoredSandboxSamples | undefined;
 		if (sandbox.state !== "deleted") {
@@ -165,10 +166,27 @@ export function createUsageRollups(options: UsageRollupsOptions): UsageRollups {
 			waitingRollups.unshift(...others);
 			left = others.length;
 			const batch = [...writingRollups];
+			const localIds = batch.flatMap(([sandboxId, closed]) =>
+				closed.some(({ rollup }) => rollup.local) ? [sandboxId] : [],
+			);
+			let prefetched: Awaited<ReturnType<typeof store.loadRollupBatch>>;
+			try {
+				prefetched =
+					localIds.length === 0 ? { sandboxes: new Map(), samples: new Map() } : await store.loadRollupBatch(localIds);
+			} catch {
+				for (const [sandboxId, closed] of batch) {
+					waitingRollups.push(...closed);
+					writingRollups.delete(sandboxId);
+				}
+				return;
+			}
 			let failed = 0;
 			await inTurns(batch, ROLLUP_CONCURRENCY, async ([sandboxId, closed]) => {
 				try {
-					await keepRollups(sandboxId, closed);
+					await keepRollups(sandboxId, closed, {
+						sandbox: prefetched.sandboxes.get(sandboxId),
+						samples: prefetched.samples.get(sandboxId),
+					});
 				} catch {
 					failed += 1;
 					waitingRollups.push(...closed);
