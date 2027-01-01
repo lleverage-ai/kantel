@@ -7,12 +7,14 @@ import {
 	COUNTED_SNAPSHOT_FIELDS,
 	type CountedHolder,
 	type CountedSnapshot,
+	HISTORY_ENDED,
 	type SavedForName,
 	type SavedSnapshotDisk,
 	SNAPSHOT_DEPENDENT_FIELDS,
 	type SnapshotsStore,
 	type StoredSnapshot,
 	sandboxSnapshotDependencies,
+	takesHistory,
 } from "./snapshots.ts";
 import {
 	fieldsObject,
@@ -125,31 +127,45 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 	// time.
 	const heldSql = `SELECT ${textField(postgres, "state")} AS state FROM compute_api_records
 		WHERE kind = 'snapshots' AND id = ?${postgres ? " FOR UPDATE" : ""}`;
+	/** `takesHistory`, of the record a statement finds. */
+	const historyOpen = `${textField(postgres, "state")} NOT IN (${HISTORY_ENDED.map((state) => `'${state}'`).join(", ")})`;
 	return {
 		snapshots,
-		async putSnapshotOf(snapshot, change) {
+		async putSnapshotOf(snapshot, change, late) {
 			if (driver.batchQuery === undefined) throw new Error("The compute store needs a SQL driver with batchQuery");
 			const { sandboxId } = snapshot;
+			const stored = [snapshot.id, JSON.stringify(snapshot), sandboxId];
+			const insertWhere = (sandboxIs: string) => `INSERT INTO compute_api_records (kind, id, seq, version, data)
+				SELECT 'snapshots', CAST(? AS text), ${nextSeq(postgres, "snapshots")}, 1, CAST(? AS text)
+				WHERE EXISTS (SELECT 1 FROM compute_api_records WHERE kind = 'sandboxes' AND id = ? AND ${sandboxIs})
+				RETURNING id`;
 			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
 				const [row] = await driver.query(SELECT_VERSIONED, ["sandboxes", sandboxId]);
-				const next = row === undefined ? undefined : change(parse<StoredSandbox>(row));
-				if (row === undefined || next === undefined) {
-					await snapshots.put(snapshot);
-					return undefined;
+				const current = row === undefined ? undefined : parse<StoredSandbox>(row);
+				if (row === undefined || !takesHistory(current)) {
+					await snapshots.put(late);
+					return "late";
 				}
-				const data = JSON.stringify(next);
+				const next = change(current);
+				const data = JSON.stringify(next ?? current);
 				const version = sqlNumber(row.version);
-				const [written] = await driver.batchQuery([
-					{ sql: UPDATE_VERSIONED, params: [data, "sandboxes", sandboxId, version, String(row.data)] },
-					// Only with that write, which this transaction then finds.
-					{
-						sql: `INSERT INTO compute_api_records (kind, id, seq, version, data)
-							SELECT 'snapshots', CAST(? AS text), ${nextSeq(postgres, "snapshots")}, 1, CAST(? AS text)
-							WHERE EXISTS (SELECT 1 FROM compute_api_records WHERE kind = 'sandboxes' AND id = ? AND version = ? AND data = ?)`,
-						params: [snapshot.id, JSON.stringify(snapshot), sandboxId, version + 1, data],
-					},
-				]);
-				if ((written?.length ?? 0) > 0) return JSON.parse(data) as StoredSandbox;
+				const [, inserted] = await driver.batchQuery(
+					next === undefined
+						? [
+								// On Postgres the sandbox's record is held, so a delete of it waits, and then finds the snapshot.
+								{
+									sql: `SELECT id FROM compute_api_records WHERE kind = 'sandboxes' AND id = ?${postgres ? " FOR UPDATE" : ""}`,
+									params: [sandboxId],
+								},
+								{ sql: insertWhere(historyOpen), params: stored },
+							]
+						: [
+								{ sql: UPDATE_VERSIONED, params: [data, "sandboxes", sandboxId, version, String(row.data)] },
+								// Only with that write, which this transaction then finds.
+								{ sql: insertWhere("version = ? AND data = ?"), params: [...stored, version + 1, data] },
+							],
+				);
+				if ((inserted?.length ?? 0) > 0) return next === undefined ? undefined : (JSON.parse(data) as StoredSandbox);
 			}
 			throw new Error(
 				`The sandbox ${sandboxId} kept changing as its snapshot was stored; gave up after ${UPDATE_ATTEMPTS} tries`,

@@ -6,6 +6,7 @@
 import { isKantelError } from "@kantel/contracts";
 import type { SandboxBackend } from "./backend.ts";
 import { TEMPLATE_VERSION } from "./disk-objects.ts";
+import { pagesOf } from "./paging.ts";
 import type { ComputeStore, StoredDiskHolder, StoredTemplateSnapshot } from "./store.ts";
 import { live, TEMPLATE_BUILD_LEASE_MS, thrownAway } from "./template-records.ts";
 
@@ -25,6 +26,9 @@ export const throwAway = (current: StoredTemplateSnapshot): StoredTemplateSnapsh
 		...(current.state === "building" ? { buildLeaseEnds: current.startedAt + TEMPLATE_BUILD_LEASE_MS } : {}),
 	};
 };
+
+/** How many copies the clean-up reads at a time. */
+const COPIES_PAGE = 500;
 
 export interface TemplateCleanupOptions {
 	readonly store: Pick<ComputeStore, "diskHolders" | "templateSnapshots" | "templates">;
@@ -194,13 +198,19 @@ export function createTemplateCleanup(options: TemplateCleanupOptions): Template
 			await cleanUp(entry);
 			if ((await store.templateSnapshots.get(entry.id)) !== undefined) pending = true;
 		}
-		// Each template snapshot with a copy looked up once, however many hosts hold it.
-		const copied = new Set(
-			(await store.diskHolders.list()).filter((holder) => holder.kind === "template").map((holder) => holder.objectId),
-		);
-		for (const snapshotId of copied) {
-			const entry = await store.templateSnapshots.get(snapshotId);
-			if (entry === undefined || entry.state === "discarded") {
+		// Each template snapshot with a copy looked up once, however many hosts hold it, a page's together.
+		const seen = new Set<string>();
+		for await (const copies of pagesOf(
+			store.diskHolders,
+			{ kind: "template" },
+			{ limit: COPIES_PAGE, without: ["cpu"] },
+		)) {
+			const copied = [...new Set(copies.map((copy) => copy.objectId))].filter((id) => !seen.has(id));
+			for (const id of copied) seen.add(id);
+			const entries = await store.templateSnapshots.list(undefined, { id: copied });
+			const kept = new Set(entries.filter((entry) => entry.state !== "discarded").map((entry) => entry.id));
+			for (const snapshotId of copied) {
+				if (kept.has(snapshotId)) continue;
 				pending = true;
 				await deleteCopies(snapshotId, undefined);
 			}

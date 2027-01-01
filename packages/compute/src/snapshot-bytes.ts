@@ -56,6 +56,14 @@ export interface SnapshotBytes extends SnapshotCopyKeeping, SnapshotSizes, Pick<
 	holdsMemory(snapshot: StoredSnapshot): Promise<boolean>;
 	/** Lets a stored save through or refuses it; answers the saved snapshots it replaced, still to be deleted. */
 	admitSave(snapshot: StoredSnapshot, terms: SaveTerms): Promise<readonly StoredSnapshot[]>;
+	/**
+	 * Stores a snapshot just taken of a sandbox, and what `change` makes of the sandbox with it (`putSnapshotOf`).
+	 * `conflict`, its bytes deleted as `deleteForGood` has them, where the sandbox was deleted or lost as it was taken.
+	 */
+	publishSnapshotOf(
+		snapshot: StoredSnapshot & { readonly sandboxId: string },
+		change?: (current: StoredSandbox) => StoredSandbox | undefined,
+	): Promise<void>;
 	adopt(snapshotId: string, depend: () => Promise<void>, undo: () => Promise<void>): Promise<boolean>;
 	deletedMeanwhile(): KantelError;
 	/**
@@ -107,11 +115,24 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 	}
 
 	async function deleteForGood(snapshotId: string): Promise<void> {
-		const settled = await store.snapshots.update(snapshotId, (latest) => {
-			const { name: _name, description: _description, labels: _labels, createdBy: _by, ...bytes } = settling(latest);
-			return bytes;
-		});
+		const settled = await store.snapshots.update(snapshotId, forItsBytes);
 		if (settled !== undefined) await releaseBytes(settled);
+	}
+
+	/** A snapshot as it is kept for its bytes alone until they are deleted: settling, with nothing its people wrote. */
+	function forItsBytes(snapshot: StoredSnapshot): StoredSnapshot {
+		const { name: _name, description: _description, labels: _labels, createdBy: _by, ...bytes } = settling(snapshot);
+		return bytes;
+	}
+
+	async function publishSnapshotOf(
+		snapshot: StoredSnapshot & { readonly sandboxId: string },
+		change: (current: StoredSandbox) => StoredSandbox | undefined = () => undefined,
+	): Promise<void> {
+		const late = forItsBytes(snapshot);
+		if ((await store.putSnapshotOf(snapshot, change, late)) !== "late") return;
+		await releaseBytes(late);
+		throw new KantelError("conflict", "The sandbox was deleted or lost while its snapshot was taken");
 	}
 
 	/**
@@ -253,6 +274,7 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 		hostOfSnapshot,
 		holdsMemory,
 		admitSave,
+		publishSnapshotOf,
 		adopt,
 		deletedMeanwhile,
 		deleteUnnamed,

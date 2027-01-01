@@ -96,20 +96,15 @@ export function createSnapshotSizes(
 	async function keptSize(kept: TakenSnapshot, replacing: StoredSnapshot | undefined): Promise<number> {
 		if (kept.uniqueBytes === undefined) return kept.sizeBytes;
 		const shared = kept.shared ?? [];
+		const others = [...new Set(shared.flatMap((group) => group.refs))].filter((ref) => ref !== kept.ref);
+		const sharing = await store.snapshots.list(undefined, { ref: others });
 		const records: Pick<StoredSnapshot, "ref" | "kind" | "createdAt" | "state">[] = [
 			{ ref: kept.ref, kind: "saved", createdAt: now(), state: "ready" },
-		];
-		for (const ref of new Set(shared.flatMap((group) => group.refs))) {
-			if (ref === kept.ref) continue;
 			// Not the save it replaces, which goes once this one is put: its files are this one's to keep. Nor another save
 			// still being admitted (`creating`, `admitSave`): refused, it would take its files with it uncounted, so this one
 			// counts them too until a refresh says which keeps them.
-			records.push(
-				...(await store.snapshots.list({ ref })).filter(
-					(record) => record.id !== replacing?.id && record.state !== "creating",
-				),
-			);
-		}
+			...sharing.filter((record) => record.id !== replacing?.id && record.state !== "creating"),
+		];
 		return attributeSnapshotBytes(records, new Map([[kept.ref, kept.uniqueBytes]]), shared).get(kept.ref) ?? 0;
 	}
 

@@ -3,7 +3,7 @@ import { parseMountStatuses } from "./facts.ts";
 import { HOST_FEATURES, type HostMount, type HostMountStatus, type HostSandbox } from "./protocol.ts";
 
 /** The feature a host needs to mount each kind of source, and what a mount it can't do says. */
-const MOUNT_KINDS = {
+export const MOUNT_KINDS = {
 	bundle: { feature: HOST_FEATURES.mountsBundle, refusal: "This host can't mount bundles yet" },
 	bucket: { feature: HOST_FEATURES.mountsBucket, refusal: "This host can't mount buckets yet" },
 	manifest: { feature: HOST_FEATURES.mountsManifest, refusal: "This host can't mount manifests yet" },

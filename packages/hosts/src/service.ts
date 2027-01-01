@@ -6,7 +6,8 @@
  * package doesn't decide who may use which sandbox, only where it runs and how it is reached.
  */
 import { type Clock, KantelError, systemClock } from "@kantel/contracts";
-import { createCheckedCalls, sendFetched } from "./checked-calls.ts";
+import { fitted } from "./call-needs.ts";
+import { createCheckedCalls } from "./checked-calls.ts";
 import type { HostCluster } from "./cluster.ts";
 import type { HostBundle, HostComputeLink } from "./compute-link.ts";
 import { createComputeRelays, unlessRevoked } from "./compute-relays.ts";
@@ -411,11 +412,12 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			) {
 				heartbeats.persistNext(hostId);
 			}
-			return deletionTold(method, params, () =>
-				sendFetched(store, hostId, method, params, callOptions, (sent) =>
-					local.call<T>(hostId, method, sent, callOptions),
-				),
-			);
+			return deletionTold(method, params, async () => {
+				// In one turn with the send, so by the link it goes over. With none there is nothing to fit: the hub says so.
+				const features = local.features(hostId);
+				const sent = features === undefined ? params : fitted(hostId, features, method, params);
+				return local.call<T>(hostId, method, sent, callOptions);
+			});
 		},
 	};
 	const returning = createReliableHub(cluster === undefined ? called : cluster.route(called), {

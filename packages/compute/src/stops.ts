@@ -32,7 +32,7 @@ export interface StopsOptions {
 	readonly failures: Failures;
 	readonly commands: Pick<Commands, "killCommandsOf" | "reconciledCommands">;
 	readonly snapshots: Pick<Snapshots, "poolOfTaken">;
-	readonly snapshotBytes: Pick<SnapshotBytes, "deleteForGood" | "releaseRef">;
+	readonly snapshotBytes: Pick<SnapshotBytes, "deleteForGood" | "publishSnapshotOf" | "releaseRef">;
 	readonly fence: Pick<AccountFence, "holdSnapshot">;
 	readonly makers: Pick<Makers, "actorOf">;
 	readonly saying: Events["saying"];
@@ -94,7 +94,7 @@ export function createStops(options: StopsOptions): Stops {
 	const { fail } = options.failures;
 	const { killCommandsOf, reconciledCommands } = options.commands;
 	const { poolOfTaken } = options.snapshots;
-	const { deleteForGood, releaseRef } = options.snapshotBytes;
+	const { deleteForGood, publishSnapshotOf, releaseRef } = options.snapshotBytes;
 	const { holdSnapshot } = options.fence;
 	const { actorOf } = options.makers;
 
@@ -355,7 +355,7 @@ export function createStops(options: StopsOptions): Stops {
 		if ("unsaved" in answer) return answer;
 		const { memory, memoryKept } = answer;
 		const at = now();
-		const taken: StoredSnapshot = {
+		const taken: StoredSnapshot & { readonly sandboxId: string } = {
 			id: randomId("snap"),
 			accountId: was.accountId,
 			kind: "automatic",
@@ -375,7 +375,7 @@ export function createStops(options: StopsOptions): Stops {
 		};
 		try {
 			const snapshot = { ...taken, ...pooled(await poolOfTaken(was, taken.ref)) };
-			await store.snapshots.put(snapshot);
+			await publishSnapshotOf(snapshot);
 			await holdSnapshot(snapshot);
 			return { memory, memoryKept, snapshot };
 		} catch (error) {

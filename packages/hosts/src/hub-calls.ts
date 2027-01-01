@@ -5,7 +5,6 @@
 import { HostCallError } from "./host-call-error.ts";
 import { type Connection, send } from "./hub-connections.ts";
 import type { HostEvent } from "./protocol.ts";
-import type { HostRecord } from "./store.ts";
 
 /**
  * What `work` answers, unless `signal` aborts first: for a wait before a call is sent (finding the replica that holds its
@@ -38,11 +37,6 @@ export interface CallOptions {
 	 * sent only to that run, and is `unknown_operation` on any other, which can't say what came of it.
 	 */
 	readonly run?: string;
-	/**
-	 * The host's record as read for this call, for what is decided of it as it is sent (`sendFetched`). Only where nothing
-	 * was waited for since: a host that came back meanwhile may be another version. Never passed on to another gateway.
-	 */
-	readonly host?: HostRecord | undefined;
 }
 
 /** What an operation its host can't speak for is answered with (`HostErrorCode`). */

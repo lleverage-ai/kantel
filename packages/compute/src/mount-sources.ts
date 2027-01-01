@@ -4,13 +4,7 @@
  */
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
-import {
-	type Collection,
-	type ComputeStore,
-	type DeleteClaim,
-	type StoredSandbox,
-	UNDELETED_SANDBOX_STATES,
-} from "./store.ts";
+import type { Collection, ComputeStore, DeleteClaim, StoredSandbox } from "./store.ts";
 import { randomSlug } from "./util.ts";
 
 /**
@@ -19,8 +13,10 @@ import { randomSlug } from "./util.ts";
  */
 const DELETE_CLAIM_MS = 60_000;
 
-export const mountsOfSource = (sandbox: StoredSandbox, matches: (source: computeSchema.MountSource) => boolean) =>
-	sandbox.state !== "deleted" && (sandbox.mounts ?? []).some((mount) => matches(mount.source));
+export const mountsOfSource = (
+	sandbox: Pick<StoredSandbox, "mounts"> & { readonly state?: StoredSandbox["state"] },
+	matches: (source: computeSchema.MountSource) => boolean,
+) => sandbox.state !== "deleted" && (sandbox.mounts ?? []).some((mount) => matches(mount.source));
 
 export type MountSources = ReturnType<typeof createMountSources>;
 
@@ -29,9 +25,9 @@ export function createMountSources({ store, now }: { readonly store: ComputeStor
 	async function mountedBy(
 		accountId: string,
 		matches: (source: computeSchema.MountSource) => boolean,
-		listed?: readonly StoredSandbox[],
+		listed?: readonly Pick<StoredSandbox, "mounts">[],
 	) {
-		const sandboxes = listed ?? (await store.sandboxes.list({ accountId }, { state: UNDELETED_SANDBOX_STATES }));
+		const sandboxes = listed ?? (await store.sandboxesUsing(accountId, "mounts"));
 		return sandboxes.filter((sandbox) => mountsOfSource(sandbox, matches)).length;
 	}
 

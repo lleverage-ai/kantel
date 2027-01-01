@@ -212,7 +212,12 @@ export function createLinkHolder(options: LinkHolderOptions): LinkHolder {
 	/** The functions the control plane reaches the link by, for as long as `link` is the host's. */
 	const functionsOf = (link: Link): HeldLink => ({
 		call: callOver(
-			(method, params, callOptions) => hub.call(hostId, method, params, callOptions),
+			(method, params, callOptions) => {
+				// Decided by what the host said on this link: its next one may be another version's.
+				if (current === link) return hub.call(hostId, method, params, callOptions);
+				const message = `Host ${hostId} is not connected`;
+				return Promise.reject(new HostCallError({ code: "unavailable", message }, { disconnected: true }));
+			},
 			// What the host said before its answer is said before it: a `deleted` event, before the delete's.
 			() => link.pump.flushed(),
 		),
