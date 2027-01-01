@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/egress"
 	"github.com/lleverage-ai/kantel/apps/host/internal/guest"
@@ -60,6 +61,15 @@ func (f *envTier) SetEnv(id string, env map[string]string) error {
 	}
 	f.env[id] = maps.Clone(env)
 	return nil
+}
+
+// setState has a sandbox in state, or not here at all ("").
+func (f *envTier) setState(id, state string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.state[id] = state; state == "" {
+		delete(f.state, id)
+	}
 }
 
 func (f *envTier) EnvOf(id string) (map[string]string, error) {
@@ -321,6 +331,74 @@ func TestFencedWritesNeverLandOverANewerSetUps(t *testing.T) {
 	write(0, "the user's own")
 	if got := tier.files["/home/user/.npmrc"]; got != "the user's own" {
 		t.Fatalf("the file is %q, want an unfenced write taken", got)
+	}
+}
+
+// A sandbox's fences go with it. A write from before its delete lands on nothing, not even on the sandbox back here under
+// the same ID: one that comes then, and one that waited as it went. A later set-up's is taken, and ordered as ever.
+func TestFencesGoWithTheirSandbox(t *testing.T) {
+	tier := newEnvTier(t, microvm.Tier)
+	tier.state["sbx_1"] = proto.StateRunning
+	h := newEnvHost(t, tier)
+	write := func(path string, fence int64, content string) error {
+		data := base64.StdEncoding.EncodeToString([]byte(content))
+		return call(t, h, proto.MethodFileWrite, proto.FileParams{SandboxID: "sbx_1", Path: path, Data: data, Fence: fence})
+	}
+	refused := func(what string, err error) {
+		t.Helper()
+		var perr *proto.Error
+		if !errors.As(err, &perr) || perr.Code != proto.ErrConflict {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	for path, fence := range map[string]int64{"/a": 5, "/b": 4} {
+		if err := write(path, fence, "before"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// One is under way as the sandbox goes, which the delete doesn't wait for, and another waits for its path.
+	before, f := h.fences.of("sbx_1", "/a")
+	f.mu.Lock()
+	tier.setState("sbx_1", "")
+	h.forgetSandbox("sbx_1")
+	// One that found it just before it went.
+	if _, err := h.fencedWrite(context.Background(), tier, proto.FileParams{SandboxID: "sbx_1", Path: "/c", Fence: 6}, []byte("to none")); err == nil {
+		t.Fatal("a write to a sandbox that isn't here was made")
+	}
+	if len(h.fences.bySandbox) != 0 || len(h.fences.deleted) != 1 {
+		t.Fatalf("left: %v, %v", h.fences.bySandbox, h.fences.deleted)
+	}
+
+	// Back, with what it had.
+	tier.setState("sbx_1", proto.StateRunning)
+	f.mu.Unlock()
+	if !h.fences.late(before, proto.FileParams{SandboxID: "sbx_1", Fence: 9}) {
+		t.Fatal("one that waited as the sandbox went would be made")
+	}
+	refused("an older set-up's", write("/a", 3, "late"))
+	refused("the same set-up's, of another path", write("/c", 5, "late"))
+	if len(tier.files) != 2 || tier.files["/a"] != "before" {
+		t.Fatalf("the files are %v", tier.files)
+	}
+	for _, w := range []struct {
+		fence   int64
+		content string
+	}{{7, "after"}, {6, "older"}} {
+		if err := write("/a", w.fence, w.content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tier.files["/a"] != "after" {
+		t.Fatalf("the file is %q", tier.files["/a"])
+	}
+
+	// What is left of it goes once no write from before can still come.
+	h.forgetSandbox("sbx_1")
+	h.fences.deleted["sbx_1"] = deletedFence{highest: 7, at: time.Now().Add(-endedAdmissionsKept - time.Minute)}
+	h.forgetSandbox("sbx_2")
+	if len(h.fences.bySandbox)+len(h.fences.deleted) != 0 {
+		t.Fatalf("left: %v, %v", h.fences.bySandbox, h.fences.deleted)
 	}
 }
 
