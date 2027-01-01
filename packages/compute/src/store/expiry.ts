@@ -36,8 +36,8 @@ export interface ExpiryWrites {
 		before: number,
 	): Promise<{ readonly removed: number; readonly next?: number }>;
 	/**
-	 * The commands, with their output, of the next sandbox after `afterSandboxId` (`""`: the first) that has any, if it
-	 * was deleted and last ran before `before`, or its record is gone. A deleted sandbox's commands can't be read.
+	 * The commands, with their output, of the next sandboxes after `afterSandboxId` (`""`: the first) that have any, those
+	 * deleted that last ran before `before`, or whose record is gone. A deleted sandbox's commands can't be read.
 	 */
 	pruneCommandsOfDeleted(
 		afterSandboxId: string,

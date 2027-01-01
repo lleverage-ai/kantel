@@ -346,9 +346,9 @@ export function createWelcomes(options: WelcomesOptions): Welcomes {
 			(async () => {
 				const host = await store.getHost(hostId);
 				if (host === undefined || host.revoked) return;
-				const welcome = await welcomeFor(host);
-				// No images (the index can't be read): nothing new to say, and the host keeps what it has.
-				if (welcome.images !== undefined) hub.rewelcome(hostId, welcome);
+				// No images (the index can't be read): nothing new to say, and the host keeps what it has. Else the hub works out
+				// its whole welcome, as it is sent.
+				if ((await welcomePart(host, "images", compute.link?.images)) !== undefined) rewelcome(host);
 			})(),
 		);
 	};

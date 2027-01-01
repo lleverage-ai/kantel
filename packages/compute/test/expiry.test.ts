@@ -240,6 +240,67 @@ describe("what a store removes past its time", () => {
 		},
 	);
 
+	// Before, two statements and a pause for each sandbox with commands: 43 and 39, and 4,201 and 3,801.
+	it.each([
+		[20, [3, 1]],
+		[2_000, [121, 39]],
+	] as const)("looks for deleted ones among %i sandboxes, many a statement", async (count, statements) => {
+		const { expiry, ids, seen, driver } = await open();
+		const name = (at: number) => `sbx_${String(at).padStart(4, "0")}`;
+		// In one go: a put each is thousands of statements.
+		const insert = (kind: string, rows: readonly Row[], after = 0) =>
+			driver.batch(
+				rows.map((row, at) => ({
+					sql: "INSERT INTO compute_api_records (kind, id, seq, version, data) VALUES (?, ?, ?, 1, ?)",
+					params: [kind, row.id, after + at + 1, JSON.stringify(row)],
+				})),
+			);
+		await insert(
+			"sandboxes",
+			Array.from({ length: count }, (_, at) => ({
+				id: name(at),
+				state: at % 20 === 0 ? "deleted" : "stopped",
+				createdAt: 1,
+				runs: [],
+			})),
+		);
+		await insert(
+			"commands",
+			Array.from({ length: count * 3 }, (_, at) => ({ id: `cmd_${at}`, sandboxId: name(at % count), startedAt: at })),
+		);
+		const took: number[] = [];
+		for (const removes of [(count / 20) * 3, 0]) {
+			seen.length = 0;
+			const removed = await commandsBefore(expiry, 100);
+			took.push(seen.length);
+			expect(removed.reduce((sum, each) => sum + each, 0)).toBe(removes);
+			expect(Math.max(...removed)).toBeLessThanOrEqual(25);
+		}
+		expect(took).toEqual(statements);
+		expect(await ids("commands")).toHaveLength((count / 20) * 19 * 3);
+	});
+
+	it.each([
+		["SQLite", nodeSqliteDatabase],
+		["Postgres", pgliteDatabase],
+	] as const)("leaves the commands of one that is no longer deleted as they go (%s)", async (_name, kind) => {
+		let meanwhile: (() => Promise<void>) | undefined;
+		const { expiry, put, ids } = await open(kind, async (sql) => {
+			if (!sql.startsWith("DELETE")) return;
+			const now = meanwhile;
+			meanwhile = undefined;
+			await now?.();
+		});
+		await put("sandboxes", [{ id: "sbx_a", state: "deleted", createdAt: 1, runs: [] }]);
+		await put("commands", [
+			{ id: "cmd_a", sandboxId: "sbx_a", startedAt: 1 },
+			{ id: "cmd_b", sandboxId: "sbx_b", startedAt: 1 },
+		]);
+		meanwhile = () => put("sandboxes", [{ id: "sbx_a", state: "running", createdAt: 1, runs: [{ from: 50 }] }]);
+		expect(await commandsBefore(expiry, 100)).toEqual([1]);
+		expect(await ids("commands")).toEqual(["cmd_a"]);
+	});
+
 	it("bounds a batch by its bytes too", async () => {
 		const { expiry, put, ids } = await open();
 		await put("sandboxes", [{ id: "sbx_a", state: "deleted", createdAt: 1, runs: [] }]);
@@ -247,7 +308,7 @@ describe("what a store removes past its time", () => {
 			"commands",
 			Array.from({ length: 6 }, (_, at) => ({ id: `cmd_${at}`, sandboxId: "sbx_a", stdout: "x".repeat(1_500_000) })),
 		);
-		expect(await commandsBefore(expiry, 100)).toEqual([2, 2, 2, 0]);
+		expect(await commandsBefore(expiry, 100)).toEqual([2, 2, 2]);
 		expect(await ids("commands")).toEqual([]);
 		await put(
 			"idempotency",
@@ -341,13 +402,13 @@ describe("what a store removes past its time", () => {
 					.join("; "),
 			),
 		);
-		expect(plans.filter((plan) => /SCAN (?!CONSTANT ROW)/.test(plan))).toEqual([]);
+		expect(plans.filter((plan) => /SCAN (?!CONSTANT ROW|\d+ CONSTANT ROWS?|sandbox\b|gone\b)/.test(plan))).toEqual([]);
 		expect(plans[0]).toContain("USING COVERING INDEX compute_api_records_commands_by_sandbox_");
-		// Prune commands batch uses the sandbox+startedAt index order directly without sorting remaining commands.
+		// A batch's commands are found in that index, sandbox by sandbox, without sorting those left.
 		const cmdPlan = plans.find(
 			(_, index) => seen[index]?.sql.includes("octet_length") && seen[index]?.sql.includes("sandboxId"),
 		);
-		expect(cmdPlan).toContain("USING INDEX compute_api_records_commands_by_sandbox_started");
+		expect(cmdPlan).toContain("SEARCH command USING INDEX compute_api_records_commands_by_sandbox_");
 		expect(cmdPlan).not.toContain("TEMP B-TREE FOR ORDER BY");
 	});
 
@@ -355,7 +416,11 @@ describe("what a store removes past its time", () => {
 		timeout: pgliteDatabase.testTimeoutMs,
 	}, async () => {
 		const { expiry, put, seen, driver } = await open(pgliteDatabase);
-		await put("sandboxes", [{ id: "sbx_a", state: "deleted", createdAt: 1, runs: [] }]);
+		await put("sandboxes", [
+			{ id: "sbx_a", state: "deleted", createdAt: 1, runs: [] },
+			// Enough that Postgres would rather seek than read them all.
+			...Array.from({ length: 400 }, (_, at) => ({ id: `sbx_b${at}`, state: "stopped", createdAt: 1, runs: [] })),
+		]);
 		await put(
 			"commands",
 			Array.from({ length: 100 }, (_, i) => ({
@@ -367,13 +432,16 @@ describe("what a store removes past its time", () => {
 		await driver.query("ANALYZE compute_api_records");
 		seen.length = 0;
 		const batch = await expiry.pruneCommandsOfDeleted("", 100);
+		const planOf = async ({ sql, params }: (typeof seen)[number]) =>
+			(await driver.query(`EXPLAIN (ANALYZE, FORMAT TEXT) ${sql}`, params))
+				.map((row) => String(row["QUERY PLAN"] ?? Object.values(row)[0]))
+				.join("\n");
 		expect(batch.removed).toBe(25);
 		const cmdQuery = seen.find((q) => q.sql.includes("octet_length") && q.sql.includes("sandboxId"));
 		expect(cmdQuery).toBeDefined();
-		const plan = (await driver.query(`EXPLAIN (ANALYZE, FORMAT TEXT) ${cmdQuery?.sql}`, cmdQuery?.params))
-			.map((row) => String(row["QUERY PLAN"] ?? Object.values(row)[0]))
-			.join("\n");
+		const plan = cmdQuery === undefined ? "" : await planOf(cmdQuery);
 		expect(plan).toContain("compute_api_records_commands_by_sandbox_started");
 		expect(plan).not.toMatch(/\bSort\b/);
+		for (const each of seen.splice(0)) expect(await planOf(each)).not.toContain("Seq Scan on compute_api_records");
 	});
 });

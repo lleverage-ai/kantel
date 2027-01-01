@@ -564,8 +564,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		},
 		authenticate: joining.authenticate,
 		async list(listOptions) {
-			const allocations = listOptions?.allocations !== false;
-			return Promise.all((await store.listHosts()).map((host) => view(host, allocations)));
+			return views.viewAll(await store.listHosts(), listOptions?.allocations !== false);
 		},
 		async get(hostId, getOptions) {
 			return view(await hostOf(hostId), getOptions?.allocations !== false);

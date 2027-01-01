@@ -213,8 +213,10 @@ export async function accountHostsSide(
 			stopped = why;
 		},
 		async microvms() {
-			const placed = await Promise.all((await hostStore.listHosts()).map((host) => hostStore.placementsOn(host.id)));
-			return placed.flat().flatMap((placement) => (placement.tier === "microvm" ? [placement.sandboxId] : []));
+			const placed = await hostStore.placementsOnHosts((await hostStore.listHosts()).map((host) => host.id));
+			return [...placed.values()]
+				.flat()
+				.flatMap((placement) => (placement.tier === "microvm" ? [placement.sandboxId] : []));
 		},
 		hosts: {
 			service,
