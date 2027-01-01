@@ -1,6 +1,6 @@
 ---
 title: Concepts
-description: "The words Kantel uses, each defined once: control plane, host, sandbox, type, stop, resume, fork, snapshot, saved snapshot, template, account, organisation, API key and proxy, and how they fit together."
+description: "The words Kantel uses, each defined once: control plane, host, sandbox, type, stop, pause, resume, fork, snapshot, saved snapshot, template, environment, account, organisation, API key, egress, grant and proxy, and how they fit together."
 sidebar:
   badge:
     text: Experimental
@@ -39,7 +39,8 @@ Both are driven through the same API, so moving work from one to the other doesn
 A sandbox is **created** from a base image or a saved snapshot, and runs until you stop it or it stops itself.
 
 - **Stop** shuts the sandbox down and keeps its disk. Running processes end.
-- **Resume** starts a stopped sandbox again from its disk.
+- **Pause** stops a microVM and keeps its memory as well as its disk, so its programs carry on where they left off. An isolate can't be paused.
+- **Resume** starts a stopped sandbox again from its disk, and a paused one from its memory.
 - **Fork** makes a new sandbox from a copy of an existing one, so you can prepare one sandbox and start many agents from it.
 - **Resume** also brings back a sandbox in `error`. **Recover** restarts the machine of one that has stopped answering, or that a resume couldn't bring back.
 - **Delete permanently** removes the sandbox and its snapshots. It can't be undone.
@@ -52,9 +53,13 @@ A **saved snapshot** is one you keep on purpose, under a name. It outlives the s
 
 ## Templates
 
-A **template** describes an environment rather than recording one: an image, a size, variables, a setup script and its network rules, in versions that never change once made. Kantel builds each version into a snapshot itself and keeps it as a cache, so sandboxes made from the template restore instead of booting, and when the template or its base image changes, Kantel builds it again. Templates are experimental, and on only where a deployment turns them on.
+A **template** describes a sandbox's starting point rather than recording one: an image, a size, variables, a setup script and its network rules, in versions that never change once made. Kantel builds each version into a snapshot itself and keeps it as a cache, so sandboxes made from the template restore instead of booting, and when the template or its base image changes, Kantel builds it again. Templates are experimental, and on only where a deployment turns them on.
 
-Use a template for an environment you want to reproduce and keep patched, and a saved snapshot for a particular state you can't easily script, such as a checkout at one commit with its build caches warm. They work together: start a sandbox from a template, do the slow work, and save the result.
+Use a template for a starting point you want to reproduce and keep patched, and a saved snapshot for a particular state you can't easily script, such as a checkout at one commit with its build caches warm. They work together: start a sandbox from a template, do the slow work, and save the result.
+
+## Environments
+
+An **environment** is a named set of what a sandbox gets when it starts: variables, secret files, git repositories and grants. Make one for each kind of work, such as `work` or `ci`, and give a sandbox one or several. A **protected variable** in one never enters the sandbox: it holds a placeholder, and Kantel's proxy puts the value into requests to the places you name.
 
 ## Accounts and organisations
 
@@ -63,6 +68,10 @@ Everyone has a **personal account**, and what you create is yours by default. An
 ## API keys
 
 An **API key** lets a program act for an account or an organisation without signing in. Each key has **scopes**, the actions it may take, so you can give a CI job a key that creates and deletes sandboxes but can't touch your organisation's settings. Kantel shows a key's secret once and keeps only its hash.
+
+## Egress
+
+**Egress** is what a sandbox sends out. An account's **egress policy** says what its sandboxes may reach: anything, only the domains it allows, or nothing. A **grant** allows or refuses requests to one domain on top of that, for an environment's sandboxes or for one sandbox, and can be for some methods or paths only. Where one rule allows a request and another denies it, it is refused. Each sandbox has an **egress log** of what it asked for and what was refused.
 
 ## The proxy
 

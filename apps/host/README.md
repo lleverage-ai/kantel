@@ -22,6 +22,38 @@ side is [packages/hosts](../../packages/hosts/README.md). To add a machine, see
 | `isolate-runtime` | `kantel-isolate`, in Rust ([README](isolate-runtime/README.md)) |
 | `install.sh` | The installer kantel.dev serves as `host.sh` |
 
+## Where things are
+
+`internal/agent` takes a call for either kind of sandbox and does what both need; `internal/microvm` does it to a VM. Each
+file's header says more.
+
+| Subject | `internal/agent` | `internal/microvm` |
+| --- | --- | --- |
+| The daemon, the connection and its calls | `host.go`, `conn.go`, `calls.go`, `operations.go`, `streams.go`, `tier.go`, `local.go` | `microvm.go` |
+| What the host is set up as, and says it can do | `config.go`, `facts.go` | `config.go` |
+| Making and forking a sandbox | `lifecycle.go`, `admission.go`, `making.go` | `create.go`, `origin.go`, `fork.go`, `captures.go` |
+| Starting, resuming, recovering | `lifecycle.go` | `resume.go`, `machine.go`, `identity.go`, `timings.go` |
+| Stopping, pausing, deleting | `lifecycle.go` | `stop.go`, `delete.go`, `spool.go` |
+| A sandbox that exits or stops answering, and the host's own restart | none | `exits.go`, `health.go`, `recovery.go` |
+| A sandbox's record and disk | none | `sandbox.go`, `disk.go` |
+| Moving to another host | `peersync.go`, `mesh.go` | `sandboxmove.go`, `sandboxmemory.go` |
+| Upgrading an isolate | `upgrade.go` | none: made as any sandbox is |
+| Room, sizes and memory | `capacity.go`, `memory.go`, `spoolmount.go` | `admission.go`, `sizes.go`, `memory.go` |
+| What is used, for graphs and cost | `usage.go`, `diskusage.go`, `processes.go` | `usage.go`, `diskusage.go` |
+| Commands | `commands.go` | `commands.go` |
+| Files | `files.go`, `fileparts.go`, `filestream.go` | `files.go` |
+| Changes inside a running guest, and what its agent can do | `inguest.go`, `env.go` | `guest.go`, `guestwait.go`, `guestreport.go` |
+| Egress, its certificates and protected variables | `egress.go`, `protect.go` | `egress.go`, `trust.go` |
+| Git signing | `signing.go`, `signingjournal.go` | `signing.go` |
+| Snapshots | `snapshots.go` | `snapshots.go`, `livesnapshot.go`, `snapshotroom.go`, `snapshotsize.go`, `snapfs.go`, `writewatch.go` |
+| Which CPU and runtime a snapshot's memory restores on | `templates.go` | `fingerprint.go` |
+| Templates, and the snapshots new sandboxes start from | `templates.go` | `templates.go`, `builder.go`, `rootfs.go`, `snapshotboot.go`, `shared.go`, `sizetemplates.go` |
+| Host images, and the one a sandbox is on | `images.go`, `imagesource.go` | `base.go` |
+| Sticky disks | `sticky.go` | `sticky.go`, `stickymap.go` |
+| Bundle and bucket mounts | `bundles.go`, `mounts.go` | `bundles.go`, `mounts.go` |
+| Disks, snapshots and templates fetched from the pool's other hosts | `peersync.go`, `holdings.go` | `stickysync.go`, `snapshotsync.go`, `templatesync.go`, `rootfssync.go` |
+| Running each VM's Firecracker confined | `confinement.go` | `machine.go` |
+
 ## One call, from the WebSocket to the guest
 
 A command in a sandbox arrives as `sandbox.exec`:

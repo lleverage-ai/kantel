@@ -32,7 +32,7 @@ func Program() *cli.Program {
 		Version:     Version,
 		Tagline:     "Kantel's sandboxes from a terminal or a coding agent.",
 		GlobalFlags: GlobalFlags,
-		Everyday: []string{"login", "new", "list", "info", "exec", "logs", "ssh", "push", "scp", "sync", "port expose", "desktop", "stop", "resume",
+		Everyday: []string{"login", "new", "list", "info", "exec", "logs", "ssh", "push", "scp", "sync", "port expose", "egress", "desktop", "stop", "resume",
 			"recover", "fork", "delete", "update"},
 		Groups: []cli.Group{
 			{Name: "sandbox", Summary: "Create, inspect, stop and delete sandboxes (the same as kantel new, list, info, stop…)"},
@@ -87,7 +87,7 @@ func Program() *cli.Program {
 		Hint:    Hint,
 		Prepare: nameSandboxes,
 		Instead: map[string]string{"shell": "ssh", "connect": "ssh", "run": "exec", "cp": "scp",
-			"commands": "ps"},
+			"commands": "ps", "pause": "stop --pause", "unpause": "resume"},
 		Complete: complete,
 		// The update notice (notice.go): a check started as a command starts, its line printed when it is done.
 		Before: beforeCommand,
