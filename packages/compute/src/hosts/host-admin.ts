@@ -27,7 +27,7 @@ import type { TemplateService } from "../templates/templates.ts";
 import type { Usage } from "../usage/usage.ts";
 import { randomId, randomSecret, sha256Hex } from "../util.ts";
 import type { GatewayWork } from "../work.ts";
-import { evacuationProgress } from "./evacuations.ts";
+import { evacuationProgress } from "./evacuation-outcomes.ts";
 import { isUpdating } from "./host-records.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import { type PoolRecords, poolOwnerOf } from "./pools.ts";

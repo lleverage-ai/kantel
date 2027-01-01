@@ -50,7 +50,8 @@ export { hostExitReason } from "./hosts/host-reports.ts";
 export { PLACEHOLDER_RATES, PROTECTED_VALUES_UNSUPPORTED } from "./service/ground.ts";
 export { BUCKET_CREDENTIALS_UNSUPPORTED } from "./service/sandbox-use.ts";
 export type { ComputeService, ComputeServiceOptions } from "./service-types.ts";
-export { AUTO_STOP_REASON, IDLE_STOP_REASON, SNAPSHOT_COPIES_EVERY_MS } from "./sweep.ts";
+export { AUTO_STOP_REASON, IDLE_STOP_REASON } from "./sweep/due-stops.ts";
+export { SNAPSHOT_COPIES_EVERY_MS } from "./sweep.ts";
 export { BASE_IMAGE_VERSIONS_LISTED } from "./templates/image-patching.ts";
 
 /**
