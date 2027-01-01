@@ -17,6 +17,12 @@ type SnapshotMeasurer interface {
 	MeasuredSnapshots(sandboxID string) ([]proto.SnapshotInfo, []proto.SharedBytes)
 }
 
+// snapshotFileReader is an optional Tier interface for snapshot file reads and listings that honour the call's context.
+type snapshotFileReader interface {
+	SnapshotFilesContext(ctx context.Context, id, path string) ([]proto.FileEntry, error)
+	SnapshotReadContext(ctx context.Context, id, path string, most int64) ([]byte, int64, error)
+}
+
 // listSnapshots is snapshot.list.
 func (h *Host) listSnapshots(_ context.Context, p proto.SnapshotParams) (any, error) {
 	var out []proto.SnapshotInfo
@@ -90,17 +96,22 @@ func (h *Host) deleteSnapshot(_ context.Context, p proto.SnapshotParams) (any, e
 }
 
 // listSnapshotFiles is snapshot.tree.
-func (h *Host) listSnapshotFiles(_ context.Context, p proto.SnapshotParams) (any, error) {
+func (h *Host) listSnapshotFiles(ctx context.Context, p proto.SnapshotParams) (any, error) {
 	t, err := h.tierOfSnapshot(p.SnapshotID)
 	if err != nil {
 		return nil, err
 	}
-	entries, err := t.SnapshotFiles(p.SnapshotID, p.Path)
+	var entries []proto.FileEntry
+	if r, ok := t.(snapshotFileReader); ok {
+		entries, err = r.SnapshotFilesContext(ctx, p.SnapshotID, p.Path)
+	} else {
+		entries, err = t.SnapshotFiles(p.SnapshotID, p.Path)
+	}
 	return pageOf(proto.FileList{Entries: entries}, p.FilePage), err
 }
 
 // readSnapshotFile is snapshot.read.
-func (h *Host) readSnapshotFile(_ context.Context, p proto.SnapshotParams) (any, error) {
+func (h *Host) readSnapshotFile(ctx context.Context, p proto.SnapshotParams) (any, error) {
 	t, err := h.tierOfSnapshot(p.SnapshotID)
 	if err != nil {
 		return nil, err
@@ -109,7 +120,15 @@ func (h *Host) readSnapshotFile(_ context.Context, p proto.SnapshotParams) (any,
 	if p.MaxBytes > 0 {
 		most = min(most, p.MaxBytes)
 	}
-	data, size, err := t.SnapshotRead(p.SnapshotID, p.Path, most)
+	var (
+		data []byte
+		size int64
+	)
+	if r, ok := t.(snapshotFileReader); ok {
+		data, size, err = r.SnapshotReadContext(ctx, p.SnapshotID, p.Path, most)
+	} else {
+		data, size, err = t.SnapshotRead(p.SnapshotID, p.Path, most)
+	}
 	if err != nil {
 		return nil, err
 	}

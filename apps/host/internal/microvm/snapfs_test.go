@@ -86,17 +86,17 @@ func TestSquashfsImageReadsLiteralNames(t *testing.T) {
 	if out, err := exec.Command("mksquashfs", src, image, "-no-progress", "-quiet").CombinedOutput(); err != nil {
 		t.Fatalf("mksquashfs: %v %s", err, out)
 	}
-	entries, found, err := imageList(image, "/app")
+	entries, found, err := imageList(context.Background(), image, "/app")
 	if err != nil || !found || len(entries) != 4 {
 		t.Fatalf("/app: %v %v %v", entries, found, err)
 	}
-	if entries, found, err := imageList(image, "/app/[slug]"); err != nil || !found || len(entries) != 1 || entries[0].name != "f" {
+	if entries, found, err := imageList(context.Background(), image, "/app/[slug]"); err != nil || !found || len(entries) != 1 || entries[0].name != "f" {
 		t.Errorf("/app/[slug]: %v %v %v", entries, found, err)
 	}
-	if _, found, err := imageList(image, "/nope"); err != nil || found {
+	if _, found, err := imageList(context.Background(), image, "/nope"); err != nil || found {
 		t.Errorf("/nope: %v %v", found, err)
 	}
-	got, err := imageRead(image, "/app/[ab].txt", dentry{})
+	got, err := imageRead(context.Background(), image, "/app/[ab].txt", dentry{}, 1<<20)
 	if err != nil || string(got) != "literal" {
 		t.Errorf("[ab].txt: %q %v", got, err)
 	}
@@ -139,7 +139,7 @@ func TestImageFormat(t *testing.T) {
 		}
 	}
 	// An image this host can't read is an error, never an empty directory.
-	_, found, err := imageList(filepath.Join(dir, "a.erofs"), "/etc")
+	_, found, err := imageList(context.Background(), filepath.Join(dir, "a.erofs"), "/etc")
 	var perr *proto.Error
 	if found || !errors.As(err, &perr) || perr.Code != proto.ErrUnsupported {
 		t.Errorf("erofs: found %v, err %v", found, err)
@@ -430,6 +430,150 @@ func TestListingsKeptAreBounded(t *testing.T) {
 	}
 }
 
+// Odd characters in paths (quotes, semicolons, newlines, carriage returns, NUL, <inode>) never split into extra debugfs
+// commands, and a fast symlink whose target mimics debugfs's batch prompt falls back cleanly without spoofing resolution.
+func TestSnapshotOddPathsAndSpoofedSymlink(t *testing.T) {
+	image := ext4Image(t, map[string]string{
+		"dir/semi;pwd/file":     "semi-img",
+		"dir/q\"name/file":      "quote-img",
+		"dir/bs\\name/file":     "bs-img",
+		"dir/<2>/file":          "angle-img",
+		"dir/nl\nname/file":     "nl-img",
+		"dir/cr\rname/file":     "cr-img",
+		"spoof/sub/hidden.txt":  "hidden",
+		"deep/a/b/c/from-image": "deep-img",
+	})
+	disk := ext4Image(t, map[string]string{
+		"root/dir/semi;pwd/disk": "semi-disk",
+		"root/dir/nl\nname/disk": "nl-disk",
+		"root/dir/cr\rname/disk": "cr-disk",
+		// Fast symlink (<60 bytes) whose target looks like a debugfs -f prompt for its ancestor.
+		"root/spoof": "-> x\ndebugfs: stat \"/root/spoof\"\nInode: 1",
+	})
+	m := layeredSnapshot(t, "snap1", disk, image)
+
+	for p, want := range map[string]string{
+		"/dir/semi;pwd/file":     "semi-img",
+		"/dir/semi;pwd/disk":     "semi-disk",
+		"/dir/q\"name/file":      "quote-img",
+		"/dir/bs\\name/file":     "bs-img",
+		"/dir/<2>/file":          "angle-img",
+		"/dir/nl\nname/file":     "nl-img",
+		"/dir/nl\nname/disk":     "nl-disk",
+		"/dir/cr\rname/file":     "cr-img",
+		"/dir/cr\rname/disk":     "cr-disk",
+		"/deep/a/b/c/from-image": "deep-img",
+	} {
+		got, _, err := m.SnapshotRead("snap1", p, 1<<20)
+		if err != nil || string(got) != want {
+			t.Errorf("%q: got %q (%v), want %q", p, got, err, want)
+		}
+	}
+	// A path with a newline that looks like a second command stays not_found and never runs another command.
+	if got, _, err := m.SnapshotRead("snap1", "/dir/x\"\nls /root\n\"/y", 1<<20); codeOf(err) != proto.ErrNotFound {
+		t.Errorf("newline injection path: got %q (%v), want not_found", got, err)
+	}
+	// A NUL byte can't name a file and is refused as not_found.
+	if _, _, err := m.SnapshotRead("snap1", "/dir/a\x00b", 1<<20); codeOf(err) != proto.ErrNotFound {
+		t.Errorf("NUL path read: %v, want not_found", err)
+	}
+	if _, err := m.SnapshotFiles("snap1", "/dir/a\x00b"); codeOf(err) != proto.ErrNotFound {
+		t.Errorf("NUL path list: %v, want not_found", err)
+	}
+	// The symlink at /root/spoof hides /spoof/sub/hidden.txt in the image even though its target mimics debugfs's prompt.
+	if got, _, err := m.SnapshotRead("snap1", "/spoof/sub/hidden.txt", 1<<20); codeOf(err) != proto.ErrNotFound {
+		t.Errorf("spoofed symlink path: got %q (%v), want not_found", got, err)
+	}
+}
+
+// debugfs and unsquashfs honour the caller's context deadline and stop immediately when output exceeds the bound.
+func TestSnapfsTimeoutsAndOutputBounds(t *testing.T) {
+	t.Run("debugfs output bound", func(t *testing.T) {
+		files := map[string]string{}
+		for i := range 200 {
+			files[fmt.Sprintf("root/many/file-%04d.txt", i)] = "x"
+		}
+		m := layeredSnapshot(t, "snap1", ext4Image(t, files), ext4Image(t, map[string]string{"a": "a"}))
+		prev := snapfsMaxOutput
+		snapfsMaxOutput = 512
+		t.Cleanup(func() { snapfsMaxOutput = prev })
+		_, err := m.SnapshotFiles("snap1", "/many")
+		if codeOf(err) != proto.ErrInvalid {
+			t.Fatalf("over output cap: got %v, want invalid", err)
+		}
+	})
+
+	t.Run("debugfs and unsquashfs context timeout", func(t *testing.T) {
+		bin := t.TempDir()
+		for _, tool := range []string{"debugfs", "unsquashfs"} {
+			script := filepath.Join(bin, tool)
+			if err := os.WriteFile(script, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		// Fake squashfs magic so imageList/imageRead dispatch to unsquashfs.
+		sqfs := filepath.Join(t.TempDir(), "image.sqfs")
+		if err := os.WriteFile(sqfs, append([]byte("hsqs"), make([]byte, 4096)...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		disk := filepath.Join(t.TempDir(), "disk.ext4")
+		if err := os.WriteFile(disk, make([]byte, 4096), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m := layeredSnapshot(t, "snap1", disk, sqfs)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		_, err := m.SnapshotFilesContext(ctx, "snap1", "/etc")
+		if codeOf(err) != proto.ErrTimeout {
+			t.Fatalf("debugfs timeout: got %v, want timeout", err)
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatalf("debugfs took %v after deadline", time.Since(start))
+		}
+
+		ctx2, cancel2 := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel2()
+		_, _, err = unsquashfsList(ctx2, sqfs, "/etc")
+		if codeOf(err) != proto.ErrTimeout {
+			t.Fatalf("unsquashfs list timeout: got %v, want timeout", err)
+		}
+
+		ctx3, cancel3 := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel3()
+		_, err = imageRead(ctx3, sqfs, "/etc/x", dentry{}, 1<<20)
+		if codeOf(err) != proto.ErrTimeout {
+			t.Fatalf("unsquashfs cat timeout: got %v, want timeout", err)
+		}
+	})
+
+	t.Run("unsquashfs output bound", func(t *testing.T) {
+		bin := t.TempDir()
+		// Emit 2 KiB of output regardless of arguments.
+		script := filepath.Join(bin, "unsquashfs")
+		if err := os.WriteFile(script, []byte("#!/bin/sh\nhead -c 2048 /dev/zero | tr '\\0' 'a'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		sqfs := filepath.Join(t.TempDir(), "image.sqfs")
+		if err := os.WriteFile(sqfs, append([]byte("hsqs"), make([]byte, 4096)...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		prev := snapfsMaxOutput
+		snapfsMaxOutput = 512
+		t.Cleanup(func() { snapfsMaxOutput = prev })
+		if _, _, err := unsquashfsList(context.Background(), sqfs, "/etc"); codeOf(err) != proto.ErrInvalid {
+			t.Fatalf("unsquashfs -lln over bound: got %v, want invalid", err)
+		}
+		if _, err := imageRead(context.Background(), sqfs, "/etc/x", dentry{}, 512); codeOf(err) != proto.ErrInvalid {
+			t.Fatalf("unsquashfs -cat over bound: got %v, want invalid", err)
+		}
+	})
+}
+
 // A page of a directory of 10,000 files, half of them the image's: the first, and any after it.
 func BenchmarkSnapshotDirectoryPage(b *testing.B) {
 	files := func(under, of string) map[string]string {
@@ -454,12 +598,28 @@ func BenchmarkSnapshotDirectoryPage(b *testing.B) {
 	}
 }
 
-// A small file read by its path, four directories down in the disk.
+// A small file read by its path, four directories down in the disk, and one in a 5,000-file directory of the image.
 func BenchmarkSnapshotRead(b *testing.B) {
-	m := layeredSnapshot(b, "snap1", ext4Image(b, map[string]string{"root/home/user/app/src/a.txt": "a"}), ext4Image(b, map[string]string{"home/user/x": ""}))
-	for range b.N {
-		if _, _, err := m.SnapshotRead("snap1", "/home/user/app/src/a.txt", 1<<20); err != nil {
-			b.Fatal(err)
+	b.Run("disk", func(b *testing.B) {
+		m := layeredSnapshot(b, "snap1", ext4Image(b, map[string]string{"root/home/user/app/src/a.txt": "a"}), ext4Image(b, map[string]string{"home/user/x": ""}))
+		b.ResetTimer()
+		for range b.N {
+			if _, _, err := m.SnapshotRead("snap1", "/home/user/app/src/a.txt", 1<<20); err != nil {
+				b.Fatal(err)
+			}
 		}
-	}
+	})
+	b.Run("image", func(b *testing.B) {
+		files := map[string]string{}
+		for i := range 5000 {
+			files[fmt.Sprintf("home/user/app/src/f-%05d.txt", i)] = "image"
+		}
+		m := layeredSnapshot(b, "snap1", ext4Image(b, map[string]string{"root/home/user/app/src/other.txt": "disk"}), ext4Image(b, files))
+		b.ResetTimer()
+		for range b.N {
+			if got, _, err := m.SnapshotRead("snap1", "/home/user/app/src/f-02500.txt", 1<<20); err != nil || string(got) != "image" {
+				b.Fatal(string(got), err)
+			}
+		}
+	})
 }
