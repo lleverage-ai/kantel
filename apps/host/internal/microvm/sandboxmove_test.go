@@ -113,6 +113,10 @@ func importTestSandboxWith(t *testing.T, from, to *Manager, id, version string, 
 func TestStoppedSandboxMovesToAnotherHost(t *testing.T) {
 	a, b := moveHost(t), moveHost(t)
 	s := stoppedTestSandbox(t, a, "sb1", "old")
+	fence := proto.SetUpFence{Fence: 7, At: 1000}
+	if err := a.TakeSetUpFence("sb1", "/home/user/.npmrc", fence, 0); err != nil {
+		t.Fatal(err)
+	}
 	exported, err := a.ExportSandbox(context.Background(), proto.SandboxExportParams{SandboxID: "sb1", Version: "mov_1"})
 	if err != nil {
 		t.Fatal(err)
@@ -177,9 +181,12 @@ func TestStoppedSandboxMovesToAnotherHost(t *testing.T) {
 		got.StickyDisks[0].DiskID != "sd1" || got.Imported != "mov_1" {
 		t.Fatalf("its record %+v", got)
 	}
+	if got := b.SetUpFence("sb1", "/home/user/.npmrc"); got != fence {
+		t.Fatalf("its set-up fence %+v, want %+v", got, fence)
+	}
 	var onDisk meta
 	raw, _ := os.ReadFile(filepath.Join(moved.dir, "meta.json"))
-	if err := json.Unmarshal(raw, &onDisk); err != nil || onDisk.Imported != "mov_1" || onDisk.State != proto.StateStopped {
+	if err := json.Unmarshal(raw, &onDisk); err != nil || onDisk.Imported != "mov_1" || onDisk.State != proto.StateStopped || onDisk.SetUpFences["/home/user/.npmrc"] != fence {
 		t.Fatalf("its meta.json %+v, %v", onDisk, err)
 	}
 	if left, _ := os.ReadDir(filepath.Join(b.cfg.Root, sandboxImportsDir)); len(left) != 0 {

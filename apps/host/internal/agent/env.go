@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/guest"
+	"github.com/lleverage-ai/kantel/apps/host/internal/isolate"
 	"github.com/lleverage-ai/kantel/apps/host/internal/microvm"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
@@ -129,16 +130,34 @@ func writeGuestEnv(ctx context.Context, t Tier, sandboxID string, env map[string
 	return nil
 }
 
+// fenceKeeper is a tier that keeps the set-up fences taken of each sandbox's paths in its record (microvm and isolate).
+type fenceKeeper interface {
+	SetUpFence(id, path string) proto.SetUpFence
+	TakeSetUpFence(id, path string, taken proto.SetUpFence, since int64) error
+}
+
+var _, _ fenceKeeper = (*microvm.Manager)(nil), (*isolate.Manager)(nil)
+
 // fencedWrite is a sandbox.files.write with a fence (an environment set-up's): writes to one path of one sandbox are
 // made one at a time, and one whose fence is below the highest taken for that path is dropped (answered fenced), so a
 // set-up's write delivered after a newer set-up's write of the same path never lands over it. A fence is taken only
 // once its write is made, so a dropped write means a newer one of that path landed. The guest's write isn't cancelled
 // with the call (a cancelled call would leave it running unordered): it runs to its own end, up to fencedWriteTimeout,
-// with the path's lock held, so the next write of the path waits for it.
+// with the path's lock held, so the next write of the path waits for it. The fence is kept with the sandbox's record before
+// the write is answered, for an agent that restarts and for the sandbox's next host.
 func (h *Host) fencedWrite(ctx context.Context, t Tier, p proto.FileParams, data []byte) (map[string]bool, error) {
 	f := h.fences.of(p.SandboxID, p.Path)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	now := time.Now()
+	since := now.Add(-fencesKept).UnixMilli()
+	keeper, keeps := t.(fenceKeeper)
+	if keeps {
+		// One from too long ago holds back no write that may still come.
+		if kept := keeper.SetUpFence(p.SandboxID, p.Path); kept.At >= since {
+			f.highest = max(f.highest, kept.Fence)
+		}
+	}
 	if p.Fence < f.highest {
 		return map[string]bool{"ok": true, "fenced": true}, nil
 	}
@@ -148,6 +167,12 @@ func (h *Host) fencedWrite(ctx context.Context, t Tier, p proto.FileParams, data
 		return nil, err
 	}
 	f.highest = p.Fence
+	if keeps {
+		if err := keeper.TakeSetUpFence(p.SandboxID, p.Path, proto.SetUpFence{Fence: p.Fence, At: now.UnixMilli()}, since); err != nil {
+			// The file is written and this run has its fence: only a restart before the next write would miss it.
+			h.logf("the set-up fence of a file of %s couldn't be kept: %v", p.SandboxID, err)
+		}
+	}
 	return map[string]bool{"ok": true}, nil
 }
 

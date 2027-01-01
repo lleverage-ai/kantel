@@ -75,6 +75,8 @@ type meta struct {
 	// Exported is the version of the last move that exported it from here (sandboxmove.go): only a delete of that
 	// export's copy (DeleteExported) removes it once moved.
 	Exported string `json:"exported,omitempty"`
+	// SetUpFences are the fences taken of its environment set-ups' files (TakeSetUpFence). Never changed in place.
+	SetUpFences proto.SetUpFences `json:"setUpFences,omitempty"`
 }
 
 type sandbox struct {

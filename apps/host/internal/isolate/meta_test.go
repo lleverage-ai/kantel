@@ -90,6 +90,25 @@ func TestSetEnvReplacesTheRecordedEnv(t *testing.T) {
 	}
 }
 
+// The fences taken of an isolate's set-up files are in meta.json, for an agent that restarts.
+func TestSetUpFencesAreKeptInMeta(t *testing.T) {
+	dir := t.TempDir()
+	m := &Manager{sandboxes: map[string]*sandbox{"iso_1": {meta: meta{ID: "iso_1"}, dir: dir}}}
+	for path, taken := range map[string]proto.SetUpFence{"/a": {Fence: 2, At: 10}, "/b": {Fence: 3, At: 20}} {
+		if err := m.TakeSetUpFence("iso_1", path, taken, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "meta.json"))
+	var saved meta
+	if err := json.Unmarshal(raw, &saved); err != nil || len(saved.SetUpFences) != 2 || saved.SetUpFences["/a"].Fence != 2 {
+		t.Fatalf("saved %s (%v)", raw, err)
+	}
+	if got := m.SetUpFence("iso_1", "/b"); got.Fence != 3 {
+		t.Fatalf("/b's fence is %+v", got)
+	}
+}
+
 // A stop that fails once its isolate is stopped says so, and so does a stop of one stopped already.
 func TestAFailedStopSaysItsIsolateIsStopped(t *testing.T) {
 	// Its record can't be written: its directory isn't there.
