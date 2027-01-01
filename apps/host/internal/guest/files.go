@@ -171,7 +171,11 @@ func (s *Server) deleteFile(w http.ResponseWriter, r *http.Request) {
 		err = os.Remove(path)
 	}
 	if err != nil {
-		fail(w, 500, err)
+		status := 500
+		if errors.Is(err, fs.ErrNotExist) {
+			status = 404
+		}
+		fail(w, status, err)
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
