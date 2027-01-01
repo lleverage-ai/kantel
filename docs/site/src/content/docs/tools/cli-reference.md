@@ -990,7 +990,7 @@ Add an environment to a sandbox that exists, last unless --position says otherwi
 kantel env attach <sandbox> <env> [flags]
 ```
 
-Its variables, protected variables and grants apply at once: new commands see them, and on a host that supports it so do new shells, while running processes keep what they started with. A running sandbox gets its secret files and repos now, a stopped one when it next runs. Attaching one the sandbox has already moves it to --position. A sandbox has at most 10. An API key needs the exec scope.
+New commands see its variables, and on a host that supports it so do new shells, while running processes keep what they started with. A running sandbox has its grants and protected variables once this answers, or is said to get them shortly where its host is slow or away. It gets its secret files and repos now, a stopped one when it next runs. Attaching one the sandbox has already moves it to --position. A sandbox has at most 10. An API key needs the exec scope.
 
 A sandbox's environments are in order: where two set the same variable, secret file or repo path, the later one wins, and the sandbox's own variables (kantel new -e K=V) win over them all. Their grants add up. In the table of them, SHADOWED is what of an environment a later one sets instead, PENDING says its secret files and repos are set up when the sandbox next runs, and POSITION is what kantel env attach --position takes.
 
@@ -1014,7 +1014,7 @@ Take an environment off a sandbox.
 kantel env detach <sandbox> <env> [flags]
 ```
 
-Its variables are worked out again without it, its protected variables stop resolving at once and its grants go. The secret files it wrote and the repos it cloned stay in the sandbox. An API key needs the exec scope.
+Its variables are worked out again without it. Its protected variables stop resolving and its grants go once this answers, or shortly after, as it says, where the sandbox's host is slow or away. The secret files it wrote and the repos it cloned stay in the sandbox. An API key needs the exec scope.
 
 ```sh
 # Take npm off a sandbox

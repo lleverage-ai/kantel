@@ -2753,7 +2753,7 @@ type SandboxEgress struct {
 	FollowCursor *string `json:"followCursor,omitempty"`
 	// Its own grants, on top of its environments'.
 	Grants []EgressGrant `json:"grants"`
-	// True while it runs and its host hasn't said it has its latest rules, so it may go by earlier ones: they are sent until the host has them. Otherwise absent, as from a Kantel from before this.
+	// True while its machine runs, or may (in `error`), and its host hasn't said it has its latest rules, so it may go by earlier ones: they are sent until the host has them. Otherwise absent, as from a Kantel from before this.
 	Pending            *bool                      `json:"pending,omitempty"`
 	ProtectedVariables []SandboxProtectedVariable `json:"protectedVariables"`
 	SandboxID          string                     `json:"sandboxId"`
@@ -2797,7 +2797,9 @@ type SandboxEnvironments struct {
 	// In order: where two set the same variable, file, repository path or Git signing key, the later one wins.
 	Environments []SandboxEnvironment `json:"environments"`
 	GitSigning   *SandboxGitSigning   `json:"gitSigning,omitempty"`
-	SandboxID    string               `json:"sandboxId"`
+	// True while its machine runs, or may (in `error`), and its host hasn't said it has the grants, protected variables and Git signing key these give it, so it may go by earlier ones: they are sent until the host has them. Otherwise absent, as from a Kantel from before this.
+	RulesPending *bool  `json:"rulesPending,omitempty"`
+	SandboxID    string `json:"sandboxId"`
 }
 
 // The host-side Git signing key active on a sandbox.
