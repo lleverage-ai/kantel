@@ -142,6 +142,8 @@ const (
 	// signingBuffer bounds what is kept, for the next batch, for the host to be connected again or for Kantel to say it is
 	// stored: past it records are dropped, never waited for.
 	signingBuffer = 1000
+	// signingText is the most bytes kept of a record's text, which a sandbox may have written: more than Kantel keeps.
+	signingText = 2048
 	// signingResend is how long a batch waits for its signing.ack before it is sent again on the same connection, Kantel
 	// having failed to store it. Longer than the answer takes through what holds a host's link for Kantel, which passes an
 	// ack on with the next heartbeat or so.
@@ -161,6 +163,9 @@ type keptSigning struct {
 // each until Kantel has stored it: what was signed while Kantel was away, or was lost with it, is what its owner can't
 // have seen. To a Kantel that doesn't acknowledge them (its welcome had no SigningAcks), one is done with once written. add
 // never blocks a signature: records past the buffer are dropped and counted.
+//
+// What is kept is on disk too (keepIn), for the host's next run to send: under the same IDs, so one Kantel had stored
+// without the host hearing of it stays one event.
 type signingBatcher struct {
 	// named and seq name each record (SigningRecord.ID): this run of the host, and the record's place in it.
 	named string
@@ -177,6 +182,8 @@ type signingBatcher struct {
 	batches int64
 	// dropped are those let go of for want of room since it was last said.
 	dropped int64
+	// journal is buf on disk, nil where it isn't kept there.
+	journal *signingJournal
 
 	kick chan struct{}
 	stop chan struct{}
@@ -192,8 +199,12 @@ func (b *signingBatcher) add(r proto.SigningRecord) {
 	defer b.mu.Unlock()
 	b.seq++
 	r.ID = fmt.Sprintf("%s-%d", b.named, b.seq)
+	r.Format, r.Committer, r.Reason = clipped(r.Format), clipped(r.Committer), clipped(r.Reason)
 	b.buf = append(b.buf, keptSigning{SigningRecord: r})
-	b.trim()
+	// One dropped as it is made, as a sandbox refused over and over has, writes nothing.
+	if gone := b.trim(); !slices.Contains(gone, r.ID) {
+		b.journal.say(signingLine{Kept: &r, Gone: gone})
+	}
 	unsent := 0
 	for _, k := range b.buf {
 		if k.batch == 0 {
@@ -208,8 +219,12 @@ func (b *signingBatcher) add(r proto.SigningRecord) {
 	}
 }
 
+// clipped is a record's text, as much of it as is kept.
+func clipped(s string) string { return s[:min(len(s), signingText)] }
+
 // trim drops the newest past the buffer, refusals first: a sandbox refused over and over doesn't push out what was signed.
-func (b *signingBatcher) trim() {
+// It answers the IDs of those it dropped.
+func (b *signingBatcher) trim() (gone []string) {
 	for len(b.buf) > signingBuffer {
 		at := len(b.buf) - 1
 		for i := at; i >= 0; i-- {
@@ -218,9 +233,11 @@ func (b *signingBatcher) trim() {
 				break
 			}
 		}
+		gone = append(gone, b.buf[at].ID)
 		b.buf = slices.Delete(b.buf, at, at+1)
 		b.dropped++
 	}
+	return gone
 }
 
 func (b *signingBatcher) run() {
@@ -312,11 +329,23 @@ func (b *signingBatcher) unsent(batch, dropped int64) {
 func (b *signingBatcher) acked(batch int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.buf = slices.DeleteFunc(b.buf, func(k keptSigning) bool { return batch > 0 && k.batch == batch })
+	var gone []string
+	b.buf = slices.DeleteFunc(b.buf, func(k keptSigning) bool {
+		stored := batch > 0 && k.batch == batch
+		if stored {
+			gone = append(gone, k.ID)
+		}
+		return stored
+	})
+	if len(gone) > 0 {
+		b.journal.say(signingLine{Gone: gone})
+	}
 }
 
+// close ends the sending, with what is left on disk as far as it can be.
 func (b *signingBatcher) close() {
 	b.once.Do(func() { close(b.stop) })
+	b.writeJournal()
 }
 
 // signingLink is the connection signing decisions go out on now, and whether Kantel acknowledges them there.
