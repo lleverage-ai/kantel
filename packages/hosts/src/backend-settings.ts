@@ -150,12 +150,12 @@ export function createBackendSettings(options: BackendSettingsOptions): BackendS
 					await call(sandboxId, HostMethods.signing, params, { hostId, ...onTaken(taken) });
 				},
 			},
-			async updateEnv(sandboxId, env) {
+			async updateEnv(sandboxId, env, taken) {
 				// A host from before it could has the sandbox take its new env with its next boot, which sends it.
 				const { hostId } = await tierOf(sandboxId);
 				if (!(await featuresOf(hostId)).includes(HOST_FEATURES.sandboxEnv)) return;
 				const params: HostEnvParams = { sandboxId, env: { ...env } };
-				await call(sandboxId, HostMethods.env, params, { hostId });
+				await call(sandboxId, HostMethods.env, params, { hostId, ...onTaken(taken) });
 			},
 			// Asked only of a host that promises a refresh is current when it answers (`mountsSync`): one with bucket mounts
 			// from before it would answer with whatever listing it had from the last few seconds.
