@@ -1391,6 +1391,134 @@ describe("an environment's items, changed at once", () => {
 	}
 });
 
+describe("a value taken away as the environment is changed beside it", () => {
+	const STANDING = 1_000;
+
+	/** A host's cache of a sandbox's protected values: what it last fetched, until it is told of a later version. */
+	function hostCache(api: ComputeApi, recorded: Recorded, sandboxId: string) {
+		let held: Awaited<ReturnType<ComputeApi["service"]["protectedTable"]>>;
+		return {
+			async fetch() {
+				held = await api.service.protectedTable(STUB_HOST_ID, sandboxId);
+				return held?.entries.map(({ name }) => name);
+			},
+			/** The names it still swaps in, once all it was sent has arrived. */
+			async swaps() {
+				await api.service.idle();
+				const told = recorded.secrets.filter((each) => each.sandboxId === sandboxId).map(({ version }) => version);
+				const stale = told.some((version) => version > (held?.version ?? 0));
+				return stale ? this.fetch() : held?.entries.map(({ name }) => name);
+			},
+		};
+	}
+
+	/** `store`, with `meanwhile` done once, just before the next write `collection` makes with `method`. */
+	function justBefore(store: ComputeStore, collection: "environments" | "sandboxes", method: "update" | "delete") {
+		let meanwhile: (() => Promise<unknown>) | undefined;
+		const own = store[collection] as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+		const write = own[method];
+		if (write === undefined) throw new Error(`No ${method}`);
+		own[method] = async (...args) => {
+			const first = meanwhile;
+			meanwhile = undefined;
+			await first?.();
+			return write(...args);
+		};
+		return (does: () => Promise<unknown>) => {
+			meanwhile = does;
+		};
+	}
+
+	/** As another gateway, its clock ahead, rotates a value and stops before it marks the sandboxes. */
+	const rotatedElsewhere = (store: ComputeStore, environmentId: string) =>
+		store.environments.update(environmentId, (current) => ({
+			...current,
+			secretsVersion: current.secretsVersion + 5,
+		}));
+
+	it("goes from the host when its variable turned protected as it was deleted", async () => {
+		const store = createMemoryStore();
+		const meanwhile = justBefore(store, "environments", "update");
+		const { api, tom, recorded } = setup({ store, secretsKey: KEY });
+		const environment = await tom.createEnvironment({ name: "work" });
+		await tom.setEnvironmentVariable(environment.id, "TOKEN", { value: "plain" });
+		let cache: ReturnType<typeof hostCache> | undefined;
+		meanwhile(async () => {
+			await tom.setEnvironmentVariable(environment.id, "TOKEN", { value: SECRET, protected: true, bindings: GITHUB });
+			const sandbox = await tom.createSandbox({ environment: environment.id, wait: true });
+			cache = hostCache(api, recorded, sandbox.id);
+			expect(await cache.fetch()).toEqual(["TOKEN"]);
+		});
+		await tom.deleteEnvironmentVariable(environment.id, "TOKEN");
+		expect(await cache?.swaps()).toEqual([]);
+	});
+
+	it("goes from the host when a sandbox was attached as a plain variable was set over it", async () => {
+		const store = createMemoryStore();
+		const meanwhile = justBefore(store, "environments", "update");
+		const { api, tom, recorded } = setup({ store, secretsKey: KEY });
+		await githubEnvironment(tom);
+		const later = await tom.createEnvironment({ name: "later" });
+		const sandbox = await tom.createSandbox({ environment: later.id, wait: true });
+		const cache = hostCache(api, recorded, sandbox.id);
+		meanwhile(async () => {
+			await tom.attachSandboxEnvironment(sandbox.id, { environment: "backend", position: 0 });
+			expect(await cache.fetch()).toEqual(["GH_TOKEN"]);
+		});
+		await tom.setEnvironmentVariable(later.id, "GH_TOKEN", { value: "plain" });
+		expect(await cache.swaps()).toEqual([]);
+	});
+
+	it("goes from the host when its environment is deleted as another gateway rotates it", async () => {
+		const store = createMemoryStore();
+		const meanwhile = justBefore(store, "environments", "delete");
+		const { api, tom, recorded } = setup({ store, secretsKey: KEY, now: () => STANDING });
+		const environment = await githubEnvironment(tom);
+		const sandbox = await tom.createSandbox({ environment: environment.id, wait: true });
+		const cache = hostCache(api, recorded, sandbox.id);
+		meanwhile(async () => {
+			await rotatedElsewhere(store, environment.id);
+			expect(await cache.fetch()).toEqual(["GH_TOKEN"]);
+		});
+		await tom.deleteEnvironment(environment.id);
+		expect(await cache.swaps()).toEqual([]);
+	});
+
+	it("goes from the host when its environment is detached as another gateway rotates it", async () => {
+		const store = createMemoryStore();
+		const meanwhile = justBefore(store, "sandboxes", "update");
+		const { api, tom, recorded } = setup({ store, secretsKey: KEY, now: () => STANDING });
+		const environment = await githubEnvironment(tom);
+		const sandbox = await tom.createSandbox({ environment: environment.id, wait: true });
+		await api.service.idle();
+		const cache = hostCache(api, recorded, sandbox.id);
+		meanwhile(async () => {
+			await rotatedElsewhere(store, environment.id);
+			expect(await cache.fetch()).toEqual(["GH_TOKEN"]);
+		});
+		await tom.detachSandboxEnvironment(sandbox.id, environment.id);
+		expect(await cache.swaps()).toEqual([]);
+	});
+
+	it("goes from the host when one attached over it as another gateway rotates it", async () => {
+		const store = createMemoryStore();
+		const meanwhile = justBefore(store, "sandboxes", "update");
+		const { api, tom, recorded } = setup({ store, secretsKey: KEY, now: () => STANDING });
+		const environment = await githubEnvironment(tom);
+		const over = await tom.createEnvironment({ name: "over" });
+		await tom.setEnvironmentVariable(over.id, "GH_TOKEN", { value: "plain" });
+		const sandbox = await tom.createSandbox({ environment: environment.id, wait: true });
+		await api.service.idle();
+		const cache = hostCache(api, recorded, sandbox.id);
+		meanwhile(async () => {
+			await rotatedElsewhere(store, environment.id);
+			expect(await cache.fetch()).toEqual(["GH_TOKEN"]);
+		});
+		await tom.attachSandboxEnvironment(sandbox.id, { environment: over.id });
+		expect(await cache.swaps()).toEqual([]);
+	});
+});
+
 describe("an environment's name", () => {
 	async function sqlStores() {
 		const database = await pgliteDatabase.open();
