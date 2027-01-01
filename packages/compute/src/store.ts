@@ -137,7 +137,6 @@ export type {
 	CountedHolder,
 	CountedSnapshot,
 	SavedForName,
-	SavedSnapshotDisk,
 	StoredSnapshot,
 } from "./store/snapshots.ts";
 export {

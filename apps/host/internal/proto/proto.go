@@ -142,8 +142,8 @@ const FeatureMaking = "making"
 const FeatureAdmissions = "admissions"
 
 // EventTaken is an event of a sandbox.egress, .env or .signing call: the host has the change, an egress's rules are in
-// force, and the answer waits only for the sandbox's guest. An egress's certificates the host sees to from then on, though
-// the call fails.
+// force, and the answer waits only for the sandbox's guest. The host sees to that from then on, though the call fails or
+// the host restarts.
 const EventTaken = "change.taken"
 
 // Event is a sandbox's change of state, or a streamed command's output.

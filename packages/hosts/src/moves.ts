@@ -5,7 +5,8 @@
  */
 import { upgradeOutcomeUnknown } from "@kantel/compute";
 import { type Clock, KantelError, placementError } from "@kantel/contracts";
-import type { OnHost } from "./checked-calls.ts";
+import { needsOf, refusalOf } from "./call-needs.ts";
+import { type OnHost, refusedFor } from "./checked-calls.ts";
 import type { LinkedCompute } from "./compute-link.ts";
 import type { ReliableHub } from "./host-calls.ts";
 import type { HostRoom } from "./host-room.ts";
@@ -24,7 +25,8 @@ import {
 	type HostMountStatus,
 	type HostSandbox,
 } from "./protocol.ts";
-import { admits, type HostStore, isLeftover, type PlacementRecord } from "./store.ts";
+import { offers } from "./reported-host.ts";
+import { admits, type HostRecord, type HostStore, isLeftover, type PlacementRecord } from "./store.ts";
 
 /**
  * A microVM's move to another host in its pool (`sandboxes.move`, docs/design/disk-store.md, "Moving a sandbox to
@@ -141,6 +143,13 @@ interface ChosenMove extends MoveId, MoveTarget {
 
 /** Whether a sandbox may move as its host last said it is: stopped, or running (`live`), or exited since. */
 const movable = (state: string, live: boolean) => state === "stopped" || (live && state === "running");
+
+/** Refuses a target that couldn't do what the sandbox is to start with there, as its start would be refused. */
+function requireBoots(target: HostRecord, input: Pick<MoveSandboxInput, "start">): void {
+	const { params } = input.start(target.facts?.features ?? []);
+	const unmet = needsOf(HostMethods.start, params).find((need) => !offers(target, need.feature));
+	if (unmet !== undefined) throw refusedFor(HostMethods.start, unmet, refusalOf(target.name, unmet));
+}
 
 export function createMoves(options: MovesOptions): Moves {
 	const { store, onHost, clock, log } = options;
@@ -270,6 +279,8 @@ export function createMoves(options: MovesOptions): Moves {
 		}
 		if (reached === "copy" || reached === "stop") {
 			const onStopped = await input.onStopping?.(target.id);
+			// What it boots with may have changed since its target was chosen: one that couldn't take it isn't worth a stop.
+			requireBoots(target, input);
 			// Fenced on the source by its first copy there: once a rollback has deleted that, a stop sent late (this
 			// gateway stalled as another settled the move and started it again) is refused, never stopping it.
 			// Kept, its memory is what its final export copies; a rollback resumes it from that where it was.

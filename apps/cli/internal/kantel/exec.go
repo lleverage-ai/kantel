@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"unicode/utf8"
 
@@ -250,7 +251,7 @@ func runFollowed(c *cli.Context, client *api.Client, sandboxID string, body api.
 		default:
 		}
 	}
-	c.Ctx, c.IO.Stdout, c.IO.Stderr = following, &pipeWriter{stdout, gone}, &pipeWriter{stderr, gone}
+	c.Ctx, c.IO.Stdout, c.IO.Stderr = following, &pipeWriter{w: stdout, gone: gone}, &pipeWriter{w: stderr, gone: gone}
 	defer func() {
 		signal.Stop(signals)
 		signal.Reset(syscall.SIGPIPE)
@@ -313,14 +314,18 @@ func endCommand(c *cli.Context, client *api.Client, sandboxID, commandID string)
 	}
 }
 
-// pipeWriter is an output whose reader may go away, which gone is then told.
+// pipeWriter is an output whose reader may go away, which gone is then told. The command's output and what kantel says of
+// a signal are written to it side by side: one at a time.
 type pipeWriter struct {
-	io.Writer
+	mu   sync.Mutex
+	w    io.Writer
 	gone func()
 }
 
 func (w *pipeWriter) Write(p []byte) (int, error) {
-	n, err := w.Writer.Write(p)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n, err := w.w.Write(p)
 	if err != nil {
 		w.gone()
 	}

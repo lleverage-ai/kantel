@@ -45,6 +45,20 @@ export function moveBegun(
 }
 
 /**
+ * What changes on a running sandbox as its move stops it for its final copy. Its start on its new host is from here: with
+ * an egress revision of its own, as any boot has, after every update its old host may have been sent as it was copied.
+ */
+export const stoppedForMove = (
+	latest: StoredSandbox,
+	moving: Moving,
+	{ to, egressRevision }: { readonly to: string; readonly egressRevision: number },
+): Partial<StoredSandbox> => ({
+	...machineLeft(latest),
+	egressRevision,
+	moving: { ...moving, phase: "stopping", to, egressRevision, signingVersion: latest.signingFloor },
+});
+
+/**
  * Whether a move keeps the memory its sandbox's commands run in, as its backend said before anything was copied, and
  * what they are killed saying where it restarts instead. Neither, of a stopped one: it has none.
  */

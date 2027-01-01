@@ -43,11 +43,6 @@ export type StoredSnapshot = Omit<computeSchema.Snapshot, "base" | "hosts" | "sa
 	readonly copying?: { readonly hostId: string; readonly at: number };
 } & SnapshotMadeOn;
 
-/** The fields of a saved snapshot `diskView` needs to attribute a host's snapshot bytes. */
-export type SavedSnapshotDisk = Pick<StoredSnapshot, "hostId" | "sandboxId" | "sandboxType" | "sizeBytes"> & {
-	readonly ref: string;
-};
-
 /** What of a saved snapshot, and of each host with its disk, its copies are counted by (`snapshot-copies.ts`). */
 export const COUNTED_SNAPSHOT_FIELDS = [
 	"id",
@@ -128,11 +123,8 @@ export interface SnapshotsStore {
 		where: { readonly accountId: string; readonly sandboxId?: string; readonly kind?: computeSchema.SnapshotKind },
 		options: { readonly limit: number; readonly after?: NewestCursor; readonly deleting?: boolean },
 	): Promise<NewestPage<StoredSnapshot>>;
-	/**
-	 * Non-deleting saved snapshots with a `ref`, projecting only the fields `diskView` needs so a host list reads them
-	 * once rather than once per host.
-	 */
-	listSavedSnapshotsForDisk(): Promise<SavedSnapshotDisk[]>;
+	/** The refs saved snapshots have, but those being deleted; of `refs` alone, where given. */
+	savedRefs(refs?: readonly string[]): Promise<Set<string>>;
 	/** A page of the ready saved snapshots with their disks' holders, oldest first from `after`, and where the next begins. */
 	countedSnapshotsPage(page: {
 		readonly limit: number;
@@ -287,19 +279,13 @@ export function memorySnapshots(
 					(page.deleting === true || record.state !== "deleting"),
 				page,
 			),
-		async listSavedSnapshotsForDisk() {
-			const found: SavedSnapshotDisk[] = [];
-			for (const record of snapshots.records.values()) {
-				if (record.kind !== "saved" || record.state === "deleting" || record.ref === undefined) continue;
-				found.push({
-					ref: record.ref,
-					...(record.hostId === undefined ? {} : { hostId: record.hostId }),
-					...(record.sandboxId === undefined ? {} : { sandboxId: record.sandboxId }),
-					sandboxType: record.sandboxType,
-					...(record.sizeBytes === undefined ? {} : { sizeBytes: record.sizeBytes }),
-				});
-			}
-			return found;
+		async savedRefs(refs) {
+			const wanted = refs && new Set(refs);
+			return new Set(
+				recordsOf(snapshots).flatMap(({ kind, state, ref }) =>
+					kind === "saved" && state !== "deleting" && ref !== undefined && wanted?.has(ref) !== false ? [ref] : [],
+				),
+			);
 		},
 		async countedSnapshotsPage({ limit, after = 0 }) {
 			const page = counted((record, seq) => record.state === "ready" && seq > after).slice(0, limit);

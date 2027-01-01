@@ -3,7 +3,7 @@
  * record of, stored and held, then booted. The API's handlers and the GitHub runner broker call the same functions.
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
-import { isKantelError, KantelError } from "@kantel/contracts";
+import { isKantelError, KantelError, sandboxNameEnding } from "@kantel/contracts";
 import type { AccountFence } from "./account-fence.ts";
 import { actingAccount, encodeGrantee, type Principal, requireScope } from "./auth.ts";
 import type { SandboxBackend, SandboxTemplateBoot } from "./backend.ts";
@@ -408,10 +408,10 @@ export function createCreates(options: CreatesOptions): Creates {
 			}
 			const name =
 				body.name === undefined
-					? `${source.name}-fork-${randomSlug(4)}`
+					? sandboxNameEnding(source.name, `-fork-${randomSlug(4)}`)
 					: count === 1
 						? body.name
-						: `${body.name}-${index + 1}`;
+						: sandboxNameEnding(body.name, `-${index + 1}`);
 			return {
 				...newRecord(principal, source.accountId, name),
 				type,
