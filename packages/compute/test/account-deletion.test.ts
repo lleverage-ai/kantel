@@ -753,6 +753,100 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 		expect(order.filter((each) => each.startsWith("revoked"))).toEqual(["revoked host_own"]);
 	});
 
+	/**
+	 * Ann with a saved snapshot on `host` she has just deleted, which is away, and a host of her own. A host's calls fail
+	 * while it is away, and for good once it is revoked, as its credential is refused from then on.
+	 */
+	async function snapshotLeftOn(host: "host_own" | typeof STUB_HOST_ID) {
+		const store = await make();
+		const clock = { at: Date.UTC(2026, 0, 1) };
+		const stub = createStubBackend();
+		const away = new Set<string>([host]);
+		const revoked = new Set<string>();
+		const disk = new Set(["host_own/ks_one", `${STUB_HOST_ID}/ks_one`]);
+		const order: string[] = [];
+		let personal = "";
+		const backend: SandboxBackend = {
+			...stub,
+			capabilities: async () => {
+				const base = await stub.capabilities();
+				const [known] = base.hosts;
+				if (known === undefined || personal === "" || revoked.has("host_own")) return base;
+				const own = { ...known, id: "host_own", connected: !away.has("host_own"), accountId: personal };
+				return { ...base, hosts: [...base.hosts, own] };
+			},
+			deleteSnapshot: async (ref) => {
+				const [on = ""] = ref.split("/");
+				if (away.has(on) || revoked.has(on)) throw new KantelError("unavailable", "The host isn't connected");
+				if (!disk.delete(ref)) throw new KantelError("not_found", "No such snapshot");
+				order.push(`deleted ${ref}`);
+			},
+			joinedHosts: whole({
+				update: async () => undefined,
+				revoke: async (hostId) => {
+					revoked.add(hostId);
+					order.push(`revoked ${hostId}`);
+				},
+			}),
+		};
+		const { api, ann } = setup(backend, { store, accountHosts: true, now: () => clock.at++ });
+		const sandbox = await ann.createSandbox({ type: "microvm", autoStopMinutes: null, wait: true });
+		const { id } = await ann.saveSnapshot({ name: "one", sandboxId: sandbox.id });
+		await store.snapshots.update(id, (current) => ({ ...current, ref: "ks_one", hostId: host }));
+		await ann.deleteSandbox(sandbox.id);
+		personal = sandbox.accountId;
+		await ann.deleteSnapshot(id);
+		await ann.deleteCaller();
+		/** The deletion's next pass, `ms` from now. */
+		const pass = async (ms: number) => {
+			clock.at += ms;
+			await api.service.runDuties();
+			await api.service.idle();
+		};
+		return { store, away, order, pass, left: () => store.snapshots.get(id) };
+	}
+
+	it("keeps an away host's credential until the account's snapshots are deleted from it", async () => {
+		const { store, away, order, pass, left } = await snapshotLeftOn("host_own");
+		await pass(60 * 60_000);
+		expect(order).toEqual([]);
+		expect(await store.deletions.get("usr_ann")).toMatchObject({
+			stage: "running",
+			lastError: expect.stringContaining("snapshots"),
+		});
+		expect(await left()).toMatchObject({ state: "deleting", ref: "ks_one" });
+		away.clear();
+		await pass(60 * 60_000);
+		expect(order).toEqual(["deleted host_own/ks_one", "revoked host_own"]);
+		expect(await left()).toBeUndefined();
+	});
+
+	it("revokes an account's host after a day though a snapshot is still there, and keeps no record of it", async () => {
+		const { store, away, order, pass, left } = await snapshotLeftOn("host_own");
+		await pass(23 * 60 * 60_000);
+		expect(order).toEqual([]);
+		await pass(2 * 60 * 60_000);
+		expect(order).toEqual(["revoked host_own"]);
+		// Its machine is back, and its person's to wipe: nothing can be asked of it.
+		away.clear();
+		await pass(60 * 60_000);
+		expect(order).toEqual(["revoked host_own"]);
+		expect(await left()).toBeUndefined();
+		expect((await store.deletions.get("usr_ann"))?.stage).toBe("done");
+	});
+
+	it("waits for no shared host, whose snapshots stay on record past the account until they are deleted", async () => {
+		const { store, away, order, pass, left } = await snapshotLeftOn(STUB_HOST_ID);
+		expect(order).toEqual(["revoked host_own"]);
+		await pass(60 * 60_000);
+		expect((await store.deletions.get("usr_ann"))?.stage).toBe("done");
+		expect(await left()).toMatchObject({ state: "deleting", ref: "ks_one" });
+		away.clear();
+		await pass(60 * 60_000);
+		expect(order).toEqual(["revoked host_own", `deleted ${STUB_HOST_ID}/ks_one`]);
+		expect(await left()).toBeUndefined();
+	});
+
 	it("joins no host with a token whose account has closed", async () => {
 		const store = await make();
 		const { ann } = setup(undefined, { store });

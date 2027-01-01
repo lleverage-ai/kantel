@@ -9,7 +9,7 @@ import type { DiskHolders } from "./disk-holders.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import { createSnapshotCopyKeeping, type SnapshotCopyKeeping } from "./snapshot-copy-keeping.ts";
 import { createSnapshotExpiry, type SnapshotExpiry } from "./snapshot-expiry.ts";
-import { hostRef, refHost, refId } from "./snapshot-refs.ts";
+import { hostRef, recordedHost, refHost, refId } from "./snapshot-refs.ts";
 import { createSnapshotSizes, type SnapshotSizes } from "./snapshot-sizes.ts";
 import type { ComputeStore, SavedForName, StoredSandbox, StoredSnapshot } from "./store.ts";
 import type { GatewayWork } from "./work.ts";
@@ -58,15 +58,15 @@ export interface SnapshotBytes extends SnapshotCopyKeeping, SnapshotSizes, Pick<
 	admitSave(snapshot: StoredSnapshot, terms: SaveTerms): Promise<readonly StoredSnapshot[]>;
 	adopt(snapshotId: string, depend: () => Promise<void>, undo: () => Promise<void>): Promise<boolean>;
 	deletedMeanwhile(): KantelError;
-	forgetSnapshot(snapshot: StoredSnapshot): Promise<void>;
 	/**
 	 * Deletes a snapshot unless its sandbox names it as its newest, and answers whether it did: it is gone to every caller
 	 * from then on, and its record stays, settling, until its bytes are deleted (`releaseBytes`).
 	 */
 	deleteUnnamed(snapshot: StoredSnapshot): Promise<boolean>;
 	/**
-	 * Deletes a snapshot of a sandbox or account that is being deleted, whatever names it, without waiting for its host:
-	 * its record stays, settling, until its bytes are deleted (`releaseBytes`), and keeps nothing its people wrote.
+	 * Deletes a snapshot of a sandbox that is lost, or of a sandbox or account being deleted, whatever names it, without
+	 * waiting for its host: its record stays, settling, until its bytes are deleted (`releaseBytes`), and keeps nothing
+	 * its people wrote.
 	 */
 	deleteForGood(snapshotId: string): Promise<void>;
 	/** Deletes a settling snapshot's bytes, then its record. False: its host couldn't, and the sweep will try again. */
@@ -78,11 +78,11 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 	const { store, backend, diskHolders } = options;
 
 	/**
-	 * The host a snapshot's bytes are on: its ref's (`<hostId>/<id>`, a host backend's), else its sandbox's while that
-	 * is placed. Undefined when neither says.
+	 * The host a snapshot's bytes are on: its record's (`recordedHost`), else, for one that says none, its sandbox's while
+	 * that is placed. Undefined when neither says.
 	 */
 	async function hostOfSnapshot(snapshot: StoredSnapshot): Promise<string | undefined> {
-		const named = snapshot.hostId ?? (snapshot.ref === undefined ? undefined : refHost(snapshot.ref));
+		const named = recordedHost(snapshot);
 		if (named !== undefined) return named;
 		if (snapshot.sandboxId === undefined) return undefined;
 		return (await store.sandboxes.get(snapshot.sandboxId))?.hostId;
@@ -97,15 +97,6 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 		if (snapshot.memory) return true;
 		if (snapshot.ref === undefined) return false;
 		return (await store.snapshots.list({ ref: snapshot.ref, memory: true })).length > 0;
-	}
-
-	/**
-	 * Deletes a snapshot's record. One that holds memory first passes that on to every other record of its bytes (a save
-	 * made before saves kept the flag says no), so none of them stops saying so once it is gone.
-	 */
-	async function forgetSnapshot(snapshot: StoredSnapshot): Promise<void> {
-		await passMemoryOn(snapshot);
-		await store.snapshots.delete(snapshot.id);
 	}
 
 	async function deleteUnnamed(snapshot: StoredSnapshot): Promise<boolean> {
@@ -123,6 +114,10 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 		if (settled !== undefined) await releaseBytes(settled);
 	}
 
+	/**
+	 * Before a snapshot's record goes: one that holds memory passes that on to every other record of its bytes (a save made
+	 * before saves kept the flag says no), so none of them stops saying so once it is gone.
+	 */
 	async function passMemoryOn(snapshot: StoredSnapshot): Promise<void> {
 		if (snapshot.memory && snapshot.ref !== undefined) {
 			for (const other of await store.snapshots.list({ ref: snapshot.ref, memory: false })) {
@@ -195,7 +190,11 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 
 	const copies = createSnapshotCopyKeeping({ ...options, hostOfSnapshot, holdsMemory });
 	const sizes = createSnapshotSizes({ ...options, hostOfSnapshot });
-	const { expireSnapshots, settling, withdrawSave } = createSnapshotExpiry({ ...options, releaseBytes });
+	const { expireSnapshots, settling, withdrawSave } = createSnapshotExpiry({
+		...options,
+		hostOfSnapshot,
+		releaseBytes,
+	});
 
 	/**
 	 * Makes something depend on an existing snapshot (the model in `snapshot-expiry.ts`): `depend` writes the dependency,
@@ -256,7 +255,6 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 		admitSave,
 		adopt,
 		deletedMeanwhile,
-		forgetSnapshot,
 		deleteUnnamed,
 		deleteForGood,
 		releaseBytes,

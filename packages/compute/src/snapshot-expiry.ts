@@ -28,7 +28,7 @@
  * A settling record is for its bytes alone: to every caller, and for its name and its place, the snapshot has gone.
  */
 import { type BackendHost, SNAPSHOT_KEEP_FEATURE } from "./backend.ts";
-import type { SnapshotBytesOptions } from "./snapshot-bytes.ts";
+import type { SnapshotBytes, SnapshotBytesOptions } from "./snapshot-bytes.ts";
 import type { StoredSnapshot } from "./store.ts";
 import { randomId } from "./util.ts";
 
@@ -59,12 +59,9 @@ export interface SnapshotExpiry {
 }
 
 export function createSnapshotExpiry(
-	options: Omit<SnapshotBytesOptions, "hosts" | "diskHolders"> & {
-		/** Deletes a settling record's bytes and then the record; false, the record kept, where they couldn't be yet. */
-		readonly releaseBytes: (snapshot: StoredSnapshot) => Promise<boolean>;
-	},
+	options: Omit<SnapshotBytesOptions, "hosts" | "diskHolders"> & Pick<SnapshotBytes, "hostOfSnapshot" | "releaseBytes">,
 ): SnapshotExpiry {
-	const { store, backend, now, releaseBytes } = options;
+	const { store, backend, now, hostOfSnapshot, releaseBytes } = options;
 	const { closed, keepGoing } = options.work;
 
 	/** When `expireSnapshots` last began a pass. */
@@ -76,18 +73,11 @@ export function createSnapshotExpiry(
 
 	/**
 	 * Whether the host a snapshot's bytes are on keeps a copy of its own for every save (`snapshot.keep`), so nothing
-	 * there ever shares the snapshot's ref. The host is its ref's (`<hostId>/<id>`), else its sandbox's. One that can't be
-	 * told doesn't.
+	 * there ever shares the snapshot's ref. One that can't be told (`hostOfSnapshot`) doesn't.
 	 */
 	async function keepsCopies(snapshot: StoredSnapshot, hosts: ReadonlyMap<string, BackendHost>): Promise<boolean> {
 		if (snapshot.ref === undefined) return false;
-		const slash = snapshot.ref.indexOf("/");
-		const hostId =
-			slash > 0
-				? snapshot.ref.slice(0, slash)
-				: snapshot.sandboxId === undefined
-					? undefined
-					: (await store.sandboxes.get(snapshot.sandboxId))?.hostId;
+		const hostId = await hostOfSnapshot(snapshot);
 		const host = hostId === undefined ? undefined : hosts.get(hostId);
 		// A backend's own hosts that say nothing of features (the stub) keep copies when the backend does.
 		return host !== undefined && (host.features === undefined || host.features.includes(SNAPSHOT_KEEP_FEATURE));

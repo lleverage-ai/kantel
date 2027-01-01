@@ -6,7 +6,7 @@ import type { SandboxBackend } from "../src/backend.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { RETIRE_LEASE_MS, SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
 import { createMemoryStore } from "../src/store.ts";
-import { createStubBackend } from "../src/stub-backend.ts";
+import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { BASE_URL, failure, opened, PEOPLE } from "./service-fixture.ts";
 import { withoutKeep } from "./snapshot-fixture.ts";
 
@@ -20,7 +20,7 @@ describe("snapshot expiry", () => {
 		const stub = createStubBackend();
 		const released: string[] = [];
 		const failing = { deletes: false };
-		const backend: SandboxBackend = {
+		const backend: { -readonly [part in keyof SandboxBackend]: SandboxBackend[part] } = {
 			...(options.oldHost === true ? withoutKeep(stub) : stub),
 			deleteSnapshot: async (ref) => {
 				if (failing.deletes) throw new KantelError("unavailable", "The host is away");
@@ -55,7 +55,7 @@ describe("snapshot expiry", () => {
 			await sweep();
 		};
 		const refOf = async (id: string) => (await store.snapshots.get(id))?.ref;
-		return { store, api, tom, clock, sweep, expire, released, failing, refOf };
+		return { backend, store, api, tom, clock, sweep, expire, released, failing, refOf };
 	}
 
 	it("deletes automatic snapshots past their time, keeping a sandbox's newest, a save's copy and shared bytes", async () => {
@@ -279,6 +279,30 @@ describe("snapshot expiry", () => {
 		await expire();
 		expect((await store.snapshots.get(old.id))?.state).toBe("ready");
 		expect(released).toEqual([]);
+	});
+
+	it.each([
+		{ taken: "one that keeps copies", oldHost: false, gone: true },
+		{ taken: "one that can't", oldHost: true, gone: false },
+	])("goes by the host a snapshot was taken on, not its sandbox's since: $taken", async ({ oldHost, gone }) => {
+		const { backend, store, tom, expire, released } = expiring({ oldHost });
+		// The other host is the other kind.
+		const { capabilities } = backend;
+		const features = (await createStubBackend().capabilities()).hosts[0]?.features;
+		backend.capabilities = async () => {
+			const known = await capabilities();
+			const other = known.hosts.map((host) => ({ ...host, id: "host_other", features: oldHost ? features : [] }));
+			return { ...known, hosts: [...known.hosts, ...other] };
+		};
+		const { id: sandboxId } = await tom.createSandbox({ autoStopMinutes: null, wait: true });
+		const { id } = await tom.takeSnapshot(sandboxId, {});
+		await tom.takeSnapshot(sandboxId, {});
+		// Named by its ID alone, as a host that syncs snapshots names one taken by hand.
+		await store.snapshots.update(id, (current) => ({ ...current, ref: "ks_one", hostId: STUB_HOST_ID }));
+		await store.sandboxes.update(sandboxId, (current) => ({ ...current, hostId: "host_other" }));
+		await expire();
+		expect((await store.snapshots.get(id))?.state).toBe(gone ? undefined : "ready");
+		expect(released.includes(`${STUB_HOST_ID}/ks_one`)).toBe(gone);
 	});
 
 	it("keeps the snapshot a sandbox is made from only until it is placed", async () => {

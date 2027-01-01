@@ -7,7 +7,7 @@ import type { SnapshotCopies } from "./backend.ts";
 import { diskSyncOf } from "./capabilities.ts";
 import type { SnapshotBytes, SnapshotBytesOptions } from "./snapshot-bytes.ts";
 import { COPY_RETRY_MS, type CopyHost, copyTarget, keepingCopies, SNAPSHOT_COPIES } from "./snapshot-copies.ts";
-import { refHost, refId } from "./snapshot-refs.ts";
+import { recordedHost, refHost, refId } from "./snapshot-refs.ts";
 import { fullSize } from "./snapshot-sizes.ts";
 import {
 	diskHolderId,
@@ -112,8 +112,7 @@ export function createSnapshotCopyKeeping(
 	): Promise<void> {
 		const missing: string[] = [];
 		for (const snapshot of snapshots) {
-			if (snapshot.hostId !== undefined || (snapshot.ref !== undefined && refHost(snapshot.ref) !== undefined))
-				continue;
+			if (recordedHost(snapshot) !== undefined) continue;
 			if (snapshot.sandboxId === undefined || cache.has(snapshot.sandboxId)) continue;
 			missing.push(snapshot.sandboxId);
 		}
@@ -128,14 +127,9 @@ export function createSnapshotCopyKeeping(
 		snapshot: StoredSnapshot,
 		cache?: Map<string, string | undefined>,
 	): Promise<string | undefined> {
-		const named = snapshot.hostId ?? (snapshot.ref === undefined ? undefined : refHost(snapshot.ref));
-		if (named !== undefined) return named;
-		if (snapshot.sandboxId === undefined) return undefined;
-		if (cache !== undefined) {
-			await resolveSandboxHosts([snapshot], cache);
-			return cache.get(snapshot.sandboxId);
-		}
-		return hostOfSnapshot(snapshot);
+		if (cache === undefined) return hostOfSnapshot(snapshot);
+		await resolveSandboxHosts([snapshot], cache);
+		return recordedHost(snapshot) ?? (snapshot.sandboxId === undefined ? undefined : cache.get(snapshot.sandboxId));
 	}
 
 	/** Adds `size` for `ref` on `hostId` into `usage`, keeping the largest full size seen for `ref` on that host. */

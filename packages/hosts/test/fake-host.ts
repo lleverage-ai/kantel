@@ -711,6 +711,13 @@ export class FakeHost {
 				this.snapshots.push({ id: snapshotId, sandboxId });
 				return answer({ id: snapshotId, sandboxId, sizeBytes: 0 });
 			}
+			case "snapshot.delete": {
+				const { snapshotId } = message.params as { snapshotId: string };
+				const kept = this.snapshots.filter((each) => each.id !== snapshotId);
+				if (kept.length === this.snapshots.length) return fail("not_found", "no such snapshot");
+				this.snapshots = kept;
+				return answer({ ok: true });
+			}
 			case "snapshot.list":
 				return answer({
 					snapshots: this.snapshots.filter((s) => params.sandboxId === "" || s.sandboxId === params.sandboxId),
