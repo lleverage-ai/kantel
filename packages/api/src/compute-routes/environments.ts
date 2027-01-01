@@ -216,7 +216,7 @@ export const deleteEnvironmentGitSigning = defineRoute({
 	tag: "environments",
 	summary: "Remove an environment's host-side Git signing key",
 	description: describe(
-		"Removes the environment's Git signing key and clears it from running sandboxes immediately.",
+		"Removes the environment's Git signing key and clears it from running sandboxes within seconds.",
 		scope("account:admin"),
 	),
 	params: EnvironmentPath,

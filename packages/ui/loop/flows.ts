@@ -354,6 +354,22 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a rename longer than Kantel takes is refused where it is typed, and one with capitals and spaces is taken",
+		story: "compute--sandboxes-page--default",
+		run: async (page) => {
+			await page.getByRole("button", { name: "Actions for api-server" }).press("Enter");
+			await page.getByRole("menuitem", { name: "Rename" }).press("Enter");
+			const field = page.getByLabel("New name for api-server");
+			await field.fill("a".repeat(64));
+			await field.press("Enter");
+			await page.getByRole("alert").getByText("Use up to 63 characters.").waitFor();
+			is("focus", await focused(page), "input New name for api-server");
+			await field.fill("API box 2");
+			await field.press("Enter");
+			await page.getByRole("link", { name: "API box 2", exact: true }).waitFor();
+		},
+	},
+	{
 		name: "a rename closed while it is on its way holds back another, and leaves that one open",
 		story: "compute--sandboxes-page--some-refused",
 		before: (page) => page.clock.install(),

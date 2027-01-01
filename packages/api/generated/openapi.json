@@ -8634,7 +8634,7 @@
 			"delete": {
 				"operationId": "deleteEnvironmentGitSigning",
 				"summary": "Remove an environment's host-side Git signing key",
-				"description": "Removes the environment's Git signing key and clears it from running sandboxes immediately. A key needs `account:admin`.",
+				"description": "Removes the environment's Git signing key and clears it from running sandboxes within seconds. A key needs `account:admin`.",
 				"tags": ["environments"],
 				"parameters": [
 					{

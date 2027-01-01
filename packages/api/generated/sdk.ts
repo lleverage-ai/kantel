@@ -4458,7 +4458,7 @@ export interface KantelClient {
 		body?: SetEnvironmentGitSigningBody,
 		options?: CallOptions,
 	): Promise<Environment>;
-	/** Remove an environment's host-side Git signing key. Removes the environment's Git signing key and clears it from running sandboxes immediately. A key needs `account:admin`. `DELETE /environments/{environmentId}/git-signing` */
+	/** Remove an environment's host-side Git signing key. Removes the environment's Git signing key and clears it from running sandboxes within seconds. A key needs `account:admin`. `DELETE /environments/{environmentId}/git-signing` */
 	deleteEnvironmentGitSigning(environmentId: string, options?: CallOptions): Promise<Environment>;
 	/** List an account's egress log. What the hosts' proxies let through or refused, newest first, for every sandbox the account has now that the caller could read one by one. Kantel keeps each sandbox's newest 1000. A key needs `account:read`. `GET /egress` */
 	listEgress(query?: ListEgressQuery, options?: CallOptions): Promise<EgressLog>;
