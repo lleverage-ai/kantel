@@ -215,6 +215,11 @@ func New(cfg Config, version string, log *slog.Logger) (*Host, error) {
 // confineVMs makes what starts the host's VMs' Firecrackers confined, and notes whether they are (Facts.VMsConfined):
 // nil when this machine can't, which is an error only with requireConfinedVMs.
 func (h *Host) confineVMs() (*fc.Confiner, error) {
+	if spool, _ := h.cfg.spool(); spool != "" {
+		if made, err := mountSpool(spool); !made {
+			h.log.Info("memory snapshots go to a spool without huge pages, so stops and forks that keep memory take longer", "dir", spool, "why", err)
+		}
+	}
 	confine, err := confiner(h.cfg, filepath.Join(h.cfg.Root, "vmm-trial"))
 	if err != nil {
 		if h.cfg.RequireConfinedVMs {
