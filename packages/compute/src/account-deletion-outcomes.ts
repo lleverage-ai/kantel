@@ -100,7 +100,7 @@ export const retiredUser = (job: StoredDeletion, current: StoredUser | undefined
 /**
  * Every personal account of someone being deleted: the one the deletion began with, the one a sign-in racing it would
  * make (`personalAccountIdOf`, written before the deletion was recorded, as one written after undid itself), and any
- * other their memberships name, one that has gone included: a membership outlives its account only while it is cleared.
+ * other their memberships name, one that has gone included: its memberships go just after it, in a pass that may fail.
  */
 export function personalAccountsOf(
 	job: Pick<StoredDeletion, "id" | "personalAccountId">,

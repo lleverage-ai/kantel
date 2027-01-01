@@ -65,7 +65,7 @@ carries out what it says.
 | What hosts report and ask | `host-reports.ts`, `host-answers.ts` | none: over the host's link |
 | Pools | `placement-pools.ts`, `host-pool-moves.ts` | `pools.ts` |
 | Accounts, members, invites | `account-fence.ts` | `accounts.ts` |
-| Deleting a person or an organisation: when each pass is made, and the order things go in | `account-deletion.ts`, `account-deletion-outcomes.ts`, `person-deletion.ts`, `organisation-deletion.ts`, `account-clearing.ts`, `still-owned.ts` | none: begun by `accounts.ts` |
+| Deleting a person or an organisation | `account-deletion.ts`, `account-deletion-outcomes.ts`, `person-deletion.ts`, `organisation-deletion.ts`, `account-clearing.ts`, `still-owned.ts` | none: begun by `accounts.ts` |
 | Leaving an organisation | `departures.ts`, `departure-outcomes.ts` | none: begun by `accounts.ts` |
 | Who is calling, API keys, device login | `auth.ts` | `credentials.ts`, `caller.ts` |
 | Events, webhooks, telemetry | `webhooks.ts`, `telemetry.ts` | `events.ts` |

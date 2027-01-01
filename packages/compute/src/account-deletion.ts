@@ -2,10 +2,11 @@
  * The deletion of a person or an organisation, and a member's departure from one: each written down first, then carried
  * on in passes that find only what is left, by any gateway, until nothing is.
  *
- * In what order, and why: whoever could act goes before what they could act on (`personPass`, `organisationPass`), then
- * all an account owns, its hosts after what only they can delete (`clearAccount`), and the record that says there is
- * something still to do after that. A first pass clears everything; a last, once writes already under way have landed,
- * clears what those left and checks that nothing is (`stillOwned`). Here is who makes a pass, when, and what follows one.
+ * The order, and why: whoever could act goes first, so nobody does while the rest goes (`personPass`,
+ * `organisationPass`); then what an account owns, its hosts after what only they can delete (`clearAccount`); and last
+ * the records a later pass finds its way by. A first pass clears everything; a last, once writes already under way have
+ * landed, clears what those left and checks that nothing is (`stillOwned`). Here is who makes a pass, when, and what
+ * follows one.
  */
 import { KantelError } from "@kantel/contracts";
 import { type AccountClearingOptions, createAccountClearing, type HoldDeletion } from "./account-clearing.ts";
