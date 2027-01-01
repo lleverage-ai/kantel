@@ -11,6 +11,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { pathToFileURL } from "node:url";
 import { computeSchema } from "@kantel/api";
+import { logFailure } from "@kantel/contracts/failure-log";
 import { API_KEY_PREFIX, type AuthenticatePerson, ensurePerson, keyForSecret, newApiKeySecret } from "./auth.ts";
 import type { SandboxBackend } from "./backend.ts";
 import { type ComputeApi, createComputeApi } from "./http.ts";
@@ -190,9 +191,12 @@ export async function startComputeServer(options: ComputeServerOptions = {}): Pr
 				}
 				const response = await api.fetch(request);
 				await send(outgoing, response ?? jsonResponse({ error: { code: "not_found", message: "No such route" } }, 404));
-			} catch {
+			} catch (error) {
+				// A client that went away part way isn't a failure of the server's.
+				if (gone.signal.aborted) return;
+				const message = `The server failed (${logFailure("a request", error)})`;
 				if (!outgoing.headersSent) {
-					await send(outgoing, jsonResponse({ error: { code: "unavailable", message: "The server failed" } }, 500));
+					await send(outgoing, jsonResponse({ error: { code: "unavailable", message } }, 500));
 				} else outgoing.destroy();
 			}
 		})();

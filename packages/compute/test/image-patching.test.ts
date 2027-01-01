@@ -6,6 +6,8 @@ import { type BootOptions, bootDroppedMemory, type SandboxBackend } from "../src
 import type { BaseImages } from "../src/base-status.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { CLAIM_LAPSED } from "../src/idempotency.ts";
+import { baseRoutes } from "../src/image-patching.ts";
+import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { HOST_BEHIND, HOST_LATEST, HOST_OLDEST, INDEX } from "./base-index-fixture.ts";
 import { forged } from "./forged.ts";
@@ -86,9 +88,15 @@ function versionedStub(ready?: () => void | Promise<void>) {
 	};
 }
 
-function setup(baseImages?: BaseImages, ready?: () => void | Promise<void>) {
-	const { backend, starts, prepared, calls, refuseStartWith } = versionedStub(ready);
+function setup(
+	baseImages?: BaseImages,
+	ready?: () => void | Promise<void>,
+	stub = versionedStub(ready),
+	store = createMemoryStore(),
+) {
+	const { backend, starts, prepared, calls, refuseStartWith } = stub;
 	const api = createComputeApi({
+		store,
 		backend,
 		authenticatePerson: async (request) => {
 			const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
@@ -157,6 +165,20 @@ describe("image patching on", () => {
 			security: true,
 		});
 		expect((await tom.getSandbox(sandbox.id)).base?.version).toBe(HOST_BEHIND);
+	});
+
+	it("says it from a gateway's first answer, whichever route that is", async () => {
+		const stub = versionedStub();
+		const store = createMemoryStore();
+		const sandbox = await setup(indexed, undefined, stub, store).tom.createSandbox({ wait: true });
+		// Answered as it is, by a gateway that has read no index yet.
+		const upgraded = await setup(indexed, undefined, stub, store).tom.upgradeSandbox(sandbox.id);
+		expect(upgraded.base).toEqual(sandbox.base);
+		expect(sandbox.base).toBeDefined();
+		expect(baseRoutes()).toEqual(
+			expect.arrayContaining(["getSandbox", "moveSandbox", "upgradeSandbox", "forkSandbox"]),
+		);
+		expect(baseRoutes()).not.toContain("getSandboxShapes");
 	});
 
 	it("keeps the base a sandbox's own host reports, without a boot, and nobody else's", async () => {

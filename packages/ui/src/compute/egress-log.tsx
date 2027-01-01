@@ -26,7 +26,7 @@ import {
 } from "./egress-filters.ts";
 import { type DenialFix, denialFixes, type LoggedEntry, type ProtectedVariableRow } from "./egress-overview.ts";
 import { ShowMore } from "./history.tsx";
-import { cellMono, TableFrame, table, td, th } from "./parts.tsx";
+import { cellMono, HeadHint, TableFrame, table, td, th } from "./parts.tsx";
 
 /** "412 B", or a dash for none. */
 const sizeText = (bytes: number): string => (bytes === 0 ? "–" : bytesText(bytes));
@@ -229,7 +229,10 @@ export function EgressLog({
 								Status
 							</th>
 							<th className={th} scope="col">
-								Swapped
+								<HeadHint label="Swapped">
+									The protected variables whose real value its host put in on the way out. The sandbox only ever holds a
+									placeholder.
+								</HeadHint>
 							</th>
 							<th className={`${th} text-right`} scope="col">
 								Sent, received

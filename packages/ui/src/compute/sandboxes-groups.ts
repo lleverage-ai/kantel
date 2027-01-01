@@ -87,26 +87,49 @@ export const skipped = ({ key, rows }: RowGroup<Sandbox>, row: number, failure: 
 /** How far before the end of the mounted rows scrolling asks for more, so scrolling feels continuous. */
 const SCROLL_AHEAD = "800px 0px";
 
+/** What scrolls `node` up and down as it is laid out now, or null for the window: a table whose page scrolls has none of its own. */
+function scrollerOf(node: HTMLElement): HTMLElement | null {
+	for (let box = node.parentElement; box !== null && box !== document.documentElement; box = box.parentElement) {
+		// A pixel of slack, as zoom and fractional sizes leave the scroll size a rounding over.
+		if (box.scrollHeight > box.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(box).overflowY)) return box;
+	}
+	return null;
+}
+
 /**
- * Calls `onNear` whenever the element the returned ref is on comes within `SCROLL_AHEAD` of its scroll container's
- * (or the window's) bottom, while `active` is true.
+ * Calls `onNear` whenever the element the returned ref is on comes within `SCROLL_AHEAD` of the bottom of what scrolls
+ * it, while `active` is true. `made`, what is mounted so far: once it changes, the element is looked at afresh.
  */
-function useScrollMore(active: boolean, onNear: () => void): (node: HTMLElement | null) => void {
+function useScrollMore(active: boolean, made: number, onNear: () => void): (node: HTMLElement | null) => void {
 	const [node, setNode] = useState<HTMLElement | null>(null);
 	const latest = useRef(onNear);
 	latest.current = onNear;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `made` has the element looked at again
 	useEffect(() => {
 		if (!active || node === null || typeof IntersectionObserver === "undefined") return;
-		const root = node.closest(".kt-side-scroll");
-		const observer = new IntersectionObserver(
-			(entries) => {
-				if (entries.some((entry) => entry.isIntersecting)) latest.current();
-			},
-			{ root, rootMargin: SCROLL_AHEAD },
-		);
-		observer.observe(node);
-		return () => observer.disconnect();
-	}, [active, node]);
+		let observer: IntersectionObserver | undefined;
+		let root: HTMLElement | null = null;
+		// The table scrolls, or under a short window its page does (`kt-table-fill`, base.css), so a resize can change which.
+		const watch = () => {
+			const scroller = scrollerOf(node);
+			if (observer !== undefined && scroller === root) return;
+			observer?.disconnect();
+			root = scroller;
+			observer = new IntersectionObserver(
+				(entries) => {
+					if (entries.some((entry) => entry.isIntersecting)) latest.current();
+				},
+				{ root, rootMargin: SCROLL_AHEAD },
+			);
+			observer.observe(node);
+		};
+		watch();
+		window.addEventListener("resize", watch, { passive: true });
+		return () => {
+			observer?.disconnect();
+			window.removeEventListener("resize", watch);
+		};
+	}, [active, made, node]);
 	return setNode;
 }
 
@@ -143,7 +166,7 @@ export function useRowGroups(
 			made: (current.key === resetKey ? current.made : FIRST_ROWS) + MORE_ROWS,
 		}));
 	}, [resetKey]);
-	const sentinelRef = useScrollMore(hasMore, showMore);
+	const sentinelRef = useScrollMore(hasMore, shownCount, showMore);
 
 	const groupOf = useRef(new Map<string, number>()).current;
 	const lastGroups = useRef<readonly RowGroup<Sandbox>[]>([]);

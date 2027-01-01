@@ -63,16 +63,16 @@ Created sbx_4kq9x2mt (first): microvm default, 20 GB disk, running.
 This is a microVM, a full Linux machine, because your host can run one. `--type isolate` asks for an [isolate](/sandboxes/types/) instead, which starts in milliseconds and does less. You can also press **New** on the console's **Sandboxes** page. Run commands in it, open a shell, and look at its desktop:
 
 ```sh
-kantel exec sbx_4kq9x2mt -- uname -a
-kantel ssh sbx_4kq9x2mt
-kantel desktop sbx_4kq9x2mt
+kantel exec first -- uname -a
+kantel ssh first
+kantel desktop first
 ```
 
 When you're done:
 
 ```sh
-kantel stop sbx_4kq9x2mt            # keep its disk
-kantel delete sbx_4kq9x2mt --yes    # or delete it for good
+kantel stop first            # keep its disk
+kantel delete first --yes    # or delete it for good
 ```
 
 ## Next

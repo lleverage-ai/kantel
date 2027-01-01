@@ -113,9 +113,9 @@ Created sbx_4kq9x2mt (first): microvm default, running.
 Run commands in it, open a shell, and look at its desktop:
 
 ```sh
-kantel exec sbx_4kq9x2mt -- uname -a
-kantel ssh sbx_4kq9x2mt
-kantel desktop sbx_4kq9x2mt
+kantel exec first -- uname -a
+kantel ssh first
+kantel desktop first
 ```
 
 `kantel ssh` makes a key pair, lets it in and connects through the control plane's relay. `kantel desktop` opens the sandbox's desktop in your browser. Neither needs an open port on the host or the sandbox. See [SSH](/sandboxes/ssh/) and [Desktop and browser](/sandboxes/desktop-and-browser/).
@@ -123,8 +123,8 @@ kantel desktop sbx_4kq9x2mt
 The sandbox reaches the internet through its host's [egress proxy](/sandboxes/egress-proxy/), which you can limit to named sites. When you're done:
 
 ```sh
-kantel stop sbx_4kq9x2mt            # keep its disk
-kantel delete sbx_4kq9x2mt --yes    # or delete it for good
+kantel stop first            # keep its disk
+kantel delete first --yes    # or delete it for good
 ```
 
 ## Next
