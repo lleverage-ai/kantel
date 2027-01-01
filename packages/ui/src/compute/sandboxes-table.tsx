@@ -1,6 +1,8 @@
 // The sandboxes as a table, on a wide screen: its head, and its rows a group at a time.
 
 import { type KeyboardEvent, memo, type ReactNode } from "react";
+import { Button } from "../primitives/button.tsx";
+import { numberText } from "../primitives/format.ts";
 import { SideScroll } from "../primitives/side-scroll.tsx";
 import { Tooltip } from "../primitives/tooltip.tsx";
 import type { HostingMode } from "./compute-model.ts";
@@ -126,6 +128,7 @@ export function SandboxesTable({
 	widths,
 	hosting,
 	selection,
+	more,
 }: {
 	/** What each group's rows have. */
 	groups: readonly RowsProps[];
@@ -133,6 +136,13 @@ export function SandboxesTable({
 	widths: Widths;
 	hosting: HostingMode;
 	selection: Selection;
+	/** Further matching rows not mounted yet, revealed as the list scrolls or on Show more. */
+	more?: {
+		readonly shown: number;
+		readonly total: number;
+		readonly onShowMore: () => void;
+		readonly sentinelRef: (node: HTMLElement | null) => void;
+	};
 }) {
 	return (
 		<SideScroll className={tableFrame} fill>
@@ -143,6 +153,20 @@ export function SandboxesTable({
 				{groups.map((rows) => (
 					<TableRows key={rows.group.key} {...rows} {...widths} hosting={hosting} />
 				))}
+				{more === undefined ? null : (
+					<tfoot ref={more.sentinelRef} className="block">
+						<tr className="flex border-t border-border px-3 py-2 text-sm text-muted tabular-nums">
+							<td className="flex w-full items-center justify-between gap-3" colSpan={hosting === "hosted" ? 10 : 9}>
+								<span>
+									Showing {numberText(more.shown)} of {numberText(more.total)}
+								</span>
+								<Button size="sm" variant="ghost" onClick={more.onShowMore}>
+									Show more
+								</Button>
+							</td>
+						</tr>
+					</tfoot>
+				)}
 			</table>
 		</SideScroll>
 	);
