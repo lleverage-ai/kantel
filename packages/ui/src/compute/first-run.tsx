@@ -3,7 +3,8 @@
 // opens, then making a sandbox, here or with the CLI. For anyone else there is only the second, and no numbers.
 
 import { type ReactNode, useState } from "react";
-import { CheckIcon } from "../primitives/icons.tsx";
+import { Button } from "../primitives/button.tsx";
+import { CheckIcon, PlusIcon } from "../primitives/icons.tsx";
 import { CliSetup } from "./cli-setup.tsx";
 import type { HostsSource } from "./compute-model.ts";
 import { HostJoinCommand, JoinWaiting } from "./host-join.tsx";
@@ -19,6 +20,8 @@ export interface FirstRunProps {
 				readonly onJoined: () => void;
 		  }
 		| undefined;
+	/** Opens New sandbox; absent while there is no host to run one. */
+	readonly onNew?: (() => void) | undefined;
 	/** Where someone who can use the deployment's hosts may add one of their own. */
 	readonly ownHostHref?: string | undefined;
 	/** The command that signs the CLI in to this Kantel (`SandboxesSource.cliLogin`). */
@@ -61,17 +64,19 @@ const Command = ({ children }: { children: string }) => (
 	<code className="font-mono text-code whitespace-nowrap">{children}</code>
 );
 
-/** Making a sandbox: from here, or with the CLI. */
-const MAKE_ONE = (
-	<>
-		Press New, or install the CLI and run <Command>kantel new</Command>
-	</>
-);
-
-function WithTheCli({ login }: { login: string | undefined }) {
+/** Making a sandbox, from here or with the CLI; without `onNew`, what of the CLI can be done until it can be made. */
+function MakeOne({ onNew, login }: { onNew: (() => void) | undefined; login: string | undefined }) {
 	return (
 		<>
-			<CliSetup login={login} />
+			{onNew === undefined ? null : (
+				<>
+					<Button className="self-start" icon={<PlusIcon size="sm" />} onClick={onNew}>
+						New sandbox
+					</Button>
+					<p className="m-0 text-sm text-muted">Or with the CLI:</p>
+				</>
+			)}
+			<CliSetup login={login} next={onNew === undefined ? undefined : "kantel new"} />
 			<p className="m-0 text-sm text-muted">
 				<Command>kantel init</Command> teaches a project's coding agents to use Kantel.
 			</p>
@@ -79,8 +84,9 @@ function WithTheCli({ login }: { login: string | undefined }) {
 	);
 }
 
-export function FirstRun({ addHost, ownHostHref, cliLogin, now }: FirstRunProps) {
-	const [blocked, setBlocked] = useState(false);
+export function FirstRun({ addHost, onNew, ownHostHref, cliLogin, now }: FirstRunProps) {
+	// Unknown until the address is read.
+	const [blocked, setBlocked] = useState<boolean>();
 	return (
 		<section
 			className="kt-first-run flex w-full max-w-(--kt-content-width) min-w-0 flex-col gap-6 pt-4"
@@ -97,8 +103,7 @@ export function FirstRun({ addHost, ownHostHref, cliLogin, now }: FirstRunProps)
 			</div>
 			{addHost === undefined ? (
 				<div className="flex min-w-0 flex-col gap-3">
-					<h3 className="m-0 text-sm leading-tight font-medium text-fg">{MAKE_ONE}</h3>
-					<WithTheCli login={cliLogin} />
+					<MakeOne onNew={onNew} login={cliLogin} />
 					{ownHostHref === undefined ? null : (
 						<a className="self-start text-sm text-accent-text" href={ownHostHref}>
 							Add a host of your own
@@ -127,10 +132,16 @@ export function FirstRun({ addHost, ownHostHref, cliLogin, now }: FirstRunProps)
 								/>
 							</Step>
 						)}
-						<Step n={2} state={addHost.done ? "current" : "next"} title={MAKE_ONE}>
+						<Step n={2} state={addHost.done ? "current" : "next"} title="Create one">
 							{/* What unlocks the step, so a quiet step reads as next rather than unavailable. */}
-							{addHost.done ? null : <p className="m-0 -mt-2 text-sm text-faint">Once the host connects.</p>}
-							<WithTheCli login={cliLogin} />
+							{addHost.done ? null : (
+								<p className="m-0 -mt-2 text-sm text-faint">Once the host connects, here or with the CLI.</p>
+							)}
+							{/* No address to sign in at while the one to use is still to be given. */}
+							<MakeOne
+								onNew={addHost.done ? onNew : undefined}
+								login={addHost.done || blocked === false ? cliLogin : undefined}
+							/>
 						</Step>
 					</ol>
 					{/* Said as it happens: the wait that was announced has gone with its step. */}

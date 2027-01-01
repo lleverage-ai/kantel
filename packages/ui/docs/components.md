@@ -486,6 +486,18 @@ Console's and the Hosts page's.
 **Cost:** one command as it opens, one each time what it is made with changes, and one an hour while it is on screen.
 The wait reads the hosts every 3 seconds.
 
+### FirstRun
+
+What Sandboxes shows until the account has one (`src/compute/first-run.tsx`). Someone who adds the hosts has two steps,
+adding one and then creating a sandbox; anyone else has only the second, without numbers. Creating one is a New sandbox
+button, there once a host can run it, and the CLI's commands to copy. Until the address hosts use is known, the command
+that signs the CLI in is left out.
+
+**Don't use it for** a list that filters leave empty, or someone with no host who can't add one (`EmptyState`).
+
+**States:** no host, its address unreachable or known, a host added, one joining, shared hosts, a host of one's own and
+a phone; all in the Console's stories.
+
 ### Pools on the Hosts page
 
 The hosts grouped by the pool they are in (`src/compute/host-pools.tsx`), where the `HostsSource` has `pools`. Each
