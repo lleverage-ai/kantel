@@ -63,7 +63,7 @@ export const REMOVE_UPSTREAM_AUTH = "";
 
 const POLICIES: readonly { value: EgressPolicy; label: string }[] = [
 	{ value: "open", label: "Anything" },
-	{ value: "allowlist", label: "Allowed hosts" },
+	{ value: "allowlist", label: "Allowed domains" },
 	{ value: "closed", label: "Nothing" },
 ];
 
@@ -204,7 +204,7 @@ export function AccountEgressPage({
 			setDialog({ kind: "closed" });
 			return;
 		}
-		// With no host allowed for every sandbox, Kantel's API reads Allowed hosts back as Nothing: ask for the first.
+		// With no host allowed for every sandbox, Kantel's API reads Allowed domains back as Nothing: ask for the first.
 		if (policy === "allowlist" && proxy.allow.length === 0) {
 			setDialog({ kind: "first" });
 			return;
@@ -345,7 +345,7 @@ export function AccountEgressPage({
 								</h2>
 								{narrow ? null : (
 									<p className="m-0 text-sm text-muted">
-										Sandboxes hold a placeholder. Kantel swaps in the value only for these hosts.
+										Sandboxes hold a placeholder. Kantel swaps in the value only for these domains.
 									</p>
 								)}
 							</div>
@@ -400,12 +400,12 @@ export function AccountEgressPage({
 				>
 					<div className={confirmed}>
 						<p className="m-0">
-							Sandboxes may reach no host but those an environment's or a sandbox's own rule allows. Running sandboxes
+							Sandboxes may reach no domain but those an environment's or a sandbox's own rule allows. Running sandboxes
 							lose the rest within a few seconds.
 						</p>
 						{proxy === undefined || proxy.allow.length === 0 ? null : (
 							<p className="m-0">
-								The {proxy.allow.length === 1 ? "rule" : plural(proxy.allow.length, "rule")} allowing hosts for every
+								The {proxy.allow.length === 1 ? "rule" : plural(proxy.allow.length, "rule")} allowing domains for every
 								sandbox {proxy.allow.length === 1 ? "is" : "are"} removed.
 							</p>
 						)}
@@ -737,7 +737,7 @@ export function SettingsView({
 								checked={logRequests}
 								disabled={held}
 								onChange={setLogRequests}
-								hint="The host, method, status and size of each request, on the Log tab."
+								hint="The domain, method, status and size of each request, on the Log tab."
 							/>
 						)}
 					</FormSection>

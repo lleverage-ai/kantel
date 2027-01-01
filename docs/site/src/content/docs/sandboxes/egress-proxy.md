@@ -85,7 +85,7 @@ Host gitlab.com
 
 The first connection to a host whose key isn't known asks you to trust it, or fails under `BatchMode`. Add its key to `~/.ssh/known_hosts` first: `ssh-keyscan` can't fetch it, since it doesn't use a `ProxyCommand`.
 
-The proxy's rules apply as to any `CONNECT`. An allow list needs `ssh.github.com` (or `*.github.com`), not only `github.com`. A refusal is printed with the proxy's reason, such as `kantel-connect: ssh.github.com:443: kantel egress: not on the proxy settings' allow list.` A grant with methods or paths on `ssh.github.com`, or a protected variable bound to it (or to `*.github.com`), makes the proxy read TLS on its port 443, which SSH doesn't speak, so bind GitHub tokens to `github.com` and `api.github.com` rather than `*.github.com`.
+The proxy's rules apply as to any `CONNECT`. An allow list needs `ssh.github.com` (or `*.github.com`), not only `github.com`. A refusal is printed with the proxy's reason, such as `kantel-connect: ssh.github.com:443: kantel egress: not on the account's allow list: allow it on the console's Egress page, or with kantel egress policy allow.` A grant with methods or paths on `ssh.github.com`, or a protected variable bound to it (or to `*.github.com`), makes the proxy read TLS on its port 443, which SSH doesn't speak, so bind GitHub tokens to `github.com` and `api.github.com` rather than `*.github.com`.
 
 A private key is a file the sandbox has to read: it can't be a [protected variable](/sandboxes/environments/#which-credentials-suit-protected-mode). Use a deploy key or a short-lived key, and remove it when you're done. Where that's not acceptable, use `git` over HTTPS with a protected token, which the sandbox never holds:
 
@@ -125,7 +125,7 @@ The settings are in the user's own `~/.docker/config.json`. `docker login` keeps
 
 ## Set the proxy settings
 
-Each account has one set of settings. Read them with `GET /v1/proxy`, which needs `account:read`, and replace them with `PUT /v1/proxy`, which needs `account:admin`. The console's **Egress** page edits the same settings, under **Rules** and **Settings**. The examples use `KANTEL_URL` and `KANTEL_API_KEY` as set in [Create and manage sandboxes](/sandboxes/lifecycle/#before-you-start).
+Each account has one set of settings. Read them with `GET /v1/proxy`, which needs `account:read`, and replace them with `PUT /v1/proxy`, which needs `account:admin`. The console's **Egress** page edits the same settings, under **Rules** and **Settings**. From the command line, `kantel egress policy` shows them, and `kantel egress policy allow <domain>` and `kantel egress policy deny <domain>` change the two lists (`--remove` takes a domain off one). The examples use `KANTEL_URL` and `KANTEL_API_KEY` as set in [Create and manage sandboxes](/sandboxes/lifecycle/#before-you-start).
 
 Refuse one site and allow the rest:
 
@@ -160,11 +160,11 @@ Running sandboxes pick up a change within seconds. A stopped one picks it up whe
 
 A `PUT` replaces the settings: a field you leave out goes back to its default, and an `upstream` you leave out is removed. To keep part of the settings, read them first and send them back. There is no `DELETE`. To turn the settings off, send `{"enabled": false}`.
 
-The console's choices for what sandboxes may reach map onto these fields. **Anything** is `defaultAction: allow`. **Allowed hosts** is `defaultAction: deny` with an allow list, and **Nothing** is `defaultAction: deny` with an empty one.
+The console's choices for what sandboxes may reach map onto these fields. **Anything** is `defaultAction: allow`. **Allowed domains** is `defaultAction: deny` with an allow list, and **Nothing** is `defaultAction: deny` with an empty one.
 
 ### Rules
 
-A rule is a host name:
+A rule is a domain:
 
 - `api.github.com` matches that name only;
 - `*.github.com` matches every name under `github.com`, but not `github.com` itself, so list both if you want both;
@@ -174,7 +174,7 @@ Names are compared without regard to case. A rule doesn't name a port, a path or
 
 ## Grants
 
-A grant allows or refuses requests to a host, optionally only those with certain methods or paths. An [environment](/sandboxes/environments/) has grants for every sandbox that uses it, and a sandbox can have grants of its own. A sandbox with several environments has all of their grants.
+A grant allows or refuses requests to a domain, optionally only those with certain methods or paths. An [environment](/sandboxes/environments/) has grants for every sandbox that uses it, and a sandbox can have grants of its own. A sandbox with several environments has all of their grants.
 
 ```sh
 kantel env grant work deny api.github.com --method DELETE --path '/repos/**'
@@ -185,7 +185,7 @@ kantel grant rm sbx_4kq9x2mt grt_8f2k
 
 | Part | What it matches |
 | --- | --- |
-| Host | A name, as in a [rule](#rules): `api.github.com`, or `*.github.com` for the names under it |
+| Domain (`host` in the API) | A name, as in a [rule](#rules): `api.github.com`, or `*.github.com` for the names under it |
 | Methods | Any of these methods, such as `DELETE`. None: every method |
 | Paths | Any of these path patterns. `*` matches one segment and `**` the rest, so `/repos/*` matches `/repos/app` but not `/repos/app/issues`, and `/repos/**` matches both. None: every path. The query isn't part of the path |
 
@@ -204,21 +204,21 @@ X-Kantel-Proxy-Rule: deny DELETE api.github.com /repos/**
 
 ### Which HTTPS the proxy reads
 
-To match a method or a path in an HTTPS request, the proxy has to read it. It does that only for the hosts that need it: a host with a grant that names methods or paths, and a host a protected variable is bound to. For those, it ends TLS with a certificate from a certificate authority of the sandbox's own, which can sign only for those hosts and whose certificate is in the sandbox's trust store, and opens its own verified TLS connection to the real host.
+To match a method or a path in an HTTPS request, the proxy has to read it. It does that only for the domains that need it: one with a grant that names methods or paths, and one a protected variable is bound to. For those, it ends TLS with a certificate from a certificate authority of the sandbox's own, which can sign only for those domains and whose certificate is in the sandbox's trust store, and opens its own verified TLS connection to the real site.
 
-HTTPS to every other host stays a tunnel the proxy passes on without reading. A grant with only a host decides on the tunnel as a whole, as a rule does. The proxy reads only port 443, so a tunnel to another port of a host that a method or path deny grant covers is refused: the proxy couldn't check what goes through it. The same applies to a deny grant with methods or paths on `*`, which no certificate can be made for. Every request on a connection the proxy reads is checked against the sandbox's grants at the time it is sent, so a grant changed while a connection is open applies to that connection's next request. A client that pins certificates refuses the proxy's certificate for an intercepted host, so give method and path grants only to hosts where that is acceptable.
+HTTPS to every other domain stays a tunnel the proxy passes on without reading. A grant with only a domain decides on the tunnel as a whole, as a rule does. The proxy reads only port 443, so a tunnel to another port of a domain that a method or path deny grant covers is refused: the proxy couldn't check what goes through it. The same applies to a deny grant with methods or paths on `*`, which no certificate can be made for. Every request on a connection the proxy reads is checked against the sandbox's grants at the time it is sent, so a grant changed while a connection is open applies to that connection's next request. A client that pins certificates refuses the proxy's certificate for an intercepted domain, so give method and path grants only to domains where that is acceptable.
 
 ## What a refusal looks like
 
 The proxy answers a refused request itself, with a status line that says it's the proxy's and why, an `X-Kantel-Egress` header (`denied` for a refusal, `error` for a failure on the way out), an `X-Kantel-Proxy-Error` code, and the reason in the body:
 
 ```text
-HTTP/1.1 403 Forbidden (kantel egress: denied by the proxy settings (example.com))
+HTTP/1.1 403 Forbidden (kantel egress: denied by the account's deny list (example.com): see the console's Egress page, or kantel egress policy)
 Content-Type: text/plain
 X-Kantel-Egress: denied
 X-Kantel-Proxy-Error: denied
 
-kantel egress: denied by the proxy settings (example.com).
+kantel egress: denied by the account's deny list (example.com): see the console's Egress page, or kantel egress policy.
 ```
 
 Clients that show only the status line show the proxy's words too: apt prints `502  Bad Gateway (kantel egress: can't connect to example.com:443: timed out) [IP: 10.231.0.9 3129]`. For an HTTPS request the refusal comes before TLS starts, so `curl` shows only `CONNECT tunnel failed, response 403`. Fetch the plain `http://` address, or run `curl -v`, to see the reason.
@@ -227,14 +227,16 @@ An answer without `X-Kantel-Egress` came from the site. Once the proxy has opene
 
 | Status | Reason | Why |
 | --- | --- | --- |
-| 403 | `denied by the proxy settings (example.com)` | A deny rule matched |
-| 403 | `not on the proxy settings' allow list` | `defaultAction` is `deny`, and no allow rule matched |
+| 403 | `denied by the account's deny list (example.com)` | A deny rule matched |
+| 403 | `not on the account's allow list` | `defaultAction` is `deny`, and no allow rule matched |
 | 403 | `10.0.0.1 isn't on the public internet` | The address is private, loopback or link-local, and not in the host's `egressAllowCIDRs`, or a cloud's metadata address |
 | 502 | `can't connect to example.com:443: timed out` | The site didn't answer, and why: `timed out`, `connection refused`, `its name doesn't resolve` and so on (`can't reach …` for plain HTTP) |
 | 502 | `the upstream proxy can't be reached: connection refused` | The upstream's address doesn't answer. The reason is `its TLS certificate isn't valid for it` or `the TLS handshake failed` for an `https://` upstream whose certificate doesn't check, or that doesn't speak TLS |
 | 403 | `the upstream proxy's address isn't one this host may reach (its egressAllowCIDRs)` | The upstream is on a private address the host doesn't allow |
 
-The proxy gives your upstream proxy a minute to open a tunnel. Where it reads the answer itself (a plain `http://` request, or one to a host whose HTTPS it terminates), it gives the answer 30 minutes to begin, longer than a slow model takes and its client waits. Both end as a 502 with `timed out`. An open tunnel, and an answer that has begun, have no limit.
+The two reasons that are the account's own rules are followed in the answer by where to change them; the logs have the reason alone. An older `kantel-host` says `denied by the proxy settings (example.com)` and `not on the proxy settings' allow list` instead.
+
+The proxy gives your upstream proxy a minute to open a tunnel. Where it reads the answer itself (a plain `http://` request, or one to a domain whose HTTPS it terminates), it gives the answer 30 minutes to begin, longer than a slow model takes and its client waits. Both end as a 502 with `timed out`. An open tunnel, and an answer that has begun, have no limit.
 
 A refusal from your own upstream proxy reaches the sandbox as the upstream sent it, with `X-Kantel-Egress: upstream-proxy` added to say whose it is.
 
@@ -243,7 +245,7 @@ The egress log records each of the proxy's own failures as the sandbox saw it: a
 The host logs refusals and proxy errors in its journal (`journalctl -u kantel-host`), without request paths; pass `--debug` to `kantel-host` to log allowed requests too:
 
 ```text
-level=INFO msg=egress part=egress sandbox=sbx_4kq9x2mt method=CONNECT host=www.iana.org port=443 allowed=false reason="not on the proxy settings' allow list" via=direct attribution="" up=0 down=0
+level=INFO msg=egress part=egress sandbox=sbx_4kq9x2mt method=CONNECT host=www.iana.org port=443 allowed=false reason="not on the account's allow list" via=direct attribution="" up=0 down=0
 ```
 
 Each sandbox also keeps its newest 1,000 requests, allowed and refused, in its [egress log](/sandboxes/environments/#the-egress-log), which `kantel egress <sandbox>` and `GET /v1/sandboxes/{sandboxId}/egress` show. Refusals aren't [events](/api/reference/events/) yet, so webhooks and OpenTelemetry don't see them.

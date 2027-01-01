@@ -1,0 +1,97 @@
+package kantel
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+// proxyOf is an account's settings as Kantel answers them.
+func proxyOf(fields map[string]any) map[string]any {
+	settings := map[string]any{"accountId": "acc_1", "enabled": true, "defaultAction": "deny", "allow": []any{"github.com"}, "deny": []any{},
+		"attribution": false, "updatedAt": 1}
+	for k, v := range fields {
+		settings[k] = v
+	}
+	return settings
+}
+
+func TestEgressPolicyShowsWhatTheConsoleDoes(t *testing.T) {
+	for want, settings := range map[string]map[string]any{
+		"may reach  allowed domains\nallowed    github.com\n": nil,
+		"may reach  anything\ndenied     example.com\n":       {"defaultAction": "allow", "allow": []any{}, "deny": []any{"example.com"}},
+		"may reach  nothing\n":                                {"allow": []any{}},
+		"may reach  anything: the proxy is off, so the rules here don't apply\nallowed    github.com\n": {"enabled": false},
+	} {
+		r := run(t, []string{"egress", "policy"}, opts{routes: routes{"GET /v1/proxy": func(call) any { return proxyOf(settings) }}})
+		eq(t, "exit", r.Code, 0)
+		eq(t, "says", r.Stdout, want)
+	}
+}
+
+// A write replaces the settings, so all that isn't changed is sent as it was read, with what was read beside it.
+func TestEgressPolicyAllowKeepsTheRest(t *testing.T) {
+	settings := proxyOf(map[string]any{"attribution": true, "deny": []any{"example.com"},
+		"upstream": map[string]any{"url": "https://gateway.example", "headerNames": []any{"X-Key"}}})
+	writes := 0
+	rs := routes{
+		"GET /v1/proxy": func(call) any { return settings },
+		"PUT /v1/proxy": func(c call) any {
+			if writes++; writes == 1 {
+				// Someone else's change, made between the read and this write.
+				settings["allow"] = []any{"github.com", "npmjs.org"}
+				return kantelError(409, "conflict", "The proxy settings changed since you read them")
+			}
+			settings["allow"] = c.Body["allow"]
+			return settings
+		},
+	}
+	r := run(t, []string{"egress", "policy", "allow", "PyPI.org", "github.com", "--account", "acc_1"}, opts{routes: rs})
+	eq(t, "exit", r.Code, 0)
+	eq(t, "says", r.Stdout, "Allowed for every sandbox: pypi.org, github.com.\nSandboxes may reach allowed domains.\n")
+	eq(t, "stderr", r.Stderr, "")
+	jsonEq(t, "body", r.Calls[len(r.Calls)-1].Body, `{"account":"acc_1","enabled":true,"defaultAction":"deny","attribution":true,
+		"allow":["github.com","npmjs.org","pypi.org"],"deny":["example.com"],"upstream":{"url":"https://gateway.example"},
+		"expected":{"enabled":true,"defaultAction":"deny","attribution":true,"allow":["github.com","npmjs.org"],"deny":["example.com"],
+		"upstream":{"url":"https://gateway.example","headerNames":["X-Key"]}}}`)
+}
+
+func TestEgressPolicyListsSayWhatTheyCameTo(t *testing.T) {
+	edit := func(fields map[string]any, argv ...string) (result, map[string]any) {
+		settings := proxyOf(fields)
+		r := run(t, append([]string{"egress", "policy"}, argv...), opts{routes: routes{
+			"GET /v1/proxy": func(call) any { return settings },
+			"PUT /v1/proxy": func(c call) any {
+				settings["allow"], settings["deny"] = c.Body["allow"], c.Body["deny"]
+				return settings
+			},
+		}})
+		return r, settings
+	}
+	r, after := edit(nil, "allow", "github.com", "--remove")
+	eq(t, "the last one", r.Stdout, "No longer on the list of allowed domains: github.com.\nSandboxes may reach nothing.\n")
+	emptied, _ := json.Marshal(after["allow"])
+	eq(t, "sent empty", string(emptied), "[]")
+
+	r, _ = edit(nil, "deny", "example.com")
+	eq(t, "denied", r.Stdout, "Denied for every sandbox: example.com.\nSandboxes may reach allowed domains.\n")
+
+	r, _ = edit(nil, "allow", "github.com")
+	contains(t, "there already", r.Stdout, "Nothing to change: already allowed: github.com.")
+	eq(t, "only read", len(r.Calls), 1)
+
+	r, _ = edit(map[string]any{"enabled": false}, "deny", "example.com")
+	eq(t, "off", r.Stdout, "Denied for every sandbox: example.com.\n")
+	contains(t, "off", r.Stderr, "The proxy is off, so this doesn't apply yet.")
+
+	r, _ = edit(map[string]any{"deny": []any{"*.example.com"}}, "allow", "api.example.com")
+	contains(t, "denied too", r.Stderr, "deny wins: *.example.com.")
+	r, _ = edit(map[string]any{"defaultAction": "allow"}, "allow", "api.example.com")
+	contains(t, "anything", r.Stderr, "They may reach anything as it is")
+
+	r, _ = edit(nil, "allow", "https://example.com")
+	eq(t, "a URL", r.Code, 2)
+	eq(t, "nothing asked", len(r.Calls), 0)
+	// A sandbox's log is there still.
+	r = run(t, []string{"help", "egress"}, opts{})
+	contains(t, "egress", r.Stdout, "kantel egress <sandbox>")
+}

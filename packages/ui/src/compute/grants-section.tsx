@@ -75,7 +75,7 @@ export function GrantsSection({
 			{pending ? <RulesPending /> : null}
 			{failure === undefined ? null : <p className="m-0 text-sm text-status-error">{failure}</p>}
 			{rows.length === 0 ? (
-				<p className="m-0 text-sm text-muted">No grants: the account's proxy settings decide.</p>
+				<p className="m-0 text-sm text-muted">No grants: the account's egress policy decides.</p>
 			) : (
 				// The frame takes focus: inherited rows have nothing that does, and on a phone it scrolls sideways.
 				<TableFrame className="kt-focusable" role="region" tabIndex={0} aria-label={`${title} table`}>
@@ -86,7 +86,7 @@ export function GrantsSection({
 									Rule
 								</th>
 								<th className={th} scope="col">
-									Host
+									Domain
 								</th>
 								<th className={th} scope="col">
 									Methods
@@ -208,7 +208,7 @@ function GrantDialog({ onClose, onAdd }: { onClose: () => void; onAdd: (grant: E
 					/>
 				</FormField>
 				<TextField
-					label="Host"
+					label="Domain"
 					hint="*.example.com covers every subdomain."
 					value={host}
 					onChange={(event) => setHost(event.currentTarget.value)}
@@ -220,7 +220,7 @@ function GrantDialog({ onClose, onAdd }: { onClose: () => void; onAdd: (grant: E
 				<FormField
 					id={methodsId}
 					label="Methods"
-					hint="None ticked: every method. Naming methods or paths makes the proxy look inside this host's HTTPS."
+					hint="None ticked: every method. Naming methods or paths makes the proxy look inside this domain's HTTPS."
 				>
 					<div className="flex flex-wrap gap-x-4 gap-y-2">
 						{HTTP_METHODS.map((method) => (

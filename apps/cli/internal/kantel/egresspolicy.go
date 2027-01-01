@@ -1,0 +1,210 @@
+package kantel
+
+// kantel egress policy: what every sandbox in an account may reach, as the console's Egress page has it, and its lists of
+// allowed and denied domains.
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+
+	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
+	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
+)
+
+func egressPolicyCommand() *cli.Command {
+	return &cli.Command{
+		Name: "egress policy", Summary: "What every sandbox in the account may reach, and the domains it allows and denies",
+		Details: "It is the console's Egress page: anything, only the allowed domains, or nothing. Deny wins. An environment's and a\n" +
+			"sandbox's own grants apply on top (kantel env show <env>, kantel egress <sandbox>). Choose between the three, or\n" +
+			"send requests on through a proxy of your own, on that page.",
+		Examples: []cli.Example{
+			{What: "What sandboxes may reach", Line: "kantel egress policy"},
+			{What: "Let them all reach PyPI", Line: "kantel egress policy allow pypi.org files.pythonhosted.org"},
+		},
+		Run: func(c *cli.Context) error {
+			client, account, err := clientAndAccount(c)
+			if err != nil {
+				return err
+			}
+			var raw json.RawMessage
+			policy, err := client.GetProxySettings(c.Ctx, &api.GetProxySettingsQuery{Account: account}, api.Raw(&raw))
+			if err != nil {
+				return err
+			}
+			c.Emit(raw, policy, func() string {
+				reach := mayReach(policy)
+				if !policy.Enabled {
+					reach = "anything: the proxy is off, so the rules here don't apply"
+				}
+				upstream := ""
+				if policy.Upstream != nil {
+					upstream = policy.Upstream.URL
+				}
+				return cli.Fields(c.Style, []cli.Field{
+					{"may reach", reach},
+					{"allowed", strings.Join(policy.Allow, ", ")},
+					{"denied", strings.Join(policy.Deny, ", ")},
+					{"upstream proxy", upstream},
+				})
+			})
+			return nil
+		},
+	}
+}
+
+// mayReach is the policy in the console's words: a default of deny with nothing allowed is nothing.
+func mayReach(policy *api.ProxySettings) string {
+	switch {
+	case policy.DefaultAction == api.ProxySettingsDefaultActionAllow:
+		return "anything"
+	case len(policy.Allow) > 0:
+		return "allowed domains"
+	}
+	return "nothing"
+}
+
+// egressListCommand is egress policy allow and deny, alike but for the list.
+func egressListCommand(action string) *cli.Command {
+	command := &cli.Command{
+		Name: "egress policy " + action, Summary: "Let every sandbox in the account reach a domain, or take it off the allowed ones",
+		Args:  []cli.Arg{{Name: "domain", Variadic: true}},
+		Flags: []cli.Flag{{Name: "remove", Type: cli.Bool, Description: "Take it off the list instead"}},
+		Details: "*.example.com is every subdomain, and not example.com itself. Running sandboxes have the change within seconds. For\n" +
+			"one environment's sandboxes or for one, or for some methods or paths: kantel env grant, kantel grant.",
+		Examples: []cli.Example{{What: "Let them all reach GitHub", Line: "kantel egress policy allow github.com '*.github.com'"}},
+		Run:      func(c *cli.Context) error { return editEgressList(c, action) },
+	}
+	if action == "deny" {
+		command.Summary = "Refuse every sandbox in the account a domain, or take it off the denied ones"
+		command.Examples = []cli.Example{{What: "Refuse them all a domain, whatever else allows it", Line: "kantel egress policy deny example.com"}}
+	}
+	return command
+}
+
+func clientAndAccount(c *cli.Context) (*api.Client, *string, error) {
+	client, err := Client(c)
+	if err != nil {
+		return nil, nil, err
+	}
+	account, err := AccountPtr(c)
+	return client, account, err
+}
+
+func editEgressList(c *cli.Context, action string) error {
+	var domains []string
+	for _, arg := range c.Args {
+		domain, err := hostName(arg, "the domain")
+		if err != nil {
+			return err
+		}
+		domains = append(domains, domain)
+	}
+	domains = unique(domains)
+	client, account, err := clientAndAccount(c)
+	if err != nil {
+		return err
+	}
+	remove := c.Bool("remove")
+	var raw json.RawMessage
+	changed := false
+	policy, err := editAsRead(func() (*api.ProxySettings, error) {
+		read, err := client.GetProxySettings(c.Ctx, &api.GetProxySettingsQuery{Account: account}, api.Raw(&raw))
+		if err != nil {
+			return nil, err
+		}
+		allow, deny := append([]string{}, read.Allow...), append([]string{}, read.Deny...)
+		list := &allow
+		if action == "deny" {
+			list = &deny
+		}
+		before := len(*list)
+		for _, domain := range domains {
+			same := func(listed string) bool { return strings.EqualFold(strings.TrimSpace(listed), domain) }
+			if remove {
+				*list = slices.DeleteFunc(*list, same)
+			} else if !slices.ContainsFunc(*list, same) {
+				*list = append(*list, domain)
+			}
+		}
+		if changed = len(*list) != before; !changed {
+			return read, nil
+		}
+		return client.PutProxySettings(c.Ctx, withLists(read, account, allow, deny), api.Raw(&raw))
+	})
+	if err != nil {
+		return err
+	}
+	c.Emit(raw, policy, func() string {
+		text := listChangeText(action, domains, remove, changed)
+		if policy.Enabled {
+			text += "\nSandboxes may reach " + mayReach(policy) + "."
+		}
+		return text
+	})
+	if !c.JSON {
+		for _, note := range listNotes(policy, action, domains, remove) {
+			c.Note(note)
+		}
+	}
+	return nil
+}
+
+// withLists is the write of read with other lists: all else as it was, as a write replaces everything, and refused if the
+// settings have changed since. An upstream given without its headers keeps those it has.
+func withLists(read *api.ProxySettings, account *string, allow, deny []string) api.PutProxySettingsBody {
+	body := api.PutProxySettingsBody{Account: account, Enabled: read.Enabled, Allow: allow, Deny: deny, Attribution: &read.Attribution,
+		DefaultAction: api.Ptr(api.PutProxySettingsBodyDefaultAction(read.DefaultAction)),
+		Expected: &api.ProxySettingsExpected{Enabled: read.Enabled, Allow: append([]string{}, read.Allow...), Deny: append([]string{}, read.Deny...),
+			Attribution: read.Attribution, DefaultAction: api.ProxySettingsExpectedDefaultAction(read.DefaultAction)}}
+	if read.Upstream != nil {
+		body.Upstream = api.Of(api.PutProxySettingsBodyUpstream{URL: read.Upstream.URL})
+		body.Expected.Upstream = &api.ProxySettingsExpectedUpstream{URL: read.Upstream.URL, HeaderNames: append([]string{}, read.Upstream.HeaderNames...)}
+	}
+	return body
+}
+
+func listChangeText(action string, domains []string, remove, changed bool) string {
+	list := map[string]string{"allow": "allowed", "deny": "denied"}[action]
+	which := strings.Join(domains, ", ")
+	switch {
+	case !changed && remove:
+		return "Nothing to change: " + which + " isn't on the list of " + list + " domains."
+	case !changed:
+		return "Nothing to change: already " + list + ": " + which + "."
+	case remove:
+		return "No longer on the list of " + list + " domains: " + which + "."
+	case action == "deny":
+		return "Denied for every sandbox: " + which + "."
+	}
+	return "Allowed for every sandbox: " + which + "."
+}
+
+// listNotes say why a change may not do what it was made for: the proxy is off, anything is allowed already, or a domain
+// allowed is denied too.
+func listNotes(policy *api.ProxySettings, action string, domains []string, remove bool) []string {
+	if !policy.Enabled {
+		return []string{"The proxy is off, so this doesn't apply yet. Turn it on on the console's Egress page."}
+	}
+	if action != "allow" || remove {
+		return nil
+	}
+	var notes, denied []string
+	if policy.DefaultAction == api.ProxySettingsDefaultActionAllow {
+		notes = append(notes, "They may reach anything as it is: the list counts once allowed domains is chosen on the console's Egress page.")
+	}
+	for _, domain := range domains {
+		for _, rule := range policy.Deny {
+			// As the host matches them: *.example.com is the names under example.com.
+			under, wildcard := strings.CutPrefix(strings.ToLower(strings.TrimSpace(rule)), "*")
+			if (wildcard && strings.HasSuffix(domain, under)) || (!wildcard && domain == under) {
+				denied = append(denied, rule)
+			}
+		}
+	}
+	if len(denied) > 0 {
+		notes = append(notes, "Some of that is still refused, as it is denied too and deny wins: "+strings.Join(unique(denied), ", ")+
+			". kantel egress policy deny <domain> --remove takes one off that list.")
+	}
+	return notes
+}

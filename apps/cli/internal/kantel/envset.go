@@ -24,14 +24,14 @@ func envSetCommand() *cli.Command {
 		Flags: []cli.Flag{
 			{Name: "env", Type: cli.String, Value: "<env>", Description: "The environment, instead of the first argument"},
 			{Name: "protected", Type: cli.Bool, Description: "Keep the value out of sandboxes: each gets a kph_… placeholder instead"},
-			{Name: "bind", Type: cli.String, Multiple: true, Value: "<host>[/path][:METHOD,…]", Description: "Where a protected value may be sent; repeat it"},
+			{Name: "bind", Type: cli.String, Multiple: true, Value: "<domain>[/path][:METHOD,…]", Description: "Where a protected value may be sent; repeat it"},
 			{Name: "value-stdin", Type: cli.Bool, Description: "Read the value from stdin, which keeps it out of your shell history"},
 			{Name: "keep-value", Type: cli.Bool, Description: "Change a protected variable's --bind without entering its value again"},
 			{Name: "plain", Type: cli.Bool, Description: "Make a protected variable plain: sandboxes then get its value"},
 		},
 		Details: "A protected variable's value never enters a sandbox. Each sandbox gets a kph_… placeholder in its place,\n" +
 			"which the host's egress proxy swaps for the value only in requests to a --bind destination:\n" +
-			"<host>[/path-prefix][:METHOD,…], such as api.github.com or api.openai.com/v1/:POST,GET.\n" +
+			"<domain>[/path-prefix][:METHOD,…], such as api.github.com or api.openai.com/v1/:POST,GET.\n" +
 			"\n" +
 			"--value-stdin reads the value from stdin, which keeps it out of your shell history and the process list:\n" +
 			"  printf %s \"$GH_TOKEN\" | kantel env set work GH_TOKEN --value-stdin --protected --bind api.github.com\n" +
@@ -151,7 +151,7 @@ func runEnvSet(c *cli.Context) error {
 		mode = api.Ptr(true)
 	}
 	if mode != nil && *mode && len(bindings) == 0 && !wasProtected {
-		return cli.Usage("a protected variable needs --bind <host>: where its value may be sent")
+		return cli.Usage("a protected variable needs --bind <domain>: where its value may be sent")
 	}
 	var raw json.RawMessage
 	if _, err := client.SetEnvironmentVariable(c.Ctx, environment.ID, name, api.SetEnvironmentVariableBody{

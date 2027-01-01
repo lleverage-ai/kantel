@@ -281,7 +281,7 @@ describe("the Egress page's changes", () => {
 		expect(failing.running).toBeUndefined();
 	});
 
-	it("chooses Allowed hosts with its first host in one write, from Nothing", async () => {
+	it("chooses Allowed domains with its first host in one write, from Nothing", async () => {
 		const h = harness();
 		const editor = await h.make();
 		await editor.updateProxy("policy", { policy: "closed" });
@@ -293,7 +293,7 @@ describe("the Egress page's changes", () => {
 		expect(has(editor).proxy).toMatchObject({ policy: "allowlist", allow: ["pypi.org"] });
 	});
 
-	it("makes a rule allowing a host for every sandbox while closed Allowed hosts, in one write", async () => {
+	it("makes a rule allowing a host for every sandbox while closed Allowed domains, in one write", async () => {
 		const h = harness();
 		const editor = await h.make();
 		await editor.updateProxy("policy", { policy: "closed" });
@@ -303,7 +303,7 @@ describe("the Egress page's changes", () => {
 		expect(has(editor).proxy).toMatchObject({ policy: "allowlist", allow: ["1.1.1.1"] });
 	});
 
-	it("reads Allowed hosts with no host as Nothing, as Kantel's API does", async () => {
+	it("reads Allowed domains with no host as Nothing, as Kantel's API does", async () => {
 		const editor = await harness().make();
 		for (const rule of rulesOf(editor.current).filter(
 			(each) => each.scope.kind === "account" && each.action === "allow",

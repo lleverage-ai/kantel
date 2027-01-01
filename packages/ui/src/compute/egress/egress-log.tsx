@@ -165,7 +165,7 @@ export function EgressLog({
 					hideLabel
 					{...(narrow ? {} : { width: "short" as const })}
 					type="search"
-					placeholder="Host or path"
+					placeholder="Domain or path"
 					value={query}
 					onChange={(event) => set({ search: event.currentTarget.value })}
 					spellCheck={false}

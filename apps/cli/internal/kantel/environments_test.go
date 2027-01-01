@@ -150,8 +150,8 @@ func TestBindings(t *testing.T) {
 		"https://api.github.com":  "not a URL",
 		"api.github.com:443":      "no port",
 		"api.github.com/user?x=1": "no query",
-		"api github":              "isn't a host name",
-		"api.*.com":               "isn't a host name",
+		"api github":              "isn't a domain",
+		"api.*.com":               "isn't a domain",
 		"api.github.com:":         "no port",
 	}
 	for text, want := range refused {

@@ -301,7 +301,7 @@ function SetupSection({ draft, problems, onChange, set }: FieldsProps) {
 			<VariableFields draft={draft} problems={problems} onChange={onChange} />
 			<TextAreaField
 				label="Setup script"
-				hint="Optional. Installs what the template needs: packages, tools, warm caches. It runs inside the machine, behind the template's egress grants, so it reaches only the hosts under Network."
+				hint="Optional. Installs what the template needs: packages, tools, warm caches. It runs inside the machine, behind the template's egress grants, so it reaches only the domains under Network."
 				rows={5}
 				mono
 				spellCheck={false}
@@ -390,10 +390,10 @@ export function TemplateEditor({
 					<SetupSection {...fields} />
 					<FormSection
 						title="Network"
-						description="Hosts it may reach, building and running, on top of the account's proxy settings."
+						description="Domains it may reach, building and running, on top of the account's egress policy."
 					>
 						<TextField
-							label="Allowed hosts"
+							label="Allowed domains"
 							hint="Comma separated."
 							value={draft.hosts}
 							onChange={(event) => set({ hosts: event.currentTarget.value })}

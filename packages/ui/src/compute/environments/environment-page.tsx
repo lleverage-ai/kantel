@@ -213,7 +213,7 @@ export function EnvironmentPage({
 			<GrantsSection
 				id="environment-grants-title"
 				title="Egress grants"
-				description={`On top of the account's proxy settings. Deny wins.${
+				description={`On top of the account's egress policy. Deny wins.${
 					inspected.length === 0 ? "" : ` The proxy decrypts HTTPS only to ${inspected.join(", ")}.`
 				}`}
 				grants={env.grants}

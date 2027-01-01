@@ -76,7 +76,7 @@ function BindingFields({
 		<FormField
 			id="variable-bindings"
 			label="Swapped in only for"
-			hint="A host, and optionally path prefixes and methods (comma-separated). The proxy looks inside HTTPS to these hosts only."
+			hint="A domain, and optionally path prefixes and methods (comma-separated). The proxy looks inside HTTPS to these domains only."
 		>
 			<div className="flex flex-col gap-3">
 				{drafts.map((draft, at) => {
@@ -87,7 +87,7 @@ function BindingFields({
 							className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-2 rounded-panel border border-border p-3"
 						>
 							<TextField
-								label="Host"
+								label="Domain"
 								value={draft.host}
 								onChange={(event) => setDraft(draft.key, { host: event.currentTarget.value })}
 								placeholder="api.github.com"
@@ -99,7 +99,7 @@ function BindingFields({
 								size="sm"
 								variant="ghost"
 								icon={<TrashIcon />}
-								label={`Remove the binding to ${draft.host || "this host"}`}
+								label={`Remove the binding to ${draft.host || "this domain"}`}
 								disabled={drafts.length === 1}
 								onClick={() => onChange((current) => current.filter((each) => each.key !== draft.key))}
 								className="mt-6"
@@ -133,7 +133,7 @@ function BindingFields({
 						icon={<PlusIcon size="sm" />}
 						onClick={() => onChange((current) => [...current, bindingDraft()])}
 					>
-						Add another host
+						Add another domain
 					</Button>
 				</div>
 			</div>
@@ -214,7 +214,7 @@ export function VariableDialog({
 					onChange={setProtected}
 					hint={
 						isProtected
-							? "Each sandbox gets a kph_ placeholder. The host's egress proxy swaps it for the value only on requests to the hosts below; sent anywhere else, the request is refused."
+							? "Each sandbox gets a kph_ placeholder. The host's egress proxy swaps it for the value only on requests to the domains below; sent anywhere else, the request is refused."
 							: "The sandbox gets the value itself, readable by anything in it."
 					}
 				/>

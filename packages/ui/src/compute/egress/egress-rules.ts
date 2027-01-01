@@ -9,14 +9,14 @@ const HOST = /^(\*\.)?([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$
 /** Why `host` can't be bound or granted, or undefined when it can. */
 export function hostProblem(host: string): string | undefined {
 	const value = host.trim();
-	if (value === "") return "Give a host, such as api.github.com.";
-	if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return "Write the host alone, without https://.";
-	if (value.includes("/")) return "Write the host alone, with no path. Paths go in their own field.";
-	if (value.includes(":")) return "Write the host alone, with no port.";
+	if (value === "") return "Give a domain, such as api.github.com.";
+	if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return "Write the domain alone, without https://.";
+	if (value.includes("/")) return "Write the domain alone, with no path. Paths go in their own field.";
+	if (value.includes(":")) return "Write the domain alone, with no port.";
 	if (value === "*" || value.startsWith("*") !== value.startsWith("*.")) {
 		return "A wildcard covers subdomains only: *.example.com.";
 	}
-	if (!HOST.test(value)) return "That isn't a host name.";
+	if (!HOST.test(value)) return "That isn't a domain name.";
 	return undefined;
 }
 
@@ -31,7 +31,7 @@ export function accountHostProblem(host: string): string | undefined {
 	const value = host.trim();
 	if (IPV4.test(value)) return undefined;
 	const problem = hostProblem(value);
-	if (problem === undefined || problem !== "That isn't a host name.") return problem;
+	if (problem === undefined || problem !== "That isn't a domain name.") return problem;
 	return ACCOUNT_HOST.test(value) && !/^[\d.]+$/.test(value) ? undefined : problem;
 }
 

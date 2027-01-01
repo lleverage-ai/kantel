@@ -103,7 +103,7 @@ func matchHost(pattern, host string) bool {
 func (r Rules) lists(host string) (listed, denied bool, reason string) {
 	for _, d := range r.Deny {
 		if matchHost(d, host) {
-			return false, true, "denied by the proxy settings (" + d + ")"
+			return false, true, "denied by the account's deny list (" + d + ")"
 		}
 	}
 	for _, a := range r.Allow {
@@ -113,6 +113,10 @@ func (r Rules) lists(host string) (listed, denied bool, reason string) {
 	}
 	return false, false, ""
 }
+
+// notAllowed is the reason for a host no rule allows. The console offers to allow it by these words ("allow list"), so they
+// stay in any other put in their place.
+const notAllowed = "not on the account's allow list"
 
 // Decide applies a sandbox's allow and deny lists to a destination host (grants aside).
 func Decide(r Rules, host string) (bool, string) {
@@ -127,7 +131,7 @@ func Decide(r Rules, host string) (bool, string) {
 	if listed || !r.DefaultDeny {
 		return true, ""
 	}
-	return false, "not on the proxy settings' allow list"
+	return false, notAllowed
 }
 
 // claimed is the user name in a Proxy-Authorization the sandbox sent: its own label for the request.

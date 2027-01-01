@@ -44,7 +44,7 @@ export function Definition({ template: { spec, version } }: { template: Pick<Tem
 					</Field>
 					<Field label="Egress">
 						{spec.grants.length === 0 ? (
-							<span className="text-muted">The account's proxy settings only</span>
+							<span className="text-muted">The account's egress policy only</span>
 						) : (
 							<GrantList grants={spec.grants} />
 						)}

@@ -68,12 +68,12 @@ export const AddRuleForEnvironment: Story = () => (
 	/>
 );
 
-/** Allowed hosts chosen with no host allowed for every sandbox: the first is asked for, and sent with the policy. */
+/** Allowed domains chosen with no host allowed for every sandbox: the first is asked for, and sent with the policy. */
 export const FirstHost: Story = () => (
 	<AddRuleDialog scopes={SCOPES} firstHost onClose={() => {}} onAdd={async () => {}} />
 );
 
-/** While sandboxes may reach nothing, a rule allowing a host for every sandbox makes it Allowed hosts. */
+/** While sandboxes may reach nothing, a rule allowing a host for every sandbox makes it Allowed domains. */
 export const AddRuleWhileClosed: Story = () => (
 	<AddRuleDialog scopes={SCOPES} closed onClose={() => {}} onAdd={async () => {}} />
 );

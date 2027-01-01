@@ -1587,14 +1587,14 @@ describe("proxy", () => {
 		await expect(source.proxy.update(accountId, { logRequests: false })).rejects.toThrow(/always keeps/);
 	});
 
-	it("goes from Nothing to Allowed hosts with the first host in one change, an IPv4 address included", async () => {
+	it("goes from Nothing to Allowed domains with the first host in one change, an IPv4 address included", async () => {
 		const { fetchApi } = setup();
 		const source = await open(fetchApi);
 		const accountId = await personalAccount(source);
 
 		const closed = await source.proxy.update(accountId, { policy: "closed" });
 		expect(closed).toMatchObject({ policy: "closed", allow: [] });
-		// Allowed hosts alone can't be had: with nothing allowed the API reads it back as Nothing.
+		// Allowed domains alone can't be had: with nothing allowed the API reads it back as Nothing.
 		expect(await source.proxy.update(accountId, { policy: "allowlist" })).toMatchObject({ policy: "closed" });
 
 		const opened = await source.proxy.update(accountId, { policy: "allowlist", allow: ["1.1.1.1"] });
