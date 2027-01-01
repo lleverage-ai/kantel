@@ -269,8 +269,8 @@ export interface ComputeService {
 	/**
 	 * Records host-side Git signing audit events (`sandbox.git_signed` / `sandbox.git_sign_refused`) reported by a host
 	 * for the sandboxes on `hostId`, or that were on no other since (`isHeardOfSigning`), and of when it had them before
-	 * (`signedBefore`); any other's are refused, counted and not asked for again. Resolves once the rest are stored, and
-	 * rejects where any couldn't be, for the host to report them again: one with an `id` stays one event, queued and
+	 * (`signedBefore`); any other is no event, and is written to the gateway's log. Resolves once each is stored or written,
+	 * and rejects where any couldn't be, for the host to report them again: one with an `id` stays one event, queued and
 	 * exported once, however often it is reported.
 	 */
 	recordSigning(hostId: string, records: readonly ReportedSigning[]): Promise<void>;

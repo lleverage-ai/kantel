@@ -650,7 +650,7 @@ describe("environment host-side Git signing", () => {
 			},
 		],
 	])(
-		"takes what the last host of a sandbox signed once it is gone from there, and refuses and counts any other's, %s",
+		"takes what the last host of a sandbox signed once it is gone from there, and only logs any other's, %s",
 		async (_, open) => {
 			const store = await open();
 			const { api, tom } = setup({ store });
@@ -692,21 +692,76 @@ describe("environment host-side Git signing", () => {
 				expect(await signed()).toEqual([]);
 				await api.service.recordSigning(STUB_HOST_ID, report);
 				expect((await signed()).sort()).toEqual([deleted.id, lost.id, again.id].sort());
-				expect(warn.mock.calls.map(([line]) => String(line))).toEqual([
-					expect.stringMatching(/host_other .*: 5 refused$/),
-					expect.stringMatching(new RegExp(`${STUB_HOST_ID} .*: 2 refused$`)),
-				]);
-				// Said again only as the count doubles.
-				warn.mockClear();
-				await api.service.recordSigning("host_other", report.slice(0, 2));
-				expect(warn).not.toHaveBeenCalled();
-				await api.service.recordSigning("host_other", report.slice(0, 1));
-				expect(warn).toHaveBeenCalledOnce();
+				const logged = warn.mock.calls.map(([line]) => /host (\S+) .*"id":"([^"]+)"/.exec(String(line))?.slice(1));
+				const others = report.map(({ id }) => ["host_other", id]);
+				expect(logged).toEqual([...others, [STUB_HOST_ID, "run-3"], [STUB_HOST_ID, "run-4"]]);
 			} finally {
 				warn.mockRestore();
 			}
 		},
 	);
+
+	it("has a decision no record bears out in the log before it is acknowledged, with what it signed and no more", async () => {
+		const store = createMemoryStore();
+		let failing = false;
+		const put: typeof store.eventWrites.put = async (events) => {
+			if (failing) throw new Error("store down");
+			return store.eventWrites.put(events);
+		};
+		const { api, tom } = setup({ store: { ...store, eventWrites: { put } } });
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		const lines = () => warn.mock.calls.map(([line]) => String(line));
+		try {
+			const { id: sandboxId } = await tom.createSandbox({ name: "moved", wait: true });
+			// It ran on this host until a while ago, by a clock the host's is well ahead of.
+			await store.sandboxes.update(sandboxId, (current) => ({
+				...current,
+				servedBefore: [{ hostId: "host_ahead", until: 1_760_000_000_000 }],
+			}));
+			const signed = { format: "ssh", keyId: "key_1", objectType: "commit", object: "tree-ahead" };
+			const late = { id: "run-1", at: 1_760_000_600_000, sandboxId, allowed: true, ...signed };
+			const written = { ...late, committer: "jeff@example.com", reason: "a\nline of its own" };
+			const inTime = { ...late, id: "run-2", at: 1_760_000_000_000 };
+			// A batch that isn't stored is asked for again, and its log lines wait for that.
+			failing = true;
+			await expect(api.service.recordSigning("host_ahead", [written, inTime])).rejects.toThrow("store down");
+			expect(lines()).toEqual([]);
+			failing = false;
+			await api.service.recordSigning("host_ahead", [written, inTime]);
+			expect(lines()).toEqual([expect.stringMatching(/^kantel: host host_ahead /)]);
+			expect(JSON.parse(lines()[0]?.replace(/^[^{]*/, "") ?? "")).toEqual(late);
+			expect((await tom.listEvents({ sandboxId, type: "sandbox.git_signed" })).items).toHaveLength(1);
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
+	it("has a host keep those past what is written in an hour, still storing what can be placed", async () => {
+		const store = createMemoryStore();
+		let at = 1_760_000_000_000;
+		const { api, tom } = setup({ store, now: () => at });
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		try {
+			const { id: sandboxId } = await tom.createSandbox({ name: "own", wait: true });
+			const unknown = (batch: number) =>
+				Array.from({ length: 100 }, (_, n) => ({ id: `run-${batch}-${n}`, at, sandboxId: "sbx_none", allowed: true }));
+			for (let batch = 0; batch < 10; batch++) await api.service.recordSigning(STUB_HOST_ID, unknown(batch));
+			const logged = warn.mock.calls.length;
+			expect(logged).toBe(1_001);
+			const more = [...unknown(10).slice(1), { id: "own-1", at, sandboxId, allowed: true }];
+			await expect(api.service.recordSigning(STUB_HOST_ID, more)).rejects.toThrow("than are written in an hour");
+			expect(warn).toHaveBeenCalledTimes(logged);
+			expect((await tom.listEvents({ sandboxId, type: "sandbox.git_signed" })).items).toHaveLength(1);
+			// Another host's are its own count.
+			await api.service.recordSigning("host_other", more.slice(0, 1));
+			at += 3_600_000;
+			await api.service.recordSigning(STUB_HOST_ID, more);
+			expect(warn).toHaveBeenCalledTimes(logged + 1 + 99);
+			expect((await tom.listEvents({ sandboxId, type: "sandbox.git_signed" })).items).toHaveLength(1);
+		} finally {
+			warn.mockRestore();
+		}
+	});
 
 	it("says when the host signed beside when it was heard of, unless that can't be so", async () => {
 		const now = 1_760_000_000_000;
