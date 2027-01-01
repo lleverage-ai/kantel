@@ -31,6 +31,12 @@ const COPIES_AT_ONCE = 50;
 const CLAIM_MS = STICKY_REPORT_GRACE_MS / 2;
 
 /**
+ * How long after a save its host is expected to have reported it, and so others may fetch it: the save's block map made,
+ * then the host's next heartbeat (every 15 s). One of many gigabytes may take longer.
+ */
+export const SAVE_REPORTED_MS = 60_000;
+
+/**
  * What a copy not made is refused with in the ordinary way: its host is away, has no room or doesn't fetch, nothing
  * holds the snapshot for it, or its record went or changed meanwhile. A later pass looks again.
  */
@@ -445,7 +451,7 @@ export function createSnapshotCopyKeeping(
 	 * disk (the catalogue's `snapshot` holders of its ref), each with whether its copy restores the snapshot's memory (the
 	 * host it was taken on, or a copy whose memory came too, which a host fetches only where it restores it). It may be
 	 * fetched by another host where snapshots are synced, its pool can be told (a copy is offered only in it), and a
-	 * holder online in it has reported its disk.
+	 * holder online in it has reported its disk: soon, for one just saved (`due`).
 	 */
 	async function snapshotCopiesOf(
 		snapshot: StoredSnapshot,
@@ -477,7 +483,19 @@ export function createSnapshotCopyKeeping(
 		// Only a saved snapshot's ID alone: an older ref's host-local ID may name another snapshot on the host fetching it.
 		const fetch =
 			diskHolders.syncsSnapshots && poolId !== undefined && refHost(ref) === undefined && serving.length > 0;
-		if (!fetch) return { holders, memory, fetch };
+		if (!fetch) {
+			const until = snapshot.createdAt + SAVE_REPORTED_MS;
+			// Nobody has reported it yet, and its own host is there to.
+			const due =
+				diskHolders.syncsSnapshots &&
+				poolId !== undefined &&
+				refHost(ref) === undefined &&
+				disks.length === 0 &&
+				online.has(origin ?? "") &&
+				now() < until;
+			if (!due) return { holders, memory, fetch };
+			return { holders, memory, fetch, due: { until, read: () => snapshotCopiesOf(snapshot, hosts, poolId) } };
+		}
 		return {
 			holders,
 			memory,

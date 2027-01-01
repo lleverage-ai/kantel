@@ -8,7 +8,7 @@ import { createDiskFetches } from "../src/disk-fetches.ts";
 import { createDiskHolderRecords } from "../src/disk-holder-records.ts";
 import type { DiskHolders } from "../src/disk-holders.ts";
 import type { DiskKind } from "../src/grants.ts";
-import { createSnapshotCopyKeeping } from "../src/snapshot-copy-keeping.ts";
+import { createSnapshotCopyKeeping, SAVE_REPORTED_MS } from "../src/snapshot-copy-keeping.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { STICKY_REPORT_GRACE_MS } from "../src/sticky-disks.ts";
 import {
@@ -523,3 +523,47 @@ it("reads a page of saved snapshots at a time, no more of each than counting its
 	expect(reads.rows - 3 * 1_010).toBeLessThanOrEqual(10 * 8);
 	expect(asked.filter(({ rows }) => rows === 1_010)).toHaveLength(2);
 }, 60_000);
+
+describe("where a sandbox can start from a snapshot its host hasn't reported", () => {
+	const at = Date.UTC(2027, 0, 1);
+	async function saved(changes: Partial<StoredSnapshot> = {}, hosts = [hostRecord("host_a"), hostRecord("host_b")]) {
+		const store = createMemoryStore();
+		await save(store, at);
+		const held = await store.diskHolders.list();
+		for (const { id } of held) await store.diskHolders.delete(id);
+		const snapshot = await store.snapshots.update(`snap_${at}`, (current) => ({ ...current, ...changes }));
+		if (snapshot === undefined) throw new Error("no such snapshot");
+		const clock = { at: at + 2_000 };
+		const copies = () => gateway(store, hosts, clock).snapshotCopiesOf(snapshot, hosts, "pool_1");
+		return { copies, report: () => Promise.all(held.map((holder) => store.diskHolders.put(holder))) };
+	}
+
+	it("is to be read again for a while after the save, and says it can be fetched once reported", async () => {
+		const { copies, report } = await saved();
+		const { fetch, due } = await copies();
+		expect({ fetch, until: due?.until }).toEqual({ fetch: false, until: at + SAVE_REPORTED_MS });
+		expect((await due?.read())?.fetch).toBe(false);
+		await report();
+		expect(await due?.read()).toMatchObject({ fetch: true });
+		expect(await copies()).not.toHaveProperty("due");
+	});
+
+	it.each([
+		["saved longer ago", { createdAt: at - SAVE_REPORTED_MS }, undefined],
+		["under a ref that names its host, never fetched", { ref: "host_a/snap_1" }, undefined],
+		[
+			"by a host that is away",
+			{},
+			[{ ...hostRecord("host_a"), state: "unreachable" } as StoredHost, hostRecord("host_b")],
+		],
+	] as const)("isn't for one %s", async (_, changes, hosts) => {
+		const copies = await (await saved(changes, hosts === undefined ? undefined : [...hosts])).copies();
+		expect(copies.fetch).toBe(false);
+		expect(copies).not.toHaveProperty("due");
+	});
+
+	it("is, for one whose host is draining", async () => {
+		const draining = { ...hostRecord("host_a"), state: "draining" } as StoredHost;
+		expect(await (await saved({}, [draining, hostRecord("host_b")])).copies()).toHaveProperty("due");
+	});
+});

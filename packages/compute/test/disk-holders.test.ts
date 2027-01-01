@@ -1241,14 +1241,18 @@ describe("disk holders", () => {
 				},
 			});
 		};
-		// Not yet reported by any host: the one it was taken on alone, and nothing to fetch it from.
-		await tom.createSandbox({ from: snap.id, wait: true });
-		expect(specs.at(-1)?.fromSnapshot).toBe(id);
-		expect(specs.at(-1)?.snapshotCopies).toEqual({
-			holders: [{ hostId: STUB_HOST_ID, memory: true }],
-			memory: true,
-			fetch: false,
-		});
+		// Not yet reported by any host: the one it was taken on alone, and nothing to fetch it from until that says so,
+		// soon. So one pinned to another is let through, to wait for it there.
+		for (const host of [undefined, "host_g"]) {
+			await tom.createSandbox({ from: snap.id, wait: true, ...(host === undefined ? {} : { host }) });
+			expect(specs.at(-1)?.fromSnapshot).toBe(id);
+			expect(specs.at(-1)?.snapshotCopies).toEqual({
+				holders: [{ hostId: STUB_HOST_ID, memory: true }],
+				memory: true,
+				fetch: false,
+				due: { until: expect.any(Number), read: expect.any(Function) },
+			});
+		}
 		// Its host and a copy of its disk on host_b: pinned to host_g in its pool, which holds none, it goes there to
 		// fetch it.
 		await report(STUB_HOST_ID, ["disk", "memory"]);

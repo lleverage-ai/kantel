@@ -480,6 +480,11 @@ export interface SnapshotCopies {
 	/** Whether a host may fetch it from a holder first: snapshots are synced here, and a holder has reported it. */
 	readonly fetch: boolean;
 	/**
+	 * Without `fetch`, for one just saved: its host is still to report it, which is expected by `until`, and `read` says
+	 * where it can start as things are then. A backend that can place it only on a host that fetches it waits for that.
+	 */
+	readonly due?: { readonly until: number; readonly read: () => Promise<SnapshotCopies> };
+	/**
 	 * With `fetch`: the architectures of the holders that serve it, of which a host fetching it must be one (a holder
 	 * serves only hosts of its own). Absent: none said, any.
 	 */
