@@ -56,12 +56,19 @@ const preloadFonts = (): Plugin => ({
 });
 
 /**
- * The built page's own policy: it runs the build's scripts and the inline one above, by its hash, and no other. So
- * markup that got into the page could still not act as the person signed in. Not for `pnpm dev`, whose scripts are
- * inline. What may frame the page is a header's to say (`CONSOLE_PAGE_HEADERS`).
+ * The built page's own policy. It runs the build's scripts and the inline one above, by its hash, and no other, so
+ * markup that got into the page could still not act as the person signed in. Everything else comes from the page's own
+ * origin (calls and event streams, styles, fonts, images), whichever that is, as a build doesn't know where it will be
+ * served. Two things don't:
+ * - A sandbox's screen is a frame at the deployment's public address, or the address a host gives it, which needn't be
+ *   the one this page was opened at.
+ * - Connecting GitHub runners posts a form to GitHub, which may send an organisation's people on to their own sign-in.
+ *   Browsers hold a form's redirects to `form-action` too, so that isn't set: no list of addresses would be right.
+ *
+ * Not for `pnpm dev`, whose scripts are inline. What may frame the page is a header's to say (`CONSOLE_PAGE_HEADERS`).
  */
-const scriptPolicy = (): Plugin => ({
-	name: "kantel-script-policy",
+const pagePolicy = (): Plugin => ({
+	name: "kantel-page-policy",
 	apply: "build",
 	transformIndexHtml: {
 		order: "post",
@@ -70,7 +77,13 @@ const scriptPolicy = (): Plugin => ({
 			if (!html.includes(`<script>${themeBootScript}</script>`))
 				throw new Error("The theme's script isn't in the page as is");
 			const boot = createHash("sha256").update(themeBootScript).digest("base64");
-			const content = `script-src 'self' 'sha256-${boot}'; object-src 'none'; base-uri 'none'`;
+			const content = [
+				"default-src 'self'",
+				`script-src 'self' 'sha256-${boot}'`,
+				"frame-src http: https:",
+				"object-src 'none'",
+				"base-uri 'none'",
+			].join("; ");
 			return [
 				{ tag: "meta", attrs: { "http-equiv": "Content-Security-Policy", content }, injectTo: "head-prepend" as const },
 			];
@@ -84,7 +97,7 @@ export default defineConfig(() => ({
 	plugins: [
 		themeBoot(),
 		preloadFonts(),
-		scriptPolicy(),
+		pagePolicy(),
 		// @kantel/ui's components are styled with Tailwind utilities, built from its src/tokens/tailwind.css.
 		tailwindcss(),
 		react(),
