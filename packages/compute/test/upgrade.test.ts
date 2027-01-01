@@ -4,7 +4,7 @@
 // who may do it.
 import { createKantelClient, KantelApiError, type KantelClient } from "@kantel/api/sdk";
 import { KantelError } from "@kantel/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import {
 	type BackendEgress,
@@ -267,6 +267,23 @@ describe("upgrading an isolate to a microVM", () => {
 		expect((await tom.runCommand(sandbox.id, { command: "cat /workspace/src/a.txt" })).stdout).toBe("hello\n");
 		const types = (await tom.listEvents({ sandboxId: sandbox.id })).items.map((event) => event.type);
 		expect(types).toEqual(expect.arrayContaining(["sandbox.upgraded", "sandbox.running"]));
+	});
+
+	it("isn't due the stop its isolate was stopped for", async () => {
+		let refuses = true;
+		const { tom, api } = setup({
+			updateEgress: async () => {
+				if (refuses) throw new KantelError("not_supported", "this host can't enforce egress grants");
+			},
+		});
+		const sandbox = await tom.createSandbox({ wait: true, autoStopMinutes: null });
+		await tom.putSandboxGrants(sandbox.id, { grants: [{ action: "allow", host: "example.com" }] });
+		await vi.waitFor(async () => expect((await tom.getSandbox(sandbox.id)).state).toBe("stopped"));
+		refuses = false;
+		expect(await tom.upgradeSandbox(sandbox.id, {})).toMatchObject({ type: "microvm", state: "running" });
+		expect((await tom.runCommand(sandbox.id, { command: "echo hi" })).stdout).toBe("hi\n");
+		await api.service.sweep();
+		expect((await tom.getSandbox(sandbox.id)).state).toBe("running");
 	});
 
 	it("ends the isolate's time and starts the microVM's at the upgrade, each at its own rate", async () => {
@@ -1660,6 +1677,24 @@ describe("upgrading an isolate into a snapshot", () => {
 		expect(stored?.upgrading).toBeUndefined();
 		expect(stored?.upgradedFrom).toBeUndefined();
 		expect((await tom.getSnapshot(saved.id)).uses).toBe(0);
+	});
+
+	it("no longer depends on the snapshot once it fails, its host revoked meanwhile", async () => {
+		let root: KantelClient | undefined;
+		const { tom, api, client } = setup({
+			upgrade: async () => {
+				await root?.revokeHost(STUB_HOST_ID);
+				throw new KantelError("unavailable", "The snapshot's host is away");
+			},
+		});
+		root = client("root-token");
+		const saved = await projectSnapshot(tom);
+		const sandbox = await isolateWithFiles(tom);
+		await failure(tom.upgradeSandbox(sandbox.id, { from: saved.id }));
+		const stored = await api.store.sandboxes.get(sandbox.id);
+		expect(stored).toMatchObject({ type: "isolate", state: "error", reason: HOST_REVOKED_REASON });
+		expect(stored?.upgrading).toBeUndefined();
+		expect([...(await api.store.snapshotDependents([saved.id]))]).toEqual([]);
 	});
 
 	it("depends on the snapshot while it is under way, and refuses one deleted before it began", async () => {
