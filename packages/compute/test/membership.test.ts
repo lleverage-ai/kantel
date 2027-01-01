@@ -322,6 +322,7 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 				store.sandboxes.update(theirs.id, (current) => ({
 					...current,
 					state,
+					booting: state === "starting" ? { heartbeatAt: clock.now } : undefined,
 					lifecycle: (current.lifecycle ?? 0) + 1,
 				}));
 			if (which === "that is still starting") await as("starting");
@@ -760,6 +761,7 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 			store.sandboxes.update(theirs.id, (current) => ({
 				...current,
 				state,
+				booting: state === "starting" ? { heartbeatAt: clock.now } : undefined,
 				lifecycle: (current.lifecycle ?? 0) + 1,
 			}));
 		await as("starting");
@@ -916,6 +918,7 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 			store.sandboxes.update(starting.id, (current) => ({
 				...current,
 				state,
+				booting: state === "starting" ? { heartbeatAt: clock.now } : undefined,
 				lifecycle: (current.lifecycle ?? 0) + 1,
 			}));
 		await as("starting");

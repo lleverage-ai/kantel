@@ -2088,7 +2088,11 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 			// Atomic capacity insert: 8 concurrent attempts against a limit of 15 (12 already active) admit exactly 3.
 			const outcomes = await Promise.all(
 				Array.from({ length: 8 }, (_, i) =>
-					store.insertSandboxesWithinLimit([makeSandbox(`sbx_race_${i}`, { state: "starting" })], "acc_1", 15),
+					store.insertSandboxesWithinLimit(
+						[makeSandbox(`sbx_race_${i}`, { state: "starting", booting: { heartbeatAt: 1 } })],
+						"acc_1",
+						15,
+					),
 				),
 			);
 			expect(outcomes.filter((outcome) => outcome)).toHaveLength(3);

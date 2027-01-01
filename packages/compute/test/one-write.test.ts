@@ -209,7 +209,8 @@ describe.each(STORES)("one write, $name", ({ open, timeout }) => {
 
 	it.each([undefined, 10])("stores new sandboxes all or not at all, with a limit of %s", timed, async (limit) => {
 		const store = await open();
-		const three = [sandbox("sbx_1"), sandbox("sbx_2"), sandbox("sbx_3")];
+		const booting = { heartbeatAt: 1 };
+		const three = ["sbx_1", "sbx_2", "sbx_3"].map((id) => sandbox(id, { booting }));
 		for (const failing of [0, 1, 2]) {
 			const batch = three.map((one, at) => (at === failing ? unwritable(one.id) : one));
 			await expect(store.insertSandboxesWithinLimit(batch, "acc_1", limit)).rejects.toThrow();
@@ -219,7 +220,7 @@ describe.each(STORES)("one write, $name", ({ open, timeout }) => {
 		const ids = async () => (await store.sandboxes.list()).map(({ id }) => id);
 		expect(await ids()).toEqual(["sbx_1", "sbx_2", "sbx_3"]);
 		// Past the limit, none of them.
-		const more = [sandbox("sbx_4", { createdOwed: true }), sandbox("sbx_5", { createdOwed: true })];
+		const more = ["sbx_4", "sbx_5"].map((id) => sandbox(id, { booting, createdOwed: true }));
 		expect(await store.insertSandboxesWithinLimit(more, "acc_1", 4)).toBe(false);
 		expect(await ids()).toHaveLength(3);
 		// Withdrawn together, but for one whose event has been said.

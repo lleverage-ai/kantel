@@ -12,6 +12,7 @@ import { STOP_LEASE_MS, UPGRADE_STALE_MS } from "../src/due.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { type ComputeStore, createMemoryStore, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
+import { forged } from "./forged.ts";
 import { keptCommands, whole } from "./whole.ts";
 
 const PEOPLE: { readonly [token: string]: PersonIdentity } = {
@@ -349,7 +350,7 @@ describe("a delete whose gateway goes", () => {
 		const { clock, store, gateway, stored, deletedEvents } = gateways();
 		const { tom, sweep } = gateway();
 		const { id } = await tom.createSandbox({ wait: true, autoStopMinutes: null });
-		await store.sandboxes.update(id, (current) => ({ ...current, state: "deleting" }));
+		await forged(store, id, (current) => ({ ...current, state: "deleting" }));
 		await sweep();
 		expect((await stored(id)).state).toBe("deleting");
 		clock.at += STOP_LEASE_MS;

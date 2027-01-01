@@ -465,12 +465,16 @@ describe.each(STORES)("pools, stored $name", sqlTimeout, ({ make }) => {
 		await root.createPool({ name: "ci" });
 		// A create the host is making, whose record doesn't name the host yet.
 		const sandbox = await tom.createSandbox({ type: "microvm", autoStopMinutes: null, wait: true });
-		await store.sandboxes.update(sandbox.id, ({ hostId: _host, ...rest }) => ({ ...rest, state: "starting" }));
+		await store.sandboxes.update(sandbox.id, ({ hostId: _host, ...rest }) => ({
+			...rest,
+			state: "starting",
+			booting: { heartbeatAt: Date.now() },
+		}));
 		placing = sandbox.id;
 		await root.updateHost(STUB_HOST_ID, { draining: true });
 		expect((await failure(root.updateHost(STUB_HOST_ID, { pool: "ci" }))).code).toBe("conflict");
 		// One whose create was never answered, which its host may still have made, holds it too.
-		await store.sandboxes.update(sandbox.id, (current) => ({ ...current, state: "error" }));
+		await store.sandboxes.update(sandbox.id, (current) => ({ ...current, state: "error", booting: undefined }));
 		expect((await failure(root.updateHost(STUB_HOST_ID, { pool: "ci" }))).code).toBe("conflict");
 		placing = undefined;
 		await store.sandboxes.update(sandbox.id, (current) => ({ ...current, state: "deleted" }));
@@ -621,7 +625,7 @@ describe.each(STORES)("pools, stored $name", sqlTimeout, ({ make }) => {
 
 		// Never placed, its pool gone: started again, it isn't placed in another.
 		const lost = await tom.createSandbox({ type: "microvm", autoStopMinutes: null, wait: true });
-		await tom.stopSandbox(lost.id);
+		await tom.stopSandbox(lost.id, { wait: true });
 		await store.sandboxes.update(lost.id, ({ hostId: _host, latestSnapshotId: _snap, ...rest }) => ({
 			...rest,
 			state: "error",

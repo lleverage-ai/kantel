@@ -10,6 +10,7 @@ import {
 	UPGRADE_STALE_MS,
 } from "@kantel/compute";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { forged } from "../../compute/test/forged.ts";
 import { createHostBackend } from "../src/backend.ts";
 import { HOST_FEATURES, HOST_UNASKED_MS } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
@@ -976,7 +977,7 @@ describe("a boot a gateway from before creates kept a lease was at", () => {
 		const doomed = stopping("unplaced");
 		const { id } = await doomed.root.createSandbox({ type: "microvm" });
 		await doomed.stopped();
-		await api.store.sandboxes.update(id, (current) => ({ ...current, booting: undefined }));
+		await forged(api.store, id, (current) => ({ ...current, booting: undefined }));
 		await sweep(0);
 		await sweep(14 * 60_000);
 		expect((await root.getSandbox(id)).state).toBe("starting");

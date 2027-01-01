@@ -785,7 +785,12 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 			// Another replica's delete has destroyed and not yet marked it deleted when this boot makes its machine.
 			create: async (spec) => {
 				const placed = await stub.create(spec);
-				await store.sandboxes.update(spec.sandboxId, (current) => ({ ...current, state: "deleting" }));
+				await store.sandboxes.update(spec.sandboxId, (current) => ({
+					...current,
+					state: "deleting",
+					booting: undefined,
+					deleteOwed: { at: 1, previousState: "starting", claimedAt: 1 },
+				}));
 				return placed;
 			},
 			destroy: async (sandboxId) => {

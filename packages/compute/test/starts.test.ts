@@ -578,6 +578,7 @@ describe("a start whose preparation fails", () => {
 			await store.sandboxes.update(starting.id, (current) => ({
 				...current,
 				state: "deleted",
+				booting: undefined,
 				lifecycle: (current.lifecycle ?? 0) + 1,
 			}));
 			await refused();
@@ -587,10 +588,10 @@ describe("a start whose preparation fails", () => {
 	});
 
 	it.each([
-		["deleted", { state: "deleted" }, 1],
-		["stopped", { state: "stopping" }, 1],
+		["deleted", { state: "deleted", booting: undefined }, 1],
+		["stopped", { state: "stopping", booting: undefined, stopClaimedAt: 1 }, 1],
 		["started again", { state: "starting" }, 1],
-		["deleted, with no ports,", { state: "deleted" }, 0],
+		["deleted, with no ports,", { state: "deleted", booting: undefined }, 0],
 	] as const)("boots nothing where one is %s as its recovery is prepared", async (_what, moved, ports) => {
 		const { store, hook } = preparing();
 		const backend = createStubBackend();
