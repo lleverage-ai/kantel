@@ -18,6 +18,7 @@ import {
 	type StoredDelivery,
 	type StoredEvent,
 	type StoredSandbox,
+	type StoredSnapshot,
 	type StoredTelemetry,
 	type StoredWebhook,
 } from "./store.ts";
@@ -79,7 +80,11 @@ export interface Events {
 	 * written and as it was. A change that clears `StoredSandbox.createdOwed` says `sandbox.created` first.
 	 */
 	saying(what: (written: StoredSandbox, was: StoredSandbox) => readonly Said[]): Says;
-	/** Stores an event that no change of a sandbox's record says. */
+	/** What a change of a snapshot's record says, in the same way. */
+	sayingOfSnapshot(
+		what: (written: StoredSnapshot, was: StoredSnapshot) => readonly Pick<Said, "type" | "data">[],
+	): Says<StoredSnapshot>;
+	/** Stores an event that no change of a sandbox's or snapshot's record says. */
 	emit(
 		type: EventType,
 		accountId: string,
@@ -169,6 +174,14 @@ export function createEvents(options: EventsOptions): Events {
 				eventOf(randomId("evt"), written.accountId, said, written),
 			),
 		stored: send,
+	});
+
+	const sayingOfSnapshot: Events["sayingOfSnapshot"] = (what) => ({
+		events: (written, was) =>
+			what(written, was).map((said) =>
+				eventOf(randomId("evt"), written.accountId, { ...said, snapshotId: written.id }, undefined),
+			),
+		stored: (event, _snapshot, wanted) => send(event, undefined, wanted),
 	});
 
 	async function emit(
@@ -441,5 +454,5 @@ export function createEvents(options: EventsOptions): Events {
 		},
 	};
 
-	return { handlers, saying, emit };
+	return { handlers, saying, sayingOfSnapshot, emit };
 }

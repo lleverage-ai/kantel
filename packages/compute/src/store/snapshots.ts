@@ -4,8 +4,10 @@ import type { SnapshotMadeOn } from "../backend.ts";
 import type { StoredAccount } from "./accounts.ts";
 import type { Collection, NewestCursor, NewestPage } from "./collection.ts";
 import type { StoredDiskHolder } from "./disk-holders.ts";
+import type { StoredEvent } from "./events.ts";
 import { type MemoryTable, newestPage, recordsOf } from "./memory.ts";
-import { neverPlaced, type StoredSandbox } from "./sandboxes.ts";
+import { memorySaid, neverPlaced, type Says, type StoredSandbox } from "./sandboxes.ts";
+import type { StoredWebhook } from "./webhooks.ts";
 
 /**
  * A snapshot and the backend's reference to its bytes (absent until it is ready), the base image version its root
@@ -118,11 +120,13 @@ export interface SnapshotsStore {
 	): Promise<StoredSandbox | undefined>;
 	/**
 	 * Changes a snapshot's record unless its sandbox names it as its newest, which is then answered (`named`). Answers it
-	 * as written, undefined where it has gone. `change` may run more than once.
+	 * as written, undefined where it has gone. `change` may run more than once. What `says` has of the change is written
+	 * with it.
 	 */
 	changeUnnamed(
 		snapshotId: string,
 		change: (current: StoredSnapshot) => StoredSnapshot,
+		says?: Says<StoredSnapshot>,
 	): Promise<StoredSnapshot | "named" | undefined>;
 	/**
 	 * Up to `limit` snapshots matching `where`, newest first (`createdAt` descending, then `seq` descending, as
@@ -159,11 +163,12 @@ export interface SnapshotsStore {
 	 * was told: so of saves at once, on any gateway, each is decided on what the last came to. Nor once its account is
 	 * closing (`closed`): of this and a deletion that then looks for what is saved there, one sees the other. `admit` may
 	 * throw to write nothing, and may run more than once. Answers what `admit` did; undefined, with nothing written, once
-	 * the save is no longer `creating`.
+	 * the save is no longer `creating`. What `says` has of each record written is written with them, the replaced first.
 	 */
 	admitSavedSnapshot(
 		saving: Pick<StoredSnapshot, "id" | "accountId" | "name">,
 		admit: (saved: SavedForName) => readonly StoredSnapshot[],
+		says?: Says<StoredSnapshot>,
 	): Promise<readonly StoredSnapshot[] | "closed" | undefined>;
 	/**
 	 * Of `snapshots`, the IDs of those an undeleted sandbox of their accounts depends on: its `latestSnapshotId`, its
@@ -224,13 +229,15 @@ const only = <T extends object, K extends keyof T>(record: T, fields: readonly K
 		K
 	>;
 
-/** `SnapshotsStore` over memory tables. */
+/** `SnapshotsStore` over memory tables; the events a change says are written with `putEvent`. */
 export function memorySnapshots(
 	snapshots: MemoryTable<StoredSnapshot>,
 	sandboxes: MemoryTable<StoredSandbox>,
 	diskHolders: MemoryTable<StoredDiskHolder>,
 	accounts: MemoryTable<StoredAccount>,
+	putEvent: (event: StoredEvent) => readonly StoredWebhook[],
 ): SnapshotsStore {
+	const writeSaid = memorySaid(snapshots, putEvent);
 	const counted = (asked: (record: StoredSnapshot, seq: number) => boolean) =>
 		snapshots.entries().flatMap(({ record, seq }) => {
 			const { ref } = record;
@@ -281,10 +288,13 @@ export function memorySnapshots(
 			if (snapshots.records.get(snapshotId)?.state !== "ready") return undefined;
 			return sandboxes.collection.update(sandboxId, change);
 		},
-		async changeUnnamed(id, change) {
-			const sandboxId = snapshots.records.get(id)?.sandboxId;
-			if (sandboxId !== undefined && sandboxes.records.get(sandboxId)?.latestSnapshotId === id) return "named";
-			return snapshots.collection.update(id, change);
+		async changeUnnamed(id, change, says) {
+			const was = structuredClone(snapshots.records.get(id));
+			if (was === undefined) return undefined;
+			if (was.sandboxId !== undefined && sandboxes.records.get(was.sandboxId)?.latestSnapshotId === id) return "named";
+			const next = change(structuredClone(was));
+			await writeSaid([{ next, was }], says)();
+			return structuredClone(next);
 		},
 		listSnapshotsPage: async (where, page) =>
 			newestPage(
@@ -336,12 +346,16 @@ export function memorySnapshots(
 		},
 		savedForName: async (accountId, name) => savedForName(accountId, name),
 		// Read and written with no await between, so nothing else runs in the middle.
-		async admitSavedSnapshot({ id, accountId }, admit) {
-			const saving = snapshots.records.get(id);
+		async admitSavedSnapshot({ id, accountId }, admit, says) {
+			const saving = structuredClone(snapshots.records.get(id));
 			if (saving?.state !== "creating") return undefined;
 			if (!takesSaves(accounts.records.get(accountId))) return "closed";
 			const replaced = admit(savedForName(accountId, saving.name));
-			for (const record of [{ ...saving, state: "ready" as const }, ...replaced]) snapshots.set(record);
+			const changes = [...replaced, { ...saving, state: "ready" as const }].map((next) => ({
+				next,
+				was: structuredClone(snapshots.records.get(next.id)) ?? next,
+			}));
+			await writeSaid(changes, says)();
 			return replaced;
 		},
 		async snapshotDependents(asked) {

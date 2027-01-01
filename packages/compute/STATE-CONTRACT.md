@@ -99,7 +99,8 @@ These hold for every collection (`Collection<T>` in `store/collection.ts`), and 
   - new sandboxes, all of them or none, with their events, and within the account's limit where there is one
     (`insertSandboxesWithinLimit`);
   - a saved snapshot let through, and the end of the one it replaces, only while its account's saved snapshots are as its
-    name and their number were checked against (`admitSavedSnapshot`);
+    name and their number were checked against (`admitSavedSnapshot`), with the events both say (§5);
+  - a snapshot's deletion, only while its sandbox doesn't name it, and the event that says it (`changeUnnamed`);
   - a snapshot taken of a running sandbox, and that sandbox naming it as its newest (`putSnapshotOf`);
   - a change to an environment or to proxy settings that sandboxes must hear of, and the `policyChanges` record of it
     (`PolicyCollection`). It is deleted once each sandbox's `egressRevision` has moved on, and the sweep of any gateway
@@ -194,6 +195,8 @@ writes only while the sandbox is still in the state the call read it in:
   A loss is the exception, because which event it has (`sandbox.lost`, or `sandbox.recreated`) is known only once making
   the sandbox again has been tried: its move to `lost` keeps the event's ID on the record (`lostEvent`, `recreating`),
   the event is stored under that ID, which storing again changes nothing, and only then is the marker cleared.
+  A saved snapshot's save, replacement and deletion say theirs the same way (`Events.sayingOfSnapshot`), each once: of
+  two calls that delete one at once, the one whose write moved it to `deleting` says so.
 - **Writes of other fields** (`updateSandbox`, port exposures, usage samples, `latestSnapshotId`) are `update`s too,
   so they never put back a state they read before a transition.
 - **A sandbox's newest snapshot is never put back to an older one.** What moves a sandbox on (a stop, a move, an upgrade,
@@ -396,8 +399,8 @@ A Worker backend is equivalent if:
     doesn't abort it)
   - the per-process placement reservations (§5), which now expire with the host's next report
   - the usage samples and events the telemetry exporter batches: a gateway that stops loses those it hadn't sent
-- Two writes in a row still, where the second failing leaves the first: a snapshot's save or delete and its event, a
-  sandbox's environments and `sandbox.environments_changed`, an environment's delete and its sandboxes' records of it, a
-  key made for a device sign-in or a runner integration and the record that names it.
+- Two writes in a row still, where the second failing leaves the first: a sandbox's environments and
+  `sandbox.environments_changed`, an environment's delete and its sandboxes' records of it, a key made for a device
+  sign-in or a runner integration and the record that names it.
 - Event delivery order across gateways: `events` are ordered by insertion. Two gateways emitting for one sandbox at once
   may interleave, and nothing orders them by sandbox.

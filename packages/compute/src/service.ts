@@ -250,7 +250,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		access,
 		once,
 	});
-	const { saying, emit } = events;
+	const { saying, sayingOfSnapshot, emit } = events;
 
 	// Work that failed, as its sandbox's record says it (`failures.ts`).
 	const failures = createFailures({ records, saying });
@@ -365,7 +365,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		fence,
 		makers,
 		once,
-		emit,
+		sayingOfSnapshot,
 		fileEntry,
 		baseView,
 	});

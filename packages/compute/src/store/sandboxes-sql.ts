@@ -57,12 +57,12 @@ const READ_SANDBOX_FIELDS = [
 const sandboxRunsObject = (postgres: boolean): string => fieldsObject(postgres, SANDBOX_RUNS_FIELDS);
 
 /** Tells `says` of each of `events` once they have landed. */
-async function tellStored(
-	says: Says,
-	said: readonly { readonly event: StoredEvent; readonly sandbox: StoredSandbox }[],
+export async function tellStored<Of>(
+	says: Says<Of>,
+	said: readonly { readonly event: StoredEvent; readonly of: Of }[],
 	wanted: Landed["wanted"],
 ): Promise<void> {
-	for (const [at, { event, sandbox }] of said.entries()) await says.stored(event, sandbox, wanted[at]);
+	for (const [at, { event, of }] of said.entries()) await says.stored(event, of, wanted[at]);
 }
 
 /** The sandboxes' collection in SQL: `update` writes the events a change says (`Says`) with it. */
@@ -106,7 +106,7 @@ function sqlSandboxCollection(driver: SqlDriver): SandboxCollection {
 		if (!landed) return undefined;
 		await tellStored(
 			says,
-			events.map((event) => ({ event, sandbox: written })),
+			events.map((event) => ({ event, of: written })),
 			wanted,
 		);
 		return { written };

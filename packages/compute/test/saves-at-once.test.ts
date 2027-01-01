@@ -14,8 +14,8 @@ describe.each(STORES)("saves at once, stored $name", sqlTimeout, ({ make }) => {
 	async function gateways(limits: { savedSnapshots?: number } = {}) {
 		const store = await make();
 		const { backend, released, takes } = sizedBackend();
-		const { tom: one } = setup(backend, { store, limits });
-		const { tom: two } = setup(backend, { store, limits });
+		const { api: first, tom: one } = setup(backend, { store, limits });
+		const { api: second, tom: two } = setup(backend, { store, limits });
 		const a = await one.createSandbox({ autoStopMinutes: null, wait: true });
 		const b = await two.createSandbox({ autoStopMinutes: null, wait: true });
 		/** Each past its first checks, its bytes taken, before either is stored. */
@@ -41,7 +41,9 @@ describe.each(STORES)("saves at once, stored $name", sqlTimeout, ({ make }) => {
 			};
 		}
 		const kept = async () => (await store.snapshots.list({ kind: "saved" })).map(({ id, state }) => ({ id, state }));
-		return { store, tom: one, sandboxId: a.id, released, atOnce, kept };
+		/** Once what was replaced has had its bytes deleted, which no answer waits for. */
+		const cleared = () => Promise.all([first, second].map(({ service }) => service.idle()));
+		return { store, tom: one, sandboxId: a.id, released, atOnce, kept, cleared };
 	}
 
 	it("lets one through under a name, and one for an account's last place, the other's bytes going again", async () => {
@@ -59,9 +61,10 @@ describe.each(STORES)("saves at once, stored $name", sqlTimeout, ({ make }) => {
 	});
 
 	it("leaves one under a name that two replace, and replaces both of two an older gateway let have it", async () => {
-		const { store, tom, sandboxId, released, atOnce, kept } = await gateways();
+		const { store, tom, sandboxId, released, atOnce, kept, cleared } = await gateways();
 		await tom.saveSnapshot({ name: "one", sandboxId });
 		await atOnce({ name: "one", replace: true }, { name: "one", replace: true });
+		await cleared();
 		const [left, ...others] = await kept();
 		expect(others).toEqual([]);
 		expect(left?.state).toBe("ready");
@@ -73,6 +76,7 @@ describe.each(STORES)("saves at once, stored $name", sqlTimeout, ({ make }) => {
 		expect((await tom.createSandbox({ from: "one", wait: true })).source?.snapshotId).toBe(left?.id);
 		expect((await failure(tom.saveSnapshot({ name: "one", sandboxId }))).code).toBe("conflict");
 		const replaced = await tom.saveSnapshot({ name: "one", sandboxId, replace: true });
+		await cleared();
 		expect(await kept()).toEqual([{ id: replaced.id, state: "ready" }]);
 	});
 });

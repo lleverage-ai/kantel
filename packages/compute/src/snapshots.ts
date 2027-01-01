@@ -99,7 +99,7 @@ export interface SnapshotsOptions {
 	readonly fence: Pick<AccountFence, "accountClosed" | "holdSnapshot">;
 	readonly makers: Pick<Makers, "actorOf">;
 	readonly once: Idempotency["once"];
-	readonly emit: Events["emit"];
+	readonly sayingOfSnapshot: Events["sayingOfSnapshot"];
 	readonly fileEntry: GuestCalls["fileEntry"];
 	/** How far behind a recorded base is, where image patching knows it. */
 	readonly baseView: (base: string | undefined) => computeSchema.SandboxBase | undefined;
@@ -127,7 +127,7 @@ export interface Snapshots {
 }
 
 export function createSnapshots(options: SnapshotsOptions): Snapshots {
-	const { store, backend, now, limits, diskHolders, once, emit, fileEntry } = options;
+	const { store, backend, now, limits, diskHolders, once, sayingOfSnapshot, fileEntry } = options;
 	const { settledOn } = options.work;
 	const { mustGetSandbox, patchSandbox } = options.records;
 	const { canSee, canSeeEach, requireRunning, sandboxFor, settledFor } = options.access;
@@ -139,7 +139,6 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		hostOfSnapshot,
 		keptSize,
 		publishSnapshotOf,
-		releaseBytes,
 		releaseRef,
 		savedBytesOver,
 		sendSnapshotFetch,
@@ -415,6 +414,18 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		};
 	}
 
+	/**
+	 * What a saved snapshot's record says as a caller's save or delete changes it: once it is let through, and once it
+	 * goes, by whichever of the calls after it at once was first.
+	 */
+	const savedSays = (principal: Principal) =>
+		sayingOfSnapshot((written, was) => {
+			if (written.kind !== "saved" || written.state === was.state) return [];
+			const data = { name: written.name, actor: actorOf(principal) };
+			if (written.state === "ready") return [{ type: "snapshot.saved", data }];
+			return written.state === "deleting" ? [{ type: "snapshot.deleted", data }] : [];
+		});
+
 	const handlers: SnapshotHandlers = {
 		listSnapshots: async (principal, { query }) => {
 			const acting = await actingAccount(store, principal, query.account);
@@ -614,22 +625,12 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 					await giveUp(error, bytes !== undefined);
 					throw error;
 				}
-				const replaced = await admitSave(snapshot, {
+				await admitSave(snapshot, {
 					reserved: stored(),
 					replacing: existing,
 					closed: accountClosed,
 					replaces,
-				});
-				for (const gone of replaced) {
-					await releaseBytes(gone);
-					await emit("snapshot.deleted", gone.accountId, {
-						snapshotId: gone.id,
-						data: { name: gone.name, actor: actorOf(principal) },
-					});
-				}
-				await emit("snapshot.saved", snapshot.accountId, {
-					snapshotId: snapshot.id,
-					data: { name: snapshot.name, actor: actorOf(principal) },
+					says: savedSays(principal),
 				});
 				return newView(snapshot);
 			});
@@ -678,13 +679,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 				// still, about to name it, or named.
 				const current = sandbox === undefined ? undefined : await mustGetSandbox(sandbox.id);
 				if (current !== undefined && newestMovesBack(snapshot, current)) await moveNewestBack(current, snapshot);
-			} while (!(await deleteUnnamed(snapshot)));
-			if (snapshot.kind === "saved") {
-				await emit("snapshot.deleted", snapshot.accountId, {
-					snapshotId: snapshot.id,
-					data: { name: snapshot.name, actor: actorOf(principal) },
-				});
-			}
+			} while (!(await deleteUnnamed(snapshot, savedSays(principal))));
 			return undefined;
 		},
 
