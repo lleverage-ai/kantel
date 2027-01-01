@@ -6,6 +6,7 @@
  * never one the host names, so a host is given only its own sandboxes' values and bucket sources, and grants naming it. Its egress proxy's `egress` events go to
  */
 import { isKantelError } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import { type Connection, send } from "./hub-connections.ts";
 import { isObject } from "./is-object.ts";
 import {
@@ -93,7 +94,8 @@ export function createHubAnswers(options: HubAnswersOptions): HubAnswers {
 			} else {
 				reply({ result: source });
 			}
-		} catch {
+		} catch (error) {
+			loggedAs("answering a host's bucket source", connection.hostId)(error);
 			// Not the error's own text, as for secrets: the host needs only to retry later.
 			reply({ error: { code: "unavailable", message: "The bucket source is unavailable now" } });
 		}
@@ -123,7 +125,8 @@ export function createHubAnswers(options: HubAnswersOptions): HubAnswers {
 			if (answer === undefined)
 				reply({ error: { code: "not_found", message: `No sandbox ${sandboxId} on this host` } });
 			else reply({ result: answer });
-		} catch {
+		} catch (error) {
+			loggedAs("answering a host's env", connection.hostId)(error);
 			reply({ error: { code: "unavailable", message: "The sandbox's env is unavailable now" } });
 		}
 	};
@@ -189,7 +192,8 @@ export function createHubAnswers(options: HubAnswersOptions): HubAnswers {
 			} else {
 				reply({ result: key });
 			}
-		} catch {
+		} catch (error) {
+			loggedAs("answering a host's Git signing key", connection.hostId)(error);
 			reply({ error: { code: "unavailable", message: "The sandbox's Git signing key is unavailable now" } });
 		}
 	};
@@ -236,7 +240,8 @@ export function createHubAnswers(options: HubAnswersOptions): HubAnswers {
 			} else {
 				reply({ result: secrets });
 			}
-		} catch {
+		} catch (error) {
+			loggedAs("answering a host's protected values", connection.hostId)(error);
 			// Not the error's own text: it is the control plane's business, and the host needs only to retry later.
 			reply({ error: { code: "unavailable", message: "The sandbox's protected values are unavailable now" } });
 		}

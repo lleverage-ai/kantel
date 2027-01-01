@@ -5,6 +5,7 @@
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import type { AccountFence } from "./accounts/account-fence.ts";
 import type { Principal } from "./auth.ts";
 import type { BootOptions, SandboxBackend } from "./backend.ts";
@@ -191,7 +192,7 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 			return { starting: { ...starting, ports }, ...prepared };
 		} catch (error) {
 			claim?.end();
-			await putBack(was, starting).catch(() => undefined);
+			await putBack(was, starting).catch(loggedAs("putting a start back", starting.id));
 			throw error;
 		}
 	}
@@ -223,7 +224,7 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 			// Resumed (from paused, or from error after a resume that failed): a kill made while it was paused reaches the
 			// command its memory kept, if that memory came back; a guest that doesn't know the command takes it as done. As
 			// soon as it runs, before it is published (whatever happens to its publishing).
-			if (via === "resume") await sendPendingKills(starting, placement).catch(() => undefined);
+			if (via === "resume") await sendPendingKills(starting, placement);
 			return placement;
 		};
 		const work = claim.over(() => track([starting.id], () => bootProvisioned(starting, boot, provisioning, sent)));

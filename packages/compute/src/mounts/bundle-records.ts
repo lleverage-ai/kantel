@@ -1,6 +1,7 @@
 /** An account's bundles: their tars, kept in the deployment's one bundle store, and the records that own them. */
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import { actingAccount, type Principal, requireScope } from "../auth.ts";
 import { isServedBy } from "../hosts/serving-host.ts";
 import type { StoredBundle, StoredSandbox } from "../store.ts";
@@ -125,7 +126,7 @@ export function createBundles(
 	async function dropUnpublished(id: string, digest: string, generation: number): Promise<void> {
 		const current = await store.bundles.get(id).catch(() => null);
 		if (current === null || (current !== undefined && generationOf(current) === generation)) return;
-		await options.bundles.delete(digest, generation).catch(() => undefined);
+		await options.bundles.delete(digest, generation).catch(loggedAs("deleting a bundle's bytes", digest));
 	}
 
 	const handlers: Pick<MountHandlers, "uploadBundle" | "listBundles" | "getBundle" | "deleteBundle"> = {
@@ -194,7 +195,9 @@ export function createBundles(
 			// The record it removed is gone, so its bytes, which no other record reads, go too: that record's, which are
 			// another upload's than `bundle`'s should the bundle have been deleted and uploaded again since it was read.
 			// Should that fail, they are only spare.
-			await options.bundles.delete(removed.digest, generationOf(removed)).catch(() => undefined);
+			await options.bundles
+				.delete(removed.digest, generationOf(removed))
+				.catch(loggedAs("deleting a bundle's bytes", removed.digest));
 			return undefined;
 		},
 	};

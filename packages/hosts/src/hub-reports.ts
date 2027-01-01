@@ -2,6 +2,7 @@
  * What hosts report on their own, handed to the service: what their egress proxies handled, Git signings, mounts and
  * usage, each checked as far as its shape, and none a reason to drop the host when it can't be kept.
  */
+import { loggedAs } from "@kantel/contracts/failure-log";
 import { parseMountStatuses, parseMountsAt } from "./facts.ts";
 import { type Connection, type SigningBatch, send } from "./hub-connections.ts";
 import { isObject } from "./is-object.ts";
@@ -51,8 +52,9 @@ export function createHubReports(options: HubReportsOptions): HubReports {
 	const egress = (hostId: string, records: readonly HostEgressRecord[]) => {
 		try {
 			const kept = options.onEgress?.(hostId, records);
-			if (kept instanceof Promise) kept.catch(() => undefined);
-		} catch {
+			if (kept instanceof Promise) kept.catch(loggedAs("keeping egress records", hostId));
+		} catch (error) {
+			loggedAs("keeping egress records", hostId)(error);
 			// A log that fails to keep is no reason to drop the host.
 		}
 	};
@@ -102,8 +104,9 @@ export function createHubReports(options: HubReportsOptions): HubReports {
 		const at = parseMountsAt(fields.mounts !== undefined ? fields.mountsAt : sandbox.mountsAt);
 		try {
 			const kept = options.onMounts(hostId, sandboxId, statuses, at);
-			if (kept instanceof Promise) kept.catch(() => undefined);
-		} catch {
+			if (kept instanceof Promise) kept.catch(loggedAs("keeping mount statuses", hostId));
+		} catch (error) {
+			loggedAs("keeping mount statuses", hostId)(error);
 			// As for egress.
 		}
 	};
@@ -117,7 +120,7 @@ export function createHubReports(options: HubReportsOptions): HubReports {
 		const seq = (report as { readonly seq?: unknown }).seq;
 		if (!connection.usageAcks || !(taken instanceof Promise)) return;
 		if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1) {
-			taken.catch(() => undefined);
+			taken.catch(loggedAs("taking usage", connection.hostId));
 			return;
 		}
 		taken.then(
@@ -130,7 +133,7 @@ export function createHubReports(options: HubReportsOptions): HubReports {
 					// A socket gone meanwhile: the host sends the tick again on its next connection.
 				}
 			},
-			() => undefined,
+			loggedAs("taking usage", connection.hostId),
 		);
 	};
 

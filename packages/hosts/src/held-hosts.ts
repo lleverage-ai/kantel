@@ -6,6 +6,7 @@
  * A host has one link: the newest, whichever way it came. A holder's lasts as long as its seat, and ends with the
  * session it was given over: calls in flight then fail as those of a dropped link do, to be asked again of its run.
  */
+import { loggedAs } from "@kantel/contracts/failure-log";
 import {
 	type Answered,
 	type Attached,
@@ -344,7 +345,7 @@ export function createHeldHosts(hooks: HostHubOptions): HeldHosts {
 		let dropped: number[] = [];
 		/** A log that fails to keep is no reason to refuse the rest. */
 		const quietly = (work: void | Promise<void> | undefined) => {
-			if (work instanceof Promise) work.catch(() => undefined);
+			if (work instanceof Promise) work.catch(loggedAs("keeping a host's report", hostId));
 		};
 		const take = ({ n, said }: Numbered) => {
 			switch (said.kind) {

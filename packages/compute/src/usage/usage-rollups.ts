@@ -3,6 +3,7 @@
  * sandbox has waiting in one write of its samples, with the summary and peak on the sandbox itself. It needs the store,
  * and keeps the means not written yet.
  */
+import { loggedAs } from "@kantel/contracts/failure-log";
 import type { SandboxRecords } from "../sandbox-records.ts";
 import { applyRollupToSamples, mergeSampleLists } from "../sandbox-samples.ts";
 import type { ComputeStore, StoredSample, StoredSandbox, StoredSandboxSamples } from "../store.ts";
@@ -173,7 +174,8 @@ export function createUsageRollups(options: UsageRollupsOptions): UsageRollups {
 			try {
 				prefetched =
 					localIds.length === 0 ? { sandboxes: new Map(), samples: new Map() } : await store.loadRollupBatch(localIds);
-			} catch {
+			} catch (error) {
+				loggedAs("usage rollups")(error);
 				for (const [sandboxId, closed] of batch) {
 					waitingRollups.push(...closed);
 					writingRollups.delete(sandboxId);
@@ -187,7 +189,8 @@ export function createUsageRollups(options: UsageRollupsOptions): UsageRollups {
 						sandbox: prefetched.sandboxes.get(sandboxId),
 						samples: prefetched.samples.get(sandboxId),
 					});
-				} catch {
+				} catch (error) {
+					loggedAs("usage rollups", sandboxId)(error);
 					failed += 1;
 					waitingRollups.push(...closed);
 				} finally {

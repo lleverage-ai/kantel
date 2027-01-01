@@ -4,6 +4,7 @@
  */
 import { upgradeOutcomeUnknown } from "@kantel/compute";
 import { isKantelError, KantelError } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import { shortId } from "./ids.ts";
 import type { MovesOptions } from "./moves.ts";
 import type { SandboxPlacement } from "./placing.ts";
@@ -137,7 +138,10 @@ export function createMoveRecords(options: Pick<MovesOptions, "store" | "onHost"
 	 * its source.
 	 */
 	const rollBack = async ({ sandboxId, operationId }: MoveId, error: unknown): Promise<never> => {
-		const rolled = await rollBackMove(sandboxId, operationId).catch(() => "unreachable" as const);
+		const rolled = await rollBackMove(sandboxId, operationId).catch((failed: unknown) => {
+			loggedAs("rolling a move back", sandboxId)(failed);
+			return "unreachable" as const;
+		});
 		if (rolled === "done") throw error;
 		throw upgradeOutcomeUnknown(
 			rolled === "unreachable"

@@ -4,6 +4,7 @@
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import type { AccountFence } from "../accounts/account-fence.ts";
 import { actingAccount, type Principal, requireScope } from "../auth.ts";
 import type { BackendDiskUsage, SandboxBackend } from "../backend.ts";
@@ -452,7 +453,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 	 * asked for as it begins, without holding that up: should this gateway go, the sweep finishes it (`finishRevocations`).
 	 */
 	async function revokeStoredHost(host: StoredHost): Promise<computeSchema.Host> {
-		const woken = wake(now() + SWEEP_AGAIN_MS).catch(() => undefined);
+		const woken = wake(now() + SWEEP_AGAIN_MS).catch(loggedAs("waking for a revocation", host.id));
 		if (backend.joinedHosts !== undefined) await backend.joinedHosts.revoke(host.id);
 		else if (!(await backend.capabilities()).hosts.some((known) => known.id === host.id)) {
 			// Its credential is with a backend that isn't running here now (account hosts, switched off): marked revoked,

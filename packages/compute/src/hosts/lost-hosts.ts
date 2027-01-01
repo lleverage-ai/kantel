@@ -4,6 +4,7 @@
  */
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import type { BackendHost, HostSandboxRef, SandboxBackend } from "../backend.ts";
 import { ANY_TIME, NEVER, SWEEP_AGAIN_MS, soonestWake } from "../due.ts";
 import type { Losses } from "../losses.ts";
@@ -173,12 +174,12 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 						if (pending.has(sandbox.id)) recoveringPending = true;
 						else {
 							acted = true;
-							await finishRecreate(sandbox).catch(() => undefined);
+							await finishRecreate(sandbox).catch(loggedAs("finishing a recreate", sandbox.id));
 						}
 					}
 					if (sandbox.losing === undefined && sandbox.lostEvent === undefined) continue;
 					acted = true;
-					await settleLoss(sandbox).catch(() => undefined);
+					await settleLoss(sandbox).catch(loggedAs("settling a loss", sandbox.id));
 				}
 				if (acted && !recoveringPending) {
 					recoveringPending = (await store.listSandboxesForLossRecovery()).some(needsRecovery);
@@ -208,7 +209,7 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 					continue;
 				}
 				// Marked only once all of it is: what is moving or couldn't be written is tried again.
-				if (await loseHost(host.id, host.lastSeenAt).catch(() => false)) {
+				if ((await loseHost(host.id, host.lastSeenAt).catch(loggedAs("losing a host", host.id))) === true) {
 					const updated = await store.hosts
 						.update(host.id, (current) => ({ ...current, lostMarkedAt: at }))
 						.catch(() => undefined);
@@ -278,9 +279,9 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 		let ok = !deferred;
 		const intended: StoredSandbox[] = [];
 		for (const [sandboxId, attempt] of candidates) {
-			const sandbox = await intendLoss(hostId, sandboxId, attempt, seenAt).catch(() => {
+			const sandbox = await intendLoss(hostId, sandboxId, attempt, seenAt).catch((error: unknown) => {
 				ok = false;
-				return undefined;
+				return loggedAs("beginning a loss", sandboxId)(error);
 			});
 			// Its delete began since it was read: as one under way then.
 			if (sandbox === "deleting") ok = false;
@@ -295,12 +296,14 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 					ours.map((sandbox) => sandbox.id),
 					seenAt,
 				)
-				.catch(() => {
+				.catch((error: unknown) => {
+					loggedAs("fencing a lost host", hostId)(error);
 					ok = false;
 				});
 		}
 		for (const sandbox of intended) {
-			await settleLosing(sandbox).catch(() => {
+			await settleLosing(sandbox).catch((error: unknown) => {
+				loggedAs("settling a loss", sandbox.id)(error);
 				ok = false;
 			});
 		}

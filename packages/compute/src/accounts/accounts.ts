@@ -4,6 +4,7 @@
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { INVITE_EMAIL_MAX_LENGTH, KantelError, normaliseEmail } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import {
 	type Acting,
 	accountById,
@@ -307,7 +308,7 @@ export function createAccounts(options: AccountsOptions): Accounts {
 				}
 			}
 			// Its first pass now; should it fail, the sweep carries it on.
-			await carryOnDeletion(person.userId).catch(() => undefined);
+			await carryOnDeletion(person.userId).catch(loggedAs("a deletion", person.userId));
 			return undefined;
 		},
 

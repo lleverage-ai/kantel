@@ -6,6 +6,7 @@
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { KantelError, placementError } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import type { AccountFence } from "./accounts/account-fence.ts";
 import type { Principal } from "./auth.ts";
 import {
@@ -448,7 +449,7 @@ export function createMoves(options: MovesOptions): Moves {
 		const moving = latest?.moving;
 		if (latest === undefined || moving?.operationId !== operationId) return latest;
 		const { kept, killedSaying } = movedMemory(moving);
-		if (kept) await sendPendingKills(latest, placement).catch(() => undefined);
+		if (kept) await sendPendingKills(latest, placement);
 		const committed = await boot(latest, async () => placement, {
 			sent: {
 				egressRevision: moving.egressRevision,
@@ -473,8 +474,9 @@ export function createMoves(options: MovesOptions): Moves {
 		try {
 			const may = by && (await provisionedAgain(by.principal, by.role, sandbox, true));
 			await provision(sandbox.id, may?.environments ?? []);
-		} catch {
+		} catch (error) {
 			// Owed still, for its next start.
+			loggedAs("environment set-up", sandbox.id)(error);
 		}
 	}
 
@@ -558,7 +560,7 @@ export function createMoves(options: MovesOptions): Moves {
 					...portsOf(again),
 				});
 				// A kill made while it was stopped for the move reaches its command now.
-				if (resumes) await sendPendingKills(again, placement).catch(() => undefined);
+				if (resumes) await sendPendingKills(again, placement);
 				return placement;
 			},
 			{ sent: { egressRevision: again.egressRevision, ...egress.signing }, publishing: startedAgain },

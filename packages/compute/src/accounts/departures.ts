@@ -4,6 +4,7 @@
  * stopped. What each of those needs is `departure-outcomes.ts`'s to say.
  */
 import { KantelError } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import { memberId, type Principal } from "../auth.ts";
 import { MAY_RUN_STATES } from "../egress/egress-delivery.ts";
 import type { SandboxRecords } from "../sandbox-records.ts";
@@ -79,8 +80,11 @@ export function createDepartures(options: DeparturesOptions): Departures {
 		// They are out, and their keys refused, from here: should the rest fail, the sweep carries it on. A wake again
 		// then, in case the write took so long that the first has gone.
 		await finishDeparture(departure, principal)
-			.catch(() => wakeForNext())
-			.catch(() => undefined);
+			.catch((error: unknown) => {
+				loggedAs("a departure", id)(error);
+				return wakeForNext();
+			})
+			.catch(loggedAs("waking for a departure", id));
 		return removed;
 	}
 
@@ -175,7 +179,9 @@ export function createDepartures(options: DeparturesOptions): Departures {
 	/** Begins a stop now rather than at the next sweep, which has it from here if this can't be made or doesn't finish. */
 	async function beginOwedStop(due: StoredSandbox, actor: Principal | undefined): Promise<void> {
 		const still = (current: StoredSandbox) => stillOwes(due, current);
-		const began = await beginStop(due, { reason: PERSON_LEFT, actor, still, handBack: true }).catch(() => undefined);
+		const began = await beginStop(due, { reason: PERSON_LEFT, actor, still, handBack: true }).catch(
+			loggedAs("a departed person's stop", due.id),
+		);
 		if (began !== undefined) keepGoing(began.work, "account-delete");
 	}
 

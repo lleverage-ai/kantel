@@ -16,6 +16,7 @@
  *
  * Nothing here is Node-only: a Cloudflare Durable Object holding the socket can host it the same way.
  */
+import { loggedAs } from "@kantel/contracts/failure-log";
 import { HostCallError, hostError } from "./host-call-error.ts";
 import { createHubAnswers, type HubAnswersOptions } from "./hub-answers.ts";
 import { type CallOptions, createHubCalls, type HubCallsOptions } from "./hub-calls.ts";
@@ -260,16 +261,17 @@ export function createHostHub(options: HostHubOptions): HostHub {
 					greeted = true;
 					clearTimeout(helloTimer);
 					// It settles on its own (refusals close the connection); this catch is the last line.
-					hello(connection, message.type === "hello" ? message.hello : undefined).catch(() =>
-						teardown(connection, { code: HOST_CLOSE_PROTOCOL, side: "local", reason: "the hello failed" }),
-					);
+					hello(connection, message.type === "hello" ? message.hello : undefined).catch((error: unknown) => {
+						loggedAs("a host's hello", hostId)(error);
+						teardown(connection, { code: HOST_CLOSE_PROTOCOL, side: "local", reason: "the hello failed" });
+					});
 					return;
 				}
 				// Anyone's machine can be a host (account hosts): a payload is read only once it is an object.
 				switch (message.type) {
 					case "call":
 						// It settles on its own, answering the host even on a failure; this catch is the last line.
-						answer(connection, message).catch(() => undefined);
+						answer(connection, message).catch(loggedAs("answering a host", hostId));
 						return;
 					case "heartbeat":
 						if (isObject(message.heartbeat)) options.onHeartbeat?.(hostId, message.heartbeat.capacity);

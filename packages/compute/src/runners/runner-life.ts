@@ -5,6 +5,7 @@
  * a pass learns of its runners it answers (`Tended`).
  */
 import { isKantelError, placementReasonOf } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import type { KeyPrincipal } from "../auth.ts";
 import type { ComputeStore } from "../store.ts";
 import { messageOf } from "../util.ts";
@@ -232,7 +233,9 @@ export function createRunnerLife(options: RunnerLifeOptions): RunnerLife {
 			// Its record went while GitHub registered it (its account or integration was cleaned up): nothing would ever
 			// take this registration off GitHub, so it goes now.
 			if (registered === undefined) {
-				await (await appOf(record)).removeRunner(installationId, scope, jit.runnerId).catch(() => undefined);
+				await (await appOf(record))
+					.removeRunner(installationId, scope, jit.runnerId)
+					.catch(loggedAs("taking a runner off GitHub", machine.id));
 				return;
 			}
 			// Still this pass's integration now its ID is kept? Cleanup takes the lease before it looks at any runner, so
@@ -241,7 +244,9 @@ export function createRunnerLife(options: RunnerLifeOptions): RunnerLife {
 				await hold(lease);
 			} catch (error) {
 				if (error instanceof LeaseLost) {
-					await (await appOf(record)).removeRunner(installationId, scope, jit.runnerId).catch(() => undefined);
+					await (await appOf(record))
+						.removeRunner(installationId, scope, jit.runnerId)
+						.catch(loggedAs("taking a runner off GitHub", machine.id));
 				}
 				throw error;
 			}

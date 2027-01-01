@@ -1,7 +1,7 @@
-import { failureKind, failurePlace } from "@kantel/contracts/failure-log";
+import { createFailureLog, FAILURE_LOG_MS } from "@kantel/contracts/failure-log";
 
 /** At most one logged failure per background work name within this window. */
-export const BACKGROUND_ERROR_LOG_MS = 60_000;
+export const BACKGROUND_ERROR_LOG_MS = FAILURE_LOG_MS;
 
 export interface GatewayWorkOptions {
 	readonly now?: () => number;
@@ -52,13 +52,11 @@ export interface GatewayWork {
 }
 
 export function createGatewayWork(options: GatewayWorkOptions = {}): GatewayWork {
-	const now = options.now ?? (() => Date.now());
-	const onError = options.onError ?? ((line: string) => console.error(line));
+	const log = createFailureLog({ now: options.now, write: options.onError });
 	/** Each sandbox's queue of lifecycle work; settled promises, so a failure doesn't stop the next. */
 	const pending = new Map<string, Promise<void>>();
 	const background = new Set<Promise<unknown>>();
 	const captures = new Set<Set<Promise<unknown>>>();
-	const logged = new Map<string, { at: number; suppressed: number }>();
 	/** Aborted by `close`: a wait on a command's end here (`awaitedEnd`, `finish`'s retries) is let go. */
 	const closed = new AbortController();
 	/** Waits `ms`, or until `close`. */
@@ -93,18 +91,7 @@ export function createGatewayWork(options: GatewayWorkOptions = {}): GatewayWork
 		});
 
 	const reportFailure = (name: string, error: unknown, about?: string) => {
-		if (closed.signal.aborted) return;
-		const at = now();
-		const previous = logged.get(name);
-		if (previous !== undefined && at - previous.at < BACKGROUND_ERROR_LOG_MS) {
-			previous.suppressed += 1;
-			return;
-		}
-		const suppressed = previous?.suppressed ?? 0;
-		logged.set(name, { at, suppressed: 0 });
-		const suffix = suppressed > 0 ? `; ${suppressed} earlier suppressed` : "";
-		const on = about === undefined ? "" : ` for ${about}`;
-		onError(`kantel: background work "${name}" failed${on} (${failureKind(error)}${suffix})${failurePlace(error)}`);
+		if (!closed.signal.aborted) log(`background work "${name}"`, error, about);
 	};
 
 	const keepGoing = (work: Promise<unknown>, name: string, about?: string) => {

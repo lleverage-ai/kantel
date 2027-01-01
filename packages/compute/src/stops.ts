@@ -1,4 +1,5 @@
 import { AUTOMATIC_SNAPSHOT_TTL_MS, KantelError } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import type { AccountFence } from "./accounts/account-fence.ts";
 import type { Principal } from "./auth.ts";
 import { leftByStop, type SandboxBackend, type TakenSnapshot } from "./backend.ts";
@@ -391,7 +392,7 @@ export function createStops(options: StopsOptions): Stops {
 			await holdSnapshot(snapshot);
 			return { memory, memoryKept, snapshot };
 		} catch (error) {
-			await releaseRef(taken).catch(() => undefined);
+			await releaseRef(taken).catch(loggedAs("deleting a snapshot's bytes", taken.ref));
 			if (error instanceof KantelError) return { memory, memoryKept, unsaved: error };
 			// Logged as it is, which isn't for the sandbox's record to say.
 			keepGoing(Promise.reject(error), "stop-snapshot");

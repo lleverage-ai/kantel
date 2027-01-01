@@ -3,6 +3,7 @@
  * before it is written, and a sandbox found on a host that can't is stopped, its disk kept.
  */
 import { KantelError } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import type { Placement, SandboxBackend } from "../backend.ts";
 import type { SandboxRecords } from "../sandbox-records.ts";
 import type { Stops } from "../stops.ts";
@@ -114,9 +115,11 @@ export function createEgressEnforcement(options: EgressEnforcementOptions): Egre
 		if (due === undefined) return false;
 		const lifecycle = due.lifecycle ?? 0;
 		const still = (current: StoredSandbox) => current.stopFor === reason && (current.lifecycle ?? 0) === lifecycle;
-		const began = await beginStop(due, { reason, still, handBack: true }).catch(() => undefined);
+		const began = await beginStop(due, { reason, still, handBack: true }).catch(
+			loggedAs("stopping what its egress can't be enforced on", due.id),
+		);
 		if (began !== undefined) {
-			if (wait) await began.work.catch(() => undefined);
+			if (wait) await began.work.catch(loggedAs("stopping what its egress can't be enforced on", due.id));
 			else keepGoing(began.work, "spend-stop");
 		}
 		return true;

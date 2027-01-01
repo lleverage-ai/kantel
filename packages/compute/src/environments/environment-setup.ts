@@ -3,7 +3,9 @@
  * (`pendingProvision`), and what whoever starts it must be allowed for that. What is still to do is recorded by whatever
  * makes it needed (a create, an attach, a move).
  */
+
 import type { computeSchema } from "@kantel/api";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import { type Principal, requireScope } from "../auth.ts";
 import type { SandboxBackend } from "../backend.ts";
 import type { Egress } from "../egress/egress.ts";
@@ -83,7 +85,7 @@ export interface EnvironmentSetup {
 	/**
 	 * Does what set-up a running sandbox has pending, cloning only `authorised`'s repositories, and none that waits for its
 	 * host to have its rules (`waiting-clones.ts`). What it doesn't do is the next start's. Without `authorised`, its files
-	 * alone: its repositories are left to whoever is at them.
+	 * alone: its repositories are left to whoever is at them. Never rejects: a failure is logged, as the sandbox runs on.
 	 */
 	provision(sandboxId: string, authorised?: readonly AuthorisedRepos[]): Promise<void>;
 	/**
@@ -351,6 +353,7 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 		keepGoing(
 			track([sandboxId], () => provision(sandboxId, undefined, how)),
 			"provision",
+			sandboxId,
 		);
 	whenHeld(cloneWaiting);
 
@@ -361,6 +364,7 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 			keepGoing(
 				track([sandbox.id], () => provision(sandbox.id, undefined)),
 				"provision",
+				sandbox.id,
 			);
 	};
 
@@ -417,7 +421,8 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 	}
 
 	return {
-		provision: (sandboxId, authorised) => provision(sandboxId, authorised),
+		provision: (sandboxId, authorised) =>
+			provision(sandboxId, authorised).catch(loggedAs("environment set-up", sandboxId)),
 		setUpWaiting,
 		setUpDue: (sandbox) => takenUpDue(sandbox, heldRevision(sandbox)),
 		provisionedAgain,

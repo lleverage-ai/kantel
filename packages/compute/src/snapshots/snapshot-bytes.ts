@@ -3,7 +3,8 @@
  * what they take and whether a host has room for another (`snapshot-sizes.ts`), and their release once nothing depends
  * on them, by a delete or by expiry (`snapshot-expiry.ts`).
  */
-import { KantelError } from "@kantel/contracts";
+import { isKantelError, KantelError } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import { type SandboxBackend, SNAPSHOT_MAKING_FEATURE } from "../backend.ts";
 import type { DiskHolders } from "../disks/disk-holders.ts";
 import { goneAlready } from "../disks/disk-holdings.ts";
@@ -164,7 +165,7 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 		const { ref } = bytes;
 		if (ref === undefined) return;
 		if ((await store.snapshots.list({ ref })).length > 0) return;
-		await deleteSnapshotBytes({ ...bytes, ref }).catch(() => undefined);
+		await deleteSnapshotBytes({ ...bytes, ref }).catch(loggedAs("deleting a snapshot's bytes", ref));
 	}
 
 	/**
@@ -233,7 +234,9 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 			await passMemoryOn(snapshot);
 			await store.snapshots.deleteIf(id, (latest) => latest.state === "deleting");
 			return true;
-		} catch {
+		} catch (error) {
+			// Its host away, mostly, and tried again at each pass.
+			if (!isKantelError(error, "unavailable")) loggedAs("releasing a snapshot", id)(error);
 			return false;
 		}
 	}

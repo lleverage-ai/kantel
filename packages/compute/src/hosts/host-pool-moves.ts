@@ -2,6 +2,7 @@
  * A drained host moved to another of its owner's pools, once it holds no sandbox.
  */
 import { KantelError } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import type { SandboxBackend } from "../backend.ts";
 import { NOT_DELETED } from "../sandbox-records.ts";
 import type { ComputeStore, StoredHost, StoredPool } from "../store.ts";
@@ -82,7 +83,7 @@ export function createHostPoolMoves(options: HostPoolMovesOptions): HostPoolMove
 		if (refused !== undefined) throw new KantelError("conflict", refused);
 		if (moved === undefined) throw new KantelError("not_found", "No such host");
 		templates.markDirty();
-		await backend.joinedHosts?.update(host.id, { poolId: into.id }).catch(() => undefined);
+		await backend.joinedHosts?.update(host.id, { poolId: into.id }).catch(loggedAs("telling a host its pool", host.id));
 		return moved;
 	}
 

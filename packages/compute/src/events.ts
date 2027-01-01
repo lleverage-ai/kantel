@@ -2,7 +2,9 @@
  * What happens in an account: each event stored, queued for the account's webhooks (`webhooks.ts`) and exported as
  * telemetry (`telemetry.ts`), all by `emit`; and the routes that list and watch events, and set where they are sent.
  */
+
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import { actingAccount, type Principal, requireScope, roleIn } from "./auth.ts";
 import type { Idempotency } from "./idempotency.ts";
 import { type LiveFeed, watchResponse } from "./live.ts";
@@ -168,7 +170,7 @@ export function createEvents(options: EventsOptions): Events {
 		wanted: readonly StoredWebhook[] | undefined,
 	): Promise<void> {
 		if (wanted === undefined || wanted.length > 0) {
-			await dispatcher.enqueue(event, wanted).catch(() => undefined);
+			await dispatcher.enqueue(event, wanted).catch(loggedAs("queueing webhooks", event.id));
 		}
 		exporter.record({ event, sandboxType: sandbox?.type });
 	}

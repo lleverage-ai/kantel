@@ -329,6 +329,32 @@ describe("upgrading an isolate to a microVM", () => {
 		expect(types).not.toContain("sandbox.upgraded");
 	});
 
+	it("is said to have failed at putting the isolate back, which the sweep then does", async () => {
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		const clock = { at: 1_000_000 };
+		const store = createMemoryStore();
+		const { tom, api } = setup({
+			store,
+			now: () => clock.at,
+			upgrade: () => {
+				vi.spyOn(store.sandboxes, "get").mockRejectedValueOnce(new Error("the store is away"));
+				return Promise.reject(new KantelError("exhausted", "No host has room for the microVM"));
+			},
+			settle: async () => ({ state: "failed" }),
+		});
+		const { id } = await isolateWithFiles(tom);
+		expect((await failure(tom.upgradeSandbox(id, {}))).message).toContain("No host has room");
+		expect((await store.sandboxes.get(id))?.state).toBe("starting");
+		expect(log.mock.calls).toEqual([
+			[expect.stringMatching(new RegExp(`^kantel: undoing an upgrade failed for ${id} \\(Error\\)`))],
+		]);
+		log.mockRestore();
+		clock.at += UPGRADE_STALE_MS;
+		await api.service.sweep();
+		await api.service.idle();
+		expect((await store.sandboxes.get(id))?.state).toBe("running");
+	});
+
 	it("is done once for one Idempotency-Key", async () => {
 		const { tom, upgrades } = setup();
 		const sandbox = await tom.createSandbox({ wait: true });

@@ -9,6 +9,7 @@
  * follows one.
  */
 import { KantelError } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import { NEVER } from "../due.ts";
 import type { Collection, StoredDeletion, StoredDeparture, StoredOrganisationDeletion } from "../store.ts";
 import { randomSlug } from "../util.ts";
@@ -70,7 +71,10 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 		const due = (
 			records: readonly Pick<StoredDeparture, "id" | "dueAt">[],
 			carryOnOne: (id: string) => Promise<void>,
-		) => records.filter((record) => record.dueAt <= at).map((record) => carryOnOne(record.id).catch(() => undefined));
+		) =>
+			records
+				.filter((record) => record.dueAt <= at)
+				.map((record) => carryOnOne(record.id).catch(loggedAs("a deletion", record.id)));
 		const work = [
 			...due(people, carryOnDeletion),
 			...due(organisations, carryOnOrganisationDeletion),

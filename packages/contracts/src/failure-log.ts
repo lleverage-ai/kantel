@@ -37,3 +37,42 @@ export function logFailure(what: string, error: unknown): string {
 	console.error(`kantel: ${what} failed, ${reference}: ${failureKind(error)}${failurePlace(error)}`);
 	return reference;
 }
+
+/** At most one logged failure of each kind of work within this window. */
+export const FAILURE_LOG_MS = 60_000;
+
+/** Logs failures of work nobody waits on, at most one of each `what` a `FAILURE_LOG_MS`, with how many it left out. */
+export function createFailureLog({
+	now = () => Date.now(),
+	write = (line: string) => console.error(line),
+}: {
+	readonly now?: () => number;
+	readonly write?: (line: string) => void;
+} = {}): (what: string, error: unknown, about?: string) => void {
+	const logged = new Map<string, { at: number; suppressed: number }>();
+	return (what, error, about) => {
+		const at = now();
+		const previous = logged.get(what);
+		if (previous !== undefined && at - previous.at < FAILURE_LOG_MS) {
+			previous.suppressed += 1;
+			return;
+		}
+		const suppressed = previous?.suppressed ?? 0;
+		logged.set(what, { at, suppressed: 0 });
+		const suffix = suppressed > 0 ? `; ${suppressed} earlier suppressed` : "";
+		const on = about === undefined ? "" : ` for ${about}`;
+		write(`kantel: ${what} failed${on} (${failureKind(error)}${suffix})${failurePlace(error)}`);
+	};
+}
+
+const logDropped = createFailureLog();
+
+/**
+ * For a `catch` that goes on without what failed: logs it, with `about`, the ID of what it was on (one of ours, never
+ * text a host or a caller sent), and answers undefined. A `conflict` or `not_found` isn't logged: the record moved on or went meanwhile, which is no failure.
+ */
+export const loggedAs =
+	(what: string, about?: string) =>
+	(error: unknown): undefined => {
+		if (!isKantelError(error, "conflict") && !isKantelError(error, "not_found")) logDropped(what, error, about);
+	};

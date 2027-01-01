@@ -5,6 +5,7 @@
  */
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import { ownerRemains } from "./auth.ts";
 import { isCreateOutcomeUnknown, type Placement, type SandboxBackend, type SnapshotCopies } from "./backend.ts";
 import { type Boots, placedTemplate, sizingOf } from "./boots.ts";
@@ -271,7 +272,7 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 				});
 				// Its environments' files now it runs, as a settled create's are; their repositories wait for a start by someone
 				// who may clone them.
-				if (booted?.state === "running") await provision(booted.id, []).catch(() => undefined);
+				if (booted?.state === "running") await provision(booted.id, []);
 				if (booted !== undefined) await finishRecreate((await store.sandboxes.get(booted.id)) ?? booted);
 			});
 		} finally {
@@ -377,7 +378,7 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 			reason: RECREATED_STOP_REASON,
 			still: owed,
 			handBack: true,
-		}).catch(() => undefined);
+		}).catch(loggedAs("stopping again what was recreated", finished.id));
 		if (began !== undefined) keepGoing(began.work, "recreate");
 	}
 
@@ -440,7 +441,7 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 					still: attempt,
 				});
 				// Its environments' files now it runs; their repositories wait for a start by someone who may clone them.
-				if (booted?.state === "running") await provision(booted.id, []).catch(() => undefined);
+				if (booted?.state === "running") await provision(booted.id, []);
 				return false;
 			}
 			if (outcome.state === "lost") {

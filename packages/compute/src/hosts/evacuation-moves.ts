@@ -2,7 +2,9 @@
  * The moves an evacuation makes: which of its sandboxes are moved next, each claimed on its record first, as whom, and
  * what became of each. The moves themselves are `moves.ts`'s (`moveToHost`); those under way are the holder's to keep.
  */
+
 import type { computeSchema } from "@kantel/api";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import type { PersonPrincipal, Principal } from "../auth.ts";
 import type { Renewal } from "../claims.ts";
 import type { ComputeStore, StoredEvacuation, StoredEvacuationSandbox, StoredSandbox } from "../store.ts";
@@ -155,7 +157,7 @@ export function createEvacuationMoves(options: EvacuationMovesOptions): Evacuati
 			if (marked === undefined) continue;
 			free--;
 			const move = moveOff(hostId, run, claim, item.sandboxId, evacuator)
-				.catch(() => undefined)
+				.catch(loggedAs("recording an evacuation's move", item.sandboxId))
 				.finally(() => moves.delete(item.sandboxId));
 			moves.set(item.sandboxId, move);
 		}

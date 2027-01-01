@@ -1,6 +1,7 @@
 /** A host joining: the tokens that let it, the credential it is given for one, and its connection checked by that. */
 import { DEFAULT_HOST_JOIN_COMMAND } from "@kantel/compute";
 import { type Clock, KantelError } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import { parseHostFacts } from "./facts.ts";
 import { hashSecret, secret, shortId } from "./ids.ts";
 import type { HostFacts } from "./protocol.ts";
@@ -155,7 +156,7 @@ export function createJoining(options: JoiningOptions): Joining {
 				// asked is a no: nobody will be given this host's credential.
 				const revoke = () => store.updateHost(hostId, (host) => ({ ...host, revoked: true }));
 				const good = await joinTokens.stillGood(token.id).catch(async (error: unknown) => {
-					await revoke().catch(() => undefined);
+					await revoke().catch(loggedAs("revoking a host that couldn't join", hostId));
 					throw error;
 				});
 				if (!good) {

@@ -1,5 +1,6 @@
 /** Commands killed: by a caller, with their sandbox's stop or delete, or as the memory they ran in goes. */
 import { KantelError } from "@kantel/contracts";
+import { loggedAs } from "@kantel/contracts/failure-log";
 import type { Activity } from "../activity.ts";
 import type { Placement, SandboxBackend } from "../backend.ts";
 import { memoryLetGo } from "../boot-outcomes.ts";
@@ -158,7 +159,9 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 			(command) => command.state === "killed" && command.killUnsupported !== true && !ranInGoneMemory(command, sandbox),
 		);
 		if (owed.length === 0) return;
-		const sending = inTurns(owed, KILLS_AT_ONCE, (command) => deliverKill(sandbox.id, command).catch(() => undefined));
+		const sending = inTurns(owed, KILLS_AT_ONCE, (command) =>
+			deliverKill(sandbox.id, command).catch(loggedAs("pending kills", command.id)),
+		);
 		keepGoing(sending, "pending-kills");
 		const held = delay(KILLS_HOLD_MS);
 		await Promise.race([sending, held.done]);
@@ -245,7 +248,8 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 					const ended = await endedWithMemory(command, sandbox);
 					if (ended?.state === "running" && ranInGoneMemory(ended, sandbox)) all = false;
 				}
-			} catch {
+			} catch (error) {
+				loggedAs("ending commands whose memory went", command.id)(error);
 				all = false;
 			}
 		}
@@ -258,5 +262,11 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 	/** The sandboxes whose commands from before their memory went this gateway has seen all ended, and when, in order. */
 	const cleared = new Map<string, { readonly generation: number; readonly at: number }>();
 
-	return { killStored, sendPendingKills, killCommandsOf, killDroppedOf };
+	return {
+		killStored,
+		sendPendingKills: (sandbox, placement) =>
+			sendPendingKills(sandbox, placement).catch(loggedAs("pending kills", sandbox.id)),
+		killCommandsOf,
+		killDroppedOf,
+	};
 }
