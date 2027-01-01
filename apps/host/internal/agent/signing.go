@@ -144,6 +144,9 @@ const (
 	// signingBuffer bounds what is kept, for the next batch, for the host to be connected again or for Kantel to say it is
 	// stored: past it refusals are dropped, and nothing more is signed until there is room.
 	signingBuffer = 1000
+	// signingShare is the most signatures of one sandbox's among those kept: one that signs over and over while Kantel is
+	// away leaves room for the host's others.
+	signingShare = signingBuffer / 4
 	// signingText is the most bytes kept of a record's text, which a sandbox may have written: more than Kantel keeps.
 	signingText = 2048
 	// signingResend is how long a batch waits for its signing.ack before it is sent again on the same connection, Kantel
@@ -213,7 +216,7 @@ func (b *signingBatcher) record(r proto.SigningRecord) error {
 	}
 	b.mu.Lock()
 	why := errSigningUnwritten
-	if b.allowed() >= signingBuffer {
+	if all, its := b.allowed(r.SandboxID); all >= signingBuffer || its >= signingShare {
 		why = errSigningFull
 	}
 	if b.journal == nil || why == errSigningFull {
@@ -243,14 +246,18 @@ func (b *signingBatcher) record(r proto.SigningRecord) error {
 	return why
 }
 
-// allowed is how many of those kept were allowed.
-func (b *signingBatcher) allowed() (n int) {
+// allowed is how many of those kept were allowed, and how many of them are sandboxID's.
+func (b *signingBatcher) allowed(sandboxID string) (all, its int) {
 	for _, k := range b.buf {
-		if k.Allowed {
-			n++
+		if !k.Allowed {
+			continue
+		}
+		all++
+		if k.SandboxID == sandboxID {
+			its++
 		}
 	}
-	return n
+	return all, its
 }
 
 // add keeps a decision, and waits for nothing.
