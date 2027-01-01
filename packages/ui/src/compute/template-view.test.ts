@@ -229,6 +229,37 @@ describe("a template's page while its editor is open", () => {
 		expect(view.state()).toBe(before);
 		expect(reads).toBe(2);
 	});
+
+	it("pauses build polling while the tab is hidden, and reads at once on return if one came due", async () => {
+		const told = new Set<() => void>();
+		const page = {
+			visibilityState: "visible",
+			addEventListener: (type: string, changed: () => void) => type === "visibilitychange" && told.add(changed),
+			removeEventListener: (_: string, changed: () => void) => told.delete(changed),
+		};
+		const show = (visibilityState: string) => {
+			page.visibilityState = visibilityState;
+			for (const changed of [...told]) changed();
+		};
+		vi.stubGlobal("document", page);
+		try {
+			const { view, reads } = harness();
+			view.start();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(reads()).toBe(1);
+			show("hidden");
+			expect(vi.getTimerCount()).toBe(0);
+			await vi.advanceTimersByTimeAsync(POLL_MS * 5);
+			expect(reads()).toBe(1);
+			show("visible");
+			await vi.advanceTimersByTimeAsync(0);
+			expect(reads()).toBe(2);
+			view.stop();
+			expect(told.size).toBe(0);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
 });
 
 describe("saving a template's editor", () => {

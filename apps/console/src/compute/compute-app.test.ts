@@ -338,4 +338,39 @@ describe("connectWithRetry", () => {
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(load).toHaveBeenCalledTimes(1);
 	});
+
+	it("pauses retries while the tab is hidden and retries at once on return when due", async () => {
+		vi.useFakeTimers();
+		const told = new Set<() => void>();
+		const page = {
+			visibilityState: "visible",
+			addEventListener: (type: string, changed: () => void) => type === "visibilitychange" && told.add(changed),
+			removeEventListener: (_: string, changed: () => void) => told.delete(changed),
+		};
+		const show = (visibilityState: string) => {
+			page.visibilityState = visibilityState;
+			for (const changed of [...told]) changed();
+		};
+		vi.stubGlobal("document", page);
+		try {
+			const load = vi.fn(async (): Promise<ComputeSourceResult> => ({ kind: "failed", message: "Down" }));
+			const stop = connectWithRetry({ load, onResult: () => {} });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(load).toHaveBeenCalledTimes(1);
+
+			show("hidden");
+			expect(vi.getTimerCount()).toBe(0);
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(load).toHaveBeenCalledTimes(1);
+
+			show("visible");
+			await vi.advanceTimersByTimeAsync(0);
+			expect(load).toHaveBeenCalledTimes(2);
+
+			stop();
+			expect(told.size).toBe(0);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
 });

@@ -25,6 +25,8 @@ export interface HistoryRead<T> {
 	readonly state: Loaded<readonly T[]>;
 	readonly reload: () => void;
 	readonly pending: boolean;
+	/** The last read of its newest part, whether it worked or not: another after each, for a timer to run from. */
+	readonly lastRead: unknown;
 	/** Reads the next part; absent once all of it is read. */
 	readonly more?: () => void;
 	/** Whether the next part is on its way. */
@@ -107,7 +109,7 @@ function useParts<T>(
 	const latest = useRef(first);
 	latest.current = first;
 	const joined = useMemo(() => (first === undefined ? undefined : join(first, read)), [first, read, join]);
-	if (state.status !== "ready") return { state, reload, pending, reading };
+	if (state.status !== "ready") return { state, reload, pending, lastRead: state, reading };
 	const { items, more } = joined ?? state.value;
 	const next =
 		more === undefined
@@ -135,6 +137,7 @@ function useParts<T>(
 		state: { ...state, value: items },
 		reload,
 		pending,
+		lastRead: state,
 		reading,
 		...(next === undefined ? {} : { more: () => void next() }),
 		...(failed === undefined ? {} : { failed }),

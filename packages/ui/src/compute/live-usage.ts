@@ -3,6 +3,7 @@
 // through it, and every source reads through a `UsageRead`, so the sample data and the API differ only in that read.
 
 import { useEffect, useRef, useState } from "react";
+import { afterOnScreen } from "../primitives/page-shown.ts";
 import type { UsagePoint, UsageRead, UsageSeries } from "./compute-model.ts";
 import type { TimedLine } from "./parts.tsx";
 
@@ -89,13 +90,11 @@ export const seriesOf = (live: LiveUsage): UsageSeries | undefined =>
  */
 export const untilNextRead = (pollMs: number, now = performance.now()): number => pollMs - (now % pollMs);
 
-const hidden = (): boolean => typeof document !== "undefined" && document.visibilityState === "hidden";
-
 /**
  * `id`'s usage, read through `read` now and then every `pollMs` while the page is visible: the first read asks for the
  * last `keepMs`, each one after for what's newer than the newest point. A hidden tab reads nothing, nor does a graph
- * scrolled out of view (`shown` false), which keeps what it has; each reads at once when it's shown again. `read`
- * undefined (no live source, or nothing running) is `off`.
+ * scrolled out of view (`shown` false), which keeps what it has; each reads at once when it's shown again if one is due.
+ * `read` undefined (no live source, or nothing running) is `off`.
  */
 export function useLiveUsage(
 	read: UsageRead | undefined,
@@ -122,16 +121,13 @@ export function useLiveUsage(
 		}
 		if (!shown) return;
 		let stopped = false;
-		let busy = false;
-		let timer: ReturnType<typeof setTimeout> | undefined;
+		let cancel: (() => void) | undefined;
 		let series = kept.current?.id === id ? kept.current.series : undefined;
 		setState(series === undefined ? { status: "loading" } : { status: "ready", series });
 
 		const tick = async () => {
-			timer = undefined;
 			const current = reader.current;
-			if (stopped || busy || current === undefined || hidden()) return;
-			busy = true;
+			if (stopped || current === undefined) return;
 			const since = series?.points.at(-1)?.at ?? Date.now() - keepMs;
 			try {
 				const next = await current(id, since, accountId);
@@ -142,24 +138,14 @@ export function useLiveUsage(
 			} catch (error) {
 				if (stopped) return;
 				setState(series === undefined ? { status: "error", error } : { status: "error", error, series });
-			} finally {
-				busy = false;
 			}
-			if (!stopped && !hidden()) timer = setTimeout(() => void tick(), untilNextRead(pollMs));
-		};
-		const onVisibility = () => {
-			if (hidden()) {
-				if (timer !== undefined) clearTimeout(timer);
-				timer = undefined;
-			} else if (timer === undefined) void tick();
+			if (!stopped) cancel = afterOnScreen(Date.now() + untilNextRead(pollMs), () => void tick());
 		};
 
-		void tick();
-		if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
+		cancel = afterOnScreen(0, () => void tick());
 		return () => {
 			stopped = true;
-			if (timer !== undefined) clearTimeout(timer);
-			if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
+			cancel?.();
 		};
 	}, [on, id, pollMs, keepMs, shown, accountId]);
 

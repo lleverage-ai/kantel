@@ -11,7 +11,7 @@ import { duration } from "../primitives/format.ts";
 import { AlertIcon, ChevronDownIcon, ChevronRightIcon } from "../primitives/icons.tsx";
 import { useReloadOn } from "../primitives/load.ts";
 import { EventIcon } from "../primitives/lucide.tsx";
-import { usePageShown } from "../primitives/page-shown.ts";
+import { afterOnScreen, useOnScreenTimer, usePageShown } from "../primitives/page-shown.ts";
 import { SideScroll } from "../primitives/side-scroll.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { Badge, StatusLabel } from "../primitives/status.tsx";
@@ -329,22 +329,22 @@ function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string
 	}, [following, since.size, again]);
 	const unsettled = lost && recorded?.some(({ state }) => state === "running") === true;
 	useEffect(() => {
-		if (!unsettled || !shown) return;
+		if (!unsettled) return;
 		let live = true;
-		let timer: ReturnType<typeof setTimeout> | undefined;
+		let cancel: (() => void) | undefined;
 		const settle = async (wait: number) => {
 			// One that can't be read now is with the next try.
 			await readSettled(source, sandboxId, latest.current ?? [], (items) => {
 				if (live) take(items);
 			}).catch(() => {});
-			if (live) timer = setTimeout(settle, wait, Math.min(wait * 2, SETTLE_MS.last));
+			if (live) cancel = afterOnScreen(Date.now() + wait, () => void settle(Math.min(wait * 2, SETTLE_MS.last)));
 		};
-		void settle(SETTLE_MS.first);
+		cancel = afterOnScreen(0, () => void settle(SETTLE_MS.first));
 		return () => {
 			live = false;
-			clearTimeout(timer);
+			cancel?.();
 		};
-	}, [unsettled, shown, source, sandboxId, take]);
+	}, [unsettled, source, sandboxId, take]);
 	return { ran, commands, take, shown, reload: again };
 }
 
@@ -493,11 +493,7 @@ export function SandboxLogs({
 	);
 	// But an event is written after its change shows, however long after where a write had to be tried again, and nothing
 	// says when: so they are also read now and then, while they are on screen.
-	useEffect(() => {
-		if (!shown) return;
-		const timer = setInterval(happened.reload, EVENTS_AGAIN_MS);
-		return () => clearInterval(timer);
-	}, [shown, happened.reload]);
+	useOnScreenTimer(happened.reload, happened.pending ? undefined : EVENTS_AGAIN_MS, happened.lastRead);
 
 	// Only what is shown is waited for, so one history that can't be read leaves the other to be seen.
 	const needed = [

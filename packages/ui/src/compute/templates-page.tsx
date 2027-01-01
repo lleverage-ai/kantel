@@ -8,12 +8,13 @@
 // template's base, size and build; a template's page its definition, what new sandboxes start from, its snapshot cache
 // and its versions. Every call goes through the `TemplatesSource` the host binds.
 
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { Button } from "../primitives/button.tsx";
 import { PageHeader } from "../primitives/form-layout.tsx";
 import { numberText } from "../primitives/format.ts";
 import { PlusIcon } from "../primitives/icons.tsx";
 import { useLoad } from "../primitives/load.ts";
+import { useOnScreenTimer } from "../primitives/page-shown.ts";
 import { EmptyState } from "../primitives/surface.tsx";
 import type { ComputeAccount, Template, TemplatesSource } from "./compute-model.ts";
 import { cellSub, computePage, ReadFailed, TableFrame, TableSkeleton, table, td, tdName, th } from "./parts.tsx";
@@ -49,7 +50,7 @@ export function TemplatesPage({
 	creating = false,
 	pollMs = TEMPLATE_POLL_MS,
 }: TemplatesPageProps) {
-	const { state, reload } = useLoad(() => source.list(account.id), [source, account.id]);
+	const { state, reload, pending } = useLoad(() => source.list(account.id), [source, account.id]);
 	// New template's draft while it's open, and its create (see template-view.ts).
 	const creator = useMemo(
 		() => new NewTemplateView({ source, accountId: account.id, open: creating }),
@@ -62,13 +63,8 @@ export function TemplatesPage({
 	);
 	const newOpen = newDraft !== undefined;
 	// Read again while a build runs, so a row's build shows when it's ready or failed.
-	const wait = state.status === "ready" && !newOpen ? buildPollMs(state.value, pollMs) : undefined;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: each read schedules the next while a build runs.
-	useEffect(() => {
-		if (wait === undefined) return;
-		const timer = setTimeout(reload, wait);
-		return () => clearTimeout(timer);
-	}, [wait, reload, state]);
+	const wait = state.status === "ready" && !pending && !newOpen ? buildPollMs(state.value, pollMs) : undefined;
+	useOnScreenTimer(reload, wait, state);
 	const now = fixedNow ?? Date.now();
 	const addButton = (
 		<Button variant="primary" icon={<PlusIcon size="sm" />} onClick={creator.open}>
