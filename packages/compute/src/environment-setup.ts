@@ -12,7 +12,7 @@ import { protectedWinners } from "./environment-resolution.ts";
 import type { Events } from "./events.ts";
 import { neverPlaced, type SandboxRecords } from "./sandbox-records.ts";
 import type { Sealer } from "./secrets.ts";
-import type { ProvisionWork, StoredEnvironment, StoredEnvironmentFile, StoredSandbox } from "./store.ts";
+import type { ComputeStore, ProvisionWork, StoredEnvironment, StoredEnvironmentFile, StoredSandbox } from "./store.ts";
 import { clip, messageOf, randomId } from "./util.ts";
 
 type MemberRole = computeSchema.MemberRole;
@@ -28,6 +28,11 @@ const CLONE_TIMEOUT_MS = 10 * 60_000;
  * once no write has come for longer than this (`fencesKept` in apps/host/internal/agent/env.go).
  */
 export const SET_UP_WRITES_MS = 24 * 60 * 60_000;
+/**
+ * How long a set-up's writes go on before it looks again whether a newer one has begun. Hosts order the writes that
+ * cross within that time.
+ */
+const NEWER_SET_UP_CHECK_MS = 1_000;
 
 /** `pendingProvision` without an environment's own set-up (its files and repositories). */
 export const pendingWithout = (
@@ -49,6 +54,7 @@ export const workFor = (environment: StoredEnvironment): ProvisionWork[] => [
 ];
 
 export interface EnvironmentSetupOptions {
+	readonly store: Pick<ComputeStore, "sandboxes">;
 	readonly backend: SandboxBackend;
 	readonly requireSealer: () => Sealer;
 	readonly records: Pick<SandboxRecords, "patchSandbox">;
@@ -72,7 +78,7 @@ export interface EnvironmentSetup {
 }
 
 export function createEnvironmentSetup(options: EnvironmentSetupOptions): EnvironmentSetup {
-	const { backend, requireSealer, emit, now } = options;
+	const { store, backend, requireSealer, emit, now } = options;
 	const { patchSandbox } = options.records;
 	const { environmentsOf, resolved } = options.egress;
 
@@ -86,7 +92,9 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 	 * and never one another change added. Each set-up takes a fence past every earlier one's (in the store), which its
 	 * writes carry: the host drops one below a fence it has taken, so an older set-up's write, however late it lands,
 	 * never overwrites a newer one's. Every change that moves a file's winner records the item that writes it, so the
-	 * newest set-up writes the newest winner.
+	 * newest set-up writes the newest winner. A host knows only the fences taken since it started, and a sandbox's new
+	 * host none of them, so one whose clones took a while writes nothing more once a newer one has begun: that has every
+	 * item this one hasn't taken off.
 	 *
 	 * `authorised` is the environments whose repositories the call that started it may have cloned (its caller may run
 	 * commands, and a clone runs with the sandbox's env), as it read them: not any added since. A repositories item of
@@ -110,12 +118,24 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 				return read === undefined ? latest : { ...latest, repos: read.repos };
 			}),
 		);
+		let checked = began;
+		let newer = false;
+		const newerBegan = async () => {
+			if (!newer && now() - checked >= NEWER_SET_UP_CHECK_MS) {
+				checked = now();
+				newer = ((await store.sandboxes.get(sandboxId))?.provisionFence ?? 0) > fence;
+			}
+			return newer;
+		};
 		const degraded = (reason: string) =>
 			emit("sandbox.degraded", fenced.accountId, { sandbox: fenced, data: { reason } }).catch(() => undefined);
 		const label = (environment: StoredEnvironment) =>
 			environments.length > 1 ? `The environment ${environment.name}'s` : "The environment's";
 		const credentials = { variables: protectedWinners(fenced, resolution).map(({ winner }) => winner.item) };
-		/** Writes a file; false when its outcome is unknown (it failed in flight), so its item stays pending. */
+		/**
+		 * Writes a file; false when its outcome is unknown (it failed in flight) or it is a newer set-up's to write, so
+		 * its item stays pending.
+		 */
 		const write = async ({
 			environment,
 			item: file,
@@ -137,6 +157,7 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 				return true;
 			}
 			try {
+				if (await newerBegan()) return false;
 				// Fenced (dropped by its host): a newer set-up's write of this path landed, whose winner is newer than this
 				// one's, so this item's part there is done.
 				await backend.writeFile(sandboxId, file.path, bytes, file.mode, { fence });

@@ -314,6 +314,7 @@ export type StoredSandbox = Omit<
 	/**
 	 * The fence of its newest set-up, moved on (in the store) by each one as it starts: its file writes carry it, and its
 	 * host drops a write with a lower one than it has taken, so an older set-up's write never lands over a newer one's.
+	 * A set-up that finds a higher one here than its own leaves its files to that one.
 	 */
 	readonly provisionFence?: number;
 	readonly hostLabels: { readonly [key: string]: string };

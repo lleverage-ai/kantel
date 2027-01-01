@@ -67,7 +67,7 @@ interface Recorded {
 }
 
 /** Answers a command in place of the stub's shell, or `undefined` to let the stub run it. */
-type ExecHook = (request: ExecRequest) => ExecResult | undefined;
+type ExecHook = (request: ExecRequest) => ExecResult | Promise<ExecResult> | undefined;
 
 /** The stub backend, recording the specs it is given and taking egress and secrets updates as a host's would. */
 function recordingBackend(
@@ -2342,6 +2342,48 @@ describe("a sandbox with several environments", () => {
 		await tom.attachSandboxEnvironment(sandbox.id, { environment: "plain", position: 0 });
 		release();
 		await vi.waitFor(async () => expect((await store.sandboxes.get(sandbox.id))?.pendingProvision).toBeUndefined());
+	});
+
+	it("a set-up whose clone outlasted the start of another gateway's leaves its files to that one, whatever their host remembers", async () => {
+		let ahead = 0;
+		let cloned: (() => void) | undefined;
+		const fences: (number | undefined)[] = [];
+		const store = createMemoryStore();
+		// It keeps no fences, as a host that restarted since the newer write, or that the sandbox was moved to, has none.
+		const { backend } = recordingBackend(
+			(request) =>
+				request.command.startsWith("git")
+					? new Promise((resolve) => {
+							cloned = () => resolve({ exitCode: 0, stdout: "", stderr: "", timedOut: false });
+						})
+					: undefined,
+			undefined,
+			undefined,
+			undefined,
+			async (_path, fence) => {
+				fences.push(fence);
+			},
+		);
+		const gateway = { store, backend, secretsKey: KEY, now: () => Date.now() + ahead };
+		const older = setup(gateway);
+		const newer = setup(gateway);
+		const code = await older.tom.createEnvironment({ name: "code" });
+		await older.tom.putEnvironmentRepos(code.id, { repos: [{ url: "https://github.com/acme/app" }] });
+		const npm = await npmEnvironment(older.tom);
+		const sandbox = await older.tom.createSandbox({ type: "microvm", environments: ["code", "npm"] });
+		await vi.waitFor(() => expect(cloned).toBeDefined());
+		ahead = 5_000;
+		await newer.tom.setEnvironmentFile(npm.id, { path: ".npmrc", content: "registry=newer\n" });
+		const other = await newer.tom.createEnvironment({ name: "other" });
+		await newer.tom.setEnvironmentFile(other.id, { path: ".other", content: "other\n" });
+		await newer.tom.attachSandboxEnvironment(sandbox.id, { environment: "other" });
+		// Both files, the older set-up's among them: it hasn't taken that off.
+		await vi.waitFor(() => expect(fences).toEqual([2, 2]));
+		cloned?.();
+		await older.api.service.idle();
+		expect(fences).toEqual([2, 2]);
+		expect((await newer.tom.readFile(sandbox.id, { path: ".npmrc" })).content).toBe("registry=newer\n");
+		expect((await store.sandboxes.get(sandbox.id))?.pendingProvision).toBeUndefined();
 	});
 
 	it("a set-up whose clones took over a day writes no more files: the next one does", async () => {
