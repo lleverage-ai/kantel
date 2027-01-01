@@ -8,7 +8,13 @@ import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kante
 import { KantelError, placementError } from "@kantel/contracts";
 import type { AccountFence } from "./account-fence.ts";
 import type { Principal } from "./auth.ts";
-import { isUpgradeOutcomeUnknown, type MoveMemory, type Placement, type SandboxBackend } from "./backend.ts";
+import {
+	isUpgradeOutcomeUnknown,
+	type MoveMemory,
+	type MoveStopping,
+	type Placement,
+	type SandboxBackend,
+} from "./backend.ts";
 import { type Boots, sizingOf } from "./boots.ts";
 import { movesOf } from "./capabilities.ts";
 import type { SandboxClaim, SandboxClaims } from "./claims.ts";
@@ -357,10 +363,12 @@ export function createMoves(options: MovesOptions): Moves {
 	 * A running sandbox's move `operationId` as its backend stops it for its final copy: `starting` from here, as a boot
 	 * is (its commands and files wait, its mounts to be made again on its new host), only while it is running with this
 	 * move still. Rejects otherwise (a stop, pause, exit or revocation landed first), and its backend rolls the move back,
-	 * never stopping it. Asked again for the same move once it is `starting`, it is done. Answers what to do once it is
-	 * stopped.
+	 * never stopping it. Asked again for the same move once it is `starting`, it is done.
+	 *
+	 * Its env is the record's as of this write: an attach or a detach changes it while it runs, as its first copy is made,
+	 * and is refused while it is `starting`. Its egress and signing may change yet, and are sent before it is published.
 	 */
-	async function stopForMove(sandboxId: string, operationId: string, to: string): Promise<() => void> {
+	async function stopForMove(sandboxId: string, operationId: string, to: string): Promise<MoveStopping> {
 		const stopping = await transition(
 			sandboxId,
 			["running", "starting"],
@@ -382,7 +390,8 @@ export function createMoves(options: MovesOptions): Moves {
 		if (!("moved" in stopping)) {
 			throw new KantelError("conflict", `The sandbox is ${stopping.lost.state} now, so its move was stopped`);
 		}
-		const note = stopping.moved.moving === undefined ? undefined : movedMemory(stopping.moved.moving).killedSaying;
+		const { env, moving } = stopping.moved;
+		const note = moving === undefined ? undefined : movedMemory(moving).killedSaying;
 		// To restart it: its commands brought up to date while its machine still runs, so one that ended keeps its end. The
 		// rest end with its stop. None starts until it runs on its new machine, so none of those is ever among them, and
 		// its backend, which may have placed it there by then, isn't asked of them again.
@@ -393,12 +402,13 @@ export function createMoves(options: MovesOptions): Moves {
 						.unendedCommands(sandboxId)
 						.then((unended) => reconciledCommands(unended))
 						.catch(() => []);
-		return () => {
+		const onStopped = () => {
 			patchMove(sandboxId, operationId, { phase: "final-copy", to }).catch(() => undefined);
 			if (note !== undefined) {
 				keepGoing(killCommandsOf(sandboxId, { listed, note, reconcile: false }), "kill-commands");
 			}
 		};
+		return { env, onStopped };
 	}
 
 	/**

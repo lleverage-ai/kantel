@@ -220,10 +220,9 @@ export interface MoveSpec
 	readonly running?: boolean;
 	/**
 	 * Awaited, with its new host, before a running sandbox is stopped: rejects when it may not be (it changed
-	 * meanwhile), and the move is rolled back, the sandbox left running where it was. What it answers is called once the
-	 * sandbox is stopped, as its final copy is made.
+	 * meanwhile), and the move is rolled back, the sandbox left running where it was.
 	 */
-	readonly onStopping?: (hostId: string) => Promise<() => void>;
+	readonly onStopping?: (hostId: string) => Promise<MoveStopping>;
 	/**
 	 * Keep its memory where its new host's CPU and runtime match its own: a running sandbox is stopped keeping it, and
 	 * it carries on there. A host where it can be kept is chosen first; elsewhere it restarts.
@@ -235,6 +234,17 @@ export interface MoveSpec
 	 * its intent cleared, or, where that can't be done, leaves it to be settled (`BackendMoves.settle`).
 	 */
 	readonly onPlanned?: (hostId: string, memory: MoveMemory) => Promise<void>;
+}
+
+/** What a running sandbox's move is told as it is about to stop it. */
+export interface MoveStopping {
+	/**
+	 * What it starts with on its new host, in place of `MoveSpec.env`: an environment attached or detached as its first
+	 * copy was made changed it, and nothing does from here until it runs there.
+	 */
+	readonly env: { readonly [name: string]: string };
+	/** Called once it is stopped, as its final copy is made. */
+	readonly onStopped: () => void;
 }
 
 /** What a move does with a sandbox's memory: keeps it, or restarts it, and why (where it might have been kept). */
