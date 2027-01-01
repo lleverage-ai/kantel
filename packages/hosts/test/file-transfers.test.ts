@@ -35,7 +35,10 @@ async function setup(link: Link) {
 	services.push(service);
 	const token = await service.createJoinToken({ name: "box" });
 	const { hostId } = await service.register({ token: token.token, facts: facts() });
-	const host = new FakeHost((plane?.front ?? service) as HostsService, hostId, [HOST_FEATURES.fileStreams]);
+	const host = new FakeHost((plane?.front ?? service) as HostsService, hostId, [
+		HOST_FEATURES.fileStreams,
+		HOST_FEATURES.fileParts,
+	]);
 	host.connect();
 	await vi.waitFor(() => expect(service.hub.connected(hostId)).toBe(true));
 	await service.sandboxes.create({ tier: "microvm", sandboxId: "sbx" });
@@ -54,7 +57,7 @@ async function setup(link: Link) {
 			},
 		},
 	});
-	const { fileStreams } = backend;
+	const { fileStreams, fileParts } = backend;
 	const chunk = new Uint8Array(256 * 1024);
 	return {
 		host,
@@ -62,6 +65,8 @@ async function setup(link: Link) {
 		places,
 		read: (path: string) => fileStreams.read("sbx", path),
 		write: (body: ReadableStream<Uint8Array>) => fileStreams.write("sbx", "/f", body),
+		part: (body: ReadableStream<Uint8Array>, signal?: AbortSignal) =>
+			fileParts.write("sbx", "/f", "upload-1", 0, body, signal),
 		upload(bytes: number, signal?: AbortSignal) {
 			let left = bytes;
 			const body = new ReadableStream<Uint8Array>(
@@ -158,6 +163,34 @@ describe.each(["here", "in an object of its own"] as const)("a file's transfer o
 		caller.abort();
 		await expect(uploading).rejects.toMatchObject({ code: "aborted" });
 		await vi.waitFor(() => expect(host.aborted).toHaveLength(1));
+		expect(places.held).toBe(0);
+	});
+
+	it("is ended once a part's sender stops or has gone, and not while it sends", async () => {
+		const { host, places, part } = await setup(link);
+		const sends = (chunks: number, then: "ends" | "stops") => {
+			let left = chunks;
+			return new ReadableStream<Uint8Array>(
+				{
+					async pull(controller) {
+						if (left === 0) return then === "ends" ? controller.close() : new Promise<void>(() => undefined);
+						left -= 1;
+						await pause(IDLE_MS / 2);
+						controller.enqueue(new Uint8Array(1024 * 1024));
+					},
+				},
+				{ highWaterMark: 0 },
+			);
+		};
+		expect(await part(sends(5, "ends"))).toEqual({ size: 5 * 1024 * 1024 });
+		expect(host.parts).toHaveLength(3);
+		await expect(part(sends(1, "stops"))).rejects.toMatchObject(stopped);
+		const sender = new AbortController();
+		const sending = part(sends(1, "stops"), sender.signal);
+		sending.catch(() => undefined);
+		await vi.waitFor(() => expect(places.held).toBe(1));
+		sender.abort();
+		await expect(sending).rejects.toMatchObject({ code: "aborted" });
 		expect(places.held).toBe(0);
 	});
 

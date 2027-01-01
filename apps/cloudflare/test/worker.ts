@@ -9,6 +9,7 @@ import {
 	FILE_STREAM_WINDOW_BYTES,
 	HOST_FEATURES,
 	type HostFileOpen,
+	type HostFilePart,
 	type HostHello,
 	type HostMessage,
 	HostMethods,
@@ -96,6 +97,8 @@ export interface TestWorker {
 	readonly url: URL;
 	/** The API, as the deployment's admin. */
 	api<T = Record<string, unknown>>(method: string, path: string, body?: unknown): Promise<{ status: number; body: T }>;
+	/** What signs a request in as `api`'s are. */
+	headers(): Record<string, string>;
 	resetStack(): Promise<void>;
 	/** What came back of `chunks` of 64 KiB the stack itself sent a sandbox's port. */
 	stackEcho(sandboxId: string, chunks: number): Promise<{ readonly came: number; readonly inOrder: boolean }>;
@@ -183,6 +186,7 @@ export async function startWorker(objects: string): Promise<TestWorker> {
 		miniflare,
 		url,
 		api,
+		headers: () => headers,
 		resetStack: () => reset("STACK", "m1"),
 		stackEcho: async (sandboxId, chunks) => {
 			const { came, inOrder } = await (await object("STACK", "m1")).echo(sandboxId, chunks);
@@ -244,6 +248,9 @@ export class DialledHost {
 	}[] = [];
 	/** Whether what is written to it is taken, and so acked. */
 	takes = true;
+	/** What it has been sent of files in parts, in bytes, and what it waits for before it says it has one. */
+	partBytes = 0;
+	holdParts: Promise<void> | undefined;
 	#socket: WebSocket | undefined;
 	#stopped = false;
 	/** What a command waits for before it answers. */
@@ -305,7 +312,7 @@ export class DialledHost {
 				sizes: [{ name: "default", vcpus: 1, memoryMiB: 512, diskGiB: 5 }],
 				egress: "open",
 				labels: {},
-				features: ["operations", HOST_FEATURES.fileStreams],
+				features: ["operations", HOST_FEATURES.fileStreams, HOST_FEATURES.fileParts],
 			},
 			run: "run_1",
 			sandboxes: [...this.sandboxes.values()],
@@ -388,6 +395,12 @@ export class DialledHost {
 				if (data === undefined) return { error: { code: "not_found", message: "no such file" } };
 				const part = Buffer.from(data.subarray(offset, offset + length)).toString("base64");
 				return { result: { data: part, fileSize: data.byteLength } };
+			}
+			case HostMethods.filePart: {
+				const size = Buffer.from((params as HostFilePart).data ?? "", "base64").byteLength;
+				this.partBytes += size;
+				await this.holdParts;
+				return { result: { size } };
 			}
 			case "port.open":
 				return { result: {} };

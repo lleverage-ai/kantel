@@ -55,20 +55,23 @@ export const fileList = ({ entries, next, paged }: HostFileList): BackendFileLis
 	...(next === undefined ? {} : { next }),
 });
 
-/**
- * How many `sandbox.files.part` calls one `fileParts.write` keeps in flight at once: overlaps host round trips while
- * keeping gateway memory bounded (one 2 MiB fill buffer plus at most two 2 MiB chunks encoded in flight per part).
- */
+/** How many `sandbox.files.part` calls one `fileParts.write` keeps in flight at once, as it fills the next: overlaps host round trips. */
 const FILE_PART_IN_FLIGHT = 2;
 /** How much one ranged read of a file read in parts asks for: as much as the API's own answers. */
 const READ_PART_BYTES = 1024 * 1024;
 /** How many of those are asked for at once, or wait for the file's reader: what a file read in parts holds here. */
 const READ_PARTS_AT_ONCE = 3;
 
-/** How the deployment bounds the files streamed through it. */
+/** What a file on its way holds here: a stream its window, and each call of a part sent in calls what it carries. */
+export type FileHeld = "stream" | "part";
+
+/** How the deployment bounds the files that pass through it. */
 export interface FileTransferLimits {
-	/** Takes a place for a transfer of the sandbox's, or refuses it (`exhausted`); answers what gives it back. Default: any number. */
-	readonly place?: (sandboxId: string) => Promise<() => void>;
+	/**
+	 * Takes room for what a transfer of the sandbox's holds, waiting for it until `signal` aborts, or refuses it
+	 * (`exhausted`); answers what gives it back. Default: any amount.
+	 */
+	readonly place?: (sandboxId: string, held: FileHeld, signal?: AbortSignal) => Promise<() => void>;
 	/** How long one may go with none of it moving before it is ended; default `FILE_IDLE_MS`. */
 	readonly idleMs?: number;
 }
@@ -88,6 +91,10 @@ export type BackendFiles = Pick<
 export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFilesOptions): BackendFiles {
 	const { call, featuresOf, tierOf } = calls;
 	const { place = async () => () => undefined, idleMs = FILE_IDLE_MS } = limits;
+
+	/** Buffers that calls of parts were filled in, for the next ones while any part is written: new ones would be garbage by the 2 MiB. */
+	const buffers: Uint8Array[] = [];
+	let partsUnderWay = 0;
 
 	/** The sandbox's host, where it streams the sandbox's files: a microVM's, on a host that can. */
 	async function streamingHost(sandboxId: string): Promise<string | undefined> {
@@ -318,7 +325,7 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 		fileStreams: {
 			available: async (sandboxId) => (await streamingHost(sandboxId)) !== undefined,
 			async read(sandboxId, path) {
-				const leave = await place(sandboxId);
+				const leave = await place(sandboxId, "stream");
 				try {
 					const hostId = await requireStreamingHost(sandboxId);
 					const file = await openFileRead(hosts.sandboxes, sandboxId, path, hostId).catch((error: unknown) => {
@@ -338,7 +345,7 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 				}
 			},
 			async size(sandboxId, path) {
-				const leave = await place(sandboxId);
+				const leave = await place(sandboxId, "stream");
 				try {
 					const hostId = await requireStreamingHost(sandboxId);
 					// A byte of it: a host takes a length of 0 for the whole file.
@@ -358,7 +365,7 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 				await call(sandboxId, HostMethods.fileExtract, { archive, target }, { timeoutMs: 30 * 60_000, hostId });
 			},
 			async write(sandboxId, path, body, mode, signal) {
-				const leave = await place(sandboxId);
+				const leave = await place(sandboxId, "stream", signal);
 				// Until the host has said how it ended: it may stop taking the file, or never say it has all of it.
 				const watch = watched(idleMs, signal);
 				try {
@@ -370,35 +377,58 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 			},
 		},
 		fileParts: {
-			async write(sandboxId, path, upload, offset, body) {
+			async write(sandboxId, path, upload, offset, body, signal) {
 				const hostId = await partsHost(sandboxId);
 				// The host's binary file stream (`sandbox.files.open`) writes a whole file only (no upload ID or offset), so
 				// parts stay on `sandbox.files.part` calls of at most FILE_PART_CALL_MAX_BYTES — relayed between replicas as any
-				// call is — with the sandbox's host looked up once and up to FILE_PART_IN_FLIGHT calls under way at once.
-				const buffer = new Uint8Array(FILE_PART_CALL_MAX_BYTES);
+				// call is — with the sandbox's host looked up once and up to FILE_PART_IN_FLIGHT calls under way at once. Each
+				// has its place from before its bytes are kept until its host has them, so what parts hold is what is counted.
+				let filling: { readonly buffer: Uint8Array; readonly leave: () => void } | undefined;
 				let filled = 0;
 				let sent = 0;
 				let written = 0;
-				let failed = false;
-				let firstError: unknown;
 				const inFlight = new Set<Promise<void>>();
 				const reader = body.getReader();
+				partsUnderWay += 1;
+				const watch = watched(idleMs, signal);
+				/** Aborts with the first failure, which ends whatever the part waits for: its sender, or a place. */
+				const over = new AbortController();
+				const fail = (error: unknown) => {
+					if (over.signal.aborted) return;
+					over.abort(error);
+					reader.cancel().catch(() => undefined);
+				};
+				const ended = () => fail(watch.signal.reason);
+				watch.signal.addEventListener("abort", ended);
+				if (watch.signal.aborted) ended();
+				const toFill = async () => {
+					if (filling === undefined) {
+						const leave = await place(sandboxId, "part", over.signal);
+						watch.moved();
+						filling = { buffer: buffers.pop() ?? new Uint8Array(FILE_PART_CALL_MAX_BYTES), leave };
+						filled = 0;
+					}
+					return filling;
+				};
 				const dispatch = async () => {
-					// Wait for a free slot before encoding or reading further so host backpressure bounds gateway memory.
+					const { buffer, leave } = await toFill();
 					while (inFlight.size >= FILE_PART_IN_FLIGHT) await Promise.race(inFlight);
-					if (failed) throw firstError;
+					over.signal.throwIfAborted();
 					const size = filled;
-					const at = offset + sent;
-					sent += size;
 					const params: HostFilePart = {
 						sandboxId,
 						path,
 						upload,
-						offset: at,
+						offset: offset + sent,
 						data: toBase64(buffer.subarray(0, size)),
 					};
-					filled = 0;
-					const pending = call<{ readonly size: number }>(sandboxId, HostMethods.filePart, params, { hostId })
+					sent += size;
+					buffers.push(buffer);
+					filling = undefined;
+					const pending = call<{ readonly size: number }>(sandboxId, HostMethods.filePart, params, {
+						hostId,
+						signal: watch.signal,
+					})
 						.then((answer) => {
 							if (answer.size !== size) {
 								throw new KantelError(
@@ -407,28 +437,24 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 								);
 							}
 							written += size;
+							watch.moved();
 						})
-						.catch((error) => {
-							if (!failed) {
-								failed = true;
-								firstError = error;
-								// Wake any pending `reader.read()` immediately so a stalled client stream doesn't hold the failure.
-								reader.cancel().catch(() => undefined);
-							}
-						})
+						.catch(fail)
 						.finally(() => {
+							leave();
 							inFlight.delete(pending);
 						});
 					inFlight.add(pending);
 				};
 				try {
 					for (;;) {
-						if (failed) throw firstError;
+						over.signal.throwIfAborted();
 						const { value, done } = await reader.read();
-						if (failed) throw firstError;
+						over.signal.throwIfAborted();
 						if (done) break;
-						let at = 0;
-						while (at < value.byteLength) {
+						watch.moved();
+						for (let at = 0; at < value.byteLength; ) {
+							const { buffer } = await toFill();
 							const take = Math.min(value.byteLength - at, buffer.byteLength - filled);
 							buffer.set(value.subarray(at, at + take), filled);
 							filled += take;
@@ -437,13 +463,19 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 						}
 					}
 					// An empty part still makes the upload (an empty file).
-					if (filled > 0 || sent === 0) await dispatch();
+					if (filling !== undefined || sent === 0) await dispatch();
 					await Promise.all(inFlight);
-					if (failed) throw firstError;
+					over.signal.throwIfAborted();
 				} catch (error) {
-					reader.cancel().catch(() => undefined);
+					fail(error);
 					await Promise.allSettled(inFlight);
-					throw failed ? firstError : error;
+					throw over.signal.reason;
+				} finally {
+					filling?.leave();
+					partsUnderWay -= 1;
+					if (partsUnderWay === 0) buffers.length = 0;
+					watch.signal.removeEventListener("abort", ended);
+					watch.stop();
 				}
 				return { size: written };
 			},

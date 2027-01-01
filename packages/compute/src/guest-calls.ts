@@ -249,6 +249,7 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 				query.upload,
 				query.offset,
 				request.body.pipeThrough(atMost(limit)),
+				request.signal,
 			);
 			return { path, upload: query.upload, offset: query.offset, size };
 		},

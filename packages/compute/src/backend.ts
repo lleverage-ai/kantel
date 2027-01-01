@@ -1438,7 +1438,7 @@ export interface BackendFileStreams {
 export interface BackendFileParts {
 	/**
 	 * Writes `body` at `offset` into the staged file of upload `upload` of `path`, making its directories; nothing is at
-	 * `path` until `complete`. Answers the bytes written.
+	 * `path` until `complete`. Answers the bytes written. `signal` aborts once its sender has gone.
 	 */
 	write(
 		sandboxId: string,
@@ -1446,6 +1446,7 @@ export interface BackendFileParts {
 		upload: string,
 		offset: number,
 		body: ReadableStream<Uint8Array>,
+		signal?: AbortSignal,
 	): Promise<{ readonly size: number }>;
 	/**
 	 * Moves upload `upload`'s staged file over `path` once it is `size` bytes with SHA-256 `sha256` (hex), with `mode`

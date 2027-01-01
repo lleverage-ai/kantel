@@ -1006,6 +1006,39 @@ func TestScpSendsALargeFileInRawParts(t *testing.T) {
 	}
 }
 
+// A Kantel with no room for a part says when to come back: the part is sent again, whole, the first or a later one.
+func TestScpSendsAPartAgainWhenToldToComeBack(t *testing.T) {
+	dir := t.TempDir()
+	big := bigPattern(rawPartSize + 1024*1024 + 10)
+	_ = os.WriteFile(filepath.Join(dir, "big.bin"), big, 0o644)
+	var mu sync.Mutex
+	got := make([]byte, len(big))
+	asked := map[int]int{}
+	r := run(t, []string{"scp", "big.bin", "sbx_test1:/srv/big.bin"}, opts{configDir: dir, routes: routes{
+		"GET /v1/sandboxes/sbx_test1/files/list": func(call) any { return map[string]any{"path": "/srv", "items": []any{}} },
+		"PUT /v1/sandboxes/sbx_test1/files/parts": func(c call) any {
+			offset, _ := strconv.Atoi(url.Values(c.Query).Get("offset"))
+			mu.Lock()
+			defer mu.Unlock()
+			if asked[offset]++; asked[offset] == 1 {
+				return reply{Status: 429, Body: map[string]any{"error": map[string]any{
+					"code": "exhausted", "message": "Too many files", "details": map[string]any{"retryAfterSeconds": 0.01},
+				}}}
+			}
+			copy(got[offset:], c.Raw)
+			return map[string]any{"path": "/srv/big.bin", "upload": "u", "offset": offset, "size": len(c.Raw)}
+		},
+		"POST /v1/sandboxes/sbx_test1/files/parts/complete": func(c call) any {
+			return map[string]any{"name": "big.bin", "path": "/srv/big.bin", "kind": "file", "size": len(big)}
+		},
+	}})
+	eq(t, "exit", r.Code, 0)
+	eq(t, "the parts make the file", bytes.Equal(got, big), true)
+	for offset, times := range asked {
+		eq(t, fmt.Sprintf("the part at %d was sent", offset), times, 2)
+	}
+}
+
 // A pipe's size is 0 and it is read once, so what is sent is what came out of it, in raw parts and in base64 ones.
 func TestScpSendsAllOfAPipe(t *testing.T) {
 	big := bigPattern(maxFile + rawPartSize + 10)
