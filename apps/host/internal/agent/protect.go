@@ -603,7 +603,7 @@ func trustInGuest(ctx context.Context, t Tier, sandboxID, certPEM string) error 
 	}
 	res, err := t.Exec(ctx, proto.ExecParams{
 		SandboxID: sandboxID,
-		Argv:      []string{"/bin/sh", "-c", guest.EgressCAScript(), "sh", what, guest.EgressCAFile, guest.SystemCABundle},
+		Argv:      []string{"/bin/sh", "-c", guest.EgressCAScript(), "sh", what, guest.EgressCAFile, guest.SystemCABundle, guest.EgressCARecord},
 		User:      "root",
 		Stdin:     base64.StdEncoding.EncodeToString([]byte(certPEM)),
 		TimeoutMs: 60_000,
@@ -617,33 +617,27 @@ func trustInGuest(ctx context.Context, t Tier, sandboxID, certPEM string) error 
 	return nil
 }
 
-// noteGiven records, before a microVM's egress changes, that its guest was given the certificates of the one it has: they
-// are to be taken out of it should the next have others, or none.
-func (h *Host) noteGiven(t Tier, tier, sandboxID string) {
-	h.noteGivenAs(t, tier, sandboxID, sandboxID)
-}
-
-// noteForked records that a fork's disk has what its source's guest was given.
-func (h *Host) noteForked(t Tier, tier string, p proto.ForkParams) {
-	h.noteGivenAs(t, tier, p.SandboxID, p.NewID)
-}
-
-func (h *Host) noteGivenAs(t Tier, tier, givenID, sandboxID string) {
+// guestTrusts says whether a sandbox's guest is known to trust certPEM and no other certificate of Kantel's ("" is none),
+// so it needn't be asked to. One whose egress has certificates was given them as it booted, unchecked.
+func (h *Host) guestTrusts(t Tier, tier, sandboxID, certPEM string) bool {
 	if h.cas == nil || tier != microvm.Tier {
-		return
+		return true
 	}
-	if h.cas.Holds(givenID, "") {
-		r, ok := t.(egressReader)
-		if !ok {
-			return
-		}
-		if e, err := r.EgressOf(givenID); err != nil || e == nil || e.CACert == "" {
-			return
+	if r, ok := t.(egressReader); ok && certPEM == "" {
+		if e, err := r.EgressOf(sandboxID); err == nil && e != nil && e.CACert != "" {
+			return false
 		}
 	}
-	if err := h.cas.MarkGiven(sandboxID); err != nil {
-		h.logf("what sandbox %s's guest trusts: %v", sandboxID, err)
+	return h.cas.Holds(sandboxID, certPEM)
+}
+
+// bootsTrusting records, before the guest agent of sandboxID takes its identity, that what it trusts isn't known, where
+// the disk it boots, sourceID's, may have certificates of Kantel's: an image's agent may leave earlier ones.
+func (h *Host) bootsTrusting(t Tier, tier, sourceID, sandboxID string) error {
+	if h.guestTrusts(t, tier, sourceID, "") {
+		return nil
 	}
+	return h.cas.Unconfirm(sandboxID)
 }
 
 // setEgress is sandbox.egress: the new rules, and a running microVM's guest made to trust that egress's certificates and
@@ -655,7 +649,6 @@ func (h *Host) setEgress(ctx context.Context, t Tier, tier string, p proto.Resum
 		return err
 	}
 	p.Egress = withRevision(p.Egress, revision)
-	h.noteGiven(t, tier, p.SandboxID)
 	if p.Egress == nil && h.cas != nil {
 		// The host's default egress intercepts nothing.
 		_ = h.cas.Forget(p.SandboxID)
@@ -665,31 +658,30 @@ func (h *Host) setEgress(ctx context.Context, t Tier, tier string, p proto.Resum
 	if err != nil {
 		return err
 	}
-	if err := t.SetEgress(p.SandboxID, e); err != nil {
-		return err
-	}
-	if h.cas == nil || tier != microvm.Tier {
-		return nil
-	}
 	want := ""
 	if e != nil {
 		want = e.CACert
 	}
-	// The same revision again still goes: it retries a change of the guest's trust that failed.
-	if h.cas.Holds(p.SandboxID, want) {
-		return nil
+	// Not known from before anything changes until it is checked, so one that fails part way is made again, whatever the
+	// next update asks for.
+	trusts := h.guestTrusts(t, tier, p.SandboxID, want)
+	var unsaved error
+	if !trusts {
+		unsaved = h.cas.Unconfirm(p.SandboxID)
+	}
+	// The rules hold whether or not that could be written; the guest's trust waits for it.
+	if err := errors.Join(t.SetEgress(p.SandboxID, e), unsaved); err != nil || trusts {
+		return err
 	}
 	info, err := t.Get(p.SandboxID)
 	if err != nil || info.State != proto.StateRunning {
 		// A stopped sandbox's guest sees to it when it starts again.
 		return nil
 	}
-	// Not confirmed yet (new, or a change that failed): the guest agent's own at a boot isn't checked, so this one is, and
-	// a failure leaves it to be tried again by the next update.
 	if err := trustInGuest(ctx, t, p.SandboxID, want); err != nil {
 		return fmt.Errorf("the egress changed, but which egress certificates the sandbox trusts couldn't be: %w", err)
 	}
-	return h.cas.MarkHeld(p.SandboxID, want)
+	return h.cas.Confirm(p.SandboxID, want)
 }
 
 // --- one lifecycle change at a time per sandbox ---------------------------------------------------------------------

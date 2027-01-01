@@ -247,7 +247,7 @@ func writeHostKey(path, comment string) error {
 func run(name string, args ...string) error {
 	out, err := exec.Command(name, args...).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("%s %s: %v: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -338,10 +338,12 @@ func (s *Server) applyIdentity(id *Identity, steps map[string]float64) error {
 		_ = os.Remove("/etc/kantel/proxy.env")
 	}
 	writeAptProxy(aptProxyFile, len(id.ProxyEnv) > 0)
-	if !egressCAHolds(EgressCAFile, SystemCABundle, id.CACert) {
-		if err := setEgressCA(EgressCAFile, SystemCABundle, id.CACert, func() error { return run("update-ca-certificates") }); err != nil {
-			log.Printf("egress certificate: %v", err)
-		}
+	store := trustStore{EgressCAFile, SystemCABundle, EgressCARecord}
+	changed, err := store.set(id.CACert, func() error { return run("update-ca-certificates") })
+	if err != nil {
+		log.Printf("egress certificate: %v", err)
+	}
+	if changed {
 		step("ca")
 	}
 	if id.Fresh {

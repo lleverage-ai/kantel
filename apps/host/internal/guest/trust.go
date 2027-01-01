@@ -3,16 +3,19 @@ package guest
 import (
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 )
 
 // A guest trusts the egress certificates in force (Identity.CACert) and no earlier ones of Kantel's. They are in the file
-// update-ca-certificates reads, and in the bundle programs read, where what else is there stays. The guest agent sees to
-// it at each boot (setEgressCA), the host in a running guest (EgressCAScript): both by the same rules.
+// update-ca-certificates reads and in the bundle programs read, where whatever else is there stays. The guest agent sees
+// to it at each boot (trustStore.set), the host in a running guest (EgressCAScript): both by the same steps.
+//
+// Which certificates in the bundle are Kantel's is kept in a record of their own. It has them before any is put in, and
+// keeps those on their way out until they are, so whatever step fails, the next try knows which to take out.
 
 // SystemCABundle is where Debian, Ubuntu and Alpine keep the trust store programs read.
 const SystemCABundle = "/etc/ssl/certs/ca-certificates.crt"
@@ -20,12 +23,15 @@ const SystemCABundle = "/etc/ssl/certs/ca-certificates.crt"
 // EgressCAFile is where the egress certificates are installed, for update-ca-certificates to read.
 const EgressCAFile = "/usr/local/share/ca-certificates/kantel-egress.crt"
 
-// caMark and a number are the line in the bundle before that many certificates of Kantel's: an account's upstream's is
-// nothing to tell from another by. A program that reads the bundle passes over it.
-const caMark = "# Kantel egress certificates: "
+// EgressCARecord has the certificates Kantel put in the bundle that it may still hold, then, after othersToo, someone
+// else's: those in EgressCAFile that were in the bundle before, which stay when Kantel has no more use for them, and while
+// a change is under way all the bundle had, as update-ca-certificates may drop some. One in EgressCAFile that the record
+// doesn't name was put there by a guest agent from before the record, so it is Kantel's.
+const EgressCARecord = "/etc/kantel/egress-ca.record"
 
-// caName is in each sandbox's own egress CA (egress.NewCA), which tells one that nothing marks: from before they were, or
-// as update-ca-certificates wrote it.
+const othersToo = "# Not put there by Kantel"
+
+// caName is in each sandbox's own egress CA (egress.NewCA), which tells one from before the record.
 const caName = "Kantel egress "
 
 const (
@@ -42,237 +48,241 @@ var caNames = func() (out [3]string) {
 	return out
 }()
 
-// splitBundle is a bundle's lines that aren't of Kantel's certificates, and those certificates.
-func splitBundle(bundle string) (others string, ours []string) {
-	var kept strings.Builder
-	kept.Grow(len(bundle))
-	var block []byte
-	marked := 0
-	inside := false
-	for line := range strings.Lines(bundle) {
-		text := strings.TrimRight(line, "\r\n")
-		if n, ok := strings.CutPrefix(text, caMark); ok {
-			marked = 0
-			_, _ = fmt.Sscanf(n, "%d", &marked)
-			continue
-		}
-		if text == pemBegin {
-			inside = true
-			block = block[:0]
-		}
-		if !inside {
-			kept.WriteString(line)
-			continue
-		}
-		block = append(block, line...)
-		if text != pemEnd {
-			continue
-		}
-		inside = false
-		if cert := string(block); marked > 0 || namedKantel(cert) {
-			ours = append(ours, strings.TrimSpace(cert))
-			marked = max(0, marked-1)
-		} else {
-			kept.WriteString(cert)
-		}
-	}
-	return kept.String(), ours
-}
-
-// namedKantel is read from the base64, as a bundle has more than a hundred to look at on every resume.
-func namedKantel(cert string) bool {
-	body := strings.ReplaceAll(cert, "\n", "")
+// namedKantel says whether any certificate in text is a sandbox's own egress CA. It is read from the base64, as a bundle has
+// more than a hundred to look at on every resume.
+func namedKantel(text string) bool {
+	body := strings.ReplaceAll(text, "\n", "")
 	return slices.ContainsFunc(caNames[:], func(name string) bool { return strings.Contains(body, name) })
 }
 
 func certificates(text string) (out []string) {
 	for _, part := range strings.SplitAfter(text, pemEnd) {
-		if at := strings.Index(part, pemBegin); at >= 0 && strings.HasSuffix(part, pemEnd) {
+		if at := strings.LastIndex(part, pemBegin); at >= 0 && strings.HasSuffix(part, pemEnd) {
 			out = append(out, part[at:])
 		}
 	}
 	return out
 }
 
-// egressCAHolds says whether a guest trusts want and no other of Kantel's already, so a resume needn't build the whole
-// trust store again, about a second: file, what update-ca-certificates reads, is exactly it, and bundle, what programs
-// read, has it whole. That tool writes the bundle last, so one without it (a build cut short, a package's or a user's own)
-// is built again.
-func egressCAHolds(file, bundle, want string) bool {
-	installed, err := os.ReadFile(file)
-	if want == "" {
-		// Every certificate Kantel installs is there while the bundle has it.
-		return errors.Is(err, os.ErrNotExist)
+// trustStore is where a guest keeps EgressCAFile, SystemCABundle and EgressCARecord.
+type trustStore struct{ file, bundle, record string }
+
+// set has the guest trust want, which may be none, and no earlier certificate of Kantel's. It does nothing, and says so,
+// where all three files agree already: the whole trust store takes about a second to build. rebuild is
+// update-ca-certificates, which also keeps the links some programs look certificates up by. It writes the bundle from the
+// certificates it knows, so what else was in the bundle is put back after it. An image without one has only the bundle.
+func (s trustStore) set(want string, rebuild func() error) (changed bool, err error) {
+	var texts [3]string
+	for i, path := range []string{s.record, s.file, s.bundle} {
+		raw, err := os.ReadFile(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+		texts[i] = string(raw)
 	}
-	if err != nil || string(installed) != want {
-		return false
-	}
-	trusted, err := os.ReadFile(bundle)
-	if err != nil || !strings.Contains("\n"+string(trusted), "\n"+strings.TrimSpace(want)+"\n") {
-		return false
-	}
-	_, ours := splitBundle(string(trusted))
-	for _, cert := range ours {
-		if !strings.Contains(want, cert) {
-			return false
+	record, installed, before := texts[0], texts[1], texts[2]
+	recorded, others, _ := strings.Cut(record, othersToo)
+	ours := certificates(recorded)
+	for _, cert := range certificates(installed) {
+		if !strings.Contains(record, cert) {
+			ours = append(ours, cert)
 		}
 	}
-	return true
-}
-
-// setEgressCA has a guest trust want, which may be none, and no earlier certificate of Kantel's. rebuild is
-// update-ca-certificates, which also keeps the links some programs look certificates up by: it writes the bundle from the
-// certificates it knows, so what else was in the bundle is added again after it. It fails in an image without one.
-func setEgressCA(file, bundle, want string, rebuild func() error) error {
-	was, _ := os.ReadFile(file)
-	before, err := os.ReadFile(bundle)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if want == "" {
-		err = os.Remove(file)
-	} else if err = os.MkdirAll(filepath.Dir(file), 0o755); err == nil {
-		err = os.WriteFile(file, []byte(want), 0o644)
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	others, _ := splitBundle(string(before))
-	if err := writeBundle(bundle, others+markedCA(others, want)); err != nil {
-		return err
-	}
-	if rebuild() != nil {
-		return nil
-	}
-	built, err := os.ReadFile(bundle)
-	if err != nil {
-		return err
-	}
-	after := string(built)
 	for _, cert := range certificates(others) {
-		if !strings.Contains(after, cert) && !strings.Contains(string(was), cert) {
-			after += cert + "\n"
+		if !strings.Contains(before, cert) && !slices.Contains(ours, cert) && !namedKantel(cert) {
+			before = withCertificates(before, []string{cert})
 		}
 	}
-	if after == string(built) {
-		return nil
+	var mine, theirs []string
+	settled, rest := installed == want, before
+	for _, cert := range certificates(want) {
+		there := strings.Contains(before, cert)
+		if there && !slices.Contains(ours, cert) && !namedKantel(cert) {
+			theirs = append(theirs, cert)
+		} else {
+			mine = append(mine, cert)
+		}
+		settled = settled && there
+		rest = strings.ReplaceAll(rest, cert, "")
 	}
-	return writeBundle(bundle, after)
+	if settled && record == recordOf(mine, theirs) && !namedKantel(rest) {
+		return false, nil
+	}
+
+	if err := keepFile(s.record, recordOf(append(ours, mine...), certificates(before))); err != nil {
+		return true, err
+	}
+	others = ""
+	for _, part := range strings.SplitAfter(before, pemEnd) {
+		between, _, _ := strings.Cut(part, pemBegin)
+		others += between
+		for _, cert := range certificates(part) {
+			if !slices.Contains(ours, cert) && !namedKantel(cert) {
+				others += cert
+			}
+		}
+	}
+	if before != "" || len(mine) > 0 {
+		if err := replaceFile(s.bundle, withCertificates(others, mine)); err != nil {
+			return true, err
+		}
+	}
+	if err := keepFile(s.file, want); err != nil {
+		return true, err
+	}
+	if err := rebuild(); err == nil {
+		built, err := os.ReadFile(s.bundle)
+		if err != nil {
+			return true, err
+		}
+		var missing []string
+		for _, cert := range append(certificates(others), certificates(want)...) {
+			if !strings.Contains(string(built), cert) {
+				missing = append(missing, cert)
+			}
+		}
+		if len(missing) > 0 {
+			if err := replaceFile(s.bundle, withCertificates(string(built), missing)); err != nil {
+				return true, err
+			}
+		}
+	} else if !errors.Is(err, exec.ErrNotFound) {
+		return true, err
+	}
+	return true, keepFile(s.record, recordOf(mine, theirs))
 }
 
-// markedCA is want as it goes after others in the bundle.
-func markedCA(others, want string) string {
-	if want == "" {
+func recordOf(ours, theirs []string) string {
+	if len(ours)+len(theirs) == 0 {
 		return ""
 	}
-	out := fmt.Sprintf("%s%d\n%s\n", caMark, len(certificates(want)), strings.TrimSpace(want))
-	if others != "" && !strings.HasSuffix(others, "\n") {
-		return "\n" + out
-	}
-	return out
+	return strings.Join(ours, "\n") + "\n" + othersToo + "\n" + strings.Join(theirs, "\n") + "\n"
 }
 
-// writeBundle replaces the bundle whole, so no program reads half of one, where it is a link what that names.
-func writeBundle(bundle, text string) error {
-	if at, err := filepath.EvalSymlinks(bundle); err == nil {
-		bundle = at
+func withCertificates(bundle string, certs []string) string {
+	if bundle != "" && !strings.HasSuffix(bundle, "\n") {
+		bundle += "\n"
 	}
-	if err := os.MkdirAll(filepath.Dir(bundle), 0o755); err != nil {
+	for _, cert := range certs {
+		bundle += cert + "\n"
+	}
+	return bundle
+}
+
+// keepFile is replaceFile for one that there is only with something in it.
+func keepFile(path, text string) error {
+	if text != "" {
+		return replaceFile(path, text)
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	tmp := bundle + ".kantel"
-	if err := os.WriteFile(tmp, []byte(text), 0o644); err != nil {
+	return nil
+}
+
+// replaceFile writes a file whole, so nothing reads half of one and a full disk leaves it as it was; where it is a link,
+// what that names.
+func replaceFile(path, text string) error {
+	if at, err := filepath.EvalSymlinks(path); err == nil {
+		path = at
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp := path + ".kantel"
+	err := os.WriteFile(tmp, []byte(text), 0o644)
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
 		_ = os.Remove(tmp)
-		return err
 	}
-	return os.Rename(tmp, bundle)
+	return err
 }
 
-// EgressCAScript is setEgressCA for a guest that runs, whatever its image's guest agent: /bin/sh's, given what to do
-// ("install", with the certificates on its stdin, or "remove"), EgressCAFile and SystemCABundle. What programs read has
-// new certificates first of all, as the proxy intercepts already and the rest takes a second or more. It uses no tool an
-// image may lack but mkdir, cat, mv and rm.
+// EgressCAScript is trustStore.set for a guest that runs, whatever its image's guest agent: /bin/sh's, given what to do
+// ("install", with the certificates on its stdin, or "remove"), EgressCAFile, SystemCABundle and EgressCARecord. Programs
+// have new certificates first of all, as the proxy intercepts already and the rest takes a second or more. It uses no tool
+// an image may lack but mkdir, cat, mv and rm.
 func EgressCAScript() string {
-	return strings.NewReplacer("@MARK@", caMark, "@A@", caNames[0], "@B@", caNames[1], "@C@", caNames[2]).Replace(egressCAScript)
+	return strings.NewReplacer("@OTHERS@", othersToo, "@A@", caNames[0], "@B@", caNames[1], "@C@", caNames[2]).Replace(egressCAScript)
 }
 
 const egressCAScript = `set -ef
 umask 022
-IFS='
+nl='
 '
-file=$2 bundle=$3
-real=$(readlink -f "$bundle" 2>/dev/null) || real=$bundle
-was=$(cat "$file" 2>/dev/null) || was=
-before=$(cat "$bundle" 2>/dev/null) || before=
-want=
-if [ "$1" = install ]; then
-	mkdir -p "${file%/*}" "${real%/*}"
-	cat >"$file"
-	want=$(cat "$file")
-	printf '\n%s\n' "$want" >>"$real"
-else
-	rm -f "$file"
-fi
+IFS=$nl
+file=$2 bundle=$3 record=$4
 
-# Prints the bundle $1 without Kantel's certificates. Given $2, only the certificates of it that aren't in $2.
-others() {
-	block= body= marked=0
+text() { if [ -e "$1" ]; then cat "$1"; fi; }
+
+# Replaces $1 whole with stdin.
+put() {
+	at=$(readlink -f "$1" 2>/dev/null) || at=$1
+	{ cat >"$at.kantel" && mv "$at.kantel" "$at"; } || {
+		rm -f "$at.kantel"
+		return 1
+	}
+}
+
+# Prints the certificates of $1 that aren't in $2, nor, given $3, named as Kantel's. Given "all", the lines between too.
+only() {
+	block= body=
 	for line in $1; do
 		case $line in
-		'@MARK@'*) marked=${line##* } ;;
 		'-----BEGIN CERTIFICATE-----'*) block=$line body= ;;
 		'-----END CERTIFICATE-----'*)
-			block="$block
-$line"
-			if [ "$marked" -gt 0 ]; then
-				marked=$((marked - 1))
-			else
+			block=$block$nl$line
+			case $2 in
+			*"$block"*) ;;
+			*)
 				case $body in
-				*'@A@'* | *'@B@'* | *'@C@'*) ;;
-				*)
-					case $2 in
-					*"$block"*) ;;
-					*) printf '%s\n' "$block" || return 1 ;;
-					esac
-					;;
+				*'@A@'* | *'@B@'* | *'@C@'*) [ -n "$3" ] || printf '%s\n' "$block" ;;
+				*) printf '%s\n' "$block" ;;
 				esac
-			fi
+				;;
+			esac
 			block=
 			;;
 		*)
 			if [ -n "$block" ]; then
-				block="$block
-$line" body=$body$line
-			elif [ -z "$2" ]; then
-				printf '%s\n' "$line" || return 1
+				block=$block$nl$line body=$body$line
+			elif [ "$3" = all ]; then
+				printf '%s\n' "$line"
 			fi
 			;;
 		esac
 	done
 }
 
-count=0
-for line in $want; do
-	case $line in '-----BEGIN CERTIFICATE-----'*) count=$((count + 1)) ;; esac
-done
-if [ -n "$before$want" ]; then
-	{
-		others "$before" '' && if [ -n "$want" ]; then printf '%s\n%s\n' "@MARK@$count" "$want"; fi
-	} >"$real.kantel" || {
-		rm -f "$real.kantel"
-		exit 1
-	}
-	mv "$real.kantel" "$real"
-fi
+note() {
+	if [ -n "$1$2" ]; then printf '%s\n' "$1" '@OTHERS@' "$2" | put "$record"; else rm -f "$record"; fi
+}
+
+mkdir -p "${file%/*}" "${bundle%/*}" "${record%/*}"
+want=
+if [ "$1" = install ]; then want=$(cat && echo .) && want=${want%.}; fi
+recorded=$(text "$record")
+installed=$(text "$file")
+ours=${recorded%%'@OTHERS@'*}$(only "$installed" "$recorded")
+before=$(text "$bundle")
+lost=$(only "${recorded#*'@OTHERS@'}" "$before$nl$ours" named)
+if [ -n "$lost" ]; then before=$before$nl$lost; fi
+fresh=$(only "$want" "$before")
+theirs=$(only "$want" "$fresh$nl$ours" named)
+mine=$(only "$want" "$theirs")
+
+note "$ours$nl$mine" "$before"
+if [ -n "$fresh" ]; then printf '%s\n' "$before" "$fresh" | put "$bundle"; fi
+if [ -n "$want" ]; then printf %s "$want" | put "$file"; else rm -f "$file"; fi
+others=$(only "$before" "$ours" all)
+if [ -n "$before$mine" ]; then printf '%s\n' "$others" "$mine" | put "$bundle"; fi
 if command -v update-ca-certificates >/dev/null; then
 	update-ca-certificates
-	built=$(cat "$bundle")
-	missing=$(others "$before" "$built
-$was")
-	if [ -n "$missing" ]; then
-		real=$(readlink -f "$bundle" 2>/dev/null) || real=$bundle
-		printf '%s\n' "$built" "$missing" >"$real.kantel"
-		mv "$real.kantel" "$real"
-	fi
+	built=$(text "$bundle")
+	missing=$(only "$others$nl$want" "$built")
+	if [ -n "$missing" ]; then printf '%s\n' "$built" "$missing" | put "$bundle"; fi
 fi
+note "$mine" "$theirs"
 `

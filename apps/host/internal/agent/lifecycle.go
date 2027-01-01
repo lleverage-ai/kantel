@@ -210,7 +210,9 @@ func (h *Host) bootEgress(t Tier, name string, p proto.ResumeParams) (proto.Resu
 		return p, err
 	}
 	p.Egress = withRevision(p.Egress, revision)
-	h.noteGiven(t, name, p.SandboxID)
+	if err := h.bootsTrusting(t, name, p.SandboxID, p.SandboxID); err != nil {
+		return p, err
+	}
 	if !states {
 		p.Egress = nil
 	} else if p.Egress == nil {
@@ -308,11 +310,13 @@ func (h *Host) forkSandbox(ctx context.Context, p proto.ForkParams) (_ any, err 
 		return nil, err
 	}
 	p.Egress = e
+	if err := h.bootsTrusting(t, name, p.SandboxID, p.NewID); err != nil {
+		return nil, err
+	}
 	info, err := t.Fork(ctx, p)
 	if err != nil {
 		return nil, err
 	}
-	h.noteForked(t, name, p)
 	return info, nil
 }
 

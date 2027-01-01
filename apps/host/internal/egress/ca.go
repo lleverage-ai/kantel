@@ -228,7 +228,7 @@ type CAStore struct {
 
 	mu  sync.Mutex
 	cas map[string]*CA
-	// held is, for each sandbox, the fingerprint of the certificates its guest was last confirmed to trust, or Unconfirmed;
+	// held is, for each sandbox, the fingerprint of the certificates its guest was last confirmed to trust, or unconfirmed;
 	// "" where it was given none.
 	held map[string]string
 }
@@ -244,8 +244,8 @@ func (c *CA) Fingerprint() string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Unconfirmed is what a guest holds when it has certificates of Kantel's that nobody has checked.
-const Unconfirmed = "unconfirmed"
+// unconfirmed is what a guest holds that was given certificates of Kantel's, or may have been, and not checked since.
+const unconfirmed = "unconfirmed"
 
 // heldFile is where what a sandbox's guest holds is kept: beside its CA, not with it, as the guest trusts that until it is
 // taken out, whether or not the host still has it.
@@ -261,68 +261,62 @@ func fingerprintOf(certPEM string) string {
 }
 
 func (s *CAStore) heldLocked(sandboxID string) string {
-	held, ok := s.held[sandboxID]
-	if !ok && s.dir != "" {
-		raw, _ := os.ReadFile(s.heldFile(sandboxID))
-		held = strings.TrimSpace(string(raw))
-		s.held[sandboxID] = held
+	if held, ok := s.held[sandboxID]; ok || s.dir == "" {
+		return held
 	}
+	raw, err := os.ReadFile(s.heldFile(sandboxID))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return unconfirmed
+	}
+	held := strings.TrimSpace(string(raw))
+	s.held[sandboxID] = held
 	return held
 }
 
-// Holds says whether the sandbox's guest was last confirmed to trust exactly certPEM ("" for none of Kantel's). One that
-// was never given any, as far as the host knows, holds none.
+// Holds says whether the sandbox's guest was last confirmed to trust exactly certPEM ("" for none of Kantel's), and
+// nothing may have changed that since. One that was never given any, as far as the host knows, holds none.
 func (s *CAStore) Holds(sandboxID, certPEM string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return !safeID(sandboxID) || s.heldLocked(sandboxID) == fingerprintOf(certPEM)
 }
 
-// MarkHeld records that the sandbox's guest was confirmed to trust exactly certPEM. A host restart remembers.
-func (s *CAStore) MarkHeld(sandboxID, certPEM string) error {
-	return s.setHeld(sandboxID, func(string) string { return fingerprintOf(certPEM) })
+// Confirm records that the sandbox's guest was checked to trust exactly certPEM. A host restart remembers.
+func (s *CAStore) Confirm(sandboxID, certPEM string) error {
+	return s.setHeld(sandboxID, fingerprintOf(certPEM))
 }
 
-// MarkGiven records that the sandbox's guest was given certificates, unless what it holds is known already.
-func (s *CAStore) MarkGiven(sandboxID string) error {
-	return s.setHeld(sandboxID, func(held string) string {
-		if held == "" {
-			return Unconfirmed
-		}
-		return held
-	})
+// Unconfirm records, before something that may change what the sandbox's guest trusts, that it isn't known.
+func (s *CAStore) Unconfirm(sandboxID string) error {
+	return s.setHeld(sandboxID, unconfirmed)
 }
 
-func (s *CAStore) setHeld(sandboxID string, next func(held string) string) error {
+// setHeld answers once it is on disk. One that can't be written is an error, and isn't known until one is.
+func (s *CAStore) setHeld(sandboxID, held string) error {
 	if !safeID(sandboxID) {
 		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	held := s.heldLocked(sandboxID)
-	now := next(held)
-	if now == held {
-		return nil
-	}
-	s.held[sandboxID] = now
-	if s.dir == "" {
-		return nil
-	}
-	if now == "" {
-		if err := os.Remove(s.heldFile(sandboxID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if s.dir != "" && (held == unconfirmed || held != s.heldLocked(sandboxID)) {
+		err := os.MkdirAll(s.dir, 0o700)
+		if err == nil && held == "" {
+			err = os.Remove(s.heldFile(sandboxID))
+		} else if err == nil {
+			err = writeFile0600(s.heldFile(sandboxID), []byte(held+"\n"))
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			s.held[sandboxID] = unconfirmed
 			return err
 		}
-		return nil
 	}
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
-		return err
-	}
-	return writeFile0600(s.heldFile(sandboxID), []byte(now+"\n"))
+	s.held[sandboxID] = held
+	return nil
 }
 
 // Drop forgets all there is of a sandbox that has gone: its CA, and what its guest held.
 func (s *CAStore) Drop(sandboxID string) error {
-	return errors.Join(s.Forget(sandboxID), s.MarkHeld(sandboxID, ""))
+	return errors.Join(s.Forget(sandboxID), s.Confirm(sandboxID, ""))
 }
 
 // ErrNoCA is a sandbox with no CA: nothing it does is intercepted.

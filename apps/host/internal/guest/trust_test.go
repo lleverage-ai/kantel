@@ -1,6 +1,7 @@
 package guest
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,19 +23,24 @@ func kantelCA(t *testing.T, name string) string {
 
 func certOf(body string) string { return pemBegin + "\n" + body + "\n" + pemEnd + "\n" }
 
-// trustStore is an image's: its bundle, the file Kantel installs its certificates in and, in an image with one, its
-// update-ca-certificates, which writes the bundle from the system's certificates and that file alone.
-type trustStore struct {
-	t                                *testing.T
-	dir, file, bundle, system, tools string
+// guestImage is an image's trust store: its bundle, the file Kantel installs its certificates in, its record of them and, in an image
+// with one, its update-ca-certificates, which writes the bundle from the system's certificates and that file alone.
+type guestImage struct {
+	trustStore
+	t                  *testing.T
+	dir, system, tools string
+	tool               bool
 }
 
-func newTrustStore(t *testing.T, tool bool, bundle string) trustStore {
+func newImage(t *testing.T, tool bool, bundle string) guestImage {
 	t.Helper()
 	dir := t.TempDir()
-	s := trustStore{t, dir, filepath.Join(dir, "local", "kantel.crt"), filepath.Join(dir, "certs", "all.crt"), filepath.Join(dir, "system"), filepath.Join(dir, "bin")}
-	for _, d := range []string{s.tools, filepath.Dir(s.bundle)} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
+	s := guestImage{
+		trustStore{filepath.Join(dir, "local", "kantel.crt"), filepath.Join(dir, "certs", "all.crt"), filepath.Join(dir, "etc", "record")},
+		t, dir, filepath.Join(dir, "system"), filepath.Join(dir, "bin"), tool,
+	}
+	for _, path := range []string{s.file, s.bundle, s.record, filepath.Join(s.tools, "sh")} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -51,8 +57,16 @@ func newTrustStore(t *testing.T, tool bool, bundle string) trustStore {
 		}
 	}
 	if tool {
-		// What programs read as it starts, which takes it a second or more.
-		script := "#!/bin/sh\ncat " + s.bundle + " > " + dir + "/seen\ncat " + s.system + " > " + s.bundle + "\nif [ -e " + s.file + " ]; then cat " + s.file + " >> " + s.bundle + "; fi\n"
+		// What programs read as it starts, which takes it a second or more. Once, it fails before it replaces the bundle, or
+		// the disk is full by the time it has.
+		script := `#!/bin/sh
+cd ` + dir + `
+cat certs/all.crt > seen
+if [ -e broken ]; then rm broken; exit 1; fi
+cat system > certs/all.crt
+if [ -e local/kantel.crt ]; then cat local/kantel.crt >> certs/all.crt; fi
+if [ -e filling ]; then mv filling certs/all.crt.kantel; fi
+`
 		if err := os.WriteFile(filepath.Join(s.tools, "update-ca-certificates"), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -60,44 +74,76 @@ func newTrustStore(t *testing.T, tool bool, bundle string) trustStore {
 	return s
 }
 
-func (s trustStore) write(path, text string) {
+func (s guestImage) write(path, text string) {
 	s.t.Helper()
 	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 		s.t.Fatal(err)
 	}
 }
 
-func (s trustStore) read(path string) string {
+func (s guestImage) read(path string) string {
 	raw, _ := os.ReadFile(path)
 	return string(raw)
 }
 
 // boot has the guest agent trust want, as at a boot, resume, fork or restore.
-func (s trustStore) boot(want string) {
-	s.t.Helper()
-	tool := filepath.Join(s.tools, "update-ca-certificates")
-	if err := setEgressCA(s.file, s.bundle, want, func() error { return exec.Command(tool).Run() }); err != nil {
-		s.t.Fatal(err)
+func (s guestImage) boot(want string) error {
+	rebuild := func() error { return fmt.Errorf("no tool: %w", exec.ErrNotFound) }
+	if s.tool {
+		rebuild = func() error { return exec.Command(filepath.Join(s.tools, "update-ca-certificates")).Run() }
 	}
+	_, err := s.set(want, rebuild)
+	return err
 }
 
 // change has the host's script do it, as in a guest that runs.
-func (s trustStore) change(want string) {
-	s.t.Helper()
+func (s guestImage) change(want string) error {
 	what := "install"
 	if want == "" {
 		what = "remove"
 	}
-	cmd := exec.Command("/bin/sh", "-c", EgressCAScript(), "sh", what, s.file, s.bundle)
+	cmd := exec.Command("/bin/sh", "-c", EgressCAScript(), "sh", what, s.file, s.bundle, s.record)
 	cmd.Env = []string{"PATH=" + s.tools}
 	cmd.Stdin = strings.NewReader(want)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		s.t.Fatalf("%v: %s", err, out)
+		return fmt.Errorf("%w: %s", err, out)
+	}
+	return nil
+}
+
+// older does what a guest agent from before the record does at a boot.
+func (s guestImage) older(want string) error {
+	if want == "" {
+		return nil
+	}
+	s.write(s.file, want)
+	if s.tool {
+		return exec.Command(filepath.Join(s.tools, "update-ca-certificates")).Run()
+	}
+	s.write(s.bundle, strings.TrimSpace(s.read(s.bundle))+"\n"+want)
+	return nil
+}
+
+// fail has the next change fail part way: at how.
+func (s guestImage) fail(how string) {
+	s.t.Helper()
+	full := map[string]string{"record": s.record + ".kantel", "bundle": s.bundle + ".kantel", "file": s.file + ".kantel", "rebuilt bundle": filepath.Join(s.dir, "filling")}
+	if how == "rebuild" {
+		s.write(filepath.Join(s.dir, "broken"), "")
+	} else if err := os.Symlink("/dev/full", full[how]); err != nil {
+		s.t.Fatal(err)
 	}
 }
 
-// A guest trusts the egress certificates in force and no earlier ones of Kantel's, whoever sees to it and whatever its
-// image has; the system's stay, and a user's.
+// mend has nothing fail any more.
+func (s guestImage) mend() {
+	for _, left := range []string{s.record + ".kantel", s.bundle + ".kantel", s.file + ".kantel", s.dir + "/filling", s.dir + "/broken"} {
+		_ = os.Remove(left)
+	}
+}
+
+// A guest trusts the egress certificates in force and no earlier ones of Kantel's, whoever sees to it, whatever its image
+// has and whichever step of an earlier change failed. The system's stay, and a user's, also where Kantel used the same.
 func TestAGuestTrustsTheEgressCertificatesInForce(t *testing.T) {
 	system, user := certOf("c3lzdGVt"), certOf("dXNlcg==")
 	upstream, newUpstream := certOf("dXBzdHJlYW0="), certOf("bmV3IHVwc3RyZWFt")
@@ -110,103 +156,166 @@ func TestAGuestTrustsTheEgressCertificatesInForce(t *testing.T) {
 		steps []string
 		gone  []string
 	}{
-		"its first":                           {system + user, []string{now}, nil},
-		"other hosts intercepted":             {system + user, []string{old, now}, []string{old}},
-		"none any more":                       {system + user, []string{old, ""}, []string{old}},
-		"none, and then some again":           {system + user, []string{old, "", now}, []string{old}},
-		"another upstream":                    {system + user, []string{upstream + old, newUpstream + now}, []string{upstream, old}},
-		"an upstream alone, then none":        {system + user, []string{upstream, ""}, []string{upstream}},
-		"earlier ones from before the mark":   {system + old + older + user + "\n" + oldest, []string{now}, []string{old, older, oldest}},
-		"earlier ones, and none any more":     {system + old + older + user + "\n" + oldest, []string{now, ""}, []string{old, older, oldest, now}},
-		"a bundle whose last line has no end": {system + strings.TrimSpace(user), []string{old, now}, []string{old}},
-		"a user's that is the upstream's too": {system + user + upstream, []string{upstream + old, now}, []string{old}},
-		"comments and blank lines between":    {"# system\n" + system + "\n# mine *\n" + user, []string{old, now}, []string{old}},
+		"its first":                                {system + user, []string{now}, nil},
+		"none ever":                                {system + user, []string{""}, nil},
+		"other hosts intercepted":                  {system + user, []string{old, now}, []string{old}},
+		"none any more":                            {system + user, []string{old, ""}, []string{old}},
+		"none, and then some again":                {system + user, []string{old, "", now}, []string{old}},
+		"another upstream":                         {system + user, []string{upstream + old, newUpstream + now}, []string{upstream, old}},
+		"another upstream alone":                   {system + user, []string{upstream + old, newUpstream + old}, []string{upstream}},
+		"an upstream alone, then none":             {system + user, []string{upstream, ""}, []string{upstream}},
+		"earlier ones from before the record":      {system + old + older + user + "\n" + oldest, []string{now}, []string{old, older, oldest}},
+		"earlier ones, and none any more":          {system + old + older + user + "\n" + oldest, []string{""}, []string{old, older, oldest}},
+		"a bundle whose last line has no end":      {system + strings.TrimSpace(user), []string{old, now}, []string{old}},
+		"comments and blank lines between":         {"# system\n" + system + "\n# mine *\n" + user, []string{old, now}, []string{old}},
+		"an upstream the user had, then another":   {system + user, []string{user + old, newUpstream + now}, []string{old}},
+		"an upstream the user had, then none":      {system + user, []string{user + old, user, ""}, []string{old}},
+		"an upstream the system had, then another": {system + user, []string{system + old, now}, []string{old}},
 	} {
 		for _, tool := range []bool{true, false} {
-			for _, who := range []string{"the guest agent", "the host", "both in turn"} {
-				s := newTrustStore(t, tool, c.bundle)
-				for i, want := range c.steps {
-					if who == "the guest agent" || who == "both in turn" && i%2 == 0 {
-						s.boot(want)
-					} else {
-						s.change(want)
+			for _, who := range []string{"the guest agent", "the host", "both in turn", "an older agent, then the host", "an older agent, then the guest agent"} {
+				failures := []string{"", "record", "bundle", "file"}
+				if tool {
+					failures = append(failures, "rebuild", "rebuilt bundle")
+				}
+				wasOlder := strings.HasPrefix(who, "an older")
+				if wasOlder {
+					failures = failures[:1]
+					if len(c.steps) == 1 || strings.Contains(name, "had, then") {
+						// It says of none that they were there before.
+						continue
 					}
 				}
-				want := c.steps[len(c.steps)-1]
-				got := s.read(s.bundle)
-				at := name + ", by " + who + ", with the tool " + map[bool]string{true: "there", false: "missing"}[tool]
-				for _, cert := range append(certificates(want), certificates(system+user)...) {
-					if strings.Count(got, cert+"\n") != 1 {
-						t.Errorf("%s: %d of\n%s in\n%s", at, strings.Count(got, cert+"\n"), cert, got)
-					}
-				}
-				for _, cert := range c.gone {
-					if strings.Contains(got, strings.TrimSpace(cert)) {
-						t.Errorf("%s: an earlier one is still trusted:\n%s", at, got)
-					}
-				}
-				if strings.Contains(c.bundle, upstream) && !tool && !strings.Contains(got, upstream) {
-					t.Errorf("%s: the user's own went:\n%s", at, got)
-				}
-				if file := s.read(s.file); file != want {
-					t.Errorf("%s: installed %q", at, file)
-				}
-				if !egressCAHolds(s.file, s.bundle, want) {
-					t.Errorf("%s: the next boot would do it again:\n%s", at, got)
-				}
-				if tool && want != "" && !strings.Contains(s.read(filepath.Join(s.dir, "seen")), strings.TrimSpace(want)) {
-					t.Errorf("%s: not trusted until the trust store was built again", at)
+				for _, failing := range failures {
+					t.Run(fmt.Sprintf("%s, by %s, tool %v, failing at %q", name, who, tool, failing), func(t *testing.T) {
+						t.Parallel()
+						s := newImage(t, tool, c.bundle)
+						set := func(step int, want string) error {
+							if strings.HasSuffix(who, "the guest agent") || who == "both in turn" && step%2 == 0 {
+								return s.boot(want)
+							}
+							return s.change(want)
+						}
+						last := len(c.steps) - 1
+						for i, want := range c.steps {
+							if wasOlder && i < last {
+								if err := s.older(want); err != nil {
+									t.Fatal(err)
+								}
+								continue
+							}
+							if failing != "" {
+								// Each time it is asked for, and for the one before in between, until nothing fails any more.
+								for j, asked := range []string{want, c.steps[max(0, i-1)], want} {
+									s.fail(failing)
+									_ = set(i+j, asked)
+									s.mend()
+								}
+							}
+							if err := set(i, want); err != nil {
+								t.Fatal(err)
+							}
+						}
+
+						want, got := c.steps[last], s.read(s.bundle)
+						kept := system + user
+						if wasOlder && tool {
+							// Its own rebuild lets go of what was only in the bundle.
+							kept = system
+						}
+						for _, cert := range append(certificates(want), certificates(kept)...) {
+							if n := strings.Count(got, cert+"\n"); n != 1 {
+								t.Errorf("%d of\n%s in\n%s", n, cert, got)
+							}
+						}
+						for _, cert := range c.gone {
+							if strings.Contains(got, strings.TrimSpace(cert)) {
+								t.Errorf("an earlier one is still trusted:\n%s", got)
+							}
+						}
+						if file := s.read(s.file); file != want {
+							t.Errorf("installed %q", file)
+						}
+						if changed, err := s.set(want, func() error { return nil }); changed || err != nil {
+							t.Errorf("the next boot does it again (%v), its record\n%s", err, s.read(s.record))
+						}
+						if seen := s.read(filepath.Join(s.dir, "seen")); tool && want != "" && !strings.Contains(seen, strings.TrimSpace(want)) {
+							t.Error("not trusted until the trust store was built again")
+						}
+					})
 				}
 			}
 		}
 	}
 }
 
-// A resume leaves the trust store alone only when it trusts what is asked for, and nothing else of Kantel's.
-func TestEgressCAHolds(t *testing.T) {
-	system, other := certOf("c3lzdGVt"), certOf("b3RoZXI=")
+// What fails says so, and leaves a bundle programs can read: never half of one.
+func TestAFailedChangeSaysSo(t *testing.T) {
+	system, upstream := certOf("c3lzdGVt"), certOf("dXBzdHJlYW0=")
+	for _, failing := range []string{"record", "bundle", "file", "rebuild"} {
+		for who, set := range map[string]func(guestImage, string) error{"the guest agent": guestImage.boot, "the host": guestImage.change} {
+			s := newImage(t, true, system)
+			if err := set(s, upstream); err != nil {
+				t.Fatal(err)
+			}
+			s.fail(failing)
+			if err := set(s, kantelCA(t, "sbx_1")); err == nil {
+				t.Errorf("by %s: a failure at the %s was taken as done", who, failing)
+			}
+			got := s.read(s.bundle)
+			if !strings.Contains(got, system) || strings.Count(got, pemBegin) != len(certificates(got)) {
+				t.Errorf("by %s, failing at the %s: left\n%s", who, failing, got)
+			}
+		}
+	}
+}
+
+// A boot leaves the trust store alone only where the record, the file and the bundle all agree on what is asked for.
+func TestABootDoesNothingOnlyWhereAllAgree(t *testing.T) {
+	system := certOf("c3lzdGVt")
 	own, earlier := kantelCA(t, "sbx_1"), kantelCA(t, "sbx_2")
 	// The upstream's, then the sandbox's own.
 	ca := certOf("dXBzdHJlYW0=") + own
+	record := recordOf(certificates(ca), nil)
 	for name, c := range map[string]struct {
-		want, file, bundle string
-		holds              bool
+		want, file, bundle, record string
+		agree                      bool
 	}{
-		"installed":                             {ca, ca, system + ca, true},
-		"installed, with a user's own after it": {ca, ca, system + ca + other, true},
-		"installed, and marked":                 {ca, ca, system + markedCA(system, ca), true},
-		"an earlier one left":                   {ca, ca, system + earlier + ca, false},
-		"nothing installed":                     {ca, "", system, false},
-		"an image built with another host's":    {ca, earlier, system + earlier, false},
-		"a file replaced, the bundle not":       {ca, other, system + ca, false},
-		"a bundle replaced":                     {ca, ca, system, false},
-		"a bundle with only the upstream's":     {ca, ca, system + certOf("dXBzdHJlYW0="), false},
-		"a bundle cut short":                    {ca, ca, system + ca[:len(ca)-9], false},
-		"a bundle run into the one before":      {ca, ca, strings.TrimSpace(system) + ca, false},
-		"no bundle":                             {ca, ca, "", false},
-		"none wanted, and none installed":       {"", "", system, true},
-		"none wanted, and some installed":       {"", ca, system + ca, false},
+		"installed":                             {ca, ca, system + ca, record, true},
+		"installed, with a user's own after it": {ca, ca, system + ca + certOf("b3RoZXI="), record, true},
+		"installed, before the record":          {ca, ca, system + ca, "", false},
+		"an earlier one left":                   {ca, ca, system + earlier + ca, record, false},
+		"an earlier one on its way out":         {ca, ca, system + ca, recordOf(certificates(earlier+ca), nil), false},
+		"an image built with another host's":    {ca, earlier, system + earlier, recordOf(certificates(earlier), nil), false},
+		"a file replaced, the bundle not":       {ca, earlier, system + ca, record, false},
+		"a bundle replaced":                     {ca, ca, system, record, false},
+		"a bundle cut short":                    {ca, ca, system + ca[:len(ca)-9], record, false},
+		"no bundle":                             {ca, ca, "", record, false},
+		"none wanted, and none installed":       {"", "", system, "", true},
+		"none wanted, and some installed":       {"", ca, system + ca, record, false},
+		"none wanted, and one left unrecorded":  {"", "", system + earlier, "", false},
+		"none wanted, and one left recorded":    {"", "", system + certOf("dXBzdHJlYW0="), record, false},
 	} {
-		dir := t.TempDir()
-		file, bundle := filepath.Join(dir, "ca.crt"), filepath.Join(dir, "bundle.crt")
-		for path, content := range map[string]string{file: c.file, bundle: c.bundle} {
-			if content == "" {
-				continue
-			}
-			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-				t.Fatal(err)
-			}
+		s := newImage(t, false, c.bundle)
+		if c.file != "" {
+			s.write(s.file, c.file)
 		}
-		if got := egressCAHolds(file, bundle, c.want); got != c.holds {
-			t.Errorf("%s: %v, want %v", name, got, c.holds)
+		if c.record != "" {
+			s.write(s.record, c.record)
+		}
+		if changed, err := s.set(c.want, func() error { return exec.ErrNotFound }); changed == c.agree || err != nil {
+			t.Errorf("%s: changed %v (%v)", name, changed, err)
+		}
+		if changed, err := s.set(c.want, func() error { return exec.ErrNotFound }); changed || err != nil {
+			t.Errorf("%s: changed again (%v)", name, err)
 		}
 	}
 }
 
 // A bundle that is a link stays one: what it names is what changes.
 func TestABundleThatIsALinkStaysOne(t *testing.T) {
-	for _, who := range []string{"the guest agent", "the host"} {
-		s := newTrustStore(t, false, certOf("c3lzdGVt"))
+	for who, set := range map[string]func(guestImage, string) error{"the guest agent": guestImage.boot, "the host": guestImage.change} {
+		s := newImage(t, false, certOf("c3lzdGVt"))
 		at := filepath.Join(s.dir, "certs", "named.crt")
 		if err := os.Rename(s.bundle, at); err != nil {
 			t.Fatal(err)
@@ -218,10 +327,8 @@ func TestABundleThatIsALinkStaysOne(t *testing.T) {
 			_ = os.Symlink(readlink, filepath.Join(s.tools, "readlink"))
 		}
 		ca := kantelCA(t, "sbx_1")
-		if who == "the host" {
-			s.change(ca)
-		} else {
-			s.boot(ca)
+		if err := set(s, ca); err != nil {
+			t.Fatal(err)
 		}
 		if st, err := os.Lstat(s.bundle); err != nil || st.Mode()&os.ModeSymlink == 0 || !strings.Contains(s.read(at), ca) {
 			t.Errorf("by %s: %v, %v", who, st.Mode(), err)
