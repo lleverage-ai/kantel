@@ -439,12 +439,10 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 				own,
 			);
 		} catch (error) {
-			if (unanswered(error)) return askedSince(upgrading, own, error);
-			// The host refused it, and rolled back what it did: the isolate is as it was, placed as it was (as it is now,
+			if (!mayMoveInstead(error, snapshot)) return askedSince(upgrading, own, error);
+			// The host had no room, and rolled back what it did: the isolate is as it was, placed as it was (as it is now,
 			// and only while this upgrade is on it: one settled meanwhile goes no further).
-			const goesOn = mayMoveInstead(error, snapshot);
-			const cleared = await clearUpgrade(sandboxId, operationId, { goesOn }).catch(unsure);
-			if (!goesOn || !cleared) throw error;
+			if (!(await clearUpgrade(sandboxId, operationId, { goesOn: true }).catch(unsure))) throw error;
 			log(`[hosts] host ${own.id} couldn't upgrade ${sandboxId} itself (${error.message}); moving it`);
 			return undefined;
 		}
@@ -459,7 +457,11 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 		}
 	};
 
-	/** What the isolate's own host did of an upgrade it didn't answer, whatever became of the answer: asked, never guessed. */
+	/**
+	 * What the isolate's own host did of an upgrade it didn't answer, or answered as failed: asked, never guessed. One that
+	 * failed is over only once its host has said so again, as what it couldn't undo (an isolate it couldn't save as let
+	 * go, held again once the host restarts) it then does.
+	 */
 	const askedSince = async (
 		{ sandboxId, input }: Upgrading,
 		own: HostRecord,
@@ -468,10 +470,11 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 		const outcome = await settleWith(sandboxId, input.operationId).catch(() => undefined);
 		if (outcome === undefined) {
 			throw upgradeOutcomeUnknown(
-				`Host ${own.name} didn't answer the upgrade (${messageOf(error)}), and can't be asked yet what it did`,
+				`The upgrade failed on host ${own.name} (${messageOf(error)}), which can't be asked yet what it did of it`,
 			);
 		}
 		if (outcome.state === "done") return outcome.upgraded;
+		if (!unanswered(error)) throw error;
 		throw new KantelError("unavailable", `The upgrade didn't happen: ${outcome.reason ?? "its host rolled it back"}`);
 	};
 
@@ -561,9 +564,11 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 			input.from === undefined ? undefined : { timeoutMs: DISK_COPY_TIMEOUT_MS },
 			target,
 		);
-		const moved = await moveFiles(sandboxId, listing, source.hostId, target.id);
+		const admission = nameOf(intent, source);
+		const moved = await moveFiles(sandboxId, listing, source.hostId, { hostId: target.id, admission });
 		const linked = await onHost<HostExecResult>(target.id, HostMethods.exec, {
 			sandboxId,
+			...named(admission),
 			argv: ["sh", "-c", UPGRADE_LINK],
 			user: "root",
 			timeoutMs: 30_000,

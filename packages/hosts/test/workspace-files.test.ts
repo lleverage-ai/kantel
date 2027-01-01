@@ -39,6 +39,7 @@ function hosts(workspace: ReadonlyMap<string, Entry>, place = true) {
 	const under = { lists: 0, calls: 0, places: 0 };
 	const most = { lists: 0, places: 0, read: 0, written: 0 };
 	let refuse: ((method: string) => boolean) | undefined;
+	let hang: ((method: string) => boolean) | undefined;
 	const answer = (method: string, p: { [key: string]: unknown }): unknown => {
 		const path = String(p.path);
 		if (method === "sandbox.files.list") {
@@ -77,12 +78,20 @@ function hosts(workspace: ReadonlyMap<string, Entry>, place = true) {
 		execFileSync("tar", ["-xf", `${at}.tar`, "-C", at]);
 		return {};
 	};
-	const onHost = (async (_hostId: string, method: string, params: { [key: string]: unknown }) => {
+	const onHost = (async (
+		_hostId: string,
+		method: string,
+		params: { [key: string]: unknown },
+		{ signal }: { readonly signal?: AbortSignal } = {},
+	) => {
 		const lists = method === "sandbox.files.list";
 		under.calls++;
 		if (lists) most.lists = Math.max(most.lists, ++under.lists);
 		try {
 			await new Promise((resolve) => setTimeout(resolve, 1));
+			if (hang?.(method) === true) {
+				await new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+			}
 			if (refuse?.(method) === true) throw new KantelError("unavailable", `${method} refused`);
 			return answer(method, params);
 		} finally {
@@ -105,7 +114,7 @@ function hosts(workspace: ReadonlyMap<string, Entry>, place = true) {
 				}
 			: {}),
 	});
-	const move = async () => files.moveFiles("sbx", await files.listWorkspace("sbx", "from"), "from", "to");
+	const move = async () => files.moveFiles("sbx", await files.listWorkspace("sbx", "from"), "from", { hostId: "to" });
 	/** What was extracted, as the workspace was. */
 	const extracted = () => {
 		const found = new Map<string, Entry>();
@@ -132,6 +141,9 @@ function hosts(workspace: ReadonlyMap<string, Entry>, place = true) {
 		most,
 		refuseWhen: (when: (method: string) => boolean) => {
 			refuse = when;
+		},
+		hangWhen: (when: (method: string) => boolean) => {
+			hang = when;
 		},
 	};
 }
@@ -211,6 +223,20 @@ describe("an isolate's files on their way to another host", () => {
 			refuseWhen(
 				(each) => each === method && ++calls === (method.endsWith("read") || method.endsWith("write") ? 3 : 1),
 			);
+			await expect(move()).rejects.toThrow(`${method} refused`);
+			expect(under).toEqual({ lists: 0, calls: 0, places: 0 });
+		},
+	);
+
+	it.each(["sandbox.files.read", "sandbox.files.write"])(
+		"don't wait for a %s a host never answers once another has failed",
+		async (method) => {
+			const { move, refuseWhen, hangWhen, under } = hosts(
+				new Map(Array.from({ length: 8 }, (_, index) => [`f${index}`, { kind: "file", data: bytes(1 << 20) }])),
+			);
+			let calls = 0;
+			hangWhen((each) => each === method && ++calls === 1);
+			refuseWhen((each) => each === method && calls > 1);
 			await expect(move()).rejects.toThrow(`${method} refused`);
 			expect(under).toEqual({ lists: 0, calls: 0, places: 0 });
 		},

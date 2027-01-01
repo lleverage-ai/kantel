@@ -3,6 +3,9 @@ package isolate
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -340,15 +343,123 @@ func TestFreezeHoldsTheIsolateStillForItsUpgrade(t *testing.T) {
 	if !strings.Contains(string(raw), `"frozen": "upg_1"`) {
 		t.Fatalf("meta.json doesn't keep it: %s", raw)
 	}
-	if err := m.Thaw("iso_1", "upg_2"); err != nil || m.FrozenBy("iso_1") != "upg_1" {
+	if err := m.Thaw("iso_1", "upg_2", false); err != nil || m.FrozenBy("iso_1") != "upg_1" {
 		t.Fatal("another upgrade thawed it")
 	}
-	if err := m.Thaw("iso_1", "upg_1"); err != nil {
+	if err := m.Thaw("iso_1", "upg_1", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := write(); err != nil {
 		t.Fatalf("a write after the thaw: %v", err)
 	}
+}
+
+// An upgrade that is over never holds the isolate again, though its freeze comes after its thaw: no gateway may be left
+// to thaw it. Kept on disk, for a host that restarts between the two. Another upgrade's freeze holds it as ever.
+func TestAFreezeAfterItsThawIsRefused(t *testing.T) {
+	m, _ := upgradeManager(t, proto.StateRunning, map[string]string{"a.txt": "a"}, nil, nil)
+	s := m.sandboxes["iso_1"]
+	if err := m.Thaw("iso_1", "upg_1", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Freeze("iso_1", "upg_1", 0); codeOf(err) != proto.ErrConflict || m.FrozenBy("iso_1") != "" {
+		t.Fatalf("a late freeze: %v, held by %q", err, m.FrozenBy("iso_1"))
+	}
+	restarted := &sandbox{dir: s.dir, meta: savedMeta(t, s)}
+	m.sandboxes["iso_1"] = restarted
+	if err := m.Freeze("iso_1", "upg_1", 0); codeOf(err) != proto.ErrConflict {
+		t.Fatalf("a late freeze after a restart: %v", err)
+	}
+	// One that only lets go here (its host had no room) goes on to another host, and holds it for that.
+	for range 2 {
+		if err := errors.Join(m.Freeze("iso_1", "upg_2", 0), m.Thaw("iso_1", "upg_2", false)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The newest are kept, and no more than that.
+	for i := range 2 * upgradesOverKept {
+		if err := m.Thaw("iso_1", fmt.Sprintf("upg_more_%d", i), true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if over := savedMeta(t, restarted).UpgradesOver; len(over) != upgradesOverKept || over[len(over)-1] != fmt.Sprintf("upg_more_%d", 2*upgradesOverKept-1) {
+		t.Fatalf("kept %v", over)
+	}
+}
+
+// A thaw answers that it is done only once it is on the disk: one whose save failed is saved by the next, so a restart
+// never brings the freeze back. So is what a failed freeze may have left there.
+func TestAThawIsDoneOnlyOnceItIsSaved(t *testing.T) {
+	m, _ := upgradeManager(t, proto.StateRunning, map[string]string{"a.txt": "a"}, nil, nil)
+	s := m.sandboxes["iso_1"]
+	if err := m.Freeze("iso_1", "upg_1", 0); err != nil {
+		t.Fatal(err)
+	}
+	// Nothing can be written beside meta.json while a directory has its temporary file's name.
+	block := filepath.Join(s.dir, "meta.json.tmp")
+	blocked := func(fn func() error) {
+		t.Helper()
+		if err := os.Mkdir(block, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := fn(); err == nil {
+			t.Fatal("answered as done, and nothing saved")
+		}
+		if err := os.Remove(block); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, over := range []bool{false, true} {
+		blocked(func() error { return errors.Join(m.Thaw("iso_1", "upg_1", over), m.Thaw("iso_1", "upg_1", over)) })
+		if by := savedMeta(t, s).Frozen; by != "upg_1" {
+			t.Fatalf("the disk has it held by %q", by)
+		}
+		if err := m.Thaw("iso_1", "upg_1", over); err != nil {
+			t.Fatal(err)
+		}
+		if by := savedMeta(t, s).Frozen; by != "" {
+			t.Fatalf("thawed, a restart would have it held by %q", by)
+		}
+		if !over {
+			if err := m.Freeze("iso_1", "upg_1", 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// A freeze whose save failed once the file was in place: the disk has it, and the thaw after it takes it off.
+	blocked(func() error { return m.Freeze("iso_1", "upg_2", 0) })
+	onDisk := savedMeta(t, s)
+	onDisk.Frozen = "upg_2"
+	if err := writeJSONFile(filepath.Join(s.dir, "meta.json"), onDisk); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Thaw("iso_1", "upg_2", false); err != nil {
+		t.Fatal(err)
+	}
+	if by := savedMeta(t, s).Frozen; by != "" {
+		t.Fatalf("after a failed freeze's thaw, a restart would have it held by %q", by)
+	}
+}
+
+func savedMeta(t *testing.T, s *sandbox) meta {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(s.dir, "meta.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved meta
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	return saved
+}
+
+func codeOf(err error) string {
+	var refused *proto.Error
+	if errors.As(err, &refused) {
+		return refused.Code
+	}
+	return ""
 }
 
 // While an upgrade holds the isolate still, its reads are answered from the manifest as the first of them read it (an
@@ -382,7 +493,7 @@ func TestAFrozenIsolatesReadsKeepItsManifest(t *testing.T) {
 		t.Fatalf("a frozen isolate's list: %v %v", list, err)
 	}
 	// Thawed, it reads the file again.
-	if err := m.Thaw("iso_1", "upg_1"); err != nil {
+	if err := m.Thaw("iso_1", "upg_1", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := read(); err == nil {

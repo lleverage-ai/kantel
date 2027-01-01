@@ -28,6 +28,9 @@ type FileParams struct {
 	// the highest the host has taken for the sandbox is from an older set-up, delivered late, and is dropped (answered
 	// {ok, fenced}), so it never lands over a newer one. 0 is unfenced.
 	Fence int64 `json:"fence,omitempty"`
+	// Admission, for a write, is the placement it is for (CreateParams.Admission): a microVM made for another, which has
+	// the sandbox's ID since, refuses it (conflict). Absent, whichever microVM has the ID takes it.
+	Admission string `json:"admission,omitempty"`
 	FilePage
 }
 
@@ -120,11 +123,13 @@ const FilePartMaxBytes = 2 << 20
 // into the directory Target (absolute, made if missing), its entries owned by the sandbox's user, then deleted. With
 // RealTarget, a link at Target or above it is refused rather than followed (an upgrade's), by guest agents that report
 // GuestFeatureRealTarget: an older one ignores it, so whoever needs it requires that feature first (GuestFeatures).
+// Admission is FileParams.Admission.
 type FileExtractParams struct {
 	SandboxID  string `json:"sandboxId"`
 	Archive    string `json:"archive"`
 	Target     string `json:"target"`
 	RealTarget bool   `json:"realTarget,omitempty"`
+	Admission  string `json:"admission,omitempty"`
 }
 
 // FileOpenParams' ops.

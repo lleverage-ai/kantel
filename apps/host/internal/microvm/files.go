@@ -21,7 +21,7 @@ func (m *Manager) ReadFile(ctx context.Context, p proto.FileParams) (proto.FileR
 }
 
 func (m *Manager) WriteFile(ctx context.Context, p proto.FileParams, data []byte) error {
-	client, err := m.running(p.SandboxID)
+	client, err := m.runningFor(p.SandboxID, p.Admission)
 	if err != nil {
 		return err
 	}
@@ -56,7 +56,7 @@ func (m *Manager) WriteFileStream(ctx context.Context, p proto.FileParams, r io.
 // (sandbox.files.extract), never the sandbox's tar or shell. An archive it refuses is invalid; a guest image from
 // before it, unsupported.
 func (m *Manager) ExtractArchive(ctx context.Context, p proto.FileExtractParams) error {
-	client, err := m.running(p.SandboxID)
+	client, err := m.runningFor(p.SandboxID, p.Admission)
 	if err != nil {
 		return err
 	}

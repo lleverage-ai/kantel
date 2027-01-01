@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -24,7 +25,7 @@ func beingUpgraded(id string) error {
 // Freeze holds the sandbox still for upgrade opID: it waits up to wait for a command or file write under way to end
 // (refusing the freeze, conflict, if one doesn't), then refuses every later command and file write until Thaw or
 // Dispose, so the files an upgrade copies are one version and none written after it is lost. Reads go on. Kept on
-// disk. Freezing again for the same opID is a no-op; for another, conflict.
+// disk. Freezing again for the same opID is a no-op; for another, or one that is over (Thaw), conflict.
 func (m *Manager) Freeze(id, opID string, wait time.Duration) error {
 	s, err := m.get(id)
 	if err != nil {
@@ -47,29 +48,43 @@ func (m *Manager) Freeze(id, opID string, wait time.Duration) error {
 	default:
 		return conflict("sandbox %s is held by another upgrade (%s)", id, s.meta.Frozen)
 	}
+	if slices.Contains(s.meta.UpgradesOver, opID) {
+		return conflict("upgrade %s of sandbox %s is over", opID, id)
+	}
 	s.meta.Frozen = opID
 	if err := s.saveMeta(); err != nil {
+		// Unsaved still: the disk may have the freeze all the same (writeJSONFile), which a thaw then takes off it.
 		s.meta.Frozen = ""
-		s.unsaved = false
 		return err
 	}
 	return nil
 }
 
+// upgradesOverKept is how many of a sandbox's upgrades that are over it keeps: far more than can have a freeze still on
+// its way.
+const upgradesOverKept = 16
+
 // Thaw lets a sandbox frozen for upgrade opID take commands and writes again (the upgrade rolled back). One not frozen
-// for opID is left as it is.
-func (m *Manager) Thaw(id, opID string) error {
+// for opID is left as it is. With over, opID never freezes it again: without, the upgrade may go on to another host. It
+// has succeeded only once that is on the disk, so one that failed is asked again.
+func (m *Manager) Thaw(id, opID string, over bool) error {
 	s, err := m.get(id)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.meta.Frozen != opID {
+	changed := s.unsaved
+	if s.meta.Frozen == opID {
+		s.meta.Frozen, s.man, changed = "", nil, true
+	}
+	if kept := s.meta.UpgradesOver; over && !slices.Contains(kept, opID) {
+		s.meta.UpgradesOver = append(slices.Clone(kept[max(0, len(kept)+1-upgradesOverKept):]), opID)
+		changed = true
+	}
+	if !changed {
 		return nil
 	}
-	s.meta.Frozen = ""
-	s.man = nil
 	return s.saveMeta()
 }
 

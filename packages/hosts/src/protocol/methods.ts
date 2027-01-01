@@ -51,6 +51,11 @@ export const HostMethods = {
 	/** `HostExecOutputParams` (`HOST_FEATURES.execOutput`): a part of a command's kept output, `HostExecOutput`. */
 	execOutput: "sandbox.exec.output",
 	fileRead: "sandbox.files.read",
+	/**
+	 * With `admission`, as `sandbox.files.extract` and `sandbox.exec` take it: the placement it is for
+	 * (`PlacementRecord.admission`), refused (`conflict`) by a microVM made for another under the same ID since. An older
+	 * host ignores it.
+	 */
 	fileWrite: "sandbox.files.write",
 	fileDelete: "sandbox.files.delete",
 	/** `{ sandboxId, path, limit?, after? }`: a folder, or a page of it (`FilePage` in proto/files.go). */
@@ -113,7 +118,10 @@ export const HostMethods = {
 	 * snapshots. Answered with the microVM's `HostSandbox` and its `moved`.
 	 */
 	upgrade: "sandbox.upgrade",
-	/** `HOST_FEATURES.isolateFreeze`: `{ sandboxId, operationId, waitMs? }`, answered `{ ok }`. */
+	/**
+	 * `HOST_FEATURES.isolateFreeze`: `{ sandboxId, operationId, waitMs? }`, answered `{ ok }`. An operation thawed is over:
+	 * its freeze, come late, is refused (`conflict`) from then on, but by an older host, which it holds.
+	 */
 	upgradeFreeze: "sandbox.upgrade.freeze",
 	upgradeThaw: "sandbox.upgrade.thaw",
 	/**
@@ -122,11 +130,12 @@ export const HostMethods = {
 	 */
 	upgradeSettle: "sandbox.upgrade.settle",
 	/**
-	 * `{ sandboxId, archive, target, realTarget? }` (`HOST_FEATURES.filesExtract`): the tar at `archive` extracted into
-	 * the directory `target` by the host's own code, as the sandbox's root, files owned by its user, then deleted.
-	 * Answered `{}`. With `realTarget`, a link at `target` or above it is refused rather than followed, by guest agents
-	 * that report `GUEST_FEATURES.extractRealTarget`: an older one, or an older host, ignores it, so whoever needs it
-	 * requires that feature first (a create's `guestFeatures`, on a host with `HOST_FEATURES.guestFeatures`).
+	 * `{ sandboxId, archive, target, realTarget?, admission? }` (`HOST_FEATURES.filesExtract`): the tar at `archive`
+	 * extracted into the directory `target` by the host's own code, as the sandbox's root, files owned by its user,
+	 * then deleted. Answered `{}`. With `realTarget`, a link at `target` or above it is refused rather than followed,
+	 * by guest agents that report `GUEST_FEATURES.extractRealTarget`: an older one, or an older host, ignores it, so
+	 * whoever needs it requires that feature first (a create's `guestFeatures`, on a host with
+	 * `HOST_FEATURES.guestFeatures`).
 	 */
 	fileExtract: "sandbox.files.extract",
 	/** Kantel to host, `HostFilePart` with `offset` and `data` (base64, at most `FILE_PART_CALL_MAX_BYTES`): answered `{ size }`. */

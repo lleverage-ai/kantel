@@ -33,6 +33,9 @@ type meta struct {
 	// (Freeze): its commands and file writes are refused until the upgrade commits (Dispose) or rolls back (Thaw).
 	// Kept on disk, so a host restart in the middle doesn't let a write in that the microVM would never get.
 	Frozen string `json:"frozen,omitempty"`
+	// UpgradesOver are the upgrades Kantel has said are over (Thaw), newest last: none holds the sandbox again, as a
+	// freeze sent before its thaw may come after it, with no gateway left to thaw it. Never changed in place.
+	UpgradesOver []string `json:"upgradesOver,omitempty"`
 	// SetUpFences are the fences taken of its environment set-ups' files (TakeSetUpFence). Never changed in place.
 	SetUpFences proto.SetUpFences `json:"setUpFences,omitempty"`
 }

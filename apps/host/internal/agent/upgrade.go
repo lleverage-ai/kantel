@@ -48,7 +48,7 @@ type upgradeSource interface {
 	ExportTar(id string, w io.Writer) (entries int, bytes int64, err error)
 	Dispose(id string) error
 	Freeze(id, opID string, wait time.Duration) error
-	Thaw(id, opID string) error
+	Thaw(id, opID string, over bool) error
 	FrozenBy(id string) string
 }
 
@@ -233,13 +233,16 @@ func (h *Host) upgrade(ctx context.Context, p proto.UpgradeParams) (proto.Sandbo
 	began := time.Now()
 	release := h.holdEvents(p.SandboxID)
 	defer release()
-	if err := source.Freeze(p.SandboxID, p.OperationID, upgradeFreezeWait); err != nil {
-		return failed(err)
-	}
 	thaw := func() {
-		if err := source.Thaw(p.SandboxID, p.OperationID); err != nil {
+		// Not over: one this host has no room for goes on to another, which holds the isolate for it again. Kantel settles
+		// any other, which has a thaw that couldn't be saved done again (settleUpgrade).
+		if err := source.Thaw(p.SandboxID, p.OperationID, false); err != nil {
 			h.log.Warn("upgrade: the isolate couldn't be thawed", "sandbox", p.SandboxID, "err", err)
 		}
+	}
+	if err := source.Freeze(p.SandboxID, p.OperationID, upgradeFreezeWait); err != nil {
+		thaw()
+		return failed(err)
 	}
 	if err := h.orderNew(mv, p.SandboxID, createRevisionOf(p.CreateParams)); err != nil {
 		thaw()
@@ -346,7 +349,7 @@ func (h *Host) settleUpgrade(ctx context.Context, p proto.UpgradeRef) (proto.Upg
 		info, err := h.recorded(p.SandboxID, rec, source, mv)
 		if err != nil {
 			// The isolate, where it is still there, is the sandbox again: held still no longer.
-			if terr := source.Thaw(p.SandboxID, p.OperationID); terr != nil && codeOf(terr) != proto.ErrNotFound {
+			if terr := thawOver(source, p); terr != nil {
 				return proto.UpgradeOutcome{}, terr
 			}
 			return proto.UpgradeOutcome{State: "failed", Error: err.Error()}, nil
@@ -359,9 +362,9 @@ func (h *Host) settleUpgrade(ctx context.Context, p proto.UpgradeRef) (proto.Upg
 				return proto.UpgradeOutcome{}, err
 			}
 		}
-		if err := source.Thaw(p.SandboxID, p.OperationID); err != nil {
-			return proto.UpgradeOutcome{}, err
-		}
+	}
+	if err := thawOver(source, p); err != nil {
+		return proto.UpgradeOutcome{}, err
 	}
 	const why = "the upgrade didn't finish on its host, which rolled it back"
 	if err := h.writeUpgrade(p.SandboxID, upgradeRecord{OperationID: p.OperationID, State: "failed", Code: proto.ErrUnavailable, Error: why}); err != nil {
@@ -401,11 +404,16 @@ func (h *Host) thawIsolate(p proto.UpgradeRef) error {
 	if !ok {
 		return &proto.Error{Code: proto.ErrUnsupported, Message: "this host runs no isolates"}
 	}
-	if _, err := h.tiers[isolate.Tier].Get(p.SandboxID); err != nil {
-		// Gone (the upgrade committed and deleted it): nothing to thaw.
-		return nil
+	return thawOver(source, p)
+}
+
+// thawOver lets p's isolate go, for an upgrade that never holds it again. One that is gone (the upgrade committed and
+// deleted it) has nothing to let go.
+func thawOver(source upgradeSource, p proto.UpgradeRef) error {
+	if err := source.Thaw(p.SandboxID, p.OperationID, true); codeOf(err) != proto.ErrNotFound {
+		return err
 	}
-	return source.Thaw(p.SandboxID, p.OperationID)
+	return nil
 }
 
 func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }

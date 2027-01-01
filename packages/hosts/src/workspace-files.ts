@@ -8,8 +8,12 @@ import type { FileTransferLimits } from "./backend-files.ts";
 import { DISK_COPY_TIMEOUT_MS, type OnHost } from "./checked-calls.ts";
 import { FILE_PART_CALL_MAX_BYTES, type HostExecResult, HostMethods } from "./protocol.ts";
 
-/** Where an upgrade's tar is put in the microVM before its host extracts it (and deletes it). */
-const UPGRADE_STAGING = "/tmp/.kantel-upgrade.tar";
+/**
+ * Where an upgrade's tar is put in the microVM before its host extracts it (and deletes it): a place of each copy's own,
+ * so an extraction that comes late finds nothing in another's microVM, on a host from before it refuses one (`MoveTo`).
+ */
+const stagingOf = (admission: string | undefined): string =>
+	admission === undefined ? "/tmp/.kantel-upgrade.tar" : `/tmp/.kantel-upgrade-${admission}.tar`;
 /** How many pieces of the tar are on their way at once, each at most a file part's call (`FILE_PART_CALL_MAX_BYTES`). */
 const UPGRADE_PIECES = 2;
 /** How many of an isolate's files are read at once for one piece. */
@@ -217,14 +221,23 @@ function tarPieces(listing: readonly WorkspaceEntry[], at: number): TarPiece[] {
 	return pieces;
 }
 
+/**
+ * The microVM files go into: its host, and the placement it was made for, which every call that changes it names. Its
+ * host refuses one for a microVM that has been replaced since under the same ID; an older host takes it.
+ */
+export interface MoveTo {
+	readonly hostId: string;
+	readonly admission?: string | undefined;
+}
+
 export interface WorkspaceFiles {
 	listWorkspace(sandboxId: string, fromHost: string): Promise<WorkspaceEntry[]>;
-	/** Copies what `listWorkspace` answered from the isolate's host into the microVM on `toHost`: how much that was. */
+	/** Copies what `listWorkspace` answered from the isolate's host into the microVM at `to`: how much that was. */
 	moveFiles(
 		sandboxId: string,
 		listing: readonly WorkspaceEntry[],
 		fromHost: string,
-		toHost: string,
+		to: MoveTo,
 	): Promise<{ readonly files: number; readonly bytes: number }>;
 }
 
@@ -287,18 +300,21 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions): WorkspaceF
 	 * one version, each file as it was listed: as one tar, made here and written into the microVM a piece at a time
 	 * (`UPGRADE_PIECES` at once, each in its `place`), so that is all of it that is held here, whatever its size. The
 	 * pieces are joined there and extracted at `UPGRADE_WORKSPACE` by the microVM's host with its own code, as an archive
-	 * upload is. Nothing of it is under way once this fails.
+	 * upload is. Once one call fails the others aren't waited for: what a host still does of them is to a microVM its
+	 * rollback deletes.
 	 */
 	const moveFiles = async (
 		sandboxId: string,
 		listing: readonly WorkspaceEntry[],
 		fromHost: string,
-		toHost: string,
+		{ hostId: toHost, admission }: MoveTo,
 	): Promise<{ readonly files: number; readonly bytes: number }> => {
+		const made = { sandboxId, ...(admission === undefined ? {} : { admission }) };
+		const staging = stagingOf(admission);
 		const at = Date.now();
 		const pieces = tarPieces(listing, at);
 		const names = pieces.map((_, index) =>
-			pieces.length === 1 ? UPGRADE_STAGING : `${UPGRADE_STAGING}.${String(index).padStart(6, "0")}`,
+			pieces.length === 1 ? staging : `${staging}.${String(index).padStart(6, "0")}`,
 		);
 		const over = new AbortController();
 		/** Does `work` on each of `items`, `most` at once, until one fails: rejects with that once none is under way. */
@@ -330,19 +346,21 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions): WorkspaceF
 					const { path, size, offset, length } = part;
 					// A length of 0 would ask for the whole file.
 					const params = { sandboxId, path, offset, length: Math.max(length, 1) };
-					const read = await onHost<{ data: string; fileSize?: number }>(fromHost, HostMethods.fileRead, params);
+					const read = await onHost<{ data: string; fileSize?: number }>(fromHost, HostMethods.fileRead, params, {
+						signal: over.signal,
+					});
 					const bytes = base64ToBytes(read.data);
 					if (bytes.length !== length || (read.fileSize ?? size) !== size) {
 						throw new KantelError("unavailable", `The isolate's file ${path} changed as it was moved`);
 					}
 					data.set(bytes, part.at);
 				});
-				await onHost(toHost, HostMethods.fileWrite, {
-					sandboxId,
-					path: names[index],
-					data: bytesToBase64(data),
-					mode: 0o600,
-				});
+				await onHost(
+					toHost,
+					HostMethods.fileWrite,
+					{ ...made, path: names[index], data: bytesToBase64(data), mode: 0o600 },
+					{ signal: over.signal },
+				);
 			} finally {
 				leave();
 			}
@@ -350,8 +368,8 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions): WorkspaceF
 		await eachOf(pieces, UPGRADE_PIECES, write);
 		if (names.length > 1) {
 			const joined = await onHost<HostExecResult>(toHost, HostMethods.exec, {
-				sandboxId,
-				argv: ["sh", "-c", `cat ${names.join(" ")} > ${UPGRADE_STAGING} && rm -f ${names.join(" ")}`],
+				...made,
+				argv: ["sh", "-c", `cat ${names.join(" ")} > ${staging} && rm -f ${names.join(" ")}`],
 				user: "root",
 				timeoutMs: 120_000,
 			});
@@ -368,7 +386,7 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions): WorkspaceF
 			// Only into a real directory, refusing a link at or above it: the guest agent's own check, the one place the rule
 			// is kept. A microVM from a snapshot was made only with an agent that reports it (`GUEST_FEATURES`); one of the
 			// host's own image, with nothing of the account's in it yet, may have an older agent, which ignores it.
-			{ sandboxId, archive: UPGRADE_STAGING, target: UPGRADE_WORKSPACE, realTarget: true },
+			{ ...made, archive: staging, target: UPGRADE_WORKSPACE, realTarget: true },
 			{ timeoutMs: DISK_COPY_TIMEOUT_MS },
 		);
 		const bytes = listing.reduce((sum, entry) => sum + (entry.kind === "file" ? entry.size : 0), 0);

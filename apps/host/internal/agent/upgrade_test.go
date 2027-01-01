@@ -33,6 +33,9 @@ type upgradeIsolateTier struct {
 	disposed []string
 	failTar  error
 	frozen   string
+	// over are the upgrades none holds it for again; failThaw, what its next thaws fail with, once it is let go.
+	over     []string
+	failThaw error
 }
 
 func (f *upgradeIsolateTier) Freeze(_, opID string, _ time.Duration) error {
@@ -41,17 +44,23 @@ func (f *upgradeIsolateTier) Freeze(_, opID string, _ time.Duration) error {
 	if f.frozen != "" && f.frozen != opID {
 		return &proto.Error{Code: proto.ErrConflict, Message: "held by another upgrade"}
 	}
+	if slices.Contains(f.over, opID) {
+		return &proto.Error{Code: proto.ErrConflict, Message: "that upgrade is over"}
+	}
 	f.frozen = opID
 	return nil
 }
 
-func (f *upgradeIsolateTier) Thaw(_, opID string) error {
+func (f *upgradeIsolateTier) Thaw(_, opID string, over bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.frozen == opID {
 		f.frozen = ""
 	}
-	return nil
+	if over {
+		f.over = append(f.over, opID)
+	}
+	return f.failThaw
 }
 
 func (f *upgradeIsolateTier) FrozenBy(string) string {
@@ -395,6 +404,40 @@ func TestSettlingAnUpgradeTheHostNeverDidFailsIt(t *testing.T) {
 	// A new operation upgrades it.
 	if _, err := upgradeCall(t, h, proto.CreateParams{SandboxID: "sbx_up"}, "upg_new"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A failed upgrade whose thaw couldn't be saved is settled only once it is: until then a restart would hold the isolate
+// again, for an upgrade nothing would thaw it of. From there its freeze sent late is refused.
+func TestAFailedUpgradeIsSettledOnceItsThawIsSaved(t *testing.T) {
+	h, iso, mv, _ := newUpgradeHost(t)
+	mv.failLink = true
+	iso.failThaw = errors.New("no space left on device")
+	if _, err := upgradeCall(t, h, proto.CreateParams{SandboxID: "sbx_up"}); err == nil {
+		t.Fatal("the upgrade succeeded")
+	}
+	ref := proto.UpgradeRef{SandboxID: "sbx_up", OperationID: "upg_1"}
+	if err := call(t, h, proto.MethodUpgradeSettle, ref); err == nil {
+		t.Fatal("settled with its thaw unsaved")
+	}
+	iso.failThaw = nil
+	if out := settleCall(t, h, "sbx_up", "upg_1"); out.State != "failed" {
+		t.Fatalf("settled %+v", out)
+	}
+	if err := call(t, h, proto.MethodUpgradeFreeze, ref); codeOf(err) != proto.ErrConflict || iso.frozen != "" {
+		t.Fatalf("a late freeze: %v, held by %q", err, iso.frozen)
+	}
+}
+
+// One this host has no room for goes on to another as the same upgrade, whose freeze holds the isolate for it.
+func TestAnUpgradeWithNoRoomHereMayGoOnElsewhere(t *testing.T) {
+	h, iso, mv, _ := newUpgradeHost(t)
+	mv.failCreate = true
+	if _, err := upgradeCall(t, h, proto.CreateParams{SandboxID: "sbx_up"}); codeOf(err) != proto.ErrCapacity {
+		t.Fatalf("answered %v", err)
+	}
+	if err := call(t, h, proto.MethodUpgradeFreeze, proto.UpgradeRef{SandboxID: "sbx_up", OperationID: "upg_1"}); err != nil || iso.frozen != "upg_1" {
+		t.Fatalf("frozen for its copy: %v, held by %q", err, iso.frozen)
 	}
 }
 
