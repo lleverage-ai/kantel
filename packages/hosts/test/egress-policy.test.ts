@@ -429,6 +429,29 @@ describe("a change to what a running sandbox may reach", () => {
 		expect(stored?.egressApplied).toBe(stored?.egressRevision);
 	});
 
+	it("is known to be taken with an env, as its host says so of both, though its guest has still to be told", async () => {
+		const { api, root, host } = await setup([HOST_FEATURES.egressPolicy, HOST_FEATURES.sandboxEnv]);
+		const environment = await protectedEnvironment(root);
+		const { id } = await root.createSandbox({ type: "microvm", wait: true });
+		const held: (() => void)[] = [];
+		host.hold = (method) => (method === "sandbox.env" ? new Promise<void>((resolve) => held.push(resolve)) : undefined);
+		closers.push(() => {
+			host.hold = undefined;
+			for (const letGo of held) letGo();
+		});
+		host.saysTaken = (method) => method === "sandbox.env";
+		expect(await root.attachSandboxEnvironment(id, { environment: environment.id })).not.toHaveProperty("rulesPending");
+		expect(held).toHaveLength(1);
+		const stored = await api.store.sandboxes.get(id);
+		expect(stored?.egressApplied).toBe(stored?.egressRevision);
+		// One from before that word has it once it answers.
+		host.saysTaken = undefined;
+		expect(await root.detachSandboxEnvironment(id, environment.id)).toMatchObject({ rulesPending: true });
+		for (const letGo of held) letGo();
+		await api.service.idle();
+		expect(await root.listSandboxEnvironments(id)).not.toHaveProperty("rulesPending");
+	});
+
 	it("is the last of two, whose host says it has the second before it answers the first", async () => {
 		const { api, root, host } = await setup([HOST_FEATURES.egressPolicy]);
 		const { id } = await root.createSandbox({ type: "microvm", wait: true });

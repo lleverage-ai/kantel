@@ -287,10 +287,15 @@ func (h *Host) floorDir() string { return filepath.Join(h.cfg.Root, "egress-revi
 
 // floorFile is a sandbox's floor file, or "" for an ID that isn't a plain name (never one of Kantel's).
 func (h *Host) floorFile(sandboxID string) string {
-	if sandboxID == "" || h.cfg.Root == "" || strings.ContainsAny(sandboxID, `/\`) || strings.Contains(sandboxID, "..") {
+	if !h.plainID(sandboxID) {
 		return ""
 	}
 	return filepath.Join(h.floorDir(), sandboxID)
+}
+
+// plainID is whether an ID can name a file of the host's.
+func (h *Host) plainID(sandboxID string) bool {
+	return sandboxID != "" && h.cfg.Root != "" && !strings.ContainsAny(sandboxID, `/\`) && !strings.Contains(sandboxID, "..")
 }
 
 // loadFloor is a sandbox's floor as taken and as it is on disk (0 for none), read from there the first time. A file that
@@ -486,13 +491,13 @@ func (h *Host) forgetFloor(sandboxID string) {
 	if path := h.floorFile(sandboxID); path != "" {
 		_ = os.Remove(path)
 		// What a write that was cut short left.
-		_ = os.Remove(path + floorPartial)
+		_ = os.Remove(path + partialFile)
 	}
 	h.floors.forget(sandboxID)
 }
 
-// floorPartial ends the name of a floor's file as it is written (fsutil.WriteFileDurably).
-const floorPartial = ".tmp"
+// partialFile ends the name of a file as it is written (fsutil.WriteFileDurably).
+const partialFile = ".tmp"
 
 // floorSweepEvery is how often sweepFloors runs.
 const floorSweepEvery = time.Hour
@@ -519,7 +524,7 @@ func (h *Host) sweepFloors() {
 		h.logf("egress revision floors: %v", err)
 	}
 	for _, f := range files {
-		ids = append(ids, strings.TrimSuffix(f.Name(), floorPartial))
+		ids = append(ids, strings.TrimSuffix(f.Name(), partialFile))
 	}
 	slices.Sort(ids)
 	for _, id := range slices.Compact(ids) {
@@ -536,7 +541,7 @@ func (h *Host) sweepFloor(id string) {
 	}
 	last := h.floors.lastSet(id)
 	if path := h.floorFile(id); path != "" {
-		for _, p := range []string{path, path + floorPartial} {
+		for _, p := range []string{path, path + partialFile} {
 			st, err := os.Lstat(p)
 			if err == nil && st.ModTime().After(last) {
 				last = st.ModTime()
@@ -637,8 +642,8 @@ func (h *Host) guestTrusts(t Tier, tier, sandboxID, certPEM string) bool {
 // may leave earlier ones, and what is being changed in sourceID's guest is cut off. So a guest given any has that on record from before it was, whatever can be written later.
 func (h *Host) bootsTrusting(t Tier, tier, sourceID, sandboxID string, e *proto.Egress) error {
 	h.cutInGuest(sourceID)
-	if _, cut := h.cutOff.Load(sourceID); cut {
-		h.cutOff.Store(sandboxID, struct{}{})
+	if err := h.inheritUntold(sourceID, sandboxID); err != nil {
+		return err
 	}
 	given := h.cas != nil && tier == microvm.Tier && e != nil && e.CACert != ""
 	if !given && (sourceID == "" || h.guestTrusts(t, tier, sourceID, "")) {
@@ -679,13 +684,15 @@ func (h *Host) setEgress(t Tier, tier string, p proto.ResumeParams) (untold bool
 	if untold {
 		unsaved = h.cas.Unfinish(p.SandboxID)
 	}
+	err = t.SetEgress(p.SandboxID, e)
+	h.cutOutdated(p.SandboxID)
 	// The rules hold whether or not that could be written; the guest's trust waits for it.
-	return untold, errors.Join(t.SetEgress(p.SandboxID, e), unsaved)
+	return untold, errors.Join(err, unsaved)
 }
 
 // trustStep has a running microVM's guest trust the certificates of the egress the sandbox has and no earlier ones of
 // Kantel's. That is confirmed only if the sandbox's egress still has them once the guest was checked to.
-func (h *Host) trustStep(t Tier, tier, sandboxID string) (func(context.Context) error, func(error) (bool, error)) {
+func (h *Host) trustStep(t Tier, tier, sandboxID string) *guestWork {
 	inForce := func() string {
 		if r, ok := t.(egressReader); ok {
 			if e, err := r.EgressOf(sandboxID); err == nil && e != nil {
@@ -696,22 +703,25 @@ func (h *Host) trustStep(t Tier, tier, sandboxID string) (func(context.Context) 
 	}
 	want := inForce()
 	if h.guestTrusts(t, tier, sandboxID, want) {
-		return nil, nil
+		return nil
 	}
 	do := func(ctx context.Context) error { return trustInGuest(ctx, t, sandboxID, want) }
-	return do, func(err error) (bool, error) {
-		if inForce() != want {
+	// The proxy intercepts by the certificates in force already, and the rest of an earlier change takes a guest seconds.
+	outdated := func() bool { return inForce() != want }
+	settle := func(err error) (bool, error) {
+		if outdated() {
 			return true, nil
 		}
 		if err == nil {
 			err = h.cas.Confirm(sandboxID, want)
 		}
 		if err != nil {
-			h.finishInGuest(sandboxID, trustAgain)
+			h.finishInGuest(sandboxID, tellAgain)
 			return false, fmt.Errorf("the egress changed, but which egress certificates the sandbox trusts couldn't be: %w", err)
 		}
 		return false, nil
 	}
+	return &guestWork{do: do, settle: settle, outdated: outdated}
 }
 
 // --- one lifecycle change at a time per sandbox ---------------------------------------------------------------------

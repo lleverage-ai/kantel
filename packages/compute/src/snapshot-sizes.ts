@@ -180,6 +180,10 @@ export function createSnapshotSizes(
 	 * source's) count once. A save being deleted counts nothing, nor does `replacing`, the save a new one replaces;
 	 * others still `creating` count, as they may yet be let through.
 	 *
+	 * Copies kept there of snapshots saved on other hosts don't count, so none keeps an account from saving: saves and
+	 * copies together may come to twice the limit, as a copy is made only where both fit (`readUsage`). Copies aren't let
+	 * go to make room, as a create may be about to read one: a host doesn't hold a snapshot's delete for it.
+	 *
 	 * `adding`: a save's own record, stored already (`creating`, `admitSave`). Without one (a live save about to take
 	 * its bytes), the limit reached already refuses.
 	 */

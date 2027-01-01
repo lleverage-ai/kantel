@@ -32,6 +32,12 @@ export function sandboxNameProblem(name: string): string | undefined {
 		: undefined;
 }
 
+/** `name` with an ending of plain letters, the name cut where the two are longer than a name may be. */
+export function sandboxNameEnding(name: string, ending: string): string {
+	const all = [...characters.segment(name)].map(({ segment }) => segment);
+	return `${all.slice(0, SANDBOX_NAME_MAX_LENGTH - ending.length).join("")}${ending}`;
+}
+
 export type SandboxTier = "isolate" | "container";
 
 export interface SandboxPolicy {

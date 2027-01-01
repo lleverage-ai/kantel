@@ -236,13 +236,13 @@ export interface MoveSpec
 	readonly onPlanned?: (hostId: string, memory: MoveMemory) => Promise<void>;
 }
 
-/** What a running sandbox's move is told as it is about to stop it. */
-export interface MoveStopping {
-	/**
-	 * What it starts with on its new host, in place of `MoveSpec.env`: an environment attached or detached as its first
-	 * copy was made changed it, and nothing does from here until it runs there.
-	 */
-	readonly env: { readonly [name: string]: string };
+/**
+ * What a running sandbox's move is told as it is about to stop it: what it starts with on its new host, all of it in
+ * place of `MoveSpec`'s. Its env, egress and signing may each have changed as its first copy was made, and its old host
+ * been sent them: its final copy carries its egress, and its new host refuses a boot from before that.
+ */
+export interface MoveStopping
+	extends Pick<MoveSpec, "clearGitSigning" | "egress" | "egressRevision" | "env" | "gitSigning" | "signingVersion"> {
 	/** Called once it is stopped, as its final copy is made. */
 	readonly onStopped: () => void;
 }
@@ -294,7 +294,7 @@ export type BackendDiskUsage = Omit<computeSchema.HostDiskUsage, "savedSnapshots
 	readonly snapshotsBytes: number;
 	/**
 	 * `snapshotsBytes` by snapshot, counting the same files: each ref's files no other holds, and the files several
-	 * hold, by their refs. Absent: the backend doesn't say, and the split goes by the records' sizes.
+	 * hold, by their refs. Absent: the backend doesn't say, and none of it counts as saved.
 	 */
 	readonly snapshotOwnBytes?: { readonly [ref: string]: number };
 	readonly snapshotShared?: readonly SharedSnapshotBytes[];
@@ -1699,9 +1699,9 @@ export interface SandboxBackend {
 	/**
 	 * The sandbox's env changed (an environment attached or detached): the host keeps the new one, and a running
 	 * microVM's guest rewrites its env file so new shells see it. A host too old for it does nothing: the sandbox gets it
-	 * when it next boots.
+	 * when it next boots. `taken` is called, where the host says so before its answer, once only the guest is left.
 	 */
-	updateEnv(sandboxId: string, env: { readonly [name: string]: string }): Promise<void>;
+	updateEnv(sandboxId: string, env: { readonly [name: string]: string }, taken?: () => void): Promise<void>;
 	/** The runtime of each host that can build and boot template snapshots, one entry a host. */
 	templateRuntimes(): Promise<TemplateRuntime[]>;
 	/**

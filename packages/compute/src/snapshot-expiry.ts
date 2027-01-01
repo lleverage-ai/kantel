@@ -5,15 +5,16 @@
  * gone; each move a compare-and-set on the record (`update`, which the SQL store writes only over the version it read):
  *
  * - `markExpiring` marks only a ready automatic snapshot past its `expiresAt`, on a host that keeps a saved snapshot's
- *   own copy (`keepsCopies`, `snapshot-keep`), whose ref no other record has. On such a host nothing newly shares a
+ *   own copy (`keepsCopies`, `snapshot-keep`), whose ref no other record has, and that nothing depends on as it looks. On such a host nothing newly shares a
  *   ref (only a save on a host without `snapshot.keep` does), so expiry never touches bytes another record names. A
  *   host without it prunes its automatic snapshots itself, as before.
  * - `settleMarked` is the only way from a mark to settling: by the mark's owner (or another process once the mark
  *   is past `RETIRE_LEASE_MS`, taking it over with a new token, `takeOver`), after reading what depends on the snapshot
  *   (`snapshotDependents`: what a sandbox resumes from, its pause, what a never-placed one is to be made from) since that
- *   very token was written; something does, the mark is put back; the read fails, nothing moves. A pass makes one read for
- *   all it has taken over, then one for all it has newly marked, each after the last of those marks: a delete goes by the
- *   read after its own mark, and no other. Only the snapshots' accounts are read, as a sandbox is made from, and names,
+ *   very token was written; something does, or the read still fails when tried again, and the mark is put back. A pass
+ *   makes one read for all it has taken over, then one for all it has newly marked, each after the last of those marks: a
+ *   delete goes by the read after its own mark, and no other. What is put back is before any bytes are deleted, as a
+ *   marked snapshot is hidden from every caller, and a delete may wait for its host. Only the snapshots' accounts are read, as a sandbox is made from, and names,
  *   none but its own account's (`snapshotFrom`, `forkedFrom`).
  * - `adopt` is the only way a create or a fork comes to depend on an existing snapshot: the dependency is written first,
  *   then the snapshot read again, and anything but ready (or a failed read) rolls it back. A mark happens before every
@@ -37,7 +38,14 @@ import { type BackendHost, SNAPSHOT_KEEP_FEATURE } from "./backend.ts";
 import type { SnapshotBytes, SnapshotBytesOptions } from "./snapshot-bytes.ts";
 import type { StoredSnapshot } from "./store.ts";
 import { takePass } from "./take-pass.ts";
-import { randomId } from "./util.ts";
+import { inTurns, randomId } from "./util.ts";
+
+/** How many snapshots' bytes a pass has hosts delete at once: one that is slow to answer holds up few others. */
+const RELEASES_AT_ONCE = 4;
+
+/** How many times a pass reads what depends on its snapshots before it gives them up till the next, and how long apart. */
+const DEPENDENTS_READS = 3;
+const DEPENDENTS_AGAIN_MS = 200;
 
 /** How often the sweep looks for automatic snapshots past their `expiresAt` to delete (`expireSnapshots`). */
 export const SNAPSHOT_EXPIRY_EVERY_MS = 10 * 60_000;
@@ -79,7 +87,7 @@ export function createSnapshotExpiry(
 	options: Omit<SnapshotBytesOptions, "hosts" | "diskHolders"> & Pick<SnapshotBytes, "hostOfSnapshot" | "releaseBytes">,
 ): SnapshotExpiry {
 	const { store, backend, now, hostOfSnapshot, releaseBytes } = options;
-	const { closed, keepGoing } = options.work;
+	const { closed, keepGoing, pauseUnlessClosed } = options.work;
 
 	/** When `expireSnapshots` last began a pass. */
 	let snapshotsExpiredAt = Number.NEGATIVE_INFINITY;
@@ -101,11 +109,14 @@ export function createSnapshotExpiry(
 	}
 
 	/** Marks an expired automatic snapshot `deleting`, provisionally, owned by this process; undefined when it isn't to be. */
-	async function markExpiring(snapshotId: string): Promise<StoredSnapshot | undefined> {
-		return store.snapshots.update(snapshotId, (latest) =>
-			latest.state !== "ready" || latest.kind !== "automatic"
-				? undefined
-				: { ...latest, state: "deleting", retiring: { by: retireOwner, token: randomId("ret"), at: now() } },
+	async function markExpiring(snapshot: StoredSnapshot): Promise<StoredSnapshot | undefined> {
+		return store.snapshots.update(
+			snapshot.id,
+			(latest) =>
+				latest.state !== "ready" || latest.kind !== "automatic"
+					? undefined
+					: { ...latest, state: "deleting", retiring: { by: retireOwner, token: randomId("ret"), at: now() } },
+			snapshot,
 		);
 	}
 
@@ -114,44 +125,76 @@ export function createSnapshotExpiry(
 		retiring !== undefined && retiring.at + RETIRE_LEASE_MS > now();
 
 	/** Takes over a mark held past its lease, whoever's, with a token of its own; undefined while it is its owner's still. */
-	async function takeOver(snapshotId: string): Promise<StoredSnapshot | undefined> {
-		return store.snapshots.update(snapshotId, (latest) =>
-			latest.state !== "deleting" || held(latest)
-				? undefined
-				: { ...latest, retiring: { ...latest.retiring, by: retireOwner, token: randomId("ret"), at: now() } },
+	async function takeOver(snapshot: StoredSnapshot): Promise<StoredSnapshot | undefined> {
+		return store.snapshots.update(
+			snapshot.id,
+			(latest) =>
+				latest.state !== "deleting" || held(latest)
+					? undefined
+					: { ...latest, retiring: { ...latest.retiring, by: retireOwner, token: randomId("ret"), at: now() } },
+			snapshot,
 		);
 	}
 
 	/** Deletes the bytes of one settling already: this process's, or one held past its lease, taken over. */
 	async function releaseSettling(snapshot: StoredSnapshot): Promise<void> {
 		const mine = snapshot.retiring?.by === retireOwner;
-		const current = await (mine ? store.snapshots.get(snapshot.id) : takeOver(snapshot.id));
+		const current = await (mine ? store.snapshots.get(snapshot.id) : takeOver(snapshot));
 		if (current?.retiring?.settling === true) await releaseBytes(current);
+	}
+
+	/** Which of `snapshots` something depends on, read afresh: undefined, and said so, where it can't be read. */
+	async function dependedOn(snapshots: readonly StoredSnapshot[]): Promise<ReadonlySet<string> | undefined> {
+		for (let read = 1; !closed.aborted; read++) {
+			try {
+				return await store.snapshotDependents(snapshots);
+			} catch (error) {
+				if (read < DEPENDENTS_READS) await pauseUnlessClosed(DEPENDENTS_AGAIN_MS);
+				else {
+					keepGoing(Promise.reject(error), "snapshot-expiry", "what depends on expired snapshots");
+					break;
+				}
+			}
+		}
+		return undefined;
+	}
+
+	/** Moves a mark on, or puts it back: only while it is still the very mark given. */
+	function moveMark(marked: StoredSnapshot, to: "ready" | "settling"): Promise<StoredSnapshot | undefined> {
+		return store.snapshots
+			.update(
+				marked.id,
+				(latest) => {
+					const { retiring, ...rest } = latest;
+					if (latest.state !== "deleting" || retiring?.by !== retireOwner) return undefined;
+					if (retiring.token !== marked.retiring?.token || retiring.settling === true) return undefined;
+					return to === "ready"
+						? { ...rest, state: "ready" }
+						: { ...latest, retiring: { ...retiring, settling: true } };
+				},
+				marked,
+			)
+			.catch(() => undefined);
 	}
 
 	/**
 	 * Carries marks this process has just made or taken over on to settling (the model above), by one read of what depends
-	 * on any of them, made here, after the last mark: one that something depends on is put back, and the rest settle and
-	 * have their bytes deleted. Each only while it is still the very mark given; should the read fail, none moves.
+	 * on any of them, made here, after the last mark: those that something depends on are put back first, all of them
+	 * where that can't be read, and then the rest settle and have their bytes deleted, a few at a time.
 	 */
 	async function settleMarked(marked: readonly StoredSnapshot[]): Promise<void> {
 		if (marked.length === 0) return;
-		const needed = await store.snapshotDependents(marked).catch(() => undefined);
-		if (needed === undefined) return;
-		for (const { id, retiring: mark } of marked) {
-			if (closed.aborted) return;
-			const moved = await store.snapshots
-				.update(id, (latest) => {
-					const { retiring, ...rest } = latest;
-					if (latest.state !== "deleting" || retiring?.by !== retireOwner) return undefined;
-					if (retiring.token !== mark?.token || retiring.settling === true) return undefined;
-					return needed.has(id)
-						? { ...rest, state: "ready" }
-						: { ...latest, retiring: { ...retiring, settling: true } };
-				})
-				.catch(() => undefined);
-			if (moved?.retiring?.settling === true) await releaseBytes(moved);
+		const needed = await dependedOn(marked);
+		const going: StoredSnapshot[] = [];
+		for (const snapshot of marked) {
+			if (needed?.has(snapshot.id) === false) going.push(snapshot);
+			else await moveMark(snapshot, "ready");
 		}
+		await inTurns(going, RELEASES_AT_ONCE, async (snapshot) => {
+			if (closed.aborted) return;
+			const settled = await moveMark(snapshot, "settling");
+			if (settled !== undefined) await releaseBytes(settled);
+		});
 	}
 
 	/** Marks what may go of the page after `after` of what is past its `expiresAt` at `at`, and answers it and `next`, the page after. */
@@ -171,10 +214,14 @@ export function createSnapshotExpiry(
 		if (candidates.length === 0) return { marked: [], next };
 		const candidateRefs = [...new Set(candidates.flatMap((snapshot) => (snapshot.ref ? [snapshot.ref] : [])))];
 		const named = await store.snapshotRefCounts(candidateRefs);
+		const alone = candidates.filter(({ ref }) => ref !== undefined && (named.get(ref) ?? 0) <= 1);
+		if (alone.length === 0) return { marked: [], next };
+		// Before any is marked, which hides it: one a stopped sandbox starts from is past its time at every pass.
+		const needed = await dependedOn(alone);
 		const marked: StoredSnapshot[] = [];
-		for (const snapshot of candidates) {
-			if (snapshot.ref === undefined || (named.get(snapshot.ref) ?? 0) > 1) continue;
-			const written = await markExpiring(snapshot.id).catch(() => undefined);
+		for (const snapshot of alone) {
+			if (needed?.has(snapshot.id) !== false) continue;
+			const written = await markExpiring(snapshot).catch(() => undefined);
 			if (written !== undefined) marked.push(written);
 		}
 		return { marked, next };
@@ -182,10 +229,10 @@ export function createSnapshotExpiry(
 
 	/**
 	 * Expires automatic snapshots past their `expiresAt` (the model above), at most once each `SNAPSHOT_EXPIRY_EVERY_MS`
-	 * by all gateways (`takePass`), in the background: first what is left `deleting` (settling ones, and marks past their
-	 * lease, taken over), then the expired, a page at a time, each marked and settled together (`settleMarked`), past any
+	 * by all gateways (`takePass`), in the background: first what is left `deleting` (marks past their lease, taken over,
+	 * then settling ones), then the expired, a page at a time, each marked and settled together (`settleMarked`), past any
 	 * that can't go yet. With expiry off, or before it may start, only the settling ones are tried again. Either way, a
-	 * save left `creating` past `SAVE_ADMISSION_LEASE_MS` (its gateway died) is taken back first.
+	 * save left `creating` past `SAVE_ADMISSION_LEASE_MS` (its gateway died) is taken back.
 	 */
 	function expireSnapshots(): void {
 		const expiring = options.snapshotExpiry === true && now() >= expiryStartsAt;
@@ -198,23 +245,29 @@ export function createSnapshotExpiry(
 				// Two passes, so one before expiry may start never holds off the first that expires any.
 				const pass = expiring ? "snapshotExpiry" : "snapshotCleanup";
 				if (!(await takePass(store, pass, SNAPSHOT_EXPIRY_EVERY_MS, at))) return;
-				// A save left `creating` past its lease (its gateway died mid-admission): taken back, its bytes with it.
-				for (const creating of await store.snapshots.list({ state: "creating", kind: "saved" })) {
-					if (closed.aborted) return;
-					if (creating.createdAt + SAVE_ADMISSION_LEASE_MS > at) continue;
-					await withdrawSave(creating.id, at).catch(() => undefined);
-				}
-				const taken: StoredSnapshot[] = [];
-				for (const deleting of await store.snapshots.list({ state: "deleting" })) {
-					if (closed.aborted) return;
-					if (deleting.retiring?.settling === true) await releaseSettling(deleting).catch(() => undefined);
-					else if (expiring && !held(deleting)) {
-						const mark = await takeOver(deleting.id).catch(() => undefined);
+				const deleting = await store.snapshots.list({ state: "deleting" });
+				if (expiring) {
+					// Before any bytes are deleted: one of these may be needed, and is hidden until it is put back.
+					const taken: StoredSnapshot[] = [];
+					for (const marked of deleting) {
+						if (closed.aborted) return;
+						if (marked.retiring?.settling === true || held(marked)) continue;
+						const mark = await takeOver(marked).catch(() => undefined);
 						if (mark !== undefined) taken.push(mark);
 					}
+					await settleMarked(taken);
 				}
+				// A save left `creating` past its lease (its gateway died mid-admission): taken back, its bytes with it.
+				const creating = await store.snapshots.list({ state: "creating", kind: "saved" });
+				const left = creating.filter(({ createdAt }) => createdAt + SAVE_ADMISSION_LEASE_MS <= at);
+				await inTurns(left, RELEASES_AT_ONCE, async ({ id }) => {
+					if (!closed.aborted) await withdrawSave(id, at).catch(() => undefined);
+				});
+				const settling = deleting.filter(({ retiring }) => retiring?.settling === true);
+				await inTurns(settling, RELEASES_AT_ONCE, async (snapshot) => {
+					if (!closed.aborted) await releaseSettling(snapshot).catch(() => undefined);
+				});
 				if (!expiring) return;
-				await settleMarked(taken);
 				for (let after: number | undefined = 0; after !== undefined && !closed.aborted; ) {
 					const { marked, next } = await markExpired(at, after);
 					await settleMarked(marked);

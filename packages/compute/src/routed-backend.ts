@@ -309,7 +309,7 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 			const reports = await Promise.all([primary, fallback].map((each) => each.usageReports?.(since, until) ?? []));
 			return reports.flat().sort((a, b) => a.at - b.at);
 		}),
-		updateEnv: async (id, env) => (await on(id)).updateEnv(id, env),
+		updateEnv: async (id, ...change) => (await on(id)).updateEnv(id, ...change),
 		// On the backend holding it; one without them gives the sandbox its new policy at its next boot.
 		policyUpdates: either("policyUpdates", {
 			egress: async (id, ...change) => (await on(id)).policyUpdates?.egress(id, ...change),

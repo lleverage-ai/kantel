@@ -105,7 +105,7 @@ The tools leave out what a sandbox costs: where a deployment has set no prices, 
 
 A command that needed a microVM says so in its answer (`needsMicrovm`), with what to do: `sandbox_upgrade`, then run it again. In an isolate with `autoUpgrade`, `sandbox_exec` answers the command run again in the microVM (`rerunOf`), and `command_get` on a detached one that was run again names the new one (`rerunAs`).
 
-`sandbox_exec` waits up to its `timeoutMs`: 30 seconds unless the agent asks for more, and at most 10 minutes, after which the command is killed. `sandbox_create`, `sandbox_fork`, `sandbox_upgrade` and `sandbox_resume` wait until the sandbox runs, `sandbox_stop` with `wait` until it has stopped, and `snapshot_save` until the snapshot is saved.
+`sandbox_exec` waits up to its `timeoutMs`: 30 seconds unless the agent asks for more, and at most 10 minutes, after which the command is killed. `sandbox_create`, `sandbox_fork`, `sandbox_upgrade` and `sandbox_resume` wait until the sandbox runs, `sandbox_stop` until it has stopped (unless `wait` is `false`), and `snapshot_save` until the snapshot is saved.
 
 While a call waits, the server sends the client a progress notification every 15 seconds if the request asked for them with a progress token. Claude Code counts these against its idle timeout, but not its tool timeout. When the client cancels a call, the server stops waiting and sends no answer. What it started carries on: a command runs to its own timeout.
 

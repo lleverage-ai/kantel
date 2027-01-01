@@ -19,11 +19,9 @@ import type { Idempotency } from "./idempotency.ts";
 import { type PoolRecords, poolOwnerOf } from "./pools.ts";
 import { LISTED_STATES, type SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
-import { recordedHost } from "./snapshot-refs.ts";
 import {
 	type ComputeStore,
 	OPERATOR_POOLS,
-	type SavedSnapshotDisk,
 	type StoredHost,
 	type StoredJoinToken,
 	type StoredSandbox,
@@ -141,7 +139,7 @@ export interface HostAdminOptions {
 	readonly pools: Pick<PoolRecords, "poolIn">;
 	readonly templates: Pick<TemplateService, "markDirty">;
 	readonly diskHolders: DiskHolders;
-	readonly snapshotBytes: Pick<SnapshotBytes, "keepEverySnapshotsCopies" | "savedRefsOn">;
+	readonly snapshotBytes: Pick<SnapshotBytes, "keepEverySnapshotsCopies">;
 	readonly usage: Pick<Usage, "catchUpUsage" | "hostSparklines">;
 	readonly once: Idempotency["once"];
 	readonly fence: Pick<AccountFence, "boundTo">;
@@ -193,82 +191,21 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 	const { catchUpUsage, hostSparklines } = options.usage;
 
 	/**
-	 * Saved snapshots grouped by host for `diskView`, read once for a whole host list: each host's set of saved refs (for
-	 * hosts that split disk use by snapshot) and its non-isolate saved refs with max recorded `sizeBytes` (for backends
-	 * that don't split). Any legacy record naming no host directly is resolved in one batched sandbox lookup.
-	 */
-	async function groupSavedSnapshots(snapshots: readonly SavedSnapshotDisk[]) {
-		const savedRefsByHost = new Map<string, Set<string>>();
-		const microvmSavedByHost = new Map<string, Map<string, number>>();
-		if (snapshots.length === 0) return { savedRefsByHost, microvmSavedByHost };
-		const unresolvedSandboxIds: string[] = [];
-		for (const snapshot of snapshots) {
-			if (recordedHost(snapshot) === undefined && snapshot.sandboxId !== undefined) {
-				unresolvedSandboxIds.push(snapshot.sandboxId);
-			}
-		}
-		const sandboxHost =
-			unresolvedSandboxIds.length === 0
-				? undefined
-				: new Map((await store.sandboxesRead(unresolvedSandboxIds)).map((sandbox) => [sandbox.id, sandbox.hostId]));
-		for (const snapshot of snapshots) {
-			const hostId =
-				recordedHost(snapshot) ?? (snapshot.sandboxId === undefined ? undefined : sandboxHost?.get(snapshot.sandboxId));
-			if (hostId === undefined) continue;
-			let refs = savedRefsByHost.get(hostId);
-			if (refs === undefined) {
-				refs = new Set();
-				savedRefsByHost.set(hostId, refs);
-			}
-			refs.add(snapshot.ref);
-			// An isolate's snapshots are among its sandbox's files on the host, not its snapshots.
-			if (snapshot.sandboxType !== "isolate") {
-				let sizes = microvmSavedByHost.get(hostId);
-				if (sizes === undefined) {
-					sizes = new Map();
-					microvmSavedByHost.set(hostId, sizes);
-				}
-				sizes.set(snapshot.ref, Math.max(sizes.get(snapshot.ref) ?? 0, snapshot.sizeBytes ?? 0));
-			}
-		}
-		return { savedRefsByHost, microvmSavedByHost };
-	}
-
-	/**
 	 * A host's disk as the API answers it (`Host.diskUsage`): the snapshots the host measured, split by this plane's
-	 * records, as the host can't tell (`BackendDiskUsage`). Saved: what the saved records on it hold of the files the
-	 * host counted as snapshots, by its split by snapshot in this very measure (each saved ref's own files, and each
-	 * group a saved one holds, once), so files it counted elsewhere first (a stop's memory, a bundle drive, another
-	 * filesystem's) are in neither; automatic: the rest. A ref its split doesn't name (an isolate's, whose snapshots are
-	 * its sandbox's files) counts nothing. From a backend that doesn't split, the records' sizes, at most the snapshots
-	 * in all. For display only: the limit counts by full sizes (`savedBytesOver`).
+	 * records, as the host can't tell (`BackendDiskUsage`). Saved: what the refs on it that are `saved` hold, copies of
+	 * those another host took included, of the files the host counted as snapshots, by its split by snapshot in this very
+	 * measure (each saved ref's own files, and each group a saved one holds, once), so files it counted elsewhere first (a
+	 * stop's memory, a bundle drive, another filesystem's) are in neither; automatic: the rest. A ref its split doesn't name
+	 * (an isolate's, whose snapshots are its sandbox's files) counts nothing. For display only: the limit counts by full
+	 * sizes (`savedBytesOver`).
 	 */
-	function diskView(
-		hostId: string,
-		measure: BackendDiskUsage,
-		grouped: {
-			readonly savedRefsByHost: ReadonlyMap<string, ReadonlySet<string>>;
-			readonly microvmSavedByHost: ReadonlyMap<string, ReadonlyMap<string, number>>;
-		},
-	): computeSchema.HostDiskUsage {
-		const { snapshotsBytes, snapshotOwnBytes, snapshotShared, ...rest } = measure;
-		let saved = 0;
-		if (snapshotOwnBytes !== undefined) {
-			const held = grouped.savedRefsByHost.get(hostId);
-			if (held !== undefined) {
-				for (const ref of held) saved += snapshotOwnBytes[ref] ?? 0;
-				for (const group of snapshotShared ?? []) {
-					if (group.refs.some((ref) => held.has(ref))) saved += group.bytes;
-				}
-			}
-		} else {
-			const microvm = grouped.microvmSavedByHost.get(hostId);
-			if (microvm !== undefined) {
-				for (const size of microvm.values()) saved += size;
-			}
-		}
-		saved = Math.min(saved, snapshotsBytes);
-		return { ...rest, savedSnapshotsBytes: saved, automaticSnapshotsBytes: snapshotsBytes - saved };
+	function diskView(measure: BackendDiskUsage, saved: ReadonlySet<string>): computeSchema.HostDiskUsage {
+		const { snapshotsBytes, snapshotOwnBytes = {}, snapshotShared = [], ...rest } = measure;
+		let bytes = 0;
+		for (const [ref, own] of Object.entries(snapshotOwnBytes)) if (saved.has(ref)) bytes += own;
+		for (const group of snapshotShared) if (group.refs.some((ref) => saved.has(ref))) bytes += group.bytes;
+		const savedSnapshotsBytes = Math.min(bytes, snapshotsBytes);
+		return { ...rest, savedSnapshotsBytes, automaticSnapshotsBytes: snapshotsBytes - savedSnapshotsBytes };
 	}
 
 	/** Builds views for `hosts` together in a constant number of reads, regardless of how many hosts there are. */
@@ -276,15 +213,16 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 		if (hosts.length === 0) return [];
 		await catchUpUsage();
 		const hostIds = hosts.map((host) => host.id);
-		const anyDisk = hosts.some((host) => host.diskUsage !== undefined);
-		const [placed, evacuations, savedSnapshots] = await Promise.all([
+		const refs = hosts.flatMap((host) => Object.keys(host.diskUsage?.snapshotOwnBytes ?? {}));
+		const [placed, evacuations, saved] = await Promise.all([
 			scope === "all" ? store.listHostAllocatedSandboxes() : store.listHostAllocatedSandboxes(hostIds),
 			hosts.length === 1
 				? store.evacuations.get(hosts[0]!.id).then((evac) => (evac === undefined ? [] : [evac]))
 				: hosts.length <= 80
 					? store.evacuations.list(undefined, { id: hostIds })
 					: store.evacuations.list(),
-			anyDisk ? store.listSavedSnapshotsForDisk() : Promise.resolve([]),
+			// Every host's automatic snapshots outnumber the saved ones, so all of those are read; of some hosts, what is there.
+			refs.length === 0 ? new Set<string>() : store.savedRefs(scope === "all" ? undefined : refs),
 		]);
 		const allocatedByHost = new Map<string, { sandboxes: number; vcpus: number; memoryMb: number; diskGb: number }>();
 		for (const sandbox of placed) {
@@ -304,7 +242,6 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 			}
 		}
 		const evacuationsByHost = new Map(evacuations.map((evacuation) => [evacuation.id, evacuation]));
-		const groupedSnapshots = await groupSavedSnapshots(savedSnapshots);
 		const at = now();
 		return hosts.map((host) => {
 			// An update that hasn't happened in its window isn't under way, whether or not the record was refreshed since.
@@ -328,7 +265,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 				...rest,
 				...(host.state === "draining" && drainedAt !== undefined ? { drainedAt } : {}),
 				...(evacuation === undefined ? {} : { evacuation: evacuationProgress(evacuation) }),
-				...(diskUsage === undefined ? {} : { diskUsage: diskView(host.id, diskUsage, groupedSnapshots) }),
+				...(diskUsage === undefined ? {} : { diskUsage: diskView(diskUsage, saved) }),
 				// One under way again says nothing of the last.
 				...(pending ? { updating } : updateFailed === undefined ? {} : { updateFailed }),
 				usage: hostSparklines(host.id),

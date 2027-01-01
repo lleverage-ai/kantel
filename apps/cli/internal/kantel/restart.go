@@ -57,7 +57,7 @@ func restartAndWait(ctx context.Context, client *api.Client, id string, raw *jso
 	if err != nil {
 		return nil, err
 	}
-	return onceStarted(ctx, client, sandbox, raw, startWait)
+	return onceStarted(ctx, client, sandbox, raw, stateWait)
 }
 
 func restartCommand() *cli.Command {
