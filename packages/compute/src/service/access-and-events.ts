@@ -65,7 +65,7 @@ export function createAccessAndEvents(
 	// Work that failed, as its sandbox's record says it (`failures.ts`).
 	const failures = createFailures({ records, saying });
 
-	// What hosts and sandboxes use, and what it costs (`usage.ts`).
+	// What hosts and sandboxes use, and what it costs (`usage/usage.ts`).
 	const usage = createUsage({
 		...base,
 		rates,

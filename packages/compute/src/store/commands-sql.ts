@@ -1,5 +1,6 @@
 /**
- * Commands in SQL (`commands.ts`): their output is cut in the database, so what a page leaves out is never read out.
+ * Commands in SQL (`store/commands.ts`): their output is cut in the database, so what a page leaves out is never read
+ * out.
  */
 import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
 import {

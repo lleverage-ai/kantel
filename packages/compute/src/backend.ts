@@ -11,20 +11,20 @@
  * no host can take the work.
  *
  * Its parts, in `backend/`; import them from here:
- * - `sandbox-backend.ts`: `SandboxBackend`, which the rest are the questions and answers of
- * - `hosts.ts`: the hosts, the shapes they give, and the scheduler's placements
- * - `lifecycle.ts`: making, booting and ending a machine, and where it is then
- * - `outcomes.ts`: what became of a create, boot or stop that failed or was never answered
- * - `moves.ts`: a microVM moved to another host
- * - `upgrades.ts`: an isolate made a microVM
- * - `commands.ts`: commands, and what is kept of them
- * - `files.ts`: files read, listed, streamed and written in parts
- * - `guest.ts`: processes, SSH and a usage reading
- * - `snapshots.ts`: snapshots, and where each can start
- * - `egress.ts`: egress and Git signing
- * - `disks.ts`: sticky disks, and hosts fetching from each other's
- * - `mounts.ts`: read-only mounts
- * - `templates.ts`: templates and their builds
+ * - `backend/sandbox-backend.ts`: `SandboxBackend`, which the rest are the questions and answers of
+ * - `backend/hosts.ts`: the hosts, the shapes they give, and the scheduler's placements
+ * - `backend/lifecycle.ts`: making, booting and ending a machine, and where it is then
+ * - `backend/outcomes.ts`: what became of a create, boot or stop that failed or was never answered
+ * - `backend/moves.ts`: a microVM moved to another host
+ * - `backend/upgrades.ts`: an isolate made a microVM
+ * - `backend/commands.ts`: commands, and what is kept of them
+ * - `backend/files.ts`: files read, listed, streamed and written in parts
+ * - `backend/guest.ts`: processes, SSH and a usage reading
+ * - `backend/snapshots.ts`: snapshots, and where each can start
+ * - `backend/egress.ts`: egress and Git signing
+ * - `backend/disks.ts`: sticky disks, and hosts fetching from each other's
+ * - `backend/mounts.ts`: read-only mounts
+ * - `backend/templates.ts`: templates and their builds
  */
 export * from "./backend/commands.ts";
 export * from "./backend/disks.ts";

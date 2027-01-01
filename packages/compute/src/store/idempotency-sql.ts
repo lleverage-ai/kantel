@@ -1,6 +1,6 @@
 /**
- * Idempotent calls' keys in SQL (`idempotency.ts`): a caller's are found by their prefix, on the primary key where
- * the dialect can seek it.
+ * Idempotent calls' keys in SQL (`store/idempotency.ts`): a caller's are found by their prefix, on the primary key
+ * where the dialect can seek it.
  */
 import type { SqlDriver } from "@kantel/sql";
 import type { IdempotencyStore } from "./idempotency.ts";

@@ -1,4 +1,4 @@
-/** Policy changes in SQL (`policy-changes.ts`), each written with what it changed in one statement or batch. */
+/** Policy changes in SQL (`store/policy-changes.ts`), each written with what it changed in one statement or batch. */
 import { type SqlDriver, sqlNumber } from "@kantel/sql";
 import { accountHolding } from "./closed-accounts.ts";
 import type { PolicyChangesStore, PolicyCollection, StoredPolicyChange } from "./policy-changes.ts";

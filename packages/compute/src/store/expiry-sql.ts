@@ -1,4 +1,4 @@
-/** Bulk removals in SQL (`expiry.ts`). */
+/** Bulk removals in SQL (`store/expiry.ts`). */
 import { type SqlDriver, type SqlRow, type SqlValue, sqlNumber } from "@kantel/sql";
 import type { ExpiryStore, ExpiryWrites } from "./expiry.ts";
 import { lastRunEnd, textField } from "./sql.ts";

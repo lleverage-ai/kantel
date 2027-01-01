@@ -27,7 +27,7 @@ const includesSchema = (schema: unknown, title: string): boolean =>
 	schema !== null &&
 	((schema as { readonly title?: unknown }).title === title ||
 		Object.values(schema).some((part) => includesSchema(part, title)));
-/** `SandboxBase`'s title in the API's schemas (`compute-schema/base-images.ts`). */
+/** `SandboxBase`'s title in the API's schemas (`packages/api/src/compute-schema/base-images.ts`). */
 const BASE_SCHEMA = "SandboxBase";
 /**
  * The routes whose answers carry a sandbox's or snapshot's `base`, by their schemas, which read the base image index

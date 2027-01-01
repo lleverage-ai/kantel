@@ -1,7 +1,7 @@
 /**
  * What becomes of a snapshot as it is taken, saved, used or deleted, from the records as read. Nothing here reads or
- * writes: the rules are in one place for `snapshots.ts` to carry out, and for `test/snapshot-outcomes.test.ts` to go
- * through one by one.
+ * writes: the rules are in one place for `snapshots/snapshots.ts` to carry out, and for
+ * `test/snapshot-outcomes.test.ts` to go through one by one.
  */
 import { KantelError } from "@kantel/contracts";
 import type { SavedForName, StoredSandbox, StoredSnapshot } from "../store.ts";

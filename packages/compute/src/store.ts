@@ -5,8 +5,8 @@
  * service doesn't change. Records are copied in and out, so a caller changes one only by putting it back.
  *
  * Each kind's records are in a module of their own in `store/`: what one holds, the part of `ComputeStore` that reads and
- * writes them, and that part in memory, with its SQL beside it (`webhooks.ts` and `webhooks-sql.ts`). This one makes the
- * whole of them.
+ * writes them, and that part in memory, with its SQL beside it (`store/webhooks.ts` and `store/webhooks-sql.ts`). This
+ * one makes the whole of them.
  *
  * API keys, invite codes, device codes and host join tokens are kept as the SHA-256 hex of the secret. What has to be
  * read again is kept sealed (AES-256-GCM, `secrets.ts`) and opened only to use it: an environment's protected variable

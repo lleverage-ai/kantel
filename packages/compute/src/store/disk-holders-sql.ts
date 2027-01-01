@@ -1,4 +1,4 @@
-/** The disk store's holders in SQL (`disk-holders.ts`). */
+/** The disk store's holders in SQL (`store/disk-holders.ts`). */
 import type { SqlDriver } from "@kantel/sql";
 import type { DiskHoldersStore, DiskHolderWrites, StoredDiskReport } from "./disk-holders.ts";
 import { nextSeq, sqlCollection } from "./sql.ts";

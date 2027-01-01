@@ -1,7 +1,7 @@
 /**
  * Environments (variables, protected ones, secret files, repositories, grants and signing keys), an account's proxy
  * settings, and which environments a sandbox has: their routes, and what a change to one sets going in the sandboxes it
- * is in. What of it reaches their hosts is `egress.ts`'s.
+ * is in. What of it reaches their hosts is `egress/egress.ts`'s.
  *
  * Put together here from its parts: an account's proxy settings (`proxy-settings.ts`), its environments
  * (`environment-routes.ts`), what is in one (`environment-contents.ts`, `environment-git-signing.ts`), the environments

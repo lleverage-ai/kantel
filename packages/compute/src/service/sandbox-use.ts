@@ -41,7 +41,7 @@ export function createSandboxUse(
 	const { takesNew } = fence;
 	const { saying, sayingOfSnapshot } = events;
 
-	// Sticky disks (`sticky-disks.ts`).
+	// Sticky disks (`disks/sticky-disks.ts`).
 	const stickyDisks = createStickyDisks({
 		...base,
 		...(options.stickyDisks === undefined ? {} : { stickyDisks: options.stickyDisks }),
@@ -94,7 +94,7 @@ export function createSandboxUse(
 	});
 	const { fileEntry } = guestCalls;
 
-	// Commands (`commands.ts`).
+	// Commands (`commands/commands.ts`).
 	const commands = createCommands({
 		...base,
 		startPollMs,
@@ -106,7 +106,7 @@ export function createSandboxUse(
 		once,
 	});
 
-	// Snapshots (`snapshots.ts`).
+	// Snapshots (`snapshots/snapshots.ts`).
 	const snapshots = createSnapshots({
 		...base,
 		limits,

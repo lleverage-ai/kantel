@@ -31,9 +31,10 @@ export function createEgressAndEnvironments(
 	const { emit, emitEach } = events;
 	const { beginStop } = groups.sandboxUse.stops;
 
-	// Changes to what sandboxes' egress is made of, and that each reaches them (`policy-changes.ts`), and their egress and
-	// Git signing (`egress.ts`). Each needs the other: a change is sent as egress, and the egress reads proxy settings,
-	// which may change them. So the changes are given how to make the egress, and make it with their own `changing`.
+	// Changes to what sandboxes' egress is made of, and that each reaches them (`egress/policy-changes.ts`), and their
+	// egress and Git signing (`egress/egress.ts`). Each needs the other: a change is sent as egress, and the egress reads
+	// proxy settings, which may change them. So the changes are given how to make the egress, and make it with their own
+	// `changing`.
 	const { policy, egress } = createPolicyChanges({
 		...base,
 		records,
@@ -47,7 +48,7 @@ export function createEgressAndEnvironments(
 	const environmentSetup = createEnvironmentSetup({ ...base, requireSealer, records, egress, emit });
 	const { provision } = environmentSetup;
 
-	// Environments (`environments.ts`).
+	// Environments (`environments/environments.ts`).
 	const environments = createEnvironments({
 		...base,
 		secrets,

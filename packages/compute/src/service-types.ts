@@ -67,9 +67,9 @@ export interface ComputeServiceOptions {
 	 */
 	readonly mounts?: MountsOptions;
 	/**
-	 * Templates (experimental, `templates.ts`): versioned microVM profiles and their snapshot cache (`/v1/templates`).
-	 * Off, those routes and a create naming a template answer `not_supported`, as they do with a backend that has no
-	 * templates. Default off; the gateways turn it on with `KANTEL_TEMPLATES=experimental`.
+	 * Templates (experimental, `templates/templates.ts`): versioned microVM profiles and their snapshot cache
+	 * (`/v1/templates`). Off, those routes and a create naming a template answer `not_supported`, as they do with a
+	 * backend that has no templates. Default off; the gateways turn it on with `KANTEL_TEMPLATES=experimental`.
 	 */
 	readonly templates?: boolean;
 	/** The console page where a person approves a device sign-in, with `{url}` for the public URL. */

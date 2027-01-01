@@ -169,11 +169,11 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 
 	/**
 	 * Deletes a snapshot's bytes on the host they were taken on (its ref's, or `hostId` for a ref naming none), and the
-	 * copies other hosts fetched of it, or are fetching (`disk-holders.ts`, kind `snapshot`: the holders recorded as copies
-	 * of this ref, never of another ref that shares its host's ID). Bytes their host no longer has count as deleted, as do
-	 * those of a host that is revoked, which never answers again, but not those a host may be making yet (`taking`), where
-	 * it can't say that it isn't; any other failure on the host they were taken on is
-	 * thrown, once the copies have been seen to, for the snapshot's record to be kept and this tried again.
+	 * copies other hosts fetched of it, or are fetching (`disks/disk-holders.ts`, kind `snapshot`: the holders recorded
+	 * as copies of this ref, never of another ref that shares its host's ID). Bytes their host no longer has count as
+	 * deleted, as do those of a host that is revoked, which never answers again, but not those a host may be making yet
+	 * (`taking`), where it can't say that it isn't; any other failure on the host they were taken on is thrown, once the
+	 * copies have been seen to, for the snapshot's record to be kept and this tried again.
 	 *
 	 * A copy that can't be deleted now doesn't keep the snapshot's record: its holder stays, owing the deletion
 	 * (`deleteSnapshotCopies`). One recorded only just as this ran is deleted once the sweep finds it with no record, or
