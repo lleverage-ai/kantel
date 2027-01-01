@@ -14,7 +14,8 @@ import { movingConflict } from "./moves.ts";
 import { portsAfter } from "./ports-kept.ts";
 import { pausedMemoryGone, type SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshots/snapshot-bytes.ts";
-import { madeOnOf, type Snapshots } from "./snapshots/snapshots.ts";
+import { madeOnOf } from "./snapshots/snapshot-taking.ts";
+import type { Snapshots } from "./snapshots/snapshots.ts";
 import {
 	failedStopOutcome,
 	nothingToStop,

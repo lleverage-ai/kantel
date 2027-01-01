@@ -8,7 +8,7 @@ import { createDiskFetches } from "../src/disks/disk-fetches.ts";
 import { createDiskHolderRecords } from "../src/disks/disk-holder-records.ts";
 import type { DiskHolders } from "../src/disks/disk-holders.ts";
 import type { DiskKind } from "../src/disks/grants.ts";
-import { STICKY_REPORT_GRACE_MS } from "../src/disks/sticky-disks.ts";
+import { STICKY_REPORT_GRACE_MS } from "../src/disks/sticky-disk-sweep.ts";
 import { createSnapshotCopyKeeping, SAVE_REPORTED_MS } from "../src/snapshots/snapshot-copy-keeping.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import {
