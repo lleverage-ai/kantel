@@ -55,8 +55,6 @@ export interface RouteProps {
 	/** The sandbox, environment or template the page is about has been read, or renamed. */
 	readonly onName: (id: string, name: string) => void;
 	readonly hosts: ConsoleHosts;
-	/** The first run's chunk, while there's no host to use and this person may add one: it's in the list's place. */
-	readonly firstRun: ChunkModules["first-run"] | undefined;
 	readonly onCreate: () => void;
 	readonly onJoin: () => void;
 	readonly onThemeChoose?: (preference: ThemePreference) => void;
@@ -128,7 +126,6 @@ const SandboxesRoute: PageRoute<"sandboxes"> = (props) => {
 	const sandboxHref = useSandboxHref(props);
 	const filters = useMemo(() => filtersOf(props.search), [props.search]);
 	const { hosts } = props;
-	const addHostHref = `${computePath("hosts", props.base)}?add`;
 	return (
 		<SandboxesPage
 			source={props.source.sandboxes}
@@ -151,20 +148,12 @@ const SandboxesRoute: PageRoute<"sandboxes"> = (props) => {
 			{...newFrom(props.search)}
 			narrow={props.narrow}
 			hosts={hosts.toUse}
+			{...(hosts.source !== undefined && hosts.step !== undefined
+				? { addHost: { source: hosts.source, step: hosts.step, onJoined: hosts.read.reload } }
+				: {})}
 			// None of the account's own, but there may be shared ones it can use.
-			{...(hosts.toUse === "some" && hosts.count === 0 ? { ownHostHref: addHostHref } : {})}
-			{...(hosts.toUse === "none" && (!hosts.own || managesAccount(props.account)) ? { addHostHref } : {})}
-			{...(hosts.source !== undefined && props.firstRun !== undefined
-				? {
-						firstRun: (
-							<props.firstRun.FirstRun
-								source={hosts.source}
-								cliLogin={props.source.sandboxes.cliLogin}
-								onJoined={hosts.read.reload}
-								{...props.timing}
-							/>
-						),
-					}
+			{...(hosts.toUse === "some" && hosts.count === 0 && managesAccount(props.account)
+				? { ownHostHref: `${computePath("hosts", props.base)}?add` }
 				: {})}
 			{...props.timing}
 		/>

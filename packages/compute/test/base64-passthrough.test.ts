@@ -207,7 +207,7 @@ describe("base64 passthrough on hot paths", () => {
 				);
 				expect(followed.status).toBe(200);
 				expect((followed.body.stdout as { content?: string })?.content).toBe(payload);
-				expect(followed.body.stderr).toBeUndefined();
+				expect(followed.body.stderr).toMatchObject({ content: "", size: 0 });
 				expect(bytesAccessed).toBe(0);
 			} finally {
 				releaseExec();

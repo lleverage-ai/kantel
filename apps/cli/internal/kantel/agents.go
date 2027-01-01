@@ -175,7 +175,7 @@ func mcpServers(url string, launch mcpLaunch) snippetServers {
 // cheatSheet is the commands an agent needs, for the AGENTS.md block and the skill alike.
 const cheatSheet = "- Create one: `id=$(kantel new --type microvm --json | jq -r .id)`. A microVM is a full Linux with root and\n" +
 	"  Docker: use one for anything touching code (clone, install, build, test, run), any runtime, a server or a long job.\n" +
-	"- `--type isolate` (the default without `--type`) starts in milliseconds and costs almost nothing: a shell over\n" +
+	"- `--type isolate` starts in milliseconds and costs almost nothing: a shell over\n" +
 	"  files in /workspace (curl, jq, grep, rg, sed, awk, sort, diff, gzip), plus `node` (JavaScript or TypeScript, no npm\n" +
 	"  packages) and `python` (the standard library and numpy, no pip install). It has no git, package manager, Docker or\n" +
 	"  SSH. Use one for HTTP calls, text, JSON or CSV work and short scripts, such as reading issues or logs with a token.\n" +
@@ -221,8 +221,8 @@ const skillMD = "---\n" +
 	"- Copies of a sandbox: `kantel fork \"$id\" --count 3`.\n" +
 	"- A microVM's desktop or Chromium: `kantel desktop \"$id\"`, `kantel browser \"$id\"` (prints a live view URL and a CDP\n" +
 	"  URL for Playwright's `connectOverCDP`).\n" +
-	"- SSH (microVMs): `kantel ssh \"$id\"` connects; `-- <command>` runs one there and `--print` prints the ssh command\n" +
-	"  instead. Prefer `exec` for commands.\n" +
+	"- A shell: `kantel ssh \"$id\"` opens one, over SSH in a microVM and a simple one in an isolate. `--print` prints a\n" +
+	"  microVM's ssh command instead. Prefer `exec` for commands.\n" +
 	"- Keep it running longer: `kantel extend \"$id\" 120` (minutes from now).\n" +
 	"- Give one another name: `kantel rename \"$id\" <name>`.\n" +
 	"- Every command and flag: `kantel help --all`, `kantel help <command>`.\n"

@@ -1,0 +1,323 @@
+package kantel
+
+// kantel exec, and what a command came to: its output, and the exit code kantel exits with.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"syscall"
+	"unicode/utf8"
+
+	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
+	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
+)
+
+// exitCodeOf is the exit code kantel exits with for a command: its own, 124 when it timed out, 137 when killed.
+func exitCodeOf(command *api.Command) int {
+	switch {
+	case command.State == api.CommandStateTimedOut:
+		return 124
+	case command.ExitCode != nil:
+		return int(*command.ExitCode)
+	case command.State == api.CommandStateKilled:
+		return 137
+	case command.State == api.CommandStateRunning:
+		return 0
+	}
+	return 1
+}
+
+// exitWith ends a command with code.
+func exitWith(code int) error {
+	if code == 0 {
+		return nil
+	}
+	return cli.ExitCode(code)
+}
+
+// printOutput puts a finished command's output on our stdout and stderr, and what became of it on stderr.
+func printOutput(c *cli.Context, command *api.Command) {
+	if command.Stdout != "" {
+		fmt.Fprint(c.IO.Stdout, command.Stdout)
+	}
+	if command.Stderr != "" {
+		fmt.Fprint(c.IO.Stderr, command.Stderr)
+	}
+	if command.Truncated {
+		c.Note("kantel: this shows its first 1 MiB of output; kantel attach " + command.SandboxID + " " + command.ID +
+			" reads all Kantel kept")
+	}
+	noteKilled(c, command)
+	noteIsolate(c, command, true)
+}
+
+// noteIsolate says what an isolate did to a command: stopped it for its time or memory, or found it needs a microVM,
+// and (when upgradeHint) what to do about that.
+func noteIsolate(c *cli.Context, command *api.Command, upgradeHint bool) {
+	if command.Terminated != nil {
+		c.Note("kantel: the isolate stopped it: too much " + string(*command.Terminated) + " time")
+	}
+	if upgradeHint && command.NeedsMicrovm != nil && command.RerunAs == nil {
+		c.Note("kantel: " + command.NeedsMicrovm.Command + " needs a microVM. kantel upgrade " + command.SandboxID +
+			" turns this isolate into one, its files and settings kept; then run it again")
+	}
+}
+
+// showCommand is exec --status: the command as JSON, or its state and output so far.
+func showCommand(c *cli.Context, raw json.RawMessage, command *api.Command) error {
+	if c.JSON {
+		c.Out(cli.IndentJSON(raw, command))
+		return nil
+	}
+	code := ""
+	if command.ExitCode != nil {
+		code = fmt.Sprintf(" %d", *command.ExitCode)
+	}
+	c.Note(fmt.Sprintf("kantel: %s %s%s: %s", command.ID, command.State, code, command.Command))
+	printOutput(c, command)
+	return nil
+}
+
+func killed(c *cli.Context, raw json.RawMessage, command *api.Command) error {
+	c.Emit(raw, command, func() string { return command.ID + " " + string(command.State) })
+	if !c.JSON && cliKillDoubt(command) != "" {
+		noteKilled(c, command)
+	}
+	return nil
+}
+
+func execCommand() *cli.Command {
+	return &cli.Command{
+		Name:    "exec",
+		Summary: "Run a command in a sandbox, with its output and exit code",
+		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "command", Optional: true, Variadic: true}},
+		Rest:    "command…",
+		Usage:   "exec <sandbox> [flags] -- <command…>",
+		Flags: []cli.Flag{
+			{Name: "cwd", Type: cli.String, Value: "<dir>", Description: "Run it here (default the sandbox user's home)"},
+			{Name: "env", Type: cli.String, Multiple: true, Value: "<K=V>", Description: "An environment variable; repeat it"},
+			{Name: "timeout", Type: cli.String, Value: "<seconds>",
+				Description: "Kill it after this long, at most 600; default no limit (an isolate stops one after 30 s unless this says longer)"},
+			{Name: "detach", Type: cli.Bool, Short: "d",
+				Description: "Start it and print its ID at once, with no time limit unless --timeout gives one"},
+			{Name: "attach", Type: cli.String, Value: "<command>", Description: "Follow a detached command's output to its end"},
+			{Name: "status", Type: cli.String, Value: "<command>", Description: "Show a command: its state and output so far"},
+			{Name: "kill", Type: cli.String, Value: "<command>", Description: "Stop a detached command"},
+			{Name: "stdin", Type: cli.Bool, Description: "Give the command our stdin, read to its end first: UTF-8 text only (kantel scp copies any file in)"},
+		},
+		Details: "One word is a shell command line: kantel exec <sandbox> 'make && make test'. Several are a command and its\n" +
+			"arguments, quoted for the shell; put them after -- when they have flags of their own:\n" +
+			"kantel exec <sandbox> -- ls -la. Its stdout and stderr come out on ours, and kantel exits with its exit\n" +
+			"code (124 when it timed out). Its output comes as it is written, and kantel follows it on through a\n" +
+			"reconnect; if it can't reach Kantel for two minutes it prints the command's ID and how to attach.\n" +
+			"Ctrl+C ends the command in the sandbox too, as does closing the terminal. If kantel can't say so (this\n" +
+			"computer sleeps or loses its connection), the command runs on until it ends or its sandbox stops: kantel\n" +
+			"ps <sandbox> lists it, and kantel kill ends it.\n" +
+			"A server or a job to leave running: --detach, then kantel attach <sandbox> <command>.",
+		Examples: []cli.Example{
+			{What: "Run a shell command line", Line: "kantel exec sbx_4kq9x2mt 'cd my-app && npm test'"},
+			{What: "A command with flags of its own, after --", Line: "kantel exec sbx_4kq9x2mt --cwd my-app -- npm run lint -- --fix"},
+			{What: "A dev server, left running; attach follows it", Line: "kantel exec sbx_4kq9x2mt -d -- npm run dev"},
+			{What: "Tests that may hang, killed after five minutes", Line: "kantel exec sbx_4kq9x2mt --timeout 300 -- npm test"},
+		},
+		Run: runExec,
+	}
+}
+
+func runExec(c *cli.Context) error {
+	sandboxID := c.Arg(0)
+	client, err := Client(c)
+	if err != nil {
+		return err
+	}
+	if attach, ok := c.Str("attach"); ok {
+		return follow(c, client, sandboxID, attach, followOptions{})
+	}
+	if status, ok := c.Str("status"); ok {
+		var raw json.RawMessage
+		command, err := client.GetCommand(c.Ctx, sandboxID, status, api.Raw(&raw))
+		if err != nil {
+			return err
+		}
+		return showCommand(c, raw, command)
+	}
+	if kill, ok := c.Str("kill"); ok {
+		var raw json.RawMessage
+		command, err := client.KillCommand(c.Ctx, sandboxID, kill, api.Raw(&raw))
+		if err != nil {
+			return err
+		}
+		return killed(c, raw, command)
+	}
+	words := c.Args[1:]
+	if c.Parsed.HasRest {
+		words = c.Rest
+	}
+	if len(words) == 0 {
+		return cli.Usage("give the command: kantel exec <sandbox> -- <command…>")
+	}
+	seconds, err := Whole(c, "timeout", 0)
+	if err != nil {
+		return err
+	}
+	body := api.RunCommandBody{Command: CommandLine(words), Cwd: StrPtr(c, "cwd")}
+	if body.Env, err = Pairs(c.List("env"), "--env"); err != nil {
+		return err
+	}
+	// --timeout 0 is no limit, as is leaving it out.
+	if seconds != nil && *seconds > 0 {
+		body.TimeoutMs = api.Ptr(*seconds * 1000)
+	}
+	if c.Bool("stdin") {
+		input, err := io.ReadAll(c.IO.Stdin)
+		if err != nil {
+			return err
+		}
+		// The API takes it as text, so any other byte would reach the command changed.
+		if !utf8.Valid(input) {
+			return cli.Usage("what is on stdin isn't UTF-8 text, all that --stdin can send: copy it in as a file with kantel scp, " +
+				"and have the command read that")
+		}
+		body.Stdin = api.Ptr(string(input))
+	}
+	if !c.Bool("detach") {
+		return runFollowed(c, client, sandboxID, body, nil)
+	}
+	result, raw, err := startDetached(c, client, sandboxID, body)
+	if err != nil {
+		return err
+	}
+	if c.JSON {
+		c.Out(cli.IndentJSON(raw, result))
+		return exitWith(exitCodeOf(result))
+	}
+	if result.State == api.CommandStateRunning {
+		c.Out(result.ID)
+		c.Note(fmt.Sprintf("kantel: started %s. Follow it: kantel attach %s %s; stop it: kantel kill %s %s",
+			result.ID, sandboxID, result.ID, sandboxID, result.ID))
+		return nil
+	}
+	printOutput(c, result)
+	if result.State == api.CommandStateTimedOut {
+		after := ""
+		if seconds != nil {
+			after = fmt.Sprintf(" after %d s", *seconds)
+		}
+		c.Note("kantel: the command timed out" + after + " and was killed")
+	}
+	return exitWith(exitCodeOf(result))
+}
+
+// startDetached starts a command that outlives this connection: its ID is what follows or ends it.
+func startDetached(c *cli.Context, client *api.Client, sandboxID string, body api.RunCommandBody) (*api.Command, json.RawMessage, error) {
+	body.Detached = api.Ptr(true)
+	var raw json.RawMessage
+	result, err := client.RunCommand(c.Ctx, sandboxID, body, api.Raw(&raw))
+	if why := transient(err); why != "" {
+		// Sent, and retried under its key, with no answer: whether it started is unknown, and its ID with it.
+		err = cli.Fail(why + "; it may have started: kantel ps " + sandboxID + " lists it")
+	}
+	return result, raw, err
+}
+
+// runFollowed runs a command as one here: with its output as it is written, and its exit code. It is started detached, so
+// a reconnect or a reset connection on the way loses neither it nor its ID; and as it may have no limit, what ends kantel
+// ends it too: Ctrl+C, a termination signal, its terminal closing, or its output's reader going away (| head).
+func runFollowed(c *cli.Context, client *api.Client, sandboxID string, body api.RunCommandBody, onRerun func(*api.Command)) error {
+	whole, stdout, stderr := c.Ctx, c.IO.Stdout, c.IO.Stderr
+	following, stop := context.WithCancel(whole)
+	signals := make(chan os.Signal, 1)
+	for _, s := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP} {
+		// One ignored from the start stays so, as nohup has SIGHUP.
+		if !signal.Ignored(s) {
+			signal.Notify(signals, s)
+		}
+	}
+	// SIGPIPE itself won't do for the reader's going: a connection to Kantel that closes sends it too.
+	signal.Ignore(syscall.SIGPIPE)
+	gone := func() {
+		select {
+		case signals <- syscall.SIGPIPE:
+		default:
+		}
+	}
+	c.Ctx, c.IO.Stdout, c.IO.Stderr = following, &pipeWriter{stdout, gone}, &pipeWriter{stderr, gone}
+	defer func() {
+		signal.Stop(signals)
+		signal.Reset(syscall.SIGPIPE)
+		c.Ctx, c.IO.Stdout, c.IO.Stderr = whole, stdout, stderr
+	}()
+
+	started, listening := make(chan string, 1), make(chan struct{})
+	var by syscall.Signal
+	go func() {
+		defer close(listening)
+		select {
+		case s := <-signals:
+			by, _ = s.(syscall.Signal)
+		case <-following.Done():
+			return
+		}
+		if by == syscall.SIGINT {
+			// The second ends kantel at once.
+			signal.Reset(os.Interrupt)
+			c.Note("kantel: ending the command. Press Ctrl+C again to leave it running")
+		}
+		select {
+		case id := <-started:
+			endCommand(c, client, sandboxID, id)
+			stop()
+		case <-following.Done():
+		}
+	}()
+	// A short one is a single call.
+	body.WaitMs = api.Ptr(execHold.Milliseconds())
+	first, raw, err := startDetached(c, client, sandboxID, body)
+	if err == nil {
+		started <- first.ID
+		o := followOptions{first: first, raw: raw, noLimit: body.TimeoutMs == nil, onRerun: onRerun}
+		if body.TimeoutMs != nil {
+			o.limitSeconds = api.Ptr(*body.TimeoutMs / 1000)
+		}
+		err = follow(c, client, sandboxID, first.ID, o)
+	}
+	stop()
+	<-listening
+	if by != 0 {
+		if first == nil {
+			c.Note("kantel: " + err.Error())
+		}
+		return cli.ExitCode(128 + int(by))
+	}
+	return err
+}
+
+// endCommand kills a command kantel is to stop following, and says when it may run on.
+func endCommand(c *cli.Context, client *api.Client, sandboxID, commandID string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Ctx), followLook)
+	defer cancel()
+	killed, err := client.KillCommand(ctx, sandboxID, commandID)
+	if err != nil {
+		c.Note("kantel: couldn't end the command (" + err.Error() + "): kantel kill " + sandboxID + " " + commandID + " tries again")
+	} else if cliKillDoubt(killed) != "" {
+		noteKilled(c, killed)
+	}
+}
+
+// pipeWriter is an output whose reader may go away, which gone is then told.
+type pipeWriter struct {
+	io.Writer
+	gone func()
+}
+
+func (w *pipeWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	if err != nil {
+		w.gone()
+	}
+	return n, err
+}

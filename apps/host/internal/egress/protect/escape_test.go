@@ -56,7 +56,7 @@ func jsonNoHTML(t *testing.T, v any) string {
 // the destination might echo it in comes back as the placeholder: split across one-byte reads, and inside gzip.
 func TestScrubResponseCatchesEscapedEchoes(t *testing.T) {
 	store := awkwardStore()
-	entries, err := store.Values(context.Background(), "sbx-1")
+	entries, err := entriesOf(store, "sbx-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestScrubResponseCatchesEscapedEchoes(t *testing.T) {
 					header.Set("Content-Encoding", "gzip")
 				}
 				resp := response(header, body, true)
-				if err := ScrubResponse(resp, entries); err != nil {
+				if err := NewFixed(entries).ScrubResponse(resp); err != nil {
 					t.Fatal(err)
 				}
 				got, err := io.ReadAll(resp.Body)
@@ -125,7 +125,7 @@ func TestScrubResponseCatchesEscapedEchoes(t *testing.T) {
 	t.Run("in a header", func(t *testing.T) {
 		resp := response(http.Header{"Location": {"/x?t=" + url.QueryEscape(awkwardValue)}}, nil, false)
 		resp.Body = http.NoBody
-		if err := ScrubResponse(resp, entries); err != nil {
+		if err := NewFixed(entries).ScrubResponse(resp); err != nil {
 			t.Fatal(err)
 		}
 		if got := resp.Header.Get("Location"); got != "/x?t="+phAwkward {
@@ -266,7 +266,7 @@ func (o oneByteReader) Read(p []byte) (int, error) {
 // TestRelayScrubsEscapedEchoes checks the WebSocket downlink catches the escaped forms too, compressed or not.
 func TestRelayScrubsEscapedEchoes(t *testing.T) {
 	store := awkwardStore()
-	entries, err := store.Values(context.Background(), "sbx-1")
+	entries, err := entriesOf(store, "sbx-1")
 	if err != nil {
 		t.Fatal(err)
 	}

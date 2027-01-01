@@ -1,8 +1,8 @@
 /**
- * The seam between the control plane and the machines: what the API asks of wherever sandboxes really run. The host
- * scheduler (lane 2, not built yet) implements it by placing sandboxes on the hosts that dialled in and relaying each
- * call to the host agent; until then `createStubBackend` (`stub-backend.ts`) implements it in memory, with a real
- * just-bash shell per sandbox.
+ * The seam between the control plane and the machines: what the API asks of wherever sandboxes really run.
+ * `createHostBackend` (`packages/hosts/src/backend.ts`) implements it by placing sandboxes on the hosts that dialled in
+ * and relaying each call to the host agent. `createStubBackend` (`stub-backend.ts`) implements it in memory, with a real
+ * just-bash shell per sandbox, for tests and local runs.
  *
  * The control plane owns every record (sandboxes, snapshots, commands, ports); the backend owns only machines and the
  * bytes of their disks. A snapshot is named to the backend by an opaque `ref` it answered, so the control plane never
@@ -1182,8 +1182,8 @@ export interface UsageSample {
 }
 
 /**
- * Where sandboxes run. Lane 2's host scheduler implements it over the hosts that joined; `createStubBackend` implements
- * it in memory. Paths are absolute (the control plane resolves relative ones against the user's home).
+ * Where sandboxes run. `@kantel/hosts` implements it over the hosts that joined; `createStubBackend` implements it in
+ * memory. Paths are absolute (the control plane resolves relative ones against the user's home).
  */
 /** The `hostNotConnected` refusals made in this process, which are known to come before the call did anything. */
 const refusedBeforeMachine = new WeakSet<KantelError>();

@@ -13,8 +13,7 @@
 // phone over the rows once one is) to stop or delete several at once. Every call goes through the `SandboxesSource` the
 // host binds; stories bind it to fixtures.
 
-import { type ReactNode, useMemo, useRef, useState } from "react";
-import { buttonClass, buttonLabelClass } from "../primitives/button.tsx";
+import { useMemo, useRef, useState } from "react";
 import { useNow } from "../primitives/clock.ts";
 import { PlusIcon } from "../primitives/icons.tsx";
 import { useLoad } from "../primitives/load.ts";
@@ -25,8 +24,8 @@ import { ActionNotice } from "./action-notice.tsx";
 import {
 	type ComputeAccount,
 	type Environment,
-	HOST_NEEDS,
 	type HostingMode,
+	type HostsSource,
 	movingPollMs,
 	type Sandbox,
 	type SandboxesSource,
@@ -34,7 +33,7 @@ import {
 	type SaveSnapshotOptions,
 	type Template,
 } from "./compute-model.ts";
-import type { HostsToUse } from "./console-access.ts";
+import type { HostStep, HostsToUse } from "./console-access.ts";
 import { SandboxMetricsDialog } from "./metrics-dialog.tsx";
 import { computePage, ReadFailed, TableSkeleton } from "./parts.tsx";
 import type { SandboxNotice } from "./sandbox-actions.tsx";
@@ -51,6 +50,7 @@ import { SandboxToolbar } from "./sandbox-toolbar.tsx";
 import { SandboxList } from "./sandboxes-list.tsx";
 import { NewSandbox, quickSandbox, useNewSandbox } from "./sandboxes-new.tsx";
 import { useSandboxes } from "./sandboxes-read.ts";
+import { useChunk } from "./shown-page.ts";
 
 export interface SandboxesPageProps {
 	readonly source: SandboxesSource;
@@ -101,18 +101,13 @@ export interface SandboxesPageProps {
 	 * New: nothing could run it.
 	 */
 	readonly hosts?: HostsToUse;
-	/** With no host, where the person may add one (the Hosts page's Add a host). Absent: they may not. */
-	readonly addHostHref?: string;
+	/** The hosts this person adds for their sandboxes to run on: a step of the first run. Absent: that isn't theirs to do. */
+	readonly addHost?: { readonly source: HostsSource; readonly step: HostStep; readonly onJoined: () => void };
 	/**
 	 * The person's account has no host of its own yet, and may add one. The deployment may still have shared hosts the
 	 * account can use, so with no sandboxes New stays the action, with a link here to add a host beside it.
 	 */
 	readonly ownHostHref?: string;
-	/**
-	 * With no host, what the page shows in place of its list while there are no sandboxes: the first run, which adds the
-	 * host right here. Without it, a link to `addHostHref`.
-	 */
-	readonly firstRun?: ReactNode;
 }
 
 /** What the filters call the account's pools and hosts, by ID. */
@@ -221,7 +216,7 @@ export function SandboxesPage(props: SandboxesPageProps) {
 			{notice === undefined ? null : <ActionNotice notice={notice} onDismiss={() => setNotice(undefined)} />}
 			{read.failed !== undefined ? (
 				<ReadFailed error={read.failed.error} otherwise="Kantel couldn't read the sandboxes." onRetry={reload} />
-			) : sandboxes === undefined || (sandboxes.length === 0 && hosts === "unread") ? (
+			) : sandboxes === undefined ? (
 				<TableSkeleton rows={4} />
 			) : sandboxes.length === 0 ? (
 				<NoSandboxes {...props} />
@@ -276,50 +271,34 @@ export function SandboxesPage(props: SandboxesPageProps) {
 	);
 }
 
-/** What the page shows in place of its list while there are no sandboxes. */
+/** What the page shows in place of its list while there are no sandboxes: the first run. */
 function NoSandboxes({
+	source,
 	account,
 	hosts,
-	addHostHref,
+	addHost,
 	ownHostHref,
-	firstRun,
-}: Pick<SandboxesPageProps, "account" | "hosts" | "addHostHref" | "ownHostHref" | "firstRun">) {
-	if (hosts === "none" && firstRun !== undefined) return firstRun;
-	if (hosts === "none" && addHostHref === undefined) {
+	now,
+}: Pick<SandboxesPageProps, "source" | "account" | "hosts" | "addHost" | "ownHostHref" | "now">) {
+	const waits = hosts === "none" && addHost === undefined;
+	const { mod, error, retry } = useChunk(waits ? undefined : "first-run");
+	if (waits) {
 		return (
 			<EmptyState title="No host to run sandboxes on yet">
 				An owner or admin of {account.name} can add one, under Hosts in Settings.
 			</EmptyState>
 		);
 	}
-	if (hosts === "none") {
-		return (
-			<EmptyState
-				title="Add a host to run sandboxes on"
-				action={
-					<a className={`${buttonClass("primary", "sm")} no-underline`} href={addHostHref}>
-						<PlusIcon size="sm" />
-						<span className={buttonLabelClass}>Add host</span>
-					</a>
-				}
-			>
-				{HOST_NEEDS}
-			</EmptyState>
-		);
+	if (error !== undefined) {
+		return <ReadFailed error={error} otherwise="Kantel couldn't load this page." onRetry={retry} />;
 	}
+	if (mod === undefined || hosts === "unread" || addHost?.step === "unread") return <TableSkeleton rows={4} />;
 	return (
-		<EmptyState
-			title="No sandboxes yet"
-			action={
-				ownHostHref === undefined ? undefined : (
-					<a className="text-sm text-accent-text" href={ownHostHref}>
-						Add a host of your own
-					</a>
-				)
-			}
-		>
-			A Linux machine for an agent: an isolate that starts in milliseconds, or a microVM with root, Docker and its own
-			kernel. Press New, or run kantel new.
-		</EmptyState>
+		<mod.FirstRun
+			addHost={addHost && { ...addHost, done: addHost.step === "done" }}
+			ownHostHref={ownHostHref}
+			cliLogin={source.cliLogin}
+			now={now}
+		/>
 	);
 }

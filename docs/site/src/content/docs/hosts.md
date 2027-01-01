@@ -127,7 +127,7 @@ apps/host/dist/kantel-host manifest ~/kantel-images
 
 ### On app.kantel.dev
 
-In the console, open **Settings**, then **Hosts**, and select **Add a host** (or run `kantel hosts add <name>`). It makes a one-time token for the space you're in, your personal space or an organisation you're an admin of, and shows the command to run on the machine:
+In the console, open **Settings**, then **Hosts**, and select **Add host** (or run `kantel hosts add <name>`). It makes a one-time token for the space you're in, your personal space or an organisation you're an admin of, and shows the command to run on the machine:
 
 ```sh
 curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --url https://app.kantel.dev --token kth_…
@@ -147,7 +147,7 @@ That sets `KANTEL_PUBLIC_URL`. The same URL goes into every join command and eve
 
 A super-admin can also set the address hosts join at in the console, under **Admin**, **Install**, or in **Add host** when its command shows the loopback address, or with [`PUT /v1/admin/public-url`](/api/reference/hosts/). It goes ahead of the deployment's own for the join commands made from then on, with no restart, and clearing it goes back to the deployment's. It changes only join commands: desktop, browser, SSH and signed file links still use `KANTEL_PUBLIC_URL`.
 
-Then make a join token, with [`kantel-admin`](/self-hosting/admin-cli/), on the console's **Hosts** page (shown to a deployment's admins) or with [`POST /v1/admin/hosts/join-tokens`](/api/reference/hosts/):
+Then make a join token, with [`kantel-admin`](/self-hosting/admin-cli/), with **Add host** in the console, under **Admin**, **Hosts** (a super-admin's), or with [`POST /v1/admin/hosts/join-tokens`](/api/reference/hosts/):
 
 ```sh
 kantel-admin host add --name builder-1 --label zone=ams

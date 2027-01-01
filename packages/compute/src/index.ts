@@ -1,7 +1,7 @@
 /**
  * `@kantel/compute`: the compute plane's control-plane API. `createComputeApi` serves `@kantel/api`'s `computeRoutes`
- * over a `SandboxBackend`; until lane 2's host scheduler implements that seam, `createStubBackend` (`./stub`) runs each
- * sandbox in memory with a just-bash shell. `./serve` is a dev server over the stub.
+ * over a `SandboxBackend`, which `@kantel/hosts` implements over the hosts that joined. `createStubBackend` (`./stub`)
+ * runs each sandbox in memory with a just-bash shell, for tests and local runs. `./serve` is a dev server over the stub.
  */
 export type { InviteMailing } from "./accounts.ts";
 export * from "./auth.ts";

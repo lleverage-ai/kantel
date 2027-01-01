@@ -23,6 +23,9 @@ export type HostsRead = ReturnType<typeof useHostsRead>;
  */
 export type HostsToUse = "some" | "none" | "unread";
 
+/** Whether whoever adds the hosts their sandboxes run on has one yet. */
+export type HostStep = "todo" | "done" | "unread";
+
 /** The hosts this person manages, and how many there are. */
 export interface ConsoleHosts {
 	/** Absent when there are none to manage. */
@@ -32,8 +35,14 @@ export interface ConsoleHosts {
 	/** How many there are, once read. */
 	readonly count: number | undefined;
 	readonly toUse: HostsToUse;
+	/** The first run's step of adding one; absent where that isn't theirs to do. */
+	readonly step: HostStep | undefined;
 	readonly read: HostsRead;
 }
+
+/** Whether the only hosts someone may use are those they read: all there are, or their account's own. */
+const onlyThese = (me: Pick<ComputeViewer, "superAdmin" | "sharedHosts"> | undefined): boolean =>
+	me?.superAdmin === true || me?.sharedHosts === false;
 
 /**
  * A super-admin's hosts are all there are. An account's own aren't, but for someone kept off the shared ones: a gateway
@@ -43,9 +52,21 @@ export function hostsToUse(
 	me: Pick<ComputeViewer, "superAdmin" | "sharedHosts"> | undefined,
 	hosts: HostsRead["state"],
 ): HostsToUse {
-	const onlyThese = me?.superAdmin === true || me?.sharedHosts === false;
 	if (hosts.status === "loading") return me?.sharedHosts === false && !me.superAdmin ? "unread" : "some";
-	return onlyThese && hosts.status === "ready" && hosts.value?.length === 0 ? "none" : "some";
+	return onlyThese(me) && hosts.status === "ready" && hosts.value?.length === 0 ? "none" : "some";
+}
+
+/** Nobody's where there are shared hosts to use already, nor a member's, who can't add one to their organisation. */
+export function hostStep(
+	me: Pick<ComputeViewer, "superAdmin" | "sharedHosts"> | undefined,
+	account: ComputeAccount | undefined,
+	hosts: HostsRead["state"],
+): HostStep | undefined {
+	const adds = me?.superAdmin === true || (account !== undefined && managesAccount(account));
+	if (!onlyThese(me) || !adds) return undefined;
+	if (hosts.status === "loading") return "unread";
+	if (hosts.status === "error" || hosts.value === undefined) return undefined;
+	return hosts.value.length === 0 ? "todo" : "done";
 }
 
 /** A super-admin manages the deployment's hosts; anyone else, where the deployment allows it, their account's own. */
@@ -80,6 +101,7 @@ export function useConsoleHosts(
 		own: !superAdmin,
 		count: read.state.status === "ready" ? read.state.value?.length : undefined,
 		toUse: hostsToUse(me, read.state),
+		step: hostStep(me, account, read.state),
 		read,
 	};
 }

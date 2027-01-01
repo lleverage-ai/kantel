@@ -14,7 +14,8 @@ schedules). That agent plane is kept, as it was, on the `agent-plane-archive` br
 The documentation for people who use the console, run a deployment or build an app on the API is the Starlight site
 in [docs/site](docs/site/README.md). Start with its [home page](docs/site/src/content/docs/index.md).
 
-Each package, app and target has a README, and each component package has a `CONTRACT.md` (below).
+Each app and target has a README. A package has a README or a `CONTRACT.md`, except `contracts` and `testing`, which
+[Contracts](#contracts) describes, and the dormant `usage`.
 
 ## Repository layout
 

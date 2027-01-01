@@ -301,7 +301,7 @@ func TestRelayClientMessages(t *testing.T) {
 // the message stays valid and reads as the value, compressed or not; other messages get it as it is.
 func TestRelayEscapesValuesInJSONMessages(t *testing.T) {
 	store := awkwardStore()
-	entries, err := store.Values(context.Background(), "sbx-1")
+	entries, err := entriesOf(store, "sbx-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +392,7 @@ func TestRelayScrubsARotatedValue(t *testing.T) {
 			var entries []Entry
 			if startWithEntries {
 				var err error
-				if entries, err = store.Values(context.Background(), "sbx-1"); err != nil {
+				if entries, err = entriesOf(store, "sbx-1"); err != nil {
 					t.Fatal(err)
 				}
 			}
