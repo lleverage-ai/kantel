@@ -236,11 +236,12 @@ describe("a stop its host carried out", () => {
 			failing.now = false;
 			throw new Error("the store is down");
 		};
-		const { put } = store.snapshots;
-		vi.spyOn(store.snapshots, "put").mockImplementation(async (snapshot) => {
+		const { putSnapshotOf } = store;
+		vi.spyOn(store, "putSnapshotOf").mockImplementation(async (...args) => {
 			down("snapshot");
-			await put(snapshot);
+			const written = await putSnapshotOf(...args);
 			down("answer");
+			return written;
 		});
 		const { get } = store.accounts;
 		vi.spyOn(store.accounts, "get").mockImplementation(async (id) => {

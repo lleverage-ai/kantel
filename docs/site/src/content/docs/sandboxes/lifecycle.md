@@ -303,7 +303,7 @@ A sandbox that isn't working says what to do first in its `nextStep`:
 | --- | --- | --- |
 | `resume` | It is in `error` | [Resume](#resume-or-start) it: its disk is kept, and so is any memory it was paused with |
 | `recover` | It is running, but its agent doesn't answer (`health` is `unresponsive`) | Restarts its machine on its disk as it is. Anything in memory is lost |
-| `delete` | It is `lost`, its host was revoked, or it is a copy that was never made | Nothing can start it again |
+| `delete` | It is `lost`, its host was revoked, it is a copy that was never made, or its delete failed partway | Nothing can start it again, or its delete is finished |
 
 If a sandbox in `error` can't be resumed, such as one whose saved memory won't load, recover it: it starts from its disk, without its memory.
 

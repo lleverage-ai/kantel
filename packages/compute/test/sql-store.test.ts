@@ -1677,22 +1677,82 @@ for (const kind of testDatabaseKinds()) {
 				memory: false,
 				createdAt: 100,
 			});
+			const late = (id: string) => ({ ...taken(id), state: "deleting" as const });
 			const name = (id: string) => (current: StoredSandbox) =>
 				current.state === "running" ? { ...current, latestSnapshotId: id } : undefined;
 			between.push(async () => {
 				expect(await other.snapshots.get("snap_1")).toBeUndefined();
 				await other.sandboxes.update("sbx_1", (current) => ({ ...current, name: "renamed" }));
 			});
-			const written = await store.putSnapshotOf(taken("snap_1"), name("snap_1"));
+			const written = await store.putSnapshotOf(taken("snap_1"), name("snap_1"), late("snap_1"));
 			expect(written).toMatchObject({ name: "renamed", latestSnapshotId: "snap_1" });
 			expect(await store.sandboxes.get("sbx_1")).toEqual(written);
 			expect(await store.snapshots.get("snap_1")).toEqual(taken("snap_1"));
 
 			// Stopped by another meanwhile: kept, and not named.
 			between.push(() => other.sandboxes.update("sbx_1", (current) => ({ ...current, state: "stopped" })));
-			expect(await store.putSnapshotOf(taken("snap_2"), name("snap_2"))).toBeUndefined();
+			expect(await store.putSnapshotOf(taken("snap_2"), name("snap_2"), late("snap_2"))).toBeUndefined();
 			expect(await store.sandboxes.get("sbx_1")).toMatchObject({ state: "stopped", latestSnapshotId: "snap_1" });
 			expect(ids(await store.snapshots.list({ sandboxId: "sbx_1" }))).toEqual(["snap_1", "snap_2"]);
+		});
+
+		it("stores a sandbox's snapshot before its delete lists them, or as late, never ready after", async () => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const other = createSqlComputeStore(database.driver);
+			// Each held open a while on Postgres, before it ends.
+			const store = createSqlComputeStore({
+				...database.driver,
+				batchQuery(statements) {
+					if (database.driver.batchQuery === undefined) throw new Error("no batchQuery");
+					if (database.driver.dialect !== "postgres") return database.driver.batchQuery(statements);
+					return database.driver.batchQuery([...statements, { sql: "SELECT pg_sleep(0.3)" }]);
+				},
+			});
+			const record = (sandboxId: string, state: StoredSnapshot["state"]) => ({
+				id: `snap_${sandboxId}`,
+				accountId: "acc_a",
+				sandboxId,
+				sandboxType: "microvm" as const,
+				kind: "automatic" as const,
+				state,
+				memory: false,
+				createdAt: 100,
+			});
+			const ways = {
+				named: (current: StoredSandbox) => ({ ...current, latestSnapshotId: `snap_${current.id}` }),
+				unnamed: () => undefined,
+			};
+			const publish = (id: string, way: keyof typeof ways) =>
+				store.putSnapshotOf(record(id, "ready"), ways[way], record(id, "deleting"));
+			const soon = <T>(then: () => Promise<T>) => new Promise((resolve) => setTimeout(resolve, 100)).then(then);
+			for (const way of ["named", "unnamed"] as const) {
+				for (const ended of ["deleting", "deleted", "lost"] as const) {
+					const id = `sbx_${way}_${ended}`;
+					await store.sandboxes.put({ id, accountId: "acc_a", state: "running" } as unknown as StoredSandbox);
+					const [stored, listed] = await Promise.all([
+						publish(id, way),
+						soon(async () => {
+							await other.sandboxes.update(id, (current) => ({
+								...current,
+								state: ended,
+								...(ended === "deleting" ? { deleteOwed: { at: 1, previousState: "running" } } : {}),
+							}));
+							return other.snapshots.list({ sandboxId: id });
+						}),
+					]);
+					expect(stored, id).not.toBe("late");
+					expect(ids(listed), id).toEqual([`snap_${id}`]);
+
+					await store.snapshots.delete(`snap_${id}`);
+					expect(await publish(id, way), id).toBe("late");
+					expect((await store.snapshots.get(`snap_${id}`))?.state, id).toBe("deleting");
+					expect(await store.sandboxes.get(id), id).toMatchObject({ state: ended });
+				}
+				// Its record gone with its account.
+				expect(await publish(`sbx_${way}_gone`, way)).toBe("late");
+			}
 		});
 
 		it("names a snapshot or deletes it, never both, where the two meet as they write", async () => {
@@ -1852,6 +1912,7 @@ for (const kind of testDatabaseKinds()) {
 						store.putSnapshotOf(
 							{ ...({ id: "snap_1", accountId: "acc_a" } as StoredSnapshot), sandboxId: "sbx_1" },
 							(current) => current,
+							{ id: "snap_1", accountId: "acc_a" } as StoredSnapshot,
 						),
 				],
 				["admitSavedSnapshot", () => store.admitSavedSnapshot({ id: "snap_1", accountId: "acc_a" }, () => [])],
