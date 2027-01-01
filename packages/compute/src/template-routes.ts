@@ -8,12 +8,10 @@ import { KantelError } from "@kantel/contracts";
 import { actingAccount, type Principal, requireScope, roleIn } from "./auth.ts";
 import {
 	type ComputeStore,
-	type StoredSandbox,
 	type StoredTemplate,
 	type StoredTemplateBase,
 	type StoredTemplateSnapshot,
 	type StoredTemplateVersion,
-	UNDELETED_SANDBOX_STATES,
 	UniqueViolation,
 } from "./store.ts";
 import { baseChannelView, type TemplateBases } from "./template-bases.ts";
@@ -23,11 +21,11 @@ import type { TemplateFleet } from "./template-fleet.ts";
 import {
 	cacheEpochOf,
 	DEFAULT_TEMPLATE_BASE,
+	KEPT_ENTRY_STATES,
 	live,
 	newestFirst,
 	templateBaseId,
 	templateVersionId,
-	thrownAway,
 } from "./template-records.ts";
 import { copySpec, specKey, type TemplateSpecs } from "./template-specs.ts";
 import { randomId } from "./util.ts";
@@ -74,7 +72,7 @@ export interface TemplateRoutesOptions {
 	) => Promise<T>;
 	readonly fleet: Pick<TemplateFleet, "fleet">;
 	readonly specs: TemplateSpecs;
-	readonly bases: Pick<TemplateBases, "behindOf" | "checkBase">;
+	readonly bases: Pick<TemplateBases, "behindOf" | "channelsOf" | "checkBase">;
 	readonly cleanup: Pick<TemplateCleanup, "setAside">;
 	readonly cache: Pick<TemplateCache, "markDirty" | "reconcile" | "retire">;
 }
@@ -93,7 +91,7 @@ export function createTemplateRoutes(options: TemplateRoutesOptions): TemplateRo
 	const { store, now } = options;
 	const { fleet } = options.fleet;
 	const { normaliseSpec } = options.specs;
-	const { behindOf, checkBase } = options.bases;
+	const { behindOf, channelsOf, checkBase } = options.bases;
 	const { setAside } = options.cleanup;
 	const { markDirty, reconcile, retire } = options.cache;
 
@@ -117,11 +115,12 @@ export function createTemplateRoutes(options: TemplateRoutesOptions): TemplateRo
 		}
 	}
 
-	/** A template's build as the API answers it. */
-	async function buildStatus(template: StoredTemplate): Promise<computeSchema.TemplateBuildStatus> {
-		const entries = (await store.templateSnapshots.list({ templateId: template.id })).filter(
-			(entry) => !thrownAway(entry),
-		);
+	/** A template's build as the API answers it, from `entries`, its own that aren't thrown away. */
+	function buildStatus(
+		template: StoredTemplate,
+		entries: readonly StoredTemplateSnapshot[],
+		channels: readonly StoredTemplateBase[],
+	): computeSchema.TemplateBuildStatus {
 		const byStart = (entry: StoredTemplateSnapshot) => entry.startedAt;
 		const usable = newestFirst(
 			entries.filter((entry) => entry.state === "ready" || entry.state === "stale"),
@@ -147,7 +146,7 @@ export function createTemplateRoutes(options: TemplateRoutesOptions): TemplateRo
 						: ready.state === "ready"
 							? "ready"
 							: "stale";
-		const behind = await behindOf(template.spec);
+		const behind = behindOf(template.spec, channels);
 		return {
 			state,
 			...(ready === undefined ? {} : { ready: templateSnapshotView(ready) }),
@@ -157,28 +156,39 @@ export function createTemplateRoutes(options: TemplateRoutesOptions): TemplateRo
 		};
 	}
 
-	async function templateView(
-		template: StoredTemplate,
-		listedSandboxes?: readonly StoredSandbox[],
-	): Promise<computeSchema.Template> {
-		const [build, sandboxes] = await Promise.all([
-			buildStatus(template),
-			listedSandboxes ?? store.sandboxes.list({ accountId: template.accountId }, { state: UNDELETED_SANDBOX_STATES }),
+	/** Templates of one account as the API answers them; `listed` are its entries not thrown away, if read already. */
+	async function templateViews(
+		templates: readonly StoredTemplate[],
+		listed?: readonly StoredTemplateSnapshot[],
+	): Promise<computeSchema.Template[]> {
+		const [first] = templates;
+		if (first === undefined) return [];
+		const [entries, channels, sandboxes] = await Promise.all([
+			listed ?? store.templateSnapshots.list({ accountId: first.accountId }, { state: KEPT_ENTRY_STATES }),
+			channelsOf(templates.map((template) => template.spec)),
+			store.sandboxesUsing(first.accountId, "template"),
 		]);
-		return {
+		return templates.map((template) => ({
 			id: template.id,
 			accountId: template.accountId,
 			name: template.name,
 			...(template.description === undefined ? {} : { description: template.description }),
 			version: template.version,
 			spec: copySpec(template.spec),
-			build,
-			sandboxCount: sandboxes.filter((sandbox) => sandbox.template?.id === template.id && sandbox.state !== "deleted")
-				.length,
+			build: buildStatus(
+				template,
+				entries.filter((entry) => entry.templateId === template.id),
+				channels,
+			),
+			sandboxCount: sandboxes.filter((sandbox) => sandbox.template?.id === template.id).length,
 			createdAt: template.createdAt,
 			updatedAt: template.updatedAt,
 			createdBy: { ...template.createdBy },
-		};
+		}));
+	}
+	async function templateView(template: StoredTemplate): Promise<computeSchema.Template> {
+		const entries = await store.templateSnapshots.list({ templateId: template.id }, { state: KEPT_ENTRY_STATES });
+		return (await templateViews([template], entries))[0]!;
 	}
 
 	/** A template the caller may act on with `scope`; `not_found` when it doesn't exist or isn't in their accounts. */
@@ -261,26 +271,20 @@ export function createTemplateRoutes(options: TemplateRoutesOptions): TemplateRo
 			requireTemplates();
 			const { account, role } = await actingAccount(store, principal, query.account);
 			requireScope(principal, "account:read", role);
-			let templates = (await store.templates.list({ accountId: account.id })).filter(
+			const templates = (await store.templates.list({ accountId: account.id })).filter(
 				(template) => live(template) !== undefined,
 			);
 			const digest = query.baseDigest;
-			if (digest !== undefined) {
-				const built = new Set(
-					(await store.templateSnapshots.list({ accountId: account.id }))
-						.filter((entry) => !thrownAway(entry) && entry.builtFrom.baseDigest === digest)
-						.map((entry) => entry.templateId),
-				);
-				templates = templates.filter((template) => {
-					const base = template.spec.base;
-					return built.has(template.id) || (base !== undefined && "digest" in base && base.digest === digest);
-				});
-			}
-			const sandboxes =
-				templates.length === 0
-					? []
-					: await store.sandboxes.list({ accountId: account.id }, { state: UNDELETED_SANDBOX_STATES });
-			return { items: await Promise.all(templates.map((template) => templateView(template, sandboxes))) };
+			if (digest === undefined) return { items: await templateViews(templates) };
+			const entries = await store.templateSnapshots.list({ accountId: account.id }, { state: KEPT_ENTRY_STATES });
+			const built = new Set(
+				entries.filter((entry) => entry.builtFrom.baseDigest === digest).map((entry) => entry.templateId),
+			);
+			const onDigest = templates.filter((template) => {
+				const base = template.spec.base;
+				return built.has(template.id) || (base !== undefined && "digest" in base && base.digest === digest);
+			});
+			return { items: await templateViews(onDigest, entries) };
 		},
 
 		createTemplate: async (principal, { body, idempotencyKey }) => {

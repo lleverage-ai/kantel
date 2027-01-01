@@ -10,8 +10,10 @@ import { actingAccount, type Principal, requireScope } from "./auth.ts";
 import type { BackendStickyDisk, BackendStickyDiskStatus, SandboxBackend } from "./backend.ts";
 import { diskSyncOf } from "./capabilities.ts";
 import type { DiskHolders } from "./disk-holders.ts";
+import { versionKey } from "./disk-objects.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
+import { pagesOf } from "./paging.ts";
 import { pooled } from "./pools.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import {
@@ -43,6 +45,8 @@ const STICKY_SWEEP_EVERY_MS = 10 * 60_000;
  * missing from them.
  */
 export const STICKY_REPORT_GRACE_MS = 2 * 60_000;
+/** How many disks, or versions, the sweep reads at a time. */
+const STICKY_SWEEP_PAGE = 500;
 /** How many of a disk's versions a get answers. */
 const STICKY_VERSIONS_LISTED = 20;
 
@@ -55,6 +59,13 @@ type StickyDiskRoutes =
 	| "fetchHostStickyDisk";
 
 export type StickyDiskHandlers = Pick<RouteHandlers<SignedInComputeRoutes, Principal>, StickyDiskRoutes>;
+
+/** What a host last reported holding: versions, and their block maps' digests, each by its `versionKey`. */
+interface HostHoldings {
+	readonly reportedAt: number;
+	readonly held: ReadonlySet<string>;
+	readonly digests: ReadonlyMap<string, string>;
+}
 
 export interface StickyDisksOptions {
 	readonly store: ComputeStore;
@@ -299,10 +310,11 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 	/**
 	 * Deletes deleted sticky disks' versions from every connected host again (a host away at the delete, or a commit
 	 * that finished after it), and their catalogue versions a delete stopped before, and forgets tombstones past
-	 * `STICKY_TOMBSTONE_MS`. Tombstones of a deleted account's disks too: they outlive it. Then sweeps the holders of
-	 * every kind (`DiskHolders.sweep`), and forgets the versions of live disks their hosts no longer hold
-	 * (`forgetDroppedStickyVersions`). With sticky disks off and templates on, it sweeps the holders alone: templates'
-	 * root filesystems have holders too.
+	 * `STICKY_TOMBSTONE_MS`. Tombstones of a deleted account's disks too: they outlive it. Sweeps the holders of every
+	 * kind (`DiskHolders.sweep`), and forgets the versions of live disks their hosts no longer hold (`droppedVersions`).
+	 * With sticky disks off and templates on, it sweeps the holders alone: templates' root filesystems have holders too.
+	 *
+	 * The disks are every account's, so each kind is read once, a page at a time, and only what the next needs is kept.
 	 */
 	async function sweepStickyDisks(): Promise<void> {
 		if (options.stickyDisks !== true && options.templates !== true) return;
@@ -313,76 +325,105 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 			await diskHolders.sweep(t);
 			return;
 		}
-		const disks = await store.stickyDisks.list();
-		for (const disk of disks) {
-			if (disk.deletedAt === undefined) continue;
-			for (const version of await store.stickyDiskVersions.list({ diskId: disk.id })) {
-				await store.stickyDiskVersions.delete(version.id);
+		const heads = new Map<string, string | undefined>();
+		const deleted = new Map<string, number>();
+		for await (const disks of pagesOf(store.stickyDisks, undefined, { limit: STICKY_SWEEP_PAGE })) {
+			for (const disk of disks) {
+				if (disk.deletedAt === undefined) heads.set(disk.id, disk.head);
+				else deleted.set(disk.id, disk.deletedAt);
 			}
-			await diskHolders.forget("sticky", disk.id);
-			await backend.deleteStickyDisk(disk.id).catch(() => undefined);
-			if (t - disk.deletedAt > STICKY_TOMBSTONE_MS) await store.stickyDisks.delete(disk.id);
 		}
-		await diskHolders.sweep(t);
-		await forgetDroppedStickyVersions(disks);
+		const reports = heads.size === 0 ? new Map<string, HostHoldings>() : await hostHoldings();
+		const recorded = new Set<string>();
+		for await (const versions of pagesOf(store.stickyDiskVersions, undefined, { limit: STICKY_SWEEP_PAGE })) {
+			for (const version of versions) {
+				if (deleted.has(version.diskId)) await store.stickyDiskVersions.delete(version.id);
+				else recorded.add(versionKey(version.diskId, version.id));
+			}
+			const live = versions.filter((version) => heads.has(version.diskId));
+			for (const version of live) await takeDigest(version, reports.get(version.hostId));
+			for (const version of await droppedVersions(live, heads, reports)) {
+				recorded.delete(versionKey(version.diskId, version.id));
+			}
+		}
+		await diskHolders.sweep(t, recorded);
+		for (const [diskId, deletedAt] of deleted) {
+			await backend.deleteStickyDisk(diskId).catch(() => undefined);
+			if (t - deletedAt > STICKY_TOMBSTONE_MS) await store.stickyDisks.delete(diskId);
+		}
 	}
-	/**
-	 * Forgets each version of a live disk that its host, connected and reporting what it holds, no longer holds (it
-	 * keeps only its newest few), so a disk lists the versions there are. Never the disk's head, which a later commit
-	 * replaces; never on the word of a host that doesn't say what it holds (absent isn't none); never a version
-	 * committed within `STICKY_REPORT_GRACE_MS` of the report, which may have been measured before it; and never a version
-	 * another host still holds (its holders, `StoredDiskHolder`), which the version's own host's report can't speak for.
-	 * Its holders go with it.
-	 *
-	 * A version without its block map's digest (its map took longer than its commit, or it was committed before maps)
-	 * gets the one its host reports.
-	 */
-	async function forgetDroppedStickyVersions(disks: readonly StoredStickyDisk[]): Promise<void> {
-		const live = disks.filter((disk) => disk.deletedAt === undefined);
-		if (live.length === 0) return;
-		const reports = new Map<
-			string,
-			{ readonly reportedAt: number; readonly held: ReadonlySet<string>; readonly digests: ReadonlyMap<string, string> }
-		>();
+	/** What each connected host that says what it holds last reported holding. */
+	async function hostHoldings(): Promise<ReadonlyMap<string, HostHoldings>> {
+		const reports = new Map<string, HostHoldings>();
 		for (const report of await backend.stickyHoldings()) {
 			if (report.disks === undefined) continue;
-			const held = new Set(report.disks.flatMap((disk) => disk.versions.map((version) => `${disk.diskId}/${version}`)));
+			const held = new Set(
+				report.disks.flatMap((disk) => disk.versions.map((version) => versionKey(disk.diskId, version))),
+			);
 			const digests = new Map(
 				report.disks.flatMap((disk) =>
 					Object.entries(disk.mapDigests ?? {}).map(
-						([version, digest]) => [`${disk.diskId}/${version}`, digest] as const,
+						([version, digest]) => [versionKey(disk.diskId, version), digest] as const,
 					),
 				),
 			);
 			reports.set(report.hostId, { reportedAt: report.reportedAt, held, digests });
 		}
-		if (reports.size === 0) return;
-		const hosts = new Map((await ensureHosts()).map((host) => [host.id, host]));
-		for (const disk of live) {
-			const holders = await diskHolders.holdersOf("sticky", disk.id);
-			for (const version of await store.stickyDiskVersions.list({ diskId: disk.id })) {
-				const report = reports.get(version.hostId);
-				const digest = report?.digests.get(`${disk.id}/${version.id}`);
-				if (version.mapDigest === undefined && digest !== undefined) {
-					const given = await store.stickyDiskVersions.update(version.id, (current) =>
-						current.mapDigest === undefined ? { ...current, mapDigest: digest } : undefined,
-					);
-					// A head committed before its map was made is sent to its disk's hosts now it can be fetched. Whether it is the
-					// head is read again there: one committed since this pass read the disk is too.
-					if (given !== undefined) keepGoing(prefetchStickyHead(disk.id, version.id), "sticky-prefetch");
-				}
-				if (version.id === disk.head || report === undefined) continue;
-				if (version.createdAt > report.reportedAt - STICKY_REPORT_GRACE_MS) continue;
-				if (report.held.has(`${disk.id}/${version.id}`)) continue;
-				// A copy elsewhere keeps it: one held, not one being fetched (which needs a copy held to finish) or deleted.
-				const elsewhere = (holder: StoredDiskHolder) =>
-					holder.hostId !== version.hostId && holder.state === "held" && hosts.get(holder.hostId)?.state !== "revoked";
-				if ((holders.get(version.id) ?? []).some(elsewhere)) continue;
-				// Checked again as it is forgotten: a host that records holding it meanwhile keeps it.
-				if (!(await store.stickyDiskWrites.forget(version.id, (latest) => latest.some(elsewhere)))) continue;
-				await diskHolders.forget("sticky", disk.id, version.id);
-			}
+		return reports;
+	}
+	/**
+	 * Gives a version without its block map's digest (its map took longer than its commit, or it was committed before maps)
+	 * the one its host reports.
+	 */
+	async function takeDigest(version: StoredStickyDiskVersion, report: HostHoldings | undefined): Promise<void> {
+		const digest = report?.digests.get(versionKey(version.diskId, version.id));
+		if (version.mapDigest !== undefined || digest === undefined) return;
+		const given = await store.stickyDiskVersions.update(version.id, (current) =>
+			current.mapDigest === undefined ? { ...current, mapDigest: digest } : undefined,
+		);
+		// A head committed before its map was made is sent to its disk's hosts now it can be fetched. Whether it is the
+		// head is read again there: one committed since this pass read the disk is too.
+		if (given !== undefined) keepGoing(prefetchStickyHead(version.diskId, version.id), "sticky-prefetch");
+	}
+	/**
+	 * Forgets, and answers, each of these versions of live disks that its host, connected and reporting what it holds, no
+	 * longer holds (it keeps only its newest few), so a disk lists the versions there are. Never the disk's head, which a
+	 * later commit replaces; never on the word of a host that doesn't say what it holds (absent isn't none); never a
+	 * version committed within `STICKY_REPORT_GRACE_MS` of the report, which may have been measured before it; and never a
+	 * version another host still holds (its holders, `StoredDiskHolder`), which the version's own host's report can't speak
+	 * for. Its holders go with it.
+	 */
+	async function droppedVersions(
+		versions: readonly StoredStickyDiskVersion[],
+		heads: ReadonlyMap<string, string | undefined>,
+		reports: ReadonlyMap<string, HostHoldings>,
+	): Promise<readonly StoredStickyDiskVersion[]> {
+		const missing = versions.filter((version) => {
+			const report = reports.get(version.hostId);
+			if (version.id === heads.get(version.diskId) || report === undefined) return false;
+			if (version.createdAt > report.reportedAt - STICKY_REPORT_GRACE_MS) return false;
+			return !report.held.has(versionKey(version.diskId, version.id));
+		});
+		if (missing.length === 0) return [];
+		const revoked = new Set((await ensureHosts()).filter((host) => host.state === "revoked").map((host) => host.id));
+		// A copy elsewhere keeps it: one held, not one being fetched (which needs a copy held to finish) or deleted.
+		const elsewhere = (version: StoredStickyDiskVersion) => (holder: StoredDiskHolder) =>
+			holder.hostId !== version.hostId && holder.state === "held" && !revoked.has(holder.hostId);
+		const copies = new Map<string, StoredDiskHolder[]>();
+		const objectId = [...new Set(missing.map((version) => version.diskId))];
+		for (const holder of await store.diskHolders.list({ kind: "sticky" }, { objectId })) {
+			const key = versionKey(holder.objectId, holder.version);
+			copies.set(key, [...(copies.get(key) ?? []), holder]);
 		}
+		const dropped: StoredStickyDiskVersion[] = [];
+		for (const version of missing) {
+			if ((copies.get(versionKey(version.diskId, version.id)) ?? []).some(elsewhere(version))) continue;
+			// Checked again as it is forgotten: a host that records holding it meanwhile keeps it.
+			if (!(await store.stickyDiskWrites.forget(version.id, (latest) => latest.some(elsewhere(version))))) continue;
+			await diskHolders.forget("sticky", version.diskId, version.id);
+			dropped.push(version);
+		}
+		return dropped;
 	}
 
 	/**

@@ -1399,7 +1399,7 @@ describe.each(STORES)("sources and the sandboxes mounting them, stored $name", s
 			const claim = new Promise<void>((resolve) => {
 				claimed = resolve;
 			});
-			once(store.sandboxes, "list", async () => {
+			once(store, "sandboxesUsing", async () => {
 				claimed();
 				await counting;
 			});
@@ -1601,7 +1601,7 @@ describe.each(STORES)("sources and the sandboxes mounting them, stored $name", s
 		const claim = new Promise<void>((resolve) => {
 			claimed = resolve;
 		});
-		once(store.sandboxes, "list", async () => {
+		once(store, "sandboxesUsing", async () => {
 			claimed();
 			await counting;
 		});
