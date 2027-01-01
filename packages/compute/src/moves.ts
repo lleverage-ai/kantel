@@ -20,7 +20,7 @@ import { movesOf } from "./capabilities.ts";
 import type { SandboxClaim, SandboxClaims } from "./claims.ts";
 import type { Commands } from "./commands.ts";
 import type { Egress } from "./egress.ts";
-import type { EnvironmentSetup, Provisioning } from "./environment-setup.ts";
+import type { EnvironmentSetup } from "./environment-setup.ts";
 import { MOVED_ELSEWHERE } from "./evacuations.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
@@ -103,12 +103,17 @@ interface PlannedMove extends Pick<computeSchema.MoveSandboxBody, "hostId"> {
 	readonly from: string | undefined;
 }
 
-/** A move begun: its operation, the record as that left it, this gateway's claim, and the set-up due once it runs. */
+/** A move begun: its operation, the record as that left it, and this gateway's claim on it. */
 interface BegunMove {
 	readonly operationId: string;
 	readonly starting: StoredSandbox;
 	readonly claim: SandboxClaim;
-	readonly provisioning: Provisioning | undefined;
+}
+
+/** Who asked for a move. */
+interface Mover {
+	readonly principal: Principal;
+	readonly role: MemberRole;
 }
 
 type SentEgress = Awaited<ReturnType<Egress["egressFor"]>>;
@@ -255,11 +260,7 @@ export function createMoves(options: MovesOptions): Moves {
 	 * Begins a planned move, only while its sandbox is as it was read: its record with the move on it (`moveBegun`), and
 	 * this gateway's claim. Where its account has gone meanwhile the sandbox is put back, nothing sent.
 	 */
-	async function beginMove(
-		principal: Principal,
-		role: MemberRole,
-		{ current, hostId, from }: PlannedMove,
-	): Promise<BegunMove> {
+	async function beginMove(principal: Principal, { current, hostId, from }: PlannedMove): Promise<BegunMove> {
 		const operationId = randomId("mov");
 		const began = await transition(
 			current.id,
@@ -288,8 +289,7 @@ export function createMoves(options: MovesOptions): Moves {
 			if (from === undefined) {
 				await holdAccount(principal, starting.accountId, () => restoreMove(current.id, operationId));
 			}
-			const provisioning = await provisionedAgain(principal, role, starting, true);
-			return { operationId, starting, claim, provisioning };
+			return { operationId, starting, claim };
 		} catch (error) {
 			claim.end();
 			throw error;
@@ -414,7 +414,7 @@ export function createMoves(options: MovesOptions): Moves {
 	/**
 	 * Publishes move `operationId`'s sandbox, running on its new host, as a boot publishes one (`boot`): its egress
 	 * reconciled before it runs, a delete meanwhile destroying it. `egress` is what it was sent; absent (the sweep), what
-	 * its move says.
+	 * its move says. `by` is who asked; absent (the sweep), its set-up clones nothing.
 	 *
 	 * Restarted there, the memory its commands ran in is let go in that same write (`memoryDropped`), so a command another
 	 * gateway starts there is of the new generation. Those of the old one are killed straight after (`boot`), and by any
@@ -426,13 +426,14 @@ export function createMoves(options: MovesOptions): Moves {
 		operationId: string,
 		placement: Placement,
 		egress?: SentEgress,
+		by?: Mover,
 	): Promise<StoredSandbox | undefined> {
 		const latest = await store.sandboxes.get(sandboxId);
 		const moving = latest?.moving;
 		if (latest === undefined || moving?.operationId !== operationId) return latest;
 		const { kept, killedSaying } = movedMemory(moving);
 		if (kept) await sendPendingKills(latest, placement).catch(() => undefined);
-		return boot(latest, async () => placement, {
+		const committed = await boot(latest, async () => placement, {
 			sent: {
 				egressRevision: moving.egressRevision,
 				signingVersion: egress?.signingVersion ?? moving.signingVersion,
@@ -443,6 +444,22 @@ export function createMoves(options: MovesOptions): Moves {
 				...(killedSaying === undefined ? {} : droppedMemory(latest, killedSaying)),
 			}),
 		});
+		await setUp(committed, by);
+		return committed;
+	}
+
+	/**
+	 * Sets up what a sandbox running again is owed of its environments, as its record has it now: one attached as it moved
+	 * may not have been set up before its move stopped it. Their repositories are cloned only where `by` may.
+	 */
+	async function setUp(sandbox: StoredSandbox | undefined, by?: Mover): Promise<void> {
+		if (sandbox?.state !== "running" || (sandbox.pendingProvision?.length ?? 0) === 0) return;
+		try {
+			const may = by && (await provisionedAgain(by.principal, by.role, sandbox, true));
+			await provision(sandbox.id, may?.environments ?? []);
+		} catch {
+			// Owed still, for its next start.
+		}
 	}
 
 	/**
@@ -469,14 +486,11 @@ export function createMoves(options: MovesOptions): Moves {
 	): Promise<StoredSandbox> {
 		const current = await readToMove(principal, sandboxId);
 		const plan = await planMove(principal, role, current, body, from);
-		const begun = await beginMove(principal, role, plan);
-		const { operationId, starting, claim, provisioning } = begun;
+		const begun = await beginMove(principal, plan);
+		const { operationId, starting, claim } = begun;
 		const moving = async (): Promise<StoredSandbox> => {
 			const { placement, egress } = await sendMove(plan, begun);
-			const committed = await commitMove(sandboxId, operationId, placement, egress);
-			if (committed?.state === "running" && provisioning !== undefined) {
-				await provision(committed.id, provisioning.environments).catch(() => undefined);
-			}
+			const committed = await commitMove(sandboxId, operationId, placement, egress, { principal, role });
 			return committed ?? (await mustGetSandbox(sandboxId));
 		};
 		const work = track([sandboxId], () => claim.over(moving));
@@ -515,7 +529,7 @@ export function createMoves(options: MovesOptions): Moves {
 		// Stopped keeping its memory, for a move that kept it: resumed from that, its programs carrying on.
 		const resumes = moving !== undefined && movedMemory(moving).kept;
 		const egress = await bootEgressFor(again.accountId, again);
-		await boot(
+		const started = await boot(
 			again,
 			async () => {
 				if (hostId === undefined) throw new KantelError("unavailable", "The sandbox has no host to start on again");
@@ -532,6 +546,7 @@ export function createMoves(options: MovesOptions): Moves {
 			},
 			{ sent: { egressRevision: again.egressRevision, ...egress.signing }, publishing: startedAgain },
 		).catch(() => undefined);
+		await setUp(started);
 		// A boot that failed leaves it `error` with its move, which is undone: cleared, as the error leaves it.
 		await patchSandbox(sandboxId, (latest) =>
 			latest.moving?.operationId === operationId && latest.state === "error"

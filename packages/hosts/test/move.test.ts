@@ -1596,6 +1596,38 @@ describe("moving a sandbox with its memory", () => {
 			expect(sent?.params.revision).toBe(record?.egressRevision);
 			expect(a.sandboxes.has(sandbox.id)).toBe(false);
 		});
+
+		it.each([
+			["where it went", false],
+			["where it was, its move undone after it was stopped", true],
+		] as const)("sets up what the stop kept from being set up, %s", async (_where, undone) => {
+			const { api, a, b, sandbox, more, copied, moving, root } = await copying("another gateway");
+			const file = { path: "/home/user/.token", content: "abc" };
+			await root.setEnvironmentFile(more.id, file);
+			const written = (host: FakeHost) => host.calls.filter((call) => call.method === "sandbox.files.write").length;
+			// Its host stopping it: the file isn't written there, and is owed still.
+			a.refuse = (method) =>
+				method === "sandbox.files.write" ? { code: "unavailable", message: "it is stopping" } : undefined;
+			await root.attachSandboxEnvironment(sandbox.id, { environment: more.id });
+			await vi.waitFor(() => expect(written(a)).toBe(1));
+			a.refuse = undefined;
+			if (undone) {
+				b.refuse = (method, params) =>
+					method === "sandbox.import" && params.stage !== true
+						? { code: "unavailable", message: "no room" }
+						: undefined;
+			}
+			copied();
+			if (undone) await failure(moving);
+			else await moving;
+			expect([written(a), written(b)]).toEqual(undone ? [2, 0] : [1, 1]);
+			const record = await api.store.sandboxes.get(sandbox.id);
+			expect(record).toMatchObject({ state: "running", hostId: undone ? a.hostId : b.hostId });
+			expect(record?.pendingProvision).toBeUndefined();
+			// Started again where it was, it has the env it was attached with too.
+			const booted = a.calls.findLast((call) => call.method === boots);
+			if (undone) expect(booted?.params.env).toEqual({ MODE: "had", MORE: "attached" });
+		});
 	});
 
 	it("keeps its commands running when its memory goes, and ends them when it restarts", async () => {
