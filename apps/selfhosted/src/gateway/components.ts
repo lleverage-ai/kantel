@@ -30,7 +30,8 @@ import { createMemoryHostStore } from "@kantel/hosts/store";
 import { createMemoryIdentity } from "@kantel/identity/memory";
 import { createMemoryOtpStores, type OtpCodeStore, type SessionStore } from "@kantel/identity/otp";
 import type { GatewayCluster } from "./cluster.ts";
-import { type ComputeHostsConfig, gatewayHosts } from "./compute.ts";
+import { gatewayHosts } from "./compute.ts";
+import type { ComputeHostsConfig } from "./compute-config.ts";
 
 const BOOTSTRAP: CallContext = {
 	actor: { kind: "system", component: "selfhosted-bootstrap" },

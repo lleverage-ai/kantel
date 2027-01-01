@@ -5,9 +5,11 @@ import { personalAccountIdOf } from "../src/auth.ts";
 import type { SandboxBackend } from "../src/backend.ts";
 import type { ComputeApi } from "../src/http.ts";
 import { joinTokenSpender } from "../src/join-tokens.ts";
+import { SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
 import { type ComputeStore, createMemoryStore, fenceClosedAccounts } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
+import { refOf, sizedBackend } from "./snapshot-fixture.ts";
 import { STORES, sqlTimeout } from "./stores-fixture.ts";
 import { whole } from "./whole.ts";
 
@@ -264,6 +266,61 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 		await close(store, personal);
 		expect((await failure(ann.takeSnapshot(sandbox.id, {}))).code).toBe("conflict");
 		expect(await store.snapshots.list({ accountId: personal })).toEqual([]);
+	});
+
+	it("finishes while a snapshot's host is away, its bytes kept on record until they are deleted", async () => {
+		const store = await make();
+		const clock = { at: Date.UTC(2026, 0, 1) };
+		const { backend, failing, released } = sizedBackend();
+		const { api, ann } = setup(backend, { store, now: () => clock.at++ });
+		const personal = (await ann.getCaller()).accountId;
+		const sandbox = await ann.createSandbox({ type: "microvm", autoStopMinutes: null, wait: true });
+		const asked = await ann.saveSnapshot({ name: "by-hand", sandboxId: sandbox.id });
+		const late = await ann.saveSnapshot({ name: "late", description: "Mine", sandboxId: sandbox.id });
+		const refs = [await refOf(store, asked.id), await refOf(store, late.id)];
+		// Stored as the account closed: the deletion's first look doesn't see it.
+		const stored = await store.snapshots.get(late.id);
+		if (stored === undefined) throw new Error("no saved snapshot");
+		await store.snapshots.delete(late.id);
+		await ann.deleteSandbox(sandbox.id);
+		failing.deletes = true;
+		await ann.deleteSnapshot(asked.id);
+		await ann.deleteCaller();
+		await store.snapshots.put(stored);
+
+		clock.at += 60 * 60_000;
+		await finishDeletions(api, store);
+		expect(await store.accounts.get(personal)).toBeUndefined();
+		const owed = await store.snapshots.list({ accountId: personal });
+		expect(owed.map(({ id, state, ref }) => ({ id, state, ref }))).toEqual(
+			expect.arrayContaining([asked, late].map(({ id }, at) => ({ id, state: "deleting", ref: refs[at] }))),
+		);
+		// For their bytes alone: nothing their person wrote is kept.
+		const written = owed.flatMap(({ name, description, labels, createdBy }) => [name, description, labels, createdBy]);
+		expect(written.filter((each) => each !== undefined)).toEqual([]);
+
+		failing.deletes = false;
+		clock.at += 3 * SNAPSHOT_EXPIRY_EVERY_MS;
+		await api.service.sweep();
+		await api.service.idle();
+		expect(released).toEqual(expect.arrayContaining(refs));
+		expect(await store.snapshots.list({ accountId: personal })).toEqual([]);
+	});
+
+	it("keeps the bytes of a snapshot taken as its account closed on record while its host is away", async () => {
+		const store = await make();
+		const { backend, failing } = sizedBackend();
+		const { ann } = setup(backend, { store });
+		const personal = (await ann.getCaller()).accountId;
+		const sandbox = await ann.createSandbox({ type: "microvm", wait: true });
+		await close(store, personal);
+		failing.deletes = true;
+		expect((await failure(ann.takeSnapshot(sandbox.id, {}))).code).toBe("conflict");
+		expect((await failure(ann.saveSnapshot({ name: "one", sandboxId: sandbox.id }))).code).toBe("conflict");
+		expect((await store.snapshots.list({ accountId: personal })).map(({ state }) => state)).toEqual([
+			"deleting",
+			"deleting",
+		]);
 	});
 
 	it("takes out an event whose write was under way as its account closed and went", async () => {

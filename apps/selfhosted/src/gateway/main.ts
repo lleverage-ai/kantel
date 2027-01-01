@@ -51,7 +51,7 @@
 //                               `computeKey` in the bootstrap file. Sandboxes run on machines running kantel-host
 //                               (@kantel/hosts) wherever KANTEL_COMPUTE_PUBLIC_URL or KANTEL_PUBLIC_URL says where they
 //                               reach the gateway, else on the stub; KANTEL_COMPUTE_BACKEND=stub picks the stub. The
-//                               other settings are in compute.ts
+//                               other settings are in compute-config.ts
 //   KANTEL_REPLICA_URL          with hosts and a database, where other gateway replicas over the database reach this
 //                               one (cluster.ts), such as http://10.0.3.7:8080; default this machine's first
 //                               non-loopback IPv4 address on PORT. Several replicas may run behind one load balancer:
@@ -74,7 +74,8 @@ import { oauthClientsFromEnv } from "@kantel/identity/oauth";
 import { kantelSessionProvider } from "@kantel/identity/otp";
 import { replicaUrl } from "./cluster.ts";
 import { type Bootstrap, bootstrap, createGatewayComponents } from "./components.ts";
-import { computeConfig, computeInvites, gatewayCompute, gatewayRelay, withHostUpgrades } from "./compute.ts";
+import { computeInvites, gatewayCompute, gatewayRelay, withHostUpgrades } from "./compute.ts";
+import { computeConfig } from "./compute-config.ts";
 import {
 	createDurableGatewayComponents,
 	DATABASE_CONNECTIONS,
