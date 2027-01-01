@@ -1368,6 +1368,7 @@ describe("disk holders", () => {
 				snapshot: [x, y].map((objectId) => ({ objectId, versions: [{ version: "disk", mapDigest: DIGEST }] })),
 			},
 		});
+		await tom.api.service.idle();
 		// host_b, which lets the account keep 5 GB, was asked for x's copy 4 hours ago and has been fetching it since.
 		await tom.api.store.hosts.update("host_b", (host) => ({ ...host, savedSnapshotBytesLimit: 5 * GB }));
 		await tom.api.store.diskHolders.put({

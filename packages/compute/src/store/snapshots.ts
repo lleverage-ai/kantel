@@ -2,6 +2,7 @@
 import type { computeSchema } from "@kantel/api";
 import type { SnapshotMadeOn } from "../backend.ts";
 import type { Collection, NewestCursor, NewestPage } from "./collection.ts";
+import type { StoredDiskHolder } from "./disk-holders.ts";
 import { type MemoryTable, newestPage, recordsOf } from "./memory.ts";
 import { neverPlaced, type StoredSandbox } from "./sandboxes.ts";
 
@@ -45,6 +46,28 @@ export type StoredSnapshot = Omit<computeSchema.Snapshot, "base" | "hosts" | "sa
 /** The fields of a saved snapshot `diskView` needs to attribute a host's snapshot bytes. */
 export type SavedSnapshotDisk = Pick<StoredSnapshot, "hostId" | "sandboxId" | "sandboxType" | "sizeBytes"> & {
 	readonly ref: string;
+};
+
+/** What of a saved snapshot, and of each host with its disk, its copies are counted by (`snapshot-copies.ts`). */
+export const COUNTED_SNAPSHOT_FIELDS = [
+	"id",
+	"ref",
+	"accountId",
+	"sandboxId",
+	"hostId",
+	"poolId",
+	"sizeBytes",
+	"fullSizeBytes",
+] as const satisfies readonly (keyof StoredSnapshot)[];
+export const COUNTED_HOLDER_FIELDS = [
+	"hostId",
+	"state",
+	"since",
+] as const satisfies readonly (keyof StoredDiskHolder)[];
+export type CountedHolder = Pick<StoredDiskHolder, (typeof COUNTED_HOLDER_FIELDS)[number]>;
+export type CountedSnapshot = Pick<StoredSnapshot, (typeof COUNTED_SNAPSHOT_FIELDS)[number]> & {
+	readonly ref: string;
+	readonly holders: readonly CountedHolder[];
 };
 
 /** What of its account's ready saved snapshots a save under a name turns on. */
@@ -110,6 +133,13 @@ export interface SnapshotsStore {
 	 * once rather than once per host.
 	 */
 	listSavedSnapshotsForDisk(): Promise<SavedSnapshotDisk[]>;
+	/** A page of the ready saved snapshots with their disks' holders, oldest first from `after`, and where the next begins. */
+	countedSnapshotsPage(page: {
+		readonly limit: number;
+		readonly after?: number;
+	}): Promise<{ readonly items: readonly CountedSnapshot[]; readonly next?: number }>;
+	/** The same of all an account's saved snapshots with a `ref`, but those being deleted. */
+	countedSnapshotsOf(accountId: string): Promise<readonly CountedSnapshot[]>;
 	/**
 	 * Ready automatic snapshots whose `expiresAt` is at or before `at`, oldest first, filtered in SQL so an expiry pass
 	 * with nothing due reads no rows out of the store.
@@ -175,11 +205,28 @@ export function sandboxSnapshotDependencies(
 	].filter((id) => id !== undefined);
 }
 
+/** `record` with no more than `fields`, those it has. */
+const only = <T extends object, K extends keyof T>(record: T, fields: readonly K[]): Pick<T, K> =>
+	Object.fromEntries(fields.flatMap((name) => (record[name] === undefined ? [] : [[name, record[name]]]))) as Pick<
+		T,
+		K
+	>;
+
 /** `SnapshotsStore` over memory tables. */
 export function memorySnapshots(
 	snapshots: MemoryTable<StoredSnapshot>,
 	sandboxes: MemoryTable<StoredSandbox>,
+	diskHolders: MemoryTable<StoredDiskHolder>,
 ): SnapshotsStore {
+	const counted = (asked: (record: StoredSnapshot, seq: number) => boolean) =>
+		snapshots.entries().flatMap(({ record, seq }) => {
+			const { ref } = record;
+			if (record.kind !== "saved" || ref === undefined || !asked(record, seq)) return [];
+			const holders = recordsOf(diskHolders)
+				.filter((holder) => holder.kind === "snapshot" && holder.version === "disk" && holder.ref === ref)
+				.map((holder) => only(holder, COUNTED_HOLDER_FIELDS));
+			return [{ seq, record: structuredClone({ ...only(record, COUNTED_SNAPSHOT_FIELDS), ref, holders }) }];
+		});
 	const savedForName = (accountId: string, name: string | undefined): SavedForName => {
 		const saved = recordsOf(snapshots).filter(
 			(record) => record.accountId === accountId && record.kind === "saved" && record.state === "ready",
@@ -249,6 +296,13 @@ export function memorySnapshots(
 			}
 			return found;
 		},
+		async countedSnapshotsPage({ limit, after = 0 }) {
+			const page = counted((record, seq) => record.state === "ready" && seq > after).slice(0, limit);
+			const next = page.length === limit ? page.at(-1)?.seq : undefined;
+			return { items: page.map(({ record }) => record), ...(next === undefined ? {} : { next }) };
+		},
+		countedSnapshotsOf: async (accountId) =>
+			counted((record) => record.accountId === accountId && record.state !== "deleting").map(({ record }) => record),
 		async listExpiredAutomaticSnapshots(at) {
 			const found: StoredSnapshot[] = [];
 			for (const { record } of snapshots.entries()) {

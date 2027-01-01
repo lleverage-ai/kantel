@@ -2043,12 +2043,13 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 					sql.startsWith("SELECT data FROM compute_api_records WHERE kind = ? AND id = ?") && params[0] === "sandboxes",
 			);
 			expect(singleSandboxGets).toHaveLength(0);
-			// Saved snapshots read once (not twice) by keepEverySnapshotsCopies (excluding expireSnapshots's creating check).
+			// Saved snapshots are read as a page, then with the account's allowance, before the copies are claimed and after,
+			// however many are claimed (excluding expireSnapshots's creating check).
 			const savedLists = observed.filter(
 				({ sql, params }) =>
 					sql.includes("kind = 'snapshots'") && params.includes("saved") && !params.includes("creating"),
 			);
-			expect(savedLists).toHaveLength(1);
+			expect(savedLists).toHaveLength(3);
 		},
 	);
 

@@ -24,7 +24,8 @@ export type StoredProxy = computeSchema.ProxySettings & {
  * A deployment-wide setting, by name: `publicUrl`, where hosts reach the control plane, ahead of the deployment's own,
  * as a super-admin changed it in the console; `bundleStore`, the mark the first gateway to keep a bundle left in its
  * bundle store, which any gateway's must hold for it to keep, serve or remove bundles' bytes (`BundleBlobStore.mark`);
- * `sealKeys`, the IDs of the secrets keys that may have sealed a stored value (`resealing.ts`).
+ * `sealKeys`, the IDs of the secrets keys that may have sealed a stored value (`resealing.ts`); `snapshotCopies`, when a
+ * gateway last began a pass over every saved snapshot's copies (`updatedAt`; `snapshot-copy-keeping.ts`).
  */
 export interface StoredSetting {
 	/**
@@ -34,7 +35,7 @@ export interface StoredSetting {
 	 * write (`update`); once `next.from` has passed it is the key that signs and the one before it is retired, whether or
 	 * not a later write has moved them into `value` and `retired` yet (`../disk-holders.ts`).
 	 */
-	readonly id: "publicUrl" | "bundleStore" | "grantKey" | "sealKeys";
+	readonly id: "publicUrl" | "bundleStore" | "grantKey" | "sealKeys" | "snapshotCopies";
 	readonly value: string;
 	/** A value kept sealed beside `value`: the grant key's private key. */
 	readonly sealed?: SealedValue;

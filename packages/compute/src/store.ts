@@ -131,7 +131,13 @@ export {
 	UNLISTED_SANDBOX_FIELDS,
 } from "./store/sandboxes.ts";
 export type { StoredProxy, StoredSetting, StoredTelemetry } from "./store/settings.ts";
-export type { SavedForName, SavedSnapshotDisk, StoredSnapshot } from "./store/snapshots.ts";
+export type {
+	CountedHolder,
+	CountedSnapshot,
+	SavedForName,
+	SavedSnapshotDisk,
+	StoredSnapshot,
+} from "./store/snapshots.ts";
 export {
 	STICKY_PREFETCH_MS,
 	STICKY_RAN_EVERY_MS,
@@ -244,7 +250,7 @@ export function createMemoryStore(): ComputeStore {
 		...memoryEvents(events, eventOutbox, putEvent),
 		...memoryWebhooks(webhooks, deliveries),
 		...memoryCommands(commands),
-		...memorySnapshots(snapshots, sandboxes),
+		...memorySnapshots(snapshots, sandboxes, diskHolders),
 		...memoryEgress(egress, sandboxes),
 		...memoryTemplates(),
 		...memoryStickyDisks(stickyDiskVersions, diskHolders),

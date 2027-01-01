@@ -202,8 +202,9 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 
 		recordHoldings: async (hostId, at, report) => {
 			// A save its host has mapped, or a copy one has fetched: its copies are counted now, so a second is asked for at once.
-			const held = (ref: string) => keepGoing(keepCopiesOf(ref), "snapshot-copies");
-			const changed = await diskHolders.recordHoldings(hostId, at, report, held);
+			const held: string[] = [];
+			const changed = await diskHolders.recordHoldings(hostId, at, report, (ref) => held.push(ref));
+			if (held.length > 0) keepGoing(keepCopiesOf(held), "snapshot-copies");
 			if (changed && (report.objects?.template !== undefined || report.objects?.rootfs !== undefined)) {
 				templates.markDirty();
 			}
