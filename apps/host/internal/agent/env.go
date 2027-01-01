@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -131,17 +132,7 @@ func writeGuestEnv(ctx context.Context, t Tier, sandboxID string, env map[string
 // with the call (a cancelled call would leave it running unordered): it runs to its own end, up to fencedWriteTimeout,
 // with the path's lock held, so the next write of the path waits for it.
 func (h *Host) fencedWrite(ctx context.Context, t Tier, p proto.FileParams, data []byte) (map[string]bool, error) {
-	key := p.SandboxID + "\x00" + p.Path
-	h.fences.mu.Lock()
-	if h.fences.byPath == nil {
-		h.fences.byPath = map[string]*fence{}
-	}
-	f := h.fences.byPath[key]
-	if f == nil {
-		f = &fence{}
-		h.fences.byPath[key] = f
-	}
-	h.fences.mu.Unlock()
+	f := h.fences.of(p.SandboxID, p.Path)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if p.Fence < f.highest {
@@ -160,7 +151,12 @@ func (h *Host) fencedWrite(ctx context.Context, t Tier, p proto.FileParams, data
 // is at most 1 MiB, so this is far past any healthy write.
 const fencedWriteTimeout = 2 * time.Minute
 
-// writeFences are the fences of the paths written with one, by sandbox and path.
+// fencesKept is how long a fence is kept after a write last asked for it. Kantel sends no write of a set-up that began
+// over a day ago (SET_UP_WRITES_MS in packages/compute/src/environment-setup.ts), and one sent before then has come
+// within endedAdmissionsKept, or never will.
+const fencesKept = 24*time.Hour + endedAdmissionsKept
+
+// writeFences are the fences of the paths lately written with one, by sandbox and path.
 type writeFences struct {
 	mu     sync.Mutex
 	byPath map[string]*fence
@@ -170,4 +166,26 @@ type writeFences struct {
 type fence struct {
 	mu      sync.Mutex
 	highest int64
+	// asked is when a write last asked for it, under writeFences.mu.
+	asked time.Time
+}
+
+// of is the fence of a sandbox's path. One that no write has asked for in fencesKept is let go of, its sandbox
+// here or not: no write is under way with it, nor is an older one still to come.
+func (w *writeFences) of(sandboxID, path string) *fence {
+	now := time.Now()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	maps.DeleteFunc(w.byPath, func(_ string, f *fence) bool { return now.Sub(f.asked) > fencesKept })
+	if w.byPath == nil {
+		w.byPath = map[string]*fence{}
+	}
+	key := sandboxID + "\x00" + path
+	f := w.byPath[key]
+	if f == nil {
+		f = &fence{}
+		w.byPath[key] = f
+	}
+	f.asked = now
+	return f
 }

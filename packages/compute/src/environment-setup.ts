@@ -23,6 +23,11 @@ export interface Provisioning {
 }
 /** How long a repository's clone may take when a sandbox starts. */
 const CLONE_TIMEOUT_MS = 10 * 60_000;
+/**
+ * How long after it began a set-up may still write a file, however long its clones take. The host forgets a path's fence
+ * once no write has come for longer than this (`fencesKept` in apps/host/internal/agent/env.go).
+ */
+export const SET_UP_WRITES_MS = 24 * 60 * 60_000;
 
 /** `pendingProvision` without an environment's own set-up (its files and repositories). */
 export const pendingWithout = (
@@ -49,6 +54,7 @@ export interface EnvironmentSetupOptions {
 	readonly records: Pick<SandboxRecords, "patchSandbox">;
 	readonly egress: Pick<Egress, "environmentsOf" | "resolved">;
 	readonly emit: Events["emit"];
+	readonly now: () => number;
 }
 
 export interface EnvironmentSetup {
@@ -66,7 +72,7 @@ export interface EnvironmentSetup {
 }
 
 export function createEnvironmentSetup(options: EnvironmentSetupOptions): EnvironmentSetup {
-	const { backend, requireSealer, emit } = options;
+	const { backend, requireSealer, emit, now } = options;
 	const { patchSandbox } = options.records;
 	const { environmentsOf, resolved } = options.egress;
 
@@ -87,6 +93,7 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 	 * another environment waits for a set-up that may.
 	 */
 	async function provision(sandboxId: string, authorised: readonly StoredEnvironment[]): Promise<void> {
+		const began = now();
 		const fenced = await patchSandbox(sandboxId, (latest) =>
 			latest.state === "running" && (latest.pendingProvision?.length ?? 0) > 0
 				? { ...latest, provisionFence: (latest.provisionFence ?? 0) + 1 }
@@ -116,6 +123,12 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 			environment: StoredEnvironment;
 			item: StoredEnvironmentFile;
 		}) => {
+			if (now() - began >= SET_UP_WRITES_MS) {
+				await degraded(
+					`${label(environment)} secret file ${file.path} wasn't written: the set-up took too long. It is written the next time the sandbox starts`,
+				);
+				return false;
+			}
 			let bytes: Uint8Array;
 			try {
 				bytes = await requireSealer().open(file.sealed, fileAad(environment.id, file.path));
