@@ -40,6 +40,39 @@ gateway always serves it, and its console runs on it.
 - Costs come from `PLACEHOLDER_RATES` until a deployment sets its own prices (`rates`). Until then `getSandboxShapes`
   answers no `rates`, and the CLI and console show no cost.
 
+## Where things are
+
+`src/service.ts` makes each part, gives them each other and joins their routes. Each file's header says what it decides
+and what it leaves to others. A `*-outcomes.ts` or `*-plan.ts` only decides: it changes nothing, and the file beside it
+carries out what it says.
+
+| Subject | Decides | Serves the routes |
+| --- | --- | --- |
+| Making and forking a sandbox | `create-plan.ts`, `machine.ts`, `shapes.ts` | `creates.ts` |
+| Starting, resuming, recovering | `boots.ts`, `boot-outcomes.ts` | `starts.ts` |
+| Stopping, pausing, deleting | `stops.ts`, `stop-outcomes.ts` | `stop-routes.ts` |
+| Moving to another host | `moves.ts` | `moves.ts` |
+| Upgrading an isolate | `upgrade-plan.ts` | `upgrades.ts` |
+| A lost host's sandboxes | `lost-hosts.ts`, `losses.ts`, `recreations.ts` | none |
+| What is due, and what a gateway left part way | `due.ts`, `sweep.ts`, `claims.ts` | none |
+| A sandbox's record, who may reach it, what to do next | `sandbox-records.ts`, `store/sandbox-rules.ts`, `sandbox-access.ts`, `next-step.ts` | `sandbox-routes.ts` |
+| Commands | `command-runs.ts`, `command-ends.ts`, `command-kills.ts` | `command-routes.ts` |
+| Files, processes, ports, SSH, desktop, browser | `guest-calls.ts` | `guest-calls.ts`, `file-urls.ts` |
+| Snapshots | `snapshot-outcomes.ts`, `snapshot-copies.ts`, `snapshot-expiry.ts` | `snapshots.ts` |
+| Egress and Git signing | `egress-resolution.ts`, `egress-enforcement.ts`, `egress-delivery.ts` | `egress-routes.ts`, `proxy-settings.ts` |
+| Environments | `environment-resolution.ts`, `environment-forms.ts`, `environment-setup.ts` | `environment-routes.ts`, `environment-contents.ts`, `environment-git-signing.ts`, `sandbox-environments.ts` |
+| Hosts | `host-eligibility.ts`, `host-access.ts`, `host-registry.ts` | `host-admin.ts`, `evacuations.ts` |
+| What hosts report and ask | `host-reports.ts`, `host-answers.ts` | none: over the host's link |
+| Pools | `placement-pools.ts`, `host-pool-moves.ts` | `pools.ts` |
+| Accounts, members, invites | `account-fence.ts`, `account-deletion.ts` | `accounts.ts` |
+| Who is calling, API keys, device login | `auth.ts` | `credentials.ts`, `caller.ts` |
+| Events, webhooks, telemetry | `webhooks.ts`, `telemetry.ts` | `events.ts` |
+| Usage and cost | `usage-ticks.ts`, `usage-arithmetic.ts` | `usage-readings.ts` |
+| Sticky disks, and which hosts hold what | `holdings-outcomes.ts`, `disk-locate.ts` | `sticky-disks.ts` |
+| Mounts | `mount-sources.ts`, `mount-statuses.ts` | `mounts-service.ts`, `bundle-records.ts`, `bucket-sources.ts`, `archives.ts` |
+| Templates and base images | `template-specs.ts`, `template-starts.ts`, `template-cache.ts`, `base-status.ts` | `template-routes.ts`, `image-patching.ts` |
+| GitHub runners | `runner-plan.ts`, `runner-room.ts`, `runner-life.ts` | `runner-integrations.ts`, `runner-webhooks.ts` |
+
 ## A local server
 
 ```sh
@@ -52,5 +85,5 @@ and prints `KANTEL_URL=…` and `KANTEL_API_KEY=ksk_…` (`KANTEL_COMPUTE_BOOTST
 
 ```sh
 kantel login --url http://127.0.0.1:58190 --key ksk_…
-kantel sandbox create
+kantel new
 ```
