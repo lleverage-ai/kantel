@@ -15,6 +15,7 @@ import type {
 	SandboxEgress,
 } from "../compute-model.ts";
 import type { EgressOverview, EgressRule, RuleScope } from "./egress-overview.ts";
+import { ATTEMPTS, changeGrants, type GrantsChange, isConflict } from "./grants-write.ts";
 
 export type EgressSettingsSources = Pick<ComputeSource, "proxy" | "environments" | "sandboxes" | "egress">;
 
@@ -46,28 +47,6 @@ export interface EgressEditorOptions {
 }
 
 export const BUSY_TEXT = "Another change is still being saved. Try again when it finishes.";
-
-/** How many times a change is made on a fresh read when Kantel says what it changes changed since: the CLI's too. */
-const ATTEMPTS = 3;
-
-const isConflict = (error: unknown): boolean =>
-	typeof error === "object" && error !== null && (error as { readonly code?: unknown }).code === "conflict";
-
-/** Writes from `grants`, the grants as read; on `conflict`, reads them again and writes again, up to ATTEMPTS. */
-async function asRead<T>(
-	grants: readonly EgressGrant[],
-	reread: () => Promise<readonly EgressGrant[]>,
-	write: (grants: readonly EgressGrant[]) => Promise<T>,
-): Promise<T> {
-	for (let attempt = 1; ; attempt++) {
-		try {
-			return await write(grants);
-		} catch (error) {
-			if (attempt >= ATTEMPTS || !isConflict(error)) throw error;
-		}
-		grants = await reread();
-	}
-}
 
 export class EgressEditor {
 	#current: EgressOverview;
@@ -208,24 +187,22 @@ export class EgressEditor {
 		);
 	}
 
-	/**
-	 * Replaces an environment's or a sandbox's grants with `next` of the newest ones, sent with those as `expected`. On
-	 * `conflict` someone changed them since: `next` is made again on a fresh read of them.
-	 */
+	/** Replaces an environment's or a sandbox's grants with `next` of the newest ones (`changeGrants`). */
 	#replaceGrants(
 		what: string,
 		scope: Exclude<RuleScope, { kind: "account" }>,
-		next: (grants: readonly EgressGrant[]) => readonly EgressGrant[],
+		next: GrantsChange,
 	): Promise<ChangeResult> {
 		const { source } = this.#options;
 		if (scope.kind === "environment") {
 			return this.#run(
 				what,
 				() =>
-					asRead(
+					changeGrants(
 						this.#current.environments?.find((env) => env.id === scope.id)?.grants ?? [],
-						async () => (await source.environments.get(scope.id)).grants,
-						(grants) => source.environments.setGrants(scope.id, next(grants), grants),
+						next,
+						() => source.environments.get(scope.id),
+						(grants, expected) => source.environments.setGrants(scope.id, grants, expected),
 					),
 				withEnvironment,
 			);
@@ -233,10 +210,11 @@ export class EgressEditor {
 		return this.#run(
 			what,
 			() =>
-				asRead(
+				changeGrants(
 					this.#current.sandboxes?.find((box) => box.id === scope.id)?.grants ?? [],
-					async () => (await source.egress.get(scope.id)).grants,
-					(grants) => source.egress.setGrants(scope.id, next(grants), grants),
+					next,
+					() => source.egress.get(scope.id),
+					(grants, expected) => source.egress.setGrants(scope.id, grants, expected),
 				),
 			withSandbox,
 		);

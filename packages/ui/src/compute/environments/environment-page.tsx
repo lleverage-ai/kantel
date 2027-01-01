@@ -18,6 +18,7 @@ import type {
 	EnvironmentVariable,
 } from "../compute-model.ts";
 import { inspectedHosts } from "../egress/egress-rules.ts";
+import { changeGrants } from "../egress/grants-write.ts";
 import { GrantsSection } from "../grants-section.tsx";
 import { type OpenAccount, OtherAccount } from "../other-account.tsx";
 import { BackLink, SaidNotice, useSaid } from "../page-top.tsx";
@@ -217,7 +218,17 @@ export function EnvironmentPage({
 					inspected.length === 0 ? "" : ` The proxy decrypts HTTPS only to ${inspected.join(", ")}.`
 				}`}
 				grants={env.grants}
-				onSave={(grants) => apply(source.setGrants(env.id, grants), "Saved the grants.")}
+				onSave={(next) =>
+					apply(
+						changeGrants(
+							env.grants,
+							next,
+							() => source.get(env.id),
+							(grants, expected) => source.setGrants(env.id, grants, expected),
+						),
+						"Saved the grants.",
+					)
+				}
 			/>
 
 			<EnvironmentDialogs

@@ -20,6 +20,7 @@ import { AccountLog } from "./account-egress-log.tsx";
 import { ALL_EGRESS, type EgressLogFilter } from "./egress-filters.ts";
 import type { ProtectedVariableRow } from "./egress-overview.ts";
 import { bindingText } from "./egress-rules.ts";
+import { changeGrants } from "./grants-write.ts";
 
 export interface EgressPageProps {
 	readonly source: EgressSource;
@@ -266,7 +267,16 @@ export function EgressPage({
 				{...(inheritedFrom === undefined ? {} : { inheritedFrom })}
 				{...(allowing === undefined ? {} : { allowing })}
 				onAllowed={() => setAllowing(undefined)}
-				onSave={async (grants) => setSaved(await source.setGrants(egress.sandboxId, grants))}
+				onSave={async (next) =>
+					setSaved(
+						await changeGrants(
+							egress.grants,
+							next,
+							() => source.get(egress.sandboxId),
+							(grants, expected) => source.setGrants(egress.sandboxId, grants, expected),
+						),
+					)
+				}
 			/>
 		</div>
 	);
