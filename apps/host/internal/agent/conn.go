@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -148,6 +149,9 @@ func (r *reconnects) next(now time.Time, reset, welcomed bool, jitter func(n int
 func (h *Host) Run(ctx context.Context, update Updater) error {
 	if h.cfg.ControlPlane == "" || h.cfg.Credential == "" {
 		return errors.New("not registered: run `kantel-host join`")
+	}
+	if h.signingLog != nil {
+		h.signingLog.keepIn(filepath.Join(h.cfg.Root, "signing-decisions.jsonl"))
 	}
 	// Usage samples go out on whichever connection is up, and wait (a bounded few) while none is.
 	runCtx, stop := context.WithCancel(ctx)

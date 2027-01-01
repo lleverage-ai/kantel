@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -572,6 +573,12 @@ func TestSigningDecisionsLostWithAConnectionComeAgainOnTheNext(t *testing.T) {
 	h.version = "test"
 	h.signingLog = newSigningBatcher(h.operations.run(), h.signingLink, h.sendSigning, h.log)
 	h.signingLog.interval = 20 * time.Millisecond
+	// An earlier run of the host went before Kantel had stored this one.
+	earlier := newSigningWire(true).batcher()
+	earlier.named = "earlier"
+	earlier.keepIn(filepath.Join(h.cfg.Root, "signing-decisions.jsonl"))
+	earlier.add(proto.SigningRecord{SandboxID: "sbx_0", Allowed: true})
+	earlier.close()
 	go h.signingLog.run()
 	t.Cleanup(h.signingLog.close)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -595,7 +602,7 @@ func TestSigningDecisionsLostWithAConnectionComeAgainOnTheNext(t *testing.T) {
 		}
 	}
 	lost, stored := next(), next()
-	if len(lost.Signing) != 1 || lost.Signing[0].ID == "" || !slices.Equal(ids(lost), ids(stored)) {
+	if len(lost.Signing) != 2 || !slices.Contains(ids(lost), "earlier-1") || !slices.Equal(ids(lost), ids(stored)) {
 		t.Fatalf("carried %+v, then %+v", lost, stored)
 	}
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
