@@ -225,7 +225,7 @@ func TestLogsFollowsTheNewestCommand(t *testing.T) {
 	eq(t, "json stderr", r.Stderr, "")
 
 	none := run(t, []string{"logs", "sbx_test1"}, opts{routes: routes{commandList: func(call) any { return map[string]any{"items": []any{}} }}})
-	eq(t, "none exit", none.Code, 1)
+	eq(t, "none exit", none.Code, 125)
 	contains(t, "none", none.Stderr, "sbx_test1 has run no commands yet\nRun one with: kantel exec sbx_test1 -- <command>")
 }
 

@@ -9,12 +9,14 @@ import (
 )
 
 // The exit codes kantel and kantel-admin keep to: 0 it worked, 1 it failed, 2 it was used wrongly (nothing was done),
-// 4 it needs a credential that works. exec and attach exit with the command's own code instead.
+// 4 it needs a credential that works. A command that exits with the code of one it ran or follows (Command.PassesCode)
+// exits 125 for any failure of its own, as docker run does, so that isn't taken for the other's.
 const (
 	ExitOK     = 0
 	ExitFailed = 1
 	ExitUsage  = 2
 	ExitSignIn = 4
+	ExitOwn    = 125
 )
 
 // Error is a failure the CLI reports as `<program>: <message>`, with a code a script can test and a hint.

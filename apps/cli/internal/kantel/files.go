@@ -62,6 +62,9 @@ var outputFlags = []cli.Flag{
 const outputFlagsDetails = "--no-follow exits with the code of a command that has ended, and 0 for one still running, which it says on\n" +
 	"stderr. For a script, --no-follow --json has its state and exitCode."
 
+// always is the PassesCode of a command that always exits with the code of the one it follows.
+func always(*cli.Context) bool { return true }
+
 func outputOptions(c *cli.Context) (followOptions, error) {
 	tail, err := Whole(c, "tail", 0)
 	if err == nil && tail != nil && c.JSON {
@@ -97,7 +100,9 @@ func attachCommand() *cli.Command {
 		Args:    commandArgs,
 		Flags:   outputFlags,
 		Details: "Ctrl-C stops following; the command carries on. Its output from the start, or its last lines with --tail, is\n" +
-			"printed first.\n\n" + outputFlagsDetails,
+			"printed first. It exits 125 for a failure of kantel's own, such as an unknown command or no connection.\n\n" +
+			outputFlagsDetails,
+		PassesCode: always,
 		Run: func(c *cli.Context) error {
 			o, err := outputOptions(c)
 			if err != nil {
@@ -119,7 +124,9 @@ func logsCommand() *cli.Command {
 		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "command", Optional: true}},
 		Flags:   outputFlags,
 		Details: "kantel ps lists a sandbox's commands. As kantel attach does, it prints the output from the start and exits with the\n" +
-			"command's code; Ctrl-C stops following, and the command carries on.\n\n" + outputFlagsDetails,
+			"command's code, or 125 for a failure of kantel's own; Ctrl-C stops following, and the command carries on.\n\n" +
+			outputFlagsDetails,
+		PassesCode: always,
 		Examples: []cli.Example{
 			{What: "What the newest command has written, and what it writes next", Line: "kantel logs sbx_4kq9x2mt"},
 			{What: "Its last 50 lines, without waiting for more", Line: "kantel logs sbx_4kq9x2mt --tail 50 --no-follow"},

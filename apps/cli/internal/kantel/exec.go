@@ -17,7 +17,8 @@ import (
 	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
 )
 
-// exitCodeOf is the exit code kantel exits with for a command: its own, 124 when it timed out, 137 when killed.
+// exitCodeOf is the exit code kantel exits with for a command: its own, 124 when it timed out, 137 when killed, and
+// kantel's own for a failure where it ended with none.
 func exitCodeOf(command *api.Command) int {
 	switch {
 	case command.State == api.CommandStateTimedOut:
@@ -29,7 +30,7 @@ func exitCodeOf(command *api.Command) int {
 	case command.State == api.CommandStateRunning:
 		return 0
 	}
-	return 1
+	return cli.ExitOwn
 }
 
 // exitWith ends a command with code.
@@ -113,8 +114,9 @@ func execCommand() *cli.Command {
 		Details: "One word is a shell command line: kantel exec <sandbox> 'make && make test'. Several are a command and its\n" +
 			"arguments, quoted for the shell; put them after -- when they have flags of their own:\n" +
 			"kantel exec <sandbox> -- ls -la. Its stdout and stderr come out on ours, and kantel exits with its exit\n" +
-			"code (124 when it timed out). Its output comes as it is written, and kantel follows it on through a\n" +
-			"reconnect; if it can't reach Kantel for two minutes it prints the command's ID and how to attach.\n" +
+			"code (124 when it timed out), or 125 for a failure of kantel's own: a stopped sandbox, an unknown name, no\n" +
+			"connection. Its output comes as it is written, and kantel follows it on through a reconnect; if it can't\n" +
+			"reach Kantel for two minutes it prints the command's ID and how to attach.\n" +
 			"Ctrl+C ends the command in the sandbox too, as does closing the terminal. If kantel can't say so (this\n" +
 			"computer sleeps or loses its connection), the command runs on until it ends or its sandbox stops: kantel\n" +
 			"ps <sandbox> lists it, and kantel kill ends it.\n" +
@@ -124,6 +126,11 @@ func execCommand() *cli.Command {
 			{What: "A command with flags of its own, after --", Line: "kantel exec sbx_4kq9x2mt --cwd my-app -- npm run lint -- --fix"},
 			{What: "A dev server, left running; attach follows it", Line: "kantel exec sbx_4kq9x2mt -d -- npm run dev"},
 			{What: "Tests that may hang, killed after five minutes", Line: "kantel exec sbx_4kq9x2mt --timeout 5m -- npm test"},
+		},
+		PassesCode: func(c *cli.Context) bool {
+			_, status := c.Str("status")
+			_, kill := c.Str("kill")
+			return !status && !kill
 		},
 		Run: runExec,
 	}

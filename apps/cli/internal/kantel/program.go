@@ -83,6 +83,8 @@ func Program() *cli.Program {
 			cli.ExitFailed: "it failed: the error's code says why",
 			cli.ExitUsage:  "it was used wrongly, and did nothing",
 			cli.ExitSignIn: "it needs a credential that works: kantel login, or KANTEL_API_KEY",
+			cli.ExitOwn: "exec, attach, logs or ssh -- <command> failed itself, in any of the ways above: otherwise they " +
+				"exit with the command's own code (124 when it timed out)",
 		},
 		Hint:    Hint,
 		Prepare: nameSandboxes,
@@ -126,7 +128,8 @@ func Program() *cli.Program {
 		"<sandbox> is a sandbox's ID, or its name where only one in the account has it.",
 		`Aliases: ls for list, rm for delete. "kantel help <command>" shows a command's flags and examples.`,
 		"kantel help --json describes every command for a script or an agent; kantel completion sets up your shell.",
-		"Exit codes: 0 it worked, 1 it failed, 2 it was used wrongly, 4 it needs kantel login.",
+		"Exit codes: 0 it worked, 1 it failed, 2 it was used wrongly, 4 it needs kantel login. exec, attach, logs and",
+		"ssh -- <command> exit with the command's own code, or 125 for a failure of kantel's own.",
 		"Operators of a self-hosted Kantel (install, upgrade, hosts): kantel-admin help.",
 		"kantel says when a newer release is out (kantel update installs it); KANTEL_NO_UPDATE_NOTIFIER=1 turns that off.",
 	}

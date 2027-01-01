@@ -246,7 +246,7 @@ func TestSSHWantsItsCommandAfterDashesAndPrintTakesNone(t *testing.T) {
 	eq(t, "extra exit", r.Code, 2)
 	contains(t, "extra", r.Stderr, "after --")
 	r = run(t, []string{"ssh", "sbx_4kq9x2mt", "--print", "--", "uname"}, opts{routes: sshRoutes})
-	eq(t, "both exit", r.Code, 2)
+	eq(t, "both exit", r.Code, 125)
 	contains(t, "both", r.Stderr, "--print")
 	eq(t, "calls", len(r.Calls), 0)
 }

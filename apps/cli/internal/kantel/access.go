@@ -202,6 +202,7 @@ func sshCommand() *cli.Command {
 		},
 		Details: "Connects in this terminal, through the control plane's relay when the sandbox is on its own hosts. After --,\n" +
 			"a command runs there instead of a shell, and kantel exits with its exit code: kantel ssh <sandbox> -- uname -a.\n" +
+			"It exits 125 for a failure of kantel's own, and 255, as ssh does, when ssh can't connect or loses its connection.\n" +
 			"--print (or --json) prints the ssh command with its key and options, for scp, rsync or an ssh config entry.\n" +
 			"An isolate has no SSH: there it is a pseudo-shell over the commands API, each line one command, keeping\n" +
 			"the directory and exported variables. When a command needs a microVM it is run again there (autoUpgrade),\n" +
@@ -212,7 +213,8 @@ func sshCommand() *cli.Command {
 			{What: "The ssh command, for an editor's remote setup", Line: "kantel ssh sbx_4kq9x2mt --print"},
 			{What: "Lines piped to an isolate's pseudo-shell", Line: "printf 'cd app\\nnode test.js\\n' | kantel ssh sbx_4kq9x2mt"},
 		},
-		Run: runSSHCommand,
+		PassesCode: func(c *cli.Context) bool { return len(c.Rest) > 0 },
+		Run:        runSSHCommand,
 	}
 }
 
@@ -380,8 +382,8 @@ func connectSSH(c *cli.Context, sandboxID string, access *api.SSHAccess, remote 
 // sshRunner runs ssh: runSSH, which the tests replace.
 var sshRunner = runSSH
 
-// runSSH runs the system's ssh with args in this terminal, and exits with its exit code: 127 when there is no ssh, 1
-// when a signal ended it. env is added to this process's environment for it.
+// runSSH runs the system's ssh with args in this terminal, and exits with its exit code. No ssh, or one a signal ended, is
+// a failure of kantel's own: 127 and 1, where it was given no command to run. env is added to this process's environment for it.
 func runSSH(c *cli.Context, args []string, env map[string]string) error {
 	cmd := exec.Command("ssh", args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.IO.Stdin, c.IO.Stdout, c.IO.Stderr
@@ -405,8 +407,7 @@ func runSSH(c *cli.Context, args []string, env map[string]string) error {
 		if code := exit.ExitCode(); code >= 0 {
 			return cli.ExitCode(code)
 		}
-		return cli.ExitCode(cli.ExitFailed)
+		return cli.Fail("ssh ended early: " + err.Error())
 	}
-	c.Note("kantel: couldn't run ssh: " + err.Error())
-	return cli.ExitCode(127)
+	return &cli.Error{Message: "couldn't run ssh: " + err.Error(), Code: "failed", Exit: 127}
 }

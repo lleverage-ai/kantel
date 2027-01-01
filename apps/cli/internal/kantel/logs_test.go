@@ -227,10 +227,10 @@ func TestLogsTailFromItsRecord(t *testing.T) {
 	contains(t, "stopped says", r.Stderr, "resume it, then kantel attach sbx_test1 cmd_1")
 
 	r = run(t, []string{"logs", "sbx_test1", "cmd_1", "--tail", "1", "--json"}, opts{})
-	eq(t, "json exit", r.Code, 2)
+	eq(t, "json exit", r.Code, 125)
 	contains(t, "json", r.Stderr, "leave out --tail")
 	r = run(t, []string{"logs", "sbx_test1", "cmd_gone", "--tail", "1"}, opts{})
-	eq(t, "no such command", r.Code, 1)
+	eq(t, "no such command", r.Code, 125)
 	contains(t, "no such command", r.Stderr, "not_found")
 }
 
