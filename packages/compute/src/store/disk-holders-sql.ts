@@ -1,7 +1,7 @@
 /** The disk store's holders in SQL (`store/disk-holders.ts`). */
 import type { SqlDriver } from "@kantel/sql";
 import type { DiskHoldersStore, DiskHolderWrites, StoredDiskReport } from "./disk-holders.ts";
-import { nextSeq, sqlCollection } from "./sql.ts";
+import { type Bound, inJson, sqlCollection } from "./sql.ts";
 import { STICKY_DISK_VERSIONS } from "./sticky-disks-sql.ts";
 
 /** The kinds of a holder and of a host's newest report. */
@@ -10,31 +10,59 @@ const DISK_REPORTS = "diskReports";
 
 /**
  * `DiskHolderWrites` in SQL. `claim` is one conditional write of the host's report row. `reconcile` is one batch (one
- * transaction), each statement only while the report row holds exactly the report's `at`. It starts by moving that row's
- * version on, which takes the row: on Postgres a newer report's `claim` waits for the batch to commit (and then finds the
- * row changed, and reads it again), so the newer report reads the holders only once the older batch has landed, and an
- * older batch that starts after a newer claim finds the row changed and writes nothing. Then the releases, each only as
- * it was read; then for each holder, its sticky version's row's version moved on (which takes the row, so a `forget`
- * deleting it at the version it read waits and then finds it changed) and the holder's insert, only while that version's
- * row is there.
+ * transaction) of at most four set-based statements, each guarded by the report row still holding the report's `at`. It
+ * starts by moving that row's version on, which takes the row: on Postgres a newer report's `claim` waits for the batch
+ * to commit (and then finds the row changed, and reads it again), so the newer report reads the holders only once the
+ * older batch has landed, and an older batch that starts after a newer claim finds the row changed and writes nothing.
+ * Then all releases in one `DELETE` (each only as it was read); then all sticky versions being held touched in one
+ * `UPDATE` (taking their rows and bumping `version` so a concurrent `forget` deleting at the version it read waits and
+ * then sees it changed); then all holds in one `INSERT` (sticky ones only while their version row exists, preserving
+ * input order for duplicates and `seq`).
  */
 function sqlDiskHolderWrites(driver: SqlDriver): DiskHolderWrites {
 	const postgres = driver.dialect === "postgres";
-	const seq = nextSeq(postgres);
 	const reports = sqlCollection<StoredDiskReport>(driver, DISK_REPORTS);
 	const newest = "EXISTS (SELECT 1 FROM compute_api_records r WHERE r.kind = ? AND r.id = ? AND r.data = ?)";
-	const release = `DELETE FROM compute_api_records WHERE kind = ? AND id = ? AND data = ? AND ${newest}`;
-	const touch = `UPDATE compute_api_records SET version = version + 1 WHERE kind = ? AND id = ? AND ${newest}`;
 	const lockReport = "UPDATE compute_api_records SET version = version + 1 WHERE kind = ? AND id = ? AND data = ?";
-	const hold = `INSERT INTO compute_api_records (kind, id, seq, version, data)
-		SELECT ?, ?, ${seq}, 1, ?
-		WHERE EXISTS (SELECT 1 FROM compute_api_records v WHERE v.kind = ? AND v.id = ?) AND ${newest}
-		ON CONFLICT (kind, id) DO NOTHING`;
-	// A holder of a kind with no version record of its own (a template's root filesystem).
-	const holdUnrecorded = `INSERT INTO compute_api_records (kind, id, seq, version, data)
-		SELECT ?, ?, ${seq}, 1, ?
-		WHERE ${newest}
-		ON CONFLICT (kind, id) DO NOTHING`;
+	const releaseAll = postgres
+		? `DELETE FROM compute_api_records AS c
+			USING jsonb_array_elements(CAST(? AS jsonb)) AS wanted (entry)
+			WHERE c.kind = '${DISK_HOLDERS}'
+				AND c.id = (wanted.entry ->> 0)
+				AND c.data = (wanted.entry ->> 1)
+				AND ${newest}`
+		: `WITH wanted(id, data) AS (
+				SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)
+			)
+			DELETE FROM compute_api_records
+			WHERE kind = '${DISK_HOLDERS}'
+				AND id IN (SELECT id FROM wanted)
+				AND (id, data) IN (SELECT id, data FROM wanted)
+				AND ${newest}`;
+	const touchAll = `UPDATE compute_api_records SET version = version + 1
+		WHERE kind = '${STICKY_DISK_VERSIONS}' AND id ${inJson(postgres)} AND ${newest}`;
+	const holdAll = postgres
+		? `INSERT INTO compute_api_records (kind, id, seq, version, data)
+			SELECT '${DISK_HOLDERS}', entry.id, nextval('compute_api_records_seq'), 1, entry.data FROM (
+				SELECT made ->> 0 AS id, made ->> 1 AS data, made ->> 2 AS version, nth
+				FROM jsonb_array_elements(CAST(? AS jsonb)) WITH ORDINALITY AS each (made, nth)
+			) AS entry
+			WHERE (entry.version IS NULL
+				OR EXISTS (SELECT 1 FROM compute_api_records v WHERE v.kind = '${STICKY_DISK_VERSIONS}' AND v.id = entry.version))
+				AND ${newest}
+			ORDER BY entry.nth
+			ON CONFLICT (kind, id) DO NOTHING`
+		: `WITH base AS (
+				SELECT COALESCE(MAX(seq), 0) AS seq FROM compute_api_records WHERE kind = '${DISK_HOLDERS}'
+			)
+			INSERT INTO compute_api_records (kind, id, seq, version, data)
+			SELECT '${DISK_HOLDERS}', json_extract(each.value, '$[0]'), base.seq + each.key + 1, 1, json_extract(each.value, '$[1]')
+			FROM base, json_each(?) AS each
+			WHERE (json_extract(each.value, '$[2]') IS NULL
+				OR EXISTS (SELECT 1 FROM compute_api_records v WHERE v.kind = '${STICKY_DISK_VERSIONS}' AND v.id = json_extract(each.value, '$[2]')))
+				AND ${newest}
+			ORDER BY each.key
+			ON CONFLICT (kind, id) DO NOTHING`;
 	return {
 		async claim(hostId, at) {
 			const report: StoredDiskReport = { id: hostId, at };
@@ -42,45 +70,40 @@ function sqlDiskHolderWrites(driver: SqlDriver): DiskHolderWrites {
 			return (await reports.update(hostId, (current) => (current.at < at ? report : undefined))) !== undefined;
 		},
 		async reconcile(hostId, at, changes) {
+			if (changes.release.length === 0 && changes.hold.length === 0) return;
 			const report = [DISK_REPORTS, hostId, JSON.stringify({ id: hostId, at } satisfies StoredDiskReport)];
-			const statements = [
-				{ sql: lockReport, params: report },
-				...changes.release.map((holder) => ({
-					sql: release,
-					params: [DISK_HOLDERS, holder.id, JSON.stringify(holder), ...report],
-				})),
-				...changes.hold.flatMap((holder) =>
-					holder.kind !== "sticky"
-						? [
-								{
-									sql: holdUnrecorded,
-									params: [
-										DISK_HOLDERS,
-										holder.id,
-										...(postgres ? [] : [DISK_HOLDERS]),
-										JSON.stringify(holder),
-										...report,
-									],
-								},
-							]
-						: [
-								{ sql: touch, params: [STICKY_DISK_VERSIONS, holder.version, ...report] },
-								{
-									sql: hold,
-									params: [
-										DISK_HOLDERS,
-										holder.id,
-										...(postgres ? [] : [DISK_HOLDERS]),
-										JSON.stringify(holder),
-										STICKY_DISK_VERSIONS,
-										holder.version,
-										...report,
-									],
-								},
-							],
-				),
-			];
-			if (statements.length > 1) await driver.batch(statements);
+			const statements: Bound[] = [{ sql: lockReport, params: report }];
+			if (changes.release.length > 0) {
+				statements.push({
+					sql: releaseAll,
+					params: [JSON.stringify(changes.release.map((holder) => [holder.id, JSON.stringify(holder)])), ...report],
+				});
+			}
+			const stickyVersions = [
+				...new Set(changes.hold.flatMap((holder) => (holder.kind === "sticky" ? [holder.version] : []))),
+			].sort();
+			if (stickyVersions.length > 0) {
+				statements.push({
+					sql: touchAll,
+					params: [JSON.stringify(stickyVersions), ...report],
+				});
+			}
+			if (changes.hold.length > 0) {
+				statements.push({
+					sql: holdAll,
+					params: [
+						JSON.stringify(
+							changes.hold.map((holder) => [
+								holder.id,
+								JSON.stringify(holder),
+								holder.kind === "sticky" ? holder.version : null,
+							]),
+						),
+						...report,
+					],
+				});
+			}
+			await driver.batch(statements);
 		},
 	};
 }
