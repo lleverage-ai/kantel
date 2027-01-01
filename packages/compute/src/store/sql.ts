@@ -481,7 +481,10 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 	};
 }
 
-/** Whether the account bound is open (`closed-accounts.ts`), by its row's own key. An account's name can't look like the field: its quotes are escaped. */
+/**
+ * Whether the account bound is open (`closed-accounts.ts`), by its row's own key. Told by its text, as a name's quotes are
+ * escaped there, so none can look like the field.
+ */
 export const ACCOUNT_OPEN = `EXISTS (
 	SELECT 1 FROM compute_api_records account
 	WHERE account.kind = 'accounts' AND account.id = ? AND account.data NOT LIKE '%"closedAt":%'

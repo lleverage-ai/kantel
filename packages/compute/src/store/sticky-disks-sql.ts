@@ -29,8 +29,8 @@ export const STICKY_DISK_VERSIONS = "stickyDiskVersions";
 /**
  * `StickyDiskWrites` in SQL, each a batch (one transaction), so an interruption leaves all of a write or none of it:
  *
- * - `create`: the name's claim, inserted unless the name is claimed or the account isn't open, and the disk, inserted only when the claim then
- *   names it. Whether it landed is read back from the disk, whose ID is the create's own.
+ * - `create`: the name's claim, inserted unless the name is claimed or the account isn't open, and the disk, inserted
+ *   only when the claim then names it. Whether it landed is read back from the disk, whose ID is the create's own.
  * - `tombstone`: the disk's write over the version it read (as `update`), and the release of its name's claim, only a
  *   claim naming this disk and only while the disk's row holds exactly the tombstone written (or, tombstoned already,
  *   read); another writer's change first means neither lands, and it reads again.
