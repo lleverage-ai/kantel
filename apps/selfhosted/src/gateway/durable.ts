@@ -29,7 +29,8 @@ import pg from "pg";
 import { parse } from "pg-connection-string";
 import { createGatewayCluster, type GatewayCluster } from "./cluster.ts";
 import { deferredAccess, type GatewayComponents, identityAccess } from "./components.ts";
-import { type ComputeHostsConfig, gatewayHosts } from "./compute.ts";
+import { gatewayHosts } from "./compute.ts";
+import type { ComputeHostsConfig } from "./compute-config.ts";
 import { freshLookupStream } from "./fresh-socket.ts";
 import { postgresLiveRelay } from "./live-relay.ts";
 
