@@ -151,6 +151,11 @@ func (h *Host) fencedWrite(ctx context.Context, t Tier, p proto.FileParams, data
 // is at most 1 MiB, so this is far past any healthy write.
 const fencedWriteTimeout = 2 * time.Minute
 
+// fencesKept is how long a fence is kept after a write last asked for it. Kantel sends no write of a set-up that began
+// over a day ago (SET_UP_WRITES_MS in packages/compute/src/environment-setup.ts), and one sent before then has come
+// within endedAdmissionsKept, or never will.
+const fencesKept = 24*time.Hour + endedAdmissionsKept
+
 // writeFences are the fences of the paths lately written with one, by sandbox and path.
 type writeFences struct {
 	mu     sync.Mutex
@@ -165,13 +170,13 @@ type fence struct {
 	asked time.Time
 }
 
-// of is the fence of a sandbox's path. One that no write has asked for in endedAdmissionsKept is let go of, its sandbox
+// of is the fence of a sandbox's path. One that no write has asked for in fencesKept is let go of, its sandbox
 // here or not: no write is under way with it, nor is an older one still to come.
 func (w *writeFences) of(sandboxID, path string) *fence {
 	now := time.Now()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	maps.DeleteFunc(w.byPath, func(_ string, f *fence) bool { return now.Sub(f.asked) > endedAdmissionsKept })
+	maps.DeleteFunc(w.byPath, func(_ string, f *fence) bool { return now.Sub(f.asked) > fencesKept })
 	if w.byPath == nil {
 		w.byPath = map[string]*fence{}
 	}

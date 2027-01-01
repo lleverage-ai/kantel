@@ -330,8 +330,8 @@ func TestFencesAreLetGoOfOnceNoOlderWriteCanCome(t *testing.T) {
 	var fences writeFences
 	old, recent := fences.of("sbx_1", "/a"), fences.of("sbx_2", "/a")
 	recent.highest = 7
-	old.asked = time.Now().Add(-endedAdmissionsKept - time.Second)
-	recent.asked = time.Now().Add(-endedAdmissionsKept + time.Minute)
+	old.asked = time.Now().Add(-fencesKept - time.Second)
+	recent.asked = time.Now().Add(-fencesKept + time.Minute)
 	if fences.of("sbx_2", "/a") != recent {
 		t.Fatal("a fence an older write may still come for was let go of")
 	}
