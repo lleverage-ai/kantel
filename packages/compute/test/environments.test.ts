@@ -494,7 +494,7 @@ describe("sandboxes made from an environment", () => {
 	it("clone the environment's repositories once running, never waiting on a prompt, and a failure is an event", async () => {
 		const { tom, recorded } = setup({
 			exec: (request) =>
-				request.command.startsWith("git clone")
+				request.command.includes("git clone")
 					? request.command.includes("private")
 						? { exitCode: 128, stdout: "", stderr: "fatal: could not read Username", timedOut: false }
 						: { exitCode: 0, stdout: "", stderr: "", timedOut: false }
@@ -508,10 +508,12 @@ describe("sandboxes made from an environment", () => {
 			],
 		});
 		const sandbox = await tom.createSandbox({ environment: "repos", wait: true });
-		const clones = recorded.execs.filter((request) => request.command.startsWith("git clone"));
+		const clones = recorded.execs.filter((request) => request.command.includes("git clone"));
 		expect(clones.map((request) => request.command)).toEqual([
-			"git clone --depth 1 --branch 'main' -- 'https://github.com/acme/app' '/home/user/app'",
-			"git clone --depth 1 -- 'https://github.com/acme/private' '/home/user/p'",
+			expect.stringMatching(
+				/ into='\/home\/user\/app';.* git clone --depth 1 --branch 'main' -- 'https:\/\/github.com\/acme\/app' /,
+			),
+			expect.stringMatching(/ into='\/home\/user\/p';.* git clone --depth 1 -- 'https:\/\/github.com\/acme\/private' /),
 		]);
 		for (const request of clones) {
 			expect(request.env?.GIT_TERMINAL_PROMPT).toBe("0");
@@ -1257,9 +1259,7 @@ describe("a repository's clone", () => {
 		release();
 		await api.service.idle();
 		const clones = recorded.execs.filter((request) => request.command.includes(" clone "));
-		expect(clones.map((request) => request.command.split(" -- ")[1])).toEqual([
-			"'https://github.com/acme/app' '/home/user/app'",
-		]);
+		expect(clones.map((request) => / -- '(.+?)'/.exec(request.command)?.[1])).toEqual(["https://github.com/acme/app"]);
 	});
 
 	describe("of an environment attached as the sandbox runs", () => {
@@ -1447,7 +1447,7 @@ describe("a repository's clone", () => {
 
 		// Git itself, given the same configuration, answers the placeholder for the repository's host.
 		const { execFileSync } = await import("node:child_process");
-		const gitConfig = (bound?.command ?? "").split(" clone ")[0]?.replace(/^git /, "") ?? "";
+		const gitConfig = (bound?.command ?? "").split(" clone ")[0]?.replace(/^.*?; git /, "") ?? "";
 		let answered = "";
 		try {
 			answered = execFileSync("/bin/sh", ["-c", `git ${gitConfig} credential fill`], {
@@ -2514,7 +2514,7 @@ describe("a sandbox with several environments", () => {
 		// It keeps no fences, as a host that restarted since the newer write, or that the sandbox was moved to, has none.
 		const { backend } = recordingBackend(
 			(request) =>
-				request.command.startsWith("git")
+				request.command.includes("git clone")
 					? new Promise((resolve) => {
 							cloned = () => resolve({ exitCode: 0, stdout: "", stderr: "", timedOut: false });
 						})
@@ -2554,7 +2554,7 @@ describe("a sandbox with several environments", () => {
 		const { tom } = setup({
 			now: () => Date.now() + ahead,
 			exec: (request) => {
-				if (!request.command.startsWith("git clone")) return undefined;
+				if (!request.command.includes("git clone")) return undefined;
 				ahead += SET_UP_WRITES_MS;
 				return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
 			},

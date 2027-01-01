@@ -249,6 +249,35 @@ describe.each(STORES)("a clone that waits for its sandbox's rules, %s", timeout,
 		expect(await pending()).toEqual([]);
 	});
 
+	it.each([
+		["is detached as the first of several is made", async (at: { detach: () => Promise<unknown> }) => at.detach()],
+		[
+			"is another gateway's by then, this one's claim having run out",
+			async (at: { take: () => Promise<unknown> }) => at.take(),
+		],
+	] as const)("is made no further once it %s", async (_what, lose) => {
+		const { clock, store, first, attach, clones, id } = await setup(open, ["one", "two", "three"]);
+		const environmentId = (await first.tom.listEnvironments()).items[0]?.id ?? "";
+		const detach = () => first.tom.detachSandboxEnvironment(id, environmentId);
+		const take = () =>
+			store.sandboxes.update(id, (current) => ({
+				...current,
+				pendingProvision: current.pendingProvision?.map((work) =>
+					work.waits === undefined
+						? work
+						: { ...work, waits: { ...work.waits, claim: { by: "psu_other", until: clock.at + CLONE_CLAIM_MS } } },
+				),
+			}));
+		first.host.clone = async () => {
+			clock.at += CLONE_TIMEOUT_MS;
+			await lose({ detach, take });
+			return CLONED;
+		};
+		await attach();
+		await first.api.service.idle();
+		expect(clones).toEqual(["one"]);
+	});
+
 	it("is the next start's where the sandbox stops meanwhile, and nobody's where it goes", async () => {
 		const { clock, first, attach, gateway, clones, pending, id } = await setup(open);
 		first.host.egress = async () => Promise.reject(AWAY);

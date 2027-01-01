@@ -21,7 +21,7 @@ type Sandbox = computeSchema.Sandbox;
 
 export interface StopRoutesOptions {
 	readonly now: () => number;
-	readonly work: Pick<GatewayWork, "keepGoing">;
+	readonly work: Pick<GatewayWork, "aheadOf" | "keepGoing">;
 	readonly records: Pick<SandboxRecords, "mustGetSandbox" | "transition" | "withState">;
 	readonly claims: Pick<SandboxClaims, "stale">;
 	readonly access: Pick<SandboxAccess, "sandboxFor" | "settledFor">;
@@ -40,7 +40,7 @@ export interface StopRoutes {
 
 export function createStopRoutes(options: StopRoutesOptions): StopRoutes {
 	const { now, claims, once, sandboxView } = options;
-	const { keepGoing } = options.work;
+	const { aheadOf, keepGoing } = options.work;
 	const { mustGetSandbox, transition, withState } = options.records;
 	const { sandboxFor, settledFor } = options.access;
 	const { actorOf } = options.makers;
@@ -56,7 +56,7 @@ export function createStopRoutes(options: StopRoutesOptions): StopRoutes {
 	async function deleteSandbox(principal: Principal, sandboxId: string, idempotencyKey?: string): Promise<Sandbox> {
 		return once(principal, "deleteSandbox", { params: { sandboxId }, idempotencyKey }, async () => {
 			const { sandbox } = await sandboxFor(principal, sandboxId, "sandboxes:delete");
-			let current = await settledFor(principal, sandbox.id);
+			let current = await aheadOf(sandbox.id, () => settledFor(principal, sandbox.id));
 			if (current.state === "deleted") return sandboxView(current, principal);
 			// A move under way is settled first, so a delete never leaves one unsettled (its copy on another host unknown):
 			// one another gateway is at is waited for by the caller; one gone quiet is settled here, and one that can't be
@@ -129,8 +129,10 @@ export function createStopRoutes(options: StopRoutesOptions): StopRoutes {
 	const handlers: StopRoutes["handlers"] = {
 		stopSandbox: async (principal, { params, body }) => {
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "sandboxes:write");
-			const current = await settledFor(principal, sandbox.id);
 			const keepMemory = body.keepMemory === true;
+			const settled = () => settledFor(principal, sandbox.id);
+			// An isolate's pause is refused below, unless it is becoming a microVM: it cuts nothing off.
+			const current = await (keepMemory && !sandbox.capabilities.pause ? settled() : aheadOf(sandbox.id, settled));
 			if (keepMemory && !current.capabilities.pause) {
 				throw new KantelError("not_supported", "Pausing with memory needs a microVM; stop an isolate instead");
 			}

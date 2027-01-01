@@ -34,7 +34,7 @@ export interface StopsOptions {
 	readonly store: ComputeStore;
 	readonly backend: SandboxBackend;
 	readonly now: () => number;
-	readonly work: Pick<GatewayWork, "keepGoing" | "pending" | "track">;
+	readonly work: Pick<GatewayWork, "aheadOf" | "keepGoing" | "pending" | "track">;
 	readonly records: Pick<SandboxRecords, "droppedMemory" | "transition" | "withState">;
 	readonly claims: Pick<SandboxClaims, "keep" | "stale">;
 	readonly failures: Failures;
@@ -97,7 +97,7 @@ export interface Stops {
 
 export function createStops(options: StopsOptions): Stops {
 	const { store, backend, now, claims, saying } = options;
-	const { keepGoing, pending, track } = options.work;
+	const { aheadOf, keepGoing, pending, track } = options.work;
 	const { droppedMemory, transition, withState } = options.records;
 	const { fail } = options.failures;
 	const { killCommandsOf, reconciledCommands } = options.commands;
@@ -117,7 +117,9 @@ export function createStops(options: StopsOptions): Stops {
 	 */
 	async function completeDelete(current: StoredSandbox, asked = false): Promise<void> {
 		const claim = claims.keep("deleting", current);
-		await claim.over(() => track([current.id], () => destroyClaimed(current, claim.mine, asked)));
+		await claim.over(() =>
+			aheadOf(current.id, () => track([current.id], () => destroyClaimed(current, claim.mine, asked))),
+		);
 	}
 
 	/** Why a delete ends that another call has taken over: its caller is told, unless that call is deleting the sandbox too. */
@@ -290,7 +292,8 @@ export function createStops(options: StopsOptions): Stops {
 		// Its claim is kept while this gateway is at it: saving its disk may take longer than one lasts.
 		const claim = claims.keep("stopping", stopping);
 		const stop: BegunStop = { stopping, was, keepMemory, reason, actor, handBack, ours: claim.mine };
-		return { work: track([sandbox.id], () => claim.over(() => carryOutStop(stop))), stopping };
+		const work = aheadOf(sandbox.id, () => track([sandbox.id], () => claim.over(() => carryOutStop(stop))));
+		return { work, stopping };
 	}
 
 	/** `beginStop`'s work, once it is its turn. */

@@ -257,6 +257,42 @@ export function clonePath(repo: computeSchema.EnvironmentRepo): string {
 /** One word for `sh`, quoted. */
 export const shellWord = (word: string): string => `'${word.replaceAll("'", `'\\''`)}'`;
 
+/**
+ * Clones a repository of a piece of set-up, beside its path and then moved there whole: git refuses a directory with
+ * anything in it, as a clone cut off with its machine leaves one, so a later one would fail for it. What an earlier
+ * `attempt` of the piece left is cleared away here; one may go on yet, in memory its sandbox was paused with. Into what
+ * is there already it clones as git does, or is refused as git does, but for the piece's own clone, which is done: it is
+ * marked in the clone itself, so a fork or an older snapshot has the mark only with what it marks.
+ */
+export function cloneCommand(
+	repo: computeSchema.EnvironmentRepo,
+	{
+		credential,
+		piece,
+		attempt,
+	}: { readonly credential: readonly string[]; readonly piece: string; readonly attempt: number },
+): string {
+	const at = clonePath(repo);
+	const path = shellWord(at);
+	const mark = shellWord(`.git/kantel-${piece}`);
+	const beside = `${at}.kantel-${piece}-`;
+	const clone = [
+		"git",
+		...credential,
+		"clone --depth 1",
+		...(repo.ref === undefined ? [] : [`--branch ${shellWord(repo.ref)}`]),
+		"--",
+		shellWord(repo.url),
+		'"$into"',
+	].join(" ");
+	return [
+		`[ -e ${path}/${mark} ] && exit 0`,
+		`into=${path}`,
+		`[ -e ${path} ] || { rm -rf ${shellWord(beside)}*; into=${shellWord(`${beside}${attempt}`)}; }`,
+		`${clone} && touch "$into"/${mark} && { [ "$into" = ${path} ] || mv "$into" ${path}; }`,
+	].join("; ");
+}
+
 /** Whether a binding's host pattern (`example.com`, `*.example.com`) covers a host. */
 function coversHost(pattern: string, host: string): boolean {
 	const want = host.toLowerCase();
