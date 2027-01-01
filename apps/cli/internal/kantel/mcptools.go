@@ -344,10 +344,13 @@ var mcpTools = []mcpTool{
 	{
 		Name: "sandbox_resume",
 		Description: "Resume a stopped or paused sandbox, or one in error, and wait until it runs. Same id; files are as they were. With " +
-			"recover, restart the machine of one whose agent isn't answering, or that a resume couldn't start.",
+			"recover, restart the machine of one whose agent isn't answering, or that a resume couldn't start. With latestBase, " +
+			"restart one whose base image is outdated (sandbox_get's base says) on the latest.",
 		Schema: schema(properties{
 			sandboxIDProp,
 			boolean("recover", "Restart its machine, for one that is running or in error: its disk is kept and its programs end."),
+			boolean("latestBase", "Restart it on the latest base image: its disk is kept, but its programs and exposed ports end and its "+
+				"memory is lost. Ask the user first if it is running something of theirs."),
 		}, "sandboxId"),
 		Annotations: toolAnnotations{Title: "Resume a sandbox", ReadOnlyHint: boolp(false), DestructiveHint: boolp(false), IdempotentHint: boolp(false)},
 		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {
@@ -356,8 +359,18 @@ var mcpTools = []mcpTool{
 				return toolResult{}, err
 			}
 			var raw json.RawMessage
+			if a.isTrue("latestBase") {
+				if a.isTrue("recover") {
+					return toolResult{}, &argumentError{"give recover or latestBase, not both"}
+				}
+				s, err := restartAndWait(ctx, t.client, id, &raw)
+				if err != nil {
+					return toolResult{}, err
+				}
+				return sandboxAnswer(raw, s), nil
+			}
 			if a.isTrue("recover") {
-				s, err := recoverAndWait(ctx, t.client, id, &raw, recoverWait)
+				s, err := recoverAndWait(ctx, t.client, id, &raw, startWait)
 				if err != nil {
 					return toolResult{}, err
 				}

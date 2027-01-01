@@ -175,7 +175,9 @@ kantel resume sbx_g2yy5jhyqr
 
 Wherever a command takes a `<sandbox>`, give its ID or its name. An ID always wins. A name is looked up in the account you act in, stopped sandboxes included, and when several share it the command lists them and does nothing.
 
-`kantel list` shows your running sandboxes, and says on stderr how many it leaves out and in which state (`--all` for those too, `--mine` for only your own, not the ones others share in an organisation, and `--on <host>` for those on one host), `kantel info <sandbox>` one of them, `kantel fork <sandbox> --count 3` makes copies (and exits `1` if any couldn't start), and `kantel delete <sandbox> --yes` erases one for good. `stop`, `start`, `resume`, `recover` and `delete` take several: `kantel stop web api worker`.
+`kantel list` shows your running sandboxes, and says on stderr how many it leaves out and in which state (`--all` for those too, `--mine` for only your own, not the ones others share in an organisation, and `--on <host>` for those on one host), `kantel info <sandbox>` one of them, `kantel fork <sandbox> --count 3` makes copies (and exits `1` if any couldn't start), and `kantel delete <sandbox> --yes` erases one for good. `stop`, `start`, `resume`, `recover`, `restart` and `delete` take several: `kantel stop web api worker`.
+
+A running sandbox's base image is never changed under it. Where the deployment tracks base images (experimental), `kantel info` says when a sandbox's is outdated and whether security fixes wait, and `kantel restart <sandbox> --latest --yes` restarts it on the latest. Its disk is kept; its running programs and [exposed ports](/sandboxes/public-ports/) end, and its memory is lost, so without `--yes` the command says so and does nothing.
 
 A command that erases something for good needs `--yes` (or `-y`): `delete`, `snapshot rm`, `env delete` and `org delete`, and so does `hosts rm`; `files rm` deletes a directory only with `-r`. Without it they change nothing, say what to run and exit `2`, at a terminal and in a script alike. `snapshot rm` and `env delete` didn't need it in earlier releases, so add it to scripts that use them; those releases refuse the flag as unknown.
 
@@ -355,7 +357,7 @@ When Kantel can't be reached, or a proxy in front of it fails (a 502, 503 or 504
 | --- | --- |
 | Signing in | `login [--key-stdin] [--no-browser] [--wait] [--account-key]`, `logout`, `whoami`, `token list`, `token create [--preset] [--scope]… [--only <account>]…`, `token revoke` |
 | [Accounts and organisations](/accounts/organisations/) | `org list`, `org use <account>`, `org show`, `org create [--visibility] [--use]`, `org join`, `org set`, `org usage [--days]`, `org leave --yes`, `org delete --yes`, `member list`, `member role`, `member rm`, `invite list`, `invite create [--email] [--role]`, `invite revoke` |
-| [Sandboxes](/sandboxes/lifecycle/) | `new [--size S \| --vcpus N --memory GB]`, `sizes`, `list [--all] [--mine] [--every-account]`, `info`, `start`, `stop [--pause]`, `resume`, `recover`, `fork [--count N]`, `delete --yes`, `extend <sandbox> <minutes>`, `rename <sandbox> <name>`, `usage` |
+| [Sandboxes](/sandboxes/lifecycle/) | `new [--size S \| --vcpus N --memory GB]`, `sizes`, `list [--all] [--mine] [--every-account]`, `info`, `start`, `stop [--pause]`, `resume`, `recover`, `restart --latest --yes`, `fork [--count N]`, `delete --yes`, `extend <sandbox> <minutes>`, `rename <sandbox> <name>`, `usage` |
 | [Commands](/sandboxes/commands-and-files/) | `exec [-d] [--timeout <s>]`, `attach`, `ps`, `kill` |
 | [Files](/sandboxes/commands-and-files/) | `scp [-r]`, `push`, `sync --git`, `files ls`, `files cat`, `files put`, `files get`, `files rm` |
 | [GitHub Actions runners](/sandboxes/github-runners/) | `runners list`, `runners show [github]`: the queue, the runners and why jobs wait |

@@ -54,7 +54,7 @@ func Program() *cli.Program {
 			"sandbox create": "new", "sandbox new": "new", "sandbox list": "list", "sandbox ls": "list",
 			"sandbox get": "info", "sandbox info": "info", "sandbox stop": "stop", "sandbox resume": "resume",
 			"sandbox fork": "fork", "sandbox delete": "delete", "sandbox rm": "delete", "sandbox extend": "extend",
-			"sandbox usage": "usage", "sandbox start": "start", "sandbox recover": "recover", "sandbox upgrade": "upgrade",
+			"sandbox usage": "usage", "sandbox start": "start", "sandbox recover": "recover", "sandbox restart": "restart", "sandbox upgrade": "upgrade",
 			"sandbox move": "move", "sandbox rename": "rename", "put": "files put",
 			// Its name before port expose, a letter from hosts: kept for scripts, and named only as its alias.
 			"host": "port expose",
