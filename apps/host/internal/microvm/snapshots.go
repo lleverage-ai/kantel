@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"time"
 
@@ -222,15 +221,8 @@ func (m *Manager) KeepSnapshot(_ context.Context, p proto.SnapshotParams) (proto
 	}
 	// What of it is its own, and what it shares (with its source, at least): the control plane counts the shared files
 	// for one of their holders, as it does from snapshot.list, so the size it records now is the one a refresh gives.
-	// Every snapshot on the host is measured for it, so without the locks linkKept held, as snapshot.list is.
-	held, unique, shared := m.measureSnapshots(m.snapshotsOf(""))
-	answer.SizeBytes = held[answer.ID]
-	answer.UniqueBytes = unique[answer.ID]
-	for _, group := range shared {
-		if slices.Contains(group.Snapshots, answer.ID) {
-			answer.Shared = append(answer.Shared, group)
-		}
-	}
+	// Measured without the locks linkKept held, checking other snapshots only where a link count says one may share it.
+	answer.SizeBytes, answer.UniqueBytes, answer.Shared = m.measureKeptSnapshot(answer.ID, p.From, answer.SandboxID)
 	return answer, nil
 }
 
