@@ -181,14 +181,15 @@ describe("what the open dialog asks for", () => {
 	const at = (...times: number[]) => series(times.map((time) => ({ at: time, cpu: 0.1, memUsedBytes: GB })));
 
 	it("reads an hour whole once, then what is newer, and a day whole each time", async () => {
-		const history = vi.fn(async () => at(1, 2));
-		const live = vi.fn(async () => at(3));
+		const now = Date.now();
+		const history = vi.fn(async () => at(now - 2_000, now - 1_000));
+		const live = vi.fn(async () => at(now));
 		const source = { usageHistory: history, usageSeries: live } as unknown as SandboxesSource;
 		const hour = historyRead(source, API_SERVER, "1h");
 		const first = await hour?.(undefined);
-		expect((await hour?.(first))?.points.map((point) => point.at)).toEqual([1, 2, 3]);
+		expect((await hour?.(first))?.points.map((point) => point.at)).toEqual([now - 2_000, now - 1_000, now]);
 		expect(history).toHaveBeenCalledTimes(1);
-		expect(live).toHaveBeenCalledWith(API_SERVER.id, 2, API_SERVER.accountId);
+		expect(live).toHaveBeenCalledWith(API_SERVER.id, now - 1_000, API_SERVER.accountId);
 		await historyRead(source, API_SERVER, "24h")?.(first);
 		expect(history).toHaveBeenCalledTimes(2);
 		// Nothing read yet, or a source with no live read: whole again.
@@ -196,6 +197,13 @@ describe("what the open dialog asks for", () => {
 		await historyRead({ usageHistory: history } as unknown as SandboxesSource, API_SERVER, "1h")?.(first);
 		expect(history).toHaveBeenCalledTimes(4);
 		expect(live).toHaveBeenCalledTimes(1);
+	});
+
+	it("lets go of what has left the hour, though nothing newer came", async () => {
+		const now = Date.now();
+		const source = { usageSeries: async () => at() } as unknown as SandboxesSource;
+		const kept = await historyRead(source, API_SERVER, "1h")?.(at(now - HOUR - 1_000, now - HOUR / 2));
+		expect(kept?.points.map((point) => point.at)).toEqual([now - HOUR / 2]);
 	});
 
 	describe("again", () => {

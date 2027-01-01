@@ -19,7 +19,7 @@ import { ReconnectIcon } from "../primitives/lucide.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import { Tooltip } from "../primitives/tooltip.tsx";
 import type { Sandbox, SandboxesSource, SandboxProcess, UsagePoint, UsageRange, UsageSeries } from "./compute-model.ts";
-import { gbText, mergeSeries } from "./live-usage.ts";
+import { gbText, mergeSeries, untilNextRead } from "./live-usage.ts";
 import {
 	ChartShape,
 	chartPart,
@@ -393,7 +393,8 @@ export function usePolled<T>(
 		let live = true;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const again = () => {
-			if (pollMs !== undefined) timer = setTimeout(tick, pollMs);
+			// At the same moments as the page's graphs, so that one request answers them all.
+			if (pollMs !== undefined) timer = setTimeout(tick, untilNextRead(pollMs));
 		};
 		const tick = () => {
 			if (typeof document !== "undefined" && document.visibilityState === "hidden") {
@@ -444,7 +445,10 @@ export const historyRead = (source: SandboxesSource, { id, accountId }: Sandbox,
 	return async (last?: UsageSeries): Promise<UsageSeries> => {
 		const newest = range === "1h" ? last?.points.at(-1)?.at : undefined;
 		if (live === undefined || newest === undefined) return whole();
-		return mergeSeries(last, await live(id, newest, accountId), spanMs);
+		const merged = mergeSeries(last, await live(id, newest, accountId), spanMs);
+		// The hour goes on where no reading has come since (its host is away): what has left it goes.
+		const from = Date.now() - spanMs;
+		return { ...merged, points: merged.points.filter((point) => point.at > from) };
 	};
 };
 
