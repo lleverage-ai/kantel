@@ -258,7 +258,7 @@ export function createMoves(options: MovesOptions): Moves {
 
 	/**
 	 * Begins a planned move, only while its sandbox is as it was read: its record with the move on it (`moveBegun`), and
-	 * this gateway's claim. Where its account has gone meanwhile the sandbox is put back, nothing sent.
+	 * this gateway's claim. Where its account has gone meanwhile, or can't be read, the sandbox is put back, nothing sent.
 	 */
 	async function beginMove(principal: Principal, { current, hostId, from }: PlannedMove): Promise<BegunMove> {
 		const operationId = randomId("mov");
@@ -286,11 +286,10 @@ export function createMoves(options: MovesOptions): Moves {
 		const claim = claims.keep("moving", starting);
 		try {
 			// An evacuation's is the deployment's, whoever's account the sandbox is in.
-			if (from === undefined) {
-				await holdAccount(principal, starting.accountId, () => restoreMove(current.id, operationId));
-			}
+			if (from === undefined) await holdAccount(principal, starting.accountId);
 			return { operationId, starting, claim };
 		} catch (error) {
+			await restoreMove(current.id, operationId).catch(() => undefined);
 			claim.end();
 			throw error;
 		}

@@ -333,6 +333,31 @@ describe("moving a stopped sandbox to another host", () => {
 		expect(a.exports.size).toBe(0);
 	});
 
+	it("puts the sandbox back at once when its account can't be read as the move begins", async () => {
+		const { root, api, join, gateway } = await setup();
+		const a = await join();
+		await join();
+		const sandbox = await stoppedOn(root, a, "disk");
+		await unpinned(api, sandbox.id);
+		const was = await api.store.sandboxes.get(sandbox.id);
+		const other = gateway({
+			wrap: (store) => ({
+				...store,
+				accounts: {
+					...store.accounts,
+					get: async (id) => {
+						if ((await store.sandboxes.get(sandbox.id))?.moving !== undefined) throw new Error("the store is down");
+						return store.accounts.get(id);
+					},
+				},
+			}),
+		});
+		await failure(other.root.moveSandbox(sandbox.id, {}));
+		const left = await api.store.sandboxes.get(sandbox.id);
+		expect(left).toMatchObject({ state: "stopped", hostId: a.hostId, stoppedAt: was?.stoppedAt });
+		expect(left?.moving).toBeUndefined();
+	});
+
 	it("refuses what it can't move, leaving the sandbox as it was", async () => {
 		const { root, api, join } = await setup();
 		const a = await join();
