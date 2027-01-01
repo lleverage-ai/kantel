@@ -15,7 +15,9 @@ const MIGRATE_LOCK = "SELECT pg_advisory_xact_lock(7316102020)";
  * clean metadata fields (`accountId`, `sandboxId`, `state`, timestamps) stay indexed and queryable while the raw
  * `data` TEXT column stays untouched. Falls back to NULL if `raw` is not JSON at all, so writes never fail.
  * Its pattern is an escape with a whole number of escaped backslashes before it, and no backslash before those; `chr(63)`
- * is a question mark, which a driver would take for a placeholder.
+ * is a question mark, which a driver would take for a placeholder. An earlier pattern missed an escape straight after
+ * another and its escaped backslashes, and gave NULL: an index keeps that for a record written then until it is next
+ * written, so lists go on missing it, as they did. The unique indexes below have none: those before them refused it.
  *
  * Not for parallel plans: catching an error starts a subtransaction, which Postgres before 17 refuses in one, so a
  * query it chose such a plan for would fail.
@@ -78,8 +80,8 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 		pg ? "DROP INDEX IF EXISTS compute_api_records_e2e_chain" : "DROP INDEX IF EXISTS compute_api_records_by_space",
 		"DELETE FROM compute_api_records WHERE kind = 'e2eChain'",
 		// Uniqueness constraints: Postgres indexes `compute_api_jsonb(data)` so lists by account/owner seek here and
-		// records with escaped NULs or lone surrogates write cleanly; the old `data::jsonb` names are dropped below once
-		// these are valid (`POSTGRES_REPLACED_UNIQUE`). SQLite's stay as they are.
+		// records with escaped NULs or lone surrogates write cleanly, their names never NULL (POSTGRES_SAFE_JSONB_FN); the
+		// old `data::jsonb` names are dropped below once these are valid (`POSTGRES_REPLACED_UNIQUE`). SQLite's stay.
 		pg
 			? `CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_environments_by_account_name ON compute_api_records (${str("accountId")}, ${str("name")}) WHERE kind = 'environments'`
 			: "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_environment_name ON compute_api_records (json_extract(data, '$.accountId'), json_extract(data, '$.name')) WHERE kind = 'environments'",
