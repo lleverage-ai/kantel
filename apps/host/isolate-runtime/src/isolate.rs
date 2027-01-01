@@ -706,6 +706,7 @@ pub enum ShellCmd {
     Exec {
         sandbox_id: Arc<str>,
         body: String,
+        base: String,
         manifest: Value,
         workspace: Arc<dyn Workspace>,
         command: Arc<Command>,
@@ -734,10 +735,12 @@ impl ShellHandle {
         command: Arc<Command>,
     ) -> Result<Value> {
         let (reply, rx) = oneshot::channel();
+        let base = request["base"].as_str().unwrap_or_default().to_string();
         self.tx
             .send(ShellCmd::Exec {
                 sandbox_id: self.sandbox_id.clone(),
                 body: request.to_string(),
+                base,
                 manifest,
                 workspace,
                 command,
@@ -814,6 +817,7 @@ pub fn spawn_shell(sandbox_id: Arc<str>, mem_mib: usize, warmup: bool) -> ShellH
                         ShellCmd::Exec {
                             sandbox_id,
                             body,
+                            base,
                             manifest,
                             workspace,
                             command,
@@ -834,10 +838,6 @@ pub fn spawn_shell(sandbox_id: Arc<str>, mem_mib: usize, warmup: bool) -> ShellH
                                 Some(workspace.clone()),
                             );
                             let commit_slot = ctx.commit.clone();
-                            let base = serde_json::from_str::<Value>(&body)
-                                .ok()
-                                .and_then(|b| b["base"].as_str().map(String::from))
-                                .unwrap_or_default();
                             bind(&mut live.rt, ctx);
                             let guard = watch(
                                 live.handle.clone(),
