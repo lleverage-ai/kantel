@@ -96,6 +96,7 @@ func (h *Host) stopSandbox(ctx context.Context, p proto.StopParams) (any, error)
 	if err := h.refuseEarlierRun(t, p.SandboxID, p.Revision, "stop"); err != nil {
 		return nil, err
 	}
+	h.cutInGuest(p.SandboxID)
 	snap, err := t.Stop(ctx, p)
 	var stopped *proto.StoppedError
 	if err == nil || errors.As(err, &stopped) {
@@ -134,59 +135,83 @@ func (h *Host) refuseLateBoot(t Tier, p proto.ResumeParams) error {
 	return h.refuseEarlierRun(t, p.SandboxID, revisionOf(p), "start")
 }
 
-// bootSandbox is sandbox.start (coldBoot) and sandbox.resume.
+// bootSandbox is sandbox.start (coldBoot) and sandbox.resume. What is left to do in the guest of one that runs already, its
+// answer waits for and nothing else does.
 func (h *Host) bootSandbox(ctx context.Context, p proto.ResumeParams, coldBoot bool) (any, error) {
-	defer h.lifecycle.lock(p.SandboxID)()
-	t, name, err := h.tierOfNamed(p.SandboxID)
+	info, left, err := h.boot(ctx, p, coldBoot)
+	if err == nil {
+		err = h.inGuest(ctx, p.SandboxID, left...)
+	}
 	if err != nil {
 		return nil, err
 	}
+	return info, nil
+}
+
+func (h *Host) boot(ctx context.Context, p proto.ResumeParams, coldBoot bool) (_ proto.SandboxInfo, left []guestStep, err error) {
+	defer h.lifecycle.lock(p.SandboxID)()
+	failed := func(err error) (proto.SandboxInfo, []guestStep, error) { return proto.SandboxInfo{}, nil, err }
+	t, name, err := h.tierOfNamed(p.SandboxID)
+	if err != nil {
+		return failed(err)
+	}
 	if err := h.refuseLateBoot(t, p); err != nil {
-		return nil, err
+		return failed(err)
 	}
 	// A rebase onto images this host hasn't taken is refused before anything changes (the tier checks again as it
 	// relinks).
 	if coldBoot && p.Rebase && p.RebaseTo != "" {
 		if err := h.rebaseTarget(p.SandboxID, p.RebaseTo); err != nil {
-			return nil, err
+			return failed(err)
 		}
 	}
 	if info, err := t.Get(p.SandboxID); err == nil && info.State == proto.StateRunning && !p.Reset {
-		info, err := h.startRunning(ctx, t, name, p, coldBoot)
+		info, left, err := h.startRunning(ctx, t, name, p, coldBoot)
 		if !errors.Is(err, microvm.ErrNotAnswering) {
-			return info, err
+			return info, left, err
 		}
 		// Of no use as it runs: booted again, as a recovery is, which takes its egress before its network is up.
 		p.Reset = true
 	}
 	if p, err = h.bootEgress(t, name, p); err != nil {
-		return nil, err
+		return failed(err)
 	}
-	return t.Resume(ctx, h.bootSigning(t, p), coldBoot)
+	info, err := t.Resume(ctx, h.bootSigning(t, p), coldBoot)
+	if err == nil {
+		h.finishTrust(p.SandboxID)
+	}
+	return info, nil, err
 }
 
 // startRunning is bootSandbox for one that runs already, in which the tier changes nothing: the egress, the env and the
 // signing key it states are taken as a sandbox.egress, a sandbox.env and a sandbox.signing are. One whose guest doesn't answer is left as it is (microvm.ErrNotAnswering).
-func (h *Host) startRunning(ctx context.Context, t Tier, name string, p proto.ResumeParams, coldBoot bool) (any, error) {
+func (h *Host) startRunning(ctx context.Context, t Tier, name string, p proto.ResumeParams, coldBoot bool) (_ proto.SandboxInfo, left []guestStep, err error) {
 	revision := revisionOf(p)
 	// Taken from here on, so a stop from before it is refused.
 	if err := h.raiseFloor(p.SandboxID, revision); err != nil {
-		return nil, err
+		return proto.SandboxInfo{}, nil, err
 	}
 	boot := p
 	boot.Egress, boot.Env, boot.GitSigning, boot.ClearGitSigning, boot.SigningVersion = nil, nil, nil, false, 0
 	info, err := t.Resume(ctx, boot, coldBoot)
 	if err != nil {
-		return nil, err
+		return proto.SandboxInfo{}, nil, err
 	}
 	if p.Egress != nil || revision > 0 {
-		if err := h.setEgress(ctx, t, name, p); err != nil {
-			return nil, err
+		untold, err := h.setEgress(t, name, p)
+		if err != nil {
+			return proto.SandboxInfo{}, nil, err
+		}
+		if untold {
+			left = append(left, h.trustStep)
 		}
 	}
 	if s, ok := t.(envSetter); ok && p.Env != nil {
-		if err := h.applyEnv(ctx, t, s, name, proto.EnvParams{SandboxID: p.SandboxID, Env: p.Env}); err != nil {
-			return nil, err
+		if err := s.SetEnv(p.SandboxID, p.Env); err != nil {
+			return proto.SandboxInfo{}, nil, err
+		}
+		if name == microvm.Tier {
+			left = append(left, envStep)
 		}
 	}
 	if _, signs := t.(signingSetter); signs && (p.ClearGitSigning || p.GitSigning != nil) {
@@ -194,11 +219,15 @@ func (h *Host) startRunning(ctx context.Context, t Tier, name string, p proto.Re
 		if p.ClearGitSigning {
 			signing.Signing = nil
 		}
-		if err := h.setSigning(ctx, t, name, signing); err != nil {
-			return nil, err
+		untold, err := h.setSigning(t, name, signing)
+		if err != nil {
+			return proto.SandboxInfo{}, nil, err
+		}
+		if untold {
+			left = append(left, signingStep)
 		}
 	}
-	return info, nil
+	return info, left, nil
 }
 
 // bootEgress is p with the egress its boot takes on tier t (named name): p's, prepared; or none, which
@@ -326,6 +355,7 @@ func (h *Host) forkSandbox(ctx context.Context, p proto.ForkParams) (_ any, err 
 	if err != nil {
 		return nil, err
 	}
+	h.finishTrust(p.NewID)
 	return info, nil
 }
 
@@ -384,14 +414,26 @@ func removeSandbox(ctx context.Context, t Tier, p proto.DeleteParams) error {
 	return t.Delete(ctx, p.SandboxID)
 }
 
+// change makes a change to a sandbox on the host (set, under its lifecycle lock) and then, where that leaves its guest
+// untold, takes step there, which only the answer waits for.
+func (h *Host) change(ctx context.Context, sandboxID string, step guestStep, set func(t Tier, tier string) (untold bool, err error)) (any, error) {
+	untold, err := func() (bool, error) {
+		defer h.lifecycle.lock(sandboxID)()
+		t, name, err := h.tierOfNamed(sandboxID)
+		if err != nil {
+			return false, err
+		}
+		return set(t, name)
+	}()
+	if err == nil && untold {
+		err = h.inGuest(ctx, sandboxID, step)
+	}
+	return done(err)
+}
+
 // changeEgress is sandbox.egress.
 func (h *Host) changeEgress(ctx context.Context, p proto.ResumeParams) (any, error) {
-	defer h.lifecycle.lock(p.SandboxID)()
-	t, name, err := h.tierOfNamed(p.SandboxID)
-	if err != nil {
-		return nil, err
-	}
-	return done(h.setEgress(ctx, t, name, p))
+	return h.change(ctx, p.SandboxID, h.trustStep, func(t Tier, tier string) (bool, error) { return h.setEgress(t, tier, p) })
 }
 
 // changeEnv is sandbox.env.
@@ -399,13 +441,7 @@ func (h *Host) changeEnv(ctx context.Context, p proto.EnvParams) (any, error) {
 	if p.SandboxID == "" {
 		return nil, invalid("sandbox.env needs sandboxId")
 	}
-	// With the lifecycle calls, so a boot's identity and this rewrite of the guest's file can't cross.
-	defer h.lifecycle.lock(p.SandboxID)()
-	t, name, err := h.tierOfNamed(p.SandboxID)
-	if err != nil {
-		return nil, err
-	}
-	return done(h.setEnv(ctx, t, name, p))
+	return h.change(ctx, p.SandboxID, envStep, func(t Tier, tier string) (bool, error) { return tier == microvm.Tier, h.setEnv(ctx, t, tier, p) })
 }
 
 // changeSecrets is sandbox.secrets.
@@ -426,13 +462,7 @@ func (h *Host) changeSigning(ctx context.Context, p proto.SigningParams) (any, e
 	if p.SandboxID == "" {
 		return nil, invalid("sandbox.signing needs sandboxId")
 	}
-	// With the lifecycle calls, so a boot's identity and this change to the guest's Git configuration can't cross.
-	defer h.lifecycle.lock(p.SandboxID)()
-	t, name, err := h.tierOfNamed(p.SandboxID)
-	if err != nil {
-		return nil, err
-	}
-	return done(h.setSigning(ctx, t, name, p))
+	return h.change(ctx, p.SandboxID, signingStep, func(t Tier, tier string) (bool, error) { return h.setSigning(t, tier, p) })
 }
 
 // forgetSandbox lets go of what the host keeps of a sandbox it has deleted: what forgetHeld does, and its egress
@@ -455,6 +485,7 @@ func (h *Host) unmade(id string) {
 
 // forgetHeld lets go of a sandbox's protected values, its signing key, its egress CA and its commands.
 func (h *Host) forgetHeld(id string) {
+	h.cutInGuest(id)
 	h.undropped.Delete(id)
 	h.forgetSecrets(id)
 	h.forgetSigning(id)

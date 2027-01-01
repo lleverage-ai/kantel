@@ -90,6 +90,17 @@ func (m *Manager) SetEnv(id string, env map[string]string) error {
 	return m.writeMeta(s)
 }
 
+// EnvOf is the env a sandbox has in meta.json.
+func (m *Manager) EnvOf(id string) (map[string]string, error) {
+	s, err := m.get(id)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.meta.Env), nil
+}
+
 // takeEnv has the sandbox keep env in place of the one it has, once its meta is written. Called with s.mu held.
 func (s *sandbox) takeEnv(env map[string]string) {
 	s.meta.Env = nil

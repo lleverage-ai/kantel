@@ -247,6 +247,9 @@ func (c *CA) Fingerprint() string {
 // unconfirmed is what a guest holds that was given certificates of Kantel's, or may have been, and not checked since.
 const unconfirmed = "unconfirmed"
 
+// unfinished is unconfirmed, with a change of it still to be made and checked.
+const unfinished = "unfinished"
+
 // heldFile is where what a sandbox's guest holds is kept: beside its CA, not with it, as the guest trusts that until it is
 // taken out, whether or not the host still has it.
 func (s *CAStore) heldFile(sandboxID string) string { return filepath.Join(s.dir, sandboxID+".guest") }
@@ -288,7 +291,22 @@ func (s *CAStore) Confirm(sandboxID, certPEM string) error {
 
 // Unconfirm records, before something that may change what the sandbox's guest trusts, that it isn't known.
 func (s *CAStore) Unconfirm(sandboxID string) error {
+	if s.Unfinished(sandboxID) {
+		return nil
+	}
 	return s.setHeld(sandboxID, unconfirmed)
+}
+
+// Unfinish records that what the sandbox's guest trusts is to be changed, until that is confirmed. A host restart remembers.
+func (s *CAStore) Unfinish(sandboxID string) error {
+	return s.setHeld(sandboxID, unfinished)
+}
+
+// Unfinished says whether a change of what the sandbox's guest trusts is still to be made and checked.
+func (s *CAStore) Unfinished(sandboxID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return safeID(sandboxID) && s.heldLocked(sandboxID) == unfinished
 }
 
 // setHeld answers once it is on disk. One that can't be written is an error, and isn't known until one is.

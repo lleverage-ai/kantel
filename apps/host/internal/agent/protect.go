@@ -633,22 +633,26 @@ func (h *Host) guestTrusts(t Tier, tier, sandboxID, certPEM string) bool {
 
 // bootsTrusting records, before the guest agent of sandboxID takes its identity, that what it trusts isn't known, where
 // e, the egress it boots with, has certificates, or the disk it boots, sourceID's ("" for a new one), may: an image's agent
-// may leave earlier ones. So a guest given any has that on record from before it was, whatever can be written later.
+// may leave earlier ones, and what is being changed in sourceID's guest is cut off. So a guest given any has that on record from before it was, whatever can be written later.
 func (h *Host) bootsTrusting(t Tier, tier, sourceID, sandboxID string, e *proto.Egress) error {
+	h.cutInGuest(sourceID)
 	given := h.cas != nil && tier == microvm.Tier && e != nil && e.CACert != ""
 	if !given && (sourceID == "" || h.guestTrusts(t, tier, sourceID, "")) {
 		return nil
 	}
+	if h.cas.Unfinished(sourceID) {
+		return h.cas.Unfinish(sandboxID)
+	}
 	return h.cas.Unconfirm(sandboxID)
 }
 
-// setEgress is sandbox.egress: the new rules, and a running microVM's guest made to trust that egress's certificates and
-// no earlier ones, until that is confirmed. The caller holds the sandbox's lifecycle lock.
-func (h *Host) setEgress(ctx context.Context, t Tier, tier string, p proto.ResumeParams) error {
+// setEgress is sandbox.egress's change on the host: the new rules, in force once it returns. untold says that the guest is
+// yet to be told (trustStep), which waits for it. The caller holds the sandbox's lifecycle lock.
+func (h *Host) setEgress(t Tier, tier string, p proto.ResumeParams) (untold bool, err error) {
 	revision := revisionOf(p)
 	if ok, err := h.orderEgress(t, p.SandboxID, revision); err != nil || !ok {
 		// Stale (read before a change whose own update has already come): the sandbox keeps the newer egress.
-		return err
+		return false, err
 	}
 	p.Egress = withRevision(p.Egress, revision)
 	if p.Egress == nil && h.cas != nil {
@@ -658,32 +662,48 @@ func (h *Host) setEgress(ctx context.Context, t Tier, tier string, p proto.Resum
 	h.takeEgress(p.SandboxID, p.Egress)
 	e, _, err := h.prepareEgress(tier, p.SandboxID, p.Egress)
 	if err != nil {
-		return err
+		return false, err
 	}
 	want := ""
 	if e != nil {
 		want = e.CACert
 	}
-	// Not known from before anything changes until it is checked, so one that fails part way is made again, whatever the
-	// next update asks for.
-	trusts := h.guestTrusts(t, tier, p.SandboxID, want)
+	// Unfinished from before anything changes until it is checked, so one that fails or is cut off part way is made again,
+	// whatever the next update asks for.
+	untold = !h.guestTrusts(t, tier, p.SandboxID, want)
 	var unsaved error
-	if !trusts {
-		unsaved = h.cas.Unconfirm(p.SandboxID)
+	if untold {
+		unsaved = h.cas.Unfinish(p.SandboxID)
 	}
 	// The rules hold whether or not that could be written; the guest's trust waits for it.
-	if err := errors.Join(t.SetEgress(p.SandboxID, e), unsaved); err != nil || trusts {
-		return err
+	return untold, errors.Join(t.SetEgress(p.SandboxID, e), unsaved)
+}
+
+// trustStep has a running microVM's guest trust the certificates of the egress the sandbox has and no earlier ones of
+// Kantel's. That is confirmed only if the sandbox's egress still has them once the guest was checked to.
+func (h *Host) trustStep(t Tier, tier, sandboxID string) (func(context.Context) error, func(error) (bool, error)) {
+	inForce := func() string {
+		if r, ok := t.(egressReader); ok {
+			if e, err := r.EgressOf(sandboxID); err == nil && e != nil {
+				return e.CACert
+			}
+		}
+		return ""
 	}
-	info, err := t.Get(p.SandboxID)
-	if err != nil || info.State != proto.StateRunning {
-		// A stopped sandbox's guest sees to it when it starts again.
-		return nil
+	want := inForce()
+	if h.guestTrusts(t, tier, sandboxID, want) {
+		return nil, nil
 	}
-	if err := trustInGuest(ctx, t, p.SandboxID, want); err != nil {
-		return fmt.Errorf("the egress changed, but which egress certificates the sandbox trusts couldn't be: %w", err)
+	do := func(ctx context.Context) error { return trustInGuest(ctx, t, sandboxID, want) }
+	return do, func(err error) (bool, error) {
+		switch {
+		case inForce() != want:
+			return true, nil
+		case err != nil:
+			return false, fmt.Errorf("the egress changed, but which egress certificates the sandbox trusts couldn't be: %w", err)
+		}
+		return false, h.cas.Confirm(sandboxID, want)
 	}
-	return h.cas.Confirm(p.SandboxID, want)
 }
 
 // --- one lifecycle change at a time per sandbox ---------------------------------------------------------------------

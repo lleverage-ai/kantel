@@ -283,6 +283,15 @@ func (f *fakeTier) SetEgress(_ string, e *proto.Egress) error {
 	return nil
 }
 
+func (f *fakeTier) EgressOf(string) (*proto.Egress, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.egresses) == 0 {
+		return nil, nil
+	}
+	return f.egresses[len(f.egresses)-1], nil
+}
+
 func (f *fakeTier) Exec(_ context.Context, p proto.ExecParams, _ func(string, string)) (proto.ExecResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

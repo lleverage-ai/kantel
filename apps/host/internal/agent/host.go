@@ -61,6 +61,10 @@ type Host struct {
 	signingLog *signingBatcher
 	// lifecycle is one CA-changing lifecycle call at a time per sandbox.
 	lifecycle sandboxLocks
+	// guests is one piece of the host's own work in a guest at a time per sandbox, taken without lifecycle held, and cuts
+	// what ends the one under way, by sandbox (inguest.go).
+	guests sandboxLocks
+	cuts   sync.Map
 	// undropped are the sandboxes whose upstream credentials are off their egress but maybe not off its disk
 	// (dropCredentialsOf).
 	undropped sync.Map
@@ -191,6 +195,11 @@ func New(cfg Config, version string, log *slog.Logger) (*Host, error) {
 	if mv, ok := h.tiers[microvm.Tier].(*microvm.Manager); ok {
 		// Its shared templates, now the budget their builds are admitted against knows the host's memory.
 		mv.PrepareTemplates()
+	}
+	if mv, ok := h.tiers[microvm.Tier]; ok {
+		for _, info := range mv.List() {
+			h.finishTrust(info.ID)
+		}
 	}
 	go h.egressLog.run()
 	go h.signingLog.run()

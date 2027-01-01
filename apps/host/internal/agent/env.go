@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/guest"
-	"github.com/lleverage-ai/kantel/apps/host/internal/microvm"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
@@ -48,9 +47,9 @@ func (h *Host) currentEnv(ctx context.Context, p proto.EnvParams) (map[string]st
 	return env, err
 }
 
-// setEnv is sandbox.env: the sandbox's whole env replaced where its tier keeps it, and for a running microVM its
-// guest's env file rewritten, so new shells, terminals, ssh sessions and commands see it. A stopped sandbox gets it
-// with its identity when it next boots. The caller holds the sandbox's lifecycle lock.
+// setEnv is sandbox.env's change on the host: the sandbox's whole env replaced where its tier keeps it. A running microVM's
+// guest is told after (envStep); a stopped sandbox gets it with its identity when it next boots, and an isolate reads it
+// from there with each command. The caller holds the sandbox's lifecycle lock.
 func (h *Host) setEnv(ctx context.Context, t Tier, tier string, p proto.EnvParams) error {
 	s, ok := t.(envSetter)
 	if !ok {
@@ -60,27 +59,31 @@ func (h *Host) setEnv(ctx context.Context, t Tier, tier string, p proto.EnvParam
 	if err != nil {
 		return err
 	}
-	p.Env = env
-	return h.applyEnv(ctx, t, s, tier, p)
+	return s.SetEnv(p.SandboxID, env)
 }
 
-// applyEnv is setEnv with the env as p has it: a start's of a sandbox that runs already, too, which it carries.
-func (h *Host) applyEnv(ctx context.Context, t Tier, s envSetter, tier string, p proto.EnvParams) error {
-	if err := s.SetEnv(p.SandboxID, p.Env); err != nil {
-		return err
+// envReader is a tier whose guests keep a file of their env (the microVM tier), and the env it keeps of each.
+type envReader interface {
+	EnvOf(id string) (map[string]string, error)
+}
+
+// envStep rewrites a running microVM's env file with the env the sandbox has, so new shells, terminals, ssh sessions and
+// commands see it.
+func envStep(t Tier, _, sandboxID string) (func(context.Context) error, func(error) (bool, error)) {
+	r, ok := t.(envReader)
+	if !ok {
+		return nil, nil
 	}
-	if tier != microvm.Tier {
-		// An isolate reads its env from the host's record with each command.
+	env, err := r.EnvOf(sandboxID)
+	return func(ctx context.Context) error {
+		if err == nil {
+			err = writeGuestEnv(ctx, t, sandboxID, env)
+		}
+		if err != nil {
+			return fmt.Errorf("the sandbox's env changed, but its running machine's %s couldn't be rewritten (it is on its next boot): %w", guest.EnvFile, err)
+		}
 		return nil
-	}
-	info, err := t.Get(p.SandboxID)
-	if err != nil || info.State != proto.StateRunning {
-		return nil
-	}
-	if err := writeGuestEnv(ctx, t, p.SandboxID, p.Env); err != nil {
-		return fmt.Errorf("the sandbox's env changed, but its running machine's %s couldn't be rewritten (it is on its next boot): %w", guest.EnvFile, err)
-	}
-	return nil
+	}, nil
 }
 
 // Scripts that rewrite a running guest's env file, as the guest agent's writeEnv does at boot. The content comes on
