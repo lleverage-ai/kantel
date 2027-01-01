@@ -15,6 +15,7 @@ import { createEnvironmentContentHandlers } from "./environment-contents.ts";
 import { createEnvironmentGitSigningHandlers } from "./environment-git-signing.ts";
 import { createEnvironmentRecords } from "./environment-records.ts";
 import { createEnvironmentHandlers } from "./environment-routes.ts";
+import type { EnvironmentSetup } from "./environment-setup.ts";
 import type { Events } from "./events.ts";
 import type { Idempotency } from "./idempotency.ts";
 import type { PolicyChanges } from "./policy-changes.ts";
@@ -23,7 +24,7 @@ import type { SandboxAccess } from "./sandbox-access.ts";
 import { createSandboxEnvironments, type SandboxEnvironments } from "./sandbox-environments.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { Sealer } from "./secrets.ts";
-import type { ComputeStore, StoredEnvironment } from "./store.ts";
+import type { ComputeStore } from "./store.ts";
 import type { StoredSecrets } from "./stored-secrets.ts";
 import type { ReadProxy } from "./upstream-credentials.ts";
 import type { GatewayWork } from "./work.ts";
@@ -51,7 +52,7 @@ export interface EnvironmentsOptions {
 	readonly once: Idempotency["once"];
 	readonly emit: Events["emit"];
 	/** Puts the files and repositories a running sandbox has just been given in place. */
-	readonly provision: (sandboxId: string, authorised: readonly StoredEnvironment[]) => Promise<void>;
+	readonly provision: EnvironmentSetup["provision"];
 }
 
 export interface Environments extends Omit<SandboxEnvironments, "handlers"> {

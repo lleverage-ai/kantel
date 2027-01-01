@@ -117,6 +117,12 @@ export interface EgressDelivery {
 	 * to have it (`TAKEN_WITHIN_MS`). Answers the sandbox with what its host has; what it hasn't is still on its way.
 	 */
 	pushedEgress(sandbox: StoredSandbox, how?: { readonly signing?: boolean }): Promise<StoredSandbox>;
+	/**
+	 * Calls `then` once a sandbox's host has its egress as it is on `sandbox`, or a later one: as this gateway sends it
+	 * now, or by the retry that gets through. Not `trusted` where its guest may not trust the certificates yet: its host
+	 * has the rules and sees to that. Kept in memory: a gateway that goes, or another that sends it, calls nothing.
+	 */
+	onceHeld(sandbox: StoredSandbox, then: (trusted: boolean) => void): void;
 	/** Has the hosts of those that run drop the protected values they hold, for the ones of each one's `secretsFloor`. */
 	pushSecrets(sandboxes: readonly StoredSandbox[]): void;
 	pushEnvironmentSigning(environment: Pick<StoredEnvironment, "id" | "accountId" | "signingVersion">): Promise<void>;
@@ -164,6 +170,31 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 	 */
 	const toHostOf = <T>(sandbox: StoredSandbox, send: () => Promise<T>): Promise<T | undefined> =>
 		inLane(`host ${sandbox.hostId ?? ""}`, async () => (closed.aborted ? undefined : send()));
+
+	/** What waits for a sandbox's host to have its egress, by ID (`onceHeld`). */
+	const waits = new Map<string, { readonly revision: number; readonly then: (trusted: boolean) => void }[]>();
+
+	const onceHeld: EgressDelivery["onceHeld"] = ({ id, egressRevision: revision }, then) => {
+		if (backend.policyUpdates === undefined || revision === undefined) return then(true);
+		waits.set(id, [...(waits.get(id) ?? []), { revision, then }]);
+	};
+
+	/** Calls what waited for the egress a sandbox's host has just answered that it has, its guest `trusting` it or not. */
+	const held = async ({ id, egressRevision: sent = 0 }: StoredSandbox, trusting: boolean): Promise<void> => {
+		const waiting = waits.get(id) ?? [];
+		const due = waiting.filter(({ revision }) => revision <= sent);
+		if (due.length === 0) return;
+		if (due.length === waiting.length) waits.delete(id);
+		else
+			waits.set(
+				id,
+				waiting.filter(({ revision }) => revision > sent),
+			);
+		// A host that has a later one answers at once, whatever its guest trusts by then: it can only where that is stored.
+		const latest = trusting ? await store.sandboxes.get(id).catch(() => undefined) : undefined;
+		const trusted = latest !== undefined && (latest.egressRevision ?? 0) <= sent;
+		for (const { then } of due) then(trusted);
+	};
 
 	/** Records that a sandbox's backend took its egress at `revision`: `egressApplied` only moves on. */
 	const markApplied = (sandboxId: string, revision: number | undefined) =>
@@ -213,11 +244,15 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 			);
 			void recorded.then((done) => done && taken());
 		};
-		await updates.egress(sandbox.id, egress, sandbox.egressRevision, early).catch((error: unknown) => {
-			if (!goneFrom(sandbox, error)) throw error;
+		await updates.egress(sandbox.id, egress, sandbox.egressRevision, early).catch(async (error: unknown) => {
+			if (goneFrom(sandbox, error)) return;
+			// Recorded, so it isn't sent again: this is the last heard of it.
+			if (await recorded) await held(sandbox, false);
+			throw error;
 		});
 		await env;
 		if (!(await recorded)) await mark();
+		await held(sandbox, true);
 	}
 
 	/** A send a host failed at is tried again soon, by the sweep: until then its sandbox runs on what it had. */
@@ -471,6 +506,7 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 		pushEgress,
 		pushSigning,
 		pushedEgress,
+		onceHeld,
 		pushSecrets,
 		pushEnvironmentSigning,
 		markEach,
