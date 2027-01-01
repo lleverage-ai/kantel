@@ -383,7 +383,7 @@ func envSigningCommand() *cli.Command {
 					return "Updated Git signing in " + c.Arg(0) + "."
 				}
 				s := updated.GitSigning
-				return fmt.Sprintf("Saved %s Git signing key %s in %s (allowed: %s).\nRunning sandboxes pick the change up at once; private keys stay on the host.",
+				return fmt.Sprintf("Saved %s Git signing key %s in %s (allowed: %s).\nRunning sandboxes pick the change up within seconds; private keys stay on the host.",
 					s.Format, s.KeyID, updated.Name, strings.Join(s.AllowedEmails, ", "))
 			})
 			return nil

@@ -1,5 +1,6 @@
 /** Sandboxes: what they are, and what creates, changes, moves and forks them. */
 import { MAX_MOUNTS } from "@kantel/contracts/mounts";
+import { SANDBOX_NAME_MAX_LENGTH } from "@kantel/contracts/sandbox";
 import Type, { type Static } from "typebox";
 import { PlacementReason, Timestamp } from "../schema.ts";
 import { SandboxBase } from "./base-images.ts";
@@ -593,7 +594,10 @@ export const CreateSandboxBody = Type.Object(
 	{
 		account: accountQuery,
 		name: Type.Optional(
-			Type.String({ maxLength: 63, description: "Default: a generated name, such as `brave-otter`." }),
+			Type.String({
+				maxLength: SANDBOX_NAME_MAX_LENGTH,
+				description: "Default: a generated name, such as `brave-otter`.",
+			}),
 		),
 		type: Type.Optional(NewSandboxType),
 		size: Type.Optional(SandboxSizeName),
@@ -740,7 +744,7 @@ export const CreateSandboxBody = Type.Object(
 
 export const UpdateSandboxBody = Type.Object(
 	{
-		name: Type.Optional(Type.String({ maxLength: 63 })),
+		name: Type.Optional(Type.String({ maxLength: SANDBOX_NAME_MAX_LENGTH })),
 		autoStopMinutes: Type.Optional(Type.Union([Type.Integer({ minimum: 1, maximum: 43200 }), Type.Null()])),
 		idleStopMinutes: Type.Optional(
 			Type.Union([Type.Integer({ minimum: 1, maximum: 43200 }), Type.Null()], {
@@ -949,7 +953,7 @@ export const StartSandboxBody = Type.Object(
 
 export const ForkSandboxBody = Type.Object(
 	{
-		name: Type.Optional(Type.String({ maxLength: 63 })),
+		name: Type.Optional(Type.String({ maxLength: SANDBOX_NAME_MAX_LENGTH })),
 		snapshotId: Type.Optional(
 			Type.String({ description: "Fork from this snapshot of the sandbox. Default: its newest, or its live state." }),
 		),

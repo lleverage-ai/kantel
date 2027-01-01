@@ -251,7 +251,7 @@ Sets or rotates an OpenPGP or OpenSSH private key used to sign Git commits and a
 
 `DELETE /v1/environments/{environmentId}/git-signing` (SDK method `deleteEnvironmentGitSigning`)
 
-Removes the environment's Git signing key and clears it from running sandboxes immediately. A key needs `account:admin`.
+Removes the environment's Git signing key and clears it from running sandboxes within seconds. A key needs `account:admin`.
 
 **Path parameters**
 

@@ -1345,7 +1345,7 @@ func (c *Client) SetEnvironmentFile(ctx context.Context, environmentID string, b
 	return &out, nil
 }
 
-// DeleteEnvironmentGitSigning DELETE /environments/{environmentId}/git-signing: Remove an environment's host-side Git signing key. Removes the environment's Git signing key and clears it from running sandboxes immediately. A key needs `account:admin`.
+// DeleteEnvironmentGitSigning DELETE /environments/{environmentId}/git-signing: Remove an environment's host-side Git signing key. Removes the environment's Git signing key and clears it from running sandboxes within seconds. A key needs `account:admin`.
 func (c *Client) DeleteEnvironmentGitSigning(ctx context.Context, environmentID string, opts ...CallOption) (*Environment, error) {
 	var out Environment
 	if err := c.Do(ctx, Call{Method: "DELETE", Path: fmt.Sprintf("/environments/%s/git-signing", url.PathEscape(environmentID)), Query: nil, Out: &out}, opts...); err != nil {

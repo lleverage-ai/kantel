@@ -1,6 +1,7 @@
 // New sandbox's rules: what its form shows, refuses and sends, from what it's set to (new-sandbox-form.ts) and what the
 // account's hosts, pools, templates, environments and snapshots offer. The dialog, new-sandbox.tsx, draws it.
 
+import { sandboxNameProblem } from "@kantel/contracts";
 import {
 	DEFAULT_SANDBOX_SHAPES,
 	diskRangeFor,
@@ -100,10 +101,7 @@ export function newSandboxView(form: NewSandboxForm, known: NewSandboxKnown) {
 		known.environments === undefined
 			? form.environments
 			: form.environments.filter((id) => known.environments?.some((env) => env.id === id));
-	const nameProblem =
-		form.name === "" || /^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$/.test(form.name)
-			? undefined
-			: "Use lowercase letters, digits and dashes, up to 40.";
+	const nameProblem = sandboxNameProblem(form.name.trim());
 	const hostRefusal = hostProblem(known.hosts ?? [], kind, host);
 	// A pool with no hosts can't take a sandbox: said here rather than refused once Create is pressed.
 	const poolProblem =

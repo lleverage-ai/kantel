@@ -920,3 +920,15 @@ describe("New sandbox", () => {
 		expect(markup).toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*aria-busy="true"/);
 	});
 });
+
+it("gives a sample sandbox an address a browser can open, whatever its name", async () => {
+	const { sandboxes } = createComputeFixtures();
+	const create = (name: string) => sandboxes.create({ accountId: "acc_lleverage", kind: "isolate", name });
+	const box = await create("My box.2");
+	expect([box.name, box.hostname]).toEqual(["My box.2", expect.stringMatching(/^my-box-2\./)]);
+	const renamed = await sandboxes.rename?.(box.id, "Über box");
+	expect([renamed?.name, renamed?.hostname]).toEqual(["Über box", box.hostname]);
+	const fork = await sandboxes.fork(box.id);
+	expect([fork.name, fork.hostname]).toEqual(["Über box-fork", expect.stringMatching(/^ber-box-fork\./)]);
+	expect((await create("箱")).hostname).toMatch(/^sandbox\./);
+});
