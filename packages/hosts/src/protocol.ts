@@ -394,7 +394,7 @@ export const HOST_FEATURES = {
 	 * `sandbox.env` (`HostEnvParams`): a sandbox's whole env replaced where the host keeps it (what its later starts,
 	 * resumes and forks there boot with), and a running microVM's env file (`/etc/kantel/env`, which its shells and
 	 * commands read) rewritten at once. Without it Kantel doesn't send it, and the sandbox has the new env from its next
-	 * boot.
+	 * boot (`HostResumeParams.env`).
 	 */
 	sandboxEnv: "sandbox-env",
 	/**
@@ -1771,6 +1771,11 @@ export interface HostGrantKey {
  */
 export interface HostResumeParams {
 	readonly egress?: HostEgress;
+	/**
+	 * The sandbox's whole env from this boot on, an empty one being none: what its guest's env file holds once it runs. A
+	 * host from before it ignores it, and boots the sandbox with the env it was last given.
+	 */
+	readonly env?: { readonly [name: string]: string };
 	/** Public metadata of the sandbox's host-side Git signing key. */
 	readonly gitSigning?: HostGitSigning;
 	/** Explicitly clears any prior Git signing config on the sandbox when none applies. */

@@ -24,6 +24,9 @@ import (
 // standInRuns, a shell command, in the VM's directory, and a guest agent answers from then on.
 const standInRuns = "KANTEL_STAND_IN_RUNS"
 
+// standInIdentity is where the stand-in guest writes the identity it was last given, in its VM's directory.
+const standInIdentity = "identity"
+
 // standInAsked is where the stand-in guest writes the commands it is asked to run, in its VM's directory.
 const standInAsked = "asked"
 
@@ -53,6 +56,10 @@ func init() {
 						log, _ := os.OpenFile(standInAsked, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 						_, _ = log.Write(append(body, '\n'))
 						_ = log.Close()
+					}
+					if r.URL.Path == "/identity" {
+						body, _ := io.ReadAll(r.Body)
+						_ = os.WriteFile(standInIdentity, body, 0o600)
 					}
 					_, _ = io.WriteString(w, `{"ok":true}`)
 				})))

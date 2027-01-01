@@ -162,8 +162,8 @@ func (h *Host) bootSandbox(ctx context.Context, p proto.ResumeParams, coldBoot b
 	return t.Resume(ctx, h.bootSigning(t, p), coldBoot)
 }
 
-// startRunning is bootSandbox for one that runs already, in which the tier changes nothing: the egress and the signing key
-// it states are taken as a sandbox.egress and a sandbox.signing are. One whose guest doesn't answer is left as it is (microvm.ErrNotAnswering).
+// startRunning is bootSandbox for one that runs already, in which the tier changes nothing: the egress, the env and the
+// signing key it states are taken as a sandbox.egress, a sandbox.env and a sandbox.signing are. One whose guest doesn't answer is left as it is (microvm.ErrNotAnswering).
 func (h *Host) startRunning(ctx context.Context, t Tier, name string, p proto.ResumeParams, coldBoot bool) (any, error) {
 	revision := revisionOf(p)
 	// Taken from here on, so a stop from before it is refused.
@@ -171,13 +171,18 @@ func (h *Host) startRunning(ctx context.Context, t Tier, name string, p proto.Re
 		return nil, err
 	}
 	boot := p
-	boot.Egress, boot.GitSigning, boot.ClearGitSigning, boot.SigningVersion = nil, nil, false, 0
+	boot.Egress, boot.Env, boot.GitSigning, boot.ClearGitSigning, boot.SigningVersion = nil, nil, nil, false, 0
 	info, err := t.Resume(ctx, boot, coldBoot)
 	if err != nil {
 		return nil, err
 	}
 	if p.Egress != nil || revision > 0 {
 		if err := h.setEgress(ctx, t, name, p); err != nil {
+			return nil, err
+		}
+	}
+	if s, ok := t.(envSetter); ok && p.Env != nil {
+		if err := h.applyEnv(ctx, t, s, name, proto.EnvParams{SandboxID: p.SandboxID, Env: p.Env}); err != nil {
 			return nil, err
 		}
 	}

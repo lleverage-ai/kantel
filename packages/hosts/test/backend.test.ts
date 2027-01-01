@@ -73,6 +73,8 @@ class FakeHost {
 	listRefusal = false;
 	/** An error `sandbox.start` answers instead of booting: one that says its memory went, say. */
 	startRefusal?: { code: string; message: string; memoryDropped?: boolean };
+	/** Its `sandbox.env` fails: a guest whose file can't be written, say. */
+	envRefusal = false;
 	receive!: (text: string) => void;
 
 	constructor(
@@ -202,8 +204,10 @@ class FakeHost {
 			case "sandbox.delete":
 				this.sandboxes.delete(String(p.sandboxId));
 				return answer({ ok: true });
-			case "sandbox.egress":
 			case "sandbox.env":
+				if (this.envRefusal) return fail("unavailable", "its env file couldn't be written");
+				return sandbox === undefined ? fail("not_found", "no such sandbox") : answer({ ok: true });
+			case "sandbox.egress":
 				return sandbox === undefined ? fail("not_found", "no such sandbox") : answer({ ok: true });
 			case "sandbox.exec": {
 				const argv = p.argv as string[] | undefined;
@@ -1208,7 +1212,7 @@ describe("a restart on the latest base, checked with the host first", () => {
 		await expect(backend.updateEnv("sbx_nope", { A: "1" })).rejects.toMatchObject({ code: "not_found" });
 	});
 
-	it("sends no env to a host from before sandbox.env: the sandbox has it from its next boot", async () => {
+	it("sends no live env to a host from before sandbox.env", async () => {
 		const { service, root, backend } = setup();
 		const token = await root.createHostJoinToken({ name: "box-1" });
 		const { hostId } = await service.register({ token: token.token, facts });
@@ -1218,6 +1222,49 @@ describe("a restart on the latest base, checked with the host first", () => {
 		const sandbox = await root.createSandbox({ type: "microvm", wait: true });
 		await backend.updateEnv(sandbox.id, { A: "1" });
 		expect(host.calls).not.toContain("sandbox.env");
+	});
+
+	it("boots a sandbox with its env as it is then, whatever became of the changes since it last booted", async () => {
+		const { service, root } = setup();
+		const withEnv = { ...facts, features: ["sandbox-env"] };
+		const token = await root.createHostJoinToken({ name: "box-1" });
+		const { hostId } = await service.register({ token: token.token, facts: withEnv });
+		const host = new FakeHost(service, hostId);
+		host.facts = withEnv;
+		await host.online();
+		const environment = await root.createEnvironment({ name: "backend" });
+		await root.setEnvironmentVariable(environment.id, "MODE", { value: "attached" });
+		const { id } = await root.createSandbox({ type: "microvm", env: { OWN: "1" }, wait: true });
+		const attach = () => root.attachSandboxEnvironment(id, { environment: environment.id });
+		const detach = () => root.detachSandboxEnvironment(id, environment.id);
+		/** The env of the one boot `boot` asked its host for. */
+		const sentBy = async (boot: () => Promise<unknown>) => {
+			const before = host.params.length;
+			await boot();
+			const boots = host.params.slice(before).filter(({ method }) => /^sandbox\.(start|resume)$/.test(method));
+			expect(boots).toHaveLength(1);
+			return boots[0]?.params.env;
+		};
+
+		// Attached while stopped, and detached while paused: nothing was sent of either.
+		await root.stopSandbox(id, { wait: true });
+		await attach();
+		expect(host.calls).not.toContain("sandbox.env");
+		expect(await sentBy(() => root.startSandbox(id, { wait: true }))).toEqual({ OWN: "1", MODE: "attached" });
+		await root.stopSandbox(id, { keepMemory: true, wait: true });
+		await detach();
+		expect(await sentBy(() => root.resumeSandbox(id, { wait: true }))).toEqual({ OWN: "1" });
+		// Attached as it ran, and its host's update failed.
+		host.envRefusal = true;
+		await attach();
+		await vi.waitFor(() => expect(host.calls).toContain("sandbox.env"));
+		expect(await sentBy(() => root.recoverSandbox(id, { wait: true }))).toEqual({ OWN: "1", MODE: "attached" });
+
+		// None at all is said, so that a host lets go of what it had.
+		const bare = await root.createSandbox({ type: "microvm", environments: [environment.id], wait: true });
+		await root.stopSandbox(bare.id, { wait: true });
+		await root.detachSandboxEnvironment(bare.id, environment.id);
+		expect(await sentBy(() => root.startSandbox(bare.id, { wait: true }))).toEqual({});
 	});
 
 	it("asks a host from before processes could be listed for none", async () => {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -97,6 +99,49 @@ func TestAFailedStopSaysItsIsolateIsStopped(t *testing.T) {
 		var stopped *proto.StoppedError
 		if _, err := m.Stop(context.Background(), proto.StopParams{SandboxID: "sbx_1"}); !errors.As(err, &stopped) || stopped.Memory {
 			t.Fatalf("answered %v", err)
+		}
+	}
+}
+
+// A start or resume has an isolate keep the env it carries, which its commands read, in place of the one it had: none
+// where it is empty. One that says nothing of it (an older control plane) leaves the isolate its own. So does a recovery,
+// which finds it running.
+func TestAResumeKeepsTheEnvItCarries(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		t.Run(fmt.Sprintf("running %v", running), func(t *testing.T) { resumeKeepsEnv(t, running) })
+	}
+}
+
+func resumeKeepsEnv(t *testing.T, running bool) {
+	m, _, _ := commandsManager(t)
+	s := m.sandboxes["iso_1"]
+	s.meta.Env = map[string]string{"REMOVED": "1"}
+	if err := s.saveMeta(); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ sent, want map[string]string }{
+		{nil, map[string]string{"REMOVED": "1"}},
+		{map[string]string{"NEW": "2"}, map[string]string{"NEW": "2"}},
+		{map[string]string{}, nil},
+	} {
+		if !running {
+			if _, err := m.Stop(t.Context(), proto.StopParams{SandboxID: "iso_1"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := m.Resume(t.Context(), proto.ResumeParams{SandboxID: "iso_1", Env: c.sent, Reset: running}, false); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(filepath.Join(s.dir, "meta.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var kept meta
+		if err := json.Unmarshal(raw, &kept); err != nil {
+			t.Fatal(err)
+		}
+		if !maps.Equal(s.meta.Env, c.want) || !maps.Equal(kept.Env, c.want) {
+			t.Errorf("sent %v, it has %v and keeps %v", c.sent, s.meta.Env, kept.Env)
 		}
 	}
 }
