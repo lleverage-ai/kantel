@@ -200,8 +200,8 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_queued ON compute_api_records (kind, json_extract(data, '$.integrationId'), json_extract(data, '$.queuedAt') DESC, json_extract(data, '$.jobId') DESC) WHERE kind = 'githubRunnerJobs'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_ended_updated_at ON compute_api_records (kind, json_extract(data, '$.integrationId'), json_extract(data, '$.state'), json_extract(data, '$.updatedAt')) WHERE kind = 'githubRunnerJobs' AND json_extract(data, '$.state') IN ('completed', 'ignored')",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_machines_by_integration ON compute_api_records (kind, json_extract(data, '$.integrationId'), seq) WHERE kind = 'githubRunnerMachines'",
-					// Those the next version's reads go by, built ahead of it: a large store builds one every two minutes, and what is
-					// read without its index reads its whole kind. Nothing here needs them, and it drops those they replace.
+					// Those the next version's reads go by, built ahead of it: a large hosted store builds one at a time, minutes apart
+					// (`index-builds.ts` in apps/cloudflare), and what is read without its index reads its whole kind. Nothing here needs them, and it drops those they replace.
 					"CREATE INDEX IF NOT EXISTS compute_api_records_api_keys_by_secret_hash ON compute_api_records (kind, json_extract(data, '$.secretHash')) WHERE kind = 'apiKeys'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_api_keys_by_account ON compute_api_records (kind, json_extract(data, '$.accountId'), seq) WHERE kind = 'apiKeys'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_personal_tokens_by_secret_hash ON compute_api_records (kind, json_extract(data, '$.secretHash')) WHERE kind = 'personalTokens'",
