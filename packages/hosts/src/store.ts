@@ -145,11 +145,26 @@ export interface PlacementRecord {
 			readonly diskGiB: number;
 		};
 		/**
+		 * The copy's own name to its target (as `PlacementRecord.admission`, which it becomes), so what deletes it there
+		 * deletes no other upgrade's. Absent on one its own host does, and on one a gateway from before it began.
+		 */
+		readonly admission?: string;
+		/**
 		 * Who is rolling it back (`by`, one rollback's own token) until when: the gateway that may send its compensating
 		 * calls, so two never roll back the same upgrade at once. Lapsed, its gateway is taken to be gone.
 		 */
 		readonly settling?: { readonly by: string; readonly until: number };
+		/**
+		 * A rollback has begun, as a move's `rollingBack`: the microVM is never made the sandbox from then on, since its
+		 * delete may have landed already. Only a rollback that finishes clears it, with the upgrade.
+		 */
+		readonly rollingBack?: true;
 	};
+	/**
+	 * The last upgrade settled as one that didn't happen (its operation ID): it never begins after that, however late its
+	 * gateway gets to it, as the compute plane has the isolate back.
+	 */
+	readonly upgradeOver?: string;
 	/**
 	 * A microVM's move to another host under way (docs/design/disk-store.md, "Moving a sandbox to another host"), kept
 	 * before anything is sent: its operation ID (the version its source exports, `sandbox.export`), the host it is (or

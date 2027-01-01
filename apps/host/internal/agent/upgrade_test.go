@@ -398,6 +398,80 @@ func TestSettlingAnUpgradeTheHostNeverDidFailsIt(t *testing.T) {
 	}
 }
 
+// An outcome kept that can't be read isn't none: an upgrade that was done is still done, by the microVM alone there, and
+// where an isolate is there too nothing is deleted, made or settled until it can be read.
+func TestAnUpgradesOutcomeThatCantBeReadIsntNone(t *testing.T) {
+	unreadable := map[string]func(t *testing.T, path string){
+		"not JSON": func(t *testing.T, path string) {
+			if err := os.WriteFile(path, []byte(`{"operationId":"upg_`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"not a file": func(t *testing.T, path string) {
+			if err := errors.Join(os.Remove(path), os.Mkdir(path, 0o700)); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, spoil := range unreadable {
+		t.Run(name, func(t *testing.T) {
+			h, iso, mv, _ := newUpgradeHost(t)
+			if _, err := upgradeCall(t, h, proto.CreateParams{SandboxID: "sbx_up"}); err != nil {
+				t.Fatal(err)
+			}
+			path := h.upgradeRecordPath("sbx_up")
+			kept, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spoil(t, path)
+			if out := settleCall(t, h, "sbx_up", "upg_1"); out.State != "done" || out.Sandbox == nil || out.Sandbox.Tier != microvm.Tier {
+				t.Fatalf("settled %+v", out)
+			}
+			if again, err := upgradeCall(t, h, proto.CreateParams{SandboxID: "sbx_up"}); err != nil || again.Tier != microvm.Tier {
+				t.Fatalf("sent again: %+v %v", again, err)
+			}
+
+			// The host stopped before its isolate went: which of the two it is, only the outcome says.
+			iso.present["sbx_up"] = true
+			raw, _ := json.Marshal(proto.UpgradeRef{SandboxID: "sbx_up", OperationID: "upg_1"})
+			if out, err := h.Call(context.Background(), proto.MethodUpgradeSettle, raw, nil); err == nil {
+				t.Fatalf("settled %+v", out)
+			}
+			if _, err := upgradeCall(t, h, proto.CreateParams{SandboxID: "sbx_up"}); codeOf(err) != proto.ErrUnavailable {
+				t.Fatalf("sent again: %v", err)
+			}
+			if len(mv.deleted) != 0 || len(iso.disposed) != 1 || iso.frozen != "upg_1" {
+				t.Fatalf("deleted %v, disposed %v, frozen by %q", mv.deleted, iso.disposed, iso.frozen)
+			}
+			// Read again, it is as it was.
+			if err := errors.Join(os.Remove(path), os.WriteFile(path, kept, 0o600)); err != nil {
+				t.Fatal(err)
+			}
+			if out := settleCall(t, h, "sbx_up", "upg_1"); out.State != "done" {
+				t.Fatalf("settled %+v", out)
+			}
+			if len(iso.disposed) != 2 {
+				t.Fatalf("the isolate left is still there: %v", iso.disposed)
+			}
+		})
+	}
+}
+
+// A kept outcome of done never ends the isolate where its microVM isn't there: it is the only copy left.
+func TestAnUpgradeDoneWithNoMicrovmLeavesTheIsolate(t *testing.T) {
+	h, iso, _, _ := newUpgradeHost(t)
+	if err := errors.Join(iso.Freeze("sbx_up", "upg_1", 0), h.writeUpgrade("sbx_up", upgradeRecord{OperationID: "upg_1", State: "done"})); err != nil {
+		t.Fatal(err)
+	}
+	if out := settleCall(t, h, "sbx_up", "upg_1"); out.State != "failed" {
+		t.Fatalf("settled %+v", out)
+	}
+	if len(iso.disposed) != 0 || iso.frozen != "" {
+		t.Fatalf("the isolate was disposed of (%v), or is held still by %q", iso.disposed, iso.frozen)
+	}
+}
+
 // When the files can't be moved, or /workspace can't be linked, the microVM made goes and the isolate stays as it
 // was, with nothing said to Kantel.
 func TestAFailedUpgradeLeavesTheIsolate(t *testing.T) {

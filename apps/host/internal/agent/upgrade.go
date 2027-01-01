@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -81,16 +82,39 @@ func (h *Host) upgradeRecordPath(id string) string {
 	return filepath.Join(h.cfg.Root, "upgrades", id+".json")
 }
 
-func (h *Host) readUpgrade(id string) *upgradeRecord {
+// readUpgrade is the sandbox's last upgrade's outcome, nil where none was kept. One kept that can't be read is an error.
+func (h *Host) readUpgrade(id string) (*upgradeRecord, error) {
 	raw, err := os.ReadFile(h.upgradeRecordPath(id))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var rec upgradeRecord
-	if json.Unmarshal(raw, &rec) != nil {
-		return nil
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return nil, err
 	}
-	return &rec
+	return &rec, nil
+}
+
+// outcomeOf is upgrade op's kept outcome, nil where it has none. Where what was kept can't be read, a microVM there with
+// no isolate says it was done (the isolate goes only after that is kept); anything else is an error, never none, so
+// nothing is made, deleted or settled over an outcome that may be another.
+func (h *Host) outcomeOf(id, op string, mv Tier) (*upgradeRecord, error) {
+	rec, err := h.readUpgrade(id)
+	if err == nil {
+		if rec == nil || rec.OperationID != op {
+			return nil, nil
+		}
+		return rec, nil
+	}
+	h.log.Warn("upgrade: the outcome kept can't be read", "sandbox", id, "err", err)
+	_, isolateErr := h.tiers[isolate.Tier].Get(id)
+	if _, err := mv.Get(id); err == nil && codeOf(isolateErr) == proto.ErrNotFound {
+		return &upgradeRecord{OperationID: op, State: "done"}, nil
+	}
+	return nil, &proto.Error{Code: proto.ErrUnavailable, Message: fmt.Sprintf("what became of sandbox %s's upgrade can't be read on its host: %v", id, err)}
 }
 
 func (h *Host) writeUpgrade(id string, rec upgradeRecord) error {
@@ -133,14 +157,15 @@ func (h *Host) recorded(id string, rec *upgradeRecord, source upgradeSource, mv 
 		}
 		return proto.SandboxInfo{}, &proto.Error{Code: code, Message: rec.Error}
 	}
+	// The microVM first: while it isn't there, an isolate left is the sandbox's only copy.
+	info, err := mv.Get(id)
+	if err != nil {
+		return proto.SandboxInfo{}, err
+	}
 	if source != nil {
 		if iso, err := h.tiers[isolate.Tier].Get(id); err == nil && iso.ID == id {
 			_ = source.Dispose(id)
 		}
-	}
-	info, err := mv.Get(id)
-	if err != nil {
-		return proto.SandboxInfo{}, err
 	}
 	info.Moved = rec.Moved
 	return info, nil
@@ -174,7 +199,9 @@ func (h *Host) upgrade(ctx context.Context, p proto.UpgradeParams) (proto.Sandbo
 	}
 	defer h.lifecycle.lock(p.SandboxID)()
 	// Sent again: the first's outcome, even if its snapshot has gone since.
-	if rec := h.readUpgrade(p.SandboxID); rec != nil && rec.OperationID == p.OperationID {
+	if rec, err := h.outcomeOf(p.SandboxID, p.OperationID, mv); err != nil {
+		return proto.SandboxInfo{}, err
+	} else if rec != nil {
 		return h.recorded(p.SandboxID, rec, source, mv)
 	}
 	// Only a microVM's snapshot: an isolate's (its own, perhaps) is no machine to start.
@@ -313,9 +340,15 @@ func (h *Host) settleUpgrade(ctx context.Context, p proto.UpgradeRef) (proto.Upg
 		return proto.UpgradeOutcome{}, err
 	}
 	defer h.lifecycle.lock(p.SandboxID)()
-	if rec := h.readUpgrade(p.SandboxID); rec != nil && rec.OperationID == p.OperationID {
+	if rec, err := h.outcomeOf(p.SandboxID, p.OperationID, mv); err != nil {
+		return proto.UpgradeOutcome{}, err
+	} else if rec != nil {
 		info, err := h.recorded(p.SandboxID, rec, source, mv)
 		if err != nil {
+			// The isolate, where it is still there, is the sandbox again: held still no longer.
+			if terr := source.Thaw(p.SandboxID, p.OperationID); terr != nil && codeOf(terr) != proto.ErrNotFound {
+				return proto.UpgradeOutcome{}, terr
+			}
 			return proto.UpgradeOutcome{State: "failed", Error: err.Error()}, nil
 		}
 		return proto.UpgradeOutcome{State: "done", Sandbox: &info}, nil

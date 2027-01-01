@@ -100,15 +100,11 @@ export function failedCopy(error: unknown, rolled: RolledBack): unknown {
 }
 
 /**
- * What the write that makes the sandbox its microVM on `targetId` came to, where it failed, by the placement as `read`
- * back (undefined: it couldn't be). It may have landed all the same, and only an upgrade whose write never did is
- * rolled back: the isolate may be gone otherwise.
+ * Whether a placement is the microVM an upgrade made on `targetId`, by the name it was made with (`admission`): its
+ * handover landed, whatever became of the write's answer. Another upgrade's there isn't.
  */
-export function failedHandover(
+export const handedOver = (
 	read: PlacementRecord | undefined,
 	targetId: string,
-	operationId: string,
-): "landed" | "never landed" | "unknown" {
-	if (read?.tier === "microvm" && read.hostId === targetId) return "landed";
-	return read?.tier === "isolate" && read.upgrade?.operationId === operationId ? "never landed" : "unknown";
-}
+	admission: string | undefined,
+): read is PlacementRecord => read?.tier === "microvm" && read.hostId === targetId && read.admission === admission;
