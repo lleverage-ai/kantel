@@ -169,17 +169,12 @@ type Proxy struct {
 	// RootCAs verifies the real destinations the proxy itself connects to over TLS; nil is the system's roots.
 	RootCAs *x509.CertPool
 
-	listener      net.Listener
-	served        atomic.Int64
-	transport     *http.Transport
-	transportOnce sync.Once
+	listener net.Listener
+	served   atomic.Int64
 	// resolver is the one UseResolver set (nil: the host's), which publicDial uses too.
 	resolver *net.Resolver
-	// publicTransport is directTransport for PublicOnly rules: its own pool, so a connection one of them reuses was
-	// made by publicDial, never one an ordinary sandbox's request made to an allowed private range.
-	publicTransport     *http.Transport
-	publicTransportOnce sync.Once
-	ways                ways
+	ways     ways
+	roots    certPools
 	// The constants of those names (tests shorten them).
 	connectWait, headerWait, bodyWait, lookEvery, wayWait time.Duration
 }
@@ -197,15 +192,6 @@ func New(log *slog.Logger) *Proxy {
 	p := &Proxy{log: log, connectWait: connectWait, headerWait: headerWait, bodyWait: bodyWait, lookEvery: lookEvery, wayWait: wayWait}
 	d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second, Control: p.control}
 	p.Dial = d.Dial
-	p.transport = &http.Transport{
-		Dial:                func(network, addr string) (net.Conn, error) { return p.Dial(network, addr) },
-		TLSHandshakeTimeout: 15 * time.Second,
-		MaxIdleConns:        64,
-		IdleConnTimeout:     30 * time.Second,
-		ForceAttemptHTTP2:   false,
-		// The response goes back as the server sent it, so it can be scrubbed (protect handles gzip and deflate).
-		DisableCompression: true,
-	}
 	return p
 }
 
@@ -229,39 +215,6 @@ func (p *Proxy) dialFor(rules Rules) func(network, address string) (net.Conn, er
 		return p.publicDial
 	}
 	return p.Dial
-}
-
-// directTransportFor is directTransport, or for PublicOnly rules its own transport over publicDial.
-func (p *Proxy) directTransportFor(rules Rules) *http.Transport {
-	if !rules.PublicOnly {
-		return p.directTransport()
-	}
-	p.publicTransportOnce.Do(func() {
-		p.publicTransport = &http.Transport{
-			Dial:                  p.publicDial,
-			TLSHandshakeTimeout:   15 * time.Second,
-			ResponseHeaderTimeout: p.headerWait,
-			MaxIdleConns:          16,
-			IdleConnTimeout:       30 * time.Second,
-			ForceAttemptHTTP2:     false,
-			DisableCompression:    true,
-		}
-		if p.RootCAs != nil {
-			p.publicTransport.TLSClientConfig = &tls.Config{RootCAs: p.RootCAs}
-		}
-	})
-	return p.publicTransport
-}
-
-// directTransport is the transport for proxy-form requests, trusting RootCAs once they are set.
-func (p *Proxy) directTransport() *http.Transport {
-	p.transportOnce.Do(func() {
-		p.transport.ResponseHeaderTimeout = p.headerWait
-		if p.RootCAs != nil {
-			p.transport.TLSClientConfig = &tls.Config{RootCAs: p.RootCAs}
-		}
-	})
-	return p.transport
 }
 
 // Resolver names the sandbox a request is for, from its connection's source and (for a trusted forwarder such as
@@ -305,6 +258,7 @@ func (p *Proxy) Close() {
 	if p.listener != nil {
 		p.listener.Close()
 	}
+	p.ways.closeAll()
 }
 
 // Addr is where it listens.
@@ -871,9 +825,8 @@ func (p *Proxy) forward(conn net.Conn, reader *bufio.Reader, req *http.Request, 
 	if rules.Upstream != "" && rules.Protected && req.Method != http.MethodConnect && req.URL.Scheme == "https" {
 		// A protected sandbox's https:// request may carry a value: it goes through the upstream in a CONNECT
 		// tunnel, in TLS the proxy verifies with the real host, never in clear text to the upstream.
-		tr := p.interceptTransport(rules, attribution)
-		defer tr.CloseIdleConnections()
-		return p.roundTrip(conn, req, tr, values, status)
+		w := p.wayFor(rules, values.ID(), attribution, wayTarget(req.URL.Scheme, host, port))
+		return p.roundTrip(conn, req, w, values, status)
 	}
 	if rules.Upstream != "" && req.Method == http.MethodConnect {
 		// CONNECT through the upstream, carrying the sandbox's identity on the CONNECT itself; then the bytes
@@ -910,7 +863,8 @@ func (p *Proxy) forward(conn net.Conn, reader *bufio.Reader, req *http.Request, 
 		return p.exchange(conn, req, upstream, values, status)
 	}
 	if req.Method != http.MethodConnect {
-		return p.direct(conn, req, rules, values, status)
+		w := p.wayFor(rules, values.ID(), attribution, wayTarget(req.URL.Scheme, host, port))
+		return p.roundTrip(conn, req, w, values, status)
 	}
 	upstream, err := p.dialFor(rules)("tcp", target)
 	if errors.Is(err, ErrDestination) {
@@ -926,16 +880,10 @@ func (p *Proxy) forward(conn net.Conn, reader *bufio.Reader, req *http.Request, 
 	return pipe(conn, reader, upstream, bufio.NewReader(upstream))
 }
 
-// direct makes one proxy-form request itself (http or https) and writes the answer back, without Kantel's headers
-// (they're for an upstream).
-func (p *Proxy) direct(conn net.Conn, req *http.Request, rules Rules, values *protect.Fixed, status *int) (int64, int64, error) {
-	return p.roundTrip(conn, req, p.directTransportFor(rules), values, status)
-}
-
 // exchange sends req to upstream as to a proxy, and writes the scrubbed answer back. The answer is read as the request is
 // sent, as it may begin before the body has ended.
 func (p *Proxy) exchange(conn net.Conn, req *http.Request, upstream net.Conn, values *protect.Fixed, status *int) (int64, int64, error) {
-	bodyEnded := takeUpload(req, conn, p.bodyWait)
+	upBody := takeUpload(req, conn, p.bodyWait)
 	a := p.attend(req.Context(), conn)
 	defer a.end()
 	defer context.AfterFunc(a.ctx, func() { upstream.Close() })()
@@ -1002,7 +950,7 @@ func (p *Proxy) exchange(conn net.Conn, req *http.Request, upstream net.Conn, va
 	closeWrite(conn)
 	a.sending(upstream)
 	err = <-sent
-	bodyEnded()
+	_, _ = upBody.finish()
 	var ref *protect.Refusal
 	if !errors.As(err, &ref) {
 		err = nil
@@ -1049,24 +997,27 @@ func (w *answerWait) begun() {
 	_ = w.conn.SetReadDeadline(time.Time{})
 }
 
-// roundTrip makes one proxy-form request with tr and writes the scrubbed answer back.
-func (p *Proxy) roundTrip(conn net.Conn, req *http.Request, tr http.RoundTripper, values *protect.Fixed, status *int) (int64, int64, error) {
+// roundTrip makes one proxy-form request over w and writes the scrubbed answer back, closing the sandbox's side of the
+// connection. w is kept for the same sandbox's next request only when the answer was read and written in full, the
+// request's body was sent in full, and neither end asked to close the connection.
+func (p *Proxy) roundTrip(conn net.Conn, req *http.Request, w *way, values *protect.Fixed, status *int) (int64, int64, error) {
 	req.RequestURI = ""
-	req.Close = true
-	bodyEnded := takeUpload(req, conn, p.bodyWait)
+	upBody := takeUpload(req, conn, p.bodyWait)
 	var up int64
 	if req.ContentLength > 0 {
 		up = req.ContentLength
 	}
 	a := p.attend(req.Context(), conn)
 	defer a.end()
-	res, err := a.roundTrip(tr, req)
+	res, err := a.roundTrip(w.tr, req)
 	if err != nil {
+		w.close()
 		return up, 0, answerWith(conn, upstreamRefusal(req.URL.Host, err), err)
 	}
-	defer res.Body.Close()
 	if values != nil {
 		if err := values.ScrubResponse(res); err != nil {
+			res.Body.Close()
+			w.close()
 			_ = rewriteRefusal(err).write(conn)
 			return up, 0, err
 		}
@@ -1074,13 +1025,30 @@ func (p *Proxy) roundTrip(conn net.Conn, req *http.Request, tr http.RoundTripper
 	if status != nil {
 		*status = res.StatusCode
 	}
+	closing := req.Close || res.Close || res.StatusCode == http.StatusSwitchingProtocols
 	res.Close = true
 	counter := &countWriter{w: conn}
 	if err := res.Write(counter); err != nil {
+		res.Body.Close()
+		w.close()
 		return up, counter.n, a.why(err)
 	}
+	res.Body.Close()
+	if !closing && a.putIdle.Load() && upBody.sent() {
+		// The transport has already written the whole request body and returned the upstream connection to its idle
+		// pool, so finish doesn't wait on the sandbox: keep w before closing the sandbox's side so its next request
+		// finds it.
+		if _, sent := upBody.finish(); sent {
+			p.ways.keep(w, p.wayWait)
+		} else {
+			w.close()
+		}
+		closeWrite(conn)
+		return up, counter.n, nil
+	}
 	closeWrite(conn)
-	bodyEnded()
+	_, _ = upBody.finish()
+	w.close()
 	return up, counter.n, nil
 }
 
