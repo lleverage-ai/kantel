@@ -309,7 +309,7 @@ func (h *Host) connectOnce(parent context.Context, update Updater, dialBy time.T
 		h.mu.Lock()
 		h.events = nil
 		if h.link == s.calls {
-			h.link, h.usageAcks = nil, false
+			h.link, h.usageAcks, h.signingAcks = nil, false, false
 		}
 		h.mu.Unlock()
 		// Calls waiting on this connection fail now rather than at their timeout.
@@ -360,6 +360,7 @@ func (h *Host) connectOnce(parent context.Context, update Updater, dialBy time.T
 	// The first welcome decides it for the connection, as on Kantel's side (a rewelcome forwarded by an older gateway
 	// replica may lack it).
 	h.usageAcks = welcome.Welcome.UsageAcks
+	h.signingAcks = welcome.Welcome.SigningAcks
 	holdingsDelta.enabled = welcome.Welcome.HoldingsDelta
 	h.mu.Unlock()
 	h.recheckSecrets(leaseEnds)
@@ -436,6 +437,11 @@ func (s *session) text(ctx context.Context, m proto.Message, update Updater) {
 	case "usage.ack":
 		// Kantel has taken the usage ticks up to this one: the backlog lets them go.
 		s.host.usageAcked(uint64(max(m.Acked, 0)))
+	case "signing.ack":
+		// Kantel has stored this batch of signing decisions.
+		if log := s.host.signingLog; log != nil {
+			log.acked(m.Acked)
+		}
 	case "stream.close":
 		s.closeStream(m.Stream)
 	case "stream.ack":

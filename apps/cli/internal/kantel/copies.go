@@ -261,10 +261,11 @@ func runPush(c *cli.Context) error {
 func syncCommand() *cli.Command {
 	return &cli.Command{
 		Name:    "sync",
-		Summary: "Bring a git checkout in a microVM to this working tree, sending only a patch (--git)",
+		Summary: "Bring a git checkout in a microVM to this working tree, sending only a patch",
 		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "dir", Optional: true}},
 		Flags: []cli.Flag{
-			{Name: "git", Type: cli.Bool, Description: "As a git patch against the checkout's base commit (the one way sync works)"},
+			// The one way sync works, which once had to be asked for.
+			{Name: "git", Type: cli.Bool, Hidden: true, Description: "As a git patch against the checkout's base commit"},
 			{Name: "to", Type: cli.String, Value: "<path>", Description: "The checkout in the sandbox (default /home/user/<repository's directory name>)"},
 			{Name: "base", Type: cli.String, Value: "<commit>", Description: "Diff against this commit, not the one the sandbox records"},
 			allowHomeFlag("Sync a repository that is your home directory, or holds it, leaving Kantel's config out"),
@@ -285,16 +286,13 @@ func syncCommand() *cli.Command {
 			"Kantel's config. The whole repository goes, whichever of its directories you name. Submodules' and Git\n" +
 			"LFS files' contents don't.",
 		Examples: []cli.Example{
-			{What: "Bring the sandbox's clone to this working tree, sending only a patch", Line: "kantel sync sbx_4kq9x2mt --git"},
+			{What: "Bring the sandbox's clone to this working tree, sending only a patch", Line: "kantel sync sbx_4kq9x2mt"},
 		},
 		Run: runSync,
 	}
 }
 
 func runSync(c *cli.Context) error {
-	if !c.Bool("git") {
-		return cli.Usage("sync works as a git patch for now: add --git (kantel push copies a directory without git)")
-	}
 	sandboxID := c.Arg(0)
 	named, ok := c.Optional(1)
 	if !ok {
@@ -342,8 +340,8 @@ func runSync(c *cli.Context) error {
 		if s.Files > 0 {
 			patch = fmt.Sprintf("%s changed: a %s patch, %s sent", fileCount(s.Files), cli.Bytes(float64(s.PatchBytes)), cli.Bytes(float64(s.SentBytes)))
 		}
-		return fmt.Sprintf("Synced %s in %s (%s) on %s (%s) in %.1f s. Both trees are %s.",
-			s.Path, sandboxID, patch, short(s.Base), from[s.BaseSource], float64(s.Timings.TotalMs)/1000, short(s.Tree))
+		return fmt.Sprintf("Synced %s in %s (%s) on %s (%s) in %s. Both trees are %s.",
+			s.Path, sandboxID, patch, short(s.Base), from[s.BaseSource], cli.Tenths(float64(s.Timings.TotalMs)/1000), short(s.Tree))
 	})
 	return nil
 }

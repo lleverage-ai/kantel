@@ -144,6 +144,47 @@ describe("the hub's signing.fetch and signing events", () => {
 		expect(onEvent).not.toHaveBeenCalled();
 	});
 
+	it("acknowledges a batch once it is stored, where its host asked, and never one that couldn't be", async () => {
+		const storing: { resolve: () => void; reject: (error: Error) => void }[] = [];
+		const onSigning = vi.fn(() => new Promise<void>((resolve, reject) => void storing.push({ resolve, reject })));
+		let fenced: () => void = () => undefined;
+		const onFence = () => new Promise<void>((resolve) => (fenced = resolve));
+		const host = connect(hubWith({ onSigning, onFence }), "host_a");
+		await host.welcomed();
+		const say = (signingBatch?: number) => {
+			const signing = [{ id: "run-1", at: 1, sandboxId: "sbx_mine", allowed: true }];
+			host.send({
+				type: "event",
+				event: { kind: "signing", at: 1, signing, ...(signingBatch === undefined ? {} : { signingBatch }) },
+			});
+		};
+		const acks = () => host.sent.filter(({ type }) => type === "signing.ack").map(({ acked }) => acked);
+		// The first before its host is welcomed, the third from an older host.
+		say(1);
+		fenced();
+		await vi.waitFor(() => expect(onSigning).toHaveBeenCalledTimes(1));
+		say(2);
+		say();
+		say(3);
+		expect(acks()).toEqual([]);
+		storing[3]?.resolve();
+		await vi.waitFor(() => expect(acks()).toEqual([3]));
+		storing[1]?.reject(new Error("store down"));
+		storing[2]?.resolve();
+		storing[0]?.resolve();
+		await vi.waitFor(() => expect(acks()).toEqual([3, 1]));
+	});
+
+	it("says how many decisions a host dropped, and not again for each few more", async () => {
+		const log = vi.fn();
+		const host = connect(hubWith({ log }), "host_a");
+		await host.welcomed();
+		for (const signingDropped of [19, 1, "many", -5, 20]) {
+			host.send({ type: "event", event: { kind: "signing", at: 1, signing: [], signingDropped } });
+		}
+		expect(log.mock.calls.map(([line]) => String(line).match(/: (\d+) on this/)?.[1])).toEqual(["19", "40"]);
+	});
+
 	it("keeps what a host sends as its welcome arrives until the host is welcomed, in order and once", async () => {
 		const onSigning = vi.fn();
 		let fenced: () => void = () => undefined;

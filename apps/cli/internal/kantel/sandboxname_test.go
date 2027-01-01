@@ -289,17 +289,19 @@ func TestNewOffersCommandsByName(t *testing.T) {
 		list   func(call) any
 		want   string
 		asked  int
+		taken  bool
 	}{
-		"a name":                  {args: []string{"--name", "first"}, name: "first", want: "first", asked: 1},
-		"one to quote":            {args: []string{"--name", "my box"}, name: "my box", want: "'my box'", asked: 1},
-		"listed itself already":   {args: []string{"--name", "first"}, name: "first", others: []any{sandbox(map[string]any{"name": "first"})}, want: "first", asked: 1},
-		"one another has":         {args: []string{"--name", "first"}, name: "first", others: []any{sandbox(map[string]any{"id": "sbx_2", "name": "first"})}, want: byID, asked: 1},
-		"others an old list adds": {args: []string{"--name", "first"}, name: "first", others: []any{sandbox(map[string]any{"id": "sbx_2"})}, want: "first", asked: 1},
-		"a key that can't list":   {args: []string{"--name", "first"}, name: "first", list: func(call) any { return kantelError(403, "forbidden", "No") }, want: byID, asked: 1},
-		"none given":              {name: "brisk-otter", want: byID},
-		"one like a flag":         {args: []string{"--name=-first"}, name: "-first", want: byID},
-		"one like an ID":          {args: []string{"--name", "sbx_first"}, name: "sbx_first", want: byID},
-		"another account's":       {args: []string{"--name", "first", "--account", "acc_2"}, name: "first", want: byID},
+		"a name":                   {args: []string{"--name", "first"}, name: "first", want: "first", asked: 1},
+		"one to quote":             {args: []string{"--name", "my box"}, name: "my box", want: "'my box'", asked: 1},
+		"listed itself already":    {args: []string{"--name", "first"}, name: "first", others: []any{sandbox(map[string]any{"name": "first"})}, want: "first", asked: 1},
+		"one another has":          {args: []string{"--name", "first"}, name: "first", others: []any{sandbox(map[string]any{"id": "sbx_2", "name": "first"})}, want: byID, asked: 1, taken: true},
+		"others an old list adds":  {args: []string{"--name", "first"}, name: "first", others: []any{sandbox(map[string]any{"id": "sbx_2"})}, want: "first", asked: 1},
+		"a key that can't list":    {args: []string{"--name", "first"}, name: "first", list: func(call) any { return kantelError(403, "forbidden", "No") }, want: byID, asked: 1},
+		"none given":               {name: "brisk-otter", want: byID},
+		"one like a flag":          {args: []string{"--name=-first"}, name: "-first", want: byID},
+		"one like an ID":           {args: []string{"--name", "sbx_first"}, name: "sbx_first", want: byID},
+		"another account's":        {args: []string{"--name", "first", "--account", "acc_2"}, name: "first", want: byID, asked: 1},
+		"another account's, taken": {args: []string{"--name", "first", "--account", "acc_2"}, name: "first", others: []any{sandbox(map[string]any{"id": "sbx_2", "name": "first"})}, want: byID, asked: 1, taken: true},
 	} {
 		t.Run(what, func(t *testing.T) {
 			list := c.list
@@ -319,6 +321,7 @@ func TestNewOffersCommandsByName(t *testing.T) {
 				contains(t, "offers", r.Stdout, command)
 			}
 			contains(t, "again", r.Stderr, "kantel port expose "+c.want+" 3000\n")
+			eq(t, "says the name is taken", strings.Contains(r.Stderr, `Another sandbox is called "first" too`), c.taken)
 			asked := 0
 			for _, line := range r.Calls {
 				if line.Method == "GET" {

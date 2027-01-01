@@ -131,7 +131,7 @@ func TestDisposeRemovesTheIsolateButKeepsItsSnapshots(t *testing.T) {
 		t.Fatalf("it sent %v", *events)
 	}
 	for _, id := range []string{"snap_auto", "snap_stop"} {
-		if !m.HasSnapshot(id) {
+		if !hasSnapshot(t, m, id) {
 			t.Fatalf("its automatic snapshot %s is gone", id)
 		}
 	}
@@ -149,7 +149,7 @@ func TestDisposeRemovesTheIsolateButKeepsItsSnapshots(t *testing.T) {
 		t.Fatalf("saving it: %v", err)
 	}
 	// Deleting one is still Kantel's to do (its expiry, or the sandbox's delete).
-	if err := m.DeleteSnapshot("snap_stop"); err != nil || m.HasSnapshot("snap_stop") {
+	if err := m.DeleteSnapshot("snap_stop"); err != nil || hasSnapshot(t, m, "snap_stop") {
 		t.Fatalf("deleting it: %v", err)
 	}
 }
@@ -163,10 +163,10 @@ func TestDeleteRemovesTheAutomaticSnapshots(t *testing.T) {
 	if err := m.Delete(context.Background(), "iso_1"); err != nil {
 		t.Fatal(err)
 	}
-	if m.HasSnapshot("snap_auto") {
+	if hasSnapshot(t, m, "snap_auto") {
 		t.Fatal("its automatic snapshot is still there")
 	}
-	if !m.HasSnapshot("snap_saved") {
+	if !hasSnapshot(t, m, "snap_saved") {
 		t.Fatal("its saved snapshot is gone")
 	}
 	if n := len(*events); n == 0 || (*events)[n-1].State != proto.StateDeleted {

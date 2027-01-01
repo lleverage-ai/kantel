@@ -97,13 +97,13 @@ func SandboxTable(c *cli.Context, sandboxes []api.Sandbox) string {
 	return cli.Table(c.Style, header, rows)
 }
 
-// idleStopText is "after 30 min unused (stops in 28 min unless used)", or "" with no idle stop.
+// idleStopText is "after 30m unused (stops in 28m unless used)", or "" with no idle stop.
 func idleStopText(c *cli.Context, s api.Sandbox) string {
 	minutes, ok := s.IdleStopMinutes.Get()
 	if !ok {
 		return ""
 	}
-	idle := fmt.Sprintf("after %d min unused", minutes)
+	idle := "after " + cli.Duration(float64(minutes)*60) + " unused"
 	if s.IdleStopsAt != nil {
 		idle += fmt.Sprintf(" (stops %s unless used)", cli.Until(*s.IdleStopsAt, now(c)))
 	}
@@ -140,13 +140,13 @@ func GuestMemoryText(m *api.GuestMemory) string {
 
 var diskMade = map[api.SandboxStartupDisk]string{"reflink": "disk cloned", "copy": "disk copied", "move": "disk moved", "new": "new disk"}
 
-// startupText is how its latest start took its time: `21.4 s on its host (22.0 s in all): disk copied 18.2 s, …`.
+// startupText is how its latest start took its time: `21.4s on its host (22.0s in all): disk copied 18.2s, …`.
 func startupText(s api.Sandbox) string {
 	st := s.Startup
 	if st == nil {
 		return ""
 	}
-	sec := func(ms float64) string { return fmt.Sprintf("%.1f s", ms/1000) }
+	sec := func(ms float64) string { return cli.Tenths(ms / 1000) }
 	var phases []string
 	if st.SnapshotMs != nil {
 		phases = append(phases, "snapshot "+sec(*st.SnapshotMs))
@@ -257,11 +257,11 @@ func DescribeSandbox(c *cli.Context, s api.Sandbox, names map[string]string, pri
 		machine = append(machine, string(*s.Size))
 	}
 	if r := s.Resources; r != nil {
-		machine = append(machine, fmt.Sprintf("%d vCPU, %d MB, %d GB", r.VCPUs, r.MemoryMb, r.DiskGb))
+		machine = append(machine, machineText(r.VCPUs, r.MemoryMb, r.DiskGb))
 	}
 	autoStop := "never"
 	if m, ok := s.AutoStopMinutes.Get(); ok {
-		autoStop = fmt.Sprintf("after %d min", m)
+		autoStop = "after " + cli.Duration(float64(m)*60)
 	}
 	if s.StopsAt != nil {
 		autoStop += " (stops " + cli.Until(*s.StopsAt, now(c)) + ")"
@@ -303,6 +303,41 @@ func DescribeSandbox(c *cli.Context, s api.Sandbox, names map[string]string, pri
 		{"memory", GuestMemoryText(s.Usage.Memory)},
 		{"cost", cost},
 	})
+}
+
+// memoryText is memory as the console has it: `16 GB`, as --memory takes it, or `256 MB` under one.
+func memoryText(mb int64) string {
+	if mb < 1024 {
+		return fmt.Sprintf("%d MB", mb)
+	}
+	return gbOf(mb) + " GB"
+}
+
+// memoryUsedText is bytes of memory used, and of how many where that is known: `3.1 of 8 GB`, `12 of 256 MB`.
+func memoryUsedText(used int64, of *int64) string {
+	mb := func(bytes int64) int64 { return (bytes + 512*1024) / (1024 * 1024) }
+	if of == nil {
+		return memoryText(mb(used))
+	}
+	amount := gbOf(mb(used))
+	if mb(*of) < 1024 {
+		amount = fmt.Sprint(mb(used))
+	}
+	return amount + " of " + memoryText(mb(*of))
+}
+
+// machineText is a machine's shape: `4 vCPU, 8 GB memory, 60 GB disk`, without what it has none of its own of, as an
+// isolate has no vCPU or disk.
+func machineText(vcpus, memoryMb, diskGb int64) string {
+	var parts []string
+	if vcpus > 0 {
+		parts = append(parts, fmt.Sprintf("%d vCPU", vcpus))
+	}
+	parts = append(parts, memoryText(memoryMb)+" memory")
+	if diskGb > 0 {
+		parts = append(parts, fmt.Sprintf("%d GB disk", diskGb))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // gbOf is GB from MB: `16`, or `0.5`.

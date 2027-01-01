@@ -13,12 +13,16 @@ import (
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
-// A keep measures every snapshot on the host to say what it shares. Another sandbox's delete and prune, and a prune of
-// old image versions, don't wait for that.
+// When a keep falls back to measuring every snapshot on the host (a link count says another snapshot may share one of
+// its files), another sandbox's delete and prune, and a prune of old image versions, don't wait for that.
 func TestKeepSnapshotMeasuresWithoutHoldingUpDeletes(t *testing.T) {
 	f := newKeepFixture(t)
 	f.auto("snap_a", 1, true)
 	f.auto("snap_b", 2, false)
+	// A prior keep of snap_a raises its files' link counts so a second keep has to inspect the host's other snapshots.
+	if _, err := f.m.KeepSnapshot(context.Background(), proto.SnapshotParams{SnapshotID: "snap_prev", From: "snap_a", Name: "prev"}); err != nil {
+		t.Fatal(err)
+	}
 	// A snapshot whose record can't be read until the test writes it: the measurement waits there.
 	slow := f.m.snapshotDir("snap_slow")
 	if err := os.MkdirAll(slow, 0o700); err != nil {

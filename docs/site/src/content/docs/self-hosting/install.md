@@ -136,7 +136,7 @@ The compute API keeps its records in Postgres, so sandboxes, snapshots, organisa
 
 ### Add a host
 
-Sandboxes run on hosts you add. Until one joins, the console's **Sandboxes** page shows how to add it. While the console is at its local address, which other machines can't reach, the command is for **This machine**; choose **Another machine** to give the console an address they can reach first.
+Sandboxes run on hosts you add. Until one joins, the console's **Sandboxes** page shows how to add it. While the console is at its local address, which other machines can't reach, the command is for **The machine Kantel runs on**; choose **Another machine** to give the console an address they can reach first.
 
 A host is a Linux machine with `/dev/kvm` that runs `kantel-host`: Firecracker microVMs and V8 isolates. It dials out to the control plane over a WebSocket, so it needs no open port. [Self-host quick start](/self-hosting/quickstart/) joins one on the control plane's own machine, and [Hosts](/hosts/) covers it in full. A host on the control plane's own machine joins at `http://127.0.0.1:58090`, which the stack uses by default. For hosts on other machines, set where they reach the control plane and upgrade:
 

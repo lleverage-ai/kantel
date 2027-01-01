@@ -372,12 +372,14 @@ func downloadTreeArchive(ctx context.Context, client *api.Client, sandboxID, p, 
 	for !isDirectory(beside) && beside != filepath.Dir(beside) {
 		beside = filepath.Dir(beside)
 	}
-	kept, err := spool(ctx, beside, func(w io.Writer) (int64, error) { return r.copyTo(ctx, w) })
+	kept, err := spool(ctx, beside, func(w io.Writer) (int64, error) {
+		return checkingPacked(sandboxID, w, func(w io.Writer) (int64, error) { return r.copyTo(ctx, w) })
+	})
 	if err != nil {
 		return copied{}, nil, true, err
 	}
 	defer kept.discard()
-	done, err = unpackTree(ctx, sandboxID, kept, target, onFile)
+	done, err = unpackTree(ctx, sandboxID, io.NewSectionReader(kept, 0, kept.size), target, onFile)
 	return done, larger, true, err
 }
 
@@ -424,20 +426,27 @@ func eachPacked(sandboxID string, archive io.Reader, visit func(name string, con
 	}
 }
 
-// unpackTree writes the files of a gzipped tar from the sandbox under target, each as a download of its own lands. All of
-// the archive is read and checked first, so a damaged one changes nothing here.
-func unpackTree(ctx context.Context, sandboxID string, archive io.ReadSeeker, target string, onFile func(string)) (done copied, err error) {
-	read := func(visit func(name string, content io.Reader) error) error {
-		if _, err := archive.Seek(0, io.SeekStart); err != nil {
-			return err
-		}
-		return eachPacked(sandboxID, archive, visit)
-	}
-	if err := read(func(string, io.Reader) error { return ctx.Err() }); err != nil {
-		return copied{}, err
-	}
+// checkingPacked has fill write an archive from the sandbox to w, and reads all of it through as it comes, to gzip's sum at
+// its end: it fails where the archive is damaged or holds what isn't safe here, before any of it is unpacked.
+func checkingPacked(sandboxID string, w io.Writer, fill func(io.Writer) (int64, error)) (int64, error) {
+	reader, writer := io.Pipe()
+	checked := make(chan error, 1)
+	go func() {
+		err := eachPacked(sandboxID, reader, func(string, io.Reader) error { return nil })
+		// Ends the download too, where there is something wrong with it.
+		reader.CloseWithError(err)
+		checked <- err
+	}()
+	size, err := fill(io.MultiWriter(w, writer))
+	writer.CloseWithError(err)
+	return size, cmp.Or(err, <-checked)
+}
+
+// unpackTree writes the files of a gzipped tar from the sandbox under target, each as a download of its own lands. The
+// archive is one checkingPacked has read through, so a damaged one changes nothing here.
+func unpackTree(ctx context.Context, sandboxID string, archive io.Reader, target string, onFile func(string)) (done copied, err error) {
 	lands := under(target)
-	err = read(func(name string, content io.Reader) error {
+	err = eachPacked(sandboxID, archive, func(name string, content io.Reader) error {
 		local := filepath.Join(target, filepath.FromSlash(name))
 		if err := lands.makeFolders(local); err != nil {
 			return err

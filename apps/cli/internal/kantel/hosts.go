@@ -113,7 +113,7 @@ func describeHost(c *cli.Context, h api.Host) string {
 		{"machine", strings.Join(machine, "/")},
 		{"tiers", strings.Join(tiers, ", ")},
 		{"kvm", kvm},
-		{"capacity", fmt.Sprintf("%d vCPUs, %d MB memory, %d GB disk", h.Capacity.VCPUs, h.Capacity.MemoryMb, h.Capacity.DiskGb)},
+		{"capacity", machineText(h.Capacity.VCPUs, h.Capacity.MemoryMb, h.Capacity.DiskGb)},
 		{"sandboxes", fmt.Sprint(h.Allocated.Sandboxes)},
 	}
 	rows = append(rows, hostMemoryFields(h.Memory)...)

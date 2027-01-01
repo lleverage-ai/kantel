@@ -44,7 +44,7 @@ func DescribeSnapshot(c *cli.Context, s api.Snapshot) string {
 		machine = append(machine, string(*s.Size))
 	}
 	if r := s.Resources; r != nil {
-		machine = append(machine, fmt.Sprintf("%d vCPU, %d MB, %d GB", r.VCPUs, r.MemoryMb, r.DiskGb))
+		machine = append(machine, machineText(r.VCPUs, r.MemoryMb, r.DiskGb))
 	}
 	at := func(t int64) string { return cli.Timestamp(t) + " (" + cli.Ago(t, now(c)) + ")" }
 	base := ""

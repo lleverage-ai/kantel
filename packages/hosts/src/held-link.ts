@@ -145,7 +145,7 @@ export type Seat = {
 	readonly fence: (call: LinkCall) => Promise<void>;
 	/** The link takes calls from now on. */
 	readonly welcomed: () => Promise<void>;
-	/** Answers the usage ticks settled by now: `taken` to acknowledge, `dropped` never to be. */
+	/** Answers the usage ticks and signing batches settled by now: `taken` to acknowledge, `dropped` never to be. */
 	readonly say: (
 		items: readonly Numbered[],
 	) => Promise<{ readonly taken: readonly number[]; readonly dropped: readonly number[] }>;

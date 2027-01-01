@@ -162,9 +162,9 @@ export interface SandboxBackend {
 	 * then count no file for one holder only. Throws when the host can't answer.
 	 */
 	snapshotSizes(hostId: string): Promise<ReadonlyMap<string, number> | undefined>;
-	/** As `listFiles`, in a snapshot. */
+	/** As `listFiles`, in a snapshot. Rejects with `snapshotNotHeld`'s where the host `ref` names hasn't the snapshot. */
 	listSnapshotFiles(ref: string, path: string, page?: FilesPage): Promise<BackendFileList>;
-	/** A file of a snapshot and its size, without its bytes where it is larger than `maxBytes`. */
+	/** A file of a snapshot and its size, without its bytes where it is larger than `maxBytes`. Rejects as `listSnapshotFiles`. */
 	readSnapshotFile(ref: string, path: string, maxBytes: number): Promise<FileRead>;
 	deleteSnapshot(ref: string): Promise<void>;
 	/**

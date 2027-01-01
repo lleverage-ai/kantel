@@ -1,6 +1,6 @@
 import { pgliteDatabase } from "@kantel/sql/testing";
 import pg from "pg";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { SqlDriver } from "../src/index.ts";
 import { postgresPoolDriver } from "../src/postgres.ts";
 import { migratePostgresIndexes } from "../src/postgres-indexes.ts";
@@ -64,6 +64,58 @@ describe("migratePostgresIndexes", { timeout: 30_000 }, () => {
 			await close();
 		}
 	});
+
+	it("keeps the replaced unique index and cleans up the invalid build when existing rows collide", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		const { driver, close } = await pgliteDatabase.open();
+		try {
+			await driver.batch([
+				{ sql: "CREATE TABLE things (id INTEGER, grp TEXT, name TEXT)" },
+				{ sql: "INSERT INTO things VALUES (1, 'a', 'one'), (2, 'a', 'ONE'), (3, 'b', 'two')" },
+				{ sql: "CREATE UNIQUE INDEX things_old_a ON things (grp, name) WHERE grp = 'a'" },
+				{ sql: "CREATE UNIQUE INDEX things_old_b ON things (grp, name) WHERE grp = 'b'" },
+			]);
+			await migratePostgresIndexes(
+				driver,
+				["things"],
+				[
+					"CREATE UNIQUE INDEX IF NOT EXISTS things_new_a ON things (grp, lower(name)) WHERE grp = 'a'",
+					"CREATE UNIQUE INDEX IF NOT EXISTS things_new_b ON things (grp, lower(name)) WHERE grp = 'b'",
+					"DROP INDEX IF EXISTS things_old_a",
+					"DROP INDEX IF EXISTS things_old_b",
+				],
+				{ replaces: { things_old_a: "things_new_a", things_old_b: "things_new_b" } },
+			);
+			// Colliding group kept its old unique index and left no invalid index behind; non-colliding group swapped cleanly.
+			expect(await indexesOf(driver)).toEqual([
+				{ name: "things_new_b", valid: true },
+				{ name: "things_old_a", valid: true },
+			]);
+			expect(warn).toHaveBeenCalledTimes(1);
+			expect(warn.mock.calls[0]?.[0]).toContain("things_new_a");
+
+			// Once the collision is resolved, a rerun finishes the swap.
+			await driver.query("DELETE FROM things WHERE id = 2");
+			await migratePostgresIndexes(
+				driver,
+				["things"],
+				[
+					"CREATE UNIQUE INDEX IF NOT EXISTS things_new_a ON things (grp, lower(name)) WHERE grp = 'a'",
+					"CREATE UNIQUE INDEX IF NOT EXISTS things_new_b ON things (grp, lower(name)) WHERE grp = 'b'",
+					"DROP INDEX IF EXISTS things_old_a",
+					"DROP INDEX IF EXISTS things_old_b",
+				],
+				{ replaces: { things_old_a: "things_new_a", things_old_b: "things_new_b" } },
+			);
+			expect(await indexesOf(driver)).toEqual([
+				{ name: "things_new_a", valid: true },
+				{ name: "things_new_b", valid: true },
+			]);
+		} finally {
+			warn.mockRestore();
+			await close();
+		}
+	});
 });
 
 // PGlite has one connection, so only a real Postgres shows gateways getting in each other's way.
@@ -92,6 +144,83 @@ describe.skipIf(databaseUrl === "")("migratePostgresIndexes on a real Postgres",
 			await writes;
 			expect(await indexesOf(writer)).toEqual(DONE);
 		} finally {
+			await writer.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+			await Promise.all(pools.map((pool) => pool.end()));
+		}
+	});
+
+	it("keeps uniqueness throughout a concurrent unique replacement and survives colliding rows", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		const schema = `indexes_uniq_${process.pid}_${Date.now()}`;
+		const pools = Array.from(
+			{ length: 3 },
+			() => new pg.Pool({ connectionString: databaseUrl, max: 1, options: `-c search_path=${schema}` }),
+		);
+		const [writer, oldGateway, newGateway] = pools.map((pool) => postgresPoolDriver(pool)) as [
+			SqlDriver,
+			SqlDriver,
+			SqlDriver,
+		];
+		try {
+			await writer.query(`CREATE SCHEMA ${schema}`);
+			await writer.query("CREATE TABLE things (id INTEGER, grp TEXT, name TEXT)");
+			await writer.query("CREATE UNIQUE INDEX things_old_a ON things (grp, name) WHERE grp = 'a'");
+			await writer.query("CREATE UNIQUE INDEX things_old_b ON things (grp, name) WHERE grp = 'b'");
+			await writer.query(
+				"INSERT INTO things SELECT g, 'a', 'n_' || g FROM generate_series(1, 5000) g UNION ALL VALUES (10001, 'b', 'dup'), (10002, 'b', 'DUP')",
+			);
+			const newIndexes = [
+				"CREATE UNIQUE INDEX IF NOT EXISTS things_new_a ON things (grp, lower(name)) WHERE grp = 'a'",
+				"CREATE UNIQUE INDEX IF NOT EXISTS things_new_b ON things (grp, lower(name)) WHERE grp = 'b'",
+				"DROP INDEX IF EXISTS things_old_a",
+				"DROP INDEX IF EXISTS things_old_b",
+			];
+			const replaces = { things_old_a: "things_new_a", things_old_b: "things_new_b" };
+			// Duplicate writes must be refused at every point during the swap.
+			let migrating = true;
+			let duplicateAccepted = false;
+			const duplicateAttempts = (async () => {
+				for (let id = 20_000; migrating; id++) {
+					try {
+						await writer.query("INSERT INTO things VALUES (?, 'a', 'n_1')", [id]);
+						duplicateAccepted = true;
+						break;
+					} catch (error) {
+						if ((error as { code?: unknown }).code !== "23505") throw error;
+					}
+				}
+			})();
+			try {
+				await migratePostgresIndexes(newGateway, ["things"], newIndexes, { replaces });
+			} finally {
+				migrating = false;
+			}
+			await duplicateAttempts;
+			expect(duplicateAccepted).toBe(false);
+			expect(await indexesOf(writer)).toEqual([
+				{ name: "things_new_a", valid: true },
+				{ name: "things_old_b", valid: true },
+			]);
+			expect(warn).toHaveBeenCalledTimes(1);
+
+			// An old-version gateway starting afterwards still succeeds on clean rows, and a later new start drops the old name again.
+			await migratePostgresIndexes(
+				oldGateway,
+				["things"],
+				["CREATE UNIQUE INDEX IF NOT EXISTS things_old_a ON things (grp, name) WHERE grp = 'a'"],
+			);
+			expect(await indexesOf(writer)).toEqual([
+				{ name: "things_new_a", valid: true },
+				{ name: "things_old_a", valid: true },
+				{ name: "things_old_b", valid: true },
+			]);
+			await migratePostgresIndexes(newGateway, ["things"], newIndexes, { replaces });
+			expect(await indexesOf(writer)).toEqual([
+				{ name: "things_new_a", valid: true },
+				{ name: "things_old_b", valid: true },
+			]);
+		} finally {
+			warn.mockRestore();
 			await writer.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
 			await Promise.all(pools.map((pool) => pool.end()));
 		}
