@@ -931,10 +931,11 @@ pub fn spawn_shell(sandbox_id: Arc<str>, mem_mib: usize, warmup: bool) -> ShellH
                                 (Err(e), _) => json!({ "error": format!("{e:#}") }),
                             };
                             let _ = reply.send(value);
-                            // The heap figure the budget holds against buffers and wasm is the last GC's: after a
-                            // command that left a lot of garbage, collect now (the reply has gone) so the next
-                            // command isn't refused memory it has.
-                            if live.budget.heap() > live.budget.limit() / 4 {
+                            // The heap figure the budget holds against buffers and wasm is the last GC's, and the
+                            // buffers of the files a command read count until V8 frees them: after a command that
+                            // left a lot of either, collect now (the reply has gone) so the next command isn't
+                            // refused memory it has, and an idle sandbox doesn't keep it.
+                            if live.budget.total() > live.budget.limit() / 4 {
                                 live.rt.v8_isolate().low_memory_notification();
                             }
                         }

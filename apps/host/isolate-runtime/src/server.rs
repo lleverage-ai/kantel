@@ -286,6 +286,11 @@ async fn load(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Response 
     Json(json!({ "ok": true, "hit": hit, "ms": started.elapsed().as_secs_f64() * 1e3, "memoryMiB": mem_mib })).into_response()
 }
 
+/// The most a command's output (stdout and stderr) may take in an /exec's answer, in the JSON kantel-host sends on. Its
+/// link takes messages of 64 MiB at most (proto.MaxMessageBytes), with a little in each beside the output; an answer
+/// past that is refused there whole, with nothing of what the command did.
+const MAX_ANSWER_OUTPUT: usize = 63 * 1024 * 1024;
+
 async fn exec(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Response {
     let started = Instant::now();
     let Some(id) = sandbox_id(&body) else {
@@ -306,12 +311,13 @@ async fn exec(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Response 
         .unwrap_or(DEFAULT_WALL);
     let Prepared {
         workspace,
-        request,
+        mut request,
         manifest,
     } = match prepare(&id, &body).await {
         Ok(p) => p,
         Err((status, e)) => return err(status, e),
     };
+    request["maxAnswerBytes"] = json!(MAX_ANSWER_OUTPUT);
     let command = Command::new(engine().cfg.cpu, wall);
     match handle.exec(&request, manifest, workspace, command).await {
         Ok(mut value) => {

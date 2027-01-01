@@ -21,6 +21,7 @@ Bun.plugin({
 	},
 });
 const { Bash, InMemoryFs } = await import("just-bash/browser");
+const { manifestFilesystem } = await import("../guest/shell/manifest-fs.js");
 
 const names = new Map(UNAVAILABLE);
 const lookup = (name: string) => (names.has(name) ? { command: name, reason: `${names.get(name)}.` } : undefined);
@@ -106,6 +107,12 @@ describe("filesystem errors", () => {
 		// Any other failure of a file that exists is EIO, never one just-bash could take for a missing file.
 		expect(readError(new Error("blob: No such file or directory (os error 2)"))).toMatchObject({ code: "EIO" });
 	});
+	it("tells the isolate's own want of memory from the workspace's words", () => {
+		expect(
+			readError(new Error("out of memory: this isolate's memory (256 MiB) has no room for the file")),
+		).toMatchObject({ code: "ENOMEM" });
+		expect(readError(new Error("blob: out of memory: the store's"))).toMatchObject({ code: "EIO" });
+	});
 });
 
 describe("the patched just-bash", () => {
@@ -151,6 +158,87 @@ describe("the patched just-bash", () => {
 		const r = await shell.exec("echo x > ro/a; echo after");
 		expect(r.stdout).toBe("after\n");
 		expect(r.stderr).toContain("Read-only file system");
+	});
+});
+
+const MIB = 2 ** 20;
+/** Kantel's shell filesystem over a stand-in for the runtime: `blobs` by id, in an isolate of 256 MiB that has room for
+ * a read unless `full` says it hasn't. `reads` and `collections` are what was asked of it. */
+async function manifestFs(blobs: Record<string, Uint8Array>, full: { now: boolean; afterCollecting: boolean }) {
+	const asked = { reads: [] as string[], collections: 0 };
+	const ops = {
+		op_kt_workspace_capabilities: () => '{"directories":true,"symlinks":true,"contentAddressed":true}',
+		op_kt_memory_limit: () => 256 * MIB,
+		op_kt_make_room: () => {
+			asked.collections++;
+			full.now = full.afterCollecting;
+			return !full.now;
+		},
+		op_kt_blob_read: async (id: string) => {
+			asked.reads.push(id);
+			if (full.now) throw new Error("out of memory: this isolate's memory (256 MiB) has no room for the file");
+			return blobs[id].slice();
+		},
+	};
+	const manifest = Object.fromEntries(
+		Object.entries(blobs).map(([id, b]) => [id, { kind: "file", sha: id, size: b.length, mode: 0o644 }]),
+	);
+	const files = await manifestFilesystem(ops).open({ manifest });
+	return { asked, files, manifest, shell: new Bash({ fs: files.fs, cwd: "/workspace" }) };
+}
+const text = (s: string) => new TextEncoder().encode(s);
+
+describe("reads the isolate's memory has no room for", () => {
+	it("are tried once more, after a collection that makes room", async () => {
+		const { asked, files, shell } = await manifestFs({ a: text("a\n") }, { now: true, afterCollecting: false });
+		expect(await shell.exec("cat a")).toMatchObject({ stdout: "a\n", stderr: "", exitCode: 0 });
+		expect(asked).toEqual({ reads: ["a", "a"], collections: 1 });
+		expect(files.unreadable()).toBeUndefined();
+	});
+	it("say why once they can't be done, once for the command, and a missing file is still a missing one", async () => {
+		const blobs = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`f${i}`, text("x")]));
+		const { asked, files, manifest, shell } = await manifestFs(blobs, { now: true, afterCollecting: true });
+		const r = await shell.exec("cat f0; cat nothere");
+		expect(r.stderr).toBe("cat: f0: Cannot allocate memory\ncat: nothere: No such file or directory\n");
+		expect(files.unreadable()).toBe(
+			"f0 is there, but this isolate's memory (256 MiB) had no room to read it. Read fewer or smaller files at once, or use a microVM.",
+		);
+		// Each read is asked for once where nothing could be freed, and collections that free nothing come to an end.
+		for (let i = 0; i < 40; i++) await shell.exec(`sha256sum f${i}`);
+		expect(asked.reads).toHaveLength(41);
+		expect(asked.collections).toBe(16);
+		expect(files.unreadable()).toStartWith("f0 and 39 more files are there, but this isolate's memory (256 MiB)");
+		expect((await files.finish()).manifest).toEqual(manifest);
+	});
+	it("never empty the file", async () => {
+		const { files, manifest, shell } = await manifestFs({ a: text("a\n") }, { now: true, afterCollecting: true });
+		const r = await shell.exec(`exec 3<> a; awk 'BEGIN { print "x" >> "a" }'; echo after`);
+		expect(r.stdout).toBe("after\n");
+		expect(await files.finish()).toMatchObject({ manifest, changed: [] });
+	});
+});
+
+describe("files a command has read", () => {
+	it("are let go of past a quarter of the memory, and read again if the command reads them again", async () => {
+		const blobs = { a: new Uint8Array(40 * MIB).fill(97), b: new Uint8Array(40 * MIB).fill(98), small: text("s\n") };
+		const { asked, files, manifest, shell } = await manifestFs(blobs, { now: false, afterCollecting: false });
+		const before = (await files.fs.stat("/workspace/a")).mtime;
+		await shell.exec("cat small small > /dev/null");
+		expect(asked.reads).toEqual(["a", "small"]);
+		await files.fs.readFileBuffer("/workspace/b");
+		expect((await files.fs.readFileBuffer("/workspace/a")).length).toBe(40 * MIB);
+		expect(asked.reads).toEqual(["a", "small", "b", "a"]);
+		expect((await files.fs.stat("/workspace/a")).mtime).toEqual(before);
+		expect(await files.finish()).toMatchObject({ manifest, changed: [] });
+	});
+	it("keep what the command changed, and a hard link's two names one file", async () => {
+		const blobs = { a: text("a\n"), b: text("b\n"), c: text("c\n"), big: new Uint8Array(65 * MIB) };
+		const { asked, files, shell } = await manifestFs(blobs, { now: false, afterCollecting: false });
+		await shell.exec("cat a b c > /dev/null; echo changed >> a; ln b link; chmod 600 c");
+		await files.fs.readFileBuffer("/workspace/big");
+		const r = await shell.exec("cat a b c; [ b -ef link ] && echo one; stat -c %a c");
+		expect(r.stdout).toBe("a\nchanged\nb\nc\none\n600\n");
+		expect(asked.reads).toEqual(["a", "b", "c", "big", "c"]);
 	});
 });
 

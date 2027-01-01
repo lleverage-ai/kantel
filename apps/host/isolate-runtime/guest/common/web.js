@@ -339,6 +339,12 @@ function clone(v, seen) {
 	return out;
 }
 
+/** The most of a response the runtime takes by default (EgressPolicy::max_body). */
+const LARGEST_RESPONSE = 64 * 2 ** 20;
+/** When a collection last made no room for a response: not tried again for a second, so a program that holds most of its
+ * memory isn't stopped for one on each of its requests. */
+let noRoomAt = 0;
+
 /**
  * One HTTP request through the host's egress proxy (the op tags it with the sandbox and drops the guest's own
  * kantel-* headers). Resolves {status, statusText, headers, body: Uint8Array, url, redirected}.
@@ -361,6 +367,9 @@ export async function egressFetch(url, options = {}) {
 		headers,
 		follow: options.followRedirects !== false && options.redirect !== "manual" && options.redirect !== "error",
 	};
+	// Room for the response is made before the request goes: what it is refused for may be buffers the program has
+	// dropped, and a request can't always be sent again to have its response twice.
+	if (Date.now() - noRoomAt > 1000 && !ops.op_kt_make_room(LARGEST_RESPONSE)) noRoomAt = Date.now();
 	const call = ops.op_kt_fetch(JSON.stringify(request), body);
 	const signal = options.signal;
 	let out;
