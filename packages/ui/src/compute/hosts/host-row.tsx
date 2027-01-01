@@ -19,7 +19,7 @@ import { StatusLabel } from "../../primitives/status.tsx";
 import { Notice } from "../../primitives/surface.tsx";
 import { TipMark } from "../../primitives/tooltip.tsx";
 import { HOST_STATE_LABELS, HOST_STATE_STATUS, type Host, type HostsSource, usedShare } from "../compute-model.ts";
-import { lineOf, ROW_SPAN_MS, seriesOf } from "../live-usage.ts";
+import { gbBytes, gbText, lineOf, ROW_SPAN_MS, seriesOf } from "../live-usage.ts";
 import { Sparkline } from "../parts.tsx";
 import { HostDiskUsage } from "./host-disk.tsx";
 import { evacuationRowText, HostEvacuationSection } from "./host-evacuation.tsx";
@@ -134,14 +134,29 @@ function HostMenu({
 	return <Menu label={`Actions for ${host.name}`} icon={<EllipsisIcon />} entries={entries} align="end" />;
 }
 
-/** Used of total, the used figure in the text colour, with a bar under it. */
-function Capacity({ used, total }: { used: number; total: number }) {
+/** A disk in its column's GB, or in TB from 1,000 GB of it, as what takes it is said once the row is opened. */
+export function diskFigures(usedGb: number, totalGb: number): { used: string; total: string } {
+	if (totalGb < 1000) return { used: numberText(usedGb), total: numberText(totalGb) };
+	const tb = (gb: number) => gbText(gbBytes(gb) / 1024);
+	return { used: tb(usedGb), total: `${tb(totalGb)} TB` };
+}
+
+/** Used of total, the used figure in the text colour, with a bar under it. `text`: the two in words, where not plain. */
+function Capacity({
+	used,
+	total,
+	text = { used: numberText(used), total: numberText(total) },
+}: {
+	used: number;
+	total: number;
+	text?: { readonly used: string; readonly total: string };
+}) {
 	const share = usedShare(used, total);
 	const tone = share >= 0.9 ? "bg-status-error" : share >= 0.75 ? "bg-status-approval" : "bg-muted";
 	return (
 		<span className="kt-capacity flex w-24 min-w-0 flex-col gap-1">
 			<span className="text-muted tabular-nums">
-				<span className="text-fg">{numberText(used)}</span> of {numberText(total)}
+				<span className="text-fg">{text.used}</span> of {text.total}
 			</span>
 			<span className="block h-1 w-full overflow-hidden rounded-mark bg-active" aria-hidden="true">
 				<span className={`block h-full rounded-mark ${tone}`} style={{ width: `${Math.round(share * 100)}%` }} />
@@ -362,7 +377,7 @@ export function HostRow(props: HostRowProps) {
 					)}
 				</td>
 				<td className={open ? cellOpen : cell} data-from="page">
-					<Capacity used={host.used.diskGb} total={host.diskGb} />
+					<Capacity used={host.used.diskGb} total={host.diskGb} text={diskFigures(host.used.diskGb, host.diskGb)} />
 				</td>
 				<td className={`${open ? cellOpen : cell} text-right tabular-nums`}>{numberText(host.sandboxes)}</td>
 				<td className={open ? cellOpen : cell} data-from="wide">

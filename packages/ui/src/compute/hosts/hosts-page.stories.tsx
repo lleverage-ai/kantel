@@ -112,6 +112,19 @@ export const SnapshotLimit: Story = () => <Scenario limiting="hst_home" />;
 /** The saved snapshot limit dialog for a host without one. */
 export const SnapshotLimitNone: Story = () => <Scenario limiting={FIRST} />;
 
+/** Hosts with terabytes of disk, up to five digits of GB, beside one of under a terabyte. */
+export const LargeDisks: Story = () => (
+	<Scenario
+		options={{
+			hostOverrides: {
+				hst_hetzner_1: { diskGb: 15_360, used: { vcpus: 31, memoryGb: 118, diskGb: 12_480 } },
+				hst_hetzner_2: { diskGb: 98_304, used: { vcpus: 12, memoryGb: 40, diskGb: 90_112 } },
+				hst_home: { diskGb: 960, used: { vcpus: 6, memoryGb: 21, diskGb: 310 } },
+			},
+		}}
+	/>
+);
+
 /** A host opened while its first readings load. */
 export const OpenedLoading: Story = () => <Scenario opened={FIRST} usage="loading" />;
 

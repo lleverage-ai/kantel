@@ -7,6 +7,7 @@ import { parseLabels } from "./host-add.tsx";
 import { limitBytes, limitText } from "./host-dialogs.tsx";
 import { joinedHost, looksLikeOrigin } from "./host-join.tsx";
 import { MoveHostDialog, oneAtATime, poolGroups, poolNameError, poolSummaryText } from "./host-pools.tsx";
+import { diskFigures } from "./host-row.tsx";
 import { HostGraphs } from "./host-usage.tsx";
 
 describe("the public URL field", () => {
@@ -20,6 +21,15 @@ describe("the public URL field", () => {
 		expect(looksLikeOrigin("https://kantel.example.com?x=1")).toBe(false);
 		expect(looksLikeOrigin("kantel.example.com")).toBe(false);
 		expect(looksLikeOrigin("ftp://kantel.example.com")).toBe(false);
+	});
+});
+
+describe("a host's disk in the table", () => {
+	it("is in the column's GB, and in TB from 1,000 GB", () => {
+		expect(diskFigures(310, 960)).toEqual({ used: "310", total: "960" });
+		expect(diskFigures(310, 1_000)).toEqual({ used: "0.3", total: "1 TB" });
+		expect(diskFigures(3_570, 3_840)).toEqual({ used: "3.5", total: "3.8 TB" });
+		expect(diskFigures(90_112, 98_304)).toEqual({ used: "88", total: "96 TB" });
 	});
 });
 

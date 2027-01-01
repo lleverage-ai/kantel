@@ -2,7 +2,18 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UsageRead, UsageSeries } from "./compute-model.ts";
-import { gbText, lineOf, mergeSeries, ofGb, untilNextRead, usageText, useLiveUsage } from "./live-usage.ts";
+import {
+	gbText,
+	type LastReading,
+	lineOf,
+	mergeSeries,
+	ofGb,
+	seriesOf,
+	untilNextRead,
+	usageText,
+	useLastReading,
+	useLiveUsage,
+} from "./live-usage.ts";
 import { linePoints, lineSegments } from "./parts.tsx";
 import { STUB_INTERVAL_MS, stubUsage } from "./usage-stub.ts";
 
@@ -172,6 +183,11 @@ function LiveUsageProbe({
 	return null;
 }
 
+function LastReadingProbe({ read, onRender }: { read: UsageRead; onRender: (last: LastReading | undefined) => void }) {
+	onRender(useLastReading(seriesOf(useLiveUsage(read, "sbx_1"))));
+	return null;
+}
+
 describe("useLiveUsage", () => {
 	const listens = { addEventListener: () => {}, removeEventListener: () => {} };
 	const told = new Set<() => void>();
@@ -255,5 +271,79 @@ describe("useLiveUsage", () => {
 		expect(last?.status).toBe("ready");
 
 		await act(async () => root.unmount());
+	});
+
+	describe("says when the last reading was once they stop", () => {
+		/** A graph whose host's clock is `behind`: `stop` ends its readings, and `last` is what it says of them. */
+		async function graph({ behind = 0, stoppedFor }: { behind?: number; stoppedFor?: number } = {}) {
+			let last: LastReading | undefined;
+			let newest = stoppedFor === undefined ? undefined : Date.now() - stoppedFor;
+			let fails = false;
+			const read: UsageRead = async (_id, since) => {
+				if (fails) throw new Error("down");
+				const at = (newest ?? Date.now()) - behind;
+				return series(at > since ? [at] : []);
+			};
+			const onRender = (said: LastReading | undefined) => {
+				last = said;
+			};
+			const root = createRoot({ ...listens, nodeType: 1, tagName: "DIV", ownerDocument: page } as unknown as Element);
+			await act(async () => root.render(createElement(LastReadingProbe, { read, onRender })));
+			return {
+				last: () => last,
+				stop: () => {
+					newest = Date.now();
+				},
+				fail: () => {
+					fails = true;
+				},
+				pass: (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms)),
+				close: () => act(async () => root.unmount()),
+			};
+		}
+
+		it.each(["stop", "fail"] as const)("as empty reads (stop) or failed ones (fail) go by: %s", async (how) => {
+			const live = await graph();
+			await live.pass(60_000);
+			expect(live.last()).toBeUndefined();
+			live[how]();
+			await live.pass(50_000);
+			expect(live.last()).toBeUndefined();
+			await live.pass(5 * 60_000);
+			expect(live.last()).toEqual({ from: "15m ago", at: "5m ago" });
+			await live.close();
+		});
+
+		it("at once, where they stopped before the page opened", async () => {
+			const live = await graph({ stoppedFor: 5 * 60_000 });
+			expect(live.last()?.at).toBe("5m ago");
+			await live.pass(60_000);
+			expect(live.last()?.at).toBe("6m ago");
+			await live.close();
+		});
+
+		it("not for a host whose clock is behind, until they do stop, and then by this browser's clock", async () => {
+			const live = await graph({ behind: 3 * 60_000 });
+			await live.pass(60_000);
+			expect(live.last()).toBeUndefined();
+			live.stop();
+			await live.pass(2 * 60_000 + 10_000);
+			expect(live.last()?.at).toBe("2m ago");
+			await live.close();
+		});
+
+		it.each([0, 10_000])("as the page is back, where they stopped while it was hidden %i ms in", async (shownFor) => {
+			const live = await graph();
+			await live.pass(shownFor);
+			await show("hidden");
+			await live.pass(60_000);
+			live.stop();
+			await live.pass(10 * 60_000);
+			await show("visible");
+			expect(live.last()?.at).toBe("10m ago");
+			await live.pass(60_000);
+			expect(live.last()?.at).toBe("11m ago");
+			await live.close();
+		});
 	});
 });

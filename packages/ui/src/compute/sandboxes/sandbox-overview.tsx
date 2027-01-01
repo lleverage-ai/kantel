@@ -18,7 +18,16 @@ import {
 	showsCpu,
 	sizeText,
 } from "../compute-model.ts";
-import { gbBytes, lineOf, ofGb, seriesOf, USAGE_KEEP_MS, usageText, useLiveUsage } from "../live-usage.ts";
+import {
+	gbBytes,
+	lineOf,
+	ofGb,
+	seriesOf,
+	USAGE_KEEP_MS,
+	usageText,
+	useLastReading,
+	useLiveUsage,
+} from "../live-usage.ts";
 import { SectionHeading, UsageGraph } from "../parts.tsx";
 import { BaseOutdatedBadge, behindText } from "../templates/base-outdated.tsx";
 import type { SandboxNotice } from "./sandbox-actions.tsx";
@@ -277,8 +286,8 @@ const GRAPH_ENDS = ["10m ago", "Now"] as const;
 
 /**
  * Its CPU and its memory against its limit as live graphs over the last 10 minutes, read again every few seconds while
- * the page is visible, and its disk where the host says. Without a live source, the CPU line is its recent CPU as
- * listed.
+ * the page is visible, and its disk where the host says. Once its readings stop (its host is away), the graphs say
+ * when the last one was. Without a live source, the CPU line is its recent CPU as listed.
  */
 function Usage({ source, sandbox }: { source: SandboxesSource; sandbox: Sandbox }) {
 	const live = useLiveUsage(sandbox.state === "error" ? undefined : source.usageSeries, sandbox.id, {
@@ -286,6 +295,8 @@ function Usage({ source, sandbox }: { source: SandboxesSource; sandbox: Sandbox 
 	});
 	const series = seriesOf(live);
 	const loading = live.status === "loading";
+	const last = useLastReading(series);
+	const ends = last === undefined ? GRAPH_ENDS : ([last.from, last.at] as const);
 	const spec = sandboxSpec(sandbox);
 	const liveCpu = lineOf(series, (point) => point.cpu, USAGE_KEEP_MS);
 	const liveMemory = lineOf(series, (point) => point.memUsedBytes, USAGE_KEEP_MS);
@@ -299,7 +310,12 @@ function Usage({ source, sandbox }: { source: SandboxesSource; sandbox: Sandbox 
 	const memoryNow =
 		latestMemory === undefined ? undefined : limit === undefined ? usageText(latestMemory) : ofGb(latestMemory, limit);
 	const peak = Math.round(Math.max(0, ...cpu) * 100);
-	const span = series === undefined ? "lately" : "over the last 10 minutes";
+	const span =
+		series === undefined
+			? "lately"
+			: last === undefined
+				? "over the last 10 minutes"
+				: `over the 10 minutes to its last reading, ${last.at}`;
 	const diskBytes = lineOf(series, (point) => point.diskUsedBytes, USAGE_KEEP_MS).values.at(-1);
 	const diskGb = diskBytes === undefined ? undefined : Math.round((diskBytes / gbBytes(1)) * 10) / 10;
 	const meter = (label: string, used: number, total: number) => (
@@ -323,7 +339,11 @@ function Usage({ source, sandbox }: { source: SandboxesSource; sandbox: Sandbox 
 			<SectionHeading
 				id="sandbox-usage"
 				title="Usage"
-				actions={<span className="text-xs text-muted">{live.status === "off" ? "Recent" : "Last 10 minutes"}</span>}
+				actions={
+					<span className="text-xs text-muted">
+						{live.status === "off" ? "Recent" : last === undefined ? "Last 10 minutes" : `Last reading ${last.at}`}
+					</span>
+				}
 			/>
 			<div className="flex flex-col gap-4 text-sm">
 				<UsageGraph
@@ -333,7 +353,7 @@ function Usage({ source, sandbox }: { source: SandboxesSource; sandbox: Sandbox 
 					{...(series === undefined ? { slots: cpu.length } : { timed: liveCpu.timed })}
 					tone="cpu"
 					loading={loading}
-					{...(series === undefined ? {} : { ends: GRAPH_ENDS })}
+					{...(series === undefined ? {} : { ends })}
 					label={cpu.length === 0 ? "No CPU readings yet" : `CPU ${span}, peak ${peak}%`}
 				/>
 				{live.status === "off" ? null : (
@@ -345,9 +365,11 @@ function Usage({ source, sandbox }: { source: SandboxesSource; sandbox: Sandbox 
 						timed={liveMemory.timed}
 						tone="memory"
 						loading={loading}
-						ends={GRAPH_ENDS}
+						ends={ends}
 						label={
-							memoryNow === undefined ? "No memory readings yet" : `Memory over the last 10 minutes, ${memoryNow} now`
+							memoryNow === undefined
+								? "No memory readings yet"
+								: `Memory ${span}, ${memoryNow}${last === undefined ? " now" : ""}`
 						}
 					/>
 				)}

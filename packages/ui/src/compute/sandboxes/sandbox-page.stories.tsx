@@ -51,8 +51,11 @@ function Scenario({
 	opened?: "menu" | "rename";
 	/** Why its screens can't open, as the console says it. */
 	unavailable?: string;
-	/** `live`: the sample's made-up usage every 5 seconds. `loading`: it never answers. `none`: no live source. */
-	usage?: "live" | "loading" | "none";
+	/**
+	 * `live`: the sample's made-up usage every 5 seconds. `loading`: it never answers. `none`: no live source. `stopped`:
+	 * its readings stopped 5 minutes before the story opened.
+	 */
+	usage?: "live" | "loading" | "none" | "stopped";
 	/** Made before shapes: the API says nothing of what it was given. */
 	unshaped?: boolean;
 	/** Lost, whether a snapshot of it is left on another host can't be read. */
@@ -67,7 +70,15 @@ function Scenario({
 	const [source] = useState(() => {
 		const made = createComputeFixtures({ hosting, ...(stopsIn === undefined ? {} : { now: Date.now() }), ...options });
 		if (usage === "live") return made;
-		const { usageSeries: _, ...rest } = made.sandboxes;
+		const { usageSeries: live, ...rest } = made.sandboxes;
+		if (usage === "stopped" && live !== undefined) {
+			const last = Date.now() - 5 * 60_000;
+			const usageSeries: typeof live = async (...asked) => {
+				const read = await live(...asked);
+				return { ...read, points: read.points.filter((point) => point.at <= last) };
+			};
+			return { ...made, sandboxes: { ...rest, usageSeries } };
+		}
 		return {
 			...made,
 			sandboxes: usage === "none" ? rest : { ...rest, usageSeries: () => new Promise<never>(() => {}) },
@@ -180,6 +191,13 @@ export const RefusedOnce: Story = () => <Scenario options={{ refusesFirst: true 
 
 /** Its CPU and memory while their first readings load. */
 export const UsageLoading: Story = () => <Scenario usage="loading" />;
+
+/** Its readings have stopped, as when its host is away: the graphs say when the last one was, not Now. */
+export const UsageStopped: Story = () => <Scenario usage="stopped" />;
+
+/** The same on a phone. */
+export const UsageStoppedMobile: Story = () => <Scenario usage="stopped" narrow />;
+UsageStoppedMobile.meta = { width: 390 };
 
 /** Where the source has no live usage: its recent CPU as listed. */
 export const NoLiveUsage: Story = () => <Scenario usage="none" />;
