@@ -259,6 +259,10 @@ impl Budget {
     pub fn try_take(&self, len: usize) -> bool {
         self.take(len).is_ok()
     }
+    /// Whether `len` more bytes would fit, taking none.
+    pub fn has_room(&self, len: usize) -> bool {
+        self.total().saturating_add(len) <= self.limit()
+    }
     /// A refusal blamed on the heap: true if it should only fail this attempt, so V8 collects and retries (it
     /// retries a refused ArrayBuffer allocation after each of up to three GCs); false once two GCs have run since the
     /// first such refusal — by the second one's start V8 has freed the buffers the first found dead, so what is left

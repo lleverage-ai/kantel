@@ -31,11 +31,17 @@ static PROCESS_INFLIGHT: AtomicUsize = AtomicUsize::new(0);
 pub struct Charge {
     budget: Arc<Budget>,
     taken: usize,
+    /// The isolate's memory had no room for bytes asked for (not the process-wide cap's refusal).
+    refused: bool,
 }
 
 impl Charge {
     pub fn new(budget: Arc<Budget>) -> Charge {
-        Charge { budget, taken: 0 }
+        Charge {
+            budget,
+            taken: 0,
+            refused: false,
+        }
     }
     /// Charge `n` more bytes, or refuse (the isolate's memory, or the process-wide in-flight cap).
     pub fn add(&mut self, n: usize) -> Result<()> {
@@ -46,12 +52,19 @@ impl Charge {
         }
         if !self.budget.try_take(n) {
             PROCESS_INFLIGHT.fetch_sub(n, Ordering::SeqCst);
+            self.refused = true;
             bail!(
-                "response is larger than this isolate's memory; use a microVM for large downloads"
+                "out of memory: this isolate's memory ({} MiB) has no room for the response; fetch less at once, or use a \
+                 microVM for large downloads",
+                self.budget.limit() >> 20
             );
         }
         self.taken += n;
         Ok(())
+    }
+    /// Whether the isolate's memory refused bytes: a collection may make room for them.
+    pub fn refused(&self) -> bool {
+        self.refused
     }
 }
 
@@ -1318,7 +1331,8 @@ mod tests {
             .get(&sha, 200_000, Some(&mut small_charge))
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("larger than"), "{err:#}");
+        assert!(err.to_string().contains("has no room"), "{err:#}");
+        assert!(small_charge.refused());
         drop(small_charge);
         assert_eq!(small.used(), 0);
     }

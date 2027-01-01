@@ -108,6 +108,37 @@ describe("the guest package's shell", () => {
 	});
 });
 
+describe("an answer's output", () => {
+	const answer = async (command: string, maxAnswerBytes?: number) =>
+		JSON.parse(
+			await createShell(ops, { filesystem: keptFilesystem() }).exec(JSON.stringify({ command, maxAnswerBytes })),
+		);
+	it("past what the host can send is left out, with the reason, and the command's changes kept", async () => {
+		const r = await answer("echo kept > k; printf '%0200d' 1; echo why >&2", 150);
+		expect(r).toMatchObject({ stdout: "", exitCode: 1 });
+		expect(r.stderr).toMatch(/^why\nkantel: none of the command's output \(.*\) is here: .*\n$/);
+		expect(r.changed).toContain("/workspace/k");
+		// The command's own failure stays its exit code; within the limit, or with none asked for, all of it is there.
+		expect((await answer("printf '%0200d' 1; exit 3", 150)).exitCode).toBe(3);
+		expect(await answer("printf '%0150d' 1", 150)).toMatchObject({ stdout: "1".padStart(150, "0"), exitCode: 0 });
+		expect((await answer("printf '%0200d' 1")).stdout).toHaveLength(200);
+	});
+	it("is counted as the host's JSON writes it", async () => {
+		// Go's encoding/json: <, > and & as six bytes each, a newline, a backspace or a form feed as two, another control
+		// as six, é as two, € as three.
+		for (const [text, size] of [
+			["<&>", 18],
+			["\n\n", 4],
+			["\b\f", 4],
+			["\x01", 6],
+			["é€", 5],
+		] as const) {
+			expect((await answer(`printf '%s' '${text}'`, size)).stdout, text).toBe(text);
+			expect((await answer(`printf '%s' '${text}'`, size - 1)).stdout, text).toBe("");
+		}
+	});
+});
+
 type Shell = { host(name: string, args?: string[]): Promise<{ exitCode: number; stdout: Uint8Array }> };
 type Ctx = { fs: { writeFile(path: string, data: string): Promise<void> }; cwd: string };
 

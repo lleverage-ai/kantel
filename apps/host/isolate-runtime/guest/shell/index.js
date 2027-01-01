@@ -13,6 +13,8 @@
 //                          // ({ status, error, quotaExceeded? }) says when they weren't saved
 //     adoptStaged(path, staged, mode),  // optional: keep a host command's staged output (its blob) as a file the
 //                          // shell doesn't read, which finish() commits by its blob
+//     unreadable(),        // optional: why files the command read couldn't be read, where the isolate's memory had no
+//                          // room for them, for its stderr (most commands say only that there is no such file)
 //   }
 //
 // The embedder's host commands (src/host_commands.rs) are commands of the same name here, run on the host
@@ -88,6 +90,47 @@ function embedderCommands(commands) {
 		byName.set(name, { name, run, override: override === true });
 	}
 	return byName;
+}
+
+/** What `text` takes in a JSON message as kantel-host writes one (Go's encoding/json, which escapes <, > and & too),
+ * counted no further than past `most`. */
+function sentBytes(text, most) {
+	let n = text.length;
+	for (let i = 0; i < text.length && n <= most; i++) {
+		const c = text.charCodeAt(i);
+		if (c < 0x80) {
+			// A quote, a backslash, and the controls with a short escape: \b, \t, \n, \f and \r.
+			if (c === 0x22 || c === 0x5c || c === 0x08 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d) n++;
+			else if (c < 0x20 || c === 0x3c || c === 0x3e || c === 0x26) n += 5;
+		} else if (c < 0x800 || (c >= 0xd800 && c < 0xe000)) n++;
+		else n += c === 0x2028 || c === 0x2029 ? 5 : 2;
+	}
+	return n;
+}
+
+/** Leave a reply's output out where it takes more than `most` bytes of the answer, and say so: the host couldn't send
+ * such an answer on, and would answer with nothing of it. Whole, not cut: what the shell hands back once its output
+ * limit is passed may be what was on its way to a file. */
+function fitAnswer(response, most) {
+	// Six bytes a character at the most.
+	if ((response.stdout.length + response.stderr.length) * 6 <= most) return;
+	const errors = sentBytes(response.stderr, most);
+	if (errors + sentBytes(response.stdout, most) <= most) return;
+	const mib = (n) => Math.round(n / 2 ** 20);
+	const made = mib(response.stdout.length + response.stderr.length);
+	response.stdout = "";
+	if (errors > 2 ** 20) response.stderr = "";
+	note(
+		response,
+		`none of the command's output (${made} MiB) is here: it takes more than the ${mib(most)} MiB an answer holds. Write it to a file (a command may write ${mib(MAX_OUTPUT_BYTES)} MiB in all) and read that in parts.`,
+	);
+	// Its output was the command's outcome as much as its exit code: without it, it didn't succeed.
+	if (response.exitCode === 0) response.exitCode = 1;
+}
+
+/** Add a line of the runtime's own to a reply's stderr. */
+function note(response, line) {
+	response.stderr += `${response.stderr && !response.stderr.endsWith("\n") ? "\n" : ""}kantel: ${line}\n`;
 }
 
 /**
@@ -321,10 +364,16 @@ export function createShell(ops, options = {}) {
 			changed: saved.changed,
 			timings: { fsMs: t1 - t0, execMs: t2 - t1, commitMs: t3 - t2, lazyReads: saved.lazyReads ?? 0 },
 		};
+		if (request.maxAnswerBytes) fitAnswer(response, request.maxAnswerBytes);
+		const unreadable = files.unreadable?.();
+		if (unreadable) note(response, unreadable);
 		// A command whose changes weren't saved didn't succeed, whatever the shell said.
 		if (saved.commit) {
 			response.commit = saved.commit;
-			response.stderr += `${response.stderr && !response.stderr.endsWith("\n") ? "\n" : ""}kantel: the command's file changes ${saved.commit.status === "unknown" ? "may not have been" : "weren't"} saved: ${saved.commit.error}\n`;
+			note(
+				response,
+				`the command's file changes ${saved.commit.status === "unknown" ? "may not have been" : "weren't"} saved: ${saved.commit.error}`,
+			);
 			if (response.exitCode === 0) response.exitCode = 1;
 		}
 		// Only when the command failed: one that handled the missing program itself (`git --version || true`) ran.

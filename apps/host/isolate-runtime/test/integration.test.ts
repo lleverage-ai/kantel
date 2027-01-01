@@ -1310,6 +1310,48 @@ describe(RUN ? "one memory limit in the shell" : "one memory limit in the shell 
 		expect(r.terminated).toBe("memory");
 		expect((await cs.exec("mem-sh", "echo hi")).stdout).toBe("hi\n"); // the sandbox recovers
 	});
+	ds("shell: more files than its memory holds, one after another, and again in the next command", async () => {
+		const sha = await cs.put(new Uint8Array(20 * 2 ** 20).fill(98));
+		const file = { kind: "file" as const, sha, size: 20 * 2 ** 20, mode: 0o644 };
+		const manifest = Object.fromEntries(Array.from({ length: 16 }, (_, i) => [`big${i}`, file]));
+		for (const command of ["for f in big*; do sha256sum $f; done", "for f in big*; do sha256sum $f; done"]) {
+			const r = await cs.exec("mem-files", command, manifest, 30000);
+			expect(r).toMatchObject({ exitCode: 0, stderr: "" });
+			expect(String(r.stdout).match(new RegExp(`^${sha}  big`, "gm"))).toHaveLength(16);
+		}
+	});
+	ds("shell: a file larger than its memory says so, whatever the command makes of it", async () => {
+		const big = new Uint8Array(130 * 2 ** 20);
+		const manifest = { big: { kind: "file" as const, sha: await cs.put(big), size: big.length, mode: 0o644 } };
+		await cs.load("mem-small", 128);
+		const r = await cs.exec("mem-small", "sha256sum big; sha256sum nothere", manifest, 30000);
+		expect(r.stderr).toBe(
+			"kantel: big is there, but this isolate's memory (128 MiB) had no room to read it. Read fewer or smaller files at once, or use a microVM.\n",
+		);
+		expect(String(r.stdout)).toContain("nothere: No such file or directory");
+	});
+	ds("node: a response has the room of buffers the run has dropped", async () => {
+		const r = await cs.exec(
+			"mem-fetch",
+			`node -e 'let a=[];for(let i=0;i<19;i++)a.push(new Uint8Array(10<<20).fill(1));a=null;fetch("http://a.test/echo",{method:"POST",body:new Uint8Array(40<<20)}).then(r=>r.arrayBuffer()).then(b=>console.log(b.byteLength>>20))'`,
+			{},
+			30000,
+		);
+		expect(r).toMatchObject({ exitCode: 0, stdout: "40\n" });
+	});
+	ds("shell: output the host couldn't send on is left out, with the reason", async () => {
+		const size = 50 * 2 ** 20;
+		const text = { kind: "file" as const, sha: await cs.put(new Uint8Array(size).fill(97)), size, mode: 0o644 };
+		const html = { ...text, sha: await cs.put(new Uint8Array(11 * 2 ** 20).fill(60)), size: 11 * 2 ** 20 };
+		await cs.load("mem-out", 512);
+		// Past the shell's own limit: what was on its way to the file isn't the command's output.
+		const r = await cs.exec("mem-out", "for i in 1 2 3; do cat text; done > all", { text }, 30000);
+		expect(r).toMatchObject({ exitCode: 126, stdout: "" });
+		expect(r.stderr).toMatch(/^bash: .*total output size exceeded.*\nkantel: none of the command's output \(/);
+		// 11 MiB of `<` are 66 MiB in the host's message.
+		expect(await cs.exec("mem-out", "cat html", { html }, 30000)).toMatchObject({ exitCode: 1, stdout: "" });
+		expect((await cs.exec("mem-out", "cat text", { text }, 30000)).stdout).toHaveLength(size);
+	});
 });
 
 describe(RUN ? "review fixes: max-sandboxes capacity" : "review fixes: max-sandboxes capacity (skipped)", () => {

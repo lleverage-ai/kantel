@@ -7,6 +7,10 @@ import { readError } from "./fs-errors.js";
 
 export const ROOT = "/workspace";
 
+/** Collections that made no room for a read before a command's reads stop asking for more: each stops the isolate for
+ * up to some tens of ms, and what is held after this many is the command's own. */
+const FRUITLESS_COLLECTIONS = 16;
+
 export const abs = (path) => (path === "" ? ROOT : `${ROOT}/${path}`);
 export const rel = (path) =>
 	path === ROOT ? "" : path.startsWith(`${ROOT}/`) ? path.slice(ROOT.length + 1) : undefined;
@@ -56,29 +60,67 @@ export function manifestFilesystem(ops) {
 		 * command's staged output (`{ staged }`). A file whose entry still holds one has exactly those bytes, however it
 		 * was reached, moved or copied. */
 		const origins = new WeakMap();
+		const memory = ops.op_kt_memory_limit();
+		/** Bytes of the files read that the filesystem still holds, and the files the memory had no room for. */
+		let held = 0;
+		const unread = new Set();
+		let fruitless = 0;
+		/** Let go of the files read: each unchanged one is lazy again, read anew if the command reads it again. One
+		 * with a hard link keeps its bytes, as its entry is what says that the two are one file. */
+		const letGo = () => {
+			held = 0;
+			const names = new Map();
+			for (const { content } of fs.data.values()) if (content) names.set(content, (names.get(content) ?? 0) + 1);
+			for (const [full, { content, mode, mtime }] of fs.data) {
+				const load = content && names.get(content) === 1 && origins.get(content)?.load;
+				if (load) fs.writeFileLazy(full, load, { mode, mtime });
+			}
+		};
+		/** A file's bytes. Refused for want of memory, what was read before is let go of and collected, and the file read
+		 * once more: the filesystem's own hold, and buffers the command has dropped, count until then. */
+		const read = async (file, size) => {
+			// Past a quarter of the memory, rather than once it is full: what a command makes of a file (a copy, a string)
+			// needs room too, and V8 stops the command where that has none.
+			if (held > 0 && held + size > memory / 4) letGo();
+			try {
+				return await ops.op_kt_blob_read(file);
+			} catch (error) {
+				if (readError(error).code !== "ENOMEM" || fruitless >= FRUITLESS_COLLECTIONS) throw error;
+				letGo();
+				if (!ops.op_kt_make_room(size)) {
+					fruitless++;
+					throw error;
+				}
+				return await ops.op_kt_blob_read(file);
+			}
+		};
 		/** A file's body, read from the workspace when the command first reads it. A manifest file's records its digest,
 		 * which tells an unchanged file from a changed one at the end. */
-		const lazy = (file, origin) => {
+		const lazy = (file, size, origin) => {
 			const load = async () => {
 				lazyReads++;
 				let bytes;
 				try {
-					bytes = await ops.op_kt_blob_read(file);
+					bytes = await read(file, size);
 				} catch (error) {
-					throw readError(error);
+					const failed = readError(error);
+					if (failed.code === "ENOMEM" || size > memory) unread.add(origin.name);
+					throw failed;
 				}
+				held += bytes.byteLength;
 				if (origin.path !== undefined && !capabilities.contentAddressed && !originals.has(origin.path)) {
 					originals.set(origin.path, sha256(bytes));
 				}
 				origins.set(bytes, origin);
 				return bytes;
 			};
+			origin.load = load;
 			origins.set(load, origin);
 			return load;
 		};
 		const files = {};
 		for (const [path, entry] of Object.entries(manifest)) {
-			if (entry.kind === "file") files[abs(path)] = lazy(entry.sha, { path });
+			if (entry.kind === "file") files[abs(path)] = lazy(entry.sha, entry.size, { path, name: path });
 		}
 		/** The SHA-256 of a manifest file's bytes as the command found them, or undefined if they can't be read. */
 		const originalDigest = async (path, entry) => {
@@ -86,7 +128,7 @@ export function manifestFilesystem(ops) {
 			if (originals.has(path)) return originals.get(path);
 			// Overwritten without being read: read what it was, to compare.
 			try {
-				return sha256(await ops.op_kt_blob_read(entry.sha));
+				return sha256(await read(entry.sha, entry.size));
 			} catch {
 				return undefined;
 			}
@@ -153,9 +195,19 @@ export function manifestFilesystem(ops) {
 		function adoptStaged(path, staged, mode) {
 			// Its SHA-256, to tell it from the file it replaces: on a content-addressed workspace, its blob id.
 			const hash = staged.hash ?? (capabilities.contentAddressed ? staged.blob : undefined);
-			const origin = { staged: { blob: staged.blob, size: staged.size, hash } };
-			fs.writeFileLazy(abs(path), lazy(staged.blob, origin), { mode: mode ?? 0o644 });
+			const origin = { staged: { blob: staged.blob, size: staged.size, hash }, name: path };
+			fs.writeFileLazy(abs(path), lazy(staged.blob, staged.size, origin), { mode: mode ?? 0o644 });
 		}
+
+		/** Why files of the command's couldn't be read, where it is the isolate's memory, in one line for its stderr: most
+		 * of just-bash's commands take any file they can't read for a missing one. */
+		const unreadable = () => {
+			if (unread.size === 0) return undefined;
+			const [first] = unread;
+			const more = unread.size - 1;
+			const files = more === 0 ? `${first} is` : `${first} and ${more} more file${more === 1 ? "" : "s"} are`;
+			return `${files} there, but this isolate's memory (${memory / 2 ** 20} MiB) had no room to read ${more === 0 ? "it" : "them"}. Read fewer or smaller files at once, or use a microVM.`;
+		};
 
 		/** The reply's files when nothing ran. */
 		const unchanged = () => ({ manifest, changed: [], lazyReads });
@@ -276,7 +328,7 @@ export function manifestFilesystem(ops) {
 			return { ...saved, commit: unsaved, lazyReads };
 		}
 
-		return { fs, childIndex, unchanged, finish, adoptStaged };
+		return { fs, childIndex, unchanged, finish, adoptStaged, unreadable };
 	}
 
 	return { open };

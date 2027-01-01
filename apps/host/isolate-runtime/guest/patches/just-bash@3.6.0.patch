@@ -3,10 +3,10 @@ index 1c002aa4cbc2da4967a203c7d2c747e5357d84b2..0a4867104c1565b819bc8bfe6c8b614a
 --- a/dist/bundle/browser.js
 +++ b/dist/bundle/browser.js
 @@ -1,8 +1,20 @@
-+// A read that failed because the file is too large is not a missing file:
-+// report EFBIG as such, with the filesystem's own explanation if it gives
-+// one (error.reason).
-+function __justBashReadFailure(e){return e&&e.code==="EFBIG"?(typeof e.reason=="string"&&e.reason?e.reason:"File too large"):"No such file or directory"}
++// A read that failed because the file is too large, or for want of memory,
++// is not a missing file: report EFBIG as such, with the filesystem's own
++// explanation if it gives one (error.reason), and ENOMEM.
++function __justBashReadFailure(e){return e&&e.code==="EFBIG"?(typeof e.reason=="string"&&e.reason?e.reason:"File too large"):e&&e.code==="ENOMEM"?"Cannot allocate memory":"No such file or directory"}
 +// Whether a failed read means the file is missing, the only case in which
 +// a command may create it in its place.
 +function __justBashMissing(e){return!!e&&(e.code==="ENOENT"||e.code===void 0&&/ENOENT|no such file/i.test(String(e.message)))}

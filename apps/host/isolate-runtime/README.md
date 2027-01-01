@@ -108,7 +108,7 @@ Per isolate, together where noted:
 | Concurrent node/python runs | `--max-runs` (default 2× CPUs, 2–16); over it a run answers a clear "runtime is busy" error. |
 | Concurrent egress requests per isolate | 8; over it `fetch` throws. A response body is charged against the isolate's memory as it arrives (and a process-wide in-flight cap), and the I/O is aborted when the run ends. |
 | Live sandboxes | `--max-sandboxes`; the least-recently-used idle one gives up its isolate past the cap, and an idle sandbox gives it up after `--idle-ms`. |
-| Output per command | 128 MiB (shell), 16 MiB (node/python). |
+| Output per command | 128 MiB (shell), 16 MiB (node/python). An `/exec` answers at most 63 MiB of it, as kantel-host's message to Kantel is written (at most 64 MiB): past that the output is left out, stderr says so, and a command that would have exited 0 exits 1. Its file changes are kept. |
 
 A terminated command's shell isolate is reset in place (its terminate flag cleared and a low-memory notification
 issued) and reused for the sandbox's next command; a `node`/`python` isolate is single-use and discarded. The
@@ -165,6 +165,15 @@ hardening (seccomp, landlock, a dedicated uid and cgroup), which this crate deli
   both builds; a write the budget can't take stops the run (`terminated: memory`). A just-bash command holds a file it reads
   about twice over (the read and its own copy), so a shell reading a file of more than about 45% of memoryMiB is now
   stopped where it used to fit.
+  A file the shell reads stays held so that another read of it is quick, and its buffer counts until V8 frees it. Past a
+  quarter of memoryMiB, what was read and not changed since is let go of (read from the store again if the command reads
+  it again). A read the memory has no room for lets go of all of it, collects garbage and is tried once more
+  (`op_kt_make_room`; 9–15 ms with 64 MiB held and 34–53 ms with 200 MiB, measured on a server CPU), and after 16
+  collections that freed too little a command's reads stop asking for more. One that still can't be done says so in the
+  command's stderr (`kantel: <file> is there, but this isolate's memory (256 MiB) had no room to read it. …`), whatever
+  the shell's command made of it: most take any file they can't read for a missing one. A `fetch` collects first where
+  less than 64 MiB is free, as its request can't be sent again for a response that had no room. After a command that
+  leaves more than a quarter of the memory held, the shell's isolate collects once its answer has gone.
 - **A stop at the heap limit can take up to 2 GiB + 128 MiB more, for a moment.** V8 can't fail one heap allocation
   without ending the process, and a stop lands only after the builtin in flight returns, so the near-heap-limit
   callback lets its allocations through: at each hit it raises the isolate's limit by V8's largest single object

@@ -174,13 +174,60 @@ async fn op_kt_blob_read(
     // or one it staged): not any blob of the account.
     let cap = c.budget.limit();
     let mut charge = crate::bridges::Charge::new(c.budget.clone());
-    let bytes = workspace
-        .read(&file, cap, Some(&mut charge))
-        .await
-        .map_err(|e| JsErrorBox::generic(format!("blob: {e}")))?;
+    let read = workspace.read(&file, cap, Some(&mut charge)).await;
+    let bytes = match read {
+        Ok(bytes) => bytes,
+        // Said in words of its own, whatever the workspace made of it: the guest makes room (op_kt_make_room) and reads
+        // once more (guest/shell/fs-errors.js reads this).
+        Err(_) if charge.refused() => {
+            return Err(JsErrorBox::generic(format!(
+                "out of memory: this isolate's memory ({} MiB) has no room for the file",
+                cap >> 20
+            )));
+        }
+        Err(e) => return Err(JsErrorBox::generic(format!("blob: {e}"))),
+    };
     // The read's charge becomes the buffer's: the bytes stay charged until V8 frees the guest's buffer.
     let held = charge.keep();
     HostBytes::adopt(budget_of(&state.borrow()), bytes, held)
+}
+
+/// The isolate's memory limit in bytes, which everything it holds counts against.
+#[op2(fast)]
+fn op_kt_memory_limit(state: &mut OpState) -> f64 {
+    budget_of(state).map_or(0.0, |b| b.limit() as f64)
+}
+
+/// Whether the isolate has room for `bytes` more, collecting garbage once if it hasn't: what an asynchronous op is
+/// refused for may be buffers the program has dropped, which count until V8 frees them, and such an op has no isolate
+/// to collect on. Not a fast op: a fast call may not collect garbage.
+#[op2(nofast)]
+fn op_kt_make_room(isolate: &mut v8::Isolate, state: Rc<RefCell<OpState>>, bytes: f64) -> bool {
+    // The OpState borrow ends here, before any GC (whose callbacks may need it).
+    let Some(budget) = budget_of(&state.borrow()) else {
+        return false;
+    };
+    // (A float past usize, or not a number, saturates or is 0.)
+    let bytes = bytes as usize;
+    if budget.has_room(bytes) {
+        return true;
+    }
+    // No collection makes room for more than the whole limit.
+    if bytes > budget.limit() {
+        return false;
+    }
+    let (held, started) = (budget.total(), std::time::Instant::now());
+    isolate.low_memory_notification();
+    let room = budget.has_room(bytes);
+    tracing::debug!(
+        asked = bytes >> 20,
+        held = held >> 20,
+        after = budget.total() >> 20,
+        ms = started.elapsed().as_secs_f64() * 1e3,
+        room,
+        "collected garbage to make room (MiB)"
+    );
+    room
 }
 
 /// Upload a changed file for the command's commit; answers the [`Staged`](crate::workspace::Staged) as JSON.
@@ -724,6 +771,8 @@ deno_core::extension!(
         op_kt_encode,
         op_kt_zlib,
         op_kt_blob_read,
+        op_kt_memory_limit,
+        op_kt_make_room,
         op_kt_stage,
         op_kt_commit,
         op_kt_sync,

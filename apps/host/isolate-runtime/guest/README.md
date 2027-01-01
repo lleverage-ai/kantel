@@ -22,9 +22,14 @@ A shell filesystem is `{ open(request) }`, where `open` gives, for one command:
 - `finish()`: save the command's changes; `{ manifest, changed, commit? }`, where `commit` (`{ status, error }`) says
   when they weren't saved;
 - `adoptStaged(path, staged, mode)` (optional): keep a host command's staged output as a file it doesn't read, and
-  commit it by its blob.
+  commit it by its blob;
+- `unreadable()` (optional): one line for the command's stderr when the isolate's memory had no room for files it read.
 
 The embedder's host commands (EMBEDDING.md, "Host commands") are commands of the same name in the shell.
+
+A request to the shell's `exec` may have `maxAnswerBytes`: output that takes more than that in the answer's JSON is left
+out of it, with a line in stderr that says so. Kantel's `/exec` sets it to what kantel-host can send on. Without it all
+of the output is answered, as much as the shell lets a command write (128 MiB).
 
 ## The embedder's own commands
 
