@@ -1,6 +1,12 @@
 import { useState } from "react";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
-import type { Environment, SandboxEnvironment, SandboxEnvironmentsSource, SandboxState } from "./compute-model.ts";
+import type {
+	Environment,
+	SandboxEnvironment,
+	SandboxEnvironmentList,
+	SandboxEnvironmentsSource,
+	SandboxState,
+} from "./compute-model.ts";
 import { API_SERVER, createComputeFixtures, DEV_STACK, ENVIRONMENTS, LLEVERAGE, RENDER, SCRATCH } from "./fixtures.ts";
 import type { SandboxNotice } from "./sandbox-actions.tsx";
 import { SandboxEnvironments } from "./sandbox-environments.tsx";
@@ -48,11 +54,13 @@ function Scenario({
 }
 
 /** A source with these environments that answers at once, for a state the sample doesn't have. */
-const fixed = (environments: readonly SandboxEnvironment[]): SandboxEnvironmentsSource => ({
-	list: async () => environments,
-	attach: async () => environments,
-	detach: async () => environments,
-});
+const fixed = (
+	environments: readonly SandboxEnvironment[],
+	rules: Pick<SandboxEnvironmentList, "rulesPending"> = {},
+): SandboxEnvironmentsSource => {
+	const answer = async () => ({ environments, ...rules });
+	return { list: answer, attach: answer, detach: answer };
+};
 
 const shadowedNone = { variables: [], files: [], repos: [] };
 
@@ -104,6 +112,18 @@ export const SettingUp: Story = () => (
 		])}
 	/>
 );
+
+/** Its host hasn't taken a change to its rules yet: said until a read finds it has. */
+export const HostBehind: Story = () => (
+	<Scenario
+		source={fixed([{ id: "env_backend", name: "backend-dev", shadowed: shadowedNone, pending: false }], {
+			rulesPending: true,
+		})}
+	/>
+);
+
+/** The same, its last environment just detached. */
+export const HostBehindEmpty: Story = () => <Scenario source={fixed([], { rulesPending: true })} />;
 
 /** One environment: no word on order. */
 export const One: Story = () => <Scenario sandboxId={DEV_STACK.id} />;

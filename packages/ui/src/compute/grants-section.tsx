@@ -13,7 +13,7 @@ import { Badge } from "../primitives/status.tsx";
 import { type EgressGrant, HTTP_METHODS, type HttpMethod } from "./compute-model.ts";
 import { useDialogChange } from "./dialog-change.ts";
 import { hostProblem, pathProblem, splitList } from "./egress-rules.ts";
-import { cellMono, cellSub, messageOf, SectionHeading, TableFrame, table, td, th } from "./parts.tsx";
+import { cellMono, cellSub, messageOf, RulesPending, SectionHeading, TableFrame, table, td, th } from "./parts.tsx";
 
 let newGrants = 0;
 
@@ -21,6 +21,7 @@ export function GrantsSection({
 	id,
 	title,
 	description,
+	pending = false,
 	grants,
 	inherited,
 	inheritedFrom,
@@ -30,6 +31,8 @@ export function GrantsSection({
 	id: string;
 	title: string;
 	description: string;
+	/** A sandbox's, whose host hasn't taken its latest rules yet. */
+	pending?: boolean;
 	grants: readonly EgressGrant[];
 	/** Grants this list sits on top of (a sandbox's environment's): shown, not editable here. */
 	inherited?: readonly EgressGrant[];
@@ -69,6 +72,7 @@ export function GrantsSection({
 				}
 			/>
 			<p className="m-0 text-sm text-muted">{description}</p>
+			{pending ? <RulesPending /> : null}
 			{failure === undefined ? null : <p className="m-0 text-sm text-status-error">{failure}</p>}
 			{rows.length === 0 ? (
 				<p className="m-0 text-sm text-muted">No grants: the account's proxy settings decide.</p>

@@ -939,6 +939,40 @@ describe("environment host-side Git signing", () => {
 		expect(recorded.signing).toHaveLength(6);
 	});
 
+	it("says an attach or a detach isn't in force while its host hasn't taken the key, whatever its rules", async () => {
+		let host: () => Promise<void> = async () => undefined;
+		const { api, tom } = setup({ onUpdateSigning: () => host() });
+		const env = await tom.createEnvironment({ name: "signing" });
+		await tom.setEnvironmentGitSigning(env.id, {
+			privateKey: buildPgpEd25519Key({ uid: "jeff@lleverage.ai", seedByte: 0x72 }),
+		});
+		const vm = await tom.createSandbox({ type: "microvm", wait: true });
+		const attach = () => tom.attachSandboxEnvironment(vm.id, { environment: env.id });
+		expect(await attach()).not.toHaveProperty("rulesPending");
+
+		// Refused: its rules are in force, its key isn't.
+		host = () => Promise.reject(new KantelError("unavailable", "The host is away"));
+		expect(await tom.detachSandboxEnvironment(vm.id, env.id)).toMatchObject({ rulesPending: true });
+		expect(await tom.getSandboxEgress(vm.id)).not.toHaveProperty("pending");
+		expect(await tom.listSandboxEnvironments(vm.id)).toMatchObject({ rulesPending: true });
+		host = async () => undefined;
+		await api.service.sweep();
+		await api.service.idle();
+		expect(await tom.listSandboxEnvironments(vm.id)).not.toHaveProperty("rulesPending");
+
+		// Slow.
+		let letGo = () => {};
+		host = () =>
+			new Promise((resolve) => {
+				letGo = resolve;
+			});
+		expect(await attach()).toMatchObject({ rulesPending: true });
+		expect(await tom.getSandboxEgress(vm.id)).not.toHaveProperty("pending");
+		letGo();
+		await api.service.idle();
+		expect(await tom.listSandboxEnvironments(vm.id)).not.toHaveProperty("rulesPending");
+	});
+
 	it("sends a revocation committed as a microVM boots, before its floor is written, once it runs", async () => {
 		const store = createMemoryStore();
 		let revoke: () => Promise<unknown> = async () => undefined;

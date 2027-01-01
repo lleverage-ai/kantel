@@ -2,7 +2,7 @@
 	"name": "kantel",
 	"private": true,
 	"type": "module",
-	"description": "Kantel: an agent platform on Pi core and Pi Durable",
+	"description": "Kantel: a compute plane for AI agents that you can run yourself",
 	"license": "Apache-2.0",
 	"packageManager": "pnpm@10.34.9",
 	"engines": {

@@ -1,9 +1,9 @@
 // Renaming a sandbox where its name is, in its row or on its page.
 
+import { sandboxNameProblem } from "@kantel/contracts";
 import { useEffect, useRef, useState } from "react";
 import { inputClass } from "../primitives/controls.tsx";
 import type { Sandbox } from "./compute-model.ts";
-import { typedName } from "./new-sandbox-form.ts";
 import { nameChanges } from "./one-change.ts";
 import { messageOf } from "./parts.tsx";
 import type { SandboxMenuCalls } from "./sandbox-actions.tsx";
@@ -42,6 +42,8 @@ export function NameField({
 		const { rename } = source;
 		if (rename === undefined || busy) return;
 		if (name === "" || name === sandbox.name) return onEnd();
+		const problem = sandboxNameProblem(name);
+		if (problem !== undefined) return onNotice({ level: "error", text: problem });
 		setBusy(true);
 		onNotice(undefined);
 		try {
@@ -66,7 +68,7 @@ export function NameField({
 			value={draft}
 			// Not disabled, which would take its focus.
 			readOnly={busy}
-			onChange={(event) => setDraft(typedName(event.currentTarget.value))}
+			onChange={(event) => setDraft(event.currentTarget.value)}
 			onKeyDown={(event) => {
 				if (event.key !== "Enter" && event.key !== "Escape") return;
 				event.preventDefault();

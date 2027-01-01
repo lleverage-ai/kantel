@@ -127,7 +127,9 @@ func (m *Manager) applyMounts(ctx context.Context, s *sandbox, fromSnapshot bool
 }
 
 // RefreshMounts lists a running sandbox's bucket mounts again now (path: just that one) and shows the guest the new
-// manifests; a failed mount is tried again.
+// manifests; a failed mount is tried again. With Sync, each has to be listed from this call on and shown to the guest,
+// which must take it, or the answer is an error saying which mount isn't current and why. Neither the listing nor the guest
+// holds the sandbox's lock: one that stops, or boots again, meanwhile has the refresh fail, or made of the guest it has then.
 func (m *Manager) RefreshMounts(ctx context.Context, p proto.MountsRefreshParams) ([]proto.MountStatus, error) {
 	// Before anything waits: a Sync's listings begin no earlier than this.
 	since := time.Now()
@@ -135,93 +137,114 @@ func (m *Manager) RefreshMounts(ctx context.Context, p proto.MountsRefreshParams
 	if err != nil {
 		return nil, err
 	}
+	// One at a time: a guest takes each as its whole set of mounts.
+	s.mounting.Lock()
+	defer s.mounting.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if p.Sync {
-		return m.syncMounts(ctx, s, p.Path, since)
-	}
-	mt := m.mountsOf(s)
-	if mt == nil {
-		return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("sandbox %s has no mounts", s.meta.ID)}
-	}
-	if s.meta.State != proto.StateRunning || s.guest == nil {
-		return nil, conflict("sandbox %s is %s, not running", s.meta.ID, s.meta.State)
-	}
-	if err := mt.Refresh(ctx, p.Path); err != nil {
-		var pe *proto.Error
-		if errors.As(err, &pe) {
+	if p.Sync && p.Path != "" {
+		if err := syncable(s, p.Path); err != nil {
 			return nil, err
 		}
-		// A listing that failed is in the mount's status; the rest still go to the guest.
-	}
-	mt.Applied(s.guest.Mount(ctx, refreshSpecs(s, mt)))
-	m.emitMounts(s)
-	return mt.Status(), nil
-}
-
-// refreshSpecs are the mounts a refresh shows the guest, which takes them as its whole set: those with a manifest,
-// or every one while the host still reconciles an adopted sandbox's (ReconcileMounts), so a mount the guest still
-// holds whose listing the restarted host hasn't recovered isn't unmounted by a refresh of another. Called with s.mu
-// held.
-func refreshSpecs(s *sandbox, mt *mounts.Sandbox) []guest.MountSpec {
-	if s.adoptedMounts.Load() {
-		return mt.AllGuestSpecs()
-	}
-	return mt.GuestSpecs()
-}
-
-// syncMounts is RefreshMounts with Sync: each bucket mount at path (all of them when empty) listed from since on and
-// shown to the guest, which must take it, or an error saying which mount isn't current and why. Called with s.mu
-// held.
-func (m *Manager) syncMounts(ctx context.Context, s *sandbox, path string, since time.Time) ([]proto.MountStatus, error) {
-	if path != "" {
-		for _, mount := range s.meta.Mounts {
-			if mount.Path == path && mount.Kind == proto.MountBundle {
-				return nil, &proto.Error{Code: proto.ErrInvalid, Message: fmt.Sprintf("the mount at %s is a bundle, which never changes: mount another digest for other files", path)}
-			}
-			if mount.Path == path && mount.Kind == proto.MountManifest {
-				return nil, &proto.Error{Code: proto.ErrInvalid, Message: fmt.Sprintf("the mount at %s is a manifest, which never changes: mount another manifest for other files", path)}
-			}
-		}
 	}
 	mt := m.mountsOf(s)
 	if mt == nil {
-		if path != "" {
-			return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("sandbox %s has no bucket mount at %s", s.meta.ID, path)}
+		if !p.Sync {
+			return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("sandbox %s has no mounts", s.meta.ID)}
+		}
+		if p.Path != "" {
+			return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("sandbox %s has no bucket mount at %s", s.meta.ID, p.Path)}
 		}
 		// No bucket mounts: nothing can be out of date.
 		status, _ := m.mountStatus(s)
 		return status, nil
 	}
-	if s.meta.State != proto.StateRunning || s.guest == nil {
-		return nil, conflict("sandbox %s is %s, not running", s.meta.ID, s.meta.State)
-	}
-	if err := mt.Sync(ctx, path, since); err != nil {
-		// Sync's own refusal (no bucket mount at path) as it is. A listing's error may hold a proto.Error of its own
-		// (bucket.fetch's not_found for a source Kantel won't give), which is still a mount that couldn't be listed.
-		if pe, ok := err.(*proto.Error); ok {
-			return nil, pe
+	for {
+		if s.meta.State != proto.StateRunning || s.guest == nil {
+			return nil, conflict("sandbox %s is %s, not running", s.meta.ID, s.meta.State)
 		}
+		var listing error
+		var synced map[string]int64
+		var results []guest.MountResult
+		same, err := s.unlocked(func(client *guest.Client) error {
+			if p.Sync {
+				listing = mt.Sync(ctx, p.Path, since)
+			} else {
+				listing = mt.Refresh(ctx, p.Path)
+			}
+			var pe *proto.Error
+			if listing != nil && (p.Sync || errors.As(listing, &pe)) {
+				return nil
+			}
+			// A listing that failed is in the mount's status; the rest still go to the guest.
+			listing = nil
+			synced = mt.Versions(p.Path)
+			ctx, cancel := context.WithTimeout(ctx, refreshWait)
+			defer cancel()
+			var err error
+			results, err = client.Mount(ctx, refreshSpecs(s, mt))
+			return err
+		})
+		if !same {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			continue
+		}
+		if listing != nil && !p.Sync {
+			return nil, listing
+		}
+		if listing != nil {
+			// Sync's own refusal (no bucket mount at path) as it is. A listing's error may hold a proto.Error of its own
+			// (bucket.fetch's not_found for a source Kantel won't give), which is still a mount that couldn't be listed.
+			if pe, ok := listing.(*proto.Error); ok {
+				return nil, pe
+			}
+			m.emitMounts(s)
+			return nil, &proto.Error{Code: proto.ErrUnavailable, Message: "couldn't list the bucket again: " + listing.Error()}
+		}
+		mt.Applied(results, err)
 		m.emitMounts(s)
-		return nil, &proto.Error{Code: proto.ErrUnavailable, Message: "couldn't list the bucket again: " + err.Error()}
+		if !p.Sync {
+			return mt.Status(), nil
+		}
+		if err := mt.Shown(synced, results, err); err != nil {
+			return nil, &proto.Error{Code: proto.ErrUnavailable, Message: err.Error()}
+		}
+		// An older guest agent doesn't say it had the kernel forget the names that changed: they go after the timeout,
+		// waited out once for all of them.
+		if !allCurrent(synced, results) {
+			select {
+			case <-time.After(guest.CacheTimeout):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return mt.Status(), nil
 	}
-	synced := mt.Versions(path)
-	results, err := s.guest.Mount(ctx, refreshSpecs(s, mt))
-	mt.Applied(results, err)
-	m.emitMounts(s)
-	if err := mt.Shown(synced, results, err); err != nil {
-		return nil, &proto.Error{Code: proto.ErrUnavailable, Message: err.Error()}
-	}
-	// An older guest agent doesn't say it had the kernel forget the names that changed: they go after the timeout,
-	// waited out once for all of them.
-	if !allCurrent(synced, results) {
-		select {
-		case <-time.After(guest.CacheTimeout):
-		case <-ctx.Done():
-			return nil, ctx.Err()
+}
+
+// syncable refuses a refresh with Sync of a mount that never changes. Called with s.mu held.
+func syncable(s *sandbox, path string) error {
+	for _, mount := range s.meta.Mounts {
+		if mount.Path == path && mount.Kind == proto.MountBundle {
+			return &proto.Error{Code: proto.ErrInvalid, Message: fmt.Sprintf("the mount at %s is a bundle, which never changes: mount another digest for other files", path)}
+		}
+		if mount.Path == path && mount.Kind == proto.MountManifest {
+			return &proto.Error{Code: proto.ErrInvalid, Message: fmt.Sprintf("the mount at %s is a manifest, which never changes: mount another manifest for other files", path)}
 		}
 	}
-	return mt.Status(), nil
+	return nil
+}
+
+// refreshSpecs are the mounts a refresh shows the guest, which takes them as its whole set: those with a manifest,
+// or every one while the host still reconciles an adopted sandbox's (ReconcileMounts), so a mount the guest still
+// holds whose listing the restarted host hasn't recovered isn't unmounted by a refresh of another.
+func refreshSpecs(s *sandbox, mt *mounts.Sandbox) []guest.MountSpec {
+	if s.adoptedMounts.Load() {
+		return mt.AllGuestSpecs()
+	}
+	return mt.GuestSpecs()
 }
 
 // allCurrent says whether the guest said, for every mount synced, that the kernel already forgot its changed names.
@@ -264,6 +287,8 @@ func (m *Manager) ReconcileMounts(ctx context.Context) {
 
 // reconcileMounts is one try of ReconcileMounts for s; done says there is nothing left to try.
 func (m *Manager) reconcileMounts(ctx context.Context, s *sandbox) (done bool) {
+	s.mounting.Lock()
+	defer s.mounting.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	mt := m.mountsOf(s)
@@ -272,8 +297,18 @@ func (m *Manager) reconcileMounts(ctx context.Context, s *sandbox) (done bool) {
 		s.adoptedMounts.Store(false)
 		return true
 	}
-	mt.Load(ctx)
-	results, err := s.guest.Mount(ctx, mt.AllGuestSpecs())
+	var results []guest.MountResult
+	same, err := s.unlocked(func(client *guest.Client) error {
+		mt.Load(ctx)
+		ctx, cancel := context.WithTimeout(ctx, refreshWait)
+		defer cancel()
+		var err error
+		results, err = client.Mount(ctx, mt.AllGuestSpecs())
+		return err
+	})
+	if !same {
+		return ctx.Err() != nil
+	}
 	if err != nil {
 		m.log.Warn("adopted sandbox's mounts: the guest didn't answer", "sandbox", s.meta.ID, "error", err)
 		return ctx.Err() != nil

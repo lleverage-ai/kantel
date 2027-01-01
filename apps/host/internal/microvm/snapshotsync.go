@@ -732,13 +732,12 @@ func (m *Manager) publishSnapshotDrive(id, version, path string, mapFile []byte)
 
 // dropSnapshotFetch ends a fetch of a snapshot this host hasn't published yet, as a delete of it does: its fetch's
 // directory goes, and it is never published (snapshotRetired). False when there is none. Called with autoMu held.
-func (m *Manager) dropSnapshotFetch(id string) bool {
+func (m *Manager) dropSnapshotFetch(id string) (bool, error) {
 	m.retireSnapshot(id)
 	if !fileExists(m.snapshotFetchDir(id)) {
-		return false
+		return false, nil
 	}
-	_ = os.RemoveAll(m.snapshotFetchDir(id))
-	return true
+	return true, os.RemoveAll(m.snapshotFetchDir(id))
 }
 
 // retireSnapshot marks a snapshot deleted on this host, so no fetch of it publishes it again. Called with autoMu held.

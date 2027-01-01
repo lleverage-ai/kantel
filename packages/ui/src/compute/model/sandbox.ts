@@ -35,9 +35,9 @@ export interface SandboxCreator {
 
 export interface Sandbox {
 	readonly id: string;
-	/** The name people gave it, also its subdomain. */
+	/** The name people gave it, in any characters. */
 	readonly name: string;
-	/** Its address, for its public URLs: `<name>.<account>.<domain>`. */
+	/** Its address, for its public URLs: `<label>.<account>.<domain>`, its label made from the name it had at first. */
 	readonly hostname: string;
 	readonly accountId: string;
 	readonly kind: SandboxKind;

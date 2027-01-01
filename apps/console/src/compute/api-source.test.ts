@@ -2014,15 +2014,17 @@ describe("a sandbox's environments", () => {
 		if (environments === undefined) throw new Error("The console offers no sandbox environments.");
 		const none = { variables: [], files: [], repos: [] };
 		// The later one wins LOG_LEVEL, so backend loses it.
-		expect(await environments.list(sandbox.id)).toEqual([
-			{ id: backend.id, name: "backend", shadowed: { ...none, variables: ["LOG_LEVEL"] }, pending: false },
-			{ id: tokens.id, name: "tokens", shadowed: none, pending: false },
-		]);
+		expect(await environments.list(sandbox.id)).toEqual({
+			environments: [
+				{ id: backend.id, name: "backend", shadowed: { ...none, variables: ["LOG_LEVEL"] }, pending: false },
+				{ id: tokens.id, name: "tokens", shadowed: none, pending: false },
+			],
+		});
 
 		// Attached, it goes last; at a position, there.
-		const attached = await environments.attach(sandbox.id, evals.id);
+		const { environments: attached } = await environments.attach(sandbox.id, evals.id);
 		expect(attached.map((env) => env.name)).toEqual(["backend", "tokens", "evals"]);
-		const moved = await environments.attach(sandbox.id, evals.id, 0);
+		const { environments: moved } = await environments.attach(sandbox.id, evals.id, 0);
 		expect(moved.map((env) => env.name)).toEqual(["evals", "backend", "tokens"]);
 		expect((await source.sandboxes.get(sandbox.id)).environments?.map((env) => env.name)).toEqual([
 			"evals",
@@ -2030,7 +2032,7 @@ describe("a sandbox's environments", () => {
 			"tokens",
 		]);
 
-		const detached = await environments.detach(sandbox.id, tokens.id);
+		const { environments: detached } = await environments.detach(sandbox.id, tokens.id);
 		expect(detached.map((env) => env.name)).toEqual(["evals", "backend"]);
 		// Nothing wins over backend's LOG_LEVEL now.
 		expect(detached.find((env) => env.id === backend.id)?.shadowed.variables).toEqual([]);
@@ -2038,6 +2040,39 @@ describe("a sandbox's environments", () => {
 			{ id: evals.id, name: "evals" },
 			{ id: backend.id, name: "backend" },
 		]);
+	});
+});
+
+describe("a change to a sandbox's rules its host hasn't taken", () => {
+	it("is said where Kantel says so: its grants, and its environments", async () => {
+		const { api, fetchApi } = setup();
+		let behind = true;
+		const source = await open(async (input, init) => {
+			const response = await fetchApi(input, init);
+			const { pathname } = new URL(input instanceof Request ? input.url : input, ORIGIN);
+			const field = /\/sandboxes\/[^/]+\/(grants|egress)$/.test(pathname)
+				? "pending"
+				: /\/sandboxes\/[^/]+\/environments(\/[^/]+)?$/.test(pathname)
+					? "rulesPending"
+					: undefined;
+			if (!behind || field === undefined) return response;
+			return Response.json({ ...((await response.json()) as object), [field]: true }, { status: response.status });
+		});
+		const accountId = await personalAccount(source);
+		const { id } = await source.sandboxes.create({ accountId, kind: "isolate" });
+		await api.service.idle();
+		const npm = await source.environments.create({ accountId, name: "npm" });
+		const environments = source.sandboxes.environments;
+		if (environments === undefined) throw new Error("The console offers no sandbox environments.");
+		expect((await source.egress.setGrants(id, [])).pending).toBe(true);
+		expect((await source.egress.get(id)).pending).toBe(true);
+		expect((await environments.attach(id, npm.id)).rulesPending).toBe(true);
+		expect((await environments.list(id)).rulesPending).toBe(true);
+		expect((await environments.detach(id, npm.id)).rulesPending).toBe(true);
+		// Once it has, and from a Kantel that can't say.
+		behind = false;
+		expect(await source.egress.get(id)).not.toHaveProperty("pending");
+		expect(await environments.list(id)).not.toHaveProperty("rulesPending");
 	});
 });
 

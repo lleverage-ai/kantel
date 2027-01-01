@@ -13,9 +13,11 @@ import (
 
 // --- Git signing ----------------------------------------------------------------------------------------------------
 
-// signingSetter is a tier whose sandboxes' Git is signed on the host (the microVM tier).
+// signingSetter is a tier whose sandboxes' Git is signed on the host (the microVM tier): SetSigning changes a sandbox's key
+// on the host, and TellSigning has its running guest sign with the key it has.
 type signingSetter interface {
-	SetSigning(ctx context.Context, id string, cfg *proto.GitSigning, version int64) error
+	SetSigning(id string, cfg *proto.GitSigning, version int64) error
+	TellSigning(ctx context.Context, id string) error
 }
 
 // signingVersioner is a tier that remembers the latest signing version it accepted for each sandbox (including clears).
@@ -83,20 +85,21 @@ func (h *Host) forgetSigning(sandboxID string) {
 	}
 }
 
-// setSigning is sandbox.signing: the sandbox's key changed (or went). Notifications older than the latest accepted
+// setSigning is sandbox.signing's change on the host: the sandbox's key changed (or went), which its guest is then to be told
+// (untold, signingStep). Notifications older than the latest accepted
 // signing revision are ignored before anything is invalidated or changed; equal-version retries still run so a partial
 // guest update can finish.
-func (h *Host) setSigning(ctx context.Context, t Tier, tier string, p proto.SigningParams) error {
+func (h *Host) setSigning(t Tier, tier string, p proto.SigningParams) (untold bool, err error) {
 	setter, ok := t.(signingSetter)
 	if !ok {
 		if p.Signing == nil {
-			return nil
+			return false, nil
 		}
-		return &proto.Error{Code: proto.ErrUnsupported, Message: fmt.Sprintf("the %s tier on this host doesn't sign Git commits", tier)}
+		return false, &proto.Error{Code: proto.ErrUnsupported, Message: fmt.Sprintf("the %s tier on this host doesn't sign Git commits", tier)}
 	}
 	version := signingVersionOf(p.Signing, p.Version)
 	if version > 0 && version < h.acceptedSigningVersion(t, p.SandboxID) {
-		return nil
+		return false, nil
 	}
 	if h.signing != nil {
 		store := h.signing.Store()
@@ -105,7 +108,16 @@ func (h *Host) setSigning(ctx context.Context, t Tier, tier string, p proto.Sign
 			store.Require(p.SandboxID, version)
 		}
 	}
-	return setter.SetSigning(ctx, p.SandboxID, p.Signing, version)
+	return true, setter.SetSigning(p.SandboxID, p.Signing, version)
+}
+
+// signingStep has a running microVM's Git sign with the key the sandbox has, or not at all.
+func signingStep(t Tier, _, sandboxID string) (func(context.Context) error, func(error) (bool, error)) {
+	s, ok := t.(signingSetter)
+	if !ok {
+		return nil, nil
+	}
+	return func(ctx context.Context) error { return s.TellSigning(ctx, sandboxID) }, nil
 }
 
 // --- signing events -------------------------------------------------------------------------------------------------

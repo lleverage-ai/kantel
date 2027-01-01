@@ -26,7 +26,8 @@ export interface StoredDiskHolder {
 	/**
 	 * `held`: the host has it in full. `fetching`: it is fetching it from others (its reports' `fetches`: under way,
 	 * waiting its turn, or failed with what it fetched left to go on), and reports it held once it has it; it is never
-	 * offered to fetch from, and isn't a copy anything can count on. `deleting`: it has been told to let it go.
+	 * offered to fetch from, and isn't a copy anything can count on. `deleting`: it is to let it go. With a `ref`
+	 * that is owed: the holder stays until the host has deleted it, or is revoked.
 	 */
 	readonly state: "fetching" | "held" | "deleting";
 	/** When it reached `state`. */

@@ -71,7 +71,7 @@ After `--`, a command runs instead of a shell, as with `ssh host command`: one w
 ssh -i ~/.config/kantel/ssh/sbx_4kq9x2mt -o IdentitiesOnly=yes -o 'ProxyCommand=kantel ssh-proxy --url wss://kantel.example/v1/hosts/tunnel/…' -o HostKeyAlias=sbx_4kq9x2mt -o UserKnownHostsFile=~/.config/kantel/ssh/known_hosts -o StrictHostKeyChecking=accept-new user@sbx_4kq9x2mt
 ```
 
-followed by `(start it by 2026-11-03 09:48 UTC; once connected it stays open)`. `--ttl` sets how long you have to start a connection, in minutes: 10 by default, from 5 up to 60. `--json` prints, as JSON, the command, the key's path, the host key's fingerprint and `expiresAt`. The `ssh-proxy` step needs `kantel` on your `PATH`.
+followed by `(start it by 2026-11-03 09:48 UTC; once connected it stays open)`. `--ttl` sets how long you have to start a connection: 10 minutes by default, from 5 up to 60. `--json` prints, as JSON, the command, the key's path, the host key's fingerprint and `expiresAt`. The `ssh-proxy` step needs `kantel` on your `PATH`.
 
 Any client that pipes its standard input and output through a WebSocket as binary frames works as the `ProxyCommand`. The answer's own `command` uses `websocat --binary`.
 

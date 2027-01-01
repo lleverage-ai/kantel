@@ -16,7 +16,7 @@ import type {
 	DestinationBinding as UiBinding,
 	Environment as UiEnvironment,
 	EgressGrant as UiGrant,
-	SandboxEnvironment as UiSandboxEnvironment,
+	SandboxEnvironmentList as UiSandboxEnvironmentList,
 	EnvironmentVariable as UiVariable,
 } from "@kantel/ui";
 import type { Context } from "./shared.ts";
@@ -113,11 +113,8 @@ const environmentOf = (environment: ApiEnvironment): UiEnvironment => ({
 });
 
 /** A sandbox's environments, as its own route answers them; their names go in the console's, for its other views. */
-export function sandboxEnvironmentsOf(
-	answer: ApiSandboxEnvironments,
-	context: Context,
-): readonly UiSandboxEnvironment[] {
-	return answer.environments.map((environment) => {
+export function sandboxEnvironmentsOf(answer: ApiSandboxEnvironments, context: Context): UiSandboxEnvironmentList {
+	const environments = answer.environments.map((environment) => {
 		context.environmentNames.set(environment.id, environment.name);
 		return {
 			id: environment.id,
@@ -130,6 +127,7 @@ export function sandboxEnvironmentsOf(
 			pending: environment.pending,
 		};
 	});
+	return { environments, ...(answer.rulesPending === true ? { rulesPending: true } : {}) };
 }
 
 export function environmentsSource(context: Context): EnvironmentsSource {

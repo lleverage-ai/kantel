@@ -23,7 +23,7 @@ kantel desktop sbx_4kq9x2mt --view-only --print  # print a watch-only URL instea
 kantel browser sbx_4kq9x2mt --ttl 30             # open the live view; print it and the CDP URL
 ```
 
-Both take `--view-only`, `--ttl <minutes>` (default 10, at most 60) and `--print`, which prints the URL without opening it. Without a terminal, as when an agent runs them, they only print.
+Both take `--view-only`, `--ttl` (in minutes: default 10, at most 60) and `--print`, which prints the URL without opening it. Without a terminal, as when an agent runs them, they only print.
 
 ## Open the desktop
 

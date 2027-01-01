@@ -78,18 +78,13 @@ func (p *Proxy) rootsFor(rules Rules) *x509.CertPool {
 	if p.RootCAs != nil || rules.Upstream == "" || rules.UpstreamCACert == "" {
 		return p.RootCAs
 	}
-	pool, err := x509.SystemCertPool()
-	if err != nil || pool == nil {
-		pool = x509.NewCertPool()
-	}
-	pool.AppendCertsFromPEM([]byte(rules.UpstreamCACert))
-	return pool
+	return p.roots.with(rules.UpstreamCACert)
 }
 
-// interceptTransport makes the requests of one connection at a time to one host: over the upstream when the sandbox has
-// one (its identity on the CONNECT), verified against rootsFor, HTTP/1.1 only, and never decompressing, so what comes
-// back can be scrubbed as it is.
-func (p *Proxy) interceptTransport(rules Rules, attribution string) *http.Transport {
+// wayTransport makes the requests of one intercepted connection or proxy-form request at a time to one target: over the
+// upstream when the sandbox has one (its identity on the CONNECT), verified against rootsFor, HTTP/1.1 only, and never
+// decompressing, so what comes back can be scrubbed as it is.
+func (p *Proxy) wayTransport(rules Rules, attribution string) *http.Transport {
 	return &http.Transport{
 		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 			return p.dialTunnel(ctx, rules, attribution, addr)
@@ -98,6 +93,7 @@ func (p *Proxy) interceptTransport(rules Rules, attribution string) *http.Transp
 		TLSHandshakeTimeout:   15 * time.Second,
 		ResponseHeaderTimeout: p.headerWait,
 		DisableCompression:    true,
+		MaxIdleConns:          1,
 		MaxIdleConnsPerHost:   1,
 		// From its last answer, however long the sandbox keeps its own connection after that.
 		IdleConnTimeout:   p.wayWait,
@@ -139,7 +135,7 @@ func (p *Proxy) intercept(conn net.Conn, reader *bufio.Reader, rules Rules, curr
 	_ = client.SetDeadline(time.Time{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	target := net.JoinHostPort(host, strconv.Itoa(port))
+	target := wayTarget("https", host, port)
 	var out *way
 	br := bufio.NewReader(client)
 	for {
@@ -154,7 +150,7 @@ func (p *Proxy) intercept(conn net.Conn, reader *bufio.Reader, rules Rules, curr
 		}
 		_ = client.SetReadDeadline(time.Time{})
 		now, ok := current()
-		if out != nil && (!ok || !out.serves(now, attribution, target)) {
+		if out != nil && (!ok || !out.serves(now, out.values, attribution, target)) {
 			// The rules changed, and with them perhaps the way out or what it is told: no connection made by the old ones is
 			// used again.
 			out.close()
@@ -166,18 +162,17 @@ func (p *Proxy) intercept(conn net.Conn, reader *bufio.Reader, rules Rules, curr
 			_ = p.refuseRecord(client, r, refusal{status: http.StatusForbidden, code: CodeDenied, message: "this sandbox's egress rules have gone"})
 			return
 		}
-		if out == nil {
-			out = p.wayFor(now, attribution, target)
-		}
-		if !p.interceptOne(ctx, client, br, req.WithContext(ctx), out.tr, now, attribution, host, port, rec) {
-			out.close()
+		if !p.interceptOne(ctx, client, br, req.WithContext(ctx), &out, now, attribution, host, port, target, rec) {
+			if out != nil {
+				out.close()
+			}
 			return
 		}
 	}
 }
 
 // interceptOne handles one request on an intercepted connection; it answers whether the connection may carry another.
-func (p *Proxy) interceptOne(ctx context.Context, client *tls.Conn, br *bufio.Reader, req *http.Request, tr *http.Transport, rules Rules, attribution, host string, port int, base Record) bool {
+func (p *Proxy) interceptOne(ctx context.Context, client *tls.Conn, br *bufio.Reader, req *http.Request, out **way, rules Rules, attribution, host string, port int, target string, base Record) bool {
 	rec := base
 	rec.At = time.Now()
 	rec.Method = req.Method
@@ -223,7 +218,6 @@ func (p *Proxy) interceptOne(ctx context.Context, client *tls.Conn, br *bufio.Re
 			return false
 		}
 	}
-	bodyEnded := takeUpload(req, client, p.bodyWait)
 	dest := protect.Destination{Host: host, Port: port, Method: req.Method, Path: rec.Path}
 	var values *protect.Fixed
 	if rules.Protected {
@@ -239,6 +233,16 @@ func (p *Proxy) interceptOne(ctx context.Context, client *tls.Conn, br *bufio.Re
 		}
 		rec.Swapped = swapped
 	}
+	valuesID := values.ID()
+	if *out != nil && !(*out).serves(rules, valuesID, attribution, target) {
+		(*out).close()
+		*out = nil
+	}
+	if *out == nil {
+		*out = p.wayFor(rules, valuesID, attribution, target)
+	}
+	tr := (*out).tr
+	upBody := takeUpload(req, client, p.bodyWait)
 	var up atomic.Int64
 	if req.Body != nil && req.Body != http.NoBody {
 		req.Body = &countReader{r: req.Body, n: &up}
@@ -282,7 +286,12 @@ func (p *Proxy) interceptOne(ctx context.Context, client *tls.Conn, br *bufio.Re
 	if closing {
 		_ = client.CloseWrite()
 	}
-	return bodyEnded() && !closing
+	ended, sent := upBody.finish()
+	if !sent || !a.putIdle.Load() {
+		(*out).close()
+		*out = nil
+	}
+	return ended && !closing
 }
 
 // webSocket sends a WebSocket handshake on and, once the server switches protocols, relays its messages through

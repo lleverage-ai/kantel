@@ -2,7 +2,7 @@
  * Keeps saved snapshots' copies on their hosts (`snapshot-copies.ts` picks where): asks hosts to fetch them, and says
  * which hosts a sandbox made from a snapshot can start on.
  */
-import { KantelError } from "@kantel/contracts";
+import { type ErrorCode, isKantelError, KantelError } from "@kantel/contracts";
 import type { SnapshotCopies } from "./backend.ts";
 import { diskSyncOf } from "./capabilities.ts";
 import type { SnapshotBytes, SnapshotBytesOptions } from "./snapshot-bytes.ts";
@@ -30,6 +30,18 @@ const COPIES_AT_ONCE = 50;
  */
 const CLAIM_MS = STICKY_REPORT_GRACE_MS / 2;
 
+/**
+ * What a copy not made is refused with in the ordinary way: its host is away, has no room or doesn't fetch, nothing
+ * holds the snapshot for it, or its record went or changed meanwhile. A later pass looks again.
+ */
+const EXPECTED: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
+	"unavailable",
+	"exhausted",
+	"not_supported",
+	"conflict",
+	"not_found",
+]);
+
 type SavedSnapshot = StoredSnapshot & { readonly ref: string };
 
 export interface SnapshotCopyKeeping {
@@ -47,8 +59,15 @@ export function createSnapshotCopyKeeping(
 	options: Omit<SnapshotBytesOptions, "neverPlaced"> & Pick<SnapshotBytes, "hostOfSnapshot" | "holdsMemory">,
 ): SnapshotCopyKeeping {
 	const { store, backend, now, diskHolders, hostOfSnapshot, holdsMemory } = options;
-	const { closed } = options.work;
+	const { closed, keepGoing } = options.work;
 	const { ensureHosts, hostMeshAddress } = options.hosts;
+
+	/** Says what kept a snapshot from its copy, and on which host where one was picked, unless it is an ordinary refusal. */
+	function unlessExpected(error: unknown, snapshotId: string, hostId?: string): undefined {
+		if (isKantelError(error) && EXPECTED.has(error.code)) return;
+		const on = hostId === undefined ? "" : ` on host ${hostId}`;
+		keepGoing(Promise.reject(error), "snapshot-copy", `snapshot ${snapshotId}${on}`);
+	}
 
 	/** A fetch a host is recorded as making, and is still to be told of: it is told (`send`), or the record taken back. */
 	interface RecordedFetch {
@@ -114,8 +133,11 @@ export function createSnapshotCopyKeeping(
 		return hosts;
 	}
 
-	/** What an account's saved snapshots take on each host, by ref: each ref once, at its largest full size. */
-	type Usage = Map<string, Map<string, number>>;
+	/**
+	 * What an account's saved snapshots take on each host, by ref (each ref once, at its largest full size) and in all,
+	 * kept together so looking at one snapshot never adds up every other.
+	 */
+	type Usage = Map<string, { readonly refs: Map<string, number>; total: number }>;
 
 	/** What a pass has read, for every snapshot it looks at. */
 	interface CopyPass {
@@ -156,15 +178,25 @@ export function createSnapshotCopyKeeping(
 
 	/** Counts `size` for `ref` on a host. */
 	function count(usage: Usage, hostId: string, ref: string, size: number): void {
-		const refs = usage.get(hostId) ?? new Map<string, number>();
-		usage.set(hostId, refs.set(ref, Math.max(refs.get(ref) ?? 0, size)));
+		const on = usage.get(hostId) ?? { refs: new Map<string, number>(), total: 0 };
+		const more = Math.max(0, size - (on.refs.get(ref) ?? 0));
+		on.refs.set(ref, (on.refs.get(ref) ?? 0) + more);
+		on.total += more;
+		usage.set(hostId, on);
 	}
 
-	/** What the account keeps on a host, but for `except`. */
-	function total(usage: Usage, hostId: string, except?: string): number {
-		let sum = 0;
-		for (const [ref, size] of usage.get(hostId) ?? []) if (ref !== except) sum += size;
-		return sum;
+	/** Counts `ref` on a host no more. */
+	function discount(usage: Usage, hostId: string, ref: string): void {
+		const on = usage.get(hostId);
+		if (on === undefined) return;
+		on.total -= on.refs.get(ref) ?? 0;
+		on.refs.delete(ref);
+	}
+
+	/** What the account keeps on a host, but for `ref`. */
+	function besides(usage: Usage, hostId: string, ref: string): number {
+		const on = usage.get(hostId);
+		return on === undefined ? 0 : on.total - (on.refs.get(ref) ?? 0);
 	}
 
 	/**
@@ -196,7 +228,7 @@ export function createSnapshotCopyKeeping(
 		const usage = pass.usage.get(snapshot.accountId) ?? (await readUsage(snapshot.accountId, pass));
 		const hosts = new Map(pass.hosts);
 		for (const host of limited) {
-			const savedBytesLeft = (host.savedSnapshotBytesLimit ?? 0) - total(usage, host.id, snapshot.ref);
+			const savedBytesLeft = (host.savedSnapshotBytesLimit ?? 0) - besides(usage, host.id, snapshot.ref);
 			hosts.set(host.id, { ...host, savedBytesLeft });
 		}
 		return hosts;
@@ -245,7 +277,8 @@ export function createSnapshotCopyKeeping(
 				: { ...latest, copying: { hostId, at } },
 		);
 		if (claimed === undefined) return undefined;
-		const fetch = await recordFetch(hostId, ref);
+		const fetch = await recordFetch(hostId, ref).catch((error: unknown) => unlessExpected(error, snapshot.id, hostId));
+		if (fetch === undefined) return undefined;
 		const usage = pass.usage.get(accountId);
 		if (usage !== undefined) count(usage, hostId, ref, fullSize(snapshot));
 		return { snapshot, hostId, at, fetch };
@@ -256,7 +289,8 @@ export function createSnapshotCopyKeeping(
 	 * holds by now, is still counted there. Nor is the host passed over for it.
 	 */
 	async function withdraw({ snapshot, hostId, at, fetch }: CopyClaim, pass: CopyPass): Promise<void> {
-		if (await fetch.takeBack()) pass.usage.get(snapshot.accountId)?.get(hostId)?.delete(snapshot.ref);
+		const usage = pass.usage.get(snapshot.accountId);
+		if ((await fetch.takeBack()) && usage !== undefined) discount(usage, hostId, snapshot.ref);
 		await store.snapshots.update(snapshot.id, (latest) =>
 			latest.copying?.at === at && latest.copying.hostId === hostId
 				? { ...latest, copying: snapshot.copying }
@@ -280,8 +314,8 @@ export function createSnapshotCopyKeeping(
 			if (limit !== undefined) {
 				const usage = counted.get(accountId) ?? (await readUsage(accountId, pass));
 				counted.set(accountId, usage);
-				if (total(usage, hostId, ref) + fullSize(snapshot) > limit) {
-					await withdraw(claim, pass);
+				if (besides(usage, hostId, ref) + fullSize(snapshot) > limit) {
+					await withdraw(claim, pass).catch((error) => unlessExpected(error, snapshot.id, hostId));
 					continue;
 				}
 			}
@@ -313,7 +347,7 @@ export function createSnapshotCopyKeeping(
 			const claims: CopyClaim[] = [];
 			for (const snapshot of some) {
 				const its = holders.filter((holder) => holder.ref === snapshot.ref);
-				const claim = await claimCopy(snapshot, its, pass).catch(() => undefined);
+				const claim = await claimCopy(snapshot, its, pass).catch((error) => unlessExpected(error, snapshot.id));
 				if (claim !== undefined) claims.push(claim);
 			}
 			// All at once, so none waits on another's host while its own may let it go; one that has waited too long as they
@@ -323,7 +357,9 @@ export function createSnapshotCopyKeeping(
 			const asked = now();
 			await Promise.all(
 				within.map((claim) =>
-					(asked - claim.at < CLAIM_MS ? claim.fetch.send() : withdraw(claim, pass)).catch(() => undefined),
+					(asked - claim.at < CLAIM_MS ? claim.fetch.send() : withdraw(claim, pass)).catch((error) =>
+						unlessExpected(error, claim.snapshot.id, claim.hostId),
+					),
 				),
 			);
 		}

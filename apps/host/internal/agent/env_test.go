@@ -62,6 +62,12 @@ func (f *envTier) SetEnv(id string, env map[string]string) error {
 	return nil
 }
 
+func (f *envTier) EnvOf(id string) (map[string]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.env[id]), nil
+}
+
 // Exec runs the command with the guest's paths moved under root: what a root shell in the guest would do.
 func (f *envTier) Exec(ctx context.Context, p proto.ExecParams, _ func(string, string)) (proto.ExecResult, error) {
 	f.mu.Lock()

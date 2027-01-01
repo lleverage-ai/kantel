@@ -28,8 +28,11 @@ export interface GatewayWork {
 	readonly pending: ReadonlyMap<string, Promise<void>>;
 	/** Aborted once the service closes. */
 	readonly closed: AbortSignal;
-	/** Goes on with work in the background; logs unexpected rejections rate-limited by `name`, what the work is. */
-	keepGoing(work: Promise<unknown>, name: string): void;
+	/**
+	 * Goes on with work in the background; logs unexpected rejections rate-limited by `name`, what the work is, with
+	 * `about`, the IDs of what it was on.
+	 */
+	keepGoing(work: Promise<unknown>, name: string, about?: string): void;
 	/** Captures background promises started from now until `settle(limitMs)` finishes. */
 	capture(): CapturedWork;
 	pauseUnlessClosed(ms: number): Promise<void>;
@@ -85,7 +88,7 @@ export function createGatewayWork(options: GatewayWorkOptions = {}): GatewayWork
 			work.finally(done).then(resolve, reject);
 		});
 
-	const reportFailure = (name: string, error: unknown) => {
+	const reportFailure = (name: string, error: unknown, about?: string) => {
 		if (closed.signal.aborted) return;
 		const at = now();
 		const previous = logged.get(name);
@@ -96,13 +99,14 @@ export function createGatewayWork(options: GatewayWorkOptions = {}): GatewayWork
 		const suppressed = previous?.suppressed ?? 0;
 		logged.set(name, { at, suppressed: 0 });
 		const suffix = suppressed > 0 ? `; ${suppressed} earlier suppressed` : "";
-		onError(`kantel: background work "${name}" failed (${failureKind(error)}${suffix})${failurePlace(error)}`);
+		const on = about === undefined ? "" : ` for ${about}`;
+		onError(`kantel: background work "${name}" failed${on} (${failureKind(error)}${suffix})${failurePlace(error)}`);
 	};
 
-	const keepGoing = (work: Promise<unknown>, name: string) => {
+	const keepGoing = (work: Promise<unknown>, name: string, about?: string) => {
 		const tracked: Promise<unknown> = work
 			.catch((error) => {
-				reportFailure(name, error);
+				reportFailure(name, error, about);
 			})
 			.finally(() => background.delete(tracked));
 		background.add(tracked);

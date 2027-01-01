@@ -54,7 +54,7 @@ func (f *signingTier) SigningVersion(id string) int64 {
 	return f.version[id]
 }
 
-func (f *signingTier) SetSigning(_ context.Context, id string, cfg *proto.GitSigning, version int64) error {
+func (f *signingTier) SetSigning(id string, cfg *proto.GitSigning, version int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.set == nil {
@@ -71,6 +71,12 @@ func (f *signingTier) SetSigning(_ context.Context, id string, cfg *proto.GitSig
 	}
 	f.current[id] = cfg
 	f.set[id] = append(f.set[id], cfg)
+	return nil
+}
+
+func (f *signingTier) TellSigning(context.Context, string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.failNext > 0 {
 		f.failNext--
 		return errors.New("guest busy")

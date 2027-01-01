@@ -58,7 +58,7 @@ func execResultOf(r guest.ExecResult) proto.ExecResult {
 }
 
 func execRequest(p proto.ExecParams) guest.ExecRequest {
-	req := guest.ExecRequest{Command: p.Command, Argv: p.Argv, Cwd: p.Cwd, Env: p.Env, User: p.User, TimeoutMs: p.TimeoutMs, Stdin: p.Stdin, ID: p.CommandID}
+	req := guest.ExecRequest{Command: p.Command, Argv: p.Argv, Cwd: p.Cwd, Env: p.Env, User: p.User, TimeoutMs: p.TimeoutMs, Stdin: p.Stdin, ID: p.CommandID, Configures: p.Configures}
 	if p.Attribution != "" {
 		req.ProxyUser = "sandbox-" + sanitizeUser(p.Attribution)
 	}

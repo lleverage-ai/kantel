@@ -17,7 +17,7 @@ import (
 
 var (
 	viewOnlyFlag = cli.Flag{Name: "view-only", Type: cli.Bool, Description: "Watch only: no keyboard or mouse"}
-	viewTTLFlag  = cli.Flag{Name: "ttl", Type: cli.String, Value: "<minutes>", Description: "How long the URL can be opened for (default 10, at most 60)"}
+	viewTTLFlag  = cli.Flag{Name: "ttl", Type: cli.String, Value: "<time>", Description: "How long the URL can be opened for, " + cli.TimeUnits + " (default 10, at most 60)"}
 	printURLFlag = cli.Flag{Name: "print", Type: cli.Bool, Description: "Print the URL without opening it"}
 	publicFlag   = cli.Flag{Name: "public", Type: cli.Bool, Description: "Anyone with the URL may open it, with no token"}
 	idPortArgs   = []cli.Arg{{Name: "sandbox"}, {Name: "port"}}
@@ -33,7 +33,7 @@ func openIfPerson(c *cli.Context, url string) {
 
 // viewAccessBody is desktop's and browser's --view-only and --ttl.
 func viewAccessBody(c *cli.Context) (api.ViewAccessBody, error) {
-	ttl, err := Whole(c, "ttl", 1)
+	ttl, err := Minutes(c, "ttl", 1)
 	return api.ViewAccessBody{ViewOnly: TruePtr(c, "view-only"), TTLMinutes: ttl}, err
 }
 
@@ -198,7 +198,7 @@ func sshCommand() *cli.Command {
 			// Connecting was --exec when printing was the default; it still parses.
 			{Name: "exec", Type: cli.Bool, Description: "Run ssh now (the default)", Hidden: true},
 			{Name: "public-key", Type: cli.String, Value: "<file>", Description: "Let in this OpenSSH public key (default: a key pair Kantel makes, kept here)"},
-			{Name: "ttl", Type: cli.String, Value: "<minutes>", Description: "How long a connection can be started (default 10, at most 60)"},
+			{Name: "ttl", Type: cli.String, Value: "<time>", Description: "How long a connection can be started, " + cli.TimeUnits + " (default 10, at most 60)"},
 		},
 		Details: "Connects in this terminal, through the control plane's relay when the sandbox is on its own hosts. After --,\n" +
 			"a command runs there instead of a shell, and kantel exits with its exit code: kantel ssh <sandbox> -- uname -a.\n" +
@@ -281,7 +281,7 @@ func openSSHAccess(c *cli.Context, client *api.Client, sandboxID string) (*api.S
 		trimmed := strings.TrimSpace(string(key))
 		body.PublicKey = &trimmed
 	}
-	ttl, err := Whole(c, "ttl", 1)
+	ttl, err := Minutes(c, "ttl", 1)
 	if err != nil {
 		return nil, err
 	}

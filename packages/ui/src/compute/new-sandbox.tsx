@@ -41,7 +41,6 @@ import {
 	formFrom,
 	type NewSandboxForm,
 	type TemplatesRead,
-	typedName,
 	withStart,
 	withTemplate,
 } from "./new-sandbox-form.ts";
@@ -405,7 +404,7 @@ export function NewSandboxDialog({
 				<TextField
 					label="Name"
 					value={form.name}
-					onChange={(event) => set({ name: typedName(event.currentTarget.value) })}
+					onChange={(event) => set({ name: event.currentTarget.value })}
 					placeholder="Optional"
 					error={view.nameProblem}
 				/>

@@ -3,7 +3,8 @@
  * about to be fetched, an object deleted, and the sweep of holders whose version or host is gone. A host whose holders
  * change here has its last report forgotten (`disk-holdings.ts`), so its next is reconciled.
  */
-import type { DiskHoldings } from "./disk-holdings.ts";
+import { KantelError } from "@kantel/contracts";
+import { type DiskHoldings, type DiskHoldingsOptions, goneAlready } from "./disk-holdings.ts";
 import { versionKey } from "./disk-objects.ts";
 import type { DiskKind } from "./grants.ts";
 import { pagesOf } from "./paging.ts";
@@ -20,6 +21,7 @@ export interface DiskHolderRecordsOptions {
 	/** How long before a report a holder must have been recorded for the report to say the host doesn't hold it. */
 	readonly reportGraceMs: number;
 	readonly forgetHost: DiskHoldings["forgetHost"];
+	readonly deleteSnapshotCopy?: DiskHoldingsOptions["deleteSnapshotCopy"];
 }
 
 export interface DiskHolderRecords {
@@ -29,7 +31,8 @@ export interface DiskHolderRecords {
 	 * `hostId` is to be told to fetch a saved snapshot's version, a copy of `ref`: it is `fetching` there until its
 	 * reports say it holds it, or the snapshot is deleted, so deleting the snapshot reaches it at once. A fast path only:
 	 * nothing depends on it, as a copy of a snapshot the catalogue has no record of is deleted from whichever host
-	 * reports it (`recordHoldings`). Nothing when it holds it already.
+	 * reports it (`recordHoldings`). Nothing when it holds it already. `conflict` where it owes that copy's deletion: the
+	 * snapshot has gone since the fetch was decided.
 	 *
 	 * Answers how to take that back, should the host not be told after all: what this wrote alone, and only while nothing
 	 * was written over it (a report may have said the host holds it by then). A fetch recorded there before is so again, as
@@ -38,12 +41,19 @@ export interface DiskHolderRecords {
 	recordSnapshotFetch(objectId: string, version: string, hostId: string, ref: string): Promise<() => Promise<boolean>>;
 	/** The holders of an object's versions, by version. */
 	holdersOf(kind: DiskKind, objectId: string): Promise<Map<string, StoredDiskHolder[]>>;
+	/**
+	 * Has hosts delete the copies these holders are of saved snapshots that have gone. Each holder goes once its host has
+	 * deleted its copy, or has none; one whose host couldn't be told, or couldn't delete it, stays, `deleting`, for the
+	 * sweep and its host's reports to try again. A host that fails one is asked for no more of them.
+	 */
+	deleteSnapshotCopies(copies: readonly StoredDiskHolder[]): Promise<void>;
 	/** Forgets every holder of an object, or of one of its versions. */
 	forget(kind: DiskKind, objectId: string, version?: string): Promise<void>;
 	/**
 	 * Forgets holders of sticky versions the catalogue no longer has (a forgotten version, a deleted disk's) and holders,
-	 * of any kind, on revoked hosts, each older than `reportGraceMs` at `at`. `versions` are the sticky versions there are
-	 * (`versionKey`), from a caller that has read them since `at`.
+	 * of any kind, on revoked hosts, and has copies of saved snapshots that have gone deleted (`deleteSnapshotCopies`):
+	 * each older than `reportGraceMs` at `at`. `versions` are the sticky versions there are (`versionKey`), from a caller
+	 * that has read them since `at`.
 	 */
 	sweep(at: number, versions?: ReadonlySet<string>): Promise<void>;
 }
@@ -51,7 +61,34 @@ export interface DiskHolderRecords {
 export function createDiskHolderRecords(options: DiskHolderRecordsOptions): DiskHolderRecords {
 	const { store, now, forgetHost } = options;
 
+	async function deleteSnapshotCopies(copies: readonly StoredDiskHolder[]): Promise<void> {
+		// One delete for each copy, whatever versions of it its host has.
+		const byCopy = new Map(copies.map(({ hostId, objectId }) => [`${hostId}/${objectId}`, { hostId, objectId }]));
+		const failing = new Set<string>();
+		for (const { hostId, objectId } of byCopy.values()) {
+			const holders = copies.filter((holder) => holder.hostId === hostId && holder.objectId === objectId);
+			if (!failing.has(hostId)) {
+				await options.deleteSnapshotCopy?.(hostId, objectId).catch((error: unknown) => {
+					if (!goneAlready(error)) failing.add(hostId);
+				});
+			}
+			for (const { id, ref } of holders) {
+				if (!failing.has(hostId)) await store.diskHolders.delete(id);
+				else {
+					await store.diskHolders.update(id, (latest) =>
+						latest.state === "deleting" || latest.ref !== ref
+							? undefined
+							: { ...latest, state: "deleting", since: now() },
+					);
+				}
+			}
+			forgetHost(hostId);
+		}
+	}
+
 	return {
+		deleteSnapshotCopies,
+
 		async recordSnapshotFetch(objectId, version, hostId, ref) {
 			const id = diskHolderId("snapshot", objectId, version, hostId);
 			const since = now();
@@ -62,6 +99,9 @@ export function createDiskHolderRecords(options: DiskHolderRecordsOptions): Disk
 				"The snapshot's copies",
 				(existing) => {
 					before = existing;
+					if (existing?.state === "deleting" && existing.ref !== undefined) {
+						throw new KantelError("conflict", "The snapshot was deleted while it was being used");
+					}
 					return existing?.state === "held"
 						? existing
 						: { id, kind: "snapshot", objectId, version, hostId, state: "fetching", since, ref };
@@ -122,22 +162,31 @@ export function createDiskHolderRecords(options: DiskHolderRecordsOptions): Disk
 					}
 					versions = recorded;
 				}
-				// A saved snapshot's holder must still have its record (by its ref): forgotten, the host's next report finds the
-				// copy unknown and has it deleted. However its record went, its copies go.
+				// A saved snapshot's copy must still have its record (by its ref), or its deletion is owed, however that went. One
+				// found with no record and no ref (`orphanOutcome`) is its host's reports' to settle: its save may be under way.
 				const copied = holders.flatMap((holder) =>
 					holder.kind === "snapshot" && holder.state !== "deleting" ? (holder.ref ?? []) : [],
 				);
 				const records = await store.snapshotRefCounts(copied);
+				const owed: StoredDiskHolder[] = [];
 				for (const holder of holders) {
 					// A sticky holder's version must still be in the catalogue; a root filesystem or template snapshot has no
 					// record here to check.
 					let recorded =
 						holder.kind !== "sticky" || versions?.has(versionKey(holder.objectId, holder.version)) === true;
-					if (holder.kind === "snapshot" && holder.state !== "deleting") recorded = records.has(holder.ref ?? "");
-					if (recorded && !revoked.has(holder.hostId)) continue;
+					if (holder.kind === "snapshot") {
+						recorded = holder.state === "deleting" ? holder.ref === undefined : records.has(holder.ref ?? "");
+					}
+					if (revoked.has(holder.hostId)) recorded = false;
+					else if (!recorded && holder.kind === "snapshot" && holder.ref !== undefined) {
+						owed.push(holder);
+						continue;
+					}
+					if (recorded) continue;
 					await store.diskHolders.delete(holder.id);
 					forgetHost(holder.hostId);
 				}
+				await deleteSnapshotCopies(owed);
 			}
 		},
 	};

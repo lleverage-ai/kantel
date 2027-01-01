@@ -39,6 +39,9 @@ func (s *Server) setSigning(w http.ResponseWriter, r *http.Request) {
 
 // applyGitSigning makes Git in the guest sign through kantel-sign with cfg's key, or not at all for nil.
 func (s *Server) applyGitSigning(cfg *GitSigningConfig) error {
+	if s.sign != nil {
+		return s.sign(cfg)
+	}
 	return writeGitSigning(cfg, guestGitSigningFiles, s.signProgram())
 }
 

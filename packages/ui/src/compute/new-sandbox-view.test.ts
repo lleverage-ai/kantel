@@ -100,15 +100,13 @@ describe("what New sandbox shows and sends", () => {
 	});
 
 	it("takes a name Kantel takes, or none", () => {
-		for (const name of ["", "a", "my-box-2", "a".repeat(40)]) {
-			expect(view({ name })).toMatchObject({ nameProblem: undefined, input: { accountId: "org_test" } });
+		for (const name of ["my-box", "My box 2", "-api_v1.2", "a".repeat(63)]) {
+			expect(view({ name })).toMatchObject({ nameProblem: undefined, input: { name } });
 		}
-		for (const name of ["-a", "a-", "my_box", "a".repeat(41)]) {
-			const refused = view({ name });
-			expect(refused.nameProblem).toBe("Use lowercase letters, digits and dashes, up to 40.");
-			expect(refused.input).toBeUndefined();
-		}
-		expect(view({ name: "my-box" }).input?.name).toBe("my-box");
+		for (const name of ["", "  "]) expect(view({ name }).input).not.toHaveProperty("name");
+		const refused = view({ name: "a".repeat(64) });
+		expect(refused.nameProblem).toBe("A name is up to 63 characters.");
+		expect(refused.input).toBeUndefined();
 	});
 
 	it("makes only isolates where no host runs microVMs, and says whose hosts those are", () => {

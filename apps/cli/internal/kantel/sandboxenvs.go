@@ -55,6 +55,11 @@ func sandboxEnvironmentTable(c *cli.Context, list api.SandboxEnvironments) strin
 	return out
 }
 
+// rulesPendingText is hostPendingText for what an attach or a detach answers; an older Kantel doesn't say.
+func rulesPendingText(list api.SandboxEnvironments) string {
+	return hostPendingText(list.RulesPending != nil && *list.RulesPending)
+}
+
 // shadowedText is what of an environment the sandbox takes from elsewhere: `variables A, B; files /a; repos app`.
 func shadowedText(s api.SandboxEnvironmentShadowed) string {
 	var parts []string
@@ -105,10 +110,11 @@ func envAttachCommand() *cli.Command {
 		Args: []cli.Arg{{Name: "sandbox"}, {Name: "env"}},
 		Flags: []cli.Flag{{Name: "position", Type: cli.String, Value: "<n>",
 			Description: "Where it goes: 0 is first, so every other one wins over it (default last, so it wins)"}},
-		Details: "Its variables, protected variables and grants apply at once: new commands see them, and on a host that\n" +
-			"supports it so do new shells, while running processes keep what they started with. A running sandbox\n" +
-			"gets its secret files and repos now, a stopped one when it next runs. Attaching one the sandbox has\n" +
-			"already moves it to --position. A sandbox has at most 10. An API key needs the exec scope.\n\n" +
+		Details: "New commands see its variables, and on a host that supports it so do new shells, while running processes\n" +
+			"keep what they started with. A running sandbox has its grants and protected variables once this answers,\n" +
+			"or is said to get them shortly where its host is slow or away. It gets its secret files and repos now, a\n" +
+			"stopped one when it next runs. Attaching one the sandbox has already moves it to --position. A sandbox\n" +
+			"has at most 10. An API key needs the exec scope.\n\n" +
 			sandboxEnvironmentsDetails,
 		Examples: []cli.Example{
 			{What: "Add npm last, so it wins over the others", Line: "kantel env attach sbx_4kq9x2mt npm"},
@@ -135,7 +141,7 @@ func envAttachCommand() *cli.Command {
 				return err
 			}
 			c.Emit(raw, list, func() string {
-				return "Attached " + sandboxEnvironmentNamed(*list, ref) + " to " + list.SandboxID + ".\n\n" +
+				return "Attached " + sandboxEnvironmentNamed(*list, ref) + " to " + list.SandboxID + "." + rulesPendingText(*list) + "\n\n" +
 					sandboxEnvironmentTable(c, *list)
 			})
 			return nil
@@ -147,9 +153,9 @@ func envDetachCommand() *cli.Command {
 	return &cli.Command{
 		Name: "env detach", Summary: "Take an environment off a sandbox",
 		Args: []cli.Arg{{Name: "sandbox"}, {Name: "env"}},
-		Details: "Its variables are worked out again without it, its protected variables stop resolving at once and its\n" +
-			"grants go. The secret files it wrote and the repos it cloned stay in the sandbox. An API key needs the\n" +
-			"exec scope.",
+		Details: "Its variables are worked out again without it. Its protected variables stop resolving and its grants go\n" +
+			"once this answers, or shortly after, as it says, where the sandbox's host is slow or away. The secret\n" +
+			"files it wrote and the repos it cloned stay in the sandbox. An API key needs the exec scope.",
 		Examples: []cli.Example{{What: "Take npm off a sandbox", Line: "kantel env detach sbx_4kq9x2mt npm"}},
 		Run: func(c *cli.Context) error {
 			client, err := Client(c)
@@ -182,7 +188,7 @@ func envDetachCommand() *cli.Command {
 				return err
 			}
 			c.Emit(raw, list, func() string {
-				return "Detached " + named + " from " + list.SandboxID + ".\n\n" + sandboxEnvironmentTable(c, *list)
+				return "Detached " + named + " from " + list.SandboxID + "." + rulesPendingText(*list) + "\n\n" + sandboxEnvironmentTable(c, *list)
 			})
 			return nil
 		},

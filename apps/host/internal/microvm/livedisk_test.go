@@ -133,7 +133,7 @@ func liveDiskSetup(t *testing.T, api *fakeVMAPI, syncStatus int) (*Manager, *san
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(root) })
-	m := &Manager{cfg: Config{Root: root}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	m := &Manager{cfg: Config{Root: root, Sizes: DefaultSizes}, log: slog.New(slog.NewTextHandler(io.Discard, nil)), sandboxes: map[string]*sandbox{}}
 	if err := os.MkdirAll(filepath.Join(root, "snapshots"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -167,6 +167,7 @@ func liveDiskSetup(t *testing.T, api *fakeVMAPI, syncStatus int) (*Manager, *san
 		_, _ = io.WriteString(w, `{"ok":true}`)
 	})))
 	t.Cleanup(s.guest.Close)
+	m.sandboxes[s.meta.ID] = s
 	return m, s
 }
 
@@ -207,8 +208,8 @@ func TestLiveDiskSnapshotFailsWhenTheGuestCantSync(t *testing.T) {
 	api := &fakeVMAPI{}
 	m, s := liveDiskSetup(t, api, http.StatusInternalServerError)
 	snap := proto.SnapshotInfo{ID: "snap_nosync", SandboxID: s.meta.ID, Kind: "saved"}
-	if err := m.liveDiskSnapshot(context.Background(), s, &snap, nil); err == nil {
-		t.Fatal("a save whose guest couldn't sync worked")
+	if _, err := m.SaveSnapshot(context.Background(), proto.SnapshotParams{SandboxID: s.meta.ID, SnapshotID: snap.ID}); err == nil || !strings.Contains(err.Error(), "couldn't write its files back") {
+		t.Fatalf("a save whose guest couldn't sync: %v", err)
 	}
 	if asked, _ := api.state(); len(asked) != 0 {
 		t.Fatalf("the VM was asked %v", asked)
@@ -369,6 +370,12 @@ func TestLiveDiskSnapshotMeasuresItsRoomOncePaused(t *testing.T) {
 		t.Fatalf("the early check: %v", err)
 	}
 	early()
+	s.mu.Lock()
+	err = m.flush(context.Background(), s, false)
+	s.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
 	snap := proto.SnapshotInfo{ID: "snap_grown", SandboxID: s.meta.ID, Kind: "saved"}
 	err = m.liveDiskSnapshot(context.Background(), s, &snap, func() (func(), error) {
 		// Measured once the VM is paused and its writes settled (a barrier).
