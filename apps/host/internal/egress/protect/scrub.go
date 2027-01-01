@@ -288,7 +288,21 @@ func (sc *scrubber) mayBegin(buf []byte, s int) bool {
 // step scrubs buf, holding back only from the first byte where a match has begun but runs past the end of buf, so
 // most of a stream passes through as it comes and a match split across reads is still seen whole.
 func (sc *scrubber) step(dst, buf []byte, eof bool) ([]byte, int, error) {
-	d := decoder{buf: buf, eof: eof}
+	var d decoder
+	return sc.stepWith(&d, dst, buf, eof)
+}
+
+// streamStep returns a stepFunc that reuses one decoder's scratch space across the chunks of a single stream.
+func (sc *scrubber) streamStep() stepFunc {
+	var d decoder
+	return func(dst, buf []byte, eof bool) ([]byte, int, error) {
+		return sc.stepWith(&d, dst, buf, eof)
+	}
+}
+
+func (sc *scrubber) stepWith(d *decoder, dst, buf []byte, eof bool) ([]byte, int, error) {
+	d.buf = buf
+	d.eof = eof
 	pos := 0
 	for s := 0; s < len(buf); s++ {
 		b0 := buf[s]
@@ -307,10 +321,11 @@ func (sc *scrubber) step(dst, buf []byte, eof bool) ([]byte, int, error) {
 		} else if eof && !sc.oneByte[b0] {
 			continue
 		}
-		end, which, short := sc.matchAt(&d, s)
+		end, which, short := sc.matchAt(d, s)
 		if short {
 			// More input could make a match here (or a longer one): keep from s for the next step.
 			dst = append(dst, buf[pos:s]...)
+			d.buf = nil
 			return dst, s, nil
 		}
 		if which < 0 {
@@ -322,6 +337,7 @@ func (sc *scrubber) step(dst, buf []byte, eof bool) ([]byte, int, error) {
 		s = end - 1
 	}
 	dst = append(dst, buf[pos:]...)
+	d.buf = nil
 	return dst, len(buf), nil
 }
 

@@ -47,7 +47,7 @@ func (f *Fixed) ScrubResponse(resp *http.Response) error {
 		src = &lazyDecoder{coding: coding, src: orig}
 		resp.Header.Del("Content-Encoding")
 	}
-	st := newStream(src, orig, sc.step)
+	st := newStream(src, orig, sc.streamStep())
 	st.onEOF = func() { sc.header(resp.Trailer) }
 	resp.Body = st
 	resp.ContentLength = -1

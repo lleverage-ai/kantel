@@ -238,7 +238,7 @@ func TestScrubberStreams(t *testing.T) {
 	want := `head {"t":"` + phAwkward + `"} ` + phAwkward + " tail"
 	for cut := 1; cut < len(body); cut++ {
 		src := io.MultiReader(strings.NewReader(body[:cut]), strings.NewReader(body[cut:]))
-		got, err := io.ReadAll(newStream(oneByteReader{src}, nil, sc.step))
+		got, err := io.ReadAll(newStream(oneByteReader{src}, nil, sc.streamStep()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -703,6 +703,33 @@ func TestScrubberMatchesReferenceOverRandomInputs(t *testing.T) {
 						trial, sample, eof, input, gotUsed, gotOut, wantUsed, wantOut)
 				}
 			}
+			// Reusing one decoder across chunks split anywhere must match single-shot replace byte for byte.
+			want, _ := sc.replace(input)
+			for _, chunkSize := range []int{1, 1 + rng.IntN(max(1, len(input)))} {
+				got, err := io.ReadAll(newStream(&chunkReader{b: input, size: chunkSize}, nil, sc.streamStep()))
+				if err != nil {
+					t.Fatalf("trial %d sample %d chunk=%d: unexpected err %v", trial, sample, chunkSize, err)
+				}
+				if !bytes.Equal(got, want) {
+					t.Fatalf("trial %d sample %d chunk=%d input=%q:\n got  %q\n want %q",
+						trial, sample, chunkSize, input, got, want)
+				}
+			}
 		}
 	}
+}
+
+type chunkReader struct {
+	b    []byte
+	size int
+}
+
+func (r *chunkReader) Read(p []byte) (int, error) {
+	if len(r.b) == 0 {
+		return 0, io.EOF
+	}
+	n := min(len(p), r.size, len(r.b))
+	copy(p, r.b[:n])
+	r.b = r.b[n:]
+	return n, nil
 }
