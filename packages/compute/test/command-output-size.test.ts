@@ -8,6 +8,7 @@ import { MAX_OUTPUT_CHARS, MAX_STORED_BYTES, storedPrefix, withinCaps } from "..
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
+import { keptCommands } from "./whole.ts";
 
 const MiB = 1024 * 1024;
 /** A Durable Object's limit on a row: the smallest of the stores Kantel runs on. */
@@ -55,7 +56,6 @@ async function gateways() {
 		const api: ComputeApi = createComputeApi({
 			backend: {
 				...createStubBackend(),
-				commandOutput: undefined,
 				exec: async (_sandboxId, options) =>
 					options.detached !== true
 						? says.result
@@ -64,11 +64,13 @@ async function gateways() {
 								releases.push(end);
 								options.signal?.addEventListener("abort", end);
 							}),
-				commandResult: async () => {
-					if (says.lost) throw new KantelError("not_found", "gone");
-					if (says.end !== undefined) return says.end;
-					return { running: true, stdout: says.stdout, stderr: says.stderr, truncated: false };
-				},
+				keptCommands: keptCommands({
+					result: async () => {
+						if (says.lost) throw new KantelError("not_found", "gone");
+						if (says.end !== undefined) return says.end;
+						return { running: true, stdout: says.stdout, stderr: says.stderr, truncated: false };
+					},
+				}),
 			},
 			store,
 			now: () => clock,

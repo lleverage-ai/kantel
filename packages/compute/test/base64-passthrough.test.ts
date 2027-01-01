@@ -5,6 +5,7 @@ import type { CommandOutputPart, FileRead, SandboxBackend } from "../src/backend
 import { createComputeApi } from "../src/http.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { bytesToBase64 } from "../src/util.ts";
+import { keptCommands } from "./whole.ts";
 
 describe("base64 passthrough on hot paths", () => {
 	const auth = async () => ({ userId: "usr_1", name: "Tom", superAdmin: true });
@@ -122,21 +123,23 @@ describe("base64 passthrough on hot paths", () => {
 		let bytesAccessed = 0;
 		const payload = bytesToBase64(new TextEncoder().encode("out\n"));
 		const { api, call, sandboxId } = await setup({
-			async commandOutput(_id, _cmd, _stream, range): Promise<CommandOutputPart> {
-				const empty = range.offset >= 4;
-				return {
-					get bytes() {
-						bytesAccessed++;
-						return empty ? new Uint8Array(0) : new TextEncoder().encode("out\n");
-					},
-					base64: empty ? "" : payload,
-					offset: range.offset,
-					size: 4,
-					ended: true,
-					truncated: false,
-					limit: 1024 * 1024,
-				};
-			},
+			keptCommands: keptCommands({
+				async output(_id, _cmd, _stream, range): Promise<CommandOutputPart> {
+					const empty = range.offset >= 4;
+					return {
+						get bytes() {
+							bytesAccessed++;
+							return empty ? new Uint8Array(0) : new TextEncoder().encode("out\n");
+						},
+						base64: empty ? "" : payload,
+						offset: range.offset,
+						size: 4,
+						ended: true,
+						truncated: false,
+						limit: 1024 * 1024,
+					};
+				},
+			}),
 		});
 		try {
 			const ran = await call("POST", `/v1/sandboxes/${sandboxId}/commands`, { command: "echo out" });
@@ -154,7 +157,7 @@ describe("base64 passthrough on hot paths", () => {
 			expect(utf8.body.content).toBe("out\n");
 			expect(bytesAccessed).toBe(1);
 
-			// followCommand on a running command with truncated output uses commandOutput and passes base64 through without decoding.
+			// followCommand on a running command with truncated output reads its output by range and passes base64 through without decoding.
 			let releaseExec!: () => void;
 			const execGate = new Promise<void>((resolve) => {
 				releaseExec = resolve;
@@ -168,24 +171,26 @@ describe("base64 passthrough on hot paths", () => {
 					await execGate;
 					return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
 				},
-				async commandResult() {
-					return { running: true, stdout: "x".repeat(40), stderr: "", truncated: true };
-				},
-				async commandOutput(_id, _cmd, stream, range): Promise<CommandOutputPart> {
-					const empty = stream === "stderr" || range.offset >= 4;
-					return {
-						get bytes() {
-							bytesAccessed++;
-							return empty ? new Uint8Array(0) : new TextEncoder().encode("out\n");
-						},
-						base64: empty ? "" : payload,
-						offset: range.offset,
-						size: stream === "stdout" ? 4 : 0,
-						ended: false,
-						truncated: false,
-						limit: 1024 * 1024,
-					};
-				},
+				keptCommands: keptCommands({
+					async result() {
+						return { running: true, stdout: "x".repeat(40), stderr: "", truncated: true };
+					},
+					async output(_id, _cmd, stream, range): Promise<CommandOutputPart> {
+						const empty = stream === "stderr" || range.offset >= 4;
+						return {
+							get bytes() {
+								bytesAccessed++;
+								return empty ? new Uint8Array(0) : new TextEncoder().encode("out\n");
+							},
+							base64: empty ? "" : payload,
+							offset: range.offset,
+							size: stream === "stdout" ? 4 : 0,
+							ended: false,
+							truncated: false,
+							limit: 1024 * 1024,
+						};
+					},
+				}),
 			});
 			try {
 				const started = await followCall("POST", `/v1/sandboxes/${followSbx}/commands`, {

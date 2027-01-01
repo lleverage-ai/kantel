@@ -7,7 +7,7 @@ import { type BackendEgress, bootDroppedMemory, type SandboxBackend, stopLeft } 
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { setup } from "./service-fixture.ts";
-import { policyUpdates } from "./whole.ts";
+import { keptCommands, policyUpdates } from "./whole.ts";
 
 const full = () => new KantelError("unavailable", "no space left on device");
 
@@ -153,10 +153,12 @@ async function after(outcome: Outcome) {
 				signing.push(version);
 			},
 		}),
-		commandResult: async () => {
-			if (machine === "up") return { running: true, stdout: "", stderr: "" };
-			throw new KantelError("unavailable", "The sandbox isn't running");
-		},
+		keptCommands: keptCommands({
+			result: async () => {
+				if (machine === "up") return { running: true, stdout: "", stderr: "" };
+				throw new KantelError("unavailable", "The sandbox isn't running");
+			},
+		}),
 	};
 	const { api, tom } = setup(backend, { now: () => clock.at, store });
 	const environment = await tom.createEnvironment({ name: "work" });

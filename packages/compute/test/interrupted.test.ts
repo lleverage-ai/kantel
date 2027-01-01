@@ -12,7 +12,7 @@ import { STOP_LEASE_MS, UPGRADE_STALE_MS } from "../src/due.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { type ComputeStore, createMemoryStore, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
-import { whole } from "./whole.ts";
+import { keptCommands, whole } from "./whole.ts";
 
 const PEOPLE: { readonly [token: string]: PersonIdentity } = {
 	"tom-token": { userId: "usr_tom", name: "Tom", email: "tom@example.com" },
@@ -110,8 +110,10 @@ describe("a sandbox's commands, as it is stopped or deleted", () => {
 					ends.set(commandId, resolve);
 					signal?.addEventListener("abort", () => reject(new DetachedWaitEnded()));
 				}),
-			commandResult: async (_, commandId) =>
-				lates.get(commandId) ?? results.get(commandId) ?? { running: true, stdout: "", stderr: "" },
+			keptCommands: keptCommands({
+				result: async (_, commandId) =>
+					lates.get(commandId) ?? results.get(commandId) ?? { running: true, stdout: "", stderr: "" },
+			}),
 			stop: (id, options) => waiting(() => stub.stop(id, options)),
 			destroy: (id, options) => waiting(() => stub.destroy(id, options)),
 		};

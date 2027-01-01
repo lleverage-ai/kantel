@@ -975,13 +975,13 @@ export interface ExecRequest {
 	 * stops it, and a backend with one may leave a detached command running.
 	 */
 	readonly signal?: AbortSignal;
-	/** The compute API's ID for it, which `killCommand` and `commandResult` name it by. */
+	/** The compute API's ID for it, which `killCommand` and `keptCommands` name it by. */
 	readonly commandId?: string;
 	/** The host the sandbox is on, where the backend routing the call has just read it: not looked up again. */
 	readonly hostId?: string;
 	/**
 	 * Started to run in the background, so its end, not one call, is what `exec` waits for: it runs with no limit but
-	 * `timeoutMs`, and `commandResult` can fetch its result later, from any gateway, where the backend keeps it.
+	 * `timeoutMs`, and `keptCommands.result` can fetch its result later, from any gateway, where the backend keeps it.
 	 */
 	readonly detached?: boolean;
 	/**
@@ -999,7 +999,7 @@ export interface ExecRequest {
 
 /**
  * What a backend's `exec` of a detached command rejects with when its `signal` ended the wait while the command runs
- * on where `commandResult` can fetch it: the compute API then leaves it `running`, for `getCommand` to fetch its end,
+ * on where `keptCommands.result` can fetch it: the compute API then leaves it `running`, for `getCommand` to fetch its end,
  * rather than recording a failure. Any other rejection is the command's end.
  */
 export class DetachedWaitEnded extends Error {
@@ -1049,7 +1049,7 @@ export interface UpgradedPlacement extends Placement {
 }
 
 /**
- * A running command's output so far, as its backend keeps it: `commandResult`'s answer while it runs, from a backend
+ * A running command's output so far, as its backend keeps it: `BackendKeptCommands.result`'s answer while it runs, from a backend
  * that keeps it. Only ever more of the same output: what it keeps is the start of each stream, up to its cap.
  */
 export interface CommandProgress {
@@ -1370,9 +1370,43 @@ export interface BackendPolicyUpdates {
 	signing(sandboxId: string, signing: BackendGitSigning | null, version: number): Promise<void>;
 }
 
+/** What sandboxes keep of the commands they ran, whichever gateway started them. */
+export interface BackendKeptCommands {
+	/**
+	 * A detached command's result once it has ended; while it runs, its output so far (`CommandProgress`) where the
+	 * backend keeps it, else `undefined`; `not_found` once the backend no longer knows it. `not_supported`: its result is
+	 * only what its `exec` answers. With `waitMs`, a running command's answer is held up to that long for it to end, where
+	 * the backend can, and `onOutput` is told meanwhile how many bytes of each stream there are to read, at once and as
+	 * they grow: not called where the backend can't say. `signal` ends the wait for the answer.
+	 */
+	result(
+		sandboxId: string,
+		commandId: string,
+		how?: {
+			readonly waitMs?: number;
+			readonly signal?: AbortSignal;
+			readonly onOutput?: (sizes: { readonly stdout: number; readonly stderr: number }) => void;
+			/** As `ExecRequest.hostId`. */
+			readonly hostId?: string;
+		},
+	): Promise<ExecResult | CommandProgress | undefined>;
+	/**
+	 * At most `range.length` bytes of a command's stream from `range.offset`, as its sandbox keeps it, past what its
+	 * result holds. `not_supported` where the sandbox keeps none (an isolate, a host or guest agent too old), and
+	 * `not_found` for a command whose output it doesn't keep. `signal` ends the wait for the answer.
+	 */
+	output(
+		sandboxId: string,
+		commandId: string,
+		stream: "stdout" | "stderr",
+		range: FileRange,
+		signal?: AbortSignal,
+	): Promise<CommandOutputPart>;
+}
+
 /**
- * What every backend does, then what one may: each of those a whole object, absent where the backend can't do it, so its
- * callers ask once.
+ * What every backend does, then what one may: each of those whole, absent where the backend can't do it, so its callers
+ * ask once.
  */
 export interface SandboxBackend {
 	/** The types, sizes and hosts available now. */
@@ -1523,38 +1557,6 @@ export interface SandboxBackend {
 	 * sandbox can't stop a command (a host too old).
 	 */
 	killCommand(sandboxId: string, commandId: string): Promise<void>;
-	/**
-	 * A detached command's result once it has ended; while it runs, its output so far (`CommandProgress`) where the
-	 * backend keeps it, else `undefined`; `not_found` once the backend no longer knows it. Absent, or `not_supported`, a
-	 * detached command's result is only what its `exec` answers. With `waitMs`, a running command's answer is held up to
-	 * that long for it to end, where the backend can, and `onOutput` is told meanwhile how many bytes of each stream
-	 * there are to read, at once and as they grow: not called where the backend can't say. `signal` ends the wait for the
-	 * answer.
-	 */
-	commandResult?(
-		sandboxId: string,
-		commandId: string,
-		how?: {
-			readonly waitMs?: number;
-			readonly signal?: AbortSignal;
-			readonly onOutput?: (sizes: { readonly stdout: number; readonly stderr: number }) => void;
-			/** As `ExecRequest.hostId`. */
-			readonly hostId?: string;
-		},
-	): Promise<ExecResult | CommandProgress | undefined>;
-	/**
-	 * At most `range.length` bytes of a command's stream from `range.offset`, as its sandbox keeps it, past what its
-	 * result holds. `not_supported` where the sandbox keeps none (an isolate, a host or guest agent too old), and
-	 * `not_found` for a command whose output it doesn't keep. Absent, a command's output is its result's alone.
-	 * `signal` ends the wait for the answer.
-	 */
-	commandOutput?(
-		sandboxId: string,
-		commandId: string,
-		stream: "stdout" | "stderr",
-		range: FileRange,
-		signal?: AbortSignal,
-	): Promise<CommandOutputPart>;
 	/** Reads a file, or with a range, at most `range.length` bytes of it from `range.offset`. */
 	readFile(sandboxId: string, path: string, range?: FileRange): Promise<FileRead>;
 	/** Writes a file, making its directories, replacing what was there. */
@@ -1574,19 +1576,6 @@ export interface SandboxBackend {
 	deleteFile(sandboxId: string, path: string): Promise<void>;
 	/** A folder's entries: `page` of them, or all, which a backend may answer whatever it is asked. */
 	listFiles(sandboxId: string, path: string, page?: FilesPage): Promise<BackendFileList>;
-	/**
-	 * A running sandbox's `limit` busiest processes. It throws `not_supported` where the sandbox can't list them (an
-	 * isolate, a host or guest agent too old). Absent: no sandbox of the backend's lists them.
-	 */
-	processes?(sandboxId: string, limit: number): Promise<BackendProcessList>;
-	/**
-	 * Brings a running sandbox's bucket mounts up to date with their buckets: it resolves only once each one at `path`
-	 * (every bucket mount without it) shows the sandbox a listing that began after the call, with each mount's status
-	 * then. A listing that fails, or a sandbox that doesn't take it, throws `unavailable` naming the mount; a bundle at
-	 * `path` is `invalid`, and a host that can't promise any of that `not_supported`. Absent: no sandbox of the
-	 * backend's can.
-	 */
-	refreshMounts?(sandboxId: string, path?: string): Promise<BackendMountRefresh[]>;
 	/**
 	 * Takes a snapshot of a running sandbox's disk without stopping it, and its memory too with `memory` where the
 	 * backend can keep it (`TakenSnapshot.memory` says whether it did).
@@ -1654,11 +1643,6 @@ export interface SandboxBackend {
 	 */
 	usage(sandboxId: string): Promise<UsageSample>;
 	/**
-	 * The ticks a backend with no host to send them makes itself (the stub): one report per host for each tick after
-	 * `since` up to `until`, oldest first, as a host would have sent them. Absent: its hosts send their own.
-	 */
-	usageReports?(since: number, until: number): Promise<BackendUsageReport[]>;
-	/**
 	 * The sandbox's env changed (an environment attached or detached): the host keeps the new one, and a running
 	 * microVM's guest rewrites its env file so new shells see it. A host too old for it does nothing: the sandbox gets it
 	 * when it next boots.
@@ -1697,4 +1681,24 @@ export interface SandboxBackend {
 	readonly diskSync?: BackendDiskSync;
 	/** Absent: a sandbox has what it was booted with until it next boots, and nothing holds its protected values. */
 	readonly policyUpdates?: BackendPolicyUpdates;
+	/** Absent: a command's result and output are what its `exec` answers, and no more. */
+	readonly keptCommands?: BackendKeptCommands;
+	/**
+	 * A running sandbox's `limit` busiest processes. It throws `not_supported` where the sandbox can't list them (an
+	 * isolate, a host or guest agent too old). Absent: no sandbox of the backend's lists them.
+	 */
+	processes?(sandboxId: string, limit: number): Promise<BackendProcessList>;
+	/**
+	 * Brings a running sandbox's bucket mounts up to date with their buckets: it resolves only once each one at `path`
+	 * (every bucket mount without it) shows the sandbox a listing that began after the call, with each mount's status
+	 * then. A listing that fails, or a sandbox that doesn't take it, throws `unavailable` naming the mount; a bundle at
+	 * `path` is `invalid`, and a host that can't promise any of that `not_supported`. Absent: no sandbox of the
+	 * backend's can.
+	 */
+	refreshMounts?(sandboxId: string, path?: string): Promise<BackendMountRefresh[]>;
+	/**
+	 * The ticks a backend with no host to send them makes itself (the stub): one report per host for each tick after
+	 * `since` up to `until`, oldest first, as a host would have sent them. Absent: its hosts send their own.
+	 */
+	usageReports?(since: number, until: number): Promise<BackendUsageReport[]>;
 }

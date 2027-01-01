@@ -7,6 +7,7 @@ import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts"
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
+import { keptCommands } from "./whole.ts";
 
 describe("stops", () => {
 	it("stops with a history snapshot and resumes with its files", async () => {
@@ -378,10 +379,12 @@ describe("a delete whose gateway was held up past its claim", () => {
 		const first = setup(
 			{
 				...stub,
-				commandResult: async () => {
-					if (at === "commands") await hold();
-					return { running: true, stdout: "", stderr: "" };
-				},
+				keptCommands: keptCommands({
+					result: async () => {
+						if (at === "commands") await hold();
+						return { running: true, stdout: "", stderr: "" };
+					},
+				}),
 				destroy: async () => {
 					destroys.push("first");
 					if (at === "destroyed") await hold();
@@ -415,7 +418,9 @@ describe("a delete whose gateway was held up past its claim", () => {
 		const second = setup(
 			{
 				...stub,
-				commandResult: async () => ({ running: true, stdout: "", stderr: "" }),
+				keptCommands: keptCommands({
+					result: async () => ({ running: true, stdout: "", stderr: "" }),
+				}),
 				destroy: () => answer(),
 			},
 			{ now: () => clock, store },

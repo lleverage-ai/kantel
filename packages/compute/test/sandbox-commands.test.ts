@@ -8,6 +8,7 @@ import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createMemoryStore, type StoredCommand } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { BASE_URL, failure, opened, PEOPLE, setup } from "./service-fixture.ts";
+import { keptCommands } from "./whole.ts";
 
 const MiB = 2 ** 20;
 
@@ -51,19 +52,21 @@ describe("sandboxes", () => {
 				request.command === "big"
 					? { exitCode: 0, stdout: "x".repeat(MiB + 10), stderr: "", timedOut: false }
 					: stub.exec(id, request),
-			commandOutput: async (_id, commandId, stream, range) => {
-				if (!keeps) throw new KantelError("not_supported", "This sandbox's host keeps no command output");
-				asked.push({ commandId, stream, ...range });
-				const offset = Math.min(range.offset, kept.byteLength);
-				return {
-					bytes: kept.subarray(offset, offset + range.length),
-					offset,
-					size: kept.byteLength,
-					ended: true,
-					truncated: false,
-					limit: 64 * MiB,
-				};
-			},
+			keptCommands: keptCommands({
+				output: async (_id, commandId, stream, range) => {
+					if (!keeps) throw new KantelError("not_supported", "This sandbox's host keeps no command output");
+					asked.push({ commandId, stream, ...range });
+					const offset = Math.min(range.offset, kept.byteLength);
+					return {
+						bytes: kept.subarray(offset, offset + range.length),
+						offset,
+						size: kept.byteLength,
+						ended: true,
+						truncated: false,
+						limit: 64 * MiB,
+					};
+				},
+			}),
 		};
 		const { api, tom } = setup(backend);
 		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
@@ -353,10 +356,12 @@ describe("sandboxes", () => {
 				new Promise((_resolve, reject) =>
 					request.signal?.addEventListener("abort", () => reject(new DetachedWaitEnded())),
 				),
-			commandResult: async (_id, commandId) => {
-				if (!results.has(commandId)) throw new KantelError("not_found", "no such command");
-				return results.get(commandId);
-			},
+			keptCommands: keptCommands({
+				result: async (_id, commandId) => {
+					if (!results.has(commandId)) throw new KantelError("not_found", "no such command");
+					return results.get(commandId);
+				},
+			}),
 		};
 		const store = createMemoryStore();
 		const first = createComputeApi({ backend, store, authenticatePerson: async () => PEOPLE["tom-token"] });
@@ -394,7 +399,9 @@ describe("sandboxes", () => {
 					request.signal?.addEventListener("abort", () => reject(new DetachedWaitEnded())),
 				),
 			killCommand: async (_id, commandId) => void kills.push(commandId),
-			commandResult: async (_id, commandId) => results.get(commandId),
+			keptCommands: keptCommands({
+				result: async (_id, commandId) => results.get(commandId),
+			}),
 		};
 		const store = createMemoryStore();
 		const first = createComputeApi({ backend, store, authenticatePerson: async () => PEOPLE["tom-token"] });
@@ -578,7 +585,10 @@ describe("sandboxes", () => {
 			},
 		};
 		// Two gateways over one store. The first hears that the machine ended, and is slow to hear of its command.
-		const slow = setup({ ...backend, commandResult: () => asked.then(() => ({ running: true }) as never) }, { store });
+		const slow = setup(
+			{ ...backend, keptCommands: keptCommands({ result: () => asked.then(() => ({ running: true }) as never) }) },
+			{ store },
+		);
 		const other = setup(backend, { store }).tom;
 		const { id } = await other.createSandbox({ wait: true });
 		const run = async () => (await other.runCommand(id, { command: "sleep 600", detached: true })).id;
