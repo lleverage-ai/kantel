@@ -171,6 +171,17 @@ export function manifestFilesystem(ops) {
 				dirs: [],
 				removes: [],
 			};
+			// The files as the workspace holds them after a commit: the command's manifest with the catch-up applied
+			// (the workspace's own file ids, and anything the host changed too), and with the removals sent if they
+			// were taken.
+			const holds = (catchUp, removals) => {
+				const kept = { ...manifest };
+				for (const path of [...removals, ...catchUp.removed]) delete kept[path];
+				for (const [path, node] of Object.entries(catchUp.changed)) kept[path] = entryOf(node);
+				const paths = new Set([...Object.keys(catchUp.changed), ...catchUp.removed]);
+				for (const path of removals) if (path in manifest) paths.add(path);
+				return { manifest: kept, changed: [...paths] };
+			};
 			const next = {};
 			const changed = [];
 			for (const full of fs.getAllPaths()) {
@@ -231,8 +242,10 @@ export function manifestFilesystem(ops) {
 							staged = JSON.parse(await ops.op_kt_stage(path, bytes));
 						} catch (error) {
 							// A file the workspace won't take (too large for it): as with a commit it refuses, nothing of
-							// the command's is saved, and its reply says so, with its output.
-							return { ...unchanged(), commit: { status: "failed", error: `${path}: ${error.message}` } };
+							// the command's is saved, and its reply says so, with its output and what the workspace holds.
+							const catchUp = JSON.parse(await ops.op_kt_sync(base));
+							const unsaved = { status: "failed", error: `${path}: ${error.message}` };
+							return { ...holds(catchUp, []), commit: unsaved, lazyReads };
 						}
 						changed.push(path);
 						commit.puts.push({ path, blob: staged.blob, mode });
@@ -245,17 +258,6 @@ export function manifestFilesystem(ops) {
 				changed.push(path);
 				commit.removes.push(path);
 			}
-			// The files as the workspace holds them after a commit: the command's manifest with the catch-up applied
-			// (the workspace's own file ids, and anything the host changed too), and with the removals sent if they
-			// were taken.
-			const holds = (catchUp, removals) => {
-				const kept = { ...manifest };
-				for (const path of [...removals, ...catchUp.removed]) delete kept[path];
-				for (const [path, node] of Object.entries(catchUp.changed)) kept[path] = entryOf(node);
-				const paths = new Set([...Object.keys(catchUp.changed), ...catchUp.removed]);
-				for (const path of removals) if (path in manifest) paths.add(path);
-				return { manifest: kept, changed: [...paths] };
-			};
 			let saved = { manifest, changed: [] };
 			let unsaved;
 			if (changed.length > 0) {
