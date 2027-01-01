@@ -13,7 +13,7 @@
  *
  * Mounts go to a host with every create, start, resume, fork and recover, but only those its features say it can do
  * (`mountHandoff`); the others are answered `failed`. Large files stream over `sandbox.files.open` on a host that
- * reports `file-streams` (`streamsFiles`).
+ * reports `file-streams` (`BackendFileStreams`).
  *
  * This module puts the backend together from its parts, each a subject's calls: `backend-hosts.ts` (the hosts),
  * `backend-creates.ts`, `backend-boots.ts` and `backend-moves.ts` (a sandbox's machine), `backend-settings.ts` (what it

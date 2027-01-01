@@ -50,6 +50,10 @@ export interface RoutedBackendOptions {
 	holdsSnapshot(ref: string): boolean;
 }
 
+/** What a file's stream, or its parts, are refused with for a sandbox whose own backend takes none. */
+const CANT_STREAM = "This sandbox's backend can't stream files";
+const NO_PARTS = "This sandbox's backend can't take files in parts";
+
 /** What a call for a sandbox neither backend holds is refused with. */
 export const NOT_HELD =
 	"No backend holds this sandbox: it isn't on one of the account's own hosts or on the deployment's shared hosts " +
@@ -264,78 +268,25 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		writeFile: async (id, path, content, mode, options) => (await on(id)).writeFile(id, path, content, mode, options),
 		deleteFile: async (id, path) => (await on(id)).deleteFile(id, path),
 		listFiles: async (id, path, page) => (await on(id)).listFiles(id, path, page),
-		streamsFiles: async (id) => (await (await on(id)).streamsFiles?.(id)) ?? false,
-		...(primary.readFileStream === undefined && fallback.readFileStream === undefined
-			? {}
-			: {
-					async readFileStream(id: string, path: string) {
-						const backend = await on(id);
-						if (backend.readFileStream === undefined) {
-							throw new KantelError("not_supported", "This sandbox's backend can't stream files");
-						}
-						return backend.readFileStream(id, path);
-					},
-				}),
-		...(primary.fileStreamSize === undefined && fallback.fileStreamSize === undefined
-			? {}
-			: {
-					async fileStreamSize(id: string, path: string) {
-						const backend = await on(id);
-						if (backend.fileStreamSize === undefined) {
-							throw new KantelError("not_supported", "This sandbox's backend can't stream files");
-						}
-						return backend.fileStreamSize(id, path);
-					},
-				}),
-		...(primary.writeFileStream === undefined && fallback.writeFileStream === undefined
-			? {}
-			: {
-					async writeFileStream(
-						id: string,
-						path: string,
-						body: ReadableStream<Uint8Array>,
-						mode?: number,
-						signal?: AbortSignal,
-					) {
-						const backend = await on(id);
-						if (backend.writeFileStream === undefined) {
-							throw new KantelError("not_supported", "This sandbox's backend can't stream files");
-						}
-						return backend.writeFileStream(id, path, body, mode, signal);
-					},
-				}),
-		...(primary.extractArchive === undefined && fallback.extractArchive === undefined
-			? {}
-			: {
-					async extractArchive(id: string, archive: string, target: string) {
-						const backend = await on(id);
-						if (backend.extractArchive === undefined) {
-							throw new KantelError("not_supported", "This sandbox's backend can't extract archives");
-						}
-						return backend.extractArchive(id, archive, target);
-					},
-				}),
-		async writeFilePart(id, path, upload, offset, body) {
-			const backend = await on(id);
-			if (backend.writeFilePart === undefined) {
-				throw new KantelError("not_supported", "This sandbox's backend can't take files in parts");
-			}
-			return backend.writeFilePart(id, path, upload, offset, body);
-		},
-		async completeFileParts(id, path, upload, size, sha256, mode) {
-			const backend = await on(id);
-			if (backend.completeFileParts === undefined) {
-				throw new KantelError("not_supported", "This sandbox's backend can't take files in parts");
-			}
-			return backend.completeFileParts(id, path, upload, size, sha256, mode);
-		},
-		async abortFileParts(id, path, upload) {
-			const backend = await on(id);
-			if (backend.abortFileParts === undefined) {
-				throw new KantelError("not_supported", "This sandbox's backend can't take files in parts");
-			}
-			return backend.abortFileParts(id, path, upload);
-		},
+		fileStreams: either("fileStreams", {
+			available: async (id) => (await (await on(id)).fileStreams?.available(id)) ?? false,
+			read: async (id, path) => offered((await on(id)).fileStreams, CANT_STREAM).read(id, path),
+			size: async (id, path) => offered((await on(id)).fileStreams, CANT_STREAM).size(id, path),
+			write: async (id, ...file) => offered((await on(id)).fileStreams, CANT_STREAM).write(id, ...file),
+			async extractArchive(id, archive, target) {
+				const { fileStreams } = await on(id);
+				return offered(fileStreams, "This sandbox's backend can't extract archives").extractArchive(
+					id,
+					archive,
+					target,
+				);
+			},
+		}),
+		fileParts: either("fileParts", {
+			write: async (id, ...part) => offered((await on(id)).fileParts, NO_PARTS).write(id, ...part),
+			complete: async (id, ...upload) => offered((await on(id)).fileParts, NO_PARTS).complete(id, ...upload),
+			abort: async (id, path, upload) => offered((await on(id)).fileParts, NO_PARTS).abort(id, path, upload),
+		}),
 		refreshMounts: either("refreshMounts", async (id, path) =>
 			offered((await on(id)).refreshMounts, "This sandbox's backend can't refresh its mounts")(id, path),
 		),

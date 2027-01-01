@@ -723,12 +723,12 @@ describe("the backend's mount refresh", () => {
 
 describe("the backend's file streams", () => {
 	const read = (backend: SandboxBackend, sandboxId: string, path: string) => {
-		if (backend.readFileStream === undefined) throw new Error("The backend streams no files");
-		return backend.readFileStream(sandboxId, path);
+		if (backend.fileStreams === undefined) throw new Error("The backend streams no files");
+		return backend.fileStreams.read(sandboxId, path);
 	};
 	const write = (backend: SandboxBackend, sandboxId: string, path: string, body: ReadableStream<Uint8Array>) => {
-		if (backend.writeFileStream === undefined) throw new Error("The backend streams no files");
-		return backend.writeFileStream(sandboxId, path, body, 0o640);
+		if (backend.fileStreams === undefined) throw new Error("The backend streams no files");
+		return backend.fileStreams.write(sandboxId, path, body, 0o640);
 	};
 
 	it("are not_supported on a host without file-streams, and for an isolate on one with them", async () => {
@@ -738,15 +738,15 @@ describe("the backend's file streams", () => {
 		host.files.set("/home/user/a.txt", encode("hello"));
 		expect((await failure(read(backend, "sbx_one", "/home/user/a.txt"))).code).toBe("not_supported");
 		expect((await failure(write(backend, "sbx_one", "/home/user/b.txt", streamOf("x")))).code).toBe("not_supported");
-		expect(await backend.streamsFiles?.("sbx_one")).toBe(false);
+		expect(await backend.fileStreams.available("sbx_one")).toBe(false);
 		expect(host.calls.some((call) => call.method === "sandbox.files.open")).toBe(false);
 
 		const other = await setup([HOST_FEATURES.fileStreams]);
 		await other.connect();
 		await other.backend.create(spec("sbx_vm", other.hostId));
 		await other.backend.create({ ...spec("sbx_isolate", other.hostId), type: "isolate" });
-		expect(await other.backend.streamsFiles?.("sbx_vm")).toBe(true);
-		expect(await other.backend.streamsFiles?.("sbx_isolate")).toBe(false);
+		expect(await other.backend.fileStreams.available("sbx_vm")).toBe(true);
+		expect(await other.backend.fileStreams.available("sbx_isolate")).toBe(false);
 	});
 
 	it("leave a write the host's message limit can't hold unsent, refused, and send one that fits", async () => {
@@ -900,16 +900,14 @@ describe("the backend's file streams", () => {
 		const old = await setup([HOST_FEATURES.fileStreams]);
 		await old.connect();
 		await old.backend.create(spec("sbx_one", old.hostId));
-		const refused = await failure(
-			old.backend.extractArchive?.("sbx_one", "/tmp/a.tar", "/home/user/work") ?? Promise.resolve(),
-		);
+		const refused = await failure(old.backend.fileStreams.extractArchive("sbx_one", "/tmp/a.tar", "/home/user/work"));
 		expect(refused.code).toBe("not_supported");
 		expect(old.host.calls.some((call) => call.method === "sandbox.files.extract")).toBe(false);
 
 		const { host, hostId, backend, connect } = await setup([HOST_FEATURES.fileStreams, HOST_FEATURES.filesExtract]);
 		await connect();
 		await backend.create(spec("sbx_one", hostId));
-		await backend.extractArchive?.("sbx_one", "/tmp/a.tar", "/home/user/work");
+		await backend.fileStreams.extractArchive("sbx_one", "/tmp/a.tar", "/home/user/work");
 		expect(host.extracts).toEqual([{ archive: "/tmp/a.tar", target: "/home/user/work" }]);
 		// Never a command.
 		expect(host.calls.some((call) => call.method === "sandbox.exec")).toBe(false);
@@ -923,7 +921,7 @@ describe("the backend's file streams", () => {
 		await old.connect();
 		await old.backend.create(spec("sbx_one", old.hostId));
 		const refused = await failure(
-			old.backend.writeFilePart?.("sbx_one", "/home/user/a", "upload-1", 0, streamOf("abc")) ?? Promise.resolve(),
+			old.backend.fileParts.write("sbx_one", "/home/user/a", "upload-1", 0, streamOf("abc")),
 		);
 		expect(refused.code).toBe("not_supported");
 		expect(old.host.calls.some((call) => call.method.startsWith("sandbox.files.part"))).toBe(false);
@@ -932,7 +930,7 @@ describe("the backend's file streams", () => {
 		await connect();
 		await backend.create(spec("sbx_one", hostId));
 		const piece = "x".repeat(1024 * 1024 + 1);
-		const written = await backend.writeFilePart?.(
+		const written = await backend.fileParts.write(
 			"sbx_one",
 			"/home/user/a",
 			"upload-1",
@@ -949,11 +947,10 @@ describe("the backend's file streams", () => {
 		// A call that fails fails the part, once the calls under way have ended.
 		host.failPartAt = 10 + max;
 		const full = await failure(
-			backend.writeFilePart?.("sbx_one", "/home/user/a", "upload-1", 10, streamOf(piece, piece, piece)) ??
-				Promise.resolve(),
+			backend.fileParts.write("sbx_one", "/home/user/a", "upload-1", 10, streamOf(piece, piece, piece)),
 		);
 		expect(full.code).toBe("exhausted");
-		const entry = await backend.completeFileParts?.("sbx_one", "/home/user/a", "upload-1", 42, "ab".repeat(32));
+		const entry = await backend.fileParts.complete("sbx_one", "/home/user/a", "upload-1", 42, "ab".repeat(32));
 		expect(entry).toMatchObject({ path: "/home/user/a", size: 42 });
 		expect(host.calls.find((call) => call.method === "sandbox.files.complete")?.params).toMatchObject({
 			upload: "upload-1",
@@ -1018,7 +1015,7 @@ describe("the backend's file streams", () => {
 			publicUrl: "https://kantel.test",
 			tickets: createTunnelTickets(createMemoryRelayStore()),
 		});
-		const written = await instrumented.writeFilePart?.("sbx_one", "/home/user/big", "upload-pipe", 0, body);
+		const written = await instrumented.fileParts.write("sbx_one", "/home/user/big", "upload-pipe", 0, body);
 		expect(written).toEqual({ size: totalChunks * FILE_PART_CALL_MAX_BYTES });
 		expect(placementLookups).toBe(1);
 		expect(missingHostId).toBe(0);
@@ -1043,9 +1040,7 @@ describe("the backend's file streams", () => {
 				cancelled = true;
 			},
 		});
-		const err = await failure(
-			backend.writeFilePart?.("sbx_one", "/home/user/stalled", "upload-fail", 0, stalled) ?? Promise.resolve(),
-		);
+		const err = await failure(backend.fileParts.write("sbx_one", "/home/user/stalled", "upload-fail", 0, stalled));
 		expect(err.code).toBe("exhausted");
 		expect(cancelled).toBe(true);
 	});
@@ -1167,7 +1162,7 @@ describe("the backend's file streams", () => {
 		expect(await write(routed, "sbx_one", "/home/user/s.txt", streamOf("hello"))).toEqual({ size: 5 });
 		expect(reads).toHaveBeenCalledTimes(2);
 		reads.mockClear();
-		const opened = await routed.readFileStream?.("sbx_one", "/home/user/s.txt");
+		const opened = await routed.fileStreams?.read("sbx_one", "/home/user/s.txt");
 		expect(opened?.size).toBe(5);
 		expect(await new Response(opened!.body).text()).toBe("hello");
 		expect(reads).toHaveBeenCalledTimes(2);

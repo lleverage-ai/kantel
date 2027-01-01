@@ -6,6 +6,7 @@ import { computeSchema, type RouteHandlers, type SignedInComputeRoutes } from "@
 import { KantelError, mountCovering, mountsTouching } from "@kantel/contracts";
 import { encodeGrantee, type Principal } from "./auth.ts";
 import type { BackendFileEntry, SandboxBackend } from "./backend.ts";
+import { offered } from "./capabilities.ts";
 import { filesPage } from "./file-pages.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
@@ -16,15 +17,8 @@ import type { SandboxRecords } from "./sandbox-records.ts";
 import type { ComputeStore, StoredSandbox } from "./store.ts";
 import { base64ToBytes, bytesToBase64, fileMode, homeFor, notFound, resolvePath } from "./util.ts";
 
-/** Why a sandbox's files aren't written in parts. */
-function partsUnsupported(sandbox: StoredSandbox): KantelError {
-	return new KantelError(
-		"not_supported",
-		sandbox.type === "isolate"
-			? "An isolate's files aren't written in parts: write each with a file write, or upgrade it to a microVM"
-			: "This deployment's sandboxes can't take files in parts",
-	);
-}
+/** Why a microVM's files aren't written in parts. */
+const NO_PARTS = "This deployment's sandboxes can't take files in parts";
 
 /** Passes at most `limit` bytes on, failing the stream (`invalid`) past them. */
 function atMost(limit: number): TransformStream<Uint8Array, Uint8Array> {
@@ -130,11 +124,16 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 	/** A file written in parts' sandbox, running, and its absolute path: a microVM's, not in a read-only mount. */
 	const filePartsTarget = async (principal: Principal, sandboxId: string, rawPath: string) => {
 		const { sandbox } = await sandboxFor(principal, sandboxId, "files");
-		if (sandbox.type !== "microvm") throw partsUnsupported(sandbox);
+		if (sandbox.type !== "microvm") {
+			throw new KantelError(
+				"not_supported",
+				"An isolate's files aren't written in parts: write each with a file write, or upgrade it to a microVM",
+			);
+		}
 		const running = await requireRunning(principal, sandbox);
 		const path = resolvePath(rawPath, homeFor(sandbox.type));
 		refuseInMount(sandbox, path);
-		return { sandbox, running, path };
+		return { running, path };
 	};
 
 	/**
@@ -240,11 +239,11 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 		},
 
 		writeFilePart: async (principal, { params, query }, request) => {
-			const { sandbox, running, path } = await filePartsTarget(principal, params.sandboxId, query.path);
+			const { running, path } = await filePartsTarget(principal, params.sandboxId, query.path);
 			if (request.body === null) throw new KantelError("invalid", "Send the part as the request's body");
-			if (backend.writeFilePart === undefined) throw partsUnsupported(sandbox);
+			const parts = offered(backend.fileParts, NO_PARTS);
 			const limit = Math.min(computeSchema.MAX_FILE_PART_BYTES, computeSchema.MAX_FILE_PARTS_BYTES - query.offset);
-			const { size } = await backend.writeFilePart(
+			const { size } = await parts.write(
 				running.id,
 				path,
 				query.upload,
@@ -255,18 +254,15 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 		},
 
 		completeFileParts: async (principal, { params, body }) => {
-			const { sandbox, running, path } = await filePartsTarget(principal, params.sandboxId, body.path);
-			if (backend.completeFileParts === undefined) throw partsUnsupported(sandbox);
+			const { running, path } = await filePartsTarget(principal, params.sandboxId, body.path);
+			const parts = offered(backend.fileParts, NO_PARTS);
 			const mode = fileMode(body.mode);
-			return fileEntry(
-				await backend.completeFileParts(running.id, path, body.upload, body.size, body.sha256.toLowerCase(), mode),
-			);
+			return fileEntry(await parts.complete(running.id, path, body.upload, body.size, body.sha256.toLowerCase(), mode));
 		},
 
 		abortFileParts: async (principal, { params, query }) => {
-			const { sandbox, running, path } = await filePartsTarget(principal, params.sandboxId, query.path);
-			if (backend.abortFileParts === undefined) throw partsUnsupported(sandbox);
-			await backend.abortFileParts(running.id, path, query.upload);
+			const { running, path } = await filePartsTarget(principal, params.sandboxId, query.path);
+			await offered(backend.fileParts, NO_PARTS).abort(running.id, path, query.upload);
 			return undefined;
 		},
 
@@ -301,15 +297,13 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 					"An isolate's processes aren't listed: it shares its runtime with the account's other isolates",
 				);
 			}
-			if (backend.processes === undefined) {
-				throw new KantelError("not_supported", "This deployment's sandboxes can't list their processes");
-			}
+			const busiest = offered(backend.processes, "This deployment's sandboxes can't list their processes");
 			if (sandbox.state !== "running") {
 				const [told = sandbox] = await withSources(store.snapshots, [sandbox]);
 				throw sandboxNotRunning(told, apiBasePath);
 			}
 			await requireHostReachable(sandbox);
-			const { processes, total } = await backend.processes(sandbox.id, query.limit ?? 10);
+			const { processes, total } = await busiest(sandbox.id, query.limit ?? 10);
 			return {
 				items: processes.map(({ pid, command, cpuPercent, memoryBytes }) => ({
 					pid,

@@ -114,7 +114,7 @@ function setup(options: SetupOptions = {}) {
 	const specs: SandboxSpec[] = [];
 	const backend: SandboxBackend = {
 		...stub,
-		...streaming(stub),
+		fileStreams: streaming(stub),
 		create: async (spec) => {
 			specs.push(spec);
 			return stub.create(spec);
@@ -1076,14 +1076,16 @@ describe("signed file URLs", () => {
 					});
 					return stub.resume(sandboxId, options);
 				},
-				readFileStream: async (_id, path) => {
-					opens.push(path);
-					return { body: new Response("x").body as ReadableStream<Uint8Array> };
-				},
-				writeFileStream: async (_id, path) => {
-					opens.push(path);
-					return { size: 0 };
-				},
+				fileStreams: streaming(stub, {
+					read: async (_id, path) => {
+						opens.push(path);
+						return { body: new Response("x").body as ReadableStream<Uint8Array> };
+					},
+					write: async (_id, path) => {
+						opens.push(path);
+						return { size: 0 };
+					},
+				}),
 			}),
 		});
 		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
@@ -1106,11 +1108,13 @@ describe("signed file URLs", () => {
 		let opened = 0;
 		const { tom, fetchApi } = setup({
 			mounts: false,
-			backend: () => ({
-				readFileStream: async () => {
-					opened += 1;
-					throw new Error("a HEAD opened a stream");
-				},
+			backend: (stub) => ({
+				fileStreams: streaming(stub, {
+					read: async () => {
+						opened += 1;
+						throw new Error("a HEAD opened a stream");
+					},
+				}),
 			}),
 		});
 		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
@@ -1126,14 +1130,16 @@ describe("signed file URLs", () => {
 	it("give an upload up, an archive's too, once whoever sends it has gone", async () => {
 		const given: (AbortSignal | undefined)[] = [];
 		const { tom, fetchApi } = setup({
-			backend: () => ({
-				extractArchive: async () => undefined,
-				writeFileStream: (_id, _path, _body, _mode, signal) => {
-					given.push(signal);
-					return new Promise((_, reject) => {
-						signal?.addEventListener("abort", () => reject(new KantelError("aborted", "gone")));
-					});
-				},
+			backend: (stub) => ({
+				fileStreams: streaming(stub, {
+					extractArchive: async () => undefined,
+					write: (_id, _path, _body, _mode, signal) => {
+						given.push(signal);
+						return new Promise((_, reject) => {
+							signal?.addEventListener("abort", () => reject(new KantelError("aborted", "gone")));
+						});
+					},
+				}),
 			}),
 		});
 		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
@@ -1159,9 +1165,11 @@ describe("signed file URLs", () => {
 		const { tom, fetchApi } = setup({
 			mounts: false,
 			backend: (stub) => ({
-				streamsFiles: async () => streams,
-				readFileStream: async () => Promise.reject(refusal),
-				writeFileStream: async () => Promise.reject(refusal),
+				fileStreams: streaming(stub, {
+					available: async () => streams,
+					read: async () => Promise.reject(refusal),
+					write: async () => Promise.reject(refusal),
+				}),
 				writeFile: async (...args) => {
 					whole++;
 					return stub.writeFile(...args);
@@ -1215,11 +1223,13 @@ describe("archives", () => {
 		let commands = 0;
 		const env = setup({
 			backend: (stub) => ({
-				extractArchive: async (sandboxId, archive, target) => {
-					const read = await stub.readFile(sandboxId, archive);
-					execs.push({ target, staged: read.bytes });
-					await stub.deleteFile(sandboxId, archive);
-				},
+				fileStreams: streaming(stub, {
+					extractArchive: async (sandboxId, archive, target) => {
+						const read = await stub.readFile(sandboxId, archive);
+						execs.push({ target, staged: read.bytes });
+						await stub.deleteFile(sandboxId, archive);
+					},
+				}),
 				exec: async (sandboxId, request) => {
 					commands++;
 					return stub.exec(sandboxId, request);
@@ -1267,6 +1277,7 @@ describe("archives", () => {
 		let commands = 0;
 		const { tom } = setup({
 			backend: (stub) => ({
+				fileStreams: undefined,
 				exec: async (sandboxId, request) => {
 					commands++;
 					return stub.exec(sandboxId, request);

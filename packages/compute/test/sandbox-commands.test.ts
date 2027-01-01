@@ -130,17 +130,19 @@ describe("sandboxes", () => {
 		const stub = createStubBackend();
 		const backend: SandboxBackend = {
 			...stub,
-			async writeFilePart(_sandboxId, path, upload, offset, body) {
-				const bytes = new Uint8Array(await new Response(body).arrayBuffer());
-				asked.push(["part", path, upload, offset, new TextDecoder().decode(bytes)]);
-				return { size: bytes.byteLength };
-			},
-			async completeFileParts(_sandboxId, path, upload, size, sha256, mode) {
-				asked.push(["complete", path, upload, size, sha256, mode]);
-				return { name: "f.bin", path, kind: "file", size, modifiedAt: 1 };
-			},
-			async abortFileParts(_sandboxId, path, upload) {
-				asked.push(["abort", path, upload]);
+			fileParts: {
+				async write(_sandboxId, path, upload, offset, body) {
+					const bytes = new Uint8Array(await new Response(body).arrayBuffer());
+					asked.push(["part", path, upload, offset, new TextDecoder().decode(bytes)]);
+					return { size: bytes.byteLength };
+				},
+				async complete(_sandboxId, path, upload, size, sha256, mode) {
+					asked.push(["complete", path, upload, size, sha256, mode]);
+					return { name: "f.bin", path, kind: "file", size, modifiedAt: 1 };
+				},
+				async abort(_sandboxId, path, upload) {
+					asked.push(["abort", path, upload]);
+				},
 			},
 		};
 		const { tom } = setup(backend);

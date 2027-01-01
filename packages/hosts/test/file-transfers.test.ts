@@ -54,15 +54,14 @@ async function setup(link: Link) {
 			},
 		},
 	});
-	const { readFileStream, writeFileStream } = backend;
-	if (readFileStream === undefined || writeFileStream === undefined) throw new Error("It streams no files");
+	const { fileStreams } = backend;
 	const chunk = new Uint8Array(256 * 1024);
 	return {
 		host,
 		plane,
 		places,
-		read: (path: string) => readFileStream("sbx", path),
-		write: (body: ReadableStream<Uint8Array>) => writeFileStream("sbx", "/f", body),
+		read: (path: string) => fileStreams.read("sbx", path),
+		write: (body: ReadableStream<Uint8Array>) => fileStreams.write("sbx", "/f", body),
 		upload(bytes: number, signal?: AbortSignal) {
 			let left = bytes;
 			const body = new ReadableStream<Uint8Array>(
@@ -75,7 +74,7 @@ async function setup(link: Link) {
 				},
 				{ highWaterMark: 0 },
 			);
-			return writeFileStream("sbx", "/f", body, undefined, signal);
+			return fileStreams.write("sbx", "/f", body, undefined, signal);
 		},
 	};
 }
@@ -221,7 +220,7 @@ it("a download in parts reads a few ahead of its reader and no more, in order ho
 	const file = new Uint8Array(6 * MIB + 5).map((_, at) => Math.floor(at / 1000) % 251);
 	const asked: number[] = [];
 	let short = 0;
-	const { readFileStream } = createBackendFiles({
+	const { fileStreams } = createBackendFiles({
 		hosts: {
 			sandboxes: { openFile: () => Promise.reject(new KantelError("not_supported", "Another replica holds it")) },
 		} as unknown as HostsService,
@@ -238,14 +237,13 @@ it("a download in parts reads a few ahead of its reader and no more, in order ho
 			},
 		} as unknown as BackendCalls,
 	});
-	if (readFileStream === undefined) throw new Error("It streams no files");
-	const reader = (await readFileStream("sbx", "/f")).body.getReader();
+	const reader = (await fileStreams.read("sbx", "/f")).body.getReader();
 	await reader.read();
 	await pause(60);
 	expect(asked).toEqual([0, MIB, 2 * MIB]);
 	await reader.cancel();
 	for (short of [0, 1000]) {
-		const read = await new Response((await readFileStream("sbx", "/f")).body).arrayBuffer();
+		const read = await new Response((await fileStreams.read("sbx", "/f")).body).arrayBuffer();
 		expect(Buffer.compare(Buffer.from(read), Buffer.from(file))).toBe(0);
 	}
 });

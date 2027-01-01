@@ -4,16 +4,13 @@ import { DEFAULT_FILE_URL_TTL_SECONDS, KantelError } from "@kantel/contracts";
 import { encodeGrantee, type Principal } from "./auth.ts";
 import type { SandboxBackend } from "./backend.ts";
 import { FILE_URL_PATH } from "./body-limits.ts";
+import { offered } from "./capabilities.ts";
 import { refuseInMount } from "./guest-calls.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { ComputeStore, StoredFileUrl, StoredSandbox } from "./store.ts";
 import { fileMode, homeFor, randomSecret, resolvePath, sha256Hex } from "./util.ts";
 
-const cantStream = () =>
-	new KantelError(
-		"not_supported",
-		"This sandbox's files can't be streamed: use the file routes, which take parts of one",
-	);
+const CANT_STREAM = "This sandbox's files can't be streamed: use the file routes, which take parts of one";
 
 /** The permissions an upload was asked for with, as its URL's answer and its own say them: absent, they weren't heeded. */
 const modeSaid = (mode: number | undefined) => (mode === undefined ? {} : { mode: mode.toString(8).padStart(4, "0") });
@@ -58,7 +55,7 @@ export function createFileUrls(deps: FileUrlsDeps) {
 		const mode = fileMode(body.mode);
 		if (path === "/") throw new KantelError("invalid", "A file URL is for a file, not /");
 		if (method === "PUT") refuseInMount(running, path);
-		if (!(await backend.streamsFiles?.(running.id))) throw cantStream();
+		if (!(await backend.fileStreams?.available(running.id))) throw new KantelError("not_supported", CANT_STREAM);
 		const token = randomSecret("kfu_", 40);
 		const at = now();
 		// Never past the personal token it was made with, which stops working then.
@@ -148,8 +145,7 @@ export function createFileUrls(deps: FileUrlsDeps) {
 			if (grant.method === "PUT") {
 				refuseInMount(sandbox, grant.path);
 				if (request.body === null) throw new KantelError("invalid", "Send the file as the request's body");
-				if (backend.writeFileStream === undefined) throw cantStream();
-				const { size } = await backend.writeFileStream(
+				const { size } = await offered(backend.fileStreams, CANT_STREAM).write(
 					sandbox.id,
 					grant.path,
 					request.body,
@@ -172,12 +168,9 @@ export function createFileUrls(deps: FileUrlsDeps) {
 						...(size === undefined ? {} : { "content-length": String(size) }),
 					},
 				});
-			if (request.method === "HEAD") {
-				if (backend.fileStreamSize === undefined) throw cantStream();
-				return answer(null, await backend.fileStreamSize(sandbox.id, grant.path));
-			}
-			if (backend.readFileStream === undefined) throw cantStream();
-			const file = await backend.readFileStream(sandbox.id, grant.path);
+			const streams = offered(backend.fileStreams, CANT_STREAM);
+			if (request.method === "HEAD") return answer(null, await streams.size(sandbox.id, grant.path));
+			const file = await streams.read(sandbox.id, grant.path);
 			return answer(file.body, file.size);
 		},
 	};

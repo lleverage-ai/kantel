@@ -11,6 +11,7 @@ import type { Principal } from "./auth.ts";
 import type { SandboxBackend } from "./backend.ts";
 import { createBucketSources } from "./bucket-sources.ts";
 import { bundleKey, createBundles } from "./bundle-records.ts";
+import { offered } from "./capabilities.ts";
 import { createMountSources } from "./mount-sources.ts";
 import { pendingMounts } from "./mount-statuses.ts";
 import type { MountsOptions } from "./mounts.ts";
@@ -100,11 +101,9 @@ export function createMounts(deps: MountsDeps) {
 				(mount) => mount.source.kind === "bucket" && (path === undefined || mount.path === path),
 			);
 			if (buckets.length === 0) return { items: [] };
-			if (backend.refreshMounts === undefined) {
-				throw new KantelError("not_supported", "This deployment's sandboxes can't refresh their mounts");
-			}
+			const refresh = offered(backend.refreshMounts, "This deployment's sandboxes can't refresh their mounts");
 			const running = await deps.requireRunning(principal, sandbox);
-			const answered = new Map((await backend.refreshMounts(running.id, path)).map((status) => [status.path, status]));
+			const answered = new Map((await refresh(running.id, path)).map((status) => [status.path, status]));
 			// Every mount asked about must come back refreshed: never a stored status standing in for one the backend
 			// didn't answer (a mount its host never had, say, from before it could mount buckets).
 			const items: computeSchema.RefreshedMount[] = [];
