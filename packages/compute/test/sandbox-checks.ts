@@ -33,7 +33,7 @@ function check(written: StoredSandbox, was?: StoredSandbox): void {
 type Change = (current: StoredSandbox) => StoredSandbox | undefined;
 
 /** Makes a write of `change`, and checks what it wrote against the record it was made on. */
-async function checking<T extends StoredSandbox | "full" | undefined>(
+async function checking<T extends StoredSandbox | "full" | "late" | undefined>(
 	change: Change,
 	write: (change: Change) => Promise<T>,
 ): Promise<T> {
@@ -42,7 +42,7 @@ async function checking<T extends StoredSandbox | "full" | undefined>(
 		was = structuredClone(current);
 		return change(current);
 	});
-	if (written !== undefined && written !== "full") check(written as StoredSandbox, was);
+	if (written !== undefined && written !== "full" && written !== "late") check(written as StoredSandbox, was);
 	return written;
 }
 
@@ -59,7 +59,7 @@ const checked = (store: ComputeStore): ComputeStore => ({
 	},
 	updateSandboxWithinLimit: (id, change, limit) =>
 		checking(change, (made) => store.updateSandboxWithinLimit(id, made, limit)),
-	putSnapshotOf: (snapshot, change) => checking(change, (made) => store.putSnapshotOf(snapshot, made)),
+	putSnapshotOf: (snapshot, change, late) => checking(change, (made) => store.putSnapshotOf(snapshot, made, late)),
 	nameSnapshot: (sandboxId, snapshotId, change) =>
 		checking(change, (made) => store.nameSnapshot(sandboxId, snapshotId, made)),
 });

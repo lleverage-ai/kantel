@@ -132,6 +132,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		holdsMemory,
 		hostOfSnapshot,
 		keptSize,
+		publishSnapshotOf,
 		releaseBytes,
 		releaseRef,
 		savedBytesOver,
@@ -477,7 +478,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 				} satisfies StoredSnapshot;
 				// Named as it is stored: of a sandbox that runs, one found that its record doesn't name never will be, so a
 				// delete on any gateway goes by that record alone (`deleteSnapshot`).
-				await store.putSnapshotOf(snapshot, (latest) =>
+				await publishSnapshotOf(snapshot, (latest) =>
 					becomesNewest(snapshot, current, latest)
 						? { ...latest, latestSnapshotId: snapshot.id, latestSnapshotAt: snapshot.createdAt }
 						: undefined,

@@ -2451,7 +2451,7 @@ export interface Sandbox {
 	readonly health?: SandboxHealth;
 	/** Why it is in `error` or `degraded`, in words; or why Kantel stopped or paused it: `auto-stop` when its auto-stop time came, `idle-stop` when it went `idleStopMinutes` without use, or a rule's reason. A stop someone asked for has none. */
 	readonly reason?: string;
-	/** What to do first about a sandbox that isn't working. `resume`: it is in `error`, and a resume keeps the most: its disk, any memory it was paused with, and its machine where that still runs. If the resume fails too, `recover` it, which boots it from its disk without its memory. `recover`: it is running, but its guest agent doesn't answer. `delete`: nothing can start it again. Later versions may add others. */
+	/** What to do first about a sandbox that isn't working. `resume`: it is in `error`, and a resume keeps the most: its disk, any memory it was paused with, and its machine where that still runs. If the resume fails too, `recover` it, which boots it from its disk without its memory. `recover`: it is running, but its guest agent doesn't answer. `delete`: nothing can start it again, or a delete of it failed partway. Later versions may add others. */
 	readonly nextStep?: SandboxNextStep;
 	/** Why a sandbox couldn't be placed on a host. `no_host`: no host it may use is connected. `no_host_for_type`: none runs its type. `no_host_with_labels`: none has every label in `hostLabels`. `no_host_offers_size`: none offers its size or can make its resources. `no_host_enforces_egress`: none that could take it enforces egress grants or protected variables. `no_host_for_template`: none that could take it runs templates, or builds the template's custom image. `insufficient_capacity`: hosts match but none has the memory or disk free now; retry later. `host_unavailable`: the host its disk or snapshot is on can't take it now (offline, draining or not one it may use, or gone during the boot). `account_limit`: the account runs as many sandboxes as it may. */
 	readonly placementReason?: PlacementReason;
@@ -2719,7 +2719,7 @@ export interface SandboxMoveTarget {
 	readonly rateMeasured?: boolean;
 }
 
-/** What to do first about a sandbox that isn't working. `resume`: it is in `error`, and a resume keeps the most: its disk, any memory it was paused with, and its machine where that still runs. If the resume fails too, `recover` it, which boots it from its disk without its memory. `recover`: it is running, but its guest agent doesn't answer. `delete`: nothing can start it again. Later versions may add others. */
+/** What to do first about a sandbox that isn't working. `resume`: it is in `error`, and a resume keeps the most: its disk, any memory it was paused with, and its machine where that still runs. If the resume fails too, `recover` it, which boots it from its disk without its memory. `recover`: it is running, but its guest agent doesn't answer. `delete`: nothing can start it again, or a delete of it failed partway. Later versions may add others. */
 export type SandboxNextStep = "resume" | "recover" | "delete";
 
 /** The `details` of the `conflict` (409) a call that needs a running sandbox (commands, files, ports, file URLs, archives) answers when the sandbox isn't running. A call made while it is starting waits for it, up to 60 seconds, before it answers `sandbox_starting`. Kantel never resumes a stopped sandbox for such a call. */
@@ -2733,7 +2733,7 @@ export interface SandboxNotRunning {
 	readonly stopReason?: string;
 	/** What to do, in words, such as `Resume it with kantel resume sbx_4kq9x2mt or POST /v1/sandboxes/sbx_4kq9x2mt/resume, then try again`. */
 	readonly hint: string;
-	/** What to do first about a sandbox that isn't working. `resume`: it is in `error`, and a resume keeps the most: its disk, any memory it was paused with, and its machine where that still runs. If the resume fails too, `recover` it, which boots it from its disk without its memory. `recover`: it is running, but its guest agent doesn't answer. `delete`: nothing can start it again. Later versions may add others. */
+	/** What to do first about a sandbox that isn't working. `resume`: it is in `error`, and a resume keeps the most: its disk, any memory it was paused with, and its machine where that still runs. If the resume fails too, `recover` it, which boots it from its disk without its memory. `recover`: it is running, but its guest agent doesn't answer. `delete`: nothing can start it again, or a delete of it failed partway. Later versions may add others. */
 	readonly nextStep?: SandboxNextStep;
 }
 
