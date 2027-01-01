@@ -83,7 +83,7 @@ carries out what it says.
 | Accounts, members, invites | `accounts/account-fence.ts` | `accounts/accounts.ts` |
 | Deleting a person or an organisation | `accounts/account-deletion.ts`, `accounts/account-deletion-outcomes.ts`, `accounts/person-deletion.ts`, `accounts/organisation-deletion.ts`, `accounts/account-clearing.ts`, `accounts/still-owned.ts` | none: begun by `accounts/accounts.ts` |
 | Leaving an organisation | `accounts/departures.ts`, `accounts/departure-outcomes.ts` | none: begun by `accounts/accounts.ts` |
-| Who is calling, API keys, device login | `auth.ts` | `credentials.ts`, `caller.ts` |
+| Who is calling, API keys, device login | `auth.ts` and its parts in `auth/` | `credentials.ts`, `caller.ts` |
 | Events, webhooks, telemetry | `webhooks.ts`, `telemetry.ts` | `events.ts` |
 | Usage and cost | `usage/usage-ticks.ts`, `usage/usage-arithmetic.ts` | `usage/usage-readings.ts` |
 | Sticky disks, and which hosts hold what | `disks/holdings-outcomes.ts`, `disks/disk-locate.ts` | `disks/sticky-disks.ts` |

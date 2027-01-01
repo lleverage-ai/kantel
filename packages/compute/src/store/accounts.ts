@@ -53,5 +53,5 @@ export interface StoredInvite {
 	readonly revokedAt?: number;
 }
 
-/** Personal accounts made for a person get this, then their user ID (`personalAccountIdOf` in auth.ts). */
+/** Personal accounts made for a person get this, then their user ID (`personalAccountIdOf` in auth/ensure-person.ts). */
 export const PERSONAL_ACCOUNT_PREFIX = "acc_p_";
