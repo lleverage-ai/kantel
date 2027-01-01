@@ -39,11 +39,24 @@ export const SandboxPhoneRow = memo(function SandboxPhoneRow({
 	const stops = stopsInText(sandbox, now);
 	const failure = failureOf(sandbox);
 	const made = creator === "" ? undefined : creator;
+	const name = "min-w-0 wrap-anywhere text-md font-medium text-fg";
 	const body = (
-		<div className="flex min-w-0 flex-1 flex-col gap-0.5">
+		<div className="flex min-w-0 flex-1 flex-col gap-0.5 py-3">
 			{/* A phone has no tooltip, so the name is whole: a long one takes a line, or two, with the state under it. */}
 			<div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
-				<span className="min-w-0 wrap-anywhere text-md font-medium text-fg">{sandbox.name}</span>
+				{href === undefined ? (
+					<span className={name}>{sandbox.name}</span>
+				) : (
+					// The link covers the whole line, chevron and all, so a tap anywhere on it opens the sandbox; what has a tap of
+					// its own sits above it.
+					<a
+						className={`kt-focusable no-underline after:absolute after:inset-0 ${name}`}
+						href={href()}
+						onClick={onLink}
+					>
+						{sandbox.name}
+					</a>
+				)}
 				<SandboxStateLabel sandbox={shown} />
 				<BaseOutdatedBadge base={sandbox.base} now={now} compact />
 			</div>
@@ -61,7 +74,6 @@ export const SandboxPhoneRow = memo(function SandboxPhoneRow({
 			</span>
 		</div>
 	);
-	const usage = ready ? <Usage sandbox={sandbox} calls={calls} /> : null;
 	return (
 		<li
 			ref={place as RefObject<HTMLLIElement | null>}
@@ -75,25 +87,15 @@ export const SandboxPhoneRow = memo(function SandboxPhoneRow({
 				disabled={pending}
 				onChange={(on) => onTick(sandbox.id, on)}
 			/>
-			{href === undefined ? (
-				<div className="flex min-w-0 flex-1 items-center gap-2 py-3">
-					{body}
-					{usage}
-				</div>
-			) : (
-				<div className="relative flex min-w-0 flex-1 items-center gap-3">
-					{/* The link is the whole line under the chart, so a tap on the chevron opens it too. */}
-					<a
-						className="kt-focusable flex min-w-0 flex-1 items-center gap-2 py-3 text-inherit no-underline after:absolute after:inset-0"
-						href={href()}
-						onClick={onLink}
-					>
-						{body}
-					</a>
-					{usage === null ? null : <span className="relative inline-flex flex-none">{usage}</span>}
-					<ChevronRightIcon size="sm" className="flex-none text-faint" />
-				</div>
-			)}
+			<div className="relative flex min-w-0 flex-1 items-center gap-3">
+				{body}
+				{ready ? (
+					<span className="relative inline-flex flex-none">
+						<Usage sandbox={sandbox} calls={calls} />
+					</span>
+				) : null}
+				{href === undefined ? null : <ChevronRightIcon size="sm" className="flex-none text-faint" />}
+			</div>
 			{failure === undefined ? null : (
 				<Failure
 					sandbox={sandbox}

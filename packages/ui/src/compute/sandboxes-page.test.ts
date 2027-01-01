@@ -312,6 +312,31 @@ describe("a sandbox's menu", () => {
 		expect(idsOf(menuOf(stopped, "able"))[0]).toBe("like");
 	});
 
+	it("says why of everything it greys, in words the item's own name can't be read on into", () => {
+		const whys = (sandbox: Sandbox, busy?: "resume") =>
+			Object.fromEntries(
+				menuOf({ ...sandbox, pausable: true }, "always", busy).flatMap((entry) =>
+					entry.kind === "item" && entry.disabled === true ? [[entry.id, entry.detail]] : [],
+				),
+			);
+		const stopped: Sandbox = { ...API_SERVER, state: "stopped", snapshot: { id: "snap_1", takenAt: 1 } };
+		const off = "Not running";
+		expect(whys(stopped)).toEqual({ stop: off, pause: off, "auto-stop": off, "idle-stop": off });
+		expect(whys(stopped, "resume")).toMatchObject({ stop: "Starting", pause: "Starting" });
+		expect(whys({ ...stopped, state: "error" })).toMatchObject({ "auto-stop": off, move: "Error" });
+		expect(whys({ ...API_SERVER, hostUnreachable: true })).toEqual({
+			pause: "Host unreachable",
+			fork: "Host unreachable",
+			save: "Host unreachable",
+			move: "Host unreachable",
+		});
+		expect(whys({ ...API_SERVER, unresponsive: "No answer." })).toMatchObject({ pause: "Unresponsive" });
+		// Nothing greyed goes unexplained, whatever the state.
+		for (const state of ["starting", "stopping", "moving", "paused", "stopped", "error", "running"] as const)
+			for (const kind of ["microvm", "isolate"] as const)
+				for (const why of Object.values(whys({ ...API_SERVER, state, kind }))) expect(why).toBeTruthy();
+	});
+
 	it("waits for a call on its way before another stop, pause or recovery", () => {
 		const greyed = (busy?: "resume") =>
 			menuOf({ ...box("api", "error"), pausable: true }, "always", busy).flatMap((entry) =>

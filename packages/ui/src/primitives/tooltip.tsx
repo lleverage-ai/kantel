@@ -89,6 +89,8 @@ export type TooltipProps = {
 	 * in full. Measured each time it would show, so it follows the column's width.
 	 */
 	whenTruncated?: boolean;
+	/** A press shows it too, a tap among them: for a child that does nothing else when pressed (`TipMark`). */
+	onPress?: boolean;
 	className?: string;
 };
 
@@ -111,6 +113,7 @@ export function Tooltip({
 	defaultOpen = false,
 	disabled = false,
 	whenTruncated = false,
+	onPress = false,
 	className,
 }: TooltipProps) {
 	const [open, setOpen] = useState(defaultOpen);
@@ -148,16 +151,17 @@ export function Tooltip({
 		: children;
 	return (
 		<>
-			{/* biome-ignore lint/a11y/noStaticElementInteractions: it only listens for the pointer and focus of what it wraps, which is what a keyboard reaches. */}
+			{/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: it only listens for the pointer and focus of what it wraps, which is what a keyboard reaches. */}
 			<span
 				ref={anchor}
 				className={`kt-tooltip-anchor inline-flex min-w-0 max-w-full${className === undefined ? "" : ` ${className}`}`}
 				onPointerEnter={(event: PointerEvent) => {
-					// A touch shows nothing: it would stay up over what was tapped.
+					// A touch shows nothing of itself: it would stay up over what was tapped.
 					if (event.pointerType !== "touch") show(false);
 				}}
 				onPointerLeave={hide}
 				onPointerDown={hide}
+				onClick={onPress ? () => show(true) : undefined}
 				onFocus={(event: FocusEvent) => {
 					// Only keyboard focus: a click's focus shouldn't pop one up under the pointer that just pressed.
 					if (event.target instanceof Element && event.target.matches(":focus-visible")) show(true);
@@ -185,7 +189,7 @@ function Panel({
 	anchor: RefObject<HTMLSpanElement | null>;
 	side: "top" | "bottom";
 	content: ReactNode;
-	/** Hides it, for Escape and a scroll; absent, it is kept. */
+	/** Hides it, for Escape, a scroll and a press; absent, it is kept. */
 	onHide?: () => void;
 }) {
 	const [place, setPlace] = useState<Place>();
@@ -199,16 +203,19 @@ function Panel({
 		setPlace(placeTooltip(box, size, { width: window.innerWidth, height: window.innerHeight }, side));
 	}, [side, content]);
 
-	// Escape hides it; a scroll moves what it points at, so it hides then too.
+	// Escape hides it, and a press anywhere, as a tap that showed it has no pointer to leave it; a scroll moves what it
+	// points at, so it hides then too.
 	useEffect(() => {
 		if (onHide === undefined) return;
 		const onKey = (event: KeyboardEvent) => {
 			if (event.key === "Escape") onHide();
 		};
 		document.addEventListener("keydown", onKey, true);
+		document.addEventListener("pointerdown", onHide, true);
 		document.addEventListener("scroll", onHide, true);
 		return () => {
 			document.removeEventListener("keydown", onKey, true);
+			document.removeEventListener("pointerdown", onHide, true);
 			document.removeEventListener("scroll", onHide, true);
 		};
 	}, [onHide]);
@@ -232,19 +239,37 @@ function Panel({
 }
 
 /**
- * A small "?" after a column's heading or a field's label, with what it means in a tooltip. A Tab stop of its own, so
- * a keyboard reaches the explanation too; it does nothing when pressed.
+ * A mark that stands for more than it shows (an icon beside a row's state, a badge), with the rest in a tooltip: a Tab
+ * stop that does nothing but say it, on hover, on focus and on a tap. `label` is its name, and says what its colour does.
+ * Above a row's covering link, which a near miss would open, so its target reaches past it. Not inside a link or button.
  */
-export function HelpHint({ label, children }: { label: string; children: ReactNode }) {
+export function TipMark({
+	label,
+	content,
+	className = "",
+	children,
+}: {
+	label: string;
+	content: ReactNode;
+	className?: string;
+	children: ReactNode;
+}) {
 	return (
-		<Tooltip content={children}>
+		<Tooltip content={content} onPress className="flex-none">
 			<button
 				type="button"
-				className="kt-help-hint kt-focusable relative z-1 inline-flex size-4 flex-none cursor-help items-center justify-center rounded-mark border-0 bg-transparent p-0 text-faint hover:text-muted"
+				className={`kt-focusable relative z-1 inline-flex cursor-help items-center justify-center border-0 bg-transparent p-0 after:absolute after:-inset-2 pointer-coarse:after:-inset-3 ${className}`}
 				aria-label={label}
 			>
-				<QuestionIcon size="sm" />
+				{children}
 			</button>
 		</Tooltip>
 	);
 }
+
+/** A small "?" after a column's heading or a field's label, with what it means in a tooltip. */
+export const HelpHint = ({ label, children }: { label: string; children: ReactNode }) => (
+	<TipMark label={label} content={children} className="kt-help-hint size-4 rounded-mark text-faint hover:text-muted">
+		<QuestionIcon size="sm" />
+	</TipMark>
+);

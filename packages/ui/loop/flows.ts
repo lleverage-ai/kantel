@@ -319,6 +319,37 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a row's outdated base says so, with its urgency, on focus",
+		story: "compute--sandboxes-page--base-outdated",
+		run: async (page) => {
+			const row = page.locator("tr[data-sandbox]", { hasText: "api-server" });
+			await row.getByRole("link", { name: "api-server", exact: true }).focus();
+			const mark = row.getByRole("button", { name: "Base outdated, with security fixes waiting" });
+			for (let tab = 0; tab < 6 && !(await mark.evaluate((it) => it === document.activeElement)); tab++)
+				await page.keyboard.press("Tab");
+			await page.getByRole("tooltip").getByText("Base outdated, with security fixes waiting.").waitFor();
+			await page.keyboard.press("Escape");
+			await page.getByRole("tooltip").waitFor({ state: "hidden" });
+		},
+	},
+	{
+		name: "and on a tap on a phone, which leaves the rest of the row's taps to its link",
+		story: "compute--sandboxes-page--mobile",
+		page: phone,
+		run: async (page) => {
+			const row = page.locator("li[data-sandbox]", { hasText: "api-server" });
+			const at = page.url();
+			await row.getByRole("button", { name: "Base outdated, with security fixes waiting" }).tap();
+			await page.getByRole("tooltip").getByText("Base outdated, with security fixes waiting.").waitFor();
+			is("the page", page.url(), at);
+			await page.getByRole("heading", { name: "Sandboxes" }).tap();
+			await page.getByRole("tooltip").waitFor({ state: "hidden" });
+			const state = await row.getByText("Running").boundingBox();
+			await page.touchscreen.tap((state?.x ?? 0) + 4, (state?.y ?? 0) + 4);
+			await page.waitForURL(/#sandbox\//);
+		},
+	},
+	{
 		name: "on its page too, an answer that comes after a later change doesn't undo it",
 		story: "compute--sandbox-page--answer-overtaken",
 		run: async (page) => {

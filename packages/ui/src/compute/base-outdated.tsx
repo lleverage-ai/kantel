@@ -6,7 +6,7 @@
 import { agoText, plural } from "../primitives/format.ts";
 import { AlertIcon } from "../primitives/icons.tsx";
 import { Badge } from "../primitives/status.tsx";
-import { Tooltip } from "../primitives/tooltip.tsx";
+import { TipMark } from "../primitives/tooltip.tsx";
 import type { SandboxBase } from "./compute-model.ts";
 
 /** "6 days, 3 versions behind", "1 version behind", "under a day behind". */
@@ -18,8 +18,12 @@ export function behindText(behind: { readonly days: number; readonly versions: n
 	return parts.length === 0 ? "under a day behind" : `${parts.join(", ")} behind`;
 }
 
+/** What it says for itself, and to a screen reader: what its colour does. */
+export const baseOutdatedLabel = (base: SandboxBase): string =>
+	base.security === true ? "Base outdated, with security fixes waiting" : "Base outdated";
+
 /**
- * The badge's tooltip: "On 2026.10.29.809; the latest is 2026.11.04.812, built 3h ago (6 days, 3 versions behind).
+ * The badge's tooltip: "Base outdated. On 2026.10.29.809; the latest is 2026.11.04.812, built 3h ago (6 days, 3 versions behind).
  * Restart on latest to move it." For a snapshot, what that means for sandboxes started from it.
  */
 export function baseOutdatedTitle(
@@ -33,17 +37,16 @@ export function baseOutdatedTitle(
 			? "a newer version is out"
 			: `the latest is ${base.latest.version}${now === undefined ? "" : `, built ${agoText(base.latest.builtAt, now)}`}`;
 	const behind = base.behind === undefined ? "" : ` (${behindText(base.behind)})`;
-	const security = base.security === true ? " It has security fixes." : "";
 	const next =
 		subject === "sandbox"
 			? "Restart on latest to move it."
 			: "Sandboxes started from it start on the old base. Save a new snapshot from a sandbox restarted on latest to refresh it.";
-	return `${on}; ${latest}${behind}.${security} ${next}`;
+	return `${baseOutdatedLabel(base)}. ${on}; ${latest}${behind}. ${next}`;
 }
 
 /**
- * "Base outdated", amber, or red when the newer base has security fixes, with the versions in its tooltip. Nothing
- * for a base that's current, or none. It sits above a row's covering link, so its tooltip shows under the pointer.
+ * "Base outdated", amber, or red when the newer base has security fixes, as its name says too, with the versions in its
+ * tooltip. Nothing for a base that's current, or none. Not inside a link (`TipMark`).
  */
 export function BaseOutdatedBadge({
 	base,
@@ -56,24 +59,18 @@ export function BaseOutdatedBadge({
 	now?: number;
 	/** What is on the base: a snapshot's tooltip says what happens to sandboxes started from it. */
 	subject?: "sandbox" | "snapshot";
-	/** A mark alone, for a list's row: its words are read out and in its tooltip. */
+	/** A mark alone, for a list's row. */
 	compact?: boolean;
 }) {
 	if (base?.outdated !== true) return null;
-	if (compact)
-		return (
-			<Tooltip content={`Base outdated. ${baseOutdatedTitle(base, subject, now)}`}>
-				<span
-					className={`kt-base-outdated relative z-1 flex-none ${base.security === true ? "text-status-error" : "text-status-approval"}`}
-				>
-					<AlertIcon size="sm" />
-					<span className="kt-sr-only">Base outdated</span>
-				</span>
-			</Tooltip>
-		);
+	const security = base.security === true;
 	return (
-		<span className="kt-base-outdated relative z-1 inline-flex flex-none" title={baseOutdatedTitle(base, subject, now)}>
-			<Badge tone={base.security === true ? "error" : "approval"}>Base outdated</Badge>
-		</span>
+		<TipMark
+			label={baseOutdatedLabel(base)}
+			content={baseOutdatedTitle(base, subject, now)}
+			className={`kt-base-outdated ${compact ? (security ? "text-status-error" : "text-status-approval") : ""}`}
+		>
+			{compact ? <AlertIcon size="sm" /> : <Badge tone={security ? "error" : "approval"}>Base outdated</Badge>}
+		</TipMark>
 	);
 }

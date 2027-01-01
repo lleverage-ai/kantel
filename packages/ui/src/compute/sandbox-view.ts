@@ -25,15 +25,12 @@ export function sandboxViewShown(
 	return tabs.includes(asked) ? asked : "overview";
 }
 
-/**
- * Whether there is a way in to it: not to one whose guest agent doesn't answer, or whose host isn't connected, as its
- * SSH, screens and ports would be refused.
- */
-export const hasWaysIn = (sandbox: Sandbox | undefined): boolean =>
-	sandbox?.state === "running" &&
-	sandbox.hostUnreachable !== true &&
-	sandbox.unresponsive === undefined &&
-	sandbox.kind === "microvm";
+/** Whether a command can be run in it: not in one whose guest agent doesn't answer, or whose host isn't connected. */
+export const isReachable = (sandbox: Sandbox | undefined): boolean =>
+	sandbox?.state === "running" && sandbox.hostUnreachable !== true && sandbox.unresponsive === undefined;
+
+/** Whether its SSH, screens and ports can be used: a microVM's, while it's reachable. */
+export const hasWaysIn = (sandbox: Sandbox | undefined): boolean => isReachable(sandbox) && sandbox?.kind === "microvm";
 
 /** The tabs it has. A lost one's files went with its host; what Kantel kept of it, its commands, egress and snapshots, is still here. */
 export const sandboxTabs = (sandbox: Sandbox | undefined, egress: boolean): readonly SandboxTab[] => [

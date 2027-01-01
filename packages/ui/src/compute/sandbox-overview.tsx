@@ -26,7 +26,7 @@ import { SandboxEnvironments } from "./sandbox-environments.tsx";
 import { SandboxMounts } from "./sandbox-mounts.tsx";
 import { listsPorts, SandboxPorts } from "./sandbox-ports.tsx";
 import { SandboxSsh } from "./sandbox-ssh.tsx";
-import { hasWaysIn } from "./sandbox-view.ts";
+import { hasWaysIn, isReachable } from "./sandbox-view.ts";
 
 const dt = "text-muted";
 const dd = "m-0 min-w-0 text-fg";
@@ -104,22 +104,13 @@ function Details({ sandbox, hosting, now }: { sandbox: Sandbox; hosting: Hosting
 
 /** Why there's no way in, when there isn't one. */
 function noWayInText(sandbox: Sandbox): string | undefined {
-	const screen = sandboxScreen(sandbox);
-	return sandbox.kind === "isolate"
-		? "An isolate has no desktop, browser or SSH."
-		: sandbox.hostUnreachable === true
-			? screen === undefined
-				? "SSH is back once its host reconnects."
-				: `Its ${screen} and SSH are back once its host reconnects.`
-			: sandbox.state === "running" && sandbox.unresponsive !== undefined
-				? screen === undefined
-					? "Recover it to use SSH."
-					: `Recover it to use its ${screen} and SSH.`
-				: sandboxStep(sandbox).first === "resume"
-					? screen === undefined
-						? "Resume it to use SSH."
-						: `Resume it to use its ${screen} and SSH.`
-					: undefined;
+	if (isReachable(sandbox)) return undefined;
+	const screen = sandbox.kind === "isolate" ? undefined : sandboxScreen(sandbox);
+	const ways = sandbox.kind === "isolate" ? "its shell" : screen === undefined ? "SSH" : `its ${screen} and SSH`;
+	if (sandbox.hostUnreachable === true)
+		return `${ways.replace("its", "Its")} ${screen === undefined ? "is" : "are"} back once its host reconnects.`;
+	if (sandbox.state === "running") return `Recover it to use ${ways}.`;
+	return sandboxStep(sandbox).first === "resume" ? `Resume it to use ${ways}.` : undefined;
 }
 
 export function Overview({
@@ -147,7 +138,7 @@ export function Overview({
 }) {
 	const windows = hasWaysIn(sandbox);
 	// No screen is shown here, so nothing streams until Desktop (or Browser) opens one in a tab of its own.
-	const ssh = !windows ? null : <SandboxSsh source={source} sandboxId={sandbox.id} now={now} />;
+	const ssh = isReachable(sandbox) ? <SandboxSsh source={source} sandbox={sandbox} now={now} /> : null;
 
 	const usage = showsCpu(sandbox) ? <Usage source={source} sandbox={sandbox} /> : null;
 	const image = sandbox.image === undefined ? null : <ImageSection image={sandbox.image} />;
@@ -182,7 +173,7 @@ export function Overview({
 	if (narrow || sandbox.state === "lost") {
 		return (
 			<div className="flex min-w-0 flex-col gap-8">
-				{windows || hint === undefined ? null : <p className="m-0 text-sm text-muted">{hint}</p>}
+				{hint === undefined ? null : <p className="m-0 text-sm text-muted">{hint}</p>}
 				{/* The way in first, as on a wide screen, then how it's doing. */}
 				{ssh}
 				{portsSection}

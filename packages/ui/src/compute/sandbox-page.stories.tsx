@@ -1,6 +1,14 @@
 import { useState } from "react";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
-import type { FileRange, HistoryPage, HostingMode, Sandbox, SandboxEntry, SandboxesSource } from "./compute-model.ts";
+import type {
+	FileRange,
+	HistoryPage,
+	HostingMode,
+	Sandbox,
+	SandboxEntry,
+	SandboxesSource,
+	SandboxState,
+} from "./compute-model.ts";
 import { type ComputeFixtureOptions, createComputeFixtures, FIXTURE_NOW } from "./fixtures.ts";
 import { SandboxPage, type SandboxView } from "./sandbox-page.tsx";
 import type { FilesAt } from "./snapshot-files.tsx";
@@ -24,7 +32,10 @@ function Scenario({
 	fileLinks,
 	files: given,
 	onAutoStop,
+	state,
 }: {
+	/** The state it's in, in place of the sample's. */
+	state?: SandboxState;
 	/** Its auto-stop answers late, and then this is called. */
 	onAutoStop?: () => void;
 	sandboxId?: string;
@@ -73,7 +84,9 @@ function Scenario({
 			};
 		}
 		if (unavailable === undefined && !unshaped && !unsaved && fileLinks === undefined && given === undefined) {
-			return source.sandboxes;
+			return state === undefined
+				? source.sandboxes
+				: { ...source.sandboxes, get: async (id: string) => ({ ...(await source.sandboxes.get(id)), state }) };
 		}
 		const files = given ?? source.sandboxes.files;
 		return {
@@ -299,6 +312,11 @@ export const MovingMobile: Story = () => (
 );
 MovingMobile.meta = { width: 390 };
 
+/** Its menu meanwhile: what can't be done now, greyed with why. */
+export const MovingMenu: Story = () => (
+	<Scenario sandboxId="sbx_2q8w5e1rz4" options={{ moving: { sbx_2q8w5e1rz4: "copying" } }} opened="menu" />
+);
+
 /** The menu of a stopped microVM, with Move to host. */
 export const StoppedMenu: Story = () => <Scenario sandboxId="sbx_2q8w5e1rz4" opened="menu" />;
 
@@ -319,6 +337,12 @@ export const FailedMenu: Story = () => <Scenario sandboxId="sbx_1o9p4a7se6" open
  * and only Stop, which waits for the host.
  */
 export const HostUnreachable: Story = () => <Scenario options={{ hostsAway: ["hst_hetzner_1"] }} />;
+
+/** Its menu on a phone: Stop, and why the rest waits for its host. */
+export const HostUnreachableMenuMobile: Story = () => (
+	<Scenario options={{ hostsAway: ["hst_hetzner_1"] }} opened="menu" narrow />
+);
+HostUnreachableMenuMobile.meta = { width: 390 };
 
 /** The same on a phone. */
 export const HostUnreachableMobile: Story = () => <Scenario options={{ hostsAway: ["hst_hetzner_1"] }} narrow />;
@@ -350,8 +374,15 @@ export const LostLogs: Story = () => <Scenario options={{ lost: ["sbx_7f3k2m9qa1
 export const LostMobile: Story = () => <Scenario options={{ lost: ["sbx_7f3k2m9qa1"] }} narrow />;
 LostMobile.meta = { width: 390 };
 
-/** An isolate: no desktop, browser or SSH. */
+/** An isolate: the command for a shell in it, where a microVM has its SSH. */
 export const Isolate: Story = () => <Scenario sandboxId="sbx_9a2b6c4dq3" />;
+
+/** The same on a phone. */
+export const IsolateMobile: Story = () => <Scenario sandboxId="sbx_9a2b6c4dq3" narrow />;
+IsolateMobile.meta = { width: 390 };
+
+/** Stopped, its menu open: Auto-stop and Idle stop greyed, with why. */
+export const IsolateStoppedMenu: Story = () => <Scenario sandboxId="sbx_9a2b6c4dq3" state="stopped" opened="menu" />;
 
 /** An isolate made before shapes, which the API gives no resources: shared CPU and the default memory, no disk. */
 export const IsolateUnshaped: Story = () => <Scenario sandboxId="sbx_9a2b6c4dq3" unshaped usage="none" />;

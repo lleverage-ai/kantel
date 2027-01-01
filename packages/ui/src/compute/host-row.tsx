@@ -17,7 +17,7 @@ import { Menu, type MenuEntry } from "../primitives/menu.tsx";
 import { Spinner } from "../primitives/spinner.tsx";
 import { StatusLabel } from "../primitives/status.tsx";
 import { Notice } from "../primitives/surface.tsx";
-import { Tooltip } from "../primitives/tooltip.tsx";
+import { TipMark } from "../primitives/tooltip.tsx";
 import { HOST_STATE_LABELS, HOST_STATE_STATUS, type Host, type HostsSource, usedShare } from "./compute-model.ts";
 import { HostDiskUsage } from "./host-disk.tsx";
 import { evacuationRowText, HostEvacuationSection } from "./host-evacuation.tsx";
@@ -161,32 +161,33 @@ const Given = ({ live, used, total }: { live: boolean; used: number; total: numb
 function AgentMark({ host }: { host: Host }) {
 	if (host.updating !== undefined)
 		return (
-			<Tooltip content={`Updating its agent from ${host.version} to ${host.updating.version}`}>
-				<span className="flex-none text-muted">
-					<Spinner size="sm" />
-					<span className="kt-sr-only">Updating</span>
-				</span>
-			</Tooltip>
+			<TipMark
+				label="Updating"
+				content={`Updating its agent from ${host.version} to ${host.updating.version}`}
+				className="text-muted"
+			>
+				<Spinner size="sm" />
+			</TipMark>
 		);
 	if (host.updateFailed !== undefined)
 		return (
-			<Tooltip content={`Updating its agent to ${host.updateFailed.version} failed. Open the host to see why.`}>
-				<span className="flex-none text-status-error">
-					<AlertIcon size="sm" />
-					<span className="kt-sr-only">Update failed</span>
-				</span>
-			</Tooltip>
+			<TipMark
+				label="Update failed"
+				content={`Updating its agent to ${host.updateFailed.version} failed. Open the host to see why.`}
+				className="text-status-error"
+			>
+				<AlertIcon size="sm" />
+			</TipMark>
 		);
 	if (host.updateAvailable === undefined) return null;
 	return (
-		<Tooltip
+		<TipMark
+			label="Agent out of date"
 			content={`Agent out of date: on ${host.version}, and should run ${host.updateAvailable}. Update it from ⋯.`}
+			className="text-status-approval"
 		>
-			<span className="flex-none text-status-approval">
-				<AlertIcon size="sm" />
-				<span className="kt-sr-only">Agent out of date</span>
-			</span>
-		</Tooltip>
+			<AlertIcon size="sm" />
+		</TipMark>
 	);
 }
 

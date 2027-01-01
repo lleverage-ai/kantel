@@ -1,17 +1,18 @@
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
 import { Row, Section, Sheet } from "../workbench/specimen.tsx";
 import { Button } from "./button.tsx";
-import { HelpHint, Tooltip } from "./tooltip.tsx";
+import { AlertIcon } from "./icons.tsx";
+import { HelpHint, TipMark, Tooltip } from "./tooltip.tsx";
 
 export default { title: "Primitives/Tooltip" } satisfies StoryDefault;
 
 const long = "eval-runner-12-with-a-much-longer-name-than-the-column-has-room-for";
 
-/** Hover or Tab to each: a button's purpose, a truncated name, a column's "?", figures, one shown at once. */
+/** Hover or Tab to each: a button's purpose, a truncated name, a column's "?", a mark, figures, one shown at once. */
 export const States: Story = () => (
 	<Sheet
 		title="Tooltip"
-		intro="A few words on hover and keyboard focus, on the page's body so nothing clips it. Escape or a scroll hides it; a touch shows nothing."
+		intro="A few words on hover and keyboard focus, on the page's body so nothing clips it. Escape or a scroll hides it. A touch shows nothing but a mark's."
 	>
 		<Section title="On hover and focus">
 			<Row label="A button">
@@ -34,6 +35,15 @@ export const States: Story = () => (
 					Stops in
 					<HelpHint label="About stops in">When auto-stop stops it. Its page can push this back.</HelpHint>
 				</span>
+			</Row>
+			<Row label="A mark, on a tap too">
+				<TipMark
+					label="Out of date"
+					content="Out of date: on 0.4.1, and should run 0.4.2."
+					className="text-status-approval"
+				>
+					<AlertIcon size="sm" />
+				</TipMark>
 			</Row>
 		</Section>
 		<Section title="Shown">
@@ -59,6 +69,6 @@ export const States: Story = () => (
 	</Sheet>
 );
 
-/** On a phone: the same, and a tap shows nothing. */
+/** On a phone: the same, and a tap shows only the "?" and the mark. */
 export const Mobile: Story = () => <States />;
 Mobile.meta = { width: 390 };

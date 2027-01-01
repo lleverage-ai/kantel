@@ -20,18 +20,22 @@ import {
 } from "../primitives/lucide.tsx";
 import type { MenuEntry } from "../primitives/menu.tsx";
 import {
-	canMove,
 	HOST_UNREACHABLE_LABEL,
+	SANDBOX_STATE_LABELS,
 	type Sandbox,
 	type SandboxesSource,
 	type SavedSnapshot,
 	type SaveSnapshotOptions,
 	sandboxActions,
+	sandboxMoving,
 	sandboxStep,
+	UNRESPONSIVE_LABEL,
+	whyNoMove,
 } from "./compute-model.ts";
 import { ConfirmDialog } from "./confirm-dialog.tsx";
 import { useDialogChange } from "./dialog-change.ts";
 import { autoStopChanges, idleStopChanges } from "./one-change.ts";
+import { ACTING_STATES } from "./parts.tsx";
 import { noteRunAsked } from "./run-requests.ts";
 import type { Acting } from "./sandbox-acting.ts";
 import { forkSandbox, NO_SNAPSHOT, unless, useForking, whyNoFork } from "./sandbox-fork.ts";
@@ -125,11 +129,25 @@ export const canRestartOnLatest = (sandbox: Pick<Sandbox, "state" | "base" | "ho
 	sandbox.hostUnreachable !== true &&
 	(sandbox.state === "running" || sandbox.state === "stopped" || sandbox.state === "error");
 
-/** Whether an isolate can be upgraded to a microVM now: it is running or stopped, and its host (its files) is connected. */
-export const canUpgrade = (sandbox: Pick<Sandbox, "kind" | "state" | "hostUnreachable">): boolean =>
-	sandbox.kind === "isolate" &&
-	sandbox.hostUnreachable !== true &&
-	(sandbox.state === "running" || sandbox.state === "stopped");
+/** Why an isolate can't be upgraded to a microVM now, undefined where it can: running or stopped, its host (its files) connected. */
+export function whyNoUpgrade({
+	state,
+	hostUnreachable,
+}: Pick<Sandbox, "state" | "hostUnreachable">): string | undefined {
+	if (hostUnreachable === true) return HOST_UNREACHABLE_LABEL;
+	return state === "running" || state === "stopped" ? undefined : SANDBOX_STATE_LABELS[state];
+}
+
+/** What keeps something that needs it running and answering from being done, undefined where nothing does. */
+function whyNotRunning({
+	state,
+	unresponsive,
+	hostUnreachable,
+}: Pick<Sandbox, "state" | "unresponsive" | "hostUnreachable">): string | undefined {
+	if (state !== "running") return sandboxMoving(state) ? SANDBOX_STATE_LABELS[state] : "Not running";
+	if (hostUnreachable === true) return HOST_UNREACHABLE_LABEL;
+	return unresponsive === undefined ? undefined : UNRESPONSIVE_LABEL;
+}
 
 /**
  * Why a snapshot of a sandbox can't be saved now, undefined where it can: a running one's disk is saved as it is then,
@@ -155,7 +173,7 @@ const item = (
 ): Extract<MenuEntry, { kind: "item" }> => ({ kind: "item", id, label, icon, ...more, onSelect });
 
 /**
- * The menu's items. Each is there whatever the state, disabled when it can't be done now, so the menu doesn't change
+ * The menu's items. Each is there whatever the state, disabled with why when it can't be done now, so the menu doesn't change
  * shape under the pointer; Recover and Restart on latest base are there only while they can be done. A lost one, which
  * nothing brings back, has New like this and Delete alone.
  */
@@ -172,10 +190,12 @@ function menuEntries(
 	if (sandbox.state === "lost") return [...like, remove];
 
 	const can = sandboxActions(sandbox.state, sandbox.unresponsive !== undefined, sandbox.hostUnreachable === true);
-	const running = sandbox.state === "running" || sandbox.state === "starting";
+	const counting = sandbox.state === "running" || sandbox.state === "starting";
+	const notCounting = unless(counting ? undefined : whyNotRunning(sandbox));
 	// Stop, Pause and Recover wait for the one on its way.
+	const asked = busy === undefined ? undefined : SANDBOX_STATE_LABELS[ACTING_STATES[busy]];
 	const ask = (what: "stop" | "pause" | "recover", label: string, icon: ReactNode) =>
-		item(what, label, icon, () => void act(what), { disabled: !can[what] || busy !== undefined });
+		item(what, label, icon, () => void act(what), unless(asked ?? (can[what] ? undefined : whyNotRunning(sandbox))));
 	const lifecycle = [
 		...(stop === "always" || (stop === "able" && can.stop) ? [ask("stop", "Stop", <StopIcon size="sm" />)] : []),
 		...(sandbox.pausable === true ? [ask("pause", "Pause", <PauseIcon size="sm" />)] : []),
@@ -200,24 +220,24 @@ function menuEntries(
 			: [item("save", "Save snapshot", <SnapshotIcon />, () => open("save"), unless(whyNoSave(sandbox)))]),
 		...(source.setAutoStop === undefined
 			? []
-			: [item("auto-stop", "Auto-stop", clock, () => open("auto-stop"), { disabled: !running })]),
+			: [item("auto-stop", "Auto-stop", clock, () => open("auto-stop"), notCounting)]),
 		...(source.setIdleStop === undefined
 			? []
-			: [item("idle-stop", "Idle stop", clock, () => open("idle-stop"), { disabled: !running })]),
+			: [item("idle-stop", "Idle stop", clock, () => open("idle-stop"), notCounting)]),
 		...(source.upgrade === undefined || sandbox.kind !== "isolate"
 			? []
 			: [
-					item("upgrade", "Upgrade to microVM", <ServerIcon size="sm" />, () => open("upgrade"), {
-						disabled: !canUpgrade(sandbox),
-					}),
+					item(
+						"upgrade",
+						"Upgrade to microVM",
+						<ServerIcon size="sm" />,
+						() => open("upgrade"),
+						unless(whyNoUpgrade(sandbox)),
+					),
 				]),
 		...(source.move === undefined || source.moveTargets === undefined || sandbox.kind !== "microvm"
 			? []
-			: [
-					item("move", "Move to host", <MoveHostIcon size="sm" />, () => open("move"), {
-						disabled: !canMove(sandbox),
-					}),
-				]),
+			: [item("move", "Move to host", <MoveHostIcon size="sm" />, () => open("move"), unless(whyNoMove(sandbox)))]),
 		...(source.restartOnLatest === undefined || !canRestartOnLatest(sandbox)
 			? []
 			: [item("restart-on-latest", "Restart on latest base", <ReplayIcon size="sm" />, () => open("restart"))]),
