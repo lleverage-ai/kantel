@@ -455,11 +455,11 @@ export type SandboxRuns = Pick<StoredSandbox, "id" | "type" | "state" | "runs" |
 /** What of a sandbox its readings are answered from, and who may see them decided by (`ComputeStore.sandboxesRead`). */
 export type ReadSandbox = Pick<
 	StoredSandbox,
-	"id" | "name" | "accountId" | "state" | "hostId" | "ownerUserId" | "visibility" | "createdBy" | "resources"
+	"id" | "name" | "accountId" | "state" | "type" | "hostId" | "ownerUserId" | "visibility" | "createdBy" | "resources"
 >;
 
 /** What of a sandbox decides who may see it, and its name (`ComputeStore.sandboxesSeen`). */
-export type SeenSandbox = Omit<ReadSandbox, "resources">;
+export type SeenSandbox = Omit<ReadSandbox, "resources" | "type">;
 
 /** What a host view's `allocated` counts need of each placed sandbox (`ComputeStore.listHostAllocatedSandboxes`). */
 export type HostAllocatedSandbox = Pick<StoredSandbox, "hostId" | "state" | "type" | "resources"> & {
@@ -577,6 +577,7 @@ const readSandboxOf = (sandbox: StoredSandbox): ReadSandbox => ({
 	name: sandbox.name,
 	accountId: sandbox.accountId,
 	state: sandbox.state,
+	type: sandbox.type,
 	...(sandbox.hostId === undefined ? {} : { hostId: sandbox.hostId }),
 	ownerUserId: sandbox.ownerUserId,
 	visibility: sandbox.visibility,

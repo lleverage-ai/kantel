@@ -572,6 +572,80 @@ describe("environment host-side Git signing", () => {
 		expect(webhookEvents).toContain("sandbox.git_sign_refused");
 	});
 
+	it("batches sandbox and account look-ups in recordSigning without per-record reads", async () => {
+		const store = createMemoryStore();
+		const readBatches: string[][] = [];
+		const sandboxGets: string[] = [];
+		const accountLists: unknown[] = [];
+		const accountGets: string[] = [];
+		const watched: ComputeStore = {
+			...store,
+			sandboxesRead: (ids) => {
+				readBatches.push([...ids]);
+				return store.sandboxesRead(ids);
+			},
+			sandboxes: {
+				...store.sandboxes,
+				get: (id) => {
+					sandboxGets.push(id);
+					return store.sandboxes.get(id);
+				},
+			},
+			accounts: {
+				...store.accounts,
+				list: (where, anyOf) => {
+					accountLists.push({ where, anyOf });
+					return store.accounts.list(where, anyOf);
+				},
+				get: (id) => {
+					accountGets.push(id);
+					return store.accounts.get(id);
+				},
+			},
+		};
+		const { api, tom } = setup({ store: watched });
+		const boxes = await Promise.all(
+			Array.from({ length: 5 }, (_, i) => tom.createSandbox({ name: `sign-${i}`, wait: true })),
+		);
+		const deleted = await tom.createSandbox({ name: "sign-deleted", wait: true });
+		await tom.deleteSandbox(deleted.id);
+
+		readBatches.length = 0;
+		sandboxGets.length = 0;
+		accountLists.length = 0;
+		accountGets.length = 0;
+		const records = [
+			...Array.from({ length: 20 }, (_, i) => ({
+				at: Date.now() + i,
+				sandboxId: boxes[i % boxes.length]!.id,
+				allowed: i % 2 === 0,
+				format: "ssh" as const,
+				objectType: "commit" as const,
+				keyId: "key_1",
+			})),
+			{
+				at: Date.now() + 99,
+				sandboxId: deleted.id,
+				allowed: true,
+				format: "ssh" as const,
+				objectType: "commit" as const,
+			},
+		];
+		await api.service.recordSigning(STUB_HOST_ID, records);
+
+		expect(readBatches).toHaveLength(1);
+		expect(accountLists).toHaveLength(1);
+		expect(sandboxGets).toEqual([]);
+		// Only the closed-account write fence reads the account once per emitted event (not recordSigning's pre-check).
+		expect(accountGets).toHaveLength(20);
+		const events = await tom.listEvents({ limit: 50 });
+		const signingEvents = events.items.filter(
+			(event) => event.type === "sandbox.git_signed" || event.type === "sandbox.git_sign_refused",
+		);
+		expect(signingEvents).toHaveLength(20);
+		expect(signingEvents.some((event) => event.sandboxId === deleted.id)).toBe(false);
+	});
+
 	it("refuses setting or attaching Git signing when a running microVM is on a host without git-signing", async () => {
 		const { tom } = setup({ hostFeatures: ["egress-policy"] });
 		const env = await tom.createEnvironment({ name: "old-host-env" });
