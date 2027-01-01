@@ -2467,12 +2467,48 @@ describe.each([
 		expect(await holder()).toMatchObject({ state: "held" });
 	});
 
-	it("remembers the latest asks alone", async () => {
+	it("leaves one its record doesn't say who asked for", async () => {
+		const { store, ask, holder } = await asking();
+		const id = "snapshot:snap_1:disk:host_b";
+		const reported = { id, kind: "snapshot", objectId: "snap_1", version: "disk", hostId: "host_b" } as const;
+		await store.diskHolders.put({ ...reported, state: "fetching", since: 500 });
+		expect(await (await ask())()).toBe(false);
+		expect(await holder()).toMatchObject({ state: "fetching", since: 500 });
+	});
+
+	it("leaves one of more asks than it keeps apart", async () => {
 		const { ask, holder } = await asking();
-		const first = await ask();
-		for (let i = 0; i < 30; i += 1) await ask();
-		expect((await holder())?.asks).toHaveLength(20);
-		expect(await first()).toBe(false);
-		expect((await holder())?.asks).toHaveLength(20);
+		await ask();
+		const later = [];
+		for (let i = 0; i < 30; i += 1) later.push(await ask());
+		expect((await holder())?.asks).toHaveLength(21);
+		for (const takeBack of later) await takeBack();
+		expect(await holder()).toMatchObject({ state: "fetching" });
+	});
+
+	it("leaves one asked for as another is taken back", async () => {
+		const { store, ask, holder } = await asking();
+		const { diskHolders } = store;
+		for (const write of ["deleteIf", "update"] as const) {
+			if (write === "update") await ask();
+			const takeBack = await ask();
+			let again: Promise<unknown> | undefined;
+			const real = diskHolders[write].bind(diskHolders) as (...args: readonly unknown[]) => Promise<unknown>;
+			// The moment it has been taken out, at the same time by the clock, another asks for it.
+			Object.assign(diskHolders, {
+				[write]: async (...args: readonly unknown[]) => {
+					const did = await real(...args);
+					if (did !== false && did !== undefined && again === undefined) {
+						again = ask();
+						await again;
+					}
+					return did;
+				},
+			});
+			await takeBack();
+			Object.assign(diskHolders, { [write]: real });
+			expect(again).toBeDefined();
+			expect((await holder())?.asks).toHaveLength(write === "update" ? 3 : 1);
+		}
 	});
 });

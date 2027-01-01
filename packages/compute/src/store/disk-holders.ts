@@ -8,6 +8,12 @@ import type { Collection } from "./collection.ts";
 import { type MemoryTable, memoryTable } from "./memory.ts";
 import type { StoredStickyDiskVersion } from "./sticky-disks.ts";
 
+/** An ask for a host to fetch a copy: by its ID it can be taken back, and no other with it. */
+export interface DiskAsk {
+	readonly id: string;
+	readonly at: number;
+}
+
 /**
  * A host's copy of one version of a disk store object (docs/design/disk-store.md, 2c): what the host reports it holds,
  * reconciled from each of its capacity reports, so these are the copies there are rather than the ones asked for. A
@@ -33,10 +39,10 @@ export interface StoredDiskHolder {
 	/** When it reached `state`; `fetching`, when it was last asked to. */
 	readonly since: number;
 	/**
-	 * For a saved snapshot's copy asked for more than once while `fetching`, when each of the latest asks was made, oldest
-	 * first, but those taken back (`DiskHolderRecords.recordSnapshotFetch`).
+	 * For a saved snapshot's copy while `fetching`, what it was asked for by, oldest first, but the asks taken back
+	 * (`DiskHolderRecords.recordSnapshotFetch`). Absent where its host's report or an older gateway recorded it.
 	 */
-	readonly asks?: readonly number[];
+	readonly asks?: readonly DiskAsk[];
 	/**
 	 * The digest of its block map as its host reported it, for a kind whose copies may differ or whose versions have no
 	 * record with one (a template's root filesystem, a template snapshot: a host that built its own holds other bytes
