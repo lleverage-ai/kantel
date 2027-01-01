@@ -1,28 +1,43 @@
-// What a sandbox's ⋯ menu does, on its page and on its row in the list: Fork, Save snapshot, Auto-stop, Idle stop,
-// Upgrade to microVM (for an isolate), Move to host (for a microVM), Restart on latest base (for one on an outdated
-// base) and Delete, and the dialogs they open. The ways in (Browser, Desktop,
-// SSH), its logs, egress and snapshots are on its page, not here.
+// A sandbox's ⋯ menu, on its page and on its row in the list: Stop, Pause, Recover, New like this, Rename, Fork, Save
+// snapshot, Auto-stop, Idle stop, Upgrade to microVM (for an isolate), Move to host (for a microVM), Restart on latest
+// base (for one on an outdated base) and Delete, and the dialogs they open. The ways in (Browser, Desktop, SSH), its
+// logs, egress and snapshots are on its page, not here.
 
 import { type ReactNode, useState, useSyncExternalStore } from "react";
 import { Button } from "../primitives/button.tsx";
 import { CheckboxField, SelectField, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
 import { minutesText, plural } from "../primitives/format.ts";
-import { ClockIcon, ForkIcon } from "../primitives/icons.tsx";
-import { MoveHostIcon, ReplayIcon, ServerIcon, SnapshotIcon, TrashIcon } from "../primitives/lucide.tsx";
+import { ClockIcon, ForkIcon, PencilIcon, PlusIcon, StopIcon } from "../primitives/icons.tsx";
+import {
+	MoveHostIcon,
+	PauseIcon,
+	ReconnectIcon,
+	ReplayIcon,
+	ServerIcon,
+	SnapshotIcon,
+	TrashIcon,
+} from "../primitives/lucide.tsx";
 import type { MenuEntry } from "../primitives/menu.tsx";
 import {
-	canMove,
 	HOST_UNREACHABLE_LABEL,
+	SANDBOX_STATE_LABELS,
 	type Sandbox,
 	type SandboxesSource,
 	type SavedSnapshot,
 	type SaveSnapshotOptions,
+	sandboxActions,
+	sandboxMoving,
+	sandboxStep,
+	UNRESPONSIVE_LABEL,
+	whyNoMove,
 } from "./compute-model.ts";
 import { ConfirmDialog } from "./confirm-dialog.tsx";
 import { useDialogChange } from "./dialog-change.ts";
 import { autoStopChanges, idleStopChanges } from "./one-change.ts";
+import { ACTING_STATES } from "./parts.tsx";
 import { noteRunAsked } from "./run-requests.ts";
+import type { Acting } from "./sandbox-acting.ts";
 import { forkSandbox, NO_SNAPSHOT, unless, useForking, whyNoFork } from "./sandbox-fork.ts";
 import { MoveDialog } from "./sandbox-move.tsx";
 
@@ -64,13 +79,15 @@ export interface SandboxMenuCalls {
 	readonly save?:
 		| ((sandboxId: string, name: string, options?: SaveSnapshotOptions) => Promise<SavedSnapshot>)
 		| undefined;
+	/** Opens New sandbox set as this one is; without it there's no New like this. */
+	readonly onLike?: ((box: Sandbox) => void) | undefined;
 	/**
 	 * A sandbox changed or was made (a fork); `null` when it was deleted. `asked`, where given, is what `asked` read as the
 	 * call was made: the answer is dropped if the sandbox changed since (a Stop or a Delete that answered first).
 	 */
 	readonly onChange: (box: Sandbox | null, id: string, asked?: number) => void;
-	/** Where a sandbox's changes have got to, as the list counts them; without it every answer applies. */
-	readonly asked?: (id: string) => number;
+	/** Where a sandbox's changes have got to, as the list or its page counts them (`ChangeCounter`). */
+	readonly asked: (id: string) => number;
 	/** What an action came to; undefined as one starts, which takes the last one's away. */
 	readonly onNotice: (notice: SandboxNotice | undefined) => void;
 	/** A sandbox's page, to link a fork's from its notice. */
@@ -87,7 +104,7 @@ export async function setAutoStop(
 	id: string,
 	minutes: number | undefined,
 ): Promise<void> {
-	const since = asked?.(id);
+	const since = asked(id);
 	const changed = await autoStopChanges.run(id, async () => source.setAutoStop?.(id, minutes));
 	if (changed !== undefined) onChange(changed, changed.id, since);
 }
@@ -98,7 +115,7 @@ export async function setIdleStop(
 	id: string,
 	minutes: number | undefined,
 ): Promise<void> {
-	const since = asked?.(id);
+	const since = asked(id);
 	const changed = await idleStopChanges.run(id, async () => source.setIdleStop?.(id, minutes));
 	if (changed !== undefined) onChange(changed, changed.id, since);
 }
@@ -112,11 +129,25 @@ export const canRestartOnLatest = (sandbox: Pick<Sandbox, "state" | "base" | "ho
 	sandbox.hostUnreachable !== true &&
 	(sandbox.state === "running" || sandbox.state === "stopped" || sandbox.state === "error");
 
-/** Whether an isolate can be upgraded to a microVM now: it is running or stopped, and its host (its files) is connected. */
-export const canUpgrade = (sandbox: Pick<Sandbox, "kind" | "state" | "hostUnreachable">): boolean =>
-	sandbox.kind === "isolate" &&
-	sandbox.hostUnreachable !== true &&
-	(sandbox.state === "running" || sandbox.state === "stopped");
+/** Why an isolate can't be upgraded to a microVM now, undefined where it can: running or stopped, its host (its files) connected. */
+export function whyNoUpgrade({
+	state,
+	hostUnreachable,
+}: Pick<Sandbox, "state" | "hostUnreachable">): string | undefined {
+	if (hostUnreachable === true) return HOST_UNREACHABLE_LABEL;
+	return state === "running" || state === "stopped" ? undefined : SANDBOX_STATE_LABELS[state];
+}
+
+/** What keeps something that needs it running and answering from being done, undefined where nothing does. */
+function whyNotRunning({
+	state,
+	unresponsive,
+	hostUnreachable,
+}: Pick<Sandbox, "state" | "unresponsive" | "hostUnreachable">): string | undefined {
+	if (state !== "running") return sandboxMoving(state) ? SANDBOX_STATE_LABELS[state] : "Not running";
+	if (hostUnreachable === true) return HOST_UNREACHABLE_LABEL;
+	return unresponsive === undefined ? undefined : UNRESPONSIVE_LABEL;
+}
 
 /**
  * Why a snapshot of a sandbox can't be saved now, undefined where it can: a running one's disk is saved as it is then,
@@ -127,123 +158,112 @@ export function whyNoSave(sandbox: Pick<Sandbox, "state" | "snapshot" | "hostUnr
 	return sandbox.state === "running" || sandbox.snapshot !== undefined ? undefined : NO_SNAPSHOT;
 }
 
+/** A dialog the menu opens. */
+type MenuDialog = "delete" | "save" | "auto-stop" | "idle-stop" | "restart" | "upgrade" | "move";
+
+/** Whether Stop is in the menu, where it isn't a button beside it: `able`, only while it can be stopped. */
+export type StopInMenu = "always" | "able" | "never";
+
+const item = (
+	id: string,
+	label: string,
+	icon: ReactNode,
+	onSelect: () => void,
+	more: { readonly disabled?: boolean; readonly detail?: string; readonly danger?: true } = {},
+): Extract<MenuEntry, { kind: "item" }> => ({ kind: "item", id, label, icon, ...more, onSelect });
+
 /**
- * The menu's items for `sandbox`, and the dialogs they open (render `dialogs` once beside the menu). Each item is
- * there whatever the state, disabled when it can't be done now, so the menu doesn't change shape under the pointer;
- * Restart on latest base is there only for a sandbox on an outdated base that can restart now, where the source can
- * do it. A lost one, which nothing brings back, has Delete alone. `restartOnLatest` and `saveSnapshot` open their
- * dialogs from elsewhere on the page (its notice, its Snapshots tab), where they can be done.
+ * The menu's items. Each is there whatever the state, disabled with why when it can't be done now, so the menu doesn't change
+ * shape under the pointer; Recover and Restart on latest base are there only while they can be done. A lost one, which
+ * nothing brings back, has New like this and Delete alone.
+ */
+function menuEntries(
+	sandbox: Sandbox,
+	calls: SandboxMenuCalls,
+	{ act, busy, rename }: Pick<Acting, "act" | "busy" | "rename">,
+	{ stop, forking, open }: { stop: StopInMenu; forking: boolean; open: (dialog: MenuDialog) => void },
+): readonly MenuEntry[] {
+	const { source, save, onLike } = calls;
+	const like =
+		onLike === undefined ? [] : [item("like", "New like this", <PlusIcon size="sm" />, () => onLike(sandbox))];
+	const remove = item("delete", "Delete", <TrashIcon />, () => open("delete"), { danger: true });
+	if (sandbox.state === "lost") return [...like, remove];
+
+	const can = sandboxActions(sandbox.state, sandbox.unresponsive !== undefined, sandbox.hostUnreachable === true);
+	const counting = sandbox.state === "running" || sandbox.state === "starting";
+	const notCounting = unless(counting ? undefined : whyNotRunning(sandbox));
+	// Stop, Pause and Recover wait for the one on its way.
+	const asked = busy === undefined ? undefined : SANDBOX_STATE_LABELS[ACTING_STATES[busy]];
+	const ask = (what: "stop" | "pause" | "recover", label: string, icon: ReactNode) =>
+		item(what, label, icon, () => void act(what), unless(asked ?? (can[what] ? undefined : whyNotRunning(sandbox))));
+	const lifecycle = [
+		...(stop === "always" || (stop === "able" && can.stop) ? [ask("stop", "Stop", <StopIcon size="sm" />)] : []),
+		...(sandbox.pausable === true ? [ask("pause", "Pause", <PauseIcon size="sm" />)] : []),
+		// Where Recover isn't its button.
+		...(sandboxStep(sandbox).recover ? [ask("recover", "Recover", <ReconnectIcon size="sm" />)] : []),
+	];
+	const clock = <ClockIcon size="sm" />;
+	return [
+		...lifecycle,
+		...(lifecycle.length === 0 ? [] : [{ kind: "separator" as const, id: "sep-stop" }]),
+		...like,
+		...(source.rename === undefined ? [] : [item("rename", "Rename", <PencilIcon size="sm" />, rename)]),
+		item(
+			"fork",
+			forking ? "Forking" : "Fork",
+			<ForkIcon size="sm" />,
+			() => forkSandbox(calls, sandbox),
+			forking ? { disabled: true } : unless(whyNoFork(sandbox)),
+		),
+		...(save === undefined
+			? []
+			: [item("save", "Save snapshot", <SnapshotIcon />, () => open("save"), unless(whyNoSave(sandbox)))]),
+		...(source.setAutoStop === undefined
+			? []
+			: [item("auto-stop", "Auto-stop", clock, () => open("auto-stop"), notCounting)]),
+		...(source.setIdleStop === undefined
+			? []
+			: [item("idle-stop", "Idle stop", clock, () => open("idle-stop"), notCounting)]),
+		...(source.upgrade === undefined || sandbox.kind !== "isolate"
+			? []
+			: [
+					item(
+						"upgrade",
+						"Upgrade to microVM",
+						<ServerIcon size="sm" />,
+						() => open("upgrade"),
+						unless(whyNoUpgrade(sandbox)),
+					),
+				]),
+		...(source.move === undefined || source.moveTargets === undefined || sandbox.kind !== "microvm"
+			? []
+			: [item("move", "Move to host", <MoveHostIcon size="sm" />, () => open("move"), unless(whyNoMove(sandbox)))]),
+		...(source.restartOnLatest === undefined || !canRestartOnLatest(sandbox)
+			? []
+			: [item("restart-on-latest", "Restart on latest base", <ReplayIcon size="sm" />, () => open("restart"))]),
+		{ kind: "separator", id: "sep-delete" },
+		remove,
+	];
+}
+
+/**
+ * The menu of a sandbox, for its row and its page, and the dialogs it opens (render `dialogs` once beside it).
+ * `restartOnLatest` and `saveSnapshot` open theirs from elsewhere on the page (its notice, its Snapshots tab), where
+ * they can be done.
  */
 export function useSandboxMenu(
 	sandbox: Sandbox | undefined,
 	calls: SandboxMenuCalls,
+	acting: Pick<Acting, "act" | "busy" | "rename">,
+	stop: StopInMenu,
 ): { entries: readonly MenuEntry[]; dialogs: ReactNode; restartOnLatest?: () => void; saveSnapshot?: () => void } {
 	const { source, save, onChange, asked, onNotice } = calls;
 	const forking = useForking(sandbox?.id ?? "");
-	const [open, setOpen] = useState<"delete" | "save" | "auto-stop" | "idle-stop" | "restart" | "upgrade" | "move">();
+	const [open, setOpen] = useState<MenuDialog>();
 	const close = () => setOpen(undefined);
-	const afresh = (start: () => void) => {
-		onNotice(undefined);
-		start();
-	};
-	const running = sandbox?.state === "running" || sandbox?.state === "starting";
 	const { restartOnLatest, move, moveTargets } = source;
-	const movable = move !== undefined && moveTargets !== undefined;
 	const restartable = sandbox !== undefined && restartOnLatest !== undefined && canRestartOnLatest(sandbox);
-
-	const entries: MenuEntry[] =
-		sandbox === undefined
-			? []
-			: [
-					{
-						kind: "item",
-						id: "fork",
-						label: forking ? "Forking" : "Fork",
-						icon: <ForkIcon size="sm" />,
-						...(forking ? { disabled: true } : unless(whyNoFork(sandbox))),
-						onSelect: () => forkSandbox(calls, sandbox),
-					},
-					...(save === undefined
-						? []
-						: [
-								{
-									kind: "item" as const,
-									id: "save",
-									label: "Save snapshot",
-									icon: <SnapshotIcon />,
-									...unless(whyNoSave(sandbox)),
-									onSelect: () => setOpen("save"),
-								},
-							]),
-					...(source.setAutoStop === undefined
-						? []
-						: [
-								{
-									kind: "item" as const,
-									id: "auto-stop",
-									label: "Auto-stop",
-									icon: <ClockIcon size="sm" />,
-									disabled: !running,
-									onSelect: () => setOpen("auto-stop"),
-								},
-							]),
-					...(source.setIdleStop === undefined
-						? []
-						: [
-								{
-									kind: "item" as const,
-									id: "idle-stop",
-									label: "Idle stop",
-									icon: <ClockIcon size="sm" />,
-									disabled: !running,
-									onSelect: () => setOpen("idle-stop"),
-								},
-							]),
-					...(source.upgrade !== undefined && sandbox.kind === "isolate"
-						? [
-								{
-									kind: "item" as const,
-									id: "upgrade",
-									label: "Upgrade to microVM",
-									icon: <ServerIcon size="sm" />,
-									disabled: !canUpgrade(sandbox),
-									onSelect: () => setOpen("upgrade"),
-								},
-							]
-						: []),
-					...(movable && sandbox.kind === "microvm"
-						? [
-								{
-									kind: "item" as const,
-									id: "move",
-									label: "Move to host",
-									icon: <MoveHostIcon size="sm" />,
-									disabled: !canMove(sandbox),
-									onSelect: () => setOpen("move"),
-								},
-							]
-						: []),
-					...(restartable
-						? [
-								{
-									kind: "item" as const,
-									id: "restart-on-latest",
-									label: "Restart on latest base",
-									icon: <ReplayIcon size="sm" />,
-									onSelect: () => setOpen("restart"),
-								},
-							]
-						: []),
-					{ kind: "separator", id: "sep-delete" },
-					{
-						kind: "item",
-						id: "delete",
-						label: "Delete",
-						icon: <TrashIcon />,
-						danger: true,
-						onSelect: () => setOpen("delete"),
-					},
-				];
+	const entries = sandbox === undefined ? [] : menuEntries(sandbox, calls, acting, { stop, forking, open: setOpen });
 
 	const dialogs = (
 		<>
@@ -287,7 +307,7 @@ export function useSandboxMenu(
 					sandbox={open === "upgrade" ? sandbox : undefined}
 					onClose={close}
 					onUpgrade={async (box) => {
-						const since = asked?.(box.id);
+						const since = asked(box.id);
 						noteRunAsked(box.id);
 						const upgraded = await source.upgrade?.(box.id);
 						if (upgraded === undefined) return;
@@ -306,7 +326,7 @@ export function useSandboxMenu(
 					onClose={close}
 					onMove={async (box, choice) => {
 						// As an upgrade's: an answer overtaken by a later change to it (a Delete) is dropped.
-						const since = asked?.(box.id);
+						const since = asked(box.id);
 						noteRunAsked(box.id);
 						const moved = await move(box.id, choice);
 						onChange(moved, moved.id, since);
@@ -323,7 +343,7 @@ export function useSandboxMenu(
 					onClose={close}
 					onRestart={async (box) => {
 						// As the row's own calls: an answer overtaken by a later change to it (a Delete) is dropped.
-						const since = asked?.(box.id);
+						const since = asked(box.id);
 						noteRunAsked(box.id);
 						const restarted = await source.restartOnLatest?.(box.id);
 						if (restarted === undefined) return;
@@ -337,13 +357,22 @@ export function useSandboxMenu(
 			)}
 		</>
 	);
-	const offered = (sandbox?.state === "lost" ? entries.filter((entry) => entry.id === "delete") : entries).map(
-		(entry) => (entry.kind === "item" ? { ...entry, onSelect: () => afresh(entry.onSelect) } : entry),
+	// Each takes away what the last action came to.
+	const afresh = entries.map((entry) =>
+		entry.kind === "item"
+			? {
+					...entry,
+					onSelect: () => {
+						onNotice(undefined);
+						entry.onSelect();
+					},
+				}
+			: entry,
 	);
 	const savable =
 		sandbox !== undefined && sandbox.state !== "lost" && save !== undefined && whyNoSave(sandbox) === undefined;
 	return {
-		entries: offered,
+		entries: afresh,
 		dialogs,
 		...(restartable ? { restartOnLatest: () => setOpen("restart") } : {}),
 		...(savable ? { saveSnapshot: () => setOpen("save") } : {}),

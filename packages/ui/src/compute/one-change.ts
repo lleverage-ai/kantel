@@ -51,6 +51,11 @@ export const idleStopChanges: Changes<string> = oneChangeEach(
 	() => "Its idle stop is still changing. Try again in a moment.",
 );
 
+/** Each sandbox's name, for as long as the console runs: its page and its row share it. */
+export const nameChanges: Changes<string> = oneChangeEach(
+	() => "Its last name is still being saved. Try again in a moment.",
+);
+
 /** Each sandbox's fork, for as long as the console runs: two at once would make two machines. */
 export const forks: Changes<string> = oneChangeEach(() => "It's being forked already. Try again in a moment.");
 

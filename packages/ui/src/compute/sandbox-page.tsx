@@ -7,7 +7,7 @@
 // in it now, or in its latest snapshot while it's stopped. On a phone Stop goes (Stop is in ⋯) and the sections stack.
 // Every call goes through the sources the host binds; stories bind them to fixtures.
 
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Breadcrumbs } from "../primitives/breadcrumbs.tsx";
 import { Button } from "../primitives/button.tsx";
 import { useLoad } from "../primitives/load.ts";
@@ -35,13 +35,16 @@ import { EgressPage } from "./egress-page.tsx";
 import { forgetSandbox, useFollowSandboxes, useReadOnTimer } from "./live-sandboxes.ts";
 import { type OpenAccount, OtherAccount } from "./other-account.tsx";
 import { computePage, messageOf } from "./parts.tsx";
-import { type SandboxNotice, useSandboxMenu } from "./sandbox-actions.tsx";
-import { SandboxControls, useActing } from "./sandbox-controls.tsx";
+import { useActing } from "./sandbox-acting.ts";
+import { type SandboxMenuCalls, type SandboxNotice, useSandboxMenu } from "./sandbox-actions.tsx";
+import { SandboxControls } from "./sandbox-controls.tsx";
 import { FilesTab, SnapshotsTab } from "./sandbox-files.tsx";
 import { SandboxHeader, SandboxNotices } from "./sandbox-header.tsx";
 import { SandboxLogs } from "./sandbox-logs.tsx";
 import { Overview } from "./sandbox-overview.tsx";
+import { NameField } from "./sandbox-rename.tsx";
 import { SandboxViewer } from "./sandbox-screen.tsx";
+import { ChangeCounter } from "./sandbox-selection.ts";
 import { hasWaysIn, sandboxTabs, useSandboxPlace, useScreen } from "./sandbox-view.ts";
 import type { FilesAt } from "./snapshot-files.tsx";
 
@@ -87,8 +90,8 @@ export interface SandboxPageProps {
 	readonly pollMs?: number;
 	/** A phone. */
 	readonly narrow?: boolean;
-	/** Open ⋯ on mount, for a story. */
-	readonly menuOpen?: boolean;
+	/** Open ⋯, or the name's field, on mount, for a story. */
+	readonly opened?: "menu" | "rename";
 	/** Where the Files tab is, as the address names it: its folder and open file. The page keeps its own when absent. */
 	readonly filesAt?: FilesAt;
 	/** The address of the Files tab at a folder and file; with `navigate`, the tab moves through the address. */
@@ -117,14 +120,26 @@ function useSandbox(source: SandboxesSource, sandboxId: string, pollMs: number, 
 	// And at once when it changes elsewhere: the CLI, the API, its auto-stop, its host going or coming back.
 	useFollowSandboxes(source, sandbox?.accountId, () => reload(), { id: sandboxId, onDeleted: () => setDeleted(true) });
 
+	// As the list's: an answer overtaken by a later change (a Delete) is dropped. Then it's read again either way, as a
+	// read already on its way may be from before the change.
+	const changes = useRef(new ChangeCounter()).current;
+	const change = (box: Sandbox | null, id: string, asked?: number) => {
+		// A fork is another's page.
+		if (id !== sandboxId) return;
+		const shown = changes.take(id, asked);
+		if (shown && box === null) return setDeleted(true);
+		if (shown && box !== null) setLocal(box);
+		reload();
+	};
+
 	return {
 		sandbox,
 		failed: state.status === "error" ? state : undefined,
 		// Deleted while this page watched, or found deleted by a read (one after the feed reconnected, which missed it).
 		deleted: deleted || sandbox?.deleted === true,
 		reload,
-		changed: setLocal,
-		gone: () => setDeleted(true),
+		change,
+		asked: (id: string) => changes.ask(id),
 	};
 }
 
@@ -168,7 +183,7 @@ export function SandboxPage(props: SandboxPageProps) {
 	const { source, snapshots, egress, hosting, sandboxId, accountId, openAccount, navigate, onName } = props;
 	const { href, sandboxesHref, sandboxHref, environmentHref, templateHref, newLikeHref, newFromHref, filesHref } =
 		props;
-	const { now: fixedNow, pollMs = movingPollMs(source), narrow = false, menuOpen = false, environments } = props;
+	const { now: fixedNow, pollMs = movingPollMs(source), narrow = false, opened, environments } = props;
 	const read = useSandbox(source, sandboxId, pollMs, fixedNow !== undefined);
 	const { sandbox, reload } = read;
 	const [notice, setNotice] = useState<SandboxNotice>();
@@ -186,23 +201,24 @@ export function SandboxPage(props: SandboxPageProps) {
 		sandboxId,
 		hasWaysIn(sandbox) && isScreen(view) ? view : undefined,
 	);
-	const menu = useSandboxMenu(sandbox, {
+	const newLike = newLikeHref === undefined || navigate === undefined ? undefined : () => navigate(newLikeHref);
+	const calls: SandboxMenuCalls = {
 		source,
 		save: snapshots.save,
-		onChange: (box, id) => {
-			if (id !== sandboxId) return;
-			if (box === null) {
-				if (sandbox !== undefined) forgetSandbox(source, sandbox);
-				read.gone();
-				navigate?.(sandboxesHref);
-			} else read.changed(box);
+		onLike: newLike,
+		onChange: (box, id, since) => {
+			read.change(box, id, since);
+			if (box !== null || sandbox === undefined) return;
+			forgetSandbox(source, sandbox);
+			navigate?.(sandboxesHref);
 		},
+		asked: read.asked,
 		onNotice: setNotice,
-		...(sandboxHref === undefined ? {} : { sandboxHref }),
-	});
-
-	const { acting, act } = useActing(read, setNotice);
-	const newLike = newLikeHref === undefined || navigate === undefined ? undefined : () => navigate(newLikeHref);
+		sandboxHref,
+	};
+	const acting = useActing(sandbox, calls, opened === "rename");
+	// A phone has no room for a Stop button.
+	const menu = useSandboxMenu(sandbox, calls, acting, narrow ? "able" : "never");
 	const newFrom =
 		newFromHref === undefined || navigate === undefined ? undefined : (id: string) => navigate(newFromHref(id));
 
@@ -266,20 +282,24 @@ export function SandboxPage(props: SandboxPageProps) {
 			<Crumbs name={sandbox.name} sandboxesHref={sandboxesHref} />
 			<SandboxHeader
 				sandbox={sandbox}
-				acting={acting}
+				acting={acting.busy}
+				nameField={
+					acting.renaming ? (
+						<span className="w-popover max-w-full">
+							<NameField sandbox={sandbox} calls={calls} onEnd={acting.renamed} className="" />
+						</span>
+					) : undefined
+				}
 				now={now}
 				environmentHref={environmentHref}
 				templateHref={templateHref}
 			>
 				<SandboxControls
-					source={source}
 					sandbox={sandbox}
 					acting={acting}
-					act={act}
 					href={href}
-					newLike={newLike}
 					menuEntries={menu.entries}
-					menuOpen={menuOpen}
+					menuOpen={opened === "menu"}
 					narrow={narrow}
 				/>
 				{menu.dialogs}

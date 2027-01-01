@@ -321,15 +321,16 @@ export function movePhaseText(phase: string): string {
 }
 
 /**
- * Whether a sandbox can be moved to another host now: a microVM, running, stopped or paused (a running or paused one
- * boots on its disk there unless its memory can move; a running one is copied as it runs, then stopped for a last
- * copy), on a host the viewer knows (its pool's other hosts are listed from it), connected.
+ * Why a microVM can't be moved to another host now, in the menu's few words; undefined where it can: running, stopped or
+ * paused (a running or paused one boots on its disk there unless its memory can move; a running one is copied as it
+ * runs, then stopped for a last copy), on a host the viewer knows (its pool's other hosts are listed from it), connected.
  */
-export const canMove = (sandbox: Pick<Sandbox, "kind" | "state" | "hostId" | "hostUnreachable">): boolean =>
-	sandbox.kind === "microvm" &&
-	sandbox.hostId !== undefined &&
-	sandbox.hostUnreachable !== true &&
-	(sandbox.state === "running" || sandbox.state === "stopped" || sandbox.state === "paused");
+export function whyNoMove(sandbox: Pick<Sandbox, "state" | "hostId" | "hostUnreachable">): string | undefined {
+	if (sandbox.hostUnreachable === true) return HOST_UNREACHABLE_LABEL;
+	if (sandbox.state !== "running" && sandbox.state !== "stopped" && sandbox.state !== "paused")
+		return SANDBOX_STATE_LABELS[sandbox.state];
+	return sandbox.hostId === undefined ? "Shared host" : undefined;
+}
 
 /** "52m", "6h 10m", "Always on", or a dash when it isn't running. */
 export function stopsInText(sandbox: Pick<Sandbox, "state" | "stopsAt">, now: number): string {

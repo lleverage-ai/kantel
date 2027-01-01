@@ -37,7 +37,13 @@ function Scenario({
 	});
 	return (
 		<div className={narrow ? "max-w-(--kt-popover-width)" : "max-w-content"}>
-			<SandboxSsh source={source} sandboxId={ID} now={FIXTURE_NOW} withoutCliOpen={open} cliSetupOpen={setup} />
+			<SandboxSsh
+				source={source}
+				sandbox={{ id: ID, kind: "microvm" }}
+				now={FIXTURE_NOW}
+				withoutCliOpen={open}
+				cliSetupOpen={setup}
+			/>
 		</div>
 	);
 }

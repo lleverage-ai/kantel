@@ -2,12 +2,12 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
-	canMove,
 	movePhaseText,
 	SANDBOX_STATE_LABELS,
 	type Sandbox,
 	sandboxActions,
 	sandboxesPollMs,
+	whyNoMove,
 } from "./compute-model.ts";
 import { RENDER } from "./fixtures.ts";
 import { stateBucket } from "./sandbox-filters.ts";
@@ -60,16 +60,15 @@ describe("a move's phase", () => {
 });
 
 describe("moving", () => {
-	it("is offered for a running, stopped or paused microVM on a host the viewer knows, connected", () => {
-		expect(canMove(RENDER)).toBe(true);
-		expect(canMove({ ...RENDER, state: "paused" })).toBe(true);
-		expect(canMove({ ...RENDER, state: "running" })).toBe(true);
-		expect(canMove({ ...RENDER, state: "starting" })).toBe(false);
-		expect(canMove(moving("copying"))).toBe(false);
-		expect(canMove({ ...RENDER, kind: "isolate" })).toBe(false);
-		expect(canMove({ ...RENDER, hostUnreachable: true })).toBe(false);
+	it("is offered for a microVM running, stopped or paused on a host the viewer knows, connected, and else says why not", () => {
+		expect(whyNoMove(RENDER)).toBeUndefined();
+		expect(whyNoMove({ ...RENDER, state: "paused" })).toBeUndefined();
+		expect(whyNoMove({ ...RENDER, state: "running" })).toBeUndefined();
+		expect(whyNoMove({ ...RENDER, state: "starting" })).toBe("Starting");
+		expect(whyNoMove(moving("copying"))).toBe("Moving");
+		expect(whyNoMove({ ...RENDER, hostUnreachable: true })).toBe("Host unreachable");
 		const { hostId: _, ...unseen } = RENDER;
-		expect(canMove(unseen)).toBe(false);
+		expect(whyNoMove(unseen)).toBe("Shared host");
 	});
 
 	it("is a state of its own: between states, read again soon, under running, with nothing else to do meanwhile", () => {

@@ -1,4 +1,5 @@
-// A microVM's SSH, on its Overview. First the Kantel CLI's command, `kantel ssh <id>`, which lets a key of its own in
+// How to get a shell in a sandbox, on its Overview: a microVM's SSH, or the shell `kantel ssh` opens in an isolate, which
+// has no SSH, so only that and how to get the CLI. For a microVM, first the Kantel CLI's command, `kantel ssh <id>`, which lets a key of its own in
 // and connects through Kantel's relay with nothing else installed; under it the one line that installs the CLI. Then,
 // on demand, plain ssh for someone without the CLI: they paste an OpenSSH public key, or leave it empty and Kantel
 // makes a key pair whose private half they download once, and the page shows the command that uses it, with websocat
@@ -12,7 +13,7 @@ import { DownloadIcon } from "../primitives/lucide.tsx";
 import { CommandBlock } from "../primitives/one-time-secret.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import { CliSetup } from "./cli-setup.tsx";
-import { cliSshCommand, type SandboxesSource, type SandboxSshKey } from "./compute-model.ts";
+import { cliSshCommand, type Sandbox, type SandboxesSource, type SandboxSshKey } from "./compute-model.ts";
 import { messageOf, SectionHeading } from "./parts.tsx";
 
 /** One OpenSSH public key, as the API takes it: the type, the key and an optional comment, on one line. */
@@ -176,16 +177,16 @@ function WithoutCli({ grant, now }: { grant: ReturnType<typeof useGrant>; now: n
 	);
 }
 
-/** The SSH section: the CLI's command and how to get the CLI, then plain ssh on demand. */
+/** The CLI's command and how to get the CLI, then, for a microVM, plain ssh on demand. */
 export function SandboxSsh({
 	source,
-	sandboxId,
+	sandbox: { id: sandboxId, kind },
 	now,
 	withoutCliOpen = false,
 	cliSetupOpen = false,
 }: {
 	source: Pick<SandboxesSource, "sshKey" | "cliLogin">;
-	sandboxId: string;
+	sandbox: Pick<Sandbox, "id" | "kind">;
 	now: number;
 	/** Starts with "Without the Kantel CLI" open, for stories. */
 	withoutCliOpen?: boolean;
@@ -196,7 +197,7 @@ export function SandboxSsh({
 	const grant = useGrant(sandboxId, sshKey);
 	return (
 		<section className="flex min-w-0 flex-col gap-2" aria-labelledby="sandbox-ssh">
-			<SectionHeading id="sandbox-ssh" title="SSH" />
+			<SectionHeading id="sandbox-ssh" title={kind === "isolate" ? "Shell" : "SSH"} />
 			<CommandBlock command={cliSshCommand(sandboxId)} copyLabel="Copy" prompt />
 			{/* The way in stays in front; setting up the CLI, done once, is folded under it. */}
 			<Disclosure summary="Set up the Kantel CLI" defaultOpen={cliSetupOpen}>
@@ -207,7 +208,7 @@ export function SandboxSsh({
 					<CliSetup login={cliLogin} />
 				</div>
 			</Disclosure>
-			{sshKey === undefined ? null : (
+			{sshKey === undefined || kind === "isolate" ? null : (
 				<Disclosure summary="Without the Kantel CLI" defaultOpen={withoutCliOpen}>
 					<WithoutCli grant={grant} now={now} />
 				</Disclosure>

@@ -296,6 +296,109 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a rename closed while it is on its way holds back another, and leaves that one open",
+		story: "compute--sandboxes-page--some-refused",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			const rename = async (to: string) => {
+				await page.getByRole("button", { name: "Actions for dev-stack" }).press("Enter");
+				await page.getByRole("menuitem", { name: "Rename" }).press("Enter");
+				const field = page.getByLabel("New name for dev-stack");
+				await field.fill(to);
+				await field.press("Enter");
+				return field;
+			};
+			await held(page, async () => {
+				await (await rename("first")).press("Escape");
+				await rename("second");
+				await page.getByRole("alert").getByText("Its last name is still being saved.").waitFor();
+			});
+			// The first has answered, and the second's field is there still, with what was typed.
+			const field = page.getByLabel("New name for first");
+			await field.waitFor();
+			is("what was typed", await field.inputValue(), "second");
+			await field.press("Enter");
+			await page.getByRole("link", { name: "second", exact: true }).waitFor();
+		},
+	},
+	{
+		name: "a sandbox is renamed on its page from the keyboard, and ⋯ has focus again",
+		story: "compute--sandbox-page--overview",
+		run: async (page) => {
+			const rename = async (name: string) => {
+				await page.getByRole("button", { name: `Actions for ${name}` }).press("Enter");
+				await page.getByRole("menuitem", { name: "Rename" }).press("Enter");
+				const field = page.getByLabel(`New name for ${name}`);
+				await settles("focus", () => focused(page), `input New name for ${name}`);
+				return field;
+			};
+			const left = await rename("api-server");
+			await left.fill("other");
+			await left.press("Escape");
+			await page.getByRole("heading", { name: "api-server", exact: true }).waitFor();
+			is("focus after Escape", await focused(page), "button Actions for api-server");
+			const field = await rename("api-server");
+			await field.fill("api");
+			await field.press("Enter");
+			await page.getByRole("heading", { name: "api", exact: true }).waitFor();
+			await settles("focus after Enter", () => focused(page), "button Actions for api");
+		},
+	},
+	{
+		name: "a row's outdated base says so, with its urgency, on focus",
+		story: "compute--sandboxes-page--base-outdated",
+		run: async (page) => {
+			const row = page.locator("tr[data-sandbox]", { hasText: "api-server" });
+			await row.getByRole("link", { name: "api-server", exact: true }).focus();
+			const mark = row.getByRole("button", { name: "Base outdated, with security fixes waiting" });
+			for (let tab = 0; tab < 6 && !(await mark.evaluate((it) => it === document.activeElement)); tab++)
+				await page.keyboard.press("Tab");
+			await page.getByRole("tooltip").getByText("Base outdated, with security fixes waiting.").waitFor();
+			await page.keyboard.press("Escape");
+			await page.getByRole("tooltip").waitFor({ state: "hidden" });
+		},
+	},
+	{
+		name: "and on a tap on a phone, which leaves the rest of the row's taps to its link",
+		story: "compute--sandboxes-page--mobile",
+		page: phone,
+		run: async (page) => {
+			const row = page.locator("li[data-sandbox]", { hasText: "api-server" });
+			const at = page.url();
+			await row.getByRole("button", { name: "Base outdated, with security fixes waiting" }).tap();
+			await page.getByRole("tooltip").getByText("Base outdated, with security fixes waiting.").waitFor();
+			is("the page", page.url(), at);
+			await page.getByRole("heading", { name: "Sandboxes" }).tap();
+			await page.getByRole("tooltip").waitFor({ state: "hidden" });
+			const state = await row.getByText("Running").boundingBox();
+			await page.touchscreen.tap((state?.x ?? 0) + 4, (state?.y ?? 0) + 4);
+			await page.waitForURL(/#sandbox\//);
+		},
+	},
+	{
+		name: "on its page too, an answer that comes after a later change doesn't undo it",
+		story: "compute--sandbox-page--answer-overtaken",
+		run: async (page) => {
+			await page.getByRole("button", { name: "Actions for api-server" }).press("Enter");
+			await page.getByRole("menuitem", { name: "Auto-stop" }).press("Enter");
+			const dialog = page.getByRole("dialog", { name: "Auto-stop" });
+			await dialog.getByLabel("Stop after").selectOption({ label: "8 hours" });
+			await dialog.getByRole("button", { name: "Save" }).press("Enter");
+			await page.keyboard.press("Escape");
+			await page.getByRole("button", { name: "Stop", exact: true }).press("Enter");
+			await settles("focus once Stop has gone", () => focused(page), "button Actions for api-server");
+			// Even for the moment before it is read again.
+			await page.evaluate(() => {
+				new MutationObserver(() => {
+					if (document.querySelector("header")?.textContent?.includes("Running")) document.body.dataset.undone = "";
+				}).observe(document.body, { subtree: true, childList: true, characterData: true });
+			});
+			await page.getByText("Auto-stops answered: 1").waitFor();
+			await page.getByRole("button", { name: "Resume" }).waitFor();
+			is("running again", await page.evaluate(() => "undone" in document.body.dataset), false);
+		},
+	},
+	{
 		name: "Pause keeps a sandbox's memory, from its row's menu and its page's",
 		story: "compute--console--sandboxes",
 		run: async (page) => {
@@ -937,7 +1040,8 @@ const FLOWS: readonly Flow[] = [
 			await page.getByRole("menuitem", { name: "Stop", exact: true }).click();
 			await running.getByText("Stopping").waitFor();
 			await running.getByRole("button", { name: "Actions for api-server" }).click();
-			is("Stop again", await page.getByRole("menuitem", { name: "Stop", exact: true }).isDisabled(), true);
+			// Named with why it can't be pressed.
+			is("Stop again", await page.getByRole("menuitem", { name: /^Stop\s*Stopping$/ }).isDisabled(), true);
 			is("notices", await page.getByText("Asked twice").count(), 0);
 		},
 	},

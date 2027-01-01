@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { DAY, HOUR, MINUTE } from "../primitives/format.ts";
+import type { MenuEntry } from "../primitives/menu.tsx";
 import {
 	FOLLOWED_POLL_MS,
 	HOST_CHECK_POLL_MS,
@@ -36,6 +37,7 @@ import {
 	autoStopChoices,
 	canRestartOnLatest,
 	IDLE_STOP_CHOICES,
+	type StopInMenu,
 	stopChoices,
 	useSandboxMenu,
 	whyNoSave,
@@ -81,18 +83,35 @@ const box = (name: string, state: SandboxState): Sandbox => ({
 	usage: [],
 });
 
-/** Says which items a sandbox's menu offers. */
-function MenuProbe({ sandbox, onItems }: { sandbox: Sandbox; onItems: (ids: readonly string[]) => void }) {
+/** Says what a sandbox's menu offers: its row's, or its page's, where Stop has a button unless it's a phone's. */
+function MenuProbe({
+	sandbox,
+	stop,
+	busy,
+	onEntries,
+}: {
+	sandbox: Sandbox;
+	stop: StopInMenu;
+	busy: "resume" | undefined;
+	onEntries: (entries: readonly MenuEntry[]) => void;
+}) {
 	const { sandboxes: source, snapshots } = createComputeFixtures();
-	const menu = useSandboxMenu(sandbox, {
-		source,
-		save: snapshots.save,
-		onChange: () => undefined,
-		onNotice: () => undefined,
-	});
-	onItems(menu.entries.map((entry) => entry.id));
+	const nothing = () => undefined;
+	const calls = { source, save: snapshots.save, onLike: nothing, onChange: nothing, asked: () => 0, onNotice: nothing };
+	onEntries(useSandboxMenu(sandbox, calls, { act: async () => undefined, busy, rename: nothing }, stop).entries);
 	return null;
 }
+
+function menuOf(sandbox: Sandbox, stop: StopInMenu = "always", busy?: "resume"): readonly MenuEntry[] {
+	let entries: readonly MenuEntry[] = [];
+	const onEntries = (offered: readonly MenuEntry[]) => {
+		entries = offered;
+	};
+	renderToStaticMarkup(createElement(MenuProbe, { sandbox, stop, busy, onEntries }));
+	return entries;
+}
+
+const idsOf = (entries: readonly MenuEntry[]) => entries.map(({ id }) => id);
 
 describe("a sandbox's logs", () => {
 	it("puts its commands, its making and its snapshots in one timeline, newest first", () => {
@@ -279,6 +298,57 @@ describe("a sandbox whose host isn't connected", () => {
 	});
 });
 
+describe("a sandbox's menu", () => {
+	it("has the same on its row and its page, Rename among it, but for Stop, which has a button on a wide page", () => {
+		const row = idsOf(menuOf(API_SERVER));
+		expect(row.slice(0, 6)).toEqual(["stop", "pause", "sep-stop", "like", "rename", "fork"]);
+		expect(idsOf(menuOf(API_SERVER, "able"))).toEqual(row);
+		expect(idsOf(menuOf(API_SERVER, "never"))).toEqual(row.filter((id) => id !== "stop"));
+	});
+
+	it("keeps Stop on a stopped one's row, greyed, so the menu keeps its shape, and leaves it out of a phone's page", () => {
+		const stopped = box("api", "stopped");
+		expect(menuOf(stopped)[0]).toMatchObject({ id: "stop", disabled: true });
+		expect(idsOf(menuOf(stopped, "able"))[0]).toBe("like");
+	});
+
+	it("says why of everything it greys, in words the item's own name can't be read on into", () => {
+		const whys = (sandbox: Sandbox, busy?: "resume") =>
+			Object.fromEntries(
+				menuOf({ ...sandbox, pausable: true }, "always", busy).flatMap((entry) =>
+					entry.kind === "item" && entry.disabled === true ? [[entry.id, entry.detail]] : [],
+				),
+			);
+		const stopped: Sandbox = { ...API_SERVER, state: "stopped", snapshot: { id: "snap_1", takenAt: 1 } };
+		const off = "Not running";
+		expect(whys(stopped)).toEqual({ stop: off, pause: off, "auto-stop": off, "idle-stop": off });
+		expect(whys(stopped, "resume")).toMatchObject({ stop: "Starting", pause: "Starting" });
+		expect(whys({ ...stopped, state: "error" })).toMatchObject({ "auto-stop": off, move: "Error" });
+		expect(whys({ ...API_SERVER, hostUnreachable: true })).toEqual({
+			pause: "Host unreachable",
+			fork: "Host unreachable",
+			save: "Host unreachable",
+			move: "Host unreachable",
+		});
+		expect(whys({ ...API_SERVER, unresponsive: "No answer." })).toMatchObject({ pause: "Unresponsive" });
+		// Nothing greyed goes unexplained, whatever the state.
+		for (const state of ["starting", "stopping", "moving", "paused", "stopped", "error", "running"] as const)
+			for (const kind of ["microvm", "isolate"] as const)
+				for (const why of Object.values(whys({ ...API_SERVER, state, kind }))) expect(why).toBeTruthy();
+	});
+
+	it("waits for a call on its way before another stop, pause or recovery", () => {
+		const greyed = (busy?: "resume") =>
+			menuOf({ ...box("api", "error"), pausable: true }, "always", busy).flatMap((entry) =>
+				entry.kind === "item" && ["stop", "pause", "recover"].includes(entry.id) && entry.disabled === true
+					? [entry.id]
+					: [],
+			);
+		expect(greyed()).toEqual(["stop", "pause"]);
+		expect(greyed("resume")).toEqual(["stop", "pause", "recover"]);
+	});
+});
+
 describe("a sandbox lost with its host", () => {
 	const lost = { ...API_SERVER, state: "lost" as const };
 
@@ -300,7 +370,7 @@ describe("a sandbox lost with its host", () => {
 		expect(shown(undefined)).not.toContain("button");
 	});
 
-	it("offers nothing the API refuses: no way in, start, fork or recovery, and Delete alone in its menu", () => {
+	it("offers nothing the API refuses: no way in, start, fork or recovery, and only New like this and Delete in its menu", () => {
 		expect(sandboxActions("lost")).toEqual({
 			connect: false,
 			stop: false,
@@ -309,13 +379,7 @@ describe("a sandbox lost with its host", () => {
 			fork: false,
 			recover: false,
 		});
-		const itemsOf = (sandbox: Sandbox): readonly string[] => {
-			let items: readonly string[] = [];
-			renderToStaticMarkup(createElement(MenuProbe, { sandbox, onItems: (ids) => (items = ids) }));
-			return items;
-		};
-		expect(itemsOf(lost)).toEqual(["delete"]);
-		expect(itemsOf(API_SERVER)).toContain("fork");
+		expect(idsOf(menuOf(lost))).toEqual(["like", "delete"]);
 	});
 
 	it("has a filter of its own, and counts under neither Error nor Running", () => {
@@ -844,6 +908,7 @@ describe("New sandbox", () => {
 				template: "tpl_python",
 				creating: true,
 				now: FIXTURE_NOW,
+				sandboxHref: (id) => `#${id}`,
 			}),
 		);
 		expect(markup).toMatch(/<option value="tpl_python" selected="">tpl_python<\/option>/);

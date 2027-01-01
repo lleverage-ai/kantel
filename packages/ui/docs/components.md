@@ -196,16 +196,19 @@ button with `aria-expanded`; the detail is rendered only while open.
 **For** copying a link, a binding code or a command. Shows "Copied" with a tick for 1.5 seconds, announced
 politely. `iconOnly` for tight rows.
 
-### Tooltip and HelpHint
+### Tooltip, TipMark and HelpHint
 
 **For** a few words about what's under the pointer or the keyboard's focus: a truncated name or address in full
 (`whenTruncated` shows it only while the text is cut short), a time's date, a chart's figures, an icon button's
 purpose. It shows after 350ms, at once while moving along a row of them, on keyboard focus too, and Escape or a scroll
-hides it. It is on the page's body, so a table's scrolling frame or a row's covering link never clips it. `HelpHint`
-is the small "?" after a column heading or a label, a Tab stop of its own with the explanation in its tooltip.
+hides it. It is on the page's body, so a table's scrolling frame or a row's covering link never clips it. `TipMark`
+is a mark that stands for more than it shows, such as the icon beside a row whose base is out of date: a Tab stop that
+does nothing but say the rest in its tooltip, on a tap too. Its `label` says what its colour does. `HelpHint` is the
+small "?" after a column heading or a label, a `TipMark` too.
 
 **Not for** anything someone must act on (a tooltip can't hold a button) or must read to use the page. Not on touch:
-a tap shows nothing, so nothing essential may live only there.
+a tap shows nothing but a `TipMark`'s, so nothing essential may live only there. A `TipMark` is a button: never inside a
+link or another button.
 
 ### Dialog
 
@@ -681,8 +684,8 @@ what was logged since the last. A page that isn't on screen asks for nothing.
 ### MoveDialog
 
 Move to host (`src/compute/sandbox-move.tsx`), from a microVM's menu on its page and its row in the Sandboxes list,
-where the `SandboxesSource` has `move` and `moveTargets`. The item is there for every microVM, greyed out unless it can
-move now (`canMove`: running, stopped or paused, on a host the viewer can see, connected). The dialog lists the hosts it may move
+where the `SandboxesSource` has `move` and `moveTargets`. The item is there for every microVM, greyed out with why unless it can
+move now (`whyNoMove`: running, stopped or paused, on a host the viewer can see, connected). The dialog lists the hosts it may move
 to (`moveTargets`: the other hosts of its pool that run microVMs), one radio row each with the host's name, cut short
 with the whole name in its tooltip, and what a move there does: Keeps memory or Restarts, and the pause Kantel expects
 (`pauseMs`) where it gives one. Until Kantel answers a move's dry run, `memory` and `pauseMs` are absent: every host

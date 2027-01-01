@@ -104,12 +104,12 @@ describe("an outdated base", () => {
 		expect(canRestartOnLatest({ state: "running", base: { ...outdated, outdated: false } })).toBe(false);
 	});
 
-	it("names both versions in its tooltip, and what to do", () => {
+	it("says whether security fixes wait in its tooltip, both versions, and what to do", () => {
 		expect(baseOutdatedTitle(outdated)).toBe(
-			"On 2026.10.29.809; the latest is 2026.11.04.812 (6 days, 3 versions behind). Restart on latest to move it.",
+			"Base outdated. On 2026.10.29.809; the latest is 2026.11.04.812 (6 days, 3 versions behind). Restart on latest to move it.",
 		);
 		expect(baseOutdatedTitle({ ...outdated, security: true }, "snapshot")).toBe(
-			"On 2026.10.29.809; the latest is 2026.11.04.812 (6 days, 3 versions behind). It has security fixes. Sandboxes started from it start on the old base. Save a new snapshot from a sandbox restarted on latest to refresh it.",
+			"Base outdated, with security fixes waiting. On 2026.10.29.809; the latest is 2026.11.04.812 (6 days, 3 versions behind). Sandboxes started from it start on the old base. Save a new snapshot from a sandbox restarted on latest to refresh it.",
 		);
 	});
 });
