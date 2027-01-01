@@ -19,7 +19,7 @@ import type { StickyDisksSource } from "./model/sticky-disks.ts";
 import type { TelemetrySource } from "./model/telemetry.ts";
 import type { TemplatesSource } from "./model/templates.ts";
 import type { WebhooksSource } from "./model/webhooks.ts";
-import type { RunnersSource } from "./runners.ts";
+import type { RunnersSource } from "./runners/runners.ts";
 
 export * from "./model/accounts.ts";
 export * from "./model/billing.ts";

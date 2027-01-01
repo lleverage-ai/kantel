@@ -1,6 +1,6 @@
 // Upgrade to microVM: for an isolate that is running or stopped, its host connected.
 import { describe, expect, it } from "vitest";
-import { whyNoUpgrade } from "./sandbox-actions.tsx";
+import { whyNoUpgrade } from "./sandboxes/sandbox-actions.tsx";
 
 describe("whyNoUpgrade", () => {
 	it("lets an isolate that is running or stopped on a connected host be upgraded, and says what stops any other", () => {

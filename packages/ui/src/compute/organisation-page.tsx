@@ -34,7 +34,7 @@ import { useDialogChange } from "./dialog-change.ts";
 import { creates } from "./one-change.ts";
 import { computePage, messageOf, SectionHeading } from "./parts.tsx";
 import { SettingsPageHeader } from "./settings-nav.tsx";
-import { SnapshotCopiesSwitch } from "./snapshot-hosts.tsx";
+import { SnapshotCopiesSwitch } from "./snapshots/snapshot-hosts.tsx";
 
 export interface OrganisationPageProps {
 	readonly source: AccountsSource;

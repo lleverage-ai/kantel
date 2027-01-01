@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
 import type { Sandbox } from "./compute-model.ts";
 import { SCRATCH } from "./fixtures.ts";
-import { UpgradeDialog } from "./sandbox-actions.tsx";
+import { UpgradeDialog } from "./sandboxes/sandbox-actions.tsx";
 
 export default { title: "Compute/Upgrade to microVM" } satisfies StoryDefault;
 

@@ -12,7 +12,7 @@ import { TrashIcon } from "../primitives/lucide.tsx";
 import { Badge } from "../primitives/status.tsx";
 import { type EgressGrant, HTTP_METHODS, type HttpMethod } from "./compute-model.ts";
 import { useDialogChange } from "./dialog-change.ts";
-import { hostProblem, pathProblem, splitList } from "./egress-rules.ts";
+import { hostProblem, pathProblem, splitList } from "./egress/egress-rules.ts";
 import { cellMono, cellSub, messageOf, RulesPending, SectionHeading, TableFrame, table, td, th } from "./parts.tsx";
 
 let newGrants = 0;

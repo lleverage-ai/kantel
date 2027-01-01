@@ -7,7 +7,7 @@ import { Button } from "../primitives/button.tsx";
 import { CheckIcon, PlusIcon } from "../primitives/icons.tsx";
 import { CliSetup } from "./cli-setup.tsx";
 import type { HostsSource } from "./compute-model.ts";
-import { HostJoinCommand, JoinWaiting } from "./host-join.tsx";
+import { HostJoinCommand, JoinWaiting } from "./hosts/host-join.tsx";
 
 export interface FirstRunProps {
 	/** Adding a host, where that is this person's to do; absent, there is no such step. */

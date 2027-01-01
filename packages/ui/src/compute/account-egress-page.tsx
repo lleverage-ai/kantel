@@ -32,9 +32,9 @@ import {
 	type Sandbox,
 } from "./compute-model.ts";
 import { ConfirmDialog } from "./confirm-dialog.tsx";
-import { BUSY_TEXT, type ChangeResult, EgressEditor, type EgressSettingsSources } from "./egress-editor.ts";
-import { ALL_EGRESS, type EgressLogFilters } from "./egress-filters.ts";
-import { EgressLog } from "./egress-log.tsx";
+import { BUSY_TEXT, type ChangeResult, EgressEditor, type EgressSettingsSources } from "./egress/egress-editor.ts";
+import { ALL_EGRESS, type EgressLogFilters } from "./egress/egress-filters.ts";
+import { EgressLog } from "./egress/egress-log.tsx";
 import {
 	type EgressOverview,
 	type EgressRule,
@@ -43,8 +43,13 @@ import {
 	protectedVariablesOf,
 	type RuleScope,
 	rulesOf,
-} from "./egress-overview.ts";
-import { AddRuleDialog, EgressRulesTable, type NewRule, ProtectedVariablesTable } from "./egress-rules-table.tsx";
+} from "./egress/egress-overview.ts";
+import {
+	AddRuleDialog,
+	EgressRulesTable,
+	type NewRule,
+	ProtectedVariablesTable,
+} from "./egress/egress-rules-table.tsx";
 import { computePage, messageOf } from "./parts.tsx";
 import { useEgressLog } from "./use-egress-log.ts";
 

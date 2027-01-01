@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { EgressLogEntry } from "./compute-model.ts";
-import { ALL_EGRESS, egressShown, sameEgressFilters } from "./egress-filters.ts";
+import { ALL_EGRESS, egressShown, sameEgressFilters } from "./egress/egress-filters.ts";
 import { joinedLog } from "./use-egress-log.ts";
 
 const entry = (id: string, at: number, over: Partial<EgressLogEntry> = {}): EgressLogEntry => ({

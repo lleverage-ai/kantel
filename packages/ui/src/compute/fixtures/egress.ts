@@ -10,7 +10,7 @@ import type {
 	Sandbox,
 	SandboxEgress,
 } from "../compute-model.ts";
-import { type EgressLogFilters, egressShown } from "../egress-filters.ts";
+import { type EgressLogFilters, egressShown } from "../egress/egress-filters.ts";
 import { environmentsOf, requireGrants, variableNames, winners } from "./environments.ts";
 import type { ComputeFixtureOptions } from "./options.ts";
 import { DEV_STACK, EVAL_RUNNER, SCRATCH } from "./sandbox-samples.ts";

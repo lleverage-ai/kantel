@@ -6,13 +6,13 @@ import { trackSpeculativeLoad } from "../primitives/stale-build.ts";
 import { type ComputePage, type ComputeRoute, parseComputePath } from "./compute-paths.ts";
 
 export type ChunkModules = {
-	readonly sandboxes: typeof import("./sandboxes-page.tsx");
-	readonly sandbox: typeof import("./sandbox-page.tsx");
-	readonly snapshots: typeof import("./snapshots-page.tsx");
-	readonly environments: typeof import("./environments-page.tsx");
-	readonly templates: typeof import("./templates-page.tsx");
+	readonly sandboxes: typeof import("./sandboxes/sandboxes-page.tsx");
+	readonly sandbox: typeof import("./sandboxes/sandbox-page.tsx");
+	readonly snapshots: typeof import("./snapshots/snapshots-page.tsx");
+	readonly environments: typeof import("./environments/environments-page.tsx");
+	readonly templates: typeof import("./templates/templates-page.tsx");
 	readonly egress: typeof import("./account-egress-page.tsx");
-	readonly "sandbox-egress": typeof import("./egress-page.tsx");
+	readonly "sandbox-egress": typeof import("./egress/egress-page.tsx");
 	readonly keys: typeof import("./api-keys-page.tsx");
 	readonly webhooks: typeof import("./webhooks-page.tsx");
 	readonly telemetry: typeof import("./telemetry-page.tsx");
@@ -21,10 +21,10 @@ export type ChunkModules = {
 	readonly billing: typeof import("./billing-page.tsx");
 	readonly mounts: typeof import("./mounts-page.tsx");
 	readonly disks: typeof import("./sticky-disks-page.tsx");
-	readonly runners: typeof import("./runners-page.tsx");
-	readonly hosts: typeof import("./hosts-page.tsx");
+	readonly runners: typeof import("./runners/runners-page.tsx");
+	readonly hosts: typeof import("./hosts/hosts-page.tsx");
 	readonly install: typeof import("./install-page.tsx");
-	readonly images: typeof import("./images-page.tsx");
+	readonly images: typeof import("./templates/images-page.tsx");
 	readonly device: typeof import("./device-page.tsx");
 	readonly "first-run": typeof import("./first-run.tsx");
 	readonly "account-dialogs": typeof import("./console-account-dialogs.tsx");
@@ -35,13 +35,13 @@ export type ComputeChunkKey = keyof ChunkModules;
 export type ChunkLoaders = { readonly [K in ComputeChunkKey]: () => Promise<ChunkModules[K]> };
 
 const DEFAULT_LOADERS: ChunkLoaders = {
-	sandboxes: () => import("./sandboxes-page.tsx"),
-	sandbox: () => import("./sandbox-page.tsx"),
-	snapshots: () => import("./snapshots-page.tsx"),
-	environments: () => import("./environments-page.tsx"),
-	templates: () => import("./templates-page.tsx"),
+	sandboxes: () => import("./sandboxes/sandboxes-page.tsx"),
+	sandbox: () => import("./sandboxes/sandbox-page.tsx"),
+	snapshots: () => import("./snapshots/snapshots-page.tsx"),
+	environments: () => import("./environments/environments-page.tsx"),
+	templates: () => import("./templates/templates-page.tsx"),
 	egress: () => import("./account-egress-page.tsx"),
-	"sandbox-egress": () => import("./egress-page.tsx"),
+	"sandbox-egress": () => import("./egress/egress-page.tsx"),
 	keys: () => import("./api-keys-page.tsx"),
 	webhooks: () => import("./webhooks-page.tsx"),
 	telemetry: () => import("./telemetry-page.tsx"),
@@ -50,10 +50,10 @@ const DEFAULT_LOADERS: ChunkLoaders = {
 	billing: () => import("./billing-page.tsx"),
 	mounts: () => import("./mounts-page.tsx"),
 	disks: () => import("./sticky-disks-page.tsx"),
-	runners: () => import("./runners-page.tsx"),
-	hosts: () => import("./hosts-page.tsx"),
+	runners: () => import("./runners/runners-page.tsx"),
+	hosts: () => import("./hosts/hosts-page.tsx"),
 	install: () => import("./install-page.tsx"),
-	images: () => import("./images-page.tsx"),
+	images: () => import("./templates/images-page.tsx"),
 	device: () => import("./device-page.tsx"),
 	"first-run": () => import("./first-run.tsx"),
 	"account-dialogs": () => import("./console-account-dialogs.tsx"),

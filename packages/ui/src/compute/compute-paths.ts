@@ -2,9 +2,9 @@
 // it is about, and what a page keeps in the query (a list's filters, a file browser's place, Egress's tab).
 
 import { type EgressTab, isScreen, SANDBOX_VIEWS, type SandboxView } from "./compute-model.ts";
-import { EGRESS_LOG_PARAMS } from "./egress-filters.ts";
-import { SANDBOX_FILTER_PARAMS } from "./sandbox-filters.ts";
-import type { FilesAt } from "./snapshot-files.tsx";
+import { EGRESS_LOG_PARAMS } from "./egress/egress-filters.ts";
+import { SANDBOX_FILTER_PARAMS } from "./sandboxes/sandbox-filters.ts";
+import type { FilesAt } from "./snapshots/snapshot-files.tsx";
 
 export type ComputePage =
 	| "sandboxes"

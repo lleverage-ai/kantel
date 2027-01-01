@@ -104,7 +104,7 @@ export default defineConfig(() => ({
 						// into one shared chunk instead of ~15 tiny 1–6 kB files that add HTTP/1.1 round trips on 3G.
 						{
 							name: "ui-shared",
-							test: /packages\/ui\/src\/(?:primitives\/(?:button|controls|dialog|format|icons|load|lucide|menu|sidebar|side-scroll|spinner|stale-build|status|surface|tab-bar|time|tooltip|form-layout|popover-placement|clock)|compute\/(?:parts|base-outdated|pool-picker|template-summary|live-usage|sandbox-actions))\./,
+							test: /packages\/ui\/src\/(?:primitives\/(?:button|controls|dialog|format|icons|load|lucide|menu|sidebar|side-scroll|spinner|stale-build|status|surface|tab-bar|time|tooltip|form-layout|popover-placement|clock)|compute\/(?:[a-z]+\/)?(?:parts|base-outdated|pool-picker|template-summary|live-usage|sandbox-actions))\./,
 							minShareCount: 2,
 							priority: 10,
 						},

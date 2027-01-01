@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Sandbox, SandboxesSource } from "./compute-model.ts";
 import { autoStopChanges } from "./one-change.ts";
-import { setAutoStop } from "./sandbox-actions.tsx";
-import { ChangeCounter, changeTaken } from "./sandbox-selection.ts";
+import { setAutoStop } from "./sandboxes/sandbox-actions.tsx";
+import { ChangeCounter, changeTaken } from "./sandboxes/sandbox-selection.ts";
 
 /** The list's change path: its counter, the rows it shows (null for a deleted one), and how often it reads again. */
 function list() {

@@ -444,7 +444,7 @@ carries meaning on its own.
 
 ### HostDiskUsage
 
-What takes the space on a host's disk (`src/compute/host-disk.tsx`), under its graphs when its row on the Hosts page
+What takes the space on a host's disk (`src/compute/hosts/host-disk.tsx`), under its graphs when its row on the Hosts page
 is opened: used of total with a bar (amber from 75%, red from 90%, as the table's capacity bars), then the bytes of
 saved and automatic snapshots, sandboxes, base images, templates, bundles and the rest, and the limit on each account's
 saved snapshots on it. The figures are in four columns on a wide screen, two on a small one and one on a phone;
@@ -460,7 +460,7 @@ instead.
 
 ### HostMemoryUsage
 
-A host's memory (`src/compute/host-memory.tsx`), between its graphs and its disk when its row on the Hosts page is
+A host's memory (`src/compute/hosts/host-memory.tsx`), between its graphs and its disk when its row on the Hosts page is
 opened: what decides admission (what sandboxes were given, or, with memory over-commit on, what they count for) of the
 memory the host has for sandboxes, with a bar coloured as the disk's, then given (with its share, which may pass 100%),
 committed, what the guests use, what they hold of the machine, available, what is kept for the host, swap and memory
@@ -476,7 +476,7 @@ memory shows nothing.
 
 ### HostJoinCommand
 
-The command that joins a new machine, in Add host and the first run (`src/compute/host-join.tsx`), with how long its
+The command that joins a new machine, in Add host and the first run (`src/compute/hosts/host-join.tsx`), with how long its
 token has left. While the page is on screen, a command whose token has run out is made again. After two minutes with no
 host it says what to run on the machine.
 
@@ -500,7 +500,7 @@ a phone; all in the Console's stories.
 
 ### Pools on the Hosts page
 
-The hosts grouped by the pool they are in (`src/compute/host-pools.tsx`), where the `HostsSource` has `pools`. Each
+The hosts grouped by the pool they are in (`src/compute/hosts/host-pools.tsx`), where the `HostsSource` has `pools`. Each
 pool has a heading over its hosts (`PoolHeading`): its name, which wraps rather than being cut short, Default on the
 default pool, a line of what its hosts hold (hosts, how many are connected and, where some of those are draining, how many take new sandboxes, vCPU in use of the
 total, sandboxes), and its menu: Add host
@@ -538,8 +538,8 @@ each change made on it.
 
 ### New sandbox's pool picker
 
-New sandbox (`NewSandboxDialog` in `src/compute/new-sandbox.tsx`, its form one value in `new-sandbox-form.ts`, its
-rules in `new-sandbox-view.ts`) picks the pool a sandbox goes in with the Hosts page's `PoolPicker`, where the
+New sandbox (`NewSandboxDialog` in `src/compute/sandboxes/new-sandbox.tsx`, its form one value in `sandboxes/new-sandbox-form.ts`, its
+rules in `sandboxes/new-sandbox-view.ts`) picks the pool a sandbox goes in with the Hosts page's `PoolPicker`, where the
 `SandboxesSource` has `pools` and the account has more than one, starting on the default (or on the page's `pool`).
 With one pool, while the pools are being read, or with none (account hosts off) there is no
 picker and nothing else changes: the sandbox goes in the default pool. The default sends no `pool`, so a create goes
@@ -578,7 +578,7 @@ it, and the page shows there; otherwise it says they aren't.
 
 ### HostPeers
 
-A host's mesh peers (`src/compute/host-peers.tsx`), under its disk when its row on the Hosts page is opened: each other
+A host's mesh peers (`src/compute/hosts/host-peers.tsx`), under its disk when its row on the Hosts page is opened: each other
 host of its pool by name (its ID where the page has no name for it), whether the host reaches it, the path (direct, or
 none), the endpoint it uses, its last handshake as a relative time and the round trip of its last probe, as the host
 last reported them. A peer is unreachable when its path is none or its last handshake is more than 5 minutes old
@@ -597,7 +597,7 @@ brings the peers.
 
 ### HostEvacuationPanel and EvacuateDialog
 
-Move sandboxes off a host (`src/compute/host-evacuation.tsx`), from Move sandboxes off in its ⋯ menu on the Hosts page
+Move sandboxes off a host (`src/compute/hosts/host-evacuation.tsx`), from Move sandboxes off in its ⋯ menu on the Hosts page
 where the `HostsSource` has `evacuate`: `EvacuateDialog` says what it does (the host is drained, each sandbox moves to
 another host in its pool two at a time, keeping its memory where the hosts match and restarting otherwise, and any that
 can't move stay with the reason), then begins it and opens the host's row. `HostEvacuationPanel`, at the top of the
@@ -622,7 +622,7 @@ reads the hosts every 5 seconds meanwhile, for the rows' counts.
 
 ### SnapshotHosts and SnapshotCopiesSwitch
 
-A saved snapshot's hosts (`src/compute/snapshot-hosts.tsx`), in a dialog from Hosts in its menu on the Snapshots page:
+A saved snapshot's hosts (`src/compute/snapshots/snapshot-hosts.tsx`), in a dialog from Hosts in its menu on the Snapshots page:
 the host it was saved on first, then each with a copy or fetching one, as they last reported. Each row is the host's
 name, Held or Fetching, and for a snapshot saved with memory, whether a sandbox made from it there restores it (With
 memory) or starts from the disk (Disk only). A shared host, for anyone but a super-admin, is listed as Shared host,
@@ -659,7 +659,7 @@ parts as they come.
 
 ### SandboxLogs and CommandOutput
 
-A sandbox's Logs tab (`src/compute/sandbox-logs.tsx`): its commands and events in one timeline. Every command opens in
+A sandbox's Logs tab (`src/compute/sandboxes/sandbox-logs.tsx`): its commands and events in one timeline. Every command opens in
 place, from anywhere on its row or from the keyboard, with `CommandOutput` (`src/compute/command-output-view.tsx`): the
 end of each stream its list had at once, then the last 64 KB of it, with Earlier and Later for the rest. A running one
 says Running, how long for, and shows its output as it comes. Follow is on from the start while the sandbox runs: what
@@ -679,7 +679,7 @@ A page that isn't on screen asks for nothing. One page of each open stream is al
 
 ### EgressLog
 
-What sandboxes sent through their hosts' proxies (`src/compute/egress-log.tsx`), on the account's Egress page: filtered
+What sandboxes sent through their hosts' proxies (`src/compute/egress/egress-log.tsx`), on the account's Egress page: filtered
 to what was denied or swapped, one sandbox or a search, each denial opening to say why and offer its fixes. `useEgressLog`
 (`src/compute/use-egress-log.ts`) reads it. Its filters are Kantel's to answer, unless the page read has the whole log.
 Counts are of what is read: `12+` where there may be more.
@@ -696,7 +696,7 @@ what was logged since the last. A page that isn't on screen asks for nothing.
 
 ### MoveDialog
 
-Move to host (`src/compute/sandbox-move.tsx`), from a microVM's menu on its page and its row in the Sandboxes list,
+Move to host (`src/compute/sandboxes/sandbox-move.tsx`), from a microVM's menu on its page and its row in the Sandboxes list,
 where the `SandboxesSource` has `move` and `moveTargets`. The item is there for every microVM, greyed out with why unless it can
 move now (`whyNoMove`: running, stopped or paused, on a host the viewer can see, connected). The dialog lists the hosts it may move
 to (`moveTargets`: the other hosts of its pool that run microVMs), one radio row each with the host's name, cut short
@@ -737,7 +737,7 @@ again as the live feed says it is back, or every 15 seconds without a feed.
 
 ### SandboxEnvironments
 
-A sandbox's environments (`src/compute/sandbox-environments.tsx`), on its Overview after its ports: in order, each a
+A sandbox's environments (`src/compute/sandboxes/sandbox-environments.tsx`), on its Overview after its ports: in order, each a
 link to the environment. Under each, quietly, what it loses to a later one (or to the sandbox's own env): variables,
 secret files and repositories set by a later one instead. "On next start" marks one attached while the sandbox was
 stopped, or whose files or repositories couldn't be set up as it ran: they come when it next starts. Attach picks one of the account's environments and

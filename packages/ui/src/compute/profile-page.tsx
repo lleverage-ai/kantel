@@ -14,7 +14,7 @@ import { ConfirmDialog } from "./confirm-dialog.tsx";
 import { computePage, SectionHeading } from "./parts.tsx";
 import { PersonalTokensSection } from "./personal-tokens.tsx";
 import { SettingsPageHeader } from "./settings-nav.tsx";
-import { SnapshotCopiesSwitch } from "./snapshot-hosts.tsx";
+import { SnapshotCopiesSwitch } from "./snapshots/snapshot-hosts.tsx";
 
 export interface ProfilePageProps {
 	readonly name: string;
