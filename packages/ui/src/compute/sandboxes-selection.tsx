@@ -48,7 +48,18 @@ export function useSelection(sandboxes: readonly Sandbox[], initial: readonly st
 	);
 	const untick = (ids: ReadonlySet<string>) =>
 		setTicked((current) => new Set([...current].filter((id) => !ids.has(id))));
-	return { ticked, selected, all, some, none: selectable.length === 0, tick, tickAll, untick };
+	return {
+		ticked,
+		selected,
+		/** How many could be. */
+		selectable: selectable.length,
+		all,
+		some,
+		none: selectable.length === 0,
+		tick,
+		tickAll,
+		untick,
+	};
 }
 
 export type Selection = ReturnType<typeof useSelection>;
@@ -127,27 +138,30 @@ type BulkActions = ReturnType<typeof useBulkActions>;
  */
 export function SelectionBar({
 	narrow,
+	words,
 	selection: { selected, all, some, tickAll },
 	actions: { bulk, stoppable, stop, askDelete },
 }: {
 	narrow: boolean;
+	/** How many are ticked (`selectedText`). */
+	words: string;
 	selection: Selection;
 	actions: BulkActions;
 }) {
 	const allId = useId();
 	const clear = () => keepingFocus(() => tickAll(false));
-	const words = <span className="whitespace-nowrap text-fg tabular-nums">{numberText(selected.length)} selected</span>;
+	const said = <span className="whitespace-nowrap text-fg tabular-nums">{words}</span>;
 	return (
 		<div className="kt-selection-bar flex min-w-0 flex-wrap items-center gap-2 text-sm">
 			{narrow ? (
 				<span className="mr-auto flex min-w-0 items-center gap-3">
 					<TickBox touch id={allId} label="Select all" checked={all} indeterminate={some} onChange={tickAll} />
 					<label htmlFor={allId} className="cursor-pointer">
-						{words}
+						{said}
 					</label>
 				</span>
 			) : (
-				<span className="pr-2 pl-1">{words}</span>
+				<span className="pr-2 pl-1">{said}</span>
 			)}
 			<Button
 				size="sm"
@@ -156,7 +170,10 @@ export function SelectionBar({
 				busy={bulk?.what === "stop"}
 				onClick={() => void stop()}
 			>
-				{bulk?.what === "stop" ? `Stopping, ${numberText(bulk.ended)} of ${numberText(bulk.of)}` : "Stop"}
+				{bulk?.what === "stop"
+					? `Stopping, ${numberText(bulk.ended)} of ${numberText(bulk.of)}`
+					: // It acts at once, and only on those that run.
+						`Stop${selected.length > 1 && stoppable.length > 0 ? ` ${numberText(stoppable.length)}` : ""}`}
 			</Button>
 			<Button size="sm" variant="danger" icon={<TrashIcon />} disabled={bulk !== undefined} onClick={askDelete}>
 				Delete

@@ -1,5 +1,7 @@
 /* The rules the Sandboxes page's selection and bulk actions keep, apart from React so they can be tested alone. */
 
+import { numberText } from "../primitives/format.ts";
+
 /**
  * Each sandbox's changes made on the page, counted. An answer that took a while (one of a bulk stop) applies only if
  * nothing changed its sandbox after it was asked: a later stop, resume or delete wins, and a deleted one stays deleted.
@@ -40,6 +42,17 @@ export function keepShown(ticked: ReadonlySet<string>, shown: Iterable<string>):
 	const kept = new Set([...ticked].filter((id) => showing.has(id)));
 	return kept.size === ticked.size ? ticked : kept;
 }
+
+/**
+ * How many are ticked, of how many the list has, not only of those on screen: "3 of 60 selected", "All 60 selected".
+ * `partial`: more of the list is still being read, and what comes isn't ticked.
+ */
+export const selectedText = (selected: number, of: number, partial: boolean): string => {
+	if (partial) return `${numberText(selected)} selected, more loading`;
+	return selected === of && of > 1
+		? `All ${numberText(of)} selected`
+		: `${numberText(selected)} of ${numberText(of)} selected`;
+};
 
 /** How many of a bulk action's calls are on their way at once. */
 const AT_ONCE = 4;
