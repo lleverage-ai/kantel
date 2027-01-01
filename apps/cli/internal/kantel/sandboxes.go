@@ -689,10 +689,16 @@ func runNew(c *cli.Context) error {
 	return nil
 }
 
-// failedNext is what to type next for sandboxes that were made but couldn't start: they are kept, in error.
+// failedNext is what to do about sandboxes that were made but couldn't start, and what to type: they are kept, in error.
 func failedNext(c *cli.Context, failed ...api.Sandbox) string {
 	var ids, resumable []string
+	steps := ""
 	for _, s := range failed {
+		if s.PlacementReason != nil {
+			if step := placementSteps[*s.PlacementReason].person; step != "" && !strings.Contains(steps, step) {
+				steps += "  " + step + "\n"
+			}
+		}
 		ids = append(ids, s.ID)
 		if nextStep(s) != api.SandboxNextStepDelete {
 			resumable = append(resumable, s.ID)
@@ -702,7 +708,7 @@ func failedNext(c *cli.Context, failed ...api.Sandbox) string {
 	if len(resumable) > 0 {
 		again = "  " + c.Style.Paint(cli.Dim, "Try again:") + "  " + commandFor("kantel resume", resumable) + "\n"
 	}
-	return again + "  " + c.Style.Paint(cli.Dim, "Delete:") + "     " + commandFor("kantel delete", ids, "--yes")
+	return steps + again + "  " + c.Style.Paint(cli.Dim, "Delete:") + "     " + commandFor("kantel delete", ids, "--yes")
 }
 
 // refusesAuto is whether a create of type auto was refused by a Kantel from before it, which checks the body before

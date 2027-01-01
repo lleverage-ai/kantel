@@ -4,7 +4,7 @@
  * of what is planned here, stores it and boots it. (Reading the hosts brings their own records up to date, as always.)
  */
 import type { computeSchema, DeepReadonly } from "@kantel/api";
-import { KantelError, MOUNTS_OFF, type PlacementReason, placementError, placementReasonOf } from "@kantel/contracts";
+import { KantelError, MOUNTS_OFF, placementError } from "@kantel/contracts";
 import { type Acting, type Principal, requireScope } from "./auth.ts";
 import {
 	type BackendCapabilities,
@@ -18,6 +18,7 @@ import type { Egress } from "./egress.ts";
 import { newPlaceholder, normaliseGrants, refuseReserved } from "./environment-forms.ts";
 import { composeEnv } from "./environment-resolution.ts";
 import type { Environments } from "./environments.ts";
+import type { HostsAsker } from "./host-eligibility.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import {
 	type AskedMachine,
@@ -200,6 +201,13 @@ const namesMicrovm = ({ size, image, resources, mounts, stickyDisks }: CreateBod
 	(mounts?.length ?? 0) > 0 ||
 	(stickyDisks?.length ?? 0) > 0;
 
+/** What a refusal calls a create that didn't say its type, nor name what only a microVM has: nobody asked for that type. */
+function calledIn(body: CreateBody): string | undefined {
+	if (body.from !== undefined) return "a sandbox from that snapshot";
+	if (body.type === undefined) return "a sandbox of the default type";
+	return body.type === "auto" && !namesMicrovm(body) ? "a sandbox" : undefined;
+}
+
 function refuseSharedPersonal(
 	account: StoredAccount | undefined,
 	visibility: computeSchema.SandboxVisibility | undefined,
@@ -377,25 +385,6 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 		return { hostPin, pool, stickyPool, snapshotPool, snapshotCopies: copies };
 	}
 
-	/** Refuses a type no host runs, saying why as `requireHosts` would: of the hosts the caller may use. */
-	function requireType(
-		accountId: string,
-		type: SandboxType,
-		body: CreateBody,
-		affine: boolean,
-		{ hostPin, pool }: Place,
-		{ capabilities, hosts, shared }: Fleet,
-	): void {
-		if (capabilities.types.includes(type)) return;
-		let reason: PlacementReason = "no_host_for_type";
-		try {
-			requireHosts(hosts, { accountId, type, labels: body.hostLabels ?? {}, affine, shared, pin: hostPin, pool });
-		} catch (error) {
-			reason = placementReasonOf(error) ?? reason;
-		}
-		throw placementError("unavailable", reason, `No host runs ${type} sandboxes`);
-	}
-
 	/**
 	 * Refuses a size and resources that don't go with its type, each other or what the hosts name. Answers the disk its
 	 * snapshot's is grown to, where it asks for one: never smaller, and not where it holds memory (`grownDisk`). That is
@@ -418,16 +407,17 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 		return grown;
 	}
 
-	async function hostsOf(
+	/** The hosts it may go on, or the refusal that says why there are none and what its asker can do. */
+	function eligibleFor(
+		asker: HostsAsker,
 		accountId: string,
 		type: SandboxType,
 		body: CreateBody,
 		from: StoredSnapshot | undefined,
-		autoUpgradeFrom: StoredSnapshot | undefined,
-		{ hostPin, pool, stickyPool, snapshotPool, snapshotCopies }: Place,
+		{ hostPin, pool, snapshotCopies }: Place,
 		{ hosts, shared }: Fleet,
-	): Promise<Placed> {
-		const eligible = requireHosts(hosts, {
+	): string[] {
+		return requireHosts(hosts, {
 			accountId,
 			type,
 			labels: body.hostLabels ?? {},
@@ -435,7 +425,18 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 			shared,
 			pin: hostPin,
 			pool,
+			called: calledIn(body),
+			asker,
 		});
+	}
+
+	async function placedOn(
+		eligible: readonly string[],
+		from: StoredSnapshot | undefined,
+		autoUpgradeFrom: StoredSnapshot | undefined,
+		{ stickyPool, snapshotPool }: Place,
+		{ hosts }: Fleet,
+	): Promise<Placed> {
 		// From a snapshot, placed in its pool, where a copy of it may be fetched as well as on its holders. None there
 		// now: the create is kept, and fails as it boots, to be made again once one is.
 		const inSnapshotPool = new Set(hosts.filter((host) => host.poolId === snapshotPool).map((host) => host.id));
@@ -538,7 +539,10 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 		const fleet = await readOnce();
 		const { capabilities, hosts } = fleet;
 		const place = await placeOf(principal, account.id, body, from, attached.stickyDisks, fleet);
-		requireType(account.id, type, body, from !== undefined, place, fleet);
+		const eligibleHosts = () =>
+			eligibleFor({ principal, role: acting.role }, account.id, type, body, from, place, fleet);
+		// A type no host there is runs is refused before the rest of what it asks for is checked.
+		if (!capabilities.types.includes(type)) eligibleHosts();
 		if (type === "isolate" && body.size !== undefined) throw new KantelError("invalid", "Isolates have no size");
 		let autoUpgradeFrom: StoredSnapshot | undefined;
 		if (body.autoUpgradeFrom !== undefined) {
@@ -551,7 +555,7 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 		const held = from === undefined || snapshotCopies === undefined ? from : { ...from, memory: snapshotCopies.memory };
 		const grown = checkSizing(type, body, held, fleet);
 		refuseSharedPersonal(account, body.visibility);
-		const { eligible, placeOn, poolId } = await hostsOf(account.id, type, body, from, autoUpgradeFrom, place, fleet);
+		const { eligible, placeOn, poolId } = await placedOn(eligibleHosts(), from, autoUpgradeFrom, place, fleet);
 		const eligibleNow = capabilities.hosts.filter((host) => eligible.includes(host.id));
 		const { machine, isolateShape } = await machineOf(type, body, { from: held, template }, grown, eligibleNow, fleet);
 		// From the template's newest ready snapshot built as that machine, on its host, or a fresh boot.

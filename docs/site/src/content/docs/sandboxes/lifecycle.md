@@ -108,13 +108,13 @@ A create is safe to retry. Send an `Idempotency-Key` header with a value of your
 
 ### When it can't be placed
 
-When no host can take the sandbox, Kantel says why with a `reason`. A check it can make before placing it refuses the call, with the reason in `details.reason` beside the error's code and message:
+When no host can take the sandbox, Kantel says why with a `reason`, and in the message what whoever asked can do. A check it can make before placing it refuses the call, with the reason in `details.reason` beside the error's code and message:
 
 ```json
 {
   "error": {
     "code": "unavailable",
-    "message": "No host can run a microvm sandbox now",
+    "message": "No host can run a microvm sandbox now. Ask an admin of this deployment to add one",
     "details": { "reason": "no_host_for_type" }
   }
 }
@@ -124,7 +124,7 @@ Others are found only once a host is being chosen, such as hosts that turn out t
 
 | `reason` | Code (and status, at the call) | What it means | What to do |
 | --- | --- | --- | --- |
-| `no_host` | `503 unavailable` | No host you may use is connected | Try again once one is |
+| `no_host` | `503 unavailable` | No host you may use is connected | Bring one back, or [add one](/hosts/); then try again |
 | `no_host_for_type` | `503 unavailable` | No host runs the type, such as a microVM on a deployment with no KVM host | Ask for the other type |
 | `no_host_with_labels` | `503 unavailable` | No host has every label in `hostLabels` | Ask for other labels, or none |
 | `no_host_offers_size` | `501 not_supported` | No host offers the size or can make the `resources` | Ask for another size; `GET /v1/sandbox-shapes` says what there is |
