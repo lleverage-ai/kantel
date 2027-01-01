@@ -52,9 +52,9 @@ describe("sandbox shapes", () => {
 	});
 
 	it("names a shape that is a preset, and no other", () => {
-		const medium = { vcpus: 4, memoryMb: 8192 };
+		const large = { vcpus: 4, memoryMb: 8192 };
 		const custom = { vcpus: 5, memoryMb: 8192 };
-		expect(presetOf(DEFAULT_SANDBOX_SHAPES, medium)?.name).toBe("medium");
+		expect(presetOf(DEFAULT_SANDBOX_SHAPES, large)?.name).toBe("large");
 		expect(presetOf(DEFAULT_SANDBOX_SHAPES, custom)).toBeUndefined();
 	});
 
@@ -149,9 +149,9 @@ describe("New sandbox's shapes, as the hosts make them", () => {
 		const html = disk(DEFAULT_SANDBOX_SHAPES, { diskGb: 80 });
 		expect(html).toContain(">Disk<");
 		expect(html).toContain('aria-valuetext="80 GB"');
-		expect(html).toMatch(/>20 GB<.*>500 GB</);
-		// Untouched, it is the shapes' default: the medium preset's 60 GB.
-		expect(disk(DEFAULT_SANDBOX_SHAPES)).toContain('aria-valuetext="60 GB"');
+		expect(html).toMatch(/>10 GB<.*>500 GB</);
+		// Untouched, it is the shapes' default: the default preset's 20 GB.
+		expect(disk(DEFAULT_SANDBOX_SHAPES)).toContain('aria-valuetext="20 GB"');
 		// From a snapshot: no disk to choose, and it says why.
 		const kept = disk(DEFAULT_SANDBOX_SHAPES, { kept: true });
 		expect(kept).not.toContain('type="range"');
@@ -184,14 +184,14 @@ describe("New sandbox's shapes, as the hosts make them", () => {
 
 	it("tells a size of its own from the one its template makes", () => {
 		const spec = { vcpus: 2, memoryMb: 4096 };
-		expect(diskGiven(DEFAULT_SANDBOX_SHAPES, spec)).toBe(40);
-		// Off the presets, the smallest preset's with its memory, as the host's.
-		expect(diskGiven(DEFAULT_SANDBOX_SHAPES, { vcpus: 3, memoryMb: 5120 })).toBe(60);
-		expect(diskGiven(DEFAULT_SANDBOX_SHAPES, { vcpus: 32, memoryMb: 65536 })).toBe(240);
-		expect(unlikeTemplate(DEFAULT_SANDBOX_SHAPES, { ...spec, diskGb: 40 }, spec)).toBe(false);
+		// The smallest preset's with its memory, as the host's.
+		expect(diskGiven(DEFAULT_SANDBOX_SHAPES, spec)).toBe(50);
+		expect(diskGiven(DEFAULT_SANDBOX_SHAPES, { vcpus: 3, memoryMb: 9216 })).toBe(80);
+		expect(diskGiven(DEFAULT_SANDBOX_SHAPES, { vcpus: 32, memoryMb: 65536 })).toBe(80);
+		expect(unlikeTemplate(DEFAULT_SANDBOX_SHAPES, { ...spec, diskGb: 50 }, spec)).toBe(false);
 		expect(unlikeTemplate(DEFAULT_SANDBOX_SHAPES, spec, spec)).toBe(false);
 		expect(unlikeTemplate(DEFAULT_SANDBOX_SHAPES, { ...spec, diskGb: 100 }, spec)).toBe(true);
-		expect(unlikeTemplate(DEFAULT_SANDBOX_SHAPES, { vcpus: 4, memoryMb: 8192, diskGb: 60 }, spec)).toBe(true);
+		expect(unlikeTemplate(DEFAULT_SANDBOX_SHAPES, { vcpus: 4, memoryMb: 8192, diskGb: 50 }, spec)).toBe(true);
 	});
 
 	it("says what the folded options are set to, and names only what was picked", () => {
@@ -216,8 +216,8 @@ describe("New sandbox's shapes, as the hosts make them", () => {
 	});
 
 	it("keeps a disk on its slider's grid, from the hosts' default, and allows none outside its range", () => {
-		expect(diskRangeFor(DEFAULT_SANDBOX_SHAPES)).toEqual({ min: 20, max: 500, step: 1, default: 60 });
-		expect(fitDisk(DEFAULT_SANDBOX_SHAPES)).toBe(60);
+		expect(diskRangeFor(DEFAULT_SANDBOX_SHAPES)).toEqual({ min: 10, max: 500, step: 1, default: 20 });
+		expect(fitDisk(DEFAULT_SANDBOX_SHAPES)).toBe(20);
 		const read: SandboxShapes = {
 			...DEFAULT_SANDBOX_SHAPES,
 			microvm: { ...DEFAULT_SANDBOX_SHAPES.microvm, diskGb: { min: 10, max: 200, step: 5, default: 42 } },
@@ -225,17 +225,17 @@ describe("New sandbox's shapes, as the hosts make them", () => {
 		expect(fitDisk(read)).toBe(40);
 		expect(fitDisk(read, 999)).toBe(200);
 		expect(fitDisk({ ...DEFAULT_SANDBOX_SHAPES, microvm: noDisk })).toBeUndefined();
-		const medium = { vcpus: 4, memoryMb: 8192 };
-		expect(shapeAllowed(DEFAULT_SANDBOX_SHAPES, { ...medium, diskGb: 120 })).toBe(true);
-		expect(shapeAllowed(DEFAULT_SANDBOX_SHAPES, { ...medium, diskGb: 10 })).toBe(false);
-		expect(shapeAllowed(DEFAULT_SANDBOX_SHAPES, { ...medium, diskGb: 501 })).toBe(false);
+		const large = { vcpus: 4, memoryMb: 8192 };
+		expect(shapeAllowed(DEFAULT_SANDBOX_SHAPES, { ...large, diskGb: 120 })).toBe(true);
+		expect(shapeAllowed(DEFAULT_SANDBOX_SHAPES, { ...large, diskGb: 9 })).toBe(false);
+		expect(shapeAllowed(DEFAULT_SANDBOX_SHAPES, { ...large, diskGb: 501 })).toBe(false);
 		expect(shapeAllowed(DEFAULT_SANDBOX_SHAPES, { vcpus: 5, memoryMb: 8192, diskGb: 501 })).toBe(false);
 		// No disk may be asked for where no host takes one.
-		expect(shapeAllowed({ ...DEFAULT_SANDBOX_SHAPES, microvm: noDisk }, { ...medium, diskGb: 60 })).toBe(false);
-		expect(shapeCreatable(DEFAULT_SANDBOX_SHAPES, "microvm", { ...medium, diskGb: 1000 })).toBe(false);
+		expect(shapeAllowed({ ...DEFAULT_SANDBOX_SHAPES, microvm: noDisk }, { ...large, diskGb: 60 })).toBe(false);
+		expect(shapeCreatable(DEFAULT_SANDBOX_SHAPES, "microvm", { ...large, diskGb: 1000 })).toBe(false);
 		// A preset is still the preset whatever disk it asks for, and the disk isn't priced.
-		expect(presetOf(DEFAULT_SANDBOX_SHAPES, { ...medium, diskGb: 200 })?.name).toBe("medium");
-		expect(shapeCentsPerHour(DEFAULT_SANDBOX_SHAPES, "microvm", { ...medium, diskGb: 400 })).toBe(4);
+		expect(presetOf(DEFAULT_SANDBOX_SHAPES, { ...large, diskGb: 200 })?.name).toBe("large");
+		expect(shapeCentsPerHour(DEFAULT_SANDBOX_SHAPES, "microvm", { ...large, diskGb: 400 })).toBe(4);
 	});
 
 	it("sends the disk chosen for a microVM, and none from a snapshot or for an isolate", () => {
@@ -399,6 +399,6 @@ describe("New sandbox's shapes, as the hosts make them", () => {
 		expect(create(defaults)).not.toMatch(/\sdisabled=""/);
 		// The rest is folded, with what it is set to: nothing has to be chosen.
 		expect(defaults).toContain('aria-expanded="false"');
-		expect(defaults).toContain("Stops after 1 hour, 60 GB disk");
+		expect(defaults).toContain("Stops after 1 hour, 20 GB disk");
 	});
 });

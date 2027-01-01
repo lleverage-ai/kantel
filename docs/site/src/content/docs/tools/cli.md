@@ -149,7 +149,7 @@ kantel new --type microvm --name fix-login-bug --label ticket=PROJ-12
 ```
 
 ```
-Created sbx_g2yy5jhyqr (fix-login-bug): microvm, 2 vCPU, 4 GB memory, 20 GB disk, running.
+Created sbx_g2yy5jhyqr (fix-login-bug): microvm, 4 vCPU, 2 GB memory, 20 GB disk, running.
   Run a command:  kantel exec fix-login-bug -- echo hello
   Open a shell:   kantel ssh fix-login-bug
   Stop it:        kantel stop fix-login-bug
@@ -157,7 +157,7 @@ Created sbx_g2yy5jhyqr (fix-login-bug): microvm, 2 vCPU, 4 GB memory, 20 GB disk
 
 It waits until the sandbox runs; add `--no-wait` to answer at once. If it can't start, such as when the hosts are full, `kantel new` says why and exits `1`; the sandbox is kept, in error, and `kantel resume <sandbox>` tries again. Without `--type`, you get a microVM where a host you may use offers one, or an isolate where none does, and it says so; `--type isolate` asks for an isolate. See [Isolates and microVMs](/sandboxes/types/). `kantel upgrade <sandbox>` turns an isolate into a microVM with the same ID and files when the work needs one, and `kantel new --auto-upgrade` makes an isolate that does it by itself when a command needs it; `--from` and `--auto-upgrade-from` [upgrade it into a snapshot](/sandboxes/types/#upgrade-into-a-snapshot). `--from <snapshot>` starts it from a [saved snapshot](/snapshots/saved/), `--template <template>` makes a microVM from a [template](/concepts/#templates) where the deployment has them on (`kantel template list` shows the account's), `--env K=V` sets a variable every command sees, `--env <env>` starts it from an [environment](#environments-and-protected-variables), and `--port 3000` gives a port a URL as soon as it runs.
 
-A microVM's machine is a named size (`--size large`) or a shape of its own (`--vcpus 8 --memory 16`, in GB). Which sizes there are, and what each holds, is up to the hosts: `kantel sizes` lists them, with the most `--vcpus` and `--memory` may ask for. On app.kantel.dev the sizes are `small`, `default` and `large` (4 vCPU, 8 GB); a large monorepo's type-check needs about 16 GB, so ask for that shape. From a snapshot, a sandbox is the machine the snapshot was taken of, unless you give `--size` or `--vcpus` and `--memory`: a snapshot of the disk alone (what `kantel snapshot save` keeps unless you add `--memory`) starts at any of them, as in `kantel new --from monorepo-ci --vcpus 8 --memory 16`. A snapshot that holds its sandbox's memory has that sandbox's machine, and Kantel refuses another before it makes anything.
+A microVM's machine is a named size (`--size large`) or a shape of its own (`--vcpus 8 --memory 16`, in GB). Which sizes there are, and what each holds, is up to the hosts: `kantel sizes` lists them, with the most `--vcpus` and `--memory` may ask for. On app.kantel.dev the sizes are `small`, `default` (4 vCPU, 2 GB) and `large` (4 vCPU, 8 GB); a large monorepo's type-check needs about 16 GB, so ask for that shape. From a snapshot, a sandbox is the machine the snapshot was taken of, unless you give `--size` or `--vcpus` and `--memory`: a snapshot of the disk alone (what `kantel snapshot save` keeps unless you add `--memory`) starts at any of them, as in `kantel new --from monorepo-ci --vcpus 8 --memory 16`. A snapshot that holds its sandbox's memory has that sandbox's machine, and Kantel refuses another before it makes anything.
 
 Copy your project in, run its tests, and copy a result out:
 

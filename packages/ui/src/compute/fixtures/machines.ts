@@ -1,7 +1,7 @@
 // What a sample sandbox's machine has: its vCPUs, memory and disk, and what is in the image it booted.
 
 import type { Sandbox, SandboxImage } from "../compute-model.ts";
-import { DEFAULT_SANDBOX_SHAPES, type SandboxSize, sizeSpec } from "../compute-model.ts";
+import { DEFAULT_SANDBOX_SHAPES, type ShapePreset } from "../compute-model.ts";
 
 /** The sample hosts' disk for a microVM of `memoryMb`: the first preset's with at least that memory, else the last's. */
 export const sampleDisk = (memoryMb: number): number => {
@@ -9,20 +9,15 @@ export const sampleDisk = (memoryMb: number): number => {
 	return (presets.find((preset) => preset.memoryMb >= memoryMb) ?? presets.at(-1))?.diskGb ?? 0;
 };
 
-/**
- * The sample's figures for one of its sandboxes: what its host said, else its size's in `SANDBOX_SIZES`, which are this
- * sample's sizes (and no real host's: the console never shows them for a real sandbox).
- */
-export const sampleSpec = (
-	box: Sandbox,
-): { readonly vcpus: number; readonly memoryGb: number; readonly diskGb: number } =>
-	box.resources ?? sizeSpec(box.size ?? "medium");
-
-/** A sample microVM's machine, as its host would say: its size's figures. */
-export const sampleResources = (size: SandboxSize) => {
-	const { vcpus, memoryGb, diskGb } = sizeSpec(size);
-	return { vcpus, memoryGb, diskGb };
+/** A sample microVM's machine, as its host would say: the figures of the preset called `size`. */
+export const sampleResources = (size: "default" | "large" | "xlarge") => {
+	const preset = DEFAULT_SANDBOX_SHAPES.microvm.presets.find(({ name }) => name === size) as ShapePreset;
+	return { vcpus: preset.vcpus, memoryGb: preset.memoryMb / 1024, diskGb: preset.diskGb };
 };
+
+/** The sample's figures for one of its sandboxes: what its host said, else the default size's. */
+export const sampleSpec = (box: Sandbox): NonNullable<Sandbox["resources"]> =>
+	box.resources ?? sampleResources("default");
 
 /** Kantel's own image: a desktop, Chromium and Docker, with its agent built in. */
 export const KANTEL_IMAGE: SandboxImage = {

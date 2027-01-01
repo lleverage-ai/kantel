@@ -12,7 +12,7 @@ export const PLANS: readonly Plan[] = [
 		startsPerMinute: 5,
 		includedCents: 500,
 		savedSnapshots: 2,
-		sizes: ["small", "medium"],
+		sizes: ["small", "default"],
 	},
 	{
 		id: "plan_starter",
@@ -22,7 +22,7 @@ export const PLANS: readonly Plan[] = [
 		startsPerMinute: 20,
 		includedCents: 2_000,
 		savedSnapshots: 10,
-		sizes: ["small", "medium", "large"],
+		sizes: ["small", "default", "large"],
 	},
 	{
 		id: "plan_team",
@@ -32,7 +32,7 @@ export const PLANS: readonly Plan[] = [
 		startsPerMinute: 60,
 		includedCents: 10_000,
 		savedSnapshots: 50,
-		sizes: ["small", "medium", "large", "xlarge"],
+		sizes: ["small", "default", "large", "xlarge"],
 	},
 	{
 		id: "plan_scale",
@@ -42,7 +42,7 @@ export const PLANS: readonly Plan[] = [
 		startsPerMinute: 200,
 		includedCents: 50_000,
 		savedSnapshots: 250,
-		sizes: ["small", "medium", "large", "xlarge"],
+		sizes: ["small", "default", "large", "xlarge"],
 	},
 ];
 

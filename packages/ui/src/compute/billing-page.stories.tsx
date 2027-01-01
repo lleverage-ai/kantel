@@ -9,7 +9,7 @@ export default { title: "Compute/Billing page" } satisfies StoryDefault;
 function Scenario({ options }: { options?: ComputeFixtureOptions }) {
 	const [source] = useState(() => createComputeFixtures({ ...options, hosting: "hosted" }));
 	if (source.billing === undefined) return null;
-	return <BillingPage source={source.billing} account={LLEVERAGE} now={FIXTURE_NOW} />;
+	return <BillingPage source={source.billing} shapes={source.sandboxes.shapes} account={LLEVERAGE} now={FIXTURE_NOW} />;
 }
 
 /** Lleverage on the Team plan, three days into November. */

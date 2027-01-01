@@ -195,27 +195,27 @@ describe("sandboxes", () => {
 
 		const custom = await tom.createSandbox({
 			type: "microvm",
-			resources: { vcpus: 2, memoryMb: 4096, diskGb: 64 },
+			resources: { vcpus: 4, memoryMb: 2048, diskGb: 64 },
 			wait: true,
 		});
 		// Named by the preset its vCPUs and memory are, whatever its disk.
 		expect(custom.size).toBe("default");
-		expect(custom.resources).toEqual({ vcpus: 2, memoryMb: 4096, diskGb: 64 });
+		expect(custom.resources).toEqual({ vcpus: 4, memoryMb: 2048, diskGb: 64 });
 		// Disk isn't priced.
-		expect(custom.cost.ratePerHour).toBe(hourlyRate(PLACEHOLDER_RATES, "microvm", { vcpus: 2, memoryMb: 4096 }));
+		expect(custom.cost.ratePerHour).toBe(hourlyRate(PLACEHOLDER_RATES, "microvm", { vcpus: 4, memoryMb: 2048 }));
 
 		// A disk alone goes to the default size's vCPUs and memory, or a named size's.
 		const alone = await tom.createSandbox({ type: "microvm", resources: { diskGb: 100 }, wait: true });
-		expect(alone.resources).toEqual({ vcpus: 2, memoryMb: 4096, diskGb: 100 });
+		expect(alone.resources).toEqual({ vcpus: 4, memoryMb: 2048, diskGb: 100 });
 		const sized = await tom.createSandbox({ type: "microvm", size: "large", resources: { diskGb: 120 }, wait: true });
 		expect(sized.resources).toEqual({ vcpus: 4, memoryMb: 8192, diskGb: 120 });
 
 		// A fork, from a snapshot or live, has its source's disk; so does a start fresh from its snapshot.
 		const [fork] = (await tom.forkSandbox(custom.id, { wait: true })).items;
-		expect(fork?.resources).toEqual({ vcpus: 2, memoryMb: 4096, diskGb: 64 });
+		expect(fork?.resources).toEqual({ vcpus: 4, memoryMb: 2048, diskGb: 64 });
 		await tom.stopSandbox(custom.id, { wait: true });
 		const started = await tom.startSandbox(custom.id, { wait: true });
-		expect(started.resources).toEqual({ vcpus: 2, memoryMb: 4096, diskGb: 64 });
+		expect(started.resources).toEqual({ vcpus: 4, memoryMb: 2048, diskGb: 64 });
 		const saved = await tom.saveSnapshot({ name: "disk", sandboxId: custom.id });
 		const fromSaved = await tom.createSandbox({ type: "microvm", from: saved.id, wait: true });
 		expect(fromSaved.resources).toMatchObject({ diskGb: 64 });
@@ -224,10 +224,10 @@ describe("sandboxes", () => {
 		const reshaped = await tom.createSandbox({
 			type: "microvm",
 			from: saved.id,
-			resources: { vcpus: 2, memoryMb: 4096 },
+			resources: { vcpus: 4, memoryMb: 2048 },
 			wait: true,
 		});
-		expect(reshaped.resources).toEqual({ vcpus: 2, memoryMb: 4096, diskGb: 64 });
+		expect(reshaped.resources).toEqual({ vcpus: 4, memoryMb: 2048, diskGb: 64 });
 		const larger = await tom.createSandbox({
 			type: "microvm",
 			from: saved.id,
@@ -241,11 +241,11 @@ describe("sandboxes", () => {
 		const [xlarge] = (await tom.forkSandbox(custom.id, { snapshotId: saved.id, size: "xlarge", wait: true })).items;
 		expect(xlarge?.resources).toEqual({ vcpus: 8, memoryMb: 16384, diskGb: 80 });
 		expect(xlarge?.size).toBe("xlarge");
-		// A disk another preset has too (large's 40 GB), or smaller than its own size's: still the snapshot's, with its own
+		// A disk another preset has too (large's 50 GB), or smaller than its own size's: still the snapshot's, with its own
 		// vCPUs and memory as the console sends them, or with others.
 		for (const [size, diskGb, vcpus, memoryMb] of [
-			["small", 40, 1, 1024],
-			["default", 15, 2, 4096],
+			["small", 50, 1, 1024],
+			["default", 15, 4, 2048],
 		] as const) {
 			const made = await tom.createSandbox({ type: "microvm", size, resources: { diskGb }, wait: true });
 			const kept = await tom.saveSnapshot({ name: `${size}-${diskGb}`, sandboxId: made.id });
@@ -262,13 +262,13 @@ describe("sandboxes", () => {
 		const wider = await tom.createSandbox({
 			type: "microvm",
 			from: smallKept.id,
-			resources: { vcpus: 2, memoryMb: 4096 },
+			resources: { vcpus: 4, memoryMb: 2048 },
 			wait: true,
 		});
-		expect(wider.resources).toEqual({ vcpus: 2, memoryMb: 4096, diskGb: 40 });
+		expect(wider.resources).toEqual({ vcpus: 4, memoryMb: 2048, diskGb: 40 });
 		const [defaultFork] = (await tom.forkSandbox(small.id, { snapshotId: smallKept.id, size: "default", wait: true }))
 			.items;
-		expect(defaultFork?.resources).toEqual({ vcpus: 2, memoryMb: 4096, diskGb: 40 });
+		expect(defaultFork?.resources).toEqual({ vcpus: 4, memoryMb: 2048, diskGb: 40 });
 	});
 
 	it("grows a snapshot's disk to the disk a create from it asks for, never shrinking it", async () => {

@@ -24,7 +24,6 @@ const placeholderFor = (input: CreateSandboxInput, viewerId: string | undefined)
 	accountId: input.accountId,
 	// Most likely, until Kantel answers with what it made.
 	kind: input.kind === "auto" ? "microvm" : input.kind,
-	size: "medium",
 	...(input.shape === undefined
 		? {}
 		: {

@@ -2,25 +2,6 @@
 
 import { SANDBOX_KIND_LABELS, type Sandbox, type SandboxKind } from "./sandbox.ts";
 
-export type SandboxSize = "small" | "medium" | "large" | "xlarge";
-
-export interface SandboxSizeSpec {
-	readonly size: SandboxSize;
-	readonly label: string;
-	readonly vcpus: number;
-	readonly memoryGb: number;
-	readonly diskGb: number;
-	/** Hosted only: US cents an hour while it runs. */
-	readonly centsPerHour?: number;
-}
-
-export const SANDBOX_SIZES: readonly SandboxSizeSpec[] = [
-	{ size: "small", label: "Small", vcpus: 2, memoryGb: 4, diskGb: 40, centsPerHour: 2 },
-	{ size: "medium", label: "Medium", vcpus: 4, memoryGb: 8, diskGb: 60, centsPerHour: 4 },
-	{ size: "large", label: "Large", vcpus: 8, memoryGb: 16, diskGb: 120, centsPerHour: 8 },
-	{ size: "xlarge", label: "Extra large", vcpus: 16, memoryGb: 32, diskGb: 240, centsPerHour: 20 },
-];
-
 /** What a new sandbox gets. An isolate's `vcpus` is 0: it shares its account's VM's CPU. */
 export interface SandboxShape {
 	readonly vcpus: number;
@@ -81,20 +62,22 @@ export interface SandboxShapes {
 /** Isolates: 128 to 512 MB in 64 MB steps, 256 by default. */
 export const ISOLATE_MEMORY: ShapeRange = { min: 128, max: 512, step: 64, default: 256 };
 
-/** The sample data's shapes: its sizes as presets. */
+/**
+ * The sample data's shapes, and what stands in for a source that says none: the sizes a host offers unless set otherwise
+ * (`DefaultSizes` in apps/host), and an xlarge, which one may be set to.
+ */
 export const DEFAULT_SANDBOX_SHAPES: SandboxShapes = {
 	isolate: { memoryMb: ISOLATE_MEMORY },
 	microvm: {
 		vcpus: { min: 1, max: 16, step: 1, default: 4 },
-		memoryMb: { min: 512, max: 32768, step: 512, default: 8192 },
+		memoryMb: { min: 512, max: 32768, step: 512, default: 2048 },
 		memoryMbPerVcpu: { min: 512, max: 8192 },
-		// The default (4 vCPU, 8 GB) is the medium preset: its disk is the default.
-		diskGb: { min: 20, max: 500, step: 1, default: 60 },
+		diskGb: { min: 10, max: 500, step: 1, default: 20 },
 		presets: [
-			{ name: "small", vcpus: 2, memoryMb: 4096, diskGb: 40 },
-			{ name: "medium", vcpus: 4, memoryMb: 8192, diskGb: 60 },
-			{ name: "large", vcpus: 8, memoryMb: 16384, diskGb: 120 },
-			{ name: "xlarge", vcpus: 16, memoryMb: 32768, diskGb: 240 },
+			{ name: "small", vcpus: 1, memoryMb: 1024, diskGb: 10 },
+			{ name: "default", vcpus: 4, memoryMb: 2048, diskGb: 20 },
+			{ name: "large", vcpus: 4, memoryMb: 8192, diskGb: 50 },
+			{ name: "xlarge", vcpus: 8, memoryMb: 16384, diskGb: 80 },
 		],
 	},
 	rates: { microvmCentsPerVcpuHour: 0.75, microvmCentsPerGbHour: 0.125, isolateCentsPerGbHour: 2 },
@@ -239,9 +222,6 @@ export function memoryText(memoryMb: number): string {
 	return `${Number.isInteger(gb) ? gb : gb.toFixed(1)} GB`;
 }
 
-export const sizeSpec = (size: SandboxSize): SandboxSizeSpec =>
-	SANDBOX_SIZES.find((spec) => spec.size === size) ?? (SANDBOX_SIZES[1] as SandboxSizeSpec);
-
 /** A sandbox's machine as the page shows it. No `diskGb`: its host hasn't said yet (a disk is the host's to give). */
 export interface SandboxSpecFigures {
 	readonly vcpus: number;
@@ -252,8 +232,8 @@ export interface SandboxSpecFigures {
 /**
  * What a sandbox was given: what its host said, else the shape it asked for (no disk yet). An isolate made before shapes
  * says nothing, so it counts as the default isolate (shared CPU, 256 MB, no disk), as Kantel bills it. Undefined for a
- * microVM that says neither, such as one made by a named size that hasn't started yet: never `SANDBOX_SIZES`' sample
- * figures, which are no host's, so the page shows its size as unknown until its host says.
+ * microVM that says neither, such as one made by a named size that hasn't started yet: what a size holds is its host's to
+ * say, so the page shows it as unknown until then.
  */
 export const sandboxSpec = (sandbox: Pick<Sandbox, "kind" | "shape" | "resources">): SandboxSpecFigures | undefined => {
 	if (sandbox.resources !== undefined) return sandbox.resources;
@@ -269,11 +249,8 @@ export const sandboxSpec = (sandbox: Pick<Sandbox, "kind" | "shape" | "resources
  * "4 vCPU, 8 GB" ("Shared CPU, 256 MB" for an isolate): a size, or what a sandbox was given, in a line. "–" where it isn't
  * known yet (`sandboxSpec` undefined).
  */
-export const sizeText = (
-	size: SandboxSize | { readonly vcpus: number; readonly memoryGb: number } | undefined,
-): string => {
-	if (size === undefined) return "–";
-	const spec = typeof size === "string" ? sizeSpec(size) : size;
+export const sizeText = (spec: { readonly vcpus: number; readonly memoryGb: number } | undefined): string => {
+	if (spec === undefined) return "–";
 	const memory = memoryText(Math.round(spec.memoryGb * 1024));
 	return spec.vcpus === 0 ? `Shared CPU, ${memory}` : `${spec.vcpus} vCPU, ${memory}`;
 };

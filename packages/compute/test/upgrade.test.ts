@@ -295,7 +295,7 @@ describe("upgrading an isolate to a microVM", () => {
 		await tom.upgradeSandbox(sandbox.id, {});
 		at += 3_600_000;
 		const view = await tom.getSandbox(sandbox.id);
-		const microvmRate = 2 * PLACEHOLDER_RATES.microvmPerVcpuHour + 4 * PLACEHOLDER_RATES.microvmPerGbHour;
+		const microvmRate = 4 * PLACEHOLDER_RATES.microvmPerVcpuHour + 2 * PLACEHOLDER_RATES.microvmPerGbHour;
 		expect(view.cost.ratePerHour).toBeCloseTo(microvmRate, 6);
 		expect(view.usage.runningSeconds).toBeCloseTo(7200, 0);
 		expect(view.cost.total).toBeCloseTo(isolateRate + microvmRate, 4);

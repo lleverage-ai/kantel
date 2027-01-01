@@ -184,8 +184,8 @@ describe("sandbox shapes", () => {
 		const shapes = await tom.getSandboxShapes();
 		expect(shapes.isolate).toEqual({ memoryMb: { min: 128, max: 512, step: 64, default: 256 }, enforced: false });
 		expect(shapes.microvm).toMatchObject({
-			vcpus: { min: 1, max: 32, step: 1, default: 2 },
-			memoryMb: { min: 512, step: 512, default: 4096 },
+			vcpus: { min: 1, max: 32, step: 1, default: 4 },
+			memoryMb: { min: 512, step: 512, default: 2048 },
 			memoryMbPerVcpu: { min: 512, max: 8192 },
 			custom: true,
 		});

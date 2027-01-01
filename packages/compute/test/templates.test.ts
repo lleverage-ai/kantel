@@ -142,7 +142,9 @@ describe("creating from a template", () => {
 		const stored = await api.store.templateSnapshots.get(ready?.id ?? "");
 
 		const sandbox = await tom.createSandbox({ template: template.id, env: { OWN: "yes" }, wait: true });
-		expect(sandbox).toMatchObject({ type: "microvm", size: "default", state: "running" });
+		// Its template's own 2 vCPUs and 4096 MB, which no size has.
+		expect(sandbox).toMatchObject({ type: "microvm", state: "running", resources: { vcpus: 2, memoryMb: 4096 } });
+		expect(sandbox.size).toBeUndefined();
 		expect(sandbox.template).toEqual({
 			id: template.id,
 			name: "web",
@@ -737,11 +739,13 @@ describe("a template sandbox's snapshots and forks", () => {
 			items: [forked],
 		} = await tom.forkSandbox(source.id, { snapshotId: snapshot.id, wait: true });
 		expect(forked?.resources).toEqual(source.resources);
-		// Another size asked for: that size's machine, as its placement says.
+		// Another size asked for: that size's machine, as its placement says, on the snapshot's bigger disk.
 		const sized = await tom.createSandbox({ from: snapshot.id, size: "default", wait: true });
 		expect(sized.size).toBe("default");
-		expect(specOf(created, sized.id)).toMatchObject({ size: "default" });
-		expect(specOf(created, sized.id).shape).toBeUndefined();
+		expect(specOf(created, sized.id)).toMatchObject({
+			size: "default",
+			shape: { vcpus: 4, memoryMb: 2048, diskGb: source.resources?.diskGb },
+		});
 
 		// Forked live: its source's machine, whatever size it asks for, as a host copies the running machine.
 		const {

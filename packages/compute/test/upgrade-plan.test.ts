@@ -171,7 +171,7 @@ describe("an upgrade's plan", () => {
 		[
 			"a disk alone",
 			{ resources: { diskGb: 60 } },
-			{ size: "default", shape: { vcpus: 2, memoryMb: 4096, diskGb: 60 } },
+			{ size: "default", shape: { vcpus: 4, memoryMb: 2048, diskGb: 60 } },
 		],
 		[
 			"a size and its disk",

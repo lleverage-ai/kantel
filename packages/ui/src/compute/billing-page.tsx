@@ -16,17 +16,21 @@ import {
 	type BillingSummary,
 	type ComputeAccount,
 	costText,
+	memoryText,
 	type Plan,
 	priceText,
-	SANDBOX_SIZES,
-	sizeSpec,
+	type SandboxesSource,
+	type SandboxShapes,
+	shapeCentsPerHour,
 	usedShare,
 } from "./compute-model.ts";
-import { CapacityBar, computePage, messageOf, None, SectionHeading, TableFrame, table, td, th } from "./parts.tsx";
+import { CapacityBar, computePage, messageOf, SectionHeading, TableFrame, table, td, th } from "./parts.tsx";
 import { SettingsPageHeader } from "./settings-nav.tsx";
 
 export interface BillingPageProps {
 	readonly source: BillingSource;
+	/** What a microVM may be, and the rates: the table of what each size costs comes from these, as New sandbox's price does. */
+	readonly shapes?: SandboxesSource["shapes"];
 	readonly account: ComputeAccount;
 	/** A phone, inside Settings: the page's name is left to the selected link. */
 	readonly narrow?: boolean;
@@ -43,18 +47,18 @@ function listText(words: readonly string[]): string {
 	return `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
 }
 
-/** "Small, medium and large sizes". */
+/** "Small, default and large sizes". */
 function sizesText(plan: Plan): string {
-	const words = listText(plan.sizes.map((size) => sizeSpec(size).label.toLowerCase()));
+	const words = listText(plan.sizes);
 	return `${words.charAt(0).toUpperCase()}${words.slice(1)} ${plan.sizes.length === 1 ? "size" : "sizes"}`;
 }
 
 type NoticeState = { level: "info" | "error"; text: string };
 
-export function BillingPage({ source, account, now: fixedNow, narrow = false }: BillingPageProps) {
+export function BillingPage({ source, shapes: loadShapes, account, now: fixedNow, narrow = false }: BillingPageProps) {
 	const { state, reload } = useLoad(
-		() => Promise.all([source.summary(account.id), source.plans()] as const),
-		[source, account.id],
+		() => Promise.all([source.summary(account.id), source.plans(), loadShapes?.(account.id)] as const),
+		[source, account.id, loadShapes],
 	);
 	// The summary after a plan change, ahead of the next read.
 	const [changed, setChanged] = useState<BillingSummary>();
@@ -65,6 +69,7 @@ export function BillingPage({ source, account, now: fixedNow, narrow = false }: 
 	const loaded = state.status === "ready" ? state.value : undefined;
 	const summary = changed?.accountId === account.id ? changed : loaded?.[0];
 	const plans = loaded?.[1];
+	const shapes = loaded?.[2];
 
 	const switchTo = async (plan: Plan) => {
 		setSwitching(plan.id);
@@ -131,7 +136,7 @@ export function BillingPage({ source, account, now: fixedNow, narrow = false }: 
 					</section>
 				</>
 			)}
-			<SandboxRates />
+			{shapes === undefined ? null : <SandboxRates shapes={shapes} />}
 		</div>
 	);
 }
@@ -291,7 +296,9 @@ function PlanCard({
 	);
 }
 
-function SandboxRates() {
+/** What each size costs an hour; nothing where the deployment has set no rates or runs no microVMs. */
+function SandboxRates({ shapes }: { shapes: SandboxShapes }) {
+	if (shapes.rates === undefined || shapes.microvm.available === false) return null;
 	return (
 		<section className="flex min-w-0 flex-col gap-2" aria-label="Sandbox rates">
 			<SectionHeading title="Sandbox rates" />
@@ -318,14 +325,14 @@ function SandboxRates() {
 						</tr>
 					</thead>
 					<tbody>
-						{SANDBOX_SIZES.map((spec) => (
-							<tr key={spec.size}>
-								<td className={`${td} font-medium text-fg`}>{spec.label}</td>
-								<td className={`${td} text-right tabular-nums`}>{spec.vcpus}</td>
-								<td className={`${td} text-right tabular-nums`}>{spec.memoryGb} GB</td>
-								<td className={`${td} text-right tabular-nums`}>{spec.diskGb} GB</td>
+						{shapes.microvm.presets.map((preset) => (
+							<tr key={preset.name}>
+								<td className={`${td} font-medium text-fg`}>{preset.name}</td>
+								<td className={`${td} text-right tabular-nums`}>{preset.vcpus}</td>
+								<td className={`${td} text-right tabular-nums`}>{memoryText(preset.memoryMb)}</td>
+								<td className={`${td} text-right tabular-nums`}>{preset.diskGb} GB</td>
 								<td className={`${td} text-right tabular-nums`}>
-									{spec.centsPerHour === undefined ? <None /> : costText(spec.centsPerHour)}
+									{costText(shapeCentsPerHour(shapes, "microvm", preset) ?? 0)}
 								</td>
 							</tr>
 						))}
