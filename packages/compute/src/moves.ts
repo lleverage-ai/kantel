@@ -21,7 +21,7 @@ import type { SandboxClaim, SandboxClaims } from "./claims.ts";
 import type { Commands } from "./commands/commands.ts";
 import type { Egress } from "./egress/egress.ts";
 import type { EnvironmentSetup } from "./environments/environment-setup.ts";
-import { MOVED_ELSEWHERE } from "./hosts/evacuations.ts";
+import { MOVED_ELSEWHERE } from "./hosts/evacuation-outcomes.ts";
 import type { HostRegistry } from "./hosts/host-registry.ts";
 import { pooled } from "./hosts/pools.ts";
 import type { Idempotency } from "./idempotency.ts";
