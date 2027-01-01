@@ -85,7 +85,7 @@ export interface EgressDeliveryOptions {
 	readonly backend: SandboxBackend;
 	readonly now: () => number;
 	readonly work: Pick<GatewayWork, "atMost" | "closed" | "keepGoing">;
-	readonly records: Pick<SandboxRecords, "later" | "patchSandbox" | "undeleted">;
+	readonly records: Pick<SandboxRecords, "later" | "patchSandbox">;
 	/** Asks the deployment to wake at a time, for an update to be sent again. */
 	readonly wake: (at: number) => Promise<void>;
 	readonly resolver: Pick<EgressResolver, "egressFor" | "environmentsOf" | "resolved" | "signingStateToken">;
@@ -116,10 +116,6 @@ export interface EgressDelivery {
 	readonly deliveringSigning: { has(sandboxId: string): boolean };
 
 	// The sandboxes an environment is in.
-	sandboxesWith(
-		environment: Pick<StoredEnvironment, "id" | "accountId">,
-		account?: readonly StoredSandbox[],
-	): Promise<StoredSandbox[]>;
 	liveFrom(environment: Pick<StoredEnvironment, "id" | "accountId">): Promise<StoredSandbox[]>;
 
 	markSigningApplied(
@@ -132,7 +128,7 @@ export interface EgressDelivery {
 export function createEgressDelivery(options: EgressDeliveryOptions): EgressDelivery {
 	const { store, backend, now, wake } = options;
 	const { atMost, closed, keepGoing } = options.work;
-	const { later, patchSandbox, undeleted } = options.records;
+	const { later, patchSandbox } = options.records;
 	const { egressFor, environmentsOf, resolved, signingStateToken } = options.resolver;
 	const { enforceStop, unenforceable } = options.enforcement;
 
@@ -244,21 +240,11 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 		return { push, delivering };
 	}
 
-	/**
-	 * The sandboxes that have an environment, but deleted ones. Environments and their sandboxes share an account:
-	 * `account`, the account's sandboxes as `undeleted` read them, when the caller has them already.
-	 */
-	const sandboxesWith = async (
-		environment: Pick<StoredEnvironment, "id" | "accountId">,
-		account?: readonly StoredSandbox[],
-	) =>
-		(account ?? (await undeleted({ accountId: environment.accountId }))).filter(
-			(sandbox) => sandbox.state !== "deleted" && environmentIdsOf(sandbox).includes(environment.id),
-		);
-
 	/** The sandboxes with an environment that a change to its policy is for now (`MAY_RUN_STATES`). */
 	const liveFrom = async (environment: Pick<StoredEnvironment, "id" | "accountId">) =>
-		sandboxesWith(environment, await liveIn(store, environment.accountId));
+		(await liveIn(store, environment.accountId)).filter(
+			(sandbox) => sandbox.state !== "deleted" && environmentIdsOf(sandbox).includes(environment.id),
+		);
 
 	/** Records that a sandbox's backend took its signing config at `version` / `state`: `signingApplied` only moves on. */
 	const markSigningApplied = (sandboxId: string, version: number | undefined, state: string | undefined) =>
@@ -396,7 +382,6 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 		deliverSigning,
 		delivering: egress.delivering,
 		deliveringSigning: signing.delivering,
-		sandboxesWith,
 		liveFrom,
 		markSigningApplied,
 	};
