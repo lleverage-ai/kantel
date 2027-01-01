@@ -138,6 +138,28 @@ function behaves(open: () => Promise<RelayStore>) {
 		await tickets.sweep(grant.expiresAt + 61 * 60_000);
 		expect(await store.getTicket(id)).toBeUndefined();
 	});
+
+	it("removes an exposure as it was read, never the one that has its name since", async () => {
+		const store = await open();
+		const named = { sandboxId: "sbx_1", port: 3000, label: "3000-calm-plover", createdAt: 1 };
+		const other = { ...named, port: 8080, label: "8080-calm-plover" };
+		for (const [was, now] of [
+			[named, { ...named, createdAt: 2 }],
+			[
+				{ ...named, tokenHash: "a" },
+				{ ...named, tokenHash: "b" },
+			],
+			[{ ...named, tokenHash: "a" }, named],
+		]) {
+			if (was === undefined || now === undefined) throw new Error("No exposures");
+			await store.putExposure(other);
+			await store.putExposure(now);
+			await store.removeExposure(was);
+			expect(await store.getExposure(now.label)).toEqual(now);
+			await store.removeExposure(now);
+			expect(await store.exposuresOf("sbx_1")).toEqual([other]);
+		}
+	});
 }
 
 describe("tunnel tickets in memory", () => {

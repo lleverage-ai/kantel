@@ -52,6 +52,8 @@ export interface RelayStore {
 	exposuresOf(sandboxId: string): Promise<ExposureRecord[]>;
 	/** Removes a sandbox's exposures of `port`, or all of them without one. */
 	removeExposures(sandboxId: string, port?: number): Promise<void>;
+	/** Removes this very exposure, as it was read: one with its label made since stays. */
+	removeExposure(exposure: ExposureRecord): Promise<void>;
 }
 
 /** The relay's state in memory: for a gateway with no database, and tests. */
@@ -85,6 +87,10 @@ export function createMemoryRelayStore(): RelayStore {
 			for (const [label, exposure] of exposures) {
 				if (exposure.sandboxId === sandboxId && (port === undefined || exposure.port === port)) exposures.delete(label);
 			}
+		},
+		async removeExposure({ label, createdAt, tokenHash }) {
+			const there = exposures.get(label);
+			if (there?.createdAt === createdAt && there.tokenHash === tokenHash) exposures.delete(label);
 		},
 	};
 }
@@ -222,6 +228,12 @@ export function createSqlRelayStore(driver: SqlDriver): RelayStore {
 			} else {
 				await driver.query("DELETE FROM compute_port_exposures WHERE sandbox_id = ? AND port = ?", [sandboxId, port]);
 			}
+		},
+		async removeExposure({ label, createdAt, tokenHash }) {
+			await driver.query(
+				"DELETE FROM compute_port_exposures WHERE label = ? AND created_at = ? AND COALESCE(token_hash, '') = ?",
+				[label, createdAt, tokenHash ?? ""],
+			);
 		},
 	};
 }

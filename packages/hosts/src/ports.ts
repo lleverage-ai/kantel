@@ -141,6 +141,11 @@ export interface PortRouter {
 	 * are (their name, token and grantee), as a resume keeps the ports the compute API still lists.
 	 */
 	forget(sandboxId: string, keep?: readonly number[]): Promise<void>;
+	/**
+	 * Reads the ports a sandbox has exposed now, for what it answers to end later: those alone, so one exposed since, the
+	 * same port again included, stays.
+	 */
+	endingThese(sandboxId: string): Promise<() => Promise<void>>;
 	/** The gate alone, for whoever passes the request on (`passPort`): what it answers itself, or where it goes. */
 	admit(request: Request): Promise<PortPassage | Response | undefined>;
 	/** The port's answer to a request `admit` let in. */
@@ -416,6 +421,12 @@ export function createPortRouter(options: PortRouterOptions): PortRouter {
 			for (const exposure of await store.exposuresOf(sandboxId)) {
 				if (!keep.includes(exposure.port)) await store.removeExposures(sandboxId, exposure.port);
 			}
+		},
+		async endingThese(sandboxId) {
+			const had = await store.exposuresOf(sandboxId);
+			return async () => {
+				for (const exposure of had) await store.removeExposure(exposure);
+			};
 		},
 		admit,
 		pass,
