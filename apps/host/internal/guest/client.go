@@ -98,9 +98,32 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader, ou
 	}
 	if out != nil {
 		defer res.Body.Close()
-		return res, json.NewDecoder(res.Body).Decode(out)
+		return res, json.NewDecoder(answer(res)).Decode(out)
 	}
 	return res, nil
+}
+
+// maxAnswer is the most that is read of an answer the host holds whole. The longest an agent gives are a command's output
+// and a file's part, a few MiB; a guest's own programs may have taken its agent's place, and answer without end.
+const maxAnswer = 64 << 20
+
+var errAnswerTooLong = fmt.Errorf("guest agent: an answer over %d MiB", maxAnswer>>20)
+
+// answer is res's body to be read whole: one longer than maxAnswer fails once that much has come.
+func answer(res *http.Response) io.Reader { return &bounded{from: res.Body, left: maxAnswer} }
+
+type bounded struct {
+	from io.Reader
+	left int
+}
+
+func (b *bounded) Read(p []byte) (int, error) {
+	if b.left == 0 {
+		return 0, errAnswerTooLong
+	}
+	n, err := b.from.Read(p[:min(len(p), b.left)])
+	b.left -= n
+	return n, err
 }
 
 // maxRefusal is the most that is read of a refusal: a guest's own words, which may be anything.
@@ -365,7 +388,7 @@ func (c *Client) ReadFile(ctx context.Context, path string, offset, length int64
 	mode, _ := strconv.ParseUint(res.Header.Get("x-file-mode"), 8, 32)
 	read := proto.FileRead{Mode: uint32(mode), Revision: res.Header.Get("x-file-revision")}
 	if length <= 0 {
-		read.Data, err = io.ReadAll(res.Body)
+		read.Data, err = io.ReadAll(answer(res))
 		read.Size = int64(len(read.Data))
 		return read, err
 	}
@@ -411,8 +434,7 @@ func (c *Client) WriteFile(ctx context.Context, path string, data []byte, mode u
 	}
 	defer res.Body.Close()
 	if res.StatusCode >= 300 {
-		raw, _ := io.ReadAll(res.Body)
-		return &apiError{Status: res.StatusCode, Message: strings.TrimSpace(string(raw))}
+		return refusal(res)
 	}
 	return nil
 }
@@ -466,7 +488,7 @@ func (c *Client) WriteFileStream(ctx context.Context, path string, r io.Reader, 
 	var out struct {
 		Size int64 `json:"size"`
 	}
-	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+	if err := json.NewDecoder(answer(res)).Decode(&out); err != nil {
 		return 0, fmt.Errorf("guest agent: a write's answer: %w", err)
 	}
 	return out.Size, nil
@@ -665,7 +687,7 @@ func (c *Client) WatchCommand(ctx context.Context, id string, wait time.Duration
 		return ExecStatus{}, err
 	}
 	defer res.Body.Close()
-	for lines := json.NewDecoder(res.Body); ; {
+	for lines := json.NewDecoder(answer(res)); ; {
 		var line struct {
 			ExecStatus
 			More *ExecMore `json:"more"`
@@ -726,7 +748,7 @@ func (c *Client) WritePart(ctx context.Context, path, upload string, offset int6
 	var out struct {
 		Size int64 `json:"size"`
 	}
-	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+	if err := json.NewDecoder(answer(res)).Decode(&out); err != nil {
 		return 0, fmt.Errorf("guest agent: a part's answer: %w", err)
 	}
 	return out.Size, nil
