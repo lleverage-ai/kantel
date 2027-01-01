@@ -17,7 +17,7 @@ type largeTier struct {
 
 func (largeTier) HasSnapshot(string) (bool, error) { return true, nil }
 
-func (l largeTier) SnapshotRead(_, _ string, most int64) ([]byte, int64, error) {
+func (l largeTier) SnapshotRead(_ context.Context, _, _ string, most int64) ([]byte, int64, error) {
 	if l.size > most {
 		return nil, l.size, nil
 	}

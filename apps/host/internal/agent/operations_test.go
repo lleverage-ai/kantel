@@ -92,7 +92,8 @@ func (l *linked) send(m proto.Message, params any) {
 
 func (l *linked) result() proto.Message {
 	l.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// Long enough for an answer of the most a message holds, with the race detector on a busy machine.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	for {
 		_, raw, err := l.c.Read(ctx)

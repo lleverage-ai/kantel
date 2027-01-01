@@ -18,7 +18,7 @@ func (f *wholeTier) ListFiles(context.Context, proto.FileParams) (proto.FileList
 	return proto.FileList{Entries: f.entries}, nil
 }
 func (f *wholeTier) HasSnapshot(string) (bool, error) { return true, nil }
-func (f *wholeTier) SnapshotFiles(string, string) ([]proto.FileEntry, error) {
+func (f *wholeTier) SnapshotFiles(context.Context, string, string) ([]proto.FileEntry, error) {
 	return f.entries, nil
 }
 

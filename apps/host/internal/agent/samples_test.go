@@ -37,7 +37,7 @@ func (sampledTier) HasSnapshot(string) (bool, error)                          { 
 func (t sampledTier) MeasuredSnapshots(string) ([]proto.SnapshotInfo, []proto.SharedBytes) {
 	return t.listed.Snapshots, t.listed.Shared
 }
-func (sampledTier) SnapshotRead(string, string, int64) ([]byte, int64, error) {
+func (sampledTier) SnapshotRead(context.Context, string, string, int64) ([]byte, int64, error) {
 	return []byte("part"), 4, nil
 }
 
