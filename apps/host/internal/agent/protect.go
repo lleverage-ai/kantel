@@ -599,6 +599,22 @@ func (h *Host) inheritedEgress(t Tier, sourceID string) (*proto.Egress, error) {
 	return &out, nil
 }
 
+// trustSaysAtMost is the most a guest may send while it is changed to trust other certificates. A trust store's own
+// rebuilding prints a line or so for each certificate.
+const trustSaysAtMost = 1 << 20
+
+var errSaysTooMuch = fmt.Errorf("its guest sent over %d bytes as it changed which certificates it trusts", trustSaysAtMost)
+
+// awaited is a text looked for in output that comes in pieces, of which it keeps only what may yet be the text's start.
+type awaited struct{ text, start string }
+
+// in is whether the text has come whole, with piece.
+func (a *awaited) in(piece string) bool {
+	seen := a.start + piece
+	a.start = strings.Clone(seen[max(0, len(seen)-len(a.text)+1):])
+	return strings.Contains(seen, a.text)
+}
+
 // trustSetter is a tier whose guests' own agents set what they trust (the microVM tier). One whose agent can't yet is
 // unsupported, with nothing done.
 type trustSetter interface {
@@ -620,8 +636,11 @@ func trustInGuest(ctx context.Context, t Tier, sandboxID, certPEM string, truste
 	if certPEM == "" {
 		what = "remove"
 	}
-	// Only what it printed until it said so, and the end of what it complained of.
-	var printed, complained string
+	ctx, end := context.WithCancelCause(ctx)
+	defer end(nil)
+	said, sent := awaited{text: guest.EgressCATrusted}, 0
+	// Only the end of what it complained of.
+	var complained string
 	res, err := t.Exec(ctx, proto.ExecParams{
 		SandboxID:  sandboxID,
 		Argv:       []string{"/bin/sh", "-c", guest.EgressCAScript(), "sh", what, guest.EgressCAFile, guest.SystemCABundle, guest.EgressCARecord},
@@ -634,16 +653,20 @@ func trustInGuest(ctx context.Context, t Tier, sandboxID, certPEM string, truste
 		// Each piece is in base64, as a command's output is sent.
 		out, _ := base64.StdEncoding.DecodeString(stdout)
 		complaint, _ := base64.StdEncoding.DecodeString(stderr)
-		complained += string(complaint)
-		complained = complained[max(0, len(complained)-1000):]
-		if trusted == nil {
+		if sent += len(out) + len(complaint); sent > trustSaysAtMost {
+			end(errSaysTooMuch)
 			return
 		}
-		if printed += string(out); strings.Contains(printed, guest.EgressCATrusted) {
+		complained += string(complaint)
+		complained = complained[max(0, len(complained)-1000):]
+		if trusted != nil && said.in(string(out)) {
 			trusted()
 			trusted = nil
 		}
 	})
+	if context.Cause(ctx) == errSaysTooMuch {
+		return errSaysTooMuch
+	}
 	if err != nil {
 		return err
 	}

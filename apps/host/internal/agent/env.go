@@ -160,10 +160,15 @@ const fencedWriteTimeout = 2 * time.Minute
 // within endedAdmissionsKept, or never will.
 const fencesKept = 24*time.Hour + endedAdmissionsKept
 
+// fencesSweptEvery is how often the fences no write has asked for in fencesKept are looked for, all of them each time.
+const fencesSweptEvery = time.Hour
+
 // writeFences are the fences of the paths lately written with one, by sandbox and path.
 type writeFences struct {
 	mu     sync.Mutex
 	byPath map[string]*fence
+	// swept is when those past fencesKept were last let go of.
+	swept time.Time
 }
 
 // fence is one sandbox path's highest set-up fence taken, and the lock its fenced writes are made under.
@@ -174,13 +179,16 @@ type fence struct {
 	asked time.Time
 }
 
-// of is the fence of a sandbox's path. One that no write has asked for in fencesKept is let go of, its sandbox
-// here or not: no write is under way with it, nor is an older one still to come.
+// of is the fence of a sandbox's path. One that no write has asked for in fencesKept is let go of in time
+// (fencesSweptEvery), its sandbox here or not: no write is under way with it, nor is an older one still to come.
 func (w *writeFences) of(sandboxID, path string) *fence {
 	now := time.Now()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	maps.DeleteFunc(w.byPath, func(_ string, f *fence) bool { return now.Sub(f.asked) > fencesKept })
+	if now.Sub(w.swept) > fencesSweptEvery {
+		maps.DeleteFunc(w.byPath, func(_ string, f *fence) bool { return now.Sub(f.asked) > fencesKept })
+		w.swept = now
+	}
 	if w.byPath == nil {
 		w.byPath = map[string]*fence{}
 	}

@@ -169,6 +169,7 @@ func New(cfg Config) (*Manager, error) {
 		}
 		// An isolate keeps nothing in memory, so a sandbox that was running is running again: its next command
 		// loads it.
+		m.info(s)
 		m.sandboxes[s.meta.ID] = s
 	}
 	go m.reap()

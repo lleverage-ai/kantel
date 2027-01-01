@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/microvm"
@@ -437,32 +438,55 @@ func (h *Host) change(ctx context.Context, sandboxID string, onEvent func(proto.
 
 // changeEgress is sandbox.egress. It is answered once the guest's programs trust its certificates: what is left then, its
 // trust store built again, no request waits for, and the host sees to it (finishInGuest). Whose change has them installed
-// makes no difference.
+// makes no difference. A call that ends before then leaves the change, and its guest's trust, to be finished all the same.
 func (h *Host) changeEgress(ctx context.Context, p proto.ResumeParams, onEvent func(proto.Event)) (any, error) {
-	trusted, all := make(chan struct{}), make(chan error, 1)
-	defer h.stopAwaiting(p.SandboxID, trusted)
+	say, answered := untilAnswered(onEvent)
+	defer answered()
+	trusted, all, left := make(chan struct{}), make(chan error), make(chan struct{})
+	defer close(left)
 	go func() {
-		_, err := h.change(ctx, p.SandboxID, onEvent, h.trustStep(), func(t Tier, tier string) (bool, error) {
+		_, err := h.change(ctx, p.SandboxID, say, h.trustStep(), func(t Tier, tier string) (bool, error) {
 			untold, err := h.setEgress(t, tier, p)
 			if err == nil && untold {
 				h.awaitTrust(p.SandboxID, trusted)
 			}
 			return untold, err
 		})
+		h.stopAwaiting(p.SandboxID, trusted)
 		select {
-		case <-trusted:
+		case all <- err:
+		case <-left:
 			if err != nil {
 				h.logf("sandbox %s: %v", p.SandboxID, err)
 			}
-		default:
 		}
-		all <- err
 	}()
 	select {
 	case <-trusted:
 		return done(nil)
 	case err := <-all:
 		return done(err)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// untilAnswered is onEvent for a call whose work may go on past its answer: what say is given once answered has been
+// called goes nowhere, as nothing of a call may follow its answer.
+func untilAnswered(onEvent func(proto.Event)) (say func(proto.Event), answered func()) {
+	var mu sync.Mutex
+	over := onEvent == nil
+	say = func(e proto.Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !over {
+			onEvent(e)
+		}
+	}
+	return say, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		over = true
 	}
 }
 

@@ -135,6 +135,19 @@ func (m *Manager) info(s *sandbox) proto.SandboxInfo {
 	return info
 }
 
+// stateNow is the sandbox's state; of one an operation holds, as it was last seen (List), not waited for, so a caller may
+// hold the manager's lock.
+func (s *sandbox) stateNow() string {
+	if s.mu.TryLock() {
+		defer s.mu.Unlock()
+		return s.meta.State
+	}
+	if seen := s.seen.Load(); seen != nil {
+		return seen.State
+	}
+	return ""
+}
+
 func (m *Manager) emit(s *sandbox) {
 	if m.cfg.Events != nil {
 		m.cfg.Events(m.info(s))
@@ -443,7 +456,7 @@ func (m *Manager) Usage() (memoryMiB int64, running int, stopped int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, s := range m.sandboxes {
-		switch s.meta.State {
+		switch s.stateNow() {
 		case proto.StateRunning:
 			running++
 		case proto.StateStopped:
