@@ -275,7 +275,7 @@ export function useSandboxMenu(
 					noteRunAsked(box.id);
 					await source.remove(box.id);
 					onChange(null, box.id);
-					onNotice({ level: "info", text: `Deleted ${box.name} and its snapshots.` });
+					onNotice({ level: "info", text: `Deleted ${box.name}.` });
 				}}
 			/>
 			{save === undefined ? null : (

@@ -85,7 +85,7 @@ func listCommand() *cli.Command {
 				if on, ok := c.Str("on"); ok {
 					command = append(command, "--on", ShellQuote(on))
 				}
-				return SandboxTable(c, page.Items) + More(page.NextCursor, strings.Join(command, " "))
+				return SandboxTable(c, page.Items) + More(c, page.NextCursor, strings.Join(command, " "))
 			})
 			if !all && !c.JSON && page.NextCursor == nil {
 				if note := notShown(waitAll, page.Items); note != "" {

@@ -78,7 +78,7 @@ function MakeOne({ onNew, login }: { onNew: (() => void) | undefined; login: str
 			)}
 			<CliSetup login={login} next={onNew === undefined ? undefined : "kantel new"} />
 			<p className="m-0 text-sm text-muted">
-				<Command>kantel init</Command> teaches a project's coding agents to use Kantel.
+				<Command>kantel agent setup</Command> teaches a project's coding agents to use Kantel.
 			</p>
 		</>
 	);
@@ -116,8 +116,7 @@ export function FirstRun({ addHost, onNew, ownHostHref, cliLogin, now }: FirstRu
 						{addHost.done ? (
 							<Step n={1} state="done" title="Add a host" />
 						) : (
-							// Named for what there is to do: the address first, while hosts can't reach the console.
-							<Step n={1} state="current" title={blocked ? "Give hosts an address" : "Add a host"}>
+							<Step n={1} state="current" title="Add a host">
 								{blocked ? null : (
 									<p className="m-0 text-sm text-muted">
 										Run this on the host. It dials out, so it needs no open ports.

@@ -316,7 +316,7 @@ Also: `kantel sandbox resume`.
 
 ### kantel recover
 
-Restart the machine of a sandbox that is stuck or in error.
+Restart a sandbox that isn't answering or that resume couldn't start: its files stay, its memory goes.
 
 ```sh
 kantel recover <sandbox…> [flags]
@@ -327,6 +327,11 @@ Also: `kantel sandbox recover`.
 | Flag | What it does |
 | --- | --- |
 | `--no-wait` | Answer at once rather than once it runs |
+
+```sh
+# Restart one that stopped answering (one in error: try kantel resume first, which keeps its memory)
+kantel recover sbx_4kq9x2mt
+```
 
 ### kantel restart
 

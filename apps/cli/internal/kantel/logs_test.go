@@ -254,4 +254,11 @@ func TestQuotesTheCommandsItGives(t *testing.T) {
 		},
 	}})
 	contains(t, "events keep their filters", r.Stdout, "More: kantel events --sandbox sbx_test1 --type sandbox.error --cursor c2")
+	r = run(t, []string{"snapshot", "list", "--saved", "--account", "my org"}, opts{routes: routes{
+		"GET /v1/accounts": func(call) any {
+			return map[string]any{"items": []any{withFields(acmeAccount, map[string]any{"name": "my org"})}}
+		},
+		"GET /v1/snapshots": func(call) any { return map[string]any{"items": []any{savedSnapshot}, "nextCursor": "c2"} },
+	}})
+	contains(t, "and the account asked for", r.Stdout, "More: kantel snapshot list --saved --account 'my org' --cursor c2")
 }

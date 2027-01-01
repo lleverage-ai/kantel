@@ -18,15 +18,23 @@ A coding agent on your machine can do its risky or heavy work in a Kantel sandbo
 
 You set it up once: a key for the agent, the MCP server or the skill, and a few lines in `AGENTS.md`.
 
-## The quick way: kantel init
+## The quick way: kantel agent setup
 
 With the [`kantel` command](/tools/cli/) installed and signed in (`kantel login`), run this in your project:
+
+```sh
+kantel agent setup
+```
+
+It finds the coding agents on this computer (Claude Code, Codex, pi and Cursor) and sets up the project for each: Kantel's block in `AGENTS.md` or `CLAUDE.md`, the `kantel` skill, and Kantel's [MCP server](/tools/mcp-server/) where the agent takes one. `--dry-run` shows every file and command first, `--global` does it for all your projects, and it asks before it changes anything outside this one. The agent uses your sign-in unless you give it a key of its own, as in step 1, which is safer: the `agent` preset can't delete sandboxes or change your account.
+
+For the skill and the block alone, without MCP:
 
 ```sh
 kantel init
 ```
 
-It adds Kantel's block to `AGENTS.md` and `CLAUDE.md` and installs a `kantel` skill in `.agents/skills/` (Codex and pi) and `.claude/skills/` (Claude Code). The agent then makes sandboxes, runs commands, pushes your code and follows servers with the same `kantel` commands you use. `kantel init --global` puts the skill under your home for every project instead. The agent uses your sign-in unless you give it a key of its own, as in step 1, which is safer: the `agent` preset can't delete sandboxes or change your account. The steps below set up MCP or a `curl`-only skill instead.
+It adds Kantel's block to `AGENTS.md` and `CLAUDE.md` and installs a `kantel` skill in `.agents/skills/` (Codex and pi) and `.claude/skills/` (Claude Code). The agent then makes sandboxes, runs commands, pushes your code and follows servers with the same `kantel` commands you use. `kantel init --global` puts the skill under your home for every project instead. The steps below do each part by hand.
 
 ## 1. Give the agent a key
 
