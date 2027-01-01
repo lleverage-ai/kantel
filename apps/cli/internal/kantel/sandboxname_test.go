@@ -259,11 +259,11 @@ func TestLooksSeveralNamesUpSideBySide(t *testing.T) {
 	for i := range 20 {
 		name := fmt.Sprintf("box-%02d", i)
 		args = append(args, name)
-		routed["POST /v1/sandboxes/sbx_"+name+"/stop"] = func(call) any { return sandbox(map[string]any{"id": "sbx_" + name, "name": name}) }
+		routed["POST /v1/sandboxes/sbx_"+name+"/stop"] = func(call) any { return sandbox(map[string]any{"id": "sbx_" + name, "name": name, "state": "stopped"}) }
 	}
 	r := run(t, args, opts{routes: routed})
 	eq(t, "exit", r.Code, 0)
-	contains(t, "in order", r.Stdout, "sbx_box-00 (box-00) running\nsbx_box-01 (box-01) running\n")
+	contains(t, "in order", r.Stdout, "sbx_box-00 (box-00) stopped\nsbx_box-01 (box-01) stopped\n")
 	if most < 2 || most > 8 {
 		t.Errorf("%d lookups at once, want 2 to 8", most)
 	}

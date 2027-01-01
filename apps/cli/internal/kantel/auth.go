@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -454,7 +453,7 @@ func runLogin(c *cli.Context) error {
 		key, _ = c.Str("api-key")
 	}
 	if key == "" && c.Bool("key-stdin") {
-		raw, err := io.ReadAll(c.IO.Stdin)
+		raw, err := readStdin(c)
 		if err != nil {
 			return err
 		}
