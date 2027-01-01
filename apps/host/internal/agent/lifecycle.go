@@ -210,6 +210,7 @@ func (h *Host) bootEgress(t Tier, name string, p proto.ResumeParams) (proto.Resu
 		return p, err
 	}
 	p.Egress = withRevision(p.Egress, revision)
+	h.noteGiven(t, name, p.SandboxID)
 	if !states {
 		p.Egress = nil
 	} else if p.Egress == nil {
@@ -311,6 +312,7 @@ func (h *Host) forkSandbox(ctx context.Context, p proto.ForkParams) (_ any, err 
 	if err != nil {
 		return nil, err
 	}
+	h.noteForked(t, name, p)
 	return info, nil
 }
 
@@ -444,7 +446,7 @@ func (h *Host) forgetHeld(id string) {
 	h.forgetSecrets(id)
 	h.forgetSigning(id)
 	if h.cas != nil {
-		_ = h.cas.Forget(id)
+		_ = h.cas.Drop(id)
 	}
 	h.runs.forget(id)
 }

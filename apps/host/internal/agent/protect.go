@@ -18,6 +18,7 @@ import (
 	"github.com/lleverage-ai/kantel/apps/host/internal/egress"
 	"github.com/lleverage-ai/kantel/apps/host/internal/egress/protect"
 	"github.com/lleverage-ai/kantel/apps/host/internal/fsutil"
+	"github.com/lleverage-ai/kantel/apps/host/internal/guest"
 	"github.com/lleverage-ai/kantel/apps/host/internal/isolate"
 	"github.com/lleverage-ai/kantel/apps/host/internal/microvm"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
@@ -183,9 +184,6 @@ func (h *Host) forgetSecrets(sandboxID string) {
 }
 
 // --- the sandbox's CA -----------------------------------------------------------------------------------------------
-
-// caFile is where the guest agent installs Egress.CACert, and where a running guest gets a new one.
-const caFile = "/usr/local/share/ca-certificates/kantel-egress.crt"
 
 // prepareEgress gives a microVM sandbox's egress its interception CA: when it intercepts any host, the CA's
 // certificate goes after the upstream's in CACert, which the guest agent installs at create, start, resume and fork.
@@ -596,23 +594,16 @@ func (h *Host) inheritedEgress(t Tier, sourceID string) (*proto.Egress, error) {
 	return &out, nil
 }
 
-// caBundle is the trust store a guest's programs read.
-const caBundle = "/etc/ssl/certs/ca-certificates.crt"
-
-// installCAScript installs the certificate on its stdin at file, and has what programs read, bundle, hold it at once:
-// update-ca-certificates takes a second or more to build that again, and the proxy intercepts already. An image without
-// that tool (busybox) has only the bundle.
-func installCAScript(file, bundle string) string {
-	return "set -e; mkdir -p " + filepath.Dir(file) + " " + filepath.Dir(bundle) + "; cat > " + file + "; " +
-		"{ echo; cat " + file + "; echo; } >> " + bundle + "; " +
-		"if command -v update-ca-certificates >/dev/null; then update-ca-certificates; fi"
-}
-
-// installCA puts a new CA into a running guest's trust store, as the guest agent does with an identity's CACert.
-func installCA(ctx context.Context, t Tier, sandboxID, certPEM string) error {
+// trustInGuest has a running guest trust certPEM and no other certificate of Kantel's, as the guest agent does at a boot;
+// "" is none.
+func trustInGuest(ctx context.Context, t Tier, sandboxID, certPEM string) error {
+	what := "install"
+	if certPEM == "" {
+		what = "remove"
+	}
 	res, err := t.Exec(ctx, proto.ExecParams{
 		SandboxID: sandboxID,
-		Argv:      []string{"/bin/sh", "-c", installCAScript(caFile, caBundle)},
+		Argv:      []string{"/bin/sh", "-c", guest.EgressCAScript(), "sh", what, guest.EgressCAFile, guest.SystemCABundle},
 		User:      "root",
 		Stdin:     base64.StdEncoding.EncodeToString([]byte(certPEM)),
 		TimeoutMs: 60_000,
@@ -621,13 +612,42 @@ func installCA(ctx context.Context, t Tier, sandboxID, certPEM string) error {
 		return err
 	}
 	if res.ExitCode != 0 {
-		return fmt.Errorf("installing it exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+		return fmt.Errorf("its guest exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
 	}
 	return nil
 }
 
-// setEgress is sandbox.egress: the new rules, and for a running microVM that intercepts, its CA installed in the
-// guest until that is confirmed. The caller holds the sandbox's lifecycle lock.
+// noteGiven records, before a microVM's egress changes, that its guest was given the certificates of the one it has: they
+// are to be taken out of it should the next have others, or none.
+func (h *Host) noteGiven(t Tier, tier, sandboxID string) {
+	h.noteGivenAs(t, tier, sandboxID, sandboxID)
+}
+
+// noteForked records that a fork's disk has what its source's guest was given.
+func (h *Host) noteForked(t Tier, tier string, p proto.ForkParams) {
+	h.noteGivenAs(t, tier, p.SandboxID, p.NewID)
+}
+
+func (h *Host) noteGivenAs(t Tier, tier, givenID, sandboxID string) {
+	if h.cas == nil || tier != microvm.Tier {
+		return
+	}
+	if h.cas.Holds(givenID, "") {
+		r, ok := t.(egressReader)
+		if !ok {
+			return
+		}
+		if e, err := r.EgressOf(givenID); err != nil || e == nil || e.CACert == "" {
+			return
+		}
+	}
+	if err := h.cas.MarkGiven(sandboxID); err != nil {
+		h.logf("what sandbox %s's guest trusts: %v", sandboxID, err)
+	}
+}
+
+// setEgress is sandbox.egress: the new rules, and a running microVM's guest made to trust that egress's certificates and
+// no earlier ones, until that is confirmed. The caller holds the sandbox's lifecycle lock.
 func (h *Host) setEgress(ctx context.Context, t Tier, tier string, p proto.ResumeParams) error {
 	revision := revisionOf(p)
 	if ok, err := h.orderEgress(t, p.SandboxID, revision); err != nil || !ok {
@@ -635,6 +655,7 @@ func (h *Host) setEgress(ctx context.Context, t Tier, tier string, p proto.Resum
 		return err
 	}
 	p.Egress = withRevision(p.Egress, revision)
+	h.noteGiven(t, tier, p.SandboxID)
 	if p.Egress == nil && h.cas != nil {
 		// The host's default egress intercepts nothing.
 		_ = h.cas.Forget(p.SandboxID)
@@ -647,26 +668,28 @@ func (h *Host) setEgress(ctx context.Context, t Tier, tier string, p proto.Resum
 	if err := t.SetEgress(p.SandboxID, e); err != nil {
 		return err
 	}
-	// The same revision again still goes (it retries a CA install that failed).
-	if e == nil || h.cas == nil || tier != microvm.Tier {
+	if h.cas == nil || tier != microvm.Tier {
 		return nil
 	}
-	ca, err := h.cas.Get(p.SandboxID)
-	if err != nil || h.cas.Installed(p.SandboxID) {
-		// No CA (nothing intercepted), or the guest already trusts this one.
+	want := ""
+	if e != nil {
+		want = e.CACert
+	}
+	// The same revision again still goes: it retries a change of the guest's trust that failed.
+	if h.cas.Holds(p.SandboxID, want) {
 		return nil
 	}
 	info, err := t.Get(p.SandboxID)
 	if err != nil || info.State != proto.StateRunning {
-		// A stopped sandbox gets the certificate with its identity when it starts again.
+		// A stopped sandbox's guest sees to it when it starts again.
 		return nil
 	}
-	// Not confirmed yet (new, or an install that failed): the guest agent's own install at boot isn't checked, so
-	// this one is, and a failure leaves it to be tried again by the next update.
-	if err := installCA(ctx, t, p.SandboxID, e.CACert); err != nil {
-		return fmt.Errorf("the egress changed, but the sandbox's new egress certificate couldn't be installed: %w", err)
+	// Not confirmed yet (new, or a change that failed): the guest agent's own at a boot isn't checked, so this one is, and
+	// a failure leaves it to be tried again by the next update.
+	if err := trustInGuest(ctx, t, p.SandboxID, want); err != nil {
+		return fmt.Errorf("the egress changed, but which egress certificates the sandbox trusts couldn't be: %w", err)
 	}
-	return h.cas.MarkInstalled(p.SandboxID, ca)
+	return h.cas.MarkHeld(p.SandboxID, want)
 }
 
 // --- one lifecycle change at a time per sandbox ---------------------------------------------------------------------
