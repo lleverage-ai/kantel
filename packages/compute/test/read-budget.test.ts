@@ -39,6 +39,7 @@ import { ROLLUP_MS, USAGE_INTERVAL_MS } from "../src/usage-series.ts";
 import { createWebhookDispatcher, newWebhookSecret } from "../src/webhooks.ts";
 import { fakeGithub, testPem } from "./github-runners-fixture.ts";
 import { setup } from "./service-fixture.ts";
+import { sizedBackend } from "./snapshot-fixture.ts";
 import { streaming } from "./streaming.ts";
 import { whole } from "./whole.ts";
 
@@ -141,6 +142,42 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			expect((await spent(list)).statements).toBe(listed.statements);
 			const lost = (await list()).items.filter(({ id }) => id !== box.id);
 			expect(lost.map(({ nextStep }) => nextStep)).toEqual(Array(30).fill("delete"));
+		},
+	);
+
+	it.each([nodeSqliteDatabase, pgliteDatabase])(
+		"sizes a save by the files it shares in as many statements however many snapshots share them ($name)",
+		async (kind) => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const counter = countingDriver(database.driver);
+			const store = createSqlComputeStore(counter.driver);
+			const { backend, next } = sizedBackend();
+			const { tom } = setup(backend, { store, now: () => NOW });
+			const box = await tom.createSandbox({ autoStopMinutes: null, wait: true });
+			for (let at = 0; at < 60; at++) {
+				const { id: sandboxId, accountId } = box;
+				const snapshot = { id: `snap_${at}`, ref: `ref_${at}`, accountId, sandboxId, state: "ready", createdAt: at };
+				await store.snapshots.put({ ...snapshot, kind: "automatic" } as StoredSnapshot);
+			}
+			const save = async (name: string, sharing: number) => {
+				const others = Array.from({ length: sharing }, (_, at) => `ref_${at}`);
+				Object.assign(next, { bytes: 100, unique: 10 });
+				// Each other snapshot shares a file with the save, and one file is no other's with a record.
+				next.shared = (ref) => [
+					...others.map((other) => ({ refs: [ref, other], bytes: 2 })),
+					{ refs: [ref, "ref_unrecorded"], bytes: 5 },
+				];
+				counter.reset();
+				const { sizeBytes } = await tom.saveSnapshot({ name, sandboxId: box.id });
+				return { sizeBytes, statements: counter.stats().statements };
+			};
+			const few = await save("few", 1);
+			const many = await save("many", 60);
+			// What it shares counts for it, the one saved.
+			expect([few.sizeBytes, many.sizeBytes]).toEqual([17, 135]);
+			expect(many.statements).toBe(few.statements);
 		},
 	);
 
