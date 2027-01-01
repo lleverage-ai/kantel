@@ -150,6 +150,35 @@ describe("the control plane reset under a held link", () => {
 		expect(host.closedWith).toBeUndefined();
 	});
 
+	it("has a batch of signing decisions acknowledged once the control plane has stored it, and not before", async () => {
+		const { plane, link, start, hostId, host } = await setup();
+		const stored: string[] = [];
+		let fails = true;
+		link.recordSigning = async (_, records) => {
+			if (fails) throw new Error("store down");
+			for (const { id } of records) stored.push(id ?? "");
+		};
+		plane.reset();
+		start();
+		await vi.waitFor(() => expect(plane.hosts.hub.connected(hostId)).toBe(true), { timeout: 5_000 });
+		const acks = () => host.sent.filter(({ type }) => type === "signing.ack").map(({ acked }) => acked);
+		const say = (signingBatch: number, id: string) =>
+			host.send({
+				type: "event",
+				event: { kind: "signing", at: 1, signingBatch, signing: [{ id, at: 1, sandboxId: "sbx", allowed: true }] },
+			});
+		say(1, "run-1");
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		fails = false;
+		say(2, "run-1");
+		// Said with the answer to what the host says next.
+		await vi.waitFor(() => {
+			host.send(tick(1));
+			expect(acks()).toEqual([2]);
+		});
+		expect(stored).toEqual(["run-1"]);
+	});
+
 	it("deletes the host's lost sandboxes before it is used again", async () => {
 		const { store, plane, start, service, hostId, host } = await setup();
 		await service.sandboxes.create({ tier: "microvm", sandboxId: "sbx-lost" });

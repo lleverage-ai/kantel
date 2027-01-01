@@ -1,6 +1,7 @@
 /** A saved snapshot's files are read on the host it was taken on, or while that's away on another that holds its disk. */
 import { KantelError } from "@kantel/contracts";
 import { describe, expect, it } from "vitest";
+import { snapshotNotHeld } from "../src/backend.ts";
 import { diskHolderId, type StoredDiskHolder, type StoredHost } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
@@ -15,6 +16,12 @@ async function saved() {
 		["host_b", true],
 	]);
 	const asked: string[] = [];
+	/** What reading on a host that is connected fails with. */
+	const failing = new Map<string, () => Error>();
+	const fail = (ref: string) => {
+		const error = failing.get(ref.split("/")[0] ?? "");
+		if (error !== undefined) throw error();
+	};
 	const { api, tom } = setup({
 		...stub,
 		hostConnected: async (hostId) => (connected.has(hostId) ? connected.get(hostId) : true),
@@ -22,10 +29,12 @@ async function saved() {
 		listSnapshotFiles: async (ref) => {
 			asked.push(ref);
 			if (connected.get(ref.split("/")[0] ?? "") !== true) throw new KantelError("unavailable", "away");
+			fail(ref);
 			return { entries: [{ name: "notes", type: "file", size: 2, mtimeMs: 1 }] } as never;
 		},
 		readSnapshotFile: async (ref) => {
 			asked.push(ref);
+			fail(ref);
 			return { bytes: new TextEncoder().encode("hi"), size: 2 };
 		},
 	});
@@ -50,7 +59,7 @@ async function saved() {
 	await host("host_b");
 	await holds("host_a");
 	await holds("host_b");
-	return { tom, id, connected, asked, host, holds };
+	return { tom, id, connected, asked, failing, host, holds };
 }
 
 describe("a saved snapshot's files", () => {
@@ -70,6 +79,42 @@ describe("a saved snapshot's files", () => {
 		expect((await tom.listSnapshotFiles(id)).items.map(({ name }) => name)).toEqual(["notes"]);
 		expect((await tom.readSnapshotFile(id, { path: "/notes" })).content).toBe("hi");
 		expect(asked).toEqual([`host_b/${REF}`, `host_b/${REF}`]);
+	});
+
+	const lost = () => snapshotNotHeld(new KantelError("not_found", "no snapshot on this host"));
+	const away = () => new KantelError("unavailable", "the host went");
+
+	it.each([
+		{ it: "went as it was asked", error: away },
+		{ it: "hasn't the snapshot", error: lost },
+	])("are read on the next that holds it when that one $it", async ({ error }) => {
+		const { tom, id, connected, asked, failing, host, holds } = await saved();
+		connected.set("host_c", true);
+		await host("host_c");
+		await holds("host_c");
+		failing.set("host_a", error);
+		failing.set("host_b", error);
+		expect((await tom.listSnapshotFiles(id)).items.map(({ name }) => name)).toEqual(["notes"]);
+		expect((await tom.readSnapshotFile(id, { path: "/notes" })).content).toBe("hi");
+		const each = ["host_a", "host_b", "host_c"].map((hostId) => `${hostId}/${REF}`);
+		expect(asked).toEqual([...each, ...each]);
+	});
+
+	it("fail as the first did once every holder has", async () => {
+		const { tom, id, asked, failing } = await saved();
+		failing.set("host_a", lost);
+		failing.set("host_b", away);
+		const refused = await failure(tom.readSnapshotFile(id, { path: "/notes" }));
+		expect([refused.code, refused.message]).toEqual(["not_found", "no snapshot on this host"]);
+		expect(asked).toEqual([`host_a/${REF}`, `host_b/${REF}`]);
+	});
+
+	it.each(["not_found", "invalid"] as const)("aren't asked of another for a path that is %s", async (code) => {
+		const { tom, id, asked, failing } = await saved();
+		failing.set("host_a", () => new KantelError(code, "no such path"));
+		expect((await failure(tom.listSnapshotFiles(id))).code).toBe(code);
+		expect((await failure(tom.readSnapshotFile(id, { path: "/notes" }))).code).toBe(code);
+		expect(asked).toEqual([`host_a/${REF}`, `host_a/${REF}`]);
 	});
 
 	it.each([

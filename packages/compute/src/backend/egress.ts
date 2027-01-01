@@ -63,6 +63,8 @@ export interface ResolvedSigningKey {
 
 /** One host-side Git signing decision reported by a host (`signing` event). */
 export interface ReportedSigning {
+	/** The host's name for the decision, the same each time it reports it; absent from an older host. */
+	readonly id?: string;
 	readonly at: number;
 	readonly sandboxId: string;
 	readonly allowed: boolean;

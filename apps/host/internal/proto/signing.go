@@ -37,6 +37,9 @@ type SigningKey struct {
 
 // SigningRecord is one host-side Git signing decision, in a "signing" event. Never holds key material or commit bodies.
 type SigningRecord struct {
+	// ID names the decision, the same however often it is sent, so Kantel keeps one sent twice once. Empty from a host
+	// from before acknowledgements.
+	ID          string `json:"id,omitempty"`
 	At          int64  `json:"at"`
 	SandboxID   string `json:"sandboxId"`
 	Allowed     bool   `json:"allowed"`

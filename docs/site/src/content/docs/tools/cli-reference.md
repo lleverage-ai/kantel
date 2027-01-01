@@ -23,7 +23,7 @@ Every command of `kantel` as `kantel help <command>` shows it. [Command line](/t
 - **Webhooks, events and telemetry:** [`webhook list`](#kantel-webhook-list), [`webhook create`](#kantel-webhook-create), [`webhook rm`](#kantel-webhook-rm), [`webhook test`](#kantel-webhook-test), [`events`](#kantel-events), [`telemetry get`](#kantel-telemetry-get), [`telemetry set`](#kantel-telemetry-set), [`telemetry rm`](#kantel-telemetry-rm)
 - **GitHub Actions runners (experimental):** [`runners list`](#kantel-runners-list), [`runners show`](#kantel-runners-show)
 - **Your own hosts (experimental):** [`hosts add`](#kantel-hosts-add), [`hosts list`](#kantel-hosts-list), [`hosts info`](#kantel-hosts-info), [`hosts drain`](#kantel-hosts-drain), [`hosts move`](#kantel-hosts-move), [`hosts rm`](#kantel-hosts-rm), [`pools list`](#kantel-pools-list), [`pools add`](#kantel-pools-add), [`pools rename`](#kantel-pools-rename), [`pools default`](#kantel-pools-default), [`pools sync`](#kantel-pools-sync), [`pools placement`](#kantel-pools-placement), [`pools vcpus`](#kantel-pools-vcpus), [`pools rm`](#kantel-pools-rm)
-- **Coding agents:** [`init`](#kantel-init), [`mcp`](#kantel-mcp), [`agents`](#kantel-agents), [`agent setup`](#kantel-agent-setup)
+- **Coding agents:** [`agent setup`](#kantel-agent-setup), [`agent show`](#kantel-agent-show), [`mcp`](#kantel-mcp)
 - **Help:** [`help`](#kantel-help), [`version`](#kantel-version), [`completion`](#kantel-completion), [`update`](#kantel-update)
 
 ## Flags on every command
@@ -335,7 +335,7 @@ kantel recover sbx_4kq9x2mt
 
 ### kantel restart
 
-Restart sandboxes on the latest base image (needs --latest and --yes).
+Stop sandboxes and start them again, on the base image they have or the latest.
 
 ```sh
 kantel restart <sandbox…> [flags]
@@ -343,17 +343,20 @@ kantel restart <sandbox…> [flags]
 
 Also: `kantel sandbox restart`.
 
-A running sandbox's base image is never changed under it: kantel info says when it is outdated, and this moves it on. It saves the sandbox's disk, stops it and boots it on that disk with the latest base image. Its files and exposed ports stay; its running programs end, and its memory is lost, a paused one's too. It is refused, and the sandbox left as it was, where its host doesn't have the latest base image yet.
+It stops a sandbox and boots it again on its disk: its files and exposed ports stay, and its running programs end. A stopped one is started. A paused one is refused, as it would lose its memory: kantel resume carries it on. One that isn't answering is for kantel recover.
 
-kantel stop and then kantel start restarts one on the base image it has.
+A running sandbox's base image is never changed under it: kantel info says when it is outdated, and --latest --yes moves it on. It saves the sandbox's disk, stops it and boots it on that disk with the latest base image. Its files and exposed ports stay; its running programs end, and its memory is lost, a paused one's too. It is refused, and the sandbox left as it was, where its host doesn't have the latest base image yet.
 
 | Flag | What it does |
 | --- | --- |
-| `--latest` | On the latest base image, with its security fixes |
-| `-y, --yes` | Yes, restart it: its programs end and its memory is lost |
+| `--latest` | On the latest base image, with its security fixes (needs --yes) |
+| `-y, --yes` | Yes, move it to the latest base image: its programs end and its memory is lost |
 | `--no-wait` | Answer at once rather than once it runs |
 
 ```sh
+# Restart a sandbox
+kantel restart sbx_4kq9x2mt
+
 # Move a sandbox to the latest base image
 kantel restart sbx_4kq9x2mt --latest --yes
 ```
@@ -719,7 +722,7 @@ kantel push sbx_4kq9x2mt ./web --to /srv/web
 
 ### kantel sync
 
-Bring a git checkout in a microVM to this working tree, sending only a patch (--git).
+Bring a git checkout in a microVM to this working tree, sending only a patch.
 
 ```sh
 kantel sync <sandbox> [dir] [flags]
@@ -729,7 +732,6 @@ For a sandbox that already has a clone of this repository, such as one made from
 
 | Flag | What it does |
 | --- | --- |
-| `--git` | As a git patch against the checkout's base commit (the one way sync works) |
 | `--to <path>` | The checkout in the sandbox (default /home/user/&lt;repository's directory name&gt;) |
 | `--base <commit>` | Diff against this commit, not the one the sandbox records |
 | `--allow-home` | Sync a repository that is your home directory, or holds it, leaving Kantel's config out |
@@ -737,7 +739,7 @@ For a sandbox that already has a clone of this repository, such as one made from
 
 ```sh
 # Bring the sandbox's clone to this working tree, sending only a patch
-kantel sync sbx_4kq9x2mt --git
+kantel sync sbx_4kq9x2mt
 ```
 
 ## Ports, SSH, desktop and browser
@@ -956,21 +958,19 @@ A template is a microVM's image, vCPUs and memory, variables, setup script and e
 The account's environments, or a sandbox's in order.
 
 ```sh
-kantel env list [flags]
+kantel env list [sandbox] [flags]
 ```
 
-A sandbox's environments are in order: where two set the same variable, secret file or repo path, the later one wins, and the sandbox's own variables (kantel new -e K=V) win over them all. Their grants add up. In the table of them, SHADOWED is what of an environment a later one sets instead, PENDING says its secret files and repos are set up when the sandbox next runs, and POSITION is what kantel env attach --position takes.
+Given a sandbox, it lists that one's instead: what each loses to a later one, and what is pending.
 
-| Flag | What it does |
-| --- | --- |
-| `--sandbox <sandbox>` | A sandbox's environments instead, in order: what each loses to a later one, and what is pending |
+A sandbox's environments are in order: where two set the same variable, secret file or repo path, the later one wins, and the sandbox's own variables (kantel new -e K=V) win over them all. Their grants add up. In the table of them, SHADOWED is what of an environment a later one sets instead, PENDING says its secret files and repos are set up when the sandbox next runs, and POSITION is what kantel env attach --position takes.
 
 ```sh
 # The account's environments
 kantel env list
 
 # A sandbox's, in order
-kantel env ls --sandbox sbx_4kq9x2mt
+kantel env list sbx_4kq9x2mt
 ```
 
 ### kantel env create
@@ -1760,53 +1760,6 @@ kantel pools rm <pool> [flags]
 
 ## Coding agents
 
-### kantel init
-
-Teach this project's coding agents to use Kantel: AGENTS.md, CLAUDE.md and a kantel skill.
-
-```sh
-kantel init [flags]
-```
-
-It writes Kantel's block into AGENTS.md (Codex, pi, Cursor) and CLAUDE.md (Claude Code), replacing an older one between its markers and leaving the rest, and the kantel skill into .agents/skills (Codex, pi) and .claude/skills (Claude Code). Nothing it writes holds a key. For MCP instead: kantel agents. kantel agent setup does this and registers the MCP server too, for the agents it finds.
-
-| Flag | What it does |
-| --- | --- |
-| `--global` | Install the skill for every project (~/.claude/skills, ~/.agents/skills) and skip the .md files |
-| `--for <claude\|codex\|pi>` | Only for these agents; repeat it (default all three) |
-
-```sh
-# Teach this project's coding agents to use Kantel
-kantel init
-
-# For Claude Code alone, in every project
-kantel init --global --for claude
-```
-
-### kantel mcp
-
-Serve Kantel's MCP server on stdio, for a coding agent.
-
-```sh
-kantel mcp [flags]
-```
-
-Its tools create sandboxes and run commands, files, ports and snapshots in them. kantel agent setup registers it with Claude Code, Codex and Cursor.
-
-### kantel agents
-
-Setup for Claude Code, Codex, pi and Cursor (never with your key in it).
-
-```sh
-kantel agents [claude|codex|pi|cursor|all] [flags]
-```
-
-It prints each agent's MCP setup to copy, with the $KANTEL_API_KEY placeholder where the key goes. To have it done for you instead, for the agents on this computer: kantel agent setup.
-
-| Flag | What it does |
-| --- | --- |
-| `--write` | Write the pi block into ./AGENTS.md, replacing an old one |
-
 ### kantel agent setup
 
 Set up the coding agents on this computer to use Kantel: the skill, AGENTS.md and the MCP server.
@@ -1825,7 +1778,7 @@ Cursor       AGENTS.md block, .cursor/mcp.json (or ~/.cursor/mcp.json), its othe
 pi           AGENTS.md block, .agents/skills/kantel (pi has no MCP: it runs kantel)
 ```
 
-It sets up this project unless --global, which installs the skill under your home and registers the MCP server for every project, skipping the .md files, as kantel init --global does. Anything outside this project needs --yes, or a yes when it asks at a terminal. Run again, it changes nothing that is already set up, and says so.
+It sets up this project unless --global, which installs the skill under your home and registers the MCP server for every project, skipping the .md files. Anything outside this project needs --yes, or a yes when it asks at a terminal. Run again, it changes nothing that is already set up, and says so. kantel agent show prints the setup instead, to do by hand.
 
 Nothing it writes holds a key. The MCP server uses kantel's own sign-in (kantel login), and gets KANTEL_URL only when Kantel isn't at https://app.kantel.dev. To give an agent a scoped key of its own instead: kantel key create agent --preset agent, and set KANTEL_API_KEY where it runs.
 
@@ -1851,6 +1804,31 @@ kantel agent setup --global --yes
 # The skill and AGENTS.md block only, no MCP
 kantel agent setup --no-mcp
 ```
+
+### kantel agent show
+
+Print the setup for Claude Code, Codex, pi and Cursor, to do by hand (never with your key in it).
+
+```sh
+kantel agent show [claude|codex|pi|cursor|all] [flags]
+```
+
+It prints each agent's MCP setup to copy, with the $KANTEL_API_KEY placeholder where the key goes, and changes nothing. To have it done for you instead, for the agents on this computer: kantel agent setup.
+
+```sh
+# What to run for Claude Code
+kantel agent show claude
+```
+
+### kantel mcp
+
+Serve Kantel's MCP server on stdio, for a coding agent.
+
+```sh
+kantel mcp [flags]
+```
+
+Its tools create sandboxes and run commands, files, ports and snapshots in them. kantel agent setup registers it with Claude Code, Codex and Cursor.
 
 ## Help
 

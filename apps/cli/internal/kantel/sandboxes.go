@@ -2,7 +2,6 @@ package kantel
 
 import (
 	"encoding/json"
-	"fmt"
 	"regexp"
 	"strconv"
 
@@ -207,10 +206,7 @@ func usageCommand() *cli.Command {
 				t := usage.Totals
 				peakMemory := ""
 				if usage.PeakMemoryBytes != nil {
-					peakMemory = cli.Bytes(float64(*usage.PeakMemoryBytes))
-					if usage.MemLimitBytes != nil {
-						peakMemory += " of " + cli.Bytes(float64(*usage.MemLimitBytes))
-					}
+					peakMemory = memoryUsedText(*usage.PeakMemoryBytes, usage.MemLimitBytes)
 					if usage.PeakMemoryAt != nil {
 						peakMemory += ", " + cli.Ago(*usage.PeakMemoryAt, now(c))
 					}
@@ -221,7 +217,7 @@ func usageCommand() *cli.Command {
 				}
 				return cli.Fields(c.Style, []cli.Field{
 					{"running", cli.Duration(t.RunningSeconds)},
-					{"cpu", fmt.Sprintf("%.1f s", t.CPUSeconds)},
+					{"cpu", cli.Tenths(t.CPUSeconds)},
 					{"memory", GuestMemoryText(usage.Memory)},
 					{"cost", costText(t.Cost, isPriced())},
 					{"peak memory", peakMemory},

@@ -39,7 +39,7 @@ export const EventType = Type.Union(
 			"`data.detached`, and `data.environmentIds`, in order). " +
 			"`sandbox.git_signed`, `sandbox.git_sign_refused`: the host signed or refused a Git commit/tag object for the " +
 			"sandbox (`data.format`, `data.keyId`, `data.fingerprint`, `data.objectType`, `data.committer`, `data.object`, " +
-			"`data.reason`). " +
+			"`data.reason`, and `data.occurredAt`, when it did). " +
 			"`sandbox.oom_kill`: a microVM ran out of memory and its kernel killed processes (`data.oomKills` of them since " +
 			"its last reading); it keeps running. " +
 			"`sandbox.upgraded`: an isolate became a microVM with the same ID (`upgradeSandbox`, or its `autoUpgrade`): " +
@@ -104,6 +104,14 @@ export const Event = Type.Object(
 				bytes: Type.Optional(Type.Integer({ minimum: 0, description: "`sandbox.upgraded`: the files' bytes." })),
 				durationMs: Type.Optional(
 					Type.Integer({ minimum: 0, description: "`sandbox.upgraded`: how long the upgrade took." }),
+				),
+				occurredAt: Type.Optional(
+					Type.Integer({
+						description:
+							"`sandbox.git_signed` / `sandbox.git_sign_refused`: when the host signed or refused, by its own clock, in " +
+							"milliseconds since the epoch. `createdAt` is when Kantel heard of it, which is later where the host was " +
+							"cut off.",
+					}),
 				),
 				format: Type.Optional(GitSigningFormat),
 				keyId: Type.Optional(

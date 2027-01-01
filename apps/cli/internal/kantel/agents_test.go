@@ -1,6 +1,6 @@
 package kantel
 
-// kantel agents and kantel init.
+// kantel agent show, and kantel agents and kantel init, which are kept for who knows them.
 
 import (
 	"bytes"
@@ -263,10 +263,25 @@ func TestInitGlobalInstallsOnlyTheSkill(t *testing.T) {
 	eq(t, "bad --for", d.run(t, []string{"init", "--for", "cursor"}, d.env, selfPath).Code, 2)
 }
 
+// The names agent setup and agent show took the place of still work, and nothing offers them.
+func TestAgentShowHasTakenThePlaceOfAgents(t *testing.T) {
+	d := newAgentsDirs(t)
+	for _, args := range [][]string{nil, {"codex"}, {"--json"}} {
+		now := d.run(t, append([]string{"agent", "show"}, args...), d.env, selfPath)
+		eq(t, "exit", now.Code, 0)
+		eq(t, "the same", d.run(t, append([]string{"agents"}, args...), d.env, selfPath).Stdout, now.Stdout)
+	}
+	offered := d.run(t, []string{"help", "--all"}, d.env, selfPath).Stdout + d.run(t, []string{"__complete", "--", ""}, d.env, selfPath).Stdout
+	contains(t, "offered", offered, "agent show")
+	for _, old := range []string{"\n  init ", "\n  agents ", "\ninit\t", "\nagents\t"} {
+		notContains(t, "old names", offered, old)
+	}
+}
+
 func TestInitAndAgentsHelpPointAtAgentSetup(t *testing.T) {
 	d := newAgentsDirs(t)
-	for _, name := range []string{"init", "agents", "mcp"} {
-		contains(t, name, d.run(t, []string{name, "--help"}, d.env, selfPath).Stdout, "kantel agent setup")
+	for _, name := range []string{"init", "agents", "agent show", "mcp"} {
+		contains(t, name, d.run(t, append(strings.Fields(name), "--help"), d.env, selfPath).Stdout, "kantel agent setup")
 	}
 }
 

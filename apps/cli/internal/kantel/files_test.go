@@ -126,7 +126,7 @@ func TestExecExitsZeroOr124(t *testing.T) {
 		return command(map[string]any{"state": "timed_out", "exitCode": nil})
 	}}})
 	eq(t, "slow exit", slow.Code, 124)
-	contains(t, "slow stderr", slow.Stderr, "timed out after 10 s")
+	contains(t, "slow stderr", slow.Stderr, "timed out after 10s")
 	notContains(t, "a limit they gave", slow.Stderr, "--timeout")
 	eq(t, "slow body", string(slow.Calls[0].Raw), `{"command":"sleep 5","detached":true,"timeoutMs":10000,"waitMs":500}`)
 	// Given none, it met its sandbox's own, which they may not know of: it says how to give it longer.
@@ -430,7 +430,7 @@ func TestLeavesAPlainExecsLimitToKantel(t *testing.T) {
 	eq(t, "killed", killed, false)
 	eq(t, "exit", r.Code, 124)
 	eq(t, "stdout", r.Stdout, "ab")
-	contains(t, "stderr", r.Stderr, "timed out after 10 s")
+	contains(t, "stderr", r.Stderr, "timed out after 10s")
 }
 
 func TestAnswersAPlainExecAsJSONOnceItHasEnded(t *testing.T) {

@@ -25,7 +25,7 @@ const agentKeyCommand = "kantel key create agent --preset agent"
 // installCommand installs kantel from Kantel's latest release, without sudo, from bash, zsh or fish.
 const installCommand = "curl -fsSL https://kantel.dev/cli.sh | sh"
 
-// harnesses are the agents `kantel agents` has a setup for.
+// harnesses are the agents `kantel agent show` has a setup for.
 var harnesses = []string{"claude", "codex", "pi", "cursor"}
 
 const (
@@ -313,8 +313,8 @@ func agentsGuide(url, harness string, launch mcpLaunch) string {
 	}
 	if wants("pi") {
 		sections = append(sections, strings.Join([]string{
-			"pi (no MCP: it uses the CLI). Put this in AGENTS.md, or run `kantel agents --write`, and start pi with",
-			"KANTEL_URL and KANTEL_API_KEY set:", "", agentsBlock,
+			"pi (no MCP: it uses the CLI). Put this in AGENTS.md, or run `kantel agent setup --for pi`, and start pi",
+			"with KANTEL_URL and KANTEL_API_KEY set:", "", agentsBlock,
 		}, "\n"))
 	}
 	if wants("cursor") {
@@ -361,16 +361,19 @@ func writeText(path, content string) error {
 // codingAgents is the "Coding agents" section.
 func codingAgents() cli.Section {
 	return cli.Section{Title: "Coding agents", Commands: []*cli.Command{
-		initCommand(),
-		mcpCommand(),
-		agentsCommand(),
 		agentSetupCommand(),
+		agentShowCommand(),
+		mcpCommand(),
+		initCommand(),
+		agentsCommand(),
 	}}
 }
 
+// initCommand is from before kantel agent setup, which does what it does and more.
 func initCommand() *cli.Command {
 	return &cli.Command{
 		Name:    "init",
+		Hidden:  true,
 		Summary: "Teach this project's coding agents to use Kantel: AGENTS.md, CLAUDE.md and a kantel skill",
 		Flags: []cli.Flag{
 			{Name: "global", Type: cli.Bool, Description: "Install the skill for every project (~/.claude/skills, ~/.agents/skills) and skip the .md files"},
@@ -379,8 +382,9 @@ func initCommand() *cli.Command {
 		},
 		Details: "It writes Kantel's block into AGENTS.md (Codex, pi, Cursor) and CLAUDE.md (Claude Code), replacing an\n" +
 			"older one between its markers and leaving the rest, and the kantel skill into .agents/skills (Codex,\n" +
-			"pi) and .claude/skills (Claude Code). Nothing it writes holds a key. For MCP instead: kantel agents.\n" +
-			"kantel agent setup does this and registers the MCP server too, for the agents it finds.",
+			"pi) and .claude/skills (Claude Code). Nothing it writes holds a key.\n" +
+			"kantel agent setup does this and registers the MCP server too, for the agents it finds; with --no-mcp it\n" +
+			"does this alone.",
 		Examples: []cli.Example{
 			{What: "Teach this project's coding agents to use Kantel", Line: "kantel init"},
 			{What: "For Claude Code alone, in every project", Line: "kantel init --global --for claude"},
@@ -502,50 +506,63 @@ type agentsSnippets struct {
 	AgentsMd   string         `json:"agentsMd"`
 }
 
-func agentsCommand() *cli.Command {
+func agentShowCommand() *cli.Command {
 	return &cli.Command{
-		Name:    "agents",
-		Summary: "Setup for Claude Code, Codex, pi and Cursor (never with your key in it)",
+		Name:    "agent show",
+		Summary: "Print the setup for Claude Code, Codex, pi and Cursor, to do by hand (never with your key in it)",
 		Args:    []cli.Arg{{Name: "claude|codex|pi|cursor|all", Optional: true}},
-		Flags:   []cli.Flag{{Name: "write", Type: cli.Bool, Description: "Write the pi block into ./AGENTS.md, replacing an old one"}},
-		Details: "It prints each agent's MCP setup to copy, with the $KANTEL_API_KEY placeholder where the key goes.\n" +
-			"To have it done for you instead, for the agents on this computer: kantel agent setup.",
-		Run: func(c *cli.Context) error {
-			if c.Bool("write") {
-				path := filepath.Join(c.IO.Cwd, "AGENTS.md")
-				existing, err := readTextIfAny(path)
-				if err != nil {
-					return err
-				}
-				if err := os.WriteFile(path, []byte(upsertAgentsBlock(existing, agentsBlock)), 0o644); err != nil {
-					return err
-				}
-				c.Emit(nil, map[string]string{"path": path}, func() string { return "Wrote Kantel's block into " + path + "." })
-				return nil
-			}
-			harness := "all"
-			if v, ok := c.Optional(0); ok {
-				var err error
-				if harness, err = Choice(v, "the agent", append(append([]string{}, harnesses...), "all")...); err != nil {
-					return err
-				}
-			}
-			s, err := Settings(c)
-			if err != nil {
-				return err
-			}
-			url := cli.Origin(s.URL)
-			launch := launchOf(c)
-			snippets := agentsSnippets{
-				URL: url, MCP: launch, Claude: claudeSetup(url, launch), Codex: codexSetup(url, launch),
-				CodexToml: codexToml(url, launch), MCPServers: mcpServers(url, launch), AgentsMd: agentsBlock,
-			}
-			if c.JSON {
-				c.Out(jsonIndented(snippets))
-				return nil
-			}
-			c.Out(agentsGuide(url, harness, launch))
-			return nil
-		},
+		Details: "It prints each agent's MCP setup to copy, with the $KANTEL_API_KEY placeholder where the key goes, and\n" +
+			"changes nothing. To have it done for you instead, for the agents on this computer: kantel agent setup.",
+		Examples: []cli.Example{{What: "What to run for Claude Code", Line: "kantel agent show claude"}},
+		Run:      showAgents,
 	}
+}
+
+func showAgents(c *cli.Context) error {
+	harness := "all"
+	if v, ok := c.Optional(0); ok {
+		var err error
+		if harness, err = Choice(v, "the agent", append(append([]string{}, harnesses...), "all")...); err != nil {
+			return err
+		}
+	}
+	s, err := Settings(c)
+	if err != nil {
+		return err
+	}
+	url := cli.Origin(s.URL)
+	launch := launchOf(c)
+	snippets := agentsSnippets{
+		URL: url, MCP: launch, Claude: claudeSetup(url, launch), Codex: codexSetup(url, launch),
+		CodexToml: codexToml(url, launch), MCPServers: mcpServers(url, launch), AgentsMd: agentsBlock,
+	}
+	if c.JSON {
+		c.Out(jsonIndented(snippets))
+		return nil
+	}
+	c.Out(agentsGuide(url, harness, launch))
+	return nil
+}
+
+// agentsCommand is agent show by its first name, with the --write that agent setup has taken the place of.
+func agentsCommand() *cli.Command {
+	old := agentShowCommand()
+	old.Name, old.Hidden, old.Examples = "agents", true, nil
+	old.Flags = []cli.Flag{{Name: "write", Type: cli.Bool, Description: "Write the pi block into ./AGENTS.md, replacing an old one"}}
+	old.Run = func(c *cli.Context) error {
+		if !c.Bool("write") {
+			return showAgents(c)
+		}
+		path := filepath.Join(c.IO.Cwd, "AGENTS.md")
+		existing, err := readTextIfAny(path)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, []byte(upsertAgentsBlock(existing, agentsBlock)), 0o644); err != nil {
+			return err
+		}
+		c.Emit(nil, map[string]string{"path": path}, func() string { return "Wrote Kantel's block into " + path + "." })
+		return nil
+	}
+	return old
 }

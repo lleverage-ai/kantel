@@ -32,6 +32,11 @@ type scrubber struct {
 	repl   [][]byte
 	// starts are the bytes a match can begin at: each value's first byte, and the first byte of an escape.
 	starts [256]bool
+	// oneByte marks first bytes that have a 1-byte value, so step cannot skip them on a second byte.
+	oneByte [256]bool
+	// twoByte[b0] is a 256-bit set of second bytes b1 that can follow a non-escape b0 to begin a match:
+	// every value's v[1] (for v[0]==b0), every escape-start byte, or all bits where oneByte[b0] holds.
+	twoByte [256][4]uint64
 	// byFirst indexes values by their first byte so a non-escape byte tries only the values that begin with it;
 	// all holds every index, for an escape start that may decode to any value's first byte.
 	byFirst [256][]int
@@ -79,6 +84,17 @@ func newScrubber(entries []Entry) *scrubber {
 		sc.values = append(sc.values, v)
 		sc.repl = append(sc.repl, []byte(e.Placeholder))
 		sc.starts[v[0]] = true
+		if len(v) == 1 {
+			sc.oneByte[v[0]] = true
+			sc.twoByte[v[0]] = [4]uint64{^uint64(0), ^uint64(0), ^uint64(0), ^uint64(0)}
+		} else {
+			sc.twoByte[v[0]][v[1]>>6] |= 1 << (v[1] & 63)
+			for eb, ok := range escapeStart {
+				if ok {
+					sc.twoByte[v[0]][eb>>6] |= 1 << (eb & 63)
+				}
+			}
+		}
 		sc.byFirst[v[0]] = append(sc.byFirst[v[0]], idx)
 		sc.all = append(sc.all, idx)
 	}
@@ -275,7 +291,20 @@ func (sc *scrubber) step(dst, buf []byte, eof bool) ([]byte, int, error) {
 	d := decoder{buf: buf, eof: eof}
 	pos := 0
 	for s := 0; s < len(buf); s++ {
-		if !sc.starts[buf[s]] || (escapeStart[buf[s]] && !sc.mayBegin(buf, s)) {
+		b0 := buf[s]
+		if !sc.starts[b0] {
+			continue
+		}
+		if escapeStart[b0] {
+			if !sc.mayBegin(buf, s) {
+				continue
+			}
+		} else if s+1 < len(buf) {
+			b1 := buf[s+1]
+			if sc.twoByte[b0][b1>>6]&(1<<(b1&63)) == 0 {
+				continue
+			}
+		} else if eof && !sc.oneByte[b0] {
 			continue
 		}
 		end, which, short := sc.matchAt(&d, s)
@@ -306,11 +335,12 @@ func (sc *scrubber) matchAt(d *decoder, s int) (end, which int, short bool) {
 	if len(d.memo) > 0 {
 		clear(d.memo)
 	}
+	d.arena = d.arena[:0]
 	candidates := sc.byFirst[d.buf[s]]
 	if escapeStart[d.buf[s]] {
 		candidates = sc.all
 	}
-	var tied []int
+	tied := d.tied[:0]
 	for _, i := range candidates {
 		e := d.match(sc.values[i], s, scrubDepth)
 		switch {
@@ -323,7 +353,9 @@ func (sc *scrubber) matchAt(d *decoder, s int) (end, which int, short bool) {
 	}
 	if len(tied) > 0 {
 		// Rare: the value read through the fewest layers keeps the text.
-		tied = append([]int{which}, tied...)
+		tied = append(tied, which)
+		copy(tied[1:], tied[:len(tied)-1])
+		tied[0] = which
 		for depth := 0; depth < scrubDepth; depth++ {
 			if i := slices.IndexFunc(tied, func(i int) bool { return d.match(sc.values[i], s, depth) == end }); i >= 0 {
 				which = tied[i]
@@ -331,6 +363,7 @@ func (sc *scrubber) matchAt(d *decoder, s int) (end, which int, short bool) {
 			}
 		}
 	}
+	d.tied = tied[:0]
 	return end, which, d.short
 }
 
@@ -346,6 +379,8 @@ func (sc *scrubber) replace(b []byte) ([]byte, bool) {
 	return out, true
 }
 
+type matchState struct{ off, k int }
+
 // decoder reads buf as text escaped up to scrubDepth layers deep, every way it can be read at once.
 type decoder struct {
 	buf []byte
@@ -355,6 +390,15 @@ type decoder struct {
 	// memo holds every reading made at an offset and depth from the current candidate's start: the same for every
 	// value, so each is made once. matchAt empties it.
 	memo map[int]memoed
+	// Scratch space reused across matchAt/match calls within one step.
+	frontier []matchState
+	seen     map[matchState]struct{}
+	tied     []int
+	// arena backs unit slices produced during one matchAt (cleared alongside memo);
+	// tmp and hbuf are per-depth scratch buffers for escapes and hex (depth strictly decreases on recursion).
+	arena []unit
+	tmp   [scrubDepth + 1][8]unit
+	hbuf  [scrubDepth + 1][1]hexRead
 }
 
 type memoed struct {
@@ -416,10 +460,11 @@ func (d *decoder) match(v []byte, s, depth int) int {
 
 	// Only an escape-start byte has more than one reading, so only there do walks branch and meet: the states kept
 	// (each expanded once) are those at escape starts, and a byte between them is walked like the fast path's.
-	type state struct{ off, k int }
 	best := -1
-	frontier := []state{{s + k, k}}
-	seen := map[state]struct{}{}
+	frontier := append(d.frontier[:0], matchState{s + k, k})
+	if len(d.seen) > 0 {
+		clear(d.seen)
+	}
 walks:
 	for len(frontier) > 0 {
 		st := frontier[len(frontier)-1]
@@ -445,16 +490,20 @@ walks:
 			best = max(best, st.off)
 			continue
 		}
-		if _, ok := seen[st]; ok {
+		if d.seen == nil {
+			d.seen = map[matchState]struct{}{}
+		}
+		if _, ok := d.seen[st]; ok {
 			continue
 		}
-		seen[st] = struct{}{}
+		d.seen[st] = struct{}{}
 		for _, u := range d.units(st.off, depth) {
 			if bytes.HasPrefix(v[st.k:], u.b[:u.n]) {
-				frontier = append(frontier, state{u.end, st.k + u.n})
+				frontier = append(frontier, matchState{u.end, st.k + u.n})
 			}
 		}
 	}
+	d.frontier = frontier[:0]
 	return best
 }
 
@@ -470,7 +519,9 @@ func (d *decoder) units(off, depth int) []unit {
 	}
 	if depth == 0 || !escapeStart[d.buf[off]] {
 		// One reading at every depth: the byte itself.
-		return []unit{byteUnit(d.buf[off], off+1)}
+		i := len(d.arena)
+		d.arena = append(d.arena, byteUnit(d.buf[off], off+1))
+		return d.arena[i : i+1 : i+1]
 	}
 	key := off*(scrubDepth+1) + depth
 	if m, ok := d.memo[key]; ok {
@@ -479,7 +530,10 @@ func (d *decoder) units(off, depth int) []unit {
 	}
 	was := d.short
 	d.short = false
-	units := d.escapes(nil, off, depth)
+	built := d.escapes(d.tmp[depth][:0], off, depth)
+	start := len(d.arena)
+	d.arena = append(d.arena, built...)
+	units := d.arena[start:len(d.arena):len(d.arena)]
 	if d.memo == nil {
 		d.memo = map[int]memoed{}
 	}
@@ -500,7 +554,7 @@ func (d *decoder) escapes(dst []unit, off, depth int) []unit {
 		case '+':
 			dst = append(dst, byteUnit(' ', u.end))
 		case '%':
-			for _, h := range d.hex(u.end, 2, depth-1) {
+			for _, h := range d.hex(d.hbuf[depth-1][:0], u.end, 2, depth-1) {
 				dst = append(dst, byteUnit(byte(h.v), h.end))
 			}
 		case '\\':
@@ -526,11 +580,11 @@ func (d *decoder) backslash(dst []unit, off, depth int) []unit {
 		}
 		switch c {
 		case 'x':
-			for _, h := range d.hex(u.end, 2, depth) {
+			for _, h := range d.hex(d.hbuf[depth][:0], u.end, 2, depth) {
 				dst = append(dst, byteUnit(byte(h.v), h.end))
 			}
 		case 'u':
-			for _, h := range d.hex(u.end, 4, depth) {
+			for _, h := range d.hex(d.hbuf[depth][:0], u.end, 4, depth) {
 				r := rune(h.v)
 				if !utf16.IsSurrogate(r) {
 					dst = append(dst, runeUnit(r, h.end))
@@ -563,7 +617,7 @@ func (d *decoder) escapedHex4(off, depth int) []hexRead {
 		}
 		for _, u := range d.units(bs.end, depth) {
 			if c, ok := u.single(); ok && c == 'u' {
-				out = append(out, d.hex(u.end, 4, depth)...)
+				out = d.hex(out, u.end, 4, depth)
 			}
 		}
 	}
@@ -575,6 +629,26 @@ var references = map[string]rune{"amp": '&', "lt": '<', "gt": '>', "quot": '"', 
 
 // reference appends the HTML character reference after an '&' at off, read at depth: a named one, &#NNN; or &#xHH;.
 func (d *decoder) reference(dst []unit, off, depth int) []unit {
+	// Fast path: plain bytes up to ';' (or a non-reference byte) with no escape starts.
+	for i := range 9 {
+		if off+i >= len(d.buf) {
+			goto slow
+		}
+		c := d.buf[off+i]
+		if depth > 0 && escapeStart[c] {
+			goto slow
+		}
+		if c == ';' {
+			if r, ok := referenceRune(string(d.buf[off : off+i])); ok {
+				dst = append(dst, runeUnit(r, off+i+1))
+			}
+			return dst
+		}
+		if !(isAlnum(c) || c == '#') || i == 8 {
+			return dst
+		}
+	}
+slow:
 	type partial struct {
 		text [8]byte
 		n    int
@@ -647,8 +721,27 @@ type hexRead struct {
 	end int
 }
 
-// hex reads n hex digits (either case) at off, each a unit at depth, every way they can be read.
-func (d *decoder) hex(off, n, depth int) []hexRead {
+// hex appends n hex digits (either case) read at off, each a unit at depth, every way they can be read.
+func (d *decoder) hex(dst []hexRead, off, n, depth int) []hexRead {
+	if off+n <= len(d.buf) {
+		v := 0
+		plain := true
+		for i := range n {
+			c := d.buf[off+i]
+			if depth > 0 && escapeStart[c] {
+				plain = false
+				break
+			}
+			hv, ok := hexValue(c)
+			if !ok || hv >= 16 {
+				return dst
+			}
+			v = v<<4 | hv
+		}
+		if plain {
+			return append(dst, hexRead{v, off + n})
+		}
+	}
 	reads := []hexRead{{0, off}}
 	for range n {
 		var next []hexRead
@@ -664,12 +757,12 @@ func (d *decoder) hex(off, n, depth int) []hexRead {
 			}
 		}
 		if len(next) == 0 {
-			return nil
+			return dst
 		}
 		reads = next
 	}
 	slices.SortFunc(reads, func(a, b hexRead) int { return cmp.Or(cmp.Compare(a.end, b.end), cmp.Compare(a.v, b.v)) })
-	return slices.Compact(reads)
+	return append(dst, slices.Compact(reads)...)
 }
 
 // hexValue is a digit's value in base 16 (10 for a decimal digit's use too).

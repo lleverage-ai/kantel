@@ -58,7 +58,7 @@ func TestHostsListInfoDrainRemove(t *testing.T) {
 	contains(t, "account", shown.Stdout, "acc_org")
 	contains(t, "labels", shown.Stdout, "site=home")
 	matches(t, "machine", shown.Stdout, `machine\s+linux/x86_64`)
-	matches(t, "capacity", shown.Stdout, `capacity\s+8 vCPUs, 16384 MB memory, 200 GB disk`)
+	matches(t, "capacity", shown.Stdout, `capacity\s+8 vCPU, 16 GB memory, 200 GB disk`)
 	drained := run(t, []string{"hosts", "drain", "tom-box"}, opts{routes: r})
 	jsonEq(t, "drain", last(drained).Body, `{"draining":true}`)
 	eq(t, "drain out", drained.Stdout, "host_own1 (tom-box) is draining.\n")

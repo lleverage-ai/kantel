@@ -368,9 +368,17 @@ export function createHeldHosts(hooks: HostHubOptions): HeldHosts {
 				case "egress":
 					quietly(hooks.onEgress?.(hostId, said.records));
 					break;
-				case "signing":
-					quietly(hooks.onSigning?.(hostId, said.records));
+				case "signing": {
+					const storing = hooks.onSigning?.(hostId, said.records);
+					// One that couldn't be stored is the host's to send again.
+					if (!(storing instanceof Promise)) dropped.push(n);
+					else
+						storing.then(
+							() => taken.push(n),
+							() => dropped.push(n),
+						);
 					break;
+				}
 				case "mounts":
 					quietly(hooks.onMounts?.(hostId, said.sandboxId, said.mounts, said.at));
 					break;
@@ -399,7 +407,7 @@ export function createHeldHosts(hooks: HostHubOptions): HeldHosts {
 					const why = error instanceof Error ? error.message : typeof error;
 					held.end({ code: HOST_CLOSE_PROTOCOL, reason: `What the host said couldn't be handled: ${why}` });
 				}
-				// A tick taken a turn from now is said with the next answer: another comes in seconds.
+				// A tick or batch taken a turn from now is said with the next answer: another comes in seconds.
 				await Promise.resolve();
 				const settled = { taken, dropped };
 				taken = [];

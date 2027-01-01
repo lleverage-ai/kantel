@@ -1,6 +1,6 @@
 package kantel
 
-// kantel sync --git: the patch made here, the base chosen, and a whole sync into a "sandbox" that is a second clone
+// kantel sync: the patch made here, the base chosen, and a whole sync into a "sandbox" that is a second clone
 // on this machine, its commands run by sh as a microVM would run them.
 
 import (
@@ -541,7 +541,7 @@ func TestSyncChangesNothingWithoutFlock(t *testing.T) {
 	noFlock := func(c string) string { return strings.ReplaceAll(c, "command -v flock", "command -v no-such-flock") }
 	probed := &shSandbox{rewrite: noFlock}
 	_, err := syncInto(t, probed, syncOptions{Top: local, To: sandboxDir, DefaultExcludes: true})
-	wantError(t, err, "sbx_1 has no flock, which sync --git needs so two syncs into one checkout take turns")
+	wantError(t, err, "sbx_1 has no flock, which sync needs so two syncs into one checkout take turns")
 	eq(t, "written", len(probed.written), 0)
 	// Gone between the look and the sync: the script itself stops before it changes anything.
 	late := &shSandbox{rewrite: func(c string) string {
@@ -551,7 +551,7 @@ func TestSyncChangesNothingWithoutFlock(t *testing.T) {
 		return c
 	}}
 	_, err = syncInto(t, late, syncOptions{Top: local, To: sandboxDir, DefaultExcludes: true})
-	wantError(t, err, "sbx_1 has no flock, which sync --git needs: install util-linux there")
+	wantError(t, err, "sbx_1 has no flock, which sync needs: install util-linux there")
 	eq(t, "scratch", read(t, filepath.Join(sandboxDir, "scratch.txt")), "untracked\n")
 	for _, p := range late.written {
 		missing(t, p)
@@ -611,9 +611,9 @@ func TestSyncRefusesNoBaseNoCheckoutAndAnIsolate(t *testing.T) {
 	wantError(t, err, regexp.QuoteMeta(plain+" in sbx_1 isn't a git checkout"))
 	nowhere := filepath.Join(root, "nowhere")
 	_, err = syncInto(t, &shSandbox{}, syncOptions{Top: local, To: nowhere, DefaultExcludes: true})
-	wantError(t, err, regexp.QuoteMeta(nowhere+" isn't in sbx_1: sync --git needs a clone of this repository there"))
+	wantError(t, err, regexp.QuoteMeta(nowhere+" isn't in sbx_1: sync needs a clone of this repository there"))
 	_, err = syncInto(t, &shSandbox{typ: "isolate"}, syncOptions{Top: local, To: plain, DefaultExcludes: true})
-	wantError(t, err, "sbx_1 is an isolate: sync --git needs a microVM")
+	wantError(t, err, "sbx_1 is an isolate: sync needs a microVM")
 }
 
 func TestSyncSaysWhenThePatchDoesntApplyOrTheTreesDiffer(t *testing.T) {
@@ -730,7 +730,7 @@ func TestSyncGitSendsAPatchAgainstTheSnapshotsBase(t *testing.T) {
 	r := syncedRun(t, &shSandbox{labels: labels}, base, []string{"--git", "src", "--to", co}, local, "")
 	eq(t, "exit", r.Code, 0)
 	if !regexp.MustCompile(`^Synced ` + regexp.QuoteMeta(co) + ` in sbx_test1 \(2 files changed: a \d+ B patch, \d+ B sent\) on ` + commit[:10] +
-		` \(its snapshot's git\.base\) in \d+\.\d s\. Both trees are [0-9a-f]{10}\.\n$`).MatchString(r.Stdout) {
+		` \(its snapshot's git\.base\) in \d+\.\ds\. Both trees are [0-9a-f]{10}\.\n$`).MatchString(r.Stdout) {
 		t.Errorf("stdout %q", r.Stdout)
 	}
 	contains(t, "stderr", r.Stderr, "kantel: left out .env (an environment file)")
@@ -818,28 +818,28 @@ func TestSyncWorksFromAWorktreeInClaudeWorktrees(t *testing.T) {
 	gitIn(t, project, "worktree", "add", "-q", worktree)
 	write(t, filepath.Join(worktree, "a.ts"), "from the worktree\n")
 	write(t, filepath.Join(worktree, "b.ts"), "new\n")
-	r := syncedRun(t, &shSandbox{}, base, []string{"--git", "--to", co}, worktree, "")
+	r := syncedRun(t, &shSandbox{}, base, []string{"--to", co}, worktree, "")
 	eq(t, "exit", r.Code, 0)
 	contains(t, "stdout", r.Stdout, "(2 files changed:")
 	eq(t, "a.ts", read(t, filepath.Join(co, "a.ts")), "from the worktree\n")
 	eq(t, "b.ts", read(t, filepath.Join(co, "b.ts")), "new\n")
 }
 
-func TestSyncNeedsGitAWorkingTreeAndNoOtherArguments(t *testing.T) {
+func TestSyncNeedsAWorkingTreeAndNoOtherArguments(t *testing.T) {
 	gitEnv(t)
 	base := t.TempDir()
-	bare := run(t, []string{"sync", "sbx_test1"}, space(base))
-	eq(t, "bare exit", bare.Code, 2)
-	contains(t, "bare", bare.Stderr, "sync works as a git patch for now: add --git")
 	plain := filepath.Join(base, "plain")
 	_ = os.Mkdir(plain, 0o755)
-	outside := run(t, []string{"sync", "sbx_test1", plain, "--git"}, space(base))
-	eq(t, "outside exit", outside.Code, 1)
-	contains(t, "outside", outside.Stderr, plain+" isn't in a git working tree")
-	eq(t, "calls", len(bare.Calls)+len(outside.Calls), 0)
+	// --git is how sync was first asked for.
+	for _, argv := range [][]string{{"sync", "sbx_test1", plain}, {"sync", "sbx_test1", plain, "--git"}} {
+		outside := run(t, argv, space(base))
+		eq(t, "outside exit", outside.Code, 1)
+		contains(t, "outside", outside.Stderr, plain+" isn't in a git working tree")
+		eq(t, "calls", len(outside.Calls), 0)
+	}
 	if !regexp.MustCompile(`(?m)^ {2}sync <sandbox> \[dir\] {2,}Bring a git checkout in a microVM`).MatchString(run(t, []string{"help", "--all"}, opts{}).Stdout) {
 		t.Error("sync isn't in the help")
 	}
-	extra := run(t, []string{"sync", "sbx_test1", "a", "b", "--git"}, space(base))
+	extra := run(t, []string{"sync", "sbx_test1", "a", "b"}, space(base))
 	eq(t, "extra exit", extra.Code, 2)
 }

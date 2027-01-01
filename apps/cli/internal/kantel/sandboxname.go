@@ -115,10 +115,11 @@ func sandboxesNamed(ctx context.Context, client *api.Client, account *string, na
 
 // hintsName is what to call a sandbox being made in the commands offered after it: the name it was given, quoted for a
 // shell, where that will name it alone, which is asked beside the create; else its ID. --account's sandboxes go by ID, as
-// a command without it looks a name up in another account.
+// a command without it looks a name up in another account. A name another sandbox has is said on stderr: from then on it
+// names neither.
 func hintsName(c *cli.Context, beside *extras, client *api.Client, account, name *string) func(api.Sandbox) string {
 	_, elsewhere := c.Str("account")
-	if name == nil || *name == "" || strings.HasPrefix(*name, "-") || isSandboxID(*name) || elsewhere {
+	if name == nil || *name == "" || strings.HasPrefix(*name, "-") || isSandboxID(*name) {
 		return func(s api.Sandbox) string { return s.ID }
 	}
 	type answer struct {
@@ -133,7 +134,11 @@ func hintsName(c *cli.Context, beside *extras, client *api.Client, account, name
 		// It may be among them itself, as it is made meanwhile.
 		got := asked()
 		another := slices.ContainsFunc(got.named, func(o api.Sandbox) bool { return o.ID != s.ID })
-		if !got.known || another || s.Name != *name {
+		if another && s.Name == *name {
+			c.Note(fmt.Sprintf(`Another sandbox is called "%s" too, so commands can't tell them apart by name: use this one's ID, %s, or `+
+				"give it another name with kantel rename %s <name>.", s.Name, s.ID, s.ID))
+		}
+		if !got.known || another || elsewhere || s.Name != *name {
 			return s.ID
 		}
 		return ShellQuote(s.Name)

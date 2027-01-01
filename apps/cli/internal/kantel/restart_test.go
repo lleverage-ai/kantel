@@ -40,12 +40,46 @@ func TestInfoSaysABaseIsOutdatedAndWhatMovesItOn(t *testing.T) {
 }
 
 func TestARestartSaysWhatItEndsBeforeItDoesAnything(t *testing.T) {
-	for _, flags := range [][]string{nil, {"--latest"}, {"--yes"}} {
-		r := run(t, append([]string{"restart", "sbx_test1"}, flags...), opts{})
-		eq(t, "exit", r.Code, 2)
-		eq(t, "calls", len(r.Calls), 0)
-		contains(t, "memory", r.Stderr, "loses its memory")
-		contains(t, "how", r.Stderr, "run: kantel restart sbx_test1 --latest --yes")
+	r := run(t, []string{"restart", "sbx_test1", "--latest"}, opts{})
+	eq(t, "exit", r.Code, 2)
+	eq(t, "calls", len(r.Calls), 0)
+	contains(t, "memory", r.Stderr, "loses its memory")
+	contains(t, "how", r.Stderr, "run: kantel restart sbx_test1 --latest --yes")
+	contains(t, "or", r.Stderr, "(kantel restart sbx_test1 keeps the base image it has)")
+}
+
+func TestAPlainRestartStopsAndStartsOnTheSameBase(t *testing.T) {
+	const get, stop, start = "GET /v1/sandboxes/sbx_test1", "POST /v1/sandboxes/sbx_test1/stop", "POST /v1/sandboxes/sbx_test1/start"
+	is := func(state string) func(call) any {
+		return func(call) any { return sandbox(map[string]any{"state": state}) }
+	}
+	full := func(call) any { return kantelError(503, "unavailable", "The hosts are full") }
+	for name, c := range map[string]struct {
+		flags []string
+		was   string
+		stop  func(call) any
+		start func(call) any
+		calls string
+		code  int
+		says  string
+	}{
+		"running":              {nil, "running", is("stopped"), is("running"), get + "\n" + stop + "\n" + start, 0, "sbx_test1 (brisk-otter) running"},
+		"stopped":              {nil, "stopped", nil, is("running"), get + "\n" + start, 0, "sbx_test1 (brisk-otter) running"},
+		"doesn't wait":         {[]string{"--no-wait"}, "running", is("stopped"), is("starting"), get + "\n" + stop + "\n" + start, 0, "sbx_test1 (brisk-otter) starting"},
+		"paused":               {nil, "paused", nil, nil, get, 1, "kantel resume sbx_test1"},
+		"couldn't be stopped":  {nil, "running", is("error"), nil, get + "\n" + stop, 1, "sbx_test1 (brisk-otter) error"},
+		"stopped, not started": {nil, "running", is("stopped"), full, get + "\n" + stop + "\n" + start, 1, "It is stopped now. Start it with: kantel start sbx_test1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := run(t, append([]string{"restart", "sbx_test1"}, c.flags...), opts{routes: routes{get: is(c.was), stop: c.stop, start: c.start}})
+			eq(t, "exit", r.Code, c.code)
+			eq(t, "calls", strings.Join(lines(r.Calls), "\n"), c.calls)
+			contains(t, "says", r.Stdout+r.Stderr, c.says)
+			if c.start != nil {
+				// One paused meanwhile keeps its memory.
+				eq[any](t, "drops no memory", r.Calls[len(r.Calls)-1].Body["dropMemory"], false)
+			}
+		})
 	}
 }
 

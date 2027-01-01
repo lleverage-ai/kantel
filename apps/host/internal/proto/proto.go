@@ -59,7 +59,8 @@ type Message struct {
 	// stream.ack, on a file stream (FeatureFileStreams) or a port's (FeaturePortAcks): the bytes of it its receiver has
 	// taken so far. Host → Kantel on a write or what a port is sent, the sandbox's, sent every FileStreamAckBytes or so
 	// and once nothing waits for it; Kantel → host on a read or what a port sends (Acks), its reader's. The sender keeps
-	// within FileStreamWindowBytes of it.
+	// within FileStreamWindowBytes of it. On a signing.ack (Kantel → host), the SigningBatch of the one batch whose
+	// decisions are all stored.
 	Acked int64 `json:"acked,omitempty"`
 
 	// usage (host → Kantel): one tick of the host's and its sandboxes' readings. Its answer, on a connection whose
@@ -175,4 +176,8 @@ type Event struct {
 	Egress []EgressRecord `json:"egress,omitempty"`
 	// Signing, for "signing" events: the host's Git signing decisions (FeatureGitSigning), at most 100 to an event.
 	Signing []SigningRecord `json:"signing,omitempty"`
+	// SigningBatch, on a connection whose welcome had SigningAcks, numbers the event's batch and asks for a signing.ack of
+	// it. SigningDropped is how many decisions the host let go of since it last said, for want of room.
+	SigningBatch   int64 `json:"signingBatch,omitempty"`
+	SigningDropped int64 `json:"signingDropped,omitempty"`
 }
