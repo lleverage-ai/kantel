@@ -8,10 +8,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"math/rand"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -22,9 +26,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
 )
 
 // realMicrovm is a microVM whose files are this machine's own and whose commands a real shell runs, so what a transfer
@@ -610,4 +617,191 @@ func TestMakesNoArchiveOfNoSmallFiles(t *testing.T) {
 		}
 	}
 	nothingStaged(t, r.Calls)
+}
+
+// BenchmarkRemoteWalkWithLatency measures walking a 3-level tree (1 root + 5 dirs + 25 subdirs = 31 ListFiles calls,
+// 25 files) against a local stub with 20 ms per API call.
+func BenchmarkRemoteWalkWithLatency(b *testing.B) {
+	const callLatency = 20 * time.Millisecond
+	tree := map[string][]map[string]any{}
+	var top []map[string]any
+	for i := range 5 {
+		d1 := fmt.Sprintf("dir-%02d", i)
+		p1 := "/workspace/app/" + d1
+		top = append(top, map[string]any{"name": d1, "path": p1, "kind": "directory", "size": 0})
+		var mid []map[string]any
+		for j := range 5 {
+			d2 := fmt.Sprintf("sub-%02d", j)
+			p2 := p1 + "/" + d2
+			mid = append(mid, map[string]any{"name": d2, "path": p2, "kind": "directory", "size": 0})
+			tree[p2] = []map[string]any{
+				{"name": "file.txt", "path": p2 + "/file.txt", "kind": "file", "size": 12},
+			}
+		}
+		tree[p1] = mid
+	}
+	tree["/workspace/app"] = top
+
+	var inFlight, maxInFlight atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := inFlight.Add(1)
+		for prev := maxInFlight.Load(); cur > prev; prev = maxInFlight.Load() {
+			if maxInFlight.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer inFlight.Add(-1)
+		time.Sleep(callLatency)
+		p := r.URL.Query().Get("path")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"path": p, "items": tree[p]})
+	}))
+	b.Cleanup(srv.Close)
+
+	client := &api.Client{BaseURL: srv.URL, HTTP: srv.Client()}
+	b.ResetTimer()
+	for b.Loop() {
+		files, err := remoteWalk(context.Background(), client, "sbx_bench", "/workspace/app")
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(files) != 25 {
+			b.Fatalf("got %d files, want 25", len(files))
+		}
+	}
+	b.ReportMetric(float64(maxInFlight.Load()), "max_inflight")
+}
+
+// Parallel remoteWalk stays within transferConcurrency, keeps sorted results, stops without writing anything locally
+// if any nested listing is unsafe, handles a folder that disappears or shifts during pagination, and ignores cycles.
+func TestRemoteWalkParallelBoundsSafetyAndChanges(t *testing.T) {
+	t.Run("bounded concurrency and sorted output", func(t *testing.T) {
+		var inFlight, maxInFlight atomic.Int32
+		tree := map[string][]map[string]any{}
+		var top []map[string]any
+		var want []string
+		for i := 11; i >= 0; i-- {
+			d := fmt.Sprintf("d%02d", i)
+			p := "/out/" + d
+			top = append(top, map[string]any{"name": d, "path": p, "kind": "directory", "size": 0})
+			tree[p] = []map[string]any{{"name": "f.txt", "path": p + "/f.txt", "kind": "file", "size": 3}}
+			want = append(want, d+"/f.txt")
+		}
+		tree["/out"] = top
+		slices.Sort(want)
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			cur := inFlight.Add(1)
+			for prev := maxInFlight.Load(); cur > prev; prev = maxInFlight.Load() {
+				if maxInFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			defer inFlight.Add(-1)
+			time.Sleep(15 * time.Millisecond)
+			p := r.URL.Query().Get("path")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"path": p, "items": tree[p]})
+		}))
+		t.Cleanup(srv.Close)
+
+		got, err := remoteWalk(context.Background(), &api.Client{BaseURL: srv.URL, HTTP: srv.Client()}, "sbx_1", "/out")
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := make([]string, len(got))
+		for i, f := range got {
+			names[i] = f.name
+		}
+		eq(t, "sorted names", strings.Join(names, ","), strings.Join(want, ","))
+		if n := maxInFlight.Load(); n < 2 || n > transferConcurrency {
+			t.Fatalf("max in-flight listings = %d, want between 2 and %d", n, transferConcurrency)
+		}
+	})
+
+	t.Run("unsafe name in nested dir writes nothing locally", func(t *testing.T) {
+		dir := t.TempDir()
+		r := run(t, []string{"scp", "-r", "sbx_test1:/out", "got"}, opts{configDir: dir, routes: routes{
+			"GET /v1/sandboxes/sbx_test1": func(call) any { return sandbox(nil) },
+			"GET /v1/sandboxes/sbx_test1/files/list": func(c call) any {
+				switch url.Values(c.Query).Get("path") {
+				case "/":
+					return map[string]any{"path": "/", "items": []any{map[string]any{"name": "out", "path": "/out", "kind": "directory", "size": 0}}}
+				case "/out":
+					return map[string]any{"path": "/out", "items": []any{
+						map[string]any{"name": "good", "path": "/out/good", "kind": "directory", "size": 0},
+						map[string]any{"name": "bad", "path": "/out/bad", "kind": "directory", "size": 0},
+					}}
+				case "/out/good":
+					return map[string]any{"path": "/out/good", "items": []any{map[string]any{"name": "ok.txt", "path": "/out/good/ok.txt", "kind": "file", "size": 2}}}
+				case "/out/bad":
+					return map[string]any{"path": "/out/bad", "items": []any{map[string]any{"name": "../../evil.txt", "path": "/evil.txt", "kind": "file", "size": 2}}}
+				}
+				return kantelError(404, "not_found", "missing")
+			},
+			"GET /v1/sandboxes/sbx_test1/files": func(call) any {
+				t.Error("downloaded a file before the listing was checked")
+				return map[string]any{"path": "x", "content": "eA==", "encoding": "base64", "size": 1}
+			},
+		}})
+		eq(t, "exit", r.Code, 1)
+		contains(t, "stderr", r.Stderr, "which isn't safe here")
+		if _, err := os.Stat(filepath.Join(dir, "got")); err == nil {
+			t.Error("made got")
+		}
+	})
+
+	t.Run("folder disappears mid-walk and pagination shift/cycle", func(t *testing.T) {
+		// Disappeared subdir fails cleanly.
+		dir := t.TempDir()
+		r := run(t, []string{"scp", "-r", "sbx_test1:/out", "got"}, opts{configDir: dir, routes: routes{
+			"GET /v1/sandboxes/sbx_test1": func(call) any { return sandbox(nil) },
+			"GET /v1/sandboxes/sbx_test1/files/list": func(c call) any {
+				switch url.Values(c.Query).Get("path") {
+				case "/":
+					return map[string]any{"path": "/", "items": []any{map[string]any{"name": "out", "path": "/out", "kind": "directory", "size": 0}}}
+				case "/out":
+					return map[string]any{"path": "/out", "items": []any{
+						map[string]any{"name": "gone", "path": "/out/gone", "kind": "directory", "size": 0},
+					}}
+				default:
+					return kantelError(404, "not_found", "removed")
+				}
+			},
+		}})
+		eq(t, "exit", r.Code, 1)
+
+		// Pagination returning a duplicate file and a cycle back to root terminates without duplicating files.
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p := r.URL.Query().Get("path")
+			cur := r.URL.Query().Get("cursor")
+			w.Header().Set("Content-Type", "application/json")
+			if p == "/out" && cur == "" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"path":       "/out",
+					"nextCursor": "p2",
+					"items": []map[string]any{
+						{"name": "a.txt", "path": "/out/a.txt", "kind": "file", "size": 2},
+						{"name": "loop", "path": "/out", "kind": "directory", "size": 0},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"path": "/out",
+				"items": []map[string]any{
+					{"name": "a.txt", "path": "/out/a.txt", "kind": "file", "size": 2},
+					{"name": "b.txt", "path": "/out/b.txt", "kind": "file", "size": 2},
+				},
+			})
+		}))
+		t.Cleanup(srv.Close)
+		got, err := remoteWalk(context.Background(), &api.Client{BaseURL: srv.URL, HTTP: srv.Client()}, "sbx_1", "/out")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 2 || got[0].name != "a.txt" || got[1].name != "b.txt" {
+			t.Fatalf("got %+v, want [a.txt b.txt]", got)
+		}
+	})
 }

@@ -1,12 +1,18 @@
 package guest
 
 import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -90,5 +96,95 @@ func TestEnvFileContentRoundTrips(t *testing.T) {
 	}
 	if len(got) != len(env) || got["A"] != env["A"] || got["B"] != env["B"] || got["C"] != "" {
 		t.Fatalf("read back %q", got)
+	}
+}
+
+// Legacy detached exec closes the log file descriptor in the guest agent once Start returns (on both success and
+// failure), while the detached child keeps writing to its own inherited descriptor.
+func TestLegacyDetachedExecClosesItsLogDescriptor(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("descriptor count reads /proc/self/fd")
+	}
+	countFDs := func() (total int, detached int) {
+		t.Helper()
+		entries, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			total++
+			if target, err := os.Readlink(filepath.Join("/proc/self/fd", e.Name())); err == nil && strings.Contains(target, "kantel-detached-") {
+				detached++
+			}
+		}
+		return total, detached
+	}
+
+	h := (&Server{}).Handler()
+	post := func(reqBody ExecRequest) *httptest.ResponseRecorder {
+		raw, err := json.Marshal(reqBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/exec", bytes.NewReader(raw))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	beforeTotal, beforeDetached := countFDs()
+	const runs = 15
+	var logs []string
+	var pids []int
+	t.Cleanup(func() {
+		for _, p := range logs {
+			_ = os.Remove(p)
+		}
+	})
+
+	for range runs {
+		rec := post(ExecRequest{Detached: true, Cwd: os.TempDir(), Command: "echo detached-ok"})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("detached start: %d %s", rec.Code, rec.Body.String())
+		}
+		var res ExecResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+			t.Fatal(err)
+		}
+		if res.Pid == 0 || res.Stdout == "" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		logs = append(logs, res.Stdout)
+		pids = append(pids, res.Pid)
+	}
+	for range runs {
+		rec := post(ExecRequest{Detached: true, Cwd: os.TempDir(), Argv: []string{"/nonexistent-kantel-detached-bin"}})
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("expected failed detached start to return 500, got %d %s", rec.Code, rec.Body.String())
+		}
+	}
+
+	for i, pid := range pids {
+		waitGone(t, pid)
+		// Wait briefly for the child's output flush and verify the child wrote to its inherited log descriptor.
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			raw, _ := os.ReadFile(logs[i])
+			if strings.Contains(string(raw), "detached-ok") {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("detached log %s missing child output: %q", logs[i], raw)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	afterTotal, afterDetached := countFDs()
+	if afterDetached != beforeDetached {
+		t.Fatalf("leaked detached log descriptors: before=%d after=%d (delta=%d)", beforeDetached, afterDetached, afterDetached-beforeDetached)
+	}
+	if delta := afterTotal - beforeTotal; delta >= runs {
+		t.Fatalf("open file descriptors grew by %d after %d detached runs (before=%d after=%d)", delta, 2*runs, beforeTotal, afterTotal)
 	}
 }
