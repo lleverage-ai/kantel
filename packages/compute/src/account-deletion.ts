@@ -382,6 +382,16 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 			if (deleting.some((snapshot) => ownIds.has(recordedHost(snapshot)))) {
 				throw new KantelError("unavailable", "The account's snapshots are still being removed from its hosts");
 			}
+			// And copies of those whose record has gone: a holder with a ref owes its host's deletion (`deleteSnapshotCopies`).
+			for (const { id: hostId } of own) {
+				const copies = await store.diskHolders.list({ hostId, kind: "snapshot", state: "deleting" });
+				if (copies.some((copy) => copy.ref !== undefined)) {
+					throw new KantelError(
+						"unavailable",
+						"Copies of the account's snapshots are still being removed from its hosts",
+					);
+				}
+			}
 			const waiting = (await store.templateSnapshots.list({ accountId })).filter((entry) => ownIds.has(entry.hostId));
 			if (waiting.length > 0) {
 				throw new KantelError("unavailable", "The account's template caches are still being removed from its hosts");

@@ -6,6 +6,7 @@
 import { KantelError } from "@kantel/contracts";
 import type { SandboxBackend } from "./backend.ts";
 import type { DiskHolders } from "./disk-holders.ts";
+import { goneAlready } from "./disk-holdings.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import { createSnapshotCopyKeeping, type SnapshotCopyKeeping } from "./snapshot-copy-keeping.ts";
 import { createSnapshotExpiry, type SnapshotExpiry } from "./snapshot-expiry.ts";
@@ -21,11 +22,6 @@ export {
 	SNAPSHOT_EXPIRY_START_DELAY_MS,
 } from "./snapshot-expiry.ts";
 export { attributeSnapshotBytes, type SnapshotSizeReport } from "./snapshot-sizes.ts";
-
-/** A delete's error that says there was nothing to delete: a backend's `not_found`, or a host's. */
-function goneAlready(error: unknown): boolean {
-	return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "not_found";
-}
 
 export interface SnapshotBytesOptions {
 	readonly store: ComputeStore;
@@ -156,32 +152,34 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 	}
 
 	/**
-	 * Deletes a snapshot's bytes on the host they were taken on (its ref's, or `hostId` for a ref naming none), then the
+	 * Deletes a snapshot's bytes on the host they were taken on (its ref's, or `hostId` for a ref naming none), and the
 	 * copies other hosts fetched of it, or are fetching (`disk-holders.ts`, kind `snapshot`: the holders recorded as copies
-	 * of this ref, never of another ref that shares its host's ID), whose holders go with them. That is the prompt path
-	 * only: a copy it doesn't reach (its host away, or told to fetch it just as this ran) is deleted when its host next
-	 * reports it (`DiskHolders.recordHoldings`). Bytes their host no longer has count as deleted, as do those of a host that
-	 * is revoked, which never answers again; any other failure there is thrown, and the copies are left for a retry.
+	 * of this ref, never of another ref that shares its host's ID). Bytes their host no longer has count as deleted, as do
+	 * those of a host that is revoked, which never answers again; any other failure on the host they were taken on is
+	 * thrown, once the copies have been seen to, for the snapshot's record to be kept and this tried again.
+	 *
+	 * A copy that can't be deleted now doesn't keep the snapshot's record: its holder stays, owing the deletion
+	 * (`deleteSnapshotCopies`). One recorded only just as this ran is deleted once the sweep finds it with no record, or
+	 * its host reports it (`DiskHolders.recordHoldings`).
 	 */
 	async function deleteSnapshotBytes(bytes: { readonly ref: string; readonly hostId?: string }): Promise<void> {
 		const { ref } = bytes;
 		const named = hostRef(bytes) ?? ref;
-		try {
-			await backend.deleteSnapshot(named);
-		} catch (error) {
-			if (!goneAlready(error) && (await hostState(named)) !== "revoked") throw error;
-		}
+		const failed = await backend.deleteSnapshot(named).then(
+			() => undefined,
+			async (error: unknown) => (goneAlready(error) || (await hostState(named)) === "revoked" ? undefined : { error }),
+		);
 		const hostId = refHost(named);
-		if (hostId === undefined) return;
-		const objectId = refId(named);
-		const copies = [...(await diskHolders.holdersOf("snapshot", objectId)).values()]
-			.flat()
-			.filter((holder) => holder.ref === ref);
-		for (const host of new Set(copies.map((holder) => holder.hostId))) {
-			if (host === hostId) continue;
-			await backend.deleteSnapshot(`${host}/${objectId}`).catch(() => undefined);
+		if (hostId !== undefined) {
+			const holders = [...(await diskHolders.holdersOf("snapshot", refId(named))).values()]
+				.flat()
+				.filter((holder) => holder.ref === ref);
+			await diskHolders.deleteSnapshotCopies(holders.filter((holder) => holder.hostId !== hostId));
+			if (failed === undefined) {
+				for (const holder of holders) if (holder.hostId === hostId) await store.diskHolders.delete(holder.id);
+			}
 		}
-		for (const holder of copies) await store.diskHolders.delete(holder.id);
+		if (failed !== undefined) throw failed.error;
 	}
 
 	const hostState = async (ref: string) => {
