@@ -75,17 +75,21 @@ export interface StopFailed {
  * Where a stop that wasn't carried out, as far as is known, leaves its sandbox.
  *
  * One that is owed and that its host didn't answer (its commands couldn't be read, its host was away, no answer came in
- * time) is `running` again as it was, for a later sweep to stop: the machine may still be. One that wasn't running
- * (paused, or in error) isn't said to be: it is left `stopping`, its claim on it, for the sweep to take up once that
- * lapses. It goes by the failure, not by whether the host is connected by now, which a reconnection or a stale view could
- * answer either way.
+ * time) is handed back, for a later sweep to stop, its machine perhaps running still: to `error` where it was in that,
+ * whatever its host said, as nothing has become of it, and else to `running`. One that was paused isn't said to run: it
+ * is left `stopping`, its claim on it, for the sweep to take up once that lapses. It goes by the failure, not by whether
+ * the host is connected by now, which a reconnection or a stale view could answer either way.
  */
 export function failedStopOutcome(
 	{ was }: Pick<StopAsked, "was">,
 	{ asked, error, owed }: StopFailed,
-): "error" | "running" | "stopping" {
+): "error" | "handed back" | "stopping" {
 	// What the host itself refused is an answer; any other failure to ask it (a read of where it is placed, say) isn't.
 	const refused = asked && isKantelError(error) && error.code !== "unavailable";
-	if (refused || !owed) return "error";
-	return was.state === "paused" || was.state === "error" ? "stopping" : "running";
+	if (!owed || (refused && was.state !== "error")) return "error";
+	return was.state === "paused" ? "stopping" : "handed back";
 }
+
+/** Whether a stop failed because its host has no such sandbox: no machine of it is left, so none is owed a stop. */
+export const nothingToStop = ({ asked, error }: Omit<StopFailed, "owed">): boolean =>
+	asked && isKantelError(error) && error.code === "not_found";

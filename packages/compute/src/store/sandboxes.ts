@@ -251,7 +251,8 @@ export type StoredSandbox = Omit<
 	readonly machineAt?: number;
 	/**
 	 * Why it is due to stop at `stopsAt`, when that isn't its auto-stop: its host can't enforce its egress as stored. The
-	 * sweep stops it with this reason, as many times as it takes.
+	 * sweep stops it with this reason, as many times as it takes. One in `error` may owe a stop too, its machine perhaps
+	 * running still, until its host has stopped it or says it has none.
 	 */
 	readonly stopFor?: string;
 	/**
