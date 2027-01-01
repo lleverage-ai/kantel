@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -332,11 +333,28 @@ func TestFencesAreLetGoOfOnceNoOlderWriteCanCome(t *testing.T) {
 	recent.highest = 7
 	old.asked = time.Now().Add(-fencesKept - time.Second)
 	recent.asked = time.Now().Add(-fencesKept + time.Minute)
+	fences.swept = time.Now().Add(-fencesSweptEvery - time.Second)
 	if fences.of("sbx_2", "/a") != recent {
 		t.Fatal("a fence an older write may still come for was let go of")
 	}
 	if len(fences.byPath) != 1 {
 		t.Fatalf("%d fences are kept, not the one in use", len(fences.byPath))
+	}
+}
+
+// What a fenced write's fence costs on a host that keeps many.
+func BenchmarkFenceOfAPathAmongMany(b *testing.B) {
+	for _, kept := range []int{100, 10_000} {
+		b.Run(fmt.Sprint(kept), func(b *testing.B) {
+			var fences writeFences
+			for i := range kept {
+				fences.of(fmt.Sprintf("sbx_%d", i), "/home/user/.npmrc")
+			}
+			b.ResetTimer()
+			for range b.N {
+				fences.of("sbx_0", "/home/user/.npmrc")
+			}
+		})
 	}
 }
 
