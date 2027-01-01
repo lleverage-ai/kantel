@@ -56,6 +56,9 @@ export interface HostRecord {
 /** States in which a placement's microVM books its host's CPUs. */
 export const BOOKING_STATES: readonly string[] = ["starting", "running", "stopping"];
 
+/** `BOOKING_STATES` as SQL string literals so partial-index predicates and query `WHERE` clauses stay identical. */
+const BOOKING_STATES_SQL = BOOKING_STATES.map((state) => `'${state}'`).join(", ");
+
 /** The vCPUs `placements`' live microVMs book on `hostId`, but `except`'s (a create placed again under its ID). */
 export function bookedOn(placements: readonly PlacementRecord[], hostId: string, except?: string): number {
 	return placements
@@ -553,6 +556,15 @@ export function hostsSchema(dialect: SqlDriver["dialect"]): string[] {
 			data TEXT NOT NULL
 		)`,
 		"CREATE INDEX IF NOT EXISTS compute_placements_host ON compute_placements (host_id, created_at)",
+		// Partial indexes for `placementSummaries` and `placeWithinVcpus`: stopped and paused microVMs stay in
+		// `compute_placements` for disk accounting, so a create reads only live microVMs and isolates with an owner.
+		// SQLite includes the predicate expressions and `vcpus`/`owner` so both reads stay covering index scans.
+		pg
+			? `CREATE INDEX IF NOT EXISTS compute_placements_live_microvms ON compute_placements (host_id, sandbox_id) WHERE (data::jsonb ->> 'tier') = 'microvm' AND (data::jsonb ->> 'state') IN (${BOOKING_STATES_SQL})`
+			: `CREATE INDEX IF NOT EXISTS compute_placements_live_microvms ON compute_placements (host_id, json_extract(data, '$.tier'), json_extract(data, '$.state'), sandbox_id, json_extract(data, '$.vcpus')) WHERE json_extract(data, '$.tier') = 'microvm' AND json_extract(data, '$.state') IN (${BOOKING_STATES_SQL})`,
+		pg
+			? "CREATE INDEX IF NOT EXISTS compute_placements_isolate_owners ON compute_placements (host_id) WHERE (data::jsonb ->> 'tier') = 'isolate' AND (data::jsonb ->> 'owner') IS NOT NULL"
+			: "CREATE INDEX IF NOT EXISTS compute_placements_isolate_owners ON compute_placements (host_id, json_extract(data, '$.tier'), json_extract(data, '$.owner')) WHERE json_extract(data, '$.tier') = 'isolate' AND json_extract(data, '$.owner') IS NOT NULL",
 		// Partial indexes for `occupying(hostId)` and `fencedOn(hostId)`: almost no placements are mid-upgrade, mid-move,
 		// awaiting cleanup, or fenced, so each stays tiny and avoids scanning `compute_placements`.
 		`CREATE INDEX IF NOT EXISTS compute_placements_upgrade_target ON compute_placements (${upgradeTarget}) WHERE ${upgradeTarget} IS NOT NULL`,
@@ -633,13 +645,12 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 		const field = (name: string, table: string) =>
 			postgres ? `(${table}.data::jsonb ->> '${name}')` : `json_extract(${table}.data, '$.${name}')`;
 		const vcpus = postgres ? `(${field("vcpus", "p")})::integer` : field("vcpus", "p");
-		const states = BOOKING_STATES.map(() => "?").join(", ");
 		const pooled = poolId === undefined ? "" : ` AND (${field("poolId", "h")} IS NULL OR ${field("poolId", "h")} = ?)`;
 		const insert = {
 			sql: `WITH booked AS (
 					SELECT COALESCE(SUM(${vcpus}), 0) AS total
 					FROM compute_placements p
-					WHERE p.host_id = ? AND p.sandbox_id <> ? AND ${field("tier", "p")} = 'microvm' AND ${field("state", "p")} IN (${states})
+					WHERE p.host_id = ? AND p.sandbox_id <> ? AND ${field("tier", "p")} = 'microvm' AND ${field("state", "p")} IN (${BOOKING_STATES_SQL})
 				), taking AS (
 					SELECT h.id, ${field("poolId", "h")} AS pool
 					FROM compute_hosts h, booked b
@@ -653,7 +664,6 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 			params: [
 				placement.hostId,
 				placement.sandboxId,
-				...BOOKING_STATES,
 				placement.hostId,
 				...(poolId === undefined ? [] : [poolId]),
 				placement.vcpus,
@@ -946,47 +956,40 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 			const unique = [...new Set(hostIds)];
 			if (unique.length === 0) return new Map();
 			const pg = driver.dialect === "postgres";
-			const states = BOOKING_STATES.map((state) => `'${state}'`).join(", ");
+			const tier = pg ? "(data::jsonb ->> 'tier')" : "json_extract(data, '$.tier')";
+			const state = pg ? "(data::jsonb ->> 'state')" : "json_extract(data, '$.state')";
+			const vcpus = pg ? "(data::jsonb ->> 'vcpus')::integer" : "json_extract(data, '$.vcpus')";
+			const owner = pg ? "(data::jsonb ->> 'owner')" : "json_extract(data, '$.owner')";
+			// Each branch binds every host ID in the chunk, so halve `SQL_IN_CHUNK` to stay below the 100-parameter cap.
+			const step = Math.max(1, Math.floor(SQL_IN_CHUNK / 2));
 			const chunks: string[][] = [];
-			for (let from = 0; from < unique.length; from += SQL_IN_CHUNK)
-				chunks.push(unique.slice(from, from + SQL_IN_CHUNK));
+			for (let from = 0; from < unique.length; from += step) chunks.push(unique.slice(from, from + step));
 			const batches = await Promise.all(
 				chunks.map((chunk) => {
 					const placeholders = chunk.map(() => "?").join(", ");
-					const sql = pg
-						? `WITH matched AS MATERIALIZED (
-								SELECT host_id, data::jsonb AS doc
-								FROM compute_placements
-								WHERE host_id IN (${placeholders})
-							)
-							SELECT
-								host_id,
-								COALESCE(SUM((doc ->> 'vcpus')::integer) FILTER (WHERE (doc ->> 'tier') = 'microvm' AND (doc ->> 'state') IN (${states})), 0) AS booked_vcpus,
-								COALESCE(jsonb_agg(DISTINCT (doc ->> 'owner')) FILTER (WHERE (doc ->> 'tier') = 'isolate' AND (doc ->> 'owner') IS NOT NULL), '[]'::jsonb)::text AS owners
-							FROM matched
-							WHERE ((doc ->> 'tier') = 'microvm' AND (doc ->> 'state') IN (${states}))
-								OR ((doc ->> 'tier') = 'isolate' AND (doc ->> 'owner') IS NOT NULL)
-							GROUP BY host_id`
-						: `SELECT
-								host_id,
-								COALESCE(SUM(json_extract(data, '$.vcpus')) FILTER (WHERE json_extract(data, '$.tier') = 'microvm' AND json_extract(data, '$.state') IN (${states})), 0) AS booked_vcpus,
-								COALESCE(json_group_array(DISTINCT json_extract(data, '$.owner')) FILTER (WHERE json_extract(data, '$.tier') = 'isolate' AND json_extract(data, '$.owner') IS NOT NULL), '[]') AS owners
-							FROM compute_placements
-							WHERE host_id IN (${placeholders})
-								AND ((json_extract(data, '$.tier') = 'microvm' AND json_extract(data, '$.state') IN (${states}))
-									OR (json_extract(data, '$.tier') = 'isolate' AND json_extract(data, '$.owner') IS NOT NULL))
-							GROUP BY host_id`;
-					return driver.query(sql, chunk);
+					// Two branches so each seeks its own partial index without touching stopped or paused microVM rows.
+					const sql = `SELECT host_id, COALESCE(SUM(${vcpus}), 0) AS booked_vcpus, NULL AS owner
+						FROM compute_placements
+						WHERE host_id IN (${placeholders}) AND ${tier} = 'microvm' AND ${state} IN (${BOOKING_STATES_SQL})
+						GROUP BY host_id
+						UNION ALL
+						SELECT DISTINCT host_id, 0 AS booked_vcpus, ${owner} AS owner
+						FROM compute_placements
+						WHERE host_id IN (${placeholders}) AND ${tier} = 'isolate' AND ${owner} IS NOT NULL`;
+					return driver.query(sql, [...chunk, ...chunk]);
 				}),
 			);
-			const summaries = new Map<string, HostPlacementSummary>();
+			const summaries = new Map<string, { bookedVcpus: number; owners: Set<string> }>();
 			for (const rows of batches) {
 				for (const row of rows) {
 					const hostId = String(row.host_id);
-					const bookedVcpus = Number(row.booked_vcpus ?? 0);
-					const rawOwners = typeof row.owners === "string" ? (JSON.parse(row.owners) as unknown[]) : [];
-					const owners = new Set(rawOwners.filter((owner): owner is string => typeof owner === "string"));
-					summaries.set(hostId, { bookedVcpus, owners });
+					let entry = summaries.get(hostId);
+					if (entry === undefined) {
+						entry = { bookedVcpus: 0, owners: new Set() };
+						summaries.set(hostId, entry);
+					}
+					entry.bookedVcpus += Number(row.booked_vcpus ?? 0);
+					if (typeof row.owner === "string") entry.owners.add(row.owner);
 				}
 			}
 			return summaries;
