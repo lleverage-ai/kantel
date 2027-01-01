@@ -53,6 +53,8 @@ const EGRESS_PRUNE_BATCHES_PER_SWEEP = 4;
 const EGRESS_PRUNE_PAUSE_MS = 25;
 /** How long ago a host may say it signed: it keeps what it did until it is told of, so older is of a clock that isn't set. */
 const SIGNED_AGO_MS = 365 * DAY_MS;
+/** About how many of a host's decisions that can't be placed are written to the log an hour: as many as a host keeps. */
+const UNPLACED_AN_HOUR = 1000;
 /** How many of a placeholder's characters the API shows: `kph_` and 4 more, to tell it apart, never to use it. */
 export const PLACEHOLDER_PREFIX_CHARS = 8;
 
@@ -100,6 +102,20 @@ async function signingEventFrom(
 			...(reason === undefined ? {} : { reason }),
 		},
 	};
+}
+
+/**
+ * A decision as the log has it: which it was, by which key, of what. Not its committer nor its reason, which a sandbox may
+ * have written: the object names the one, and neither belongs in a log.
+ */
+function unplacedText(record: ReportedSigning): string {
+	const { id, sandboxId, at, allowed, format, keyId, fingerprint, objectType, object } = record;
+	const said = Object.entries({ id, sandboxId, at, allowed, format, keyId, fingerprint, objectType, object });
+	// A host's word, so each is only what a log line can hold.
+	const kept = said.flatMap(([name, value]: [string, unknown]) =>
+		typeof value === "string" ? [[name, clip(value, 128)]] : typeof value === "object" ? [] : [[name, value]],
+	);
+	return JSON.stringify(Object.fromEntries(kept));
 }
 
 /** A host's report as a log entry: checked field by field, as a host is trusted with no more than its own sandboxes. */
@@ -321,17 +337,31 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 		return sandboxes.filter((_, at) => served[at]);
 	}
 
-	/** How many signing decisions each host was refused here (`isHeardOfSigning`, `signedBefore`). */
-	const refusedOf = new Map<string, number>();
-	/** Says so as a host's count doubles, so a host can't fill the log with it. */
-	function refusedSignings(hostId: string, count: number): void {
-		const before = refusedOf.get(hostId) ?? 0;
-		const total = before + count;
-		refusedOf.set(hostId, total);
-		if (before > 0 && Math.floor(Math.log2(before)) === Math.floor(Math.log2(total))) return;
-		console.warn(
-			`kantel: host ${hostId} reported Git signing decisions for sandboxes whose records don't name it: ${total} refused`,
-		);
+	/** How many decisions each host had written by `logUnplaced` in the hour since `since`. */
+	const unplacedOf = new Map<string, { readonly since: number; written: number }>();
+	/**
+	 * Writes each decision no sandbox's record bears out to the gateway's log, for its operator: the host lets go of it once
+	 * it is acknowledged, and it may be right (the sandbox moved on since, or the host's clock is out). It is no event, as
+	 * the account would take it for a fact. A host has so many written an hour; past that it fails, so the host keeps them.
+	 */
+	function logUnplaced(hostId: string, records: readonly ReportedSigning[]): void {
+		const last = unplacedOf.get(hostId);
+		const lately = last !== undefined && Math.abs(now() - last.since) < HOUR_MS ? last : { since: now(), written: 0 };
+		unplacedOf.set(hostId, lately);
+		if (lately.written >= UNPLACED_AN_HOUR) {
+			throw new Error(`Host ${hostId} reported more Git signing decisions to log than are written in an hour`);
+		}
+		for (const record of records) {
+			console.warn(
+				`kantel: host ${hostId} reported a Git signing decision its sandbox's record doesn't bear out: ${unplacedText(record)}`,
+			);
+		}
+		lately.written += records.length;
+		if (lately.written >= UNPLACED_AN_HOUR) {
+			console.warn(
+				`kantel: host ${hostId} has had ${lately.written} of those written this hour: it is asked to keep any more`,
+			);
+		}
 	}
 
 	return {
@@ -381,15 +411,16 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 			const sandboxes = await store.sandboxesRead(unique(valid.map((record) => record.sandboxId)));
 			const heard = await Promise.all(sandboxes.map((sandbox) => isHeardOfSigning(backend, hostId, sandbox)));
 			const own = new Map(sandboxes.map((sandbox, at) => [sandbox.id, { sandbox, heard: heard[at] === true }]));
-			const taken = valid.flatMap((record) => {
+			const taken: { readonly record: ReportedSigning; readonly sandbox: ReadSandbox }[] = [];
+			const unplaced: ReportedSigning[] = [];
+			for (const record of valid) {
 				const its = own.get(record.sandboxId);
-				return its !== undefined && (its.heard || signedBefore(hostId, its.sandbox, record.at))
-					? [{ record, sandbox: its.sandbox }]
-					: [];
-			});
-			if (taken.length < valid.length) refusedSignings(hostId, valid.length - taken.length);
-			if (taken.length === 0) return;
-			const open = await accountsOpen(unique(taken.map(({ sandbox }) => sandbox.accountId)));
+				if (its !== undefined && (its.heard || signedBefore(hostId, its.sandbox, record.at))) {
+					taken.push({ record, sandbox: its.sandbox });
+				} else unplaced.push(record);
+			}
+			const accountIds = unique(taken.map(({ sandbox }) => sandbox.accountId));
+			const open = accountIds.length === 0 ? new Set<string>() : await accountsOpen(accountIds);
 			// Each account's events by their IDs: one reported twice in a batch is one.
 			const byAccount = new Map<string, Map<string, EmittedEvent>>();
 			for (const { record, sandbox } of taken) {
@@ -405,6 +436,8 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 				await emitEach(accountId, [...said.values()]).catch((error: unknown) => failures.push(error));
 			}
 			if (failures.length > 0) throw failures[0];
+			// Last, as a batch that fails comes again whole.
+			if (unplaced.length > 0) logUnplaced(hostId, unplaced);
 		},
 	};
 }
