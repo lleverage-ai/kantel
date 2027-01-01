@@ -9,6 +9,15 @@ import (
 // Capacity is what is free now: the memory budget less what its sandboxes and its template builds use, and the free
 // disk less what its builds hold; with the builds named, as they are counted.
 func (h *Host) Capacity() proto.Capacity {
+	c := h.baseCapacity()
+	c.StickyDisks, c.Holdings, _ = h.readHoldings()
+	c.Fetches = h.readFetches()
+	return c
+}
+
+// baseCapacity is Capacity() without sticky disks, object holdings or fetches, so an unchanged delta heartbeat can
+// skip cloning and hashing them.
+func (h *Host) baseCapacity() proto.Capacity {
 	c := proto.Capacity{Warm: map[string]int{}, Load1: hostinfo.Load1(), FreeDiskGiB: hostinfo.FreeDiskGiB(h.cfg.Root)}
 	var used int64
 	for _, t := range h.tiers {
@@ -33,22 +42,30 @@ func (h *Host) Capacity() proto.Capacity {
 	}
 	c.Disk = h.diskUsage()
 	c.UpdateFailed = h.updateFailed.Load()
-	c.StickyDisks, c.Holdings = h.readHoldings()
-	// The fetches under way, waiting or failed (FeatureDiskSync), of the kinds the host fetches: [] for none, so the
-	// control plane lets go of those it no longer lists.
-	if kinds := h.syncKinds(); h.fetcher != nil && len(kinds) > 0 {
-		c.Fetches = []proto.FetchProgress{}
-		for _, p := range h.fetcher.Progress() {
-			if _, ok := kinds[p.Kind]; ok {
-				c.Fetches = append(c.Fetches, p)
-			}
-		}
-	}
 	if h.mesh != nil {
 		c.Mesh = h.mesh.Health()
 		h.notePeerRates(c.Mesh)
 	}
 	return c
+}
+
+// readFetches are the fetches under way, waiting or failed (FeatureDiskSync), of the kinds the host fetches: [] for
+// none, so the control plane lets go of those it no longer lists.
+func (h *Host) readFetches() []proto.FetchProgress {
+	if h.fetcher == nil {
+		return nil
+	}
+	kinds := h.syncKinds()
+	if len(kinds) == 0 {
+		return nil
+	}
+	fetches := []proto.FetchProgress{}
+	for _, p := range h.fetcher.Progress() {
+		if _, ok := kinds[p.Kind]; ok {
+			fetches = append(fetches, p)
+		}
+	}
+	return fetches
 }
 
 // notePeerRates puts on each peer of the mesh's health the rate the host's last fetch from it ran at

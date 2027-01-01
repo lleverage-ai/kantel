@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"slices"
 	"sync"
 	"time"
 
@@ -41,6 +42,8 @@ type holdingsCache struct {
 	at       time.Time
 	sticky   []proto.StickyDiskHolding
 	holdings map[string][]proto.ObjectHolding
+	hasSig   bool
+	sig      [32]byte
 	// now stands in for time.Now in tests.
 	now func() time.Time
 }
@@ -52,16 +55,51 @@ func (c *holdingsCache) clock() time.Time {
 	return time.Now()
 }
 
+type holdingsMeta struct {
+	tracked   bool
+	complete  bool
+	gen       uint64
+	mask      uint8
+	scannedAt time.Time
+}
+
 // holdingsDeltaState tracks the last holdings and fetches sent on one control-plane connection when Welcome.HoldingsDelta
 // is on, so unchanged heartbeats leave those fields out until something changes or HoldingsRefreshEvery elapses.
 type holdingsDeltaState struct {
-	enabled bool
-	hasSig  bool
-	sig     [32]byte
-	at      time.Time
+	enabled     bool
+	hasSent     bool
+	holdingsSig [32]byte
+	at          time.Time
+	// Fast-skip state: when the tier tracks HoldingsGeneration and the last holdings read was complete, an unchanged
+	// generation and mask within HoldingsRefreshEvery skips cloning, marshaling and hashing holdings.
+	tracked    bool
+	complete   bool
+	gen        uint64
+	mask       uint8
+	scannedAt  time.Time
+	hasFetches bool
+	fetches    []proto.FetchProgress
 }
 
-func (h *Host) readHoldings() ([]proto.StickyDiskHolding, map[string][]proto.ObjectHolding) {
+func (h *Host) holdingsMask() uint8 {
+	tier := h.tiers[microvm.Tier]
+	var mask uint8
+	if _, ok := tier.(StickyDisks); ok {
+		mask |= holdingsMaskSticky
+	}
+	if _, ok := tier.(RootfsFetcher); ok && h.fetches(proto.DiskKindRootfs) {
+		mask |= holdingsMaskRootfs
+	}
+	if _, ok := tier.(TemplateFetcher); ok && h.fetches(proto.DiskKindTemplate) {
+		mask |= holdingsMaskTemplate
+	}
+	if _, ok := tier.(SnapshotFetcher); ok && h.fetches(proto.DiskKindSnapshot) {
+		mask |= holdingsMaskSnapshot
+	}
+	return mask
+}
+
+func (h *Host) readHoldings() ([]proto.StickyDiskHolding, map[string][]proto.ObjectHolding, holdingsMeta) {
 	tier := h.tiers[microvm.Tier]
 	stickyTier, wantSticky := tier.(StickyDisks)
 	rootfsTier, hasRootfs := tier.(RootfsFetcher)
@@ -85,7 +123,7 @@ func (h *Host) readHoldings() ([]proto.StickyDiskHolding, map[string][]proto.Obj
 		mask |= holdingsMaskSnapshot
 	}
 	if mask == 0 {
-		return nil, nil
+		return nil, nil, holdingsMeta{tracked: true, complete: true, scannedAt: h.holdings.clock()}
 	}
 
 	scan := func() ([]proto.StickyDiskHolding, map[string][]proto.ObjectHolding, bool) {
@@ -122,8 +160,8 @@ func (h *Host) readHoldings() ([]proto.StickyDiskHolding, map[string][]proto.Obj
 
 	tracker, ok := tier.(holdingsTracker)
 	if !ok {
-		sticky, holdings, _ := scan()
-		return sticky, holdings
+		sticky, holdings, complete := scan()
+		return sticky, holdings, holdingsMeta{tracked: false, complete: complete, mask: mask}
 	}
 
 	cache := &h.holdings
@@ -132,7 +170,13 @@ func (h *Host) readHoldings() ([]proto.StickyDiskHolding, map[string][]proto.Obj
 	now := cache.clock()
 	gen := tracker.HoldingsGeneration()
 	if cache.valid && cache.complete && cache.gen == gen && cache.mask == mask && now.Sub(cache.at) < HoldingsRefreshEvery {
-		return cloneStickyHoldings(cache.sticky), cloneObjectHoldings(cache.holdings)
+		return cloneStickyHoldings(cache.sticky), cloneObjectHoldings(cache.holdings), holdingsMeta{
+			tracked:   true,
+			complete:  true,
+			gen:       cache.gen,
+			mask:      cache.mask,
+			scannedAt: cache.at,
+		}
 	}
 	sticky, holdings, complete := scan()
 	cache.valid = true
@@ -142,7 +186,14 @@ func (h *Host) readHoldings() ([]proto.StickyDiskHolding, map[string][]proto.Obj
 	cache.at = now
 	cache.sticky = sticky
 	cache.holdings = holdings
-	return cloneStickyHoldings(sticky), cloneObjectHoldings(holdings)
+	cache.hasSig = false
+	return cloneStickyHoldings(sticky), cloneObjectHoldings(holdings), holdingsMeta{
+		tracked:   true,
+		complete:  complete,
+		gen:       gen,
+		mask:      mask,
+		scannedAt: now,
+	}
 }
 
 // heartbeats calls beat every so often until ctx ends or it fails, and early, at most once a check, when what the host
@@ -205,50 +256,118 @@ func cloneObjectHoldings(src map[string][]proto.ObjectHolding) map[string][]prot
 	return out
 }
 
-func holdingsSignature(c proto.Capacity) [32]byte {
+func holdingsOnlySignature(sticky []proto.StickyDiskHolding, holdings map[string][]proto.ObjectHolding) [32]byte {
 	payload := struct {
 		HasSticky   bool                             `json:"hs"`
 		StickyDisks []proto.StickyDiskHolding        `json:"s,omitempty"`
 		Holdings    map[string][]proto.ObjectHolding `json:"h,omitempty"`
-		HasFetches  bool                             `json:"hf"`
-		Fetches     []proto.FetchProgress            `json:"f,omitempty"`
 	}{
-		HasSticky:   c.StickyDisks != nil,
-		StickyDisks: c.StickyDisks,
-		Holdings:    c.Holdings,
-		HasFetches:  c.Fetches != nil,
-		Fetches:     c.Fetches,
+		HasSticky:   sticky != nil,
+		StickyDisks: sticky,
+		Holdings:    holdings,
 	}
 	raw, _ := json.Marshal(payload)
 	return sha256.Sum256(raw)
+}
+
+func fetchesEqual(hasA bool, a, b []proto.FetchProgress) bool {
+	return hasA == (b != nil) && slices.Equal(a, b)
 }
 
 func (h *Host) noteSentHoldings(state *holdingsDeltaState, c proto.Capacity) {
 	if state == nil {
 		return
 	}
-	state.sig = holdingsSignature(c)
-	state.hasSig = true
-	state.at = h.holdings.clock()
+	now := h.holdings.clock()
+	sig := holdingsOnlySignature(c.StickyDisks, c.Holdings)
+	state.holdingsSig = sig
+	state.hasSent = true
+	state.at = now
+	state.hasFetches = c.Fetches != nil
+	state.fetches = append([]proto.FetchProgress(nil), c.Fetches...)
+	state.tracked = false
+	state.complete = false
+	mask := h.holdingsMask()
+	if mask == 0 && c.StickyDisks == nil && c.Holdings == nil {
+		state.tracked = true
+		state.complete = true
+		state.mask = 0
+		state.scannedAt = now
+		return
+	}
+	if _, ok := h.tiers[microvm.Tier].(holdingsTracker); !ok {
+		return
+	}
+	cache := &h.holdings
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.valid && cache.complete && cache.mask == mask {
+		if !cache.hasSig {
+			cache.sig = holdingsOnlySignature(cache.sticky, cache.holdings)
+			cache.hasSig = true
+		}
+		if cache.sig == sig {
+			state.tracked = true
+			state.complete = true
+			state.gen = cache.gen
+			state.mask = cache.mask
+			state.scannedAt = cache.at
+		}
+	}
 }
 
 // heartbeatCapacity returns Capacity() for a heartbeat, omitting unchanged stickyDisks, holdings and fetches when the
 // connection's welcome advertised HoldingsDelta and HoldingsRefreshEvery hasn't elapsed since the last full send.
 func (h *Host) heartbeatCapacity(state *holdingsDeltaState) proto.Capacity {
-	c := h.Capacity()
 	if state == nil || !state.enabled {
-		return c
+		return h.Capacity()
 	}
 	now := h.holdings.clock()
-	sig := holdingsSignature(c)
-	if state.hasSig && sig == state.sig && now.Sub(state.at) < HoldingsRefreshEvery {
-		c.StickyDisks = nil
-		c.Holdings = nil
-		c.Fetches = nil
-		return c
+	resync := !state.hasSent || now.Sub(state.at) >= HoldingsRefreshEvery
+	fetches := h.readFetches()
+	fetchesChanged := resync || !fetchesEqual(state.hasFetches, state.fetches, fetches)
+
+	if !resync && state.tracked && state.complete && now.Sub(state.scannedAt) < HoldingsRefreshEvery {
+		mask := h.holdingsMask()
+		if mask == state.mask {
+			unchanged := mask == 0
+			if !unchanged {
+				if tracker, ok := h.tiers[microvm.Tier].(holdingsTracker); ok {
+					unchanged = tracker.HoldingsGeneration() == state.gen
+				}
+			}
+			if unchanged {
+				c := h.baseCapacity()
+				if fetchesChanged {
+					c.Fetches = fetches
+					state.hasFetches = fetches != nil
+					state.fetches = append([]proto.FetchProgress(nil), fetches...)
+				}
+				return c
+			}
+		}
 	}
-	state.sig = sig
-	state.hasSig = true
-	state.at = now
+
+	c := h.baseCapacity()
+	sticky, holdings, meta := h.readHoldings()
+	sig := holdingsOnlySignature(sticky, holdings)
+	holdingsChanged := resync || sig != state.holdingsSig
+	state.tracked = meta.tracked
+	state.complete = meta.complete
+	state.gen = meta.gen
+	state.mask = meta.mask
+	state.scannedAt = meta.scannedAt
+	if holdingsChanged {
+		c.StickyDisks = sticky
+		c.Holdings = holdings
+		state.holdingsSig = sig
+		state.hasSent = true
+		state.at = now
+	}
+	if fetchesChanged {
+		c.Fetches = fetches
+		state.hasFetches = fetches != nil
+		state.fetches = append([]proto.FetchProgress(nil), fetches...)
+	}
 	return c
 }

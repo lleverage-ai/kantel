@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -247,5 +249,276 @@ func TestHeartbeatsEndWithTheirConnection(t *testing.T) {
 	gone := errors.New("gone")
 	if err := h.heartbeats(t.Context(), time.Millisecond, time.Hour, func() error { return gone }); !errors.Is(err, gone) {
 		t.Fatal(err)
+	}
+}
+
+type trackedSyncTier struct {
+	*snapshotFetchTier
+	gen       atomic.Uint64
+	mu        sync.Mutex
+	sticky    []proto.StickyDiskHolding
+	rootfs    []proto.ObjectHolding
+	snapshots []proto.ObjectHolding
+	heldSnaps map[string]bool
+}
+
+func (t *trackedSyncTier) HoldingsGeneration() uint64 { return t.gen.Load() }
+
+func (t *trackedSyncTier) StickyHoldings() []proto.StickyDiskHolding {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.sticky
+}
+
+func (t *trackedSyncTier) RootfsHoldings() []proto.ObjectHolding {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.rootfs
+}
+
+func (t *trackedSyncTier) SnapshotHoldings() []proto.ObjectHolding {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.snapshots
+}
+
+func (t *trackedSyncTier) HoldsSnapshot(id, version string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.heldSnaps[id+"/"+version]
+}
+
+// Every kind of change (sticky disks, object holdings, fetches starting/failing/clearing, and recovery from an
+// incomplete read) is still reported under HoldingsDelta, while unchanged heartbeats skip cloning and hashing.
+func TestHeartbeatCapacityReportsEveryKindOfChange(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	digest := "sha256:" + strings.Repeat("c", 64)
+	tier := &trackedSyncTier{
+		snapshotFetchTier: &snapshotFetchTier{
+			rootfsFetchTier: &rootfsFetchTier{
+				fetchTier: &fetchTier{
+					stickyTier: &stickyTier{lifecycleTier: newLifecycleTier()},
+				},
+			},
+		},
+		sticky: []proto.StickyDiskHolding{{
+			DiskID:   "dsk_1",
+			Versions: []proto.StickyVersionHolding{{Version: "v1", MapDigest: digest, AllocatedBytes: 4096}},
+		}},
+		rootfs:    []proto.ObjectHolding{},
+		snapshots: []proto.ObjectHolding{},
+		heldSnaps: map[string]bool{},
+	}
+	h := newLifecycleHost(t, tier.lifecycleTier)
+	h.tiers[microvm.Tier] = tier
+	h.mesh = &fakeMesh{}
+	h.cfg.SyncRateMbit = -1
+	h.holdings.now = func() time.Time { return now }
+
+	asked, gate := make(chan struct{}, 8), make(chan struct{})
+	h.callKantel = func(ctx context.Context, method string, params any) (json.RawMessage, error) {
+		asked <- struct{}{}
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return json.RawMessage(`{"holders":[]}`), nil
+	}
+	h.startPeerSync()
+	defer h.syncStop()
+
+	state := &holdingsDeltaState{enabled: true}
+	h.noteSentHoldings(state, h.Capacity())
+
+	// Unchanged heartbeat omits all three fields.
+	now = now.Add(15 * time.Second)
+	quiet := h.heartbeatCapacity(state)
+	if quiet.StickyDisks != nil || quiet.Holdings != nil || quiet.Fetches != nil {
+		t.Fatalf("unchanged heartbeat should omit holdings and fetches: %+v", quiet)
+	}
+
+	// Sticky disk change is reported without resending unchanged fetches.
+	tier.mu.Lock()
+	tier.sticky = append(tier.sticky, proto.StickyDiskHolding{
+		DiskID:   "dsk_2",
+		Versions: []proto.StickyVersionHolding{{Version: "v1", MapDigest: digest, AllocatedBytes: 8192}},
+	})
+	tier.mu.Unlock()
+	tier.gen.Add(1)
+	now = now.Add(15 * time.Second)
+	stickyBeat := h.heartbeatCapacity(state)
+	if len(stickyBeat.StickyDisks) != 2 || stickyBeat.Fetches != nil {
+		t.Fatalf("sticky change should report stickyDisks (2) and omit unchanged fetches: sticky=%d fetches=%v",
+			len(stickyBeat.StickyDisks), stickyBeat.Fetches)
+	}
+
+	// Rootfs object holding change is reported.
+	tier.mu.Lock()
+	tier.rootfs = []proto.ObjectHolding{{
+		ObjectID: "tpl_1",
+		Versions: []proto.ObjectVersionHolding{{Version: "v1", MapDigest: digest, AllocatedBytes: 16384}},
+	}}
+	tier.mu.Unlock()
+	tier.gen.Add(1)
+	now = now.Add(15 * time.Second)
+	rootfsBeat := h.heartbeatCapacity(state)
+	if len(rootfsBeat.Holdings[proto.DiskKindRootfs]) != 1 {
+		t.Fatalf("rootfs change should be reported: %+v", rootfsBeat.Holdings)
+	}
+
+	// A fetch starting reports fetches while leaving unchanged stickyDisks and holdings omitted (gen didn't move).
+	if err := call(t, h, proto.MethodDiskFetch, proto.DiskFetchParams{Kind: proto.DiskKindSnapshot, ObjectID: "snp_1", Version: microvm.SnapshotDisk}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-asked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("fetch never asked for snapshot record")
+	}
+	now = now.Add(15 * time.Second)
+	fetchStart := h.heartbeatCapacity(state)
+	if fetchStart.StickyDisks != nil || fetchStart.Holdings != nil {
+		t.Fatalf("fetch-only change should omit unchanged holdings: sticky=%v holdings=%v", fetchStart.StickyDisks, fetchStart.Holdings)
+	}
+	if len(fetchStart.Fetches) != 1 || fetchStart.Fetches[0].State != proto.FetchQueued {
+		t.Fatalf("expected queued fetch report, got %+v", fetchStart.Fetches)
+	}
+
+	// Same fetch state on the next heartbeat is omitted.
+	now = now.Add(15 * time.Second)
+	fetchSame := h.heartbeatCapacity(state)
+	if fetchSame.Fetches != nil {
+		t.Fatalf("unchanged fetch should be omitted, got %+v", fetchSame.Fetches)
+	}
+
+	// Fetch failing (still without advancing HoldingsGeneration) is reported.
+	close(gate)
+	deadline := time.Now().Add(5 * time.Second)
+	var failedBeat proto.Capacity
+	for {
+		now = now.Add(time.Second)
+		failedBeat = h.heartbeatCapacity(state)
+		if len(failedBeat.Fetches) == 1 && failedBeat.Fetches[0].State == proto.FetchFailed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("never observed failed fetch in heartbeat, last=%+v", failedBeat.Fetches)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if failedBeat.StickyDisks != nil || failedBeat.Holdings != nil {
+		t.Fatalf("failed fetch transition should omit unchanged holdings")
+	}
+
+	// Once the snapshot becomes held and HoldingsGeneration advances, both the new snapshot holding and fetches:[] go out.
+	tier.mu.Lock()
+	tier.heldSnaps["snp_1/"+microvm.SnapshotDisk] = true
+	tier.snapshots = []proto.ObjectHolding{{
+		ObjectID: "snp_1",
+		Versions: []proto.ObjectVersionHolding{{Version: microvm.SnapshotDisk, MapDigest: digest, AllocatedBytes: 4096}},
+	}}
+	tier.mu.Unlock()
+	tier.gen.Add(1)
+	now = now.Add(15 * time.Second)
+	doneBeat := h.heartbeatCapacity(state)
+	if len(doneBeat.Holdings[proto.DiskKindSnapshot]) != 1 {
+		t.Fatalf("expected snapshot holding after publish, got %+v", doneBeat.Holdings)
+	}
+	if doneBeat.Fetches == nil || len(doneBeat.Fetches) != 0 {
+		t.Fatalf("expected empty non-nil fetches slice after fetch cleared, got %#v", doneBeat.Fetches)
+	}
+}
+
+// A failed (incomplete) holdings read is never fast-skipped on the next heartbeat, and a tier without
+// HoldingsGeneration still reports changes via signature comparison.
+func TestHeartbeatCapacityRetriesIncompleteAndHandlesUntrackedTier(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	tier := &trackedHoldingsTier{
+		sticky: []proto.StickyDiskHolding{{
+			DiskID:   "dsk_1",
+			Versions: []proto.StickyVersionHolding{{Version: "v1", MapDigest: "sha256:" + strings.Repeat("d", 64), AllocatedBytes: 4096}},
+		}},
+	}
+	tier.stickyNil.Store(true)
+	h := newTestHost(t, tier)
+	h.holdings.now = func() time.Time { return now }
+
+	state := &holdingsDeltaState{enabled: true}
+	h.noteSentHoldings(state, h.Capacity())
+	tier.stickyNil.Store(false)
+	now = now.Add(15 * time.Second)
+	recovered := h.heartbeatCapacity(state)
+	if len(recovered.StickyDisks) != 1 || recovered.StickyDisks[0].DiskID != "dsk_1" {
+		t.Fatalf("expected retry after incomplete initial read, got %+v", recovered.StickyDisks)
+	}
+
+	// Untracked tier (implements StickyDisks without holdingsTracker).
+	untracked := &untrackedStickyTier{sticky: []proto.StickyDiskHolding{{DiskID: "dsk_a"}}}
+	h2 := newTestHost(t, untracked)
+	h2.holdings.now = func() time.Time { return now }
+	state2 := &holdingsDeltaState{enabled: true}
+	h2.noteSentHoldings(state2, h2.Capacity())
+	now = now.Add(15 * time.Second)
+	if beat := h2.heartbeatCapacity(state2); beat.StickyDisks != nil {
+		t.Fatalf("unchanged untracked tier should omit stickyDisks, got %+v", beat.StickyDisks)
+	}
+	untracked.sticky = []proto.StickyDiskHolding{{DiskID: "dsk_b"}}
+	now = now.Add(15 * time.Second)
+	if beat := h2.heartbeatCapacity(state2); len(beat.StickyDisks) != 1 || beat.StickyDisks[0].DiskID != "dsk_b" {
+		t.Fatalf("changed untracked tier should report new stickyDisks, got %+v", beat.StickyDisks)
+	}
+}
+
+type untrackedStickyTier struct {
+	*fakeTier
+	sticky []proto.StickyDiskHolding
+}
+
+func (u *untrackedStickyTier) Usage() (int64, int, int)                    { return 0, 0, 0 }
+func (u *untrackedStickyTier) StickyHoldings() []proto.StickyDiskHolding   { return u.sticky }
+func (u *untrackedStickyTier) DeleteSticky(proto.StickyDeleteParams) error { return nil }
+func (u *untrackedStickyTier) CommitSticky(context.Context, proto.StickyCommitParams) (proto.StickyCommitResult, error) {
+	return proto.StickyCommitResult{}, nil
+}
+func (u *untrackedStickyTier) StickyMapDigest(context.Context, string, string) string { return "" }
+
+func BenchmarkHeartbeatCapacityUnchanged(b *testing.B) {
+	now := time.Unix(1_700_000_000, 0)
+	digest := "sha256:" + strings.Repeat("a", 64)
+	sticky := make([]proto.StickyDiskHolding, 100)
+	for i := range sticky {
+		sticky[i] = proto.StickyDiskHolding{
+			DiskID: fmt.Sprintf("dsk_%04d", i),
+			Versions: []proto.StickyVersionHolding{
+				{Version: "v2", MapDigest: digest, AllocatedBytes: 4 << 20},
+				{Version: "v1", MapDigest: digest, AllocatedBytes: 4 << 20},
+			},
+		}
+	}
+	rootfs := make([]proto.ObjectHolding, 50)
+	for i := range rootfs {
+		rootfs[i] = proto.ObjectHolding{
+			ObjectID: fmt.Sprintf("tpl_%04d", i),
+			Versions: []proto.ObjectVersionHolding{
+				{Version: "v2", MapDigest: digest, AllocatedBytes: 64 << 20},
+				{Version: "v1", MapDigest: digest, AllocatedBytes: 64 << 20},
+			},
+		}
+	}
+	tier := &trackedHoldingsTier{sticky: sticky, rootfs: rootfs}
+	h := &Host{
+		cfg:   Config{Root: b.TempDir()},
+		tiers: map[string]Tier{microvm.Tier: tier},
+		order: []string{microvm.Tier},
+	}
+	h.holdings.now = func() time.Time { return now }
+	state := &holdingsDeltaState{enabled: true}
+	h.noteSentHoldings(state, h.Capacity())
+	now = now.Add(15 * time.Second)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = h.heartbeatCapacity(state)
 	}
 }
