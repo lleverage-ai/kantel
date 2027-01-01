@@ -23,7 +23,7 @@ import { needsMicrovmOf } from "../src/needs-microvm.ts";
 import { PLACEHOLDER_RATES } from "../src/service.ts";
 import { type ComputeStore, createMemoryStore, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
-import { TarCheck, writeTar } from "../src/tar.ts";
+import { TAR_END_BYTES, TarCheck, type TarEntry, tarFileBytes, tarHead } from "../src/tar.ts";
 import { bytesToBase64 } from "../src/util.ts";
 import { keptCommands, policyUpdates } from "./whole.ts";
 
@@ -816,19 +816,24 @@ describe("needsMicrovmOf", () => {
 	});
 });
 
-describe("writeTar", () => {
-	it("writes a tar the archive check reads back, long names and links included", () => {
+describe("tarHead", () => {
+	it("makes a tar the archive check reads back, long names and links included", () => {
 		const long = `${"d".repeat(70)}/${"f".repeat(70)}.txt`;
-		const tar = writeTar([
+		const entries: TarEntry[] = [
 			{ kind: "directory", name: "src" },
-			{ kind: "file", name: "src/a.txt", bytes: new TextEncoder().encode("hello\n") },
+			{ kind: "file", name: "src/a.txt", size: 6 },
 			{ kind: "directory", name: "d".repeat(70) },
-			{ kind: "file", name: long, mode: 0o755, bytes: new Uint8Array(1000) },
+			{ kind: "file", name: long, mode: 0o755, size: 1000 },
 			{ kind: "symlink", name: "link", target: "src/a.txt" },
-		]);
-		expect(tar.length % 512).toBe(0);
+		];
 		const check = new TarCheck({ maxBytes: 1 << 20 });
-		check.push(tar);
+		for (const entry of entries) {
+			const head = tarHead(entry, 0);
+			expect(head.length % 512).toBe(0);
+			check.push(head);
+			if (entry.kind === "file") check.push(new Uint8Array(tarFileBytes(entry.size)));
+		}
+		check.push(new Uint8Array(TAR_END_BYTES));
 		expect(check.end()).toEqual({ files: 2, directories: 2, symlinks: 1, bytes: 1006 });
 	});
 });

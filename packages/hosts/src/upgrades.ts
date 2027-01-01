@@ -4,6 +4,7 @@
  */
 import { UPGRADE_MOVE_LIMITS, UPGRADE_WORKSPACE, upgradeOutcomeUnknown } from "@kantel/compute";
 import { type Clock, isKantelError, KantelError, placementError } from "@kantel/contracts";
+import type { FileTransferLimits } from "./backend-files.ts";
 import { DISK_COPY_TIMEOUT_MS, type OnHost } from "./checked-calls.ts";
 import type { ReliableHub } from "./host-calls.ts";
 import { unanswered } from "./host-errors.ts";
@@ -71,6 +72,7 @@ export interface UpgradesOptions {
 	readonly settleLeaseMs: number;
 	readonly upgradeTimeoutMs?: number;
 	readonly upgradeMoveLimits?: { readonly files: number; readonly bytes: number };
+	readonly filePlace?: FileTransferLimits["place"];
 	readonly clock: Clock;
 	readonly log: (message: string) => void;
 }
@@ -152,7 +154,7 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 	const { cleanUpSource, oweCleanup } = options.copies;
 	const upgradeTimeoutMs = options.upgradeTimeoutMs ?? DISK_COPY_TIMEOUT_MS;
 	const moveLimits = options.upgradeMoveLimits ?? UPGRADE_MOVE_LIMITS;
-	const { listWorkspace, moveFiles } = createWorkspaceFiles({ onHost, moveLimits });
+	const { listWorkspace, moveFiles } = createWorkspaceFiles({ onHost, moveLimits, place: options.filePlace });
 
 	const candidateOf = (host: HostRecord): Candidate => {
 		const held = reservedOn(host);

@@ -1,0 +1,235 @@
+// An isolate's files on their way to another host: what one copy holds in the gateway at once, and that the tar its
+// pieces make there is the workspace, read back by the system's own tar.
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { KantelError } from "@kantel/contracts";
+import { afterEach, describe, expect, it } from "vitest";
+import type { OnHost } from "../src/checked-calls.ts";
+import { FILE_PART_CALL_MAX_BYTES } from "../src/protocol.ts";
+import { createWorkspaceFiles } from "../src/workspace-files.ts";
+
+const LIMITS = { files: 20_000, bytes: 256 * 1024 * 1024 };
+
+/** `listed`: the size its host lists a file at, where that isn't what it has. */
+type Entry =
+	| { readonly kind: "dir" }
+	| { readonly kind: "file"; readonly data: Buffer; readonly listed?: number }
+	| { readonly target: string };
+
+const dirs: string[] = [];
+afterEach(() => {
+	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+/** `size` bytes that say where in the file they are. */
+const bytes = (size: number, seed = 1) => {
+	const data = Buffer.alloc(size);
+	for (let at = 0; at < size; at++) data[at] = (at * 31 + (at >> 8) * seed + seed) & 0xff;
+	return data;
+};
+
+/** An isolate's host with `workspace`, and a microVM's that keeps what is written, joins it and extracts it. */
+function hosts(workspace: ReadonlyMap<string, Entry>, place = true) {
+	const written = new Map<string, Buffer>();
+	const at = mkdtempSync(join(tmpdir(), "kantel-copy-"));
+	dirs.push(at);
+	const under = { lists: 0, calls: 0, places: 0 };
+	const most = { lists: 0, places: 0, read: 0, written: 0 };
+	let refuse: ((method: string) => boolean) | undefined;
+	const answer = (method: string, p: { [key: string]: unknown }): unknown => {
+		const path = String(p.path);
+		if (method === "sandbox.files.list") {
+			const dir = path === "/workspace" ? "" : `${path.slice("/workspace/".length)}/`;
+			const entries = [...workspace]
+				.filter(([name]) => name.startsWith(dir) && !name.slice(dir.length).includes("/"))
+				.map(([name, entry]) => ({
+					path: `/workspace/${name}`,
+					type: "target" in entry ? "symlink" : entry.kind,
+					size: "data" in entry ? (entry.listed ?? entry.data.length) : 0,
+					mode: 0o640,
+					...("target" in entry ? { target: entry.target } : {}),
+				}));
+			return { entries };
+		}
+		if (method === "sandbox.files.read") {
+			const entry = workspace.get(path.slice("/workspace/".length));
+			if (entry === undefined || !("data" in entry)) throw new KantelError("not_found", path);
+			const part = entry.data.subarray(Number(p.offset), Number(p.offset) + Number(p.length));
+			most.read = Math.max(most.read, part.length);
+			return { data: part.toString("base64"), fileSize: entry.data.length };
+		}
+		if (method === "sandbox.files.write") {
+			const data = Buffer.from(String(p.data), "base64");
+			most.written = Math.max(most.written, data.length);
+			written.set(path, data);
+			return {};
+		}
+		if (method === "sandbox.exec") {
+			const [, from = "", to = ""] = /^cat (.*) > (\S+) && rm -f /.exec((p.argv as string[])[2] ?? "") ?? [];
+			written.set(to, Buffer.concat(from.split(" ").map((name) => written.get(name) ?? Buffer.alloc(0))));
+			return { exitCode: 0, stdout: "", stderr: "", durationMs: 1 };
+		}
+		writeFileSync(`${at}.tar`, written.get(String(p.archive)) ?? "");
+		dirs.push(`${at}.tar`);
+		execFileSync("tar", ["-xf", `${at}.tar`, "-C", at]);
+		return {};
+	};
+	const onHost = (async (_hostId: string, method: string, params: { [key: string]: unknown }) => {
+		const lists = method === "sandbox.files.list";
+		under.calls++;
+		if (lists) most.lists = Math.max(most.lists, ++under.lists);
+		try {
+			await new Promise((resolve) => setTimeout(resolve, 1));
+			if (refuse?.(method) === true) throw new KantelError("unavailable", `${method} refused`);
+			return answer(method, params);
+		} finally {
+			under.calls--;
+			if (lists) under.lists--;
+		}
+	}) as unknown as OnHost;
+	const files = createWorkspaceFiles({
+		onHost,
+		moveLimits: LIMITS,
+		...(place
+			? {
+					place: async (_sandboxId, held) => {
+						expect(held).toBe("part");
+						most.places = Math.max(most.places, ++under.places);
+						return () => {
+							under.places--;
+						};
+					},
+				}
+			: {}),
+	});
+	const move = async () => files.moveFiles("sbx", await files.listWorkspace("sbx", "from"), "from", "to");
+	/** What was extracted, as the workspace was. */
+	const extracted = () => {
+		const found = new Map<string, Entry>();
+		for (const name of readdirSync(at, { recursive: true }) as string[]) {
+			const path = join(at, name);
+			const stat = statSync(path, { throwIfNoEntry: false });
+			let target: string | undefined;
+			try {
+				target = readlinkSync(path);
+			} catch {
+				// Not a link.
+			}
+			if (target !== undefined) found.set(name, { target });
+			else if (stat?.isDirectory() === true) found.set(name, { kind: "dir" });
+			else found.set(name, { kind: "file", data: readFileSync(path) });
+		}
+		return found;
+	};
+	return {
+		files,
+		move,
+		extracted,
+		under,
+		most,
+		refuseWhen: (when: (method: string) => boolean) => {
+			refuse = when;
+		},
+	};
+}
+
+/** A workspace in order, each file by its size and digest. */
+const sorted = (workspace: ReadonlyMap<string, Entry>) =>
+	[...workspace]
+		.map(([name, entry]) => [
+			name,
+			"data" in entry ? `${entry.data.length} ${createHash("sha256").update(entry.data).digest("hex")}` : entry,
+		])
+		.sort(([a], [b]) => (String(a) < String(b) ? -1 : 1));
+
+describe("an isolate's files on their way to another host", () => {
+	it("are the same there, however they fall across the pieces, which are all that is held here", async () => {
+		const long = `${"d".repeat(120)}/${"f".repeat(120)}`;
+		const edge = FILE_PART_CALL_MAX_BYTES;
+		const workspace = new Map<string, Entry>([
+			["empty", { kind: "file", data: Buffer.alloc(0) }],
+			["src", { kind: "dir" }],
+			["src/link", { target: "../empty" }],
+			["d".repeat(120), { kind: "dir" }],
+			[long, { kind: "file", data: bytes(700) }],
+			["big", { kind: "file", data: bytes(3 * edge + 5, 7) }],
+			...Array.from({ length: 900 }, (_, index): [string, Entry] => [
+				`src/f${index}`,
+				{ kind: "file", data: bytes(index * 7, index) },
+			]),
+		]);
+		const { move, extracted, most, under } = hosts(workspace);
+		const size = [...workspace.values()].reduce((sum, entry) => sum + ("data" in entry ? entry.data.length : 0), 0);
+		expect(await move()).toEqual({ files: workspace.size, bytes: size });
+		expect(sorted(extracted())).toEqual(sorted(workspace));
+		expect(most.read).toBeLessThanOrEqual(edge);
+		expect(most.written).toBeLessThanOrEqual(edge);
+		expect(most.places).toBe(2);
+		expect(under).toEqual({ lists: 0, calls: 0, places: 0 });
+	});
+
+	it.each([-1537, -1536, -1025, -1024, -1023, -513, -512, -511, 0, 1])(
+		"are the same there where the tar's first piece ends by a file of a piece's size %i",
+		async (more) => {
+			const workspace = new Map<string, Entry>([
+				["a", { kind: "file", data: bytes(FILE_PART_CALL_MAX_BYTES + more) }],
+				["b", { kind: "file", data: bytes(513) }],
+			]);
+			const { move, extracted } = hosts(workspace, false);
+			await move();
+			expect(sorted(extracted())).toEqual(sorted(workspace));
+		},
+	);
+
+	it.each([
+		[0, 5],
+		[5, 0],
+		[5, 6],
+		[6, 5],
+	])("aren't moved where one listed at %i bytes has %i", async (listed, size) => {
+		const { move, extracted } = hosts(new Map([["a", { kind: "file", data: bytes(size), listed }]]));
+		await expect(move()).rejects.toThrow("/workspace/a changed as it was moved");
+		expect(extracted().size).toBe(0);
+	});
+
+	it("are there when there are none", async () => {
+		const { move, extracted } = hosts(new Map());
+		expect(await move()).toEqual({ files: 0, bytes: 0 });
+		expect(extracted().size).toBe(0);
+	});
+
+	it.each(["sandbox.files.read", "sandbox.files.write", "sandbox.exec", "sandbox.files.extract"])(
+		"stop at the first %s that fails, with nothing under way or held after",
+		async (method) => {
+			const { move, refuseWhen, under } = hosts(
+				new Map(Array.from({ length: 8 }, (_, index) => [`f${index}`, { kind: "file", data: bytes(1 << 20) }])),
+			);
+			let calls = 0;
+			refuseWhen(
+				(each) => each === method && ++calls === (method.endsWith("read") || method.endsWith("write") ? 3 : 1),
+			);
+			await expect(move()).rejects.toThrow(`${method} refused`);
+			expect(under).toEqual({ lists: 0, calls: 0, places: 0 });
+		},
+	);
+
+	it("are listed a few directories at once, each after the one it is in", async () => {
+		const workspace = new Map<string, Entry>();
+		for (let index = 0; index < 30; index++) {
+			workspace.set(`d${index}`, { kind: "dir" });
+			workspace.set(`d${index}/in`, { kind: "dir" });
+			workspace.set(`d${index}/in/f`, { kind: "file", data: bytes(3) });
+		}
+		const { files, most } = hosts(workspace);
+		const names = (await files.listWorkspace("sbx", "from")).map((entry) => entry.name);
+		expect([...names].sort()).toEqual([...workspace.keys()].sort());
+		for (const name of names) {
+			const dir = name.split("/").slice(0, -1).join("/");
+			if (dir !== "") expect(names.indexOf(dir)).toBeLessThan(names.indexOf(name));
+		}
+		expect(most.lists).toBe(8);
+	});
+});
