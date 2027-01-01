@@ -39,11 +39,16 @@ type envTier struct {
 	failRun bool
 	files   map[string]string
 	fences  proto.SetUpFences
+	// full has its record fail to be saved.
+	full bool
 }
 
 func (f *envTier) SetUpFence(_, path string) proto.SetUpFence { return f.fences[path] }
 
 func (f *envTier) TakeSetUpFence(_, path string, taken proto.SetUpFence, since int64) error {
+	if f.full {
+		return errors.New("no space left on device")
+	}
 	f.fences = f.fences.With(path, taken, since)
 	return nil
 }
@@ -366,6 +371,28 @@ func TestKeptFencesOutlastTheAgent(t *testing.T) {
 	write(newEnvHost(t, tier), "/b", 1, "a set-up since")
 	if got := tier.files["/b"]; got != "a set-up since" {
 		t.Fatalf("the file is %q: a fence from too long ago held back a write", got)
+	}
+}
+
+// A write whose fence can't be kept fails, so its set-up is done again, and holds back older ones meanwhile.
+func TestAFenceThatCannotBeKeptFailsItsWrite(t *testing.T) {
+	tier := newEnvTier(t, microvm.Tier)
+	tier.state["sbx_1"] = proto.StateRunning
+	h := newEnvHost(t, tier)
+	write := func(fence int64, content string) error {
+		data := base64.StdEncoding.EncodeToString([]byte(content))
+		return call(t, h, proto.MethodFileWrite, proto.FileParams{SandboxID: "sbx_1", Path: "/a", Data: data, Fence: fence})
+	}
+	tier.full = true
+	if err := write(5, "newer"); !errors.Is(err, errFenceUnsaved) {
+		t.Fatalf("answered %v", err)
+	}
+	if err := write(4, "older"); err != nil || tier.files["/a"] != "newer" {
+		t.Fatalf("the file is %q (%v), want the newer set-up's", tier.files["/a"], err)
+	}
+	tier.full = false
+	if err := write(5, "again"); err != nil || tier.fences["/a"].Fence != 5 {
+		t.Fatalf("the fences kept are %v (%v)", tier.fences, err)
 	}
 }
 

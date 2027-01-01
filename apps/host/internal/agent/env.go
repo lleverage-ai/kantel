@@ -169,12 +169,17 @@ func (h *Host) fencedWrite(ctx context.Context, t Tier, p proto.FileParams, data
 	f.highest = p.Fence
 	if keeps {
 		if err := keeper.TakeSetUpFence(p.SandboxID, p.Path, proto.SetUpFence{Fence: p.Fence, At: now.UnixMilli()}, since); err != nil {
-			// The file is written and this run has its fence: only a restart before the next write would miss it.
+			// Answered as a failure, though the file is written and this run has its fence: the set-up's work stays pending, so
+			// a write that a restarted agent lets past is put right by the next.
 			h.logf("the set-up fence of a file of %s couldn't be kept: %v", p.SandboxID, err)
+			return nil, errFenceUnsaved
 		}
 	}
 	return map[string]bool{"ok": true}, nil
 }
+
+// errFenceUnsaved is a fenced write whose fence couldn't be kept.
+var errFenceUnsaved = &proto.Error{Code: proto.ErrUnavailable, Message: "the file was written, but the host couldn't save which set-up wrote it"}
 
 // fencedWriteTimeout bounds a fenced write's guest write, which the call's own cancellation doesn't end. A secret file
 // is at most 1 MiB, so this is far past any healthy write.
