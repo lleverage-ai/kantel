@@ -435,7 +435,7 @@ describe("a saved snapshot", () => {
 
 	describe("the catalogue has no record of", () => {
 		const marked = (since: number) => bare("snapshot", since, { state: "deleting" });
-		const owed = (since: number) => bare("snapshot", since, { state: "deleting", ref: "hs_1" });
+		const owed = (since: number) => ({ ...marked(since), ref: "hs_1" });
 		const again = AT - COPY_DELETE_AGAIN_MS;
 		const due = AT - SNAPSHOT_ORPHAN_GRACE_MS;
 		it.each([
