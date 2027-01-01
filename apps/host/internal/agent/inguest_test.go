@@ -58,6 +58,13 @@ func (f *slowGuest) wait(ctx context.Context, what string) error {
 	}
 }
 
+// atOnce is the most a guest was at work on at once.
+func (f *slowGuest) atOnce() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.most
+}
+
 // answer has every guest answer at once, from now on.
 func (f *slowGuest) answer() { close(f.answers) }
 
@@ -91,14 +98,17 @@ func (f *slowGuest) SetSigning(_ string, cfg *proto.GitSigning, _ int64) error {
 
 func (f *slowGuest) TellSigning(ctx context.Context, _ string) error {
 	f.mu.Lock()
-	key := f.key
+	key := ""
+	if f.key != nil {
+		key = f.key.KeyID
+	}
 	f.mu.Unlock()
-	if err := f.wait(ctx, key.KeyID); err != nil {
+	if err := f.wait(ctx, key); err != nil {
 		return err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.toldKey = key.KeyID
+	f.toldKey = key
 	return nil
 }
 
@@ -214,8 +224,8 @@ func TestNewRulesWaitForNothingInTheGuest(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if !h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) || tier.most != 1 {
-				t.Fatalf("confirmed %v, with %d changes at once in the guest", h.cas.Holds("sbx_1", certificates(tier, "sbx_1")), tier.most)
+			if !h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) || tier.atOnce() != 1 {
+				t.Fatalf("confirmed %v, with %d changes at once in the guest", h.cas.Holds("sbx_1", certificates(tier, "sbx_1")), tier.atOnce())
 			}
 		})
 	}
@@ -265,8 +275,8 @@ func TestNoLifecycleChangeWaitsForTheGuest(t *testing.T) {
 					eventually(t, id+" trusts what is in force", func() bool { return h.cas.Holds(id, certificates(tier, id)) })
 				}
 			}
-			if tier.most > 2 || tier.most > 1 && !tier.Has("sbx_2") {
-				t.Fatalf("%d changes at once in a guest", tier.most)
+			if tier.atOnce() > 2 || tier.atOnce() > 1 && !tier.Has("sbx_2") {
+				t.Fatalf("%d changes at once in a guest", tier.atOnce())
 			}
 		})
 	}
@@ -305,7 +315,7 @@ func TestAHostThatRestartsFinishesWhatItWasDoingInAGuest(t *testing.T) {
 				t.Fatal(err)
 			}
 		} else {
-			next.finishTrust("sbx_1", 0)
+			next.finishInGuest("sbx_1", 0)
 		}
 		eventually(t, "the guest trusts what is in force", func() bool { return next.cas.Holds("sbx_1", certificates(tier, "sbx_1")) })
 	}
@@ -361,10 +371,45 @@ func TestEnvAndSigningDontHoldUpTheSandbox(t *testing.T) {
 				last = string(raw)
 			}
 			tier.lifecycleTier.mu.Unlock()
-			if !strings.Contains(last, "kk") || tier.most != 1 {
-				t.Errorf("%s: the guest has %q, told %d at once", name, last, tier.most)
+			if !strings.Contains(last, "kk") || tier.atOnce() != 1 {
+				t.Errorf("%s: the guest has %q, told %d at once", name, last, tier.atOnce())
 			}
 		}
+	}
+}
+
+// An env or a signing key cut off by a fork, or by a stop that keeps the memory, is told again once that guest runs, and the
+// fork's: a guest agent that doesn't end what it was at may write it after its identity.
+func TestWhatIsCutOffIsToldAgain(t *testing.T) {
+	for name, then := range map[string][]func(send func(string, any) <-chan error) error{
+		"a fork": {func(send func(string, any) <-chan error) error {
+			return <-send(proto.MethodFork, proto.ForkParams{SandboxID: "sbx_1", NewID: "sbx_2"})
+		}},
+		"a pause and a resume": {func(send func(string, any) <-chan error) error {
+			return <-send(proto.MethodStop, proto.StopParams{SandboxID: "sbx_1"})
+		}, func(send func(string, any) <-chan error) error {
+			return <-send(proto.MethodResume, proto.ResumeParams{SandboxID: "sbx_1"})
+		}},
+	} {
+		h, tier, send := slowHost(t)
+		change := send(proto.MethodSigning, proto.SigningParams{SandboxID: "sbx_1", Signing: &proto.GitSigning{Format: "ssh", KeyID: "k", Version: 1}, Version: 1})
+		<-tier.asked
+		for _, step := range then {
+			if err := soon(t, name, func() error { return step(send) }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tier.answer()
+		if err := soon(t, "the change", func() error { return <-change }); err != nil {
+			t.Fatal(err)
+		}
+		// Its env too, as the two are told together.
+		eventually(t, name+": told again", func() bool { return tier.execCount() == 1 })
+		eventually(t, name+": nothing left to tell", func() bool {
+			_, one := h.cutOff.Load("sbx_1")
+			_, two := h.cutOff.Load("sbx_2")
+			return !one && !two
+		})
 	}
 }
 

@@ -60,6 +60,12 @@ type Server struct {
 	demandOnce sync.Once
 	demand     *onDemand
 
+	// configuration orders the host's changes of it. identify and sign replace how an identity and a signing key are applied
+	// (tests); nil applies them to this guest.
+	configuration configuration
+	identify      func(*Identity) error
+	sign          func(*GitSigningConfig) error
+
 	mu       sync.Mutex
 	identity *Identity
 	// upstream is the host proxy LocalProxyAddr forwards to (a string, host:port or "").
@@ -86,8 +92,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /capabilities", s.capabilities)
 	mux.HandleFunc("GET /stats", s.stats)
 	mux.HandleFunc("GET /processes", s.processes)
-	mux.HandleFunc("POST /identity", s.setIdentity)
-	mux.HandleFunc("POST /exec", s.exec)
+	mux.HandleFunc("POST /identity", s.configures(identityWaits, s.setIdentity))
+	configuring := s.configures(0, s.exec)
+	mux.HandleFunc("POST /exec", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has(configuresQuery) {
+			configuring(w, r)
+			return
+		}
+		s.exec(w, r)
+	})
 	mux.HandleFunc("POST /exec/start", s.startCommand)
 	mux.HandleFunc("GET /exec/{id}", s.commandStatus)
 	mux.HandleFunc("POST /exec/{id}/kill", s.killCommand)
@@ -110,7 +123,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /sticky/freeze", s.freezeSticky)
 	mux.HandleFunc("POST /sticky/thaw", s.thawSticky)
 	mux.HandleFunc("POST /sticky/trim", s.trimSticky)
-	mux.HandleFunc("POST /signing", s.setSigning)
+	mux.HandleFunc("POST /signing", s.configures(0, s.setSigning))
 	return mux
 }
 
@@ -272,6 +285,9 @@ func (s *Server) setIdentity(w http.ResponseWriter, r *http.Request) {
 
 // applyIdentity makes the guest the identity's machine, recording in steps how long each part took (ms).
 func (s *Server) applyIdentity(id *Identity, steps map[string]float64) error {
+	if s.identify != nil {
+		return s.identify(id)
+	}
 	last := time.Now()
 	step := func(name string) {
 		now := time.Now()

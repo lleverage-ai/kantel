@@ -178,7 +178,7 @@ func (h *Host) boot(ctx context.Context, p proto.ResumeParams, coldBoot bool) (_
 	}
 	info, err := t.Resume(ctx, h.bootSigning(t, p), coldBoot)
 	if err == nil {
-		h.finishTrust(p.SandboxID, 0)
+		h.finishInGuest(p.SandboxID, 0)
 	}
 	return info, nil, err
 }
@@ -355,7 +355,7 @@ func (h *Host) forkSandbox(ctx context.Context, p proto.ForkParams) (_ any, err 
 	if err != nil {
 		return nil, err
 	}
-	h.finishTrust(p.NewID, 0)
+	h.finishInGuest(p.NewID, 0)
 	return info, nil
 }
 
@@ -489,6 +489,7 @@ func (h *Host) unmade(id string) {
 // forgetHeld lets go of a sandbox's protected values, its signing key, its egress CA and its commands.
 func (h *Host) forgetHeld(id string) {
 	h.cutInGuest(id)
+	h.cutOff.Delete(id)
 	h.undropped.Delete(id)
 	h.forgetSecrets(id)
 	h.forgetSigning(id)

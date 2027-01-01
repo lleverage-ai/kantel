@@ -54,7 +54,10 @@ func (h *Host) stepInGuest(ctx context.Context, sandboxID string, step guestStep
 	switch {
 	case ctx.Err() != nil:
 		return true, nil
-	case settle == nil:
+	case err == nil:
+		h.cutOff.Delete(sandboxID)
+	}
+	if settle == nil {
 		return false, err
 	}
 	return settle(err)
@@ -78,8 +81,13 @@ func (h *Host) beginInGuest(sandboxID string, step guestStep, cut context.Cancel
 
 // cutInGuest ends what the host is doing in a sandbox's guest: its call, and so the command there. The caller holds the
 // sandbox's lifecycle lock, and is about to stop, boot or fork it, or has deleted it.
+//
+// That ends the host's wait, and not at once the guest's work, which a pause or a fork takes along in its memory. A guest
+// agent applies one change at a time, and a later one ends and waits for it (guest's configuration). One from before that
+// doesn't, so what was cut off is told again once the guest runs (finishInGuest), by when such work is long over.
 func (h *Host) cutInGuest(sandboxID string) {
 	if cut, ok := h.cuts.Load(sandboxID); ok {
+		h.cutOff.Store(sandboxID, struct{}{})
 		cut.(context.CancelFunc)()
 	}
 }
@@ -87,19 +95,17 @@ func (h *Host) cutInGuest(sandboxID string) {
 // trustAgain is how long after a guest failed to take its certificates it is given them again.
 var trustAgain = 30 * time.Second
 
-// trustTimers are the next time each sandbox's guest is looked at again (finishTrust): one each.
-type trustTimers struct {
+// guestTimers are the next time each sandbox's guest is looked at again (finishInGuest): one each.
+type guestTimers struct {
 	mu   sync.Mutex
 	next map[string]*time.Timer
 }
 
-// finishTrust sees to it after wait, in its own time, that a guest trusts what is in force, where that is still to be done:
-// cut off, come while it was stopped, or failed. The host alone knows of it once it has said it took the change
-// (proto.EventTaken), so it tries again itself for as long as that fails (trustStep).
-func (h *Host) finishTrust(sandboxID string, wait time.Duration) {
-	if h.cas == nil || !h.cas.Unfinished(sandboxID) {
-		return
-	}
+// finishInGuest tells a guest after wait, in its own time, what was cut off, came while it was stopped or failed: what it
+// trusts, which is known to be unfinished however long ago that was, and what else cutInGuest ended. The host alone knows
+// of what it trusts once it has said it took the change (proto.EventTaken), so it asks again for as long as that fails
+// (trustStep).
+func (h *Host) finishInGuest(sandboxID string, wait time.Duration) {
 	f := &h.finishing
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -108,6 +114,10 @@ func (h *Host) finishTrust(sandboxID string, wait time.Duration) {
 			return
 		}
 		due.Stop()
+	}
+	if len(h.unfinished(sandboxID)) == 0 {
+		delete(f.next, sandboxID)
+		return
 	}
 	if f.next == nil {
 		f.next = map[string]*time.Timer{}
@@ -119,12 +129,21 @@ func (h *Host) finishTrust(sandboxID string, wait time.Duration) {
 			delete(f.next, sandboxID)
 		}
 		f.mu.Unlock()
-		if !h.cas.Unfinished(sandboxID) {
-			return
-		}
-		if err := h.inGuest(context.Background(), sandboxID, h.trustStep); err != nil {
+		if err := h.inGuest(context.Background(), sandboxID, h.unfinished(sandboxID)...); err != nil {
 			h.logf("sandbox %s: %v", sandboxID, err)
 		}
 	})
 	f.next[sandboxID] = timer
+}
+
+// unfinished is what a guest is still to be told.
+func (h *Host) unfinished(sandboxID string) []guestStep {
+	var steps []guestStep
+	if h.cas != nil && h.cas.Unfinished(sandboxID) {
+		steps = append(steps, h.trustStep)
+	}
+	if _, cut := h.cutOff.Load(sandboxID); cut {
+		steps = append(steps, envStep, signingStep)
+	}
+	return steps
 }
