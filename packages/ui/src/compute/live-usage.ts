@@ -3,6 +3,8 @@
 // through it, and every source reads through a `UsageRead`, so the sample data and the API differ only in that read.
 
 import { useEffect, useRef, useState } from "react";
+import { useNow } from "../primitives/clock.ts";
+import { agoText, MINUTE } from "../primitives/format.ts";
 import { afterOnScreen } from "../primitives/page-shown.ts";
 import type { UsagePoint, UsageRead, UsageSeries } from "./compute-model.ts";
 import type { TimedLine } from "./parts.tsx";
@@ -168,6 +170,42 @@ export function useLiveUsage(
 	}, [on, id, pollMs, keepMs, shown, accountId]);
 
 	return state;
+}
+
+/** When a series that has stopped had its last reading, "5m ago", and where the `USAGE_KEEP_MS` before it begin. */
+export interface LastReading {
+	readonly from: string;
+	readonly at: string;
+}
+
+/**
+ * `series`'s last reading once its readings have stopped: none for a minute, or for the three intervals that break its
+ * line where those are longer. Undefined while they come. `behind` is how far the readings' clock is behind this one.
+ */
+export function lastReading(series: UsageSeries | undefined, behind: number, now: number): LastReading | undefined {
+	const newest = series?.points.at(-1)?.at;
+	if (series === undefined || newest === undefined) return undefined;
+	const at = newest + behind;
+	if (now - at < Math.max(MINUTE, 3 * series.intervalMs)) return undefined;
+	return { from: agoText(at - USAGE_KEEP_MS, now), at: agoText(at, now) };
+}
+
+/**
+ * `lastReading` of a live series as the time moves: an empty read draws nothing again, so this keeps its own clock.
+ * Readings have their host's time, which may be minutes behind: as newer ones come, the least any was behind this
+ * browser's clock is taken for that. The first read doesn't count, as it may be of a series that stopped long ago.
+ */
+export function useLastReading(series: UsageSeries | undefined): LastReading | undefined {
+	const newest = series?.points.at(-1)?.at;
+	useNow(USAGE_POLL_MS, newest !== undefined);
+	const now = Date.now();
+	const seen = useRef<{ readonly newest: number | undefined; readonly behind?: number }>({ newest });
+	if (seen.current.newest !== newest) {
+		const { newest: before, behind = Number.POSITIVE_INFINITY } = seen.current;
+		seen.current =
+			before === undefined || newest === undefined ? { newest } : { newest, behind: Math.min(behind, now - newest) };
+	}
+	return lastReading(series, seen.current.behind ?? 0, now);
 }
 
 const GB = 1024 ** 3;
