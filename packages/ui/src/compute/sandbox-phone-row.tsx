@@ -5,7 +5,7 @@ import { ChevronRightIcon, ClockIcon } from "../primitives/icons.tsx";
 import { BaseOutdatedBadge } from "./base-outdated.tsx";
 import { type Sandbox, stopsInText } from "./compute-model.ts";
 import { SandboxStateLabel } from "./parts.tsx";
-import { type RowCalls, RowMenu, useRowActions } from "./sandbox-row-actions.tsx";
+import { type RowCalls, useRowActions } from "./sandbox-row-actions.tsx";
 import { machineText, Usage } from "./sandbox-row-cells.tsx";
 import { Failure, failureOf } from "./sandbox-row-failure.tsx";
 import { TickBox } from "./tick-box.tsx";
@@ -35,8 +35,7 @@ export const SandboxPhoneRow = memo(function SandboxPhoneRow({
 	ticked: boolean;
 	onTick: (id: string, on: boolean) => void;
 }) {
-	const actions = useRowActions(sandbox, calls);
-	const { row, shown, busy, pending, href, onLink, step, act } = actions;
+	const { place, shown, busy, pending, href, onLink, step, act } = useRowActions(sandbox, calls);
 	const stops = stopsInText(sandbox, now);
 	const failure = failureOf(sandbox);
 	const made = creator === "" ? undefined : creator;
@@ -65,7 +64,7 @@ export const SandboxPhoneRow = memo(function SandboxPhoneRow({
 	const usage = ready ? <Usage sandbox={sandbox} calls={calls} /> : null;
 	return (
 		<li
-			ref={row as RefObject<HTMLLIElement | null>}
+			ref={place as RefObject<HTMLLIElement | null>}
 			className={`kt-sandbox-row flex min-w-0 flex-wrap items-center gap-x-3 border-b border-border ${ticked ? "bg-selected" : ""}`}
 			data-sandbox={sandbox.id}
 		>
@@ -80,7 +79,6 @@ export const SandboxPhoneRow = memo(function SandboxPhoneRow({
 				<div className="flex min-w-0 flex-1 items-center gap-2 py-3">
 					{body}
 					{usage}
-					{pending || !ready ? null : <RowMenu sandbox={sandbox} calls={calls} actions={actions} />}
 				</div>
 			) : (
 				<div className="relative flex min-w-0 flex-1 items-center gap-3">

@@ -98,6 +98,7 @@ export const NewSandboxPicker: Story = () => {
 			account={LLEVERAGE}
 			hosting="self-hosted"
 			now={FIXTURE_NOW}
+			sandboxHref={(id) => `#${id}`}
 			environments={(accountId) => source.environments.list(accountId)}
 			templates={(accountId) => templates.list(accountId)}
 			template="tpl_python"

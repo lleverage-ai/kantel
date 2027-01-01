@@ -72,14 +72,6 @@ describe("a sandbox's auto-stop", () => {
 		expect(shown.rows.get("sbx_d")).toBeNull();
 		// Read again all the same: the list, not this answer, says what's there.
 		expect(shown.read.count).toBe(reads + 1);
-
-		// The sandbox page's menu has no counter: its answer applies, as before.
-		const page = slowAutoStop();
-		const applied: string[] = [];
-		const third = setAutoStop({ source: page.source, onChange: (_box, id) => applied.push(id) }, "sbx_e", 60);
-		page.answer();
-		await third;
-		expect(applied).toEqual(["sbx_e"]);
 	});
 
 	it("reads the list again when an auto-stop and a row's Stop overlap, whichever answers first", async () => {

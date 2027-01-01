@@ -296,6 +296,52 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a sandbox is renamed on its page from the keyboard, and ⋯ has focus again",
+		story: "compute--sandbox-page--overview",
+		run: async (page) => {
+			const rename = async (name: string) => {
+				await page.getByRole("button", { name: `Actions for ${name}` }).press("Enter");
+				await page.getByRole("menuitem", { name: "Rename" }).press("Enter");
+				const field = page.getByLabel(`New name for ${name}`);
+				await settles("focus", () => focused(page), `input New name for ${name}`);
+				return field;
+			};
+			const left = await rename("api-server");
+			await left.fill("other");
+			await left.press("Escape");
+			await page.getByRole("heading", { name: "api-server", exact: true }).waitFor();
+			is("focus after Escape", await focused(page), "button Actions for api-server");
+			const field = await rename("api-server");
+			await field.fill("api");
+			await field.press("Enter");
+			await page.getByRole("heading", { name: "api", exact: true }).waitFor();
+			await settles("focus after Enter", () => focused(page), "button Actions for api");
+		},
+	},
+	{
+		name: "on its page too, an answer that comes after a later change doesn't undo it",
+		story: "compute--sandbox-page--answer-overtaken",
+		run: async (page) => {
+			await page.getByRole("button", { name: "Actions for api-server" }).press("Enter");
+			await page.getByRole("menuitem", { name: "Auto-stop" }).press("Enter");
+			const dialog = page.getByRole("dialog", { name: "Auto-stop" });
+			await dialog.getByLabel("Stop after").selectOption({ label: "8 hours" });
+			await dialog.getByRole("button", { name: "Save" }).press("Enter");
+			await page.keyboard.press("Escape");
+			await page.getByRole("button", { name: "Stop", exact: true }).press("Enter");
+			await settles("focus once Stop has gone", () => focused(page), "button Actions for api-server");
+			// Even for the moment before it is read again.
+			await page.evaluate(() => {
+				new MutationObserver(() => {
+					if (document.querySelector("header")?.textContent?.includes("Running")) document.body.dataset.undone = "";
+				}).observe(document.body, { subtree: true, childList: true, characterData: true });
+			});
+			await page.getByText("Auto-stops answered: 1").waitFor();
+			await page.getByRole("button", { name: "Resume" }).waitFor();
+			is("running again", await page.evaluate(() => "undone" in document.body.dataset), false);
+		},
+	},
+	{
 		name: "Pause keeps a sandbox's memory, from its row's menu and its page's",
 		story: "compute--console--sandboxes",
 		run: async (page) => {

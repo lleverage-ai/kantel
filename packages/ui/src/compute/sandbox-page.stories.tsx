@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
-import type { FileRange, HistoryPage, HostingMode, SandboxEntry, SandboxesSource } from "./compute-model.ts";
+import type { FileRange, HistoryPage, HostingMode, Sandbox, SandboxEntry, SandboxesSource } from "./compute-model.ts";
 import { type ComputeFixtureOptions, createComputeFixtures, FIXTURE_NOW } from "./fixtures.ts";
 import { SandboxPage, type SandboxView } from "./sandbox-page.tsx";
 import type { FilesAt } from "./snapshot-files.tsx";
@@ -14,7 +14,7 @@ function Scenario({
 	hosting = "self-hosted",
 	options,
 	narrow = false,
-	menuOpen = false,
+	opened,
 	filesAt,
 	unavailable,
 	usage = "live",
@@ -23,7 +23,10 @@ function Scenario({
 	unsaved = false,
 	fileLinks,
 	files: given,
+	onAutoStop,
 }: {
+	/** Its auto-stop answers late, and then this is called. */
+	onAutoStop?: () => void;
 	sandboxId?: string;
 	/** Where the Files tab opens, as the address would say. */
 	filesAt?: FilesAt;
@@ -31,7 +34,7 @@ function Scenario({
 	hosting?: HostingMode;
 	options?: ComputeFixtureOptions;
 	narrow?: boolean;
-	menuOpen?: boolean;
+	opened?: "menu" | "rename";
 	/** Why its screens can't open, as the console says it. */
 	unavailable?: string;
 	/** `live`: the sample's made-up usage every 5 seconds. `loading`: it never answers. `none`: no live source. */
@@ -57,6 +60,18 @@ function Scenario({
 		};
 	});
 	const [sandboxes] = useState(() => {
+		if (onAutoStop !== undefined) {
+			const { setAutoStop } = source.sandboxes;
+			return {
+				...source.sandboxes,
+				setAutoStop: async (id: string, minutes: number | undefined) => {
+					const box = await setAutoStop?.(id, minutes);
+					await new Promise((resolve) => setTimeout(resolve, 2_000));
+					onAutoStop();
+					return box as Sandbox;
+				},
+			};
+		}
 		if (unavailable === undefined && !unshaped && !unsaved && fileLinks === undefined && given === undefined) {
 			return source.sandboxes;
 		}
@@ -122,7 +137,7 @@ function Scenario({
 			environments={(accountId) => source.environments.list(accountId)}
 			now={FIXTURE_NOW}
 			narrow={narrow}
-			menuOpen={menuOpen}
+			{...(opened === undefined ? {} : { opened })}
 			{...(filesAt === undefined ? {} : { filesAt })}
 		/>
 	);
@@ -159,7 +174,25 @@ export const MountsOff: Story = () => <Scenario options={{ noMounts: true }} />;
 export const Hosted: Story = () => <Scenario hosting="hosted" />;
 
 /** ⋯ open: Fork, Save snapshot, Auto-stop, Restart on latest base and Delete. */
-export const Menu: Story = () => <Scenario menuOpen />;
+export const Menu: Story = () => <Scenario opened="menu" />;
+
+/** Rename, from its ⋯: its name is a field. Enter or leaving it renames, Escape doesn't. */
+export const Renaming: Story = () => <Scenario opened="rename" />;
+
+/** The same on a phone. */
+export const RenamingMobile: Story = () => <Scenario opened="rename" narrow />;
+RenamingMobile.meta = { width: 390 };
+
+/** An auto-stop that answers after two seconds with the sandbox as it was: save one, then press Stop, which stands. */
+export const AnswerOvertaken: Story = () => {
+	const [answers, setAnswers] = useState(0);
+	return (
+		<>
+			<p className="text-sm text-muted">Auto-stops answered: {answers}</p>
+			<Scenario onAutoStop={() => setAnswers((count) => count + 1)} />
+		</>
+	);
+};
 
 /**
  * On an outdated base with security fixes waiting: the notice with Restart on latest, and the base in Details. Restart
@@ -267,7 +300,7 @@ export const MovingMobile: Story = () => (
 MovingMobile.meta = { width: 390 };
 
 /** The menu of a stopped microVM, with Move to host. */
-export const StoppedMenu: Story = () => <Scenario sandboxId="sbx_2q8w5e1rz4" menuOpen />;
+export const StoppedMenu: Story = () => <Scenario sandboxId="sbx_2q8w5e1rz4" opened="menu" />;
 
 /** A stopped one's Files: its latest snapshot's. */
 export const StoppedFiles: Story = () => <Scenario sandboxId="sbx_2q8w5e1rz4" view="files" />;
@@ -279,7 +312,7 @@ export const StoppedUnsavedFiles: Story = () => <Scenario sandboxId="sbx_2q8w5e1
 export const Failed: Story = () => <Scenario sandboxId="sbx_1o9p4a7se6" />;
 
 /** Its menu, with Recover for one a resume can't bring back. */
-export const FailedMenu: Story = () => <Scenario sandboxId="sbx_1o9p4a7se6" menuOpen />;
+export const FailedMenu: Story = () => <Scenario sandboxId="sbx_1o9p4a7se6" opened="menu" />;
 
 /**
  * A running microVM whose host isn't connected: Host unreachable in place of Running, why, no previews, SSH or ports,

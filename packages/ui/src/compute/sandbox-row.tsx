@@ -1,6 +1,6 @@
 // A sandbox's row in the table, on a wide screen.
 
-import { memo, type RefObject, useState } from "react";
+import { memo, type RefObject } from "react";
 import { buttonClass, IconButton } from "../primitives/button.tsx";
 import { CopyButton } from "../primitives/controls.tsx";
 import { GlobeIcon, TerminalIcon } from "../primitives/icons.tsx";
@@ -33,17 +33,7 @@ const onHover =
 const hairline = "border-b border-border group-last/rows:last:border-b-0";
 
 /** Icons under the pointer or in focus; ⋯ is always there. */
-function RowButtons({
-	sandbox,
-	calls,
-	actions,
-	onRename,
-}: {
-	sandbox: Sandbox;
-	calls: RowCalls;
-	actions: RowActions;
-	onRename: () => void;
-}) {
+function RowButtons({ sandbox, calls, actions }: { sandbox: Sandbox; calls: RowCalls; actions: RowActions }) {
 	const { can, step, href, busy, act } = actions;
 	const windows = can.connect && sandbox.kind === "microvm";
 	// Its one screen: the desktop, where it has one (the browser runs on it), or else its browser.
@@ -86,7 +76,7 @@ function RowButtons({
 					onClick={() => void act("resume")}
 				/>
 			) : null}
-			<RowMenu sandbox={sandbox} calls={calls} actions={actions} onRename={onRename} />
+			<RowMenu sandbox={sandbox} calls={calls} actions={actions} />
 		</span>
 	);
 }
@@ -119,9 +109,8 @@ export const SandboxRow = memo(function SandboxRow({
 	ticked: boolean;
 	onTick: (id: string, on: boolean) => void;
 }) {
-	const [editing, setEditing] = useState(false);
 	const actions = useRowActions(sandbox, calls);
-	const { row, shown, busy, pending, step, act, href, onLink } = actions;
+	const { place, shown, busy, pending, step, act, href, onLink } = actions;
 	// What went wrong gets a line of its own under the row, across the columns, rather than being cut short in one.
 	const failure = failureOf(sandbox);
 	const tone = ticked ? "bg-selected" : "hover:bg-hover";
@@ -137,7 +126,7 @@ export const SandboxRow = memo(function SandboxRow({
 		// A link under the whole row opens the sandbox; the tick box, the name, the ID, the chart and the buttons sit above
 		// it, and so do the bits with tooltips.
 		<tr
-			ref={row as RefObject<HTMLTableRowElement | null>}
+			ref={place as RefObject<HTMLTableRowElement | null>}
 			className={`kt-sandbox-row group/row relative flex h-10 ${tone} ${failure === undefined ? hairline : ""}`}
 			data-sandbox={sandbox.id}
 		>
@@ -161,10 +150,9 @@ export const SandboxRow = memo(function SandboxRow({
 					now={now}
 					href={href?.()}
 					onLink={onLink}
-					editing={editing}
-					setEditing={setEditing}
 					ready={ready}
 					calls={calls}
+					actions={actions}
 				/>
 			</td>
 			<td className={`${cell} ${stateWidth} flex-none`}>
@@ -191,9 +179,7 @@ export const SandboxRow = memo(function SandboxRow({
 			) : null}
 			<td className={`${cell} ${column.usage}`}>{ready ? <Usage sandbox={sandbox} calls={calls} /> : null}</td>
 			<td className={`${cell} ${column.actions}`}>
-				{!ready || pending ? null : (
-					<RowButtons sandbox={sandbox} calls={calls} actions={actions} onRename={() => setEditing(true)} />
-				)}
+				{!ready || pending ? null : <RowButtons sandbox={sandbox} calls={calls} actions={actions} />}
 			</td>
 		</tr>
 	);

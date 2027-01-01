@@ -63,7 +63,7 @@ export interface SandboxesPageProps {
 		save(sandboxId: string, name: string, options?: SaveSnapshotOptions): Promise<SavedSnapshot>;
 	};
 	/** The address of a sandbox's page, or of its desktop or browser there. Without it rows open nothing. */
-	readonly sandboxHref?: (sandboxId: string, view?: SandboxRowView) => string;
+	readonly sandboxHref: (sandboxId: string, view?: SandboxRowView) => string;
 	/** Goes to a path in the app; without it a row's link is followed. */
 	readonly navigate?: (path: string) => void;
 	/** The account's environments, which New sandbox offers to start from. */

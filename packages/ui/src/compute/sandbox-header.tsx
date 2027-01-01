@@ -84,6 +84,7 @@ function TemplateName({
 export function SandboxHeader({
 	sandbox,
 	acting,
+	nameField,
 	now,
 	environmentHref,
 	templateHref,
@@ -92,6 +93,8 @@ export function SandboxHeader({
 	sandbox: Sandbox;
 	/** What it is being asked to do, which its state says meanwhile. */
 	acting: keyof typeof ACTING_STATES | undefined;
+	/** Its name as a field, while it's renamed. */
+	nameField: ReactNode | undefined;
 	now: number;
 	environmentHref: ((environmentId: string) => string) | undefined;
 	templateHref: ((templateId: string) => string) | undefined;
@@ -104,7 +107,9 @@ export function SandboxHeader({
 	return (
 		<header className="kt-sandbox-header flex min-w-0 flex-col gap-3">
 			<div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-3">
-				<h1 className="m-0 min-w-0 wrap-anywhere text-heading font-strong leading-tight text-fg">{sandbox.name}</h1>
+				{nameField ?? (
+					<h1 className="m-0 min-w-0 wrap-anywhere text-heading font-strong leading-tight text-fg">{sandbox.name}</h1>
+				)}
 				<SandboxStateLabel sandbox={acting === undefined ? sandbox : { state: ACTING_STATES[acting] }} />
 				<div className="ml-auto flex items-center gap-2">{children}</div>
 			</div>
