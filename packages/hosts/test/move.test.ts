@@ -649,6 +649,29 @@ describe("moving a stopped sandbox to another host", () => {
 		expect(after.move).toBeUndefined();
 	});
 
+	it("rolls a move to a host revoked as it copied back to stopped, with nothing of that host on it", async () => {
+		const { root, api, join } = await setup();
+		const a = await join();
+		const b = await join();
+		const sandbox = await stoppedOn(root, a, "disk");
+		await unpinned(api, sandbox.id);
+		let release: () => void = () => undefined;
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		b.hold = (method) => (method === "sandbox.start" ? held : undefined);
+		b.refuse = (method) =>
+			method === "sandbox.start" ? { code: "unavailable", message: "it didn't boot" } : undefined;
+		const moving = failure(root.moveSandbox(sandbox.id, {}));
+		await vi.waitFor(() => expect(b.calls.some((call) => call.method === "sandbox.start")).toBe(true));
+		await root.revokeHost(b.hostId);
+		release();
+		await moving;
+		const after = await api.store.sandboxes.get(sandbox.id);
+		expect(after).toMatchObject({ state: "stopped", hostId: a.hostId });
+		expect(after?.strandedOn).toBeUndefined();
+	});
+
 	it("never leaves a copy or a placement when a delete meets a move about to switch", async () => {
 		const { root, api, service, store, join } = await setup();
 		const a = await join();

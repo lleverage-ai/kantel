@@ -55,6 +55,8 @@ export function upgradingRecord(
 		lifecycle: (latest.lifecycle ?? 0) + 1,
 		// Its egress is read afresh for the microVM: an update read before it is older, and loses.
 		egressRevision,
+		// What a stopped one was stopped for is done with, as at any boot. A stop a running one is owed is its microVM's.
+		...(latest.state === "stopped" ? { stopFor: undefined } : {}),
 		// Its time as an isolate ends now, and every run it had is priced as an isolate's, so none is billed at the
 		// microVM's rate once it is one.
 		runs: latest.runs.map((run) => ({ ...run, to: run.to ?? at, ratePerHour: run.ratePerHour ?? isolateRate })),

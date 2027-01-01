@@ -333,6 +333,10 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 				}
 				result = await transition(sandboxId, "starting", restored, ready);
 			}
+			// Its host revoked as it upgraded: in error, as that leaves it, and depending on no snapshot.
+			await store.sandboxes.update(sandboxId, (latest) =>
+				latest.state === "error" && ours(latest) ? { ...latest, upgrading: undefined } : undefined,
+			);
 		} catch {
 			// Deleted meanwhile, or its store away: an upgrade still on the record is the sweep's to settle.
 		}

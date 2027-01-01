@@ -106,10 +106,9 @@ export function sandboxDue(
 			};
 		case "starting": {
 			const settleUpgrade = after(sandbox.upgradingHeartbeatAt, UPGRADE_STALE_MS);
-			if (sandbox.stopFor !== undefined) {
-				return { ...NOTHING, settleMove, settleUpgrade, remakeStop: after(sandbox.stopsAt, STOP_LEASE_MS) };
-			}
+			// A stop one is owed as it moves or upgrades waits for that to end: handed back before, it would run as it was.
 			if (moving || sandbox.upgradingHeartbeatAt !== undefined) return { ...NOTHING, settleMove, settleUpgrade };
+			if (sandbox.stopFor !== undefined) return { ...NOTHING, remakeStop: after(sandbox.stopsAt, STOP_LEASE_MS) };
 			// Never placed: a create, as far as anyone knows.
 			if (sandbox.hostId === undefined && sandbox.latestSnapshotId === undefined) {
 				const leased = sandbox.bootingHeartbeatAt !== undefined || sandbox.recreatingHeartbeatAt !== undefined;

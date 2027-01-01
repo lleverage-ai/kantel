@@ -51,6 +51,11 @@ const cases: readonly (readonly [string, Partial<SweepSandboxSummary>, Partial<S
 	],
 	["starting as it moves", { state: "starting", movingHeartbeatAt: T }, { settleMove: T + UPGRADE_STALE_MS }],
 	["upgrading", { state: "starting", upgradingHeartbeatAt: T }, { settleUpgrade: T + UPGRADE_STALE_MS }],
+	[
+		"upgrading, and owed a stop",
+		{ state: "starting", upgradingHeartbeatAt: T, stopFor: "unenforced", stopsAt: 1 },
+		{ settleUpgrade: T + UPGRADE_STALE_MS },
+	],
 	["stopping", { state: "stopping", stopClaimedAt: T }, { remakeStop: T + STOP_LEASE_MS }],
 	["stopping with no claim", { state: "stopping" }, { lease: ANY_TIME }],
 	["in error", { state: "error" }, {}],

@@ -545,6 +545,8 @@ export function createMoves(options: MovesOptions): Moves {
 					mounts: before.mounts,
 					mountsAt: before.mountsAt,
 					moving: undefined,
+					// The host it was going to, if that was revoked: nothing to it now.
+					strandedOn: undefined,
 				};
 			},
 			(latest) => latest.moving?.operationId === operationId,
