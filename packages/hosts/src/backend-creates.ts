@@ -419,27 +419,26 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 			});
 		},
 		async settleCreate(sandboxId, attempt, { lastAt, gone }): Promise<CreateOutcome> {
-			const placement = await hosts.sandboxes.placement(sandboxId);
+			const found = await hosts.sandboxes.placement(sandboxId);
 			// Word on this attempt only: its placement, admitted for it, never another attempt's (a previous one, lost or
 			// ended). One that names none is a first attempt's, by a gateway from before forks said theirs.
-			if (placement === undefined || (placement.attempt ?? 0) !== attempt) return { state: "unplaced" };
+			if (found === undefined || (found.attempt ?? 0) !== attempt) return { state: "unplaced" };
 			// Lost with its host (`BackendScheduler.fence`): the loss settles it, never a retry or a fail here.
-			if (placement.fenced !== undefined) return { state: "pending" };
-			const reportedAt = placement.updatedAt;
+			if (found.fenced !== undefined) return { state: "pending" };
+			const reportedAt = found.updatedAt;
 			// Its host hasn't said, or said it had none (`lost`) before its gateway was last at it, which says nothing of what
 			// the gateway has asked of the host since: that gateway may be waiting for its answer.
-			const unsaid = placement.state === "starting" || placement.state === "lost";
-			const said = placement.state === "lost" && reportedAt > lastAt;
+			const unsaid = found.state === "starting" || found.state === "lost";
+			const said = found.state === "lost" && reportedAt > lastAt;
 			if (unsaid && !said && !gone) return { state: "pending" };
 			// As the host has it now, never on its earlier word that it had none. One that can't say what it is making may be
 			// at it for a while yet, unless it said hello without it since and ends its calls with their link (no `operations`).
-			const over = said && !(await featuresOf(placement.hostId)).includes(HOST_FEATURES.operations);
-			const sandbox = await hosts.sandboxes.ask(
-				placement,
-				unsaid && !over ? { noneFrom: lastAt + HOST_UNASKED_MS } : {},
-			);
-			if (sandbox === "none") return { state: "lost", reason: CREATE_LOST, reportedAt };
-			if (sandbox === "unsure" || sandbox.state === "starting") return { state: "pending" };
+			const over = said && !(await featuresOf(found.hostId)).includes(HOST_FEATURES.operations);
+			const answer = await hosts.sandboxes.ask(found, unsaid && !over ? { noneFrom: lastAt + HOST_UNASKED_MS } : {});
+			if (answer === "none") return { state: "lost", reason: CREATE_LOST, reportedAt };
+			if (answer === "unsure" || answer.sandbox.state === "starting") return { state: "pending" };
+			// Of the size its host made, which its admission didn't know.
+			const { sandbox, placement } = answer;
 			const templateOutcome =
 				placement.templateBootedFresh === true ||
 				(placement.templateSnapshotId !== undefined && sandbox.source === "boot")

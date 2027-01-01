@@ -906,6 +906,33 @@ describe("a boot its host answered, whose gateway then lost its store", () => {
 		};
 	}
 
+	it.each(["running", "stopped"] as const)("is of the size its host made, settled as it is %s", async (state) => {
+		let failing = false;
+		const { api, root, host, service, sweepPastLeases } = await setup(FEATURES, true, () => failing);
+		// Admitted with a 20 GB disk; its host makes it as its snapshot was, with 30.
+		host.madeSize = "custom-2c-2048m-30g";
+		const send = host.send.bind(host);
+		const sent = vi.spyOn(host, "send").mockImplementation((message) => {
+			if ((message as { result?: { state?: string } }).result?.state === "running") failing = true;
+			send(message);
+		});
+		const { id } = await root.createSandbox({ type: "microvm" });
+		await api.service.idle();
+		expect((await api.store.sandboxes.get(id))?.state).toBe("starting");
+		failing = false;
+		sent.mockRestore();
+		expect(await service.sandboxes.placement(id)).toMatchObject({ diskGiB: 20 });
+		const made = host.sandboxes.get(id);
+		if (made === undefined) throw new Error("its host has none");
+		host.sandboxes.set(id, { ...made, state });
+		await sweepPastLeases();
+		expect(await service.sandboxes.placement(id)).toMatchObject({ diskGiB: 30 });
+		expect(await api.store.sandboxes.get(id)).toMatchObject({
+			state: state === "running" ? "running" : "error",
+			resources: { vcpus: 2, memoryMb: 2048, diskGb: 30 },
+		});
+	});
+
 	describe.each(Object.keys(BOOTS))("%s", (name) => {
 		it.each([
 			{ failing: "one store call", stamps: true, from: (at: number) => (call: number) => call === at },
