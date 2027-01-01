@@ -638,44 +638,75 @@ describe("environment host-side Git signing", () => {
 		expect(bodies.filter((body) => body.includes("resourceLogs"))).toHaveLength(1);
 	});
 
-	it("takes what the last host of a sandbox signed once it is gone from there, and refuses and counts any other's", async () => {
-		const store = createMemoryStore();
-		const { api, tom } = setup({ store });
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-		try {
-			const deleted = await tom.createSandbox({ name: "gone", wait: true });
-			await tom.deleteSandbox(deleted.id);
-			const lost = await tom.createSandbox({ name: "lost", wait: true });
-			await store.sandboxes.update(lost.id, (current) => ({ ...current, state: "lost" }));
-			const moved = await tom.createSandbox({ name: "moved", wait: true });
-			await store.sandboxes.update(moved.id, (current) => ({ ...current, hostId: "host_next" }));
-			const report = [deleted.id, lost.id, moved.id, "sbx_none"].map((sandboxId, n) => ({
-				id: `run-${n}`,
-				at: 1_760_000_000_000,
-				sandboxId,
-				allowed: true,
-			}));
-			const signed = async () =>
-				(await store.events.list()).filter(({ type }) => type === "sandbox.git_signed").map((event) => event.sandboxId);
-			// A host none of the records names, then the one they do: the moved one's is told from neither by them.
-			await api.service.recordSigning("host_other", report);
-			expect(await signed()).toEqual([]);
-			await api.service.recordSigning(STUB_HOST_ID, report);
-			expect((await signed()).sort()).toEqual([deleted.id, lost.id].sort());
-			expect(warn.mock.calls.map(([line]) => String(line))).toEqual([
-				expect.stringMatching(/host_other .*: 4 refused$/),
-				expect.stringMatching(new RegExp(`${STUB_HOST_ID} .*: 2 refused$`)),
-			]);
-			// Said again only as the count doubles.
-			warn.mockClear();
-			await api.service.recordSigning("host_other", report.slice(0, 3));
-			expect(warn).not.toHaveBeenCalled();
-			await api.service.recordSigning("host_other", report.slice(0, 1));
-			expect(warn).toHaveBeenCalledOnce();
-		} finally {
-			warn.mockRestore();
-		}
-	});
+	it.each([
+		["in memory", async () => createMemoryStore()],
+		[
+			"in SQL",
+			async () => {
+				const database = await nodeSqliteDatabase.open();
+				cleanups.push(() => database.close());
+				await migrateComputeStore(database.driver);
+				return createSqlComputeStore(database.driver);
+			},
+		],
+	])(
+		"takes what the last host of a sandbox signed once it is gone from there, and refuses and counts any other's, %s",
+		async (_, open) => {
+			const store = await open();
+			const { api, tom } = setup({ store });
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+			try {
+				const deleted = await tom.createSandbox({ name: "gone", wait: true });
+				await tom.deleteSandbox(deleted.id);
+				const lost = await tom.createSandbox({ name: "lost", wait: true });
+				await store.sandboxes.update(lost.id, (current) => ({ ...current, state: "lost" }));
+				// Being made again on another host, and made again there, the last of its making still to be written.
+				const recreating = {
+					hostId: STUB_HOST_ID,
+					eventId: "evt_lost",
+					previousState: "running" as const,
+					snapshotId: "snp_1",
+					heartbeatAt: 1_760_000_000_000,
+				};
+				const again = await tom.createSandbox({ name: "again", wait: true });
+				await store.sandboxes.update(again.id, (current) => ({
+					...current,
+					state: "starting",
+					hostId: undefined,
+					recreating,
+				}));
+				const moved = await tom.createSandbox({ name: "moved", wait: true });
+				await store.sandboxes.update(moved.id, (current) => ({ ...current, hostId: "host_next", recreating }));
+				const report = [deleted.id, lost.id, again.id, moved.id, "sbx_none"].map((sandboxId, n) => ({
+					id: `run-${n}`,
+					at: 1_760_000_000_000,
+					sandboxId,
+					allowed: true,
+				}));
+				const signed = async () =>
+					(await store.events.list())
+						.filter(({ type }) => type === "sandbox.git_signed")
+						.map((event) => event.sandboxId);
+				// A host none of the records names, then the one they do: the moved one's is told from neither by them.
+				await api.service.recordSigning("host_other", report);
+				expect(await signed()).toEqual([]);
+				await api.service.recordSigning(STUB_HOST_ID, report);
+				expect((await signed()).sort()).toEqual([deleted.id, lost.id, again.id].sort());
+				expect(warn.mock.calls.map(([line]) => String(line))).toEqual([
+					expect.stringMatching(/host_other .*: 5 refused$/),
+					expect.stringMatching(new RegExp(`${STUB_HOST_ID} .*: 2 refused$`)),
+				]);
+				// Said again only as the count doubles.
+				warn.mockClear();
+				await api.service.recordSigning("host_other", report.slice(0, 2));
+				expect(warn).not.toHaveBeenCalled();
+				await api.service.recordSigning("host_other", report.slice(0, 1));
+				expect(warn).toHaveBeenCalledOnce();
+			} finally {
+				warn.mockRestore();
+			}
+		},
+	);
 
 	it("says when the host signed beside when it was heard of, unless that can't be so", async () => {
 		const now = 1_760_000_000_000;
