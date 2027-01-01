@@ -76,8 +76,6 @@ export function createFileUrls(deps: FileUrlsDeps) {
 			grantee: encodeGrantee(principal),
 			...(mode === undefined ? {} : { mode }),
 		});
-		// Spent ones go as new ones are made, so the collection stays small.
-		void sweepFileUrls().catch(() => undefined);
 		return {
 			url: `${deps.publicUrl(request)}${deps.apiBasePath}${FILE_URL_PATH}/${token}`,
 			method,
@@ -85,11 +83,6 @@ export function createFileUrls(deps: FileUrlsDeps) {
 			...modeSaid(mode),
 			expiresAt,
 		};
-	}
-
-	async function sweepFileUrls(): Promise<void> {
-		// Prune a small indexed batch per mint so a burst of expired URLs never loads the collection into memory.
-		await store.pruneExpiredFileUrls(now(), 100);
 	}
 
 	/**

@@ -82,24 +82,30 @@ it("is removed by the sweep, once an hour, with nothing a caller can still read"
 		usedAt: at + 1_000,
 		hostId: "host_1",
 	});
+	// More than go at a time, and one that lasts.
+	for (let n = 0; n <= 250; n += 1) {
+		const expiresAt = at + (n === 0 ? 100 * HOUR : HOUR);
+		await store.fileUrls.put({ id: `url_${n}`, sandboxId: "sbx_a", path: "/a", method: "GET", expiresAt } as never);
+	}
 	const left = async () => [
 		(await store.commands.list()).length,
 		(await store.idempotency.list()).length,
 		(await store.joinTokens.list()).length,
+		(await store.fileUrls.list()).length,
 	];
 
 	clock = at + 24 * HOUR;
 	await api.service.sweep();
-	await vi.waitFor(async () => expect(await left()).toEqual([1, 1, 1]));
+	await vi.waitFor(async () => expect(await left()).toEqual([1, 1, 1, 1]));
 	// Within the hour of that look, nothing is looked at again.
 	clock += HOUR / 2;
 	await api.service.sweep();
-	expect(await left()).toEqual([1, 1, 1]);
+	expect(await left()).toEqual([1, 1, 1, 1]);
 	clock += HOUR;
 	await vi.waitFor(async () => {
 		// The look before may still be ending.
 		await api.service.sweep();
-		expect(await left()).toEqual([0, 0, 1]);
+		expect(await left()).toEqual([0, 0, 1, 1]);
 	});
 	expect(await store.sandboxes.get("sbx_a")).toBeDefined();
 	expect((await store.joinTokens.get("hjt_spent"))?.hostId).toBe("host_1");
