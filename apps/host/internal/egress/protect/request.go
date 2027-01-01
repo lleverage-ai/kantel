@@ -175,7 +175,7 @@ func (s *swapper) resolve(ph string) *Refusal {
 // as kantel-doctor does: enough to tell which variable in the sandbox's environment it is.
 func foreignRefusal(ph string) *Refusal {
 	return &Refusal{Code: CodeUnknown, Message: ph[:min(len(ph), 8)] + "… isn't one of this sandbox's placeholders, so it is never swapped. " +
-		"A fork has placeholders of its own: a process started before the fork still holds its parent's and needs restarting"}
+		"Its variable may have been removed since. A fork has placeholders of its own: a process started before the fork still holds its parent's and needs restarting"}
 }
 
 // apply swaps the resolved placeholders among matches, escaping each value; it answers b itself when none was.
