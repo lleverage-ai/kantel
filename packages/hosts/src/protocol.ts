@@ -9,9 +9,10 @@
  * Text frames are JSON `HostMessage`s. Binary frames carry port streams: 4 bytes of stream ID (big-endian), then the
  * payload; an empty payload closes that direction.
  *
- * Calls go both ways. Kantel calls the host (`HostMethods`); the host calls Kantel only for `secrets.fetch`, with IDs
- * starting `h` so they never clash with Kantel's, and Kantel answers for a sandbox on that host alone. Every addition
- * since version 1 is optional, so the version stays 1.
+ * Calls go both ways. Kantel calls the host (`HostMethods`); the host calls Kantel for what its sandboxes need
+ * (`secrets.fetch`, `env.fetch`, `signing.fetch`, `bucket.fetch`, `disk.locate`), with IDs starting `h` so they never
+ * clash with Kantel's, and Kantel answers for that host alone. Every addition since version 1 is optional, so the
+ * version stays 1.
  */
 
 /** Bumped on any incompatible change; Kantel refuses a host whose version it doesn't speak. */

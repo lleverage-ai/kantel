@@ -16,7 +16,7 @@ const TableRows = memo(function TableRows({
 	creatorOf,
 	ticked,
 	...row
-}: RowsProps & Widths & { hosting: HostingMode; fixedNow: boolean }) {
+}: RowsProps & Widths & { hosting: HostingMode }) {
 	return (
 		<tbody className="group/rows block" {...skipped(group, 10, 9)}>
 			{group.rows.map((box) => (
@@ -125,7 +125,6 @@ export function SandboxesTable({
 	watchGroups,
 	widths,
 	hosting,
-	fixedNow,
 	selection,
 }: {
 	/** What each group's rows have. */
@@ -133,8 +132,6 @@ export function SandboxesTable({
 	watchGroups: (list: HTMLElement | null) => (() => void) | undefined;
 	widths: Widths;
 	hosting: HostingMode;
-	/** The time is fixed (a story): countdowns don't tick. */
-	fixedNow: boolean;
 	selection: Selection;
 }) {
 	return (
@@ -144,7 +141,7 @@ export function SandboxesTable({
 			<table ref={watchGroups} className="block w-full min-w-fit text-left text-md" onKeyDown={moveBetweenRows}>
 				<TableHead widths={widths} hosting={hosting} selection={selection} />
 				{groups.map((rows) => (
-					<TableRows key={rows.group.key} {...rows} {...widths} hosting={hosting} fixedNow={fixedNow} />
+					<TableRows key={rows.group.key} {...rows} {...widths} hosting={hosting} />
 				))}
 			</table>
 		</SideScroll>

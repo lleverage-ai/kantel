@@ -31,7 +31,7 @@ Kantel is still being built, and this page is the plain summary. Read it before 
 | Mounts | With `KANTEL_MOUNTS=experimental` on a local install with a real host: bundle mounts, and bucket mounts from MinIO and from a real Google Cloud Storage bucket read with a service account's JSON key. The files matched the store's checksums, every write failed as read-only, a second sandbox read them from the host's cache, and the mount came back after a stop and resume. The key was nowhere in the guest, or in the host's or gateway's logs. Signed file URLs and archive extraction worked on the same kind of install |
 | Usage graphs | Live CPU and memory graphs for a microVM, isolates and their host on a local install with `kantel-host` from main, compared against `top` |
 | Self-hosted install | The Compose installer from nothing, upgrades with `--upgrade` that keep data, and `kantel-admin`, on local machines |
-| Hosted service | At app.kantel.dev: email-code sign-in to a new personal space, and **Add a host** printing the join command. New without a host refuses, as it should |
+| Hosted service | At app.kantel.dev: email-code sign-in to a new personal space, and **Add host** printing the join command. New without a host refuses, as it should |
 | CLI | `new`, `exec`, `exec -d`, `push`, `attach`, `ps`, `ssh` and `scp` against a local install and the bare-metal host |
 | TypeScript SDK | The end-to-end run on the bare-metal host went through the public SDK |
 

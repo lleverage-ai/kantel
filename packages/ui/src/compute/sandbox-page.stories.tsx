@@ -33,7 +33,10 @@ function Scenario({
 	files: given,
 	onAutoStop,
 	state,
+	stopsIn,
 }: {
+	/** The time moves, and it stops this long after the story opened. */
+	stopsIn?: number;
 	/** The state it's in, in place of the sample's. */
 	state?: SandboxState;
 	/** Its auto-stop answers late, and then this is called. */
@@ -62,7 +65,7 @@ function Scenario({
 	files?: NonNullable<SandboxesSource["files"]>;
 }) {
 	const [source] = useState(() => {
-		const made = createComputeFixtures({ hosting, ...options });
+		const made = createComputeFixtures({ hosting, ...(stopsIn === undefined ? {} : { now: Date.now() }), ...options });
 		if (usage === "live") return made;
 		const { usageSeries: _, ...rest } = made.sandboxes;
 		return {
@@ -71,6 +74,10 @@ function Scenario({
 		};
 	});
 	const [sandboxes] = useState(() => {
+		if (stopsIn !== undefined) {
+			const stopsAt = Date.now() + stopsIn;
+			return { ...source.sandboxes, get: async (id: string) => ({ ...(await source.sandboxes.get(id)), stopsAt }) };
+		}
 		if (onAutoStop !== undefined) {
 			const { setAutoStop } = source.sandboxes;
 			return {
@@ -148,7 +155,7 @@ function Scenario({
 				? {}
 				: { newLikeHref: "#new-like", newFromHref: (id: string) => `#new-from/${id}`, navigate: () => {} })}
 			environments={(accountId) => source.environments.list(accountId)}
-			now={FIXTURE_NOW}
+			{...(stopsIn === undefined ? { now: FIXTURE_NOW } : {})}
 			narrow={narrow}
 			{...(opened === undefined ? {} : { opened })}
 			{...(filesAt === undefined ? {} : { filesAt })}
@@ -161,6 +168,9 @@ function Scenario({
  * mounts.
  */
 export const Overview: Story = () => <Scenario />;
+
+/** About to stop by its auto-stop, as the time moves: counted in seconds in its last minute. */
+export const StoppingSoon: Story = () => <Scenario stopsIn={140_000} />;
 
 /** Kantel slow to answer: press Stop, and it says Stopping at once and takes no second press. */
 export const AnsweringSlowly: Story = () => <Scenario options={{ slow: true }} />;

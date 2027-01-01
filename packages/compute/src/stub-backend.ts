@@ -1,12 +1,12 @@
 /**
- * A `SandboxBackend` in memory, for tests and local runs before hosts exist. One stub host (`host_stub`, named `stub`)
+ * A `SandboxBackend` in memory, for tests and local runs with no hosts. One stub host (`host_stub`, named `stub`)
  * runs every sandbox; each sandbox is a just-bash shell over its own in-memory filesystem with `/home/user` (the
  * working directory) and `/tmp`, so commands really run. A snapshot is a deep copy of the file tree (path to bytes),
  * restored on start, resume, fork and create-from. A template snapshot is a file tree too, kept apart from snapshots:
  * a build runs the template's setup in a fresh shell and keeps what it leaves, and a fresh boot from a template runs the
  * setup in the new sandbox. microVM-only features answer stub URLs under
  * `https://stub.kantel.invalid/` for a microVM, and `not_supported` for an isolate. Nothing here is a security
- * boundary: it is a stand-in for lane 2's host scheduler.
+ * boundary: it stands in for `@kantel/hosts`.
  */
 import type { computeSchema } from "@kantel/api";
 import { KantelError, placementError } from "@kantel/contracts";

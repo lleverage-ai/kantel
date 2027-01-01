@@ -53,8 +53,8 @@ func DescribeSnapshot(c *cli.Context, s api.Snapshot) string {
 		if b.Version != nil {
 			base = *b.Version
 		}
-		if b.Outdated {
-			base += " (outdated)"
+		if outdated := outdatedText(b); outdated != "" {
+			base += " (" + outdated + ")"
 		}
 	}
 	size := ""

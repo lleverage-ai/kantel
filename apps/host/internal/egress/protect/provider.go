@@ -93,6 +93,9 @@ type indexed struct {
 	table Table
 	// byPlaceholder indexes table.Entries.
 	byPlaceholder map[string]int
+	// scrubber is table.Entries', made when first asked for. It holds their values, so it is kept here alone: it goes as
+	// the table does.
+	scrubber func() *scrubber
 }
 
 // fetchCall is one fetch that every concurrent caller for a sandbox waits on.
@@ -138,7 +141,7 @@ func (f *Fixed) Resolve(_ context.Context, placeholder, _ string, dest Destinati
 	return f.ix.resolve(placeholder, dest)
 }
 
-// Entries answers the entries, to scrub what comes back.
+// Entries answers the entries.
 func (f *Fixed) Entries() []Entry {
 	return slices.Clone(f.ix.table.Entries)
 }
@@ -163,13 +166,13 @@ func (t *indexed) resolve(placeholder string, dest Destination) (Resolution, err
 	return Resolution{}, &UnboundError{Name: e.Name, Dest: dest}
 }
 
-// Values answers a sandbox's entries, for scrubbing what comes back.
-func (s *Store) Values(ctx context.Context, sandboxID string) ([]Entry, error) {
+// Snapshot answers a sandbox's entries as they are now, for one request.
+func (s *Store) Snapshot(ctx context.Context, sandboxID string) (*Fixed, error) {
 	t, err := s.load(ctx, sandboxID)
 	if err != nil {
 		return nil, err
 	}
-	return slices.Clone(t.table.Entries), nil
+	return &Fixed{ix: t}, nil
 }
 
 // Upstream answers the credentials of a sandbox's upstream proxy at url. What is held may be of the one it had before
@@ -306,7 +309,8 @@ func (s *Store) run(ctx context.Context, sandboxID string, c *fetchCall) {
 
 func index(t Table) *indexed {
 	entries := slices.Clone(t.Entries)
-	ix := &indexed{table: Table{Version: t.Version, Entries: entries, Upstream: t.Upstream}, byPlaceholder: make(map[string]int, len(entries))}
+	ix := &indexed{table: Table{Version: t.Version, Entries: entries, Upstream: t.Upstream}, byPlaceholder: make(map[string]int, len(entries)),
+		scrubber: sync.OnceValue(func() *scrubber { return newScrubber(entries) })}
 	for i, e := range entries {
 		if _, dup := ix.byPlaceholder[e.Placeholder]; !dup {
 			ix.byPlaceholder[e.Placeholder] = i

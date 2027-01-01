@@ -13,12 +13,13 @@ gateway always serves it, and its console runs on it.
   option the API gains doesn't compile until both say what they do with it. `joinCompute` (`@kantel/hosts/join-compute`)
   does the same for what hosts ask of the compute service.
 - `SandboxBackend` (`src/backend.ts`): what the API asks of the machines. The control plane keeps every record; the
-  backend keeps machines and the bytes of their disks, and names a snapshot by an opaque `ref`. **Lane 2's host
-  scheduler implements this**, placing sandboxes on the hosts that dialled in and relaying each call to the host agent.
-- `createStubBackend()` (`./stub`): the backend until then, in memory. Each sandbox is a just-bash shell over an
-  in-memory file tree, so commands and files really work; snapshots copy the tree. microVM-only features (SSH,
+  backend keeps machines and the bytes of their disks, and names a snapshot by an opaque `ref`.
+  [`@kantel/hosts`](../hosts/README.md) implements it, placing sandboxes on the hosts that dialled in and relaying each
+  call to the host agent.
+- `createStubBackend()` (`./stub`): the same in memory, for tests and local runs. Each sandbox is a just-bash shell over
+  an in-memory file tree, so commands and files really work; snapshots copy the tree. microVM-only features (SSH,
   desktop, browser, pause) answer `https://stub.kantel.invalid/…` URLs that go nowhere, and `not_supported` on an
-  isolate, as the real ones will. Nothing is isolated or persisted: it's for tests and local runs.
+  isolate, as hosts do. Nothing is isolated or persisted.
 - `createMemoryStore()` (`src/store.ts`): the records, in memory, behind `ComputeStore`.
   `createSqlComputeStore(driver)` (`./sql`, over `@kantel/sql`; run `migrateComputeStore(driver)` first) keeps them
   in one SQL table instead, Postgres or SQLite, so a gateway keeps them across restarts and its replicas share them.

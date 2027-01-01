@@ -3,8 +3,12 @@ package protect
 import (
 	"context"
 	"errors"
+	"net/http"
+	"runtime"
 	"sync"
 	"testing"
+	"time"
+	"weak"
 )
 
 const versionPlaceholder = "kph_0123456789abcdefghijABCDEFGHIJ0123456789"
@@ -77,16 +81,15 @@ func TestRequireDropsOlderTables(t *testing.T) {
 	}
 }
 
-// A Fixed provider answers from its entries alone, whatever the store does meanwhile.
+// A request's snapshot answers from its entries alone, whatever the store does meanwhile.
 func TestFixedIgnoresInvalidation(t *testing.T) {
 	f := &versionedFetch{version: 1, value: "first", host: "a.example.com"}
 	s := NewStore(f.fetch)
 	ctx := context.Background()
-	entries, err := s.Values(ctx, "sbx")
+	fixed, err := s.Snapshot(ctx, "sbx")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixed := NewFixed(entries)
 	f.set(2, "second", "a.example.com")
 	s.Invalidate("sbx")
 	a := Destination{Host: "a.example.com", Port: 443, Method: "GET", Path: "/"}
@@ -101,5 +104,63 @@ func TestFixedIgnoresInvalidation(t *testing.T) {
 	}
 	if _, err := fixed.Resolve(ctx, "not-a-placeholder", "sbx", a); !errors.Is(err, ErrUnknown) {
 		t.Fatalf("not a placeholder: %v", err)
+	}
+}
+
+// The requests made while a sandbox's table stays as it is share one scrubber. One made after any change of it is
+// scrubbed of the new values, and the old scrubber goes with the old table: nothing else keeps its values in memory.
+func TestAScrubberIsItsTables(t *testing.T) {
+	for name, change := range map[string]func(*Store){
+		"rotated":               func(s *Store) { s.Invalidate("sbx") },
+		"a newer one is out":    func(s *Store) { s.Require("sbx", 2) },
+		"the sandbox is gone":   func(s *Store) { s.Forget("sbx") },
+		"its upstream is other": func(s *Store) { _, _ = s.Upstream(context.Background(), "sbx", "http://other.example.com") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &versionedFetch{version: 1, value: "first-value", host: "a.example.com"}
+			s := NewStore(f.fetch)
+			snapshot := func() *Fixed {
+				t.Helper()
+				v, err := s.Snapshot(t.Context(), "sbx")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return v
+			}
+			scrubbed := func(v *Fixed, echo string) string {
+				t.Helper()
+				resp := &http.Response{Header: http.Header{"X-Echo": {echo}}, Body: http.NoBody}
+				if err := v.ScrubResponse(resp); err != nil {
+					t.Fatal(err)
+				}
+				return resp.Header.Get("X-Echo")
+			}
+			underWay := snapshot()
+			if got := scrubbed(underWay, "first-value"); got != versionPlaceholder {
+				t.Fatalf("before the change: %q", got)
+			}
+			old := weak.Make(underWay.ix.scrubber())
+			if snapshot().ix.scrubber() != old.Value() {
+				t.Fatal("two requests with the same table have a scrubber each")
+			}
+
+			f.set(2, "second-value", "a.example.com")
+			change(s)
+			if got := scrubbed(snapshot(), "second-value"); got != versionPlaceholder {
+				t.Fatalf("after the change: %q", got)
+			}
+			// A request under way may still be answered with the value it sent.
+			if got := scrubbed(underWay, "first-value"); got != versionPlaceholder {
+				t.Fatalf("under way during the change: %q", got)
+			}
+			runtime.KeepAlive(underWay)
+			underWay = nil
+			for deadline := time.Now().Add(5 * time.Second); old.Value() != nil; time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("the old scrubber is still in memory")
+				}
+				runtime.GC()
+			}
+		})
 	}
 }

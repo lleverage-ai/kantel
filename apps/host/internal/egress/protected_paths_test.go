@@ -376,9 +376,9 @@ func (r *rotatingSecrets) Upstream(ctx context.Context, sandboxID, url string) (
 	return r.store.Upstream(ctx, sandboxID, url)
 }
 
-func (r *rotatingSecrets) Values(ctx context.Context, sandboxID string) ([]protect.Entry, error) {
+func (r *rotatingSecrets) Snapshot(ctx context.Context, sandboxID string) (*protect.Fixed, error) {
 	defer r.rotate()
-	return r.store.Values(ctx, sandboxID)
+	return r.store.Snapshot(ctx, sandboxID)
 }
 
 // noValueEver fails if any value the sandbox has had, or has now, is in text.

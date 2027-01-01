@@ -4,6 +4,7 @@ package kantel
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
@@ -54,7 +55,7 @@ func Program() *cli.Program {
 			"sandbox create": "new", "sandbox new": "new", "sandbox list": "list", "sandbox ls": "list",
 			"sandbox get": "info", "sandbox info": "info", "sandbox stop": "stop", "sandbox resume": "resume",
 			"sandbox fork": "fork", "sandbox delete": "delete", "sandbox rm": "delete", "sandbox extend": "extend",
-			"sandbox usage": "usage", "sandbox start": "start", "sandbox recover": "recover", "sandbox upgrade": "upgrade",
+			"sandbox usage": "usage", "sandbox start": "start", "sandbox recover": "recover", "sandbox restart": "restart", "sandbox upgrade": "upgrade",
 			"sandbox move": "move", "sandbox rename": "rename", "put": "files put",
 			// Its name before port expose, a letter from hosts: kept for scripts, and named only as its alias.
 			"host": "port expose",
@@ -99,7 +100,7 @@ func Program() *cli.Program {
 		{Title: "Help", Commands: []*cli.Command{
 			cli.HelpCommand(p),
 			cli.VersionCommand(p),
-			cli.CompletionCommand(p, "kantel's commands, flags and sandbox IDs"),
+			cli.CompletionCommand(p, "kantel's commands, flags and sandboxes"),
 			updateCommand(),
 		}},
 	}
@@ -114,8 +115,12 @@ func Program() *cli.Program {
 	return p
 }
 
-// complete offers the sandboxes for an argument that is one: the account's, newest first, within two seconds and with
-// no retries, from the same settings the command would use, so a credential never goes to a URL it wasn't given for.
+// completedSandboxes is how many sandboxes completion asks for: the most Kantel answers at once.
+const completedSandboxes = 500
+
+// complete offers the sandboxes for an argument that is one, by name and by ID: the account's, newest first, in one call
+// within two seconds and with no retries, from the same settings the command would use, so a credential never goes to a
+// URL it wasn't given for.
 func complete(c *cli.Context, arg cli.Arg) []cli.Candidate {
 	if arg.Name != sandboxWord {
 		return nil
@@ -133,7 +138,7 @@ func complete(c *cli.Context, arg cli.Arg) []cli.Candidate {
 	if err != nil {
 		return nil
 	}
-	query := &api.ListSandboxesQuery{All: api.Ptr(true)}
+	query := &api.ListSandboxesQuery{All: api.Ptr(true), Limit: api.Ptr(int64(completedSandboxes))}
 	if account != "" {
 		query.Account = &account
 	}
@@ -141,9 +146,23 @@ func complete(c *cli.Context, arg cli.Arg) []cli.Candidate {
 	if err != nil {
 		return nil
 	}
+	called := map[string]int{}
+	for _, sb := range page.Items {
+		called[sb.Name]++
+	}
 	var out []cli.Candidate
 	for _, sb := range page.Items {
+		// A name two share names neither, and with more sandboxes than these another may share it.
+		if called[sb.Name] == 1 && page.NextCursor == nil && typedAsItIs(sb.Name) {
+			out = append(out, cli.Candidate{Value: sb.Name, Description: fmt.Sprintf("%s (%s)", sb.ID, sb.State)})
+		}
 		out = append(out, cli.Candidate{Value: sb.ID, Description: fmt.Sprintf("%s (%s)", sb.Name, sb.State)})
 	}
 	return out
+}
+
+// typedAsItIs is whether a sandbox's name can be put on a command line as it is and still names it: bash puts a candidate
+// there unquoted, a dash would start a flag, and sbx_ an ID.
+func typedAsItIs(name string) bool {
+	return ShellQuote(name) == name && !strings.HasPrefix(name, "-") && !isSandboxID(name)
 }

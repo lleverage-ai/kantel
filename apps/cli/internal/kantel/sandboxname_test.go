@@ -126,7 +126,8 @@ func TestNewSaysWhatItMadeAndWhatToTypeNext(t *testing.T) {
 	isolate := made("isolate")
 	contains(t, "what", isolate, "Created sbx_test1 (brisk-otter): isolate, running.")
 	contains(t, "next", isolate, "kantel exec sbx_test1 -- echo hello")
-	contains(t, "more", isolate, "An isolate has no SSH, Docker or git: kantel upgrade sbx_test1 makes it a microVM")
+	contains(t, "more", isolate, "An isolate has no Docker, git or package manager: kantel upgrade sbx_test1 makes it a microVM")
+	contains(t, "isolate's shell", isolate, "kantel ssh sbx_test1")
 	contains(t, "shell", made("microvm"), "kantel ssh sbx_test1")
 }
 
@@ -134,7 +135,7 @@ func TestNewSaysWhatItMadeAndWhatToTypeNext(t *testing.T) {
 func TestSaysWhenANewSandboxCouldntStart(t *testing.T) {
 	full := func(id string) map[string]any {
 		return sandbox(map[string]any{"id": id, "type": "microvm", "state": "error", "placementReason": "insufficient_capacity",
-			"reason": "No host has room for it"})
+			"reason": "No host has room for it", "usage": map[string]any{"runningSeconds": 0}})
 	}
 	notMade := routes{"POST /v1/sandboxes": func(call) any { return full("sbx_test1") }}
 	r := run(t, []string{"new"}, opts{routes: notMade, tty: true})
@@ -276,6 +277,32 @@ func TestLooksSeveralNamesUpSideBySide(t *testing.T) {
 	r = run(t, []string{"stop", "web", "web"}, opts{routes: routes{"GET /v1/sandboxes": list()}})
 	eq(t, "twice", r.Code, 2)
 	eq(t, "one call", len(r.Calls), 1)
+}
+
+func TestCompletesTheNamesThatNameOneSandbox(t *testing.T) {
+	var all []any
+	for i, name := range []string{"api", "web", "web", "web api", "$(id)", "-web", "sbx_web"} {
+		all = append(all, sandbox(map[string]any{"id": fmt.Sprintf("sbx_%d", i), "name": name}))
+	}
+	names := func(typed string, list func(call) any) string {
+		r := run(t, []string{"__complete", "--", "ssh", typed}, opts{routes: routes{"GET /v1/sandboxes": list}})
+		eq(t, "exit", r.Code, 0)
+		eq(t, "stderr", r.Stderr, "")
+		eq(t, "calls", len(r.Calls), 1)
+		var out []string
+		for _, line := range strings.Split(strings.TrimSpace(r.Stdout), "\n") {
+			value, _, _ := strings.Cut(line, "\t")
+			out = append(out, value)
+		}
+		return strings.Join(out, " ")
+	}
+	whole := func(call) any { return map[string]any{"items": all} }
+	eq(t, "every one", names("", whole), "api sbx_0 sbx_1 sbx_2 sbx_3 sbx_4 sbx_5 sbx_6")
+	eq(t, "by its start", names("a", whole), "api")
+	eq(t, "one that two share", names("w", whole), "")
+	eq(t, "where there are more", names("", func(call) any { return map[string]any{"items": all[:2], "nextCursor": "more"} }), "sbx_0 sbx_1")
+	eq(t, "refused", names("a", func(call) any { return kantelError(403, "forbidden", "No") }), "")
+	eq(t, "unavailable", names("a", func(call) any { return kantelError(503, "unavailable", "No") }), "")
 }
 
 func TestCompletesEverySandboxOfSeveral(t *testing.T) {

@@ -336,8 +336,9 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 	}
 
 	/**
-	 * Looks at a running command once: as it is then (ended, perhaps), and each stream there is more of. Its record is
-	 * brought up to date from what is read whole, each `RECORD_MS` or so while its output grows.
+	 * Looks at a running command once: as it is then (ended, perhaps), and each stream there is more of, or, with `all`, each
+	 * that could be read. Its record is brought up to date from what is read whole, each `RECORD_MS` or so while its output
+	 * grows.
 	 */
 	async function look(
 		sandbox: StoredSandbox,
@@ -345,6 +346,7 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 		watch: Watch,
 		offsets: FollowOffsets,
 		signal: AbortSignal,
+		all: boolean,
 	): Promise<FollowedCommand> {
 		watch.lookedAt = Date.now();
 		const ranged = sandbox.type !== "isolate";
@@ -354,7 +356,7 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 			const parts = await rangesOf(command, watch, offsets, signal);
 			// Its sandbox says it ended: read whole below, which records its end.
 			if (parts !== undefined && !STREAMS.some((stream) => parts[stream]?.ended === true)) {
-				return { command, ...fresh(command.id, parts, offsets) };
+				return { command, ...fresh(command.id, parts, offsets, all) };
 			}
 		}
 		const told: { progress?: CommandProgress; recorded?: boolean; kept?: boolean } = {};
@@ -391,19 +393,17 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 			watch.unrecorded = false;
 			watch.full = progress.truncated === true;
 		} else if (told.kept === true) watch.unrecorded = false;
-		return { command: current, ...fresh(current.id, parts, offsets) };
+		return { command: current, ...fresh(current.id, parts, offsets, all) };
 	}
 
-	/** The streams asked for that have more than their offset. */
-	function fresh(commandId: string, parts: Parts, offsets: FollowOffsets): Pick<FollowedCommand, Stream> {
+	/** The streams asked for that have more than their offset, or with `all`, that were read. */
+	function fresh(commandId: string, parts: Parts, offsets: FollowOffsets, all: boolean): Pick<FollowedCommand, Stream> {
 		const more: { [stream in Stream]?: computeSchema.CommandOutput } = {};
 		for (const stream of STREAMS) {
 			const part = parts[stream];
-			const hasBytes =
-				part !== undefined && (part.base64 !== undefined ? part.base64.length > 0 : part.bytes.byteLength > 0);
-			if (offsets[stream] !== undefined && hasBytes) {
-				more[stream] = answerOf(commandId, stream, part);
-			}
+			if (offsets[stream] === undefined || part === undefined) continue;
+			const hasBytes = part.base64 !== undefined ? part.base64.length > 0 : part.bytes.byteLength > 0;
+			if (hasBytes || all) more[stream] = answerOf(commandId, stream, part);
 		}
 		return more;
 	}
@@ -560,7 +560,10 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 				continue;
 			}
 			if (wanted && (request.waitMs === 0 || Date.now() >= nextLook(watch, offsets))) {
-				const looked = await life.within(look(sandbox, command, watch, offsets, life.signal), { command });
+				// One that waits for nothing is told of a stream with nothing new, as it can't tell that from one not read.
+				const looked = await life.within(look(sandbox, command, watch, offsets, life.signal, request.waitMs === 0), {
+					command,
+				});
 				command = looked.command;
 				if (command.state !== "running") continue;
 				if (looked.stdout !== undefined || looked.stderr !== undefined) return { followed: looked, checked: false };

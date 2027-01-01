@@ -32,7 +32,7 @@ func response(header http.Header, body []byte, oneByte bool) *http.Response {
 func TestScrubResponseHeaders(t *testing.T) {
 	resp := response(http.Header{"X-Echo": {"token " + githubValue}, "Set-Cookie": {"a=" + npmValue, "b=c"}}, nil, false)
 	resp.Body = http.NoBody
-	if err := ScrubResponse(resp, testEntries()); err != nil {
+	if err := NewFixed(testEntries()).ScrubResponse(resp); err != nil {
 		t.Fatal(err)
 	}
 	if got := resp.Header.Get("X-Echo"); got != "token "+phGitHub {
@@ -81,7 +81,7 @@ func TestScrubResponseBody(t *testing.T) {
 			}
 			header.Set("Content-Length", strconv.Itoa(len(body)))
 			resp := response(header, body, tt.oneByte)
-			if err := ScrubResponse(resp, tt.entries); err != nil {
+			if err := NewFixed(tt.entries).ScrubResponse(resp); err != nil {
 				t.Fatal(err)
 			}
 			got, err := io.ReadAll(resp.Body)
@@ -139,7 +139,7 @@ func TestScrubResponseRefusesAnUnreadableEncoding(t *testing.T) {
 			header := http.Header{"Content-Encoding": tt.encoding, "X-Echo": {githubValue}}
 			header.Set("Content-Length", strconv.Itoa(len(body)))
 			resp := response(header, body, false)
-			err := ScrubResponse(resp, testEntries())
+			err := NewFixed(testEntries()).ScrubResponse(resp)
 			var ref *Refusal
 			if !errors.As(err, &ref) || ref.Code != CodeUnreadableResponse {
 				t.Fatalf("got %v, want an unreadable-response refusal", err)
@@ -166,7 +166,7 @@ func TestScrubResponseWithoutValuesPassesThrough(t *testing.T) {
 					header.Set("Content-Encoding", encoding)
 				}
 				resp := response(header, body, false)
-				if err := ScrubResponse(resp, entries); err != nil {
+				if err := NewFixed(entries).ScrubResponse(resp); err != nil {
 					t.Fatal(err)
 				}
 				got, err := io.ReadAll(resp.Body)
@@ -187,7 +187,7 @@ func TestScrubResponseWithoutValuesPassesThrough(t *testing.T) {
 func TestScrubResponseWithoutABodyIgnoresItsEncoding(t *testing.T) {
 	resp := response(http.Header{"Content-Encoding": {"br"}, "X-Echo": {githubValue}}, nil, false)
 	resp.Body = http.NoBody
-	if err := ScrubResponse(resp, testEntries()); err != nil {
+	if err := NewFixed(testEntries()).ScrubResponse(resp); err != nil {
 		t.Fatal(err)
 	}
 	if resp.Header.Get("X-Echo") != phGitHub || resp.Header.Get("Content-Encoding") != "br" {
@@ -236,7 +236,7 @@ func TestLimitAcceptEncoding(t *testing.T) {
 func TestScrubResponseWrites(t *testing.T) {
 	body := []byte("value: " + githubValue)
 	resp := response(http.Header{"Content-Length": {strconv.Itoa(len(body))}}, body, false)
-	if err := ScrubResponse(resp, testEntries()); err != nil {
+	if err := NewFixed(testEntries()).ScrubResponse(resp); err != nil {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -107,29 +108,41 @@ func lifecycle(verb, summary string, flags []cli.Flag, examples []cli.Example,
 	}
 }
 
-// recoverPoll is how often a recovery is asked after, where Kantel answered while the sandbox was still starting, and
-// recoverWait the longest it is.
+// startPoll is how often a start is asked after, where Kantel answered while the sandbox was still starting, and
+// startWait the longest it is.
 const (
-	recoverPoll = time.Second
-	recoverWait = 10 * time.Minute
+	startPoll = time.Second
+	startWait = 10 * time.Minute
 )
 
 // recoverAndWait recovers a sandbox and answers it once it runs or has failed. A Kantel from before a recovery could wait
-// answers at once, so the sandbox is read until it is no longer starting: still so after longest, it is an error.
+// answers at once.
 func recoverAndWait(ctx context.Context, client *api.Client, id string, raw *json.RawMessage, longest time.Duration) (*api.Sandbox, error) {
 	sandbox, err := client.RecoverSandbox(ctx, id, api.RecoverSandboxBody{Wait: api.Ptr(true)}, api.Raw(raw))
-	for deadline := time.Now().Add(longest); err == nil && sandbox.State == api.SandboxStateStarting; {
+	if err != nil {
+		return nil, err
+	}
+	return onceStarted(ctx, client, sandbox, raw, longest)
+}
+
+// onceStarted reads a sandbox until it is no longer starting: still so after longest, it is an error.
+func onceStarted(ctx context.Context, client *api.Client, sandbox *api.Sandbox, raw *json.RawMessage, longest time.Duration) (*api.Sandbox, error) {
+	id := sandbox.ID
+	for deadline := time.Now().Add(longest); sandbox.State == api.SandboxStateStarting; {
 		if !time.Now().Before(deadline) {
-			return nil, fmt.Errorf("sandbox %s is still starting after %s: its recovery may yet finish", id, longest)
+			return nil, fmt.Errorf("sandbox %s is still starting after %s: it may yet run", id, longest)
 		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(recoverPoll):
+		case <-time.After(startPoll):
 		}
-		sandbox, err = client.GetSandbox(ctx, id, api.Raw(raw))
+		var err error
+		if sandbox, err = client.GetSandbox(ctx, id, api.Raw(raw)); err != nil {
+			return nil, err
+		}
 	}
-	return sandbox, err
+	return sandbox, nil
 }
 
 func resumeBody(c *cli.Context) (api.ResumeSandboxBody, error) {
@@ -186,7 +199,11 @@ func sandboxes() cli.Section {
 					if len(environmentIDsOf(*sandbox)) > 0 {
 						named = names()
 					}
-					return DescribeSandbox(c, *sandbox, named, isPriced())
+					text := DescribeSandbox(c, *sandbox, named, isPriced())
+					if next := whatNext(c, *sandbox); next != "" {
+						text += "\n\n" + next
+					}
+					return text
 				})
 				return nil
 			},
@@ -257,8 +274,9 @@ func sandboxes() cli.Section {
 				if c.Bool("no-wait") {
 					return client.RecoverSandbox(c.Ctx, id, api.RecoverSandboxBody{}, api.Raw(raw))
 				}
-				return recoverAndWait(c.Ctx, client, id, raw, recoverWait)
+				return recoverAndWait(c.Ctx, client, id, raw, startWait)
 			}),
+		restartCommand(),
 		upgradeCommand(),
 		moveCommand(),
 		{
@@ -290,20 +308,14 @@ func sandboxes() cli.Section {
 				if err != nil {
 					return err
 				}
-				var failed []api.Sandbox
-				for _, s := range forked.Items {
-					if s.State == api.SandboxStateError {
-						failed = append(failed, s)
-					}
-				}
 				c.Emit(raw, forked, func() string {
 					table := SandboxTable(c, forked.Items)
-					if len(failed) == 0 {
-						return table
+					if next := whatNext(c, forked.Items...); next != "" {
+						return table + "\n\n" + next
 					}
-					return table + "\n\n" + failedNext(c, failed...)
+					return table
 				})
-				if len(failed) > 0 {
+				if slices.ContainsFunc(forked.Items, func(s api.Sandbox) bool { return s.State == api.SandboxStateError }) {
 					return cli.ExitCode(cli.ExitFailed)
 				}
 				return nil
@@ -472,9 +484,9 @@ func newCommand() *cli.Command {
 		},
 		Details: "It makes a microVM where a host you may use offers one, or an isolate where none does, and says so. From\n" +
 			"a snapshot it makes what the snapshot is of. A microVM is a whole Linux machine, which starts in\n" +
-			"seconds. An isolate starts in milliseconds and runs shell commands, Node.js and Python; it has no SSH,\n" +
-			"Docker, git or package manager: ask for one with --type isolate. kantel upgrade turns an isolate into a\n" +
-			"microVM.\n\n" +
+			"seconds. An isolate starts in milliseconds and runs shell commands, Node.js and Python; it has no\n" +
+			"Docker, git or package manager: ask for one with --type isolate. kantel ssh opens a shell in either, and\n" +
+			"kantel upgrade turns an isolate into a microVM.\n\n" +
 			"--auto-upgrade makes an isolate, which upgrades itself to a microVM (as kantel upgrade does) when a\n" +
 			"command needs something an isolate doesn't have (a program such as tar, a package manager, Docker), and\n" +
 			"runs that command again there, once. Without it the command says it needs a microVM, and the isolate\n" +
@@ -683,7 +695,7 @@ func runNew(c *cli.Context) error {
 	c.Emit(raw, value, func() string {
 		if sandbox.State == api.SandboxStateError {
 			return fmt.Sprintf("Couldn't start %s (%s): %s%s, %s.\n", s.Paint(cli.Bold, sandbox.ID), sandbox.Name,
-				KindOf(*sandbox), diskOf(*sandbox), s.State(StateOf(*sandbox))) + failedNext(c, *sandbox)
+				KindOf(*sandbox), diskOf(*sandbox), s.State(StateOf(*sandbox))) + whatNext(c, *sandbox)
 		}
 		tick := ""
 		if s.On {
@@ -699,10 +711,9 @@ func runNew(c *cli.Context) error {
 			lines = append(lines, "  "+s.Paint(cli.Dim, label)+strings.Repeat(" ", max(1, 16-len(label)))+p.URL)
 		}
 		lines = append(lines, "  "+s.Paint(cli.Dim, "Run a command:")+"  kantel exec "+sandbox.ID+" -- echo hello")
-		if sandbox.Type == api.SandboxTypeMicrovm {
-			lines = append(lines, "  "+s.Paint(cli.Dim, "Open a shell:")+"   kantel ssh "+sandbox.ID)
-		} else {
-			lines = append(lines, "  "+s.Paint(cli.Dim, "Need more?")+"      An isolate has no SSH, Docker or git: kantel upgrade "+sandbox.ID+" makes it a microVM")
+		lines = append(lines, "  "+s.Paint(cli.Dim, "Open a shell:")+"   kantel ssh "+sandbox.ID)
+		if sandbox.Type == api.SandboxTypeIsolate {
+			lines = append(lines, "  "+s.Paint(cli.Dim, "Need more?")+"      An isolate has no Docker, git or package manager: kantel upgrade "+sandbox.ID+" makes it a microVM")
 		}
 		lines = append(lines, "  "+s.Paint(cli.Dim, "Stop it:")+"        kantel stop "+sandbox.ID)
 		return strings.Join(lines, "\n")
@@ -715,28 +726,6 @@ func runNew(c *cli.Context) error {
 		return cli.ExitCode(cli.ExitFailed)
 	}
 	return nil
-}
-
-// failedNext is what to do about sandboxes that were made but couldn't start, and what to type: they are kept, in error.
-func failedNext(c *cli.Context, failed ...api.Sandbox) string {
-	var ids, resumable []string
-	steps := ""
-	for _, s := range failed {
-		if s.PlacementReason != nil {
-			if step := placementSteps[*s.PlacementReason].person; step != "" && !strings.Contains(steps, step) {
-				steps += "  " + step + "\n"
-			}
-		}
-		ids = append(ids, s.ID)
-		if nextStep(s) != api.SandboxNextStepDelete {
-			resumable = append(resumable, s.ID)
-		}
-	}
-	again := ""
-	if len(resumable) > 0 {
-		again = "  " + c.Style.Paint(cli.Dim, "Try again:") + "  " + commandFor("kantel resume", resumable) + "\n"
-	}
-	return steps + again + "  " + c.Style.Paint(cli.Dim, "Delete:") + "     " + commandFor("kantel delete", ids, "--yes")
 }
 
 // refusesAuto is whether a create of type auto was refused by a Kantel from before it, which checks the body before
@@ -1087,7 +1076,7 @@ func moveCommand() *cli.Command {
 			if err != nil {
 				return err
 			}
-			c.Emit(raw, sandbox, func() string {
+			said := func() string {
 				if sandbox.State != api.SandboxStateRunning {
 					out := sandbox.ID + " " + c.Style.State(StateOf(*sandbox))
 					if m := sandbox.Move; m != nil && m.RestartReason != nil {
@@ -1104,7 +1093,8 @@ func moveCommand() *cli.Command {
 					out += "\n  Its memory couldn't move: " + *m.RestartReason + "."
 				}
 				return out
-			})
+			}
+			c.Emit(raw, sandbox, func() string { return thenNext(c, said(), *sandbox) })
 			if sandbox.State == api.SandboxStateError {
 				return cli.ExitCode(cli.ExitFailed)
 			}
@@ -1194,12 +1184,13 @@ func upgradeCommand() *cli.Command {
 				return err
 			}
 			c.Emit(raw, sandbox, func() string {
-				if sandbox.State != api.SandboxStateRunning {
-					return sandbox.ID + " " + c.Style.State(StateOf(*sandbox))
+				said := sandbox.ID + " " + c.Style.State(StateOf(*sandbox))
+				if sandbox.State == api.SandboxStateRunning {
+					said = "Upgraded " + sandbox.ID + " (" + sandbox.Name + ") to a microVM, " + c.Style.State(StateOf(*sandbox)) + ".\n" +
+						"  Its files:      /home/user/workspace (/workspace links there)\n" +
+						"  Run a command:  kantel exec " + sandbox.ID + " -- ls /workspace"
 				}
-				return "Upgraded " + sandbox.ID + " (" + sandbox.Name + ") to a microVM, " + c.Style.State(StateOf(*sandbox)) + ".\n" +
-					"  Its files:      /home/user/workspace (/workspace links there)\n" +
-					"  Run a command:  kantel exec " + sandbox.ID + " -- ls /workspace"
+				return thenNext(c, said, *sandbox)
 			})
 			if sandbox.State == api.SandboxStateError {
 				return cli.ExitCode(cli.ExitFailed)

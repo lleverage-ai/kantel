@@ -59,7 +59,7 @@ kantel-admin compute enable --public-url https://kantel.example.com --apply   # 
 kantel-admin host add --name builder-1 --label zone=ams
 ```
 
-The console's **Hosts** page does the same: **Add a host** makes the join command, and a fresh install's **Sandboxes** page leads there until the first host joins.
+**Add host** in the console, under **Admin**, **Hosts**, makes the join command too, and a fresh install's **Sandboxes** page has it until the first host joins.
 
 `host add` makes a one-use join token (an hour unless `--expires-minutes` says otherwise) and prints the command to run on the machine as root:
 

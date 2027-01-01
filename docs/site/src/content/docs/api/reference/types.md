@@ -415,7 +415,7 @@ The personal access token the call was signed in with, when it was one, and its 
 
 ### CommandFollow
 
-A command's state, with each stream asked for by its offset, in base64. While it runs, a stream is there only when there is more of it. Once it has ended, a stream that isn't there can't be read now: `readCommandOutput` says why.
+A command's state, with each stream asked for by its offset, in base64. While it runs, a stream is there only when there is more of it, or with `waitMs=0` whenever it could be read. Once it has ended, a stream that isn't there can't be read now: `readCommandOutput` says why.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
