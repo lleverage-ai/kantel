@@ -208,18 +208,22 @@ export const NoLiveUsage: Story = () => <Scenario usage="none" />;
 const LONG = "eval-runner-for-the-nightly-regression-suite";
 
 /** Sixty sandboxes, some with names as long as one may be: the table scrolls under its header, and names are cut short. */
-const crowd = (sandboxes: readonly Sandbox[]): readonly Sandbox[] =>
-	Array.from({ length: 60 }, (_, at) => {
-		const box = sandboxes[at % sandboxes.length] as Sandbox;
-		const name = at % 3 === 0 ? `${LONG.slice(0, 37)}-${at}` : `${box.name}-${at}`;
-		return {
-			...box,
-			id: `${box.id}${at}`,
-			name,
-			hostname: `${name}.lleverage.kantel.example.com`,
-			createdAt: box.createdAt - at,
-		};
-	});
+const crowdOf =
+	(count: number) =>
+	(sandboxes: readonly Sandbox[]): readonly Sandbox[] =>
+		Array.from({ length: count }, (_, at) => {
+			const box = sandboxes[at % sandboxes.length] as Sandbox;
+			const name = at % 3 === 0 ? `${LONG.slice(0, 37)}-${at}` : `${box.name}-${at}`;
+			return {
+				...box,
+				id: `${box.id}${at}`,
+				name,
+				hostname: `${name}.lleverage.kantel.example.com`,
+				createdAt: box.createdAt - at,
+			};
+		});
+
+const crowd = crowdOf(60);
 
 /** What went wrong at length, a sandbox whose agent stopped answering, an error with nothing said, and one only to delete. */
 const failing = (sandboxes: readonly Sandbox[]): readonly Sandbox[] =>
@@ -259,6 +263,9 @@ export const ComingInPages: Story = () => <Scenario change={crowd} paged />;
 /** The same on a phone. */
 export const ManyMobile: Story = () => <Scenario narrow change={crowd} />;
 ManyMobile.meta = { width: 390 };
+
+/** Two hundred and fifty sandboxes: the first hundred mount at once, with Showing 100 of 250 and Show more below. */
+export const Hundreds: Story = () => <Scenario change={crowdOf(250)} />;
 
 /** Sandboxes that failed: each says why under its row, whole, with Resume or Recover beside it. */
 export const Failing: Story = () => <Scenario change={failing} />;
