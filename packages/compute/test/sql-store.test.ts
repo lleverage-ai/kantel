@@ -646,6 +646,8 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		expect(await store.sandboxes.hasAny({ accountId: "acc_a" }, { exclude: { state: ["deleted"] } })).toBe(true);
 		expect(await store.sandboxes.hasAny({ id: sRun.id }, { absent: ["losing"] })).toBe(true);
 		expect(await store.sandboxes.hasAny({ id: sErr.id }, { absent: ["losing"] })).toBe(false);
+		await store.sandboxes.put(makeSandbox({ id: "sbx_never_idle", accountId: "acc_idle", idleStopMinutes: null }));
+		expect(await store.sandboxes.hasAny({ accountId: "acc_idle" }, { absent: ["idleStopMinutes"] })).toBe(true);
 
 		// loadRollupBatch: loads both sandboxes and sandboxSamples together, skipping unknown IDs.
 		await store.sandboxSamples.put({

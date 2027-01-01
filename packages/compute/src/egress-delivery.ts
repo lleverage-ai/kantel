@@ -79,9 +79,11 @@ export const rulesPending = (
 	sandbox.hostId !== undefined &&
 	((takesEgress(sandbox) && egressBehind(sandbox)) || (takesSigning(sandbox) && signingBehind));
 
+const noSuchSandbox = (error: unknown): boolean => error instanceof KantelError && error.code === "not_found";
+
 /** A sandbox in `error` its host doesn't have: no machine of it is left to hold what it had, and its next boot reads it. */
 const goneFrom = (sandbox: Pick<StoredSandbox, "state">, error: unknown): boolean =>
-	sandbox.state === "error" && error instanceof KantelError && error.code === "not_found";
+	sandbox.state === "error" && noSuchSandbox(error);
 
 export interface EgressDeliveryOptions {
 	readonly store: ComputeStore;
@@ -217,8 +219,12 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 				await deliver(current, taken);
 				return true;
 			} catch (error) {
-				if (!unenforceable(error)) throw error;
-				return current;
+				if (unenforceable(error)) return current;
+				// Deleted or stopped as it was sent: no machine of it is left that goes by what it had.
+				if (!noSuchSandbox(error)) throw error;
+				const left = await store.sandboxes.get(id);
+				if (left !== undefined && takes(left)) throw error;
+				return false;
 			}
 		};
 		/** Sends a sandbox's host what it is now, in the background. */
