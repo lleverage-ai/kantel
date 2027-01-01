@@ -123,7 +123,11 @@ func (m *Manager) DeleteFile(ctx context.Context, p proto.FileParams) error {
 	if err != nil {
 		return err
 	}
-	return client.DeleteFile(ctx, p.Path, p.Recursive)
+	err = client.DeleteFile(ctx, p.Path, p.Recursive)
+	if guest.IsNotFound(err) {
+		return &proto.Error{Code: proto.ErrNotFound, Message: err.Error()}
+	}
+	return err
 }
 
 func (m *Manager) ListFiles(ctx context.Context, p proto.FileParams) (proto.FileList, error) {

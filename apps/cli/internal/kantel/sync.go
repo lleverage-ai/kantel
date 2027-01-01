@@ -24,7 +24,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
@@ -566,32 +565,23 @@ type syncOptions struct {
 func syncGit(ctx context.Context, client *api.Client, sandboxID string, o syncOptions) (*synced, error) {
 	started := time.Now()
 	ms := func(d time.Duration) int64 { return int64(math.Round(float64(d) / float64(time.Millisecond))) }
-	// Both at once; an isolate is refused before what its probe says, which is no shell.
-	probeCtx, cancelProbe := context.WithCancel(ctx)
-	defer cancelProbe()
-	var co checkout
-	var probeErr error
-	var probing sync.WaitGroup
-	probing.Go(func() { co, probeErr = probeCheckout(probeCtx, client, sandboxID, o.To) })
+	// Check the sandbox before probing its checkout: running a command in an isolate with autoUpgrade could upgrade it
+	// before sync refuses.
 	sandbox, err := client.GetSandbox(ctx, sandboxID)
 	if err != nil {
 		// A key that may run commands but not read the sandbox still syncs, with no label to go on.
 		var apiErr *api.Error
 		if !errors.As(err, &apiErr) || apiErr.Code != "forbidden" {
-			cancelProbe()
-			probing.Wait()
 			return nil, err
 		}
 		sandbox = nil
 	}
 	if sandbox != nil && sandbox.Type != api.SandboxTypeMicrovm {
-		cancelProbe()
-		probing.Wait()
 		return nil, cli.Fail(sandboxID + " is an isolate: sync needs a microVM, with git")
 	}
-	probing.Wait()
-	if probeErr != nil {
-		return nil, probeErr
+	co, err := probeCheckout(ctx, client, sandboxID, o.To)
+	if err != nil {
+		return nil, err
 	}
 	var label *baseLabelled
 	if o.Base == "" && co.Recorded == "" {

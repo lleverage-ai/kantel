@@ -612,8 +612,10 @@ func TestSyncRefusesNoBaseNoCheckoutAndAnIsolate(t *testing.T) {
 	nowhere := filepath.Join(root, "nowhere")
 	_, err = syncInto(t, &shSandbox{}, syncOptions{Top: local, To: nowhere, DefaultExcludes: true})
 	wantError(t, err, regexp.QuoteMeta(nowhere+" isn't in sbx_1: sync needs a clone of this repository there"))
-	_, err = syncInto(t, &shSandbox{typ: "isolate"}, syncOptions{Top: local, To: plain, DefaultExcludes: true})
+	iso := &shSandbox{typ: "isolate"}
+	_, err = syncInto(t, iso, syncOptions{Top: local, To: plain, DefaultExcludes: true})
 	wantError(t, err, "sbx_1 is an isolate: sync needs a microVM")
+	eq(t, "isolate commands", len(iso.commands), 0)
 }
 
 func TestSyncSaysWhenThePatchDoesntApplyOrTheTreesDiffer(t *testing.T) {

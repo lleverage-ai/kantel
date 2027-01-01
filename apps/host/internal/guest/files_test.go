@@ -241,3 +241,28 @@ func TestWriteFileMakesItsDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDeleteFileReportsMissingAsNotFound(t *testing.T) {
+	root := t.TempDir()
+	client := clientFor(t, (&Server{}).Handler())
+	ctx := context.Background()
+
+	missing := filepath.Join(root, "gone.txt")
+	if err := client.DeleteFile(ctx, missing, false); !IsNotFound(err) {
+		t.Fatalf("missing non-recursive: %v", err)
+	}
+	if err := client.DeleteFile(ctx, missing, true); err != nil {
+		t.Fatalf("missing recursive: %v", err)
+	}
+
+	present := filepath.Join(root, "a.txt")
+	if err := os.WriteFile(present, []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.DeleteFile(ctx, present, false); err != nil {
+		t.Fatalf("present: %v", err)
+	}
+	if _, err := os.Stat(present); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("still there: %v", err)
+	}
+}
