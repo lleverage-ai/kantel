@@ -94,11 +94,11 @@ export function FirstRun({ addHost, onNew, ownHostHref, cliLogin, now }: FirstRu
 		>
 			<div className="flex min-w-0 flex-col gap-2">
 				<h2 id="kt-first-run-title" className="m-0 text-lg font-strong leading-tight text-fg">
-					Create a sandbox
+					Get started
 				</h2>
 				<p className="m-0 text-muted">
-					A Linux machine for an agent: an isolate that starts in milliseconds, or a microVM with root, Docker and its
-					own kernel.
+					A sandbox is a Linux machine for an agent: an isolate that starts in milliseconds, or a microVM with root,
+					Docker and its own kernel.
 				</p>
 			</div>
 			{addHost === undefined ? (
@@ -131,10 +131,10 @@ export function FirstRun({ addHost, onNew, ownHostHref, cliLogin, now }: FirstRu
 								/>
 							</Step>
 						)}
-						<Step n={2} state={addHost.done ? "current" : "next"} title="Create one">
+						<Step n={2} state={addHost.done ? "current" : "next"} title="Create a sandbox">
 							{/* What unlocks the step, so a quiet step reads as next rather than unavailable. */}
 							{addHost.done ? null : (
-								<p className="m-0 -mt-2 text-sm text-faint">Once the host connects, here or with the CLI.</p>
+								<p className="m-0 -mt-2 text-sm text-faint">Once the host connects. Until then, set up the CLI:</p>
 							)}
 							{/* No address to sign in at while the one to use is still to be given. */}
 							<MakeOne

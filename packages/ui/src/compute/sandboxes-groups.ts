@@ -181,17 +181,18 @@ export function useRowGroups(
 		lastTicks.current = ticksOf(groups, ticked, lastTicks.current);
 		return lastTicks.current;
 	}, [groups, ticked]);
-	const [opened] = useState(now);
+	// The time each group was last drawn at: one out of view keeps it, so the clock draws only what can be seen.
+	const drawnAt = useRef(new Map<number, number>()).current;
 	const rows = groups.map((group, at) => {
 		// The groups beside one in view are ready before the keyboard gets to them.
 		const ready = at === 0 || [groups[at - 1], group, groups[at + 1]].some((each) => each && seen.has(each.key));
+		if (near.has(group.key) || !drawnAt.has(group.key)) drawnAt.set(group.key, now);
 		return {
 			...every,
 			group,
 			ready,
 			ticking: live && near.has(group.key),
-			// One nobody has seen keeps the times it was made with, so the clock draws only what can be seen.
-			now: ready ? now : opened,
+			now: drawnAt.get(group.key) ?? now,
 			ticked: ticks.get(group.key) ?? NO_TICKS,
 		};
 	});

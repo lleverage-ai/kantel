@@ -10,6 +10,7 @@ import {
 	type MouseEvent,
 	type ReactNode,
 	useEffect,
+	useMemo,
 	useRef,
 	useState,
 } from "react";
@@ -200,8 +201,28 @@ export function MetricsChart({
 	const [picked, setPicked] = useState<UsagePoint>();
 	const measured = measuredIn(series);
 	const shown = METRICS.filter(({ key }) => measured.has(key) && !hidden.has(key));
-	// Drawn last first, so CPU is on top.
-	const drawn = [...shown].reverse();
+	// Drawn last first, so CPU is on top. Kept while the pointer moves along them, which changes only the reading picked.
+	const lines = useMemo(() => {
+		if (series === undefined) return null;
+		const measured = measuredIn(series);
+		return METRICS.filter(({ key }) => measured.has(key) && !hidden.has(key))
+			.reverse()
+			.map(({ key, line }) => (
+				<g key={key} className={line}>
+					{chartSegments(series, key, from, to).map((points) => (
+						<polyline
+							key={points[0]?.[0] ?? 0}
+							points={pointsText(points)}
+							fill="none"
+							stroke="currentColor"
+							strokeWidth="1.5"
+							strokeLinejoin="round"
+							vectorEffect="non-scaling-stroke"
+						/>
+					))}
+				</g>
+			));
+	}, [series, hidden, from, to]);
 	const ticks = ticksOf(range, from, to);
 	const xOf = (at: number) => ((at - from) / (to - from)) * 100;
 	const pickAt = (event: MouseEvent<HTMLDivElement>) => {
@@ -292,23 +313,7 @@ export function MetricsChart({
 							vectorEffect="non-scaling-stroke"
 						/>
 					))}
-					{series === undefined
-						? null
-						: drawn.map(({ key, line }) => (
-								<g key={key} className={line}>
-									{chartSegments(series, key, from, to).map((points) => (
-										<polyline
-											key={points[0]?.[0] ?? 0}
-											points={pointsText(points)}
-											fill="none"
-											stroke="currentColor"
-											strokeWidth="1.5"
-											strokeLinejoin="round"
-											vectorEffect="non-scaling-stroke"
-										/>
-									))}
-								</g>
-							))}
+					{lines}
 				</svg>
 				{reading === undefined || readingX === undefined || series === undefined ? null : (
 					<>

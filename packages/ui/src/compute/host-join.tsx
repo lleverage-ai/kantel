@@ -169,15 +169,19 @@ export function HostJoinCommand({
 				.
 			</p>
 		) : null;
-	const address = blocked ? (
-		<LoopbackWarning
-			url={url}
-			onSave={async (next) => {
-				const saved = await (source.publicUrl as NonNullable<HostsSource["publicUrl"]>).set(next);
-				setShownUrl(saved);
-				setGeneration((value) => value + 1);
-			}}
-		/>
+	// Out of sight rather than gone while this machine is chosen: what was typed stays, and an address being saved is
+	// still the only one.
+	const address = unreachable ? (
+		<div hidden={!blocked}>
+			<LoopbackWarning
+				url={url}
+				onSave={async (next) => {
+					const saved = await (source.publicUrl as NonNullable<HostsSource["publicUrl"]>).set(next);
+					setShownUrl(saved);
+					setGeneration((value) => value + 1);
+				}}
+			/>
+		</div>
 	) : null;
 	return (
 		<div className="kt-host-join flex min-w-0 flex-col gap-3">
@@ -192,7 +196,8 @@ export function HostJoinCommand({
 					onChange={setMachine}
 				/>
 			) : null}
-			{address ?? (
+			{address}
+			{blocked ? null : (
 				<>
 					{command}
 					{requirements}
