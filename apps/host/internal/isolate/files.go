@@ -52,7 +52,10 @@ func (m *Manager) WriteFile(_ context.Context, p proto.FileParams, data []byte) 
 		return badPath(p.Path)
 	}
 	run := s.currentRun()
-	// On the disk before its turn comes, as whoever only looks at the sandbox waits while it is held.
+	// Its turn is taken first, so no later change is made before it and then written over. The sandbox itself is held only
+	// once the bytes are on the disk, as whoever just looks at it waits for that.
+	s.exec.Lock()
+	defer s.exec.Unlock()
 	defer m.uses.begin()()
 	sha, err := m.putBlob(s.meta.Owner, data)
 	if err == nil {

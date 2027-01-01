@@ -74,7 +74,10 @@ func (m *Manager) withManifest(id string, write bool, fn func(s *sandbox, man Ma
 		return err
 	}
 	if write {
-		return m.changeManifest(s, s.currentRun(), fn)
+		run := s.currentRun()
+		s.exec.Lock()
+		defer s.exec.Unlock()
+		return m.changeManifest(s, run, fn)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -85,12 +88,9 @@ func (m *Manager) withManifest(id string, write bool, fn func(s *sandbox, man Ma
 	return fn(s, man)
 }
 
-// changeManifest has fn change the sandbox's manifest, in its turn among the sandbox's commands, unless run, which the
-// change was asked for in, has ended by then.
+// changeManifest has fn change the sandbox's manifest, unless run, which the change was asked for in, has ended. Its caller
+// holds s.exec, the change's turn among the sandbox's others: a command reads the manifest, then writes it.
 func (m *Manager) changeManifest(s *sandbox, run context.Context, fn func(s *sandbox, man Manifest) error) error {
-	// Not between a command's read of the manifest and its write.
-	s.exec.Lock()
-	defer s.exec.Unlock()
 	defer m.uses.begin()()
 	s.mu.Lock()
 	defer s.mu.Unlock()

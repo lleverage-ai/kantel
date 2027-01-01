@@ -111,8 +111,8 @@ func TestAStopEndsTheCommandsOfItsRun(t *testing.T) {
 	}
 }
 
-// A file's bytes are put before its write has its turn, with the sandbox free for others: one that stops and starts
-// meanwhile doesn't get the file.
+// A file's bytes are put with the sandbox free for whoever looks at it or stops it: one that stops and starts meanwhile
+// doesn't get the file.
 func TestAWritePutsItsBytesWithoutHoldingTheSandbox(t *testing.T) {
 	m, _, _ := commandsManager(t)
 	s := m.sandboxes["iso_1"]
@@ -137,6 +137,36 @@ func TestAWritePutsItsBytesWithoutHoldingTheSandbox(t *testing.T) {
 	var refused *proto.Error
 	if err := soon(t, "the write", written); !errors.As(err, &refused) || refused.Code != proto.ErrConflict {
 		t.Errorf("the write ended %v", err)
+	}
+	if got := filesOf(t, m, "sandboxes/iso_1"); got != "a.txt" {
+		t.Errorf("the sandbox holds %q", got)
+	}
+}
+
+// A write has its turn before its bytes are put, so a change asked for after it is made after it; a read doesn't wait.
+func TestALaterChangeWaitsForAWriteThatPutsItsBytes(t *testing.T) {
+	m, _, _ := commandsManager(t)
+	s := m.sandboxes["iso_1"]
+	// Held, so that the write gets no further than its first put.
+	m.uses.mu.Lock()
+	written, deleted := make(chan error, 1), make(chan error, 1)
+	go func() {
+		written <- m.WriteFile(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "b.txt"}, []byte("b"))
+	}()
+	eventually(t, "the write has its turn", func() bool {
+		if s.exec.TryLock() {
+			s.exec.Unlock()
+			return false
+		}
+		return true
+	})
+	go func() {
+		deleted <- m.DeleteFile(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "b.txt"})
+	}()
+	_, readErr := m.ReadFile(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "a.txt"})
+	m.uses.mu.Unlock()
+	if err := errors.Join(readErr, soon(t, "the write", written), soon(t, "the delete", deleted)); err != nil {
+		t.Fatal(err)
 	}
 	if got := filesOf(t, m, "sandboxes/iso_1"); got != "a.txt" {
 		t.Errorf("the sandbox holds %q", got)
