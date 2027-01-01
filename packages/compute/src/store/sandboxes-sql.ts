@@ -53,6 +53,7 @@ const READ_SANDBOX_FIELDS = [
 	"resources",
 	"losing",
 	"deleteOwed",
+	"recreating",
 ] as const satisfies readonly (keyof ReadSandbox)[];
 const sandboxRunsObject = (postgres: boolean): string => fieldsObject(postgres, SANDBOX_RUNS_FIELDS);
 

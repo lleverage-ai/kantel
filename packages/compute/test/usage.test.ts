@@ -862,6 +862,9 @@ describe("usage ticks across gateway replicas over one store", () => {
 		memLimitBytes: 8192 * MIB,
 		oomKills,
 	});
+	/** Whether a write of events is of a kill's. */
+	const ofKill = (events: readonly { readonly type: string }[]) =>
+		events.some(({ type }) => type === "sandbox.oom_kill");
 	const oomEvents = async (tom: ReturnType<typeof setup>["tom"], id: string) =>
 		(await tom.listEvents({ sandboxId: id })).items
 			.filter((event) => event.type === "sandbox.oom_kill")
@@ -937,9 +940,9 @@ describe("usage ticks across gateway replicas over one store", () => {
 		await on(0);
 		// The event's write fails: the kill stays pending, and the tick is still taken.
 		let failing = 1;
-		store.eventWrites.put = async (event) => {
-			if (event.type === "sandbox.oom_kill" && failing-- > 0) throw new Error("store unavailable");
-			return put(event);
+		store.eventWrites.put = async (events) => {
+			if (ofKill(events) && failing-- > 0) throw new Error("store unavailable");
+			return put(events);
 		};
 		await on(1);
 		expect(await oomEvents(tom, id)).toEqual([]);
@@ -953,9 +956,10 @@ describe("usage ticks across gateway replicas over one store", () => {
 		await on(2);
 		expect(await oomEvents(tom, id)).toEqual([1, 1]);
 		// Written, but its answer lost: stored again under the same ID, so still one event.
-		store.eventWrites.put = async (event) => {
-			await put(event);
-			if (event.type === "sandbox.oom_kill" && failing-- > 0) throw new Error("answer lost");
+		store.eventWrites.put = async (events) => {
+			const written = await put(events);
+			if (ofKill(events) && failing-- > 0) throw new Error("answer lost");
+			return written;
 		};
 		failing = 1;
 		await on(3);
@@ -975,9 +979,9 @@ describe("usage ticks across gateway replicas over one store", () => {
 		const put = store.eventWrites.put.bind(store.eventWrites);
 		await on(0);
 		let failing = 3;
-		store.eventWrites.put = async (event) => {
-			if (event.type === "sandbox.oom_kill" && failing-- > 0) throw new Error("store unavailable");
-			return put(event);
+		store.eventWrites.put = async (events) => {
+			if (ofKill(events) && failing-- > 0) throw new Error("store unavailable");
+			return put(events);
 		};
 		// Three kills, whose event can't be stored; then it boots again and counts five more past the three before.
 		await on(3);
@@ -1005,12 +1009,12 @@ describe("usage ticks across gateway replicas over one store", () => {
 			release = resolve;
 		});
 		let first = true;
-		store.eventWrites.put = async (event) => {
-			if (event.type === "sandbox.oom_kill" && first) {
+		store.eventWrites.put = async (events) => {
+			if (ofKill(events) && first) {
 				first = false;
 				await slow;
 			}
-			return put(event);
+			return put(events);
 		};
 		const onA = on(a, 1);
 		await new Promise((resolve) => setTimeout(resolve, 10));

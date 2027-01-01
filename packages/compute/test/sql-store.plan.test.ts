@@ -1590,22 +1590,26 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 				createdAt: 1000 + i,
 			});
 		}
-		await store.eventWrites.put({
-			id: "evt_match",
-			type: "sandbox.running",
-			accountId: "acc_2",
-			sandboxId: "sbx_1",
-			createdAt: 2000,
-			data: { state: "running" },
-		});
-		await store.eventWrites.put({
-			id: "evt_miss",
-			type: "sandbox.running",
-			accountId: "acc_9",
-			sandboxId: "sbx_2",
-			createdAt: 2001,
-			data: { state: "running" },
-		});
+		await store.eventWrites.put([
+			{
+				id: "evt_match",
+				type: "sandbox.running",
+				accountId: "acc_2",
+				sandboxId: "sbx_1",
+				createdAt: 2000,
+				data: { state: "running" },
+			},
+		]);
+		await store.eventWrites.put([
+			{
+				id: "evt_miss",
+				type: "sandbox.running",
+				accountId: "acc_9",
+				sandboxId: "sbx_2",
+				createdAt: 2001,
+				data: { state: "running" },
+			},
+		]);
 		expect((await store.eventOutbox.list()).map((r) => r.id)).toEqual(["evt_match"]);
 		expect(outboxStatement?.sql.replace(ACCOUNT_OPEN, "")).not.toContain("LIKE");
 		const plan = (
@@ -1980,14 +1984,16 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 
 		// 5. eventWrites.put (webhook interest check without LIKE or Seq Scan)
 		captured.splice(0);
-		await tracedStore.eventWrites.put({
-			id: "evt_new_pg",
-			type: "sandbox.running",
-			accountId: "acc_2",
-			sandboxId: "sbx_1",
-			createdAt: 5000,
-			data: { state: "running" },
-		});
+		await tracedStore.eventWrites.put([
+			{
+				id: "evt_new_pg",
+				type: "sandbox.running",
+				accountId: "acc_2",
+				sandboxId: "sbx_1",
+				createdAt: 5000,
+				data: { state: "running" },
+			},
+		]);
 		expect(captured[0]!.sql.replace(ACCOUNT_OPEN, "")).not.toContain("LIKE");
 		await expectIndexed("eventWrites.put", captured[0]!, "compute_api_records_webhooks_by_account");
 

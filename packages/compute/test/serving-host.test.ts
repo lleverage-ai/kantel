@@ -152,12 +152,16 @@ describe("the host a sandbox is served by", () => {
 			expect(await heard(OWN, { state }), state).toEqual({ ...taken, asked: [] });
 			expect(await heard(NEXT, { state }), state).toEqual({ ...dropped, asked: [] });
 		}
-		expect(await heard(OWN, { state: "lost" })).toMatchObject(dropped);
-		expect(await heard(OWN, { state: "error", ...deleteOwed("lost") })).toMatchObject(dropped);
-		expect(await heard(OWN, { state: "running", losing }, { fenced: OWN })).toMatchObject(dropped);
+		// What it signed is heard of still, by the host its record last named, as its requests aren't.
+		const late = { sent: 0, signed: 1 };
+		expect(await heard(OWN, { state: "lost" })).toMatchObject(late);
+		expect(await heard(NEXT, { state: "lost" })).toMatchObject(dropped);
+		expect(await heard(OWN, { state: "deleted" })).toMatchObject(late);
+		expect(await heard(OWN, { state: "error", ...deleteOwed("lost") })).toMatchObject(late);
+		expect(await heard(OWN, { state: "running", losing }, { fenced: OWN })).toMatchObject(late);
 		expect(await heard(OWN, { state: "running", losing })).toMatchObject(taken);
 		// Starting on another host than the one it ran on before.
-		expect(await heard(OWN, { state: "starting" }, { placed: NEXT })).toMatchObject(dropped);
+		expect(await heard(OWN, { state: "starting" }, { placed: NEXT })).toMatchObject(late);
 		expect(await heard(NEXT, { state: "starting" }, { placed: NEXT })).toMatchObject(taken);
 	});
 });

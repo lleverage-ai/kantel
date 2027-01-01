@@ -44,20 +44,28 @@ export const eventOutboxOf = (event: StoredEvent): StoredEventOutbox => ({
 	claimedUntil: event.createdAt + OUTBOX_GRACE_MS,
 });
 
+/** An event `EventWrites.put` wrote, for its caller to queue and export. */
+export interface NewEvent {
+	/** The enabled webhooks subscribed to it, where its write read them (`[]`: none); `undefined`: to be looked up. */
+	readonly wanted: readonly StoredWebhook[] | undefined;
+}
+
 /**
- * An event's write: the event and its outbox record (`StoredEventOutbox`) together or not at all, so no event is stored
+ * Events' write: each event and its outbox record (`StoredEventOutbox`) together or not at all, so no event is stored
  * that nothing will queue the deliveries of.
  */
 export interface EventWrites {
 	/**
-	 * Stores the event, replacing one with its ID, and in the same write its outbox record (unclaimed), when a webhook
-	 * wants it then (`webhookWants`): an event no webhook wants has no delivery to queue, and costs no record. Answers
-	 * the enabled webhooks subscribed to the event when the write already read them (or `[]` when none wants it), or
-	 * `undefined` when the caller should look them up. Storing an event again under its ID adds no delivery: deliveries'
-	 * IDs come from the event's and the webhook's. In an account that has closed or gone it writes nothing, and says
-	 * nothing of it: an event is said of a change that stands.
+	 * Stores the events, all of one account and each under an ID of its own, in one write, and with each its outbox record
+	 * (held for this gateway, `OUTBOX_GRACE_MS`) when a webhook wants it then (`webhookWants`): one no webhook wants has no
+	 * delivery to queue, and costs no record.
+	 *
+	 * Answers what there is to do for each, in order: `undefined` for one it didn't write. One stored already under its ID
+	 * stays as it first was, and its outbox record as it is, there only if its deliveries are still to be queued: whoever
+	 * stored it, or a dispatcher after it, queues them. In an account that has closed or gone it writes nothing: an event
+	 * is said of a change that stands.
 	 */
-	put(event: StoredEvent): Promise<readonly StoredWebhook[] | undefined>;
+	put(events: readonly StoredEvent[]): Promise<readonly (NewEvent | undefined)[]>;
 }
 
 /** The events and their outbox. */
@@ -79,27 +87,26 @@ export const memoryPutEvent =
 		webhooks: MemoryTable<StoredWebhook>,
 		open: (accountId: string) => boolean,
 	) =>
-	(event: StoredEvent): readonly StoredWebhook[] => {
-		if (!open(event.accountId)) return [];
-		// As it first was, when stored again.
-		if (!events.records.has(event.id)) events.set(event);
+	(event: StoredEvent): NewEvent | undefined => {
+		if (!open(event.accountId) || events.records.has(event.id)) return undefined;
+		events.set(event);
 		const wanted = [...webhooks.records.values()]
 			.filter((webhook) => webhookWants(webhook, event))
 			.map((webhook) => structuredClone(webhook));
 		if (wanted.length > 0) outbox.set(eventOutboxOf(event));
-		return wanted;
+		return { wanted };
 	};
 
 /** `EventsStore` over memory tables; an event is written with `putEvent` (`memoryPutEvent`). */
 export function memoryEvents(
 	events: MemoryTable<StoredEvent>,
 	eventOutbox: MemoryTable<StoredEventOutbox>,
-	putEvent: (event: StoredEvent) => readonly StoredWebhook[],
+	putEvent: (event: StoredEvent) => NewEvent | undefined,
 ): EventsStore {
 	return {
 		events: events.collection,
 		eventOutbox: eventOutbox.collection,
-		eventWrites: { put: async (event) => putEvent(event) },
+		eventWrites: { put: async (said) => structuredClone(said).map(putEvent) },
 		listDueOutbox: async (at, limit) => soonestDue(recordsOf(eventOutbox), outboxDue, at, limit),
 	};
 }

@@ -26,3 +26,16 @@ export async function isServedBy(
 	if (sandbox.hostId !== hostId) return false;
 	return losing === undefined || (await scheduler?.fencedOn(id))?.hostId !== hostId;
 }
+
+/**
+ * Whether `hostId` is heard of what it signed for `sandbox`: it serves it (`isServedBy`), or did last. Its record names
+ * the host it runs on until it runs on another, through its stop, its loss (as `recreating` has it, while it is made
+ * again elsewhere) and its delete, so what a host says late (it was cut off, or the sandbox went soon after) is still told
+ * from another's. A host it ran on before that one isn't. Only for what a host did, never for what one is given.
+ */
+export const isHeardOfSigning = async (
+	backend: Pick<SandboxBackend, "scheduler">,
+	hostId: string,
+	sandbox: Parameters<typeof isServedBy>[2] & Pick<StoredSandbox, "recreating">,
+): Promise<boolean> =>
+	(sandbox.hostId ?? sandbox.recreating?.hostId) === hostId || isServedBy(backend, hostId, sandbox);

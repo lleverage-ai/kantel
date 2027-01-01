@@ -4,10 +4,9 @@ import type { SnapshotMadeOn } from "../backend.ts";
 import type { StoredAccount } from "./accounts.ts";
 import type { Collection, NewestCursor, NewestPage } from "./collection.ts";
 import type { StoredDiskHolder } from "./disk-holders.ts";
-import type { StoredEvent } from "./events.ts";
+import type { NewEvent, StoredEvent } from "./events.ts";
 import { type MemoryTable, newestPage, recordsOf } from "./memory.ts";
 import { memorySaid, neverPlaced, type Says, type StoredSandbox } from "./sandboxes.ts";
-import type { StoredWebhook } from "./webhooks.ts";
 
 /**
  * A snapshot and the backend's reference to its bytes (absent until it is ready), the base image version its root
@@ -236,7 +235,7 @@ export function memorySnapshots(
 	sandboxes: MemoryTable<StoredSandbox>,
 	diskHolders: MemoryTable<StoredDiskHolder>,
 	accounts: MemoryTable<StoredAccount>,
-	putEvent: (event: StoredEvent) => readonly StoredWebhook[],
+	putEvent: (event: StoredEvent) => NewEvent | undefined,
 ): SnapshotsStore {
 	const writeSaid = memorySaid(snapshots, putEvent);
 	const counted = (asked: (record: StoredSnapshot, seq: number) => boolean) =>

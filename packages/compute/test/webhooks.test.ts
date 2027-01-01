@@ -3,7 +3,13 @@ import type { SqlDriver } from "@kantel/sql";
 import { type TestDatabaseKind, testDatabaseKinds } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
-import { type ComputeStore, createMemoryStore, OUTBOX_GRACE_MS, type StoredWebhook } from "../src/store.ts";
+import {
+	type ComputeStore,
+	createMemoryStore,
+	OUTBOX_GRACE_MS,
+	type StoredEvent,
+	type StoredWebhook,
+} from "../src/store.ts";
 import {
 	createWebhookDispatcher,
 	DELIVERY_CLAIM_GRACE_MS,
@@ -1162,10 +1168,10 @@ function dyingGateway(store: ComputeStore, dies: "after the event" | "after its 
 	return {
 		...store,
 		eventWrites: {
-			async put(event) {
-				const wanted = await store.eventWrites.put(event);
+			async put(events) {
+				const written = await store.eventWrites.put(events);
 				if (dies === "after the event") dead = true;
-				return wanted;
+				return written;
 			},
 		},
 		deliveries: {
@@ -1179,10 +1185,10 @@ function dyingGateway(store: ComputeStore, dies: "after the event" | "after its 
 	};
 }
 
-/** What `emit` in `service.ts` does with an event: its write, with its deliveries queued once it has landed. */
+/** What `emit` in `events.ts` does with an event: its write, and its deliveries queued if that is what stored it. */
 async function emit(store: ComputeStore, dispatcher: WebhookDispatcher, stored = event) {
-	const written = store.eventWrites.put(stored);
-	await Promise.all([written, dispatcher.enqueue(stored, written).catch(() => undefined)]);
+	const [written] = await store.eventWrites.put([stored]);
+	if (written !== undefined) await dispatcher.enqueue(stored, written.wanted).catch(() => undefined);
 }
 
 const STORES: readonly { readonly name: string; readonly kind?: TestDatabaseKind }[] = [
@@ -1293,6 +1299,49 @@ for (const each of STORES) {
 			expect(sent).toHaveLength(2);
 		});
 
+		it("are written for a batch in one request, which tells each new event from one stored already", async () => {
+			const { store, hook, clock, sent, dispatcherOver } = await setUp();
+			const one = (id: string, type: StoredEvent["type"] = "sandbox.running", createdAt = NOW) => ({
+				...event,
+				id,
+				type,
+				createdAt,
+			});
+			// The first told by a gateway that died before it queued it; the second queued; the third wanted by nobody then.
+			await store.eventWrites.put([one("evt_died")]);
+			await emit(store, dispatcherOver(store), one("evt_queued"));
+			await store.eventWrites.put([one("evt_unwanted", "sandbox.stopped")]);
+			await store.webhooks.put({ ...hook("whk_3"), events: ["sandbox.stopped"] });
+			const died = await store.eventOutbox.get("evt_died");
+			requests.queries = 0;
+			requests.batches = 0;
+			const written = await store.eventWrites.put([
+				one("evt_died", "sandbox.running", NOW + 5),
+				one("evt_new", "sandbox.running", NOW + 5),
+				one("evt_queued", "sandbox.running", NOW + 5),
+				one("evt_unwanted", "sandbox.stopped", NOW + 5),
+				one("evt_paused", "sandbox.paused", NOW + 5),
+			]);
+			if (each.kind !== undefined) expect(requests.queries + requests.batches).toBe(1);
+			expect(written.map((answer) => answer !== undefined)).toEqual([false, true, false, false, true]);
+			expect(written[4]?.wanted).toEqual([]);
+			expect((await store.events.list()).map(({ id, createdAt }) => [id, createdAt - NOW]).sort()).toEqual([
+				["evt_died", 0],
+				["evt_new", 5],
+				["evt_paused", 5],
+				["evt_queued", 0],
+				["evt_unwanted", 0],
+			]);
+			// The first is a dispatcher's still, when it always was; nothing already queued, or wanted since, is queued again.
+			expect(await store.eventOutbox.get("evt_died")).toEqual(died);
+			expect((await store.eventOutbox.list()).map(({ id }) => id).sort()).toEqual(["evt_died", "evt_new"]);
+			sent.length = 0;
+			clock.now += OUTBOX_GRACE_MS + 5;
+			await dispatcherOver(store).drain();
+			const ids = sent.map((request) => request.headers.get("webhook-id")).sort();
+			expect(ids.filter((id) => id !== "evt_queued")).toEqual(["evt_died", "evt_died", "evt_new", "evt_new"]);
+		});
+
 		it("are recorded in the outbox only for an event a webhook wants", async () => {
 			const { store, hook, dispatcherOver } = await setUp();
 			// An account whose ID starts with this one's, and a disabled webhook: neither wants the events below.
@@ -1303,7 +1352,7 @@ for (const each of STORES) {
 				{ ...event, id: "evt_paused", type: "sandbox.paused" as const },
 				{ ...event, id: "evt_other", accountId: "acc_2" },
 			]) {
-				await store.eventWrites.put(unwanted);
+				await store.eventWrites.put([unwanted]);
 				expect(await store.events.get(unwanted.id)).toEqual(unwanted);
 				expect(await store.eventOutbox.get(unwanted.id), unwanted.id).toBeUndefined();
 			}
@@ -1316,7 +1365,7 @@ for (const each of STORES) {
 			it("are recorded with the event, or neither is stored", async () => {
 				const { store, dispatcherOver } = await setUp();
 				interrupt.next = true;
-				const written = store.eventWrites.put(event);
+				const written = store.eventWrites.put([event]);
 				const queued = dispatcherOver(store).enqueue(event, written);
 				await expect(written).rejects.toThrow();
 				await expect(queued).rejects.toThrow();
@@ -1330,7 +1379,7 @@ for (const each of STORES) {
 				const postgres = each.kind?.name.startsWith("Postgres") === true;
 				requests.queries = 0;
 				requests.batches = 0;
-				await store.eventWrites.put(event);
+				await store.eventWrites.put([event]);
 				expect(await store.eventOutbox.get(event.id)).toBeDefined();
 				// Read back above: one query more. In Postgres the write is one statement, as a batch there is a request a statement.
 				expect(requests).toEqual(postgres ? { queries: 2, batches: 0 } : { queries: 1, batches: 1 });

@@ -581,7 +581,7 @@ describe("keyset-paged lists", () => {
 			const { tom } = setup(store);
 			const accountId = (await tom.createSandbox({ wait: true })).accountId;
 			const put = (id: string, at: number, type: StoredEvent["type"] = "sandbox.running") =>
-				store.eventWrites.put({ id, type, accountId, createdAt: NOW + at, data: {} });
+				store.eventWrites.put([{ id, type, accountId, createdAt: NOW + at, data: {} }]);
 			await put("evt_old", 1_000);
 			await put("evt_first", 100_000);
 			await put("evt_new", 101_000);

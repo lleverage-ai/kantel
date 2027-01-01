@@ -8,16 +8,14 @@ import type { AccountFence } from "../accounts/account-fence.ts";
 import type { ReportedSigning, SandboxBackend } from "../backend.ts";
 import { copyBinding, copyGrant } from "../environments/environment-forms.ts";
 import { protectedWinners } from "../environments/environment-resolution.ts";
-import type { Events } from "../events.ts";
-import { isServedBy } from "../hosts/serving-host.ts";
+import type { EmittedEvent, Events } from "../events.ts";
+import { isHeardOfSigning, isServedBy } from "../hosts/serving-host.ts";
 import type { ComputeStore, ReadSandbox, StoredEgressEntry, StoredSandbox, StoredSetting } from "../store.ts";
 import { clip, DAY_MS, HOUR_MS, randomId, sha256Hex, unique } from "../util.ts";
 import type { GatewayWork } from "../work.ts";
 import { rulesPending } from "./egress-delivery.ts";
 import { egressPage, encodeArrivals } from "./egress-log.ts";
 import type { EgressResolver } from "./egress-resolution.ts";
-
-type EventType = computeSchema.EventType;
 
 /** One request or connection a host's egress proxy reports for a sandbox: never a value nor a query string. */
 export interface ReportedEgress {
@@ -53,7 +51,7 @@ const EGRESS_PRUNE_BATCHES_PER_SWEEP = 4;
 const EGRESS_PRUNE_PAUSE_MS = 25;
 /** How far ahead of this gateway's clock a host's may be for when it says it signed to be taken. */
 const SIGNED_AHEAD_MS = 60_000;
-/** And how long ago: a host holds what it signed in memory until it is told of, so older is of a clock that isn't set. */
+/** And how long ago: a host keeps what it signed until it is told of, so older is of a clock that isn't set. */
 const SIGNED_AGO_MS = 365 * DAY_MS;
 /** How many of a placeholder's characters the API shows: `kph_` and 4 more, to tell it apart, never to use it. */
 export const PLACEHOLDER_PREFIX_CHARS = 8;
@@ -64,6 +62,45 @@ const whole = (value: unknown): number =>
 /** The ID of the event of a host's decision `id` for a sandbox: the same each time it is reported, and no other host's. */
 const signingEventId = async (hostId: string, sandboxId: string, id: string): Promise<string> =>
 	`evt_${(await sha256Hex(JSON.stringify([hostId, sandboxId, id]))).slice(0, 24)}`;
+
+/** A host's signing decision for `sandbox` as its event, checked field by field as a log entry is. */
+async function signingEventFrom(
+	hostId: string,
+	record: ReportedSigning,
+	sandbox: ReadSandbox,
+	now: number,
+): Promise<EmittedEvent> {
+	const text = (value: unknown, length: number): string | undefined =>
+		typeof value === "string" && value !== "" ? clip(value, length) : undefined;
+	const { at, id } = record;
+	const named = typeof id === "string" && id !== "" && id.length <= 128;
+	const sane = Number.isSafeInteger(at) && at >= now - SIGNED_AGO_MS && at <= now + SIGNED_AHEAD_MS;
+	const format = record.format === "gpg" || record.format === "ssh" ? record.format : undefined;
+	const objectType =
+		record.objectType === "commit" || record.objectType === "tag" || record.objectType === "unknown"
+			? record.objectType
+			: undefined;
+	const keyId = text(record.keyId, 64);
+	const fingerprint = text(record.fingerprint, 128);
+	const committer = text(record.committer, 320);
+	const object = text(record.object, 128);
+	const reason = text(record.reason, 500);
+	return {
+		id: named ? await signingEventId(hostId, sandbox.id, id) : randomId("evt"),
+		type: record.allowed ? "sandbox.git_signed" : "sandbox.git_sign_refused",
+		sandbox,
+		data: {
+			...(sane ? { occurredAt: at } : {}),
+			...(format === undefined ? {} : { format }),
+			...(keyId === undefined ? {} : { keyId }),
+			...(fingerprint === undefined ? {} : { fingerprint }),
+			...(objectType === undefined ? {} : { objectType }),
+			...(committer === undefined ? {} : { committer }),
+			...(object === undefined ? {} : { object }),
+			...(reason === undefined ? {} : { reason }),
+		},
+	};
+}
 
 /** A host's report as a log entry: checked field by field, as a host is trusted with no more than its own sandboxes. */
 function egressEntryFrom(
@@ -108,7 +145,7 @@ export interface EgressReportsOptions {
 	readonly now: () => number;
 	readonly work: Pick<GatewayWork, "closed" | "keepGoing" | "pauseUnlessClosed">;
 	readonly fence: Pick<AccountFence, "accountsOpen">;
-	readonly emit: Events["emit"];
+	readonly emitEach: Events["emitEach"];
 	readonly resolver: Pick<EgressResolver, "environmentsOf" | "resolved">;
 }
 
@@ -123,7 +160,7 @@ export interface EgressReports {
 }
 
 export function createEgressReports(options: EgressReportsOptions): EgressReports {
-	const { store, backend, now, emit } = options;
+	const { store, backend, now, emitEach } = options;
 	const { closed, keepGoing, pauseUnlessClosed } = options.work;
 	const { accountsOpen } = options.fence;
 	const { environmentsOf, resolved } = options.resolver;
@@ -279,12 +316,17 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 		return sandboxes.filter((_, at) => served[at]);
 	}
 
-	/** Those of `sandboxIds` that `hostId` serves, in an open account, in one batch. */
-	async function openOwnSandboxes(hostId: string, sandboxIds: readonly string[]): Promise<ReadSandbox[]> {
-		const own = await ownSandboxes(hostId, sandboxIds);
-		if (own.length === 0) return [];
-		const open = await accountsOpen(unique(own.map((sandbox) => sandbox.accountId)));
-		return own.filter((sandbox) => open.has(sandbox.accountId));
+	/** How many signing decisions each host was refused here (`isHeardOfSigning`). */
+	const refusedOf = new Map<string, number>();
+	/** Says so as a host's count doubles, so a host can't fill the log with it. */
+	function refusedSignings(hostId: string, count: number): void {
+		const before = refusedOf.get(hostId) ?? 0;
+		const total = before + count;
+		refusedOf.set(hostId, total);
+		if (before > 0 && Math.floor(Math.log2(before)) === Math.floor(Math.log2(total))) return;
+		console.warn(
+			`kantel: host ${hostId} reported Git signing decisions for sandboxes whose records don't name it: ${total} refused`,
+		);
 	}
 
 	return {
@@ -327,56 +369,31 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 		},
 
 		async recordSigning(hostId, records) {
-			const batch = records.slice(-100);
-			const valid = batch.filter((record) => typeof record?.sandboxId === "string" && record.sandboxId !== "");
+			const valid = records
+				.slice(-100)
+				.filter((record) => typeof record?.sandboxId === "string" && record.sandboxId !== "");
 			if (valid.length === 0) return;
-			const own = new Map(
-				(await openOwnSandboxes(hostId, unique(valid.map((record) => record.sandboxId)))).map((sandbox) => [
-					sandbox.id,
-					sandbox,
-				]),
-			);
-			const failures: unknown[] = [];
+			const sandboxes = await store.sandboxesRead(unique(valid.map((record) => record.sandboxId)));
+			const heard = await Promise.all(sandboxes.map((sandbox) => isHeardOfSigning(backend, hostId, sandbox)));
+			const own = new Map(sandboxes.filter((_, at) => heard[at]).map((sandbox) => [sandbox.id, sandbox]));
+			const refused = valid.filter((record) => !own.has(record.sandboxId)).length;
+			if (refused > 0) refusedSignings(hostId, refused);
+			if (own.size === 0) return;
+			const open = await accountsOpen(unique([...own.values()].map((sandbox) => sandbox.accountId)));
+			// Each account's events by their IDs: one reported twice in a batch is one.
+			const byAccount = new Map<string, Map<string, EmittedEvent>>();
 			for (const record of valid) {
 				const sandbox = own.get(record.sandboxId);
-				if (sandbox === undefined) continue;
-				const named = typeof record.id === "string" && record.id !== "" && record.id.length <= 128;
-				const { at } = record;
-				const sane = Number.isSafeInteger(at) && at >= now() - SIGNED_AGO_MS && at <= now() + SIGNED_AHEAD_MS;
-				const type: EventType = record.allowed ? "sandbox.git_signed" : "sandbox.git_sign_refused";
-				const format = record.format === "gpg" || record.format === "ssh" ? record.format : undefined;
-				const objectType =
-					record.objectType === "commit" || record.objectType === "tag" || record.objectType === "unknown"
-						? record.objectType
-						: undefined;
-				const eventId = named ? await signingEventId(hostId, sandbox.id, record.id) : undefined;
-				// The rest are stored all the same: only what failed is missing should the host never report them again.
-				await emit(
-					type,
-					sandbox.accountId,
-					{
-						sandbox,
-						data: {
-							...(sane ? { occurredAt: at } : {}),
-							...(format === undefined ? {} : { format }),
-							...(typeof record.keyId === "string" && record.keyId !== "" ? { keyId: clip(record.keyId, 64) } : {}),
-							...(typeof record.fingerprint === "string" && record.fingerprint !== ""
-								? { fingerprint: clip(record.fingerprint, 128) }
-								: {}),
-							...(objectType === undefined ? {} : { objectType }),
-							...(typeof record.committer === "string" && record.committer !== ""
-								? { committer: clip(record.committer, 320) }
-								: {}),
-							...(typeof record.object === "string" && record.object !== ""
-								? { object: clip(record.object, 128) }
-								: {}),
-							...(typeof record.reason === "string" && record.reason !== ""
-								? { reason: clip(record.reason, 500) }
-								: {}),
-						},
-					},
-					eventId,
-				).catch((error: unknown) => failures.push(error));
+				if (sandbox === undefined || !open.has(sandbox.accountId)) continue;
+				const said = byAccount.get(sandbox.accountId) ?? new Map<string, EmittedEvent>();
+				byAccount.set(sandbox.accountId, said);
+				const event = await signingEventFrom(hostId, record, sandbox, now());
+				if (!said.has(event.id)) said.set(event.id, event);
+			}
+			const failures: unknown[] = [];
+			for (const [accountId, said] of byAccount) {
+				// Another account's are stored all the same: only what failed is missing should the host never report it again.
+				await emitEach(accountId, [...said.values()]).catch((error: unknown) => failures.push(error));
 			}
 			if (failures.length > 0) throw failures[0];
 		},
