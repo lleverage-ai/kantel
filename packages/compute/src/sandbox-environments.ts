@@ -228,7 +228,8 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 			// Pending until a set-up has done it, running or not: if a stop gets there first, its next start does it.
 			const kept =
 				"detached" in how ? pendingWithout(current, how.detached).pendingProvision : current.pendingProvision;
-			const revision = later(current.egressRevision);
+			// Past its start too, by whichever gateway's clock: the sweep looks for clones that wait by that.
+			const revision = later(Math.max(current.egressRevision ?? 0, current.startedAt ?? 0));
 			// Its repositories once its host has the rules it is given here, as a private one is cloned with a credential they
 			// carry: those this call read, which the caller (who may run commands) authorised, by any gateway.
 			const waits =
