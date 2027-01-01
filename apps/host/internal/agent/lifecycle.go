@@ -207,11 +207,12 @@ func (h *Host) startRunning(ctx context.Context, t Tier, name string, p proto.Re
 		}
 	}
 	if s, ok := t.(envSetter); ok && p.Env != nil {
-		if err := s.SetEnv(p.SandboxID, p.Env); err != nil {
+		untold, err := h.takeEnv(s, name, p.SandboxID, p.Env)
+		if err != nil {
 			return proto.SandboxInfo{}, nil, err
 		}
-		if name == microvm.Tier {
-			left = append(left, envStep)
+		if untold {
+			left = append(left, h.envStep)
 		}
 	}
 	if _, signs := t.(signingSetter); signs && (p.ClearGitSigning || p.GitSigning != nil) {
@@ -224,7 +225,7 @@ func (h *Host) startRunning(ctx context.Context, t Tier, name string, p proto.Re
 			return proto.SandboxInfo{}, nil, err
 		}
 		if untold {
-			left = append(left, signingStep)
+			left = append(left, h.signingStep)
 		}
 	}
 	return info, left, nil
@@ -444,7 +445,7 @@ func (h *Host) changeEnv(ctx context.Context, p proto.EnvParams, onEvent func(pr
 	if p.SandboxID == "" {
 		return nil, invalid("sandbox.env needs sandboxId")
 	}
-	return h.change(ctx, p.SandboxID, onEvent, envStep, func(t Tier, tier string) (bool, error) { return tier == microvm.Tier, h.setEnv(ctx, t, tier, p) })
+	return h.change(ctx, p.SandboxID, onEvent, h.envStep, func(t Tier, tier string) (bool, error) { return h.setEnv(ctx, t, tier, p) })
 }
 
 // changeSecrets is sandbox.secrets.
@@ -465,7 +466,7 @@ func (h *Host) changeSigning(ctx context.Context, p proto.SigningParams, onEvent
 	if p.SandboxID == "" {
 		return nil, invalid("sandbox.signing needs sandboxId")
 	}
-	return h.change(ctx, p.SandboxID, onEvent, signingStep, func(t Tier, tier string) (bool, error) { return h.setSigning(t, tier, p) })
+	return h.change(ctx, p.SandboxID, onEvent, h.signingStep, func(t Tier, tier string) (bool, error) { return h.setSigning(t, tier, p) })
 }
 
 // forgetSandbox lets go of what the host keeps of a sandbox it has deleted: what forgetHeld does, and its egress
@@ -486,10 +487,11 @@ func (h *Host) unmade(id string) {
 	h.floors.release(id)
 }
 
-// forgetHeld lets go of a sandbox's protected values, its signing key, its egress CA and its commands.
+// forgetHeld lets go of a sandbox's protected values, its signing key, its egress CA, its commands and what its guest was
+// to be told.
 func (h *Host) forgetHeld(id string) {
 	h.cutInGuest(id)
-	h.cutOff.Delete(id)
+	h.forgetUntold(id)
 	h.undropped.Delete(id)
 	h.forgetSecrets(id)
 	h.forgetSigning(id)

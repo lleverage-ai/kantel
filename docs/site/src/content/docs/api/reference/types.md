@@ -1392,7 +1392,7 @@ A machine that runs sandboxes. It dials out to the control plane; it takes no in
 | `memory` | [HostMemory](/api/reference/types/#hostmemory) | no |  |
 | `mesh` | [HostMesh](/api/reference/types/#hostmesh) | no |  |
 | `evacuation` | [HostEvacuationProgress](/api/reference/types/#hostevacuationprogress) | no |  |
-| `savedSnapshotBytesLimit` | integer | no | The most bytes of saved snapshots each account may keep on this host. Each saved snapshot counts at its full size, the files it shares with other snapshots included, so copies that share files count separately. A save past it answers `exhausted`. Absent: no limit. (minimum 0) |
+| `savedSnapshotBytesLimit` | integer | no | The most bytes of saved snapshots each account may keep on this host. Each saved snapshot counts at its full size, the files it shares with other snapshots included, so copies that share files count separately. A save past it answers `exhausted`, counting what the account saved on this host; a copy of a snapshot saved on another host is made here only where the account's saves and copies here leave room for it. Absent: no limit. (minimum 0) |
 
 ### HostAllocated
 

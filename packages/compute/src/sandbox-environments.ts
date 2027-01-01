@@ -28,7 +28,7 @@ import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import { isServedBy } from "./serving-host.ts";
 import type { ComputeStore, ProvisionWork, StoredEnvironment, StoredSandbox } from "./store.ts";
-import { messageOf, notFound, randomId } from "./util.ts";
+import { notFound, randomId } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
 /** Whether two lists of IDs are the same, in the same order. */
@@ -224,6 +224,7 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 			const kept =
 				"detached" in how ? pendingWithout(current, how.detached).pendingProvision : current.pendingProvision;
 			const pending = [...(kept ?? []), ...work];
+			const revision = later(current.egressRevision);
 			return {
 				...current,
 				...environmentFields(environments.map((environment) => environment.id)),
@@ -236,7 +237,8 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 				...(signingTouched
 					? { signingFloor: nextSecretsVersion(Math.max(hadSigning ?? 0, current.signingFloor ?? 0), now()) }
 					: {}),
-				egressRevision: later(current.egressRevision),
+				egressRevision: revision,
+				envRevision: revision,
 			};
 		});
 		if (changed === undefined) throw notFound("sandbox");
@@ -279,35 +281,14 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 		}).catch(() => undefined);
 		pushSecrets([done]);
 		const pushed = pushedEgress(done, { signing: signingTouched });
-		if (done.state === "running") {
-			keepGoing(deliverEnv(done), "env-delivery");
-			if (!gone && work.length > 0) {
-				// Its repositories as this call read them, which the caller (who may run commands) authorised.
-				keepGoing(
-					track([done.id], () => provision(done.id, attached === undefined ? [] : [attached])),
-					"provision",
-				);
-			}
+		if (done.state === "running" && !gone && work.length > 0) {
+			// Its repositories as this call read them, which the caller (who may run commands) authorised.
+			keepGoing(
+				track([done.id], () => provision(done.id, attached === undefined ? [] : [attached])),
+				"provision",
+			);
 		}
 		return sandboxEnvironmentsView(await pushed);
-	}
-
-	/**
-	 * Tells a running sandbox's host its env changed (`updateEnv`). The host applies the env Kantel has when it takes
-	 * the notification (`sandboxEnv`, over its link), not the one sent, so however late one lands it never puts an older
-	 * env back. A failure is an event; its next boot has the env anyway.
-	 */
-	async function deliverEnv(sandbox: StoredSandbox): Promise<void> {
-		try {
-			await backend.updateEnv(sandbox.id, sandbox.env);
-		} catch (error) {
-			await emit("sandbox.degraded", sandbox.accountId, {
-				sandbox,
-				data: {
-					reason: `New commands have its environments' variables, but its env file (/etc/kantel/env) won't until it restarts: ${messageOf(error)}`,
-				},
-			}).catch(() => undefined);
-		}
 	}
 
 	const handlers: SandboxEnvironments["handlers"] = {

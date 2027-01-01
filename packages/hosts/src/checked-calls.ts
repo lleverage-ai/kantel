@@ -58,7 +58,7 @@ export const mayAttribute = (host: HostRecord | undefined): boolean =>
 type ReadHost = () => Promise<HostRecord | undefined>;
 
 /** A call's refusal for what its host doesn't do: a boot's says why it isn't placed there, as a placement's does. */
-const refused = (method: string, { reason }: CallNeed, message: string): KantelError =>
+export const refusedFor = (method: string, { reason }: CallNeed, message: string): KantelError =>
 	BOOTS.has(method) && reason !== undefined
 		? placementError("not_supported", reason, message)
 		: new KantelError("not_supported", message);
@@ -83,7 +83,7 @@ export function createCheckedCalls(options: CheckedCallsOptions): OnHost {
 			if (need.reason === undefined) continue;
 			const host = await read();
 			if (host !== undefined && offers(host, need.feature)) continue;
-			throw refused(method, need, refusalOf(host?.name ?? hostId, need));
+			throw refusedFor(method, need, refusalOf(host?.name ?? hostId, need));
 		}
 	};
 
@@ -109,7 +109,7 @@ export function createCheckedCalls(options: CheckedCallsOptions): OnHost {
 				(need) => error instanceof HostCallError && error.message === refusalOf(hostId, need),
 			);
 			if (unmet !== undefined && error instanceof HostCallError && !error.unanswered) {
-				throw refused(method, unmet, error.message);
+				throw refusedFor(method, unmet, error.message);
 			}
 			const converted = kantelErrorFromHost(error);
 			// Only a boot that never reached its host is a placement refused (`host_unavailable`): one sent whose host went

@@ -1665,7 +1665,6 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			const store = createSqlComputeStore(counter.driver);
 			const stub = createStubBackend();
 			let hostCount = 2;
-			let splitHost1Disk = true;
 			const makeHosts = (count: number) =>
 				Array.from({ length: count }, (_, index) => ({
 					id: `host_${index}`,
@@ -1690,7 +1689,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 						bundlesBytes: 0,
 						otherBytes: 0,
 						measuredAt: NOW,
-						...(index === 1 && !splitHost1Disk ? {} : { snapshotOwnBytes: { [`host_${index}/snap_0`]: 123_456 } }),
+						snapshotOwnBytes: { [`host_${index}/snap_0`]: 123_456 },
 					},
 				}));
 			const api = createComputeApi({
@@ -1840,7 +1839,8 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			expect(manyAccount.stats.statements).toBe(6);
 			// Rows read grows only by the 10 extra host rows (not 10 * 40 snapshots).
 			expect(manyAdmin.stats.rowsRead - fewAdmin.stats.rowsRead).toBe(10);
-			expect(manyAccount.stats.rowsRead - fewAccount.stats.rowsRead).toBe(10);
+			// An account's own read the saved snapshots on them alone: two more of these have one there.
+			expect(manyAccount.stats.rowsRead - fewAccount.stats.rowsRead).toBe(12);
 			// Projected reads skip each live sandbox's 8 KB `env` and every deleted sandbox.
 			expect(manyAdmin.stats.bytesRead).toBeLessThan(20_000);
 
@@ -1862,24 +1862,24 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			});
 			expect(listed.find((h) => h.id === "host_5")?.allocated).toMatchObject({ sandboxes: 0, vcpus: 0 });
 
-			// Legacy saved snapshot without `hostId` or a host-prefixed `ref` still attributes via its sandbox in one read.
-			await store.snapshots.put({
-				id: "snp_legacy",
-				accountId,
-				kind: "saved",
-				name: "legacy",
-				sandboxId: "sbx_live_1",
-				sandboxType: "microvm",
-				state: "ready",
-				createdAt: NOW,
-				memory: false,
-				ref: "plain_ref",
-				sizeBytes: 77_000,
-			});
-			splitHost1Disk = false;
-			const legacyRes = await client.listHosts();
-			// host_1 has saved microvm snapshots on ref `host_1/snap_1` (deduped to 100_000) + legacy `plain_ref` (77_000).
-			expect(legacyRes.items.find((h) => h.id === "host_1")?.diskUsage?.savedSnapshotsBytes).toBe(177_000);
+			// An account's own hosts read what is on them, however much others keep elsewhere.
+			for (let i = 0; i < 200; i++) {
+				await store.snapshots.put({
+					id: `snp_other_${i}`,
+					accountId: "acc_other",
+					kind: "saved",
+					name: `other-${i}`,
+					sandboxType: "microvm",
+					state: "ready",
+					createdAt: NOW - i,
+					memory: false,
+					hostId: "host_other",
+					ref: `host_other/snap_${i}`,
+					sizeBytes: 100_000,
+				});
+			}
+			const beside = await measure(() => client.listAccountHosts());
+			expect(beside.stats).toEqual(manyAccount.stats);
 		},
 	);
 
@@ -2385,7 +2385,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 	});
 
 	it.each([nodeSqliteDatabase, pgliteDatabase])(
-		"reads what depends on expiring snapshots once for those newly marked and once for those taken over, in their accounts alone ($name)",
+		"reads what depends on expiring snapshots once for those taken over, and once before and once after the rest are marked, in their accounts alone ($name)",
 		async (kind) => {
 			const database = await kind.open();
 			cleanups.push(() => database.close());
@@ -2437,7 +2437,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			await api.service.idle();
 			const left = (await store.snapshots.list()).filter(({ id }) => id !== snapshot.id);
 			expect(left.map(({ id, state }) => `${id} ${state}`).sort()).toEqual(["snap_due_1 ready", "snap_left_2 ready"]);
-			expect(reads).toHaveLength(2);
+			expect(reads).toHaveLength(3);
 			for (const { sql, params } of reads) {
 				expect(params).toHaveLength(2);
 				const rows = await database.driver.query(`EXPLAIN ${postgres ? "" : "QUERY PLAN "}${sql}`, params);

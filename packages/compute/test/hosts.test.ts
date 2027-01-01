@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { BackendDiskUsage, SandboxBackend } from "../src/backend.ts";
 import { isLoopbackUrl, publicOrigin } from "../src/host-admin.ts";
 import { HOST_SEEN_PRECISION_MS } from "../src/host-records.ts";
-import { createMemoryStore } from "../src/store.ts";
+import { createMemoryStore, type StoredSnapshot } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
 import { refOf } from "./snapshot-fixture.ts";
@@ -166,22 +166,9 @@ describe("hosts", () => {
 			savedSnapshotsBytes: 0,
 			automaticSnapshotsBytes: 300,
 		});
-		// A save counts its size as saved, and the rest stays automatic.
+		// Split by snapshot: saved is what the saved ones hold of those files, each group once, whatever their sizes say
+		// (memory the save shares with its sandbox, say, is the sandbox's).
 		const saved = await tom.saveSnapshot({ name: "golden", sandboxId: sandbox.id });
-		await store.snapshots.update(saved.id, (current) => ({ ...current, sizeBytes: 100 }));
-		expect((await root.getHost(STUB_HOST_ID)).diskUsage).toMatchObject({
-			savedSnapshotsBytes: 100,
-			automaticSnapshotsBytes: 200,
-		});
-		// Never more than the host measured for its snapshots.
-		await store.snapshots.update(saved.id, (current) => ({ ...current, sizeBytes: 1_000 }));
-		expect((await root.getHost(STUB_HOST_ID)).diskUsage).toMatchObject({
-			savedSnapshotsBytes: 300,
-			automaticSnapshotsBytes: 0,
-		});
-
-		// A host that splits its snapshots by snapshot: saved is what the saved ones hold of those files, each group once,
-		// whatever their sizes say (memory the save shares with its sandbox, say, is the sandbox's).
 		const savedRef = await refOf(store, saved.id);
 		const autoRef = `${STUB_HOST_ID}/snap-auto`;
 		const otherRef = `${STUB_HOST_ID}/snap-other`;
@@ -194,11 +181,53 @@ describe("hosts", () => {
 			],
 		};
 		await root.createHostJoinToken({});
-		expect((await root.getHost(STUB_HOST_ID)).diskUsage).toEqual({
-			...rest,
-			savedSnapshotsBytes: 110,
-			automaticSnapshotsBytes: 190,
+		const split = { ...rest, savedSnapshotsBytes: 110, automaticSnapshotsBytes: 190 };
+		expect((await root.getHost(STUB_HOST_ID)).diskUsage).toEqual(split);
+		expect((await root.listHosts()).items[0]?.diskUsage).toEqual(split);
+		// Never more than the host measured for its snapshots, and nothing once the save is on its way out.
+		disk = { ...measured, snapshotOwnBytes: { [savedRef]: 1_000 } };
+		await root.createHostJoinToken({});
+		expect((await root.getHost(STUB_HOST_ID)).diskUsage).toMatchObject({
+			savedSnapshotsBytes: 300,
+			automaticSnapshotsBytes: 0,
 		});
+		await store.snapshots.update(saved.id, (current) => ({ ...current, state: "deleting" }));
+		expect((await root.getHost(STUB_HOST_ID)).diskUsage?.savedSnapshotsBytes).toBe(0);
+	});
+
+	it("counts a copy of a saved snapshot as saved on each host that has it", async () => {
+		const store = createMemoryStore();
+		const stub = createStubBackend();
+		const ref = `ssnap_${"a".repeat(32)}`;
+		const diskOn = (id: string): BackendDiskUsage => ({
+			totalBytes: 1_000,
+			usedBytes: 300,
+			snapshotsBytes: 300,
+			snapshotOwnBytes: { [ref]: 100, [`${id}/snap_auto`]: 200 },
+			sandboxesBytes: 0,
+			imagesBytes: 0,
+			templatesBytes: 0,
+			bundlesBytes: 0,
+			otherBytes: 0,
+			measuredAt: 1_700_000_000_000,
+		});
+		const backend: SandboxBackend = {
+			...stub,
+			capabilities: async () => {
+				const read = await stub.capabilities();
+				const [host] = read.hosts ?? [];
+				if (host === undefined) throw new Error("no host");
+				return { ...read, hosts: ["host_a", "host_b"].map((id) => ({ ...host, id, name: id, diskUsage: diskOn(id) })) };
+			},
+		};
+		const { root } = setup(backend, { store });
+		// Taken on one host, and copied to the other under the same ref.
+		const snapshot = { id: "snap_1", accountId: "acc_1", kind: "saved", state: "ready", hostId: "host_a", ref };
+		await store.snapshots.put(snapshot as StoredSnapshot);
+		for (const host of (await root.listHosts()).items) {
+			expect(host.diskUsage, host.id).toMatchObject({ savedSnapshotsBytes: 100, automaticSnapshotsBytes: 200 });
+			expect((await root.getHost(host.id)).diskUsage, host.id).toEqual(host.diskUsage);
+		}
 	});
 
 	it("answers a host's room as it is now, and writes it down once a minute", async () => {

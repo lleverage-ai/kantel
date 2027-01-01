@@ -65,8 +65,6 @@ type Host struct {
 	// what ends the one under way, by sandbox (inguest.go).
 	guests sandboxLocks
 	cuts   sync.Map
-	// cutOff are the sandboxes whose guest may not have been told all of what cuts ended.
-	cutOff sync.Map
 	// finishing are the guests that are to be told something later (finishInGuest).
 	finishing guestTimers
 	// undropped are the sandboxes whose upstream credentials are off their egress but maybe not off its disk

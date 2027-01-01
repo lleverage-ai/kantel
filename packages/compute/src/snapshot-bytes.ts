@@ -30,7 +30,7 @@ export interface SnapshotBytesOptions {
 	/** Whether automatic snapshots expire (`ComputeServiceOptions.snapshotExpiry`), and how long after the start at first. */
 	readonly snapshotExpiry?: boolean;
 	readonly snapshotExpiryDelayMs?: number;
-	readonly work: Pick<GatewayWork, "closed" | "keepGoing">;
+	readonly work: Pick<GatewayWork, "closed" | "keepGoing" | "pauseUnlessClosed">;
 	readonly hosts: Pick<HostRegistry, "ensureHosts" | "hostMeshAddress">;
 	readonly diskHolders: DiskHolders;
 	/** Whether a sandbox was never placed on a host: it then depends on the snapshot it was to be made from. */

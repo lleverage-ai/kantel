@@ -1,6 +1,6 @@
 /**
- * Changes to sandboxes' egress and Git signing, sent to the hosts they run on: numbered on each sandbox's record first,
- * then sent as they are when sent (`egress-resolution.ts`), and recorded as applied once the host has them. One that
+ * Changes to sandboxes' egress, env and Git signing, sent to the hosts they run on: numbered on each sandbox's record
+ * first, then sent as they are when sent (`egress-resolution.ts`), and recorded as applied once the host has them. One that
  * doesn't arrive is left behind on the record, for the sweep to send again; a sandbox whose host can't enforce it is
  * stopped (`egress-enforcement.ts`).
  */
@@ -62,6 +62,17 @@ export const egressBehind = ({
 }: Pick<StoredSandbox, "egressRevision" | "egressApplied">): boolean =>
 	egressRevision !== undefined && (egressApplied ?? Number.NEGATIVE_INFINITY) < egressRevision;
 
+/**
+ * Whether its env has changed since the last its host is known to have: every change of it moves its egress on too, and
+ * is applied with that. Not of one that starts, as every boot takes its env along.
+ */
+const envBehind = ({
+	state,
+	envRevision,
+	egressApplied,
+}: Pick<StoredSandbox, "state" | "envRevision" | "egressApplied">): boolean =>
+	state !== "starting" && envRevision !== undefined && (egressApplied ?? Number.NEGATIVE_INFINITY) < envRevision;
+
 const takesEgress = ({ state }: StoredSandbox): boolean => SENT_AT_ONCE[state]?.includes("egress") === true;
 const takesSigning = ({ state, type }: StoredSandbox): boolean =>
 	type === "microvm" && SENT_AT_ONCE[state]?.includes("signing") === true;
@@ -102,7 +113,7 @@ export interface EgressDelivery {
 	pushEgress(sandboxes: readonly StoredSandbox[]): void;
 	pushSigning(sandboxes: readonly StoredSandbox[]): void;
 	/**
-	 * `pushEgress` for the one sandbox a call changed (with `signing`, its Git signing too), waiting a while for its host
+	 * `pushEgress` for the one sandbox a call changed (its env too, and with `signing`, its Git signing), waiting a while for its host
 	 * to have it (`TAKEN_WITHIN_MS`). Answers the sandbox with what its host has; what it hasn't is still on its way.
 	 */
 	pushedEgress(sandbox: StoredSandbox, how?: { readonly signing?: boolean }): Promise<StoredSandbox>;
@@ -165,8 +176,22 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 				);
 
 	/**
-	 * Sends a sandbox (as just read) its egress as it is now, and records the revision once its backend has taken it, which
-	 * it may say before its answer: the rules are in force then, and the rest is the host's to see to.
+	 * Gives a sandbox's host its env, until that host has it, its guest perhaps not yet: a host that says so sees to the
+	 * rest. It applies the env Kantel has as it takes this (`sandboxEnv`, over its link), not the one sent, so however late
+	 * one lands it never puts an older env back. A host that can't change an env has the next boot's.
+	 */
+	const giveEnv = (sandbox: StoredSandbox): Promise<void> =>
+		new Promise((had, failed) => {
+			backend.updateEnv(sandbox.id, sandbox.env, had).then(had, (error: unknown) => {
+				if (unenforceable(error) || goneFrom(sandbox, error)) had();
+				else failed(error);
+			});
+		});
+
+	/**
+	 * Sends a sandbox (as just read) its egress as it is now, and its env where its host is behind on it, and records the
+	 * revision once its backend has taken both, which it may say before its answer: the rules are in force then, and the
+	 * rest is the host's to see to.
 	 * What its egress is made of is read after the sandbox, so the revision sent is never later than what was read with
 	 * it. A failure leaves `egressApplied` behind, for the sweep to send again, but one that says its machine is gone. (A
 	 * host that has it stopped takes it as it does a running one's.)
@@ -175,12 +200,24 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 		const updates = backend.policyUpdates;
 		if (updates === undefined) return;
 		const { egress } = await egressFor(sandbox.accountId, sandbox);
-		// One that can't be recorded now is once it is answered.
-		const early = () => void markApplied(sandbox.id, sandbox.egressRevision).then(taken, () => undefined);
+		const env = envBehind(sandbox) ? giveEnv(sandbox) : Promise.resolve();
+		// Its failure is thrown below, after the egress's own.
+		env.catch(() => undefined);
+		const mark = () => markApplied(sandbox.id, sandbox.egressRevision);
+		// Whether it was recorded early: one that couldn't be then is once it is answered.
+		let recorded = Promise.resolve(false);
+		const early = () => {
+			recorded = env.then(mark).then(
+				() => true,
+				() => false,
+			);
+			void recorded.then((done) => done && taken());
+		};
 		await updates.egress(sandbox.id, egress, sandbox.egressRevision, early).catch((error: unknown) => {
 			if (!goneFrom(sandbox, error)) throw error;
 		});
-		await markApplied(sandbox.id, sandbox.egressRevision);
+		await env;
+		if (!(await recorded)) await mark();
 	}
 
 	/** A send a host failed at is tried again soon, by the sweep: until then its sandbox runs on what it had. */
@@ -377,7 +414,11 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 		if (backend.policyUpdates !== undefined) for (const sandbox of sandboxes) void signing.push(sandbox);
 	};
 	const pushedEgress: EgressDelivery["pushedEgress"] = async (sandbox, how) => {
-		if (backend.policyUpdates === undefined) return sandbox;
+		if (backend.policyUpdates === undefined) {
+			// Its env is all such a backend (the stub) takes while it runs.
+			if (takesEgress(sandbox) && envBehind(sandbox)) await giveEnv(sandbox).catch(() => undefined);
+			return sandbox;
+		}
 		const signs = how?.signing === true;
 		const sent = egress.push(sandbox);
 		const signed = signs ? signing.push(sandbox).answered : undefined;

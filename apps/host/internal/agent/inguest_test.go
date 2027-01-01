@@ -7,6 +7,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -28,6 +29,9 @@ type slowGuest struct {
 	env      map[string]string
 	key      *proto.GitSigning
 	toldKey  string
+	// failEnv is how many writes of a guest's env file fail before they work, and envFile the last that did.
+	failEnv int
+	envFile string
 }
 
 func newSlowGuest() *slowGuest {
@@ -73,7 +77,29 @@ func (f *slowGuest) Exec(ctx context.Context, p proto.ExecParams, on func(string
 	if err := f.wait(ctx, string(stdin)); err != nil {
 		return proto.ExecResult{}, err
 	}
+	if slices.Contains(p.Argv, envWriteScript) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.failEnv > 0 {
+			f.failEnv--
+			return proto.ExecResult{ExitCode: 1, Stderr: "no space left on device"}, nil
+		}
+		f.envFile = string(stdin)
+	}
 	return f.lifecycleTier.Exec(ctx, p, on)
+}
+
+func (f *slowGuest) failEnvs(times int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failEnv = times
+}
+
+// toldEnv is a guest's env file, as last written.
+func (f *slowGuest) toldEnv() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.envFile
 }
 
 func (f *slowGuest) SetEnv(_ string, env map[string]string) error {
@@ -211,9 +237,9 @@ func TestNewRulesWaitForNothingInTheGuest(t *testing.T) {
 				t.Fatal("confirmed before the guest answered")
 			}
 			if certificates(tier, "sbx_1") != given {
-				// The first change's is done, and isn't what is in force by now: that is next, and nothing is confirmed.
-				tier.answers <- struct{}{}
-				soon(t, "what is in force", func() string { return <-tier.asked })
+				// The guest is given what is in force at once, whatever it was still at, and nothing is confirmed.
+				for soon(t, "what is in force", func() string { return <-tier.asked }) != certificates(tier, "sbx_1") {
+				}
 				if h.cas.Holds("sbx_1", given) {
 					t.Fatal("confirmed for certificates no longer in force")
 				}
@@ -301,7 +327,7 @@ func TestNoLifecycleChangeWaitsForTheGuest(t *testing.T) {
 func TestAHostThatRestartsFinishesWhatItWasDoingInAGuest(t *testing.T) {
 	for _, sentAgain := range []bool{false, true} {
 		h, tier, send := slowHost(t)
-		_ = send(proto.MethodEgress, rules(20, "a.example.com"))
+		first := send(proto.MethodEgress, rules(20, "a.example.com"))
 		<-tier.asked
 		next := newLifecycleHost(t, tier.lifecycleTier)
 		next.cfg, next.tiers, next.cas = h.cfg, h.tiers, egress.NewCAStore(h.cfg.Root+"/egress-ca")
@@ -318,6 +344,10 @@ func TestAHostThatRestartsFinishesWhatItWasDoingInAGuest(t *testing.T) {
 			next.finishInGuest("sbx_1", 0)
 		}
 		eventually(t, "the guest trusts what is in force", func() bool { return next.cas.Holds("sbx_1", certificates(tier, "sbx_1")) })
+		// The last run is at nothing by the time its directory goes.
+		if err := soon(t, "the last run's answer", func() error { return <-first }); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -403,20 +433,22 @@ func TestWhatIsCutOffIsToldAgain(t *testing.T) {
 		if err := soon(t, "the change", func() error { return <-change }); err != nil {
 			t.Fatal(err)
 		}
-		// Its env too, as the two are told together.
-		eventually(t, name+": told again", func() bool { return tier.execCount() == 1 })
-		eventually(t, name+": nothing left to tell", func() bool {
-			_, one := h.cutOff.Load("sbx_1")
-			_, two := h.cutOff.Load("sbx_2")
-			return !one && !two
-		})
+		for _, id := range []string{"sbx_1", "sbx_2"} {
+			if !tier.Has(id) {
+				continue
+			}
+			if again := soon(t, name+": "+id, func() string { return <-tier.asked }); again != "k" {
+				t.Fatalf("%s: told %q again", name, again)
+			}
+		}
+		eventually(t, name+": nothing left to tell", func() bool { return len(h.unfinished("sbx_1"))+len(h.unfinished("sbx_2")) == 0 })
 	}
 }
 
 // A guest that took its certificates is asked again, by the host itself, where that couldn't be recorded.
 func TestATrustThatCantBeRecordedIsMadeAgain(t *testing.T) {
-	defer func(d time.Duration) { trustAgain = d }(trustAgain)
-	trustAgain = 5 * time.Millisecond
+	defer func(d time.Duration) { tellAgain = d }(tellAgain)
+	tellAgain = 5 * time.Millisecond
 	h, tier, calls := slowHost(t)
 	answer := calls(proto.MethodEgress, rules(20, "a.example.com"))
 	<-tier.asked
@@ -437,8 +469,8 @@ func TestATrustThatCantBeRecordedIsMadeAgain(t *testing.T) {
 // A change is said to be taken once its rules are in force and only the guest is left, and not where nothing is. A guest that
 // then fails is given its certificates again by the host itself, until it takes them, with nothing sent again.
 func TestAChangeIsSaidToBeTakenBeforeItsGuestAnswers(t *testing.T) {
-	defer func(d time.Duration) { trustAgain = d }(trustAgain)
-	trustAgain = 5 * time.Millisecond
+	defer func(d time.Duration) { tellAgain = d }(tellAgain)
+	tellAgain = 5 * time.Millisecond
 	h, tier, _ := slowHost(t)
 	tier.failExecs = 2
 	change := func(p proto.ResumeParams) (<-chan string, <-chan error) {
@@ -471,5 +503,169 @@ func TestAChangeIsSaidToBeTakenBeforeItsGuestAnswers(t *testing.T) {
 	taken, answer = change(rules(30, "a.example.com"))
 	if err := <-answer; err != nil || len(taken) != 0 || tier.execCount() != 3 {
 		t.Fatalf("a change with nothing for its guest: %v, %d said, %d execs", err, len(taken), tier.execCount())
+	}
+}
+
+// Each thing a guest is still to be told is asked of it again until it has it, whatever became of the others: one that
+// fails neither loses its next try to another that worked, nor keeps another from being told.
+func TestEachThingAGuestIsToBeToldIsToldUntilItHasIt(t *testing.T) {
+	defer func(d time.Duration) { tellAgain = d }(tellAgain)
+	tellAgain = 5 * time.Millisecond
+	h, tier, send := slowHost(t)
+	h.envFetch = func(context.Context, string) (map[string]string, error) { return map[string]string{"A": "new"}, nil }
+	rulesSent := send(proto.MethodEgress, rules(20, "a.example.com"))
+	<-tier.asked
+	_ = send(proto.MethodEnv, proto.EnvParams{SandboxID: "sbx_1"})
+	_ = send(proto.MethodSigning, proto.SigningParams{SandboxID: "sbx_1", Signing: &proto.GitSigning{Format: "ssh", KeyID: "key", Version: 1}, Version: 1})
+	eventually(t, "all three left to tell", func() bool { return len(h.unfinished("sbx_1")) == 3 })
+	if err := soon(t, "a stop", func() error { return <-send(proto.MethodStop, proto.StopParams{SandboxID: "sbx_1"}) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-rulesSent; err != nil {
+		t.Fatal(err)
+	}
+	tier.failEnvs(2)
+	if err := <-send(proto.MethodResume, proto.ResumeParams{SandboxID: "sbx_1"}); err != nil {
+		t.Fatal(err)
+	}
+	tier.answer()
+	eventually(t, "the guest trusts what is in force", func() bool { return h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) })
+	eventually(t, "the guest has its env", func() bool { return strings.Contains(tier.toldEnv(), "new") && h.untold("sbx_1", toldEnv) == "" })
+}
+
+// An env and a signing key the host was telling a guest of as it stopped are told by the next run of the host, each for as
+// long as it fails and whether or not the other does, and then nothing is left of them. What is kept for that holds neither, and goes with the sandbox.
+func TestAHostThatRestartsTellsAGuestWhatItHadYetTo(t *testing.T) {
+	defer func(d time.Duration) { tellAgain = d }(tellAgain)
+	tellAgain = 5 * time.Millisecond
+	h, tier, send := slowHost(t)
+	h.envFetch = func(context.Context, string) (map[string]string, error) {
+		return map[string]string{"A": "kph_new"}, nil
+	}
+	_ = send(proto.MethodEnv, proto.EnvParams{SandboxID: "sbx_1"})
+	<-tier.asked
+	_ = send(proto.MethodSigning, proto.SigningParams{SandboxID: "sbx_1", Signing: &proto.GitSigning{Format: "ssh", KeyID: "key", PublicKey: "ssh-key", Version: 1}, Version: 1})
+	eventually(t, "both left to tell", func() bool { return len(h.unfinished("sbx_1")) == 2 })
+	kept := func() (files []string) {
+		left, err := os.ReadDir(h.cfg.Root + "/untold")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range left {
+			files = append(files, f.Name())
+			if raw, _ := os.ReadFile(h.cfg.Root + "/untold/" + f.Name()); strings.Contains(string(raw), "key") || strings.Contains(string(raw), "kph_") {
+				t.Fatalf("%s holds what was changed: %s", f.Name(), raw)
+			}
+		}
+		return files
+	}
+	if files := kept(); len(files) != 2 {
+		t.Fatalf("kept %v", files)
+	}
+
+	next := newLifecycleHost(t, tier.lifecycleTier)
+	next.cfg, next.tiers = h.cfg, h.tiers
+	// The last run is never answered, as if it had gone.
+	tier.mu.Lock()
+	tier.answers = make(chan struct{})
+	tier.mu.Unlock()
+	tier.answer()
+	tier.failEnvs(1_000_000)
+	next.finishInGuest("sbx_1", 0)
+	eventually(t, "the guest has its key", func() bool { return len(next.unfinished("sbx_1")) == 1 })
+	tier.failEnvs(0)
+	eventually(t, "the guest has its env", func() bool { return strings.Contains(tier.toldEnv(), "kph_new") })
+	eventually(t, "nothing left to tell", func() bool { left, _ := os.ReadDir(next.cfg.Root + "/untold"); return len(left) == 0 })
+
+	for _, what := range []string{toldEnv, toldSigning} {
+		if err := next.leaveUntold("sbx_1", what); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := call(t, next, proto.MethodDelete, proto.SandboxRef{SandboxID: "sbx_1"}); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := os.ReadDir(next.cfg.Root + "/untold"); err != nil || len(left) != 0 {
+		t.Fatalf("left of a deleted sandbox: %v (%v)", left, err)
+	}
+}
+
+// A change made while an earlier one is being told is told too, and is still to be until it has been.
+func TestAnEarlierChangeToldLeavesALaterOneToTell(t *testing.T) {
+	h, tier, send := slowHost(t)
+	value := "one"
+	h.envFetch = func(context.Context, string) (map[string]string, error) { return map[string]string{"A": value}, nil }
+	first := send(proto.MethodEnv, proto.EnvParams{SandboxID: "sbx_1"})
+	<-tier.asked
+	value = "two"
+	second := send(proto.MethodEnv, proto.EnvParams{SandboxID: "sbx_1"})
+	eventually(t, "the second on the host", func() bool { env, _ := tier.EnvOf("sbx_1"); return env["A"] == "two" })
+	tier.answers <- struct{}{}
+	if told := soon(t, "the second", func() string { return <-tier.asked }); !strings.Contains(told, "two") {
+		t.Fatalf("told %q next", told)
+	}
+	if h.untold("sbx_1", toldEnv) == "" {
+		t.Fatal("the first's telling was taken for the second's")
+	}
+	tier.answer()
+	for _, a := range []<-chan error{first, second} {
+		if err := soon(t, "an answer", func() error { return <-a }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if h.untold("sbx_1", toldEnv) != "" || !strings.Contains(tier.toldEnv(), "two") {
+		t.Fatalf("the guest has %q", tier.toldEnv())
+	}
+}
+
+// A guest at work on earlier certificates is given later ones at once, however often they change, and ends with the last,
+// which both the earlier change's caller and the later's are answered by. A change that brings none ends nothing, nor does
+// any change what the guest is told of something else.
+func TestLaterCertificatesDontWaitForEarlierOnes(t *testing.T) {
+	h, tier, send := slowHost(t)
+	answers := []<-chan error{send(proto.MethodEgress, rules(20, "a.example.com"))}
+	<-tier.asked
+	for i := range int64(5) {
+		answers = append(answers, send(proto.MethodEgress, rules(30+i, string('b'+rune(i))+".example.com")))
+		given := soon(t, "the later certificates", func() string { return <-tier.asked })
+		if given != certificates(tier, "sbx_1") || tier.atOnce() != 1 {
+			t.Fatalf("given other certificates than those in force, by %d at once", tier.atOnce())
+		}
+	}
+	deny := rules(50, "f.example.com")
+	deny.Egress.Grants = []proto.Grant{{Action: "deny", Host: "evil.example", Rule: "deny evil.example"}}
+	answers = append(answers, send(proto.MethodEgress, deny))
+	eventually(t, "the rule in force", func() bool { e, _ := tier.EgressOf("sbx_1"); return e.Revision == 50 })
+	select {
+	case <-tier.asked:
+		t.Fatal("the guest was asked again for the certificates it was at")
+	case <-time.After(50 * time.Millisecond):
+	}
+	tier.answer()
+	for _, a := range answers {
+		if err := soon(t, "an answer", func() error { return <-a }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) || tier.execCount() != 1 {
+		t.Fatalf("confirmed: %v, after %d that ran to their end", h.cas.Holds("sbx_1", certificates(tier, "sbx_1")), tier.execCount())
+	}
+
+	h, tier, send = slowHost(t)
+	h.envFetch = func(context.Context, string) (map[string]string, error) { return map[string]string{"A": "new"}, nil }
+	env := send(proto.MethodEnv, proto.EnvParams{SandboxID: "sbx_1"})
+	<-tier.asked
+	changed := send(proto.MethodEgress, rules(20, "a.example.com"))
+	eventually(t, "the certificates in force", func() bool { return certificates(tier, "sbx_1") != "" })
+	select {
+	case <-tier.asked:
+		t.Fatal("new certificates ended the writing of an env")
+	case <-time.After(50 * time.Millisecond):
+	}
+	tier.answer()
+	for _, a := range []<-chan error{env, changed} {
+		if err := soon(t, "an answer", func() error { return <-a }); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
