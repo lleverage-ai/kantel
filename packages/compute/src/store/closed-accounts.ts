@@ -27,6 +27,8 @@ const HELD = {
 	webhooks: "accountId",
 	deliveries: "accountId",
 	joinTokens: "accountId",
+	invites: "accountId",
+	fileUrls: "accountId",
 	sandboxSamples: "accountId",
 	githubRunners: "accountId",
 	githubRunnerJobs: "accountId",

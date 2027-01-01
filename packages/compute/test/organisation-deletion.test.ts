@@ -269,14 +269,16 @@ describe.each(STORES)("deleting an organisation, stored in $name", sqlTimeout, (
 	it("clears in its last pass what writes already under way stored after its first, and isn't done until it has", async () => {
 		const { store, clock, account, tom, gateway } = await setup();
 		await tom.deleteOrganisation(account);
-		await store.invites.put({
-			id: "inv_late",
-			accountId: account,
-			role: "owner",
-			codeHash: "late",
-			expiresAt: clock.now + 1e9,
-			createdAt: clock.now,
-		});
+		await landLate(store, account, () =>
+			store.invites.put({
+				id: "inv_late",
+				accountId: account,
+				role: "owner",
+				codeHash: "late",
+				expiresAt: clock.now + 1e9,
+				createdAt: clock.now,
+			}),
+		);
 		await store.members.put({
 			id: `${account}:usr_ann`,
 			accountId: account,
