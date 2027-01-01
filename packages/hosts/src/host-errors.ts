@@ -24,6 +24,17 @@ export function unanswered(error: unknown): boolean {
 	return typeof error === "object" && error !== null && unansweredErrors.has(error);
 }
 
+/**
+ * A failure of this gateway's own (its store's, say) once a host had answered: the host's answer isn't undone by it, so
+ * it is settled from what the host has, as one never answered is (`unanswered`).
+ */
+export function answerLost(error: unknown): KantelError {
+	const why = error instanceof Error ? error.message : String(error);
+	const lost = new KantelError("unavailable", `Its host answered, but that couldn't be recorded (${why})`);
+	unansweredErrors.add(lost);
+	return lost;
+}
+
 /** Kantel's errors for host calls whose host wasn't there to answer (`HostCallError.disconnected`). */
 const awayErrors = new WeakSet<object>();
 

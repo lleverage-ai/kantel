@@ -2,12 +2,19 @@
  * A sandbox made a microVM, or moved to another host, by the hosts service: what each is asked with, and its placement
  * once done. It needs that service, how settings and placements are said, and the ports a move ends, and keeps nothing.
  */
-import type { BackendScheduler, Placement, SandboxBackend, UpgradedPlacement } from "@kantel/compute";
-import { KantelError } from "@kantel/contracts";
+import {
+	type BackendScheduler,
+	type Placement,
+	type SandboxBackend,
+	type UpgradedPlacement,
+	upgradeOutcomeUnknown,
+} from "@kantel/compute";
+import { isKantelError, KantelError } from "@kantel/contracts";
 import { type BackendCalls, mayUse } from "./backend-calls.ts";
 import type { BackendPlacements } from "./backend-placements.ts";
 import { type BackendSettings, mountsOf } from "./backend-settings.ts";
 import { onHostRef } from "./backend-snapshots.ts";
+import { unanswered } from "./host-errors.ts";
 import { mountHandoff } from "./mount-handoff.ts";
 import type { PortRouter } from "./ports.ts";
 import type { HostsService } from "./service.ts";
@@ -29,6 +36,12 @@ export function createBackendMoves(options: BackendMovesOptions): BackendMoves {
 	const { tierOf } = options.calls;
 	const { egressOf } = options.settings;
 	const { placed } = options.placements;
+
+	/** The placement of an upgrade or move that is done: where it can't be read now, its settling reads it again. */
+	const placedOnce: BackendPlacements["placed"] = (...answered) =>
+		placed(...answered).catch((error: unknown) => {
+			throw isKantelError(error) && unanswered(error) ? upgradeOutcomeUnknown(error.message) : error;
+		});
 
 	return {
 		// On its own host where it can (the files never leave it), else on another the files are moved to.
@@ -60,7 +73,7 @@ export function createBackendMoves(options: BackendMovesOptions): BackendMoves {
 				...(spec.signingVersion === undefined ? {} : { signingVersion: spec.signingVersion }),
 				operationId,
 			});
-			return { ...(await placed(sandboxId, sandbox, hostId, known)), path, files, bytes };
+			return { ...(await placedOnce(sandboxId, sandbox, hostId, known)), path, files, bytes };
 		},
 		async settleUpgrade(sandboxId, operationId) {
 			const outcome = await hosts.sandboxes.settleUpgrade(sandboxId, operationId);
@@ -114,7 +127,7 @@ export function createBackendMoves(options: BackendMovesOptions): BackendMoves {
 						};
 					},
 				});
-				return placed(sandboxId, sandbox, hostId, known);
+				return placedOnce(sandboxId, sandbox, hostId, known);
 			},
 			async plan(sandboxId, spec) {
 				const { tier } = await tierOf(sandboxId);

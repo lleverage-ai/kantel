@@ -6,7 +6,14 @@
 import type { computeSchema } from "@kantel/api";
 import { KantelError, placementError } from "@kantel/contracts";
 import type { Principal } from "./auth.ts";
-import type { BootOptions, Placement, SandboxBackend, SandboxSpec, SandboxTemplateBoot } from "./backend.ts";
+import {
+	type BootOptions,
+	isStartedCold,
+	type Placement,
+	type SandboxBackend,
+	type SandboxSpec,
+	type SandboxTemplateBoot,
+} from "./backend.ts";
 import { placedBase } from "./base-status.ts";
 import {
 	failedBootOutcome,
@@ -494,7 +501,10 @@ export function createBoots(options: BootsOptions): Boots {
 		try {
 			result = await publishOnceSent(machine, written);
 		} catch (error) {
-			if (!(error instanceof KantelError && error.code === "not_found")) throw error;
+			if (!(error instanceof KantelError && error.code === "not_found")) {
+				if (placement.bootedCold === true) await keepLetGo(began);
+				throw error;
+			}
 			result = { lost: undefined };
 		}
 		if (result === undefined) return undefined;
@@ -512,8 +522,23 @@ export function createBoots(options: BootsOptions): Boots {
 		return moved;
 	}
 
+	/**
+	 * Keeps, on a boot its host answered and the sweep is to settle, that its machine was booted from its disk, so the
+	 * commands of the memory it had end as it is settled: a host that stamps no boots (`Placement.bootedAt`) said so only
+	 * in that answer.
+	 */
+	const keepLetGo = (began: StoredSandbox) =>
+		patchSandbox(began.id, (current) => {
+			if (!sameAttempt(began, current) || current.state !== "starting" || current.memoryDropping !== undefined) {
+				return undefined;
+			}
+			const memoryDropping = memoryLetGo(current, { bootedCold: true });
+			return memoryDropping === undefined ? undefined : { ...current, memoryDropping };
+		}).catch(() => undefined);
+
 	/** Leaves the sandbox of a boot that failed as `failedBootOutcome` says, and answers it where that is in `error`. */
 	async function bootFailed(began: StoredSandbox, error: unknown): Promise<StoredSandbox | undefined> {
+		if (isStartedCold(error)) await keepLetGo(began);
 		const failed = await fail(
 			began.id,
 			error,

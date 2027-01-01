@@ -3,7 +3,9 @@
  * mounts and disks, and its health. It needs the hosts service, and keeps nothing.
  */
 import type { BackendStickyDiskStatus, Placement } from "@kantel/compute";
+import { isKantelError } from "@kantel/contracts";
 import { isolateRuntime, parseMountStatuses, parseMountsAt, parseStartPhases } from "./facts.ts";
+import { answerLost } from "./host-errors.ts";
 import type { SandboxPlacement } from "./placing.ts";
 import type { PortRouter } from "./ports.ts";
 import {
@@ -66,6 +68,11 @@ const stickyStatuses = (statuses: readonly HostStickyDiskStatus[]): BackendStick
 			...(typeof status.reason === "string" ? { reason: status.reason } : {}),
 		}));
 
+/** A host the registry has none of says nothing of itself. */
+const noHost = (error: unknown): undefined => {
+	if (!isKantelError(error, "not_found")) throw error;
+};
+
 export interface BackendPlacementsOptions {
 	readonly hosts: Pick<HostsService, "get" | "sandboxes">;
 	/** Serves exposed ports on the gateway's wildcard name; without it, microVMs expose none. */
@@ -73,7 +80,10 @@ export interface BackendPlacementsOptions {
 }
 
 export interface BackendPlacements {
-	/** The placement the compute API records, from what the registry answered with the sandbox (`known`). */
+	/**
+	 * The placement the compute API records, from what the registry answered with the sandbox (`known`). Where what it
+	 * also reads can't be read, it rejects with `answerLost`'s, never answering a placement without it.
+	 */
 	placed(
 		sandboxId: string,
 		sandbox: HostSandbox,
@@ -103,12 +113,15 @@ export function createBackendPlacements(options: BackendPlacementsOptions): Back
 		known: Omit<SandboxPlacement, "sandbox" | "hostId"> = {},
 	): Promise<Placement> {
 		const stamped = isStamp(sandbox.healthAt);
-		// The host is read for its nested virtualisation, when not known, and for whether it stamps exits.
+		// The host is read for its nested virtualisation, when not known, and for whether it stamps exits. Never published
+		// without either for a read that failed: a run with no stamp can't tell a later boot's memory from its own.
 		const readsHost = known.nestedVirtualisation === undefined || (sandbox.state === "running" && stamped);
 		const [placement, host] = await Promise.all([
 			known.placement ?? hosts.sandboxes.placement(sandboxId),
-			readsHost ? hosts.get(hostId, { allocations: false }).catch(() => undefined) : undefined,
-		]);
+			readsHost ? hosts.get(hostId, { allocations: false }).catch(noHost) : undefined,
+		]).catch((error: unknown) => {
+			throw answerLost(error);
+		});
 		const nested = known.nestedVirtualisation ?? host?.nestedVirtualisation;
 		const tier = placement?.tier ?? (sandbox.tier as SandboxTier);
 		const startup = parseStartPhases(sandbox.phases);

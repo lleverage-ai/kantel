@@ -8,7 +8,7 @@ import { DISK_COPY_TIMEOUT_MS, type OnHost, TEMPLATE_BUILD_TIMEOUT_MS } from "./
 import type { LinkedCompute, PoolPlacement } from "./compute-link.ts";
 import { storedFacts } from "./facts.ts";
 import type { ReliableHub } from "./host-calls.ts";
-import { takenErrors, unanswered, unansweredErrors } from "./host-errors.ts";
+import { answerLost, takenErrors, unanswered, unansweredErrors } from "./host-errors.ts";
 import type { HostRoom } from "./host-room.ts";
 import { shortId } from "./ids.ts";
 import { deletionOf, type LeftCopies, orphanOf } from "./left-copies.ts";
@@ -212,7 +212,20 @@ export function createPlacing(options: PlacingOptions): Placing {
 	 * copy it made is recorded fenced on its host (`fenceOrphan`), so its fence deletes it, now or when the host is back,
 	 * on any gateway (LLE-19700).
 	 */
-	const settleAdmitted = async (
+	const settleAdmitted = async (...made: Parameters<typeof recordAdmitted>): Promise<PlacementRecord> => {
+		try {
+			return await recordAdmitted(...made);
+		} catch (error) {
+			if (lateErrors.has(error as object)) throw error;
+			// Not recorded: its host has what it made, so its placement stays as it was admitted, for the host's event, its
+			// next hello or the sandbox's settling to write.
+			const lost = answerLost(error);
+			lateErrors.add(lost);
+			throw lost;
+		}
+	};
+
+	const recordAdmitted = async (
 		admitted: PlacementRecord,
 		sandbox: HostSandbox,
 		host: HostRecord | undefined,

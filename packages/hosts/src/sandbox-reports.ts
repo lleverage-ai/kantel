@@ -65,16 +65,16 @@ export interface SandboxReports {
 	): Promise<{ readonly held: Map<string, HostSandbox>; readonly leftovers: ReadonlySet<string> }>;
 	onEvent(hostId: string, event: HostEvent): void;
 	/**
-	 * Asks a placement's host what it has of its sandbox now, and records it on that placement: `none` where it has none,
-	 * or is revoked and never says, and the placement is `lost`. `unsure`, recording nothing, where the placement has
-	 * changed since it was read as given (a newer report than this answer, or another attempt's), and where a host that
-	 * can't say what it is still making (`HOST_FEATURES.making`) has none before `noneFrom`. Rejects while the host can't
-	 * be asked.
+	 * Asks a placement's host what it has of its sandbox now, and records it on that placement, answered as it is then (the
+	 * size its host made, where that isn't the one admitted): `none` where it has none, or is revoked and never says, and
+	 * the placement is `lost`. `unsure`, recording nothing, where the placement has changed since it was read as given (a
+	 * newer report than this answer, or another attempt's), and where a host that can't say what it is still making
+	 * (`HOST_FEATURES.making`) has none before `noneFrom`. Rejects while the host can't be asked.
 	 */
 	ask(
 		placement: PlacementRecord,
 		options?: { readonly timeoutMs?: number; readonly noneFrom?: number },
-	): Promise<HostSandbox | "none" | "unsure">;
+	): Promise<{ readonly sandbox: HostSandbox; readonly placement: PlacementRecord } | "none" | "unsure">;
 	/** Follows what the host's hello said it was still making. */
 	onWelcomed(hostId: string): void;
 	/** Settles once the events of a sandbox that have come here are applied to its placement. */
@@ -161,18 +161,18 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 		) {
 			return "unsure";
 		}
-		let current = false;
+		let recorded: PlacementRecord | undefined;
 		await store.updatePlacement(sandboxId, (latest) => {
-			current =
+			const current =
 				samePlacement(latest, placement) &&
 				latest.updatedAt === placement.updatedAt &&
 				latest.state === placement.state &&
 				latest.fenced === undefined;
-			if (!current) return undefined;
-			const next = asReported(latest, sandbox ?? { state: "lost" }, host, askedAt);
-			return next === latest ? undefined : next;
+			recorded = current ? asReported(latest, sandbox ?? { state: "lost" }, host, askedAt) : undefined;
+			return recorded === latest ? undefined : recorded;
 		});
-		return current ? (sandbox ?? "none") : "unsure";
+		if (recorded === undefined) return "unsure";
+		return sandbox === undefined ? "none" : { sandbox, placement: recorded };
 	};
 
 	/** What each host's hello named that was made for a placement gone since, deleted once it is welcomed. */

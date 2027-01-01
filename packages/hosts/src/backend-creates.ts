@@ -372,8 +372,8 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 	}
 
 	/**
-	 * A create or fork its host was sent and never answered may have been made there, so it is settled from what the host
-	 * says (`settleCreate`), never failed on a guess.
+	 * A create or fork its host was sent and never answered, or whose answer couldn't be recorded, may have been made
+	 * there, so it is settled from what the host says (`settleCreate`), never failed on a guess.
 	 */
 	async function settledLater<T>(make: () => Promise<T>): Promise<T> {
 		try {
@@ -419,27 +419,26 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 			});
 		},
 		async settleCreate(sandboxId, attempt, { lastAt, gone }): Promise<CreateOutcome> {
-			const placement = await hosts.sandboxes.placement(sandboxId);
+			const found = await hosts.sandboxes.placement(sandboxId);
 			// Word on this attempt only: its placement, admitted for it, never another attempt's (a previous one, lost or
 			// ended). One that names none is a first attempt's, by a gateway from before forks said theirs.
-			if (placement === undefined || (placement.attempt ?? 0) !== attempt) return { state: "unplaced" };
+			if (found === undefined || (found.attempt ?? 0) !== attempt) return { state: "unplaced" };
 			// Lost with its host (`BackendScheduler.fence`): the loss settles it, never a retry or a fail here.
-			if (placement.fenced !== undefined) return { state: "pending" };
-			const reportedAt = placement.updatedAt;
+			if (found.fenced !== undefined) return { state: "pending" };
+			const reportedAt = found.updatedAt;
 			// Its host hasn't said, or said it had none (`lost`) before its gateway was last at it, which says nothing of what
 			// the gateway has asked of the host since: that gateway may be waiting for its answer.
-			const unsaid = placement.state === "starting" || placement.state === "lost";
-			const said = placement.state === "lost" && reportedAt > lastAt;
+			const unsaid = found.state === "starting" || found.state === "lost";
+			const said = found.state === "lost" && reportedAt > lastAt;
 			if (unsaid && !said && !gone) return { state: "pending" };
 			// As the host has it now, never on its earlier word that it had none. One that can't say what it is making may be
 			// at it for a while yet, unless it said hello without it since and ends its calls with their link (no `operations`).
-			const over = said && !(await featuresOf(placement.hostId)).includes(HOST_FEATURES.operations);
-			const sandbox = await hosts.sandboxes.ask(
-				placement,
-				unsaid && !over ? { noneFrom: lastAt + HOST_UNASKED_MS } : {},
-			);
-			if (sandbox === "none") return { state: "lost", reason: CREATE_LOST, reportedAt };
-			if (sandbox === "unsure" || sandbox.state === "starting") return { state: "pending" };
+			const over = said && !(await featuresOf(found.hostId)).includes(HOST_FEATURES.operations);
+			const answer = await hosts.sandboxes.ask(found, unsaid && !over ? { noneFrom: lastAt + HOST_UNASKED_MS } : {});
+			if (answer === "none") return { state: "lost", reason: CREATE_LOST, reportedAt };
+			if (answer === "unsure" || answer.sandbox.state === "starting") return { state: "pending" };
+			// Of the size its host made, which its admission didn't know.
+			const { sandbox, placement } = answer;
 			const templateOutcome =
 				placement.templateBootedFresh === true ||
 				(placement.templateSnapshotId !== undefined && sandbox.source === "boot")
@@ -479,8 +478,8 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 				const mounts = mountsOf(target.mounts);
 				const microvmFork = sourceTier === "microvm" && target.type === "microvm";
 				const revised = target.egressRevision === undefined ? {} : { revision: target.egressRevision };
-				const { sandbox, hostId, ...known } = await settledLater(() =>
-					hosts.sandboxes.fork(source.sandboxId, {
+				const fork = async () => {
+					const { sandbox, hostId, ...known } = await hosts.sandboxes.fork(source.sandboxId, {
 						newId: target.sandboxId,
 						// Its source may be stopped by the time its host is asked, and have only an older snapshot there.
 						live: true,
@@ -501,9 +500,10 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 						...(mounts === undefined ? {} : { mounts }),
 						// Admitted on its source's host only while that host is in the fork's pool.
 						...(target.poolId === undefined ? {} : { poolId: target.poolId }),
-					}),
-				);
-				out.push(await placed(target.sandboxId, sandbox, hostId, known));
+					});
+					return placed(target.sandboxId, sandbox, hostId, known);
+				};
+				out.push(await settledLater(fork));
 			}
 			return out;
 		},

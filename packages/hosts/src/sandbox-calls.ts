@@ -54,8 +54,8 @@ export function createSandboxCalls({
 				const host = size === undefined || size === placed.size ? undefined : await store.getHost(placed.hostId);
 				await applyReport(placed, tier ?? placed.tier, { state, size }, host);
 			};
-			// What a host says of a stop is the answer whether or not its placement could be written too: the host's event
-			// writes it as well, or its next hello.
+			// What a host says is the answer whether or not its placement could be written too: the host's event writes it as
+			// well, or its next hello.
 			const unwritten = () => undefined;
 			let result: T;
 			try {
@@ -67,7 +67,8 @@ export function createSandboxCalls({
 			}
 			const said = (result ?? {}) as { [field in "id" | "state" | "size" | "tier"]?: unknown };
 			if (method === HostMethods.stop) await applied("stopped", said).catch(unwritten);
-			else if (typeof said.state === "string" && said.id === sandboxId) await applied(said.state, said);
+			else if (typeof said.state === "string" && said.id === sandboxId)
+				await applied(said.state, said).catch(unwritten);
 			return result;
 		},
 		async openPort(sandboxId, port, sink) {
