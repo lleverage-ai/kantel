@@ -4,7 +4,8 @@
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { INVITE_EMAIL_MAX_LENGTH, KantelError, normaliseEmail } from "@kantel/contracts";
-import { type AccountDeletion, DELETION_LEASE_MS, ORGANISATION_NOT_EMPTY } from "./account-deletion.ts";
+import type { AccountDeletion } from "./account-deletion.ts";
+import { DELETION_LEASE_MS } from "./account-deletion-outcomes.ts";
 import type { AccountFence } from "./account-fence.ts";
 import {
 	type Acting,
@@ -22,6 +23,7 @@ import {
 import type { Idempotency } from "./idempotency.ts";
 import type { Makers } from "./makers.ts";
 import { isPlaceholderName, personName } from "./names.ts";
+import { ORGANISATION_NOT_EMPTY } from "./organisation-deletion.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import type { AnyOf, Collection, ComputeStore, CountedAccount, StoredAccount, StoredInvite } from "./store.ts";

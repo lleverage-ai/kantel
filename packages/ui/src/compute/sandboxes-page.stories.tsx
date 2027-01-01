@@ -345,7 +345,7 @@ export const Hosted: Story = () => <Scenario hosting="hosted" />;
 export const Personal: Story = () => <Scenario personal />;
 
 /**
- * Sandboxes on an outdated base image: api-server's has security fixes waiting (red), render-farm's doesn't (amber).
+ * Sandboxes on an outdated base image: api-server's has security fixes waiting, render-farm's doesn't.
  * Each badge's tooltip has the versions; ⋯ has Restart on latest base.
  */
 export const BaseOutdated: Story = () => <Scenario />;
