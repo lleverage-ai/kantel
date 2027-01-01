@@ -103,6 +103,12 @@ export type BackendSnapshots = Pick<
 export function createBackendSnapshots({ hosts, calls, warn }: BackendSnapshotsOptions): BackendSnapshots {
 	const { call, featuresOf, tierOf } = calls;
 
+	/** A call of a snapshot's host, whose refusal is the caller's answer: a path that isn't there, or is no file. */
+	const ask = <T>(hostId: string, method: string, params: object): Promise<T> =>
+		hosts.hub.call<T>(hostId, method, params).catch((error: unknown) => {
+			throw kantelErrorFromHost(error);
+		});
+
 	return {
 		async takeSnapshot(sandboxId, options): Promise<TakenSnapshot> {
 			const { hostId } = await tierOf(sandboxId);
@@ -167,11 +173,11 @@ export function createBackendSnapshots({ hosts, calls, warn }: BackendSnapshotsO
 		},
 		async listSnapshotFiles(ref, path, page) {
 			const { hostId, snapshotId: id } = onHostRef(ref);
-			return fileList(await hosts.hub.call<HostFileList>(hostId, "snapshot.tree", { snapshotId: id, path, ...page }));
+			return fileList(await ask<HostFileList>(hostId, "snapshot.tree", { snapshotId: id, path, ...page }));
 		},
 		async readSnapshotFile(ref, path) {
 			const { hostId, snapshotId: id } = onHostRef(ref);
-			const { data } = await hosts.hub.call<{ data: string }>(hostId, "snapshot.read", { snapshotId: id, path });
+			const { data } = await ask<{ data: string }>(hostId, "snapshot.read", { snapshotId: id, path });
 			return fromBase64(data);
 		},
 		async deleteSnapshot(ref) {
