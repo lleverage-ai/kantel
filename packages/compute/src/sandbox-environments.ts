@@ -22,7 +22,7 @@ import {
 	shadowedOf,
 	signingVersionOf,
 } from "./environment-resolution.ts";
-import { type AuthorisedRepos, type EnvironmentSetup, pendingWithout, workFor } from "./environment-setup.ts";
+import { type EnvironmentSetup, pendingWithout, workFor } from "./environment-setup.ts";
 import type { Events } from "./events.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
@@ -54,7 +54,6 @@ export interface SandboxEnvironmentsOptions {
 		Egress,
 		| "environmentsOf"
 		| "hasPendingSigning"
-		| "onceHeld"
 		| "pushedEgress"
 		| "pushSecrets"
 		| "requireEnforcing"
@@ -89,7 +88,7 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 	const { keepGoing, track } = options.work;
 	const { later, patchSandbox } = options.records;
 	const { sandboxFor } = options.access;
-	const { environmentsOf, hasPendingSigning, onceHeld, resolved } = options.egress;
+	const { environmentsOf, hasPendingSigning, resolved } = options.egress;
 	const { pushedEgress, pushSecrets, requireEnforcing, requireSigningCapable } = options.egress;
 	const { environmentIn } = options.environments;
 
@@ -224,8 +223,15 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 			// Pending until a set-up has done it, running or not: if a stop gets there first, its next start does it.
 			const kept =
 				"detached" in how ? pendingWithout(current, how.detached).pendingProvision : current.pendingProvision;
-			const pending = [...(kept ?? []), ...work];
-			const revision = later(current.egressRevision);
+			// Past its start too, by whichever gateway's clock: the sweep looks for clones that wait by that.
+			const revision = later(Math.max(current.egressRevision ?? 0, current.startedAt ?? 0));
+			// Its repositories once its host has the rules it is given here, as a private one is cloned with a credential they
+			// carry: those this call read, which the caller (who may run commands) authorised, by any gateway.
+			const waits =
+				attached === undefined || current.state !== "running"
+					? {}
+					: { waits: { revision, startedAt: current.startedAt, repos: attached.repos } };
+			const pending = [...(kept ?? []), ...work.map((item) => (item.kind === "repos" ? { ...item, ...waits } : item))];
 			return {
 				...current,
 				...environmentFields(environments.map((environment) => environment.id)),
@@ -281,20 +287,11 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 			},
 		}).catch(() => undefined);
 		pushSecrets([done]);
-		if (attached !== undefined && done.state === "running" && !gone && work.length > 0) {
-			const setUp = (authorised: readonly AuthorisedRepos[], trusted = true) =>
-				keepGoing(
-					track([done.id], () => provision(done.id, authorised, { trusted })),
-					"provision",
-				);
-			if (work.some(({ kind }) => kind !== "repos")) setUp([]);
-			// Its repositories once its host has the rules it was just given, as a private one is cloned with a credential
-			// they carry: as this call read them, which the caller (who may run commands) authorised.
-			const { id, repos } = attached;
-			for (const item of done.pendingProvision ?? []) {
-				if (item.kind !== "repos" || item.environmentId !== id) continue;
-				onceHeld(done, (trusted) => setUp([{ id, repos, workId: item.id }], trusted));
-			}
+		if (done.state === "running" && !gone && work.some(({ kind }) => kind !== "repos")) {
+			keepGoing(
+				track([done.id], () => provision(done.id, [])),
+				"provision",
+			);
 		}
 		const pushed = pushedEgress(done, { signing: signingTouched });
 		return sandboxEnvironmentsView(await pushed);

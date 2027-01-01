@@ -8,6 +8,7 @@ import type { SandboxBackend } from "./backend.ts";
 import { NEVER, type SandboxDue, SWEEP_AGAIN_MS, sandboxDue, soonestWake } from "./due.ts";
 import type { ComputeServiceOptions } from "./service-types.ts";
 import { type StoredSandbox, type SweepSandboxSummary, sweepSummaryOf } from "./store.ts";
+import { waitingDue } from "./waiting-clones.ts";
 import type { WatchedStore } from "./watched-store.ts";
 
 export interface WakesOptions extends Pick<ComputeServiceOptions, "wakeAt"> {
@@ -42,7 +43,8 @@ export function createWakes(options: WakesOptions): Wakes {
 	 */
 	function wakeForSandbox(sandbox: StoredSandbox): void {
 		if (options.wakeAt === undefined) return;
-		wakeLater(soonestWake(Object.values(dueOf(sweepSummaryOf(sandbox))), SWEEP_AGAIN_MS, now()));
+		const owed = [...Object.values(dueOf(sweepSummaryOf(sandbox))), waitingDue(sandbox)];
+		wakeLater(soonestWake(owed, SWEEP_AGAIN_MS, now()));
 	}
 
 	/** Asks for a wake at `at`, if there is one to ask for, without waiting for it. */

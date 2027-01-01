@@ -73,6 +73,17 @@ export interface ProvisionWork {
 	readonly kind: "files" | "repos" | "paths";
 	readonly environmentId?: string;
 	readonly paths?: readonly string[];
+	/**
+	 * `repos` given to a running sandbox: cloned once its host has its rules as of `revision`, which a private one's
+	 * credential needs, by whichever gateway finds that first, and only in the run begun at `startedAt` (`waiting-clones.ts`).
+	 * `repos`: those the caller who gave it, who may run commands, authorised. `claim`: the set-up making them, and until when.
+	 */
+	readonly waits?: {
+		readonly revision: number;
+		readonly startedAt?: number;
+		readonly repos: readonly computeSchema.EnvironmentRepo[];
+		readonly claim?: { readonly by: string; readonly until: number };
+	};
 }
 
 /**

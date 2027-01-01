@@ -75,7 +75,7 @@ changes nothing, and the file beside it carries out what it says.
 | Files, processes, ports, SSH, desktop, browser | `guest-calls.ts` | `guest-calls.ts`, `file-urls.ts` |
 | Snapshots | `snapshot-outcomes.ts`, `snapshot-copies.ts`, `snapshot-expiry.ts` | `snapshots.ts` |
 | Egress and Git signing | `egress-resolution.ts`, `egress-enforcement.ts`, `egress-delivery.ts` | `egress-routes.ts`, `proxy-settings.ts` |
-| Environments | `environment-resolution.ts`, `environment-forms.ts`, `environment-setup.ts` | `environment-routes.ts`, `environment-contents.ts`, `environment-git-signing.ts`, `sandbox-environments.ts` |
+| Environments | `environment-resolution.ts`, `environment-forms.ts`, `environment-setup.ts`, `waiting-clones.ts` | `environment-routes.ts`, `environment-contents.ts`, `environment-git-signing.ts`, `sandbox-environments.ts` |
 | Hosts | `host-eligibility.ts`, `host-access.ts`, `host-registry.ts` | `host-admin.ts`, `evacuations.ts` |
 | What hosts report and ask | `host-reports.ts`, `host-answers.ts` | none: over the host's link |
 | Pools | `placement-pools.ts`, `host-pool-moves.ts` | `pools.ts` |
