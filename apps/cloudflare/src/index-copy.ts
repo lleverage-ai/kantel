@@ -213,8 +213,8 @@ export function createIndexCopier(
 				// One written since the copy began is there already, as it is now.
 				if (end !== undefined)
 					run(
-						`INSERT INTO ${NEXT} (rowid, ${COLUMNS.join(", ")}) SELECT rowid, ${COLUMNS.join(", ")} FROM ${LIVE}
-							WHERE rowid > ? AND rowid <= ? ORDER BY rowid ON CONFLICT (rowid) DO NOTHING`,
+						`INSERT OR REPLACE INTO ${NEXT} (rowid, ${COLUMNS.join(", ")}) SELECT rowid, ${COLUMNS.join(", ")} FROM ${LIVE}
+							WHERE rowid > ? AND rowid <= ? ORDER BY rowid`,
 						after,
 						end,
 					);

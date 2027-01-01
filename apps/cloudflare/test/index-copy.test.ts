@@ -73,6 +73,9 @@ function object() {
 	return { db, storage, driver, reset: () => db.exec("ROLLBACK; BEGIN") };
 }
 
+const LEAVES = `UPDATE OR REPLACE compute_api_records SET kind = 'departures', version = 1,
+	seq = (SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = 'departures')
+	WHERE kind = 'events' AND id = ? RETURNING id`;
 const ROWS = "SELECT rowid, kind, id, seq, version, data FROM compute_api_records ORDER BY rowid";
 
 describe("copying a large compute store to its new indexes", () => {
@@ -125,6 +128,11 @@ describe("copying a large compute store to its new indexes", () => {
 			await same((of) => of[kind].put(put));
 			await same((of) => of[kind].update(changed, (from) => ({ ...from, state })));
 			await same((of) => of.events.delete(gone));
+			// As a member leaves (`OwnerWrites`): the record's row becomes one of another kind, over an earlier one's, whose row
+			// goes without a trigger hearing of it. Made again between, as one who joins again is, in a newer row.
+			const member = item(`old_${4 * (1 + Math.floor(random() * 6))}`);
+			await same((of) => of.events.insert(member));
+			await same((of) => of.driver.query(LEAVES, [member.id]));
 			// The newest of all, whose `rowid` the next one takes.
 			if (made % 3 === 0) await same((of) => of[kind].delete(added.id));
 		};
@@ -204,6 +212,29 @@ describe("copying a large compute store to its new indexes", () => {
 		await store.writes();
 		const [after, twin] = store.records();
 		expect(after).toEqual(twin);
+	});
+
+	it("goes on past a row that took an earlier one's place, which was copied, before it was itself", async () => {
+		const store = await stores();
+		const row =
+			"INSERT INTO compute_api_records (rowid, kind, id, seq, version, data) VALUES (?, ?, 'mbr', 999, 1, '{}')";
+		await store.driver.query(row, [0, "departures"]);
+		await store.driver.query(row, [59_999, "events"]);
+		await finish(
+			alarm(store, {
+				onPart: async () => {
+					const { stage, after = -1 } = (store.storage.kv.get("kantel:index-copy") ?? {}) as {
+						stage?: string;
+						after?: number;
+					};
+					if (stage === "copy" && after >= 0) await store.driver.query(LEAVES, ["mbr"]);
+				},
+			}),
+		);
+		expect(tables(store)).toEqual(DONE);
+		expect(store.db.prepare("SELECT rowid, kind FROM compute_api_records WHERE id = 'mbr'").all()).toEqual([
+			{ rowid: 59_999, kind: "departures" },
+		]);
 	});
 
 	it("goes on from any part the object was reset at, with the version before run meanwhile", async () => {

@@ -237,6 +237,15 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 					"CREATE INDEX IF NOT EXISTS compute_api_records_device_logins_pending_expires ON compute_api_records (kind, json_extract(data, '$.state'), json_extract(data, '$.expiresAt')) WHERE kind = 'deviceLogins' AND json_extract(data, '$.state') = 'pending'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_device_logins_user_code ON compute_api_records (kind, json_extract(data, '$.userCode')) WHERE kind = 'deviceLogins' AND json_extract(data, '$.userCode') IS NOT NULL",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_device_logins_personal_user_code ON compute_api_records (kind, json_extract(data, '$.personalUserCode')) WHERE kind = 'deviceLogins' AND json_extract(data, '$.personalUserCode') IS NOT NULL",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_automatic_ready_expires ON compute_api_records (kind, json_extract(data, '$.expiresAt'), seq) WHERE kind = 'snapshots' AND json_extract(data, '$.kind') = 'automatic' AND json_extract(data, '$.state') = 'ready' AND json_extract(data, '$.expiresAt') IS NOT NULL",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_template_snapshots_by_template ON compute_api_records (kind, json_extract(data, '$.templateId'), seq) WHERE kind = 'templateSnapshots'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_template_snapshots_by_account ON compute_api_records (kind, json_extract(data, '$.accountId'), seq) WHERE kind = 'templateSnapshots'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_template_snapshots_by_state ON compute_api_records (kind, json_extract(data, '$.state'), seq) WHERE kind = 'templateSnapshots'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_template_versions_by_template ON compute_api_records (kind, json_extract(data, '$.templateId'), seq) WHERE kind = 'templateVersions'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_sticky_disks_by_account ON compute_api_records (kind, json_extract(data, '$.accountId'), seq) WHERE kind = 'stickyDisks'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_sticky_disk_versions_by_disk ON compute_api_records (kind, json_extract(data, '$.diskId'), seq) WHERE kind = 'stickyDiskVersions'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_sticky_disk_versions_by_account ON compute_api_records (kind, json_extract(data, '$.accountId'), seq) WHERE kind = 'stickyDiskVersions'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_bundles_by_account ON compute_api_records (kind, json_extract(data, '$.accountId'), seq) WHERE kind = 'bundles'",
 				]),
 	];
 }
