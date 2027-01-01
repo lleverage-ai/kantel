@@ -294,7 +294,7 @@ func (h *Host) finishInGuest(sandboxID string, wait time.Duration) {
 func (h *Host) unfinished(sandboxID string) []guestStep {
 	var steps []guestStep
 	if h.cas != nil && h.cas.Unfinished(sandboxID) {
-		steps = append(steps, h.trustStep())
+		steps = append(steps, h.trustStep(nil))
 	}
 	if h.untold(sandboxID, toldEnv) != "" {
 		steps = append(steps, h.envStep())

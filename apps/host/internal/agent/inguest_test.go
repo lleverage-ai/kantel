@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/egress"
+	"github.com/lleverage-ai/kantel/apps/host/internal/guest"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
@@ -32,6 +33,8 @@ type slowGuest struct {
 	// failEnv is how many writes of a guest's env file fail before they work, and envFile the last that did.
 	failEnv int
 	envFile string
+	// prints is where what the latest command prints goes.
+	prints func(stdout, stderr string)
 }
 
 func newSlowGuest() *slowGuest {
@@ -74,6 +77,9 @@ func (f *slowGuest) answer() { close(f.answers) }
 
 func (f *slowGuest) Exec(ctx context.Context, p proto.ExecParams, on func(string, string)) (proto.ExecResult, error) {
 	stdin, _ := base64.StdEncoding.DecodeString(p.Stdin)
+	f.mu.Lock()
+	f.prints = on
+	f.mu.Unlock()
 	if err := f.wait(ctx, string(stdin)); err != nil {
 		return proto.ExecResult{}, err
 	}
@@ -714,4 +720,38 @@ func TestAnEnvAndAKeyGoBeforeCertificates(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A change of certificates is answered once the guest's programs trust them, its trust store still to be built again. They
+// count as trusted only after that, and one that fails then is made again.
+func TestNewCertificatesAreAnsweredOnceProgramsTrustThem(t *testing.T) {
+	defer func(d time.Duration) { tellAgain = d }(tellAgain)
+	tellAgain = 5 * time.Millisecond
+	h, tier, send := slowHost(t)
+	tier.failExecs = 1
+	answer := send(proto.MethodEgress, rules(20, "a.example.com"))
+	certs := <-tier.asked
+	tier.mu.Lock()
+	raw := tier.prints
+	tier.mu.Unlock()
+	prints := func(text string) { raw(base64.StdEncoding.EncodeToString([]byte(text)), "") }
+	prints(guest.EgressCATrusted[:5])
+	select {
+	case err := <-answer:
+		t.Fatalf("answered before they were trusted: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	prints(guest.EgressCATrusted[5:] + "\n")
+	if err := soon(t, "the answer", func() error { return <-answer }); err != nil {
+		t.Fatal(err)
+	}
+	if h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) {
+		t.Fatal("confirmed before the guest was done")
+	}
+	tier.answers <- struct{}{}
+	if again := soon(t, "the certificates again", func() string { return <-tier.asked }); again != certs {
+		t.Fatalf("asked for %q", again)
+	}
+	tier.answer()
+	eventually(t, "the guest trusts them", func() bool { return h.cas.Holds("sbx_1", certificates(tier, "sbx_1")) })
 }

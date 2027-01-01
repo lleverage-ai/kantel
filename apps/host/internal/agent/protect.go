@@ -600,12 +600,14 @@ func (h *Host) inheritedEgress(t Tier, sourceID string) (*proto.Egress, error) {
 }
 
 // trustInGuest has a running guest trust certPEM and no other certificate of Kantel's, as the guest agent does at a boot;
-// "" is none.
-func trustInGuest(ctx context.Context, t Tier, sandboxID, certPEM string) error {
+// "" is none. trusted is called once its programs do, which is well before its whole trust store is built again.
+func trustInGuest(ctx context.Context, t Tier, sandboxID, certPEM string, trusted func()) error {
 	what := "install"
 	if certPEM == "" {
 		what = "remove"
 	}
+	// Only what it printed until it said so, and the end of what it complained of.
+	var printed, complained string
 	res, err := t.Exec(ctx, proto.ExecParams{
 		SandboxID:  sandboxID,
 		Argv:       []string{"/bin/sh", "-c", guest.EgressCAScript(), "sh", what, guest.EgressCAFile, guest.SystemCABundle, guest.EgressCARecord},
@@ -613,12 +615,26 @@ func trustInGuest(ctx context.Context, t Tier, sandboxID, certPEM string) error 
 		Stdin:      base64.StdEncoding.EncodeToString([]byte(certPEM)),
 		TimeoutMs:  60_000,
 		Configures: true,
-	}, nil)
+		Stream:     true,
+	}, func(stdout, stderr string) {
+		// Each piece is in base64, as a command's output is sent.
+		out, _ := base64.StdEncoding.DecodeString(stdout)
+		complaint, _ := base64.StdEncoding.DecodeString(stderr)
+		complained += string(complaint)
+		complained = complained[max(0, len(complained)-1000):]
+		if trusted == nil {
+			return
+		}
+		if printed += string(out); strings.Contains(printed, guest.EgressCATrusted) {
+			trusted()
+			trusted = nil
+		}
+	})
 	if err != nil {
 		return err
 	}
 	if res.ExitCode != 0 {
-		return fmt.Errorf("its guest exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+		return fmt.Errorf("its guest exited %d: %s", res.ExitCode, strings.TrimSpace(strings.ToValidUTF8(complained+res.Stderr, "")))
 	}
 	return nil
 }
@@ -692,9 +708,15 @@ func (h *Host) setEgress(t Tier, tier string, p proto.ResumeParams) (untold bool
 
 // trustStep has a running microVM's guest trust the certificates of the egress the sandbox has and no earlier ones of
 // Kantel's. That is confirmed only if the sandbox's egress still has them once the guest was checked to.
-func (h *Host) trustStep() guestStep { return guestStep{work: h.trusting, slow: true} }
+//
+// trusted, where there is one, is called once its programs trust them, which is well before all of it is done.
+func (h *Host) trustStep(trusted func()) guestStep {
+	return guestStep{slow: true, work: func(t Tier, tier, sandboxID string) *guestWork {
+		return h.trusting(t, tier, sandboxID, trusted)
+	}}
+}
 
-func (h *Host) trusting(t Tier, tier, sandboxID string) *guestWork {
+func (h *Host) trusting(t Tier, tier, sandboxID string, trusted func()) *guestWork {
 	inForce := func() string {
 		if r, ok := t.(egressReader); ok {
 			if e, err := r.EgressOf(sandboxID); err == nil && e != nil {
@@ -707,7 +729,7 @@ func (h *Host) trusting(t Tier, tier, sandboxID string) *guestWork {
 	if h.guestTrusts(t, tier, sandboxID, want) {
 		return nil
 	}
-	do := func(ctx context.Context) error { return trustInGuest(ctx, t, sandboxID, want) }
+	do := func(ctx context.Context) error { return trustInGuest(ctx, t, sandboxID, want, trusted) }
 	// The proxy intercepts by the certificates in force already, and the rest of an earlier change takes a guest seconds.
 	outdated := func() bool { return inForce() != want }
 	settle := func(err error) (bool, error) {

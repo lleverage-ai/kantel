@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/microvm"
@@ -203,7 +204,7 @@ func (h *Host) startRunning(ctx context.Context, t Tier, name string, p proto.Re
 			return proto.SandboxInfo{}, nil, err
 		}
 		if untold {
-			left = append(left, h.trustStep())
+			left = append(left, h.trustStep(nil))
 		}
 	}
 	if s, ok := t.(envSetter); ok && p.Env != nil {
@@ -435,9 +436,28 @@ func (h *Host) change(ctx context.Context, sandboxID string, onEvent func(proto.
 	return done(err)
 }
 
-// changeEgress is sandbox.egress.
+// changeEgress is sandbox.egress. It is answered once the guest's programs trust its certificates: what is left then, its
+// trust store built again, no request waits for, and the host sees to it (finishInGuest).
 func (h *Host) changeEgress(ctx context.Context, p proto.ResumeParams, onEvent func(proto.Event)) (any, error) {
-	return h.change(ctx, p.SandboxID, onEvent, h.trustStep(), func(t Tier, tier string) (bool, error) { return h.setEgress(t, tier, p) })
+	trusted, all := make(chan struct{}), make(chan error, 1)
+	step := h.trustStep(sync.OnceFunc(func() { close(trusted) }))
+	go func() {
+		_, err := h.change(ctx, p.SandboxID, onEvent, step, func(t Tier, tier string) (bool, error) { return h.setEgress(t, tier, p) })
+		select {
+		case <-trusted:
+			if err != nil {
+				h.logf("sandbox %s: %v", p.SandboxID, err)
+			}
+		default:
+		}
+		all <- err
+	}()
+	select {
+	case <-trusted:
+		return done(nil)
+	case err := <-all:
+		return done(err)
+	}
 }
 
 // changeEnv is sandbox.env.
