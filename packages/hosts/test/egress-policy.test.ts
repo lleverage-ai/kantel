@@ -299,6 +299,9 @@ describe("a change to what a running sandbox may reach", () => {
 		const environment = await protectedEnvironment(root);
 		const { id, state } = await root.createSandbox({ environment: environment.id, wait: true });
 		expect(state).toBe("error");
+		// Before any change to it, which would have it sent, and found to have no host.
+		expect(await root.getSandboxEgress(id)).not.toHaveProperty("pending");
+		expect(await root.listSandboxEnvironments(id)).not.toHaveProperty("rulesPending");
 		expect(await root.detachSandboxEnvironment(id, environment.id)).not.toHaveProperty("rulesPending");
 		await api.service.idle();
 		expect(await root.getSandboxEgress(id)).not.toHaveProperty("pending");

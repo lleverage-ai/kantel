@@ -65,7 +65,7 @@ const takesSigning = ({ state, type }: StoredSandbox): boolean =>
 /**
  * Whether a sandbox may be going by earlier rules than its latest, which its host is being sent: what the API answers as
  * `pending` with its egress and, with whether its signing is behind (`hasPendingSigning`), as `rulesPending` with its
- * environments.
+ * environments. Not one with no host, as a create that couldn't be placed leaves it: its next boot reads them.
  */
 export const rulesPending = (
 	backend: Pick<SandboxBackend, "policyUpdates">,
@@ -73,6 +73,7 @@ export const rulesPending = (
 	signingBehind = false,
 ): boolean =>
 	backend.policyUpdates !== undefined &&
+	sandbox.hostId !== undefined &&
 	((takesEgress(sandbox) && egressBehind(sandbox)) || (takesSigning(sandbox) && signingBehind));
 
 /** A sandbox in `error` its host doesn't have: no machine of it is left to hold what it had, and its next boot reads it. */
