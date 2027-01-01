@@ -16,6 +16,7 @@ import {
 	type StoredSandbox,
 	SWEEP_SANDBOX_STATES,
 	sweepSummaryOf,
+	UniqueViolation,
 } from "../src/store.ts";
 import { openAccounts } from "./accounts-fixture.ts";
 
@@ -23,6 +24,7 @@ import { openAccounts } from "./accounts-fixture.ts";
 interface Row {
 	readonly id: string;
 	readonly accountId?: string;
+	readonly owner?: string;
 	readonly ownerUserId?: string;
 	readonly userId?: string;
 	readonly hostId?: string;
@@ -137,6 +139,21 @@ function seed(count = 2_000): Record<string, Row[]> {
 				: { personalUserCode: `BBBB-${String(index).padStart(4, "0")}` }),
 			state: index % 5 === 0 ? "pending" : "approved",
 		})),
+		environments: Array.from({ length: 80 }, (_, index) => ({
+			id: `env_${index}`,
+			accountId: `acc_${index % 20}`,
+			name: `env-${index}`,
+		})),
+		templates: Array.from({ length: 80 }, (_, index) => ({
+			id: `tpl_${index}`,
+			accountId: `acc_${index % 20}`,
+			name: `tpl-${index}`,
+		})),
+		pools: Array.from({ length: 80 }, (_, index) => ({
+			id: `pool_${index}`,
+			owner: index % 20 === 0 ? "operator" : `acc_${index % 20}`,
+			name: `pool-${index}`,
+		})),
 	};
 }
 
@@ -151,6 +168,10 @@ interface Read {
 	readonly where: Partial<Row>;
 	readonly anyOf?: AnyOf<Row>;
 	readonly index: string;
+	/** Postgres index name when it differs from SQLite's (replaced unique indexes). */
+	readonly postgresIndex?: string;
+	/** Whether the SQLite index leads with `kind` (all non-unique partial indexes do; unique ones omit `kind`). */
+	readonly sqliteHasKind?: boolean;
 	readonly fields: number;
 }
 
@@ -418,6 +439,60 @@ const READS: readonly Read[] = [
 		index: "compute_api_records_webhooks_by_account",
 		fields: 2,
 	},
+	{
+		name: "an account's environments (listEnvironments)",
+		kind: "environments",
+		where: { accountId: "acc_3" },
+		index: "compute_api_records_environment_name",
+		postgresIndex: "compute_api_records_environments_by_account_name",
+		sqliteHasKind: false,
+		fields: 1,
+	},
+	{
+		name: "an environment by name (environmentFor)",
+		kind: "environments",
+		where: { accountId: "acc_3", name: "env-3" },
+		index: "compute_api_records_environment_name",
+		postgresIndex: "compute_api_records_environments_by_account_name",
+		sqliteHasKind: false,
+		fields: 2,
+	},
+	{
+		name: "an account's templates (listTemplates, teardown)",
+		kind: "templates",
+		where: { accountId: "acc_3" },
+		index: "compute_api_records_template_name",
+		postgresIndex: "compute_api_records_templates_by_account_name",
+		sqliteHasKind: false,
+		fields: 1,
+	},
+	{
+		name: "a template by name (templateFor)",
+		kind: "templates",
+		where: { accountId: "acc_3", name: "tpl-3" },
+		index: "compute_api_records_template_name",
+		postgresIndex: "compute_api_records_templates_by_account_name",
+		sqliteHasKind: false,
+		fields: 2,
+	},
+	{
+		name: "an owner's pools (poolsOf)",
+		kind: "pools",
+		where: { owner: "acc_3" },
+		index: "compute_api_records_pool_name",
+		postgresIndex: "compute_api_records_pools_by_owner_name",
+		sqliteHasKind: false,
+		fields: 1,
+	},
+	{
+		name: "a pool by owner and name",
+		kind: "pools",
+		where: { owner: "acc_3", name: "pool-3" },
+		index: "compute_api_records_pool_name",
+		postgresIndex: "compute_api_records_pools_by_owner_name",
+		sqliteHasKind: false,
+		fields: 2,
+	},
 ];
 
 /** A driver that remembers the last list it ran, so the test can ask the database how it planned it. */
@@ -486,7 +561,10 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 			expect(answer.length, read.name).toBeGreaterThan(0);
 			const steps = await plan();
 			expect(walksKind(steps), `${read.name}: ${steps.join("; ")}`).toBe(false);
-			const seek = ["kind=?", ...Array.from({ length: read.fields }, () => "<expr>=?")].join(" AND ");
+			const seek = [
+				...(read.sqliteHasKind === false ? [] : ["kind=?"]),
+				...Array.from({ length: read.fields }, () => "<expr>=?"),
+			].join(" AND ");
 			expect(steps[0], read.name).toBe(`SEARCH compute_api_records USING INDEX ${read.index} (${seek})`);
 		}
 	});
@@ -1560,8 +1638,9 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 			expect(answer.length, read.name).toBeGreaterThan(0);
 			const plan = await pgExplain(database.driver, lastQuery!.sql, lastQuery!.params);
 			expect(plan, `${read.name}:\n${plan}`).not.toContain("Seq Scan on compute_api_records");
+			expect(plan, `${read.name}:\n${plan}`).not.toContain("compute_api_records_order");
 			expect(plan, `${read.name}:\n${plan}`).toMatch(/Index (?:Only )?Scan|Bitmap Index Scan/);
-			expect(plan, `${read.name}:\n${plan}`).toContain("compute_api_records_");
+			expect(plan, `${read.name}:\n${plan}`).toContain(read.postgresIndex ?? "compute_api_records_");
 		}
 	});
 
@@ -2241,7 +2320,7 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 
 		// Records with NUL bytes and lone surrogates write cleanly with all expression indexes present,
 		// are found via indexed SQL queries without fallback, and preserve raw JSON verbatim on readback.
-		const store = createSqlComputeStore(database.driver);
+		const store = await openAccounts(createSqlComputeStore(database.driver), "acc_bin");
 		await store.commands.put({
 			id: "cmd_bin",
 			sandboxId: "sbx_bin",
@@ -2257,6 +2336,145 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		const listed = await store.commands.list({ sandboxId: "sbx_bin" });
 		expect(listed.map((c) => c.id)).toEqual(["cmd_bin"]);
 		expect(listed[0]?.stdout).toBe("hello\u0000world\uD800end");
+
+		// Environments, templates and pools also use `compute_api_jsonb(data)` in their unique indexes,
+		// so escaped NULs and lone surrogates in values or names write, read back verbatim and enforce uniqueness.
+		await store.environments.put({
+			id: "env_bin",
+			accountId: "acc_bin",
+			name: "env-\u0000-\uD800",
+			variables: [{ name: "SECRET", protected: false, value: "v\u0000\uD800", bindings: [], updatedAt: 1000 }],
+			files: [],
+			repos: [],
+			grants: [],
+			secretsVersion: 1,
+			createdAt: 1000,
+			updatedAt: 1000,
+		});
+		const listedEnvs = await store.environments.list({ accountId: "acc_bin", name: "env-\u0000-\uD800" });
+		expect(listedEnvs.map((e) => e.id)).toEqual(["env_bin"]);
+		expect(listedEnvs[0]?.name).toBe("env-\u0000-\uD800");
+		expect(listedEnvs[0]?.variables[0]?.value).toBe("v\u0000\uD800");
+		await expect(
+			store.environments.insert({
+				...listedEnvs[0]!,
+				id: "env_bin_dup",
+			}),
+		).rejects.toThrow(UniqueViolation);
+
+		await store.templates.put({
+			id: "tpl_bin",
+			accountId: "acc_bin",
+			name: "tpl-\u0000-\uD800",
+			description: "desc\u0000\uD800",
+			version: 1,
+			cacheEpoch: 1,
+			ownerUserId: "usr_bin",
+			createdBy: { kind: "user", id: "usr_bin", name: "Bin" },
+			spec: { env: { K: "v\u0000\uD800" } },
+			createdAt: 1000,
+			updatedAt: 1000,
+		});
+		const listedTemplates = await store.templates.list({ accountId: "acc_bin", name: "tpl-\u0000-\uD800" });
+		expect(listedTemplates.map((t) => t.id)).toEqual(["tpl_bin"]);
+		expect(listedTemplates[0]?.name).toBe("tpl-\u0000-\uD800");
+		expect(listedTemplates[0]?.description).toBe("desc\u0000\uD800");
+		await expect(
+			store.templates.insert({
+				...listedTemplates[0]!,
+				id: "tpl_bin_dup",
+			}),
+		).rejects.toThrow(UniqueViolation);
+
+		await store.pools.put({
+			id: "pool_bin",
+			owner: "acc_bin",
+			name: "pool-\u0000-\uD800",
+			createdAt: 1000,
+		});
+		const listedPools = await store.pools.list({ owner: "acc_bin", name: "pool-\u0000-\uD800" });
+		expect(listedPools.map((p) => p.id)).toEqual(["pool_bin"]);
+		expect(listedPools[0]?.name).toBe("pool-\u0000-\uD800");
+		await expect(
+			store.pools.insert({
+				...listedPools[0]!,
+				id: "pool_bin_dup",
+			}),
+		).rejects.toThrow(UniqueViolation);
+	});
+
+	it("replaces old Postgres data::jsonb unique indexes only once the compute_api_jsonb replacements are valid, and survives collisions", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		const database = await pgliteDatabase.open();
+		cleanups.push(() => database.close());
+		try {
+			await migrateComputeStore(database.driver);
+			// Simulate an existing Postgres deployment still holding the three old `data::jsonb` unique indexes.
+			await database.driver.query("DROP INDEX IF EXISTS compute_api_records_environments_by_account_name");
+			await database.driver.query("DROP INDEX IF EXISTS compute_api_records_templates_by_account_name");
+			await database.driver.query("DROP INDEX IF EXISTS compute_api_records_pools_by_owner_name");
+			await database.driver.query(
+				"CREATE UNIQUE INDEX compute_api_records_environment_name ON compute_api_records (((data::jsonb ->> 'accountId')), ((data::jsonb ->> 'name'))) WHERE kind = 'environments'",
+			);
+			await database.driver.query(
+				"CREATE UNIQUE INDEX compute_api_records_template_name ON compute_api_records (((data::jsonb ->> 'accountId')), ((data::jsonb ->> 'name'))) WHERE kind = 'templates'",
+			);
+			await database.driver.query(
+				"CREATE UNIQUE INDEX compute_api_records_pool_name ON compute_api_records (((data::jsonb ->> 'owner')), ((data::jsonb ->> 'name'))) WHERE kind = 'pools'",
+			);
+			const ddl: string[] = [];
+			const traced: SqlDriver = {
+				dialect: database.driver.dialect,
+				query(sql, params = []) {
+					if (/^(CREATE|DROP)\b/.test(sql)) ddl.push(sql);
+					return database.driver.query(sql, params);
+				},
+				batch: (statements) => database.driver.batch(statements),
+			};
+			await migrateComputeStore(traced);
+			// Every replacement was built CONCURRENTLY before its old index was dropped CONCURRENTLY.
+			const idx = (pattern: RegExp) => ddl.findIndex((sql) => pattern.test(sql));
+			expect(idx(/CREATE UNIQUE INDEX CONCURRENTLY.*environments_by_account_name/)).toBeGreaterThanOrEqual(0);
+			expect(idx(/DROP INDEX CONCURRENTLY.*compute_api_records_environment_name/)).toBeGreaterThan(
+				idx(/CREATE UNIQUE INDEX CONCURRENTLY.*environments_by_account_name/),
+			);
+			expect(idx(/DROP INDEX CONCURRENTLY.*compute_api_records_template_name/)).toBeGreaterThan(
+				idx(/CREATE UNIQUE INDEX CONCURRENTLY.*templates_by_account_name/),
+			);
+			expect(idx(/DROP INDEX CONCURRENTLY.*compute_api_records_pool_name/)).toBeGreaterThan(
+				idx(/CREATE UNIQUE INDEX CONCURRENTLY.*pools_by_owner_name/),
+			);
+
+			// Now simulate an existing store that already holds two environment names `compute_api_jsonb` sees as equal.
+			await database.driver.query("DROP INDEX IF EXISTS compute_api_records_environments_by_account_name");
+			await database.driver.query("DROP INDEX IF EXISTS compute_api_records_templates_by_account_name");
+			await database.driver.query(
+				"CREATE UNIQUE INDEX compute_api_records_template_name ON compute_api_records (((data::jsonb ->> 'accountId')), ((data::jsonb ->> 'name'))) WHERE kind = 'templates'",
+			);
+			await database.driver.query(
+				`INSERT INTO compute_api_records (kind, id, seq, version, data) VALUES
+					('environments', 'env_col_1', 1001, 1, '{"id":"env_col_1","accountId":"acc_col","name":"dup\\u0000"}'),
+					('environments', 'env_col_2', 1002, 1, '{"id":"env_col_2","accountId":"acc_col","name":"dup\\ufffd"}')`,
+			);
+			warn.mockClear();
+			// Migration must not fail or stop the gateway, leaves no invalid index behind, and still swaps templates.
+			await migrateComputeStore(database.driver);
+			expect(warn).toHaveBeenCalledTimes(1);
+			expect(warn.mock.calls[0]?.[0]).toContain("compute_api_records_environments_by_account_name");
+			const rows = await database.driver.query<{ name: string; valid: boolean }>(
+				`SELECT c.relname AS name, i.indisvalid AS valid
+				FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+				WHERE i.indrelid = 'compute_api_records'::regclass
+					AND c.relname LIKE 'compute_api_records_%'`,
+			);
+			const byName = new Map(rows.map((row) => [row.name, row.valid]));
+			expect(byName.has("compute_api_records_environments_by_account_name")).toBe(false);
+			expect(byName.get("compute_api_records_templates_by_account_name")).toBe(true);
+			expect(byName.has("compute_api_records_template_name")).toBe(false);
+			expect([...byName.values()].every((valid) => valid === true)).toBe(true);
+		} finally {
+			warn.mockRestore();
+		}
 	});
 
 	it("starts a large store without the indexes it lacks, all but the unique ones, and builds them in a small one", async () => {

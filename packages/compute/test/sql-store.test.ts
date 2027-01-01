@@ -2404,7 +2404,7 @@ describe("two compute APIs over one database", {
 
 // A record holding an escaped NUL or a lone surrogate, as a name or a command's output may, fails a plain cast, and with
 // it every query that makes one over that record.
-it("casts a record to jsonb only through compute_api_jsonb, but for the three unique indexes from before it", async () => {
+it("casts a record to jsonb only through compute_api_jsonb", async () => {
 	const parts = await readdir(new URL("../src/store/", import.meta.url));
 	const sources = await Promise.all(
 		["sql-store.ts", ...parts.map((part) => `store/${part}`)].map((file) =>
@@ -2414,11 +2414,7 @@ it("casts a record to jsonb only through compute_api_jsonb, but for the three un
 	const cast = sources
 		.flatMap((source) => source.split("\n"))
 		.filter((line) => /\bdata\b\)*::jsonb|\bdata AS jsonb/i.test(line) && !/^\s*\/?[/*]/.test(line));
-	expect(cast.map((line) => /INDEX IF NOT EXISTS (\w+)/.exec(line)?.[1] ?? line.trim())).toEqual([
-		"compute_api_records_environment_name",
-		"compute_api_records_template_name",
-		"compute_api_records_pool_name",
-	]);
+	expect(cast).toEqual([]);
 });
 
 it("appends a batch of egress entries in one SQL statement on SQLite, preserving order and upsert semantics", async () => {

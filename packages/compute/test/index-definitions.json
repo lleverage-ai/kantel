@@ -58,9 +58,9 @@
 	},
 	"postgres": {
 		"compute_api_records_order": "CREATE INDEX IF NOT EXISTS compute_api_records_order ON compute_api_records (kind, seq)",
-		"compute_api_records_environment_name": "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_environment_name ON compute_api_records (((data::jsonb ->> 'accountId')), ((data::jsonb ->> 'name'))) WHERE kind = 'environments'",
-		"compute_api_records_template_name": "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_template_name ON compute_api_records (((data::jsonb ->> 'accountId')), ((data::jsonb ->> 'name'))) WHERE kind = 'templates'",
-		"compute_api_records_pool_name": "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_pool_name ON compute_api_records (((data::jsonb ->> 'owner')), ((data::jsonb ->> 'name'))) WHERE kind = 'pools'",
+		"compute_api_records_environments_by_account_name": "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_environments_by_account_name ON compute_api_records ((compute_api_jsonb(data) ->> 'accountId'), (compute_api_jsonb(data) ->> 'name')) WHERE kind = 'environments'",
+		"compute_api_records_templates_by_account_name": "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_templates_by_account_name ON compute_api_records ((compute_api_jsonb(data) ->> 'accountId'), (compute_api_jsonb(data) ->> 'name')) WHERE kind = 'templates'",
+		"compute_api_records_pools_by_owner_name": "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_pools_by_owner_name ON compute_api_records ((compute_api_jsonb(data) ->> 'owner'), (compute_api_jsonb(data) ->> 'name')) WHERE kind = 'pools'",
 		"compute_api_records_api_keys_by_secret_hash": "CREATE INDEX IF NOT EXISTS compute_api_records_api_keys_by_secret_hash ON compute_api_records ((compute_api_jsonb(data) ->> 'secretHash')) WHERE kind = 'apiKeys'",
 		"compute_api_records_api_keys_by_account": "CREATE INDEX IF NOT EXISTS compute_api_records_api_keys_by_account ON compute_api_records ((compute_api_jsonb(data) ->> 'accountId'), seq) WHERE kind = 'apiKeys'",
 		"compute_api_records_personal_tokens_by_secret_hash": "CREATE INDEX IF NOT EXISTS compute_api_records_personal_tokens_by_secret_hash ON compute_api_records ((compute_api_jsonb(data) ->> 'secretHash')) WHERE kind = 'personalTokens'",

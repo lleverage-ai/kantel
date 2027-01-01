@@ -75,15 +75,17 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 		// Removed E2E chain (#784): drop its old index and entries.
 		pg ? "DROP INDEX IF EXISTS compute_api_records_e2e_chain" : "DROP INDEX IF EXISTS compute_api_records_by_space",
 		"DELETE FROM compute_api_records WHERE kind = 'e2eChain'",
-		// Uniqueness constraints (existing Postgres deployments already hold these names on `data::jsonb`).
+		// Uniqueness constraints: Postgres indexes `compute_api_jsonb(data)` so lists by account/owner seek here and
+		// records with escaped NULs or lone surrogates write cleanly; the old `data::jsonb` names are dropped below once
+		// these are valid (`POSTGRES_REPLACED_UNIQUE`). SQLite's stay as they are.
 		pg
-			? "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_environment_name ON compute_api_records (((data::jsonb ->> 'accountId')), ((data::jsonb ->> 'name'))) WHERE kind = 'environments'"
+			? `CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_environments_by_account_name ON compute_api_records (${str("accountId")}, ${str("name")}) WHERE kind = 'environments'`
 			: "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_environment_name ON compute_api_records (json_extract(data, '$.accountId'), json_extract(data, '$.name')) WHERE kind = 'environments'",
 		pg
-			? "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_template_name ON compute_api_records (((data::jsonb ->> 'accountId')), ((data::jsonb ->> 'name'))) WHERE kind = 'templates'"
+			? `CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_templates_by_account_name ON compute_api_records (${str("accountId")}, ${str("name")}) WHERE kind = 'templates'`
 			: "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_template_name ON compute_api_records (json_extract(data, '$.accountId'), json_extract(data, '$.name')) WHERE kind = 'templates'",
 		pg
-			? "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_pool_name ON compute_api_records (((data::jsonb ->> 'owner')), ((data::jsonb ->> 'name'))) WHERE kind = 'pools'"
+			? `CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_pools_by_owner_name ON compute_api_records (${str("owner")}, ${str("name")}) WHERE kind = 'pools'`
 			: "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_pool_name ON compute_api_records (json_extract(data, '$.owner'), json_extract(data, '$.name')) WHERE kind = 'pools'",
 		// Auth sign-in lookups (`auth.ts`) and per-account/per-user listings, scoped to their kinds.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_api_keys_by_secret_hash ON compute_api_records (${k(str("secretHash"))}) WHERE kind = 'apiKeys'`,
@@ -181,6 +183,9 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 		// Replaced unscoped / overlapping indexes — dropped only after every replacement index above exists.
 		...(pg
 			? [
+					"DROP INDEX IF EXISTS compute_api_records_environment_name",
+					"DROP INDEX IF EXISTS compute_api_records_template_name",
+					"DROP INDEX IF EXISTS compute_api_records_pool_name",
 					"DROP INDEX IF EXISTS compute_api_records_egress",
 					"DROP INDEX IF EXISTS compute_api_records_personal_token",
 					"DROP INDEX IF EXISTS compute_api_records_disk_holders",
@@ -198,6 +203,13 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 				]),
 	];
 }
+
+/** Old Postgres `data::jsonb` unique indexes dropped only once their `compute_api_jsonb` replacements are valid. */
+const POSTGRES_REPLACED_UNIQUE: Readonly<Record<string, string>> = {
+	compute_api_records_environment_name: "compute_api_records_environments_by_account_name",
+	compute_api_records_template_name: "compute_api_records_templates_by_account_name",
+	compute_api_records_pool_name: "compute_api_records_pools_by_owner_name",
+};
 
 /** The most rows a SQLite store may have for its indexes to be changed as it starts. */
 const CHANGE_AT_START_ROWS = 50_000;
@@ -252,7 +264,7 @@ export async function migrateComputeStore(driver: SqlDriver): Promise<void> {
 	if (driver.dialect === "postgres") {
 		await driver.batch([{ sql: MIGRATE_LOCK }, ...base]);
 		const indexes = statements.map(({ sql }) => sql).filter(isIndexStatement);
-		return migratePostgresIndexes(driver, ["compute_api_records"], indexes);
+		return migratePostgresIndexes(driver, ["compute_api_records"], indexes, { replaces: POSTGRES_REPLACED_UNIQUE });
 	}
 	await driver.batch(base);
 	const pending = await pendingIndexChanges(driver);
