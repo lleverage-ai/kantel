@@ -2,12 +2,11 @@
 import { type SqlDriver, sqlNumber } from "@kantel/sql";
 import type { NewestCursor } from "./collection.ts";
 import type { EgressReads, EgressStore, EgressWrites, StoredEgressEntry } from "./egress.ts";
-import { chunksOf, parse, sqlCollection, textField, upsertSql } from "./sql.ts";
+import { chunksOf, insertSql, parse, sqlCollection, textField } from "./sql.ts";
 
 /** Batched egress log inserts, SQL-side per-sandbox trimming, and bounded cursor pruning for deleted sandboxes. */
 function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 	const postgres = driver.dialect === "postgres";
-	const upsert = upsertSql(driver.dialect);
 	// One batch of an account's at a time on Postgres, whichever gateway's, held until it is committed: so its entries get
 	// their places in the order they can be read, and a reader of what arrives (`EgressReads.arrived`) passes none that
 	// turns up behind it. In one statement, as each would wait for the last. (A gateway from before this takes no turn,
@@ -68,7 +67,7 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 								params: [JSON.stringify(entries.map((entry) => [entry.id, JSON.stringify(entry)]))],
 							},
 						]
-					: entries.map((entry) => ({ sql: upsert, params: ["egress", entry.id, "egress", JSON.stringify(entry)] })),
+					: entries.map((entry) => insertSql(driver, "egress", entry, "replace")),
 			);
 		},
 		async trim(sandboxId, maxEntries) {

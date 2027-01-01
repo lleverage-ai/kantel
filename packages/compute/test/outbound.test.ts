@@ -13,6 +13,7 @@ import {
 } from "../src/outbound.ts";
 import { createMemoryStore, type StoredWebhook } from "../src/store.ts";
 import { createWebhookDispatcher, DISABLE_AFTER_FAILURES, newWebhookSecret, RETRY_DELAYS_MS } from "../src/webhooks.ts";
+import { openAccounts } from "./accounts-fixture.ts";
 // The addresses both this and the host's egress proxy (apps/host/internal/egress/destinations_test.go) are held to.
 import addresses from "./addresses.json" with { type: "json" };
 
@@ -255,7 +256,7 @@ describe("a destination saved before it was refused", () => {
 	};
 
 	it("fails its deliveries saying why, stays enabled, and is sent to once the deployment allows it", async () => {
-		const store = createMemoryStore();
+		const store = await openAccounts(createMemoryStore(), "acc_1");
 		await store.webhooks.put(webhook("http://receiver.internal/in"));
 		const names = { "receiver.internal": ["10.1.2.3"] };
 		const clock = { now: 0 };
@@ -283,7 +284,7 @@ describe("a destination saved before it was refused", () => {
 	});
 
 	it("is named for the operator by its record and host alone", async () => {
-		const store = createMemoryStore();
+		const store = await openAccounts(createMemoryStore(), "acc_1");
 		await store.webhooks.put(webhook("http://receiver.internal/services/s3cret?token=s3cret"));
 		await store.webhooks.put({ ...webhook("https://hooks.example/"), id: "whk_2" });
 		await store.webhooks.put({ ...webhook("http://off.internal/"), id: "whk_3", enabled: false });

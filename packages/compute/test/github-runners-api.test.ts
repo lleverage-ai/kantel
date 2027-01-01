@@ -16,6 +16,7 @@ import { createEphemeralSealer } from "../src/secrets.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
+import { openAccounts } from "./accounts-fixture.ts";
 import { fakeGithub, fakeSandboxes, POOL, PRINCIPAL, testPem } from "./github-runners-fixture.ts";
 
 const opened: ComputeApi[] = [];
@@ -924,6 +925,7 @@ describe.each([
 			createdAt: clock,
 			updatedAt: clock,
 		};
+		await openAccounts(store, "acc_org");
 		await store.githubRunners.put(record);
 
 		const room = { value: 2 };

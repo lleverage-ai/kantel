@@ -4,6 +4,7 @@
  * only while both say a field the same way, so what an index is of, beyond a plain field, is said here for both.
  */
 import { type SqlDriver, type SqlRow, type SqlValue, sqlNumber } from "@kantel/sql";
+import { accountClosed, accountHolding } from "./closed-accounts.ts";
 import { type Collection, type CursorsStore, hasLabels, matches, matchesAny, UniqueViolation } from "./collection.ts";
 
 /** Whether `error` is a unique-constraint violation: Postgres's SQLSTATE 23505, or SQLite's (and D1's) message. */
@@ -117,8 +118,6 @@ export type Bound = { readonly sql: string; readonly params: readonly SqlValue[]
 export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriver, kind: string): Collection<T> {
 	if (!FIELD_NAME.test(kind)) throw new Error(`A compute record kind is a plain name, not ${JSON.stringify(kind)}`);
 	const postgres = driver.dialect === "postgres";
-	const insert = upsertSql(driver.dialect);
-	const insertNew = insertNewSql(driver.dialect);
 	const field = (name: string) => {
 		if (!FIELD_NAME.test(name)) throw new Error(`A compute record has no field ${JSON.stringify(name)} to list by`);
 		if (name === "id") return "id";
@@ -156,13 +155,14 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 			return row === undefined ? undefined : parse<T>(row);
 		},
 		async put(record) {
-			const data = JSON.stringify(record);
-			await write(insert, postgres ? [kind, record.id, data] : [kind, record.id, kind, data]);
+			const { sql, params } = insertSql(driver, kind, record, "replace");
+			if ((await write(sql, params)).length === 0) throw accountClosed();
 		},
 		async insert(record) {
-			const data = JSON.stringify(record);
-			const rows = await write(insertNew, postgres ? [kind, record.id, data] : [kind, record.id, kind, data]);
-			return rows.length > 0;
+			const { sql, params } = insertSql(driver, kind, record, "leave");
+			if ((await write(sql, params)).length > 0) return true;
+			await refuseClosed(driver, accountHolding(kind, record));
+			return false;
 		},
 		async update(id, change, expected) {
 			// The caller's copy first: one statement, written only if the stored JSON is still exactly that copy's (every
@@ -481,29 +481,41 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 	};
 }
 
-/** `Collection.put`'s statement: inserts the record, or replaces the one with its ID (keeping its `seq`). */
-export function upsertSql(dialect: SqlDriver["dialect"]): string {
-	return dialect === "postgres"
-		? `INSERT INTO compute_api_records (kind, id, seq, version, data)
-			VALUES (?, ?, nextval('compute_api_records_seq'), 1, ?)
-			ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1`
-		: `INSERT INTO compute_api_records (kind, id, seq, version, data)
-			VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = ?), 1, ?)
-			ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1`;
+/** Whether the account bound is open (`closed-accounts.ts`), by its row's own key. An account's name can't look like the field: its quotes are escaped. */
+export const ACCOUNT_OPEN = `EXISTS (
+	SELECT 1 FROM compute_api_records account
+	WHERE account.kind = 'accounts' AND account.id = ? AND account.data NOT LIKE '%"closedAt":%'
+)`;
+
+/** Refuses a write that answered no row where that is because its account isn't open (`ACCOUNT_OPEN`). */
+export async function refuseClosed(driver: SqlDriver, accountId: string | undefined): Promise<void> {
+	if (accountId === undefined) return;
+	if ((await driver.query(`SELECT 1 AS yes WHERE ${ACCOUNT_OPEN}`, [accountId])).length === 0) throw accountClosed();
 }
 
 /**
- * `Collection.insert`'s statement: `upsertSql`'s insert, but a row already there is left alone and no row comes back. One
- * statement, so of two writers at once exactly one gets its row back.
+ * A new record's statement, written only while `accountId`, if any, is open: a row comes back where it landed. One
+ * already there is replaced, keeping its `seq` (`Collection.put`), or else left alone (`Collection.insert`): one
+ * statement, so of two inserts at once exactly one gets its row back.
  */
-export function insertNewSql(dialect: SqlDriver["dialect"]): string {
-	return dialect === "postgres"
-		? `INSERT INTO compute_api_records (kind, id, seq, version, data)
-			VALUES (?, ?, nextval('compute_api_records_seq'), 1, ?)
-			ON CONFLICT (kind, id) DO NOTHING RETURNING id`
-		: `INSERT INTO compute_api_records (kind, id, seq, version, data)
-			VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = ?), 1, ?)
-			ON CONFLICT (kind, id) DO NOTHING RETURNING id`;
+export function insertSql(
+	driver: SqlDriver,
+	kind: string,
+	record: { readonly id: string },
+	there: "replace" | "leave",
+	accountId = accountHolding(kind, record),
+): Bound {
+	const postgres = driver.dialect === "postgres";
+	const data = JSON.stringify(record);
+	const row = `?, ?, ${nextSeq(postgres)}, 1, ?`;
+	return {
+		sql: `INSERT INTO compute_api_records (kind, id, seq, version, data)
+			${accountId === undefined ? `VALUES (${row})` : `SELECT ${row} WHERE ${ACCOUNT_OPEN}`}
+			ON CONFLICT (kind, id) DO ${
+				there === "replace" ? "UPDATE SET data = excluded.data, version = compute_api_records.version + 1" : "NOTHING"
+			} RETURNING id`,
+		params: [kind, record.id, ...(postgres ? [] : [kind]), data, ...(accountId === undefined ? [] : [accountId])],
+	};
 }
 
 /** `CursorsStore` in SQL. */

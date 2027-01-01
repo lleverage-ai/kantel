@@ -25,7 +25,7 @@ import { createDutyTimer, type DutySchedule, type DutyTimer, NEVER } from "./due
 import { createOutbound, type Outbound } from "./outbound.ts";
 import { sealerFor } from "./secrets.ts";
 import { type ComputeService, type ComputeServiceOptions, createComputeService } from "./service.ts";
-import { type ComputeStore, createMemoryStore, fenceClosedAccounts } from "./store.ts";
+import { type ComputeStore, createMemoryStore } from "./store.ts";
 import { createStoredSecrets, SEAL_STORED_SETTING, type SealMode } from "./stored-secrets.ts";
 import { createTelemetryExporter, type TelemetryExporter } from "./telemetry.ts";
 import { type RequestTiming, timeRequest } from "./timing.ts";
@@ -125,7 +125,7 @@ function errorResponse(route: string, error: unknown): Response {
 
 /** The compute plane's API over a backend, with its webhook dispatcher and telemetry exporter. */
 export function createComputeApi(options: ComputeApiOptions): ComputeApi {
-	const store = fenceClosedAccounts(options.store ?? createMemoryStore());
+	const store = options.store ?? createMemoryStore();
 	const now = options.now ?? (() => Date.now());
 	const basePath = (options.basePath ?? "/v1").replace(/\/+$/, "");
 	const sealer = sealerFor(store, options.secretsKey, options.otherSecretsKeys);

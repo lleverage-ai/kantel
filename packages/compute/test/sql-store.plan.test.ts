@@ -9,6 +9,7 @@ import type { SqlDriver, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSqlComputeStore, migrateComputeStore, pendingIndexChanges, sqlCollection } from "../src/sql-store.ts";
+import { ACCOUNT_OPEN } from "../src/store/sql.ts";
 import {
 	type AnyOf,
 	memoryCollection,
@@ -16,6 +17,7 @@ import {
 	SWEEP_SANDBOX_STATES,
 	sweepSummaryOf,
 } from "../src/store.ts";
+import { openAccounts } from "./accounts-fixture.ts";
 
 /** The fields these reads filter by, on every kind they read. */
 interface Row {
@@ -45,6 +47,9 @@ const LISTED = ["starting", "running", "stopping", "stopped", "paused", "moving"
 const PLACED = ["starting", "running", "stopping", "stopped", "paused", "moving", "error"];
 /** What `markLostHosts` reads across every host (`LOSABLE` and `lost`). */
 const LOSABLE_OR_LOST = ["starting", "running", "stopping", "stopped", "paused", "moving", "error", "lost"];
+
+/** Every account of the records below, each open. */
+const ACCOUNTS = ["acc_a", "acc_b", "acc_del", ...Array.from({ length: 30 }, (_, index) => `acc_${index}`)];
 
 /** The records: mostly deleted sandboxes, as a GitHub runner pool leaves them, and a few of every other kind. */
 function seed(count = 2_000): Record<string, Row[]> {
@@ -468,6 +473,7 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 		await migrateComputeStore(database.driver);
 		const { driver, plan } = recording(database.driver);
 		const records = seed();
+		await openAccounts(createSqlComputeStore(database.driver), ...ACCOUNTS);
 		for (const [kind, rows] of Object.entries(records)) {
 			const collection = sqlCollection<Row>(driver, kind);
 			for (const row of rows) await collection.put(row);
@@ -778,7 +784,7 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 				return database.driver.batch(statements);
 			},
 		};
-		const store = createSqlComputeStore(driver);
+		const store = await openAccounts(createSqlComputeStore(driver), ...ACCOUNTS);
 		// Insert out-of-order queuedAt and equal-queuedAt ties (simulating reconcileNow backfilling older jobs later).
 		const jobsToPut = [
 			{ jobId: 10, state: "queued" as const, queuedAt: 300, updatedAt: 100 },
@@ -1016,7 +1022,7 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 			},
 			batch: (statements) => database.driver.batch(statements),
 		};
-		const store = createSqlComputeStore(driver);
+		const store = await openAccounts(createSqlComputeStore(driver), ...ACCOUNTS);
 		const planOf = async (sql: string, params: readonly SqlValue[]) =>
 			(await database.driver.query(`EXPLAIN QUERY PLAN ${sql}`, params)).map((row) => String(row.detail));
 
@@ -1168,7 +1174,7 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 			},
 			batch: (statements) => database.driver.batch(statements),
 		};
-		const store = createSqlComputeStore(driver);
+		const store = await openAccounts(createSqlComputeStore(driver), ...ACCOUNTS);
 		const make = (
 			id: string,
 			state: "pending" | "delivered" | "failed",
@@ -1232,7 +1238,7 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 			},
 			batch: (statements) => database.driver.batch(statements),
 		};
-		const store = createSqlComputeStore(driver);
+		const store = await openAccounts(createSqlComputeStore(driver), ...ACCOUNTS);
 		const planOfLast = async () => {
 			const last = captured.at(-1);
 			if (last === undefined) throw new Error("no query captured");
@@ -1401,7 +1407,7 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 				return database.driver.batchQuery!(statements);
 			},
 		};
-		const store = createSqlComputeStore(driver);
+		const store = await openAccounts(createSqlComputeStore(driver), ...ACCOUNTS);
 		for (let i = 0; i < 60; i++) {
 			await store.webhooks.put({
 				id: `whk_${i}`,
@@ -1432,7 +1438,7 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 			data: { state: "running" },
 		});
 		expect((await store.eventOutbox.list()).map((r) => r.id)).toEqual(["evt_match"]);
-		expect(outboxStatement?.sql).not.toContain("LIKE");
+		expect(outboxStatement?.sql.replace(ACCOUNT_OPEN, "")).not.toContain("LIKE");
 		const plan = (
 			await database.driver.query(`EXPLAIN QUERY PLAN ${outboxStatement!.sql}`, outboxStatement!.params)
 		).map((row) => String(row.detail));
@@ -1529,6 +1535,7 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		await migrateComputeStore(database.driver);
 		// Seed enough records across kinds so Postgres's cost planner prefers index scans after ANALYZE.
 		const records = seed(600);
+		await openAccounts(createSqlComputeStore(database.driver), ...ACCOUNTS);
 		for (const [kind, rows] of Object.entries(records)) {
 			const collection = sqlCollection<Row>(database.driver, kind);
 			for (const row of rows) await collection.put(row);
@@ -1563,7 +1570,7 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		cleanups.push(() => database.close());
 		await migrateComputeStore(database.driver);
 
-		const store = createSqlComputeStore(database.driver);
+		const store = await openAccounts(createSqlComputeStore(database.driver), ...ACCOUNTS);
 		const raw = (kind: string) =>
 			sqlCollection<Record<string, unknown> & { readonly id: string }>(database.driver, kind);
 
@@ -1802,7 +1809,7 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 			createdAt: 5000,
 			data: { state: "running" },
 		});
-		expect(captured[0]!.sql).not.toContain("LIKE");
+		expect(captured[0]!.sql.replace(ACCOUNT_OPEN, "")).not.toContain("LIKE");
 		await expectIndexed("eventWrites.put", captured[0]!, "compute_api_records_webhooks_by_account");
 
 		// 6. listCommandsPage (including NUL-bearing cmd_0!)

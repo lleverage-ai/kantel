@@ -1,12 +1,15 @@
 /** Policy changes in SQL (`policy-changes.ts`), each written with what it changed in one statement or batch. */
 import { type SqlDriver, sqlNumber } from "@kantel/sql";
+import { accountHolding } from "./closed-accounts.ts";
 import type { PolicyChangesStore, PolicyCollection, StoredPolicyChange } from "./policy-changes.ts";
 import {
+	ACCOUNT_OPEN,
 	type Bound,
 	DELETE_VERSIONED,
-	insertNewSql,
+	insertSql,
 	nextSeq,
 	parse,
+	refuseClosed,
 	SELECT_VERSIONED,
 	sqlCollection,
 	UPDATE_ATTEMPTS,
@@ -60,13 +63,12 @@ export function sqlPolicyChanges(driver: SqlDriver): PolicyChangesStore {
 			...collection,
 			async insert(record, owes) {
 				if (owes === undefined) return collection.insert(record);
-				const data = JSON.stringify(record);
-				const write = {
-					sql: insertNewSql(driver.dialect),
-					params: postgres ? [kind, record.id, data] : [kind, record.id, kind, data],
-				};
-				const when = { sql: `NOT EXISTS (${there})`, params: [kind, record.id] };
-				return together(write, when, owes).catch((error: unknown) => uniqueOf(kind, error));
+				const accountId = accountHolding(kind, record) ?? "";
+				const write = insertSql(driver, kind, record, "leave");
+				const when = { sql: `NOT EXISTS (${there}) AND ${ACCOUNT_OPEN}`, params: [kind, record.id, accountId] };
+				const landed = await together(write, when, owes).catch((error: unknown) => uniqueOf(kind, error));
+				if (!landed) await refuseClosed(driver, accountId);
+				return landed;
 			},
 			async update(id, change, expected, owes) {
 				if (owes === undefined) return collection.update(id, change, expected);

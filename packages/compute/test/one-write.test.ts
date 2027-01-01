@@ -27,6 +27,7 @@ import {
 	type StoredWebhook,
 } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
+import { openAccounts } from "./accounts-fixture.ts";
 
 const closers: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -132,7 +133,7 @@ describe.each(STORES)("one write, $name", ({ open, timeout }) => {
 		"stores a sandbox's change with the events it says, and the outbox record of one a webhook wants",
 		timed,
 		async () => {
-			const store = await open();
+			const store = await openAccounts(await open(), "acc_1");
 			await store.webhooks.put(hook("whk_1", ["sandbox.running"]));
 			await store.sandboxes.put(sandbox("sbx_1"));
 			const first = saying(["sandbox.running", "sandbox.degraded"]);
@@ -171,7 +172,7 @@ describe.each(STORES)("one write, $name", ({ open, timeout }) => {
 		"stores neither a sandbox's change nor its event where either can't be, and no event of a change not made",
 		timed,
 		async () => {
-			const store = await open();
+			const store = await openAccounts(await open(), "acc_1");
 			await store.webhooks.put(hook("whk_1", ["sandbox.deleted"]));
 			const before = sandbox("sbx_1", { state: "deleting" });
 			await store.sandboxes.put(before);
@@ -191,7 +192,7 @@ describe.each(STORES)("one write, $name", ({ open, timeout }) => {
 	);
 
 	it("says one event of several changes at once, of which one is made", timed, async () => {
-		const store = await open();
+		const store = await openAccounts(await open(), "acc_1");
 		await store.sandboxes.put(sandbox("sbx_1", { state: "deleting" }));
 		const says = saying(["sandbox.deleted"]).says;
 		await Promise.all(
@@ -343,7 +344,7 @@ describe.each(STORES)("one write, $name", ({ open, timeout }) => {
 	);
 
 	it("stores a GitHub runner integration with its key, or neither", timed, async () => {
-		const store = await open();
+		const store = await openAccounts(await open(), "acc_1");
 		const integration = {
 			id: "ghr_1",
 			accountId: "acc_1",
@@ -364,7 +365,7 @@ describe.each(STORES)("one write, $name", ({ open, timeout }) => {
 	});
 
 	it("takes a GitHub runner integration back with its key revoked, or neither", timed, async () => {
-		const store = await open();
+		const store = await openAccounts(await open(), "acc_1");
 		const integration = { id: "ghr_1", accountId: "acc_1", keyId: "key_1" } as unknown as StoredGithubRunners;
 		const key = { id: "key_1", accountId: "acc_1", name: "GitHub runners" } as unknown as StoredApiKey;
 		const revoked = { ...key, revokedAt: 5 };
@@ -383,7 +384,7 @@ describe.each(STORES)("one write, $name", ({ open, timeout }) => {
 	});
 
 	it("stores a policy's change with the note of what its sandboxes are owed, or neither", timed, async () => {
-		const store = await open();
+		const store = await openAccounts(await open(), "acc_1");
 		const proxy = (over: Partial<StoredProxy> = {}): StoredProxy => ({
 			id: "acc_1",
 			accountId: "acc_1",

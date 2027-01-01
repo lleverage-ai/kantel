@@ -19,6 +19,7 @@ import {
 	type WebhookDispatcher,
 	type WebhookDispatcherOptions,
 } from "../src/webhooks.ts";
+import { openAccounts } from "./accounts-fixture.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -95,7 +96,7 @@ async function dispatcherWith(
 	statuses: readonly number[],
 	options: Pick<WebhookDispatcherOptions, "wakeAt"> & { readonly takesMs?: number } = {},
 ) {
-	const store = createMemoryStore();
+	const store = await openAccounts(createMemoryStore(), "acc_1", "acc_slow", "acc_fast");
 	const clock = { now: NOW };
 	const secret = newWebhookSecret();
 	const webhook: StoredWebhook = {
@@ -232,7 +233,7 @@ describe("the dispatcher", () => {
 	});
 
 	it("claims each delivery at its own time and fences completion with a claim ID when a slow attempt lapses", async () => {
-		const store = createMemoryStore();
+		const store = await openAccounts(createMemoryStore(), "acc_1", "acc_slow", "acc_fast");
 		const clock = { now: NOW };
 		const webhook: StoredWebhook = {
 			id: "whk_1",
@@ -308,7 +309,7 @@ describe("the dispatcher", () => {
 	});
 
 	it("bounds concurrency per endpoint and overall, and lets fast accounts finish while a slow endpoint hangs", async () => {
-		const store = createMemoryStore();
+		const store = await openAccounts(createMemoryStore(), "acc_1", "acc_slow", "acc_fast");
 		const clock = { now: NOW };
 		const secret = newWebhookSecret();
 		await store.webhooks.put({
@@ -484,7 +485,7 @@ describe("the dispatcher", () => {
 
 	it("says one queued while a drain was sending is due as the drain ends, to whoever joined it", async () => {
 		const clock = { now: NOW };
-		const store = createMemoryStore();
+		const store = await openAccounts(createMemoryStore(), "acc_1", "acc_slow", "acc_fast");
 		const hook = (id: string, url: string, type: computeSchema.EventType): StoredWebhook => ({
 			id,
 			accountId: "acc_1",
@@ -546,7 +547,7 @@ describe("the dispatcher", () => {
 	});
 
 	it("does not overlap or stack drains when drain() is called while one is running", async () => {
-		const store = createMemoryStore();
+		const store = await openAccounts(createMemoryStore(), "acc_1", "acc_slow", "acc_fast");
 		const clock = { now: NOW };
 		await store.webhooks.put({
 			id: "whk_1",
@@ -598,7 +599,7 @@ describe("the dispatcher", () => {
 			const database = await kind.open();
 			cleanups.push(() => database.close());
 			await migrateComputeStore(database.driver);
-			const sql = createSqlComputeStore(database.driver);
+			const sql = await openAccounts(createSqlComputeStore(database.driver), "acc_1");
 			const fullPendingReads: unknown[] = [];
 			const watched: ComputeStore = {
 				...sql,
@@ -681,7 +682,7 @@ describe("the dispatcher", () => {
 			})),
 		];
 		for (const each of stores) {
-			const store = await each.open();
+			const store = await openAccounts(await each.open(), "acc_slow", "acc_fast");
 			const secret = newWebhookSecret();
 			await store.webhooks.put({
 				id: "whk_slow",
@@ -787,7 +788,7 @@ describe("the dispatcher", () => {
 			const database = await kind.open();
 			cleanups.push(() => database.close());
 			await migrateComputeStore(database.driver);
-			const store = createSqlComputeStore(database.driver);
+			const store = await openAccounts(createSqlComputeStore(database.driver), "acc_1", "acc_2");
 			const clock = { now: NOW };
 			const oldSecret = newWebhookSecret();
 			const rotatedSecret = newWebhookSecret();
@@ -965,7 +966,7 @@ describe("the dispatcher", () => {
 			const database = await kind.open();
 			cleanups.push(() => database.close());
 			await migrateComputeStore(database.driver);
-			const sql = createSqlComputeStore(database.driver);
+			const sql = await openAccounts(createSqlComputeStore(database.driver), "acc_1");
 
 			const runCase = async (order: "success-then-failure" | "failure-then-success") => {
 				const webhookId = `whk_${order}`;
@@ -1194,8 +1195,13 @@ for (const each of STORES) {
 	const timeout = each.kind?.testTimeoutMs === undefined ? {} : { timeout: each.kind.testTimeoutMs };
 	const interrupt = { next: false };
 	const requests: Requests = { queries: 0, batches: 0 };
-	const open = (): Promise<ComputeStore> =>
-		each.kind === undefined ? Promise.resolve(createMemoryStore()) : sqlStore(each.kind, interrupt, requests);
+	const open = async (): Promise<ComputeStore> =>
+		openAccounts(
+			each.kind === undefined ? createMemoryStore() : await sqlStore(each.kind, interrupt, requests),
+			"acc_1",
+			"acc_2",
+			"acc_10",
+		);
 
 	/** A store with two webhooks that take `sandbox.running`, and dispatchers sending to a fake endpoint. */
 	async function setUp() {
@@ -1354,7 +1360,7 @@ for (const each of STORES) {
 								},
 							}),
 				};
-				const store = createSqlComputeStore(driver);
+				const store = await openAccounts(createSqlComputeStore(driver), "acc_1");
 				const clock = 1_800_000_000_000;
 				const hookCount = 12;
 				for (let i = 0; i < hookCount; i++) {

@@ -11,6 +11,7 @@ import { type ComputeStore, createMemoryStore, type StoredWebhook } from "../src
 import { createStoredSecrets, parseSealMode, SEAL_PAGE, type SealMode } from "../src/stored-secrets.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { verifyWebhook } from "../src/webhooks.ts";
+import { openAccounts } from "./accounts-fixture.ts";
 
 const KEY = Buffer.alloc(32, 7).toString("base64");
 const OTHER_KEY = Buffer.alloc(32, 9).toString("base64");
@@ -436,6 +437,7 @@ describe("the migration", () => {
 
 	it("reads a page of records at a time", async () => {
 		const { store } = await database();
+		await openAccounts(store, "acc_1");
 		for (let index = 0; index < SEAL_PAGE + 5; index++)
 			await store.webhooks.put(hook(`whk_${index}`, `whsec_${index}`));
 		const secrets = createStoredSecrets({ store, sealer, mode: "on", now: () => NOW });
@@ -448,6 +450,7 @@ describe("the migration", () => {
 
 	it("wakes a deployment that sleeps until every page is done, then hourly, a record that failed waiting till then", async () => {
 		const { store } = await database();
+		await openAccounts(store, "acc_1");
 		for (let index = 0; index < SEAL_PAGE + 5; index++)
 			await store.webhooks.put(hook(`whk_${index}`, `whsec_${index}`));
 		let refuse = true;
@@ -489,6 +492,8 @@ describe("the migration", () => {
 			expect(await left()).toBe(1);
 			refuse = false;
 			expect(await sleep()).toBe(60 * 60_000);
+			// It is the oldest, so in the second page.
+			expect(await sleep()).toBeLessThanOrEqual(1_000);
 			expect(await left()).toBe(0);
 		} finally {
 			log.mockRestore();
@@ -496,7 +501,7 @@ describe("the migration", () => {
 	});
 
 	it("says an older version can read them all only after a look that found none sealed", async () => {
-		const store = createMemoryStore();
+		const store = await openAccounts(createMemoryStore(), "acc_1");
 		const running = createStoredSecrets({ store, sealer, mode: "on" });
 		const record = hook("whk_1", "whsec_1");
 		await store.webhooks.put((await running.webhook.keep("whk_1", "whsec_1"))(record));
@@ -526,7 +531,7 @@ describe("the migration", () => {
 	});
 
 	it("leaves a secret rotated under it, and takes a clear value over the sealed one an older gateway left beside it", async () => {
-		const store = createMemoryStore();
+		const store = await openAccounts(createMemoryStore(), "acc_1");
 		await store.webhooks.put(hook("whk_1", "whsec_old"));
 		const read = (await store.webhooks.get("whk_1")) as StoredWebhook;
 		const secrets = createStoredSecrets({ store, sealer, mode: "on", now: () => NOW });

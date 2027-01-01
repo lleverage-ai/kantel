@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { SandboxBackend } from "../src/backend.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
+import { openAccounts } from "./accounts-fixture.ts";
 import { setup, unanswered } from "./service-fixture.ts";
 import { whole } from "./whole.ts";
 
@@ -97,7 +98,7 @@ describe("duties and wakes", () => {
 	});
 
 	it("makes one pass of the runner broker however many sweeps and wakes find it due", async () => {
-		const store = createMemoryStore();
+		const store = await openAccounts(createMemoryStore(), "acc_1");
 		let passes = 0;
 		const { list } = store.githubRunnerMachines;
 		Object.assign(store.githubRunnerMachines, {

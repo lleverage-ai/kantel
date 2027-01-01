@@ -39,6 +39,7 @@ import { createTemplateCleanup } from "../src/template-cleanup.ts";
 import { TEMPLATE_RECONCILE_SAFETY_MS } from "../src/templates.ts";
 import { ROLLUP_MS, USAGE_INTERVAL_MS } from "../src/usage-series.ts";
 import { createWebhookDispatcher, newWebhookSecret } from "../src/webhooks.ts";
+import { openAccounts } from "./accounts-fixture.ts";
 import { fakeGithub, testPem } from "./github-runners-fixture.ts";
 import { setup } from "./service-fixture.ts";
 import { sizedBackend } from "./snapshot-fixture.ts";
@@ -834,6 +835,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			},
 			batch: (statements) => database.driver.batch(statements),
 		});
+		await openAccounts(store, "acc_a", "acc_b");
 
 		// 1. Commands containing an escaped NUL delete directly in SQL via compute_api_jsonb.
 		await store.commands.put({

@@ -2,7 +2,7 @@
 import type { SqlDriver } from "@kantel/sql";
 import type { StoredGithubRunnerJob } from "../github-runners.ts";
 import type { RunnersStore } from "./runners.ts";
-import { type Bound, parse, sqlCollection, upsertSql } from "./sql.ts";
+import { insertSql, parse, refuseClosed, sqlCollection } from "./sql.ts";
 
 /** `RunnersStore` in SQL. */
 export function sqlRunners(driver: SqlDriver): RunnersStore {
@@ -38,14 +38,11 @@ export function sqlRunners(driver: SqlDriver): RunnersStore {
 	return {
 		githubRunners: sqlCollection(driver, "githubRunners"),
 		async connectGithubRunners(record, key) {
-			const put = (kind: string, { id }: { readonly id: string }, data: string): Bound => ({
-				sql: upsertSql(driver.dialect),
-				params: postgres ? [kind, id, data] : [kind, id, kind, data],
-			});
 			await driver.batch([
-				put("apiKeys", key, JSON.stringify(key)),
-				put("githubRunners", record, JSON.stringify(record)),
+				insertSql(driver, "apiKeys", key, "replace", record.accountId),
+				insertSql(driver, "githubRunners", record, "replace"),
 			]);
+			await refuseClosed(driver, record.accountId);
 		},
 		async disconnectGithubRunners(id, revoked) {
 			await driver.batch([

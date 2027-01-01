@@ -2,8 +2,10 @@
 import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
 import type { StoredDiskHolder } from "./disk-holders.ts";
 import {
+	ACCOUNT_OPEN,
 	nextSeq,
 	parse,
+	refuseClosed,
 	SELECT_DATA,
 	SELECT_VERSIONED,
 	sqlCollection,
@@ -27,7 +29,7 @@ export const STICKY_DISK_VERSIONS = "stickyDiskVersions";
 /**
  * `StickyDiskWrites` in SQL, each a batch (one transaction), so an interruption leaves all of a write or none of it:
  *
- * - `create`: the name's claim, inserted unless the name is claimed, and the disk, inserted only when the claim then
+ * - `create`: the name's claim, inserted unless the name is claimed or the account isn't open, and the disk, inserted only when the claim then
  *   names it. Whether it landed is read back from the disk, whose ID is the create's own.
  * - `tombstone`: the disk's write over the version it read (as `update`), and the release of its name's claim, only a
  *   claim naming this disk and only while the disk's row holds exactly the tombstone written (or, tombstoned already,
@@ -55,7 +57,7 @@ function sqlStickyDiskWrites(driver: SqlDriver): StickyDiskWrites {
 	const seq = nextSeq(postgres);
 	const seqParams = (kind: string): SqlValue[] => (postgres ? [] : [kind]);
 	const insertClaim = `INSERT INTO compute_api_records (kind, id, seq, version, data)
-		VALUES (?, ?, ${seq}, 1, ?) ON CONFLICT (kind, id) DO NOTHING`;
+		SELECT ?, ?, ${seq}, 1, ? WHERE ${ACCOUNT_OPEN} ON CONFLICT (kind, id) DO NOTHING`;
 	const insertDisk = `INSERT INTO compute_api_records (kind, id, seq, version, data)
 		SELECT ?, ?, ${seq}, 1, ?
 		WHERE EXISTS (SELECT 1 FROM compute_api_records n WHERE n.kind = ? AND n.id = ? AND n.data = ?)
@@ -83,7 +85,10 @@ function sqlStickyDiskWrites(driver: SqlDriver): StickyDiskWrites {
 			const claim = stickyDiskNameId(disk.accountId, disk.name);
 			const claimed = claimData(disk);
 			await driver.batch([
-				{ sql: insertClaim, params: [STICKY_DISK_NAMES, claim, ...seqParams(STICKY_DISK_NAMES), claimed] },
+				{
+					sql: insertClaim,
+					params: [STICKY_DISK_NAMES, claim, ...seqParams(STICKY_DISK_NAMES), claimed, disk.accountId],
+				},
 				{
 					sql: insertDisk,
 					params: [
@@ -98,7 +103,9 @@ function sqlStickyDiskWrites(driver: SqlDriver): StickyDiskWrites {
 				},
 			]);
 			const [row] = await driver.query(SELECT_DATA, [STICKY_DISKS, disk.id]);
-			return row !== undefined && String(row.data) === JSON.stringify(disk);
+			if (row !== undefined && String(row.data) === JSON.stringify(disk)) return true;
+			await refuseClosed(driver, disk.accountId);
+			return false;
 		},
 		async tombstone(id, at) {
 			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {

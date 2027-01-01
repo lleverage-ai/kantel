@@ -16,6 +16,7 @@ import type {
 	StoredWebhook,
 } from "../src/store.ts";
 import { createStoredSecrets } from "../src/stored-secrets.ts";
+import { openAccounts } from "./accounts-fixture.ts";
 
 const key = (fill: number) => Buffer.alloc(32, fill).toString("base64");
 const OLD = key(7);
@@ -81,6 +82,7 @@ const COUNT = Object.keys(PLACES).length + 1; // The grant key a rotation publis
 /** Puts a record in every collection, with a value of its own sealed in each place it can be. */
 async function fill(store: ComputeStore, sealer: Sealer): Promise<void> {
 	const at = (place: SealedPlace) => sealer.seal(`secret of ${place}`, place);
+	await openAccounts(store, "acc_1");
 	await store.webhooks.put({ id: "whk_1", sealedSecret: await at("webhooks:whk_1:secret") } as StoredWebhook);
 	await store.telemetry.put({
 		id: "acc_1",
@@ -166,7 +168,7 @@ function sealerBefore(secretsKey: string): Sealer {
 
 /** Everything in the collections that hold sealed values, as a backup has it, put in a database of its own. */
 async function restore(from: ComputeStore): Promise<ComputeStore> {
-	const to = await database();
+	const to = await openAccounts(await database(), "acc_1");
 	for (const name of SEALED_COLLECTIONS) {
 		const [source, target] = [from[name], to[name]] as unknown as Collection<{ id: string }>[];
 		for (const record of (await source?.list()) ?? []) await target?.put(record);
