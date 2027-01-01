@@ -1,8 +1,8 @@
 // Adding a host (compute console): the one-time join command to run on the new machine, made as soon as it shows,
 // then a wait for the machine to join. Add host's dialog and the first run's first step share it. Where the address in
 // the command is the control plane's loopback (a default install's `http://127.0.0.1:58090`), no other machine could
-// follow it: it is for this machine, and for another a super-admin gives the address hosts should use first, which the
-// command is then made again with. It is made again too once its token has run out.
+// follow it: it is for the machine Kantel runs on, and for another a super-admin gives the address hosts should use
+// first, which the command is then made again with. It is made again too once its token has run out.
 
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "../primitives/button.tsx";
@@ -56,9 +56,9 @@ export function looksLikeOrigin(text: string): boolean {
 }
 
 /**
- * The join command, which machine it is for where its address is only this one's, what the machine needs, and the wait
- * for it. Makes a
- * new command whenever `input` changes, the public URL is set, or the last one has run out while the page is on screen.
+ * The join command, which machine it is for where only Kantel's own can reach its address, what the machine needs, and the
+ * wait for it. Makes a new command whenever `input` changes, the public URL is set, or the last one has run out while
+ * the page is on screen.
  */
 export function HostJoinCommand({
 	source,
@@ -122,9 +122,10 @@ export function HostJoinCommand({
 	useEffect(() => {
 		if (ranOut && shown) setGeneration((value) => value + 1);
 	}, [ranOut, shown]);
-	// While other machines can't reach the console, the command works only on this machine: another needs the address first.
+	// While other machines can't reach the console, the command works only on the one Kantel runs on, which needn't be the
+	// one this page is open on (a tunnel reaches it too): another needs the address first.
 	const unreachable = url?.loopback === true && source.publicUrl !== undefined;
-	const [machine, setMachine] = useState<"this" | "another">("this");
+	const [machine, setMachine] = useState<"kantels" | "another">("kantels");
 	const blocked = unreachable && machine === "another";
 	const urlRead = publicUrl.state.status !== "loading";
 	useEffect(() => {
@@ -169,7 +170,7 @@ export function HostJoinCommand({
 				.
 			</p>
 		) : null;
-	// Out of sight rather than gone while this machine is chosen: what was typed stays, and an address being saved is
+	// Out of sight rather than gone while Kantel's machine is chosen: what was typed stays, and an address being saved is
 	// still the only one.
 	const address = unreachable ? (
 		<div hidden={!blocked}>
@@ -189,7 +190,7 @@ export function HostJoinCommand({
 				<SegmentedControl
 					label="Which machine to add"
 					options={[
-						{ value: "this", label: "This machine" },
+						{ value: "kantels", label: "The machine Kantel runs on" },
 						{ value: "another", label: "Another machine" },
 					]}
 					value={machine}
