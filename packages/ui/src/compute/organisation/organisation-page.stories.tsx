@@ -1,7 +1,7 @@
 import { useState } from "react";
-import type { Story, StoryDefault } from "../workbench/ladle.ts";
-import type { ComputeAccount, OrganisationInvite } from "./compute-model.ts";
-import { CreateOrganisationDialog, JoinOrganisationDialog } from "./console-account-dialogs.tsx";
+import type { Story, StoryDefault } from "../../workbench/ladle.ts";
+import type { ComputeAccount, OrganisationInvite } from "../compute-model.ts";
+import { CreateOrganisationDialog, JoinOrganisationDialog } from "../console-account-dialogs.tsx";
 import {
 	type ComputeFixtureOptions,
 	createComputeFixtures,
@@ -10,7 +10,7 @@ import {
 	LLEVERAGE,
 	PERSONAL,
 	VIEWER,
-} from "./fixtures.ts";
+} from "../fixtures.ts";
 import { OrganisationPage } from "./organisation-page.tsx";
 
 export default { title: "Compute/Organisation page" } satisfies StoryDefault;

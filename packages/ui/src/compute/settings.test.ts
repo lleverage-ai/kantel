@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { DAY, HOUR } from "../primitives/format.ts";
 import { expiresText, snapshotLeftText, untilText } from "./compute-model.ts";
 import { createComputeFixtures, EVALS, FIXTURE_NOW, LLEVERAGE, MEMBERS } from "./fixtures.ts";
-import { createMemberLocks, memberCounts } from "./organisation-page.tsx";
+import { createMemberLocks } from "./organisation/organisation-people.tsx";
+import { memberCounts } from "./organisation/organisations-list.tsx";
 
 describe("how long until a key expires", () => {
 	it("says it in days, hours or minutes, and nothing once it has passed", () => {

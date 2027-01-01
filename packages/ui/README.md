@@ -133,13 +133,14 @@ and what it leaves to others. Words, rules and sums are in `.ts` files, apart fr
 | Its logs and commands | `sandboxes/sandbox-logs.tsx`, `command-output-view.tsx` | `command-output.ts` |
 | Usage and its graphs | `metrics-dialog.tsx`, `usage-metrics.tsx`, `usage-sparkline.tsx` | `live-usage.ts` |
 | Snapshots and their files | `snapshots/snapshots-page.tsx`, `snapshots/saved-snapshots.tsx`, `sandboxes/sandbox-history.tsx`, `snapshots/snapshot-hosts.tsx`, `snapshots/snapshot-files.tsx`, `sandboxes/sandbox-files.tsx` | `snapshots/snapshot-delete.ts` |
-| Egress: the log, rules and grants | `account-egress-page.tsx`, `egress/egress-page.tsx`, `egress/egress-log.tsx`, `egress/egress-rules-table.tsx`, `grants-section.tsx` | `egress/egress-overview.ts`, `egress/egress-editor.ts`, `egress/egress-filters.ts`, `egress/egress-rules.ts`, `use-egress-log.ts` |
+| Egress: the log, rules and grants | `egress/account-egress-page.tsx`, `egress/account-egress-log.tsx`, `egress/egress-policy.tsx`, `egress/egress-settings.tsx`, `egress/egress-page.tsx`, `egress/egress-log.tsx`, `egress/egress-rules-table.tsx`, `grants-section.tsx` | `egress/egress-overview.ts`, `egress/egress-editor.ts`, `egress/egress-filters.ts`, `egress/egress-rules.ts`, `use-egress-log.ts` |
 | Environments | `environments/environments-page.tsx`, `environments/environment-page.tsx`, `environments/environment-variables.tsx`, `environments/environment-files.tsx`, `environments/environment-repos.tsx` | `egress/egress-rules.ts` |
 | Hosts and pools | `hosts/hosts-page.tsx`, `hosts/hosts-list.tsx`, `hosts/host-row.tsx`, `hosts/host-pools.tsx`, `hosts/pool-picker.tsx`, `hosts/host-add.tsx`, `hosts/host-join.tsx` | `hosts/hosts-read.ts` |
 | An opened host | `hosts/host-usage.tsx`, `hosts/host-memory.tsx`, `hosts/host-disk.tsx`, `hosts/host-peers.tsx`, `hosts/host-evacuation.tsx` | `live-usage.ts` |
 | Sticky disks and mounts | `sticky-disks-page.tsx`, `mounts-page.tsx` | `sticky-disks.ts`, `mounts.ts` |
 | Templates and base images | `templates/templates-page.tsx`, `templates/template-page.tsx`, `templates/template-editor.tsx`, `templates/images-page.tsx`, `templates/base-outdated.tsx` | `templates/template-view.ts`, `templates/template-draft.ts`, `templates/template-words.ts`, `templates/template-summary.ts` |
 | GitHub runners | `runners/runners-page.tsx`, `runners/runner-connection.tsx`, `runners/runner-dialogs.tsx` | `runners/runners.ts`, `live-runners.ts` |
-| Settings, credentials and billing | `settings-nav.tsx`, `profile-page.tsx`, `organisation-page.tsx`, `api-keys-page.tsx`, `personal-tokens.tsx`, `billing-page.tsx` | none |
+| Settings, credentials and billing | `settings-nav.tsx`, `profile-page.tsx`, `api-keys-page.tsx`, `personal-tokens.tsx`, `billing-page.tsx` | none |
+| An organisation, its people, and your organisations | `organisation/organisation-page.tsx`, `organisation/organisation-people.tsx`, `organisation/organisation-settings.tsx`, `organisation/invite-dialog.tsx`, `organisation/organisations-list.tsx` | none |
 | Webhooks and telemetry | `webhooks-page.tsx`, `telemetry-page.tsx` | none |
 | Signing a terminal in, and installing Kantel | `device-page.tsx`, `cli-setup.tsx`, `install-page.tsx` | none |
