@@ -2029,6 +2029,13 @@ export const HostMethods = {
 	sandboxMemory: "sandbox.memory",
 } as const;
 
+/**
+ * The event of a `sandbox.egress`, `.env` or `.signing` call whose host has the change, an egress's rules in force: its
+ * answer waits only for the sandbox's guest. The host sees to an egress's certificates from then on, though the call fails.
+ * One from before it says nothing until its answer.
+ */
+export const HOST_EVENT_TAKEN = "change.taken";
+
 /** An event a host sends when a sandbox's mounts change status after its create answered: `HostSandbox.mounts`. */
 export const HOST_EVENT_MOUNTS = "sandbox.mounts";
 

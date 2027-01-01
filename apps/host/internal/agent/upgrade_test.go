@@ -113,8 +113,10 @@ func (f *upgradeIsolateTier) Dispose(id string) error {
 // does (guest.ExtractTar), into a directory standing for the guest's root.
 type upgradeMicrovmTier struct {
 	*lifecycleTier
-	root       string
-	failLink   bool
+	root     string
+	failLink bool
+	// silent: its guest never answers a command.
+	silent     bool
 	failCreate bool
 	deleted    []string
 	// onCreate runs inside a create, as the microVM tier's events are sent while it makes a sandbox.
@@ -239,6 +241,10 @@ func (f *upgradeMicrovmTier) ExtractArchive(_ context.Context, p proto.FileExtra
 }
 
 func (f *upgradeMicrovmTier) Exec(ctx context.Context, p proto.ExecParams, out func(string, string)) (proto.ExecResult, error) {
+	if f.silent {
+		<-ctx.Done()
+		return proto.ExecResult{}, ctx.Err()
+	}
 	res, err := f.lifecycleTier.Exec(ctx, p, out)
 	if f.failLink {
 		return proto.ExecResult{ExitCode: 1, Stderr: "rmdir: /workspace: Directory not empty"}, nil
@@ -395,7 +401,7 @@ func TestSettlingAnUpgradeTheHostNeverDidFailsIt(t *testing.T) {
 // When the files can't be moved, or /workspace can't be linked, the microVM made goes and the isolate stays as it
 // was, with nothing said to Kantel.
 func TestAFailedUpgradeLeavesTheIsolate(t *testing.T) {
-	for _, fail := range []string{"create", "tar", "link"} {
+	for _, fail := range []string{"create", "tar", "link", "no answer"} {
 		t.Run(fail, func(t *testing.T) {
 			h, iso, mv, events := newUpgradeHost(t)
 			switch fail {
@@ -405,6 +411,10 @@ func TestAFailedUpgradeLeavesTheIsolate(t *testing.T) {
 				iso.failTar = errors.New("blob gone")
 			case "link":
 				mv.failLink = true
+			case "no answer":
+				mv.silent = true
+				defer func(d time.Duration) { upgradeGuestWait = d }(upgradeGuestWait)
+				upgradeGuestWait = 20 * time.Millisecond
 			}
 			if _, err := upgradeCall(t, h, proto.CreateParams{SandboxID: "sbx_up"}); err == nil {
 				t.Fatal("the upgrade succeeded")

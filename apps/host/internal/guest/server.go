@@ -63,8 +63,10 @@ type Server struct {
 	// configuration orders the host's changes of it. identify and sign replace how an identity and a signing key are applied
 	// (tests); nil applies them to this guest.
 	configuration configuration
-	identify      func(*Identity) error
-	sign          func(*GitSigningConfig) error
+	// mounting orders the sets of mounts it is given likewise.
+	mounting configuration
+	identify func(*Identity) error
+	sign     func(*GitSigningConfig) error
 
 	mu       sync.Mutex
 	identity *Identity
@@ -92,8 +94,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /capabilities", s.capabilities)
 	mux.HandleFunc("GET /stats", s.stats)
 	mux.HandleFunc("GET /processes", s.processes)
-	mux.HandleFunc("POST /identity", s.configures(identityWaits, s.setIdentity))
-	configuring := s.configures(0, s.exec)
+	mux.HandleFunc("POST /identity", s.configuration.takes(identityWaits, s.setIdentity))
+	configuring := s.configuration.takes(0, s.exec)
 	mux.HandleFunc("POST /exec", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Has(configuresQuery) {
 			configuring(w, r)
@@ -117,13 +119,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /files/part", s.abortUpload)
 	mux.HandleFunc("POST /files/complete", s.completeUpload)
 	mux.HandleFunc("GET /ports/{port}", s.port)
-	mux.HandleFunc("POST /mounts", s.mounts)
+	mux.HandleFunc("POST /mounts", s.mounting.takes(0, s.mounts))
 	mux.HandleFunc("POST /bundles", s.mountBundles)
 	mux.HandleFunc("POST /sticky", s.mountSticky)
 	mux.HandleFunc("POST /sticky/freeze", s.freezeSticky)
 	mux.HandleFunc("POST /sticky/thaw", s.thawSticky)
 	mux.HandleFunc("POST /sticky/trim", s.trimSticky)
-	mux.HandleFunc("POST /signing", s.configures(0, s.setSigning))
+	mux.HandleFunc("POST /signing", s.configuration.takes(0, s.setSigning))
 	return mux
 }
 

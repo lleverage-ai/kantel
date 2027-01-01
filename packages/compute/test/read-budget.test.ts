@@ -2556,6 +2556,97 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 	);
 
 	it.each([nodeSqliteDatabase, pgliteDatabase])(
+		"counts undeleted sandboxes per environment in one SQL read without loading sandbox payloads ($name)",
+		async (kind) => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const counter = countingDriver(database.driver);
+			const store = createSqlComputeStore(counter.driver);
+			const api = createComputeApi({
+				backend: { ...createStubBackend(), usageReports: undefined },
+				store,
+				now: () => NOW,
+				authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", superAdmin: false }),
+			});
+			cleanups.push(() => api.close());
+			const client = createKantelClient({
+				baseUrl: "http://compute.test/v1",
+				token: "tok",
+				fetch: async (input, init) =>
+					(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+			});
+			const envA = await client.createEnvironment({ name: "alpha" });
+			const envB = await client.createEnvironment({ name: "beta" });
+			const envUnused = await client.createEnvironment({ name: "unused" });
+			const box = await client.createSandbox({ autoStopMinutes: null, wait: true });
+			const proto = (await store.sandboxes.get(box.id)) as StoredSandbox;
+			const bigEnv = Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`VAR_${i}`, "x".repeat(120)]));
+			// 120 undeleted sandboxes (mix of multi-env, legacy environmentId-only, private, and empty environmentIds) + 120 deleted.
+			for (let i = 0; i < 120; i++) {
+				const base = {
+					...proto,
+					id: `sbx_env_${i}`,
+					state: i % 2 === 0 ? ("running" as const) : ("stopped" as const),
+					env: bigEnv,
+				};
+				if (i < 40) {
+					await store.sandboxes.put({
+						...base,
+						visibility: "private",
+						environmentId: envA.id,
+						environmentIds: [envA.id, envB.id],
+					});
+				} else if (i < 80) {
+					// Legacy record with environmentId alone (no environmentIds array).
+					await store.sandboxes.put({ ...base, environmentId: envA.id, environmentIds: undefined });
+				} else if (i < 100) {
+					// Empty environmentIds takes precedence over legacy environmentId, matching environmentIdsOf.
+					await store.sandboxes.put({ ...base, environmentId: envA.id, environmentIds: [] });
+				} else {
+					await store.sandboxes.put({ ...base, environmentId: envB.id, environmentIds: [envB.id] });
+				}
+				await store.sandboxes.put({
+					...proto,
+					id: `sbx_del_${i}`,
+					state: "deleted",
+					env: bigEnv,
+					environmentId: envA.id,
+					environmentIds: [envA.id, envB.id],
+				});
+			}
+			// Another account's sandbox naming envA must never be counted.
+			await store.sandboxes.put({
+				...proto,
+				id: "sbx_other_account",
+				accountId: "acc_other",
+				state: "running",
+				environmentId: envA.id,
+				environmentIds: [envA.id],
+			});
+
+			counter.reset();
+			const listed = await client.listEnvironments();
+			const listStats = counter.stats();
+			const byId = new Map(listed.items.map((item) => [item.id, item.sandboxCount]));
+			expect(byId.get(envA.id)).toBe(80);
+			expect(byId.get(envB.id)).toBe(60);
+			expect(byId.get(envUnused.id)).toBe(0);
+			expect(listStats.statements).toBeLessThanOrEqual(5);
+			expect(listStats.rowsRead).toBeLessThanOrEqual(15);
+			expect(listStats.bytesRead).toBeLessThan(8_000);
+
+			counter.reset();
+			const got = await client.getEnvironment(envA.id);
+			const getStats = counter.stats();
+			expect(got.sandboxCount).toBe(80);
+			expect(getStats.statements).toBeLessThanOrEqual(5);
+			expect(getStats.rowsRead).toBeLessThanOrEqual(10);
+			expect(getStats.bytesRead).toBeLessThan(4_000);
+		},
+	);
+
+	it.each([nodeSqliteDatabase, pgliteDatabase])(
 		"filters >80 hosts in SQL for listHostAllocatedSandboxes and checks hasAny without loading record payloads ($name)",
 		async (kind) => {
 			const database = await kind.open();

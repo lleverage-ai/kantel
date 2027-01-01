@@ -6,7 +6,7 @@ import type { Clock } from "@kantel/contracts";
 import type { OnHost } from "./checked-calls.ts";
 import type { HostHoldingsReport, LinkedCompute } from "./compute-link.ts";
 import { storedCapacity } from "./facts.ts";
-import type { ReliableHub } from "./host-calls.ts";
+import type { HostCallOptions, ReliableHub } from "./host-calls.ts";
 import {
 	type HostCapacity,
 	type HostDiskFetchParams,
@@ -57,7 +57,7 @@ export interface Holdings {
 	 * has started, to when the host answered (the clock a capacity report's `HostObjectFetch.at` is on): a report received
 	 * after says how this fetch goes. `unavailable` if away.
 	 */
-	diskFetch(hostId: string, params: HostDiskFetchParams): Promise<number>;
+	diskFetch(hostId: string, params: HostDiskFetchParams, call?: Pick<HostCallOptions, "timeoutMs">): Promise<number>;
 	/**
 	 * What a host's last capacity report, as kept, says of a version of a disk store object (`HostObjectFetch`): whether
 	 * it holds it (`HostCapacity.holdings`), as a fetch it was told of has arrived once it does, and how its fetch goes
@@ -154,9 +154,9 @@ export function createHoldings(options: HoldingsOptions): Holdings {
 				...(fetch === undefined ? {} : { fetch }),
 			};
 		},
-		async diskFetch(hostId, params) {
+		async diskFetch(hostId, params, call) {
 			// Routed as any call to a host: on this replica's connection or another's.
-			await onHost(hostId, HostMethods.diskFetch, params);
+			await onHost(hostId, HostMethods.diskFetch, params, call);
 			return clock.now();
 		},
 		async stickyReports() {

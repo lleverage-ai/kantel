@@ -64,6 +64,7 @@ const sandboxEgressOf = (egress: ApiSandboxEgress): UiSandboxEgress => ({
 	})),
 	environmentGrants: egress.environmentGrants.map(grantOf),
 	grants: egress.grants.map(grantOf),
+	...(egress.pending === true ? { pending: true } : {}),
 	// The API's newest 100 (its default), newest first; the page has no paging.
 	entries: egress.entries.map(egressEntryOf),
 });

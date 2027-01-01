@@ -7,6 +7,7 @@ import { KantelError } from "@kantel/contracts";
 import { type Principal, requireScope } from "./auth.ts";
 import type { SandboxBackend } from "./backend.ts";
 import type { Egress } from "./egress.ts";
+import { rulesPending } from "./egress-delivery.ts";
 import { clonePath, newPlaceholder, nextSecretsVersion } from "./environment-forms.ts";
 import type { EnvironmentRecords } from "./environment-records.ts";
 import {
@@ -51,7 +52,13 @@ export interface SandboxEnvironmentsOptions {
 	readonly access: Pick<SandboxAccess, "sandboxFor">;
 	readonly egress: Pick<
 		Egress,
-		"environmentsOf" | "pushedEgress" | "pushSecrets" | "requireEnforcing" | "requireSigningCapable" | "resolved"
+		| "environmentsOf"
+		| "hasPendingSigning"
+		| "pushedEgress"
+		| "pushSecrets"
+		| "requireEnforcing"
+		| "requireSigningCapable"
+		| "resolved"
 	>;
 	readonly emit: Events["emit"];
 	/** Puts the files and repositories a running sandbox has just been given in place. */
@@ -81,8 +88,8 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 	const { keepGoing, track } = options.work;
 	const { later, patchSandbox } = options.records;
 	const { sandboxFor } = options.access;
-	const { environmentsOf, pushedEgress, pushSecrets, requireEnforcing, requireSigningCapable, resolved } =
-		options.egress;
+	const { environmentsOf, hasPendingSigning, resolved } = options.egress;
+	const { pushedEgress, pushSecrets, requireEnforcing, requireSigningCapable } = options.egress;
 	const { environmentIn } = options.environments;
 
 	/** The environments a create names, `environment` or `environments`, in order; each once. */
@@ -153,6 +160,7 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 							allowedEmails: [...resolution.gitSigning.item.allowedEmails],
 						},
 					}),
+			...(rulesPending(backend, sandbox, hasPendingSigning(sandbox, environments)) ? { rulesPending: true } : {}),
 		};
 	}
 
@@ -281,8 +289,7 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 				);
 			}
 		}
-		await pushed;
-		return sandboxEnvironmentsView(done);
+		return sandboxEnvironmentsView(await pushed);
 	}
 
 	/**

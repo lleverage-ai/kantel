@@ -16,6 +16,7 @@ import { Notice } from "../primitives/surface.tsx";
 import { Switch } from "../primitives/switch.tsx";
 import { bytesText, type EgressEntry, type EgressSource, type SandboxEgress } from "./compute-model.ts";
 import { bindingText } from "./egress-rules.ts";
+import { useReadAgain } from "./follow.ts";
 import { GrantsSection } from "./grants-section.tsx";
 import {
 	cellMono,
@@ -92,6 +93,7 @@ export function EgressPage({
 	const [filter, setFilter] = useState<LogFilter>(initialFilter);
 	const egress = saved ?? (state.status === "ready" ? state.value : undefined);
 	const settled = !pending && (state.status !== "ready" || state.stale === undefined);
+	useReadAgain(egress?.pending === true, pending, reload);
 	const newer = useNewerEgress(egress, follow && running && settled, reload);
 	const back = embedded ? null : (
 		<a
@@ -364,6 +366,7 @@ export function EgressPage({
 				id="egress-grants-title"
 				title="Grants"
 				description="On top of its environments' rules and the account's. Deny wins."
+				pending={egress.pending === true}
 				grants={egress.grants}
 				inherited={egress.environmentGrants}
 				{...(inheritedFrom === undefined ? {} : { inheritedFrom })}

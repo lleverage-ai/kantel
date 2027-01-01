@@ -111,6 +111,8 @@ export interface SandboxEgress {
 	readonly environmentGrants: readonly EgressGrant[];
 	/** This sandbox's own grants, on top of its environments'. */
 	readonly grants: readonly EgressGrant[];
+	/** Its host hasn't taken its latest rules yet. Absent: it has, or Kantel can't say. */
+	readonly pending?: boolean;
 	/** Newest first. */
 	readonly entries: readonly EgressEntry[];
 	/** Reads what has been logged since, for Follow. Absent where Kantel can't say (an older one). */

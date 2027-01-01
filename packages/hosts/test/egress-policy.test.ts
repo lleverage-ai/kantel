@@ -3,6 +3,7 @@
 import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
 import { type ComputeStore, createComputeApi, joinTokenSpender } from "@kantel/compute";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { buildSshEd25519Key } from "../../compute/test/signing-keys-fixture.ts";
 import { createHostBackend } from "../src/backend.ts";
 import { HOST_FEATURES } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
@@ -254,7 +255,9 @@ describe("a change to what a running sandbox may reach", () => {
 			await soon();
 			expect(changing.answered).toBe(false);
 			held.pop()?.();
-			expect(await changing.call).not.toHaveProperty("pending");
+			const answer = await changing.call;
+			expect(answer).not.toHaveProperty("pending");
+			expect(answer).not.toHaveProperty("rulesPending");
 			const stored = await api.store.sandboxes.get(id);
 			expect(stored?.egressApplied).toBe(stored?.egressRevision);
 		}
@@ -271,6 +274,36 @@ describe("a change to what a running sandbox may reach", () => {
 		expect(Date.now() - from).toBeLessThan(4_000);
 		expect(await root.getSandboxEgress(id)).toMatchObject({ pending: true });
 		held.pop()?.();
+		await api.service.idle();
+		expect(await root.getSandboxEgress(id)).not.toHaveProperty("pending");
+	});
+
+	it("says so of an environment attached and detached too, apart from its files and repositories", async () => {
+		const { api, root, host } = await setup([HOST_FEATURES.egressPolicy]);
+		const environment = await protectedEnvironment(root);
+		const { id } = await root.createSandbox({ type: "microvm", wait: true });
+		const held = holding(host);
+		const attached = await root.attachSandboxEnvironment(id, { environment: environment.id });
+		expect(attached).toMatchObject({ environments: [{ id: environment.id, pending: false }], rulesPending: true });
+		expect(await root.listSandboxEnvironments(id)).toMatchObject({ rulesPending: true });
+		for (const letGo of held.splice(0)) letGo();
+		await api.service.idle();
+		expect(await root.listSandboxEnvironments(id)).not.toHaveProperty("rulesPending");
+		expect(await root.detachSandboxEnvironment(id, environment.id)).toMatchObject({
+			environments: [],
+			rulesPending: true,
+		});
+	});
+
+	it("is said of no sandbox that never had a host", async () => {
+		const { api, root } = await setup();
+		const environment = await protectedEnvironment(root);
+		const { id, state } = await root.createSandbox({ environment: environment.id, wait: true });
+		expect(state).toBe("error");
+		// Before any change to it, which would have it sent, and found to have no host.
+		expect(await root.getSandboxEgress(id)).not.toHaveProperty("pending");
+		expect(await root.listSandboxEnvironments(id)).not.toHaveProperty("rulesPending");
+		expect(await root.detachSandboxEnvironment(id, environment.id)).not.toHaveProperty("rulesPending");
 		await api.service.idle();
 		expect(await root.getSandboxEgress(id)).not.toHaveProperty("pending");
 	});
@@ -327,6 +360,101 @@ describe("a change to what a running sandbox may reach", () => {
 		expect(sent.map((call) => (call.params.egress as { grants: { host: string }[] }).grants[0]?.host)).toEqual([
 			"second.example",
 		]);
+	});
+
+	it.each(["sandbox.egress", "sandbox.signing"])(
+		"is taken though eight others' guests are slow to take theirs (%s)",
+		async (slow) => {
+			const { api, root, host } = await setup([HOST_FEATURES.egressPolicy, HOST_FEATURES.gitSigning]);
+			const [subject, ...busy] = await Promise.all(
+				Array.from({ length: 9 }, () => root.createSandbox({ type: "microvm", wait: true })),
+			);
+			const id = subject?.id ?? "";
+			const held: (() => void)[] = [];
+			host.saysTaken = (method) => method === slow;
+			host.hold = (method, { sandboxId }) =>
+				method === slow && sandboxId !== id ? new Promise<void>((resolve) => held.push(resolve)) : undefined;
+			closers.push(() => {
+				host.hold = undefined;
+				for (const letGo of held) letGo();
+			});
+			const environment = await root.createEnvironment({ name: "signed" });
+			await root.setEnvironmentGitSigning(environment.id, {
+				privateKey: buildSshEd25519Key(),
+				allowedEmails: ["a@example.com"],
+			});
+			const others = busy.map((each) =>
+				watched<unknown>(
+					slow === "sandbox.egress"
+						? root.putSandboxGrants(each.id, denying("evil.example"))
+						: root.attachSandboxEnvironment(each.id, { environment: environment.id }),
+				),
+			);
+			await vi.waitFor(() => expect(held).toHaveLength(8));
+			const from = Date.now();
+			expect(await root.putSandboxGrants(id, denying("evil.example"))).not.toHaveProperty("pending");
+			expect(Date.now() - from).toBeLessThan(1_000);
+			expect(others.filter((each) => each.answered)).toEqual([]);
+			for (const letGo of held.splice(0)) letGo();
+			await Promise.all(others.map((each) => each.call));
+			await api.service.idle();
+			for (const each of busy) {
+				const stored = await api.store.sandboxes.get(each.id);
+				expect(stored?.egressApplied).toBe(stored?.egressRevision);
+				if (slow === "sandbox.signing") expect(stored?.signingApplied).toBeDefined();
+			}
+		},
+	);
+
+	it("is known to be in force as its host says so, though it waits for the guest, and a failure there is the host's", async () => {
+		const { api, root, host } = await setup([HOST_FEATURES.egressPolicy]);
+		const { id } = await root.createSandbox({ type: "microvm", wait: true });
+		const held = holding(host);
+		host.saysTaken = (method) => method === "sandbox.egress";
+		const changing = watched(root.putSandboxGrants(id, denying("evil.example")));
+		await vi.waitFor(() => expect(held).toHaveLength(1));
+		await vi.waitFor(async () => expect(await root.getSandboxEgress(id)).not.toHaveProperty("pending"));
+		await soon();
+		expect(changing.answered).toBe(false);
+		// Past the longest it waits, its rules in force all the same.
+		expect(await changing.call).not.toHaveProperty("pending");
+		host.refuse = (method) =>
+			method === "sandbox.egress" ? { code: "unavailable", message: "its guest exited 1" } : undefined;
+		held.pop()?.();
+		await api.service.idle();
+		await api.service.sweep();
+		await api.service.idle();
+		expect(host.calls.filter(({ method }) => method === "sandbox.egress")).toHaveLength(1);
+		const stored = await api.store.sandboxes.get(id);
+		expect(stored?.egressApplied).toBe(stored?.egressRevision);
+	});
+
+	it("is the last of two, whose host says it has the second before it answers the first", async () => {
+		const { api, root, host } = await setup([HOST_FEATURES.egressPolicy]);
+		const { id } = await root.createSandbox({ type: "microvm", wait: true });
+		const held = holding(host);
+		const stored = async () => {
+			const { egressApplied, egressRevision } = (await api.store.sandboxes.get(id)) ?? {};
+			return { egressApplied, egressRevision };
+		};
+		const first = watched(root.putSandboxGrants(id, denying("first.example")));
+		await vi.waitFor(() => expect(held).toHaveLength(1));
+		const before = (await stored()).egressRevision;
+		host.saysTaken = (method) => method === "sandbox.egress";
+		const second = watched(root.putSandboxGrants(id, denying("second.example")));
+		await vi.waitFor(async () => {
+			const { egressApplied, egressRevision } = await stored();
+			expect(egressRevision).toBeGreaterThan(before ?? 0);
+			expect(egressApplied).toBe(egressRevision);
+		});
+		const latest = await stored();
+		held[0]?.();
+		await first.call;
+		expect(await stored()).toEqual(latest);
+		held[1]?.();
+		await second.call;
+		await api.service.idle();
+		expect(await stored()).toEqual(latest);
 	});
 
 	it("waits for no other host, and lets its gateway close", async () => {

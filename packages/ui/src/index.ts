@@ -69,6 +69,7 @@ export type {
 	SandboxCreator,
 	SandboxEgress,
 	SandboxEnvironment,
+	SandboxEnvironmentList,
 	SandboxEnvironmentsSource,
 	SandboxesSource,
 	SandboxImage,

@@ -8,9 +8,11 @@ import type {
 	PlacementReason as ContractPlacementReason,
 	Project as ContractProject,
 } from "@kantel/contracts";
-import { PROJECT_NAME_MAX_LENGTH } from "@kantel/contracts";
+import { PROJECT_NAME_MAX_LENGTH, sandboxNameProblem } from "@kantel/contracts";
 import type { Static, TSchema } from "typebox";
+import Value from "typebox/value";
 import { describe, expect, it } from "vitest";
+import { CreateSandboxBody, ForkSandboxBody, UpdateSandboxBody } from "../src/compute-schema/sandboxes.ts";
 import type { DeepReadonly } from "../src/route.ts";
 import type { Actor, CreateProjectBody, ErrorCode, PlacementReason, Project } from "../src/schema.ts";
 
@@ -38,5 +40,22 @@ describe("schemas match the contracts", () => {
 		const schema = await import("../src/schema.ts");
 		const name = schema.CreateProjectBody.properties.name as { readonly maxLength?: number };
 		expect(name.maxLength).toBe(PROJECT_NAME_MAX_LENGTH);
+	});
+
+	it("takes the sandbox names the console does, and no others", () => {
+		const family = "👨‍👩‍👧";
+		for (const name of [
+			"a",
+			"My box_1.2",
+			"-a-",
+			"é".repeat(63),
+			family.repeat(63),
+			"a".repeat(64),
+			family.repeat(64),
+		]) {
+			for (const body of [CreateSandboxBody, UpdateSandboxBody, ForkSandboxBody]) {
+				expect(Value.Check(body, { name }), name).toBe(sandboxNameProblem(name) === undefined);
+			}
+		}
 	});
 });

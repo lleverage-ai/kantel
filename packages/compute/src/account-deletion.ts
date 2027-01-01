@@ -9,6 +9,7 @@ import type { SandboxBackend } from "./backend.ts";
 import { leaseLapsed } from "./claims.ts";
 import type { Commands } from "./commands.ts";
 import { NEVER } from "./due.ts";
+import { MAY_RUN_STATES } from "./egress-delivery.ts";
 import type { HostAdmin } from "./host-admin.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { Mounts } from "./mounts-service.ts";
@@ -18,19 +19,18 @@ import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import { recordedHost } from "./snapshot-refs.ts";
 import type { StickyDisks } from "./sticky-disks.ts";
 import type { Stops } from "./stops.ts";
-import {
-	type Collection,
-	type ComputeStore,
-	type DeletionJob,
-	type MemberWritten,
-	type NewestCursor,
-	type StoredDeletion,
-	type StoredDeparture,
-	type StoredMember,
-	type StoredOrganisationDeletion,
-	type StoredSandbox,
-	type StoredUser,
-	UNDELETED_SANDBOX_STATES,
+import type {
+	Collection,
+	ComputeStore,
+	DeletionJob,
+	MemberWritten,
+	NewestCursor,
+	StoredDeletion,
+	StoredDeparture,
+	StoredMember,
+	StoredOrganisationDeletion,
+	StoredSandbox,
+	StoredUser,
 } from "./store.ts";
 import type { TemplateService } from "./templates.ts";
 import { messageOf, randomSlug } from "./util.ts";
@@ -382,6 +382,16 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 			if (deleting.some((snapshot) => ownIds.has(recordedHost(snapshot)))) {
 				throw new KantelError("unavailable", "The account's snapshots are still being removed from its hosts");
 			}
+			// And copies of those whose record has gone: a holder with a ref owes its host's deletion (`deleteSnapshotCopies`).
+			for (const { id: hostId } of own) {
+				const copies = await store.diskHolders.list({ hostId, kind: "snapshot", state: "deleting" });
+				if (copies.some((copy) => copy.ref !== undefined)) {
+					throw new KantelError(
+						"unavailable",
+						"Copies of the account's snapshots are still being removed from its hosts",
+					);
+				}
+			}
 			const waiting = (await store.templateSnapshots.list({ accountId })).filter((entry) => ownIds.has(entry.hostId));
 			if (waiting.length > 0) {
 				throw new KantelError("unavailable", "The account's template caches are still being removed from its hosts");
@@ -583,8 +593,9 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 	/**
 	 * Stops a person's private sandboxes in an organisation they have left: they stay there, stopped. Each stop is written
 	 * down as owed before it begins, so the sweep carries it out should this gateway stop, or its host be away: on the
-	 * sandbox (`stopFor`), running or being stopped by someone else, or, for one moving (whose stop and boot are its move's), on its move (`stopAfter`), which
-	 * becomes its `stopFor` as it runs again.
+	 * sandbox (`stopFor`), running, being stopped by someone else or in `error`, or, for one moving (whose stop and boot
+	 * are its move's), on its move (`stopAfter`), which becomes its `stopFor` as it runs again. Those whose machine may be
+	 * running are all there are to stop (`MAY_RUN_STATES`).
 	 */
 	async function stopPrivateSandboxesOf(
 		accountId: string,
@@ -597,15 +608,21 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 		let unsettled = false;
 		for (const listed of await store.sandboxes.list(
 			{ accountId, ownerUserId: userId },
-			{ state: UNDELETED_SANDBOX_STATES },
+			{ state: [...MAY_RUN_STATES] },
 		)) {
 			let sandbox: StoredSandbox | undefined = listed;
 			for (let attempt = 0; sandbox !== undefined; attempt++) {
 				const seen: StoredSandbox = sandbox;
-				if (seen.visibility !== "private") break;
-				if (seen.moving === undefined && seen.state !== "running" && seen.state !== "stopping") {
-					// On its way to running: looked at again once it has got there, or failed to.
-					if (seen.state === "starting") unsettled = true;
+				if (seen.visibility !== "private" || !MAY_RUN_STATES.has(seen.state)) break;
+				const errored = seen.state === "error";
+				// Its machine is its delete's to end, or it never got a host to have one on.
+				if (errored && (seen.deleteOwed !== undefined || seen.hostId === undefined)) break;
+				// On its way to running, or to having no machine, or what failed still to be settled: looked at again then.
+				const passing = errored
+					? seen.moving !== undefined || seen.upgrading !== undefined
+					: seen.moving === undefined && (seen.state === "starting" || seen.state === "deleting");
+				if (passing) {
+					unsettled = true;
 					break;
 				}
 				if (!(await out())) return;
@@ -639,7 +656,7 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 					sandbox = await store.sandboxes.get(seen.id);
 					continue;
 				}
-				if (due !== undefined && due.moving === undefined && due.state === "running") {
+				if (due !== undefined && due.moving === undefined && due.state !== "stopping") {
 					// Now rather than at the next sweep, which has it from here if this can't be made or doesn't finish.
 					const owed = (current: StoredSandbox) =>
 						current.stopFor === left && (current.lifecycle ?? 0) === (due.lifecycle ?? 0);
@@ -655,7 +672,7 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 			}
 		}
 		// The removal isn't finished: it is kept, and made again.
-		if (unsettled) throw new KantelError("unavailable", "Some of their sandboxes are still starting");
+		if (unsettled) throw new KantelError("unavailable", "Some of their sandboxes are still changing");
 	}
 
 	/** Makes the pass of a person's account deletion that is due. */

@@ -165,6 +165,35 @@ export function sqlSandboxes(driver: SqlDriver): SandboxesStore {
 				AND (json_extract(data, '$.recreating') IS NOT NULL OR json_extract(data, '$.losing') IS NOT NULL OR json_extract(data, '$.lostEvent') IS NOT NULL)
 			ORDER BY seq`;
 	const undeletedStateList = UNDELETED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
+	const environmentSandboxCountsSql = postgres
+		? `WITH matched AS MATERIALIZED (
+				SELECT id, compute_api_jsonb(data) AS doc FROM compute_api_records
+				WHERE kind = 'sandboxes' AND ${accountIs} AND ${stateIs} IN (${undeletedStateList})
+			)
+			SELECT env.id AS environment_id, COUNT(DISTINCT matched.id) AS count
+			FROM matched
+			CROSS JOIN LATERAL jsonb_array_elements_text(
+				CASE
+					WHEN jsonb_typeof(matched.doc -> 'environmentIds') = 'array' THEN matched.doc -> 'environmentIds'
+					WHEN (matched.doc ->> 'environmentId') IS NOT NULL THEN jsonb_build_array(matched.doc ->> 'environmentId')
+					ELSE '[]'::jsonb
+				END
+			) AS env(id)
+			GROUP BY env.id`
+		: `SELECT env.value AS environment_id, COUNT(DISTINCT compute_api_records.id) AS count
+			FROM compute_api_records
+			JOIN json_each(
+				CASE
+					WHEN json_type(data, '$.environmentIds') = 'array' THEN json_extract(data, '$.environmentIds')
+					WHEN json_extract(data, '$.environmentId') IS NOT NULL THEN json_array(json_extract(data, '$.environmentId'))
+					ELSE '[]'
+				END
+			) AS env
+			WHERE kind = 'sandboxes'
+				AND ${accountIs}
+				AND ${stateIs} IN (${undeletedStateList})
+				AND (json_extract(data, '$.environmentId') IS NOT NULL OR json_extract(data, '$.environmentIds') IS NOT NULL)
+			GROUP BY env.value`;
 	const listMicrovmsMissingPortsSql = postgres
 		? `SELECT id FROM compute_api_records
 			WHERE kind = 'sandboxes'
@@ -215,6 +244,13 @@ export function sqlSandboxes(driver: SqlDriver): SandboxesStore {
 		async sandboxesUsing<K extends "template" | "mounts">(accountId: string, field: K) {
 			const rows = await driver.query(usingSql[field], [accountId]);
 			return rows.map((row) => withoutNulls(parse<Pick<StoredSandbox, K>>(row)));
+		},
+		async environmentSandboxCounts(accountId) {
+			const counts = new Map<string, number>();
+			for (const row of await driver.query(environmentSandboxCountsSql, [accountId])) {
+				if (typeof row.environment_id === "string") counts.set(row.environment_id, sqlNumber(row.count));
+			}
+			return counts;
 		},
 		async listMicrovmsMissingPorts() {
 			const rows = await driver.query(listMicrovmsMissingPortsSql);

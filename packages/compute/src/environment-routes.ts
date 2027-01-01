@@ -22,7 +22,7 @@ type EnvironmentRoutes =
 export interface EnvironmentHandlersOptions {
 	readonly store: ComputeStore;
 	readonly now: () => number;
-	readonly records: Pick<SandboxRecords, "later" | "undeleted">;
+	readonly records: Pick<SandboxRecords, "later">;
 	readonly policy: Pick<PolicyChanges, "changing">;
 	readonly once: Idempotency["once"];
 	readonly environments: EnvironmentRecords;
@@ -32,7 +32,7 @@ export function createEnvironmentHandlers(
 	options: EnvironmentHandlersOptions,
 ): Pick<RouteHandlers<SignedInComputeRoutes, Principal>, EnvironmentRoutes> {
 	const { store, now, once } = options;
-	const { later, undeleted } = options.records;
+	const { later } = options.records;
 	const { changing } = options.policy;
 	const { environmentView, environmentFor, changeEnvironment } = options.environments;
 
@@ -58,9 +58,10 @@ export function createEnvironmentHandlers(
 			const { account, role } = await actingAccount(store, principal, query.account);
 			requireScope(principal, "account:read", role);
 			const environments = await store.environments.list({ accountId: account.id });
-			// The account's sandboxes once for every environment's count, not once each, all at once.
-			const sandboxes = environments.length === 0 ? [] : await undeleted({ accountId: account.id });
-			return { items: await Promise.all(environments.map((environment) => environmentView(environment, sandboxes))) };
+			// Count every environment's sandboxes in one SQL read, without loading sandbox records.
+			const counts =
+				environments.length === 0 ? new Map<string, number>() : await store.environmentSandboxCounts(account.id);
+			return { items: await Promise.all(environments.map((environment) => environmentView(environment, counts))) };
 		},
 
 		createEnvironment: async (principal, { body, idempotencyKey }) => {

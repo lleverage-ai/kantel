@@ -132,11 +132,9 @@ export function ConnectDialog({
 						GitHub opens with an App filled in. Press Create there, and it sends you back here to install it.
 					</p>
 				)}
-				<div className="-ml-2">
-					<Button size="xs" variant="ghost" onClick={() => onByHand(!byHand)}>
-						{byHand ? "Have GitHub make an App" : "Use an App you made"}
-					</Button>
-				</div>
+				<Button className="self-start" onClick={() => onByHand(!byHand)}>
+					{byHand ? "Have GitHub make an App" : "Use an App you made"}
+				</Button>
 			</div>
 			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
 		</Dialog>

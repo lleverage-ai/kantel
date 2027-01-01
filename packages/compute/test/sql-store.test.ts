@@ -602,6 +602,41 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		}
 		expect(read).toHaveLength(asked.length);
 
+		// environmentSandboxCounts: exact undeleted counts across environmentIds, legacy environmentId, and empty lists.
+		const envBoxes = [
+			makeSandbox({
+				id: "sbx_ec_1",
+				accountId: "acc_ec",
+				state: "running",
+				environmentId: "env_a",
+				environmentIds: ["env_a", "env_b"],
+			}),
+			makeSandbox({ id: "sbx_ec_2", accountId: "acc_ec", state: "stopped", environmentId: "env_a" }),
+			makeSandbox({ id: "sbx_ec_3", accountId: "acc_ec", state: "paused", environmentId: "env_a", environmentIds: [] }),
+			makeSandbox({
+				id: "sbx_ec_4",
+				accountId: "acc_ec",
+				state: "deleted",
+				environmentId: "env_a",
+				environmentIds: ["env_a", "env_b"],
+			}),
+			makeSandbox({
+				id: "sbx_ec_5",
+				accountId: "acc_ec_other",
+				state: "running",
+				environmentId: "env_a",
+				environmentIds: ["env_a"],
+			}),
+		];
+		for (const sandbox of envBoxes) await store.sandboxes.put(sandbox);
+		expect(await store.environmentSandboxCounts("acc_ec")).toEqual(
+			new Map([
+				["env_a", 2],
+				["env_b", 1],
+			]),
+		);
+		expect(await store.environmentSandboxCounts("acc_ec_none")).toEqual(new Map());
+
 		// hasAny: matches memory, SQLite and Postgres across equality, exclude, absent and missing fields.
 		expect(await store.sandboxes.hasAny({ accountId: "acc_a" })).toBe(true);
 		expect(await store.sandboxes.hasAny({ accountId: "acc_missing" })).toBe(false);

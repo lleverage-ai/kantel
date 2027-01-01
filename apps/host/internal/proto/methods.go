@@ -47,7 +47,7 @@ const (
 	MethodHostImages = "host.images"
 	// MethodEgress replaces a sandbox's egress (ResumeParams: sandboxId, egress; null egress is the host's default). Its
 	// rules are in force as soon as the host has it; the answer comes once a running guest trusts the certificates in
-	// force too, and an error says that one of the two failed, for it to be sent again.
+	// force too (EventTaken says that only that is left), and an error says that one of the two failed.
 	MethodEgress = "sandbox.egress"
 	// MethodSecrets (Kantel → host, SecretsParams) says a sandbox's protected variables changed; the result is {}.
 	MethodSecrets = "sandbox.secrets"

@@ -19,17 +19,23 @@ function Scenario({
 	initialFilter,
 	accountId = LLEVERAGE.id,
 	running = true,
+	pending = false,
 }: {
 	options?: ComputeFixtureOptions;
 	sandboxId?: string;
 	initialFilter?: "all" | "denied" | "swapped";
 	accountId?: string;
 	running?: boolean;
+	/** Its host never takes its latest rules. */
+	pending?: boolean;
 }) {
-	const [source] = useState(() => createComputeFixtures(options));
+	const [source] = useState(() => {
+		const { egress } = createComputeFixtures(options);
+		return pending ? { ...egress, get: async (id: string) => ({ ...(await egress.get(id)), pending }) } : egress;
+	});
 	return (
 		<EgressPage
-			source={source.egress}
+			source={source}
 			sandboxId={sandboxId}
 			accountId={accountId}
 			running={running}
@@ -48,6 +54,9 @@ export const Denied: Story = () => <Scenario initialFilter="denied" />;
 
 /** A sandbox made from an environment that hasn't sent anything yet. */
 export const Quiet: Story = () => <Scenario sandboxId={API_SERVER.id} />;
+
+/** Its host hasn't taken a change to its grants yet: said above them until a read finds it has. */
+export const HostBehind: Story = () => <Scenario sandboxId={API_SERVER.id} pending />;
 
 /** A log to follow: with Follow on, another request every few seconds. */
 export const Busy: Story = () => <Scenario options={{ egress: "busy", now: Date.now() }} />;

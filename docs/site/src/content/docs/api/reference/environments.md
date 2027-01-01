@@ -251,7 +251,7 @@ Sets or rotates an OpenPGP or OpenSSH private key used to sign Git commits and a
 
 `DELETE /v1/environments/{environmentId}/git-signing` (SDK method `deleteEnvironmentGitSigning`)
 
-Removes the environment's Git signing key and clears it from running sandboxes immediately. A key needs `account:admin`.
+Removes the environment's Git signing key and clears it from running sandboxes within seconds. A key needs `account:admin`.
 
 **Path parameters**
 
@@ -356,7 +356,7 @@ In order, each with what a later one (or the sandbox's own env) sets instead, an
 
 `POST /v1/sandboxes/{sandboxId}/environments` (SDK method `attachSandboxEnvironment`)
 
-Adds an environment to a sandbox that exists, last unless `position` says otherwise. Its variables are worked out again from all its environments as they are now, then its own env: new commands see them at once (and, on a host that supports it, services that read `/etc/kantel/env`). Its grants and protected variables apply by the time it answers, or soon after where its host is slow or away. A running sandbox gets the environment's secret files and repositories now; a stopped one when it next runs. Running processes keep the environment they started with. Attaching one it has already moves it to `position`. At most 10. A key needs `exec`.
+Adds an environment to a sandbox that exists, last unless `position` says otherwise. Its variables are worked out again from all its environments as they are now, then its own env: new commands see them at once (and, on a host that supports it, services that read `/etc/kantel/env`). Its grants and protected variables apply by the time it answers, or soon after where its host is slow or away, with `rulesPending`. A running sandbox gets the environment's secret files and repositories now; a stopped one when it next runs. Running processes keep the environment they started with. Attaching one it has already moves it to `position`. At most 10. A key needs `exec`.
 
 **Path parameters**
 
@@ -376,7 +376,7 @@ Adds an environment to a sandbox that exists, last unless `position` says otherw
 
 `DELETE /v1/sandboxes/{sandboxId}/environments/{environmentId}` (SDK method `detachSandboxEnvironment`)
 
-Takes an environment off a sandbox: its variables are worked out again without it, its protected variables stop resolving and its grants go by the time it answers, or soon after where its host is slow or away. Secret files it wrote and repositories it cloned stay. A key needs `exec`.
+Takes an environment off a sandbox: its variables are worked out again without it, its protected variables stop resolving and its grants go by the time it answers, or soon after where its host is slow or away, with `rulesPending`. Secret files it wrote and repositories it cloned stay. A key needs `exec`.
 
 **Path parameters**
 

@@ -592,6 +592,18 @@ describe.each(STORES)(
 			expect(sent.map(({ egress }) => egress?.deny)).toEqual([["evil.example"]]);
 		});
 
+		it("is said to be on its way until its host has it", async () => {
+			const answer: { with?: KantelError } = { with: new KantelError("unavailable", "The host is away") };
+			const { tom, environment, sandbox, sweep } = await pauseFailed(answer);
+			const grants = [{ action: "deny" as const, host: "evil.example" }];
+			expect(await tom.putSandboxGrants(sandbox.id, { grants })).toMatchObject({ pending: true });
+			expect(await tom.detachSandboxEnvironment(sandbox.id, environment.id)).toMatchObject({ rulesPending: true });
+			answer.with = undefined;
+			await sweep();
+			expect(await tom.getSandboxEgress(sandbox.id)).not.toHaveProperty("pending");
+			expect(await tom.listSandboxEnvironments(sandbox.id)).not.toHaveProperty("rulesPending");
+		});
+
 		it("isn't sent twice by a sweep that read it just before it got through", async () => {
 			const answer: { with?: KantelError } = { with: new KantelError("unavailable", "The host is away") };
 			const { api, tom, store, sandbox, sent, sweep, settled, between } = await pauseFailed(answer);

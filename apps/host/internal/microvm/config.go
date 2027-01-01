@@ -135,7 +135,7 @@ type Config struct {
 	// image its sandbox booted (snapshotsync.go).
 	HostImage func(ctx context.Context, version string) (string, error)
 	// Discard boots every microVM with discard on its writable disk (fc.BootConfig.Discard), for a Firecracker that
-	// can (fc.DiscardSupported): blocks the guest frees, and those a trim before a save frees (trimDisk), are holes in
+	// can (fc.DiscardSupported): blocks the guest frees, and those a trim before a save frees (trimGuestDisk), are holes in
 	// disk.ext4 again, so a snapshot's copy doesn't keep deleted files' bytes. Its sticky drives have it too, and a
 	// commit trims the disk first (trimSticky), so a version keeps none of the blocks its file system freed. It is in
 	// the templates' fingerprint.

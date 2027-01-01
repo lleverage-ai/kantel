@@ -155,12 +155,14 @@ const FLOWS: readonly Flow[] = [
 			await page.getByText("Waiting for the host").waitFor();
 			is("New before there is a host", await add.count(), 0);
 			is("the CLI's commands", await cli.count(), 1);
+			const choose = current.getByRole("button", { name: "New sandbox" });
+			is("New sandbox before there is a host", await choose.count(), 0);
 			await page.clock.runFor(10_000);
-			await current
-				.getByRole("heading", { name: "Step 2: Press New, or install the CLI and run kantel new" })
-				.waitFor();
+			await current.getByRole("heading", { name: "Step 2: Create one" }).waitFor();
 			await page.getByRole("heading", { name: "Step 1, done: Add a host" }).waitFor();
 			is("the CLI's commands once it joined", await cli.count(), 1);
+			await choose.click();
+			await page.getByRole("dialog", { name: "New sandbox" }).getByRole("button", { name: "Cancel" }).click();
 			await add.click();
 			await page.locator("[data-sandbox]").waitFor();
 			is("steps once there is a sandbox", await current.count(), 0);
@@ -221,11 +223,11 @@ const FLOWS: readonly Flow[] = [
 			await page.keyboard.type("My box");
 			await page.keyboard.press("Enter");
 			await made.waitFor({ state: "hidden" });
-			await page.getByRole("link", { name: "my-box", exact: true }).waitFor();
+			await page.getByRole("link", { name: "My box", exact: true }).waitFor();
 			await page.keyboard.press("/");
 			await page.keyboard.type("er");
 			await page.keyboard.press("Enter");
-			is("focus, with several found", await focused(page), "a my-box");
+			is("focus, with several found", await focused(page), "a My box");
 			await page.keyboard.press("/");
 			await page.keyboard.press("ControlOrMeta+A");
 			await page.keyboard.type("api");
@@ -351,6 +353,20 @@ const FLOWS: readonly Flow[] = [
 			await page.getByRole("alert").getByText("Its host is busy.").waitFor();
 			is("focus", await focused(page), "input New name for api-server");
 			is("what was typed", await field.inputValue(), "api");
+		},
+	},
+	{
+		name: "a rename longer than Kantel takes is refused where it is typed, and one with capitals and spaces is taken",
+		story: "compute--sandbox-page--renaming",
+		run: async (page) => {
+			const field = page.getByLabel("New name for api-server");
+			await field.fill("a".repeat(64));
+			await field.press("Enter");
+			await page.getByRole("alert").getByText("A name is up to 63 characters.").waitFor();
+			is("focus", await focused(page), "input New name for api-server");
+			await field.fill("API box 2");
+			await field.press("Enter");
+			await page.getByRole("heading", { name: "API box 2", exact: true }).waitFor();
 		},
 	},
 	{

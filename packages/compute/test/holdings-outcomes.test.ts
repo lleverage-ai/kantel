@@ -2,6 +2,7 @@
 // `disk-holdings.test.ts` has what is read and written for them.
 import { describe, expect, it } from "vitest";
 import {
+	COPY_DELETE_AGAIN_MS,
 	type CopyOutcome,
 	mayHold,
 	type OutcomeOnceRead,
@@ -144,13 +145,18 @@ describe("a saved snapshot's version", () => {
 	const due = AT - SNAPSHOT_ORPHAN_GRACE_MS;
 	const marked = { record: { state: "deleting" }, unsettled: true };
 	const deleted = { ...marked, deleted: true };
+	const again = AT - COPY_DELETE_AGAIN_MS;
+	const owed = (ref: string) => ({ ...deleted, record: { state: "deleting", ref } });
 	const left = { unsettled: true };
 	it.each([
-		["nothing", undefined, marked, deleted],
-		["a fetch", holder("fetching", { since: due }), marked, deleted],
-		["other bytes", holder("held", { since: due, mapDigest: OTHER_DIGEST }), marked, deleted],
-		["being deleted, lately", holder("deleting", { since: due + 1 }), left, left],
-		["being deleted, a grace ago", holder("deleting", { since: due }), deleted, deleted],
+		["nothing", undefined, marked, owed("hs_1")],
+		["a fetch", holder("fetching", { since: due, ref: "host_b/hs_1" }), marked, owed("host_b/hs_1")],
+		["other bytes", holder("held", { since: due, mapDigest: OTHER_DIGEST }), marked, owed("hs_1")],
+		["being deleted, lately", holder("deleting", { since: AT - COPY_DELETE_AGAIN_MS + 1 }), left, left],
+		["being deleted, nearly a grace ago", holder("deleting", { since: due + 1 }), left, owed("hs_1")],
+		["being deleted, a grace ago", holder("deleting", { since: due }), deleted, owed("hs_1")],
+		["owed its deletion, told lately", holder("deleting", { since: again + 1, ref: "hs_1" }), left, left],
+		["owed its deletion", holder("deleting", { since: again, ref: "hs_1" }), owed("hs_1"), owed("hs_1")],
 	] as const)("with no record at all, its holder %s, is marked, deleted or left", (_name, had, saved, copy) => {
 		expect(once(snapshotOutcome(disk, had, shared, AT), "no record")).toEqual(saved);
 		expect(once(snapshotOutcome({ ...disk, copy: true }, had, shared, AT), "no record")).toEqual(copy);

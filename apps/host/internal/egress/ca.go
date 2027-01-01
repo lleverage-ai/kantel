@@ -309,7 +309,8 @@ func (s *CAStore) Unfinished(sandboxID string) bool {
 	return safeID(sandboxID) && s.heldLocked(sandboxID) == unfinished
 }
 
-// setHeld answers once it is on disk. One that can't be written is an error, and isn't known until one is.
+// setHeld answers once it is on disk. One that can't be written is an error, and isn't known until one is: what is still to
+// be changed, as is on disk, still is.
 func (s *CAStore) setHeld(sandboxID, held string) error {
 	if !safeID(sandboxID) {
 		return nil
@@ -324,7 +325,9 @@ func (s *CAStore) setHeld(sandboxID, held string) error {
 			err = writeFile0600(s.heldFile(sandboxID), []byte(held+"\n"))
 		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			s.held[sandboxID] = unconfirmed
+			if s.heldLocked(sandboxID) != unfinished {
+				s.held[sandboxID] = unconfirmed
+			}
 			return err
 		}
 	}

@@ -312,9 +312,9 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		updateEnv: async (id, env) => (await on(id)).updateEnv(id, env),
 		// On the backend holding it; one without them gives the sandbox its new policy at its next boot.
 		policyUpdates: either("policyUpdates", {
-			egress: async (id, egress, revision) => (await on(id)).policyUpdates?.egress(id, egress, revision),
+			egress: async (id, ...change) => (await on(id)).policyUpdates?.egress(id, ...change),
 			secrets: async (id, version) => (await on(id)).policyUpdates?.secrets(id, version),
-			signing: async (id, signing, version) => (await on(id)).policyUpdates?.signing(id, signing, version),
+			signing: async (id, ...change) => (await on(id)).policyUpdates?.signing(id, ...change),
 		}),
 		async templateRuntimes() {
 			return (await Promise.all([primary.templateRuntimes(), fallback.templateRuntimes()])).flat();
