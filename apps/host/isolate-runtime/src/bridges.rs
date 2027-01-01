@@ -187,6 +187,10 @@ async fn read_body(body: Incoming, cap: usize, mut charge: Option<&mut Charge>) 
     Ok(Bytes::from(out))
 }
 
+/// The largest blob kantel-host's store keeps (its maxBlob). A larger one is refused here, before it is sent: a host
+/// from before it refused them kept the first 256 MiB and answered as if that were the file.
+pub const MAX_BLOB: usize = 256 * 1024 * 1024;
+
 pub struct Store {
     target: Target,
 }
@@ -219,6 +223,13 @@ impl Store {
     }
 
     pub async fn put(&self, bytes: Vec<u8>) -> Result<String> {
+        if bytes.len() > MAX_BLOB {
+            bail!(
+                "file too large ({} bytes; an isolate's files are at most {} MiB each)",
+                bytes.len(),
+                MAX_BLOB >> 20
+            );
+        }
         let (status, _, data) = request(
             &self.target,
             "PUT",
@@ -606,6 +617,17 @@ mod tests {
             resolve_redirect(&uri, "a.test", "//c.test/z"),
             "http://c.test/z"
         );
+    }
+
+    #[tokio::test]
+    async fn a_blob_larger_than_the_store_keeps_is_refused_before_it_is_sent() {
+        let (target, head) = proxy().await;
+        let err = Store::new(target)
+            .put(vec![0; MAX_BLOB + 1])
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("file too large"), "{err:#}");
+        assert!(!head.is_finished());
     }
 
     #[test]

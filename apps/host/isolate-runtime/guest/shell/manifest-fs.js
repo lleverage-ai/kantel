@@ -226,7 +226,14 @@ export function manifestFilesystem(ops) {
 					const mode = stat.mode & 0o777;
 					const same = before?.kind === "file" && before.mode === mode && (await originalDigest(path, before)) === sha;
 					if (!same) {
-						const staged = JSON.parse(await ops.op_kt_stage(path, bytes));
+						let staged;
+						try {
+							staged = JSON.parse(await ops.op_kt_stage(path, bytes));
+						} catch (error) {
+							// A file the workspace won't take (too large for it): as with a commit it refuses, nothing of
+							// the command's is saved, and its reply says so, with its output.
+							return { ...unchanged(), commit: { status: "failed", error: `${path}: ${error.message}` } };
+						}
 						changed.push(path);
 						commit.puts.push({ path, blob: staged.blob, mode });
 					}

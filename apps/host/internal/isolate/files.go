@@ -49,6 +49,9 @@ func (m *Manager) WriteFile(_ context.Context, p proto.FileParams, data []byte) 
 			return badPath(p.Path)
 		}
 		sha, err := m.putBlob(s.meta.Owner, data)
+		if err == nil {
+			err = m.syncBlobs(s.meta.Owner, []string{sha})
+		}
 		if err != nil {
 			return err
 		}

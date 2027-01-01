@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -76,6 +77,10 @@ func (m *Manager) Exec(ctx context.Context, p proto.ExecParams, onOutput func(st
 	if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
 		return proto.ExecResult{ExitCode: 124, TimedOut: true, DurationMs: time.Since(started).Milliseconds()}, nil
 	}
+	if err == nil {
+		// Not under mu, which those who only look at the sandbox wait for.
+		err = m.syncBlobs(owner, newBlobs(manifest, res.Manifest))
+	}
 	s.mu.Lock()
 	if ended := context.Cause(run); ended != nil {
 		err = ended
@@ -95,6 +100,27 @@ func (m *Manager) Exec(ctx context.Context, p proto.ExecParams, onOutput func(st
 		onOutput(res.Stdout, res.Stderr)
 	}
 	return res.result(started), nil
+}
+
+// newBlobs are the blobs next names and before doesn't: what a command put.
+func newBlobs(before, next Manifest) []string {
+	var out []string
+	seen := map[string]bool{}
+	for path, e := range next {
+		if e.Kind == "file" && before[path].SHA != e.SHA && !seen[e.SHA] {
+			seen[e.SHA] = true
+			out = append(out, e.SHA)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	// A file moved or copied is one before had, at another path.
+	kept := map[string]bool{}
+	for _, e := range before {
+		kept[e.SHA] = true
+	}
+	return slices.DeleteFunc(out, func(sha string) bool { return kept[sha] })
 }
 
 // commandLine is the command as the isolate's shell takes it: p.Command, or p.Argv quoted into one.
